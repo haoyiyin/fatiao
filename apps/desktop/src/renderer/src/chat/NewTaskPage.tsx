@@ -9,15 +9,16 @@ import { ContextUsageRing } from './ContextUsageRing'
 import type { ModelOverride, Attachment, SessionPermissionMode } from '../types/session'
 import {
   FILL_COMPOSER_EVENT,
-  scheduleComposerFocus,
+  clearComposerFocusRequest,
   requestComposerFocus,
+  scheduleComposerFocus,
 } from './composerFocus'
 import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } from './composerBridge'
 import { dropRemovedStaged } from './dropStagedUpload'
 import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock, DRAFT_ATTACH_KEY } from './attachSingleFlight'
 import { PermissionControls, ProjectSelect, ATTACHMENT_MAX, MAX_MESSAGE_CHARS } from './ChatComposer'
-import { TaskHeatmap } from './TaskHeatmap'
+import { HeroHeatmap } from './HeroHeatmap'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
@@ -241,15 +242,24 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 
   useEffect(() => {
+    // An explicit gesture (a static suggestion chip click → requestComposerFill) is
+    // the ONLY thing that may move the hero caret. No auto-focus on render, on run
+    // end, or on a store dispatch.
+    let stop: (() => void) | null = null
     const onFill = (e: Event) => {
       const detail = (e as CustomEvent<{ text: string }>).detail
       if (detail?.text) {
+        clearComposerFocusRequest()
         chipInputRef.current?.setText(detail.text)
-        scheduleComposerFocus(focusChipInput)
+        stop?.()
+        stop = scheduleComposerFocus(focusChipInput)
       }
     }
     window.addEventListener(FILL_COMPOSER_EVENT, onFill)
-    return () => window.removeEventListener(FILL_COMPOSER_EVENT, onFill)
+    return () => {
+      window.removeEventListener(FILL_COMPOSER_EVENT, onFill)
+      stop?.()
+    }
   }, [focusChipInput])
 
   // Warmup the agent sandbox as soon as a session exists so the pool is ready
@@ -354,6 +364,9 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath })
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files, draftText: textRef.current })
       pendingDraftSid = null
+      // Explicit user gesture (📎 → upload resolved → session/create switches the
+      // view to ChatComposer). The request is stamped + dispatched here and consumed
+      // ONCE by the composer that mounts; nothing focus-related runs on render.
       requestComposerFocus()
     } else {
       setPendingAttachments((prev) => [...prev, ...files])
@@ -575,13 +588,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           />
         </div>
       </div>
-      {/* Same heatmap the Activity page renders (one component, two mounts), scaled
-          down and dimmed: on the hero it is context, not the headline. It keeps its
-          own hover tooltips, but stays inert here — the click-through into the
-          activity page lives on the Activity page's copy only. */}
-      <div style={{ width: '100%', maxWidth: 720, margin: '24px auto 0', opacity: 0.85, transform: 'scale(.8)', transformOrigin: 'top center' }}>
-        <TaskHeatmap locale={locale} />
-      </div>
+      {/* Same heatmap the Activity page renders (one component, three mounts). The
+          size/dim wrapper lives in HeroHeatmap so the two hero mounts cannot drift;
+          it stays inert here — the click-through lives on the Activity page's copy. */}
+      <HeroHeatmap locale={locale} />
     </div>
   )
 }

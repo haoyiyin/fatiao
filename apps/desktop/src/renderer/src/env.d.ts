@@ -138,7 +138,6 @@ automationPing: () => Promise<unknown>
       sandboxHardening?: boolean
       agentSelfImprove?: boolean
       proactiveEnabled?: boolean
-      proactiveDailyMax?: number
     }) => Promise<unknown>
     themeSet: (mode: 'light' | 'dark' | 'system') => void
     traySetLocale: (locale: string) => Promise<{ ok: boolean; message?: string }>
@@ -188,16 +187,23 @@ automationPing: () => Promise<unknown>
     dropStagedUpload: (payload: { sessionId: string; relPath: string; artifactId?: string }) => Promise<unknown>
     pruneStagedUploads: (payload: { sessionId: string; keep: string[] }) => Promise<unknown>
     sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }) => Promise<unknown>
-    // Activity（主聊天活动页，lane B1 / B2-b）：只读，返回 `{ok:true, value:{items:[]}}`。
-    // approvals 的每行自带人话化的 title/detail（可能还有 risk）；usage 是记录栏。
+    // Activity（主聊天活动页，lane B1 / B2-b / D）：只读，返回 `{ok:true, value:{items:[]}}`。
+    // approvals 的每行自带人话化的 title/detail（可能还有 risk）；usage 是记录栏
+    // （lane D：事件级，每行 = 一个事件）；artifacts 是产物栏（每行自带 exists）。
     activityApprovals: (payload?: { limit?: number; locale?: string }) => Promise<unknown>
     activityAutomation: (payload?: { limit?: number }) => Promise<unknown>
-    activityUsage: (payload?: { limit?: number }) => Promise<unknown>
+    activityUsage: (payload?: { limit?: number; locale?: string }) => Promise<unknown>
+    activityArtifacts: (payload?: { limit?: number }) => Promise<unknown>
+    /** QA-1026 §3：默认走盘上缓存 + 后台增量更新；`refresh:true` 才同步重算。 */
     ideasCards: (payload?: { refresh?: boolean }) => Promise<unknown>
     /** 删一张灵感卡：传 id 字符串，preload 包成 `{ id }` 后走 `ideas:dismiss`。 */
     ideasDismiss: (id: string) => Promise<unknown>
+    /** 后台重算完成（main → renderer 的 `ideas:updated`），payload = `{ items }`。 */
+    onIdeasUpdated: (cb: (payload: unknown) => void) => () => void
     onProactive: (cb: (payload: unknown) => void) => () => void
     onProactiveOpen: (cb: (payload: unknown) => void) => () => void
+    /** QA-1026 §6：后台 run 通知被点 ⇒ payload `{ sessionId }`。 */
+    onRunNoticeOpen: (cb: (payload: unknown) => void) => () => void
     // Skills
     skillsList: () => Promise<unknown>
     skillsRemove: (args: { skillId: string }) => Promise<unknown>

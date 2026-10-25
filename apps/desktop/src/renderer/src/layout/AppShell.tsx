@@ -364,6 +364,21 @@ export default function AppShell(): JSX.Element {
     [dispatch],
   )
 
+  /**
+   * 活动页产物栏的出口（spec §4 Lane D-8）：主进程已经把 artifactId + 所属 sessionId
+   * 一起给了（`activity:artifacts` 的行），所以这里不需要再问 `artifact:get` —— 直接选中
+   * 会话、选中产物、切 chat（`handleOpenIdeaArtifact` 的语义，只是省掉一次回查）。
+   */
+  const handleOpenActivityArtifact = useCallback(
+    (artifactId: string, sessionId: string) => {
+      if (!artifactId || !sessionId) return
+      dispatch({ type: 'session/select', sessionId })
+      dispatch({ type: 'ui/selectArtifact', sessionId, artifactId })
+      setMainView('chat')
+    },
+    [dispatch],
+  )
+
   const overlayPct = clampOverlayPct(
     isValidSizes(layout.splitterSizes) ? layout.splitterSizes[1] : 30
   )
@@ -410,12 +425,7 @@ export default function AppShell(): JSX.Element {
       <Layout className="ft-main">
         <TitleBar />
         {mainView === 'activity' ? (
-          <ActivityPage
-            onOpenSession={(sessionId) => {
-              dispatch({ type: 'session/select', sessionId })
-              setMainView('chat')
-            }}
-          />
+          <ActivityPage onOpenArtifact={handleOpenActivityArtifact} />
         ) : mainView === 'ideas' ? (
           <IdeasPage
             onTry={handleTryIdea}

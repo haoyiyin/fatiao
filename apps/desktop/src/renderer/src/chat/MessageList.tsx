@@ -5,6 +5,7 @@ import { Alert } from 'antd'
 import { useSession, artifactListIds, staleArtifactIds } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
+import { HeroHeatmap } from './HeroHeatmap'
 import MessageBubble from './MessageBubble'
 import { isRetryableErrorRow, retryTargetText } from './errorRetry'
 import { isNearBottom } from './stickToBottom'
@@ -309,6 +310,9 @@ export default function MessageList({
           <p className="ft-hero-sub">{t(locale, 'hero.noSelection.sub')}</p>
           {/* hero.chips.* keys are retained in the locale packs for parity; the
               chip row itself was removed (it crowded the hero above the heatmap). */}
+          {/* 会话右侧「+」新建出来的空会话也走这条分支（activeSessionId 非空、消息为 0），
+              所以热力图必须挂在这里，不能只挂在 NewTaskPage —— 否则加号页没有热力图。 */}
+          <HeroHeatmap locale={locale} />
         </div>
       </div>
     )

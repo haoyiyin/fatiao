@@ -19,6 +19,8 @@ import type { PermissionConfig } from '@fatiao/shared'
 import { type ModelOverride, QueuedMessage, Attachment, type SessionPermissionMode } from '../types/session'
 import {
   FOCUS_COMPOSER_EVENT,
+  clearComposerFocusRequest,
+  composerFocusRequestedRecently,
   scheduleComposerFocus,
 } from './composerFocus'
 import {
@@ -394,15 +396,29 @@ export default function ChatComposer({
 
   useEffect(() => {
     if (!store.activeSessionId) return
-    let stop = scheduleComposerFocus(focusChipInput)
-    const onReq = () => {
-      stop()
+    // QA-1026 §1 — focus only from an explicit user gesture (session switch / fill /
+    // new chat). Arming the retry loop unconditionally on mount meant every render
+    // path and every store dispatch that remounted this composer grabbed the caret
+    // and (via placeCaretEnd) collapsed whatever the user had selected. A request
+    // that was fired while this composer was unmounted is still honoured once, via
+    // the pending-request stamp in composerFocus.ts.
+    let stop: (() => void) | null = null
+    const arm = () => {
+      stop?.()
       stop = scheduleComposerFocus(focusChipInput)
     }
-    window.addEventListener(FOCUS_COMPOSER_EVENT, onReq)
+    // Only an explicit request arms the loop. A request fired while this composer was
+    // still unmounting (session switch remounts it via key={activeSessionId}) is
+    // honoured ONCE through the stamp, which is consumed here so a later unrelated
+    // mount cannot replay it.
+    if (composerFocusRequestedRecently()) {
+      clearComposerFocusRequest()
+      arm()
+    }
+    window.addEventListener(FOCUS_COMPOSER_EVENT, arm)
     return () => {
-      stop()
-      window.removeEventListener(FOCUS_COMPOSER_EVENT, onReq)
+      stop?.()
+      window.removeEventListener(FOCUS_COMPOSER_EVENT, arm)
     }
   }, [store.activeSessionId, focusChipInput])
 

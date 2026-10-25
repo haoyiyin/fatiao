@@ -108,6 +108,8 @@ export type MessageKey =
   | 'ideas.empty'
   | 'activity.kind.usage'
   | 'activity.kind.approval'
+  | 'activity.kind.event'
+  | 'activity.kind.artifact'
   | 'activity.approved'
   | 'activity.denied'
   | 'activity.usageTitle'
@@ -115,6 +117,23 @@ export type MessageKey =
   | 'activity.all'
   | 'activity.usage.artifacts'
   | 'activity.usage.browsed'
+  | 'activity.event.requests'
+  | 'activity.event.artifacts'
+  | 'activity.artifact.missing'
+  // 产物行的格式 / 状态文案：格式必须覆盖 schema.ts 的 ArtifactFormat 全 12 个成员，
+  // 否则会回落到「文件」；状态只有 draft / final 两枚。
+  | 'activity.artifact.format.file'
+  | 'activity.artifact.format.html'
+  | 'activity.artifact.format.image'
+  | 'activity.artifact.format.pdf'
+  | 'activity.artifact.format.doc'
+  | 'activity.artifact.format.sheet'
+  | 'activity.artifact.format.deck'
+  | 'activity.artifact.format.app'
+  | 'activity.artifact.status.draft'
+  | 'activity.artifact.status.final'
+  | 'activity.noTarget'
+  | 'activity.openArtifact'
   | 'output.empty'
   | 'output.expand'
   | 'output.collapse'
@@ -583,6 +602,26 @@ const zh: Record<MessageKey, string> = {
   'activity.all': '全部',
   'activity.usage.artifacts': '做了 {n} 份产物',
   'activity.usage.browsed': '浏览过这个会话',
+  // lane D：记录 = 事件（一个事件一行）、产物单独一类；两行行体的元信息文案。
+  'activity.kind.event': '事件',
+  'activity.kind.artifact': '产物',
+  'activity.event.requests': '{n} 次请求',
+  'activity.event.artifacts': '产出 {n} 份产物',
+  'activity.artifact.missing': '已失效（文件或会话不在了）',
+  // 产物格式：网页 / 图片 / PDF / 文档 / 表格 / 演示文稿 / 应用，其余一律「文件」。
+  'activity.artifact.format.file': '文件',
+  'activity.artifact.format.html': '网页',
+  'activity.artifact.format.image': '图片',
+  'activity.artifact.format.pdf': 'PDF',
+  'activity.artifact.format.doc': '文档',
+  'activity.artifact.format.sheet': '表格',
+  'activity.artifact.format.deck': '演示文稿',
+  'activity.artifact.format.app': '应用',
+  'activity.artifact.status.draft': '草稿',
+  // 定稿（不是「完成」）：产物 status 的 final 是「这篇定稿了」。
+  'activity.artifact.status.final': '定稿',
+  'activity.noTarget': '某个文件',
+  'activity.openArtifact': '打开产物',
   'output.empty': '暂无结果，执行任务后显示工具输出',
   'output.expand': '展开',
   'output.collapse': '收起',
@@ -864,7 +903,7 @@ const zh: Record<MessageKey, string> = {
   'settings.sandboxDesc': '让 Fatiao 运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.proactive': '主动消息',
   'settings.proactiveDesc':
-    'Fatiao 在后台判断有没有真正值得告诉你的进展，一天最多一条；没有就完全安静。',
+    'Fatiao 在后台判断有没有真正值得告诉你的进展，每条之间至少隔一小时；没有就完全安静。',
   'ideas.try': '试试',
   'ideas.why': '为什么给你',
   'ideas.refresh': '换一批',
@@ -1056,6 +1095,23 @@ const en: Record<MessageKey, string> = {
   'activity.all': 'All',
   'activity.usage.artifacts': '{n} deliverables',
   'activity.usage.browsed': 'Browsed this chat',
+  'activity.kind.event': 'Event',
+  'activity.kind.artifact': 'Deliverables',
+  'activity.event.requests': '{n} requests',
+  'activity.event.artifacts': '{n} deliverables',
+  'activity.artifact.missing': 'Unavailable (the file or chat is gone)',
+  'activity.artifact.format.file': 'File',
+  'activity.artifact.format.html': 'Web page',
+  'activity.artifact.format.image': 'Image',
+  'activity.artifact.format.pdf': 'PDF',
+  'activity.artifact.format.doc': 'Document',
+  'activity.artifact.format.sheet': 'Spreadsheet',
+  'activity.artifact.format.deck': 'Presentation',
+  'activity.artifact.format.app': 'App',
+  'activity.artifact.status.draft': 'Draft',
+  'activity.artifact.status.final': 'Final',
+  'activity.noTarget': 'a file',
+  'activity.openArtifact': 'Open deliverable',
   'hero.emptyTask.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
   'output.empty': 'No output yet. Run a task to see tool results.',
   'output.expand': 'Expand',

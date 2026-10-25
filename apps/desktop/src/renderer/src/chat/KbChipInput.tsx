@@ -9,6 +9,7 @@ import {
 import type { ClipboardEvent, FormEvent, KeyboardEvent } from 'react'
 
 import type { Attachment, RefSegment } from '../types/session'
+import { composerChipsSatisfied, composerKeyIntent, shouldKeepComposerRange } from './composerFocus'
 
 export interface RefChip {
   id: string
@@ -126,6 +127,85 @@ function getAttachments(root: HTMLElement): Attachment[] {
 
 function getAttachmentIds(root: HTMLElement): string[] {
   return getAttachments(root).map((a) => a.id)
+}
+
+/** Attachment ids a segment rebuild would write (used as the DOM-vs-WANT truth). */
+function segmentAttachmentIds(segments: RefSegment[] | undefined): string[] {
+  if (!segments || segments.length === 0) return []
+  const out: string[] = []
+  for (const seg of segments) {
+    const s = seg as { t: string; id?: string; kind?: string }
+    if (s.t !== 'ref' && s.t !== 'kb') continue
+    if ((s.kind ?? 'kb') !== 'attachment') continue
+    if (s.id) out.push(s.id)
+  }
+  return out
+}
+
+interface CharRange {
+  start: number
+  end: number
+}
+
+/**
+ * QA-1026 §1 — character offsets of the user's NON-COLLAPSED selection inside the
+ * root, or null. A rebuild replaces every node, so the Range itself cannot be
+ * reused; the offsets can be re-applied afterwards (see restoreCharRange).
+ */
+function selectionCharRange(root: HTMLElement): CharRange | null {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return null
+  const sel = window.getSelection()
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null
+  const range = sel.getRangeAt(0)
+  if (!root.contains(range.commonAncestorContainer)) return null
+  const probe = document.createRange()
+  probe.selectNodeContents(root)
+  try {
+    probe.setEnd(range.startContainer, range.startOffset)
+  } catch {
+    return null
+  }
+  const start = probe.toString().length
+  try {
+    probe.setEnd(range.endContainer, range.endOffset)
+  } catch {
+    return null
+  }
+  const end = probe.toString().length
+  return end > start ? { start, end } : null
+}
+
+/** Re-select `want` after a rebuild so the user's selection survives it. */
+function restoreCharRange(root: HTMLElement, want: CharRange): void {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return
+  const doc = root.ownerDocument ?? document
+  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */)
+  let pos = 0
+  let startNode: Node | null = null
+  let startOffset = 0
+  let endNode: Node | null = null
+  let endOffset = 0
+  let node = walker.nextNode()
+  while (node) {
+    const len = node.textContent?.length ?? 0
+    if (!startNode && want.start <= pos + len) {
+      startNode = node
+      startOffset = Math.max(0, want.start - pos)
+    }
+    if (!endNode && want.end <= pos + len) {
+      endNode = node
+      endOffset = Math.max(0, want.end - pos)
+    }
+    pos += len
+    node = walker.nextNode()
+  }
+  if (!startNode || !endNode) return
+  const range = doc.createRange()
+  range.setStart(startNode, Math.min(startOffset, startNode.textContent?.length ?? 0))
+  range.setEnd(endNode, Math.min(endOffset, endNode.textContent?.length ?? 0))
+  const sel = window.getSelection()
+  sel?.removeAllRanges()
+  sel?.addRange(range)
 }
 
 /** Read plain text, skipping ref chips (kb or attachment) and their single trailing separator space. */
@@ -356,8 +436,13 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       [makeChip, nameOf, removeChip, removeAttachment, placeCaretEnd],
     )
 
-    // Build once on mount, then reconcile when parent pushes a different kbIds set
-    // (session restore / session switch). User chip edits go through the DOM only.
+    // Build once on mount, then reconcile ONLY when the DOM does not already hold
+    // the requested state. The truth here is DOM-DERIVED (getKbIds/getAttachments),
+    // never the `kbIds` prop: ChatComposer passes none, so the prop is always []
+    // while the DOM holds real chips — comparing against it meant the arrays never
+    // matched and EVERY unrelated parent render re-ran rebuildDom() → placeCaretEnd(),
+    // dropping DOM-only chips and destroying whatever selection the user held
+    // (QA-1026 §1). A requested chip is satisfied when the DOM contains it.
     useEffect(() => {
       const effKbIds = showKbChips ? kbIds : []
       const root = rootRef.current
@@ -365,9 +450,21 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       const domIds = getKbIds(root)
       const domAttachments = getAttachments(root)
       if (composingRef.current) return
-      if (root.childNodes.length > 0 && arraysEqual(domIds, effKbIds)) {
-        knownIdsRef.current = effKbIds
-        return
+      if (root.childNodes.length > 0) {
+        // Chips are appended from the props (session restore / session switch);
+        // user chip edits and the draft text live in the DOM only. So the DOM
+        // satisfies the request when every requested chip is already mounted —
+        // DOM vs DOM-derived truth, never DOM vs the (always empty) kbIds prop.
+        const satisfied = composerChipsSatisfied(
+          effKbIds,
+          domIds,
+          segmentAttachmentIds(initialSegments),
+          domAttachments.map((a) => a.id),
+        )
+        if (satisfied) {
+          knownIdsRef.current = domIds
+          return
+        }
       }
       const text = root.childNodes.length > 0 ? readText(root) : initialTextRef.current
       // Nothing to build: empty root + empty chips + no segments. Skip on first
@@ -380,19 +477,24 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         // Preserve existing attachments if any were imperatively inserted before props settled
         if (domAttachments.length > 0) {
           rebuildDom(root, effKbIds, text, domAttachments)
-          knownIdsRef.current = effKbIds
+          knownIdsRef.current = getKbIds(root)
           return
         }
         knownIdsRef.current = effKbIds
         return
       }
+      // Rebuild is unavoidable (the DOM really is missing a requested chip). Keep
+      // the user's selection across it: the nodes are replaced, so re-select the
+      // same character range afterwards instead of collapsing to the end.
+      const keepRange = selectionCharRange(root)
       if (root.childNodes.length === 0 && initialSegments && initialSegments.length > 0) {
         // Try to enrich attachment segments with existing DOM attachments (Map approach fallback)
         rebuildFromSegments(root, initialSegments, domAttachments)
       } else {
         rebuildDom(root, effKbIds, text, domAttachments)
       }
-      knownIdsRef.current = effKbIds
+      if (keepRange) restoreCharRange(root, keepRange)
+      knownIdsRef.current = getKbIds(root)
       onTextChangeRef.current?.(text)
       builtRef.current = true
       syncEmptyAttr(root, composingRef.current)
@@ -438,6 +540,16 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       if (!root) return false
       if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false
       if (composingRef.current) return document.activeElement === root
+      // QA-1026 §1 — a focus request is NOT one-shot (sync dispatch + rAF + 0/50/
+      // 150 ms timers + a 1.5 s retry loop), so it can land between Ctrl+A and the
+      // Delete key. Never collapse a range the composer already owns: focus only.
+      // placeCaretEnd() is for "no selection / selection outside the root" only.
+      const sel = typeof window.getSelection === 'function' ? window.getSelection() : null
+      if (shouldKeepComposerRange(root, sel, document.activeElement)) {
+        root.focus({ preventScroll: true })
+        if (sel && sel.rangeCount > 0) savedRangeRef.current = sel.getRangeAt(0).cloneRange()
+        return document.activeElement === root
+      }
       root.focus({ preventScroll: true })
       placeCaretEnd(root)
       return document.activeElement === root
@@ -625,11 +737,16 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       (e: KeyboardEvent<HTMLDivElement>) => {
         if (e.keyCode === 229 || e.nativeEvent.isComposing) composingRef.current = true
         if (isComposing(e)) return
-        if (e.key === 'Enter' && !e.shiftKey) {
+        // QA-1026 §1 select-all safety — only Enter (submit) and Escape are ours.
+        // Ctrl/Cmd+A and Delete/Backspace must reach the browser untouched: the
+        // native edit command already removes a FULL selection in ONE key event,
+        // and preventDefault there was what made "select all, press Delete" delete
+        // one character at a time.
+        const intent = composerKeyIntent(e)
+        if (intent === 'submit') {
           e.preventDefault()
           onSubmitKeyRef.current?.()
-        }
-        if (e.key === 'Escape') {
+        } else if (intent === 'escape') {
           onEscapeRef.current?.()
         }
       },
