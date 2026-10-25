@@ -19,6 +19,7 @@
  *     权限）都退化成空数组 —— 灵感页宁可少一条建议，也不能白屏。
  *  3. **不 import electron**：纯 node，selfcheck / 单测能在普通 node 里跑。
  */
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { listIndexEntries } from '../session/store'
@@ -56,6 +57,12 @@ export interface IdeaPluginSource {
   enabled: boolean
   toolsCount: number
   description?: string
+  /**
+   * 最近一次使用时间（epoch ms）。**只在来源行真的带这个字段时才存在** ——
+   * pluginsStore 现在没有这一列，所以正常情况这里是 undefined；有没有都不影响
+   * 生成（rules.ts 只把它当排序信号，缺省 0）。
+   */
+  lastUsedAt?: number
 }
 
 export interface IdeaSkillSource {
@@ -63,6 +70,8 @@ export interface IdeaSkillSource {
   name: string
   enabled: boolean
   description?: string
+  /** 同 `IdeaPluginSource.lastUsedAt`（可选的使用信号）。 */
+  lastUsedAt?: number
 }
 
 /** 「动态」页的一条记录（usage.ts#UsageRow 的只读投影）。 */
@@ -142,6 +151,12 @@ function optStr(v: unknown): string | undefined {
   return s.length > 0 ? s : undefined
 }
 
+/** 可选的时间戳：非有限数 / <= 0 / 不是数字 ⇒ undefined（不编造使用信号）。 */
+function optTs(v: unknown): number | undefined {
+  const n = num(v, 0)
+  return n > 0 ? n : undefined
+}
+
 // ── 各路映射 ──────────────────────────────────────────────────────────────
 
 function toSessions(raw: Record<string, unknown>[], artifacts: IdeaArtifactSource[]): IdeaSessionSource[] {
@@ -194,6 +209,8 @@ function toPlugins(raw: Record<string, unknown>[]): IdeaPluginSource[] {
     }
     const desc = optStr(r.description)
     if (desc) row.description = desc
+    const used = optTs(r.lastUsedAt)
+    if (used !== undefined) row.lastUsedAt = used
     out.push(row)
   }
   return out
@@ -211,6 +228,8 @@ function toSkills(raw: Record<string, unknown>[]): IdeaSkillSource[] {
     }
     const desc = optStr(r.description)
     if (desc) row.description = desc
+    const used = optTs(r.lastUsedAt)
+    if (used !== undefined) row.lastUsedAt = used
     out.push(row)
   }
   return out
@@ -290,6 +309,47 @@ export function collectIdeaSources(
     skills: skills.slice(0, SOURCE_ROW_LIMIT),
     records: records.slice(0, SOURCE_ROW_LIMIT),
   }
+}
+
+// ── 素材指纹（§3.2：数据没变就不重算） ────────────────────────────────────
+
+/**
+ * 「稳定字符串化」：对象键按字典序输出（不依赖插入顺序），数组保持原有顺序
+ * （数组顺序本身是素材的一部分；采集侧已经按 store 的确定性顺序给出）。
+ * 非有限数字统一写成 `null`（`JSON.stringify(NaN)` 本来就是 `null`，这里显式化），
+ * `undefined` 的对象键直接跳过 —— 同一个逻辑值不会因为「有没有这个键」而算出两个 hash。
+ */
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') return JSON.stringify(value)
+  if (typeof value === 'string') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((v) => stableStringify(v === undefined ? null : v)).join(',')}]`
+  if (value && typeof value === 'object') {
+    const obj = value as Record<string, unknown>
+    const keys = Object.keys(obj)
+      .filter((k) => obj[k] !== undefined)
+      .sort()
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(',')}}`
+  }
+  return 'null'
+}
+
+/**
+ * 素材指纹（§3.2）：稳定字符串化 → sha1（`node:crypto`，不引依赖）。
+ *
+ * 用途：`ideas:cards` 的 `refresh:false` 先采一次素材算指纹，和磁盘缓存里的
+ * `sourcesHash` 比 —— 一样就**一次模型都不问**，直接回缓存；不一样才在后台重算。
+ *
+ * 契约：**同样的输入 ⇒ 同样的 hash**（对象键顺序、进程、机器都无关）。
+ * 任何脏输入都不抛：`undefined` / 循环引用之外的怪值只会变成不同的字符串。
+ */
+export function hashIdeaSources(sources: unknown): string {
+  let text: string
+  try {
+    text = stableStringify(sources)
+  } catch {
+    text = 'null'
+  }
+  return createHash('sha1').update(text, 'utf8').digest('hex')
 }
 
 /** 空素材（selfcheck / 兜底用）。 */

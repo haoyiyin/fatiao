@@ -23,6 +23,9 @@
  *   ⑦ 模板规则表 ≥ 8 条且五类齐全（源码级：IDEA_RULE_IDS）。
  *   ⑧ 坏数据不抛：字段类型全错、空对象、null-ish 数组 ⇒ 退化成空库 3 条。
  *   ⑨ 上限：素材很多时最多 MAX_IDEAS 条。
+ *   ⑪ 插件/技能**轮换**（QA-1026 §3.4）：同一份素材 + 不同 `recentIds` ⇒ 换一个插件/
+ *      技能；同一份素材 + 同一个 `recentIds` ⇒ 完全相同的输出；最近用过的优先；
+ *      唯一候选时仍然出卡；脏 recentIds 不抛；规则数 ≥8 与空库 3 条不变。
  *
  * 负向对照（§0 规则 3）：删掉 `deriveIdeas` 里的空库兜底
  *   `if (usable.length === 0) return genericStarters(locale)` → ① 的三条断言全红
@@ -379,6 +382,181 @@ try {
   check('⑩ 空库 3 条通用起点用 generic 的 ✨', () => {
     const cards = deriveIdeas(emptyIdeaSources(), { locale: 'zh' })
     for (const c of cards) assert.equal(c.icon, ICON_BY_SOURCE.generic, `${c.id} icon=${c.icon}`)
+  })
+
+  // ── ⑪ 插件/技能轮换（QA-1026 §3.4：不再永远推字母序第一条） ─────────────
+  //
+  // 用户报的现象：插件/技能建议**永远**是同样的第一条，因为旧实现是
+  // `minBy(plugins, slug)` / `minBy(skills, slug)`。现在改成确定性排序
+  // （上一轮建议过的靠后 → 最近用过 → 工具多 → slug 升序），并把上一轮的卡片 id
+  // 作为 `recentIds` 传进来轮换。
+  const manyPlugins = () => {
+    const src = richSources()
+    return {
+      ...src,
+      plugins: [
+        { slug: 'alpha-plugin', name: 'A', enabled: true, toolsCount: 1 },
+        { slug: 'beta-plugin', name: 'B', enabled: true, toolsCount: 2 },
+        { slug: 'gamma-plugin', name: 'C', enabled: true, toolsCount: 3 },
+      ],
+      skills: [
+        { slug: 'alpha-skill', name: 'AS', enabled: true },
+        { slug: 'beta-skill', name: 'BS', enabled: true },
+        { slug: 'gamma-skill', name: 'GS', enabled: true },
+      ],
+    }
+  }
+  const cardByTemplate = (cards, templateId) => cards.find((c) => c.templateId === templateId)
+  const slugOf = (card) => (card ? String(card.id).slice(String(card.templateId).length + 1) : '')
+
+  check('⑪ 同一份素材 + 同一个 recentIds 跑两遍 ⇒ id 序列完全相同（确定性）', () => {
+    const src = manyPlugins()
+    const a = ids(deriveIdeas(src, { locale: 'zh', recentIds: ['plugin.try:beta-plugin'] }))
+    const b = ids(deriveIdeas(src, { locale: 'zh', recentIds: ['plugin.try:beta-plugin'] }))
+    assert.deepEqual(a, b)
+  })
+
+  check('⑪ 同一份素材 + 不同 recentIds ⇒ 插件卡换人（轮换）', () => {
+    const src = manyPlugins()
+    const first = deriveIdeas(src, { locale: 'zh' })
+    const firstPlugin = cardByTemplate(first, 'plugin.try')
+    assert.ok(firstPlugin, '没有 plugin.try 卡')
+    // 第二轮：把上一轮建议过的 slug 作为 recentIds 传进去
+    const second = deriveIdeas(src, { locale: 'zh', recentIds: first.map((c) => c.id) })
+    const secondPlugin = cardByTemplate(second, 'plugin.try')
+    assert.ok(secondPlugin, '第二轮没有 plugin.try 卡')
+    assert.notEqual(secondPlugin.evidence[0].id, firstPlugin.evidence[0].id, `两轮推了同一个插件：${firstPlugin.evidence[0].id}`)
+    assert.notEqual(slugOf(secondPlugin), slugOf(firstPlugin))
+  })
+
+  check('⑪ 同一份素材 + 不同 recentIds ⇒ 技能卡换人（轮换）', () => {
+    const src = manyPlugins()
+    const first = deriveIdeas(src, { locale: 'zh' })
+    const firstSkill = cardByTemplate(first, 'skill.try')
+    assert.ok(firstSkill, '没有 skill.try 卡')
+    const second = deriveIdeas(src, { locale: 'zh', recentIds: first.map((c) => c.id) })
+    const secondSkill = cardByTemplate(second, 'skill.try')
+    assert.ok(secondSkill, '第二轮没有 skill.try 卡')
+    assert.notEqual(secondSkill.evidence[0].id, firstSkill.evidence[0].id, `两轮推了同一个技能：${firstSkill.evidence[0].id}`)
+  })
+
+  check('⑪ 连推多轮 ⇒ 相邻两轮永远不推同一个插件（轮换生效）', () => {
+    const src = manyPlugins()
+    const seen = []
+    let recentIds = [] // 缓存里只有**上一轮**的 cards（这就是生产里能拿到的信息）
+    for (let i = 0; i < 6; i++) {
+      const cards = deriveIdeas(src, { locale: 'zh', recentIds })
+      const p = cardByTemplate(cards, 'plugin.try')
+      assert.ok(p, `第 ${i + 1} 轮没有 plugin.try 卡`)
+      const slug = slugOf(p)
+      if (seen.length > 0) assert.notEqual(slug, seen[seen.length - 1], `第 ${i} / ${i + 1} 轮推了同一个插件：${slug}`)
+      seen.push(slug)
+      for (const cand of [slug]) assert.ok(src.plugins.some((x) => x.slug === cand), `推了候选外的 slug：${cand}`)
+      recentIds = cards.map((c) => c.id)
+    }
+    assert.ok(new Set(seen).size >= 2, `6 轮只推了 ${new Set(seen).size} 个插件：${seen.join(',')}`)
+  })
+
+  check('⑪ 历史越全，轮换越彻底（连续三轮传累积 recentIds ⇒ 三个都推到）', () => {
+    const src = manyPlugins()
+    const seen = []
+    let history = []
+    for (let i = 0; i < 3; i++) {
+      const cards = deriveIdeas(src, { locale: 'zh', recentIds: history })
+      const p = cardByTemplate(cards, 'plugin.try')
+      assert.ok(p, `第 ${i + 1} 轮没有 plugin.try 卡`)
+      seen.push(slugOf(p))
+      // 累积：调用方愿意记住更多历史时，轮换就更彻底（cache.ts 只存上一轮，这里演示上界）
+      history = [...history, ...cards.map((c) => c.id)]
+    }
+    assert.equal(new Set(seen).size, 3, `三轮推了重复的插件：${seen.join(',')}`)
+    for (const slug of seen) {
+      assert.ok(src.plugins.some((p) => p.slug === slug), `推了候选外的 slug：${slug}`)
+    }
+  })
+
+  check('⑪ 只有唯一候选时 recentIds 命中也不出空卡（不会为了轮换而丢卡）', () => {
+    const src = {
+      ...emptyIdeaSources(),
+      plugins: [{ slug: 'only-one', name: '唯一', enabled: true, toolsCount: 1 }],
+      skills: [{ slug: 'only-skill', name: '唯一技能', enabled: true }],
+    }
+    const cards = deriveIdeas(src, { locale: 'zh', recentIds: ['plugin.try:only-one', 'skill.try:only-skill'] })
+    assert.ok(cardByTemplate(cards, 'plugin.try'), '唯一候选也要出卡')
+    assert.ok(cardByTemplate(cards, 'skill.try'), '唯一候选也要出卡')
+    assert.equal(slugOf(cardByTemplate(cards, 'plugin.try')), 'only-one')
+  })
+
+  check('⑪ 「最近用过」优先：lastUsedAt 更大的插件先推（即使 slug 字母序靠后）', () => {
+    const src = {
+      ...emptyIdeaSources(),
+      plugins: [
+        { slug: 'aaa-plugin', name: 'A', enabled: true, toolsCount: 9, lastUsedAt: 0 },
+        { slug: 'zzz-plugin', name: 'Z', enabled: true, toolsCount: 1, lastUsedAt: 9_000 },
+      ],
+      skills: [
+        { slug: 'aaa-skill', name: 'AS', enabled: true, lastUsedAt: 0 },
+        { slug: 'zzz-skill', name: 'ZS', enabled: true, lastUsedAt: 9_000 },
+      ],
+    }
+    const cards = deriveIdeas(src, { locale: 'zh' })
+    assert.equal(slugOf(cardByTemplate(cards, 'plugin.try')), 'zzz-plugin', '最近用过的插件没优先')
+    assert.equal(slugOf(cardByTemplate(cards, 'skill.try')), 'zzz-skill', '最近用过的技能没优先')
+  })
+
+  check('⑪ 「最近用过」也遵守轮换：上一轮推过就换下一个', () => {
+    const src = {
+      ...emptyIdeaSources(),
+      plugins: [
+        { slug: 'zzz-plugin', name: 'Z', enabled: true, toolsCount: 1, lastUsedAt: 9_000 },
+        { slug: 'aaa-plugin', name: 'A', enabled: true, toolsCount: 1, lastUsedAt: 1_000 },
+      ],
+      skills: [],
+    }
+    const first = deriveIdeas(src, { locale: 'zh' })
+    assert.equal(slugOf(cardByTemplate(first, 'plugin.try')), 'zzz-plugin')
+    const second = deriveIdeas(src, { locale: 'zh', recentIds: first.map((c) => c.id) })
+    assert.equal(slugOf(cardByTemplate(second, 'plugin.try')), 'aaa-plugin', '最近用过的那个上一轮推过，应换下一个')
+  })
+
+  check('⑪ 没有使用信号时退回「工具多优先」，仍然确定', () => {
+    const src = {
+      ...emptyIdeaSources(),
+      plugins: [
+        { slug: 'aaa-plugin', name: 'A', enabled: true, toolsCount: 1 },
+        { slug: 'zzz-plugin', name: 'Z', enabled: true, toolsCount: 5 },
+      ],
+      skills: [],
+    }
+    const a = deriveIdeas(src, { locale: 'zh' })
+    const b = deriveIdeas(src, { locale: 'zh' })
+    assert.equal(slugOf(cardByTemplate(a, 'plugin.try')), 'zzz-plugin', '工具多的没优先')
+    assert.deepEqual(ids(a), ids(b))
+  })
+
+  check('⑪ recentIds 是脏数据（非数组 / 非字符串 / 空串）⇒ 不抛，退化成首轮', () => {
+    const src = manyPlugins()
+    const baseline = ids(deriveIdeas(src, { locale: 'zh' }))
+    for (const junk of [null, undefined, 'x', 42, [null, 1, {}, ''], [[]]]) {
+      assert.deepEqual(ids(deriveIdeas(src, { locale: 'zh', recentIds: junk })), baseline, `recentIds=${JSON.stringify(junk)} 改变了输出`)
+    }
+  })
+
+  check('⑪ recentIds 里只认本模板前缀（别的卡的 id 不影响插件选择）', () => {
+    const src = manyPlugins()
+    const baseline = ids(deriveIdeas(src, { locale: 'zh' }))
+    const noise = ['session.resume:s1', 'artifact.finalize:a1', 'plugin.try:', 'skill.try']
+    assert.deepEqual(ids(deriveIdeas(src, { locale: 'zh', recentIds: noise })), baseline)
+  })
+
+  check('⑪ 规则数仍然 ≥ 8（轮换改造没删规则）', () => {
+    assert.ok(IDEA_RULE_IDS.length >= 8, `规则只有 ${IDEA_RULE_IDS.length} 条`)
+  })
+
+  check('⑪ 空库 3 条通用起点的 invariant 不受 recentIds 影响', () => {
+    const cards = deriveIdeas(emptyIdeaSources(), { locale: 'zh', recentIds: ['plugin.try:whatever', 'skill.try:whatever'] })
+    assert.equal(cards.length, GENERIC_STARTER_COUNT)
+    assert.deepEqual(ids(cards), ['generic.starter:1', 'generic.starter:2', 'generic.starter:3'])
   })
 
   // ── 模板文案表自身 ─────────────────────────────────────────────────────

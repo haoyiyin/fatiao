@@ -1,26 +1,51 @@
 /**
- * ipc.ts — #169 灵感页的两个通道：`ideas:cards`（只读 + 5 分钟内存缓存）与
+ * ipc.ts — #169 灵感页的两个通道：`ideas:cards`（读盘上缓存 + 后台增量更新）与
  * `ideas:dismiss`（写一条 dismissed 记录；写盘实现在 ./dismissed.ts）。
  *
+ * QA-1026 §3（用户原话）：「打开秒开（读盘上已有内容），后台增量更新；数据没变就不
+ * 重算；1 小时算过期。」所以这一版把「生成」从「每次打开都同步跑一遍」改成**
+ * 读缓存 + 后台重算**：
+ *
+ *   refresh:false（默认）
+ *     1. 采一次素材、算指纹（`sources.ts#hashIdeaSources`）；
+ *     2. 磁盘缓存存在、指纹没变、语言没变、且没超过 1 小时 ⇒ **立刻**回缓存，
+ *        一次模型都不问（`stale` 不出现）；
+ *     3. 指纹变了 / 语言变了 / 超过 1 小时 ⇒ 仍然**立刻**回上一批卡（`stale:true`，
+ *        同一响应里），并在后台排一次重算；重算完用 `ideas:updated` 推给渲染端
+ *        （页面静默换卡，用户不会看到 spinner）；
+ *     4. 磁盘上根本没有缓存（冷启动）⇒ 只能同步生成一页（否则是空屏），生成完落盘。
+ *   refresh:true
+ *     兼容旧调用：同步重算，行为和以前一致。
+ *
+ * 三条硬约束（§3.3）：
+ *  · **单飞**：同一时刻最多一次后台重算；连打的调用用 dirty 位合并成一次
+ *    （`cache.ts#createRegenerationQueue`）。
+ *  · **空结果不落盘**：`writeCache` 自己就拒绝空 items，缓存里上一次的内容原样保留。
+ *  · **重算失败不动缓存**：后台失败被吞掉，磁盘上还是上一次那份好的。
+ *
  * 照 activityIpc.ts / sessionIpc.ts 的既有约定：async handle + `Result` 信封 +
- * `isTrustedSender` 闸门 + try/catch 兜底 —— 渲染端**永远**拿到一个可判定的信封，
- * 不会收到 rejected promise。
+ * `isTrustedSender` 闸门 + try/catch 兜底 —— 渲染端**永远**拿到一个可判定的信封。
  *
- * 分两层，目的是让 §4 的「纯函数层」门能在普通 node 里打：
- *   `createIdeasCardsService(deps)` —— 纯逻辑（闸门 → 缓存 → 采素材 → 派生 → 改写），
- *   所有外部能力（dataRoot / 时间 / completeSimple / sender 判定）都是注入的。
- *   `registerIdeasIpc(getMainWindow)` —— 薄壳，只把 ipcMain.handle 接到上面那层。
- *
- * 缓存语义（§4）：命中即返回上次的 `items`，**完全不碰** sources / LLM；
- * `refresh:true` 一定重算。TTL 5 分钟，进程内（不落盘、不跨重启）。
+ * 分两层，让 §3 的门能在普通 node 里打：
+ *   `createIdeasCardsService(deps)` —— 纯逻辑，所有外部能力（dataRoot / 时间 /
+ *   completeSimple / 缓存读写 / 指纹 / 发布 / 调度器）都是注入的。
+ *   `registerIdeasIpc(getMainWindow)` —— 薄壳，只把 ipcMain.handle 接上去。
  */
 import { ipcMain, type BrowserWindow } from 'electron'
 import { isTrustedSender } from '../ipcSender'
 import { getDataRoot as settingsDataRoot } from '../settings/store'
-import { collectIdeaSources, readUiLocale, type IdeasSources } from './sources'
+import { collectIdeaSources, hashIdeaSources, readUiLocale, type IdeasSources } from './sources'
 import { deriveIdeas, type IdeaCard, type RawIdea } from './rules'
 import { rewriteIdeas, type RewriteCompleteSimple } from './rewrite'
 import { dismissIdea, filterDismissed, listDismissed } from './dismissed'
+import {
+  IDEAS_CACHE_TTL_MS,
+  createRegenerationQueue,
+  isFresh,
+  readCache as readIdeasCache,
+  writeCache as writeIdeasCache,
+  type IdeasCachePayload,
+} from './cache'
 
 // ── Result 信封（照 activityIpc.ts 的形状） ────────────────────────────────
 type Ok<T> = { ok: true; value: T }
@@ -34,14 +59,23 @@ function failure(message: string, fatiaoCode?: string): Err {
   return { ok: false, message, ...(fatiaoCode ? { fatiaoCode } : {}) }
 }
 
-/** §4：5 分钟内存缓存。 */
-export const IDEAS_CACHE_TTL_MS = 5 * 60 * 1000
+/** §3.1：一小时算过期（正本在 ./cache.ts，这里再导出一次保持旧 import 可用）。 */
+export { IDEAS_CACHE_TTL_MS }
 
 export interface IdeasCardsPayload {
   items: IdeaCard[]
+  /**
+   * true = 这批卡是**上一次**的结果，主进程正在后台重算，稍后 `ideas:updated`
+   * 会推新的过来。缺省（不存在 / false）= 这就是当前最新的一批。
+   */
+  stale?: boolean
 }
 
-/** 缓存槽（注入，所以 selfcheck 能反复用同一份实例打命中/失效）。 */
+/**
+ * 内存里对「上次落盘内容」的镜像。**不是**判定依据（判定只看磁盘缓存），
+ * 只给自检/诊断读一眼
+ * （`ideas/dismissed.selfcheck.mjs` 用它断言缓存里存的是过滤后的 items）。
+ */
 export interface IdeasCache {
   at: number
   items: IdeaCard[]
@@ -59,7 +93,7 @@ export interface IdeasServiceDeps {
   /** UI 语言（模板句子的 zh/en 选择）。 */
   getLocale: (dataRoot: string) => string
   collect: (dataRoot: string) => IdeasSources
-  derive: (sources: IdeasSources, opts: { locale: string }) => RawIdea[]
+  derive: (sources: IdeasSources, opts: { locale: string; recentIds?: string[] }) => RawIdea[]
   rewrite: (
     raw: RawIdea[],
     completeSimple: RewriteCompleteSimple | null,
@@ -70,6 +104,16 @@ export interface IdeasServiceDeps {
   /** 当前模型的一次性 completion（没配模型 ⇒ null，不抛）。 */
   completeSimple: () => Promise<RewriteCompleteSimple | null>
   now: () => number
+  /** 磁盘缓存的读（真实现 = cache.ts#readCache）。坏/缺 ⇒ null，不抛。 */
+  readCache: (dataRoot: string) => IdeasCachePayload | null
+  /** 磁盘缓存的原子写（真实现 = cache.ts#writeCache）。空 items ⇒ 不写，返回 null。 */
+  writeCache: (dataRoot: string, payload: IdeasCachePayload) => IdeasCachePayload | null
+  /** 素材指纹（真实现 = sources.ts#hashIdeaSources）。 */
+  hashSources: (sources: IdeasSources) => string
+  /** 后台重算完成后推给渲染端（真实现 = webContents.send('ideas:updated', …)）。 */
+  publish: (payload: { items: IdeaCard[] }) => void
+  /** 后台队列的调度器（缺省 queueMicrotask；自检注入手动调度器以便确定性等待）。 */
+  schedule?: (fn: () => void) => void
 }
 
 /** 入参：只认 refresh 一个布尔。 */
@@ -84,10 +128,92 @@ function parseRefresh(params: unknown): { refresh: boolean } | null {
 
 /**
  * 纯函数层：一次 `ideas:cards` 调用的完整语义。
- * 顺序刻意是「闸门 → 入参 → dataRoot → 缓存 → 采集」，所以被拒/缓存命中的调用
- * 一次盘都不读、一次模型都不问（§4 的缓存断言就是这么数的）。
+ * 顺序刻意是「闸门 → 入参 → dataRoot → 读盘缓存 → 采集 → 指纹」，所以被拒的调用
+ * 一次盘都不读、一次模型都不问（§3 的断言就是这么数的）。
+ *
+ * `cache` 只是「上次落盘内容」的镜像（诊断/自检用），**判定一律看磁盘缓存**。
  */
 export function createIdeasCardsService(deps: IdeasServiceDeps, cache: IdeasCache) {
+  /**
+   * 一次完整生成：采集 → 派生 → 改写 → 过滤 dismissed → 落盘。
+   * 返回 `{ items, sourcesHash, locale }`；空结果**不落盘**（返回的 items 是空数组，
+   * 调用侧照常回给渲染端，磁盘上上一次的缓存原样保留）。
+   * 任何一步抛 ⇒ 异常原样抛给调用方（同步路径回 E_IDEAS_FAILED；后台路径吞掉）。
+   */
+  async function generate(
+    dataRoot: string,
+    now: number,
+    pre?: { sources: IdeasSources; sourcesHash: string; locale: string },
+  ): Promise<{ items: IdeaCard[]; sourcesHash: string; locale: string }> {
+    // 调用侧已经采过素材时（refresh:false 的冷启动路径）直接复用，不二次读盘。
+    const locale = pre ? pre.locale : safeLocale(deps, dataRoot)
+    const sources = pre ? pre.sources : deps.collect(dataRoot)
+    const sourcesHash = pre ? pre.sourcesHash : safeHash(deps, sources)
+    const previous = safeReadCache(deps, dataRoot)
+    const recentIds = previous ? previous.items.map((c) => c.id) : []
+    const raw = deps.derive(sources, { locale, recentIds })
+    let complete: RewriteCompleteSimple | null = null
+    try {
+      complete = await deps.completeSimple()
+    } catch {
+      complete = null
+    }
+    const rewritten = await deps.rewrite(raw, complete, { locale })
+
+    // 「删掉这条灵感」= 生成卡片这一步就把 dismissed 里的 id 过滤掉（不是渲染端藏）。
+    // 落盘/镜像存的都是**过滤后**的 items，所以命中缓存也不会把删掉的卡吐回来。
+    const visible = filterDismissed(rewritten, safeDismissed(deps, dataRoot))
+    if (visible.length === 0) {
+      // 空结果不落盘：上一次的缓存（以及镜像）原样保留。
+      return { items: [], sourcesHash, locale }
+    }
+    const written = safeWriteCache(deps, dataRoot, { version: 1, at: now, sourcesHash, locale, items: visible })
+    if (written) {
+      cache.at = written.at
+      cache.items = written.items
+    }
+    return { items: visible, sourcesHash, locale }
+  }
+
+  /** 后台重算队列：单飞 + dirty 合并（§3.3）。`run` 自己吞掉异常 ⇒ 旧缓存不动。 */
+  const queue = createRegenerationQueue(async () => {
+    let dataRoot = ''
+    try {
+      dataRoot = readDataRoot(deps)
+    } catch {
+      dataRoot = ''
+    }
+    if (!dataRoot) return
+    const result = await generate(dataRoot, deps.now())
+    // 空结果（全被 dismissed / 派生不出卡）不推：让页面留着上一批，别被清空。
+    if (result.items.length === 0) return
+    try {
+      deps.publish({ items: result.items })
+    } catch {
+      /* 推送失败（窗口已关）不影响缓存：下一次打开读盘就是新的。 */
+    }
+  }, deps.schedule ? { schedule: deps.schedule } : {})
+
+  /**
+   * 磁盘缓存 → 真正回给渲染端的 items：**先过一遍 dismissed**。
+   *
+   * 缓存里存的是「生成那一刻」过滤后的结果；用户之后又删了几张的话，磁盘上那份
+   * 还带着它们。命中缓存时再滤一次，才能保证「删掉就再也不出现」。过滤结果为空
+   * （整批都被删了）⇒ 空数组（渲染端显空态），**不**去清缓存文件。
+   */
+  function visibleFromCache(dataRoot: string, items: IdeaCard[]): IdeaCard[] {
+    return filterDismissed(Array.isArray(items) ? items : [], safeDismissed(deps, dataRoot))
+  }
+
+  /** 排一次后台重算；两次连打由队列合并。返回的 promise 永远不 reject。 */
+  function scheduleRegeneration(): void {
+    try {
+      void queue.request().catch(() => undefined)
+    } catch {
+      /* 调度器本身抛（极端情况）⇒ 放弃这一轮，下次调用再排。 */
+    }
+  }
+
   return async function ideasCards(event: unknown, params: unknown): Promise<Result<IdeasCardsPayload>> {
     try {
       if (!deps.isTrusted(event)) return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
@@ -99,35 +225,37 @@ export function createIdeasCardsService(deps: IdeasServiceDeps, cache: IdeasCach
       if (!dataRoot) return failure('灵感数据根目录不可用', 'E_NO_DATAROOT')
 
       const now = deps.now()
-      if (!parsed.refresh && cache.at > 0 && now - cache.at < IDEAS_CACHE_TTL_MS && cache.items.length > 0) {
-        return success({ items: cache.items })
+
+      // refresh:true —— 兼容旧调用：同步重算，行为和以前完全一致。
+      if (parsed.refresh) {
+        const result = await generate(dataRoot, now)
+        return success({ items: result.items })
       }
 
+      // refresh:false —— 读盘优先：先采素材算指纹，再决定要不要问模型。
       const locale = safeLocale(deps, dataRoot)
       const sources = deps.collect(dataRoot)
-      const raw = deps.derive(sources, { locale })
-      let complete: RewriteCompleteSimple | null = null
-      try {
-        complete = await deps.completeSimple()
-      } catch {
-        complete = null
-      }
-      const items = await deps.rewrite(raw, complete, { locale })
+      const sourcesHash = safeHash(deps, sources)
+      const disk = safeReadCache(deps, dataRoot)
 
-      // 「删掉这条灵感」= 生成卡片这一步就把 dismissed 里的 id 过滤掉（不是渲染端藏）。
-      // 缓存槽存的是**过滤后**的 items，所以删完再命中缓存也不会把删掉的卡吐回来。
-      // 读 dismissed 失败 ⇒ safeDismissed() 返回 []（多显示一张卡，不会白屏）。
-      const visible = filterDismissed(items, safeDismissed(deps, dataRoot))
-
-      // 空结果不该被缓存成 5 分钟的空屏：只有非空才写缓存槽。
-      if (visible.length > 0) {
-        cache.at = now
-        cache.items = visible
-      } else {
-        cache.at = 0
-        cache.items = []
+      if (!disk) {
+        // 冷启动：磁盘上没有可展示的东西，只能同步生成一页（否则是空屏）。
+        // 已经采过素材了，交给 generate 复用（不为算指纹多读一遍盘）。
+        const result = await generate(dataRoot, now, { sources, sourcesHash, locale })
+        return success({ items: result.items })
       }
-      return success({ items: visible })
+
+      const hashMoved = disk.sourcesHash !== sourcesHash
+      const localeMoved = disk.locale !== locale
+      const fresh = isFresh(disk, now, IDEAS_CACHE_TTL_MS)
+      if (!hashMoved && !localeMoved && fresh) {
+        // 数据没变、没过期 ⇒ 秒回，一次模型都不问（§3.3 的核心断言）。
+        return success({ items: visibleFromCache(dataRoot, disk.items) })
+      }
+
+      // 变了 / 过期了 ⇒ 同一响应先回上一批（stale:true），后台悄悄重算。
+      scheduleRegeneration()
+      return success({ items: visibleFromCache(dataRoot, disk.items), stale: true })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), 'E_IDEAS_FAILED')
     }
@@ -148,6 +276,39 @@ function safeLocale(deps: IdeasServiceDeps, dataRoot: string): string {
     return deps.getLocale(dataRoot) || 'zh'
   } catch {
     return 'zh'
+  }
+}
+
+/** 读磁盘缓存：注入实现抛 / 返回脏值 ⇒ null（当作「没有缓存」，走同步生成）。 */
+function safeReadCache(deps: IdeasServiceDeps, dataRoot: string): IdeasCachePayload | null {
+  try {
+    const c = deps.readCache(dataRoot)
+    return c && Array.isArray(c.items) && c.items.length > 0 ? c : null
+  } catch {
+    return null
+  }
+}
+
+/** 写磁盘缓存：抛（磁盘满 / 权限）⇒ 吞掉（缓存是旁路，不能拖垮一次生成）。 */
+function safeWriteCache(
+  deps: IdeasServiceDeps,
+  dataRoot: string,
+  payload: IdeasCachePayload,
+): IdeasCachePayload | null {
+  try {
+    return deps.writeCache(dataRoot, payload)
+  } catch {
+    return null
+  }
+}
+
+/** 素材指纹：注入实现抛 / 返回非字符串 ⇒ 空串（等于「和任何缓存都对不上」）。 */
+function safeHash(deps: IdeasServiceDeps, sources: IdeasSources): string {
+  try {
+    const h = deps.hashSources(sources)
+    return typeof h === 'string' ? h : ''
+  } catch {
+    return ''
   }
 }
 
@@ -231,6 +392,9 @@ async function realCompleteSimple(): Promise<RewriteCompleteSimple | null> {
  *
  * 可选的第二参只是为了让 selfcheck / 未来换 dataRoot 来源能注入；生产不传时走
  * settings/store 的 getDataRoot()（和其它 IPC 同一个 dataRoot）。
+ *
+ * 后台重算完成后主进程会往渲染端推 `ideas:updated`（`{items}`）；preload 的
+ * `onIdeasUpdated(cb)` 与渲染端订阅是 §3.3 的「静默换卡」链路。
  */
 export function registerIdeasIpc(
   getMainWindow: () => BrowserWindow | null,
@@ -253,6 +417,20 @@ export function registerIdeasIpc(
       listDismissed: (dataRoot) => listDismissed(dataRoot),
       completeSimple: realCompleteSimple,
       now: () => Date.now(),
+      readCache: (dataRoot) => readIdeasCache(dataRoot),
+      writeCache: (dataRoot, payload) => writeIdeasCache(dataRoot, payload),
+      hashSources: (sources) => hashIdeaSources(sources),
+      // main → renderer 单向推送：后台重算完成后页面静默换卡（preload 的
+      // `onIdeasUpdated` 就挂在这一条上）。窗口没了就一个字节都不发。
+      publish: (payload) => {
+        try {
+          const win = getMainWindowFn?.()
+          if (!win || win.isDestroyed?.()) return
+          win.webContents.send('ideas:updated', payload)
+        } catch {
+          /* 推送失败不影响缓存：下一次打开读盘就是新的。 */
+        }
+      },
     },
     createIdeasCache(),
   )

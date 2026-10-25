@@ -229,6 +229,11 @@ function text(v: unknown): string {
   return typeof v === 'string' ? v.trim() : ''
 }
 
+/** 有限正数 ⇒ 原值；其余（缺失 / NaN / 负数）⇒ 0（不编造使用信号）。 */
+function numOr0(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0
+}
+
 /** 确定性字符串比较（不依赖 locale，避免不同机器排序不同）。 */
 function cmpStr(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
@@ -245,18 +250,64 @@ function safeKey(input: string): string {
   return s.replace(/[^A-Za-z0-9._:-]/g, '-').slice(0, 120)
 }
 
-/** 按 key 取最小的一条（确定性：同 key 再按 id 升序）。 */
-function minBy<T>(rows: T[], key: (r: T) => string): T | undefined {
+/**
+ * 已装能力（插件 / 技能）的候选排序（QA-1026 §3.4：「别再永远推荐字母序第一条」）。
+ *
+ * 排序键依次是：
+ *  1. **上一轮已经建议过的排最后**（`recentIds` 里出现的 slug）—— 只要有别的候选，
+ *     就换一个（rotation）。这是用户唯一能感知到的「每次都一样」的根因。
+ *  2. **最近用过的优先**（`lastUsedAt` 倒序，缺省 0）。来源行带这个字段时才有值；
+ *     pluginsStore / skillsStore 现在没有这一列，所以正常情况这一档全是 0（不编造）。
+ *  3. **工具更多的优先**（插件：`toolsCount` 倒序；技能没有这个字段，恒 0）。
+ *  4. **slug 升序**（最后一级兜底，保证「同样的输入 ⇒ 同样的输出」）。
+ *
+ * 全部是显式比较器，不读 Map/Set 迭代序、不依赖输入数组顺序 ⇒ 确定性。
+ */
+interface CapabilityCandidate {
+  slug: string
+  lastUsedAt: number
+  weight: number
+}
+
+function pickCapability<T extends CapabilityCandidate>(
+  rows: T[],
+  recentSlugs: ReadonlySet<string>,
+): T | undefined {
   let best: T | undefined
-  let bestKey = ''
   for (const r of rows) {
-    const k = key(r)
-    if (best === undefined || cmpStr(k, bestKey) < 0) {
+    if (best === undefined) {
       best = r
-      bestKey = k
+      continue
     }
+    const rRecent = recentSlugs.has(r.slug) ? 1 : 0
+    const bRecent = recentSlugs.has(best.slug) ? 1 : 0
+    if (rRecent !== bRecent) {
+      if (rRecent < bRecent) best = r
+      continue
+    }
+    if (r.lastUsedAt !== best.lastUsedAt) {
+      if (r.lastUsedAt > best.lastUsedAt) best = r
+      continue
+    }
+    if (r.weight !== best.weight) {
+      if (r.weight > best.weight) best = r
+      continue
+    }
+    if (cmpStr(r.slug, best.slug) < 0) best = r
   }
   return best
+}
+
+/** 从卡片 id 里还原「上一轮建议过的 slug」（`plugin.try:<slug>` / `skill.try:<slug>`）。 */
+function recentSlugsFrom(recentIds: readonly string[] | undefined, templateId: string): Set<string> {
+  const out = new Set<string>()
+  const prefix = `${templateId}:`
+  for (const id of Array.isArray(recentIds) ? recentIds : []) {
+    if (typeof id !== 'string' || !id.startsWith(prefix)) continue
+    const slug = id.slice(prefix.length)
+    if (slug.length > 0) out.add(slug)
+  }
+  return out
 }
 
 function newestBy<T>(rows: T[], ts: (r: T) => number, id: (r: T) => string): T | undefined {
@@ -278,6 +329,8 @@ function newestBy<T>(rows: T[], ts: (r: T) => number, id: (r: T) => string): T |
 interface RuleCtx {
   locale: string
   sources: IdeasSources
+  /** 上一轮已经出过的卡片 id（用于轮换：建议过的先靠后）。 */
+  recentIds: string[]
 }
 
 function card(
@@ -420,12 +473,24 @@ function artifactRules(ctx: RuleCtx): RawIdea[] {
   return out
 }
 
-/** 已装能力（插件 + 技能）的两条规则。 */
+/**
+ * 已装能力（插件 + 技能）的两条规则。
+ *
+ * QA-1026 §3.4：候选**不再是**字母序第一条，而是 `pickCapability` 的确定性排序：
+ * 上一轮建议过的靠后（真的有别的候选就换一个）、最近用过的优先、工具多的优先、
+ * 最后才按 slug 升序。`recentIds` 为空（第一次生成）时退化成「最近用过 → 工具多 →
+ * slug」，同一份素材仍然稳定出同一条。
+ */
 function pluginRules(ctx: RuleCtx): RawIdea[] {
   const out: RawIdea[] = []
-  const plugins = ctx.sources.plugins.filter((p) => p.enabled && p.toolsCount > 0)
-  const p = minBy(plugins, (x) => x.slug)
-  if (p) {
+
+  const pluginRecent = recentSlugsFrom(ctx.recentIds, 'plugin.try')
+  const plugins = ctx.sources.plugins
+    .filter((p) => p.enabled && p.toolsCount > 0)
+    .map((p) => ({ row: p, slug: p.slug, lastUsedAt: numOr0(p.lastUsedAt), weight: p.toolsCount }))
+  const picked = pickCapability(plugins, pluginRecent)
+  if (picked) {
+    const p = picked.row
     out.push(
       card(ctx, {
         templateId: 'plugin.try',
@@ -433,13 +498,19 @@ function pluginRules(ctx: RuleCtx): RawIdea[] {
         key: p.slug,
         vars: { name: text(p.name) || p.slug, slug: p.slug, tools: p.toolsCount },
         evidence: [pluginEvidence(p)],
-        sortTs: 0,
+        // 有使用信号时用它排序（最近用过的卡更靠前），没有就 0（不影响原本的类别内顺序）。
+        sortTs: picked.lastUsedAt,
       }),
     )
   }
-  const skills = ctx.sources.skills.filter((s) => s.enabled)
-  const s = minBy(skills, (x) => x.slug)
-  if (s) {
+
+  const skillRecent = recentSlugsFrom(ctx.recentIds, 'skill.try')
+  const skills = ctx.sources.skills
+    .filter((s) => s.enabled)
+    .map((s) => ({ row: s, slug: s.slug, lastUsedAt: numOr0(s.lastUsedAt), weight: 0 }))
+  const pickedSkill = pickCapability(skills, skillRecent)
+  if (pickedSkill) {
+    const s = pickedSkill.row
     out.push(
       card(ctx, {
         templateId: 'skill.try',
@@ -447,7 +518,7 @@ function pluginRules(ctx: RuleCtx): RawIdea[] {
         key: s.slug,
         vars: { name: text(s.name) || s.slug, slug: s.slug },
         evidence: [skillEvidence(s)],
-        sortTs: 0,
+        sortTs: pickedSkill.lastUsedAt,
       }),
     )
   }
@@ -531,6 +602,14 @@ export interface DeriveIdeasOptions {
   locale?: string
   /** 保留位（不做随机化：输出必须确定性）。 */
   now?: number
+  /**
+   * 上一轮已经出过的卡片 id（来自磁盘缓存里的 `items[].id`）。
+   *
+   * 只用于**轮换**：插件 / 技能规则会跳过上一轮建议过的 slug（还有别的候选时），
+   * 这样「同样的素材，第二次进来」看到的是另一个插件/技能。同样的
+   * `sources + locale + recentIds` ⇒ 同样的输出（不引入任何随机数/时间）。
+   */
+  recentIds?: string[]
 }
 
 /**
@@ -577,6 +656,8 @@ function normalizeSources(input: unknown): IdeasSources {
     }
     const d = opt(r['description'])
     if (d) row.description = d
+    const used = n(r['lastUsedAt'])
+    if (used > 0) row.lastUsedAt = used
     plugins.push(row)
   }
   const skills: IdeaSkillSource[] = []
@@ -586,6 +667,8 @@ function normalizeSources(input: unknown): IdeasSources {
     const row: IdeaSkillSource = { slug, name: s(r['name']) || slug, enabled: r['enabled'] === true }
     const d = opt(r['description'])
     if (d) row.description = d
+    const used = n(r['lastUsedAt'])
+    if (used > 0) row.lastUsedAt = used
     skills.push(row)
   }
   const records: IdeaRecordSource[] = []
@@ -618,7 +701,10 @@ function isRecord(v: unknown): v is Record<string, unknown> {
  */
 export function deriveIdeas(sources: IdeasSources, opts: DeriveIdeasOptions = {}): RawIdea[] {
   const locale = text(opts.locale) || DEFAULT_LOCALE
-  const ctx: RuleCtx = { locale, sources: normalizeSources(sources) }
+  const recentIds: string[] = Array.isArray(opts.recentIds)
+    ? opts.recentIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+    : []
+  const ctx: RuleCtx = { locale, sources: normalizeSources(sources), recentIds }
 
   const all: RawIdea[] = [
     ...sessionRules(ctx),

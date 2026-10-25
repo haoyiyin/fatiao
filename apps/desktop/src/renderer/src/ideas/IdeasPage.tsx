@@ -12,11 +12,16 @@
  * 失败**不白屏**：主进程那边已经把「没配模型/改写失败」收敛成模板卡，所以这里的失败
  * 只可能是 IPC 层（数据根目录不可用等），显示一行提示 + 重试按钮即可。
  *
- * 刷新是**自动的**（batch2 §4，手动「换一批」按钮已删）：
- *   - mount 时 `load(false)` 读缓存（主进程 5 分钟 TTL，命中即秒回）；
- *   - 每 5 分钟静默 `load(true)`（`setInterval`，cleanup 里 `clearInterval`）；
- *   - 窗口重新可见 / 重新获得焦点，且距上次刷新 > 5 分钟 ⇒ `load(true)`。
- *   刷新期**不显示 spinner**（静默替换卡片），只有失败才显示 `ideas.loadFailed`。
+ * QA-1026 §3（用户原话：「打开秒开（读盘上已有内容），后台增量更新；数据没变就不重算；
+ * 1 小时算过期」）之后，取数语义变成**读盘优先**：
+ *   - mount 时 `load(false)` —— 主进程直接读盘上的 `ideas/cache.json` 秒回，
+ *     **暖缓存看不到 spinner**（首屏请求超过 `IDEAS_SPINNER_DELAY_MS` 才转圈）；
+ *   - 每 5 分钟 / 窗口重新可见 / 重新获得焦点，仍然是 `load(false)`（**不是**
+ *     `load(true)`）—— 主进程拿素材指纹和缓存比，没变就一次模型都不问；
+ *     变了就先把旧卡还给页面、后台重算，算完用 `ideas:updated` 推过来（见下）；
+ *   - 订阅 preload 的 `onIdeasUpdated`：payload 是 `{items}`，**不是**「数组」形态
+ *     就自己忽略（老宿主 / 坏 payload 不能让页面崩）；
+ *   - 只有用户点「重试」时才是 `load(true)`（显式同步重算）。
  *
  * 删除（右上角 `×`，hover 才显示）是**乐观更新**：本地立刻移除该卡 → 调
  * `ideasDismiss(id)`；IPC 失败就把卡放回原位并 `message.error`。
@@ -35,6 +40,12 @@ const { Text, Title } = Typography
 
 /** 自动刷新的周期；也是「重新获得焦点时值不值得刷」的阈值（batch2 §4：5 分钟）。 */
 export const IDEAS_AUTO_REFRESH_MS = 5 * 60 * 1000
+
+/**
+ * 首屏 spinner 的延迟（QA-1026 §3.4）：盘上缓存读起来只有几毫秒，暖缓存不该闪一下
+ * 转圈。超过这个时长还没回来（冷启动、真的要问模型）才把 spinner 露出来。
+ */
+export const IDEAS_SPINNER_DELAY_MS = 200
 
 /** §1 的 IdeaCard（渲染端自带一份：渲染端不 import main）。 */
 export interface IdeaCardView {
@@ -80,6 +91,26 @@ function unwrapCards(res: unknown): { ok: boolean; items: IdeaCardView[] } {
   return { ok: true, items }
 }
 
+/**
+ * `ideas:updated` 的 payload ⇒ 卡片数组。QA-1026 §3.3 要求「**不是**卡片数组的 payload
+ * 一律忽略」：所以这里只认 `{items: [...]}`（或裸数组）且每个元素都是对象；别的一律
+ * 返回 `null`（调用侧据此**不动**页面，绝不把现有卡片清空）。
+ */
+function unwrapUpdated(payload: unknown): IdeaCardView[] | null {
+  const raw = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as { items?: unknown }).items
+      : undefined
+  if (!Array.isArray(raw)) return null
+  const items: IdeaCardView[] = []
+  for (const it of raw) {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) return null
+    items.push(it as IdeaCardView)
+  }
+  return items
+}
+
 export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: IdeasPageProps = {}): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
@@ -87,6 +118,8 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
 
   const [cards, setCards] = useState<IdeaCardView[]>([])
   const [loading, setLoading] = useState(true)
+  /** 首屏请求拖过 `IDEAS_SPINNER_DELAY_MS` 才置 true —— 暖缓存永远看不到 spinner。 */
+  const [spinnerVisible, setSpinnerVisible] = useState(false)
   const [failed, setFailed] = useState(false)
   /** 卸载后不再 setState（IPC 可能比组件活得久）。 */
   const aliveRef = useRef(true)
@@ -94,20 +127,30 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
   const inflightRef = useRef(false)
   /** 上次**成功/尝试**刷新的时刻（`Date.now()`）；焦点刷新用它判断要不要刷。 */
   const lastLoadedAtRef = useRef<number>(0)
+  /** 首屏 spinner 的延迟计时器（拿到数据 / 卸载都要清掉）。 */
+  const spinnerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** 删除后回滚要用的「移除前那批卡片」。 */
   const cardsRef = useRef<IdeaCardView[]>([])
   /** 哪张卡正在被 hover（删除按钮只在这张卡上显示）。 */
   const [hoverKey, setHoverKey] = useState<string | null>(null)
 
   /**
-   * 取数。`refresh:true` 绕过主进程缓存；`silent:true`（=> 一定是自动刷新）
-   * 时**不动** loading 态 —— 卡片静默替换，页面不闪 spinner。
+   * 取数。`refresh:true` = 显式同步重算（只有「重试」按钮会用）；
+   * `refresh:false` = 主进程的「读盘缓存 + 指纹闸门」（mount / 定时 / 焦点都走它）。
+   * 刷新期**不动** loading 态 —— 卡片静默替换，页面不闪 spinner。
    */
   const load = useCallback(async (refresh: boolean): Promise<void> => {
     if (inflightRef.current) return
     inflightRef.current = true
     lastLoadedAtRef.current = Date.now()
     if (!refresh) setLoading(true)
+    if (!refresh) {
+      // 暖缓存（盘上已有内容）通常几毫秒就回来：先不给 spinner，超时才露出来。
+      if (spinnerTimerRef.current) clearTimeout(spinnerTimerRef.current)
+      spinnerTimerRef.current = setTimeout(() => {
+        if (aliveRef.current && inflightRef.current) setSpinnerVisible(true)
+      }, IDEAS_SPINNER_DELAY_MS)
+    }
     try {
       const api = window.api as { ideasCards?: (payload?: { refresh?: boolean }) => Promise<unknown> }
       const res = typeof api?.ideasCards === 'function' ? await api.ideasCards(refresh ? { refresh: true } : {}) : undefined
@@ -124,15 +167,23 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
       setFailed(true)
     } finally {
       inflightRef.current = false
-      if (aliveRef.current) setLoading(false)
+      if (spinnerTimerRef.current) {
+        clearTimeout(spinnerTimerRef.current)
+        spinnerTimerRef.current = null
+      }
+      if (aliveRef.current) {
+        setLoading(false)
+        setSpinnerVisible(false)
+      }
     }
   }, [])
 
-  // mount：读缓存（refresh:false）；之后每 5 分钟静默刷一次。
+  // mount：读盘上缓存（refresh:false，秒回）；之后每 5 分钟静默刷一次 ——
+  // 仍然是 refresh:false（指纹闸门）：工作区没变就一次模型都不跑（QA-1026 §3）。
   useEffect(() => {
     aliveRef.current = true
     void load(false)
-    const timer = setInterval(() => void load(true), IDEAS_AUTO_REFRESH_MS)
+    const timer = setInterval(() => void load(false), IDEAS_AUTO_REFRESH_MS)
     return () => {
       aliveRef.current = false
       clearInterval(timer)
@@ -146,7 +197,8 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
       const visibleNow = document.visibilityState === 'visible'
       if (!visibleNow) return
       if (Date.now() - lastLoadedAtRef.current < IDEAS_AUTO_REFRESH_MS) return
-      void load(true)
+      // 同样走 refresh:false：回到窗口只是「看一眼有没有变」，不是「重算一遍」。
+      void load(false)
     }
     document.addEventListener('visibilitychange', maybeRefresh)
     window.addEventListener('focus', maybeRefresh)
@@ -155,6 +207,32 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
       window.removeEventListener('focus', maybeRefresh)
     }
   }, [load])
+
+  /**
+   * 后台重算完成（main → renderer 的 `ideas:updated`）：静默换卡。
+   *
+   * payload 不是卡片数组（老宿主 / 坏 payload / `{items: 42}`）⇒ **直接忽略**，
+   * 页面上的卡片一张都不动（QA-1026 §3.3）。卸载后收到的推送也不 setState。
+   */
+  const applyUpdated = useCallback((payload: unknown): void => {
+    const items = unwrapUpdated(payload)
+    if (!items) return
+    if (!aliveRef.current) return
+    setCards(items)
+    cardsRef.current = items
+    setFailed(false)
+    setHoverKey(null)
+    lastLoadedAtRef.current = Date.now()
+  }, [])
+
+  useEffect(() => {
+    const api = window.api as { onIdeasUpdated?: (cb: (payload: unknown) => void) => () => void }
+    if (typeof api?.onIdeasUpdated !== 'function') return undefined
+    const off = api.onIdeasUpdated(applyUpdated)
+    return () => {
+      if (typeof off === 'function') off()
+    }
+  }, [applyUpdated])
 
   /** 乐观删除：本地立刻移除；IPC 失败则把卡片放回原位并提示。 */
   const dismiss = useCallback(
@@ -252,13 +330,17 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
   }
 
   const body = (): JSX.Element => {
-    if (loading) {
+    if (loading && cards.length === 0) {
+      // 暖缓存不该闪 spinner：首屏请求还没超时就先留一块等高的空白。
+      if (!spinnerVisible) return <div style={{ minHeight: 120 }} aria-busy="true" />
       return (
         <div style={{ display: 'flex', justifyContent: 'center', padding: '48px 0' }}>
           <Spin size="small" />
         </div>
       )
     }
+    // 已有卡片时的静默刷新：卡片留在原位，不闪 spinner、也不清空。
+    if (loading) return renderCards()
     if (failed) {
       return (
         <Alert
@@ -277,6 +359,11 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
     if (cards.length === 0) {
       return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t(locale, 'ideas.empty')} style={{ margin: '48px 0' }} />
     }
+    return renderCards()
+  }
+
+  /** 卡片流（静默刷新时直接复用，避免卡片被 loading 态挤掉）。 */
+  function renderCards(): JSX.Element {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         {cards.map((card, index) => {
