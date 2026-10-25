@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, shell, ipcMain, session, nativeTheme, powerSaveBlocker, powerMonitor } from 'electron'
+import { app, BrowserWindow, Menu, shell, ipcMain, screen, session, nativeTheme, powerSaveBlocker, powerMonitor } from 'electron'
 import { createRequire } from 'node:module'
 import { z } from 'zod'
 import { join } from 'path'
@@ -62,6 +62,12 @@ import { knowledgeWanted } from './pluginHost/knowledgePort'
 import { registerBrowserIpc } from './browser/ipc'
 import { registerWorkspaceIpc } from './workspace/ipc'
 import { registerWindowIpc } from './windowIpc'
+import {
+  computeInitialBounds,
+  readWindowState,
+  writeWindowState,
+  type WindowBounds,
+} from './windowState'
 import { setupTray, setTrayLocale, destroyTray, getTrayLocale } from './tray'
 import { browserViewHost } from './browser/browserViewHost'
 import { setRunActivityObserver } from './agent/runRegistry'
@@ -468,10 +474,44 @@ function resolveWindowIcon(): string | undefined {
   return candidates.find((p) => existsSync(p))
 }
 
-function createWindow(): void {
+// Window geometry (QA-174 §6). `createWindow()` keeps NO module-level dataRoot:
+// it is called from whenReady() (which resolves the root) AND from 'activate'
+// (which fires long after), so both the bounds and the data root are arguments.
+// A second module-level dataRoot could drift from the one whenReady() resolved.
+interface CreateWindowOptions {
+  bounds: WindowBounds
+  maximized: boolean
+  dataRoot: string
+}
+
+/** Debounced resize/move persistence — a drag emits dozens of events per second. */
+const WINDOW_STATE_DEBOUNCE_MS = 400
+
+/**
+ * Persist the window's NORMAL bounds + maximize flag under the resolved data
+ * root. Skips minimized/fullscreen windows (their bounds are not the user's
+ * normal geometry) and never throws.
+ */
+function persistWindowState(win: BrowserWindow | null, dataRoot: string): void {
+  try {
+    if (!win || win.isDestroyed()) return
+    if (win.isMinimized() || win.isFullScreen()) return
+    writeWindowState(dataRoot, {
+      version: 1,
+      bounds: win.getNormalBounds(),
+      maximized: win.isMaximized(),
+    })
+  } catch {
+    /* window bookkeeping must never break quit/close */
+  }
+}
+
+function createWindow({ bounds, maximized, dataRoot }: CreateWindowOptions): void {
   mainWindow = new BrowserWindow({
-    width: 900,
-    height: 670,
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
     minWidth: 800,
     minHeight: 560,
     show: false,
@@ -513,12 +553,39 @@ function createWindow(): void {
     callback(allowed)
   })
 
+  // Resize/move persistence (debounced): the user's drag wins on the next launch.
+  let saveStateTimer: NodeJS.Timeout | null = null
+  const scheduleWindowStateSave = (): void => {
+    if (saveStateTimer) clearTimeout(saveStateTimer)
+    saveStateTimer = setTimeout(() => {
+      saveStateTimer = null
+      persistWindowState(mainWindow, dataRoot)
+    }, WINDOW_STATE_DEBOUNCE_MS)
+    // Never hold the event loop open on quit.
+    if (typeof saveStateTimer.unref === 'function') saveStateTimer.unref()
+  }
+  mainWindow.on('resize', scheduleWindowStateSave)
+  mainWindow.on('move', scheduleWindowStateSave)
+
   mainWindow.on('ready-to-show', () => {
+    // Restore the maximize flag AFTER the first paint, so the window never shows
+    // a full-screen flash of the normal size. The normal bounds stay what the
+    // user last dragged (getNormalBounds()), so un-maximize returns to them.
+    if (maximized) {
+      try {
+        mainWindow?.maximize()
+      } catch {
+        /* maximization is cosmetic; never block the first paint */
+      }
+    }
     mainWindow?.show()
   })
 
   // Close-to-tray: hide instead of destroying the window unless quitting.
   mainWindow.on('close', (e) => {
+    // Persist on every close, including the close-to-tray hide, so the size the
+    // user left behind survives even when the app keeps running in the tray.
+    persistWindowState(mainWindow, dataRoot)
     if (!isQuitting) {
       e.preventDefault()
       mainWindow?.hide()
@@ -843,7 +910,14 @@ function bootstrap(): void {
       void run().catch(() => {})
     }, 4000)
 
-    createWindow()
+    // Resolve the geometry HERE (app is ready ⇒ screen.* is usable) and hand it
+    // to createWindow() together with the data root resolved above.
+    const initialWindow = computeInitialBounds({
+      saved: readWindowState(dataRoot),
+      workArea: screen.getPrimaryDisplay().workArea,
+      min: { width: 800, height: 560 },
+    })
+    createWindow({ ...initialWindow, dataRoot })
     // F (round11): broadcast the startup-reconcile ghost drops to the renderer so
     // its localStorage session list stops showing deleted-then-reappeared sessions.
     // The renderer subscribes via onSessionsChanged on mount, so this must fire
@@ -908,8 +982,16 @@ function bootstrap(): void {
     })
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow()
-      else mainWindow?.show()
+      if (BrowserWindow.getAllWindows().length === 0) {
+        // Same geometry decision as the first launch — the data root is the one
+        // whenReady() resolved (no second module-level resolver to drift).
+        const reactivated = computeInitialBounds({
+          saved: readWindowState(dataRoot),
+          workArea: screen.getPrimaryDisplay().workArea,
+          min: { width: 800, height: 560 },
+        })
+        createWindow({ ...reactivated, dataRoot })
+      } else mainWindow?.show()
     })
   })
 }

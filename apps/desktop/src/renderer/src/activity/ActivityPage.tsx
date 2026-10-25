@@ -1,27 +1,45 @@
 /**
- * 动态页（spec §4 Lane D-8，lane D 定稿）。
+ * 动态页（spec §4 Lane D-8，lane D 定稿；QA-174 §3b 改成 Muse 式信息流）。
  *
  * 结构（自上而下）：
  *   1. 大标题 `activity.usageTitle`（「热力图」）= 从首页搬过来的 TaskHeatmap
  *      （复用现成组件，一行不改）。
  *   2. 大标题 `activity.timeline`（「动态」）+ `Segmented` **四档**：
- *      全部 / 记录 / 审批 / 产物。
- *      - 记录 = **事件级**（`activity:usage` → events.ts）：一个事件一行，人话句子。
- *      - 审批 = 命令行实际做了什么（主进程已翻成人话：title/detail，带 target）。
- *      - 产物 = 从记录里单列出来（`activity:artifacts`），点开在它所属会话的右侧面板。
+ *      全部 / 事件 / 审批 / 产物（这一段按 QA-174 保持**文字**分段，不改图标）。
+ *   3. 信息流本体（QA-174 §3b）：**没有 card / 边框 / 行背景 / 分割线**。
+ *      每行 = 左侧 44×44 圆角图标块 + 右侧三行左对齐文字：
+ *        · title（主色、600、17px，可换行）
+ *        · subtitle（次要色、15px，最多两行；意图 → 结果，绝不出现裸工具名）
+ *        · timestamp（13px、更暗，**左对齐在文字列里**，不右浮）
+ *      行与行之间 ~24px；整条流是一个滚动组。
+ *      **日期分节**：「今天」/「昨天」/具体日期，粗体 20px、左对齐、距本组第一行 ~24px。
+ *
+ * 审批行（QA-174 §3c）：主进程已经把同一次 run（或同会话 10 分钟窗口）的审批塌成
+ * 一行（`activity/approvalGroups.ts`），这里只负责**展开**——点行（或 Enter/Space）
+ * 切换它下面那句一句的决策清单，chevron 给出可展开的暗示，`aria-expanded` 给读屏。
+ * **不新增任何 IPC**：清单就是组行自带的 `decisions[]`。
  *
  * 用户口径（spec 明确）：**这一页没有会话列，也没有任何「跳回会话」的点击**。
- * 记录行的主语是「事件」，不是会话；产物行只在 `exists` 为真时可点，点开走
- * `onOpenArtifact(artifactId, sessionId)`（AppShell 那侧 = select session +
- * `ui/selectArtifact`）。`exists === false`（文件没了 / 会话删了）时整行是死文本。
+ * 产物行只在 `exists` 为真时可点，点开走 `onOpenArtifact(artifactId, sessionId)`
+ * （AppShell 那侧 = select session + `ui/selectArtifact`）。`exists === false`（文件没了 /
+ * 会话删了）时整行是死文本，副标题写「已失效」。
  *
  * 取数：三路各自独立（Promise.all + 各自 ok 标记），一路坏不拖累其它两路，只点亮
  * `activity.loadError` 的 warning Alert。坏数据/缺 API 都不 throw、不白屏。
  *
- * 样式只用现有 CSS 变量 + 行内 style（不新建 css 文件）。
+ * 样式只用现有 CSS 变量 + 行内 style（不新建 css 文件 —— App.css 不归本 lane）。
  */
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
-import { Alert, Empty, List, Segmented, Spin, Tag, Typography } from 'antd'
+import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { Alert, Empty, Segmented, Spin, Typography } from 'antd'
+import {
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  DownOutlined,
+  FileTextOutlined,
+  RightOutlined,
+  SafetyCertificateOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { TaskHeatmap } from '../chat/TaskHeatmap'
@@ -36,7 +54,7 @@ interface ActivityPageProps {
   onOpenArtifact?: (artifactId: string, sessionId: string) => void
 }
 
-/** 过滤档位：全部 / 记录（事件）/ 审批 / 产物。 */
+/** 过滤档位：全部 / 事件 / 审批 / 产物。 */
 type ActivityFilter = 'all' | 'usage' | 'approval' | 'artifact'
 
 /** 记录栏的一行（`activity:usage` 的形状，主进程 activity/events.ts）。 */
@@ -51,16 +69,29 @@ interface EventRow {
   kind: 'event'
 }
 
-/** 审批栏的一行：审计原字段 + 主进程出的 title/detail(/risk)。 */
-interface ApprovalRow {
+/** 审批组里的一条决策（主进程 `approvalGroups.ts` 的 decisions[]，句子不重拼）。 */
+interface ApprovalDecisionRow {
   ts: number
-  toolName: string
+  title: string
   allow: boolean
+}
+
+/**
+ * 审批栏的一行：主进程出的组行（QA-174 §3c）。
+ * `detail` 是**只有计数**的副标题（「允许 3 项 · 拒绝 1 项」），`decisions[]` 是展开
+ * 后的逐条句子；`grouped:false` 的旧形状（无 decisions）也吃得下，退化成一条。
+ */
+interface ApprovalRow {
+  id: string
+  ts: number
+  allowCount: number
+  denyCount: number
   title: string
   detail: string
   risk?: string
-  target?: string
+  decisions: ApprovalDecisionRow[]
   sessionId?: string
+  runId?: string
 }
 
 /** 产物栏的一行（`activity:artifacts` 的形状，主进程 activity/artifacts.ts）。 */
@@ -130,26 +161,64 @@ function toEventRow(row: Record<string, unknown>): EventRow | null {
   }
 }
 
+/** decisions[] 的形状校验：三条键都得对，坏的一条就丢（宁可少一句，也不半句）。 */
+function toDecisions(
+  raw: unknown,
+  fallbackTs: number,
+  fallbackTitle: string,
+  fallbackAllow: boolean,
+): ApprovalDecisionRow[] {
+  if (!Array.isArray(raw)) return [{ ts: fallbackTs, title: fallbackTitle, allow: fallbackAllow }]
+  const out: ApprovalDecisionRow[] = []
+  for (const d of raw) {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) continue
+    const o = d as Record<string, unknown>
+    const title = str(o.title)
+    if (!isFiniteNum(o.ts) || title.length === 0) continue
+    out.push({ ts: o.ts, title, allow: o.allow === true })
+  }
+  return out
+}
+
+/**
+ * 组行的副标题**兜底**：主进程一定给 `detail`（「允许 3 项 · 拒绝 1 项」），这里只在
+ * 它缺失/为空时用 i18n 的两条计数模板拼一份，免得行上出现一条空副标题。
+ * 这是**兜底**，不是第二份文案实现 —— 正常路径永远用主进程的 `detail`。
+ */
+function fallbackDetail(allowCount: number, denyCount: number, locale: string): string {
+  const parts: string[] = []
+  if (allowCount > 0) parts.push(t(locale, 'activity.approval.allowed', { n: allowCount }))
+  if (denyCount > 0) parts.push(t(locale, 'activity.approval.denied', { n: denyCount }))
+  return parts.join(' · ')
+}
+
 /**
  * 审批行 ⇒ ApprovalRow。ts 不是有限数字、或没有可读 title ⇒ 丢行：主进程已经
- * 把文案算好了，这里**不**重新实现一遍（那条规则只许有一个实现点）。
+ * 把文案算好了（含聚合），这里**不**重新实现一遍（那条规则只许有一个实现点）。
+ * `grouped:false` 的老形状（无 decisions/无计数）退化成「一条决策」也照常显示。
  */
-function toApprovalRow(row: Record<string, unknown>): ApprovalRow | null {
+function toApprovalRow(row: Record<string, unknown>, locale: string): ApprovalRow | null {
   if (!isFiniteNum(row.ts)) return null
   const title = str(row.title)
   if (title.length === 0) return null
+  const decisions = toDecisions(row.decisions, row.ts, title, row.allow === true)
+  const allowFromDecisions = decisions.filter((d) => d.allow).length
+  const allowCount = isFiniteNum(row.allowCount) ? count(row.allowCount) : allowFromDecisions
+  const denyCount = isFiniteNum(row.denyCount) ? count(row.denyCount) : Math.max(0, decisions.length - allowFromDecisions)
   const sessionId = optStr(row.sessionId)
+  const runId = optStr(row.runId)
   const risk = optStr(row.risk)
-  const target = optStr(row.target)
   return {
+    id: optStr(row.id) ?? `approval:${row.ts}`,
     ts: row.ts,
-    toolName: str(row.toolName),
-    allow: row.allow === true,
+    allowCount,
+    denyCount,
     title,
-    detail: str(row.detail),
+    detail: str(row.detail).length > 0 ? str(row.detail) : fallbackDetail(allowCount, denyCount, locale),
+    decisions,
     ...(risk !== undefined ? { risk } : {}),
-    ...(target !== undefined ? { target } : {}),
     ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(runId !== undefined ? { runId } : {}),
   }
 }
 
@@ -206,6 +275,46 @@ function formatTs(ts: number, locale: string): string {
   }
 }
 
+/* @feed-pure-start —— 日期分节的两个纯函数（自检直接从源码里抠出来跑）*/
+/**
+ * 本地日历日的起点（00:00:00.000）。按**本地**时间切天，跨时区/夏令时都不会把
+ * 23:59 和 00:01 算成同一天。
+ */
+function feedDayStart(ts: number): number {
+  const d = new Date(ts)
+  d.setHours(0, 0, 0, 0)
+  return d.getTime()
+}
+
+/** 这是「今天」=(0)、「昨天」=(1)、还是更早（≥2）？负数（未来）也按今天算。 */
+function feedDayOffset(ts: number, now: number): number {
+  const dayMs = 24 * 60 * 60 * 1000
+  const diff = feedDayStart(now) - feedDayStart(ts)
+  return diff <= 0 ? 0 : Math.round(diff / dayMs)
+}
+
+/** 分节键（同一天的行落在同一节里）。 */
+function feedDayKey(ts: number): string {
+  const d = new Date(ts)
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+}
+/* @feed-pure-end */
+
+/**
+ * 分节标题：今天 / 昨天 / 具体日期（本地化）。所有文案都走 i18n 键，不在这里写死。
+ */
+function daySectionLabel(ts: number, now: number, locale: string): string {
+  const offset = feedDayOffset(ts, now)
+  if (offset === 0) return t(locale, 'activity.day.today')
+  if (offset === 1) return t(locale, 'activity.day.yesterday')
+  const code = /^zh(?:-|$)/i.test(String(locale ?? '')) ? 'zh-CN' : String(locale ?? '')
+  try {
+    return new Date(ts).toLocaleDateString(code || undefined)
+  } catch {
+    return new Date(ts).toLocaleDateString()
+  }
+}
+
 /**
  * 产物格式 ⇒ 文案键。必须覆盖 `main/artifact/schema.ts` 的 `ArtifactFormat` **全 12 个成员**
  * （document / word / spreadsheet / app / image / html / pdf / file / office / doc / sheet / deck），
@@ -250,58 +359,177 @@ function statusLabel(status: string, locale: string): string {
   return t(locale, key)
 }
 
-/** 「全部」视图里的一行：kind 决定渲染哪一支，key 保证 List 不重排。 */
+/** 「全部」视图里的一行：kind 决定渲染哪一支，key 保证列表不重排。 */
 type TimelineRow =
   | { key: string; ts: number; kind: 'usage'; event: EventRow }
   | { key: string; ts: number; kind: 'approval'; approval: ApprovalRow }
   | { key: string; ts: number; kind: 'artifact'; artifact: ArtifactRow }
 
-const TIME_STYLE: CSSProperties = {
-  flex: '0 0 auto',
-  fontSize: 12,
+/** 一天的分节（今天 / 昨天 / 日期）。 */
+interface FeedSection {
+  key: string
+  label: string
+  rows: TimelineRow[]
+}
+
+// ── Muse 式信息流的行内样式（no card / no border / no row background）──────────
+
+/** 一行的外框：图标块 + 文字列，左对齐、顶对齐，行间 ~24px。 */
+const FEED_ROW_STYLE: CSSProperties = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: 12,
+  width: '100%',
+  minWidth: 0,
+  padding: 0,
+  margin: '0 0 24px 0',
+  background: 'none',
+  border: 'none',
+}
+
+/** 可点 / 可展开的行：只给手型光标（没有底色、没有 hover 底）。 */
+const FEED_ROW_CLICKABLE_STYLE: CSSProperties = {
+  cursor: 'pointer',
+}
+
+/** 44×44、圆角 12 的图标块（subtle fill），顶对齐到标题第一行。 */
+const ICON_TILE_STYLE: CSSProperties = {
+  flex: '0 0 44px',
+  width: 44,
+  height: 44,
+  borderRadius: 12,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  fontSize: 20,
+  lineHeight: 1,
   color: 'var(--ft-text-secondary)',
-  fontVariantNumeric: 'tabular-nums',
-  whiteSpace: 'nowrap',
+  background: 'var(--ft-accent-muted)',
 }
 
-const LINE1_STYLE: CSSProperties = {
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
+/** 第 1 行：标题（主色、600、17px，可换行）。 */
+const TITLE_STYLE: CSSProperties = {
+  fontSize: 17,
+  fontWeight: 600,
+  lineHeight: 1.42,
   color: 'var(--ft-text)',
+  overflowWrap: 'anywhere',
 }
 
-const LINE2_STYLE: CSSProperties = {
+/** 第 2 行：副标题（次要色、15px，最多两行；意图 → 结果）。 */
+const SUBTITLE_STYLE: CSSProperties = {
+  fontSize: 15,
+  lineHeight: 1.42,
+  color: 'var(--ft-text-secondary)',
+  marginTop: 2,
+  display: '-webkit-box',
+  WebkitBoxOrient: 'vertical',
+  WebkitLineClamp: 2,
   overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-  fontSize: 11,
+  overflowWrap: 'anywhere',
+}
+
+/** 第 3 行：时间（13px、更暗、**左对齐在文字列里**，不右浮）。 */
+const TS_STYLE: CSSProperties = {
+  fontSize: 13,
+  lineHeight: 1.4,
+  color: 'var(--ft-text-muted)',
+  marginTop: 4,
+  textAlign: 'left',
+  fontVariantNumeric: 'tabular-nums',
+}
+
+/** 展开指示（chevron）：不占标题的宽度预算，靠右但不浮到行外。 */
+const CHEVRON_STYLE: CSSProperties = {
+  flex: '0 0 auto',
+  alignSelf: 'flex-start',
+  marginTop: 12,
+  fontSize: 12,
   color: 'var(--ft-text-muted)',
 }
 
-/** 两行行体（line 1 主句 / line 2 暗色元信息），右侧留时间位。 */
-function TwoLine(props: {
-  line1: string
-  line2: string
-  right?: JSX.Element | null
+/** 展开后的决策清单：缩进到文字列（图标块 44 + gap 12），没有边框/底色。 */
+const DECISIONS_STYLE: CSSProperties = {
+  margin: '-12px 0 24px 56px',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 8,
+}
+
+/** 一条决策：小勾/叉 + 句子（句子是主进程出的原文，不在这里拼）。 */
+const DECISION_ROW_STYLE: CSSProperties = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: 8,
+  fontSize: 14,
+  lineHeight: 1.42,
+  color: 'var(--ft-text-secondary)',
+}
+
+/** 日期分节标题：粗体 20px、左对齐、距本组第一行 ~24px。 */
+const DAY_HEADER_STYLE: CSSProperties = {
+  fontSize: 20,
+  fontWeight: 700,
+  lineHeight: 1.3,
+  color: 'var(--ft-text-title)',
+  textAlign: 'left',
+  margin: '24px 0 12px',
+}
+
+/**
+ * 一行信息流：图标块 + 三行文字（title / subtitle / timestamp），可点或可展开时
+ * 整行是 button 语义（Enter / Space 也触发），并给读屏 `aria-expanded`。
+ */
+function FeedRow(props: {
+  icon: JSX.Element
+  title: string
+  subtitle: string
+  ts: number
+  locale: string
   onClick?: () => void
-  clickable: boolean
-  line2Title?: string
+  /** 可展开的行（审批）：true 时画 chevron + aria-expanded。 */
+  expandable?: boolean
+  expanded?: boolean
+  /** 读屏用的一句话（含展开/收起动作）。 */
+  ariaLabel?: string
+  /** 悬停时 chevron 上的提示（「展开这 3 条审批」）。 */
+  hoverHint?: string
 }): JSX.Element {
+  const clickable = typeof props.onClick === 'function'
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (!clickable) return
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+      e.preventDefault()
+      props.onClick?.()
+    }
+  }
   return (
     <div
-      onClick={props.clickable ? props.onClick : undefined}
-      style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', minWidth: 0 }}
+      role={clickable ? 'button' : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      aria-expanded={props.expandable ? props.expanded === true : undefined}
+      aria-label={props.ariaLabel}
+      onClick={clickable ? props.onClick : undefined}
+      onKeyDown={clickable ? onKeyDown : undefined}
+      style={clickable ? { ...FEED_ROW_STYLE, ...FEED_ROW_CLICKABLE_STYLE } : FEED_ROW_STYLE}
     >
+      <div style={ICON_TILE_STYLE}>{props.icon}</div>
       <div style={{ flex: '1 1 auto', minWidth: 0 }}>
-        <div title={props.line1} style={LINE1_STYLE}>
-          {props.line1}
+        <div title={props.title} style={TITLE_STYLE}>
+          {props.title}
         </div>
-        <div title={props.line2Title ?? props.line2} style={LINE2_STYLE}>
-          {props.line2}
-        </div>
+        {props.subtitle.length > 0 ? (
+          <div title={props.subtitle} style={SUBTITLE_STYLE}>
+            {props.subtitle}
+          </div>
+        ) : null}
+        <div style={TS_STYLE}>{formatTs(props.ts, props.locale)}</div>
       </div>
-      {props.right ?? null}
+      {props.expandable ? (
+        <span title={props.hoverHint} aria-hidden="true" style={CHEVRON_STYLE}>
+          {props.expanded ? <DownOutlined /> : <RightOutlined />}
+        </span>
+      ) : null}
     </div>
   )
 }
@@ -316,6 +544,8 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
   const [loadError, setLoadError] = useState(false)
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState<ActivityFilter>('all')
+  /** 展开的审批组（键 = 行的 key）。默认全收起。 */
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set<string>())
 
   // 三路 IPC 各自独立：一路坏不拖累其它两路，只把 loadError 点亮。方法缺失（老
   // preload / harness 未补 mock）同样收敛成 ok:false，不崩。审批/记录都要带上
@@ -326,7 +556,7 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
       const api = window.api
       const [us, ap, ar] = await Promise.all([
         readActivity(() => api.activityUsage({ locale }), toEventRow),
-        readActivity(() => api.activityApprovals({ locale }), toApprovalRow),
+        readActivity(() => api.activityApprovals({ locale }), (row) => toApprovalRow(row, locale)),
         readActivity(() => api.activityArtifacts(), toArtifactRow),
       ])
       if (!alive) return
@@ -348,12 +578,7 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
   const visible = useMemo<TimelineRow[]>(() => {
     const merged: TimelineRow[] = [
       ...events.map((row) => ({ key: `usage:${row.id}`, ts: row.ts, kind: 'usage' as const, event: row })),
-      ...approvals.map((row) => ({
-        key: `approval:${row.ts}:${row.toolName}`,
-        ts: row.ts,
-        kind: 'approval' as const,
-        approval: row,
-      })),
+      ...approvals.map((row) => ({ key: `approval:${row.id}`, ts: row.ts, kind: 'approval' as const, approval: row })),
       ...artifacts.map((row) => ({ key: `artifact:${row.id}`, ts: row.ts, kind: 'artifact' as const, artifact: row })),
     ]
     if (filter !== 'all') return merged.filter((row) => row.kind === filter)
@@ -361,95 +586,131 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
     return merged
   }, [events, approvals, artifacts, filter])
 
-  const kindTag = (kind: TimelineRow['kind']): JSX.Element | null => {
-    if (filter !== 'all') return null
-    const key =
-      kind === 'usage' ? 'activity.kind.event' : kind === 'approval' ? 'activity.kind.approval' : 'activity.kind.artifact'
-    return (
-      <span style={{ flex: '0 0 auto', fontSize: 11, color: 'var(--ft-text-muted)' }}>{t(locale, key)}</span>
-    )
+  /** 把（已按 ts 倒序的）行切成「今天 / 昨天 / 日期」分节。 */
+  const sections = useMemo<FeedSection[]>(() => {
+    const now = Date.now()
+    const out: FeedSection[] = []
+    for (const row of visible) {
+      const key = feedDayKey(row.ts)
+      const last = out.length > 0 ? out[out.length - 1] : undefined
+      if (last && last.key === key) {
+        last.rows.push(row)
+        continue
+      }
+      out.push({ key, label: daySectionLabel(row.ts, now, locale), rows: [row] })
+    }
+    return out
+  }, [visible, locale])
+
+  /** 展开/收起一个审批组（同一个 key 反复点就是切换）。 */
+  const toggleExpanded = (key: string): void => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
   }
 
-  /** 记录行：line 1 = 主进程出的成品句子；line 2 = 计数（请求数 / 产物数）。 */
-  const renderEventRow = (row: EventRow): JSX.Element => {
+  /** 记录行：title = 主进程出的成品句子；subtitle = 计数（请求数 / 产物数）。 */
+  const renderEventRow = (row: EventRow, key: string): JSX.Element => {
     const parts = [t(locale, 'activity.event.requests', { n: row.messageCount })]
     if (row.artifactCount > 0) parts.push(t(locale, 'activity.event.artifacts', { n: row.artifactCount }))
     return (
-      <List.Item>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', minWidth: 0 }}>
-          {kindTag('usage')}
-          <div style={{ flex: '1 1 auto', minWidth: 0 }}>
-            <TwoLine
-              line1={row.summary}
-              line2={parts.join(' · ')}
-              right={<span style={TIME_STYLE}>{formatTs(row.ts, locale)}</span>}
-              clickable={false}
-            />
-          </div>
-        </div>
-      </List.Item>
+      <FeedRow
+        key={key}
+        icon={<ThunderboltOutlined />}
+        title={row.summary}
+        subtitle={parts.join(' · ')}
+        ts={row.ts}
+        locale={locale}
+      />
     )
   }
 
-  /** 审批行：line 1 = 人话句子；line 2 = 模式 · 原因(/风险)；右侧允许/拒绝 + 时间。 */
-  const renderApprovalRow = (row: ApprovalRow): JSX.Element => (
-    <List.Item>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', minWidth: 0 }}>
-        {kindTag('approval')}
-        <div style={{ flex: '1 1 auto', minWidth: 0 }}>
-          <TwoLine
-            line1={row.title}
-            line2={row.risk ? `${row.detail} · ${row.risk}` : row.detail}
-            clickable={false}
-            right={
-              <>
-                <Tag color={row.allow ? 'green' : 'red'} style={{ flex: '0 0 auto', marginInlineEnd: 0 }}>
-                  {t(locale, row.allow ? 'activity.approved' : 'activity.denied')}
-                </Tag>
-                <span style={TIME_STYLE}>{formatTs(row.ts, locale)}</span>
-              </>
-            }
-          />
-        </div>
+  /**
+   * 审批行：title = 组的主导决策文案；subtitle = 计数（允许 3 项 · 拒绝 1 项，可带风险句）。
+   * 可展开：点行/Enter/Space 切换 decisions[] 的逐条句子；**没有新 IPC**。
+   */
+  const renderApprovalRow = (row: ApprovalRow, key: string): JSX.Element => {
+    const expandable = row.decisions.length > 0
+    const expanded = expandedKeys.has(key)
+    const subtitle = row.risk ? `${row.detail} · ${row.risk}` : row.detail
+    return (
+      <div key={key}>
+        <FeedRow
+          icon={<SafetyCertificateOutlined />}
+          title={row.title}
+          subtitle={subtitle}
+          ts={row.ts}
+          locale={locale}
+          expandable={expandable}
+          expanded={expanded}
+          ariaLabel={`${row.title} · ${
+            expanded
+              ? t(locale, 'activity.approval.collapse', { n: row.decisions.length })
+              : t(locale, 'activity.approval.expand', { n: row.decisions.length })
+          }`}
+          hoverHint={expanded ? t(locale, 'activity.approval.collapse', { n: row.decisions.length }) : t(locale, 'activity.approval.expand', { n: row.decisions.length })}
+          onClick={expandable ? () => toggleExpanded(key) : undefined}
+        />
+        {expanded && expandable ? (
+          <div style={DECISIONS_STYLE} role="list">
+            {row.decisions.map((d, i) => (
+              <div key={`${key}:${d.ts}:${i}`} role="listitem" style={DECISION_ROW_STYLE}>
+                <span
+                  aria-hidden="true"
+                  style={{ flex: '0 0 auto', marginTop: 2, color: d.allow ? 'var(--ft-focus)' : 'var(--ft-text-muted)' }}
+                >
+                  {d.allow ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
+                </span>
+                <span style={{ flex: '1 1 auto', minWidth: 0 }}>
+                  {d.title}
+                  <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--ft-text-muted)' }}>
+                    {t(locale, d.allow ? 'activity.approved' : 'activity.denied')}
+                  </span>
+                </span>
+                <span style={{ flex: '0 0 auto', fontSize: 12, color: 'var(--ft-text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                  {formatTs(d.ts, locale)}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </div>
-    </List.Item>
-  )
+    )
+  }
 
   /**
-   * 产物行：line 1 = 这是什么（标题）；line 2 = 格式 · 状态（死链时说明原因）。
+   * 产物行：title = 这是什么（标题）；subtitle = 格式 · 状态（死链时说明原因）。
    * 只有 `exists === true` 且拿到出口时才可点；否则整行是**死文本**（不变手型、
    * 不挂 onClick），点了也不会跳会话或开面板。
    */
-  const renderArtifactRow = (row: ArtifactRow): JSX.Element => {
+  const renderArtifactRow = (row: ArtifactRow, key: string): JSX.Element => {
     const clickable = row.exists === true && Boolean(onOpenArtifact)
     const name = row.title.trim().length > 0 ? row.title : t(locale, 'activity.noTarget')
     const meta = row.exists
       ? `${formatLabel(row.format, locale)} · ${statusLabel(row.status, locale)}`
       : `${formatLabel(row.format, locale)} · ${t(locale, 'activity.artifact.missing')}`
     return (
-      <List.Item style={clickable ? { cursor: 'pointer' } : undefined}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', minWidth: 0 }}>
-          {kindTag('artifact')}
-          <div style={{ flex: '1 1 auto', minWidth: 0 }}>
-            <TwoLine
-              line1={name}
-              line2={meta}
-              clickable={clickable}
-              onClick={() => onOpenArtifact?.(row.artifactId, row.sessionId)}
-              right={<span style={TIME_STYLE}>{formatTs(row.ts, locale)}</span>}
-            />
-          </div>
-        </div>
-      </List.Item>
+      <FeedRow
+        key={key}
+        icon={<FileTextOutlined />}
+        title={name}
+        subtitle={meta}
+        ts={row.ts}
+        locale={locale}
+        {...(clickable ? { onClick: () => onOpenArtifact?.(row.artifactId, row.sessionId) } : {})}
+      />
     )
   }
 
   const renderRow = (row: TimelineRow): JSX.Element =>
     row.kind === 'usage'
-      ? renderEventRow(row.event)
+      ? renderEventRow(row.event, row.key)
       : row.kind === 'approval'
-        ? renderApprovalRow(row.approval)
-        : renderArtifactRow(row.artifact)
+        ? renderApprovalRow(row.approval, row.key)
+        : renderArtifactRow(row.artifact, row.key)
 
   return (
     <div className="ft-auto-panel">
@@ -505,7 +766,14 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
               />
             )
           ) : (
-            <List size="small" rowKey="key" dataSource={visible} renderItem={renderRow} />
+            <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+              {sections.map((section) => (
+                <section key={section.key} style={{ width: '100%' }}>
+                  <div style={DAY_HEADER_STYLE}>{section.label}</div>
+                  {section.rows.map(renderRow)}
+                </section>
+              ))}
+            </div>
           )}
         </div>
       </div>

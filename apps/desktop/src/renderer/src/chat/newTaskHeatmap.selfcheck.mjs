@@ -12,11 +12,18 @@
  * session hero that the sidebar `+` actually opens (MessageList). Both render the SAME
  * shared wrapper (`chat/HeroHeatmap.tsx`), otherwise the size styling drifts.
  *
+ * QA-174 §2: the wrapper stopped carrying an inline `transform: scale(.8)`; a transform
+ * keeps the untransformed 249px of layout height reserved, so the hero overflowed and the
+ * title was clipped above the fold at 800x560. The size/scale contract now lives in the
+ * `.ft-hero-heatmap` rule in App.css (`zoom: var(--ft-hero-hm-scale)`), and HeroHeatmap
+ * only opts into that class. The pin below was moved with it — one assertion replaced,
+ * none deleted (see heroAboveFold.selfcheck.mjs for the layout-height proof).
+ *
  * Plain node, source-string assertions only:
  *   node apps/desktop/src/renderer/src/chat/newTaskHeatmap.selfcheck.mjs
  *
  * Gates:
- *   1. `HeroHeatmap` exists once and owns the agreed size-only wrapper style.
+ *   1. `HeroHeatmap` exists once and owns the agreed size-only wrapper contract.
  *   2. NewTaskPage mounts it below the composer, as the last block of the page.
  *   3. MessageList's empty-hero branch mounts it too (the sidebar `+` path), while the
  *      history-preview empty state does not.
@@ -34,6 +41,7 @@ const listSrc = read('MessageList.tsx')
 const heroSrc = read('HeroHeatmap.tsx')
 const heatSrc = read('TaskHeatmap.tsx')
 const activitySrc = read('../activity/ActivityPage.tsx')
+const cssSrc = read('../App.css').replace(/\/\*[\s\S]*?\*\//g, '')
 
 let passed = 0
 function check(name, cond, detail) {
@@ -53,11 +61,26 @@ const tagAt = (src, at) => (at > 0 ? src.slice(at, src.indexOf('/>', at) + 2) : 
 check('chat/HeroHeatmap.tsx imports TaskHeatmap from ./TaskHeatmap', /import \{ TaskHeatmap \} from '\.\/TaskHeatmap'/.test(heroSrc))
 check('HeroHeatmap is a component taking only `locale`', /export function HeroHeatmap\(\{ locale \}: \{ locale: string \}\)/.test(heroSrc))
 check('HeroHeatmap renders <TaskHeatmap locale={locale} />', /<TaskHeatmap locale=\{locale\} \/>/.test(heroSrc))
+const wrapBody = /\.ft-hero-heatmap\s*\{([^}]*)\}/.exec(cssSrc)?.[1] ?? ''
 check(
-  'the size-only wrapper style lives in HeroHeatmap (maxWidth 720 / margin 24px auto 0 / opacity .85 / scale .8 / origin top center)',
-  ['maxWidth: 720', "margin: '24px auto 0'", 'opacity: 0.85', "transform: 'scale(.8)'", "transformOrigin: 'top center'"].every((s) => heroSrc.includes(s)),
+  'HeroHeatmap opts into the single shared wrapper class (`.ft-hero-heatmap`)',
+  /className="ft-hero-heatmap"/.test(heroSrc),
+  heroSrc.slice(heroSrc.indexOf('<div')),
 )
-check('no page re-declares the size wrapper (single source of truth)', !pageSrc.includes('scale(.8)') && !listSrc.includes('scale(.8)'))
+check(
+  'the size-only wrapper style lives in App.css `.ft-hero-heatmap` (max-width 720 / margin auto / opacity .85 / zoom var(--ft-hero-hm-scale))',
+  /(?:^|;)\s*max-width\s*:\s*720px/.test(wrapBody) &&
+    /(?:^|;)\s*margin\s*:[^;]*auto/.test(wrapBody) &&
+    /(?:^|;)\s*opacity\s*:\s*0?\.85/.test(wrapBody) &&
+    /(?:^|;)\s*zoom\s*:\s*var\(\s*--ft-hero-hm-scale\s*\)/.test(wrapBody) &&
+    /--ft-hero-hm-scale\s*:\s*0?\.8/.test(wrapBody),
+  wrapBody.replace(/\s+/g, ' ').trim(),
+)
+check(
+  'the wrapper no longer rescales with a bare transform (it would keep reserving the old height)',
+  !/(?:^|;)\s*transform\s*:\s*scale/.test(wrapBody) && !/transform\s*:\s*['"]scale\(/.test(heroSrc),
+)
+check('no page re-declares the wrapper/scale (single source of truth)', !pageSrc.includes('scale(.8)') && !listSrc.includes('scale(.8)'))
 
 // ── 2. NewTaskPage mount ─────────────────────────────────────────────────────
 check('NewTaskPage imports HeroHeatmap from ./HeroHeatmap', /import \{ HeroHeatmap \} from '\.\/HeroHeatmap'/.test(pageSrc))

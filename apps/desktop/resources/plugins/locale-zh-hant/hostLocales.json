@@ -443,7 +443,7 @@
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
-    "activity.kind.usage": "記錄",
+    "activity.kind.usage": "事件",
     "activity.usage.artifacts": "做了 {n} 份產物",
     "activity.usage.browsed": "瀏覽過這個對話",
     "chat.projectNoneHint": "不綁定目錄：Agent 在你給的工作區裡自由讀寫",
@@ -452,7 +452,7 @@
     "activity.kind.artifact": "產物",
     "activity.event.requests": "{n} 次請求",
     "activity.event.artifacts": "產出 {n} 份產物",
-    "activity.artifact.missing": "已失效（檔案或會話不在了）",
+    "activity.artifact.missing": "已失效",
     "activity.artifact.format.file": "檔案",
     "activity.artifact.format.html": "網頁",
     "activity.artifact.format.image": "圖片",
@@ -464,6 +464,14 @@
     "activity.artifact.status.draft": "草稿",
     "activity.artifact.status.final": "定稿",
     "activity.noTarget": "某個檔案",
-    "activity.openArtifact": "打開產物"
+    "activity.openArtifact": "打開產物",
+    "activity.day.today": "今天",
+    "activity.day.yesterday": "昨天",
+    "activity.approval.expand": "展開這 {n} 條審批",
+    "activity.approval.collapse": "收起這 {n} 條審批",
+    "activity.approval.allowed": "允許 {n} 項",
+    "activity.approval.denied": "拒絕 {n} 項",
+    "activity.approval.groupTitle": "批准了 {n} 項操作",
+    "activity.approval.groupTitleMixed": "處理了 {n} 項操作"
   }
 }

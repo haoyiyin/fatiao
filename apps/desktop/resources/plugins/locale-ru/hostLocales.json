@@ -443,7 +443,7 @@
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
-    "activity.kind.usage": "Записи",
+    "activity.kind.usage": "События",
     "activity.usage.artifacts": "Создано материалов: {n}",
     "activity.usage.browsed": "Просмотр этого чата",
     "chat.projectNoneHint": "Без папки: агент работает в любом месте рабочей области",
@@ -452,7 +452,7 @@
     "activity.kind.artifact": "Результаты",
     "activity.event.requests": "Запросов: {n}",
     "activity.event.artifacts": "Результатов: {n}",
-    "activity.artifact.missing": "Недоступно (файл или чат удалён)",
+    "activity.artifact.missing": "Недоступно",
     "activity.artifact.format.file": "Файл",
     "activity.artifact.format.html": "Веб-страница",
     "activity.artifact.format.image": "Изображение",
@@ -464,6 +464,14 @@
     "activity.artifact.status.draft": "Черновик",
     "activity.artifact.status.final": "Готово",
     "activity.noTarget": "некоторый файл",
-    "activity.openArtifact": "Открыть результат"
+    "activity.openArtifact": "Открыть результат",
+    "activity.day.today": "Сегодня",
+    "activity.day.yesterday": "Вчера",
+    "activity.approval.expand": "Показать эти решения ({n})",
+    "activity.approval.collapse": "Скрыть эти решения ({n})",
+    "activity.approval.allowed": "Разрешено {n}",
+    "activity.approval.denied": "Отклонено {n}",
+    "activity.approval.groupTitle": "Одобрено действий: {n}",
+    "activity.approval.groupTitleMixed": "Обработано действий: {n}"
   }
 }

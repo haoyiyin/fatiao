@@ -182,7 +182,10 @@ try {
 
     const h = reRegister(() => root)
 
-    const callA = await h.get('activity:approvals')(trustedEvent, undefined)
+    // QA-174 §3c: `activity:approvals` now collapses one run's decisions into one row by
+    // default. These two assertions pin the LEGACY flat shape, so they ask for it explicitly
+    // (`grouped: false`); the grouped shape has its own assertions below.
+    const callA = await h.get('activity:approvals')(trustedEvent, { grouped: false })
     check('① approvals ok:true', callA?.ok === true, JSON.stringify(callA))
     check('① approvals 的值是 {items:[…]}（不是裸数组）', Array.isArray(callA?.value?.items) && !Array.isArray(callA?.value), JSON.stringify(callA?.value))
     check('① approvals 端到端两条，最新在前（ts=2000 先）', callA?.value?.items?.length === 2 && callA.value.items[0].ts === 2000 && callA.value.items[1].ts === 1000, JSON.stringify(callA?.value?.items))
@@ -205,7 +208,7 @@ try {
       callA?.value?.items?.[1]?.detail?.startsWith('rules') === true,
       JSON.stringify(callA?.value?.items?.[1]?.detail),
     )
-    const enCall = await h.get('activity:approvals')(trustedEvent, { locale: 'en' })
+    const enCall = await h.get('activity:approvals')(trustedEvent, { locale: 'en', grouped: false })
     // lane D：title 现在是一句自然语句（「Ran the bash command」/「Blocked writing to a file」），
     // 不再是「Allowed File access」。断言改成「成句 + 英文 + 拒绝行以 Blocked 开头」。
     check(

@@ -443,7 +443,7 @@
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
-    "activity.kind.usage": "記録",
+    "activity.kind.usage": "イベント",
     "activity.usage.artifacts": "成果物を{n}件作成",
     "activity.usage.browsed": "この会話を閲覧",
     "chat.projectNoneHint": "フォルダ未指定：エージェントはワークスペース内のどこでも読み書きします",
@@ -452,7 +452,7 @@
     "activity.kind.artifact": "成果物",
     "activity.event.requests": "{n} 回のリクエスト",
     "activity.event.artifacts": "成果物 {n} 件",
-    "activity.artifact.missing": "無効（ファイルまたは会話が存在しません）",
+    "activity.artifact.missing": "無効",
     "activity.artifact.format.file": "ファイル",
     "activity.artifact.format.html": "Web ページ",
     "activity.artifact.format.image": "画像",
@@ -464,6 +464,14 @@
     "activity.artifact.status.draft": "下書き",
     "activity.artifact.status.final": "確定",
     "activity.noTarget": "あるファイル",
-    "activity.openArtifact": "成果物を開く"
+    "activity.openArtifact": "成果物を開く",
+    "activity.day.today": "今日",
+    "activity.day.yesterday": "昨日",
+    "activity.approval.expand": "この {n} 件の承認を表示",
+    "activity.approval.collapse": "この {n} 件の承認を隠す",
+    "activity.approval.allowed": "許可 {n} 件",
+    "activity.approval.denied": "拒否 {n} 件",
+    "activity.approval.groupTitle": "{n} 件の操作を承認しました",
+    "activity.approval.groupTitleMixed": "{n} 件の操作を処理しました"
   }
 }

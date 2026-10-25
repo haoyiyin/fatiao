@@ -443,7 +443,7 @@
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
-    "activity.kind.usage": "Registros",
+    "activity.kind.usage": "Eventos",
     "activity.usage.artifacts": "Hizo {n} artefacto(s)",
     "activity.usage.browsed": "Visitó esta conversación",
     "chat.projectNoneHint": "Sin carpeta: el agente trabaja en cualquier parte de tu espacio",
@@ -452,7 +452,7 @@
     "activity.kind.artifact": "Entregables",
     "activity.event.requests": "{n} solicitudes",
     "activity.event.artifacts": "{n} entregables",
-    "activity.artifact.missing": "No disponible (el archivo o la conversación ya no existe)",
+    "activity.artifact.missing": "No disponible",
     "activity.artifact.format.file": "Archivo",
     "activity.artifact.format.html": "Página web",
     "activity.artifact.format.image": "Imagen",
@@ -464,6 +464,14 @@
     "activity.artifact.status.draft": "Borrador",
     "activity.artifact.status.final": "Final",
     "activity.noTarget": "un archivo",
-    "activity.openArtifact": "Abrir entregable"
+    "activity.openArtifact": "Abrir entregable",
+    "activity.day.today": "Hoy",
+    "activity.day.yesterday": "Ayer",
+    "activity.approval.expand": "Mostrar estas decisiones ({n})",
+    "activity.approval.collapse": "Ocultar estas decisiones ({n})",
+    "activity.approval.allowed": "Permitido {n}",
+    "activity.approval.denied": "Denegado {n}",
+    "activity.approval.groupTitle": "Se aprobaron {n} acciones",
+    "activity.approval.groupTitleMixed": "Se gestionaron {n} acciones"
   }
 }

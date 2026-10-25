@@ -216,11 +216,18 @@ body,
   height: 100%;
   min-width: 0;
   overflow: hidden;
-  padding-right: var(--ft-overlay-w, 0px);
+  /* QA-174 §4 — the chat column (composer included) keeps a hard floor of 420px
+     (CHAT_COLUMN_MIN_PX in layout/overlayClamp.ts; this is the only place the value is
+     declared, so App.css and the JS clamp can never disagree). The overlay reserves at
+     most `host - 420px`: past that the handle stops moving the chat and the overlay just
+     keeps its own width. This is the load-bearing half — the handle is absolutely
+     positioned inside the host, so a state-only clamp cannot see the window size. */
+  --ft-chat-min: 420px;
+  padding-right: min(var(--ft-overlay-w, 0px), calc(100% - var(--ft-chat-min)));
 }
 [dir='rtl'] .ft-chat-host {
   padding-right: 0;
-  padding-left: var(--ft-overlay-w, 0px);
+  padding-left: min(var(--ft-overlay-w, 0px), calc(100% - var(--ft-chat-min)));
 }
 .ft-output-overlay {
   position: absolute;
@@ -231,6 +238,11 @@ body,
   display: flex;
   flex-direction: column;
   min-width: 0;
+  /* Same 420px chat-column floor as .ft-chat-host's padding (the var is inherited from
+     the host): the panel can never be wider than `host - 420px`, so a 100%-wide overlay
+     cannot eat the composer. `.ft-shell-expanded` opt out below — there the overlay IS
+     the chat surface. */
+  max-width: calc(100% - var(--ft-chat-min));
   background: var(--ft-bg-canvas);
   box-shadow: -8px 0 24px rgba(0, 0, 0, 0.08);
   border-left: var(--ft-border);
@@ -767,24 +779,36 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  /* Same safe centring as `.ft-new-task .ft-hero` (see the comment there):
+     `justify-content: center` starts a taller-than-box child ABOVE the top edge of
+     this scroll container (measured: title top -49 at 800x560) and scrollTop cannot
+     go negative, so the heading became unreachable. `margin: auto` on the first/last
+     child centres while it fits and falls back to top-aligned scrolling once it does not. */
+  justify-content: flex-start;
   text-align: center;
-  padding: 24px 16px 48px;
-  gap: 12px;
+  padding: 16px 16px 12px;
+  gap: 8px;
+}
+.ft-hero > :first-child {
+  margin-top: auto;
+}
+.ft-hero > :last-child {
+  margin-bottom: auto;
 }
 .ft-hero-title {
   margin: 0;
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 600;
+  line-height: 1.25;
   color: var(--ft-text-title);
   letter-spacing: -0.02em;
 }
 .ft-hero-sub {
   margin: 0;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--ft-text-secondary);
-  max-width: 360px;
-  line-height: 1.6;
+  max-width: 600px;
+  line-height: 1.45;
 }
 .ft-hero-chips {
   display: flex;
@@ -1231,12 +1255,13 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex-direction: column;
   align-items: stretch;
   width: 100%;
-  padding: 24px 0 0;
+  padding: 12px 0 12px;
   min-height: 0;
 }
 .ft-new-task .ft-hero {
   width: 100%;
-  padding: 0 16px 24px;
+  padding: 0 16px 8px;
+  gap: 8px;
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
@@ -1518,18 +1543,12 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   padding: 0;
   justify-content: center;
 }
-/* A9: keyboard focus was invisible on the composer, the paperclip and Send
-   (antd sets outline: none). :focus-visible keeps mouse clicks quiet.
-   The composer body is a contenteditable chip-input div in chat and a
-   textarea in other surfaces — cover both by class, not by tag. */
-.ft-composer-card .ft-composer-input:focus-visible,
-.ft-composer-card .ft-composer-chip-input:focus-visible,
-.ft-composer-card .ft-composer-send.ant-btn:focus-visible,
-.ft-composer-card .ft-composer-upload-corner.ant-btn:focus-visible {
-  outline: 2px solid var(--ft-focus);
-  outline-offset: 2px;
-  border-radius: var(--ft-radius-sm);
-}
+/* A9/QA-174 §1: the composer focus ring lives in exactly ONE place — the
+   modality-guarded block further down (`:root[data-input-modality='keyboard']`).
+   There used to be an unguarded copy right here; Chromium 152 / Electron makes
+   :focus-visible true for a plain pointer click on a contenteditable, so any
+   unguarded copy re-painted the ring on mouse clicks and defeated the guard.
+   Do not reintroduce a :focus-visible ring here — add the target to that block. */
 .ft-composer-bottom-left-top {
   display: flex;
   align-items: center;
@@ -2403,6 +2422,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 .ft-shell-expanded .ft-output-overlay {
   width: 100% !important;
+  /* Expanded mode replaces the chat with the artifact surface, so the 420px chat-column
+     floor (`.ft-output-overlay`'s max-width, QA-174 §4) must not clamp it. */
+  max-width: none;
 }
 .ft-shell-expanded .ft-output {
   width: 100%;
@@ -3593,10 +3615,31 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 [contenteditable]:focus {
   outline: none;
 }
-.ft-composer-card :focus-visible,
-[contenteditable]:focus-visible {
+/* QA-174 §1: Chromium 152 / Electron 44 上，真实鼠标点击 contenteditable 也会
+   :focus-visible=true，程序化 el.focus() 同样如此，所以这条规则必须再挂一个
+   「上一次输入模态」条件：只有键盘导航（Tab / 方向键）之后才画环，指针手势与
+   程序化聚焦都不画。`data-input-modality` 由 chat/inputModality.ts 写在 <html> 上。
+
+   这是 composer 环的**唯一**一处定义（A9 那条未加限定、会在鼠标点击时重新画环的
+   副本已删除）。四个目标显式列出来，别只依赖 `.ft-composer-card :focus-visible`
+   那条通配：通配一旦被收窄，显式这几条还能兜住。 */
+:root[data-input-modality='keyboard'] .ft-composer-card :focus-visible,
+:root[data-input-modality='keyboard'] [contenteditable]:focus-visible,
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-input:focus-visible,
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-chip-input:focus-visible,
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-send.ant-btn:focus-visible,
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-upload-corner.ant-btn:focus-visible {
   outline: 2px solid var(--ft-focus);
   outline-offset: 2px;
+}
+/* 圆角单独一条、同样带键盘限定：环贴着圆角才不方，但 `border-radius` 绝不能挂在
+   上面那条通配上 —— 那会顺带把卡片里其它可聚焦控件（权限 / 项目 / 模型选择器）
+   在键盘聚焦时改成 8px 圆角，聚焦/失焦各跳一次形。 */
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-input:focus-visible,
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-chip-input:focus-visible,
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-send.ant-btn:focus-visible,
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-upload-corner.ant-btn:focus-visible {
+  border-radius: var(--ft-radius-sm);
 }
 .ft-composer-card .ft-composer-chip-input {
   min-height: 88px;
@@ -4023,6 +4066,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 [dir='rtl'] .ft-output-overlay {
   left: 0;
   right: auto;
+  /* The chat-column floor is mirrored too: `calc(100% - …)` is direction-independent,
+     but the rule is declared here so an RTL-only max-width override can never drop it. */
+  max-width: calc(100% - var(--ft-chat-min));
   border-left: none;
   border-right: var(--ft-border);
   box-shadow: 8px 0 24px rgba(0, 0, 0, 0.08);
@@ -4237,4 +4283,95 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 .ft-heatmap-legend-label {
   font-size: 10px;
+}
+
+/* ── Hero above the fold (QA-174 §2) ─────────────────────────────────────────────
+   The hero (NewTaskPage mount + MessageList's empty-session mount) must show its
+   title, subtitle and the WHOLE usage heatmap without scrolling at 800x560, with the
+   composer still fully visible. Two things were wrong:
+
+   1. The heatmap wrapper scaled with a bare `transform: scale(.8)`, which paints
+      smaller but keeps reserving the untransformed 249px of layout height, so the
+      hero overflowed by that much. The wrapper now uses `zoom`, which shrinks the
+      LAYOUT box too. ONE knob drives it — `--ft-hero-hm-scale` — declared here and
+      nowhere else.
+   2. The hero's own vertical metrics (padding/gap/type) are too generous for a 560px
+      window; the @media (max-height: 700px) block at the end trims them.
+
+   `.ft-hero-heatmap` is the shared wrapper in chat/HeroHeatmap.tsx (both hero mounts
+   render it). ActivityPage keeps its own unscaled `.ft-heatmap`. */
+.ft-hero-heatmap {
+  --ft-hero-hm-scale: 0.8;
+  width: 100%;
+  max-width: 720px;
+  margin: 12px auto 0;
+  opacity: 0.85;
+  /* `zoom`, NOT `transform`: a transform would not shrink the reserved layout height. */
+  zoom: var(--ft-hero-hm-scale);
+}
+.ft-hero .ft-heatmap,
+.ft-new-task .ft-heatmap {
+  padding: 16px 22px 12px;
+  margin: 4px auto 0;
+}
+.ft-hero .ft-heatmap-stats,
+.ft-new-task .ft-heatmap-stats {
+  margin: 0 0 12px;
+  padding: 0 0 10px;
+}
+.ft-hero .ft-heatmap-foot,
+.ft-new-task .ft-heatmap-foot {
+  margin-top: 10px;
+}
+/* Short windows (the 800x560 minimum): one more notch of compression so the title,
+   subtitle and the full heatmap stay above the fold without scrolling. */
+@media (max-height: 700px) {
+  .ft-hero-heatmap {
+    --ft-hero-hm-scale: 0.62;
+  }
+  .ft-hero {
+    padding: 8px 16px 6px;
+    gap: 4px;
+  }
+  .ft-hero-title {
+    font-size: 20px;
+  }
+  .ft-hero-sub {
+    font-size: 12px;
+    line-height: 1.35;
+    max-width: 640px;
+    /* A 3-line subtitle (long locale) must not push the heatmap below the fold. */
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+  }
+  .ft-new-task {
+    padding: 8px 0 8px;
+  }
+  .ft-new-task .ft-hero {
+    padding: 0 16px 4px;
+    gap: 4px;
+  }
+  .ft-hero .ft-heatmap,
+  .ft-new-task .ft-heatmap {
+    padding: 8px 14px 6px;
+  }
+  .ft-hero .ft-heatmap-stats,
+  .ft-new-task .ft-heatmap-stats {
+    margin: 0 0 6px;
+    padding: 0 0 4px;
+  }
+  .ft-hero .ft-heatmap-stat,
+  .ft-new-task .ft-heatmap-stat {
+    padding: 0 10px;
+  }
+  .ft-hero .ft-heatmap-stat-value,
+  .ft-new-task .ft-heatmap-stat-value {
+    font-size: 15px;
+  }
+  .ft-hero .ft-heatmap-foot,
+  .ft-new-task .ft-heatmap-foot {
+    margin-top: 4px;
+  }
 }

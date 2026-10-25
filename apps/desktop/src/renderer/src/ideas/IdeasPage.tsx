@@ -31,7 +31,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, App, Button, Card, Empty, Spin, Typography } from 'antd'
-import { CloseOutlined } from '@ant-design/icons'
+import { CloseOutlined, SendOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { mapIdeasEvidence, type IdeaEvidenceRow } from './ideasEvidence'
@@ -426,16 +426,19 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
                   <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>{why}</span>
                   {renderEvidence(rows)}
                 </div>
-                {/* 第 3 行：试试（直接发） */}
+                {/* 第 3 行：试试（直接发）—— QA-174 §5：纯图标按钮，
+                    文案「试试」同时作为 aria-label 与 title（tooltip），
+                    点击链路不变（仍是 onTry?.(prompt)），按钮里没有文本节点。 */}
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <Button
                     size="small"
                     type="primary"
+                    icon={<SendOutlined />}
+                    aria-label={t(locale, 'ideas.try')}
+                    title={t(locale, 'ideas.try')}
                     disabled={!canTry}
                     onClick={canTry ? () => onTry?.(prompt) : undefined}
-                  >
-                    {t(locale, 'ideas.try')}
-                  </Button>
+                  />
                 </div>
               </div>
             </Card>

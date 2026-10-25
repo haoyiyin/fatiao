@@ -26,6 +26,7 @@ import { readAutomationRuns, type AutomationRow } from './activity/automationRun
 import { buildEventRows, type ActivityEventRow } from './activity/events'
 import { buildArtifactRows, type ActivityArtifactRow } from './activity/artifacts'
 import { approvalCopy, type ApprovalCopy } from './activity/approvalCopy'
+import { groupApprovalRows, type ApprovalGroupRow } from './activity/approvalGroups'
 
 // ── Result types ──
 // 照 sessionIpc.ts:56-68 的形状（那边是文件私有、没有导出，所以这里同样自带一份，
@@ -53,12 +54,24 @@ const ActivityParamsSchema = z.object({
  */
 const ApprovalsParamsSchema = ActivityParamsSchema.extend({
   locale: z.string().max(16).optional(),
+  /**
+   * QA-174 §3c：默认 **true** ⇒ 同一次 run（或同会话 10 分钟窗口）的审批塌成一行。
+   * `false` 保留旧的逐条形状，老调用方与排障路径一行不用改。
+   */
+  grouped: z.boolean().optional(),
 })
 /** 事件行也带成品句子（「让 Fatiao …（12 次请求）」），同样收 locale。 */
 const UsageParamsSchema = ApprovalsParamsSchema
 
 /** 一行审批审计 = 审计原字段 + 人话化的三段（title 一定有，detail 一定有）。 */
 type ApprovalRowWithCopy = ApprovalAuditRow & ApprovalCopy
+
+/**
+ * activity:approvals 的返回行：默认是**组行**（QA-174 §3c「一个意图一行」），
+ * 传 `{ grouped: false }` 时退回逐条审计行（旧形状，给老消费者/排障用）。
+ * 两形状都带 title/detail，渲染端只排版。
+ */
+type ApprovalItem = ApprovalGroupRow | ApprovalRowWithCopy
 
 /** zh*（zh、zh-CN、zh-hant…）读 zh，其余读 en（与 i18n.ts 的底表规则一致）。 */
 function copyLocale(raw: unknown): 'zh' | 'en' {
@@ -77,7 +90,7 @@ export function registerActivityIpc(getMainWindow: () => BrowserWindow | null, g
   getMainWindowFn = getMainWindow
   getDataRootFn = getDataRoot
 
-  ipcMain.handle('activity:approvals', async (e, params: unknown): Promise<Result<{ items: ApprovalRowWithCopy[] }>> => {
+  ipcMain.handle('activity:approvals', async (e, params: unknown): Promise<Result<{ items: ApprovalItem[] }>> => {
     try {
       if (!guard(e)) return guardFailure()
       const parsed = ApprovalsParamsSchema.safeParse(params ?? {})
@@ -89,14 +102,18 @@ export function registerActivityIpc(getMainWindow: () => BrowserWindow | null, g
       const locale = copyLocale(parsed.data.locale)
       // lane D：目标的派生与净化在 toolApproval.ts（写侧）+ approvals.ts#pick（读侧），
       // 这里只把它原样交给 approvalCopy 拼句子 —— 通道形状仍是「审计字段 + title/detail(/risk)」。
-      const items: ApprovalRowWithCopy[] = readRecentApprovals(dataRoot, parsed.data.limit).map((row) => ({
+      const rows: ApprovalRowWithCopy[] = readRecentApprovals(dataRoot, parsed.data.limit).map((row) => ({
         ...row,
         ...approvalCopy(
           { toolName: row.toolName, allow: row.allow, source: row.source, reason: row.reason, ...(row.target ? { target: row.target } : {}) },
           locale,
         ),
       }))
-      return success({ items })
+      // QA-174 §3c：聚合在**主进程**（渲染端不许重算文案）。runId 优先，没有就
+      // sessionId + 10 分钟窗口；只读、纯函数、绝不抛，输入已经是「最新在前」。
+      // `grouped: false` ⇒ 旧的逐条行，信封一字不改。
+      if (parsed.data.grouped === false) return success({ items: rows as ApprovalItem[] })
+      return success({ items: groupApprovalRows(rows, { locale }) as ApprovalItem[] })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), 'E_ACTIVITY_READ_FAILED')
     }

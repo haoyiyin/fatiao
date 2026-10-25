@@ -371,5 +371,43 @@ const evidence = read('./ideasEvidence.ts')
   check('⑩ 标题前渲染 <span aria-hidden>{icon}</span>', /<span[^>]*aria-hidden[^>]*>\s*\{icon\}/.test(page), page.match(/.{0,80}aria-hidden.{0,120}/)?.[0])
 }
 
+// ── ⑪ QA-174 §5：「试一试」是纯图标按钮（SendOutlined + aria-label + title） ────
+//
+// 缺陷：原来 `<Button>{t(locale,'ideas.try')}</Button>` 是一枚文字按钮，卡片右侧
+// 一列动作里它显得比图标重。改成图标按钮时最容易踩的三个坑，⑪ 就是钉这三个：
+//   1. 留着文本节点（`icon={…}{t(...)}`）—— 就不是图标按钮了；
+//   2. 去掉可访问名（纯图标 + 没有 aria-label ⇒ 读屏只剩 “button”）；
+//   3. 顺手把 `ideas.try` 从 i18n 里删掉（键还活着，别的语言包也要保命）。
+// 做法是切片：只在 `<Button …>` 这个开标签、以及按钮所在的那 20 行里断言，
+// 不全文 grep，避免“别处碰巧也有 SendOutlined”造成假绿。
+{
+  const at = page.indexOf('icon={<SendOutlined />}')
+  check('⑪ 「试试」按钮用了 SendOutlined 图标', at >= 0)
+  // 往上找按钮开标签，往下找它自己的闭合 `/>`（自闭合：图标按钮里没有文本节点）。
+  const openAt = page.lastIndexOf('<Button', at)
+  // `/>` 必须从 icon 表达式**之后**找 —— `icon={<SendOutlined />}` 里自己就有一个 `/>`。
+  const iconEnd = at + 'icon={<SendOutlined />}'.length
+  const selfClose = at >= 0 ? page.indexOf('/>', iconEnd) : -1
+  const tag = at >= 0 && openAt >= 0 && selfClose > openAt ? page.slice(openAt, selfClose + 2) : ''
+  check('⑪ 按钮是自闭合的（里面没有文本节点）', /\/>\s*$/.test(tag), tag.slice(0, 200))
+  // 文本节点只会以 `>{t(locale, 'ideas.try')}</Button>` 这种 child 形态出现；
+  // 把两个**属性**用法剥掉之后还剩 ideas.try 就说明里面又塞了文本。
+  const attrsOnly = tag
+    .split('aria-label={t(locale, \'ideas.try\')}').join('')
+    .split('title={t(locale, \'ideas.try\')}').join('')
+  check('⑪ 按钮里没有 {t(locale, \'ideas.try\')} 文本节点', !/ideas\.try/.test(attrsOnly), attrsOnly.replace(/\s+/g, ' ').slice(0, 260))
+  check('⑪ 旧的文字按钮写法（>{t(...)}</Button>）已不存在', !/<Button[\s\S]{0,400}?>\s*\{\s*t\(locale,\s*'ideas\.try'\)\s*\}\s*<\/Button>/.test(page))
+  check('⑪ 按钮带 aria-label（可访问名 = 试试）', /aria-label=\{t\(locale,\s*'ideas\.try'\)\}/.test(tag), tag.slice(0, 260))
+  check('⑪ 按钮带 title（悬浮 tooltip = 试试）', /title=\{t\(locale,\s*'ideas\.try'\)\}/.test(tag), tag.slice(0, 260))
+  check('⑪ 按钮保留 disabled={!canTry}', /disabled=\{\s*!canTry\s*\}/.test(tag), tag.slice(0, 260))
+  check('⑪ 点击链路不变（onTry?.(prompt)）', /onClick=\{\s*canTry\s*\?\s*\(\)\s*=>\s*onTry\?\.\(prompt\)\s*:\s*undefined\s*\}/.test(tag), tag.slice(0, 260))
+
+  // i18n：ideas.try 仍然是活键（类型表 + zh + en 各一条）。
+  const i18n = read('../i18n/i18n.ts')
+  check('⑪ i18n MessageKey 仍有 ideas.try', /\|\s*'ideas\.try'/.test(i18n))
+  check("⑪ zh 文案仍在（'ideas.try': '试试'）", /'ideas\.try':\s*'试试'/.test(i18n))
+  check("⑪ en 文案仍在（'ideas.try': 'Try it'）", /'ideas\.try':\s*'Try it'/.test(i18n))
+}
+
 console.log(`\nideas/ideasPageWiring.selfcheck: ${passed} ok, ${failed} failed`)
 if (failed > 0) process.exit(1)

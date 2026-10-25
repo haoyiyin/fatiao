@@ -194,15 +194,28 @@ for (const key of ['activity.kind.session', 'activity.kind.automation']) {
   check(`① 门3：${key} 在 ActivityPage.tsx 里出现 0 次`, inPage === 0, `count=${inPage}`)
   check(`① 门3：${key} 在 i18n.ts 里出现 0 次（键跟着删）`, inI18n === 0, `count=${inI18n}`)
 }
+// QA-174 §3a 文案：usage 这一档叫「事件 / Events」（不再是「记录 / Records」），
+// approval 仍是「审批 / Approvals」。**enum key 与 filter value 不动**（value 还是
+// 'usage'，③ 会把这一点再钉一次）。
 check(
-  '① 两个类目键就是 usage / approval（没有第三档）',
-  zh['activity.kind.usage'] === '记录' && zh['activity.kind.approval'] === '审批',
+  '① 两个类目键 = 事件 / 审批（QA-174 §3a：usage 改名）',
+  zh['activity.kind.usage'] === '事件' && zh['activity.kind.approval'] === '审批',
   JSON.stringify([zh['activity.kind.usage'], zh['activity.kind.approval']]),
 )
 check(
-  '① en 侧两个类目键 = Records / Approvals',
-  en['activity.kind.usage'] === 'Records' && en['activity.kind.approval'] === 'Approvals',
+  '① en 侧两个类目键 = Events / Approvals（QA-174 §3a）',
+  en['activity.kind.usage'] === 'Events' && en['activity.kind.approval'] === 'Approvals',
   JSON.stringify([en['activity.kind.usage'], en['activity.kind.approval']]),
+)
+check(
+  '① usage 不再叫「记录」/ Records（旧文案不许回来）',
+  zh['activity.kind.usage'] !== '记录' && en['activity.kind.usage'] !== 'Records',
+  JSON.stringify([zh['activity.kind.usage'], en['activity.kind.usage']]),
+)
+check(
+  "① Segmented 的 usage 档位 value 仍是 'usage'（只改文案，不改枚举值）",
+  /value:\s*'usage'/.test(page),
+  page.match(/.{0,60}value: 'usage'.{0,60}/)?.[0],
 )
 check(
   '① i18n 里的 kind 键正好是四档（usage / approval / event / artifact）',
@@ -313,12 +326,20 @@ check('⑤ 记录行不可点（事件行没有 onClick，只有产物行有）'
   if (at < 0 || next < 0) return false
   return !/onClick/.test(page.slice(at, next))
 })(), 'event row gained an onClick')
-check('⑤ 审批行不可点（没有 onClick）', (() => {
-  const at = page.indexOf('const renderApprovalRow')
-  const next = page.indexOf('const renderArtifactRow', at)
-  if (at < 0 || next < 0) return false
-  return !/onClick/.test(page.slice(at, next))
-})(), 'approval row gained an onClick')
+// QA-174 §3c：审批行**可以**点开（disclosure 展开决策清单），但点击只切换本地
+// 展开状态，绝不发 IPC、绝不跳转。⑥ 与 ⑯ 把「只切展开」这一点钉死。
+check(
+  '⑤ 审批行的 onClick 只切换展开状态（toggleExpanded，没有新 IPC / 没有跳转）',
+  (() => {
+    const at = page.indexOf('const renderApprovalRow')
+    const next = page.indexOf('const renderArtifactRow', at)
+    if (at < 0 || next < 0) return false
+    const body = page.slice(at, next)
+    return /onClick=\{expandable \? \(\) => toggleExpanded\(key\) : undefined\}/.test(body) &&
+      !/onOpenArtifact|dispatch\(|ipcRenderer|window\.api/.test(body)
+  })(),
+  page.slice(page.indexOf('const renderApprovalRow'), page.indexOf('const renderArtifactRow')).replace(/\s+/g, ' ').slice(0, 300),
+)
 
 // ── ⑥ 门 B4：审批行用主进程给的人话 ─────────────────────────────────────
 check(
@@ -333,7 +354,18 @@ check(
   page.match(/.{0,80}row\.title.{0,60}/)?.[0],
 )
 check('⑥ 审批行 detail 取 row.detail（第二行小字灰）', /\{row\.detail\}/.test(page), page.match(/.{0,80}row\.detail.{0,60}/)?.[0])
-check('⑥ detail 是 11px 灰色小字', /fontSize: 11/.test(page) && /--ft-text-muted/.test(page), 'detail style drifted')
+// QA-174 §3b：副标题（detail 落在第 2 行）是 ~15px 次要色；第 3 行时间才是 13px
+// 更暗的那一档。三段字号必须**都**在页面里（17 / 15 / 13）。
+check(
+  '⑥ 副标题是 15px 次要色（detail 在第 2 行）',
+  /fontSize: 15/.test(page) && /--ft-text-secondary/.test(page),
+  'subtitle style drifted',
+)
+check(
+  '⑥ 三段字号 17 / 15 / 13 都在（标题 / 副标题 / 时间）',
+  /fontSize: 17/.test(page) && /fontSize: 15/.test(page) && /fontSize: 13/.test(page),
+  'three-line type scale drifted',
+)
 check('⑥ risk 有就同行追加', /row\.risk \?/.test(page), page.match(/.{0,60}row\.risk.{0,60}/)?.[0])
 check('⑥ 右侧 Tag 仍用 activity.approved / activity.denied', /activity\.approved/.test(page) && /activity\.denied/.test(page), 'tag keys missing')
 check('⑥ Tag 文案 = 已允许 / 已拒绝', zh['activity.approved'] === '已允许' && zh['activity.denied'] === '已拒绝', JSON.stringify([zh['activity.approved'], zh['activity.denied']]))
@@ -343,9 +375,9 @@ check(
   page.match(/.{0,60}(prettyTool|跳过模式|自动模式).{0,60}/)?.[0],
 )
 check(
-  '⑥ 审批行不在渲染端自己判 allow 之外的字段（allow 只用来挑 Tag 颜色/文案）',
-  /row\.allow \? 'activity\.approved' : 'activity\.denied'/.test(page) || /row\.allow \?/.test(page),
-  'allow usage drifted',
+  '⑥ 页面只用 decisions[] 里的 allow 挑「已允许 / 已拒绝」（不自己判审批结论）',
+  /t\(locale, d\.allow \? 'activity\.approved' : 'activity\.denied'\)/.test(page),
+  page.match(/.{0,80}d\.allow.{0,80}/)?.[0],
 )
 
 // ── ⑦ 热力图还在（这是这一页的正身）─────────────────────────────────────
@@ -418,8 +450,10 @@ check(
   page.match(/.{0,80}onOpenArtifact\?\.\(.{0,80}/)?.[0],
 )
 check(
-  '⑩ exists=false ⇒ 整行死文本（onClick 只在 clickable 时挂，TwoLine 同一条规则）',
-  /onClick=\{props\.clickable \? props\.onClick : undefined\}/.test(page),
+  '⑩ exists=false ⇒ 整行死文本（onClick 只在 clickable 时挂，FeedRow 同一条规则）',
+  /const clickable = typeof props\.onClick === 'function'/.test(page) &&
+    /onClick=\{clickable \? props\.onClick : undefined\}/.test(page) &&
+    /role=\{clickable \? 'button' : undefined\}/.test(page),
   page.match(/.{0,80}props\.clickable.{0,80}/)?.[0],
 )
 check(
@@ -428,13 +462,10 @@ check(
   page.match(/.{0,60}artifact\.missing.{0,60}/)?.[0],
 )
 check(
-  '⑩ 只有产物行给 pointer 光标（事件/审批行没有）',
-  (() => {
-    const at = page.indexOf('const renderArtifactRow')
-    const body = page.slice(at, page.indexOf('const renderRow', at))
-    return /cursor: 'pointer'/.test(body)
-  })(),
-  'artifact row lost the pointer cursor',
+  '⑩ 可点/可展开的行才给 pointer 光标（FEED_ROW_CLICKABLE_STYLE，只挂给 clickable 的 FeedRow）',
+  /const FEED_ROW_CLICKABLE_STYLE: CSSProperties = \{\s*cursor: 'pointer'/.test(page) &&
+    /style=\{clickable \? \{ \.\.\.FEED_ROW_STYLE, \.\.\.FEED_ROW_CLICKABLE_STYLE \} : FEED_ROW_STYLE\}/.test(page),
+  page.match(/.{0,80}FEED_ROW_CLICKABLE_STYLE.{0,80}/)?.[0],
 )
 check(
   '⑩ 页面的 props 只有 onOpenArtifact（可选）',
@@ -682,6 +713,280 @@ check(
       check(`⑮ ${code}: 拉丁字母语种 —— 新键已由「不是照抄 en/zh」证明译过（无需非 ASCII）`, true)
     }
   }
+}
+
+// ── ⑯ QA-174 §3a：两条文案改动的**字面**断言（zh + en + 每一个 pack）───────
+{
+  check(
+    "⑯ activity.kind.usage 的 zh === 事件（不再是 记录）",
+    zh['activity.kind.usage'] === '事件',
+    JSON.stringify(zh['activity.kind.usage']),
+  )
+  check(
+    "⑯ activity.kind.usage 的 en === Events（不再是 Records）",
+    en['activity.kind.usage'] === 'Events',
+    JSON.stringify(en['activity.kind.usage']),
+  )
+  check(
+    "⑯ activity.artifact.missing 的 zh === 已失效（不再带括号解释）",
+    zh['activity.artifact.missing'] === '已失效' && !/[（(]/.test(zh['activity.artifact.missing']),
+    JSON.stringify(zh['activity.artifact.missing']),
+  )
+  check(
+    "⑯ activity.artifact.missing 的 en === Unavailable（不再带括号解释）",
+    en['activity.artifact.missing'] === 'Unavailable' && !/[（(]/.test(en['activity.artifact.missing']),
+    JSON.stringify(en['activity.artifact.missing']),
+  )
+  check(
+    '⑯ 两处「旧文案的语义后缀」在 i18n.ts 里彻底消失（文件/会话不在了 / the file or chat is gone）',
+    !/文件或会话不在了|the file or chat is gone/.test(i18nSrc),
+    i18nSrc.match(/.{0,60}文件或会话不在了.{0,60}/)?.[0],
+  )
+  // 每个 pack 也带上这两条的对应译法（parity 门只看键存在 + 占位符，不看语义；
+  // 这里按目录真名单再钉一次「不是照抄 en / 不是空」）。
+  const pluginsDir2 = joinPath(HERE, '..', '..', '..', '..', 'resources', 'plugins')
+  for (const dir of readdirSync(pluginsDir2).filter((d) => d.startsWith('locale-'))) {
+    const code = dir.slice('locale-'.length)
+    const body = JSON.parse(readFileSync(joinPath(pluginsDir2, dir, 'hostLocales.json'), 'utf8'))[code] ?? {}
+    check(
+      `⑯ ${code}: activity.kind.usage 与 activity.artifact.missing 都已译、非空、不是照抄 en`,
+      typeof body['activity.kind.usage'] === 'string' &&
+        body['activity.kind.usage'].length > 0 &&
+        body['activity.kind.usage'] !== en['activity.kind.usage'] &&
+        typeof body['activity.artifact.missing'] === 'string' &&
+        body['activity.artifact.missing'].length > 0 &&
+        !String(body['activity.artifact.missing']).includes('(') &&
+        !String(body['activity.artifact.missing']).includes('（'),
+      JSON.stringify([body['activity.kind.usage'], body['activity.artifact.missing']]),
+    )
+  }
+}
+
+// ── ⑰ QA-174 §3b：Muse 式信息流的行解剖 ────────────────────────────────────
+{
+  // (a) 不再用 antd List：没有 List / List.Item / divider / card / 行背景。
+  const listImports = (page.match(/\bList\b/g) ?? []).length
+  check('⑰ 页面里不再出现 antd List（List / List.Item 全删）', listImports === 0, `count=${listImports}`)
+  check('⑰ import 里没有 List', !/import \{[^}]*\bList\b[^}]*\} from 'antd'/.test(page), page.match(/import \{[^}]*\} from 'antd'/)?.[0])
+  check(
+    '⑰ 没有 antd Divider / Card（没有分割线与卡片）',
+    !/\bDivider\b|\bCard\b/.test(page),
+    page.match(/.{0,40}(Divider|Card).{0,40}/)?.[0],
+  )
+  check(
+    '⑰ 行本身没有背景填充（唯一的 background 是图标块的 subtle fill，行是 none）',
+    (page.match(/background: '(?!none)/g) ?? []).length === 1 &&
+      /const ICON_TILE_STYLE[\s\S]{0,400}background: 'var\(--ft-accent-muted\)'/.test(page),
+    JSON.stringify((page.match(/.{0,30}background: '[^']*'/g) ?? []).slice(0, 5)),
+  )
+  check('⑰ 没有 onOpenSession / dispatch / 新 IPC', !/onOpenSession|dispatch\(|ipcRenderer|window\.api\[/.test(page))
+
+  // (b) 图标块：44×44、radius 12、per-category glyph。
+  const tileAt = page.indexOf('const ICON_TILE_STYLE')
+  const tile = tileAt >= 0 ? page.slice(tileAt, page.indexOf('}', tileAt) + 1) : ''
+  check('⑰ 图标块 ICON_TILE_STYLE 存在', tile.length > 0, 'no ICON_TILE_STYLE')
+  check('⑰ 图标块 44×44', /flex: '0 0 44px'/.test(tile) && /width: 44/.test(tile) && /height: 44/.test(tile), tile.replace(/\s+/g, ' '))
+  check('⑰ 图标块 borderRadius: 12', /borderRadius: 12/.test(tile), tile.replace(/\s+/g, ' '))
+  check('⑰ 图标块有 subtle fill（--ft-accent-muted）', /--ft-accent-muted/.test(tile), tile.replace(/\s+/g, ' '))
+  check('⑰ 三个类目各有一枚 glyph（Thunderbolt / SafetyCertificate / FileText）', /<ThunderboltOutlined \/>/.test(page) && /<SafetyCertificateOutlined \/>/.test(page) && /<FileTextOutlined \/>/.test(page), 'category glyphs missing')
+  check('⑰ glyph 都从 @ant-design/icons 来', /from '@ant-design\/icons'/.test(page), page.match(/from '@ant-design\/icons'/)?.[0])
+
+  // (c) 三行同左对齐，时间戳不右浮（没有 marginLeft:'auto' / float / textAlign right）。
+  check('⑰ 三行是 title / subtitle / timestamp 的顺序', /TITLE_STYLE[\s\S]{0,400}SUBTITLE_STYLE[\s\S]{0,400}TS_STYLE/.test(page), 'three-line order drifted')
+  const tsAt = page.indexOf('const TS_STYLE')
+  const tsStyle = tsAt >= 0 ? page.slice(tsAt, page.indexOf('}', tsAt) + 1) : ''
+  check('⑰ 时间戳 13px 更暗（--ft-text-muted）', /fontSize: 13/.test(tsStyle) && /--ft-text-muted/.test(tsStyle), tsStyle.replace(/\s+/g, ' '))
+  check('⑰ 时间戳左对齐在文字列里（textAlign: left）', /textAlign: 'left'/.test(tsStyle), tsStyle.replace(/\s+/g, ' '))
+  check('⑰ 时间戳不再右浮（无 marginLeft auto / float right）', !/marginLeft: 'auto'|float: 'right'|marginInlineStart: 'auto'/.test(page), page.match(/.{0,60}marginLeft: 'auto'.{0,60}/)?.[0])
+  check('⑰ 时间戳渲染在文字列内（不在行尾 sibling）', /<div style=\{TS_STYLE\}>/.test(page), 'timestamp left the text column')
+  check('⑰ 行与行 ~24px 垂直间隔（FEED_ROW_STYLE margin bottom 24）', /const FEED_ROW_STYLE[\s\S]{0,500}margin: '0 0 24px 0'/.test(page), 'row gap drifted')
+  check('⑰ 行外框没有背景 / 边框（background none / border none）', /background: 'none'/.test(page) && /border: 'none'/.test(page), 'row gained a card look')
+  check('⑰ 副标题最多两行（WebkitLineClamp: 2）', /WebkitLineClamp: 2/.test(page), page.match(/.{0,40}WebkitLineClamp.{0,40}/)?.[0])
+
+  // (d) 日期分节：今天 / 昨天 / date，粗体 20px、左对齐、距首行 ~24px。
+  check('⑰ 页面有日期分节（FeedSection + sections 分组）', /interface FeedSection/.test(page) && /const sections = useMemo/.test(page), 'no day sections')
+  check('⑰ 分节用 activity.day.today / activity.day.yesterday 两条键', /activity\.day\.today/.test(page) && /activity\.day\.yesterday/.test(page), 'day keys missing from page')
+  check('⑰ 其余日期走本地化 toLocaleDateString', /toLocaleDateString/.test(page), 'date fallback missing')
+  const dhAt = page.indexOf('const DAY_HEADER_STYLE')
+  const dhStyle = dhAt >= 0 ? page.slice(dhAt, page.indexOf('}', dhAt) + 1) : ''
+  check('⑰ 分节标题粗体 ~20px', /fontSize: 20/.test(dhStyle) && /fontWeight: 700/.test(dhStyle), dhStyle.replace(/\s+/g, ' '))
+  check('⑰ 分节标题左对齐', /textAlign: 'left'/.test(dhStyle), dhStyle.replace(/\s+/g, ' '))
+  check('⑰ 分节标题上方留白 ~24px', /margin: '24px 0 12px'/.test(dhStyle), dhStyle.replace(/\s+/g, ' '))
+  check('⑰ 分节标题真的渲染出来（{section.label}）', /\{section\.label\}/.test(page), 'section label not rendered')
+  check('⑰ 整条流是一个滚动组（ft-auto-body 单容器，没有每行自己的滚动）', /ft-auto-body/.test(page) && !/overflow: 'auto'/.test(page), 'feed scroll drifted')
+
+  // (e) 四个 textual 分段还在（全部 / 事件 / 审批 / 产物）。
+  for (const [v, key] of [
+    ['all', 'activity.all'],
+    ['usage', 'activity.kind.usage'],
+    ['approval', 'activity.kind.approval'],
+    ['artifact', 'activity.kind.artifact'],
+  ]) {
+    check(`⑰ Segmented 的 ${v} 档仍是文字（${key}）`, new RegExp(`label: t\\(locale, '${key.replace(/\./g, '\\.')}'\\),\\s*value: '${v}'`).test(page), page.match(new RegExp(`.{0,60}value: '${v}'.{0,40}`))?.[0])
+  }
+  check('⑰ Segmented 每档都不是 icon（没有 icon: 属性）', !/<Segmented[\s\S]{0,900}?icon:/.test(page), 'segments gained icons')
+
+  // (f) 日期分组的两个纯函数真的会算（从源码里抠出来在假「现在」上跑）。
+  // 纯函数直接从源码里抠出来跑（注释已被 stripComments 去掉，所以按函数名切片）。
+  const pureStart = page.indexOf('function feedDayStart')
+  const pureEnd = page.indexOf('function daySectionLabel')
+  const pure =
+    pureStart >= 0 && pureEnd > pureStart ? page.slice(pureStart, pureEnd) : ''
+  check('⑰ 从源码里读到 feedDayStart / feedDayOffset / feedDayKey 三个纯函数', /function feedDayKey/.test(pure), pure.slice(0, 120))
+  // 纯函数体是 TS（有类型标注）：把这几处标注剥掉再喂给 Function（只剥标注，不改逻辑）。
+  const pureJs = pure
+    .replace(/\(ts: number, now: number\)/g, '(ts, now)')
+    .replace(/\(ts: number\)/g, '(ts)')
+    .replace(/\): number \{/g, ') {')
+    .replace(/\): string \{/g, ') {')
+  const { feedDayKey, feedDayOffset } = Function(`${pureJs}\nreturn { feedDayKey, feedDayOffset }`)()
+  const NOW = new Date(2026, 4, 20, 12, 0, 0, 0).getTime()
+  const TODAY = new Date(2026, 4, 20, 9, 30, 0, 0).getTime()
+  const YESTERDAY = new Date(2026, 4, 19, 23, 59, 0, 0).getTime()
+  const OLDER = new Date(2026, 4, 18, 8, 0, 0, 0).getTime()
+  check('⑰ feedDayOffset: 今天 = 0', feedDayOffset(TODAY, NOW) === 0, String(feedDayOffset(TODAY, NOW)))
+  check('⑰ feedDayOffset: 昨天 = 1（23:59 也算昨天）', feedDayOffset(YESTERDAY, NOW) === 1, String(feedDayOffset(YESTERDAY, NOW)))
+  check('⑰ feedDayOffset: 前天 = 2', feedDayOffset(OLDER, NOW) === 2, String(feedDayOffset(OLDER, NOW)))
+  check('⑰ feedDayOffset: 未来（时钟偏差）按今天 = 0', feedDayOffset(NOW + 3600 * 1000, NOW) === 0, String(feedDayOffset(NOW + 3600 * 1000, NOW)))
+  check(
+    '⑰ feedDayKey: 同一天同一键、跨天不同键',
+    feedDayKey(TODAY) === feedDayKey(new Date(2026, 4, 20, 0, 0, 1).getTime()) &&
+      feedDayKey(TODAY) !== feedDayKey(YESTERDAY),
+    JSON.stringify([feedDayKey(TODAY), feedDayKey(YESTERDAY)]),
+  )
+}
+
+// ── ⑱ QA-174 §3c：审批行是可展开的（disclosure，无新 IPC）──────────────────
+{
+  check('⑱ ApprovalRow 带 decisions[]（组行的形状）', /interface ApprovalDecisionRow/.test(page) && /decisions: ApprovalDecisionRow\[\]/.test(page), 'decisions[] missing')
+  check('⑱ 组行的 allowCount / denyCount / detail 都读了', /allowCount/.test(page) && /denyCount/.test(page) && /row\.detail/.test(page), 'group counts missing')
+  check('⑱ 展开状态是本地 state（expandedKeys 一个 Set）', /const \[expandedKeys, setExpandedKeys\] = useState<ReadonlySet<string>>/.test(page), 'no expandedKeys state')
+  check('⑱ 点击切换（toggleExpanded 里 has ⇒ delete / else ⇒ add）', /const toggleExpanded = \(key: string\)/.test(page) && /next\.has\(key\)\) next\.delete\(key\)/.test(page), 'toggle missing')
+  check('⑱ 默认收起（初始 Set 为空）', /useState<ReadonlySet<string>>\(\(\) => new Set<string>\(\)\)/.test(page), 'not collapsed by default')
+  check('⑱ 展开后逐条渲染 decisions[]（d.title 是主进程原文）', /\{row\.decisions\.map\(/.test(page) && /\{d\.title\}/.test(page), 'decision list not rendered')
+  check('⑱ 展开清单只在展开时渲染（expanded && expandable）', /expanded && expandable \?/.test(page), 'disclosure not guarded')
+  check('⑱ chevron 有开/合两态（DownOutlined / RightOutlined）', /<DownOutlined \/>/.test(page) && /<RightOutlined \/>/.test(page), 'chevron missing')
+  check(
+    '⑱ 键盘可访问（role=button + tabIndex=0 + onKeyDown 真的挂上 + Enter/Space 触发 toggle）',
+    /role=\{clickable \? 'button' : undefined\}/.test(page) &&
+      /tabIndex=\{clickable \? 0 : undefined\}/.test(page) &&
+      /onKeyDown=\{clickable \? onKeyDown : undefined\}/.test(page) &&
+      /e\.key === 'Enter'/.test(page) &&
+      /e\.key === ' '/.test(page) &&
+      /\.preventDefault\(\)\s*\n?\s*props\.onClick\?\.\(\)/.test(page),
+    'keyboard path missing',
+  )
+  check('⑱ 读屏拿得到展开状态（aria-expanded）', /aria-expanded=\{props\.expandable \? props\.expanded === true : undefined\}/.test(page), 'aria-expanded missing')
+  check('⑱ 展开/收起的读屏文案走 i18n 键（不写死字符串）', /activity\.approval\.expand/.test(page) && /activity\.approval\.collapse/.test(page), 'disclosure copy hardcoded')
+  check('⑱ 审批行没有新增 IPC（页面只调已有的三个取数方法）', (page.match(/api\.activity[A-Z]\w*\(/g) ?? []).sort().join(',') === 'api.activityApprovals(,api.activityArtifacts(,api.activityUsage(', (page.match(/api\.activity[A-Z]\w*\(/g) ?? []).join(','))
+  check(
+    '⑱ 旧形状（grouped:false，无 decisions）也吃得下（toDecisions 兜成一条）',
+    /function toDecisions\(/.test(page) &&
+      /if \(!Array\.isArray\(raw\)\) return \[\{ ts: fallbackTs, title: fallbackTitle, allow: fallbackAllow \}\]/.test(page),
+    page.match(/.{0,60}function toDecisions.{0,220}/)?.[0],
+  )
+}
+
+// ── ⑲ QA-174 §3b/§3c 新键：zh + en + 7 个 pack 都齐、占位符与 zh 一致 ───────
+{
+  const NEW_KEYS_174 = [
+    'activity.day.today',
+    'activity.day.yesterday',
+    'activity.approval.expand',
+    'activity.approval.collapse',
+    'activity.approval.allowed',
+    'activity.approval.denied',
+    'activity.approval.groupTitle',
+    'activity.approval.groupTitleMixed',
+  ]
+  for (const k of NEW_KEYS_174) {
+    check(`⑲ 新键 ${k} 在 zh 表里且非空`, typeof zh[k] === 'string' && zh[k].length > 0, JSON.stringify(zh[k]))
+    check(`⑲ 新键 ${k} 在 en 表里且非空`, typeof en[k] === 'string' && en[k].length > 0, JSON.stringify(en[k]))
+    check(`⑲ 新键 ${k} 的 zh 不是裸英文`, !isUntranslated(zh[k]), JSON.stringify(zh[k]))
+    check(`⑲ 新键 ${k} 进了 MESSAGE_KEYS 白名单（pack 才可能覆盖）`, i18nSrc.includes(`'${k}'`), k)
+  }
+  // 占位符：两条 disclosure 文案在 zh/en 里都只带 {n}，7 个包逐字对齐。
+  check(
+    '⑲ activity.approval.expand / collapse 的占位符就是 {n}（zh 与 en 一致）',
+    /\{n\}/.test(zh['activity.approval.expand']) &&
+      /\{n\}/.test(zh['activity.approval.collapse']) &&
+      /\{n\}/.test(en['activity.approval.expand']) &&
+      /\{n\}/.test(en['activity.approval.collapse']),
+    JSON.stringify([zh['activity.approval.expand'], en['activity.approval.expand']]),
+  )
+  // 主进程的中性标题 / 计数措辞必须与 zh 键**同一份**措辞（组行的句子在主进程出，
+  // 渲染端不重算；抄错一个字就是「主进程说批准、i18n 说处理」）。负向对照：
+  // 把 approvalGroups.ts 的 neutralTitle 改成别的词 → 这三条红。
+  const groupSrcZh = stripComments(
+    readFileSync(joinPath(HERE, '..', '..', '..', 'main', 'activity', 'approvalGroups.ts'), 'utf8'),
+  )
+  check(
+    "⑲ 主进程中性标题与 zh 键同措辞（批准了 {n} 项操作 / 处理了 {n} 项操作）",
+    groupSrcZh.includes('`批准了 ${n} 项操作`') && groupSrcZh.includes('`处理了 ${n} 项操作`'),
+    groupSrcZh.match(/.{0,40}项操作.{0,20}/g)?.join(' | '),
+  )
+  check(
+    "⑲ zh 键的措辞把 {n} 换成数字后与主进程输出逐字相同",
+    zh['activity.approval.groupTitle'].replace('{n}', '3') === '批准了 3 项操作' &&
+      zh['activity.approval.groupTitleMixed'].replace('{n}', '4') === '处理了 4 项操作',
+    JSON.stringify([zh['activity.approval.groupTitle'], zh['activity.approval.groupTitleMixed']]),
+  )
+  check(
+    "⑲ zh 计数模板拼起来正好是主进程的 detail 措辞（允许 3 项 · 拒绝 1 项）",
+    [zh['activity.approval.allowed'].replace('{n}', '3'), zh['activity.approval.denied'].replace('{n}', '1')].join(' · ') ===
+      '允许 3 项 · 拒绝 1 项',
+    JSON.stringify([zh['activity.approval.allowed'], zh['activity.approval.denied']]),
+  )
+  const pluginsDir3 = joinPath(HERE, '..', '..', '..', '..', 'resources', 'plugins')
+  const packs174 = readdirSync(pluginsDir3).filter((d) => d.startsWith('locale-'))
+  check('⑲ 至少 7 个 locale-* 包', packs174.length >= 7, packs174.join(','))
+  for (const dir of packs174) {
+    const code = dir.slice('locale-'.length)
+    const body = JSON.parse(readFileSync(joinPath(pluginsDir3, dir, 'hostLocales.json'), 'utf8'))[code] ?? {}
+    const missing = NEW_KEYS_174.filter((k) => typeof body[k] !== 'string' || body[k].length === 0)
+    check(`⑲ ${code}: ${NEW_KEYS_174.length} 条新键都存在且非空`, missing.length === 0, missing.join(','))
+    const phBad = NEW_KEYS_174.filter((k) => {
+      const p = JSON.stringify([...String(body[k] ?? '').matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
+      const z = JSON.stringify([...String(zh[k] ?? '').matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
+      return p !== z
+    })
+    check(`⑲ ${code}: 新键占位符与 zh 完全一致`, phBad.length === 0, phBad.join(','))
+    const copied = NEW_KEYS_174.filter(
+      (k) => String(body[k]) === String(en[k]) || String(body[k]).toLowerCase() === String(en[k]).toLowerCase(),
+    )
+    // zh-hant 与 zh 同形是正常的（同为中文）；英文同形一律不算译过。
+    check(`⑲ ${code}: 新键不是照抄 en`, copied.length === 0, copied.join(','))
+    if (NON_LATIN_SCRIPT.has(code)) {
+      check(
+        `⑲ ${code}: 新键是真译文（含该语言字符）`,
+        NEW_KEYS_174.every((k) => !isUntranslated(body[k])),
+        NEW_KEYS_174.filter((k) => isUntranslated(body[k])).join(','),
+      )
+    }
+  }
+}
+
+// ── ⑳ QA-174 §3c：主进程侧真的聚合了（IPC 走 groupApprovalRows）────────────
+{
+  const groupSrcRaw = readFileSync(joinPath(HERE, '..', '..', '..', 'main', 'activity', 'approvalGroups.ts'), 'utf8')
+  const groupSrc = stripComments(groupSrcRaw)
+  check(
+    '⑳ approvalGroups.ts 导出 APPROVAL_GROUP_GAP_MS = 10 分钟（600000）',
+    /export const APPROVAL_GROUP_GAP_MS = 10 \* 60 \* 1000/.test(groupSrc) ||
+      /export const APPROVAL_GROUP_GAP_MS = 600000/.test(groupSrc),
+    groupSrc.match(/.{0,50}APPROVAL_GROUP_GAP_MS.{0,50}/)?.[0],
+  )
+  check('⑳ approvalGroups.ts 导出 groupApprovalRows', /export function groupApprovalRows/.test(groupSrc))
+  check(
+    '⑳ activityIpc.ts 真的调 groupApprovalRows（不是渲染端重算，也不只是 import 挂着）',
+    /return success\(\{ items: groupApprovalRows\(rows, \{ locale \}\) as ApprovalItem\[\] \}\)/.test(ipcSrc),
+    ipcSrc.match(/.{0,80}return success.{0,100}/g)?.join(' | '),
+  )
+  check('⑳ activity:approvals 的 zod 参数收了 grouped?: boolean', /grouped: z\.boolean\(\)\.optional\(\)/.test(ipcSrc), ipcSrc.match(/.{0,60}grouped:.{0,60}/)?.[0])
+  check('⑳ grouped 默认 true（只有显式 false 才退回逐条）', /if \(parsed\.data\.grouped === false\) return success\(\{ items: rows/.test(ipcSrc), ipcSrc.match(/.{0,80}grouped === false.{0,80}/)?.[0])
+  check('⑳ 信封没变（仍是 success({ items })）', /return success\(\{ items: .*groupApprovalRows/.test(ipcSrc), ipcSrc.match(/.{0,60}return success.{0,80}/)?.[0])
+  check('⑳ 闸门没变（handler 里仍有 if (!guard(e)) return guardFailure()）', /if \(!guard\(e\)\) return guardFailure\(\)/.test(ipcSrc))
+  check('⑳ approvals.ts 没被放宽（白名单那三个函数还在）', /function pick\(input: unknown\)/.test(readFileSync(joinPath(HERE, '..', '..', '..', 'main', 'activity', 'approvals.ts'), 'utf8')))
 }
 
 console.log(`\nactivityPageWiring.selfcheck: ${passed} ok, ${failed} failed`)

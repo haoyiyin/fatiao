@@ -35,18 +35,22 @@ let passed = 0
 const ok = (name) => { passed++; console.log('ok -', name) }
 
 // (a) .ft-chat-host reserves room for the overlay via the CSS variable.
+// QA-174 §4 wrapped the reservation in the chat-column floor, so the value is now
+// `min(var(--ft-overlay-w, 0px), calc(100% - var(--ft-chat-min)))`. The width is still
+// driven by --ft-overlay-w; only the shape of the declaration changed (see
+// chatColumnFloor.selfcheck.mjs for the floor half).
 const hostBody = ruleBody(css, '.ft-chat-host')
 assert.ok(hostBody, '.ft-chat-host rule not found in App.css')
 assert.match(
   hostBody,
-  /padding-right\s*:\s*var\(\s*--ft-overlay-w\s*,/,
+  /padding-right\s*:\s*(min\(\s*)?var\(\s*--ft-overlay-w\s*,/,
   '.ft-chat-host must have padding-right: var(--ft-overlay-w, …)'
 )
 // failsafe: if some other declaration later in the rule zeroed the padding, the fix dies
 const hostPaddings = [...hostBody.matchAll(/padding-right\s*:\s*([^;]+);/g)].map((m) => m[1].trim())
 assert.ok(hostPaddings.length >= 1, '.ft-chat-host must declare padding-right for the overlay')
 for (const value of hostPaddings) {
-  assert.match(value, /^var\(\s*--ft-overlay-w\s*,/, `padding-right override does not use --ft-overlay-w: ${value}`)
+  assert.match(value, /^(min\(\s*)?var\(\s*--ft-overlay-w\s*,/, `padding-right override does not use --ft-overlay-w: ${value}`)
 }
 ok('(a) App.css .ft-chat-host uses padding-right: var(--ft-overlay-w, …)')
 

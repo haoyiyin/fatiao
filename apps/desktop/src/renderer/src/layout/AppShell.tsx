@@ -15,6 +15,7 @@ import { useSettings } from '../state/SettingsContext'
 import { MAIN_CHAT_ID } from '../state/mainChat'
 import { useAgentBridge } from '../hooks/useAgentBridge'
 import { loadLayout, saveLayout } from '../state/storage'
+import { DEFAULT_OVERLAY_PCT, clampOverlayPct, hostWidthForWindow } from './overlayClamp'
 import type { LayoutState } from '../types/session'
 import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
@@ -34,18 +35,13 @@ const defaultLayout: LayoutState = {
   rightExpanded: false
 }
 
-const OVERLAY_MIN = 20
-const OVERLAY_MAX = 70
+// Overlay drag range (20…70) + the 420px chat-column floor live in `./overlayClamp`
+// (pure, gate-driven). The floor can only ever lower the ceiling.
 
 function isValidSizes(sizes: number[]): sizes is [number, number] {
   if (sizes.length !== 2) return false
   const sum = sizes[0] + sizes[1]
   return sum > 90 && sum < 110
-}
-
-function clampOverlayPct(pct: number): number {
-  if (!Number.isFinite(pct)) return 30
-  return Math.min(OVERLAY_MAX, Math.max(OVERLAY_MIN, pct))
 }
 
 export default function AppShell(): JSX.Element {
@@ -77,6 +73,13 @@ export default function AppShell(): JSX.Element {
     isValidSizes(layout.splitterSizes) ? [layout.splitterSizes[0], layout.splitterSizes[1]] : [70, 30]
   )
   const overlayHostRef = useRef<HTMLDivElement>(null)
+  /**
+   * Live width of the chat host. The overlay percentage is a share of the host, so the
+   * 420px chat-column floor (§4) can only be enforced against a real measurement — the
+   * drag handler gets one from `getBoundingClientRect()`, this mirror lets the persisted
+   * percentage be clamped the same way on every render.
+   */
+  const [hostWidth, setHostWidth] = useState(() => hostWidthForWindow(window.innerWidth))
 
   // Per-session open tracking (default collapsed)
   const [openedMap, setOpenedMap] = useState<Record<string, true>>({})
@@ -130,7 +133,12 @@ export default function AppShell(): JSX.Element {
       const rect = host.getBoundingClientRect()
       if (rect.width <= 0) return
       const rtl = document.documentElement.dir === 'rtl'
-      const pct = clampOverlayPct(((rtl ? (ev.clientX - rect.left) : (rect.right - ev.clientX)) / rect.width) * 100)
+      // `rect.width` is the host width: refuse a drag that would leave < CHAT_COLUMN_MIN_PX
+      // for the chat, so the persisted splitterSizes percentage is not a lie (§4).
+      const pct = clampOverlayPct(
+        ((rtl ? (ev.clientX - rect.left) : (rect.right - ev.clientX)) / rect.width) * 100,
+        rect.width
+      )
       handleResize([100 - pct, pct])
     }
     const onUp = (ev: PointerEvent) => {
@@ -197,6 +205,41 @@ export default function AppShell(): JSX.Element {
     if (!store.activeSessionId) return
     setOpenedMap((m) => ({ ...m, [store.activeSessionId!]: true }))
   }, [store.activeSessionId])
+
+  // Keep the host width in sync with the live DOM so the §4 floor clamp uses real pixels.
+  // Sider collapse/expand and window resizes both change it; ResizeObserver covers both
+  // (plus the expand-overlay path, which hides the sider at `ft-shell-expanded`).
+  useEffect(() => {
+    const host = overlayHostRef.current
+    const sync = (width: number) => {
+      if (!Number.isFinite(width) || width <= 0) return
+      setHostWidth((prev) => (Math.abs(prev - width) < 0.5 ? prev : width))
+    }
+    const onWinResize = () => sync(hostWidthForWindow(window.innerWidth))
+    if (host) {
+      const rect = host.getBoundingClientRect()
+      if (rect.width > 0) sync(rect.width)
+    }
+    window.addEventListener('resize', onWinResize)
+    let ro: ResizeObserver | null = null
+    if (host && typeof ResizeObserver === 'function') {
+      ro = new ResizeObserver((entries) => {
+        // BORDER box, never `contentRect`: the host's content box shrinks exactly as
+        // padding-right grows, so feeding the content width back into the clamp would
+        // oscillate (bigger overlay ⇒ smaller host ⇒ smaller overlay …).
+        const entry = entries[0]
+        const border = entry?.borderBoxSize?.[0]?.inlineSize
+        const width = typeof border === 'number' ? border : host.getBoundingClientRect().width
+        sync(width)
+      })
+      ro.observe(host)
+    }
+    return () => {
+      window.removeEventListener('resize', onWinResize)
+      ro?.disconnect()
+    }
+    // re-attach when the chat host (re)mounts — the ref is null on non-chat main views
+  }, [mainView])
 
   // Main → renderer: reveal the output overlay and select the browser tab.
   useEffect(() => {
@@ -380,7 +423,8 @@ export default function AppShell(): JSX.Element {
   )
 
   const overlayPct = clampOverlayPct(
-    isValidSizes(layout.splitterSizes) ? layout.splitterSizes[1] : 30
+    isValidSizes(layout.splitterSizes) ? layout.splitterSizes[1] : DEFAULT_OVERLAY_PCT,
+    hostWidth
   )
   const showOverlay = mainView === 'chat' && outputVisible
 

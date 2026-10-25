@@ -443,7 +443,7 @@
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
-    "activity.kind.usage": "السجلات",
+    "activity.kind.usage": "الأحداث",
     "activity.usage.artifacts": "أنتج {n} مخرجات",
     "activity.usage.browsed": "تصفّح هذه المحادثة",
     "chat.projectNoneHint": "بدون مجلد: يعمل الوكيل في أي مكان بمساحة عملك",
@@ -452,7 +452,7 @@
     "activity.kind.artifact": "المخرجات",
     "activity.event.requests": "{n} طلبات",
     "activity.event.artifacts": "{n} مخرجات",
-    "activity.artifact.missing": "غير متاح (الملف أو المحادثة لم تعد موجودة)",
+    "activity.artifact.missing": "غير متاح",
     "activity.artifact.format.file": "ملف",
     "activity.artifact.format.html": "صفحة ويب",
     "activity.artifact.format.image": "صورة",
@@ -464,6 +464,14 @@
     "activity.artifact.status.draft": "مسودة",
     "activity.artifact.status.final": "نهائي",
     "activity.noTarget": "ملف ما",
-    "activity.openArtifact": "فتح المخرج"
+    "activity.openArtifact": "فتح المخرج",
+    "activity.day.today": "اليوم",
+    "activity.day.yesterday": "أمس",
+    "activity.approval.expand": "عرض هذه القرارات ({n})",
+    "activity.approval.collapse": "إخفاء هذه القرارات ({n})",
+    "activity.approval.allowed": "مسموح {n}",
+    "activity.approval.denied": "مرفوض {n}",
+    "activity.approval.groupTitle": "تمت الموافقة على {n} إجراء",
+    "activity.approval.groupTitleMixed": "تمت معالجة {n} إجراء"
   }
 }

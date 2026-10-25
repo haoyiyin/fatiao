@@ -8,6 +8,7 @@ import { isRtlLocale } from './i18n/i18n'
 import App from './App'
 import GlobalErrorBoundary from './layout/GlobalErrorBoundary'
 import { SettingsProvider, useSettings } from './state/SettingsContext'
+import { installInputModalityTracking } from './chat/inputModality'
 import './App.css'
 
 const darkTokens: Record<string, string | number> = {
@@ -152,6 +153,10 @@ function ThemedApp() {
     </ConfigProvider>
   )
 }
+
+// QA-174 §1：键盘焦点环只在键盘导航后出现。必须在 createRoot 之前安装 ——
+// 挂载/切会话的程序化 focus() 不该画出环（那时默认模态是 pointer）。
+installInputModalityTracking()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

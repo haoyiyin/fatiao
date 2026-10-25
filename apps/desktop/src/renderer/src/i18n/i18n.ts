@@ -134,6 +134,17 @@ export type MessageKey =
   | 'activity.artifact.status.final'
   | 'activity.noTarget'
   | 'activity.openArtifact'
+  // QA-174 §3b：日期分节标题（今天/昨天）+ 审批行 disclosure 的展开/收起文案。
+  | 'activity.day.today'
+  | 'activity.day.yesterday'
+  | 'activity.approval.expand'
+  | 'activity.approval.collapse'
+  // QA-174 §3c：组行的「副标题模板」与「中性标题」—— 句子由主进程
+  // activity/approvalGroups.ts 出（渲染端不重算），这里是与它一一对应的键。
+  | 'activity.approval.allowed'
+  | 'activity.approval.denied'
+  | 'activity.approval.groupTitle'
+  | 'activity.approval.groupTitleMixed'
   | 'output.empty'
   | 'output.expand'
   | 'output.collapse'
@@ -593,7 +604,7 @@ const zh: Record<MessageKey, string> = {
   'activity.timeline': '动态',
   'activity.empty': '还没有记录',
   'ideas.empty': '还没有灵感',
-  'activity.kind.usage': '记录',
+  'activity.kind.usage': '事件',
   'activity.kind.approval': '审批',
   'activity.approved': '已允许',
   'activity.denied': '已拒绝',
@@ -607,7 +618,7 @@ const zh: Record<MessageKey, string> = {
   'activity.kind.artifact': '产物',
   'activity.event.requests': '{n} 次请求',
   'activity.event.artifacts': '产出 {n} 份产物',
-  'activity.artifact.missing': '已失效（文件或会话不在了）',
+  'activity.artifact.missing': '已失效',
   // 产物格式：网页 / 图片 / PDF / 文档 / 表格 / 演示文稿 / 应用，其余一律「文件」。
   'activity.artifact.format.file': '文件',
   'activity.artifact.format.html': '网页',
@@ -622,6 +633,19 @@ const zh: Record<MessageKey, string> = {
   'activity.artifact.status.final': '定稿',
   'activity.noTarget': '某个文件',
   'activity.openArtifact': '打开产物',
+  // QA-174 §3b：Muse 式信息流的日期分节（今天 / 昨天 / 具体日期由页面出）；
+  // 审批行可展开，disclosure 的读屏/悬停文案走这两条。
+  'activity.day.today': '今天',
+  'activity.day.yesterday': '昨天',
+  'activity.approval.expand': '展开这 {n} 条审批',
+  'activity.approval.collapse': '收起这 {n} 条审批',
+  // 组行的 detail 只有计数：两条各自成句，页面上用「 · 」连起来
+  // （「允许 3 项 · 拒绝 1 项」）。主进程 approvalGroups.ts 用同一份措辞。
+  'activity.approval.allowed': '允许 {n} 项',
+  'activity.approval.denied': '拒绝 {n} 项',
+  // 组里出现多种动作形状时的中性标题（不去猜用户到底想干什么）。
+  'activity.approval.groupTitle': '批准了 {n} 项操作',
+  'activity.approval.groupTitleMixed': '处理了 {n} 项操作',
   'output.empty': '暂无结果，执行任务后显示工具输出',
   'output.expand': '展开',
   'output.collapse': '收起',
@@ -1086,7 +1110,7 @@ const en: Record<MessageKey, string> = {
   'activity.timeline': 'Timeline',
   'activity.empty': 'Nothing here yet',
   'ideas.empty': 'No ideas yet',
-  'activity.kind.usage': 'Records',
+  'activity.kind.usage': 'Events',
   'activity.kind.approval': 'Approvals',
   'activity.approved': 'Allowed',
   'activity.denied': 'Denied',
@@ -1099,7 +1123,7 @@ const en: Record<MessageKey, string> = {
   'activity.kind.artifact': 'Deliverables',
   'activity.event.requests': '{n} requests',
   'activity.event.artifacts': '{n} deliverables',
-  'activity.artifact.missing': 'Unavailable (the file or chat is gone)',
+  'activity.artifact.missing': 'Unavailable',
   'activity.artifact.format.file': 'File',
   'activity.artifact.format.html': 'Web page',
   'activity.artifact.format.image': 'Image',
@@ -1112,6 +1136,17 @@ const en: Record<MessageKey, string> = {
   'activity.artifact.status.final': 'Final',
   'activity.noTarget': 'a file',
   'activity.openArtifact': 'Open deliverable',
+  // QA-174 §3b: day section headers + the approval row's disclosure affordance.
+  'activity.day.today': 'Today',
+  'activity.day.yesterday': 'Yesterday',
+  'activity.approval.expand': 'Show these {n} decisions',
+  'activity.approval.collapse': 'Hide these {n} decisions',
+  // The group row's detail is counts only, joined with ' · '.
+  'activity.approval.allowed': 'Allowed {n}',
+  'activity.approval.denied': 'Denied {n}',
+  // Neutral title when the group mixes more than one action shape.
+  'activity.approval.groupTitle': 'Approved {n} actions',
+  'activity.approval.groupTitleMixed': 'Handled {n} actions',
   'hero.emptyTask.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
   'output.empty': 'No output yet. Run a task to see tool results.',
   'output.expand': 'Expand',

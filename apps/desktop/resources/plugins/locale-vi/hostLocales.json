@@ -443,7 +443,7 @@
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
-    "activity.kind.usage": "Bản ghi",
+    "activity.kind.usage": "Sự kiện",
     "activity.usage.artifacts": "Đã tạo {n} sản phẩm",
     "activity.usage.browsed": "Đã xem cuộc trò chuyện này",
     "chat.projectNoneHint": "Không có thư mục: agent làm việc ở bất kỳ đâu trong không gian của bạn",
@@ -452,7 +452,7 @@
     "activity.kind.artifact": "Sản phẩm",
     "activity.event.requests": "{n} yêu cầu",
     "activity.event.artifacts": "{n} sản phẩm",
-    "activity.artifact.missing": "Không dùng được (tệp hoặc cuộc trò chuyện đã mất)",
+    "activity.artifact.missing": "Không dùng được",
     "activity.artifact.format.file": "Tệp",
     "activity.artifact.format.html": "Trang web",
     "activity.artifact.format.image": "Hình ảnh",
@@ -464,6 +464,14 @@
     "activity.artifact.status.draft": "Bản nháp",
     "activity.artifact.status.final": "Bản cuối",
     "activity.noTarget": "một tệp",
-    "activity.openArtifact": "Mở sản phẩm"
+    "activity.openArtifact": "Mở sản phẩm",
+    "activity.day.today": "Hôm nay",
+    "activity.day.yesterday": "Hôm qua",
+    "activity.approval.expand": "Mở rộng {n} quyết định này",
+    "activity.approval.collapse": "Thu gọn {n} quyết định này",
+    "activity.approval.allowed": "Được phép {n}",
+    "activity.approval.denied": "Bị từ chối {n}",
+    "activity.approval.groupTitle": "Đã phê duyệt {n} thao tác",
+    "activity.approval.groupTitleMixed": "Đã xử lý {n} thao tác"
   }
 }
