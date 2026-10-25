@@ -38,6 +38,7 @@ import {
   classifyKickoffOutcome,
 } from './agent/kickoffHold'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
+import { createBackgroundNotifier, isBackgroundRun, type BackgroundNotifier } from './notify/backgroundNotice'
 import type { EventAttachmentView } from './agent/types'
 import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
 // Session-state snapshot names. The todo/subagent PACKS own and write these
@@ -196,7 +197,55 @@ async function pickMode(steps: unknown[] | undefined, modelOverride?: { provider
   return 'mock'
 }
 
-export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): void {
+/**
+ * QA-1026 §6: who may talk to the OS notification centre.
+ *
+ * `notifier` — index.ts normally lets registerAgentIpc build it from the same
+ * window getter (so there is exactly one deps source); a caller may inject one
+ * (tests / a future tray-owned notifier). `locale` — a getter for the mirrored
+ * UI locale (`tray#getTrayLocale`), because this module must not statically
+ * import electron's graph; absent ⇒ the notifier's zh default.
+ */
+export interface AgentNoticeWiring {
+  notifier?: BackgroundNotifier
+  locale?: () => string
+}
+
+/**
+ * The notification title for a finished run: the session's own title (automation
+ * jobs write the job title as `firstMessage`, so it names the job), falling back
+ * to the goal text when the index has no row yet. Cosmetic only — never throws.
+ */
+function runNoticeTitle(sessionId: string, fallbackGoal: string): string {
+  try {
+    const title = getSessionEntry(sessionId)?.title?.trim()
+    if (title) return title
+  } catch {
+    /* session index not ready — the goal is still a usable name */
+  }
+  const goal = String(fallbackGoal ?? '').trim()
+  return goal.length > 60 ? `${goal.slice(0, 59)}…` : goal
+}
+
+export function registerAgentIpc(
+  getMainWindow: () => BrowserWindow | null,
+  notice: AgentNoticeWiring = {},
+): void {
+  // QA-1026 §6: background run-completion notices. Built here — not in index.ts —
+  // so the window getter and the focus test can never drift apart.
+  const runNotifier =
+    notice.notifier ??
+    createBackgroundNotifier({
+      isWindowFocused: () => {
+        try {
+          return getMainWindow()?.isFocused() === true
+        } catch {
+          return false
+        }
+      },
+      getWindow: () => getMainWindow(),
+      locale: () => (typeof notice.locale === 'function' ? notice.locale() : ''),
+    })
   // Phase 2 / Slice 2.1: forward resident session queue_update + user_message
   // events to the renderer over the existing agent:log channel (no new IPC).
   setResidentEventSink((e) => {
@@ -457,6 +506,32 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             title: meta?.title,
             ts: event.ts,
           })
+        }
+      }
+      // ── QA-1026 §6: run completion outside the user's face ⇒ native notice ──
+      // Fires on the SAME terminal events every producer already emits (inproc,
+      // sandboxed worker, steps/mock, catch-path error), so there is no second
+      // completion path to keep in sync. `isWindowFocused` is evaluated per event
+      // — a run that ends after the user came back stays silent — and the notifier
+      // itself re-tests focus + dedupes session+turn within 5 s, so a double
+      // terminal emit (worker forward + host) still yields one notification.
+      // Never awaited and never allowed to throw: a notice must never fail a run.
+      if (event.kind === 'done' || event.kind === 'error') {
+        let windowFocused = false
+        try {
+          windowFocused = getMainWindow()?.isFocused() === true
+        } catch {
+          /* window already gone ⇒ treat as background */
+        }
+        if (isBackgroundRun({ callerSlug, windowFocused })) {
+          void runNotifier
+            .notifyRunDone({
+              sessionId,
+              title: runNoticeTitle(sessionId, displayGoal),
+              ok: event.kind === 'done' && event.ok !== false,
+              turnId: handle.runId,
+            })
+            .catch(() => {})
         }
       }
     }

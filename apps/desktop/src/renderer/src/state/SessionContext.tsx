@@ -1569,6 +1569,18 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     return unsub
   }, [])
 
+  // QA-1026 §6：后台 run（定时任务 / 不在前台时的 run）跑完会发系统通知，点它
+  // 回到那个会话。payload 形状不对（空 sessionId）就丢掉，绝不切到一个不存在的会话。
+  useEffect(() => {
+    if (typeof window.api.onRunNoticeOpen !== 'function') return
+    const unsub = window.api.onRunNoticeOpen((payload: unknown) => {
+      const sid = (payload as { sessionId?: unknown } | null)?.sessionId
+      if (typeof sid !== 'string' || !sid) return
+      rawDispatch({ type: 'session/select', sessionId: sid })
+    })
+    return unsub
+  }, [])
+
   /** 用户在主 chat 页面上 ⇒ 未读点没有意义。进入主 chat 的任何路径都会清。 */
   useEffect(() => {
     if (store.activeSessionId === MAIN_CHAT_ID) setProactiveUnread(false)

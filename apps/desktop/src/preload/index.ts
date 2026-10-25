@@ -258,19 +258,24 @@ const api = {
   sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }): Promise<unknown> =>
     ipcRenderer.invoke('session:ingestFiles', payload),
 
-  // ── Activity（主聊天活动页，lane B1 / B2-b）──
-  // 三个都是只读取数：{ok, value:{items}} 信封，坏数据/读不到一律空数组。
+  // ── Activity（主聊天活动页，lane B1 / B2-b / D）──
+  // 四个都是只读取数：{ok, value:{items}} 信封，坏数据/读不到一律空数组。
   // approvals 额外带 locale（title/detail 由主进程出人话，见 activity/approvalCopy.ts）；
-  // usage 是「记录」那一栏（只有会话 + 产物，automation/审批不进）。
+  // usage 是「记录」那一栏（lane D：**事件级**，一个事件一行，见 activity/events.ts）；
+  // artifacts 是「产物」那一栏（lane D 从记录里单独拆出来，每行自带 exists）。
   activityApprovals: (payload?: { limit?: number; locale?: string }): Promise<unknown> =>
     ipcRenderer.invoke('activity:approvals', payload),
   activityAutomation: (payload?: { limit?: number }): Promise<unknown> =>
     ipcRenderer.invoke('activity:automation', payload),
-  activityUsage: (payload?: { limit?: number }): Promise<unknown> =>
+  activityUsage: (payload?: { limit?: number; locale?: string }): Promise<unknown> =>
     ipcRenderer.invoke('activity:usage', payload),
+  activityArtifacts: (payload?: { limit?: number }): Promise<unknown> =>
+    ipcRenderer.invoke('activity:artifacts', payload),
 
   // ── #169 灵感页 ──
-  // 只读取数，`Result<{items: IdeaCard[]}>` 信封；`refresh:true` 跳过 5 分钟缓存。
+  // 只读取数，`Result<{items: IdeaCard[], stale?: boolean}>` 信封。QA-1026 §3：默认
+  // `refresh:false` 走「读盘缓存 + 后台增量更新」（数据没变就不问模型，一小时算过期），
+  // `refresh:true` 才是同步重算。
   ideasCards: (payload?: { refresh?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('ideas:cards', payload),
   // 删除一张灵感卡：main 的 `parseDismissId`（src/main/ideas/ipc.ts）只认 `{ id }`，
@@ -278,6 +283,13 @@ const api = {
   // 返回值原样透传 main 的 `Result<{ok:true}>` 信封，preload 不做二次包装。
   ideasDismiss: (id: string): Promise<unknown> =>
     ipcRenderer.invoke('ideas:dismiss', { id }),
+  // 后台重算完成：main → renderer 单向推 `{ items: IdeaCard[] }`（QA-1026 §3.3）。
+  // 页面收到后静默换卡（没有 spinner）；payload 不是数组就自己忽略。
+  onIdeasUpdated: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('ideas:updated', handler)
+    return () => { ipcRenderer.removeListener('ideas:updated', handler) }
+  },
 
   // ── #165 主动消息（main → renderer 单向）──
   // 主进程判完才发；没有值得说的事就一个字节都不发（静默是默认路径）。
@@ -291,6 +303,12 @@ const api = {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('agent:proactive:open', handler)
     return () => { ipcRenderer.removeListener('agent:proactive:open', handler) }
+  },
+  /** QA-1026 §6：后台 run 的通知被点了 —— payload `{ sessionId }`，渲染端切到那个会话。 */
+  onRunNoticeOpen: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('agent:runNotice:open', handler)
+    return () => { ipcRenderer.removeListener('agent:runNotice:open', handler) }
   },
 
   // ── Skills ──

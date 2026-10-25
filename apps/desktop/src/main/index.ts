@@ -62,7 +62,7 @@ import { knowledgeWanted } from './pluginHost/knowledgePort'
 import { registerBrowserIpc } from './browser/ipc'
 import { registerWorkspaceIpc } from './workspace/ipc'
 import { registerWindowIpc } from './windowIpc'
-import { setupTray, setTrayLocale, destroyTray } from './tray'
+import { setupTray, setTrayLocale, destroyTray, getTrayLocale } from './tray'
 import { browserViewHost } from './browser/browserViewHost'
 import { setRunActivityObserver } from './agent/runRegistry'
 import { applyDarwinPathAugmentation } from './agent/pathAugment'
@@ -785,7 +785,10 @@ function bootstrap(): void {
     // module-level dataRoot. app has a single global dataRoot, so set once.
     setBridgeDataRoot(dataRoot)
     registerToolsIpc()
-    registerAgentIpc(() => mainWindow)
+    // QA-1026 §6: the run-completion notifier lives in agentIpc (built from the
+    // same window getter, so the focus test and the click target cannot drift);
+    // the only dep it cannot reach from there is the mirrored UI locale.
+    registerAgentIpc(() => mainWindow, { locale: () => getTrayLocale() })
     registerSettingsIpc(() => mainWindow)
     registerThemeIpc()
     registerModelAuthIpc(() => mainWindow)
