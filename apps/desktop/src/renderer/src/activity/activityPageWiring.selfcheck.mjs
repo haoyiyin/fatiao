@@ -91,6 +91,7 @@ const preload = readFileSync(joinPath(HERE, '..', '..', '..', 'preload', 'index.
 const envD = readFileSync(joinPath(HERE, '..', 'env.d.ts'), 'utf8')
 const usageSrc = readFileSync(joinPath(HERE, '..', '..', '..', 'main', 'activity', 'usage.ts'), 'utf8')
 const ipcSrc = readFileSync(joinPath(HERE, '..', '..', '..', 'main', 'activityIpc.ts'), 'utf8')
+const eventsSrc = readFileSync(joinPath(HERE, '..', '..', '..', 'main', 'activity', 'events.ts'), 'utf8')
 const ideasSrc = readFileSync(joinPath(HERE, '..', '..', '..', 'main', 'ideas', 'sources.ts'), 'utf8')
 const usageStripped = stripComments(usageSrc)
 
@@ -284,10 +285,12 @@ check(
   page.match(/.{0,80}!us\.ok.{0,80}/)?.[0],
 )
 check(
-  '④ 主进程侧 usage 通道已注册（activityIpc.ts 有 activity:usage + buildEventRows）',
+  '④ 主进程侧 usage 通道已注册（activityIpc.ts 有 activity:usage + 事件行构建）',
   (() => {
     const ipc = readFileSync(joinPath(HERE, '..', '..', '..', 'main', 'activityIpc.ts'), 'utf8')
-    return /'activity:usage'/.test(ipc) && /buildEventRows/.test(ipc)
+    // #177：通道里改调 buildEventPage（同一页同时拿行 + 改写用 facts）；buildEventRows
+    // 仍是那条读盘路径的公开包装，两者都算「事件级」。
+    return /'activity:usage'/.test(ipc) && /buildEvent(?:Page|Rows)/.test(ipc)
   })(),
   'activity:usage not registered',
 )
@@ -395,10 +398,26 @@ check(
   !/interface UsageRow/.test(page) && !/activity\.usage\.artifacts/.test(page) && !/activity\.usage\.browsed/.test(page),
   page.match(/.{0,60}UsageRow.{0,60}/)?.[0],
 )
+// #177 改写（spec「Renderer」）：页面**不再**自己拼「N 次请求 · M 份产物」。
+// 两行文字都由主进程出（`summary` / `subtitle`），计数只剩**字段**（`toEventRow` 仍读
+// 它们以保持行形状）；`activity.event.requests` / `.artifacts` 两条键仍住在 i18n.ts
+// （spec：「Keep requestCountKey in i18n.ts … Delete the call site」）。
 check(
-  '⑧ 页面读到事件行的 messageCount / artifactCount（两行行体的暗色元信息）',
-  /messageCount/.test(page) && /activity\.event\.requests/.test(page) && /activity\.event\.artifacts/.test(page),
+  '⑧ 事件行的计数仍是字段（messageCount / artifactCount 仍被解析进行）',
+  /messageCount: count\(row\.messageCount\)/.test(page) && /artifactCount: count\(row\.artifactCount\)/.test(page),
   page.match(/.{0,60}messageCount.{0,60}/)?.[0],
+)
+check(
+  '⑧ #177：事件行的调用点不再拼计数键（activity.event.requests / .artifacts 不再出现在页面）',
+  !/activity\.event\.requests/.test(page) && !/activity\.event\.artifacts/.test(page),
+  page.match(/.{0,60}activity\.event\.(?:requests|artifacts).{0,60}/)?.[0],
+)
+check(
+  '⑧ #177：两条计数键仍住在 i18n.ts（只删调用点，不删键）',
+  typeof zh['activity.event.requests'] === 'string' &&
+    typeof zh['activity.event.requestOne'] === 'string' &&
+    typeof en['activity.event.requests'] === 'string',
+  JSON.stringify([zh['activity.event.requests'], zh['activity.event.requestOne'], en['activity.event.requests']]),
 )
 check(
   '⑧ usage.ts 不 import automationRuns（记录只读会话 transcript + 产物两路 SoR）',
@@ -788,8 +807,64 @@ check(
   check('⑰ 图标块 44×44', /flex: '0 0 44px'/.test(tile) && /width: 44/.test(tile) && /height: 44/.test(tile), tile.replace(/\s+/g, ' '))
   check('⑰ 图标块 borderRadius: 12', /borderRadius: 12/.test(tile), tile.replace(/\s+/g, ' '))
   check('⑰ 图标块有 subtle fill（--ft-accent-muted）', /--ft-accent-muted/.test(tile), tile.replace(/\s+/g, ' '))
-  check('⑰ 三个类目各有一枚 glyph（Thunderbolt / SafetyCertificate / FileText）', /<ThunderboltOutlined \/>/.test(page) && /<SafetyCertificateOutlined \/>/.test(page) && /<FileTextOutlined \/>/.test(page), 'category glyphs missing')
+  // #177 addendum 2（门 ⑰ 反转）：事件行的左列改成 **LLM 给的 emoji**（20px 裸 emoji），
+  // 不再有固定的 <ThunderboltOutlined /> 类别图标。审批 / 产物保持既有 glyph + 44 tile。
+  // 负向对照：
+  //   · 把 `<ThunderboltOutlined />` 放回 `renderEventRow` → 「事件行没有 Thunderbolt」红；
+  //   · 把事件 emoji span 的 `fontSize` 改成 36 → 「事件 emoji 20px」+「不裹 tile」两条红；
+  //   · 把事件 emoji 包进 `ICON_TILE_STYLE` → 「事件 emoji 不裹 ICON_TILE_STYLE」红；
+  //   · 把 `SafetyCertificateOutlined` / `FileTextOutlined` 删掉 → 「审批/产物 glyph 还在」红。
+  check(
+    '⑰ 审批 / 产物的 glyph 还在（SafetyCertificate / FileText）',
+    /<SafetyCertificateOutlined \/>/.test(page) && /<FileTextOutlined \/>/.test(page),
+    'approval/artifact glyphs missing',
+  )
+  check(
+    '⑰ 事件行没有 ThunderboltOutlined（#177：左列是 LLM emoji，不是固定类别图标）',
+    !/ThunderboltOutlined/.test(page),
+    page.match(/.{0,80}ThunderboltOutlined.{0,80}/)?.[0],
+  )
+  check(
+    '⑰ renderEventRow 传的是 row.emoji（字符串 ⇒ 裸 emoji 分支）',
+    (() => {
+      const at = page.indexOf('const renderEventRow')
+      const end = page.indexOf('const renderApprovalRow')
+      const body = at >= 0 && end > at ? page.slice(at, end) : ''
+      return /icon=\{row\.emoji\}/.test(body) && !/icon=\{</.test(body)
+    })(),
+    page.match(/.{0,80}const renderEventRow.{0,400}/)?.[0],
+  )
   check('⑰ glyph 都从 @ant-design/icons 来', /from '@ant-design\/icons'/.test(page), page.match(/from '@ant-design\/icons'/)?.[0])
+
+  // #177 addendum 2：事件 emoji 的左列 = **20px 裸 emoji**，与 IdeasPage 事件可比列逐字相同。
+  const emojiAt = page.indexOf('const EVENT_EMOJI_STYLE')
+  const emojiStyle = emojiAt >= 0 ? page.slice(emojiAt, page.indexOf('}', emojiAt) + 1) : ''
+  check('⑰ 事件 emoji 的样式常量存在（EVENT_EMOJI_STYLE）', emojiStyle.length > 0, 'no EVENT_EMOJI_STYLE')
+  check(
+    '⑰ 事件 emoji 是 20px（flex 0 0 20px / fontSize 20 / lineHeight 1）',
+    /flex: '0 0 20px'/.test(emojiStyle) && /fontSize: 20/.test(emojiStyle) && /lineHeight: 1/.test(emojiStyle),
+    emojiStyle.replace(/\s+/g, ' '),
+  )
+  check('⑰ 事件 emoji 不是 36px（灵感页那档太大，用户点名要缩小对齐）', !/fontSize: 36/.test(page), page.match(/.{0,40}fontSize: 36.{0,40}/)?.[0])
+  check(
+    '⑰ 事件 emoji 不裹 ICON_TILE_STYLE（没有 44×44 / radius 12 / accent 底色）',
+    (() => {
+      const at = page.indexOf('{typeof props.icon === \'string\' ? (')
+      const body = at >= 0 ? page.slice(at, page.indexOf(') : (', at)) : ''
+      return body.length > 0 && /EVENT_EMOJI_STYLE/.test(body) && !/ICON_TILE_STYLE/.test(body)
+    })(),
+    page.match(/.{0,60}typeof props\.icon === 'string'.{0,200}/)?.[0],
+  )
+  check(
+    '⑰ 事件 emoji span 是装饰性的（aria-hidden，读屏只读 title）',
+    /<span aria-hidden="true" style=\{EVENT_EMOJI_STYLE\}>/.test(page),
+    page.match(/.{0,60}EVENT_EMOJI_STYLE\}>/)?.[0],
+  )
+  check(
+    '⑰ FeedRow 的 icon 允许 string（事件）与 JSX.Element（审批/产物）两态',
+    /icon: JSX\.Element \| string/.test(page),
+    page.match(/.{0,40}icon: JSX\.Element.{0,40}/)?.[0],
+  )
 
   // (c) 三行同左对齐，时间戳不右浮（没有 marginLeft:'auto' / float / textAlign right）。
   check('⑰ 三行是 title / subtitle / timestamp 的顺序', /TITLE_STYLE[\s\S]{0,400}SUBTITLE_STYLE[\s\S]{0,400}TS_STYLE/.test(page), 'three-line order drifted')
@@ -987,6 +1062,140 @@ check(
   check('⑳ 信封没变（仍是 success({ items })）', /return success\(\{ items: .*groupApprovalRows/.test(ipcSrc), ipcSrc.match(/.{0,60}return success.{0,80}/)?.[0])
   check('⑳ 闸门没变（handler 里仍有 if (!guard(e)) return guardFailure()）', /if \(!guard\(e\)\) return guardFailure\(\)/.test(ipcSrc))
   check('⑳ approvals.ts 没被放宽（白名单那三个函数还在）', /function pick\(input: unknown\)/.test(readFileSync(joinPath(HERE, '..', '..', '..', 'main', 'activity', 'approvals.ts'), 'utf8')))
+}
+
+// ── ㉑ #177：事件行的 LLM 文案后台推送链路 ─────────────────────────────────
+//
+// spec「Preload / env.d.ts」+「Renderer」：主进程改写成功后 `webContents.send(
+// 'activity:events-updated', { items: [{ id, title, subtitle }] })`；preload 暴露
+// `onActivityEventsUpdated(cb) => off`；页面订阅、按 id merge、卸载时 off()。
+// 负向对照：删掉 preload 的 `onActivityEventsUpdated`（或页面里的订阅 effect）
+// → 本段三条红。
+{
+  // (a) preload：通道名 + off() 一对一移除同一个 handler（与 onIdeasUpdated 同形）。
+  const preloadAt = preload.indexOf('onActivityEventsUpdated')
+  const preloadBody = preloadAt >= 0 ? preload.slice(preloadAt, preload.indexOf('\n  },', preloadAt) + 4) : ''
+  check('㉑ preload 暴露 onActivityEventsUpdated', preloadAt >= 0 && preloadBody.length > 0, 'preload has no onActivityEventsUpdated')
+  check(
+    '㉑ preload 监听 activity:events-updated 并返回 off()',
+    /ipcRenderer\.on\('activity:events-updated'/.test(preloadBody) &&
+      /return \(\) => \{ ipcRenderer\.removeListener\('activity:events-updated', handler\) \}/.test(preloadBody),
+    preloadBody.replace(/\s+/g, ' ').slice(0, 300),
+  )
+  check(
+    '㉑ env.d.ts 声明了 onActivityEventsUpdated(cb) => () => void',
+    /onActivityEventsUpdated:\s*\(cb: \(payload: unknown\) => void\) => \(\) => void/.test(envD),
+    envD.match(/.{0,40}onActivityEventsUpdated.{0,80}/)?.[0],
+  )
+
+  // (b) 页面：订阅 + 按 id merge + 卸载 off()。
+  check(
+    '㉑ 页面订阅 onActivityEventsUpdated（缺失时静默跳过，不崩）',
+    /typeof api\?\.onActivityEventsUpdated !== 'function'/.test(page) &&
+      /api\.onActivityEventsUpdated\(\(payload\) => \{/.test(page),
+    page.match(/.{0,80}onActivityEventsUpdated.{0,80}/)?.[0],
+  )
+  check(
+    '㉑ 页面按 id 合并（setEvents(prev => mergeEventCopy(prev, items))）',
+    /setEvents\(\(prev\) => mergeEventCopy\(prev, items\)\)/.test(page),
+    page.match(/.{0,80}mergeEventCopy.{0,80}/)?.[0],
+  )
+  check('㉑ 页面卸载时清理订阅（off()）', /if \(typeof off === 'function'\) off\(\)/.test(page), 'no off() cleanup')
+  check(
+    '㉑ 页面不重拉整页（推送路径里没有 activityUsage 调用）',
+    (() => {
+      const at = page.indexOf('onActivityEventsUpdated')
+      const body = at >= 0 ? page.slice(at, page.indexOf('}, [])', at)) : ''
+      return body.length > 0 && !/activityUsage\(/.test(body)
+    })(),
+    'the push handler must not refetch the page',
+  )
+
+  // (c) 主进程：推送通道名 + 只在成功后才推 + 写缓存。
+  check("㉑ 主进程 send('activity:events-updated', …) 只在改写成功后", (() => {
+    // 只看**真的那一行 send**（文件头注释里也提到了通道名）。
+    const at = ipcSrc.indexOf("webContents.send('activity:events-updated'")
+    if (at < 0) return false
+    const before = ipcSrc.slice(0, at)
+    return /if \(result\.items\.length === 0\) return/.test(before) && /upsertEventCopyCache\(/.test(before)
+  })(), ipcSrc.match(/.{0,80}webContents\.send\('activity:events-updated'.{0,80}/)?.[0])
+  check(
+    '㉑ 主进程 payload 形状 = { items: [{ id, title, subtitle, emoji }] }',
+    /send\('activity:events-updated', \{\s*\n\s*items: result\.items\.map\(\(it\) => \(\{ id: it\.id, title: it\.title, subtitle: it\.subtitle, emoji: it\.emoji \}\)\)/.test(ipcSrc),
+    ipcSrc.match(/.{0,120}activity:events-updated.{0,220}/)?.[0],
+  )
+  check(
+    "㉑ activityIpc 不再直连 buildEventRows（改走 buildEventPage：行 + 改写用 facts 一次读盘）",
+    /buildEventPage\(dataRoot, parsed\.data\.limit, locale\)/.test(ipcSrc) && !/buildEventRows\(dataRoot/.test(ipcSrc),
+    ipcSrc.match(/.{0,80}buildEventPage.{0,80}/)?.[0],
+  )
+  check(
+    '㉑ activityIpc 覆盖缓存命中行（summary/subtitle 换文案，行数与顺序不变）',
+    /findEventCopy\(cache, row\.id, fp\)/.test(ipcSrc) && /summary: hit\.title, subtitle: hit\.subtitle/.test(ipcSrc),
+    ipcSrc.match(/.{0,80}findEventCopy.{0,80}/)?.[0],
+  )
+  check(
+    '㉑ activityIpc 单飞（复用 ideas/cache.ts 的 createRegenerationQueue）',
+    /from '\.\/ideas\/cache'/.test(ipcSrc) && /createRegenerationQueue\(/.test(ipcSrc),
+    ipcSrc.match(/.{0,80}createRegenerationQueue.{0,80}/)?.[0],
+  )
+  check(
+    '㉑ activityIpc 有行没命中才排后台改写（missed.length > 0）',
+    /if \(missed\.length > 0\) scheduleEventRewrite\(/.test(ipcSrc),
+    ipcSrc.match(/.{0,80}missed\.length.{0,80}/)?.[0],
+  )
+
+  // (d) #177 addendum：hide-until-copyReady（不闪模板句、没有 spinner）。
+  //     负向对照：
+  //       - 把 `toEventRow` 的 `copyReady: row.copyReady === true` 删掉 / 放宽成 Boolean(...)
+  //         → 「toEventRow 读 copyReady」红；
+  //       - 删掉 `visible` 里的 `.filter((row) => row.copyReady === true)`
+  //         → 「visible 过滤掉未就绪的 usage 行」红（模板句会闪）；
+  //       - 把 Empty 的条件改回 `visible.length === 0`
+  //         → 「Empty 用三路长度和，不是 visible.length」红（等待时会闪 Empty）；
+  //       - 把 `<Spin size="small" />` 加回页面
+  //         → 「页面里没有 Spin」红。
+  check(
+    '㉑ toEventRow 读 copyReady（只有布尔 true 算就绪，缺失 ⇒ false）',
+    /copyReady: row\.copyReady === true/.test(page),
+    page.match(/.{0,60}copyReady.{0,60}/)?.[0],
+  )
+  check(
+    '㉑ visible 过滤掉未就绪 / 无 emoji 的 usage 行（真过滤，不是注释）',
+    /\.filter\(\(row\) => row\.copyReady === true && row\.emoji\.length > 0\)/.test(page),
+    page.match(/.{0,80}copyReady === true.{0,80}/)?.[0],
+  )
+  check(
+    '㉑ mergeEventCopy 把命中的行置 copyReady: true',
+    /copyReady: true/.test(page) && /setEvents\(\(prev\) => mergeEventCopy\(prev, items\)\)/.test(page),
+    page.match(/.{0,60}copyReady: true.{0,60}/)?.[0],
+  )
+  check(
+    '㉑ Empty 用三路长度和（events + approvals + artifacts），不是 visible.length',
+    /events\.length \+ approvals\.length \+ artifacts\.length === 0/.test(page) &&
+      !/visible\.length === 0/.test(page),
+    page.match(/.{0,80}events\.length \+ approvals\.length.{0,80}/)?.[0],
+  )
+  check(
+    '㉑ 页面里没有 <Spin（等候时是空白，不是 spinner）',
+    !/<Spin/.test(page) && !/import \{[^}]*\bSpin\b/.test(page),
+    page.match(/.{0,60}Spin.{0,60}/)?.[0],
+  )
+  check(
+    '㉑ 主进程：未命中的行 copyReady === false 且无 emoji（紧接着 missed.push）',
+    /out\.push\(\{ \.\.\.row, emoji: '', copyReady: false \}\)\s*\n\s*missed\.push\(fact\)/.test(ipcSrc),
+    ipcSrc.match(/.{0,80}copyReady: false.{0,80}/)?.[0],
+  )
+  check(
+    '㉑ 主进程：缓存命中才置 copyReady === true（连带 LLM 两行文字 + emoji）',
+    /out\.push\(\{ \.\.\.row, summary: hit\.title, subtitle: hit\.subtitle, emoji: hit\.emoji, copyReady: true \}\)/.test(ipcSrc),
+    ipcSrc.match(/.{0,80}copyReady: true.{0,80}/)?.[0],
+  )
+  check(
+    '㉑ 主进程模板行 copyReady: false（events.ts）',
+    /copyReady: false/.test(eventsSrc),
+    eventsSrc.match(/.{0,60}copyReady.{0,60}/)?.[0],
+  )
 }
 
 console.log(`\nactivityPageWiring.selfcheck: ${passed} ok, ${failed} failed`)

@@ -11,9 +11,15 @@
  *   ⇒ 归为同一个事件。
  *
  * 每条事件变成一行：
- *   { id, ts, sessionId, title, summary, messageCount, artifactCount, kind }
- * summary 是成品句子（zh：`让 Fatiao 生成并修改演示文稿（12 次请求，产出 3 份产物）`），
+ *   { id, ts, sessionId, title, summary, subtitle, messageCount, artifactCount, emoji, copyReady, kind }
+ * summary 是**第一行**（模板句；#177 起由 LLM 覆盖成自然句），subtitle 是**第二行**
+ * （模板 = 空串；#177 起 LLM 可能填一句细节）。计数只以**字段**形式存在，模板句里
+ * 不再出现 `（12 次请求，产出 3 份产物）` —— 那是 #177 之前的旧形状。
  * 渲染端只排版、不重新实现一份文案（同 approvalCopy.ts 的分工）。
+ *
+ * #177 addendum：行上多一个 `copyReady: boolean`。模板行恒为 `false`（渲染端**不画**，
+ * 等 LLM 文案就绪），缓存命中 / 改写成功的行是 `true`。行上还有 `emoji: string`：
+ * 模板行是 `''`，只有 LLM 会给（渲染端左列 20px 裸 emoji）。
  *
  * 三条硬约束：
  *  1. **只读**：transcript 走 session/store.ts 的索引 + sessionLayout.ts 的目录解析，
@@ -48,12 +54,32 @@ export interface ActivityEventRow {
   sessionId: string
   /** 事件的dominant topic（提取出的短语）；拿不到时退回会话标题，再拿不到就是空串。 */
   title: string
-  /** 成品句子（zh/en 由入参 locale 决定）。 */
+  /** 第一行：成品句子（模板 zh/en 由入参 locale 决定；#177 起 LLM 可以覆盖）。 */
   summary: string
-  /** 这个事件里用户发了几条消息（「12 次请求」）。 */
+  /**
+   * 第二行：小而具体的细节。模板句恒为 `''`（渲染端 `subtitle.length > 0` 才画第二行），
+   * 只有 #177 的 LLM 改写会填它。
+   */
+  subtitle: string
+  /** 这个事件里用户发了几条消息（只在字段里，模板句不再写「12 次请求」）。 */
   messageCount: number
   /** 这个事件窗口内产出了几份产物（「产出 3 份产物」）。 */
   artifactCount: number
+  /**
+   * #177 addendum：这一行的 emoji（LLM 按事件内容自己挑的一枚表情，没有白名单）。
+   *  - 模板行（`buildEventPage`）= `''`：本地不猜 emoji，等 LLM 给；
+   *  - 缓存命中 / 后台改写成功 = 模型给的那枚（非空、≤16 字符）；渲染端只画
+   *    `copyReady === true` **且** `emoji` 非空的行（左列 20px 裸 emoji）。
+   */
+  emoji: string
+  /**
+   * #177：这一行的 LLM 文案是否已经就绪。
+   *  - 模板行（`buildEventPage`）= `false`：渲染端**不画**它；
+   *  - 缓存指纹命中（`activityIpc` 覆盖）= `true`；
+   *  - 后台改写成功（`eventCopy` / `activity:events-updated` 推送）= `true`。
+   * 原生布尔，永远是 `true` / `false`，不是 `'true'` 字符串。
+   */
+  copyReady: boolean
   kind: 'event'
 }
 
@@ -431,7 +457,15 @@ function clip(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value
 }
 
-/** 事件 ⇒ 一行人话（zh 默认，en 供非 zh 界面兜底）。 */
+/**
+ * 事件 ⇒ 第一行模板句（zh 默认，en 供非 zh 界面兜底）。
+ *
+ * #177 定稿（spec「Template」）：**不带任何计数、不带括号**。
+ *   zh: `让 Fatiao ${action}${sep}${topic}`
+ *   en: `Asked Fatiao to ${action} ${topic}`
+ * messageCount / artifactCount 只以**字段**形式存在；它们不进模板字符串。
+ * 这才是「LLM 失败时用户看到的那一句」——所以它必须本身就是完整、体面的句子。
+ */
 export function eventSentence(
   group: EventGroup,
   title: string,
@@ -439,20 +473,20 @@ export function eventSentence(
   artifactCount: number,
   locale: EventLocale,
 ): string {
+  // messageCount / artifactCount 有意留在签名里：调用点还在传，且将来若要换指标
+  // 不必改签名；spec 明确它们「不进模板字符串」。
+  void messageCount
+  void artifactCount
   const verbs = extractVerbs(group.texts)
   const topic = clip(title.trim() || (locale === 'en' ? 'this task' : '这件事'), 24)
-  const n = Math.max(1, Math.floor(messageCount))
-  const m = Math.max(0, Math.floor(artifactCount))
   if (locale === 'en') {
     const action = verbs.length > 0 ? verbs.map((v) => v.en).join(' and ') : 'work on'
-    const tail = m > 0 ? `, ${m} deliverable${m === 1 ? '' : 's'}` : ''
-    return `Asked Fatiao to ${action} ${topic} (${n} request${n === 1 ? '' : 's'}${tail})`
+    return `Asked Fatiao to ${action} ${topic}`
   }
   const action = verbs.length > 0 ? verbs.map((v) => v.word).join('并') : '处理'
-  const tail = m > 0 ? `，产出 ${m} 份产物` : ''
   // 主题是拉丁 token（文件名）时补一个空格：中文排版要空格（「改 report.docx」而不是「改report.docx」）。
   const sep = /^[A-Za-z0-9]/.test(topic) ? ' ' : ''
-  return `让 Fatiao ${action}${sep}${topic}（${n} 次请求${tail}）`
+  return `让 Fatiao ${action}${sep}${topic}`
 }
 
 // ── 读盘（只读、绝不抛）─────────────────────────────────────────────────────
@@ -585,18 +619,43 @@ function resolveLimit(limit: unknown): number {
 }
 
 /**
- * 会话 transcript ⇒ 事件行（最新在前、截到 limit）。
+ * 一条事件行的**改写用事实**（#177 spec：`collectEventFacts` 的返回元素）。
+ *
+ * 只在主进程的 LLM 改写路径里用：`messages` 是原始用户文本，**永远不上 IPC 行**
+ * （`ActivityEventRow` 里没有这个字段；`events.selfcheck` ④ 也在钉「行里没有原文」）。
+ */
+export interface EventFact {
+  /** 与 `ActivityEventRow.id` 同一个值（缓存/推送靠它对行）。 */
+  id: string
+  /** 主导主题（= 行上的 `title` 字段；模型只把它当上下文，改的是两行文案）。 */
+  topic: string
+  /** 这个事件窗口内的产物数（模型不许写出与之矛盾的计数）。 */
+  artifactCount: number
+  /** 组内用户消息数（指纹成员之一）。 */
+  messageCount: number
+  /** 组内用户消息的原文（按时间序；指纹成员之一，只有主进程看得到）。 */
+  messages: string[]
+}
+
+/** 一次扫描的完整产物：给渲染端的行 + 只给改写路径的事实。 */
+export interface EventPage {
+  rows: ActivityEventRow[]
+  facts: EventFact[]
+}
+
+/**
+ * 会话 transcript ⇒ 事件（行 + 事实），`limit` 截在事件级。
+ *
+ * 一次读盘同时产出两样东西，`buildEventRows` / `collectEventFacts` /
+ * `buildEventPage` 都是它的薄包装 —— 三条路径的事件集合永远一致（改写不会把
+ * 「行上第一条、事实里第二条」这种错位带进来）。
  *
  * `dataRoot` 只用来做「主进程还没初始化」的短路（真正的读盘走 store 自己的
- * dataRoot 状态）；空串 ⇒ `[]`，一个文件都不读。
+ * dataRoot 状态）；空串 ⇒ 空，一个文件都不读。
  */
-export function buildEventRows(
-  dataRoot: string,
-  limit = EVENTS_DEFAULT_LIMIT,
-  locale: EventLocale = 'zh',
-): ActivityEventRow[] {
+function scanEventPage(dataRoot: string, limit: unknown, locale: EventLocale): EventPage {
   try {
-    if (typeof dataRoot !== 'string' || dataRoot.trim() === '') return []
+    if (typeof dataRoot !== 'string' || dataRoot.trim() === '') return { rows: [], facts: [] }
     const want = resolveLimit(limit)
     const loc: EventLocale = locale === 'en' ? 'en' : 'zh'
 
@@ -614,6 +673,7 @@ export function buildEventRows(
       .slice(0, EVENTS_SCAN_SESSIONS)
 
     const rows: ActivityEventRow[] = []
+    const facts: EventFact[] = []
     for (const session of sessions) {
       if (deleted(session.sessionId)) continue
       const messages = readSessionMessages(session.sessionId)
@@ -630,24 +690,79 @@ export function buildEventRows(
           if (a.updatedAt >= g.startTs && a.updatedAt < windowEnd) artifactCount += 1
         }
         const title = extractTopic(g.texts) || clip(session.title.trim(), 24)
+        const id = `event:${session.sessionId}:${g.startTs}`
         rows.push({
-          id: `event:${session.sessionId}:${g.startTs}`,
+          id,
           ts: g.endTs,
           sessionId: session.sessionId,
           title,
           summary: eventSentence(g, title, g.texts.length, artifactCount, loc),
+          // 模板句的第二行恒为空：渲染端 `subtitle.length > 0` 才画，只有 LLM 会填。
+          subtitle: '',
+          // 模板行的 emoji 恒为空：本地不猜（emoji 是 LLM 的自由发挥），渲染端也不画这一行。
+          emoji: '',
           messageCount: g.texts.length,
           artifactCount,
+          // 模板行**不画**：渲染端只画 copyReady === true 的行（不闪模板句）。
+          copyReady: false,
           kind: 'event',
+        })
+        facts.push({
+          id,
+          topic: title,
+          artifactCount,
+          messageCount: g.texts.length,
+          messages: g.texts.map((t) => asText(t)),
         })
       }
     }
 
-    // 最新在前；同 ts 按 id 升序（确定性，与索引行序无关）。
-    rows.sort((a, b) => b.ts - a.ts || a.id.localeCompare(b.id))
-    return rows.length > want ? rows.slice(0, want) : rows
+    // 最新在前；同 ts 按 id 升序（确定性，与索引行序无关）。行与事实同步截。
+    const order = rows.map((row, i) => ({ row, fact: facts[i]! }))
+    order.sort((a, b) => b.row.ts - a.row.ts || a.row.id.localeCompare(b.row.id))
+    const kept = order.length > want ? order.slice(0, want) : order
+    return { rows: kept.map((e) => e.row), facts: kept.map((e) => e.fact) }
   } catch {
     // 「绝不抛」的最后一道闸。
-    return []
+    return { rows: [], facts: [] }
   }
+}
+
+/**
+ * 会话 transcript ⇒ 事件行（最新在前、截到 limit）。
+ *
+ * 行上**没有** `messages`（隐私）；要原文的那条路走 `collectEventFacts`。
+ */
+export function buildEventRows(
+  dataRoot: string,
+  limit = EVENTS_DEFAULT_LIMIT,
+  locale: EventLocale = 'zh',
+): ActivityEventRow[] {
+  return scanEventPage(dataRoot, limit, locale).rows
+}
+
+/**
+ * 同一次扫描的「改写用事实」（#177）：每条事件 = `{ id, topic, artifactCount,
+ * messageCount, messages }`，顺序与 `buildEventRows` 完全一致。
+ *
+ * 只有主进程的 LLM 改写路径可以调它；`messages` 是原始用户文本，绝不上 IPC。
+ */
+export function collectEventFacts(
+  dataRoot: string,
+  limit = EVENTS_DEFAULT_LIMIT,
+  locale: EventLocale = 'zh',
+): EventFact[] {
+  return scanEventPage(dataRoot, limit, locale).facts
+}
+
+/**
+ * 一次扫描同时给行与事实（`activityIpc.ts` 的 `activity:usage` 用这一条，
+ * 避免为了同一页事件读两遍盘）。
+ */
+export function buildEventPage(
+  dataRoot: string,
+  limit = EVENTS_DEFAULT_LIMIT,
+  locale: EventLocale = 'zh',
+): EventPage {
+  return scanEventPage(dataRoot, limit, locale)
 }

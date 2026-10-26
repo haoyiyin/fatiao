@@ -305,7 +305,7 @@ try {
     const pageSrc = readFileSync(join(HERE, '..', '..', 'renderer', 'src', 'activity', 'ActivityPage.tsx'), 'utf8')
 
     check('⑥ 活动页 IPC 不再 import buildUsageRows（记录改走事件）', !/buildUsageRows/.test(ipcSrc), ipcSrc.match(/.{0,60}buildUsageRows.{0,60}/)?.[0])
-    check('⑥ 活动页 IPC 走 buildEventRows（事件级）', /buildEventRows/.test(ipcSrc), ipcSrc.match(/.{0,60}buildEventRows.{0,60}/)?.[0])
+    check('⑥ 活动页 IPC 走 buildEventPage（事件级）', /buildEventPage/.test(ipcSrc), ipcSrc.match(/.{0,60}buildEventPage.{0,60}/)?.[0])
     check('⑥ 活动页 IPC 有独立的产物通道 buildArtifactRows', /buildArtifactRows/.test(ipcSrc), ipcSrc.match(/.{0,60}buildArtifactRows.{0,60}/)?.[0])
     check('⑥ 渲染页没有 UsageRow（记录行是 EventRow）', !/UsageRow/.test(pageSrc), pageSrc.match(/.{0,60}UsageRow.{0,60}/)?.[0])
     check(

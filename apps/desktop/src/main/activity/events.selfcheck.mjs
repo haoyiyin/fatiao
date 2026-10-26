@@ -11,8 +11,11 @@
  *   ② 主题规则：间隔很小但话题完全不同 ⇒ 拆成两个事件（关键词无交集）。
  *   ③ 提取/聚类的纯函数层（extractKeywords / extractTopic / extractVerbs /
  *      groupUserMessages）是纯的、确定性的、脏输入不抛。
- *   ④ 行形状逐字段：{ id, ts, sessionId, title, summary, messageCount, artifactCount,
- *      kind:'event' }；summary 是成品句子（zh）+ en 也成句；messageCount = 组内消息数。
+ *   ④ 行形状逐字段：{ id, ts, sessionId, title, summary, subtitle, messageCount, artifactCount,
+ *      emoji, copyReady, kind:'event' }；summary 是成品句子（zh）+ en 也成句；
+ *      messageCount = 组内消息数。
+ *      #177 addendum：模板行的 `copyReady` 必须是**布尔 false**（渲染端不画它）。
+ *      #177 addendum 2：模板行的 `emoji` 恒为 `''`（本地不猜 emoji，LLM 才给）。
  *   ⑤ 产物按事件窗口归属（第一段的产物算第一段，不串到第二段）。
  *   ⑥ 排序最新在前（逐条，不只条数）+ limit 生效 / 截的是最新的。
  *   ⑦ 墓碑会话（isSessionDeleted）整条跳过；坏 transcript 行跳过、不抛；空 dataRoot
@@ -48,6 +51,23 @@
  *   L. 删掉 `eventSentence` 里的 `sep` → ⑨「CJK 与文件名之间有空格」红（变成「改report.docx」）。
  *   M. 把 `extractFileTopic` 的扫描正则换回「一次到位的文件名正则」
  *      （`[A-Za-z0-9._-]*\\.` 那些）→ ⑨「长串不灾难性回溯」红（实测 20 万个 x 要 36 秒）。
+ *
+ * #177 本 lane 的改动（spec「Lane A — event LLM copy」）：
+ *   - 行形状多了 `subtitle`（模板恒为 `''`）；④ 逐字段钉住它。
+ *   - 模板句**去掉了计数/括号**（`让 Fatiao 改幻灯片`，不再有「（2 次请求，产出 2 份产物）」）；
+ *     ③/④ 的正则与硬值随之改写，并**新增**「模板句里没有计数」的负向断言。
+ *   - 新增 `collectEventFacts`（改写路径专用：原始消息只在主进程），⑩ 钉住它的形状、
+ *     顺序与公开行的一致性 + 「公开行里没有 messages」。
+ *
+ * 本 lane 的负向对照（parent 会重放）：
+ *   N. 把旧模板改回来（`return \`让 Fatiao ${action}${sep}${topic}（${n} 次请求${tail}）\``）
+ *      → ③「模板句不带计数/括号」+ ④「summary 是成品句子（无计数）」红。
+ *   O. 把 `collectEventFacts` 的 `messages` 改成 `[]`（不送原文）→ ⑩「facts 带原文」红。
+ *   P. 把 `subtitle: ''` 从行里删掉 → ④「字段齐全」红（`typeof r.subtitle === 'string'`）。
+ *   Q. 把模板行的 `copyReady: false` 去掉（或改成 `true` / 字符串 `'false'`）
+ *      → ④「模板行 copyReady === false」红（旧行为 = 模板句立刻上屏）。
+ *   R. （#177 addendum 2）把模板行的 `emoji: ''` 去掉 / 写成 `'✨'`
+ *      → ④「模板行 emoji 恒为空串」红（本地不许替模型挑 emoji）。
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -73,6 +93,8 @@ registerHooks({
 
 const {
   buildEventRows,
+  buildEventPage,
+  collectEventFacts,
   groupUserMessages,
   extractKeywords,
   extractTopic,
@@ -258,22 +280,38 @@ try {
     ]).length === 1, JSON.stringify(groupUserMessages([{ ts: Number.NaN, text: 'x' }, null, { ts: T0, text: '做幻灯片' }])))
 
     const g = groups[0]
+    // #177：模板句=第一行，无计数、无括号（计数只在字段里）。
     check(
-      '③ eventSentence zh 成品句：让 Fatiao …（N 次请求，产出 M 份产物）',
-      /^让 Fatiao .+（\d+ 次请求，产出 \d+ 份产物）$/.test(eventSentence(g, '幻灯片', 2, 3, 'zh')),
+      '③ eventSentence zh 模板句：让 Fatiao 改幻灯片（无计数/无括号）',
+      eventSentence(g, '幻灯片', 2, 3, 'zh') === '让 Fatiao 改幻灯片',
       eventSentence(g, '幻灯片', 2, 3, 'zh'),
     )
     check(
-      '③ eventSentence 没有产物时不带「产出」尾巴',
-      !eventSentence(g, '幻灯片', 2, 0, 'zh').includes('产出'),
-      eventSentence(g, '幻灯片', 2, 0, 'zh'),
+      '③ eventSentence zh 模板句里没有「次请求」/「产出」/括号（计数只在字段里）',
+      (() => {
+        const s = eventSentence(g, '幻灯片', 2, 3, 'zh')
+        return !/[（(]/.test(s) && !s.includes('次请求') && !s.includes('产出')
+      })(),
+      eventSentence(g, '幻灯片', 2, 3, 'zh'),
     )
     check(
-      '③ eventSentence en 也成句（Asked Fatiao …）',
-      /^Asked Fatiao .+\(\d+ requests?.*\)$/.test(eventSentence(g, 'the deck', 2, 3, 'en')),
+      '③ eventSentence en 模板句：Asked Fatiao to revise the deck（无计数/无括号）',
+      eventSentence(g, 'the deck', 2, 3, 'en') === 'Asked Fatiao to revise the deck',
       eventSentence(g, 'the deck', 2, 3, 'en'),
     )
-    check('③ eventSentence 单数用 request（不是 requests）', /1 request[),]/.test(eventSentence(g, 'the deck', 1, 0, 'en') + ','), eventSentence(g, 'the deck', 1, 0, 'en'))
+    check(
+      '③ eventSentence en 里没有 request 计数 / 括号',
+      (() => {
+        const s = eventSentence(g, 'the deck', 2, 3, 'en')
+        return !/[()]/.test(s) && !/request/i.test(s) && !/deliverable/i.test(s)
+      })(),
+      eventSentence(g, 'the deck', 2, 3, 'en'),
+    )
+    check(
+      '③ eventSentence 的计数入参不影响模板文字（2 vs 99 同一句）',
+      eventSentence(g, '幻灯片', 2, 0, 'zh') === eventSentence(g, '幻灯片', 99, 7, 'zh'),
+      JSON.stringify([eventSentence(g, '幻灯片', 2, 0, 'zh'), eventSentence(g, '幻灯片', 99, 7, 'zh')]),
+    )
   }
 
   // ── ④ 行形状 + 成品句子（zh / en）─────────────────────────────────────────
@@ -294,24 +332,42 @@ try {
     check('④ 一个事件一行', rows.length === 1, JSON.stringify(rows))
     const r = rows[0] ?? {}
     check(
-      '④ 字段齐全且类型正确（id/ts/sessionId/title/summary/messageCount/artifactCount/kind）',
+      '④ 字段齐全且类型正确（id/ts/sessionId/title/summary/subtitle/messageCount/artifactCount/emoji/copyReady/kind）',
       typeof r.id === 'string' &&
         r.id.length > 0 &&
         typeof r.ts === 'number' &&
         r.sessionId === 's-shape' &&
         typeof r.title === 'string' &&
         typeof r.summary === 'string' &&
+        typeof r.subtitle === 'string' &&
+        typeof r.emoji === 'string' &&
         r.messageCount === 2 &&
         r.artifactCount === 2 &&
         r.kind === 'event',
       JSON.stringify(r),
     )
+    check(
+      '④ 模板行 copyReady === false（布尔，不是字符串；渲染端不画它）',
+      r.copyReady === false,
+      JSON.stringify(r.copyReady),
+    )
+    // #177 addendum 2：模板行没有 emoji（本地不猜；LLM 给的那一枚在缓存命中/改写成功时才出现）。
+    check('④ 模板行 emoji 恒为空串（本地不替模型挑 emoji）', r.emoji === '', JSON.stringify(r.emoji))
     check('④ ts = 组内最后一条用户消息时刻', r.ts === T0 + MIN, JSON.stringify(r.ts))
     check('④ title 是主导主题（演示文稿），不是会话题目原文', r.title === '演示文稿', JSON.stringify(r.title))
     check(
-      '④ summary 是成品句子（让 Fatiao 生成并修改演示文稿（2 次请求，产出 2 份产物））',
-      r.summary === '让 Fatiao 生成并修改演示文稿（2 次请求，产出 2 份产物）',
+      '④ summary 是模板句（让 Fatiao 生成并修改演示文稿；无计数/无括号）',
+      r.summary === '让 Fatiao 生成并修改演示文稿',
       r.summary,
+    )
+    check('④ 模板行的 subtitle 恒为空串（第二行只有 LLM 会填）', r.subtitle === '', JSON.stringify(r.subtitle))
+    check(
+      '④ 模板句里没有任何计数（「次请求」/「产出 N 份产物」/括号）',
+      typeof r.summary === 'string' &&
+        !/[（(]/.test(r.summary) &&
+        !r.summary.includes('次请求') &&
+        !r.summary.includes('份产物'),
+      JSON.stringify(r.summary),
     )
     check('④ 行里没有会话列（没有 sessionTitle 键）', !('sessionTitle' in r), JSON.stringify(Object.keys(r)))
     check('④ 行里没有原始消息文本（privacy：只有成品句子）', !JSON.stringify(r).includes('生成一份演示文稿'), JSON.stringify(r))
@@ -350,7 +406,12 @@ try {
       JSON.stringify(twoEvents.map((x) => x.id)))
 
     const en = buildEventRows(root, 100, 'en')
-    check('④ en 侧 summary 是英文句子', /^Asked Fatiao .+\(\d+ requests?.*\)$/.test(en[0]?.summary ?? ''), en[0]?.summary)
+    check(
+      '④ en 侧 summary 是英文模板句（Asked Fatiao to …；无计数/无括号）',
+      /^Asked Fatiao to \S/.test(en[0]?.summary ?? '') && !/[()]/.test(en[0]?.summary ?? ''),
+      en[0]?.summary,
+    )
+    check('④ en 侧 subtitle 也是空串', en[0]?.subtitle === '', JSON.stringify(en[0]?.subtitle))
     check('④ EVENTS_DEFAULT_LIMIT = 100', EVENTS_DEFAULT_LIMIT === 100, EVENTS_DEFAULT_LIMIT)
   }
 
@@ -627,6 +688,71 @@ try {
       }
       check(`⑨ extractTopic 脏输入不抛且返回字符串 — ${JSON.stringify(dirty)?.slice(0, 12)}`, threw === null && typeof out === 'string', threw ? String(threw) : JSON.stringify(out))
     }
+  }
+
+  // ── ⑩ #177：collectEventFacts / buildEventPage（改写路径的事实，不上公开行）────
+  {
+    const root = newRoot('facts')
+    writeSessionIndex(root, [
+      { sessionId: 's-fact', relativeDir: 'fa', createdDate: '2026', folderName: 'fa', createdAt: T0, title: '幻灯片', firstMessageAt: T0 },
+    ])
+    writeTranscript(root, 'fa', 's-fact', [
+      { ts: T0, text: '做一套 3 页的幻灯片' },
+      { ts: T0 + MIN, text: '把幻灯片的第 2 页改一下' },
+    ])
+    writeArtifactIndex(root, [artifactMeta('f1', 's-fact', T0 + 2 * MIN)])
+    setSessionsDataRoot(root)
+    setArtifactDataRoot(root)
+
+    const rows = buildEventRows(root, 100)
+    const facts = collectEventFacts(root, 100)
+    check('⑩ collectEventFacts 与 buildEventRows 条数一致（同一批事件）', facts.length === rows.length && facts.length === 1, JSON.stringify(facts.map((f) => f.id)))
+    const f = facts[0] ?? {}
+    check(
+      '⑩ fact 的字段齐全（id/topic/artifactCount/messageCount/messages）',
+      typeof f.id === 'string' &&
+        f.id.length > 0 &&
+        typeof f.topic === 'string' &&
+        f.topic.length > 0 &&
+        f.artifactCount === 1 &&
+        f.messageCount === 2 &&
+        Array.isArray(f.messages) &&
+        f.messages.length === 2,
+      JSON.stringify(f),
+    )
+    check('⑩ fact.id 就是行上的 id（缓存/推送靠它对行）', f.id === rows[0]?.id, JSON.stringify([f.id, rows[0]?.id]))
+    check('⑩ fact.messages 带的是原始用户文本（改写素材，只在主进程）', f.messages?.[0] === '做一套 3 页的幻灯片' && f.messages?.[1] === '把幻灯片的第 2 页改一下', JSON.stringify(f.messages))
+    check('⑩ 公开行里**没有** messages（privacy：原文不上 IPC 行）', rows.every((r) => !('messages' in r)) && !JSON.stringify(rows).includes('做一套 3 页的幻灯片'), JSON.stringify(Object.keys(rows[0] ?? {})))
+
+    const page = buildEventPage(root, 100)
+    check(
+      '⑩ buildEventPage 一次扫描同时给行与事实（两者逐项对齐）',
+      page.rows.length === rows.length &&
+        page.facts.length === facts.length &&
+        page.rows.every((r, i) => r.id === page.facts[i]?.id && r.summary === rows[i]?.summary),
+      JSON.stringify({ rows: page.rows.length, facts: page.facts.length }),
+    )
+    for (const bad of ['', null, undefined, '   ']) {
+      let threw = null
+      let got
+      try {
+        got = collectEventFacts(bad, 100)
+      } catch (err) {
+        threw = err
+      }
+      check(`⑩ collectEventFacts(dataRoot=${JSON.stringify(bad)}) ⇒ [] 且不抛`, threw === null && Array.isArray(got) && got.length === 0, threw ? String(threw) : JSON.stringify(got))
+    }
+    const missingRoot = join(newRoot('facts-missing'), 'nope')
+    setSessionsDataRoot(missingRoot)
+    setArtifactDataRoot(missingRoot)
+    let threw2 = null
+    let got2
+    try {
+      got2 = collectEventFacts(missingRoot, 100)
+    } catch (err) {
+      threw2 = err
+    }
+    check('⑩ dataRoot 目录不存在 ⇒ [] 且不抛', threw2 === null && Array.isArray(got2) && got2.length === 0, threw2 ? String(threw2) : JSON.stringify(got2))
   }
 } finally {
   for (const root of roots) {

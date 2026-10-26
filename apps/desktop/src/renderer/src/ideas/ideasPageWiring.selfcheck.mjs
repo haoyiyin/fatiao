@@ -169,6 +169,17 @@ function sliceBraces(src, fromIndex) {
 const shell = read('../layout/AppShell.tsx')
 const page = read('./IdeasPage.tsx')
 const evidence = read('./ideasEvidence.ts')
+/**
+ * 剥掉注释后的页面源码（行注释 + 块注释 + JSX 注释）。
+ * #178 的「没有 <Card / 没有 position:absolute」这类**否定式**断言必须只看真代码：
+ * 注释里解释「原来的卡片 chrome 已删」不该把门弄红，也不该让门假绿。
+ */
+const pageNoComments = page
+  .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .split('\n')
+  .filter((line) => !/^\s*(\/\/|\*)/.test(line))
+  .join('\n')
 
 // ── ① <IdeasPage> 真的收到三个 props ──────────────────────────────────────
 {
@@ -236,12 +247,56 @@ const evidence = read('./ideasEvidence.ts')
 // ── ⑥ IdeasPage 本体：取数口 + 三态 + i18n + 无新 css ─────────────────────
 {
   check('⑥ 取数走 preload 的 ideasCards', /ideasCards/.test(page))
-  check('⑥ 有 loading 态', /<Spin/.test(page))
+  // #177（反转）：原来「有 loading 态」= 必须有 `<Spin`。现在等待态是**空白占位**，
+  // 页面上一个 spinner 都不许有（连 import 也算），否则冷启动真机又会闪转圈。
+  check('⑥ 没有 <Spin>（#177：等待是空白占位，不转圈）', !/<Spin/.test(page), page.match(/.{0,60}<Spin.{0,60}/)?.[0])
+  check('⑥ 没有从 antd import Spin', !/\bSpin\b[^\n]*from\s+'antd'/.test(page) && !/import\s*\{[^}]*\bSpin\b/.test(page), page.match(/import[^\n]*antd[^\n]*/)?.[0])
+  // 只看代码（剥掉注释行）：注释里点名「spinnerVisible 已删」是说明，不是实现。
+  const pageCode = page
+    .split('\n')
+    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+    .join('\n')
+  // #178：连 JSX 注释（`{/* … */}`）也剔掉 —— 「扁平化后没有 <Card」这类断言必须只看
+  // 真代码，否则注释里提一句 Card 就会假红/假绿。
+
+  check(
+    '⑥ 没有 spinnerVisible / IDEAS_SPINNER_DELAY_MS / 延迟计时器（全删）',
+    !/spinnerVisible/.test(pageCode) && !/IDEAS_SPINNER_DELAY_MS/.test(pageCode) && !/spinnerTimerRef/.test(pageCode),
+    (pageCode.match(/.{0,60}(spinnerVisible|IDEAS_SPINNER_DELAY_MS|spinnerTimerRef).{0,60}/) ?? [''])[0],
+  )
   check('⑥ 有失败态（ideas.loadFailed）', /t\(locale,\s*'ideas\.loadFailed'\)/.test(page))
   check('⑥ 有空态（ideas.empty）', /t\(locale,\s*'ideas\.empty'\)/.test(page))
   check(
-    "⑥ 「试试」用 ideas.try / 「为什么给你」用 ideas.why / 删除用 ideas.dismiss",
-    /'ideas\.try'/.test(page) && /'ideas\.why'/.test(page) && /'ideas\.dismiss'/.test(page),
+    '⑥ 「试试」用 ideas.try / 删除用 ideas.dismiss（#178：页面不再渲染 ideas.why 标签）',
+    /'ideas\.try'/.test(page) && /'ideas\.dismiss'/.test(page),
+  )
+  // #177→#178 反转：扁平化把「为什么给你」这个前缀标签拿掉了（参考图只有标题 + 正文），
+  // 所以页面里**不该**再有 `t(locale,'ideas.why')`；但 i18n 的键必须留着（7 个语言包
+  // 不补词，也不删键）。
+  check("⑥ 页面不再渲染 ideas.why 标签（扁平化去掉了前缀）", !/t\(locale,\s*'ideas\.why'\)/.test(pageNoComments), (pageNoComments.match(/.{0,60}ideas\.why.{0,60}/) ?? [''])[0])
+  {
+    const i18nSrc = read('../i18n/i18n.ts')
+    check("⑥ i18n 仍有 ideas.why 键（MessageKey）", /\|\s*'ideas\.why'/.test(i18nSrc))
+    check("⑥ i18n 仍有 ideas.why zh 文案", /'ideas\.why':\s*'为什么给你'/.test(i18nSrc))
+    check("⑥ i18n 仍有 ideas.why en 文案", /'ideas\.why':\s*'Why this one'/.test(i18nSrc))
+  }
+  // #178 新门：去掉卡片 —— renderCards 里一个 <Card 都没有，也绝不 import antd 的 Card。
+  check('⑥ renderCards 里没有 <Card（#178 扁平化去卡片）', !/<Card/.test(pageNoComments), (pageNoComments.match(/.{0,60}<Card.{0,60}/) ?? [''])[0])
+  check("⑥ 没有从 antd import Card", !/import\s*\{[^}]*\bCard\b[^}]*\}\s*from\s*'antd'/.test(page), (page.match(/import[^\n]*antd[^\n]*/) ?? [''])[0])
+  // #178 新门：行的冻结数字（无背景 / 无边框 / 无阴影 / 无圆角；列表 gap 4）。
+  check(
+    '⑥ 扁平行没有卡片 chrome（无 background/border/boxShadow/borderRadius）',
+    !/background:\s*'var\(--ft-bg-elevated\)'/.test(pageNoComments) &&
+      !/border:\s*'var\(--ft-border\)'/.test(pageNoComments) &&
+      !/boxShadow/.test(pageNoComments) &&
+      !/borderRadius/.test(pageNoComments),
+    (pageNoComments.match(/.{0,60}(background|border|boxShadow|borderRadius).{0,60}/) ?? [''])[0],
+  )
+  check("⑥ 列表 flex column + gap: 4（比原来 12 紧）", /flexDirection:\s*'column',\s*gap:\s*4\b/.test(pageNoComments), (pageNoComments.match(/flexDirection:.{0,60}/) ?? [''])[0])
+  check(
+    "⑥ 行是 display:flex + alignItems:'flex-start' + gap: 12 + padding:'12px 0'",
+    /display:\s*'flex',\s*alignItems:\s*'flex-start',\s*gap:\s*12,\s*padding:\s*'12px 0'/.test(pageNoComments),
+    (pageNoComments.match(/display:\s*'flex',\s*alignItems.{0,120}/) ?? [''])[0],
   )
   // batch2 §4：手动「换一批」按钮已删 —— ideas.refresh 在页面里出现 0 次。
   check('⑥ 手动刷新已删（ideas.refresh 出现 0 次）', (page.match(/ideas\.refresh/g) ?? []).length === 0)
@@ -301,7 +356,21 @@ const evidence = read('./ideasEvidence.ts')
   check('⑨ 门3：调用了 preload 的 ideasDismiss', /api\??\.ideasDismiss|\.ideasDismiss\(/.test(page), page.match(/.{0,80}ideasDismiss.{0,80}/)?.[0])
   check('⑨ 删除按钮有 aria-label（走 i18n ideas.dismiss）', /aria-label=\{t\(locale,\s*'ideas\.dismiss'\)\}/.test(page))
   check('⑨ 删除按钮是 × 图标', /CloseOutlined/.test(page))
-  check('⑨ 删除按钮绝对定位在右上角', /position:\s*'absolute'/.test(page) && /top:\s*6/.test(page))
+  // #178 反转：原来钉的是「绝对定位在右上角」（`position:'absolute'` + `top: 6`）——
+  // 那正是卡片 chrome 的产物。现在 × 与「试试」同住在行右侧的动作簇里（flex），
+  // 所以两条旧断言反过来钉：不许再有绝对定位 / top 偏移，且 × 在 flex 动作簇里。
+  check(
+    '⑨ 删除按钮不再绝对定位（#178：进右侧动作簇，position/top 引脚已去）',
+    !/position:\s*'absolute'/.test(pageNoComments) && !/\btop:\s*6\b/.test(pageNoComments),
+    (pageNoComments.match(/.{0,60}(position:\s*'absolute'|top:\s*6).{0,60}/) ?? [''])[0],
+  )
+  check(
+    '⑨ 删除按钮在右侧 flex 动作簇里（试试在前、× 在后）',
+    /<div style=\{\{\s*display:\s*'flex'[\s\S]{0,400}?icon=\{<ExperimentOutlined \/>\}[\s\S]{0,900}?aria-label=\{t\(locale,\s*'ideas\.dismiss'\)\}/.test(
+      pageNoComments,
+    ),
+    (pageNoComments.match(/.{0,80}aria-label=\{t\(locale,\s*'ideas\.dismiss'\)\}.{0,80}/) ?? [''])[0],
+  )
 
   // hover 才显示：opacity 由 hover 状态驱动（不是恒定 1）。
   check('⑨ 删除按钮 hover 才显示（opacity 跟 hovered）', /opacity:\s*hovered\s*\?\s*1\s*:\s*0/.test(page), page.match(/.{0,60}opacity:.{0,80}/)?.[0])
@@ -365,13 +434,31 @@ const evidence = read('./ideasEvidence.ts')
   )
 }
 
-// ── ⑩ batch2 §4 C3：emoji 图标渲染 ────────────────────────────────────────
+// ── ⑩ 灵感卡 emoji：裸 emoji 20px，自己一列（#177 尺寸对齐动态） ───────
 {
   check('⑩ IdeaCardView 带 icon 字段', /icon\?:\s*unknown/.test(page))
   check('⑩ 标题前渲染 <span aria-hidden>{icon}</span>', /<span[^>]*aria-hidden[^>]*>\s*\{icon\}/.test(page), page.match(/.{0,80}aria-hidden.{0,120}/)?.[0])
+  // #177（用户原话：「灵感的 emoji 对齐动态的 emoji 的尺寸，灵感的现在太大了」）：
+  // 尺寸从 #178 的 36px **降回 20px**（= 动态事件行那个字形的字号），三个数字都要钉：
+  //   - `fontSize: 20`（裸 emoji 的实际尺寸）；
+  //   - `flex: '0 0 20px'`（列宽固定，标题再长也不会把 emoji 挤变形）；
+  //   - `lineHeight: 1`（不要让行高把 20px 的 emoji 顶上/推下）。
+  // 同时反向钉：不许再出现 36 —— 那个数字就是用户说「太大」的那个。
+  // 切片而不是全文 grep：只在那个面朝 `{icon}` 的 `<span>` 开标签里断言（用剥掉注释的源码，
+  // 否则文件头注释里那句示例 `<span aria-hidden>` 会把切片带跑）。
+  const emojiAt = pageNoComments.indexOf('aria-hidden')
+  const emojiOpenAt = emojiAt >= 0 ? pageNoComments.lastIndexOf('<span', emojiAt) : -1
+  const emojiCloseAt = emojiAt >= 0 ? pageNoComments.indexOf('>', emojiAt) : -1
+  const emojiTag =
+    emojiOpenAt >= 0 && emojiCloseAt > emojiOpenAt ? pageNoComments.slice(emojiOpenAt, emojiCloseAt + 1) : ''
+  check('⑩ emoji 自己的 span 带 fontSize: 20（#177 从 36 降到 20）', /fontSize:\s*20\b/.test(emojiTag), emojiTag.slice(0, 260))
+  check("⑩ emoji 列 flex: '0 0 20px' + lineHeight: 1", /flex:\s*'0 0 20px'/.test(emojiTag) && /lineHeight:\s*1\b/.test(emojiTag), emojiTag.slice(0, 260))
+  check('⑩ 整个页面上没有 fontSize: 36 或 flex: \'0 0 36px\'（那个尺寸就是用户说太大的）', !/fontSize:\s*36\b/.test(pageNoComments) && !/flex:\s*'0 0 36px'/.test(pageNoComments), (pageNoComments.match(/.{0,60}36.{0,60}/) ?? [''])[0])
+  // 裸 emoji：不许回退成 tile（44×44 + 背景填充 + 圆角）
+  check('⑩ emoji 不包在 tile 里（无 width/height 44、无 accent-muted 底色、无 borderRadius 12）', !/--ft-accent-muted/.test(emojiTag) && !/borderRadius/.test(emojiTag) && !/\b44\b/.test(emojiTag), emojiTag.slice(0, 260))
 }
 
-// ── ⑪ QA-174 §5：「试一试」是纯图标按钮（SendOutlined + aria-label + title） ────
+// ── ⑪ QA-174 §5 / #177：「试一试」是纯图标按钮（ExperimentOutlined + aria-label + title） ──
 //
 // 缺陷：原来 `<Button>{t(locale,'ideas.try')}</Button>` 是一枚文字按钮，卡片右侧
 // 一列动作里它显得比图标重。改成图标按钮时最容易踩的三个坑，⑪ 就是钉这三个：
@@ -379,14 +466,15 @@ const evidence = read('./ideasEvidence.ts')
 //   2. 去掉可访问名（纯图标 + 没有 aria-label ⇒ 读屏只剩 “button”）；
 //   3. 顺手把 `ideas.try` 从 i18n 里删掉（键还活着，别的语言包也要保命）。
 // 做法是切片：只在 `<Button …>` 这个开标签、以及按钮所在的那 20 行里断言，
-// 不全文 grep，避免“别处碰巧也有 SendOutlined”造成假绿。
+// 不全文 grep，避免“别处碰巧也有 ExperimentOutlined”造成假绿。
 {
-  const at = page.indexOf('icon={<SendOutlined />}')
-  check('⑪ 「试试」按钮用了 SendOutlined 图标', at >= 0)
+  const at = page.indexOf('icon={<ExperimentOutlined />}')
+  check('⑪ 「试试」按钮用了 ExperimentOutlined 图标', at >= 0)
   // 往上找按钮开标签，往下找它自己的闭合 `/>`（自闭合：图标按钮里没有文本节点）。
   const openAt = page.lastIndexOf('<Button', at)
-  // `/>` 必须从 icon 表达式**之后**找 —— `icon={<SendOutlined />}` 里自己就有一个 `/>`。
-  const iconEnd = at + 'icon={<SendOutlined />}'.length
+  // `/>` 必须从 icon 表达式**之后**找 —— `icon={<ExperimentOutlined />}` 里自己就有一个 `/>`。
+  // #177：图标从「发送纸飞机」换成「实验烧瓶」，按钮语义（试试/直接发）不变。
+  const iconEnd = at + 'icon={<ExperimentOutlined />}'.length
   const selfClose = at >= 0 ? page.indexOf('/>', iconEnd) : -1
   const tag = at >= 0 && openAt >= 0 && selfClose > openAt ? page.slice(openAt, selfClose + 2) : ''
   check('⑪ 按钮是自闭合的（里面没有文本节点）', /\/>\s*$/.test(tag), tag.slice(0, 200))
@@ -401,12 +489,50 @@ const evidence = read('./ideasEvidence.ts')
   check('⑪ 按钮带 title（悬浮 tooltip = 试试）', /title=\{t\(locale,\s*'ideas\.try'\)\}/.test(tag), tag.slice(0, 260))
   check('⑪ 按钮保留 disabled={!canTry}', /disabled=\{\s*!canTry\s*\}/.test(tag), tag.slice(0, 260))
   check('⑪ 点击链路不变（onTry?.(prompt)）', /onClick=\{\s*canTry\s*\?\s*\(\)\s*=>\s*onTry\?\.\(prompt\)\s*:\s*undefined\s*\}/.test(tag), tag.slice(0, 260))
+  // #178：扁平化去掉按钮背景 —— `type="text"`（无填充），且**不许**回到 `type="primary"`。
+  // 旧断言只钉了「是图标按钮」，没钉填充类型；真机上手测就是被这层填充背景顶红的。
+  check('⑪ 「试试」是 type="text"（#178：不要填充背景）', /type="text"/.test(tag), tag.slice(0, 260))
+  check('⑪ 「试试」不再是 type="primary"', !/type="primary"/.test(tag), tag.slice(0, 260))
 
   // i18n：ideas.try 仍然是活键（类型表 + zh + en 各一条）。
   const i18n = read('../i18n/i18n.ts')
   check('⑪ i18n MessageKey 仍有 ideas.try', /\|\s*'ideas\.try'/.test(i18n))
   check("⑪ zh 文案仍在（'ideas.try': '试试'）", /'ideas\.try':\s*'试试'/.test(i18n))
   check("⑪ en 文案仍在（'ideas.try': 'Try it'）", /'ideas\.try':\s*'Try it'/.test(i18n))
+}
+
+// ── ⑫ #177：pending 语义 + 空白占位 + 空推不抹掉已有卡片 ───────────────
+//
+// 用户原话：「ideas 也不要先画，等生成完再画；等待时不要转圈，空白就行」。三条硬要求：
+//   1. `pending` 必须从 payload 读（`r.value.pending === true`），不能自己猜；
+//   2. `(loading || pending) && cards.length === 0` 时渲染**空白** `minHeight` 占位
+//      （`aria-busy`），不转圈、也不显 Empty（Empty 只在生成完真的没卡时）；
+//   3. `applyUpdated` 收到空数组时：页面已有卡 ⇒ 忽略（不 setCards([])）；本来就空
+//      ⇒ 收掉 pending，落到 Empty。
+// 做法同样是切片（unwrapCards / body / applyUpdated 各自的函数体）。
+{
+  const unwrapAt = page.indexOf('function unwrapCards')
+  const unwrapBody =
+    unwrapAt >= 0 ? page.slice(unwrapAt, page.indexOf('\n}', page.indexOf('return { ok: true', unwrapAt)) + 2) : ''
+  check('⑫ unwrapCards 从 payload 读 pending（=== true，不是真假值）', /pending:\s*r\.value\?\.pending\s*===\s*true/.test(unwrapBody), unwrapBody.slice(-400))
+  check('⑫ unwrapCards 返回 { ok, items, pending } 三字段', /ok:\s*true,\s*items,\s*pending/.test(unwrapBody), unwrapBody.slice(-300))
+  check('⑫ 坏响应（ok!==true）⇒ pending:false（不把错误误判成“还在生成”）', /return\s*\{\s*ok:\s*false,\s*items:\s*\[\],\s*pending:\s*false\s*\}/.test(unwrapBody), unwrapBody.slice(0, 300))
+
+  const bodyAt = page.indexOf('const body = ')
+  const bodySrc = bodyAt >= 0 ? page.slice(bodyAt, page.indexOf('function renderCards', bodyAt)) : ''
+  check('⑫ 空白占位条件 = (loading || pending) && cards.length === 0', /\(loading \|\| pending\)\s*&&\s*cards\.length === 0/.test(bodySrc), bodySrc.slice(0, 400))
+  check('⑫ 空白占位是 minHeight 120 + aria-busy（不是 Spin）', /minHeight:\s*120/.test(bodySrc) && /aria-busy=("true"|\{true\})/.test(bodySrc), bodySrc.slice(0, 400))
+  check('⑫ 占位分支里没有 <Spin>', !/<Spin/.test(bodySrc), bodySrc.match(/.{0,60}<Spin.{0,60}/)?.[0])
+  check('⑫ pending 时**不**落到 Empty（占位分支在 cards.length === 0 之前）', bodySrc.indexOf('(loading || pending)') >= 0 && bodySrc.indexOf('(loading || pending)') < bodySrc.indexOf("t(locale, 'ideas.empty')"), `placeholder=${bodySrc.indexOf('(loading || pending)')} empty=${bodySrc.indexOf("ideas.empty")}`)
+  check('⑫ 失败仍然先于占位（Alert + 重试不能被 pending 遮住）', bodySrc.indexOf('if (failed)') >= 0 && bodySrc.indexOf('if (failed)') < bodySrc.indexOf('(loading || pending)'), `failed=${bodySrc.indexOf('if (failed)')}`)
+
+  const applyAt = page.indexOf('const applyUpdated')
+  const applySrc = applyAt >= 0 ? page.slice(applyAt, page.indexOf('}, [])', applyAt) + 20) : ''
+  check('⑫ applyUpdated 空数组走单独分支（先判 items.length === 0）', /if \(items\.length === 0\)\s*\{/.test(applySrc), applySrc.slice(0, 500))
+  const emptyBranch = applySrc.slice(applySrc.indexOf('if (items.length === 0)'), applySrc.indexOf('setCards(items)') + 1)
+  check('⑫ 空推时只收 pending，**不** setCards([])（已有卡不被抹掉）', /setPending\(false\)/.test(emptyBranch) && !/setCards\(\[\]\)/.test(emptyBranch), emptyBranch.slice(0, 400))
+  check('⑫ 非空推时才 setCards(items) + 收 pending', /setCards\(items\)/.test(applySrc) && /setPending\(false\)/.test(applySrc.slice(applySrc.indexOf('setCards(items)'))), applySrc.slice(0, 400))
+  check('⑫ load 里 pending 为真时不动 cards（首屏空白就是等待态）', /if \(!parsed\.pending\)\s*\{/.test(page) && /setPending\(parsed\.pending\)/.test(page), (page.match(/.{0,80}parsed\.pending.{0,80}/) ?? [''])[0])
 }
 
 console.log(`\nideas/ideasPageWiring.selfcheck: ${passed} ok, ${failed} failed`)

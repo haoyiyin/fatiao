@@ -21,7 +21,6 @@ import { installVcRuntimePath, vcRuntimeDirs } from './tools/vcRuntime'
 import { registerAutomationIpc } from './automationIpc'
 import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
 import { registerKnowledgeTools, registerSkillTools, registerPluginTools } from './tools'
-import { registerProactiveTools } from './agent/proactive/tool'
 import { registerArtifactImportTools } from './tools/artifactImportTools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
@@ -816,8 +815,9 @@ function bootstrap(): void {
     registerSkillTools()
     registerPluginTools()
     registerArtifactImportTools()
-    // #165: 主动消息的偏好工具（唯一控制面，没有 UI 开关）
-    registerProactiveTools()
+    // #177: 主动消息（proactive）已删除 ⇒ boot 不再 registerProactiveTools()。
+    // `agent/proactive/**` 的模块留着当孤儿（不删文件是本轮的产品决定），但没
+    // 人注册它的工具、也没人调度它的 tick。
     // Desktop family tools register from the enabled owner packs (idempotent
     // diff, async). Fail-fast AFTER the sync resolves so the assert never races
     // the family registration.
@@ -871,8 +871,6 @@ function bootstrap(): void {
     // renderer can show + label them live.
     setHostRuntimeHooks({
       broadcastSessionChanged: (sessionId, extra) => broadcastSessionChanged(sessionId, false, extra),
-      // #165 主动消息投递需要主窗（系统通知点击后聚焦 + 推 renderer）。
-      getMainWindow: () => mainWindow,
     })
     // Phase 1.3: idle/cap LRU reaper for the resident session cache.
     startResidentSessionReaper()

@@ -42,8 +42,20 @@
  *   - 把 `currentDataRoot()` 的 try/catch 拆掉 → ④「getter 抛时是 ok:false +
  *      E_NO_DATAROOT」变红：异常落到 handler 外层 catch，错误码被兜成
  *      E_ACTIVITY_READ_FAILED（仍然不抛，但把「dataRoot 没配」误报成「读盘失败」）。
+ *
+ * #177 addendum（hide until copyReady，⑧）：
+ *   - 冷启动那一行 `copyReady === false`（内部仍带模板句 summary，但渲染端不画）。
+ *   - 缓存命中 ⇒ `copyReady === true` + LLM 两行文字 + LLM 的 emoji，零额外模型调用。
+ *   - #177 addendum 2：写缓存 / 推送 / 覆盖都带 `emoji`（v2 形状）；没有 emoji 的
+ *     缓存行不算命中（画不出来），推送里 `emoji` 为空则渲染端不置 copyReady。
+ *   - 指纹失配 / 模型失败 / 没有模型 ⇒ `copyReady === false`、不推、不写缓存。
+ *   - 负向对照：把 `overlayEventCopy` 里两个 `copyReady: false` 改成 `true`
+ *     → ⑧「冷启动那一行 copyReady === false」「指纹失配 ⇒ copyReady === false」
+ *       「模型失败 ⇒ copyReady === false」「没有模型 ⇒ copyReady === false」四条红。
+ *   - 负向对照：把 ⑧ 的 copyReady 断言删掉、退回旧措辞「冷启动返回的是**模板句**，
+ *     不等 LLM」→ ⑧「本段断言钉住 copyReady 门（不许退回旧措辞）」红。
  */
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -98,7 +110,12 @@ registerHooks({
   },
 })
 
-const { registerActivityIpc } = await import('./activityIpc.ts')
+const { registerActivityIpc, setEventCompleteFactoryForTests, drainEventRewriteQueue } = await import('./activityIpc.ts')
+const { eventCopyFingerprint } = await import('./activity/eventCopyCache.ts')
+const { collectEventFacts } = await import('./activity/events.ts')
+// 第一条断言之前就把「真实模型」这条口子堵上：selfcheck 绝不碰真机 settings / 网络。
+// ⑧ 会把这里换成受控的假 completeSimple。
+setEventCompleteFactoryForTests(async () => null)
 const { appendApprovalAudit, approvalsFilePath } = await import('./activity/approvals.ts')
 const { setSessionsDataRoot } = await import('./session/store.ts')
 const { setArtifactDataRoot } = await import('./artifact/store.ts')
@@ -513,6 +530,349 @@ try {
     const nrUsage = await noRoot.get('activity:usage')(trustedEvent, undefined)
     const nrArts = await noRoot.get('activity:artifacts')(trustedEvent, undefined)
     check('⑦ 空 dataRoot ⇒ usage/artifacts 都 E_NO_DATAROOT', nrUsage?.fatiaoCode === 'E_NO_DATAROOT' && nrArts?.fatiaoCode === 'E_NO_DATAROOT', JSON.stringify([nrUsage, nrArts]))
+  }
+
+  // ── ⑧ #177：事件行的 LLM 文案 —— 缓存覆盖 + 后台改写 + 推送 ────────────────
+  //
+  // spec「IPC flow」五步 + hide-until-copyReady addendum：
+  //   1. 模板行 `copyReady: false`；2. 缓存指纹命中 ⇒ 覆盖 summary/subtitle + `copyReady: true`；
+  //   3. 立刻返回整页；4. 有行没命中 ⇒ 后台单飞改写当前页；
+  //   5. 成功 ⇒ 写缓存 + `activity:events-updated`；**失败 ⇒ 不推不写，行停在 hidden**。
+  // 渲染端只画 `copyReady === true` 的行 —— 所以本段每一条都把 copyReady 一起钉住。
+  //
+  // 负向对照：
+  //   - 把 `overlayEventCopy` 里的 `findEventCopy(cache, row.id, fp)` 换成
+  //     `findEventCopy(cache, row.id, fp.replace('a','b'))`（强制失配）→ ⑧「缓存命中」红。
+  //   - 把没命中/没事实的那两个 `copyReady: false` 改成 `true`（或删掉该字段）
+  //     → ⑧「冷启动 copyReady === false」「指纹失配 copyReady === false」
+  //       「模型失败 / 没模型 copyReady === false」红（旧行为 = 模板句立刻上屏）。
+  //   - 把命中分支的 `copyReady: true` 删掉 → ⑧「缓存命中 copyReady === true」红。
+  //   - 把 `if (result.items.length === 0) return` 删掉 → ⑧「模型失败不写缓存/不推送」红。
+  //   - 删掉 `webContents.send('activity:events-updated', …)` → ⑧「推送」红。
+  {
+    const seedRoot = (messages) => {
+      const root = newRoot()
+      const relDir = '2026/0002'
+      mkdirSync(join(root, 'sessions', ...relDir.split('/'), 'transcripts'), { recursive: true })
+      writeFileSync(
+        join(root, 'sessions', 'index.json'),
+        JSON.stringify({
+          version: 1,
+          items: [
+            {
+              sessionId: 'sess-copy',
+              relativeDir: relDir,
+              createdDate: '2026',
+              folderName: '0002',
+              createdAt: 1000,
+              title: '做幻灯片',
+              firstMessageAt: 1000,
+            },
+          ],
+          deleted: [],
+        }),
+        'utf8',
+      )
+      const t0 = Date.parse('2026-02-01T00:00:00.000Z')
+      const lines = [{ type: 'session', version: 3, id: 'sess-copy', timestamp: new Date(t0).toISOString(), cwd: root }]
+      for (const [i, m] of messages.entries()) {
+        lines.push({
+          type: 'message',
+          id: `u${i}`,
+          timestamp: new Date(t0 + m.at).toISOString(),
+          message: { role: 'user', content: [{ type: 'text', text: m.text }] },
+        })
+      }
+      writeFileSync(
+        join(root, 'sessions', ...relDir.split('/'), 'transcripts', '2026-02-01T00-00-00Z_y.jsonl'),
+        lines.map((l) => JSON.stringify(l)).join('\n') + '\n',
+        'utf8',
+      )
+      mkdirSync(join(root, 'artifacts'), { recursive: true })
+      writeFileSync(
+        join(root, 'artifacts', 'index.json'),
+        JSON.stringify({
+          version: 1,
+          items: [
+            { id: 'c1', sessionId: 'sess-copy', format: 'document', title: '产物 c1', status: 'final', updatedAt: t0 + 90_000, sizeHint: 10 },
+          ],
+        }),
+        'utf8',
+      )
+      setSessionsDataRoot(root)
+      setArtifactDataRoot(root)
+      return root
+    }
+
+    const MSGS = [
+      { at: 0, text: '做一套 3 页的幻灯片' },
+      { at: 60_000, text: '把幻灯片的第 2 页改一下' },
+    ]
+    const pushes = []
+    /** 假主窗口：id 撞得上可信闸门，webContents.send 记录推送。 */
+    const pushWindow = {
+      webContents: {
+        id: MAIN_ID,
+        send: (channel, payload) => pushes.push({ channel, payload }),
+      },
+      isDestroyed: () => false,
+    }
+    /** 受控的假 completeSimple：按剧本回一份合法/非法回答，并计数。 */
+    let completeCalls = 0
+    let scripted = () => null
+    setEventCompleteFactoryForTests(async () => {
+      return async (systemPrompt, userMessages) => {
+        completeCalls += 1
+        return scripted(userMessages)
+      }
+    })
+
+    const root = seedRoot(MSGS)
+    const h = reRegister(() => root, () => pushWindow)
+
+    // (a) 冷启动：模板行 + 后台改写排队（还没跑）。
+    scripted = (userMessages) => {
+      const sent = JSON.parse(userMessages[0].content)
+      return {
+        text: JSON.stringify(
+          sent.map((it) => ({ id: it.id, title: 'LLM 写的第一行', subtitle: '用户要求 3 页，产出 1 份', emoji: '📊' })),
+        ),
+      }
+    }
+    const first = await h.get('activity:usage')(trustedEvent, { locale: 'zh' })
+    check('⑧ usage 冷启动 ok:true 且一条事件行', first?.ok === true && first.value.items.length === 1, JSON.stringify(first))
+    const r0 = first?.value?.items?.[0] ?? {}
+    check(
+      '⑧ 冷启动那一行 copyReady === false（布尔：渲染端不画，不闪模板句）',
+      r0.copyReady === false,
+      JSON.stringify(r0.copyReady),
+    )
+    check(
+      '⑧ 行形状带 subtitle（#177 新字段；模板值是空串）',
+      typeof r0.subtitle === 'string' && r0.subtitle === '',
+      JSON.stringify(r0),
+    )
+    check(
+      '⑧ 冷启动那一行没有 emoji（模板行 = 空串；渲染端不会画）',
+      typeof r0.emoji === 'string' && r0.emoji === '',
+      JSON.stringify(r0.emoji),
+    )
+    check(
+      '⑧ 冷启动内部仍带**模板句** summary（不上屏；无计数、无括号），不等 LLM',
+      typeof r0.summary === 'string' && r0.summary.startsWith('让 Fatiao ') && !/[（(]/.test(r0.summary),
+      JSON.stringify(r0.summary),
+    )
+    check('⑧ 冷启动那次还一条推送都没有（改写还没跑）', pushes.length === 0, JSON.stringify(pushes))
+
+    // (b) 后台跑完：写缓存 + 推送。
+    await drainEventRewriteQueue()
+    check('⑧ 后台只调了一次 completeSimple（单飞、不重试）', completeCalls === 1, `calls=${completeCalls}`)
+    check("⑧ 后台推送走 activity:events-updated（不是 ideas:updated）", pushes.length === 1 && pushes[0].channel === 'activity:events-updated', JSON.stringify(pushes.map((p) => p.channel)))
+    check(
+      '⑧ 推送 payload = { items: [{ id, title, subtitle, emoji }] }',
+      (() => {
+        const p = pushes[0]?.payload
+        return (
+          p &&
+          Array.isArray(p.items) &&
+          p.items.length === 1 &&
+          Object.keys(p.items[0]).sort().join(',') === 'emoji,id,subtitle,title' &&
+          p.items[0].id === r0.id &&
+          p.items[0].title === 'LLM 写的第一行' &&
+          p.items[0].subtitle === '用户要求 3 页，产出 1 份' &&
+          p.items[0].emoji === '📊'
+        )
+      })(),
+      JSON.stringify(pushes[0]?.payload),
+    )
+    check(
+      '⑧ 成功之后磁盘缓存已写（<dataRoot>/activity/event-copy.json）',
+      (() => {
+        try {
+          const raw = JSON.parse(readFileSync(join(root, 'activity', 'event-copy.json'), 'utf8'))
+          return (
+            raw.version === 2 &&
+            typeof raw.at === 'number' &&
+            raw.locale === 'zh' &&
+            raw.items.length === 1 &&
+            raw.items[0].id === r0.id &&
+            raw.items[0].title === 'LLM 写的第一行' &&
+            raw.items[0].subtitle === '用户要求 3 页，产出 1 份' &&
+            raw.items[0].emoji === '📊' &&
+            /^[0-9a-f]{64}$/.test(raw.items[0].fingerprint)
+          )
+        } catch {
+          return false
+        }
+      })(),
+      'cache file missing / wrong shape',
+    )
+
+    // (c) 第二次打开：缓存命中 ⇒ 立刻是 LLM 文案，一次模型都不问、一条推送都不发。
+    const beforePushes = pushes.length
+    const second = await h.get('activity:usage')(trustedEvent, { locale: 'zh' })
+    check(
+      '⑧ 缓存命中 ⇒ 返回的 summary/subtitle/emoji 就是 LLM 给的',
+      second?.value?.items?.[0]?.summary === 'LLM 写的第一行' &&
+        second.value.items[0].subtitle === '用户要求 3 页，产出 1 份' &&
+        second.value.items[0].emoji === '📊',
+      JSON.stringify(second?.value?.items?.[0]),
+    )
+    check(
+      '⑧ 缓存命中 ⇒ copyReady === true（立刻上屏）',
+      second?.value?.items?.[0]?.copyReady === true,
+      JSON.stringify(second?.value?.items?.[0]?.copyReady),
+    )
+    await drainEventRewriteQueue()
+    check('⑧ 缓存命中 ⇒ 一次模型都不调（指纹没变就不重算）', completeCalls === 1, `calls=${completeCalls}`)
+    check('⑧ 缓存命中 ⇒ 不再推送（没有漏的行）', pushes.length === beforePushes, `pushes=${pushes.length}`)
+
+    // (d) 内容变了 ⇒ 指纹失配 ⇒ 覆盖不生效（回到模板），并排一次新改写。
+    const root2 = seedRoot([...MSGS, { at: 120_000, text: '再给幻灯片的第 3 页补一句说明' }])
+    const h2 = reRegister(() => root2, () => pushWindow)
+    const third = await h2.get('activity:usage')(trustedEvent, { locale: 'zh' })
+    check(
+      '⑧ 缓存指纹失配（消息数变了）⇒ 不覆盖，行回到模板句',
+      third?.value?.items?.[0]?.summary?.startsWith('让 Fatiao ') === true &&
+        third.value.items[0].subtitle === '',
+      JSON.stringify(third?.value?.items?.[0]),
+    )
+    check(
+      '⑧ 指纹失配 ⇒ copyReady === false（旧 LLM 文案不许带着上屏）',
+      third?.value?.items?.[0]?.copyReady === false,
+      JSON.stringify(third?.value?.items?.[0]?.copyReady),
+    )
+    check('⑧ 指纹失配 ⇒ 行 id 没变（只是内容变了）', third?.value?.items?.[0]?.id?.startsWith('event:sess-copy:') === true, JSON.stringify(third?.value?.items?.[0]?.id))
+    await drainEventRewriteQueue()
+    check('⑧ 指纹失配的那一行被重新改写了一次', completeCalls === 2, `calls=${completeCalls}`)
+
+    // #177 addendum 2：指纹对得上但缓存行没有 emoji（老形状 / 坏数据）⇒ 不算命中。
+    // 这一行画不出来（左列 20px 裸 emoji），必须回到 hidden 并重新改写。
+    const root2b = seedRoot(MSGS)
+    const fact2b = collectEventFacts(root2b, 100, 'zh')[0]
+    const fp2b = (() => {
+      // 用真指纹公式重算这一行的指纹（与 activityIpc 内部同一份实现）。
+      return eventCopyFingerprint({
+        id: fact2b.id,
+        messageCount: fact2b.messageCount,
+        artifactCount: fact2b.artifactCount,
+        locale: 'zh',
+        messages: fact2b.messages,
+      })
+    })()
+    mkdirSync(join(root2b, 'activity'), { recursive: true })
+    writeFileSync(
+      join(root2b, 'activity', 'event-copy.json'),
+      JSON.stringify({
+        version: 2,
+        at: Date.now(),
+        locale: 'zh',
+        // 指纹对得上，但 emoji 是空串 ⇒ `findEventCopy` 必须判死。
+        items: [{ id: fact2b.id, title: '旧文案', subtitle: '', emoji: '', fingerprint: fp2b }],
+      }),
+      'utf8',
+    )
+    const h2b = reRegister(() => root2b, () => pushWindow)
+    const emojiHit = await h2b.get('activity:usage')(trustedEvent, { locale: 'zh' })
+    check(
+      '⑧ 指纹对得上但 emoji 为空 ⇒ 不算命中（copyReady === false，旧文案不覆盖）',
+      emojiHit?.value?.items?.[0]?.copyReady === false && emojiHit.value.items[0].emoji === '',
+      JSON.stringify(emojiHit?.value?.items?.[0]),
+    )
+    await drainEventRewriteQueue()
+
+    // (e) 模型失败（非 JSON）⇒ 不写缓存、不推送，模板句原样留着。
+    const root3 = seedRoot(MSGS)
+    const beforeCache = (() => {
+      try {
+        return readFileSync(join(root3, 'activity', 'event-copy.json'), 'utf8')
+      } catch {
+        return null
+      }
+    })()
+    const pushesBeforeFail = pushes.length
+    scripted = () => ({ text: 'lorem ipsum, definitely not json' })
+    const h3 = reRegister(() => root3, () => pushWindow)
+    const fourth = await h3.get('activity:usage')(trustedEvent, { locale: 'zh' })
+    check('⑧ 模型失败前先给模板行（请求本身仍然 ok:true）', fourth?.ok === true && fourth.value.items[0].subtitle === '')
+    check(
+      '⑧ 模型失败 ⇒ copyReady === false（行继续 hidden，下次打开重试）',
+      fourth?.value?.items?.[0]?.copyReady === false,
+      JSON.stringify(fourth?.value?.items?.[0]?.copyReady),
+    )
+    await drainEventRewriteQueue()
+    check('⑧ 模型失败 ⇒ 一条推送都不发', pushes.length === pushesBeforeFail, `pushes=${pushes.length}`)
+    check(
+      '⑧ 模型失败 ⇒ 不写缓存（磁盘上原本没有就是没有）',
+      (() => {
+        try {
+          const now = readFileSync(join(root3, 'activity', 'event-copy.json'), 'utf8')
+          return beforeCache === null ? false : now === beforeCache
+        } catch {
+          return beforeCache === null
+        }
+      })(),
+      'cache file appeared / changed after a failed rewrite',
+    )
+
+    // (f) 没有模型（factory 回 null）⇒ 模板行，不推不写。
+    setEventCompleteFactoryForTests(async () => null)
+    const root4 = seedRoot(MSGS)
+    const pushesBeforeNull = pushes.length
+    const h4 = reRegister(() => root4, () => pushWindow)
+    const fifth = await h4.get('activity:usage')(trustedEvent, { locale: 'zh' })
+    await drainEventRewriteQueue()
+    check('⑧ 没有模型 ⇒ 模板行 + 零推送', fifth?.value?.items?.[0]?.subtitle === '' && pushes.length === pushesBeforeNull, JSON.stringify([fifth?.value?.items?.[0], pushes.length]))
+    check(
+      '⑧ 没有模型 ⇒ copyReady === false（不造一个假就绪的行）',
+      fifth?.value?.items?.[0]?.copyReady === false,
+      JSON.stringify(fifth?.value?.items?.[0]?.copyReady),
+    )
+    check(
+      '⑧ 没有模型 ⇒ 不写缓存',
+      (() => {
+        try {
+          readFileSync(join(root4, 'activity', 'event-copy.json'), 'utf8')
+          return false
+        } catch {
+          return true
+        }
+      })(),
+      'cache written without a model',
+    )
+
+    // (f2) 断言自身的守卫（#177 addendum）：⑧ 这一段的措辞必须钉住 copyReady 门。
+    // 负向对照：把 ⑧ 的 copyReady 断言删掉、退回旧措辞「冷启动返回的是**模板句**，
+    // 不等 LLM」→ 本行红（旧断言是在钉「模板句立刻上屏」，那正是这次要删掉的行为）。
+    check(
+      '⑧ 本段断言钉住 copyReady 门（不许退回「模板句立刻上屏」的旧措辞）',
+      (() => {
+        const src = readFileSync(new URL('./activityIpc.selfcheck.mjs', import.meta.url), 'utf8')
+        const at = src.indexOf('// ── ⑧ #177')
+        const body = at >= 0 ? src.slice(at) : ''
+        return (
+          /冷启动那一行 copyReady === false/.test(body) &&
+          /缓存命中 ⇒ copyReady === true/.test(body) &&
+          /指纹失配 ⇒ copyReady === false/.test(body) &&
+          /模型失败 ⇒ copyReady === false/.test(body) &&
+          /没有模型 ⇒ copyReady === false/.test(body) &&
+          !/冷启动返回的是\*\*模板句\*\*（无计数、无括号），不等 LLM/.test(body)
+        )
+      })(),
+      'the 8 assertions must pin copyReady, not the old painted-template wording',
+    )
+
+    // (g) 指纹公式与缓存命中用的是同一份实现（防止两边漂移）。
+    check(
+      '⑧ activityIpc 的指纹与 eventCopyCache 的指纹公式一致（同一份实现）',
+      (() => {
+        const src = readFileSync(new URL('./activityIpc.ts', import.meta.url), 'utf8')
+        return /eventCopyFingerprint\(\{/.test(src) && !/createHash\(/.test(src)
+      })(),
+      'fingerprint must come from eventCopyCache.ts',
+    )
+
+    setEventCompleteFactoryForTests(null)
   }
 
 console.log(`\nactivityIpc.selfcheck: ${passed} ok, ${failed} failed`)

@@ -21,6 +21,15 @@
  *      一个 throw 都不许漏出来，只留一条 warn；
  *   7. zh/en 文案由 UI locale 决定（'zh-CN' ⇒ zh，'en-US' ⇒ en），失败 run 用失败文案。
  *
+ * #177（用户 item 3：删掉主动消息 proactive，但保留通知）：本模块就是**保留下来的
+ * 那一半**。⑧ 那组的频道断言因此**反转**了 —— 以前要求 preload 里存在
+ * `agent:proactive` / `agent:proactive:open`（拿它们当「已有频道」的参照物），现在
+ * 要求它们**消失**，而 `agent:runNotice:open` 仍在 preload 里、仍只有一个发布者。
+ * 同一组里还加了三条源码扫描，钉住 proactive 的宿主接线确实被拔掉：
+ * `HOST_SERVICE_ALLOWLIST` 不含 `proactiveTick`、没有 `provideHostService`、boot
+ * 不调 `registerProactiveTools()`。①–⑦、⑨ 一律**未改**（spy Notification / 前台
+ * 跳过 / 去重 / 不支持 / isBackgroundRun 都还是原样）。
+ *
  * Mutation proof（报告里有 revert 行 + RED 行 + sha256）：
  *   · 删掉 `if (isFocused()) return …`  ⇒ 前台断言红；
  *   · 删掉去重分支                ⇒ 5 s 去重断言红；
@@ -382,15 +391,20 @@ check('a very long title is cut before it reaches the OS notification', !long.bo
     /await import\('electron'\)/.test(selfSrc),
     'no dynamic import(electron) in backgroundNotice.ts',
   )
-  // 频道名不能是重复发明。main 里已有的「main → renderer 单向」频道只有
-  // agent:proactive / agent:proactive:open（proactive/deliver.ts）；
-  // agent:runNotice:open 只能有**一个发布者**（本模块），且必须是新名字 ——
-  // 若将来 preload 补上监听（另一个 lane 的事），这条断言不受影响。
+  // 频道名不能是重复发明。#177（用户删掉主动消息）：preload 里原来的
+  // `agent:proactive` / `agent:proactive:open` **已经不存在**，所以旧断言
+  // 「这两个频道必须已存在」是**反向**了的 —— 现在要求它们**不在** preload 里，
+  // 而 run-notice 频道仍必须存在且唯一。
   const preloadSrc = readFileSync(join(srcRoot, '..', 'preload', 'index.ts'), 'utf8')
   const preloadChannels = [...preloadSrc.matchAll(/ipcRenderer\.on\('([^']+)'/g)].map((m) => m[1])
   check(
-    'the notification channels that already existed are agent:proactive / agent:proactive:open',
-    preloadChannels.includes('agent:proactive') && preloadChannels.includes('agent:proactive:open'),
+    'the deleted proactive channels are gone from preload (#177)',
+    !preloadChannels.includes('agent:proactive') && !preloadChannels.includes('agent:proactive:open'),
+    JSON.stringify(preloadChannels),
+  )
+  check(
+    'the run-notice channel IS subscribed by preload (the 通知 the user kept)',
+    preloadChannels.includes(RUN_NOTICE_CHANNEL),
     JSON.stringify(preloadChannels),
   )
   const mainDirSrcs = []
@@ -416,9 +430,33 @@ check('a very long title is cut before it reaches the OS notification', !long.bo
     JSON.stringify(publishers),
   )
   check(
-    'the run-notice channel is not a copy of an existing proactive channel',
+    'the run-notice channel is not a copy of the (deleted) proactive channels',
     RUN_NOTICE_CHANNEL !== 'agent:proactive' && RUN_NOTICE_CHANNEL !== 'agent:proactive:open',
     RUN_NOTICE_CHANNEL,
+  )
+  // #177: the surviving 通知 must not be hooked through the deleted feature's
+  // plumbing. These source scans are the cheapest place to pin "proactiveTick is
+  // really gone" from the main-process side (we may not edit pluginRuntime.ts's
+  // own selfchecks; this file is in the lane's set).
+  const hostBridgeSrc = readFileSync(join(srcRoot, 'plugins', 'hostBridge.ts'), 'utf8')
+  const pluginRuntimeSrc2 = readFileSync(join(srcRoot, 'pluginRuntime.ts'), 'utf8')
+  const bootSrc = readFileSync(join(srcRoot, 'index.ts'), 'utf8')
+  const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  const allowlistLine = /const HOST_SERVICE_ALLOWLIST = \[([^\]]*)\]/.exec(strip(hostBridgeSrc))
+  check(
+    'HOST_SERVICE_ALLOWLIST does not list proactiveTick',
+    !!allowlistLine && !/'proactiveTick'/.test(allowlistLine[1]),
+    allowlistLine ? allowlistLine[1] : 'allowlist not found',
+  )
+  check(
+    'the host does not provideHostService(proactiveTick)',
+    !/provideHostService\(\s*'proactiveTick'/.test(strip(pluginRuntimeSrc2)),
+    'pluginRuntime still provides proactiveTick',
+  )
+  check(
+    'boot does not registerProactiveTools()',
+    !/registerProactiveTools\s*\(/.test(strip(bootSrc)),
+    'index.ts still calls registerProactiveTools()',
   )
 }
 

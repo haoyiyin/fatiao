@@ -23,6 +23,10 @@
  *   ⑦ 模板规则表 ≥ 8 条且五类齐全（源码级：IDEA_RULE_IDS）。
  *   ⑧ 坏数据不抛：字段类型全错、空对象、null-ish 数组 ⇒ 退化成空库 3 条。
  *   ⑨ 上限：素材很多时最多 MAX_IDEAS 条。
+ *   ⑩ 种子 emoji（#177）：`ICON_BY_SOURCE` 五类全覆盖、两两不同、`iconForSource`
+ *      兑底；`deriveIdeas`（**模板侧**）的卡用它当种子。注意：这**不是**对模型的
+ *      白名单 —— 改写输出（`rewriteIdeas`）的 icon 由模型自选，断言在
+ *      rewrite.selfcheck ⑩（那里反向钉住「output icon ≠ ICON_BY_SOURCE[source]」）。
  *   ⑪ 插件/技能**轮换**（QA-1026 §3.4）：同一份素材 + 不同 `recentIds` ⇒ 换一个插件/
  *      技能；同一份素材 + 同一个 `recentIds` ⇒ 完全相同的输出；最近用过的优先；
  *      唯一候选时仍然出卡；脏 recentIds 不抛；规则数 ≥8 与空库 3 条不变。
@@ -335,7 +339,13 @@ try {
     assert.ok(cards.length <= MAX_IDEAS, `超过上限: ${cards.length}`)
   })
 
-  // ── ⑩ emoji 图标：六个 source 全覆盖、都非空、且随来源正确（batch2 §4 C3） ──
+  // ── ⑩ emoji **种子**图标：五个 source 全覆盖、都非空、两两不同 ────────────
+  //
+  // #177 的边界（重要）：`ICON_BY_SOURCE` 仍存在，但它只是**模板卡/改写底稿**的
+  // 种子 icon（`rewrite.ts#buildRewriteInput` 会把它们带给模型当提示），**不是**
+  // 对模型的白名单、也**不是**画面上 icon 的来源。所以本节只断言 `deriveIdeas`
+  // （模板这一侧）的输出；**改写输出**（`rewriteIdeas`）的 icon 由模型决定，不许
+  // 断言它等于 `ICON_BY_SOURCE[source]` —— 那条反向断言在 rewrite.selfcheck ⑩。
   check('⑩ ICON_BY_SOURCE 覆盖全部 5 个 source（一个不漏）', () => {
     const expected = ['session', 'artifact', 'record', 'plugin', 'generic']
     assert.equal(expected.length, 5)
@@ -370,16 +380,23 @@ try {
     assert.equal(iconForSource('record'), ICON_BY_SOURCE.record)
   })
 
-  check('⑩ 富素材里**每一类**来源真的都有 icon 出现在结果中', () => {
+  check('⑩ 模板卡的 icon 是**种子**（= ICON_BY_SOURCE[source]）—— 只对 deriveIdeas 成立', () => {
     const cards = deriveIdeas(richSources(), { locale: 'zh' })
     for (const c of cards) {
-      assert.equal(c.icon, ICON_BY_SOURCE[c.source], `${c.id} 的 icon 与 source 不匹配: ${c.icon} vs ${ICON_BY_SOURCE[c.source]}`)
+      assert.equal(c.icon, ICON_BY_SOURCE[c.source], `${c.id} 的种子 icon 与 source 不匹配: ${c.icon} vs ${ICON_BY_SOURCE[c.source]}`)
     }
     const seen = new Set(cards.map((c) => c.source))
     assert.ok(seen.size >= 4, `富素材只覆盖了 ${[...seen].join(',')}`)
   })
 
-  check('⑩ 空库 3 条通用起点用 generic 的 ✨', () => {
+  check('⑩ 种子 icon 只是十个字符以内的单个 emoji（能当输入提示用）', () => {
+    for (const [source, icon] of Object.entries(ICON_BY_SOURCE)) {
+      assert.ok(icon.length <= 16, `${source} 的种子 icon 太长: ${icon.length}`)
+      assert.equal(icon, icon.trim(), `${source} 的种子 icon 带空白`)
+    }
+  })
+
+  check('⑩ 空库 3 条通用起点用 generic 的种子 ✨', () => {
     const cards = deriveIdeas(emptyIdeaSources(), { locale: 'zh' })
     for (const c of cards) assert.equal(c.icon, ICON_BY_SOURCE.generic, `${c.id} icon=${c.icon}`)
   })

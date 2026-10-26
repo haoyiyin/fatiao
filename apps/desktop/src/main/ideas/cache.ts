@@ -5,9 +5,9 @@
  * **1 小时**算过期。」所以缓存是这一页的 SoR：渲染端一进来就能拿到上一次的卡，
  * 主进程在后台判断「素材变没变」，只在真的变了（或超过 1 小时）时才重新问模型。
  *
- * 落盘形状（§3.1 原样）：
+ * 落盘形状（§3.1 原样，`version` 已因 #177 升到 2）：
  *   `<dataRoot>/ideas/cache.json`
- *   `{ version: 1, at: number, sourcesHash: string, locale: string, items: IdeaCard[] }`
+ *   `{ version: 2, at: number, sourcesHash: string, locale: string, items: IdeaCard[] }`
  *
  * 三条硬约束：
  *  1. **原子写**：复用 `settings/store.ts#atomicWriteFileSync`（同目录 tmp + rename，
@@ -31,8 +31,14 @@ import { dirname, join } from 'node:path'
 import { atomicWriteFileSync } from '../settings/store'
 import type { IdeaCard } from './rules'
 
-/** 缓存文件版本（形状变了就 +1，老文件一律当「没有缓存」）。 */
-export const IDEAS_CACHE_VERSION = 1
+/**
+ * 缓存文件版本（形状变了就 +1，老文件一律当「没有缓存」）。
+ *
+ * #177 → 2：卡片语义从「规则模板卡」变成「模型生成卡」，`icon` 从本地映射变成
+ * 模型自选 emoji。v1 文件（规则 emoji、可能还是模板文案）必须整份当 miss 重新生成，
+ * 否则用户升级后会先看到一屏模板卡。
+ */
+export const IDEAS_CACHE_VERSION = 2
 
 /** §3.1：一小时算过期（导出，供 IPC 与自检共用同一个数）。 */
 export const IDEAS_CACHE_TTL_MS = 60 * 60 * 1000
@@ -60,14 +66,16 @@ function isObj(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * 一张卡是否「够像」缓存里的卡：id/title/prompt 都是非空字符串、evidence 是数组。
- * 不要求字段齐全（rewrite.ts 的 toIdeaCard 已兜底），只拦「半个 JSON / 坏行」。
+ * 一张卡是否「够像」缓存里的卡：id/title/prompt 都是非空字符串、evidence 是数组、
+ * **icon 是非空字符串**（#177：模型自选 emoji，没有 icon 的卡不许进缓存，否则
+ * 渲染端左列会空一格）。不要求字段齐全（toIdeaCard 已兜底），只拦「半个 JSON / 坏行」。
  */
 function isCardLike(v: unknown): v is IdeaCard {
   if (!isObj(v)) return false
   const id = v['id']
   const title = v['title']
   const prompt = v['prompt']
+  const icon = v['icon']
   return (
     typeof id === 'string' &&
     id.length > 0 &&
@@ -75,6 +83,8 @@ function isCardLike(v: unknown): v is IdeaCard {
     title.length > 0 &&
     typeof prompt === 'string' &&
     prompt.length > 0 &&
+    typeof icon === 'string' &&
+    icon.trim().length > 0 &&
     Array.isArray(v['evidence'])
   )
 }

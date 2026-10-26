@@ -8,7 +8,8 @@ import { attachArtifactsHeuristic, uniqueArtifactIds, mergeArtifactIntoSessions 
 import { dedupeSessionRows } from './sessionAdopt'
 import { applyWorkspaceState, mergeWorkspaceMirror } from './workspaceMirror'
 import { t } from '../i18n/i18n'
-import { normalizeProactivePayload, toProactiveChatMessage } from '../chat/proactiveMessage'
+// #177：主动消息已删除 ⇒ 不再 import normalizeProactivePayload / toProactiveChatMessage
+// （proactiveMessage.ts 的纯映射函数保留，它自己的 selfcheck 还在打）。
 
 /**
  * Durable per-message UI metadata mirrored into ui-events on append. These are
@@ -1231,10 +1232,10 @@ interface SessionContextValue {
   store: SessionsStore
   dispatch: Dispatch<SessionAction>
   /**
-   * #165 主动消息：主 chat 收到一条主动消息、而用户当时不在主 chat 上 ⇒ true。
-   * 侧栏在「Fatiao」那行点一个小圆点（复用现有样式变量，不新建 css）；用户进主
-   * chat 时由 `markProactiveRead()` 清掉。只活在渲染进程内存里：未读不是持久状态，
-   * 重启后消息本身还在主 chat 里（顺序、内容都在），「没看过」这件事不值得落盘。
+   * #165 主动消息的未读点。**#177：功能已删**（main 不再推 `agent:proactive`，本
+   * context 也不再订阅），所以它恒为 false —— 字段留着只因为侧栏
+   * （layout/LeftSidebar.tsx）还在读它，而那个文件不在本 lane 的管辖范围。
+   * 未读不是持久状态：从来就没有落盘，现在更没有东西会置它。
    */
   proactiveUnread: boolean
   /** 用户已经看到主 chat 了（切过去 / 点侧栏那一项）⇒ 清掉未读点。 */
@@ -1598,47 +1599,15 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     return unsub
   }, [])
 
-  // #165 主动消息（main → renderer）。主进程判完才发；「不值得」一个字节都不发，
-  // 所以这里没有「空消息」分支要处理 —— 收到就一定是值得打扰的那一条。
+  // #177（用户决定）：主动消息（proactive）功能**已删除** —— 这里不再订阅
+  // `onProactive` / `onProactiveOpen`，main 也不再往 `agent:proactive` 推任何东西。
+  // 保留下来的「通知」是另一条链路：后台 run 跑完由 agentIpc →
+  // notify/backgroundNotice.ts 发系统通知，点它走下面的 `onRunNoticeOpen`。
   //
-  // 三件事：
-  //   1. 落进**主 chat**：`message/append` 一条 assistant 行，带 `proactive:true`
-  //      （MessageBubble 靠它渲染 `t(locale,'proactive.cardLabel')` 小标签 + 可点证据）；
-  //   2. 用户当时**不在**主 chat ⇒ 置 `proactiveUnread`，侧栏 Fatiao 行点一个小圆点；
-  //   3. 通知被点（`agent:proactive:open`）⇒ 切回主 chat 并清掉未读点。`at` 用
-  //      payload 的时间戳而不是 Date.now()，重启/延迟投递时排序不会被现在时间带偏。
+  // `proactiveUnread` / `markProactiveRead` 暂时保留：侧栏（layout/LeftSidebar.tsx，
+  // 不在本 lane 的文件集里）还在读这个字段。既然没有任何代码再把它置 true，那
+  // 个小圆点永远不亮 —— 字段是死的，不造成行为回退。
   const [proactiveUnread, setProactiveUnread] = useState(false)
-  /** 主 chat 是否正被用户看着 —— 订阅回调里要读最新值，所以放 ref。 */
-  const activeSessionRef = useRef(store.activeSessionId)
-  activeSessionRef.current = store.activeSessionId
-  useEffect(() => {
-    if (typeof window.api.onProactive !== 'function') return
-    const unsub = window.api.onProactive((payload: unknown) => {
-      const msg = normalizeProactivePayload(payload)
-      // 形状不对 ⇒ 丢弃（fail-closed：绝不往 chat 里塞一条看不懂的泡泡）。
-      if (!msg) {
-        console.warn('[proactive] dropped malformed payload')
-        return
-      }
-      if (!storeRef.current.sessions.some((s) => s.id === msg.sessionId)) {
-        // 主 chat 行由开机状态保证存在；真缺了就补一条，否则 message/append 无处可落。
-        rawDispatch({ type: 'session/create', sessionId: msg.sessionId, activate: false })
-      }
-      rawDispatch({ type: 'message/append', sessionId: msg.sessionId, message: toProactiveChatMessage(msg) })
-      if (activeSessionRef.current !== msg.sessionId) setProactiveUnread(true)
-    })
-    return unsub
-  }, [])
-
-  useEffect(() => {
-    if (typeof window.api.onProactiveOpen !== 'function') return
-    const unsub = window.api.onProactiveOpen(() => {
-      // 通知被点：回到主 chat（用户想看那条消息本身，切过去就是这个意思）。
-      rawDispatch({ type: 'session/select', sessionId: MAIN_CHAT_ID })
-      setProactiveUnread(false)
-    })
-    return unsub
-  }, [])
 
   // QA-1026 §6：后台 run（定时任务 / 不在前台时的 run）跑完会发系统通知，点它
   // 回到那个会话。payload 形状不对（空 sessionId）就丢掉，绝不切到一个不存在的会话。

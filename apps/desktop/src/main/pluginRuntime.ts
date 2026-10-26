@@ -843,14 +843,6 @@ let hostRuntimeHooks: {
     sessionId: string,
     extra?: { relativeDir?: string; title?: string; permissionMode?: { approvals: 'auto' | 'skip' } },
   ) => void
-  /**
-   * #165: the main window, injected by the app bootstrap. `pluginRuntime` cannot
-   * import electron's BrowserWindow graph (it is also loaded by plain-node
-   * selfchecks), so the proactive deliverer needs this getter rather than a
-   * direct `mainWindow` reference. Absent (selfcheck / headless) ⇒ delivery
-   * degrades to ui-event + state only, never throws.
-   */
-  getMainWindow?: () => unknown
 } = {}
 
 /** Wire renderer-facing notifications from the app bootstrap (index.ts). */
@@ -1084,46 +1076,11 @@ export async function provideHostServices(): Promise<void> {
     const { providerKeyStatus } = await import('./agent/credentials/providerKeyHost')
     return providerKeyStatus(args)
   })
-  // #165 主动消息：automation pack 的 15s tick 每 30 分钟问一次「现在值不值得
-  // 打扰」。判与发都在宿主（多轮工具循环 + fail-closed 解析 + 每天上限，判决前
-  // 可联网查证），pack 只提供节拍，因此调度里没有第二份策略、也拿不到凭据。没有
-  // 值得说的事就一个字节都不发。
-  provideHostService('proactiveTick', async () => {
-    const [
-      { createProactiveTick },
-      { getMainSettings, getDataRoot },
-      { makeConverse },
-      { createElectronDeliverDeps },
-      { makeProactiveWebTools },
-    ] = await Promise.all([
-      import('./agent/proactive/tick'),
-      import('./settings/store'),
-      import('./agent/refineOnceLlm'),
-      import('./agent/proactive/deliver'),
-      import('./agent/proactive/webTools'),
-    ])
-    // 每次 tick 现取依赖（不是模块初始化时抓一次）：模型/窗口/设置都会在运行期
-    // 变，缓存住的 getter 会把用户刚关掉的开关又打开。
-    return createProactiveTick({
-      getSettings: () => {
-        const s = getMainSettings()
-        return {
-          proactiveEnabled: s.proactiveEnabled,
-          proactiveGuidance: s.proactiveGuidance,
-        }
-      },
-      getDataRoot: () => getDataRoot() ?? '',
-      getConverse: () => makeConverse(),
-      /** #165：裁判的联网查证走 ddgs 包（未安装 / 被禁 ⇒ 返回空端口，纯本地判）。 */
-      getWebTools: () =>
-        makeProactiveWebTools({
-          dataRoot: getAutomationsDataRoot(),
-          invoke: (name, args) => invokePluginTool(getAutomationsDataRoot(), name, args),
-        }),
-      getDeliverDeps: () =>
-        createElectronDeliverDeps(() => (hostRuntimeHooks.getMainWindow?.() ?? null) as never),
-    })()
-  })
+  // #177（用户决定）：主动消息（proactive）功能已删除，所以这里**不再**提供
+  // `proactiveTick` —— automation pack 也不再每 30 分钟问一次「值不值得打扰」。
+  // 保留下来的是**通知**：后台 run 跑完由 agentIpc → notify/backgroundNotice.ts
+  // 发系统通知（那条链路在别处接线，不经过 host service 表）。
+  // `agent/proactive/**` 的模块故意不删（孤儿模块无害），但没人调度它们。
 }
 
 // Provide once at module init (host owns these services; the pack merely calls

@@ -7,7 +7,11 @@
  *   2. 大标题 `activity.timeline`（「动态」）+ `Segmented` **四档**：
  *      全部 / 事件 / 审批 / 产物（这一段按 QA-174 保持**文字**分段，不改图标）。
  *   3. 信息流本体（QA-174 §3b）：**没有 card / 边框 / 行背景 / 分割线**。
- *      每行 = 左侧 44×44 圆角图标块 + 右侧三行左对齐文字：
+ *      每行 = 左侧图标 + 右侧三行左对齐文字：
+ *        · 事件行（#177 addendum）：左列是 **20px 裸 emoji**（`flex: '0 0 20px'` /
+ *          `fontSize: 20` / `lineHeight: 1` / `aria-hidden`，**不裹** ICON_TILE_STYLE）；
+ *        · 审批 / 产物行：左侧仍是 44×44 圆角图标块（SafetyCertificate / FileText）。
+ *      三行文字（两页共用）：
  *        · title（主色、600、17px，可换行）
  *        · subtitle（次要色、15px，最多两行；意图 → 结果，绝不出现裸工具名）
  *        · timestamp（13px、更暗，**左对齐在文字列里**，不右浮）
@@ -30,10 +34,17 @@
  * QA-1026 §3：外层信封**三种形状都吃**（`{ok,value:{items}}` / `{ok,value:[...]}` / 裸数组），
  * 行内 ts 允许数字字符串；非空 payload 被 map 全丢掉时打 `console.warn` 留痕。
  *
+ * #177 addendum（hide until copyReady，无 spinner）：
+ *   - 事件行只有 `copyReady === true` 才画；模板句（`copyReady: false`）留在内存里等
+ *     `activity:events-updated` 推送按 id 覆盖成 `true` 后出现 —— 不闪模板。
+ *   - 这条时间线**没有** `<Spin>`：初始 IPC 只读盘，等待时就是空白。
+ *   - Empty 的条件是 `events.length + approvals.length + artifacts.length === 0`（加载完成后），
+ *     不是 `visible.length` —— pending 事件算「有数据」，空态不许闪。
+ *
  * 样式只用现有 CSS 变量 + 行内 style（不新建 css 文件 —— App.css 不归本 lane）。
  */
 import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent } from 'react'
-import { Alert, Empty, Segmented, Spin, Typography } from 'antd'
+import { Alert, Empty, Segmented, Typography } from 'antd'
 import {
   CheckCircleOutlined,
   CloseCircleOutlined,
@@ -41,7 +52,6 @@ import {
   FileTextOutlined,
   RightOutlined,
   SafetyCertificateOutlined,
-  ThunderboltOutlined,
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -60,15 +70,30 @@ interface ActivityPageProps {
 /** 过滤档位：全部 / 事件 / 审批 / 产物。 */
 type ActivityFilter = 'all' | 'usage' | 'approval' | 'artifact'
 
-/** 记录栏的一行（`activity:usage` 的形状，主进程 activity/events.ts）。 */
+/**
+ * 记录栏的一行（`activity:usage` 的形状，主进程 activity/events.ts）。
+ *
+ * #177：`summary` = 第一行（模板句，或后台 LLM 覆盖后的自然句），`subtitle` = 第二行
+ * （模板 = 空串；只有 LLM 会填）。`FeedRow` 在 `subtitle.length === 0` 时**不画**第二行。
+ *
+ * #177 addendum：`copyReady` 是布尔。为 `false` 时这一行**不画**（模板句不闪），
+ * 等 `activity:events-updated` 推送把它 merge 成 `true` 才出现。
+ *
+ * #177 addendum 2：`emoji` 是 LLM 按事件内容自己挑的一枚表情（左列 20px 裸 emoji）。
+ * 空串 = 还没有可画的 emoji（模板行 / 推送不带 emoji）⇒ 这一行同样不画。
+ */
 interface EventRow {
   id: string
   ts: number
   sessionId: string
   title: string
   summary: string
+  subtitle: string
   messageCount: number
   artifactCount: number
+  /** LLM 给的那枚 emoji（模板行 = ''；空串不可画）。 */
+  emoji: string
+  copyReady: boolean
   kind: 'event'
 }
 
@@ -194,8 +219,14 @@ function toEventRow(row: Record<string, unknown>): EventRow | null {
     sessionId,
     title: str(row.title),
     summary,
+    // #177：第二行。模板行是空串（老宿主没有这个字段也退化成空串）——FeedRow 会跳过它。
+    subtitle: str(row.subtitle),
     messageCount: count(row.messageCount),
     artifactCount: count(row.artifactCount),
+    // #177 addendum 2：左列 20px 裸 emoji 由 LLM 给；缺失 / 脏值 ⇒ 空串（不可画）。
+    emoji: str(row.emoji),
+    // #177 addendum：只有**真布尔 true** 才算就绪；缺失 / 非 true（含 'true' 字符串）⇒ false。
+    copyReady: row.copyReady === true,
     kind: 'event',
   }
 }
@@ -342,13 +373,74 @@ async function readActivity<T>(
 }
 
 /**
- * 事件行「请求数」的文案键：**只有 n === 1 走单数键**，其余（含 0 / 2 / 3…）走复数键。
- * 不做复数引擎（那是过度设计），两条键 + 这一处判断就是全部规则。
+ * `activity:events-updated` 的 payload ⇒ 一条条 `{ id, title, subtitle, emoji }`。
  *
- * 单数键 `activity.event.requestOne` 由 lane D 在 i18n.ts 里定义（本 lane 不改 i18n）。
+ * 主进程推的是 `{ items: [...] }`（和 `ideas:updated` 同一个形状）。坏 payload
+ * （不是对象 / items 不是数组 / 老宿主）⇒ `[]`，页面上的行**一个字都不动**。
+ * 行内不合规的条目直接丢掉（不猜文案）。
+ *
+ * #177 addendum 2：`emoji` 也一起收下（渲染端左列 20px 裸 emoji）；缺失 ⇒ 空串，
+ * 由 `mergeEventCopy` 决定「空 emoji 不置 copyReady」（那一行继续不画）。
  */
-function requestCountKey(n: number): string {
-  return n === 1 ? 'activity.event.requestOne' : 'activity.event.requests'
+function eventCopyItems(payload: unknown): { id: string; title: string; subtitle: string; emoji: string }[] {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return []
+  const items = (payload as { items?: unknown }).items
+  if (!Array.isArray(items)) return []
+  const out: { id: string; title: string; subtitle: string; emoji: string }[] = []
+  for (const it of items) {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) continue
+    const o = it as Record<string, unknown>
+    const id = str(o.id)
+    const title = str(o.title)
+    // title 空 = 没有可替换的第一行（主进程不会这么发），整条丢掉。
+    if (id.length === 0 || title.length === 0) continue
+    out.push({ id, title, subtitle: str(o.subtitle), emoji: str(o.emoji) })
+  }
+  return out
+}
+
+/**
+ * 把后台改写结果按 `id` 并回内存里的行（#177）。
+ *
+ * 只换 `summary` / `subtitle` / `emoji`，并把 `copyReady` 置 `true`（行才允许上屏）：
+ * `ts` / 顺序 / 计数一概不动（页面按 ts 排序，改写不该让它重排）。
+ * 对不上的 id 直接忽略（行已经翻页/被删）。
+ *
+ * #177 addendum 2：**空 emoji 的推送不置 copyReady** —— 没有 emoji 的行画不出来
+ * （左列是 20px 裸 emoji），宁可让它继续 hidden 等下一轮，也不要出现一条没有图标、
+ * 或者带占位符的行。
+ *
+ * #177 addendum：`copyReady` 也是「有没有变」的一部分 —— 即使文字碰巧相同，
+ * `copyReady: false → true` 也必须换一个新对象（否则行永远不出现）。
+ */
+function mergeEventCopy(
+  rows: EventRow[],
+  items: { id: string; title: string; subtitle: string; emoji?: string }[],
+): EventRow[] {
+  if (!Array.isArray(rows) || !Array.isArray(items) || items.length === 0) return rows
+  const byId = new Map<string, { title: string; subtitle: string; emoji: string }>()
+  // emoji 去空白：只有空白也算「没有 emoji」（主进程不会这么发，但坏 payload 不该让行上屏）。
+  for (const it of items) {
+    byId.set(it.id, { title: it.title, subtitle: it.subtitle, emoji: str(it.emoji).trim() })
+  }
+  let touched = false
+  const out = rows.map((row) => {
+    const next = byId.get(row.id)
+    if (!next) return row
+    // 空 emoji ⇒ 这一条推送还画不出来，行原样留着（继续 hidden）。
+    if (next.emoji.length === 0) return row
+    if (
+      row.copyReady === true &&
+      row.summary === next.title &&
+      row.subtitle === next.subtitle &&
+      row.emoji === next.emoji
+    ) {
+      return row
+    }
+    touched = true
+    return { ...row, summary: next.title, subtitle: next.subtitle, emoji: next.emoji, copyReady: true }
+  })
+  return touched ? out : rows
 }
 /* @activity-rows-pure-end */
 
@@ -497,6 +589,21 @@ const ICON_TILE_STYLE: CSSProperties = {
   background: 'var(--ft-accent-muted)',
 }
 
+/**
+ * 事件行的左列：**20px 裸 emoji**（#177 addendum）。
+ *
+ * 与灵感页（`IdeasPage.tsx`）事件可比列**逐字相同**的三个数：
+ * `flex: '0 0 20px'` / `fontSize: 20` / `lineHeight: 1`；`aria-hidden`（装饰性，
+ * 读屏只读 title 那一行）。没有 ICON_TILE_STYLE 的 44×44 / radius 12 / accent 底色 ——
+ * 用户明确要求「动态和灵感都用 emoji，尺寸统一成 20」。
+ */
+const EVENT_EMOJI_STYLE: CSSProperties = {
+  flex: '0 0 20px',
+  fontSize: 20,
+  lineHeight: 1,
+  textAlign: 'center',
+}
+
 /** 第 1 行：标题（主色、600、17px，可换行）。 */
 const TITLE_STYLE: CSSProperties = {
   fontSize: 17,
@@ -571,7 +678,12 @@ const DAY_HEADER_STYLE: CSSProperties = {
  * 整行是 button 语义（Enter / Space 也触发），并给读屏 `aria-expanded`。
  */
 function FeedRow(props: {
-  icon: JSX.Element
+  /**
+   * 左列内容：#177 addendum 2 起允许**两态** ——
+   *  · `string` = 事件行的裸 emoji（20px、无 tile，`EVENT_EMOJI_STYLE`）；
+   *  · `JSX.Element` = 审批 / 产物的既有图标（仍包在 44×44 的 `ICON_TILE_STYLE` 里）。
+   */
+  icon: JSX.Element | string
   title: string
   subtitle: string
   ts: number
@@ -603,7 +715,13 @@ function FeedRow(props: {
       onKeyDown={clickable ? onKeyDown : undefined}
       style={clickable ? { ...FEED_ROW_STYLE, ...FEED_ROW_CLICKABLE_STYLE } : FEED_ROW_STYLE}
     >
-      <div style={ICON_TILE_STYLE}>{props.icon}</div>
+      {typeof props.icon === 'string' ? (
+        <span aria-hidden="true" style={EVENT_EMOJI_STYLE}>
+          {props.icon}
+        </span>
+      ) : (
+        <div style={ICON_TILE_STYLE}>{props.icon}</div>
+      )}
       <div style={{ flex: '1 1 auto', minWidth: 0 }}>
         <div title={props.title} style={TITLE_STYLE}>
           {props.title}
@@ -665,13 +783,38 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
     }
   }, [locale])
 
+  // #177：后台 LLM 文案改写完成（main → renderer 的 `activity:events-updated`）。
+  // payload 是 `{ items: [{ id, title, subtitle }] }` —— 按 id 就地换掉那两行文字，
+  // 不重拉整页、不重排、不动计数。坏 payload ⇒ 一个字都不动。卸载时 off()。
+  useEffect(() => {
+    const api = window.api as
+      | { onActivityEventsUpdated?: (cb: (payload: unknown) => void) => () => void }
+      | undefined
+    if (typeof api?.onActivityEventsUpdated !== 'function') return undefined
+    const off = api.onActivityEventsUpdated((payload) => {
+      const items = eventCopyItems(payload)
+      if (items.length === 0) return
+      setEvents((prev) => mergeEventCopy(prev, items))
+    })
+    return () => {
+      if (typeof off === 'function') off()
+    }
+  }, [])
+
   /**
    * 所有档位都归一成带 kind 的一行：渲染侧只认一种形状，「全部」时按 ts 倒序
    * 归并三路（三路各自已经有序，这里只做一次 merge）。
+   *
+   * #177 addendum：`kind === 'usage'` 且 `copyReady !== true` 的行**跳过** —— 模板句
+   * 不许闪，LLM 文案就绪（推送 / 缓存命中）才让它进来。审批与产物永远画。
+   * #177 addendum 2：`emoji` 为空的 usage 行也跳过 —— 左列是 20px 裸 emoji，
+   * 没有 emoji 就没有图，宁可继续 hidden（正常路径下 overlay 只给带 emoji 的行置 ready）。
    */
   const visible = useMemo<TimelineRow[]>(() => {
     const merged: TimelineRow[] = [
-      ...events.map((row) => ({ key: `usage:${row.id}`, ts: row.ts, kind: 'usage' as const, event: row })),
+      ...events
+        .filter((row) => row.copyReady === true && row.emoji.length > 0)
+        .map((row) => ({ key: `usage:${row.id}`, ts: row.ts, kind: 'usage' as const, event: row })),
       ...approvals.map((row) => ({ key: `approval:${row.id}`, ts: row.ts, kind: 'approval' as const, approval: row })),
       ...artifacts.map((row) => ({ key: `artifact:${row.id}`, ts: row.ts, kind: 'artifact' as const, artifact: row })),
     ]
@@ -679,6 +822,7 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
     merged.sort((a, b) => b.ts - a.ts)
     return merged
   }, [events, approvals, artifacts, filter])
+
 
   /** 把（已按 ts 倒序的）行切成「今天 / 昨天 / 日期」分节。 */
   const sections = useMemo<FeedSection[]>(() => {
@@ -706,19 +850,24 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
     })
   }
 
-  /** 记录行：title = 主进程出的成品句子；subtitle = 计数（请求数 / 产物数）。 */
+  /**
+   * 记录行：title = 第一行（主进程出的句子），subtitle = 第二行（同样来自主进程）。
+   *
+   * #177：计数**不再**在这里拼。模板句里没有计数，副标题是主进程 LLM 写的一句细节
+   * （可能为空 ⇒ FeedRow 跳过第二行）。页面不再自己 join「N 次请求 · M 份产物」。
+   *
+   * #177 addendum 2：左列 = `row.emoji`（LLM 按事件内容自己挑的那枚 emoji，20px 裸字）。
+   * 事件行不再用固定的「雷 / 自动化」类别图标：用户要的是 LLM 自由发挥的 emoji。
+   */
   const renderEventRow = (row: EventRow, key: string): JSX.Element => {
-    // n === 1 走单数键（`1 request` / `1 次请求`），其余走复数键 —— 就这一条规则。
-    const parts = [
-      t(locale, requestCountKey(row.messageCount), { n: row.messageCount }),
-    ]
-    if (row.artifactCount > 0) parts.push(t(locale, 'activity.event.artifacts', { n: row.artifactCount }))
     return (
       <FeedRow
         key={key}
-        icon={<ThunderboltOutlined />}
+        // #177 addendum 2：左列是 LLM 给的那枚 emoji（20px 裸 emoji，不裹 tile）。
+        // 不再用固定的「雷 / 自动化」类别图标（那是旧形状，事件行不该有它）。
+        icon={row.emoji}
         title={row.summary}
-        subtitle={parts.join(' · ')}
+        subtitle={row.subtitle}
         ts={row.ts}
         locale={locale}
       />
@@ -850,18 +999,20 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
             />
           ) : null}
 
-          {visible.length === 0 ? (
-            loading ? (
-              <div style={{ display: 'flex', justifyContent: 'center', padding: '32px 0' }}>
-                <Spin size="small" />
-              </div>
-            ) : (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={t(locale, 'activity.empty')}
-                style={{ margin: '32px 0' }}
-              />
-            )
+          {/*
+            #177 addendum：这条时间线**没有** <Spin>。
+              · loading（初始 IPC 只读盘、很快）⇒ 空白（什么都不画）；
+              · 加载完了且三路一行都没有（events + approvals + artifacts === 0）⇒ Empty；
+              · 有数据但一行都画不出来（例如事件全是 copyReady:false 的 pending 行）
+                ⇒ 空白，**不是** Empty（pending 事件算「有数据」，空态不许闪）。
+              Empty 的条件有意**不是** visible.length：visible 只含已就绪的行。
+          */}
+          {loading ? null : events.length + approvals.length + artifacts.length === 0 ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={t(locale, 'activity.empty')}
+              style={{ margin: '32px 0' }}
+            />
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
               {sections.map((section) => (

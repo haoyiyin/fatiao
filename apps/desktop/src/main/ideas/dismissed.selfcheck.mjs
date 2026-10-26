@@ -20,9 +20,9 @@
  *      返回 `[]` 且**绝不抛**（灵感页死循环崩在这里就是白屏）。
  *   ⑦ 非 string / 空串元素被丢掉；重复元素被压掉。
  *   ⑧ 空 dataRoot / 空 id ⇒ dismissIdea 是 no-op（不建目录、不抛）。
- *   ⑨ rewrite 不改 icon（C3 的一半：模型只能改 title/why/prompt）—— 这里钉
- *      「IdeaCard 一定带非空 icon，且卡片的 icon 与 source 映射一致」，和
- *      rules.selfcheck 的六类全覆盖断言互为印证。
+ *   ⑨ icon：模板侧（deriveIdeas）每张卡带非空**种子** icon（= ICON_BY_SOURCE[source]）；
+ *      **改写侧反过来了**（#177）：completeSimple 是 null / 回非 JSON ⇒ `rewriteIdeas`
+ *      返回 `[]`（**不**退回模板卡）；成功路径的 icon 是**模型自选**的 emoji。
  *
  * 负向对照（§0 规则 3）：
  *   - 把 `createIdeasCardsService` 里的 `filterDismissed(items, …)` 换成 `items`
@@ -30,6 +30,8 @@
  *     filterDismissed，所以它测的是「过滤函数本身对」。
  *   - 把 `capped` 那行的 `slice(next.length - MAX…)` 改成 `slice(0, MAX…)`
  *     → ⑤ 的「保留最新的」断言红。
+ *   - **#177**：把 `rewriteIdeas` 的 fail 路径改回 `return raw.map(toIdeaCard)`
+ *     → ⑨ 的「null ⇒ []」「非 JSON ⇒ []」两条红。
  */
 
 import assert from 'node:assert/strict'
@@ -90,7 +92,9 @@ try {
       knowledgeBases: [],
     }
     const raw = deriveIdeas(sources, { locale: 'zh' })
-    const cards = await rewriteIdeas(raw, null, { locale: 'zh' })
+    // #177：这里只测 `filterDismissed` 本身，不需要过模型 —— 直接用规则产出的卡做
+    // 夹具（以前用的是 `rewriteIdeas(raw, null)`，但 #177 起那条路径返回 `[]`）。
+    const cards = raw
     check('③ 过滤前：卡片里确实有 session.resume:s1', cards.some((c) => c.id === 'session.resume:s1'), JSON.stringify(cards.map((c) => c.id)))
 
     dismissIdea(root, 'session.resume:s1')
@@ -211,7 +215,11 @@ try {
     check('⑧ 空参数 ⇒ 一个目录都没建（真正的 no-op）', !existsSync(dir4), dir4)
   }
 
-  // ── ⑨ icon 一定存在且与 source 映射一致（C3） ─────────────────────────
+  // ── ⑨ icon：模板侧有种子；rewrite 失败则**一张卡都不出**（#177 反转） ────
+  //
+  // QA-1026 时期这里钉的是「rewrite 传 null ⇒ 返回 ICON_BY_SOURCE 模板卡」。
+  // #177 把它反过来：没模型 / 失败 ⇒ `rewriteIdeas` 返回 `[]`（fail-closed），
+  // 模板卡只是改写底稿，不能画到屏幕上。模板侧（`deriveIdeas`）仍然每张带种子 icon。
   {
     const sources = {
       sessions: [{ id: 's1', title: '季度复盘', updatedAt: 2000, artifactCount: 0 }],
@@ -222,24 +230,38 @@ try {
       approvals: [{ ts: 5000, toolName: 'bash', allow: false, source: 'user' }],
       knowledgeBases: [{ id: 'kb1', name: 'KB1', fileCount: 2 }],
     }
-    const cards = await rewriteIdeas(deriveIdeas(sources, { locale: 'zh' }), null, { locale: 'zh' })
-    check('⑨ 每张卡都有非空 icon', cards.length > 0 && cards.every((c) => typeof c.icon === 'string' && c.icon.length > 0), JSON.stringify(cards.map((c) => [c.id, c.icon])))
+    const raw = deriveIdeas(sources, { locale: 'zh' })
+
+    // ── 模板侧：种子 icon 仍然每张都有 ──
+    check('⑨ deriveIdeas 的模板卡每张都有非空种子 icon', raw.length > 0 && raw.every((c) => typeof c.icon === 'string' && c.icon.trim().length > 0), JSON.stringify(raw.map((c) => [c.id, c.icon])))
     check(
-      '⑨ 卡的 icon 与 ICON_BY_SOURCE[source] 一致',
-      cards.every((c) => c.icon === ICON_BY_SOURCE[c.source]),
-      JSON.stringify(cards.map((c) => [c.source, c.icon])),
+      '⑨ 模板卡的种子 icon = ICON_BY_SOURCE[source]（只对 deriveIdeas 成立）',
+      raw.every((c) => c.icon === ICON_BY_SOURCE[c.source]),
+      JSON.stringify(raw.map((c) => [c.source, c.icon])),
     )
-    // rewrite 走真模型路径（假 completeSimple）后 icon 也不能被换掉
-    const rewritten = await rewriteIdeas(deriveIdeas(sources, { locale: 'zh' }), async (_sys, msgs) => {
+
+    // ── 改写侧（#177 反转）：completeSimple 是 null ⇒ **[]**，不是模板卡 ──
+    const cards = await rewriteIdeas(raw, null, { locale: 'zh' })
+    check('⑨ rewrite 的 completeSimple 是 null ⇒ 返回 []（#177 fail-closed，不退回模板卡）', Array.isArray(cards) && cards.length === 0, JSON.stringify(cards?.length))
+    check('⑨ 上面那个 [] 里一张 ICON_BY_SOURCE 模板卡都没有', !cards.some((c) => c.icon === ICON_BY_SOURCE[c.source]), JSON.stringify(cards.map((c) => [c.source, c.icon])))
+
+    // ── 成功路径（假 completeSimple）：icon 来自**模型**，不是本地映射 ──
+    const rewritten = await rewriteIdeas(raw, async (_sys, msgs) => {
       const input = JSON.parse(String(msgs?.[0]?.content ?? '[]'))
       return {
         text: JSON.stringify(
-          input.map((it) => ({ index: it.index, title: `${it.title}·改`, why: `${it.why}·改`, prompt: `${it.prompt}·改` })),
+          input.map((it) => ({ index: it.index, icon: '🎃', title: `${it.title}·改`, why: `${it.why}·改`, prompt: `${it.prompt}·改` })),
         ),
       }
     })
-    check('⑨ 模型改写之后 icon 仍是本地值（模型改不到）', rewritten.every((c, i) => c.icon === cards[i].icon), JSON.stringify(rewritten.map((c) => c.icon)))
+    check('⑨ 成功路径的卡都带非空 icon', rewritten.length === raw.length && rewritten.every((c) => typeof c.icon === 'string' && c.icon.trim().length > 0), JSON.stringify(rewritten.map((c) => c.icon)))
+    check('⑨ 成功路径的 icon 是模型给的那个（不是 ICON_BY_SOURCE 本地映射）', rewritten.every((c) => c.icon === '🎃'), JSON.stringify(rewritten.map((c) => [c.source, c.icon])))
     check('⑨ 模型确实改了文字（对照组，证明上一条不是"没改写"）', rewritten.every((c) => c.title.endsWith('·改')))
+
+    // ── 模型回了非 JSON ⇒ 同样 [] ──
+    const badJson = await rewriteIdeas(raw, async () => ({ text: '看起来不错' }), { locale: 'zh' })
+    check('⑨ 模型回非 JSON ⇒ 也是 []（不把模板卡画出来）', Array.isArray(badJson) && badJson.length === 0, JSON.stringify(badJson?.length))
+
     // 坏 RawIdea（icon 缺失）⇒ toIdeaCard 兜底成非空（渲染端永远拿不到空串）
     const bad = toIdeaCard({ id: 'x:1', title: 't', why: 'w', evidence: [{ kind: 'session', id: 's', label: 'l' }], prompt: 'p', source: 'session', templateId: 'x', priority: 0, sortTs: 0 })
     check('⑨ icon 缺失的坏输入 ⇒ toIdeaCard 兜底成非空图标', typeof bad.icon === 'string' && bad.icon.length > 0, bad.icon)

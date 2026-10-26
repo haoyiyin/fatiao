@@ -1,9 +1,12 @@
 /**
- * rules.ts — #169 灵感页的模板规则（纯函数，无 IO、无 electron）。
+ * rules.ts — #169 / #177 灵感页的模板规则（纯函数，无 IO、无 electron）。
  *
  * 输入是 sources.ts 摊平出来的**本地事实**，输出是 `RawIdea[]`：每条都带
- * `source` / 非空 `evidence` / 非空 `prompt`，可以直接被 rewrite.ts 交给模型改写，
- * 改写失败时也直接当卡片用（不会空屏）。
+ * `source` / 非空 `evidence` / 非空 `prompt`，作用是给模型一份**事实底稿**。
+ *
+ * #177 起这些模板卡**不再**是「改写失败时的屏幕兜底」：`rewriteIdeas` 的任何失败
+ * 路径都返回 `[]`，页面上只画模型真正生成出来的那批卡（详见 rewrite.ts）。
+ * 模板仍保留两份用途：① 给模型 fact-grounding 的输入；② 单测/工具手工造卡。
  *
  * 三条产品硬约束（§4 Lane C）：
  *  1. **≥8 条模板规则**，覆盖四类来源（session / artifact / record / plugin）。
@@ -18,8 +21,10 @@
  * 读取失败）仍由渲染端 `t(locale,'ideas.*')` 解析。模板句子的 zh/en 两版集中在
  * 下面 `COPY` 里（一个表、一个键风格，主进程不能 import renderer 的 i18n.ts ——
  * tsconfig.node 只 include src/main，且 §1 明确不许多改 i18n.ts；父侧若想把这些
- * 键搬进 i18n.ts，逐条照抄即可）。模型可用时最终展示的是模型重写后的句子，这张
- * 表只在「没配模型 / 改写失败」时露出来。
+ * 键搬进 i18n.ts，逐条照抄即可）。
+ *
+ * #177：这张表的句子是**改写输入**（喂给模型当事实底稿），**不是**首屏文案、也
+ * 不进缓存 —— 模型没生成好时灵感页是空白的，而不是「先闪一页模板卡」。
  */
 
 import type {
@@ -45,7 +50,12 @@ export interface IdeaEvidence {
 /** §1 的交付形状：一条灵感卡。 */
 export interface IdeaCard {
   id: string
-  /** 标题前的 emoji（本地字段，来自 `ICON_BY_SOURCE`；模型改写不到它）。 */
+  /**
+   * 标题前的 emoji。
+   *
+   * #177 起它**由模型自由决定**（`rewrite.ts` 从模型输出里取，无白名单）；
+   * `ICON_BY_SOURCE` 只在**模板/底稿**这一侧充当种子（喂给模型当提示）。
+   */
   icon: string
   /** 一句建议。 */
   title: string
@@ -58,9 +68,14 @@ export interface IdeaCard {
 }
 
 /**
- * 来源类别 → 标题前的 emoji。**六类全覆盖**（`Record<IdeaSource, string>` 让 tsc 兜住
- * 漏配），且每个值都非空。这是**纯本地视觉字段**：不进 rewrite 的 prompt / 输入
- * （rewrite.ts 的 RewriteInputCard 没有 icon，模型没机会改它）。
+ * 来源类别 → **种子** emoji（`deriveIdeas` 产出的模板卡用它打底）。**五类全覆盖**
+ * （`Record<IdeaSource, string>` 让 tsc 兜住漏配），且每个值都非空。
+ *
+ * #177 的产品口径：这些 emoji **不是**对模型的白名单，也不是画面上限 —— 它们只是
+ * 「送进模型的那份底稿」的 icon（`rewrite.ts#buildRewriteInput` 会带上它当提示）。
+ * 真正画出来的 icon 是模型自己挑的那个（可以是这里五个之外的任何 emoji）。
+ * 因此**不要**把 `card.icon === ICON_BY_SOURCE[card.source]` 当作产品保证来断言
+ * 改写输出（只有 `deriveIdeas` 的模板输出才成立）。
  */
 export const ICON_BY_SOURCE: Record<IdeaSource, string> = {
   session: '💬',
@@ -349,6 +364,7 @@ function card(
     ideaCopy(ctx.locale, `${args.templateId}.${field}`, args.vars)
   return {
     id: `${args.templateId}:${safeKey(args.key)}`,
+    // 种子 emoji（模板底稿用；模型可自由替换，见文件头 / ICON_BY_SOURCE 注释）。
     icon: iconForSource(args.source),
     title: t('title'),
     why: t('why'),

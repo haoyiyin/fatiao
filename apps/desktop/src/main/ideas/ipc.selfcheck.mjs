@@ -23,16 +23,22 @@
  *      （闸门在读盘之前：collect/derive/rewrite/completeSimple 计数全 0）。
  *   ② 可信 sender ⇒ ok:true + `{items:[…]}`；**指纹没变**的第二次调用（QA-1026 迁移：
  *      冷启动后、还没过期）⇒ 只重采一次素材算指纹、**一次模型都不问**，items 还是
- *      上一次那份。
- *   ③ `refresh:true` 一定重算（即使指纹没变、还没过期）。
+ *      上一次那份。（#177 迁移：冷启动那一次**不再同步生成** —— 第一响应是
+ *      `{items:[], pending:true}` 且模型计数为 0，后台跑完才推 `ideas:updated`。）
+ *   ③ `refresh:true` 不再阻塞等模型（#177）：响应立刻回来（盘上有旧卡就给旧卡，
+ *      没有就 pending 空白），重算排后台，`settle()` 之后模型计数才涨。
  *   ④ 超过 1 小时 ⇒ 同一响应先回旧卡（stale:true），后台再重算（QA-1026 迁移：
  *      原来是「TTL 过期 ⇒ 同步重算」）。
  *   ⑤ 空结果不写缓存（否则会缓存一小时的空屏）：第一次空、第二次还得再生成一次。
  *   ⑥ 入参校验：`{refresh:'yes'}` / `{refresh:1}` / `[]` / `'x'` ⇒ E_INVALID_PARAMS；
  *      undefined / null / {} / {refresh:false} / {refresh:true} 都合法。
  *   ⑦ dataRoot 取不到（getter 抛 / 返回空串）⇒ E_NO_DATAROOT，不抛、不采集。
- *   ⑧ 采集或改写抛异常 ⇒ ok:false + E_IDEAS_FAILED（信封，不是 rejected promise）。
- *   ⑨ completeSimple 抛 / 返回 null ⇒ 仍然 ok:true（回退到模板卡，不空屏）。
+ *   ⑧ 采集抛异常 ⇒ ok:false + E_IDEAS_FAILED（信封，不是 rejected promise）。
+ *      **改写**抛（#177）：冷启动那一次仍然 ok:true + pending，异常被后台队列吞掉
+ *      （页面不会因为一次后台失败就永远停在空白 —— 下一次调用会再来一次）。
+ *   ⑨ completeSimple 抛 / 返回 null / 回非 JSON ⇒ 第一次响应 pending 空白，settle 之后
+ *      推的也是 `{items: []}`、缓存不写 —— #177 fail-closed：**绝不**把规则模板卡
+ *      画到屏幕上（QA-1026 时期的「回退模板卡，不空屏」被反过来了）。
  *   ⑩ 返回值能过 structured clone（JSON 往返相等）—— IPC 的硬要求。
  *   ⑪ dismissed 过滤：卡片生成那一步就把删掉的 id 滤掉。
  *   ⑫ `ideas:dismiss`：闸门 / 入参 / dataRoot / 写盘失败。
@@ -40,7 +46,8 @@
  *      `stale:true`，不等模型。
  *   ⑭ **ideas:updated 只推一次**：两次连打的调用合并成一次后台重算、只推一次。
  *   ⑮ **指纹没变 ⇒ 零 LLM 调用**（不 refresh 的重复调用 rewrite/complete 计数不动）。
- *   ⑯ 后台失败 / 空结果 ⇒ 旧缓存原样保留，不推空 items。
+ *   ⑯ 后台失败 ⇒ 旧缓存原样保留、不推；后台**空结果** ⇒ 仍然不写缓存，但 #177 起
+ *      **会**推一次 `{items: []}`（让本来就空白的首屏能落到 Empty；有卡的页面忽略它）。
  *   ⑰ **接线**：main 的 `ideas:updated` ⇄ preload 的 `onIdeasUpdated` ⇄ 页面的订阅
  *      （坏 payload 忽略、5 分钟定时器走 refresh:false）—— 这一段读源码切片断言。
  *
@@ -51,6 +58,13 @@
  *   - 把 `isFresh(disk, now, IDEAS_CACHE_TTL_MS)` 的 `fresh` 反过来（> 而不是 <）
  *     → ④ / ⑮ 红。
  *   - 把闸门 `if (!deps.isTrusted(event))` 删掉 → ① 六条断言全红。
+ *   - **#177 负向对照**：把 `!disk` 分支改回 `await generate(...)`（冷启动同步生成）
+ *     → ② 「第一响应 pending、settle 前模型计数为 0」两条红。
+ *   - 把后台 `publish` 前面加回 `if (result.items.length === 0) return` → ⑯
+ *     「空结果也推一次 {items: []}」红。
+ *   - **#177 负向对照（fail-closed）**：把 `rewrite.ts#rewriteIdeas` 的失败路径改回
+ *     `return raw.map(toIdeaCard)`（返回模板卡）→ ⑨ 四条（抛 / null / 非 JSON /
+ *     不动旧缓存）全红。
  */
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -217,7 +231,7 @@ try {
     }
     const cache = createIdeasCache()
     const service = createIdeasCardsService(deps, cache)
-    return {
+    const h = {
       calls,
       deps,
       cache,
@@ -264,6 +278,16 @@ try {
       },
       pendingCount: () => pending.length,
     }
+    /**
+     * #177：冷启动是「先回 pending 空白 + 后台生成」，所以想要「盘上已经有一批卡」
+     * 必须先等后台跑完。`prime()` = 第一枪 + settle，返回第一枪的响应。
+     */
+    h.prime = async () => {
+      const res = await service(trusted, undefined)
+      await h.settle()
+      return res
+    }
+    return h
   }
 
   const trusted = { sender: { id: 7 } }
@@ -310,25 +334,51 @@ try {
     }
   }
 
-  // ── ② 可信 + 指纹没变 ⇒ 读缓存、不问模型（QA-1026 迁移） ────────────────
+  // ── ② 可信 + 冷启动不阻塞，指纹没变 ⇒ 读缓存、不问模型 ────────────────────
   {
     const h = harness()
     const first = await h.service(trusted, undefined)
     check('② 可信 sender ⇒ ok:true', first?.ok === true, JSON.stringify(first))
     check('② 值是 {items:[…]}（不是裸数组）', Array.isArray(first?.value?.items) && !Array.isArray(first?.value), JSON.stringify(first?.value))
-    check('② 第一次（冷启动）真的取了 sources 并问了模型', h.calls.collect === 1 && h.calls.derive === 1 && h.calls.rewrite === 1 && h.calls.complete === 1, JSON.stringify(h.calls))
-    check('② 冷启动写了一张卡进磁盘缓存', h.disk.has(DATA_ROOT) && h.disk.get(DATA_ROOT).items.length === 1, JSON.stringify([...h.disk.keys()]))
+    // #177：冷启动**不**同步生成 —— 首屏立刻拿到空白 + pending，模型一枪都没开。
+    check(
+      '② 冷启动第一响应 = {items: [], pending: true}（#177 先不画）',
+      Array.isArray(first?.value?.items) && first.value.items.length === 0 && first.value.pending === true,
+      JSON.stringify(first?.value),
+    )
+    check(
+      '② 冷启动 settle 前：采集了素材（算指纹）但派生/改写/模型计数全 0',
+      h.calls.collect === 1 && h.calls.derive === 0 && h.calls.rewrite === 0 && h.calls.complete === 0,
+      JSON.stringify(h.calls),
+    )
+    check('② 冷启动时排了且只排了一次后台重算（pending=1）', h.pendingCount() === 1, `pending=${h.pendingCount()}`)
+    check('② 冷启动时还一张卡都没推（要等生成真的跑完）', h.published.length === 0, JSON.stringify(h.published))
+    check('② 冷启动时磁盘上还没有缓存', !h.disk.has(DATA_ROOT), JSON.stringify([...h.disk.keys()]))
 
-    const snapshot = JSON.stringify(first.value.items)
+    // 后台重算跑完：一问模型、一张卡落盘、推一次 ideas:updated。
+    await h.settle()
+    check(
+      '② 后台 settle 后：派生/改写/模型各跑了一次',
+      h.calls.derive === 1 && h.calls.rewrite === 1 && h.calls.complete === 1,
+      JSON.stringify(h.calls),
+    )
+    check('② 后台生成完写了一张卡进磁盘缓存', h.disk.has(DATA_ROOT) && h.disk.get(DATA_ROOT).items.length === 1, JSON.stringify([...h.disk.keys()]))
+    check(
+      '② 后台生成完推了一次 ideas:updated（页面靠它换卡）',
+      h.published.length === 1 && h.published[0]?.items?.length === 1,
+      JSON.stringify(h.published),
+    )
+    const snapshot = JSON.stringify(h.published[0].items)
 
     // 指纹没变、还没过期 ⇒ 秒回缓存（只重采一次素材算指纹，零模型调用）。
     h.advance(60_000)
     const second = await h.service(trusted, {})
-    check('② 指纹没变 ⇒ 只重采一次素材算指纹（collect 1 → 2）', h.calls.collect === 2, JSON.stringify(h.calls))
+    check('② 指纹没变 ⇒ 只重采一次素材算指纹（collect 2 → 3）', h.calls.collect === 3, JSON.stringify(h.calls))
     check('② 指纹没变 ⇒ 零模型调用（rewrite/complete 仍是 1；QA-1026 §3.3）', h.calls.rewrite === 1 && h.calls.complete === 1, JSON.stringify(h.calls))
     check('② 指纹没变 ⇒ 也不重新派生（derive 仍是 1）', h.calls.derive === 1, JSON.stringify(h.calls))
     check('② 指纹没变 ⇒ 返回的是上一次那份 items', JSON.stringify(second?.value?.items) === snapshot, JSON.stringify(second?.value?.items))
     check('② 指纹没变 ⇒ 不标 stale（这就是最新的一批）', !second?.value?.stale, JSON.stringify(second?.value))
+    check('② 指纹没变 ⇒ 也不标 pending（真的有卡了，不是“还在生成”）', !second?.value?.pending, JSON.stringify(second?.value))
     check('② 指纹没变仍然 ok:true', second?.ok === true, JSON.stringify(second))
     check('② 指纹没变 ⇒ 没有任何后台任务被排上（pending=0）', h.pendingCount() === 0, `pending=${h.pendingCount()}`)
 
@@ -339,36 +389,52 @@ try {
     check('② TTL 边界内也不标 stale', !edge?.value?.stale, JSON.stringify(edge?.value))
   }
 
-  // ── ③ refresh:true 必刷 ────────────────────────────────────────────────
+  // ── ③ refresh:true 不再阻塞等模型（#177 迁移） ─────────────────────────────
   {
     const h = harness()
     const a = await h.service(trusted, undefined)
-    check('③ 首刷 collect=1', h.calls.collect === 1, JSON.stringify(h.calls))
-    const before = JSON.stringify(a.value.items)
+    check('③ 首刷（冷启动）collect=1：只采集算指纹', h.calls.collect === 1, JSON.stringify(h.calls))
+    check('③ 首刷是 pending 空白（不等模型）', a?.value?.pending === true && a.value.items.length === 0, JSON.stringify(a?.value))
 
-    h.bumpSources() // 让新的一批和旧的不一样，才能断言「拿到的是新的」
+    // refresh:true（重试）：立刻回来 —— 盘上还没卡，所以是 pending 空白；模型计数不动。
     const b = await h.service(trusted, { refresh: true })
-    check('③ refresh:true ⇒ 重采 sources（collect=2）', h.calls.collect === 2, JSON.stringify(h.calls))
-    check('③ refresh:true ⇒ 重新问模型', h.calls.complete === 2, JSON.stringify(h.calls))
-    check('③ refresh:true ⇒ 拿到的是新 items（不是缓存那份）', JSON.stringify(b.value.items) !== before, JSON.stringify(b.value.items))
-    check('③ refresh:true 时 ok:true 且 items 非空', b?.ok === true && b.value.items.length > 0)
-    check('③ refresh:true 是同步的（响应里没有 stale）', !b?.value?.stale, JSON.stringify(b?.value))
+    check('③ refresh:true 响应立刻回来，不阻塞等模型（complete 仍是 0）', h.calls.complete === 0 && h.calls.rewrite === 0, JSON.stringify(h.calls))
+    check('③ refresh:true 没有盘上旧卡 ⇒ pending 空白', b?.value?.pending === true && b.value.items.length === 0, JSON.stringify(b?.value))
+    check('③ refresh:true 仍然是 ok:true（不是错误信封）', b?.ok === true, JSON.stringify(b))
+    check('③ refresh:true 排了一次后台重算', h.pendingCount() === 1, `pending=${h.pendingCount()}`)
+
+    // 后台跑完：模型真的问了一次，推了新卡。
+    await h.settle()
+    check('③ settle 之后模型才真的问了一次（complete=1）', h.calls.complete === 1 && h.calls.rewrite === 1, JSON.stringify(h.calls))
+    check('③ settle 之后推了新卡', h.published.length === 1 && h.published[0].items.length > 0, JSON.stringify(h.published))
+
+    // 盘上已经有卡了：refresh:true 仍然不阻塞，且立刻回旧卡（而不是空白）。
+    h.bumpSources() // 让新的一批和旧的不一样，才能断言不是缓存那份
+    const c = await h.service(trusted, { refresh: true })
+    check('③ 有旧卡时 refresh:true 立刻回旧卡（不等待）', c?.value?.items?.length > 0 && !c?.value?.pending, JSON.stringify(c?.value))
+    check('③ 有旧卡时 refresh:true 也没有同步问模型（complete 仍是 1）', h.calls.complete === 1, JSON.stringify(h.calls))
+    const before = JSON.stringify(c.value.items)
+    await h.settle()
+    check('③ 后台重算完拿到的是新 items（不是缓存那份）', h.published.length === 2 && JSON.stringify(h.published[1].items) !== before, JSON.stringify(h.published.map((p) => p.items?.[0]?.id)))
 
     // refresh:false 等价于不刷：紧接着再刷一次后，false 那次命中缓存（零模型调用）
-    const c = await h.service(trusted, { refresh: false })
-    check('③ refresh:false ⇒ 走缓存（collect 3，但模型仍是 2）', h.calls.collect === 3 && h.calls.complete === 2, JSON.stringify(h.calls))
-    check('③ refresh:false 返回的是 refresh 那次的结果', JSON.stringify(c.value.items) === JSON.stringify(b.value.items))
+    const d = await h.service(trusted, { refresh: false })
+    check('③ refresh:false ⇒ 走缓存（模型计数仍是 2）', h.calls.complete === 2, JSON.stringify(h.calls))
+    check('③ refresh:false 返回的是最新一批（和后台推的一致）', JSON.stringify(d.value.items) === JSON.stringify(h.published[1].items), JSON.stringify(d.value.items?.map((x) => x.id)))
   }
 
   // ── ④ 超过 1 小时 ⇒ stale-while-revalidate（QA-1026 迁移） ───────────────
   {
     const h = harness()
+    await h.prime() // 冷启动那一枪已经是 pending 空白，这里等后台把卡生成出来
+    check('④ 后台首刷跑完（rewrite=1），盘上有卡了', h.calls.rewrite === 1 && h.disk.get(DATA_ROOT)?.items?.length === 1, JSON.stringify(h.calls))
     const first = await h.service(trusted, undefined)
-    check('④ 首刷 collect=1', h.calls.collect === 1, JSON.stringify(h.calls))
+    check('④ 紧接着命中缓存（只重采一次素材，模型计数不涨）', h.calls.collect === 3 && h.calls.rewrite === 1, JSON.stringify(h.calls))
+    check('④ 命中缓存就不标 stale / pending', !first?.value?.stale && !first?.value?.pending, JSON.stringify(first?.value))
 
     h.advance(IDEAS_CACHE_TTL_MS + 1)
     const stale = await h.service(trusted, undefined)
-    check('④ 过期 +1ms ⇒ 只重采一次素材算指纹（collect=2）', h.calls.collect === 2, JSON.stringify(h.calls))
+    check('④ 过期 +1ms ⇒ 只重采一次素材算指纹（collect=4）', h.calls.collect === 4, JSON.stringify(h.calls))
     check('④ 过期 ⇒ 同一响应里先回旧的 items（不阻塞）', JSON.stringify(stale?.value?.items) === JSON.stringify(first.value.items), JSON.stringify(stale?.value?.items))
     check('④ 过期 ⇒ payload 带 stale:true', stale?.value?.stale === true, JSON.stringify(stale?.value))
     check('④ 过期 ⇒ 这一枪**没有**同步问模型（rewrite 仍是 1）', h.calls.rewrite === 1, JSON.stringify(h.calls))
@@ -376,7 +442,8 @@ try {
 
     await h.settle()
     check('④ 后台重算跑完了（rewrite 1 → 2）', h.calls.rewrite === 2, JSON.stringify(h.calls))
-    check('④ 后台重算完推了一次 ideas:updated', h.published.length === 1 && Array.isArray(h.published[0]?.items), JSON.stringify(h.published))
+    const lastPush = h.published[h.published.length - 1]
+    check('④ 后台重算完又推了一次 ideas:updated（现在共 2 次：首刷 + TTL）', h.published.length === 2 && Array.isArray(lastPush?.items), JSON.stringify(h.published.map((p) => p.items?.length)))
     // 新缓存落盘后，再打开就是「指纹没变 ⇒ 零模型调用」
     const after = await h.service(trusted, undefined)
     check('④ 重算后磁盘缓存已更新（不带 stale）', after?.value?.stale !== true && h.calls.rewrite === 2, JSON.stringify(after?.value))
@@ -393,10 +460,12 @@ try {
         return EMPTY_SOURCES
       },
     })
+    // #177：冷启动不阻塞 —— 两枪都是 pending 空白，后台各排一次（合并成一轮）。
     const a = await g.service(trusted, undefined)
+    check('⑤ 冷启动（空结果）仍然 ok:true + pending 空白（信封正常）', a?.ok === true && a.value.items.length === 0 && a.value.pending === true, JSON.stringify(a))
+    await g.settle()
     const b = await g.service(trusted, undefined)
-    check('⑤ 空结果仍然 ok:true（信封正常，渲染端显空态）', a?.ok === true && a.value.items.length === 0, JSON.stringify(a))
-    check('⑤ 空结果不写缓存 ⇒ 第二次还要再生成一次（不会缓存一小时空屏）', calls.collect === 2, `collect=${calls.collect}`)
+    check('⑤ 空结果不写缓存 ⇒ 第二次还要再生成一次（不会缓存一小时空屏）', calls.collect === 3, `collect=${calls.collect}`)
     check('⑤ 空结果一张都没落盘', g.disk.size === 0, JSON.stringify([...g.disk.keys()]))
     check('⑤ 两次都空、都不抛', b?.ok === true && b.value.items.length === 0, JSON.stringify(b))
   }
@@ -458,26 +527,92 @@ try {
         throw new Error('改写炸了')
       },
     })
+    // #177：改写抛发生在**后台队列**里，冷启动那一枪早就返回了 —— 队列吞掉异常，
+    // 页面不会因为一次后台失败就收到 E_IDEAS_FAILED（也不会永远停在空白：下次再排）。
     const r2 = await rewriteThrows.service(trusted, undefined)
-    check('⑧ rewrite 抛 ⇒ ok:false + E_IDEAS_FAILED', r2?.ok === false && r2?.fatiaoCode === 'E_IDEAS_FAILED', JSON.stringify(r2))
+    check('⑧ 冷启动（rewrite 抛）⇒ 第一响应仍然 ok:true + pending 空白', r2?.ok === true && r2?.value?.pending === true, JSON.stringify(r2))
+    let settledThrew = null
+    try {
+      await rewriteThrows.settle()
+    } catch (err) {
+      settledThrew = err
+    }
+    check('⑧ 后台改写抛 ⇒ 队列自己吞掉（settle 不抛）', settledThrew === null, settledThrew && String(settledThrew))
+    check('⑧ 后台改写抛 ⇒ 真的试着生成了一次（rewrite=1）', rewriteThrows.calls.rewrite === 1, JSON.stringify(rewriteThrows.calls))
+    check('⑧ 后台改写抛 ⇒ 一张卡都没推、也没落盘', rewriteThrows.published.length === 0 && rewriteThrows.disk.size === 0, JSON.stringify(rewriteThrows.published))
+    check('⑧ 后台改写抛后队列没卡死（还能再排一次）', rewriteThrows.pendingCount() === 0, `pending=${rewriteThrows.pendingCount()}`)
   }
 
-  // ── ⑨ completeSimple 失败 ⇒ 仍然 ok:true（回退模板卡） ─────────────────
+  // ── ⑨ completeSimple 失败 ⇒ 后台 settle 之后**什么都不画**（#177 fail-closed） ──
+  //
+  // QA-1026 时期这里断言的是「回退模板卡，不空屏」。**#177 把它反过来**：用户要求
+  // 「只用 llm 生成文案，生成好了才画出来」，所以没模型 / 模型抛异常 / 返回非 JSON
+  // 时必须 `rewriteIdeas → []`，后台那一轮 publish({items: []})，缓存也**不写**。
+  //
+  // 关键：本段用**真** `rewriteIdeas`（不是 harness 里那个假 rewrite），否则「失败
+  // 路径返回模板卡」这种回归在 ipc 这一层根本看不见 —— 负向对照就是把
+  // `rewrite.ts` 的 fail 路径改回 `return fallback()`，这一段会立刻红。
   {
+    const { rewriteIdeas } = await import('./rewrite.ts')
+    const realRewrite = (raw, complete, opts) => rewriteIdeas(raw, complete, opts)
+
     const h = harness({
+      rewrite: (raw, complete, opts) => {
+        h.calls.rewrite++
+        return realRewrite(raw, complete, opts)
+      },
       completeSimple: async () => {
         h.calls.complete++
         throw new Error('模型没配')
       },
     })
     const r = await h.service(trusted, undefined)
-    check('⑨ completeSimple 抛 ⇒ 仍然 ok:true', r?.ok === true, JSON.stringify(r))
-    check('⑨ completeSimple 抛 ⇒ items 非空（回退模板卡，不空屏）', r?.value?.items?.length > 0, JSON.stringify(r?.value?.items))
+    check('⑨ completeSimple 抛 ⇒ 第一响应仍然 ok:true + pending 空白', r?.ok === true && r?.value?.pending === true, JSON.stringify(r))
+    await h.settle()
+    check('⑨ completeSimple 抛 ⇒ settle 之后 payload 是 {items: []}（推了空，不推模板卡）', h.published.length === 1 && Array.isArray(h.published[0].items) && h.published[0].items.length === 0, JSON.stringify(h.published))
     check('⑨ completeSimple 抛 ⇒ rewrite 仍然被调用（传 null）', h.calls.rewrite === 1, JSON.stringify(h.calls))
+    check('⑨ completeSimple 抛 ⇒ 缓存文件仍然不存在（空结果不落盘）', !h.disk.has(DATA_ROOT), JSON.stringify([...h.disk.keys()]))
 
-    const g = harness({ completeSimple: async () => null })
+    // 返回 null（= 没配模型）走同一条 fail-closed 路径。
+    const g = harness({
+      rewrite: (raw, complete, opts) => {
+        g.calls.rewrite++
+        return realRewrite(raw, complete, opts)
+      },
+      completeSimple: async () => null,
+    })
     const r2 = await g.service(trusted, undefined)
-    check('⑨ completeSimple 返回 null ⇒ 仍然 ok:true 且 items 非空', r2?.ok === true && r2.value.items.length > 0, JSON.stringify(r2))
+    check('⑨ completeSimple 返回 null ⇒ 第一响应 ok:true + pending 空白', r2?.ok === true && r2?.value?.pending === true, JSON.stringify(r2))
+    await g.settle()
+    check('⑨ completeSimple 返回 null ⇒ settle 之后也是 {items: []}（不是模板卡）', g.published.length === 1 && Array.isArray(g.published[0].items) && g.published[0].items.length === 0, JSON.stringify(g.published))
+    check('⑨ completeSimple 返回 null ⇒ 缓存没被写（下次打开还会重试）', !g.disk.has(DATA_ROOT), JSON.stringify([...g.disk.keys()]))
+
+    // 模型回了非 JSON（最典型的「生成失败」）：同样 [] —— 半个都没有。
+    const k = harness({
+      rewrite: (raw, complete, opts) => {
+        k.calls.rewrite++
+        return realRewrite(raw, complete, opts)
+      },
+      completeSimple: async () => async () => ({ text: '好的，这是结果：' }),
+    })
+    await k.service(trusted, undefined)
+    await k.settle()
+    check('⑨ 模型回非 JSON ⇒ settle 之后仍是 {items: []}（不把模板卡画出来）', k.published.length === 1 && k.published[0].items.length === 0, JSON.stringify(k.published))
+    check('⑨ 模型回非 JSON ⇒ 缓存仍然是空的', !k.disk.has(DATA_ROOT), JSON.stringify([...k.disk.keys()]))
+
+    // 已有旧缓存时：失败的这一轮**不许**把旧缓存改掉/清掉。
+    const m = harness()
+    await m.prime() // 先正常生成一份（假 rewrite 成功）
+    const diskBefore = JSON.stringify(m.disk.get(DATA_ROOT))
+    m.deps.rewrite = (raw, complete, opts) => {
+      m.calls.rewrite++
+      return realRewrite(raw, complete, opts)
+    }
+    m.deps.completeSimple = async () => null
+    m.bumpSources()
+    await m.service(trusted, {})
+    await m.settle()
+    check('⑨ 失败那一轮不改动磁盘缓存（旧的好卡原样留着）', JSON.stringify(m.disk.get(DATA_ROOT)) === diskBefore, '缓存被改动了')
   }
 
   // ── ⑩ structured clone ───────────────────────────────────────────────
@@ -492,6 +627,8 @@ try {
   {
     // 注意：用固定 id 的 derive，这样「删掉之后还在不在」是可断言的。
     const h = harness({ derive: () => [rawCard(1), rawCard(2), rawCard(3)] })
+    // #177：冷启动首响应是 pending 空白；等后台生成完再读，才有卡可断言。
+    await h.prime()
     const first = await h.service(trusted, undefined)
     const all = first.value.items
     check('⑪ 未删除时 3 张卡都在', all.length === 3, JSON.stringify(all.map((c) => c.id)))
@@ -500,9 +637,13 @@ try {
     h.setDismissed(['session.resume:s1'])
     const refreshed = await h.service(trusted, { refresh: true })
     const visible = refreshed.value.items
-    check('⑪ 删掉之后该 id 不在结果里', !visible.some((c) => c.id === 'session.resume:s1'), JSON.stringify(visible.map((c) => c.id)))
+    check('⑪ 删掉之后该 id 不在结果里（refresh:true 立刻回的旧卡已经滤过）', !visible.some((c) => c.id === 'session.resume:s1'), JSON.stringify(visible.map((c) => c.id)))
     check('⑪ 其它卡还在（3 张 → 2 张，不是整页空）', visible.length === 2, JSON.stringify(visible.map((c) => c.id)))
+    // #177：refresh:true 不阻塞 —— 后台真的重算一次，落盘/镜像才是过滤后的结果。
+    await h.settle()
+    check('⑪ 后台重算也过滤了（rewrite 1 → 2）', h.calls.rewrite === 2, JSON.stringify(h.calls))
     check('⑪ 缓存槽里存的也是过滤后的（命中缓存不会把删掉的卡吐回来）', !h.cache.items.some((c) => c.id === 'session.resume:s1'), JSON.stringify(h.cache.items.map((c) => c.id)))
+    check('⑪ 磁盘缓存也是过滤后的', !(h.disk.get(DATA_ROOT)?.items ?? []).some((c) => c.id === 'session.resume:s1'), JSON.stringify(h.disk.get(DATA_ROOT)?.items?.map((c) => c.id)))
     const cached = await h.service(trusted, undefined)
     check('⑪ 紧接着命中缓存 ⇒ 仍然看不到已删的卡', !cached.value.items.some((c) => c.id === 'session.resume:s1'), JSON.stringify(cached.value.items.map((c) => c.id)))
 
@@ -510,7 +651,7 @@ try {
     // 命中磁盘缓存的路径也要再过一遍 dismissed（缓存里存的是生成那一刻的过滤结果）。
     {
       const g = harness({ derive: () => [rawCard(1), rawCard(2), rawCard(3)] })
-      await g.service(trusted, undefined)
+      await g.prime()
       check('⑪ 缓存命中前：3 张卡都在', g.disk.get(DATA_ROOT)?.items?.length === 3, JSON.stringify(g.disk.get(DATA_ROOT)?.items?.map((c) => c.id)))
       g.setDismissed(['session.resume:s2'])
       const hit = await g.service(trusted, {}) // 指纹没变 ⇒ 直接命中缓存（零模型调用）
@@ -526,6 +667,7 @@ try {
         throw new Error('dismissed.json 坏了')
       },
     })
+    await throwing.prime()
     const r = await throwing.service(trusted, undefined)
     check('⑪ listDismissed 抛 ⇒ 仍然 ok:true（卡片照常出，不白屏）', r?.ok === true && r.value.items.length > 0, JSON.stringify(r))
   }
@@ -604,8 +746,9 @@ try {
   // ── ⑬ stale-while-revalidate：指纹一变，同一响应立刻回旧卡 ───────────────
   {
     const h = harness()
+    await h.prime()
     const first = await h.service(trusted, undefined)
-    check('⑬ 基线：首刷拿到 v1 的卡', h.calls.rewrite === 1 && first.value.items[0]?.id === 'session.resume:s1', JSON.stringify(first.value.items.map((c) => c.id)))
+    check('⑬ 基线：盘上已经是 v1 的卡', h.calls.rewrite === 1 && first.value.items[0]?.id === 'session.resume:s1', JSON.stringify(first.value.items.map((c) => c.id)))
 
     h.bumpSources() // 工作区变了（素材指纹会变）
     const stale = await h.service(trusted, {})
@@ -615,16 +758,18 @@ try {
     check('⑬ 指纹变了 ⇒ 后台排了一次重算（pending=1，单飞）', h.pendingCount() === 1, `pending=${h.pendingCount()}`)
 
     await h.settle()
-    check('⑬ 后台重算完成 ⇒ 新卡是 v2 的', h.published.length === 1 && h.published[0].items[0]?.id === 'session.resume:s2', JSON.stringify(h.published))
+    const lastPush = h.published[h.published.length - 1]
+    check('⑬ 后台重算完成 ⇒ 新卡是 v2 的', h.published.length === 2 && lastPush.items[0]?.id === 'session.resume:s2', JSON.stringify(h.published.map((p) => p.items?.[0]?.id)))
     check('⑬ 后台重算完成 ⇒ 磁盘缓存已经是新的一批', h.disk.get(DATA_ROOT)?.items?.[0]?.id === 'session.resume:s2', JSON.stringify(h.disk.get(DATA_ROOT)?.items?.map((c) => c.id)))
     const next = await h.service(trusted, {})
-    check('⑬ 下次打开是新的那批（不带 stale，也不问模型）', JSON.stringify(next?.value?.items) === JSON.stringify(h.published[0].items) && !next?.value?.stale, JSON.stringify(next?.value))
+    check('⑬ 下次打开是新的那批（不带 stale，也不问模型）', JSON.stringify(next?.value?.items) === JSON.stringify(lastPush.items) && !next?.value?.stale, JSON.stringify(next?.value))
   }
 
   // ── ⑭ ideas:updated 只推一次（两次连打合并成一次重算） ───────────────────
   {
     const h = harness()
-    await h.service(trusted, undefined) // 建立缓存
+    await h.prime() // 建立缓存（首刷本身也会推一次）
+    const publishedBefore = h.published.length
     h.bumpSources()
 
     // 两次「几乎同时」的 refresh:false —— 都看到 stale，都排后台
@@ -634,18 +779,20 @@ try {
     check('⑭ 两次连打只排了一个后台任务（不并发）', h.pendingCount() === 1, `pending=${h.pendingCount()}`)
 
     await h.settle()
-    // collect：首刷 1 + 两次 stale 调用各 1（算指纹）+ 合并后后台重算 1 = 4。
-    check('⑭ 合并后只重算了一次（derive 1 → 2，collect=4）', h.calls.derive === 2 && h.calls.collect === 4, JSON.stringify(h.calls))
-    check('⑭ ideas:updated 只推了一次', h.published.length === 1, `published=${h.published.length}`)
-    check('⑭ 推的 payload 是 {items:[…]}（不是裸数组）', h.published[0] && !Array.isArray(h.published[0]) && Array.isArray(h.published[0].items), JSON.stringify(h.published[0]))
+    // collect：首刷 1 + 后台首刷 1 + 两次 stale 调用各 1 + 合并后后台重算 1 = 5。
+    check('⑭ 合并后只重算了一次（derive 1 → 2，collect=5）', h.calls.derive === 2 && h.calls.collect === 5, JSON.stringify(h.calls))
+    check('⑭ 合并后的这一轮只推了一次 ideas:updated', h.published.length === publishedBefore + 1, `published=${h.published.length}`)
+    const last = h.published[h.published.length - 1]
+    check('⑭ 推的 payload 是 {items:[…]}（不是裸数组）', last && !Array.isArray(last) && Array.isArray(last.items), JSON.stringify(last))
     check('⑭ 峰值并发重算数 = 1（单飞）', h.state.peakConcurrentRewrites === 1, `peak=${h.state.peakConcurrentRewrites}`)
   }
 
   // ── ⑮ 指纹没变 ⇒ 零 LLM 调用（连打 N 次也一样） ─────────────────────────
   {
     const h = harness()
-    await h.service(trusted, undefined)
+    await h.prime()
     const baseline = { ...h.calls }
+    const publishedBefore = h.published.length
     for (let i = 0; i < 5; i++) {
       h.advance(1000)
       await h.service(trusted, {})
@@ -653,15 +800,18 @@ try {
     check('⑮ 指纹没变的 5 次调用 ⇒ rewrite 计数一次都没涨', h.calls.rewrite === baseline.rewrite, `${JSON.stringify(baseline)} → ${JSON.stringify(h.calls)}`)
     check('⑮ 指纹没变的 5 次调用 ⇒ completeSimple 计数一次都没涨', h.calls.complete === baseline.complete, `${JSON.stringify(baseline)} → ${JSON.stringify(h.calls)}`)
     check('⑮ 指纹没变的 5 次调用 ⇒ derive 计数一次都没涨', h.calls.derive === baseline.derive, `${JSON.stringify(baseline)} → ${JSON.stringify(h.calls)}`)
-    check('⑮ 指纹没变的 5 次调用 ⇒ 一次后台任务都没排', h.pendingCount() === 0 && h.published.length === 0, `pending=${h.pendingCount()} published=${h.published.length}`)
-    check('⑮ 每次调用仍然只采一次素材算指纹（5 次 ⇒ collect=6）', h.calls.collect === 6, JSON.stringify(h.calls))
+    check('⑮ 指纹没变的 5 次调用 ⇒ 一次后台任务都没排', h.pendingCount() === 0 && h.published.length === publishedBefore, `pending=${h.pendingCount()} published=${h.published.length}`)
+    check('⑮ 每次调用仍然只采一次素材算指纹（5 次 ⇒ collect=7）', h.calls.collect === 7, JSON.stringify(h.calls))
   }
 
-  // ── ⑯ 后台失败 / 空结果 ⇒ 旧缓存原样保留，不推空 items ───────────────────
+  // ── ⑯ 后台失败 / 空结果 ⇒ 旧缓存原样保留；空结果会推一次 {items: []} ─────
   {
     const h = harness()
-    const first = await h.service(trusted, undefined)
+    await h.prime()
     const diskBefore = JSON.stringify(h.disk.get(DATA_ROOT))
+    const publishedBefore = h.published.length
+    const seeded = await h.service(trusted, {})
+    check('⑯ 基线：盘上有一张好卡', seeded.value.items.length === 1, JSON.stringify(seeded.value))
 
     // 让后台重算炸（改写抛）：旧缓存必须原样保留。
     h.deps.rewrite = async () => {
@@ -670,19 +820,20 @@ try {
     }
     h.bumpSources()
     const stale = await h.service(trusted, {})
-    check('⑯ 后台即将失败时仍然先把旧卡回给用户（stale:true）', stale?.value?.stale === true && JSON.stringify(stale.value.items) === JSON.stringify(first.value.items), JSON.stringify(stale?.value))
+    check('⑯ 后台即将失败时仍然先把旧卡回给用户（stale:true）', stale?.value?.stale === true && JSON.stringify(stale.value.items) === JSON.stringify(seeded.value.items), JSON.stringify(stale?.value))
     await h.settle()
     check('⑯ 后台重算抛异常 ⇒ 磁盘缓存一个字节都没变', JSON.stringify(h.disk.get(DATA_ROOT)) === diskBefore, '磁盘缓存被改动了')
-    check('⑯ 后台重算抛异常 ⇒ 一张卡都没推给渲染端（页面留着旧的）', h.published.length === 0, JSON.stringify(h.published))
+    check('⑯ 后台重算抛异常 ⇒ 一张卡都没推给渲染端（页面留着旧的）', h.published.length === publishedBefore, JSON.stringify(h.published))
     check('⑯ 后台抛异常后队列没卡死（还能再排一次）', h.pendingCount() === 0, `pending=${h.pendingCount()}`)
 
-    // 让后台重算返回空（全被过滤）：也不能把缓存清空、不能推空。
+    // 让后台重算返回空（全被过滤）：缓存不能清空；#177 起会推一次 {items: []} ——
+    // 本来就空白的首屏靠它落到 Empty，有卡的页面会忽略它（见 ideasPageWiring）。
     h.deps.rewrite = async () => []
     h.bumpSources()
     await h.service(trusted, {})
     await h.settle()
-    check('⑯ 后台重算返回空 ⇒ 磁盘缓存仍然是好的那份', JSON.stringify(h.disk.get(DATA_ROOT)) === diskBefore, '磁盘缓存被清空/改写了')
-    check('⑯ 后台重算返回空 ⇒ 不推空 items', h.published.length === 0, JSON.stringify(h.published))
+    check('⑯ 后台重算返回空 ⇒ 磁盘缓存仍然是好的那份（空结果不落盘）', JSON.stringify(h.disk.get(DATA_ROOT)) === diskBefore, '磁盘缓存被清空/改写了')
+    check('⑯ 后台重算返回空 ⇒ 推了一次 {items: []}（#177：空白首屏要能落到 Empty）', h.published.length === publishedBefore + 1 && Array.isArray(h.published[h.published.length - 1]?.items) && h.published[h.published.length - 1].items.length === 0, JSON.stringify(h.published[h.published.length - 1]))
     const again = await h.service(trusted, {})
     check('⑯ 之后打开仍然能拿到上一批好卡（不会白屏）', Array.isArray(again?.value?.items) && again.value.items.length === 1, JSON.stringify(again?.value))
   }

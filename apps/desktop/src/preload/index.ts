@@ -271,6 +271,14 @@ const api = {
     ipcRenderer.invoke('activity:usage', payload),
   activityArtifacts: (payload?: { limit?: number }): Promise<unknown> =>
     ipcRenderer.invoke('activity:artifacts', payload),
+  // #177：事件行的 LLM 文案是**后台**补的 —— 主进程改完一次就在这条通道上推
+  // `{ items: [{ id, title, subtitle }] }`，页面按 id 就地换掉那两行文字（不重拉整页）。
+  // payload 不是数组就自己忽略（与 `onIdeasUpdated` 同一条规则）。
+  onActivityEventsUpdated: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('activity:events-updated', handler)
+    return () => { ipcRenderer.removeListener('activity:events-updated', handler) }
+  },
 
   // ── #169 灵感页 ──
   // 只读取数，`Result<{items: IdeaCard[], stale?: boolean}>` 信封。QA-1026 §3：默认
@@ -292,18 +300,9 @@ const api = {
   },
 
   // ── #165 主动消息（main → renderer 单向）──
-  // 主进程判完才发；没有值得说的事就一个字节都不发（静默是默认路径）。
-  onProactive: (cb: (payload: unknown) => void): (() => void) => {
-    const handler = (_e: unknown, payload: unknown) => cb(payload)
-    ipcRenderer.on('agent:proactive', handler)
-    return () => { ipcRenderer.removeListener('agent:proactive', handler) }
-  },
-  /** 通知被点了 / 用户想跳到那条消息：渲染端只负责切主 chat。 */
-  onProactiveOpen: (cb: (payload: unknown) => void): (() => void) => {
-    const handler = (_e: unknown, payload: unknown) => cb(payload)
-    ipcRenderer.on('agent:proactive:open', handler)
-    return () => { ipcRenderer.removeListener('agent:proactive:open', handler) }
-  },
+  // #177（用户删掉主动消息）：`onProactive` / `onProactiveOpen` 两个订阅**已删除**，
+  // main 也不再往 `agent:proactive` 推东西。保留下来的只有下面的 run 通知
+  // （`onRunNoticeOpen`）：后台 run 跑完发系统通知，点它切会话。
   /** QA-1026 §6：后台 run 的通知被点了 —— payload `{ sessionId }`，渲染端切到那个会话。 */
   onRunNoticeOpen: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)

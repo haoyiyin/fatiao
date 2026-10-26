@@ -194,14 +194,14 @@ automationPing: () => Promise<unknown>
     activityAutomation: (payload?: { limit?: number }) => Promise<unknown>
     activityUsage: (payload?: { limit?: number; locale?: string }) => Promise<unknown>
     activityArtifacts: (payload?: { limit?: number }) => Promise<unknown>
+    /** #177：事件行的 LLM 文案后台改写完成（main → renderer），payload = `{ items }`。 */
+    onActivityEventsUpdated: (cb: (payload: unknown) => void) => () => void
     /** QA-1026 §3：默认走盘上缓存 + 后台增量更新；`refresh:true` 才同步重算。 */
     ideasCards: (payload?: { refresh?: boolean }) => Promise<unknown>
     /** 删一张灵感卡：传 id 字符串，preload 包成 `{ id }` 后走 `ideas:dismiss`。 */
     ideasDismiss: (id: string) => Promise<unknown>
     /** 后台重算完成（main → renderer 的 `ideas:updated`），payload = `{ items }`。 */
     onIdeasUpdated: (cb: (payload: unknown) => void) => () => void
-    onProactive: (cb: (payload: unknown) => void) => () => void
-    onProactiveOpen: (cb: (payload: unknown) => void) => () => void
     /** QA-1026 §6：后台 run 通知被点 ⇒ payload `{ sessionId }`。 */
     onRunNoticeOpen: (cb: (payload: unknown) => void) => () => void
     // Skills

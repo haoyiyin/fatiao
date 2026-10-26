@@ -23,6 +23,14 @@
  *   5. TaskHeatmap's PITCH / CELL / `--ft-hm-pitch` are untouched (the month-label maths
  *      depends on them).
  *
+ * #177 pins (2026-10-26): the default hero type and gutters grew so the first screen
+ * reads as a real page instead of a squeezed strip — title 24 -> 28px, subtitle
+ * 13 -> 15px, `--ft-hero-hm-scale` 0.8 -> 1, horizontal gutters 16 -> 8px on
+ * `.ft-hero`, `.ft-new-task .ft-hero` and `.ft-composer`. CELL 16 / PITCH 20 /
+ * `--ft-hm-pitch: 20px` stay frozen, and the @media (max-height: 700px) notch
+ * (0.62 / title 20 / clamped subtitle) still compresses the 800x560 window — its
+ * horizontal padding moved with the base rule so it does not re-widen.
+ *
  * Run: node apps/desktop/src/renderer/src/chat/heroAboveFold.selfcheck.mjs
  */
 import { readFileSync } from 'node:fs'
@@ -125,8 +133,8 @@ check(
 // ── 2. one knob, one source of truth ─────────────────────────────────────────
 const knobDecls = [...cssPlain.matchAll(/--ft-hero-hm-scale\s*:\s*([^;]+)/g)].map((m) => m[1].trim())
 check(
-  'the knob is declared exactly twice: base .8 and the short-window .62',
-  knobDecls.length === 2 && knobDecls[0].startsWith('0.8') && knobDecls[1].startsWith('0.62'),
+  'the knob is declared exactly twice: base 1 (#177, was 0.8) and the short-window .62',
+  knobDecls.length === 2 && /^1(?:\.0)?$/.test(knobDecls[0]) && knobDecls[1].startsWith('0.62'),
   JSON.stringify(knobDecls),
 )
 const short = mediaBody('(max-height: 700px)')
@@ -188,11 +196,13 @@ check('.ft-hero (MessageList mount) > :first-child gets margin-top: auto', first
 check('.ft-hero (MessageList mount) > :last-child gets margin-bottom: auto', lastChild('.ft-hero > :last-child'))
 check('.ft-hero (MessageList mount) no longer centres with justify-content', noCentre('.ft-hero'))
 
-// ── 5. compact hero metrics actually landed ─────────────────────────────────
-const heroBody = bodiesOf(cssPlain, '.ft-hero')[0] ?? ''
+// ── 5. hero metrics actually landed (#177: 28 / 15 / scale 1 / 8px gutters) ──
+/** First (non-media) body of an exact selector — the default desktop rule. */
+const defaultBody = (selector) => bodiesOf(cssPlain, selector)[0] ?? ''
+const heroBody = defaultBody('.ft-hero')
 check(
-  '.ft-hero padding/gap are compact (<= 16px top padding, gap <= 8px)',
-  /(?:^|;)\s*padding\s*:\s*(?:1[0-6]|[0-9])px\s+16px/.test(heroBody) && /(?:^|;)\s*gap\s*:\s*[1-8]px/.test(heroBody),
+  '.ft-hero padding is compact vertically and 8px horizontally (#177, was 16px)',
+  /(?:^|;)\s*padding\s*:\s*(?:1[0-6]|[0-9])px\s+8px/.test(heroBody) && /(?:^|;)\s*gap\s*:\s*[1-8]px/.test(heroBody),
   heroBody.replace(/\s+/g, ' ').trim(),
 )
 const ntBody = bodiesOf(cssPlain, '.ft-new-task')[0] ?? ''
@@ -203,12 +213,38 @@ check(
 )
 const ntHeroBody = bodiesOf(cssPlain, '.ft-new-task .ft-hero')[0] ?? ''
 check(
-  '.ft-new-task .ft-hero keeps its shrink-from-zero scroller and a compact bottom padding',
+  '.ft-new-task .ft-hero keeps its shrink-from-zero scroller, a compact bottom padding and 8px horizontal gutters (#177, was 16px)',
   /(?:^|;)\s*min-height\s*:\s*0/.test(ntHeroBody) &&
     /(?:^|;)\s*overflow-y\s*:\s*auto/.test(ntHeroBody) &&
     /(?:^|;)\s*flex\s*:\s*1 1 0/.test(ntHeroBody) &&
-    /(?:^|;)\s*padding\s*:\s*0\s+16px\s+[1-8]px/.test(ntHeroBody),
+    /(?:^|;)\s*padding\s*:\s*0\s+8px\s+[1-8]px/.test(ntHeroBody),
   ntHeroBody.replace(/\s+/g, ' ').trim(),
+)
+
+// ── 5b. hero type scale + composer gutters (#177) ───────────────────────────
+const titleBody = defaultBody('.ft-hero-title')
+check(
+  '.ft-hero-title default font-size is 28px (#177, was 24px)',
+  /(?:^|;)\s*font-size\s*:\s*28px/.test(titleBody),
+  titleBody.replace(/\s+/g, ' ').trim(),
+)
+const subBody = defaultBody('.ft-hero-sub')
+check(
+  '.ft-hero-sub default font-size is 15px (#177, was 13px)',
+  /(?:^|;)\s*font-size\s*:\s*15px/.test(subBody),
+  subBody.replace(/\s+/g, ' ').trim(),
+)
+const composerBody = defaultBody('.ft-composer')
+check(
+  '.ft-composer horizontal padding is 8px (#177, was 16px)',
+  /(?:^|;)\s*padding\s*:\s*8px\s+8px\s+16px/.test(composerBody),
+  composerBody.replace(/\s+/g, ' ').trim(),
+)
+check(
+  'inside @media (max-height: 700px) the hero gutter stays 8px (does not re-widen to 16)',
+  mqBodies('.ft-hero').some((b) => /(?:^|;)\s*padding\s*:\s*8px\s+8px\s+[0-8]px/.test(b)) &&
+    mqBodies('.ft-new-task .ft-hero').every((b) => !/(?:^|;)\s*padding\s*:\s*0\s+16px/.test(b)),
+  JSON.stringify([...mqBodies('.ft-hero'), ...mqBodies('.ft-new-task .ft-hero')]),
 )
 
 // ── 6. TaskHeatmap geometry is frozen ───────────────────────────────────────

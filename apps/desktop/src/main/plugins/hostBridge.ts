@@ -299,16 +299,16 @@ export async function requireHostModule(id: string, slug = 'host'): Promise<any>
 // need (setSessionTitle, for the agent-bot channel titles) adds a reviewed
 // entry rather than hiding the write inside the pack.
 type HostServiceFn = (args: unknown, callerSlug?: string) => unknown | Promise<unknown>
-// #165: proactiveTick — the automation pack's tick asks the host every 30 min
-// "is anything worth interrupting the user for?". The host judges (single-shot
-// LLM + fail-closed parse) so the scheduler holds no second copy of the policy
-// and never sees a credential.
+// #177: `proactiveTick` was REMOVED from this list together with the proactive
+// feature (the user deleted proactive; only the run-complete OS notice stays,
+// see notify/backgroundNotice.ts). Keep it out: providing it again would re-arm
+// the automation pack's 30-minute judge beat against the user's decision.
 // #166: saveProviderKey / providerKeyStatus — the models pack no longer writes
 // agent/auth.json plaintext; the host owns the OS-level sealed store. Two names
 // (not three) keeps the surface minimal: removal rides on clear:true.
 // The allowlist stays ONE LINE per name on purpose: packPiExtensions.selfcheck's
 // S14 assertions match `HOST_SERVICE_ALLOWLIST[^\n]*'<name>'`.
-const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval', 'setSessionTitle', 'proactiveTick', 'saveProviderKey', 'providerKeyStatus'] as const
+const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval', 'setSessionTitle', 'saveProviderKey', 'providerKeyStatus'] as const
 const hostServices = new Map<string, HostServiceFn>()
 
 // ── LLM host-service guard (runaway spend, TASK C) ──

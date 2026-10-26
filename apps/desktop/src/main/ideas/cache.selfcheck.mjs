@@ -8,12 +8,12 @@
  * 真 `./sources.ts#hashIdeaSources`。不 mock、不复制逻辑。
  *
  * 覆盖：
- *   ① 落盘路径 = `<dataRoot>/ideas/cache.json`，形状逐字段 = `{version:1, at,
- *      sourcesHash, locale, items}`（§3.1 原样）。
+ *   ① 落盘路径 = `<dataRoot>/ideas/cache.json`，形状逐字段 = `{version:2, at,
+ *      sourcesHash, locale, items}`（#177 从 1 升到 2：卡语义变了，v1 整份当 miss）。
  *   ② 往返：writeCache → readCache 拿到同一份 payload；items 是**深相等**。
  *   ③ 原子写：目录不存在会自己建；写盘不会留下 `.tmp-*` 残留文件。
  *   ④ 读绝不抛：文件不在 / 坏 JSON / 空文件 / 形状不对（version 不对、at 不是正数、
- *      items 不是数组、卡片缺 id）/ dataRoot 空串 ⇒ 一律 null。
+ *      items 不是数组、卡片缺 id / 缺 icon）/ dataRoot 空串 ⇒ 一律 null。
  *   ⑤ 空 items 不落盘：writeCache 返回 null，磁盘上原有的缓存**原样保留**。
  *   ⑥ `IDEAS_CACHE_TTL_MS` 正好 1 小时（导出值，§3.1 用户口径）。
  *   ⑦ `isFresh` 的 TTL 边界：TTL-1ms 新鲜；正好 TTL 过期；TTL+1ms 过期；
@@ -31,6 +31,9 @@
  *     （空 items 也照写）→ ⑤ 两条红。
  *   - 把 `readCache` 的 try/catch 拆掉 → ④ 的坏 JSON 那条红（抛出来）。
  *   - 把队列的 `again = true` 那行删掉（不做 dirty 补跑）→ ⑨「运行中再打补一次」红。
+ *   - **#177**：把 `IDEAS_CACHE_VERSION` 留在 `1` → ① 的第一条（版本 === 2）红；
+ *     同时 ① 的落盘/往返断言也跟着红（writeCache 会按旧版本归一化）。
+ *   - **#177**：把 `isCardLike` 里的 icon 检查删掉 → ④ 「卡片缺 icon」那条红。
  */
 
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -94,7 +97,7 @@ try {
   })
 
   const payload = (over = {}) => ({
-    version: 1,
+    version: 2,
     at: 1_700_000_000_000,
     sourcesHash: 'a'.repeat(40),
     locale: 'zh',
@@ -104,7 +107,8 @@ try {
 
   // ── ① 路径 + 形状 ─────────────────────────────────────────────────────
   {
-    check('① IDEAS_CACHE_VERSION === 1（§3.1）', IDEAS_CACHE_VERSION === 1, String(IDEAS_CACHE_VERSION))
+    // #177：版本 1 → 2（卡片语义从「规则模板卡」变成「模型生成卡」，icon 由模型给）。
+    check('① IDEAS_CACHE_VERSION === 2（#177 升版）', IDEAS_CACHE_VERSION === 2, String(IDEAS_CACHE_VERSION))
     check(
       '① 落盘路径 = <dataRoot>/ideas/cache.json',
       ideasCachePath('/x/y') === join('/x', 'y', 'ideas', 'cache.json'),
@@ -112,14 +116,14 @@ try {
     )
     const dir = join(root, 'shape')
     const written = writeCache(dir, payload())
-    check('① writeCache 返回真正落盘的那份', written && written.version === 1, JSON.stringify(written))
+    check('① writeCache 返回真正落盘的那份（version 2）', written && written.version === 2, JSON.stringify(written))
     const raw = JSON.parse(readFileSync(ideasCachePath(dir), 'utf8'))
     check(
       '① 文件里正好五个键（version/at/sourcesHash/locale/items）',
       Object.keys(raw).sort().join(',') === 'at,items,locale,sourcesHash,version',
       Object.keys(raw).sort().join(','),
     )
-    check('① 文件里 version === 1', raw.version === 1, String(raw.version))
+    check('① 文件里 version === 2', raw.version === 2, String(raw.version))
     check('① 文件里 at 是数字', typeof raw.at === 'number' && raw.at > 0, String(raw.at))
     check('① 文件里 sourcesHash 是字符串', typeof raw.sourcesHash === 'string' && raw.sourcesHash.length > 0, String(raw.sourcesHash))
     check('① 文件里 locale 是字符串', typeof raw.locale === 'string', String(raw.locale))
@@ -137,7 +141,8 @@ try {
     check('② 往返：sourcesHash 相同', got?.sourcesHash === 'a'.repeat(40), String(got?.sourcesHash))
     check('② 往返：locale 相同', got?.locale === 'zh', String(got?.locale))
     check('② 往返：items 深相等（顺序也一样）', JSON.stringify(got?.items) === JSON.stringify([card(1), card(2)]), JSON.stringify(got?.items))
-    check('② 往返：version 仍是 1', got?.version === 1, String(got?.version))
+    check('② 往返：version 仍是 2', got?.version === 2, String(got?.version))
+    check('② 往返：icon 原样保留（模型自选的 emoji）', got?.items?.every((c) => typeof c.icon === 'string' && c.icon.length > 0), JSON.stringify(got?.items?.map((c) => c.icon)))
   }
 
   // ── ③ 原子写（不留 tmp 残留） ──────────────────────────────────────────
@@ -172,8 +177,12 @@ try {
     writeFileSync(fp, '[]', 'utf8')
     check('④ 内容是数组 ⇒ null', readCache(dir) === null)
 
-    writeFileSync(fp, JSON.stringify(payload({ version: 2 })), 'utf8')
-    check('④ version 不对（2）⇒ null（老/新形状一律当没缓存）', readCache(dir) === null)
+    // #177：v1 文件（老形状：规则 emoji、可能还是模板文案）必须整份 miss ⇒ 重新生成。
+    writeFileSync(fp, JSON.stringify(payload({ version: 1 })), 'utf8')
+    check('④ version 不对（老的 1）⇒ null（#177：v1 缓存整份当 miss，重新生成）', readCache(dir) === null)
+
+    writeFileSync(fp, JSON.stringify(payload({ version: 3 })), 'utf8')
+    check('④ version 不对（未来的 3）⇒ null', readCache(dir) === null)
 
     writeFileSync(fp, JSON.stringify(payload({ at: 0 })), 'utf8')
     check('④ at=0 ⇒ null', readCache(dir) === null)
@@ -187,11 +196,24 @@ try {
     writeFileSync(fp, JSON.stringify(payload({ items: 'x' })), 'utf8')
     check('④ items 不是数组 ⇒ null', readCache(dir) === null)
 
-    writeFileSync(fp, JSON.stringify(payload({ items: [{ id: '', title: 't', prompt: 'p', evidence: [] }] })), 'utf8')
+    writeFileSync(fp, JSON.stringify(payload({ items: [{ id: '', icon: '💬', title: 't', prompt: 'p', evidence: [] }] })), 'utf8')
     check('④ 卡片 id 是空串 ⇒ null（坏行整份作废）', readCache(dir) === null)
 
-    writeFileSync(fp, JSON.stringify(payload({ items: [{ id: 'x', title: 't', prompt: 'p' }] })), 'utf8')
+    writeFileSync(fp, JSON.stringify(payload({ items: [{ id: 'x', icon: '💬', title: 't', prompt: 'p' }] })), 'utf8')
     check('④ 卡片缺 evidence ⇒ null', readCache(dir) === null)
+
+    // #177：icon 是缓存卡的**必填**字段（否则渲染端左列会空一格）。
+    writeFileSync(fp, JSON.stringify(payload({ items: [{ id: 'x', title: 't', prompt: 'p', evidence: [] }] })), 'utf8')
+    check('④ 卡片缺 icon ⇒ null（#177：没有 emoji 的卡不许进缓存）', readCache(dir) === null)
+
+    writeFileSync(fp, JSON.stringify(payload({ items: [{ id: 'x', icon: '', title: 't', prompt: 'p', evidence: [] }] })), 'utf8')
+    check('④ 卡片 icon 是空串 ⇒ null', readCache(dir) === null)
+
+    writeFileSync(fp, JSON.stringify(payload({ items: [{ id: 'x', icon: '   ', title: 't', prompt: 'p', evidence: [] }] })), 'utf8')
+    check('④ 卡片 icon 只有空白 ⇒ null', readCache(dir) === null)
+
+    writeFileSync(fp, JSON.stringify(payload({ items: [{ id: 'x', icon: 42, title: 't', prompt: 'p', evidence: [] }] })), 'utf8')
+    check('④ 卡片 icon 不是字符串 ⇒ null', readCache(dir) === null)
 
     writeFileSync(fp, JSON.stringify(payload({ sourcesHash: 42 })), 'utf8')
     check('④ sourcesHash 不是字符串 ⇒ null', readCache(dir) === null)
@@ -219,8 +241,8 @@ try {
     const badRoot = writeCache('', payload())
     check('⑤ dataRoot 空串 ⇒ 不写、返回 null', badRoot === null, JSON.stringify(badRoot))
 
-    const junk = writeCache(dir, { version: 1, at: 1, sourcesHash: 'h', locale: 'zh', items: [{ id: '' }] })
-    check('⑤ 卡片不合规 ⇒ 不写、返回 null', junk === null, JSON.stringify(junk))
+    const junk = writeCache(dir, { version: 2, at: 1, sourcesHash: 'h', locale: 'zh', items: [{ id: '' }] })
+    check('⑤ 卡片不合规（缺 icon / id 空）⇒ 不写、返回 null', junk === null, JSON.stringify(junk))
     check('⑤ 卡片不合规 ⇒ 磁盘内容仍然没变', readFileSync(ideasCachePath(dir), 'utf8') === before, '磁盘缓存被改动了')
   }
 

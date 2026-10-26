@@ -13,9 +13,17 @@
  *     3. 指纹变了 / 语言变了 / 超过 1 小时 ⇒ 仍然**立刻**回上一批卡（`stale:true`，
  *        同一响应里），并在后台排一次重算；重算完用 `ideas:updated` 推给渲染端
  *        （页面静默换卡，用户不会看到 spinner）；
- *     4. 磁盘上根本没有缓存（冷启动）⇒ 只能同步生成一页（否则是空屏），生成完落盘。
- *   refresh:true
- *     兼容旧调用：同步重算，行为和以前一致。
+ *     4. 磁盘上根本没有缓存（冷启动）⇒ **不再同步生成**（#177：首屏宁可是空白，
+ *        也不要先闪一页模板卡 / spinner）。立刻回 `{ items: [], pending: true }`，
+ *        排一次后台重算，生成完用 `ideas:updated` 推过来。
+ *   refresh:true（重试按钮）
+ *     同样**不阻塞等模型**：有盘上旧卡就先回旧卡，没有就回 `{ items:[], pending:true }`，
+ *     再排一次后台重算。这个通道永远不等模型。
+ *
+ * #177（用户原话：「ideas 也不要先画，等生成完再画；等待时不要转圈，空白就行」）：
+ *   `pending:true` 的唯一含义是「主进程正在生成，页面保持空白，别显 Empty」。
+ *   生成结束（成功 / 空结果 / 失败被吞）一律 `publish({ items })`（空数组也算），
+ *   渲染端据「有没有既有卡片」决定换卡还是落到空态。
  *
  * 三条硬约束（§3.3）：
  *  · **单飞**：同一时刻最多一次后台重算；连打的调用用 dirty 位合并成一次
@@ -40,6 +48,7 @@ import { rewriteIdeas, type RewriteCompleteSimple } from './rewrite'
 import { dismissIdea, filterDismissed, listDismissed } from './dismissed'
 import {
   IDEAS_CACHE_TTL_MS,
+  IDEAS_CACHE_VERSION,
   createRegenerationQueue,
   isFresh,
   readCache as readIdeasCache,
@@ -69,6 +78,12 @@ export interface IdeasCardsPayload {
    * 会推新的过来。缺省（不存在 / false）= 这就是当前最新的一批。
    */
   stale?: boolean
+  /**
+   * true = 主进程**正在后台生成**、盘上还没有可画的东西：#177 的「先不画」。
+   * 渲染端此时保持空白（不显 Empty、不转圈），等 `ideas:updated` 或下一次调用。
+   * 缺省（不存在 / false）= 这批就是当前结果（空数组 = 真的没有卡片，可显 Empty）。
+   */
+  pending?: boolean
 }
 
 /**
@@ -167,7 +182,13 @@ export function createIdeasCardsService(deps: IdeasServiceDeps, cache: IdeasCach
       // 空结果不落盘：上一次的缓存（以及镜像）原样保留。
       return { items: [], sourcesHash, locale }
     }
-    const written = safeWriteCache(deps, dataRoot, { version: 1, at: now, sourcesHash, locale, items: visible })
+    const written = safeWriteCache(deps, dataRoot, {
+      version: IDEAS_CACHE_VERSION,
+      at: now,
+      sourcesHash,
+      locale,
+      items: visible,
+    })
     if (written) {
       cache.at = written.at
       cache.items = written.items
@@ -185,8 +206,8 @@ export function createIdeasCardsService(deps: IdeasServiceDeps, cache: IdeasCach
     }
     if (!dataRoot) return
     const result = await generate(dataRoot, deps.now())
-    // 空结果（全被 dismissed / 派生不出卡）不推：让页面留着上一批，别被清空。
-    if (result.items.length === 0) return
+    // #177：生成结束就**一定**推（空数组也推）。渲染端自己决定：有卡就忽略空推，
+    // 本来空着就把 pending 收掉、落到 Empty —— 否则首屏空白会永远停在那儿。
     try {
       deps.publish({ items: result.items })
     } catch {
@@ -226,10 +247,13 @@ export function createIdeasCardsService(deps: IdeasServiceDeps, cache: IdeasCach
 
       const now = deps.now()
 
-      // refresh:true —— 兼容旧调用：同步重算，行为和以前完全一致。
+      // refresh:true（重试）—— 这个通道**永远不等模型**：盘上有旧卡就先回旧卡，
+      // 没有就回 pending 空白；重算照旧走后台队列（`ideas:updated` 再换卡）。
       if (parsed.refresh) {
-        const result = await generate(dataRoot, now)
-        return success({ items: result.items })
+        scheduleRegeneration()
+        const disk = safeReadCache(deps, dataRoot)
+        if (!disk) return success({ items: [], pending: true })
+        return success({ items: visibleFromCache(dataRoot, disk.items) })
       }
 
       // refresh:false —— 读盘优先：先采素材算指纹，再决定要不要问模型。
@@ -239,10 +263,10 @@ export function createIdeasCardsService(deps: IdeasServiceDeps, cache: IdeasCach
       const disk = safeReadCache(deps, dataRoot)
 
       if (!disk) {
-        // 冷启动：磁盘上没有可展示的东西，只能同步生成一页（否则是空屏）。
-        // 已经采过素材了，交给 generate 复用（不为算指纹多读一遍盘）。
-        const result = await generate(dataRoot, now, { sources, sourcesHash, locale })
-        return success({ items: result.items })
+        // 冷启动（#177）：**不**再 await generate —— 首屏立刻回空白 + pending，
+        // 生成排到后台，好了用 `ideas:updated` 推过来。等待状态就是 `minHeight` 的空白。
+        scheduleRegeneration()
+        return success({ items: [], pending: true })
       }
 
       const hashMoved = disk.sourcesHash !== sourcesHash

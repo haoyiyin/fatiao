@@ -786,7 +786,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
      child centres while it fits and falls back to top-aligned scrolling once it does not. */
   justify-content: flex-start;
   text-align: center;
-  padding: 16px 16px 12px;
+  padding: 16px 8px 12px;
   gap: 8px;
 }
 .ft-hero > :first-child {
@@ -797,7 +797,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 .ft-hero-title {
   margin: 0;
-  font-size: 24px;
+  font-size: 28px;
   font-weight: 600;
   line-height: 1.25;
   color: var(--ft-text-title);
@@ -805,7 +805,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 .ft-hero-sub {
   margin: 0;
-  font-size: 13px;
+  font-size: 15px;
   color: var(--ft-text-secondary);
   max-width: 600px;
   line-height: 1.45;
@@ -1260,7 +1260,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 .ft-new-task .ft-hero {
   width: 100%;
-  padding: 0 16px 8px;
+  padding: 0 8px 8px;
   gap: 8px;
   flex: 1 1 0;
   min-height: 0;
@@ -1281,7 +1281,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 
 /* ── Step 5 — Floating Composer ── */
 .ft-composer {
-  padding: 8px 16px 16px;
+  padding: 8px 8px 16px;
   background: transparent;
   flex-shrink: 0;
   border-top: 1px solid transparent;
@@ -4330,9 +4330,13 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
       window; the @media (max-height: 700px) block at the end trims them.
 
    `.ft-hero-heatmap` is the shared wrapper in chat/HeroHeatmap.tsx (both hero mounts
-   render it). ActivityPage keeps its own unscaled `.ft-heatmap`. */
+   render it). ActivityPage keeps its own unscaled `.ft-heatmap`.
+
+   #177: the default knob is 1 (was 0.8). CELL/PITCH/gutter are frozen, so 1.0 is a
+   layout no-op on the grid and only stops the hero from shrinking the panel; the
+   @media (max-height: 700px) notch (0.62) is what keeps 800x560 above the fold. */
 .ft-hero-heatmap {
-  --ft-hero-hm-scale: 0.8;
+  --ft-hero-hm-scale: 1;
   width: 100%;
   max-width: 720px;
   margin: 12px auto 0;
@@ -4361,7 +4365,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
     --ft-hero-hm-scale: 0.62;
   }
   .ft-hero {
-    padding: 8px 16px 6px;
+    padding: 8px 8px 6px;
     gap: 4px;
   }
   .ft-hero-title {
@@ -4381,7 +4385,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
     padding: 8px 0 8px;
   }
   .ft-new-task .ft-hero {
-    padding: 0 16px 4px;
+    padding: 0 8px 4px;
     gap: 4px;
   }
   .ft-hero .ft-heatmap,

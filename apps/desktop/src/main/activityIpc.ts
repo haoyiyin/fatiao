@@ -9,6 +9,10 @@
  *                         lane B2-b：「动态」页的记录**不再**展示这一路（用户口径：
  *                         记录只放会话和产物），通道保留给别处消费，行为一行没改。
  *   activity:usage      → 记录行（lane D：**事件级**，一个事件一行，见 activity/events.ts）
+ *                         #177：先用模板句 + 磁盘缓存覆盖，然后**后台**让 LLM 改写
+ *                         一次，成功就写缓存并在 `activity:events-updated` 上推
+ *                         `{ items: [{ id, title, subtitle, emoji }] }`（见 activity/eventCopy.ts）。
+ *                         `stale` 不在这条通道上：渲染端已经有整页行了。
  *   activity:artifacts  → 产物行（lane D：从记录里单独拆出来的一类，见 activity/artifacts.ts）
  *
  * 照 sessionIpc.ts 的既有约定：async handle + `Result` 信封 + `isTrustedSender`
@@ -23,10 +27,18 @@ import { z } from 'zod'
 import { isTrustedSender } from './ipcSender'
 import { readRecentApprovals, type ApprovalAuditRow } from './activity/approvals'
 import { readAutomationRuns, type AutomationRow } from './activity/automationRuns'
-import { buildEventRows, type ActivityEventRow } from './activity/events'
+import { buildEventPage, type ActivityEventRow, type EventFact } from './activity/events'
 import { buildArtifactRows, type ActivityArtifactRow } from './activity/artifacts'
 import { approvalCopy, type ApprovalCopy } from './activity/approvalCopy'
 import { groupApprovalRows, type ApprovalGroupRow } from './activity/approvalGroups'
+import { rewriteEventCopies, type EventCompleteSimple } from './activity/eventCopy'
+import {
+  eventCopyFingerprint,
+  findEventCopy,
+  readEventCopyCache,
+  upsertEventCopyCache,
+} from './activity/eventCopyCache'
+import { createRegenerationQueue } from './ideas/cache'
 
 // ── Result types ──
 // 照 sessionIpc.ts:56-68 的形状（那边是文件私有、没有导出，所以这里同样自带一份，
@@ -134,6 +146,16 @@ export function registerActivityIpc(getMainWindow: () => BrowserWindow | null, g
 
   // lane D：「记录」= **事件**行（一个事件一行，不再是「会话一行」）。产物不在这一路，
   // 它有自己的 activity:artifacts 通道；automation/审批也都不在这里。
+  //
+  // #177 的取数顺序（spec「IPC flow」+ hide-until-ready addendum）：
+  //   1. buildEventPage(...) —— 模板句 summary + subtitle:'' + emoji:'' + copyReady:false，
+  //      外加只在主进程用的 facts；
+  //   2. 用磁盘缓存覆盖命中的行（summary/subtitle/emoji + copyReady → true）；
+  //   3. **立刻**返回覆盖后的整页（未命中的行留在 payload 里但渲染端不画）；
+  //   4. 只要有行没命中缓存，就在后台排**一次**当前页的改写（单飞，两次连打合并）；
+  //   5. 成功 ⇒ 写缓存 + `activity:events-updated` 推 `{ items: [{id,title,subtitle,emoji}] }`
+  //      （渲染端收到后把那一行 merge 成 `copyReady: true`，行才出现；emoji 为空则不画）；
+  //      失败 ⇒ 不推不写，行继续 hidden，下次打开重试。
   ipcMain.handle('activity:usage', async (e, params: unknown): Promise<Result<{ items: ActivityEventRow[] }>> => {
     try {
       if (!guard(e)) return guardFailure()
@@ -141,7 +163,13 @@ export function registerActivityIpc(getMainWindow: () => BrowserWindow | null, g
       if (!parsed.success) return invalidParams(parsed.error.issues[0])
       const dataRoot = currentDataRoot()
       if (!dataRoot) return failure('活动数据根目录不可用', 'E_NO_DATAROOT')
-      return success({ items: buildEventRows(dataRoot, parsed.data.limit, copyLocale(parsed.data.locale)) })
+      const locale = copyLocale(parsed.data.locale)
+      const page = buildEventPage(dataRoot, parsed.data.limit, locale)
+      const cache = readEventCopyCache(dataRoot)
+      const { rows, missed } = overlayEventCopy(page.rows, page.facts, cache, locale)
+      // 有行没命中 ⇒ 后台改写**这一页**（返回给渲染端的那一批）。失败不动缓存。
+      if (missed.length > 0) scheduleEventRewrite(dataRoot, locale, rows, missed)
+      return success({ items: rows })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), 'E_ACTIVITY_READ_FAILED')
     }
@@ -160,6 +188,183 @@ export function registerActivityIpc(getMainWindow: () => BrowserWindow | null, g
       return failure(err instanceof Error ? err.message : String(err), 'E_ACTIVITY_READ_FAILED')
     }
   })
+}
+
+// ── #177 事件文案：缓存覆盖 + 后台改写（单飞） ────────────────────────────
+
+/** 一行事件的指纹（缓存命中判定与写缓存共用同一份，永远不会漂移）。 */
+function fingerprintOf(row: ActivityEventRow, fact: EventFact | undefined, locale: 'zh' | 'en'): string {
+  return eventCopyFingerprint({
+    id: row.id,
+    messageCount: row.messageCount,
+    artifactCount: row.artifactCount,
+    locale,
+    messages: Array.isArray(fact?.messages) ? fact.messages : [],
+  })
+}
+
+/**
+ * 用磁盘缓存覆盖模板行。
+ *
+ * 返回 `{ rows, missed }`：`rows` 是立刻回给渲染端的整页（缓存命中的行换成 LLM 文案 +
+ * emoji + `copyReady: true`；未命中的行保持模板文字 + `emoji: ''` + `copyReady: false`，
+ * 渲染端不画），`missed` 是**这一页**里没命中缓存的行 + 它们的 facts（后台改写只需要这些）。
+ *
+ * 指纹对不上 = 内容变了 ⇒ 那一行**不算命中**（旧 LLM 文案不盖新内容，`copyReady` 回到 false）。
+ * `findEventCopy` 已经要求「指纹对得上**且** emoji 非空」—— 没有 emoji 的老缓存行画不出来，
+ * 也算不命中。
+ * 绝不抛：缓存形状坏（`readEventCopyCache` 已经兜了）或行缺 fact 都只是不命中。
+ */
+function overlayEventCopy(
+  rows: ActivityEventRow[],
+  facts: EventFact[],
+  cache: ReturnType<typeof readEventCopyCache>,
+  locale: 'zh' | 'en',
+): { rows: ActivityEventRow[]; missed: EventFact[] } {
+  const factById = new Map<string, EventFact>()
+  for (const f of facts) if (f && typeof f.id === 'string') factById.set(f.id, f)
+  const out: ActivityEventRow[] = []
+  const missed: EventFact[] = []
+  for (const row of rows) {
+    const fact = factById.get(row.id)
+    if (!fact) {
+      // 没有事实就没法算指纹 ⇒ 当成「没命中」，但也不送模型（没有素材可写）。
+      out.push({ ...row, emoji: '', copyReady: false })
+      continue
+    }
+    const fp = fingerprintOf(row, fact, locale)
+    const hit = findEventCopy(cache, row.id, fp)
+    if (!hit) {
+      // 没命中 ⇒ 行留在 payload 里但 **copyReady: false** + 无 emoji（渲染端不画）；
+      // 模板文字留在行上但不上屏（模板句只是内部占位）。
+      out.push({ ...row, emoji: '', copyReady: false })
+      missed.push(fact)
+      continue
+    }
+    // 命中 ⇒ 立刻可画：LLM 文案 + LLM 的 emoji + copyReady: true。
+    out.push({ ...row, summary: hit.title, subtitle: hit.subtitle, emoji: hit.emoji, copyReady: true })
+  }
+  return { rows: out, missed }
+}
+
+/** 生产用的一次性 completion：复用 refineOnce 那条既有链路（拿不到就 null）。 */
+async function realEventCompleteSimple(): Promise<EventCompleteSimple | null> {
+  try {
+    const mod = await import('./agent/refineOnceLlm')
+    return (await mod.makeRefineCompleteSimple()) as EventCompleteSimple | null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 一次性 completion 的注入点。生产环境不设 ⇒ refineOnce 链路（真实模型）。
+ *
+ * 为什么要有这个缝：`activityIpc.selfcheck` 必须在**裸 node** 里跑完整条后台改写链路
+ * （覆盖 → 改写 → 写缓存 → 推送），绝不能碰真实模型、也不该读真机的 settings。
+ * 与 `registerIdeasIpc` 的 dataRoot 注入是同一个理由。
+ */
+let eventCompleteFactory: () => Promise<EventCompleteSimple | null> = realEventCompleteSimple
+
+/** 设/清注入点（`null` = 恢复生产实现）。selfcheck 专用。 */
+export function setEventCompleteFactoryForTests(
+  factory: (() => Promise<EventCompleteSimple | null>) | null,
+): void {
+  eventCompleteFactory = factory ?? realEventCompleteSimple
+}
+
+/** 单飞：同一时刻最多一次后台改写；连打的调用合并成一次（`ideas/cache.ts` 的队列）。 */
+const eventRewriteQueue = createRegenerationQueue(() => runEventRewrite())
+
+/** 待改写的那一页（每次排队的调用覆盖它：永远只改**最后一次**请求的那一页）。 */
+let pendingEventRewrite: { dataRoot: string; locale: 'zh' | 'en'; rows: ActivityEventRow[]; facts: EventFact[] } | null =
+  null
+
+/** 等后台改写队列彻底空闲（selfcheck / 退出前排空用）。 */
+export function drainEventRewriteQueue(): Promise<void> {
+  return eventRewriteQueue.drain()
+}
+
+/**
+ * 排一次后台改写。失败被队列吞掉（缓存原样保留，下一次打开再试）。
+ * 绝不抛：调度器本身抛也只是放弃这一轮。
+ */
+function scheduleEventRewrite(
+  dataRoot: string,
+  locale: 'zh' | 'en',
+  rows: ActivityEventRow[],
+  facts: EventFact[],
+): void {
+  // 只改「没命中缓存」的那些行（命中的已经在 rows 里换好文案了，facts 也只带了漏的）。
+  pendingEventRewrite = { dataRoot, locale, rows, facts }
+  try {
+    void eventRewriteQueue.request().catch(() => undefined)
+  } catch {
+    /* 调度器本身抛（极端情况）⇒ 放弃这一轮，下次调用再排。 */
+  }
+}
+
+/**
+ * 真正跑一次：一次 `completeSimple`，成功才写缓存 + 推给渲染端。
+ *
+ * 写缓存的 items = **这次真的改写成功的那几条**（`result.items`），指纹用同一份
+ * `fingerprintOf` 重算 —— 所以下一次读盘能原样命中。
+ */
+async function runEventRewrite(): Promise<void> {
+  const job = pendingEventRewrite
+  pendingEventRewrite = null
+  if (!job || job.rows.length === 0 || job.facts.length === 0) return
+
+  let complete: EventCompleteSimple | null = null
+  try {
+    complete = await eventCompleteFactory()
+  } catch {
+    complete = null
+  }
+  if (typeof complete !== 'function') return
+
+  const result = await rewriteEventCopies(job.rows, job.facts, complete, { locale: job.locale })
+  if (result.items.length === 0) return
+
+  // 指纹按**原始事实**算（不是改写结果），下一次读盘才会命中同一行。
+  const factById = new Map<string, EventFact>()
+  for (const f of job.facts) factById.set(f.id, f)
+  const rowById = new Map<string, ActivityEventRow>()
+  for (const r of job.rows) rowById.set(r.id, r)
+  const items = result.items
+    .map((it) => {
+      const row = rowById.get(it.id)
+      const fact = factById.get(it.id)
+      if (!row || !fact) return null
+      return {
+        id: it.id,
+        title: it.title,
+        subtitle: it.subtitle,
+        emoji: it.emoji,
+        fingerprint: fingerprintOf(row, fact, job.locale),
+      }
+    })
+    .filter(
+      (it): it is { id: string; title: string; subtitle: string; emoji: string; fingerprint: string } => it !== null,
+    )
+  if (items.length === 0) return
+
+  // 写缓存抛（磁盘满 / 权限）不影响推送：缓存是旁路，下一次会再算一遍。
+  try {
+    upsertEventCopyCache(job.dataRoot, { version: 2, at: Date.now(), locale: job.locale, items })
+  } catch {
+    /* 缓存写失败：保留旧缓存，推送照发。 */
+  }
+
+  try {
+    const win = getMainWindowFn?.()
+    if (!win || win.isDestroyed?.()) return
+    win.webContents.send('activity:events-updated', {
+      items: result.items.map((it) => ({ id: it.id, title: it.title, subtitle: it.subtitle, emoji: it.emoji })),
+    })
+  } catch {
+    /* 推送失败（窗口已关）不影响缓存：下一次打开读盘就是新的。 */
+  }
 }
 
 // ── 内部小件（都在 selfcheck 里被真实调用路径覆盖）──────────────────────────

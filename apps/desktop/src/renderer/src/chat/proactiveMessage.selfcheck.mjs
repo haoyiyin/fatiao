@@ -18,14 +18,20 @@
  *      `packages/shared/src/sessionProjection.ts` 折叠成消息。这里**真跑那个纯函数**
  *      断言 `proactive/proactiveTitle/proactiveReason/evidence` 四个字段原样活下来 ——
  *      否则重启之后消息还在、卡片头却没了（静默退化，最难发现的那种 bug）。
- *   H. 源码级接线：SessionContext 订阅 `onProactive` 且 dispatch `message/append` 到
- *      主 chat；LeftSidebar 有未读点；MessageBubble **不**渲染 proactive.cardLabel（用户
- *      定稿：主动消息跟普通 assistant 消息长得一样，不特意说明），但正文与可点证据
- *      `ft-proactive-evidence` 必须还在 —— 漏一段产品就断。
- *      **设置页不再有 proactive 开关**（用户定稿：控制面是 Agent 工具
- *      `proactive.prefs`，不是 UI Switch），这里反向钉住：SettingsPanel 里
- *      不许再出现 proactive 键 / settingsSet({proactiveEnabled})。
- *      工具侧的门是 `main/agent/proactive/tool.selfcheck.mjs`。
+ *   H. **#177 反转**：主动消息功能被用户删掉（只保留 run 完成通知），所以原先
+ *      「接线必须在」的每条断言现在都是**反向**的 ——
+ *        · SessionContext 不许再订阅 `onProactive` / `onProactiveOpen`，不许再
+ *          dispatch `toProactiveChatMessage`（但 `onRunNoticeOpen` 必须活着：那是
+ *          用户要保留的通知）；
+ *        · preload / env.d.ts 不许再有这两个订阅（`onRunNoticeOpen` 保留）；
+ *        · MessageBubble 不许再渲染 `ProactiveCardHeader`、不许再 import
+ *          proactiveMessage —— 历史里 `proactive:true` 的消息按普通 assistant
+ *          回复（只有正文）渲染；
+ *        · SettingsPanel 里不许出现 proactive 键 / settingsSet({proactiveEnabled})
+ *          （#165 就已经不要开关，#177 连功能都没了）。
+ *      A–G 的纯映射函数仍然测：`proactiveMessage.ts` 保留（历史 ui-event 的投影
+ *      路径还认那四个字段），只是渲染端不再有调用点。
+ *      工具侧的门是 `main/agent/proactive/tool.selfcheck.mjs`（孤儿模块，不调度）。
  *   I. 负向对照（MUT）：`FATIAO_PROACTIVE_MUT=leak-bad` 让 normalize 放行坏 payload ⇒ A 红。
  *
  * 无临时夹具（纯函数 + 源码读），所以没有 mkdtemp。
@@ -190,66 +196,113 @@ check('evidenceTarget("x") does not throw', evidenceTarget('x').clickable === fa
   check('the reloaded row renders the same title in the card', proactiveMeta(row).title === GOOD.title)
 }
 
-// ── H. 源码级接线（plan §3「渲染端」四段，一段都不能少）───────────────────
+// ── H. #177：源码级接线**反向**钉死（proactive 已删除）───────────────────
+//
+// #165 时代这一组是「订阅必须在，卡片必须渲染」。用户 #177 item 3 把主动消息整体
+// 删了（只保留 run 完成通知），所以这里全部**反向**断言：谁把接线加回来，谁就红。
+// 纯映射函数（A–G）仍然测 —— 它们是 `proactiveMessage.ts` 的遗留 API，历史消息的
+// 投影路径还在用；但**渲染端不再有任何调用点**。
 const ctxSrc = readFileSync(join(rendererRoot, 'state', 'SessionContext.tsx'), 'utf8')
-check('SessionContext subscribes to onProactive', /window\.api\.onProactive\(/.test(ctxSrc))
-check('SessionContext subscribes to onProactiveOpen (notification click)', /window\.api\.onProactiveOpen\(/.test(ctxSrc))
-check("SessionContext dispatches message/append for the proactive row", /type: 'message\/append'[\s\S]{0,300}toProactiveChatMessage/.test(ctxSrc))
-check('SessionContext surfaces proactiveUnread', /proactiveUnread/.test(ctxSrc))
-check('SessionContext clears unread when the main chat is active', /activeSessionId === MAIN_CHAT_ID\) setProactiveUnread\(false\)/.test(ctxSrc))
-check('SessionContext falls back safely when the preload lacks onProactive (older build)', /typeof window\.api\.onProactive !== 'function'/.test(ctxSrc))
+const stripComments = (src) =>
+  src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+const ctxCode = stripComments(ctxSrc)
 
+check(
+  'SessionContext does NOT subscribe to onProactive (#177 deleted the feature)',
+  !/window\.api\.onProactive\(/.test(ctxCode),
+  'SessionContext still subscribes window.api.onProactive(',
+)
+check(
+  'SessionContext does NOT subscribe to onProactiveOpen either',
+  !/window\.api\.onProactiveOpen\(/.test(ctxCode),
+  'SessionContext still subscribes window.api.onProactiveOpen(',
+)
+check(
+  'SessionContext no longer dispatches a proactive row into the main chat',
+  !/toProactiveChatMessage/.test(ctxCode) && !/normalizeProactivePayload/.test(ctxCode),
+  'SessionContext still imports/dispatches the proactive payload mapping',
+)
+// 反过来的正向半边：通知（用户要保留的那部分）仍在。
+check(
+  'SessionContext KEEPS the run-notice click subscription (the 通知 the user kept)',
+  /window\.api\.onRunNoticeOpen\(/.test(ctxCode) && /type: 'session\/select', sessionId: sid/.test(ctxCode),
+  'onRunNoticeOpen wiring disappeared',
+)
+// 未读点是死字段：侧栏（不在本 lane 文件集里）仍读它，所以字段本身保留，
+// 但**没有任何东西会把它置 true**。
+check(
+  'nothing sets proactiveUnread to true any more (only the Reset false path survives)',
+  !/setProactiveUnread\(true\)/.test(ctxCode),
+  'setProactiveUnread(true) came back',
+)
+
+// preload / env.d.ts：两个 proactive 订阅必须消失，run 通知必须还在。
+const preloadSrc = readFileSync(join(rendererRoot, '..', '..', 'preload', 'index.ts'), 'utf8')
+const preloadCode = stripComments(preloadSrc)
+check('preload no longer exposes onProactive', !/onProactive\s*:/.test(preloadCode), 'preload still exposes onProactive')
+check('preload no longer exposes onProactiveOpen', !/onProactiveOpen\s*:/.test(preloadCode), 'preload still exposes onProactiveOpen')
+check(
+  'preload no longer listens on agent:proactive / agent:proactive:open',
+  !/ipcRenderer\.on\('agent:proactive/.test(preloadCode),
+  'preload still listens on a proactive channel',
+)
+check(
+  'preload KEEPS onRunNoticeOpen on agent:runNotice:open',
+  /onRunNoticeOpen\s*:/.test(preloadCode) && /ipcRenderer\.on\('agent:runNotice:open'/.test(preloadCode),
+  'the run-notice preload bridge disappeared',
+)
+
+const envDtsSrc = readFileSync(join(rendererRoot, 'env.d.ts'), 'utf8')
+check('env.d.ts drops onProactive', !/^\s*onProactive\s*:/m.test(envDtsSrc), 'env.d.ts still declares onProactive')
+check('env.d.ts drops onProactiveOpen', !/^\s*onProactiveOpen\s*:/m.test(envDtsSrc), 'env.d.ts still declares onProactiveOpen')
+check('env.d.ts keeps onRunNoticeOpen', /^\s*onRunNoticeOpen\s*:/m.test(envDtsSrc), 'env.d.ts lost onRunNoticeOpen')
+
+// LeftSidebar 不在本 lane 的文件集里（不许改），所以这几条**原样保留**：它仍然
+// 读 `proactiveUnread` 画小圆点。字段现在恒为 false（没人再置 true，见上），所以
+// 圆点永远不亮 —— 是死代码，不是行为回退。留着这几条是为了让「谁把它接回去」有门。
 const sidebarSrc = readFileSync(join(rendererRoot, 'layout', 'LeftSidebar.tsx'), 'utf8')
-check('LeftSidebar renders the main-chat unread dot', /proactive-unread-dot/.test(sidebarSrc))
-check('LeftSidebar only paints the dot when unread', /proactiveUnread && \(/.test(sidebarSrc))
+check('LeftSidebar still renders the (now permanent-off) main-chat unread dot', /proactive-unread-dot/.test(sidebarSrc))
+check('LeftSidebar only paints the dot when the flag is true', /proactiveUnread && \(/.test(sidebarSrc))
 check('LeftSidebar clears the dot on entering the main chat', /markProactiveRead\(\)/.test(sidebarSrc))
 check('the unread dot reuses existing css vars (no new stylesheet)', /var\(--ft-accent\)/.test(sidebarSrc) && !/ft-proactive-dot/.test(sidebarSrc))
 
 const panelSrc = readFileSync(join(rendererRoot, 'layout', 'SettingsPanel.tsx'), 'utf8')
-// #165 用户定稿：主动消息**不要 UI 开关**。控制面是 Agent 工具 `proactive.prefs`
-// （main/agent/proactive/tool.ts，它自己的门在 tool.selfcheck.mjs）。所以这里
-// 反向断言：设置页不许再把开关加回来 —— 加回来就是产品回退。
-check('SettingsPanel has no proactive switch (control lives in the agent tool)', !/settings\.proactive/.test(panelSrc))
+// #165 用户定稿 + #177：主动消息**从来没有 UI 开关**，现在连功能都没了。
+// 反向断言：设置页不许把开关加回来 —— 加回来就是产品回退。
+check('SettingsPanel has no proactive switch (the feature is gone, not configurable)', !/settings\.proactive/.test(panelSrc))
 check('SettingsPanel does not write proactiveEnabled through settingsSet', !/settingsSet\(\{\s*proactiveEnabled/.test(panelSrc))
 check(
   'SettingsPanel carries no proactive toggle testid / hook',
   !/proactive-settings-toggle/.test(panelSrc) && !/useProactiveSetting/.test(panelSrc),
 )
-check(
-  'the agent tool is the documented control surface',
-  readFileSync(join(rendererRoot, '..', '..', 'main', 'agent', 'proactive', 'tool.ts'), 'utf8').includes("'proactive.prefs'"),
-)
 
 const bubbleSrc = readFileSync(join(rendererRoot, 'chat', 'MessageBubble.tsx'), 'utf8')
-// #165 用户定稿：主动消息在界面上**不带「主动消息」标记**。反向钉死：标签渲染
-// 不许回来（加回来就是产品回退），但正文和可点证据必须还在。
+const bubbleCode = stripComments(bubbleSrc)
+// #177：卡片头整体删除。旧消息（历史里 proactive:true）按**普通 assistant 回复**
+// 渲染 —— 只有正文，没有标题、没有证据按钮、没有标签。
+check('MessageBubble does NOT render ProactiveCardHeader', !/ProactiveCardHeader/.test(bubbleCode), 'ProactiveCardHeader call/definition came back')
+check('MessageBubble does not even import the proactive mapping helpers', !/from '\.\/proactiveMessage'/.test(bubbleCode), 'MessageBubble still imports proactiveMessage')
 check('MessageBubble renders NO proactive card label (no "heads-up" marker)', !/proactive\.cardLabel/.test(bubbleSrc))
 check('MessageBubble renders no proactive label testid either', !/proactive-card-label/.test(bubbleSrc))
-check('MessageBubble still keeps the clickable evidence row', /ft-proactive-evidence/.test(bubbleSrc))
-check('MessageBubble only decorates proactive rows', /isProactiveMessage\(message\)/.test(bubbleSrc))
-check('MessageBubble makes evidence clickable through evidenceTarget', /evidenceTarget\(e\)/.test(bubbleSrc))
-check('MessageBubble handles both evidence actions', /open-session/.test(bubbleSrc) && /open-artifact/.test(bubbleSrc))
+check('MessageBubble no longer builds the clickable evidence row', !/ft-proactive-evidence/.test(bubbleSrc))
+check('MessageBubble makes no proactive-only branch', !/isProactiveMessage\(message\)/.test(bubbleCode))
 check(
-  'MessageBubble resolves an artifact to its OWNING session (never guesses the main chat)',
-  /artifactGet\(\{ id: target\.artifactId \}\)/.test(bubbleSrc) && /sessionId: owner/.test(bubbleSrc),
-)
-check(
-  'MessageBubble gives up quietly when the artifact owner is unknown',
-  /if \(!owner\) return/.test(bubbleSrc),
+  'MessageBubble no longer resolves artifact evidence to an owning session',
+  !/artifactGet\(\{ id: target\.artifactId \}\)/.test(bubbleCode),
 )
 
 // i18n keys must exist in the landed catalogue (parent-owned; we only consume them).
-// `settings.proactive` / `settings.proactiveDesc` stay in the catalogue (parent-owned,
-// unused now that the UI switch is gone) — they are not asserted here.
+// `settings.proactive` / `settings.proactiveDesc` / `proactive.cardLabel` all stay in
+// the catalogue: #177 leaves the copy for parity (dead keys, not a 9-locale sweep).
 const i18nSrc = readFileSync(join(rendererRoot, 'i18n', 'i18n.ts'), 'utf8')
 for (const key of ['proactive.cardLabel']) {
-  check(`i18n catalogue carries '${key}' (parent-owned key we consume)`, i18nSrc.includes(`'${key}'`))
+  check(`i18n catalogue carries '${key}' (parent-owned dead key left for parity)`, i18nSrc.includes(`'${key}'`))
 }
 // §0 规则 8：用户可见文案必须走 t(locale, key)。注释里的中文是仓库惯例，不算文案；
 // 这里钉的是「被引号包住的中文字面量」（= 真正会被渲染出去的那种）。
 check(
   'no hardcoded proactive copy strings in the renderer files we touched',
-  !/['"`][^'"`]*[\u4e00-\u9fff][^'"`]*['"`]/.test(bubbleSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')) &&
+  !/['"`][^'"`]*[\u4e00-\u9fff][^'"`]*['"`]/.test(bubbleCode) &&
     !/['"`][^'"`]*[\u4e00-\u9fff][^'"`]*['"`]/.test(panelSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')),
 )
 

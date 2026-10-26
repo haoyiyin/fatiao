@@ -1,37 +1,54 @@
 /**
- * 灵感页（Ideas）— #169：卡片流 + 「试试」直接发 + 自动刷新 + 可删除。
+ * 灵感页（Ideas）— #169 接线 / #177 空白等待 / #178 扁平化列表。
  *
- * 一卡三行（spec §4 Lane C）：
- *   1. 建议       ← `<span aria-hidden>{card.icon}</span>` + `card.title`
- *   2. 为什么给你 ← `t(locale,'ideas.why')` 标签 + `card.why` + **可点证据**
- *   3. 「试试」   ← `t(locale,'ideas.try')`，点了由 AppShell 切主 chat 并真的发出
- *                   `card.prompt`（走 composer 的那条 onSend 链，本页不拼 agentRun）。
+ * 一条灵感 = 一行扁平内容（#178 用户原话：「去掉按键背景，还有每条灵感也需要扁平化，
+ * 去掉卡片，紧凑点，emoji 大点」）：
+ *   - 左列：`<span aria-hidden>{card.icon}</span>`（**20px** 裸 emoji，装饰性，读屏跳过；
+ *     #177 用户原话：「灵感的 emoji 对齐动态的 emoji 的尺寸，灵感的现在太大了」——
+ *     从 36px 降到 20px，和动态事件行的 emoji 同一尺寸，不再是「大字标题」）；
+ *   - 中列：`card.title` 一行省略 + `card.why` 正文（多行截断）+ **可点证据**；
+ *   - 右列：动作簇 —— 「试试」纯图标按钮（`type="text"`，无填充）+ hover 才显示的 ×。
+ * 行本身没有背景 / 边框 / 阴影 / 圆角 / 分隔线（全部走行内 style，本页不新建 css）。
+ *
+ * 「试试」点了由 AppShell 切主 chat 并真的发出 `card.prompt`（走 composer 的那条
+ * onSend 链，本页不拼 agentRun）。「为什么给你」标签已随扁平化删掉：正文只渲染
+ * `card.why`（i18n 里的 `ideas.why` 键保留，不删键）。
  *
  * 取数走 preload 的 `ideasCards({refresh?})`（`ideas:cards`）。
- * 三种状态都必须有：loading（Spin）/ 失败（`ideas.loadFailed`）/ 空态（`ideas.empty`）。
- * 失败**不白屏**：主进程那边已经把「没配模型/改写失败」收敛成模板卡，所以这里的失败
- * 只可能是 IPC 层（数据根目录不可用等），显示一行提示 + 重试按钮即可。
+ * 三种状态都必须有：
+ *   - 等待（#177：**空白占位**，不是 spinner —— 首屏没卡之前什么都不画）；
+ *   - 失败（`ideas.loadFailed` + 重试）；
+ *   - 空态（`ideas.empty`，只在生成真的结束且一张卡都没有时）。
+ * 失败**不白屏**：主进程那边已经把失败收敛成**空结果**（`rewriteIdeas → []`，#177：
+ * 生成好之前一张卡都不画，也不拿模板卡兜底），所以这里的失败只可能是 IPC 层
+ * （数据根目录不可用等），显示一行提示 + 重试按钮即可。
  *
  * QA-1026 §3（用户原话：「打开秒开（读盘上已有内容），后台增量更新；数据没变就不重算；
  * 1 小时算过期」）之后，取数语义变成**读盘优先**：
- *   - mount 时 `load(false)` —— 主进程直接读盘上的 `ideas/cache.json` 秒回，
- *     **暖缓存看不到 spinner**（首屏请求超过 `IDEAS_SPINNER_DELAY_MS` 才转圈）；
+ *   - mount 时 `load(false)` —— 主进程直接读盘上的 `ideas/cache.json` 秒回；
  *   - 每 5 分钟 / 窗口重新可见 / 重新获得焦点，仍然是 `load(false)`（**不是**
  *     `load(true)`）—— 主进程拿素材指纹和缓存比，没变就一次模型都不问；
  *     变了就先把旧卡还给页面、后台重算，算完用 `ideas:updated` 推过来（见下）；
  *   - 订阅 preload 的 `onIdeasUpdated`：payload 是 `{items}`，**不是**「数组」形态
  *     就自己忽略（老宿主 / 坏 payload 不能让页面崩）；
- *   - 只有用户点「重试」时才是 `load(true)`（显式同步重算）。
+ *   - 只有用户点「重试」时才是 `load(true)`（主进程也会立刻回包、重算走后台）。
  *
- * 删除（右上角 `×`，hover 才显示）是**乐观更新**：本地立刻移除该卡 → 调
+ * #177（用户原话：「ideas 也不要先画，等生成完再画；等待时不要转圈，空白就行」）：
+ *   - 盘上没有卡时主进程回 `{items: [], pending: true}`：页面**保持空白**（`minHeight`
+ *     的 `aria-busy` 占位），既不转圈也不显 Empty —— 生成完 `ideas:updated` 到货才画卡；
+ *   - 生成结束是空结果（`{items: []}`）且页面本来就空 ⇒ 收掉 pending、落到 Empty；
+ *     页面上已经有卡 ⇒ 忽略这次空推，**不把上一批好卡清成空白**；
+ *   - 页面上**没有**任何 spinner 代码（`Spin` / `spinnerVisible` / 延迟计时器全部删掉）。
+ *
+ * 删除（行右侧动作簇里的 `×`，hover 才显示）是**乐观更新**：本地立刻移除该行 → 调
  * `ideasDismiss(id)`；IPC 失败就把卡放回原位并 `message.error`。
  *
  * 结构语言与活动页一致（`ft-auto-panel` / `ft-auto-body` + 行内 style），**不新建 css**。
  * 文案全部走 `t(locale, '<key>')`，不在代码里写死中英文（§0 规则 8）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, App, Button, Card, Empty, Spin, Typography } from 'antd'
-import { CloseOutlined, SendOutlined } from '@ant-design/icons'
+import { Alert, App, Button, Empty, Typography } from 'antd'
+import { CloseOutlined, ExperimentOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { mapIdeasEvidence, type IdeaEvidenceRow } from './ideasEvidence'
@@ -40,12 +57,6 @@ const { Text, Title } = Typography
 
 /** 自动刷新的周期；也是「重新获得焦点时值不值得刷」的阈值（batch2 §4：5 分钟）。 */
 export const IDEAS_AUTO_REFRESH_MS = 5 * 60 * 1000
-
-/**
- * 首屏 spinner 的延迟（QA-1026 §3.4）：盘上缓存读起来只有几毫秒，暖缓存不该闪一下
- * 转圈。超过这个时长还没回来（冷启动、真的要问模型）才把 spinner 露出来。
- */
-export const IDEAS_SPINNER_DELAY_MS = 200
 
 /** §1 的 IdeaCard（渲染端自带一份：渲染端不 import main）。 */
 export interface IdeaCardView {
@@ -71,24 +82,27 @@ export interface IdeasPageProps {
 }
 
 /** preload 的 Result 形状（本仓没有共享导出，按形状读）。 */
-type ResultLike = { ok?: boolean; value?: { items?: unknown } }
+type ResultLike = { ok?: boolean; value?: { items?: unknown; pending?: unknown } }
 
 function str(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
 /**
- * Result<unknown> ⇒ 卡片数组。`ok:false` / 形状不对 ⇒ failed（页面显示
+ * Result<unknown> ⇒ 卡片数组 + pending 位。`ok:false` / 形状不对 ⇒ failed（页面显示
  * `ideas.loadFailed`），**不抛**、不把异常甩给渲染树。
+ *
+ * `pending === true`（#177）= 主进程正在后台生成、盘上还没卡：页面保持空白，
+ * 既不是「加载中」（不转圈）也不是「没有卡」（不显 Empty）。
  */
-function unwrapCards(res: unknown): { ok: boolean; items: IdeaCardView[] } {
+function unwrapCards(res: unknown): { ok: boolean; items: IdeaCardView[]; pending: boolean } {
   const r = (res ?? null) as ResultLike | null
-  if (!r || r.ok !== true || !Array.isArray(r.value?.items)) return { ok: false, items: [] }
+  if (!r || r.ok !== true || !Array.isArray(r.value?.items)) return { ok: false, items: [], pending: false }
   const items: IdeaCardView[] = []
   for (const it of r.value!.items as unknown[]) {
     if (it && typeof it === 'object' && !Array.isArray(it)) items.push(it as IdeaCardView)
   }
-  return { ok: true, items }
+  return { ok: true, items, pending: r.value?.pending === true }
 }
 
 /**
@@ -118,8 +132,11 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
 
   const [cards, setCards] = useState<IdeaCardView[]>([])
   const [loading, setLoading] = useState(true)
-  /** 首屏请求拖过 `IDEAS_SPINNER_DELAY_MS` 才置 true —— 暖缓存永远看不到 spinner。 */
-  const [spinnerVisible, setSpinnerVisible] = useState(false)
+  /**
+   * #177：主进程说「正在生成、盘上还没有卡」。此时页面保持空白（不转圈、不显 Empty），
+   * 等 `ideas:updated` 或下一次响应把 pending 收掉。
+   */
+  const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
   /** 卸载后不再 setState（IPC 可能比组件活得久）。 */
   const aliveRef = useRef(true)
@@ -127,54 +144,43 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
   const inflightRef = useRef(false)
   /** 上次**成功/尝试**刷新的时刻（`Date.now()`）；焦点刷新用它判断要不要刷。 */
   const lastLoadedAtRef = useRef<number>(0)
-  /** 首屏 spinner 的延迟计时器（拿到数据 / 卸载都要清掉）。 */
-  const spinnerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** 删除后回滚要用的「移除前那批卡片」。 */
   const cardsRef = useRef<IdeaCardView[]>([])
-  /** 哪张卡正在被 hover（删除按钮只在这张卡上显示）。 */
+  /** 哪一条正在被 hover（删除按钮只在这一条上显示）。 */
   const [hoverKey, setHoverKey] = useState<string | null>(null)
 
   /**
-   * 取数。`refresh:true` = 显式同步重算（只有「重试」按钮会用）；
+   * 取数。`refresh:true` = 用户点了「重试」（主进程也会立刻回包、重算走后台）；
    * `refresh:false` = 主进程的「读盘缓存 + 指纹闸门」（mount / 定时 / 焦点都走它）。
-   * 刷新期**不动** loading 态 —— 卡片静默替换，页面不闪 spinner。
+   * 刷新期**不动** loading 态 —— 卡片静默替换，页面不闪任何加载指示。
    */
   const load = useCallback(async (refresh: boolean): Promise<void> => {
     if (inflightRef.current) return
     inflightRef.current = true
     lastLoadedAtRef.current = Date.now()
     if (!refresh) setLoading(true)
-    if (!refresh) {
-      // 暖缓存（盘上已有内容）通常几毫秒就回来：先不给 spinner，超时才露出来。
-      if (spinnerTimerRef.current) clearTimeout(spinnerTimerRef.current)
-      spinnerTimerRef.current = setTimeout(() => {
-        if (aliveRef.current && inflightRef.current) setSpinnerVisible(true)
-      }, IDEAS_SPINNER_DELAY_MS)
-    }
     try {
       const api = window.api as { ideasCards?: (payload?: { refresh?: boolean }) => Promise<unknown> }
       const res = typeof api?.ideasCards === 'function' ? await api.ideasCards(refresh ? { refresh: true } : {}) : undefined
       const parsed = unwrapCards(res)
       if (!aliveRef.current) return
-      setCards(parsed.items)
-      cardsRef.current = parsed.items
+      // #177：pending 时不动 cards —— 首屏空白就是等待态；已有卡时也不会被清掉。
+      if (!parsed.pending) {
+        setCards(parsed.items)
+        cardsRef.current = parsed.items
+      }
+      setPending(parsed.pending)
       setFailed(!parsed.ok)
     } catch {
       // 方法缺失（老 preload / harness 没 mock）或 IPC 抛：都收敛成失败态。
       if (!aliveRef.current) return
       setCards([])
       cardsRef.current = []
+      setPending(false)
       setFailed(true)
     } finally {
       inflightRef.current = false
-      if (spinnerTimerRef.current) {
-        clearTimeout(spinnerTimerRef.current)
-        spinnerTimerRef.current = null
-      }
-      if (aliveRef.current) {
-        setLoading(false)
-        setSpinnerVisible(false)
-      }
+      if (aliveRef.current) setLoading(false)
     }
   }, [])
 
@@ -213,13 +219,25 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
    *
    * payload 不是卡片数组（老宿主 / 坏 payload / `{items: 42}`）⇒ **直接忽略**，
    * 页面上的卡片一张都不动（QA-1026 §3.3）。卸载后收到的推送也不 setState。
+   *
+   * #177：空数组 = 「生成结束了但没有卡」。
+   *   - 页面已经有卡 ⇒ **忽略**，保留上一批好卡（不因为一次空结果把页面清空）；
+   *   - 页面本来就空 ⇒ 收掉 pending，落到 Empty。
    */
   const applyUpdated = useCallback((payload: unknown): void => {
     const items = unwrapUpdated(payload)
     if (!items) return
     if (!aliveRef.current) return
+    if (items.length === 0) {
+      setPending(false)
+      setFailed(false)
+      setHoverKey(null)
+      lastLoadedAtRef.current = Date.now()
+      return
+    }
     setCards(items)
     cardsRef.current = items
+    setPending(false)
     setFailed(false)
     setHoverKey(null)
     lastLoadedAtRef.current = Date.now()
@@ -330,17 +348,6 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
   }
 
   const body = (): JSX.Element => {
-    if (loading && cards.length === 0) {
-      // 暖缓存不该闪 spinner：首屏请求还没超时就先留一块等高的空白。
-      if (!spinnerVisible) return <div style={{ minHeight: 120 }} aria-busy="true" />
-      return (
-        <div style={{ display: 'flex', justifyContent: 'center', padding: '48px 0' }}>
-          <Spin size="small" />
-        </div>
-      )
-    }
-    // 已有卡片时的静默刷新：卡片留在原位，不闪 spinner、也不清空。
-    if (loading) return renderCards()
     if (failed) {
       return (
         <Alert
@@ -356,16 +363,23 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
         />
       )
     }
+    // #177：首屏还在等（IPC 在飞 / 主进程正在后台生成）且一张卡都没有 ⇒ 空白占位。
+    // 不转圈、也不显 Empty（Empty 是「生成完了真的没卡」的意思）。
+    if ((loading || pending) && cards.length === 0) {
+      return <div style={{ minHeight: 120 }} aria-busy="true" />
+    }
+    // 已有卡片时的静默刷新：卡片留在原位，不清空。
+    if (loading) return renderCards()
     if (cards.length === 0) {
       return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t(locale, 'ideas.empty')} style={{ margin: '48px 0' }} />
     }
     return renderCards()
   }
 
-  /** 卡片流（静默刷新时直接复用，避免卡片被 loading 态挤掉）。 */
+  /** 扁平列表（静默刷新时直接复用，避免内容被 loading 态挤掉）。#178：没有卡片了。 */
   function renderCards(): JSX.Element {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         {cards.map((card, index) => {
           const icon = str(card.icon)
           const title = str(card.title)
@@ -377,12 +391,11 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
           const rows = mapIdeasEvidence(card.evidence, handlers)
           const canTry = typeof onTry === 'function' && prompt.trim().length > 0
           return (
-            <Card
+            <div
               // id 是主进程给的稳定值；缺失时退回索引（同一批数据顺序稳定）。
               key={rowKey}
-              size="small"
-              style={{ background: 'var(--ft-bg-elevated)', border: 'var(--ft-border)', position: 'relative' }}
-              styles={{ body: { padding: 14 } }}
+              // 扁平行：没有 background / border / boxShadow / borderRadius，只靠间距分隔。
+              style={{ display: 'flex', alignItems: 'flex-start', gap: 12, padding: '12px 0' }}
               // 删除按钮 hover 才显示（用组件状态而不是新 css：本页不新建样式文件）。
               // 键盘用户 Tab 到按钮时也算「进入」，否则键盘用户永远看不到它。
               onMouseEnter={() => setHoverKey(rowKey)}
@@ -390,58 +403,76 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
               onFocus={() => setHoverKey(rowKey)}
               onBlur={() => setHoverKey((cur) => (cur === rowKey ? null : cur))}
             >
-              {canDismiss ? (
-                <Button
-                  type="text"
-                  size="small"
-                  aria-label={t(locale, 'ideas.dismiss')}
-                  title={t(locale, 'ideas.dismiss')}
-                  icon={<CloseOutlined />}
-                  onClick={() => void dismiss(card, index)}
+              {/* 左列：模型给的 emoji（装饰性，读屏跳过）。#177：裸 emoji 20px ——
+                  和动态事件行同一个尺寸（对齐用户口径「灵感的现在太大了」）；没有
+                  4×4 tile、没有背景填充、没有圆角。 */}
+              <span aria-hidden style={{ flex: '0 0 20px', fontSize: 20, lineHeight: 1 }}>
+                {icon}
+              </span>
+              {/* 中列：标题 + 正文（card.why，不再带「为什么给你」标签）+ 证据 */}
+              <div style={{ minWidth: 0, flex: '1 1 auto' }}>
+                <Text
+                  strong
                   style={{
-                    position: 'absolute',
-                    top: 6,
-                    insetInlineEnd: 6,
-                    opacity: hovered ? 1 : 0,
-                    pointerEvents: hovered ? 'auto' : 'none',
-                    transition: 'opacity .12s ease',
+                    display: 'block',
+                    fontSize: 17,
+                    fontWeight: 600,
+                    color: 'var(--ft-text)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
                   }}
-                />
-              ) : null}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {/* 第 1 行：一句建议（前面是本地 emoji，装饰性，读屏跳过） */}
-                <Text strong style={{ fontSize: 15, color: 'var(--ft-text)' }}>
-                  {icon ? (
-                    <span aria-hidden style={{ marginInlineEnd: 6 }}>
-                      {icon}
-                    </span>
-                  ) : null}
+                >
                   {title}
                 </Text>
-                {/* 第 2 行：为什么给你 + 可点证据 */}
-                <div style={{ minWidth: 0 }}>
-                  <span style={{ fontSize: 11, color: 'var(--ft-text-muted)', marginInlineEnd: 6 }}>
-                    {t(locale, 'ideas.why')}
-                  </span>
-                  <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>{why}</span>
-                  {renderEvidence(rows)}
-                </div>
-                {/* 第 3 行：试试（直接发）—— QA-174 §5：纯图标按钮，
-                    文案「试试」同时作为 aria-label 与 title（tooltip），
-                    点击链路不变（仍是 onTry?.(prompt)），按钮里没有文本节点。 */}
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <Button
-                    size="small"
-                    type="primary"
-                    icon={<SendOutlined />}
-                    aria-label={t(locale, 'ideas.try')}
-                    title={t(locale, 'ideas.try')}
-                    disabled={!canTry}
-                    onClick={canTry ? () => onTry?.(prompt) : undefined}
-                  />
-                </div>
+                {why ? (
+                  <div
+                    style={{
+                      fontSize: 14,
+                      color: 'var(--ft-text-secondary)',
+                      marginTop: 2,
+                      display: '-webkit-box',
+                      WebkitBoxOrient: 'vertical',
+                      WebkitLineClamp: 4,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    {why}
+                  </div>
+                ) : null}
+                {renderEvidence(rows)}
               </div>
-            </Card>
+              {/* 右列：动作簇（试试 + ×），顶部对齐标题 */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: '0 0 auto' }}>
+                {/* 「试试」（直接发）—— QA-174 §5：纯图标按钮，文案「试试」同时作为
+                    aria-label 与 title（tooltip），点击链路不变（仍是 onTry?.(prompt)），
+                    按钮里没有文本节点。#178：type="text"（没有填充背景）。 */}
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<ExperimentOutlined />}
+                  aria-label={t(locale, 'ideas.try')}
+                  title={t(locale, 'ideas.try')}
+                  disabled={!canTry}
+                  onClick={canTry ? () => onTry?.(prompt) : undefined}
+                />
+                {canDismiss ? (
+                  <Button
+                    type="text"
+                    size="small"
+                    aria-label={t(locale, 'ideas.dismiss')}
+                    title={t(locale, 'ideas.dismiss')}
+                    icon={<CloseOutlined />}
+                    onClick={() => void dismiss(card, index)}
+                    style={{
+                      opacity: hovered ? 1 : 0,
+                      pointerEvents: hovered ? 'auto' : 'none',
+                      transition: 'opacity .12s ease',
+                    }}
+                  />
+                ) : null}
+              </div>
+            </div>
           )
         })}
       </div>

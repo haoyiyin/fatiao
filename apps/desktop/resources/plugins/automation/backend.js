@@ -1220,10 +1220,10 @@ function hostCall(name, args) {
 
 let _timer = null
 /**
- * Monotonic 15s-tick counter since the first startTick() (#165 proactive beat).
- * Deliberately NOT reset by stopTick(): a plugin disable/enable cycle inside one
- * app run should not make the judge fire immediately again — the host's own
- * MIN_JUDGE_GAP_MS + daily cap also guard it, this just keeps the beat phasing.
+ * Monotonic 15s-tick counter since the first startTick(). Diagnostic only.
+ * #177: the proactive judge that used to ride this counter is GONE (the user
+ * deleted proactive); the tick now only drives the job due engine. Kept because
+ * a real-device QA session may still want to know how many ticks ran.
  */
 let _tickCount = 0
 /** Skip re-fire while a tick is still in flight (mirror host inFlight guard). */
@@ -1231,52 +1231,23 @@ let _tickInFlight = false
 /** Per-job in-flight set — a job already firing is not re-added to a tick. */
 const inFlightPlugin = new Set()
 
-// ── #165 proactive heartbeat (#165 主动消息，plan §3「调度」) ──
+// ── #177: the proactive heartbeat is REMOVED ──
 //
-// The 15s automation tick is the app's only always-on clock, so the proactive
-// judge rides on it: every PROACTIVE_EVERY_N_TICKS ticks (= 30 min) the pack
-// asks the host ONE question — `proactiveTick` — and the host decides whether
-// anything is worth interrupting the user about (single LLM call, fail-closed).
-//
-// Two rules the user was explicit about (plan §3 开头):
-//   1. **cron + LLM judge**, not a run-event hook — the pack only owns the beat;
-//   2. the pack must never await it: `proactiveTick` runs a model call and the
-//      automation due-engine must not be blocked by it (fire-and-forget; the
-//      host does its own try/catch and always resolves a report).
-//
-// The beat is a pure function of the tick counter (`shouldRunProactive`) so the
-// gate can pin 120/240 hit and 119 miss without starting a timer.
-export const PROACTIVE_EVERY_N_TICKS = 120
-/**
- * plan §3: first run 60s after `startTick()`. 15s ticks ⇒ tick 5 (the first
- * `tick()` is called synchronously from startTick at t=0, so tick n fires at
- * t=(n-1)×15s: n=5 → 60s).
- */
-export const PROACTIVE_FIRST_TICK = 5
+// #165 used to make this 15s tick ask the host for a proactive judgment every
+// 30 min (`shouldRunProactive` / `PROACTIVE_EVERY_N_TICKS` /
+// `PROACTIVE_FIRST_TICK`). The user deleted the proactive feature (#177 item 3),
+// so the pack must not ask any more: the host no longer provides that host
+// service and it left `HOST_SERVICE_ALLOWLIST`. The tick's remaining job is
+// exactly the due engine below — scheduling jobs. Do NOT grow this back: the
+// run-complete OS notice (host-side `notify/backgroundNotice.ts`) is the
+// surviving 通知 part, and it needs no pack beat.
 
 /**
- * Pure: does this tick number owe the host a proactive judgment?
- *
- * Two beats, both required by plan §3:
- *   · the FIRST one 60s after `startTick()` — tick 5, see above;
- *   · every `PROACTIVE_EVERY_N_TICKS` ticks (30 min) — 120, 240, …
- *
- * The 30-minute beats are anchored to the tick counter (not to the first fire),
- * so "every 30 min" stays exactly 120 ticks no matter when the app started.
+ * Diagnostic only: the current 15s tick number. Exists so a selfcheck (and a
+ * real-device QA session) can answer "how many ticks have run?" without
+ * guessing; nothing in the product path reads it.
  */
-export function shouldRunProactive(tickCount) {
-  const n = Number.isFinite(tickCount) ? Math.floor(tickCount) : NaN
-  if (!Number.isFinite(n) || n <= 0) return false
-  if (n === PROACTIVE_FIRST_TICK) return true
-  return n % PROACTIVE_EVERY_N_TICKS === 0
-}
-
-/**
- * Diagnostic only: the current 15s tick number. Exists so the selfcheck (and a
- * real-device QA session) can answer "how long until the judge is asked again?"
- * without guessing; nothing in the product path reads it.
- */
-export function getProactiveTickCount() {
+export function getTickCount() {
   return _tickCount
 }
 
@@ -1616,18 +1587,7 @@ async function tick() {
   _tickInFlight = true
   try {
     _tickCount += 1
-    // #165: fire-and-forget. NEVER await: the judge may spend seconds on a
-    // model call and the due engine must keep its 15s cadence. The host
-    // resolves a report and never rejects, but a `.catch` keeps an unexpected
-    // throw from becoming an unhandled rejection.
-    if (shouldRunProactive(_tickCount)) {
-      try {
-        const pending = hostCall('proactiveTick', {})
-        if (pending && typeof pending.catch === 'function') pending.catch(() => {})
-      } catch {
-        // A pack registered without a host (selfcheck) must not break the tick.
-      }
-    }
+    // #177: no proactive beat here any more — the tick only schedules jobs.
     healStalePluginRuns()
     const now = Date.now()
     const fires = []

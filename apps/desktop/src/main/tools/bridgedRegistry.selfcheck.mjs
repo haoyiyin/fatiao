@@ -15,6 +15,11 @@
  * 硬拒绝名单里的名字**不**出现、`assertBridgedRegistryComplete` 对空 dataRoot 不抛，
  * 且它真的会为「声明了却没有 def」的 family 名字报错（负向对照）。
  *
+ * #177（用户删掉主动消息 proactive）：`proactive` 这个第四组**不再注册**，也不在
+ * 本门的断言里。boot 路径不再调 `registerProactiveTools()`，`proactiveTick`
+ * host service 也离开了 allowlist —— 两者都在下面用**源码级**断言反向钉住，免得
+ * 功能悄悄长回来。剩下的三组（skill / plugin / artifactImport）仍必须齐全。
+ *
  * Imports the REAL skillTools / pluginTools / registry / bridgePolicy via Node
  * typeless ESM with the extensionless ./ ../ resolve hook (same as
  * bridgePolicy.selfcheck.mjs). pluginTools value-imports
@@ -23,7 +28,7 @@
  * and the heavy IPC chain off the plain-node import path.
  */
 import { registerHooks } from 'node:module'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -59,7 +64,6 @@ registerHooks({
 const { registerSkillTools, SKILL_TOOL_NAMES } = await import('./skillTools.ts')
 const { registerPluginTools, PLUGIN_TOOL_NAMES } = await import('./pluginTools.ts')
 const { registerArtifactImportTools, ARTIFACT_IMPORT_TOOL_NAMES } = await import('./artifactImportTools.ts')
-const { registerProactiveTools, PROACTIVE_TOOL_NAMES } = await import('../agent/proactive/tool.ts')
 const { listToolDefs } = await import('./registry.ts')
 const { allBridgedRegistryNames, assertBridgedRegistryComplete } = await import('../agent/bridgePolicy.ts')
 
@@ -78,23 +82,23 @@ function check(name, cond) {
 }
 
 try {
-  // a. Register the four static host groups from the production boot path
+  // a. Register the THREE static host groups from the production boot path
   //    (index.ts: registerSkillTools / registerPluginTools /
-  //    registerArtifactImportTools / registerProactiveTools).
+  //    registerArtifactImportTools). #177: registerProactiveTools() is gone —
+  //    the proactive feature was deleted, so the harness must not call it and
+  //    the group is not asserted here.
   registerSkillTools()
   registerPluginTools()
   registerArtifactImportTools()
-  registerProactiveTools()
 
   const bridged = allBridgedRegistryNames(tmp)
   const groups = {
     skill: SKILL_TOOL_NAMES,
     plugin: PLUGIN_TOOL_NAMES,
     artifactImport: ARTIFACT_IMPORT_TOOL_NAMES,
-    proactive: PROACTIVE_TOOL_NAMES,
   }
 
-  // b. Every name of all four groups is bridged (containment, not equality:
+  // b. Every name of all three groups is bridged (containment, not equality:
   //    other registration sources — knowledge tools, plugin instance tools —
   //    legitimately show up in the same set).
   for (const [label, names] of Object.entries(groups)) {
@@ -105,10 +109,17 @@ try {
     )
   }
   check(
-    `the four groups are non-empty (${Object.entries(groups)
+    `the three groups are non-empty (${Object.entries(groups)
       .map(([k, v]) => `${k}=${v.length}`)
       .join(' ')})`,
     Object.values(groups).every((names) => names.length > 0),
+  )
+  // #177: the deleted proactive tool must not be bridged either — nobody
+  // registers it at boot, so no `proactive.*` name can appear.
+  check(
+    'the deleted proactive tool is not in the bridged set',
+    !bridged.some((n) => n.startsWith('proactive.')),
+    bridged.filter((n) => n.startsWith('proactive.')).join(','),
   )
 
   // c. Hard deny names never bridge, even though they can live in the registry.
@@ -130,7 +141,7 @@ try {
   } catch (e) {
     postErr = e instanceof Error ? e.message : String(e)
   }
-  check('assertBridgedRegistryComplete passes for the four registered groups (empty dataRoot)', postErr === '')
+  check('assertBridgedRegistryComplete passes for the three registered groups (empty dataRoot)', postErr === '')
 
   // f. Negative last: a family declaration whose name has NO registry def must
   //    make the assert throw and name the missing tool. This proves the assert
@@ -167,6 +178,52 @@ try {
     'assertBridgedRegistryComplete throws for a declared family name with no def (names file.search)',
     /file\.search/.test(familyErr),
   )
+
+  // ── g. #177 source contract: proactive is UNHOOKED, not just unregistered ──
+  //
+  // The registry half above only proves this process did not register the tool.
+  // These scans prove the PRODUCTION wiring stays unhooked: boot must not call
+  // registerProactiveTools(), the host must not provide `proactiveTick`, and
+  // that name must stay off HOST_SERVICE_ALLOWLIST. Without this block the
+  // feature could come back at boot while this selfcheck stayed green.
+  {
+    const mainSrc = readFileSync(new URL('../index.ts', import.meta.url), 'utf8')
+    const hostBridgeSrc = readFileSync(new URL('../plugins/hostBridge.ts', import.meta.url), 'utf8')
+    const pluginRuntimeSrc = readFileSync(new URL('../pluginRuntime.ts', import.meta.url), 'utf8')
+    // Strip comments before scanning so the explanatory prose that names the
+    // removed service cannot green/red the gate by itself.
+    const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    const mainCode = strip(mainSrc)
+    const hostBridgeCode = strip(hostBridgeSrc)
+    const runtimeCode = strip(pluginRuntimeSrc)
+
+    check(
+      'index.ts (boot) does not call registerProactiveTools()',
+      !/registerProactiveTools\s*\(/.test(mainCode),
+      'boot still registers the proactive tool',
+    )
+    check(
+      'index.ts (boot) does not even import the proactive tool module',
+      !/from '\.\/agent\/proactive\/tool'/.test(mainCode),
+      'boot still imports agent/proactive/tool',
+    )
+    const allowlistLine = /const HOST_SERVICE_ALLOWLIST = \[([^\]]*)\]/.exec(hostBridgeCode)
+    check(
+      'HOST_SERVICE_ALLOWLIST no longer lists proactiveTick',
+      !!allowlistLine && !/'proactiveTick'/.test(allowlistLine[1]),
+      allowlistLine ? allowlistLine[1] : 'allowlist line not found',
+    )
+    check(
+      'pluginRuntime.ts does not provideHostService(proactiveTick)',
+      !/provideHostService\(\s*'proactiveTick'/.test(runtimeCode),
+      'a proactiveTick host service is still provided',
+    )
+    check(
+      'pluginRuntime.ts does not import the proactive tick/deliver/webTools modules',
+      !/import\(['"]\.\/agent\/proactive\//.test(runtimeCode),
+      'pluginRuntime still imports agent/proactive/**',
+    )
+  }
 } finally {
   rmSync(tmp, { recursive: true, force: true })
   rmSync(tmpWithFamily, { recursive: true, force: true })

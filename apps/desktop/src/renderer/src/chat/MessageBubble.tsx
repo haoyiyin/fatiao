@@ -15,7 +15,9 @@ import ArtifactChatCard from './ArtifactChatCard'
 import type { Artifact, Message, Session, KBTextSegment, RefSegment } from '../types/session'
 import { buildAttachmentPlan, shouldRenderAttachmentsOnly, type AttachmentPlanItem } from './attachmentCards'
 import { annotationItems, knowledgeAnnotationIds, type AnnotationMentionItem } from './messageAnnotations'
-import { evidenceTarget, isProactiveMessage, proactiveMeta } from './proactiveMessage'
+// #177：`ProactiveCardHeader` 已删，所以 `evidenceTarget` / `isProactiveMessage` /
+// `proactiveMeta` 都不再被这个文件用到（proactiveMessage.ts 本体保留，纯映射
+// 函数仍有自己的 selfcheck）。旧的 `proactive:true` 消息按普通回复渲染。
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
@@ -304,86 +306,11 @@ function AssistantAnswer({ text, animate }: { text: string; animate: boolean }):
   )
 }
 
-/**
- * #165 主动消息卡片：标题 + 可点证据，**不带任何「主动消息」标记**。
- *
- * 用户定稿：主动消息要跟普通 assistant 消息长得一样，不需要特意说明。所以这里没有
- * 「主动提醒」小标签 —— 只剩 judge 给的标题和可点证据（点得动的 session / artifact
- * 才渲染成按钮）。气泡本身与普通回复无异，`proactive: true` 只留给未读红点等内部
- * 状态用，界面上不体现。样式全部走现有变量（`--ft-accent` / `--ft-border` /
- * `--ft-text-secondary` / `--ft-radius-*`），不新建 css；证据 kind 不能跳的
- * （run / kb / plugin）渲染成纯文本标签，**不做假按钮**。
- */
-function ProactiveCardHeader({ message }: { message: Message }): JSX.Element | null {
-  const { dispatch } = useSession()
-  if (!isProactiveMessage(message)) return null
-  const meta = proactiveMeta(message)
-  const pill = {
-    display: 'inline-block',
-    padding: '0 6px',
-    fontSize: 11,
-    lineHeight: '18px',
-    borderRadius: 'var(--ft-radius-sm, 4px)',
-    border: '1px solid var(--ft-border-strong, rgba(127,127,127,0.35))',
-    color: 'var(--ft-text-secondary)',
-  } as const
-  return (
-    <div className="ft-proactive-card-header" style={{ marginBottom: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
-      {meta.title ? (
-        <div style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>{meta.title}</div>
-      ) : null}
-      {meta.evidence.length > 0 ? (
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
-          {meta.evidence.map((e) => {
-            const target = evidenceTarget(e)
-            if (!target.clickable) {
-              return (
-                <span key={`${e.kind}:${e.id}`} style={{ ...pill, cursor: 'default' }}>
-                  {e.label}
-                </span>
-              )
-            }
-            return (
-              <button
-                key={`${e.kind}:${e.id}`}
-                type="button"
-                className="ft-proactive-evidence"
-                style={{ ...pill, cursor: 'pointer', background: 'transparent', font: 'inherit' }}
-                onClick={() => {
-                  if (target.action === 'open-session') {
-                    dispatch({ type: 'session/select', sessionId: target.sessionId })
-                    return
-                  }
-                  if (target.action === 'open-artifact') {
-                    // 产物挂在**它自己的会话**上，不一定挂在主 chat：先问主进程要
-                    // sessionId（与 AppShell#openArtifact 同一条路），拿到才切过去。
-                    // 查不到就什么都不做 —— 不猜一个会话，免得把用户送到错的上下文。
-                    void (async () => {
-                      try {
-                        const res = (await window.api.artifactGet({ id: target.artifactId })) as {
-                          ok?: boolean
-                          value?: { sessionId?: unknown }
-                        } | null
-                        const owner = res?.ok === true && typeof res.value?.sessionId === 'string' ? res.value.sessionId : ''
-                        if (!owner) return
-                        dispatch({ type: 'session/select', sessionId: owner })
-                        dispatch({ type: 'ui/selectArtifact', sessionId: owner, artifactId: target.artifactId })
-                      } catch (err) {
-                        console.warn('[proactive] artifact evidence lookup failed', err)
-                      }
-                    })()
-                  }
-                }}
-              >
-                {e.label}
-              </button>
-            )
-          })}
-        </div>
-      ) : null}
-    </div>
-  )
-}
+// #177（用户决定）：主动消息（proactive）功能已删除。这里原有一个
+// `ProactiveCardHeader`（标题 + 可点证据）渲染在气泡上方，随功能一起删掉 ——
+// 历史里 `proactive: true` 的旧消息现在按**普通 assistant 回复**渲染（只有正文），
+// 不会崩、也不会出现半截 UI。通知功能保留在别处：后台 run 结束的系统通知见
+// main/notify/backgroundNotice.ts（与气泡无关）。
 
 function isNewestAssistant(active: Session | null | undefined, messageId: string): boolean {
   if (!active) return false
@@ -649,8 +576,7 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             <div className="ft-assistant-col">
               {/* Grouped rows (same run / consecutive assistants) show neither avatar nor name. */}
               {showAvatar && <div className="ft-bubble-name">{name}</div>}
-              {/* #165 主动消息：值得打扰的那一条，气泡上方带标题 + 可点证据（没有任何标签）。 */}
-              <ProactiveCardHeader message={message} />
+              {/* #177: proactive 卡片头已删除（功能被用户删了）；旧消息就是普通回复。 */}
               {thinkingBlock}
               {nestedTools && nestedTools.length > 0 && (
                 <div className="ft-nested-tools">

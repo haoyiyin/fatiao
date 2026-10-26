@@ -75,14 +75,24 @@ setBridgeDataRoot('')
 
 // ── 1. Hard deny list = the only exclusion ──
 check(isDeniedTool('process.kill') === true, 'isDeniedTool(process.kill) → true (hard deny)')
-check(isDeniedTool('proactive.prefs') === false, 'isDeniedTool(proactive.prefs) → false')
-check(isAgentBridgedTool('proactive.prefs') === true, 'isAgentBridgedTool(proactive.prefs) → true (no whitelist needed anymore)')
+// #177: 主动消息（proactive）功能已删除。`proactive.prefs` 这个工具还在文件里（本轮
+// 不删 agent/proactive/**），但**没有任何人注册它**，所以 boot 之后它不在 registry
+// 里 —— 可见性的真相是「注册表里有没有」，因此它不算 agent 可调用的工具。这条断言
+// 以前是 `=== true`（那时它是唯一控制面），现在反向钉住：谁把注册加回来就红。
+check(isDeniedTool('proactive.prefs') === false, 'isDeniedTool(proactive.prefs) → false (still not on the hard deny list)')
+{
+  const registeredNow = listToolDefs().some((d) => d.name === 'proactive.prefs')
+  const bridgedNow = allBridgedRegistryNames('').includes('proactive.prefs')
+  check(
+    registeredNow === false && bridgedNow === false,
+    `proactive.prefs is NOT registered after the #177 unhook, so it is not an agent-bridged tool (registered=${registeredNow}, bridged=${bridgedNow})`,
+  )
+}
 check(isAgentBridgedTool('process.kill') === false, 'isAgentBridgedTool(process.kill) → false (hard deny still bites)')
-check(isAgentBridgedTool('skill.list') === true, 'isAgentBridgedTool(skill.list) → true')
-// IMPORTANT: an unregistered random name also answers true. Visibility is now
-// 「注册表里有没有」— see allBridgedRegistryNames — and this function only
-// excludes the hard deny list. Do NOT "tighten" this into a whitelist; the
-// registry is the source of truth.
+check(isAgentBridgedTool('skill.list') === true, 'isAgentBridgedTool(skill.list) → true')// IMPORTANT: `isAgentBridgedTool` only filters the hard deny list — an
+// unregistered name answers true. Visibility is 「注册表里有没有」— see
+// allBridgedRegistryNames — so the #177 check above asserts against the
+// REGISTRY (proactive.prefs unregistered ⇒ unbridged), not against this fn.
 check(
   isAgentBridgedTool('totally.made.up.tool') === true,
   'isAgentBridgedTool(totally.made.up.tool) → true (registry is the truth; this fn only filters the deny list)',
@@ -93,6 +103,9 @@ check(
 // nothing to bridge. (Also proves no domain tool name is hardcoded in the host.)
 check(allBridgedRegistryNames('').length === 0, 'allBridgedRegistryNames(\'\') is empty before any registration')
 check(riskForTool('plugin.knowledge.ask') === 'network', 'riskForTool(plugin.knowledge.ask) → network (plugin instance tool)')
+// #177: display-only metadata; the deleted proactive tool has no family decl and
+// no static table entry, so its risk is 'none' — that is a shape fact, not a
+// permission. The permission assertion lives in section 1 (registry absence).
 check(riskForTool('proactive.prefs') === 'none', 'riskForTool(proactive.prefs) → none (no family declaration, no static table)')
 check(riskForTool('totally.made.up.tool') === 'none', 'riskForTool(unknown name) → none')
 

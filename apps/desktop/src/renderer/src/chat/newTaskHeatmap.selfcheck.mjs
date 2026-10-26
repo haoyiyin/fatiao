@@ -4,7 +4,7 @@
  *
  * WHY this exists: the heatmap was moved off the hero onto the Activity page when that
  * page landed, which left the first screen the user ever sees with no sense of "did I
- * use this thing this week". Requirement: put it back under the hero composer, at 0.8
+ * use this thing this week". Requirement: put it back under the hero composer, at full
  * scale / 0.85 opacity, **without** a click-through (the clickable copy stays on the
  * Activity page).
  *
@@ -18,6 +18,10 @@
  * `.ft-hero-heatmap` rule in App.css (`zoom: var(--ft-hero-hm-scale)`), and HeroHeatmap
  * only opts into that class. The pin below was moved with it — one assertion replaced,
  * none deleted (see heroAboveFold.selfcheck.mjs for the layout-height proof).
+ *
+ * #177: the default knob is now 1 (was 0.8) — the hero should not shrink the panel on
+ * a desktop window; the @media (max-height: 700px) notch (0.62) still compresses the
+ * 800x560 minimum. CELL 16 / PITCH 20 / `--ft-hm-pitch: 20px` are frozen either way.
  *
  * Plain node, source-string assertions only:
  *   node apps/desktop/src/renderer/src/chat/newTaskHeatmap.selfcheck.mjs
@@ -73,8 +77,14 @@ check(
     /(?:^|;)\s*margin\s*:[^;]*auto/.test(wrapBody) &&
     /(?:^|;)\s*opacity\s*:\s*0?\.85/.test(wrapBody) &&
     /(?:^|;)\s*zoom\s*:\s*var\(\s*--ft-hero-hm-scale\s*\)/.test(wrapBody) &&
-    /--ft-hero-hm-scale\s*:\s*0?\.8/.test(wrapBody),
+    /--ft-hero-hm-scale\s*:\s*1(?:\.0)?\s*(?:;|$)/.test(wrapBody),
   wrapBody.replace(/\s+/g, ' ').trim(),
+)
+check(
+  'the default hero heatmap scale is 1 (#177, was 0.8) and the short-window notch is still 0.62',
+  /--ft-hero-hm-scale\s*:\s*1(?:\.0)?\s*(?:;|$)/.test(wrapBody) &&
+    /@media \(max-height: 700px\)[\s\S]*--ft-hero-hm-scale\s*:\s*0\.62/.test(cssSrc),
+  String(/--ft-hero-hm-scale\s*:\s*[^;]+/.exec(wrapBody)),
 )
 check(
   'the wrapper no longer rescales with a bare transform (it would keep reserving the old height)',
