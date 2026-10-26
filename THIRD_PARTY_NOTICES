@@ -274,3 +274,44 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Bun (freeai transport)
+----------------------
+License: MIT
+Copyright (c) Oven
+Pinned version: 1.4.4 (npm packages @oven/bun-{linux-x64,windows-x64,windows-aarch64,
+  darwin-x64,darwin-aarch64}, sha512-pinned in
+  apps/desktop/resources/plugins/freeai/bunLauncher.mjs `BUN_PINS`)
+
+What ships: NOTHING at build time. The Bun binary is downloaded at FIRST USE into the
+  app data root (`<dataRoot>/freeai/bun/bun[.exe]`), sha512-verified against the pinned
+  npm tarball before it is extracted and made executable. It is a single self-contained
+  executable used only to run the freeai pack's proxy (`proxyMain.mjs`) —
+  apps/desktop/resources/plugins/freeai/bunLauncher.mjs. A bundled copy under
+  `resources/toolchain/<platform>/bun/` is honoured if one is ever staged, but no
+  installer currently carries one.
+
+Why: the opencode zen free tier answers only Bun's TLS client fingerprint; every Node/
+  Electron/curl_cffi/http2 transport is refused with 429 FreeUsageLimitError. The
+  installer carries no redistributed Bun bytes, so the MIT notice above is the only
+  distribution obligation that applies to this file.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
