@@ -61,6 +61,13 @@ const officeRoot = argDir >= 0 ? join(dirname(root), 'office') : join(REPO, 'app
 const TOOLCHAIN_PLATFORMS = { 'win32-x64': 1, 'win32-arm64': 1, 'darwin-arm64': 1, 'linux-x64': 1 }
 const toolchainRoot =
   argDir >= 0 ? join(dirname(root), 'toolchain') : join(REPO, 'apps', 'desktop', 'resources', 'toolchain')
+
+// freeai's Bun runtime (stage-bun.mjs) — bundled INSIDE the pack because the zen free
+// tier only answers Bun's TLS fingerprint. One binary per platform, ~85–110 MB, plus a
+// receipt.json with bytes + sha256. A pack without it cannot chat at all, so a build that
+// forgot to stage it must fail here rather than ship and 503 on every request.
+const BUN_PLATFORMS = { 'win32-x64': 1, 'win32-arm64': 1, 'darwin-arm64': 1, 'darwin-x64': 1, 'linux-x64': 1 }
+const bunRoot = join(root, 'freeai', 'vendor', 'bun')
 /** Hand-written engine launchers live here (not a payload platform) — see officePlatforms(). */
 const ENGINE_BIN_DIR = 'bin'
 const readFileText = (p) => readFileSync(p, 'utf8')
@@ -414,6 +421,59 @@ async function checkToolchain(platform) {
   }
   return { problems, facts }
 }
+/**
+ * freeai Bun gate: `<pack>/vendor/bun/<platform>/bun[.exe]` + its receipt must be a
+ * staged, hash-verified runtime. freeai serves chat from a Bun child because the zen
+ * free tier only answers Bun's TLS fingerprint (see the pack's PLUGIN.md §0); without
+ * the payload the pack answers 503 on every request, so a build that forgot
+ * `stage-bun.mjs` must stop here.
+ */
+async function checkBun(platform) {
+  const problems = []
+  const facts = []
+  const dir = join(bunRoot, platform)
+  const exe = platform.startsWith('win32') ? 'bun.exe' : 'bun'
+  const bin = join(dir, exe)
+  if (!existsSync(dir)) {
+    problems.push(`not staged — run: node apps/desktop/scripts/stage-bun.mjs --platform ${platform}`)
+    return { problems, facts }
+  }
+  if (!existsSync(bin)) problems.push(`payload missing ${exe}`)
+  const receiptPath = join(dir, 'receipt.json')
+  let receipt
+  if (!existsSync(receiptPath)) {
+    problems.push('receipt.json missing (the staged tree was not produced by stage-bun.mjs)')
+  } else {
+    try {
+      receipt = JSON.parse(readFileText(receiptPath))
+    } catch (e) {
+      problems.push(`receipt.json is not valid JSON (${e.message})`)
+    }
+  }
+  if (receipt && existsSync(bin)) {
+    if (receipt.schemaVersion !== 1) problems.push(`receipt.schemaVersion ${receipt.schemaVersion} != 1`)
+    if (typeof receipt.bunVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(receipt.bunVersion)) problems.push('receipt.bunVersion missing')
+    if (typeof receipt.tarballSha512 !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(receipt.tarballSha512)) problems.push('receipt.tarballSha512 missing')
+    if (typeof receipt.stagedAt !== 'string' || Number.isNaN(Date.parse(receipt.stagedAt))) problems.push('receipt.stagedAt missing/not a date')
+    const meta = receipt.files?.[exe]
+    if (!meta) {
+      problems.push(`receipt.files has no ${exe}`)
+    } else {
+      const bytes = statSync(bin).size
+      const got = await sha256File(bin)
+      if (bytes !== meta.bytes) problems.push(`${exe} is ${bytes} bytes, receipt says ${meta.bytes}`)
+      if (got !== meta.sha256) problems.push(`${exe} sha256 mismatch (receipt ${String(meta.sha256).slice(0, 12)}…)`)
+      // A Bun this small cannot be a real runtime — catches a truncated download.
+      if (bytes < 40 * 1024 * 1024) problems.push(`${exe} is only ${(bytes / 1048576).toFixed(1)} MiB (truncated?)`)
+      const onDisk = new Set(walkFiles(dir))
+      const extra = [...onDisk].filter((r) => r !== 'receipt.json' && !receipt.files[r])
+      if (extra.length) problems.push(`${extra.length} file(s) on disk not in receipt (${extra.slice(0, 3).join(', ')})`)
+      if (!problems.length) facts.push(`bun ${receipt.bunVersion}, ${(bytes / 1048576).toFixed(1)} MiB, receipt sha256 verified`)
+    }
+  }
+  return { problems, facts }
+}
+
 const office = officePlatforms()
 const officeRows = []
 if (office.error) {
@@ -450,6 +510,37 @@ const toolchainRows = []
         continue
       }
       toolchainRows.push({ platform, ...(await checkToolchain(platform)) })
+    }
+  }
+}
+
+// freeai Bun rows (stage-bun.mjs). Same rule: --platform is authoritative when given,
+// otherwise every staged target is verified. Nothing staged at all is a FAIL, because
+// freeai cannot chat without it.
+const bunRows = []
+{
+  let targets
+  if (argPlatform) {
+    if (!BUN_PLATFORMS[argPlatform]) {
+      bunRows.push({ platform: '--platform', problems: [`unknown --platform "${argPlatform}" (accepted: ${Object.keys(BUN_PLATFORMS).join(', ')})`] })
+    } else {
+      targets = [argPlatform]
+    }
+  } else if (existsSync(bunRoot)) {
+    targets = readdirSync(bunRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+      .map((d) => d.name)
+      .sort()
+  }
+  if (!targets || !targets.length) {
+    bunRows.push({ platform: '(any)', problems: ['no Bun staged under the freeai pack — run: node apps/desktop/scripts/stage-bun.mjs --platform win32-x64'] })
+  } else {
+    for (const platform of targets) {
+      if (!BUN_PLATFORMS[platform]) {
+        bunRows.push({ platform, problems: [`unknown staged Bun platform "${platform}" — did stage-bun.mjs learn a new id?`] })
+        continue
+      }
+      bunRows.push({ platform, ...(await checkBun(platform)) })
     }
   }
 }
@@ -564,7 +655,15 @@ for (const { platform, problems, facts } of toolchainRows) {
   console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${`toolchain/${platform}`.padEnd(toolchainWidth + 10)}  ${problems.join('; ') || facts.join('; ')}`)
 }
 
-console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed - toolchainFailed)}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s), ${toolchainRows.length - toolchainFailed}/${toolchainRows.length} node toolchain platform(s) (root: ${root})`)
+// freeai Bun runtime (per-platform binary inside the pack).
+const bunFailed = bunRows.filter((r) => r.problems.length).length
+failed += bunFailed
+const bunWidth = Math.max(6, ...bunRows.map((r) => r.platform.length))
+for (const { platform, problems, facts } of bunRows) {
+  console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${`freeai-bun/${platform}`.padEnd(bunWidth + 11)}  ${problems.join('; ') || facts.join('; ')}`)
+}
+
+console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed - toolchainFailed - bunFailed)}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s), ${toolchainRows.length - toolchainFailed}/${toolchainRows.length} node toolchain platform(s), ${bunRows.length - bunFailed}/${bunRows.length} freeai bun platform(s) (root: ${root})`)
 if (failed) {
   console.log('Packaging aborted: run the payload staging step (see AGENTS.md, "真随包") before building.')
 }

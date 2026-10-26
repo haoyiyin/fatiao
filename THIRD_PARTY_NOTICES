@@ -283,18 +283,16 @@ Pinned version: 1.4.4 (npm packages @oven/bun-{linux-x64,windows-x64,windows-aar
   darwin-x64,darwin-aarch64}, sha512-pinned in
   apps/desktop/resources/plugins/freeai/bunLauncher.mjs `BUN_PINS`)
 
-What ships: NOTHING at build time. The Bun binary is downloaded at FIRST USE into the
-  app data root (`<dataRoot>/freeai/bun/bun[.exe]`), sha512-verified against the pinned
-  npm tarball before it is extracted and made executable. It is a single self-contained
-  executable used only to run the freeai pack's proxy (`proxyMain.mjs`) —
-  apps/desktop/resources/plugins/freeai/bunLauncher.mjs. A bundled copy under
-  `resources/toolchain/<platform>/bun/` is honoured if one is ever staged, but no
-  installer currently carries one.
+What ships: the Bun binary IS redistributed inside the installer, at
+  `resources/plugins/freeai/vendor/bun/<platform-id>/bun[.exe]` (~85–110 MB per target,
+  staged by apps/desktop/scripts/stage-bun.mjs from the pinned npm tarball after a
+  sha512 check). It is a single self-contained executable used only to run the freeai
+  pack's proxy (`proxyMain.mjs`) — apps/desktop/resources/plugins/freeai/bunLauncher.mjs.
 
 Why: the opencode zen free tier answers only Bun's TLS client fingerprint; every Node/
   Electron/curl_cffi/http2 transport is refused with 429 FreeUsageLimitError. The
-  installer carries no redistributed Bun bytes, so the MIT notice above is the only
-  distribution obligation that applies to this file.
+  installer carries the Bun binary itself, so the MIT notice above and this file's
+  full MIT text are the distribution obligations that apply.
 
 MIT License
 
