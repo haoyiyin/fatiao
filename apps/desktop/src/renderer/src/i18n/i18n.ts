@@ -83,6 +83,17 @@ export type MessageKey =
   | 'composer.context.unknown'
   | 'composer.context.over'
   | 'composer.context.compacting'
+  // + 插件座位面板（§4）：面板标题/空态/六个座位名/关闭 + 线性进度条百分比。
+  | 'composer.seatMenu.title'
+  | 'composer.seatMenu.empty'
+  | 'composer.seatMenu.seat.left'
+  | 'composer.seatMenu.seat.model'
+  | 'composer.seatMenu.seat.right'
+  | 'composer.seatMenu.seat.overlay'
+  | 'composer.seatMenu.seat.bar'
+  | 'composer.seatMenu.seat.dock'
+  | 'composer.seatMenu.close'
+  | 'composer.context.percent'
   | 'hero.noSelection.title'
   | 'hero.noSelection.sub'
   | 'hero.emptyTask.title'
@@ -583,6 +594,16 @@ const zh: Record<MessageKey, string> = {
   'composer.context.unknown': '上下文用量未知（发送后显示）',
   'composer.context.over': '会话已满，将会自动压缩',
   'composer.context.compacting': '正在压缩上下文…',
+  'composer.seatMenu.title': '插件',
+  'composer.seatMenu.empty': '还没有插件占用输入区座位',
+  'composer.seatMenu.seat.left': '输入框工具条',
+  'composer.seatMenu.seat.model': '模型位置',
+  'composer.seatMenu.seat.right': '发送左侧',
+  'composer.seatMenu.seat.overlay': '输入框角标',
+  'composer.seatMenu.seat.bar': '输入框工具条上方',
+  'composer.seatMenu.seat.dock': '输入框上方',
+  'composer.seatMenu.close': '关闭',
+  'composer.context.percent': '{percent}%',
   'hero.noSelection.title': 'Fatiao',
   'hero.noSelection.sub': '一句话描述你的目标，Fatiao直接动手——生成文档、表格、演示文稿等成果，或读写本地文件',
   'hero.emptyTask.title': '新建任务',
@@ -1092,6 +1113,16 @@ const en: Record<MessageKey, string> = {
   'composer.context.unknown': 'Context usage unknown (shown after you send)',
   'composer.context.over': "This session is full — it will be compressed automatically",
   'composer.context.compacting': 'Compacting context…',
+  'composer.seatMenu.title': 'Plugins',
+  'composer.seatMenu.empty': 'No plugin uses a composer seat yet',
+  'composer.seatMenu.seat.left': 'Composer toolbar',
+  'composer.seatMenu.seat.model': 'Model slot',
+  'composer.seatMenu.seat.right': 'Left of send',
+  'composer.seatMenu.seat.overlay': 'Composer corner',
+  'composer.seatMenu.seat.bar': 'Above the toolbar',
+  'composer.seatMenu.seat.dock': 'Above the composer',
+  'composer.seatMenu.close': 'Close',
+  'composer.context.percent': '{percent}%',
   'hero.noSelection.title': 'Fatiao',
   'hero.noSelection.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
   'hero.emptyTask.title': 'New Task',

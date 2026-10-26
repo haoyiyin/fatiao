@@ -4,6 +4,11 @@ import {
   SendOutlined,
   BorderOutlined,
   PaperClipOutlined,
+  SafetyCertificateOutlined,
+  StarOutlined,
+  PlusOutlined,
+  ThunderboltOutlined,
+  FolderOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { isProjectSelectionLocked, projectSelectValue } from '../state/sessionAdopt'
@@ -33,7 +38,8 @@ import { dropRemovedStaged } from './dropStagedUpload'
 import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock } from './attachSingleFlight'
 import QueueStrip from './QueueStrip'
-import { ContextUsageRing } from './ContextUsageRing'
+import { ComposerSeatMenu } from './ComposerSeatMenu'
+import { ContextUsageBar } from './ContextUsageBar'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
@@ -61,7 +67,8 @@ function toPermissionConfig(pm: SessionPermissionMode | undefined | null): Permi
 }
 
 /**
- * Run permission picker (left rail, next to the project picker).
+ * Run permission picker — the composer bottom toolbar row (shield icon + label +
+ * caret), between the attach button and the inline `conversation.input.left` strip.
  *   自动            — the auto-approval reviewer gates tool calls;
  *   跳过 (default) — the reviewer is bypassed entirely (explained inline + toast).
  * The mode an unset session starts in is skip (user decision 2026-10-03).
@@ -102,16 +109,34 @@ export function PermissionControls({
         { value: 'auto', label: t(locale, 'chat.permissionAuto') },
         { value: 'skip', label: t(locale, 'chat.permissionSkip') },
       ]}
-      optionRender={(option) => (
-        <span>
-          <span>{option.label}</span>
-          <div style={{ fontSize: 11, opacity: 0.65, whiteSpace: 'normal' }}>
-            {descOf(String(option.data.value))}
-          </div>
-        </span>
-      )}
+      // Every dropdown row carries a leading icon (user requirement): the same
+      // monochrome glyph family as the trigger shield, in a fixed 16px slot so both
+      // labels line up even though skip uses a bolt. Rows stay TWO-line here:
+      // label 13px over an 11px explanation. No apostrophes / quotes in this comment:
+      // source gates scan the opening tag brace-and-quote aware.
+      optionRender={(option) => {
+        const value = String(option.data.value)
+        return (
+          <span className="ft-composer-option">
+            <span className="ft-composer-option-icon" aria-hidden="true">
+              {value === 'skip' ? <ThunderboltOutlined /> : <SafetyCertificateOutlined />}
+            </span>
+            <span className="ft-composer-option-text">
+              <span className="ft-composer-option-label">{option.label}</span>
+              <span className="ft-composer-option-desc">{descOf(value)}</span>
+            </span>
+          </span>
+        )
+      }}
+      // Flat popup panel (radius 8px rows, no shadow, see App.css). The model picker
+      // has the twin class ft-composer-model-dropdown.
+      popupClassName="ft-composer-permission-dropdown"
       title={t(locale, 'chat.permissionMode')}
       aria-label={t(locale, 'chat.permissionMode')}
+      // Shield icon, written with an explicit closing tag on purpose: source gates
+      // slice a JSX tag at its FIRST `/>`, and a self-closing icon would cut the tag
+      // short and hide the props after it.
+      prefix={<SafetyCertificateOutlined></SafetyCertificateOutlined>}
     />
   )
 }
@@ -170,9 +195,9 @@ export function ProjectSelect({
       disabled={disabled}
       onChange={(next: string) => void handleChange(next)}
       options={options}
-      // The visible label is the folder's basename (and the box caps its width), so the
+      // The visible label is the folder's basename (App.css caps the closed box), so the
       // tooltip still carries the full path for anything that got ellipsized — the
-      // dropdown row shows it too, but the closed box has to stay readable at 180px.
+      // dropdown row shows it too, but the closed box has to stay readable.
       title={path ? `${t(locale, 'chat.project')}: ${path}` : t(locale, 'chat.project')}
       aria-label={path ? `${t(locale, 'chat.project')}: ${path}` : t(locale, 'chat.project')}
       optionRender={(option) => (
@@ -181,6 +206,8 @@ export function ProjectSelect({
           <div className="ft-composer-project-desc">{option.data.desc}</div>
         </div>
       )}
+      // Folder icon, explicit closing tag (see PermissionControls below).
+      prefix={<FolderOutlined></FolderOutlined>}
     />
   )
   return disabled ? <Tooltip title={t(locale, 'chat.projectLocked')}><span style={{ display: 'inline-flex' }}>{select}</span></Tooltip> : select
@@ -239,6 +266,9 @@ export default function ChatComposer({
   const [hasText, setHasText] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const [draggingFiles, setDraggingFiles] = useState(false)
+  // `+` seat menu open state lives in ComposerSeatMenu; mirrored here only to hide the
+  // inline `conversation.input.left` strip (visibility:hidden keeps its layout).
+  const [seatMenuOpen, setSeatMenuOpen] = useState(false)
   const attachmentsRef = useRef<Attachment[]>([])
   // `clear()` (called on send) also fires onAttachmentsChange([]): dropping the
   // staged copies then would delete files the message is about to need, because
@@ -806,119 +836,162 @@ export default function ChatComposer({
   )
 
   const card = (
-      <div className="ft-composer-card">
-        <div className="ft-composer-top">
-        <div className="ft-composer-left-rail">
-            <div className="ft-composer-left-rail-slot">
-              <HostSlotOutlet
-                name="conversation.input.left"
-                owner={{ sessionId: store.activeSessionId, locale }}
-              />
-            </div>
-        </div>
-        <div className="ft-composer-main">
-        <div className="ft-composer-input-wrap">
-          <RefChipInput
-            ref={chipInputRef}
-            placeholder={t(locale, 'composer.placeholder')}
-            onTextChange={handleTextChange}
-            onAttachmentsChange={handleAttachmentsChange}
-            onSubmitKey={send}
+    <div className="ft-composer-card">
+      <div className="ft-composer-input-wrap">
+        <RefChipInput
+          ref={chipInputRef}
+          placeholder={t(locale, 'composer.placeholder')}
+          onTextChange={handleTextChange}
+          onAttachmentsChange={handleAttachmentsChange}
+          onSubmitKey={send}
+        />
+      </div>
+      {/* ONE bottom toolbar row, card width: plus → attach → PermissionControls →
+          the inline seat strip | model → the right seat → send */}
+      <div className="ft-composer-toolbar">
+        <div className="ft-composer-toolbar-left">
+          {/* `+`: ComposerSeatMenu owns the PlusOutlined trigger and its popover. */}
+          <ComposerSeatMenu
+            locale={locale}
+            sessionId={store.activeSessionId}
+            onOpenChange={setSeatMenuOpen}
           />
           <Button
             type="text"
-            className="ft-composer-send ft-composer-upload-corner"
+            className="ft-composer-toolbar-btn ft-composer-upload-corner"
             icon={<PaperClipOutlined />}
             onClick={handleUpload}
             title={t(locale, 'composer.upload')}
             aria-label={t(locale, 'composer.upload')}
           />
-        </div>
-        </div>
-        </div>
-        <div className="ft-composer-model-row">
-        <div className="ft-composer-bottom-left">
-            <PermissionControls
-              value={activeSession?.permissionMode}
-              locale={locale}
-              onChange={(cfg) => {
-                if (!store.activeSessionId) return
-                permissionModeRef.current = { sessionId: store.activeSessionId, approvals: cfg.approvals }
-                lastStoredApprovalsRef.current = cfg.approvals
-                dispatch({ type: 'session/setPermissionMode', sessionId: store.activeSessionId, permissionMode: cfg })
-                setLastPermissionMode(cfg)
-              }}
+          <PermissionControls
+            value={activeSession?.permissionMode}
+            locale={locale}
+            onChange={(cfg) => {
+              if (!store.activeSessionId) return
+              permissionModeRef.current = { sessionId: store.activeSessionId, approvals: cfg.approvals }
+              lastStoredApprovalsRef.current = cfg.approvals
+              dispatch({ type: 'session/setPermissionMode', sessionId: store.activeSessionId, permissionMode: cfg })
+              setLastPermissionMode(cfg)
+            }}
+          />
+          {/* The left seat strip moved out of the deleted rail into this row:
+              `.ft-composer-inline-slots` IS the horizontal cap (App.css gives it the
+              same one-line overflow-x idiom the other capped seat wrappers use, so no
+              extra wrapper is emitted here). Opening the seat menu only flips the strip
+              to visibility:hidden: it stays mounted, so the toolbar does not reflow. */}
+          <div
+            className={`ft-composer-inline-slots${seatMenuOpen ? ' ft-composer-inline-slots-hidden' : ''}`}
+            style={seatMenuOpen ? { visibility: 'hidden' } : undefined}
+          >
+            <HostSlotOutlet
+              name="conversation.input.left"
+              owner={{ sessionId: store.activeSessionId, locale }}
             />
-            {/* 主 chat 是常驻主线程，不挂项目文件夹：选择器整块不渲染（spec 后续决定）。 */}
-            {!isMainChat(store.activeSessionId) && (
-              <ProjectSelect
-                value={activeSession?.projectPath}
-                locale={locale}
-                disabled={isProjectSelectionLocked(activeSession)}
-                onChange={(projectPath) => {
-                  if (!store.activeSessionId) return
-                  dispatch({ type: 'session/setProjectPath', sessionId: store.activeSessionId, projectPath })
-                }}
-              />
-            )}
+          </div>
         </div>
-        <div className="ft-composer-bottom-right">
-        <ContextUsageRing
+        <div className="ft-composer-toolbar-right">
+          {modelTaken ? (
+            <HostSlotOutlet name="conversation.input.model" />
+          ) : (
+            <Select
+              className="ft-composer-model"
+              size="small"
+              value={displayModelValue}
+              onChange={handleModelChange}
+              options={withAddModelRow(
+                options.map((o) => ({ label: o.label, value: o.value })),
+                t(locale, 'settings.model.add.mode.builtin'),
+              )}
+              // Every row carries a leading 16px icon (user requirement): a star for a
+              // model, a plus for the add-model action. Model rows stay ONE line;
+              // only the permission picker is two-line.
+              optionRender={(option) => (
+                <span className="ft-composer-option">
+                  <span className="ft-composer-option-icon" aria-hidden="true">
+                    {isAddModelValue(String(option.data.value)) ? <PlusOutlined /> : <StarOutlined />}
+                  </span>
+                  <span className="ft-composer-option-text">
+                    <span className="ft-composer-option-label">{option.label}</span>
+                  </span>
+                </span>
+              )}
+              placeholder={
+                options.length === 0
+                  ? t(locale, 'composer.model.noneConfigured')
+                  : t(locale, 'composer.model.placeholder')
+              }
+              // Never loading spinner — steals caret from TextArea during modelAuth IPC.
+              loading={false}
+              tabIndex={-1}
+              popupMatchSelectWidth={false}
+              variant="borderless"
+              popupClassName="ft-composer-model-dropdown"
+              prefix={<StarOutlined></StarOutlined>}
+            />
+          )}
+          <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>
+            <HostSlotOutlet name="conversation.input.right" />
+          </div>
+          {running ? (
+            <Button
+              type="text"
+              className="ft-composer-send"
+              icon={<BorderOutlined />}
+              onClick={handleStop}
+              title={t(locale, 'chat.stop')}
+              aria-label={t(locale, 'chat.stop')}
+            />
+          ) : (
+            <Button
+              type="text"
+              className="ft-composer-send"
+              icon={<SendOutlined />}
+              disabled={sendDisabled}
+              onClick={send}
+              title={t(locale, 'composer.send')}
+              aria-label={t(locale, 'composer.send')}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  )
+
+  // The line UNDER the card: project folder on the left, context gauge on the right.
+  // 主 chat 是常驻主线程，不挂项目文件夹：选择器整块不渲染（spec 后续决定）。
+  const outside = (
+    <div className="ft-composer-outside">
+      <div className="ft-composer-outside-left">
+        {!isMainChat(store.activeSessionId) && (
+          <ProjectSelect
+            value={activeSession?.projectPath}
+            locale={locale}
+            disabled={isProjectSelectionLocked(activeSession)}
+            onChange={(projectPath) => {
+              if (!store.activeSessionId) return
+              dispatch({ type: 'session/setProjectPath', sessionId: store.activeSessionId, projectPath })
+            }}
+          />
+        )}
+      </div>
+      <div className="ft-composer-outside-right">
+        <ContextUsageBar
           usage={activeSession?.contextUsage ?? null}
           selectedWindow={options.find((o) => o.value === displayModelValue)?.contextWindow}
           locale={locale}
         />
-        {modelTaken ? (
-          <HostSlotOutlet name="conversation.input.model" />
-        ) : (
-        <Select
-          className="ft-composer-model"
-          size="small"
-          value={displayModelValue}
-          onChange={handleModelChange}
-          options={withAddModelRow(
-            options.map((o) => ({ label: o.label, value: o.value })),
-            t(locale, 'settings.model.add.mode.builtin'),
-          )}
-          placeholder={
-            options.length === 0
-              ? t(locale, 'composer.model.noneConfigured')
-              : t(locale, 'composer.model.placeholder')
-          }
-          // Never loading spinner — steals caret from TextArea during modelAuth IPC.
-          loading={false}
-          tabIndex={-1}
-          popupMatchSelectWidth={false}
-          variant="borderless"
-          popupClassName="ft-composer-model-dropdown"
-        />
-        )}
-          <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>
-            <HostSlotOutlet name="conversation.input.right" />
-          </div>
-        {running ? (
-          <Button
-            type="text"
-            className="ft-composer-send"
-            icon={<BorderOutlined />}
-            onClick={handleStop}
-            title={t(locale, 'chat.stop')}
-            aria-label={t(locale, 'chat.stop')}
-          />
-        ) : (
-          <Button
-            type="text"
-            className="ft-composer-send"
-            icon={<SendOutlined />}
-            disabled={sendDisabled}
-            onClick={send}
-            title={t(locale, 'composer.send')}
-            aria-label={t(locale, 'composer.send')}
-          />
-        )}
-        </div>
-        </div>
       </div>
+    </div>
+  )
+
+  // The frame wrapper carries the card plus the outside line (position: relative so the
+  // seat popover / future overlay anchors can hang off it).
+  const framed = (
+    <div className="ft-composer-frame">
+      {card}
+      {outside}
+    </div>
   )
 
   return (
@@ -974,8 +1047,8 @@ export default function ChatComposer({
         </div>
         <HostSlotOutlet
           name="conversation.composer"
-          owner={{ children: card }}
-          opts={{ fallback: card, overlay: true }}
+          owner={{ children: framed }}
+          opts={{ fallback: framed, overlay: true }}
         />
       </div>
       <div className="ft-composer-dock-scroll">

@@ -34,9 +34,14 @@ const darkTokens: Record<string, string | number> = {
   boxShadowTabsOverflowRight: 'none',
   boxShadowTabsOverflowTop: 'none',
   boxShadowTabsOverflowBottom: 'none',
-  borderRadius: 10,
-  borderRadiusLG: 16,
-  controlHeight: 36,
+  // 扁平化（§3）：圆角收敛到 8/10/6/4，控件高度 32/28，正文 13px。
+  borderRadius: 8,
+  borderRadiusLG: 10,
+  borderRadiusSM: 6,
+  borderRadiusXS: 4,
+  controlHeight: 32,
+  controlHeightSM: 28,
+  fontSize: 13,
   fontFamily: `system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`
 }
 
@@ -63,9 +68,14 @@ const lightTokens: Record<string, string | number> = {
   boxShadowTabsOverflowRight: 'none',
   boxShadowTabsOverflowTop: 'none',
   boxShadowTabsOverflowBottom: 'none',
-  borderRadius: 10,
-  borderRadiusLG: 16,
-  controlHeight: 36,
+  // 扁平化（§3）：深/浅两套数值必须一致，只换配色不换几何。
+  borderRadius: 8,
+  borderRadiusLG: 10,
+  borderRadiusSM: 6,
+  borderRadiusXS: 4,
+  controlHeight: 32,
+  controlHeightSM: 28,
+  fontSize: 13,
   fontFamily: `system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`
 }
 
@@ -79,14 +89,25 @@ function ThemedApp() {
     : enUS
   const token = theme === 'dark' ? darkTokens : lightTokens
 
+  // §3 扁平化：浮层（下拉/浮层/菜单/弹窗）一律没有阴影，靠 App.css 里
+  // 全局的 1px var(--ft-border-strong) 描边跟背景分开。这里只放几何与配色 token。
+  const popupBg = theme === 'dark' ? '#1a1a1a' : '#ffffff'
   const components = {
     Button: theme === 'dark'
       ? {
           primaryColor: '#0a0a0a',
+          borderRadius: 8,
+          borderRadiusSM: 6,
+          defaultShadow: 'none',
+          primaryShadow: 'none',
           algorithm: true as const
         }
       : {
           primaryColor: '#fafafa',
+          borderRadius: 8,
+          borderRadiusSM: 6,
+          defaultShadow: 'none',
+          primaryShadow: 'none',
           algorithm: true as const
         },
     Layout: theme === 'dark'
@@ -113,25 +134,58 @@ function ThemedApp() {
         },
     Modal: {
       boxShadow: 'none',
+      borderRadiusLG: 12, // 弹窗圆角直接写死 12，别跟着全局 10 走
       contentBg: theme === 'dark' ? '#1a1a1a' : '#ffffff',
       headerBg: theme === 'dark' ? '#1a1a1a' : '#ffffff',
       footerBg: theme === 'dark' ? '#1a1a1a' : '#ffffff'
+    },
+    Card: {
+      borderRadiusLG: 12
     },
     Drawer: {
       colorBgElevated: theme === 'dark' ? '#171717' : '#ffffff'
     },
     Dropdown: {
-      colorBgElevated: theme === 'dark' ? '#1a1a1a' : '#ffffff'
+      colorBgElevated: popupBg,
+      boxShadow: 'none',
+      boxShadowSecondary: 'none',
+      paddingBlock: 4
     },
     Select: {
-      colorBgElevated: theme === 'dark' ? '#1a1a1a' : '#ffffff'
+      colorBgElevated: popupBg,
+      boxShadow: 'none',
+      boxShadowSecondary: 'none',
+      optionHeight: 32,
+      optionPadding: '6px 10px',
+      optionSelectedBg: theme === 'dark' ? '#262626' : '#f0f0f0',
+      optionActiveBg: theme === 'dark' ? '#1f1f1f' : '#f5f5f5'
     },
     Popover: {
-      colorBgElevated: theme === 'dark' ? '#1a1a1a' : '#ffffff'
+      colorBgElevated: popupBg,
+      boxShadow: 'none',
+      boxShadowSecondary: 'none'
     },
     Tooltip: {
-      colorBgSpotlight: theme === 'dark' ? '#262626' : '#171717'
+      colorBgSpotlight: theme === 'dark' ? '#262626' : '#171717',
+      boxShadow: 'none',
+      boxShadowSecondary: 'none'
     },
+    Menu: {
+      itemBorderRadius: 6,
+      itemMarginInline: 0,
+      itemHeight: 32
+    },
+    Segmented: {
+      borderRadius: 8
+    },
+    Tabs: {
+      // 5.29.3 的 Tabs ComponentToken 里没有 cardBorderRadius
+      // （node_modules/antd/es/tabs/style/index.d.ts），卡片页签圆角实际由
+      // borderRadiusLG 派生；§3 写明要这个 token，所以照样传下去，多传一个
+      // 未知 token 对 antd 无害，将来升级 antd 会直接生效。这里的断言只为绕开
+      // 缺失的类型声明。
+      cardBorderRadius: 8
+    } as Record<string, unknown>,
     Message: {
       contentBg: theme === 'dark' ? '#1a1a1a' : '#ffffff'
     },

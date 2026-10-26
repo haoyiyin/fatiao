@@ -9,6 +9,10 @@
   --ft-border: 1px solid rgba(255, 255, 255, 0.08);
   --ft-border-strong: 1px solid rgba(255, 255, 255, 0.12);
   --ft-divider: rgba(255, 255, 255, 0.08);
+  /* Flat sweep: the shadow ladder is all-`none` (spec §3). `--ft-focus-ring` used to be
+     the one non-none shadow value in the file; its only consumer (the spreadsheet cell
+     editor's `:focus`) now relies on its border-color cue. The token stays declared as
+     none so anything still reading it cannot quietly resurrect a shadow. */
   --ft-shadow-sm: none;
   --ft-shadow-md: none;
   --ft-shadow-bubble: none;
@@ -17,17 +21,23 @@
   --ft-accent-muted: rgba(255, 255, 255, 0.08);
   --ft-accent-text: #0a0a0a;
   --ft-focus: #60a5fa;
-  --ft-focus-ring: 0 0 0 1px rgba(96, 165, 250, 0.45);
+  --ft-focus-ring: none;
   --ft-user-bubble-bg: #262626;
   --ft-user-bubble-fg: rgba(255, 255, 255, 0.92);
   --ft-text: rgba(255, 255, 255, 0.92);
   --ft-text-secondary: rgba(255, 255, 255, 0.55);
   --ft-text-muted: rgba(255, 255, 255, 0.35);
   --ft-text-title: #ffffff;
+  /* Flat sweep (§3): radii converge — the ladder now tops out at the LG token (10px),
+     matching `borderRadiusLG` in main.tsx. The old 16px LG and the unused 20px XL rung
+     are gone: nothing in this file rounds past 10px any more except pills (999px).
+     SM stays 8px / MD 10px on purpose — both are consumed inside the composer region,
+     which wave 2 owns, so retuning them here would move composer geometry under that
+     lane's feet. Sub-8px literals (1–6px) are inner detail radii below this ladder
+     (cells, chips, code spans); they were left as the numbers they are. */
   --ft-radius-sm: 8px;
   --ft-radius-md: 10px;
-  --ft-radius-lg: 16px;
-  --ft-radius-xl: 20px;
+  --ft-radius-lg: 10px;
   --ft-radius-pill: 999px;
   --ft-ease: 150ms ease;
   --ft-flow-node-bg: #1f1f1f;
@@ -54,7 +64,7 @@
   --ft-accent-muted: rgba(0, 0, 0, 0.06);
   --ft-accent-text: #fafafa;
   --ft-focus: #3b82f6;
-  --ft-focus-ring: 0 0 0 1px rgba(59, 130, 246, 0.4);
+  --ft-focus-ring: none;
   --ft-user-bubble-bg: #f0f0f0;
   --ft-user-bubble-fg: rgba(0, 0, 0, 0.88);
   --ft-text: rgba(0, 0, 0, 0.88);
@@ -100,6 +110,7 @@ body,
 .ant-modal-confirm-body-wrapper,
 .ant-drawer-content,
 .ant-drawer-content-wrapper,
+.ant-dropdown,
 .ant-dropdown .ant-dropdown-menu,
 .ant-dropdown-menu-submenu-popup > .ant-dropdown-menu,
 .ant-select-dropdown,
@@ -107,6 +118,7 @@ body,
 .ant-tree-select-dropdown,
 .ant-picker-dropdown,
 .ant-picker-panel-container,
+.ant-popover,
 .ant-popover .ant-popover-inner,
 .ant-popover-arrow::before,
 .ant-popover-arrow::after,
@@ -128,12 +140,22 @@ body,
 .ant-drawer-content {
   border: var(--ft-border-strong);
 }
+/* Flat sweep (§3): popups separate with a 1px --ft-border-strong outline, never a
+   shadow. Two literal-spelling deviations from the spec's selector string, both
+   deliberate and behaviour-identical:
+     · `.ant-dropdown` (position:absolute, top/left -9999 positioning wrapper, zero
+       own box) is in the shadow reset above but NOT here — a border on it would paint
+       a second 1px frame around `.ant-dropdown-menu`, which already carries one.
+     · `.ant-popover-inner` is listed both bare and parent-qualified so the popconfirm
+       variant (`.ant-popconfirm .ant-popover-inner`) is covered too. */
 .ant-dropdown .ant-dropdown-menu,
 .ant-select-dropdown,
+.ant-popover-inner,
 .ant-popover .ant-popover-inner,
+.ant-popconfirm .ant-popover-inner,
 .ant-message .ant-message-notice-content,
 .ant-notification .ant-notification-notice {
-  border: var(--ft-border);
+  border: var(--ft-border-strong);
 }
 .ant-drawer .ant-drawer-header,
 .ant-modal .ant-modal-header {
@@ -244,7 +266,9 @@ body,
      the chat surface. */
   max-width: calc(100% - var(--ft-chat-min));
   background: var(--ft-bg-canvas);
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.08);
+  /* Flat sweep: the overlay used to cast a 24px shadow to fake elevation. Its
+     separation is now the 1px --ft-border divider below, same as every other panel. */
+  box-shadow: none;
   border-left: var(--ft-border);
 }
 .ft-output-overlay .ft-output {
@@ -272,7 +296,7 @@ body,
   align-items: center;
   justify-content: center;
   height: 100%;
-  font-size: 14px;
+  font-size: 12px;
 }
 
 /* ── Legacy 脚本 Drawer (scoped) ── */
@@ -323,7 +347,8 @@ body,
 }
 .legacy-drawer-body .panel-title {
   margin: 0 !important;
-  font-size: 14px !important;
+  font-size: 13px !important;
+  font-weight: 600;
   color: #434343;
 }
 .legacy-drawer-body .panel-title .anticon {
@@ -506,21 +531,21 @@ body,
   padding: 8px 12px;
   border-radius: var(--ft-radius-md);
   cursor: pointer;
-  transition: background-color var(--ft-ease), box-shadow var(--ft-ease);
+  transition: background-color var(--ft-ease), color var(--ft-ease);
   color: var(--ft-text);
 }
 .ft-nav-item:hover {
   background: var(--ft-bg-hover);
 }
+/* Flat sweep: the 2px inset accent bar was a box-shadow. Active state is carried by
+   --ft-bg-active plus the title-coloured label/icon below, with no shadow anywhere. */
 .ft-nav-item.active {
   background: var(--ft-bg-active);
-  box-shadow: inset 2px 0 0 rgba(255, 255, 255, 0.45);
-}
-[data-theme="light"] .ft-nav-item.active {
-  box-shadow: inset 2px 0 0 rgba(0, 0, 0, 0.45);
+  color: var(--ft-text-title);
+  box-shadow: none;
 }
 .ft-nav-item .ft-nav-icon {
-  font-size: 14px;
+  font-size: 13px;
   flex-shrink: 0;
   color: var(--ft-text-secondary);
 }
@@ -540,20 +565,21 @@ body,
   cursor: pointer;
   margin-bottom: 4px;
   border: 1px solid transparent;
-  transition: background-color var(--ft-ease), border-color var(--ft-ease), box-shadow var(--ft-ease);
+  transition: background-color var(--ft-ease), border-color var(--ft-ease);
   color: var(--ft-text);
 }
 .ft-session-item:hover {
   background: var(--ft-bg-hover);
 }
+/* Flat sweep: the 2px inset accent bar was a box-shadow. The active row keeps its
+   border-color (declared right here) as the indicator; no shadow remains. */
 .ft-session-item.active {
   background: var(--ft-bg-active);
   border-color: rgba(255, 255, 255, 0.1);
-  box-shadow: inset 2px 0 0 rgba(255, 255, 255, 0.45);
+  box-shadow: none;
 }
 [data-theme="light"] .ft-session-item.active {
   border-color: rgba(0, 0, 0, 0.08);
-  box-shadow: inset 2px 0 0 rgba(0, 0, 0, 0.45);
 }
 .ft-session-item .ft-session-icon {
   margin-right: 8px;
@@ -1279,86 +1305,594 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   margin-bottom: auto;
 }
 
-/* ── Step 5 — Floating Composer ── */
+/* ── Step 5 — Floating Composer ──
+   Flat rework (2026-10-26): the card holds the text area on top and ONE toolbar row
+   at its bottom; the project folder + context gauge moved to a plain meta line UNDER
+   the card (`.ft-composer-outside`), and the vertical plugin rail is gone — those
+   occupants now sit inline in the toolbar. */
 .ft-composer {
   padding: 8px 8px 16px;
   background: transparent;
   flex-shrink: 0;
   border-top: 1px solid transparent;
 }
+/* Position context shared by the card and the meta line under it. */
+.ft-composer-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
 .ft-composer-card {
   display: flex;
-  /* Column: the input row (seat + text area) on top, the control row BELOW it
-     spanning the full card width — so approval mode + project folder start at
-     the card's left edge instead of being pushed right by the in-input seat. */
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
-  padding: 12px 12px 12px 14px;
+  gap: 6px;
+  padding: 10px 12px 8px;
   background: var(--ft-bg-surface);
   border: var(--ft-border-strong);
-  border-radius: var(--ft-radius-lg);
+  border-radius: 12px;
   box-shadow: none;
-  transition: border-color var(--ft-ease), box-shadow var(--ft-ease);
+  transition: border-color var(--ft-ease);
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
 }
-/* The input row: the in-input seat (conversation.input.left) beside the text
-   area. The bottom row is NOT inside this wrapper. */
-.ft-composer-top {
+.ft-composer-card .ft-composer-input-wrap {
   display: flex;
-  flex-direction: row;
-  align-items: stretch;
-  gap: 10px;
-  min-width: 0;
+  align-items: flex-end;
+  gap: 6px;
   flex: 1 1 auto;
+  min-width: 0;
 }
-
-/* The in-input seat (conversation.input.left). Deliberately narrow: exactly two
-   34px icons per row, so the rail costs the input box ~72px of width instead of
-   the old 148px — which used to squeeze the placeholder text and the bottom row
-   (approval mode + project folder) that sits beside it. */
-.ft-composer-left-rail {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: flex-start;
-  flex: 0 0 72px;
-  width: 72px;
-  max-width: 72px;
-  min-width: 72px;
-  align-self: stretch;
-  min-height: 0;
-  gap: 4px;
-}
-.ft-composer-left-rail-top {
+/* ── the card's single toolbar row ─────────────────────────────────────────── */
+.ft-composer-toolbar {
   display: flex;
   flex-direction: row;
   align-items: center;
-  justify-content: flex-start;
-  gap: 0;
-  width: 100%;
+  gap: 2px;
+  min-width: 0;
+  min-height: 30px;
 }
-.ft-composer-left-rail-slot {
-  flex: 1 1 auto;
-  min-height: 0;
-  width: 100%;
-  /* Two icons per row (the rail is 72px = 2 x 34px + 4px gap); 3 rows are
-     visible, the rest scrolls vertically. */
-  max-height: 110px; /* 3 x 34px rows + 2 x 4px gaps */
-  display: grid;
-  grid-template-columns: repeat(2, 34px);
-  grid-auto-rows: 34px;
+.ft-composer-toolbar-left {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.ft-composer-toolbar-right {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
   gap: 4px;
-  align-content: start;
-  justify-content: start;
+  margin-left: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+/* Icon-only toolbar controls: 28px hit box, glyph keeps its own size. */
+.ft-composer-toolbar-btn.ant-btn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: var(--ft-radius-sm);
+  color: var(--ft-text-secondary);
+}
+.ft-composer-toolbar-btn.ant-btn:hover {
+  color: var(--ft-text-title);
+  background: var(--ft-bg-hover);
+}
+/* The plugin occupants that used to live in the vertical rail: one scrolling line,
+   right of the permission picker. */
+.ft-composer-inline-slots {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 30px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  white-space: nowrap;
+}
+.ft-composer-inline-slots-hidden {
+  visibility: hidden;
+}
+.ft-composer-inline-slots > .ant-btn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+/* ── the meta line UNDER the card ──────────────────────────────────────────── */
+.ft-composer-outside {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  /* 12px == the card's own inner padding, so the folder glyph sits on the same
+     vertical as the `+` button and the gauge ends on the send button's edge. */
+  padding: 6px 12px 0;
+  min-width: 0;
+}
+.ft-composer-outside-left {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 0 1 auto;
+  font-size: 11px;
+  color: var(--ft-text-muted);
+}
+.ft-composer-outside-right {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+  font-size: 11px;
+  color: var(--ft-text-muted);
+}
+/* Project folder picker: as wide as its label, capped, then ellipsis. */
+.ft-composer-outside .ft-composer-project.ant-select {
+  width: auto;
+  max-width: 180px;
+  min-width: 0;
+  flex: 0 1 auto;
+  color: var(--ft-text-muted) !important;
+}
+.ft-composer-outside .ft-composer-project .ant-select-selector {
+  padding-inline: 4px;
+}
+/* Same type ramp as the approval picker inside the card: 12px muted + ellipsis. */
+.ft-composer-outside .ft-composer-project .ant-select-selection-item {
+  /* 180px cap minus the arrow + padding: long folder names get an ellipsis. */
+  font-size: 12px;
+  /* --ft-text-muted measured rgba(0,0,0,0.35) on Win11 = unreadable for a 12px
+     label; the closed box reads at secondary, the dropdown keeps the hint text
+     muted. */
+  color: var(--ft-text-secondary) !important;
+  max-width: 152px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-composer-outside .ft-composer-project .ant-select-selection-placeholder {
+  font-size: 12px;
+  color: var(--ft-text-secondary) !important;
+  max-width: 152px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Second line of a project dropdown row: what that option actually does. */
+.ft-composer-project-desc {
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+  margin-top: 2px;
+  line-height: 1.3;
+}
+/* ── context gauge: linear bar + percentage on the meta line ───────────────── */
+.ft-context-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  cursor: default;
+  color: var(--ft-text-secondary);
+}
+.ft-context-bar-track {
+  display: block;
+  width: 56px;
+  height: 4px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-hover);
+  overflow: hidden;
+}
+.ft-context-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--ft-radius-pill);
+  background: currentColor;
+  transition: width 0.25s var(--ft-ease, ease);
+}
+.ft-context-bar-label {
+  font-size: 11px;
+  line-height: 1;
+  /* Idle/ok states override this with --ft-text-secondary; warn/over inherit the
+     ramp colour of the wrapper. Never --ft-text-muted: 11px at 0.35 alpha was
+     measured unreadable on white (wave-3 D3). */
+  color: var(--ft-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+/* Monochrome ramp: secondary → primary text. The LABEL never drops below
+   --ft-text-secondary: an 11px glyph at --ft-text-muted (0.35 alpha) measured below
+   readable contrast on the light theme, so the idle state reads as secondary and the
+   track carries the idle cue instead (--ft-bg-hover, see .ft-context-bar-track).
+   Fill stays currentColor, so it follows whichever ramp step is active. */
+.ft-context-bar-idle {
+  color: var(--ft-text-secondary);
+}
+.ft-context-bar-ok {
+  color: var(--ft-text-secondary);
+}
+.ft-context-bar-idle .ft-context-bar-label,
+.ft-context-bar-ok .ft-context-bar-label {
+  color: var(--ft-text-secondary);
+  opacity: 1;
+}
+.ft-context-bar-warn {
+  color: var(--ft-text);
+}
+.ft-context-bar-over {
+  color: var(--ft-text);
+}
+.ft-context-bar-over .ft-context-bar-label {
+  color: var(--ft-text);
+  padding: 0 4px;
+  border: var(--ft-border-strong);
+  border-radius: var(--ft-radius-sm);
+}
+.ft-context-bar-busy {
+  animation: ft-context-bar-pulse 1.2s ease-in-out infinite;
+}
+@keyframes ft-context-bar-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.ft-context-bar-tip {
+  max-width: 260px;
+}
+.ft-context-bar-tip-warn {
+  margin-top: 4px;
+  color: var(--ft-text);
+}
+/* ── the `+` seat menu (portal) ────────────────────────────────────────────── */
+.ft-composer-seatmenu .ant-popover-inner {
+  padding: 0;
+  border: var(--ft-border-strong);
+  border-radius: 12px;
+  box-shadow: none;
+  background: var(--ft-bg-elevated);
+}
+.ft-composer-seatmenu-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  max-width: 320px;
+  padding: 6px;
+}
+.ft-composer-seatmenu-head {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 6px;
+}
+.ft-composer-seatmenu-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ft-text-secondary);
+}
+.ft-composer-seatmenu-close.ant-btn {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--ft-radius-sm);
+  color: var(--ft-text-muted);
+}
+.ft-composer-seatmenu-close.ant-btn:hover {
+  color: var(--ft-text-title);
+  background: var(--ft-bg-hover);
+}
+.ft-composer-seatmenu-empty {
+  padding: 8px 2px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ft-text-muted);
+}
+/* Max 3 rows, then the wheel scrolls: 3 x 30px rows + 2 x 6px gaps. */
+.ft-composer-seatmenu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 102px; /* 3 x 30px + 2 x 6px */
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
+.ft-composer-seatmenu-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ft-composer-seatmenu-seat-label {
+  font-size: 11px;
+  color: var(--ft-text-muted);
+  padding: 0 4px;
+}
+.ft-composer-seatmenu-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  /* A row is a pickable item, not stray text: resting hairline + tinted fill make
+     it read as one even when the occupant renders nothing (device review flagged
+     the bare label twice). */
+  padding: 0 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-secondary);
+}
+.ft-composer-seatmenu-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 14px;
+  font-size: 14px;
+  color: var(--ft-text-muted);
+}
+/* Host identity chrome for one occupied seat (see ComposerSeatMenu.tsx). An occupant
+   is free to render nothing (todo's dock without a session or without tasks does
+   exactly that), and a row with only an outlet was an anonymous empty 30px box.
+   The label states which plugin owns the seat; the occupant's own component still
+   renders beside it in `.ft-composer-seatmenu-row-slot`, which takes the remaining
+   width (a null occupant contributes none, leaving the label at its content size). */
+.ft-composer-seatmenu-row-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-composer-seatmenu-row-slot {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+}
+.ft-composer-seatmenu-row-slot > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.ft-composer-seatmenu-row:hover {
+  background: var(--ft-bg-hover);
+}
+/* A9/QA-174 §1: the composer focus ring lives in exactly ONE place — the
+   modality-guarded block further down (`:root[data-input-modality='keyboard']`).
+   There used to be an unguarded copy right here; Chromium 152 / Electron makes
+   :focus-visible true for a plain pointer click on a contenteditable, so any
+   unguarded copy re-painted the ring on mouse clicks and defeated the guard.
+   Do not reintroduce a :focus-visible ring here — add the target to that block. */
+/* A9: icon-only controls were 24-27px, below the 28px comfortable hit target.
+   Grow the box, not the glyph — the icon keeps its 14-16px size. */
+.ft-sidebar .ant-btn.ant-btn-sm,
+.ft-composer-card .ft-composer-upload-corner.ant-btn,
+.ft-session-item .ft-session-delete.ant-btn {
+  min-width: 28px;
+  min-height: 28px;
+}
+/* A9: the sweep above missed the two controls that are plain <button>s rather than
+   antd buttons. Per-bubble Copy/Edit (.ft-bubble-action) measured 17x17 and the
+   assistant thinking expand/collapse toggle measured 39x16 — both far under the
+   28px floor and hard to hit on a trackpad. Grow the box and center the glyph
+   inside it; the glyph itself keeps its own size. The selectors are qualified by
+   their parent on purpose: both classes also match single-class rules further down
+   this file that re-declare padding, and a single-class selector here would lose
+   that tie on source order. */
+.ft-bubble-actions .ft-bubble-action,
+.ft-assistant-thinking .ft-assistant-thinking-toggle {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  justify-content: center;
+}
+.ft-composer-card .ft-composer-input,
+.ft-composer-card .ft-composer-input.ant-input,
+.ft-composer-card textarea.ft-composer-input {
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  padding: 0;
+  resize: none;
+}
+.ft-composer-card .ft-composer-input::placeholder,
+.ft-composer-card textarea.ft-composer-input::placeholder {
+  color: var(--ft-text-muted);
+}
+.ft-composer-card .ft-composer-send.ant-btn {
+  height: 28px;
+  width: 28px;
+  min-width: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--ft-radius-sm);
+  color: var(--ft-text-secondary);
+}
+.ft-composer-card .ft-composer-send.ant-btn:hover {
+  color: var(--ft-text-title);
+  background: var(--ft-bg-hover);
+}
+.ft-composer-card .ft-composer-send.ant-btn:disabled {
+  color: var(--ft-text-muted);
+  background: transparent;
+}
+/* Run-permission picker: in the toolbar, right of the attach button. */
+.ft-composer-card .ft-composer-permission.ant-select {
+  flex: 0 0 auto;
+  width: fit-content !important;
+  min-width: 4em;
+  color: var(--ft-text-muted) !important;
+}
+.ft-composer-card .ft-composer-permission .ant-select-selector {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding-inline: 4px !important;
+  height: auto !important;
+}
+.ft-composer-card .ft-composer-permission .ant-select-selection-item {
+  font-size: 12px;
+  color: var(--ft-text-muted) !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 8em;
+}
+/* Model picker: size to label, no chrome border; never steal full row */
+.ft-composer-card .ft-composer-model.ant-select {
+  flex: 0 0 auto;
+  width: fit-content !important;
+  max-width: 10em;
+  min-width: 4.5em;
+}
+.ft-composer-card .ft-composer-model .ant-select-selector {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding-inline: 4px !important;
+  height: auto !important;
+}
+.ft-composer-card .ft-composer-model.ant-select-focused .ant-select-selector,
+.ft-composer-card .ft-composer-model.ant-select-open .ant-select-selector {
+  border: none !important;
+  box-shadow: none !important;
+}
+.ft-composer-card .ft-composer-model .ant-select-selection-item {
+  padding-inline-end: 18px !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 10em;
+}
 
+/* ── flat composer dropdowns: one leading icon per row, 8px rows, no shadow ──
+   User requirement: EVERY dropdown option carries an icon before its label. The
+   icon slot is a fixed 16px box so a star / plus / shield / bolt all line their
+   labels up at the same x. Icons inherit (currentColor) and never get a
+   colour of their own — the row's own text colour drives them. */
+.ft-composer-option {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  min-width: 0;
+}
+.ft-composer-option-icon {
+  display: inline-flex;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  min-width: 16px;
+  height: 16px;
+  /* First text line of a two-line row is the 13px label: keep the glyph centred on
+     it (line-height 1.3 -> half of 16.9px is ~8.45px, the glyph box is 16px). */
+  margin-top: 1px;
+  font-size: 14px;
+  line-height: 1;
+  color: inherit;
+}
+.ft-composer-option-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+/* Permission rows: two lines (13px label over an 11px explanation). */
+.ft-composer-option-label {
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--ft-text);
+}
+.ft-composer-option-desc {
+  font-size: 11px;
+  line-height: 1.3;
+  margin-top: 1px;
+  color: var(--ft-text-secondary);
+  white-space: normal;
+}
+/* Model rows stay on ONE line: the label is the only child, so the icon is simply
+   centred in the single-line row. Permission rows keep the default `flex-start`,
+   which puts the 16px slot on the FIRST text line (the 13px label), not between
+   the label and the description. */
+.ft-composer-model-dropdown .ft-composer-option {
+  align-items: center;
+}
+.ft-composer-model-dropdown .ft-composer-option .ft-composer-option-text {
+  flex-direction: row;
+  align-items: center;
+}
+.ft-composer-model-dropdown .ft-composer-option-icon {
+  margin-top: 0;
+}
+/* The panels themselves are flat: 8px rows, no shadow (the flat sweep's shadow
+   ladder is all-none; the popup's 1px border is the only separation). */
+.ft-composer-model-dropdown .ant-select-item,
+.ft-composer-permission-dropdown .ant-select-item {
+  border-radius: 8px;
+  box-shadow: none;
+  padding: 0;
+}
+.ft-composer-model-dropdown .ant-select-item-option-content,
+.ft-composer-permission-dropdown .ant-select-item-option-content {
+  overflow: visible;
+  white-space: normal;
+}
+/* Models stay ONE line: the row never wraps, a long id ellipsizes instead. */
+.ft-composer-model-dropdown .ant-select-item-option-content {
+  white-space: nowrap;
+}
+.ft-composer-model-dropdown .ft-composer-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* Horizontal cap: one line, the wheel / trackpad scrolls sideways. Used by the
    session header, per-message assistant actions, the composer bar and the
    settings tabs — every place several packs can append buttons. */
@@ -1412,10 +1946,11 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-input-dock-scroll::-webkit-scrollbar,
 .ft-composer-dock-scroll::-webkit-scrollbar,
 .ft-footer-action-scroll::-webkit-scrollbar,
-.ft-composer-left-rail-slot::-webkit-scrollbar {
+.ft-composer-seatmenu-list::-webkit-scrollbar {
   width: 8px;
 }
-.ft-slot-scroll-x::-webkit-scrollbar {
+.ft-slot-scroll-x::-webkit-scrollbar,
+.ft-composer-inline-slots::-webkit-scrollbar {
   height: 8px;
 }
 .ft-nav-items-scroll::-webkit-scrollbar-thumb,
@@ -1423,193 +1958,12 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-composer-dock-scroll::-webkit-scrollbar-thumb,
 .ft-footer-action-scroll::-webkit-scrollbar-thumb,
 .ft-slot-scroll-x::-webkit-scrollbar-thumb,
-.ft-composer-left-rail-slot::-webkit-scrollbar-thumb {
+.ft-composer-inline-slots::-webkit-scrollbar-thumb,
+.ft-composer-seatmenu-list::-webkit-scrollbar-thumb {
   background: var(--ft-border, rgba(128, 128, 128, 0.35));
   border-radius: 4px;
 }
-/* Uniform occupant size: force any antd button occupant into the cell. */
-.ft-composer-left-rail-slot > .ant-btn {
-  width: 100%;
-  height: 34px;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-/* Bottom row of the composer card: approval mode + project folder on the left,
-   context gauge + model picker + send on the right — ONE line, as the input box
-   above it must keep the full height for text. (Before 2026-09-29 the two
-   selects lived in the left rail, stacked under the @ picker, which squeezed the
-   input.) */
-.ft-composer-bottom-left {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  /* The approval + project selects keep their width; the model picker on the
-     right is the one that ellipsizes. */
-  flex: 0 0 auto;
-  flex-shrink: 0;
-}
-/* Project folder picker: as wide as its label, capped, then ellipsis. A fixed
-   width made the short "无" float ~90px away from its own dropdown arrow. */
-.ft-composer-bottom-left .ft-composer-project.ant-select {
-  width: auto;
-  max-width: 180px;
-  min-width: 0;
-  flex: 0 1 auto;
-  color: var(--ft-text-muted) !important;
-}
-.ft-composer-bottom-left .ft-composer-project .ant-select-selector {
-  padding-inline: 4px;
-}
-/* Same type ramp as the approval picker sitting right next to it
-   (`.ft-composer-card .ft-composer-permission .ant-select-selection-item`): 12px muted.
-   Without this the folder picker rendered at the composer's inherited size and the two
-   selects visibly disagreed on font size in the same row. */
-.ft-composer-bottom-left .ft-composer-project .ant-select-selection-item,
-.ft-composer-bottom-left .ft-composer-project .ant-select-selection-placeholder {
-  /* 180px cap minus the arrow + padding: long folder names get an ellipsis. */
-  font-size: 12px;
-  color: var(--ft-text-muted) !important;
-  max-width: 152px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* Second line of a project dropdown row: what that option actually does. */
-.ft-composer-project-desc {
-  font-size: 11px;
-  color: var(--ft-text-secondary);
-  margin-top: 2px;
-  line-height: 1.3;
-}
-.ft-composer-main {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-}
-.ft-composer-main .ft-composer-input-wrap {
-  flex: 1 1 auto;
-}
-.ft-composer-main .ft-composer-model-row {
-  margin-top: auto;
-}
-.ft-composer-card .ft-composer-input-wrap {
-  display: flex;
-  align-items: flex-end;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.ft-composer-model-row {
-  justify-content: flex-end;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-/* Paperclip: top-right corner of the input box, out of the text flow. */
-.ft-composer-card .ft-composer-input-wrap > .ft-composer-upload-corner {
-  align-self: flex-start;
-  flex: 0 0 auto;
-}
-/* A9: icon-only controls were 24-27px, below the 28px comfortable hit target.
-   Grow the box, not the glyph — the icon keeps its 14-16px size. */
-.ft-sidebar .ant-btn.ant-btn-sm,
-.ft-composer-card .ft-composer-upload-corner.ant-btn,
-.ft-session-item .ft-session-delete.ant-btn {
-  min-width: 28px;
-  min-height: 28px;
-}
-/* A9: the sweep above missed the two controls that are plain <button>s rather than
-   antd buttons. Per-bubble Copy/Edit (.ft-bubble-action) measured 17x17 and the
-   assistant thinking expand/collapse toggle measured 39x16 — both far under the
-   28px floor and hard to hit on a trackpad. Grow the box and center the glyph
-   inside it; the glyph itself keeps its own size. The selectors are qualified by
-   their parent on purpose: both classes also match single-class rules further down
-   this file that re-declare padding, and a single-class selector here would lose
-   that tie on source order. */
-.ft-bubble-actions .ft-bubble-action,
-.ft-assistant-thinking .ft-assistant-thinking-toggle {
-  min-width: 28px;
-  min-height: 28px;
-  padding: 0;
-  justify-content: center;
-}
-/* A9/QA-174 §1: the composer focus ring lives in exactly ONE place — the
-   modality-guarded block further down (`:root[data-input-modality='keyboard']`).
-   There used to be an unguarded copy right here; Chromium 152 / Electron makes
-   :focus-visible true for a plain pointer click on a contenteditable, so any
-   unguarded copy re-painted the ring on mouse clicks and defeated the guard.
-   Do not reintroduce a :focus-visible ring here — add the target to that block. */
-.ft-composer-bottom-left-top {
-  display: flex;
-  align-items: center;
-  gap: 0;
-}
-.ft-composer-bottom-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-  align-self: flex-end;
-  min-width: 0;
-  flex: 0 1 auto;
-}
-/* Context gauge: left of the model picker; window comes from the selected
-   model, so switching models re-scales it before the run starts. */
-.ft-context-ring {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  flex: 0 0 auto;
-  cursor: default;
-  color: var(--ft-text-muted);
-}
-.ft-context-ring-arc {
-  transition: stroke-dasharray 0.25s var(--ft-ease, ease);
-}
-.ft-context-ring-idle {
-  color: var(--ft-text-muted);
-  opacity: 0.6;
-}
-.ft-context-ring-ok {
-  color: var(--ft-accent);
-}
-.ft-context-ring-warn {
-  color: #d48806;
-}
-.ft-context-ring-over {
-  color: var(--ft-danger, #ff4d4f);
-}
-.ft-context-ring-busy {
-  animation: ft-context-ring-pulse 1.2s ease-in-out infinite;
-}
-@keyframes ft-context-ring-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
-}
-.ft-context-ring-tip {
-  max-width: 260px;
-}
-.ft-context-ring-tip-warn {
-  margin-top: 4px;
-  color: #ffb84d;
-}
+
 .ft-composer-left-col {
   display: flex;
   flex-direction: column;
@@ -2082,7 +2436,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   aspect-ratio: 16 / 9;
   flex-shrink: 0;
   border: 1px solid var(--ft-border, #e8e8e8);
-  border-radius: 10px;
+  border-radius: var(--ft-radius-lg);
   background: var(--ft-bg-surface, #fafafa);
   box-shadow: none;
   padding: 7% 9%;
@@ -2196,7 +2550,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   font-size: var(--ft-card-pill-font-size); line-height: var(--ft-card-pill-line-ratio);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   pointer-events: none;
-  box-shadow: 0 1px 3px rgba(0,0,0,.18);
+  /* Flat sweep (§3): the pill keeps its 1px --ft-border-strong outline above and
+     drops its drop shadow; separation on the thumbnail is carried by the border. */
+  box-shadow: none;
 }
 /* The iframe is a fixed 1920x1080 design surface; only the first 1080px tall slice
    of it ever shows, so the card is naturally "top-left aligned, overflow cropped".
@@ -2221,9 +2577,11 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   overflow: hidden;
   border-radius: var(--ft-radius-sm);
 }
-/* Pre-hydration skeleton: fills the whole card with a neutral surface tone and a
-   very light shimmer. Both tones derive from --ft-bg-surface / --ft-bg-hover, so
-   dark and light themes each get their own ramp (no hard-coded white or black). */
+/* Pre-hydration skeleton: fills the whole card with a neutral surface tone.
+   Flat sweep (§3): the old 300%-wide linear-gradient sweep is gone. The skeleton now
+   pulses its background-color between --ft-bg-surface and --ft-bg-hover, so it still
+   reads as "loading" with no gradient and no moving paint. Geometry (inset/box) is
+   unchanged — the artifact-thumb contract pins the card box, not this overlay. */
 .ft-artifact-card-thumb--skeleton {
   position: relative;
   background: var(--ft-bg-surface);
@@ -2232,23 +2590,18 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   content: '';
   position: absolute;
   inset: 0;
-  background: linear-gradient(
-    100deg,
-    var(--ft-bg-surface) 12%,
-    var(--ft-bg-hover) 34%,
-    var(--ft-bg-surface) 56%
-  );
-  background-size: 300% 100%;
-  animation: ft-card-thumb-shimmer 1.6s ease-in-out infinite;
+  background-color: var(--ft-bg-surface);
+  animation: ft-card-thumb-pulse 1.6s ease-in-out infinite;
 }
-@keyframes ft-card-thumb-shimmer {
-  from { background-position: 150% 0; }
-  to { background-position: -150% 0; }
+@keyframes ft-card-thumb-pulse {
+  0%,
+  100% { background-color: var(--ft-bg-surface); }
+  50% { background-color: var(--ft-bg-hover); }
 }
 @media (prefers-reduced-motion: reduce) {
   .ft-artifact-card-thumb--skeleton::after {
     animation: none;
-    background: none;
+    background-color: var(--ft-bg-surface);
   }
 }
 /* Image/PDF thumbnails (non-HTML artifacts) are REAL pixels: unlike the srcdoc faces
@@ -2459,7 +2812,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-flow-canvas .react-flow__controls {
   background: var(--ft-bg-elevated);
   border: var(--ft-border);
-  box-shadow: var(--ft-shadow-sm);
+  /* Flat sweep: was var(--ft-shadow-sm); the token is already `none`, but the literal
+     keeps the no-shadow rule grep-auditable. */
+  box-shadow: none;
 }
 .ft-flow-canvas .react-flow__controls-button {
   background: var(--ft-bg-elevated);
@@ -2497,12 +2852,14 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   display: flex;
   align-items: center;
   color: var(--ft-text-secondary);
-  font-size: 15px;
+  font-size: 13px;
   flex-shrink: 0;
 }
+/* Flat sweep (§3): section titles are one scale — 13px/600 — and the editor title is
+   a section title (it names the artifact filling the panel). Was 13px/500. */
 .ft-artifact-editor-title {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--ft-text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2921,7 +3278,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 
 .ft-pres-thumb-num {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ft-text-muted);
   margin-bottom: 4px;
   text-align: center;
@@ -2966,7 +3323,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   border-radius: var(--ft-radius-md);
   overflow: hidden;
   background: #000;
-  box-shadow: var(--ft-shadow-md);
+  /* Flat sweep: was var(--ft-shadow-md) (token already `none`); the stage frame keeps
+     its 1px border as the only edge. */
+  box-shadow: none;
 }
 [data-theme="light"] .ft-pres-stage-frame {
   border-color: rgba(0, 0, 0, 0.12);
@@ -3175,7 +3534,10 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .bp-sheet-style-btn:disabled{ opacity:0.45; }
 .bp-sheet-input:focus {
   border-color: var(--ft-focus);
-  box-shadow: var(--ft-focus-ring);
+  /* Flat sweep: the old `var(--ft-focus-ring)` box-shadow was the last non-none shadow
+     in the file. The focus cue is the border-color above (plus the surface flip), so
+     nothing is lost visually and no ring is drawn. */
+  box-shadow: none;
   background: var(--ft-bg-surface);
 }
 
@@ -3217,8 +3579,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   padding: 6px 10px;
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--ft-text-secondary);
   border-bottom: var(--ft-border);
 }
@@ -3282,8 +3644,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   padding: 6px 10px;
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--ft-text-secondary);
   border-bottom: var(--ft-border);
 }
@@ -3372,6 +3734,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 .ft-ask-user-title {
   font-size: 13px;
+  font-weight: 600;
   line-height: 1.45;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -3572,7 +3935,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 
 .ft-at-glyph {
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 700;
   line-height: 1;
 }
@@ -3767,9 +4130,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   align-self: stretch;
   max-width: 76%;
   margin-bottom: 6px;
-  font-size: 12.5px;
+  font-size: 12px;
   border: 1px solid var(--ft-border, rgba(0, 0, 0, 0.1));
-  border-radius: 8px;
+  border-radius: var(--ft-radius-sm);
   background: var(--ft-bg-subtle, rgba(0, 0, 0, 0.03));
   overflow: hidden;
 }
@@ -3817,7 +4180,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-tool-row-summary {
   margin-left: auto;
   color: var(--ft-text-muted, #888);
-  font-size: 11.5px;
+  font-size: 11px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -3841,7 +4204,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-tool-row-chevron {
   flex: none;
   color: var(--ft-text-muted, #888);
-  font-size: 10px;
+  font-size: 11px;
 }
 .ft-tool-row-detail {
   padding: 4px 10px 8px;
@@ -3858,7 +4221,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   background: var(--ft-bg-code, rgba(0, 0, 0, 0.05));
   border-radius: 6px;
   font-family: var(--ft-mono, 'Consolas', monospace);
-  font-size: 11.5px;
+  font-size: 11px;
   white-space: pre-wrap;
   word-break: break-all;
   max-height: 240px;
@@ -3881,12 +4244,12 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   border-radius: var(--ft-radius-pill, 999px);
   background: var(--ft-accent-muted, rgba(0, 0, 0, 0.06));
   color: var(--ft-text-secondary, #555);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.5;
   white-space: nowrap;
 }
 .ft-tool-row-cat > [aria-hidden='true'] {
-  font-size: 10px;
+  font-size: 11px;
   opacity: 0.85;
 }
 /* Mid-tone accents so the same value reads on both the dark and light theme. */
@@ -3924,7 +4287,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   background: var(--ft-accent-muted, rgba(0, 0, 0, 0.06));
   color: var(--ft-text-muted, #888);
   font-family: var(--ft-mono, 'Consolas', monospace);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.6;
 }
 
@@ -3941,7 +4304,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 
 /* Terminal status line; tinted by the row's own ok/fail state. */
 .ft-tool-row-status {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--ft-text-secondary, #555);
 }
 .ft-tool-row[data-state='ok'] .ft-tool-row-status {
@@ -3978,9 +4341,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   align-self: stretch;
   max-width: 76%;
   margin-bottom: 6px;
-  font-size: 12.5px;
+  font-size: 12px;
   border: 1px dashed var(--ft-border, rgba(0, 0, 0, 0.12));
-  border-radius: 8px;
+  border-radius: var(--ft-radius-sm);
   overflow: hidden;
 }
 .ft-reason-row-head {
@@ -4020,7 +4383,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 .ft-reason-row-chevron {
   flex: none;
-  font-size: 10px;
+  font-size: 11px;
 }
 .ft-reason-row-body {
   margin: 0;
@@ -4071,7 +4434,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   max-width: calc(100% - var(--ft-chat-min));
   border-left: none;
   border-right: var(--ft-border);
-  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.08);
+  box-shadow: none;
 }
 [dir='rtl'] .ft-output-overlay-handle {
   left: auto;
@@ -4289,7 +4652,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   line-height: 1.4;
   white-space: nowrap;
   pointer-events: none;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  /* Flat sweep: the tooltip already draws a 1px --ft-text-muted outline; the 12px
+     shadow underneath it is gone. */
+  box-shadow: none;
 }
 /* GitHub's own contribution tooltip has no caret; the bubble already sits 6px
    above the hovered cell and the cell gets a hover outline. */
@@ -4312,6 +4677,10 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   gap: 3px;
   flex: none;
 }
+/* Left at its shipped 10px: this label is mounted by TaskHeatmap, which lives on the
+   hero and ideas pages. Spec §3 scopes the type sweep to the non-hero surface (the
+   hero/ideas ramp is pinned by chat/heroAboveFold.selfcheck.mjs), and 10px was never
+   one of the ad-hoc 14/15/17px one-offs the sweep targets. */
 .ft-heatmap-legend-label {
   font-size: 10px;
 }

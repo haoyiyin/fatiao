@@ -1,9 +1,5 @@
 import type { ContextUsage } from '../types/session'
 
-/** 16px gauge geometry. r=6.5 → circumference ≈ 40.84. */
-export const RING_RADIUS = 6.5
-export const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
-
 export type RingLevel = 'idle' | 'ok' | 'warn' | 'over'
 
 export interface RingView {
@@ -13,8 +9,6 @@ export interface RingView {
   /** 0..n — may exceed 100 when the context outgrows a just-switched window. */
   percent: number
   level: RingLevel
-  /** stroke-dasharray length for the progress arc. */
-  dash: number
 }
 
 /**
@@ -29,7 +23,7 @@ export function contextRingView(
   selectedWindow?: number,
 ): RingView {
   const window = selectedWindow && selectedWindow > 0 ? selectedWindow : usage?.contextWindow ?? 0
-  if (window <= 0) return { window: 0, tokens: null, percent: 0, level: 'idle', dash: 0 }
+  if (window <= 0) return { window: 0, tokens: null, percent: 0, level: 'idle' }
   const tokens =
     typeof usage?.tokens === 'number' && Number.isFinite(usage.tokens) ? usage.tokens : null
   const percent = tokens === null ? 0 : (tokens / window) * 100
@@ -38,7 +32,6 @@ export function contextRingView(
     tokens,
     percent,
     level: tokens === null ? 'idle' : percent >= 90 ? 'over' : percent >= 70 ? 'warn' : 'ok',
-    dash: tokens === null ? 0 : Math.min(1, percent / 100) * RING_CIRCUMFERENCE,
   }
 }
 

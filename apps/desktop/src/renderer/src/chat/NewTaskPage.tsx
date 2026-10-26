@@ -1,11 +1,12 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { Button, Select, App } from 'antd'
-import { SendOutlined, PaperClipOutlined } from '@ant-design/icons'
+import { SendOutlined, PaperClipOutlined, StarOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
-import { ContextUsageRing } from './ContextUsageRing'
+import { ContextUsageBar } from './ContextUsageBar'
+import { ComposerSeatMenu } from './ComposerSeatMenu'
 import type { ModelOverride, Attachment, SessionPermissionMode } from '../types/session'
 import {
   FILL_COMPOSER_EVENT,
@@ -104,6 +105,9 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const { setLastPermissionMode } = useSettings()
   const { message: msg } = App.useApp()
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
+  // `+` seat menu open state lives in ComposerSeatMenu; mirrored here only to hide the
+  // inline `conversation.input.left` strip (visibility:hidden keeps its layout).
+  const [seatMenuOpen, setSeatMenuOpen] = useState(false)
 
   // ── Hero draft carrier: trailing debounce + max wait (§2) ─────────────────────
   // `pending` holds the newest text; the save at fire time writes THAT, never the
@@ -212,9 +216,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   }, [])
 
   // ── Plugin composer bridge (capability-gated: composer) ──
-  // NewTaskPage renders the conversation.input.left seat too (no active session
-  // yet), so it must subscribe to the same setDraft push as ChatComposer —
-  // otherwise a plugin writing the draft lands nowhere while this page shows.
+  // NewTaskPage renders the conversation.input.left seat too (it is now in the card's
+  // bottom toolbar row, not the deleted left rail), so it must subscribe to the same
+  // setDraft push as ChatComposer — otherwise a plugin writing the draft lands nowhere
+  // while this page shows.
   useEffect(() => {
     const offBridge = composerRegister({
       setDraft: (text: string) => {
@@ -444,78 +449,104 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
   const card = (
-        <div className="ft-composer-card">
-        <div className="ft-composer-top">
-        <div className="ft-composer-left-rail">
-            <div className="ft-composer-left-rail-slot">
-              <HostSlotOutlet
-                name="conversation.input.left"
-                owner={{ sessionId: store.activeSessionId, locale }}
-              />
-            </div>
-        </div>
-        <div className="ft-composer-main">
-          <div className="ft-composer-input-wrap">
-            <RefChipInput
-              ref={chipInputRef}
-              placeholder={t(locale, 'composer.placeholder')}
-              onTextChange={handleTextChange}
-              onAttachmentsChange={handleAttachmentsChange}
-              onSubmitKey={send}
+    <div className="ft-composer-card">
+      <div className="ft-composer-input-wrap">
+        <RefChipInput
+          ref={chipInputRef}
+          placeholder={t(locale, 'composer.placeholder')}
+          onTextChange={handleTextChange}
+          onAttachmentsChange={handleAttachmentsChange}
+          onSubmitKey={send}
+        />
+      </div>
+      {/* ONE bottom toolbar row, card width: + → attach → PermissionControls → the
+          inline left strip | model → the right strip → send */}
+      <div className="ft-composer-toolbar">
+        <div className="ft-composer-toolbar-left">
+          {/* `+`: ComposerSeatMenu owns the PlusOutlined trigger and its popover. */}
+          <ComposerSeatMenu
+            locale={locale}
+            sessionId={store.activeSessionId}
+            onOpenChange={setSeatMenuOpen}
+          />
+          <Button
+            type="text"
+            className="ft-composer-toolbar-btn ft-composer-upload-corner"
+            icon={<PaperClipOutlined />}
+            onClick={handleAttach}
+            title={t(locale, 'composer.upload')}
+            aria-label={t(locale, 'composer.upload')}
+          />
+          <PermissionControls
+            value={permissionMode}
+            locale={locale}
+            onChange={(cfg) => {
+              setPermissionMode(cfg)
+              setLastPermissionMode(cfg)
+            }}
+          />
+          {/* The left seat strip moved out of the deleted rail into this row:
+              `.ft-composer-inline-slots` IS the horizontal cap (App.css gives it the
+              same one-line overflow-x idiom the other capped seat wrappers use, so no
+              extra wrapper is emitted here). Opening the seat menu only flips the strip
+              to visibility:hidden: it stays mounted, so the toolbar does not reflow. */}
+          <div
+            className={`ft-composer-inline-slots${seatMenuOpen ? ' ft-composer-inline-slots-hidden' : ''}`}
+            style={seatMenuOpen ? { visibility: 'hidden' } : undefined}
+          >
+            <HostSlotOutlet
+              name="conversation.input.left"
+              owner={{ sessionId: store.activeSessionId, locale }}
             />
-            <Button type="text" className="ft-composer-send ft-composer-upload-corner" icon={<PaperClipOutlined />} onClick={handleAttach} title={t(locale, 'composer.upload')} aria-label={t(locale, 'composer.upload')} />
           </div>
         </div>
-        </div>
-        <div className="ft-composer-model-row">
-        <div className="ft-composer-bottom-left">
-            <PermissionControls
-              value={permissionMode}
-              locale={locale}
-              onChange={(cfg) => {
-                setPermissionMode(cfg)
-                setLastPermissionMode(cfg)
-              }}
-            />
-            <ProjectSelect value={projectPath} locale={locale} onChange={setProjectPath} />
-        </div>
-        <div className="ft-composer-bottom-right">
-          <ContextUsageRing
-            usage={store.sessions.find((s) => s.id === store.activeSessionId)?.contextUsage ?? null}
-            selectedWindow={options.find((o) => o.value === resolved)?.contextWindow}
-            locale={locale}
-          />
+        <div className="ft-composer-toolbar-right">
           {modelTaken ? (
             <HostSlotOutlet name="conversation.input.model" />
           ) : (
-          <Select
-            className="ft-composer-model"
-            size="small"
-            value={resolved}
-            onChange={(val) => {
-              if (isAddModelValue(val)) {
-                openSettingsModelPage()
-                return
+            <Select
+              className="ft-composer-model"
+              size="small"
+              value={resolved}
+              onChange={(val) => {
+                if (isAddModelValue(val)) {
+                  openSettingsModelPage()
+                  return
+                }
+                setModelVal(val)
+              }}
+              options={withAddModelRow(
+                options.map((o) => ({ label: o.label, value: o.value })),
+                t(locale, 'settings.model.add.mode.builtin'),
+              )}
+              // Same per-row icons as the ChatComposer picker (user requirement: every
+              // option gets an icon): star for a model, plus for the add-model row.
+              optionRender={(option) => (
+                <span className="ft-composer-option">
+                  <span className="ft-composer-option-icon" aria-hidden="true">
+                    {isAddModelValue(String(option.data.value)) ? <PlusOutlined /> : <StarOutlined />}
+                  </span>
+                  <span className="ft-composer-option-text">
+                    <span className="ft-composer-option-label">{option.label}</span>
+                  </span>
+                </span>
+              )}
+              placeholder={
+                options.length === 0
+                  ? t(locale, 'composer.model.noneConfigured')
+                  : t(locale, 'composer.model.placeholder')
               }
-              setModelVal(val)
-            }}
-            options={withAddModelRow(
-              options.map((o) => ({ label: o.label, value: o.value })),
-              t(locale, 'settings.model.add.mode.builtin'),
-            )}
-            placeholder={
-              options.length === 0
-                ? t(locale, 'composer.model.noneConfigured')
-                : t(locale, 'composer.model.placeholder')
-            }
-            // Never loading spinner here — antd Select loading steals caret from TextArea
-            // for the duration of modelAuth IPC (felt as "input locked for a while").
-            loading={false}
-            tabIndex={-1}
-            popupMatchSelectWidth={false}
-            variant="borderless"
-            popupClassName="ft-composer-model-dropdown"
-          />
+              // Never loading spinner here — antd Select loading steals caret from TextArea
+              // for the duration of modelAuth IPC (felt as "input locked for a while").
+              loading={false}
+              tabIndex={-1}
+              popupMatchSelectWidth={false}
+              variant="borderless"
+              popupClassName="ft-composer-model-dropdown"
+              // Star icon, explicit closing tag (see PermissionControls): a `/>` here
+              // would make source gates cut the <Select> tag short.
+              prefix={<StarOutlined></StarOutlined>}
+            />
           )}
           <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>
             <HostSlotOutlet name="conversation.input.right" />
@@ -530,8 +561,32 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             aria-label={t(locale, 'composer.send')}
           />
         </div>
-        </div>
       </div>
+    </div>
+  )
+
+  // The line UNDER the card: project folder on the left, context gauge on the right.
+  const outside = (
+    <div className="ft-composer-outside">
+      <div className="ft-composer-outside-left">
+        <ProjectSelect value={projectPath} locale={locale} onChange={setProjectPath} />
+      </div>
+      <div className="ft-composer-outside-right">
+        <ContextUsageBar
+          usage={store.sessions.find((s) => s.id === store.activeSessionId)?.contextUsage ?? null}
+          selectedWindow={options.find((o) => o.value === resolved)?.contextWindow}
+          locale={locale}
+        />
+      </div>
+    </div>
+  )
+
+  // The frame wrapper carries the card plus the outside line (position: relative).
+  const framed = (
+    <div className="ft-composer-frame">
+      {card}
+      {outside}
+    </div>
   )
 
   return (
@@ -541,7 +596,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         <p className="ft-hero-sub">{t(locale, 'hero.noSelection.sub')}</p>
       </div>
       <div className="ft-composer">
-
         <div className="ft-input-dock-scroll">
           <HostSlotOutlet
             name="conversation.input.dock"
@@ -570,12 +624,12 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             </div>
           </div>
           <div className="ft-slot-scroll-x">
-          <HostSlotOutlet name="conversation.composer.bar" />
-        </div>
+            <HostSlotOutlet name="conversation.composer.bar" />
+          </div>
           <HostSlotOutlet
             name="conversation.composer"
-            owner={{ children: card }}
-            opts={{ fallback: card, overlay: true }}
+            owner={{ children: framed }}
+            opts={{ fallback: framed, overlay: true }}
           />
         </div>
         <div className="ft-composer-dock-scroll">
