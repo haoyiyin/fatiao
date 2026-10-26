@@ -95,6 +95,7 @@ export type MessageKey =
   | 'hero.heatmap.dayOne'
   | 'hero.heatmap.none'
   | 'hero.heatmap.summary'
+  | 'hero.heatmap.summaryOne'
   | 'hero.heatmap.empty'
   | 'hero.heatmap.less'
   | 'hero.heatmap.more'
@@ -118,6 +119,7 @@ export type MessageKey =
   | 'activity.usage.artifacts'
   | 'activity.usage.browsed'
   | 'activity.event.requests'
+  | 'activity.event.requestOne'
   | 'activity.event.artifacts'
   | 'activity.artifact.missing'
   // 产物行的格式 / 状态文案：格式必须覆盖 schema.ts 的 ArtifactFormat 全 12 个成员，
@@ -593,6 +595,7 @@ const zh: Record<MessageKey, string> = {
   'hero.heatmap.dayOne': '{date} · 1 个任务',
   'hero.heatmap.none': '当天没有任务',
   'hero.heatmap.summary': '过去 {weeks} 周共 {total} 个任务 · {active} 天有记录 · 最长连续 {longest} 天',
+  'hero.heatmap.summaryOne': '过去 {weeks} 周共 1 个任务 · 1 天有记录 · 最长连续 {longest} 天',
   'hero.heatmap.empty': '还没有使用记录',
   'hero.heatmap.less': '少',
   'hero.heatmap.more': '多',
@@ -617,6 +620,7 @@ const zh: Record<MessageKey, string> = {
   'activity.kind.event': '事件',
   'activity.kind.artifact': '产物',
   'activity.event.requests': '{n} 次请求',
+  'activity.event.requestOne': '1 次请求',
   'activity.event.artifacts': '产出 {n} 份产物',
   'activity.artifact.missing': '已失效',
   // 产物格式：网页 / 图片 / PDF / 文档 / 表格 / 演示文稿 / 应用，其余一律「文件」。
@@ -1099,6 +1103,7 @@ const en: Record<MessageKey, string> = {
   'hero.heatmap.dayOne': '{date} · 1 task',
   'hero.heatmap.none': 'No tasks on this day',
   'hero.heatmap.summary': 'Last {weeks} weeks: {total} tasks · {active} active days · longest streak {longest} days',
+  'hero.heatmap.summaryOne': 'Last {weeks} weeks: 1 task · 1 active day · longest streak {longest} day',
   'hero.heatmap.empty': 'No activity yet',
   'hero.heatmap.less': 'Less',
   'hero.heatmap.more': 'More',
@@ -1122,6 +1127,7 @@ const en: Record<MessageKey, string> = {
   'activity.kind.event': 'Event',
   'activity.kind.artifact': 'Deliverables',
   'activity.event.requests': '{n} requests',
+  'activity.event.requestOne': '1 request',
   'activity.event.artifacts': '{n} deliverables',
   'activity.artifact.missing': 'Unavailable',
   'activity.artifact.format.file': 'File',
@@ -1738,6 +1744,36 @@ export function subscribeLocales(cb: () => void): () => void {
   return () => {
     localeListeners.delete(cb)
   }
+}
+
+// ── QA-1026 §5: singular/plural copy, without a plural engine ────────────────
+//
+// `activity.event.requests` ('{n} requests') rendered `1 requests`, and
+// `hero.heatmap.summary` rendered `1 tasks · 1 active days`. The plan's rule is
+// deliberately ONE line per call site — n === 1 picks the singular key — and
+// explicitly forbids an ICU/plural framework. These two selectors ARE that rule,
+// exported from here so both call sites (ActivityPage / TaskHeatmap, owned by
+// other lanes) resolve to the same key names instead of re-inventing them.
+//
+// `hero.heatmap.summaryOne` is selected only for the fully-singular sentence
+// (one task, one active day, one-day longest streak — a single task forces all
+// three), because that is the case the defect was measured on and the case where
+// a singular template is grammatical. Mixed counts (e.g. 5 tasks on 1 active day)
+// stay on the plural template: fixing every combination would need a plural
+// engine, which the plan rules out. Recorded as an open item in the lane report.
+export type RequestCountKey = 'activity.event.requestOne' | 'activity.event.requests'
+export function requestCountKey(n: number): RequestCountKey {
+  return n === 1 ? 'activity.event.requestOne' : 'activity.event.requests'
+}
+
+export type HeatmapSummaryKey = 'hero.heatmap.summaryOne' | 'hero.heatmap.summary'
+export function heatmapSummaryKey(counts: {
+  total: number
+  active: number
+  longest: number
+}): HeatmapSummaryKey {
+  const singular = counts.total === 1 && counts.active === 1 && counts.longest === 1
+  return singular ? 'hero.heatmap.summaryOne' : 'hero.heatmap.summary'
 }
 
 export function t(

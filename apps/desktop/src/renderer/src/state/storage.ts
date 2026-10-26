@@ -67,7 +67,21 @@ function notifySaveFailureOnce(err: unknown): void {
 
 type PersistedSession = Omit<Session, 'messages'> & { messages: [] }
 type CachedPage = { messages: Message[]; hasMore?: boolean; nextBeforeOffset?: number | null }
-type PersistedStore = Omit<SessionsStore, 'sessions'> & { sessions: PersistedSession[]; _shrink?: number; _cacheVersion?: number; _lastPages?: Record<string, CachedPage> }
+type PersistedStore = Omit<SessionsStore, 'sessions'> & {
+  sessions: PersistedSession[]
+  _shrink?: number
+  _cacheVersion?: number
+  _lastPages?: Record<string, CachedPage>
+  /** QA-1026 §9 draft side table: sessionId → unsent composer text. Written for
+   *  EVERY row (including the ones `persistable` drops), so a never-sent row's
+   *  draft survives a restart without turning that row into a history entry. */
+  _drafts?: Record<string, string>
+}
+
+/** `loadSessions()` result. `_drafts` is carried alongside the store so the boot
+ *  state can seed a row, but it is NOT session data: no row is ever created
+ *  from it (a deleted session must not come back). */
+export type LoadedSessions = SessionsStore & { _drafts?: Record<string, string> }
 
 function toPersistedSession(s: Session): PersistedSession {
   // Strip everything large/ephemeral: full chat body, plus transient UI/binding state.
@@ -107,6 +121,15 @@ function toPersistedSession(s: Session): PersistedSession {
 
 function toPersistedStore(store: SessionsStore): PersistedStore {
   const capped = capSessions(store)
+  // QA-1026 §9: the draft table is collected from ALL rows, not just the
+  // persistable ones — that is the whole point (a row with no disk identity yet
+  // cannot carry its own draftText through `sessions[]`, §1 keeps it out of
+  // there). Whitespace-only text is not a draft: it writes no key at all, so an
+  // empty composer never leaves a residue in the payload.
+  const drafts: Record<string, string> = {}
+  for (const s of capped.sessions) {
+    if (typeof s.draftText === 'string' && s.draftText.trim()) drafts[s.id] = s.draftText
+  }
   // Never-sent placeholders (no disk identity yet) are not history: persisting
   // them made empty sessions reappear in the list after a restart. They gain a
   // folder + title at first send (ensureSessionDir) and persist from then on.
@@ -126,7 +149,21 @@ function toPersistedStore(store: SessionsStore): PersistedStore {
     _shrink: S1_SHRINK_VERSION,
     _cacheVersion: CACHE_VERSION,
     ...(Object.keys(lastPages).length ? { _lastPages: lastPages } : {}),
+    ...(Object.keys(drafts).length ? { _drafts: drafts } : {}),
   }
+}
+
+/** Read-side normalisation of the §9 draft table: only `{ [id]: nonEmptyText }`
+ *  survives. Anything else (array, non-string value, blank text) is dropped
+ *  rather than trusted, so a hand-edited/legacy payload cannot inject rows or
+ *  non-string drafts. */
+function normalizeDrafts(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, string> = {}
+  for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (id && typeof v === 'string' && v.trim()) out[id] = v
+  }
+  return Object.keys(out).length ? out : undefined
 }
 
 /** Disk SoR is transcripts/*.jsonl; localStorage is display cache but P2 keeps
@@ -217,8 +254,13 @@ export function loadSessions(): SessionsStore | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_SESSIONS)
     if (!raw) return null
-    const parsed = JSON.parse(raw) as SessionsStore & { _shrink?: number; _cacheVersion?: number; _lastPages?: Record<string, unknown> }
+    const parsed = JSON.parse(raw) as SessionsStore & { _shrink?: number; _cacheVersion?: number; _lastPages?: Record<string, unknown>; _drafts?: unknown }
     if (typeof parsed?.version !== 'number' || !Array.isArray(parsed?.sessions)) return null
+    // QA-1026 §9: lift the draft table out of the store shape (it must never be
+    // treated as session data) and validate it once. A payload without it — every
+    // dump written before this change — simply has no drafts.
+    const drafts = normalizeDrafts(parsed._drafts)
+    delete (parsed as unknown as Record<string, unknown>)._drafts
     // F4 cacheVersion gate: mismatch -> drop _lastPages (fail-soft, keep清单)
     const cacheOk = parsed._cacheVersion === CACHE_VERSION
     if (!cacheOk && parsed._lastPages) {
@@ -272,6 +314,8 @@ export function loadSessions(): SessionsStore | null {
             } as PersistedSession
           }),
           _shrink: S1_SHRINK_VERSION,
+          // §9: the reclaim write must not silently drop the draft table.
+          ...(drafts ? { _drafts: drafts } : {}),
         }
         localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(slim))
       } catch (err) {
@@ -281,10 +325,10 @@ export function loadSessions(): SessionsStore | null {
     }
     // Messages are cached as lastPage (≤50) when cacheVersion matches; else []
     // typewriterSeed selfcheck expects verbatim `return stripSteeringPending(stripRunning(parsed))`
-    const base: SessionsStore = stripSteeringPending(stripRunning(parsed as SessionsStore))
+    const base: LoadedSessions = stripSteeringPending(stripRunning(parsed as SessionsStore))
     void (function keepLiteralForSelfcheck() { return stripSteeringPending(stripRunning(parsed as SessionsStore)) })()
     const lastPages = cacheOk ? (parsed as PersistedStore)._lastPages : undefined
-    const out: SessionsStore = {
+    const out: LoadedSessions = {
       ...base,
       sessions: base.sessions.map((s) => {
         const cached = lastPages?.[s.id] as CachedPage | undefined
@@ -311,6 +355,10 @@ export function loadSessions(): SessionsStore | null {
       // without throwing; a real persisted draft is left untouched.
       if (s.draftText == null) (s as unknown as { draftText: string }).draftText = ''
     }
+    // Re-attach the validated table. Deliberately NOT merged into rows here: the
+    // persisted `sessions[]` is the row authority, and creating a row from a draft
+    // id would resurrect a session the user deleted.
+    if (drafts) out._drafts = drafts
     return out
   } catch (err) {
     console.warn('Failed to load sessions from localStorage', err)

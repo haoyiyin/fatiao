@@ -77,11 +77,24 @@ check(
   prop("[dir='rtl'] .ft-heatmap-scroll", 'direction') === undefined,
   String(prop("[dir='rtl'] .ft-heatmap-scroll", 'direction')),
 )
-// the label strip keeps its physical gutter offset
+// QA-1026 §2: the weekday gutter is now a SIBLING of the scroller
+// (.ft-heatmap-gutter), so the label strip must NOT reserve its width again —
+// that 30px became a double offset once the gutter moved out. The gutter box
+// itself carries the width now (22px weekday box + 8px gap).
 check(
-  '.ft-heatmap-months keeps the 30px weekday-gutter offset',
-  prop('.ft-heatmap-months', 'margin-left') === '30px',
+  '.ft-heatmap-months does not reserve the gutter width (gutter is a sibling now)',
+  prop('.ft-heatmap-months', 'margin-left') === '0',
   String(prop('.ft-heatmap-months', 'margin-left')),
+)
+check(
+  '.ft-heatmap-gutter reserves 22px weekday box + 8px gap',
+  prop('.ft-heatmap-gutter', 'width') === '30px',
+  String(prop('.ft-heatmap-gutter', 'width')),
+)
+check(
+  '.ft-heatmap-weekdays inside the gutter has no extra right margin',
+  prop('.ft-heatmap-gutter .ft-heatmap-weekdays', 'margin-right') === '0',
+  String(prop('.ft-heatmap-gutter .ft-heatmap-weekdays', 'margin-right')),
 )
 
 // ── (2) the hero centres without clipping its top edge ───────────────────────

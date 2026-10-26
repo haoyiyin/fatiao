@@ -127,6 +127,40 @@ function promptTextOf(message: Message): string {
   return ''
 }
 
+/** What a prompt trace row contributes to its HEAD line. */
+export interface PromptHeadView {
+  /** Localized category label — the ONLY summary a COLLAPSED prompt row shows. */
+  category: string
+  /** Prompt subtype chip: expanded only (a collapsed row shows the label alone). */
+  kind: string | null
+  /** Bounded preview headline: expanded only. Never the preview body while collapsed. */
+  summary: string | null
+}
+
+/**
+ * QA-1026 §4 — the ONE collapse decision for a prompt trace row, extracted as a
+ * pure function so a plain-node selfcheck can assert it without rendering.
+ *
+ * The producer ships an already-redacted, byte-capped preview plus a headline
+ * clipped from its first line (`traceLabel`). A COLLAPSED row must not print
+ * that headline — the row is the category label alone — and the preview body
+ * plus the subtype appear only once the row is expanded.
+ */
+export function promptRowHead(input: {
+  locale: string
+  expanded: boolean
+  promptType?: string | null
+  traceLabel?: string | null
+}): PromptHeadView {
+  const category = pick(input.locale, CATEGORY_LABEL.prompt)
+  if (!input.expanded) return { category, kind: null, summary: null }
+  const kind =
+    typeof input.promptType === 'string' && input.promptType.length > 0 ? input.promptType : null
+  const summary =
+    typeof input.traceLabel === 'string' && input.traceLabel.length > 0 ? input.traceLabel : null
+  return { category, kind, summary }
+}
+
 /**
  * Tool-call stream row: one line per tool invocation with status icon,
  * running dots / ok / fail glyph, expandable args + result details.
@@ -168,6 +202,13 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
   const promptLabel = typeof message.traceLabel === 'string' ? message.traceLabel : ''
   const promptType =
     typeof message.promptType === 'string' && message.promptType.length > 0 ? message.promptType : ''
+  // QA-1026 §4: collapsed prompt rows carry NO text beyond the category label.
+  const promptHead = promptRowHead({
+    locale,
+    expanded: open,
+    promptType,
+    traceLabel: promptLabel,
+  })
   return (
     <div
       className="ft-tool-row"
@@ -186,7 +227,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
           <span aria-hidden="true">{CATEGORY_ICON[cat]}</span> {pick(locale, CATEGORY_LABEL[cat])}
         </span>
         <span className="ft-tool-row-name">{isAsk ? t(locale, 'chat.askTrace') : message.toolName}</span>
-        {promptType && <span className="ft-tool-row-kind">{promptType}</span>}
+        {promptHead.kind && <span className="ft-tool-row-kind">{promptHead.kind}</span>}
         {running ? (
           <span className="ft-tool-row-summary" aria-label={t(locale, 'chat.toolRunning')}>
             {t(locale, 'chat.toolRunning')}
@@ -199,9 +240,12 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
             </span>
           )
         ) : cat === 'prompt' ? (
-          promptLabel && (
+          // Collapsed ⇒ nothing here: the category label above IS the whole row.
+          // Expanded ⇒ the bounded headline rides beside the subtype; the full
+          // (still bounded) preview lives in the detail body behind `open`.
+          promptHead.summary !== null && (
             <span className="ft-tool-row-summary" title={promptLabel}>
-              {promptLabel}
+              {promptHead.summary}
             </span>
           )
         ) : ok === false && message.content ? (

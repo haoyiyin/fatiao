@@ -119,6 +119,24 @@ export interface SessionIndexEntry {
   title?: string
   /** When the first user message was sent. Display time; falls back to createdAt. */
   firstMessageAt?: number
+  /**
+   * Tooling-only materialization marker (attach-before-send).
+   *
+   * A folder + index row is sometimes created by something that is NOT the user:
+   * the todo pack's UI occupant calls `ensureSessionDir({sessionId})` on mount
+   * (resources/plugins/todo/todo-store.js), and so do `ingest.ts`,
+   * `uploadTarget.ts` and `subagent/backend.js`. They only need a directory to
+   * write their own file into; the call carries no firstMessage, so the entry has
+   * no history title. Those rows must never look like user history: a draft row
+   * is hidden from `listIndexEntries()` (and therefore from adopt + the sidebar)
+   * and is swept by `pruneEmptySessions()` once it is older than
+   * PRUNE_MIN_AGE_MS — exactly like a never-sent session.
+   *
+   * Cleared (deleted, not set to false) by the first materializing call that
+   * carries a firstMessage (`backfillIndexTitle`), by a transcript-derived title,
+   * and by `setSessionTitle` — those are the moments the row becomes history.
+   */
+  draft?: true
 }
 
 // ── Index ──
@@ -267,6 +285,20 @@ function titleFields(firstMessage?: string): { title?: string; firstMessageAt?: 
 }
 
 /**
+ * Fields for a brand-new index entry: a titled first send, or a tooling draft.
+ *
+ * The two are mutually exclusive by construction — `ensureSessionDir` with no
+ * firstMessage cannot invent a title, so such an entry is marked `draft: true`
+ * and stays out of history until the real send arrives (item 1 of the QA-1026
+ * §1 plan: "materialized for tooling" vs "user history").
+ */
+function newEntryFields(firstMessage?: string): Pick<SessionIndexEntry, 'title' | 'firstMessageAt' | 'draft'> {
+  const stamped = titleFields(firstMessage)
+  if (stamped.title) return stamped
+  return { draft: true }
+}
+
+/**
  * Record the title once, when the first real user message arrives.
  * Attach-only flows call ensureSessionDir with an empty firstMessage — they must
  * not stamp a title (that would make an unsent session look like history).
@@ -277,10 +309,22 @@ function backfillIndexTitle(sessionId: string, firstMessage?: string): void {
   try {
     const idx = loadIndex()
     const item = idx.items.find((it) => it.sessionId === sessionId)
-    if (!item || item.title) return
-    item.title = title
-    item.firstMessageAt = Date.now()
-    saveIndex(idx)
+    if (!item) return
+    let changed = false
+    // Title is write-once (a rename never loses to a later send) …
+    if (!item.title) {
+      item.title = title
+      item.firstMessageAt = Date.now()
+      changed = true
+    }
+    // … but the draft marker is always dropped here: this IS the first-send path
+    // (the attach-only call has no firstMessage and returns above), so the row
+    // is history from now on.
+    if (item.draft) {
+      delete item.draft
+      changed = true
+    }
+    if (changed) saveIndex(idx)
   } catch {
     // best-effort cache write; listIndexEntries also derives titles from transcripts
   }
@@ -615,7 +659,120 @@ export function pruneEmptySessions(now: number = Date.now()): { pruned: string[]
   return { pruned }
 }
 
+/**
+ * Steady-state draft sweep — the counterpart to the boot-only `pruneEmptySessions`.
+ *
+ * `pruneEmptySessions` runs once per boot, so before QA-1026 a long-running app
+ * accumulated one empty `New chat` row per `+` click forever (the plan's measured
+ * `after +#1..#3` growth). `session:listIndex` calls this before answering, which
+ * is a cheap idempotent point the renderer already hits on mount / adopt.
+ *
+ * Two deliberate differences from `pruneEmptySessions`:
+ *   · ONLY `draft` entries are considered. A user session that merely lacks a
+ *     title yet is never touched here — boot hygiene keeps owning that case.
+ *   · It does NOT tombstone. A draft was never a user session, so "delete is
+ *     final" does not apply; tombstoning would make the next send under the same
+ *     id materialize a DIFFERENT session (ensureSessionDir allocates a fresh id
+ *     for a tombstone), stranding the composer's row. Dropping row + folder is
+ *     enough: a later ensureSessionDir on the same id simply starts over.
+ *
+ * Safety: a draft younger than PRUNE_MIN_AGE_MS (or whose folder was written in
+ * that window) is left alone, and a draft whose folder holds real content — an
+ * upload, a transcript, non-empty ui-events — is kept exactly like the boot path.
+ */
+export function sweepDraftSessions(now: number = Date.now()): { pruned: string[] } {
+  const idx = loadIndex()
+  if (idx.items.length === 0) return { pruned: [] }
+  const pruned: string[] = []
+  const keep: SessionIndexEntry[] = []
+  for (const it of idx.items) {
+    if (it.draft !== true) {
+      keep.push(it)
+      continue
+    }
+    let drop = false
+    try {
+      const tooYoung = typeof it.createdAt !== 'number' || now - it.createdAt <= PRUNE_MIN_AGE_MS
+      if (!tooYoung) {
+        const abs = resolveEntryDirAbs(it)
+        // Legacy absolute relativeDir entries point into the user's own folder —
+        // never reach outside dataRoot/sessions (same jail as the boot prune).
+        if (existsSync(abs) && abs.startsWith(sessionsDir() + sep)) {
+          const entries = readdirSync(abs)
+          const onlyKnown = entries.every((e) => EMPTY_SESSION_ALLOWED.has(e))
+          const uiEvents = join(abs, 'ui-events.jsonl')
+          const uiEmpty = !existsSync(uiEvents) || readFileSync(uiEvents, 'utf-8').trim().length === 0
+          if (onlyKnown && !sessionHasTranscript(it) && uiEmpty) {
+            rmSync(abs, { recursive: true, force: true })
+            try {
+              const parent = resolve(abs, '..')
+              if (parent !== resolve(sessionsDir()) && readdirSync(parent).length === 0) rmSync(parent, { recursive: true, force: true })
+            } catch { /* parent busy / not inside root → keep */ }
+            drop = true
+          }
+        } else if (!existsSync(abs)) {
+          // Folder already gone → the row is a ghost draft; drop the row only.
+          drop = true
+        }
+      }
+    } catch {
+      // poisoned path / fs error → leave it alone (reconcileIndex owns ghosts)
+    }
+    if (drop) pruned.push(it.sessionId)
+    else keep.push(it)
+  }
+  if (pruned.length) {
+    // No tombstone: the ids stay reusable (see the doc comment above).
+    saveIndex({ version: idx.version, items: keep, deleted: idx.deleted ?? [] })
+  }
+  return { pruned }
+}
+
 // ── Public API ──
+
+/**
+ * History-shaped fields a `session:changed` broadcast may carry. `relativeDir` /
+ * `title` are what the renderer turns into a durable history row: `session/setDir`
+ * gives the session disk identity, and `isHistoryRow()` then answers "this is
+ * history" for every later render and every reload.
+ */
+export interface SessionChangedExtra {
+  relativeDir?: string
+  title?: string
+  permissionMode?: { approvals: 'auto' | 'skip' }
+}
+
+/**
+ * Pure: what a `session:changed` broadcast may still say about a DRAFT entry.
+ *
+ * `pluginRuntime`'s `ensureSessionDir` host service deliberately broadcasts
+ * `{relativeDir, title}` after materializing a session so pack runs (automation
+ * jobs, channel inbound) show up live in the left list. For a draft — the todo
+ * pack's mount-time `ensureSessionDir({sessionId})`, ingest, upload target,
+ * subagent — that broadcast is precisely what minted an empty `New chat` row
+ * when the user clicked `+` (QA-1026 §1). The decision lives here (pure, no
+ * Electron) and sessionIpc applies it at the single send choke point.
+ *
+ * `permissionMode` survives (live run state, not history). Non-draft entries and
+ * delete broadcasts pass through untouched.
+ */
+export function historyExtraFor(
+  isDraft: boolean,
+  deleted: boolean,
+  extra: SessionChangedExtra | undefined,
+): SessionChangedExtra | undefined {
+  if (!extra || deleted || !isDraft) return extra
+  return extra.permissionMode ? { permissionMode: extra.permissionMode } : undefined
+}
+
+/** True when this session is currently a tooling-only draft (never sent). */
+export function isDraftSession(sessionId: string): boolean {
+  try {
+    return getSessionEntry(sessionId)?.draft === true
+  } catch {
+    return false // unknown / poisoned id → never suppress a real broadcast
+  }
+}
 
 /** Look up an existing session by id. */
 /** Absolute session folder under dataRoot/sessions, or null if missing/poisoned. */
@@ -659,6 +816,15 @@ export function listExistingSessionIds(): Set<string> {
   const idx = loadIndex()
   const existing = new Set<string>()
   for (const item of idx.items) {
+    // NOTE: drafts are deliberately NOT skipped here. Two reasons:
+    //  · this is a read-only "does the folder exist?" probe and a draft's
+    //    folder really does exist;
+    //  · the renderer sends EVERY in-store id (including the `+` row it is
+    //    typing into) and prunes whatever comes back missing — reporting a live
+    //    draft missing would delete the row out from under the composer.
+    // Draft *visibility* is a different concern, handled at the read surfaces:
+    // listIndexEntries() / computeAdoptEntries() / isHistoryRow() / sidebarRows,
+    // plus the broadcast gate in sessionIpc.broadcastSessionChanged.
     if (sessionFolderExists(item)) existing.add(item.sessionId)
   }
   return existing
@@ -668,14 +834,17 @@ export function listIndexEntries(): SessionIndexEntry[] {
   const idx = loadIndex()
   let changed = false
   const items = idx.items.map((it) => {
-    if (it.title) return it
+    if (it.title && !it.draft) return it
     // Lazy title backfill for sessions written before titles were indexed:
     // derive from the transcript's first user message and cache it in the index.
-    const derived = firstUserMessageTitle(it)
+    const derived = it.title ? null : firstUserMessageTitle(it)
     if (!derived) return it
     changed = true
+    // A transcript IS a send: the row is history from now on, so the draft
+    // marker (written by the attach-only materialization) is dropped here too.
+    const { draft: _draft, ...rest } = it
     return {
-      ...it,
+      ...rest,
       title: derived.title,
       ...(derived.ts !== undefined ? { firstMessageAt: derived.ts } : {}),
     }
@@ -687,8 +856,10 @@ export function listIndexEntries(): SessionIndexEntry[] {
       // best-effort cache write; entries below are still correct
     }
   }
-  // Hide never-sent sessions (no title AND no transcript) — they are not history.
-  return items.filter((it) => Boolean(it.title) || sessionHasTranscript(it))
+  // Hide tooling drafts and never-sent sessions (no title AND no transcript) —
+  // they are not history. A draft entry is never surfaced, even if some future
+  // caller stamps a title on it without clearing the marker.
+  return items.filter((it) => !it.draft && (Boolean(it.title) || sessionHasTranscript(it)))
 }
 
 export function listDeletedIds(): Set<string> {
@@ -732,11 +903,15 @@ export function setSessionTitle(sessionId: string, title: string): SetSessionTit
   if (!item) throw new Error('session not found')
   if ((idx.deleted ?? []).includes(safe)) throw new Error('session not found')
   const previous = item.title
-  if (previous === normalized) {
+  if (previous === normalized && !item.draft) {
     return { changed: false, title: normalized, ...(previous !== undefined ? { previous } : {}) }
   }
   // Single-item mutation on a freshly loaded index: every other field survives.
   item.title = normalized
+  // A pack that names the session is declaring it visible (channel packs title
+  // their conversations); that is the same "this row is history" signal as the
+  // first send, so the tooling-only draft marker goes away.
+  if (item.draft) delete item.draft
   saveIndex(idx)
   return { changed: true, title: normalized, ...(previous !== undefined ? { previous } : {}) }
 }
@@ -864,7 +1039,7 @@ export function ensureSessionDir(
       createdDate,
       folderName: allocated,
       createdAt: Date.now(),
-      ...titleFields(firstMessage),
+      ...newEntryFields(firstMessage),
     }
     appendIndexEntry(entry)
     // Attach-before-send: staged uploads land in the session folder's uploads/.
@@ -891,7 +1066,7 @@ export function ensureSessionDir(
     createdDate,
     folderName: allocated,
     createdAt: Date.now(),
-    ...titleFields(firstMessage),
+    ...newEntryFields(firstMessage),
   }
   appendIndexEntry(entry)
 

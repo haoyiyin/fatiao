@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useReducer, useEffect, useRef, useState, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
-import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
+import { loadSessions, saveSessions, loadSettings, migratePermissionMode, type LoadedSessions } from './storage'
 import { isBackgroundSessionId } from './sessionCap'
 import { MAIN_CHAT_ID, MAIN_CHAT_TITLE, isMainChat, newSessionId } from './mainChat'
 import { projectSessionView } from '@fatiao/shared'
@@ -244,11 +244,52 @@ function ensureOrder(s: Session): TabEntry[] {
   ]
 }
 
-const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session => ({
+/**
+ * QA-1026 §6 — the title a REAL history row gets from its first user message.
+ *
+ * Same shape as `useAgentBridge.sessionRowTitle` / main's `sessionTitleFrom`:
+ * collapse whitespace, trim, cap at 60. It exists here because the pending label
+ * is no longer baked into `makeSession` (see below), so the "first send gives the
+ * row its name" step has to happen on the append that carries that message —
+ * otherwise an unsent row would keep the pending label forever in the live list
+ * (the index title only reaches the row on the next reload/adopt).
+ */
+export const MAX_SESSION_ROW_TITLE = 60
+export function sessionTitleFromMessage(text: unknown): string {
+  if (typeof text !== 'string') return ''
+  return text.replace(/\s+/g, ' ').trim().slice(0, MAX_SESSION_ROW_TITLE)
+}
+
+/** Wall-clock stamp for a first send that has no text (attachments only) — the
+ *  same `YYYYMMDDHHmmss` shape `useAgentBridge.sessionStampTitle` writes, so the
+ *  row and the index title agree. */
+export function sessionStampFromTime(ts: number): string {
+  const d = new Date(ts)
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+}
+
+/**
+ * QA-1026 §6 — a brand-new session carries NO title string.
+ *
+ * `makeSession` runs on the first render, i.e. BEFORE the plugin locale packs
+ * have registered their `hostLocales` overlays, so baking
+ * `t(loadSettings().locale, 'nav.newSession')` here froze the zh/en base value
+ * (literally `New chat`) into every unsent row and the ja/ko/ru/ar/vi/es/zh-hant
+ * UI never recovered. The pending label is resolved at RENDER time instead:
+ * `resolveSessionTitle()` in layout/LeftSidebar.tsx, where the overlays are
+ * guaranteed to be registered. Real history rows are unaffected:
+ * their title is written by the send/rename/adopt paths as before.
+ *
+ * `task.defaultTitle` (「新任务」) is the retired wording the old comment here
+ * mentioned; it is never written by this path — an empty title is what tells the
+ * sidebar (and `useAgentBridge`'s default-title match) that this row is unsent.
+ */
+/** Exported so `state/sessionTitleLocale.selfcheck.mjs` drives the REAL factory
+ *  (the pending label must stay un-baked) instead of a replica. */
+export const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session => ({
   id: id ?? newSessionId(),
-  // Pending row title = 「新建会话」/「New chat」. `task.defaultTitle` was 「新任务」,
-  // which put the retired "新建任务" wording in the sidebar for every unsent row.
-  title: t(loadSettings().locale, 'nav.newSession'),
+  title: '',
   createdAt: Date.now(),
   updatedAt: Date.now(),
   modelOverride: modelOverride ?? null,
@@ -284,22 +325,39 @@ const makeMainChatRow = (): Session => ({
  * Exported so `state/mainChatBoot.selfcheck.mjs` drives the REAL boot path.
  */
 export function createInitialState(): SessionsStore {
-  const loaded = loadSessions()
+  const loaded = loadSessions() as LoadedSessions | null
   if (!loaded) {
     return { ...defaultState, activeSessionId: MAIN_CHAT_ID, sessions: [makeMainChatRow()] }
   }
+  // QA-1026 §9: the main chat row usually has no disk identity on a fresh data
+  // root, so `sessions[]` cannot carry its draft (§1 keeps such rows out of the
+  // payload). The draft side table does. Lift it out of the loaded store — it is
+  // not session data and must not ride along in the reducer state — and re-seed
+  // ONLY the main chat row with it. Every other id is left untouched: those rows
+  // persist their own `draftText` behind a folder. A draft id with no row is
+  // never turned into a row (that would resurrect a deleted session).
+  const mainChatDraft = loaded._drafts?.[MAIN_CHAT_ID]
+  // `loaded` is a freshly parsed object owned by this call. Drop the side table
+  // before it is spread into the boot state: it is not session data and must not
+  // ride along in the reducer state.
+  delete loaded._drafts
   const sessions = dedupeSessionRows(loaded.sessions).map((s) => {
     return drainPendingToExistingAssistants({
       ...s,
       permissionMode: migratePermissionMode(s.permissionMode),
+      ...(isMainChat(s.id) && mainChatDraft ? { draftText: mainChatDraft } : {}),
     })
   })
   // 老缓存里没有主 chat 行（升级前的存储）⇒ 补一条插到最前；已有就原样保留，
   // 它承载的正是那份永久累积的上下文，绝不重复插入。
+  const hasMain = sessions.some((s) => isMainChat(s.id))
+  const withMain = hasMain
+    ? sessions
+    : [mainChatDraft ? { ...makeMainChatRow(), draftText: mainChatDraft } : makeMainChatRow(), ...sessions]
   return {
     ...loaded,
     activeSessionId: MAIN_CHAT_ID,
-    sessions: sessions.some((s) => isMainChat(s.id)) ? sessions : [makeMainChatRow(), ...sessions],
+    sessions: withMain,
   }
 }
 
@@ -464,11 +522,24 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       }
       return {
         ...state,
-        sessions: state.sessions.map((s) =>
-          s.id === action.sessionId
-            ? { ...s, updatedAt: action.silent ? s.updatedAt : now, messages: [...s.messages, action.message] }
-            : s
-        )
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          // QA-1026 §6: `makeSession` no longer bakes a title, so the FIRST user
+          // message is what names the row (same normalisation as the sidebar row /
+          // the index title). Without this an unsent row would keep the pending
+          // label until the next reload re-adopted the on-disk title. A row that
+          // already has a title (persisted / renamed / adopted) is never touched.
+          const firstSendTitle =
+            s.title === '' && m.role === 'user'
+              ? sessionTitleFromMessage(m.content) || (m.attachments?.length ? sessionStampFromTime(now) : '')
+              : ''
+          return {
+            ...s,
+            ...(firstSendTitle ? { title: firstSendTitle } : {}),
+            updatedAt: action.silent ? s.updatedAt : now,
+            messages: [...s.messages, action.message],
+          }
+        }),
       }
     }
     case 'message/update': {

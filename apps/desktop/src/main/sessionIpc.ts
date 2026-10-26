@@ -16,6 +16,9 @@ import {
   listDeletedIds,
   dropStagedUpload,
   pruneStagedUploads,
+  sweepDraftSessions,
+  historyExtraFor,
+  isDraftSession,
   scheduleSessionDirCleanup,
   setSessionTitle,
 } from './session/store'
@@ -316,17 +319,30 @@ interface GetDirValue {
 let getMainWindowFn: (() => BrowserWindow | null) | null = null
 const uploadedSources = new Map<string, Map<string, UploadValue>>()
 
+/**
+ * History-shaped fields a `session:changed` broadcast may carry (QA-1026 §1).
+ * The DRAFT decision itself lives in `session/store.ts#historyExtraFor` (pure,
+ * unit-tested in plain node); this is only the transport shape.
+ */
+export type SessionChangedExtra = import('./session/store').SessionChangedExtra
+
 export function broadcastSessionChanged(
   sessionId: string,
   deleted = false,
-  extra?: { relativeDir?: string; title?: string; permissionMode?: { approvals: 'auto' | 'skip' } },
+  extra?: SessionChangedExtra,
 ): void {
+  // A draft entry is "materialized for tooling", not user history (QA-1026 §1).
+  // pluginRuntime's ensureSessionDir service broadcasts {relativeDir, title} so
+  // pack runs are visible live — for a draft that is exactly the bug. Decide at
+  // this single choke point so no caller can mint a `New chat` row from a folder
+  // that a pack asked for on mount.
+  const effective = extra && !deleted ? historyExtraFor(isDraftSession(sessionId), false, extra) : extra
   getMainWindowFn?.()?.webContents.send('session:changed', {
     sessionId,
     ...(deleted ? { deleted: true } : {}),
-    ...(extra?.relativeDir ? { relativeDir: extra.relativeDir } : {}),
-    ...(extra?.title ? { title: extra.title } : {}),
-    ...(extra?.permissionMode ? { permissionMode: extra.permissionMode } : {}),
+    ...(effective?.relativeDir ? { relativeDir: effective.relativeDir } : {}),
+    ...(effective?.title ? { title: effective.title } : {}),
+    ...(effective?.permissionMode ? { permissionMode: effective.permissionMode } : {}),
   })
 }
 
@@ -511,10 +527,25 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
   })
 
   // Adopt: index entries the renderer is missing. Read-only, never adopts orphans.
+  // The steady-state draft sweep rides here (QA-1026 §1.3): this handler already
+  // runs once per renderer mount (and the boot pull-reconcile), it is idempotent,
+  // and it is the cheapest place that sees the index anyway — so tooling-only
+  // draft entries converge (folder + entry + tombstone) DURING a long session,
+  // instead of only at the next restart (pruneEmptySessions used to be boot-only,
+  // so an all-day run accumulated one empty "New chat" row per `+` forever).
+  // The 10-minute grace window inside pruneEmptySessions still protects a draft
+  // that is being typed in right now.
   ipcMain.handle('session:listIndex', async (e): Promise<Result<{ entries: unknown[]; deleted: string[] }>> => {
     try {
       if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
         return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      }
+      try {
+        const swept = sweepDraftSessions().pruned
+        if (swept.length > 0) console.log(`[session:listIndex] swept ${swept.length} draft session(s): ${swept.join(', ')}`)
+      } catch (err) {
+        // Hygiene must never fail the list call.
+        console.warn('[session:listIndex] draft sweep failed:', err)
       }
       return success({ entries: listIndexEntries(), deleted: [...listDeletedIds()] })
     } catch (err) {

@@ -31,6 +31,13 @@ export interface AdoptIndexEntry {
   /** When the first user message was sent (display/sort time). */
   firstMessageAt?: number
   projectPath?: string
+  /**
+   * Tooling-only materialization (main/session/store.ts `SessionIndexEntry.draft`).
+   * Written when something that is NOT the user needed a folder (the todo pack's
+   * mount-time `ensureSessionDir({sessionId})`, ingest, upload target, subagent).
+   * Such a row is never history: adopt must skip it (QA-1026 §1).
+   */
+  draft?: boolean
 }
 
 /**
@@ -54,9 +61,22 @@ export interface AdoptOpen {
  * History row = a session the user actually sent something in (disk identity
  * from the first send, or at least one message). A pristine "新建任务"
  * placeholder — attach-only, never sent — must not appear in the list.
+ *
+ * `draft` is the explicit tooling-materialization flag from the index
+ * (main/session/store.ts): a folder was created because a pack needed a place
+ * to write, not because the user sent anything. Such a row is NEVER history,
+ * whatever disk identity it carries — that is the whole point of the marker
+ * (QA-1026 §1: `+` must not add a "New chat" row just because the todo pack
+ * materialized the folder).
  */
-export function isHistoryRow(s: { sessionDir?: string | null; folderName?: string | null; messages?: readonly unknown[] } | null | undefined): boolean {
+export function isHistoryRow(s: {
+  sessionDir?: string | null
+  folderName?: string | null
+  messages?: readonly unknown[]
+  draft?: boolean | null
+} | null | undefined): boolean {
   if (!s || typeof s !== 'object') return false
+  if (s.draft === true) return false
   if (s.sessionDir || s.folderName) return true
   return Array.isArray(s.messages) ? s.messages.length > 0 : false
 }
@@ -111,6 +131,12 @@ export function adoptEntryToOpen(e: AdoptIndexEntry): AdoptOpen {
  * Pure adopt decision — which index entries should be copied into renderer list.
  * Inputs are all trusted strings; invalid ids are skipped (never crash).
  * Order = input order (stable). Caller may sort by createdAt if needed.
+ *
+ * A `draft` entry (tooling-only materialization) is never adopted: it has no
+ * history title, and adopting it would recreate the exact "clicking + adds an
+ * empty `New chat` row" bug on every boot (QA-1026 §1). The main store already
+ * hides drafts from `listIndexEntries()`; this second gate keeps the rule even
+ * if a future caller hands the raw index over.
  */
 export function computeAdoptEntries(
   localIds: ReadonlySet<string>,
@@ -127,6 +153,7 @@ export function computeAdoptEntries(
     if (typeof id !== 'string' || id.length === 0) continue
     if (seen.has(id)) continue
     seen.add(id)
+    if ((e as AdoptIndexEntry).draft === true) continue
     if (localIds.has(id)) continue
     if (deleted.has(id)) continue
     if (isAutoSessionId(id)) continue

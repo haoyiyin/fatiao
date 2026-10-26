@@ -27,6 +27,9 @@
  * 取数：三路各自独立（Promise.all + 各自 ok 标记），一路坏不拖累其它两路，只点亮
  * `activity.loadError` 的 warning Alert。坏数据/缺 API 都不 throw、不白屏。
  *
+ * QA-1026 §3：外层信封**三种形状都吃**（`{ok,value:{items}}` / `{ok,value:[...]}` / 裸数组），
+ * 行内 ts 允许数字字符串；非空 payload 被 map 全丢掉时打 `console.warn` 留痕。
+ *
  * 样式只用现有 CSS 变量 + 行内 style（不新建 css 文件 —— App.css 不归本 lane）。
  */
 import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent } from 'react'
@@ -109,9 +112,10 @@ interface ArtifactRow {
 /** 一路 IPC 的取数结果：ok=false 表示这一路读失败（形状不对/抛错/ok:false）。 */
 type ReadResult<T> = { ok: boolean; rows: T[] }
 
-/** preload 的 Result 形状（本仓没有共享导出，按形状读）。 */
-type ResultLike = { ok?: boolean; value?: { items?: unknown } }
+/** preload 的 Result 形状（本仓没有共享导出，按形状读）。`value` 有三种可能形态。 */
+type ResultLike = { ok?: boolean; value?: unknown }
 
+/* @activity-rows-pure-start —— 取数/映射的纯函数（activityRows.selfcheck 直接从源码里抠出来跑）*/
 function str(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
@@ -120,23 +124,57 @@ function optStr(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
-function isFiniteNum(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value)
+/**
+ * 数字 / 「数字字符串」⇒ 有限数；其余（undefined / null / 空串 / 布尔 / 对象）⇒ null。
+ *
+ * 为什么要有「数字字符串」这一支：ts 走 IPC 时可能被序列化成字符串（真机 mac/arm 上
+ * `activityApprovals` 的 decisions[].ts 就是这样）。旧代码用「typeof === 'number' &&
+ * Number.isFinite」一刀切把这种行整条丢掉 —— 审批档因此渲染成 0 行。这里只放宽「同一个
+ * 值的两种表示」，不放宽「这个值到底存不存在」。
+ */
+function num(value: unknown): number | null {
+  const n =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value)
+        : Number.NaN
+  return Number.isFinite(n) ? n : null
 }
 
 function count(value: unknown): number {
-  return isFiniteNum(value) ? Math.max(0, Math.floor(value)) : 0
+  const n = num(value)
+  return n === null ? 0 : Math.max(0, Math.floor(n))
 }
 
 /**
- * Result<unknown> ⇒ 原始行数组。ok:false / 非对象 / items 非数组都算「这一路失败」，
- * 返回 ok:false + 空数组（页面既不崩，也不当成功）。
+ * Result<unknown> ⇒ 原始行数组。三种信封形状都吃（与 `SessionContext.tsx:1751` 里
+ * `artifactList` 已经在做的 `Array.isArray(res) ? res : res.ok ? res.value : []` 同一条规则）：
+ *
+ *   ① `{ ok: true, value: { items: [...] } }` ← 本仓 IPC 信封（activityIpc 的 success({items})）
+ *   ② `{ ok: true, value: [...] }`           ← 薄 preload / 老封装，value 直接是数组
+ *   ③ `[...]`（裸数组）                       ← harness mock / 直接 resolve 数组的老 preload
+ *
+ * `ok: false` / 非对象 / 认不出形状 ⇒ 仍然算「这一路失败」（`ok: false` + 空数组）。
+ * 放宽的只是**外层信封**，行级校验（每一条自己过 map）一点没动。之前只认 ①，于是 ②③
+ * 被静默折成 `{ok:false}` —— 页面既不显示行，也拿不到任何提示。
  */
 function unwrapRows(res: unknown): { ok: boolean; rows: Record<string, unknown>[] } {
   const r = (res ?? null) as ResultLike | null
-  if (!r || r.ok !== true || !Array.isArray(r.value?.items)) return { ok: false, rows: [] }
+  let items: unknown = null
+  if (Array.isArray(r)) {
+    items = r
+  } else if (r && typeof r === 'object') {
+    if (r.ok !== true) return { ok: false, rows: [] }
+    const value = (r as { value?: unknown }).value
+    if (Array.isArray(value)) items = value
+    else if (value && typeof value === 'object' && Array.isArray((value as { items?: unknown }).items)) {
+      items = (value as { items: unknown }).items
+    }
+  }
+  if (!Array.isArray(items)) return { ok: false, rows: [] }
   const rows: Record<string, unknown>[] = []
-  for (const it of r.value!.items as unknown[]) {
+  for (const it of items as unknown[]) {
     if (it && typeof it === 'object' && !Array.isArray(it)) rows.push(it as Record<string, unknown>)
   }
   return { ok: true, rows }
@@ -144,14 +182,15 @@ function unwrapRows(res: unknown): { ok: boolean; rows: Record<string, unknown>[
 
 /** 记录行 ⇒ EventRow。没有 sessionId 的行丢掉（它是产物归属/事件标识的一部分）。 */
 function toEventRow(row: Record<string, unknown>): EventRow | null {
-  if (!isFiniteNum(row.ts)) return null
+  const ts = num(row.ts)
+  if (ts === null) return null
   const sessionId = str(row.sessionId)
   if (!sessionId) return null
   const summary = str(row.summary)
   if (summary.length === 0) return null
   return {
-    id: optStr(row.id) ?? `event:${sessionId}:${row.ts}`,
-    ts: row.ts,
+    id: optStr(row.id) ?? `event:${sessionId}:${ts}`,
+    ts,
     sessionId,
     title: str(row.title),
     summary,
@@ -161,7 +200,15 @@ function toEventRow(row: Record<string, unknown>): EventRow | null {
   }
 }
 
-/** decisions[] 的形状校验：三条键都得对，坏的一条就丢（宁可少一句，也不半句）。 */
+/**
+ * decisions[] ⇒ 展开后的决策清单。
+ *
+ * 旧规则是「ts 不是有限数字 **或** title 是空 ⇒ 整条丢掉」，于是跨 IPC 序列化成字符串的
+ * `ts` 会把**每一条**都丢掉，组的 decisions 变空（`grouped:false` 的兜底也不会触发，因为
+ * raw 确实是数组）。新规则只丢「真正不可用的行」（不是对象）：
+ *   · ts 用 `num()` 强转，拿不到就退回组的时间戳（时间不精确，胜过整条消失）；
+ *   · title 空着**留在原地**，由调用侧用组标题兜一句（`toApprovalRow` 里补）。
+ */
 function toDecisions(
   raw: unknown,
   fallbackTs: number,
@@ -173,11 +220,19 @@ function toDecisions(
   for (const d of raw) {
     if (!d || typeof d !== 'object' || Array.isArray(d)) continue
     const o = d as Record<string, unknown>
-    const title = str(o.title)
-    if (!isFiniteNum(o.ts) || title.length === 0) continue
-    out.push({ ts: o.ts, title, allow: o.allow === true })
+    const ts = num(o.ts)
+    out.push({ ts: ts === null ? fallbackTs : ts, title: str(o.title), allow: o.allow === true })
   }
   return out
+}
+
+/**
+ * 组标题的兜底：主进程一定给 `title`；这一句只在它缺失/脏的时候顶上，保证「行在、句子短」
+ * 而不是整行消失。复用现成的中性句 `activity.approval.groupTitleMixed`，不新增文案键。
+ */
+function fallbackApprovalTitle(n: number, locale: string): string {
+  const k = Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 1
+  return t(locale, 'activity.approval.groupTitleMixed', { n: k })
 }
 
 /**
@@ -193,24 +248,34 @@ function fallbackDetail(allowCount: number, denyCount: number, locale: string): 
 }
 
 /**
- * 审批行 ⇒ ApprovalRow。ts 不是有限数字、或没有可读 title ⇒ 丢行：主进程已经
- * 把文案算好了（含聚合），这里**不**重新实现一遍（那条规则只许有一个实现点）。
+ * 审批行 ⇒ ApprovalRow。主进程已经把文案算好了（含聚合），这里**不**重新实现一遍
+ * （那条规则只许有一个实现点）。
+ *
+ * 丢行只留给「真的不能用」：ts 连 `Number()` 都得不到。title 缺失 / decisions 里 ts 是
+ * 字符串都**不**丢行 —— 前者用中性句兜底，后者退回组时间戳，结果是「行在、句子变短」
+ * 而不是整行消失（真机上审批档渲染成 0 行就是这个原因）。
  * `grouped:false` 的老形状（无 decisions/无计数）退化成「一条决策」也照常显示。
  */
 function toApprovalRow(row: Record<string, unknown>, locale: string): ApprovalRow | null {
-  if (!isFiniteNum(row.ts)) return null
-  const title = str(row.title)
-  if (title.length === 0) return null
-  const decisions = toDecisions(row.decisions, row.ts, title, row.allow === true)
+  // ts 强转（跨 IPC 可能是字符串）；**只有**连数字都得不到的行才丢 —— 主进程一定写了 ts，
+  // 拿不到就说明这一行真的不能用。
+  const ts = num(row.ts)
+  if (ts === null) return null
+  const rawTitle = str(row.title)
+  const decisions0 = toDecisions(row.decisions, ts, rawTitle, row.allow === true)
+  // 组标题缺失 ⇒ 用中性句顶上（行保留，句子变短），再把空 title 的决策句补成组标题。
+  const title = rawTitle.length > 0 ? rawTitle : fallbackApprovalTitle(decisions0.length, locale)
+  const decisions = decisions0.map((d) => (d.title.length > 0 ? d : { ...d, title }))
   const allowFromDecisions = decisions.filter((d) => d.allow).length
-  const allowCount = isFiniteNum(row.allowCount) ? count(row.allowCount) : allowFromDecisions
-  const denyCount = isFiniteNum(row.denyCount) ? count(row.denyCount) : Math.max(0, decisions.length - allowFromDecisions)
+  const allowCount = num(row.allowCount) !== null ? count(row.allowCount) : allowFromDecisions
+  const denyCount =
+    num(row.denyCount) !== null ? count(row.denyCount) : Math.max(0, decisions.length - allowFromDecisions)
   const sessionId = optStr(row.sessionId)
   const runId = optStr(row.runId)
   const risk = optStr(row.risk)
   return {
-    id: optStr(row.id) ?? `approval:${row.ts}`,
-    ts: row.ts,
+    id: optStr(row.id) ?? `approval:${ts}`,
+    ts,
     allowCount,
     denyCount,
     title,
@@ -227,7 +292,8 @@ function toApprovalRow(row: Record<string, unknown>, locale: string): ApprovalRo
  * 死链（宁可少一次点击，也不能点到不存在的产物）。
  */
 function toArtifactRow(row: Record<string, unknown>): ArtifactRow | null {
-  if (!isFiniteNum(row.ts)) return null
+  const ts = num(row.ts)
+  if (ts === null) return null
   const artifactId = str(row.artifactId)
   const sessionId = str(row.sessionId)
   if (!artifactId || !sessionId) return null
@@ -238,15 +304,21 @@ function toArtifactRow(row: Record<string, unknown>): ArtifactRow | null {
     title: str(row.title),
     format: str(row.format),
     status: str(row.status),
-    ts: row.ts,
+    ts,
     exists: row.exists === true,
   }
 }
 
-/** 拉一路数据；抛错/超时都收敛成 ok:false，绝不把 reject 漏出 effect。 */
+/**
+ * 拉一路数据；抛错/超时都收敛成 ok:false，绝不把 reject 漏出 effect。
+ *
+ * `label` 只用于诊断：**非空 payload 被 map 全丢掉**时打一条 `console.warn` —— 这正是
+ * 「IPC 说 ok:true n:2、页面却 0 行」在真机上最难查的那种静默归零，日志里必须留痕。
+ */
 async function readActivity<T>(
   call: () => Promise<unknown>,
   map: (row: Record<string, unknown>) => T | null,
+  label = 'activity',
 ): Promise<ReadResult<T>> {
   try {
     const { ok, rows } = unwrapRows(await call())
@@ -256,11 +328,29 @@ async function readActivity<T>(
       const mapped = map(row)
       if (mapped !== null) out.push(mapped)
     }
+    if (out.length === 0 && rows.length > 0) {
+      console.warn(
+        `[activity] ${label}: ${rows.length} row(s) arrived from IPC but every row was dropped by the row mapper`,
+        rows[0],
+      )
+    }
     return { ok: true, rows: out }
-  } catch {
+  } catch (err) {
+    console.warn(`[activity] ${label}: read failed`, err)
     return { ok: false, rows: [] }
   }
 }
+
+/**
+ * 事件行「请求数」的文案键：**只有 n === 1 走单数键**，其余（含 0 / 2 / 3…）走复数键。
+ * 不做复数引擎（那是过度设计），两条键 + 这一处判断就是全部规则。
+ *
+ * 单数键 `activity.event.requestOne` 由 lane D 在 i18n.ts 里定义（本 lane 不改 i18n）。
+ */
+function requestCountKey(n: number): string {
+  return n === 1 ? 'activity.event.requestOne' : 'activity.event.requests'
+}
+/* @activity-rows-pure-end */
 
 /**
  * zh*（zh、zh-hant、zh-CN…）一律按 zh-CN 出日期，其余照传。
@@ -555,9 +645,13 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
     void (async () => {
       const api = window.api
       const [us, ap, ar] = await Promise.all([
-        readActivity(() => api.activityUsage({ locale }), toEventRow),
-        readActivity(() => api.activityApprovals({ locale }), (row) => toApprovalRow(row, locale)),
-        readActivity(() => api.activityArtifacts(), toArtifactRow),
+        readActivity(() => api.activityUsage({ locale }), toEventRow, 'activityUsage'),
+        readActivity(
+          () => api.activityApprovals({ locale }),
+          (row) => toApprovalRow(row, locale),
+          'activityApprovals',
+        ),
+        readActivity(() => api.activityArtifacts(), toArtifactRow, 'activityArtifacts'),
       ])
       if (!alive) return
       setEvents(us.rows)
@@ -614,7 +708,10 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
 
   /** 记录行：title = 主进程出的成品句子；subtitle = 计数（请求数 / 产物数）。 */
   const renderEventRow = (row: EventRow, key: string): JSX.Element => {
-    const parts = [t(locale, 'activity.event.requests', { n: row.messageCount })]
+    // n === 1 走单数键（`1 request` / `1 次请求`），其余走复数键 —— 就这一条规则。
+    const parts = [
+      t(locale, requestCountKey(row.messageCount), { n: row.messageCount }),
+    ]
     if (row.artifactCount > 0) parts.push(t(locale, 'activity.event.artifacts', { n: row.artifactCount }))
     return (
       <FeedRow

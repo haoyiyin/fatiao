@@ -18,7 +18,7 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { MAIN_CHAT_ID, newSessionId } from '../state/mainChat'
 import { buildSidebarRows } from '../state/sidebarRows'
-import { t } from '../i18n/i18n'
+import { subscribeLocales, t } from '../i18n/i18n'
 import { isComposerFocusSuppressed, requestComposerFocus, setComposerFocusSuppressed } from '../chat/composerFocus'
 import logo from '../assets/logo.png'
 import { HostSlotOutlet } from '../slots/SlotHost'
@@ -44,6 +44,22 @@ export function nextDeleteConfirmId(current: string | null, event: DeleteConfirm
     case 'delete-start':
     case 'delete-finished': return null
   }
+}
+
+/**
+ * QA-1026 §6 — the ONE pending-row label rule, extracted as a pure function so
+ * `state/sessionTitleLocale.selfcheck.mjs` can drive it in plain node.
+ *
+ * A session that has never been sent carries `title: ''` (see
+ * `makeSession()` in state/SessionContext.tsx): the label is resolved HERE, at
+ * render time, where the plugin locale packs' `hostLocales` overlays are
+ * guaranteed to be registered. Baking the string at session-create time froze
+ * the zh/en base value (`New chat`) into the row for ja/ko/ru/ar/vi/es/zh-hant.
+ * A real (persisted / renamed / first-message) title always wins verbatim.
+ */
+export function resolveSessionTitle(title: string | null | undefined, locale: string): string {
+  const raw = typeof title === 'string' ? title : ''
+  return raw.length > 0 ? raw : t(locale, 'nav.newSession')
 }
 
 interface LeftSidebarProps {
@@ -110,7 +126,17 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   // 侧栏会话列表的筛选/排序全部交给纯函数 state/sidebarRows（spec §3 A6）：主 chat 单独
   // 返回、不进列表；auto_sess_* 与未发送草稿不进列表；plugin_sess_* 截断后排在最后。
   // 可见集合与原内联实现一致，只是行内渲染仍拿 Session。
-  const { rows: sessions } = buildSidebarRows(store.sessions, { activeSessionId: store.activeSessionId })
+  const { rows: sidebarRows } = buildSidebarRows(store.sessions, { activeSessionId: store.activeSessionId })
+  // QA-1026 §6: pending rows have no title of their own, so the label is resolved
+  // per render (never stored). The row element below still renders the raw
+  // `{s.title}` of this projection — no JS truncation, the CSS ellipsis is the cap.
+  const sessions = sidebarRows.map((s) => ({ ...s, title: resolveSessionTitle(s.title, locale) }))
+
+  // …and because the locale packs register AFTER the first paint, repaint when an
+  // overlay lands: otherwise a ja/ko/ru/ar/vi/es/zh-hant user keeps seeing the
+  // English fallback until some unrelated state change happens to re-render.
+  const [, setLocaleTick] = useState(0)
+  useEffect(() => subscribeLocales(() => setLocaleTick((v) => v + 1)), [])
 
   /**
    * Composer 聚焦序列：点击后焦点会留在侧栏控件上，必须先 blur 再显式要求 composer

@@ -13,6 +13,95 @@ let cachedEntries: HeatmapEntry[] | null = null
 const PITCH = 20
 /** Cell box in px — MUST match .ft-heatmap-cell width. */
 const CELL = 16
+/** Weekday-gutter width in px — MUST match `.ft-heatmap-weekdays` (22px) + its 8px gap,
+ *  i.e. the width of `.ft-heatmap-gutter` in App.css. */
+export const GUTTER = 22 + 8
+
+/**
+ * Where the weekday gutter lives relative to `.ft-heatmap-scroll`.
+ *
+ * `inside-scroller` is the layout that shipped and broke: the gutter column was the
+ * first child of `.ft-heatmap-body`, so it travelled with the grid. Because the
+ * scroller mounts pinned to the newest week (`newestScrollLeft`, 1086px of content in
+ * a 446..926px viewport) the gutter's left edge landed at x=-343/-233/-109 and the
+ * whole axis sat outside the panel at 800x560 / 900x670 / 1024x640.
+ */
+export type GutterNesting = 'inside-scroller' | 'sibling-of-scroller'
+
+export interface HeatmapGutterInput {
+  /** `.ft-heatmap` border-box left edge, window coordinates. */
+  cardX: number
+  /** `.ft-heatmap` padding-left. */
+  paddingLeft: number
+  /** Weekday gutter width (`GUTTER`). */
+  gutterWidth: number
+  /** `.ft-heatmap-months` margin-left as it is APPLIED inside the scroller. */
+  monthMarginLeft: number
+  /** `.ft-heatmap-scroll` scrollLeft (negative under RTL). */
+  scrollLeft: number
+  nesting: GutterNesting
+}
+
+export interface HeatmapGutterPlacement {
+  /** `.ft-heatmap-scroll` border-box left edge. */
+  scrollBoxX: number
+  /** Weekday gutter left edge. */
+  gutterX: number
+  /** Weekday gutter right edge — the scroller starts here when it is a sibling. */
+  gutterRight: number
+  /** x of the month label anchored on week 0. */
+  monthLabelX: number
+  /** x of the first week column. */
+  firstColumnX: number
+  /** `monthLabelX - firstColumnX` — pin it below 1px or the strip lies about the grid. */
+  monthColumnDelta: number
+}
+
+/**
+ * Pure placement model for the two heatmap gutters (weekday axis + month strip).
+ *
+ * It exists because the acceptance criterion for QA-1026 §2 is a bounding-rect
+ * measurement that plain-node assertions cannot take: this function reproduces the
+ * measured -343/-233/-109 for the shipped `inside-scroller` nesting and returns the
+ * scroll-independent placement for the `sibling-of-scroller` structure that fixes it.
+ * App.css carries the matching boxes (see `.ft-heatmap-tracks` / `.ft-heatmap-gutter`).
+ */
+export function heatmapGutterPlacement(i: HeatmapGutterInput): HeatmapGutterPlacement {
+  const contentX = i.cardX + i.paddingLeft
+  if (i.nesting === 'inside-scroller') {
+    // Legacy: gutter is `.ft-heatmap-body`'s first child, i.e. scrolling content.
+    const gutterX = contentX - i.scrollLeft
+    return {
+      scrollBoxX: contentX,
+      gutterX,
+      gutterRight: gutterX + i.gutterWidth,
+      monthLabelX: contentX + i.monthMarginLeft - i.scrollLeft,
+      firstColumnX: contentX + i.gutterWidth - i.scrollLeft,
+      monthColumnDelta: i.monthMarginLeft - i.gutterWidth,
+    }
+  }
+  // Fixed: gutter is a sibling of the scroller, so it only depends on the card box.
+  const gutterX = contentX
+  const scrollBoxX = gutterX + i.gutterWidth
+  return {
+    scrollBoxX,
+    gutterX,
+    gutterRight: gutterX + i.gutterWidth,
+    monthLabelX: scrollBoxX + i.monthMarginLeft - i.scrollLeft,
+    firstColumnX: scrollBoxX - i.scrollLeft,
+    monthColumnDelta: i.monthMarginLeft,
+  }
+}
+
+/**
+ * Which summary sentence to render. `total === 1` takes the singular variant, but only
+ * when the locale actually defines it: the key is owned by i18n.ts (lane-D) and `t()`
+ * returns the raw key when a dictionary has not shipped it yet, which would put
+ * `hero.heatmap.summaryOne` on screen. n=0/2+ always take the plural key.
+ */
+export function heatmapSummaryKey(total: number, hasSingular: boolean): string {
+  return total === 1 && hasSingular ? 'hero.heatmap.summaryOne' : 'hero.heatmap.summary'
+}
 
 function pad(n: number): string {
   return n < 10 ? `0${n}` : String(n)
@@ -118,10 +207,14 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
     }
   }, [entries])
 
+  // QA-1026 §5 — "1 tasks · 1 active days": fix the plural at the call site (n===1 takes
+  // the singular key) instead of teaching `t()` a plural engine. `summaryOne` is
+  // resolved first so a dictionary that has not shipped the key cannot leak it.
+  const summaryOne = t(locale, 'hero.heatmap.summaryOne')
   const summary =
     grid.total === 0
       ? t(locale, 'hero.heatmap.empty')
-      : t(locale, 'hero.heatmap.summary', {
+      : t(locale, heatmapSummaryKey(grid.total, summaryOne !== 'hero.heatmap.summaryOne'), {
           weeks: grid.weeks,
           total: grid.total,
           active: grid.activeDays,
@@ -177,44 +270,55 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
           </div>
         ))}
       </div>
-      <div className="ft-heatmap-scroll" ref={scrollRef} role="img" aria-label={summary} onMouseLeave={() => setHovered(null)}>
-        <div
-          className="ft-heatmap-months"
-          aria-hidden="true"
-          style={{ width: grid.weeks * PITCH - (PITCH - CELL) } as CSSProperties}
-        >
-          <span className="ft-heatmap-month-spacer" />
-          {monthLabels.map((mark) => (
-            <span
-              key={`${mark.week}-${mark.month}`}
-              className="ft-heatmap-month"
-              style={{ '--wk': mark.week } as CSSProperties}
-            >
-              {monthLabel(mark.month, locale)}
-            </span>
-          ))}
-        </div>
-        <div className="ft-heatmap-body">
-          <div className="ft-heatmap-weekdays" aria-hidden="true">
+      {/* QA-1026 §2 — the weekday gutter is a SIBLING of the horizontal scroller and
+          never a descendant of it. `.ft-heatmap-scroll` mounts pinned to the newest week,
+          so anything inside it slides left: keeping the axis in there put it at x=-313 on
+          an 800px window. Out here it cannot scroll, and the scroller keeps the
+          newestScrollLeft behaviour untouched. */}
+      <div className="ft-heatmap-tracks">
+        <div className="ft-heatmap-gutter" aria-hidden="true">
+          {/* Matches .ft-heatmap-months' height so weekday row 0 lines up with cell row 0. */}
+          <span className="ft-heatmap-gutter-spacer" />
+          <div className="ft-heatmap-weekdays">
             {weekdays.map((label, i) => (
               <span key={i}>{label}</span>
             ))}
           </div>
-          <div className="ft-heatmap-columns">
-            {grid.columns.map((column, w) => (
-              <div className="ft-heatmap-column" key={w}>
-                {column.map((day, row) => (
-                  <span
-                    key={day.date}
-                    className="ft-heatmap-cell"
-                    data-level={day.level}
-                    data-date={day.date}
-                    data-count={day.count}
-                    onMouseEnter={(e) => onCellEnter(day, e.currentTarget, row)}
-                  />
-                ))}
-              </div>
+        </div>
+        <div className="ft-heatmap-scroll" ref={scrollRef} role="img" aria-label={summary} onMouseLeave={() => setHovered(null)}>
+          <div
+            className="ft-heatmap-months"
+            aria-hidden="true"
+            style={{ width: grid.weeks * PITCH - (PITCH - CELL) } as CSSProperties}
+          >
+            <span className="ft-heatmap-month-spacer" />
+            {monthLabels.map((mark) => (
+              <span
+                key={`${mark.week}-${mark.month}`}
+                className="ft-heatmap-month"
+                style={{ '--wk': mark.week } as CSSProperties}
+              >
+                {monthLabel(mark.month, locale)}
+              </span>
             ))}
+          </div>
+          <div className="ft-heatmap-body">
+            <div className="ft-heatmap-columns">
+              {grid.columns.map((column, w) => (
+                <div className="ft-heatmap-column" key={w}>
+                  {column.map((day, row) => (
+                    <span
+                      key={day.date}
+                      className="ft-heatmap-cell"
+                      data-level={day.level}
+                      data-date={day.date}
+                      data-count={day.count}
+                      onMouseEnter={(e) => onCellEnter(day, e.currentTarget, row)}
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       </div>

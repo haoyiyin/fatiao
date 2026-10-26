@@ -4169,6 +4169,31 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   --ft-hm-3: rgba(0, 0, 0, 0.52);
   --ft-hm-4: rgba(0, 0, 0, 0.82);
 }
+/* QA-1026 §2 — gutter (weekday axis) + scroller side by side. The gutter is OUTSIDE
+   .ft-heatmap-scroll, so scrolling to the newest week can never carry the axis away. */
+.ft-heatmap-tracks {
+  display: flex;
+  align-items: flex-start;
+  max-width: 100%;
+}
+.ft-heatmap-gutter {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  /* 22px weekday box + 8px gap = GUTTER in TaskHeatmap.tsx. */
+  width: 30px;
+}
+/* Same height as .ft-heatmap-months so weekday row 0 lines up with cell row 0. */
+.ft-heatmap-gutter-spacer {
+  display: block;
+  height: 16px;
+  flex: none;
+}
+/* The axis inside the gutter must not inherit the old 8px right margin — the gap is
+   already reserved by .ft-heatmap-gutter's width. */
+.ft-heatmap-gutter .ft-heatmap-weekdays {
+  margin-right: 0;
+}
 .ft-heatmap-scroll {
   /* Column flex + safe centring keeps the month strip and the grid on one axis:
      the strip is shrink-to-fit (labels are absolute) so it is given the grid's
@@ -4178,13 +4203,19 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   align-items: safe center;
   overflow-x: auto;
   overflow-y: hidden;
+  /* QA-1026 §2: sibling of the gutter, so it takes the rest of the row and may shrink
+     below its content width (min-width:0 is what lets overflow-x actually engage). */
+  flex: 1 1 auto;
+  min-width: 0;
   max-width: 100%;
 }
 .ft-heatmap-months {
   position: relative;
   height: 16px;
-  /* Weekday gutter + its gap: 22px column text box + 8px gap. Must match .ft-heatmap-weekdays. */
-  margin-left: 30px;
+  /* QA-1026 §2: the weekday gutter is now a SIBLING of the scroller (.ft-heatmap-gutter),
+     so the strip must NOT reserve its width again — that 30px was the double offset that
+     put every month label 30px right of its week column. */
+  margin-left: 0;
 }
 /* Spacer keeps the gutter column in the contract; labels are absolute. */
 .ft-heatmap-month-spacer {

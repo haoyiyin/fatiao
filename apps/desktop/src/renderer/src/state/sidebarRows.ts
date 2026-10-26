@@ -22,6 +22,11 @@ export interface SidebarSession {
   messages?: readonly unknown[]
   sessionDir?: string | null
   folderName?: string | null
+  /**
+   * 工具面物化标记（`main/session/store.ts#SessionIndexEntry.draft`）：目录是因为某个包
+   * 需要写入位置才建的，不是因为用户发过消息。`isHistoryRow` 把它当“非历史”，绝不进列表。
+   */
+  draft?: boolean | null
 }
 
 export interface SidebarRowsOptions {
@@ -62,6 +67,8 @@ function capByPinnedActive<T extends SidebarSession>(rows: readonly T[], cap: nu
  *  1. 主 chat 不进列表（单独返回）。
  *  2. `auto_sess_*`（老调度器的自动化历史）不进列表 — 沿用现规则。
  *  3. 未发送草稿（没有 sessionDir/folderName，且 messages 为空）不算历史，不进列表。
+ *     带 `draft: true` 的行一律不算历史（工具面物化：`+` 挂载时 todo 包调
+ *     `ensureSessionDir` 建了目录，但用户什么都没发）——这是 QA-1026 §1 的入口之一。
  *  4. `plugin_sess_*`（automation 包的真实运行）进列表，但最多 `maxBackground` 条，
  *     并且整组排在普通会话之后（磁盘留全量，只裁列表，同 sessionCap 的口径）。
  *  5. 两组内部按 `updatedAt` 降序。
