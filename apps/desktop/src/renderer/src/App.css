@@ -1661,8 +1661,10 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-composer-seatmenu-panel {
   display: flex;
   flex-direction: column;
-  min-width: 240px;
-  max-width: 320px;
+  /* Hug the longest row (icon + name + trailing status). A 240px floor made a
+     single "语音输入" row look like a wide empty menu (user 2026-10-27). */
+  width: max-content;
+  max-width: 240px;
   padding: 6px;
 }
 .ft-composer-seatmenu-empty {
@@ -1745,6 +1747,18 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   white-space: nowrap;
   font-size: 12px;
   color: var(--ft-text-secondary);
+}
+.ft-composer-seatmenu-row-status {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding-left: 10px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ft-text-muted);
+  white-space: nowrap;
+}
+.ft-composer-seatmenu-row-status:empty {
+  display: none;
 }
 /* The occupant's own control inside a row. Archived off-screen by the rule above
    (the row itself is the control), so this only has to keep it laid out sanely. */

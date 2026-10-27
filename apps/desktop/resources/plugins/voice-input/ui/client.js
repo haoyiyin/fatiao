@@ -108,6 +108,25 @@ return (ctx) => {
   }
   // </voice-resample>
 
+  // Whisper (esp. the bundled `base` Chinese run) loops a YouTube-credits
+  // hallucination ("詞曲:李文貴 曲:李文貴 …") once it has emitted one copy —
+  // condition_on_previous_text feeds that token back as a prompt. Collapse
+  // leftover runs so a still-looping decode cannot reach the composer.
+  // <voice-collapse>
+  function collapseRepeated(text) {
+    let str = String(text || '').trim()
+    if (!str) return str
+    // Shortest unit, until stable. A YouTube-credits loop ("曲:李文貴 " x N)
+    // is the hallucination this exists for; two leftover copies are fine.
+    let prev
+    do {
+      prev = str
+      str = str.replace(/(.{1,24}?)\1{2,}/g, '$1')
+    } while (str !== prev)
+    return str.trim()
+  }
+  // </voice-collapse>
+
   // transformers.js v3.8.1 customCache contract. Cache key is
   // 'Xenova/whisper-small/<file>' (contains '/') → flat name via SHA-256.
   // whisper-small q8 weights exceed 64MB, the per-file IPC read cap, so every
@@ -451,7 +470,7 @@ return (ctx) => {
       if (!res || res.ok !== true) throw new Error((res && res.message) || 'netFetch failed')
       if (res.value && res.value.status >= 300) throw new Error('HTTP ' + res.value.status)
       const json = JSON.parse(new TextDecoder().decode(res.value.body))
-      const text = (json && json.text ? String(json.text) : '').trim()
+      const text = collapseRepeated(json && json.text ? String(json.text) : '')
       if (!text) throw new Error('empty text')
       return text
     } catch (e) {
@@ -718,6 +737,11 @@ return (ctx) => {
             if (disposed) return
             if (sessionDiscard) return
             console.warn('[voice-input] decoded audio, rate', audioBuffer.sampleRate, 'dur', audioBuffer.duration)
+            if (audioBuffer.duration < 0.35) {
+              antd.message.error(t('plugin.voice-input.error.emptyResult'))
+              setPhase('idle')
+              return
+            }
             const audio = await resampleToMono16k(audioBuffer)
             if (disposed) return
             if (sessionDiscard) return
@@ -744,9 +768,10 @@ return (ctx) => {
               task: 'transcribe',
               chunk_length_s: 30,
               stride_length_s: 5,
+              condition_on_previous_text: false,
             })
             console.warn('[voice-input] transcribe result', JSON.stringify(out && out.text ? String(out.text).slice(0, 80) : null))
-            const text = (out && out.text ? String(out.text) : '').trim()
+            const text = collapseRepeated(out && out.text ? String(out.text) : '')
             if (!text) {
               antd.message.error(t('plugin.voice-input.error.emptyResult'))
               setPhase('idle')

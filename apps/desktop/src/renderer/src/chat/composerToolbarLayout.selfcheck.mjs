@@ -604,6 +604,7 @@ function seatMenuShape(src) {
   for (const cls of [
     'ft-composer-seatmenu-row-icon',
     'ft-composer-seatmenu-row-label',
+    'ft-composer-seatmenu-row-status',
     'ft-composer-seatmenu-row-action',
   ]) {
     need(src.includes(cls), `the row lost its ${cls} slot`)
@@ -617,6 +618,9 @@ function seatMenuShape(src) {
   need(/import \{ composerSeatIcon \} from '\.\/composerSeatIcons'/.test(src),
     'the row glyph must come from ./composerSeatIcons')
   need(/composerSeatIcon\(entry\.slug\)/.test(src), 'the glyph must be resolved from the plugin slug')
+  need(/ft-composer-seatmenu-row-status/.test(src), 'the row lost its trailing status slot')
+  need(!/min-width:\s*240px/.test(cssSrc), 'the seat-menu panel must not force a 240px floor')
+  need(/width:\s*max-content/.test(cssSrc), 'the seat-menu panel must hug its rows (width: max-content)')
   need(/role="button"/.test(src), 'the row itself must be a role="button"')
   need(/runOccupant\(e\.currentTarget\)/.test(src), 'the row must forward its press to the plugin control')
   need(

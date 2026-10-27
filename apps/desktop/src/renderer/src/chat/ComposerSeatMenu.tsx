@@ -24,7 +24,8 @@ import { composerSeatIcon } from './composerSeatIcons'
  *     `onOpenChange`.
  *   · No panel chrome: no title line, no close button (user decision 2026-10-27) —
  *     the `+` button and Esc / an outside click are the ways out.
- *   · A row is the plugin's own control followed by the plugin's name.
+ *   · A row is glyph + name + a trailing status (the occupant's own tooltip
+ *     when it is not idle); the WHOLE row is the control.
  *   · ONE seat is listed: `conversation.input.left` ("输入框工具条"). Round-2
  *     decisions #2/#3 removed the toolbar strip, so the `+` panel is the only place
  *     a left-seat plugin appears; `conversation.input.dock` keeps its own spot above
@@ -104,6 +105,39 @@ function runOccupant(row: HTMLElement | null): void {
   const slot = row?.querySelector<HTMLElement>('.ft-composer-seatmenu-row-action')
   const target = slot?.querySelector<HTMLElement>('button, [role="button"], a[href]')
   if (target) target.click()
+}
+
+/**
+ * Row-end status: mirror the occupant's own tooltip/aria (voice-input already
+ * writes "正在录音 / 正在转写…" onto its hidden button). Idle tips equal the
+ * plugin name (plus an optional " · shortcut" suffix) and stay blank so the
+ * row does not repeat itself.
+ */
+function OccupantStatus({ name }: { name: string }): JSX.Element {
+  const hostRef = useRef<HTMLSpanElement>(null)
+  const [text, setText] = useState('')
+  useEffect(() => {
+    const slot = hostRef.current
+      ?.closest('.ft-composer-seatmenu-row')
+      ?.querySelector('.ft-composer-seatmenu-row-action')
+    if (!slot || typeof MutationObserver === 'undefined') return
+    const read = (): void => {
+      const btn = slot.querySelector<HTMLElement>('button, [role="button"], a[href]')
+      const raw = (btn?.getAttribute('aria-label') || btn?.getAttribute('title') || '').trim()
+      const tip = raw.split(' · ')[0].split(/[，,]/)[0].trim()
+      const next = tip && tip.toLowerCase() !== name.toLowerCase() ? tip : ''
+      setText((prev) => (prev === next ? prev : next))
+    }
+    read()
+    const mo = new MutationObserver(read)
+    mo.observe(slot, { subtree: true, childList: true, characterData: true, attributes: true })
+    return () => mo.disconnect()
+  }, [name])
+  return (
+    <span ref={hostRef} className="ft-composer-seatmenu-row-status" aria-live="polite">
+      {text}
+    </span>
+  )
 }
 
 /** True when `node` sits inside the panel itself (`.ft-composer-seatmenu-panel`). */
@@ -239,6 +273,7 @@ export function ComposerSeatMenu({
                       {composerSeatIcon(entry.slug)}
                     </span>
                     <span className="ft-composer-seatmenu-row-label">{name}</span>
+                    <OccupantStatus name={name} />
                     <span className="ft-composer-seatmenu-row-action">
                       <HostSlotOutlet
                         name={section.seat}

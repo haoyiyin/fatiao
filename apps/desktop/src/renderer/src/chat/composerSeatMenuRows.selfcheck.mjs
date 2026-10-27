@@ -274,7 +274,7 @@ await check('an occupied seat renders a non-empty, identifiable row', async () =
 disposeBefore?.()
 
 // ── (1b) the panel is ONE section, and the row is icon → name → action ─────
-await check('the panel lists exactly one section and rows are icon + name + hidden occupant', async () => {
+await check('the panel lists exactly one section and rows are icon + name + status + hidden occupant', async () => {
   const dispose = registerSeat('shape', function Shape() {
     return React.createElement('span', { className: 'occupant-marker' }, 'shape body')
   })
@@ -290,17 +290,20 @@ await check('the panel lists exactly one section and rows are icon + name + hidd
   // Row = glyph + name, laid out like a sidebar nav item, and the row is the
   // control (user decision 2026-10-27).
   if (row.tagName !== 'DIV') throw new Error(`the row must stay a div, found ${row.tagName}`)
-  if (row.childElementCount !== 3) {
-    throw new Error(`the row must hold icon + label + occupant slot, found ${row.childElementCount} children`)
+  if (row.childElementCount !== 4) {
+    throw new Error(`the row must hold icon + label + status + occupant slot, found ${row.childElementCount} children`)
   }
-  const [icon, label, action] = [...row.children]
+  const [icon, label, status, action] = [...row.children]
   if (!icon.classList.contains('ft-composer-seatmenu-row-icon')) {
     throw new Error('the first row slot must be the glyph')
   }
   if (!label.classList.contains('ft-composer-seatmenu-row-label')) throw new Error('the second row slot must be the label')
   if (label.textContent.trim() === '') throw new Error('the label slot is empty')
+  if (!status.classList.contains('ft-composer-seatmenu-row-status')) {
+    throw new Error('the third row slot must be the trailing status')
+  }
   if (!action.classList.contains('ft-composer-seatmenu-row-action')) {
-    throw new Error('the third row slot must be the (hidden) occupant slot')
+    throw new Error('the fourth row slot must be the (hidden) occupant slot')
   }
   // The occupant renders INSIDE the action slot, not beside it.
   if (!action.querySelector('.occupant-marker')) {
@@ -419,6 +422,62 @@ await check('an occupant that renders null still yields a non-empty, identifiabl
   dispose()
 })
 
+// ── (4b) trailing status mirrors a non-idle occupant tooltip ──────────────
+await check('the trailing status shows a recording tip and stays blank when idle', async () => {
+  function Recording() {
+    return React.createElement(
+      'button',
+      { title: '正在录音，点击停止 · 快捷键：Alt 单击切换', 'aria-label': '正在录音，点击停止 · 快捷键：Alt 单击切换' },
+      'mic',
+    )
+  }
+  const disposeRec = registerSeat('mic-rec', Recording, { registrant: 'voice-input' })
+  await mountAndOpen()
+  await act(() => settle(80))
+  const recRow = lastPanelOf()?.querySelector('.ft-composer-seatmenu-row[data-entry="mic-rec"]') ?? null
+  if (recRow === null) throw new Error('no row for the recording occupant')
+  const recStatus = recRow.querySelector('.ft-composer-seatmenu-row-status')
+  if (recStatus?.textContent.trim() !== '正在录音') {
+    throw new Error(`recording status must be 正在录音, found ${JSON.stringify(recStatus?.textContent)}`)
+  }
+  disposeRec()
+
+  const stub = window.api
+  window.api = new Proxy({}, {
+    get: (_t, key) => {
+      if (key === 'platform') return 'linux'
+      if (key === 'pluginsList') {
+        return async () => ({
+          ok: true,
+          value: [{ slug: 'voice-input', name: '语音输入', nameEn: 'Voice Input' }],
+        })
+      }
+      return async () => ({ ok: true, value: [] })
+    },
+  })
+  function Idle() {
+    return React.createElement(
+      'button',
+      { title: 'Voice input · Shortcut: press Alt to toggle', 'aria-label': 'Voice input · Shortcut: press Alt to toggle' },
+      'mic',
+    )
+  }
+  const disposeIdle = registerSeat('mic-idle', Idle, { registrant: 'voice-input' })
+  try {
+    await mountAndOpen()
+    await act(() => settle(150))
+    const idleRow = lastPanelOf()?.querySelector('.ft-composer-seatmenu-row[data-entry="mic-idle"]') ?? null
+    if (idleRow === null) throw new Error('no row for the idle occupant')
+    const idleStatus = idleRow.querySelector('.ft-composer-seatmenu-row-status')
+    if (idleStatus?.textContent.trim() !== '') {
+      throw new Error(`idle status must stay blank, found ${JSON.stringify(idleStatus?.textContent)}`)
+    }
+  } finally {
+    disposeIdle()
+    window.api = stub
+  }
+})
+
 // ── (5) the ids can never desync: list seats REQUIRE an explicit id ────────
 // The second prong of the wrong diagnosis claimed `filterId` could fail to
 // match because `useSlotEntries` derives ids as `options.id ?? registrant`. It
@@ -480,6 +539,12 @@ function rowHasHostChrome(src) {
   }
   if (!/ft-composer-seatmenu-row-icon/.test(rowBlock)) {
     throw new Error('the row lost its glyph (icon + name, nav-item style)')
+  }
+  if (!/<OccupantStatus/.test(rowBlock)) {
+    throw new Error('the row lost its trailing status (the user cannot tell if a press took)')
+  }
+  if (!/ft-composer-seatmenu-row-status/.test(src)) {
+    throw new Error('OccupantStatus lost its .ft-composer-seatmenu-row-status class')
   }
   if (!/runOccupant/.test(rowBlock)) {
     throw new Error('the row no longer forwards its press to the plugin control')

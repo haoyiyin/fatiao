@@ -263,8 +263,35 @@ try {
   check("client.js language: 'chinese'", code.includes("language: 'chinese'"))
   check('client.js chunk_length_s: 30', code.includes('chunk_length_s: 30'))
   check('client.js stride_length_s: 5', code.includes('stride_length_s: 5'))
+  check('client.js condition_on_previous_text: false',
+    code.includes('condition_on_previous_text: false'))
   check('client.js calls fatiao.composer.setDraft(text)',
     code.includes('fatiao.composer.setDraft(text)'))
+
+  const cStart = '// <voice-collapse>'
+  const cEnd = '// </voice-collapse>'
+  const csi = code.indexOf(cStart)
+  const cei = code.indexOf(cEnd)
+  check('client.js has voice-collapse block markers', csi !== -1 && cei !== -1 && cei > csi)
+  let collapseFn = null
+  let collapseErr = null
+  if (csi !== -1 && cei !== -1) {
+    try {
+      collapseFn = new Function('return ' + code.slice(csi + cStart.length, cei).trim())()
+    } catch (e) {
+      collapseErr = e
+    }
+  }
+  check('client.js collapseRepeated is a function', typeof collapseFn === 'function')
+  check('client.js collapseRepeated extracted without throw', collapseErr === null)
+  if (typeof collapseFn === 'function') {
+    const looped = '( 詞曲:李文貴 ' + '曲:李文貴 '.repeat(40)
+    const out = collapseFn(looped)
+    check('collapseRepeated folds the looping 詞曲/曲 credits',
+      typeof out === 'string' && out.includes('李文貴') && (out.match(/李文貴/g) || []).length <= 2 && out.length < 40)
+    check('collapseRepeated leaves a short unique phrase alone',
+      collapseFn('你好世界') === '你好世界')
+  }
 
   const piIdx = code.indexOf("'.p' + i")
   const metaIdx = code.indexOf('writeCache(name,')
