@@ -337,16 +337,35 @@ export function createInitialState(): SessionsStore {
   // ONLY the main chat row with it. Every other id is left untouched: those rows
   // persist their own `draftText` behind a folder. A draft id with no row is
   // never turned into a row (that would resurrect a deleted session).
+  //
+  // QA-1026 lane G: the draft the user was actually sitting in is not always
+  // `main`. Clicking `+` selects a brand-new never-sent placeholder, whose draft
+  // also has no row to ride in (the same §1 guard) — it landed in `_drafts[<uuid>]`
+  // and boot only ever read `_drafts.main`, so a reload emptied that composer.
+  // `_draftActive` now names that one id. Boot still lands on the main chat (§3
+  // A2), so the orphan draft is adopted THERE (the view the reload actually
+  // shows) instead of being lost; the id never becomes a row.
   const mainChatDraft = loaded._drafts?.[MAIN_CHAT_ID]
-  // `loaded` is a freshly parsed object owned by this call. Drop the side table
-  // before it is spread into the boot state: it is not session data and must not
-  // ride along in the reducer state.
+  const activeDraftId = loaded._draftActive
+  const orphanDraft =
+    activeDraftId && !isMainChat(activeDraftId) && !loaded.sessions.some((s) => s.id === activeDraftId)
+      ? loaded._drafts?.[activeDraftId]
+      : undefined
+  // Precedence: the main chat's own draft always wins. An orphan (a `+`
+  // placeholder the user never sent in) is only adopted when the main chat has
+  // nothing typed of its own — otherwise one draft would silently overwrite the
+  // other on the single composer boot shows.
+  const bootDraft = mainChatDraft || orphanDraft
+  // `loaded` is a freshly parsed object owned by this call. Drop the side tables
+  // before they are spread into the boot state: they are not session data and
+  // must not ride along in the reducer state.
   delete loaded._drafts
+  delete loaded._draftActive
   const sessions = dedupeSessionRows(loaded.sessions).map((s) => {
     return drainPendingToExistingAssistants({
       ...s,
       permissionMode: migratePermissionMode(s.permissionMode),
-      ...(isMainChat(s.id) && mainChatDraft ? { draftText: mainChatDraft } : {}),
+      ...(isMainChat(s.id) && bootDraft ? { draftText: bootDraft } : {}),
     })
   })
   // 老缓存里没有主 chat 行（升级前的存储）⇒ 补一条插到最前；已有就原样保留，
@@ -354,7 +373,7 @@ export function createInitialState(): SessionsStore {
   const hasMain = sessions.some((s) => isMainChat(s.id))
   const withMain = hasMain
     ? sessions
-    : [mainChatDraft ? { ...makeMainChatRow(), draftText: mainChatDraft } : makeMainChatRow(), ...sessions]
+    : [bootDraft ? { ...makeMainChatRow(), draftText: bootDraft } : makeMainChatRow(), ...sessions]
   return {
     ...loaded,
     activeSessionId: MAIN_CHAT_ID,

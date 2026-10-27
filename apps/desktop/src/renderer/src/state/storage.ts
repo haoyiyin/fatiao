@@ -76,12 +76,24 @@ type PersistedStore = Omit<SessionsStore, 'sessions'> & {
    *  EVERY row (including the ones `persistable` drops), so a never-sent row's
    *  draft survives a restart without turning that row into a history entry. */
   _drafts?: Record<string, string>
+  /** QA-1026 lane G: which side-table entry is the LIVE draft — the id the user
+   *  was actually sitting in when the payload was written, and only when that
+   *  session has no disk identity (so `sessions[]` cannot carry its draft and the
+   *  row itself was dropped by `persistable`). Boot lands on the main chat (§3
+   *  A2), so this is the one orphan draft it may adopt there; without this marker
+   *  a `+` placeholder's draft was written but never read back, and a reload lost
+   *  it (lane G). A deleted session is never the live id — delete re-selects a
+   *  neighbour — so a stale entry can never be adopted. */
+  _draftActive?: string
 }
 
-/** `loadSessions()` result. `_drafts` is carried alongside the store so the boot
- *  state can seed a row, but it is NOT session data: no row is ever created
- *  from it (a deleted session must not come back). */
-export type LoadedSessions = SessionsStore & { _drafts?: Record<string, string> }
+/** `loadSessions()` result. `_drafts`/`_draftActive` are carried alongside the
+ *  store so the boot state can seed a row, but they are NOT session data: no row
+ *  is ever created from them (a deleted session must not come back). */
+export type LoadedSessions = SessionsStore & {
+  _drafts?: Record<string, string>
+  _draftActive?: string
+}
 
 function toPersistedSession(s: Session): PersistedSession {
   // Strip everything large/ephemeral: full chat body, plus transient UI/binding state.
@@ -134,6 +146,19 @@ function toPersistedStore(store: SessionsStore): PersistedStore {
   // them made empty sessions reappear in the list after a restart. They gain a
   // folder + title at first send (ensureSessionDir) and persist from then on.
   const persistable = capped.sessions.filter((s) => Boolean(s.sessionDir || s.folderName))
+  const persistableIds = new Set(persistable.map((s) => s.id))
+  // QA-1026 lane G: remember WHICH rowless draft the user was sitting in. The
+  // side table alone cannot say that — boot only knows `main`, so a `+`
+  // placeholder's draft was written and then never read back (reload lost it).
+  // Restricted to a non-persistable ACTIVE id: a row that persisted carries its
+  // own draftText, and a deleted session is never active (delete re-selects), so
+  // this marker cannot resurrect either one.
+  const liveDraftId =
+    capped.activeSessionId &&
+    !persistableIds.has(capped.activeSessionId) &&
+    drafts[capped.activeSessionId]
+      ? capped.activeSessionId
+      : undefined
   const lastPages: Record<string, CachedPage> = {}
   for (const s of persistable) {
     if (Array.isArray(s.messages) && s.messages.length > 0) {
@@ -150,6 +175,7 @@ function toPersistedStore(store: SessionsStore): PersistedStore {
     _cacheVersion: CACHE_VERSION,
     ...(Object.keys(lastPages).length ? { _lastPages: lastPages } : {}),
     ...(Object.keys(drafts).length ? { _drafts: drafts } : {}),
+    ...(liveDraftId ? { _draftActive: liveDraftId } : {}),
   }
 }
 
@@ -254,13 +280,18 @@ export function loadSessions(): SessionsStore | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_SESSIONS)
     if (!raw) return null
-    const parsed = JSON.parse(raw) as SessionsStore & { _shrink?: number; _cacheVersion?: number; _lastPages?: Record<string, unknown>; _drafts?: unknown }
+    const parsed = JSON.parse(raw) as SessionsStore & { _shrink?: number; _cacheVersion?: number; _lastPages?: Record<string, unknown>; _drafts?: unknown; _draftActive?: unknown }
     if (typeof parsed?.version !== 'number' || !Array.isArray(parsed?.sessions)) return null
     // QA-1026 §9: lift the draft table out of the store shape (it must never be
     // treated as session data) and validate it once. A payload without it — every
     // dump written before this change — simply has no drafts.
     const drafts = normalizeDrafts(parsed._drafts)
     delete (parsed as unknown as Record<string, unknown>)._drafts
+    // Lane G marker: validated at the bottom and re-attached deliberately. Remove it
+    // from `parsed` NOW because `...base` below spreads that object into the result —
+    // an un-deleted marker would ride through even when it names no live entry.
+    const rawDraftActive = typeof parsed._draftActive === 'string' ? parsed._draftActive : undefined
+    delete (parsed as unknown as Record<string, unknown>)._draftActive
     // F4 cacheVersion gate: mismatch -> drop _lastPages (fail-soft, keep清单)
     const cacheOk = parsed._cacheVersion === CACHE_VERSION
     if (!cacheOk && parsed._lastPages) {
@@ -359,6 +390,10 @@ export function loadSessions(): SessionsStore | null {
     // persisted `sessions[]` is the row authority, and creating a row from a draft
     // id would resurrect a session the user deleted.
     if (drafts) out._drafts = drafts
+    // Only honour a live-draft marker that still names a real entry in the table
+    // (a hand-edited payload could point anywhere). Validation is the same
+    // "id + non-empty text" rule the table itself uses.
+    if (rawDraftActive && drafts?.[rawDraftActive]) out._draftActive = rawDraftActive
     return out
   } catch (err) {
     console.warn('Failed to load sessions from localStorage', err)

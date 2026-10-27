@@ -239,6 +239,162 @@ check('F. shape guard: both write sites carry the draft table and load normalise
   assert.match(src, /if \(drafts\) out\._drafts = drafts/, 'and hands it back on the loaded store')
 })
 
+// ══════════════════════════════════════════════════════════════════════════════
+// QA-1026 lane G — a `+` placeholder's draft was written but never read back.
+//
+// Defect (measured on a genuine packaged asar, `Page.reload`):
+//   click `+` → type "WINPKG_DRAFT3" → 1.8 s (past the 400 ms debounce) → reload
+//   ⇒ `DRAFT_AFTER_RELOAD ""`.
+// The composer at that point belongs to a never-sent placeholder, so the draft
+// has no row to ride in (§1 keeps such rows out of `sessions[]`); it lands in the
+// §9 side table as `_drafts[<uuid>]`. Boot only ever read `_drafts[MAIN_CHAT_ID]`,
+// so every non-main entry was written and then silently dropped. Nothing here
+// ever branched on `app.isPackaged`/asar — the same loss reproduced from `out/`
+// over plain `file://` — so the fix is in the shared boot path.
+// ══════════════════════════════════════════════════════════════════════════════
+const NEW_SID = '0f0e7c1a-4b3d-4e55-9a10-6de4f0b1c2aa'
+
+/** Persist `store` then run the REAL boot path over the written bytes. */
+function bootFrom(store) {
+  globalThis.localStorage.clear()
+  storage.saveSessions(store)
+  const raw = rawJson()
+  const loaded = storage.loadSessions()
+  const boot = createInitialState()
+  return { raw, loaded, boot }
+}
+
+check('G1. a `+` placeholder draft (never-sent row, no disk identity) survives a reload', () => {
+  // Exactly what the packaged probe left on disk: activeSessionId is the fresh
+  // placeholder id, and only the §9 side table carries its unsent text.
+  const placeholder = mkRow(NEW_SID, { title: 'New chat', draftText: 'WINPKG_DRAFT3' })
+  const mainRow = mkRow(MAIN_CHAT_ID, { title: 'Fatiao', draftText: '' })
+  const { raw, loaded, boot } = bootFrom(mkStore([placeholder, mainRow], NEW_SID))
+
+  // The write side already carried the text; assert it so a regression there is local.
+  assert.equal(raw._drafts[NEW_SID], 'WINPKG_DRAFT3', 'side table carries the placeholder draft')
+  assert.equal(raw._draftActive, NEW_SID, 'and records WHICH rowless draft is live')
+  // §1 is untouched: a never-sent placeholder is still NOT a history row.
+  assert.equal(raw.sessions.some((s) => s.id === NEW_SID), false, '§1 guard intact: no placeholder row persisted')
+  assert.equal(loaded._draftActive, NEW_SID, 'loadSessions hands the live marker back')
+
+  // Boot lands on the main chat (§3 A2) — the view a reload actually shows — so
+  // that is where the orphan draft must be adopted, or the reload looks empty.
+  assert.equal(boot.activeSessionId, MAIN_CHAT_ID, 'boot still lands on the main chat')
+  assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, 'WINPKG_DRAFT3', 'the `+` draft is restored into the booted composer')
+  // …without inventing a row for the placeholder id (a deleted session must not return).
+  assert.equal(rowOf(boot, NEW_SID), undefined, 'the placeholder id never becomes a row')
+  assert.equal(boot.sessions.filter((s) => s.id === NEW_SID).length, 0, 'and appears nowhere in the list')
+})
+
+check('G2. the main chat draft WINS over an orphan (one composer, one draft)', () => {
+  // Both drafts exist: main was typed earlier, then the user hit `+` and typed
+  // again. Boot shows ONE composer, so the precedence must be deterministic —
+  // the main chat's own text must never be silently overwritten by the orphan.
+  const placeholder = mkRow(NEW_SID, { title: 'New chat', draftText: 'ORPHAN_TEXT' })
+  const mainRow = mkRow(MAIN_CHAT_ID, { title: 'Fatiao', draftText: 'MAIN_TEXT' })
+  const { raw, boot } = bootFrom(mkStore([placeholder, mainRow], NEW_SID))
+  assert.equal(raw._drafts[MAIN_CHAT_ID], 'MAIN_TEXT', 'both drafts are in the table')
+  assert.equal(raw._drafts[NEW_SID], 'ORPHAN_TEXT', 'both drafts are in the table')
+  assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, 'MAIN_TEXT', 'the main chat draft is the one restored')
+})
+
+check('G3. a `_draftActive` pointing at a row that DOES exist is not treated as orphan', () => {
+  // A persisted row carries its own draftText in `sessions[]`; adopting it into
+  // the main chat as well would duplicate one draft across two sessions.
+  const folderRow = mkRow('s1', { sessionDir: 'sessions/20260101', folderName: 's1', draftText: 'own draft' })
+  const mainRow = mkRow(MAIN_CHAT_ID, { title: 'Fatiao', draftText: '' })
+  const { raw, loaded, boot } = bootFrom(mkStore([folderRow, mainRow], 's1'))
+  assert.equal(raw._draftActive, undefined, 'a row with disk identity is never marked as the live orphan')
+  assert.equal(loaded._draftActive, undefined, 'nothing to hand back')
+  assert.equal(rowOf(boot, 's1').draftText, 'own draft', 'the folder row keeps its own draft')
+  assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, '', 'and the main chat composer stays empty')
+})
+
+check('G4. deleting the `+` placeholder clears its draft — a reload cannot resurrect it', () => {
+  // Real sequence: type in the `+` placeholder, delete it, reload. `Page.reload`
+  // fires `beforeunload`, which SessionContext flushes with `saveSessions(storeRef)`
+  // (the post-delete state), so the table AND the marker are gone before boot runs.
+  // Modelled here by saving after the reducer's delete, which is what that flush does.
+  const placeholder = mkRow(NEW_SID, { title: 'New chat', draftText: 'text of a deleted session' })
+  const mainRow = mkRow(MAIN_CHAT_ID, { title: 'Fatiao', draftText: '' })
+  const drafted = mkStore([placeholder, mainRow], NEW_SID)
+  globalThis.localStorage.clear()
+  storage.saveSessions(drafted)
+  assert.equal(rawJson()._draftActive, NEW_SID, 'fixture premise: the live marker was written while drafting')
+
+  // `session/delete` drops the row and re-selects a neighbour (SessionContext.tsx).
+  const deleted = { version: 1, activeSessionId: MAIN_CHAT_ID, sessions: [mainRow] }
+  storage.saveSessions(deleted)
+  const raw = rawJson()
+  assert.equal(raw._drafts, undefined, 'the deleted session\'s draft leaves the table')
+  assert.equal(raw._draftActive, undefined, 'and so does the live marker')
+
+  const boot = createInitialState()
+  assert.equal(rowOf(boot, NEW_SID), undefined, 'no row is resurrected')
+  assert.equal(boot.sessions.map((s) => s.id).join(','), MAIN_CHAT_ID, 'only the main chat row exists')
+  assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, '', 'the deleted draft does not reappear in the main composer')
+})
+
+check('G4b. a stale marker for a rowless id is not adopted once main has its own draft', () => {
+  // Defence in depth for a hand-edited / partially-written payload: even if a
+  // marker survives, precedence is unchanged — the main chat's own text is what
+  // the single booted composer shows, so nothing is silently overwritten.
+  globalThis.localStorage.clear()
+  globalThis.localStorage.setItem(KEY, JSON.stringify({
+    version: 1,
+    activeSessionId: MAIN_CHAT_ID,
+    sessions: [mkRow(MAIN_CHAT_ID, { title: 'Fatiao', draftText: 'MAIN_TEXT' })],
+    _shrink: 1,
+    _cacheVersion: storage.CACHE_VERSION,
+    _drafts: { 'deleted-session': 'stale text', [MAIN_CHAT_ID]: 'MAIN_TEXT' },
+    _draftActive: 'deleted-session',
+  }))
+  const boot = createInitialState()
+  assert.equal(rowOf(boot, 'deleted-session'), undefined, 'still no row')
+  assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, 'MAIN_TEXT', 'main chat text is never clobbered by a stale orphan')
+})
+
+check('G5. a `_draftActive` naming a missing/blank table entry is ignored', () => {
+  globalThis.localStorage.clear()
+  globalThis.localStorage.setItem(KEY, JSON.stringify({
+    version: 1,
+    activeSessionId: MAIN_CHAT_ID,
+    sessions: [mkRow(MAIN_CHAT_ID, { title: 'Fatiao', draftText: '' })],
+    _shrink: 1,
+    _cacheVersion: storage.CACHE_VERSION,
+    _drafts: { [NEW_SID]: '   \n\t ' },
+    _draftActive: NEW_SID,
+  }))
+  const loaded = storage.loadSessions()
+  assert.equal(loaded._drafts, undefined, 'a whitespace-only entry is not a draft')
+  assert.equal(loaded._draftActive, undefined, 'so the marker that pointed at it is dropped too')
+  assert.equal(rowOf(createInitialState(), MAIN_CHAT_ID).draftText, '', 'boot composer starts empty')
+})
+
+check('G6. no asar/packaged condition exists anywhere on the draft path', () => {
+  // The reported defect was attributed to `app.asar`, but nothing in the draft
+  // path may branch on packaging: the same loss reproduced from `out/` over plain
+  // `file://`. Pin that, so a future "fix" cannot paper over an asar-only theory
+  // by special-casing the packaged build.
+  const files = {
+    'state/storage.ts': readFileSync(join(here, 'storage.ts'), 'utf8'),
+    'state/SessionContext.tsx': readFileSync(join(here, 'SessionContext.tsx'), 'utf8'),
+    'chat/NewTaskPage.tsx': readFileSync(join(here, '..', 'chat', 'NewTaskPage.tsx'), 'utf8'),
+    'chat/ChatComposer.tsx': readFileSync(join(here, '..', 'chat', 'ChatComposer.tsx'), 'utf8'),
+  }
+  const banned = [
+    /process\.defaultApp/, /app\.isPackaged/, /getAppPath\s*\(/, /asar/i,
+    /location\.protocol/, /startsWith\(\s*['"]file:/, /import\.meta\.url[^\n]*asar/,
+  ]
+  for (const [name, src] of Object.entries(files)) {
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/gm, '$1')
+    for (const re of banned) {
+      assert.equal(re.test(code), false, `${name} must not branch on ${re} (the draft path is origin-independent)`)
+    }
+  }
+})
+
 if (failures) {
   console.error(`\nmainChatDraft.selfcheck: ${failures} FAILED`)
   process.exit(1)
