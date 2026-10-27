@@ -13,7 +13,7 @@
  */
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const packDir =
   process.argv[2] ||
@@ -293,6 +293,37 @@ try {
       collapseFn('你好世界') === '你好世界')
   }
 
+  const hStart = '// <voice-hallucination>'
+  const hEnd = '// </voice-hallucination>'
+  const hsi = code.indexOf(hStart)
+  const hei = code.indexOf(hEnd)
+  check('client.js has voice-hallucination block markers', hsi !== -1 && hei !== -1 && hei > hsi)
+  let hallucFn = null
+  if (hsi !== -1 && hei !== -1) {
+    try {
+      hallucFn = new Function('return ' + code.slice(hsi + hStart.length, hei).trim())()
+    } catch (_) {}
+  }
+  check('client.js isCreditsHallucination is a function', typeof hallucFn === 'function')
+  if (typeof hallucFn === 'function') {
+    check('isCreditsHallucination drops the looping credits line',
+      hallucFn('( 詞曲:李文貴 ' + '曲:李文貴 '.repeat(40)) === true)
+    check('isCreditsHallucination drops an empty transcript', hallucFn('') === true)
+    check('isCreditsHallucination keeps a real utterance',
+      hallucFn('帮我把这个文件夹里的文件整理成一张表格') === false)
+  }
+
+  check('client.js transcribe opts disable cross-chunk prompting',
+    code.includes('condition_on_previous_text: false'))
+  check('client.js transcribe opts bound n-gram repeats',
+    code.includes('no_repeat_ngram_size: 3'))
+  check('client.js routes the transcript through polishAndCommit',
+    code.includes('await polishAndCommit('))
+  check('client.js asks the pack service (ctx.host.call polish)',
+    code.includes("ctx.host.call('polish'"))
+  check('client.js falls back to the raw transcript when polish fails',
+    /polish skipped/.test(code) && !/throw new Error\('polish/.test(code))
+
   const piIdx = code.indexOf("'.p' + i")
   const metaIdx = code.indexOf('writeCache(name,')
   check('client.js writes .p parts before meta commit',
@@ -473,6 +504,68 @@ try {
 } catch (e) {
   failed++
   console.log(`FAIL  unexpected error (part 6) — ${e?.message ?? e}`)
+}
+
+// --- part 7: backend.js polish service ---
+try {
+  const backendPath = join(packDir, 'backend.js')
+  let backendSrc = ''
+  try {
+    backendSrc = readFileSync(backendPath, 'utf8')
+    check('backend.js exists at pack root', true)
+  } catch (e) {
+    check('backend.js exists at pack root', false)
+  }
+  check('backend.js exports register(bridge)',
+    /export\s+(async\s+)?function\s+register\s*\(/.test(backendSrc))
+  check("backend.js registers the 'polish' service",
+    /registerService\(\s*['"]polish['"]/.test(backendSrc))
+  check("backend.js reaches the host LLM port (completeOnce)",
+    /host\.call\(\s*['"]completeOnce['"]/.test(backendSrc))
+  check('backend.js returns the original text on any failure',
+    /return\s*\{\s*text\s*\}/.test(backendSrc))
+
+  // Behavioural: stub the bridge, drive register(), assert both legs.
+  const services = new Map()
+  const calls = []
+  const bridge = {
+    slug: 'voice-input',
+    registerService: (name, fn) => services.set(name, fn),
+    host: {
+      call: async (name, args) => {
+        calls.push({ name, args })
+        if (name !== 'completeOnce') throw new Error(`unexpected host call ${name}`)
+        if (args.user === 'BOOM') throw new Error('provider down')
+        if (args.user === 'BUSY') return { ok: false, message: 'busy' }
+        return { ok: true, text: '整理后的句子' }
+      },
+    },
+  }
+  const mod = await import(pathToFileURL(backendPath).href)
+  await mod.register(bridge)
+  check('backend.js registered exactly one service', services.size === 1)
+  const polish = services.get('polish')
+  check('polish service is callable', typeof polish === 'function')
+
+  const okRes = await polish({ text: '  嗯 那个 帮我 整理 一下  ' })
+  check('polish returns the LLM text on success', okRes && okRes.text === '整理后的句子')
+  check('polish passes the raw text to completeOnce',
+    calls.length === 1 && calls[0].args.user === '嗯 那个 帮我 整理 一下')
+  check('polish sends a system prompt that forbids commentary',
+    typeof calls[0].args.system === 'string' && /ONLY the cleaned text/.test(calls[0].args.system))
+
+  const throwRes = await polish({ text: 'BOOM' })
+  check('polish falls back to the original text when the LLM throws',
+    throwRes && throwRes.text === 'BOOM')
+  const busyRes = await polish({ text: 'BUSY' })
+  check('polish falls back to the original text when the LLM answers ok:false',
+    busyRes && busyRes.text === 'BUSY')
+  const emptyRes = await polish({ text: '   ' })
+  check('polish short-circuits an empty transcript without calling the LLM',
+    emptyRes && emptyRes.text === '')
+} catch (e) {
+  failed++
+  console.log(`FAIL  unexpected error (part 7) — ${e?.message ?? e}`)
 }
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)

@@ -116,8 +116,6 @@ return (ctx) => {
   function collapseRepeated(text) {
     let str = String(text || '').trim()
     if (!str) return str
-    // Shortest unit, until stable. A YouTube-credits loop ("曲:李文貴 " x N)
-    // is the hallucination this exists for; two leftover copies are fine.
     let prev
     do {
       prev = str
@@ -125,6 +123,16 @@ return (ctx) => {
     } while (str !== prev)
     return str.trim()
   }
+  // <voice-hallucination>
+  function isCreditsHallucination(text) {
+    const s = String(text || '')
+    if (!s) return true
+    const hits = (s.match(/詞曲|曲:|作詞|作曲|李文貴/g) || []).length
+    if (hits >= 3) return true
+    const letters = s.replace(/\s/g, '').length
+    return hits >= 2 && letters < 48
+  }
+  // </voice-hallucination>
   // </voice-collapse>
 
   // transformers.js v3.8.1 customCache contract. Cache key is
@@ -671,12 +679,45 @@ return (ctx) => {
     // the first capture now builds it, and ensureEngine reports a missing model
     // once instead of failing on every mount.
 
+    async function polishAndCommit(raw) {
+      let text = collapseRepeated(raw)
+      if (isCreditsHallucination(text)) text = ''
+      if (!text) {
+        antd.message.error(t('plugin.voice-input.error.emptyResult'))
+        setPhase('idle')
+        return null
+      }
+      if (ctx.host && typeof ctx.host.call === 'function') {
+        setPhase('polishing')
+        try {
+          const out = await ctx.host.call('polish', { text: text })
+          const polished = out && typeof out.text === 'string' ? out.text.trim() : ''
+          if (polished) text = polished
+        } catch (e) {
+          console.warn('[voice-input] polish skipped', e && e.message)
+        }
+      }
+      if (disposed || sessionDiscard) return null
+      if (!text) {
+        antd.message.error(t('plugin.voice-input.error.emptyResult'))
+        setPhase('idle')
+        return null
+      }
+      try {
+        await fatiao.composer.setDraft(text)
+      } catch (e) {
+        console.warn('[voice-input] setDraft failed', e && e.message)
+      }
+      if (!disposed) setPhase('idle')
+      return text
+    }
+
     const onClick = async () => {
       if (!hasMic) {
         antd.message.error(t('plugin.voice-input.error.micStart'))
         return
       }
-      if (phase === 'transcribing') return
+      if (phase === 'transcribing' || phase === 'polishing') return
       // Fail before opening the mic only when NO bundled tier has weights. A
       // selected-but-absent tier falls back (resolveModelWithPayload) so the
       // shipped `base` model keeps voice input working out of the box.
@@ -747,15 +788,11 @@ return (ctx) => {
             if (sessionDiscard) return
             console.warn('[voice-input] resampled to 16k samples', audio.length)
             if (currentModel === 'cloud') {
-              const text = await transcribeCloud(audio)
-              if (!text) return
+              const cloudText = await transcribeCloud(audio)
+              if (!cloudText) return
               if (disposed || sessionDiscard) return
-              try {
-                await fatiao.composer.setDraft(text)
-              } catch (e) {
-                console.warn('[voice-input] cloud setDraft failed', e && e.message)
-              }
-              if (!disposed) setPhase('idle')
+              const text = await polishAndCommit(cloudText)
+              if (text === null) return
               return
             }
             const asr = await ensureEngine()
@@ -769,19 +806,11 @@ return (ctx) => {
               chunk_length_s: 30,
               stride_length_s: 5,
               condition_on_previous_text: false,
+              no_repeat_ngram_size: 3,
             })
             console.warn('[voice-input] transcribe result', JSON.stringify(out && out.text ? String(out.text).slice(0, 80) : null))
-            const text = collapseRepeated(out && out.text ? String(out.text) : '')
-            if (!text) {
-              antd.message.error(t('plugin.voice-input.error.emptyResult'))
-              setPhase('idle')
-              return
-            }
-            if (disposed) return
-            if (sessionDiscard) return
-            const res = await fatiao.composer.setDraft(text)
-            console.warn('[voice-input] setDraft result', JSON.stringify(res ?? null))
-            if (!disposed) setPhase('idle')
+            const text = await polishAndCommit(out && out.text ? String(out.text) : '')
+            if (text === null) return
           } catch (e) {
             if (!disposed) {
               console.warn('[voice-input] transcribe failed', e)
@@ -814,7 +843,13 @@ return (ctx) => {
     toggleRef = onClick
 
     const phaseSuffix =
-      phase === 'recording' ? 'recording' : phase === 'transcribing' ? 'transcribing' : 'idle'
+      phase === 'recording'
+        ? 'recording'
+        : phase === 'polishing'
+          ? 'polishing'
+          : phase === 'transcribing'
+            ? 'transcribing'
+            : 'idle'
     let tip = t('plugin.voice-input.button.tooltip.' + phaseSuffix)
     if (phase === 'idle') {
       const sc = (ctx.config && ctx.config.shortcut) || 'alt'
@@ -837,7 +872,7 @@ return (ctx) => {
     let icon
     if (phase === 'recording') {
       icon = micSvg('#ff4d4f')
-    } else if (phase === 'transcribing') {
+    } else if (phase === 'transcribing' || phase === 'polishing') {
       icon = antd.Spin ? React.createElement(antd.Spin, { size: 'small' }) : null
     } else {
       icon = micSvg()
@@ -859,7 +894,7 @@ return (ctx) => {
       {
         type: 'text',
         style: btnStyle,
-        disabled: phase === 'transcribing',
+        disabled: phase === 'transcribing' || phase === 'polishing',
         onClick,
         title: tip,
         'aria-label': tip,
