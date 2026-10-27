@@ -163,6 +163,7 @@ automationPing: () => Promise<unknown>
     modelAuthListCustomModels: () => Promise<unknown>
     modelAuthUpsertCustomModel: (input: unknown) => Promise<unknown>
     modelAuthRemoveCustomModel: (id: string) => Promise<unknown>
+    modelAuthSetCustomModelEnabled: (id: string, enabled: boolean) => Promise<unknown>
     modelAuthSetCustomModelKey: (id: string, apiKey: string) => Promise<unknown>
     modelAuthDetectModelLimits: (q: unknown) => Promise<unknown>
     modelAuthDefaultLimits: () => Promise<unknown>

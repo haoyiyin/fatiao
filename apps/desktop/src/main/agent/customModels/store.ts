@@ -190,6 +190,8 @@ const UpsertSchema = z.object({
 
 const RemoveSchema = z.object({ id: z.string().min(1) })
 
+const SetEnabledSchema = z.object({ id: z.string().min(1), enabled: z.boolean() })
+
 const SetKeySchema = z.object({ id: z.string().min(1), apiKey: z.string().min(1).max(8192) })
 
 const DetectSchema = z.object({
@@ -219,6 +221,8 @@ export type CustomModelRow = {
   baseUrl: string
   modelId: string
   hasKey: boolean
+  /** `false` = 关闭：不出现在模型下拉里，配置保留。缺失 = 启用。 */
+  enabled: boolean
   createdAt?: string
   updatedAt?: string
   contextWindow: number
@@ -242,6 +246,7 @@ function toRow(meta: CustomModelMeta): CustomModelRow {
     baseUrl: meta.baseUrl,
     modelId: meta.modelId,
     hasKey: hasStoredApiKey(meta.id),
+    enabled: meta.enabled !== false,
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
     contextWindow: limits.contextWindow,
@@ -369,6 +374,29 @@ export async function removeCustomModel(raw: unknown): Promise<Result<{ id: stri
   }
   await refreshModelStore()
   return success({ id })
+}
+
+/**
+ * Flip a row's `enabled` flag. Everything else — key, limits, name, endpoints —
+ * stays as it was: off means "do not offer this model", not "delete it".
+ */
+export async function setCustomModelEnabled(raw: unknown): Promise<Result<{ id: string; enabled: boolean }>> {
+  const parsed = SetEnabledSchema.safeParse(raw)
+  if (!parsed.success) return failure(issueMessage(parsed.error))
+
+  const { id, enabled } = parsed.data
+  const metas = listMetas()
+  const index = metas.findIndex((m) => m.id === id)
+  if (index === -1) return failure(`Custom model ${id} not found`)
+
+  const next = metas.map((m, i) => (i === index ? { ...m, enabled, updatedAt: new Date().toISOString() } : m))
+  try {
+    setMainSettings({ customModels: next })
+  } catch (err) {
+    return failure(`Failed to update custom model: ${errMessage(err)}`)
+  }
+  await refreshModelStore()
+  return success({ id, enabled })
 }
 
 /** Replace the sealed credential of an existing row. */

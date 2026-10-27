@@ -206,6 +206,9 @@ const api = {
     ipcRenderer.invoke('modelAuth:upsertCustomModel', input),
   modelAuthRemoveCustomModel: (id: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:removeCustomModel', { id }),
+  /** 开关只翻 enabled 位：行、密钥、额度都留着。 */
+  modelAuthSetCustomModelEnabled: (id: string, enabled: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:setCustomModelEnabled', { id, enabled }),
   modelAuthSetCustomModelKey: (id: string, apiKey: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:setCustomModelKey', { id, apiKey }),
   modelAuthDetectModelLimits: (q: unknown): Promise<unknown> =>

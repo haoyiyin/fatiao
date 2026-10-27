@@ -257,6 +257,60 @@ try {
     check('remove: second call is rejected (unknown id)', again.ok === false, again)
   }
 
+  // ── 8b. enable / disable: a flag, never a delete ─────────────────────────
+  {
+    const created = await store.upsertCustomModel({
+      name: 'Toggle Me',
+      baseUrl: 'https://toggle.test/v1',
+      modelId: 'toggle-x',
+      apiKey: 'sk-toggle-key',
+      contextWindow: 128000,
+      maxTokens: 8192,
+    })
+    const id = created.ok ? created.value.model.id : ''
+    check('toggle: row starts enabled (field absent ⇒ true)', rows().find((r) => r.id === id)?.enabled === true)
+
+    const off = await store.setCustomModelEnabled({ id, enabled: false })
+    check('toggle: off returns the new flag', off.ok === true && off.value.enabled === false, off)
+    const stored = getMainSettings().customModels.find((m) => m.id === id)
+    check('toggle: settings.json carries enabled=false', stored?.enabled === false, stored)
+    check('toggle: row keeps its key state while off', rows().find((r) => r.id === id)?.hasKey === true)
+    check(
+      'toggle: limits and endpoint untouched while off',
+      stored?.contextWindow === 128000 && stored?.maxTokens === 8192 && stored?.baseUrl === 'https://toggle.test/v1',
+      stored,
+    )
+    check('toggle: the mirror provider stays in models.json', id in (JSON.parse(readFileSync(modelsJsonPath, 'utf8'))?.providers ?? {}))
+
+    const updatedAtBefore = stored?.updatedAt
+    const on = await store.setCustomModelEnabled({ id, enabled: true })
+    check('toggle: back on', on.ok === true && on.value.enabled === true, on)
+    check('toggle: row reads enabled again', rows().find((r) => r.id === id)?.enabled === true)
+    const afterOn = getMainSettings().customModels.find((m) => m.id === id)?.updatedAt
+    check(
+      'toggle: the flip stamps updatedAt (never moves backwards)',
+      typeof afterOn === 'string' && !!updatedAtBefore && afterOn >= updatedAtBefore,
+      { before: updatedAtBefore, after: afterOn },
+    )
+
+    const bad = await store.setCustomModelEnabled({ id: 'custom_nope', enabled: false })
+    check('toggle: unknown id is rejected', bad.ok === false, bad)
+    const malformed = await store.setCustomModelEnabled({ id, enabled: 'yes' })
+    check('toggle: non-boolean is rejected', malformed.ok === false, malformed)
+
+    check(
+      'toggle: a disabled model is not offered for auto-selection',
+      await (async () => {
+        await store.setCustomModelEnabled({ id, enabled: false })
+        const options = await modelAuth.listRunnableChatOptions()
+        await store.setCustomModelEnabled({ id, enabled: true })
+        return !options.some((o) => o.providerId === id)
+      })(),
+      'listed while off',
+    )
+    await store.removeCustomModel({ id })
+  }
+
   // ── 9. detectModelLimits: read-only /models probe ────────────────────────
   {
     const http = await import('node:http')

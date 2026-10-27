@@ -434,6 +434,12 @@ export type MessageKey =
   | 'proactive.notifTitle'
   | 'settings.sandboxUnavailable'
   | 'settings.model'
+  | 'settings.model.title'
+  | 'settings.model.subtitle'
+  | 'settings.model.viewDocs'
+  | 'settings.model.addTitle'
+  | 'settings.model.editTitle'
+  | 'settings.model.enabled'
   | 'settings.model.addModel'
   | 'settings.model.empty'
   | 'settings.model.name'
@@ -953,8 +959,14 @@ const zh: Record<MessageKey, string> = {
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': '当前系统不支持',
   'settings.model': '模型',
+  'settings.model.title': '模型',
+  'settings.model.subtitle': '用你自己的 API 密钥管理自定义模型。',
+  'settings.model.viewDocs': '查看文档',
+  'settings.model.addTitle': '添加模型',
+  'settings.model.editTitle': '编辑模型',
+  'settings.model.enabled': '启用',
   'settings.model.addModel': '添加模型',
-  'settings.model.empty': '还没有自定义模型，点这张卡片添加一个。',
+  'settings.model.empty': '还没有自定义模型。',
   'settings.model.name': '名称',
   'settings.model.baseUrl': '接口地址',
   'settings.model.modelId': '模型 ID',
@@ -1452,8 +1464,14 @@ const en: Record<MessageKey, string> = {
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': 'Not available on this OS',
   'settings.model': 'Model',
+  'settings.model.title': 'Models',
+  'settings.model.subtitle': 'Manage custom AI models with your own API keys.',
+  'settings.model.viewDocs': 'View Docs',
+  'settings.model.addTitle': 'Add model',
+  'settings.model.editTitle': 'Edit model',
+  'settings.model.enabled': 'Enabled',
   'settings.model.addModel': 'Add model',
-  'settings.model.empty': 'No custom models yet — tap this card to add one.',
+  'settings.model.empty': 'No custom models yet.',
   'settings.model.name': 'Name',
   'settings.model.baseUrl': 'Base URL',
   'settings.model.modelId': 'Model ID',

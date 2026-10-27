@@ -60,7 +60,15 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
       await window.api.modelAuthListModels(undefined, persisted ?? undefined)
     ),
     asResult<{
-      models: Array<{ id: string; name: string; modelId: string; hasKey: boolean; contextWindow?: number }>
+      models: Array<{
+        id: string
+        name: string
+        modelId: string
+        hasKey: boolean
+        /** `false` = 用户在设置里关掉了这一行：配置还在，但这里不提供。 */
+        enabled?: boolean
+        contextWindow?: number
+      }>
     }>(await window.api.modelAuthListCustomModels()),
     asResult<{
       credentials: Array<{ providerId: string; configured: boolean }>
@@ -110,6 +118,8 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
   if (customRes.ok && Array.isArray(customRes.value.models)) {
     for (const m of customRes.value.models) {
       if (!m.hasKey) continue
+      // 设置页关掉的模型不在这里出现（行与密钥仍在 settings.json 里）。
+      if (m.enabled === false) continue
       const value = `${m.id}::${m.modelId}`
       if (seen.has(value)) continue
       seen.add(value)

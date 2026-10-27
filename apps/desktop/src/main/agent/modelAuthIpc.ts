@@ -17,6 +17,7 @@ import {
   detectModelLimits,
   listRows,
   removeCustomModel,
+  setCustomModelEnabled,
   setCustomModelKey,
   upsertCustomModel,
 } from './customModels/store'
@@ -295,6 +296,9 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   )
   ipcMain.handle('modelAuth:removeCustomModel', async (_e, params: unknown) =>
     removeCustomModel(params),
+  )
+  ipcMain.handle('modelAuth:setCustomModelEnabled', async (_e, params: unknown) =>
+    setCustomModelEnabled(params),
   )
   ipcMain.handle('modelAuth:setCustomModelKey', async (_e, params: unknown) =>
     setCustomModelKey(params),

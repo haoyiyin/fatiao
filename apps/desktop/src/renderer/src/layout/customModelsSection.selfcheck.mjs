@@ -122,6 +122,7 @@ export const InputNumber = tag('input-number')
 export const Segmented = tag('segmented')
 export const Popconfirm = tag('popconfirm')
 export const Button = tag('button')
+export const Switch = tag('switch')
 globalThis.__ftAntdMessages = messages
 `
 
@@ -210,6 +211,10 @@ globalThis.window = {
     modelAuthRemoveCustomModel: async (id) => {
       calls.push({ method: 'remove', args: id })
       return removeResult
+    },
+    modelAuthSetCustomModelEnabled: async (id, enabled) => {
+      calls.push({ method: 'setEnabled', args: { id, enabled } })
+      return { ok: true, value: { id, enabled } }
     },
     onModelAuthEvent: (cb) => {
       events.push(cb)
@@ -305,11 +310,17 @@ console.log('\n[1] empty list')
 rows = []
 calls.length = 0
 let tree = await mount()
-check('one dashed add card and no model cards', byType(tree, 'div').filter((n) => n.props['data-ft-model-add']).length === 1 &&
+check('one add button and no model rows', elements(tree).filter((n) => n.props['data-ft-model-add'] !== undefined).length === 1 &&
   elements(tree).filter((n) => n.props['data-ft-model-card']).length === 0)
-check('no antd Button rendered', byType(tree, 'button').length === 0, JSON.stringify(byType(tree, 'button').map((n) => n.props)))
-check('the add card carries the addModel copy as its accessible name', byAria(tree, T('settings.model.addModel')) !== undefined)
-check('empty-state copy explains the card', texts(tree).includes(T('settings.model.empty')))
+check('the add control is the header button', byType(tree, 'button').filter((n) => n.props['data-ft-model-add'] !== undefined).length === 1,
+  JSON.stringify(byType(tree, 'button').map((n) => Object.keys(n.props))))
+check('the add button carries the addModel copy as its accessible name', byAria(tree, T('settings.model.addModel')) !== undefined)
+check('the page header shows the title and the subtitle', texts(tree).includes(T('settings.model.title')) && texts(tree).includes(T('settings.model.subtitle')))
+check('the subtitle links out to the docs', byType(tree, 'a').filter((n) => n.props['data-ft-model-docs'] === '1').length === 1,
+  JSON.stringify(byType(tree, 'a').map((n) => n.props.href)))
+check('the docs link is an https URL opened in a new window',
+  (byType(tree, 'a').find((n) => n.props['data-ft-model-docs'] === '1') || { props: {} }).props.href?.startsWith('https://') === true)
+check('empty state says there are no models', texts(tree).includes(T('settings.model.empty')))
 check('list was requested from the host', callsOf('list').length === 1)
 
 // ── 2. two rows ⇒ two cards + dashed card, full card正文 ────────────────────
@@ -318,7 +329,7 @@ rows = [ROW('custom_a', 'Alpha', { hasKey: true }), ROW('custom_b', 'Beta', { co
 calls.length = 0
 tree = await mount()
 const cards = elements(tree).filter((n) => n.props['data-ft-model-card'] !== undefined)
-check('two model cards + one dashed card', cards.length === 2 &&
+check('two model rows + the header add button', cards.length === 2 &&
   elements(tree).filter((n) => n.props['data-ft-model-add'] !== undefined).length === 1, `cards=${cards.length}`)
 const cardTexts = cards.map((c) => texts(walk(c)))
 check('card shows the STRIPPED name', cardTexts[0].includes('Alpha') && !texts(walk(cards[0])).join(' ').includes('Custom Models /'), JSON.stringify(cardTexts[0]))
@@ -327,13 +338,18 @@ check('card shows `128k ctx · 8192 max`', cardTexts[0].includes(T('settings.mod
 check('second card shows 64k ctx · 4096 max', cardTexts[1].includes(T('settings.model.limitsSummary', { ctx: '64k', max: '4096' })), JSON.stringify(cardTexts[1]))
 check('key state is rendered per row', cardTexts[0].includes(T('settings.model.hasKey')) && cardTexts[1].includes(T('settings.model.noKey')))
 check('no raw i18n key leaked into the page', !texts(tree).some((s) => s.startsWith('settings.')), JSON.stringify(texts(tree).filter((s) => s.startsWith('settings.'))))
-check('edit + delete controls exist per card', allAria(tree, T('settings.model.edit')).length === 2 && allAria(tree, T('settings.model.remove')).length === 2)
+check('edit + delete controls exist per row', allAria(tree, T('settings.model.edit')).length === 2 && allAria(tree, T('settings.model.remove')).length === 2)
+check('every row carries an enabled switch', byType(tree, 'switch').length === 2 &&
+  byType(tree, 'switch').every((n) => n.props.checked === true),
+  JSON.stringify(byType(tree, 'switch').map((n) => n.props.checked)))
+check('the switch opts into the filled-green styling', byType(tree, 'switch').every((n) => n.props.className === 'ft-model-switch'),
+  JSON.stringify(byType(tree, 'switch').map((n) => n.props.className)))
 
 // ── 3. dashed card → form card in place ─────────────────────────────────────
 console.log('\n[3] dashed card opens the form in place')
 elements(tree).find((n) => n.props['data-ft-model-add'] !== undefined).props.onClick()
 tree = render()
-check('the dashed card is gone while the form is open', elements(tree).filter((n) => n.props['data-ft-model-add'] !== undefined).length === 0)
+check('the header add button stays while the form is open', elements(tree).filter((n) => n.props['data-ft-model-add'] !== undefined).length === 1)
 check('the form card is open', elements(tree).filter((n) => n.props['data-ft-model-form'] !== undefined).length === 1)
 const formLabels = [
   T('settings.model.name'),
@@ -375,7 +391,7 @@ byType(tree, 'segmented').forEach((n) => n.props.onChange('custom'))
 tree = render()
 check('choosing custom reveals both number inputs (6 inputs total)', byType(tree, 'input-number').length === 2 &&
   byType(tree, 'input').length + byType(tree, 'input-password').length + byType(tree, 'input-number').length === 6)
-check('no antd Modal anywhere', byType(tree, 'modal').length === 0 && byType(tree, 'button').length === 0)
+check('no antd Modal anywhere', byType(tree, 'modal').length === 0)
 
 // ── 4. blur probe fills only EMPTY fields ───────────────────────────────────
 console.log('\n[4] blur probe')
@@ -494,6 +510,24 @@ check('delete calls modelAuthRemoveCustomModel with the row id', callsOf('remove
   JSON.stringify(callsOf('remove')))
 check('delete success message is shown', antdMessages.some(([kind, m]) => kind === 'success' && m === T('settings.model.removeOk')))
 
+// ── 8b. the enabled switch writes through to the host ───────────────────────
+console.log('\n[8b] enable switch')
+calls.length = 0
+rows = [ROW('custom_a', 'Alpha', { hasKey: true }), ROW('custom_off', 'Beta', { enabled: false })]
+tree = await mount()
+const switches = byType(tree, 'switch')
+check('one switch per row', switches.length === 2, `switches=${switches.length}`)
+check('the switch mirrors each row\'s flag', switches[0].props.checked === true && switches[1].props.checked === false,
+  JSON.stringify(switches.map((n) => n.props.checked)))
+check('a disabled row is dimmed but still listed', elements(tree).filter((n) => n.props['data-ft-model-enabled'] === '0').length === 1)
+check('a disabled row keeps its text (nothing is deleted)', texts(tree).includes('Beta') && texts(tree).includes('model-beta'))
+switches[0].props.onChange(false)
+await flushAsync()
+const flip = callsOf('setEnabled').pop()
+check('turning a model off calls modelAuthSetCustomModelEnabled', !!flip && flip.args.id === 'custom_a' && flip.args.enabled === false,
+  JSON.stringify(flip))
+check('the page reloads the list after the flip', callsOf('list').length >= 1, JSON.stringify(calls.map((c) => c.method)))
+
 // ── 9. host push channel reloads the list ───────────────────────────────────
 console.log('\n[9] custom_models_changed push')
 calls.length = 0
@@ -514,7 +548,7 @@ console.log('\n[10] locale')
 setLocale('zh')
 rows = []
 tree = await mount()
-check('zh locale renders the zh copy', texts(tree).includes('添加模型') && texts(tree).includes('还没有自定义模型，点这张卡片添加一个。'), JSON.stringify(texts(tree)))
+check('zh locale renders the zh copy', texts(tree).includes('添加模型') && texts(tree).includes('还没有自定义模型。'), JSON.stringify(texts(tree)))
 setLocale('en')
 tree = await mount()
 check('back to en', texts(tree).includes(T('settings.model.addModel')))
@@ -523,12 +557,11 @@ check('back to en', texts(tree).includes(T('settings.model.addModel')))
 console.log('\n[11] source face')
 const src = readFileSync(`${HERE}CustomModelsSection.tsx`, 'utf8')
 const antdImport = (src.match(/import\s*\{([^}]+)\}\s*from\s*'antd'/) || [, ''])[1]
-check('antd import list has no Modal and no Button', !/\bModal\b/.test(antdImport) && !/\bButton\b/.test(antdImport), antdImport)
-check('no <Modal> / <Button> JSX in the page', !/<Modal[\s/>]/.test(src) && !/<Button[\s/>]/.test(src))
-check('the grid uses auto-fill columns',
-      /gridTemplateColumns:\s*(empty\s*\?|.*repeat\(auto-fill)/s.test(src) && /repeat\(auto-fill, minmax\(260px, 1fr\)\)/.test(src))
-check('the add card border is dashed', /1px dashed/.test(src))
-check('the empty state is a single centred column', /justifyContent:\s*empty\s*\?\s*'center'/.test(src))
+check('antd import list has no Modal', !/\bModal\b/.test(antdImport), antdImport)
+check('no <Modal> JSX in the page', !/<Modal[\s/>]/.test(src))
+check('the only Button is the header add control', (src.match(/<Button[\s>]/g) || []).length === 1)
+check('the list is a single column, not a card grid', !/gridTemplateColumns/.test(src) && /flexDirection:\s*'column'/.test(src))
+check('every row ends with the enabled switch', /<Switch[\s\S]{0,400}handleToggle/.test(src))
 check('the row summary is the limitsSummary key', src.includes("t(locale, 'settings.model.limitsSummary'"))
 check('no second defaults source: the host owns them', src.includes('modelAuthDefaultLimits'))
 

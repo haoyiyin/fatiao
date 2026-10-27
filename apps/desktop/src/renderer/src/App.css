@@ -232,6 +232,24 @@ body,
   background: var(--ft-text-title) !important;
 }
 
+/* #9 exception: the model page's on/off switch is a real state indicator, not a
+   decorative outline — filled green track, white knob, no border. Scoped by class
+   so every other switch in the app keeps the outline treatment above. */
+.ft-model-switch.ant-switch,
+.ft-model-switch.ant-switch:hover:not(.ant-switch-disabled) {
+  background: var(--ft-bg-active) !important;
+  border: none !important;
+}
+.ft-model-switch.ant-switch.ant-switch-checked,
+.ft-model-switch.ant-switch.ant-switch-checked:hover:not(.ant-switch-disabled) {
+  background: #34c759 !important;
+  border: none !important;
+}
+.ft-model-switch.ant-switch .ant-switch-handle::before,
+.ft-model-switch.ant-switch.ant-switch-checked .ant-switch-handle::before {
+  background: #ffffff !important;
+}
+
 /* #10 (+ #7 for pack buttons that ask for primary): no fill. Label takes the title
    tone, the box is a hairline, hover is the shared hover tint. */
 .ant-btn-primary:not(.ant-btn-dangerous):not(:disabled):not(.ant-btn-disabled) {

@@ -951,8 +951,9 @@ export async function listRunnableChatOptions(): Promise<Array<{ providerId: str
   const result: Array<{ providerId: string; modelId: string }> = []
   const keep = currentModelSelections()
 
-  // 1. Custom models with configured auth
+  // 1. Custom models with configured auth (skipping the ones the user switched off)
   for (const entry of listCustomModelMetas()) {
+    if (entry.enabled === false) continue
     if (!(await hasCustomKey(entry.id, runtime))) continue
     const key = `${entry.id}::${entry.modelId}`
     if (seen.has(key)) continue

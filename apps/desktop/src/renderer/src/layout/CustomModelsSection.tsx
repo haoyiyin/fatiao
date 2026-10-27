@@ -1,17 +1,21 @@
 /**
  * 自定义模型页（宿主版，2026-10-27「自定义模型收归宿主」规格 §3）。
  *
- * 形态由用户选定：卡片网格 + 末尾永远一张虚线「添加模型」卡；点它原地展开表单卡
- * （`grid-column: 1 / -1`），虚线卡此时消失。全程**没有** antd `Modal`、**没有**
- * antd `Button` —— 可点面一律是 `role="button"` + `tabIndex` + `aria-label` 的裸
- * 节点（Enter / Space 可激活），删除走 `Popconfirm` 二次确认。
+ * 形态（用户 2026-10-27 二次定稿，照参考图重做）：页头 = 标题 + 一行说明 + 右上角
+ * 「+ 添加模型」按钮；正文 = 单列行列表，每行「名字 + modelId」/「接口地址 · 额度 ·
+ * 密钥状态」，右侧 编辑 / 删除 / 启用开关。表单**原地展开**在列表顶部，全程没有
+ * antd `Modal`；删除走 `Popconfirm` 二次确认。
+ *
+ * 开关是**真功能**：关掉 = 该模型不再出现在输入框的模型下拉里（`enabled === false`），
+ * 行、密钥、额度全部保留。判定在 main（`listRunnableChatOptions`）与渲染层
+ * （`useChatModelOptions`）各做一次，两边读同一个字段。
  *
  * CRUD 与额度探测都在宿主 main（`modelAuth:*` IPC，规格 §1.4）：这一页只是消费面。
  * 行里的名字带 `Custom Models / ` 前缀（composer 下拉直接读 `m.name`），显示时剥掉。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { App, Input, InputNumber, Popconfirm, Segmented } from 'antd'
+import { App, Button, Input, InputNumber, Popconfirm, Segmented, Switch } from 'antd'
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { useSettings } from '../state/SettingsContext'
@@ -22,6 +26,8 @@ type CustomModelRow = {
   baseUrl: string
   modelId: string
   hasKey: boolean
+  /** 缺失 = 启用（老行），`false` = 用户关掉了这一行。 */
+  enabled?: boolean
   createdAt?: string
   updatedAt?: string
   contextWindow: number
@@ -48,6 +54,9 @@ type FormState = {
 // 宿主 main 侧 `agent/customModels/store.ts` 的 CUSTOM_NAME_PREFIX 镜像。渲染层不
 // import main 模块（那会把 node 侧代码拖进 web bundle），所以这两行就地复写；
 // 值必须逐字节相同，否则显示名会带着前缀。
+// 副标题里的 `View Docs` 指向官网（当前没有独立文档站；官网是唯一公开页面）。
+const DOCS_URL = 'https://example.com'
+
 const CUSTOM_NAME_PREFIX = 'Custom Models / '
 function stripCustomName(name: string): string {
   return typeof name === 'string' && name.startsWith(CUSTOM_NAME_PREFIX)
@@ -55,11 +64,8 @@ function stripCustomName(name: string): string {
     : String(name ?? '')
 }
 
-/** 卡片头像那一枚字：取显示名的首字符（中文取首字，英文取首字母）。 */
-function initialOf(name: string): string {
-  const s = (name || '').trim()
-  return s.length > 0 ? Array.from(s)[0] : '?'
-}
+/** 老行没有这个字段 = 启用（与 main 侧 `enabled !== false` 同一判据）。 */
+const isEnabled = (row: CustomModelRow): boolean => row.enabled !== false
 
 // 规格 §1.6：这些方法由宿主 preload 暴露。写成本地结构化类型而不是等 env.d.ts
 // （那是另一条 lane 的文件），这一页因此不依赖它的落地顺序。
@@ -67,6 +73,8 @@ type ModelAuthApi = {
   modelAuthListCustomModels: () => Promise<unknown>
   modelAuthUpsertCustomModel: (input: unknown) => Promise<unknown>
   modelAuthRemoveCustomModel: (id: string) => Promise<unknown>
+  /** 关掉只是不再进下拉，行/密钥/额度全留。缺失时这一页不显示开关行为。 */
+  modelAuthSetCustomModelEnabled?: (id: string, enabled: boolean) => Promise<unknown>
   modelAuthDetectModelLimits: (query: unknown) => Promise<unknown>
   modelAuthDefaultLimits: () => Promise<unknown>
   onModelAuthEvent?: (cb: (payload: unknown) => void) => () => void
@@ -117,8 +125,6 @@ export function CustomModelsSection(): JSX.Element {
   const [maxMode, setMaxMode] = useState<'default' | 'custom'>('default')
   const [detect, setDetect] = useState<DetectState>(null)
   const [saving, setSaving] = useState(false)
-  const [hoverId, setHoverId] = useState<string | null>(null)
-  const [addHover, setAddHover] = useState(false)
   const detectSeq = useRef(0)
 
   const load = useCallback(async () => {
@@ -323,6 +329,15 @@ export function CustomModelsSection(): JSX.Element {
     }
   }
 
+  // 开关：写宿主，行与密钥都留着；列表由 custom_models_changed 回读。
+  async function handleToggle(row: CustomModelRow, next: boolean): Promise<void> {
+    const setEnabled = api().modelAuthSetCustomModelEnabled
+    if (!setEnabled) return
+    const res = asResult<{ id?: string }>(await setEnabled(row.id, next))
+    if (res.ok) await load()
+    else msg.error(res.message)
+  }
+
   const isActivationKey = (e: ReactKeyboardEvent<HTMLElement>): boolean =>
     e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar'
 
@@ -351,12 +366,12 @@ export function CustomModelsSection(): JSX.Element {
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    width: 22,
-    height: 22,
+    width: 28,
+    height: 28,
     borderRadius: 'var(--ft-radius-sm)',
     color: 'var(--ft-text-secondary)',
     cursor: 'pointer',
-    fontSize: 13,
+    fontSize: 15,
   }
   const linkStyle: CSSProperties = {
     fontSize: 13,
@@ -368,10 +383,6 @@ export function CustomModelsSection(): JSX.Element {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   }
-  const dashed = (hover: boolean): CSSProperties => ({
-    border: `1px dashed ${hover ? 'var(--ft-text-muted)' : 'var(--ft-divider)'}`,
-  })
-
   function field(labelKey: string, child: JSX.Element): JSX.Element {
     return (
       <div style={{ marginBottom: 12 }}>
@@ -425,157 +436,62 @@ export function CustomModelsSection(): JSX.Element {
     )
   }
 
-  // Empty: one centred column, so the lone dashed card reads as the page's
-  // invitation instead of a 260px stub pinned to the top-left corner.
-  const empty = rows.length === 0
+  const enabledLabel = t(locale, 'settings.model.enabled')
 
   return (
-    <div
-      style={{
-        display: 'grid',
-        gridTemplateColumns: empty
-          ? 'minmax(0, 460px)'
-          : 'repeat(auto-fill, minmax(260px, 1fr))',
-        justifyContent: empty ? 'center' : undefined,
-        gap: 12,
-        alignContent: 'start',
-        paddingTop: empty ? 24 : 0,
-      }}
-    >
-      {rows.map((m) => {
-        const showActions = hoverId === m.id
-        return (
-          <div
-            key={m.id}
-            data-ft-model-card={m.id}
-            onMouseEnter={() => setHoverId(m.id)}
-            onMouseLeave={() => setHoverId((cur) => (cur === m.id ? null : cur))}
-            style={{
-              position: 'relative',
-              border: 'var(--ft-border)',
-              borderRadius: 'var(--ft-radius-md)',
-              background: 'var(--ft-bg-elevated)',
-              padding: 14,
-            }}
-          >
-            <div style={{ display: 'flex', gap: 10 }}>
-              {/* 头像块：名字首字符。卡片靠它一眼区分，不用再读整行文字。 */}
-              <div
-                aria-hidden
-                style={{
-                  flex: '0 0 32px',
-                  width: 32,
-                  height: 32,
-                  borderRadius: 'var(--ft-radius-sm)',
-                  background: 'var(--ft-bg-hover)',
-                  color: 'var(--ft-text-title)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: 14,
-                  fontWeight: 500,
-                  textTransform: 'uppercase',
-                  userSelect: 'none',
-                }}
-              >
-                {initialOf(stripCustomName(m.name))}
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: 1 }}>
-                <div style={{ ...ellipsis, fontSize: 15, fontWeight: 500, color: 'var(--ft-text-title)' }}>
-                  {stripCustomName(m.name)}
-                </div>
-                <div style={{ ...ellipsis, fontSize: 12, color: 'var(--ft-text-secondary)' }}>{m.modelId}</div>
-                <div style={{ ...ellipsis, fontSize: 12, color: 'var(--ft-text-muted)' }}>{m.baseUrl}</div>
-              </div>
-            </div>
-            <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  fontSize: 12,
-                  color: 'var(--ft-text-muted)',
-                  marginTop: 10,
-                }}
-              >
-                <span style={ellipsis}>
-                  {t(locale, 'settings.model.limitsSummary', {
-                    ctx: kTokens(m.contextWindow),
-                    max: String(m.maxTokens),
-                  })}
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
-                  <span
-                    aria-hidden
-                    style={{
-                      width: 6,
-                      height: 6,
-                      borderRadius: '50%',
-                      background: m.hasKey ? '#52c41a' : 'var(--ft-text-muted)',
-                    }}
-                  />
-                  {m.hasKey ? t(locale, 'settings.model.hasKey') : t(locale, 'settings.model.noKey')}
-                </span>
-              </div>
-            {/* hover 才出现的两个 icon-only 控件。不用 antd Button（规格 §3），
-                焦点落到它们身上时也显形，键盘用户不会摸到看不见的按钮。 */}
-            <div
-              style={{
-                position: 'absolute',
-                top: 6,
-                insetInlineEnd: 6,
-                display: 'flex',
-                gap: 2,
-                opacity: showActions ? 1 : 0,
-                pointerEvents: showActions ? 'auto' : 'none',
-                transition: 'opacity var(--ft-ease)',
-              }}
-            >
-              <span
-                role="button"
-                tabIndex={0}
-                aria-label={t(locale, 'settings.model.edit')}
-                title={t(locale, 'settings.model.edit')}
-                style={actionStyle}
-                onClick={() => openEdit(m)}
-                onFocus={() => setHoverId(m.id)}
-                onBlur={() => setHoverId((cur) => (cur === m.id ? null : cur))}
-                onKeyDown={activate(() => openEdit(m))}
-              >
-                <EditOutlined />
-              </span>
-              <Popconfirm
-                title={t(locale, 'settings.model.removeConfirm')}
-                okText={t(locale, 'common.delete')}
-                cancelText={t(locale, 'common.cancel')}
-                onConfirm={() => void handleRemove(m.id)}
-              >
-                <span
-                  role="button"
-                  tabIndex={0}
-                  aria-label={t(locale, 'settings.model.remove')}
-                  title={t(locale, 'settings.model.remove')}
-                  style={actionStyle}
-                  onFocus={() => setHoverId(m.id)}
-                  onKeyDown={activateByClick}
-                >
-                  <DeleteOutlined />
-                </span>
-              </Popconfirm>
-            </div>
+    <div>
+      {/* 页头：标题 + 一行说明，右侧「+ 添加模型」。添加入口只在这里（用户定）。 */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          gap: 12,
+          marginBottom: 22,
+        }}
+      >
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 26, fontWeight: 700, lineHeight: '34px', color: 'var(--ft-text-title)' }}>
+            {t(locale, 'settings.model.title')}
           </div>
-        )
-      })}
+          <div style={{ marginTop: 6, fontSize: 13.5, color: 'var(--ft-text-secondary)' }}>
+            {t(locale, 'settings.model.subtitle')}{' '}
+            <a
+              href={DOCS_URL}
+              target="_blank"
+              rel="noreferrer noopener"
+              data-ft-model-docs="1"
+              style={{ color: 'var(--ft-focus)', textDecoration: 'none' }}
+            >
+              {t(locale, 'settings.model.viewDocs')}
+            </a>
+          </div>
+        </div>
+        <Button
+          style={{
+            background: 'var(--ft-bg-active)',
+            border: 'var(--ft-border-strong)',
+            color: 'var(--ft-text-title)',
+            fontWeight: 500,
+          }}
+          icon={<PlusOutlined />}
+          data-ft-model-add="1"
+          aria-label={t(locale, 'settings.model.addModel')}
+          onClick={openAdd}
+        >
+          {t(locale, 'settings.model.addModel')}
+        </Button>
+      </div>
 
       {formOpen ? (
         <div
           data-ft-model-form="open"
           style={{
-            gridColumn: '1 / -1',
-            border: 'var(--ft-border)',
-            borderRadius: 'var(--ft-radius-md)',
-            background: 'var(--ft-bg-elevated)',
-            padding: 14,
+            // 参考图里列表卡是无描边的浅填充；表单卡沿用同一层，紧贴列表上方。
+            borderRadius: 'var(--ft-radius-lg)',
+            background: 'var(--ft-bg-surface)',
+            padding: '18px 20px',
+            marginBottom: 12,
           }}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
@@ -708,40 +624,109 @@ export function CustomModelsSection(): JSX.Element {
             </span>
           </div>
         </div>
+      ) : null}
+      {rows.length === 0 ? (
+        <div style={{ padding: '18px 2px', fontSize: 13, color: 'var(--ft-text-muted)' }}>
+          {t(locale, 'settings.model.empty')}
+        </div>
       ) : (
-        <div
-          role="button"
-          tabIndex={0}
-          aria-label={t(locale, 'settings.model.addModel')}
-          title={t(locale, 'settings.model.addModel')}
-          data-ft-model-add="1"
-          onMouseEnter={() => setAddHover(true)}
-          onMouseLeave={() => setAddHover(false)}
-          onClick={openAdd}
-          onKeyDown={activate(openAdd)}
-          style={{
-            ...dashed(addHover),
-            borderRadius: 'var(--ft-radius-md)',
-            padding: empty ? '34px 18px' : '22px 14px',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 6,
-            cursor: 'pointer',
-            background: 'transparent',
-            color: 'var(--ft-text-secondary)',
-            fontSize: 13,
-            textAlign: 'center',
-          }}
-        >
-          <PlusOutlined />
-          <span>{t(locale, 'settings.model.addModel')}</span>
-          {rows.length === 0 ? (
-            <span style={{ fontSize: 12, color: 'var(--ft-text-muted)' }}>
-              {t(locale, 'settings.model.empty')}
-            </span>
-          ) : null}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {rows.map((m) => {
+            const on = isEnabled(m)
+            const summary = t(locale, 'settings.model.limitsSummary', {
+              ctx: kTokens(m.contextWindow),
+              max: String(m.maxTokens),
+            })
+            const keyState = m.hasKey
+              ? t(locale, 'settings.model.hasKey')
+              : t(locale, 'settings.model.noKey')
+            return (
+              <div
+                key={m.id}
+                data-ft-model-card={m.id}
+                data-ft-model-enabled={on ? '1' : '0'}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  padding: '18px 20px',
+                  border: 'var(--ft-border)',
+                  borderRadius: 'var(--ft-radius-lg)',
+                  background: 'var(--ft-bg-elevated)',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1, opacity: on ? 1 : 0.45 }}>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, minWidth: 0 }}>
+                    <span
+                      style={{
+                        ...ellipsis,
+                        fontSize: 16,
+                        fontWeight: 600,
+                        color: 'var(--ft-text-title)',
+                      }}
+                    >
+                      {stripCustomName(m.name)}
+                    </span>
+                    <span style={{ ...ellipsis, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
+                      {m.modelId}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      ...ellipsis,
+                      marginTop: 8,
+                      fontSize: 13,
+                      color: 'var(--ft-text-secondary)',
+                    }}
+                  >
+                    {m.baseUrl}
+                    {' · '}
+                    {summary}
+                    {' · '}
+                    {keyState}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-label={t(locale, 'settings.model.edit')}
+                  title={t(locale, 'settings.model.edit')}
+                  style={actionStyle}
+                  onClick={() => openEdit(m)}
+                  onKeyDown={activate(() => openEdit(m))}
+                >
+                  <EditOutlined />
+                </span>
+                <Popconfirm
+                  title={t(locale, 'settings.model.removeConfirm')}
+                  okText={t(locale, 'common.delete')}
+                  cancelText={t(locale, 'common.cancel')}
+                  onConfirm={() => void handleRemove(m.id)}
+                >
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    aria-label={t(locale, 'settings.model.remove')}
+                    title={t(locale, 'settings.model.remove')}
+                    style={actionStyle}
+                    onKeyDown={activateByClick}
+                  >
+                    <DeleteOutlined />
+                  </span>
+                </Popconfirm>
+                <Switch
+                  className="ft-model-switch"
+                  style={{ marginInlineStart: 12 }}
+                  checked={on}
+                  aria-label={enabledLabel}
+                  title={enabledLabel}
+                  onChange={(next) => void handleToggle(m, next)}
+                />
+                </div>
+              </div>
+            )
+          })}
         </div>
       )}
     </div>

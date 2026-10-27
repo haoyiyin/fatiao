@@ -10,6 +10,11 @@ const CustomModelMetaSchema = z.object({
   name: z.string().min(1),
   baseUrl: z.string().refine((v) => /^https?:\/\//.test(v), { message: 'baseUrl must be an http:// or https:// URL' }),
   modelId: z.string().min(1),
+  /**
+   * `false` = 用户在模型页关掉了这一行：配置、密钥、额度全留，只是不出现在输入框的
+   * 模型下拉和自动挑选里。缺失（老数据/新行）= 启用。
+   */
+  enabled: z.boolean().optional(),
   headers: z.record(z.string(), z.string()).optional(),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
