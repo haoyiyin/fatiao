@@ -123,6 +123,21 @@ return (ctx) => {
     } while (str !== prev)
     return str.trim()
   }
+  // A capture that never reached the real device decodes to digital silence
+  // (measured peak 2e-34 on a Mac where an ssh-launched app got a silent audio
+  // stream). Whisper answers silence with its YouTube-credits hallucination, so
+  // the gate belongs BEFORE the model, not in its output.
+  // <voice-silence>
+  function isSilentAudio(samples) {
+    if (!samples || !samples.length) return true
+    let peak = 0
+    for (let i = 0; i < samples.length; i++) {
+      const v = samples[i] < 0 ? -samples[i] : samples[i]
+      if (v > peak) peak = v
+    }
+    return peak < 0.002
+  }
+  // </voice-silence>
   // <voice-hallucination>
   function isCreditsHallucination(text) {
     const s = String(text || '')
@@ -787,6 +802,12 @@ return (ctx) => {
             if (disposed) return
             if (sessionDiscard) return
             console.warn('[voice-input] resampled to 16k samples', audio.length)
+            // Silence never reaches the model: Whisper turns it into credits.
+            if (isSilentAudio(audio)) {
+              antd.message.error(t('plugin.voice-input.error.micSilent'))
+              setPhase('idle')
+              return
+            }
             if (currentModel === 'cloud') {
               const cloudText = await transcribeCloud(audio)
               if (!cloudText) return

@@ -309,6 +309,31 @@ try {
     check('isCreditsHallucination drops the looping credits line',
       hallucFn('( 詞曲:李文貴 ' + '曲:李文貴 '.repeat(40)) === true)
     check('isCreditsHallucination drops an empty transcript', hallucFn('') === true)
+    // Silence must be caught BEFORE the model: Whisper answers digital silence
+    // with its YouTube-credits hallucination, which is what the user saw.
+    const sStart = '// <voice-silence>'
+    const sEnd = '// </voice-silence>'
+    const ssi = code.indexOf(sStart)
+    const sei = code.indexOf(sEnd)
+    check('client.js has voice-silence block markers', ssi !== -1 && sei !== -1 && sei > ssi)
+    let silentFn = null
+    if (ssi !== -1 && sei !== -1) {
+      try {
+        silentFn = new Function('return ' + code.slice(ssi + sStart.length, sei).trim())()
+      } catch (_) {}
+    }
+    check('client.js isSilentAudio is a function', typeof silentFn === 'function')
+    if (typeof silentFn === 'function') {
+      check('isSilentAudio flags digital silence', silentFn(new Float32Array(16000)) === true)
+      check('isSilentAudio flags near-2e-34 capture', silentFn(new Float32Array([2e-34, -2e-34, 1e-34])) === true)
+      const quiet = new Float32Array(1600).fill(0.05)
+      check('isSilentAudio keeps real speech', silentFn(quiet) === false)
+    }
+    check('transcribe path consults the silence gate',
+      /isSilentAudio\(audio\)[\s\S]{0,200}micSilent/.test(code))
+    const locCheck = JSON.parse(readFileSync(join(packDir, 'locales.json'), 'utf8'))
+    check('micSilent locale key present in every locale',
+      Object.values(locCheck).every((d) => typeof d?.['error.micSilent'] === 'string' && d['error.micSilent'].length > 0))
     check('isCreditsHallucination keeps a real utterance',
       hallucFn('帮我把这个文件夹里的文件整理成一张表格') === false)
   }
