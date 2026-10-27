@@ -1,0 +1,20 @@
+{
+  "options": [
+    {
+      "key": "endpoint",
+      "label": "端点",
+      "labelEn": "Endpoint",
+      "type": "string",
+      "required": false,
+      "default": ""
+    },
+    {
+      "key": "api-key",
+      "label": "API Key",
+      "labelEn": "API Key",
+      "type": "password",
+      "required": false,
+      "default": ""
+    }
+  ]
+}

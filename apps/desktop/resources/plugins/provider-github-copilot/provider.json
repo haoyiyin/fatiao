@@ -1,0 +1,9 @@
+{
+  "baseUrl": "https://api.individual.githubcopilot.com",
+  "api": "openai-responses",
+  "oauth": "github-copilot",
+  "providerId": "github-copilot",
+  "models": [
+    { "id": "gpt-5.2", "name": "GPT-5.2" }
+  ]
+}

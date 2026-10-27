@@ -1,0 +1,19 @@
+{
+  "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+  "auth": "config-key",
+  "apiKeyConfigKey": "api-key",
+  "authHeader": false,
+  "api": "google-generative-ai",
+  "models": [
+    { "id": "gemini-3.5-flash", "name": "Gemini 3.5 Flash", "reasoning": true, "contextWindow": 1048576, "maxTokens": 65536 },
+    { "id": "gemini-3.1-pro-preview", "name": "Gemini 3.1 Pro Preview", "reasoning": true, "contextWindow": 1048576, "maxTokens": 65536 },
+    { "id": "gemini-3.1-flash-lite", "name": "Gemini 3.1 Flash Lite", "reasoning": true, "contextWindow": 1048576, "maxTokens": 65536 },
+    { "id": "gemini-3-pro-preview", "name": "Gemini 3 Pro Preview", "reasoning": true, "contextWindow": 1048576, "maxTokens": 65536 },
+    { "id": "gemini-3-flash-preview", "name": "Gemini 3 Flash Preview", "reasoning": true, "contextWindow": 1048576, "maxTokens": 65536 },
+    { "id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "reasoning": true, "contextWindow": 1048576, "maxTokens": 65536 },
+    { "id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "reasoning": true, "contextWindow": 1048576, "maxTokens": 65536 },
+    { "id": "gemini-2.5-flash-lite", "name": "Gemini 2.5 Flash-Lite", "reasoning": true, "contextWindow": 1048576, "maxTokens": 65536 },
+    { "id": "gemini-flash-latest", "name": "Gemini Flash Latest", "reasoning": true, "contextWindow": 1048576, "maxTokens": 65536 },
+    { "id": "gemini-flash-lite-latest", "name": "Gemini Flash-Lite Latest", "reasoning": true, "contextWindow": 1048576, "maxTokens": 65536 }
+  ]
+}

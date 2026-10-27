@@ -1,0 +1,11 @@
+{
+  "id": "provider-github-copilot",
+  "name": "GitHub Copilot",
+  "nameEn": "GitHub Copilot",
+  "description": "用你的 GitHub Copilot 订阅登录使用（OAuth 设备码流程）。这里不需要 API Key；凭据加密保存在本机。模型列表由内置的 GitHub Copilot 目录提供。",
+  "descriptionEn": "Use your GitHub Copilot subscription by logging in (OAuth device-code flow). No API key here; the credential is stored encrypted on this machine. The model list comes from the builtin GitHub Copilot catalog.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["provider", "ui", "i18n"],
+  "capabilities": {}
+}

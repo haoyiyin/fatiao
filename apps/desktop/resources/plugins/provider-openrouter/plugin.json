@@ -1,0 +1,11 @@
+{
+  "id": "provider-openrouter",
+  "name": "OpenRouter",
+  "nameEn": "OpenRouter",
+  "description": "OpenRouter 聚合网关（一个 Key 调用多家模型）。填入你自己的 API Key 即可使用；密钥加密保存在本机。",
+  "descriptionEn": "The OpenRouter gateway (one key, many providers' models). Paste your own API key; the key is stored encrypted on this machine.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["provider", "ui", "i18n"],
+  "capabilities": {}
+}

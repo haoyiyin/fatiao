@@ -169,7 +169,16 @@ function oauthGateFailure(services, provider) {
   if (!declared && present.length > 0) {
     return `no oauth in provider.json but exposes [${present.join(',')}]`
   }
-  const expected = declared ? ['cancelLogin', 'clearKey', 'login', 'logout', 'saveKey', 'status'] : ['clearKey', 'saveKey', 'status']
+  // An adopt-builtin pack (providerId set) speaks for the builtin provider, whose key
+  // lives in the builtin's own credential slot. A `saveKey` service could only ever
+  // write `plugin_<slug>`, so offering it would advertise a capability that is
+  // refused by construction. Adopted packs therefore expose the OAuth trio only.
+  const adopted = typeof provider.providerId === 'string' && provider.providerId.length > 0
+  const expected = adopted
+    ? ['cancelLogin', 'login', 'logout', 'status']
+    : declared
+      ? ['cancelLogin', 'clearKey', 'login', 'logout', 'saveKey', 'status']
+      : ['clearKey', 'saveKey', 'status']
   const actual = [...services.keys()].sort()
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
     return `service set [${actual.join(',')}] != [${expected.join(',')}]`

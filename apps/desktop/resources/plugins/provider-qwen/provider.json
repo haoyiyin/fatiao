@@ -1,0 +1,15 @@
+{
+  "baseUrl": "https://{{config.host}}/compatible-mode/v1",
+  "auth": "config-key",
+  "apiKeyConfigKey": "api-key",
+  "authHeader": false,
+  "api": "openai-completions",
+  "models": [
+    { "id": "qwen3-max", "name": "Qwen3 Max", "reasoning": false, "contextWindow": 262144, "maxTokens": 32768 },
+    { "id": "qwen3-max-thinking", "name": "Qwen3 Max Thinking", "reasoning": true, "contextWindow": 262144, "maxTokens": 32768 },
+    { "id": "qwen3-coder-plus", "name": "Qwen3 Coder Plus", "reasoning": false, "contextWindow": 1000000, "maxTokens": 65536 },
+    { "id": "qwen3-coder-flash", "name": "Qwen3 Coder Flash", "reasoning": false, "contextWindow": 1000000, "maxTokens": 65536 },
+    { "id": "qwen3.5-plus-20260420", "name": "Qwen3.5 Plus 2026-04-20", "reasoning": true, "contextWindow": 1000000, "maxTokens": 65536 },
+    { "id": "qwen3.6-plus", "name": "Qwen3.6 Plus", "reasoning": true, "contextWindow": 1000000, "maxTokens": 65536 }
+  ]
+}

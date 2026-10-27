@@ -1,0 +1,11 @@
+{
+  "id": "provider-azure",
+  "name": "Azure OpenAI",
+  "nameEn": "Azure OpenAI",
+  "description": "Azure OpenAI 部署。填入你自己资源的端点与 API Key；模型 id 就是部署名。密钥加密保存在本机。",
+  "descriptionEn": "Azure OpenAI deployments. Fill in your own resource endpoint and API key; the model id IS the deployment name. The key is stored encrypted on this machine.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["provider", "ui", "i18n"],
+  "capabilities": {}
+}

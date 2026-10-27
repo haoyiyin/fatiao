@@ -1,0 +1,19 @@
+{
+  "baseUrl": "https://api.mistral.ai",
+  "auth": "config-key",
+  "apiKeyConfigKey": "api-key",
+  "authHeader": false,
+  "api": "mistral-conversations",
+  "models": [
+    { "id": "mistral-large-latest", "name": "Mistral Large (latest)", "reasoning": false, "contextWindow": 262144, "maxTokens": 262144 },
+    { "id": "mistral-medium-latest", "name": "Mistral Medium (latest)", "reasoning": true, "contextWindow": 262144, "maxTokens": 262144 },
+    { "id": "mistral-medium-3.5", "name": "Mistral Medium 3.5", "reasoning": true, "contextWindow": 262144, "maxTokens": 262144 },
+    { "id": "mistral-small-latest", "name": "Mistral Small (latest)", "reasoning": true, "contextWindow": 256000, "maxTokens": 256000 },
+    { "id": "magistral-medium-latest", "name": "Magistral Medium (latest)", "reasoning": true, "contextWindow": 128000, "maxTokens": 16384 },
+    { "id": "magistral-small", "name": "Magistral Small", "reasoning": true, "contextWindow": 128000, "maxTokens": 128000 },
+    { "id": "devstral-latest", "name": "Devstral 2", "reasoning": false, "contextWindow": 262144, "maxTokens": 262144 },
+    { "id": "codestral-latest", "name": "Codestral (latest)", "reasoning": false, "contextWindow": 256000, "maxTokens": 4096 },
+    { "id": "pixtral-large-latest", "name": "Pixtral Large (latest)", "reasoning": false, "contextWindow": 128000, "maxTokens": 128000 },
+    { "id": "open-mistral-nemo", "name": "Open Mistral Nemo", "reasoning": false, "contextWindow": 128000, "maxTokens": 128000 }
+  ]
+}

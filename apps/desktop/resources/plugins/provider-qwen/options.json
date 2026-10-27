@@ -1,0 +1,21 @@
+{
+  "options": [
+    {
+      "key": "api-key",
+      "label": "API Key",
+      "labelEn": "API Key",
+      "type": "password",
+      "required": false,
+      "default": ""
+    },
+    {
+      "key": "host",
+      "label": "服务域名",
+      "labelEn": "Service host",
+      "type": "select",
+      "required": false,
+      "default": "dashscope-intl.aliyuncs.com",
+      "choices": ["dashscope-intl.aliyuncs.com", "dashscope.aliyuncs.com"]
+    }
+  ]
+}

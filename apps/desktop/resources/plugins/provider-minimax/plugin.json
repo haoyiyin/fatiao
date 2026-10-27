@@ -1,0 +1,11 @@
+{
+  "id": "provider-minimax",
+  "name": "MiniMax",
+  "nameEn": "MiniMax",
+  "description": "MiniMax 官方接口（Anthropic 兼容协议）。填入你自己的 API Key 即可使用；密钥加密保存在本机。",
+  "descriptionEn": "MiniMax's own API (Anthropic-compatible). Paste your own API key; the key is stored encrypted on this machine.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["provider", "ui", "i18n"],
+  "capabilities": {}
+}

@@ -1,0 +1,11 @@
+{
+  "id": "provider-mistral",
+  "name": "Mistral AI",
+  "nameEn": "Mistral AI",
+  "description": "Mistral AI 官方接口（Mistral Conversations）。填入你自己的 API Key 即可使用；密钥加密保存在本机。",
+  "descriptionEn": "Mistral AI's own API (Mistral Conversations). Paste your own API key; the key is stored encrypted on this machine.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["provider", "ui", "i18n"],
+  "capabilities": {}
+}

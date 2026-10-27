@@ -1,0 +1,12 @@
+{
+  "options": [
+    {
+      "key": "api-key",
+      "label": "API Key",
+      "labelEn": "API Key",
+      "type": "password",
+      "required": false,
+      "default": ""
+    }
+  ]
+}

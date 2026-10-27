@@ -1,0 +1,11 @@
+{
+  "id": "provider-moonshot",
+  "name": "Moonshot AI",
+  "nameEn": "Moonshot AI",
+  "description": "Moonshot AI 官方接口（Kimi 系列）。填入你自己的 API Key 即可使用；密钥加密保存在本机。",
+  "descriptionEn": "Moonshot AI's own API (Kimi models). Paste your own API key; the key is stored encrypted on this machine.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["provider", "ui", "i18n"],
+  "capabilities": {}
+}
