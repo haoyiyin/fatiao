@@ -118,23 +118,20 @@ Keep worker-reachable code free of renderer/IPC assumptions.
 `agentRun`, `invokePluginTool`, `getPluginToolDef`, `ensureSessionDir`, `setPluginConfig`,
 `getPluginConfig`, `askRaise`, `memoryOps`, `refineOnce`, `completeOnce`, `modelStoreChanged`,
 `annotateMessage`, `agentCancel`, `toolApproval`, `setSessionTitle`, `saveProviderKey`,
-`providerKeyStatus`, `providerOAuthLogin`, `providerOAuthLogout`, `providerOAuthCancel`,
-`proactiveTick`.
+`providerKeyStatus`, `providerOAuthLogin`, `providerOAuthLogout`, `providerOAuthCancel`.
+
+That is the whole surface — **20** names. `HOST_SERVICE_ALLOWLIST` in `plugins/hostBridge.ts` is the
+authority and `pluginAuthoringSkill.selfcheck.mjs` fails when this list and that array drift apart.
 
 Notes that save a debugging session:
 
 - `completeOnce({system, user})` is a **single-shot, non-streaming** completion on the user's current
   model (host-capped: 100k prompt chars, 4 concurrent calls per pack, 10 min deadline). Packs must
   serialise their own LLM calls.
-- **Provider key + OAuth services are slug-bound.** `saveProviderKey({providerId, apiKey} | {providerId, clear:true})`,
-  `providerKeyStatus({providerId})`, `providerOAuthLogin({providerId})`, `providerOAuthLogout({providerId})`
-  and `providerOAuthCancel()` take a `plugin_*` id **only when it is `plugin_<your own slug>`** — anything
-  else (or a call with no caller slug) answers `plugin providers may only write their own key`. A builtin
-  id is allowed only when your `provider.json` ADOPTS it (`providerId`), which is also the reason that
-  pack registers no `plugin_<slug>` provider at all. The key never comes back out (`providerKeyStatus`
-  is a boolean). `providerOAuthLogin` is blocking but cancellable: the device-code / prompt UI arrives on
-  the renderer's `window.api.onModelAuthEvent` / `onModelAuthPrompt` channels, and `providerOAuthCancel`
-  aborts the flow.
+- **Provider key + OAuth services are slug-bound** (`saveProviderKey` / `providerKeyStatus` /
+  `providerOAuthLogin` / `providerOAuthLogout` / `providerOAuthCancel`). The whole contract — the fields
+  those services depend on, where the key is stored and what a card receives while a login runs — is in
+  **Provider packs** below.
 - `agentRun({sessionId, goal, modelOverride?, permissionMode?, attachments?, skillPaths?, callerSlug?})` runs a full agent turn for a session
   (streaming, tools, queue). Use it when you want the app's own chat surface to do the work.
   `permissionMode` = `{approvals: 'auto' | 'skip'}` — that ONE run's tool-approval policy. **Omit it and the
@@ -193,6 +190,87 @@ Notes that save a debugging session:
 - `toolApproval` is the host approval gate — call it only inside the agent seat.
 - `refineOnce` / `memoryOps` are cross-pack seams (provided by the evolution / memory packs); treat them
   as optional and check the answer's `ok`.
+
+## Provider packs — `provider.json`, sealed keys, OAuth
+
+A pack with a `provider.json` next to its manifest (brick `provider`) makes its models usable in the
+composer. Two shapes:
+
+- **ordinary pack** → the host registers a provider whose id is `plugin_<slug>`; its models, wire api
+  and headers come from `provider.json`, its key from the host's sealed credential store.
+- **adopt-builtin pack** → `provider.json` carries `providerId`, the host registers **nothing**, and
+  pi's own builtin provider (id = `providerId`) supplies baseUrl, model list, filtering and token
+  refresh. That pack is only the card/log in UI for that provider.
+
+`baseUrl` and `models` (1–16) are required; everything below is optional and validated fail-closed by
+`pluginsStore.validateProviderJson` — a bad value disables the provider instead of half-loading it.
+
+| `provider.json` field | Contract |
+|---|---|
+| `baseUrl` | `http(s)://…`, or a template using only `{{config.<option-key>}}` (e.g. `https://{{config.host}}/compatible-mode/v1`). Any other `{{…}}` is a validation error. |
+| `api` | provider-level wire api. One of `SUPPORTED_MODEL_APIS` (`agent/modelCatalog/index.ts`), default `openai-completions`. |
+| `authHeader` | default `true`. Set `false` where the wire api puts the key in its own header (`openai-responses`, `azure-openai-responses`, …), so the host does not also write `Authorization`. |
+| `models[].api` | per-model override, same enum. Resolution: **model `api` → provider `api` → `openai-completions`**. |
+| `models[].reasoning` | default `false` — a reasoning model must say so here; nothing is sniffed from the id. |
+| `auth` / `apiKeyConfigKey` | `'config-key'` + a key declared in `options.json` is what a real-API pack uses. Do **not** omit `auth`: the default is `'public'`, which registers the literal runtime key `'public'` and makes the provider look configured before the user pasted anything. |
+| `apiKey` | static credential for first-party preset packs (≤ 512 chars, no control chars). Never a real user secret — the sealed store outranks it. |
+| `oauth` | a **builtin** flow id (`github-copilot`, `openai-codex` today) or `{ module }` — a basename-only `.js` next to `plugin.json` whose default export is `{ name, login, refreshToken, getApiKey }`. No other keys are allowed in the object; a path separator in `module` is rejected. |
+| `providerId` | legal **only** together with `oauth`, and it must equal the `oauth` string. Marks the pack as adopt-builtin. |
+| `headers` | extra request headers, interpolated like `baseUrl` (allowlist in `pluginProviders.ts`). |
+
+### Keys: the sealed store, not `config.json`
+
+```js
+await bridge.host.call('providerKeyStatus', { providerId: 'plugin_my-pack' }) // → { hasKey: true }
+await bridge.host.call('saveProviderKey', { providerId: 'plugin_my-pack', apiKey }) // → { saved: true }
+await bridge.host.call('saveProviderKey', { providerId: 'plugin_my-pack', clear: true }) // → { cleared: true }
+await bridge.host.call('modelStoreChanged', {}) // composer / model list refresh
+```
+
+- Both services are **slug-bound**: a `plugin_*` id is accepted only when it is exactly
+  `plugin_<your own slug>` (the host injects the caller slug, you cannot pass another one). Anything else
+  — another pack's id, a builtin id, no caller slug — answers `{ok:false, message:'plugin providers may
+  only write their own key'}`.
+- `providerKeyStatus` answers a **boolean**. There is no read-back of a stored key, not even your own.
+- `saveProviderKey` accepts ≤ 8192 chars, refuses an empty key (`apiKey required`) and re-verifies by
+  reading back through the same store the runtimes use — `{saved:true}` means the next run can
+  authenticate. `clear:true` rides on the same service (there is no third service name) and deletes the
+  entry.
+- **Precedence at registration**: stored sealed credential → `provider.apiKey` → `auth:'config-key'`
+  option value → `public`. So the key you save always outranks whatever the pack's own `config.json` says;
+  keep the password option in `options.json` (`required: false`) as the host form's label, and never ship
+  a key inside `config.json`.
+- An adopt-builtin pack owns no key: it has no `plugin_<slug>` provider and its credential belongs to
+  the builtin OAuth flow (`providerOAuthLogin`).
+
+### OAuth: three host services + the two window channels
+
+```js
+await bridge.host.call('providerOAuthLogin', { providerId })   // blocks until done / fails
+await bridge.host.call('providerOAuthLogout', { providerId })
+await bridge.host.call('providerOAuthCancel', {})              // { cancelled: boolean }
+```
+
+- **Binding.** A `plugin_*` id only for your own (`plugin_<slug>`). A builtin id (`github-copilot`,
+  `openai-codex`) only while an **enabled** pack declares it as `provider.json.providerId` — otherwise
+  `provider '<id>' is not managed by an enabled provider pack`.
+- `providerOAuthLogin` is **blocking** (device-code / browser is human-paced) but **cancellable**; one
+  login at a time (`Login already in progress`). It answers `{providerId}`, drops the cached runtime and
+  broadcasts `login_done` + `custom_models_changed` so the composer refreshes.
+- `providerOAuthLogout` runs the runtime logout, deletes the sealed entry anyway (the file is the SoR),
+  drops the cached runtime and broadcasts. An `environment`-configured credential refuses logout.
+- `providerOAuthCancel` aborts the in-flight login and rejects every pending prompt (`Login cancelled`).
+  With nothing in flight it answers `{cancelled:false}` — not an error, so a card can call it on unmount.
+- The host opens the verification URL itself; the card only renders what it is told. Two channels:
+
+| Channel (renderer) | Payload |
+|---|---|
+| `window.api.onModelAuthEvent(cb)` | `{type:'device_code', userCode, verificationUri, code, verificationUrl}` — show the code, offer 打开验证页; `{type:'auth_url', url, opened}`; `{type:'info', message}`; `{type:'login_done', providerId}`; `{type:'custom_models_changed'}` |
+| `window.api.onModelAuthPrompt(cb)` | `{requestId, type, message, placeholder, options?}` — `type:'select'` carries `options[{id,label}]`, others are free-text. Answer with `window.api.modelAuthAnswer(requestId, value)`; an unanswered prompt times out after 5 minutes |
+
+Both subscribers return an unsubscribe function — call it when the card unmounts, or a remount stacks
+listeners. A bad `oauth` reference (unknown builtin id, missing/broken `{module}` export) skips **that**
+provider with one log line; it never throws at boot.
 
 ## PORT B — agent hooks (`extension.js`)
 

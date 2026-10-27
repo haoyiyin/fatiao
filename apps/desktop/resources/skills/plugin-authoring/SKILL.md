@@ -40,7 +40,7 @@ user plugin, `dataRoot/agent/plugins/<slug>/` — use the `plugin.author` tool f
 
    | Need | Brick |
    |---|---|
-   | the model must reach an API / another LLM | `provider.json` (or an `http` tool) |
+   | the model must reach an API / another LLM | `provider.json` (or an `http` tool) — wire `api`, sealed key, OAuth in `references/backend-ports.md` |
    | deterministic in-app actions the model can call | `tools.json` (`http`/`text`/`artifact`) |
    | real code: files, DB, spawned processes, IPC | `backend.js` (see `references/backend-ports.md`) |
    | prompt/message control inside a run | `extension.js` + `agentHooks` |
@@ -71,8 +71,10 @@ user plugin, `dataRoot/agent/plugins/<slug>/` — use the `plugin.author` tool f
    `references/seats.md`. When the requested position is not in the set, ask once with 2–3 nearest
    `where` labels (or offer "no UI for now") instead of faking a location with `position:fixed`.
 5. **One pack = one concept.** Do not bundle unrelated features to save a restart.
-6. **Secrets never enter `tools.json`, logs, or events.** They live in `config.json` (written through
-   the config surface) or `provider.json`'s static `apiKey` when the key is intentionally public.
+6. **Secrets never enter `tools.json`, logs, or events.** User keys live in the host's **sealed
+   credential store**, written by `saveProviderKey` (a provider pack can only write `plugin_<its own
+   slug>`); `config.json` holds non-secret values only, and `provider.json`'s static `apiKey` is for a key
+   that is intentionally public (a first-party preset).
 7. **Every declared thing must be consumed.** No decorative `options.json` entries, no `tools.json`
    entry without a handler, no capability key you do not actually gate on.
 8. **Fail closed, never throw at the user.** A pack that cannot initialise logs and disables itself;
@@ -89,7 +91,7 @@ Everything a pack may call, and where it is documented:
 | Surface | What it gives you | Doc |
 |---|---|---|
 | `bridge.*` (backend.js, main + worker seat) | `require` (allowlist), `host.call` (15 services), `registerTool`, `registerService`, `registerIpcChannel` (`<slug>:` only), `registerRetrieval`, `onLifecycle`, `onBeforeAgentStart`/`onAgentSettled`, `emitAgentEvent`, `askRaise`, `createChildSession`; the worker seat omits the IPC/retrieval pair | `references/backend-ports.md` |
-| `host.call` services | `agentRun` (**incl. `attachments` → the chat row renders a real file card**, **`skillPaths`** = this run's skill dirs, absolute + inside `dataRoot`, `[]` = no skills; **`callerSlug` is host-injected** and a run your pack started may call **your own** `plugin_<slug>_*` tools without a model verdict), `agentCancel`, `ensureSessionDir`, `setSessionTitle` (rename an EXISTING session row; unknown/deleted ids answer `{ok:false}`, never creates), `setPluginConfig`/`getPluginConfig`, `completeOnce`, `annotateMessage`, `askRaise`, `toolApproval`, the cross-pack seams `memoryOps`/`refineOnce`, `invokePluginTool`, `getPluginToolDef`, `modelStoreChanged` | `references/backend-ports.md` |
+| `host.call` services | `agentRun` (**incl. `attachments` → the chat row renders a real file card**, **`skillPaths`** = this run's skill dirs, absolute + inside `dataRoot`, `[]` = no skills; **`callerSlug` is host-injected** and a run your pack started may call **your own** `plugin_<slug>_*` tools without a model verdict), `agentCancel`, `ensureSessionDir`, `setSessionTitle` (rename an EXISTING session row; unknown/deleted ids answer `{ok:false}`, never creates), `setPluginConfig`/`getPluginConfig`, `completeOnce`, `annotateMessage`, `askRaise`, `toolApproval`, the cross-pack seams `memoryOps`/`refineOnce`, `invokePluginTool`, `getPluginToolDef`, `modelStoreChanged`, and the provider trio `saveProviderKey`/`providerKeyStatus` + `providerOAuthLogin`/`providerOAuthLogout`/`providerOAuthCancel` (slug-bound) | `references/backend-ports.md` |
 | `extension.js` (PORT B) | `createExtensions(api)` → `agentHooks: [(agent) => …]`: `before_agent_start`, `context`, `before_provider_request`, `message_end`, `input`, … — works in both seats, no capability needed. The pre-rename names (`pi-extension.js` / `createPiExtensions`) still load as a deprecated fallback | `references/backend-ports.md` |
 | `ui/client.js` ctx | `slots` (register seats), `t`, `chrome` (`get`/`pins`/`defaults`), `settings.locale`, `config` (masked), `fatiao` (event bus + `composer` + `ask` + `system`), `assets` (pack files + 1 GB cache, envelope), `net.fetch` (loopback only, envelope), `host.call` (PORT A, throws on failure) | `references/client-js.md` |
 | Seats | 24 declared holes, kinds single/list/chain, owner props per seat, list seats are **scroll-capped by the host** (≈3 rows / one line) | `references/seats.md` |
@@ -101,7 +103,7 @@ Everything a pack may call, and where it is documented:
 
 | Question | Read |
 |---|---|
-| What can `backend.js` do? Which ports exist in the main seat vs the sandbox worker? Where does it run? Per-run skills (`skillPaths`)? How does one pack serve several transports? | `references/backend-ports.md` |
+| What can `backend.js` do? Which ports exist in the main seat vs the sandbox worker? Where does it run? Per-run skills (`skillPaths`)? How does one pack serve several transports? What may `provider.json` declare (wire `api`, `authHeader`, per-model `reasoning`, `oauth`, `providerId`), and how does a provider pack store its key? | `references/backend-ports.md` |
 | Which seat do I mount in? What props do I get? How do I build a whole page? | `references/seats.md` |
 | Which capability keys exist and what do they unlock? | `references/capabilities.md` |
 | How do I declare a tool the model can call? | `references/tools-json.md` |

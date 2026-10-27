@@ -78,6 +78,16 @@ declaring either is now a manifest validation error.
   plugin that ships no appendix contributes nothing (no error).
 - Only the packs whose capabilities are enabled contribute; two packs' appendices stack.
 
+## Provider packs: `provider.json` needs no capability
+
+Shipping a `provider.json` (brick `provider`) is **not** gated by any key in this table: an enabled pack
+with a schema-valid manifest and a valid `provider.json` registers its provider (`plugin_<slug>`), or
+registers nothing when it ADOPTS a builtin through `provider.json.providerId`. `model` only unlocks the
+custom-model CRUD surface, and `defaultModel` only picks the model a fresh install starts on — neither
+governs provider registration. Provider credentials are not a capability either: they live in the host's
+sealed credential store and are written through the slug-bound `saveProviderKey` service (see
+`backend-ports.md` → Provider packs).
+
 ## Declaring and consuming
 
 ```json
