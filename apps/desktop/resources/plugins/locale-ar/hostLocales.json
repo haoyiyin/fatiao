@@ -309,7 +309,7 @@
     "settings.sandboxUnavailable": "غير مدعوم على هذا النظام",
     "settings.model": "النموذج",
     "settings.model.addModel": "إضافة نموذج",
-    "settings.model.empty": "لا توجد نماذج مخصصة بعد. اضغط البطاقة أدناه لإضافة واحد.",
+    "settings.model.empty": "لا توجد نماذج مخصصة بعد. اضغط هذه البطاقة لإضافة واحد.",
     "settings.model.name": "الاسم",
     "settings.model.baseUrl": "عنوان URL الأساسي",
     "settings.model.modelId": "معرّف النموذج",

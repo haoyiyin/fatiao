@@ -309,7 +309,7 @@
     "settings.sandboxUnavailable": "當前系統不支持",
     "settings.model": "模型",
     "settings.model.addModel": "添加模型",
-    "settings.model.empty": "還沒有自定義模型。點下面的卡片添加一個。",
+    "settings.model.empty": "還沒有自定義模型。點這張卡片添加一個。",
     "settings.model.name": "名稱",
     "settings.model.baseUrl": "接口地址",
     "settings.model.modelId": "模型 ID",

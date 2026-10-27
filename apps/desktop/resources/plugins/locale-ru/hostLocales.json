@@ -309,7 +309,7 @@
     "settings.sandboxUnavailable": "Недоступно в этой ОС",
     "settings.model": "Модель",
     "settings.model.addModel": "Добавить модель",
-    "settings.model.empty": "Пользовательских моделей пока нет. Нажмите карточку ниже, чтобы добавить.",
+    "settings.model.empty": "Пользовательских моделей пока нет. Нажмите эту карточку, чтобы добавить.",
     "settings.model.name": "Название",
     "settings.model.baseUrl": "Базовый URL",
     "settings.model.modelId": "ID модели",

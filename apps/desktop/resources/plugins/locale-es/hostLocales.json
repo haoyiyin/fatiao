@@ -309,7 +309,7 @@
     "settings.sandboxUnavailable": "No disponible en este sistema operativo",
     "settings.model": "Modelo",
     "settings.model.addModel": "Añadir modelo",
-    "settings.model.empty": "Aún no hay modelos personalizados. Toca la tarjeta de abajo para añadir uno.",
+    "settings.model.empty": "Aún no hay modelos personalizados. Toca esta tarjeta para añadir uno.",
     "settings.model.name": "Nombre",
     "settings.model.baseUrl": "URL base",
     "settings.model.modelId": "ID del modelo",

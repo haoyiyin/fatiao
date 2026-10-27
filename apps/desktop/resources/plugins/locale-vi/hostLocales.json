@@ -309,7 +309,7 @@
     "settings.sandboxUnavailable": "Không khả dụng trên hệ điều hành này",
     "settings.model": "Mô hình",
     "settings.model.addModel": "Thêm mô hình",
-    "settings.model.empty": "Chưa có mô hình tùy chỉnh nào. Nhấn thẻ bên dưới để thêm.",
+    "settings.model.empty": "Chưa có mô hình tùy chỉnh nào. Nhấn thẻ này để thêm.",
     "settings.model.name": "Tên",
     "settings.model.baseUrl": "URL gốc",
     "settings.model.modelId": "ID mô hình",

@@ -309,7 +309,7 @@
     "settings.sandboxUnavailable": "このOSでは利用できません",
     "settings.model": "モデル",
     "settings.model.addModel": "モデルを追加",
-    "settings.model.empty": "カスタムモデルはまだありません。下のカードをクリックして追加してください。",
+    "settings.model.empty": "カスタムモデルはまだありません。このカードをクリックして追加してください。",
     "settings.model.name": "名前",
     "settings.model.baseUrl": "ベース URL",
     "settings.model.modelId": "モデル ID",

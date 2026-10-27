@@ -514,7 +514,7 @@ console.log('\n[10] locale')
 setLocale('zh')
 rows = []
 tree = await mount()
-check('zh locale renders the zh copy', texts(tree).includes('添加模型') && texts(tree).includes('还没有自定义模型。点下面的卡片添加一个。'), JSON.stringify(texts(tree)))
+check('zh locale renders the zh copy', texts(tree).includes('添加模型') && texts(tree).includes('还没有自定义模型，点这张卡片添加一个。'), JSON.stringify(texts(tree)))
 setLocale('en')
 tree = await mount()
 check('back to en', texts(tree).includes(T('settings.model.addModel')))
@@ -525,8 +525,10 @@ const src = readFileSync(`${HERE}CustomModelsSection.tsx`, 'utf8')
 const antdImport = (src.match(/import\s*\{([^}]+)\}\s*from\s*'antd'/) || [, ''])[1]
 check('antd import list has no Modal and no Button', !/\bModal\b/.test(antdImport) && !/\bButton\b/.test(antdImport), antdImport)
 check('no <Modal> / <Button> JSX in the page', !/<Modal[\s/>]/.test(src) && !/<Button[\s/>]/.test(src))
-check('the grid uses auto-fill columns', /gridTemplateColumns:\s*'repeat\(auto-fill/.test(src))
+check('the grid uses auto-fill columns',
+      /gridTemplateColumns:\s*(empty\s*\?|.*repeat\(auto-fill)/s.test(src) && /repeat\(auto-fill, minmax\(260px, 1fr\)\)/.test(src))
 check('the add card border is dashed', /1px dashed/.test(src))
+check('the empty state is a single centred column', /justifyContent:\s*empty\s*\?\s*'center'/.test(src))
 check('the row summary is the limitsSummary key', src.includes("t(locale, 'settings.model.limitsSummary'"))
 check('no second defaults source: the host owns them', src.includes('modelAuthDefaultLimits'))
 

@@ -425,13 +425,21 @@ export function CustomModelsSection(): JSX.Element {
     )
   }
 
+  // Empty: one centred column, so the lone dashed card reads as the page's
+  // invitation instead of a 260px stub pinned to the top-left corner.
+  const empty = rows.length === 0
+
   return (
     <div
       style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+        gridTemplateColumns: empty
+          ? 'minmax(0, 460px)'
+          : 'repeat(auto-fill, minmax(260px, 1fr))',
+        justifyContent: empty ? 'center' : undefined,
         gap: 12,
         alignContent: 'start',
+        paddingTop: empty ? 24 : 0,
       }}
     >
       {rows.map((m) => {
@@ -714,7 +722,7 @@ export function CustomModelsSection(): JSX.Element {
           style={{
             ...dashed(addHover),
             borderRadius: 'var(--ft-radius-md)',
-            padding: '22px 14px',
+            padding: empty ? '34px 18px' : '22px 14px',
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
