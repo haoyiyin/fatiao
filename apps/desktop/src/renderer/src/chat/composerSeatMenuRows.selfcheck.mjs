@@ -274,7 +274,7 @@ await check('an occupied seat renders a non-empty, identifiable row', async () =
 disposeBefore?.()
 
 // ── (1b) the panel is ONE section, and the row is icon → name → action ─────
-await check('the panel lists exactly one section and rows are icon + name + action', async () => {
+await check('the panel lists exactly one section and rows are icon + name + hidden occupant', async () => {
   const dispose = registerSeat('shape', function Shape() {
     return React.createElement('span', { className: 'occupant-marker' }, 'shape body')
   })
@@ -287,21 +287,28 @@ await check('the panel lists exactly one section and rows are icon + name + acti
   }
   const row = panel.querySelector('.ft-composer-seatmenu-row[data-entry="shape"]')
   if (row === null) throw new Error('no row for the left-seat occupant')
-  // Flat row: the plugin's own control, then its name (user decision 2026-10-27).
+  // Row = glyph + name, laid out like a sidebar nav item, and the row is the
+  // control (user decision 2026-10-27).
   if (row.tagName !== 'DIV') throw new Error(`the row must stay a div, found ${row.tagName}`)
-  if (row.childElementCount !== 2) {
-    throw new Error(`the row must hold action + label, found ${row.childElementCount} children`)
+  if (row.childElementCount !== 3) {
+    throw new Error(`the row must hold icon + label + occupant slot, found ${row.childElementCount} children`)
   }
-  const [action, label] = [...row.children]
-  if (!action.classList.contains('ft-composer-seatmenu-row-action')) {
-    throw new Error('the first row slot must be the plugin control (no host glyph in front)')
+  const [icon, label, action] = [...row.children]
+  if (!icon.classList.contains('ft-composer-seatmenu-row-icon')) {
+    throw new Error('the first row slot must be the glyph')
   }
   if (!label.classList.contains('ft-composer-seatmenu-row-label')) throw new Error('the second row slot must be the label')
   if (label.textContent.trim() === '') throw new Error('the label slot is empty')
+  if (!action.classList.contains('ft-composer-seatmenu-row-action')) {
+    throw new Error('the third row slot must be the (hidden) occupant slot')
+  }
   // The occupant renders INSIDE the action slot, not beside it.
   if (!action.querySelector('.occupant-marker')) {
     throw new Error('the occupant must render inside .ft-composer-seatmenu-row-action')
   }
+  // The row itself is a button: role + keyboard activation + a press forwarder.
+  if (row.getAttribute('role') !== 'button') throw new Error('the row must be a role="button"')
+  if (row.getAttribute('tabindex') !== '0') throw new Error('the row must be focusable')
   dispose()
 })
 
@@ -321,8 +328,8 @@ await check('the row is named by the plugin (label, else registrant slug) — ne
   if (label.textContent.trim() !== 'voice-input') {
     throw new Error(`the label must be the registrant slug, found ${JSON.stringify(label.textContent)}`)
   }
-  if (row.querySelector('.ft-composer-seatmenu-row-icon') !== null) {
-    throw new Error('a host glyph sneaked back in front of the plugin control')
+  if (row.querySelector('.ft-composer-seatmenu-row-icon') === null) {
+    throw new Error('the row lost its glyph — the nav-item look needs icon + name')
   }
   dispose()
 })
@@ -471,8 +478,11 @@ function rowHasHostChrome(src) {
   if (!/ft-composer-seatmenu-row-label/.test(rowBlock)) {
     throw new Error('the row lost its name — an occupant rendering null is an anonymous blank box again')
   }
-  if (/ft-composer-seatmenu-row-icon/.test(rowBlock)) {
-    throw new Error('a host glyph is back in front of the plugin control')
+  if (!/ft-composer-seatmenu-row-icon/.test(rowBlock)) {
+    throw new Error('the row lost its glyph (icon + name, nav-item style)')
+  }
+  if (!/runOccupant/.test(rowBlock)) {
+    throw new Error('the row no longer forwards its press to the plugin control')
   }
   if (!/ft-composer-seatmenu-row-action/.test(rowBlock)) {
     throw new Error('the row lost its action slot (the occupant must sit in .ft-composer-seatmenu-row-action)')

@@ -601,15 +601,24 @@ function seatMenuShape(src) {
   need(/name=\{section\.seat\}/.test(src), 'the outlet must render the section seat')
   need(/opts=\{\{\s*filterId:\s*entry\.id\s*\}\}/.test(src), 'the outlet must be filtered to one entry (opts.filterId)')
   need(/section\.entries\.map\(\(entry\) =>/.test(src), 'each entry must render one row')
-  for (const cls of ['ft-composer-seatmenu-row-label', 'ft-composer-seatmenu-row-action']) {
+  for (const cls of [
+    'ft-composer-seatmenu-row-icon',
+    'ft-composer-seatmenu-row-label',
+    'ft-composer-seatmenu-row-action',
+  ]) {
     need(src.includes(cls), `the row lost its ${cls} slot`)
   }
-  // User decision 2026-10-27: a row is the plugin's OWN control plus its name — no
-  // host glyph in front (two mic icons promised the same thing), and no panel head
-  // (title + close) either.
-  need(!/ft-composer-seatmenu-row-icon/.test(src), 'the row grew a host glyph again (the control is the icon)')
+  // User decision 2026-10-27: a row is `glyph + name` laid out like a sidebar nav
+  // item, and the WHOLE row is the control — it forwards its press to the plugin's
+  // own widget, which is parked (visually hidden) in the row's action slot. No panel
+  // head (title + close) either.
   need(!/ft-composer-seatmenu-head/.test(src), 'the panel head (title + close) came back')
   need(!/CloseOutlined/.test(src), 'the panel close button came back')
+  need(/import \{ composerSeatIcon \} from '\.\/composerSeatIcons'/.test(src),
+    'the row glyph must come from ./composerSeatIcons')
+  need(/composerSeatIcon\(entry\.slug\)/.test(src), 'the glyph must be resolved from the plugin slug')
+  need(/role="button"/.test(src), 'the row itself must be a role="button"')
+  need(/runOccupant\(e\.currentTarget\)/.test(src), 'the row must forward its press to the plugin control')
   need(
     /const name = entry\.label \?\? pluginNames\[entry\.slug\] \?\? entry\.slug \?\? entry\.id/.test(src),
     'the row name must fall back label → pluginsList name → slug → id',

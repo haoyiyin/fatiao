@@ -10,6 +10,7 @@ import { PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { pickLocalizedText } from '../i18n/localizedText'
 import { getSlotCore, HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
+import { composerSeatIcon } from './composerSeatIcons'
 
 /**
  * Composer `+` seat menu — lists the composer seats that CURRENTLY hold a plugin and
@@ -89,6 +90,21 @@ function usePluginNames(locale: string): Record<string, string> {
 
 /** The panel's own DOM hook — the outside-click guard matches on this class. */
 const PANEL_CLASS = 'ft-composer-seatmenu-panel'
+
+/**
+ * Press the plugin's own control inside a row.
+ *
+ * The row is the control the user sees, but the ACTION belongs to the plugin (voice
+ * input's mic toggles recording, and a session-bound plugin may render nothing at
+ * all). So the row forwards its press to the first pressable element inside its
+ * (visually hidden) occupant slot — a real click, not a synthetic callback, so the
+ * plugin's own React handler and event plumbing run unchanged.
+ */
+function runOccupant(row: HTMLElement | null): void {
+  const slot = row?.querySelector<HTMLElement>('.ft-composer-seatmenu-row-action')
+  const target = slot?.querySelector<HTMLElement>('button, [role="button"], a[href]')
+  if (target) target.click()
+}
 
 /** True when `node` sits inside the panel itself (`.ft-composer-seatmenu-panel`). */
 function isInsidePanel(node: EventTarget | null | undefined): boolean {
@@ -196,11 +212,11 @@ export function ComposerSeatMenu({
           {sections.map((section) => (
             <div className="ft-composer-seatmenu-section" key={section.seat}>
               {section.entries.map((entry) => {
-                // Row = the plugin's OWN control + the plugin's name (user decision
-                // 2026-10-27). No host glyph in front: the control is the thing the
-                // user presses, and an antd icon saying "voice input" next to a real
-                // mic button only made two identical promises. `options.label` is the
-                // plugin's own name for itself and wins; the slug is the fallback.
+                // Row = glyph + name, laid out like a sidebar nav item, and the WHOLE
+                // row is the control (user decision 2026-10-27) — pressing it runs the
+                // plugin. The plugin's own component still renders in the row (that is
+                // the behaviour being forwarded to) but is visually hidden; its name
+                // comes from `plugins:list`, its glyph from composerSeatIcons.
                 const name = entry.label ?? pluginNames[entry.slug] ?? entry.slug ?? entry.id
                 return (
                   <div
@@ -208,16 +224,27 @@ export function ComposerSeatMenu({
                     key={`${section.seat}:${entry.id}`}
                     data-seat={section.seat}
                     data-entry={entry.id}
+                    role="button"
+                    tabIndex={0}
+                    title={name}
+                    aria-label={name}
+                    onClick={(e) => runOccupant(e.currentTarget)}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return
+                      e.preventDefault()
+                      runOccupant(e.currentTarget)
+                    }}
                   >
+                    <span className="ft-composer-seatmenu-row-icon" aria-hidden="true">
+                      {composerSeatIcon(entry.slug)}
+                    </span>
+                    <span className="ft-composer-seatmenu-row-label">{name}</span>
                     <span className="ft-composer-seatmenu-row-action">
                       <HostSlotOutlet
                         name={section.seat}
                         owner={{ sessionId: sessionId ?? undefined, locale }}
                         opts={{ filterId: entry.id }}
                       />
-                    </span>
-                    <span className="ft-composer-seatmenu-row-label" title={name}>
-                      {name}
                     </span>
                   </div>
                 )

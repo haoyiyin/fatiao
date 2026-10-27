@@ -1690,17 +1690,52 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   gap: 2px;
 }
 .ft-composer-seatmenu-row {
+  /* Laid out like a sidebar nav item: glyph, then label, 8px apart, one pressable
+     line (user decision 2026-10-27). */
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 6px;
-  /* B2 (user #4): a row is a text line, not a card — no fill, no border, no box. */
+  justify-content: flex-start;
+  gap: 8px;
   min-height: 28px;
-  padding: 0 6px;
+  padding: 0 8px;
+  /* The occupant slot is absolutely positioned inside the row (see -row-action). */
+  position: relative;
   border: none;
-  border-radius: 2px;
+  border-radius: var(--ft-radius-sm);
   background: transparent;
   color: var(--ft-text-secondary);
+  cursor: pointer;
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+}
+.ft-composer-seatmenu-row:hover,
+.ft-composer-seatmenu-row:focus-visible {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
+}
+.ft-composer-seatmenu-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  font-size: 13px;
+  color: var(--ft-text-secondary);
+}
+.ft-composer-seatmenu-row:hover .ft-composer-seatmenu-row-icon,
+.ft-composer-seatmenu-row:focus-visible .ft-composer-seatmenu-row-icon {
+  color: var(--ft-text-title);
+}
+/* The occupant is the behaviour behind the row, not the row's visible content: the
+   row itself is the control now, so the plugin's own widget is parked here and the
+   row forwards its press to it (ComposerSeatMenu.runOccupant). Clip it instead of
+   `display:none` so its handlers and layout still exist. */
+.ft-composer-seatmenu-row-action {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  pointer-events: none;
 }
 .ft-composer-seatmenu-row-label {
   flex: 0 1 auto;
@@ -1711,24 +1746,11 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   font-size: 12px;
   color: var(--ft-text-secondary);
 }
-/* The occupant's own control inside a row. The spec names this outlet `-action`; the
-   tree names it `-slot` (ComposerSeatMenu.tsx, Lane A's file). One rule covers both
-   spellings so the lane split cannot leave the outlet unstyled. */
-.ft-composer-seatmenu-row-slot,
-.ft-composer-seatmenu-row-action {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  min-width: 0;
-}
-.ft-composer-seatmenu-row-slot > *,
+/* The occupant's own control inside a row. Archived off-screen by the rule above
+   (the row itself is the control), so this only has to keep it laid out sanely. */
 .ft-composer-seatmenu-row-action > * {
   min-width: 0;
   max-width: 100%;
-}
-.ft-composer-seatmenu-row:hover {
-  background: var(--ft-bg-hover);
-  color: var(--ft-text-title);
 }
 /* A9/QA-174 §1: the composer focus ring lives in exactly ONE place — the
    modality-guarded block further down (`:root[data-input-modality='keyboard']`).
