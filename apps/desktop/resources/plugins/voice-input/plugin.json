@@ -4,7 +4,7 @@
   "nameEn": "Voice Input",
   "description": "语音输入：按住快捷键录音，本地转写为文字并写入输入框草稿。",
   "descriptionEn": "Record audio, transcribe locally with Whisper, write the text into the composer draft.",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "api": 2,
   "bricks": [
     "ui",

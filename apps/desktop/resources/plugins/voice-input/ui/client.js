@@ -130,12 +130,11 @@ return (ctx) => {
   // <voice-silence>
   function isSilentAudio(samples) {
     if (!samples || !samples.length) return true
-    let peak = 0
-    for (let i = 0; i < samples.length; i++) {
-      const v = samples[i] < 0 ? -samples[i] : samples[i]
-      if (v > peak) peak = v
-    }
-    return peak < 0.002
+    // RMS, not peak: a live but quiet room measures peak ~0.005 / rms ~4e-4 and
+    // must still count as silence, while real speech sits near rms 0.19.
+    let sum = 0
+    for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i]
+    return Math.sqrt(sum / samples.length) < 0.003
   }
   // </voice-silence>
   // <voice-hallucination>

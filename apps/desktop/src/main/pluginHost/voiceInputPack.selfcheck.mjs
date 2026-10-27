@@ -326,8 +326,13 @@ try {
     if (typeof silentFn === 'function') {
       check('isSilentAudio flags digital silence', silentFn(new Float32Array(16000)) === true)
       check('isSilentAudio flags near-2e-34 capture', silentFn(new Float32Array([2e-34, -2e-34, 1e-34])) === true)
-      const quiet = new Float32Array(1600).fill(0.05)
-      check('isSilentAudio keeps real speech', silentFn(quiet) === false)
+      // A live room is silent-enough: measured peak 0.0046 / rms 4.1e-4 on an
+      // idle MacBook mic (the value that broke a peak-based gate).
+      const room = new Float32Array(1600).fill(0.00041)
+      check('isSilentAudio flags an idle room', silentFn(room) === true)
+      // Real speech measured rms 0.19 on a synthesized Chinese utterance.
+      const speech = new Float32Array(1600).fill(0.19)
+      check('isSilentAudio keeps real speech', silentFn(speech) === false)
     }
     check('transcribe path consults the silence gate',
       /isSilentAudio\(audio\)[\s\S]{0,200}micSilent/.test(code))
