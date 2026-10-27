@@ -44,7 +44,7 @@
  * 样式只用现有 CSS 变量 + 行内 style（不新建 css 文件 —— App.css 不归本 lane）。
  */
 import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent } from 'react'
-import { Alert, Empty, Segmented, Typography } from 'antd'
+import { Alert, Segmented, Typography } from 'antd'
 import {
   CheckCircleOutlined,
   CloseCircleOutlined,
@@ -604,18 +604,18 @@ const EVENT_EMOJI_STYLE: CSSProperties = {
   textAlign: 'center',
 }
 
-/** 第 1 行：标题（主色、600、17px，可换行）。 */
+/** 第 1 行：标题（主色、600、14px，可换行）。round 2：字号降到 Skill / Plugin 页那一档。 */
 const TITLE_STYLE: CSSProperties = {
-  fontSize: 17,
+  fontSize: 13,
   fontWeight: 600,
   lineHeight: 1.42,
   color: 'var(--ft-text)',
   overflowWrap: 'anywhere',
 }
 
-/** 第 2 行：副标题（次要色、15px，最多两行；意图 → 结果）。 */
+/** 第 2 行：副标题（次要色、13px，最多两行；意图 → 结果）。 */
 const SUBTITLE_STYLE: CSSProperties = {
-  fontSize: 15,
+  fontSize: 13,
   lineHeight: 1.42,
   color: 'var(--ft-text-secondary)',
   marginTop: 2,
@@ -658,14 +658,14 @@ const DECISION_ROW_STYLE: CSSProperties = {
   display: 'flex',
   alignItems: 'flex-start',
   gap: 8,
-  fontSize: 14,
+  fontSize: 13,
   lineHeight: 1.42,
   color: 'var(--ft-text-secondary)',
 }
 
-/** 日期分节标题：粗体 20px、左对齐、距本组第一行 ~24px。 */
+/** 日期分节标题：粗体 14px、左对齐、距本组第一行 ~24px（round 2：20 → 14）。 */
 const DAY_HEADER_STYLE: CSSProperties = {
-  fontSize: 20,
+  fontSize: 13,
   fontWeight: 700,
   lineHeight: 1.3,
   color: 'var(--ft-text-title)',
@@ -1002,17 +1002,14 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
           {/*
             #177 addendum：这条时间线**没有** <Spin>。
               · loading（初始 IPC 只读盘、很快）⇒ 空白（什么都不画）；
-              · 加载完了且三路一行都没有（events + approvals + artifacts === 0）⇒ Empty；
+              · 加载完了且三路一行都没有（events + approvals + artifacts === 0）⇒ 一行字空态；
               · 有数据但一行都画不出来（例如事件全是 copyReady:false 的 pending 行）
-                ⇒ 空白，**不是** Empty（pending 事件算「有数据」，空态不许闪）。
-              Empty 的条件有意**不是** visible.length：visible 只含已就绪的行。
+                ⇒ 空白，**不是**空态（pending 事件算「有数据」，空态不许闪）。
+              空态的条件有意**不是** visible.length：visible 只含已就绪的行。
           */}
           {loading ? null : events.length + approvals.length + artifacts.length === 0 ? (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={t(locale, 'activity.empty')}
-              style={{ margin: '32px 0' }}
-            />
+            // round 2：空态是一行字，不是 antd Empty（那一大块插画被用户点名删掉）。
+            <div className="ft-empty-line">{t(locale, 'activity.empty')}</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
               {sections.map((section) => (

@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   Button, Input, List, Modal, App, Popconfirm, Radio, Select, Space, Tag, Tooltip
 } from 'antd'
-import { SettingOutlined } from '@ant-design/icons'
+import { PlusOutlined, SettingOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 
@@ -528,7 +528,8 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
         </div>
       )}
 
-      <Button type="primary" onClick={openAddProvider} style={{ marginBottom: 16 }}>
+      {/* #10: no filled background — flat text button with a leading plus. */}
+      <Button type="text" icon={<PlusOutlined />} onClick={openAddProvider} style={{ marginBottom: 16 }}>
         {t(locale, 'settings.model.add')}
       </Button>
 

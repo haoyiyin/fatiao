@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import React from 'react'
 import { Alert } from 'antd'
 // #157: load-time ghost-card reconciliation (one `artifact:list` per session, never per card).
@@ -14,6 +15,43 @@ import ArtifactChatCard from './ArtifactChatCard'
 import logo from '../assets/logo.png'
 import type { Session, KBTextSegment } from '../types/session'
 import { messageCardIds } from '../state/sessionHistory'
+
+/**
+ * 会话首行时间戳（user item #11，2026-10-27）。
+ *
+ * 侧栏行不再显示时间（只剩标题），时间挂到 transcript 的第一行、居中。
+ * 取的是**第一条消息**的时间，不是会话创建时间 —— 用户口径：`Oct 16 at 20:04`
+ * 应该是「这个会话真正开始对话的时刻」。只有消息没带时间戳时才退回会话
+ * `createdAt`（老盘上回灌的历史行可能缺字段）。
+ *
+ * 两个纯函数放在组件外，`chat/sessionTimeHeader.selfcheck.mjs` 从源码里抠出来
+ * 在假时间戳上跑，不需要渲染 React。
+ */
+export function sessionStartedAtTs(session: {
+  createdAt: number
+  messages?: Array<{ createdAt?: number }>
+}): number {
+  const first = session.messages?.[0]
+  const ts = first?.createdAt
+  return typeof ts === 'number' && ts > 0 ? ts : session.createdAt
+}
+
+export function sessionStartedAtParts(ts: number, locale: string): { date: string; time: string } {
+  const d = new Date(ts)
+  return {
+    date: d.toLocaleDateString(locale, { month: 'short', day: 'numeric' }),
+    // hour12:false — the user's example is `Oct 16 at 20:04`, not `08:04 PM`.
+    time: d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false }),
+  }
+}
+
+/** 首行时间戳的样式（Lane B 不碰这个类，样式留在这里）。 */
+const SESSION_STARTED_STYLE: CSSProperties = {
+  fontSize: 13,
+  color: 'var(--ft-text-muted)',
+  textAlign: 'center',
+  margin: '8px 0 4px',
+}
 
 export default function MessageList({
   onSend,
@@ -323,6 +361,14 @@ export default function MessageList({
 
   return (
     <div className="ft-chat-messages" ref={listRef}>
+      {/* 会话首行时间（user item #11）：侧栏行只剩标题，时间到这里来，居中、只用一次。 */}
+      <div className="ft-session-started-at" style={SESSION_STARTED_STYLE}>
+        {t(
+          locale,
+          'chat.sessionStartedAt',
+          sessionStartedAtParts(sessionStartedAtTs(active), locale),
+        )}
+      </div>
       {atTopReached && <div className="ft-load-hint" role="status" aria-live="polite">{locale.startsWith('zh') ? '已到顶部' : 'Top reached'}</div>}
       {pluginCards.map((c) => (
         <Alert

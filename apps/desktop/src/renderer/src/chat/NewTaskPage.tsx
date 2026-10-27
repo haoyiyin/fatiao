@@ -1,12 +1,13 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { Button, Select, App } from 'antd'
-import { SendOutlined, PaperClipOutlined, StarOutlined, PlusOutlined } from '@ant-design/icons'
+import { SendOutlined, PaperClipOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import { ContextUsageBar } from './ContextUsageBar'
 import { ComposerSeatMenu } from './ComposerSeatMenu'
+import { BrainIcon } from './BrainIcon'
 import type { ModelOverride, Attachment, SessionPermissionMode } from '../types/session'
 import {
   FILL_COMPOSER_EVENT,
@@ -105,9 +106,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const { setLastPermissionMode } = useSettings()
   const { message: msg } = App.useApp()
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
-  // `+` seat menu open state lives in ComposerSeatMenu; mirrored here only to hide the
-  // inline `conversation.input.left` strip (visibility:hidden keeps its layout).
-  const [seatMenuOpen, setSeatMenuOpen] = useState(false)
 
   // ── Hero draft carrier: trailing debounce + max wait (§2) ─────────────────────
   // `pending` holds the newest text; the save at fire time writes THAT, never the
@@ -459,16 +457,13 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           onSubmitKey={send}
         />
       </div>
-      {/* ONE bottom toolbar row, card width: + → attach → PermissionControls → the
-          inline left strip | model → the right strip → send */}
+      {/* ONE bottom toolbar row, card width: + → attach → PermissionControls |
+          model → the right strip → send. No plugin glyph in the row: the toolbar seat
+          (`conversation.input.left`) lives in the `+` panel (round-2 decisions #2/#3). */}
       <div className="ft-composer-toolbar">
         <div className="ft-composer-toolbar-left">
           {/* `+`: ComposerSeatMenu owns the PlusOutlined trigger and its popover. */}
-          <ComposerSeatMenu
-            locale={locale}
-            sessionId={store.activeSessionId}
-            onOpenChange={setSeatMenuOpen}
-          />
+          <ComposerSeatMenu locale={locale} sessionId={store.activeSessionId} />
           <Button
             type="text"
             className="ft-composer-toolbar-btn ft-composer-upload-corner"
@@ -485,20 +480,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
               setLastPermissionMode(cfg)
             }}
           />
-          {/* The left seat strip moved out of the deleted rail into this row:
-              `.ft-composer-inline-slots` IS the horizontal cap (App.css gives it the
-              same one-line overflow-x idiom the other capped seat wrappers use, so no
-              extra wrapper is emitted here). Opening the seat menu only flips the strip
-              to visibility:hidden: it stays mounted, so the toolbar does not reflow. */}
-          <div
-            className={`ft-composer-inline-slots${seatMenuOpen ? ' ft-composer-inline-slots-hidden' : ''}`}
-            style={seatMenuOpen ? { visibility: 'hidden' } : undefined}
-          >
-            <HostSlotOutlet
-              name="conversation.input.left"
-              owner={{ sessionId: store.activeSessionId, locale }}
-            />
-          </div>
         </div>
         <div className="ft-composer-toolbar-right">
           {modelTaken ? (
@@ -520,11 +501,11 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
                 t(locale, 'settings.model.add.mode.builtin'),
               )}
               // Same per-row icons as the ChatComposer picker (user requirement: every
-              // option gets an icon): star for a model, plus for the add-model row.
+              // option gets an icon): brain for a model, plus for the add-model row.
               optionRender={(option) => (
                 <span className="ft-composer-option">
                   <span className="ft-composer-option-icon" aria-hidden="true">
-                    {isAddModelValue(String(option.data.value)) ? <PlusOutlined /> : <StarOutlined />}
+                    {isAddModelValue(String(option.data.value)) ? <PlusOutlined /> : <BrainIcon />}
                   </span>
                   <span className="ft-composer-option-text">
                     <span className="ft-composer-option-label">{option.label}</span>
@@ -545,7 +526,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
               popupClassName="ft-composer-model-dropdown"
               // Star icon, explicit closing tag (see PermissionControls): a `/>` here
               // would make source gates cut the <Select> tag short.
-              prefix={<StarOutlined></StarOutlined>}
+              prefix={<BrainIcon />}
             />
           )}
           <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>

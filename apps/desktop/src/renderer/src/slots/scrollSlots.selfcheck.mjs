@@ -19,11 +19,14 @@
  *   2. Every capped seat is actually rendered through its wrapper class (CSS
  *      cannot rot into dead code), and the nav wrapper encloses its outlet.
  *   3. The composer card holds ONE bottom toolbar row — `+`, attach,
- *      PermissionControls, the inline `conversation.input.left` strip on the
- *      left; model picker, `conversation.input.right`, send on the right — and
- *      the project folder + context gauge line is a SIBLING of the card under
- *      `.ft-composer-frame`, i.e. OUTSIDE it. The deleted rail / `-top` /
- *      `-main` / `-model-row` / `-bottom-left` markup must not come back.
+ *      PermissionControls on the left; model picker, `conversation.input.right`,
+ *      send on the right — and the project folder + context gauge line is a
+ *      SIBLING of the card under `.ft-composer-frame`, i.e. OUTSIDE it. The
+ *      deleted rail / `-top` / `-main` / `-model-row` / `-bottom-left` markup must
+ *      not come back, and neither may the toolbar's plugin strip
+ *      (`.ft-composer-inline-slots`): round-2 decisions #2/#3 moved
+ *      `conversation.input.left` into the `+` panel only, so the left group now
+ *      ends at the permission picker.
  */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -221,6 +224,8 @@ const DEAD_TOKENS = [
   'ft-composer-bottom-left-top',
   'ft-composer-bottom-right',
   'ft-composer-model-row',
+  'ft-composer-inline-slots',
+  'ft-composer-inline-slots-hidden',
   'ft-composer-top',
   'ft-composer-main',
   'ft-context-ring',
@@ -275,7 +280,9 @@ function assertCardGeometry(label, rawSrc) {
     ['ft-composer-outside', 1],
     ['ft-composer-outside-left', 1],
     ['ft-composer-outside-right', 1],
-    ['ft-composer-inline-slots', 1],
+    // Round-2 decisions #2/#3: the toolbar strip is GONE — the seat it used to
+    // host is reachable only through the `+` panel.
+    ['ft-composer-inline-slots', 0],
   ]) {
     need(countClass(src, cls) === times, `${label}: expected ${times} x ${cls}, found ${countClass(src, cls)}`)
   }
@@ -305,7 +312,6 @@ function assertCardGeometry(label, rawSrc) {
     ['the `+` seat-menu trigger', '<ComposerSeatMenu'],
     ['the attach button', 'ft-composer-upload-corner'],
     ['PermissionControls', '<PermissionControls'],
-    ['the inline conversation.input.left strip', 'ft-composer-inline-slots'],
     ['the model Select', 'className="ft-composer-model"'],
     ['the conversation.input.right strip', 'name="conversation.input.right"'],
     ['the send button', 'ft-composer-send'],
@@ -322,7 +328,7 @@ function assertCardGeometry(label, rawSrc) {
   const leftAt = inCard.indexOf('ft-composer-toolbar-left')
   const rightAt = inCard.indexOf('ft-composer-toolbar-right')
   need(leftAt > 0 && rightAt > leftAt, `${label}: the toolbar needs a left group before the right group`)
-  for (const needle of ['<ComposerSeatMenu', 'ft-composer-upload-corner', '<PermissionControls', 'ft-composer-inline-slots']) {
+  for (const needle of ['<ComposerSeatMenu', 'ft-composer-upload-corner', '<PermissionControls']) {
     const at = inCard.indexOf(needle)
     need(at > leftAt && at < rightAt, `${label}: ${needle} must sit in .ft-composer-toolbar-left`)
   }
@@ -331,14 +337,17 @@ function assertCardGeometry(label, rawSrc) {
     need(at > rightAt, `${label}: ${needle} must sit in .ft-composer-toolbar-right`)
   }
 
-  // The inline strip IS the horizontal cap and wraps NO extra ft-slot-scroll-x
-  // wrapper (L1 deviation #2 — the wrapper count below stays at exactly 2).
-  const strip = elementWith(src, 'className={`ft-composer-inline-slots')
+  // The toolbar strip is gone (round-2 decisions #2/#3), which is also what keeps
+  // the horizontal-wrapper count at exactly 2 (composer.bar + input.right): the
+  // strip was the third one.
   need(
-    strip.includes('name="conversation.input.left"'),
-    `${label}: the inline strip must host the conversation.input.left outlet`,
+    !tokens.has('ft-composer-inline-slots'),
+    `${label}: the deleted toolbar strip is back in the DOM`,
   )
-  need(!strip.includes('ft-slot-scroll-x'), `${label}: the inline strip must not nest an ft-slot-scroll-x wrapper`)
+  need(
+    !src.includes('name="conversation.input.left"'),
+    `${label}: the toolbar must not mount the conversation.input.left outlet any more`,
+  )
 }
 
 check('left-nav seat is capped at 3 rows', () => {
@@ -443,28 +452,68 @@ check('the composer card holds ONE toolbar row (no rail, no second control row)'
   if (!rejected) throw new Error('NEG column-stacked .ft-composer-toolbar was accepted')
 })
 
-check('the inline conversation.input.left strip is the horizontal cap', () => {
-  const strip = bodyOf('.ft-composer-inline-slots')
-  need(strip !== null, '.ft-composer-inline-slots rule not found in App.css')
-  need(/overflow-x:\s*auto/.test(strip), 'the inline strip must scroll sideways')
-  need(/white-space:\s*nowrap/.test(strip), 'the inline strip must not wrap onto a second line')
-  need(!/flex-wrap:\s*wrap/.test(strip), 'a wrapping inline strip is not a cap')
-  need(/display:\s*flex/.test(strip) && /flex-direction:\s*row/.test(strip), 'the inline strip must lay its occupants in a row')
-  need(/max-height:\s*30px/.test(strip), 'the inline strip must stay one 30px line tall')
-  // NEG: a wrapping strip must be rejected by the same predicate.
-  const damaged = css.replace(
-    /(\.ft-composer-inline-slots\s*\{[^}]*white-space:\s*)nowrap/,
-    '$1normal',
-  )
-  if (damaged === css) throw new Error('NEG mutation did not match .ft-composer-inline-slots white-space')
-  const damagedBody = cssRules(damaged).find((r) => r.selectors.includes('.ft-composer-inline-slots'))?.body ?? ''
+/**
+ * Source-side predicate for round-2 decisions #2/#3: no composer may emit the
+ * toolbar strip or mount the `conversation.input.left` outlet. The strip's
+ * `.ft-composer-inline-slots` CSS rules are another lane's file, so nothing here
+ * reads App.css for it.
+ */
+function noToolbarStrip(label, src) {
+  if (stripTsComments(src).includes('ft-composer-inline-slots')) {
+    throw new Error(`${label}: .ft-composer-inline-slots is emitted again`)
+  }
+  if (src.includes('seatMenuOpen')) {
+    throw new Error(`${label}: the dead seat-menu hidden-class plumbing is back`)
+  }
+  if (src.includes('name="conversation.input.left"')) {
+    throw new Error(`${label}: the conversation.input.left outlet is back in the composer`)
+  }
+  return true
+}
+
+check('the inline conversation.input.left strip is gone from both composers', () => {
+  for (const [label, src] of COMPOSERS) noToolbarStrip(label, src)
+  // The seat still has a home: the `+` panel queries it exactly once and renders its
+  // occupants through the outlet (the outlet's name is `{section.seat}`, not a literal).
+  if (count(seatMenu, "useSlotEntries('conversation.input.left')") !== 1) {
+    throw new Error('the `+` panel must query conversation.input.left exactly once')
+  }
+  if (count(seatMenu, 'name={section.seat}') !== 1) {
+    throw new Error('the `+` panel must mount the seat outlet from its section')
+  }
+  // NEG: the same predicate must reject a composer that re-mounts the strip.
   let rejected = false
   try {
-    need(/white-space:\s*nowrap/.test(damagedBody), 'wrapping inline strip accepted')
+    noToolbarStrip('NEG', composer.replace(
+      '<PermissionControls',
+      '<div className="ft-composer-inline-slots" />\n          <PermissionControls',
+    ))
   } catch {
     rejected = true
   }
-  if (!rejected) throw new Error('NEG wrapping .ft-composer-inline-slots was accepted')
+  if (!rejected) throw new Error('NEG re-mounted .ft-composer-inline-slots was accepted')
+})
+
+check('the toolbar LEFT group mounts no plugin outlet (no glyph beside the permission picker)', () => {
+  // Round-2 decisions #2/#3 stated as a shape: a plugin rendered inside the left group
+  // IS the strip under another name. Model/right seats stay in the right group.
+  for (const [label, src] of COMPOSERS) {
+    const left = elementWith(src, 'className="ft-composer-toolbar-left"')
+    need(!left.includes('<HostSlotOutlet'), `${label}: a plugin outlet is mounted in the toolbar left group`)
+  }
+  // NEG: the strip's outlet put back into the left group must be rejected.
+  let rejected = false
+  try {
+    const damaged = composer.replace(
+      '<PermissionControls',
+      '<HostSlotOutlet name="conversation.input.left" />\n          <PermissionControls',
+    )
+    const left = elementWith(damaged, 'className="ft-composer-toolbar-left"')
+    need(!left.includes('<HostSlotOutlet'), 'NEG outlet accepted')
+  } catch {
+    rejected = true
+  }
+  if (!rejected) throw new Error('NEG plugin outlet in the toolbar left group was accepted')
 })
 
 check('the outside line sits UNDER the card and holds project + gauge', () => {
@@ -554,7 +603,7 @@ check('the capped scroll containers share a thin scrollbar', () => {
       throw new Error(`${cls} has no ::-webkit-scrollbar rule`)
     }
   }
-  for (const cls of ['ft-slot-scroll-x', 'ft-composer-inline-slots']) {
+  for (const cls of ['ft-slot-scroll-x']) {
     const ok = RULES.some(
       (r) =>
         r.selectors.some((s) => s.includes(`.${cls}::-webkit-scrollbar`) && !s.includes('-thumb')) &&
@@ -574,13 +623,15 @@ check('every capped seat is rendered through its wrapper', () => {
     if (count(src, 'name="conversation.composer.dock"') !== 1) throw new Error(`${name}: composer.dock outlet missing`)
     if (count(src, 'ft-composer-dock-scroll') !== 1) throw new Error(`${name}: composer.dock is not wrapped`)
     if (count(src, 'name="conversation.composer.bar"') !== 1) throw new Error(`${name}: composer.bar outlet missing`)
-    if (count(src, 'name="conversation.input.left"') !== 1) throw new Error(`${name}: input.left outlet missing`)
+    // Round-2 decisions #2/#3: the composer no longer mounts input.left at all.
+    if (count(src, 'name="conversation.input.left"') !== 0) throw new Error(`${name}: the toolbar strip's input.left outlet is back`)
     if (count(src, 'name="conversation.input.right"') !== 1) throw new Error(`${name}: input.right outlet missing`)
     // Exactly TWO horizontal wrappers per composer: composer.bar and input.right.
     // The inline left strip is its own cap and must NOT add a third (the strip does
     // not nest one, which assertCardGeometry above already locks).
     if (count(src, 'ft-slot-scroll-x') !== 2) throw new Error(`${name}: composer bar / input.right must both be wrapped (and nothing else)`)
   }
+  if (count(seatMenu, "useSlotEntries('conversation.input.left')") !== 1) throw new Error('the seat menu must query the input.left seat')
   if (count(seatMenu, 'ft-composer-seatmenu-list') !== 1) throw new Error('the seat menu body is not wrapped in .ft-composer-seatmenu-list')
   if (count(seatMenu, 'ft-composer-seatmenu-empty') !== 1) throw new Error('the seat menu lost its empty state')
   for (const [name, src] of [['ChatPanel', chatPanel], ['MessageBubble', bubble]]) {

@@ -235,6 +235,7 @@ export type MessageKey =
   | 'chat.cancelled'
   | 'chat.failed'
   | 'chat.unknownError'
+  | 'chat.sessionStartedAt'
   | 'chat.notice.modelSwitched'
   | 'chat.err.E_NO_CREDENTIALS'
   | 'chat.err.E_MODEL_NOT_FOUND'
@@ -748,6 +749,9 @@ const zh: Record<MessageKey, string> = {
   'chat.cancelled': '已取消',
   'chat.failed': '执行失败',
   'chat.unknownError': '未知错误',
+  // 会话首行的时间戳（侧栏行不再显示时间）。{date} 是本地化的短日期，{time} 是 24/12
+  // 小时制的本地化时间；中文里两者直接相邻，英文用 `at` 连起来（Oct 16 at 20:04）。
+  'chat.sessionStartedAt': '{date} {time}',
   // One neutral line after a silent model fallback (the user's model could not
   // hold even the smallest request). No model name, no window, no jargon —
   // `MODEL_SWITCHED_NOTICE_KEY` in main emits the KEY, the renderer resolves it.
@@ -1262,6 +1266,7 @@ const en: Record<MessageKey, string> = {
   'chat.cancelled': 'Cancelled',
   'chat.failed': 'Failed',
   'chat.unknownError': 'Unknown error',
+  'chat.sessionStartedAt': '{date} at {time}',
   // One neutral line after a silent model fallback. No model name, no window,
   // no jargon (see MODEL_SWITCHED_NOTICE_KEY in main).
   'chat.notice.modelSwitched': 'This turn had a lot of content, so it was completed with a different model.',

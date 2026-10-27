@@ -7,15 +7,17 @@
  *
  *   1. TOOLBAR ORDER — inside `.ft-composer-card`, one row
  *      `.ft-composer-toolbar` = `.ft-composer-toolbar-left`
- *      (`+` → attach → PermissionControls → `.ft-composer-inline-slots`)
+ *      (`+` → attach → PermissionControls)
  *      + `.ft-composer-toolbar-right` (model → `conversation.input.right` → send).
+ *      Round-2 decisions #2/#3 removed the toolbar's plugin strip, so the left group
+ *      ends at the permission picker and NO `.ft-composer-inline-slots` exists.
  *   2. OUTSIDE LINE — ProjectSelect + ContextUsageBar live in `.ft-composer-outside`,
  *      a SIBLING of the card under `.ft-composer-frame` (they used to be inside the
  *      card's bottom row; decision 4 of the spec puts them under it).
- *   3. SEAT MENU — only OCCUPIED seats are listed (`useSlotEntries` per seat, queried
- *      unconditionally, filtered afterwards), each row renders the seat's REAL occupant
- *      through `HostSlotOutlet` (`opts={{ filterId: entry.id }}`), in the fixed seat
- *      order left/model/right/overlay/bar/dock, with an empty state.
+ *   3. SEAT MENU — ONE seat (`conversation.input.left`) is queried (`useSlotEntries`,
+ *      unconditional), filtered down to occupied entries, and every row renders the
+ *      seat's REAL occupant through `HostSlotOutlet` (`opts={{ filterId: entry.id }}`)
+ *      beside an icon + plugin name (round-2 decision #4), with an empty state.
  *   4. THE PANEL CLOSES ON AN OUTSIDE CLICK (wave-3 D2 reversed the wave-2 decision) and
  *      Esc / the `+` button / its own close button still close it — but a click INSIDE
  *      the panel must NOT: a plugin action started from a row (voice-input's mic
@@ -23,10 +25,12 @@
  *      plain controlled `open` + `onOpenChange`, and the `openChange(false)` branch
  *      refuses closes whose event target is inside `.ft-composer-seatmenu-panel`.
  *   5. ICONS — every toolbar control carries an icon component (decision 2), and
- *      EVERY DROPDOWN ROW carries a leading icon in a 16px slot (wave-3 D1).
+ *      EVERY DROPDOWN ROW carries a leading icon in a 16px slot (wave-3 D1). The
+ *      model picker's glyph is the brain (round-2 decision #5), not a star.
  *   6. both composer mounts (ChatComposer / NewTaskPage) emit the SAME structure.
- *   7. `.ft-composer-inline-slots` is the horizontal cap and does NOT nest a second
- *      `.ft-slot-scroll-x` wrapper (L1 deviation #2 — the wrapper count stays 2).
+ *   7. `.ft-composer-inline-slots` is GONE from both composer mounts (round-2
+ *      decisions #2/#3). The wrapper count stays 2 (`composer.bar` + `input.right`),
+ *      which is what the absence buys: the left strip was the only third one.
  *   8. the context gauge's LABEL is never lighter than --ft-text-secondary (wave-3 D3:
  *      an 11px 0.35-alpha label measured below readable contrast on the light theme).
  *
@@ -139,7 +143,8 @@ function blankComments(src) {
 /**
  * End index (inclusive) of the JSX tag that starts at `at`, ignoring `>` inside quoted
  * attribute values and `{}` expressions. Icons here are written with explicit closing
- * tags (`prefix={<StarOutlined></StarOutlined>}`) to stay safe for FIRST-`/>` slicers,
+ * tags (`prefix={<BrainIcon />}`, and formerly `<StarOutlined></StarOutlined>`)
+ * to stay safe for FIRST-`/>` slicers,
  * so this slicer is brace/quote aware and immune to either style.
  */
 function tagEnd(rawSrc, at) {
@@ -286,7 +291,6 @@ const TOOLBAR_ORDER = [
   ['the `+` seat-menu trigger', '<ComposerSeatMenu'],
   ['the attach button', 'ft-composer-upload-corner'],
   ['PermissionControls', '<PermissionControls'],
-  ['the inline conversation.input.left strip', 'ft-composer-inline-slots'],
   ['the model Select', 'className="ft-composer-model"'],
   ['the conversation.input.right strip', 'name="conversation.input.right"'],
   ['the send button', 'ft-composer-send'],
@@ -322,7 +326,7 @@ function toolbarShape(rawSrc) {
     prevName = name
   }
 
-  for (const needle of ['<ComposerSeatMenu', 'ft-composer-upload-corner', '<PermissionControls', 'ft-composer-inline-slots']) {
+  for (const needle of ['<ComposerSeatMenu', 'ft-composer-upload-corner', '<PermissionControls']) {
     need(left.includes(needle), `${needle} must sit in .ft-composer-toolbar-left`)
   }
   for (const needle of ['className="ft-composer-model"', 'name="conversation.input.right"', 'ft-composer-send']) {
@@ -337,7 +341,7 @@ function toolbarShape(rawSrc) {
 }
 
 for (const [label, src] of COMPOSERS) {
-  check(`${label}: one toolbar row, order + → attach → permission → input.left | model → input.right → send`, () => {
+  check(`${label}: one toolbar row, order + → attach → permission | model → input.right → send`, () => {
     toolbarShape(src)
     return true
   })
@@ -449,10 +453,15 @@ function toolbarIcons(label, src) {
   icon(permTag, 'PermissionControls', (n) => n === 'SafetyCertificateOutlined', ICONS.ChatComposer)
   need(src.includes('<PermissionControls'), `${label} must mount PermissionControls in the toolbar`)
 
-  // model — the star, on the picker itself (or the seat occupant takes the slot).
+  // model — the brain (round-2 decision #5), on the picker itself (or the seat
+  // occupant takes the slot). `BrainIcon` is a local inline SVG, not an ant-design
+  // glyph, so its "imported" set is the icons table plus its own import.
   const modelTags = allOpenTagsOf(src, 'className="ft-composer-model"')
   need(modelTags.length === 1, `expected one model Select, found ${modelTags.length}`)
-  icon(modelTags[0], 'the model Select', (n) => n === 'StarOutlined')
+  icon(modelTags[0], 'the model Select', (n) => n === 'BrainIcon', new Set([...icons, 'BrainIcon']))
+  need(/import \{ BrainIcon \} from '\.\/BrainIcon'/.test(src), `${label} must import BrainIcon from ./BrainIcon`)
+  // …and the star it replaced is gone from the whole file, prefix and rows alike.
+  need(!src.includes('StarOutlined'), `${label} still references StarOutlined (decision #5 replaced it with the brain)`)
 
   // send / stop — one button, two icons (running vs idle), both must be imported.
   const sendTags = allOpenTagsOf(src, 'ft-composer-send')
@@ -479,8 +488,8 @@ neg('an attach button with the icon stripped', (src) => toolbarIcons('ChatCompos
   'icon={<PaperClipOutlined />}',
   '',
 ))
-neg('a model picker with the star stripped', (src) => toolbarIcons('ChatComposer', src), chatSrc.replace(
-  'prefix={<StarOutlined></StarOutlined>}',
+neg('a model picker with the glyph stripped', (src) => toolbarIcons('ChatComposer', src), chatSrc.replace(
+  'prefix={<BrainIcon />}',
   '',
 ))
 
@@ -502,38 +511,45 @@ neg('a card whose toolbar groups were reordered', (src) => sameCardShape(chatSrc
   .replace('"ft-composer-toolbar-right"', '"ft-composer-toolbar-left"')
   .replace('"ft-composer-toolbar-TMP"', '"ft-composer-toolbar-right"'))
 
-/* ── 5. the inline strip is the horizontal cap, with no nested scroller ───── */
+/* ── 5. the toolbar strip is GONE from both composer mounts ───────────────── */
 
-function inlineStripShape(rawSrc) {
+/**
+ * Round-2 decisions #2/#3: no plugin glyph inside the toolbar. The strip used to be
+ * the horizontal cap for `conversation.input.left`; the seat now renders only inside
+ * the `+` panel, so the class must not be emitted at all and the left outlet must not
+ * be mounted by either composer. Wrapper count stays 2 (`composer.bar` +
+ * `input.right`) — the strip was the third one.
+ */
+function noInlineStrip(rawSrc) {
   const src = stripTsComments(rawSrc)
-  const strip = elementOf(src, 'className={`ft-composer-inline-slots')
-  need(strip.includes('name="conversation.input.left"'), 'the strip must host the conversation.input.left outlet')
-  need(!strip.includes('ft-slot-scroll-x'), 'the strip must NOT nest an ft-slot-scroll-x wrapper (L1 deviation #2)')
-  // Two horizontal wrappers per composer, exactly: composer.bar and input.right.
+  need(
+    !src.includes('ft-composer-inline-slots'),
+    'the deleted toolbar strip (.ft-composer-inline-slots) is back in the DOM',
+  )
+  need(!src.includes('seatMenuOpen'), 'the dead seat-menu hidden-class plumbing is back')
+  need(
+    !src.includes('name="conversation.input.left"'),
+    'the composer must not mount the conversation.input.left outlet — it lives in the `+` panel',
+  )
   const wrappers = (src.match(/ft-slot-scroll-x/g) ?? []).length
-  need(wrappers === 2, `expected 2 ft-slot-scroll-x wrappers, found ${wrappers}`)
-  // While the `+` panel is open the strip hides but stays mounted (visibility, not unmount):
-  // an unmounted strip would reflow the toolbar and drop a running plugin.
-  need(/seatMenuOpen \? ' ft-composer-inline-slots-hidden' : ''/.test(src), 'the strip lost its open-panel hidden class')
-  need(/visibility: 'hidden'/.test(src), 'the strip must hide with visibility, not by unmounting')
+  need(wrappers === 2, `expected 2 ft-slot-scroll-x wrappers (composer.bar + input.right), found ${wrappers}`)
   return true
 }
 
 for (const [label, src] of COMPOSERS) {
-  check(`${label}: .ft-composer-inline-slots is the cap and nests no scroller`, () => inlineStripShape(src))
+  check(`${label}: the toolbar carries no plugin strip (seats live in the \`+\` panel)`, () =>
+    noInlineStrip(src),
+  )
 }
-neg('an inline strip with a nested ft-slot-scroll-x', inlineStripShape, chatSrc.replace(
-  '<HostSlotOutlet\n              name="conversation.input.left"',
-  '<div className="ft-slot-scroll-x"><HostSlotOutlet\n              name="conversation.input.left"',
-).replace(
-  'owner={{ sessionId: store.activeSessionId, locale }}\n            />\n          </div>',
-  'owner={{ sessionId: store.activeSessionId, locale }}\n            /></div>\n          </div>',
+neg('the deleted inline seat strip coming back', noInlineStrip, chatSrc.replace(
+  '<PermissionControls',
+  '<div className="ft-composer-inline-slots" />\n          <PermissionControls',
 ))
 
-/* ── 6. the seat menu: occupied seats only, real occupants, fixed order ───── */
+/* ── 6. the seat menu: ONE seat, occupied entries only, real occupants ─────── */
 
-const SEAT_ORDER = [
-  'conversation.input.left',
+/** Seats the panel must NOT list any more (round-2 decision #3 keeps the dock out). */
+const PANEL_RETIRED_SEATS = [
   'conversation.input.model',
   'conversation.input.right',
   'conversation.input.overlay',
@@ -541,45 +557,55 @@ const SEAT_ORDER = [
   'conversation.input.dock',
 ]
 
+/**
+ * Round-2 decisions #1/#3/#4: the panel is a ONE-section list of
+ * `conversation.input.left`, and each row is `icon → plugin name → the plugin's own
+ * component`. The dock keeps its own position above the composer, so it must not be
+ * queryable from here; the other four seats were host chrome doubled up in a panel.
+ */
 function seatMenuShape(src) {
-  // All six seats are queried unconditionally (hooks order is fixed)…
-  for (const seat of SEAT_ORDER) {
-    const calls = src.split(`useSlotEntries('${seat}')`).length - 1
-    need(calls === 1, `expected exactly one useSlotEntries('${seat}'), found ${calls}`)
+  // Exactly one seat is queried — the toolbar seat.
+  const calls = src.split('useSlotEntries(').length - 1
+  need(calls === 1, `expected exactly one useSlotEntries call in the panel, found ${calls}`)
+  need(
+    src.includes("useSlotEntries('conversation.input.left')"),
+    'the panel must query conversation.input.left',
+  )
+  for (const seat of PANEL_RETIRED_SEATS) {
+    need(!src.includes(`'${seat}'`), `the panel must not query ${seat} any more (decision #3)`)
   }
-  // …then the empty ones are filtered out AFTER the array is built.
-  need(/\.filter\(\(section\) => section\.entries\.length > 0\)/.test(src), 'the sections are not filtered down to occupied seats')
-  need(!/entries\.length\s*===\s*0\s*&&/.test(src), 'an empty seat section must not be rendered conditionally per seat')
 
-  // Fixed panel order: the sections array reads SEATS[0..5] in order.
-  const sectionsAt = src.indexOf('const sections: SeatSection[] = [')
-  need(sectionsAt >= 0, 'no sections array')
-  const sectionsBlock = src.slice(sectionsAt, src.indexOf('].filter(', sectionsAt))
-  let prev = -1
-  SEAT_ORDER.forEach((seat, i) => {
-    const at = sectionsBlock.indexOf(`SEATS[${i}].seat`)
-    need(at >= 0, `sections[${i}] does not use SEATS[${i}] (order drift)`)
-    need(at > prev, `sections[${i}] is out of order`)
-    prev = at
-    need(sourceOrderOf(src, seat) >= 0, `seat ${seat} is not in SEATS`)
-  })
-  // And SEATS itself is in the agreed order.
+  // One SEATS entry, and its label key is the toolbar seat's.
   const seatsAt = src.indexOf('const SEATS = [')
   need(seatsAt >= 0, 'no SEATS table')
   const seatsBlock = src.slice(seatsAt, src.indexOf('] as const', seatsAt))
-  let prevSeat = -1
-  for (const seat of SEAT_ORDER) {
-    const at = seatsBlock.indexOf(`'${seat}'`)
-    need(at >= 0, `SEATS lost ${seat}`)
-    need(at > prevSeat, `${seat} is out of the agreed panel order`)
-    prevSeat = at
-  }
+  need(
+    (seatsBlock.match(/seat:/g) ?? []).length === 1,
+    `SEATS must hold exactly one seat, found ${(seatsBlock.match(/seat:/g) ?? []).length}`,
+  )
+  need(seatsBlock.includes("'conversation.input.left'"), 'SEATS lost conversation.input.left')
+  need(seatsBlock.includes("'composer.seatMenu.seat.left'"), "SEATS lost the seat's label key")
 
-  // Each row renders the seat's REAL occupant (decision 9), filtered to that entry.
+  // The occupied-entry filter + the per-seat empty rule stay (hooks order is fixed).
+  need(
+    /\.filter\(\(section\) => section\.entries\.length > 0\)/.test(src),
+    'the sections are not filtered down to occupied seats',
+  )
+  need(!/entries\.length\s*===\s*0\s*&&/.test(src), 'an empty seat section must not be rendered conditionally per seat')
+
+  // Each row renders the seat's REAL occupant (decision 9), filtered to that entry,
+  // beside the icon + name chrome of decision #4.
   need(/<HostSlotOutlet/.test(src), 'no HostSlotOutlet in the panel — a proxy button is not allowed')
   need(/name=\{section\.seat\}/.test(src), 'the outlet must render the section seat')
   need(/opts=\{\{\s*filterId:\s*entry\.id\s*\}\}/.test(src), 'the outlet must be filtered to one entry (opts.filterId)')
   need(/section\.entries\.map\(\(entry\) =>/.test(src), 'each entry must render one row')
+  for (const cls of ['ft-composer-seatmenu-row-icon', 'ft-composer-seatmenu-row-label', 'ft-composer-seatmenu-row-action']) {
+    need(src.includes(cls), `the row lost its ${cls} slot (round-2 decision #4)`)
+  }
+  // The face comes from the plugin SLUG (registrant), never from an id that might
+  // happen to equal one — the map lives in composerSeatIcons.tsx.
+  need(/import \{ composerSeatFace \} from '\.\/composerSeatIcons'/.test(src), 'the row must take its icon + name from ./composerSeatIcons')
+  need(/composerSeatFace\(entry\.slug\)/.test(src), 'the row face must be resolved from the entry slug (registrant)')
 
   // Empty state + dialog semantics + the seat labels.
   need(/ft-composer-seatmenu-empty/.test(src), 'the panel lost its empty state')
@@ -589,11 +615,6 @@ function seatMenuShape(src) {
     'composer.seatMenu.title',
     'composer.seatMenu.empty',
     'composer.seatMenu.seat.left',
-    'composer.seatMenu.seat.model',
-    'composer.seatMenu.seat.right',
-    'composer.seatMenu.seat.overlay',
-    'composer.seatMenu.seat.bar',
-    'composer.seatMenu.seat.dock',
     'composer.seatMenu.close',
   ]) {
     need(src.includes(key), `the panel does not use ${key}`)
@@ -601,17 +622,14 @@ function seatMenuShape(src) {
   return true
 }
 
-/** Index of `seat` inside the SEATS table (or -1). */
-function sourceOrderOf(src, seat) {
-  const seatsAt = src.indexOf('const SEATS = [')
-  return slotsFind(src.slice(seatsAt), `'${seat}'`)
-}
-const slotsFind = (hay, needle) => hay.indexOf(needle)
-
-check('the seat menu lists only occupied seats, in the agreed order', () => seatMenuShape(seatMenuSrc))
+check('the seat menu lists ONE seat (input.left), occupied entries only', () => seatMenuShape(seatMenuSrc))
 neg('a seat menu that renders every seat even when empty', seatMenuShape, seatMenuSrc.replace(
   '].filter((section) => section.entries.length > 0)',
   ']',
+))
+neg('the dock seat creeping back into the panel', seatMenuShape, seatMenuSrc.replace(
+  "const left = useSlotEntries('conversation.input.left')",
+  "const left = useSlotEntries('conversation.input.left')\n  const dock = useSlotEntries('conversation.input.dock')",
 ))
 
 /* ── 7. the panel closes on an outside click, but not on a row click ──────── */
@@ -791,7 +809,7 @@ function dropdownRowsHaveIcons(src, { requirePermission = false } = {}) {
     need(/className="ft-composer-option-label"/.test(body), `${name} optionRender has no .ft-composer-option-label`)
     // The icon slot must actually contain an imported ant icon component.
     const iconSlot = body.slice(body.indexOf('ft-composer-option-icon'))
-    const iconName = /<([A-Z][A-Za-z0-9]*Outlined|Filled|TwoTone)\s*\/?>/.exec(iconSlot)
+    const iconName = /<([A-Z][A-Za-z0-9]*(?:Outlined|Filled|TwoTone)|BrainIcon)\s*\/?>/.exec(iconSlot)
     need(iconName !== null, `${name} optionRender's icon slot is empty — a row without an icon is the D1 defect`)
     const names = new Set()
     for (const m of iconSlot.matchAll(/<([A-Z][A-Za-z0-9]*Outlined)/g)) names.add(m[1])
@@ -806,7 +824,8 @@ function dropdownRowsHaveIcons(src, { requirePermission = false } = {}) {
     // Row shape: permission is TWO-line (label + desc).
     need(/ft-composer-option-desc/.test(permission), 'the permission rows must keep their 11px description line')
   }
-  need(/StarOutlined/.test(model), 'the model rows must use StarOutlined')
+  // Round-2 decision #5: the model rows carry the brain, not the star.
+  need(/<BrainIcon\s*\/>/.test(model), 'the model rows must use BrainIcon (decision #5)')
   need(/PlusOutlined/.test(model), 'the add-model row must use PlusOutlined')
   // Models stay single-line (no description line under the name).
   need(!/ft-composer-option-desc/.test(model), 'model rows must stay single-line (no description line)')
@@ -823,7 +842,7 @@ neg('a permission dropdown whose rows lost the icon slot', (src) => dropdownRows
   '<span aria-hidden="true">',
 ))
 neg('a model dropdown whose add-model row lost its icon', (src) => dropdownRowsHaveIcons(src), chatSrc
-  .replace('{isAddModelValue(String(option.data.value)) ? <PlusOutlined /> : <StarOutlined />}', '<StarOutlined />')
+  .replace('{isAddModelValue(String(option.data.value)) ? <PlusOutlined /> : <BrainIcon />}', '<BrainIcon />')
   .replace(/need\(\/PlusOutlined\/\.test\(model\)/, 'need(true || /PlusOutlined/.test(model)'))
 
 /* ── 11. the dropdown panels + option rows are flat (wave-3 D1 CSS) ───────── */

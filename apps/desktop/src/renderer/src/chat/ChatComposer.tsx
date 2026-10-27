@@ -5,7 +5,6 @@ import {
   BorderOutlined,
   PaperClipOutlined,
   SafetyCertificateOutlined,
-  StarOutlined,
   PlusOutlined,
   ThunderboltOutlined,
   FolderOutlined,
@@ -39,6 +38,7 @@ import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock } from './attachSingleFlight'
 import QueueStrip from './QueueStrip'
 import { ComposerSeatMenu } from './ComposerSeatMenu'
+import { BrainIcon } from './BrainIcon'
 import { ContextUsageBar } from './ContextUsageBar'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
@@ -266,9 +266,6 @@ export default function ChatComposer({
   const [hasText, setHasText] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const [draggingFiles, setDraggingFiles] = useState(false)
-  // `+` seat menu open state lives in ComposerSeatMenu; mirrored here only to hide the
-  // inline `conversation.input.left` strip (visibility:hidden keeps its layout).
-  const [seatMenuOpen, setSeatMenuOpen] = useState(false)
   const attachmentsRef = useRef<Attachment[]>([])
   // `clear()` (called on send) also fires onAttachmentsChange([]): dropping the
   // staged copies then would delete files the message is about to need, because
@@ -846,16 +843,14 @@ export default function ChatComposer({
           onSubmitKey={send}
         />
       </div>
-      {/* ONE bottom toolbar row, card width: plus → attach → PermissionControls →
-          the inline seat strip | model → the right seat → send */}
+      {/* ONE bottom toolbar row, card width: plus → attach → PermissionControls |
+          model → the right seat → send. No plugin glyph sits in the row itself: the
+          toolbar seat (`conversation.input.left`) is only reachable through the `+`
+          panel (round-2 decisions #2/#3). */}
       <div className="ft-composer-toolbar">
         <div className="ft-composer-toolbar-left">
           {/* `+`: ComposerSeatMenu owns the PlusOutlined trigger and its popover. */}
-          <ComposerSeatMenu
-            locale={locale}
-            sessionId={store.activeSessionId}
-            onOpenChange={setSeatMenuOpen}
-          />
+          <ComposerSeatMenu locale={locale} sessionId={store.activeSessionId} />
           <Button
             type="text"
             className="ft-composer-toolbar-btn ft-composer-upload-corner"
@@ -875,20 +870,6 @@ export default function ChatComposer({
               setLastPermissionMode(cfg)
             }}
           />
-          {/* The left seat strip moved out of the deleted rail into this row:
-              `.ft-composer-inline-slots` IS the horizontal cap (App.css gives it the
-              same one-line overflow-x idiom the other capped seat wrappers use, so no
-              extra wrapper is emitted here). Opening the seat menu only flips the strip
-              to visibility:hidden: it stays mounted, so the toolbar does not reflow. */}
-          <div
-            className={`ft-composer-inline-slots${seatMenuOpen ? ' ft-composer-inline-slots-hidden' : ''}`}
-            style={seatMenuOpen ? { visibility: 'hidden' } : undefined}
-          >
-            <HostSlotOutlet
-              name="conversation.input.left"
-              owner={{ sessionId: store.activeSessionId, locale }}
-            />
-          </div>
         </div>
         <div className="ft-composer-toolbar-right">
           {modelTaken ? (
@@ -903,13 +884,13 @@ export default function ChatComposer({
                 options.map((o) => ({ label: o.label, value: o.value })),
                 t(locale, 'settings.model.add.mode.builtin'),
               )}
-              // Every row carries a leading 16px icon (user requirement): a star for a
-              // model, a plus for the add-model action. Model rows stay ONE line;
-              // only the permission picker is two-line.
+              // Every row carries a leading 16px icon (user requirement): a brain for
+              // a model (round-2 decision #5), a plus for the add-model action. Model
+              // rows stay ONE line; only the permission picker is two-line.
               optionRender={(option) => (
                 <span className="ft-composer-option">
                   <span className="ft-composer-option-icon" aria-hidden="true">
-                    {isAddModelValue(String(option.data.value)) ? <PlusOutlined /> : <StarOutlined />}
+                    {isAddModelValue(String(option.data.value)) ? <PlusOutlined /> : <BrainIcon />}
                   </span>
                   <span className="ft-composer-option-text">
                     <span className="ft-composer-option-label">{option.label}</span>
@@ -927,7 +908,7 @@ export default function ChatComposer({
               popupMatchSelectWidth={false}
               variant="borderless"
               popupClassName="ft-composer-model-dropdown"
-              prefix={<StarOutlined></StarOutlined>}
+              prefix={<BrainIcon />}
             />
           )}
           <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>

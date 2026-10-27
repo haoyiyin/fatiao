@@ -34,13 +34,16 @@
  * lines 65 and 67), and it is registered regardless — so the seat is occupied
  * while its component is legitimately empty. The panel rendered only the outlet,
  * leaving an anonymous blank row the user could neither identify nor act on.
- * The fix is host identity chrome: every row renders the entry's label/id and
- * hosts the occupant beside it, so the row subtree is always non-empty while the
+ * The fix is host identity chrome: every row renders the entry's plugin icon +
+ * plugin name and hosts the occupant beside it (icon → name → action, flat, no
+ * card — round-2 decision #4), so the row subtree is always non-empty while the
  * occupant remains the plugin's OWN component (decision 9 — tapping a row runs
- * that plugin's own behaviour, no proxy button).
+ * that plugin's own behaviour, no proxy button). Round-2 decision #3 also shrank
+ * the panel to ONE section: `conversation.input.left`. That is what the rows here
+ * are registered on; the dock keeps its own spot above the composer.
  *
  * Proves, against the shipped sources (no re-implementation of the panel):
- *   (1) with one entry registered for `conversation.input.dock`, the rendered
+ *   (1) with one entry registered for `conversation.input.left`, the rendered
  *       row subtree contains a non-empty element (rendered through the REAL
  *       ComposerSeatMenu, real SlotCore, real SlotOutlet, real react-dom);
  *   (2) the SAME holds when the plugin registers AFTER the panel is open;
@@ -49,8 +52,8 @@
  *       component emits);
  *   (4) an occupant returning `null` (the exact device shape) still leaves a
  *       non-empty, identifiable row;
- *   (5) regression prong for the wrong diagnosis: `filterId` matches an
- *       entry registered without an explicit `id`, via the registrant fallback;
+ *   (5) regression prong for the wrong diagnosis: a `list` seat cannot register
+ *       without the `id` its row filters on, and the two id derivations agree;
  *   (6) NEG mutations: a row that drops the label/chrome, and a panel that stops
  *       passing the entry through the outlet, are both rejected by the same
  *       predicates this file runs on the shipped source.
@@ -81,6 +84,7 @@ const ICONS_STUB = `
   export const CloseOutlined = I
   export const PlusOutlined = I
   export const AppstoreOutlined = I
+  export const AudioOutlined = I
   export default new Proxy({}, { get: () => I })
 `
 // antd's real ESM build is fine under plain node; the icons package is not, and
@@ -194,10 +198,14 @@ async function check(name, fn) {
 
 const settle = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** Register an occupant on the dock seat; returns its disposer. */
-function registerDock(id, component, extra = {}) {
+/**
+ * Register an occupant on the one seat the panel lists (`conversation.input.left`);
+ * returns its disposer. `registrant` is the plugin SLUG — the panel resolves the
+ * row's icon + name from it.
+ */
+function registerSeat(id, component, extra = {}) {
   return core.register(
-    { name: 'conversation.input.dock', id, order: 10, registrant: id, priority: 50, ...extra },
+    { name: 'conversation.input.left', id, order: 10, registrant: id, priority: 50, ...extra },
     component,
   )
 }
@@ -229,6 +237,11 @@ function panelOf() {
   return document.querySelector('.ft-composer-seatmenu-panel')
 }
 
+/** The panel mounted last (earlier hosts keep theirs open — the state is per-host). */
+function lastPanelOf() {
+  return [...document.querySelectorAll('.ft-composer-seatmenu-panel')].pop() ?? null
+}
+
 /** The row for `seat`/`id`, or null. */
 function rowOf(seat, id) {
   return document.querySelector(
@@ -247,11 +260,11 @@ function assertIdentifiableRow(row, where) {
 // ── (1) occupant registered BEFORE the panel opens ────────────────────────
 let disposeBefore = null
 await check('an occupied seat renders a non-empty, identifiable row', async () => {
-  disposeBefore = registerDock('todo-before', function TodoBefore() {
+  disposeBefore = registerSeat('todo-before', function TodoBefore() {
     return React.createElement('span', { className: 'occupant-marker' }, 'todo body')
   })
   await mountAndOpen()
-  const row = rowOf('conversation.input.dock', 'todo-before')
+  const row = rowOf('conversation.input.left', 'todo-before')
   assertIdentifiableRow(row, 'registered before open')
   // (3) the occupant's OWN component is inside the row, beside the label.
   if (!row.querySelector('.occupant-marker')) {
@@ -259,6 +272,62 @@ await check('an occupied seat renders a non-empty, identifiable row', async () =
   }
 })
 disposeBefore?.()
+
+// ── (1b) the panel is ONE section, and the row is icon → name → action ─────
+await check('the panel lists exactly one section and rows are icon + name + action', async () => {
+  const dispose = registerSeat('shape', function Shape() {
+    return React.createElement('span', { className: 'occupant-marker' }, 'shape body')
+  })
+  await mountAndOpen()
+  const panel = lastPanelOf()
+  if (panel === null) throw new Error('the panel did not open')
+  const sections = panel.querySelectorAll('.ft-composer-seatmenu-section')
+  if (sections.length !== 1) {
+    throw new Error(`the panel must list exactly ONE section, found ${sections.length}`)
+  }
+  const row = panel.querySelector('.ft-composer-seatmenu-row[data-entry="shape"]')
+  if (row === null) throw new Error('no row for the left-seat occupant')
+  // Flat row: exactly three spans in document order, no card wrapper.
+  if (row.tagName !== 'DIV') throw new Error(`the row must stay a div, found ${row.tagName}`)
+  if (row.childElementCount !== 3) {
+    throw new Error(`the row must hold icon + label + action, found ${row.childElementCount} children`)
+  }
+  const [icon, label, action] = [...row.children]
+  if (!icon.classList.contains('ft-composer-seatmenu-row-icon')) throw new Error('the first row slot must be the icon')
+  if (!label.classList.contains('ft-composer-seatmenu-row-label')) throw new Error('the second row slot must be the label')
+  if (!action.classList.contains('ft-composer-seatmenu-row-action')) {
+    throw new Error('the third row slot must be the action (round-2 decision #4)')
+  }
+  if (icon.textContent.trim() !== '') throw new Error('the icon slot must hold a glyph, not text')
+  if (label.textContent.trim() === '') throw new Error('the label slot is empty')
+  // The occupant renders INSIDE the action slot, not beside it.
+  if (!action.querySelector('.occupant-marker')) {
+    throw new Error('the occupant must render inside .ft-composer-seatmenu-row-action')
+  }
+  dispose()
+})
+
+// ── (1c) the row's icon + name come from the plugin SLUG, not the entry id ──
+await check('the row face resolves from the registrant slug, not the entry id', async () => {
+  // `voice-input` is the one entry in the host-side map (mic + 语音输入). Its id is
+  // `mic` on purpose: an id-based lookup would show "mic" and fail here.
+  const dispose = registerSeat('mic', function Mic() {
+    return null
+  }, { registrant: 'voice-input' })
+  await mountAndOpen()
+  const row = rowOf('conversation.input.left', 'mic')
+  if (row === null) throw new Error('no row for the voice-input mic')
+  const label = row.querySelector('.ft-composer-seatmenu-row-label')
+  if (label === null) throw new Error('the row has no label slot')
+  if (label.textContent.trim() !== '语音输入') {
+    throw new Error(`the label must come from the slug map (语音输入), found ${JSON.stringify(label.textContent)}`)
+  }
+  const icon = row.querySelector('.ft-composer-seatmenu-row-icon')
+  if (icon === null || icon.childElementCount !== 1) {
+    throw new Error('the icon slot must render exactly one glyph element')
+  }
+  dispose()
+})
 
 // ── (2) occupant registered AFTER the panel is already open ───────────────
 // The real load order: the composer (and therefore the panel) mounts long before
@@ -268,18 +337,18 @@ await check('a plugin registering AFTER the panel opened still paints its row', 
   await mountAndOpen()
   const before = panelOf()
   if (before === null) throw new Error('the panel did not open')
-  // The panel is open and has no dock occupant yet.
-  if (rowOf('conversation.input.dock', 'todo-late') !== null) {
+  // The panel is open and has no occupant on the seat yet.
+  if (rowOf('conversation.input.left', 'todo-late') !== null) {
     throw new Error('a row existed before the plugin registered')
   }
   let dispose
   await act(async () => {
-    dispose = registerDock('todo-late', function TodoLate() {
+    dispose = registerSeat('todo-late', function TodoLate() {
       return React.createElement('span', { className: 'occupant-marker' }, 'late body')
     })
   })
   await act(() => settle())
-  const row = rowOf('conversation.input.dock', 'todo-late')
+  const row = rowOf('conversation.input.left', 'todo-late')
   assertIdentifiableRow(row, 'registered after open')
   if (!row.querySelector('.occupant-marker')) {
     throw new Error('the late-registered occupant did not render (the outlet did not subscribe)')
@@ -292,11 +361,11 @@ await check('a plugin registering AFTER the panel opened still paints its row', 
 // tasks (client.js:67), while staying registered. This is what produced the
 // blank 30px row on the tester box.
 await check('an occupant that renders null still yields a non-empty, identifiable row', async () => {
-  const dispose = registerDock('todo-null', function TodoNull() {
+  const dispose = registerSeat('todo-null', function TodoNull() {
     return null
   })
   await mountAndOpen()
-  const row = rowOf('conversation.input.dock', 'todo-null')
+  const row = rowOf('conversation.input.left', 'todo-null')
   assertIdentifiableRow(row, 'null occupant')
   // The label is what identifies it — the occupant contributed nothing.
   if (!row.textContent.includes('todo-null')) {
@@ -323,7 +392,7 @@ await check('a list-seat occupant cannot register without the id its row filters
   let threw = null
   try {
     core.register(
-      { name: 'conversation.input.dock', order: 10, registrant: 'idless-plugin', priority: 50 },
+      { name: 'conversation.input.left', order: 10, registrant: 'idless-plugin', priority: 50 },
       function Idless() {
         return null
       },
@@ -371,6 +440,9 @@ function rowHasHostChrome(src) {
   // gets an icon), so the seat row cannot be the one exception.
   if (!/ft-composer-seatmenu-row-icon/.test(rowBlock)) {
     throw new Error('the row lost its leading icon')
+  }
+  if (!/ft-composer-seatmenu-row-action/.test(rowBlock)) {
+    throw new Error('the row lost its action slot (the occupant must sit in .ft-composer-seatmenu-row-action)')
   }
   if (!/<HostSlotOutlet/.test(rowBlock)) {
     throw new Error('the row no longer renders the occupant through HostSlotOutlet')

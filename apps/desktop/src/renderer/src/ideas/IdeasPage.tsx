@@ -47,13 +47,13 @@
  * 文案全部走 `t(locale, '<key>')`，不在代码里写死中英文（§0 规则 8）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, App, Button, Empty, Typography } from 'antd'
+import { Alert, App, Button, Typography } from 'antd'
 import { CloseOutlined, ExperimentOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { mapIdeasEvidence, type IdeaEvidenceRow } from './ideasEvidence'
 
-const { Text, Title } = Typography
+const { Text } = Typography
 
 /** 自动刷新的周期；也是「重新获得焦点时值不值得刷」的阈值（batch2 §4：5 分钟）。 */
 export const IDEAS_AUTO_REFRESH_MS = 5 * 60 * 1000
@@ -292,9 +292,12 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
 
   const header = (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, margin: '4px 0 12px' }}>
-      <Title level={4} style={{ margin: 0 }}>
+      {/* Round 2 (#12): the page heading matches the skills/plugins scale (14/600).
+          antd's `Title level={4}` renders 18px and was the only text above 15px on
+          this page after the type-scale pass. */}
+      <Typography.Text strong style={{ fontSize: 13, lineHeight: 1.4 }}>
         {t(locale, 'nav.ideas')}
-      </Title>
+      </Typography.Text>
     </div>
   )
 
@@ -371,7 +374,8 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
     // 已有卡片时的静默刷新：卡片留在原位，不清空。
     if (loading) return renderCards()
     if (cards.length === 0) {
-      return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t(locale, 'ideas.empty')} style={{ margin: '48px 0' }} />
+      // round 2：空态是一行字，不是 antd Empty（插画被用户点名删掉）。
+      return <div className="ft-empty-line">{t(locale, 'ideas.empty')}</div>
     }
     return renderCards()
   }
@@ -415,7 +419,8 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
                   strong
                   style={{
                     display: 'block',
-                    fontSize: 17,
+                    // round 2：字号与 Skill / Plugin 页完全同档（17 → 13，两页正文也是 13）。
+                    fontSize: 13,
                     fontWeight: 600,
                     color: 'var(--ft-text)',
                     whiteSpace: 'nowrap',
@@ -428,7 +433,8 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
                 {why ? (
                   <div
                     style={{
-                      fontSize: 14,
+                      // round 2：正文 14 → 13，和动态页副标题同档。
+                      fontSize: 13,
                       color: 'var(--ft-text-secondary)',
                       marginTop: 2,
                       display: '-webkit-box',

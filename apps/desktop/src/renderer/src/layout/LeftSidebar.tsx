@@ -539,7 +539,10 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                     }, 50)
                   }}
                 >
-                  <MessageOutlined className="ft-session-icon" />
+                  {/* Flat sweep (round 2, user item #11): the row is the title and nothing else.
+                      No chat-bubble icon, no timestamp line — the session start time now lives
+                      on the transcript's first line (chat/MessageList.tsx `ft-session-started-at`).
+                      Rename Input / running spinner / delete Popconfirm are untouched. */}
                   <div style={{ flex: 1, minWidth: 0 }}>
                     {renamingId === s.id ? (
                       <Input
@@ -580,9 +583,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                         {s.title}
                       </Text>
                     )}
-                    <Text type="secondary" className="ft-session-meta">
-                      {new Date(s.updatedAt).toLocaleString(locale ?? 'zh-CN')}
-                    </Text>
                   </div>
                   {isRunning ? (
                     <span

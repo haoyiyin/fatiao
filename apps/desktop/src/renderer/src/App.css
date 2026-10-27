@@ -168,6 +168,90 @@ body,
   box-shadow: none !important;
 }
 
+/* ── Flat surfaces: Empty / Alert / Switch / primary Button ──────────────────
+   Round 2 (#8, #9, #10, #7, #13). These four are the whole "no box, no fill"
+   sweep: an antd component dropped inside a plugin pack gets the same treatment
+   because the rules are global, not scoped to a host panel — no host change is
+   needed for a pack's own Empty/Alert/Button. `!important` is used only where
+   antd v5's CSS-in-JS (injected at runtime, so it can land after this sheet)
+   would otherwise win: background / border / colour on a component root. */
+
+/* #8: no illustration, anywhere. The description text stays — callers that want a
+   bare line of text render their own div instead of an Empty (Lane C does). */
+.ant-empty-image {
+  display: none !important;
+}
+/* Default `.ant-empty-normal` margin is 32px block — far too much air once the
+   image is gone; tighten to the list-row rhythm. Keep `text-align: center`. */
+.ant-empty,
+.ant-empty-normal {
+  margin: 8px 0 !important;
+  font-size: 13px !important;
+  line-height: 1.4 !important;
+}
+
+/* #7/#13: an alert is a line of text with a coloured icon, not a card. The icon
+   keeps its variant colour (`--ant-*` from antd, untouched here) — that is the
+   only thing left carrying the severity. */
+.ant-alert,
+.ant-alert-info,
+.ant-alert-success,
+.ant-alert-warning,
+.ant-alert-error {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 4px 0 !important;
+}
+.ant-alert .ant-alert-description {
+  color: var(--ft-text-secondary);
+}
+
+/* #9: the switch track is an outline, never a filled pill. Unchecked = hairline +
+   muted knob; checked = bright border + solid knob. Both states stay transparent
+   so the switch reads as the surface it sits on. */
+.ant-switch,
+.ant-switch:hover:not(.ant-switch-disabled),
+.ant-switch.ant-switch-checked,
+.ant-switch.ant-switch-checked:hover:not(.ant-switch-disabled) {
+  background: transparent !important;
+  border: var(--ft-border-strong) !important;
+  border-radius: var(--ft-radius-pill) !important;
+  box-shadow: none !important;
+}
+/* antd draws the knob on `.ant-switch-handle::before`, not on the handle div. */
+.ant-switch .ant-switch-handle::before {
+  background: var(--ft-text-muted) !important;
+  box-shadow: none !important;
+}
+.ant-switch.ant-switch-checked {
+  border-color: var(--ft-text-title) !important;
+}
+.ant-switch.ant-switch-checked .ant-switch-handle::before {
+  background: var(--ft-text-title) !important;
+}
+
+/* #10 (+ #7 for pack buttons that ask for primary): no fill. Label takes the title
+   tone, the box is a hairline, hover is the shared hover tint. */
+.ant-btn-primary:not(.ant-btn-dangerous):not(:disabled):not(.ant-btn-disabled) {
+  background: transparent !important;
+  border: var(--ft-border-strong) !important;
+  color: var(--ft-text-title) !important;
+  box-shadow: none !important;
+}
+.ant-btn-primary:not(.ant-btn-dangerous):not(:disabled):not(.ant-btn-disabled):hover {
+  background: var(--ft-bg-hover) !important;
+  border-color: var(--ft-text-title) !important;
+  color: var(--ft-text-title) !important;
+}
+/* Link-shaped primaries (`type="primary" type="link"`, antd's ghost variants) paint
+   no box at all, so they must not gain one from the hairline above. */
+.ant-btn-primary.ant-btn-link,
+.ant-btn-primary.ant-btn-text {
+  border: none !important;
+}
+
 /* shell hooks for step 2 */
 .ft-shell {
   background: var(--ft-bg-canvas);
@@ -581,16 +665,6 @@ body,
 [data-theme="light"] .ft-session-item.active {
   border-color: rgba(0, 0, 0, 0.08);
 }
-.ft-session-item .ft-session-icon {
-  margin-right: 8px;
-  font-size: 12px;
-  flex-shrink: 0;
-  color: var(--ft-text-secondary);
-}
-.ft-session-item.active .ft-session-icon,
-.ft-session-item.running .ft-session-icon {
-  color: var(--ft-text-title);
-}
 .ft-session-title {
   font-size: 13px;
   display: block;
@@ -610,10 +684,14 @@ body,
   font-weight: 500;
   color: var(--ft-text-title) !important;
 }
-.ft-session-meta {
-  font-size: 11px;
-  display: block;
-  color: var(--ft-text-secondary) !important;
+/* Round 2 (#6/#8): activity + ideas empty states are ONE line of text. antd's
+   Empty illustration is hidden globally (see the flat-sweep block); these pages
+   render `.ft-empty-line` instead, at the skills/plugins type scale. */
+.ft-empty-line {
+  font-size: 13px;
+  color: var(--ft-text-muted);
+  text-align: center;
+  margin: 16px 0;
 }
 .ft-session-item .ft-session-delete {
   opacity: 0;
@@ -1392,35 +1470,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   color: var(--ft-text-title);
   background: var(--ft-bg-hover);
 }
-/* The plugin occupants that used to live in the vertical rail: one scrolling line,
-   right of the permission picker. */
-.ft-composer-inline-slots {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  max-width: 100%;
-  max-height: 30px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  white-space: nowrap;
-}
-.ft-composer-inline-slots-hidden {
-  visibility: hidden;
-}
-.ft-composer-inline-slots > .ant-btn {
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
 /* ── the meta line UNDER the card ──────────────────────────────────────────── */
 .ft-composer-outside {
   display: flex;
@@ -1431,6 +1480,17 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
      vertical as the `+` button and the gauge ends on the send button's edge. */
   padding: 6px 12px 0;
   min-width: 0;
+  /* B1, measured bug: this line is the ONLY thing under the card, and `.ft-composer`
+     is `flex-shrink: 0` pinned to the bottom, so the card's own `bottom` ==
+     viewport - (outside height + wrap padding). Without a floor the meta line is as
+     tall as whatever happens to be in it and the card MOVES between mounts:
+     macOS/Electron 44, 1102x783 — main chat (no ProjectSelect) outside h=17 with the
+     card at top=602, a normal session (ProjectSelect row) outside h=34 with the card
+     at top=585; a 17px-shorter line pushes the main-chat card 17px DOWN. 34px is the
+     target (the session measurement), so the line reserves the taller of the two and
+     the card lands at the same y on both mounts. `align-items: center` keeps the
+     17px gauge vertically centred inside the 34px box. */
+  min-height: 34px;
 }
 .ft-composer-outside-left {
   display: flex;
@@ -1624,12 +1684,14 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   line-height: 1.4;
   color: var(--ft-text-muted);
 }
-/* Max 3 rows, then the wheel scrolls: 3 x 30px rows + 2 x 6px gaps. */
+/* Max 3 rows, then the wheel scrolls: 3 x 28px rows + 2 x 6px gaps (= 96px).
+   scrollSlots.selfcheck derives this cap from the row's own min-height, so the two
+   numbers can never drift apart silently. */
 .ft-composer-seatmenu-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 102px; /* 3 x 30px + 2 x 6px */
+  max-height: 96px; /* 3 x 28px + 2 x 6px */
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -1650,14 +1712,12 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex-direction: row;
   align-items: center;
   gap: 6px;
-  min-height: 30px;
-  /* A row is a pickable item, not stray text: resting hairline + tinted fill make
-     it read as one even when the occupant renders nothing (device review flagged
-     the bare label twice). */
-  padding: 0 8px;
-  border: var(--ft-border);
-  border-radius: var(--ft-radius-sm);
-  background: var(--ft-bg-hover);
+  /* B2 (user #4): a row is a text line, not a card — no fill, no border, no box. */
+  min-height: 28px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
   color: var(--ft-text-secondary);
 }
 .ft-composer-seatmenu-row-icon {
@@ -1683,18 +1743,24 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   font-size: 12px;
   color: var(--ft-text-secondary);
 }
-.ft-composer-seatmenu-row-slot {
+/* The occupant's own control inside a row. The spec names this outlet `-action`; the
+   tree names it `-slot` (ComposerSeatMenu.tsx, Lane A's file). One rule covers both
+   spellings so the lane split cannot leave the outlet unstyled. */
+.ft-composer-seatmenu-row-slot,
+.ft-composer-seatmenu-row-action {
   display: flex;
   flex: 1 1 auto;
   align-items: center;
   min-width: 0;
 }
-.ft-composer-seatmenu-row-slot > * {
+.ft-composer-seatmenu-row-slot > *,
+.ft-composer-seatmenu-row-action > * {
   min-width: 0;
   max-width: 100%;
 }
 .ft-composer-seatmenu-row:hover {
   background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
 }
 /* A9/QA-174 §1: the composer focus ring lives in exactly ONE place — the
    modality-guarded block further down (`:root[data-input-modality='keyboard']`).
@@ -1949,8 +2015,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-composer-seatmenu-list::-webkit-scrollbar {
   width: 8px;
 }
-.ft-slot-scroll-x::-webkit-scrollbar,
-.ft-composer-inline-slots::-webkit-scrollbar {
+.ft-slot-scroll-x::-webkit-scrollbar {
   height: 8px;
 }
 .ft-nav-items-scroll::-webkit-scrollbar-thumb,
@@ -1958,7 +2023,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-composer-dock-scroll::-webkit-scrollbar-thumb,
 .ft-footer-action-scroll::-webkit-scrollbar-thumb,
 .ft-slot-scroll-x::-webkit-scrollbar-thumb,
-.ft-composer-inline-slots::-webkit-scrollbar-thumb,
 .ft-composer-seatmenu-list::-webkit-scrollbar-thumb {
   background: var(--ft-border, rgba(128, 128, 128, 0.35));
   border-radius: 4px;

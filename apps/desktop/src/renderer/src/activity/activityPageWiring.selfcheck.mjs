@@ -357,17 +357,31 @@ check(
   page.match(/.{0,80}row\.title.{0,60}/)?.[0],
 )
 check('⑥ 审批行 detail 取 row.detail（第二行小字灰）', /\{row\.detail\}/.test(page), page.match(/.{0,80}row\.detail.{0,60}/)?.[0])
-// QA-174 §3b：副标题（detail 落在第 2 行）是 ~15px 次要色；第 3 行时间才是 13px
-// 更暗的那一档。三段字号必须**都**在页面里（17 / 15 / 13）。
+// QA-174 §3b → round 2（user item #12「活动/灵感的字号要降到 Skill/Plugin 那一档」）：
+// 标题 13 / 副标题 13 / 时间 13，日期分节 13（round 2 二次下调：与技能/插件页正文同为 13）。
+// 三段必须**切片**看（全文 grep 会被
+// EVENT_EMOJI_STYLE / ICON_TILE_STYLE 的 `fontSize: 20` 蒙混过去）。
+const styleConst = (name) => {
+  const at = page.indexOf(`const ${name}: CSSProperties = {`)
+  return at >= 0 ? page.slice(at, page.indexOf('}', at) + 1) : ''
+}
+const TITLE_STYLE_SRC = styleConst('TITLE_STYLE')
+const SUBTITLE_STYLE_SRC = styleConst('SUBTITLE_STYLE')
+const TS_STYLE_SRC = styleConst('TS_STYLE')
 check(
-  '⑥ 副标题是 15px 次要色（detail 在第 2 行）',
-  /fontSize: 15/.test(page) && /--ft-text-secondary/.test(page),
-  'subtitle style drifted',
+  '⑥ 副标题是 13px 次要色（detail 在第 2 行）',
+  /fontSize: 13/.test(SUBTITLE_STYLE_SRC) && /--ft-text-secondary/.test(SUBTITLE_STYLE_SRC),
+  SUBTITLE_STYLE_SRC.replace(/\s+/g, ' '),
 )
 check(
-  '⑥ 三段字号 17 / 15 / 13 都在（标题 / 副标题 / 时间）',
-  /fontSize: 17/.test(page) && /fontSize: 15/.test(page) && /fontSize: 13/.test(page),
-  'three-line type scale drifted',
+  '⑥ 三段字号 = Skill/Plugin 那一档（标题 13 / 副标题 13 / 时间 13）',
+  /fontSize: 13/.test(TITLE_STYLE_SRC) && /fontSize: 13/.test(SUBTITLE_STYLE_SRC) && /fontSize: 13/.test(TS_STYLE_SRC),
+  [TITLE_STYLE_SRC, SUBTITLE_STYLE_SRC, TS_STYLE_SRC].map((s) => s.replace(/\s+/g, ' ')).join(' | '),
+)
+check(
+  '⑥ 旧的 17 / 15 字号已不在三段里（round 2 降档）',
+  !/fontSize: 17/.test(TITLE_STYLE_SRC) && !/fontSize: 15/.test(SUBTITLE_STYLE_SRC),
+  [TITLE_STYLE_SRC, SUBTITLE_STYLE_SRC].map((s) => s.replace(/\s+/g, ' ')).join(' | '),
 )
 check('⑥ risk 有就同行追加', /row\.risk \?/.test(page), page.match(/.{0,60}row\.risk.{0,60}/)?.[0])
 check('⑥ 右侧 Tag 仍用 activity.approved / activity.denied', /activity\.approved/.test(page) && /activity\.denied/.test(page), 'tag keys missing')
@@ -884,7 +898,7 @@ check(
   check('⑰ 其余日期走本地化 toLocaleDateString', /toLocaleDateString/.test(page), 'date fallback missing')
   const dhAt = page.indexOf('const DAY_HEADER_STYLE')
   const dhStyle = dhAt >= 0 ? page.slice(dhAt, page.indexOf('}', dhAt) + 1) : ''
-  check('⑰ 分节标题粗体 ~20px', /fontSize: 20/.test(dhStyle) && /fontWeight: 700/.test(dhStyle), dhStyle.replace(/\s+/g, ' '))
+  check('⑰ 分节标题粗体 13px（round 2 二次下调：20 → 13）', /fontSize: 13/.test(dhStyle) && /fontWeight: 700/.test(dhStyle), dhStyle.replace(/\s+/g, ' '))
   check('⑰ 分节标题左对齐', /textAlign: 'left'/.test(dhStyle), dhStyle.replace(/\s+/g, ' '))
   check('⑰ 分节标题上方留白 ~24px', /margin: '24px 0 12px'/.test(dhStyle), dhStyle.replace(/\s+/g, ' '))
   check('⑰ 分节标题真的渲染出来（{section.label}）', /\{section\.label\}/.test(page), 'section label not rendered')
@@ -1151,8 +1165,8 @@ check(
   //         → 「toEventRow 读 copyReady」红；
   //       - 删掉 `visible` 里的 `.filter((row) => row.copyReady === true)`
   //         → 「visible 过滤掉未就绪的 usage 行」红（模板句会闪）；
-  //       - 把 Empty 的条件改回 `visible.length === 0`
-  //         → 「Empty 用三路长度和，不是 visible.length」红（等待时会闪 Empty）；
+  //       - 把空态的条件改回 `visible.length === 0`
+  //         → 「空态用三路长度和，不是 visible.length」红（等待时会闪空态）；
   //       - 把 `<Spin size="small" />` 加回页面
   //         → 「页面里没有 Spin」红。
   check(
@@ -1171,7 +1185,7 @@ check(
     page.match(/.{0,60}copyReady: true.{0,60}/)?.[0],
   )
   check(
-    '㉑ Empty 用三路长度和（events + approvals + artifacts），不是 visible.length',
+    '㉑ 空态用三路长度和（events + approvals + artifacts），不是 visible.length',
     /events\.length \+ approvals\.length \+ artifacts\.length === 0/.test(page) &&
       !/visible\.length === 0/.test(page),
     page.match(/.{0,80}events\.length \+ approvals\.length.{0,80}/)?.[0],
@@ -1195,6 +1209,27 @@ check(
     '㉑ 主进程模板行 copyReady: false（events.ts）',
     /copyReady: false/.test(eventsSrc),
     eventsSrc.match(/.{0,60}copyReady.{0,60}/)?.[0],
+  )
+}
+
+// ── ㉒ round 2 lane C：空态是一行字，不是 antd <Empty> ───────────────────────
+//
+// 用户口径（item #6/#8）：不要再出现 antd 的大插画空态。Lane B 在 App.css 里把
+// `.ant-empty-image` 全局隐藏当兜底，但这一页自己的 `<Empty>` 必须真删 —— 留着它
+// 只是“插画被藏起来的 Empty”，不是“一行字”。
+// 负向对照：把 `<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t(locale,
+// 'activity.empty')} />` 加回空态分支 → ㉒ 前两条红。
+{
+  check('㉒ 页面不再渲染 <Empty>（空态是一行字）', !/<Empty/.test(pageNoComments), pageNoComments.match(/.{0,60}<Empty.{0,60}/)?.[0])
+  check(
+    "㉒ antd import 里没有 Empty（删干净，不留死 import）",
+    !/import \{[^}]*\bEmpty\b[^}]*\} from 'antd'/.test(pageNoComments),
+    pageNoComments.match(/import \{[^}]*\} from 'antd'/)?.[0],
+  )
+  check(
+    '㉒ 空态渲染成 ft-empty-line 一行字（文案仍是 activity.empty）',
+    /<div className="ft-empty-line">\{t\(locale, 'activity\.empty'\)\}<\/div>/.test(page),
+    page.match(/.{0,80}ft-empty-line.{0,80}/)?.[0],
   )
 }
 

@@ -266,6 +266,33 @@ const pageNoComments = page
   )
   check('⑥ 有失败态（ideas.loadFailed）', /t\(locale,\s*'ideas\.loadFailed'\)/.test(page))
   check('⑥ 有空态（ideas.empty）', /t\(locale,\s*'ideas\.empty'\)/.test(page))
+  // round 2（user item #6/#8/#12）：空态是一行字，不是 antd <Empty>；字号降到
+  // Skill/Plugin 那一档（标题 14 / 正文 13）。负向对照：把 `<Empty …>` 加回去
+  // → 下面两条红；把标题改回 17 / 正文改回 14 → 尺寸那条红。
+  check('⑥ 不再渲染 <Empty>（空态是一行字）', !/<Empty/.test(pageNoComments), (pageNoComments.match(/.{0,60}<Empty.{0,60}/) ?? [''])[0])
+  check(
+    "⑥ antd import 里没有 Empty（删干净）",
+    !/import\s*\{[^}]*\bEmpty\b[^}]*\}\s*from\s*'antd'/.test(page),
+    (page.match(/import[^\n]*antd[^\n]*/) ?? [''])[0],
+  )
+  check(
+    '⑥ 空态渲染成 ft-empty-line 一行字（文案仍是 ideas.empty）',
+    /<div className="ft-empty-line">\{t\(locale, 'ideas\.empty'\)\}<\/div>/.test(pageNoComments),
+    (pageNoComments.match(/.{0,80}ft-empty-line.{0,80}/) ?? [''])[0],
+  )
+  {
+    // 切片：标题是 <Text strong style={{ …fontSize… }}>，正文是 why 那个 <div style={{ … }}>。
+    const titleAt = pageNoComments.indexOf('{title}')
+    const titleBlock = titleAt >= 0 ? pageNoComments.slice(pageNoComments.lastIndexOf('<Text', titleAt), titleAt) : ''
+    const whyAt = pageNoComments.indexOf('{why}')
+    const whyBlock = whyAt >= 0 ? pageNoComments.slice(pageNoComments.lastIndexOf('<div', whyAt), whyAt) : ''
+    check('⑥ 标题 13px（round 2 二次下调：17 → 13，与 Skills/Plugins 完全同档）', /fontSize:\s*13\b/.test(titleBlock), titleBlock.replace(/\s+/g, ' ').slice(0, 260))
+    check(
+      '⑥ 正文 why 13px（round 2：14 → 13，与动态页副标题同档）',
+      /fontSize:\s*13\b/.test(whyBlock) && /--ft-text-secondary/.test(whyBlock),
+      whyBlock.replace(/\s+/g, ' ').slice(0, 260),
+    )
+  }
   check(
     '⑥ 「试试」用 ideas.try / 删除用 ideas.dismiss（#178：页面不再渲染 ideas.why 标签）',
     /'ideas\.try'/.test(page) && /'ideas\.dismiss'/.test(page),

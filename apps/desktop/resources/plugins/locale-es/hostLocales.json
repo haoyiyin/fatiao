@@ -129,6 +129,7 @@
     "chat.cancelled": "Cancelado",
     "chat.failed": "Error",
     "chat.unknownError": "Error desconocido",
+    "chat.sessionStartedAt": "{date} a las {time}",
     "chat.err.E_NO_CREDENTIALS": "No se han configurado las credenciales del modelo. Inicia sesión en Ajustes → Modelo o introduce la clave en la página de configuración del plugin de modelos personalizados.",
     "chat.err.E_MODEL_NOT_FOUND": "No se encontró el modelo seleccionado. Revisa la configuración del modelo o elige otro.",
     "chat.err.E_NO_RESPONSE": "Sin respuesta del modelo. Comprueba la red y la configuración del modelo y vuelve a intentarlo.",
