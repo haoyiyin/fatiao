@@ -181,6 +181,41 @@ export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>([
 ])
 
 /**
+ * Bundled, but with no workshop item to subscribe to — the app-only state.
+ *
+ * A bundled pack normally lives in two places: the installer AND a workshop item
+ * the auto-subscribe plan keeps in sync (so Steam carries updates and reinstall).
+ * That second half only exists once the item is published. The provider split
+ * (2026-10) shipped 15 packs with the installer alone — workshop publication was
+ * out of scope, so there is no itemId to subscribe and nothing that could drift.
+ * They are not workshop-only either (they do ride the installer); they are the
+ * third state: complete at install time, updates ride app releases.
+ *
+ * Contract enforced by autoSubscribe.selfcheck.mjs: a slug here must ship (be in
+ * check-crossplatform-config's EXPECTED_BUNDLED), must exist on disk, and must be
+ * in neither the plan nor AUTO_SUBSCRIBE_SKIP_PLUGINS. When a workshop item IS
+ * published for one of these, delete its slug from this set — it then falls back
+ * into computeAutoSubPlan via its catalog entry and starts auto-subscribing.
+ */
+export const BUNDLED_WITHOUT_WORKSHOP_ITEM = new Set<string>([
+  'provider-anthropic',
+  'provider-azure',
+  'provider-deepseek',
+  'provider-github-copilot',
+  'provider-google',
+  'provider-groq',
+  'provider-minimax',
+  'provider-mistral',
+  'provider-moonshot',
+  'provider-openai',
+  'provider-openai-codex',
+  'provider-openrouter',
+  'provider-qwen',
+  'provider-xai',
+  'provider-zai',
+])
+
+/**
  * Pure plan: which catalog entries to subscribe given tombstones + the
  * existing subscriptions map. Deterministic order: skills then plugins,
  * catalog file order within each bucket. Tombstone count is computed by

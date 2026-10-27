@@ -60,7 +60,7 @@ registerHooks({
   },
 })
 
-const { parseCatalog, isFreshInstall, computeAutoSubPlan, countTombstoned, resolveBundledCatalog, autoSubscribeWorkshopCatalog, AUTO_SUBSCRIBE_MARKER, AUTO_SUBSCRIBE_SKIP_PLUGINS } = await import('./autoSubscribe.ts')
+const { parseCatalog, isFreshInstall, computeAutoSubPlan, countTombstoned, resolveBundledCatalog, autoSubscribeWorkshopCatalog, AUTO_SUBSCRIBE_MARKER, AUTO_SUBSCRIBE_SKIP_PLUGINS, BUNDLED_WITHOUT_WORKSHOP_ITEM } = await import('./autoSubscribe.ts')
 
 let failed = 0
 function check(name, cond) {
@@ -180,20 +180,43 @@ try {
       // byte-identical to resources/plugins/agent-phone (re-upload whenever the bundled pack changes).
       check('catalog has plugins.agent-phone 3811317838', realCat !== null && realCat.plugins['agent-phone'] === '3811317838')
       check('plan from real catalog includes agent-phone (bundled + auto-subscribed)', realPlan.some((p) => p.slug === 'agent-phone' && p.itemId === '3811317838'))
-      // The coupling itself: anything that ships must be subscribed, or a fresh install ends up with
-      // a pack Steam never updates. A pack that is deliberately workshop-only belongs in
-      // AUTO_SUBSCRIBE_SKIP_PLUGINS (and in the extraResources filter) instead.
-      check('every bundled pack is in the auto-subscribe plan (excl. workshop-only)', (() => {
+      // Pack classification is a closed three-way partition. A bundled pack has
+      // exactly two legal homes: the auto-subscribe plan (bundled + has a workshop
+      // item) or BUNDLED_WITHOUT_WORKSHOP_ITEM (app-only: rides the installer, no
+      // workshop channel yet). Falling outside both means a pack Steam never
+      // updates; sitting in two means the declaration contradicts itself.
+      {
         const dir = joinPath(process.cwd(), 'apps/desktop/resources/plugins')
-        const bundled = readdirSync(dir, { withFileTypes: true })
+        const onDisk = new Set(readdirSync(dir, { withFileTypes: true })
           .filter((e) => e.isDirectory() && existsSync(joinPath(dir, e.name, 'plugin.json')))
-          .map((e) => e.name)
-          .filter((s) => !AUTO_SUBSCRIBE_SKIP_PLUGINS.has(s))
+          .map((e) => e.name))
+        // "Ships" must mean the declared bundle, not "whatever is on disk today".
+        // EXPECTED_BUNDLED is owned by check-crossplatform-config.selfcheck.mjs, whose
+        // (e1) already pins it to on-disk minus AUTO_SUBSCRIBE_SKIP_PLUGINS — so read it
+        // instead of duplicating a second list that could drift from the installer.
+        const xplat = readFileSync(joinPath(process.cwd(), 'apps/desktop/scripts/check-crossplatform-config.selfcheck.mjs'), 'utf-8')
+        const decl = xplat.match(/const EXPECTED_BUNDLED = \[([\s\S]*?)\]/)
+        const expectedBundled = new Set(decl ? [...decl[1].matchAll(/'([\w-]+)'/g)].map((m) => m[1]) : [])
+        check('pack classification: EXPECTED_BUNDLED parsed (non-empty)', expectedBundled.size > 0 && onDisk.size > 0)
+
         const planned = new Set(realPlan.filter((pl) => pl.kind === 'plugin').map((pl) => pl.slug))
-        const missing = bundled.filter((s) => !planned.has(s))
-        if (missing.length) console.log('    bundled but not auto-subscribed:', missing.join(', '))
-        return missing.length === 0 && bundled.length > 0
-      })())
+        const unaccounted = [...expectedBundled].filter((s) =>
+          !planned.has(s) && !AUTO_SUBSCRIBE_SKIP_PLUGINS.has(s) && !BUNDLED_WITHOUT_WORKSHOP_ITEM.has(s))
+        if (unaccounted.length) console.log('    bundled but neither auto-subscribed nor app-only:', unaccounted.join(', '))
+        check('every bundled pack is auto-subscribed, app-only, or workshop-only', unaccounted.length === 0 && expectedBundled.size > 0)
+
+        const overlaps = [...BUNDLED_WITHOUT_WORKSHOP_ITEM].filter((s) => planned.has(s) || AUTO_SUBSCRIBE_SKIP_PLUGINS.has(s))
+        if (overlaps.length) console.log('    app-only but also planned or workshop-only:', overlaps.join(', '))
+        check('app-only set is disjoint from the plan and from AUTO_SUBSCRIBE_SKIP_PLUGINS', overlaps.length === 0)
+
+        const notShipped = [...BUNDLED_WITHOUT_WORKSHOP_ITEM].filter((s) => !expectedBundled.has(s))
+        if (notShipped.length) console.log('    app-only but not bundled (does not ship):', notShipped.join(', '))
+        check('every app-only pack is in EXPECTED_BUNDLED (app-only implies it ships)', notShipped.length === 0)
+
+        const missingOnDisk = [...BUNDLED_WITHOUT_WORKSHOP_ITEM].filter((s) => !onDisk.has(s))
+        if (missingOnDisk.length) console.log('    app-only slug with no pack on disk:', missingOnDisk.join(', '))
+        check('every app-only slug exists in resources/plugins (no stale slug points at nothing)', missingOnDisk.length === 0)
+      }
     }
   } catch {}
   check('plan: locale-ar not skipped', (() => {
