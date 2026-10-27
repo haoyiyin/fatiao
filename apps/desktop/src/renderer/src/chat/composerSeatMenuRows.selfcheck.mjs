@@ -287,18 +287,16 @@ await check('the panel lists exactly one section and rows are icon + name + acti
   }
   const row = panel.querySelector('.ft-composer-seatmenu-row[data-entry="shape"]')
   if (row === null) throw new Error('no row for the left-seat occupant')
-  // Flat row: exactly three spans in document order, no card wrapper.
+  // Flat row: the plugin's own control, then its name (user decision 2026-10-27).
   if (row.tagName !== 'DIV') throw new Error(`the row must stay a div, found ${row.tagName}`)
-  if (row.childElementCount !== 3) {
-    throw new Error(`the row must hold icon + label + action, found ${row.childElementCount} children`)
+  if (row.childElementCount !== 2) {
+    throw new Error(`the row must hold action + label, found ${row.childElementCount} children`)
   }
-  const [icon, label, action] = [...row.children]
-  if (!icon.classList.contains('ft-composer-seatmenu-row-icon')) throw new Error('the first row slot must be the icon')
-  if (!label.classList.contains('ft-composer-seatmenu-row-label')) throw new Error('the second row slot must be the label')
+  const [action, label] = [...row.children]
   if (!action.classList.contains('ft-composer-seatmenu-row-action')) {
-    throw new Error('the third row slot must be the action (round-2 decision #4)')
+    throw new Error('the first row slot must be the plugin control (no host glyph in front)')
   }
-  if (icon.textContent.trim() !== '') throw new Error('the icon slot must hold a glyph, not text')
+  if (!label.classList.contains('ft-composer-seatmenu-row-label')) throw new Error('the second row slot must be the label')
   if (label.textContent.trim() === '') throw new Error('the label slot is empty')
   // The occupant renders INSIDE the action slot, not beside it.
   if (!action.querySelector('.occupant-marker')) {
@@ -307,10 +305,11 @@ await check('the panel lists exactly one section and rows are icon + name + acti
   dispose()
 })
 
-// ── (1c) the row's icon + name come from the plugin SLUG, not the entry id ──
-await check('the row face resolves from the registrant slug, not the entry id', async () => {
-  // `voice-input` is the one entry in the host-side map (mic + 语音输入). Its id is
-  // `mic` on purpose: an id-based lookup would show "mic" and fail here.
+// ── (1c) the row's name comes from the plugin, never from a bare entry id ──
+await check('the row is named by the plugin (label, else registrant slug) — never the entry id', async () => {
+  // `voice-input` registers `id: 'mic'` while its pack name is 语音输入. The host no
+  // longer carries a slug→name table (user decision 2026-10-27: no host glyph), so an
+  // entry without its own label reads as the SLUG — identifiable, never "mic".
   const dispose = registerSeat('mic', function Mic() {
     return null
   }, { registrant: 'voice-input' })
@@ -319,12 +318,11 @@ await check('the row face resolves from the registrant slug, not the entry id', 
   if (row === null) throw new Error('no row for the voice-input mic')
   const label = row.querySelector('.ft-composer-seatmenu-row-label')
   if (label === null) throw new Error('the row has no label slot')
-  if (label.textContent.trim() !== '语音输入') {
-    throw new Error(`the label must come from the slug map (语音输入), found ${JSON.stringify(label.textContent)}`)
+  if (label.textContent.trim() !== 'voice-input') {
+    throw new Error(`the label must be the registrant slug, found ${JSON.stringify(label.textContent)}`)
   }
-  const icon = row.querySelector('.ft-composer-seatmenu-row-icon')
-  if (icon === null || icon.childElementCount !== 1) {
-    throw new Error('the icon slot must render exactly one glyph element')
+  if (row.querySelector('.ft-composer-seatmenu-row-icon') !== null) {
+    throw new Error('a host glyph sneaked back in front of the plugin control')
   }
   dispose()
 })
@@ -434,12 +432,10 @@ function rowHasHostChrome(src) {
   if (rowAt < 0) throw new Error('no seat-menu row in the panel source')
   const rowBlock = src.slice(rowAt, src.indexOf('</div>', rowAt))
   if (!/ft-composer-seatmenu-row-label/.test(rowBlock)) {
-    throw new Error('the row lost its host label — an occupant rendering null is an anonymous blank box again')
+    throw new Error('the row lost its name — an occupant rendering null is an anonymous blank box again')
   }
-  // Every pickable row in this UI carries a glyph (user requirement: every option
-  // gets an icon), so the seat row cannot be the one exception.
-  if (!/ft-composer-seatmenu-row-icon/.test(rowBlock)) {
-    throw new Error('the row lost its leading icon')
+  if (/ft-composer-seatmenu-row-icon/.test(rowBlock)) {
+    throw new Error('a host glyph is back in front of the plugin control')
   }
   if (!/ft-composer-seatmenu-row-action/.test(rowBlock)) {
     throw new Error('the row lost its action slot (the occupant must sit in .ft-composer-seatmenu-row-action)')

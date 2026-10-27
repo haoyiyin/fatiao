@@ -436,7 +436,6 @@ export type MessageKey =
   | 'settings.model'
   | 'settings.model.title'
   | 'settings.model.subtitle'
-  | 'settings.model.viewDocs'
   | 'settings.model.addTitle'
   | 'settings.model.editTitle'
   | 'settings.model.enabled'
@@ -590,7 +589,7 @@ const zh: Record<MessageKey, string> = {
   'composer.context.over': '会话已满，将会自动压缩',
   'composer.context.compacting': '正在压缩上下文…',
   'composer.seatMenu.title': '插件',
-  'composer.seatMenu.empty': '还没有插件占用输入区座位',
+  'composer.seatMenu.empty': '没有插件',
   'composer.seatMenu.seat.left': '输入框工具条',
   'composer.seatMenu.seat.model': '模型位置',
   'composer.seatMenu.seat.right': '发送左侧',
@@ -813,9 +812,9 @@ const zh: Record<MessageKey, string> = {
   'chat.pending': '正在回复…',
   'chat.project': '项目文件夹',
   'chat.projectNone': '无',
-  'chat.projectPick': '选择文件夹…',
-  'chat.projectNoneHint': '不绑定目录：Agent 在你给的工作区里自由读写',
-  'chat.projectPickHint': '选一个文件夹作为这个会话的根目录',
+  'chat.projectPick': '选择项目',
+  'chat.projectNoneHint': '不绑定项目',
+  'chat.projectPickHint': '选择一个项目作为当前会话的根目录',
   'chat.projectLocked': '当前不可更改项目文件夹',
   'chat.followUps.label': '追问建议',
   'chat.copy': '复制',
@@ -961,7 +960,6 @@ const zh: Record<MessageKey, string> = {
   'settings.model': '模型',
   'settings.model.title': '模型',
   'settings.model.subtitle': '用你自己的 API 密钥管理自定义模型。',
-  'settings.model.viewDocs': '查看文档',
   'settings.model.addTitle': '添加模型',
   'settings.model.editTitle': '编辑模型',
   'settings.model.enabled': '启用',
@@ -1074,7 +1072,7 @@ const en: Record<MessageKey, string> = {
   'nav.err.running': 'The session is running. Stop it before deleting.',
   // The main chat is the first sidebar entry and is always spelled `Fatiao`.
   'nav.mainChat': 'Fatiao',
-  'nav.activity': 'Dynamic',
+  'nav.activity': 'Activity',
   'nav.ideas': 'Ideas',
   'nav.sessions': 'Chats',
   'nav.newSession': 'New chat',
@@ -1105,7 +1103,7 @@ const en: Record<MessageKey, string> = {
   'composer.context.over': "This session is full — it will be compressed automatically",
   'composer.context.compacting': 'Compacting context…',
   'composer.seatMenu.title': 'Plugins',
-  'composer.seatMenu.empty': 'No plugin uses a composer seat yet',
+  'composer.seatMenu.empty': 'No plugins',
   'composer.seatMenu.seat.left': 'Composer toolbar',
   'composer.seatMenu.seat.model': 'Model slot',
   'composer.seatMenu.seat.right': 'Left of send',
@@ -1316,9 +1314,9 @@ const en: Record<MessageKey, string> = {
   'chat.pending': 'Responding…',
   'chat.project': 'Project folder',
   'chat.projectNone': 'None',
-  'chat.projectPick': 'Choose folder…',
-  'chat.projectNoneHint': 'No folder: the agent works anywhere in your workspace',
-  'chat.projectPickHint': 'Pick a folder to scope this chat',
+  'chat.projectPick': 'Choose project',
+  'chat.projectNoneHint': 'Not bound to a project',
+  'chat.projectPickHint': 'Choose a project as this chat\'s root folder',
   'chat.projectLocked': 'Project folder cannot be changed now',
   'chat.followUps.label': 'Follow-ups',
   'chat.copy': 'Copy',
@@ -1466,7 +1464,6 @@ const en: Record<MessageKey, string> = {
   'settings.model': 'Model',
   'settings.model.title': 'Models',
   'settings.model.subtitle': 'Manage custom AI models with your own API keys.',
-  'settings.model.viewDocs': 'View Docs',
   'settings.model.addTitle': 'Add model',
   'settings.model.editTitle': 'Edit model',
   'settings.model.enabled': 'Enabled',

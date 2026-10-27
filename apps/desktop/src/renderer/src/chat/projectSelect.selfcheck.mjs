@@ -36,7 +36,7 @@
  *   4. The project select's own type ramp matches the approval control (12px muted),
  *      scoped to the outside line.
  *   5. i18n: `chat.projectNoneHint` / `chat.projectPickHint` exist in zh AND en with the
- *      agreed copy, and are whitelisted in MessageKey.
+ *      agreed copy (projects, not loose folders), and are whitelisted in MessageKey.
  *   6. GEOMETRY (new): the picker renders inside `.ft-composer-outside-left`, i.e. outside
  *      the card, and the deleted `.ft-composer-bottom-left` scope is gone from App.css.
  */
@@ -335,14 +335,15 @@ function extractObj(marker) {
 }
 const zh = extractObj('const zh: Record<MessageKey, string> = {')
 const en = extractObj('const en: Record<MessageKey, string> = {')
+// User decision 2026-10-27: the picker is about PROJECTS, not loose folders.
 const EXPECT = {
   'chat.projectNoneHint': {
-    zh: '不绑定目录：Agent 在你给的工作区里自由读写',
-    en: 'No folder: the agent works anywhere in your workspace',
+    zh: '不绑定项目',
+    en: 'Not bound to a project',
   },
   'chat.projectPickHint': {
-    zh: '选一个文件夹作为这个会话的根目录',
-    en: 'Pick a folder to scope this chat',
+    zh: '选择一个项目作为当前会话的根目录',
+    en: "Choose a project as this chat's root folder",
   },
 }
 for (const [key, want] of Object.entries(EXPECT)) {

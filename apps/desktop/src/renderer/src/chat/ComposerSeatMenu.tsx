@@ -6,10 +6,9 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react'
 import { Button, Popover } from 'antd'
-import { CloseOutlined, PlusOutlined } from '@ant-design/icons'
+import { PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { getSlotCore, HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
-import { composerSeatFace } from './composerSeatIcons'
 
 /**
  * Composer `+` seat menu — lists the composer seats that CURRENTLY hold a plugin and
@@ -21,6 +20,9 @@ import { composerSeatFace } from './composerSeatIcons'
  *   · antd Popover anchored on the `+` button, `trigger="click"`, placement `topLeft`;
  *     the open state lives HERE in local useState and is mirrored out through
  *     `onOpenChange`.
+ *   · No panel chrome: no title line, no close button (user decision 2026-10-27) —
+ *     the `+` button and Esc / an outside click are the ways out.
+ *   · A row is the plugin's own control followed by the plugin's name.
  *   · ONE seat is listed: `conversation.input.left` ("输入框工具条"). Round-2
  *     decisions #2/#3 removed the toolbar strip, so the `+` panel is the only place
  *     a left-seat plugin appears; `conversation.input.dock` keeps its own spot above
@@ -44,7 +46,7 @@ import { composerSeatFace } from './composerSeatIcons'
  * either rendered in place (dock/plan/overlay/bar) or occupied by host chrome
  * (model/right), so listing them here would be a second, redundant entry point.
  */
-const SEATS = [{ seat: 'conversation.input.left', labelKey: 'composer.seatMenu.seat.left' }] as const
+const SEATS = [{ seat: 'conversation.input.left' }] as const
 
 /** The panel's own DOM hook — the outside-click guard matches on this class. */
 const PANEL_CLASS = 'ft-composer-seatmenu-panel'
@@ -56,7 +58,6 @@ function isInsidePanel(node: EventTarget | null | undefined): boolean {
 
 type SeatSection = {
   seat: string
-  labelKey: string
   entries: { id: string; order: number; label?: string; slug: string }[]
 }
 
@@ -96,7 +97,6 @@ export function ComposerSeatMenu({
   const sections: SeatSection[] = [
     {
       seat: SEATS[0].seat,
-      labelKey: SEATS[0].labelKey,
       entries: left.map((e) => ({ ...e, slug: leftSlugs.get(e.id) ?? '' })),
     },
   ].filter((section) => section.entries.length > 0)
@@ -149,32 +149,19 @@ export function ComposerSeatMenu({
       onMouseDownCapture={markInside}
       onClickCapture={markInside}
     >
-      <div className="ft-composer-seatmenu-head">
-        <span className="ft-composer-seatmenu-title">{title}</span>
-        <Button
-          type="text"
-          size="small"
-          className="ft-composer-seatmenu-close"
-          icon={<CloseOutlined />}
-          onClick={() => applyOpen(false)}
-          title={t(locale, 'composer.seatMenu.close')}
-          aria-label={t(locale, 'composer.seatMenu.close')}
-        />
-      </div>
       {sections.length === 0 ? (
         <div className="ft-composer-seatmenu-empty">{t(locale, 'composer.seatMenu.empty')}</div>
       ) : (
         <div className="ft-composer-seatmenu-list">
           {sections.map((section) => (
             <div className="ft-composer-seatmenu-section" key={section.seat}>
-              <div className="ft-composer-seatmenu-seat-label">{t(locale, section.labelKey)}</div>
               {section.entries.map((entry) => {
-                // Plugin face from the SLUG (registrant), never from the id: a pack
-                // may register `id: 'mic'` under slug `voice-input`, and the name the
-                // user reads must be the plugin's. `options.label` still wins when the
-                // pack supplies one — it is the plugin's own name for itself.
-                const face = composerSeatFace(entry.slug)
-                const name = entry.label ?? face.name ?? entry.id
+                // Row = the plugin's OWN control + the plugin's name (user decision
+                // 2026-10-27). No host glyph in front: the control is the thing the
+                // user presses, and an antd icon saying "voice input" next to a real
+                // mic button only made two identical promises. `options.label` is the
+                // plugin's own name for itself and wins; the slug is the fallback.
+                const name = entry.label ?? entry.slug ?? entry.id
                 return (
                   <div
                     className="ft-composer-seatmenu-row"
@@ -182,26 +169,15 @@ export function ComposerSeatMenu({
                     data-seat={section.seat}
                     data-entry={entry.id}
                   >
-                    {/* Host identity chrome. A seat is OCCUPIED as soon as a plugin
-                        registers, but the occupant itself may legitimately render
-                        nothing, and any session-bound plugin does the same on the
-                        hero. Without the glyph + name the row was an anonymous empty
-                        30px box (measured on Win11: `row.innerHTML === ''`), so the user
-                        could not tell WHICH plugin owned the seat or why tapping it did
-                        nothing. Icon + name are plain host chrome, not a proxy button:
-                        the action below is still the plugin's own component. */}
-                    <span className="ft-composer-seatmenu-row-icon" aria-hidden="true">
-                      {face.icon}
-                    </span>
-                    <span className="ft-composer-seatmenu-row-label" title={name}>
-                      {name}
-                    </span>
                     <span className="ft-composer-seatmenu-row-action">
                       <HostSlotOutlet
                         name={section.seat}
                         owner={{ sessionId: sessionId ?? undefined, locale }}
                         opts={{ filterId: entry.id }}
                       />
+                    </span>
+                    <span className="ft-composer-seatmenu-row-label" title={name}>
+                      {name}
                     </span>
                   </div>
                 )

@@ -316,10 +316,8 @@ check('the add control is the header button', byType(tree, 'button').filter((n) 
   JSON.stringify(byType(tree, 'button').map((n) => Object.keys(n.props))))
 check('the add button carries the addModel copy as its accessible name', byAria(tree, T('settings.model.addModel')) !== undefined)
 check('the page header shows the title and the subtitle', texts(tree).includes(T('settings.model.title')) && texts(tree).includes(T('settings.model.subtitle')))
-check('the subtitle links out to the docs', byType(tree, 'a').filter((n) => n.props['data-ft-model-docs'] === '1').length === 1,
-  JSON.stringify(byType(tree, 'a').map((n) => n.props.href)))
-check('the docs link is an https URL opened in a new window',
-  (byType(tree, 'a').find((n) => n.props['data-ft-model-docs'] === '1') || { props: {} }).props.href?.startsWith('https://') === true)
+check('the subtitle carries no docs link (user decision 2026-10-27)',
+  byType(tree, 'a').length === 0, JSON.stringify(byType(tree, 'a').map((n) => n.props.href)))
 check('empty state says there are no models', texts(tree).includes(T('settings.model.empty')))
 check('list was requested from the host', callsOf('list').length === 1)
 
@@ -444,6 +442,21 @@ byAria(tree, T('common.save')).props.onClick()
 tree = await flushAsync()
 check('saving still goes through after a failed probe', callsOf('upsert').length === 1, JSON.stringify(calls.map((c) => c.method)))
 
+// ── 5b. the row being edited leaves the list (user-reported bug) ───────────
+console.log('\n[5b] the edited row is not shown under its own form')
+calls.length = 0
+rows = [ROW('custom_a', 'Alpha', { hasKey: true }), ROW('custom_b', 'Beta')]
+tree = await mount()
+check('both rows are listed before editing', elements(tree).filter((n) => n.props['data-ft-model-card'] !== undefined).length === 2)
+byAria(tree, T('settings.model.edit')).props.onClick()
+tree = await flushAsync()
+const visibleRows = elements(tree).filter((n) => n.props['data-ft-model-card'] !== undefined)
+check('editing hides only the row under the form', visibleRows.length === 1 &&
+  visibleRows[0].props['data-ft-model-card'] === 'custom_b',
+  JSON.stringify(visibleRows.map((n) => n.props['data-ft-model-card'])))
+check('the form is open for the edited row', elements(tree).some((n) => n.props['data-ft-model-form'] === 'open'))
+check('the form carries the edited row values', byType(tree, 'input').some((n) => n.props.value === 'Alpha'))
+
 // ── 6. save with unset limits ⇒ probe first, store CONCRETE numbers ─────────
 console.log('\n[6] save resolves unset limits')
 calls.length = 0
@@ -560,6 +573,7 @@ const antdImport = (src.match(/import\s*\{([^}]+)\}\s*from\s*'antd'/) || [, ''])
 check('antd import list has no Modal', !/\bModal\b/.test(antdImport), antdImport)
 check('no <Modal> JSX in the page', !/<Modal[\s/>]/.test(src))
 check('the only Button is the header add control', (src.match(/<Button[\s>]/g) || []).length === 1)
+check('no docs link anywhere in the page source', !/viewDocs|DOCS_URL|data-ft-model-docs/.test(src))
 check('the list is a single column, not a card grid', !/gridTemplateColumns/.test(src) && /flexDirection:\s*'column'/.test(src))
 check('every row ends with the enabled switch', /<Switch[\s\S]{0,400}handleToggle/.test(src))
 check('the row summary is the limitsSummary key', src.includes("t(locale, 'settings.model.limitsSummary'"))

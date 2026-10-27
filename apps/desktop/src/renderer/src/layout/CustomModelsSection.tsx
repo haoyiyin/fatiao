@@ -54,9 +54,6 @@ type FormState = {
 // 宿主 main 侧 `agent/customModels/store.ts` 的 CUSTOM_NAME_PREFIX 镜像。渲染层不
 // import main 模块（那会把 node 侧代码拖进 web bundle），所以这两行就地复写；
 // 值必须逐字节相同，否则显示名会带着前缀。
-// 副标题里的 `View Docs` 指向官网（当前没有独立文档站；官网是唯一公开页面）。
-const DOCS_URL = 'https://example.com'
-
 const CUSTOM_NAME_PREFIX = 'Custom Models / '
 function stripCustomName(name: string): string {
   return typeof name === 'string' && name.startsWith(CUSTOM_NAME_PREFIX)
@@ -455,16 +452,7 @@ export function CustomModelsSection(): JSX.Element {
             {t(locale, 'settings.model.title')}
           </div>
           <div style={{ marginTop: 6, fontSize: 13.5, color: 'var(--ft-text-secondary)' }}>
-            {t(locale, 'settings.model.subtitle')}{' '}
-            <a
-              href={DOCS_URL}
-              target="_blank"
-              rel="noreferrer noopener"
-              data-ft-model-docs="1"
-              style={{ color: 'var(--ft-focus)', textDecoration: 'none' }}
-            >
-              {t(locale, 'settings.model.viewDocs')}
-            </a>
+            {t(locale, 'settings.model.subtitle')}
           </div>
         </div>
         <Button
@@ -632,6 +620,9 @@ export function CustomModelsSection(): JSX.Element {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {rows.map((m) => {
+            // 正在编辑的那一行不进列表：表单已经把它的值全摆出来了，下面再留一张
+            // 同名的行会让人以为有两条记录（用户报的就是这个）。
+            if (editId && m.id === editId) return null
             const on = isEnabled(m)
             const summary = t(locale, 'settings.model.limitsSummary', {
               ctx: kTokens(m.contextWindow),

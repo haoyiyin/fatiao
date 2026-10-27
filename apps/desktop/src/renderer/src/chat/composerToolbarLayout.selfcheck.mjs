@@ -584,7 +584,9 @@ function seatMenuShape(src) {
     `SEATS must hold exactly one seat, found ${(seatsBlock.match(/seat:/g) ?? []).length}`,
   )
   need(seatsBlock.includes("'conversation.input.left'"), 'SEATS lost conversation.input.left')
-  need(seatsBlock.includes("'composer.seatMenu.seat.left'"), "SEATS lost the seat's label key")
+  // The panel no longer prints a per-seat heading (user decision 2026-10-27: rows are
+  // control + name, nothing else), so SEATS carries the seat alone.
+  need(!seatsBlock.includes('labelKey'), 'SEATS grew a heading key again — the panel has no seat headings')
 
   // The occupied-entry filter + the per-seat empty rule stay (hooks order is fixed).
   need(
@@ -599,24 +601,22 @@ function seatMenuShape(src) {
   need(/name=\{section\.seat\}/.test(src), 'the outlet must render the section seat')
   need(/opts=\{\{\s*filterId:\s*entry\.id\s*\}\}/.test(src), 'the outlet must be filtered to one entry (opts.filterId)')
   need(/section\.entries\.map\(\(entry\) =>/.test(src), 'each entry must render one row')
-  for (const cls of ['ft-composer-seatmenu-row-icon', 'ft-composer-seatmenu-row-label', 'ft-composer-seatmenu-row-action']) {
-    need(src.includes(cls), `the row lost its ${cls} slot (round-2 decision #4)`)
+  for (const cls of ['ft-composer-seatmenu-row-label', 'ft-composer-seatmenu-row-action']) {
+    need(src.includes(cls), `the row lost its ${cls} slot`)
   }
-  // The face comes from the plugin SLUG (registrant), never from an id that might
-  // happen to equal one — the map lives in composerSeatIcons.tsx.
-  need(/import \{ composerSeatFace \} from '\.\/composerSeatIcons'/.test(src), 'the row must take its icon + name from ./composerSeatIcons')
-  need(/composerSeatFace\(entry\.slug\)/.test(src), 'the row face must be resolved from the entry slug (registrant)')
+  // User decision 2026-10-27: a row is the plugin's OWN control plus its name — no
+  // host glyph in front (two mic icons promised the same thing), and no panel head
+  // (title + close) either.
+  need(!/ft-composer-seatmenu-row-icon/.test(src), 'the row grew a host glyph again (the control is the icon)')
+  need(!/ft-composer-seatmenu-head/.test(src), 'the panel head (title + close) came back')
+  need(!/CloseOutlined/.test(src), 'the panel close button came back')
+  need(/const name = entry\.label \?\? entry\.slug \?\? entry\.id/.test(src), 'the row name must fall back label → slug → id')
 
   // Empty state + dialog semantics + the seat labels.
   need(/ft-composer-seatmenu-empty/.test(src), 'the panel lost its empty state')
   need(/role="dialog"/.test(src), 'the panel must be a role="dialog"')
   need(/aria-label=\{title\}/.test(src), 'the dialog must be labelled with composer.seatMenu.title')
-  for (const key of [
-    'composer.seatMenu.title',
-    'composer.seatMenu.empty',
-    'composer.seatMenu.seat.left',
-    'composer.seatMenu.close',
-  ]) {
+  for (const key of ['composer.seatMenu.title', 'composer.seatMenu.empty']) {
     need(src.includes(key), `the panel does not use ${key}`)
   }
   return true
@@ -678,7 +678,9 @@ function panelOutsideClickCloses(src) {
 
   // The three explicit close paths stay.
   need(/if \(openRef\.current\) applyOpen\(false\)/.test(src), 'the + button must toggle the panel closed')
-  need(/className="ft-composer-seatmenu-close"[\s\S]{0,200}applyOpen\(false\)/.test(src), 'the panel must keep its own close button')
+  // User decision 2026-10-27: no close button in the panel head — the `+` button
+  // (toggle), Esc and an outside click are the three ways out.
+  need(!/ft-composer-seatmenu-close/.test(src), 'the panel close button came back')
   need(/e\.key !== 'Escape'/.test(src), 'Esc must close the panel')
   need(/window\.addEventListener\('keydown', onKeyDown, true\)/.test(src), 'the Esc handler must be a capture-phase window listener')
   return true
@@ -697,15 +699,12 @@ neg('an onOpenChange that only ever opens (no close path at all)', panelOutsideC
 
 /* ── 8. accessibility of the trigger + icon-only buttons ─────────────────── */
 
-check('the `+` trigger and the panel close button keep title + aria-label', () => {
+check('the `+` trigger keeps title + aria-label and the panel has no close button', () => {
   const plus = openTagOf(seatMenuSrc, 'ft-composer-plus')
   need(/title=\{title\}/.test(plus), 'the `+` button lost its title')
   need(/aria-label=\{title\}/.test(plus), 'the `+` button lost its aria-label')
   need(/aria-haspopup="dialog"/.test(plus), 'the `+` button must advertise the dialog')
   need(/aria-expanded=\{open\}/.test(plus), 'the `+` button must mirror its expanded state')
-  const close = openTagOf(seatMenuSrc, 'ft-composer-seatmenu-close')
-  need(/title=\{t\(locale, 'composer\.seatMenu\.close'\)\}/.test(close), 'the close button lost its title')
-  need(/aria-label=\{t\(locale, 'composer\.seatMenu\.close'\)\}/.test(close), 'the close button lost its aria-label')
   for (const [label, src] of COMPOSERS) {
     const attach = openTagOf(src, 'ft-composer-upload-corner')
     need(/title=\{t\(locale, 'composer\.upload'\)\}/.test(attach), `${label}: the attach button lost its title`)

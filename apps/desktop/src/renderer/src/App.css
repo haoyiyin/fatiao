@@ -1665,37 +1665,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   max-width: 320px;
   padding: 6px;
 }
-.ft-composer-seatmenu-head {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 2px 2px 6px;
-}
-.ft-composer-seatmenu-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ft-text-secondary);
-}
-.ft-composer-seatmenu-close.ant-btn {
-  width: 24px;
-  height: 24px;
-  min-width: 24px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  box-shadow: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--ft-radius-sm);
-  color: var(--ft-text-muted);
-}
-.ft-composer-seatmenu-close.ant-btn:hover {
-  color: var(--ft-text-title);
-  background: var(--ft-bg-hover);
-}
 .ft-composer-seatmenu-empty {
   padding: 8px 2px 10px;
   font-size: 12px;
@@ -1720,11 +1689,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex-direction: column;
   gap: 2px;
 }
-.ft-composer-seatmenu-seat-label {
-  font-size: 11px;
-  color: var(--ft-text-muted);
-  padding: 0 4px;
-}
 .ft-composer-seatmenu-row {
   display: flex;
   flex-direction: row;
@@ -1738,20 +1702,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   background: transparent;
   color: var(--ft-text-secondary);
 }
-.ft-composer-seatmenu-row-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 14px;
-  font-size: 14px;
-  color: var(--ft-text-muted);
-}
-/* Host identity chrome for one occupied seat (see ComposerSeatMenu.tsx). An occupant
-   is free to render nothing (todo's dock without a session or without tasks does
-   exactly that), and a row with only an outlet was an anonymous empty 30px box.
-   The label states which plugin owns the seat; the occupant's own component still
-   renders beside it in `.ft-composer-seatmenu-row-slot`, which takes the remaining
-   width (a null occupant contributes none, leaving the label at its content size). */
 .ft-composer-seatmenu-row-label {
   flex: 0 1 auto;
   min-width: 0;
