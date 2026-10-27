@@ -22,8 +22,6 @@
  *   (d) no `.ant-switch` track rule paints a filled background (transparent only);
  *       the knob (`-handle`) is what carries colour;
  *   (e) `.ant-btn-primary` sets a transparent background;
- *   (f) the add-provider Button in ModelAuthSection.tsx is `type="text"` with a
- *       leading `PlusOutlined`, not `type="primary"`.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -32,9 +30,7 @@ import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const cssPath = resolve(here, '..', 'App.css')
-const tsxPath = resolve(here, 'ModelAuthSection.tsx')
 const css = readFileSync(cssPath, 'utf8')
-const tsx = readFileSync(tsxPath, 'utf8')
 
 let passed = 0
 let failed = 0
@@ -212,25 +208,10 @@ check('(e) .ant-btn-primary sets a transparent background', () => {
   assert.equal(decl(hover.body, 'background'), 'var(--ft-bg-hover)', 'primary hover must be --ft-bg-hover')
 })
 
-// ── (f) the add-provider button is a flat text button ────────────────────────────
-check('(f) the add-provider button is not type="primary"', () => {
-  const buttons = []
-  for (let i = 0; i < tsx.length; i++) {
-    if (tsx.startsWith('<Button', i)) {
-      const tag = tagAt(tsx, i)
-      if (tag) {
-        buttons.push(tag.text)
-        i = tag.end - 1
-      }
-    }
-  }
-  const addTags = buttons.filter((t) => /onClick=\{openAddProvider\}/.test(t))
-  assert.equal(addTags.length, 1, `expected exactly one add-provider <Button>, found ${addTags.length}`)
-  const tag = addTags[0]
-  assert.ok(!/type="primary"/.test(tag), `the add-provider button must not be type="primary": ${tag}`)
-  assert.ok(/type="text"/.test(tag), `the add-provider button must be type="text": ${tag}`)
-  assert.ok(/icon=\{<PlusOutlined\s*\/>\}/.test(tag), `the add-provider button needs a leading PlusOutlined: ${tag}`)
-})
+/* ── CSS-only from here: the add-provider button this file used to assert on
+      lived in ModelAuthSection.tsx, deleted with the host provider console
+      (2026-10-27 provider split). The custom-model page it became lives in the
+      `models` pack, whose own selfcheck owns its markup. ───────────────────── */
 
 console.log(`\nflatSurfaces.selfcheck.mjs: ${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
