@@ -69,7 +69,6 @@ const TARGETS = [
   { slug: 'file', itemId: '3790847977', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/file/preview.png' },
   { slug: 'memory', itemId: '3790848133', preview: 'apps/desktop/scripts/workshop-previews/memory/preview.png' },
   { slug: 'todo', itemId: '3790848502', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/todo/preview.png' },
-  { slug: 'models', itemId: '3790848182', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/models/preview.png' },
   { slug: 'fatiao-ai', itemId: '3807101354', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/fatiao-ai/preview.png' },
   { slug: 'desktop-pet', itemId: '3808948886', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/desktop-pet/preview.png' },
   // 2026-09-28: the tavern plugin + the two authoring skills shipped with 1:1 covers

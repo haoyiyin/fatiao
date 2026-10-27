@@ -350,8 +350,10 @@ check(
     return sealed !== -1 && staticKey !== -1 && cfgKey !== -1 && sealed < staticKey && staticKey < cfgKey
   })(),
 )
-grepCheck('modelAuth custom_* gated by ModelPort', 'apps/desktop/src/main/agent/modelAuth.ts', [
-  'customModelsAllowed',
+// custom_* providers are host-owned since 2026-10-27 (the models pack was
+// deleted and `customModelsAllowed` with it), so this gate no longer names the
+// capability gate — there is no gate to name.
+grepCheck('modelAuth registers custom_* providers', 'apps/desktop/src/main/agent/modelAuth.ts', [
   'registerModelProvider',
   "startsWith('custom_')",
 ])

@@ -97,7 +97,7 @@ const PluginManifestSchema = z
     bricks: z.array(z.enum(['provider', 'tools', 'ui', 'i18n'])).max(4).optional(),
     panes: z
       .record(
-        z.enum(['output', 'evolution', 'composer', 'knowledge', 'automation', 'settings.model']),
+        z.enum(['output', 'evolution', 'composer', 'knowledge', 'automation']),
         z.enum(['replace', 'decorate']),
       )
       .optional(),

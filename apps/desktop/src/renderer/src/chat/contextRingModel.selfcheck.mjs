@@ -19,9 +19,10 @@ import { contextRingView, ringVisible, compactTokenCount } from './contextRingMo
 // SyntaxError under `node --import tsx`, and this file must be able to report that
 // the ring constants are gone instead of crashing on them.
 import * as ringModel from './contextRingModel.ts'
-// The pack's documented default window: the regression lock for "custom model
-// row saved in default mode → gauge missing".
-import { DEFAULT_CONTEXT_WINDOW } from '../../../../resources/plugins/models/backend.js'
+// The host's documented default window (was the models pack's before the CRUD
+// moved into the host on 2026-10-27): the regression lock for "custom model row
+// saved in default mode → gauge missing".
+import { DEFAULT_CONTEXT_WINDOW } from '../../../../src/main/agent/customModels/store.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const read = (name) => readFileSync(join(HERE, name), 'utf8')

@@ -4,7 +4,6 @@ import {
   getModelAuthRuntime,
   buildModelAuthStatus,
   listCustomModelMetas,
-  hasCustomKey,
   tryModelAuthDataRoot,
   currentModelSelections,
   endpointProviderInfo,
@@ -13,12 +12,20 @@ import {
   type ModelAuthStatus,
 } from './modelAuth'
 import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_TOKENS,
+  detectModelLimits,
+  listRows,
+  removeCustomModel,
+  setCustomModelKey,
+  upsertCustomModel,
+} from './customModels/store'
+import {
   filterRetiredModelRows,
   modelCatalogOverlayEnabled,
   MODEL_CATALOG_PATCH,
   type ModelSelection,
 } from './modelCatalog/index'
-import { customModelsAllowed } from '../pluginHost/modelPort'
 import { declaredDefaultModel } from '../pluginHost/capabilityRegistry'
 import { setAuthInteractionWindow, registerAuthPromptAnswerIpc } from './modelAuthInteraction'
 
@@ -74,33 +81,12 @@ const SetDefaultModelSchema = z.object({
   modelId: z.string().min(1),
 })
 
+// `settings.json` and the sealed credential store are written by
+// `agent/customModels/store.ts` — this module only forwards the IPC calls, so
+// there is exactly ONE writer for `customModels[]` (the pack-owned duplicate
+// writer is gone with the models pack, 2026-10-27).
+
 // ── Custom model schemas ──
-
-type CustomModelRow = {
-  id: string
-  name: string
-  baseUrl: string
-  modelId: string
-  hasKey: boolean
-  createdAt?: string
-  updatedAt?: string
-  contextWindow?: number
-  maxTokens?: number
-}
-
-function toCustomModelRow(meta: { id: string; name: string; baseUrl: string; modelId: string; headers?: Record<string, string>; createdAt?: string; updatedAt?: string; contextWindow?: number; maxTokens?: number }, hasKey: boolean): CustomModelRow {
-  return {
-    id: meta.id,
-    name: meta.name,
-    baseUrl: meta.baseUrl,
-    modelId: meta.modelId,
-    hasKey,
-    createdAt: meta.createdAt,
-    updatedAt: meta.updatedAt,
-    contextWindow: meta.contextWindow,
-    maxTokens: meta.maxTokens,
-  }
-}
 
 // ── Register ──
 
@@ -289,20 +275,35 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
 
 
   // ── listCustomModels ──
-  ipcMain.handle('modelAuth:listCustomModels', async (): Promise<Result<{ models: CustomModelRow[] }>> => {
+  ipcMain.handle('modelAuth:listCustomModels', async (): Promise<Result<{ models: ReturnType<typeof listRows> }>> => {
     try {
-      if (!customModelsAllowed(tryModelAuthDataRoot())) {
-        return success({ models: [] })
-      }
-      const runtime = await getModelAuthRuntime()
-      const metas = listCustomModelMetas()
-      const rows = await Promise.all(metas.map(async (m) =>
-        toCustomModelRow(m, await hasCustomKey(m.id, runtime)),
-      ))
-      return success({ models: rows })
+      // No capability gate any more: the host owns custom models (2026-10-27).
+      return success({ models: listRows() })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
+
+  // ── custom model CRUD ──
+  // The store validates everything at its own boundary and always answers with
+  // the `{ok:true,value}|{ok:false,message}` envelope, so these are pass-throughs.
+  // A successful write also invalidates the cached model-auth runtime and pushes
+  // `custom_models_changed` (store.ts#refreshModelStore) — that is what makes a
+  // just-added model show up in the composer without a restart.
+  ipcMain.handle('modelAuth:upsertCustomModel', async (_e, params: unknown) =>
+    upsertCustomModel(params),
+  )
+  ipcMain.handle('modelAuth:removeCustomModel', async (_e, params: unknown) =>
+    removeCustomModel(params),
+  )
+  ipcMain.handle('modelAuth:setCustomModelKey', async (_e, params: unknown) =>
+    setCustomModelKey(params),
+  )
+  ipcMain.handle('modelAuth:detectModelLimits', async (_e, params: unknown) =>
+    detectModelLimits(params),
+  )
+  ipcMain.handle('modelAuth:defaultLimits', async (): Promise<Result<{ contextWindow: number; maxTokens: number }>> =>
+    success({ contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: DEFAULT_MAX_TOKENS }),
+  )
 
 }

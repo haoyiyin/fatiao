@@ -26,11 +26,8 @@ import {
   assertPluginProviderUrl,
 } from '../pluginProviders'
 import { assertResolvedIp } from '../tools/urlGuard'
-import {
-  customModelsAllowed,
-  registerModelProvider,
-  unregisterModelProvider,
-} from '../pluginHost/modelPort'
+import { registerModelProvider } from '../pluginHost/modelPort'
+import { effectiveLimits } from './customModels/store'
 import {
   applyModelCatalogPatch,
   filterRetiredModels,
@@ -78,6 +75,7 @@ export interface CustomProviderConfig {
 
 /** Build a ProviderConfigInput from secret-free meta. apiKey stays in ModelRuntime auth store. */
 export function toProviderConfig(entry: CustomModelMeta): CustomProviderConfig {
+  const limits = effectiveLimits(entry)
   return {
     name: entry.name,
     baseUrl: entry.baseUrl,
@@ -92,8 +90,11 @@ export function toProviderConfig(entry: CustomModelMeta): CustomProviderConfig {
         reasoning: false,
         input: ['text', 'image'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: entry.contextWindow,
-        maxTokens: entry.maxTokens,
+        // effectiveLimits, not a bare read: rows written by an older build can
+        // lack the fields, and the boot-time heal pass that used to fill them is
+        // gone (product decision 2026-10-27).
+        contextWindow: limits.contextWindow,
+        maxTokens: limits.maxTokens,
       },
     ],
   }
@@ -293,21 +294,12 @@ export async function ensureCustomProvidersRegistered(
 ): Promise<void> {
   const rt = runtime ?? (await getModelAuthRuntime())
 
-  // ── custom_* providers (gated by fatiao.models factory) ──
-  const allowCustom = customModelsAllowed(dataRootOverride ?? tryModelAuthDataRoot())
-  if (allowCustom) {
-    for (const entry of listCustomModelMetas()) {
-      registerModelProvider(rt, entry.id, toProviderConfig(entry) as any)
-    }
-  } else {
-    try {
-      for (const p of rt.getProviders()) {
-        if (!p.id.startsWith('custom_')) continue
-        unregisterModelProvider(rt, p.id)
-      }
-    } catch {
-      /* getProviders missing */
-    }
+  // ── custom_* providers ──
+  // Host-owned, always on (2026-10-27): the model page and the CRUD moved into
+  // the host, so there is no `capabilities.model` gate left to close — the old
+  // else-branch that unregistered every custom_* provider is gone with it.
+  for (const entry of listCustomModelMetas()) {
+    registerModelProvider(rt, entry.id, toProviderConfig(entry) as any)
   }
   try {
     syncCustomModelsToModelsJson(dataRootOverride)

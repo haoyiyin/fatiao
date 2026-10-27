@@ -30,7 +30,6 @@ const V1_CHILDREN = {
   'shell.output': { kind: 'single' as const, scope: 'session' as const },
   'shell.output.header': { kind: 'list' as const, scope: 'session' as const },
   'shell.output.body': { kind: 'single' as const, scope: 'session' as const },
-  'settings.model': { kind: 'single' as const, scope: 'root' as const },
   'settings.tab': { kind: 'list' as const, scope: 'root' as const },
   'plugin.config': { kind: 'list' as const, scope: 'root' as const },
   'conversation.approval.dialog': { kind: 'single' as const, scope: 'root' as const },

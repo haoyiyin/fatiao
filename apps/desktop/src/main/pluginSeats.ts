@@ -136,12 +136,6 @@ export const PLUGIN_SEATS: readonly PluginSeat[] = [
     aliases: ['产物内容', '预览区'],
   },
   {
-    name: 'settings.model',
-    kind: 'single',
-    where: '设置模型页',
-    aliases: ['模型设置', '自定义模型页'],
-  },
-  {
     name: 'settings.tab',
     kind: 'list',
     where: '设置里额外页签',
@@ -164,7 +158,7 @@ export const PLUGIN_SEATS: readonly PluginSeat[] = [
 /** Common asks that are NOT open. nearest = open seat names (0 = UI impossible). */
 export const UNOPENED_LOCATION_HINTS: readonly { say: string; nearest: readonly string[] }[] = [
   { say: '消息列表中间/聊天记录里', nearest: ['conversation.chat.assistant-actions', 'conversation.session.header'] },
-  { say: '设置页整页', nearest: ['sidebar.footer.action', 'settings.model', 'settings.tab'] },
+  { say: '设置页整页', nearest: ['sidebar.footer.action', 'settings.tab'] },
   { say: '标题栏/窗口最顶', nearest: ['conversation.session.header'] },
   { say: '托盘/桌面/系统通知', nearest: [] },
 ]

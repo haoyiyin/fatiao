@@ -161,6 +161,11 @@ automationPing: () => Promise<unknown>
     // two push channels below stay (an in-flight login reports through them).
     // Custom Models
     modelAuthListCustomModels: () => Promise<unknown>
+    modelAuthUpsertCustomModel: (input: unknown) => Promise<unknown>
+    modelAuthRemoveCustomModel: (id: string) => Promise<unknown>
+    modelAuthSetCustomModelKey: (id: string, apiKey: string) => Promise<unknown>
+    modelAuthDetectModelLimits: (q: unknown) => Promise<unknown>
+    modelAuthDefaultLimits: () => Promise<unknown>
     modelAuthAnswer: (requestId: string, value: string) => Promise<unknown>
     onModelAuthEvent: (cb: (payload: unknown) => void) => (() => void)
     onModelAuthPrompt: (cb: (payload: unknown) => void) => (() => void)

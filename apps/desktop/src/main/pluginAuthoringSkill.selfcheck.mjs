@@ -86,8 +86,8 @@ check('seats.md kinds match pluginSeats.ts',
   PLUGIN_SEATS.every((s) => documentedSeats.find((d) => d.name === s.name)?.kind === s.kind))
 check('seats.md has no seat the host does not declare',
   documentedSeats.every((d) => PLUGIN_SEATS.some((s) => s.name === d.name)))
-const staleSeatCount = /24 seats/.test(seatsMd) && PLUGIN_SEATS.length === 24
-check('seats.md count sentence matches (24 seats)', staleSeatCount)
+const staleSeatCount = /23 seats/.test(seatsMd) && PLUGIN_SEATS.length === 23
+check('seats.md count sentence matches (23 seats)', staleSeatCount)
 
 // ── capabilities: capabilities.md table ↔ schema keys ───────────────────────
 

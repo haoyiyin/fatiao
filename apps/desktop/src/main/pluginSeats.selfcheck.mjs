@@ -29,7 +29,9 @@ function check(name, cond) {
   }
 }
 
-check('24 open seats', PLUGIN_SEATS.length === 24)
+check('23 open seats', PLUGIN_SEATS.length === 23)
+// 2026-10-27: `settings.model` retired (custom models are host-owned; the page is
+// rendered by the host directly), so the seat count dropped 24 → 23.
 // Locked 2026-09-29: several packs ship a full page (agent-bot — which absorbed the
 // five channel packs — and tavern).
 // As a `single` seat the 2nd registration threw at load time and every later pack's page was

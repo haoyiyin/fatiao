@@ -129,7 +129,7 @@ return {
   )
 }
 
-check('V1_PLUGIN_SEATS has 24 names', V1_PLUGIN_SEATS.length === 24)
+check('V1_PLUGIN_SEATS has 23 names', V1_PLUGIN_SEATS.length === 23)
 {
   let ok = true
   try {
@@ -187,24 +187,18 @@ return {
 // ──
 const RESOURCES = fileURLToPath(new URL('../../resources/plugins', import.meta.url))
 const knowledgeClient = readFileSync(join(RESOURCES, 'knowledge', 'ui', 'client.js'), 'utf-8')
-const modelsClient = readFileSync(join(RESOURCES, 'models', 'ui', 'client.js'), 'utf-8')
 
 let knowledgeRealOk = true
-let modelsRealOk = true
 try {
   validateClientJs(knowledgeClient)
 } catch (e) {
   knowledgeRealOk = false
   console.log('  knowledge client err', e instanceof Error ? e.message : e)
 }
-try {
-  validateClientJs(modelsClient)
-} catch (e) {
-  modelsRealOk = false
-  console.log('  models client err', e instanceof Error ? e.message : e)
-}
 check('rewritten knowledge client.js validates', knowledgeRealOk)
-check('rewritten models client.js validates', modelsRealOk)
+// The models pack was deleted 2026-10-27 (custom-model CRUD moved into the
+// host, renderer page = layout/CustomModelsSection.tsx), so its client.js
+// parity half is gone with the pack; the knowledge half stays.
 check('knowledge registers shell.nav.item seat', knowledgeClient.includes("name: 'shell.nav.item'"))
 // Since 2026-09-29 the composer `@` KB picker is gone (chat is the only KB
 // entry point), so the pack must NOT occupy the input row any more. These two
@@ -217,7 +211,6 @@ check(
   'knowledge no longer occupies conversation.input.dock (no mounted-KB row)',
   !knowledgeClient.includes("name: 'conversation.input.dock'"),
 )
-check('models registers plugin.config seat', modelsClient.includes("name: 'plugin.config'"))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)

@@ -1,0 +1,534 @@
+#!/usr/bin/env node
+/**
+ * customModelsSection selfcheck — the host's card-grid model page (spec §3).
+ *
+ * Run: node --import tsx apps/desktop/src/renderer/src/layout/customModelsSection.selfcheck.mjs
+ * (plain `node` needs the tsx loader for the .tsx import; the runner retries with
+ * plain node on failure, so the header names the working command.)
+ *
+ * Why it exists: the Settings→模型 page used to be rendered by the `models` pack,
+ * and the pack's `modelsUi.selfcheck.mjs` pinned its behaviour. That pack is
+ * deleted in this wave (recovered with `git show HEAD:...`, never imported), so
+ * its coverage moves here — same stub method (React replaced by a createElement +
+ * slot-array fake, antd by tag-only components, every `window.api` call
+ * recorded), no DOM, no Electron.
+ *
+ * What it pins (spec §5.3 items 1–9, then three additions of this lane):
+ *   1  empty list ⇒ ONLY the dashed add card, no antd Button anywhere
+ *   2  two rows ⇒ two cards + the dashed card, stripped name / modelId / baseUrl
+ *      / `128k ctx · 8192 max` / key state
+ *   3  the dashed card becomes the form IN PLACE (dashed card gone, 6 fields;
+ *      the default labels carry the numbers the HOST returned)
+ *   4  baseUrl blur probes; detected limits fill ONLY empty fields, a manual
+ *      value is never overwritten
+ *   5  a failed probe is surfaced with its reason and does not block saving
+ *   6  saving with unset limits probes first, then upserts CONCRETE numbers
+ *      (probe silent ⇒ the host defaults, never `undefined`)
+ *   7  editing prefills the stripped name
+ *   8  delete calls modelAuthRemoveCustomModel with the row id
+ *   9  a `custom_models_changed` push reloads; any other event does not
+ *  10  the copy follows the UI locale (zh dict really renders)
+ *  11  source face: no antd Modal, no antd Button, grid uses auto-fill, the add
+ *      card's border is dashed
+ *
+ * Reverse controls (run by the lane, recorded in the report): turning the dashed
+ * card into an antd `Button` reds 1 and 11 by name; dropping the `== null` guard
+ * in the probe fill reds 4; returning the name unstripped reds 2 and 7.
+ */
+import { registerHooks } from 'node:module'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const HERE = fileURLToPath(new URL('.', import.meta.url))
+
+// ── fake React: createElement + a slot array that survives an explicit re-render ──
+const REACT_SRC = `
+const state = { slots: [], effects: [], cleanups: [], effectsRan: false, recording: false }
+let cursor = 0
+function flatten(list) {
+  const out = []
+  const push = (v) => {
+    if (v === null || v === undefined || v === false || v === true) return
+    if (Array.isArray(v)) { for (const x of v) push(x); return }
+    out.push(v)
+  }
+  for (const v of list) push(v)
+  return out
+}
+function node(type, props, children) {
+  const tag = type && typeof type === 'object' && type.__tag ? type.__tag : type
+  return { type: tag, props: props || {}, children: flatten(children) }
+}
+export const Fragment = Symbol.for('react.fragment')
+export function createElement(type, props, ...children) { return node(type, props, children) }
+export function jsx(type, props) { return node(type, props, props && props.children != null ? [props.children] : []) }
+export const jsxs = jsx
+export const jsxDEV = jsx
+export function useState(init) {
+  const i = cursor++
+  if (!(i in state.slots)) state.slots[i] = typeof init === 'function' ? init() : init
+  const set = (v) => { state.slots[i] = typeof v === 'function' ? v(state.slots[i]) : v }
+  return [state.slots[i], set]
+}
+export function useRef(init) {
+  const i = cursor++
+  if (!(i in state.slots)) state.slots[i] = { current: init }
+  return state.slots[i]
+}
+export function useEffect(fn, deps) {
+  // every effect in the page carries a dep array, so — like React — it runs once
+  // per mount; re-renders must not re-run the load/subscribe effects.
+  if (state.effectsRan) return
+  state.effects.push(fn)
+}
+export function useCallback(fn) { return fn }
+export function useMemo(fn) { return fn() }
+export const __rt = {
+  begin() { cursor = 0 },
+  async flush() {
+    const fns = state.effects.splice(0, state.effects.length)
+    for (const fn of fns) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') state.cleanups.push(cleanup)
+    }
+    state.effectsRan = true
+    await new Promise((r) => setTimeout(r, 5))
+  },
+  reset() {
+    for (const c of state.cleanups.splice(0, state.cleanups.length)) c()
+    state.slots.length = 0
+    state.effects.length = 0
+    state.effectsRan = false
+    cursor = 0
+  },
+}
+// tsx transpiles this file's sibling .tsx with the CLASSIC runtime (the closest
+// tsconfig.json sets no \`jsx\`), so the JSX factory is the free identifier \`React\`.
+// In ESM an unbound name falls back to the global scope — seed it here.
+globalThis.React = { createElement, Fragment, useState, useEffect, useRef, useCallback, useMemo }
+globalThis.__ftReactRuntime = __rt
+`
+
+const ANTD_SRC = `
+const tag = (name) => ({ __tag: name })
+const messages = []
+const Input = tag('input')
+Input.Password = tag('input-password')
+export const App = { useApp: () => ({ message: { success: (m) => messages.push(['success', m]), error: (m) => messages.push(['error', m]) } }) }
+export { Input }
+export const InputNumber = tag('input-number')
+export const Segmented = tag('segmented')
+export const Popconfirm = tag('popconfirm')
+export const Button = tag('button')
+globalThis.__ftAntdMessages = messages
+`
+
+const ICONS_SRC = `
+const tag = (name) => ({ __tag: name })
+export const EditOutlined = tag('icon-edit')
+export const DeleteOutlined = tag('icon-delete')
+export const PlusOutlined = tag('icon-plus')
+`
+
+const SETTINGS_SRC = `
+let locale = 'en'
+export const useSettings = () => ({ settings: { locale } })
+globalThis.__ftSetLocale = (next) => { locale = next }
+`
+
+// The stubs live in a temp dir rather than in `data:` URLs: this file runs under
+// `--import tsx`, whose loader treats a non-file URL as a path and dies ENOENT.
+const STUB_DIR = mkdtempSync(join(tmpdir(), 'fatiao-customModelsSection-'))
+process.on('exit', () => rmSync(STUB_DIR, { recursive: true, force: true }))
+const stubFile = (name, code) => {
+  const path = join(STUB_DIR, name)
+  writeFileSync(path, code)
+  return pathToFileURL(path).href
+}
+const URL_REACT = stubFile('react.mjs', REACT_SRC)
+const URL_ANTD = stubFile('antd.mjs', ANTD_SRC)
+const URL_ICONS = stubFile('icons.mjs', ICONS_SRC)
+const URL_SETTINGS = stubFile('settings.mjs', SETTINGS_SRC)
+
+const STUBS = {
+  react: URL_REACT,
+  'react/jsx-runtime': URL_REACT,
+  'react/jsx-dev-runtime': URL_REACT,
+  antd: URL_ANTD,
+  '@ant-design/icons': URL_ICONS,
+  '../state/SettingsContext': URL_SETTINGS,
+}
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const stub = STUBS[specifier]
+    if (stub) return { url: stub, shortCircuit: true }
+    const parent = context.parentURL || ''
+    const fromSource = /\.(ts|tsx)$/.test(parent) && !/node_modules/.test(parent)
+    if (fromSource && (specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|tsx|mjs|cjs|js|json)$/.test(specifier)) {
+      for (const ext of ['.ts', '.tsx']) {
+        try {
+          return nextResolve(specifier + ext, context)
+        } catch {
+          /* try the next extension */
+        }
+      }
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+// ── window.api stub: records every call, answers per scenario ──
+const calls = []
+let rows = []
+let limitsDefault = { ok: true, value: { contextWindow: 65536, maxTokens: 16384 } }
+let detectDefault = { ok: true, value: { contextWindow: 128000, maxTokens: 8192 } }
+let detectQueue = []
+let upsertResult = { ok: true, value: { model: { id: 'custom_new' } } }
+let removeResult = { ok: true, value: { id: 'custom_a' } }
+const events = []
+globalThis.window = {
+  api: {
+    modelAuthListCustomModels: async () => {
+      calls.push({ method: 'list' })
+      return { ok: true, value: { models: rows } }
+    },
+    modelAuthDefaultLimits: async () => {
+      calls.push({ method: 'defaultLimits' })
+      return limitsDefault
+    },
+    modelAuthDetectModelLimits: async (args) => {
+      calls.push({ method: 'detect', args })
+      return detectQueue.length ? detectQueue.shift() : detectDefault
+    },
+    modelAuthUpsertCustomModel: async (input) => {
+      calls.push({ method: 'upsert', args: input })
+      return upsertResult
+    },
+    modelAuthRemoveCustomModel: async (id) => {
+      calls.push({ method: 'remove', args: id })
+      return removeResult
+    },
+    onModelAuthEvent: (cb) => {
+      events.push(cb)
+      return () => {
+        const i = events.indexOf(cb)
+        if (i >= 0) events.splice(i, 1)
+      }
+    },
+  },
+}
+
+const { t } = await import('../i18n/i18n.ts')
+const { CustomModelsSection } = await import('./CustomModelsSection.tsx')
+
+// The stub modules hand their control surfaces back through globals: importing a
+// `data:` URL a second time from here goes through the tsx loader, which treats
+// it as a path and blows up with ENOENT.
+const Runtime = globalThis.__ftReactRuntime
+const antdMessages = globalThis.__ftAntdMessages
+const setLocale = globalThis.__ftSetLocale
+
+const T = (key, vars) => t('en', key, vars)
+
+let passed = 0
+let failed = 0
+function check(name, ok, detail) {
+  if (ok) {
+    passed++
+    console.log(`  ok   ${name}`)
+  } else {
+    failed++
+    console.log(`  FAIL ${name}${detail !== undefined ? ` — ${detail}` : ''}`)
+  }
+}
+
+// ── tree helpers ────────────────────────────────────────────────────────────
+function walk(node, out = []) {
+  if (node === null || node === undefined || node === true || node === false) return out
+  if (typeof node === 'string' || typeof node === 'number') {
+    out.push(String(node))
+    return out
+  }
+  if (typeof node !== 'object') return out
+  out.push(node)
+  for (const child of node.children || []) walk(child, out)
+  return out
+}
+const render = () => {
+  Runtime.begin()
+  return walk(CustomModelsSection({}))
+}
+// mount = fresh hooks + render + run the mount effects + render again
+async function mount() {
+  Runtime.reset()
+  render()
+  await Runtime.flush()
+  return render()
+}
+const elements = (tree) => tree.filter((n) => n && typeof n === 'object')
+const texts = (tree) => tree.filter((n) => typeof n === 'string')
+const byAria = (tree, label) => elements(tree).find((n) => n.props && n.props['aria-label'] === label)
+const allAria = (tree, label) => elements(tree).filter((n) => n.props && n.props['aria-label'] === label)
+const byType = (tree, type) => elements(tree).filter((n) => n.type === type)
+const fieldValue = (tree, label) => {
+  const el = byAria(tree, label)
+  return el ? el.props.value : undefined
+}
+function typeInto(tree, label, value) {
+  const el = byAria(tree, label)
+  if (!el) throw new Error(`field not found: ${label}`)
+  el.props.onChange({ target: { value } })
+  return render()
+}
+const flushAsync = async () => {
+  await new Promise((r) => setTimeout(r, 5))
+  return render()
+}
+const callsOf = (method) => calls.filter((c) => c.method === method)
+
+const ROW = (id, label, extra = {}) => ({
+  id,
+  name: `Custom Models / ${label}`,
+  baseUrl: `https://${label.toLowerCase()}.test/v1`,
+  modelId: `model-${label.toLowerCase()}`,
+  hasKey: false,
+  contextWindow: 131072, // 128 * 1024 ⇒ `128k` in the card summary
+  maxTokens: 8192,
+  ...extra,
+})
+
+// ── 1. empty list ⇒ only the dashed add card, no antd Button ────────────────
+console.log('\n[1] empty list')
+rows = []
+calls.length = 0
+let tree = await mount()
+check('one dashed add card and no model cards', byType(tree, 'div').filter((n) => n.props['data-ft-model-add']).length === 1 &&
+  elements(tree).filter((n) => n.props['data-ft-model-card']).length === 0)
+check('no antd Button rendered', byType(tree, 'button').length === 0, JSON.stringify(byType(tree, 'button').map((n) => n.props)))
+check('the add card carries the addModel copy as its accessible name', byAria(tree, T('settings.model.addModel')) !== undefined)
+check('empty-state copy explains the card', texts(tree).includes(T('settings.model.empty')))
+check('list was requested from the host', callsOf('list').length === 1)
+
+// ── 2. two rows ⇒ two cards + dashed card, full card正文 ────────────────────
+console.log('\n[2] two configured models')
+rows = [ROW('custom_a', 'Alpha', { hasKey: true }), ROW('custom_b', 'Beta', { contextWindow: 65536, maxTokens: 4096 })]
+calls.length = 0
+tree = await mount()
+const cards = elements(tree).filter((n) => n.props['data-ft-model-card'] !== undefined)
+check('two model cards + one dashed card', cards.length === 2 &&
+  elements(tree).filter((n) => n.props['data-ft-model-add'] !== undefined).length === 1, `cards=${cards.length}`)
+const cardTexts = cards.map((c) => texts(walk(c)))
+check('card shows the STRIPPED name', cardTexts[0].includes('Alpha') && !texts(walk(cards[0])).join(' ').includes('Custom Models /'), JSON.stringify(cardTexts[0]))
+check('card shows modelId + baseUrl', cardTexts[0].includes('model-alpha') && cardTexts[0].includes('https://alpha.test/v1'), JSON.stringify(cardTexts[0]))
+check('card shows `128k ctx · 8192 max`', cardTexts[0].includes(T('settings.model.limitsSummary', { ctx: '128k', max: '8192' })), JSON.stringify(cardTexts[0]))
+check('second card shows 64k ctx · 4096 max', cardTexts[1].includes(T('settings.model.limitsSummary', { ctx: '64k', max: '4096' })), JSON.stringify(cardTexts[1]))
+check('key state is rendered per row', cardTexts[0].includes(T('settings.model.hasKey')) && cardTexts[1].includes(T('settings.model.noKey')))
+check('no raw i18n key leaked into the page', !texts(tree).some((s) => s.startsWith('settings.')), JSON.stringify(texts(tree).filter((s) => s.startsWith('settings.'))))
+check('edit + delete controls exist per card', allAria(tree, T('settings.model.edit')).length === 2 && allAria(tree, T('settings.model.remove')).length === 2)
+
+// ── 3. dashed card → form card in place ─────────────────────────────────────
+console.log('\n[3] dashed card opens the form in place')
+elements(tree).find((n) => n.props['data-ft-model-add'] !== undefined).props.onClick()
+tree = render()
+check('the dashed card is gone while the form is open', elements(tree).filter((n) => n.props['data-ft-model-add'] !== undefined).length === 0)
+check('the form card is open', elements(tree).filter((n) => n.props['data-ft-model-form'] !== undefined).length === 1)
+const formLabels = [
+  T('settings.model.name'),
+  T('settings.model.baseUrl'),
+  T('settings.model.modelId'),
+  T('settings.model.apiKey'),
+  T('settings.model.contextWindow'),
+  T('settings.model.maxTokens'),
+]
+check('all six field labels are present', formLabels.every((label) => texts(tree).includes(label)), JSON.stringify(texts(tree)))
+check('four text inputs + two segmented controls in default mode', byType(tree, 'input').length === 3 &&
+  byType(tree, 'input-password').length === 1 &&
+  byType(tree, 'segmented').length === 2 &&
+  byType(tree, 'input-number').length === 0,
+  JSON.stringify({ input: byType(tree, 'input').length, pw: byType(tree, 'input-password').length, num: byType(tree, 'input-number').length }))
+const segLabels = (t2) =>
+  byType(t2, 'segmented').flatMap((n) => (n.props.options || []).map((o) => String(
+    o.label && typeof o.label === 'object' ? o.label.props && o.label.props.children : o.label,
+  )))
+check(
+  'default-mode labels carry the host defaults (65536 / 16384)',
+  segLabels(tree).includes(T('settings.model.limitsDefault', { value: '65536' })) &&
+    segLabels(tree).includes(T('settings.model.limitsDefault', { value: '16384' })),
+  JSON.stringify(segLabels(tree)),
+)
+// the numbers must come from the host IPC, not from a second literal in the page
+limitsDefault = { ok: true, value: { contextWindow: 200000, maxTokens: 32768 } }
+tree = await mount()
+elements(tree).find((n) => n.props['data-ft-model-add'] !== undefined).props.onClick()
+tree = render()
+check(
+  'the default labels follow modelAuth:defaultLimits',
+  segLabels(tree).includes(T('settings.model.limitsDefault', { value: '200000' })) &&
+    segLabels(tree).includes(T('settings.model.limitsDefault', { value: '32768' })),
+  JSON.stringify(segLabels(tree)),
+)
+limitsDefault = { ok: true, value: { contextWindow: 65536, maxTokens: 16384 } }
+byType(tree, 'segmented').forEach((n) => n.props.onChange('custom'))
+tree = render()
+check('choosing custom reveals both number inputs (6 inputs total)', byType(tree, 'input-number').length === 2 &&
+  byType(tree, 'input').length + byType(tree, 'input-password').length + byType(tree, 'input-number').length === 6)
+check('no antd Modal anywhere', byType(tree, 'modal').length === 0 && byType(tree, 'button').length === 0)
+
+// ── 4. blur probe fills only EMPTY fields ───────────────────────────────────
+console.log('\n[4] blur probe')
+calls.length = 0
+detectQueue = []
+detectDefault = { ok: true, value: { contextWindow: 128000, maxTokens: 8192 } }
+rows = []
+tree = await mount()
+elements(tree).find((n) => n.props['data-ft-model-add'] !== undefined).props.onClick()
+tree = typeInto(render(), T('settings.model.baseUrl'), 'https://probe.test/v1')
+tree = typeInto(tree, T('settings.model.modelId'), 'probe-model')
+byAria(tree, T('settings.model.baseUrl')).props.onBlur()
+tree = await flushAsync()
+const probe = callsOf('detect').pop()
+check('baseUrl blur probes through the host IPC', !!probe && probe.args.baseUrl === 'https://probe.test/v1' && probe.args.modelId === 'probe-model', JSON.stringify(probe))
+check('the probe asks for the 6000ms budget', probe && probe.args.timeoutMs === 6000, JSON.stringify(probe && probe.args))
+check('detected limits land in the empty fields', byType(tree, 'input-number').map((n) => n.props.value).join(',') === '128000,8192',
+  JSON.stringify(byType(tree, 'input-number').map((n) => n.props.value)))
+check(
+  'the detection result is surfaced',
+  texts(tree).includes(T('settings.model.detected', { value: '125k ctx · 8192 max' })),
+  JSON.stringify(texts(tree).filter((x) => x.includes('Detected'))),
+)
+// a manual value must survive the next probe
+byType(tree, 'input-number')[0].props.onChange(999000)
+tree = render()
+byAria(tree, T('settings.model.baseUrl')).props.onBlur()
+tree = await flushAsync()
+check('a manual limit is never overwritten by a probe', byType(tree, 'input-number')[0].props.value === 999000,
+  JSON.stringify(byType(tree, 'input-number').map((n) => n.props.value)))
+
+// ── 5. failed probe is spoken, and does not block the save ──────────────────
+console.log('\n[5] failed probe')
+calls.length = 0
+detectDefault = { ok: false, message: 'model list request failed (HTTP 401)' }
+rows = []
+tree = await mount()
+elements(tree).find((n) => n.props['data-ft-model-add'] !== undefined).props.onClick()
+tree = typeInto(render(), T('settings.model.name'), 'Broken')
+tree = typeInto(tree, T('settings.model.baseUrl'), 'https://dead.test/v1')
+tree = typeInto(tree, T('settings.model.modelId'), 'dead-model')
+byAria(tree, T('settings.model.baseUrl')).props.onBlur()
+tree = await flushAsync()
+check(
+  'the failure reason is shown',
+  texts(tree).includes(T('settings.model.detectFailed', { message: 'model list request failed (HTTP 401)' })),
+  JSON.stringify(texts(tree).filter((s) => s.includes('Probe'))),
+)
+byAria(tree, T('common.save')).props.onClick()
+tree = await flushAsync()
+check('saving still goes through after a failed probe', callsOf('upsert').length === 1, JSON.stringify(calls.map((c) => c.method)))
+
+// ── 6. save with unset limits ⇒ probe first, store CONCRETE numbers ─────────
+console.log('\n[6] save resolves unset limits')
+calls.length = 0
+detectDefault = { ok: true, value: { contextWindow: 200000, maxTokens: 16384 } }
+rows = []
+tree = await mount()
+elements(tree).find((n) => n.props['data-ft-model-add'] !== undefined).props.onClick()
+tree = typeInto(render(), T('settings.model.name'), 'Fresh')
+tree = typeInto(tree, T('settings.model.baseUrl'), 'https://fresh.test/v1')
+tree = typeInto(tree, T('settings.model.modelId'), 'fresh-model')
+byAria(tree, T('common.save')).props.onClick()
+tree = await flushAsync()
+const methods = calls.map((c) => c.method)
+check('probe happens before the upsert', methods.indexOf('detect') >= 0 && methods.indexOf('detect') < methods.indexOf('upsert'), JSON.stringify(methods))
+const upsert = callsOf('upsert').pop()
+check(
+  'the upsert carries concrete numbers from the probe',
+  !!upsert && upsert.args.contextWindow === 200000 && upsert.args.maxTokens === 16384,
+  JSON.stringify(upsert && upsert.args),
+)
+check('the stored name has no prefix (host prefixes it)', upsert && upsert.args.name === 'Fresh', JSON.stringify(upsert && upsert.args.name))
+check('a save success message is shown', antdMessages.some(([kind, m]) => kind === 'success' && m === T('settings.model.saveOk')), JSON.stringify(antdMessages))
+
+// a probe that answers nothing falls back to the host defaults, never undefined
+calls.length = 0
+detectDefault = { ok: false, message: 'nope' }
+rows = []
+tree = await mount()
+elements(tree).find((n) => n.props['data-ft-model-add'] !== undefined).props.onClick()
+tree = typeInto(render(), T('settings.model.name'), 'Fallback')
+tree = typeInto(tree, T('settings.model.baseUrl'), 'https://fb.test/v1')
+tree = typeInto(tree, T('settings.model.modelId'), 'fb-model')
+byAria(tree, T('common.save')).props.onClick()
+tree = await flushAsync()
+const upsert2 = callsOf('upsert').pop()
+check(
+  'with no detected limits the row still gets the host defaults',
+  !!upsert2 && upsert2.args.contextWindow === 65536 && upsert2.args.maxTokens === 16384,
+  JSON.stringify(upsert2 && upsert2.args),
+)
+
+// ── 7. edit prefills the stripped name ──────────────────────────────────────
+console.log('\n[7] edit prefill')
+rows = [ROW('custom_a', 'Alpha', { hasKey: true })]
+tree = await mount()
+allAria(tree, T('settings.model.edit'))[0].props.onClick()
+tree = render()
+check('edit opens the form', elements(tree).filter((n) => n.props['data-ft-model-form'] !== undefined).length === 1)
+check('name is prefilled WITHOUT the storage prefix', fieldValue(tree, T('settings.model.name')) === 'Alpha',
+  JSON.stringify(fieldValue(tree, T('settings.model.name'))))
+check('baseUrl/modelId are prefilled', fieldValue(tree, T('settings.model.baseUrl')) === 'https://alpha.test/v1' &&
+  fieldValue(tree, T('settings.model.modelId')) === 'model-alpha')
+check('existing limits show as explicit custom values', byType(tree, 'input-number').map((n) => n.props.value).join(',') === '131072,8192',
+  JSON.stringify(byType(tree, 'input-number').map((n) => n.props.value)))
+
+// ── 8. delete calls the host ────────────────────────────────────────────────
+console.log('\n[8] delete')
+calls.length = 0
+rows = [ROW('custom_a', 'Alpha')]
+tree = await mount()
+elements(tree).find((n) => n.type === 'popconfirm').props.onConfirm()
+tree = await flushAsync()
+check('delete calls modelAuthRemoveCustomModel with the row id', callsOf('remove').length === 1 && callsOf('remove')[0].args === 'custom_a',
+  JSON.stringify(callsOf('remove')))
+check('delete success message is shown', antdMessages.some(([kind, m]) => kind === 'success' && m === T('settings.model.removeOk')))
+
+// ── 9. host push channel reloads the list ───────────────────────────────────
+console.log('\n[9] custom_models_changed push')
+calls.length = 0
+rows = [ROW('custom_a', 'Alpha')]
+tree = await mount()
+const before = callsOf('list').length
+check('the page subscribes to onModelAuthEvent', events.length === 1, `events=${events.length}`)
+events[0]({ type: 'custom_models_changed' })
+await flushAsync()
+check('a custom_models_changed push reloads the list', callsOf('list').length === before + 1, `${before} → ${callsOf('list').length}`)
+calls.length = 0
+events[0]({ type: 'prompt' })
+await flushAsync()
+check('an unrelated event does not reload', callsOf('list').length === 0)
+
+// ── 10. copy follows the UI locale ──────────────────────────────────────────
+console.log('\n[10] locale')
+setLocale('zh')
+rows = []
+tree = await mount()
+check('zh locale renders the zh copy', texts(tree).includes('添加模型') && texts(tree).includes('还没有自定义模型。点下面的卡片添加一个。'), JSON.stringify(texts(tree)))
+setLocale('en')
+tree = await mount()
+check('back to en', texts(tree).includes(T('settings.model.addModel')))
+
+// ── 11. source face ──────────────────────────────────────────────────────────
+console.log('\n[11] source face')
+const src = readFileSync(`${HERE}CustomModelsSection.tsx`, 'utf8')
+const antdImport = (src.match(/import\s*\{([^}]+)\}\s*from\s*'antd'/) || [, ''])[1]
+check('antd import list has no Modal and no Button', !/\bModal\b/.test(antdImport) && !/\bButton\b/.test(antdImport), antdImport)
+check('no <Modal> / <Button> JSX in the page', !/<Modal[\s/>]/.test(src) && !/<Button[\s/>]/.test(src))
+check('the grid uses auto-fill columns', /gridTemplateColumns:\s*'repeat\(auto-fill/.test(src))
+check('the add card border is dashed', /1px dashed/.test(src))
+check('the row summary is the limitsSummary key', src.includes("t(locale, 'settings.model.limitsSummary'"))
+check('no second defaults source: the host owns them', src.includes('modelAuthDefaultLimits'))
+
+console.log(`\ncustomModelsSection selfcheck: ${passed} passed, ${failed} failed`)
+process.exit(failed ? 1 : 0)

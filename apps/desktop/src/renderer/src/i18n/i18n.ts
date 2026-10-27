@@ -434,7 +434,32 @@ export type MessageKey =
   | 'proactive.notifTitle'
   | 'settings.sandboxUnavailable'
   | 'settings.model'
-  | 'settings.model.pluginMissing'
+  | 'settings.model.addModel'
+  | 'settings.model.empty'
+  | 'settings.model.name'
+  | 'settings.model.baseUrl'
+  | 'settings.model.modelId'
+  | 'settings.model.apiKey'
+  | 'settings.model.apiKeyHint'
+  | 'settings.model.contextWindow'
+  | 'settings.model.maxTokens'
+  | 'settings.model.limitsDefault'
+  | 'settings.model.limitsCustom'
+  | 'settings.model.hasKey'
+  | 'settings.model.noKey'
+  | 'settings.model.edit'
+  | 'settings.model.remove'
+  | 'settings.model.removeConfirm'
+  | 'settings.model.saveOk'
+  | 'settings.model.removeOk'
+  | 'settings.model.invalidUrl'
+  | 'settings.model.duplicateName'
+  | 'settings.model.detecting'
+  | 'settings.model.detected'
+  | 'settings.model.detectedApply'
+  | 'settings.model.detectFailed'
+  | 'settings.model.detectEmpty'
+  | 'settings.model.limitsSummary'
   | 'composer.model.addCustom'
   | 'settings.tabGeneral'
   | 'settings.tabModel'
@@ -720,7 +745,7 @@ const zh: Record<MessageKey, string> = {
   // `MODEL_SWITCHED_NOTICE_KEY` in main emits the KEY, the renderer resolves it.
   'chat.notice.modelSwitched': '本轮内容较多，已自动改用另一个模型完成。',
   'chat.err.E_NO_CREDENTIALS':
-    '未配置模型密钥。请在「设置 → 模型」登录，或在「自定义模型」插件配置页填写密钥后重试。',
+    '未配置模型密钥。请到「设置 → 模型」登录，或为自定义模型填写密钥后重试。',
   'chat.err.E_MODEL_NOT_FOUND': '找不到所选模型。请在设置中检查模型配置，或换一个模型。',
   'chat.err.E_NO_RESPONSE': '模型无响应。请检查网络与模型配置后重试。',
   'chat.err.E_MODEL_AUTH': '模型鉴权失败。请检查 API Key 是否有效，或重新登录提供商。',
@@ -928,7 +953,32 @@ const zh: Record<MessageKey, string> = {
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': '当前系统不支持',
   'settings.model': '模型',
-  'settings.model.pluginMissing': '启用「自定义模型」插件后，在这里管理你的模型。',
+  'settings.model.addModel': '添加模型',
+  'settings.model.empty': '还没有自定义模型。点下面的卡片添加一个。',
+  'settings.model.name': '名称',
+  'settings.model.baseUrl': '接口地址',
+  'settings.model.modelId': '模型 ID',
+  'settings.model.apiKey': 'API 密钥',
+  'settings.model.apiKeyHint': '密钥只发到本机主进程，保存后不会回显',
+  'settings.model.contextWindow': '上下文长度',
+  'settings.model.maxTokens': '最大输出 Tokens',
+  'settings.model.limitsDefault': '默认（{value}）',
+  'settings.model.limitsCustom': '自定义',
+  'settings.model.hasKey': '已配置密钥',
+  'settings.model.noKey': '未配置密钥',
+  'settings.model.edit': '编辑',
+  'settings.model.remove': '删除',
+  'settings.model.removeConfirm': '确定删除该自定义模型？',
+  'settings.model.saveOk': '已保存',
+  'settings.model.removeOk': '已删除',
+  'settings.model.invalidUrl': '请输入有效的 HTTP(S) 地址',
+  'settings.model.duplicateName': '自定义模型名称已存在',
+  'settings.model.detecting': '正在探测模型参数…',
+  'settings.model.detected': '已探测：{value}',
+  'settings.model.detectedApply': '填入已探测值',
+  'settings.model.detectFailed': '探测失败：{message}（可手动填写，不影响保存）',
+  'settings.model.detectEmpty': '接口未返回上下文/输出长度',
+  'settings.model.limitsSummary': '{ctx} ctx · {max} max',
   'settings.tabGeneral': '通用',
   'settings.tabModel': '模型',
   'settings.tabAbout': '关于',
@@ -1196,7 +1246,7 @@ const en: Record<MessageKey, string> = {
   // no jargon (see MODEL_SWITCHED_NOTICE_KEY in main).
   'chat.notice.modelSwitched': 'This turn had a lot of content, so it was completed with a different model.',
   'chat.err.E_NO_CREDENTIALS':
-    'Model credentials not configured. Sign in under Settings → Model, or set the key on the Custom Models plugin page.',
+    'Model credentials not configured. Sign in under Settings → Model, or set the key on a custom model.',
   'chat.err.E_MODEL_NOT_FOUND': 'Selected model not found. Check model settings or pick another model.',
   'chat.err.E_NO_RESPONSE': 'No response from the model. Check network and model settings, then retry.',
   'chat.err.E_MODEL_AUTH': 'Model authentication failed. Check your API key or sign in again.',
@@ -1402,7 +1452,32 @@ const en: Record<MessageKey, string> = {
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': 'Not available on this OS',
   'settings.model': 'Model',
-  'settings.model.pluginMissing': 'Enable the "Custom Models" plugin to manage your models here.',
+  'settings.model.addModel': 'Add model',
+  'settings.model.empty': 'No custom models yet. Tap the card below to add one.',
+  'settings.model.name': 'Name',
+  'settings.model.baseUrl': 'Base URL',
+  'settings.model.modelId': 'Model ID',
+  'settings.model.apiKey': 'API key',
+  'settings.model.apiKeyHint': 'The key goes to the local main process only and is never shown again',
+  'settings.model.contextWindow': 'Context length',
+  'settings.model.maxTokens': 'Max output tokens',
+  'settings.model.limitsDefault': 'Default ({value})',
+  'settings.model.limitsCustom': 'Custom',
+  'settings.model.hasKey': 'Key configured',
+  'settings.model.noKey': 'No key',
+  'settings.model.edit': 'Edit',
+  'settings.model.remove': 'Delete',
+  'settings.model.removeConfirm': 'Delete this custom model?',
+  'settings.model.saveOk': 'Saved',
+  'settings.model.removeOk': 'Deleted',
+  'settings.model.invalidUrl': 'Enter a valid HTTP(S) address',
+  'settings.model.duplicateName': 'A custom model with this name already exists',
+  'settings.model.detecting': 'Detecting model limits…',
+  'settings.model.detected': 'Detected: {value}',
+  'settings.model.detectedApply': 'Use detected values',
+  'settings.model.detectFailed': 'Probe failed: {message} (fill it in manually; saving still works)',
+  'settings.model.detectEmpty': 'The endpoint returned no context/output limits',
+  'settings.model.limitsSummary': '{ctx} ctx · {max} max',
   'settings.tabGeneral': 'General',
   'settings.tabModel': 'Model',
   'settings.tabAbout': 'About',

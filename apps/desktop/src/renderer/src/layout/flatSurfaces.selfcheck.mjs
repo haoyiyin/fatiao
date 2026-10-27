@@ -210,8 +210,10 @@ check('(e) .ant-btn-primary sets a transparent background', () => {
 
 /* ── CSS-only from here: the add-provider button this file used to assert on
       lived in ModelAuthSection.tsx, deleted with the host provider console
-      (2026-10-27 provider split). The custom-model page it became lives in the
-      `models` pack, whose own selfcheck owns its markup. ───────────────────── */
+      (2026-10-27 provider split). The custom-model page is now host-rendered
+      (layout/CustomModelsSection.tsx, custom models moved out of the deleted
+      `models` pack 2026-10-27); its markup is owned by
+      customModelsSection.selfcheck.mjs. ───────────────────────────────── */
 
 console.log(`\nflatSurfaces.selfcheck.mjs: ${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

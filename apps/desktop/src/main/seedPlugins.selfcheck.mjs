@@ -51,6 +51,8 @@ const {
   migrateRenamedPluginSlugs,
   seedBundledPlugins,
   LEGACY_SLUG_RENAMES,
+  RETIRED_BUNDLED_SLUGS,
+  retireBundledSlugs,
 } = await import(pathToFileURL(join(HERE, 'seedPlugins.ts')).href)
 
 let failed = 0
@@ -647,6 +649,55 @@ async function main() {
       check('B(iv) second pass is a no-op', JSON.stringify(first) === JSON.stringify(second), JSON.stringify(second))
       check('B(iv) no aside proliferation', !existsSync(join(dr, 'agent', 'plugins', 'agent-bot.pre-migration-2')))
       check('B(iv) user data landed', read(join(dest, 'data', 'agents.json')) === '{"agents":[]}\n')
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── C. retired bundled packs (feature moved into the host) ────────────────
+  // The pack that owned a feature keeps living in `<dataRoot>/agent/plugins`
+  // after the feature moves into the host, and then it competes with the host
+  // for the very tool names / seats the host now owns. retireBundledSlugs must
+  // park it aside and tombstone it, without destroying anything.
+  check('C(0) RETIRED_BUNDLED_SLUGS names models', RETIRED_BUNDLED_SLUGS.has('models'))
+  {
+    const dr = makeRoot()
+    try {
+      const slug = 'models'
+      const dir = join(dr, 'agent', 'plugins', slug)
+      write(join(dir, 'plugin.json'), JSON.stringify({ id: slug, api: 2 }, null, 2))
+      write(join(dir, 'config.json'), '{"keep":"user value"}\n')
+      write(join(dir, 'data', 'notes.json'), '{"mine":true}\n')
+      // A disabled row must be cleared: the pack is gone, not switched off.
+      write(join(dr, 'agent', 'plugins', 'disabled.json'), JSON.stringify([slug], null, 2))
+
+      const parked = retireBundledSlugs(dr)
+      check('C(i) the installed dir is parked aside', parked === 1 && !existsSync(dir))
+      check('C(i) parked dir keeps the user config + data', read(join(dr, 'agent', 'plugins', `${slug}.retired`, 'config.json')) === '{"keep":"user value"}\n'
+        && existsSync(join(dr, 'agent', 'plugins', `${slug}.retired`, 'data', 'notes.json')))
+      const tomb = JSON.parse(read(join(dr, 'agent', 'plugins', 'uninstalled.json')) ?? '[]')
+      check('C(ii) the slug is tombstoned (never re-seeded, never re-imported)', Array.isArray(tomb) && tomb.includes(slug))
+      check('C(ii) the disabled row is cleared', JSON.parse(read(join(dr, 'agent', 'plugins', 'disabled.json')) ?? '[]').length === 0)
+
+      // Idempotent: a steady-state boot parks nothing and does not pile up asides.
+      check('C(iii) second pass parks nothing', retireBundledSlugs(dr) === 0)
+      check('C(iii) no aside proliferation', !existsSync(join(dr, 'agent', 'plugins', `${slug}.retired-2`)))
+
+      // A tombstone left by an earlier boot is not duplicated.
+      const tomb2 = JSON.parse(read(join(dr, 'agent', 'plugins', 'uninstalled.json')) ?? '[]')
+      check('C(iv) tombstone is not duplicated', tomb2.filter((x) => x === slug).length === 1)
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+  {
+    // No dir on disk but the tombstone is missing (user wiped the dir, kept the
+    // profile): the tombstone must still be written, otherwise the next seed or
+    // workshop delivery resurrects the pack.
+    const dr = makeRoot()
+    try {
+      check('C(v) no dir -> still tombstoned, nothing parked', retireBundledSlugs(dr) === 0
+        && JSON.parse(read(join(dr, 'agent', 'plugins', 'uninstalled.json')) ?? '[]').includes('models'))
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }

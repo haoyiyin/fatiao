@@ -13,8 +13,9 @@ import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18
 import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
 import AboutSection from './AboutSection'
+import { CustomModelsSection } from './CustomModelsSection'
 import type { SettingsTabKey } from './settingsNav'
-import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
+import { HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
 
 interface SettingsPanelProps {
   tab: SettingsTabKey
@@ -49,7 +50,6 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
       alive = false
     }
   }, [])
-  const modelTaken = useSlotHasOccupant('settings.model')
   const tabEntries = useSlotEntries('settings.tab')
   const tabStr = tab as string
   const activePluginId = tabStr.startsWith('plugin:') ? tabStr.slice('plugin:'.length) : null
@@ -182,16 +182,10 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
             )}
           </>
         ) : tab === 'model' ? (
-          // 模型页是「自定义模型」插件的页面（2026-10-27 provider-plugin-split）：
-          // 宿主不再有任何内置提供商 UI —— 没有列表、没有登录、没有端点对话框。
-          // 插件没启用时只给一行指引，不再回退到宿主 UI。
-          modelTaken ? (
-            <HostSlotOutlet name="settings.model" />
-          ) : (
-            <div style={{ fontSize: 13, color: 'var(--ft-text-secondary)' }}>
-              {t(locale, 'settings.model.pluginMissing')}
-            </div>
-          )
+          // 模型页由宿主自己渲染（2026-10-27 自定义模型收归宿主）：CRUD 的落盘、
+          // 探测与校验都在 main 的 agent/customModels，页面只是卡片网格。
+          // 没有任何 pack 座位、也没有回退提示 —— 页面永远在。
+          <CustomModelsSection />
         ) : tab === 'evolution' ? (
           <HostSlotOutlet name="shell.main.evolution" />
         ) : (

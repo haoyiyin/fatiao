@@ -202,6 +202,16 @@ const api = {
   // Custom Models
   modelAuthListCustomModels: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:listCustomModels'),
+  modelAuthUpsertCustomModel: (input: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:upsertCustomModel', input),
+  modelAuthRemoveCustomModel: (id: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:removeCustomModel', { id }),
+  modelAuthSetCustomModelKey: (id: string, apiKey: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:setCustomModelKey', { id, apiKey }),
+  modelAuthDetectModelLimits: (q: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:detectModelLimits', q),
+  modelAuthDefaultLimits: (): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:defaultLimits'),
   // Answer for an in-flight OAuth prompt (the host keeps the channel; the
   // provider pack's card listens on `modelAuth:prompt` and answers here).
   modelAuthAnswer: (requestId: string, value: string): Promise<unknown> =>

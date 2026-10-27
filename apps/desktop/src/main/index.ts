@@ -22,6 +22,7 @@ import { registerAutomationIpc } from './automationIpc'
 import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
 import { registerKnowledgeTools, registerSkillTools, registerPluginTools } from './tools'
 import { registerArtifactImportTools } from './tools/artifactImportTools'
+import { registerCustomModelTools } from './agent/customModels/tools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
 import { registerToolsIpc } from './toolsIpc'
@@ -815,6 +816,10 @@ function bootstrap(): void {
     registerSkillTools()
     registerPluginTools()
     registerArtifactImportTools()
+    // models-* agent tools (custom model CRUD): host-owned since the `models`
+    // pack was removed (2026-10-27) — same boot slot the other static host
+    // tool groups are registered in.
+    registerCustomModelTools()
     // #177: 主动消息（proactive）已删除 ⇒ boot 不再 registerProactiveTools()。
     // `agent/proactive/**` 的模块留着当孤儿（不删文件是本轮的产品决定），但没
     // 人注册它的工具、也没人调度它的 tick。

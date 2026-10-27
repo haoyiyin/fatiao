@@ -1,6 +1,6 @@
 # Seats — where a plugin may draw UI
 
-24 seats, all of them declared in `src/main/pluginSeats.ts` and mounted in `slotMap.ts` /
+23 seats, all of them declared in `src/main/pluginSeats.ts` and mounted in `slotMap.ts` /
 `SlotHost.tsx`. Registering an undeclared name throws (`validateClientJs` fails the dry-run), and
 `plugin.list` returns the live list with `where` labels for humans.
 
@@ -35,7 +35,6 @@ ctx.slots.register({ name: 'conversation.input.dock', id: 'my-row', order: 30, r
 | `shell.output` | single | right workspace page | *(none)* — declared, **not wired** by the host today |
 | `shell.output.header` | list | workspace header | *(none)* — not wired |
 | `shell.output.body` | single | workspace body | *(none)* — not wired |
-| `settings.model` | single | Settings ▸ Model page | *(none)* |
 | `settings.tab` | list | extra Settings tab | *(none)*; filtered by `id` |
 | `plugin.config` | list | the plugin's own config page | *(none)*; **`id` must equal the slug** |
 | `conversation.approval.dialog` | single | approval dialog | *(none)* |

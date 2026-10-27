@@ -1352,14 +1352,16 @@ check(
   cfgPage.includes('pluginsSetConfig') && !/pluginsSetConfig[\s\S]{0,80}kind === 'factory'/.test(cfgPage),
   'PluginConfigPage keeps user pluginsSetConfig save path (no factory-only setConfig)',
 )
-// provider-plugin-split: the host's builtin-provider UI (provider list + login)
-// is DELETED, so the settings 模型 tab must render only the `settings.model`
-// pack seat — no host provider list can reappear next to the custom-model page.
+// custom-models-to-host (2026-10-27): the 模型 tab is host-rendered now — the
+// `models` pack and its `settings.model` seat are deleted, so the page must not
+// depend on any pack occupant (no `pluginMissing` fallback) and no seat
+// reference may survive. The host builtin-provider UI stays gone too.
 const settingsPanelSrc = fs.readFileSync('./apps/desktop/src/renderer/src/layout/SettingsPanel.tsx', 'utf-8')
 check(
   !settingsPanelSrc.includes('ModelAuthSection') &&
-    settingsPanelSrc.includes('<HostSlotOutlet name="settings.model" />'),
-  'SettingsPanel 模型 tab renders only the settings.model seat (no host provider list)',
+    settingsPanelSrc.includes('<CustomModelsSection />') &&
+    !settingsPanelSrc.includes('settings.model'),
+  'SettingsPanel 模型 tab renders the host CustomModelsSection (no settings.model seat, no host provider list)',
 )
 const shell = fs.readFileSync('./apps/desktop/src/renderer/src/layout/AppShell.tsx', 'utf-8')
 check(shell.includes('requestComposerFill') && shell.includes('plugins.createTemplate'), 'AppShell fills create template')
@@ -1697,8 +1699,8 @@ rmSync(importRoot, { recursive: true, force: true })
   )
   // non-tombstoned sibling seed pack still installs.
   check(
-    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'models', 'plugin.json')),
-    'P1b seedBundledPlugins still installs non-tombstoned models',
+    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'ask', 'plugin.json')),
+    'P1b seedBundledPlugins still installs non-tombstoned ask',
   )
 
   rmSync(factoryRoot, { recursive: true, force: true })

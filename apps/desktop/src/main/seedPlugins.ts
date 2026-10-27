@@ -347,6 +347,15 @@ function uniqueAsidePath(dst: string): string {
   return `${base}-${n}`
 }
 
+/** Same collision ladder, caller-chosen suffix (`.retired` etc.). */
+function uniqueAsidePathWithSuffix(dst: string, suffix: string): string {
+  const base = `${dst}${suffix}`
+  if (!existsSync(base)) return base
+  let n = 2
+  while (existsSync(`${base}-${n}`)) n++
+  return `${base}-${n}`
+}
+
 /**
  * Merge-moves a legacy store into the pack's data dir. The rule:
  *   * destination missing        → move it across (rename)
@@ -449,6 +458,25 @@ export const LEGACY_SLUG_RENAMES: Readonly<Record<string, string>> = {
   prompt: 'soul',
   'agent-bot': 'agents',
 }
+
+/**
+ * Slugs whose FEATURE moved into the host and whose pack therefore must not keep
+ * running on an old install. `models` is the first one: 2026-10-27 the
+ * custom-model CRUD, its IPC and its three agent tools moved to
+ * `src/main/agent/customModels/`, the renderer page became
+ * `layout/CustomModelsSection.tsx`, and the `settings.model` seat was deleted.
+ *
+ * Deleting the pack from `resources/plugins/` only stops NEW installs. A user
+ * who already ran a build with the pack on disk keeps a seeded copy under
+ * `<dataRoot>/agent/plugins/models`, which then (a) registers the same
+ * `models-list`/`models-add`/`models-remove` tool names the host now owns, and
+ * (b) keeps an enabled row in the plugin list for a feature the UI no longer
+ * routes to. So a retired slug is BOTH tombstoned (never re-seeded, even if a
+ * lingering workshop subscription delivers it again) and its installed dir is
+ * parked aside, never deleted — the user's `config.json`/`data/` ride along and
+ * nothing is destroyed.
+ */
+export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set(['models'])
 
 /**
  * Renames whose legacy dir keeps live user data INSIDE the pack dir: the
@@ -613,8 +641,73 @@ export function migrateRenamedPluginSlugs(dataRoot: string): Set<string> {
   return migrated
 }
 
+/**
+ * Park and tombstone every retired bundled pack (see RETIRED_BUNDLED_SLUGS).
+ *
+ * Runs FIRST in seedBundledPlugins: the tombstone must be on disk before the
+ * seed loop reads it, so the pack is neither refreshed nor left loadable on
+ * this very boot. The installed dir is renamed aside (`<slug>.retired[-N]`),
+ * never deleted — an old install's config.json / data/ survive for the user and
+ * for support. Idempotent: no dir on disk and the tombstone already present is
+ * a no-op.
+ *
+ * @returns number of pack dirs parked by THIS call (0 on a steady-state boot).
+ */
+export function retireBundledSlugs(dataRoot: string): number {
+  const root = pluginsRoot(dataRoot)
+  let parked = 0
+  for (const slug of RETIRED_BUNDLED_SLUGS) {
+    // 1) Tombstone first: gates the seed loop below AND the workshop sync, so a
+    //    lingering Steam subscription cannot re-import the pack either.
+    try {
+      const tombPath = join(root, 'uninstalled.json')
+      let slugs: string[] = []
+      try {
+        const raw = JSON.parse(readFileSync(tombPath, 'utf-8')) as unknown
+        if (Array.isArray(raw)) slugs = raw.filter((x): x is string => typeof x === 'string')
+      } catch {
+        slugs = []
+      }
+      if (!slugs.includes(slug)) {
+        mkdirSync(root, { recursive: true })
+        writeFileSync(tombPath, JSON.stringify([...slugs, slug], null, 2), 'utf-8')
+      }
+    } catch {
+      /* best-effort: a locked tombstone is retried next boot */
+    }
+    // 2) A retired pack must not keep a disabled row either — it is gone, not
+    //    switched off. (Its tombstone is what keeps it gone.)
+    try {
+      const disPath = join(root, 'disabled.json')
+      const raw = JSON.parse(readFileSync(disPath, 'utf-8')) as unknown
+      if (Array.isArray(raw) && raw.includes(slug)) {
+        writeFileSync(disPath, JSON.stringify(raw.filter((x) => x !== slug), null, 2), 'utf-8')
+      }
+    } catch {
+      /* no disabled.json or unreadable — nothing to clear */
+    }
+    // 3) Park the installed dir aside so it stops loading this boot.
+    const dir = join(root, slug)
+    if (!existsSync(dir) || !existsSync(join(dir, 'plugin.json'))) continue
+    try {
+      renameSync(dir, uniqueAsidePathWithSuffix(dir, '.retired'))
+      parked++
+    } catch {
+      /* Locked (Windows EBUSY): the tombstone already gates re-seed; retry next boot. */
+    }
+  }
+  return parked
+}
+
 export function seedBundledPlugins(dataRoot: string): void {
-  // Old-install slug renames run FIRST, before tombstones are read, so the
+  // Retired packs are parked + tombstoned before ANY other seed step, so the
+  // pack that lost its feature to the host cannot load on this boot either.
+  try {
+    retireBundledSlugs(dataRoot)
+  } catch {
+    /* best-effort; the tombstone write inside is already guarded */
+  }
+  // Old-install slug renames run NEXT, before tombstones are read, so the
   // still-under-the-old-slug rows are mapped and gate the new slug this pass.
   const migrated = migrateRenamedPluginSlugs(dataRoot)
   const seedRoot = findPluginSeedRoot()

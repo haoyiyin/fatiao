@@ -109,24 +109,27 @@ check(classifyReplica('cancelled').code === 'E_CANCELLED', 'cancelled unchanged'
 check(classifyReplica('').code === 'E_CANCELLED', 'empty unchanged')
 
 // ── E-copy: E_NO_CREDENTIALS must name BOTH real key locations ──
-// Built-in providers sign in under Settings → Model; custom models + their keys
-// live on the models PLUGIN config page. The old copy only pointed at Settings,
-// which sent custom-model users to the wrong screen.
+// Built-in providers and custom models now BOTH live under Settings → Model
+// (the models pack was deleted 2026-10-27 and its CRUD moved into the host), so
+// the copy names one screen and must never point at a plugin page again.
 const noCredStart = src.indexOf('E_NO_CREDENTIALS:', src.indexOf('const FRIENDLY_ZH'))
 const noCredSlice = src.slice(noCredStart, src.indexOf('E_MODEL_NOT_FOUND', noCredStart))
 check(noCredSlice.includes('设置 → 模型'), 'E_NO_CREDENTIALS copy still names Settings → Model (built-in login)')
 check(
-  noCredSlice.includes('自定义模型') && noCredSlice.includes('插件'),
-  'E_NO_CREDENTIALS copy names the custom-model plugin page',
+  noCredSlice.includes('自定义模型') && !noCredSlice.includes('插件'),
+  'E_NO_CREDENTIALS copy names custom models without a plugin page',
 )
 const i18nSrc = readFileSync(join(here, '..', '..', 'renderer', 'src', 'i18n', 'i18n.ts'), 'utf8')
 const noCredCopies = [...i18nSrc.matchAll(/'chat\.err\.E_NO_CREDENTIALS':\s*\n?\s*'([^']*)'/g)].map((m) => m[1])
 check(noCredCopies.length === 2, 'i18n has zh + en copies of chat.err.E_NO_CREDENTIALS')
 check(
-  noCredCopies[0].includes('设置 → 模型') && noCredCopies[0].includes('自定义模型'),
-  'zh UI copy names both key locations',
+  noCredCopies[0].includes('设置 → 模型') && noCredCopies[0].includes('自定义模型') && !noCredCopies[0].includes('插件'),
+  'zh UI copy names both key locations on one screen (no plugin page)',
 )
-check(/Custom Models plugin page/.test(noCredCopies[1]), 'en UI copy names the Custom Models plugin page')
+check(
+  /custom model/i.test(noCredCopies[1]) && !/plugin page/i.test(noCredCopies[1]),
+  'en UI copy names the custom model without a plugin page',
+)
 
 // ── E-copy: E_MODEL_ERROR must not blame credentials; zh UI copy == FRIENDLY_ZH ──
 // The catch-all copy reaches users when the model stream fails for any

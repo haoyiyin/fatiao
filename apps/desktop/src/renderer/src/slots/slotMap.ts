@@ -1,5 +1,5 @@
 /**
- * SlotMap — 24 open seats. No 50+ pre-declared holes.
+ * SlotMap — 23 open seats. No 50+ pre-declared holes.
  * Registering an undeclared name still throws (fail-closed).
  */
 import type { ReactNode } from 'react'
@@ -51,7 +51,6 @@ declare module './vendor/index.ts' {
     'shell.output': { kind: 'single'; scope: 'session' }
     'shell.output.header': { kind: 'list'; scope: 'session' }
     'shell.output.body': { kind: 'single'; scope: 'session' }
-    'settings.model': { kind: 'single'; scope: 'root' }
     'settings.tab': { kind: 'list'; scope: 'root' }
     'plugin.config': { kind: 'list'; scope: 'root' }
     'conversation.approval.dialog': { kind: 'single'; scope: 'root' }

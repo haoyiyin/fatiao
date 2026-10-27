@@ -8,7 +8,6 @@ export type PaneName =
   | 'composer'
   | 'knowledge'
   | 'automation'
-  | 'settings.model'
 
 const owners = new Map<PaneName, string>()
 

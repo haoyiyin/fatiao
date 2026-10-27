@@ -16,7 +16,7 @@ export type AgentErrorCode =
 
 const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   E_NO_CREDENTIALS:
-    '未配置模型密钥。请在「设置 → 模型」登录，或在「自定义模型」插件配置页填写密钥后重试。',
+    '未配置模型密钥。请到「设置 → 模型」登录，或为自定义模型填写密钥后重试。',
   E_MODEL_NOT_FOUND: '找不到所选模型。请在设置中检查模型配置，或换一个模型。',
   E_NO_RESPONSE: '模型无响应。请检查网络与模型配置后重试。',
   E_MODEL_AUTH: '模型鉴权失败。请检查 API Key 是否有效，或重新登录提供商。',
