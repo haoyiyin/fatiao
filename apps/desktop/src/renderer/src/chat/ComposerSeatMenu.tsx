@@ -8,6 +8,7 @@ import {
 import { Button, Popover } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
+import { pickLocalizedText } from '../i18n/localizedText'
 import { getSlotCore, HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
 
 /**
@@ -47,6 +48,44 @@ import { getSlotCore, HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
  * (model/right), so listing them here would be a second, redundant entry point.
  */
 const SEATS = [{ seat: 'conversation.input.left' }] as const
+
+/**
+ * slug → the plugin's own display name, resolved once per app run.
+ *
+ * The row's name must be the PLUGIN's name (「语音输入」), not its slug. The slot
+ * entry carries no name, `pluginsList` does (`name`/`nameEn`, plus a pack's own
+ * `locales.json` overlay), so it is read here and folded through the same
+ * `pickLocalizedText` the plugins page uses. Fail-open on an IPC error: the caller
+ * falls back to the slug, which is still identifiable.
+ */
+function usePluginNames(locale: string): Record<string, string> {
+  const [names, setNames] = useState<Record<string, string>>({})
+  useEffect(() => {
+    let alive = true
+    void (async () => {
+      try {
+        const raw = (await window.api.pluginsList()) as {
+          ok?: boolean
+          value?: { slug?: string; name?: string; nameEn?: string }[]
+        }
+        const rows = Array.isArray(raw?.value) ? raw.value : []
+        const out: Record<string, string> = {}
+        for (const row of rows) {
+          if (!row?.slug) continue
+          const name = pickLocalizedText(locale, row.name, row.nameEn)
+          if (name) out[row.slug] = name
+        }
+        if (alive) setNames(out)
+      } catch {
+        // keep {}: rows fall back to the slug
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [locale])
+  return names
+}
 
 /** The panel's own DOM hook — the outside-click guard matches on this class. */
 const PANEL_CLASS = 'ft-composer-seatmenu-panel'
@@ -93,6 +132,7 @@ export function ComposerSeatMenu({
   // are filtered afterwards, so a seat without occupants renders no section at all.
   const left = useSlotEntries('conversation.input.left')
   const leftSlugs = seatSlugs(SEATS[0].seat)
+  const pluginNames = usePluginNames(locale)
 
   const sections: SeatSection[] = [
     {
@@ -161,7 +201,7 @@ export function ComposerSeatMenu({
                 // user presses, and an antd icon saying "voice input" next to a real
                 // mic button only made two identical promises. `options.label` is the
                 // plugin's own name for itself and wins; the slug is the fallback.
-                const name = entry.label ?? entry.slug ?? entry.id
+                const name = entry.label ?? pluginNames[entry.slug] ?? entry.slug ?? entry.id
                 return (
                   <div
                     className="ft-composer-seatmenu-row"

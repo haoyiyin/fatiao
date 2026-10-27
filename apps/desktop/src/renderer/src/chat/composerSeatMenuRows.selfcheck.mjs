@@ -327,6 +327,43 @@ await check('the row is named by the plugin (label, else registrant slug) — ne
   dispose()
 })
 
+// ── (1d) the row shows the plugin's OWN name from pluginsList ─────────────
+await check('the row shows the plugin name from pluginsList, not the slug', async () => {
+  const stub = window.api
+  window.api = new Proxy({}, {
+    get: (_t, key) => {
+      if (key === 'platform') return 'linux'
+      if (key === 'pluginsList') {
+        return async () => ({
+          ok: true,
+          value: [{ slug: 'voice-input', name: '语音输入', nameEn: 'Voice Input' }],
+        })
+      }
+      return async () => ({ ok: true, value: [] })
+    },
+  })
+  const dispose = registerSeat('mic', function Mic() {
+    return null
+  }, { registrant: 'voice-input' })
+  try {
+    await mountAndOpen()
+    // The names come from an async IPC; the panel is already open by then and the
+    // row must repaint with the name (no reopen, no remount).
+    await act(() => settle(150))
+    // Query inside the NEWEST panel: earlier mounts keep their own open panel in
+    // the DOM, and `rowOf` would hand back theirs (rendered before the stub).
+    const row = lastPanelOf()?.querySelector('.ft-composer-seatmenu-row[data-entry="mic"]') ?? null
+    if (row === null) throw new Error('no row for the voice-input mic')
+    const label = row.querySelector('.ft-composer-seatmenu-row-label')
+    if (label?.textContent.trim() !== 'Voice Input') {
+      throw new Error(`the row must read the plugin's en name, found ${JSON.stringify(label?.textContent)}`)
+    }
+  } finally {
+    dispose()
+    window.api = stub
+  }
+})
+
 // ── (2) occupant registered AFTER the panel is already open ───────────────
 // The real load order: the composer (and therefore the panel) mounts long before
 // an async plugin half finishes registering. This is the prong the wrong

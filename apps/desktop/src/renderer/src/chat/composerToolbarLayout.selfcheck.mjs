@@ -610,7 +610,10 @@ function seatMenuShape(src) {
   need(!/ft-composer-seatmenu-row-icon/.test(src), 'the row grew a host glyph again (the control is the icon)')
   need(!/ft-composer-seatmenu-head/.test(src), 'the panel head (title + close) came back')
   need(!/CloseOutlined/.test(src), 'the panel close button came back')
-  need(/const name = entry\.label \?\? entry\.slug \?\? entry\.id/.test(src), 'the row name must fall back label → slug → id')
+  need(
+    /const name = entry\.label \?\? pluginNames\[entry\.slug\] \?\? entry\.slug \?\? entry\.id/.test(src),
+    'the row name must fall back label → pluginsList name → slug → id',
+  )
 
   // Empty state + dialog semantics + the seat labels.
   need(/ft-composer-seatmenu-empty/.test(src), 'the panel lost its empty state')
