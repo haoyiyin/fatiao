@@ -349,6 +349,16 @@ try {
     code.includes('no_repeat_ngram_size: 3'))
   check('client.js routes the transcript through polishAndCommit',
     code.includes('await polishAndCommit('))
+  // Only a long dictation earns an LLM polish: the call costs 11-27s against an
+  // auto-routed model, versus ~4s of local transcription.
+  check('client.js defines the 10s polish threshold',
+    /const POLISH_MIN_SECONDS = 10\b/.test(code))
+  check('client.js measures the capture against the threshold',
+    code.includes('audioBuffer.duration >= POLISH_MIN_SECONDS'))
+  check('client.js skips polish on a short clip at both call sites',
+    (code.match(/, !longEnough\)/g) || []).length === 2)
+  check('client.js skips the LLM when asked, keeping the collapse gates',
+    /if \(!skipPolish && ctx\.host[\s\S]{0,120}setPhase\('polishing'\)/.test(code))
   check('client.js asks the pack service (ctx.host.call polish)',
     code.includes("ctx.host.call('polish'"))
   check('client.js falls back to the raw transcript when polish fails',

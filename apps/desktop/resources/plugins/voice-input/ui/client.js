@@ -127,6 +127,11 @@ return (ctx) => {
   // (measured peak 2e-34 on a Mac where an ssh-launched app got a silent audio
   // stream). Whisper answers silence with its YouTube-credits hallucination, so
   // the gate belongs BEFORE the model, not in its output.
+  // Polish only pays for itself on a long dictation: a one-shot LLM call costs
+  // 11-27s against the user's auto-routed model, which dwarfs the 4s of local
+  // transcription. Short clips go in as transcribed.
+  const POLISH_MIN_SECONDS = 10
+
   // <voice-silence>
   function isSilentAudio(samples) {
     if (!samples || !samples.length) return true
@@ -693,7 +698,7 @@ return (ctx) => {
     // the first capture now builds it, and ensureEngine reports a missing model
     // once instead of failing on every mount.
 
-    async function polishAndCommit(raw) {
+    async function polishAndCommit(raw, skipPolish) {
       let text = collapseRepeated(raw)
       if (isCreditsHallucination(text)) text = ''
       if (!text) {
@@ -701,7 +706,7 @@ return (ctx) => {
         setPhase('idle')
         return null
       }
-      if (ctx.host && typeof ctx.host.call === 'function') {
+      if (!skipPolish && ctx.host && typeof ctx.host.call === 'function') {
         setPhase('polishing')
         try {
           const out = await ctx.host.call('polish', { text: text })
@@ -807,11 +812,12 @@ return (ctx) => {
               setPhase('idle')
               return
             }
+            const longEnough = audioBuffer.duration >= POLISH_MIN_SECONDS
             if (currentModel === 'cloud') {
               const cloudText = await transcribeCloud(audio)
               if (!cloudText) return
               if (disposed || sessionDiscard) return
-              const text = await polishAndCommit(cloudText)
+              const text = await polishAndCommit(cloudText, !longEnough)
               if (text === null) return
               return
             }
@@ -829,7 +835,7 @@ return (ctx) => {
               no_repeat_ngram_size: 3,
             })
             console.warn('[voice-input] transcribe result', JSON.stringify(out && out.text ? String(out.text).slice(0, 80) : null))
-            const text = await polishAndCommit(out && out.text ? String(out.text) : '')
+            const text = await polishAndCommit(out && out.text ? String(out.text) : '', !longEnough)
             if (text === null) return
           } catch (e) {
             if (!disposed) {
