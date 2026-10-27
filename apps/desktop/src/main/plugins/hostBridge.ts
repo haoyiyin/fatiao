@@ -295,6 +295,16 @@ export async function requireHostModule(id: string, slug = 'host'): Promise<any>
 //                       index: it rewrites that row only, broadcasts
 //                       session:changed and writes a title ui-event. Unknown /
 //                       deleted ids answer {ok:false} and are never created.
+//   saveProviderKey   — write/clear the caller's OWN `plugin_<slug>` api key in
+//                       the OS-encrypted credential store (slug-bound; a pack can
+//                       never read a key back out).
+//   providerKeyStatus — "does my provider have a key?" boolean only (slug-bound).
+//   providerOAuthLogin  — run the BUILTIN OAuth flow for the caller's provider:
+//                       `plugin_<slug>` for a normal pack, or a builtin id when an
+//                       enabled pack adopts it (provider.json.providerId).
+//                       Cancellable from the card via providerOAuthCancel.
+//   providerOAuthLogout — drop that credential + refresh every model list.
+//   providerOAuthCancel — abort the in-flight login (for the card's Cancel button).
 // The list stays minimal, but it is not closed: a shipped pack with a concrete
 // need (setSessionTitle, for the agent-bot channel titles) adds a reviewed
 // entry rather than hiding the write inside the pack.
@@ -306,9 +316,16 @@ type HostServiceFn = (args: unknown, callerSlug?: string) => unknown | Promise<u
 // #166: saveProviderKey / providerKeyStatus — the models pack no longer writes
 // agent/auth.json plaintext; the host owns the OS-level sealed store. Two names
 // (not three) keeps the surface minimal: removal rides on clear:true.
+// provider-plugin-split: providerOAuthLogin / providerOAuthLogout /
+// providerOAuthCancel — a provider pack's card drives the BUILTIN OAuth flow
+// (`rt.login`/`rt.logout`) through the host; the interaction reuses the existing
+// modelAuth:event / modelAuth:prompt window channels. The pack never sees a token.
+// saveProviderKey / providerKeyStatus / providerOAuth* are SLUG-BOUND: a pack may
+// only touch `plugin_<its own slug>` (and a builtin id only when an enabled pack
+// adopts it via provider.json.providerId).
 // The allowlist stays ONE LINE per name on purpose: packPiExtensions.selfcheck's
 // S14 assertions match `HOST_SERVICE_ALLOWLIST[^\n]*'<name>'`.
-const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval', 'setSessionTitle', 'saveProviderKey', 'providerKeyStatus'] as const
+const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval', 'setSessionTitle', 'saveProviderKey', 'providerKeyStatus', 'providerOAuthLogin', 'providerOAuthLogout', 'providerOAuthCancel'] as const
 const hostServices = new Map<string, HostServiceFn>()
 
 // ── LLM host-service guard (runaway spend, TASK C) ──

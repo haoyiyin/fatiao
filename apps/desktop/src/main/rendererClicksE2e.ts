@@ -687,11 +687,14 @@ async function composerScenario(win: BrowserWindow, empty: boolean): Promise<voi
     const content = last && last.querySelector('.ant-select-item-option-content');
     return { count: rows.length, text: last ? (content ? content.textContent : last.textContent) : null };
   })()`)
-  const labelOk = info.text === '添加大模型' || info.text === 'Add model'
+  // The add row's label is `composer.model.addCustom` (「添加自定义模型」/「Add
+  // custom model」) — the Settings→模型 page it jumps to is the custom-model page
+  // only, so the row must not advertise "builtin providers" any more.
+  const labelOk = info.text === '添加自定义模型' || info.text === 'Add custom model'
   record(
     `composer.lastRowLabel.${tag}`,
     labelOk,
-    `rows=${info.count} last=${JSON.stringify(info.text)} (expect 添加大模型 / Add model)`,
+    `rows=${info.count} last=${JSON.stringify(info.text)} (expect 添加自定义模型 / Add custom model)`,
   )
 
   // Clicking the last row must route to Settings→Model. The composer only fires

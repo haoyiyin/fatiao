@@ -84,38 +84,53 @@ export function interpolateProviderBaseUrl(
 export function toPluginProviderConfig(
   provider: {
     baseUrl: string
-    models: Array<{ id: string; name?: string; contextWindow?: number; maxTokens?: number }>
+    api?: string
+    authHeader?: boolean
+    models: Array<{
+      id: string
+      name?: string
+      contextWindow?: number
+      maxTokens?: number
+      api?: string
+      reasoning?: boolean
+    }>
   },
   headers: Record<string, string>,
   displayName?: string,
 ): {
   name?: string
   baseUrl: string
-  api: 'openai-completions'
+  /** Provider-level default; a model's own `api` wins over it. */
+  api: string
   headers: Record<string, string>
-  authHeader: true
+  authHeader: boolean
   models: Array<{
     id: string
     name: string
-    api: 'openai-completions'
-    reasoning: false
+    api: string
+    reasoning: boolean
     input: ['text', 'image']
     cost: { input: 0; output: 0; cacheRead: 0; cacheWrite: 0 }
     contextWindow?: number
     maxTokens?: number
   }>
 } {
+  // `api` / model `api` were range-checked at validation time
+  // (pluginsStore.validateProviderJson, against SUPPORTED_MODEL_APIS), so this
+  // never falls back on an unknown protocol — a wrong wire api must fail at
+  // load, not be silently rewritten to openai-completions.
+  const providerApi = provider.api ?? 'openai-completions'
   return {
     ...(displayName !== undefined && displayName.length > 0 ? { name: displayName } : {}),
     baseUrl: provider.baseUrl,
-    api: 'openai-completions',
+    api: providerApi,
     headers,
-    authHeader: true,
+    authHeader: provider.authHeader ?? true,
     models: provider.models.map((m) => ({
       id: m.id,
       name: m.name ?? m.id,
-      api: 'openai-completions',
-      reasoning: false,
+      api: m.api ?? providerApi,
+      reasoning: m.reasoning ?? false,
       input: ['text', 'image'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       ...(m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),

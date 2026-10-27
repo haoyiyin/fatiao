@@ -155,6 +155,73 @@ check(
   )
 }
 
+// ── wire-api / authHeader / reasoning wiring (provider-plugin-split §3.2) ──
+// Hardcoding `openai-completions` made anthropic/google/mistral packs fail at
+// REQUEST time, not at load time. These four cases are the contract.
+{
+  // provider-level api is the default for every model
+  const cfg = toPluginProviderConfig(
+    {
+      baseUrl: 'https://api.anthropic.com',
+      api: 'anthropic-messages',
+      models: [{ id: 'claude-sonnet-5' }, { id: 'claude-haiku-4-5' }],
+    },
+    {},
+  )
+  check(
+    'provider-level api becomes cfg.api AND the per-model default',
+    cfg.api === 'anthropic-messages' && cfg.models.every((m) => m.api === 'anthropic-messages'),
+  )
+}
+{
+  // per-model api WINS over the provider-level one
+  const cfg = toPluginProviderConfig(
+    {
+      baseUrl: 'https://api.x.ai/v1',
+      api: 'openai-completions',
+      models: [{ id: 'grok-4.5', api: 'openai-responses' }, { id: 'grok-4.3' }],
+    },
+    {},
+  )
+  check(
+    'per-model api overrides the provider-level api',
+    cfg.api === 'openai-completions' &&
+      cfg.models[0].api === 'openai-responses' &&
+      cfg.models[1].api === 'openai-completions',
+  )
+}
+{
+  const cfg = toPluginProviderConfig(
+    { baseUrl: 'https://api.example.com/v1', authHeader: false, models: [{ id: 'm' }] },
+    {},
+  )
+  check('authHeader:false reaches the provider config', cfg.authHeader === false)
+  const dflt = toPluginProviderConfig({ baseUrl: 'https://api.example.com/v1', models: [{ id: 'm' }] }, {})
+  check('authHeader absent defaults to true', dflt.authHeader === true)
+}
+{
+  const cfg = toPluginProviderConfig(
+    { baseUrl: 'https://api.example.com/v1', models: [{ id: 'm', reasoning: true }, { id: 'n' }] },
+    {},
+  )
+  check(
+    'reasoning:true is per model, default false',
+    cfg.models[0].reasoning === true && cfg.models[1].reasoning === false,
+  )
+}
+{
+  // No silent fallback on an unknown protocol: whatever the caller passes is
+  // passed through, and unknown ids are rejected at validation time instead.
+  const cfg = toPluginProviderConfig(
+    { baseUrl: 'https://api.example.com/v1', api: 'mistral-conversations', models: [{ id: 'm' }] },
+    {},
+  )
+  check(
+    'a non-openai protocol is not rewritten to openai-completions',
+    cfg.api === 'mistral-conversations' && cfg.models[0].api === 'mistral-conversations',
+  )
+}
+
 console.log(`\n${passed} passed, ${failed} failed (behavior)`)
 
 // ── SOURCE GREPS (integration wiring; do NOT import modelAuth) ──
@@ -196,9 +263,93 @@ grepCheck('sandbox worker runs plugin-provider DNS validation', 'apps/desktop/sr
 grepCheck('modelAuth always validates plugin-provider DNS', 'apps/desktop/src/main/agent/modelAuth.ts', [
   'await assertResolvedIp(urlCheck.url.hostname)',
 ])
-grepCheck('modelAuth persistApiKey guards plugin_', 'apps/desktop/src/main/agent/modelAuth.ts', [
-  "startsWith('plugin_')",
+// provider-plugin-split §3.4: persistApiKey no longer refuses `plugin_*`
+// wholesale — the slug-bound guard lives at the host-service boundary
+// (providerKeyHost.pluginIdRefusal), and a provider pack's key MUST reach the
+// same sealed store the runtimes read. Pin both halves.
+grepCheck('modelAuth persistApiKey no longer throws for plugin_', 'apps/desktop/src/main/agent/modelAuth.ts', [
+  'agent/credentials/providerKeyHost.ts#pluginIdRefusal',
 ])
+check(
+  'modelAuth persistApiKey has no plugin_ refusal left',
+  (() => {
+    const src = readFileSync(joinPath(process.cwd(), 'apps/desktop/src/main/agent/modelAuth.ts'), 'utf-8')
+    const body = /export async function persistApiKey[\s\S]*?\n}/.exec(src)
+    if (!body) return false
+    // The explanatory comment is allowed to name plugin_*; the CODE is not.
+    const code = body[0].replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    return !/plugin_/.test(code)
+  })(),
+)
+grepCheck('providerKeyHost owns the slug-bound plugin_ guard', 'apps/desktop/src/main/agent/credentials/providerKeyHost.ts', [
+  'export function pluginIdRefusal',
+  'plugin providers may only write their own key',
+])
+grepCheck('pluginRuntime forwards the caller slug to both key services', 'apps/desktop/src/main/pluginRuntime.ts', [
+  "provideHostService('saveProviderKey', async (args, callerSlug)",
+  "provideHostService('providerKeyStatus', async (args, callerSlug)",
+  'saveProviderKey(args, callerSlug)',
+  'providerKeyStatus(args, callerSlug)',
+])
+grepCheck('pluginRuntime registers the three provider-OAuth services', 'apps/desktop/src/main/pluginRuntime.ts', [
+  "provideHostService('providerOAuthLogin'",
+  "provideHostService('providerOAuthLogout'",
+  "provideHostService('providerOAuthCancel'",
+])
+grepCheck('hostBridge allows the three provider-OAuth services', 'apps/desktop/src/main/plugins/hostBridge.ts', [
+  "'providerOAuthLogin'",
+  "'providerOAuthLogout'",
+  "'providerOAuthCancel'",
+])
+grepCheck('modelAuth skips adopted packs before the URL/DNS checks', 'apps/desktop/src/main/agent/modelAuth.ts', [
+  'if (provider.providerId) continue',
+])
+grepCheck('modelAuth resolves provider.oauth into ExtensionOAuthConfig', 'apps/desktop/src/main/agent/modelAuth.ts', [
+  'resolvePluginOAuth',
+  'refreshToken:',
+  'getApiKey:',
+])
+grepCheck('modelAuth reads the sealed key before the config-key option', 'apps/desktop/src/main/agent/modelAuth.ts', [
+  'readStoredKey(root, row.id)',
+])
+// §3.6 deleted the builtin-provider IPC. `modelAuth:answer` is the ONE channel
+// kept, because providerOAuthLogin blocks on the builtin OAuth flows' prompts
+// (openai-codex asks for the login method). It now lives with the pending
+// registry, not with the IPC file's dead login state.
+grepCheck('modelAuthIpc no longer owns the deleted login/azure channels', 'apps/desktop/src/main/agent/modelAuthIpc.ts', [
+  'registerAuthPromptAnswerIpc()',
+])
+check(
+  'the four deleted IPC channels are gone',
+  (() => {
+    const src = readFileSync(joinPath(process.cwd(), 'apps/desktop/src/main/agent/modelAuthIpc.ts'), 'utf-8')
+    return ['modelAuth:login', 'modelAuth:logout', 'modelAuth:setAzureEndpoint', 'modelAuth:cancelLogin'].every(
+      (ch) => !src.includes(`'${ch}'`),
+    )
+  })(),
+)
+grepCheck('modelAuthInteraction owns the answer channel + pending registry', 'apps/desktop/src/main/agent/modelAuthInteraction.ts', [
+  "ipcMain.handle('modelAuth:answer'",
+  'export function registerAuthPromptAnswerIpc',
+  'export function createAuthInteraction',
+  'const pendingPrompts = new Map',
+])
+grepCheck('modelAuthInteraction drives rt.login/rt.logout for oauth', 'apps/desktop/src/main/agent/modelAuthInteraction.ts', [
+  "runtime.login(providerId, 'oauth'",
+  'runtime.logout(providerId)',
+  'activeAbortController.abort()',
+])
+check(
+  'modelAuth key precedence: sealed store → static apiKey → config-key',
+  (() => {
+    const src = readFileSync(joinPath(process.cwd(), 'apps/desktop/src/main/agent/modelAuth.ts'), 'utf-8')
+    const loop = src.slice(src.indexOf('for (const row of toRegister)'))
+    const sealed = loop.indexOf('readStoredKey(root, row.id)')
+    const staticKey = loop.indexOf('row.provider.apiKey')
+    const cfgKey = loop.indexOf('row.provider.apiKeyConfigKey')
+    return sealed !== -1 && staticKey !== -1 && cfgKey !== -1 && sealed < staticKey && staticKey < cfgKey
+  })(),
+)
 grepCheck('modelAuth custom_* gated by ModelPort', 'apps/desktop/src/main/agent/modelAuth.ts', [
   'customModelsAllowed',
   'registerModelProvider',

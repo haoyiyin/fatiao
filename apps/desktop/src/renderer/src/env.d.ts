@@ -156,18 +156,12 @@ automationPing: () => Promise<unknown>
       keep?: { providerId: string; modelId: string },
     ) => Promise<unknown>
     modelAuthSetDefaultModel: (providerId: string, modelId: string) => Promise<unknown>
-    modelAuthLogin: (params: { providerId: string; type: 'api_key' | 'oauth'; apiKey?: string }) => Promise<unknown>
-    modelAuthLogout: (providerId: string) => Promise<unknown>
-    modelAuthAnswer: (requestId: string, value: string) => Promise<unknown>
-    modelAuthCancelLogin: () => Promise<unknown>
-    /** Endpoint-class provider (`providersUserEndpoint`, azure today). `endpoint: ''` clears. */
-    modelAuthSetAzureEndpoint: (params: {
-      endpoint: string
-      deploymentMap?: string
-      apiVersion?: string
-    }) => Promise<unknown>
+    // Login / logout / endpoint / prompt answering are gone from the host: each
+    // provider pack's own card drives them through its backend services. The
+    // two push channels below stay (an in-flight login reports through them).
     // Custom Models
     modelAuthListCustomModels: () => Promise<unknown>
+    modelAuthAnswer: (requestId: string, value: string) => Promise<unknown>
     onModelAuthEvent: (cb: (payload: unknown) => void) => (() => void)
     onModelAuthPrompt: (cb: (payload: unknown) => void) => (() => void)
     // Session

@@ -434,46 +434,8 @@ export type MessageKey =
   | 'proactive.notifTitle'
   | 'settings.sandboxUnavailable'
   | 'settings.model'
-  | 'settings.model.current'
-  | 'settings.model.select'
-  | 'settings.model.refresh'
-  | 'settings.model.configured'
-  | 'settings.model.add'
-  | 'settings.model.add.mode.builtin'
-  | 'settings.model.add.mode.custom'
-  | 'settings.model.configuredEmpty'
-  | 'settings.model.search'
-  | 'settings.model.login'
-  | 'settings.model.logout'
-  | 'settings.model.authType'
-  | 'settings.model.apiKey'
-  | 'settings.model.oauth'
-  | 'settings.model.apiKeyHint'
-  | 'settings.model.source.environment'
-  | 'settings.model.source.stored'
-  | 'settings.model.source.legacy'
-  | 'settings.model.envLocked'
-  | 'settings.model.oauthOpened'
-  | 'settings.model.deviceCode'
-  | 'settings.model.deviceCodePlaceholder'
-  | 'settings.model.oauthWaitingTitle'
-  | 'settings.model.openVerify'
-  | 'settings.model.loginBusy'
-  | 'settings.model.loginOk'
-  | 'settings.model.loginFail'
-  | 'settings.model.logoutOk'
-  | 'settings.model.logoutConfirm'
-  | 'settings.model.logoutDenyEnv'
-  | 'settings.model.noModels'
-  | 'settings.model.endpoint'
-  | 'settings.model.endpoint.placeholder'
-  | 'settings.model.endpoint.required'
-  | 'settings.model.endpoint.save'
-  | 'settings.model.endpoint.saved'
-  | 'settings.model.endpoint.deployment'
-  | 'settings.model.endpoint.deploymentHint'
-  | 'settings.model.endpoint.apiVersion'
-  | 'settings.model.endpoint.notConfigured'
+  | 'settings.model.pluginMissing'
+  | 'composer.model.addCustom'
   | 'settings.tabGeneral'
   | 'settings.tabModel'
   | 'settings.tabAbout'
@@ -590,6 +552,7 @@ const zh: Record<MessageKey, string> = {
   'composer.model.required': '请选择模型',
   'composer.model.noneConfigured': '请先在设置中添加模型',
   'composer.model.placeholder': '选择模型',
+  'composer.model.addCustom': '添加自定义模型',
   'composer.model.deleted': '已删除',
   'composer.context.usage': '上下文 {used} / {window}（{percent}%）',
   'composer.context.unknown': '上下文用量未知（发送后显示）',
@@ -965,46 +928,7 @@ const zh: Record<MessageKey, string> = {
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': '当前系统不支持',
   'settings.model': '模型',
-  'settings.model.current': '当前模型',
-  'settings.model.select': '选择模型',
-  'settings.model.refresh': '刷新',
-  'settings.model.configured': '已配置',
-  'settings.model.add': '添加提供商',
-  'settings.model.add.mode.builtin': '添加大模型',
-  'settings.model.add.mode.custom': '自定义',
-  'settings.model.configuredEmpty': '添加模型后，在对话中选择',
-  'settings.model.search': '搜索提供商…',
-  'settings.model.login': '登录',
-  'settings.model.logout': '退出',
-  'settings.model.authType': '登录方式',
-  'settings.model.apiKey': 'API 密钥',
-  'settings.model.oauth': 'OAuth',
-  'settings.model.apiKeyHint': '密钥只发到本机主进程，保存后不会回显',
-  'settings.model.source.environment': '环境变量（只读）',
-  'settings.model.source.stored': '已存储',
-  'settings.model.source.legacy': '旧配置文件',
-  'settings.model.envLocked': '当前使用环境变量中的密钥，无法在此退出',
-  'settings.model.oauthOpened': '已在浏览器打开登录页，完成后点刷新',
-  'settings.model.deviceCode': '设备码：{code}',
-  'settings.model.deviceCodePlaceholder': '验证码',
-  'settings.model.oauthWaitingTitle': '请在浏览器完成登录，或把授权码 / 回调链接粘贴到这里：',
-  'settings.model.openVerify': '打开验证页',
-  'settings.model.loginBusy': '登录进行中',
-  'settings.model.loginOk': '登录成功',
-  'settings.model.loginFail': '登录失败：{message}',
-  'settings.model.logoutOk': '已退出',
-  'settings.model.logoutConfirm': '确定退出该提供商登录？',
-  'settings.model.logoutDenyEnv': '环境来源不可退出',
-  'settings.model.noModels': '暂无可用模型',
-  'settings.model.endpoint': '端点',
-  'settings.model.endpoint.placeholder': 'https://myres.openai.azure.com',
-  'settings.model.endpoint.required': '该提供商需要先配置端点才能登录',
-  'settings.model.endpoint.save': '保存',
-  'settings.model.endpoint.saved': '端点已保存',
-  'settings.model.endpoint.deployment': 'Deployment 映射',
-  'settings.model.endpoint.deploymentHint': '可选，模型id=deployment名，用逗号分隔',
-  'settings.model.endpoint.apiVersion': 'API 版本',
-  'settings.model.endpoint.notConfigured': '未配置',
+  'settings.model.pluginMissing': '启用「自定义模型」插件后，在这里管理你的模型。',
   'settings.tabGeneral': '通用',
   'settings.tabModel': '模型',
   'settings.tabAbout': '关于',
@@ -1112,6 +1036,7 @@ const en: Record<MessageKey, string> = {
   'composer.model.required': 'Select a model',
   'composer.model.noneConfigured': 'Add a model in Settings first',
   'composer.model.placeholder': 'Select model',
+  'composer.model.addCustom': 'Add custom model',
   'composer.model.deleted': 'deleted',
   'composer.context.usage': 'Context {used} / {window} ({percent}%)',
   'composer.context.unknown': 'Context usage unknown (shown after you send)',
@@ -1477,46 +1402,7 @@ const en: Record<MessageKey, string> = {
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': 'Not available on this OS',
   'settings.model': 'Model',
-  'settings.model.current': 'Current model',
-  'settings.model.select': 'Select model',
-  'settings.model.refresh': 'Refresh',
-  'settings.model.configured': 'Configured',
-  'settings.model.add': 'Add provider',
-  'settings.model.add.mode.builtin': 'Add model',
-  'settings.model.add.mode.custom': 'Custom',
-  'settings.model.configuredEmpty': 'Add a model, then pick it in chat',
-  'settings.model.search': 'Search providers…',
-  'settings.model.login': 'Login',
-  'settings.model.logout': 'Logout',
-  'settings.model.authType': 'Auth method',
-  'settings.model.apiKey': 'API key',
-  'settings.model.oauth': 'OAuth',
-  'settings.model.apiKeyHint': 'Key is sent to the local main process only and is never shown again',
-  'settings.model.source.environment': 'Environment (read-only)',
-  'settings.model.source.stored': 'Stored',
-  'settings.model.source.legacy': 'Legacy file',
-  'settings.model.envLocked': 'Using an environment key; logout is unavailable here',
-  'settings.model.oauthOpened': 'Browser opened for login. Click Refresh when done.',
-  'settings.model.deviceCode': 'Device code: {code}',
-  'settings.model.deviceCodePlaceholder': 'Code',
-  'settings.model.oauthWaitingTitle': 'Complete login in your browser, or paste the authorization code / redirect URL here:',
-  'settings.model.openVerify': 'Open verification page',
-  'settings.model.loginBusy': 'Login already in progress',
-  'settings.model.loginOk': 'Logged in',
-  'settings.model.loginFail': 'Login failed: {message}',
-  'settings.model.logoutOk': 'Logged out',
-  'settings.model.logoutConfirm': 'Log out of this provider?',
-  'settings.model.logoutDenyEnv': 'Cannot logout environment-sourced auth',
-  'settings.model.noModels': 'No models available',
-  'settings.model.endpoint': 'Endpoint',
-  'settings.model.endpoint.placeholder': 'https://myres.openai.azure.com',
-  'settings.model.endpoint.required': 'Configure an endpoint before logging in to this provider',
-  'settings.model.endpoint.save': 'Save',
-  'settings.model.endpoint.saved': 'Endpoint saved',
-  'settings.model.endpoint.deployment': 'Deployment map',
-  'settings.model.endpoint.deploymentHint': 'Optional, model-id=deployment-name, comma separated',
-  'settings.model.endpoint.apiVersion': 'API version',
-  'settings.model.endpoint.notConfigured': 'Not configured',
+  'settings.model.pluginMissing': 'Enable the "Custom Models" plugin to manage your models here.',
   'settings.tabGeneral': 'General',
   'settings.tabModel': 'Model',
   'settings.tabAbout': 'About',

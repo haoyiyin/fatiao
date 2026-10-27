@@ -27,6 +27,7 @@ import {
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 import { isSafeSlug, validParamSchema, validatePluginToolSpec, advertisedToolName } from './pluginToolSpec'
 import { LEGACY_SUBAGENTS_DIR, SUBAGENTS_DIR } from './session/sessionLayout'
+import { SUPPORTED_MODEL_APIS } from './agent/modelCatalog/index'
 import { emitHostLifecycle } from './plugins/hostBridge'
 import { cancelAndDrainAll } from './pluginHost/packHooks'
 import { closePackWindows } from './pluginHost/packWindows'
@@ -63,7 +64,19 @@ export type PluginProviderModel = {
   nameEn?: string
   contextWindow?: number
   maxTokens?: number
+  /** pi wire api for THIS model. Wins over the provider-level `api`. */
+  api?: string
+  /** Reasoning/thinking model (pi only sends reasoning params when true). */
+  reasoning?: boolean
 }
+
+/**
+ * Builtin provider ids the pinned pi ships an OAuth flow for. A pack may declare
+ * `"oauth": "<id>"` to reuse that flow (https://…/pi's own refresh + toAuth),
+ * and `"providerId": "<id>"` to adopt the builtin provider instead of creating
+ * a `plugin_<slug>` clone (see PluginProvider.providerId).
+ */
+export const BUILTIN_OAUTH_PROVIDER_IDS = ['github-copilot', 'openai-codex'] as const
 
 export type PluginProvider = {
   baseUrl: string // http:// or https:// (shape check: must start with http:// or https://)
@@ -85,6 +98,25 @@ export type PluginProvider = {
    */
   apiKey?: string
   modelConfigKey?: string // optional; must reference a select option whose choices intersect models[].id
+  /** Provider-level default pi wire api (default 'openai-completions'). */
+  api?: string
+  /** Send `Authorization: Bearer <key>` (default true). */
+  authHeader?: boolean
+  /**
+   * OAuth flow for this provider.
+   *  - `string` = id of a BUILTIN provider whose flow pi already ships
+   *    (see BUILTIN_OAUTH_PROVIDER_IDS).
+   *  - `{ module }` = basename-only `.js` next to plugin.json exporting
+   *    `{ name, login, refreshToken, getApiKey }`.
+   */
+  oauth?: string | { module: string }
+  /**
+   * Adopt a BUILTIN provider: this pack is the card/UI for it. The host then
+   * creates NO `plugin_<slug>` provider — the builtin keeps its own
+   * per-credential baseUrl, model filtering and token refresh.
+   * Legal only together with `oauth` and must equal that oauth id.
+   */
+  providerId?: string
 }
 
 export type PluginRow = {
@@ -415,6 +447,31 @@ export function validateOptionsJson(options: unknown): {
 
 const PROVIDER_AUTH = new Set<PluginProviderAuth>(['public', 'config-key'])
 
+const SUPPORTED_API_SET: ReadonlySet<string> = new Set(SUPPORTED_MODEL_APIS)
+
+/** Default pi wire api for a plugin provider (today's hardcoded value). */
+export const DEFAULT_PLUGIN_PROVIDER_API = 'openai-completions'
+
+/** A `{ module }` oauth module is a basename-only `.js` next to plugin.json. */
+function isOAuthModuleName(value: string): boolean {
+  return (
+    value.endsWith('.js') &&
+    !value.includes('/') &&
+    !value.includes('\\') &&
+    !value.includes(':') &&
+    value !== '..' &&
+    value !== '.' &&
+    value.length > 3
+  )
+}
+
+function checkApiId(value: unknown, where: string): string | null {
+  if (typeof value !== 'string' || !SUPPORTED_API_SET.has(value)) {
+    return `${where}.api must be one of: ${SUPPORTED_MODEL_APIS.join(', ')}`
+  }
+  return null
+}
+
 function checkProviderBaseUrl(baseUrl: string): string | null {
   if (baseUrl.includes('{{')) {
     const stripped = baseUrl.replace(/\{\{config\.[a-z0-9]+(?:-[a-z0-9]+)*\}\}/g, '')
@@ -502,6 +559,17 @@ export function validateProviderJson(
       }
       model.maxTokens = m.maxTokens
     }
+    if (m.api !== undefined) {
+      const apiErr = checkApiId(m.api, 'provider model')
+      if (apiErr) return { ok: false, message: apiErr }
+      model.api = m.api as string
+    }
+    if (m.reasoning !== undefined) {
+      if (typeof m.reasoning !== 'boolean') {
+        return { ok: false, message: 'provider model reasoning must be a boolean' }
+      }
+      model.reasoning = m.reasoning
+    }
     models.push(model)
   }
 
@@ -576,6 +644,68 @@ export function validateProviderJson(
   if (apiKeyConfigKey !== undefined) provider.apiKeyConfigKey = apiKeyConfigKey
   if (modelConfigKey !== undefined) provider.modelConfigKey = modelConfigKey
   if (headers !== undefined) provider.headers = headers
+
+  // ── provider-level api ──
+  if (p.api !== undefined) {
+    const apiErr = checkApiId(p.api, 'provider')
+    if (apiErr) return { ok: false, message: apiErr }
+    provider.api = p.api as string
+  }
+
+  // ── authHeader (default true) ──
+  if (p.authHeader !== undefined) {
+    if (typeof p.authHeader !== 'boolean') {
+      return { ok: false, message: 'provider.authHeader must be a boolean' }
+    }
+    provider.authHeader = p.authHeader
+  }
+
+  // ── oauth / providerId ──
+  // `undefined` = no oauth. A string is a builtin flow id; an object is
+  // `{ module }`, a basename-only .js next to plugin.json.
+  let oauth: string | { module: string } | undefined
+  if (p.oauth !== undefined) {
+    if (typeof p.oauth === 'string') {
+      if (!(BUILTIN_OAUTH_PROVIDER_IDS as readonly string[]).includes(p.oauth)) {
+        return {
+          ok: false,
+          message: `provider.oauth is not a builtin oauth provider: ${p.oauth} (allowed: ${BUILTIN_OAUTH_PROVIDER_IDS.join(', ')})`,
+        }
+      }
+      oauth = p.oauth
+    } else if (p.oauth && typeof p.oauth === 'object' && !Array.isArray(p.oauth)) {
+      const raw = p.oauth as Record<string, unknown>
+      const extra = Object.keys(raw).filter((k) => k !== 'module')
+      if (extra.length > 0) {
+        return { ok: false, message: `provider.oauth has unknown field(s): ${extra.join(', ')}` }
+      }
+      if (typeof raw.module !== 'string' || !isOAuthModuleName(raw.module)) {
+        return {
+          ok: false,
+          message: 'provider.oauth.module must be a basename-only .js file next to plugin.json',
+        }
+      }
+      oauth = { module: raw.module }
+    } else {
+      return { ok: false, message: 'provider.oauth must be a builtin id or { module }' }
+    }
+  }
+  if (oauth !== undefined) provider.oauth = oauth
+
+  if (p.providerId !== undefined) {
+    if (typeof p.providerId !== 'string' || p.providerId.length === 0) {
+      return { ok: false, message: 'provider.providerId must be a nonempty string' }
+    }
+    if (oauth === undefined) {
+      return { ok: false, message: 'provider.providerId requires provider.oauth' }
+    }
+    // Only a BUILTIN flow id has an id worth adopting; `{ module }` packs must
+    // register their own plugin_<slug> provider.
+    if (typeof oauth !== 'string' || p.providerId !== oauth) {
+      return { ok: false, message: 'provider.providerId must equal provider.oauth' }
+    }
+    provider.providerId = p.providerId
+  }
 
   return { ok: true, provider }
 }

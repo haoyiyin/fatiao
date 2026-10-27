@@ -28,6 +28,12 @@
  *   - `saveProviderKey` re-verifies by reading back through the SAME store the
  *     runtimes use, so a "saved" answer means the next run can actually
  *     authenticate.
+ *
+ * SLUG-BOUND `plugin_*` (provider packs, #provider-plugin-split): a pack may
+ * write/read/clear its OWN provider key (`plugin_<callerSlug>`) — that is where
+ * a provider pack's user key lives now, never in its plaintext `config.json`.
+ * Any other `plugin_*` id, or a call without a caller slug, is refused. Every
+ * non-plugin id behaves exactly as before.
  */
 /** Same Result envelope the host IPC handlers use (modelAuthIpc.ts). */
 type Ok<T> = { ok: true; value: T }
@@ -52,14 +58,32 @@ function str(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/** Refusal text shared with the OAuth services (see agent/modelAuthInteraction.ts). */
+export const ERR_NOT_OWN_KEY = 'plugin providers may only write their own key'
+
+/**
+ * `plugin_<slug>` ids are only reachable for the calling pack itself.
+ *
+ * Returns null when the id is allowed, else the refusal message. Non-plugin ids
+ * are always allowed (the caller is the IPC/host layer for `custom_*` etc.).
+ */
+export function pluginIdRefusal(providerId: string, callerSlug: string | undefined): string | null {
+  if (!providerId.startsWith(PLUGIN_PROVIDER_PREFIX)) return null
+  const slug = str(callerSlug)
+  if (!slug) return ERR_NOT_OWN_KEY
+  return providerId === PLUGIN_PROVIDER_PREFIX + slug ? null : ERR_NOT_OWN_KEY
+}
+
 /**
  * Persist one provider api key into the OS-encrypted credential store.
  *
- * Deliberately does NOT accept `plugin_*`: those are owned by the provider pack
- * and their keys come from the pack's own config (`config-key` auth), so letting
- * a pack write one here would be a second, unaudited key source.
+ * `plugin_*` is accepted only for the caller's own provider id (see
+ * pluginIdRefusal); the pack's plaintext config is no longer a key source.
  */
-export async function saveProviderKey(args: unknown): Promise<Result<{ saved: boolean; cleared?: true }>> {
+export async function saveProviderKey(
+  args: unknown,
+  callerSlug?: string,
+): Promise<Result<{ saved: boolean; cleared?: true }>> {
   const a = (args && typeof args === 'object' ? args : {}) as Partial<
     Record<keyof SaveProviderKeyArgs, unknown> & { clear?: unknown }
   >
@@ -67,9 +91,8 @@ export async function saveProviderKey(args: unknown): Promise<Result<{ saved: bo
   const apiKey = typeof a.apiKey === 'string' ? a.apiKey : ''
   if (!providerId) return failure('providerId required')
   if (!PROVIDER_ID_RE.test(providerId)) return failure('providerId is not a valid provider id')
-  if (providerId.startsWith(PLUGIN_PROVIDER_PREFIX)) {
-    return failure('plugin providers are managed on the Plugins page')
-  }
+  const refusal = pluginIdRefusal(providerId, callerSlug)
+  if (refusal) return failure(refusal)
   // `clear: true` is the removal half of this ONE service (a third service name
   // would need another parent-owned allowlist entry). It deletes the sealed
   // credential and never reads one back.
@@ -102,11 +125,16 @@ export async function saveProviderKey(args: unknown): Promise<Result<{ saved: bo
 }
 
 /** Does this provider have a usable stored key right now? Boolean only. */
-export async function providerKeyStatus(args: unknown): Promise<Result<{ hasKey: boolean }>> {
+export async function providerKeyStatus(
+  args: unknown,
+  callerSlug?: string,
+): Promise<Result<{ hasKey: boolean }>> {
   const a = (args && typeof args === 'object' ? args : {}) as Partial<Record<keyof ProviderKeyStatusArgs, unknown>>
   const providerId = str(a.providerId)
   if (!providerId) return failure('providerId required')
   if (!PROVIDER_ID_RE.test(providerId)) return failure('providerId is not a valid provider id')
+  const refusal = pluginIdRefusal(providerId, callerSlug)
+  if (refusal) return failure(refusal)
   try {
     const { hasStoredApiKey } = await import('../modelAuth')
     return { ok: true, value: { hasKey: hasStoredApiKey(providerId) } }
@@ -118,16 +146,12 @@ export async function providerKeyStatus(args: unknown): Promise<Result<{ hasKey:
 /**
  * PARENT WIRING (do not import this file from index.ts; register the two
  * services inside `provideHostServices()` in pluginRuntime.ts, right after the
- * `modelStoreChanged` block):
+ * `modelStoreChanged` block). Both take the CALLER SLUG as the second argument:
  *
- *   provideHostService('saveProviderKey', async (args) => {
- *     const { saveProviderKey } = await import('./agent/credentials/providerKeyHost')
- *     return saveProviderKey(args)
- *   })
- *   provideHostService('providerKeyStatus', async (args) => {
- *     const { providerKeyStatus } = await import('./agent/credentials/providerKeyHost')
- *     return providerKeyStatus(args)
- *   })
+ *   provideHostService('saveProviderKey', async (args, callerSlug) =>
+ *     saveProviderKey(args, callerSlug))
+ *   provideHostService('providerKeyStatus', async (args, callerSlug) =>
+ *     providerKeyStatus(args, callerSlug))
  *
  * And in index.ts, next to `migrateAgentLayoutIfNeeded(dataRoot)`:
  *

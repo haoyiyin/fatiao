@@ -194,23 +194,18 @@ const api = {
   ): Promise<unknown> => ipcRenderer.invoke('modelAuth:listModels', { providerId, keep }),
   modelAuthSetDefaultModel: (providerId: string, modelId: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:setDefaultModel', { providerId, modelId }),
-  modelAuthLogin: (params: { providerId: string; type: 'api_key' | 'oauth'; apiKey?: string }): Promise<unknown> =>
-    ipcRenderer.invoke('modelAuth:login', params),
-  modelAuthLogout: (providerId: string): Promise<unknown> =>
-    ipcRenderer.invoke('modelAuth:logout', { providerId }),
-  modelAuthAnswer: (requestId: string, value: string): Promise<unknown> =>
-    ipcRenderer.invoke('modelAuth:answer', { requestId, value }),
-  modelAuthCancelLogin: (): Promise<unknown> =>
-    ipcRenderer.invoke('modelAuth:cancelLogin'),
-  // Endpoint-class provider (`providersUserEndpoint`, azure today). `endpoint: ''` clears.
-  modelAuthSetAzureEndpoint: (params: {
-    endpoint: string
-    deploymentMap?: string
-    apiVersion?: string
-  }): Promise<unknown> => ipcRenderer.invoke('modelAuth:setAzureEndpoint', params),
+  // Login / logout / endpoint / prompt answering moved into the provider packs:
+  // each pack owns a `provider.config` card that talks to its own backend
+  // services (plugins:call → providerOAuthLogin/Logout/Cancel, saveProviderKey).
+  // `modelAuth:event` + `modelAuth:prompt` stay: they are the host's push
+  // channels for an in-flight login and the card listens on them.
   // Custom Models
   modelAuthListCustomModels: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:listCustomModels'),
+  // Answer for an in-flight OAuth prompt (the host keeps the channel; the
+  // provider pack's card listens on `modelAuth:prompt` and answers here).
+  modelAuthAnswer: (requestId: string, value: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:answer', { requestId, value }),
   onModelAuthEvent: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('modelAuth:event', handler)

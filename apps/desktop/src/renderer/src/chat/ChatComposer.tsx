@@ -882,7 +882,7 @@ export default function ChatComposer({
               onChange={handleModelChange}
               options={withAddModelRow(
                 options.map((o) => ({ label: o.label, value: o.value })),
-                t(locale, 'settings.model.add.mode.builtin'),
+                t(locale, 'composer.model.addCustom'),
               )}
               // Every row carries a leading 16px icon (user requirement): a brain for
               // a model (round-2 decision #5), a plus for the add-model action. Model

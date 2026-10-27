@@ -722,6 +722,140 @@ check(
   'provider.json without apiKey stays undefined (public fallback unchanged)',
 )
 
+// ── provider.json wire-api / authHeader / reasoning (provider-plugin-split §3.1) ──
+// Hardcoded `openai-completions` made every anthropic/google/mistral pack fail at
+// REQUEST time; the field is now declared and range-checked here, fail-closed.
+{
+  const base = { baseUrl: 'https://api.example.com/v1', models: [{ id: 'm' }] }
+  const provApi = validateProviderJson({ ...base, api: 'anthropic-messages' })
+  check(
+    provApi.ok && provApi.provider?.api === 'anthropic-messages',
+    'provider.json api accepted when supported',
+  )
+  check(
+    validateProviderJson(base).provider?.api === undefined,
+    'provider.json api absent stays undefined (openai-completions default downstream)',
+  )
+  check(validateProviderJson({ ...base, api: 'not-a-real-api' }).ok === false, 'provider.json api rejects unknown protocol')
+  check(validateProviderJson({ ...base, api: 42 }).ok === false, 'provider.json api rejects non-string')
+
+  const modelApi = validateProviderJson({
+    ...base,
+    api: 'openai-completions',
+    models: [{ id: 'm', api: 'openai-responses' }, { id: 'n' }],
+  })
+  check(
+    modelApi.ok &&
+      modelApi.provider?.models[0].api === 'openai-responses' &&
+      modelApi.provider?.models[1].api === undefined,
+    'provider model api accepted per model (provider default still available)',
+  )
+  check(
+    validateProviderJson({ ...base, models: [{ id: 'm', api: 'bogus-api' }] }).ok === false,
+    'provider model api rejects unknown protocol',
+  )
+
+  const noHeader = validateProviderJson({ ...base, authHeader: false })
+  check(noHeader.ok && noHeader.provider?.authHeader === false, 'provider.json authHeader:false accepted')
+  check(
+    validateProviderJson(base).provider?.authHeader === undefined,
+    'provider.json authHeader absent stays undefined (true downstream)',
+  )
+  check(validateProviderJson({ ...base, authHeader: 'yes' }).ok === false, 'provider.json authHeader rejects non-boolean')
+
+  const reasoning = validateProviderJson({ ...base, models: [{ id: 'm', reasoning: true }] })
+  check(reasoning.ok && reasoning.provider?.models[0].reasoning === true, 'provider model reasoning:true accepted')
+  check(
+    validateProviderJson({ ...base, models: [{ id: 'm', reasoning: 'yes' }] }).ok === false,
+    'provider model reasoning rejects non-boolean',
+  )
+}
+
+// ── provider.json oauth / providerId (adopt-builtin) ──
+{
+  const base = { baseUrl: 'https://api.example.com/v1', models: [{ id: 'm' }] }
+  for (const builtin of ['github-copilot', 'openai-codex']) {
+    const r = validateProviderJson({ ...base, oauth: builtin })
+    check(r.ok && r.provider?.oauth === builtin, `provider.json oauth:'${builtin}' accepted`)
+  }
+  check(
+    validateProviderJson({ ...base, oauth: 'made-up-provider' }).ok === false,
+    'provider.json oauth rejects an id the pinned pi has no flow for',
+  )
+  check(validateProviderJson({ ...base, oauth: 7 }).ok === false, 'provider.json oauth rejects non-string/non-object')
+
+  const mod = validateProviderJson({ ...base, oauth: { module: 'flow.js' } })
+  check(
+    mod.ok && typeof mod.provider?.oauth === 'object' && mod.provider?.oauth.module === 'flow.js',
+    'provider.json oauth:{module} accepted',
+  )
+  for (const [label, value] of [
+    ['path separators', { module: '../flow.js' }],
+    ['windows separators', { module: 'sub\\flow.js' }],
+    ['absolute path', { module: '/tmp/flow.js' }],
+    ['non-js', { module: 'flow.mjs' }],
+    ['empty module', { module: '' }],
+    ['extra field', { module: 'flow.js', name: 'x' }],
+  ]) {
+    check(
+      validateProviderJson({ ...base, oauth: value }).ok === false,
+      `provider.json oauth:{module} rejected: ${label}`,
+    )
+  }
+
+  check(
+    validateProviderJson({ ...base, providerId: 'github-copilot' }).ok === false,
+    'provider.json providerId without oauth rejected',
+  )
+  check(
+    validateProviderJson({ ...base, oauth: 'github-copilot', providerId: 'openai-codex' }).ok === false,
+    'provider.json providerId must equal oauth',
+  )
+  const adopted = validateProviderJson({ ...base, oauth: 'github-copilot', providerId: 'github-copilot' })
+  check(
+    adopted.ok && adopted.provider?.providerId === 'github-copilot',
+    'provider.json providerId === oauth accepted (adopt-builtin pack)',
+  )
+  check(
+    validateProviderJson({ ...base, oauth: { module: 'flow.js' }, providerId: 'flow' }).ok === false,
+    'provider.json providerId is illegal with a {module} flow (nothing to adopt)',
+  )
+
+  // round-trip through a real dir: readPluginProvider keeps the new fields
+  const oauthDir = join(dataRoot, 'agent', 'plugins', 'oauthpack')
+  mkdirSync(oauthDir, { recursive: true })
+  fs.writeFileSync(
+    join(oauthDir, 'plugin.json'),
+    JSON.stringify({ id: 'oauthpack', name: 'OAuth Pack', version: '1.0.0', api: 2, bricks: ['provider'] }),
+  )
+  fs.writeFileSync(
+    join(oauthDir, 'provider.json'),
+    JSON.stringify({
+      baseUrl: 'https://api.example.com/v1',
+      api: 'anthropic-messages',
+      authHeader: false,
+      oauth: 'github-copilot',
+      providerId: 'github-copilot',
+      models: [{ id: 'm', api: 'openai-responses', reasoning: true }],
+    }),
+  )
+  const roundTrip = readPluginProvider(oauthDir)
+  check(
+    roundTrip?.api === 'anthropic-messages' &&
+      roundTrip?.authHeader === false &&
+      roundTrip?.oauth === 'github-copilot' &&
+      roundTrip?.providerId === 'github-copilot' &&
+      roundTrip?.models[0].api === 'openai-responses' &&
+      roundTrip?.models[0].reasoning === true,
+    'readPluginProvider round-trips api/authHeader/oauth/providerId + per-model api/reasoning',
+  )
+  check(
+    listEnabledPluginProviders(dataRoot).some((e) => e.slug === 'oauthpack' && e.provider.providerId === 'github-copilot'),
+    'listEnabledPluginProviders surfaces the adopt-builtin pack',
+  )
+  rmSync(oauthDir, { recursive: true, force: true })
+}
+
 const provOnlyRow = listPlugins(dataRoot).find((r) => r.slug === 'prov-only')
 check(
   provOnlyRow && !('provider' in provOnlyRow) && !('config' in provOnlyRow) && !('options' in provOnlyRow),
@@ -1218,8 +1352,15 @@ check(
   cfgPage.includes('pluginsSetConfig') && !/pluginsSetConfig[\s\S]{0,80}kind === 'factory'/.test(cfgPage),
   'PluginConfigPage keeps user pluginsSetConfig save path (no factory-only setConfig)',
 )
-const modelUi = fs.readFileSync('./apps/desktop/src/renderer/src/layout/ModelAuthSection.tsx', 'utf-8')
-check(modelUi.includes("startsWith('plugin_')"), 'ModelAuthSection hides plugin_ from settings lists')
+// provider-plugin-split: the host's builtin-provider UI (provider list + login)
+// is DELETED, so the settings 模型 tab must render only the `settings.model`
+// pack seat — no host provider list can reappear next to the custom-model page.
+const settingsPanelSrc = fs.readFileSync('./apps/desktop/src/renderer/src/layout/SettingsPanel.tsx', 'utf-8')
+check(
+  !settingsPanelSrc.includes('ModelAuthSection') &&
+    settingsPanelSrc.includes('<HostSlotOutlet name="settings.model" />'),
+  'SettingsPanel 模型 tab renders only the settings.model seat (no host provider list)',
+)
 const shell = fs.readFileSync('./apps/desktop/src/renderer/src/layout/AppShell.tsx', 'utf-8')
 check(shell.includes('requestComposerFill') && shell.includes('plugins.createTemplate'), 'AppShell fills create template')
 check(!/handleCreatePlugin[\s\S]{0,400}onSend\(/.test(shell), 'create handler does not auto-send')

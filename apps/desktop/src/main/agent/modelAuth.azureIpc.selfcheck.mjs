@@ -180,6 +180,75 @@ try {
   const recorder = makeWindow()
   registerModelAuthIpc(() => recorder.win)
 
+  // ── provider-plugin-split §3.6: the builtin-provider UI (and with it the
+  // Azure endpoint dialog) is DELETED, so its IPC handlers must be gone. The
+  // endpoint MACHINERY stays as documented residue (azureEndpoint.ts +
+  // applyAzureRequestEnv + the modelAuth:status endpoint fields), so the rest of
+  // this gate drives the exact same steps locally instead of through the handler.
+  for (const gone of [
+    'modelAuth:login',
+    'modelAuth:logout',
+    'modelAuth:setAzureEndpoint',
+    'modelAuth:cancelLogin',
+  ]) {
+    check(`deleted IPC handler is not registered: ${gone}`, !globalThis.__ipcHandlers?.has(gone))
+  }
+  // `modelAuth:answer` is the ONE channel kept: both builtin OAuth flows prompt
+  // (openai-codex asks for the login method), so the block-cancellable
+  // providerOAuthLogin needs a way to resolve its prompts. It moved next to the
+  // pending registry in agent/modelAuthInteraction.ts.
+  for (const kept of [
+    'modelAuth:answer',
+    'modelAuth:status',
+    'modelAuth:listProviders',
+    'modelAuth:listModels',
+    'modelAuth:listCustomModels',
+    'modelAuth:setDefaultModel',
+  ]) {
+    check(`surviving IPC handler is registered: ${kept}`, globalThis.__ipcHandlers?.has(kept) === true)
+  }
+
+  const { notifyProvidersChanged } = await import('./modelAuthIpc.ts')
+  const { normalizeAzureEndpoint, validateDeploymentMap, validateApiVersion, applyAzureRequestEnv, clearAzureRequestEnv, azureRuntimeSettings } =
+    await import('./modelCatalog/azureEndpoint.ts')
+
+  /**
+   * The deleted `modelAuth:setAzureEndpoint` handler, step for step (validate →
+   * persist settings.json → env for the in-process seat → drop the cached
+   * runtime → re-sync models.json → tell the UI). Every call below is the REAL
+   * module the handler used; only the IPC envelope is gone.
+   */
+  async function setAzureEndpointLocal(raw) {
+    const endpointInput = String(raw.endpoint ?? '').trim()
+    const deploymentInput = String(raw.deploymentMap ?? '').trim()
+    const apiVersionInput = String(raw.apiVersion ?? '').trim()
+    if (endpointInput.length === 0) {
+      setMainSettings({ azureEndpoint: { endpoint: '' } })
+      clearAzureRequestEnv()
+      modelAuth.invalidateModelAuthRuntime()
+      modelAuth.syncCustomModelsToModelsJson(fx.root)
+      notifyProvidersChanged()
+      return { ok: true, value: { endpoint: '' } }
+    }
+    const endpoint = normalizeAzureEndpoint(endpointInput)
+    if (!endpoint.ok) return { ok: false, message: endpoint.error }
+    const deploymentMap = validateDeploymentMap(deploymentInput)
+    if (!deploymentMap.ok) return { ok: false, message: deploymentMap.error }
+    const apiVersion = validateApiVersion(apiVersionInput)
+    if (!apiVersion.ok) return { ok: false, message: apiVersion.error }
+    const value = {
+      endpoint: endpoint.url,
+      ...(deploymentMap.value.length > 0 ? { deploymentMap: deploymentMap.value } : {}),
+      ...(apiVersion.value.length > 0 ? { apiVersion: apiVersion.value } : {}),
+    }
+    setMainSettings({ azureEndpoint: value })
+    applyAzureRequestEnv(azureRuntimeSettings(fx.root))
+    modelAuth.invalidateModelAuthRuntime()
+    modelAuth.syncCustomModelsToModelsJson(fx.root)
+    notifyProvidersChanged()
+    return { ok: true, value }
+  }
+
   // ── (1) BEFORE configuring: selectable but not present ─────────────────────
   console.log('\n-- before an endpoint is configured --')
 
@@ -217,7 +286,7 @@ try {
   console.log('\n-- invalid endpoints are rejected without touching models.json --')
 
   const pristineBytes = readFileSync(fx.modelsFile, 'utf8')
-  const foreign = await invoke('modelAuth:setAzureEndpoint', { endpoint: 'https://evil.example.com' })
+  const foreign = await setAzureEndpointLocal({ endpoint: 'https://evil.example.com' })
   check('foreign host is rejected', foreign.ok === false, JSON.stringify(foreign).slice(0, 160))
   check(
     'the rejection message is the validator\'s own text (host whitelist)',
@@ -226,31 +295,32 @@ try {
   )
   check('models.json is byte-identical after a rejected endpoint', readFileSync(fx.modelsFile, 'utf8') === pristineBytes)
 
-  const httpOnly = await invoke('modelAuth:setAzureEndpoint', { endpoint: 'http://probe.openai.azure.com' })
+  const httpOnly = await setAzureEndpointLocal({ endpoint: 'http://probe.openai.azure.com' })
   check('http:// is rejected', httpOnly.ok === false && /https/.test(httpOnly.message), httpOnly.ok === false ? httpOnly.message : '')
   check('still byte-identical after the second rejection', readFileSync(fx.modelsFile, 'utf8') === pristineBytes)
 
-  const badMap = await invoke('modelAuth:setAzureEndpoint', {
+  const badMap = await setAzureEndpointLocal({
     endpoint: 'https://probe.openai.azure.com',
     deploymentMap: 'gpt-4',
   })
   check('a malformed deployment map is rejected', badMap.ok === false && /deployment map/.test(badMap.message), badMap.ok === false ? badMap.message : '')
   check('still byte-identical after the map rejection', readFileSync(fx.modelsFile, 'utf8') === pristineBytes)
 
-  const badVersion = await invoke('modelAuth:setAzureEndpoint', {
+  const badVersion = await setAzureEndpointLocal({
     endpoint: 'https://probe.openai.azure.com',
     apiVersion: '2025-01-01/preview',
   })
   check('an api version with "/" is rejected', badVersion.ok === false && /\//.test(badVersion.message), badVersion.ok === false ? badVersion.message : '')
   check('still byte-identical after the version rejection', readFileSync(fx.modelsFile, 'utf8') === pristineBytes)
 
-  const nonString = await invoke('modelAuth:setAzureEndpoint', { endpoint: 42 })
-  check('zod rejects a non-string endpoint payload', nonString.ok === false, JSON.stringify(nonString).slice(0, 160))
+  // No zod envelope any more; the validator is the guard.
+  const nonString = normalizeAzureEndpoint(42)
+  check('a non-string endpoint is rejected by the validator', nonString.ok === false, JSON.stringify(nonString).slice(0, 160))
 
   // ── (3) a valid endpoint lands in models.json + the runtime ────────────────
   console.log('\n-- a valid endpoint is written, composed and offered --')
 
-  const saved = await invoke('modelAuth:setAzureEndpoint', {
+  const saved = await setAzureEndpointLocal({
     endpoint: 'https://probe.openai.azure.com',
     deploymentMap: 'gpt-4=dep-a',
     apiVersion: '2025-01-01-preview',
@@ -413,7 +483,7 @@ try {
   // ── (5) clearing removes the provider again ───────────────────────────────
   console.log('\n-- clearing the endpoint removes the provider --')
 
-  const cleared = await invoke('modelAuth:setAzureEndpoint', { endpoint: '' })
+  const cleared = await setAzureEndpointLocal({ endpoint: '' })
   check('clearing succeeds', cleared.ok === true, JSON.stringify(cleared).slice(0, 160))
   check('clearing returns endpoint ""', cleared.ok === true && cleared.value.endpoint === '')
   check('models.json no longer carries providers.azure', readModels(fx.modelsFile)?.providers?.azure === undefined)

@@ -118,13 +118,23 @@ Keep worker-reachable code free of renderer/IPC assumptions.
 `agentRun`, `invokePluginTool`, `getPluginToolDef`, `ensureSessionDir`, `setPluginConfig`,
 `getPluginConfig`, `askRaise`, `memoryOps`, `refineOnce`, `completeOnce`, `modelStoreChanged`,
 `annotateMessage`, `agentCancel`, `toolApproval`, `setSessionTitle`, `saveProviderKey`,
-`providerKeyStatus`, `proactiveTick`.
+`providerKeyStatus`, `providerOAuthLogin`, `providerOAuthLogout`, `providerOAuthCancel`,
+`proactiveTick`.
 
 Notes that save a debugging session:
 
 - `completeOnce({system, user})` is a **single-shot, non-streaming** completion on the user's current
   model (host-capped: 100k prompt chars, 4 concurrent calls per pack, 10 min deadline). Packs must
   serialise their own LLM calls.
+- **Provider key + OAuth services are slug-bound.** `saveProviderKey({providerId, apiKey} | {providerId, clear:true})`,
+  `providerKeyStatus({providerId})`, `providerOAuthLogin({providerId})`, `providerOAuthLogout({providerId})`
+  and `providerOAuthCancel()` take a `plugin_*` id **only when it is `plugin_<your own slug>`** — anything
+  else (or a call with no caller slug) answers `plugin providers may only write their own key`. A builtin
+  id is allowed only when your `provider.json` ADOPTS it (`providerId`), which is also the reason that
+  pack registers no `plugin_<slug>` provider at all. The key never comes back out (`providerKeyStatus`
+  is a boolean). `providerOAuthLogin` is blocking but cancellable: the device-code / prompt UI arrives on
+  the renderer's `window.api.onModelAuthEvent` / `onModelAuthPrompt` channels, and `providerOAuthCancel`
+  aborts the flow.
 - `agentRun({sessionId, goal, modelOverride?, permissionMode?, attachments?, skillPaths?, callerSlug?})` runs a full agent turn for a session
   (streaming, tools, queue). Use it when you want the app's own chat surface to do the work.
   `permissionMode` = `{approvals: 'auto' | 'skip'}` — that ONE run's tool-approval policy. **Omit it and the

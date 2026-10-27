@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
+import { pathToFileURL } from 'url'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { agentDir, authPath, modelsPath } from './agentPaths'
 import { createCredentialStore, type FatiaoCredentialStore } from './credentials/credentialStore'
@@ -12,6 +13,7 @@ import {
   listEnabledPluginProviders,
   resolvePluginModelConfigKey,
   resolvePluginChatModel,
+  resolvePluginDir,
   type PluginProvider,
   type PluginConfig,
   type PluginOption,
@@ -193,6 +195,97 @@ export function syncCustomModelsToModelsJson(dataRootOverride?: string): void {
 }
 
 /** Register all custom model providers with the runtime. Idempotent-ish — re-registration overwrites. */
+
+type PluginOAuthConfig = {
+  name: string
+  login: (callbacks: any) => Promise<any>
+  refreshToken: (credential: any) => Promise<any>
+  getApiKey: (credential: any) => string
+}
+
+/**
+ * Resolve a pack's `provider.oauth` into a pi `ExtensionOAuthConfig`.
+ *
+ *  - string → reuse the flow pi already ships for that BUILTIN provider id
+ *    (`rt.getProviders()` is the only source of truth: if the pinned pi has no
+ *    such provider/flow, the pack is skipped with one log line, never thrown).
+ *  - `{ module }` → dynamic-import `<pack>/<module>` (basename-only .js, checked
+ *    at load time) and validate the four members.
+ */
+async function resolvePluginOAuth(
+  rt: ModelRuntime,
+  root: string,
+  slug: string,
+  spec: string | { module: string },
+): Promise<{ ok: true; oauth: PluginOAuthConfig } | { ok: false; message: string }> {
+  if (typeof spec === 'string') {
+    let flow: any
+    try {
+      flow = rt.getProviders().find((p) => p.id === spec)?.auth?.oauth
+    } catch {
+      flow = undefined
+    }
+    if (!flow || typeof flow.login !== 'function' || typeof flow.refresh !== 'function') {
+      return { ok: false, message: `builtin provider '${spec}' has no oauth flow` }
+    }
+    return {
+      ok: true,
+      oauth: {
+        name: flow.name,
+        login: (callbacks: any) => flow.login(callbacks),
+        refreshToken: (credential: any) => flow.refresh(credential),
+        getApiKey: (credential: any) =>
+          String(credential?.access ?? credential?.apiKey ?? credential?.key ?? ''),
+      },
+    }
+  }
+
+  const dir = resolvePluginDir(root, slug)
+  if (!dir) return { ok: false, message: 'pack directory not found' }
+  let mod: any
+  try {
+    mod = await import(pathToFileURL(join(dir, spec.module)).href)
+  } catch (err) {
+    return { ok: false, message: `cannot import oauth module ${spec.module}: ${errMessage(err)}` }
+  }
+  const def = mod?.default
+  if (
+    !def ||
+    typeof def !== 'object' ||
+    typeof def.name !== 'string' ||
+    typeof def.login !== 'function' ||
+    typeof def.refreshToken !== 'function' ||
+    typeof def.getApiKey !== 'function'
+  ) {
+    return {
+      ok: false,
+      message: `oauth module ${spec.module} must default-export { name, login, refreshToken, getApiKey }`,
+    }
+  }
+  return {
+    ok: true,
+    oauth: {
+      name: def.name,
+      login: def.login,
+      refreshToken: def.refreshToken,
+      getApiKey: def.getApiKey,
+    },
+  }
+}
+
+function errMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** Sealed api key for one provider id, or undefined. Never throws (no keyring ⇒ unset). */
+function readStoredKey(root: string, providerId: string): string | undefined {
+  try {
+    return getCredentialStore(root).resolveApiKey(providerId)
+  } catch {
+    return undefined
+  }
+}
+
 /** Register custom_* and plugin_* providers with the runtime. */
 export async function ensureCustomProvidersRegistered(
   runtime?: ModelRuntime,
@@ -253,10 +346,18 @@ export async function ensureCustomProvidersRegistered(
     provider: PluginProvider
     headers: Record<string, string>
     config: PluginConfig
+    /** Resolved `provider.oauth` (ExtensionOAuthConfig shape), when declared. */
+    oauth?: PluginOAuthConfig
   }
   const toRegister: ReadyRow[] = []
   for (const row of enabled) {
     const { slug, provider, config, options } = row
+    // Adopt-builtin packs (`provider.providerId`) register NO provider at all:
+    // pi's builtin already exists with its own per-credential baseUrl
+    // (GitHub Copilot's proxy-ep / enterprise hosts), model filtering and token
+    // refresh — a `plugin_<slug>` clone loses all of that (getApiKey returns
+    // only a key). Skipped BEFORE the URL/DNS checks on purpose.
+    if (provider.providerId) continue
     const id = pluginProviderId(slug)
     if (id.startsWith('custom_')) continue
 
@@ -277,12 +378,25 @@ export async function ensureCustomProvidersRegistered(
       models = provider.models.filter((m) => m.id === chatId)
       if (models.length === 0) continue
     }
+
+    // OAuth: one log line + skip on a bad reference, never throw at boot.
+    let oauth: PluginOAuthConfig | undefined
+    if (provider.oauth !== undefined) {
+      const resolved = await resolvePluginOAuth(rt, root, slug, provider.oauth)
+      if (!resolved.ok) {
+        console.warn(`[modelAuth] plugin provider ${slug} skipped: ${resolved.message}`)
+        continue
+      }
+      oauth = resolved.oauth
+    }
+
     toRegister.push({
       id,
       name: row.name,
       provider: { ...provider, baseUrl: urlR.baseUrl, models },
       headers: hdrs.headers,
       config,
+      ...(oauth ? { oauth } : {}),
     })
   }
 
@@ -311,7 +425,21 @@ export async function ensureCustomProvidersRegistered(
   }
 
   for (const row of toRegister) {
-    rt.registerProvider(row.id, toPluginProviderConfig(row.provider, row.headers, row.name) as any)
+    const cfg = toPluginProviderConfig(row.provider, row.headers, row.name)
+    rt.registerProvider(
+      row.id,
+      (row.oauth ? { ...cfg, oauth: row.oauth } : cfg) as any,
+    )
+
+    // Key precedence for a `plugin_` provider:
+    //   stored sealed credential → provider.apiKey (static) → config-key option → public
+    // The sealed store is the SoR the runtimes read, so a key the pack persisted
+    // through `saveProviderKey` outranks whatever its plaintext config.json says.
+    const stored = readStoredKey(root, row.id)
+    if (typeof stored === 'string' && stored.length > 0) {
+      await rt.setRuntimeApiKey(row.id, stored)
+      continue
+    }
 
     // A static pack credential wins over `auth` — pi re-writes Authorization
     // from the runtime key whenever authHeader is true, so this is the only way
@@ -539,7 +667,10 @@ export function resolveLegacyRunOverride(root: string, provider: string): string
  * (to scrub a legacy secret), never by this function.
  */
 export async function persistApiKey(providerId: string, apiKey: string): Promise<void> {
-  if (providerId.startsWith('plugin_')) throw new Error('plugin providers cannot persist API keys')
+  // No blanket `plugin_*` refusal here any more: a provider pack's key lives in
+  // this same sealed store, and the slug-bound guard (a pack may only write
+  // `plugin_<its own slug>`) is enforced at the host service boundary — see
+  // agent/credentials/providerKeyHost.ts#pluginIdRefusal.
   if (!providerId) throw new Error('persistApiKey: providerId required')
   if (typeof apiKey !== 'string' || apiKey.length === 0) throw new Error('persistApiKey: apiKey required')
 

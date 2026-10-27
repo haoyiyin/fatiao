@@ -498,7 +498,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
               }}
               options={withAddModelRow(
                 options.map((o) => ({ label: o.label, value: o.value })),
-                t(locale, 'settings.model.add.mode.builtin'),
+                t(locale, 'composer.model.addCustom'),
               )}
               // Same per-row icons as the ChatComposer picker (user requirement: every
               // option gets an icon): brain for a model, plus for the add-model row.

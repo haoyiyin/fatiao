@@ -99,7 +99,22 @@ try {
   const huge = await saveProviderKey({ providerId: 'custom_x', apiKey: 'k'.repeat(MAX_PROVIDER_KEY_CHARS + 1) })
   check('(d) oversized apiKey rejected', huge.ok === false && /at most/.test(huge.message))
   const plugin = await saveProviderKey({ providerId: 'plugin_evil', apiKey: 'k' })
-  check('(d) plugin_ provider rejected', plugin.ok === false && /Plugins page/.test(plugin.message))
+  check(
+    '(d) plugin_ provider rejected without a caller slug',
+    plugin.ok === false && /may only write their own key/.test(plugin.message),
+    JSON.stringify(plugin),
+  )
+  const pluginOther = await saveProviderKey({ providerId: 'plugin_evil', apiKey: 'k' }, 'good')
+  check(
+    '(d) plugin_ provider rejected for ANOTHER pack\'s slug',
+    pluginOther.ok === false && /may only write their own key/.test(pluginOther.message),
+    JSON.stringify(pluginOther),
+  )
+  const pluginPrefix = await saveProviderKey({ providerId: 'plugin_evil-2', apiKey: 'k' }, 'evil')
+  check(
+    '(d) a slug is not a PREFIX match (plugin_evil-2 ≠ plugin_evil)',
+    pluginPrefix.ok === false && /may only write their own key/.test(pluginPrefix.message),
+  )
   const badId = await saveProviderKey({ providerId: 'bad id with spaces', apiKey: 'k' })
   check('(d) malformed providerId rejected', badId.ok === false && /not a valid provider id/.test(badId.message))
   const junk = await saveProviderKey('not-an-object')
@@ -129,7 +144,55 @@ try {
     const encAfterClear = readFileSync(encPath, 'utf-8')
     check('(g) clearing leaves no plaintext in credentials.enc', !encAfterClear.includes('sk-to-be-cleared'))
     check('(g) clearing a provider that has no key is a quiet success', (await saveProviderKey({ providerId: 'custom_never_set', clear: true })).ok === true)
-    check('(g) clearing still rejects plugin_ providers', (await saveProviderKey({ providerId: 'plugin_x', clear: true })).ok === false)
+    check('(g) clearing still rejects plugin_ providers without the caller slug', (await saveProviderKey({ providerId: 'plugin_x', clear: true })).ok === false)
+  }
+
+  // ── (h) slug-bound plugin_* keys (provider-plugin-split §3.4) ────────────
+  // A provider pack's key lives in the SAME sealed store the runtimes read. The
+  // boundary is the service: `plugin_<callerSlug>` and nothing else.
+  {
+    const own = await saveProviderKey({ providerId: 'plugin_mypack', apiKey: 'sk-plugin-own' }, 'mypack')
+    check('(h) saveProviderKey accepts the caller\'s own plugin_ provider', own.ok === true && own.value.saved === true, JSON.stringify(own))
+    check(
+      '(h) the sealed credential reads back through the runtime store',
+      getCredentialStore(root).resolveApiKey('plugin_mypack') === 'sk-plugin-own',
+    )
+    check('(h) no plaintext landed in auth.json', !existsSync(authPath))
+    const ownStatus = await providerKeyStatus({ providerId: 'plugin_mypack' }, 'mypack')
+    check('(h) providerKeyStatus works for the caller\'s own plugin_ provider', ownStatus.ok === true && ownStatus.value.hasKey === true)
+    check('(h) providerKeyStatus still carries no key value', !JSON.stringify(ownStatus).includes('sk-plugin-own'))
+    const foreignStatus = await providerKeyStatus({ providerId: 'plugin_mypack' }, 'otherpack')
+    check(
+      '(h) another pack cannot even read the status of that provider',
+      foreignStatus.ok === false && /may only write their own key/.test(foreignStatus.message),
+    )
+    const noSlugStatus = await providerKeyStatus({ providerId: 'plugin_mypack' })
+    check('(h) status without a caller slug is refused', noSlugStatus.ok === false)
+
+    const encBefore = readFileSync(encPath, 'utf-8')
+    const stolen = await saveProviderKey({ providerId: 'plugin_mypack', apiKey: 'sk-stolen' }, 'otherpack')
+    check('(h) a foreign write is refused', stolen.ok === false)
+    check(
+      '(h) a refused foreign write changes no credential',
+      readFileSync(encPath, 'utf-8') === encBefore &&
+        getCredentialStore(root).resolveApiKey('plugin_mypack') === 'sk-plugin-own',
+    )
+
+    const cleared = await saveProviderKey({ providerId: 'plugin_mypack', clear: true }, 'mypack')
+    check('(h) the caller can clear its own plugin_ key', cleared.ok === true && cleared.value.cleared === true)
+    check('(h) the plugin_ key is gone', getCredentialStore(root).resolveApiKey('plugin_mypack') === undefined)
+    check(
+      '(h) a foreign clear is refused',
+      (await saveProviderKey({ providerId: 'plugin_other', clear: true }, 'mypack')).ok === false,
+    )
+
+    // Non-plugin ids keep today's behaviour exactly — the caller slug is ignored.
+    const customWithSlug = await saveProviderKey({ providerId: 'custom_with_slug', apiKey: 'sk-custom' }, 'anypack')
+    check('(h) non-plugin ids still work when a caller slug is present', customWithSlug.ok === true)
+    check(
+      '(h) non-plugin status ignores the caller slug',
+      (await providerKeyStatus({ providerId: 'custom_with_slug' }, 'anypack')).value.hasKey === true,
+    )
   }
 
   // ── bonus: the migration boot call is idempotent + non-throwing ───────────

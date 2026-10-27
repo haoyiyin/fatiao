@@ -12,7 +12,6 @@ import { useSettings } from '../state/SettingsContext'
 import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
-import ModelAuthSection from './ModelAuthSection'
 import AboutSection from './AboutSection'
 import type { SettingsTabKey } from './settingsNav'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
@@ -183,10 +182,16 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
             )}
           </>
         ) : tab === 'model' ? (
-          <>
-            <ModelAuthSection locale={locale} />
-            {modelTaken ? <HostSlotOutlet name="settings.model" /> : null}
-          </>
+          // 模型页是「自定义模型」插件的页面（2026-10-27 provider-plugin-split）：
+          // 宿主不再有任何内置提供商 UI —— 没有列表、没有登录、没有端点对话框。
+          // 插件没启用时只给一行指引，不再回退到宿主 UI。
+          modelTaken ? (
+            <HostSlotOutlet name="settings.model" />
+          ) : (
+            <div style={{ fontSize: 13, color: 'var(--ft-text-secondary)' }}>
+              {t(locale, 'settings.model.pluginMissing')}
+            </div>
+          )
         ) : tab === 'evolution' ? (
           <HostSlotOutlet name="shell.main.evolution" />
         ) : (

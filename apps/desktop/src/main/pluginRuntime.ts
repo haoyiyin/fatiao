@@ -1068,13 +1068,28 @@ export async function provideHostServices(): Promise<void> {
   // 走宿主。pack 只能动自己的 providerId —— 这里没有「列出所有 key」的通道，
   // 也不返回 key 本身（providerKeyStatus 只回 hasKey）。实现见
   // agent/credentials/providerKeyHost.ts。
-  provideHostService('saveProviderKey', async (args) => {
+  provideHostService('saveProviderKey', async (args, callerSlug) => {
     const { saveProviderKey } = await import('./agent/credentials/providerKeyHost')
-    return saveProviderKey(args)
+    return saveProviderKey(args, callerSlug)
   })
-  provideHostService('providerKeyStatus', async (args) => {
+  provideHostService('providerKeyStatus', async (args, callerSlug) => {
     const { providerKeyStatus } = await import('./agent/credentials/providerKeyHost')
-    return providerKeyStatus(args)
+    return providerKeyStatus(args, callerSlug)
+  })
+  // provider-plugin-split：provider pack 的登录/退出/取消也走宿主。交互对象仍是
+  // 被删掉那个设置页用的 createAuthInteraction（复用 modelAuth:event /
+  // modelAuth:prompt 两条窗口通道），pack 永远看不到凭证本体；callerSlug 是绑定。
+  provideHostService('providerOAuthLogin', async (args, callerSlug) => {
+    const { providerOAuthLogin } = await import('./agent/modelAuthInteraction')
+    return providerOAuthLogin(args, callerSlug)
+  })
+  provideHostService('providerOAuthLogout', async (args, callerSlug) => {
+    const { providerOAuthLogout } = await import('./agent/modelAuthInteraction')
+    return providerOAuthLogout(args, callerSlug)
+  })
+  provideHostService('providerOAuthCancel', async () => {
+    const { providerOAuthCancel } = await import('./agent/modelAuthInteraction')
+    return providerOAuthCancel()
   })
   // #177（用户决定）：主动消息（proactive）功能已删除，所以这里**不再**提供
   // `proactiveTick` —— automation pack 也不再每 30 分钟问一次「值不值得打扰」。
