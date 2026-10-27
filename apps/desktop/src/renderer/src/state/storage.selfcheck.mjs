@@ -277,5 +277,98 @@ check('editAndRerun invalidates the page cache (shape guard)', () => {
   assert.ok(hook.slice(cut, cut + 400).includes('dropCachedPage(sessionId)'), 'dropCachedPage called at the edit truncation point')
 })
 
+// 10. QA-1027 REWORK 2: `_draftActive` names the draft the composer is SHOWING at
+// persist time — a rowless `+` placeholder typed AFTER a boot that adopted the main
+// chat's draft included. Before the fix the pointer stayed on the adopted id
+// (`withDraftTables` consulted `adoptedDraftId` first), so the next boot showed
+// `ACCEPT_MAIN` and `ACCEPT_ORPHAN` was stranded in `_drafts` under a rowless id with
+// no UI path back to it. Drives the REAL reducer + the REAL boot (createInitialState)
+// so the assertion is about the composer, not about a hand-built payload.
+const ORPHAN_KEY = 'f41c1ff8-1111-4222-8333-444455556666'
+const { createInitialState, reducer } = await import('./SessionContext.tsx')
+const rowOf = (store, id) => store.sessions.find((s) => s.id === id)
+async function checkAsync(name, fn) {
+  try { await fn(); console.log(`PASS ${name}`) } catch (e) { failures++; console.error(`FAIL ${name}: ${e.stack || e.message}`) }
+}
+
+await checkAsync('live `+` placeholder draft becomes _draftActive over the adopted main draft', async () => {
+  localStorage.clear()
+  mod.__testOnly.resetDraftCarry()
+  // boot on an empty store → main chat row is the only composer
+  let s = createInitialState()
+  s = reducer(s, { type: 'session/setDraftAttachments', sessionId: 'main', draftAttachments: [], draftText: 'ACCEPT_MAIN' })
+  mod.saveSessions(s)
+  // reload: boot adopts the main draft → `adoptedDraftId` is now 'main' (the stale
+  // pointer that used to win the precedence `find`)
+  s = createInitialState()
+  assert.equal(rowOf(s, 'main').draftText, 'ACCEPT_MAIN', 'fixture premise: boot adopted the main draft')
+  // click `+` (LeftSidebar.handleNewSession) and type there
+  s = reducer(s, { type: 'session/create', sessionId: ORPHAN_KEY })
+  s = reducer(s, { type: 'session/setDraftAttachments', sessionId: ORPHAN_KEY, draftAttachments: [], draftText: 'ACCEPT_ORPHAN' })
+  mod.saveSessions(s)
+  const p = JSON.parse(localStorage.getItem(KEY))
+  assert.equal(p._draftActive, ORPHAN_KEY, 'the pointer names the draft the composer is showing (the `+` placeholder)')
+  assert.equal(p._drafts[ORPHAN_KEY], 'ACCEPT_ORPHAN', 'and that draft is still in the table')
+  assert.equal(p._drafts.main, 'ACCEPT_MAIN', 'the displaced main draft is retained, not written away')
+  // the next boot adopts it: the text last typed is the text on screen
+  const boot = createInitialState()
+  assert.equal(rowOf(boot, 'main').draftText, 'ACCEPT_ORPHAN', 'boot #2 shows the `+` draft, not the stale main one')
+  // and the pointer does not flip-flop: one more write keeps naming the same draft
+  mod.saveSessions(boot)
+  const p2 = JSON.parse(localStorage.getItem(KEY))
+  assert.equal(p2._draftActive, ORPHAN_KEY, 'the boot save keeps the same pointer (no flip-flop between the two entries)')
+  assert.equal(p2._drafts.main, 'ACCEPT_MAIN', 'the main draft still survives the boot write')
+})
+
+await checkAsync('the adoption mirror does not steal the pointer (main row showing the adopted text)', () => {
+  localStorage.clear()
+  mod.__testOnly.resetDraftCarry()
+  mod.carryDrafts({ main: 'MAIN_TEXT', [ORPHAN_KEY]: 'ORPHAN_TEXT' }, ORPHAN_KEY)
+  // boot pasted ORPHAN_TEXT into the main chat row: that row is a MIRROR, not newer
+  // typing, so the pointer must stay on the adopted id instead of following the row.
+  const out = mod.__testOnly.toPersistedStore(
+    mkStore([{ ...mkSession('main', []), sessionDir: null, folderName: null, draftText: 'ORPHAN_TEXT' }], 'main'),
+  )
+  assert.equal(out._draftActive, ORPHAN_KEY, 'the mirror row is exempt from the live-composer precedence')
+  // reverse direction: real typing in the active row DOES move the pointer
+  mod.__testOnly.resetDraftCarry()
+  mod.carryDrafts({ main: 'MAIN_TEXT', [ORPHAN_KEY]: 'ORPHAN_TEXT' }, ORPHAN_KEY)
+  const typed = mod.__testOnly.toPersistedStore(
+    mkStore([{ ...mkSession('main', []), sessionDir: null, folderName: null, draftText: 'TYPED_AFTER_BOOT' }], 'main'),
+  )
+  assert.equal(typed._draftActive, 'main', 'newer typing in the live row wins over the boot adoption')
+})
+
+// 11. QA-1027 REWORK 3: the same precedence must hold for a PERSISTABLE active row.
+// REWORK 2's `liveDraftId` still had the QA-1026 `!persistableIds.has(active)` guard,
+// so after boot adopted a rowless `+` draft the user could type into `main` (which
+// gains a folder at first send) and the pointer stayed on the dead placeholder: the
+// next boot pasted the OLD placeholder text over the newer `main` text, which stayed
+// unreachable in `_drafts`. Drives the REAL boot twice, so this is the composer's
+// actual round trip, not a hand-built payload.
+await checkAsync('typing in a PERSISTABLE active row moves the pointer off the adopted placeholder', async () => {
+  localStorage.clear()
+  mod.__testOnly.resetDraftCarry()
+  // boot #1: type in a `+` placeholder, persist with the pointer on it
+  let s = createInitialState()
+  s = reducer(s, { type: 'session/create', sessionId: ORPHAN_KEY })
+  s = reducer(s, { type: 'session/setDraftAttachments', sessionId: ORPHAN_KEY, draftAttachments: [], draftText: 'ACCEPT_ORPHAN' })
+  mod.saveSessions(s)
+  // boot #2: the placeholder draft is adopted into the main composer
+  s = createInitialState()
+  assert.equal(rowOf(s, 'main').draftText, 'ACCEPT_ORPHAN', 'fixture premise: boot #2 adopted the placeholder draft')
+  // `main` becomes persistable (first send gives it a folder) and the user keeps typing
+  s = reducer(s, { type: 'session/setDir', sessionId: 'main', sessionDir: '20260101/main', createdDate: 1000, folderName: 'main' })
+  s = reducer(s, { type: 'session/setDraftAttachments', sessionId: 'main', draftAttachments: [], draftText: 'ACCEPT_NEWER' })
+  mod.saveSessions(s)
+  const p = JSON.parse(localStorage.getItem(KEY))
+  assert.equal(p._draftActive, 'main', 'the persistable active row is what the composer is showing')
+  assert.equal(p._drafts.main, 'ACCEPT_NEWER', 'the newer typing is in the table')
+  assert.equal(p._drafts[ORPHAN_KEY], 'ACCEPT_ORPHAN', 'the placeholder draft is still retained, not written away')
+  // boot #3: the newer text wins; the placeholder draft is not pasted back over it
+  const boot2 = createInitialState()
+  assert.equal(rowOf(boot2, 'main').draftText, 'ACCEPT_NEWER', 'boot #3 shows the newer main text, not the old placeholder text')
+})
+
 if (failures) { console.error(`\n${failures} failed`); process.exit(1) }
 console.log('\nAll storage selfchecks passed')

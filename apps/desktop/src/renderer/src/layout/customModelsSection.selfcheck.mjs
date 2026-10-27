@@ -30,6 +30,9 @@
  *  10  the copy follows the UI locale (zh dict really renders)
  *  11  source face: no antd Modal, no antd Button, grid uses auto-fill, the add
  *      card's border is dashed
+ *  12  a blank name is a FIELD error: the Name input is highlighted, the form
+ *      says `settings.model.nameRequired`, no toast carries `name: Required`
+ *      (QA-1027 L4). The host's `E_NAME_REQUIRED` code takes the same path.
  *
  * Reverse controls (run by the lane, recorded in the report): turning the dashed
  * card into an antd `Button` reds 1 and 11 by name; dropping the `== null` guard
@@ -565,6 +568,55 @@ check('zh locale renders the zh copy', texts(tree).includes('添加模型') && t
 setLocale('en')
 tree = await mount()
 check('back to en', texts(tree).includes(T('settings.model.addModel')))
+
+// ── 12. blank name ⇒ field error, never the raw host message (QA-1027 L4) ───
+console.log('\n[12] blank model name')
+calls.length = 0
+antdMessages.length = 0
+upsertResult = { ok: true, value: { model: { id: 'custom_new' } } }
+rows = []
+tree = await mount()
+elements(tree).find((n) => n.props['data-ft-model-add'] !== undefined).props.onClick()
+tree = typeInto(render(), T('settings.model.baseUrl'), 'https://blank.test/v1')
+byAria(tree, T('common.save')).props.onClick()
+tree = await flushAsync()
+const nameField = (t2) => byAria(t2, T('settings.model.name')) || { props: {} }
+check('blank name never reaches the host', callsOf('upsert').length === 0, JSON.stringify(calls.map((c) => c.method)))
+check(
+  'the Name input is highlighted',
+  nameField(tree).props.status === 'error' && nameField(tree).props['aria-invalid'] === true,
+  JSON.stringify(nameField(tree).props.status),
+)
+check('the form explains the missing name itself', texts(tree).includes(T('settings.model.nameRequired')), JSON.stringify(texts(tree)))
+check(
+  'no toast carried `name: Required`',
+  !antdMessages.some(([kind, m]) => kind === 'error' && /name:\s*required/i.test(m)),
+  JSON.stringify(antdMessages),
+)
+tree = typeInto(tree, T('settings.model.name'), 'Named')
+check('typing clears the field error', !texts(tree).includes(T('settings.model.nameRequired')) &&
+  nameField(tree).props.status === undefined)
+
+// the host can still reject what the page let through ⇒ same inline path, code-driven
+calls.length = 0
+antdMessages.length = 0
+upsertResult = { ok: false, message: 'name: Required', code: 'E_NAME_REQUIRED' }
+byAria(tree, T('common.save')).props.onClick()
+tree = await flushAsync()
+check('a rejected save did call the host', callsOf('upsert').length === 1, JSON.stringify(calls.map((c) => c.method)))
+check(
+  'the host code E_NAME_REQUIRED lands in the form, not a toast',
+  texts(tree).includes(T('settings.model.nameRequired')) &&
+    nameField(tree).props.status === 'error' &&
+    !antdMessages.some(([kind, m]) => kind === 'error'),
+  JSON.stringify({ msgs: antdMessages, texts: texts(tree).filter((s) => /required/i.test(s)) }),
+)
+check(
+  'the raw `name: Required` string is nowhere on the page',
+  !texts(tree).some((s) => /name:\s*required/i.test(s)),
+  JSON.stringify(texts(tree).filter((s) => /required/i.test(s))),
+)
+upsertResult = { ok: true, value: { model: { id: 'custom_new' } } }
 
 // ── 11. source face ──────────────────────────────────────────────────────────
 console.log('\n[11] source face')

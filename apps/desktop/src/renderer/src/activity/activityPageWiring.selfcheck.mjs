@@ -74,6 +74,8 @@
  *   N. 从某个 locale 包里删掉 `activity.artifact.format.html`（漏翻一个包）→ ⑮ 红。
  *   O. 把某包的 `activity.artifact.format.image` 直接写成 en 的 Image → ⑮「不是照抄 en」红。
  *   P. schema.ts 未来新增一個格式成员但页面没映射 → ⑭「全成员覆盖」红。
+ *   Q. QA-1027 L6：删掉 pending 过渡那一支（或去掉 `pendingCount > 0`）
+ *      → ㉓ 前四条红（全 pending 时又是整页空白）。
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -1184,11 +1186,15 @@ check(
     /copyReady: true/.test(page) && /setEvents\(\(prev\) => mergeEventCopy\(prev, items\)\)/.test(page),
     page.match(/.{0,60}copyReady: true.{0,60}/)?.[0],
   )
+  // QA-1027 L6 起「visible.length === 0」合法出现了 —— 但它只属于 **pending 过渡行**
+  // 那一支；空态仍必须由三路长度和判定，而且空态那一支要排在最前面（否则 pending
+  // 会把真空态吞掉）。所以改成「三路长度和存在，且它在 visible.length 之前」。
+  const emptyCondIdx = page.indexOf('events.length + approvals.length + artifacts.length === 0')
+  const visibleZeroIdx = page.indexOf('visible.length === 0')
   check(
     '㉑ 空态用三路长度和（events + approvals + artifacts），不是 visible.length',
-    /events\.length \+ approvals\.length \+ artifacts\.length === 0/.test(page) &&
-      !/visible\.length === 0/.test(page),
-    page.match(/.{0,80}events\.length \+ approvals\.length.{0,80}/)?.[0],
+    emptyCondIdx >= 0 && (visibleZeroIdx < 0 || visibleZeroIdx > emptyCondIdx),
+    `trio@${emptyCondIdx} visible.length@${visibleZeroIdx}`,
   )
   check(
     '㉑ 页面里没有 <Spin（等候时是空白，不是 spinner）',
@@ -1230,6 +1236,103 @@ check(
     '㉒ 空态渲染成 ft-empty-line 一行字（文案仍是 activity.empty）',
     /<div className="ft-empty-line">\{t\(locale, 'activity\.empty'\)\}<\/div>/.test(page),
     page.match(/.{0,80}ft-empty-line.{0,80}/)?.[0],
+  )
+}
+
+
+// ── ㉓ QA-1027 L6：全 pending 时渲染一行过渡文案，不是空白、不是空态 ──────────
+//
+// 缺陷（三机实测）：`activity:usage` 只回 4 条 `copyReady:false` 时，三路长度和 = 4
+// ⇒ 不走空态；visible = 0 ⇒ 分节为空 ⇒ Events 页 body 整块空白（无行 / 无空态 / 无 spinner）。
+// 修法：可见行 0 且有 pending 行 ⇒ 一行 `activity.eventsPending`；空态文案不复用。
+{
+  const trioIdx = page.indexOf('events.length + approvals.length + artifacts.length === 0')
+  const visZeroIdx = page.indexOf('visible.length === 0')
+  const pendingCond = page.match(/visible\.length === 0 && pendingCount > 0/)?.[0]
+  check('㉓ 页面有 pending 过渡分支（visible 0 且 pendingCount > 0）', pendingCond !== undefined, pendingCond)
+
+  // (a) 两个过滤谓词从页面源码里抠出来跑（不复制一份，避免门自己漂移）。
+  const readyPred = page.match(/\.filter\(\(row\) => (row\.copyReady === true && row\.emoji\.length > 0)\)/)?.[1]
+  const pendingPred = page.match(/\.filter\(\(row\) => !\((row\.copyReady === true && row\.emoji\.length > 0)\)\)/)?.[1]
+  const ready = readyPred === undefined ? undefined : Function(`return (row) => ${readyPred}`)()
+  const isPending = pendingPred === undefined ? undefined : Function(`return (row) => !(${pendingPred})`)()
+  check(
+    '㉓ 页面从源码里读得到 visible / pending 两个谓词',
+    typeof ready === 'function' && typeof isPending === 'function',
+    `${readyPred} | ${pendingPred}`,
+  )
+  const safeFilter = (rows, fn) => (typeof fn === 'function' ? rows.filter(fn) : [null])
+
+  const allPending = [
+    { copyReady: false, emoji: '' },
+    { copyReady: false, emoji: '' },
+    { copyReady: false, emoji: '' },
+    { copyReady: false, emoji: '' },
+  ]
+  const mixed = [...allPending, { copyReady: true, emoji: '📄' }]
+  check(
+    '㉓ 4 条全 pending ⇒ visible = 0、pending = 4（就是当年整页空白的场景）',
+    safeFilter(allPending, ready).length === 0 && safeFilter(allPending, isPending).length === 4,
+    `visible=${safeFilter(allPending, ready).length} pending=${safeFilter(allPending, isPending).length}`,
+  )
+  check(
+    '㉓ 混一行就绪 ⇒ visible = 1、pending = 4（两数不互相吞）',
+    safeFilter(mixed, ready).length === 1 && safeFilter(mixed, isPending).length === 4,
+    `visible=${safeFilter(mixed, ready).length} pending=${safeFilter(mixed, isPending).length}`,
+  )
+  check(
+    '㉓ copyReady:true 但没 emoji 仍算 pending（emoji 一空行照样画不出来）',
+    isPending({ copyReady: true, emoji: '' }) === true &&
+      isPending({ copyReady: true, emoji: '📄' }) === false,
+    `${isPending({ copyReady: true, emoji: '' })} / ${isPending({ copyReady: true, emoji: '📄' })}`,
+  )
+
+  // (b) 三个分支的次序：空态（三路长度和）→ pending 过渡 → 行流。
+  const emptyCopyIdx = page.indexOf("t(locale, 'activity.empty')")
+  const pendingCopyIdx = page.indexOf("t(locale, 'activity.eventsPending')")
+  check(
+    '㉓ 过渡行排在空态之后（真空态优先，pending 不吞空态）',
+    trioIdx >= 0 &&
+      visZeroIdx > trioIdx &&
+      emptyCopyIdx >= 0 &&
+      pendingCopyIdx > emptyCopyIdx,
+    `trio@${trioIdx} visible@${visZeroIdx} empty@${emptyCopyIdx} pending@${pendingCopyIdx}`,
+  )
+  check(
+    '㉓ 过渡行自己一根 div（ft-pending-line），文案是 activity.eventsPending',
+    /<div\s+className="ft-pending-line"[^>]*>\s*\{t\(locale, 'activity\.eventsPending'\)\}\s*<\/div>/.test(page),
+    page.match(/.{0,80}ft-pending-line.{0,80}/)?.[0],
+  )
+  const blockStart = page.indexOf('visible.length === 0 && pendingCount > 0')
+  const blockEnd = page.indexOf("flexDirection: 'column'", blockStart)
+  const pendingBlock = blockStart >= 0 && blockEnd > blockStart ? page.slice(blockStart, blockEnd) : ''
+  check(
+    '㉓ 过渡分支里不复用空态文案 / class（activity.empty 与 ft-empty-line 都不出现）',
+    pendingBlock.length > 0 &&
+      !pendingBlock.includes("'activity.empty'") &&
+      !pendingBlock.includes('ft-empty-line'),
+    pendingBlock.replace(/\s+/g, ' ').trim().slice(0, 160) || 'block not found',
+  )
+  check(
+    '㉓ pendingCount 只在「全部 / 事件」档位计数（审批 / 产物档位不画过渡行）',
+    /if \(filter !== 'all' && filter !== 'usage'\) return 0/.test(page),
+    page.match(/pendingCount = useMemo[\s\S]{0,200}/)?.[0]?.replace(/\s+/g, ' '),
+  )
+
+  // (c) 两句话真的不一样（过渡不是空态换了件衣服）。
+  check(
+    '㉓ activity.eventsPending 在 zh / en 表里都有值',
+    typeof zh['activity.eventsPending'] === 'string' &&
+      zh['activity.eventsPending'].length > 0 &&
+      typeof en['activity.eventsPending'] === 'string' &&
+      en['activity.eventsPending'].length > 0,
+    JSON.stringify([zh['activity.eventsPending'], en['activity.eventsPending']]),
+  )
+  check(
+    '㉓ 过渡文案 ≠ 空态文案（两种状态说不同的话）',
+    zh['activity.eventsPending'] !== zh['activity.empty'] &&
+      en['activity.eventsPending'] !== en['activity.empty'],
+    JSON.stringify([zh['activity.empty'], zh['activity.eventsPending']]),
   )
 }
 

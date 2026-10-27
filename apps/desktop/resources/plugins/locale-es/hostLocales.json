@@ -444,6 +444,7 @@
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
+    "ideas.dismiss": "Descartar",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
     "activity.kind.usage": "Eventos",
@@ -477,6 +478,9 @@
     "activity.approval.denied": "Denegado {n}",
     "activity.approval.groupTitle": "Se aprobaron {n} acciones",
     "activity.approval.groupTitleMixed": "Se gestionaron {n} acciones",
-    "composer.model.addCustom": "Añadir modelo personalizado"
+    "composer.model.addCustom": "Añadir modelo personalizado",
+    "activity.eventsPending": "Preparando este registro…",
+    "settings.model.nameRequired": "Introduce un nombre de modelo",
+    "chat.err.E_FREEAI_TRANSPORT": "El entorno de modelo local no se inició, así que las solicitudes de chat no pueden enviarse. No es un límite de peticiones — reintentar no ayudará. Normalmente significa que a la instalación le falta el entorno incluido; reinstala o actualiza y vuelve a intentarlo."
   }
 }

@@ -444,6 +444,7 @@
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
+    "ideas.dismiss": "忽略",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
     "activity.kind.usage": "事件",
@@ -477,6 +478,9 @@
     "activity.approval.denied": "拒絕 {n} 項",
     "activity.approval.groupTitle": "批准了 {n} 項操作",
     "activity.approval.groupTitleMixed": "處理了 {n} 項操作",
-    "composer.model.addCustom": "新增自定義模型"
+    "composer.model.addCustom": "新增自定義模型",
+    "activity.eventsPending": "正在整理這段記錄…",
+    "settings.model.nameRequired": "請填寫模型名稱",
+    "chat.err.E_FREEAI_TRANSPORT": "本機模型執行環境沒能啟動，聊天請求送不出去（不是限流，重試也不會好轉）。這通常是安裝包缺少內建執行環境；重新安裝或更新到最新版後再試。"
   }
 }

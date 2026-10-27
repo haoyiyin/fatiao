@@ -444,6 +444,7 @@
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
+    "ideas.dismiss": "تجاهل",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
     "activity.kind.usage": "الأحداث",
@@ -477,6 +478,9 @@
     "activity.approval.denied": "مرفوض {n}",
     "activity.approval.groupTitle": "تمت الموافقة على {n} إجراء",
     "activity.approval.groupTitleMixed": "تمت معالجة {n} إجراء",
-    "composer.model.addCustom": "إضافة نموذج مخصص"
+    "composer.model.addCustom": "إضافة نموذج مخصص",
+    "activity.eventsPending": "جارٍ تجهيز هذا السجل…",
+    "settings.model.nameRequired": "أدخل اسمًا للنموذج",
+    "chat.err.E_FREEAI_TRANSPORT": "لم يبدأ تشغيل بيئة تشغيل النموذج المحلية، لذا لا يمكن إرسال طلبات الدردشة. هذا ليس تحديدًا لمعدل الطلبات — لن تفيد إعادة المحاولة. يعني عادةً أن حزمة التثبيت تفتقد بيئة التشغيل المضمَّنة؛ أعد التثبيت أو التحديث ثم حاول مجددًا."
   }
 }

@@ -47,6 +47,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, existsSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { writeCredentialSync } from './credentials/encryptedStore.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -99,7 +100,20 @@ function makeFixture(label, { auth = {}, modelsJson = null, settings = null } = 
   scratchDirs.push(root)
   const agent = join(root, 'agent')
   mkdirSync(agent, { recursive: true })
-  writeFileSync(join(agent, 'auth.json'), JSON.stringify(auth, null, 2))
+  // #166 moved the credential SoR from plaintext `agent/auth.json` to the sealed
+  // `agent/credentials.enc` (`credentials/legacyAuthJson.ts` deliberately never
+  // serves a literal key from auth.json). Seed the sealed store, i.e. the state a
+  // real profile is in after the boot migration — plain node has no safeStorage,
+  // so that migration aborts here. auth.json therefore gets the post-migration
+  // STUB shape: a literal key there is unreadable anyway, and leaving one would
+  // make the (aborting) boot migration roll the sealed entry back out again.
+  for (const [providerId, credential] of Object.entries(auth)) {
+    writeCredentialSync(root, providerId, credential)
+  }
+  const authStubs = Object.fromEntries(
+    Object.keys(auth).map((providerId) => [providerId, { type: 'api_key', key: null, migrated: true }]),
+  )
+  writeFileSync(join(agent, 'auth.json'), JSON.stringify(authStubs, null, 2))
   if (modelsJson) writeFileSync(join(agent, 'models.json'), JSON.stringify(modelsJson, null, 2))
   if (settings) writeFileSync(join(root, 'settings.json'), JSON.stringify(settings, null, 2))
   return { root, modelsFile: join(agent, 'models.json') }

@@ -52,6 +52,7 @@ import {
 } from './toast'
 import { openSettingsModelPage } from '../layout/settingsNav'
 import { collectDroppedFiles } from './composerDrop'
+import { dropCarriedDraft, clearAdoptedDraft } from '../state/storage'
 
 export const ATTACHMENT_MAX = 10
 export const MAX_MESSAGE_CHARS = 100_000
@@ -274,6 +275,10 @@ export default function ChatComposer({
   const clearingForSendRef = useRef(false)
   const editRevisionRef = useRef(0)
   const submittedRef = useRef<{ sessionId: string; text: string; revision: number; attachmentIds: Set<string> } | null>(null)
+  // QA-1027 L2a: `submittedRef` is cleared when the run ends, so it cannot guard
+  // the post-run/unmount write-back — this record lives until the revision moves
+  // (i.e. the user typed something new) or a rollback consumes it.
+  const sentDraftRef = useRef<{ sessionId: string; text: string; revision: number } | null>(null)
   attachmentsRef.current = pendingAttachments
   const chipInputRef = useRef<RefChipInputHandle>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
@@ -289,8 +294,12 @@ export default function ChatComposer({
   // draft). Idempotent by design: when the store already matches, nothing is
   // dispatched — otherwise the dispatch → re-render → effect-cleanup → stashNow
   // cycle would re-dispatch forever.
-  const persistDraft = useCallback((text: string, atts?: Attachment[]) => {
-    const sid = storeRef.current.activeSessionId
+  const persistDraft = useCallback((text: string, atts?: Attachment[], sidArg?: string) => {
+    // QA-1027 L2a: `sid` is the session the TEXT belongs to, never "whatever is
+    // selected right now". The draft-restore effect's cleanup runs after a switch
+    // has already changed the active id, so reading it live here wrote the
+    // previous session's text into the newly selected row (RACEVICTIM4).
+    const sid = sidArg ?? storeRef.current.activeSessionId
     if (!sid) return
     const row = storeRef.current.sessions.find((x) => x.id === sid)
     if (!row) return
@@ -310,14 +319,29 @@ export default function ChatComposer({
     })
   }, [])
 
-  const stashNow = useCallback((text: string, atts: Attachment[]) => {
-    const sid = storeRef.current.activeSessionId
+  const stashNow = useCallback((text: string, atts: Attachment[], sidArg?: string) => {
+    const sid = sidArg ?? storeRef.current.activeSessionId
     if (!sid) return
+    // QA-1027 L2a: a submitted message is never a draft. `send()` clears the box
+    // before the run starts, but this write-back still fires afterwards (run
+    // completion / session switch) with the pre-clear snapshot, so the just-sent
+    // text landed back in the store — reopening the session prefilled it and the
+    // next Enter sent it twice. `echoOfJustSent` in the restore effect only
+    // covers the same-tick restore, not this path. Keyed on
+    // (session, text, revision): once the user types again the revision moves on
+    // and a real draft is written as usual; both rollback branches clear the
+    // record first, so `ok === false` / catch can still restore the text.
+    const sent = sentDraftRef.current
+    if (sent && sent.sessionId === sid && sent.text === text && sent.revision === editRevisionRef.current) {
+      composerStash.delete(sid)
+      persistDraft('', undefined, sid)
+      return
+    }
     if (isSendableText(text) || atts.length) composerStash.set(sid, { text, attachments: atts })
     else composerStash.delete(sid)
     // Same sites (keystroke / unmount / session switch cleanup) also flush the
     // persisted mirror, so a kill immediately after typing still persists.
-    persistDraft(text)
+    persistDraft(text, undefined, sid)
   }, [persistDraft])
 
   const handleTextChange = useCallback((v: string) => {
@@ -538,7 +562,9 @@ export default function ChatComposer({
       }
     }
     return () => {
-      stashNow(textRef.current, attachmentsRef.current)
+      // QA-1027 L2a: cleanse against the session this effect was rendered FOR, not
+      // against whatever is active when React runs the cleanup.
+      stashNow(textRef.current, attachmentsRef.current, sid)
     }
   }, [store.activeSessionId, draftAttachCount, draftTextLength, dispatch, stashNow])
 
@@ -683,11 +709,16 @@ export default function ChatComposer({
     clearingForSendRef.current = false
     const submittedRevision = editRevisionRef.current
     submittedRef.current = { sessionId: store.activeSessionId, text: trimmed, revision: submittedRevision, attachmentIds: new Set(atts.map((a) => a.id)) }
+    sentDraftRef.current = { sessionId: store.activeSessionId, text: trimmed, revision: submittedRevision }
     // Optimistic: onSend Promise resolves only after full agent run (minutes) — clear chips now, rollback on queue-full
     // 乐观清空附件：onSend 直到整轮 run 结束才 resolve，不能等 then 再清，否则 chip 长时间挂着
     if (atts.length > 0) setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
     if (store.activeSessionId) {
       composerStash.delete(store.activeSessionId)
+      // QA-1027 L2a: the send consumed this session's draft AND the adopted boot
+      // draft, so no carried copy of either may come back on the next read.
+      dropCarriedDraft(store.activeSessionId)
+      clearAdoptedDraft()
       // A11: the persisted mirror has to die with the stash, or the sent draft
       // resurrects in the composer on the next restart. chipInput.clear() above
       // already fired onTextChange(''); this is the deterministic store-side clear
@@ -708,6 +739,9 @@ export default function ChatComposer({
       ),
     ).then((ok) => {
       if (ok !== false) return
+      // Rollback: the text goes back into the box, so the sent-echo guard must let
+      // the write-through below be a real draft again.
+      sentDraftRef.current = null
       // Restore only if user has not started a newer draft since submit.
       if (textRef.current || editRevisionRef.current !== submittedRevision) return
       chipInputRef.current?.setText(originalDraft)
@@ -716,6 +750,7 @@ export default function ChatComposer({
       for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
       msg.error(t(locale, 'composer.sendRejected'))
     }).catch(() => {
+      sentDraftRef.current = null
       if (textRef.current || editRevisionRef.current !== submittedRevision) return
       chipInputRef.current?.setText(originalDraft)
       persistDraft(originalDraft, atts)

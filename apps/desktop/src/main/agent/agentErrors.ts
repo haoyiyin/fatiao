@@ -12,6 +12,7 @@ export type AgentErrorCode =
   | 'E_CONTEXT_OVERFLOW'
   | 'E_SANDBOX_UNAVAILABLE'
   | 'E_SANDBOX_WRITE_DENIED'
+  | 'E_FREEAI_TRANSPORT'
   | 'E_CANCELLED'
 
 const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
@@ -46,6 +47,12 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   // 的收尾句，让用户知道「已经自动救过一次，仍未成功」即可。
   E_CONTEXT_OVERFLOW:
     '本轮内容较多，已自动精简后重试，仍未成功。',
+  // freeai 包的 Bun 运行时没起（`E_FREEAI_TRANSPORT` + `type:
+  // 'transport_unavailable'`，503）。同一条 fallback 文案里**解释**了一句「Node
+  // 的 TLS 指纹必被上游 429」——那句话让整条错误落进 rate-limit 正则，用户看到
+  // 「模型请求过于频繁」。这不是限流，重试也不会好转，所以必须单独成码。
+  E_FREEAI_TRANSPORT:
+    '本机模型运行时没能启动，聊天请求发不出去（不是限流，重试也不会好转）。这通常是安装包缺少内置运行时；重装或更新到最新版后再试。',
   E_CANCELLED: '已取消',
 }
 
@@ -218,6 +225,15 @@ export function classifyAgentError(
   // first makes the intent explicit.
   if (/context overflow|overflow recovery|larger-context|maximum context|context (length|window)|reduce.{0,12}context|too many tokens/i.test(msg)) {
     return { code: 'E_CONTEXT_OVERFLOW', message: FRIENDLY_ZH.E_CONTEXT_OVERFLOW }
+  }
+  // freeai transport failure BEFORE rate-limit: the pack's fallback body is
+  //   503 {error:{type:'transport_unavailable', code:'E_FREEAI_TRANSPORT',
+  //        message:'…（Node 的 TLS 指纹必被上游 429）。原因：…'}}
+  // and that parenthetical EXPLANATION is enough to match the rate regex below,
+  // so the user read 「Rate limited by the model provider」 for a missing Bun
+  // runtime. The machine-readable markers win over prose.
+  if (/E_FREEAI_TRANSPORT|transport_unavailable/i.test(msg)) {
+    return { code: 'E_FREEAI_TRANSPORT', message: FRIENDLY_ZH.E_FREEAI_TRANSPORT }
   }
   // Rate-limit BEFORE auth: gateways often wrap an upstream 429 in an outer 401
   // (e.g. `401: {"message":"[codex/gpt-5.6-luna] [429]: The usage limit has

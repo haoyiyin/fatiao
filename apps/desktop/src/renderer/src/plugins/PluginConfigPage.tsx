@@ -10,6 +10,7 @@ import { ArrowLeftOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
+import { loadFailureAction } from './pluginPane'
 
 const { Text } = Typography
 
@@ -101,6 +102,24 @@ export default function PluginConfigPage({
     }
   }, [])
 
+  // A pack can disappear while this page is mounted (uninstall from another
+  // window, or the row click that the uninstall Popconfirm bubbles into).
+  // plugins:get then fails and the page would render "Failed to load settings"
+  // forever; when plugins:list no longer carries the plugin, leave instead.
+  const leaveIfGone = useCallback(async (): Promise<boolean> => {
+    let listed: unknown = null
+    try {
+      listed = await api().pluginsList()
+    } catch {
+      listed = null
+    }
+    if (loadFailureAction(listed, pluginId) === 'back') {
+      onBack()
+      return true
+    }
+    return false
+  }, [onBack, pluginId])
+
   const load = useCallback(async () => {
     setLoading(true)
     try {
@@ -111,6 +130,7 @@ export default function PluginConfigPage({
       }
       if (!res?.ok || !res.value) {
         setLoadFailed(true)
+        if (await leaveIfGone()) return
         msg.error(res?.message || t(locale, 'plugins.configLoadError'))
         return
       }
@@ -120,11 +140,12 @@ export default function PluginConfigPage({
       void loadChrome()
     } catch {
       setLoadFailed(true)
+      if (await leaveIfGone()) return
       msg.error(t(locale, 'plugins.configLoadError'))
     } finally {
       setLoading(false)
     }
-  }, [pluginId, locale, msg])
+  }, [pluginId, locale, msg, leaveIfGone])
 
   useEffect(() => {
     void load()

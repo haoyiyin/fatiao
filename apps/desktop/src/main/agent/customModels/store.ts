@@ -35,11 +35,21 @@ import {
 // ── Result envelope (same shape as modelAuthIpc / the file/browser packs) ──
 
 type Ok<T> = { ok: true; value: T }
-type Err = { ok: false; message: string }
+type Err = { ok: false; message: string; code?: string }
 export type Result<T> = Ok<T> | Err
 
 const success = <T>(value: T): Ok<T> => ({ ok: true, value })
-const failure = (message: string): Err => ({ ok: false, message })
+const failure = (message: string, code?: string): Err =>
+  code === undefined ? { ok: false, message } : { ok: false, message, code }
+
+/**
+ * Blank model name carries a MACHINE code so the settings page can show
+ * `settings.model.nameRequired` next to the Name field instead of toasting the
+ * raw `name: Required` (QA-1027 L4). The message stays for the agent tools and
+ * for old callers that only read `message`.
+ */
+export const E_NAME_REQUIRED = 'E_NAME_REQUIRED'
+const nameRequired = (): Err => failure('name: Required', E_NAME_REQUIRED)
 const errMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 // ── Limit policy ──
@@ -291,11 +301,15 @@ async function refreshModelStore(): Promise<void> {
 /** Create (no `id`) or update (existing `id`) one row. */
 export async function upsertCustomModel(raw: unknown): Promise<Result<{ model: CustomModelRow }>> {
   const parsed = UpsertSchema.safeParse(raw)
-  if (!parsed.success) return failure(issueMessage(parsed.error))
+  if (!parsed.success) {
+    // `name: ''` fails the schema before the blank check below; same code either way.
+    if (parsed.error.issues.some((i) => i.path[0] === 'name')) return nameRequired()
+    return failure(issueMessage(parsed.error))
+  }
 
   const input = parsed.data
   const name = storedName(input.name)
-  if (!stripCustomName(name).trim()) return failure('name: Required')
+  if (!stripCustomName(name).trim()) return nameRequired()
 
   const metas = listMetas()
   if (metas.some((m) => m.id !== input.id && nameKey(m.name) === nameKey(name))) {

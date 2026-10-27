@@ -444,6 +444,7 @@
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
+    "ideas.dismiss": "Скрыть",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
     "activity.kind.usage": "События",
@@ -477,6 +478,9 @@
     "activity.approval.denied": "Отклонено {n}",
     "activity.approval.groupTitle": "Одобрено действий: {n}",
     "activity.approval.groupTitleMixed": "Обработано действий: {n}",
-    "composer.model.addCustom": "Добавить свою модель"
+    "composer.model.addCustom": "Добавить свою модель",
+    "activity.eventsPending": "Собираем эту запись…",
+    "settings.model.nameRequired": "Введите название модели",
+    "chat.err.E_FREEAI_TRANSPORT": "Локальная среда выполнения модели не запустилась, поэтому запросы чата не отправляются. Это не ограничение частоты — повтор не поможет. Обычно это значит, что в установке нет встроенной среды выполнения; переустановите или обновите и попробуйте снова."
   }
 }

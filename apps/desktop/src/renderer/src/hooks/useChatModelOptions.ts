@@ -21,6 +21,17 @@ function asResult<T>(raw: unknown): { ok: true; value: T } | { ok: false; messag
   return { ok: false, message: 'invalid response' }
 }
 
+/**
+ * 宿主把自定义模型的显示名连前缀一起存（`Custom Models / QA Keyed`，见
+ * src/main/agent/customModels/store.ts 的 CUSTOM_NAME_PREFIX），设置页剥掉它、
+ * 这里也要剥，否则 composer 下拉显示原始存储形态。渲染层不 import main，
+ * 前缀就地字面量。空名（只有前缀 / 只有空白）回落调用方的兜底。
+ */
+export function stripCustomName(name: unknown): string {
+  const s = typeof name === 'string' ? name : ''
+  return (s.startsWith('Custom Models / ') ? s.slice(15) : s).trim()
+}
+
 export function parseModelValue(v: string): ModelOverride | null {
   const idx = v.indexOf('::')
   if (idx === -1) return null
@@ -124,7 +135,7 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
       if (seen.has(value)) continue
       seen.add(value)
       opts.push({
-        label: m.name || m.modelId,
+        label: stripCustomName(m.name) || m.modelId,
         value,
         providerId: m.id,
         modelId: m.modelId,

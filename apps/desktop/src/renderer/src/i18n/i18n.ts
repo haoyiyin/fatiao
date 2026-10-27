@@ -126,6 +126,7 @@ export type MessageKey =
   | 'activity.denied'
   | 'activity.usageTitle'
   | 'activity.loadError'
+  | 'activity.eventsPending'
   | 'activity.all'
   | 'activity.usage.artifacts'
   | 'activity.usage.browsed'
@@ -248,6 +249,7 @@ export type MessageKey =
   | 'chat.err.E_CONTEXT_OVERFLOW'
   | 'chat.err.E_SANDBOX_UNAVAILABLE'
   | 'chat.err.E_SANDBOX_WRITE_DENIED'
+  | 'chat.err.E_FREEAI_TRANSPORT'
   | 'chat.err.E_SESSION_RUNNING'
   | 'chat.err.E_SANDBOX_DENIED_RO'
   | 'chat.err.E_SANDBOX_DENIED'
@@ -430,6 +432,7 @@ export type MessageKey =
   | 'ideas.why'
   | 'ideas.refresh'
   | 'ideas.loadFailed'
+  | 'ideas.dismiss'
   | 'proactive.cardLabel'
   | 'proactive.notifTitle'
   | 'settings.sandboxUnavailable'
@@ -442,6 +445,7 @@ export type MessageKey =
   | 'settings.model.addModel'
   | 'settings.model.empty'
   | 'settings.model.name'
+  | 'settings.model.nameRequired'
   | 'settings.model.baseUrl'
   | 'settings.model.modelId'
   | 'settings.model.apiKey'
@@ -628,6 +632,7 @@ const zh: Record<MessageKey, string> = {
   'activity.denied': '已拒绝',
   'activity.usageTitle': '热力图',
   'activity.loadError': '读取活动失败',
+  'activity.eventsPending': '正在整理这段记录…',
   'activity.all': '全部',
   'activity.usage.artifacts': '做了 {n} 份产物',
   'activity.usage.browsed': '浏览过这个会话',
@@ -763,6 +768,8 @@ const zh: Record<MessageKey, string> = {
     '沙箱模式已开启，但本轮无法在沙箱内运行，已停止（不会退回非沙箱执行）。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
   'chat.err.E_SANDBOX_WRITE_DENIED':
     '沙箱无法写入会话目录，本轮已停止。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
+  'chat.err.E_FREEAI_TRANSPORT':
+    '本机模型运行时没能启动，聊天请求发不出去（不是限流，重试也不会好转）。这通常是安装包缺少内置运行时；重装或更新到最新版后再试。',
   'chat.err.E_CONTEXT_OVERFLOW':
     '本轮内容较多，已自动精简后重试，仍未成功。',
   'chat.err.E_SESSION_RUNNING': '会话仍在运行。请先停止当前任务，再编辑上一条消息。',
@@ -954,6 +961,7 @@ const zh: Record<MessageKey, string> = {
   'ideas.why': '为什么给你',
   'ideas.refresh': '换一批',
   'ideas.loadFailed': '灵感读取失败，稍后再试。',
+  'ideas.dismiss': '忽略',
   'proactive.cardLabel': '主动提醒',
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': '当前系统不支持',
@@ -966,6 +974,7 @@ const zh: Record<MessageKey, string> = {
   'settings.model.addModel': '添加模型',
   'settings.model.empty': '还没有自定义模型。',
   'settings.model.name': '名称',
+  'settings.model.nameRequired': '请填写模型名称',
   'settings.model.baseUrl': '接口地址',
   'settings.model.modelId': '模型 ID',
   'settings.model.apiKey': 'API 密钥',
@@ -1141,6 +1150,7 @@ const en: Record<MessageKey, string> = {
   'activity.denied': 'Denied',
   'activity.usageTitle': 'Heatmap',
   'activity.loadError': 'Failed to load activity',
+  'activity.eventsPending': 'Putting this record together…',
   'activity.all': 'All',
   'activity.usage.artifacts': '{n} deliverables',
   'activity.usage.browsed': 'Browsed this chat',
@@ -1268,6 +1278,8 @@ const en: Record<MessageKey, string> = {
     'Sandbox mode is on but this run could not execute inside the sandbox, so it was stopped — it will not fall back to running unsandboxed. Turn off Sandbox mode in Settings → General to retry.',
   'chat.err.E_SANDBOX_WRITE_DENIED':
     'The sandbox could not write to the session folder, so this run was stopped. Turn off Sandbox mode in Settings → General and retry.',
+  'chat.err.E_FREEAI_TRANSPORT':
+    'The local model runtime did not start, so chat requests cannot be sent. This is not rate limiting — retrying will not help. It usually means the install is missing its bundled runtime; reinstall or update to the latest build.',
   'chat.err.E_CONTEXT_OVERFLOW':
     'This turn had a lot of content. It was automatically trimmed and retried, but still did not succeed.',
   'chat.err.E_SESSION_RUNNING': 'The session is still running. Stop the current task before editing the last message.',
@@ -1458,6 +1470,7 @@ const en: Record<MessageKey, string> = {
   'ideas.why': 'Why this one',
   'ideas.refresh': 'Shuffle',
   'ideas.loadFailed': 'Could not load ideas. Try again later.',
+  'ideas.dismiss': 'Dismiss',
   'proactive.cardLabel': 'Heads-up',
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': 'Not available on this OS',
@@ -1470,6 +1483,7 @@ const en: Record<MessageKey, string> = {
   'settings.model.addModel': 'Add model',
   'settings.model.empty': 'No custom models yet.',
   'settings.model.name': 'Name',
+  'settings.model.nameRequired': 'Enter a model name',
   'settings.model.baseUrl': 'Base URL',
   'settings.model.modelId': 'Model ID',
   'settings.model.apiKey': 'API key',

@@ -35,7 +35,7 @@ type CustomModelRow = {
 }
 
 type Limits = { contextWindow?: number; maxTokens?: number }
-type Result<T> = { ok: true; value: T } | { ok: false; message: string }
+type Result<T> = { ok: true; value: T } | { ok: false; message: string; code?: string }
 type DetectState =
   | null
   | { status: 'loading' }
@@ -81,11 +81,16 @@ const api = (): ModelAuthApi => (window as unknown as { api: ModelAuthApi }).api
 
 function asResult<T>(raw: unknown): Result<T> {
   if (raw && typeof raw === 'object' && 'ok' in raw) {
-    const r = raw as { ok: boolean; value?: T; message?: string }
-    return r.ok ? { ok: true, value: r.value as T } : { ok: false, message: r.message ?? 'unknown error' }
+    const r = raw as { ok: boolean; value?: T; message?: string; code?: string }
+    return r.ok
+      ? { ok: true, value: r.value as T }
+      : { ok: false, message: r.message ?? 'unknown error', ...(r.code ? { code: r.code } : {}) }
   }
   return { ok: false, message: 'invalid response' }
 }
+
+/** 宿主 `customModels/store.ts` 的 `E_NAME_REQUIRED` 镜像（渲染层不 import main）。 */
+const E_NAME_REQUIRED = 'E_NAME_REQUIRED'
 
 // 规格 §1.2 / §1.4 的契约常量（宿主 `modelAuth:defaultLimits` 返回同一对数字）。
 // 只在 IPC 回来之前垫住「默认（65536）」标签，回来之后一律用宿主的答案。
@@ -122,6 +127,8 @@ export function CustomModelsSection(): JSX.Element {
   const [maxMode, setMaxMode] = useState<'default' | 'custom'>('default')
   const [detect, setDetect] = useState<DetectState>(null)
   const [saving, setSaving] = useState(false)
+  // 「请填写模型名称」走表单内的字段错误，不走 toast：宿主原话是 `name: Required`（QA-1027 L4）。
+  const [nameError, setNameError] = useState<string | null>(null)
   const detectSeq = useRef(0)
 
   const load = useCallback(async () => {
@@ -163,6 +170,7 @@ export function CustomModelsSection(): JSX.Element {
     setCtxMode('default')
     setMaxMode('default')
     setDetect(null)
+    setNameError(null)
     setFormOpen(true)
   }
 
@@ -180,6 +188,7 @@ export function CustomModelsSection(): JSX.Element {
     setCtxMode(typeof row.contextWindow === 'number' ? 'custom' : 'default')
     setMaxMode(typeof row.maxTokens === 'number' ? 'custom' : 'default')
     setDetect(null)
+    setNameError(null)
     setFormOpen(true)
   }
 
@@ -189,6 +198,7 @@ export function CustomModelsSection(): JSX.Element {
     setFormOpen(false)
     setEditId(null)
     setDetect(null)
+    setNameError(null)
   }
 
   /** 只问、不写：探测结果的取值口径（blur 提示与保存前兜底共用）。 */
@@ -267,6 +277,11 @@ export function CustomModelsSection(): JSX.Element {
     const name = form.name.trim()
     const baseUrl = form.baseUrl.trim()
     const modelId = form.modelId.trim()
+    if (!name) {
+      setNameError(t(locale, 'settings.model.nameRequired'))
+      return
+    }
+    setNameError(null)
     try {
       const url = new URL(baseUrl)
       if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('protocol')
@@ -306,6 +321,11 @@ export function CustomModelsSection(): JSX.Element {
       setEditId(null)
       setDetect(null)
       await load()
+      return
+    }
+    // 空名是字段错误，不是 toast：宿主的原始 message（`name: Required`）不许上屏。
+    if (res.code === E_NAME_REQUIRED) {
+      setNameError(t(locale, 'settings.model.nameRequired'))
       return
     }
     const serverMessage = res.message || ''
@@ -493,11 +513,27 @@ export function CustomModelsSection(): JSX.Element {
         >
           {field(
             'settings.model.name',
-            <Input
-              aria-label={t(locale, 'settings.model.name')}
-              value={form.name}
-              onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-            />,
+            <>
+              <Input
+                aria-label={t(locale, 'settings.model.name')}
+                aria-invalid={nameError ? true : undefined}
+                status={nameError ? 'error' : undefined}
+                value={form.name}
+                onChange={(e) => {
+                  setNameError(null)
+                  setForm((f) => ({ ...f, name: e.target.value }))
+                }}
+              />
+              {nameError ? (
+                <div
+                  role="alert"
+                  data-ft-model-name-error="1"
+                  style={{ marginTop: 4, fontSize: 12, color: 'var(--ft-danger, #cf1322)' }}
+                >
+                  {nameError}
+                </div>
+              ) : null}
+            </>,
           )}
           {field(
             'settings.model.baseUrl',

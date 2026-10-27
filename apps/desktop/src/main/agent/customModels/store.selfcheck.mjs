@@ -205,6 +205,22 @@ try {
       const res = await store.upsertCustomModel(input)
       check(`reject ${label}`, res.ok === false && pattern.test(res.message), res)
     }
+    // QA-1027 L4: a blank name must be machine-readable, so the settings page can
+    // swap the raw `name: Required` for `settings.model.nameRequired` inline.
+    for (const [label, input] of [
+      ['whitespace-only name', { name: '   ', baseUrl: 'https://a.test/v1', modelId: 'm' }],
+      ['empty name (schema path)', { name: '', baseUrl: 'https://a.test/v1', modelId: 'm' }],
+      ['missing name (schema path)', { baseUrl: 'https://a.test/v1', modelId: 'm' }],
+    ]) {
+      const res = await store.upsertCustomModel(input)
+      check(`blank ${label}: code is E_NAME_REQUIRED`, res.ok === false && res.code === store.E_NAME_REQUIRED, res)
+    }
+    const nonNameReject = await store.upsertCustomModel({ name: 'NoUrl2', modelId: 'm' })
+    check(
+      'a non-name rejection carries NO code (no mis-mapping)',
+      nonNameReject.ok === false && nonNameReject.code === undefined,
+      nonNameReject,
+    )
     check('rejects: three files still byte-identical', sameHashes(before, fileHashes()))
     check('rejects: no extra row appeared', rows().length === 2, rows().length)
 

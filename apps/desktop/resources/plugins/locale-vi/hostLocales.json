@@ -444,6 +444,7 @@
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
+    "ideas.dismiss": "Bỏ qua",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
     "activity.kind.usage": "Sự kiện",
@@ -477,6 +478,9 @@
     "activity.approval.denied": "Bị từ chối {n}",
     "activity.approval.groupTitle": "Đã phê duyệt {n} thao tác",
     "activity.approval.groupTitleMixed": "Đã xử lý {n} thao tác",
-    "composer.model.addCustom": "Thêm mô hình tùy chỉnh"
+    "composer.model.addCustom": "Thêm mô hình tùy chỉnh",
+    "activity.eventsPending": "Đang tổng hợp bản ghi này…",
+    "settings.model.nameRequired": "Nhập tên mô hình",
+    "chat.err.E_FREEAI_TRANSPORT": "Môi trường chạy mô hình cục bộ không khởi động, nên không gửi được yêu cầu trò chuyện. Đây không phải giới hạn tần suất — thử lại sẽ không giúp. Thường là gói cài đặt thiếu môi trường chạy đi kèm; hãy cài lại hoặc cập nhật rồi thử lại."
   }
 }

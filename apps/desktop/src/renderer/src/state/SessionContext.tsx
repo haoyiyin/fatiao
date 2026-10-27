@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useReducer, useEffect, useRef, useState, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
-import { loadSessions, saveSessions, loadSettings, migratePermissionMode, type LoadedSessions } from './storage'
+import { loadSessions, saveSessions, loadSettings, migratePermissionMode, carryDrafts, type LoadedSessions } from './storage'
 import { isBackgroundSessionId } from './sessionCap'
 import { MAIN_CHAT_ID, MAIN_CHAT_TITLE, isMainChat, newSessionId } from './mainChat'
 import { projectSessionView } from '@fatiao/shared'
@@ -347,15 +347,22 @@ export function createInitialState(): SessionsStore {
   // shows) instead of being lost; the id never becomes a row.
   const mainChatDraft = loaded._drafts?.[MAIN_CHAT_ID]
   const activeDraftId = loaded._draftActive
-  const orphanDraft =
+  const orphanId =
     activeDraftId && !isMainChat(activeDraftId) && !loaded.sessions.some((s) => s.id === activeDraftId)
-      ? loaded._drafts?.[activeDraftId]
+      ? activeDraftId
       : undefined
-  // Precedence: the main chat's own draft always wins. An orphan (a `+`
-  // placeholder the user never sent in) is only adopted when the main chat has
-  // nothing typed of its own — otherwise one draft would silently overwrite the
-  // other on the single composer boot shows.
-  const bootDraft = mainChatDraft || orphanDraft
+  const orphanDraft = orphanId ? loaded._drafts?.[orphanId] : undefined
+  // QA-1027 L2b — precedence is `_draftActive`, not the main chat.
+  // The marker names the draft the user was LOOKING AT when the payload was
+  // written; boot lands on the main chat (design, §7-14), so the only composer
+  // there must show THAT text or the reload deletes what was on screen. The
+  // losing entry is not dropped: `carryDrafts` hands the whole table to storage,
+  // which merges it back on every write, so the copy this boot cannot show stays
+  // in `_drafts` (and `_draftActive` keeps naming the adopted one, so the next
+  // reload adopts it again instead of flip-flopping).
+  const bootDraft = orphanDraft || mainChatDraft
+  const adoptedDraftId = orphanDraft ? orphanId : mainChatDraft ? MAIN_CHAT_ID : undefined
+  carryDrafts(loaded._drafts, adoptedDraftId)
   // `loaded` is a freshly parsed object owned by this call. Drop the side tables
   // before they are spread into the boot state: they are not session data and
   // must not ride along in the reducer state.

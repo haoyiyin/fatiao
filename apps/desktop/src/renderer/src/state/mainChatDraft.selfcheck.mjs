@@ -100,6 +100,9 @@ const rawJson = () => JSON.parse(globalThis.localStorage.getItem(KEY))
 let failures = 0
 function check(name, fn) {
   try {
+    // QA-1027 L2a/L2b: the draft carry is module state for one SPA load, so each
+    // case has to start from an empty one or an earlier case leaks into its payload.
+    storage.__testOnly.resetDraftCarry()
     fn()
     console.log(`PASS ${name}`)
   } catch (err) {
@@ -232,7 +235,10 @@ check('F. shape guard: both write sites carry the draft table and load normalise
   const src = readFileSync(join(here, 'storage.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/gm, '$1')
   assert.match(src, /_drafts\?: Record<string, string>/, '_drafts is declared on the persisted shape')
   const pick = src.slice(src.indexOf('function toPersistedStore'), src.indexOf('function capMessagesAndArtifacts'))
-  assert.ok(pick.includes('_drafts: drafts'), 'toPersistedStore writes the table')
+  // QA-1027 L2c: the table is no longer written as an inline literal here — both
+  // writers go through the ONE helper, so a field cannot be forgotten on one path.
+  assert.ok(pick.includes('withDraftTables('), 'toPersistedStore writes the table through the single helper')
+  assert.equal((src.match(/withDraftTables\(/g) || []).length, 2, 'the two write sites (normal save + shrink reclaim) both call the helper')
   assert.match(pick, /for \(const s of capped\.sessions\)/, 'the table is collected from ALL rows, not just persistable ones')
   assert.match(pick, /const persistable = capped\.sessions\.filter\(\(s\) => Boolean\(s\.sessionDir \|\| s\.folderName\)\)/, 'the §1 persistable guard is untouched')
   assert.match(src, /const drafts = normalizeDrafts\(parsed\._drafts\)/, 'loadSessions reads the table back')
@@ -287,28 +293,38 @@ check('G1. a `+` placeholder draft (never-sent row, no disk identity) survives a
   assert.equal(boot.sessions.filter((s) => s.id === NEW_SID).length, 0, 'and appears nowhere in the list')
 })
 
-check('G2. the main chat draft WINS over an orphan (one composer, one draft)', () => {
+check('G2. boot adopts the _draftActive draft, and BOTH table entries survive the write', () => {
   // Both drafts exist: main was typed earlier, then the user hit `+` and typed
-  // again. Boot shows ONE composer, so the precedence must be deterministic —
-  // the main chat's own text must never be silently overwritten by the orphan.
+  // again. Boot shows ONE composer, so the precedence is `_draftActive` — the id
+  // the user was actually sitting in when the payload was written. The other copy
+  // is not destroyed: it stays in the side table (QA-1027 L2b).
   const placeholder = mkRow(NEW_SID, { title: 'New chat', draftText: 'ORPHAN_TEXT' })
   const mainRow = mkRow(MAIN_CHAT_ID, { title: 'Fatiao', draftText: 'MAIN_TEXT' })
   const { raw, boot } = bootFrom(mkStore([placeholder, mainRow], NEW_SID))
   assert.equal(raw._drafts[MAIN_CHAT_ID], 'MAIN_TEXT', 'both drafts are in the table')
   assert.equal(raw._drafts[NEW_SID], 'ORPHAN_TEXT', 'both drafts are in the table')
-  assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, 'MAIN_TEXT', 'the main chat draft is the one restored')
+  assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, 'ORPHAN_TEXT', 'the draft _draftActive named is the one restored')
+  // …and the boot save keeps both entries instead of writing the loser away.
+  storage.saveSessions(boot)
+  const after = rawJson()
+  assert.equal(after._drafts[MAIN_CHAT_ID], 'MAIN_TEXT', 'the main chat own draft is still in the table after the boot save')
+  assert.equal(after._drafts[NEW_SID], 'ORPHAN_TEXT', 'the adopted draft is still in the table after the boot save')
+  assert.equal(after._draftActive, NEW_SID, 'and the marker keeps naming the adopted one (no flip-flop on the next reload)')
 })
 
-check('G3. a `_draftActive` pointing at a row that DOES exist is not treated as orphan', () => {
-  // A persisted row carries its own draftText in `sessions[]`; adopting it into
-  // the main chat as well would duplicate one draft across two sessions.
+check('G3. a persistable active row names itself as _draftActive, and boot still does NOT duplicate it', () => {
+  // A persisted row carries its own draftText in `sessions[]`, but the pointer is
+  // about the COMPOSER the user is typing in (QA-1027 REWORK 3): a row active with
+  // a draft is what is on screen now, so it must name itself. Boot's orphan adoption
+  // only fires for ids with NO row, so this cannot duplicate one draft across two
+  // sessions — that was this case's original concern, asserted at the bottom.
   const folderRow = mkRow('s1', { sessionDir: 'sessions/20260101', folderName: 's1', draftText: 'own draft' })
   const mainRow = mkRow(MAIN_CHAT_ID, { title: 'Fatiao', draftText: '' })
   const { raw, loaded, boot } = bootFrom(mkStore([folderRow, mainRow], 's1'))
-  assert.equal(raw._draftActive, undefined, 'a row with disk identity is never marked as the live orphan')
-  assert.equal(loaded._draftActive, undefined, 'nothing to hand back')
+  assert.equal(raw._draftActive, 's1', 'the persistable row the user is typing in is the live composer')
+  assert.equal(loaded._draftActive, 's1', 'and the pointer reads back')
   assert.equal(rowOf(boot, 's1').draftText, 'own draft', 'the folder row keeps its own draft')
-  assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, '', 'and the main chat composer stays empty')
+  assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, '', 'and the main chat composer stays empty (no duplication)')
 })
 
 check('G4. deleting the `+` placeholder clears its draft — a reload cannot resurrect it', () => {
@@ -336,10 +352,11 @@ check('G4. deleting the `+` placeholder clears its draft — a reload cannot res
   assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, '', 'the deleted draft does not reappear in the main composer')
 })
 
-check('G4b. a stale marker for a rowless id is not adopted once main has its own draft', () => {
-  // Defence in depth for a hand-edited / partially-written payload: even if a
-  // marker survives, precedence is unchanged — the main chat's own text is what
-  // the single booted composer shows, so nothing is silently overwritten.
+check('G4b. a stale marker for a rowless id is adopted, but the displaced entry is retained', () => {
+  // Defence in depth for a hand-edited / partially-written payload: the marker
+  // only ever names an id that has a non-blank entry in the table (loadSessions
+  // validates it), so it is adopted like any other `+` draft (QA-1027 L2b) — and
+  // the copy it displaces is not written away.
   globalThis.localStorage.clear()
   globalThis.localStorage.setItem(KEY, JSON.stringify({
     version: 1,
@@ -352,7 +369,11 @@ check('G4b. a stale marker for a rowless id is not adopted once main has its own
   }))
   const boot = createInitialState()
   assert.equal(rowOf(boot, 'deleted-session'), undefined, 'still no row')
-  assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, 'MAIN_TEXT', 'main chat text is never clobbered by a stale orphan')
+  assert.equal(rowOf(boot, MAIN_CHAT_ID).draftText, 'stale text', 'the marker id is what boot shows')
+  storage.saveSessions(boot)
+  const after = rawJson()
+  assert.equal(after._drafts['deleted-session'], 'stale text', 'and its entry is retained')
+  assert.equal(after._drafts[MAIN_CHAT_ID], 'MAIN_TEXT', 'the displaced main chat draft is still there')
 })
 
 check('G5. a `_draftActive` naming a missing/blank table entry is ignored', () => {

@@ -131,6 +131,123 @@ function toPersistedSession(s: Session): PersistedSession {
   }
 }
 
+// ─── QA-1027 L2a/L2b: the draft table must survive a boot that shows ONE draft ───
+//
+// Boot lands on the main chat (design, §7-14) and its single composer can restore
+// exactly one draft, but the payload may hold two: the main chat's own text AND
+// the `+` placeholder the user was typing in when the payload was written. The
+// one that loses adoption had no carrier at all — `persistable` drops a folderless
+// placeholder so no row can hold it, and the boot state only carries the adopted
+// text — so its `_drafts` key vanished on the very next write (QA-1027 evidence:
+// `_drafts[e05745e6]` gone after one reload). Those entries are carried here for
+// this SPA load and merged back on every write.
+//
+// Precedence is per id: the ROW (the composer's current content) wins over the
+// boot snapshot, EXCEPT where that row is just the boot adoption itself —
+// `createInitialState` pastes the adopted draft into the boot composer's row, so
+// that row's text is a MIRROR of another id's draft, not newer typing, and letting
+// it overwrite the carry is how the displaced entry was written away (the L2b
+// retention this table exists for). A carried entry dies when its own row's draft
+// is blank (the composer emptied it: sent, or deleted) or when the composer sends
+// the adopted draft (`clearAdoptedDraft`). Only a rowless entry (a `+` placeholder,
+// or a row `capSessions` dropped) is carried verbatim — that is the case this
+// table exists for.
+const carriedDrafts = new Map<string, string>()
+const CARRIED_DRAFT_CAP = 32
+/** The id boot ACTUALLY adopted. Persisted as `_draftActive` so the next boot
+ *  adopts the same entry instead of flip-flopping between the two table rows. */
+let adoptedDraftId: string | undefined
+
+/** Hand boot's view of the table to the writer: every entry is retained, and
+ *  `adoptedId` is the one whose text the composer is now showing. */
+export function carryDrafts(drafts: Record<string, string> | undefined, adoptedId?: string): void {
+  if (drafts) {
+    for (const [id, text] of Object.entries(drafts)) {
+      carriedDrafts.delete(id)
+      carriedDrafts.set(id, text)
+    }
+    while (carriedDrafts.size > CARRIED_DRAFT_CAP) {
+      const oldest = carriedDrafts.keys().next().value
+      if (oldest === undefined) break
+      carriedDrafts.delete(oldest)
+    }
+  }
+  adoptedDraftId = adoptedId
+}
+
+/** This session's draft was sent or emptied by the composer: nothing is carried. */
+export function dropCarriedDraft(id: string): void {
+  if (!id) return
+  carriedDrafts.delete(id)
+}
+
+/** The adopted draft itself was consumed (sent) — drop its carried copy too. */
+export function clearAdoptedDraft(): void {
+  if (adoptedDraftId) carriedDrafts.delete(adoptedDraftId)
+  adoptedDraftId = undefined
+}
+
+/** Row-derived drafts + the carried entries. Per id the ROW wins when it has text
+ *  (the composer's current content — for the adopted id the carry is stale the
+ *  moment the user types), EXCEPT a non-adopted row whose text is exactly the
+ *  adopted draft: that is boot's adoption paste, so the carried copy survives. A
+ *  blank row draft for a row that exists RETIRES the carry (the composer emptied
+ *  it); a rowless carry is kept as-is. */
+function mergedDraftTable(rowDrafts: Record<string, string>, sessionIds: Set<string>): Record<string, string> | undefined {
+  const adoptedText = adoptedDraftId ? carriedDrafts.get(adoptedDraftId) : undefined
+  for (const id of [...carriedDrafts.keys()]) {
+    if (sessionIds.has(id) && !rowDrafts[id]) carriedDrafts.delete(id)
+  }
+  const out: Record<string, string> = {}
+  for (const [id, text] of carriedDrafts) out[id] = text
+  // Rows last on purpose: for an id that has a row, the row is the fresher truth.
+  // (A carried entry whose row was blank is already gone from the loop above, so
+  // this only ever overrides a NON-blank row draft — the newer composer text.)
+  for (const [id, text] of Object.entries(rowDrafts)) {
+    if (!text) continue
+    if (id !== adoptedDraftId && adoptedText && text === adoptedText) continue
+    out[id] = text
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** QA-1027 L2c — the ONE write-back point for the §9 draft side table.
+ *
+ *  Both the normal save (`toPersistedStore`) and the shrink-migration reclaim
+ *  write in `loadSessions` go through here. The reclaim path used to re-emit
+ *  `_drafts` by hand and never wrote `_draftActive`, so a migrational boot erased
+ *  the `+` draft pointer it had just read — a hand-copied field list is exactly
+ *  how that happens, hence one helper instead of two literals. */
+function withDraftTables<T extends { _drafts?: Record<string, string>; _draftActive?: string }>(
+  payload: T,
+  rowDrafts: Record<string, string>,
+  sessionIds: Set<string>,
+  activeCandidate?: string,
+): T {
+  const table = mergedDraftTable(rowDrafts, sessionIds)
+  if (table) payload._drafts = table
+  // QA-1027 REWORK 2 — the LIVE composer first, the boot adoption second.
+  // `activeCandidate` is the session the user is typing in right now (rowless `+`
+  // placeholder included: its draft has no row identity, so the table is the only
+  // carrier). `adoptedDraftId` is just what boot pasted into the main chat composer
+  // — stale the moment the user types anywhere else, and it used to win this `find`
+  // purely by being listed first, so a `+` draft typed after a reload never became
+  // the pointer and was unreachable on the next boot (REWORK 2 evidence:
+  // `_draftActive:'main'` + the placeholder text stranded in `_drafts`).
+  // The only exception is the adoption MIRROR: boot copies the adopted text into
+  // another row, so that row is not newer input and must not steal the pointer
+  // (same exemption `mergedDraftTable` applies). Equal text ⇒ same on-screen result
+  // either way, so skipping the mirror never hides typing.
+  const adoptedText = adoptedDraftId ? table?.[adoptedDraftId] : undefined
+  // Mirror = the ROW's own text is the adopted draft's text (boot's paste). Judged on
+  // `rowDrafts`, not on `table`: the carried copy legitimately wins over the mirror.
+  const isAdoptionMirror = (id: string): boolean =>
+    id !== adoptedDraftId && adoptedText != null && rowDrafts[id] === adoptedText
+  const live = [activeCandidate, adoptedDraftId].find((id) => !!id && !!table?.[id] && !isAdoptionMirror(id))
+  if (live) payload._draftActive = live
+  return payload
+}
+
 function toPersistedStore(store: SessionsStore): PersistedStore {
   const capped = capSessions(store)
   // QA-1026 §9: the draft table is collected from ALL rows, not just the
@@ -146,19 +263,22 @@ function toPersistedStore(store: SessionsStore): PersistedStore {
   // them made empty sessions reappear in the list after a restart. They gain a
   // folder + title at first send (ensureSessionDir) and persist from then on.
   const persistable = capped.sessions.filter((s) => Boolean(s.sessionDir || s.folderName))
-  const persistableIds = new Set(persistable.map((s) => s.id))
-  // QA-1026 lane G: remember WHICH rowless draft the user was sitting in. The
-  // side table alone cannot say that — boot only knows `main`, so a `+`
-  // placeholder's draft was written and then never read back (reload lost it).
-  // Restricted to a non-persistable ACTIVE id: a row that persisted carries its
-  // own draftText, and a deleted session is never active (delete re-selects), so
-  // this marker cannot resurrect either one.
-  const liveDraftId =
-    capped.activeSessionId &&
-    !persistableIds.has(capped.activeSessionId) &&
-    drafts[capped.activeSessionId]
-      ? capped.activeSessionId
-      : undefined
+  // QA-1026 lane G: remember WHICH draft the user was sitting in. The side table
+  // alone cannot say that — boot only knows `main`, so a `+` placeholder's draft
+  // was written and then never read back (reload lost it). REWORK 2: this id is
+  // what the user is typing in RIGHT NOW, so `withDraftTables` prefers it over the
+  // boot adoption — otherwise a `+` draft typed after a reload never became the
+  // pointer.
+  // REWORK 3: the PERSISTABLE case is included on purpose. A row carries its own
+  // `draftText`, but that only survives when the row survives — and the active row
+  // is not necessarily the adopted one: after boot adopts a rowless placeholder,
+  // the user can keep typing in `main` (persistable), and the old guard skipped it
+  // so the pointer stayed on the placeholder and the next boot pasted the OLD
+  // placeholder text over the newer one. The adoption MIRROR (a row whose text is
+  // just boot's paste) is still exempted inside `withDraftTables`, so including
+  // persistable actives cannot flip the pointer on an untouched row. A deleted
+  // session is never active (delete re-selects), so this cannot resurrect one.
+  const liveDraftId = capped.activeSessionId && drafts[capped.activeSessionId] ? capped.activeSessionId : undefined
   const lastPages: Record<string, CachedPage> = {}
   for (const s of persistable) {
     if (Array.isArray(s.messages) && s.messages.length > 0) {
@@ -167,16 +287,19 @@ function toPersistedStore(store: SessionsStore): PersistedStore {
       lastPages[s.id] = { messages: tail, hasMore: s.messages.length > LAST_PAGE_CAP, nextBeforeOffset: s.messages.length > LAST_PAGE_CAP ? s.messages.length - LAST_PAGE_CAP : null }
     }
   }
-  return {
-    version: capped.version,
-    activeSessionId: persistable.some((s) => s.id === capped.activeSessionId) ? capped.activeSessionId : null,
-    sessions: persistable.map(toPersistedSession),
-    _shrink: S1_SHRINK_VERSION,
-    _cacheVersion: CACHE_VERSION,
-    ...(Object.keys(lastPages).length ? { _lastPages: lastPages } : {}),
-    ...(Object.keys(drafts).length ? { _drafts: drafts } : {}),
-    ...(liveDraftId ? { _draftActive: liveDraftId } : {}),
-  }
+  return withDraftTables(
+    {
+      version: capped.version,
+      activeSessionId: persistable.some((s) => s.id === capped.activeSessionId) ? capped.activeSessionId : null,
+      sessions: persistable.map(toPersistedSession),
+      _shrink: S1_SHRINK_VERSION,
+      _cacheVersion: CACHE_VERSION,
+      ...(Object.keys(lastPages).length ? { _lastPages: lastPages } : {}),
+    } as PersistedStore,
+    drafts,
+    new Set(capped.sessions.map((s) => s.id)),
+    liveDraftId,
+  )
 }
 
 /** Read-side normalisation of the §9 draft table: only `{ [id]: nonEmptyText }`
@@ -345,10 +468,14 @@ export function loadSessions(): SessionsStore | null {
             } as PersistedSession
           }),
           _shrink: S1_SHRINK_VERSION,
-          // §9: the reclaim write must not silently drop the draft table.
-          ...(drafts ? { _drafts: drafts } : {}),
         }
-        localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(slim))
+        // §9 + L2c: the reclaim write must not silently drop the draft table NOR
+        // its pointer — same helper as the normal save, so a field can never be
+        // forgotten on just one of the two paths.
+        localStorage.setItem(
+          STORAGE_KEY_SESSIONS,
+          JSON.stringify(withDraftTables(slim, drafts ?? {}, new Set(parsed.sessions.map((s) => s.id)), rawDraftActive)),
+        )
       } catch (err) {
         console.error('[storage] shrink migration reclaim write failed', err)
         notifySaveFailureOnce(err)
@@ -585,7 +712,17 @@ if (import.meta.env?.DEV) {
 }
 
 // Test-only export surface (not part of product IPC)
-export const __testOnly = { toPersistedStore, toPersistedSession, needsShrinkMigration, S1_SHRINK_VERSION }
+export const __testOnly = {
+  toPersistedStore,
+  toPersistedSession,
+  needsShrinkMigration,
+  S1_SHRINK_VERSION,
+  /** Test isolation only: the carry is module state for one SPA load. */
+  resetDraftCarry: (): void => {
+    carriedDrafts.clear()
+    adoptedDraftId = undefined
+  },
+}
 
 // ─── hero-draft:begin (§2 host-qa-1023) ─────────────────────────────────────────
 // The New Task hero (NewTaskPage) renders only while activeSessionId === null, so

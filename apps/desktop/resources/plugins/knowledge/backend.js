@@ -89,6 +89,64 @@ const E = {
 }
 const PLUGIN_DISABLED_ZH = '该能力所属出厂插件已关闭。'
 
+// ── Pack copy: user-visible errors follow the UI locale ─────────────────────
+//
+// The pack UI prints `res.message` verbatim (ui/client.js handles create/rename
+// failures), so a Chinese-only literal answers an English UI in Chinese. The
+// backend half runs in Electron main, where no locale is injected into service
+// args, so the pack resolves the UI locale the way the host (and the file/web
+// packs) do: `<dataRoot>/ui-locale` first, then FATIAO_UI_LOCALE, then zh.
+// locales.json ships 9 tables, so unlike file/web this lookup keeps every one.
+
+const PACK_LOCALES = ['zh', 'en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es', 'zh-hant']
+let _copyTable = null
+function packCopyTable() {
+  if (_copyTable) return _copyTable
+  try {
+    _copyTable = JSON.parse(readFileSync(new URL('./locales.json', import.meta.url), 'utf-8'))
+  } catch {
+    // An unreadable catalogue must not take the pack down: every lookup then
+    // falls through to the key, and zh is tried first.
+    _copyTable = {}
+  }
+  return _copyTable
+}
+
+/** Map any locale tag onto one of the 9 shipped tables (null when unknown). */
+export function normalizePackLocale(locale) {
+  const s = String(locale ?? "").trim().toLowerCase().replace(/_/g, '-')
+  if (!s) return null
+  if (s === 'zh-hant' || s === 'zh-tw' || s === 'zh-hk' || s === 'zh-mo') return 'zh-hant'
+  if (s.startsWith('zh')) return 'zh'
+  const base = s.split('-')[0]
+  return PACK_LOCALES.includes(base) ? base : null
+}
+
+/** The UI locale in force, resolved the way the host resolves it. */
+export function resolvePackLocale() {
+  const root = String(_dataRoot || process.env.FATIAO_DATA_ROOT || "").trim()
+  if (root) {
+    try {
+      const fromFile = readFileSync(join(root, 'ui-locale'), 'utf-8').trim()
+      if (fromFile) return normalizePackLocale(fromFile) ?? 'zh'
+    } catch {
+      /* file missing / unreadable → env → default */
+    }
+  }
+  return normalizePackLocale(process.env.FATIAO_UI_LOCALE) ?? 'zh'
+}
+
+/** One catalogue entry with `{name}` placeholders; zh is the fallback table. */
+export function packCopyText(key, params, locale) {
+  const lang = normalizePackLocale(locale) ?? resolvePackLocale()
+  const table = packCopyTable()
+  let s = table[lang]?.[key] ?? table.zh?.[key] ?? key
+  if (params) {
+    for (const name of Object.keys(params)) s = s.split('{' + name + '}').join(String(params[name]))
+  }
+  return s
+}
+
 // ── worker-crash error code (L3 observability) ─────────────────────────────
 // The kb-node worker runs in a child process; when it dies from a signal
 // (e.g. macOS Electron ONNX BFCArena SIGTRAP) the client rejects with
@@ -244,7 +302,8 @@ async function kbCreate(name) {
   const trimmed = kbSanitizeName(name)
   if (!trimmed) throw new Error('知识库名称不能为空')
   const rt = await kbEnsureRuntime()
-  if ((await rt.list()).some((kb) => kb.name === trimmed)) throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
+  if ((await rt.list()).some((kb) => kb.name === trimmed))
+    throw kbErr(packCopyText('kb.duplicateName'), E.KB_DUPLICATE_NAME)
   return rt.create(trimmed)
 }
 async function kbRename(id, name) {
@@ -253,7 +312,8 @@ async function kbRename(id, name) {
   const rt = await kbEnsureRuntime()
   const kb = await rt.get(id)
   if (!kb) throw kbErr('知识库不存在', E.KB_NOT_FOUND)
-  if ((await rt.list()).some((k) => k.id !== id && k.name === trimmed)) throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
+  if ((await rt.list()).some((k) => k.id !== id && k.name === trimmed))
+    throw kbErr(packCopyText('kb.duplicateName'), E.KB_DUPLICATE_NAME)
   return rt.rename(id, trimmed)
 }
 async function kbRemove(id) {

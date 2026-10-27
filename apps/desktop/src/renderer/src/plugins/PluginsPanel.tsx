@@ -15,6 +15,7 @@ import WorkshopUploadButton from '../skills/WorkshopUploadButton'
 import { ListSearch, ListPager, useListQuery } from '../skills/ListControls'
 import { notifyPluginUiReload } from '../slots/pluginUiLoader'
 import { subscribePluginCrashes, getPluginCrashSnapshot } from '../slots/pluginCrashRegistry'
+import { runUninstall, type UninstallResult } from './pluginPane'
 
 const { Text } = Typography
 
@@ -157,24 +158,25 @@ export default function PluginsPanel({
     [locale, msg],
   )
 
+  // The uninstall Popconfirm lives in a portal but still bubbles through the
+  // React tree, so confirming it also fires the row's onClick and selects the
+  // plugin being deleted. `clearSelection` (inside runUninstall's success path)
+  // is what puts the user back on the list instead of a dead config page.
   const handleRemove = useCallback(
     async (row: PluginRow) => {
-      try {
-        const res = (await api().pluginsRemove({ pluginId: row.pluginId })) as {
-          ok: boolean
-          value?: { removed: boolean; message?: string }
-          message?: string
-        }
-        if (res?.ok && res.value?.removed === true) {
-          msg.success(t(locale, 'plugins.uninstallSuccess'))
-          notifyPluginUiReload()
-          await refresh()
-          return
-        }
-        msg.error(res?.message || res?.value?.message || t(locale, 'plugins.uninstallError'))
-      } catch {
-        msg.error(t(locale, 'plugins.uninstallError'))
-      }
+      await runUninstall(row.pluginId, {
+        // pluginsRemove is declared Promise<unknown> in env.d.ts (not this lane's file).
+        remove: (pluginId) =>
+          api().pluginsRemove({ pluginId }) as unknown as Promise<UninstallResult>,
+        clearSelection: () => setSelectedId(null),
+        reloadUi: () => notifyPluginUiReload(),
+        refresh,
+        notify: { success: (m) => msg.success(m), error: (m) => msg.error(m) },
+        copy: {
+          success: t(locale, 'plugins.uninstallSuccess'),
+          error: t(locale, 'plugins.uninstallError'),
+        },
+      })
     },
     [locale, refresh, msg],
   )

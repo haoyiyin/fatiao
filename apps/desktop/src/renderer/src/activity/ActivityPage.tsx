@@ -824,6 +824,17 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
   }, [events, approvals, artifacts, filter])
 
 
+  /**
+   * QA-1027 L6：**pending** 行数 —— 就是 visible 那条过滤丢掉的那些 usage 行
+   * （`copyReady !== true` 或没有 emoji）。过去这类行在页面上什么都画不出来：
+   * 三路长度和 > 0 ⇒ 不走空态；visible 为 0 ⇒ 分节是空的，body 整块空白。
+   * 只数当前档位会展示的行：审批 / 产物档位下没有 pending 这回事。
+   */
+  const pendingCount = useMemo<number>(() => {
+    if (filter !== 'all' && filter !== 'usage') return 0
+    return events.filter((row) => !(row.copyReady === true && row.emoji.length > 0)).length
+  }, [events, filter])
+
   /** 把（已按 ts 倒序的）行切成「今天 / 昨天 / 日期」分节。 */
   const sections = useMemo<FeedSection[]>(() => {
     const now = Date.now()
@@ -1004,12 +1015,22 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
               · loading（初始 IPC 只读盘、很快）⇒ 空白（什么都不画）；
               · 加载完了且三路一行都没有（events + approvals + artifacts === 0）⇒ 一行字空态；
               · 有数据但一行都画不出来（例如事件全是 copyReady:false 的 pending 行）
-                ⇒ 空白，**不是**空态（pending 事件算「有数据」，空态不许闪）。
+                ⇒ 一行过渡文案 `activity.eventsPending`（QA-1027 L6），**不是**空态
+                  （pending 事件算「有数据」，空态不许闪）。
               空态的条件有意**不是** visible.length：visible 只含已就绪的行。
           */}
           {loading ? null : events.length + approvals.length + artifacts.length === 0 ? (
             // round 2：空态是一行字，不是 antd Empty（那一大块插画被用户点名删掉）。
             <div className="ft-empty-line">{t(locale, 'activity.empty')}</div>
+          ) : visible.length === 0 && pendingCount > 0 ? (
+            // QA-1027 L6：有数据但一行都画不出来（全是 pending 的 usage 行）⇒ 一行过渡
+            // 文案，不是空态（空态说「还没有动态」是假状态，pending 行马上就到）。
+            <div
+              className="ft-pending-line"
+              style={{ fontSize: 13, color: 'var(--ft-text-muted)', padding: '8px 0' }}
+            >
+              {t(locale, 'activity.eventsPending')}
+            </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
               {sections.map((section) => (

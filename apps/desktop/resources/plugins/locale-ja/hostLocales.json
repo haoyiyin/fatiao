@@ -444,6 +444,7 @@
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
+    "ideas.dismiss": "非表示",
     "proactive.cardLabel": "主动提醒",
     "proactive.notifTitle": "Fatiao",
     "activity.kind.usage": "イベント",
@@ -477,6 +478,9 @@
     "activity.approval.denied": "拒否 {n} 件",
     "activity.approval.groupTitle": "{n} 件の操作を承認しました",
     "activity.approval.groupTitleMixed": "{n} 件の操作を処理しました",
-    "composer.model.addCustom": "カスタムモデルを追加"
+    "composer.model.addCustom": "カスタムモデルを追加",
+    "activity.eventsPending": "この記録をまとめています…",
+    "settings.model.nameRequired": "モデル名を入力してください",
+    "chat.err.E_FREEAI_TRANSPORT": "ローカルのモデルランタイムが起動しなかったため、チャット要求を送信できません。レート制限ではなく、再試行しても解決しません。通常はインストールに同梱ランタイムが欠けていることが原因です。再インストールか更新の後、もう一度お試しください。"
   }
 }

@@ -32,7 +32,10 @@ assert.match(
 )
 assert.match(
   effect,
-  /return \(\) => \{\s*stashNow\(textRef\.current, attachmentsRef\.current\)/,
+  // QA-1027 L2a: the cleanup now also passes the session the effect was rendered FOR
+  // (a switch changes the active id before React runs the cleanup, so reading it live
+  // wrote the previous session's text into the newly selected row).
+  /return \(\) => \{[\s\S]{0,300}?stashNow\(textRef\.current, attachmentsRef\.current, sid\)/,
   'unmount/switch stash save still registered on every run (draft never leaks)',
 )
 
@@ -119,7 +122,10 @@ assert.ok(
 )
 const stashStart = src.indexOf('const stashNow = useCallback')
 const stashBody = src.slice(stashStart, src.indexOf('const handleTextChange', stashStart))
-assert.ok(stashBody.includes('persistDraft(text)'), 'stashNow (keystroke / unmount / session switch) flushes the persisted draft too')
+assert.ok(
+  stashBody.includes('persistDraft(text, undefined, sid)'),
+  'stashNow (keystroke / unmount / session switch) flushes the persisted draft too, for the sid it was called for',
+)
 
 // Send: the persisted mirror dies with the stash, or the sent text resurrects on the
 // next restart.
@@ -127,7 +133,9 @@ const sendStart = src.indexOf('const send = useCallback')
 const sendBody = src.slice(sendStart, src.indexOf('const modelTaken', sendStart))
 assert.match(
   sendBody,
-  /composerStash\.delete\(store\.activeSessionId\)[\s\S]{0,500}persistDraft\('', \[\]\)/,
+  // QA-1027 L2a widened the span: send also retires the carried draft copies
+  // between these two statements.
+  /composerStash\.delete\(store\.activeSessionId\)[\s\S]{0,900}persistDraft\('', \[\]\)/,
   'send clears the persisted draftText alongside composerStash.delete',
 )
 
