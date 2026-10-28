@@ -75,10 +75,11 @@ setBridgeDataRoot('')
 
 // ── 1. Hard deny list = the only exclusion ──
 check(isDeniedTool('process.kill') === true, 'isDeniedTool(process.kill) → true (hard deny)')
-// #177: 主动消息（proactive）功能已删除。`proactive.prefs` 这个工具还在文件里（本轮
-// 不删 agent/proactive/**），但**没有任何人注册它**，所以 boot 之后它不在 registry
-// 里 —— 可见性的真相是「注册表里有没有」，因此它不算 agent 可调用的工具。这条断言
-// 以前是 `=== true`（那时它是唯一控制面），现在反向钉住：谁把注册加回来就红。
+// #183: 主动消息（proactive）的功能搬进了纯插件包（resources/plugins/proactive），
+// 宿主侧的 `proactive.prefs` 工具连文件一起删掉了，**没有任何人注册它**，所以 boot
+// 之后它不在 registry 里 —— 可见性的真相是「注册表里有没有」，因此它不算 agent
+// 可调用的工具。这条断言以前是 `=== true`（那时它是唯一控制面），现在反向钉住：
+// 谁把这个名字的注册加回来就红。
 check(isDeniedTool('proactive.prefs') === false, 'isDeniedTool(proactive.prefs) → false (still not on the hard deny list)')
 {
   const registeredNow = listToolDefs().some((d) => d.name === 'proactive.prefs')

@@ -4,6 +4,26 @@
  * Contract B: projectSessionView({ transcript, uiEvents }) → { messages, diagnostics }
  */
 
+/**
+ * #183: a proactive agent run that decides the user must NOT be disturbed
+ * answers with exactly this string and nothing else. Projection (reload) and
+ * the live renderer drop such an assistant row, so "no opinion" leaves no
+ * trace in the chat. Compared strictly after `trim()` — a normal sentence that
+ * merely mentions the word is kept. The proactive pack cannot import shared
+ * (its backend is plain JS over the bridge), so it hardcodes the same literal
+ * and its own selfcheck asserts both sides stay equal.
+ */
+export const SILENT_REPLY_MARKER = 'SILENT'
+
+/** #183: rows a trigger turn must never paint — hidden user turns (automation /
+ * proactive), and assistant rows with no content or only the silent sentinel. */
+function isDroppedRow(m: ProjectionMessage): boolean {
+  if (m.hidden === true) return true
+  if (m.role !== 'assistant') return false
+  const t = typeof m.content === 'string' ? m.content.trim() : ''
+  return t.length === 0 || t === SILENT_REPLY_MARKER
+}
+
 // ── Types (mirror renderer Message shape without importing renderer) ─────────
 export type ProjectionRole = 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'system'
 
@@ -17,6 +37,10 @@ export interface ProjectionAttachment {
 
 export interface ProjectionMessage {
   id: string
+  /** #183: pi's own session-entry id for this row (lane H2 stamps it on the
+   * transcript). Exact join key for `__entryId` ui-event patches — no text
+   * matching. Absent on rows loaded from an older main process. */
+  entryId?: string
   role: ProjectionRole
   content: string
   createdAt: number
@@ -155,7 +179,13 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
   // (usually hist-*) ids, so an id-only join drops every durable patch. Each
   // patch may therefore carry a `__loc` locator {role, prefix, createdAt}
   // written by the renderer; when the id misses, the locator finds the row.
+  // #183 adds a second, exact join: `__entryId` names pi's durable entry id,
+  // which the transcript row carries as `entryId` (no text prefix involved).
   const patchesById = new Map<string, Record<string, unknown>>()
+  // #183: `__entryId` patches are keyed by pi's durable entry id, NOT by the
+  // ui-event id — the reloaded transcript row carries `entryId` while its `id`
+  // is a different synthesized id. Exact join, no prefix/startsWith guessing.
+  const byEntryId = new Map<string, Record<string, unknown>>()
   const locatorsById = new Map<string, { role: string; prefix: string; createdAt?: number }>()
   const firstTsById = new Map<string, number>()
   let lastTitle: string | undefined
@@ -172,8 +202,14 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
     // msg / ask: fold d onto per-id patch
     const prev = patchesById.get(ev.id) ?? {}
     const next: Record<string, unknown> = { ...prev }
+    let entryKey: string | undefined
     for (const [kk, vv] of Object.entries(ev.d)) {
       if (ENVELOPE_KEYS.has(kk)) continue
+      if (kk === '__entryId') {
+        // Routing key, never a message field: it must not be applied onto a row.
+        if (typeof vv === 'string' && vv.length > 0) entryKey = vv
+        continue
+      }
       if (kk === '__loc') {
         if (isRecord(vv) && typeof vv.role === 'string') {
           locatorsById.set(ev.id, {
@@ -187,6 +223,9 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
       next[kk] = vv
     }
     patchesById.set(ev.id, next)
+    if (entryKey) {
+      byEntryId.set(entryKey, { ...(byEntryId.get(entryKey) ?? {}), ...next })
+    }
   }
 
   // Resolve locator-only patches to a UNIQUE transcript row (id matched →
@@ -232,7 +271,11 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
   for (const raw of dedupedTranscript) {
     const id = raw.id as string
     const base = cloneMessage(raw)
-    const patch = patchesById.get(id) ?? locatorAssignment.get(id)
+    // #183: exact entryId join first; the legacy `__loc` locator stays as the
+    // last fallback for callers that still write locators (unrelated to #183).
+    const rowEntryId = typeof raw.entryId === 'string' && raw.entryId.length > 0 ? raw.entryId : undefined
+    const patch =
+      patchesById.get(id) ?? (rowEntryId ? byEntryId.get(rowEntryId) : undefined) ?? locatorAssignment.get(id)
     if (patch) {
       for (const [kk, vv] of Object.entries(patch)) {
         // undefined patch value deletes? No — treat undefined as explicit clear (set to undefined)
@@ -307,5 +350,9 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
     messages.push(...synthesized)
   }
 
-  return { messages, diagnostics, ...(lastTitle !== undefined ? { title: lastTitle } : {}) }
+  // #183: drop hidden trigger turns and silent assistant rows LAST, so every
+  // rule above (locator join, synthesis dedupe, supersede) sees the full set.
+  const rendered = messages.filter((m) => !isDroppedRow(m))
+
+  return { messages: rendered, diagnostics, ...(lastTitle !== undefined ? { title: lastTitle } : {}) }
 }

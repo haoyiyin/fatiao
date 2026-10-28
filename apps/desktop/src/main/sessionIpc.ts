@@ -76,6 +76,12 @@ interface TranscriptMessage {
   role: 'user' | 'assistant' | 'tool-call' | 'tool-result'
   content: string
   createdAt: number
+  /**
+   * #183 — pi session ENTRY id this row came from (fail-soft: absent when the
+   * entry expansion could not be matched 1:1 to the context messages). The
+   * durable hidden-turn ui-event is keyed by it (`__entryId`).
+   */
+  entryId?: string
   thinking?: string
   thinkingCollapsed?: boolean
   toolName?: string
@@ -120,7 +126,11 @@ function toolValueFromToolResult(m: Record<string, unknown>): unknown {
   return ''
 }
 
-export function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
+export function mapAgentMessages(
+  messages: unknown[],
+  /** Per-message pi entry id, index-aligned with `messages` (see #183). */
+  entryIds?: Array<string | undefined>,
+): TranscriptMessage[] {
   const out: TranscriptMessage[] = []
   // toolCallId -> index in out for merge of toolResult into tool-call row
   const toolIndexByCallId = new Map<string, number>()
@@ -129,13 +139,16 @@ export function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
     const role = m.role as string | undefined
     const ts = typeof m.timestamp === 'number' ? (m.timestamp as number) : Date.now()
     const synthId = `hist-${i}-${ts}`
+    // Attached as a spread so a missing id never adds an `entryId: undefined` key.
+    const entry = entryIds?.[i]
+    const withEntry: { entryId?: string } = entry ? { entryId: entry } : {}
     if (role === 'user') {
       const id = typeof m.id === 'string' ? (m.id as string) : synthId
       let content = ''
       if (typeof m.content === 'string') content = m.content as string
       else if (Array.isArray(m.content)) content = joinTextBlocks(m.content as unknown[])
       content = stripDisplayAttachmentSuffix(content)
-      out.push({ id, role: 'user', content, createdAt: ts })
+      out.push({ id, role: 'user', content, createdAt: ts, ...withEntry })
       continue
     }
     if (role === 'assistant') {
@@ -157,6 +170,7 @@ export function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
           role: 'assistant',
           content: text || '',
           createdAt: ts,
+          ...withEntry,
           ...(thinking !== undefined ? { thinking } : {}),
           thinkingCollapsed: thinking !== undefined ? true : undefined,
         })
@@ -174,6 +188,7 @@ export function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
             role: 'tool-call',
             content: '',
             createdAt: ts,
+            ...withEntry,
             toolName,
             toolArgs,
             toolCallId: tcId,
@@ -223,6 +238,7 @@ export function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
         role: 'tool-call',
         content: isError && typeof value === 'string' ? value : '',
         createdAt: ts,
+        ...withEntry,
         toolName,
         toolCallId: toolCallId || undefined,
         toolOk: !isError,
@@ -786,7 +802,8 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const abs = resolveSessionAbsolutePath(sessionId)
       if (!abs) return success({ messages: [], hasMore: false, nextBeforeOffset: null })
       const transcriptDir = resolveTranscriptDir(abs)
-      const { SessionManager } = await import('@earendil-works/pi-coding-agent')
+      const { SessionManager, buildContextEntries, sessionEntryToContextMessages } =
+        await import('@earendil-works/pi-coding-agent')
       const infos = await SessionManager.list(abs, transcriptDir)
       if (!infos.length) return success({ messages: [], hasMore: false, nextBeforeOffset: null })
       infos.sort((a, b) => b.modified.getTime() - a.modified.getTime())
@@ -795,7 +812,26 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       // the live branch is the single source of truth here (same rule as
       // piSessionStore.rederiveAgentContext on the live path).
       const ctx = sm.buildSessionContext()
-      const all = mapAgentMessages(ctx.messages)
+      // #183 — each row carries the pi session ENTRY id it came from, the anchor
+      // the durable hidden-turn ui-event is keyed by. `ctx.messages` stays the
+      // content source of truth (pagination / superseded / contextUsage keep
+      // reading it); the entry expansion only supplies the ids, and ONLY when it
+      // lines up 1:1 — otherwise the whole batch goes without ids (fail-soft:
+      // better a visible bubble than a wrongly hidden row).
+      let entryIds: string[] | undefined
+      try {
+        const entries = sm.getEntries()
+        const byId = new Map(entries.map((e) => [e.id, e]))
+        const ids: string[] = []
+        for (const entry of buildContextEntries(entries, sm.getLeafId(), byId)) {
+          const n = sessionEntryToContextMessages(entry).length
+          for (let i = 0; i < n; i++) ids.push(entry.id)
+        }
+        if (ids.length === ctx.messages.length) entryIds = ids
+      } catch {
+        entryIds = undefined
+      }
+      const all = mapAgentMessages(ctx.messages, entryIds)
       const { messages, hasMore, nextBeforeOffset } = paginate(all, limit, beforeOffset)
       // Abandoned-branch texts (#88): the projection needs these to tell a
       // synthesis-worthy send (pi never logged it) from an edited-away turn that

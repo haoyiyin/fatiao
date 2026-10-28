@@ -132,7 +132,7 @@ Notes that save a debugging session:
   `providerOAuthLogin` / `providerOAuthLogout` / `providerOAuthCancel`). The whole contract — the fields
   those services depend on, where the key is stored and what a card receives while a login runs — is in
   **Provider packs** below.
-- `agentRun({sessionId, goal, modelOverride?, permissionMode?, attachments?, skillPaths?, callerSlug?})` runs a full agent turn for a session
+- `agentRun({sessionId, goal, modelOverride?, permissionMode?, attachments?, skillPaths?, callerSlug?, hiddenUserTurn?})` runs a full agent turn for a session (`hiddenUserTurn: true` keeps this run's trigger prompt out of the chat — only the assistant output lands)
   (streaming, tools, queue). Use it when you want the app's own chat surface to do the work.
   `permissionMode` = `{approvals: 'auto' | 'skip'}` — that ONE run's tool-approval policy. **Omit it and the
   run gets `'auto'`** (a pack-started run does not inherit the composer's setting), which is what an

@@ -148,7 +148,11 @@ export default function MessageList({
 
   const visible = active
     ? active.messages.filter(
-        (m) => m.role === 'user' || m.role === 'assistant' || m.role === 'system' || m.role === 'tool-call',
+        // #183: hidden trigger turns (automation / proactive) never render —
+        // second line of defence against rows coming from an old renderer cache.
+        (m) =>
+          m.hidden !== true &&
+          (m.role === 'user' || m.role === 'assistant' || m.role === 'system' || m.role === 'tool-call'),
       )
     : []
   // Keep state order append-only for replay, but place optimistic promotes next

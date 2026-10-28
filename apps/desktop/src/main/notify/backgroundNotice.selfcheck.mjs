@@ -20,6 +20,8 @@
  *   6. 失败/异常路径全部静默降级：坏入参、loader 抛错、ctor 抛错、send 抛错 ——
  *      一个 throw 都不许漏出来，只留一条 warn；
  *   7. zh/en 文案由 UI locale 决定（'zh-CN' ⇒ zh，'en-US' ⇒ en），失败 run 用失败文案。
+ *   8.（#183 ③b）`silent: true` ⇒ **0 条**、`reason:'silent'`、**连 loader 都不调**，
+ *      并且**不写 5 s 去重表**（同一 session+turn 紧接着的正常调用仍然要能响）。
  *
  * #177（用户 item 3：删掉主动消息 proactive，但保留通知）：本模块就是**保留下来的
  * 那一半**。⑧ 那组的频道断言因此**反转**了 —— 以前要求 preload 里存在
@@ -216,6 +218,46 @@ check('a very long title is cut before it reaches the OS notification', !long.bo
   check('a different session with the same turn id is not deduped', h.spy.created.length === 4, h.spy.created.length)
 }
 
+// ── ③b #183：静默闸门（proactive 的 SILENT 约定）─────────────────────────────
+{
+  const h = harness()
+  h.focus(false)
+  const r = await h.notifier.notifyRunDone({
+    sessionId: 'sess-silent',
+    title: '不需要打扰',
+    ok: true,
+    turnId: 'run-silent',
+    silent: true,
+  })
+  check('a silent run creates no Notification', h.spy.created.length === 0, h.spy.created.length)
+  check('a silent run reports reason=silent', r.notified === false && r.reason === 'silent', JSON.stringify(r))
+  check('a silent skip never loads electron', h.loaderCalls() === 0, h.loaderCalls())
+  check('a silent skip is not a diagnostic warn', h.warns.length === 0, JSON.stringify(h.warns))
+
+  // 静默不是「已经通知过」：去重表必须一点都没被动过。
+  const after = await h.notifier.notifyRunDone({
+    sessionId: 'sess-silent',
+    title: '真的发了',
+    ok: true,
+    turnId: 'run-silent',
+  })
+  check('the silent path leaves the 5 s dedupe window untouched', after.notified === true, JSON.stringify(after))
+  check('the same session+turn still notifies right after a silent call', h.spy.created.length === 1, h.spy.created.length)
+  const nowDup = await h.notifier.notifyRunDone({
+    sessionId: 'sess-silent',
+    title: '真的发了',
+    ok: true,
+    turnId: 'run-silent',
+  })
+  check('dedupe still applies to the real (non-silent) notice', nowDup.reason === 'deduped', JSON.stringify(nowDup))
+
+  // 老调用方（不带 silent / silent:false）字节不变。
+  const plain = harness()
+  plain.focus(false)
+  const p1 = await plain.notifier.notifyRunDone({ sessionId: 'sess-plain', title: 'p', ok: true, turnId: 'run-p' })
+  check('silent:false (and absent) notifies exactly like before', p1.notified === true && plain.spy.created.length === 1, JSON.stringify(p1))
+}
+
 // ── ④ click 路由 sessionId + show/focus ────────────────────────────────────
 {
   const h = harness()
@@ -363,8 +405,19 @@ check('a very long title is cut before it reaches the OS notification', !long.bo
   )
   check(
     'the hook is awaited-nowhere and swallow-guarded (a notice can never fail a run)',
-    /void runNotifier[\s\S]{0,400}\.catch\(\(\) => \{\}\)/.test(agentIpcSrc),
+    /void runNotifier[\s\S]{0,900}\.catch\(\(\) => \{\}\)/.test(agentIpcSrc),
     'the notifyRunDone call is not fire-and-forget with a catch',
+  )
+  check(
+    "#183: agentIpc decides `silent` from the run's last assistant text (SILENT / empty)",
+    /silent: ok && callerSlug === PROACTIVE_CALLER_SLUG && isSilentRunReply\(lastAssistantText\(sessionId, handle\.runId\)\)/.test(agentIpcSrc),
+    'agentIpc stopped computing the silent flag for the notice',
+  )
+  check(
+    '#183: the silent flag is scoped to proactive — no other background run loses its notice',
+    /const PROACTIVE_CALLER_SLUG = 'proactive'/.test(agentIpcSrc) &&
+      !/silent: ok && isSilentRunReply/.test(agentIpcSrc),
+    'the silent flag applies to every background run, not just proactive',
   )
   check(
     "the notice title comes from the session index so an automation job is named",

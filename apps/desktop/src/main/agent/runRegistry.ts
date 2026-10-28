@@ -53,6 +53,8 @@ export interface QueuedGoal {
   skillPaths?: string[]
   /** Pack that started this run; the approval gate exempts that pack's own tools. */
   callerSlug?: string
+  /** #183 — hide this run's triggering user turn; carried through the FIFO queue. */
+  hiddenUserTurn?: boolean
   /** Composer-started run; drives the approval terminal (ask-pending vs ask-unanswered). */
   attended?: boolean
   enqueuedAt: number

@@ -190,6 +190,32 @@ try {
     check('a due job fires on the next tick (ensureSessionDir)', hostCalls.some((c) => c.name === 'ensureSessionDir'), JSON.stringify(hostCalls.map((c) => c.name)))
     check('a due job really runs the agent (agentRun)', hostCalls.some((c) => c.name === 'agentRun'), JSON.stringify(hostCalls.map((c) => c.name)))
     check('firing a job still makes no proactiveTick call', proactiveCalls().length === 0, JSON.stringify(proactiveCalls()))
+
+    // ── #183: every fire lands in the MAIN chat ──
+    const dueEnsure = hostCalls.find((c) => c.name === 'ensureSessionDir')
+    const dueRun = hostCalls.find((c) => c.name === 'agentRun')
+    check(
+      'a fire targets the fixed main chat session',
+      !!dueEnsure && dueEnsure.args?.sessionId === 'main',
+      JSON.stringify(dueEnsure?.args),
+    )
+    check(
+      'a fire does not retitle the main chat (no firstMessage on ensureSessionDir)',
+      !!dueEnsure && !Object.prototype.hasOwnProperty.call(dueEnsure.args ?? {}, 'firstMessage'),
+      JSON.stringify(dueEnsure?.args),
+    )
+    check('the agent run carries hiddenUserTurn:true', !!dueRun && dueRun.args?.hiddenUserTurn === true, JSON.stringify(dueRun?.args))
+    check(
+      'a new fire creates no plugin_sess_* session id',
+      !hostCalls.some((c) => typeof c.args?.sessionId === 'string' && c.args.sessionId.startsWith('plugin_sess_')),
+      JSON.stringify(hostCalls.map((c) => c.args?.sessionId)),
+    )
+    const dueRow = JSON.parse(readFileSync(join(dataRoot, 'pluginJobs.json'), 'utf8')).items[0]
+    check(
+      'the recorded run row points at the main chat',
+      dueRow.runs.length > 0 && dueRow.runs[dueRow.runs.length - 1].sessionId === 'main',
+      JSON.stringify(dueRow.runs),
+    )
   }
 
   // ── D. a throwing host does not break the tick ──────────────────────────
@@ -250,10 +276,10 @@ try {
   }
 }
 
-// ── E. plugin.json version still past the #165 bump ────────────────────────
+// ── E. plugin.json version bumped by the #183 change ────────────────────
 {
   const manifest = JSON.parse(readFileSync(join(import.meta.dirname, 'plugin.json'), 'utf8'))
-  check('plugin.json version is bumped past 1.1.1', manifest.version !== '1.1.1' && /^1\.1\.\d+$/.test(manifest.version), manifest.version)
+  check('plugin.json version is bumped past 1.1.2 (#183)', manifest.version !== '1.1.2' && /^1\.\d+\.\d+$/.test(manifest.version), manifest.version)
 }
 
 if (failures > 0) {

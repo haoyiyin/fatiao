@@ -42,6 +42,13 @@ export interface RunDoneNoticeInput {
   ok: boolean
   /** run/turn 身份（agentIpc 传 runId），用于 5 s 去重。 */
   turnId?: string
+  /**
+   * #183 — proactive 的**静默约定**：这次 run 不值得打扰（末条 assistant 文本
+   * trim 后为空或等于哨兵 `SILENT`）。为 true 时只记 `reason:'silent'`，
+   * **不构造、不 show** 任何 Notification，也**不碰** 5 s 去重表（静默不是“已经
+   * 通知过”，同一 turn 之后的非静默调用仍然要能响）。默认不抑制。
+   */
+  silent?: boolean
 }
 
 /** 最小的窗口能力面（真 Electron BrowserWindow 结构上满足它）。 */
@@ -87,6 +94,7 @@ export interface BackgroundNotifierDeps {
 
 export type RunNoticeSkipReason =
   | 'invalid'
+  | 'silent'
   | 'focused'
   | 'deduped'
   | 'unsupported'
@@ -270,6 +278,8 @@ export function createBackgroundNotifier(deps: BackgroundNotifierDeps = {}): Bac
       if (!input || typeof input.sessionId !== 'string' || !input.sessionId) {
         return { notified: false, reason: 'invalid' }
       }
+      // ⓪ 静默闸门（#183）：调用方已经判定“没有值得打扰的内容” ⇒ 连去重表都不写。
+      if (input.silent === true) return { notified: false, reason: 'silent' }
       // ① 前台闸门：用户正看着这个窗口 ⇒ 不打扰。
       if (isFocused()) return { notified: false, reason: 'focused' }
       // ② 去重闸门：同一 session+turn 5 s 内只发一条。

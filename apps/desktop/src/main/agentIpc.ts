@@ -37,7 +37,8 @@ import {
   kickoffBackoffMs,
   classifyKickoffOutcome,
 } from './agent/kickoffHold'
-import { setAgentGoalRunner } from './agent/runAgentGoal'
+import { setAgentGoalRunner, announceUserTurn } from './agent/runAgentGoal'
+import { clearHiddenRun, registerHiddenRun, withHiddenTurn } from './agent/hiddenTurnStamp'
 import { createBackgroundNotifier, isBackgroundRun, type BackgroundNotifier } from './notify/backgroundNotice'
 import type { EventAttachmentView } from './agent/types'
 import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
@@ -227,6 +228,33 @@ function runNoticeTitle(sessionId: string, fallbackGoal: string): string {
   return goal.length > 60 ? `${goal.slice(0, 59)}…` : goal
 }
 
+/**
+ * #183 — proactive's silence sentinel. The pack side owns the SAME literal
+ * (`resources/plugins/proactive/backend.js`, which cannot import shared or this
+ * module): it answers exactly `SILENT` when there is nothing worth interrupting
+ * for. `resources/plugins/proactive/backend.selfcheck.mjs` pins the two together;
+ * do not change this string without changing the pack.
+ */
+const SILENT_REPLY_MARKER = 'SILENT'
+
+/** The pack slug whose silent reply suppresses the OS notice (#183). */
+const PROACTIVE_CALLER_SLUG = 'proactive'
+
+/** True when this run produced nothing worth a system notification. */
+function isSilentRunReply(text: string | undefined): boolean {
+  const t = typeof text === 'string' ? text.trim() : ''
+  return t === '' || t === SILENT_REPLY_MARKER
+}
+
+/** Last assistant text of THIS run (ring buffer is per session, hence runId). */
+function lastAssistantText(sessionId: string, runId: string): string {
+  let last = ''
+  for (const e of runRegistry.getEvents(sessionId)) {
+    if (e.kind === 'assistant_text' && e.runId === runId && typeof e.text === 'string') last = e.text
+  }
+  return last
+}
+
 export function registerAgentIpc(
   getMainWindow: () => BrowserWindow | null,
   notice: AgentNoticeWiring = {},
@@ -249,14 +277,14 @@ export function registerAgentIpc(
   // Phase 2 / Slice 2.1: forward resident session queue_update + user_message
   // events to the renderer over the existing agent:log channel (no new IPC).
   setResidentEventSink((e) => {
-    getMainWindow()?.webContents.send('agent:log', e)
+    getMainWindow()?.webContents.send('agent:log', withHiddenTurn(e))
   })
   // Phase 3 / Slice 3.1: same channel for sandboxed-worker resident forwarder frames.
   // Dynamic import keeps workerHost (and its electron/modelAuth transitive deps)
   // out of agentIpc's static graph so the schema selfcheck (which stubs electron)
   // still loads.
   import('./agent/sandbox/workerHost')
-    .then((m) => m.setSandboxEventSink((e) => getMainWindow()?.webContents.send('agent:log', e)))
+    .then((m) => m.setSandboxEventSink((e) => getMainWindow()?.webContents.send('agent:log', withHiddenTurn(e))))
     .catch(() => {})
   setAskUserWindowGetter(getMainWindow)
 
@@ -299,6 +327,8 @@ export function registerAgentIpc(
     callerSlug?: string,
     /** Composer-started run (only the renderer's agent:run sets this); drives the approval terminal. */
     attended?: boolean,
+    /** #183 — hide this run's triggering user turn (see RunAgentGoalOpts). */
+    hiddenUserTurn?: boolean,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     // Self-heal ghost sessions: callers that hold a stale sessionId (e.g. the
     // connect-qq plugin cache after the user deleted the session) must not run
@@ -524,12 +554,21 @@ export function registerAgentIpc(
           /* window already gone ⇒ treat as background */
         }
         if (isBackgroundRun({ callerSlug, windowFocused })) {
+          const ok = event.kind === 'done' && event.ok !== false
           void runNotifier
             .notifyRunDone({
               sessionId,
               title: runNoticeTitle(sessionId, displayGoal),
-              ok: event.kind === 'done' && event.ok !== false,
+              ok,
               turnId: handle.runId,
+              // #183: proactive answers `SILENT` (or nothing) when it decided not
+              // to bother the user — no notice for a message that was never sent.
+              // SCOPED TO proactive: every other background run (automation jobs,
+              // channel packs) keeps its notice exactly as before, so a job that
+              // legitimately ends with no assistant text still tells the user.
+              // Only on a SUCCESSFUL run: a failed run with no assistant text is
+              // still the user's only signal that the job died.
+              silent: ok && callerSlug === PROACTIVE_CALLER_SLUG && isSilentRunReply(lastAssistantText(sessionId, handle.runId)),
             })
             .catch(() => {})
         }
@@ -563,15 +602,23 @@ export function registerAgentIpc(
       }
     }
     const initTurn = initialTurnId(sessionId, handle.runId)
-    emit({
-      sessionId,
-      runId: handle.runId,
-      kind: 'user_message',
-      text: stripDisplayAttachmentSuffix(displayGoal),
-      ts: Date.now(),
-      turnId: initTurn.turnId,
-      turnSeq: initTurn.turnSeq,
-      ...(eventAttachments ? { attachments: eventAttachments } : {}),
+    // #183: a hidden trigger turn emits `hidden:true`; the DURABLE half is one
+    // ui-event keyed by the run's first user entry id, written inside
+    // piSession.runPiGoal (the only place that sees the pi session manager).
+    if (hiddenUserTurn === true) registerHiddenRun(sessionId, handle.runId)
+    announceUserTurn({
+      hiddenUserTurn,
+      emit,
+      event: {
+        sessionId,
+        runId: handle.runId,
+        kind: 'user_message',
+        text: stripDisplayAttachmentSuffix(displayGoal),
+        ts: Date.now(),
+        turnId: initTurn.turnId,
+        turnSeq: initTurn.turnSeq,
+        ...(eventAttachments ? { attachments: eventAttachments } : {}),
+      },
     })
 
     try {
@@ -602,6 +649,10 @@ export function registerAgentIpc(
                 modelOverride: effectiveOverride ?? undefined,
                 editLastUser,
                 ...(skillPaths !== undefined ? { skillPaths } : {}),
+                // #183: the worker reports the trigger turn's pi entry id and
+                // workerHost writes the durable ui-event (the worker has no
+                // ui-events writer of its own).
+                ...(hiddenUserTurn === true ? { hiddenUserTurn } : {}),
               })
             } else {
               const { runPiGoal } = await import('./agent/piSession')
@@ -613,6 +664,8 @@ export function registerAgentIpc(
                 modelOverride: effectiveOverride ?? undefined,
                 editLastUser,
                 ...(skillPaths !== undefined ? { skillPaths } : {}),
+                // #183: piSession writes the durable hidden-turn ui-event.
+                ...(hiddenUserTurn === true ? { hiddenUserTurn } : {}),
               })
             }
 
@@ -712,6 +765,7 @@ export function registerAgentIpc(
       return { ok: false, message: c.message, fatiaoCode: c.code }
     } finally {
       clearRun(sessionId, handle.runId);
+      clearHiddenRun(sessionId, handle.runId)
       // No KB cleanup here: the pack-owned mount set has to outlive the run that
       // created it (the whole entry is dropped on session deletion instead).
       forgetRun(handle.runId);
@@ -742,7 +796,7 @@ export function registerAgentIpc(
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
-          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.attachments, item.skillPaths, undefined, item.callerSlug, item.attended)
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.attachments, item.skillPaths, undefined, item.callerSlug, item.attended, item.hiddenUserTurn)
           // If beginRun failed (session still running), don't pop — retry next drain
           if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
             return
@@ -773,6 +827,8 @@ export function registerAgentIpc(
     callerSlug?: string,
     /** Composer-started run; see ApprovalRunContext.attended. */
     attended?: boolean,
+    /** #183 — hide this run's triggering user turn; queued with the item. */
+    hiddenUserTurn?: boolean,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; queued?: boolean }> {
     skipDrain.delete(sessionId)
     const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
@@ -787,6 +843,7 @@ export function registerAgentIpc(
           skillPaths,
           callerSlug,
           ...(attended ? { attended } : {}),
+          ...(hiddenUserTurn === true ? { hiddenUserTurn } : {}),
           enqueuedAt: Date.now(),
           resolve,
           reject: (err: Error) => {
@@ -917,7 +974,7 @@ export function registerAgentIpc(
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
@@ -929,7 +986,7 @@ export function registerAgentIpc(
     }
   }
 
-  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug }) => {
+  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug, hiddenUserTurn }) => {
     return submitGoal(
       sessionId,
       goal,
@@ -943,6 +1000,8 @@ export function registerAgentIpc(
       skillPaths,
       callerSlug,
       undefined,
+      // #183: automation's fire path + the proactive pack hide their trigger turn.
+      hiddenUserTurn,
     )
   })
 

@@ -58,7 +58,7 @@ const bridge = {
       handshake.hostCalls.push({ name, args })
       if (name === 'agentRun') return new Promise(() => {}) // never settles: a run takes minutes
       if (name === 'ensureSessionDir') {
-        const sessionId = args && typeof args.sessionId === 'string' ? args.sessionId : 'plugin_sess_unknown'
+        const sessionId = args && typeof args.sessionId === 'string' ? args.sessionId : 'main'
         return { sessionId, relativeDir: '20260929/120000', recreated: false }
       }
       return undefined
@@ -316,7 +316,9 @@ try {
     const calls = handshake.hostCalls.slice(before)
     const ensure = calls.find((c) => c.name === 'ensureSessionDir')
     const agentRun = calls.find((c) => c.name === 'agentRun')
-    check('run materialised a fresh session', !!ensure && /^plugin_sess_/.test(String(ensure.args.sessionId)))
+    check('run lands in the main chat session (#183)', !!ensure && ensure.args.sessionId === 'main', ensure && ensure.args.sessionId)
+    check('run does not retitle the main chat (no firstMessage)', !!ensure && !Object.prototype.hasOwnProperty.call(ensure.args, 'firstMessage'))
+    check('run carries hiddenUserTurn:true', !!agentRun && agentRun.args.hiddenUserTurn === true)
     check('run reached agentRun with the stored permission', !!agentRun && agentRun.args.permissionMode?.approvals === 'auto')
     eq('run passed the stored goal', agentRun && agentRun.args.goal, '每周汇总（改）')
     const row = storedRow(weeklyId)

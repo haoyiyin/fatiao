@@ -78,6 +78,13 @@ export interface Message {
    * through host.call('annotateMessage') or by the host composer; rendered by
    * the generic chat tail row. */
   annotations?: MessageAnnotation[]
+  /** #183: trigger turn that must not render as a bubble (automation / proactive
+   * `hiddenUserTurn` runs). The row still exists for turn bookkeeping; the chat
+   * surface filters it out. Optional — persisted rows predate it. */
+  hidden?: boolean
+  /** #183: pi's session-entry id for this row (stamped by main on transcript
+   * load). Join key for `__entryId` ui-event patches; absent on older rows. */
+  entryId?: string
   /** Turn identity (Slice 3): producer turn marker; same runId splits into separate rows per turnId. */
   turnId?: string
   /** Ask trace identity (Slice 3): stable request id for ask_user_question HITL rows (idempotent dedupe). */

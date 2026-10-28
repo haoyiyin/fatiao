@@ -1191,6 +1191,15 @@ export function register(bridge) {
     // startTick guards double-start (if (_timer) return), so a host that emits
     // both 'app-ready' and 'plugin-enabled' — or 'plugin-enabled' twice — still
     // runs exactly one tick.
+    if (ev.type === 'app-ready') {
+      // #183: seed the default guide row before the first scan, so a launch after
+      // 21:00 catches up on the boot tick like any other missed daily job.
+      try {
+        seedDefaultGuideJob()
+      } catch {
+        // No data root yet (or a broken store): the next app-ready/launch retries.
+      }
+    }
     if (ev.type === 'app-ready' || ev.type === 'plugin-enabled') startTick()
     if (ev.type === 'before-quit' || ev.type === 'plugin-disabled') stopTick()
   })
@@ -1411,7 +1420,116 @@ function isAutomationDue(schedule, nowMs, lastRunAt) {
   return false
 }
 
+// ── Default guide job (#183) ──
+//
+// The guide is not a pack of its own: it ships as THIS pack's default job —
+// visible, editable, disableable, enabled at first launch. It is a full agent
+// turn (`kind:'agent'`), so it can use tools, and it fires into the main chat
+// like every other automation job (#183 item 3).
+//
+// Seeding happens once per install: `<dataRoot>/defaults.json` carries the
+// `guideSeededAt` stamp. A failed upsert does NOT write the stamp, so the next
+// launch retries. `pluginJobs.json` missing means a reinstall (the pack's
+// `purge:["jobs"]` wipes that file) ⇒ seed again; a store that exists but no
+// longer holds the row means the USER deleted it ⇒ never resurrect it.
+
+export const GUIDE_JOB_ID = 'automation-guide-default'
+// Stored row names are NOT localized (the UI prints `job.name` verbatim), so
+// this is one neutral stored name carrying the hour, not a locale key.
+export const GUIDE_JOB_NAME = '新手指引 21:00'
+export const GUIDE_DAILY_AT = '21:00'
+
+/**
+ * The guide prompt (English constant, stored once per install). It teaches the
+ * five host-scope topics and never enumerates what happens to be installed. The
+ * locale clause is an INSTRUCTION, not a translation: the goal is byte-identical
+ * on every machine, and the only per-run persistence is `lastRunAt`'s day stamp
+ * (recordPluginRun) — never a translated string (#183).
+ */
+export function guideGoal(dataRoot) {
+  const localePath = join(dataRoot, 'ui-locale')
+  return [
+    'You are the built-in guide of this desktop agent. Teach LIVE, on this actual machine: inspect the real state with your tools and only claim what you can see or do. Never invent a feature, a menu or a path.',
+    '',
+    'Cover these five topics, in this order, short and concrete:',
+    '1. How to make a plugin — a plugin is a folder under the app plugins directory holding `plugin.json` (api 2) and a `backend.js` that exports `register(ctx)`; it can add tools, a settings card, or a UI seat. Point at the `plugin-authoring` skill for the exact fields instead of listing packs.',
+    '2. How to make a skill — a skill is a folder with a `SKILL.md` the agent loads on demand; describe the front-matter and what belongs inside it, and point at the `write-a-skill` docs rather than listing skills.',
+    '3. How to switch the UI language — the language picker is in the tray menu; the choice is written to `ui-locale` in the app data directory, and it applies immediately.',
+    '4. How to do real work on the computer — do one small real task with the tools you actually have (save a note in a folder, read it back, run a command) instead of describing it in the abstract.',
+    '5. The artifact/export loop — work that produces a document, spreadsheet, presentation or HTML page lands in the chat as an artifact card; the user can edit it in place and export it to docx / xlsx / pptx / pdf.',
+    '',
+    'Rules:',
+    '- Do NOT list, count or advertise the skills or plugins that happen to be installed here. Name one only when a step needs it to be understood, never as an inventory.',
+    '- Keep the whole reply readable in a couple of screens.',
+    '',
+    'Language:',
+    `- Read ${localePath} (UTF-8, a single locale tag such as zh, en, ja). If it is missing, empty or unreadable, use zh.`,
+    '- Write your entire reply in that UI language.',
+  ].join('\n')
+}
+
+function defaultsFilePath() {
+  return join(ensureDataRoot(), 'defaults.json')
+}
+
+function readDefaults() {
+  try {
+    const json = JSON.parse(readFileSync(defaultsFilePath(), 'utf-8'))
+    return json && typeof json === 'object' && !Array.isArray(json) ? json : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeGuideSeededMarker() {
+  writeFileSync(defaultsFilePath(), JSON.stringify({ ...readDefaults(), guideSeededAt: Date.now() }, null, 2), 'utf-8')
+}
+
+/**
+ * Seed the default guide row, at most once per install. Returns true when a row
+ * was written. Never throws on a bad store: the caller (app-ready) must not be
+ * broken by it, and an unwritten marker means the next launch retries.
+ */
+export function seedDefaultGuideJob() {
+  const root = ensureDataRoot()
+  const marked = readDefaults().guideSeededAt != null
+  // Marker + an existing store ⇒ this install already decided about the guide.
+  if (marked && existsSync(pluginJobsFilePath())) return false
+  try {
+    upsertPluginJob({
+      id: GUIDE_JOB_ID,
+      kind: 'agent',
+      pluginSlug: 'automation',
+      name: GUIDE_JOB_NAME,
+      goal: guideGoal(root),
+      // No `timeZone` key on purpose: the fire engine then uses the machine's
+      // local zone, which is what a shipped default must do (#183).
+      schedule: { kind: 'daily', dailyAt: GUIDE_DAILY_AT },
+      enabled: true,
+      permissionMode: { approvals: 'skip' },
+    })
+  } catch (err) {
+    console.warn('[automation] guide seed failed; retrying next launch:', err && err.message)
+    return false
+  }
+  writeGuideSeededMarker()
+  return true
+}
+
 // ── Fire logic (ported from scheduler.ts; host services via bridge.host.call) ──
+
+/**
+ * #183: every automation fire lands in the MAIN chat (`main`), so unattended
+ * work shows up in one place. The old `plugin_sess_<jobId>_<ts>` id is therefore
+ * unreachable for NEW fires; that prefix only survives as the shape of rows
+ * already on disk (see healStalePluginRuns).
+ *
+ * The host's fixed main-chat id (mirrors renderer `state/mainChat.ts`). This is
+ * load-bearing twice: the run must reach the main transcript, and
+ * `ensureSessionDir` must NOT receive a `firstMessage` (a firstMessage RETITLES
+ * the session — the main row has to stay named 「Fatiao」).
+ */
+export const MAIN_CHAT_ID = 'main'
 
 /**
  * Build the goal string for an agent job, merging the skill hint the same way
@@ -1428,26 +1546,8 @@ function buildAgentGoal(job) {
 }
 
 /**
- * Index title stamped at fire time (sessionTitleFrom caps at 60 chars on the
- * host). Passing it to ensureSessionDir makes the run visible + labeled in the
- * left task list immediately, independent of whether pi later writes a
- * transcript. Agent: job.name, else the goal's first line. Plugin: toolName.
- */
-export function sessionTitleForJob(job) {
-  if (!job || typeof job !== 'object') return undefined
-  if (job.kind === 'agent') {
-    const name = typeof job.name === 'string' ? job.name.trim() : ''
-    if (name) return name
-    const goal = typeof job.goal === 'string' ? job.goal : ''
-    return goal.split('\n')[0].trim() || undefined
-  }
-  const tool = typeof job.toolName === 'string' ? job.toolName.trim() : ''
-  return tool || undefined
-}
-
-/**
  * Fire one plugin job: validate the tool still exists in the pack (via the
- * getPluginToolDef host service), invoke it under a synthetic session. Plugin
+ * getPluginToolDef host service), invoke it under the main-chat session. Plugin
  * tools are direct host invocations (full trust), so this is the
  * direct host invocations; agent permission mode does not apply. A missing/expired tool is warned + skipped.
  * Claim (patchPluginJob lastRunAt=-now) happens BEFORE the await so a 15s tick
@@ -1474,14 +1574,11 @@ export async function firePluginJob(jobId, opts) {
     }
 
     const at = Date.now()
-    const ts = at.toString(36)
-    const prefix = 'plugin_sess_'
-    const maxIdLen = Math.max(4, 128 - prefix.length - 1 - ts.length)
-    const shortJobId = job.id.length > maxIdLen ? job.id.slice(0, maxIdLen) : job.id
-    const sessionId = `${prefix}${shortJobId}_${ts}`
-    const ensured = await hostCall('ensureSessionDir', { sessionId, firstMessage: sessionTitleForJob(job) })
-    // A tombstoned id is recreated under a FRESH id; run under that one so the
-    // recorded run row and the produced session directory stay in sync.
+    // #183: fixed main chat, no firstMessage (see MAIN_CHAT_ID).
+    const sessionId = MAIN_CHAT_ID
+    const ensured = await hostCall('ensureSessionDir', { sessionId })
+    // 'main' is never deletable, so this only guards the host contract: a
+    // recreated id would still have to be the one the run row records.
     const runSessionId = ensured && typeof ensured.sessionId === 'string' ? ensured.sessionId : sessionId
     recordPluginRun(jobId, { at, status: 'running', tool: fullName, sessionId: runSessionId })
     patchPluginJob(jobId, { lastRunAt: at })
@@ -1515,10 +1612,10 @@ export async function firePluginJob(jobId, opts) {
 }
 
 /**
- * Fire one agent job: run the job's goal in a NEW session each fire with its
- * stored permission mode. Mirrors fireAutomation's
- * claim-before-await + finalize, writing runs via
- * recordPluginRun so the plugin UI shows the produced sidebar session.
+ * Fire one agent job: run the job's goal in the MAIN chat with its stored
+ * permission mode and `hiddenUserTurn` (the trigger prompt stays out of the chat
+ * surface; the assistant's output shows as usual). Mirrors fireAutomation's
+ * claim-before-await + finalize, writing runs via recordPluginRun.
  */
 export async function fireAgentJob(jobId, opts) {
   if (inFlightPlugin.has(jobId)) return
@@ -1538,13 +1635,10 @@ export async function fireAgentJob(jobId, opts) {
     }
 
     const at = Date.now()
-    const ts = at.toString(36)
-    const prefix = 'plugin_sess_'
-    const maxIdLen = Math.max(8, 128 - prefix.length - 1 - ts.length)
-    const shortJobId = job.id.length > maxIdLen ? job.id.slice(0, maxIdLen) : job.id
-    const sessionId = `${prefix}${shortJobId}_${ts}`
+    // #183: fixed main chat, no firstMessage (see MAIN_CHAT_ID).
+    const sessionId = MAIN_CHAT_ID
     const permissionMode = job.permissionMode ?? { approvals: 'skip' }
-    const ensured = await hostCall('ensureSessionDir', { sessionId, firstMessage: sessionTitleForJob(job), permissionMode })
+    const ensured = await hostCall('ensureSessionDir', { sessionId, permissionMode })
     // Tombstoned id → ensureSessionDir returns a fresh one; the run must use it
     // (see firePluginJob).
     const runSessionId = ensured && typeof ensured.sessionId === 'string' ? ensured.sessionId : sessionId
@@ -1554,7 +1648,9 @@ export async function fireAgentJob(jobId, opts) {
       patchPluginJob(jobId, { enabled: false })
     }
 
-    const runOpts = { sessionId: runSessionId, goal: goalStr, permissionMode }
+    // hiddenUserTurn: the chat surface skips this run's trigger prompt (the user
+    // bubble), the assistant's answer still lands in the main chat (#183 §1).
+    const runOpts = { sessionId: runSessionId, goal: goalStr, permissionMode, hiddenUserTurn: true }
     if (job.modelOverride) runOpts.modelOverride = job.modelOverride
     const result = await hostCall('agentRun', runOpts)
     const status = result && result.ok ? 'ok' : 'fail'

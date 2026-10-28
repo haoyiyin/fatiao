@@ -51,6 +51,12 @@ export type HostToWorker =
       credential?: { providerId: string; type: 'api_key'; key: string }
       agentMemory: boolean
       agentSelfImprove: boolean
+      /**
+       * #183: this run's trigger turn is hidden — the worker must report the pi
+       * session ENTRY id of the run's first user message (`hiddenTurn` frame) so
+       * the host can write the durable ui-event. Absent = normal visible turn.
+       */
+      hiddenUserTurn?: boolean
       transcriptDir: string
       /**
        * Workspace-write roots for the fs jail. Default sessions share ONE root
@@ -113,6 +119,9 @@ export type WorkerToHost =
   // Slice 2: optional turn identity (mirrors AgentEvent.turnId/turnSeq); old
   // text-only frames remain parseable. Identity is NOT added to queueUpdate.
   | { type: 'userMessage'; text: string; turnId?: string; turnSeq?: number }
+  // #183: the ENTRY id of a hidden run's trigger turn. The worker only reports
+  // the id — the host owns the ui-events writer (jail + seq).
+  | { type: 'hiddenTurn'; entryId: string }
   // PORT B: a worker-side pack pi extension calls a host service. `slug` names
   // the pack so the host can bind it as the caller (and enforce its own
   // allowlist); the reply is host_call_result above. Fail-closed host side.

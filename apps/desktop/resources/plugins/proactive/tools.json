@@ -1,0 +1,13 @@
+{
+  "tools": [
+    {
+      "name": "status",
+      "kind": "native",
+      "description": "查看主动消息插件的运行状态，排障用：tick 是否在跑、上次检查时间、上次判定（baseline / silent-no-delta / dispatched / dispatch-failed / error）、上次发现的增量条数、state.json 里的 last-seen 水位。 / Inspect the proactive pack for troubleshooting: whether the hourly tick is running, the last check time, the last verdict (baseline / silent-no-delta / dispatched / dispatch-failed / error), the size of the last delta, and the last-seen watermarks from state.json.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

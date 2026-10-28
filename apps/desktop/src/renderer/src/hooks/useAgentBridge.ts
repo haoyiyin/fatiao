@@ -1397,6 +1397,17 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         const reservedPromote = pendingPromoteReserved(pendingPromoteRef.current, sid, cur?.messages)
         const decision = resolveUserMessageAction(event, last, cur?.messages, reservedPromote)
         if (decision.action === 'ignore') return
+        // #183: a hidden trigger turn (automation / proactive `hiddenUserTurn`)
+        // never paints a bubble, but the turn bookkeeping below MUST still run so
+        // later assistant deltas for this run do not attach to an older stream.
+        if ((event as AgentEvent & { hidden?: boolean }).hidden === true) {
+          if (decision.action === 'append') {
+            closePriorTurnStreams(streamMsgRef.current, dispatch, sid, event.runId, streamKeyFor(event), event.ts || Date.now())
+            if (streamMsgRef.current.has(streamKeyFor(event))) streamMsgRef.current.delete(streamKeyFor(event))
+            if (event.runId) streamMsgRef.current.delete(`${sid}:${event.runId}`)
+          }
+          return
+        }
         // Consume the send-time UI payload stashed in runOne (see
         // pendingSendMetaRef). FIFO per (session,text): duplicate-text sends keep
         // their own payload. Backfill = the optimistic row already carries it;
@@ -2066,6 +2077,18 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             )
             const decision = resolveUserMessageAction(ev, last, replayMsgs, reservedPromote)
             if (decision.action === 'ignore') continue
+            // #183: hidden trigger turn — identical turn bookkeeping to the
+            // appended case, minus the row (same contract as the live path).
+            if ((ev as AgentEvent & { hidden?: boolean }).hidden === true) {
+              closePriorTurnStreams(streamMsgRef.current, dispatch, sid, ev.runId, streamKeyFor(ev), ev.ts || Date.now(), liveKeys)
+              const hiddenKey = streamKeyFor(ev)
+              if (!streamMsgRef.current.has(hiddenKey)) streamMsgRef.current.delete(hiddenKey)
+              if (ev.runId) {
+                const hiddenRunKey = `${sid}:${ev.runId}`
+                if (!streamMsgRef.current.has(hiddenRunKey)) streamMsgRef.current.delete(hiddenRunKey)
+              }
+              continue
+            }
             if (decision.action === 'backfill') {
               if (decision.consumedBeforeRender) {
                 markPendingPromoteEvent(pendingPromoteRef.current, sid, decision.messageId)

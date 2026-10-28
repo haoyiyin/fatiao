@@ -136,6 +136,12 @@ export async function runPiGoal(
     kbs?: Array<{ id: string; name: string }>
     /** Per-run skill override; omitted = global enabled set, [] = no skills. */
     skillPaths?: string[]
+    /**
+     * #183 — this run's TRIGGER prompt must stay out of the chat surface. The
+     * live half is emitted by agentIpc; the durable half is the one `__entryId`
+     * ui-event written below (see the message_end(user) branch).
+     */
+    hiddenUserTurn?: boolean
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
   const emitRaw = (e: AgentEvent) => opts.onEvent(e)
@@ -768,6 +774,11 @@ export async function runPiGoal(
   // every runId instead of carrying the mute forward.
   const unknownToolNudgeGuard = new NudgeGuard()
 
+  // #183: at most ONE durable hidden-turn marker per run (the trigger prompt is
+  // the run's first user message_end; a follow-up/steer inside the same run is
+  // genuinely part of the run and stays visible).
+  let hiddenTurnMarked = false
+
   const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
     eventTypeCounts[event.type] = (eventTypeCounts[event.type] || 0) + 1
 
@@ -792,6 +803,33 @@ export async function runPiGoal(
         if (am.errorMessage) lastErrorMessage = am.errorMessage
         // Context gauge: every assistant turn carries fresh provider usage.
         emitContextUsage(emit, sessionId, runId, session)
+      }
+      // #183 — durable hidden trigger turn, anchored on the pi session ENTRY id
+      // (never on goal text: pi's context user line has no id, so any prefix
+      // match dies the moment the prompt wording changes).
+      //
+      // ORDERING (verified in pi's AgentSession._handleAgentEvent): for
+      // `message_end` it emits the event to our subscriber FIRST (synchronously)
+      // and only then calls `sessionManager.appendMessage(...)`; `_appendEntry`
+      // sets `this.leafId = entry.id`. So one microtask later `getLeafId()` is
+      // exactly the user entry this event is about.
+      if (opts.hiddenUserTurn === true && !hiddenTurnMarked && msg && msg.role === 'user') {
+        hiddenTurnMarked = true
+        queueMicrotask(() => {
+          const entryId = sessionManager.getLeafId()
+          if (!entryId) return
+          void import('../session/uiEvents')
+            .then(({ appendUiEvent }) => {
+              const res = appendUiEvent(sessionId, 'msg', entryId, { __entryId: entryId, hidden: true })
+              // Fail-soft: a missing/unwritable session dir must never fail the run.
+              if (res && typeof res === 'object' && res.ok === false) {
+                console.warn('[agent:run] hidden turn ui-event not written:', res.message)
+              }
+            })
+            .catch((err) => {
+              console.warn('[agent:run] hidden turn ui-event failed:', err instanceof Error ? err.message : String(err))
+            })
+        })
       }
     }
 

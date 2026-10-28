@@ -198,6 +198,7 @@ export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>([
  * into computeAutoSubPlan via its catalog entry and starts auto-subscribing.
  */
 export const BUNDLED_WITHOUT_WORKSHOP_ITEM = new Set<string>([
+  'proactive',
   'provider-anthropic',
   'provider-azure',
   'provider-deepseek',

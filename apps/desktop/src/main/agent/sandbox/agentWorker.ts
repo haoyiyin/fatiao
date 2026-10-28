@@ -1030,6 +1030,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // runGoal() call, next to the other per-run accumulators, where `runId` is in
   // scope — same placement rule as the guard in piSession.ts.
   const unknownToolNudgeGuard = new NudgeGuard()
+  // #183: at most ONE durable hidden-turn marker per run (the trigger prompt is
+  // the run's first user message_end; a follow-up/steer inside the same run is
+  // genuinely part of the run and stays visible). Run-scoped, never module-level
+  // — the worker session (and this process) outlives the run.
+  let hiddenTurnMarked = false
 
   const unsubscribe = session.subscribe((e: AgentSessionEvent) => {
     // Slice 2: pi's documented turn_start is the turn boundary, but the counter
@@ -1062,6 +1067,24 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
         if (am.errorMessage) lastErrorMessage = am.errorMessage
         // Context gauge: every assistant turn carries fresh provider usage.
         emitContextUsage(emit, sessionId, runId, session)
+      }
+      // #183 — durable hidden trigger turn. Same contract as
+      // piSession.runPiGoal: anchor on the pi session ENTRY id, never on the
+      // prompt text. The worker only reports the id; the HOST owns the
+      // ui-events writer (jail + seq), so no second implementation of that file
+      // format exists.
+      //
+      // ORDERING (verified in pi's AgentSession._handleAgentEvent): for
+      // `message_end` it emits to subscribers FIRST (synchronously) and only
+      // then calls `sessionManager.appendMessage(...)`; `_appendEntry` sets
+      // `this.leafId = entry.id`. So one microtask later `getLeafId()` is exactly
+      // this user entry.
+      if (start.hiddenUserTurn === true && !hiddenTurnMarked && msg && msg.role === 'user') {
+        hiddenTurnMarked = true
+        queueMicrotask(() => {
+          const entryId = sessionManager.getLeafId()
+          if (entryId) send({ type: 'hiddenTurn', entryId })
+        })
       }
     }
     if (e.type === 'auto_retry_start') {

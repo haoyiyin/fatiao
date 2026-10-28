@@ -4,6 +4,7 @@
  */
 
 import type { PermissionConfig } from '@fatiao/shared'
+import type { AgentEvent } from './types'
 
 export type RunAgentGoalOpts = {
   sessionId: string
@@ -30,6 +31,15 @@ export type RunAgentGoalOpts = {
    * behind a classifier adds no safety — it only broke channel onboarding).
    */
   callerSlug?: string
+  /**
+   * #183 — the run's TRIGGER prompt must not appear in the chat surface (the
+   * assistant's answer still does). Only automation's agent fire path and the
+   * proactive pack pass this. Live: the run's `user_message` carries
+   * `hidden: true`; durable: piSession writes one `ui-events.jsonl` patch keyed
+   * by the run's first user ENTRY id (no text matching), so the bubble stays
+   * gone after a restart. Absent ⇒ byte-identical old behaviour.
+   */
+  hiddenUserTurn?: boolean
 }
 
 export type RunAgentGoalResult = {
@@ -52,4 +62,32 @@ export async function runAgentGoal(opts: RunAgentGoalOpts): Promise<RunAgentGoal
     return { ok: false, message: 'Agent runner not registered' }
   }
   return runner(opts)
+}
+
+// ── #183: the hidden triggering turn (live event only) ──────────────────────
+//
+// The DURABLE half is not here: pi's transcript user line has no id, so no
+// text-derived locator can survive a wording change (plan v2 §1). The durable
+// anchor is the pi session ENTRY id, written by piSession.runPiGoal (see the
+// `__entryId` ui-event there) and joined by session:loadTranscript.
+
+/** `user_message` with the #183 field; only present on a hidden trigger turn. */
+export type HiddenAwareUserMessage = AgentEvent & { hidden?: true }
+
+/**
+ * #183 — the ONE place a run's triggering user turn becomes visible. Lives here
+ * (not in agentIpc.ts) because agentIpc needs electron and this needs a
+ * plain-node gate.
+ *
+ * `hiddenUserTurn !== true` ⇒ emits the event unchanged (no `hidden` key, so old
+ * callers' payloads stay byte-identical).
+ */
+export function announceUserTurn(input: {
+  event: HiddenAwareUserMessage
+  hiddenUserTurn?: boolean
+  emit: (event: AgentEvent) => void
+}): void {
+  const event = input.event
+  if (input.hiddenUserTurn === true) event.hidden = true
+  input.emit(event)
 }

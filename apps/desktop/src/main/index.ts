@@ -820,9 +820,9 @@ function bootstrap(): void {
     // pack was removed (2026-10-27) — same boot slot the other static host
     // tool groups are registered in.
     registerCustomModelTools()
-    // #177: 主动消息（proactive）已删除 ⇒ boot 不再 registerProactiveTools()。
-    // `agent/proactive/**` 的模块留着当孤儿（不删文件是本轮的产品决定），但没
-    // 人注册它的工具、也没人调度它的 tick。
+    // #183: 主动消息（proactive）是纯插件包（resources/plugins/proactive）自带的
+    // 每小时 tick —— boot 不注册它的工具，宿主也不调度它；`src/main/agent/proactive/**`
+    // 已整目录删除，主进程没有任何 proactive 调度器。
     // Desktop family tools register from the enabled owner packs (idempotent
     // diff, async). Fail-fast AFTER the sync resolves so the assert never races
     // the family registration.

@@ -99,6 +99,12 @@ export type RunSandboxedWorkerOpts = {
   kbs?: Array<{ id: string; name: string }>
   /** Per-run skill override; omitted = global enabled set, [] = no skills. */
   skillPaths?: string[]
+  /**
+   * #183: this run's trigger turn is hidden. The worker reports the pi entry id
+   * of the run's first user message and the HOST writes the durable ui-event
+   * (the worker has no ui-events writer of its own).
+   */
+  hiddenUserTurn?: boolean
 }
 
 interface RunContext {
@@ -794,6 +800,22 @@ function makeEntry(
       return
     }
 
+    // #183: durable hidden trigger turn. The worker only reports the pi entry id;
+    // the ui-events writer (jail + seq) is HOST-owned, so no second copy of that
+    // file format exists. Above the run guard: the frame can land after a terminal
+    // frame and must still be honoured.
+    if (msg.type === 'hiddenTurn') {
+      const sessionId = entry.sessionId
+      void import('../../session/uiEvents')
+        .then(({ appendUiEvent }) =>
+          appendUiEvent(sessionId, 'msg', msg.entryId, { __entryId: msg.entryId, hidden: true }),
+        )
+        .catch((err) =>
+          appendDiag(entry.dr, { phase: 'sandbox.hiddenTurn', sessionId, error: String(err) }),
+        )
+      return
+    }
+
     if (!c || c.settled) return
 
     // API-safe bridged set — worker-emitted events for these are stripped
@@ -1184,6 +1206,9 @@ function runOnEntry(
       // Resolved per-run skill set: worker uses it verbatim (it is already
       // jailed to dataRoot here); absent → old payloads keep the global default.
       ...(skillPaths !== undefined ? { skillPaths } : {}),
+      // #183: only a hidden run adds the field — every other payload stays
+      // byte-identical to the pre-#183 frame.
+      ...(opts.hiddenUserTurn === true ? { hiddenUserTurn: true } : {}),
     }
   }
 

@@ -263,7 +263,9 @@ check('跳过 writes one audit row per run', skipLogged)
   check('the composer agent:run handler marks the run attended',
     /ipcMain\.handle\('agent:run'[\s\S]*?return submitGoal\([\s\S]*?\n\s*true,\n\s*\)/.test(ic))
   check('submitGoal carries attended into the queue',
-    /\.\.\.\(attended \? \{ attended \} : \{\}\),\n\s*enqueuedAt: Date\.now\(\)/.test(ic))
+    /\.\.\.\(attended \? \{ attended \} : \{\}\),\n\s*(\.\.\.\(hiddenUserTurn[\s\S]{0,80}?)?enqueuedAt: Date\.now\(\)/.test(ic))
+  check('submitGoal carries hiddenUserTurn into the queue (#183)',
+    /\.\.\.\(hiddenUserTurn === true \? \{ hiddenUserTurn \} : \{\}\)/.test(ic))
   check('executeGoal writes attended onto the run context',
     /rememberRunContext\(sessionId, handle\.runId, \{[\s\S]{0,600}?attended/.test(ic))
 }

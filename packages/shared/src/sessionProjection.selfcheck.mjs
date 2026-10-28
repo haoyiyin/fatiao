@@ -371,4 +371,131 @@ function ok(v, msg) { assert.ok(v, msg) }
   console.log('PASS title event projection (reload path)')
 }
 
+// 18. #183 hidden trigger turns never reach the UI: a `hidden === true` row is
+// dropped for EVERY role (the automation / proactive `hiddenUserTurn` path),
+// whether the flag comes from the transcript row or from an `__entryId`
+// ui-event patch — that patch is how the durable record hides a turn after a
+// restart. The join is EXACT (pi entry id), never a text prefix.
+{
+  const transcript = [
+    { id: 'u1', role: 'user', content: 'visible ask', createdAt: 100 },
+    { id: 'a1', role: 'assistant', content: 'answer', createdAt: 101 },
+    { id: 'u2', role: 'user', content: 'AUTOMATION TRIGGER', createdAt: 200, hidden: true },
+    { id: 'a2', role: 'assistant', content: 'automation output', createdAt: 201 },
+  ]
+  const r = projectSessionView({ transcript, uiEvents: [] })
+  eq(r.messages.map((m) => m.id), ['u1', 'a1', 'a2'], 'hidden user row dropped, its assistant output kept')
+  ok(!JSON.stringify(r.messages).includes('AUTOMATION TRIGGER'), 'trigger text is gone')
+
+  // synthesis path: a hidden ui-only turn must not be recovered either
+  const synth = projectSessionView({
+    transcript: [],
+    uiEvents: [{ v: 1, seq: 1, ts: 400, k: 'msg', id: 'uuid-only', d: { role: 'user', content: 'ONLY-EVENT', createdAt: 400, hidden: true } }],
+  })
+  eq(synth.messages.length, 0, 'a hidden ui-only turn is not synthesized')
+  console.log('PASS hidden rows dropped (#183)')
+}
+
+// 18b. #183 durable `__entryId` patch: exact join on pi's entry id. The text in
+// the row is irrelevant — only the id decides (the old `__loc` prefix scheme is
+// gone from this path: a different wording can never resurrect a trigger row).
+{
+  const patch = {
+    v: 1, seq: 1, ts: 300, k: 'msg', id: 'e1',
+    d: { __entryId: 'e1', hidden: true },
+  }
+  // (1) matching entryId → row dropped
+  const hit = projectSessionView({
+    transcript: [{ id: 'hist-u', entryId: 'e1', role: 'user', content: 'PROACTIVE TRIGGER', createdAt: 300 }],
+    uiEvents: [patch],
+  })
+  eq(hit.messages.length, 0, 'an __entryId patch marked hidden drops the row it names')
+  eq(hit.diagnostics.synthesized, 0, 'the patch joined the row instead of synthesizing one')
+
+  // (2) different entryId → NOT dropped (no prefix guessing, no nearest-row pick)
+  const miss = projectSessionView({
+    transcript: [{ id: 'hist-u', entryId: 'e2', role: 'user', content: 'PROACTIVE TRIGGER', createdAt: 300 }],
+    uiEvents: [patch],
+  })
+  eq(miss.messages.map((m) => m.id), ['hist-u'], 'a non-matching entryId leaves the row visible')
+  ok('hidden' in miss.messages[0] === false, 'no hidden flag leaks onto an unjoined row')
+
+  // (3) row without entryId → fail-soft: nothing is hidden (never guess)
+  const noEntry = projectSessionView({
+    transcript: [{ id: 'hist-u', role: 'user', content: 'PROACTIVE TRIGGER', createdAt: 300 }],
+    uiEvents: [patch],
+  })
+  eq(noEntry.messages.map((m) => m.id), ['hist-u'], 'a row without entryId is never hidden by an __entryId patch')
+
+  // (4) `__entryId` is a routing key, not a message field — it must not leak
+  const leak = projectSessionView({
+    transcript: [{ id: 'hist-u', entryId: 'e1', role: 'user', content: 'ok', createdAt: 300 }],
+    uiEvents: [{ v: 1, seq: 1, ts: 300, k: 'msg', id: 'e1', d: { __entryId: 'e1', artifactIds: ['art1'] } }],
+  })
+  eq('__entryId' in leak.messages[0], false, '__entryId is never applied as a message field')
+  eq(leak.messages[0].artifactIds, ['art1'], 'ordinary fields of the same patch still apply')
+  console.log('PASS __entryId exact join (#183)')
+}
+
+// 19. #183 silent reply: an assistant row whose content is empty after trim, or
+// exactly the sentinel, is dropped. User rows are NEVER dropped for this reason
+// (an empty or `SILENT` user send is still the user's own words).
+{
+  const { SILENT_REPLY_MARKER } = await import('./sessionProjection.ts')
+  eq(SILENT_REPLY_MARKER, 'SILENT', 'sentinel is exported from the shared projection')
+  const transcript = [
+    { id: 'u1', role: 'user', content: 'ping', createdAt: 1 },
+    { id: 'a1', role: 'assistant', content: '   \n\t ', createdAt: 2 },
+    { id: 'u2', role: 'user', content: '', createdAt: 3 },
+    { id: 'u3', role: 'user', content: 'SILENT', createdAt: 4 },
+    { id: 'a2', role: 'assistant', content: 'real answer', createdAt: 5 },
+  ]
+  const r = projectSessionView({ transcript, uiEvents: [] })
+  eq(r.messages.map((m) => m.id), ['u1', 'u2', 'u3', 'a2'], 'blank assistant row dropped; user rows kept')
+
+  const sentinel = projectSessionView({
+    transcript: [
+      { id: 'u1', role: 'user', content: 'check', createdAt: 1 },
+      { id: 'a1', role: 'assistant', content: 'SILENT', createdAt: 2 },
+    ],
+    uiEvents: [],
+  })
+  eq(sentinel.messages.map((m) => m.id), ['u1'], 'exact sentinel assistant row dropped')
+
+  // trim-adjacent forms are still "only the sentinel"
+  const padded = projectSessionView({
+    transcript: [{ id: 'a1', role: 'assistant', content: '  SILENT\n', createdAt: 1 }],
+    uiEvents: [],
+  })
+  eq(padded.messages.length, 0, 'sentinel after trim (surrounding whitespace) is dropped')
+  console.log('PASS silent assistant rows dropped (#183)')
+}
+
+// 20. #183 negative case: a NORMAL assistant sentence that merely contains the
+// word SILENT survives — only exact equality after trim counts. Also covers the
+// near-miss strings that must NOT be treated as the sentinel.
+{
+  for (const content of [
+    'the SILENT marker is set',
+    'SILENT!',
+    'silent',
+    'You said SILENT, so I stayed quiet.',
+    'SILENTX',
+  ]) {
+    const r = projectSessionView({
+      transcript: [{ id: 'a1', role: 'assistant', content, createdAt: 1 }],
+      uiEvents: [],
+    })
+    eq(r.messages.length, 1, `ordinary sentence survives: ${JSON.stringify(content)}`)
+    eq(r.messages[0].content, content, 'content untouched')
+  }
+  // and `hidden: false` / absent must not drop anything either
+  const explicitFalse = projectSessionView({
+    transcript: [{ id: 'u1', role: 'user', content: 'hi', createdAt: 1, hidden: false }],
+    uiEvents: [],
+  })
+  eq(explicitFalse.messages.length, 1, 'hidden:false is not hidden')
+  console.log('PASS non-sentinel SILENT sentences survive (#183)')
+}
+
 console.log('sessionProjection.selfcheck: all passed')

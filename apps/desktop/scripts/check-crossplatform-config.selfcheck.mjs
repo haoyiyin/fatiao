@@ -237,6 +237,7 @@ const EXPECTED_BUNDLED = [
   'locale-vi',
   'locale-zh-hant',
   'memory',
+  'proactive',
   'provider-anthropic',
   'provider-azure',
   'provider-deepseek',

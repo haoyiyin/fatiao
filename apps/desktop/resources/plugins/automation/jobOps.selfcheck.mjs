@@ -8,7 +8,7 @@
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { register, MIN_PLUGIN_INTERVAL_MS, fireAgentJob, firePluginJob, sessionTitleForJob } from './backend.js'
+import { register, MIN_PLUGIN_INTERVAL_MS, fireAgentJob, firePluginJob } from './backend.js'
 
 let failures = 0
 const check = (name, cond) => {
@@ -97,13 +97,10 @@ try {
     )
   }
 
-  // ── fire-time session identity: title + id shape (Lane A) ──
-  // sessionTitleForJob is the pure helper feeding ensureSessionDir's
-  // firstMessage, so the run is indexed with a real title at fire time.
-  check('sessionTitleForJob: agent prefers name', sessionTitleForJob({ kind: 'agent', name: 'Daily digest', goal: 'a\nb' }) === 'Daily digest')
-  check('sessionTitleForJob: agent falls back to goal first line', sessionTitleForJob({ kind: 'agent', goal: 'summarize inbox\nmore' }) === 'summarize inbox')
-  check('sessionTitleForJob: plugin uses toolName', sessionTitleForJob({ kind: 'plugin', toolName: 'ping' }) === 'ping')
-  check('sessionTitleForJob: empty goal → undefined', sessionTitleForJob({ kind: 'agent', goal: '   ' }) === undefined)
+  // ── fire-time session identity (#183): every fire lands in the main chat ──
+  // The per-fire `plugin_sess_<jobId>_<ts>` id and its firstMessage title are
+  // gone: a firstMessage RETITLES the session, and the main chat has to keep its
+  // own name. Every fire now targets the fixed main chat with no firstMessage.
 
   const agentJob = await call('upsertJob', { kind: 'agent', name: 'Morning brief', goal: 'summarize\nplease', schedule: { kind: 'interval', intervalMs: 120000 } })
   await call('setJobEnabled', { id: agentJob.id, enabled: true })
@@ -111,12 +108,16 @@ try {
   await fireAgentJob(agentJob.id)
   const agentEnsure = hostCalls.find((c) => c.name === 'ensureSessionDir')
   check('agent fire calls ensureSessionDir', !!agentEnsure)
-  check('agent fire stamps the job title as firstMessage', !!agentEnsure && agentEnsure.args.firstMessage === 'Morning brief')
-  check('agent fire session id uses plugin_sess_ prefix', !!agentEnsure && /^plugin_sess_/.test(agentEnsure.args.sessionId))
-  check('agent fire session id carries the job id', !!agentEnsure && agentEnsure.args.sessionId.includes(agentJob.id))
+  check('agent fire targets the main chat', !!agentEnsure && agentEnsure.args.sessionId === 'main')
+  check('agent fire passes no firstMessage (main chat keeps its title)', !!agentEnsure && !Object.prototype.hasOwnProperty.call(agentEnsure.args, 'firstMessage'))
+  check('agent fire creates no plugin_sess_* id', !!agentEnsure && !/^plugin_sess_/.test(String(agentEnsure.args.sessionId)))
   const agentRunCall = hostCalls.find((c) => c.name === 'agentRun')
   check('agent fire requests 跳过 (skip) run permission', !!agentRunCall && agentRunCall.args.permissionMode?.approvals === 'skip')
   check('agent fire passes skip mode to session creation', !!agentEnsure && agentEnsure.args.permissionMode?.approvals === 'skip')
+  check('agent fire hides the trigger turn (hiddenUserTurn:true)', !!agentRunCall && agentRunCall.args.hiddenUserTurn === true)
+  check('agent fire runs in the main chat', !!agentRunCall && agentRunCall.args.sessionId === 'main')
+  const agentRow = await call('getPluginJob', { id: agentJob.id })
+  check('the recorded run row points at the main chat', agentRow.runs[agentRow.runs.length - 1]?.sessionId === 'main')
 
   const autoJob = await call('upsertJob', { kind: 'agent', name: 'Auto job', goal: 'review', permissionMode: { approvals: 'auto' }, schedule: { kind: 'interval', intervalMs: 120000 } })
   await call('setJobEnabled', { id: autoJob.id, enabled: true })
@@ -133,8 +134,9 @@ try {
   await firePluginJob(pluginJob.id)
   const pluginEnsure = hostCalls.find((c) => c.name === 'ensureSessionDir')
   check('plugin fire calls ensureSessionDir', !!pluginEnsure)
-  check('plugin fire stamps the toolName as firstMessage', !!pluginEnsure && pluginEnsure.args.firstMessage === 'ping')
-  check('plugin fire session id uses plugin_sess_ prefix', !!pluginEnsure && /^plugin_sess_/.test(pluginEnsure.args.sessionId))
+  check('plugin fire targets the main chat', !!pluginEnsure && pluginEnsure.args.sessionId === 'main')
+  check('plugin fire passes no firstMessage (main chat keeps its title)', !!pluginEnsure && !Object.prototype.hasOwnProperty.call(pluginEnsure.args, 'firstMessage'))
+  check('plugin fire creates no plugin_sess_* id', !!pluginEnsure && !/^plugin_sess_/.test(String(pluginEnsure.args.sessionId)))
 
   // Tombstoned id: the host service returns a FRESH id (recreated:true) and the
   // run must adopt it, otherwise the recorded run row points at a session that
