@@ -127,6 +127,34 @@ assert.ok(
   'stashNow (keystroke / unmount / session switch) flushes the persisted draft too, for the sid it was called for',
 )
 
+// ── A12 (QA-1028 #1): an EMPTY composer is not a request to restore a draft ───────
+// User report: "the last character cannot be deleted". The store echoes the draft one
+// keystroke late, so deleting the final character left `textRef.current === ''` — the
+// same condition the restore below reads as "put my draft back" — and setText()
+// repainted the character the user had just deleted. `echoOfCurrent` only catches a
+// byte-identical echo, which a lagging draft is not. The restore is therefore gated on
+// "the draft is NEWER than the last user edit", never on emptiness.
+assert.match(
+  src,
+  /const draftWriteRevRef = useRef<\{ sid: string; rev: number \} \| null>\(null\)/,
+  'A12: the composer records which revision each store-draft write belongs to',
+)
+assert.match(
+  persistBody,
+  /draftWriteRevRef\.current = \{ sid, rev: editRevisionRef\.current \}/,
+  'A12: persistDraft stamps the write with the current edit revision',
+)
+assert.match(
+  effect,
+  /const draftIsNewerThanEdit =\s*\n\s*!draftWrite \|\| draftWrite\.sid !== sid \|\| draftWrite\.rev < editRevisionRef\.current/,
+  'A12: a draft is a restore candidate only when it is newer than the last user edit',
+)
+assert.match(
+  effect,
+  /if \(draftIsNewerThanEdit\) \{\s*\n\s*if \(!echoOfCurrent && !chipComposingRef\.current\) \{/,
+  'A12: deleting the last character cannot repaint a stale store draft (restore is NOT gated on emptiness alone)',
+)
+
 // Send: the persisted mirror dies with the stash, or the sent text resurrects on the
 // next restart.
 const sendStart = src.indexOf('const send = useCallback')

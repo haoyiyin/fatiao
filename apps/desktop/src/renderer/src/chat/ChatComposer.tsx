@@ -274,6 +274,10 @@ export default function ChatComposer({
   // afterwards). Suppress drops for that synchronous window.
   const clearingForSendRef = useRef(false)
   const editRevisionRef = useRef(0)
+  // A12 (QA-1028 #1): the revision `persistDraft` last wrote the store draft for.
+  // An empty composer is the SAME state as "the user just deleted everything", so
+  // emptiness alone may not re-apply a draft; only one newer than the last edit may.
+  const draftWriteRevRef = useRef<{ sid: string; rev: number } | null>(null)
   const submittedRef = useRef<{ sessionId: string; text: string; revision: number; attachmentIds: Set<string> } | null>(null)
   // QA-1027 L2a: `submittedRef` is cleared when the run ends, so it cannot guard
   // the post-run/unmount write-back — this record lives until the revision moves
@@ -324,6 +328,7 @@ export default function ChatComposer({
       draftAttachments: nextAtts,
       draftText: text,
     })
+    draftWriteRevRef.current = { sid, rev: editRevisionRef.current }
   }, [])
 
   const stashNow = useCallback((text: string, atts: Attachment[], sidArg?: string) => {
@@ -550,12 +555,23 @@ export default function ChatComposer({
       // more conjuncts on the line above) so composerDraftRestore.selfcheck's pinned
       // "applied only into an empty composer" condition stays literal.
       const echoOfCurrent = draftText === textRef.current
+      // A12 (QA-1028 #1): "the composer is empty" is NOT "restore my draft" — deleting
+      // the LAST character produces the identical empty box, so a draft an older
+      // keystroke wrote (the store echoes one edit late) got pushed back in and the
+      // character the user had just deleted reappeared ("the last char is stuck").
+      // Only a draft NEWER than the last user edit is a restore candidate; everything
+      // this composer already wrote is an echo.
+      const draftWrite = draftWriteRevRef.current
+      const draftIsNewerThanEdit =
+        !draftWrite || draftWrite.sid !== sid || draftWrite.rev < editRevisionRef.current
       // Text FIRST: setText -> rebuildDom would wipe chips inserted before it.
       if (draftText && !echoOfJustSent && !isSendableText(textRef.current)) {
-        if (!echoOfCurrent && !chipComposingRef.current) {
-          chipInput.setText(draftText)
-          textRef.current = draftText
-          setHasText(isSendableText(draftText))
+        if (draftIsNewerThanEdit) {
+          if (!echoOfCurrent && !chipComposingRef.current) {
+            chipInput.setText(draftText)
+            textRef.current = draftText
+            setHasText(isSendableText(draftText))
+          }
         }
       }
       // Skip attachments the composer already holds: persistDraft echoes the store

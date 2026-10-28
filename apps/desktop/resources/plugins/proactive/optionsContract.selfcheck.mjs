@@ -141,7 +141,7 @@ function makeBridge({ dataRoot, config } = {}) {
   return bridge
 }
 
-const OPTION_KEYS = ['interval', 'watchSessions', 'watchArtifacts', 'watchJobs', 'watchApprovals', 'quietHours']
+const OPTION_KEYS = ['interval', 'watchSessions', 'watchArtifacts', 'quietHours']
 
 /** register() only adopts a data root once, so every case pins its own. */
 async function mount(backend, root, config) {
@@ -160,8 +160,9 @@ async function main() {
   const defaults = backend.normalizePackConfig({})
 
   // ── 1. every shipped option is read by the backend ──
-  check('options.json ships exactly the three groups (six keys, no master switch)', () => {
+  check('options.json ships exactly three groups (four keys: two sources, no master switch)', () => {
     assert.deepEqual(options.map((o) => o.key), OPTION_KEYS)
+    assert.equal(options.filter((o) => o.type === 'boolean').length, 2, 'sources are sessions + artifacts only (QA-1028 #3)')
   })
   for (const opt of options) {
     check(`option "${opt.key}" is read by backend.js (literal present in source)`, () => {
@@ -179,16 +180,38 @@ async function main() {
     check(`${key} default = backend default for source ${name}`, () => {
       assert.equal(byKey.get(key).type, 'boolean')
       assert.equal(byKey.get(key).default, defaults.sources[name])
-      assert.equal(defaults.sources[name], true, 'all four sources default to watching')
+      assert.equal(defaults.sources[name], true, 'both sources default to watching')
     })
   }
+  check('the dropped sources (jobs / approvals) have no option left anywhere', () => {
+    assert.deepEqual(Object.keys(defaults.sources).sort(), ['artifacts', 'sessions'])
+    assert.deepEqual(backend.SOURCE_NAMES, ['sessions', 'artifacts'])
+    for (const gone of ['watchJobs', 'watchApprovals']) {
+      assert.equal(byKey.has(gone), false, `${gone} still shipped in options.json`)
+    }
+  })
   check('quietHours default = backend default quiet window (empty)', () => {
     assert.equal(byKey.get('quietHours').type, 'string')
     assert.equal(byKey.get('quietHours').default, defaults.quietHours)
     assert.equal(defaults.quietHours, '')
   })
-  check('no option ships a `description` (the generic page renders it untranslated)', () => {
-    for (const opt of options) assert.equal(opt.description, undefined, `${opt.key} has description`)
+  // QA-1028 §3/§5: the settings page is a real page now, so every option explains
+  // itself. The generic page renders `description` verbatim (there is no
+  // `descriptionEn` in the manifest contract), so the copy must carry BOTH
+  // languages in the one string — otherwise one UI language reads Chinese.
+  check('every option ships a bilingual `description` (the page renders it untranslated)', () => {
+    for (const opt of options) {
+      assert.equal(typeof opt.description, 'string', `${opt.key} has no description`)
+      assert.ok(opt.description.includes(' / '), `${opt.key} description is not bilingual: ${JSON.stringify(opt.description)}`)
+      assert.ok(/[\u4e00-\u9fff]/.test(opt.description), `${opt.key} description has no Chinese half`)
+      assert.ok(/[A-Za-z]{4}/.test(opt.description.split(' / ').slice(1).join(' ')), `${opt.key} description has no English half`)
+    }
+  })
+  check('the quiet-hours option is rendered by the dedicated control (ui: quiet-hours)', () => {
+    assert.equal(byKey.get('quietHours').ui, 'quiet-hours')
+    for (const opt of options) {
+      if (opt.key !== 'quietHours') assert.equal(opt.ui, undefined, `${opt.key} claims a ui control`)
+    }
   })
 
   // ── 3. normalizePackConfig: garbage ⇒ defaults, partial ⇒ merged, out-of-set ⇒ default ──
@@ -203,17 +226,18 @@ async function main() {
     assert.equal(backend.normalizePackConfig({ interval: '240' }).intervalMs, 14_400_000)
     assert.equal(backend.normalizePackConfig({ watchSessions: false }).sources.sessions, false)
     assert.equal(backend.normalizePackConfig({ watchArtifacts: false }).sources.artifacts, false)
-    assert.equal(backend.normalizePackConfig({ watchJobs: false }).sources.jobs, false)
-    assert.equal(backend.normalizePackConfig({ watchApprovals: false }).sources.approvals, false)
+    // A legacy config.json on an upgraded install may still carry these booleans:
+    // they are ignored, and must not resurrect a source that is gone.
+    const legacy = backend.normalizePackConfig({ watchJobs: false, watchApprovals: false })
+    assert.deepEqual(legacy.sources, { sessions: true, artifacts: true })
+    assert.equal('jobs' in legacy.sources, false, 'a dropped source must not come back through a legacy key')
     assert.equal(backend.normalizePackConfig({ quietHours: ' 23:00-08:00 ' }).quietHours, '23:00-08:00')
   })
   check('normalizePackConfig: a partial config keeps the other defaults', () => {
-    const cfg = backend.normalizePackConfig({ interval: '30', watchJobs: false })
+    const cfg = backend.normalizePackConfig({ interval: '30', watchArtifacts: false })
     assert.equal(cfg.intervalMs, 1_800_000)
-    assert.equal(cfg.sources.jobs, false)
+    assert.equal(cfg.sources.artifacts, false)
     assert.equal(cfg.sources.sessions, true)
-    assert.equal(cfg.sources.artifacts, true)
-    assert.equal(cfg.sources.approvals, true)
     assert.equal(cfg.quietHours, '')
   })
   check('normalizePackConfig: an out-of-set interval is clamped to the default, not accepted', () => {
@@ -357,12 +381,12 @@ async function main() {
   // ── 8. the status tool explains WHY it is quiet ──
   await checkAsync('status reports the effective config after a tick', async () => {
     const root = makeRoot()
-    const bridge = await mount(backend, root, { interval: '240', watchJobs: false, quietHours: '22:00-07:00' })
+    const bridge = await mount(backend, root, { interval: '240', watchArtifacts: false, quietHours: '22:00-07:00' })
     await backend.tick(at(12, 0))
     const report = bridge.tools.get('status')()
     assert.deepEqual(report.config, {
       intervalMs: 14_400_000,
-      sources: { sessions: true, artifacts: true, jobs: false, approvals: true },
+      sources: { sessions: true, artifacts: false },
       quietHours: '22:00-07:00',
     })
     assert.equal(report.intervalMs, backend.TICK_INTERVAL_MS, 'no timer ⇒ nothing to re-arm, status stays honest')

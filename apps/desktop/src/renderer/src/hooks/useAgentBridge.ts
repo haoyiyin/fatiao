@@ -1170,6 +1170,15 @@ export function useAgentBridge() {
   const optimisticQueueRef = useRef(createOptimisticQueue())
   /** Cancellation observed while successful promote still awaits user_message. */
   const abortedPromoteRef = useRef(new Set<string>())
+  /**
+   * `sid:runId` of runs whose trigger turn was HIDDEN (#183 hiddenUserTurn: the
+   * automation fire path and the proactive pack). A hidden run paints no user
+   * row, so the terminal handler must not synthesize the empty assistant
+   * placeholder for it either: when the run's reply was withheld as silence
+   * (proactive's `SILENT`, dropped in `agentIpc`), a placeholder would be the one
+   * row visible live that the reload projection does not have. QA-1028 #4.
+   */
+  const hiddenRunRef = useRef(new Set<string>())
   /** Stable id for one mirror occurrence. Queue has no native occurrence id, so
    * layer + index disambiguate this snapshot while keeping unchanged snapshots stable. */
   const queueHash = (sid: string, text: string, layer: 'steering' | 'followUp', index: number): string => {
@@ -1406,6 +1415,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             if (streamMsgRef.current.has(streamKeyFor(event))) streamMsgRef.current.delete(streamKeyFor(event))
             if (event.runId) streamMsgRef.current.delete(`${sid}:${event.runId}`)
           }
+          // QA-1028 #4: remember it, so this run's terminal event does not paint an
+          // empty assistant placeholder for a reply that was withheld as silence.
+          if (event.runId) hiddenRunRef.current.add(`${sid}:${event.runId}`)
           return
         }
         // Consume the send-time UI payload stashed in runOne (see
@@ -1687,8 +1699,12 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         ? storeRef.current.sessions.find((s) => s.id === event.sessionId)?.messages ?? []
         : []
       const lastRow = sessMsgs[sessMsgs.length - 1]
+      const hiddenRunKey = `${event.sessionId}:${event.runId}`
       const suppressEmptyBubble =
-        isTerminal && !!lastRow && lastRow.role === 'user' && lastRow.runId === event.runId
+        isTerminal &&
+        ((!!lastRow && lastRow.role === 'user' && lastRow.runId === event.runId) ||
+          hiddenRunRef.current.has(hiddenRunKey))
+      if (isTerminal) hiddenRunRef.current.delete(hiddenRunKey)
       applyAgentEvent(mapped, dispatch, streamMsgRef.current, localeRef.current, {
         suppressEmptyBubble,
         // Slice 2B: live + replay share ONE prompt dedupe set. The persisted

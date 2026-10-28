@@ -11,10 +11,13 @@
 //
 // Product rules this file encodes:
 //  1. **Silence is free.** Before any host/LLM call, read the local delta since
-//     the last successful check (sessions/index.json, artifacts/index.json,
-//     pluginJobs.json, logs/approvals.jsonl) and compare with `state.json`'s
-//     last-seen watermarks. No new row ⇒ write `lastCheckAt` and return with
-//     ZERO `host.call`s (spends no user tokens).
+//     the last successful check (sessions/index.json, artifacts/index.json) and
+//     compare with `state.json`'s last-seen watermarks. No new row ⇒ write
+//     `lastCheckAt` and return with ZERO `host.call`s (spends no user tokens).
+//     QA-1028 (#3): the watched set is sessions + artifacts ONLY — the user's
+//     own words. Scheduled job runs and approval rows are deliberately NOT
+//     sources: they are noisy and the user never asked to be told about them.
+//     Both files still exist on disk; this pack simply never reads them.
 //  2. **A delta earns at most one agentRun** on the main chat (`sessionId:'main'`,
 //     `hiddenUserTurn:true`, `permissionMode:{approvals:'skip'}`,
 //     `callerSlug:'proactive'`). The run is told to reply with exactly `SILENT`
@@ -50,14 +53,12 @@ export const TICK_INTERVAL_MS = 60 * 60 * 1000
 export const FIRST_TICK_DELAY_MS = 60 * 1000
 /** The only cadences the settings page offers, in minutes (options.json `interval`). */
 export const INTERVAL_CHOICES_MINUTES = [30, 60, 120, 240]
-/** The four local fact sources, in `state.seen` / `delta` order. */
-export const SOURCE_NAMES = ['sessions', 'artifacts', 'jobs', 'approvals']
+/** The two local fact sources, in `state.seen` / `delta` order (QA-1028 §3). */
+export const SOURCE_NAMES = ['sessions', 'artifacts']
 /** options.json key per source — the mapping IS the "option is read" proof. */
 export const SOURCE_OPTION_KEYS = {
   sessions: 'watchSessions',
   artifacts: 'watchArtifacts',
-  jobs: 'watchJobs',
-  approvals: 'watchApprovals',
 }
 /**
  * The silence sentinel. MUST stay byte-identical to
@@ -119,7 +120,7 @@ function isWorkerSeat() {
 export function defaultPackConfig() {
   return {
     intervalMs: TICK_INTERVAL_MS,
-    sources: { sessions: true, artifacts: true, jobs: true, approvals: true },
+    sources: { sessions: true, artifacts: true },
     quietHours: '',
   }
 }
@@ -204,7 +205,7 @@ export function statePath(root) {
 
 function normalizeWatch(raw) {
   const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
-  return { sessions: o.sessions !== false, artifacts: o.artifacts !== false, jobs: o.jobs !== false, approvals: o.approvals !== false }
+  return { sessions: o.sessions !== false, artifacts: o.artifacts !== false }
 }
 
 export function emptyState() {
@@ -217,7 +218,7 @@ export function emptyState() {
     lastDelta: '',
     checks: 0,
     decisions: 0,
-    seen: { sessionIds: [], sessionsMaxAt: 0, artifactIds: [], artifactsMaxAt: 0, jobIds: [], jobsMaxAt: 0, approvalsMaxTs: 0, watch: normalizeWatch(null) },
+    seen: { sessionIds: [], sessionsMaxAt: 0, artifactIds: [], artifactsMaxAt: 0, watch: normalizeWatch(null) },
   }
 }
 
@@ -242,9 +243,8 @@ export function normalizeState(raw) {
       sessionsMaxAt: num(seen.sessionsMaxAt),
       artifactIds: ids(seen.artifactIds),
       artifactsMaxAt: num(seen.artifactsMaxAt),
-      jobIds: ids(seen.jobIds),
-      jobsMaxAt: num(seen.jobsMaxAt),
-      approvalsMaxTs: num(seen.approvalsMaxTs),
+      // `jobIds` / `jobsMaxAt` / `approvalsMaxTs` from a pre-QA-1028 state file
+      // are simply not read: the sources are gone, not disabled.
       watch: normalizeWatch(seen.watch),
     },
   }
@@ -342,35 +342,17 @@ function readJson(file) {
   }
 }
 
-function readJsonl(file, limit) {
-  try {
-    const rows = []
-    for (const line of readFileSync(file, 'utf-8').split('\n')) {
-      const text = line.trim()
-      if (!text) continue
-      try {
-        const row = JSON.parse(text)
-        if (row && typeof row === 'object') rows.push(row)
-      } catch {
-        // A torn last line (the writer was mid-append) is normal; skip it.
-      }
-    }
-    return rows.slice(-limit)
-  } catch {
-    return []
-  }
-}
-
 function rows(value) {
   return Array.isArray(value) ? value.filter((r) => r && typeof r === 'object') : []
 }
 
 /**
- * The four local sources the delta is computed from. Read-only, every block
- * independently fail-open (a missing source is just "no rows") — losing one
- * source can only make the pack quieter, never louder. A source switched OFF on
- * the settings page contributes no rows; `snapshot()` deliberately keeps its old
- * watermark so re-enabling it cannot replay the whole back catalogue.
+ * The two local sources the delta is computed from (sessions + artifacts ONLY,
+ * QA-1028 #3). Read-only, every block independently fail-open (a missing source
+ * is just "no rows") — losing one source can only make the pack quieter, never
+ * louder. A source switched OFF on the settings page contributes no rows;
+ * `snapshot()` deliberately keeps its old watermark so re-enabling it cannot
+ * replay the whole back catalogue.
  */
 export function readFacts(root, config) {
   const sources = (config && config.sources) || defaultPackConfig().sources
@@ -389,26 +371,9 @@ export function readFacts(root, config) {
       at: num(it.updatedAt) || num(it.createdAt),
     })),
   )
-  // `pluginJobs.json` is `{version:1, items:[…]}` (automation's savePluginJobs);
-  // `jobs` is read too because older fixtures/readers used that spelling — either
-  // way an absent key is just "no rows".
-  const jobsRaw = when(sources.jobs, () => readJson(join(root, 'pluginJobs.json')))
-  const jobs = when(sources.jobs, () =>
-    rows(Array.isArray(jobsRaw?.items) ? jobsRaw.items : jobsRaw?.jobs).map((it) => ({
-      id: str(it.id),
-      title: str(it.name),
-      at: num(it.lastRunAt),
-    })),
-  )
-  const approvals = when(sources.approvals, () =>
-    readJsonl(join(root, 'logs', 'approvals.jsonl'), 500).map((row) => ({
-      id: str(row.toolName),
-      title: '',
-      allow: row.allow === true,
-      at: num(row.ts),
-    })),
-  )
-  return { sessions, artifacts, jobs, approvals }
+  // `pluginJobs.json` (automation's runs) and `logs/approvals.jsonl` are NOT
+  // read any more: QA-1028 #3 dropped both sources.
+  return { sessions, artifacts }
 }
 
 function newest(rowsIn, watermark, limit) {
@@ -435,12 +400,10 @@ export function detectDelta(facts, state, sources) {
   const delta = {
     sessions: active('sessions') ? newest(facts.sessions, seen.sessionsMaxAt, MAX_ITEMS_PER_SECTION) : [],
     artifacts: active('artifacts') ? newest(facts.artifacts, seen.artifactsMaxAt, MAX_ITEMS_PER_SECTION) : [],
-    jobs: active('jobs') ? newest(facts.jobs, seen.jobsMaxAt, MAX_ITEMS_PER_SECTION) : [],
-    approvals: active('approvals') ? newest(facts.approvals, seen.approvalsMaxTs, MAX_ITEMS_PER_SECTION) : [],
   }
-  const changed = delta.sessions.length + delta.artifacts.length + delta.jobs.length + delta.approvals.length > 0
-  const counts = `${delta.sessions.length}/${delta.artifacts.length}/${delta.jobs.length}/${delta.approvals.length}`
-  return { changed, delta, summary: `sessions/artifacts/jobs/approvals=${counts}` }
+  const changed = delta.sessions.length + delta.artifacts.length > 0
+  const counts = `${delta.sessions.length}/${delta.artifacts.length}`
+  return { changed, delta, summary: `sessions/artifacts=${counts}` }
 }
 
 function maxAt(rowsIn) {
@@ -468,12 +431,9 @@ function snapshot(facts, config, prev) {
     sessionsMaxAt: on.sessions ? up(maxAt(facts.sessions), was.sessionsMaxAt) : was.sessionsMaxAt,
     artifactIds: on.artifacts ? keepIds(ids(facts.artifacts), was.artifactIds) : was.artifactIds,
     artifactsMaxAt: on.artifacts ? up(maxAt(facts.artifacts), was.artifactsMaxAt) : was.artifactsMaxAt,
-    jobIds: on.jobs ? keepIds(ids(facts.jobs), was.jobIds) : was.jobIds,
-    jobsMaxAt: on.jobs ? up(maxAt(facts.jobs), was.jobsMaxAt) : was.jobsMaxAt,
-    approvalsMaxTs: on.approvals ? up(maxAt(facts.approvals), was.approvalsMaxTs) : was.approvalsMaxTs,
     // Which sources were watched at this snapshot — the next beat needs it to
     // tell "nothing happened" from "we just started watching this source".
-    watch: { sessions: on.sessions !== false, artifacts: on.artifacts !== false, jobs: on.jobs !== false, approvals: on.approvals !== false },
+    watch: { sessions: on.sessions !== false, artifacts: on.artifacts !== false },
   }
 }
 
@@ -509,20 +469,6 @@ export function buildDeltaDigest(delta, opts = {}) {
       lines: rows(delta.artifacts).map((r) => ({
         at: r.at,
         text: `- [${age(r.at, now)}] artifact ${oneLine(r.id, 64)} · ${oneLine(r.title, MAX_TITLE_CHARS) || '(untitled)'}`,
-      })),
-    },
-    {
-      header: 'SCHEDULED JOB RUNS',
-      lines: rows(delta.jobs).map((r) => ({
-        at: r.at,
-        text: `- [${age(r.at, now)}] job ${oneLine(r.id, 64)} · ${oneLine(r.title, MAX_TITLE_CHARS) || '(unnamed)'}`,
-      })),
-    },
-    {
-      header: 'APPROVALS',
-      lines: rows(delta.approvals).map((r) => ({
-        at: r.at,
-        text: `- [${age(r.at, now)}] ${oneLine(r.id, 64) || 'tool'} · ${r.allow ? 'allowed' : 'denied'}`,
       })),
     },
   ]
@@ -585,10 +531,10 @@ export function buildGoal(digest, locale, now) {
     'This is the hourly proactive check of the desktop agent app. You are running unattended on the main chat.',
     '',
     'Decide whether anything in the local delta below genuinely deserves interrupting the user right now.',
-    'Worth interrupting means: the user asked for something and it is ready, a scheduled job failed or produced something notable, a long task finished, or an approval was denied and blocks progress. Routine churn is NOT worth it.',
+    'Worth interrupting means: a conversation moved somewhere the user would want to know about, or a document/artifact was created or meaningfully updated and is worth a look. Routine churn is NOT worth it.',
     '',
     'Rules:',
-    `1. If and only if it is genuinely worth interrupting, reply with ONE short message of 1-3 sentences in ${lang}, naming the concrete session / artifact / job (use its id or title from the delta). Be specific and concrete; no preamble, no headings, no lists.`,
+    `1. If and only if it is genuinely worth interrupting, reply with ONE short message of 1-3 sentences in ${lang}, naming the concrete session / artifact (use its id or title from the delta). Be specific and concrete; no preamble, no headings, no lists.`,
     `2. Otherwise reply with exactly ${SILENT} (five capital letters) and nothing else — no explanation, no punctuation, no code block. The check is \`reply.trim() === "${SILENT}"\`.`,
     '3. Never invent facts. Only reference rows that appear in the delta below.',
     '',

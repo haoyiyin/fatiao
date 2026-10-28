@@ -2,6 +2,9 @@
 // sessionProjection selfcheck — run: node --import tsx packages/shared/src/sessionProjection.selfcheck.mjs
 // Also auto-discovered by apps/desktop/scripts/run-selfchecks.mjs (walk src/**/*.selfcheck.mjs)
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { projectSessionView } from './sessionProjection.ts'
 
 function eq(a, b, msg) { assert.deepEqual(a, b, msg) }
@@ -496,6 +499,91 @@ function ok(v, msg) { assert.ok(v, msg) }
   })
   eq(explicitFalse.messages.length, 1, 'hidden:false is not hidden')
   console.log('PASS non-sentinel SILENT sentences survive (#183)')
+}
+
+// 21. QA-1028 #4 — the LIVE half of the silent drop, plus the one-and-only
+// sentinel. Reload drops a `SILENT` assistant row through `isDroppedRow`; the
+// live path must drop it too, otherwise the row is on screen until the session is
+// re-projected (the user's "SILENT 直接输出到主会话里"). Both halves must share ONE
+// predicate and ONE literal:
+//   · `isSilentReplyText` is that predicate — shared owns it, `agentIpc` imports it;
+//   · `agentIpc` must NOT keep a private copy of the literal (it had one);
+//   · the proactive pack (plain JS, cannot import shared) hardcodes it, so this
+//     gate compares the two literals byte-for-byte.
+{
+  const mod = await import('./sessionProjection.ts')
+  const { isSilentReplyText } = mod
+  ok(typeof isSilentReplyText === 'function', 'shared exports isSilentReplyText for the live path')
+  eq(isSilentReplyText('SILENT'), true, 'the bare sentinel is silent')
+  eq(isSilentReplyText('  SILENT\n'), true, 'the sentinel after trim is silent')
+  eq(isSilentReplyText(''), true, 'an empty reply is silent (nothing was said)')
+  eq(isSilentReplyText(undefined), true, 'an absent reply is silent')
+  for (const keep of ['the SILENT marker is set', 'SILENT!', 'silent', 'SILENTX']) {
+    eq(isSilentReplyText(keep), false, `an ordinary sentence is NOT silent: ${JSON.stringify(keep)}`)
+  }
+
+  const here = dirname(fileURLToPath(import.meta.url))
+  const repo = join(here, '..', '..', '..')
+  const agentIpcSrc = readFileSync(join(repo, 'apps/desktop/src/main/agentIpc.ts'), 'utf8')
+  ok(
+    /import \{[^}]*\bisSilentReplyText\b[^}]*\} from '@fatiao\/shared'/.test(agentIpcSrc),
+    "agentIpc must import isSilentReplyText from '@fatiao/shared' (no second predicate)",
+  )
+  ok(
+    !/const SILENT_REPLY_MARKER = /.test(agentIpcSrc),
+    'agentIpc must not keep a private copy of the sentinel literal — shared owns it',
+  )
+  ok(
+    /const holdSilentReply = callerSlug === PROACTIVE_CALLER_SLUG/.test(agentIpcSrc),
+    'the live hold must be SCOPED to the proactive caller (dropping every assistant row would eat real answers)',
+  )
+  ok(
+    /if \(heldReplyIsSilent\(events\)\) return/.test(agentIpcSrc),
+    'the held events are judged ONCE with the shared predicate before anything is emitted',
+  )
+
+  // The live decision itself, driven with the exact event shapes agentIpc buffers.
+  const { heldReplyIsSilent } = mod
+  ok(typeof heldReplyIsSilent === 'function', 'shared exports heldReplyIsSilent for the live path')
+  eq(heldReplyIsSilent([{ kind: 'assistant_text', text: 'SIL' }, { kind: 'assistant_text', text: 'ENT' }]), true, 'streamed sentinel chunks are silent as a whole (no half-row flash)')
+  eq(heldReplyIsSilent([{ kind: 'assistant_text', text: '  SILENT\n' }]), true, 'padded single sentinel is silent')
+  eq(heldReplyIsSilent([]), true, 'a run with no assistant text is silent')
+  eq(heldReplyIsSilent(undefined), true, 'nothing held is silent')
+  eq(heldReplyIsSilent([{ kind: 'assistant_text', text: '想要我帮你看那份表格吗？' }]), false, 'a real proactive message paints')
+  eq(heldReplyIsSilent([{ kind: 'assistant_text', text: 'SIL' }, { kind: 'assistant_text', text: 'ENT 但我发现一个问题' }]), false, 'a sentinel PREFIX followed by real text still paints')
+  eq(
+    heldReplyIsSilent([{ kind: 'assistant_text', text: '', noticeKey: 'chat.err.E_MODEL_MISSING' }]),
+    false,
+    'a system notice is never model output — it must paint even on a silent run',
+  )
+  ok(
+    /const emit = \(event: AgentEvent\)/.test(agentIpcSrc),
+    'agentIpc keeps ONE event choke point (the hold must live there, not per producer)',
+  )
+
+  // The THIRD side of the same invariant: with the text withheld, the renderer
+  // must not paint the synthetic empty assistant placeholder for that run either
+  // (a hidden trigger turn has no user row, so the "last row is a user row" rule
+  // cannot fire). Otherwise live shows an empty bubble the reload does not have.
+  const bridgeSrc = readFileSync(join(repo, 'apps/desktop/src/renderer/src/hooks/useAgentBridge.ts'), 'utf8')
+  ok(
+    /const hiddenRunRef = useRef\(new Set<string>\(\)\)/.test(bridgeSrc),
+    'useAgentBridge tracks runs whose trigger turn was hidden',
+  )
+  ok(
+    /hiddenRunRef\.current\.add\(`\$\{sid\}:\$\{event\.runId\}`\)/.test(bridgeSrc),
+    'a hidden trigger turn books its runId (otherwise the terminal event cannot know)',
+  )
+  ok(
+    /suppressEmptyBubble[\s\S]{0,200}hiddenRunRef\.current\.has\(hiddenRunKey\)/.test(bridgeSrc),
+    'a hidden run never paints the empty assistant placeholder (live must match the reload drop)',
+  )
+
+  const packSrc = readFileSync(join(repo, 'apps/desktop/resources/plugins/proactive/backend.js'), 'utf8')
+  const packLiteral = /export const SILENT = '([^']*)'/.exec(packSrc)
+  ok(packLiteral, 'the pack still exports its SILENT literal')
+  eq(packLiteral[1], mod.SILENT_REPLY_MARKER, 'pack sentinel === shared sentinel')
+  console.log('PASS live silent drop is wired to the one shared predicate (#4)')
 }
 
 console.log('sessionProjection.selfcheck: all passed')

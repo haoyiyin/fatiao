@@ -12,6 +12,11 @@
 //      `hiddenUserTurn:true`），goal 里必须带 `SILENT` 哨兵约定；
 //   ③ 永不抛 — host 抛错 / state 坏 / 写盘失败都只 warn，delta 下一小时重试。
 //
+// QA-1028 #3: the watched set is sessions + artifacts ONLY. `pluginJobs.json` and
+// `logs/approvals.jsonl` stay in the fixtures on purpose — the pack must IGNORE
+// them (a job run or an approval row alone is silently "no delta"), which is what
+// the "sources are sessions+artifacts only" assertions below prove.
+//
 // This file also re-homes the still-live assertions of the six deleted
 // `main/agent/proactive/*.selfcheck.mjs` (digest char caps, fail-closed silence,
 // zero-model-call path). The 60-minute gap and the daily cap are GONE by user
@@ -22,7 +27,7 @@
 // unique query string so each case gets its own module state.
 
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -125,7 +130,8 @@ function makeRoot() {
   mkdirSync(join(root, 'logs'), { recursive: true })
   writeFileSync(join(root, 'sessions', 'index.json'), JSON.stringify({ version: 1, items: [{ sessionId: 's-old', title: 'Old chat', createdAt: clock.now - 60_000 }], deleted: [] }))
   writeFileSync(join(root, 'artifacts', 'index.json'), JSON.stringify({ version: 1, items: [] }))
-  // Real shape: automation's savePluginJobs writes `{version:1, items:[…]}`.
+  // NOT sources any more (QA-1028 #3) — kept on disk so the "ignored" assertions
+  // below can prove a job run / an approval row never earns a dispatch.
   writeFileSync(join(root, 'pluginJobs.json'), JSON.stringify({ version: 1, items: [] }))
   writeFileSync(join(root, 'logs', 'approvals.jsonl'), '')
   writeFileSync(join(root, 'ui-locale'), 'zh')
@@ -153,6 +159,10 @@ function appendJobRun(root, row) {
   const idx = JSON.parse(readFileSync(file, 'utf-8'))
   idx.items.push(row)
   writeFileSync(file, JSON.stringify(idx))
+}
+
+function appendApprovalRow(root, row) {
+  appendFileSync(join(root, 'logs', 'approvals.jsonl'), `${JSON.stringify(row)}\n`)
 }
 
 function stateFilePath(root) {
@@ -315,10 +325,6 @@ async function main() {
   // ── E. a new artifact/session row ⇒ exactly ONE agentRun to the main chat ──
   appendArtifact(rootA, { id: 'a-1', title: 'Quarterly deck', updatedAt: clock.now + 1 })
   appendSession(rootA, { sessionId: 's-new', title: 'Budget review', createdAt: clock.now + 2 })
-  // A scheduled job run is a delta source too, and its file shape is the REAL one
-  // (`{version:1, items:[…]}`, automation's savePluginJobs). Pinning it here is what
-  // caught `readFacts` reading `?.jobs` — the fixture used to agree with the bug.
-  appendJobRun(rootA, { id: 'automation-guide-default', name: 'guide', lastRunAt: clock.now + 3 })
   await checkAsync('a delta dispatches exactly one agentRun with the silent-turn contract', async () => {
     clock.now += 5_000
     await liveIntervals()[0].fn()
@@ -335,14 +341,32 @@ async function main() {
     assert.ok(call.args.goal.includes('hourly proactive check'), 'goal must name the hourly check')
     assert.ok(call.args.goal.includes('a-1') && call.args.goal.includes('Quarterly deck'), 'goal must name the concrete artifact')
     assert.ok(call.args.goal.includes('s-new'), 'goal must name the concrete session')
-    assert.ok(call.args.goal.includes('automation-guide-default'), 'goal must name a scheduled job run (pluginJobs.json items)')
     assert.ok(call.args.goal.length <= backend.MAX_GOAL_CHARS)
   })
-  check('readFacts reads the REAL pluginJobs.json shape ({version:1, items:[…]})', () => {
+  check('readFacts watches sessions + artifacts only (QA-1028 #3)', () => {
     const facts = backend.readFacts(rootA)
-    assert.equal(facts.jobs.length, 1, `job rows: ${JSON.stringify(facts.jobs)}`)
-    assert.equal(facts.jobs[0].id, 'automation-guide-default')
-    assert.equal(facts.jobs[0].title, 'guide')
+    assert.deepEqual(Object.keys(facts).sort(), ['artifacts', 'sessions'])
+    assert.deepEqual(backend.SOURCE_NAMES, ['sessions', 'artifacts'])
+    assert.deepEqual(Object.keys(backend.SOURCE_OPTION_KEYS).sort(), ['artifacts', 'sessions'])
+  })
+  check('a scheduled job run / an approval row is NOT a delta (not a source any more)', () => {
+    const root = track(makeRoot())
+    // Build a baseline first so a real source change WOULD be detected.
+    const mod = backend
+    // Watermarks already cover the fixture's own session/artifact, so the ONLY
+    // new rows are the job run and the approval below.
+    const state = mod.normalizeState({
+      initialized: true,
+      seen: { sessionIds: ['s-old'], sessionsMaxAt: clock.now, artifactIds: [], artifactsMaxAt: clock.now },
+    })
+    appendJobRun(root, { id: 'automation-guide-default', name: 'guide', lastRunAt: clock.now + 3 })
+    appendApprovalRow(root, { ts: clock.now + 4, toolName: 'bash.run', allow: false })
+    const found = mod.detectDelta(mod.readFacts(root, mod.defaultPackConfig()), state, mod.defaultPackConfig().sources)
+    assert.equal(found.changed, false, `job/approval rows must not be a delta: ${found.summary}`)
+    assert.deepEqual(Object.keys(found.delta).sort(), ['artifacts', 'sessions'])
+    assert.equal(found.summary, 'sessions/artifacts=0/0')
+    const digest = mod.buildDeltaDigest(found.delta, { now: clock.now })
+    assert.ok(!/SCHEDULED JOB|APPROVAL/.test(digest), 'a job/approval section must not exist in the digest')
   })
   await checkAsync('the dispatched delta is consumed: the next tick makes no further call', async () => {
     const dispatched = readStateFile(rootA)
@@ -364,7 +388,7 @@ async function main() {
     assert.equal(report.intervalMs, 3_600_000)
     assert.equal(report.lastVerdict, readStateFile(rootA).lastVerdict)
     assert.ok(report.lastDispatchAt > 0)
-    assert.match(String(report.lastDelta), /sessions\/artifacts\/jobs\/approvals=/)
+    assert.match(String(report.lastDelta), /sessions\/artifacts=\d+\/\d+$/)
     assert.equal(typeof report.lastCheckAt, 'number')
     assert.ok(report.decisions >= 3, `status.decisions: ${report.decisions}`)
     assert.equal(report.decisions, readStateFile(rootA).decisions)
@@ -486,13 +510,13 @@ async function main() {
     assert.equal(baseline.length, 1)
     assert.equal(baseline[0].decidedBy, 'rule:baseline')
     assert.equal(baseline[0].model, undefined, 'a rule verdict must not claim a model')
-    assert.match(baseline[0].delta, /^sessions\/artifacts\/jobs\/approvals=\d+\/\d+\/\d+\/\d+$/)
+    assert.match(baseline[0].delta, /^sessions\/artifacts=\d+\/\d+$/)
     const silent = rows.filter((r) => r.verdict === 'silent-no-delta')
     assert.ok(silent.length >= 2, `silent rows: ${silent.length}`)
     for (const row of silent) {
       assert.equal(row.decidedBy, 'rule:no-delta')
       assert.equal(typeof row.at, 'number')
-      assert.match(row.delta, /^sessions\/artifacts\/jobs\/approvals=\d+\/\d+\/\d+\/\d+$/)
+      assert.match(row.delta, /^sessions\/artifacts=\d+\/\d+$/)
     }
     // Rule verdicts spend no tokens: one host call total, exactly the one dispatch.
     assert.equal(bridgeA.calls.length, rows.filter((r) => r.verdict === 'dispatched').length)
@@ -504,7 +528,7 @@ async function main() {
     assert.ok(dispatched[0].decidedBy.startsWith('model:'), dispatched[0].decidedBy)
     assert.equal(dispatched[0].decidedBy, 'model:custom-x/m-9')
     assert.equal(dispatched[0].model, 'custom-x/m-9')
-    assert.match(dispatched[0].delta, /^sessions\/artifacts\/jobs\/approvals=1\/1\/1\/0$/)
+    assert.match(dispatched[0].delta, /^sessions\/artifacts=1\/1$/)
   })
   await checkAsync('a dispatch with no readable model config logs model:unknown', async () => {
     const unknown = await freshBackend()
@@ -563,23 +587,25 @@ async function main() {
   check('MAX_DIGEST_CHARS is 4000 (bounded prompt)', () => {
     assert.equal(pure.MAX_DIGEST_CHARS, 4000)
   })
-  check('buildDeltaDigest({}) does not throw and has all four fact sections', () => {
+  check('buildDeltaDigest({}) does not throw and names exactly the two fact sections', () => {
     const empty = pure.buildDeltaDigest({})
-    for (const header of ['SESSIONS', 'ARTIFACTS', 'SCHEDULED JOB RUNS', 'APPROVALS']) {
+    for (const header of ['SESSIONS', 'ARTIFACTS']) {
       assert.ok(empty.includes(header), `missing section ${header}`)
     }
-    assert.equal((empty.match(/- \(none\)/g) ?? []).length, 4)
+    assert.ok(!/SCHEDULED JOB RUNS|APPROVALS/.test(empty), 'jobs/approvals are not sources any more')
+    assert.equal((empty.match(/- \(none\)/g) ?? []).length, 2)
     assert.ok(empty.length <= pure.MAX_DIGEST_CHARS)
   })
   check('a 40-item delta is clipped to the budget, newest kept, truncation announced', () => {
     const many = (prefix, n) =>
       Array.from({ length: n }, (_, i) => ({ id: `${prefix}-${i}`, title: `T ${prefix} ${i} ${'x'.repeat(200)}`, at: clock.now - i * 1000 }))
-    const delta = { sessions: many('s', 10), artifacts: many('a', 10), jobs: many('j', 10), approvals: many('p', 10) }
+    // A 40-item delta: 20 sessions + 20 artifacts (the only two sections left).
+    const delta = { sessions: many('s', 20), artifacts: many('a', 20) }
     const tight = pure.buildDeltaDigest(delta, { now: clock.now, maxChars: 900 })
     assert.ok(tight.length <= 900, `${tight.length} chars`)
     assert.ok(/truncated \d+ older item/.test(tight), 'truncation must be announced')
     assert.ok(tight.includes('s-0'), 'the newest row must survive')
-    assert.ok(!tight.includes('j-9'), 'the oldest row must be dropped first')
+    assert.ok(!tight.includes('s-19'), 'the oldest row must be dropped first')
     const full = pure.buildDeltaDigest(delta, { now: clock.now })
     assert.ok(full.length <= pure.MAX_DIGEST_CHARS, `${full.length} chars`)
   })
@@ -594,13 +620,17 @@ async function main() {
     assert.ok(!text.includes('y'.repeat(pure.MAX_TITLE_CHARS + 10)), 'title must be clipped to MAX_TITLE_CHARS')
   })
   check('buildDeltaDigest is byte-identical for the same input (deterministic)', () => {
+    // `jobs` / `approvals` keys are DELIBERATELY present: a delta object carrying
+    // them (an older caller) must be ignored, not rendered.
     const delta = {
       sessions: [{ id: 's', title: 'S', at: clock.now }],
       artifacts: [{ id: 'a', title: 'A', at: clock.now - 1 }],
-      jobs: [],
-      approvals: [],
+      jobs: [{ id: 'j', title: 'J', at: clock.now }],
+      approvals: [{ id: 'p', title: '', at: clock.now }],
     }
-    assert.equal(pure.buildDeltaDigest(delta, { now: clock.now }), pure.buildDeltaDigest(delta, { now: clock.now }))
+    const once = pure.buildDeltaDigest(delta, { now: clock.now })
+    assert.equal(once, pure.buildDeltaDigest(delta, { now: clock.now }))
+    assert.ok(!/job j|allowed|denied/.test(once), 'a legacy jobs/approvals key must not reach the digest')
   })
 
   // ── L. the goal contract ──
@@ -689,7 +719,7 @@ async function main() {
     cfg.register(goodCfg)
     assert.deepEqual(await cfg.readPackConfig(), {
       intervalMs: 14_400_000,
-      sources: { sessions: true, artifacts: false, jobs: true, approvals: true },
+      sources: { sessions: true, artifacts: false },
       quietHours: '23:00-08:00',
     })
   })

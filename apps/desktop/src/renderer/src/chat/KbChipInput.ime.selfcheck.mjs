@@ -99,6 +99,17 @@ assert(
   'no wipe outside the two rebuild primitives',
 )
 
+// ── QA-1028 #1: an emptied editor must not keep its block residue ──────────────
+assert(/function dropEmptyResidue\(root: HTMLElement\)/.test(src), 'a residue normalizer exists (lone <br> / empty <div>)')
+assert(
+  /if \(ne\.inputType\?\.startsWith\('delete'\)\) dropEmptyResidue\(root\)/.test(src),
+  'handleInput normalizes the residue after a deletion (not after Enter — a blank first line is content)',
+)
+assert(
+  /if \(!flushPendingWrite\(\)\) \{\s*\n\s*dropEmptyResidue\(root\)/.test(src),
+  'endComposition normalizes the residue too (an IME cancelled over the last character)',
+)
+
 // ── #186-4 (b) the deferred request is flushed when the composition ends ──────
 assert(/onCompositionEnd=\{endComposition\}/.test(src), 'onCompositionEnd is wired to endComposition')
 const endMarker = src.indexOf('const endComposition = useCallback(')
@@ -318,6 +329,49 @@ async function mountChip() {
   })
   assert(el.textContent === '再见', 'S3: after the trailing compositionend input, setText still writes (not stuck)')
   assert(calls[calls.length - 1] === '再见', 'S3: the write is reported to the composer')
+  host.remove()
+}
+
+// S4 (QA-1028 #1) — "the last character cannot be deleted". Deleting the final
+// character leaves Chromium's `<br>` in the emptied editor; readText() trims it, so
+// every text-shaped assertion (innerText / sendable text / placeholder) stayed green
+// while the root kept a line Backspace could not remove. Assert `childNodes` — that is
+// what hid the residue. The negative half pins the other direction: a blank first line
+// typed with Enter (two lines worth of empty blocks) is content and must survive.
+function inputEvent(inputType) {
+  const ev = new dom.window.Event('input', { bubbles: true })
+  Object.defineProperty(ev, 'inputType', { value: inputType })
+  Object.defineProperty(ev, 'isComposing', { value: false })
+  return ev
+}
+{
+  const { host, el } = await mountChip()
+  await act(async () => {
+    el.textContent = '字'
+    el.dispatchEvent(inputEvent('insertText'))
+  })
+  assert(el.childNodes.length === 1, 'S4: fixture premise — the typed character is in the root')
+  // Backspace over the last character: the editor is empty but Chromium leaves a <br>.
+  await act(async () => {
+    el.textContent = ''
+    el.appendChild(dom.document.createElement('br'))
+    el.dispatchEvent(inputEvent('deleteContentBackward'))
+  })
+  assert(
+    el.childNodes.length === 0,
+    'S4: deleting the last character leaves NO residue in the root (childNodes === 0, not innerText)',
+  )
+  host.remove()
+}
+{
+  const { host, el } = await mountChip()
+  // Two empty blocks from Enter presses are a blank first line the user typed.
+  await act(async () => {
+    el.appendChild(dom.document.createElement('br'))
+    el.appendChild(dom.document.createElement('br'))
+    el.dispatchEvent(inputEvent('insertParagraph'))
+  })
+  assert(el.childNodes.length === 2, 'S4: a blank line typed with Enter is content and is never wiped')
   host.remove()
 }
 

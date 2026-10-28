@@ -61,6 +61,7 @@ export default defineConfig(() => ({
           reproEconnE2e: resolve('src/main/reproEconnE2e.ts'),
           rendererClicksE2e: resolve('src/main/rendererClicksE2e.ts'),
           packagedExportE2e: resolve('src/main/packagedExportE2e.ts'),
+          noticeE2e: resolve('src/main/noticeE2e.ts'),
           stopQueueE2e: resolve('src/main/stopQueueE2e.ts'),
           guiToolsE2e: resolve('src/main/guiToolsE2e.ts'),
           steamHelper: resolve('src/main/workshop/steamHelper/steamHelperEntry.ts'),

@@ -15,13 +15,46 @@
  */
 export const SILENT_REPLY_MARKER = 'SILENT'
 
+/**
+ * QA-1028 #4 — the ONE sentinel predicate. "This reply said nothing" is exactly
+ * "empty after trim, or exactly the sentinel" — nothing else. Two callers:
+ * `isDroppedRow` below (reload / projection) and `agentIpc` (live: a proactive
+ * run's assistant text is held until the run ends and dropped when this returns
+ * true), so live and reload can never disagree about which rows exist.
+ */
+export function isSilentReplyText(text: unknown): boolean {
+  const t = typeof text === 'string' ? text.trim() : ''
+  return t.length === 0 || t === SILENT_REPLY_MARKER
+}
+
+/**
+ * QA-1028 #4 — "the held assistant events of a run said nothing": the LIVE
+ * decision, made once at the terminal event. `agentIpc` buffers a proactive run's
+ * `assistant_text` events (the sentinel is only knowable once the whole text
+ * exists) and hands them here; true ⇒ none of them is emitted, exactly what the
+ * projection does to the same row on reload.
+ *
+ * A `noticeKey` event is a user-visible SYSTEM line, never model output: its
+ * presence means something must paint, so the run is not silent by definition.
+ */
+export function heldReplyIsSilent(events: unknown): boolean {
+  if (!Array.isArray(events) || events.length === 0) return true
+  let text = ''
+  for (const e of events) {
+    if (typeof e !== 'object' || e === null) continue
+    const ev = e as { text?: unknown; noticeKey?: unknown }
+    if (typeof ev.noticeKey === 'string' && ev.noticeKey !== '') return false
+    if (typeof ev.text === 'string') text += ev.text
+  }
+  return isSilentReplyText(text)
+}
+
 /** #183: rows a trigger turn must never paint — hidden user turns (automation /
  * proactive), and assistant rows with no content or only the silent sentinel. */
 function isDroppedRow(m: ProjectionMessage): boolean {
   if (m.hidden === true) return true
   if (m.role !== 'assistant') return false
-  const t = typeof m.content === 'string' ? m.content.trim() : ''
-  return t.length === 0 || t === SILENT_REPLY_MARKER
+  return isSilentReplyText(m.content)
 }
 
 // ── Types (mirror renderer Message shape without importing renderer) ─────────

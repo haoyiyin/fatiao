@@ -186,7 +186,21 @@ check(
   !runHandlerSrc.includes('hiddenUserTurn'),
   "the composer's agent:run handler does not pass hiddenUserTurn (only packs hide a turn)",
 )
-check(/const SILENT_REPLY_MARKER = 'SILENT'/.test(agentIpcSrc), 'agentIpc owns the SILENT marker')
+// QA-1028 #4: the sentinel literal has ONE owner — `@fatiao/shared`'s
+// `SILENT_REPLY_MARKER` — and agentIpc must IMPORT it rather than re-declare a
+// private copy (the old duplicate is exactly how the live path and the reload
+// projection drifted apart). Assert both halves: the shared owner exists, and
+// agentIpc has no local `const SILENT_REPLY_MARKER = '...'`.
+check(
+  /export const SILENT_REPLY_MARKER = 'SILENT'/.test(
+    readFileSync(join(repoRoot, 'packages/shared/src/sessionProjection.ts'), 'utf-8'),
+  ),
+  'the sentinel literal is owned by @fatiao/shared',
+)
+check(
+  !/const SILENT_REPLY_MARKER\s*=\s*'/.test(agentIpcSrc),
+  'agentIpc does not re-declare the SILENT marker (it imports the shared one)',
+)
 
 // ── ③ announceUserTurn behaviour ───────────────────────────────────────────
 function drive(hiddenUserTurn) {

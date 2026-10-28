@@ -4193,15 +4193,16 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   margin-bottom: 0;
 }
 
-/* Tool-call row: single-line status row, expandable detail */
+/* Tool-call row: single-line status row, expandable detail.
+   Flat surface (QA-1028 #5): no border, no fill — the row reads as part of the
+   chat stream, like the composer rows. The hover highlight on the head and the
+   disclosure chevron are the only affordances. */
 .ft-tool-row {
   align-self: stretch;
   max-width: 76%;
   margin-bottom: 6px;
   font-size: 12px;
-  border: 1px solid var(--ft-border, rgba(0, 0, 0, 0.1));
   border-radius: var(--ft-radius-sm);
-  background: var(--ft-bg-subtle, rgba(0, 0, 0, 0.03));
   overflow: hidden;
 }
 .ft-tool-row-head {

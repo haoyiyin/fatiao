@@ -1,6 +1,12 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useSyncExternalStore } from 'react'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
+import { pickLocalizedText } from '../i18n/localizedText'
+import {
+  getPluginLocaleVersion,
+  pluginLocaleTitle,
+  subscribePluginLocaleTables,
+} from '../plugins/pluginLocaleText'
 import type { Message, TraceCategory } from '../types/session'
 
 function firstLine(text: string): string {
@@ -64,6 +70,119 @@ const CATEGORY_ICON: Record<TraceCategory, string> = {
 
 function pick(locale: string, pair: { zh: string; en: string }): string {
   return locale === 'zh' ? pair.zh : pair.en
+}
+
+// ── Plugin badge (QA-1028 #5) ─────────────────────────────────────────────
+// The badge used to print the generic category word for every row, so a plugin
+// call read 「提示词」 long after the pack had been renamed 灵魂. The badge now
+// names the PLUGIN when we can resolve one, and only falls back to the category
+// word when the slug is unknown (uninstalled pack, leftover row, failed IPC).
+/** slug → the pack's own display copy (`plugins:list` name/nameEn + whether the
+ *  pack is the enabled system-prompt declarer). */
+export type PluginBadgeCopy = Record<
+  string,
+  { name?: string; nameEn?: string; prompt?: boolean }
+>
+
+/**
+ * Slug of the plugin a trace row came from, or null.
+ *
+ * Plugin tool rows carry it in the tool name (`plugin.<slug>.<tool>`, or the api
+ * form `plugin_<slug>_<tool>`). A prompt row has no slug at all: it is the
+ * system prompt, whose sole source is the enabled pack declaring
+ * `capabilities.prompt` — resolved exactly like main/agent/systemPrompt.ts
+ * `resolvePromptTemplate` (enabled declarers, sorted slug, first wins), so the
+ * badge cannot disagree with the pack that actually composed the prompt.
+ */
+export function traceRowPluginSlug(input: {
+  category: TraceCategory
+  toolName: unknown
+  copy: PluginBadgeCopy
+}): string | null {
+  if (input.category === 'prompt') {
+    const declarers = Object.keys(input.copy)
+      .filter((slug) => input.copy[slug]?.prompt === true)
+      .sort()
+    return declarers.length > 0 ? declarers[0] : null
+  }
+  const name = typeof input.toolName === 'string' ? input.toolName : ''
+  const m = /^plugin[._]([a-z0-9]+(?:-[a-z0-9]+)*)[._]/.exec(name)
+  return m === null ? null : m[1]
+}
+
+/** Badge text: the plugin's own name when there is one, else the category word. */
+export function traceBadgeLabel(input: {
+  locale: string
+  category: TraceCategory
+  pluginName?: string | undefined
+}): string {
+  const name = typeof input.pluginName === 'string' ? input.pluginName.trim() : ''
+  return name !== '' ? name : pick(input.locale, CATEGORY_LABEL[input.category])
+}
+
+/** Pack-declared name for `slug` in `locale` (locale table first, then the
+ *  manifest's zh/en pair). Undefined when the pack is unknown — the caller then
+ *  keeps the category word. */
+function pluginBadgeName(
+  locale: string,
+  slug: string | null,
+  copy: PluginBadgeCopy,
+): string | undefined {
+  if (slug === null) return undefined
+  const row = copy[slug]
+  if (!row) return undefined
+  return pluginLocaleTitle(slug, locale) ?? pickLocalizedText(locale, row.name, row.nameEn)
+}
+
+let badgeCopyCache: PluginBadgeCopy | null = null
+let badgeCopyInflight: Promise<void> | null = null
+const badgeCopyListeners = new Set<() => void>()
+const EMPTY_BADGE_COPY: PluginBadgeCopy = {}
+
+function badgeCopySnapshot(): PluginBadgeCopy {
+  return badgeCopyCache ?? EMPTY_BADGE_COPY
+}
+
+function subscribeBadgeCopy(cb: () => void): () => void {
+  badgeCopyListeners.add(cb)
+  return () => {
+    badgeCopyListeners.delete(cb)
+  }
+}
+
+/** Read `plugins:list` ONCE per app run (every trace row shares the cache). A
+ *  failed IPC leaves the generic labels — a badge must never break the stream. */
+function loadBadgeCopy(): Promise<void> {
+  if (badgeCopyInflight !== null) return badgeCopyInflight
+  badgeCopyInflight = (async () => {
+    const next: PluginBadgeCopy = {}
+    try {
+      const raw = (await window.api.pluginsList()) as {
+        ok?: boolean
+        value?: {
+          slug?: string
+          name?: string
+          nameEn?: string
+          enabled?: boolean
+          capabilities?: { prompt?: boolean }
+        }[]
+      }
+      const rows = Array.isArray(raw?.value) ? raw.value : []
+      for (const row of rows) {
+        if (!row?.slug) continue
+        next[row.slug] = {
+          name: typeof row.name === 'string' ? row.name : undefined,
+          nameEn: typeof row.nameEn === 'string' ? row.nameEn : undefined,
+          prompt: row.enabled === true && row.capabilities?.prompt === true,
+        }
+      }
+    } catch {
+      // keep {}: every badge falls back to its category word
+    }
+    badgeCopyCache = next
+    for (const cb of badgeCopyListeners) cb()
+  })()
+  return badgeCopyInflight
 }
 
 /**
@@ -178,6 +297,21 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
   const ok = message.toolOk === true
   const isAsk = message.toolName === 'plugin.ask.question' || message.toolName === 'ask_user_question'
   const cat = traceCategoryOf(message)
+  // QA-1028 #5: badge copy for the row (one shared cache per app run).
+  const badgeCopy = useSyncExternalStore(subscribeBadgeCopy, badgeCopySnapshot)
+  useSyncExternalStore(subscribePluginLocaleTables, getPluginLocaleVersion)
+  useEffect(() => {
+    void loadBadgeCopy()
+  }, [])
+  const badge = traceBadgeLabel({
+    locale,
+    category: cat,
+    pluginName: pluginBadgeName(
+      locale,
+      traceRowPluginSlug({ category: cat, toolName: message.toolName, copy: badgeCopy }),
+      badgeCopy,
+    ),
+  })
   const argsText = (() => {
     try {
       return message.toolArgs != null ? JSON.stringify(message.toolArgs, null, 2) : ''
@@ -223,8 +357,8 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
         onClick={() => setOpen((v) => !v)}
       >
         <span className="ft-tool-row-icon">{running ? '◌' : ok ? '✓' : '✗'}</span>
-        <span className="ft-tool-row-cat" title={pick(locale, CATEGORY_LABEL[cat])}>
-          <span aria-hidden="true">{CATEGORY_ICON[cat]}</span> {pick(locale, CATEGORY_LABEL[cat])}
+        <span className="ft-tool-row-cat" title={badge}>
+          <span aria-hidden="true">{CATEGORY_ICON[cat]}</span> {badge}
         </span>
         <span className="ft-tool-row-name">{isAsk ? t(locale, 'chat.askTrace') : message.toolName}</span>
         {promptHead.kind && <span className="ft-tool-row-kind">{promptHead.kind}</span>}

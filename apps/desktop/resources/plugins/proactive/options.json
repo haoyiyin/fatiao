@@ -7,7 +7,8 @@
       "type": "select",
       "required": false,
       "default": "60",
-      "choices": ["30", "60", "120", "240"]
+      "choices": ["30", "60", "120", "240"],
+      "description": "每隔多久看一眼本地有没有新变化，单位是分钟。没事发生的那一拍不花任何模型调用。 / How often to look for local activity, in minutes. A beat with nothing new spends no model call."
     },
     {
       "key": "watchSessions",
@@ -15,7 +16,8 @@
       "labelEn": "Watch sessions",
       "type": "boolean",
       "required": false,
-      "default": true
+      "default": true,
+      "description": "会话列表里出现新会话，或已有会话的标题 / 首条消息时间发生变化时，算一次变化。 / Counts as a change when the chat list gains a conversation, or an existing one's title or first-message time moves."
     },
     {
       "key": "watchArtifacts",
@@ -23,31 +25,18 @@
       "labelEn": "Watch artifacts",
       "type": "boolean",
       "required": false,
-      "default": true
-    },
-    {
-      "key": "watchJobs",
-      "label": "监听定时任务",
-      "labelEn": "Watch scheduled jobs",
-      "type": "boolean",
-      "required": false,
-      "default": true
-    },
-    {
-      "key": "watchApprovals",
-      "label": "监听审批记录",
-      "labelEn": "Watch approvals",
-      "type": "boolean",
-      "required": false,
-      "default": true
+      "default": true,
+      "description": "有新产物落盘，或已有产物被改动（标题 / 内容更新）时，算一次变化。 / Counts as a change when an artifact is created, or an existing one is edited (title or content)."
     },
     {
       "key": "quietHours",
-      "label": "勿扰时段（如 23:00-08:00，留空为全天）",
-      "labelEn": "Quiet hours (e.g. 23:00-08:00, empty = always)",
+      "label": "勿扰时段",
+      "labelEn": "Quiet hours",
       "type": "string",
       "required": false,
-      "default": ""
+      "default": "",
+      "ui": "quiet-hours",
+      "description": "这个时间窗内不打扰你；窗内攒下的变化会在窗口结束后照常送达，不会丢。 / Stay quiet inside this window; changes gathered meanwhile are delivered once it ends, nothing is lost."
     }
   ]
 }

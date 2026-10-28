@@ -245,6 +245,22 @@ function readText(root: HTMLElement): string {
   return out
 }
 
+/**
+ * QA-1028 #1 — an emptied editor keeps its block residue behind: Chromium leaves a
+ * lone `<br>` (or an empty `<div>`) so `readText()` trims to '' and every text-shaped
+ * check said "empty", while the root still held a line Backspace could not remove
+ * (the reported "the last character is stuck"). Truly empty the root instead: with
+ * zero child nodes Chromium shows the caret and the placeholder behaves.
+ * Only called for edits that cleared the box, so an Enter-ed blank first line is not
+ * eaten.
+ */
+function dropEmptyResidue(root: HTMLElement): void {
+  if (root.childNodes.length === 0) return
+  if (readText(root).trim() !== '') return
+  if (getKbIds(root).length > 0 || getAttachments(root).length > 0) return
+  while (root.firstChild) root.removeChild(root.firstChild)
+}
+
 function appendText(parent: Node, text: string): void {
   const parts = text.split('\n')
   parts.forEach((part, i) => {
@@ -722,7 +738,12 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       setComposing(false)
       const root = rootRef.current
       if (!root) return
-      if (!flushPendingWrite()) onTextChangeRef.current?.(readText(root))
+      // QA-1028 #1: a composition cancelled over the last character leaves the same
+      // empty-block residue an emptied editor does — drop it before reporting.
+      if (!flushPendingWrite()) {
+        dropEmptyResidue(root)
+        onTextChangeRef.current?.(readText(root))
+      }
       syncEmptyAttr(root, false)
     }, [flushPendingWrite, setComposing])
 
@@ -815,6 +836,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         syncEmptyAttr(root, true)
         return
       }
+      // QA-1028 #1: deleting the last character leaves a `<br>` behind, which readText
+      // trims away — normalize on the deletions that empty the box.
+      if (ne.inputType?.startsWith('delete')) dropEmptyResidue(root)
       onTextChangeRef.current?.(readText(root))
       syncEmptyAttr(root, false)
     }, [])

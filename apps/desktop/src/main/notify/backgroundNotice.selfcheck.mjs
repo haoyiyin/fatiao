@@ -36,7 +36,16 @@
  *   · 删掉 `if (isFocused()) return …`  ⇒ 前台断言红；
  *   · 删掉去重分支                ⇒ 5 s 去重断言红；
  *   · 把 click 里 openSession 写死  ⇒ 路由断言红；
- *   · 删掉 `isSupported() === false` 分支 ⇒ 不支持断言红。
+ *   · 删掉 `isSupported() === false` 分支 ⇒ 不支持断言红；
+ *   · 不调 `confirmDelivery()`（⑪）  ⇒ 「darwin: a notice found in Notification Center
+ *     reports delivered:true」等 6 条红；
+ *   · 构造 Notification 时不传 id（⑪）⇒ 「every notification carries an explicit id」红；
+ *   · 让 notifyProbe.mjs 自己 killall（⑫）⇒ 「the probe never resets usernotificationsd
+ *     itself」红。
+ *
+ * ⑧ 的「hook 在哪个函数里」是**动态解析**的：Lane C 的 silent-hold 把原来的 single
+ * `emit` 拆成「pushEvent（所有 producer 的真实汇入点）+ emit 包装」，写死函数名会让
+ * 这条门在无关重构里假红。
  */
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -47,8 +56,10 @@ const {
   createBackgroundNotifier,
   buildRunDoneNotice,
   noticeLocaleOf,
+  noticeIdOf,
   RUN_NOTICE_CHANNEL,
   RUN_NOTICE_DEDUPE_MS,
+  NOTICE_GROUP_ID,
   AUTOMATION_CALLER_SLUG,
 } = mod
 
@@ -63,8 +74,18 @@ const check = (name, cond, detail) => {
 }
 
 // ── 装配：spy Notification ctor + spy 窗口 + 可控时钟 ────────────────────────
-function makeSpyCtor({ supported = true, throwOnShow = false } = {}) {
+/**
+ * `history` 模拟 macOS 的 `Notification.getHistory()`（Electron 44：读「Notification
+ * Center 里还在的已投递通知」）：
+ *   'none'      ⇒ 没有这个静态方法（老 Electron / 非 darwin 宿主）
+ *   'delivered' ⇒ history 里就是已创建的那些（按 id 认领）
+ *   'empty'     ⇒ history 永远空（未签名包：d.ts 写明「not delivered to
+ *                 Notification Center and this method will resolve with an empty array」）
+ *   'throws'    ⇒ 调用抛错
+ */
+function makeSpyCtor({ supported = true, throwOnShow = false, history = 'none' } = {}) {
   const created = []
+  let historyCalls = 0
   const ctor = function SpyNotification(opts) {
     const handlers = new Map()
     const inst = {
@@ -88,7 +109,15 @@ function makeSpyCtor({ supported = true, throwOnShow = false } = {}) {
     return inst
   }
   ctor.isSupported = () => supported
-  return { ctor, created }
+  if (history !== 'none') {
+    ctor.getHistory = async () => {
+      historyCalls += 1
+      if (history === 'throws') throw new Error('usernotificationsd said no')
+      if (history === 'empty') return []
+      return created.map((c) => ({ id: c.opts?.id }))
+    }
+  }
+  return { ctor, created, historyCalls: () => historyCalls }
 }
 
 function makeWindow({ focused = false, throwOnSend = false } = {}) {
@@ -119,10 +148,16 @@ function makeWindow({ focused = false, throwOnSend = false } = {}) {
  * darwin 诊断只看注入值，不看 `process.platform`）。
  */
 function harness(opts = {}) {
-  const spy = makeSpyCtor({ supported: opts.supported !== false, throwOnShow: opts.throwOnShow === true })
+  const spy = makeSpyCtor({
+    supported: opts.supported !== false,
+    throwOnShow: opts.throwOnShow === true,
+    history: opts.history ?? 'none',
+  })
   const w = makeWindow({ focused: opts.focused === true, throwOnSend: opts.throwOnSend === true })
   let t = 1_000_000
   const warns = []
+  /** 被注入的「投递查询重试」等待：只在真的重试时才被调用。 */
+  const waits = []
   let loaderCalls = 0
   const notifier = createBackgroundNotifier({
     isWindowFocused: () => w.win.isFocused(),
@@ -135,6 +170,9 @@ function harness(opts = {}) {
       return spy.ctor
     },
     now: () => t,
+    delay: async (ms) => {
+      waits.push(ms)
+    },
     warn: (m, d) => warns.push({ m, d }),
   })
   return {
@@ -142,6 +180,7 @@ function harness(opts = {}) {
     spy,
     w,
     warns,
+    waits,
     advance: (ms) => {
       t += ms
     },
@@ -397,19 +436,37 @@ check('a very long title is cut before it reaches the OS notification', !long.bo
     /if \(event\.kind === 'done' \|\| event\.kind === 'error'\)/.test(agentIpcSrc),
     'agentIpc.ts terminal-event guard missing',
   )
+  // 名字可以改（Lane C 的 silent-hold 已把原来的 emit 拆成「pushEvent + emit 包装」），
+  // 语义不能变：通知 hook 必须在**所有 producer 都汇入的那一个**事件推送函数里，而不是
+  // 某条专线（sandboxed worker / steps / catch）遗漏在外。所以这里动态解析
+  // 「emit 包装委托给谁」再确认 hook 在该函数体内。
+  const delegateName = (() => {
+    // 跳过 `heldReply.push(event)` 这种成员调用：前面不能是 `.`
+    const m = /const emit = \(event: AgentEvent\) => \{[\s\S]{0,1200}?(?:^|[^.\w$])([A-Za-z_$][\w$]*)\(event\)/m.exec(agentIpcSrc)
+    return m ? m[1] : ''
+  })()
+  const delegateDef = delegateName ? agentIpcSrc.indexOf(`const ${delegateName} = (`) : -1
+  const delegateEnd = delegateDef === -1 ? -1 : (() => {
+    const rest = agentIpcSrc.slice(delegateDef)
+    const end = /\n {4}\}\n/.exec(rest)
+    return end ? delegateDef + end.index : -1
+  })()
   check(
-    'the hook is inside emit() so every producer (inproc/worker/steps/catch) is covered',
+    'the hook is inside the event-push function every producer funnels through',
     (() => {
       const emitIdx = agentIpcSrc.indexOf('const emit = (event: AgentEvent)')
       const hookIdx = agentIpcSrc.indexOf('isBackgroundRun({ callerSlug, windowFocused })')
-      const emitEnd = agentIpcSrc.indexOf('// Slice 1: the DIRECT initial user_message')
-      return emitIdx !== -1 && hookIdx > emitIdx && emitEnd > hookIdx
+      return delegateDef !== -1 && delegateEnd > delegateDef && hookIdx > delegateDef && hookIdx < delegateEnd && emitIdx !== -1
     })(),
-    'the notice hook is not inside emit()',
+    JSON.stringify({ delegateName, delegateDef, delegateEnd }),
   )
   check(
     'the hook is awaited-nowhere and swallow-guarded (a notice can never fail a run)',
-    /void runNotifier[\s\S]{0,900}\.catch\(\(\) => \{\}\)/.test(agentIpcSrc),
+    // The property is two things, asserted separately so a `.then(...)` in
+    // between (QA-1028 #6 logs the notifier's delivered/degraded verdict there)
+    // cannot silently break it: the call is never awaited, and the chain ends
+    // with a catch that swallows everything.
+    !/await\s+runNotifier/.test(agentIpcSrc) && /void runNotifier[\s\S]{0,2500}\.catch\(\(\) => \{\}\)/.test(agentIpcSrc),
     'the notifyRunDone call is not fire-and-forget with a catch',
   )
   check(
@@ -575,6 +632,189 @@ check('a very long title is cut before it reaches the OS notification', !long.bo
     JSON.stringify(rl),
   )
   check('linux: no darwin diagnostic warn', lx.warns.length === 0, JSON.stringify(lx.warns))
+}
+
+// ── ⑪ darwin 送达确认（QA-1028 §5 的真修）───────────────────────────────────
+//
+// 根因（离线可证，证据在 `node_modules/electron/electron.d.ts`）：Electron 44 的
+// macOS 通知已经是 UNUserNotificationCenter —— `NotificationConstructorOptions.id`
+// 映射 `UNNotificationRequest.identifier`，`Notification.getHistory()` 读「还在
+// Notification Center 里的已投递通知」，并且 d.ts 对 getHistory 写死了本轮的判据：
+//
+//   > Like all macOS notification APIs, this method requires the application to be
+//   > code-signed. In unsigned development builds, notifications are not delivered
+//   > to Notification Center and this method will resolve with an empty array.
+//
+// 也就是说：「`new Notification()` + `show()` 不抛」在 macOS 上一分钱证据都不值；
+// 唯一可观测的送达证据是 history 里能不能按 id 认领到我们那条。旧代码既**没给
+// id**（没法认领），也**从不查**（`degraded:true` 是猜的）——用户连续两次报
+// 「通知还是没有」而开发侧无法区分「系统丢了」与「我们没发」，原因就在这里。
+// 本组钉住：id 确定性可认领、history 命中 ⇒ delivered:true、history 空 ⇒
+// delivered:false（未签名/被关通知）+ 重试一次、查不通 ⇒ 只降级不抛、非 darwin
+// 一次都不查（结果形状逐字节不变）。
+{
+  // (a) 每条通知都有确定性 id + groupId
+  const hId = harness()
+  hId.focus(false)
+  const input = { sessionId: 'sess-mac-id', title: '带身份', ok: true, turnId: 'run-id' }
+  await hId.notifier.notifyRunDone(input)
+  const opts0 = hId.spy.created[0]?.opts
+  check(
+    'every notification carries an explicit id (macOS UNNotificationRequest.identifier)',
+    typeof opts0?.id === 'string' && opts0.id.length > 0,
+    JSON.stringify(opts0),
+  )
+  check(
+    'the notification id is derived from session+turn, not a random UUID',
+    opts0?.id === noticeIdOf(input),
+    JSON.stringify({ got: opts0?.id, want: noticeIdOf(input) }),
+  )
+  check(
+    'the same run always yields the same notification id (a re-post replaces, not stacks)',
+    noticeIdOf(input) === noticeIdOf({ ...input }),
+    noticeIdOf(input),
+  )
+  check(
+    'different runs never collide on one notification id',
+    noticeIdOf(input) !== noticeIdOf({ ...input, turnId: 'run-id-2' }) &&
+      noticeIdOf(input) !== noticeIdOf({ ...input, sessionId: 'sess-mac-id-2' }),
+    noticeIdOf(input),
+  )
+  check(
+    'a hostile session/turn id cannot smuggle a path separator into the notification id',
+    !/[^A-Za-z0-9_.:-]/.test(noticeIdOf({ sessionId: 'a/b c', title: 'x', ok: true, turnId: '../y\u0000z' })),
+    noticeIdOf({ sessionId: 'a/b c', title: 'x', ok: true, turnId: '../y\u0000z' }),
+  )
+  check('notifications are grouped so one run cannot pile up N entries', opts0?.groupId === NOTICE_GROUP_ID, JSON.stringify(opts0))
+
+  // (b) history 里认领到 ⇒ delivered:true，且不标 degraded
+  {
+    const h = harness({ platform: 'darwin', history: 'delivered' })
+    h.focus(false)
+    const r = await h.notifier.notifyRunDone({ sessionId: 'sess-mac-d', title: '真的到了', ok: true, turnId: 'run-d' })
+    check('darwin: a notice found in Notification Center reports delivered:true', r.delivered === true, JSON.stringify(r))
+    check('darwin: a confirmed delivery keeps notified:true', r.notified === true, JSON.stringify(r))
+    check('darwin: a confirmed delivery is NOT marked degraded', r.degraded !== true, JSON.stringify(r))
+    check('darwin: a delivered notice needs only one history probe', h.spy.historyCalls() === 1, h.spy.historyCalls())
+    check('darwin: a delivered notice does not spend a retry wait', h.waits.length === 0, JSON.stringify(h.waits))
+  }
+
+  // (c) history 空 ⇒ delivered:false（未签名包 / 通知被系统关掉）+ 重试一次
+  {
+    const h = harness({ platform: 'darwin', history: 'empty' })
+    h.focus(false)
+    const r = await h.notifier.notifyRunDone({ sessionId: 'sess-mac-e', title: '被丢了', ok: true, turnId: 'run-e' })
+    check(
+      'darwin: an empty Notification Center history proves the notice was NOT delivered',
+      r.delivered === false && r.notified === true,
+      JSON.stringify(r),
+    )
+    check('darwin: an undelivered notice is still reported as degraded', r.degraded === true, JSON.stringify(r))
+    check('darwin: delivery is re-probed once (delivery is asynchronous)', h.spy.historyCalls() === 2, h.spy.historyCalls())
+    check('darwin: the retry waits a bounded moment', h.waits.length === 1 && h.waits[0] > 0 && h.waits[0] <= 2_000, JSON.stringify(h.waits))
+  }
+
+  // (d) getHistory 抛错 ⇒ 不抛，退化成「未确认」
+  {
+    const h = harness({ platform: 'darwin', history: 'throws' })
+    h.focus(false)
+    let threw = null
+    let r = null
+    try {
+      r = await h.notifier.notifyRunDone({ sessionId: 'sess-mac-t', title: '查不通', ok: true, turnId: 'run-t' })
+    } catch (err) {
+      threw = err
+    }
+    check('darwin: a throwing getHistory() does not escape', threw === null, threw)
+    check('darwin: a throwing getHistory() degrades to delivered:undefined', r?.delivered === undefined, JSON.stringify(r))
+    check('darwin: a throwing getHistory() is still degraded and notified', r?.degraded === true && r?.notified === true, JSON.stringify(r))
+  }
+
+  // (e) 非 darwin 一次都不查 history
+  {
+    const h = harness({ platform: 'linux', history: 'delivered' })
+    h.focus(false)
+    const r = await h.notifier.notifyRunDone({ sessionId: 'sess-linux-h', title: 'x', ok: true, turnId: 'run-lh' })
+    check('linux: Notification.getHistory() is never called', h.spy.historyCalls() === 0, h.spy.historyCalls())
+    check('linux: no delivered key leaks into the result', Object.keys(r).join(',') === 'notified', JSON.stringify(r))
+  }
+}
+
+// ── ⑫ 真机取证器：scripts/notifyProbe.mjs ─────────────────────────────────────
+//
+// §5 要求「给 parent 一个在真 Mac 上一跑就能说清问题」的 harness，而且它在非 darwin
+// 上也要跑得完。这里钉住两件事：(a) 那个 harness 在本机（Linux）当下就能跑通并打印
+// 承诺的那行；(b) 它的解析/推断纯函数真的会把「签名没绑 bundle id」认成结论——否则
+// 真机跑出来的是一屏字符，没人能据此修东西。
+{
+  const { execFileSync } = await import('node:child_process')
+  const { readFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const probePath = join(here, '..', '..', '..', 'scripts', 'notifyProbe.mjs')
+  let probeOut = ''
+  let probeStatus = -1
+  try {
+    probeOut = execFileSync(process.execPath, [probePath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    probeStatus = 0
+  } catch (err) {
+    probeStatus = typeof err?.status === 'number' ? err.status : -1
+    probeOut = `${err?.stdout || ''}${err?.stderr || ''}`
+  }
+  check('the notify probe exists and runs to completion off darwin', probeStatus === 0, probeOut.slice(0, 400))
+  if (process.platform !== 'darwin') {
+    check(
+      'the notify probe says "not darwin ⇒ nothing to probe" on a non-mac host',
+      /not darwin ⇒ nothing to probe/.test(probeOut),
+      probeOut.slice(0, 400),
+    )
+  }
+  const probe = await import(probePath)
+  const dv = probe.parseCodesignDv(
+    [
+      'Executable=/x/Fatiao.app/Contents/MacOS/Fatiao',
+      'Identifier=com.fatiao.desktop',
+      'Format=app bundle with Mach-O thin (arm64)',
+      'CodeDirectory v=20400 size=1 flags=0x2(adhoc) hashes=1+3 location=embedded',
+      'Signature=adhoc',
+      'Info.plist=not bound',
+      'TeamIdentifier=not set',
+    ].join('\n'),
+  )
+  check('the probe parses the codesign Identifier (not a regex over the whole blob)', dv.Identifier === 'com.fatiao.desktop', JSON.stringify(dv))
+  check('the probe parses Signature=adhoc', dv.Signature === 'adhoc', JSON.stringify(dv))
+  check('the probe notices an unsealed Info.plist ("not bound")', /not bound/.test(dv['Info.plist'] || ''), JSON.stringify(dv))
+  check(
+    "the probe maps app.getPath('exe') back to the .app root",
+    probe.bundleRootOfExe('/Applications/Fatiao.app/Contents/MacOS/Fatiao') === '/Applications/Fatiao.app',
+    probe.bundleRootOfExe('/Applications/Fatiao.app/Contents/MacOS/Fatiao'),
+  )
+  check(
+    'the probe reports a dev binary as NOT a packaged bundle',
+    probe.bundleRootOfExe('/home/u/node_modules/electron/dist/electron') === undefined,
+    probe.bundleRootOfExe('/home/u/node_modules/electron/dist/electron'),
+  )
+  const probeSrc = readFileSync(probePath, 'utf8')
+  for (const [what, pattern] of [
+    ['codesign -dv', /'codesign', \['-dv'/],
+    ['codesign --verify --strict', /'--verify', '--strict'/],
+    ['CFBundleIdentifier', /CFBundleIdentifier/],
+    ['Notification.isSupported()', /Notification\.isSupported\(\)/],
+    ['Notification.getHistory()', /getHistory/],
+    ['window focus', /isFocused\(\)/],
+    ["app.getPath('exe')", /getPath\('exe'\)/],
+  ]) {
+    check(`the notify probe reports ${what}`, pattern.test(probeSrc), 'missing from notifyProbe.mjs')
+  }
+  check(
+    'the probe never resets usernotificationsd itself (it only prints the command)',
+    !/execFileSync\([^)]*killall|sh\(\s*'killall'/.test(probeSrc),
+    'notifyProbe.mjs executes killall',
+  )
+  check(
+    'the probe prints the killall remediation it refuses to run',
+    /killall usernotificationsd/.test(probeSrc),
+    'the re-registration hint disappeared',
+  )
 }
 
 // ── 结果 ───────────────────────────────────────────────────────────────────

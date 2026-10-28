@@ -5,7 +5,7 @@ export { computeSessionPrune } from './sessionPrune'
 export type { SessionPruneResult } from './sessionPrune'
 export { PermissionConfigSchema, DEFAULT_PERMISSION } from './permissionSchemas'
 export type { PermissionConfig } from './permissionSchemas'
-export { projectSessionView } from './sessionProjection'
+export { projectSessionView, isSilentReplyText, heldReplyIsSilent, SILENT_REPLY_MARKER } from './sessionProjection'
 export type { ProjectionMessage, ProjectionAttachment, ProjectionRole, UiEvent, UiEventKind, ProjectInput, ProjectResult, ProjectDiagnostics } from './sessionProjection'
 export {
   normalizeMessageAnnotation,

@@ -87,6 +87,29 @@ function signDarwinBundle(context) {
     return
   }
   logSignature(run, 'after', appPath)
+  // Prove the seal we just made (QA-1028 §5). Electron 44's macOS notifications go
+  // through UNUserNotificationCenter and `electron.d.ts` states that the notification
+  // APIs — `Notification.getHistory()` included — "requires the application to be
+  // code-signed"; a signature that does not verify is silently un-deliverable. This is
+  // also the ONLY place the combination `--deep` + ad-hoc can be caught: the packaged
+  // notice is otherwise invisible (the user just sees no toast). Warn, never throw.
+  let verify
+  try {
+    verify = run(CODESIGN, ['--verify', '--strict', '--verbose=2', appPath])
+  } catch (err) {
+    console.warn(`[after-pack] darwin: verify failed to run: ${err && err.message ? err.message : String(err)}`)
+    return
+  }
+  if (verify && verify.status === 0) {
+    console.log('[after-pack] codesign --verify --strict: ok')
+  } else {
+    console.warn(
+      `[after-pack] darwin: codesign --verify --strict FAILED (${verify ? verify.status : 'unknown'}) ` +
+        `${(verify && (verify.stderr || verify.stdout)) || ''} — macOS drops notifications for a bundle whose ` +
+        'signature does not verify (electron.d.ts, Notification.getHistory). Re-run ' +
+        '`node apps/desktop/scripts/notifyProbe.mjs --app <Fatiao.app>` on the Mac.',
+    )
+  }
 }
 
 module.exports = async function afterPack(context) {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { CSSProperties } from 'react'
 import { pickLocalizedText } from '../i18n/localizedText'
 import {
   getPluginLocaleVersion,
@@ -54,6 +55,108 @@ const SEAT_LABEL: Record<string, MessageKey> = {
 }
 
 const api = (): Window['api'] => (window as unknown as Window).api
+
+// ── QA-1028 §3: the quiet-hours control ────────────────────────────────────
+//
+// `quietHours` is stored as `HH:MM-HH:MM` (24h local, empty = no window) and the
+// pack's `parseQuietHours` is the authority on what that string means. This page
+// therefore only ever writes/reads that exact shape: a switch + two time fields +
+// one preset, never a bare text box the user has to spell correctly.
+//
+// Pure on purpose (exported for the gate): "what a stored value means" and "what
+// we write back" are the two things that must not drift from the pack.
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+/**
+ * `HH:MM-HH:MM` → its two halves, or null when the text is not a window. Same
+ * rules as the pack: both ends must be real clock times and a zero-length window
+ * is not a window. Empty/garbage both yield null (empty is simply "no window").
+ */
+export function parseQuietWindow(value: unknown): { start: string; end: string } | null {
+  const m = /^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/.exec(String(value ?? '').trim())
+  if (!m) return null
+  const [sh, sm, eh, em] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])]
+  if (sh > 23 || eh > 23 || sm > 59 || em > 59) return null
+  if (sh * 60 + sm === eh * 60 + em) return null
+  return { start: `${pad2(sh)}:${pad2(sm)}`, end: `${pad2(eh)}:${pad2(em)}` }
+}
+
+/** The two time fields → the stored string. The `-` IS the pack's format. */
+export function formatQuietWindow(start: string, end: string): string {
+  return `${start}-${end}`
+}
+
+/** Default window the switch turns on with (the user's own example). */
+export const QUIET_HOURS_PRESET = '22:00-08:00'
+
+const TIME_FIELD_STYLE: CSSProperties = {
+  background: 'transparent',
+  border: '1px solid var(--ft-border, #d9d9d9)',
+  borderRadius: 8,
+  padding: '2px 6px',
+  color: 'inherit',
+  font: 'inherit',
+  fontSize: 13,
+}
+
+/**
+ * `ui: 'quiet-hours'` renderer. Three states, none of them lossy:
+ *   · empty        → switch off, fields show the preset (greyed), nothing stored
+ *   · parseable    → switch on, fields editable, every edit rewrites the string
+ *   · unparseable  → plain text field holding the user's exact text
+ * The last one exists because the pack's format is only OUR format: a value typed
+ * by hand (or written by an older build) must never be silently replaced.
+ */
+function QuietHoursField({
+  raw,
+  onChange,
+}: {
+  raw: string
+  onChange: (next: string) => void
+}): JSX.Element {
+  const stored = parseQuietWindow(raw)
+  if (raw.trim() !== '' && !stored) {
+    return <Input value={raw} onChange={(e) => onChange(e.target.value)} />
+  }
+  const preset = parseQuietWindow(QUIET_HOURS_PRESET) ?? { start: '22:00', end: '08:00' }
+  const start = stored?.start ?? preset.start
+  const end = stored?.end ?? preset.end
+  const on = !!stored
+  return (
+    <Space size={8} wrap align="center">
+      <Switch
+        checked={on}
+        aria-label="quiet-hours"
+        onChange={(next) => onChange(next ? formatQuietWindow(start, end) : '')}
+      />
+      <input
+        type="time"
+        className="ft-quiet-start"
+        style={TIME_FIELD_STYLE}
+        value={start}
+        disabled={!on}
+        aria-label="quiet-hours-start"
+        onChange={(e) => onChange(formatQuietWindow(e.target.value || start, end))}
+      />
+      <Text type="secondary">–</Text>
+      <input
+        type="time"
+        className="ft-quiet-end"
+        style={TIME_FIELD_STYLE}
+        value={end}
+        disabled={!on}
+        aria-label="quiet-hours-end"
+        onChange={(e) => onChange(formatQuietWindow(start, e.target.value || end))}
+      />
+      <Button size="small" type="text" onClick={() => onChange(QUIET_HOURS_PRESET)}>
+        {QUIET_HOURS_PRESET}
+      </Button>
+    </Space>
+  )
+}
 
 function seedValues(detail: PluginDetail): PluginConfig {
   const next: PluginConfig = {}
@@ -356,6 +459,11 @@ export default function PluginConfigPage({
                     options={(opt.choices ?? []).map((c) => ({ label: c, value: c }))}
                     value={typeof values[opt.key] === 'string' && values[opt.key] !== '' ? String(values[opt.key]) : undefined}
                     onChange={(v) => setVal(opt.key, String(v))}
+                  />
+                ) : opt.ui === 'quiet-hours' ? (
+                  <QuietHoursField
+                    raw={String(values[opt.key] ?? '')}
+                    onChange={(v) => setVal(opt.key, v)}
                   />
                 ) : (
                   opt.ui === 'textarea' ? (

@@ -2890,8 +2890,14 @@ console.log('PASS no unlinked tray (artifact rendering only via MessageBubble ca
   const rowSrc = rows.slice(rowStart, rowEnd)
   assert.ok(rowSrc.includes('data-category={cat}'), 'every row ships its category to the DOM (styling/locators)')
   assert.ok(
-    rowSrc.includes('<span className="ft-tool-row-cat" title={pick(locale, CATEGORY_LABEL[cat])}>'),
-    'the category label is rendered for EVERY category (unconditional)',
+    rowSrc.includes('<span className="ft-tool-row-cat" title={badge}>'),
+    'the category badge is rendered for EVERY category (unconditional)',
+  )
+  // QA-1028 #5: the badge text is the resolved label (plugin name when known,
+  // category word otherwise) — never an inline category lookup at the DOM slot.
+  assert.ok(
+    rowSrc.includes('const badge = traceBadgeLabel({'),
+    'the badge label must be resolved once per row, not inlined in JSX',
   )
   assert.ok(
     rowSrc.includes("{isAsk ? t(locale, 'chat.askTrace') : message.toolName}"),
@@ -3030,24 +3036,41 @@ console.log('PASS no unlinked tray (artifact rendering only via MessageBubble ca
   // -- (9) No new dependencies, no i18n edit in this slice ------------------
   const imports = rows.slice(0, rows.indexOf('function firstLine'))
   const importLines = imports.trim().split('\n').filter((l) => l.startsWith('import '))
-  // Baseline is exactly the three pre-existing runtime imports (react, settings,
-  // i18n) plus ONE type-only import for the trace taxonomy. A fourth runtime
-  // import would be a new dependency, so type-only imports are excluded from
-  // the runtime count.
-  const runtimeLines = importLines.filter((l) => !l.startsWith('import type '))
-  assert.equal(runtimeLines.length, 3, 'no new runtime dependency (react + settings + i18n only)')
-  assert.equal(importLines.length, 4, 'exactly one type-only import added, for the trace taxonomy')
+  // QA-1028 #5 added the plugin badge, which resolves its label through the
+  // renderer's OWN locale helpers (`i18n/localizedText`, `plugins/pluginLocaleText`)
+  // — two pure, already-shipped renderer modules, no new npm dependency. The
+  // allowed module set is therefore the original three plus exactly those two
+  // (and the type-only session import). Module specifiers are compared, not
+  // import lines, so a multi-line named import cannot slip past unnoticed.
   assert.equal(
-    runtimeLines.filter((l) => !/from '(?:react|\.\.\/state\/SettingsContext|\.\.\/i18n\/i18n)'/.test(l)).length,
-    0,
-    'no import from any module outside the pre-existing three',
+    importLines.filter((l) => !l.startsWith('import type ')).length,
+    5,
+    'runtime imports = react + settings + i18n + the two renderer locale helpers',
+  )
+  assert.equal(importLines.length, 6, 'exactly one type-only import added, for the trace taxonomy')
+  const ALLOWED_MODULES = [
+    'react',
+    '../state/SettingsContext',
+    '../i18n/i18n',
+    '../i18n/localizedText',
+    '../plugins/pluginLocaleText',
+    '../types/session',
+  ]
+  const specifiers = [...imports.matchAll(/from\s+'([^']+)'/g)].map((m) => m[1])
+  assert.ok(specifiers.length >= 6, 'the module specifier scan must find every import')
+  assert.deepEqual(
+    specifiers.filter((s) => !ALLOWED_MODULES.includes(s)),
+    [],
+    'no import from any module outside the allowed renderer-local set',
   )
   assert.ok(imports.includes("from '../i18n/i18n'"), 'i18n import unchanged')
   assert.ok(imports.includes("from '../state/SettingsContext'"), 'settings import unchanged')
   assert.ok(imports.includes('import type { Message, TraceCategory }'), 'trace types come from the renderer session types')
   assert.ok(/from 'react'/.test(imports), 'react import unchanged (still the only runtime dep)')
   assert.equal(
-    /\buse[A-Z]\w*\(/.test(rows.replace(/useState|useEffect|useRef|useSettings/g, '')),
+    /\buse[A-Z]\w*\(/.test(
+      rows.replace(/useState|useEffect|useRef|useSettings|useSyncExternalStore/g, ''),
+    ),
     false,
     'no additional hooks abstraction introduced',
   )

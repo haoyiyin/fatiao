@@ -2,7 +2,7 @@ import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { readFileSync } from 'fs'
 import { dirname, join } from 'path'
-import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema } from '@fatiao/shared'
+import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema, heldReplyIsSilent, isSilentReplyText } from '@fatiao/shared'
 import type { PermissionConfig } from '@fatiao/shared'
 import { MountsSchema, normalizeMounts } from './agent/mounts'
 import { run } from './agent/host'
@@ -229,21 +229,18 @@ function runNoticeTitle(sessionId: string, fallbackGoal: string): string {
 }
 
 /**
- * #183 — proactive's silence sentinel. The pack side owns the SAME literal
- * (`resources/plugins/proactive/backend.js`, which cannot import shared or this
- * module): it answers exactly `SILENT` when there is nothing worth interrupting
- * for. `resources/plugins/proactive/backend.selfcheck.mjs` pins the two together;
- * do not change this string without changing the pack.
+ * #183 — proactive's silence sentinel. The literal lives in ONE place
+ * (`@fatiao/shared` → `SILENT_REPLY_MARKER`) and the predicate in ONE place
+ * (`isSilentReplyText`), because TWO paths must agree: the projection drops such a
+ * row on reload, and the live event path (below) must drop it before the renderer
+ * ever sees it. The proactive pack cannot import shared (plain JS over the
+ * bridge), so it hardcodes the same literal and both selfchecks compare them.
  */
-const SILENT_REPLY_MARKER = 'SILENT'
-
-/** The pack slug whose silent reply suppresses the OS notice (#183). */
 const PROACTIVE_CALLER_SLUG = 'proactive'
 
-/** True when this run produced nothing worth a system notification. */
+/** True when this run produced nothing worth painting or notifying about. */
 function isSilentRunReply(text: string | undefined): boolean {
-  const t = typeof text === 'string' ? text.trim() : ''
-  return t === '' || t === SILENT_REPLY_MARKER
+  return isSilentReplyText(text)
 }
 
 /** Last assistant text of THIS run (ring buffer is per session, hence runId). */
@@ -471,8 +468,42 @@ export function registerAgentIpc(
     if (onRunBegun) onRunBegun()
 
     const win = getMainWindow()
+    /**
+     * QA-1028 #4 — the LIVE half of the silent drop.
+     *
+     * A proactive run answers exactly `SILENT` when it decided not to disturb the
+     * user. The projection drops that row on reload (`sessionProjection`), but the
+     * live path used to send it anyway, so the row stayed on screen until the
+     * session was re-projected — the user's 「SILENT 直接输出到主会话里」.
+     *
+     * The decision is only knowable once the WHOLE text exists, and holding just
+     * the final delta would still flash the earlier `SIL|ENT` chunks. So for the
+     * proactive caller the assistant text is buffered and judged ONCE at the
+     * terminal event: silent ⇒ not one event is emitted (and the ring buffer the
+     * reattach/reload path reads stays empty too, so live and reload agree);
+     * otherwise the buffered events are replayed verbatim, deltaSeq and all.
+     *
+     * ponytail: a proactive message therefore arrives in one burst instead of
+     * streaming. It is 1-3 sentences and it interrupts nobody, so that trade is
+     * free; upgrade to a "first token decides" heuristic only if a longer
+     * proactive message ever needs to type itself out.
+     *
+     * Scoped to the proactive caller: an ordinary run that ends with no assistant
+     * text keeps its behaviour (the notice below still fires).
+     */
+    const holdSilentReply = callerSlug === PROACTIVE_CALLER_SLUG
+    const heldReply: AgentEvent[] = []
+    const flushHeldReply = () => {
+      if (heldReply.length === 0) return
+      const events = heldReply.splice(0, heldReply.length)
+      // The decision itself lives in @fatiao/shared (`heldReplyIsSilent`) so this
+      // path and the reload projection cannot disagree about what "said nothing"
+      // means — and so a plain-node gate can drive it.
+      if (heldReplyIsSilent(events)) return
+      for (const e of events) pushEvent(e)
+    }
     // Only buffer + push live events for this runId (stale async no-ops)
-    const emit = (event: AgentEvent) => {
+    const pushEvent = (event: AgentEvent) => {
       if (!runRegistry.pushEvent(sessionId, event)) return
       // Terminal events deliberately do NOT touch todo-state.json: the todo pack
       // owns that file (writes it on every tool call, re-reads it with its own
@@ -574,9 +605,32 @@ export function registerAgentIpc(
               // still the user's only signal that the job died.
               silent: ok && callerSlug === PROACTIVE_CALLER_SLUG && isSilentRunReply(lastAssistantText(sessionId, handle.runId)),
             })
+            .then((r) => {
+              // QA-1028 #6: surface the notifier's verdict — `delivered:false` /
+              // `degraded:true` is exactly what "后台跑完没通知" looks like in a log.
+              if (r && (r.notified === false || r.degraded === true || r.delivered === false)) {
+                console.warn('[notice] run done notice', JSON.stringify(r))
+              }
+            })
             .catch(() => {})
         }
       }
+    }
+
+    /**
+     * The single LIVE emission gate for this run (every producer — inproc, the
+     * sandboxed worker forwarder, steps/mock — funnels through here, which is why
+     * the silent hold lives here and not in each producer).
+     */
+    const emit = (event: AgentEvent) => {
+      if (holdSilentReply) {
+        if (event.kind === 'assistant_text') {
+          heldReply.push(event)
+          return
+        }
+        if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') flushHeldReply()
+      }
+      pushEvent(event)
     }
 
     // Slice 1: the DIRECT initial user_message is the canonical turn #1 of the run.

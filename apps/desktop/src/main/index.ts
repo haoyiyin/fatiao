@@ -364,6 +364,9 @@ const PACKAGED_E2E_ENTRIES: Record<string, string> = {
   // Kept so the packaged smoke can also drive an already-existing entry; harmless in the product
   // because it is only reachable through this opt-in variable.
   rendererClicksE2e: './rendererClicksE2e',
+  // QA-1028 #6: packaged probe for the macOS background-run notice. Drives the
+  // PRODUCT's notifier so `notified/delivered/degraded` is its own verdict.
+  noticeE2e: './noticeE2e',
 }
 
 /** `undefined` when unset; the allowlisted relative bundle name, or `null` for an unknown value. */

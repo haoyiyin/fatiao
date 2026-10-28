@@ -52,7 +52,7 @@ const makeBundle = ({ withPlist = true } = {}) => {
   return { root, appPath }
 }
 
-function makeExec({ throwOnSign = false, failOnSign = false } = {}) {
+function makeExec({ throwOnSign = false, failOnSign = false, failOnVerify = false } = {}) {
   const calls = []
   const warn = []
   const run = (cmd, args) => {
@@ -63,6 +63,9 @@ function makeExec({ throwOnSign = false, failOnSign = false } = {}) {
     }
     if (cmd === 'codesign' && args.includes('-dv')) {
       return { status: 0, stdout: '', stderr: 'Executable=/x Identifier=Electron Signature=adhoc' }
+    }
+    if (cmd === 'codesign' && args.includes('--verify')) {
+      if (failOnVerify) return { status: 1, stdout: '', stderr: 'invalid signature (code or signature have been modified)' }
     }
     return { status: 0, stdout: '', stderr: '' }
   }
@@ -78,6 +81,7 @@ function makeExec({ throwOnSign = false, failOnSign = false } = {}) {
 
 const signCalls = (calls) => calls.filter((c) => c.cmd === 'codesign' && c.args.includes('--sign'))
 const dvCalls = (calls) => calls.filter((c) => c.cmd === 'codesign' && c.args.includes('-dv'))
+const verifyCalls = (calls) => calls.filter((c) => c.cmd === 'codesign' && c.args.includes('--verify'))
 
 try {
   // ── ① darwin：签，argv 顺序钉死 ─────────────────────────────────────────
@@ -107,6 +111,31 @@ try {
       firstDvIdx !== -1 && firstDvIdx < firstSignIdx && lastDvIdx > firstSignIdx,
       JSON.stringify({ firstDvIdx, firstSignIdx, lastDvIdx }),
     )
+    // QA-1028 §5：签完必须自证。Electron 44 的 macOS 通知走 UNUserNotificationCenter，
+    // d.ts 写明 Notification.getHistory()「requires the application to be code-signed」，
+    // 而 `--deep` + ad-hoc 正是可能产出「验不过的签名」的组合。构建日志里必须有这条。
+    const verifies = verifyCalls(calls)
+    check(
+      'darwin: the fresh signature is verified with codesign --verify --strict',
+      verifies.length === 1 && verifies[0].args.join('\u0000') === ['--verify', '--strict', '--verbose=2', appPath].join('\u0000'),
+      JSON.stringify(verifies.map((c) => c.args)),
+    )
+    const verifyIdx = calls.findIndex((c) => c.cmd === 'codesign' && c.args.includes('--verify'))
+    check('darwin: the verify step runs AFTER signing, never before', verifyIdx > firstSignIdx, JSON.stringify({ firstSignIdx, verifyIdx }))
+  }
+
+  // ── ①b 签完验不过 ⇒ 只 warn，构建继续（坏的包也比没包好）─────────────
+  {
+    const { root } = makeBundle()
+    const { calls, ctx } = makeExec({ failOnVerify: true })
+    let threw = null
+    try {
+      await afterPack(ctx({ root }))
+    } catch (err) {
+      threw = err
+    }
+    check('darwin: a signature that fails verification does not fail the build', threw === null, threw)
+    check('darwin: a broken seal is still reported once (verify runs exactly once)', verifyCalls(calls).length === 1, JSON.stringify(verifyCalls(calls).map((c) => c.args)))
   }
 
   // ── ② Info.plist 未定稿 ⇒ 绝不签（顺序就是语义）────────────────────────
@@ -137,6 +166,11 @@ try {
       'darwin: a failed codesign skips the after-diagnostic (no misleading log line)',
       dvCalls(calls).length === 1,
       JSON.stringify(dvCalls(calls)),
+    )
+    check(
+      'darwin: an unsigned bundle is not verified (nothing to verify)',
+      verifyCalls(calls).length === 0,
+      JSON.stringify(verifyCalls(calls).map((c) => c.args)),
     )
   }
   {
