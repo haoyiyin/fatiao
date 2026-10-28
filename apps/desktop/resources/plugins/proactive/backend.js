@@ -55,11 +55,14 @@ export const FIRST_TICK_DELAY_MS = 60 * 1000
 export const INTERVAL_CHOICES_MINUTES = [30, 60, 120, 240]
 /** The two local fact sources, in `state.seen` / `delta` order (QA-1028 §3). */
 export const SOURCE_NAMES = ['sessions', 'artifacts']
-/** options.json key per source — the mapping IS the "option is read" proof. */
-export const SOURCE_OPTION_KEYS = {
-  sessions: 'watchSessions',
-  artifacts: 'watchArtifacts',
-}
+/**
+ * QA-1028 #3b (user round 2): both sources are ALWAYS on. They were per-source
+ * switches on the settings page, and the user asked for them gone — a pack whose
+ * whole point is "watch my local activity" should not offer to watch nothing.
+ * `sources` stays in the config shape because `readFacts`/`detectDelta` take it,
+ * but nothing can turn a source off any more.
+ */
+export const SOURCE_ALWAYS_ON = Object.freeze({ sessions: true, artifacts: true })
 /**
  * The silence sentinel. MUST stay byte-identical to
  * `packages/shared/src/sessionProjection.ts#SILENT_REPLY_MARKER` (the pack cannot
@@ -120,7 +123,7 @@ function isWorkerSeat() {
 export function defaultPackConfig() {
   return {
     intervalMs: TICK_INTERVAL_MS,
-    sources: { sessions: true, artifacts: true },
+    sources: { ...SOURCE_ALWAYS_ON },
     quietHours: '',
   }
 }
@@ -135,10 +138,9 @@ export function normalizePackConfig(raw) {
   // a timer.
   const minutes = Number(o.interval)
   if (INTERVAL_CHOICES_MINUTES.includes(minutes)) base.intervalMs = minutes * 60 * 1000
-  for (const name of SOURCE_NAMES) {
-    const value = o[SOURCE_OPTION_KEYS[name]]
-    if (typeof value === 'boolean') base.sources[name] = value
-  }
+  // QA-1028 #3b: the sources are not configurable any more — a stale
+  // `watchSessions:false` left in an old config.json must not silence the pack.
+  base.sources = { ...SOURCE_ALWAYS_ON }
   if (typeof o.quietHours === 'string') base.quietHours = o.quietHours.trim()
   return base
 }

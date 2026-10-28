@@ -8,25 +8,9 @@
       "required": false,
       "default": "60",
       "choices": ["30", "60", "120", "240"],
-      "description": "每隔多久看一眼本地有没有新变化，单位是分钟。没事发生的那一拍不花任何模型调用。 / How often to look for local activity, in minutes. A beat with nothing new spends no model call."
-    },
-    {
-      "key": "watchSessions",
-      "label": "监听会话",
-      "labelEn": "Watch sessions",
-      "type": "boolean",
-      "required": false,
-      "default": true,
-      "description": "会话列表里出现新会话，或已有会话的标题 / 首条消息时间发生变化时，算一次变化。 / Counts as a change when the chat list gains a conversation, or an existing one's title or first-message time moves."
-    },
-    {
-      "key": "watchArtifacts",
-      "label": "监听产物",
-      "labelEn": "Watch artifacts",
-      "type": "boolean",
-      "required": false,
-      "default": true,
-      "description": "有新产物落盘，或已有产物被改动（标题 / 内容更新）时，算一次变化。 / Counts as a change when an artifact is created, or an existing one is edited (title or content)."
+      "choiceLabels": ["30 分钟", "1 小时", "2 小时", "4 小时"],
+      "choiceLabelsEn": ["30 minutes", "1 hour", "2 hours", "4 hours"],
+      "description": "每隔多久看一眼本地有没有新变化。没事发生的那一拍不花任何模型调用。 / How often to look for local activity. A beat with nothing new spends no model call."
     },
     {
       "key": "quietHours",

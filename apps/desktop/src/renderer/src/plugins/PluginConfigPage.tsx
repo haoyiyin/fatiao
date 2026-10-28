@@ -25,11 +25,30 @@ interface PluginOption {
   required?: boolean
   default?: string | number | boolean
   choices?: string[]
+  /**
+   * Presentation-only text for `choices[i]` (zh / en). The stored value stays the
+   * raw choice, so a pack can show "1 小时" while the pack parses `"60"`.
+   */
+  choiceLabels?: string[]
+  choiceLabelsEn?: string[]
   labelEn?: string
   ui?: string
 }
 
 type PluginConfig = Record<string, string | number | boolean>
+
+/**
+ * One fixed column for every option's control. Without it each row's control
+ * sizes to itself and the right edge comes out ragged; the width fits the
+ * widest control we ship (the quiet-hours switch + two time pickers).
+ */
+const CONTROL_COLUMN: CSSProperties = {
+  flex: '0 0 auto',
+  width: 300,
+  display: 'flex',
+  justifyContent: 'flex-end',
+  alignItems: 'center',
+}
 
 interface PluginDetail {
   pluginId: string
@@ -55,6 +74,22 @@ const SEAT_LABEL: Record<string, MessageKey> = {
 }
 
 const api = (): Window['api'] => (window as unknown as Window).api
+
+/**
+ * `choices` + optional `choiceLabels`/`choiceLabelsEn` → antd options. The value
+ * stays the raw choice (`"60"`): the pack's parser only understands that, so the
+ * label is presentation only. A pack that ships no labels keeps "60".
+ */
+function selectOptions(
+  opt: PluginOption,
+  locale: string,
+): Array<{ label: string; value: string }> {
+  const choices = opt.choices ?? []
+  return choices.map((c, i) => ({
+    value: c,
+    label: pickLocalizedText(locale, opt.choiceLabels?.[i], opt.choiceLabelsEn?.[i]) || c,
+  }))
+}
 
 // ── QA-1028 §3: the quiet-hours control ────────────────────────────────────
 //
@@ -84,12 +119,12 @@ export function parseQuietWindow(value: unknown): { start: string; end: string }
   return { start: `${pad2(sh)}:${pad2(sm)}`, end: `${pad2(eh)}:${pad2(em)}` }
 }
 
-/** The two time fields → the stored string. The `-` IS the pack's format. */
+/** The two halves → the stored string. The `-` IS the pack's format. */
 export function formatQuietWindow(start: string, end: string): string {
   return `${start}-${end}`
 }
 
-/** Default window the switch turns on with (the user's own example). */
+/** The window a switch-on starts from. */
 export const QUIET_HOURS_PRESET = '22:00-08:00'
 
 const TIME_FIELD_STYLE: CSSProperties = {
@@ -100,15 +135,21 @@ const TIME_FIELD_STYLE: CSSProperties = {
   color: 'inherit',
   font: 'inherit',
   fontSize: 13,
+  // QA-1028 §3b: a native time input clips its own glyphs below ~111px on Linux
+  // (it reports scrollWidth == clientWidth, so nothing detects the clipping).
+  width: 112,
 }
 
 /**
  * `ui: 'quiet-hours'` renderer. Three states, none of them lossy:
- *   · empty        → switch off, fields show the preset (greyed), nothing stored
+ *   · empty        → switch off, fields show the default window (greyed), nothing stored
  *   · parseable    → switch on, fields editable, every edit rewrites the string
  *   · unparseable  → plain text field holding the user's exact text
  * The last one exists because the pack's format is only OUR format: a value typed
  * by hand (or written by an older build) must never be silently replaced.
+ *
+ * No preset button: the switch already opens with a sensible window, so a button
+ * that rewrites the same two fields was one more control for no extra power.
  */
 function QuietHoursField({
   raw,
@@ -126,7 +167,7 @@ function QuietHoursField({
   const end = stored?.end ?? preset.end
   const on = !!stored
   return (
-    <Space size={8} wrap align="center">
+    <Space size={6} align="center">
       <Switch
         checked={on}
         aria-label="quiet-hours"
@@ -151,9 +192,6 @@ function QuietHoursField({
         aria-label="quiet-hours-end"
         onChange={(e) => onChange(formatQuietWindow(start, e.target.value || end))}
       />
-      <Button size="small" type="text" onClick={() => onChange(QUIET_HOURS_PRESET)}>
-        {QUIET_HOURS_PRESET}
-      </Button>
     </Space>
   )
 }
@@ -428,66 +466,87 @@ export default function PluginConfigPage({
                 </Space>
               </div>
             ) : null}
-            {!hasConfigSeat && detail?.options.map((opt) => (
-              <div key={opt.key}>
-                <div style={{ marginBottom: 4 }}>
-                  <Text>
-                    {pickLocalizedText(locale, opt.label, opt.labelEn)}
-                    {opt.required ? ' *' : ''}
-                  </Text>
-                </div>
-                {opt.type === 'password' ? (
-                  <Input.Password
-                    value={String(values[opt.key] ?? '')}
-                    onChange={(e) => setVal(opt.key, e.target.value)}
-                    autoComplete="off"
-                  />
-                ) : opt.type === 'number' ? (
-                  <InputNumber
-                    style={{ width: '100%' }}
-                    value={typeof values[opt.key] === 'number' ? (values[opt.key] as number) : undefined}
-                    onChange={(n) => setVal(opt.key, typeof n === 'number' ? n : 0)}
-                  />
-                ) : opt.type === 'boolean' ? (
-                  <Switch
-                    checked={values[opt.key] === true}
-                    onChange={(on) => setVal(opt.key, on)}
-                  />
-                ) : opt.type === 'select' ? (
-                  <Select
-                    style={{ width: '100%' }}
-                    options={(opt.choices ?? []).map((c) => ({ label: c, value: c }))}
-                    value={typeof values[opt.key] === 'string' && values[opt.key] !== '' ? String(values[opt.key]) : undefined}
-                    onChange={(v) => setVal(opt.key, String(v))}
-                  />
-                ) : opt.ui === 'quiet-hours' ? (
-                  <QuietHoursField
-                    raw={String(values[opt.key] ?? '')}
-                    onChange={(v) => setVal(opt.key, v)}
-                  />
-                ) : (
-                  opt.ui === 'textarea' ? (
-                    <Input.TextArea
-                      value={String(values[opt.key] ?? '')}
-                      onChange={(e) => setVal(opt.key, e.target.value)}
-                      autoSize={{ minRows: 8, maxRows: 20 }}
-                    />
-                  ) : (
-                    <Input
-                      value={String(values[opt.key] ?? '')}
-                      onChange={(e) => setVal(opt.key, e.target.value)}
-                    />
-                  )
-                )}
-                {opt.description ? (
-                  <div>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      {opt.description}
+            {!hasConfigSeat && detail?.options.map((opt) => {
+              // QA-1028 §3b (user round 2): a label stacked above a full-width
+              // control left a column of unrelated widths — the select spanned
+              // the page for a value like "60". One row per option: label +
+              // description left, control in a fixed-width column so every row's
+              // control shares one left AND right edge (a ragged control column
+              // reads as broken, not as a settings list).
+              const label = pickLocalizedText(locale, opt.label, opt.labelEn)
+              return (
+                <div
+                  key={opt.key}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    justifyContent: 'space-between',
+                    gap: 24,
+                    padding: '2px 0',
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: '1 1 auto' }}>
+                    <Text>
+                      {label}
+                      {opt.required ? ' *' : ''}
                     </Text>
+                    {opt.description ? (
+                      <div style={{ marginTop: 2 }}>
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          {opt.description}
+                        </Text>
+                      </div>
+                    ) : null}
                   </div>
-                ) : null}
-              </div>
-            ))}
+                  <div style={CONTROL_COLUMN}>
+                    {opt.type === 'password' ? (
+                      <Input.Password
+                        style={{ width: 240 }}
+                        value={String(values[opt.key] ?? '')}
+                        onChange={(e) => setVal(opt.key, e.target.value)}
+                        autoComplete="off"
+                      />
+                    ) : opt.type === 'number' ? (
+                      <InputNumber
+                        style={{ width: 120 }}
+                        value={typeof values[opt.key] === 'number' ? (values[opt.key] as number) : undefined}
+                        onChange={(n) => setVal(opt.key, typeof n === 'number' ? n : 0)}
+                      />
+                    ) : opt.type === 'boolean' ? (
+                      <Switch
+                        checked={values[opt.key] === true}
+                        onChange={(on) => setVal(opt.key, on)}
+                      />
+                    ) : opt.type === 'select' ? (
+                      <Select
+                        style={{ width: 128 }}
+                        options={selectOptions(opt, locale)}
+                        value={typeof values[opt.key] === 'string' && values[opt.key] !== '' ? String(values[opt.key]) : undefined}
+                        onChange={(v) => setVal(opt.key, String(v))}
+                      />
+                    ) : opt.ui === 'quiet-hours' ? (
+                      <QuietHoursField
+                        raw={String(values[opt.key] ?? '')}
+                        onChange={(v) => setVal(opt.key, v)}
+                      />
+                    ) : opt.ui === 'textarea' ? (
+                      <Input.TextArea
+                        style={{ width: 320 }}
+                        value={String(values[opt.key] ?? '')}
+                        onChange={(e) => setVal(opt.key, e.target.value)}
+                        autoSize={{ minRows: 8, maxRows: 20 }}
+                      />
+                    ) : (
+                      <Input
+                        style={{ width: 240 }}
+                        value={String(values[opt.key] ?? '')}
+                        onChange={(e) => setVal(opt.key, e.target.value)}
+                      />
+                    )}
+                  </div>
+                </div>
+              )
+            })}
           </Space>          {detail?.slug ? (
             <HostSlotOutlet name="plugin.config" opts={{ filterId: detail.slug }} />
           ) : null}

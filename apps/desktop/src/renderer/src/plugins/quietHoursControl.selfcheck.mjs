@@ -205,17 +205,25 @@ const saveButton = () => [...container.querySelectorAll('button')].find((b) => /
   check('(1e) the shipped preset is itself a valid window', !!parseQuietWindow(QUIET_HOURS_PRESET), QUIET_HOURS_PRESET)
 }
 
-// ── (2) a stored window renders as two time fields + the preset ────────────
+// ── (2) a stored window renders as two time fields, and nothing else ───────
+// QA-1028 §3b (user round 2): the preset chip was removed — the switch plus two
+// pickers IS the control, and a third button that overwrites the user's own hours
+// was noise. So the gate now pins the ABSENCE of it.
 {
   const page = await mount('22:00-08:00')
   const times = page.times()
   const values = times.map((i) => i.value)
   const preset = buttonByText(QUIET_HOURS_PRESET)
+  const buttons = [...container.querySelectorAll('button')].map(textOf).filter(Boolean)
   const shown = page.text()
   page.stop()
   check('(2) a stored window paints exactly two time fields', times.length === 2, `fields=${times.length}`)
   check('(2b) ... carrying the stored ends', values[0] === '22:00' && values[1] === '08:00', values.join('…'))
-  check('(2c) the preset is offered as a one-click button', !!preset, `text=${shown.slice(0, 40)}`)
+  check(
+    '(2c) no preset chip — the user\'s own window is not overwritten by a one-click button',
+    !preset,
+    `buttons=${JSON.stringify(buttons)} text=${shown.slice(0, 40)}`,
+  )
 }
 
 // ── (3) an unparseable value degrades, it is never replaced ────────────────

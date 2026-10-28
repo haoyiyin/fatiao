@@ -343,11 +343,15 @@ async function main() {
     assert.ok(call.args.goal.includes('s-new'), 'goal must name the concrete session')
     assert.ok(call.args.goal.length <= backend.MAX_GOAL_CHARS)
   })
-  check('readFacts watches sessions + artifacts only (QA-1028 #3)', () => {
+  check('readFacts watches sessions + artifacts, both always on (QA-1028 #3/#3b)', () => {
     const facts = backend.readFacts(rootA)
     assert.deepEqual(Object.keys(facts).sort(), ['artifacts', 'sessions'])
     assert.deepEqual(backend.SOURCE_NAMES, ['sessions', 'artifacts'])
-    assert.deepEqual(Object.keys(backend.SOURCE_OPTION_KEYS).sort(), ['artifacts', 'sessions'])
+    // #3b: the per-source switches were removed from the settings page, so the
+    // sources are a frozen constant — no config value can turn one off.
+    assert.deepEqual(backend.SOURCE_ALWAYS_ON, { sessions: true, artifacts: true })
+    assert.equal(Object.isFrozen(backend.SOURCE_ALWAYS_ON), true, 'the source set must not be mutable by a caller')
+    assert.equal(backend.SOURCE_OPTION_KEYS, undefined, 'the per-source option keys are gone')
   })
   check('a scheduled job run / an approval row is NOT a delta (not a source any more)', () => {
     const root = track(makeRoot())
@@ -719,7 +723,9 @@ async function main() {
     cfg.register(goodCfg)
     assert.deepEqual(await cfg.readPackConfig(), {
       intervalMs: 14_400_000,
-      sources: { sessions: true, artifacts: false },
+      // QA-1028 #3b: a stale `watchArtifacts:false` from an older config must be
+      // IGNORED — the sources are not configurable, so both stay on.
+      sources: { sessions: true, artifacts: true },
       quietHours: '23:00-08:00',
     })
   })
@@ -747,20 +753,21 @@ async function main() {
     mod.stopTick()
     assert.equal(liveIntervals().length, before)
   })
-  await checkAsync('a source switched off on the settings page contributes no delta rows', async () => {
+  await checkAsync('a source can no longer be switched off — both always contribute (QA-1028 #3b)', async () => {
     const mod = await freshBackend()
     const root = track(makeRoot())
+    // The old config shape is deliberately hostile: watchArtifacts:false.
     const bridge = makeBridge({ dataRoot: root, config: { watchArtifacts: false } })
     mod.register(bridge)
     bridge.services.get('setDataRoot')({ root })
     clock.now += 1_000
     await mod.tick(clock.now) // baseline
-    appendArtifact(root, { id: 'a-ignored', title: 'Ignored', updatedAt: clock.now + 1 })
+    appendArtifact(root, { id: 'a-still-watched', title: 'Still watched', updatedAt: clock.now + 1 })
     clock.now += 1_000
     const res = await mod.tick(clock.now)
-    assert.equal(res.status, 'silent-no-delta', 'an unwatched source must not dispatch')
-    assert.equal(bridge.calls.length, 0)
-    assert.equal(readStateFile(root).seen.artifactsMaxAt, 0, 'an unwatched source keeps its old watermark')
+    assert.notEqual(res.status, 'silent-no-delta', 'a removed switch must not silence the pack')
+    assert.equal(bridge.calls.length, 1, 'the artifact delta must dispatch exactly one run')
+    assert.ok(readStateFile(root).seen.artifactsMaxAt > 0, 'the watched source advances its watermark')
   })
   await checkAsync('quiet hours record rule:quiet-hours and leave the delta for after the window', async () => {
     const mod = await freshBackend()

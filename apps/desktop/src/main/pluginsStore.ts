@@ -50,6 +50,9 @@ export type PluginOption = {
   required?: boolean
   default?: string | number | boolean
   choices?: string[]
+  /** Presentation-only text for `choices[i]` (zh / en). Values stay raw. */
+  choiceLabels?: string[]
+  choiceLabelsEn?: string[]
   labelEn?: string
   ui?: string
 }
@@ -390,6 +393,8 @@ export function validateOptionsJson(options: unknown): {
       return { ok: false, message: 'choices are only allowed for select options' }
     }
     let choices: string[] | undefined
+    let choiceLabels: string[] | undefined
+    let choiceLabelsEn: string[] | undefined
     if (type === 'select') {
       if (!Array.isArray(o.choices)) {
         return { ok: false, message: 'select option requires choices' }
@@ -408,6 +413,22 @@ export function validateOptionsJson(options: unknown): {
         }
         seenChoice.add(c)
         choices.push(c)
+      }
+      // Optional display labels, one per choice. Presentation only: a pack that
+      // ships them gets a human label ("1 小时") while the stored value stays the
+      // raw choice ("60"); a mismatched length is a manifest bug, not a reason to
+      // reject the pack.
+      for (const [field, target] of [
+        ['choiceLabels', 'zh'],
+        ['choiceLabelsEn', 'en'],
+      ] as const) {
+        const raw = o[field]
+        if (raw === undefined) continue
+        if (!Array.isArray(raw) || raw.length !== choices.length || raw.some((x) => typeof x !== 'string')) {
+          return { ok: false, message: `select option ${field} must be ${choices.length} strings (one per choice)` }
+        }
+        if (target === 'zh') choiceLabels = raw as string[]
+        else choiceLabelsEn = raw as string[]
       }
     }
     if (o.default !== undefined) {
@@ -439,6 +460,8 @@ export function validateOptionsJson(options: unknown): {
     if (typeof o.required === 'boolean') item.required = o.required
     if (o.default !== undefined) item.default = o.default as string | number | boolean
     if (choices !== undefined) item.choices = choices
+    if (choiceLabels !== undefined) item.choiceLabels = choiceLabels
+    if (choiceLabelsEn !== undefined) item.choiceLabelsEn = choiceLabelsEn
     if (typeof o.ui === 'string') item.ui = o.ui
     out.push(item)
   }

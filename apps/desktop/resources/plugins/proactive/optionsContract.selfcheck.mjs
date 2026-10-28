@@ -141,7 +141,9 @@ function makeBridge({ dataRoot, config } = {}) {
   return bridge
 }
 
-const OPTION_KEYS = ['interval', 'watchSessions', 'watchArtifacts', 'quietHours']
+// QA-1028 #3b (user round 2): the two per-source switches were removed from the
+// settings page — the pack always watches sessions + artifacts.
+const OPTION_KEYS = ['interval', 'quietHours']
 
 /** register() only adopts a data root once, so every case pins its own. */
 async function mount(backend, root, config) {
@@ -160,9 +162,9 @@ async function main() {
   const defaults = backend.normalizePackConfig({})
 
   // ── 1. every shipped option is read by the backend ──
-  check('options.json ships exactly three groups (four keys: two sources, no master switch)', () => {
+  check('options.json ships exactly the two real knobs (cadence + quiet hours)', () => {
     assert.deepEqual(options.map((o) => o.key), OPTION_KEYS)
-    assert.equal(options.filter((o) => o.type === 'boolean').length, 2, 'sources are sessions + artifacts only (QA-1028 #3)')
+    assert.equal(options.filter((o) => o.type === 'boolean').length, 0, 'no per-source switches any more (QA-1028 #3b)')
   })
   for (const opt of options) {
     check(`option "${opt.key}" is read by backend.js (literal present in source)`, () => {
@@ -176,13 +178,14 @@ async function main() {
     assert.equal(defaults.intervalMs, backend.TICK_INTERVAL_MS)
     assert.deepEqual(byKey.get('interval').choices, ['30', '60', '120', '240'])
   })
-  for (const [name, key] of Object.entries(backend.SOURCE_OPTION_KEYS)) {
-    check(`${key} default = backend default for source ${name}`, () => {
-      assert.equal(byKey.get(key).type, 'boolean')
-      assert.equal(byKey.get(key).default, defaults.sources[name])
-      assert.equal(defaults.sources[name], true, 'both sources default to watching')
-    })
-  }
+  check('no source switch is shipped, and both sources are always on', () => {
+    assert.equal(backend.SOURCE_OPTION_KEYS, undefined, 'the per-source option keys are gone')
+    assert.deepEqual(defaults.sources, { sessions: true, artifacts: true })
+    assert.equal(Object.isFrozen(backend.SOURCE_ALWAYS_ON), true)
+    for (const gone of ['watchSessions', 'watchArtifacts']) {
+      assert.equal(byKey.has(gone), false, `${gone} still shipped in options.json`)
+    }
+  })
   check('the dropped sources (jobs / approvals) have no option left anywhere', () => {
     assert.deepEqual(Object.keys(defaults.sources).sort(), ['artifacts', 'sessions'])
     assert.deepEqual(backend.SOURCE_NAMES, ['sessions', 'artifacts'])
@@ -224,8 +227,9 @@ async function main() {
     assert.equal(backend.normalizePackConfig({ interval: '120' }).intervalMs, 7_200_000)
     assert.equal(backend.normalizePackConfig({ interval: '30' }).intervalMs, 1_800_000)
     assert.equal(backend.normalizePackConfig({ interval: '240' }).intervalMs, 14_400_000)
-    assert.equal(backend.normalizePackConfig({ watchSessions: false }).sources.sessions, false)
-    assert.equal(backend.normalizePackConfig({ watchArtifacts: false }).sources.artifacts, false)
+    // QA-1028 #3b: a legacy switch value cannot silence a source any more.
+    assert.equal(backend.normalizePackConfig({ watchSessions: false }).sources.sessions, true)
+    assert.equal(backend.normalizePackConfig({ watchArtifacts: false }).sources.artifacts, true)
     // A legacy config.json on an upgraded install may still carry these booleans:
     // they are ignored, and must not resurrect a source that is gone.
     const legacy = backend.normalizePackConfig({ watchJobs: false, watchApprovals: false })
@@ -236,7 +240,8 @@ async function main() {
   check('normalizePackConfig: a partial config keeps the other defaults', () => {
     const cfg = backend.normalizePackConfig({ interval: '30', watchArtifacts: false })
     assert.equal(cfg.intervalMs, 1_800_000)
-    assert.equal(cfg.sources.artifacts, false)
+    // QA-1028 #3b: the source switches are gone, so a legacy `false` is ignored.
+    assert.equal(cfg.sources.artifacts, true)
     assert.equal(cfg.sources.sessions, true)
     assert.equal(cfg.quietHours, '')
   })
@@ -276,43 +281,27 @@ async function main() {
   })
 
   // ── 5. a disabled source is silent AND does not replay on re-enable ──
-  await checkAsync('watchArtifacts:false leaves the artifact watermark untouched, re-enable is silent-no-delta', async () => {
+  // QA-1028 #3b: the settings page no longer offers per-source switches, so the
+  // "a source is off" cases that used to live here are gone with the feature.
+  // What must hold instead: a stale `watchArtifacts:false` in an old config.json
+  // cannot silence an artifact delta, and the baseline always watermarks both.
+  await checkAsync('a legacy watchArtifacts:false cannot silence the artifact source', async () => {
     const root = makeRoot()
     const bridge = await mount(backend, root, { watchArtifacts: false })
 
     const first = await backend.tick(at(10, 0))
     assert.equal(first.status, 'baseline')
     const afterBaseline = JSON.parse(readFileSync(join(root, 'agent', 'plugins', 'proactive', 'data', 'state.json'), 'utf-8'))
-    assert.equal(afterBaseline.seen.artifactsMaxAt, 0, 'a disabled source must not be watermarked by the baseline')
-    assert.equal(afterBaseline.seen.sessionsMaxAt, 1_000, 'the still-watched source IS watermarked')
+    assert.equal(afterBaseline.seen.artifactsMaxAt, 1_000, 'both sources are watermarked by the baseline now')
+    assert.equal(afterBaseline.seen.sessionsMaxAt, 1_000)
 
-    // Re-enable the source: the pre-existing artifact is back catalogue, not news.
-    bridge.host.call = async (name) => {
-      if (name === 'getPluginConfig') return { watchArtifacts: true }
-      bridge.calls.push({ name })
-      return { ok: true }
-    }
+    // A new artifact IS news, even though an old config says the source is off.
+    const art = JSON.parse(readFileSync(join(root, 'artifacts', 'index.json'), 'utf-8'))
+    art.items.push({ id: 'a-new', title: 'Fresh deck', updatedAt: at(10, 30) })
+    writeFileSync(join(root, 'artifacts', 'index.json'), JSON.stringify(art))
     const second = await backend.tick(at(11, 0))
-    assert.equal(second.status, 'silent-no-delta', `re-enabling flooded the delta: ${second.status}`)
-    assert.equal(bridge.calls.length, 0, 'no dispatch may happen when a source is first re-enabled')
-    const afterSecond = JSON.parse(readFileSync(join(root, 'agent', 'plugins', 'proactive', 'data', 'state.json'), 'utf-8'))
-    assert.equal(afterSecond.seen.artifactsMaxAt, 1_000, 'the re-enabled source starts watching from its current max')
-    assert.equal(afterSecond.seen.watch.artifacts, true)
-  })
-
-  await checkAsync('a source stays off across a delta in another source (no rows, no watermark move)', async () => {
-    const root = makeRoot()
-    const bridge = await mount(backend, root, { watchArtifacts: false })
-    await backend.tick(at(10, 0)) // baseline, sessions watermark = 1_000
-    // A new session arrives while artifacts stay off: that IS a delta.
-    const idx = JSON.parse(readFileSync(join(root, 'sessions', 'index.json'), 'utf-8'))
-    idx.items.push({ sessionId: 's-new', title: 'Fresh', createdAt: at(10, 30) })
-    writeFileSync(join(root, 'sessions', 'index.json'), JSON.stringify(idx))
-    const res = await backend.tick(at(11, 0))
-    assert.equal(res.status, 'dispatched')
-    const state = JSON.parse(readFileSync(join(root, 'agent', 'plugins', 'proactive', 'data', 'state.json'), 'utf-8'))
-    assert.equal(state.seen.artifactsMaxAt, 0, 'off source must keep its (zero) watermark, never adopt rows it ignores')
-    assert.equal(state.seen.watch.artifacts, false)
+    assert.equal(second.status, 'dispatched', `the removed switch still silences the pack: ${second.status}`)
+    assert.equal(bridge.calls.length, 1)
   })
 
   // ── 6. quiet hours suppress dispatch and do NOT consume the delta ──
@@ -386,7 +375,8 @@ async function main() {
     const report = bridge.tools.get('status')()
     assert.deepEqual(report.config, {
       intervalMs: 14_400_000,
-      sources: { sessions: true, artifacts: false },
+      // QA-1028 #3b: the legacy `watchArtifacts:false` is ignored on purpose.
+      sources: { sessions: true, artifacts: true },
       quietHours: '22:00-07:00',
     })
     assert.equal(report.intervalMs, backend.TICK_INTERVAL_MS, 'no timer ⇒ nothing to re-arm, status stays honest')
