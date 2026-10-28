@@ -115,6 +115,8 @@ function makeWindow({ focused = false, throwOnSend = false } = {}) {
 /**
  * 一个 notifier 的完整替身环境：时钟、窗口、ctor、loader 计数、warn 收集。
  * `focused` 可以中途切换（模拟用户切回前台）。
+ * `platform` 显式默认 'linux'：这台自检必须在任何宿主 OS 上给同样的结果（§6 的
+ * darwin 诊断只看注入值，不看 `process.platform`）。
  */
 function harness(opts = {}) {
   const spy = makeSpyCtor({ supported: opts.supported !== false, throwOnShow: opts.throwOnShow === true })
@@ -126,6 +128,7 @@ function harness(opts = {}) {
     isWindowFocused: () => w.win.isFocused(),
     getWindow: () => w.win,
     locale: opts.locale ?? 'zh',
+    platform: opts.platform ?? 'linux',
     loadNotification: async () => {
       loaderCalls += 1
       if (opts.loaderThrows) throw new Error('electron missing')
@@ -349,6 +352,7 @@ check('a very long title is cut before it reaches the OS notification', !long.bo
     isWindowFocused: () => false,
     getWindow: () => null,
     locale: () => 'en',
+    platform: 'linux',
     loadNotification: async () => {
       loaderCalls += 1
       return spy.ctor
@@ -521,6 +525,56 @@ check('a very long title is cut before it reaches the OS notification', !long.bo
   check('an unfocused composer run is a background run', isBackgroundRun({ callerSlug: undefined, windowFocused: false }) === true)
   check('a focused composer run is NOT a background run', isBackgroundRun({ callerSlug: undefined, windowFocused: true }) === false)
   check('another pack (channel bot) is only a background run when unfocused', isBackgroundRun({ callerSlug: 'agents', windowFocused: true }) === false && isBackgroundRun({ callerSlug: 'agents', windowFocused: false }) === true)
+}
+
+// ── ⑩ macOS 诊断：notified:true 不等于「Notification Center 真的弹了」──────────
+//
+// #186-6（用户 macbook 实测）：未签名 / ad-hoc `Identifier=Electron` 的包，系统收到
+// `show()` 后**异步静默丢弃**，没有任何回执。所以 darwin 上 `notified:true` 是个半真
+// 话：把这层不确定性写明（`degraded:true` + 每个进程一条 warn），下一次真机跑才能
+// 区分「系统丢了」与「我们压根没调 show()」。闸门（前台 / 去重 / 静默 / 不支持）
+// 一条都不变。
+{
+  const d1 = harness({ platform: 'darwin' })
+  d1.focus(false)
+  const r = await d1.notifier.notifyRunDone({ sessionId: 'sess-mac', title: '定时任务', ok: true, turnId: 'run-mac' })
+  check('darwin: the notice is still created and shown', d1.spy.created.length === 1 && d1.spy.created[0].shown === 1, JSON.stringify(d1.spy.created.length))
+  check('darwin: the result still says notified:true', r.notified === true, JSON.stringify(r))
+  check('darwin: the result is marked degraded (delivery is not observable)', r.degraded === true, JSON.stringify(r))
+  check(
+    'darwin: exactly one warn line explains the Notification Center risk',
+    d1.warns.length === 1 && /darwin/.test(String(d1.warns[0].m)) && /Notification Center/.test(String(d1.warns[0].m)),
+    JSON.stringify(d1.warns),
+  )
+
+  // 第二个 notifier（同一个进程）不应该再刷一遍同样的警告。
+  const d2 = harness({ platform: 'darwin' })
+  d2.focus(false)
+  const r2 = await d2.notifier.notifyRunDone({ sessionId: 'sess-mac-2', title: '定时任务', ok: true, turnId: 'run-mac-2' })
+  check('darwin: the second notice still notifies', r2.notified === true && r2.degraded === true, JSON.stringify(r2))
+  check('darwin: the warn is rate-limited to once per process', d2.warns.length === 0, JSON.stringify(d2.warns))
+
+  // darwin 上的其它闸门一个字节都不变。
+  const dFocused = harness({ platform: 'darwin', focused: true })
+  const rf = await dFocused.notifier.notifyRunDone({ sessionId: 'sess-mac-f', title: 'x', ok: true, turnId: 'run-mac-f' })
+  check('darwin: a focused window is still skipped before electron', rf.reason === 'focused' && dFocused.spy.created.length === 0 && dFocused.loaderCalls() === 0, JSON.stringify(rf))
+  check('darwin: a focused skip is not marked degraded', rf.degraded !== true, JSON.stringify(rf))
+
+  const dUnsup = harness({ platform: 'darwin', supported: false })
+  dUnsup.focus(false)
+  const ru = await dUnsup.notifier.notifyRunDone({ sessionId: 'sess-mac-u', title: 'x', ok: true, turnId: 'run-mac-u' })
+  check('darwin: an unsupported service still reports unsupported (not degraded)', ru.reason === 'unsupported' && ru.degraded !== true, JSON.stringify(ru))
+
+  // 非 darwin：结果形状与 #183/#177 时期**逐字节**相同（没有 degraded 键、没有新 warn）。
+  const lx = harness({ platform: 'linux' })
+  lx.focus(false)
+  const rl = await lx.notifier.notifyRunDone({ sessionId: 'sess-linux', title: 'x', ok: true, turnId: 'run-linux' })
+  check(
+    'linux: the result stays exactly {notified:true} (no degraded key)',
+    rl.notified === true && Object.keys(rl).join(',') === 'notified',
+    JSON.stringify(rl),
+  )
+  check('linux: no darwin diagnostic warn', lx.warns.length === 0, JSON.stringify(lx.warns))
 }
 
 // ── 结果 ───────────────────────────────────────────────────────────────────

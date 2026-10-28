@@ -273,6 +273,10 @@ export function registerAgentIpc(
       },
       getWindow: () => getMainWindow(),
       locale: () => (typeof notice.locale === 'function' ? notice.locale() : ''),
+      // QA-1028 §6: darwin 上「show() 返回」不代表送达（ad-hoc 包会被系统静默丢
+      // 弃）。把真实平台交给 notifier，让结果带 degraded:true + 一次进程级 warn，
+      // 下一次真机跑才能区分「系统丢了」与「我们没调」。其它平台行为不变。
+      platform: process.platform,
     })
   // Phase 2 / Slice 2.1: forward resident session queue_update + user_message
   // events to the renderer over the existing agent:log channel (no new IPC).

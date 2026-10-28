@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { pickLocalizedText } from '../i18n/localizedText'
 import {
   getPluginLocaleVersion,
@@ -69,7 +69,7 @@ function seedValues(detail: PluginDetail): PluginConfig {
 
 export default function PluginConfigPage({
   pluginId,
-  onBack,
+  onBack: onBackProp,
 }: {
   pluginId: string
   onBack: () => void
@@ -106,6 +106,20 @@ export default function PluginConfigPage({
   // window, or the row click that the uninstall Popconfirm bubbles into).
   // plugins:get then fails and the page would render "Failed to load settings"
   // forever; when plugins:list no longer carries the plugin, leave instead.
+  //
+  // `onBack` is always read through a ref: the parent (PluginsPanel) passes a
+  // fresh `() => setSelectedId(null)` arrow on every render and AppShell re-renders
+  // on every session-store change, so making it a dependency of `leaveIfGone` put
+  // it into `load`'s dependency chain — the load effect then re-ran once per parent
+  // commit, and because `load()` opens with `setLoading(true)` the no-config empty
+  // state (gated on `!loading`) unmounted/remounted every frame: the #186-3
+  // flicker, plus one `plugins:get` + `plugins:getChrome` IPC per frame. This
+  // handler has a stable identity, so a parent re-render no longer reloads.
+  const onBackRef = useRef(onBackProp)
+  useEffect(() => {
+    onBackRef.current = onBackProp
+  }, [onBackProp])
+  const onBack = useCallback(() => onBackRef.current(), [])
   const leaveIfGone = useCallback(async (): Promise<boolean> => {
     let listed: unknown = null
     try {

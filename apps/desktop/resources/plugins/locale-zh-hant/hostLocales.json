@@ -438,6 +438,7 @@
     "activity.all": "全部",
     "nav.ideas": "靈感",
     "ideas.empty": "還沒有靈感",
+    "ideas.generating": "正在生成靈感…",
     "settings.proactive": "主动消息",
     "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，每条之间至少隔一小时；没有就完全安静。",
     "ideas.try": "试试",

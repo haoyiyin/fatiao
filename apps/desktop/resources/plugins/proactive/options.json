@@ -1,0 +1,53 @@
+{
+  "options": [
+    {
+      "key": "interval",
+      "label": "检查间隔",
+      "labelEn": "Check interval",
+      "type": "select",
+      "required": false,
+      "default": "60",
+      "choices": ["30", "60", "120", "240"]
+    },
+    {
+      "key": "watchSessions",
+      "label": "监听会话",
+      "labelEn": "Watch sessions",
+      "type": "boolean",
+      "required": false,
+      "default": true
+    },
+    {
+      "key": "watchArtifacts",
+      "label": "监听产物",
+      "labelEn": "Watch artifacts",
+      "type": "boolean",
+      "required": false,
+      "default": true
+    },
+    {
+      "key": "watchJobs",
+      "label": "监听定时任务",
+      "labelEn": "Watch scheduled jobs",
+      "type": "boolean",
+      "required": false,
+      "default": true
+    },
+    {
+      "key": "watchApprovals",
+      "label": "监听审批记录",
+      "labelEn": "Watch approvals",
+      "type": "boolean",
+      "required": false,
+      "default": true
+    },
+    {
+      "key": "quietHours",
+      "label": "勿扰时段（如 23:00-08:00，留空为全天）",
+      "labelEn": "Quiet hours (e.g. 23:00-08:00, empty = always)",
+      "type": "string",
+      "required": false,
+      "default": ""
+    }
+  ]
+}

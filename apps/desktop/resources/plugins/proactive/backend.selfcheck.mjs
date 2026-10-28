@@ -175,8 +175,9 @@ function readStateFile(root) {
   return JSON.parse(readFileSync(stateFilePath(root), 'utf-8'))
 }
 
-function makeBridge({ seat, dataRoot, hostImpl } = {}) {
+function makeBridge({ seat, dataRoot, hostImpl, config } = {}) {
   const calls = []
+  const hostCalls = []
   const services = new Map()
   const tools = new Map()
   const lifecycle = []
@@ -192,6 +193,14 @@ function makeBridge({ seat, dataRoot, hostImpl } = {}) {
     onLifecycle: (fn) => lifecycle.push(fn),
     host: {
       call: async (name, args) => {
+        // `getPluginConfig` is the local, zero-token config read the tick makes
+        // on every beat; it is kept out of `calls` so the "silence is free"
+        // counters below keep meaning "zero dispatches / zero agentRun".
+        if (name === 'getPluginConfig') {
+          hostCalls.push({ name, args })
+          if (hostImpl) return hostImpl(name, args)
+          return config === undefined ? {} : config
+        }
         calls.push({ name, args })
         if (hostImpl) return hostImpl(name, args)
         return { ok: true, runId: `run-${calls.length}` }
@@ -206,6 +215,7 @@ function makeBridge({ seat, dataRoot, hostImpl } = {}) {
     tools,
     lifecycle,
     calls,
+    hostCalls,
   }
   if (seat !== undefined) bridge.seat = seat
   if (dataRoot !== undefined) bridge.dataRoot = dataRoot
@@ -657,6 +667,95 @@ async function main() {
     assert.deepEqual(tools.map((t) => t.name), ['status'])
     assert.equal(tools[0].kind, 'native')
     assert.equal(tools[0].parameters.type, 'object')
+  })
+
+  // ── O. the pack's settings page (options.json) drives the beat, no restart ──
+  // The host does NOT reload a pack backend when its settings are saved, so the
+  // tick must read its own config. optionsContract.selfcheck.mjs owns the fine
+  // print (key↔field mapping, defaults, truth tables); here we pin it end-to-end.
+  await checkAsync('readPackConfig: no bridge / host error / garbage ⇒ the shipped defaults', async () => {
+    const cfg = await freshBackend()
+    assert.deepEqual(await cfg.readPackConfig(), cfg.defaultPackConfig(), 'no bridge must not throw')
+    const root = track(makeRoot())
+    const boomCfg = makeBridge({ dataRoot: root, hostImpl: () => {
+      throw new Error('config host exploded')
+    } })
+    cfg.register(boomCfg)
+    assert.deepEqual(await cfg.readPackConfig(), cfg.defaultPackConfig(), 'a host error must fall back to defaults')
+    const junkCfg = makeBridge({ dataRoot: root, config: { interval: 'oops', watchSessions: 'yes', quietHours: 7 } })
+    cfg.register(junkCfg)
+    assert.deepEqual(await cfg.readPackConfig(), cfg.defaultPackConfig(), 'garbage must fall back to defaults')
+    const goodCfg = makeBridge({ dataRoot: root, config: { interval: '240', watchArtifacts: false, quietHours: '23:00-08:00' } })
+    cfg.register(goodCfg)
+    assert.deepEqual(await cfg.readPackConfig(), {
+      intervalMs: 14_400_000,
+      sources: { sessions: true, artifacts: false, jobs: true, approvals: true },
+      quietHours: '23:00-08:00',
+    })
+  })
+  await checkAsync('the saved cadence re-arms the live interval in place (one handle, no restart)', async () => {
+    const mod = await freshBackend()
+    const root = track(makeRoot())
+    const bridge = makeBridge({ dataRoot: root, config: { interval: '30' } })
+    mod.register(bridge)
+    bridge.services.get('setDataRoot')({ root })
+    const before = liveIntervals().length
+    mod.startTick()
+    assert.equal(liveIntervals().length, before + 1, 'start must arm exactly one interval')
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    assert.equal(liveIntervals().length, before + 1, `re-arm leaked a second interval (${liveIntervals().length - before})`)
+    assert.equal(bridge.tools.get('status')().intervalMs, 1_800_000, 'the 30-minute cadence must reach the live timer')
+    assert.equal(bridge.tools.get('status')().config.intervalMs, 1_800_000)
+    // Flipping it twice in a row must not leave a second handle behind.
+    bridge.host.call = async (name) => (name === 'getPluginConfig' ? { interval: '120' } : { ok: true })
+    await mod.tick(clock.now + 1_000)
+    bridge.host.call = async (name) => (name === 'getPluginConfig' ? { interval: '60' } : { ok: true })
+    await mod.tick(clock.now + 2_000)
+    assert.equal(liveIntervals().length, before + 1, 'two flips must still leave exactly one timer')
+    assert.equal(bridge.tools.get('status')().intervalMs, 3_600_000)
+    mod.stopTick()
+    assert.equal(liveIntervals().length, before)
+  })
+  await checkAsync('a source switched off on the settings page contributes no delta rows', async () => {
+    const mod = await freshBackend()
+    const root = track(makeRoot())
+    const bridge = makeBridge({ dataRoot: root, config: { watchArtifacts: false } })
+    mod.register(bridge)
+    bridge.services.get('setDataRoot')({ root })
+    clock.now += 1_000
+    await mod.tick(clock.now) // baseline
+    appendArtifact(root, { id: 'a-ignored', title: 'Ignored', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    const res = await mod.tick(clock.now)
+    assert.equal(res.status, 'silent-no-delta', 'an unwatched source must not dispatch')
+    assert.equal(bridge.calls.length, 0)
+    assert.equal(readStateFile(root).seen.artifactsMaxAt, 0, 'an unwatched source keeps its old watermark')
+  })
+  await checkAsync('quiet hours record rule:quiet-hours and leave the delta for after the window', async () => {
+    const mod = await freshBackend()
+    const root = track(makeRoot())
+    const bridge = makeBridge({ dataRoot: root, config: { quietHours: '23:00-08:00' } })
+    mod.register(bridge)
+    bridge.services.get('setDataRoot')({ root })
+    const evening = new Date(2026, 9, 28, 22, 0).getTime()
+    const night = new Date(2026, 9, 28, 23, 30).getTime()
+    const morning = new Date(2026, 9, 29, 8, 30).getTime()
+    await mod.tick(evening) // baseline, before the window
+    appendArtifact(root, { id: 'a-night', title: 'Night work', updatedAt: evening + 1 })
+    const quiet = await mod.tick(night)
+    assert.equal(quiet.status, 'quiet')
+    assert.equal(bridge.calls.length, 0, 'quiet must not dispatch')
+    const state = readStateFile(root)
+    assert.equal(state.lastVerdict, 'quiet')
+    assert.equal(state.seen.artifactsMaxAt, 0, 'quiet must not advance the watermark')
+    assert.equal(readDecisions(root).slice(-1)[0].decidedBy, 'rule:quiet-hours')
+    const after = await mod.tick(morning)
+    assert.equal(after.status, 'dispatched', 'the delta suppressed by quiet hours must be retried')
+    assert.equal(bridge.calls.length, 1)
+    const report = bridge.tools.get('status')()
+    assert.equal(report.config.quietHours, '23:00-08:00')
+    assert.equal(report.lastVerdict, 'dispatched')
   })
 }
 

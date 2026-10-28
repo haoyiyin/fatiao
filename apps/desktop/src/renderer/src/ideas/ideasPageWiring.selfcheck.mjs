@@ -548,7 +548,10 @@ const pageNoComments = page
   const bodyAt = page.indexOf('const body = ')
   const bodySrc = bodyAt >= 0 ? page.slice(bodyAt, page.indexOf('function renderCards', bodyAt)) : ''
   check('⑫ 空白占位条件 = (loading || pending) && cards.length === 0', /\(loading \|\| pending\)\s*&&\s*cards\.length === 0/.test(bodySrc), bodySrc.slice(0, 400))
-  check('⑫ 空白占位是 minHeight 120 + aria-busy（不是 Spin）', /minHeight:\s*120/.test(bodySrc) && /aria-busy=("true"|\{true\})/.test(bodySrc), bodySrc.slice(0, 400))
+  // QA-1028（#186-5 反转）：原来这条钉「minHeight 120 撑一块空白」——那块空白就是用户
+  // 报的「整页空白，看不出在干活」。现在等待态是一行字（与空态同槽位），所以反过来钉：
+  // 不许再靠 minHeight 撑高度，aria-busy 必须留着。
+  check('⑫ 生成中不用 minHeight 撑空白，但仍带 aria-busy', !/minHeight/.test(bodySrc) && /aria-busy=("true"|\{true\})/.test(bodySrc), bodySrc.slice(0, 400))
   check('⑫ 占位分支里没有 <Spin>', !/<Spin/.test(bodySrc), bodySrc.match(/.{0,60}<Spin.{0,60}/)?.[0])
   check('⑫ pending 时**不**落到 Empty（占位分支在 cards.length === 0 之前）', bodySrc.indexOf('(loading || pending)') >= 0 && bodySrc.indexOf('(loading || pending)') < bodySrc.indexOf("t(locale, 'ideas.empty')"), `placeholder=${bodySrc.indexOf('(loading || pending)')} empty=${bodySrc.indexOf("ideas.empty")}`)
   check('⑫ 失败仍然先于占位（Alert + 重试不能被 pending 遮住）', bodySrc.indexOf('if (failed)') >= 0 && bodySrc.indexOf('if (failed)') < bodySrc.indexOf('(loading || pending)'), `failed=${bodySrc.indexOf('if (failed)')}`)
@@ -560,6 +563,55 @@ const pageNoComments = page
   check('⑫ 空推时只收 pending，**不** setCards([])（已有卡不被抹掉）', /setPending\(false\)/.test(emptyBranch) && !/setCards\(\[\]\)/.test(emptyBranch), emptyBranch.slice(0, 400))
   check('⑫ 非空推时才 setCards(items) + 收 pending', /setCards\(items\)/.test(applySrc) && /setPending\(false\)/.test(applySrc.slice(applySrc.indexOf('setCards(items)'))), applySrc.slice(0, 400))
   check('⑫ load 里 pending 为真时不动 cards（首屏空白就是等待态）', /if \(!parsed\.pending\)\s*\{/.test(page) && /setPending\(parsed\.pending\)/.test(page), (page.match(/.{0,80}parsed\.pending.{0,80}/) ?? [''])[0])
+}
+
+// ── ⑬ QA-1028 #186-5：生成中不是空白矩形，是和空态同一槽位的一行字 ─────────
+//
+// 症状：有历史会话时打开灵感页，主进程还在后台生成 ⇒ 整页什么都不画，和「页面坏了」
+// 无法区分。决定（用户）：一行静态文案（ideas.generating），同一个视觉槽位、同一档
+// 视觉重量；**不**转圈、**不**骨架、**不**用 antd Empty（#177 已把两者删干净）。
+// 做法同样是切片：从 `if ((loading || pending)` 这条臂到下一个 `if (`，只看这条分支。
+{
+  const genAt = page.indexOf('if ((loading || pending)')
+  const genEnd = genAt >= 0 ? page.indexOf('if (', genAt + 30) : -1
+  const genArm = genAt >= 0 && genEnd > genAt ? page.slice(genAt, genEnd) : ''
+  check('⑬ 找到「生成中且零卡」这条分支', genArm.length > 0, `at=${genAt} end=${genEnd}`)
+  check(
+    '⑬ 生成中渲染 ft-empty-line 一行字（不是空白 div）',
+    /<div\s+className="ft-empty-line"[^>]*>/.test(genArm),
+    genArm.replace(/\s+/g, ' ').slice(0, 300),
+  )
+  check(
+    "⑬ 文案走 i18n ideas.generating",
+    /\{t\(locale,\s*'ideas\.generating'\)\}/.test(genArm),
+    genArm.replace(/\s+/g, ' ').slice(0, 300),
+  )
+  check(
+    '⑬ 保留 aria-busy="true"（读屏知道还在生成）',
+    /aria-busy=("true"|\{true\})/.test(genArm),
+    genArm.replace(/\s+/g, ' ').slice(0, 300),
+  )
+  check(
+    '⑬ 这条分支里没有 <Spin> / <Empty>',
+    !/<Spin/.test(genArm) && !/<Empty/.test(genArm),
+    (genArm.match(/.{0,60}<(Spin|Empty).{0,60}/) ?? [''])[0],
+  )
+  // 块高不跳：生成行与空态行是同一个元素 + 同一个 class，谁都不带内联高度 ⇒ 两者
+  // 的行盒（13px 字号 + `.ft-empty-line` 自己的上下 16px margin）天然相同。
+  const emptyTag = (pageNoComments.match(/<div className="ft-empty-line">\{t\(locale, 'ideas\.empty'\)\}<\/div>/) ?? [''])[0]
+  check(
+    '⑬ 生成行与空态行同元素同 class、都不带内联高度（生成完零卡时不跳动）',
+    genArm.length > 0 &&
+      emptyTag.length > 0 &&
+      /<div\s+className="ft-empty-line"/.test(genArm) &&
+      !/minHeight|height:/.test(genArm) &&
+      !/minHeight|height:/.test(emptyTag),
+    `gen=${genArm.replace(/\s+/g, ' ').slice(0, 160)} empty=${emptyTag}`,
+  )
+  const i18nGen = read('../i18n/i18n.ts')
+  check("⑬ i18n MessageKey 加了 ideas.generating（紧挨 ideas.empty）", /\|\s*'ideas\.generating'/.test(i18nGen))
+  check("⑬ zh 文案 = 正在生成灵感…", /'ideas\.generating':\s*'正在生成灵感…'/.test(i18nGen))
+  check("⑬ en 文案 = Generating ideas…", /'ideas\.generating':\s*'Generating ideas…'/.test(i18nGen))
 }
 
 console.log(`\nideas/ideasPageWiring.selfcheck: ${passed} ok, ${failed} failed`)

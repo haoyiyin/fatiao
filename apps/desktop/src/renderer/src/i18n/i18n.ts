@@ -118,6 +118,7 @@ export type MessageKey =
   | 'activity.timeline'
   | 'activity.empty'
   | 'ideas.empty'
+  | 'ideas.generating'
   | 'activity.kind.usage'
   | 'activity.kind.approval'
   | 'activity.kind.event'
@@ -626,6 +627,8 @@ const zh: Record<MessageKey, string> = {
   'activity.timeline': '动态',
   'activity.empty': '还没有记录',
   'ideas.empty': '还没有灵感',
+  // QA-1028 #186-5：生成中不是空白矩形，一行字告诉用户「在干活」。
+  'ideas.generating': '正在生成灵感…',
   'activity.kind.usage': '事件',
   'activity.kind.approval': '审批',
   'activity.approved': '已允许',
@@ -1144,6 +1147,7 @@ const en: Record<MessageKey, string> = {
   'activity.timeline': 'Timeline',
   'activity.empty': 'Nothing here yet',
   'ideas.empty': 'No ideas yet',
+  'ideas.generating': 'Generating ideas…',
   'activity.kind.usage': 'Events',
   'activity.kind.approval': 'Approvals',
   'activity.approved': 'Allowed',

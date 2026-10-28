@@ -158,6 +158,9 @@ return (ctx) => {
           kind: 'agent',
           id: initial ? initial.id : undefined,
           name: vals.name ? vals.name.trim() : undefined,
+          // #186-2: keep the localized-label key across an edit, otherwise saving
+          // the guide row would drop it and the row would fall back to English.
+          nameKey: initial ? initial.nameKey : undefined,
           goal: vals.goal.trim(),
           schedule,
           enabled: vals.enabled !== false,
@@ -316,6 +319,13 @@ return (ctx) => {
       return () => window.clearTimeout(id)
     }, [jobs, load])
 
+    // #186-2: a row that carries the FULL i18n key renders the localized label;
+    // t() returns the key itself when the pack has no string for it, so the
+    // fallback compares instead of using `||` (a bare `||` would print the key).
+    const nameLabel = (job) => {
+      const keyed = job.nameKey ? t(job.nameKey) : ''
+      return keyed && keyed !== job.nameKey ? keyed : job.name
+    }
     const statusTag = (status) => {
       if (status === 'ok') return React.createElement(antd.Tag, { color: 'success' }, t('plugin.automation.row.statusOk'))
       if (status === 'fail') return React.createElement(antd.Tag, { color: 'error' }, t('plugin.automation.row.statusFail'))
@@ -336,7 +346,10 @@ return (ctx) => {
     }
     const columns = [
       { title: t('plugin.automation.row.name'), dataIndex: 'name', key: 'name', render: (v, job) => React.createElement('div', null,
-        React.createElement(antd.Button, { type: 'link', style: { padding: 0 }, onClick: () => openEdit(job) }, v || '—'),
+        // #186-2: stored names are locale-neutral; a row carrying a full i18n key
+        // renders the localized label. t() returns the KEY ITSELF when it has no
+        // string for it, so the fallback must compare, not `||`.
+        React.createElement(antd.Button, { type: 'link', style: { padding: 0 }, onClick: () => openEdit(job) }, nameLabel(job) || '—'),
         job.kind === 'agent' ? React.createElement('div', { style: { fontSize: 11, color: 'var(--ft-text-muted, #888)' } }, t(job.permissionMode?.approvals === 'auto' ? 'plugin.automation.form.permissionAuto' : 'plugin.automation.form.permissionSkip')) : null) },
       { title: t('plugin.automation.row.goal'), dataIndex: 'goal', key: 'goal', ellipsis: true, render: (v) => React.createElement('span', { title: v }, v || '—') },
       { title: t('plugin.automation.row.schedule'), key: 'schedule', render: (_, job) => schedSummary(job.schedule) },

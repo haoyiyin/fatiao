@@ -167,11 +167,16 @@ function validatePluginJob(raw) {
     modelOverride = { providerId: m.providerId, modelId: m.modelId }
   }
   const name = typeof r.name === 'string' ? r.name : undefined
+  // #186-2: `nameKey` is the FULL i18n key (e.g. plugin.automation.job.guide.name)
+  // the UI hands straight to t(); the stored `name` stays a locale-neutral
+  // fallback for rows that predate the key. Carried through unchanged.
+  const nameKey = typeof r.nameKey === 'string' && r.nameKey.length > 0 ? r.nameKey : undefined
   return {
     id: r.id,
     kind: 'agent',
     pluginSlug: r.pluginSlug,
     name,
+    nameKey,
     goal: r.goal,
     skillSlug: r.skillSlug ?? null,
     modelOverride: modelOverride === undefined ? null : modelOverride,
@@ -286,6 +291,7 @@ function upsertPluginJob(input) {
       kind: 'agent',
       pluginSlug: input.pluginSlug,
       name: typeof input.name === 'string' ? input.name : undefined,
+      nameKey: typeof input.nameKey === 'string' && input.nameKey.length > 0 ? input.nameKey : undefined,
       goal: input.goal,
       skillSlug: input.skillSlug ?? null,
       modelOverride: input.modelOverride ?? null,
@@ -584,6 +590,7 @@ async function upsertJobOp(input) {
     kind,
     pluginSlug: ownSlug(),
     name: v.name,
+    nameKey: v.nameKey,
     goal: v.goal,
     skillSlug: v.skillSlug == null ? null : v.skillSlug,
     modelOverride: v.modelOverride == null ? null : v.modelOverride,
@@ -1194,18 +1201,28 @@ export function register(bridge) {
     if (ev.type === 'app-ready') {
       // #183: seed the default guide row before the first scan, so a launch after
       // 21:00 catches up on the boot tick like any other missed daily job.
+      // #186-2: a brand-new profile (no conversation ever) also gets ONE immediate
+      // run ~90s after boot, so the shipped guide is not invisible until 21:00.
+      let seeded = false
       try {
-        seedDefaultGuideJob()
+        seeded = seedDefaultGuideJob()
       } catch {
         // No data root yet (or a broken store): the next app-ready/launch retries.
       }
+      if (seeded) armGuideFirstRun()
     }
     if (ev.type === 'app-ready' || ev.type === 'plugin-enabled') startTick()
-    if (ev.type === 'before-quit' || ev.type === 'plugin-disabled') stopTick()
+    if (ev.type === 'before-quit' || ev.type === 'plugin-disabled') {
+      stopTick()
+      disarmGuideFirstRun()
+    }
   })
 
   // register() returns a disposer; loadPackBackend keeps it as an extra disposer.
-  return () => stopTick()
+  return () => {
+    stopTick()
+    disarmGuideFirstRun()
+  }
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -1228,6 +1245,8 @@ function hostCall(name, args) {
 }
 
 let _timer = null
+/** #186-2: the one-shot "first run on a brand-new profile" timer (guide only). */
+let _guideFirstRunTimer = null
 /**
  * Monotonic 15s-tick counter since the first startTick(). Diagnostic only.
  * #177: the proactive judge that used to ride this counter is GONE (the user
@@ -1434,10 +1453,16 @@ function isAutomationDue(schedule, nowMs, lastRunAt) {
 // longer holds the row means the USER deleted it ⇒ never resurrect it.
 
 export const GUIDE_JOB_ID = 'automation-guide-default'
-// Stored row names are NOT localized (the UI prints `job.name` verbatim), so
-// this is one neutral stored name carrying the hour, not a locale key.
-export const GUIDE_JOB_NAME = '新手指引 21:00'
+// Stored row names are NOT localized: `name` is one neutral English fallback (no
+// hour — the schedule column renders the time), and `nameKey` carries the FULL
+// i18n key (`plugin.<slug>.<key>` — the same shape pluginUiLoader registers) so
+// the UI can render the localized label and fall back to `name` when the pack has
+// no string for that locale (#186-2).
+export const GUIDE_JOB_NAME = 'Getting started'
+export const GUIDE_JOB_NAME_KEY = 'plugin.automation.job.guide.name'
 export const GUIDE_DAILY_AT = '21:00'
+/** #186-2: how long after boot a brand-new profile's one-shot guide run waits. */
+export const GUIDE_FIRST_RUN_DELAY_MS = 90_000
 
 /**
  * The guide prompt (English constant, stored once per install). It teaches the
@@ -1501,6 +1526,7 @@ export function seedDefaultGuideJob() {
       kind: 'agent',
       pluginSlug: 'automation',
       name: GUIDE_JOB_NAME,
+      nameKey: GUIDE_JOB_NAME_KEY,
       goal: guideGoal(root),
       // No `timeZone` key on purpose: the fire engine then uses the machine's
       // local zone, which is what a shipped default must do (#183).
@@ -1514,6 +1540,53 @@ export function seedDefaultGuideJob() {
   }
   writeGuideSeededMarker()
   return true
+}
+
+/**
+ * True when this install has never had a conversation. Read LOCALLY (zero host
+ * calls): `<dataRoot>/sessions/index.json` is the SessionIndex from
+ * apps/desktop/src/main/session/store.ts, and the only field that proves a user
+ * message was sent is `firstMessageAt` — a row without it is an attach-before-send
+ * placeholder (`draft: true`) that the host sweeps as empty. A missing/corrupt
+ * file ⇒ EMPTY: that is the safe direction, because a wrongly-skipped guide is
+ * exactly the #186-2 bug (a teaching turn that never happened), while a
+ * wrongly-fired one is still just a teaching turn.
+ */
+export function mainChatLooksEmpty(dataRoot) {
+  try {
+    const json = JSON.parse(readFileSync(join(dataRoot, 'sessions', 'index.json'), 'utf-8'))
+    const items = Array.isArray(json?.items) ? json.items : []
+    return !items.some((it) => it && typeof it.firstMessageAt === 'number' && it.draft !== true)
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Arm the ONE first-run catch-up for a brand-new profile (#186-2). Deliberately
+ * not a fake schedule and not a same-tick fire: a single timer, cleared on
+ * teardown, whose callback is the same `fireAgentJob` the 15s tick uses — its
+ * in-flight guard and `lastRunAt` claim are what make a double fire impossible.
+ */
+function armGuideFirstRun() {
+  if (_guideFirstRunTimer) return
+  let root
+  try {
+    root = ensureDataRoot()
+  } catch {
+    return
+  }
+  if (!mainChatLooksEmpty(root)) return
+  _guideFirstRunTimer = setTimeout(() => {
+    _guideFirstRunTimer = null
+    Promise.resolve(fireAgentJob(GUIDE_JOB_ID)).catch(() => {})
+  }, GUIDE_FIRST_RUN_DELAY_MS)
+}
+
+function disarmGuideFirstRun() {
+  if (!_guideFirstRunTimer) return
+  clearTimeout(_guideFirstRunTimer)
+  _guideFirstRunTimer = null
 }
 
 // ── Fire logic (ported from scheduler.ts; host services via bridge.host.call) ──

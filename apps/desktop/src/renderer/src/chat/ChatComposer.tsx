@@ -281,6 +281,13 @@ export default function ChatComposer({
   const sentDraftRef = useRef<{ sessionId: string; text: string; revision: number } | null>(null)
   attachmentsRef.current = pendingAttachments
   const chipInputRef = useRef<RefChipInputHandle>(null)
+  // #186-4 M2: while an IME composition owns the editable DOM, a draft that lands
+  // from the store must not be pushed back in (setText -> rebuildDom would wipe the
+  // composed character). The chip input is the only thing that knows, so it reports.
+  const chipComposingRef = useRef(false)
+  const handleChipComposingChange = useCallback((v: boolean) => {
+    chipComposingRef.current = v
+  }, [])
   const { options, loading: modelsLoading } = useChatModelOptions()
 
   // A11 (QA11 F1): composerStash above is an in-memory Map — it survives a session
@@ -536,11 +543,20 @@ export default function ChatComposer({
         sent.sessionId === sid &&
         draftText === sent.text &&
         editRevisionRef.current === sent.revision
+      // #186-4 M2: the store echoes the draft back one keystroke late. A draft that
+      // already equals what the composer holds is an ECHO, not a restore — applying
+      // it rebuilt the DOM and wiped the character the IME had just composed. Same
+      // for a draft that lands while the IME owns the box. Kept as a nested gate (not
+      // more conjuncts on the line above) so composerDraftRestore.selfcheck's pinned
+      // "applied only into an empty composer" condition stays literal.
+      const echoOfCurrent = draftText === textRef.current
       // Text FIRST: setText -> rebuildDom would wipe chips inserted before it.
       if (draftText && !echoOfJustSent && !isSendableText(textRef.current)) {
-        chipInput.setText(draftText)
-        textRef.current = draftText
-        setHasText(isSendableText(draftText))
+        if (!echoOfCurrent && !chipComposingRef.current) {
+          chipInput.setText(draftText)
+          textRef.current = draftText
+          setHasText(isSendableText(draftText))
+        }
       }
       // Skip attachments the composer already holds: persistDraft echoes the store
       // snapshot, so a live chip reappears here as "draft" on later runs and
@@ -874,6 +890,7 @@ export default function ChatComposer({
           ref={chipInputRef}
           placeholder={t(locale, 'composer.placeholder')}
           onTextChange={handleTextChange}
+          onComposingChange={handleChipComposingChange}
           onAttachmentsChange={handleAttachmentsChange}
           onSubmitKey={send}
         />

@@ -165,6 +165,11 @@ mac:
   extendInfo:
     # TCC kills the process on first mic use without this key (voice-input plugin).
     NSMicrophoneUsageDescription: "Fatiao uses the microphone for voice input. Fatiao 使用麦克风进行语音输入。"
+    # Notification Center reads this bundle key for our background-run notices
+    # (QA-1028 §6 / #186-6). The bundle is ad-hoc signed by scripts/after-pack.cjs
+    # with the bundle id (electron-builder `identity: null` cannot express it);
+    # both halves are needed before macOS actually shows the toast.
+    NSUserNotificationAlertStyle: alert
   # Steam macOS depot ships a folder containing Fatiao.app (Phase 0, 0.5: `dir`
   # preserves the 14 framework symlinks); no dmg/zip for the Steam channel.
   target:

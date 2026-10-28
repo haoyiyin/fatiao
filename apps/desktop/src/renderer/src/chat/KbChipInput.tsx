@@ -47,6 +47,8 @@ interface RefChipInputProps {
   kbOptions?: RefChip[]
   placeholder?: string
   onTextChange?: (text: string) => void
+  /** Fires while an IME composition owns the DOM (#186-4) — callers must not push text. */
+  onComposingChange?: (composing: boolean) => void
   onKbIdsChange?: (ids: string[]) => void
   onAttachmentsChange?: (atts: Attachment[]) => void
   onSubmitKey?: () => void
@@ -253,7 +255,7 @@ function appendText(parent: Node, text: string): void {
 
 export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
   function RefChipInput(
-    { initialText = '', initialSegments, kbIds = [], kbOptions = [], placeholder, onTextChange, onKbIdsChange, onAttachmentsChange, onSubmitKey, onEscapeKey, showKbChips = true },
+    { initialText = '', initialSegments, kbIds = [], kbOptions = [], placeholder, onTextChange, onComposingChange, onKbIdsChange, onAttachmentsChange, onSubmitKey, onEscapeKey, showKbChips = true },
     ref,
   ) {
     const rootRef = useRef<HTMLDivElement>(null)
@@ -263,6 +265,10 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const knownIdsRef = useRef<string[]>(kbIds)
     const builtRef = useRef(false)
     const composingRef = useRef(false)
+    /** #186-4: a write requested while a composition is open — applied in onCompositionEnd.
+     *  One slot: the LAST request wins (a stale draft must not outrank a newer one). */
+    const pendingWriteRef = useRef<{ text: string } | { clear: true } | null>(null)
+    const onComposingChangeRef = useRef(onComposingChange)
     const isComposing = (e?: { nativeEvent?: { isComposing?: boolean }; isComposing?: boolean; keyCode?: number }) =>
       composingRef.current || e?.nativeEvent?.isComposing === true || e?.isComposing === true || e?.keyCode === 229
     const onTextChangeRef = useRef(onTextChange)
@@ -285,6 +291,19 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     useEffect(() => {
       onKbIdsChangeRef.current = onKbIdsChange
     }, [onKbIdsChange])
+    useEffect(() => {
+      onComposingChangeRef.current = onComposingChange
+    }, [onComposingChange])
+
+    // #186-4 — ONE setter for the composing flag: React's synthetic handlers and the
+    // native capture listeners below both go through it, so the two can never
+    // double-count (it is a boolean, not a counter) and both re-sync the placeholder.
+    const setComposing = useCallback((on: boolean) => {
+      composingRef.current = on
+      const root = rootRef.current
+      if (root) syncEmptyAttr(root, on)
+      onComposingChangeRef.current?.(on)
+    }, [])
     useEffect(() => {
       onAttachmentsChangeRef.current = onAttachmentsChange
     }, [onAttachmentsChange])
@@ -634,9 +653,15 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
 
     const setText = useCallback(
       (text: string) => {
-        if (composingRef.current) return
         const root = rootRef.current
         if (!root) return
+        // #186-4: never mutate the DOM while an IME owns it — stash the request and
+        // apply it in onCompositionEnd. Dropping it (the old early return) lost the
+        // draft; writing it destroyed the composition's text node.
+        if (composingRef.current) {
+          pendingWriteRef.current = { text }
+          return
+        }
         rebuildDom(root, getKbIds(root), text, getAttachments(root))
         knownIdsRef.current = getKbIds(root)
         onTextChangeRef.current?.(text)
@@ -647,12 +672,72 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const clear = useCallback(() => {
       const root = rootRef.current
       if (!root) return
+      // Same deferral as setText: clear() runs on send/stop-restore, which can land
+      // mid-composition.
+      if (composingRef.current) {
+        pendingWriteRef.current = { clear: true }
+        return
+      }
       rebuildDom(root, [], '', [])
       knownIdsRef.current = []
       onTextChangeRef.current?.('')
       onKbIdsChangeRef.current?.([])
       onAttachmentsChangeRef.current?.([])
     }, [rebuildDom])
+
+    /** Apply a write that was requested while a composition was open. Returns true
+     *  when something was applied (the caller then skips its own text report). */
+    const flushPendingWrite = useCallback((): boolean => {
+      const pending = pendingWriteRef.current
+      if (!pending) return false
+      pendingWriteRef.current = null
+      const root = rootRef.current
+      if (!root) return false
+      if ('clear' in pending) {
+        rebuildDom(root, [], '', [])
+        knownIdsRef.current = []
+        onTextChangeRef.current?.('')
+        onKbIdsChangeRef.current?.([])
+        onAttachmentsChangeRef.current?.([])
+        return true
+      }
+      rebuildDom(root, getKbIds(root), pending.text, getAttachments(root))
+      knownIdsRef.current = getKbIds(root)
+      onTextChangeRef.current?.(pending.text)
+      return true
+    }, [rebuildDom])
+
+    // #186-4 M1 — React attaches `compositionstart`/`compositionend` to the ROOT
+    // CONTAINER in the bubble phase, so a caller that runs in the same native
+    // dispatch (the draft hand-off, a store-driven setText) could still see
+    // composingRef === false and rebuildDom() wiped the root while the IME still
+    // held the DOM: Chromium keeps its composition buffer pointing at the destroyed
+    // text node, the first CJK character comes back garbled and can no longer be
+    // deleted. Capture on the editable root flips the flag at the earliest possible
+    // moment of that dispatch — and it closes the composition too, so the deferred
+    // write lands even if React never dispatches its synthetic compositionend
+    // (measured: a synthetic-only end left the stashed draft unapplied).
+    // endComposition() is idempotent: the second call finds nothing pending.
+    const endComposition = useCallback(() => {
+      setComposing(false)
+      const root = rootRef.current
+      if (!root) return
+      if (!flushPendingWrite()) onTextChangeRef.current?.(readText(root))
+      syncEmptyAttr(root, false)
+    }, [flushPendingWrite, setComposing])
+
+    useEffect(() => {
+      const root = rootRef.current
+      if (!root) return
+      const onStart = () => setComposing(true)
+      const onEnd = () => endComposition()
+      root.addEventListener('compositionstart', onStart, true)
+      root.addEventListener('compositionend', onEnd, true)
+      return () => {
+        root.removeEventListener('compositionstart', onStart, true)
+        root.removeEventListener('compositionend', onEnd, true)
+      }
+    }, [endComposition, setComposing])
 
     useImperativeHandle(
       ref,
@@ -719,12 +804,13 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       const root = rootRef.current
       if (!root) return
       const ne = e.nativeEvent as InputEvent
-      if (
-        composingRef.current ||
-        ne.isComposing === true ||
-        ne.inputType === 'insertCompositionText' ||
-        ne.inputType === 'insertFromComposition'
-      ) {
+      // #186-4 S3: latch ONLY while the IME reports it owns the DOM. Chromium sends
+      // ONE last `input` (inputType `insertFromComposition`) AFTER compositionend;
+      // latching on that shape left the flag true for the rest of the session, so
+      // every later setText was silently dropped ("the first character is stuck").
+      // Engines that only report a composition through inputType are still covered by
+      // onBeforeInput, which latches on insertCompositionText.
+      if (composingRef.current || ne.isComposing === true) {
         composingRef.current = true
         syncEmptyAttr(root, true)
         return
@@ -811,18 +897,8 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         onMouseUp={saveSelection}
         onBlur={saveSelection}
         onPaste={handlePaste}
-        onCompositionStart={() => {
-          composingRef.current = true
-          const root = rootRef.current
-          if (root) syncEmptyAttr(root, true)
-        }}
-        onCompositionEnd={() => {
-          composingRef.current = false
-          const root = rootRef.current
-          if (!root) return
-          onTextChangeRef.current?.(readText(root))
-          syncEmptyAttr(root, false)
-        }}
+        onCompositionStart={() => setComposing(true)}
+        onCompositionEnd={endComposition}
       />
       </div>
     )

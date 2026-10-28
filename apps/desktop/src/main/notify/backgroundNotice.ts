@@ -84,6 +84,12 @@ export interface BackgroundNotifierDeps {
   getWindow?: () => unknown
   /** UI 语言：字符串或 getter（缺省 'zh'；'zh*' ⇒ zh，其余 ⇒ en）。 */
   locale?: string | (() => string)
+  /**
+   * 平台（默认 `process.platform`）。只用来给 darwin 打诊断标记：见
+   * `RunNoticeResult.degraded`。刻意是**字符串注入**而不是 `describe()` 回调 ——
+   * 本文件不许碰 electron（§0 规则 5，plain node 自检要能 import）。
+   */
+  platform?: string
   /** 动态 import('electron') 的替代（自检注入 spy ctor）。 */
   loadNotification?: NotificationLoader
   /** 时钟（自检推进时间验证 5 s 去重）。 */
@@ -104,7 +110,25 @@ export type RunNoticeSkipReason =
 export interface RunNoticeResult {
   notified: boolean
   reason?: RunNoticeSkipReason
+  /**
+   * darwin 特有（QA-1028 §6 / #186-6）：macOS 上「构造 + `show()` 返回」**不等于**
+   * 「用户看到了」。签名不绑 bundle id 的包（ad-hoc `Identifier=Electron`）会被
+   * usernotificationsd 异步静默丢弃，且没有任何回执可查。所以 darwin 上发了通知也
+   * 标 `degraded: true`，别让调用方/日志把 `notified:true` 读成已送达。
+   * 其它平台不带这个键（结果形状与以前逐字节相同）。
+   */
+  degraded?: boolean
 }
+
+/** darwin 诊断 warn 的文案（只 warn 一次/进程，见 `darwinWarned`）。 */
+export const DARWIN_NOTICE_WARN =
+  '[notice] darwin: Notification Center may drop unsigned/ad-hoc app notifications'
+
+/**
+ * `DARWIN_NOTICE_WARN` 的进程级限流标志。darwin 每次通知都刷同一行会把日志淹掉，
+ * 而这条信息的价值在「第一次」——它解释了为什么用户看不到 toast。
+ */
+let darwinWarned = false
 
 /**
  * 主进程 copy 表（zh 默认 / en）。与 `pluginHost/pluginErrors.ts#PLUGIN_ERR_ZH`
@@ -209,6 +233,7 @@ export interface BackgroundNotifier {
  */
 export function createBackgroundNotifier(deps: BackgroundNotifierDeps = {}): BackgroundNotifier {
   const now = deps.now ?? (() => Date.now())
+  const platform = typeof deps.platform === 'string' && deps.platform ? deps.platform : process.platform
   const warn =
     deps.warn ??
     ((message: string, detail?: unknown) => console.warn(message, detail === undefined ? '' : detail))
@@ -304,6 +329,14 @@ export function createBackgroundNotifier(deps: BackgroundNotifierDeps = {}): Bac
       // 顺手清理窗口外的条目（长跑进程里 Map 不能无限长）。
       for (const [k, at] of lastFiredAt) {
         if (ts - at >= RUN_NOTICE_DEDUPE_MS) lastFiredAt.delete(k)
+      }
+      // darwin：发了不等于送达（未签名/ad-hoc 包会被系统静默丢弃）。只诊断、不抛。
+      if (platform === 'darwin') {
+        if (!darwinWarned) {
+          darwinWarned = true
+          warn(DARWIN_NOTICE_WARN)
+        }
+        return { notified: true, degraded: true }
       }
       return { notified: true }
     } catch (err) {

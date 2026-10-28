@@ -34,8 +34,9 @@
  *   - 只有用户点「重试」时才是 `load(true)`（主进程也会立刻回包、重算走后台）。
  *
  * #177（用户原话：「ideas 也不要先画，等生成完再画；等待时不要转圈，空白就行」）：
- *   - 盘上没有卡时主进程回 `{items: [], pending: true}`：页面**保持空白**（`minHeight`
- *     的 `aria-busy` 占位），既不转圈也不显 Empty —— 生成完 `ideas:updated` 到货才画卡；
+ *   - 盘上没有卡时主进程回 `{items: [], pending: true}`：页面只画一行 `ideas.generating`
+ *     的 `aria-busy` 文案（QA-1028 #186-5：原来是一块 120px 的空白矩形，用户看就是
+ *     「整个页面坏了」），既不转圈也不显 Empty —— 生成完 `ideas:updated` 到货才画卡；
  *   - 生成结束是空结果（`{items: []}`）且页面本来就空 ⇒ 收掉 pending、落到 Empty；
  *     页面上已经有卡 ⇒ 忽略这次空推，**不把上一批好卡清成空白**；
  *   - 页面上**没有**任何 spinner 代码（`Spin` / `spinnerVisible` / 延迟计时器全部删掉）。
@@ -366,10 +367,17 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
         />
       )
     }
-    // #177：首屏还在等（IPC 在飞 / 主进程正在后台生成）且一张卡都没有 ⇒ 空白占位。
-    // 不转圈、也不显 Empty（Empty 是「生成完了真的没卡」的意思）。
+    // #177：首屏还在等（IPC 在飞 / 主进程正在后台生成）且一张卡都没有。
+    // 不转圈、也不显 Empty（Empty 是「生成完真的没卡」的意思）。
+    // QA-1028 #186-5：这里原来是一块 120px 高的空白 div —— 用户看到的就是「整页空白」，
+    // 和「页面坏了」无法区分。改成和空态**同一槽位、同一档视觉重量**的一行字
+    // （同一个 `.ft-empty-line`、同样不带内联高度 ⇒ 生成完零卡时块高不变、不跳动）。
     if ((loading || pending) && cards.length === 0) {
-      return <div style={{ minHeight: 120 }} aria-busy="true" />
+      return (
+        <div className="ft-empty-line" aria-busy="true">
+          {t(locale, 'ideas.generating')}
+        </div>
+      )
     }
     // 已有卡片时的静默刷新：卡片留在原位，不清空。
     if (loading) return renderCards()
