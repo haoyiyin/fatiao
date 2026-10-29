@@ -222,7 +222,7 @@ check(
 )
 
 // (d) denyAdmin:false + Admins present enabled → pass (guards against the
-// pre-3eb179d false positive this rework must not reintroduce)
+// pre-6e6549e false positive this rework must not reintroduce)
 const denyAdminOffEnabledAdmins = evaluate(
   {
     userSid: 'S-1-5-21-user',

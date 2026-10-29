@@ -12,7 +12,7 @@
 // WHAT COUNTS AS A COMMIT CITATION (the context criterion)
 //   We do NOT flag every backticked hex string — AGENTS.md backticks three
 //   unrelated families of tokens:
-//     (a) commit citations        e.g. `b5b4e67`, `f1088d9`, `f708e99`   -> MUST resolve
+//     (a) commit citations        e.g. `a711b12`, `9fb88cb`, `f708e99`   -> MUST resolve
 //     (b) Steam numeric IDs       appIds `1416190`/`1416500`, depotIds `1416191`,
 //                                 BuildIDs `25577412`, depot-manifest ids (15-19
 //                                 digits), workshop itemIds (9-10 digits),
@@ -20,7 +20,7 @@
 //     (c) content digests / colors / issue refs  e.g. sha256 strings, `#fff` -> never a commit
 //   Family (b) is always a *pure-decimal* identifier, and this repo's commit
 //   short-SHAs are always exactly 7 characters (the one pure-decimal commit SHA,
-//   `9998560`, must therefore be kept). Family (c) never lands in the 7..40
+//   `854923f`, must therefore be kept). Family (c) never lands in the 7..40
 //   all-hex slot (a sha256 digest is 64 chars -> outside the range; colors are
 //   `#rrggbb`; issue refs are `#16`, not hex). So the discriminator is shape:
 //

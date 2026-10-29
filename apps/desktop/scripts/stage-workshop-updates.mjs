@@ -119,7 +119,7 @@ const TARGETS = [
   { slug: 'fatiao-docs', itemId: '3802117786', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/fatiao-docs/preview.png' },
   { slug: 'fatiao-sheets', itemId: '3802117857', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/fatiao-sheets/preview.png' },
   // 2026-10-08: the slide skill is the open-slide workspace now; this row re-publishes the SAME
-  // item (3802117901) with the new tree. It was dropped from the catalog in 8823cf21 while the
+  // item (3802117901) with the new tree. It was dropped from the catalog in 81d32d73 while the
   // skill was mid-migration (the workshop copy was still the retired single-file deck skill, so a
   // fresh install would have pulled it back over the bundled one); the item is updated to match the
   // bundle in the same change that restores the catalog entry, so bundled == subscribed again.
@@ -150,7 +150,7 @@ const TARGETS = [
   { slug: 'weekly-review-planning', itemId: '3790847566', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/weekly-review-planning/preview.png' },
   { slug: 'youtube-content', itemId: '3790847672', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/youtube-content/preview.png' },
   // 2026-10-29: proactive + the 15 provider packs became workshop items. They were bundled-only
-  // (BUNDLED_WITHOUT_WORKSHOP_ITEM) since 0b0e036a / ca2f6125; itemId '0' creates the item and
+  // (BUNDLED_WITHOUT_WORKSHOP_ITEM) since 199e564b / 192ac202; itemId '0' creates the item and
   // steamcmd writes the real id back — pin it here afterwards, together with catalog.json and a
   // matching AUTO_SUBSCRIBE_SKIP_PLUGINS / BUNDLED_WITHOUT_WORKSHOP_ITEM edit.
   { slug: 'proactive', itemId: '3829383254', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/proactive/preview.png' },

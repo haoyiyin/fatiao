@@ -140,7 +140,7 @@ try {
     check('batch with an oversize member is refused', batch.ok === false)
     const after = ex2(uploads) ? rd2(uploads) : []
     check('batch failure leaves NO orphan file from this batch', after.length === 0, JSON.stringify(after))
-    // A rolled-back batch must also undo its CARDS. Commit c84a2206 removed the files but the
+    // A rolled-back batch must also undo its CARDS. Commit a2a0b005 removed the files but the
     // artifacts index kept a row (+ the document JSON on disk) pointing at an `uploads/first.txt`
     // that no longer exists — a ghost card, worse than the orphan file it set out to remove.
     const { listArtifactMeta } = await import('../artifact/store.ts')

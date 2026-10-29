@@ -211,8 +211,8 @@ function packBodyMatches(srcDir: string, destDir: string): boolean | null {
 /**
  * True when the bundled copy must overwrite the installed one.
  *
- * `13c29219` refreshed only on a strictly newer bundled VERSION, so the very
- * next fix (`f00cf4f5`, fatiao-ai's loopback bind) shipped under an unchanged
+ * `bb47440f` refreshed only on a strictly newer bundled VERSION, so the very
+ * next fix (`ad25b683`, fatiao-ai's loopback bind) shipped under an unchanged
  * `version: "1.2.0"` and never reached a machine that already had the pack on
  * disk — the exact defect class that commit exists to close. So: newer version
  * ⇒ refresh; EQUAL version ⇒ refresh only when the body actually differs (same

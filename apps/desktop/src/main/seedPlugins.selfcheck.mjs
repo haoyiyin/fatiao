@@ -527,7 +527,7 @@ async function main() {
       withSeedRoot(seed, () => seedBundledPlugins(dr))
       check('E(e8) an unreadable installed manifest is left alone', read(join(inst, 'backend.js')) === 'unparsable stays\n')
 
-      // f00cf4f5 (fatiao-ai loopback bind) landed in backend.js while
+      // ad25b683 (fatiao-ai loopback bind) landed in backend.js while
       // plugin.json stayed at 1.2.0 → version-only refresh never shipped it.
       // EQUAL version + different body must refresh.
       write(join(inst, 'plugin.json'), JSON.stringify({ id: 'pack', api: 2, version: '1.2.0' }, null, 2))
