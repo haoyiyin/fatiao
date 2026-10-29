@@ -1,8 +1,9 @@
-import { useState, useCallback, useEffect } from 'react'
-import { Button, List, Empty, Typography, App, Popconfirm, Segmented, Switch } from 'antd'
+import { useState, useCallback, useEffect, useRef } from 'react'
+import { Button, List, Empty, Typography, App, Popconfirm, Segmented, Switch, Drawer, Spin } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
+import { Markdown } from '../chat/Markdown'
 import WorkshopList from './WorkshopList'
 import WorkshopUploadButton from './WorkshopUploadButton'
 import { ListSearch, ListPager, useListQuery } from './ListControls'
@@ -20,7 +21,13 @@ interface SkillRow {
   enabled: boolean
 }
 
-const api = (): Window['api'] => (window as unknown as Window).api
+// `skillsRead` is not in `env.d.ts`'s `Window['api']` yet (that file is outside this
+// lane's file set) — spell it here so the panel keeps the preload contract in one place.
+type SkillsApi = Window['api'] & {
+  skillsRead: (args: { skillId: string }) => Promise<unknown>
+}
+
+const api = (): SkillsApi => (window as unknown as Window).api as SkillsApi
 
 export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX.Element {
   const { message: msg } = App.useApp()
@@ -34,6 +41,48 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
   const [toggling, setToggling] = useState<string | null>(null)
   const [workshopRefreshKey, setWorkshopRefreshKey] = useState(0)
   const [workshopAgreement, setWorkshopAgreement] = useState<{ needed: boolean; url?: string }>({ needed: false })
+  const [readRow, setReadRow] = useState<SkillRow | null>(null)
+  const [readBody, setReadBody] = useState<{
+    markdown: string
+    truncated: boolean
+  } | null>(null)
+  const [reading, setReading] = useState(false)
+  const [readFailed, setReadFailed] = useState(false)
+  // Late responses for a row the user already clicked away from must not win.
+  const readSeq = useRef(0)
+
+  const openSkill = useCallback(async (row: SkillRow) => {
+    const seq = ++readSeq.current
+    setReadRow(row)
+    setReadBody(null)
+    setReadFailed(false)
+    setReading(true)
+    try {
+      const res = (await api().skillsRead({ skillId: row.skillId })) as {
+        ok: boolean
+        value?: { markdown: string; truncated: boolean }
+        message?: string
+      }
+      if (seq !== readSeq.current) return
+      if (!res?.ok || typeof res.value?.markdown !== 'string') {
+        setReadFailed(true)
+        return
+      }
+      setReadBody({ markdown: res.value.markdown, truncated: res.value.truncated === true })
+    } catch {
+      if (seq === readSeq.current) setReadFailed(true)
+    } finally {
+      if (seq === readSeq.current) setReading(false)
+    }
+  }, [])
+
+  const closeSkill = useCallback(() => {
+    readSeq.current++
+    setReadRow(null)
+    setReadBody(null)
+    setReadFailed(false)
+    setReading(false)
+  }, [])
 
   const { page, setPage, pageItems, filtered, total } = useListQuery(
     skills,
@@ -210,7 +259,24 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
                     >
                       <List.Item.Meta
                         title={
-                          <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
+                          <Text
+                            strong
+                            className="ft-skill-open"
+                            role="button"
+                            tabIndex={0}
+                            title={row.name}
+                            style={{
+                              opacity: row.enabled ? 1 : 0.55,
+                              cursor: 'pointer',
+                            }}
+                            onClick={() => void openSkill(row)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                void openSkill(row)
+                              }
+                            }}
+                          >
                             {row.name}
                           </Text>
                         }
@@ -218,7 +284,8 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
                           <span
                             className="ft-skill-desc"
                             title={row.description || row.slug}
-                            style={{ opacity: row.enabled ? 1 : 0.55 }}
+                            style={{ opacity: row.enabled ? 1 : 0.55, cursor: 'pointer' }}
+                            onClick={() => void openSkill(row)}
                           >
                             {row.description || row.slug}
                           </span>
@@ -233,6 +300,40 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
           </>
         )}
       </div>
+
+      <Drawer
+        open={readRow !== null}
+        onClose={closeSkill}
+        placement="right"
+        width={560}
+        // The skill name IS the title; `skills.readTitle` does not exist in i18n yet
+        // (see the lane report's BLOCKER) so no invented key is used here.
+        title={readRow?.name ?? ''}
+        extra={
+          <Button size="small" onClick={closeSkill}>
+            {t(locale, 'common.close')}
+          </Button>
+        }
+      >
+        {reading ? (
+          <div style={{ paddingTop: 24, textAlign: 'center' }}>
+            <Spin />
+          </div>
+        ) : readFailed ? (
+          <Empty description={t(locale, 'skills.loadError')} style={{ marginTop: 40 }} />
+        ) : readBody ? (
+          <>
+            {readBody.truncated ? (
+              <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
+                {t(locale, 'toolRow.truncated')}
+              </Text>
+            ) : null}
+            <Markdown>{readBody.markdown}</Markdown>
+          </>
+        ) : (
+          <Empty description={t(locale, 'common.noResults')} style={{ marginTop: 40 }} />
+        )}
+      </Drawer>
     </div>
   )
 }

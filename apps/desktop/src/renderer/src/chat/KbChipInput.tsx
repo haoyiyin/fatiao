@@ -54,6 +54,12 @@ interface RefChipInputProps {
   onSubmitKey?: () => void
   onEscapeKey?: () => void
   showKbChips?: boolean
+  /**
+   * QA-1029b lane D: a paste that carries FILES (a clipboard image) hands them
+   * here instead of being swallowed. The component stays upload-agnostic — the
+   * caller decides what is attachable (see composerPasteFiles.ts).
+   */
+  onPasteFiles?: (files: File[]) => void
 }
 
 function arraysEqual(a: string[], b: string[]): boolean {
@@ -271,7 +277,7 @@ function appendText(parent: Node, text: string): void {
 
 export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
   function RefChipInput(
-    { initialText = '', initialSegments, kbIds = [], kbOptions = [], placeholder, onTextChange, onComposingChange, onKbIdsChange, onAttachmentsChange, onSubmitKey, onEscapeKey, showKbChips = true },
+    { initialText = '', initialSegments, kbIds = [], kbOptions = [], placeholder, onTextChange, onComposingChange, onKbIdsChange, onAttachmentsChange, onSubmitKey, onEscapeKey, showKbChips = true, onPasteFiles },
     ref,
   ) {
     const rootRef = useRef<HTMLDivElement>(null)
@@ -292,6 +298,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const onAttachmentsChangeRef = useRef(onAttachmentsChange)
     const onSubmitKeyRef = useRef(onSubmitKey)
   const onEscapeRef = useRef(onEscapeKey)
+    const onPasteFilesRef = useRef(onPasteFiles)
 
     useLayoutEffect(() => {
       const root = rootRef.current
@@ -329,6 +336,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     useEffect(() => {
       onEscapeRef.current = onEscapeKey
     }, [onEscapeKey])
+    useEffect(() => {
+      onPasteFilesRef.current = onPasteFiles
+    }, [onPasteFiles])
 
     const nameOf = useCallback((id: string) => {
       return kbOptionsRef.current.find((k) => k.id === id)?.name ?? id
@@ -864,11 +874,20 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     )
 
     const handlePaste = useCallback((e: ClipboardEvent<HTMLDivElement>) => {
-      e.preventDefault()
+      // QA-1029b lane D: decide BEFORE preventing. The old unconditional
+      // preventDefault() is exactly why a clipboard image was swallowed here —
+      // the event died and only text/plain was ever read.
+      const files = e.clipboardData?.files
+      if (onPasteFilesRef.current && files && files.length > 0) {
+        e.preventDefault()
+        onPasteFilesRef.current(Array.from(files))
+        return
+      }
       const text = e.clipboardData.getData('text/plain')
       if (!text) return
       const root = rootRef.current
       if (!root) return
+      e.preventDefault()
 
       const sel = window.getSelection()
       let range = savedRangeRef.current

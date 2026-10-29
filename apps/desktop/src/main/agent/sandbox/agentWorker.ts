@@ -13,7 +13,15 @@ import { toolResultText } from '../toolResultText'
 // #149 lane E (worker seat = the DEFAULT product path): pi's in-loop unknown-tool
 // recovery hint. Shared with piSession.ts — this seat must not re-implement the
 // parse, the wording or the rate limit, or the two seats drift apart.
-import { NudgeGuard, parseUnknownToolName, unknownToolNudge } from '../unknownToolNudge'
+import {
+  NAMELESS_TOOL_CALL,
+  NAMELESS_TOOL_GUARD_KEY,
+  NudgeGuard,
+  namelessToolNudge,
+  parseNamelessToolCall,
+  parseUnknownToolName,
+  unknownToolNudge,
+} from '../unknownToolNudge'
 import type { AgentEvent } from '../types'
 import { emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
 import {
@@ -1161,17 +1169,25 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       // corrective line once per (runId, name). Additive only: it never throws, never
       // awaits, never aborts, and does not change the emit below.
       if (e.isError) {
+        // QA-1029b: an empty `function.name` yields pi's `Tool  not found`, which
+        // parseUnknownToolName refuses by design — so before this lane this seat
+        // (the DEFAULT product path) emitted no steer at all for it and the model
+        // retried the dead call until the budget died. The two predicates are
+        // disjoint, so exactly one of the two lines fire; still ONE sandbox-gated
+        // diag line, never a file append (issue #89).
+        const nameless = parseNamelessToolCall(toolResultText(e.result))
         const ghostName = parseUnknownToolName(toolResultText(e.result))
-        if (ghostName !== null && unknownToolNudgeGuard.shouldFire(runId, ghostName)) {
+        const nudgeKey = nameless ? NAMELESS_TOOL_GUARD_KEY : ghostName
+        if (nudgeKey !== null && unknownToolNudgeGuard.shouldFire(runId, nudgeKey)) {
           try {
-            const nudgeText = unknownToolNudge(ghostName)
+            const nudgeText = ghostName === null ? namelessToolNudge() : unknownToolNudge(ghostName)
             // The worker's diag seam is the sandbox-gated stderr helper, NOT the
             // host's `appendDiag(dataRoot, …)`: the file that append writes is the
             // one the Low-integrity token denies (issue #89), and adding another
             // append site here would be a new file write from inside the jail. At
             // most one line, and only when the sandbox allows it.
             sandboxDebug(
-              `tool.unknown_name.nudge run=${runId} session=${sessionId} apiTool=${e.toolName} parsed=${ghostName} nudge=${nudgeText}`,
+              `tool.unknown_name.nudge${nameless ? ' nameless=true' : ''} run=${runId} session=${sessionId} apiTool=${e.toolName} parsed=${ghostName ?? NAMELESS_TOOL_CALL} nudge=${nudgeText}`,
             )
             void session.steer(nudgeText).catch(() => {})
           } catch {

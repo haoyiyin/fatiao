@@ -422,6 +422,52 @@ export function findSkillDirBySlug(
   return null
 }
 
+/** Hard cap on the body the renderer may receive from `skills:read`. */
+export const SKILL_MARKDOWN_MAX_BYTES = 256 * 1024
+
+export type SkillMarkdown = {
+  markdown: string
+  /** Absolute path of the SKILL.md that was read. */
+  path: string
+  /** true when the file was longer than SKILL_MARKDOWN_MAX_BYTES and got cut. */
+  truncated: boolean
+}
+
+/**
+ * Read one skill's SKILL.md for the Skills panel drawer.
+ *
+ * Accepts the row's `skill:<slug>` id or a bare slug, like `removeSkill`.
+ * `resolveUnder` (the same path jail `listSkills` builds its rows with) is the
+ * ONLY guard: whatever the renderer names must land inside the skills root, so
+ * `..` and absolute ids are refused instead of read. Returns null when nothing
+ * resolves — the IPC turns that into E_SKILL_NOT_FOUND.
+ */
+export function readSkillMarkdown(dataRoot: string, skillId: string): SkillMarkdown | null {
+  const id = skillId.startsWith('skill:') ? skillId.slice('skill:'.length) : skillId
+  if (!id || id.includes('\0')) return null
+
+  let skillMd: string
+  try {
+    skillMd = join(resolveUnder(skillsRoot(dataRoot), id), 'SKILL.md')
+  } catch {
+    return null
+  }
+  if (!existsSync(skillMd)) return null
+
+  if (!statSync(skillMd).isFile()) return null
+  const buf = readFileSync(skillMd)
+  if (buf.length <= SKILL_MARKDOWN_MAX_BYTES) {
+    return { markdown: buf.toString('utf-8'), path: skillMd, truncated: false }
+  }
+  // Cut at the cap, then drop a half UTF-8 sequence at the seam so the body does
+  // not end in a replacement char. Read-only: the file itself is never written.
+  // ponytail: the whole file is still read main-side; stream it only if a skill
+  // body ever gets big enough to matter (they are markdown, ~KiB).
+  let end = SKILL_MARKDOWN_MAX_BYTES
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--
+  return { markdown: buf.subarray(0, end).toString('utf-8'), path: skillMd, truncated: true }
+}
+
 export function listSkills(dataRoot: string): SkillRow[] {
   const root = skillsRoot(dataRoot)
   if (!existsSync(root)) return []

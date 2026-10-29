@@ -121,6 +121,7 @@
     "chat.thinking.collapse": "Thu gọn suy nghĩ",
     "chat.toolRunning": "Đang chạy công cụ…",
     "chat.toolArgs": "Tham số",
+    "chat.toolNameless": "Lệnh gọi công cụ không có tên",
     "chat.toolResult": "Kết quả",
     "chat.askTrace": "Dấu vết",
     "chat.askQuestion": "Câu hỏi",

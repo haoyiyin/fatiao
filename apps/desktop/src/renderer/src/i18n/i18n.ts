@@ -229,6 +229,7 @@ export type MessageKey =
   | 'chat.thinking.collapse'
   | 'chat.toolRunning'
   | 'chat.toolArgs'
+  | 'chat.toolNameless'
   | 'chat.toolResult'
   | 'chat.askTrace'
   | 'chat.askQuestion'
@@ -746,6 +747,7 @@ const zh: Record<MessageKey, string> = {
   'chat.thinking.collapse': '收起思考',
   'chat.toolRunning': '执行中',
   'chat.toolArgs': '参数',
+  'chat.toolNameless': '未命名的工具调用',
   'chat.toolResult': '结果',
   'chat.askTrace': '已回答用户提问',
   'chat.askQuestion': '问题',
@@ -1268,6 +1270,7 @@ const en: Record<MessageKey, string> = {
   'chat.thinking.collapse': 'Collapse thinking',
   'chat.toolRunning': 'Running',
   'chat.toolArgs': 'Arguments',
+  'chat.toolNameless': 'Unnamed tool call',
   'chat.toolResult': 'Result',
   'chat.askTrace': 'Answered user question',
   'chat.askQuestion': 'Question',

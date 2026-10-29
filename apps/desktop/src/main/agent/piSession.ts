@@ -7,7 +7,15 @@ import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
 import { traceCategoryField, safeSystemPromptPreview } from './traceEvents'
 import { toolResultText } from './toolResultText'
-import { NudgeGuard, parseUnknownToolName, unknownToolNudge } from './unknownToolNudge'
+import {
+  NAMELESS_TOOL_CALL,
+  NAMELESS_TOOL_GUARD_KEY,
+  NudgeGuard,
+  namelessToolNudge,
+  parseNamelessToolCall,
+  parseUnknownToolName,
+  unknownToolNudge,
+} from './unknownToolNudge'
 import { reportSkillDiagnostics } from './skillDiagnostics'
 import { resolveRunSkillPaths } from './skillPaths'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
@@ -923,17 +931,25 @@ export async function runPiGoal(
       // above), once per (runId, name). Best-effort only: it never throws, never
       // aborts, and does not change any other event or this branch's emit.
       if (event.isError) {
+        // QA-1029b: a call whose `function.name` arrived EMPTY makes pi answer
+        // `Tool  not found` — which `parseUnknownToolName` refuses by design (there
+        // is no name to correct), so before this lane NO steer was emitted for it
+        // and the model repeated the dead call until the turn's budget died. The
+        // two predicates are disjoint, so exactly one of the two lines fire.
+        const nameless = parseNamelessToolCall(toolResultText(event.result))
         const ghostName = parseUnknownToolName(toolResultText(event.result))
-        if (ghostName !== null && unknownToolNudgeGuard.shouldFire(runId, ghostName)) {
+        const nudgeKey = nameless ? NAMELESS_TOOL_GUARD_KEY : ghostName
+        if (nudgeKey !== null && unknownToolNudgeGuard.shouldFire(runId, nudgeKey)) {
           try {
-            const nudgeText = unknownToolNudge(ghostName)
+            const nudgeText = ghostName === null ? namelessToolNudge() : unknownToolNudge(ghostName)
             appendDiag(dataRoot, {
               phase: 'tool.unknown_name.nudge',
+              ...(nameless ? { nameless: true } : {}),
               sessionId,
               runId,
               ts: Date.now(),
               apiToolName: event.toolName,
-              parsedToolName: ghostName,
+              parsedToolName: ghostName ?? NAMELESS_TOOL_CALL,
               nudge: nudgeText,
               ...toolCallIdField(event),
             })

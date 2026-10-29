@@ -1,13 +1,14 @@
-import { ipcMain } from 'electron'
+import { ipcMain, dialog, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import {
   listSkills,
   removeSkill,
   seedDefaultSkills,
   setSkillEnabled,
-  SkillRow,
+  readSkillMarkdown,
   importSkillDir,
 } from './skillsStore'
+import type { SkillMarkdown, SkillRow } from './skillsStore'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -48,14 +49,16 @@ const SetEnabledSchema = z.object({
   enabled: z.boolean(),
 })
 
+const ReadSkillSchema = z.object({
+  skillId: z.string().min(1),
+})
+
 export function registerSkillsIpc(dataRoot: string): void {
   try {
     seedDefaultSkills(dataRoot)
   } catch (err) {
     console.error('[skills] seedDefaultSkills failed', err)
   }
-
-  const { dialog, BrowserWindow } = require('electron') as typeof import('electron')
 
   // Keep for agent/debug tools:importDir; product UI has no import entry.
   ipcMain.handle('skills:importDir', async (): Promise<Result<SkillRow>> => {
@@ -101,6 +104,25 @@ export function registerSkillsIpc(dataRoot: string): void {
         const result = removeSkill(dataRoot, parsed.data.skillId)
         if (result.removed) resyncFamilies(dataRoot)
         return success(result)
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'skills:read',
+    async (_e, params: unknown): Promise<Result<SkillMarkdown>> => {
+      try {
+        const parsed = ReadSkillSchema.safeParse(params)
+        if (!parsed.success) {
+          return failure(formatZodError(parsed.error))
+        }
+        // null = the id did not resolve inside the skills root (unknown, `..`,
+        // absolute). Same failure for both so a probe cannot tell them apart.
+        const value = readSkillMarkdown(dataRoot, parsed.data.skillId)
+        if (!value) return failure('Skill not found', 'E_SKILL_NOT_FOUND')
+        return success(value)
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
       }

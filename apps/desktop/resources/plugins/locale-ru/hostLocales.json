@@ -121,6 +121,7 @@
     "chat.thinking.collapse": "Свернуть размышление",
     "chat.toolRunning": "Выполнение инструмента…",
     "chat.toolArgs": "Аргументы",
+    "chat.toolNameless": "Вызов инструмента без имени",
     "chat.toolResult": "Результат",
     "chat.askTrace": "Трассировка",
     "chat.askQuestion": "Вопрос",

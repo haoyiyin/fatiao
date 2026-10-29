@@ -121,6 +121,7 @@
     "chat.thinking.collapse": "طي التفكير",
     "chat.toolRunning": "قيد التنفيذ",
     "chat.toolArgs": "المعاملات",
+    "chat.toolNameless": "استدعاء أداة بلا اسم",
     "chat.toolResult": "النتيجة",
     "chat.askTrace": "تمت الإجابة عن سؤال المستخدم",
     "chat.askQuestion": "سؤال",

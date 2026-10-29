@@ -30,7 +30,7 @@
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -50,15 +50,26 @@ registerHooks({
   },
 })
 
-const { parseUnknownToolName, unknownToolNudge, NudgeGuard } = await import(
-  './unknownToolNudge.ts'
-)
+const {
+  NAMELESS_TOOL_CALL,
+  NAMELESS_TOOL_GUARD_KEY,
+  parseNamelessToolCall,
+  namelessToolNudge,
+  parseUnknownToolName,
+  unknownToolNudge,
+  NudgeGuard,
+} = await import('./unknownToolNudge.ts')
 const { toolResultText } = await import('./toolResultText.ts')
 // The worker branch stamps its tool_end row through this helper; it is
 // dependency-free by design, so the fake-emit assertion below compares against
 // the REAL classifier instead of a stub.
 const { traceCategoryField } = await import('./traceEvents.ts')
 const { register, unregister, invokeTool } = await import('../tools/registry.ts')
+
+// Registry ids are dotted product ids; the model may only call the API form
+// (dots → underscores). The selfcheck mirrors the module's private mapping so the
+// nameless-nudge candidate assertions compare against what is really printable.
+const callableNameOf = (registryName) => registryName.replace(/\./g, '_')
 
 let failed = 0
 function check(name, cond) {
@@ -208,6 +219,10 @@ try {
     'toolResultText',
     'appendDiag',
     'toolCallIdField',
+    'parseNamelessToolCall',
+    'namelessToolNudge',
+    'NAMELESS_TOOL_GUARD_KEY',
+    'NAMELESS_TOOL_CALL',
     nudgeBlock,
   )
 } catch (e) {
@@ -243,6 +258,10 @@ function harness(steerImpl) {
         toolResultText,
         (dataRoot, entry) => rows.push({ dataRoot, entry }),
         toolCallIdField,
+        parseNamelessToolCall,
+        namelessToolNudge,
+        NAMELESS_TOOL_GUARD_KEY,
+        NAMELESS_TOOL_CALL,
       )
     },
   }
@@ -415,6 +434,10 @@ try {
     'toolResultText',
     'parseUnknownToolName',
     'unknownToolNudge',
+    'parseNamelessToolCall',
+    'namelessToolNudge',
+    'NAMELESS_TOOL_GUARD_KEY',
+    'NAMELESS_TOOL_CALL',
     workerBranch,
   )
 } catch (err) {
@@ -454,6 +477,10 @@ function workerHarness(steerImpl) {
         toolResultText,
         parseUnknownToolName,
         unknownToolNudge,
+        parseNamelessToolCall,
+        namelessToolNudge,
+        NAMELESS_TOOL_GUARD_KEY,
+        NAMELESS_TOOL_CALL,
       )
     },
   }
@@ -548,6 +575,260 @@ if (workerWiring) {
   w6.fire({ type: 'tool_execution_end', toolName: 'read_client', isError: true, result: undefined })
   w6.fire({ type: 'tool_execution_end', toolName: 'read_client', isError: true, result: null })
   check('worker: a resultless error frame is inert', w6.steered.length === 0 && w6.diagLines.length === 0)
+}
+
+// ── H. QA-1029b: the NAMELESS refusal (`Tool  not found`) ────────────────────
+//
+// The shared pool sometimes streams a `tool_calls` entry whose `function.name` is
+// the empty string, so pi answers `Tool  not found`. `parseUnknownToolName` refuses
+// that text by design (no name to correct) which is exactly why nothing used to
+// steer and the model retried the dead call until the turn's budget died. The two
+// predicates must stay DISJOINT: one rejection, one corrector.
+check(
+  'nameless: pi’s nameless sentence → true',
+  parseNamelessToolCall('Tool  not found') === true,
+)
+check(
+  'nameless: leading/trailing whitespace + newlines tolerated',
+  parseNamelessToolCall('\n\t  Tool  not found  \r\n') === true &&
+    parseNamelessToolCall('Tool not found') === true,
+)
+check('nameless: a NAMED sentence → false', parseNamelessToolCall('Tool read_client not found') === false)
+check('nameless: registry "Unknown tool: …" text → false', parseNamelessToolCall(registryMessage) === false)
+check(
+  'nameless: multi-line text merely containing the sentence → false',
+  parseNamelessToolCall('ran step\nTool  not found\nmore output') === false,
+)
+check('nameless: empty string → false', parseNamelessToolCall('') === false)
+check('nameless: non-string is inert', parseNamelessToolCall(undefined) === false)
+
+// the two predicates never both claim the same pi sentence.
+check(
+  'nameless: predicates stay disjoint in both directions',
+  parseNamelessToolCall('Tool  not found') === true &&
+    parseUnknownToolName('Tool  not found') === null &&
+    parseNamelessToolCall('Tool x not found') === false &&
+    parseUnknownToolName('Tool x not found') === 'x',
+)
+check(
+  'nameless: sentinel is the empty name and the guard key is non-empty',
+  NAMELESS_TOOL_CALL === '' && typeof NAMELESS_TOOL_GUARD_KEY === 'string' && NAMELESS_TOOL_GUARD_KEY.length > 0,
+)
+
+// the corrective line: says what happened, blames the format not the tooling,
+// tells the model to re-issue the SAME step with an exact name — and invents
+// nothing it cannot know.
+const nlNudge = namelessToolNudge(POOL)
+const nlCandidates = [...nlNudge.matchAll(/`[^`]+`/g)].map((m) => m[0])
+check('nameless nudge: non-empty and says nothing ran', nlNudge.trim().length > 40 && /nothing ran/.test(nlNudge))
+check(
+  'nameless nudge: says it is a reply-format fault, not a missing tool',
+  /reply-format fault/.test(nlNudge) && /not a missing tool/.test(nlNudge),
+)
+check(
+  'nameless nudge: tells it to re-issue the SAME step with an exact name',
+  /Re-issue the SAME step/.test(nlNudge) && /exact name/.test(nlNudge),
+)
+check('nameless nudge: names at most 6 backticked candidates', nlCandidates.length > 0 && nlCandidates.length <= 6)
+check(
+  'nameless nudge: never claims the reply was cut (that is the length notice)',
+  !/truncat|cut off|too long|length limit|budget/i.test(nlNudge),
+)
+check('nameless nudge: prints no token count and no model name', !/\btokens?\b/i.test(nlNudge) && !/\bmodel\b/i.test(nlNudge))
+check(
+  'nameless nudge: lists only names from the given pool (claims no unknown candidate)',
+  nlCandidates.every((q) => {
+    const bare = q.slice(1, -1)
+    return POOL.some((n) => n === bare || callableNameOf(n) === bare)
+  }),
+)
+// the tail is capped even when the pool is huge — the steer must stay one line.
+const nlMany = namelessToolNudge(Array.from({ length: 40 }, (_, i) => `tool_${i}`))
+check(
+  'nameless nudge: caps the tail at 6 names on a 40-name pool',
+  [...nlMany.matchAll(/`[^`]+`/g)].length === 6,
+)
+check('nameless nudge: an empty pool still yields an actionable line', namelessToolNudge([]).trim().length > 40)
+
+// the gate's own mutation target: this must be a REAL predicate, not a constant.
+const nudgeSrc = readFileSync(new URL('unknownToolNudge.ts', import.meta.url), 'utf8')
+check(
+  'nameless: parseNamelessToolCall is not a constant (mutation target)',
+  /export function parseNamelessToolCall\(text: string\): boolean \{\s*return typeof text === 'string' && PI_NAMELESS_TOOL_RE\.test\(text\)/.test(
+    nudgeSrc,
+  ),
+)
+
+// ── I. both seats steer the nameless case, inside the same isError block ─────
+// Source-level first: a reverted import or a dropped call reddens by name.
+check(
+  'nameless wiring: piSession imports the nameless trio',
+  /parseNamelessToolCall/.test(piSessionSrc.match(/from '\.\/unknownToolNudge'/s) ? piSessionSrc : '') &&
+    /namelessToolNudge/.test(piSessionSrc) &&
+    /NAMELESS_TOOL_GUARD_KEY/.test(piSessionSrc),
+)
+check(
+  'nameless wiring: agentWorker imports the nameless trio',
+  /parseNamelessToolCall/.test(workerSrc) &&
+    /namelessToolNudge/.test(workerSrc) &&
+    /NAMELESS_TOOL_GUARD_KEY/.test(workerSrc),
+)
+check(
+  'nameless wiring: piSession steers namelessToolNudge() from the isError block',
+  /if \(event\.isError\) \{/.test(nudgeBlock) &&
+    /parseNamelessToolCall\(/.test(nudgeBlock) &&
+    /namelessToolNudge\(\)/.test(nudgeBlock),
+)
+check(
+  'nameless wiring: the worker steers namelessToolNudge() from the e.isError block',
+  /^if \(e\.isError\) \{/.test(workerBlock.trimStart()) &&
+    /parseNamelessToolCall\(/.test(workerBlock) &&
+    /namelessToolNudge\(\)/.test(workerBlock),
+)
+check(
+  'nameless wiring: the nameless steer sits in the SAME block as the ghost-name branch',
+  nudgeBlock.indexOf('parseNamelessToolCall(') !== -1 &&
+    nudgeBlock.indexOf('parseUnknownToolName(') !== -1 &&
+    nudgeBlock.indexOf('parseNamelessToolCall(') > nudgeBlock.indexOf('if (event.isError)') &&
+    workerBlock.indexOf('parseNamelessToolCall(') !== -1 &&
+    workerBlock.indexOf('parseUnknownToolName(') !== -1,
+)
+check(
+  'nameless wiring: the diag records nameless: true (host) / nameless=true (worker)',
+  /nameless: true/.test(nudgeBlock) && /nameless=true/.test(workerBlock),
+)
+check(
+  'nameless wiring: guard fires on a distinct sentinel, not on the ghost name',
+  /shouldFire\(runId, nudgeKey\)/.test(nudgeBlock) &&
+    /shouldFire\(runId, nudgeKey\)/.test(workerBlock) &&
+    /NAMELESS_TOOL_GUARD_KEY/.test(nudgeBlock) &&
+    /NAMELESS_TOOL_GUARD_KEY/.test(workerBlock),
+)
+
+if (wiring) {
+  // Behavioural: the real sliced piSession block, fed pi's nameless sentence.
+  const hn = harness()
+  hn.fire(wGhost('', true, 'Tool  not found'))
+  check('nameless wiring: a nameless rejection steers exactly once', hn.steered.length === 1)
+  check(
+    'nameless wiring: steered text is the NAMELESS nudge, not the ghost-name one',
+    hn.steered[0] === namelessToolNudge() && !/is not a tool/.test(hn.steered[0] || ''),
+  )
+  const nrow = hn.rows[0]?.entry ?? {}
+  check(
+    'nameless wiring: diag row is nameless:true on the same phase + seam',
+    nrow.phase === 'tool.unknown_name.nudge' &&
+      nrow.nameless === true &&
+      nrow.sessionId === 'sess-1' &&
+      nrow.runId === 'run-A' &&
+      typeof nrow.ts === 'number',
+  )
+  check('nameless wiring: diag row records the empty parsed name', nrow.parsedToolName === '')
+  check('nameless wiring: diag row carries the injected text', nrow.nudge === hn.steered[0])
+  check('nameless wiring: diag row carries the pi toolCallId', nrow.toolCallId === 'call-1')
+
+  hn.fire(wGhost('', true, 'Tool  not found'))
+  check(
+    'nameless wiring: a second nameless rejection in the same run is silent',
+    hn.steered.length === 1 && hn.rows.length === 1,
+  )
+  hn.fire(wGhost('', true, 'Tool  not found'), 'run-B')
+  check('nameless wiring: a new runId is nudged again', hn.steered.length === 2 && hn.rows.length === 2)
+
+  // both faults in ONE run: the guards are keyed separately, so the model gets
+  // one correction per fault and never two for one rejection.
+  const hb = harness()
+  hb.fire(wGhost('', true, 'Tool  not found'))
+  hb.fire(wGhost('read_client'))
+  check(
+    'nameless wiring: a nameless fault and a ghost name in one run nudge separately',
+    hb.steered.length === 2 &&
+      hb.steered[0] === namelessToolNudge() &&
+      hb.steered[1] === unknownToolNudge('read_client'),
+  )
+
+  const hn2 = harness()
+  hn2.fire(wGhost('bash', true, 'exit code 1'))
+  check('nameless wiring: an ordinary failed tool still does not steer', hn2.steered.length === 0 && hn2.rows.length === 0)
+  hn2.fire(wGhost('', false, 'Tool  not found'))
+  check('nameless wiring: a non-error nameless frame is never nudged', hn2.steered.length === 0 && hn2.rows.length === 0)
+}
+
+if (workerWiring) {
+  const wn = workerHarness()
+  wn.fire(wGhost('', true, 'Tool  not found'))
+  check('nameless worker: a nameless rejection steers exactly once', wn.steered.length === 1)
+  check(
+    'nameless worker: steered text is the NAMELESS nudge',
+    wn.steered[0] === namelessToolNudge(),
+  )
+  check('nameless worker: one diag line, marked nameless', wn.diagLines.length === 1 && /nameless=true/.test(wn.diagLines[0] || ''))
+  check(
+    'nameless worker: diag line names the phase, the run and an empty parsed name',
+    /tool\.unknown_name\.nudge/.test(wn.diagLines[0] || '') && /run=run-A/.test(wn.diagLines[0] || '') && /parsed= /.test(wn.diagLines[0] || ''),
+  )
+  check('nameless worker: the tool_end emit still fires for the nameless call', wn.emitted.length === 1)
+  wn.fire(wGhost('', true, 'Tool  not found'))
+  check(
+    'nameless worker: a second nameless rejection in the same run is silent but still emits',
+    wn.steered.length === 1 && wn.diagLines.length === 1 && wn.emitted.length === 2,
+  )
+  wn.fire(wGhost('', true, 'Tool  not found'), 'run-B')
+  check('nameless worker: a new runId is nudged again', wn.steered.length === 2 && wn.diagLines.length === 2)
+  const wb = workerHarness()
+  wb.fire(wGhost('', true, 'Tool  not found'))
+  wb.fire(wGhost('read_client'))
+  check(
+    'nameless worker: nameless and ghost-name faults nudge separately in one run',
+    wb.steered.length === 2 &&
+      wb.steered[0] === namelessToolNudge() &&
+      wb.steered[1] === unknownToolNudge('read_client'),
+  )
+}
+
+// ── J. the renderer label for a nameless tool row ───────────────────────────
+const streamRowsSrc = readFileSync(
+  new URL('../../renderer/src/chat/StreamRows.tsx', import.meta.url),
+  'utf8',
+)
+check(
+  'row: StreamRows renders chat.toolNameless when toolName is empty',
+  /!isAsk && !message\.toolName \? t\(locale, 'chat\.toolNameless'\) : null/.test(streamRowsSrc) &&
+    /\{isAsk \? t\(locale, 'chat\.askTrace'\) : message\.toolName\}/.test(streamRowsSrc),
+)
+check(
+  'row: the empty-name row still keeps the raw error text in `title`',
+  /title=\{[^}]*message\.content[^}]*\}/.test(streamRowsSrc),
+)
+
+const i18nSource = readFileSync(
+  new URL('../../renderer/src/i18n/i18n.ts', import.meta.url),
+  'utf8',
+)
+check(
+  'i18n: chat.toolNameless is in the union AND both dictionaries',
+  (i18nSource.match(/\| 'chat\.toolNameless'/g) || []).length === 1 &&
+    (i18nSource.match(/'chat\.toolNameless':/g) || []).length === 2,
+)
+check(
+  'i18n: zh copy is 未命名的工具调用 and en copy is Unnamed tool call',
+  /'chat\.toolNameless': '未命名的工具调用'/.test(i18nSource) &&
+    /'chat\.toolNameless': 'Unnamed tool call'/.test(i18nSource),
+)
+for (const packDir of readdirSync(joinPath(process.cwd(), 'apps/desktop/resources/plugins')).filter(
+  (d) => d.startsWith('locale-'),
+)) {
+  const pack = JSON.parse(
+    readFileSync(
+      joinPath(process.cwd(), 'apps/desktop/resources/plugins', packDir, 'hostLocales.json'),
+      'utf8',
+    ),
+  )
+  const body = Object.values(pack)[0] ?? {}
+  check(
+    `${packDir}: hostLocales.json carries a non-empty chat.toolNameless`,
+    typeof body['chat.toolNameless'] === 'string' && body['chat.toolNameless'].trim().length > 0,
+  )
 }
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)

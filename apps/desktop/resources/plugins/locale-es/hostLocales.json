@@ -121,6 +121,7 @@
     "chat.thinking.collapse": "Contraer razonamiento",
     "chat.toolRunning": "Ejecutando herramienta…",
     "chat.toolArgs": "Argumentos",
+    "chat.toolNameless": "Llamada de herramienta sin nombre",
     "chat.toolResult": "Resultado",
     "chat.askTrace": "Traza",
     "chat.askQuestion": "Pregunta",

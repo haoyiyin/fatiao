@@ -51,7 +51,8 @@ import {
   UPLOAD_TOAST_DURATION_S,
 } from './toast'
 import { openSettingsModelPage } from '../layout/settingsNav'
-import { collectDroppedFiles } from './composerDrop'
+import { collectDroppedFiles, type DroppedFile } from './composerDrop'
+import { pastedFileList } from './composerPasteFiles'
 import { dropCarriedDraft, clearAdoptedDraft } from '../state/storage'
 
 export const ATTACHMENT_MAX = 10
@@ -826,9 +827,12 @@ export default function ChatComposer({
 
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
-  const handleDrop = useCallback(async (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    setDraggingFiles(false)
+  // ONE upload path for files that arrive by gesture (drop or clipboard paste).
+  // Both call sites go through here so the two cannot drift apart: same attach
+  // lock, same ATTACHMENT_MAX cap, same oversize/count warnings, same ingest IPC,
+  // same chips. `source` would only pick the toast wording — no paste-specific key
+  // exists (i18n.ts belongs to another lane), so the wording is shared.
+  const attachFiles = useCallback(async (incoming: ArrayLike<DroppedFile>) => {
     const sid = store.activeSessionId
     if (!sid) {
       msg.warning(t(locale, 'composer.needTask'))
@@ -838,7 +842,7 @@ export default function ChatComposer({
     await withAttachLock(sid, async () => {
       const currentCount = chipInputRef.current?.getAttachments()?.length ?? attachmentsRef.current.length
       const remaining = Math.max(0, ATTACHMENT_MAX - currentCount)
-      const dropped = collectDroppedFiles(e.dataTransfer, remaining)
+      const dropped = collectDroppedFiles({ files: incoming }, remaining)
       if (dropped.rejectedOversize.length) {
         for (const file of dropped.rejectedOversize) {
           msg.warning(uploadErrorText(locale, {
@@ -847,7 +851,7 @@ export default function ChatComposer({
           }), UPLOAD_TOAST_DURATION_S)
         }
       }
-      if (dropped.rejectedCount || (remaining === 0 && e.dataTransfer.files.length)) {
+      if (dropped.rejectedCount || (remaining === 0 && incoming.length)) {
         msg.warning(t(locale, 'composer.attachLimit'))
       }
       if (!dropped.accepted.length) return
@@ -881,6 +885,19 @@ export default function ChatComposer({
     })
   }, [store.activeSessionId, locale, msg])
 
+  const handleDrop = useCallback(async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    setDraggingFiles(false)
+    await attachFiles(e.dataTransfer.files)
+  }, [attachFiles])
+
+  // QA-1029b lane D: a clipboard image lands on the same upload path as a drop.
+  const handlePasteFiles = useCallback((files: File[]) => {
+    const images = pastedFileList(files)
+    if (!images.length) return
+    void attachFiles(images)
+  }, [attachFiles])
+
   // Warmup the agent sandbox on focus or first printable key while empty.
   // Silent, throttled once-per-sessionId, fire-and-forget.
   const warmup = useCallback(() => {
@@ -909,6 +926,7 @@ export default function ChatComposer({
           onComposingChange={handleChipComposingChange}
           onAttachmentsChange={handleAttachmentsChange}
           onSubmitKey={send}
+          onPasteFiles={handlePasteFiles}
         />
       </div>
       {/* ONE bottom toolbar row, card width: plus → attach → PermissionControls |

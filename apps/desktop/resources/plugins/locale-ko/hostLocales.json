@@ -121,6 +121,7 @@
     "chat.thinking.collapse": "생각 접기",
     "chat.toolRunning": "실행 중",
     "chat.toolArgs": "인수",
+    "chat.toolNameless": "이름 없는 도구 호출",
     "chat.toolResult": "결과",
     "chat.askTrace": "사용자 질문에 답변함",
     "chat.askQuestion": "질문",

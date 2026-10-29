@@ -121,6 +121,7 @@
     "chat.thinking.collapse": "收起思考",
     "chat.toolRunning": "執行中",
     "chat.toolArgs": "參數",
+    "chat.toolNameless": "未命名的工具呼叫",
     "chat.toolResult": "結果",
     "chat.askTrace": "已回答用戶提問",
     "chat.askQuestion": "問題",

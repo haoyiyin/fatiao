@@ -360,7 +360,16 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
         <span className="ft-tool-row-cat" title={badge}>
           <span aria-hidden="true">{CATEGORY_ICON[cat]}</span> {badge}
         </span>
-        <span className="ft-tool-row-name">{isAsk ? t(locale, 'chat.askTrace') : message.toolName}</span>
+        <span
+          className="ft-tool-row-name"
+          title={!isAsk && !message.toolName ? message.content : undefined}
+        >
+          {isAsk ? t(locale, 'chat.askTrace') : message.toolName}
+          {/* QA-1029b: a call that arrived with an empty function.name used to
+              render as a bare "⚙ Tool" — indistinguishable from a product bug. The
+              raw pi sentence stays in `title`; the row gets a real label. */}
+          {!isAsk && !message.toolName ? t(locale, 'chat.toolNameless') : null}
+        </span>
         {promptHead.kind && <span className="ft-tool-row-kind">{promptHead.kind}</span>}
         {running ? (
           <span className="ft-tool-row-summary" aria-label={t(locale, 'chat.toolRunning')}>

@@ -121,6 +121,7 @@
     "chat.thinking.collapse": "思考を折りたたむ",
     "chat.toolRunning": "実行中",
     "chat.toolArgs": "引数",
+    "chat.toolNameless": "名前のないツール呼び出し",
     "chat.toolResult": "結果",
     "chat.askTrace": "ユーザーの質問に回答済み",
     "chat.askQuestion": "質問",

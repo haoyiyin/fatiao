@@ -43,6 +43,34 @@ export function parseUnknownToolName(text: string): string | null {
 }
 
 /**
+ * QA-1029b: the OTHER refusal. The shared pool sometimes streams a `tool_calls`
+ * entry whose `function.name` is the empty string, so pi resolves the empty name
+ * and answers `Tool  not found` — two spaces, no name. `parseUnknownToolName`
+ * deliberately returns null for that (nothing to correct), so before this lane
+ * the loop emitted no steer at all and the model repeated the same nameless call
+ * until the turn's budget died. The sentinel is the empty name itself: it is what
+ * arrived, and it is what the diag records.
+ */
+export const NAMELESS_TOOL_CALL = ''
+
+/**
+ * The guard key for the nameless case. `NudgeGuard.shouldFire` refuses an empty
+ * name (`''` is the "nothing to correct" case), so the once-per-run dedupe needs
+ * a real token — the diag still records the empty parsed name.
+ */
+export const NAMELESS_TOOL_GUARD_KEY = 'nameless_tool_call'
+
+/** pi's nameless sentence verbatim. Anchored like the named one, so a multi-line
+ * result that merely mentions the sentence cannot be mistaken for a refusal. */
+const PI_NAMELESS_TOOL_RE = /^\s*Tool\s+not found\s*$/
+
+/** True ONLY for pi's nameless refusal. Disjoint from `parseUnknownToolName`,
+ * which stays null for the same text — one rejection, one corrector. */
+export function parseNamelessToolCall(text: string): boolean {
+  return typeof text === 'string' && PI_NAMELESS_TOOL_RE.test(text)
+}
+
+/**
  * pi's own core tools. They are NOT in the fatiao registry (pi owns them) but
  * they are callable, and `read_client` must resolve to `read`. Mirrors the
  * private `BUILTIN_TOOL_NAMES` list in `tools/registry.ts`, which owns the other
@@ -111,6 +139,37 @@ export function unknownToolNudge(name: string, candidates?: Iterable<string>): s
     'callable tools, not placeholders — re-issue the step with one of these names ' +
     'exactly as it appears in your tool list (or another entry from that list) and ' +
     'keep going.'
+  )
+}
+
+/**
+ * The corrective line for a call that arrived with NO name at all (see
+ * `parseNamelessToolCall`). Same job as `unknownToolNudge`, different fault: the
+ * model asked for a tool but the `function.name` field was empty, so nothing
+ * could run. Says, in order: (a) no name arrived so nothing ran, (b) this is a
+ * reply-format fault, not a missing tool (so it must not go hunting for a tool it
+ * "forgot" or give up on the surface), (c) re-issue the SAME step with an exact
+ * name from the tool list — with the real pool as the tail, capped so the steer
+ * stays one line. It names no candidate it cannot know and no model, and it never
+ * claims the reply was cut (that is the separate length notice).
+ *
+ * `candidates` is optional, exactly like `unknownToolNudge`: the wiring gets the
+ * live registry pool, the selfcheck passes an explicit pool.
+ */
+export function namelessToolNudge(candidates?: Iterable<string>): string {
+  const pool = candidates ? [...candidates] : nudgeCandidates()
+  const listed = pool
+    .slice(0, 6)
+    .map((name) => `\`${callableName(name)}\``)
+    .join(', ')
+  return (
+    'Host correction: that tool call arrived with no tool name — the name field ' +
+    'was empty, so nothing ran and no handler was reached. This is a reply-format ' +
+    'fault on the way the call was written, not a missing tool: every tool you were ' +
+    'given is real and callable. Re-issue the SAME step, this time with the exact ' +
+    'name of the tool you need, copied from your tool list' +
+    (listed ? `. Tools you can call right now: ${listed}` : '') +
+    '. Do not repeat the call with an empty name.'
   )
 }
 

@@ -320,6 +320,9 @@ const api = {
 
   // ── Skills ──
   skillsList: (): Promise<unknown> => ipcRenderer.invoke('skills:list'),
+  /** QA-1029b: read one skill's SKILL.md for the panel drawer (capped main-side). */
+  skillsRead: (args: { skillId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('skills:read', args),
   skillsRemove: (args: { skillId: string }): Promise<unknown> =>
     ipcRenderer.invoke('skills:remove', args),
   skillsSetEnabled: (args: { skillId: string; enabled: boolean }): Promise<unknown> =>
