@@ -2699,21 +2699,23 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   margin-top: 4px;
 }
 /* QA-1029b Lane G — DO NOT TIDY THIS RULE AWAY.
-   In a USER bubble the wrap is a column flex container with `align-items: flex-end`, and
-   `.ft-artifact-card` is `width: 100%` + `aspect-ratio: 16/9` + `container-type: inline-size`.
-   A percentage width contributes NOTHING to a flex item's intrinsic size, and
-   `container-type: inline-size` also removes the card's contents from the intrinsic
-   contribution — so `flex-end` shrink-wraps the card down to its border box: measured
-   3.55 x 2 px (invisible, unclickable) vs 440x248 for the same card in an assistant bubble.
-   `align-self: stretch` gives the group a definite cross size from the wrap and `width:
-   100%` resolves the card against it (measured 232x130 px with stretch, 4x2 px reverted).
-   Scoped to the GROUP on purpose: the wrapper keeps `align-items: flex-end` so the text
-   bubble still hugs the right edge, and `.ft-artifact-card` / the file-row
-   `.ft-attachment-card` are untouched (the thumbnail contract depends on them). */
+   In a USER bubble the wrap is a COLUMN flex container with `align-items: flex-end`, so this
+   group is a flex ITEM on the cross axis; `.ft-artifact-card` is `width: 100%` +
+   `aspect-ratio: 16/9` + `container-type: inline-size`. A percentage width contributes nothing
+   to the group's own size and the container-type removes the card's contents from the intrinsic
+   contribution, so the card collapsed to 3.55 x 2 px (invisible, unclickable) against 440x248 for
+   the same card in an assistant bubble.
+   MEASURED IN THE LIVE RENDERER (macOS, HEAD 6cad91f, injected fixtures):
+     align-self: stretch + width: 100%  -> group 4 px,   card 4x2 px     (bug intact)
+     align-self: stretch only           -> group 4 px,   card 4x2 px     (bug intact)
+     width: 440px + max-width: 100%     -> group 440 px, card 440x248 px (fixed)
+   A DEFINITE width is therefore the fix; `stretch` alone is not. Scoped to the GROUP so the text
+   bubble still hugs the right edge (the wrap keeps `align-items: flex-end`), and
+   `.ft-artifact-card` / the file-row `.ft-attachment-card` stay untouched (the thumbnail contract
+   depends on them). */
 .ft-bubble-wrap-user .ft-attachment-card-group {
-  align-self: stretch;
-  width: 100%;
-  max-width: 440px;
+  width: 440px; /* keep in sync with .ft-artifact-card's max-width */
+  max-width: 100%; /* narrow windows: never overflow the wrap */
 }
 .ft-attachment-card {
   display: flex;

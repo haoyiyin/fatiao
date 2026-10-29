@@ -179,12 +179,18 @@ function checkCss(c) {
       'no .ft-bubble-wrap-user .ft-attachment-card-group rule — a 100%-wide 16:9 card in a flex-end column shrink-wraps to ~4px',
     )
   } else {
+    // QA-1029b Lane G (corrected in the same sweep): `align-self: stretch` and
+    // `width: 100%` do NOT fix this — the wrap is a COLUMN flex container with
+    // `align-items: flex-end`, so the group is a flex item on the cross axis and a
+    // percentage width resolves against a shrink-to-fit wrap. Measured in the live
+    // renderer on macOS: stretch+100% => group 4 px / card 4x2 px; a DEFINITE width
+    // => 440x248. The rule must therefore carry a definite width plus max-width:100%.
     const ug = userGroup[0]
-    if (!/(?:align-self|align-items)\s*:\s*stretch/.test(ug)) {
-      fails.push('user-bubble attachment group must set align-self/align-items: stretch (else the card shrink-wraps)')
+    if (!/\bwidth:\s*\d+(\.\d+)?px/.test(ug)) {
+      fails.push('user-bubble attachment group must set a DEFINITE width (px) — a percentage width resolves against the shrink-to-fit wrap and still collapses to ~4px')
     }
-    if (!/\bwidth:\s*100%/.test(ug)) {
-      fails.push('user-bubble attachment group must set width: 100%')
+    if (!/\bmax-width:\s*100%/.test(ug)) {
+      fails.push('user-bubble attachment group must clamp with max-width: 100% (narrow windows)')
     }
   }
 
@@ -260,8 +266,11 @@ assert(
 // Named assertions on the real App.css, one per clause, so a mutation reds by name.
 const laneGRule = css.match(/\.ft-bubble-wrap-user\s+\.ft-attachment-card-group\s*\{[\s\S]*?\}/)?.[0] ?? ''
 assert(laneGRule !== '', 'G1: .ft-bubble-wrap-user .ft-attachment-card-group rule exists')
-assert(/(?:align-self|align-items)\s*:\s*stretch/.test(laneGRule), 'G1: user-bubble attachment group sets align-self/align-items: stretch')
-assert(/\bwidth:\s*100%/.test(laneGRule), 'G1: user-bubble attachment group sets width: 100%')
+assert(
+  /\bwidth:\s*\d+(\.\d+)?px/.test(laneGRule),
+  'G1: user-bubble attachment group sets a DEFINITE width (percentage widths collapse: measured 4px)',
+)
+assert(/\bmax-width:\s*100%/.test(laneGRule), 'G1: user-bubble attachment group clamps with max-width: 100%')
 assert(
   /\.ft-artifact-card\s*\{[\s\S]*?\bwidth:\s*100%[\s\S]*?aspect-ratio:\s*16\s*\/\s*9[\s\S]*?container-type:\s*inline-size/.test(css),
   'G2: .ft-artifact-card keeps width: 100% + aspect-ratio: 16 / 9 + container-type: inline-size',
