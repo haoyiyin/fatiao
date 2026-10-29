@@ -64,7 +64,7 @@ const TARGETS = [
   { slug: 'voice-input', itemId: '3790849087', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/voice-input/preview.png' },
   { slug: 'ask', itemId: '3790847722', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/ask/preview.png' },
   { slug: 'subagent', itemId: '3790848413', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/subagent/preview.png' },
-  { slug: 'automation', itemId: '3790847767', preview: 'apps/desktop/scripts/workshop-previews/automation/preview.png' },
+  { slug: 'automation', itemId: '3790847767', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/automation/preview.png' },
   { slug: 'evolution', itemId: '3790847926', preview: 'apps/desktop/scripts/workshop-previews/evolution/preview.png' },
   { slug: 'file', itemId: '3790847977', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/file/preview.png' },
   { slug: 'memory', itemId: '3790848133', preview: 'apps/desktop/scripts/workshop-previews/memory/preview.png' },
@@ -149,6 +149,26 @@ const TARGETS = [
   { slug: 'web-search', itemId: '3811817455', kind: 'skill', fromRepo: true },
   { slug: 'weekly-review-planning', itemId: '3790847566', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/weekly-review-planning/preview.png' },
   { slug: 'youtube-content', itemId: '3790847672', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/youtube-content/preview.png' },
+  // 2026-10-29: proactive + the 15 provider packs became workshop items. They were bundled-only
+  // (BUNDLED_WITHOUT_WORKSHOP_ITEM) since 0b0e036a / ca2f6125; itemId '0' creates the item and
+  // steamcmd writes the real id back — pin it here afterwards, together with catalog.json and a
+  // matching AUTO_SUBSCRIBE_SKIP_PLUGINS / BUNDLED_WITHOUT_WORKSHOP_ITEM edit.
+  { slug: 'proactive', itemId: '3829383254', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/proactive/preview.png' },
+  { slug: 'provider-anthropic', itemId: '3829383808', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-anthropic/preview.png' },
+  { slug: 'provider-azure', itemId: '3829384528', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-azure/preview.png' },
+  { slug: 'provider-deepseek', itemId: '3829385000', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-deepseek/preview.png' },
+  { slug: 'provider-github-copilot', itemId: '3829385611', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-github-copilot/preview.png' },
+  { slug: 'provider-google', itemId: '3829386276', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-google/preview.png' },
+  { slug: 'provider-groq', itemId: '3829386755', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-groq/preview.png' },
+  { slug: 'provider-minimax', itemId: '3829387187', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-minimax/preview.png' },
+  { slug: 'provider-mistral', itemId: '3829404979', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-mistral/preview.png' },
+  { slug: 'provider-moonshot', itemId: '3829405291', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-moonshot/preview.png' },
+  { slug: 'provider-openai', itemId: '3829405469', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-openai/preview.png' },
+  { slug: 'provider-openai-codex', itemId: '3829405752', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-openai-codex/preview.png' },
+  { slug: 'provider-openrouter', itemId: '3829406049', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-openrouter/preview.png' },
+  { slug: 'provider-qwen', itemId: '3829406290', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-qwen/preview.png' },
+  { slug: 'provider-xai', itemId: '3829406442', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-xai/preview.png' },
+  { slug: 'provider-zai', itemId: '3829406621', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/provider-zai/preview.png' },
 ]
 
 const repoDir = (slug) => join(REPO, 'apps', 'desktop', 'resources', 'plugins', slug)
@@ -256,7 +276,11 @@ for (const t of targets) {
   const itemRoot = join(STEAM, t.itemId)
   const nested = existsSync(itemRoot) ? readdirSync(itemRoot, { withFileTypes: true }).filter((e) => e.isDirectory()) : []
   const publishedRoot = nested.length === 1 ? join(itemRoot, nested[0].name) : itemRoot
-  const contentFolder = join(STAGE, t.itemId)
+  // Every not-yet-published row shares itemId '0', so keying the stage/VDF by itemId makes them
+  // overwrite each other (one 0/ dir, one 0.vdf — the last row wins). Key those by slug instead;
+  // steamcmd still creates a new item because the VDF says publishedfileid 0.
+  const stageKey = t.itemId === '0' ? `new-${t.slug}` : t.itemId
+  const contentFolder = join(STAGE, stageKey)
   const staging = join(contentFolder, t.slug)
   const repo = repoRoot(t)
   const m = meta.get(t.itemId) ?? {}
@@ -276,6 +300,7 @@ for (const t of targets) {
     slug: t.slug,
     itemId: t.itemId,
     status: APPLY ? 'staged' : 'would stage',
+    stageKey,
     contentFolder,
     files: existsSync(staging) ? listFiles(staging).length : null,
     mb: existsSync(staging) ? (sizeOf(staging) / 1e6).toFixed(1) : null,
@@ -334,7 +359,7 @@ if (APPLY) {
       '}',
       '',
     ].join('\n')
-    writeFileSync(join(STAGE, `${r.itemId}.vdf`), vdf)
+    writeFileSync(join(STAGE, `${r.stageKey}.vdf`), vdf)
   }
 }
 

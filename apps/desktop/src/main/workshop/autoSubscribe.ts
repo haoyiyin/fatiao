@@ -197,24 +197,7 @@ export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>([
  * published for one of these, delete its slug from this set — it then falls back
  * into computeAutoSubPlan via its catalog entry and starts auto-subscribing.
  */
-export const BUNDLED_WITHOUT_WORKSHOP_ITEM = new Set<string>([
-  'proactive',
-  'provider-anthropic',
-  'provider-azure',
-  'provider-deepseek',
-  'provider-github-copilot',
-  'provider-google',
-  'provider-groq',
-  'provider-minimax',
-  'provider-mistral',
-  'provider-moonshot',
-  'provider-openai',
-  'provider-openai-codex',
-  'provider-openrouter',
-  'provider-qwen',
-  'provider-xai',
-  'provider-zai',
-])
+export const BUNDLED_WITHOUT_WORKSHOP_ITEM = new Set<string>([])
 
 /**
  * Pure plan: which catalog entries to subscribe given tombstones + the
