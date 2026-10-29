@@ -384,7 +384,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             icon={<SettingOutlined />}
             className="ft-sidebar-settings-btn"
             onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange('settings')}
+            onClick={() => onMainViewChange(mainView === 'settings' ? 'chat' : 'settings')}
             style={mainView === 'settings' ? { color: 'var(--ft-accent)' } : undefined}
             title={t(locale, 'nav.settings')}
             aria-label={t(locale, 'nav.settings')}
@@ -638,7 +638,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             icon={<SettingOutlined />}
             className="ft-sidebar-settings-btn"
             onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange('settings')}
+            onClick={() => onMainViewChange(mainView === 'settings' ? 'chat' : 'settings')}
             style={mainView === 'settings' ? { color: 'var(--ft-accent)' } : undefined}
             title={t(locale, 'nav.settings')}
             aria-label={t(locale, 'nav.settings')}

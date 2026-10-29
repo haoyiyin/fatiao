@@ -437,9 +437,17 @@ tree = typeInto(tree, T('settings.model.modelId'), 'dead-model')
 byAria(tree, T('settings.model.baseUrl')).props.onBlur()
 tree = await flushAsync()
 check(
-  'the failure reason is shown',
-  texts(tree).includes(T('settings.model.detectFailed', { message: 'model list request failed (HTTP 401)' })),
-  JSON.stringify(texts(tree).filter((s) => s.includes('Probe'))),
+  'a failed probe says the row is still saved, raw reason only as a tooltip',
+  texts(tree).includes(
+    T('settings.model.probeFailedSaved', { ctx: '65536', max: '16384' }),
+  ) &&
+    !texts(tree).some((s) => s.includes('model list request failed')) &&
+    elements(tree).some(
+      (n) =>
+        n.props['data-ft-detect'] === 'error' &&
+        n.props.title === 'model list request failed (HTTP 401)',
+    ),
+  JSON.stringify(texts(tree).filter((s) => s.includes('Probe') || s.includes('探测'))),
 )
 byAria(tree, T('common.save')).props.onClick()
 tree = await flushAsync()

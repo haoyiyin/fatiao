@@ -313,6 +313,7 @@ export type MessageKey =
   | 'queue.emptyReject'
   | 'queue.sendNow'
   | 'queue.editHint'
+  | 'queue.held'
   | 'common.deleteConfirm'
   | 'common.cancel'
   | 'common.save'
@@ -320,6 +321,7 @@ export type MessageKey =
   | 'common.delete'
   | 'common.search'
   | 'common.noResults'
+  | 'common.close'
   | 'automation.historyEmpty'
   | 'automation.deleteFail'
   | 'skills.title'
@@ -469,6 +471,7 @@ export type MessageKey =
   | 'settings.model.detectedApply'
   | 'settings.model.detectFailed'
   | 'settings.model.detectEmpty'
+  | 'settings.model.probeFailedSaved'
   | 'settings.model.limitsSummary'
   | 'composer.model.addCustom'
   | 'settings.tabGeneral'
@@ -841,6 +844,7 @@ const zh: Record<MessageKey, string> = {
   'queue.emptyReject': '不能保存空消息',
   'queue.sendNow': '立即发送',
   'queue.editHint': '编辑队列中的这条',
+  'queue.held': '已暂停，下次发送时执行',
   'common.deleteConfirm': '删除后不可恢复',
   'common.cancel': '取消',
   'common.save': '保存',
@@ -848,6 +852,7 @@ const zh: Record<MessageKey, string> = {
   'common.delete': '删除',
   'common.search': '搜索…',
   'common.noResults': '没有匹配结果',
+  'common.close': '关闭',
   'automation.historyEmpty': '暂无运行历史',
   'automation.deleteFail': '删除失败',
   'skills.title': '技能',
@@ -1000,6 +1005,7 @@ const zh: Record<MessageKey, string> = {
   'settings.model.detectedApply': '填入已探测值',
   'settings.model.detectFailed': '探测失败：{message}（可手动填写，不影响保存）',
   'settings.model.detectEmpty': '接口未返回上下文/输出长度',
+  'settings.model.probeFailedSaved': '已保存。探测失败，额度先用默认值（{ctx} / {max}），可手动改。',
   'settings.model.limitsSummary': '{ctx} ctx · {max} max',
   'settings.tabGeneral': '通用',
   'settings.tabModel': '模型',
@@ -1349,6 +1355,7 @@ const en: Record<MessageKey, string> = {
   'queue.emptyReject': 'Cannot save empty message',
   'queue.sendNow': 'Send now',
   'queue.editHint': 'Edit this queued message',
+  'queue.held': 'Held until your next send',
   'common.deleteConfirm': 'Cannot be recovered after deletion',
   'common.cancel': 'Cancel',
   'common.save': 'Save',
@@ -1356,6 +1363,7 @@ const en: Record<MessageKey, string> = {
   'common.delete': 'Delete',
   'common.search': 'Search…',
   'common.noResults': 'No matching results',
+  'common.close': 'Close',
   'automation.historyEmpty': 'No run history yet',
   'automation.deleteFail': 'Delete failed',
   'skills.title': 'Skills',
@@ -1510,6 +1518,8 @@ const en: Record<MessageKey, string> = {
   'settings.model.detectedApply': 'Use detected values',
   'settings.model.detectFailed': 'Probe failed: {message} (fill it in manually; saving still works)',
   'settings.model.detectEmpty': 'The endpoint returned no context/output limits',
+  'settings.model.probeFailedSaved':
+    'Saved. Probing failed, so the defaults ({ctx} / {max}) are used — you can override them.',
   'settings.model.limitsSummary': '{ctx} ctx · {max} max',
   'settings.tabGeneral': 'General',
   'settings.tabModel': 'Model',

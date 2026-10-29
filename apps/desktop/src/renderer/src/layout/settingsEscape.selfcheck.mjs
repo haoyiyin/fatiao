@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+/**
+ * QA-1029 F1 — "Settings has a way out" gate.
+ *
+ * Run (repo root):  node --import tsx apps/desktop/src/renderer/src/layout/settingsEscape.selfcheck.mjs
+ * (the repo runner invokes it exactly like that; it needs tsx because it imports the
+ *  REAL `./settingsEscape.ts`. No react / electron / DOM involved.)
+ *
+ * What it pins:
+ *   (a) the Escape truth table — a field (input/textarea/select/contenteditable) or an
+ *       open antd overlay owns the key, everything else closes the panel;
+ *   (b) SettingsPanel renders a close control carrying `data-ft-settings-close="1"` and
+ *       the `common.close` label, takes the `onClose` prop, and wires Escape on its root
+ *       (+ a document listener, because the sidebar gear never moves focus);
+ *   (c) AppShell remembers the entry view in a ref, routes BOTH entry points through
+ *       `enterSettings`, and passes `onClose={closeSettings}`;
+ *   (d) the sidebar gear toggles instead of re-selecting settings;
+ *   (e) `common.close` exists in the i18n union and in both zh + en dictionaries.
+ */
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  ANTD_OVERLAY_SELECTOR,
+  escapeIsOwnedByField,
+  hasOpenAntdOverlay,
+  shouldCloseSettingsOnEscape,
+} from './settingsEscape.ts'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const read = (...p) => readFileSync(resolve(here, ...p), 'utf8')
+const panel = read('SettingsPanel.tsx')
+const shell = read('AppShell.tsx')
+const sidebar = read('LeftSidebar.tsx')
+const i18n = read('..', 'i18n', 'i18n.ts')
+
+let pass = 0
+let fail = 0
+function check(name, fn) {
+  try {
+    fn()
+    pass += 1
+  } catch (e) {
+    fail += 1
+    console.log(`FAIL ${name}: ${e.message}`)
+  }
+}
+
+// ── (a) Escape truth table ────────────────────────────────────────────────
+const none = { querySelector: () => null }
+const openOverlay = { querySelector: (sel) => (sel === ANTD_OVERLAY_SELECTOR ? { id: 'dropdown' } : null) }
+
+check('body target closes', () => assert.equal(shouldCloseSettingsOnEscape({ tagName: 'BODY' }, none), true))
+check('null target closes', () => assert.equal(shouldCloseSettingsOnEscape(null, none), true))
+check('button target closes', () => assert.equal(shouldCloseSettingsOnEscape({ tagName: 'button' }, none), true))
+check('input owns the key', () => assert.equal(escapeIsOwnedByField({ tagName: 'input' }), true))
+check('textarea owns the key', () => assert.equal(escapeIsOwnedByField({ tagName: 'TEXTAREA' }), true))
+check('select owns the key', () => assert.equal(escapeIsOwnedByField({ tagName: 'SELECT' }), true))
+check('contenteditable owns the key', () => assert.equal(escapeIsOwnedByField({ tagName: 'DIV', isContentEditable: true }), true))
+check('plain div does not own the key', () => assert.equal(escapeIsOwnedByField({ tagName: 'DIV', isContentEditable: false }), false))
+check('open antd overlay owns the key', () => assert.equal(hasOpenAntdOverlay(openOverlay), true))
+check('open overlay blocks the close', () => assert.equal(shouldCloseSettingsOnEscape({ tagName: 'BODY' }, openOverlay), false))
+check('field blocks the close', () => assert.equal(shouldCloseSettingsOnEscape({ tagName: 'INPUT' }, none), false))
+check('missing root fails open (closes)', () => assert.equal(hasOpenAntdOverlay(undefined), false))
+check('throwing root fails open (closes)', () =>
+  assert.equal(hasOpenAntdOverlay({ querySelector: () => { throw new Error('boom') } }), false))
+check('hidden-only overlays are not "open"', () => {
+  // The selector itself must exclude antd's hidden variants, else a cached closed
+  // dropdown would freeze Escape forever.
+  assert.match(ANTD_OVERLAY_SELECTOR, /:not\(\.ant-select-dropdown-hidden\)/)
+  assert.match(ANTD_OVERLAY_SELECTOR, /:not\(\.ant-dropdown-hidden\)/)
+})
+
+// ── (b) SettingsPanel wiring ──────────────────────────────────────────────
+check('panel takes onClose', () => {
+  assert.match(panel, /onClose: \(\) => void/)
+  assert.match(panel, /SettingsPanel\(\{ tab, onTabChange, onClose \}/)
+})
+check('panel renders the close control', () => {
+  assert.match(panel, /data-ft-settings-close="1"/)
+  assert.match(panel, /aria-label=\{t\(locale, 'common\.close'\)\}/)
+  assert.match(panel, /onClick=\{onClose\}/)
+})
+check('panel handles Escape on its root', () => assert.match(panel, /onKeyDown=\{handleEscape\}/))
+check('panel handles Escape when focus sits outside it', () => {
+  assert.match(panel, /document\.addEventListener\('keydown', handleEscape\)/)
+  assert.match(panel, /document\.removeEventListener\('keydown', handleEscape\)/)
+})
+check('panel Escape goes through the guarded helper', () => {
+  assert.match(panel, /shouldCloseSettingsOnEscape\(e\.target, document\)/)
+  assert.match(panel, /if \(e\.key !== 'Escape'\) return/)
+  assert.match(panel, /e\.stopPropagation\(\)/)
+})
+
+// ── (c) AppShell wiring ───────────────────────────────────────────────────
+check('shell remembers the entry view in a ref', () => {
+  assert.match(shell, /const settingsReturnViewRef = useRef<MainView>\('chat'\)/)
+  assert.match(shell, /settingsReturnViewRef\.current = mainView/)
+})
+check('shell closeSettings restores the remembered view', () => {
+  assert.match(shell, /const closeSettings = useCallback\(\(\) => \{\s*setMainView\(settingsReturnViewRef\.current\)/)
+})
+check('shell routes the sidebar entry through enterSettings', () =>
+  assert.match(shell, /if \(v === 'settings'\) \{\s*enterSettings\('general'\)/))
+check('shell routes the composer entry through enterSettings', () =>
+  assert.match(shell, /const onOpenSettingsModel = \(\) => enterSettings\('model'\)/))
+check('shell passes onClose', () => assert.match(shell, /onClose=\{closeSettings\}/))
+
+// ── (d) sidebar gear toggles ──────────────────────────────────────────────
+check('gear toggles (both collapsed and expanded)', () => {
+  const toggles = sidebar.match(/onMainViewChange\(mainView === 'settings' \? 'chat' : 'settings'\)/g) ?? []
+  assert.equal(toggles.length, 2, `expected 2 gear toggle sites, found ${toggles.length}`)
+  assert.equal(sidebar.includes("onClick={() => onMainViewChange('settings')}"), false)
+})
+
+// ── (e) i18n key ──────────────────────────────────────────────────────────
+check('common.close is in the union', () => assert.match(i18n, /\n {2}\| 'common\.close'\n/))
+check('common.close has zh + en', () => {
+  assert.match(i18n, /\n {2}'common\.close': '关闭',\n/)
+  assert.match(i18n, /\n {2}'common\.close': 'Close',\n/)
+})
+
+console.log(`${pass} passed, ${fail} failed`)
+process.exit(fail === 0 ? 0 : 1)

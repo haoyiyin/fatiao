@@ -7,7 +7,9 @@
       "type": "select",
       "required": false,
       "default": "local",
-      "choices": ["local", "cloud"]
+      "choices": ["local", "cloud"],
+      "choiceLabels": ["本地", "云端"],
+      "choiceLabelsEn": ["Local", "Cloud"]
     },
     {
       "key": "cloudBaseUrl",

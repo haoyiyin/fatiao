@@ -421,12 +421,18 @@ export function CustomModelsSection(): JSX.Element {
       )
     }
     if (detect.status === 'error') {
+      // 主行说结论（保存照样过，额度用默认值），宿主原话（`model list request failed …`）
+      // 只做悬停提示：单独一句 probe failed 读起来像死路（F4）。
       return (
         <div
           data-ft-detect="error"
+          title={detect.message}
           style={{ fontSize: 12, color: 'var(--ft-text-muted)', overflowWrap: 'anywhere' }}
         >
-          {t(locale, 'settings.model.detectFailed', { message: detect.message })}
+          {t(locale, 'settings.model.probeFailedSaved', {
+            ctx: String(defaults.contextWindow),
+            max: String(defaults.maxTokens),
+          })}
         </div>
       )
     }

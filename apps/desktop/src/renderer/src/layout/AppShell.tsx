@@ -47,10 +47,17 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 export default function AppShell(): JSX.Element {
   const { settings, theme } = useSettings()
   const { store, dispatch } = useSession()
-  const { onSend, onStop, running, messageQueue, updateQueuedMessage, cancelQueuedMessage, editAndRerun, promoteQueuedMessage } = useAgentBridge()
-  /** Mirror mode: send-now (↑) is always available while the queue has entries. */
-  const queueBusy = messageQueue.length > 0
+  const { onSend, onStop, running, messageQueue, queueHeld, updateQueuedMessage, cancelQueuedMessage, editAndRerun, promoteQueuedMessage } = useAgentBridge()
+  /** Mirror mode: send-now (↑) is always available while the queue has entries — unless the
+   *  rows are only the post-Stop pin, which main will drain on the next send (F2). */
+  const queueBusy = messageQueue.length > 0 && !queueHeld
   const [mainView, setMainView] = useState<MainView>('chat')
+  /**
+   * View Settings was entered from — closing it returns there (F1: a main view with no
+   * exit is a dead end). Written only on entry, so re-entering Settings from Settings
+   * (composer jump, sidebar gear) never overwrites it with 'settings'.
+   */
+  const settingsReturnViewRef = useRef<MainView>('chat')
   /** Controlled settings sub-tab — composer jump sets 'model' before mainView=settings. */
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('general')
   /** Plugin config jump target + remount key so PluginsPanel applies initialSelectedId per event. */
@@ -268,17 +275,26 @@ export default function AppShell(): JSX.Element {
     return () => window.removeEventListener(OPEN_PLUGIN_CONFIG_EVENT, onOpenPluginConfig)
   }, [])
 
-  // Composer "add model" row → Settings ▸ Model tab. Does NOT go through
-  // handleMainViewChange (that resets the tab to 'general' on the way in).
+  // Every route into Settings goes through `enterSettings` so the remembered view
+  // (what `closeSettings` restores) is always the one the user actually came from.
+  const enterSettings = useCallback((tab: SettingsTabKey) => {
+    if (mainView !== 'settings') settingsReturnViewRef.current = mainView
+    setSettingsTab(tab)
+    setMainView('settings')
+    setRightExpanded(false)
+  }, [mainView])
+
+  const closeSettings = useCallback(() => {
+    setMainView(settingsReturnViewRef.current)
+  }, [])
+
+  // Composer "add model" row → Settings ▸ Model tab. The tab is chosen here, not by
+  // handleMainViewChange (which resets it to 'general' on the way in).
   useEffect(() => {
-    const onOpenSettingsModel = () => {
-      setSettingsTab('model')
-      setMainView('settings')
-      setRightExpanded(false)
-    }
+    const onOpenSettingsModel = () => enterSettings('model')
     window.addEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenSettingsModel)
     return () => window.removeEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenSettingsModel)
-  }, [])
+  }, [enterSettings])
 
   // Any plugin's own UI can jump to the generic plugin page (shell.main.plugin)
   // without owning the sidebar's onMainViewChange prop.
@@ -316,12 +332,13 @@ export default function AppShell(): JSX.Element {
   }, [dispatch, settings.locale])
 
   const handleMainViewChange = useCallback((v: MainView) => {
-    // Sidebar → settings: start on general (composer jump sets model before mainView)
-    if (v === 'settings' && mainView !== 'settings') {
-      setSettingsTab('general')
+    // Sidebar → settings: start on general; closing returns to the remembered view.
+    if (v === 'settings') {
+      enterSettings('general')
+      return
     }
     setMainView(v)
-  }, [mainView])
+  }, [enterSettings])
 
   // ── #169 灵感页：「试试」= 直接发（spec §0 / §4 Lane C） ─────────────────
   /**
@@ -502,7 +519,7 @@ export default function AppShell(): JSX.Element {
         ) : mainView === 'knowledge' && knowledgeTaken ? (
           <HostSlotOutlet name="shell.main.knowledge" />
         ) : mainView === 'settings' ? (
-          <SettingsPanel tab={settingsTab} onTabChange={setSettingsTab} />
+          <SettingsPanel tab={settingsTab} onTabChange={setSettingsTab} onClose={closeSettings} />
         ) : (
           <div
             className="ft-chat-host"

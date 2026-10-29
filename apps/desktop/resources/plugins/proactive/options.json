@@ -10,7 +10,8 @@
       "choices": ["30", "60", "120", "240"],
       "choiceLabels": ["30 分钟", "1 小时", "2 小时", "4 小时"],
       "choiceLabelsEn": ["30 minutes", "1 hour", "2 hours", "4 hours"],
-      "description": "每隔多久看一眼本地有没有新变化。没事发生的那一拍不花任何模型调用。 / How often to look for local activity. A beat with nothing new spends no model call."
+      "description": "每隔多久看一眼本地有没有新变化。没事发生的那一拍不花任何模型调用。",
+      "descriptionEn": "How often to look for local activity. A beat with nothing new spends no model call."
     },
     {
       "key": "quietHours",
@@ -20,7 +21,8 @@
       "required": false,
       "default": "",
       "ui": "quiet-hours",
-      "description": "这个时间窗内不打扰你；窗内攒下的变化会在窗口结束后照常送达，不会丢。 / Stay quiet inside this window; changes gathered meanwhile are delivered once it ends, nothing is lost."
+      "description": "这个时间窗内不打扰你；窗内攒下的变化会在窗口结束后照常送达，不会丢。",
+      "descriptionEn": "Stay quiet inside this window; changes gathered meanwhile are delivered once it ends, nothing is lost."
     }
   ]
 }

@@ -1168,6 +1168,16 @@ export function useAgentBridge() {
    * does not own for longer than one snapshot.
    */
   const optimisticQueueRef = useRef(createOptimisticQueue())
+  /**
+   * Rows Stop left parked in main's pi-native queue (F2). Stop aborts the run but
+   * keeps the queue (`agentIpc` cancelAgentRun → abortKeepingQueue), and the next
+   * send drains it — yet the mirror stopped read as non-empty once the run
+   * settled, so the strip vanished while the text was still armed and
+   * un-cancellable. This pins the view taken at Stop; it is dropped only by a
+   * fresh `queue_update` reporting the queue empty, a successful send (drain), or
+   * cancelling the rows themselves.
+   */
+  const heldQueueRef = useRef(new Map<string, QueuedMessage[]>())
   /** Cancellation observed while successful promote still awaits user_message. */
   const abortedPromoteRef = useRef(new Set<string>())
   /**
@@ -1198,6 +1208,9 @@ export function useAgentBridge() {
     // at the first snapshot.
     reconcileOptimistic(optimisticQueueRef.current, sid, steering, followUp)
     queueMirrorRef.current.set(sid, { steering, followUp })
+    // Main reports nothing left: whatever Stop pinned has really gone (drained or
+    // cancelled elsewhere), so the held view must not outlive the queue.
+    if (steering.length === 0 && followUp.length === 0) heldQueueRef.current.delete(sid)
     bumpQueue()
   }
   /** Drop this session's optimistic rows: a terminal state means nothing can
@@ -1222,6 +1235,27 @@ export function useAgentBridge() {
     return undefined
   }
   const mirrorTextById = (sid: string, id: string): string | undefined => mirrorEntryById(sid, id)?.text
+  /** Display rows for one session (`activeId` when rendering, the stopping
+   * session in onStop): mirror occurrences first (stable ids), then sends whose
+   * snapshot has not landed yet. Shared by the render AND by onStop's pin, so the
+   * held view is exactly what the strip showed a moment before. */
+  const deriveQueueRows = (activeId: string | null | undefined): QueuedMessage[] => {
+    if (!activeId) return []
+    const mirror = queueMirrorRef.current.get(activeId)
+    const mirrorRows: QueuedMessage[] = mirror
+      ? hideReservedQueueItems(
+          [
+            ...mirror.steering.map((text, index) => ({ id: queueHash(activeId, text, 'steering', index), text, createdAt: 0 })),
+            ...mirror.followUp.map((text, index) => ({ id: queueHash(activeId, text, 'followUp', index), text, createdAt: 0 })),
+          ],
+          pendingPromoteRef.current.get(activeId)
+        )
+      : []
+    return mergeQueueView(mirrorRows, optimisticQueueRef.current, activeId)
+  }
+  const releaseHeldQueue = (sid: string): void => {
+    if (heldQueueRef.current.delete(sid)) bumpQueue()
+  }
   /** Optimistic promote reservation: `sessionId` -> the ONE promote awaiting its
    * real `user_message` event. The native queue carries no pending id, so this
    * reservation is the renderer's ONLY association, and the real event is matched
@@ -3081,6 +3115,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       // ensureDir failure, IPC throw) and the composer must roll back its
       // optimistic clear, otherwise attachments vanish with no trace.
       const ok = await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases, opts?.kbSegments)
+      // A fresh send is what drains a held queue, so the held view retires here
+      // (only on success: a rejected send leaves the armed rows untouched).
+      if (ok) releaseHeldQueue(sid)
       return ok
     },
     [dispatch],
@@ -3090,6 +3127,13 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     const cur = storeRef.current
     const sid = cur.activeSessionId
     if (!sid) return
+    // Pin what is still armed before the abort settles: main keeps these rows
+    // (next send drains them), so the strip must keep showing them.
+    const armed = deriveQueueRows(sid)
+    if (armed.length > 0) {
+      heldQueueRef.current.set(sid, armed)
+      bumpQueue()
+    }
     // Stop = abort the current run; keep queue entries. Pi-native abort preserves
     // the queue so main continues draining it on the next run.
     // Mark promote cancellation; queue_update decides whether text still exists.
@@ -3167,6 +3211,16 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
   const cancelQueuedMessage = useCallback((id: string): void => {
     const sid = storeRef.current.activeSessionId
     if (!sid) return
+    // A held row (Stop pinned it) may have no mirror entry left to locate, so it
+    // is dropped from the pinned view first — otherwise Cancel on the strip would
+    // look dead exactly when the row is armed.
+    const held = heldQueueRef.current.get(sid)
+    if (held?.some((r) => r.id === id)) {
+      const rest = held.filter((r) => r.id !== id)
+      if (rest.length > 0) heldQueueRef.current.set(sid, rest)
+      else heldQueueRef.current.delete(sid)
+      bumpQueue()
+    }
     // An optimistic row has no mirror entry and therefore no native call to make;
     // dropping exactly this client id is the whole cancel. Without it the delete
     // button on a just-added row did nothing until the snapshot arrived.
@@ -3270,17 +3324,13 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
   // Derive the display queue from the mirror (stable ids, no uuid jitter) and
   // then append rows still waiting for their snapshot, so a send taken during a
   // run is visible at once instead of three to four seconds later.
-  const mirror = activeId ? queueMirrorRef.current.get(activeId) : undefined
-  const mirrorRows: QueuedMessage[] = activeId && mirror
-    ? hideReservedQueueItems(
-        [
-          ...mirror.steering.map((text, index) => ({ id: queueHash(activeId, text, 'steering', index), text, createdAt: 0 })),
-          ...mirror.followUp.map((text, index) => ({ id: queueHash(activeId, text, 'followUp', index), text, createdAt: 0 })),
-        ],
-        pendingPromoteRef.current.get(activeId),
-      )
-    : []
-  const messageQueue: QueuedMessage[] = mergeQueueView(mirrorRows, optimisticQueueRef.current, activeId)
+  const liveQueue = deriveQueueRows(activeId)
+  // Held view (F2): Stop keeps main's queue, so an empty live list did not mean
+  // "nothing will run" — keep showing what is parked, with the held caption
+  // (and without ↑, because that send would drive it).
+  const heldRows = (activeId && heldQueueRef.current.get(activeId)) || []
+  const messageQueue: QueuedMessage[] = liveQueue.length > 0 ? liveQueue : heldRows
+  const queueHeld = heldRows.length > 0
 
   return {
     onSend,
@@ -3292,6 +3342,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     todoSnapshot,
     subagentSnapshot,
     messageQueue,
+    queueHeld,
     promoteQueuedMessage,
     updateQueuedMessage,
     cancelQueuedMessage,

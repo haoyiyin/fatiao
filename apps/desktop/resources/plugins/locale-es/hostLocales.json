@@ -482,6 +482,9 @@
     "composer.model.addCustom": "Añadir modelo personalizado",
     "activity.eventsPending": "Preparando este registro…",
     "settings.model.nameRequired": "Introduce un nombre de modelo",
-    "chat.err.E_FREEAI_TRANSPORT": "El entorno de modelo local no se inició, así que las solicitudes de chat no pueden enviarse. No es un límite de peticiones — reintentar no ayudará. Normalmente significa que a la instalación le falta el entorno incluido; reinstala o actualiza y vuelve a intentarlo."
+    "chat.err.E_FREEAI_TRANSPORT": "El entorno de modelo local no se inició, así que las solicitudes de chat no pueden enviarse. No es un límite de peticiones — reintentar no ayudará. Normalmente significa que a la instalación le falta el entorno incluido; reinstala o actualiza y vuelve a intentarlo.",
+    "common.close": "Cerrar",
+    "queue.held": "En espera hasta tu próximo envío",
+    "settings.model.probeFailedSaved": "Guardado. La detección falló, así que se usan los valores por defecto ({ctx} / {max}); puedes cambiarlos."
   }
 }

@@ -78,8 +78,17 @@ export default function QueueStrip({ items, locale, onUpdate, onCancel, onSendNo
 
   if (items.length === 0) return null
 
+  // Held after Stop: main keeps these rows and the next send drains them, so ↑ is
+  // gone but every row stays visible and cancellable.
+  const held = canSendNow === false
+
   return (
     <div className="ft-queue-strip" aria-label={t(locale, 'queue.label')}>
+      {held && (
+        <div style={{ fontSize: 12, lineHeight: '16px', color: 'var(--ft-text-muted)' }}>
+          {t(locale, 'queue.held')}
+        </div>
+      )}
       {items.map((item) => {
         const editing = editingId === item.id
         return (

@@ -47,6 +47,8 @@ export type PluginOption = {
   label: string
   type: PluginOptionType
   description?: string
+  /** English half of `description` (zh lives in `description`). */
+  descriptionEn?: string
   required?: boolean
   default?: string | number | boolean
   choices?: string[]
@@ -383,6 +385,9 @@ export function validateOptionsJson(options: unknown): {
     if (o.description !== undefined && typeof o.description !== 'string') {
       return { ok: false, message: 'option description must be a string' }
     }
+    if (o.descriptionEn !== undefined && typeof o.descriptionEn !== 'string') {
+      return { ok: false, message: 'option descriptionEn must be a string' }
+    }
     if (o.required !== undefined && typeof o.required !== 'boolean') {
       return { ok: false, message: 'option required must be a boolean' }
     }
@@ -457,6 +462,7 @@ export function validateOptionsJson(options: unknown): {
     }
     if (typeof o.labelEn === 'string') item.labelEn = o.labelEn.trim()
     if (typeof o.description === 'string') item.description = o.description
+    if (typeof o.descriptionEn === 'string') item.descriptionEn = o.descriptionEn
     if (typeof o.required === 'boolean') item.required = o.required
     if (o.default !== undefined) item.default = o.default as string | number | boolean
     if (choices !== undefined) item.choices = choices

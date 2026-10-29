@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Button, Segmented, Select, Switch } from 'antd'
 import {
   SettingOutlined,
@@ -7,6 +7,7 @@ import {
   BgColorsOutlined,
   GlobalOutlined,
   SafetyCertificateOutlined,
+  CloseOutlined,
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18n'
@@ -15,14 +16,16 @@ import type { ThemeMode } from '../types/settings'
 import AboutSection from './AboutSection'
 import { CustomModelsSection } from './CustomModelsSection'
 import type { SettingsTabKey } from './settingsNav'
+import { shouldCloseSettingsOnEscape } from './settingsEscape'
 import { HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
 
 interface SettingsPanelProps {
   tab: SettingsTabKey
   onTabChange: (tab: SettingsTabKey) => void
+  onClose: () => void
 }
 
-export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps): JSX.Element {
+export default function SettingsPanel({ tab, onTabChange, onClose }: SettingsPanelProps): JSX.Element {
   const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox } = useSettings()
   const { locale } = settings
   const [localeVersion, setLocaleVersion] = useState(0)
@@ -50,26 +53,63 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
       alive = false
     }
   }, [])
+  /** One Escape handler for both routes into the panel (root + document, see below). */
+  const handleEscape = useCallback(
+    (e: { key: string; target: EventTarget | null; stopPropagation: () => void }) => {
+      if (e.key !== 'Escape') return
+      if (!shouldCloseSettingsOnEscape(e.target, document)) return
+      e.stopPropagation()
+      onClose()
+    },
+    [onClose],
+  )
+  // The panel root only sees keys while focus is inside it, and a click on the
+  // sidebar gear never moves focus (its onMouseDown is preventDefault-ed), so a
+  // real Escape in that state lands on <body>. The document listener covers it;
+  // `stopPropagation` above keeps the two routes from firing twice.
+  useEffect(() => {
+    document.addEventListener('keydown', handleEscape)
+    return () => document.removeEventListener('keydown', handleEscape)
+  }, [handleEscape])
+
   const tabEntries = useSlotEntries('settings.tab')
   const tabStr = tab as string
   const activePluginId = tabStr.startsWith('plugin:') ? tabStr.slice('plugin:'.length) : null
 
   return (
-    <div className="ft-settings-panel" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      {/* Horizontal cap: pack tabs are appended to the host's three. */}
-      <div className="ft-slot-scroll-x" style={{ padding: '12px 16px 0' }}>
-        <Segmented
-          value={tab}
-          onChange={(val) => onTabChange(val as SettingsTabKey)}
-          options={[
-            { label: t(locale, 'settings.tabGeneral'), value: 'general', icon: <SettingOutlined /> },
-            { label: t(locale, 'settings.tabModel'), value: 'model', icon: <CloudOutlined /> },
-            { label: t(locale, 'settings.tabAbout'), value: 'about', icon: <InfoCircleOutlined /> },
-            ...tabEntries.map((entry) => ({
-              label: <HostSlotOutlet name="settings.tab" opts={{ filterId: entry.id }} />,
-              value: 'plugin:' + entry.id,
-            })),
-          ]}
+    <div
+      className="ft-settings-panel"
+      style={{ display: 'flex', flexDirection: 'column', height: '100%' }}
+      onKeyDown={handleEscape}
+    >
+      {/* Header row: tabs (horizontal cap — pack tabs are appended to the host's
+          three) + the panel's only exit, right-aligned. */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 16px 0' }}>
+        <div className="ft-slot-scroll-x" style={{ flex: 1, minWidth: 0 }}>
+          <Segmented
+            value={tab}
+            onChange={(val) => onTabChange(val as SettingsTabKey)}
+            options={[
+              { label: t(locale, 'settings.tabGeneral'), value: 'general', icon: <SettingOutlined /> },
+              { label: t(locale, 'settings.tabModel'), value: 'model', icon: <CloudOutlined /> },
+              { label: t(locale, 'settings.tabAbout'), value: 'about', icon: <InfoCircleOutlined /> },
+              ...tabEntries.map((entry) => ({
+                label: <HostSlotOutlet name="settings.tab" opts={{ filterId: entry.id }} />,
+                value: 'plugin:' + entry.id,
+              })),
+            ]}
+          />
+        </div>
+        <Button
+          type="text"
+          size="small"
+          data-ft-settings-close="1"
+          aria-label={t(locale, 'common.close')}
+          title={t(locale, 'common.close')}
+          icon={<CloseOutlined />}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onClose}
+          style={{ flex: '0 0 auto', color: 'var(--ft-text-secondary)' }}
         />
       </div>
       <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: 16 }}>

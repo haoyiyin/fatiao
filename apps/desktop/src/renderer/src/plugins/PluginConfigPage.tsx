@@ -22,6 +22,12 @@ interface PluginOption {
   label: string
   type: OptionType
   description?: string
+  /**
+   * English half of `description`. The manifest keeps both languages in separate
+   * fields (a glued "zh / en" string prints both at once); `pickLocalizedText`
+   * chooses at render time.
+   */
+  descriptionEn?: string
   required?: boolean
   default?: string | number | boolean
   choices?: string[]
@@ -490,10 +496,10 @@ export default function PluginConfigPage({
                       {label}
                       {opt.required ? ' *' : ''}
                     </Text>
-                    {opt.description ? (
+                    {pickLocalizedText(locale, opt.description, opt.descriptionEn) ? (
                       <div style={{ marginTop: 2 }}>
                         <Text type="secondary" style={{ fontSize: 12 }}>
-                          {opt.description}
+                          {pickLocalizedText(locale, opt.description, opt.descriptionEn)}
                         </Text>
                       </div>
                     ) : null}

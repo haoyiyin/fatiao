@@ -82,7 +82,13 @@ check(
   'AppShell listens for OPEN_SETTINGS_MODEL_EVENT',
   appShellSrc.includes('window.addEventListener(OPEN_SETTINGS_MODEL_EVENT'),
 )
-check('AppShell selects the model settings tab', appShellSrc.includes("setSettingsTab('model')"))
+// The composer jump routes through `enterSettings(tab)` (it also remembers the view the
+// user came from, so Settings has a way back). Accept either the direct setter or the
+// seam — the point is that the jump pins the MODEL tab, not 'general'.
+check(
+  'AppShell selects the model settings tab',
+  appShellSrc.includes("enterSettings('model')") || appShellSrc.includes("setSettingsTab('model')"),
+)
 
 // ---- negative control: removing the guard must make the guard RED --------
 const broken = composerSrc.replace(

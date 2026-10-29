@@ -8,7 +8,8 @@
 // Why this gate exists: the plugin-authoring contract forbids decorative options
 // (「禁止摆设 option」). A knob nobody reads is a defect, so this file proves
 // consumption mechanically — literal presence in the backend source AND a
-// behaviour change driven through `normalizePackConfig` / `tick`.
+// behaviour change driven through `normalizePackConfig` / `tick`. It also holds
+// the copy contract (QA-1029 F3): one language per field, en beside zh.
 //
 // Plain node (no tsx/electron). Temp data roots live under mkdtempSync and are
 // deleted in `finally`.
@@ -199,15 +200,31 @@ async function main() {
     assert.equal(defaults.quietHours, '')
   })
   // QA-1028 §3/§5: the settings page is a real page now, so every option explains
-  // itself. The generic page renders `description` verbatim (there is no
-  // `descriptionEn` in the manifest contract), so the copy must carry BOTH
-  // languages in the one string — otherwise one UI language reads Chinese.
-  check('every option ships a bilingual `description` (the page renders it untranslated)', () => {
+  // itself. QA-1029 F3: the copy is split into `description` (zh) + `descriptionEn`
+  // (en) — never glued into one string with a ` / ` separator, which printed both
+  // languages at once in every locale.
+  check('every option ships a description, and an English half beside it', () => {
     for (const opt of options) {
       assert.equal(typeof opt.description, 'string', `${opt.key} has no description`)
-      assert.ok(opt.description.includes(' / '), `${opt.key} description is not bilingual: ${JSON.stringify(opt.description)}`)
-      assert.ok(/[\u4e00-\u9fff]/.test(opt.description), `${opt.key} description has no Chinese half`)
-      assert.ok(/[A-Za-z]{4}/.test(opt.description.split(' / ').slice(1).join(' ')), `${opt.key} description has no English half`)
+      assert.ok(/[\u4e00-\u9fff]/.test(opt.description), `${opt.key} description is not Chinese: ${JSON.stringify(opt.description)}`)
+      assert.equal(typeof opt.descriptionEn, 'string', `${opt.key} has no descriptionEn`)
+      assert.ok(opt.descriptionEn.trim().length > 0, `${opt.key} descriptionEn is empty`)
+      assert.ok(/[A-Za-z]{4}/.test(opt.descriptionEn), `${opt.key} descriptionEn is not English: ${JSON.stringify(opt.descriptionEn)}`)
+    }
+  })
+  check('no option copy glues two languages together with " / "', () => {
+    const seen = []
+    for (const opt of options) {
+      for (const field of ['label', 'labelEn', 'description', 'descriptionEn']) {
+        if (typeof opt[field] === 'string') seen.push([`${opt.key}.${field}`, opt[field]])
+      }
+      for (const field of ['choiceLabels', 'choiceLabelsEn']) {
+        for (const [i, text] of (opt[field] ?? []).entries()) seen.push([`${opt.key}.${field}[${i}]`, text])
+      }
+    }
+    assert.ok(seen.length > 0, 'no option copy found at all')
+    for (const [where, text] of seen) {
+      assert.ok(!text.includes(' / '), `${where} glues two languages into one string: ${JSON.stringify(text)}`)
     }
   })
   check('the quiet-hours option is rendered by the dedicated control (ui: quiet-hours)', () => {
