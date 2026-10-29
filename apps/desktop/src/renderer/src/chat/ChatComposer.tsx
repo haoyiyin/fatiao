@@ -54,6 +54,7 @@ import { openSettingsModelPage } from '../layout/settingsNav'
 import { collectDroppedFiles, type DroppedFile } from './composerDrop'
 import { pastedFileList } from './composerPasteFiles'
 import { dropCarriedDraft, clearAdoptedDraft } from '../state/storage'
+import { draftClearedAfterSend, type ClearedDraft } from '../state/draftClear'
 
 export const ATTACHMENT_MAX = 10
 export const MAX_MESSAGE_CHARS = 100_000
@@ -284,6 +285,12 @@ export default function ChatComposer({
   // the post-run/unmount write-back — this record lives until the revision moves
   // (i.e. the user typed something new) or a rollback consumes it.
   const sentDraftRef = useRef<{ sessionId: string; text: string; revision: number } | null>(null)
+  // QA-1029b wave3 F: the EXPLICIT send-clear, recorded so no later write-back can
+  // undo it. `sentDraftRef` below only matches the non-empty sent text, so the empty
+  // write `chipInput.clear()` produces (and any write-back still carrying the
+  // pre-clear snapshot) took the normal branch and the reload came back with the
+  // text that had just been sent (3/3 on macOS, main chat + `+` placeholder).
+  const clearedDraftRef = useRef<ClearedDraft | null>(null)
   attachmentsRef.current = pendingAttachments
   const chipInputRef = useRef<RefChipInputHandle>(null)
   // #186-4 M2: while an IME composition owns the editable DOM, a draft that lands
@@ -350,6 +357,25 @@ export default function ChatComposer({
       persistDraft('', undefined, sid)
       return
     }
+    // QA-1029b wave3 F: narrow, ADDITIONAL guard for the empty-write path (the
+    // `sentDraftRef` match above needs the exact non-empty sent text, which an empty
+    // write never matches). After `send()`'s explicit clear, any write-back for the
+    // same (session, revision) that is empty or still carries the text that was just
+    // sent must not re-create a draft: that is exactly what put the already-sent
+    // message back in the composer after a reload. Same semantics otherwise — once
+    // the user types, the revision moves and a real draft is written as usual; both
+    // rollback branches clear the record first, so they can still restore the text.
+    if (
+      draftClearedAfterSend(clearedDraftRef.current, sent && sent.sessionId === sid ? sent.text : undefined, {
+        sessionId: sid,
+        revision: editRevisionRef.current,
+        text,
+      })
+    ) {
+      composerStash.delete(sid)
+      persistDraft('', undefined, sid)
+      return
+    }
     if (isSendableText(text) || atts.length) composerStash.set(sid, { text, attachments: atts })
     else composerStash.delete(sid)
     // Same sites (keystroke / unmount / session switch cleanup) also flush the
@@ -359,6 +385,8 @@ export default function ChatComposer({
 
   const handleTextChange = useCallback((v: string) => {
     editRevisionRef.current += 1
+    // QA-1029b wave3 F: no need to clear `clearedDraftRef` here — the record is keyed
+    // on the submitted revision, so a new revision makes it inert by construction.
     textRef.current = v
     setHasText(isSendableText(v))
     composerReportDraft(v)
@@ -757,6 +785,13 @@ export default function ChatComposer({
       // already fired onTextChange(''); this is the deterministic store-side clear
       // (attachment-only sends included) and it also drops the sent chips.
       persistDraft('', [])
+      // QA-1029b wave3 F: make the clear UN-ORDERABLE. `chipInput.clear()`'s
+      // onTextChange('') only cleared while the text still matched `sentDraftRef`;
+      // every later write-back for this (session, revision) — the pre-clear snapshot
+      // still held by a cleanup/attachments callback — put the sent message back, so
+      // a `Page.reload` refilled the composer with text that had already been sent.
+      // Recorded AFTER the clear so it carries the post-clear revision.
+      clearedDraftRef.current = { sessionId: store.activeSessionId, revision: submittedRevision }
     }
     void Promise.resolve(
       onSend(
@@ -775,6 +810,8 @@ export default function ChatComposer({
       // Rollback: the text goes back into the box, so the sent-echo guard must let
       // the write-through below be a real draft again.
       sentDraftRef.current = null
+      // QA-1029b wave3 F: same for the send-clear record — the clear is being undone.
+      clearedDraftRef.current = null
       // Restore only if user has not started a newer draft since submit.
       if (textRef.current || editRevisionRef.current !== submittedRevision) return
       chipInputRef.current?.setText(originalDraft)
@@ -784,6 +821,8 @@ export default function ChatComposer({
       msg.error(t(locale, 'composer.sendRejected'))
     }).catch(() => {
       sentDraftRef.current = null
+      // QA-1029b wave3 F: same for the send-clear record — the clear is being undone.
+      clearedDraftRef.current = null
       if (textRef.current || editRevisionRef.current !== submittedRevision) return
       chipInputRef.current?.setText(originalDraft)
       persistDraft(originalDraft, atts)

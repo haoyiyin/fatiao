@@ -149,6 +149,44 @@ function checkCss(c) {
   } else if (!/position:\s*relative/.test(cardRule[0])) {
     fails.push('.ft-artifact-card must be position: relative (the overlay anchor)')
   }
+  // The 16:9 + inline-size contract is what makes the card a container at all. QA-1029b
+  // Lane G must never be "fixed" by weakening these (assistant path shares them).
+  if (cardRule) {
+    if (!/\bwidth:\s*100%/.test(cardRule[0])) {
+      fails.push('.ft-artifact-card must keep width: 100% (thumbnail contract)')
+    }
+    if (!/aspect-ratio:\s*16\s*\/\s*9/.test(cardRule[0])) {
+      fails.push('.ft-artifact-card must keep aspect-ratio: 16 / 9 (thumbnail contract)')
+    }
+    if (!/container-type:\s*inline-size/.test(cardRule[0])) {
+      fails.push('.ft-artifact-card must keep container-type: inline-size (the iframe scale divisor reads 100cqw)')
+    }
+  }
+
+  // QA-1029b Lane G: the wrap stays align-items: flex-end (the text bubble hugs the right
+  // edge), and the attachment GROUP inside a user bubble is stretched so the 100%-wide
+  // card has a definite cross size instead of shrink-wrapping to ~4px.
+  const wrapUser = c.match(/\.ft-bubble-wrap-user\s*\{[\s\S]*?\}/)
+  if (!wrapUser) {
+    fails.push('no .ft-bubble-wrap-user rule in App.css')
+  } else if (!/align-items:\s*flex-end/.test(wrapUser[0])) {
+    fails.push('.ft-bubble-wrap-user must keep align-items: flex-end (the text bubble\'s alignment)')
+  }
+
+  const userGroup = c.match(/\.ft-bubble-wrap-user\s+\.ft-attachment-card-group\s*\{[\s\S]*?\}/)
+  if (!userGroup) {
+    fails.push(
+      'no .ft-bubble-wrap-user .ft-attachment-card-group rule — a 100%-wide 16:9 card in a flex-end column shrink-wraps to ~4px',
+    )
+  } else {
+    const ug = userGroup[0]
+    if (!/(?:align-self|align-items)\s*:\s*stretch/.test(ug)) {
+      fails.push('user-bubble attachment group must set align-self/align-items: stretch (else the card shrink-wraps)')
+    }
+    if (!/\bwidth:\s*100%/.test(ug)) {
+      fails.push('user-bubble attachment group must set width: 100%')
+    }
+  }
 
   const nameRule = c.match(/\.ft-artifact-card-name\s*\{[\s\S]*?\}/)
   if (!nameRule) {
@@ -216,6 +254,27 @@ assert(cssFails.length === 0, `App.css overlay guards: ${cssFails.join('; ')}`)
 assert(
   /\.ft-artifact-card-name\s*\{[\s\S]*?pointer-events:\s*none/.test(css),
   '.ft-artifact-card-name rule pins pointer-events: none',
+)
+
+// ---- QA-1029b Lane G: user-bubble attachment group must not shrink-wrap the card ----
+// Named assertions on the real App.css, one per clause, so a mutation reds by name.
+const laneGRule = css.match(/\.ft-bubble-wrap-user\s+\.ft-attachment-card-group\s*\{[\s\S]*?\}/)?.[0] ?? ''
+assert(laneGRule !== '', 'G1: .ft-bubble-wrap-user .ft-attachment-card-group rule exists')
+assert(/(?:align-self|align-items)\s*:\s*stretch/.test(laneGRule), 'G1: user-bubble attachment group sets align-self/align-items: stretch')
+assert(/\bwidth:\s*100%/.test(laneGRule), 'G1: user-bubble attachment group sets width: 100%')
+assert(
+  /\.ft-artifact-card\s*\{[\s\S]*?\bwidth:\s*100%[\s\S]*?aspect-ratio:\s*16\s*\/\s*9[\s\S]*?container-type:\s*inline-size/.test(css),
+  'G2: .ft-artifact-card keeps width: 100% + aspect-ratio: 16 / 9 + container-type: inline-size',
+)
+assert(
+  /\.ft-bubble-wrap-user\s*\{[\s\S]*?align-items:\s*flex-end/.test(css),
+  'G3: .ft-bubble-wrap-user keeps align-items: flex-end (text bubble still hugs the right edge)',
+)
+// the group must NOT be styled via the wrap's align-items (that would move the text bubble);
+// [^}]* keeps this inside the one rule body — [\s\S]*? would run past `}` into later rules.
+assert(
+  !/\.ft-bubble-wrap-user\s*\{[^}]*align-items:\s*stretch/.test(css),
+  'G4: the wrap itself is untouched — stretch belongs on the group, not .ft-bubble-wrap-user',
 )
 
 // ---- assertion 6: really run T1's function on a 2-page fixture ----
@@ -470,6 +529,16 @@ assert(
   `negative control #6: dropped --ft-card-thumb-w must fail the CSS guard by name (got: ${noThumbFails.join('; ')})`,
 )
 console.log(`NEGCTL #6 --ft-card-thumb-w var dropped -> ${noThumbFails.join('; ')}`)
+
+// ---- eighth negative control: deleting Lane G's scoped rule must red by name ----
+const noUserGroup = css.replace(/\.ft-bubble-wrap-user\s+\.ft-attachment-card-group\s*\{[\s\S]*?\}/, '')
+assert(noUserGroup !== css, 'negative control #8 actually mutated the CSS')
+const noUserGroupFails = checkCss(noUserGroup)
+assert(
+  noUserGroupFails.some((f) => f.includes('shrink-wraps to ~4px')),
+  `negative control #8: deleted Lane G rule must fail by name (got: ${noUserGroupFails.join('; ')})`,
+)
+console.log(`NEGCTL #8 lane-G rule deleted -> ${noUserGroupFails.join('; ')}`)
 
 // ---- seventh negative control: dropping the kind-by-format guard must fail by name ----
 // QA14 D: the guard now also accepts the deck-format branch (isDeckArtifact || ...), so the
