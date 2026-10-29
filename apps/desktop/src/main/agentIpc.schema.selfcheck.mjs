@@ -90,9 +90,17 @@ async function run_() {
   const agentIpcSrc = readSrc(new URL('./agentIpc.ts', import.meta.url), 'utf8')
   const goalEntrySrc = readSrc(new URL('./agent/runAgentGoal.ts', import.meta.url), 'utf8')
   check(agentIpcSrc.includes('permissionMode ?? { approvals: \'auto\' }'), 'goal runner forwards the caller permission mode')
+  // Assert the SET of forwarded fields, not one exact literal: the destructure has
+  // grown once per feature (hiddenUserTurn in #183) and a whole-line match turns every
+  // such addition into a red against a tree that is actually correct. Parse the
+  // `setAgentGoalRunner(async ({ … }) =>` head and require every load-bearing name.
+  const goalRunnerHead = /setAgentGoalRunner\(async \(\{\s*([^}]+?)\s*\}\)\s*=>/.exec(agentIpcSrc)
+  const goalRunnerFields = new Set((goalRunnerHead?.[1] ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+  const REQUIRED_GOAL_FIELDS = ['sessionId', 'goal', 'modelOverride', 'permissionMode', 'attachments', 'skillPaths', 'callerSlug', 'hiddenUserTurn']
+  check(goalRunnerHead !== null, 'goal runner destructure found')
   check(
-    agentIpcSrc.includes('async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug })'),
-    'goal runner destructures permissionMode + attachments + skillPaths + callerSlug',
+    REQUIRED_GOAL_FIELDS.every((f) => goalRunnerFields.has(f)),
+    `goal runner forwards ${REQUIRED_GOAL_FIELDS.join(' + ')} (got ${[...goalRunnerFields].join(', ')})`,
   )
   check(goalEntrySrc.includes('permissionMode?: PermissionConfig'), 'RunAgentGoalOpts carries permissionMode')
 

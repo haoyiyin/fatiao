@@ -480,6 +480,7 @@ export default function AppShell(): JSX.Element {
           mainView={mainView}
           pluginPageId={activePluginPageId}
           onMainViewChange={handleMainViewChange}
+          onCloseSettings={closeSettings}
           onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
         />
       </Sider>

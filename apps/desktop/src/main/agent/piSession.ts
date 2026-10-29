@@ -40,6 +40,7 @@ import {
 import {
   MODEL_FALLBACK_PHASE,
   MODEL_SWITCHED_NOTICE_KEY,
+  OUTPUT_TRUNCATED_NOTICE_KEY,
   collectModelWindowRows,
   minimalPayloadExceedsWindow,
   minimalPayloadTokens,
@@ -1166,6 +1167,36 @@ export async function runPiGoal(
         eventTypeCounts,
       })
       return { ok: false, message: c.message, fatiaoCode: c.code }
+    }
+
+    // Output budget, not a user stop and not a failure: the provider truncated the
+    // reply mid-stream (`stopReason === 'length'`). The run is still ok — but a cut
+    // answer must not read as a finished one, so say it on the same neutral channel
+    // the silent-model-switch notice uses (an i18n KEY resolved by the renderer).
+    if (lastStopReason === 'length') {
+      emit({
+        sessionId,
+        runId,
+        kind: 'assistant_text',
+        ts: Date.now(),
+        text: '',
+        noticeKey: OUTPUT_TRUNCATED_NOTICE_KEY,
+      })
+      appendDiag(dataRoot, {
+        phase: 'end',
+        sessionId,
+        runId,
+        ts: Date.now(),
+        terminal: 'done',
+        truncated: true,
+        durationMs,
+        toolStartCount,
+        assistantTextChars,
+        lastStopReason: lastStopReason ?? null,
+        lastErrorMessage: lastErrorMessage ?? null,
+        ...endTimeoutFields(),
+        eventTypeCounts,
+      })
     }
 
     if (toolStartCount === 0 && assistantTextChars === 0) {

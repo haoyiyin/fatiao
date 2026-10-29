@@ -14,7 +14,9 @@
  *       (+ a document listener, because the sidebar gear never moves focus);
  *   (c) AppShell remembers the entry view in a ref, routes BOTH entry points through
  *       `enterSettings`, and passes `onClose={closeSettings}`;
- *   (d) the sidebar gear toggles instead of re-selecting settings;
+ *   (d) the sidebar gear is a CLOSE affordance once Settings is open: both sites call the
+ *       optional `onCloseSettings` (AppShell's `closeSettings`, which restores the
+ *       remembered entry view) and never fall back to the old hard-coded 'chat'.
  *   (e) `common.close` exists in the i18n union and in both zh + en dictionaries.
  */
 import assert from 'node:assert/strict'
@@ -107,12 +109,33 @@ check('shell routes the composer entry through enterSettings', () =>
   assert.match(shell, /const onOpenSettingsModel = \(\) => enterSettings\('model'\)/))
 check('shell passes onClose', () => assert.match(shell, /onClose=\{closeSettings\}/))
 
-// ── (d) sidebar gear toggles ──────────────────────────────────────────────
-check('gear toggles (both collapsed and expanded)', () => {
-  const toggles = sidebar.match(/onMainViewChange\(mainView === 'settings' \? 'chat' : 'settings'\)/g) ?? []
-  assert.equal(toggles.length, 2, `expected 2 gear toggle sites, found ${toggles.length}`)
-  assert.equal(sidebar.includes("onClick={() => onMainViewChange('settings')}"), false)
+// ── (d) sidebar gear closes Settings back to its entry view ────────────────
+// The sidebar cannot know which view Settings was opened from — only AppShell owns
+// `settingsReturnViewRef`. So the gear must ASK AppShell to close (both collapsed and
+// expanded sites), and must never hard-code the destination.
+check('gear closes settings via onCloseSettings (both collapsed and expanded)', () => {
+  const closes = sidebar.match(/mainView === 'settings' && onCloseSettings \? onCloseSettings\(\)/g) ?? []
+  assert.equal(closes.length, 2, `expected 2 gear close sites, found ${closes.length}`)
 })
+check('gear never hard-codes the destination view', () => {
+  const hardCoded = sidebar.match(/mainView === 'settings' \? 'chat'/g) ?? []
+  assert.equal(hardCoded.length, 0, `expected 0 hard-coded 'chat' gear toggles, found ${hardCoded.length}`)
+})
+check('LeftSidebarProps declares onCloseSettings as optional', () => {
+  const propsBlock = sidebar.slice(
+    sidebar.indexOf('interface LeftSidebarProps {'),
+    sidebar.indexOf('export default function LeftSidebar'),
+  )
+  assert.notEqual(propsBlock.indexOf('interface LeftSidebarProps {'), -1, 'LeftSidebarProps interface not found')
+  assert.match(propsBlock, /onCloseSettings\?: \(\) => void/, 'onCloseSettings must be optional (?:) — a sidebar rendered without it must still compile and still open Settings')
+  assert.equal(/^\s*onCloseSettings: \(\) => void$/m.test(propsBlock), false, 'onCloseSettings must not be required')
+})
+check('shell passes onCloseSettings={closeSettings} exactly once', () => {
+  const passed = shell.match(/onCloseSettings=\{closeSettings\}/g) ?? []
+  assert.equal(passed.length, 1, `expected 1 onCloseSettings={closeSettings} site, found ${passed.length}`)
+})
+check('shell keeps the settings entry path through enterSettings', () =>
+  assert.match(shell, /if \(v === 'settings'\) \{\s*enterSettings\('general'\)/))
 
 // ── (e) i18n key ──────────────────────────────────────────────────────────
 check('common.close is in the union', () => assert.match(i18n, /\n {2}\| 'common\.close'\n/))

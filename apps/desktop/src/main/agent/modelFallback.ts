@@ -76,6 +76,15 @@ import {
  */
 export const MODEL_SWITCHED_NOTICE_KEY = 'chat.notice.modelSwitched'
 
+/**
+ * i18n key of the one neutral notice shown when the provider cut the reply short
+ * because the output budget ran out (`stopReason === 'length'`). Same channel and
+ * same resolution rule as `MODEL_SWITCHED_NOTICE_KEY`: the seats emit the KEY, the
+ * renderer resolves it, so no copy is translated in main. The copy states the
+ * OUTCOME only — no model name, no token count, no jargon.
+ */
+export const OUTPUT_TRUNCATED_NOTICE_KEY = 'chat.notice.outputTruncated'
+
 /** agent-diag.jsonl phase of a model-switch decision (排障用，绝不进用户文案). */
 export const MODEL_FALLBACK_PHASE = 'context.model_fallback'
 

@@ -142,6 +142,7 @@
     "chat.err.E_SANDBOX_WRITE_DENIED": "El entorno aislado no pudo escribir en la carpeta de sesión, así que esta ejecución se detuvo. Desactiva el modo Sandbox en «Ajustes → General» y vuelve a intentarlo.",
     "chat.err.E_CONTEXT_OVERFLOW": "Hubo mucho contenido en este turno: se recortó y se reintentó automáticamente, pero aún no se pudo completar.",
     "chat.notice.modelSwitched": "Hubo mucho contenido en este turno: se completó automáticamente con otro modelo.",
+    "chat.notice.outputTruncated": "La respuesta se cortó al alcanzar el límite de longitud de salida del modelo; pídeme que continúe.",
     "chat.err.E_SESSION_RUNNING": "La sesión sigue en ejecución. Detén la tarea actual antes de editar el último mensaje.",
     "chat.err.E_SANDBOX_DENIED_RO": "Sandbox de solo lectura: no se permiten operaciones de escritura.",
     "chat.err.E_SANDBOX_DENIED": "Esta operación excede los permisos actuales del sandbox y fue rechazada.",

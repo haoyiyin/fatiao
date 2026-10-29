@@ -69,10 +69,13 @@ interface LeftSidebarProps {
    *  it to highlight only themselves. */
   pluginPageId?: string
   onMainViewChange: (v: 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin') => void
+  /** The gear is a *close* affordance once Settings is already open — the remembered
+   *  view it must return to lives in AppShell, so the sidebar can only ask it to close. */
+  onCloseSettings?: () => void
   onToggleCollapse: () => void
 }
 
-export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onToggleCollapse, pluginPageId }: LeftSidebarProps): JSX.Element {
+export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onCloseSettings, onToggleCollapse, pluginPageId }: LeftSidebarProps): JSX.Element {
   const { message } = App.useApp()
   const { store, dispatch, proactiveUnread, markProactiveRead } = useSession()
   const { settings } = useSettings()
@@ -384,7 +387,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             icon={<SettingOutlined />}
             className="ft-sidebar-settings-btn"
             onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange(mainView === 'settings' ? 'chat' : 'settings')}
+            onClick={() => (mainView === 'settings' && onCloseSettings ? onCloseSettings() : onMainViewChange('settings'))}
             style={mainView === 'settings' ? { color: 'var(--ft-accent)' } : undefined}
             title={t(locale, 'nav.settings')}
             aria-label={t(locale, 'nav.settings')}
@@ -638,7 +641,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             icon={<SettingOutlined />}
             className="ft-sidebar-settings-btn"
             onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange(mainView === 'settings' ? 'chat' : 'settings')}
+            onClick={() => (mainView === 'settings' && onCloseSettings ? onCloseSettings() : onMainViewChange('settings'))}
             style={mainView === 'settings' ? { color: 'var(--ft-accent)' } : undefined}
             title={t(locale, 'nav.settings')}
             aria-label={t(locale, 'nav.settings')}

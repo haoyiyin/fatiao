@@ -142,6 +142,7 @@
     "chat.err.E_SANDBOX_WRITE_DENIED": "沙箱無法寫入工作階段資料夾，本輪已停止。可在「設定 → 一般 → 沙箱模式」關閉後重試。",
     "chat.err.E_CONTEXT_OVERFLOW": "本輪內容較多，已自動精簡後重試，仍未成功。",
     "chat.notice.modelSwitched": "本輪內容較多，已自動改用另一個模型完成。",
+    "chat.notice.outputTruncated": "回覆被模型的輸出長度上限截斷，可以讓我接著寫。",
     "chat.err.E_SESSION_RUNNING": "會話仍在運行。請先停止當前任務，再編輯上一條消息。",
     "chat.err.E_SANDBOX_DENIED_RO": "只讀沙箱禁止寫入操作。",
     "chat.err.E_SANDBOX_DENIED": "此操作超出當前沙箱權限，已拒絕。",

@@ -142,6 +142,7 @@
     "chat.err.E_SANDBOX_WRITE_DENIED": "Hộp cát không thể ghi vào thư mục phiên nên lượt chạy này đã dừng. Hãy tắt chế độ hộp cát trong 「Cài đặt → Chung」 rồi thử lại.",
     "chat.err.E_CONTEXT_OVERFLOW": "Lượt này có nhiều nội dung: đã tự động rút gọn và thử lại nhưng vẫn chưa thành công.",
     "chat.notice.modelSwitched": "Lượt này có nhiều nội dung nên đã tự động hoàn thành bằng một model khác.",
+    "chat.notice.outputTruncated": "Câu trả lời bị cắt do chạm giới hạn độ dài đầu ra của model — hãy bảo tôi viết tiếp.",
     "chat.err.E_SESSION_RUNNING": "Phiên vẫn đang chạy. Hãy dừng tác vụ hiện tại trước khi sửa tin nhắn cuối.",
     "chat.err.E_SANDBOX_DENIED_RO": "Hộp cát chỉ đọc: không cho phép ghi.",
     "chat.err.E_SANDBOX_DENIED": "Thao tác này vượt quá quyền hạn hộp cát hiện tại và bị từ chối.",

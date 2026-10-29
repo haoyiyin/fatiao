@@ -75,7 +75,7 @@ registerHooks({
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
       !/\.(ts|mjs|cjs|js|json)$/.test(specifier) &&
-      context.parentURL?.includes('/apps/desktop/')
+      (context.parentURL?.includes('/apps/desktop/') || context.parentURL?.includes('/packages/shared/'))
     ) {
       return nextResolve(specifier + '.ts', context)
     }
@@ -135,7 +135,7 @@ async function invoke(channel, params) {
 
 try {
   const { setSettingsDataRoot, setMainSettings } = await import('../settings/store.ts')
-  const { invalidateEncryptedStoreCache } = await import('./credentials/encryptedStore.ts')
+  const { invalidateEncryptedStoreCache, writeCredentialSync } = await import('./credentials/encryptedStore.ts')
   const modelAuth = await import('./modelAuth.ts')
   const { registerModelAuthIpc } = await import('./modelAuthIpc.ts')
   const catalog = await import('./modelCatalog/index.ts')
@@ -167,9 +167,34 @@ try {
   // "replace the whole auth set" has to mean BOTH files — auth.json alone would
   // leave an earlier section's sealed entry alive (the migration only ever adds).
   const encFile = join(fx.root, 'agent', 'credentials.enc')
+  // …and a LITERAL key in auth.json is deliberately NOT served any more
+  // (`credentials/legacyAuthJson.ts` only resolves `$…`/`!…` references), so the
+  // fixture has to be written through the sealed store or "the provider is
+  // configured" can never become true. `writeCredentialSync` is the same call the
+  // login IPC makes; `rmSync` + cache invalidation keep "replace" semantics.
   const setAuth = (records) => {
     rmSync(encFile, { force: true })
-    writeFileSync(authFile, JSON.stringify(records, null, 2))
+    // #166 shape: the SEALED store holds the key, auth.json holds the post-migration
+    // stub (`key:null` + `migrated`). Writing the literal key into auth.json instead
+    // makes the very next runtime creation run `migrateAuthJsonToEncryptedSafe`,
+    // which — on a host with no OS keyring — refuses the plaintext fallback and
+    // DELETES the sealed entry it had just written, so the fixture would erase
+    // itself and every "configured" assertion would read false for a reason that has
+    // nothing to do with the code under test.
+    const legacy = {}
+    for (const [providerId, record] of Object.entries(records)) {
+      if (!record || typeof record !== 'object') continue
+      const rec = record
+      const key = rec.key
+      const literal = rec.type === 'api_key' && typeof key === 'string' && key.length > 0 && !key.startsWith('$') && !key.startsWith('!')
+      if (literal) {
+        legacy[providerId] = { type: 'api_key', key: null, migrated: true }
+        writeCredentialSync(fx.root, providerId, { type: 'api_key', key })
+      } else {
+        legacy[providerId] = rec
+      }
+    }
+    writeFileSync(authFile, JSON.stringify(legacy, null, 2))
     invalidateEncryptedStoreCache()
     modelAuth.invalidateModelAuthRuntime()
   }

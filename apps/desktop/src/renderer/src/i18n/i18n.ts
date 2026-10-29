@@ -239,6 +239,7 @@ export type MessageKey =
   | 'chat.unknownError'
   | 'chat.sessionStartedAt'
   | 'chat.notice.modelSwitched'
+  | 'chat.notice.outputTruncated'
   | 'chat.err.E_NO_CREDENTIALS'
   | 'chat.err.E_MODEL_NOT_FOUND'
   | 'chat.err.E_NO_RESPONSE'
@@ -760,6 +761,10 @@ const zh: Record<MessageKey, string> = {
   // hold even the smallest request). No model name, no window, no jargon —
   // `MODEL_SWITCHED_NOTICE_KEY` in main emits the KEY, the renderer resolves it.
   'chat.notice.modelSwitched': '本轮内容较多，已自动改用另一个模型完成。',
+  // 回复被模型的输出长度上限截断（不是用户停止、也不是失败）。只陈述结果：
+  // 不提模型名、不提 token 数、不出现任何技术术语。`OUTPUT_TRUNCATED_NOTICE_KEY`
+  // 在 main 侧只发 KEY，由渲染进程解析。
+  'chat.notice.outputTruncated': '回复被模型的输出长度上限截断，可以让我接着写。',
   'chat.err.E_NO_CREDENTIALS':
     '未配置模型密钥。请到「设置 → 模型」登录，或为自定义模型填写密钥后重试。',
   'chat.err.E_MODEL_NOT_FOUND': '找不到所选模型。请在设置中检查模型配置，或换一个模型。',
@@ -1275,6 +1280,9 @@ const en: Record<MessageKey, string> = {
   // One neutral line after a silent model fallback. No model name, no window,
   // no jargon (see MODEL_SWITCHED_NOTICE_KEY in main).
   'chat.notice.modelSwitched': 'This turn had a lot of content, so it was completed with a different model.',
+  // The reply was cut off by the model's output budget (not a user stop, not a
+  // failure). States the OUTCOME only — no model name, no token count, no jargon.
+  'chat.notice.outputTruncated': "The reply hit the model's output limit and was cut off — ask me to continue.",
   'chat.err.E_NO_CREDENTIALS':
     'Model credentials not configured. Sign in under Settings → Model, or set the key on a custom model.',
   'chat.err.E_MODEL_NOT_FOUND': 'Selected model not found. Check model settings or pick another model.',

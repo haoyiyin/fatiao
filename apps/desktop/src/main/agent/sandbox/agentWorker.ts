@@ -36,6 +36,7 @@ import {
 import {
   MODEL_FALLBACK_PHASE,
   MODEL_SWITCHED_NOTICE_KEY,
+  OUTPUT_TRUNCATED_NOTICE_KEY,
   collectModelWindowRows,
   minimalPayloadExceedsWindow,
   minimalPayloadTokens,
@@ -1325,6 +1326,22 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       workerAppendDiag({ phase: 'end', sessionId, runId, ts: Date.now(), kind: 'error', ...workerEndTimeoutFields() })
       const c = classifyAgentError(lastErrorMessage || '模型调用失败')
       return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
+    }
+    // Output budget, not a user stop and not a failure: the provider truncated the
+    // reply mid-stream (`stopReason === 'length'`). Mirror of runPiGoal — the run is
+    // still ok, but a cut answer must not read as a finished one, so say it on the
+    // same neutral channel the silent-model-switch notice uses (an i18n KEY resolved
+    // by the renderer; the worker does not know the UI language).
+    if (lastStopReason === 'length') {
+      emit({
+        sessionId,
+        runId,
+        kind: 'assistant_text',
+        ts: Date.now(),
+        text: '',
+        noticeKey: OUTPUT_TRUNCATED_NOTICE_KEY,
+      })
+      workerAppendDiag({ phase: 'end', sessionId, runId, ts: Date.now(), kind: 'done', truncated: true, ...workerEndTimeoutFields() })
     }
     if (toolStartCount === 0 && assistantTextChars === 0) {
       workerAppendDiag({ phase: 'end', sessionId, runId, ts: Date.now(), kind: 'error', ...workerEndTimeoutFields() })
