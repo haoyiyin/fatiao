@@ -2949,14 +2949,23 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex: 1;
+  /* QA-1029b H: flex-basis floor (6ch) so the title wins space back before the status line
+     squeezes it to width 0 — still shrinkable (1) down to that floor. */
+  flex: 1 1 6ch;
   min-width: 0;
 }
 .ft-artifact-editor-status {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
+  /* QA-1029b H: the fidelity status line used to be flex-shrink: 0 and held 237px of a 287px
+     header, pushing Undo/Redo/Export past innerWidth. It must give space back: shrink allowed,
+     min-width 0 so the box can actually go below its content, overflow clipped + ellipsis. */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .ft-artifact-editor-dirty {
   display: inline-flex;

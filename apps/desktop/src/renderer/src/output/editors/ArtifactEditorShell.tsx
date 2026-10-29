@@ -601,7 +601,18 @@ function EditableEditor({
               below: it is a comparison aid, not the editable source (the md/sheet model IS the SoR)
               and never a promise of pixel equality with the preview. */}
           {fidelityPdfRef && (
-            <Text type="secondary" style={{ fontSize: 11, marginRight: 8 }}>
+            <Text
+              type="secondary"
+              title={locale === 'zh' ? '含原件保真预览（不可编辑）' : 'Fidelity preview (read-only)'}
+              style={{
+                fontSize: 11,
+                marginRight: 8,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                minWidth: 0,
+              }}
+            >
               {locale === 'zh' ? '含原件保真预览（不可编辑）' : 'Fidelity preview (read-only)'}
             </Text>
           )}
@@ -609,7 +620,18 @@ function EditableEditor({
               its ORIGINAL layout with the engine. Same inline zh/en label style as the note above — a
               statement of fact about the card, never a promise of pixel equality. */}
           {originalRef && (
-            <Text type="secondary" style={{ fontSize: 11, marginRight: 8 }}>
+            <Text
+              type="secondary"
+              title={locale === 'zh' ? '已保留原件（用于导出原件 PDF）' : 'Original kept (for fidelity PDF export)'}
+              style={{
+                fontSize: 11,
+                marginRight: 8,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                minWidth: 0,
+              }}
+            >
               {locale === 'zh' ? '已保留原件（用于导出原件 PDF）' : 'Original kept (for fidelity PDF export)'}
             </Text>
           )}
