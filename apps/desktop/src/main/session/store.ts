@@ -16,6 +16,20 @@ import {
   resolveTranscriptDir,
 } from './sessionLayout'
 
+/**
+ * 主 chat 的固定 sessionId（与 renderer `state/mainChat.ts` 的 MAIN_CHAT_ID 同值，
+ * `mainChatDir.selfcheck.mjs` 断言二者相等）。
+ */
+export const MAIN_CHAT_SESSION_ID = 'main'
+/** 主 chat 在 sessions/ 下的固定目录名 —— 不按时间戳分配（用户决定 2026-10-29）。 */
+export const MAIN_CHAT_FOLDER_NAME = 'main'
+
+/**
+ * 变异开关（自检用）：`FATIAO_MAINCHAT_DIR_MUT=no-exempt` ⇒ 跳过三处主会话清理
+ * 豁免（等价旧行为）。`mainChatDir.selfcheck.mjs` 用它证明豁免是 load-bearing。
+ */
+const MAIN_CHAT_PRUNE_EXEMPTION_DISABLED = process.env.FATIAO_MAINCHAT_DIR_MUT === 'no-exempt'
+
 /** Reject paths that escape root (poisoned index relativeDir). */
 function assertPathInside(absPath: string, root: string): string {
   const abs = resolve(absPath)
@@ -597,6 +611,9 @@ export function pruneOrphanSessionDirs(now: number = Date.now()): string[] {
   const pruned: string[] = []
   for (const name of readdirSync(root)) {
     if (name === 'index.json' || name === STAGING_DIRNAME || name === 'steam_autocloud.vdf') continue
+    // 主会话目录是用户的持久路径：应用只负责创建和读取，不负责清理（即使 index
+    // 行丢了也不当孤儿 —— 用户可能在应用外删它，但清理逻辑不许动它）。
+    if (!MAIN_CHAT_PRUNE_EXEMPTION_DISABLED && name === MAIN_CHAT_FOLDER_NAME) continue
     if (indexed.has(name)) continue
     const abs = join(root, name)
     try {
@@ -621,6 +638,12 @@ export function pruneEmptySessions(now: number = Date.now()): { pruned: string[]
   const pruned: string[] = []
   const keep: SessionIndexEntry[] = []
   for (const it of idx.items) {
+    // 主会话目录是用户的持久路径：应用只负责创建和读取，不负责清理（主 chat 行在
+    // 首条消息之前既无 title 也无 transcript，不豁免会被这里连行带目录删掉）。
+    if (!MAIN_CHAT_PRUNE_EXEMPTION_DISABLED && it.sessionId === MAIN_CHAT_SESSION_ID) {
+      keep.push(it)
+      continue
+    }
     let drop = false
     try {
       const tooYoung = typeof it.createdAt !== 'number' || now - it.createdAt <= PRUNE_MIN_AGE_MS
@@ -686,6 +709,12 @@ export function sweepDraftSessions(now: number = Date.now()): { pruned: string[]
   const pruned: string[] = []
   const keep: SessionIndexEntry[] = []
   for (const it of idx.items) {
+    // 主会话目录是用户的持久路径：应用只负责创建和读取，不负责清理（首条消息之前
+    // 主 chat 行是 draft:true，不豁免会被稳态清扫删掉目录）。
+    if (!MAIN_CHAT_PRUNE_EXEMPTION_DISABLED && it.sessionId === MAIN_CHAT_SESSION_ID) {
+      keep.push(it)
+      continue
+    }
     if (it.draft !== true) {
       keep.push(it)
       continue
@@ -928,6 +957,9 @@ export function setSessionTitle(sessionId: string, title: string): SetSessionTit
  * - projectPath given → the (validated, absolute) project folder IS the session
  *   dir: no `sessions/<date>/<name>` folder is allocated and nothing is created
  *   under dataRoot/sessions for it.
+ * - 主 chat (MAIN_CHAT_SESSION_ID) → 固定目录 sessions/main，从不按时间戳分配，
+ *   projectPath 参数被忽略（主 chat 永不挂项目）。旧版本留下的时间戳行就地改
+ *   指向 sessions/main 并当全新（title/firstMessageAt 清空），旧目录一个字节不动。
  * - Otherwise → sessionFolderName (YYYYMMDDHHmmss) → allocateFolder at
  *   sessionsDir() → mkdir → append index → return.
  * firstMessage → session title (history label) + firstMessageAt, stamped once
@@ -953,6 +985,54 @@ export function ensureSessionDir(
   // Existing entry → idempotent. A later call with the real first message
   // backfills the title (first ensureDir from an attach-only flow has none).
   const existing = getSessionEntry(safe)
+
+  // 主 chat：固定目录 sessions/main（用户决定 2026-10-29）。墓碑不在此豁免——墓碑
+  // 的主 chat 继续走下面的「分配新 id + recreated:true」语义。
+  const isMain = safe === MAIN_CHAT_SESSION_ID && !isSessionDeleted(safe)
+  if (isMain && existing) {
+    const mainAbs = join(sessionsDir(), MAIN_CHAT_FOLDER_NAME)
+    let row = existing
+    // 旧版本的时间戳目录：行就地改指向 sessions/main，当全新行（旧标题/首句时间
+    // 丢弃）。旧目录不 rename、不 rm、不复制 —— 不做数据迁移。
+    if (row.relativeDir !== MAIN_CHAT_FOLDER_NAME) {
+      const rewritten: SessionIndexEntry = {
+        ...row,
+        relativeDir: MAIN_CHAT_FOLDER_NAME,
+        folderName: MAIN_CHAT_FOLDER_NAME,
+        createdDate: dateStampLocal(new Date()),
+        createdAt: row.createdAt,
+        draft: true,
+      }
+      delete rewritten.title
+      delete rewritten.firstMessageAt
+      try {
+        const idx = loadIndex()
+        const at = idx.items.findIndex((it) => it.sessionId === safe)
+        if (at >= 0) {
+          idx.items[at] = rewritten
+          saveIndex(idx)
+        }
+        row = rewritten
+      } catch {
+        // best-effort; 原行留着，下次调用重试改指向
+      }
+    }
+    // 目录已在（常见路径）：与普通会话完全相同的后续。
+    mkdirSync(mainAbs, { recursive: true })
+    backfillIndexTitle(safe, firstMessage)
+    try { moveStagedUploads(safe, mainAbs) } catch { /* staging is best-effort */ }
+    return {
+      sessionId: safe,
+      relativeDir: MAIN_CHAT_FOLDER_NAME,
+      createdDate: row.createdDate,
+      folderName: MAIN_CHAT_FOLDER_NAME,
+      absolutePath: mainAbs,
+      recreated: false,
+    }
+  }
+  // 主 chat 首次：不在这里 append，而是落到下面普通路径的单一 `newEntryFields`
+  // 入口，只把文件夹名固定成 main（`allocated` 三元处）。
+
   if (existing) {
     // Project binding is fixed at the first MESSAGE, not at first materialization:
     // background readers (the todo pack's state read, warmup, ingest) may create
@@ -1024,7 +1104,8 @@ export function ensureSessionDir(
   // Project-bound session: the project folder is the agent's cwd; the session
   // folder still lives under dataRoot/sessions, grouped per project so a
   // project's sessions sit together (`<project>-<hash8>/<timestamp>`).
-  if (projectPath !== undefined) {
+  // 主 chat 永不挂项目 —— projectPath 参数对它一律忽略。
+  if (projectPath !== undefined && !isMain) {
     const projectAbs = normalizeProjectPath(projectPath)
     const group = projectGroupName(projectAbs)
     const groupAbs = join(sessionsDir(), group)
@@ -1054,7 +1135,8 @@ export function ensureSessionDir(
     }
   }
 
-  const allocated = allocateFolder(sessionsDir(), folderName)
+  // 主 chat 的目录名固定为 main，不做时间戳分配（也因此不会撞名、不会 `_2`）。
+  const allocated = isMain ? MAIN_CHAT_FOLDER_NAME : allocateFolder(sessionsDir(), folderName)
   const sessionDirAbs = join(sessionsDir(), allocated)
   mkdirSync(sessionDirAbs, { recursive: true })
 
