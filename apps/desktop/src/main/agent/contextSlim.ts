@@ -146,6 +146,15 @@ export interface ContextSlimDeps {
   sessionId?: () => string | undefined
   /** pi's global compaction settings (reserveTokens / keepRecentTokens). */
   compaction?: () => { reserveTokens?: number; keepRecentTokens?: number } | undefined
+  /**
+   * Write the window-clamped compaction budget back into pi's LIVE settings
+   * (issue #193 step 1). Without this pi keeps its own `keepRecentTokens`
+   * (20000), its cut point refuses to drop anything inside it, and every turn
+   * on a window below ~41.4k pays a full summarisation request — see
+   * `piCompactionKeepRecent`. Called ONLY when the value differs from what
+   * `compaction()` already reports, because the hook runs before every request.
+   */
+  applyCompactionBudget?: (budget: { keepRecentTokens: number; reserveTokens: number }) => void
   /** Reserved pipe for pi ≥ 0.86 per-model overrides (0.80.10 has none). */
   perModelOverrides?: () => Record<string, ModelCompactionBudget> | undefined
   /** Chars kept on each side of a truncated tool result (normal pass). */
@@ -289,6 +298,36 @@ export function clampKeepRecentTokens(keepRecentTokens: number | undefined, wind
 }
 
 /**
+ * The `keepRecentTokens` pi ITSELF must use for this window (issue #193 step 1).
+ *
+ * Why this must reach pi and not just this hook's budget: the value is WRITTEN
+ * INTO pi's live settings, so it decides where `findCutPoint` cuts on the next
+ * `_checkCompaction`. pi's 20000 default means post-compaction context ≈
+ * `keep (20000) + summary + system/tools (≈5000)` ≈ 25000, so on any window
+ * below ~41.4k (`window − 16384 < 25000`) no compaction can get back under the
+ * threshold: pi summarises EVERY turn and rewrites the previous summary each
+ * time (fixture in `contextBudget.selfcheck` §10: 10/10 compactions at
+ * 32k…42k before, ≤1 after).
+ *
+ * Deliberately NO floor above the window cap: the only value a floor could
+ * lift is `configured < floor`, and there the cap (`min(raw, 25% of window)`)
+ * already equals `configured`, so a floor would be cancelled by the cap on
+ * every input — dead code that reads like a safeguard. A user who sets a tiny
+ * `keepRecentTokens` gets it: that is an explicit choice, and the cap (25% of
+ * the window) is the only rule that must win, because a suffix that cannot fit
+ * is worse than losing recency — it disables compaction entirely.
+ *
+ * `configured === 0` returns 0: pi's "keep only the last user turn" setting
+ * made explicitly, not an accident of a small window, so it is left alone.
+ */
+export function piCompactionKeepRecent(configured: number | undefined, window: number): number {
+  const raw = finiteNonNegative(configured)
+  if (raw === undefined || raw === 0) return 0
+  const cap = clampKeepRecentTokens(raw, window)
+  return cap > 0 ? cap : 0 // unusable window — never write a nonsense value
+}
+
+/**
  * The budget this request is slimmed to. Pure; exported for the selfcheck so
  * the "systemPromptChars really participates" case can be asserted directly.
  */
@@ -330,6 +369,39 @@ export function contextSlimOptions(
   return { opts, sizes, level }
 }
 
+// ── pi compaction-settings hand-off (issue #193 step 1) ─────────────────────
+// Per deps object (one per session wiring): the value pi asked for before we
+// clamped it, so a model switch from a small window back to a big one restores
+// the user's own `keepRecentTokens` instead of ratcheting down forever (the
+// clamped value is what `compaction()` reports on the next request, and it is
+// indistinguishable from a user choice without this record).
+const compactionIntent = new WeakMap<object, { intent: number; applied: number }>()
+
+/**
+ * Feed the window-clamped `keepRecentTokens` back to pi (issue #193 step 1).
+ * No write when the value already matches what pi reports — this runs before
+ * every provider request. A no-op in aggressive mode: that level's 0 is this
+ * hook's one-shot retry budget, not a setting pi may keep.
+ */
+function syncCompactionBudget(
+  deps: ContextSlimDeps,
+  window: number,
+  level: 'normal' | 'aggressive',
+  compaction: { reserveTokens?: number; keepRecentTokens?: number },
+): void {
+  if (level !== 'normal' || deps.applyCompactionBudget === undefined) return
+  const configured = finiteNonNegative(compaction.keepRecentTokens)
+  const previous = compactionIntent.get(deps)
+  // `configured === previous.applied` → this is OUR clamped value coming back,
+  // so re-derive from the original intent for the window in force now.
+  const intent = previous !== undefined && configured === previous.applied ? previous.intent : configured
+  const keepRecentTokens = piCompactionKeepRecent(intent, window)
+  compactionIntent.set(deps, { intent: intent ?? 0, applied: keepRecentTokens })
+  if (configured === keepRecentTokens) return // unchanged — do not churn the settings
+  const reserveTokens = finiteOr(compaction.reserveTokens, COMPACTION_RESERVE_TOKENS)
+  safe(() => deps.applyCompactionBudget?.({ keepRecentTokens, reserveTokens }), undefined)
+}
+
 /**
  * The `context` hook body. Returns `{ messages }` ONLY when the array actually
  * changed; `undefined` otherwise (fits, unusable input, or any failure).
@@ -345,6 +417,15 @@ export function handleContextSlim(
     const resolved = contextSlimOptions(deps, ctx)
     if (!resolved) return undefined
     const { opts, sizes, level } = resolved
+    // Issue #193 step 1 — BEFORE the fit check: a request that already fits is
+    // exactly the case where pi is about to compact on its own, so the clamp
+    // must reach pi on every path, not only when this hook slims.
+    syncCompactionBudget(
+      deps,
+      opts.window,
+      level,
+      safe(() => deps.compaction?.(), undefined) ?? {},
+    )
     const result = slimMessagesForWindow(messages, opts)
     // 'none' = fits/failure-safe; an unchanged array is the module's honest
     // "nothing was changeable" answer (strategy 'keep-recent') — neither may

@@ -7,6 +7,7 @@
  * this runs anywhere (and covers the fetch-from-the-worker bundle path too).
  */
 import { strict as assert } from 'node:assert'
+import { readFileSync } from 'node:fs'
 // Sibling .ts via Node's type stripping (repo convention, see bashFailGate.selfcheck.mjs).
 import {
   COMPACTION_RESERVE_TOKENS,
@@ -16,6 +17,8 @@ import {
   exceedsWindow,
   lastAssistantModelFromEntries,
   compactBeforeWindowDrop,
+  appendEstimateGapDiag,
+  CONTEXT_ESTIMATE_GAP_PHASE,
 } from './contextUsage.ts'
 
 let checks = 0
@@ -325,6 +328,57 @@ check('(d) compaction result fits the target window → fits:true, no warning', 
   const { result, warns } = await captureWarns(() => compactBeforeWindowDrop(session, small, [big]))
   assert.deepEqual(result, { compacted: true, fits: true })
   assert.deepEqual(warns, [])
+})
+
+// ── issue #193 step 0: the context.estimate_gap diag row ──────────────────
+// The function existing is not the fix: the seat must CALL it, once per run, with
+// the labeler that writes agent-diag.jsonl. A source assertion keeps the wiring
+// from being dropped in a later refactor (this is the step that produces the
+// evidence step 4 is judged on).
+check('estimate_gap: the inproc seat wires the row (source)', () => {
+  const src = readFileSync(new URL('./piSession.ts', import.meta.url), 'utf8')
+  assert.match(src, /appendEstimateGapDiag\(\(entry\) => appendDiag\(dataRoot, entry\), session, \{ sessionId, runId \}\)/)
+})
+
+check('estimate_gap: one row, provider prompt vs our estimate on the SAME prefix', () => {
+  const rows = []
+  const session = {
+    messages: [
+      { role: 'user', content: '会'.repeat(400) },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: '好' }],
+        usage: { input: 468, output: 9, cacheRead: 0, cacheWrite: 0 },
+        stopReason: 'stop',
+      },
+    ],
+  }
+  appendEstimateGapDiag((entry) => rows.push(entry), session, { sessionId: 's1', runId: 'r1' })
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].phase, CONTEXT_ESTIMATE_GAP_PHASE)
+  assert.equal(rows[0].phase, 'context.estimate_gap')
+  assert.equal(rows[0].sessionId, 's1')
+  assert.equal(rows[0].runId, 'r1')
+  assert.equal(rows[0].providerPromptTokens, 468, 'output is NOT prompt')
+  assert.equal(rows[0].messageSideTokens, 400, 'the CJK-weighted prefix estimate')
+  assert.equal(rows[0].gapRatio, 1.17)
+  assert.equal(rows[0].wideCharShare, 1)
+  assert.ok(Number.isFinite(rows[0].ts))
+})
+check('estimate_gap: it is diag-only (no user copy, no decision input)', () => {
+  const rows = []
+  appendEstimateGapDiag((e) => rows.push(e), { messages: [{ role: 'user', content: 'hi' }] }, { sessionId: 's', runId: 'r' })
+  assert.deepEqual(rows, [], 'no assistant usage → nothing to compare → no row')
+  appendEstimateGapDiag((e) => rows.push(e), undefined, { sessionId: 's', runId: 'r' })
+  appendEstimateGapDiag((e) => rows.push(e), { messages: [] }, { sessionId: 's', runId: 'r' })
+  assert.deepEqual(rows, [], 'no session/messages → silently nothing')
+  // A throwing sink must not escape (diag never breaks a run).
+  assert.doesNotThrow(() =>
+    appendEstimateGapDiag(() => { throw new Error('diag boom') }, { messages: [
+      { role: 'user', content: 'x' },
+      { role: 'assistant', content: 'y', usage: { input: 10 }, stopReason: 'stop' },
+    ] }, { sessionId: 's', runId: 'r' }),
+  )
 })
 
 for (const t of tests) {

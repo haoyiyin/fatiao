@@ -19,7 +19,7 @@ import { callHostService, listPackAgentHooks, requireHostModule } from '../plugi
 import { listAgentSeatSilentApiNames } from '../pluginRuntime'
 import { beginAgentToolRunContext, endAgentToolRunContext, getAgentToolRunContext } from './agentToolRunContext'
 import { appendDiag } from './agentDiag'
-import { emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from './contextUsage'
+import { appendEstimateGapDiag, emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from './contextUsage'
 import type { AgentEvent } from './types'
 import {
   classifyAgentError,
@@ -387,6 +387,15 @@ export async function runPiGoal(
       systemPrompt: composeSystemPrompt,
       promptKey: () => promptInputsFingerprint,
       compaction: () => settingsManager.getCompactionSettings(),
+      // issue #193 step 1: pi's own cut point reads this setting, so the
+      // window-clamped value must reach pi's live settings — not just this
+      // hook's budget. `applyOverrides` deep-merges into the object
+      // `getCompactionSettings()` reads (settings-manager.js:300), so the next
+      // `_checkCompaction` sees it. Re-applied per request by design: `save()`
+      // can re-merge from globals. (settingsManager is declared below; the
+      // callback only runs at hook time, after it exists.)
+      applyCompactionBudget: ({ keepRecentTokens }) =>
+        settingsManager.applyOverrides({ compaction: { keepRecentTokens } }),
       onSlim: (diag) =>
         appendDiag(dataRoot, { ...diag, phase: CONTEXT_SLIM_PHASE, sessionId, runId, ts: Date.now() }),
       onError: (err) =>
@@ -1217,6 +1226,9 @@ export async function runPiGoal(
 
     // Context gauge: final snapshot before the terminal emit.
     emitContextUsage(emit, sessionId, runId, session)
+    // issue #193 step 0: ONE row per run — provider prompt count vs our own
+    // estimate on the same prefix, plus the wide-char share. Diag-only.
+    appendEstimateGapDiag((entry) => appendDiag(dataRoot, entry), session, { sessionId, runId })
     emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
     // Follow-ups scheduled by agentIpc (host) after return — keeps done instant + one code path.
     appendDiag(dataRoot, {

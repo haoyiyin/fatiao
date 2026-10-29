@@ -383,22 +383,53 @@ function toolResultId(message: unknown): string | null {
  * call/result group whole: no `toolResult` whose `toolCall` stayed behind, no
  * `toolCall` whose `toolResult` stayed behind. Cutting mid-group is exactly the
  * shape providers reject with a 400 ("tool result without preceding tool call").
+ *
+ * O(n) per call; `unsafePrefixBoundaries` is the O(n)-total form used by the
+ * search itself, and this function is a lookup in it (one rule, one place).
  */
 export function prefixDropIsGroupSafe(messages: readonly unknown[], boundary: number): boolean {
   if (!Number.isInteger(boundary) || boundary <= 0 || boundary > messages.length) return false
-  const droppedCalls = new Set<string>()
-  const keptCalls = new Set<string>()
-  const droppedResults = new Set<string>()
-  const keptResults = new Set<string>()
-  for (let i = 0; i < messages.length; i++) {
-    const dropped = i < boundary
-    for (const id of toolCallIds(messages[i])) (dropped ? droppedCalls : keptCalls).add(id)
-    const resultId = toolResultId(messages[i])
-    if (resultId) (dropped ? droppedResults : keptResults).add(resultId)
+  return !unsafePrefixBoundaries(messages)[boundary]
+}
+
+/**
+ * Indexed by boundary: `out[b] === 1` when dropping `[0, b)` is NOT group-safe.
+ * Built in one forward pass (issue #193 step 5): a boundary cuts a group exactly
+ * when one occurrence of a tool-call id sits before it and another at or after
+ * it, so each id contributes ONE interval `(first, last]` — a diff array turns
+ * the whole rule into two increments per id. Same answer as the per-boundary
+ * Set scan the search used to run (asserted by `contextSlimPrefix.selfcheck`),
+ * at O(n) total instead of O(n²).
+ */
+export function unsafePrefixBoundaries(messages: readonly unknown[]): Uint8Array {
+  const n = messages.length
+  const unsafe = new Uint8Array(n + 1)
+  if (n === 0) return unsafe
+  // id → [first index, last index] over BOTH sides of the group.
+  const span = new Map<string, [number, number]>()
+  const note = (id: string, index: number): void => {
+    const seen = span.get(id)
+    if (seen === undefined) span.set(id, [index, index])
+    else seen[1] = index
   }
-  for (const id of droppedCalls) if (keptResults.has(id)) return false
-  for (const id of keptCalls) if (droppedResults.has(id)) return false
-  return true
+  for (let i = 0; i < n; i++) {
+    for (const id of toolCallIds(messages[i])) note(id, i)
+    const resultId = toolResultId(messages[i])
+    if (resultId) note(resultId, i)
+  }
+  // `unsafe[b]` for b in (first, last]: diff[first + 1]++, diff[last + 1]--.
+  const diff = new Int32Array(n + 2)
+  for (const [first, last] of span.values()) {
+    if (last <= first) continue // a lone call or a lone result never straddles
+    diff[first + 1] += 1
+    diff[last + 1] -= 1
+  }
+  let open = 0
+  for (let b = 1; b <= n; b++) {
+    open += diff[b]
+    if (open > 0) unsafe[b] = 1
+  }
+  return unsafe
 }
 
 /**
@@ -483,16 +514,22 @@ export function slimMessagesForWindow(
     let droppedMessages = 0
     let kept = working
     if (tokens > budget && maxDropBoundary > 0) {
-      const droppedPrefixTokens = (boundary: number): number => {
-        let sum = 0
-        for (let i = 0; i < boundary; i++) sum += estimateMessageTokens(kept[i])
-        return sum
+      // One prefix-sum array for the whole search (issue #193 step 5). The old
+      // shape summed `[0, boundary)` inside the loop, i.e. O(n²) — 17 ms at 500
+      // messages, 517 ms at 4000, on the main process before EVERY request.
+      // `prefix[b]` = tokens of `working[0..b)`. The group-safety rule is
+      // precomputed the same way (`unsafe`), because asking it per boundary was
+      // the other half of the same O(n²): 512 ms → <10 ms at 3000 messages.
+      const prefix = new Float64Array(working.length + 1)
+      for (let i = 0; i < working.length; i++) {
+        prefix[i + 1] = prefix[i] + estimateMessageTokens(working[i])
       }
+      const unsafe = unsafePrefixBoundaries(working)
       let best = 0
       let bestTokens = tokens
       for (let boundary = 1; boundary <= maxDropBoundary; boundary++) {
-        if (!prefixDropIsGroupSafe(kept, boundary)) continue
-        const nextTokens = tokens - droppedPrefixTokens(boundary)
+        if (unsafe[boundary]) continue
+        const nextTokens = tokens - prefix[boundary]
         best = boundary
         bestTokens = nextTokens
         if (nextTokens <= budget) break

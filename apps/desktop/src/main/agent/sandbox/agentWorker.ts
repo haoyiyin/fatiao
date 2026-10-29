@@ -15,7 +15,7 @@ import { toolResultText } from '../toolResultText'
 // parse, the wording or the rate limit, or the two seats drift apart.
 import { NudgeGuard, parseUnknownToolName, unknownToolNudge } from '../unknownToolNudge'
 import type { AgentEvent } from '../types'
-import { emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
+import { appendEstimateGapDiag, emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
 import {
   classifyAgentError,
   modelRetryDiagRow,
@@ -803,6 +803,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       systemPrompt: composeSystemPrompt,
       promptKey: contextPromptKey,
       compaction: () => settingsManager.getCompactionSettings(),
+      // issue #193 step 1 (mirror of piSession): feed the window-clamped
+      // keepRecentTokens back into pi's live settings so its cut point can
+      // actually drop history on a small window. See contextSlim.ts.
+      applyCompactionBudget: ({ keepRecentTokens }) =>
+        settingsManager.applyOverrides({ compaction: { keepRecentTokens } }),
       onSlim: (diag) => workerAppendDiag({ ...diag, phase: CONTEXT_SLIM_PHASE, sessionId, runId, ts: Date.now() }),
       onError: (err) =>
         workerAppendDiag({
@@ -1357,6 +1362,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
 
     // Context gauge: final snapshot before the terminal emit.
     emitContextUsage(emit, sessionId, runId, session)
+    // issue #193 step 0 (mirror of piSession): one estimate-vs-provider row.
+    appendEstimateGapDiag((entry) => workerAppendDiag(entry), session, { sessionId, runId })
     workerAppendDiag({ phase: 'end', sessionId, runId, ts: Date.now(), kind: 'done', ...workerEndTimeoutFields() })
     return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
   } catch (err) {
