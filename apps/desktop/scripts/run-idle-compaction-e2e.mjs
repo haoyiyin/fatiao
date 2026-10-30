@@ -138,9 +138,13 @@ async function main() {
   if (!workerBuilt) console.warn(`[idle-e2e] missing ${workerOut} — the sandbox seat will be skipped`)
 
   // ── entry bundle (esbuild, out of tree from electron.vite.config.ts) ──
-  const esbuild = join(repoRoot, 'node_modules/.bin/esbuild')
-  if (!existsSync(esbuild)) {
-    console.error('[idle-e2e] esbuild not found at', esbuild)
+  // Via esbuild's JS API, NOT `node_modules/.bin/esbuild`: that path is a shell
+  // script on POSIX and a `.cmd` shim on Windows, so spawning it with
+  // `shell: false` works on neither (it worked only because the ELF/Linux one
+  // happens to be there). The API is the same bundler on every host.
+  const esbuildPkg = join(repoRoot, 'node_modules/esbuild/package.json')
+  if (!existsSync(esbuildPkg)) {
+    console.error('[idle-e2e] esbuild not installed at', esbuildPkg)
     process.exit(1)
   }
   rmSync(BUNDLE, { force: true })
@@ -152,29 +156,32 @@ async function main() {
   // `workerHost` → the sandbox spawn path, i.e. far more of the main bundle than
   // `agentTransportE2e` does; a missed `.node` package is a bundling error, not a
   // test failure.
-  await run(
-    esbuild,
-    [
-      `src/main/${ENTRY_NAME}.ts`,
-      '--bundle',
-      '--platform=node',
-      '--format=cjs',
-      '--external:electron',
-      '--external:@earendil-works/*',
-      '--external:koffi',
-      '--external:better-sqlite3',
-      '--external:ffi-rs',
-      '--external:@yuuang/*',
-      '--external:@ff-labs/*',
-      '--external:steamworks.js',
-      '--external:@silvia-odwyer/photon-node',
-      '--external:onnxruntime-node',
-      '--external:@deepseek-ai/*',
-      '--external:@mixmark-io/domino',
-      `--outfile=${BUNDLE}`,
-    ],
-    { cwd: desktopRoot, shell: false },
+  const esbuild = await import(join(repoRoot, 'node_modules/esbuild/lib/main.js')).then(
+    (m) => m.default ?? m,
   )
+  await esbuild.build({
+    absWorkingDir: desktopRoot,
+    entryPoints: [`src/main/${ENTRY_NAME}.ts`],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    outfile: BUNDLE,
+    logLevel: 'warning',
+    external: [
+      'electron',
+      '@earendil-works/*',
+      'koffi',
+      'better-sqlite3',
+      'ffi-rs',
+      '@yuuang/*',
+      '@ff-labs/*',
+      'steamworks.js',
+      '@silvia-odwyer/photon-node',
+      'onnxruntime-node',
+      '@deepseek-ai/*',
+      '@mixmark-io/domino',
+    ],
+  })
   if (!existsSync(BUNDLE)) {
     console.error('[idle-e2e] missing bundle', BUNDLE)
     process.exit(1)
