@@ -66,7 +66,7 @@ import {
 import { runWithAskUserContext } from './askUserUi'
 // issue #202 rung 1+2: the idle-compaction decision module (wave 1). The seat only
 // arms/cancels it here; every decision lives in that module.
-import { armIdleCompaction, cancelIdleCompaction, whenIdleCompactionSettled } from './idleCompaction'
+import { armIdleCompaction, cancelIdleCompaction, abortIdleCompactionAndWait } from './idleCompaction'
 import { createToolApprovalExtension, decideToolCall } from './toolApproval'
 import { getCurrentAgentSessionId, getCurrentAgentRunId } from './runContext'
 import {
@@ -1227,26 +1227,12 @@ export async function runPiGoal(
       lastStopReason = undefined
       lastErrorMessage = undefined
       // issue #202 rung 2 — a send is NEVER blocked by an in-flight compaction.
-      // pi's `prompt()` awaits its own `_checkCompaction`, and an idle/manual pass
-      // may still be summarizing when the user hits send. Abort it here: pi appends
-      // the compaction entry only AFTER the summary returns
-      // (`appendCompaction` runs post-await), so an abort mid-summary writes
-      // NOTHING to the transcript — the send simply proceeds on the un-compacted
-      // context and the request-time slim absorbs the overflow.
-      //
-      // Then WAIT for the unwind, unconditionally — and NOT keyed on
-      // `session.isCompacting`, because that flag is not yet true for the whole
-      // dangerous window: `compact()` calls `_disconnectFromAgent()` FIRST and only
-      // sets `_compactionAbortController` after `await this.abort()`. A send landing
-      // in between sees `isCompacting === false` while pi's own agent subscription is
-      // already severed — the model still answers, but every event is dropped, and the
-      // transcript write happens in `_handleAgentEvent`. Measured shape: a turn that
-      // persisted nothing and ended `E_NO_RESPONSE` with only `agent_settled`.
-      // `whenIdleCompactionSettled` tracks OUR pass, so it sees the window pi's flag
-      // does not, and resolves at once when nothing is in flight (no cost on the
-      // normal path).
-      if (session.isCompacting) session.abortCompaction()
-      await whenIdleCompactionSettled(sessionId)
+      // `abortIdleCompactionAndWait` owns the whole contract; see its doc comment
+      // in `idleCompaction.ts` for why a bare `abortCompaction()` is not enough
+      // (it is a no-op in pi's pre-controller window, where `isCompacting` is still
+      // false but pi has already detached its own agent subscription, so a prompt
+      // there produces no events and no transcript write).
+      await abortIdleCompactionAndWait(sessionId, session)
       await runWithAskUserContext(sessionId, () => session.prompt(goal))
       if (signal.aborted || lastStopReason === 'aborted') break
       if (lastStopReason !== 'error') break

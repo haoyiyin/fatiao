@@ -173,6 +173,11 @@ export interface IdleCompactSession {
   compact(): Promise<unknown>
 }
 
+/** The single call a seat makes to cancel a pass (both pi and our fake satisfy it). */
+export interface IdleCompactAbortable {
+  abortCompaction(): void
+}
+
 /** What a seat must hand to `armIdleCompaction` — live readers, not snapshots. */
 export interface IdleCompactDeps<S extends IdleCompactSession> {
   getSession(): S | null
@@ -323,6 +328,25 @@ export function idleCompactionArmed(key: string): boolean {
 }
 
 /**
+ * True when a pass for `key` is currently in flight.
+ */
+export function idleCompactionRunning(key: string): boolean {
+  return inFlightPasses.has(key)
+}
+
+/**
+ * How often a seat re-issues the abort while a pass is unwinding.
+ *
+ * `abortCompaction()` only takes effect once pi has PUBLISHED its abort
+ * controller, which happens after `await this.abort()` inside `compact()` — the
+ * same window in which `isCompacting` is still false. A single call inside that
+ * window is a silent no-op and the whole summary then runs to completion, so the
+ * seat would wait out a pass it meant to cancel. Knocking repeatedly (≤ 20 times
+ * inside the cap) cancels it as soon as pi is able to.
+ */
+export const IDLE_COMPACT_ABORT_RETRY_MS = 50
+
+/**
  * Cap on how long a seat will wait for an aborted pass to unwind.
  *
  * The wait exists so a prompt does not land inside pi's
@@ -334,6 +358,46 @@ export function idleCompactionArmed(key: string): boolean {
  * dropped turn instead of a frozen composer.
  */
 export const IDLE_COMPACT_UNWIND_CAP_MS = 5_000
+
+/**
+ * Abort the in-flight pass for `key` (if any) and wait for it to unwind. This is
+ * THE pre-send contract for both seats (issue #202 rung 2).
+ *
+ * Why it is not just two statements:
+ *  - `abortCompaction()` is a silent no-op until pi publishes its abort
+ *    controller, which happens after `await this.abort()` INSIDE `compact()` —
+ *    the same window in which `isCompacting` is still false. One call in that
+ *    window lets the whole summary run, so the seat waits out a pass it meant to
+ *    cancel. Hence the repeated knock until the pass is gone.
+ *  - The wait must be bounded (`IDLE_COMPACT_UNWIND_CAP_MS`): pi's summarisation
+ *    has no timeout of its own, and an unbounded wait would hang every send.
+ *
+ * Never throws, and a no-op when nothing is in flight (the normal path). An
+ * aborted summary writes NOTHING to the transcript — pi appends the compaction
+ * entry only AFTER the summary returns — so the send proceeds on the un-compacted
+ * context and the request-time slim absorbs the overflow.
+ */
+export async function abortIdleCompactionAndWait(
+  key: string,
+  session: IdleCompactAbortable | null | undefined,
+): Promise<void> {
+  if (!idleCompactionRunning(key)) return
+  const knock = (): void => {
+    try {
+      session?.abortCompaction()
+    } catch {
+      /* a throwing abort must never break the send */
+    }
+  }
+  knock()
+  const timer = setInterval(knock, IDLE_COMPACT_ABORT_RETRY_MS)
+  if (typeof timer.unref === 'function') timer.unref()
+  try {
+    await whenIdleCompactionSettled(key)
+  } finally {
+    clearInterval(timer)
+  }
+}
 
 /**
  * Resolves when the idle pass for `key` has fully unwound. MUST be awaited by a

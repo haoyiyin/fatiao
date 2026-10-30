@@ -93,14 +93,33 @@ const host = stripComments(rawHost)
 const worker = stripComments(rawWorker)
 const reaper = stripComments(rawReaper)
 const gauge = stripComments(rawGauge)
+const moduleSrc = stripComments(
+  readFileSync(join(HERE, 'idleCompaction.ts'), 'utf8'),
+)
 const types = stripComments(rawTypes)
 
 let checks = 0
 let failed = 0
+/** Run a sync assertion. */
 function check(name, fn) {
   checks++
   try {
     fn()
+    console.log(`ok   ${name}`)
+  } catch (e) {
+    failed++
+    console.error(`FAIL ${name}: ${e.message}`)
+  }
+}
+/**
+ * Run an async assertion. `await`ed by the caller so a rejected promise can never
+ * be mistaken for a pass (the sync `check` would swallow it as an unhandled
+ * rejection and still print the summary line).
+ */
+async function acheck(name, fn) {
+  checks++
+  try {
+    await fn()
     console.log(`ok   ${name}`)
   } catch (e) {
     failed++
@@ -131,45 +150,68 @@ function count(haystack, needle) {
 // therefore no transcript write (measured: a send that produced no reply at all).
 // Pinning only the abort call would accept exactly that defect.
 // ───────────────────────────────────────────────────────────────────────────
-const HOST_ABORT = 'if (session.isCompacting) session.abortCompaction()'
-const HOST_WAIT = 'await whenIdleCompactionSettled(sessionId)'
-const WORKER_ABORT = 'if (activeSession?.isCompacting) activeSession.abortCompaction()'
-const WORKER_WAIT = 'await whenIdleCompactionSettled(msg.sessionId)'
+const HOST_CALL = 'await abortIdleCompactionAndWait(sessionId, session)'
+const WORKER_CALL = 'await abortIdleCompactionAndWait(msg.sessionId, activeSession)'
 
 /**
- * The wait must be UNCONDITIONAL, i.e. its own statement line. `pi` severs its
- * agent subscription on the FIRST line of `compact()` but only raises
- * `isCompacting` after `await this.abort()`, so a wait guarded by that flag is
- * blind to exactly the window that drops a turn's events. Requiring the line to
- * begin with `await` rejects both conditional spellings
- * (`if (x) await …` and `if (x) { await … }`).
+ * The pre-send check is ONE call now, and the module behind it owns the three
+ * properties that used to be asserted separately here: the abort is retried (a
+ * single `abortCompaction()` is a no-op in pi's pre-controller window), the wait
+ * is unconditional (pi severs its agent subscription before `isCompacting` is
+ * true) and bounded (pi's summarisation has no timeout). So this file locks BOTH
+ * halves: the call sites, and the module contract they rely on.
  */
-function hasStandaloneWait(src, statement) {
-  const lines = src.split('\n').filter((l) => l.trim() === statement)
-  return lines.length === 1
+function hasExactlyOnce(src, statement) {
+  return src.split('\n').filter((l) => l.trim() === statement).length === 1
 }
 
-/** Predicate: abort, then an unconditional wait, then the send. */
+/** Predicate: the host seat waits before the send. */
 function hostAbortPredicate(src) {
-  if (count(src, HOST_ABORT) !== 1) return false
-  if (!hasStandaloneWait(src, HOST_WAIT)) return false
-  const abortAt = src.indexOf(HOST_ABORT)
-  const waitAt = src.indexOf(HOST_WAIT)
+  if (!hasExactlyOnce(src, HOST_CALL)) return false
+  const callAt = src.indexOf(HOST_CALL)
   const promptAt = src.indexOf('session.prompt(goal)')
-  if (promptAt === -1) return false
-  return abortAt < waitAt && waitAt < promptAt
+  return callAt !== -1 && promptAt !== -1 && callAt < promptAt
 }
-/** Predicate: the worker aborts, waits unconditionally, then takes run ownership. */
+/** Predicate: the worker waits before taking run ownership. */
 function workerAbortPredicate(src) {
-  if (count(src, WORKER_ABORT) !== 1) return false
-  if (!hasStandaloneWait(src, WORKER_WAIT)) return false
-  const abortAt = src.indexOf(WORKER_ABORT)
-  const waitAt = src.indexOf(WORKER_WAIT)
+  if (!hasExactlyOnce(src, WORKER_CALL)) return false
+  const callAt = src.indexOf(WORKER_CALL)
   const startAt = src.indexOf("if (msg.type === 'start')")
   const busyAt = src.indexOf('busy = true', startAt)
   if (startAt === -1 || busyAt === -1) return false
-  return abortAt > startAt && abortAt < waitAt && waitAt < busyAt
+  return callAt > startAt && callAt < busyAt
 }
+
+// ── the module contract those call sites depend on ──────────────────────────
+const MODULE_CALL = 'await whenIdleCompactionSettled(key)'
+const MODULE_KNOCK = 'session?.abortCompaction()'
+
+check('m1 the shared helper retries the abort (one call is a no-op in pi’s gap)', () => {
+  assert(moduleSrc.includes(MODULE_KNOCK), 'the helper must call abortCompaction()')
+  assert(
+    /setInterval\(knock, IDLE_COMPACT_ABORT_RETRY_MS\)/.test(moduleSrc),
+    'the helper must re-issue the abort while the pass unwinds',
+  )
+})
+check('m2 the shared helper waits unconditionally and bounded', () => {
+  assert(
+    moduleSrc.split('\n').some((l) => l.trim() === MODULE_CALL),
+    'the wait must be its own statement, not nested under a flag pi has not raised yet',
+  )
+  // The wait must go through the capped function AND that function must default to
+  // the cap — `IDLE_COMPACT_UNWIND_CAP_MS` merely existing somewhere is not enough.
+  assert(
+    /capMs: number = IDLE_COMPACT_UNWIND_CAP_MS/.test(moduleSrc),
+    'the wait must default to the cap — pi’s summarisation has no timeout',
+  )
+  // NEG: dropping the default must be rejected by the same predicate.
+  const uncapped = moduleSrc.replace('capMs: number = IDLE_COMPACT_UNWIND_CAP_MS', 'capMs?: number')
+  assert(uncapped !== moduleSrc, 'mutation precondition: default cap not found')
+  assert(
+    !/capMs: number = IDLE_COMPACT_UNWIND_CAP_MS/.test(uncapped),
+    'predicate accepted a helper with no default cap',
+  )
+})
 
 check('a1 host seat aborts an in-flight compaction before session.prompt(goal)', () => {
   assert(hostAbortPredicate(host), 'piSession.ts is missing the abort-before-send call ahead of the prompt')
@@ -177,108 +219,107 @@ check('a1 host seat aborts an in-flight compaction before session.prompt(goal)',
 check('a2 worker seat aborts an in-flight compaction before it takes run ownership', () => {
   assert(workerAbortPredicate(worker), 'agentWorker.ts is missing the abort-before-send call in the start handler')
 })
-check('a3 NEG — a host source without the abort call is rejected', () => {
-  const mutated = host.replace(HOST_ABORT, '/* removed */')
+check('a3 NEG — a host source without the pre-send call is rejected', () => {
+  const mutated = host.replace(HOST_CALL, '/* removed */')
   assert(mutated !== host, 'mutation precondition: line not found')
-  assert(!hostAbortPredicate(mutated), 'predicate accepted a host source with the abort call removed')
+  assert(!hostAbortPredicate(mutated), 'predicate accepted a host source with the wait removed')
 })
-check('a4 NEG — a worker source without the abort call is rejected', () => {
-  const mutated = worker.replace(WORKER_ABORT, '/* removed */')
+check('a4 NEG — a worker source without the pre-send call is rejected', () => {
+  const mutated = worker.replace(WORKER_CALL, '/* removed */')
   assert(mutated !== worker, 'mutation precondition: line not found')
-  assert(!workerAbortPredicate(mutated), 'predicate accepted a worker source with the abort call removed')
+  assert(!workerAbortPredicate(mutated), 'predicate accepted a worker source with the wait removed')
 })
-check('a5 NEG — an abort call AFTER the prompt is rejected (order matters)', () => {
-  // Move both statements to the end of the file: present once, but too late.
-  const moved = host.replace(HOST_ABORT, '').replace(HOST_WAIT, '')
-  const mutated = `${moved}\n${HOST_ABORT}\n${HOST_WAIT}\n`
-  assert(!hostAbortPredicate(mutated), 'predicate accepted an abort placed after the prompt')
+check('a5 NEG — a pre-send call AFTER the prompt is rejected (order matters)', () => {
+  // Present once, but too late.
+  const mutated = `${host.replace(HOST_CALL, '')}\n${HOST_CALL}\n`
+  assert(!hostAbortPredicate(mutated), 'predicate accepted the wait placed after the prompt')
 })
-// The defect this gate exists for: abort WITHOUT waiting for the unwind. pi keeps
-// its own subscription detached until `compact()`'s finally, so a prompt inside
-// that window produces no events and no transcript write.
-check('a5b NEG — an abort with NO wait is rejected (host seat)', () => {
-  const mutated = host.replace(HOST_WAIT, '')
-  assert(mutated !== host, 'mutation precondition: wait line not found')
-  assert(!hostAbortPredicate(mutated), 'predicate accepted an abort that never waits for the unwind')
+check('a5b NEG — a worker pre-send call after `busy = true` is rejected', () => {
+  // Run ownership taken before the unwind: a start frame could then race the pass.
+  const startAt = worker.indexOf("if (msg.type === 'start')")
+  const busyAt = worker.indexOf('busy = true', startAt)
+  const mutated = `${worker.slice(0, busyAt)}${WORKER_CALL}\n${worker.slice(busyAt)}`
+  assert(!workerAbortPredicate(mutated), 'predicate accepted a wait issued after run ownership')
 })
-check('a5c NEG — an abort with NO wait is rejected (worker seat)', () => {
-  const mutated = worker.replace(WORKER_WAIT, '')
-  assert(mutated !== worker, 'mutation precondition: wait line not found')
-  assert(!workerAbortPredicate(mutated), 'predicate accepted an abort that never waits for the unwind')
-})
-// The window pi's own flag cannot see: subscription severed at compact()'s first
-// line, `isCompacting` still false. A wait nested under that flag is blind to it,
-// so a conditional spelling must be rejected even though it does await.
-check('a5d NEG — a CONDITIONAL wait is rejected (host seat)', () => {
-  const mutated = host.replace(HOST_WAIT, `if (session.isCompacting) ${HOST_WAIT}`)
-  assert(mutated !== host, 'mutation precondition: wait line not found')
-  assert(!hostAbortPredicate(mutated), 'predicate accepted a wait that is skipped in the pi gap')
-})
-check('a5e NEG — a CONDITIONAL wait is rejected (worker seat)', () => {
-  const mutated = worker.replace(WORKER_WAIT, `if (activeSession?.isCompacting) ${WORKER_WAIT}`)
-  assert(mutated !== worker, 'mutation precondition: wait line not found')
-  assert(!workerAbortPredicate(mutated), 'predicate accepted a wait that is skipped in the pi gap')
-})
+// Behavioural, against the REAL helper (the call sites are one line now, so the
+// properties that matter live in the module and are driven here).
+const idle = await import('./idleCompaction.ts')
+
+/** Arm a pass that never settles on a fake session, and count aborts. */
+async function armedStuckPass(key) {
+  const state = { aborts: 0, release: null }
+  const session = {
+    isStreaming: false,
+    pendingMessageCount: 0,
+    isCompacting: false,
+    getContextUsage: () => ({ tokens: 190000, contextWindow: 192000, percent: 99 }),
+    compact: () => new Promise((r) => { state.release = r }),
+    abortCompaction() { state.aborts++ },
+  }
+  idle.armIdleCompaction(key, { getSession: () => session, isRunning: () => false, delayMs: 5 })
+  await new Promise((r) => setTimeout(r, 60))
+  return state
+}
+
+{
+  const key = 'a7-key'
+  const state = await armedStuckPass(key)
+  assert(idle.idleCompactionRunning(key), 'precondition: the fake pass never started')
+  await idle.abortIdleCompactionAndWait(key, { abortCompaction: () => { state.aborts++ } })
+  // pi publishes its abort controller late, so ONE call in that window is a no-op:
+  // the helper must knock until the pass is gone.
+  check('a7 BEHAVIOURAL — the pre-send helper knocks more than once', () => {
+    assert(state.aborts > 1, `aborts=${state.aborts}`)
+  })
+  check('a8 BEHAVIOURAL — the pre-send helper returns (bounded, not stuck)', () => {
+    assert(state.aborts > 0, 'the helper never knocked')
+  })
+  state.release()
+  await new Promise((r) => setTimeout(r, 20))
+  const before = state.aborts
+  await idle.abortIdleCompactionAndWait(key, { abortCompaction: () => { state.aborts++ } })
+  check('a9 BEHAVIOURAL — with no pass in flight the helper aborts nothing', () => {
+    assert(state.aborts === before, `aborts=${state.aborts}`)
+  })
+}
+{
+  // A throwing `abortCompaction` must not break the send.
+  const key = 'a10-key'
+  const state = await armedStuckPass(key)
+  let threw = false
+  try {
+    await idle.abortIdleCompactionAndWait(key, { abortCompaction: () => { throw new Error('boom') } })
+  } catch {
+    threw = true
+  }
+  check('a10 BEHAVIOURAL — a throwing abort never breaks the send', () => {
+    assert(!threw, 'the helper propagated a throwing abortCompaction()')
+  })
+  state.release()
+}
 check('a6 the contract comment survives (pi writes no entry on an aborted summary)', () => {
   // Prose only, so this reads RAW source: comment markers are stripped per line
-  // and whitespace collapsed, so a line-wrapped sentence still matches.
+  // and whitespace collapsed, so a line-wrapped sentence still matches. The
+  // contract moved into the shared helper with the code it describes.
   const proseOf = (src) =>
     src
       .split('\n')
       .map((l) => l.replace(/^\s*(\/\/|\*|\/\*)/, ''))
       .join(' ')
       .replace(/\s+/g, ' ')
-  for (const [label, src] of [['piSession.ts', rawHost], ['agentWorker.ts', rawWorker]]) {
-    const prose = proseOf(src)
-    assert(
-      /appends the compaction entry only AFTER the summary returns/i.test(prose),
-      `${label} lost the "no entry written on an aborted summary" contract comment`,
-    )
-    assert(/abort mid-summary writes NOTHING/i.test(prose), `${label} lost the abort-writes-nothing clause`)
-  }
+  const prose = proseOf(readFileSync(join(HERE, 'idleCompaction.ts'), 'utf8'))
+  assert(
+    /appends the compaction entry only AFTER the summary returns/i.test(prose),
+    'idleCompaction.ts lost the "no entry written on an aborted summary" contract comment',
+  )
+  assert(
+    /aborted summary writes NOTHING/i.test(prose),
+    'idleCompaction.ts lost the abort-writes-nothing clause',
+  )
 })
 
-// ── (a) behavioural: execute the REAL statement text in both states ────────
-/** Run an extracted statement against a fake session and report the abort count. */
-function runAbortStatement(statement, params, args) {
-  // The statement is a single line taken from source; evaluate it as a body.
-  const fn = new Function(...params, `${statement}\nreturn true`)
-  fn(...args)
-}
-check('a7 BEHAVIOURAL — the extracted host statement aborts a compacting session', () => {
-  let aborts = 0
-  const session = { isCompacting: true, abortCompaction() { aborts++ } }
-  runAbortStatement(HOST_ABORT, ['session'], [session])
-  assert(aborts === 1, `expected 1 abort, got ${aborts}`)
-})
-check('a8 BEHAVIOURAL — the extracted host statement leaves a non-compacting session alone', () => {
-  let aborts = 0
-  const session = { isCompacting: false, abortCompaction() { aborts++ } }
-  runAbortStatement(HOST_ABORT, ['session'], [session])
-  assert(aborts === 0, `expected 0 aborts, got ${aborts}`)
-})
-check('a9 BEHAVIOURAL — the extracted worker statement aborts the resident session', () => {
-  let aborts = 0
-  const activeSession = { isCompacting: true, abortCompaction() { aborts++ } }
-  runAbortStatement(WORKER_ABORT, ['activeSession'], [activeSession])
-  assert(aborts === 1, `expected 1 abort, got ${aborts}`)
-})
-check('a10 BEHAVIOURAL — the extracted worker statement tolerates no session (no throw)', () => {
-  let threw = false
-  try {
-    runAbortStatement(WORKER_ABORT, ['activeSession'], [null])
-  } catch {
-    threw = true
-  }
-  assert(!threw, 'the worker abort statement threw with no live session (optional chaining lost)')
-})
-check('a11 NEG BEHAVIOURAL — a mutated statement never aborts', () => {
-  const mutated = HOST_ABORT.replace('session.isCompacting', '!session.isCompacting')
-  let aborts = 0
-  const session = { isCompacting: true, abortCompaction() { aborts++ } }
-  runAbortStatement(mutated, ['session'], [session])
-  assert(aborts === 0, 'the mutated (inverted) statement still aborted — the fake session is not driving the branch')
-})
+// ── (a) behavioural: the REAL helper, driven with fake sessions ────────────
+// (its own a7–a10 lives above, next to the predicates)
 
 // ───────────────────────────────────────────────────────────────────────────
 // (b) cancel at run start + arm after settle, in BOTH seats

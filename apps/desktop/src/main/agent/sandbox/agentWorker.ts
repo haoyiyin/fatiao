@@ -26,7 +26,7 @@ import type { AgentEvent } from '../types'
 import { appendEstimateGapDiag, emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
 // issue #202 rung 1+2: the idle-compaction decision module (wave 1) — the worker
 // seat only arms/cancels it; the decision lives in that shared module.
-import { armIdleCompaction, cancelIdleCompaction, whenIdleCompactionSettled } from '../idleCompaction'
+import { armIdleCompaction, cancelIdleCompaction, abortIdleCompactionAndWait } from '../idleCompaction'
 import {
   classifyAgentError,
   modelRetryDiagRow,
@@ -1669,27 +1669,14 @@ function main(): void {
         return
       }
       // issue #202 rung 2 — a send is NEVER blocked by an in-flight compaction.
-      // An idle pre-emptive pass (or pi's own check) may still be summarizing on
-      // the resident session when the host sends the next start. Abort it before
-      // the run takes ownership: pi appends the compaction entry only AFTER the
-      // summary returns, so an abort mid-summary writes NOTHING and the prompt
-      // proceeds on the un-compacted context (request-time slim absorbs it).
-      //
-      // The unwind must COMPLETE before the run starts, not merely be requested: pi's
-      // `compact()` has already detached its own agent subscription
-      // (`_disconnectFromAgent()`) and reconnects only in its `finally`, so a prompt
-      // sent inside that window produces no events — and therefore no transcript
-      // write. `busy` stays false across the await on purpose: the worker has not
-      // taken run ownership yet, so an abort frame still lands.
-      //
-      // The wait is unconditional and NOT keyed on `activeSession.isCompacting`: that
-      // flag only becomes true after `compact()`'s `await this.abort()`, while the
-      // subscription is severed at its very first line — a start landing in that gap
-      // sees `false` and still runs against a disconnected session (measured shape: a
-      // turn that persisted nothing and ended `E_NO_RESPONSE`). The tracked pass
-      // covers that gap and resolves at once when nothing is in flight.
-      if (activeSession?.isCompacting) activeSession.abortCompaction()
-      await whenIdleCompactionSettled(msg.sessionId)
+      // `abortIdleCompactionAndWait` owns the whole contract (see its doc comment in
+      // `idleCompaction.ts`): a bare `abortCompaction()` is a no-op in pi's
+      // pre-controller window, where `isCompacting` is still false but pi has
+      // already detached its own agent subscription — a start landing there runs
+      // against a disconnected session and persists nothing. `busy` stays false
+      // across the await on purpose: the worker has not taken run ownership yet, so
+      // an abort frame still lands.
+      await abortIdleCompactionAndWait(msg.sessionId, activeSession)
       busy = true
       runGoal(msg)
         .then((terminal) => {
