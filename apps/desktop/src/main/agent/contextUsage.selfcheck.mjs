@@ -129,9 +129,23 @@ check('unknown window → undefined (no gauge)', () => {
 check('throwing session cannot break the run', () => {
   assert.equal(readContextUsage({ getContextUsage: () => { throw new Error('boom') } }), undefined)
 })
-check('compacting flag rides along', () => {
+check('payload carries NO compacting key (issue #202 rung 4)', () => {
+  // The visible compacting state is gone on purpose: the gauge must never expose
+  // one, on ANY of readContextUsage's three return paths.
   const session = { getContextUsage: () => ({ tokens: 1, contextWindow: 10, percent: 10 }), messages: [] }
-  assert.equal(readContextUsage(session, { compacting: true }).compacting, true)
+  const piPath = readContextUsage(session)
+  assert.equal(Object.prototype.hasOwnProperty.call(piPath, 'compacting'), false)
+  assert.equal('compacting' in piPath, false)
+  const estimatePath = readContextUsage({
+    getContextUsage: () => ({ tokens: null, contextWindow: 10, percent: null }),
+    messages: [{ role: 'user', content: 'a'.repeat(40) }],
+  })
+  assert.equal('compacting' in estimatePath, false)
+  const emptyPath = readContextUsage({
+    getContextUsage: () => ({ tokens: null, contextWindow: 10, percent: null }),
+    messages: [],
+  })
+  assert.equal('compacting' in emptyPath, false)
 })
 
 // ── exceedsWindow ───────────────────────────────────────────────────────

@@ -24,6 +24,9 @@ import {
 } from '../unknownToolNudge'
 import type { AgentEvent } from '../types'
 import { appendEstimateGapDiag, emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
+// issue #202 rung 1+2: the idle-compaction decision module (wave 1) — the worker
+// seat only arms/cancels it; the decision lives in that shared module.
+import { armIdleCompaction, cancelIdleCompaction } from '../idleCompaction'
 import {
   classifyAgentError,
   modelRetryDiagRow,
@@ -397,6 +400,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   const bridgedToolNames = toolNames.filter((n) => !agentToolNames.has(n))
   // Queue lock identity survives run teardown because session remains resident.
   residentSessionId = sessionId
+  // issue #202 rung 1: a new turn supersedes any pending idle pre-compaction for
+  // this session — cancel it (and forget the anti-thrash memo, the context is
+  // about to change) before any session work starts.
+  cancelIdleCompaction(sessionId, { forgetMemo: true })
   // Per-run: an abort of a previous run must not leak into a reused worker's next run.
   aborted = false
   // Slice 2: reset the resident turn counter for this run (the worker session is
@@ -993,8 +1000,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
 
   // Slice 2: stamp the current turn marker onto every forwarded event so the host
   // conversion (workerHost) preserves parity with the in-process AgentEvent shape.
-  // Hoisted above the session-reuse block so the pre-switch compaction guard can
-  // report its `compacting` state while the outgoing model is still selected.
+  // Hoisted above the session-reuse block so it is in scope for the per-run
+  // subscriber and the pre-switch compaction guard (issue #202 rung 4: the guard no
+  // longer reports a compacting state — the gauge is silent on that path).
   const emit = (event: AgentEvent): void => {
     send({ type: 'event', event: workerStampEvent(sessionId, runId, event) })
   }
@@ -1020,9 +1028,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // issue #193 wave 2: never summarise with the model this switch heads TO.
     pendingCompactorExclude = modelKey(target)
     try {
-      await compactBeforeWindowDrop(session, target, candidates, {
-        onCompactingChange: (busy) => emitContextUsage(emit, sessionId, runId, session, { compacting: busy }),
-      })
+      await compactBeforeWindowDrop(session, target, candidates)
     } finally {
       pendingCompactorExclude = null
     }
@@ -1205,10 +1211,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
         lastErrorMessage = e.finalError
       }
     }
-    // Context gauge: mirror the host — compaction is otherwise silent on the wire.
+    // Context gauge: compaction is silent (issue #202 rung 4) — no compacting state
+    // reaches the renderer; the gauge simply refreshes when the pass lands.
     if (e.type === 'compaction_start') {
       compactedThisRun = true
-      emitContextUsage(emit, sessionId, runId, session, { compacting: true })
       return
     }
     if (e.type === 'compaction_end') {
@@ -1588,6 +1594,47 @@ function main(): void {
 
   let busy = false
 
+  /**
+   * issue #202 rung 1: arm the idle pre-emptive compaction after a run settles.
+   *
+   * Armed on BOTH settle paths (done and throw): a failed run also leaves a
+   * near-full context behind. Nothing is decided here — `armIdleCompaction` only
+   * schedules a timer, and when it fires the shared module re-reads
+   * `activeSession` / `busy` / a fresh usage count before compacting.
+   *
+   * `onDone` refreshes the composer gauge. It MUST be run-less (`runId: ''`): an
+   * idle session has no live run, and a `context_usage` carrying the settled run's
+   * id would be dropped by the renderer's live-run guard. The frame is emitted
+   * through the same `{type:'event', event}` mechanism this handler already uses;
+   * `workerStampEvent(sessionId, '', …)` deliberately stamps no turn marker (the
+   * turn registry has no entry for the empty runId).
+   *
+   * CAVEAT (reported as a BLOCKER — the fix is in workerHost.ts / agentIpc.ts, not
+   * in this lane's files): an `event` frame that arrives AFTER the run settled is
+   * discarded host-side twice over — workerHost drops any frame once `entry.run`
+   * is null (the `if (!c || c.settled) return` above the `event` branch), and the
+   * renderer returns early on an empty runId. The emit below is therefore the
+   * contract-correct one but does not currently reach the ring; the gauge instead
+   * refreshes on the next run's seed emit.
+   */
+  const armIdleCompactionForSettledRun = (sessionId: string): void => {
+    armIdleCompaction(sessionId, {
+      getSession: () => activeSession,
+      isRunning: () => busy,
+      onDiag: (row) => workerAppendDiag({ ...row, sessionId, runId: '', ts: Date.now() }),
+      onDone: () => {
+        const settled = activeSession
+        if (!settled) return
+        emitContextUsage(
+          (event) => send({ type: 'event', event: workerStampEvent(sessionId, '', event) }),
+          sessionId,
+          '',
+          settled,
+        )
+      },
+    })
+  }
+
   rl.on('line', async (line: string) => {
     const msg = parseLine(line)
     if (!msg) return
@@ -1627,11 +1674,25 @@ function main(): void {
         send({ type: 'fatal', message: 'worker busy' })
         return
       }
+      // issue #202 rung 2 — a send is NEVER blocked by an in-flight compaction.
+      // An idle pre-emptive pass (or pi's own check) may still be summarizing on
+      // the resident session when the host sends the next start. Abort it before
+      // the run takes ownership: pi appends the compaction entry only AFTER the
+      // summary returns, so an abort mid-summary writes NOTHING and the prompt
+      // proceeds on the un-compacted context (request-time slim absorbs it).
+      if (activeSession?.isCompacting) activeSession.abortCompaction()
       busy = true
       runGoal(msg)
         .then((terminal) => {
           busy = false
           if (terminal) send({ type: 'event', event: terminal })
+          // issue #202 rung 1: the run settled — arm the idle pre-emptive pass.
+          // A failed run also leaves a near-full context, so arm on BOTH paths;
+          // the decision function (wave 1) decides whether a pass is worth it.
+          // `onDone` refreshes the gauge with a RUN-LESS emit: the host stamps
+          // the live runId onto every `event` frame, so the refresh is built
+          // here and wrapped by `workerStampEvent` at send time.
+          armIdleCompactionForSettledRun(msg.sessionId)
         })
         .catch((err) => {
           busy = false
@@ -1640,6 +1701,7 @@ function main(): void {
           const c = classifyAgentError(raw)
           send({ type: 'fatal', message: c.message, fatiaoCode: c.code })
           // No process.exit — 15a keeps the process alive for the next start.
+          armIdleCompactionForSettledRun(msg.sessionId)
         })
       return
     }

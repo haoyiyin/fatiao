@@ -64,6 +64,9 @@ import {
   type CompactorModel,
 } from './compactionSummary'
 import { runWithAskUserContext } from './askUserUi'
+// issue #202 rung 1+2: the idle-compaction decision module (wave 1). The seat only
+// arms/cancels it here; every decision lives in that module.
+import { armIdleCompaction, cancelIdleCompaction } from './idleCompaction'
 import { createToolApprovalExtension, decideToolCall } from './toolApproval'
 import { getCurrentAgentSessionId, getCurrentAgentRunId } from './runContext'
 import {
@@ -171,6 +174,12 @@ export async function runPiGoal(
     emitRaw({ ...e, turnId: e.turnId ?? m?.turnId, turnSeq: e.turnSeq ?? m?.turnSeq })
   }
   const { sessionId, runId, signal } = opts
+
+  // issue #202 rung 1: a new user turn supersedes any pending idle pre-compaction
+  // for this session — cancel it (and forget the anti-thrash memo, because the
+  // context really is about to change) BEFORE the resident lookup, so a timer
+  // armed by the previous settle can never fire into this run.
+  cancelIdleCompaction(sessionId, { forgetMemo: true })
 
   const llm = resolveLlmConfig({ dataRoot: opts.dataRoot, override: opts.modelOverride })
   const dataRoot = resolveDataRoot(opts.dataRoot)
@@ -685,9 +694,7 @@ export async function runPiGoal(
     // heading TO — that is exactly the model that would fail the request.
     pendingCompactorExclude = modelKey(target)
     try {
-      await compactBeforeWindowDrop(live, target, candidates, {
-        onCompactingChange: (busy) => emitContextUsage(emit, sessionId, runId, live, { compacting: busy }),
-      })
+      await compactBeforeWindowDrop(live, target, candidates)
     } finally {
       pendingCompactorExclude = null
     }
@@ -969,11 +976,10 @@ export async function runPiGoal(
       }
     }
 
-    // Context gauge: compaction is silent on the wire today — surface it so the
-    // composer ring can say "compacting" instead of showing stale numbers.
+    // Context gauge: compaction is silent (issue #202 rung 4) — no compacting state
+    // reaches the renderer. `compactedThisRun` still records it for the diag rows.
     if (event.type === 'compaction_start') {
       compactedThisRun = true
-      emitContextUsage(emit, sessionId, runId, session, { compacting: true })
       return
     }
     if (event.type === 'compaction_end') {
@@ -1220,6 +1226,14 @@ export async function runPiGoal(
     for (;;) {
       lastStopReason = undefined
       lastErrorMessage = undefined
+      // issue #202 rung 2 — a send is NEVER blocked by an in-flight compaction.
+      // pi's `prompt()` awaits its own `_checkCompaction`, and an idle/manual pass
+      // may still be summarizing when the user hits send. Abort it here: pi appends
+      // the compaction entry only AFTER the summary returns
+      // (`appendCompaction` runs post-await), so an abort mid-summary writes
+      // NOTHING to the transcript — the send simply proceeds on the un-compacted
+      // context and the request-time slim absorbs the overflow.
+      if (session.isCompacting) session.abortCompaction()
       await runWithAskUserContext(sessionId, () => session.prompt(goal))
       if (signal.aborted || lastStopReason === 'aborted') break
       if (lastStopReason !== 'error') break
@@ -1444,5 +1458,26 @@ export async function runPiGoal(
     clearRun(sessionId, runId)
     const c = getResident(sessionId)
     if (c) c.lastUsedAt = Date.now()
+    // issue #202 rung 1: the session is now idle — schedule the pre-emptive
+    // compaction decision. `armIdleCompaction` only sets a timer; when it fires it
+    // re-reads the session + the run registry + a fresh usage count, so a run that
+    // starts in between is never stepped on.
+    //
+    // The diag rows go straight to the diag file, so they always land. The `onDone`
+    // gauge refresh is a RUN-LESS emit (`runId: ''`) — the id an idle session has —
+    // but note it is currently DROPPED before it reaches the renderer: agentIpc's
+    // `pushEvent` → `runRegistry.pushEvent` keeps an event only when its runId
+    // equals the session's current handle runId (no handle / '' never matches), and
+    // the renderer also returns early on an empty runId. So the gauge refreshes at
+    // the NEXT run's seed emit rather than at the idle pass. Reported as a BLOCKER
+    // in the lane report (the fix lives in agentIpc.ts / workerHost.ts, outside
+    // this lane's file set); the mechanism below is the contract-correct emit and
+    // starts working unchanged once that transport is fixed.
+    armIdleCompaction(sessionId, {
+      getSession: () => getResident(sessionId)?.session ?? null,
+      isRunning: () => runRegistry.isRunning(sessionId),
+      onDiag: (row) => appendDiag(dataRoot, { ...row, sessionId, runId: '', ts: Date.now() }),
+      onDone: () => emitContextUsage(emit, sessionId, '', session),
+    })
   }
 }

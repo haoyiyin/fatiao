@@ -41,7 +41,9 @@ const residentSessions = new Map<string, ResidentPiSession>()
 
 // ── resident session reaper (Phase 1.3) ──
 // LRU past RESIDENT_SESSION_MAX or idle > RESIDENT_SESSION_IDLE_MS.
-// Skips streaming / pendingMessageCount>0 (would lose queued work).
+// Skips streaming / pendingMessageCount>0 (would lose queued work) and
+// isCompacting (issue #202: disposing mid-summary kills an idle compaction pass
+// for no gain — the whole point of rung 1 is that it runs while nobody waits).
 const RESIDENT_SESSION_IDLE_MS = 30 * 60_000
 const RESIDENT_SESSION_MAX = 8
 const RESIDENT_REAPER_INTERVAL_MS = 5 * 60_000
@@ -243,7 +245,7 @@ function reapResidentSessions(): void {
   // LRU pass: shrink past the cap, oldest first, skipping busy sessions.
   if (residentSessions.size > RESIDENT_SESSION_MAX) {
     const ordered = entries
-      .filter(([, c]) => !c.session.isStreaming && c.session.pendingMessageCount === 0)
+      .filter(([, c]) => !c.session.isStreaming && c.session.pendingMessageCount === 0 && !c.session.isCompacting)
       .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)
     for (let i = 0; i < ordered.length && residentSessions.size > RESIDENT_SESSION_MAX; i++) {
       const [sessionId] = ordered[i]
@@ -257,7 +259,7 @@ function reapResidentSessions(): void {
   }
   // Idle pass: dispose sessions untouched beyond the idle threshold.
   for (const [sessionId, c] of residentSessions.entries()) {
-    if (c.session.isStreaming || c.session.pendingMessageCount > 0) continue
+    if (c.session.isStreaming || c.session.pendingMessageCount > 0 || c.session.isCompacting) continue
     if (now - c.lastUsedAt <= RESIDENT_SESSION_IDLE_MS) continue
     try {
       disposeResidentSession(sessionId)

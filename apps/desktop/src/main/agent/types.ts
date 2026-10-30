@@ -199,14 +199,15 @@ export type AgentEvent = {
   /**
    * context_usage payload: how much of the session model's context window is
    * consumed. `tokens: null` = not knowable yet (no provider usage this branch);
-   * `estimated` marks a chars/4 fallback; `compacting` marks an in-flight
-   * compaction (tokens still describe the pre-compaction context).
+   * `estimated` marks a chars/4 fallback.
+   *
+   * No `compacting` field: removed on purpose, issue #202 — the UI must show no
+   * compacting state (the gauge just reflects new numbers after a pass).
    */
   contextUsage?: {
     tokens: number | null
     contextWindow: number
     percent: number | null
     estimated?: boolean
-    compacting?: boolean
   }
 }

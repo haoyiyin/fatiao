@@ -35,8 +35,6 @@ export interface ContextUsageValue {
   percent: number | null
   /** tokens came from the chars/4 fallback, not from provider usage. */
   estimated?: boolean
-  /** a compaction is running; `tokens` still describes the pre-compaction context. */
-  compacting?: boolean
 }
 
 const ESTIMATED_IMAGE_CHARS = 4800
@@ -343,10 +341,14 @@ export function estimateContextTokens(messages: readonly unknown[]): {
  * Live gauge value for a session: pi's own accounting first, chars/4 fallback
  * when pi cannot answer (post-compaction / no usage yet). `undefined` when the
  * window itself is unknown — callers must not render a gauge then.
+ *
+ * Issue #202 (rung 4): there is deliberately NO `compacting` flag any more. The
+ * normal path shows no compacting state at all — the gauge simply reflects new
+ * numbers once a pass lands (and the idle pass refreshes it via a run-less
+ * `context_usage` emit). Do not add it back.
  */
 export function readContextUsage(
   session: ContextUsageSession | null | undefined,
-  opts?: { compacting?: boolean },
 ): ContextUsageValue | undefined {
   if (!session) return undefined
   let pi: ContextUsageLike | undefined
@@ -356,18 +358,16 @@ export function readContextUsage(
     pi = undefined
   }
   if (!pi || pi.contextWindow <= 0) return undefined
-  const compacting = opts?.compacting ? { compacting: true } : {}
   if (pi.tokens !== null && Number.isFinite(pi.tokens)) {
     return {
       tokens: pi.tokens,
       contextWindow: pi.contextWindow,
       percent: pi.percent,
-      ...compacting,
     }
   }
   const messages = session.messages
   if (!messages || messages.length === 0) {
-    return { tokens: null, contextWindow: pi.contextWindow, percent: null, ...compacting }
+    return { tokens: null, contextWindow: pi.contextWindow, percent: null }
   }
   const est = estimateContextTokens(messages)
   return {
@@ -375,7 +375,6 @@ export function readContextUsage(
     contextWindow: pi.contextWindow,
     percent: (est.tokens / pi.contextWindow) * 100,
     estimated: true,
-    ...compacting,
   }
 }
 
@@ -385,9 +384,8 @@ export function emitContextUsage(
   sessionId: string,
   runId: string,
   session: ContextUsageSession | null | undefined,
-  opts?: { compacting?: boolean },
 ): void {
-  const contextUsage = readContextUsage(session, opts)
+  const contextUsage = readContextUsage(session)
   if (!contextUsage) return
   emit({ sessionId, runId, kind: 'context_usage', ts: Date.now(), contextUsage })
 }
