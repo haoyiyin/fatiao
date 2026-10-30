@@ -44,7 +44,9 @@ const {
   IDLE_COMPACT_THRESHOLD_FRACTION,
   IDLE_COMPACT_MEMO_GROWTH,
   IDLE_COMPACT_DELAY_ENV,
+  IDLE_COMPACT_THRESHOLD_ENV,
   idleCompactDelayMs,
+  idleCompactThresholdFraction,
   shouldIdleCompact,
   armIdleCompaction,
   cancelIdleCompaction,
@@ -365,6 +367,27 @@ check('i7 NaN/Infinity strings → default', idleCompactDelayMs('NaN') === DEFAU
   check('i9 a garbage env value falls back to the default', idleCompactDelayMs() === DEFAULT_IDLE_COMPACT_MS)
   if (saved === undefined) delete process.env[IDLE_COMPACT_DELAY_ENV]
   else process.env[IDLE_COMPACT_DELAY_ENV] = saved
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+console.log('\n── (i2) idleCompactThresholdFraction ──')
+// ════════════════════════════════════════════════════════════════════════════
+check('i10 "" → default', idleCompactThresholdFraction('') === IDLE_COMPACT_THRESHOLD_FRACTION)
+check('i11 undefined → default', idleCompactThresholdFraction(undefined) === IDLE_COMPACT_THRESHOLD_FRACTION)
+check('i12 "abc" → default', idleCompactThresholdFraction('abc') === IDLE_COMPACT_THRESHOLD_FRACTION)
+check('i13 "0" → default (never fires on an empty context)', idleCompactThresholdFraction('0') === IDLE_COMPACT_THRESHOLD_FRACTION)
+check('i14 "1.5" → default (never a fraction above the whole window)', idleCompactThresholdFraction('1.5') === IDLE_COMPACT_THRESHOLD_FRACTION)
+check('i15 "-0.2" → default', idleCompactThresholdFraction('-0.2') === IDLE_COMPACT_THRESHOLD_FRACTION)
+check('i16 "0.05" → 0.05 (a lane can lower the bar)', idleCompactThresholdFraction('0.05') === 0.05)
+check('i17 "1" is accepted (the ceiling is legal)', idleCompactThresholdFraction('1') === 1)
+{
+  const saved = process.env[IDLE_COMPACT_THRESHOLD_ENV]
+  process.env[IDLE_COMPACT_THRESHOLD_ENV] = '0.07'
+  check('i18 undefined reads the env override', idleCompactThresholdFraction() === 0.07)
+  process.env[IDLE_COMPACT_THRESHOLD_ENV] = 'nonsense'
+  check('i19 a garbage env value falls back to the default', idleCompactThresholdFraction() === IDLE_COMPACT_THRESHOLD_FRACTION)
+  if (saved === undefined) delete process.env[IDLE_COMPACT_THRESHOLD_ENV]
+  else process.env[IDLE_COMPACT_THRESHOLD_ENV] = saved
 }
 
 // ════════════════════════════════════════════════════════════════════════════

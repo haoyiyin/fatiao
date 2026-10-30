@@ -44,6 +44,9 @@ export const IDLE_COMPACT_MEMO_GROWTH = 0.05
 /** Env var read by `idleCompactDelayMs()` when it is called without an argument. */
 export const IDLE_COMPACT_DELAY_ENV = 'FATIAO_IDLE_COMPACT_MS'
 
+/** Env var read by `idleCompactThresholdFraction()` (test/lane hook, like the delay one). */
+export const IDLE_COMPACT_THRESHOLD_ENV = 'FATIAO_IDLE_COMPACT_THRESHOLD'
+
 /**
  * Idle delay in ms. `raw` (the env value, or a test/dev override) wins; anything
  * missing, unparsable, non-finite or `<= 0` falls back to
@@ -64,6 +67,29 @@ export function idleCompactDelayMs(raw?: string | undefined): number {
   if (text === '') return DEFAULT_IDLE_COMPACT_MS
   const parsed = Number(text)
   if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_IDLE_COMPACT_MS
+  return parsed
+}
+
+/**
+ * Threshold fraction for a pass. `raw` (the env value, or a test/lane override)
+ * wins; anything missing, unparsable, non-finite or outside `(0, 1]` falls back
+ * to `IDLE_COMPACT_THRESHOLD_FRACTION` — a bad override must never make every
+ * settle compact (0) or never compact (>1).
+ */
+export function idleCompactThresholdFraction(raw?: string | undefined): number {
+  let value: unknown = raw
+  if (value === undefined) {
+    try {
+      value = typeof process === 'undefined' ? undefined : process.env[IDLE_COMPACT_THRESHOLD_ENV]
+    } catch {
+      value = undefined
+    }
+  }
+  if (typeof value !== 'string') return IDLE_COMPACT_THRESHOLD_FRACTION
+  const text = value.trim()
+  if (text === '') return IDLE_COMPACT_THRESHOLD_FRACTION
+  const parsed = Number(text)
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 1) return IDLE_COMPACT_THRESHOLD_FRACTION
   return parsed
 }
 
@@ -300,6 +326,9 @@ async function runIdlePass<S extends IdleCompactSession>(
   const facts: IdleCompactFacts = {
     tokens: usage.tokens,
     window: usage.window,
+    // Resolved per pass, not at module load: a lane/test override
+    // (`FATIAO_IDLE_COMPACT_THRESHOLD`) must take effect without a restart.
+    thresholdFraction: idleCompactThresholdFraction(),
     running: safeIsRunning(deps),
     streaming: session.isStreaming === true,
     pending: finiteNumber(session.pendingMessageCount) ?? 0,
