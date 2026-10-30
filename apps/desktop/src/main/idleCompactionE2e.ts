@@ -499,7 +499,12 @@ async function runSeat(
     // run settled, and its summarisation is what keeps it in flight after that.
     // The pass's own diag row decides afterwards whether that guess was right.
     const armAt = Date.now() + delayMs
-    await sleep(delayMs + 1_000)
+    // Send just after the pass timer fires, not a second later: the summary is
+    // what must still be in flight, and on a fast box a +1 s margin already let a
+    // whole 3 s pass finish first (measured on the Win11 box, which then correctly
+    // reported SKIPPED). 300 ms is long enough for the pass to have started its
+    // request and short enough to sit inside a multi-second summary.
+    await sleep(delayMs + 300)
     console.log(
       `  (sandbox: sent ${Date.now() - armAt}ms after the pass timer was due to fire; in-flight state is proven by the cancelled row, not assumed)`,
     )
