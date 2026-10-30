@@ -1477,15 +1477,10 @@ export async function runPiGoal(
     // starts in between is never stepped on.
     //
     // The diag rows go straight to the diag file, so they always land. The `onDone`
-    // gauge refresh is a RUN-LESS emit (`runId: ''`) — the id an idle session has —
-    // but note it is currently DROPPED before it reaches the renderer: agentIpc's
-    // `pushEvent` → `runRegistry.pushEvent` keeps an event only when its runId
-    // equals the session's current handle runId (no handle / '' never matches), and
-    // the renderer also returns early on an empty runId. So the gauge refreshes at
-    // the NEXT run's seed emit rather than at the idle pass. Reported as a BLOCKER
-    // in the lane report (the fix lives in agentIpc.ts / workerHost.ts, outside
-    // this lane's file set); the mechanism below is the contract-correct emit and
-    // starts working unchanged once that transport is fixed.
+    // gauge refresh is a RUN-LESS emit (`runId: ''`) — the id an idle session has.
+    // `agentIpc.pushEvent` carries that kind straight to the renderer
+    // (session-scoped exemption, issue #202), so the composer gauge updates the
+    // moment the pass lands instead of waiting for the next run's seed emit.
     armIdleCompaction(sessionId, {
       getSession: () => getResident(sessionId)?.session ?? null,
       isRunning: () => runRegistry.isRunning(sessionId),
