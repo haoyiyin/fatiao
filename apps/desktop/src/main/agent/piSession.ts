@@ -66,7 +66,7 @@ import {
 import { runWithAskUserContext } from './askUserUi'
 // issue #202 rung 1+2: the idle-compaction decision module (wave 1). The seat only
 // arms/cancels it here; every decision lives in that module.
-import { armIdleCompaction, cancelIdleCompaction } from './idleCompaction'
+import { armIdleCompaction, cancelIdleCompaction, whenIdleCompactionSettled } from './idleCompaction'
 import { createToolApprovalExtension, decideToolCall } from './toolApproval'
 import { getCurrentAgentSessionId, getCurrentAgentRunId } from './runContext'
 import {
@@ -1233,7 +1233,17 @@ export async function runPiGoal(
       // (`appendCompaction` runs post-await), so an abort mid-summary writes
       // NOTHING to the transcript — the send simply proceeds on the un-compacted
       // context and the request-time slim absorbs the overflow.
-      if (session.isCompacting) session.abortCompaction()
+      //
+      // The abort must be FOLLOWED BY THE UNWIND, not just issued: `compact()` has
+      // already detached pi's own agent subscription (`_disconnectFromAgent()`), and
+      // it reconnects only in its `finally`. A prompt inside that window reaches the
+      // model but every event — and with it the transcript write — is dropped, which
+      // the user sees as a send that produced no reply at all. The wait is bounded by
+      // the summarisation request's own abort, not by a fixed timeout.
+      if (session.isCompacting) {
+        session.abortCompaction()
+        await whenIdleCompactionSettled(sessionId)
+      }
       await runWithAskUserContext(sessionId, () => session.prompt(goal))
       if (signal.aborted || lastStopReason === 'aborted') break
       if (lastStopReason !== 'error') break

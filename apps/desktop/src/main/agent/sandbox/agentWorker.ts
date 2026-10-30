@@ -26,7 +26,7 @@ import type { AgentEvent } from '../types'
 import { appendEstimateGapDiag, emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
 // issue #202 rung 1+2: the idle-compaction decision module (wave 1) — the worker
 // seat only arms/cancels it; the decision lives in that shared module.
-import { armIdleCompaction, cancelIdleCompaction } from '../idleCompaction'
+import { armIdleCompaction, cancelIdleCompaction, whenIdleCompactionSettled } from '../idleCompaction'
 import {
   classifyAgentError,
   modelRetryDiagRow,
@@ -1680,7 +1680,17 @@ function main(): void {
       // the run takes ownership: pi appends the compaction entry only AFTER the
       // summary returns, so an abort mid-summary writes NOTHING and the prompt
       // proceeds on the un-compacted context (request-time slim absorbs it).
-      if (activeSession?.isCompacting) activeSession.abortCompaction()
+      //
+      // The unwind must COMPLETE before the run starts, not merely be requested:
+      // pi's `compact()` has already detached its own agent subscription
+      // (`_disconnectFromAgent()`) and reconnects only in its `finally`, so a
+      // prompt sent inside that window produces no events — and therefore no
+      // transcript write. `busy` stays false across the await on purpose: the
+      // worker has not taken run ownership yet, so an abort frame still lands.
+      if (activeSession?.isCompacting) {
+        activeSession.abortCompaction()
+        await whenIdleCompactionSettled(msg.sessionId)
+      }
       busy = true
       runGoal(msg)
         .then((terminal) => {

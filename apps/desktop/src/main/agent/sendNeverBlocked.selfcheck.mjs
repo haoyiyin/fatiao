@@ -123,27 +123,40 @@ function count(haystack, needle) {
 
 // ───────────────────────────────────────────────────────────────────────────
 // (a) abort-before-send — present in BOTH seats, comments stripped
+//
+// The property is TWO statements, not one: abort the in-flight compaction AND
+// WAIT for it to unwind. `session.abortCompaction()` returns synchronously,
+// while pi's `compact()` has detached its own agent subscription until its
+// `finally` — a prompt inside that window reaches the model with no events and
+// therefore no transcript write (measured: a send that produced no reply at all).
+// Pinning only the abort call would accept exactly that defect.
 // ───────────────────────────────────────────────────────────────────────────
-const HOST_ABORT = 'if (session.isCompacting) session.abortCompaction()'
-const WORKER_ABORT = 'if (activeSession?.isCompacting) activeSession.abortCompaction()'
+const HOST_ABORT_RE = /if \(session\.isCompacting\) \{\s*session\.abortCompaction\(\)\s*await whenIdleCompactionSettled\(sessionId\)\s*\}/
+const WORKER_ABORT_RE =
+  /if \(activeSession\?\.isCompacting\) \{\s*activeSession\.abortCompaction\(\)\s*await whenIdleCompactionSettled\(msg\.sessionId\)\s*\}/
 
-/** Predicate: exactly one abort-before-send statement, ahead of the send. */
+/** Predicate: the abort+wait block appears once, ahead of the send. */
 function hostAbortPredicate(src) {
-  if (count(src, HOST_ABORT) !== 1) return false
-  const abortAt = src.indexOf(HOST_ABORT)
+  const matches = src.match(new RegExp(HOST_ABORT_RE.source, 'g')) ?? []
+  if (matches.length !== 1) return false
+  const abortAt = src.search(HOST_ABORT_RE)
   const promptAt = src.indexOf('session.prompt(goal)')
-  if (promptAt === -1) return false
+  if (abortAt === -1 || promptAt === -1) return false
   return abortAt < promptAt
 }
-/** Predicate: the worker aborts the live resident session before `busy = true`. */
+/** Predicate: the worker aborts the resident session and waits, before `busy = true`. */
 function workerAbortPredicate(src) {
-  if (count(src, WORKER_ABORT) !== 1) return false
-  const abortAt = src.indexOf(WORKER_ABORT)
+  const matches = src.match(new RegExp(WORKER_ABORT_RE.source, 'g')) ?? []
+  if (matches.length !== 1) return false
+  const abortAt = src.search(WORKER_ABORT_RE)
   const startAt = src.indexOf("if (msg.type === 'start')")
   const busyAt = src.indexOf('busy = true', startAt)
   if (startAt === -1 || busyAt === -1) return false
   return abortAt > startAt && abortAt < busyAt
 }
+/** The abort-only shape (no wait) — used to prove the predicate rejects it. */
+const HOST_ABORT = 'if (session.isCompacting) session.abortCompaction()'
+const WORKER_ABORT = 'if (activeSession?.isCompacting) activeSession.abortCompaction()'
 
 check('a1 host seat aborts an in-flight compaction before session.prompt(goal)', () => {
   assert(hostAbortPredicate(host), 'piSession.ts is missing the abort-before-send call ahead of the prompt')
@@ -151,18 +164,39 @@ check('a1 host seat aborts an in-flight compaction before session.prompt(goal)',
 check('a2 worker seat aborts an in-flight compaction before it takes run ownership', () => {
   assert(workerAbortPredicate(worker), 'agentWorker.ts is missing the abort-before-send call in the start handler')
 })
-check('a3 NEG — a host source without the abort line is rejected', () => {
-  const mutated = host.replace(HOST_ABORT, '/* removed */')
+check('a3 NEG — a host source without the abort call is rejected', () => {
+  const mutated = host.replace(HOST_ABORT_RE, '/* removed */')
+  assert(mutated !== host, 'mutation precondition: block not found')
   assert(!hostAbortPredicate(mutated), 'predicate accepted a host source with the abort call removed')
 })
-check('a4 NEG — a worker source without the abort line is rejected', () => {
-  const mutated = worker.replace(WORKER_ABORT, '/* removed */')
+check('a4 NEG — a worker source without the abort call is rejected', () => {
+  const mutated = worker.replace(WORKER_ABORT_RE, '/* removed */')
+  assert(mutated !== worker, 'mutation precondition: block not found')
   assert(!workerAbortPredicate(mutated), 'predicate accepted a worker source with the abort call removed')
 })
 check('a5 NEG — an abort call AFTER the prompt is rejected (order matters)', () => {
-  // Move the statement to the end of the file: present once, but too late.
-  const mutated = host.replace(HOST_ABORT, '') + '\n' + HOST_ABORT + '\n'
+  // Move the whole block to the end of the file: present once, but too late.
+  const mutated = host.replace(HOST_ABORT_RE, '') + '\n' + HOST_ABORT + '\n'
   assert(!hostAbortPredicate(mutated), 'predicate accepted an abort placed after the prompt')
+})
+// The defect this gate exists for: abort WITHOUT waiting for the unwind. pi keeps
+// its own subscription detached until `compact()`'s finally, so a prompt inside
+// that window produces no events and no transcript write.
+check('a5b NEG — abort WITHOUT awaiting the unwind is rejected (host seat)', () => {
+  const mutated = host.replace(
+    HOST_ABORT_RE,
+    'if (session.isCompacting) { session.abortCompaction() }',
+  )
+  assert(mutated !== host, 'mutation precondition: block not found')
+  assert(!hostAbortPredicate(mutated), 'predicate accepted an abort that never waits for the unwind')
+})
+check('a5c NEG — abort WITHOUT awaiting the unwind is rejected (worker seat)', () => {
+  const mutated = worker.replace(
+    WORKER_ABORT_RE,
+    'if (activeSession?.isCompacting) { activeSession.abortCompaction() }',
+  )
+  assert(mutated !== worker, 'mutation precondition: block not found')
+  assert(!workerAbortPredicate(mutated), 'predicate accepted an abort that never waits for the unwind')
 })
 check('a6 the contract comment survives (pi writes no entry on an aborted summary)', () => {
   // Prose only, so this reads RAW source: comment markers are stripped per line

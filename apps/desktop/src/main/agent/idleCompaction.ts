@@ -188,6 +188,18 @@ export interface IdleCompactDeps<S extends IdleCompactSession> {
 const armedTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 /**
+ * The pass currently running per key. Needed because aborting a compaction is
+ * ASYNC in effect even though `abortCompaction()` returns synchronously: pi's
+ * `compact()` has already called `_disconnectFromAgent()`, so its own event
+ * subscription is detached until the summarisation request rejects and its
+ * `finally` reconnects. Sending a prompt inside that window still reaches the
+ * model, but every event (and therefore the transcript write, which happens in
+ * pi's `_handleAgentEvent`) is dropped — measured as a send that produced no
+ * reply at all. A seat must be able to wait for the unwind.
+ */
+const inFlightPasses = new Map<string, Promise<void>>()
+
+/**
  * Tokens the last attempt ran at, per key (the anti-thrash memo). Written when an
  * attempt STARTS — a failed compaction also costs a summarisation round-trip, so
  * it must count as "we already tried at this size".
@@ -265,7 +277,12 @@ export function armIdleCompaction<S extends IdleCompactSession>(
     const timer = setTimeout(() => {
       // Fire-and-forget: the pass swallows everything. `deps` carries live
       // readers, so nothing below is a snapshot taken at arming time.
-      void runIdlePass(key, deps)
+      const pass = runIdlePass(key, deps).finally(() => {
+        // Only clear if THIS pass still owns the slot: a cancel + re-arm in
+        // between must not have its own handle wiped by a straggler.
+        if (inFlightPasses.get(key) === pass) inFlightPasses.delete(key)
+      })
+      inFlightPasses.set(key, pass)
     }, delay)
     // A pending idle pass must never hold the process open.
     if (typeof timer.unref === 'function') timer.unref()
@@ -303,6 +320,23 @@ export function cancelIdleCompaction(key: string, opts?: { forgetMemo?: boolean 
 /** Test/diag hook: is a pass scheduled for this key? */
 export function idleCompactionArmed(key: string): boolean {
   return armedTimers.has(key)
+}
+
+/**
+ * Resolves when the idle pass for `key` has fully unwound (immediately when none
+ * is running). MUST be awaited by a seat that aborted an in-flight pass before
+ * sending: `session.abortCompaction()` returns before pi's `compact()` reaches
+ * its `finally`, and pi keeps its own agent subscription DETACHED for that whole
+ * window (`compact()` → `_disconnectFromAgent()`), so a prompt sent inside it
+ * loses every event — including the transcript write. Never rejects.
+ */
+export function whenIdleCompactionSettled(key: string): Promise<void> {
+  const pass = inFlightPasses.get(key)
+  if (pass === undefined) return Promise.resolve()
+  return pass.then(
+    () => undefined,
+    () => undefined,
+  )
 }
 
 /**

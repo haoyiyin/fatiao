@@ -51,6 +51,7 @@ const {
   armIdleCompaction,
   cancelIdleCompaction,
   idleCompactionArmed,
+  whenIdleCompactionSettled,
 } = await import('./idleCompaction.ts')
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -400,6 +401,13 @@ check('j4 the timers are unref\'d', /timer\.unref\(\)/.test(src) && src.includes
 check('j5 the module carries no user-visible copy', !/kind: 'error'/.test(src) && !/assistant_text/.test(src))
 
 check('k1 no unhandled rejection escaped any pass', unhandled === 0)
+
+// `whenIdleCompactionSettled` is what a seat awaits after aborting an in-flight
+// pass; with no pass it must resolve at once (a seat must never hang on it).
+{
+  const settled = await whenIdleCompactionSettled('no-such-key')
+  check('l1 resolves immediately when no pass is in flight', settled === undefined)
+}
 
 console.log(
   failed === 0
