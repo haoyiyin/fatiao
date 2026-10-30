@@ -1234,16 +1234,19 @@ export async function runPiGoal(
       // NOTHING to the transcript — the send simply proceeds on the un-compacted
       // context and the request-time slim absorbs the overflow.
       //
-      // The abort must be FOLLOWED BY THE UNWIND, not just issued: `compact()` has
-      // already detached pi's own agent subscription (`_disconnectFromAgent()`), and
-      // it reconnects only in its `finally`. A prompt inside that window reaches the
-      // model but every event — and with it the transcript write — is dropped, which
-      // the user sees as a send that produced no reply at all. The wait is bounded by
-      // the summarisation request's own abort, not by a fixed timeout.
-      if (session.isCompacting) {
-        session.abortCompaction()
-        await whenIdleCompactionSettled(sessionId)
-      }
+      // Then WAIT for the unwind, unconditionally — and NOT keyed on
+      // `session.isCompacting`, because that flag is not yet true for the whole
+      // dangerous window: `compact()` calls `_disconnectFromAgent()` FIRST and only
+      // sets `_compactionAbortController` after `await this.abort()`. A send landing
+      // in between sees `isCompacting === false` while pi's own agent subscription is
+      // already severed — the model still answers, but every event is dropped, and the
+      // transcript write happens in `_handleAgentEvent`. Measured shape: a turn that
+      // persisted nothing and ended `E_NO_RESPONSE` with only `agent_settled`.
+      // `whenIdleCompactionSettled` tracks OUR pass, so it sees the window pi's flag
+      // does not, and resolves at once when nothing is in flight (no cost on the
+      // normal path).
+      if (session.isCompacting) session.abortCompaction()
+      await whenIdleCompactionSettled(sessionId)
       await runWithAskUserContext(sessionId, () => session.prompt(goal))
       if (signal.aborted || lastStopReason === 'aborted') break
       if (lastStopReason !== 'error') break
