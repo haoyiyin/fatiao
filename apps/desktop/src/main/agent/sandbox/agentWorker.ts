@@ -41,6 +41,15 @@ import {
   minimalPayloadTokens,
   pickLargerWindowModel,
 } from '../modelFallback'
+// issue #193 wave 2 (steps 2 + 3): the SAME summariser the in-process seat
+// registers — one module, so the two seats cannot drift.
+import {
+  canonicalCompactorModels,
+  createCompactionSummaryExtension,
+  makeRuntimeAsk,
+  modelKey,
+  type CompactorModel,
+} from '../compactionSummary'
 import { createToolApprovalExtension } from '../toolApproval'
 // Sandbox seat mirror of piSession.ts (§2.4): shared model-request timeout budget
 // (idle budget install + SettingsManager retry.provider merge + end diag fields).
@@ -820,6 +829,78 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     }),
   )
 
+  // ── model choice inputs for the compaction summariser (issue #193 wave 2) ──
+  // `pendingCompactorExclude` is the model the session is about to switch TO, set
+  // only while pi compacts for that switch: the summariser must never be the
+  // model that is about to fail. Mirrors piSession.ts.
+  let pendingCompactorExclude: string | null = null
+  /** Host-supplied ordered candidates: live model → last transcript model →
+   *  largest configured window. Resolved at HOOK time (a resident worker
+   *  reuses this factory list across runs and model switches). */
+  const compactorCandidates = (): CompactorModel[] => {
+    const raw: unknown[] = []
+    try {
+      if (activeSession?.model) raw.push(activeSession.model)
+    } catch {
+      /* not constructed yet */
+    }
+    try {
+      // The transcript only records `{providerId, modelId}` — resolve it to the
+      // registry entry so it carries a contextWindow (an unresolved id would be
+      // a candidate that can never "hold" the input).
+      const prev = lastAssistantModelFromEntries(sessionManager.getBranch())
+      if (prev) raw.push(resolveModel(modelRuntime, prev.providerId, prev.modelId))
+    } catch {
+      /* no branch yet, or the model is no longer resolvable */
+    }
+    let widest: Model<any> | undefined
+    try {
+      const rows = collectModelWindowRows(modelRuntime)
+      let best = 0
+      for (const row of rows) {
+        const window = typeof row.contextWindow === 'number' ? row.contextWindow : 0
+        if (window > best) {
+          best = window
+          widest = resolveModel(modelRuntime, row.providerId, row.modelId)
+        }
+      }
+    } catch {
+      /* registry unavailable — the two models above are all we have */
+    }
+    if (widest) raw.push(widest)
+    return canonicalCompactorModels(raw)
+  }
+
+  // ── issue #193 wave 2 (steps 2 + 3): same handler, same module ──────────
+  // Mirror of piSession.ts: pi's three compaction paths all summarise ALL
+  // discarded history in ONE request with the currently selected model, which
+  // overflows on a long session and dies — and on the overflow path the
+  // summariser is the model that just failed. This handler replaces that
+  // summarisation (returning `{compaction}`) with a model that HOLDS the input
+  // plus chunked requests, and returns `undefined` on every incomplete/failed
+  // path so pi's own behaviour stays the fallback.
+  //
+  // The worker CANNOT import the host's `refineOnceLlm` (it is a separate
+  // bundle with no host settings/credential store), so the `ask` is built on
+  // the runtime THIS seat already resolves the run's model from —
+  // `modelRuntime.completeSimple` + the shared `resolveModel`. That is the same
+  // one-shot call shape `makeRefineCompleteSimple` uses, with the model passed
+  // explicitly instead of re-resolved, i.e. one code path and no second
+  // resolver. Both seats therefore behave identically for the user.
+  factories.push(
+    createCompactionSummaryExtension({
+      ask: makeRuntimeAsk(modelRuntime, (providerId, modelId) =>
+        resolveModel(modelRuntime, providerId, modelId),
+      ),
+      candidates: () => compactorCandidates(),
+      exclude: () => pendingCompactorExclude,
+      reserveTokens: () => settingsManager.getCompactionSettings().reserveTokens,
+      sessionId,
+      runId,
+      onDiag: (row) => workerAppendDiag({ ...row, ts: Date.now() }),
+    }),
+  )
+
   const resourceLoader = new DefaultResourceLoader({
     cwd: sessionCwd,
     agentDir,
@@ -927,9 +1008,15 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
         // previous model no longer resolvable — the live one is all we have
       }
     }
-    await compactBeforeWindowDrop(session, target, candidates, {
-      onCompactingChange: (busy) => emitContextUsage(emit, sessionId, runId, session, { compacting: busy }),
-    })
+    // issue #193 wave 2: never summarise with the model this switch heads TO.
+    pendingCompactorExclude = modelKey(target)
+    try {
+      await compactBeforeWindowDrop(session, target, candidates, {
+        onCompactingChange: (busy) => emitContextUsage(emit, sessionId, runId, session, { compacting: busy }),
+      })
+    } finally {
+      pendingCompactorExclude = null
+    }
   }
 
   if (activeSession) {

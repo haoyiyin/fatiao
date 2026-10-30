@@ -114,6 +114,36 @@ function addText(mix: CharMix, text: string): void {
   }
 }
 
+/**
+ * `tokenCost` for ONE raw string (issue #193 wave 2). The summarisation-input
+ * estimate (`compactionSummary.ts`) measures TEXT it is about to put on the
+ * wire, not a message, so it needs the same one-pass classifier over a string.
+ * Exported instead of copied: the CJK rule must have exactly one definition.
+ */
+export function textTokenCost(text: string): number {
+  if (typeof text !== 'string' || text.length === 0) return 0
+  return tokenCost(mixOf(text))
+}
+
+/**
+ * Incremental accumulator for callers that measure text they build up PIECE BY
+ * PIECE (the compaction chunker walks a message list once and must not
+ * re-serialise the growing prefix). The mix is an opaque `CharMix`; add pieces
+ * (including the `\n\n` separators `serializeConversation` inserts) and read the
+ * total with `mixTokenCost`. Same classifier, one rounding at the end.
+ */
+export function createCharMix(): CharMix {
+  return { ascii: 0, wide: 0 }
+}
+
+export function addTextToMix(mix: CharMix, text: string): void {
+  if (typeof text === 'string' && text.length > 0) addText(mix, text)
+}
+
+export function mixTokenCost(mix: CharMix): number {
+  return tokenCost(mix)
+}
+
 function mixOf(...texts: string[]): CharMix {
   const mix: CharMix = { ascii: 0, wide: 0 }
   for (const text of texts) addText(mix, text)

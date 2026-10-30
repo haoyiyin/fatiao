@@ -45,6 +45,15 @@ import {
   minimalPayloadTokens,
   pickLargerWindowModel,
 } from './modelFallback'
+// issue #193 wave 2 (steps 2 + 3): ONE chunked, model-aware summariser for pi's
+// `session_before_compact`, shared with the sandbox seat (same module, no copy).
+import {
+  canonicalCompactorModels,
+  createCompactionSummaryExtension,
+  makeRuntimeAsk,
+  modelKey,
+  type CompactorModel,
+} from './compactionSummary'
 import { runWithAskUserContext } from './askUserUi'
 import { createToolApprovalExtension, decideToolCall } from './toolApproval'
 import { getCurrentAgentSessionId, getCurrentAgentRunId } from './runContext'
@@ -409,6 +418,88 @@ export async function runPiGoal(
     }),
   )
 
+  // ── model choice inputs for the compaction summariser (issue #193 wave 2) ──
+  // `pendingCompactorExclude` is the model the session is about to switch TO;
+  // `compactBeforeSwitch` sets it while pi is compacting for that switch, so the
+  // summariser can never be the model that is about to fail. Cleared for every
+  // other compaction (threshold / overflow without a switch) — there the live
+  // model is a legitimate summariser as long as it can hold the request.
+  let pendingCompactorExclude: string | null = null
+  /** Host-supplied ordered candidates: live model → last transcript model →
+   *  largest configured window. Resolved at HOOK time (resident sessions reuse
+   *  this factory list across runs and model switches). */
+  const compactorCandidates = (): CompactorModel[] => {
+    const raw: unknown[] = []
+    try {
+      if (session?.model) raw.push(session.model)
+    } catch {
+      /* session not constructed yet — the registry list below still applies */
+    }
+    try {
+      // The transcript only records `{providerId, modelId}` — resolve it to the
+      // registry entry so it carries a contextWindow (an unresolved id would be
+      // a candidate that can never "hold" the input).
+      const prev = lastAssistantModelFromEntries(sessionManager.getBranch())
+      if (prev) raw.push(resolveModel(modelRuntime, prev.providerId, prev.modelId))
+    } catch {
+      /* no branch yet, or the model is no longer resolvable */
+    }
+    // Largest configured window last: only reached when neither of the two
+    // models above can hold the request.
+    let widest: Model<any> | undefined
+    try {
+      const rows = collectModelWindowRows(modelRuntime)
+      let best = 0
+      for (const row of rows) {
+        const window = typeof row.contextWindow === 'number' ? row.contextWindow : 0
+        if (window > best) {
+          best = window
+          widest = resolveModel(modelRuntime, row.providerId, row.modelId)
+        }
+      }
+    } catch {
+      /* registry unavailable — the two models above are all we have */
+    }
+    if (widest) raw.push(widest)
+    return canonicalCompactorModels(raw)
+  }
+
+  // ── issue #193 wave 2 (steps 2 + 3): pi's summarisation is REPLACED here ──
+  // pi's three compaction paths (`manual` / `threshold` / `overflow`) all call
+  // `compact(preparation, session.model, …)` and `generateSummary` then puts ALL
+  // discarded history into ONE request (no total cap). On a long session that
+  // request overflows, `_overflowRecoveryAttempted` is already spent and the run
+  // dies — and on the overflow path the summariser IS the model that just
+  // failed. This handler returns `{compaction}` (pi then skips its own
+  // summarisation for all three reasons) with a model that can HOLD the input
+  // and chunked requests when none can. It returns `undefined` on every
+  // incomplete/failed path, so pi's own behaviour is the fallback and a run is
+  // never aborted. Registered AFTER the slim extension: the slim hook decides
+  // what reaches the provider, this hook only replaces the summary text.
+  //
+  // Everything is a getter: a resident session reuses this factory list across
+  // runs and model switches, so a captured model/window would go stale.
+  factories.push(
+    createCompactionSummaryExtension({
+      // Same shared model-resolution stack the rest of this seat uses
+      // (`resolveModel`) and the same one-shot `completeSimple` call
+      // `makeRefineCompleteSimple` makes — no second resolver.
+      ask: makeRuntimeAsk(modelRuntime, (providerId, modelId) =>
+        resolveModel(modelRuntime, providerId, modelId),
+      ),
+      // Host-supplied ORDER (never guessed in the pure module): the live session
+      // model, the last assistant model from the transcript, then the largest
+      // configured window.
+      candidates: () => compactorCandidates(),
+      // Never summarise with the model the session is about to switch TO.
+      exclude: () => pendingCompactorExclude,
+      reserveTokens: () => settingsManager.getCompactionSettings().reserveTokens,
+      sessionId,
+      runId,
+      onDiag: (row) => appendDiag(dataRoot, { ...row, ts: Date.now() }),
+    }),
+  )
+
   // ── diag: start (after paths set → logs real Fatiao dirs) ─────
   appendDiag(dataRoot, {
     phase: 'start',
@@ -581,9 +672,16 @@ export async function runPiGoal(
         // previous model no longer resolvable — the live one is all we have
       }
     }
-    await compactBeforeWindowDrop(live, target, candidates, {
-      onCompactingChange: (busy) => emitContextUsage(emit, sessionId, runId, live, { compacting: busy }),
-    })
+    // issue #193 wave 2: the summariser must never be the model this switch is
+    // heading TO — that is exactly the model that would fail the request.
+    pendingCompactorExclude = modelKey(target)
+    try {
+      await compactBeforeWindowDrop(live, target, candidates, {
+        onCompactingChange: (busy) => emitContextUsage(emit, sessionId, runId, live, { compacting: busy }),
+      })
+    } finally {
+      pendingCompactorExclude = null
+    }
   }
 
   if (cached && cached.promptInputsFingerprint === promptInputsFingerprint) {
