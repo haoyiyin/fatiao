@@ -1487,12 +1487,24 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     unsubRef.current = window.api.onAgentLog((payload) => {
       const event = payload as AgentEvent
       if (!event.sessionId) return
-      // queue_update / user_message are SESSION-scoped queue events, not run
-      // events: the host resident-forwarder emits them with runId '' whenever
-      // no run is active (promote/followUp consumed between runs). Dropping on
-      // empty runId silently lost promoted-message bubbles (the pi transcript
-      // showed consumption while the UI showed nothing).
-      if (!event.runId && event.kind !== 'queue_update' && event.kind !== 'user_message') return
+      // Three kinds are SESSION-scoped rather than run-scoped, so they may arrive
+      // with runId '':
+      //  - queue_update / user_message: the host resident-forwarder emits them
+      //    whenever no run is active (promote/followUp consumed between runs);
+      //    dropping on empty runId silently lost promoted-message bubbles (the pi
+      //    transcript showed consumption while the UI showed nothing).
+      //  - context_usage: issue #202 rung 1 pre-compacts while the session is
+      //    IDLE, so the pass has no run to attribute its gauge refresh to and
+      //    emits runId ''. It is admitted here; the superseded-run guard in the
+      //    context_usage branch below still drops it while another run is live.
+      if (
+        !event.runId &&
+        event.kind !== 'queue_update' &&
+        event.kind !== 'user_message' &&
+        event.kind !== 'context_usage'
+      ) {
+        return
+      }
       const runKey = `${event.sessionId}:${event.runId}`
       const live = liveRunRef.current.get(event.sessionId)
       if (event.kind === 'todo' && Array.isArray(event.tasks)) {

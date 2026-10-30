@@ -800,6 +800,26 @@ function makeEntry(
       return
     }
 
+    // issue #202 rung 1: the worker's idle pre-emptive compaction pass emits its
+    // gauge refresh AFTER the run settled (that is what "idle" means), so the frame
+    // necessarily arrives with no live run and `runId: ''`. It must bypass the run
+    // guard below for exactly the same reason `queueUpdate` / `userMessage` and
+    // `hiddenTurn` do, and it must keep `runId: ''` — rewriting it to `c.runId` is
+    // both impossible here (no run) and wrong there (the renderer's live-run guard
+    // would treat it as a superseded-run snapshot and drop it).
+    // SESSION-scoped: compaction belongs to the session, so route it through the
+    // same renderer sink the resident forwarder frames use.
+    if (msg.type === 'event' && msg.event?.kind === 'context_usage' && msg.event.runId === '') {
+      const event: AgentEvent = { ...msg.event, sessionId: entry.sessionId, runId: '' }
+      if (!sandboxEventSink) {
+        appendDiag(entry.dr, { phase: 'sandbox.sinkMissing', kind: 'context_usage', sessionId: entry.sessionId })
+      } else {
+        appendDiag(entry.dr, { phase: 'sandbox.sinkEvent', kind: 'context_usage', sessionId: entry.sessionId })
+        sandboxEventSink(event)
+      }
+      return
+    }
+
     // #183: durable hidden trigger turn. The worker only reports the pi entry id;
     // the ui-events writer (jail + seq) is HOST-owned, so no second copy of that
     // file format exists. Above the run guard: the frame can land after a terminal

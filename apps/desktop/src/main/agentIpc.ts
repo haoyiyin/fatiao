@@ -504,6 +504,19 @@ export function registerAgentIpc(
     }
     // Only buffer + push live events for this runId (stale async no-ops)
     const pushEvent = (event: AgentEvent) => {
+      // issue #202: the rung-1 idle compaction pass finishes while the session is
+      // IDLE, then refreshes the composer gauge with a RUN-LESS `context_usage`
+      // (`runId: ''`) — there is no run to attribute it to. `runRegistry.pushEvent`
+      // keys strictly by the live handle's runId, so it would reject that event and
+      // the gauge refresh never reached the renderer. This kind is SESSION-scoped
+      // (compaction is a property of the session, not of a run), so it goes
+      // straight to the renderer: no ring-buffer copy, and no plugin bus mirror —
+      // a run-less event has no run for a mirror payload to name. Every other
+      // event keeps the registry gate and the mirrors below untouched.
+      if (event.runId === '' && event.kind === 'context_usage') {
+        win?.webContents.send('agent:log', event)
+        return
+      }
       if (!runRegistry.pushEvent(sessionId, event)) return
       // Terminal events deliberately do NOT touch todo-state.json: the todo pack
       // owns that file (writes it on every tool call, re-reads it with its own
