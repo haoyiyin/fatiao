@@ -112,6 +112,27 @@ check(
   'buildWorkerEnv lets envExtra override the allowlisted value',
 )
 
+// ── idle-compaction knobs (issue #202): the sandbox worker is the DEFAULT seat,
+// so a lever missing from this allowlist silently applies to the in-process seat
+// only — the operator flips it, nothing changes, and it reads like the feature is
+// broken. Assert both names survive, and that an unset one stays absent (the
+// worker's own `idleCompactDelayMs()` default must win then).
+for (const envName of ['FATIAO_IDLE_COMPACT_MS', 'FATIAO_IDLE_COMPACT_THRESHOLD']) {
+  const previous = process.env[envName]
+  process.env[envName] = '4242'
+  check(
+    buildWorkerEnv({})[envName] === '4242',
+    `buildWorkerEnv forwards ${envName} to the worker (sandbox is the default seat)`,
+  )
+  delete process.env[envName]
+  check(
+    buildWorkerEnv({})[envName] === undefined,
+    `buildWorkerEnv does not invent ${envName} when unset`,
+  )
+  if (previous === undefined) delete process.env[envName]
+  else process.env[envName] = previous
+}
+
 // stdin contract: the write path must feature-detect, not assume a stream.
 const streamLike = { write: () => true, once: () => {}, removeListener: () => {} }
 check(stdinSupportsDrain(streamLike), 'stdinSupportsDrain: stream-backed handle (POSIX adapter) is supported')

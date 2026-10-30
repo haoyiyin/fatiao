@@ -238,6 +238,12 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     'AZURE_OPENAI_BASE_URL',
     'AZURE_OPENAI_DEPLOYMENT_NAME_MAP',
     'AZURE_OPENAI_API_VERSION',
+    // Idle-compaction knobs (issue #202, `idleCompaction.ts`). Same reasoning as
+    // the model-timeout pair above: the worker seat is the DEFAULT one, so an
+    // override that never reaches it would look like "the lever does nothing" —
+    // and a lane could not exercise the real pass in sandbox mode at all.
+    'FATIAO_IDLE_COMPACT_MS',
+    'FATIAO_IDLE_COMPACT_THRESHOLD',
   ]
   const env: NodeJS.ProcessEnv = {}
   for (const k of pass) {
