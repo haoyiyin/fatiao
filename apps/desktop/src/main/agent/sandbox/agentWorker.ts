@@ -1607,15 +1607,9 @@ function main(): void {
    * id would be dropped by the renderer's live-run guard. The frame is emitted
    * through the same `{type:'event', event}` mechanism this handler already uses;
    * `workerStampEvent(sessionId, '', …)` deliberately stamps no turn marker (the
-   * turn registry has no entry for the empty runId).
-   *
-   * CAVEAT (reported as a BLOCKER — the fix is in workerHost.ts / agentIpc.ts, not
-   * in this lane's files): an `event` frame that arrives AFTER the run settled is
-   * discarded host-side twice over — workerHost drops any frame once `entry.run`
-   * is null (the `if (!c || c.settled) return` above the `event` branch), and the
-   * renderer returns early on an empty runId. The emit below is therefore the
-   * contract-correct one but does not currently reach the ring; the gauge instead
-   * refreshes on the next run's seed emit.
+   * turn registry has no entry for the empty runId). `workerHost.ts` carries this
+   * one frame past its settled-run guard (session-scoped exemption, issue #202), so
+   * the gauge really does refresh while nothing is running.
    */
   const armIdleCompactionForSettledRun = (sessionId: string): void => {
     armIdleCompaction(sessionId, {
