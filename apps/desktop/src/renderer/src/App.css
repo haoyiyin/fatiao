@@ -1631,15 +1631,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   border: var(--ft-border-strong);
   border-radius: var(--ft-radius-sm);
 }
-@keyframes ft-context-bar-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
-}
 .ft-context-bar-tip {
   max-width: 260px;
 }

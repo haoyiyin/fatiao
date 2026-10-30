@@ -28,6 +28,8 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const read = (name) => readFileSync(join(HERE, name), 'utf8')
 const barSrc = read('ContextUsageBar.tsx')
 const modelSrc = read('contextRingModel.ts')
+// App.css lives at `src/renderer/src/App.css`; from `src/renderer/src/chat/` that is one up.
+const cssSrc = readFileSync(join(HERE, '..', 'App.css'), 'utf8')
 
 let checks = 0
 let failed = 0
@@ -207,6 +209,17 @@ check('ContextUsageBar keeps the over-window tip branch live (reworded key)', ()
 // value is byte-identical to the deleted literal.
 const RETIRED_COMPACTING_KEY = ['composer', 'context', 'compacting'].join('.')
 const BUSY_CLASS = 'ft-context-bar-busy'
+
+check('the pulse keyframes die with the class that animated them (issue #202 rung 4)', () => {
+  // A leftover `@keyframes` is dead CSS that invites the class back. The animation
+  // name is spelled in two pieces for the same reason as the i18n key above.
+  const retired = ['ft-context-bar', 'pulse'].join('-')
+  assert.equal(
+    cssSrc.includes(retired),
+    false,
+    `App.css must not keep the orphaned @keyframes ${retired}`,
+  )
+})
 
 check('ContextUsageBar never renders a compacting state (issue #202 rung 4)', () => {
   // Compaction is fully automatic and invisible: the gauge must carry no copy, no
