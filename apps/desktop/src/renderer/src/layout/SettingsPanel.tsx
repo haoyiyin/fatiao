@@ -7,7 +7,6 @@ import {
   BgColorsOutlined,
   GlobalOutlined,
   SafetyCertificateOutlined,
-  CloseOutlined,
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18n'
@@ -82,8 +81,10 @@ export default function SettingsPanel({ tab, onTabChange, onClose }: SettingsPan
       style={{ display: 'flex', flexDirection: 'column', height: '100%' }}
       onKeyDown={handleEscape}
     >
-      {/* Header row: tabs (horizontal cap — pack tabs are appended to the host's
-          three) + the panel's only exit, right-aligned. */}
+      {/* Header row: tabs only. Leaving Settings is the sidebar's job — every nav
+          row is a destination, and the gear toggles back to the view Settings was
+          opened from. A panel-local X duplicated the sidebar and was removed
+          (user decision: settings is a main view, not a modal). */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 16px 0' }}>
         <div className="ft-slot-scroll-x" style={{ flex: 1, minWidth: 0 }}>
           <Segmented
@@ -100,17 +101,6 @@ export default function SettingsPanel({ tab, onTabChange, onClose }: SettingsPan
             ]}
           />
         </div>
-        <Button
-          type="text"
-          size="small"
-          data-ft-settings-close="1"
-          aria-label={t(locale, 'common.close')}
-          title={t(locale, 'common.close')}
-          icon={<CloseOutlined />}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={onClose}
-          style={{ flex: '0 0 auto', color: 'var(--ft-text-secondary)' }}
-        />
       </div>
       <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: 16 }}>
         {tab === 'general' ? (

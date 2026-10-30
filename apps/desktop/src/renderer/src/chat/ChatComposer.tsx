@@ -930,11 +930,13 @@ export default function ChatComposer({
     await attachFiles(e.dataTransfer.files)
   }, [attachFiles])
 
-  // QA-1029b lane D: a clipboard image lands on the same upload path as a drop.
+  // QA-1029b lane D / QA-1029c: a clipboard payload lands on the same upload path as a
+  // drop — images (bitmaps) and copied files alike. Named non-images keep their name;
+  // only the cap/oversize guards in `attachFiles` decide what is really accepted.
   const handlePasteFiles = useCallback((files: File[]) => {
-    const images = pastedFileList(files)
-    if (!images.length) return
-    void attachFiles(images)
+    const pasted = pastedFileList(files)
+    if (!pasted.length) return
+    void attachFiles(pasted)
   }, [attachFiles])
 
   // Warmup the agent sandbox on focus or first printable key while empty.

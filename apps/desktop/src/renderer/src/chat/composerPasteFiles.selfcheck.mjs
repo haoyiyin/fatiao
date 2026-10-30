@@ -56,10 +56,24 @@ check('pastedFileList: one named image is kept verbatim', () => {
   assert.equal(out[0].type, 'image/png')
 })
 
-check('pastedFileList: a non-image (text/plain) is dropped', () => {
+check('pastedFileList: a copied non-image FILE is attachable (not a no-op)', () => {
+  // Copying a file in Explorer/Finder and pasting yields `Files`, not a bitmap. The
+  // image-only filter dropped these silently — the paste looked dead.
   const txt = new File(['hello'], 'notes.txt', { type: 'text/plain' })
   const pdf = new File(['x'], 'paper.pdf', { type: 'application/pdf' })
-  assert.deepEqual(pastedFileList([txt, pdf], T), [])
+  const docx = new File(['x'], '报告.docx', {
+    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  })
+  const out = pastedFileList([txt, pdf, docx], T)
+  assert.equal(out.length, 3)
+  assert.deepEqual(out.map((f) => f.name), ['notes.txt', 'paper.pdf', '报告.docx'])
+})
+
+check('pastedFileList: a nameless file of unknown type is left out', () => {
+  // Ingest would have to invent an extension; guessing on a binary is worse than
+  // dropping it. Anonymous images are unaffected (they get pasted-<HHMMSS>.png).
+  const namelessUnknown = new File([new Uint8Array([1])], '', { type: '' })
+  assert.deepEqual(pastedFileList([namelessUnknown], T), [])
 })
 
 check('pastedFileList: an unnamed image gets pasted-<HHMMSS>.png', () => {
@@ -121,7 +135,7 @@ check('ChatComposer: ONE attachFiles helper, reached from drop and paste', () =>
   const drop = block(composerSrc, 'const handleDrop = useCallback')
   const paste = block(composerSrc, 'const handlePasteFiles = useCallback')
   assert.match(drop, /attachFiles\(e\.dataTransfer\.files\)/, 'handleDrop goes through attachFiles')
-  assert.match(paste, /attachFiles\(images\)/, 'paste goes through attachFiles')
+  assert.match(paste, /attachFiles\(pasted\)/, 'paste goes through attachFiles')
   assert.match(paste, /pastedFileList\(files\)/, 'paste filters/sanitises via the pure helper')
   assert.ok(
     !/sessionIngestFiles/.test(drop) && !/sessionIngestFiles/.test(paste),

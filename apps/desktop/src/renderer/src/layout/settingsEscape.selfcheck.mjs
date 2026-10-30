@@ -75,14 +75,15 @@ check('hidden-only overlays are not "open"', () => {
 })
 
 // ── (b) SettingsPanel wiring ──────────────────────────────────────────────
-check('panel takes onClose', () => {
+check('panel takes onClose (Escape is the only in-panel exit)', () => {
   assert.match(panel, /onClose: \(\) => void/)
   assert.match(panel, /SettingsPanel\(\{ tab, onTabChange, onClose \}/)
 })
-check('panel renders the close control', () => {
-  assert.match(panel, /data-ft-settings-close="1"/)
-  assert.match(panel, /aria-label=\{t\(locale, 'common\.close'\)\}/)
-  assert.match(panel, /onClick=\{onClose\}/)
+check('panel has NO close button — leaving is the sidebar\'s job', () => {
+  // User decision (2026-10-30): settings is a main view, not a modal. Every sidebar
+  // row is a destination; a panel-local X duplicated it. Do not re-add one.
+  assert.equal(panel.includes('data-ft-settings-close'), false, 'no close control in the header')
+  assert.equal(/\bCloseOutlined\b/.test(panel), false, 'the close icon must not be imported for a header X')
 })
 check('panel handles Escape on its root', () => assert.match(panel, /onKeyDown=\{handleEscape\}/))
 check('panel handles Escape when focus sits outside it', () => {
