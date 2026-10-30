@@ -54,6 +54,15 @@
  *       「模型失败 ⇒ copyReady === false」「没有模型 ⇒ copyReady === false」四条红。
  *   - 负向对照：把 ⑧ 的 copyReady 断言删掉、退回旧措辞「冷启动返回的是**模板句**，
  *     不等 LLM」→ ⑧「本段断言钉住 copyReady 门（不许退回旧措辞）」红。
+ *
+ * QA-1029c #197 addendum（⑨，失败可观测 + 唯一一次重试）：
+ *   - 每条后台改写路径都写**一行** `agent-diag.jsonl`（`phase: activity.event_copy`，
+ *     固定四个字段 `missed/included/items/reason`）：成功 `reason:null`；没有模型
+ *     `no-model`；模型抛 `model-threw`；窗口不在再多一行 `push-skipped-no-window`。
+ *   - 首次回非空垃圾 + 重试回合法 JSON ⇒ 条目落地（重试的输入必须**更短**）。
+ *   - 负向对照：删掉 `runEventRewrite` 里任何一条 `diag(...)`（或改 phase 名）
+ *     ⇒ ⑨ 对应的「一行 diag」断言红；删掉 `eventCopy.ts` 的重试块 ⇒ ⑨(b) 红；
+ *     把窗口 null 分支恢复成「写缓存之前 return」⇒ ⑨(a2) 红。
  */
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -871,6 +880,287 @@ try {
       })(),
       'fingerprint must come from eventCopyCache.ts',
     )
+
+    setEventCompleteFactoryForTests(null)
+  }
+
+  // ── ⑨ QA-1029c #197：改写失败**可观测** + 严格解析器的**唯一一次**重试 ──────────
+  //
+  // 真机症状：行永远停在 “Putting this record together…”，`activityUsage()` 两次
+  // 都是 `ready:0`，而 `dev.log` 里**一条**说明都没有（旧的 `runEventRewrite` 每条
+  // 失败路径都是静默 return）。本段钉住：
+  //   (a)  合法数组 ⇒ 缓存写 + 推送 + 下一次 `copyReady:true` + 一行成功 diag；
+  //   (b)  首次垃圾、重试合法 ⇒ 条目落地（重试的输入**更短**）；
+  //   (c)  模型抛 ⇒ 不写缓存、不推送、**一行** diag（reason=model-threw）；
+  //   (c2) 拿不到模型 ⇒ 一行 diag（reason=no-model）；
+  //   (a2) 推送时主窗口已经没了 ⇒ 缓存照写 + 一行 push-skipped-no-window 诊断。
+  //
+  // 负向对照：
+  //   - 把 `runEventRewrite` 里任何一条 `diag(...)` 删掉 / 把 `phase` 改名 ⇒ 对应的
+  //     “一行 diag”断言红（这就是 #197 的可观测性本身）。
+  //   - 把 `eventCopy.ts` 的重试块删掉 ⇒ (b)「重试 ⇒ 条目落地」红（只 1 次调用、0 条）。
+  //   - 把窗口 null 分支恢复成「写缓存之前就 return」⇒ (a2)「窗口不在也写缓存」红。
+  {
+    /** 3 个不同事件（间隔 > 15 分钟、主题不共享）⇒ 3 行，每行都要一次改写。 */
+    const seedMulti = () => {
+      const root = newRoot()
+      const relDir = '2026/0003'
+      mkdirSync(join(root, 'sessions', ...relDir.split('/'), 'transcripts'), { recursive: true })
+      writeFileSync(
+        join(root, 'sessions', 'index.json'),
+        JSON.stringify({
+          version: 1,
+          items: [
+            {
+              sessionId: 'sess-multi',
+              relativeDir: relDir,
+              createdDate: '2026',
+              folderName: '0003',
+              createdAt: 1000,
+              title: '多事件',
+              firstMessageAt: 1000,
+            },
+          ],
+          deleted: [],
+        }),
+        'utf8',
+      )
+      const t0 = Date.parse('2026-03-01T00:00:00.000Z')
+      const msgs = [
+        { at: 0, text: '做一套 3 页的幻灯片' },
+        { at: 60 * 60 * 1000, text: '帮我写一个 telegram 机器人' },
+        { at: 2 * 60 * 60 * 1000, text: '再写一个 telegram 机器人的欢迎语' },
+      ]
+      const lines = [{ type: 'session', version: 3, id: 'sess-multi', timestamp: new Date(t0).toISOString(), cwd: root }]
+      for (const [i, m] of msgs.entries()) {
+        lines.push({
+          type: 'message',
+          id: `u${i}`,
+          timestamp: new Date(t0 + m.at).toISOString(),
+          message: { role: 'user', content: [{ type: 'text', text: m.text }] },
+        })
+      }
+      writeFileSync(
+        join(root, 'sessions', ...relDir.split('/'), 'transcripts', '2026-03-01T00-00-00Z_z.jsonl'),
+        lines.map((l) => JSON.stringify(l)).join('\n') + '\n',
+        'utf8',
+      )
+      mkdirSync(join(root, 'artifacts'), { recursive: true })
+      writeFileSync(join(root, 'artifacts', 'index.json'), JSON.stringify({ version: 1, items: [] }), 'utf8')
+      setSessionsDataRoot(root)
+      setArtifactDataRoot(root)
+      return root
+    }
+
+    /** 把后台改写队列**跑干净**（重试 + dirty 补跑都可能多排一轮，所以多 drain 几次）。 */
+    const settle = async () => {
+      for (let i = 0; i < 6; i++) await drainEventRewriteQueue()
+    }
+
+    /** `<root>/logs/agent-diag.jsonl` 里 phase=activity.event_copy 的那些行。 */
+    const diagRows = (root) => {
+      try {
+        return readFileSync(join(root, 'logs', 'agent-diag.jsonl'), 'utf8')
+          .split('\n')
+          .filter((l) => l.trim() !== '')
+          .map((l) => JSON.parse(l))
+          .filter((r) => r?.phase === 'activity.event_copy')
+      } catch {
+        return []
+      }
+    }
+    const cacheFileText = (root) => {
+      try {
+        return readFileSync(join(root, 'activity', 'event-copy.json'), 'utf8')
+      } catch {
+        return null
+      }
+    }
+    const makeWindow = (pushes) => ({
+      webContents: { id: MAIN_ID, send: (channel, payload) => pushes.push({ channel, payload }) },
+      isDestroyed: () => false,
+    })
+
+    // (a) 合法数组 ⇒ 缓存写 + 推送 + 下一次 copyReady:true + 一行成功 diag
+    {
+      const pushes = []
+      const win = makeWindow(pushes)
+      setEventCompleteFactoryForTests(async () => async (systemPrompt, userMessages) => {
+        const sent = JSON.parse(userMessages[0].content)
+        return {
+          text: JSON.stringify(sent.map((it) => ({ id: it.id, title: `改写 ${it.id}`, subtitle: '一句细节', emoji: '🧭' }))),
+        }
+      })
+      const root = seedMulti()
+      const h = reRegister(() => root, () => win)
+      const cold = await h.get('activity:usage')(trustedEvent, { locale: 'zh' })
+      check(
+        '⑨(a) 冷启动 3 行、全部 copyReady:false',
+        cold?.ok === true && cold.value.items.length === 3 && cold.value.items.every((r) => r.copyReady === false),
+        JSON.stringify(cold?.value?.items?.map((r) => r.copyReady)),
+      )
+      await settle()
+      check('⑨(a) 合法数组 ⇒ 缓存文件已写', cacheFileText(root) !== null)
+      check(
+        '⑨(a) 合法数组 ⇒ 推送一次 activity:events-updated + 3 条',
+        pushes.length === 1 && pushes[0].channel === 'activity:events-updated' && pushes[0].payload.items.length === 3,
+        JSON.stringify(pushes.map((p) => p.channel)),
+      )
+      check(
+        '⑨(a) 推送条目带非空 emoji',
+        pushes[0]?.payload?.items?.every((it) => typeof it.emoji === 'string' && it.emoji.length > 0) === true,
+        JSON.stringify(pushes[0]?.payload?.items),
+      )
+      const rows = diagRows(root)
+      check(
+        '⑨(a) 成功后 **一行** diag：phase/四个字段齐全、reason:null、items:3、missed:0',
+        rows.length === 1 &&
+          Object.keys(rows[0]).sort().join(',') === 'included,items,missed,phase,reason' &&
+          rows[0].items === 3 &&
+          rows[0].missed === 0 &&
+          rows[0].reason === null &&
+          rows[0].included === 3,
+        JSON.stringify(rows),
+      )
+      const warm = await h.get('activity:usage')(trustedEvent, { locale: 'zh' })
+      check(
+        '⑨(a) 一次成功改写之后，fresh activityUsage 就是 copyReady:true + 非空 emoji（spec 的验收）',
+        warm?.ok === true &&
+          warm.value.items.length === 3 &&
+          warm.value.items.every((r) => r.copyReady === true && r.emoji.length > 0 && r.summary.startsWith('改写 ')),
+        JSON.stringify(warm?.value?.items?.map((r) => [r.copyReady, r.emoji])),
+      )
+      await settle()
+    }
+
+    // (b) 首次垃圾、重试合法 ⇒ 条目落地（重试的输入更短）
+    {
+      const pushes = []
+      const win = makeWindow(pushes)
+      let calls = 0
+      const users = []
+      setEventCompleteFactoryForTests(async () => async (systemPrompt, userMessages) => {
+        calls += 1
+        const user = userMessages[0].content
+        users.push(user)
+        if (calls === 1) return { text: 'Sorry, here are your lines: (not json at all)' }
+        const sent = JSON.parse(user)
+        return {
+          text: JSON.stringify(sent.map((it) => ({ id: it.id, title: `重试 ${it.id}`, subtitle: '', emoji: '🛠' }))),
+        }
+      })
+      const root = seedMulti()
+      const h = reRegister(() => root, () => win)
+      await h.get('activity:usage')(trustedEvent, { locale: 'zh' })
+      await settle()
+      check('⑨(b) 首次垃圾 ⇒ 只重试一次（总共 2 次调用）', calls === 2, `calls=${calls}`)
+      check(
+        '⑨(b) 重试的输入严格更短（3 条 ⇒ 1 条，前一半）',
+        (() => {
+          const first = JSON.parse(users[0] ?? '[]')
+          const retry = JSON.parse(users[1] ?? '[]')
+          return first.length === 3 && retry.length === 1 && retry[0].id === first[0].id
+        })(),
+        `first=${users[0]} retry=${users[1]}`,
+      )
+      check(
+        '⑨(b) 重试的条目落地 ⇒ 缓存写 + 推送 1 条',
+        cacheFileText(root) !== null && pushes.length === 1 && pushes[0].payload.items.length === 1,
+        JSON.stringify(pushes.map((p) => p.payload)),
+      )
+      check(
+        '⑨(b) 推送的就是重试那一批（标题以「重试 」开头）',
+        pushes[0]?.payload?.items?.[0]?.title?.startsWith('重试 ') === true,
+        JSON.stringify(pushes[0]?.payload?.items?.[0]),
+      )
+      const after = await h.get('activity:usage')(trustedEvent, { locale: 'zh' })
+      const ready = after?.value?.items?.filter((r) => r.copyReady === true) ?? []
+      check(
+        '⑨(b) 只有重试那一批上屏（≥1 ready，行数仍是 3），其余行仍 hidden',
+        after?.value?.items?.length === 3 &&
+          ready.length >= 1 &&
+          ready.every((r) => r.summary.startsWith('重试 ')) &&
+          (after?.value?.items?.filter((r) => r.copyReady === false).length ?? 0) >= 1,
+        JSON.stringify(after?.value?.items?.map((r) => [r.copyReady, r.summary])),
+      )
+      await settle()
+    }
+
+    // (c) 模型抛 ⇒ 不写缓存、不推送、**一行** diag
+    {
+      const pushes = []
+      const win = makeWindow(pushes)
+      setEventCompleteFactoryForTests(async () => async () => {
+        throw new Error('provider 502')
+      })
+      const root = seedMulti()
+      const h = reRegister(() => root, () => win)
+      await h.get('activity:usage')(trustedEvent, { locale: 'zh' })
+      await settle()
+      check('⑨(c) 模型抛 ⇒ 不写缓存', cacheFileText(root) === null)
+      check('⑨(c) 模型抛 ⇒ 不推送', pushes.length === 0, JSON.stringify(pushes))
+      const rows = diagRows(root)
+      check(
+        '⑨(c) 模型抛 ⇒ **一行** diag（reason=model-threw, items:0, included:3, missed:3）',
+        rows.length === 1 &&
+          rows[0].reason === 'model-threw' &&
+          rows[0].items === 0 &&
+          rows[0].included === 3 &&
+          rows[0].missed === 3,
+        JSON.stringify(rows),
+      )
+    }
+
+    // (c2) 拿不到模型（工厂回 null）⇒ 一行 diag reason=no-model
+    {
+      const root = seedMulti()
+      setEventCompleteFactoryForTests(async () => null)
+      const h = reRegister(() => root, () => makeWindow([]))
+      await h.get('activity:usage')(trustedEvent, { locale: 'zh' })
+      await settle()
+      const rows = diagRows(root)
+      check(
+        '⑨(c2) 没有模型 ⇒ 一行 diag（reason=no-model）—— 真机上「模型没拿到」不再是静默',
+        rows.length === 1 && rows[0].reason === 'no-model' && rows[0].items === 0,
+        JSON.stringify(rows),
+      )
+    }
+
+    // (a2) 推送时主窗口已经没了 ⇒ 缓存照写（下次 mount 命中），只多一行 push-skipped 诊断
+    {
+      setEventCompleteFactoryForTests(async () => async (systemPrompt, userMessages) => {
+        const sent = JSON.parse(userMessages[0].content)
+        return {
+          text: JSON.stringify(sent.map((it) => ({ id: it.id, title: `无窗口 ${it.id}`, subtitle: '', emoji: '🌙' }))),
+        }
+      })
+      const root = seedMulti()
+      // 窗口句柄先给一个（可信闸门要过），拿完页之后置空 —— 模拟「推送时窗口已销毁」。
+      let win = makeWindow([])
+      const h = reRegister(() => root, () => win)
+      await h.get('activity:usage')(trustedEvent, { locale: 'zh' })
+      win = null
+      await settle()
+      check('⑨(a2) 主窗口不在 ⇒ 缓存照样写（行会在下一次 mount 画出来）', cacheFileText(root) !== null)
+      const rows = diagRows(root)
+      check(
+        '⑨(a2) 窗口不在 ⇒ 一行成功证据 + 一行 push-skipped-no-window（不是静默）',
+        rows.length === 2 &&
+          rows[0].reason === null &&
+          rows[0].items === 3 &&
+          rows[1].reason === 'push-skipped-no-window',
+        JSON.stringify(rows),
+      )
+      win = makeWindow([])
+      const after = await h.get('activity:usage')(trustedEvent, { locale: 'zh' })
+      check(
+        '⑨(a2) 下一次 activityUsage 直接命中缓存 ⇒ copyReady:true（推送不是必要条件）',
+        after?.value?.items?.length === 3 &&
+          after.value.items.every((r) => r.copyReady === true && r.emoji === '🌙'),
+        JSON.stringify(after?.value?.items?.map((r) => [r.copyReady, r.emoji])),
+      )
+      await settle()
+    }
 
     setEventCompleteFactoryForTests(null)
   }

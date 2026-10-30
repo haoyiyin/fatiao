@@ -133,6 +133,20 @@ type StreamEntry = {
    * spans BOTH thinking and text because the producer counter is common within a
    * turn). Same seq seen twice (replay+live race) is a single applied delta. */
   deltaSeqs?: Set<number>
+  /** Highest `deltaSeq` applied in the CURRENT producer sub-stream (#196).
+   * `deltaSeq` is documented as "1-based monotonic within one logical turn", but
+   * the producer (`piSession` / `agentWorker`) resets the counter on pi's
+   * `turn_start`, and pi emits a `turn_start` for EVERY assistant response —
+   * including the response that follows a tool round-trip, which does NOT bump
+   * the turn marker (only a consumed user `message_end` does). So one logical
+   * turn can carry two sub-streams whose seqs both start at 1. This is the only
+   * place that knows the difference; see `applyAssistantDelta`. */
+  segMax?: number
+  /** A tool row for this turn arrived since the last applied delta, so the next
+   * delta legitimately begins a NEW sub-stream (its seq may even be one already
+   * applied). Latched by `latchSegmentBoundary` from BOTH delivery paths — each
+   * walks its events in emission order — and cleared by the next applied delta. */
+  segmentBoundary?: boolean
 }
 type StreamMap = Map<string, StreamEntry>
 
@@ -630,9 +644,78 @@ function deltaApplied(entry: StreamEntry, seq: number): boolean {
   if (entry.deltaBase !== undefined && seq <= entry.deltaBase) return true
   return entry.deltaSeqs ? entry.deltaSeqs.has(seq) : false
 }
+
+/** #196 — is this delta the FIRST of a NEW producer sub-stream inside ONE logical
+ * turn? True only when the counter has demonstrably RESTARTED.
+ *
+ * WHAT THE CAPTURES SHOW. `deltaSeq` is documented as "1-based monotonic within one
+ * logical turn" (`main/agent/types.ts`), but the producer resets it on pi's
+ * `turn_start` (`piSession.ts`: `if (event.type === 'turn_start') { deltaSeq = 0 }`,
+ * mirrored in `sandbox/agentWorker.ts`), and pi emits one `turn_start` per ASSISTANT
+ * RESPONSE — including the response that follows a tool round-trip. The host's TURN
+ * MARKER does not advance there: only a consumed user `message_end` calls `bumpTurn`
+ * (`residentSessions.ts`), so every post-tool response keeps the same `turnId` and
+ * therefore the same `streamKeyFor` key.
+ *
+ * One visible turn therefore legitimately carries several sub-streams whose seqs all
+ * restart at 1 on one shared key. Extracted from `orig-053702.jsonl`
+ * (session 01a18999) and its live delta stream `orig-053702-ui.jsonl`:
+ *
+ *   assistant_thinking  "QA29 is unknown; search memory/knowledge bases."
+ *   tool_start/end      plugin.agents.agent-memory-search  (ok:false, Chinese error)
+ *   tool_start/end      memory_search                     (ok:true)
+ *   assistant_text      "BANANA-7731"                      <-- seq RESTARTS at 1
+ *
+ * The renderer's dedupe is seq-based, so every delta of that post-tool answer read
+ * as "already applied" and was dropped SILENTLY: the row kept its thinking, its tool
+ * rows and its elapsed time and painted no answer (the transcript had
+ * `BANANA-7731`; a reload — which projects the transcript, not this stream — showed
+ * it). A reload paints that turn as TWO assistant rows (thinking, then text): the
+ * exact shape this restart reproduces live.
+ *
+ * THE DISTINGUISHING FACT IS THE ORDERING, NOT THE KEY (spec §Lane A.1), and it
+ * needs BOTH halves:
+ *  1. `seq <= highest seq already applied on this key` — the counter went backwards;
+ *  2. a TOOL ROW for this turn arrived since the last delta (`segmentBoundary`,
+ *     latched by `latchSegmentBoundary`) — the visible marker of pi's `turn_start`
+ *     and of the round-trip that separates the two sub-streams.
+ * Half 1 alone would misfire on a merely DELAYED in-order seq (reviewer repro:
+ * seq1, seq3, then late seq2) — which `markDelta` deliberately keeps buffered.
+ * Half 2 alone would misfire on the ordinary tool-then-next-turn case.
+ *
+ * This applies to BOTH delivery paths, because both walk their events in emission
+ * order and the reattach ring re-delivers the SAME ordered events (a renderer that
+ * mounts mid-run replays the thinking, then the tool rows, then the answer — the
+ * restart is just as real there). The dedupe is NOT weakened: a replayed
+ * `assistant_text` repeating an applied seq with no tool row after it is still
+ * dropped, because `segmentBoundary` is only latched by a tool row (ordering is the
+ * discriminator the spec asks for). The reattach/live double-delivery race stays
+ * guarded upstream where it always was — the replay loop skips turns present in
+ * `liveKeys` and turns with a finalized persisted row. */
+function opensNewSegment(entry: StreamEntry, seq: number): boolean {
+  if (entry.segmentBoundary !== true) return false
+  return seq <= (entry.segMax ?? entry.deltaBase ?? 0)
+}
+
+/** Record that a tool row for this turn landed — the observable marker of the
+ * producer's `turn_start` (which resets `deltaSeq`) and of the tool round-trip.
+ * A pure ORDER signal: set by any tool row, cleared by the next applied delta, so
+ * the same ordered event sequence produces the same decision on live and replay. */
+function latchSegmentBoundary(streamMsg: StreamMap, event: AgentEvent): void {
+  const entry =
+    streamMsg.get(streamKeyFor(event)) ??
+    (() => {
+      const alt = activeStreamKey(streamMsg, event.sessionId, event.runId)
+      return alt !== undefined ? streamMsg.get(alt) : undefined
+    })()
+  if (entry) entry.segmentBoundary = true
+}
+
 function markDelta(entry: StreamEntry, seq: number): void {
   if (!entry.deltaSeqs) entry.deltaSeqs = new Set<number>()
   entry.deltaSeqs.add(seq)
+  entry.segMax = Math.max(entry.segMax ?? entry.deltaBase ?? 0, seq)
+  entry.segmentBoundary = false
   // Advance the contiguous-prefix watermark. The persisted `deltaSeq` is this
   // contiguous watermark, NEVER a non-contiguous highest seen seq — so a delayed
   // in-order seq (reviewer repro: seq1, seq3, then late seq2) is never skipped
@@ -677,15 +760,39 @@ function applyAssistantDelta(
   event: AgentEvent,
   dispatch: (a: SessionAction) => void,
   streamMsg: StreamMap,
-  opts?: { reconcile?: boolean; silent?: boolean },
+  opts?: { reconcile?: boolean; silent?: boolean; skipIfReplay?: boolean },
 ): void {
   const kind = event.kind === 'assistant_thinking' ? 'thinking' : 'text'
   const sid = event.sessionId
   const key = streamKeyFor(event)
-  const prev = streamMsg.get(key)
   const nowTs = event.ts || Date.now()
   const seq = event.deltaSeq
-  // Same seq on the same turn → ignore the event entirely (replay+live dedupe).
+  const current = streamMsg.get(key)
+  // #196 — this delta restarts the producer's counter (post-tool sub-stream): close
+  // the finished row with its captured text/thinking (never fabricate — the same
+  // shape `closePriorTurnStreams` dispatches) and let the seed branch below open the
+  // next one, so live paints the two-row shape a reload paints from the transcript.
+  const restarts = !!current && seq != null && opensNewSegment(current, seq)
+  if (restarts && current) {
+    const closed: Record<string, unknown> = {
+      content: current.text,
+      durationMs: Math.max(0, nowTs - current.firstTextTs),
+    }
+    if (current.thinking.length > 0) {
+      closed['thinkingCollapsed'] = true
+      closed['thinking'] = current.thinking
+    }
+    dispatch({
+      type: 'message/update',
+      sessionId: sid,
+      messageId: current.messageId,
+      silent: true,
+      ...closed,
+    } as SessionAction)
+    streamMsg.delete(key)
+  }
+  const prev = restarts ? undefined : current
+  // Same seq on the same turn/sub-stream → ignore the event entirely (replay+live dedupe).
   if (prev && seq != null && deltaApplied(prev, seq)) return
   if (!prev) {
     const messageId = uuid()
@@ -834,6 +941,13 @@ export function applyAgentEvent(
 
   // tool_start: create a dedicated tool-call row (running state). Artifacts still from tool_end.
   if (event.kind === 'tool_start' && event.call) {
+    // #196 — a tool row splits the producer's delta counter (pi emits turn_start
+    // before the post-tool response, which resets deltaSeq to 1). Remember the
+    // boundary on this turn's stream entry so the next seq that does not extend
+    // the current sub-stream opens a new row instead of being dropped as a
+    // replay. Recorded BEFORE the row is dispatched — ordering is what makes
+    // this distinguishable from a replayed duplicate.
+    latchSegmentBoundary(streamMsg, event)
     // Slice 1B: persist the producer's exact tool-call id (conditional spread —
     // id-less events keep the byte-identical legacy payload).
     const startCallId = toolCallIdOf(event.call)
@@ -866,6 +980,13 @@ export function applyAgentEvent(
   }
 
   if (event.kind === 'tool_end' && event.call) {
+    // #196 — same boundary as tool_start: the response that follows a tool row is a
+    // NEW producer sub-stream (deltaSeq restarts at 1), so a later answer delta
+    // must open its own row instead of being swallowed by the seq dedupe. A
+    // failed row (`ok:false`) hits this path too — the failing
+    // `plugin.agents.agent-memory-search` row in the QA-196 captures IS the
+    // boundary, which is why that turn lost its text.
+    latchSegmentBoundary(streamMsg, event)
     // Finalize the matching running tool-call row. Matching lives in the reducer
     // (message/toolFinalize). Slice 1B: when the event carries a non-empty
     // toolCallId, the reducer finalizes ONLY the row with that exact id —

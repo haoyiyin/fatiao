@@ -18,7 +18,10 @@
  *   ③ completeSimple 抛异常 / 返回 null / 不是函数 ⇒ 同样退回，不抛。
  *   ④ 输入 ≤ 12000 字符（断言**真正发出**的 user 文本长度），被截掉的事件保留模板；
  *      每条消息截到 200 字、每组最多 8 条（断言发出的 JSON 里的长度）。
- *   ⑤ **只调一次** completeSimple（计数器 === 1），不重试不循环。
+ *   ⑤ 调用次数：首次成功 ⇒ **只调一次**；只有「非空文本 + 整批解析拒收 + 有更短输入」
+ *      才重试**唯一一次**（QA-1029c #197）；空响应 / 抛异常 / 没有模型 / 1 条事件 ⇒ 不重试。
+ *   ⑤b 重试的输入必须**更短**（首次那批的前一半），成功后只采用重试那一批的条目，
+ *      其余行留在 `copyReady:false`；`reason` / `attempts` / `included` / `missed` 机读可辨。
  *   ⑥ 模型文字按上限截断（title ≤ 80 / subtitle ≤ 120）；subtitle 空串是合法的。
  *   ⑦ 围栏 ```json 也能解析（宽容）；数组前后的寒暄也能跳过。
  *   ⑧ system prompt 真的写下了 spec 的那几条硬规则（line1 无括号计数 / 禁止
@@ -42,6 +45,15 @@
  *      （行永远不出现）。
  *   H. （#177 addendum 2）把 `parseEventCopyOutput` 里的 `if (!emoji || emoji.length > 16) return null`
  *      删掉 ⇒ ②「emoji 缺失 ⇒ 整批丢弃」红 + ①「成功条目带 emoji」红（旧行为 = 没有表情的行也能上屏）。
+ *   I. （QA-1029c #197）删掉 `rewriteEventCopies` 里那段重试的 `if (retry.threw)…`
+ *      / 整个 `if (!parsed && built.included.length >= 2) { … }` 块 ⇒ ⑤b「首次回垃圾、
+ *      重试回合法 JSON ⇒ 条目落地」红（只剩 1 次调用、0 条落地）。
+ *   J. （QA-1029c #197）把重试输入从 `built.included.slice(0, half)` 改成 `built.included`
+ *      ⇒ ⑤b 的 `retrySent.length === 2` 红（重试必须更短，否则等于同样的赌注再掷一次）。
+ *   K. （QA-1029c #197）把重试上限从「1 次」改成循环/多次 ⇒ ⑤b「重试也只有一次」红
+ *      （硬上限 2 次调用）。
+ *   L. （QA-1029c #197）把空响应也当可重试（把 `if (!first.text.trim()) return …` 删掉）
+ *      ⇒ ⑤「空响应 ⇒ 不重试」红（空响应 = 模型/额度问题，再问一次只是浪费一次调用）。
  */
 import assert from 'node:assert/strict'
 
@@ -122,6 +134,28 @@ function stub(text, opts = {}) {
     calls.user = userMessages.map((m) => (typeof m === 'string' ? m : m?.content ?? '')).join('\n')
     if (opts.throws) throw new Error('模型 502')
     return text === undefined ? null : { text }
+  }
+  fn.calls = calls
+  return fn
+}
+
+/**
+ * 按脚本顺序回答的假模型（QA-1029c #197 的「唯一一次重试」用）：
+ * 第 1 次回 `script[0]`，第 2 次回 `script[1]`……用完了就重复最后一个；
+ * 脚本项 `'THROW'` = 这一次抛异常。同时记下**每一次**真正发出去的 user 文本
+ * （重试的输入必须比首次短）。
+ */
+function sequenceStub(script) {
+  const calls = { n: 0, system: '', user: '', users: [] }
+  const fn = async (systemPrompt, userMessages) => {
+    const user = userMessages.map((m) => (typeof m === 'string' ? m : m?.content ?? '')).join('\n')
+    calls.n++
+    calls.system = systemPrompt
+    calls.user = user
+    calls.users.push(user)
+    const step = script[Math.min(calls.n - 1, script.length - 1)]
+    if (step === 'THROW') throw new Error('模型 502')
+    return step === undefined || step === null ? null : { text: step }
   }
   fn.calls = calls
   return fn
@@ -277,10 +311,15 @@ try {
     })
   }
 
-  await checkAsync('② 条数不对（少一条）⇒ 整批丢弃，模板全留', async () => {
-    const { out, templated } = await emptyThen(goodJson(1))
+  await checkAsync('② 条数不对（少一条；重试也一样）⇒ 整批丢弃，模板全留', async () => {
+    // 2 条事件 ⇒ 首次整批被拒后会拿「更短的一半」重试一次；两次都不对 ⇒ 全留模板。
+    const rows = rowsOf(2)
+    const fn = sequenceStub([goodJson(1), 'still not json'])
+    const out = await rewriteEventCopies(rows, factsOf(2), fn, { locale: 'zh' })
     assert.equal(out.items.length, 0)
-    assert.equal(templated, true)
+    assert.equal(JSON.stringify(out.rows.map((r) => r.summary)), JSON.stringify(rows.map((r) => r.summary)))
+    assert.equal(out.rows.every((r) => r.subtitle === ''), true)
+    assert.equal(fn.calls.n, 2, 'one retry only')
   })
 
   await checkAsync('② id 对不上（换了 id）⇒ 整批丢弃', async () => {
@@ -461,16 +500,105 @@ try {
   })
 
   // ── ⑤ 只调一次 ─────────────────────────────────────────────────────────
-  await checkAsync('⑤ 只调一次 completeSimple（不重试、不循环）', async () => {
+  // ── ⑤ 调用次数：首次 + 最多一次重试（QA-1029c #197）─────────────────────
+  //
+  // 严格解析器**不**放宽：重试只是把「非空但整批被拒」的第一次换成
+  // 「更短的输入再问一次」。空响应 / 抛异常 / 没有更短输入 ⇒ 一次都不重试。
+  await checkAsync('⑤ 首次成功 ⇒ 只调一次 completeSimple（不重试、不循环）', async () => {
     const fn = stub(goodJson(3))
     await rewriteEventCopies(rowsOf(3), factsOf(3), fn, { locale: 'zh' })
     assert.equal(fn.calls.n, 1, `expected 1 call, got ${fn.calls.n}`)
   })
 
-  await checkAsync('⑤ 失败也只调一次（没有重试）', async () => {
+  await checkAsync('⑤ 非空但不是 JSON + 没有更短输入（1 条）⇒ 不重试，只调一次', async () => {
     const fn = stub('not json at all')
-    await rewriteEventCopies(rowsOf(3), factsOf(3), fn, { locale: 'zh' })
-    assert.equal(fn.calls.n, 1)
+    const out = await rewriteEventCopies(rowsOf(1), factsOf(1), fn, { locale: 'zh' })
+    assert.equal(fn.calls.n, 1, `1-event page has no shorter batch: expected 1 call, got ${fn.calls.n}`)
+    assert.equal(out.attempts, 1)
+    assert.equal(out.reason, 'unparseable')
+  })
+
+  await checkAsync('⑤ 空响应 / 模型抛异常 / 没有模型 ⇒ 不重试（一次都不多问）', async () => {
+    for (const [label, fn] of [
+      ['空串', stub('')],
+      ['只有空白', stub('   \n\t ')],
+      ['null', stub(undefined)],
+      ['抛异常', stub('unused', { throws: true })],
+      ['不是函数', null],
+    ]) {
+      const out = await rewriteEventCopies(rowsOf(3), factsOf(3), fn, { locale: 'zh' })
+      const n = fn && fn.calls ? fn.calls.n : 0
+      assert.equal(n, label === '不是函数' ? 0 : 1, `${label}: must not retry, called ${n}`)
+      assert.equal(out.items.length, 0, label)
+    }
+  })
+
+  // ── ⑤b 唯一那次重试：输入必须**更短**，成功了就只采用重试的那一批 ────────
+  await checkAsync('⑤b 首次回垃圾、重试回合法 JSON ⇒ 重试只送前一半事件且条目落地', async () => {
+    const rows = rowsOf(4)
+    // 第 2 次调用按收到的事件逐条回一份合法回答（条数必须与**这次**输入对齐）。
+    const fn = (() => {
+      const calls = { n: 0, system: '', users: [] }
+      const f = async (systemPrompt, userMessages) => {
+        const user = userMessages.map((m) => (typeof m === 'string' ? m : m?.content ?? '')).join('\n')
+        calls.n++
+        calls.system = systemPrompt
+        calls.users.push(user)
+        if (calls.n === 1) return { text: 'Sure! Here are the lines: (not json)' }
+        const sent = JSON.parse(user)
+        return {
+          text: JSON.stringify(sent.map((it) => ({ id: it.id, title: `重试写好的 ${it.id}`, subtitle: '', emoji: '🧩' }))),
+        }
+      }
+      f.calls = calls
+      return f
+    })()
+    const out = await rewriteEventCopies(rows, factsOf(4), fn, { locale: 'zh' })
+    assert.equal(fn.calls.n, 2, `expected exactly 2 calls, got ${fn.calls.n}`)
+    const firstSent = JSON.parse(fn.calls.users[0])
+    const retrySent = JSON.parse(fn.calls.users[1])
+    assert.equal(firstSent.length, 4, 'first attempt gets the whole page')
+    assert.equal(retrySent.length, 2, 'retry must get a SHORTER batch (half)')
+    assert.deepEqual(retrySent.map((it) => it.id), firstSent.slice(0, 2).map((it) => it.id), 'retry = the head of the page')
+    assert.equal(out.items.length, 2, 'only the retried batch can be rewritten')
+    assert.equal(out.attempts, 2)
+    assert.equal(out.reason, null, 'a successful retry is not a miss')
+    assert.equal(out.included, 2)
+    assert.equal(out.missed, 2, 'the tail rows keep their template (copyReady stays false)')
+    for (const it of out.items) assert.match(it.title, /^重试写好的/)
+    const byId = new Map(out.rows.map((r) => [r.id, r]))
+    for (let i = 0; i < 2; i++) assert.equal(byId.get(rows[i].id).copyReady, true, `row ${i} painted`)
+    for (let i = 2; i < 4; i++) {
+      assert.equal(byId.get(rows[i].id).copyReady, false, `row ${i} must stay hidden`)
+      assert.equal(byId.get(rows[i].id).summary, rows[i].summary, `row ${i} keeps its template`)
+    }
+  })
+
+  await checkAsync('⑤b 重试也只有一次（第 2 次还是垃圾 ⇒ 放弃，不再问第 3 次）', async () => {
+    const fn = sequenceStub(['garbage one', 'garbage two', goodJson(1)])
+    const out = await rewriteEventCopies(rowsOf(4), factsOf(4), fn, { locale: 'zh' })
+    assert.equal(fn.calls.n, 2, `hard cap: 2 attempts, got ${fn.calls.n}`)
+    assert.equal(out.items.length, 0)
+    assert.equal(out.reason, 'unparseable')
+  })
+
+  await checkAsync('⑤b 重试那次抛异常 ⇒ 也只是一条 miss（不吞成“成功”）', async () => {
+    const fn = sequenceStub(['garbage one', 'THROW'])
+    const out = await rewriteEventCopies(rowsOf(4), factsOf(4), fn, { locale: 'zh' })
+    assert.equal(fn.calls.n, 2)
+    assert.equal(out.items.length, 0)
+    assert.equal(out.reason, 'model-threw')
+  })
+
+  await checkAsync('⑤b 失败原因机读可辨（no-model / no-input / model-threw / empty-response / unparseable）', async () => {
+    assert.equal((await rewriteEventCopies(rowsOf(2), factsOf(2), null, { locale: 'zh' })).reason, 'no-model')
+    assert.equal((await rewriteEventCopies(rowsOf(2), [], stub(goodJson(2)), { locale: 'zh' })).reason, 'no-input')
+    assert.equal((await rewriteEventCopies(rowsOf(2), factsOf(2), stub('x', { throws: true }), { locale: 'zh' })).reason, 'model-threw')
+    assert.equal((await rewriteEventCopies(rowsOf(2), factsOf(2), stub(''), { locale: 'zh' })).reason, 'empty-response')
+    assert.equal((await rewriteEventCopies(rowsOf(1), factsOf(1), stub('nope'), { locale: 'zh' })).reason, 'unparseable')
+    const ok = await rewriteEventCopies(rowsOf(2), factsOf(2), stub(goodJson(2)), { locale: 'zh' })
+    assert.equal(ok.reason, null, 'success has no reason')
+    assert.equal(ok.missed, 0)
   })
 
   // ── ⑥ 上限截断 ─────────────────────────────────────────────────────────

@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import {
   MASK,
   addBot,
+  allowPeer,
   allowedUser,
   botsForUi,
   formatAllowList,
@@ -252,6 +253,46 @@ check('a session context keeps its bot, and deleting a bot clears only its sessi
 check('a corrupt context file reads as empty instead of throwing', () => {
   writeFileSync(join(dir, 'sessions.json'), '{not json')
   assert.equal(readSessionContext(dir, newSessionId(roomKeyFor('a1', 'telegram', 'b1', 'chat:1'))), null)
+})
+
+check('#199: every validation rejection is CODE-BEARING (a marker in the message + err.code)', () => {
+  // The settings page can only localize a rejection it can IDENTIFY: the PORT A
+  // chain forwards `{ ok:false, message }` and nothing else, so the code rides at
+  // the head of the message as `[CODE]` / `[CODE:arg]`, and `err.code` is set for
+  // callers that see the Error itself. Without both, an English UI has nothing
+  // to resolve and falls back to the backend's Chinese sentence (#199).
+  const codesOf = (fn) => {
+    try {
+      fn()
+    } catch (e) {
+      return { code: e.code, message: e.message }
+    }
+    throw new Error('expected a rejection')
+  }
+  // A live record to update (earlier checks in this file remove/recycle ids).
+  const live = listBots(dir)[0]
+  assert.ok(live, 'a bot record must exist for the update cases')
+  const liveToken = live.secret.token
+  const cases = [
+    ['E_BOT_LABEL', () => addBot(dir, { label: '', secret: { token: TOKEN_A } })],
+    ['E_BOT_TOKEN', () => addBot(dir, { label: 'x', secret: { token: 'nope' } })],
+    ['E_BOT_TOKEN', () => updateBot(dir, live.id, { secret: { token: '123:short' } })],
+    ['E_BOT_TOKEN_DUPLICATE', () => addBot(dir, { label: 'dup', secret: { token: liveToken } })],
+    ['E_BOT_NOT_FOUND', () => updateBot(dir, 'nope', { label: 'x' })],
+    ['E_BOT_NOT_FOUND', () => removeBot(dir, 'nope')],
+    ['E_BOT_NOT_FOUND', () => allowPeer(dir, 'nope', 'p1')],
+  ]
+  for (const [code, fn] of cases) {
+    const hit = codesOf(fn)
+    assert.equal(hit.code, code, `err.code must be ${code}`)
+    assert.match(hit.message, new RegExp(`^\\[${code}(?::[^\\]]*)?\\] `), `message must start with the [${code}] marker: ${hit.message}`)
+    // The human sentence stays behind the marker: a log or a non-UI caller still
+    // reads something meaningful, and it is still the Chinese pack copy.
+    assert.ok(hit.message.replace(/^\[[^\]]*\] /, '').length > 4, 'the message must keep its human sentence')
+  }
+  // The argument (the bot id) rides along so the locale copy can name it.
+  const missing = codesOf(() => removeBot(dir, 'b-missing'))
+  assert.match(missing.message, /^\[E_BOT_NOT_FOUND:b-missing\] /, missing.message)
 })
 
 rmSync(dir, { recursive: true, force: true })

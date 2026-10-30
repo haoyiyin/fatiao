@@ -32,6 +32,7 @@ import { buildArtifactRows, type ActivityArtifactRow } from './activity/artifact
 import { approvalCopy, type ApprovalCopy } from './activity/approvalCopy'
 import { groupApprovalRows, type ApprovalGroupRow } from './activity/approvalGroups'
 import { rewriteEventCopies, type EventCompleteSimple } from './activity/eventCopy'
+import { appendDiag } from './agent/agentDiag'
 import {
   eventCopyFingerprint,
   findEventCopy,
@@ -274,7 +275,24 @@ export function setEventCompleteFactoryForTests(
 }
 
 /** 单飞：同一时刻最多一次后台改写；连打的调用合并成一次（`ideas/cache.ts` 的队列）。 */
-const eventRewriteQueue = createRegenerationQueue(() => runEventRewrite())
+// 队列自己会吞掉 run() 的异常（「重算失败：旧缓存原样保留」）。#197 要求失败可观测，
+// 所以在这里再包一层：任何**意外**异常也留一行诊断，不会只剩一个静默没有行。
+const eventRewriteQueue = createRegenerationQueue(async () => {
+  const dataRoot = pendingEventRewrite?.dataRoot
+  try {
+    await runEventRewrite()
+  } catch (err) {
+    if (typeof dataRoot === 'string' && dataRoot.trim() !== '') {
+      appendDiag(dataRoot, {
+        phase: 'activity.event_copy',
+        missed: 0,
+        included: 0,
+        items: 0,
+        reason: `threw: ${err instanceof Error ? err.message : String(err)}`,
+      })
+    }
+  }
+})
 
 /** 待改写的那一页（每次排队的调用覆盖它：永远只改**最后一次**请求的那一页）。 */
 let pendingEventRewrite: { dataRoot: string; locale: 'zh' | 'en'; rows: ActivityEventRow[]; facts: EventFact[] } | null =
@@ -301,19 +319,41 @@ function scheduleEventRewrite(
     void eventRewriteQueue.request().catch(() => undefined)
   } catch {
     /* 调度器本身抛（极端情况）⇒ 放弃这一轮，下次调用再排。 */
+    appendDiag(dataRoot, { phase: 'activity.event_copy', missed: rows.length, included: 0, items: 0, reason: 'schedule-failed' })
   }
 }
 
 /**
- * 真正跑一次：一次 `completeSimple`，成功才写缓存 + 推给渲染端。
+ * 真正跑一次：首次 + 最多一次重试（`eventCopy.ts`），成功才写缓存 + 推给渲染端。
  *
  * 写缓存的 items = **这次真的改写成功的那几条**（`result.items`），指纹用同一份
  * `fingerprintOf` 重算 —— 所以下一次读盘能原样命中。
+ *
+ * QA-1029c #197（**让失败可观测**）：本函数以前每一条失败路径都是**静默 return**
+ * （拿不到 job / 没有模型 / 一条都没写成 / 异常被队列吞掉），真机上只能看到
+ * 「行永远不出现」。现在**每条**路径都写一行 `agent/agentDiag.ts#appendDiag`，
+ * phase = `activity.event_copy`，字段固定为 `{ missed, included, items, reason }`：
+ *   - `missed`   = 这一页没被改写的行数；
+ *   - `included` = 最后一次真正送进模型的事件条数（重试会拿更短的输入）；
+ *   - `items`    = 本次改写成、并准备落缓存/推送的条数；
+ *   - `reason`   = 没写成的机器可读原因（`no-rows` / `no-model` / `no-input` /
+ *                  `model-threw` / `empty-response` / `unparseable`；成功为 `null`）。
+ * 诊断行只是证据，**不影响**缓存与推送（appendDiag 自己已经绝不抛）。
  */
 async function runEventRewrite(): Promise<void> {
   const job = pendingEventRewrite
   pendingEventRewrite = null
-  if (!job || job.rows.length === 0 || job.facts.length === 0) return
+
+  /** 一条诊断（phase 固定，四个字段固定；appendDiag 永不抛）。 */
+  const diag = (dataRoot: string | undefined, fields: { missed: number; included: number; items: number; reason: string | null }): void => {
+    if (typeof dataRoot !== 'string' || dataRoot.trim() === '') return
+    appendDiag(dataRoot, { phase: 'activity.event_copy', ...fields })
+  }
+
+  if (!job || job.rows.length === 0 || job.facts.length === 0) {
+    diag(job?.dataRoot, { missed: job?.rows.length ?? 0, included: 0, items: 0, reason: 'no-rows' })
+    return
+  }
 
   let complete: EventCompleteSimple | null = null
   try {
@@ -321,10 +361,34 @@ async function runEventRewrite(): Promise<void> {
   } catch {
     complete = null
   }
-  if (typeof complete !== 'function') return
+  if (typeof complete !== 'function') {
+    // 真机上 #197 最可能的断点之一：没有任何一行日志说明「模型没拿到」。
+    diag(job.dataRoot, { missed: job.rows.length, included: 0, items: 0, reason: 'no-model' })
+    return
+  }
 
-  const result = await rewriteEventCopies(job.rows, job.facts, complete, { locale: job.locale })
-  if (result.items.length === 0) return
+  let result: Awaited<ReturnType<typeof rewriteEventCopies>>
+  try {
+    result = await rewriteEventCopies(job.rows, job.facts, complete, { locale: job.locale })
+  } catch (err) {
+    // `rewriteEventCopies` 自己声称绝不抛；万一抛了（回归），也不能凭空消失。
+    diag(job.dataRoot, {
+      missed: job.rows.length,
+      included: 0,
+      items: 0,
+      reason: `threw: ${err instanceof Error ? err.message : String(err)}`,
+    })
+    return
+  }
+  if (result.items.length === 0) {
+    diag(job.dataRoot, {
+      missed: job.rows.length,
+      included: result.included,
+      items: 0,
+      reason: result.reason ?? 'unparseable',
+    })
+    return
+  }
 
   // 指纹按**原始事实**算（不是改写结果），下一次读盘才会命中同一行。
   const factById = new Map<string, EventFact>()
@@ -347,7 +411,11 @@ async function runEventRewrite(): Promise<void> {
     .filter(
       (it): it is { id: string; title: string; subtitle: string; emoji: string; fingerprint: string } => it !== null,
     )
-  if (items.length === 0) return
+  if (items.length === 0) {
+    // 模型写了东西，但一条都对不上这一页的行（id 漂了）。
+    diag(job.dataRoot, { missed: job.rows.length, included: result.included, items: 0, reason: 'no-row-match' })
+    return
+  }
 
   // 写缓存抛（磁盘满 / 权限）不影响推送：缓存是旁路，下一次会再算一遍。
   try {
@@ -356,14 +424,32 @@ async function runEventRewrite(): Promise<void> {
     /* 缓存写失败：保留旧缓存，推送照发。 */
   }
 
+  // 推送与窗口解耦（spec：push 不该依赖 live window）：窗口不在 = 不推，
+  // 但**缓存已经落盘**，下次 mount 的 `activityUsage` 直接命中 ⇒ `copyReady: true`。
+  // 这一条**不写 reason**：它不是失败，只是「这次没人接」。
+  let pushed = false
   try {
     const win = getMainWindowFn?.()
-    if (!win || win.isDestroyed?.()) return
-    win.webContents.send('activity:events-updated', {
-      items: result.items.map((it) => ({ id: it.id, title: it.title, subtitle: it.subtitle, emoji: it.emoji })),
-    })
+    if (win && !win.isDestroyed?.()) {
+      win.webContents.send('activity:events-updated', {
+        items: result.items.map((it) => ({ id: it.id, title: it.title, subtitle: it.subtitle, emoji: it.emoji })),
+      })
+      pushed = true
+    }
   } catch {
     /* 推送失败（窗口已关）不影响缓存：下一次打开读盘就是新的。 */
+  }
+
+  // 成功也留一行证据（真机上「到底调了几次、送了几条」全靠它）。
+  diag(job.dataRoot, {
+    missed: job.rows.length - items.length,
+    included: result.included,
+    items: items.length,
+    reason: null,
+  })
+  if (!pushed) {
+    // 单独一行（reason 非 null 的另一半语义：行不会**立刻**上屏，但缓存已写）。
+    diag(job.dataRoot, { missed: 0, included: result.included, items: items.length, reason: 'push-skipped-no-window' })
   }
 }
 

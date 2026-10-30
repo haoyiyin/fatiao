@@ -1133,7 +1133,14 @@ check(
     const at = ipcSrc.indexOf("webContents.send('activity:events-updated'")
     if (at < 0) return false
     const before = ipcSrc.slice(0, at)
-    return /if \(result\.items\.length === 0\) return/.test(before) && /upsertEventCopyCache\(/.test(before)
+    // QA-1029c #197: the empty-result early return now carries a diagnostic row
+    // (`appendDiag`) so a failed rewrite stops being silent. Same intent — the
+    // push must sit behind "there are items" — so allow the guarded block form
+    // as well as the bare one-liner.
+    const guarded =
+      /if \(result\.items\.length === 0\) return/.test(before) ||
+      /if \(result\.items\.length === 0\) \{[\s\S]{0,400}?return\b/.test(before)
+    return guarded && /upsertEventCopyCache\(/.test(before)
   })(), ipcSrc.match(/.{0,80}webContents\.send\('activity:events-updated'.{0,80}/)?.[0])
   check(
     '㉑ 主进程 payload 形状 = { items: [{ id, title, subtitle, emoji }] }',

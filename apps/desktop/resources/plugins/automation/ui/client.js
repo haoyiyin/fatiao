@@ -77,6 +77,19 @@ return (ctx) => {
   const utf8enc = (s) => new TextEncoder().encode(s)
   const utf8dec = (b) => (b ? new TextDecoder('utf-8').decode(b) : '')
 
+  // #198: EVERY rejection the page shows shows ITS OWN reason. The pack backend
+  // (backend.js upsertJobOp → upsertPluginJob → cronErrorText) throws the precise
+  // bilingual cause — e.g. 「这个智能体的定时任务已达上限（20 个），先删除一个再新建。」 —
+  // so re-translating it into the generic key here flattened a real, already
+  // localized message into "Save failed". A rejection with no usable message
+  // (null / {} / a non-string / '') still gets the localized generic key, so the
+  // toast can never read blank. ONE shape for every call site below.
+  const rejectionText = (e, fallbackKey) => {
+    const raw = typeof e === 'string' ? e : e && typeof e.message === 'string' ? e.message : ''
+    const reason = raw.trim()
+    return reason || t(fallbackKey)
+  }
+
   const fmtDateTime = (iso) => {
     if (!iso) return ''
     const d = new Date(iso)
@@ -175,8 +188,17 @@ return (ctx) => {
         Promise.resolve()
           .then(() => ctx.host.call('upsertJob', payload))
           .then(() => { setSaving(false); onSaved() })
-          .catch(() => { setSaving(false); message.error(t('plugin.automation.errors.save')) })
-      }).catch(() => {})
+          .catch((e) => { setSaving(false); message.error(rejectionText(e, 'plugin.automation.errors.save')) })
+      // The validator's own rejection: antd answers a FAILED FIELD with
+      // `{ errorFields }`, and those render inline next to the field — a toast
+      // would only repeat them. Anything else (a validator that throws, a broken
+      // form instance) is a real failure with no inline home, so it takes the
+      // same one shape as every other rejection instead of vanishing.
+      }).catch((e) => {
+        if (e && Array.isArray(e.errorFields)) return
+        setSaving(false)
+        message.error(rejectionText(e, 'plugin.automation.errors.save'))
+      })
     }
 
     const item = (props, child) => React.createElement(antd.Form.Item, props, child)
@@ -244,6 +266,8 @@ return (ctx) => {
     const persistOrder = React.useCallback((list) => {
       try {
         const bytes = utf8enc(JSON.stringify(list.map((j) => j.id)))
+        // Best-effort display-order cache: a failure here changes nothing the
+        // user asked for, so no toast (and nothing to localize).
         Promise.resolve(cache.writeCache('rows.json', bytes)).catch(() => {})
       } catch (e) { /* best-effort */ }
     }, [])
@@ -267,9 +291,11 @@ return (ctx) => {
               }
               setJobs(sorted)
             })
+            // Same rule: the cached row order is cosmetic. Falling back to the
+            // server order is the correct outcome, not an error to report.
             .catch(() => setJobs(jobs0))
         })
-        .catch(() => setError(t('plugin.automation.errors.load')))
+        .catch((e) => setError(rejectionText(e, 'plugin.automation.errors.load')))
         .finally(() => setLoading(false))
     }, [])
 
@@ -277,6 +303,8 @@ return (ctx) => {
       load()
       Promise.resolve(typeof api.skillsList === 'function' ? api.skillsList() : Promise.resolve([]))
         .then((r) => setSkills(parseSkills(r)))
+        // The skill list is optional input for a plugin job; an empty picker
+        // must not derail the page with a toast.
         .catch(() => setSkills([]))
     }, [load])
 
@@ -292,7 +320,7 @@ return (ctx) => {
           const next = jobs.map((j) => (j.id === job.id ? Object.assign({}, j, updated || {}, { enabled: checked }) : j))
           setJobs(next); persistOrder(next)
         })
-        .catch(() => message.error(t('plugin.automation.errors.save')))
+        .catch((e) => message.error(rejectionText(e, 'plugin.automation.errors.save')))
     }
     const handleDelete = (job) => {
       ctx.host.call('removeJob', { id: job.id })
@@ -300,7 +328,7 @@ return (ctx) => {
           const next = jobs.filter((j) => j.id !== job.id)
           setJobs(next); persistOrder(next)
         })
-        .catch(() => message.error(t('plugin.automation.errors.save')))
+        .catch((e) => message.error(rejectionText(e, 'plugin.automation.errors.save')))
     }
     const handleRunNow = (job) => {
       ctx.host.call('runJobNow', { id: job.id })
@@ -308,7 +336,7 @@ return (ctx) => {
           message.success(t('plugin.automation.msg.runStarted'))
           window.setTimeout(() => load(), 1200)
         })
-        .catch(() => message.error(t('plugin.automation.errors.run')))
+        .catch((e) => message.error(rejectionText(e, 'plugin.automation.errors.run')))
     }
 
     // Live status while a manual/timed run is in flight: poll while any row is

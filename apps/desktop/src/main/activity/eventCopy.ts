@@ -8,7 +8,10 @@
  *
  * 所以本模块的唯一硬保证是（与 `ideas/rewrite.ts` 同一套形状）：
  *
- *   1. **只调一次** `completeSimple`（不重试、不循环）。
+ *   1. **最多两次** `completeSimple`（首次 + **一次**重试，见下；绝不循环）。
+ *      QA-1029c #197：第一次回了**非空**文本但解析失败 ⇒ 用**更短的输入**
+ *      （首次送进去的前一半事件）再问一次。空响应 / 没有模型 / 首次成功 ⇒ 不重试。
+ *      严格解析器不动：重试只是拿同一份严格校验再赌一次，不是放宽。
  *   2. 输入 **≤ 12000 字符**（超了按事件顺序截，截掉的事件保留模板）。
  *   3. 期望输出 **JSON 数组**；**任何**不合规（解析失败 / 条数不对 / id 顺序不对 /
  *      title 空 / title 里写 `N 次请求` / subtitle 只是一句裸计数 / emoji 缺失或为空）
@@ -198,7 +201,38 @@ function parseEventCopyOutput(text: string, included: EventCopyInputItem[]): Eve
 export interface EventCopyResult {
   rows: ActivityEventRow[]
   items: EventCopyText[]
+  /**
+   * 这一轮为什么没写成（QA-1029c #197：让失败可观测）。
+   * `null` = 至少有一行改写成功（`items.length > 0`）。
+   */
+  reason: EventCopyMissReason
+  /** 真正打出去的 `completeSimple` 次数（0 / 1 / 2；硬上限 2）。 */
+  attempts: number
+  /** 最后一次送进模型的事件数（重试会拿更短的输入，所以最后一次才是关键数字）。 */
+  included: number
+  /** 这一页里没被改写的行数（= rows.length - items.length）。 */
+  missed: number
 }
+
+/**
+ * 失败原因（枚举式，进 `agent-diag.jsonl` 的 `reason` 字段）。
+ * 每一种都对应 `runEventRewrite` 里一条**不同**的静默 return —— 把「到底是哪一步
+ * 没成」变成可查的证据，而不是又一次“行没出来”。
+ */
+export type EventCopyMissReason =
+  | null
+  /** 没有行（空页）。 */
+  | 'no-rows'
+  /** 拿不到 completeSimple（没配模型 / 工厂回 null / 不是函数）。 */
+  | 'no-model'
+  /** facts 一条都进不了预算（没有可送的素材）。 */
+  | 'no-input'
+  /** `completeSimple` 抛了（网络 / 额度 / provider 502）。 */
+  | 'model-threw'
+  /** 模型回了空文本（或没回 text）。 */
+  | 'empty-response'
+  /** 回了非空文本但严格解析器整批拒收（重试也拒）。 */
+  | 'unparseable'
 
 /** 深拷贝一行（模板行原样返回时用；调用方拿到的对象不许共享引用）。 */
 function copyRow(row: ActivityEventRow): ActivityEventRow {
@@ -220,7 +254,7 @@ function copyRow(row: ActivityEventRow): ActivityEventRow {
 }
 
 /**
- * 一次 LLM 调用改写事件行文案。
+ * 一次 LLM 调用（首次 + **最多一次**重试）改写事件行文案。
  *
  * 返回**永远**是整页行（长度 = `rows.length`，顺序不变）：
  *  - 全部事件都在预算内且模型输出合规 ⇒ summary/subtitle/emoji 用模型给的，`copyReady: true`；
@@ -229,6 +263,12 @@ function copyRow(row: ActivityEventRow): ActivityEventRow {
  *
  * #177 addendum：模板行是 `copyReady: false`（渲染端不画）；`items` 只包含真正改写
  * 成功的 id，调用方据此把行覆成 `copyReady: true`。
+ *
+ * QA-1029c #197 重试闸门（严格解析器**不**放宽，只是多给一次机会）：
+ *  - 只有「回了**非空**文本 + 首次解析整批拒收」才重试；
+ *  - 重试只有 **1 次**，且输入**更短**（首次送进去的事件取前一半，至少 1 条）；
+ *  - 没有更短的输入（首次只送了 1 条）⇒ 不重试（同样的输入只会在同一个地方再拒绝一次）；
+ *  - 空响应 / 抛异常 / 没有模型 ⇒ 不重试。
  *
  * 绝不抛：completeSimple 抛异常 / 返回空 / 不是函数 ⇒ 整批原样退回。
  */
@@ -239,25 +279,54 @@ export async function rewriteEventCopies(
   opts: { locale?: string } = {},
 ): Promise<EventCopyResult> {
   const list = Array.isArray(rows) ? rows : []
-  const fallback = (): EventCopyResult => ({ rows: list.map(copyRow), items: [] })
-  if (list.length === 0) return { rows: [], items: [] }
-  if (typeof completeSimple !== 'function') return fallback()
+  const fallback = (reason: EventCopyMissReason, attempts: number, included: number): EventCopyResult => ({
+    rows: list.map(copyRow),
+    items: [],
+    reason,
+    attempts,
+    included,
+    missed: list.length,
+  })
+  if (list.length === 0) return { rows: [], items: [], reason: 'no-rows', attempts: 0, included: 0, missed: 0 }
+  if (typeof completeSimple !== 'function') return fallback('no-model', 0, 0)
 
-  const { text, included } = buildEventCopyInput(Array.isArray(facts) ? facts : [])
-  if (included.length === 0 || !text) return fallback()
+  const built = buildEventCopyInput(Array.isArray(facts) ? facts : [])
+  if (built.included.length === 0 || !built.text) return fallback('no-input', 0, 0)
 
-  let response: { text?: string } | string | null | undefined
-  try {
-    response = await completeSimple(buildEventCopyPrompt(opts.locale ?? 'zh'), [
-      { role: 'user', content: text, timestamp: Date.now() },
-    ])
-  } catch {
-    return fallback()
+  const systemPrompt = buildEventCopyPrompt(opts.locale ?? 'zh')
+  let attempts = 0
+
+  /** 打一次；返回 { text, threw }（空串 = 模型没给文本）。 */
+  const ask = async (userText: string): Promise<{ text: string; threw: boolean }> => {
+    attempts += 1
+    let response: { text?: string } | string | null | undefined
+    try {
+      response = await completeSimple(systemPrompt, [{ role: 'user', content: userText, timestamp: Date.now() }])
+    } catch {
+      return { text: '', threw: true }
+    }
+    const outText = typeof response === 'string' ? response : response?.text
+    return { text: typeof outText === 'string' ? outText : '', threw: false }
   }
 
-  const outText = typeof response === 'string' ? response : response?.text
-  const parsed = parseEventCopyOutput(typeof outText === 'string' ? outText : '', included)
-  if (!parsed) return fallback()
+  // ── 首次：整页输入 ──
+  const first = await ask(built.text)
+  if (first.threw) return fallback('model-threw', attempts, built.included.length)
+  if (!first.text.trim()) return fallback('empty-response', attempts, built.included.length)
+
+  let parsed = parseEventCopyOutput(first.text, built.included)
+  let accepted: EventCopyInputItem[] = built.included
+
+  // ── 唯一那次重试：非空文本 + 整批拒收 + 有更短的输入 ──
+  if (!parsed && built.included.length >= 2) {
+    accepted = built.included.slice(0, Math.max(1, Math.floor(built.included.length / 2)))
+    const retry = await ask(JSON.stringify(accepted))
+    if (retry.threw) return fallback('model-threw', attempts, accepted.length)
+    if (!retry.text.trim()) return fallback('empty-response', attempts, accepted.length)
+    parsed = parseEventCopyOutput(retry.text, accepted)
+  }
+
+  if (!parsed) return fallback('unparseable', attempts, accepted.length)
 
   const byId = new Map<string, EventCopyText>()
   for (const p of parsed) byId.set(p.id, p)
@@ -273,5 +342,12 @@ export async function rewriteEventCopies(
     outRows.push({ ...base, summary: rewritten.title, subtitle: rewritten.subtitle, emoji: rewritten.emoji, copyReady: true })
     items.push({ id: base.id, title: rewritten.title, subtitle: rewritten.subtitle, emoji: rewritten.emoji })
   }
-  return { rows: outRows, items }
+  return {
+    rows: outRows,
+    items,
+    reason: items.length > 0 ? null : 'unparseable',
+    attempts,
+    included: accepted.length,
+    missed: list.length - items.length,
+  }
 }

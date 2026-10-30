@@ -192,12 +192,22 @@ function packBodyMatches(srcDir: string, destDir: string): boolean | null {
     const srcPath = join(srcDir, rel)
     const destPath = join(destDir, rel)
     let srcSize: number
-    let destSize: number
     try {
       srcSize = statSync(srcPath).size
+    } catch {
+      // The BUNDLE side is unreadable — we genuinely cannot tell.
+      return null
+    }
+    let destSize: number
+    try {
       destSize = statSync(destPath).size
     } catch {
-      return null
+      // QA-1029c: the installed copy is MISSING a file the bundle has. That is a
+      // definite difference, not "cannot tell": returning null here made
+      // `bundledShouldRefresh` skip the refresh, so a pack fix that also ADDED a
+      // file (e.g. `automation` gaining `uiSaveError.selfcheck.mjs`) never reached
+      // any existing install while a fresh one got it — the fix shipped dead.
+      return false
     }
     if (srcSize !== destSize) return false
     const a = fileDigest(srcPath, srcSize)
