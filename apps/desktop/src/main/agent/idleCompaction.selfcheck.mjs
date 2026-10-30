@@ -403,10 +403,30 @@ check('j5 the module carries no user-visible copy', !/kind: 'error'/.test(src) &
 check('k1 no unhandled rejection escaped any pass', unhandled === 0)
 
 // `whenIdleCompactionSettled` is what a seat awaits after aborting an in-flight
-// pass; with no pass it must resolve at once (a seat must never hang on it).
+// pass; with no pass it must resolve at once (a seat must never hang on it), and
+// with a pass that never settles it must still resolve — capped, because pi's
+// summarisation has no timeout of its own and an uncapped wait would freeze the
+// composer on every later send.
 {
   const settled = await whenIdleCompactionSettled('no-such-key')
   check('l1 resolves immediately when no pass is in flight', settled === undefined)
+
+  let release
+  const stuck = {
+    isStreaming: false,
+    pendingMessageCount: 0,
+    isCompacting: false,
+    getContextUsage: () => ({ tokens: 190000, contextWindow: 192000, percent: 99 }),
+    compact: () => new Promise((r) => { release = r }),
+  }
+  armIdleCompaction('l-stuck', { getSession: () => stuck, isRunning: () => false, delayMs: 10 })
+  await new Promise((r) => setTimeout(r, 80))
+  const t0 = Date.now()
+  await whenIdleCompactionSettled('l-stuck', 120)
+  const waited = Date.now() - t0
+  check('l2 a pass that never settles is capped, not awaited forever', waited >= 100 && waited < 2000)
+  release()
+  await whenIdleCompactionSettled('l-stuck')
 }
 
 console.log(

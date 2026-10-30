@@ -323,20 +323,52 @@ export function idleCompactionArmed(key: string): boolean {
 }
 
 /**
- * Resolves when the idle pass for `key` has fully unwound (immediately when none
- * is running). MUST be awaited by a seat that aborted an in-flight pass before
- * sending: `session.abortCompaction()` returns before pi's `compact()` reaches
- * its `finally`, and pi keeps its own agent subscription DETACHED for that whole
- * window (`compact()` → `_disconnectFromAgent()`), so a prompt sent inside it
- * loses every event — including the transcript write. Never rejects.
+ * Cap on how long a seat will wait for an aborted pass to unwind.
+ *
+ * The wait exists so a prompt does not land inside pi's
+ * `compact()`-disconnected window, but it must never become a hang: pi's
+ * summarisation request has no timeout of its own, so a stuck summary would
+ * otherwise block every send on that session forever — the exact opposite of
+ * rung 2. 5 s is far longer than a cancelled fetch takes to unwind (measured:
+ * sub-10 ms) and short enough that a pathological pass still degrades into one
+ * dropped turn instead of a frozen composer.
  */
-export function whenIdleCompactionSettled(key: string): Promise<void> {
+export const IDLE_COMPACT_UNWIND_CAP_MS = 5_000
+
+/**
+ * Resolves when the idle pass for `key` has fully unwound. MUST be awaited by a
+ * seat that aborted an in-flight pass before sending: `session.abortCompaction()`
+ * returns before pi's `compact()` reaches its `finally`, and pi keeps its own
+ * agent subscription DETACHED for that whole window (`compact()` →
+ * `_disconnectFromAgent()`), so a prompt sent inside it loses every event —
+ * including the transcript write.
+ *
+ * Bounded by `capMs` (default `IDLE_COMPACT_UNWIND_CAP_MS`) and never rejects, so
+ * a pass that refuses to settle can only cost this one send, never the UI. With
+ * no pass in flight it resolves immediately, so the normal path costs nothing.
+ */
+export function whenIdleCompactionSettled(
+  key: string,
+  capMs: number = IDLE_COMPACT_UNWIND_CAP_MS,
+): Promise<void> {
   const pass = inFlightPasses.get(key)
   if (pass === undefined) return Promise.resolve()
-  return pass.then(
+  const settled = pass.then(
     () => undefined,
     () => undefined,
   )
+  const cap = finiteNumber(capMs)
+  if (cap === null || cap <= 0) return settled
+  return new Promise<void>((resolve) => {
+    // NOT unref'd: an unref'd timer lets the loop drain and the awaiting seat then
+    // never resumes. The wait is bounded by `cap` anyway, so it cannot hold the
+    // process longer than that.
+    const timer = setTimeout(resolve, cap)
+    void settled.then(() => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
 }
 
 /**
