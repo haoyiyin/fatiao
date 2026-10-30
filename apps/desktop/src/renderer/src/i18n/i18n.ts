@@ -238,6 +238,9 @@ export type MessageKey =
   | 'chat.failed'
   | 'chat.unknownError'
   | 'chat.sessionStartedAt'
+  | 'chat.gapDivider.today'
+  | 'chat.gapDivider.yesterday'
+  | 'chat.gapDivider.older'
   | 'chat.notice.modelSwitched'
   | 'chat.notice.outputTruncated'
   | 'chat.err.E_NO_CREDENTIALS'
@@ -757,6 +760,11 @@ const zh: Record<MessageKey, string> = {
   // 会话首行的时间戳（侧栏行不再显示时间）。{date} 是本地化的短日期，{time} 是 24/12
   // 小时制的本地化时间；中文里两者直接相邻，英文用 `at` 连起来（Oct 16 at 20:04）。
   'chat.sessionStartedAt': '{date} {time}',
+  // 消息之间的时间分隔线（间隔 ≥ 15 分钟才出现）。今天只显示时间，昨天加「昨天」，
+  // 更早的日期显示短日期（跨年时带年份）。{date} / {time} 与上面的会话首行同一套本地化。
+  'chat.gapDivider.today': '{time}',
+  'chat.gapDivider.yesterday': '昨天 {time}',
+  'chat.gapDivider.older': '{date} {time}',
   // One neutral line after a silent model fallback (the user's model could not
   // hold even the smallest request). No model name, no window, no jargon —
   // `MODEL_SWITCHED_NOTICE_KEY` in main emits the KEY, the renderer resolves it.
@@ -1277,6 +1285,12 @@ const en: Record<MessageKey, string> = {
   'chat.failed': 'Failed',
   'chat.unknownError': 'Unknown error',
   'chat.sessionStartedAt': '{date} at {time}',
+  // Divider between messages when a significant gap passed (≥ 15 min). Today
+  // shows the time only, yesterday is labelled, older messages show the short
+  // date (with the year only when it differs).
+  'chat.gapDivider.today': '{time}',
+  'chat.gapDivider.yesterday': 'Yesterday {time}',
+  'chat.gapDivider.older': '{date} at {time}',
   // One neutral line after a silent model fallback. No model name, no window,
   // no jargon (see MODEL_SWITCHED_NOTICE_KEY in main).
   'chat.notice.modelSwitched': 'This turn had a lot of content, so it was completed with a different model.',

@@ -9,6 +9,8 @@ import { t } from '../i18n/i18n'
 import { HeroHeatmap } from './HeroHeatmap'
 import MessageBubble from './MessageBubble'
 import { isRetryableErrorRow, retryTargetText } from './errorRetry'
+// #203：时间间隔分隔条（纯函数，固定 now 在 selfcheck 里跑）。
+import { shouldShowGap, gapDividerParts, gapDividerAbsolute } from './gapTimestamps'
 import { isNearBottom } from './stickToBottom'
 import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
@@ -53,6 +55,17 @@ const SESSION_STARTED_STYLE: CSSProperties = {
   margin: '8px 0 4px',
 }
 
+/**
+ * #203：分隔条文案 —— 片段由纯函数 `gapDividerParts` 给，措辞全部走 i18n
+ * （chat.gapDivider.today / .yesterday / .older），这里不写死任何英文。
+ */
+function gapDividerCopy(ts: number, now: number, locale: string): string {
+  const parts = gapDividerParts(ts, now, locale)
+  if (parts.kind === 'time') return t(locale, 'chat.gapDivider.today', { time: parts.time })
+  if (parts.kind === 'yesterday') return t(locale, 'chat.gapDivider.yesterday', { time: parts.time })
+  return t(locale, 'chat.gapDivider.older', { date: parts.date, time: parts.time })
+}
+
 export default function MessageList({
   onSend,
   session,
@@ -75,6 +88,8 @@ export default function MessageList({
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
+  // #203：一次 render 只读一次钟 —— 同一屏里所有分隔条对「今天 / 昨天」的判断一致。
+  const now = Date.now()
   const active =
     session ?? store.sessions.find((s) => s.id === store.activeSessionId) ?? null
   const isPreview = session != null
@@ -396,6 +411,22 @@ export default function MessageList({
               .slice(0, i)
               .findLast((prev) => prev.role !== 'tool-call')?.role === 'assistant'
           return (
+          // #203：分隔条与消息是兄弟节点，外面这层 Fragment 只为了把 key 挂到
+          // 数组项上（map 返回的元素必须有 key），里面的 Fragment 保持原样。
+          <React.Fragment key={`${m.id}-gap`}>
+          {/* #203：隔了很久（>= GAP_DIVIDER_MS）才插一条居中时间条；第一条永远不插。
+              prev 取 paintMessages 的上一行 —— 那是用户真正看到的上一行
+              （tool-call 行已经折进所属 assistant）。 */}
+          {i > 0 && shouldShowGap(paintMessages[i - 1].createdAt, m.createdAt) && (
+            <div
+              className="ft-gap-divider"
+              role="separator"
+              style={SESSION_STARTED_STYLE}
+              title={gapDividerAbsolute(m.createdAt, locale)}
+            >
+              {gapDividerCopy(m.createdAt, now, locale)}
+            </div>
+          )}
           <React.Fragment key={m.id}>
             {m.role === 'tool-call' ? (
               <ToolCallRow message={m} />
@@ -451,6 +482,7 @@ export default function MessageList({
               </div>
             )}
         </React.Fragment>
+          </React.Fragment>
       )})}
       {showPending && (
         <div
