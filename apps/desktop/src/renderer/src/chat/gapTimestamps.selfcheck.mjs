@@ -38,6 +38,7 @@ import {
   gapDividerAbsolute,
   gapDividerParts,
   shouldShowGap,
+  shouldShowGapBetween,
 } from './gapTimestamps.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -303,24 +304,24 @@ const OLDER_PREV_YEAR = new Date(2025, 11, 30, 22, 0, 0, 0).getTime()
     `divider=${dividerAt} fragment=${fragAt}`,
   )
   // (b) 守卫表达式：抠出来在假 i 上求值（先按放宽的形状抠，行为断言才能抓住 `i >= 0`）
-  const guardLoose = msgList.match(/i\s*>=\s*0 && shouldShowGap\(paintMessages\[i - 1\]\.createdAt, m\.createdAt\)/)
-  const guardExact = msgList.match(/i > 0 && shouldShowGap\(paintMessages\[i - 1\]\.createdAt, m\.createdAt\)/)
-  check('⑪(b) 守卫是 `i > 0 && shouldShowGap(paintMessages[i - 1].createdAt, m.createdAt)`', guardExact != null, (msgList.match(/i >=? 0 &&[\s\S]{0,90}/) ?? [''])[0].replace(/\s+/g, ' '))
+  const guardLoose = msgList.match(/i\s*>=\s*0 && shouldShowGapBetween\(prevRealMessage\[i\], m\)/)
+  const guardExact = msgList.match(/i > 0 && shouldShowGapBetween\(prevRealMessage\[i\], m\)/)
+  check('⑪(b) 守卫是 `i > 0 && shouldShowGapBetween(prevRealMessage[i], m)`', guardExact != null, (msgList.match(/i >=? 0 &&[\s\S]{0,90}/) ?? [''])[0].replace(/\s+/g, ' '))
   const guardMatch = guardLoose ?? guardExact
   if (guardMatch) {
     const big = 60 * 60 * 1000
-    const evalGuard = Function('i', 'paintMessages', 'm', 'shouldShowGap', `return (${guardMatch[0]})`)
+    const evalGuard = Function('i', 'prevRealMessage', 'm', 'shouldShowGapBetween', `return (${guardMatch[0]})`)
     // 上一行是真实时间戳（0 本来就会被 shouldShowGap 否掉，不是本条的对照组）。
     // 数组用 Proxy 兜住 i-1 === -1：守卫被放宽成 `i >= 0` 时不该在这里崩，
     // 而要如实返回 true，让 ⑪(e) 的第一条红出来。
-    const row = (ts) => ({ createdAt: ts })
+    const row = (ts) => ({ createdAt: ts, role: 'user' })
     const rows = new Proxy([row(1 * big), row(3 * big)], {
       get: (t, k) => (typeof k === 'string' && /^-?\d+$/.test(k) ? row(1 * big) : t[k]),
     })
     const cur = row(5 * big)
-    check('⑪(e) i === 0 时守卫为假（第一条永远不画）', evalGuard(0, rows, cur, shouldShowGap) === false, String(evalGuard(0, rows, cur, shouldShowGap)))
-    check('⑪(e) i === 1 且间隔够久时守卫为真', evalGuard(1, rows, cur, shouldShowGap) === true, String(evalGuard(1, rows, cur, shouldShowGap)))
-    check('⑪(e) 源码里没有 `i >= 0 && shouldShowGap` 这种放宽的守卫', !/i >= 0 && shouldShowGap/.test(msgList), 'loosened guard')
+    check('⑪(e) i === 0 时守卫为假（第一条永远不画）', evalGuard(0, rows, cur, shouldShowGapBetween) === false, String(evalGuard(0, rows, cur, shouldShowGapBetween)))
+    check('⑪(e) i === 1 且间隔够久时守卫为真', evalGuard(1, rows, cur, shouldShowGapBetween) === true, String(evalGuard(1, rows, cur, shouldShowGapBetween)))
+    check('⑪(e) 源码里没有 `i >= 0 && …` 这种放宽的守卫', !/i >= 0 &&/.test(msgList), 'loosened guard')
   }
   // (c) 类名 + a11y
   check('⑪(c) className="ft-gap-divider"', msgList.includes('className="ft-gap-divider"'), 'missing class')
@@ -347,6 +348,40 @@ const OLDER_PREV_YEAR = new Date(2025, 11, 30, 22, 0, 0, 0).getTime()
   check('⑪(f) 组件体里没有第二处用来画分隔条的钟', clocks.length - (msgList.match(/const now = Date\.now\(\)/g) ?? []).length <= 1, `Date.now() count=${clocks.length}（插件卡片 id 兜底那处是既有代码）`)
   // 纯模块被真正接线（不是写完就放着）
   check('⑪ 从 ./gapTimestamps 引入 shouldShowGap / gapDividerParts', /import \{[^}]*shouldShowGap[^}]*\} from '\.\/gapTimestamps'/.test(msgList) && /import \{[^}]*gapDividerParts[^}]*\} from '\.\/gapTimestamps'/.test(msgList), (msgList.match(/from '\.\/gapTimestamps'/) ?? [''])[0])
+}
+
+// ── ⑫ 真实列表上下文：工具行 / 同一轮对话里不许插分隔条 ──────────────────────
+// win-arm64 真机复现：一次 assistant 轮次里 terminal 工具跑了 40 分钟，分隔条被插到
+// 两个工具行中间（用户看到「同一句话中间冒出一个时间」）。判 gap 必须跳过工具行，
+// 并且同一 turnId / runId 的行之间永远不画。真实消息之间的长间隔仍按 #203 画。
+{
+  const HOUR = 60 * 60 * 1000
+  const u = (ts, extra = {}) => ({ createdAt: ts, role: 'user', ...extra })
+  const a = (ts, extra = {}) => ({ createdAt: ts, role: 'assistant', ...extra })
+  const tool = (ts, extra = {}) => ({ createdAt: ts, role: 'tool-call', ...extra })
+
+  check('⑫ 普通两行隔够久 -> 画', shouldShowGapBetween(u(0 + 1 * HOUR), u(0 + 3 * HOUR)) === true, 'plain rows')
+  check('⑫ 隔得不够久 -> 不画（阈值没被放宽）', shouldShowGapBetween(u(1 * HOUR), u(1 * HOUR + 60000)) === false, 'below threshold')
+  check('⑫ 上一行是工具行 -> 不画（工具跑得久不算间隔）', shouldShowGapBetween(tool(1 * HOUR), a(3 * HOUR)) === false, 'prev tool')
+  check('⑫ 当前行是工具行 -> 不画', shouldShowGapBetween(a(1 * HOUR), tool(3 * HOUR)) === false, 'cur tool')
+  check('⑫ 真实消息之间的长间隔 -> 画（含 assistant 回答前，#203 验收）', shouldShowGapBetween(u(1 * HOUR), a(3 * HOUR)) === true, 'user -> assistant')
+  check('⑫ 连续两个 assistant 气泡（同轮被工具打断）-> 不画', shouldShowGapBetween(a(1 * HOUR), a(3 * HOUR)) === false, 'assistant -> assistant')
+  check('⑫ 同一 turnId -> 不画', shouldShowGapBetween(a(1 * HOUR, { turnId: 't1' }), u(3 * HOUR, { turnId: 't1' })) === false, 'same turn')
+  check('⑫ 同一 runId -> 不画', shouldShowGapBetween(a(1 * HOUR, { runId: 'r1' }), u(3 * HOUR, { runId: 'r1' })) === false, 'same run')
+  check('⑫ 不同 turnId -> 仍然按时间画', shouldShowGapBetween(a(1 * HOUR, { turnId: 't1' }), u(3 * HOUR, { turnId: 't2' })) === true, 'different turns')
+  check('⑫ 缺行（null / undefined）-> 不画', shouldShowGapBetween(null, u(3 * HOUR)) === false && shouldShowGapBetween(u(1 * HOUR), undefined) === false, 'missing rows')
+  check('⑫ 空 turnId / runId 不算同一轮', shouldShowGapBetween(u(1 * HOUR, { turnId: '' }), u(3 * HOUR, { turnId: '' })) === true, 'empty ids')
+  // MessageList 必须真的用上这一层（不能只在自检里成立）
+  check(
+    '⑫ MessageList 用 shouldShowGapBetween(prevRealMessage[i], m)',
+    /shouldShowGapBetween\(prevRealMessage\[i\], m\)/.test(msgList),
+    (msgList.match(/shouldShowGapBetween\([^)]{0,40}\)/) ?? [''])[0],
+  )
+  check(
+    '⑫ MessageList 的 prevRealMessage 跳过 tool-call 行',
+    /role !== 'tool-call'/.test(msgList) && /prevRealMessage/.test(msgList),
+    'prevRealMessage build',
+  )
 }
 
 console.log(`\nchat/gapTimestamps.selfcheck: ${passed} ok, ${failed} failed`)

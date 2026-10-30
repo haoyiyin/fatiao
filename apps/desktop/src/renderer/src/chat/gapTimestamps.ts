@@ -74,3 +74,45 @@ export function gapDividerParts(ts: number, now: number, locale: string): GapDiv
 export function gapDividerAbsolute(ts: number, locale: string): string {
   return new Date(ts).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
 }
+
+/** 判 gap 需要的最小行结构（Message 天然满足）。 */
+export interface GapRow {
+  createdAt: number
+  role: string
+  turnId?: string | null
+  runId?: string | null
+}
+
+/** 工具调用行不是「消息」：一次工具可以跑很久，不能据此画分隔条。 */
+function isToolRow(row: GapRow): boolean {
+  return row.role === 'tool-call'
+}
+
+/** 同一轮对话（同 turnId 或同 runId）内的行不画分隔条 —— 那只说明工具跑得久。 */
+export function sameTurn(a: GapRow, b: GapRow): boolean {
+  if (a.turnId && b.turnId && a.turnId === b.turnId) return true
+  if (a.runId && b.runId && a.runId === b.runId) return true
+  return false
+}
+
+/**
+ * 真实列表里的判定。
+ *
+ * 分隔条画在**真实消息**之前，间隔从上一条真实消息量起：
+ *   · 工具行不是消息（一次 terminal 就能跑几十分钟，win-arm64 / mac 真机都复现过时间条
+ *     插在同一轮的两个工具行中间），所以工具行既不当锚点，也不在它前面画；
+ *   · 同一轮对话（同 turnId / 同 runId）内不画 —— 那只说明工具跑得久；
+ *   · 其余按 #203 的验收来：间隔够久就在下一条消息（user 或 assistant）之前画。
+ *
+ * 从前一「展示行」量间隔会在同轮中间漏出时间条，因为工具行会插进 user 与 assistant 之间；
+ * 按真实消息量、并跳过工具行，历史回放（可能没有 turnId / runId）也不会退化。
+ */
+export function shouldShowGapBetween(prev: GapRow | null | undefined, cur: GapRow | null | undefined): boolean {
+  if (!prev || !cur) return false
+  if (isToolRow(cur) || isToolRow(prev)) return false
+  if (sameTurn(prev, cur)) return false
+  // 同一轮的回答可能被工具打断成好几个气泡；历史回放没有 turnId / runId 时，
+  // 靠「连续两个 assistant 气泡属于同一段」兜住，免得一轮里连插几条时间。
+  if (prev.role === 'assistant' && cur.role === 'assistant') return false
+  return shouldShowGap(prev.createdAt, cur.createdAt)
+}

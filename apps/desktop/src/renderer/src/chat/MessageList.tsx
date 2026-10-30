@@ -10,7 +10,7 @@ import { HeroHeatmap } from './HeroHeatmap'
 import MessageBubble from './MessageBubble'
 import { isRetryableErrorRow, retryTargetText } from './errorRetry'
 // #203：时间间隔分隔条（纯函数，固定 now 在 selfcheck 里跑）。
-import { shouldShowGap, gapDividerParts, gapDividerAbsolute } from './gapTimestamps'
+import { shouldShowGapBetween, gapDividerParts, gapDividerAbsolute } from './gapTimestamps'
 import { isNearBottom } from './stickToBottom'
 import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
@@ -282,6 +282,16 @@ export default function MessageList({
   }
   const paintMessages = displayMessages.filter((m) => !nestedToolIds.has(m.id))
   const lastAssistantDisplayIdx = paintMessages.findLastIndex((m) => m.role === 'assistant')
+  // #203：每行的「上一条真实消息」—— 工具行被跳过。一次工具能跑几十分钟，
+  // 用它当分隔条锚点会在同一轮对话中间插时间条（win-arm64 真机复现）。
+  const prevRealMessage: ((typeof paintMessages)[number] | null)[] = []
+  {
+    let last: (typeof paintMessages)[number] | null = null
+    for (const m of paintMessages) {
+      prevRealMessage.push(last)
+      if (m.role !== 'tool-call') last = m
+    }
+  }
 
   // F4 pagination: scroll-top → load older page via window.__fatiaoLoadOlder, keep scroll position
   const loadingOlderRef = useRef(false)
@@ -417,7 +427,7 @@ export default function MessageList({
           {/* #203：隔了很久（>= GAP_DIVIDER_MS）才插一条居中时间条；第一条永远不插。
               prev 取 paintMessages 的上一行 —— 那是用户真正看到的上一行
               （tool-call 行已经折进所属 assistant）。 */}
-          {i > 0 && shouldShowGap(paintMessages[i - 1].createdAt, m.createdAt) && (
+          {i > 0 && shouldShowGapBetween(prevRealMessage[i], m) && (
             <div
               className="ft-gap-divider"
               role="separator"
