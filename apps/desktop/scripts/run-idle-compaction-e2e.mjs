@@ -156,9 +156,10 @@ async function main() {
   // `workerHost` → the sandbox spawn path, i.e. far more of the main bundle than
   // `agentTransportE2e` does; a missed `.node` package is a bundling error, not a
   // test failure.
-  const esbuild = await import(join(repoRoot, 'node_modules/esbuild/lib/main.js')).then(
-    (m) => m.default ?? m,
-  )
+  // `createRequire` (not dynamic `import()`): a bare Windows path is not a valid
+  // ESM specifier (`ERR_UNSUPPORTED_ESM_URL_SCHEME` for `c:\…`), and esbuild's
+  // entry is CJS anyway.
+  const esbuild = createRequire(import.meta.url)(join(repoRoot, 'node_modules/esbuild')).default
   await esbuild.build({
     absWorkingDir: desktopRoot,
     entryPoints: [`src/main/${ENTRY_NAME}.ts`],
