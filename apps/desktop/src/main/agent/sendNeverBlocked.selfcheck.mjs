@@ -100,26 +100,11 @@ const types = stripComments(rawTypes)
 
 let checks = 0
 let failed = 0
-/** Run a sync assertion. */
+/** Run one assertion. */
 function check(name, fn) {
   checks++
   try {
     fn()
-    console.log(`ok   ${name}`)
-  } catch (e) {
-    failed++
-    console.error(`FAIL ${name}: ${e.message}`)
-  }
-}
-/**
- * Run an async assertion. `await`ed by the caller so a rejected promise can never
- * be mistaken for a pass (the sync `check` would swallow it as an unhandled
- * rejection and still print the summary line).
- */
-async function acheck(name, fn) {
-  checks++
-  try {
-    await fn()
     console.log(`ok   ${name}`)
   } catch (e) {
     failed++
