@@ -28,7 +28,7 @@ import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridge
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc, isTrustedSender } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
-import { setArtifactDataRoot } from './artifact/store'
+import { setArtifactDataRoot, sweepOrphanArtifactBlobs } from './artifact/store'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
 import { migrateAgentLayoutIfNeeded } from './agent/agentPaths'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
@@ -771,6 +771,14 @@ function bootstrap(): void {
     migrateAuthJsonToEncryptedSafe(dataRoot)
     setSettingsDataRoot(dataRoot)
     setArtifactDataRoot(dataRoot)
+    // #200: blob files with no index row (a crashed import, or an ingest that lost
+    // the race with a session delete) are invisible to every delete path, so they
+    // are swept once at boot. Nothing can be in flight here.
+    try {
+      sweepOrphanArtifactBlobs(0)
+    } catch {
+      /* hygiene only — never blocks startup */
+    }
     const droppedGhostIds = setSessionsDataRoot(dataRoot)
     // Sandbox fallback base: the folder a session's artifacts move to when the
     // sandbox cannot be given write access to the session folder. It MUST be

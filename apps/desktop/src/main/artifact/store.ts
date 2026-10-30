@@ -565,6 +565,51 @@ export function deleteArtifactsBySession(sessionId: string): Promise<number> {
 }
 
 /**
+ * Remove artifact blob files whose id is NOT in the index (QA-1029c #200).
+ *
+ * `deleteArtifactsBySession` walks the INDEX, so a blob written by an ingest that
+ * lost the race with the session delete — the `file` card copies its bytes to
+ * `<id>.pdf` BEFORE anything writes the index row — is invisible to that loop and
+ * survives on disk with nothing pointing at it. Same for the aftermath of a crash
+ * between the copy and `saveArtifact`. Nothing in the UI can ever delete such a
+ * file, so it leaks for the life of the data root.
+ *
+ * `minAgeMs` protects a concurrent import's not-yet-indexed blob: at boot nothing
+ * can be in flight, so 0 is correct there; after a delete a short grace window is.
+ * A held file (Windows AV / cloud sync) is simply retried on the next pass.
+ */
+export function sweepOrphanArtifactBlobs(minAgeMs = 0, now: number = Date.now()): number {
+  let dir: string
+  try {
+    dir = artifactsDir()
+  } catch {
+    return 0
+  }
+  if (!existsSync(dir)) return 0
+  const live = new Set(loadIndex().items.map((it) => it.id))
+  let removed = 0
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const name = ent.name
+    // `index.json` itself and the atomic-write temps (`.index.json.<pid>.<n>.tmp`).
+    if (name === 'index.json' || name.startsWith('.')) continue
+    // Artifact ids are `<prefix><base36>_<hex>_<n>` — never a dot — so the id is
+    // everything before the first dot (`<id>.json`, `<id>.pdf`, `<id>.media`, …).
+    const dot = name.indexOf('.')
+    const id = dot < 0 ? name : name.slice(0, dot)
+    if (live.has(id)) continue
+    try {
+      const fp = join(dir, name)
+      if (minAgeMs > 0 && now - statSync(fp).mtimeMs < minAgeMs) continue
+      rmSync(fp, { recursive: true, force: true })
+      removed++
+    } catch {
+      // held by another process — next pass
+    }
+  }
+  return removed
+}
+
+/**
  * Second half of `session:deleteDir`: drop every artifact card the session owned and fold the count
  * into the folder-delete result.
  *
@@ -577,6 +622,14 @@ export async function deleteSessionAssets(
   sessionId: string,
   dir: DeleteSessionResult,
 ): Promise<DeleteSessionResult & { artifactsRemoved: number }> {
-  const artifactsRemoved = await deleteArtifactsBySession(sessionId)
-  return { ...dir, artifactsRemoved }
+  const cards = await deleteArtifactsBySession(sessionId)
+  // #200: a blob written by an ingest that lost the race with this delete has no
+  // index row, so the loop above cannot see it. Grace window so a LIVE import on
+  // another session is not collaterally removed.
+  try {
+    sweepOrphanArtifactBlobs(60_000)
+  } catch {
+    /* hygiene must never fail the delete */
+  }
+  return { ...dir, artifactsRemoved: cards }
 }
