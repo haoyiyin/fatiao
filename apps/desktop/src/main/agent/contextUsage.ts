@@ -46,51 +46,256 @@ const ESTIMATED_IMAGE_CHARS = 4800
  *  the summarization request. */
 export const COMPACTION_RESERVE_TOKENS = 16384
 
-function contentChars(content: unknown): number {
-  if (typeof content === 'string') return content.length
-  if (!Array.isArray(content)) return 0
-  let chars = 0
+/** Text size split into the two token classes (issue #193 step 4). */
+export interface CharMix {
+  /** ASCII/Latin: `chars / 4` tokens. */
+  ascii: number
+  /** CJK (Han/Kana/Hangul/wide punctuation): 1 token per char. */
+  wide: number
+}
+
+/**
+ * True for a UTF-16 code unit in one of the wide classes. Written as a single
+ * range test on purpose (it runs per character of every message):
+ *   U+3000–U+303F wide punctuation · U+3040–U+309F Hiragana · U+30A0–U+30FF
+ *   Katakana · U+3400–U+4DBF CJK ext A · U+4E00–U+9FFF CJK unified ·
+ *   U+F900–U+FAFF CJK compatibility · U+AC00–U+D7AF Hangul syllables.
+ * Everything between 0x3100 and 0x33FF (bopomofo, CJK strokes) is deliberately
+ * NOT in this class — not in the measured sample set, and chars/4 is the safe
+ * side there. Update with a measurement, not a guess.
+ */
+function isWideUnit(code: number): boolean {
+  if (code < 0x3000 || code > 0xfaff) return false
+  return (
+    // U+3000–U+303F wide punctuation, U+3040–U+309F Hiragana, U+30A0–U+30FF
+    // Katakana — contiguous, so one test covers all three.
+    code <= 0x30ff ||
+    (code >= 0x3400 && code <= 0x4dbf) || // CJK ext A
+    (code >= 0x4e00 && code <= 0x9fff) || // CJK unified ideographs
+    (code >= 0xac00 && code <= 0xd7af) || // Hangul syllables
+    (code >= 0xf900 && code <= 0xfaff) // CJK compatibility ideographs
+  )
+}
+
+/**
+ * Char→token conversion for the estimator (issue #193 step 4). Measured through
+ * the pack's loopback proxy (`max_tokens:1`, 400 chars): 400 ASCII → 168 prompt
+ * tokens (chars/4 under-counts 1.7× with message framing), 400 Han → 468
+ * (≈1.0 token/char on the marginal rate — chars/4 under-counts 4.7×). So ASCII
+ * stays `chars/4` and a wide char costs 1 token (measured 1.17 marginal; 1 is
+ * the safe side). Never LOWER than the provider for a CJK string, which is the
+ * whole point: the budget must not be optimistic on a Chinese conversation.
+ */
+export function tokenCost(chars: CharMix): number {
+  const ascii = chars.ascii > 0 ? chars.ascii : 0
+  const wide = chars.wide > 0 ? chars.wide : 0
+  return Math.ceil(ascii / 4) + wide
+}
+
+/** Accumulate one string into a mix, in place (no arrays, one pass). */
+function addText(mix: CharMix, text: string): void {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x3000) {
+      mix.ascii++
+      continue
+    }
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      // Astral (e.g. Han ext B): the pair is one character, one wide token.
+      const low = text.charCodeAt(i + 1)
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        mix.wide++
+        i++
+        continue
+      }
+    }
+    if (isWideUnit(code)) mix.wide++
+    else mix.ascii++
+  }
+}
+
+/**
+ * `tokenCost` for ONE raw string (issue #193 wave 2). The summarisation-input
+ * estimate (`compactionSummary.ts`) measures TEXT it is about to put on the
+ * wire, not a message, so it needs the same one-pass classifier over a string.
+ * Exported instead of copied: the CJK rule must have exactly one definition.
+ */
+export function textTokenCost(text: string): number {
+  if (typeof text !== 'string' || text.length === 0) return 0
+  return tokenCost(mixOf(text))
+}
+
+/**
+ * Incremental accumulator for callers that measure text they build up PIECE BY
+ * PIECE (the compaction chunker walks a message list once and must not
+ * re-serialise the growing prefix). The mix is an opaque `CharMix`; add pieces
+ * (including the `\n\n` separators `serializeConversation` inserts) and read the
+ * total with `mixTokenCost`. Same classifier, one rounding at the end.
+ */
+export function createCharMix(): CharMix {
+  return { ascii: 0, wide: 0 }
+}
+
+export function addTextToMix(mix: CharMix, text: string): void {
+  if (typeof text === 'string' && text.length > 0) addText(mix, text)
+}
+
+export function mixTokenCost(mix: CharMix): number {
+  return tokenCost(mix)
+}
+
+function mixOf(...texts: string[]): CharMix {
+  const mix: CharMix = { ascii: 0, wide: 0 }
+  for (const text of texts) addText(mix, text)
+  return mix
+}
+
+/** Char mix of a pi message content (string or block array). */
+function contentMix(content: unknown): CharMix {
+  const mix: CharMix = { ascii: 0, wide: 0 }
+  if (typeof content === 'string') {
+    addText(mix, content)
+    return mix
+  }
+  if (!Array.isArray(content)) return mix
   for (const block of content) {
     if (!block || typeof block !== 'object') continue
     const b = block as Record<string, unknown>
-    if (b.type === 'text' && typeof b.text === 'string') chars += b.text.length
-    else if (b.type === 'image') chars += ESTIMATED_IMAGE_CHARS
+    if (b.type === 'text' && typeof b.text === 'string') addText(mix, b.text)
+    else if (b.type === 'image') mix.ascii += ESTIMATED_IMAGE_CHARS
   }
-  return chars
+  return mix
 }
 
-/** Port of pi's `estimateTokens(message)`. */
-export function estimateMessageTokens(message: unknown): number {
-  if (!message || typeof message !== 'object') return 0
+/** Char mix of one whole message (the same fields the estimator charges for). */
+function messageMix(message: unknown): CharMix {
+  const mix: CharMix = { ascii: 0, wide: 0 }
+  if (!message || typeof message !== 'object') return mix
   const m = message as Record<string, unknown>
-  let chars = 0
   switch (m.role) {
     case 'user':
     case 'custom':
-    case 'toolResult':
-      return Math.ceil(contentChars(m.content) / 4)
+    case 'toolResult': {
+      const content = contentMix(m.content)
+      mix.ascii += content.ascii
+      mix.wide += content.wide
+      return mix
+    }
     case 'assistant': {
+      // One mix over every field the provider pays for, one rounding at the end
+      // (a per-block `ceil` would inflate short ASCII blocks).
       const blocks = Array.isArray(m.content) ? (m.content as unknown[]) : []
       for (const block of blocks) {
         if (!block || typeof block !== 'object') continue
         const b = block as Record<string, unknown>
-        if (b.type === 'text' && typeof b.text === 'string') chars += b.text.length
-        else if (b.type === 'thinking' && typeof b.thinking === 'string') chars += b.thinking.length
+        if (b.type === 'text' && typeof b.text === 'string') addText(mix, b.text)
+        else if (b.type === 'thinking' && typeof b.thinking === 'string') addText(mix, b.thinking)
         else if (b.type === 'toolCall') {
-          chars += String(b.name ?? '').length
+          addText(mix, String(b.name ?? ''))
           try {
-            chars += JSON.stringify(b.arguments ?? {}).length
+            addText(mix, JSON.stringify(b.arguments ?? {}))
           } catch {
             /* circular args — skip */
           }
         }
       }
-      return Math.ceil(chars / 4)
+      return mix
     }
     case 'bashExecution':
-      return Math.ceil((String(m.command ?? '').length + String(m.output ?? '').length) / 4)
+      return mixOf(String(m.command ?? ''), String(m.output ?? ''))
     default:
-      return 0
+      return mix
+  }
+}
+
+/** Port of pi's `estimateTokens(message)` over `tokenCost`. */
+export function estimateMessageTokens(message: unknown): number {
+  if (!message || typeof message !== 'object') return 0
+  return tokenCost(messageMix(message))
+}
+
+/** One `context.estimate_gap` diag row (issue #193 step 0). Diag-only. */
+export interface EstimateGap {
+  /** `input + cacheRead + cacheWrite` of the last assistant message with usage. */
+  providerPromptTokens: number
+  /** `Σ estimateMessageTokens` of the messages the prompt consisted of. */
+  messageSideTokens: number
+  /** provider / estimate — >1 means the estimator under-counts. */
+  gapRatio: number
+  /** Share of wide (CJK) chars in that same prefix, 0–1. */
+  wideCharShare: number
+  /** Messages in the compared prefix (the assistant message itself excluded). */
+  prefixMessages: number
+}
+
+/**
+ * Compare the provider's own prompt count with the estimator on the SAME
+ * transcript prefix (issue #193 step 0 / §3d). Nothing here decides anything —
+ * it is the row that proves (or refutes) the CJK under-count on a real zh
+ * session. Returns `undefined` when no assistant usage is in the array (nothing
+ * to compare against).
+ *
+ * The prefix is `[0, lastUsageIndex)`: an assistant message's prompt is the
+ * history BEFORE it, and its `output` is not prompt (the spec's total is
+ * `input + cacheRead + cacheWrite`, so both sides exclude output).
+ */
+export function estimateGap(messages: readonly unknown[]): EstimateGap | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (!m || typeof m !== 'object') continue
+    const rec = m as Record<string, unknown>
+    if (rec.role !== 'assistant') continue
+    if (rec.stopReason === 'aborted' || rec.stopReason === 'error') continue
+    const usage = rec.usage
+    if (!usage || typeof usage !== 'object') continue
+    const u = usage as Record<string, unknown>
+    const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+    const providerPromptTokens = num(u.input) + num(u.cacheRead) + num(u.cacheWrite)
+    if (providerPromptTokens <= 0) continue
+    let estimated = 0
+    let ascii = 0
+    let wide = 0
+    for (let j = 0; j < i; j++) {
+      const mix = messageMix(messages[j])
+      ascii += mix.ascii
+      wide += mix.wide
+      estimated += tokenCost(mix)
+    }
+    const chars = ascii + wide
+    return {
+      providerPromptTokens,
+      messageSideTokens: estimated,
+      gapRatio: estimated > 0 ? Math.round((providerPromptTokens / estimated) * 100) / 100 : 0,
+      wideCharShare: chars > 0 ? Math.round((wide / chars) * 1000) / 1000 : 0,
+      prefixMessages: i,
+    }
+  }
+  return undefined
+}
+
+/** Diag phase for the estimate-vs-provider gap row (issue #193 step 0). */
+export const CONTEXT_ESTIMATE_GAP_PHASE = 'context.estimate_gap'
+
+/**
+ * Append ONE `context.estimate_gap` row for this run (issue #193 step 0).
+ * `append` is the seat's diag sink (`appendDiag` / `workerAppendDiag`), so this
+ * module stays free of electron/fs. Diag-only: it never reaches user copy and
+ * never feeds a decision — it is the evidence that step 4's weighting holds (or
+ * does not) on a real zh session.
+ */
+export function appendEstimateGapDiag(
+  append: (entry: Record<string, unknown>) => void,
+  session: { messages?: readonly unknown[] } | null | undefined,
+  ids: { sessionId: string; runId: string },
+): void {
+  try {
+    const messages = session?.messages
+    if (!messages || messages.length === 0) return
+    const gap = estimateGap(messages)
+    if (!gap) return
+    append({ phase: CONTEXT_ESTIMATE_GAP_PHASE, ...ids, ts: Date.now(), ...gap })
+  } catch {
+    /* diag must never break a run */
   }
 }
 

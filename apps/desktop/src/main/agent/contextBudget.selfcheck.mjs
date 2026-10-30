@@ -17,13 +17,22 @@ import { registerHooks } from 'node:module'
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
+    // Try the specifier as given first: pi (imported by the §3a fixture) is CJS
+    // internally and `require('./lib/parse')` must resolve normally. Only a
+    // MISSING extension-less relative import is retried as `.ts` (the repo's
+    // sibling-module convention). Appending unconditionally broke pi's own
+    // dependencies (cross-spawn → ./lib/parse).
+    try {
+      return nextResolve(specifier, context)
+    } catch (err) {
+      if (
+        (specifier.startsWith('./') || specifier.startsWith('../')) &&
+        !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+      ) {
+        return nextResolve(specifier + '.ts', context)
+      }
+      throw err
     }
-    return nextResolve(specifier, context)
   },
 })
 
@@ -553,6 +562,170 @@ const level1Fixture = () => [
     floored.strategy === 'keep-recent' && floored.tokensAfter === messageSideTokens(floored.messages) && floored.tokensAfter > 15000,
   )
   check('R9 floor on: pairing intact and the last user message kept', pairingIntact(floored.messages) && floored.messages.includes(floored.messages[floored.messages.length - 1]))
+}
+
+// ── 10. issue #193 §3a thrash table (real pi modules, no mocks) ─────────────
+// The defect: pi's `keepRecentTokens` default (20000) means post-compaction
+// context ≈ 20000 + summary + system/tools ≈ 25000, so on any window below
+// ~41.4k (`window − 16384 < 25000`) no compaction can get back under the
+// threshold — pi summarises EVERY turn and rewrites the previous summary.
+// This is the issue's probe ported as a fixture: 40 turns of history, real
+// `SessionManager` + `prepareCompaction` + `estimateContextTokens` +
+// `shouldCompact`; the ONLY thing that changes between the two runs is the
+// keepRecentTokens the wiring feeds pi (issue #193 step 1).
+//
+// The metric that names the defect is THRASH: every step needs a compaction
+// (`consecutive === STEPS − 1`), i.e. the previous pass bought no headroom at
+// all and each summary rewrites the last one. Counting raw compactions alone
+// would instead measure how much new conversation the fixture adds (10 steps ×
+// 800 tokens cannot fit in a 32k window's headroom whatever the settings are)
+// — that is arithmetic, not a bug. Thrash is asserted strictly.
+{
+  const PI = '../../../../../node_modules/@earendil-works/pi-coding-agent/dist'
+  const { SessionManager } = await import(`${PI}/index.js`)
+  const piCompaction = await import(`${PI}/core/compaction/compaction.js`)
+  // The SHIPPED clamp (one source of truth — the gate fails if it changes).
+  const { piCompactionKeepRecent } = await import('./contextSlim.ts')
+
+  const SYSTEM_TOKENS = 5000 // system prompt + tool declarations
+  const STEPS = 10
+  const START_TURNS = 40
+  // chars/4 text, so pi's own estimator sees exactly the intended token counts
+  // (the CJK weighting is step 4 and is not what this table is about).
+  const text = (tokens) => 'x'.repeat(Math.max(1, Math.round(tokens * 4)))
+
+  const simulate = (window, keepRecentTokens, turnTokens, startTurns = START_TURNS) => {
+    const settings = { enabled: true, reserveTokens: COMPACTION_RESERVE_TOKENS, keepRecentTokens }
+    const usable = window - COMPACTION_RESERVE_TOKENS
+    const sm = SessionManager.inMemory('/tmp/issue193-fixture')
+    const push = (i) => {
+      sm.appendMessage({ role: 'user', content: text(turnTokens / 2), timestamp: 1000 + i })
+      sm.appendMessage({
+        role: 'assistant',
+        content: [{ type: 'text', text: text(turnTokens / 2) }],
+        stopReason: 'stop',
+        timestamp: 1000 + i,
+      })
+    }
+    for (let i = 0; i < startTurns; i++) push(i)
+    let compactions = 0
+    let thrash = 0
+    let consecutive = 0
+    let previousCompacted = false
+    let postContext = 0
+    for (let step = 0; step < STEPS; step++) {
+      const tokens =
+        piCompaction.estimateContextTokens(sm.buildSessionContext().messages).tokens + SYSTEM_TOKENS
+      if (piCompaction.shouldCompact(tokens, window, settings)) {
+        const prep = piCompaction.prepareCompaction(sm.getBranch(), settings)
+        if (prep) {
+          sm.appendCompaction('summary '.repeat(10), prep.firstKeptEntryId, prep.tokensBefore)
+          compactions++
+          postContext =
+            piCompaction.estimateContextTokens(sm.buildSessionContext().messages).tokens + SYSTEM_TOKENS
+          if (postContext >= usable) thrash++
+          if (previousCompacted) consecutive++
+          previousCompacted = true
+          push(START_TURNS + step)
+          continue
+        }
+      }
+      previousCompacted = false
+      push(START_TURNS + step)
+    }
+    return { compactions, thrash, consecutive, postContext, usable }
+  }
+
+  const TABLE = [32000, 36000, 40000, 42000, 48000, 65536, 128000]
+  // 800 tokens/turn: the measured turn size, i.e. the shape the issue reported.
+  const before = TABLE.map((w) => ({ w, ...simulate(w, PI_DEFAULT_KEEP_RECENT_TOKENS, 800) }))
+  const after = TABLE.map((w) => ({ w, ...simulate(w, piCompactionKeepRecent(PI_DEFAULT_KEEP_RECENT_TOKENS, w), 800) }))
+
+  for (const row of before.filter((r) => r.w <= 42000)) {
+    check(
+      `R10 before: window ${row.w} thrashes — a compaction on EVERY one of ${STEPS} steps, each pass buying no headroom`,
+      row.compactions === STEPS && row.consecutive === STEPS - 1 && row.postContext >= 24000,
+      `${row.compactions}/${STEPS} consecutive=${row.consecutive} post=${row.postContext}`,
+    )
+  }
+  for (const row of after.filter((r) => r.w <= 42000)) {
+    check(
+      `R10 after: window ${row.w} never compacts on two consecutive steps (was ${STEPS - 1}/${STEPS - 1})`,
+      row.consecutive === 0,
+      `consecutive=${row.consecutive} post=${row.postContext} usable=${row.usable}`,
+    )
+    check(
+      `R10 after: window ${row.w} post-compaction context leaves headroom (was ~${before.find((b) => b.w === row.w).postContext})`,
+      row.postContext < row.usable,
+      `post=${row.postContext} usable=${row.usable}`,
+    )
+    check(
+      `R10 after: window ${row.w} compaction count drops by ≥3× (${row.compactions} vs ${before.find((b) => b.w === row.w).compactions})`,
+      row.compactions * 3 <= before.find((b) => b.w === row.w).compactions,
+    )
+  }
+
+  // The spec's "≤1 effective compaction" table: a history that ALREADY sits over
+  // the threshold when the run starts (40 turns is not enough at 200 tokens/turn,
+  // so the pre-history is 120 turns), then 10 digest-sized steps of 200 tokens.
+  // Before: every one of the 10 steps compacts and the result is still over the
+  // threshold. After: the whole run collapses into ONE compaction.
+  const DIGEST_START_TURNS = 200
+  const digestBefore = TABLE.map((w) => ({
+    w,
+    ...simulate(w, PI_DEFAULT_KEEP_RECENT_TOKENS, 200, DIGEST_START_TURNS),
+  }))
+  const digestAfter = TABLE.map((w) => ({
+    w,
+    ...simulate(w, piCompactionKeepRecent(PI_DEFAULT_KEEP_RECENT_TOKENS, w), 200, DIGEST_START_TURNS),
+  }))
+  for (const row of digestBefore.filter((r) => r.w <= 42000)) {
+    // The cliff is `window − reserve < post ≈ 25000`, i.e. usable < 25000
+    // (window ≤ 40000): there EVERY step compacts. 42000 (usable 25616) is the
+    // boundary — it still compacts on most steps (4/10 here) but not all, which
+    // is why the issue's own table called it "thrash" rather than 10/10.
+    check(
+      `R10 §3a before: window ${row.w} compacts on nearly every digest step (${row.compactions}/${STEPS}, post ≈ 25000 vs usable ${row.usable})`,
+      row.usable < 25000 ? row.compactions === STEPS : row.compactions >= 4,
+      `${row.compactions} post=${row.postContext} usable=${row.usable}`,
+    )
+  }
+  for (const row of digestAfter.filter((r) => r.w <= 42000)) {
+    check(
+      `R10 §3a table: window ${row.w} collapses to ≤1 compaction (was ${digestBefore.find((b) => b.w === row.w).compactions})`,
+      row.compactions <= 1,
+      `${row.compactions} post=${row.postContext} usable=${row.usable}`,
+    )
+  }
+  for (const row of digestAfter.filter((r) => r.w >= 48000)) {
+    const base = digestBefore.find((b) => b.w === row.w)
+    check(
+      `R10 §3a parity: window ${row.w} compaction count unchanged (${base.compactions})`,
+      row.compactions === base.compactions,
+      `${row.compactions} vs ${base.compactions}`,
+    )
+  }
+
+  // Large windows: never worse. 65536/128000 are untouched (0 before and after);
+  // 48000 IMPROVES (2 → 1) because 25% of 48000 = 12000 < 20000, so the clamp
+  // legitimately applies there too — "identical to today" is only possible
+  // above 80000, where 25% of the window exceeds pi's 20000 default.
+  for (const row of after.filter((r) => r.w >= 48000)) {
+    const base = before.find((b) => b.w === row.w)
+    check(
+      `R10 parity: window ${row.w} is no worse than today (${row.compactions} vs ${base.compactions})`,
+      row.compactions <= base.compactions,
+    )
+  }
+  check(
+    'R10 parity: 65536 / 128000 stay quiet (0 compactions before and after)',
+    after.filter((r) => r.w >= 65536).every((r) => r.compactions === 0),
+  )
+  check(
+    'R10: the clamp is what changes (65536 → 16384, 128000 → 20000 untouched)',
+    piCompactionKeepRecent(PI_DEFAULT_KEEP_RECENT_TOKENS, 65536) === 16384 &&
+      piCompactionKeepRecent(PI_DEFAULT_KEEP_RECENT_TOKENS, 128000) === 20000,
+  )
 }
 
 console.log()

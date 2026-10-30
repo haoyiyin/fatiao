@@ -50,6 +50,7 @@ const {
   clearAggressiveSlim,
   isAggressiveSlim,
   clampKeepRecentTokens,
+  piCompactionKeepRecent,
   toolDeclarationChars,
   systemPromptChars,
   CONTEXT_SLIM_PHASE,
@@ -65,6 +66,7 @@ const read = (rel) => readFileSync(join(here, rel), 'utf8')
 const slimSrc = read('contextSlim.ts')
 const hostSrc = read('piSession.ts')
 const workerSrc = read('sandbox/agentWorker.ts')
+const childSrc = read('childSession.ts')
 const errorsSrc = read('agentErrors.ts')
 const bridgeSrc = read('../../renderer/src/hooks/useAgentBridge.ts')
 
@@ -315,6 +317,160 @@ console.log('\n── ④ systemPromptChars really participates in the budget �
   const sizes = systemPromptChars({ systemPrompt: () => 'short' }, { getSystemPrompt: () => 'q'.repeat(999) })
   check('4m effective pi prompt raises the composed count', sizes.compose === 999)
 }
+
+// ════════════════════════════════════════════════════════════════════════════
+console.log('\n── ⑦ issue #193 step 1: the clamp is fed BACK to pi ──')
+// ════════════════════════════════════════════════════════════════════════════
+// `clampKeepRecentTokens` bounded this hook's own budget; pi never saw it, so
+// pi's cut point kept refusing to drop anything inside its own 20000 and every
+// turn on a window below ~41.4k paid a full summarisation request. The value
+// must now reach pi's live settings through exactly one dep callback.
+{
+  const piDefaults = () => ({ reserveTokens: 16384, keepRecentTokens: 20000 })
+
+  // 7a — a small window clamps and the callback receives the clamped value.
+  {
+    const applied = []
+    const d = deps({ compaction: piDefaults, applyCompactionBudget: (b) => applied.push(b) })
+    handleContextSlim(eventWith(fitsHistory()), ctxWith(32000), d)
+    check(
+      `7a small window (32000) applies 25% of the window = 8000, not pi's 20000`,
+      applied.length === 1 && applied[0].keepRecentTokens === 8000,
+      JSON.stringify(applied),
+    )
+    check('7a reserveTokens is passed through unchanged (16384)', applied[0]?.reserveTokens === 16384)
+  }
+  // 7b — and it reaches pi on the FITS path too, which is the whole point: a
+  // request that already fits is exactly when pi is about to compact itself.
+  {
+    const applied = []
+    const d = deps({ compaction: piDefaults, applyCompactionBudget: (b) => applied.push(b) })
+    const out = handleContextSlim(eventWith(fitsHistory()), ctxWith(32000), d)
+    check('7b the clamp is applied even when this hook does not slim (undefined)', out === undefined)
+    check('7b …and the callback still fired', applied.length === 1)
+  }
+  // 7c — a large window is left untouched (pi parity: no write at all).
+  {
+    let calls = 0
+    const d = deps({ compaction: piDefaults, applyCompactionBudget: () => { calls++ } })
+    handleContextSlim(eventWith(fitsHistory()), ctxWith(128000), d)
+    check('7c 128000 → 20000 is pi\'s own value → NO write (no churn per request)', calls === 0)
+  }
+  // 7d — the same value coming back must not re-write (this runs before every
+  // request; an unconditional applyOverrides would deep-merge a fresh settings
+  // object 100× per run).
+  {
+    let calls = 0
+    let current = { reserveTokens: 16384, keepRecentTokens: 20000 }
+    const d = deps({
+      compaction: () => current,
+      applyCompactionBudget: ({ keepRecentTokens }) => {
+        calls++
+        current = { ...current, keepRecentTokens }
+      },
+    })
+    for (let i = 0; i < 5; i++) handleContextSlim(eventWith(fitsHistory()), ctxWith(32000), d)
+    check('7d five requests on the same window → exactly ONE write', calls === 1, `${calls}`)
+  }
+  // 7e — a model switch back to a big window must RESTORE pi's own 20000, not
+  // ratchet down forever (the value pi reports is our clamped one by then).
+  {
+    let current = { reserveTokens: 16384, keepRecentTokens: 20000 }
+    const d = deps({
+      compaction: () => current,
+      applyCompactionBudget: ({ keepRecentTokens }) => {
+        current = { ...current, keepRecentTokens }
+      },
+    })
+    handleContextSlim(eventWith(fitsHistory()), ctxWith(32000), d)
+    check('7e small window first: 20000 → 8000', current.keepRecentTokens === 8000)
+    handleContextSlim(eventWith(fitsHistory()), ctxWith(128000), d)
+    check('7e switch back to 128000 restores 20000 (not 8000)', current.keepRecentTokens === 20000, `${current.keepRecentTokens}`)
+    handleContextSlim(eventWith(fitsHistory()), ctxWith(32000), d)
+    check('7e and switching down again re-clamps', current.keepRecentTokens === 8000)
+  }
+  // 7f — pi's value 0 is a deliberate setting, never overwritten.
+  {
+    let calls = 0
+    const d = deps({ compaction: () => ({ reserveTokens: 16384, keepRecentTokens: 0 }), applyCompactionBudget: () => { calls++ } })
+    handleContextSlim(eventWith(fitsHistory()), ctxWith(32000), d)
+    check('7f keepRecentTokens 0 (pi explicit) is left alone', calls === 0)
+  }
+  // 7g — a throwing sink must not break the run (rule 3 still holds).
+  {
+    let escaped = false
+    try {
+      const out = handleContextSlim(
+        eventWith(overHistory()),
+        ctxWith(20000),
+        deps({ compaction: piDefaults, applyCompactionBudget: () => { throw new Error('overrides boom') } }),
+      )
+      check('7g a throwing applyCompactionBudget still returns the slimmed request', !!out && Array.isArray(out.messages))
+    } catch {
+      escaped = true
+    }
+    check('7g a throwing applyCompactionBudget never escapes the hook', !escaped)
+  }
+  // 7h — aggressive mode must NOT write its one-shot 0 into pi's settings.
+  {
+    const sid = 'issue193-aggressive'
+    clearAggressiveSlim(sid)
+    requestAggressiveSlim(sid)
+    let calls = 0
+    handleContextSlim(
+      eventWith(dropHistory()),
+      ctxWith(4000),
+      deps({ sessionId: () => sid, compaction: piDefaults, applyCompactionBudget: () => { calls++ } }),
+    )
+    clearAggressiveSlim(sid)
+    check('7h aggressive (retry) mode never writes pi\'s keepRecentTokens', calls === 0)
+  }
+  // 7i — no callback supplied → still no throw (a seat that has not wired it).
+  check(
+    '7i a deps object without applyCompactionBudget is fine (no-op, no throw)',
+    handleContextSlim(eventWith(fitsHistory()), ctxWith(32000), deps({ compaction: piDefaults })) === undefined,
+  )
+  // 7j — the pure function itself, at the four windows that matter.
+  check(
+    '7j piCompactionKeepRecent: 32000→8000, 40000→10000, 65536→16384, 128000→20000',
+    piCompactionKeepRecent(20000, 32000) === 8000 &&
+      piCompactionKeepRecent(20000, 40000) === 10000 &&
+      piCompactionKeepRecent(20000, 65536) === 16384 &&
+      piCompactionKeepRecent(20000, 128000) === 20000,
+  )
+  check(
+    '7j a small explicit value is honoured (the cap never lifts it — documented no-floor)',
+    piCompactionKeepRecent(500, 32000) === 500 && piCompactionKeepRecent(500, 1000) === 250,
+  )
+  check(
+    '7j the CAP is the only rule that can lower a value (32000/8 → 4: a value that cannot fit never wins)',
+    piCompactionKeepRecent(20000, 32) === 8,
+  )
+  check(
+    '7j garbage / undefined input never produces a nonsense value',
+    piCompactionKeepRecent(undefined, 32000) === 0 &&
+      piCompactionKeepRecent(NaN, 32000) === 0 &&
+      piCompactionKeepRecent(-5, 32000) === 0 &&
+      piCompactionKeepRecent(20000, 0) === 0,
+  )
+}
+// …and BOTH seats (childSession.ts installs no slim extension — asserted) wire
+// the hand-off into `applyOverrides({ compaction: { keepRecentTokens } })`.
+for (const [name, src] of [['piSession.ts', hostSrc], ['agentWorker.ts', workerSrc]]) {
+  check(`7k ${name}: wires applyCompactionBudget`, src.includes('applyCompactionBudget:'))
+  check(
+    `7l ${name}: writes keepRecentTokens through settingsManager.applyOverrides`,
+    /applyCompactionBudget: \(\{ keepRecentTokens \}\) =>\s*\n?\s*settingsManager\.applyOverrides\(\{ compaction: \{ keepRecentTokens \} \}\)/.test(src),
+  )
+}
+check(
+  '7m childSession.ts installs NO slim extension (so there is no third seat to wire)',
+  !childSrc.includes('createContextSlimExtension'),
+)
+check(
+  '7n both seats still report pi\'s settings through the public getter (the value the callback writes is re-read here)',
+  hostSrc.includes('getCompactionSettings()') && workerSrc.includes('getCompactionSettings()'),
+)
 
 // ════════════════════════════════════════════════════════════════════════════
 console.log('\n── ⑤ host-owned pi extension factory, registered by both seats ──')
