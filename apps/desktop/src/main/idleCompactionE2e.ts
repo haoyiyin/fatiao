@@ -619,7 +619,9 @@ async function main(): Promise<number> {
 
   console.log(await startFatiaoAiPack(dr))
   invalidateModelAuthRuntime()
+  console.log('[idle-e2e] registering plugin providers…')
   await syncPluginProviders(dr).catch((e) => console.warn('syncPluginProviders failed:', e))
+  console.log('[idle-e2e] plugin providers registered')
 
   const providerId = process.env['E2E_PROVIDER'] || 'plugin_fatiao-ai'
   const override = { providerId, modelId: process.env['E2E_MODEL'] || readPackModel(providerId) || 'auto' }
