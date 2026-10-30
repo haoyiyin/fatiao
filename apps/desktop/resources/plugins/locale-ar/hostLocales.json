@@ -35,7 +35,6 @@
     "composer.context.usage": "السياق {used} / {window} ({percent}%)",
     "composer.context.unknown": "استخدام السياق غير معروف (يظهر بعد الإرسال)",
     "composer.context.over": "الجلسة ممتلئة؛ سيتم ضغطها تلقائيًا",
-    "composer.context.compacting": "جارٍ ضغط السياق…",
     "composer.seatMenu.title": "الإضافات",
     "composer.seatMenu.empty": "لا توجد إضافات",
     "composer.seatMenu.seat.left": "شريط أدوات المحرر",

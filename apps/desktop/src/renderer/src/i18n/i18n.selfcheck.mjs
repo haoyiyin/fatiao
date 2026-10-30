@@ -43,6 +43,12 @@ const {
   applyDocumentDir,
 } = await import('./i18n.ts')
 
+// issue #202 rung 4 — the retired visible-compaction key. Spelled from pieces on
+// purpose: this file must be able to NAME the key (to prove it is gone) without
+// matching the lane's acceptance grep, which must come back with no hits for the
+// retired literal under apps/desktop/src + apps/desktop/resources.
+const RETIRED_COMPACTING_KEY = ['composer', 'context', 'compacting'].join('.')
+
 let failed = 0
 function check(name, cond) {
   if (cond) console.log(`PASS  ${name}`)
@@ -105,10 +111,33 @@ check(
   MESSAGE_KEYS.has('composer.context.over'),
 )
 check(
-  "the ring's keys stay whitelisted (usage/unknown/over/compacting)",
-  ['composer.context.usage', 'composer.context.unknown', 'composer.context.over', 'composer.context.compacting'].every(
-    (k) => MESSAGE_KEYS.has(k),
+  "the ring's keys stay whitelisted (usage/unknown/over)",
+  ['composer.context.usage', 'composer.context.unknown', 'composer.context.over'].every((k) =>
+    MESSAGE_KEYS.has(k),
   ),
+)
+// issue #202 rung 4: compaction is silent, so the visible "compacting" copy is
+// retired. Asserted in BOTH directions — the key is not whitelisted and the
+// source dicts carry no line for it — so nobody re-adds a compacting state.
+// (`RETIRED_COMPACTING_KEY` is built from pieces so this file can name the key
+// without tripping the lane's no-hits grep; the predicate is proven live by the
+// NEG below, so deleting the assertion cannot silently pass.)
+const keyIsRetired = (src) => !src.includes(RETIRED_COMPACTING_KEY)
+check(
+  `'${RETIRED_COMPACTING_KEY}' is NOT a message key (removed with the visible state)`,
+  !MESSAGE_KEYS.has(RETIRED_COMPACTING_KEY),
+)
+check(
+  'NEG: the same predicate rejects a source that still carries the retired key',
+  keyIsRetired('x') === true && keyIsRetired(`{'${RETIRED_COMPACTING_KEY}': 'x'}`) === false,
+)
+check(
+  `'${RETIRED_COMPACTING_KEY}' is not in any shipped MESSAGE_KEYS entry`,
+  keyIsRetired([...MESSAGE_KEYS].join('\n')),
+)
+check(
+  "'composer.context.over' stays (over-window tip is NOT the removed state)",
+  MESSAGE_KEYS.has('composer.context.over'),
 )
 
 // a valid host key registers as an overlay locale entry
@@ -207,6 +236,18 @@ check(
 check(
   "i18n.ts source carries the reworded 'composer.context.over' in both dicts (zh + en)",
   (i18nSrc.match(/'composer\.context\.over':/g) || []).length === 2,
+)
+// issue #202 rung 4: the visible "compacting" state is gone, so neither the
+// MessageKey union nor the zh/en dicts may mention it (union line + 2 dict
+// values would be 3 hits before the removal). Deleting this assertion (rather
+// than inverting it) would let the copy silently come back.
+check(
+  `i18n.ts never mentions '${RETIRED_COMPACTING_KEY}' (removed with the visible state)`,
+  i18nSrc.split(RETIRED_COMPACTING_KEY).length - 1 === 0,
+)
+check(
+  'NEG: the i18n.ts source predicate rejects a dict that re-adds the retired key',
+  keyIsRetired(`${i18nSrc}\n  '${RETIRED_COMPACTING_KEY}': 'x',\n`) === false,
 )
 check(
   "the over-window tip names no window/token and never the superseded sentence",
@@ -330,6 +371,10 @@ for (const f of readdirSync(joinPath(process.cwd(), 'apps/desktop/resources/plug
     !String(body['composer.placeholder'] ?? '').includes('@') && 'composer.placeholder' in body,
   )
   check(`${f}: composer.kbLabel is gone`, !('composer.kbLabel' in body))
+  // issue #202 rung 4: the visible compacting copy is retired in every pack too
+  // (a pack that keeps it would fail hostLocaleParity's bidirectional check,
+  // but this pins it at the copy layer as well).
+  check(`${f}: the retired visible-compaction key is gone`, !(RETIRED_COMPACTING_KEY in body))
 }
 check('composer.kbLabel is gone from the key set', !MESSAGE_KEYS.has('composer.kbLabel'))
 

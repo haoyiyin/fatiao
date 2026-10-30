@@ -35,7 +35,6 @@
     "composer.context.usage": "Ngữ cảnh {used} / {window} ({percent}%)",
     "composer.context.unknown": "Chưa rõ mức dùng ngữ cảnh (hiện sau khi gửi)",
     "composer.context.over": "Phiên đã đầy: sẽ được tự động nén",
-    "composer.context.compacting": "Đang nén ngữ cảnh…",
     "composer.seatMenu.title": "Plugin",
     "composer.seatMenu.empty": "Không có plugin",
     "composer.seatMenu.seat.left": "Thanh công cụ vùng nhập",

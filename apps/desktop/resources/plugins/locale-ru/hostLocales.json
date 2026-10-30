@@ -35,7 +35,6 @@
     "composer.context.usage": "Контекст {used} / {window} ({percent}%)",
     "composer.context.unknown": "Использование контекста неизвестно (появится после отправки)",
     "composer.context.over": "Сессия заполнена: она будет автоматически сжата",
-    "composer.context.compacting": "Сжатие контекста…",
     "composer.seatMenu.title": "Плагины",
     "composer.seatMenu.empty": "Плагинов нет",
     "composer.seatMenu.seat.left": "Панель инструментов ввода",

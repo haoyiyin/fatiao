@@ -82,7 +82,6 @@ export type MessageKey =
   | 'composer.context.usage'
   | 'composer.context.unknown'
   | 'composer.context.over'
-  | 'composer.context.compacting'
   // + 插件座位面板（§4）：面板标题/空态/六个座位名/关闭 + 线性进度条百分比。
   | 'composer.seatMenu.title'
   | 'composer.seatMenu.empty'
@@ -597,7 +596,6 @@ const zh: Record<MessageKey, string> = {
   'composer.context.usage': '上下文 {used} / {window}（{percent}%）',
   'composer.context.unknown': '上下文用量未知（发送后显示）',
   'composer.context.over': '会话已满，将会自动压缩',
-  'composer.context.compacting': '正在压缩上下文…',
   'composer.seatMenu.title': '插件',
   'composer.seatMenu.empty': '没有插件',
   'composer.seatMenu.seat.left': '输入框工具条',
@@ -1126,7 +1124,6 @@ const en: Record<MessageKey, string> = {
   'composer.context.usage': 'Context {used} / {window} ({percent}%)',
   'composer.context.unknown': 'Context usage unknown (shown after you send)',
   'composer.context.over': "This session is full — it will be compressed automatically",
-  'composer.context.compacting': 'Compacting context…',
   'composer.seatMenu.title': 'Plugins',
   'composer.seatMenu.empty': 'No plugins',
   'composer.seatMenu.seat.left': 'Composer toolbar',

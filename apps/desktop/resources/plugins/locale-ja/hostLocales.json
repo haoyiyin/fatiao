@@ -35,7 +35,6 @@
     "composer.context.usage": "コンテキスト {used} / {window}（{percent}%）",
     "composer.context.unknown": "コンテキスト使用量は不明（送信後に表示）",
     "composer.context.over": "セッションがいっぱいのため、自動で圧縮されます",
-    "composer.context.compacting": "コンテキストを圧縮中…",
     "composer.seatMenu.title": "プラグイン",
     "composer.seatMenu.empty": "プラグインはありません",
     "composer.seatMenu.seat.left": "入力ツールバー",

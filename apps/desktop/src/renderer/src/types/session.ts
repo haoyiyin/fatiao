@@ -143,8 +143,6 @@ export interface ContextUsage {
   percent: number | null
   /** tokens came from the chars/4 estimate, not provider usage. */
   estimated?: boolean
-  /** compaction in flight; tokens still describe the pre-compaction context. */
-  compacting?: boolean
 }
 
 export interface Session {

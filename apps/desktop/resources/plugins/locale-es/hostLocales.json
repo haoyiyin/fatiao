@@ -35,7 +35,6 @@
     "composer.context.usage": "Contexto {used} / {window} ({percent}%)",
     "composer.context.unknown": "Uso de contexto desconocido (se muestra al enviar)",
     "composer.context.over": "La sesión está llena: se comprimirá automáticamente",
-    "composer.context.compacting": "Comprimiendo contexto…",
     "composer.seatMenu.title": "Complementos",
     "composer.seatMenu.empty": "No hay complementos",
     "composer.seatMenu.seat.left": "Barra de herramientas del compositor",

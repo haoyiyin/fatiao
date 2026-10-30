@@ -35,7 +35,6 @@
     "composer.context.usage": "上下文 {used} / {window}（{percent}%）",
     "composer.context.unknown": "上下文用量未知（傳送後顯示）",
     "composer.context.over": "會話已滿，將會自動壓縮",
-    "composer.context.compacting": "正在壓縮上下文…",
     "composer.seatMenu.title": "插件",
     "composer.seatMenu.empty": "沒有外掛",
     "composer.seatMenu.seat.left": "輸入框工具列",

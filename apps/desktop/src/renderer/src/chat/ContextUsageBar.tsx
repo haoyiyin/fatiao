@@ -42,12 +42,10 @@ export function ContextUsageBar({
           percent: String(Math.round(view.percent)),
         })}`
   const warnLine = view.tokens !== null && view.tokens > view.window ? t(locale, 'composer.context.over') : ''
-  const compactingLine = usage?.compacting ? t(locale, 'composer.context.compacting') : ''
   const title = (
     <div className="ft-context-bar-tip">
       <div>{usageLine}</div>
       {warnLine && <div className="ft-context-bar-tip-warn">{warnLine}</div>}
-      {compactingLine && <div>{compactingLine}</div>}
     </div>
   )
   // 0..100 for the filled portion; the number itself may exceed 100 (a just-switched
@@ -63,9 +61,9 @@ export function ContextUsageBar({
   return (
     <Tooltip title={title} placement="top">
       <span
-        className={`ft-context-bar ft-context-bar-${view.level}${usage?.compacting ? ' ft-context-bar-busy' : ''}`}
+        className={`ft-context-bar ft-context-bar-${view.level}`}
         role="img"
-        aria-label={[usageLine, warnLine, compactingLine].filter(Boolean).join(' · ')}
+        aria-label={[usageLine, warnLine].filter(Boolean).join(' · ')}
         tabIndex={-1}
       >
         <span className="ft-context-bar-track" aria-hidden="true">

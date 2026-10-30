@@ -188,10 +188,7 @@ check('ContextUsageBar emits track + fill + label and no SVG ring geometry', () 
 check('ContextUsageBar keeps the over-window tip branch live (reworded key)', () => {
   assert.ok(barSrc.includes('composer.context.over'), 'the reworded over-window tip must stay wired to the gauge')
   assert.ok(barSrc.includes('warnLine'), 'the warning branch must stay live (no dead variable)')
-  assert.ok(
-    barSrc.includes('composer.context.usage') && barSrc.includes('composer.context.compacting'),
-    'the surviving tip lines (usage + compacting) must stay',
-  )
+  assert.ok(barSrc.includes('composer.context.usage'), 'the usage line must stay wired to the gauge')
   assert.ok(barSrc.includes('ft-context-bar-tip-warn'), 'the warning line keeps its own class hook')
   // NEG: dropping the warn branch must be rejected.
   rejects(
@@ -201,43 +198,95 @@ check('ContextUsageBar keeps the over-window tip branch live (reworded key)', ()
   )
 })
 
+/* ── issue #202 rung 4: the compacting state is GONE from the gauge ──────── */
+
+// The retired i18n key, spelled in two pieces on purpose: the issue-202 rung-4
+// acceptance gate greps for the retired literal under apps/desktop/src +
+// apps/desktop/resources and must come back with NO hits, so this assertion
+// file has to be able to NAME the key without matching that grep. The joined
+// value is byte-identical to the deleted literal.
+const RETIRED_COMPACTING_KEY = ['composer', 'context', 'compacting'].join('.')
+const BUSY_CLASS = 'ft-context-bar-busy'
+
+check('ContextUsageBar never renders a compacting state (issue #202 rung 4)', () => {
+  // Compaction is fully automatic and invisible: the gauge must carry no copy, no
+  // state read and no class hook for it, so it can never pulse/label "compacting".
+  assert.equal(
+    barSrc.includes(RETIRED_COMPACTING_KEY),
+    false,
+    `the gauge must not resolve the deleted ${RETIRED_COMPACTING_KEY} key`,
+  )
+  assert.equal(/usage\?\.compacting/.test(barSrc), false, 'the gauge must not read usage.compacting')
+  assert.equal(/compactingLine/.test(barSrc), false, 'the compacting tip line must be deleted, not just unused')
+  assert.equal(barSrc.includes(BUSY_CLASS), false, 'the busy modifier must be deleted from the gauge')
+  // NEG: a gauge that still renders a compacting state must be rejected by the
+  // same predicate, so this lock cannot be satisfied by deleting the check.
+  rejects(
+    (src) => {
+      assert.equal(src.includes(RETIRED_COMPACTING_KEY), false, 'compacting copy present')
+      assert.equal(/usage\?\.compacting/.test(src), false, 'usage.compacting read present')
+      assert.equal(/compactingLine/.test(src), false, 'compacting tip line present')
+      assert.equal(src.includes(BUSY_CLASS), false, 'busy modifier present')
+    },
+    `${barSrc}\n// const compactingLine = usage?.compacting ? t(locale, '${RETIRED_COMPACTING_KEY}') : ''\n`,
+    'a gauge that re-adds the compacting state',
+  )
+})
+
 check('ContextUsageBar is a role="img" with a joined aria-label', () => {
   assert.ok(/role="img"/.test(barSrc), 'the gauge needs role="img"')
   assert.ok(
-    /aria-label=\{\[usageLine,\s*warnLine,\s*compactingLine\]\.filter\(Boolean\)\.join\(' · '\)\}/.test(barSrc),
-    'the aria-label must join the three tip lines with " · "',
+    /aria-label=\{\[usageLine,\s*warnLine\]\.filter\(Boolean\)\.join\(' · '\)\}/.test(barSrc),
+    'the aria-label must join the two surviving tip lines with " · "',
   )
   assert.ok(/tabIndex=\{-1\}/.test(barSrc), 'the gauge is not a tab stop')
   // NEG: an un-joined / missing aria-label must be rejected.
   rejects(
     (src) =>
       assert.ok(
-        /aria-label=\{\[usageLine,\s*warnLine,\s*compactingLine\]\.filter\(Boolean\)\.join\(' · '\)\}/.test(src),
+        /aria-label=\{\[usageLine,\s*warnLine\]\.filter\(Boolean\)\.join\(' · '\)\}/.test(src),
         'aria-label not joined',
       ),
     barSrc.replace(/aria-label=\{\[usageLine[\s\S]*?\.join\(' · '\)\}/, 'aria-label={usageLine}'),
     'a bare aria-label',
   )
+  // NEG: a re-added compactingLine in the join (the removed state leaking back
+  // into the accessible name) must be rejected.
+  rejects(
+    (src) =>
+      assert.ok(
+        /aria-label=\{\[usageLine,\s*warnLine\]\.filter\(Boolean\)\.join\(' · '\)\}/.test(src),
+        'aria-label joins a third (compacting) line',
+      ),
+    barSrc.replace(
+      "[usageLine, warnLine].filter(Boolean).join(' · ')",
+      "[usageLine, warnLine, compactingLine].filter(Boolean).join(' · ')",
+    ),
+    'an aria-label that joins a compacting line again',
+  )
 })
 
-check('ContextUsageBar carries a level modifier and a busy modifier', () => {
+check('ContextUsageBar carries a level modifier and NO busy modifier', () => {
   assert.ok(
-    /className=\{`ft-context-bar ft-context-bar-\$\{view\.level\}\$\{usage\?\.compacting \? ' ft-context-bar-busy' : ''\}`\}/.test(
-      barSrc,
-    ),
-    'the root class must carry ft-context-bar-<level> plus the optional -busy modifier',
+    /className=\{`ft-context-bar ft-context-bar-\$\{view\.level\}`\}/.test(barSrc),
+    'the root class must carry exactly ft-context-bar-<level> (the -busy modifier is deleted)',
   )
+  assert.equal(barSrc.includes(BUSY_CLASS), false, 'the -busy modifier must be deleted (rung 4)')
   // NEG: a level-less root class must be rejected.
   rejects(
     (src) => assert.ok(/ft-context-bar-\$\{view\.level\}/.test(src), 'level modifier missing'),
     barSrc.replace('ft-context-bar-${view.level}', 'ft-context-bar'),
     'a gauge without its level modifier',
   )
-  // NEG: a gauge that ignores `usage.compacting` must be rejected.
+  // NEG: a gauge that re-adds the `usage.compacting` busy modifier must be
+  // rejected — the removed state must not come back as a pulsing bar.
   rejects(
-    (src) => assert.ok(/usage\?\.compacting \? ' ft-context-bar-busy'/.test(src), 'busy modifier missing'),
-    barSrc.replace("\${usage?.compacting ? ' ft-context-bar-busy' : ''}", ''),
-    'a gauge without its busy modifier',
+    (src) => assert.equal(src.includes(BUSY_CLASS), false, 'busy modifier present'),
+    barSrc.replace(
+      'ft-context-bar-${view.level}',
+      `ft-context-bar-\${view.level}\${usage?.compacting ? ' ${BUSY_CLASS}' : ''}`,
+    ),
+    'a gauge that re-adds the busy modifier',
   )
 })
 

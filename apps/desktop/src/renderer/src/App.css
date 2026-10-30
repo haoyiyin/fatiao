@@ -1631,9 +1631,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   border: var(--ft-border-strong);
   border-radius: var(--ft-radius-sm);
 }
-.ft-context-bar-busy {
-  animation: ft-context-bar-pulse 1.2s ease-in-out infinite;
-}
 @keyframes ft-context-bar-pulse {
   0%,
   100% {
