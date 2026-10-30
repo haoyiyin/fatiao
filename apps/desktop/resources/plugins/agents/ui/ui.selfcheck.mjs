@@ -231,6 +231,7 @@ const state = {
   pairs: {}, // channel -> { status, botId }
   pairing: {}, // channel -> the channel's resolved pairing (adopted id wins)
   createFails: false,
+  channelRejects: null, // 'channel.method' -> { message, code } thrown by the stub
   memory: {}, // agentId -> memory entries (the agent's own store)
   cron: {}, // agentId -> scheduled jobs (the agent's own cron store)
 }
@@ -374,6 +375,12 @@ function makeCtx(registered, locale) {
             const ch = args.channel
             const m = args.method
             const a = args.args || {}
+            if (state.channelRejects && state.channelRejects[ch + '.' + m]) {
+              const r = state.channelRejects[ch + '.' + m]
+              const err = new Error(r.message)
+              if (r.code) err.code = r.code
+              throw err
+            }
             const bound = (state.bindings.find((b) => b.channel === ch) || {}).botId || ''
             if (m === 'status') return channelStatus(ch, bound)
             if (m === 'botsList') return { max: 0, bots: state.bots[ch] || [{ id: bound || '', label: 'B', hasToken: false, enabled: false }] }
@@ -443,6 +450,7 @@ function mountFresh(locale) {
   state.pairs = {}
   state.pairing = {}
   state.createFails = false
+  state.channelRejects = null
   state.memory = Object.fromEntries(Object.entries(MEMORY).map(([id, list]) => [id, list.map((e) => ({ ...e }))]))
   // No jobs by default: the cron block must not render unless an agent has some
   // (and its reads must never leak into the memory/list assertions above).
@@ -1429,7 +1437,10 @@ await check('copy: zh/en parity, the v7 strings, and none of the deleted copy', 
 await check('copy: no dead key survives — every static string is rendered, both directions', () => {
   // tk('reason.' + code) and 'wx.state.' + state build their keys at runtime, so
   // those families are exempt (matched by prefix, not by literal reference).
-  const dynamic = /^(?:reason|cron\.status|state|tg\.state|wx\.state|qq\.state|fs\.state|sg\.state)\./
+  // 'channel.err.' + <CODE> is the same idiom (#199): errText() composes the key
+  // from the rejection's own code, and locales.json ships the same family for
+  // every locale.
+  const dynamic = /^(?:reason|channel\.err|cron\.status|state|tg\.state|wx\.state|qq\.state|fs\.state|sg\.state)\./
   const declared = [...new Set([...source.matchAll(/'([a-z][A-Za-z0-9_.]*)':/g)].map((m) => m[1]))]
   // A key referenced only by its zh+en declarations (2) is never rendered.
   const dead = declared.filter((k) => !dynamic.test(k) && code.split(`'${k}'`).length - 1 < 3)
@@ -2213,6 +2224,126 @@ await check('locales.json chrome keys exist for every shipped UI locale', async 
       assert.equal(value.startsWith('plugin.agents.'), false, `${locale} ${key} is raw key`)
     }
   }
+})
+
+// ── #199: a code-bearing channel rejection renders LOCALIZED copy ────────────
+//
+// The six telegram `bots.js` validations used to throw a hard-coded Chinese
+// sentence, and the page rendered `err.message` verbatim — so an ENGLISH UI
+// showed Chinese. The pack now marks the message with its code and the page
+// resolves `channel.err.<CODE>` from the locale table. These checks drive a real
+// rejection through the real telegram panel handler and assert the rendered
+// line, then prove the fallback (unknown / uncoded) still shows the backend's
+// own words.
+
+const ZH_TOKEN_COPY = '机器人令牌格式不对，应该像 123456789:AA… （在 @BotFather 里复制）'
+const EN_TOKEN_COPY =
+  'That bot token is not the right shape — it should look like 123456789:AA… (copy it from @BotFather)'
+
+/** One render pass, effects NOT drained: the page's own refresh effect clears
+ *  `error` on success, so the rejected state must be read before that runs. */
+function snapshot(comp) {
+  hookState.key = 'root'
+  hookState.counts = new Map()
+  hookState.cursor = 0
+  hookState.effects = []
+  return comp({})
+}
+
+/** Opens 「创建智能体」, picks the channel, types a token and clicks its 保存. */
+async function rejectToken(locale, rejection) {
+  const { page } = mountFresh(locale)
+  state.channelRejects = { 'telegram.botsAdd': rejection }
+  let tree = await render(page)
+  const add = findByText(tree, locale === 'en' ? 'Create agent' : '创建智能体')
+  assert.ok(add, `the create entry point must render (${locale})`)
+  add.props.onClick()
+  tree = await render(page)
+  findByText(tree, 'Telegram').props.onClick()
+  tree = await render(page)
+  const input = findInput(tree, (p) => String(p.placeholder || '').startsWith('123456789:AA'))
+  assert.ok(input, `the token field must render (${locale})`)
+  input.props.onChange({ target: { value: 'nope' } })
+  const after = await render(page)
+  const field = findInput(after, (p) => String(p.placeholder || '').startsWith('123456789:AA'))
+  const nodes = walk(after)
+  const at = nodes.indexOf(field)
+  const save = nodes.find(
+    (n, i) => i > at && n.type === 'button' && textOf(n) === (locale === 'en' ? 'Save' : '保存'),
+  )
+  assert.ok(save, `no 保存/Save button after the token field (${locale})`)
+  save.props.onClick()
+  await sleep(30)
+  assert.ok(
+    channelCalls('telegram', 'botsAdd').length >= 1,
+    `the token save must reach the channel (${JSON.stringify(calls.map((c) => c.method))})`,
+  )
+  return textOf(snapshot(page))
+}
+
+await check('#199: an E_BOT_TOKEN rejection shows the ENGLISH sentence in an en UI', async () => {
+  const out = await rejectToken('en', {
+    message: `[E_BOT_TOKEN] ${ZH_TOKEN_COPY}`,
+    code: 'E_BOT_TOKEN',
+  })
+  assert.ok(out.includes(EN_TOKEN_COPY), `the en sentence must render: ${JSON.stringify(out.slice(0, 400))}`)
+  assert.equal(out.includes(ZH_TOKEN_COPY), false, 'the backend Chinese sentence must NOT surface in the en UI')
+  assert.equal(out.includes('[E_BOT_TOKEN]'), false, 'the raw code marker must never surface')
+})
+
+await check('#199: the same E_BOT_TOKEN rejection shows the CHINESE sentence in a zh UI', async () => {
+  const out = await rejectToken('zh', {
+    message: `[E_BOT_TOKEN] ${ZH_TOKEN_COPY}`,
+    code: 'E_BOT_TOKEN',
+  })
+  assert.ok(out.includes(ZH_TOKEN_COPY), `the zh sentence must render: ${JSON.stringify(out.slice(0, 400))}`)
+  assert.equal(out.includes(EN_TOKEN_COPY), false, 'the en sentence must not render in a zh UI')
+})
+
+await check('#199: an UNKNOWN code keeps the backend message verbatim (never blank, never a raw key)', async () => {
+  const out = await rejectToken('en', {
+    message: '[E_BOT_FUTURE] 这是一个未来才有的错误',
+    code: 'E_BOT_FUTURE',
+  })
+  assert.ok(out.includes('这是一个未来才有的错误'), `the backend message must survive: ${JSON.stringify(out.slice(0, 400))}`)
+  assert.equal(out.includes('channel.err.E_BOT_FUTURE'), false, 'a raw copy key leaked')
+  assert.equal(out.includes('[E_BOT_FUTURE]'), false, 'the marker must be stripped even on the fallback')
+})
+
+await check('#199: a code carried ONLY on err.code still localizes; a bare message stays verbatim', () => {
+  // The marker is the transport (PORT A forwards `message` only), but the Error
+  // object may also carry `code` — a caller that hands the Error straight to
+  // errText must get the same copy. And a message with neither is untouched.
+  const { page } = mountFresh('en')
+  assert.ok(page, 'mount')
+  const block = source.slice(source.indexOf('const ERR_CODE_RE'), source.indexOf('const fmtBytes'))
+  assert.ok(/err && typeof err\.code === 'string'/.test(block), 'errText must also honour err.code')
+  assert.ok(/return hit\.rest \|\| msg/.test(block), 'an unknown code falls back to the backend message')
+  assert.ok(/const key = 'channel\.err\.' \+ hit\.code/.test(source), 'errText must compose the key from the CODE')
+})
+
+await check('#199: every produced code has copy in both inline tables AND every locales.json locale', () => {
+  // bots.js throws exactly these codes; the parity gate sweeps the whole file,
+  // this pins the two inline tables the UI falls back to when no overlay is
+  // registered (the host returns the key verbatim in that case).
+  const zhBlock = source.slice(source.indexOf('    zh: {'), source.indexOf('    en: {'))
+  const enEnd = source.indexOf('\n  }', source.indexOf('    en: {'))
+  const enBlock = source.slice(source.indexOf('    en: {'), enEnd)
+  const locales = JSON.parse(readFileSync(join(packRoot, 'locales.json'), 'utf8'))
+  for (const code of ['E_BOT_LABEL', 'E_BOT_TOKEN', 'E_BOT_TOKEN_DUPLICATE', 'E_BOT_NOT_FOUND']) {
+    assert.ok(zhBlock.includes(`'channel.err.${code}'`), `zh copy missing channel.err.${code}`)
+    assert.ok(enBlock.includes(`'channel.err.${code}'`), `en copy missing channel.err.${code}`)
+    for (const loc of Object.keys(locales)) {
+      const v = locales[loc][`channel.err.${code}`]
+      assert.equal(typeof v === 'string' && v.trim().length > 0, true, `${loc} locales.json missing channel.err.${code}`)
+    }
+  }
+  // The backend's own code list must match: a new `fail(..., 'E_X')` without copy
+  // would otherwise ship the fallback (Chinese) into the English UI.
+  const botsSrc = readFileSync(join(packRoot, 'channels', 'telegram', 'bots.js'), 'utf8')
+  const produced = new Set([...botsSrc.matchAll(/fail\([^\n]*?'(E_[A-Z_]+)'/g)].map((m) => m[1]))
+  assert.deepEqual([...produced].sort(), ['E_BOT_LABEL', 'E_BOT_TOKEN', 'E_BOT_TOKEN_DUPLICATE', 'E_BOT_NOT_FOUND'].sort(),
+    `bots.js throws an uncovered code: ${[...produced].join(', ')}`)
 })
 
 console.log(`\nui.selfcheck: ${pass} passed, ${fail} failed`)

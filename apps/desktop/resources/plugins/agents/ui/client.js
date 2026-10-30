@@ -202,6 +202,10 @@ return (ctx) => {
       'config.title': '养龙虾 / Agents',
       'config.body': '智能体和渠道绑定都在「养龙虾」页面里管理。',
       'config.open': '打开养龙虾',
+      'channel.err.E_BOT_LABEL': '请先给这个机器人起个名字',
+      'channel.err.E_BOT_TOKEN': '机器人令牌格式不对，应该像 123456789:AA… （在 @BotFather 里复制）',
+      'channel.err.E_BOT_TOKEN_DUPLICATE': '这个令牌已经在列表里了：同一个机器人只能挂一个连接',
+      'channel.err.E_BOT_NOT_FOUND': '机器人不存在：{arg}',
       'error.host': '设置接口不可用，请重启应用后再试。',
     },
     en: {
@@ -304,6 +308,10 @@ return (ctx) => {
       'config.title': 'Agents',
       'config.body': 'Agents and their channel bindings live on the Agents page.',
       'config.open': 'Open Agents',
+      'channel.err.E_BOT_LABEL': 'Give this bot a name first',
+      'channel.err.E_BOT_TOKEN': 'That bot token is not the right shape — it should look like 123456789:AA… (copy it from @BotFather)',
+      'channel.err.E_BOT_TOKEN_DUPLICATE': 'That token is already on the list — one connection per bot',
+      'channel.err.E_BOT_NOT_FOUND': 'No such bot: {arg}',
       'error.host': 'Settings interface unavailable — restart the app and try again.',
     },
   }
@@ -379,7 +387,39 @@ return (ctx) => {
   }
   const callChannel = (channel, method, args) => call('channelCall', { channel: channel, method: method, args: args || {} })
 
-  const errText = (e) => (e && e.message ? e.message : String(e || 'error'))
+  /**
+   * #199: a backend rejection carries its CODE in the message as a leading
+   * `[E_SOMETHING]` / `[E_SOMETHING:arg]` marker (the PORT A chain forwards only
+   * `{ ok:false, message }`, so the code has to ride there to survive the trip).
+   *
+   * The user-facing text then comes from the locale table (`channel.err.<CODE>`,
+   * shipped in every locale of locales.json and mirrored inline for zh/en), NOT
+   * from the backend sentence — the six `bots.js` validations used to be
+   * hard-coded Chinese in an English UI. `{arg}` takes the code's argument (a
+   * bot id). An UNKNOWN code, or one with no copy, falls back to the message
+   * VERBATIM (marker stripped): a future backend code stays visible instead of
+   * rendering blank or a raw `channel.err.…` key.
+   */
+  const ERR_CODE_RE = /^\s*\[([A-Z][A-Z0-9_]*)(?::([^\]]*))?\]\s*/
+  const codedError = (e) => {
+    const err = e || null
+    const msg = err && typeof err.message === 'string' ? err.message : String(e === undefined || e === null ? '' : e)
+    const m = ERR_CODE_RE.exec(msg)
+    const declared = err && typeof err.code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(err.code) ? err.code : ''
+    if (!m && !declared) return null
+    return { code: m ? m[1] : declared, arg: m && m[2] !== undefined ? m[2] : '', rest: m ? msg.slice(m[0].length) : msg }
+  }
+  const errText = (e) => {
+    const msg = e && e.message ? e.message : String(e || 'error')
+    const hit = codedError(e)
+    if (!hit) return msg
+    const key = 'channel.err.' + hit.code
+    const text = tk(key)
+    // tk() echoes the key when nothing is registered: that is "no copy for this
+    // code", so show the backend's own sentence instead of a machine token.
+    if (typeof text !== 'string' || text === '' || text === key) return hit.rest || msg
+    return hit.arg ? text.replace('{arg}', hit.arg) : text
+  }
   const fmtBytes = (n) => {
     const mb = Number(n) / (1024 * 1024)
     if (!Number.isFinite(mb) || mb <= 0) return ''

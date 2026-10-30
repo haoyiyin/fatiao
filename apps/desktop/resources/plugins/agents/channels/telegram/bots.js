@@ -188,8 +188,22 @@ function duplicateToken(bots, token, exceptId) {
   return (Array.isArray(bots) ? bots : []).some((b) => str(b.id) !== str(exceptId) && str(b?.secret?.token) === t)
 }
 
-function fail(message, code) {
-  const err = new Error(message)
+/**
+ * A code-bearing rejection (#199).
+ *
+ * The MESSAGE stays human and stays Chinese on purpose: a log line, the agent's
+ * own tool output or any non-UI caller must still read something meaningful.
+ * The leading `[CODE]` / `[CODE:arg]` marker is the part the settings page
+ * resolves against its locale table (`channel.err.<CODE>` in locales.json) —
+ * the host forwards a pack throw to the renderer as its message ONLY
+ * (pluginCallIpc: `{ ok:false, message }`), so the code has to ride in the
+ * message or the English UI is stuck with a Chinese sentence.
+ *
+ * `err.code` is set too, for callers that see the Error object itself.
+ */
+function fail(message, code, arg) {
+  const marked = code ? `[${code}${arg === undefined ? '' : `:${String(arg)}`}] ${message}` : message
+  const err = new Error(marked)
   if (code) err.code = code
   throw err
 }
@@ -230,11 +244,7 @@ export function addBot(dataDir, input) {
 /** Appends one sender to the allowlist (dedupe) and clears the denied mark. */
 export function allowPeer(dataDir, botId, peerId) {
   const bot = getBot(dataDir, botId)
-  if (!bot) {
-    const err = new Error(`机器人不存在：${botId}`)
-    err.code = 'E_BOT_NOT_FOUND'
-    throw err
-  }
+  if (!bot) fail(`机器人不存在：${botId}`, 'E_BOT_NOT_FOUND', botId)
   const peer = str(peerId).trim()
   if (!peer) return bot
   const list = bot.allowedUserIds.includes(peer) ? bot.allowedUserIds : [...bot.allowedUserIds, peer]
@@ -244,7 +254,7 @@ export function allowPeer(dataDir, botId, peerId) {
 export function updateBot(dataDir, botId, patch) {
   const doc = readBots(dataDir)
   const idx = doc.bots.findIndex((b) => b.id === str(botId))
-  if (idx < 0) fail(`机器人不存在：${botId}`, 'E_BOT_NOT_FOUND')
+  if (idx < 0) fail(`机器人不存在：${botId}`, 'E_BOT_NOT_FOUND', botId)
   const prev = doc.bots[idx]
   const incoming = patch && typeof patch === 'object' ? patch : {}
   const label = incoming.label === undefined ? prev.label : str(incoming.label).trim()
@@ -279,7 +289,7 @@ export function updateBot(dataDir, botId, patch) {
 export function removeBot(dataDir, botId) {
   const doc = readBots(dataDir)
   const idx = doc.bots.findIndex((b) => b.id === str(botId))
-  if (idx < 0) fail(`机器人不存在：${botId}`, 'E_BOT_NOT_FOUND')
+  if (idx < 0) fail(`机器人不存在：${botId}`, 'E_BOT_NOT_FOUND', botId)
   const [removed] = doc.bots.splice(idx, 1)
   writeBots(dataDir, { bots: doc.bots })
   return removed

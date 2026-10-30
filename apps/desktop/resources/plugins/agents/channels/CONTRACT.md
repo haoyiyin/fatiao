@@ -203,6 +203,37 @@ agent's bot, not an unowned leftover). Lifecycle rules adapters must honour:
   shown** in the UI, and we do **not** delete them silently — no destructive
   migration. `backend` still honours each row's own `enabled` flag when polling.
 
+## Rejections a channel throws at the UI must carry a CODE (#199)
+
+A PORT A rejection reaches the renderer as its MESSAGE ONLY
+(`pluginCallIpc`: `{ ok:false, message }`), so a bare Chinese sentence is all an
+English UI would ever see. Every `service()` method that can refuse therefore
+throws a **code-bearing** rejection:
+
+```js
+function fail(message, code, arg) {
+  const err = new Error(`[${code}${arg === undefined ? '' : `:${arg}`}] ${message}`)
+  if (code) err.code = code
+  throw err
+}
+```
+
+* the message still carries the human (Chinese) sentence — a log line or a
+  non-UI caller keeps reading something meaningful; the locale table is for the
+  page, not a replacement for the reason;
+* the leading `[CODE]` / `[CODE:arg]` marker is what `ui/client.js#errText`
+  parses; `err.code` is set too for a caller that sees the Error object;
+* the user-facing text comes from `channel.err.<CODE>` in `locales.json`, shipped
+  in EVERY locale (`agents/locales.parity.selfcheck.mjs` sweeps them, and reads
+  the code list out of `channels/telegram/bots.js` so a new `fail(…, 'E_X')`
+  cannot ship uncopied); `{arg}` is substituted with the code's argument;
+* an UNKNOWN code falls back to the message with the marker stripped, so a
+  future backend code stays visible instead of rendering blank or as a raw key.
+
+Codes in use today: `E_BOT_LABEL`, `E_BOT_TOKEN`, `E_BOT_TOKEN_DUPLICATE`,
+`E_BOT_NOT_FOUND` (telegram bots). A new adapter should add its own codes to
+`locales.json` under the same namespace.
+
 ## Channel-specific PORT A methods (discovered by reading `channels/<id>/index.js`)
 
 The frozen surface is `status()` / `service(method, args)`; the method NAMES are
