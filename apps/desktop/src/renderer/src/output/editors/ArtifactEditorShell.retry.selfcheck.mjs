@@ -60,7 +60,13 @@ function mutate(src, kind) {
       return src.replace('path: sourcePath', 'path: artifactId')
     case 'no-state':
       // Drop the failure-branch snapshot: the restart count becomes unreachable again.
-      return src.replace('await window.api.workspace.getState({ sessionId })', 'await Promise.resolve({ ok: false })')
+      // #192 (lane L3): the call carries the optional-hint helper instead of a bare
+      // `{ sessionId }`, because a Library-opened project has no session row (main, lane L2,
+      // resolves the root from the path alone). Same mutation, same meaning: the snapshot is gone.
+      return src.replace(
+        'await window.api.workspace.getState({ ...wsSession(sessionId) })',
+        'await Promise.resolve({ ok: false })',
+      )
     default:
       throw new Error(`unknown FATIAO_FIRSTOPEN_MUT=${kind} (expected no-retry | wrong-path | no-state)`)
   }
@@ -122,6 +128,21 @@ function openBodyOf(src) {
   return src.slice(open + 1, end - 1)
 }
 
+/**
+ * Rebuild the shipped `wsSession` (the optional-session-hint helper) as plain JS.
+ * Its body is plain JS apart from the one TS cast that papers over `env.d.ts`/`preload`
+ * still typing `sessionId` as required — that cast is stripped here, and stripping it is
+ * itself asserted, so a rewritten helper fails loudly instead of silently diverging.
+ */
+function makeWsSession(src) {
+  const body = bodyOf(src, 'wsSession')
+  assert.ok(body.includes('sessionId ? { sessionId } : {}'), 'wsSession must keep its omit-the-key shape')
+  const js = body.replace(/\s+as SessionHint/, '')
+  assert.ok(js !== body, 'wsSession cast shim stale — the TS-only cast moved')
+  // eslint-disable-next-line no-new-func
+  return new Function('sessionId', js)
+}
+
 /** Rebuild the shipped `openWorkspace` as a callable with injected deps. */
 function makeRunner(src, deps) {
   const body = openBodyOf(src)
@@ -142,6 +163,7 @@ function makeRunner(src, deps) {
     'dedupedRef',
     'runSeq',
     'shouldDedupeArtifactTab',
+    'wsSession',
     'onEnsureOpenRef',
     't',
     'localeRef',
@@ -162,6 +184,7 @@ function makeRunner(src, deps) {
       { current: null },
       { current: 0 },
       () => true,
+      makeWsSession(src),
       { current: undefined },
       (_locale, key) => key,
       { current: 'zh' },

@@ -120,7 +120,7 @@ check(
 check(
   'shell threads the AppShell reveal hook (onEnsureOpen) into ProjectWorkspacePanel',
   /onEnsureOpen\?: \(\) => void/.test(shell) &&
-    /<ProjectWorkspacePanel sourcePath=\{slidesProjectPath\} artifactId=\{artifactId\} onEnsureOpen=\{onEnsureOpen\} \/>/.test(shell),
+    /<ProjectWorkspacePanel[\s\S]{0,240}?onEnsureOpen=\{onEnsureOpen\}/.test(shell),
 )
 // F10b: an imported .pptx deck card keeps sourcePath="*.pptx" while the slides entry lives at
 // content.path (`sessions/<dir>/slides/<id>/index.tsx`). The shell must probe BOTH fields or the
@@ -155,7 +155,26 @@ check(
 )
 check(
   'EditorBody threads artifactId into ProjectWorkspacePanel',
-  shell.includes('<ProjectWorkspacePanel sourcePath={slidesProjectPath} artifactId={artifactId} onEnsureOpen={onEnsureOpen} />'),
+  /<ProjectWorkspacePanel[\s\S]{0,240}?artifactId=\{artifactId\}/.test(shell),
+)
+// #192 (lane L3): the owner session is an EXPLICIT prop now — the Library mounts the same
+// shell with no session at all, and a Library mount must not borrow the chat's active session
+// for the chat-only tab actions. Pinned as "prop exists + is threaded to the panel + is not
+// defaulted from `store.activeSessionId`".
+check(
+  'shell takes an explicit sessionId prop and threads it to ProjectWorkspacePanel',
+  /\bsessionId\?: string\b/.test(shell) &&
+    /<ProjectWorkspacePanel[\s\S]{0,240}?sessionId=\{sessionId\}/.test(shell),
+)
+check(
+  'the owner session is never silently borrowed from store.activeSessionId',
+  !/sessionIdProp\s*\?\?\s*store\.activeSessionId/.test(shell) &&
+    !/const sessionId = store\.activeSessionId/.test(shell),
+)
+check(
+  'chat-only tab actions are gated on the session prop (a Library mount dispatches none)',
+  /if \(sessionId && shouldDedupeArtifactTab\(sourcePath, root\)/.test(shell) &&
+    /if \(sessionId\) \{\s*dispatchRef\.current\(\{\s*type: 'ui\/updateWorkspaceState'/.test(shell),
 )
 check(
   'shell does not list `dispatch` in an effect dep array',

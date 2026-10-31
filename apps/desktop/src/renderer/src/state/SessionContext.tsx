@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useReducer, useEffect, useRef, useState, type Dispatch, type ReactNode } from 'react'
-import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
+import type { SessionAction, SessionsStore, Session, Message, Artifact, ArtifactTab, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode, carryDrafts, type LoadedSessions } from './storage'
 import { isBackgroundSessionId } from './sessionCap'
 import { MAIN_CHAT_ID, MAIN_CHAT_TITLE, isMainChat, newSessionId } from './mainChat'
@@ -56,39 +56,197 @@ function neighborAfterRemove(
   return next[idx - 1] ?? next[0] ?? null
 }
 
+// --- #192 (lane L3): the GLOBAL artifact tab strip --------------------------------------
+//
+// Artifact tabs used to live on `Session` (`openedArtifactIds` + `activeArtifactId`), so one
+// set per chat session and a Library page could not share them. They are now TWO top-level
+// store fields — `artifactTabs` (ordered, `{ id, sessionId }` where `sessionId` is only the
+// tab's OWNER) and `activeArtifactTabId` — one strip shared by the chat right panel and the
+// Library, kept by `session/select` / `session/open` / `session/clearActive` and pruned by
+// `session/delete` only for the deleted session's OWN tabs (the artifacts themselves survive:
+// issue #192 §0.4). Browser tabs and slides-workspace tabs are unchanged, still per-session.
+
+/** The store's tab list, or the empty list for a pre-#192 store / a hand-built one. */
+export function artifactTabsOf(store: { artifactTabs?: ArtifactTab[] }): ArtifactTab[] {
+  return Array.isArray(store.artifactTabs) ? store.artifactTabs : []
+}
+
 /**
- * #157 — the ONE "this artifact tab is gone" rule, shared by `ui/closeArtifact` (user closes
- * the tab) and `artifact/remove` (main deleted the document). Drops the id from
- * `openedArtifactIds` + `workspaceTabOrder` and, when it was the active tab, moves activation to
- * the neighbour through `neighborAfterRemove` — the neighbour rule is NOT re-implemented.
+ * Boot normalisation of the persisted tab fields. Only `{id: nonEmptyString,
+ * sessionId: string}` pairs survive (deduped by id, order kept), and an active id that
+ * names no surviving tab becomes `null`. A pre-#192 payload has neither key ⇒ empty.
+ * Exported so `state/artifactTabs.selfcheck.mjs` drives the REAL boot path.
  */
-function closeArtifactTab(s: Session, artifactId: string): Session {
-  const ids = s.openedArtifactIds ?? []
-  const next = ids.filter((id) => id !== artifactId)
-  const wasActive = s.activeArtifactId === artifactId
-  const before = ensureOrder(s)
-  const neighbor = wasActive ? neighborAfterRemove(before, 'artifact', artifactId) : null
-  const order = removeTab(before, 'artifact', artifactId)
-  let activeArtifactId = s.activeArtifactId
-  let activeBrowserTabId = s.activeBrowserTabId
-  let activeWorkspaceRoot = s.activeWorkspaceRoot
-  if (wasActive) {
-    if (neighbor && neighbor.kind === 'artifact') {
-      activeArtifactId = neighbor.id
-      activeBrowserTabId = null
-    } else if (neighbor && neighbor.kind === 'browser') {
-      activeArtifactId = null
-      activeBrowserTabId = neighbor.id
-    } else if (neighbor && neighbor.kind === 'workspace') {
-      activeArtifactId = null
-      activeWorkspaceRoot = neighbor.id
-    } else {
-      activeArtifactId = null
-      activeBrowserTabId = null
+export function normalizeArtifactTabs(
+  rawTabs: unknown,
+  rawActive: unknown,
+): { tabs: ArtifactTab[]; activeArtifactTabId: string | null } {
+  const tabs: ArtifactTab[] = []
+  const seen = new Set<string>()
+  if (Array.isArray(rawTabs)) {
+    for (const entry of rawTabs as unknown[]) {
+      const t = entry as { id?: unknown; sessionId?: unknown } | null
+      if (!t || typeof t !== 'object') continue
+      if (typeof t.id !== 'string' || !t.id || seen.has(t.id)) continue
+      seen.add(t.id)
+      tabs.push({ id: t.id, sessionId: typeof t.sessionId === 'string' ? t.sessionId : '' })
     }
   }
-  return { ...s, openedArtifactIds: next, activeArtifactId, activeBrowserTabId, activeWorkspaceRoot, workspaceTabOrder: order }
+  const active = typeof rawActive === 'string' && seen.has(rawActive) ? rawActive : null
+  return { tabs, activeArtifactTabId: active }
 }
+
+/** Open a tab, or re-select the one already open: position is NEVER moved (same rule as
+ *  `appendTab`), only a different owner is written. Returns the SAME array when nothing
+ *  changed, so a re-click costs no re-render. */
+export function openArtifactTab(tabs: ArtifactTab[], tab: ArtifactTab): ArtifactTab[] {
+  const hit = tabs.find((t) => t.id === tab.id)
+  if (!hit) return [...tabs, tab]
+  if (hit.sessionId === tab.sessionId) return tabs
+  return tabs.map((t) => (t.id === tab.id ? { ...t, sessionId: tab.sessionId } : t))
+}
+
+/** Drop one tab by id (the id IS the tab identity). */
+export function closeArtifactTabId(tabs: ArtifactTab[], artifactId: string): ArtifactTab[] {
+  return tabs.filter((t) => t.id !== artifactId)
+}
+
+/** Which tab of the global strip shows after `artifactId` is dropped (neighbour rule shared
+ *  with the per-session order through `neighborAfterRemove`). `null` = nothing shows. */
+export function neighborArtifactTabId(tabs: ArtifactTab[], artifactId: string): string | null {
+  const before: TabEntry[] = tabs.map((t) => ({ kind: 'artifact', id: t.id }))
+  const neighbor = neighborAfterRemove(before, 'artifact', artifactId)
+  return neighbor && neighbor.kind === 'artifact' ? neighbor.id : null
+}
+
+/**
+ * Write the global tab fields AND recompute the DEPRECATED per-session mirror
+ * (`Session.activeArtifactId`, read by `layout/AppShell.tsx` — lane L4's file) in one place,
+ * so the mirror can never diverge from the store: it is by definition
+ * "the active tab id, on the row that owns it, and nowhere else".
+ *
+ * Identity-preserving: when neither the fields nor any row changes, the SAME state object is
+ * returned (React bails out; the `artifactRemove` gate asserts this no-op contract).
+ */
+function syncArtifactTabState(
+  state: SessionsStore,
+  tabs: ArtifactTab[],
+  activeArtifactTabId: string | null,
+): SessionsStore {
+  const ownerOfActive = activeArtifactTabId
+    ? tabs.find((t) => t.id === activeArtifactTabId)?.sessionId ?? null
+    : null
+  let sessionsChanged = false
+  const sessions = state.sessions.map((s) => {
+    const mirror = activeArtifactTabId && s.id === ownerOfActive ? activeArtifactTabId : null
+    if ((s.activeArtifactId ?? null) === mirror) return s
+    sessionsChanged = true
+    return { ...s, activeArtifactId: mirror }
+  })
+  const fieldsChanged =
+    tabs !== artifactTabsOf(state) || (state.activeArtifactTabId ?? null) !== activeArtifactTabId
+  if (!fieldsChanged && !sessionsChanged) return state
+  return {
+    ...state,
+    artifactTabs: tabs,
+    activeArtifactTabId,
+    ...(sessionsChanged ? { sessions } : {}),
+  }
+}
+
+/** Apply `fn` to ONE row, identity-preserving (same store object when `fn` returned its input). */
+function mapSession(state: SessionsStore, sessionId: string, fn: (s: Session) => Session): SessionsStore {
+  const idx = state.sessions.findIndex((s) => s.id === sessionId)
+  if (idx < 0) return state
+  const next = fn(state.sessions[idx])
+  if (next === state.sessions[idx]) return state
+  const sessions = [...state.sessions]
+  sessions[idx] = next
+  return { ...state, sessions }
+}
+
+/**
+ * One seam for "the artifact tab is (no longer) the tab that shows".
+ *  - `undefined` ⇒ the global fields are untouched (the mirror is still re-checked).
+ *  - an id       ⇒ that tab becomes the active one.
+ *  - `null`      ⇒ nothing shows, but ONLY when `sessionId` owns the active tab: a browser or
+ *                 workspace tab taking over in session A must not deactivate an artifact tab
+ *                 the Library opened from session B (that is the whole point of the global set).
+ */
+function setArtifactActivation(
+  state: SessionsStore,
+  sessionId: string,
+  next: string | null | undefined,
+): SessionsStore {
+  const tabs = artifactTabsOf(state)
+  const active = state.activeArtifactTabId ?? null
+  if (next === undefined) return syncArtifactTabState(state, tabs, active)
+  if (next === null) {
+    if (!active) return state
+    if (tabs.find((t) => t.id === active)?.sessionId !== sessionId) return state
+    return syncArtifactTabState(state, tabs, null)
+  }
+  if (!tabs.some((t) => t.id === next)) return state
+  return syncArtifactTabState(state, tabs, next)
+}
+
+/**
+ * #157 — the ONE "this artifact tab is gone" rule, shared by `ui/closeArtifact` (user closes
+ * the tab) and `artifact/remove` (main deleted the document).
+ *
+ * #192 (lane L3) moved the tab list itself to the GLOBAL store fields
+ * (`artifactTabs` + `activeArtifactTabId`): one set of artifact tabs is shared by the chat
+ * right panel and the Library page, and it survives a session switch. What is left here is
+ * the *neighbour* rule: the per-session combined order (`ensureOrder`) still decides which
+ * tab takes over, so a closed artifact tab can still reveal this session's browser tab —
+ * exactly as before. The global strip's own order is the fallback for a tab whose owner
+ * session no longer has a row (issue #192 §4.1: artifacts outlive their session).
+ */
+function closeArtifactTabGlobal(state: SessionsStore, artifactId: string): SessionsStore {
+  const tabs = artifactTabsOf(state)
+  const hit = tabs.find((t) => t.id === artifactId)
+  if (!hit) {
+    // Nothing to close. Repair only the case "the active id names a tab that is not there".
+    return state.activeArtifactTabId === artifactId ? syncArtifactTabState(state, tabs, null) : state
+  }
+  const ownerRow = state.sessions.find((s) => s.id === hit.sessionId)
+  const globalOrder: TabEntry[] = tabs.map((t) => ({ kind: 'artifact' as const, id: t.id }))
+  const before: TabEntry[] = ownerRow ? ensureOrder(ownerRow, tabs) : globalOrder
+  const wasActive = state.activeArtifactTabId === artifactId
+  // Neighbour rule, in the order the user sees it: FIRST this session's own combined order
+  // (an artifact of the same session, or one of its browser/workspace tabs — the qa7-8 "one
+  // project = one tab" handover), and only when that order has nothing left, the neighbour in
+  // the GLOBAL strip (issue #192 §4.1: artifacts outlive their session, so the tab the user is
+  // looking at can well be owned by a session that has no row any more). In chat every artifact
+  // tab belongs to one session, so the two agree and the chat path is unchanged.
+  const sessionNeighbor = wasActive ? neighborAfterRemove(before, 'artifact', artifactId) : null
+  const neighbor =
+    sessionNeighbor ?? (wasActive ? neighborAfterRemove(globalOrder, 'artifact', artifactId) : null)
+  const nextTabs = tabs.filter((t) => t.id !== artifactId)
+  // Closing a tab that is NOT showing leaves the activation alone; closing the showing one moves
+  // it to the neighbour (which may be one of the owner session's browser/workspace tabs, in which
+  // case no artifact tab shows at all).
+  const activeNext = wasActive ? (neighbor && neighbor.kind === 'artifact' ? neighbor.id : null) : state.activeArtifactTabId ?? null
+  const sessions = state.sessions.map((s) => {
+    let out = s
+    // Drop the closed artifact entry from every session order that carries it. `ensureOrder`
+    // fed from `nextTabs` already excludes it, so this is the one place the order is rewritten.
+    if ((out.workspaceTabOrder ?? []).some((e) => e.kind === 'artifact' && e.id === artifactId)) {
+      out = { ...out, workspaceTabOrder: ensureOrder(out, nextTabs) }
+    }
+    if (wasActive && out.id === hit.sessionId && neighbor && neighbor.kind !== 'artifact') {
+      // The neighbour is one of THIS session's browser/workspace tabs: it takes over.
+      out = {
+        ...out,
+        activeBrowserTabId: neighbor.kind === 'browser' ? neighbor.id : null,
+        activeWorkspaceRoot: neighbor.kind === 'workspace' ? neighbor.id : null,
+      }
+    }
+    return out
+  })
+  return syncArtifactTabState({ ...state, sessions }, nextTabs, activeNext)
+}
+
 
 function drainPendingToExistingAssistants(s: Session): Session {
   const pending = s.pendingArtifactBinds
@@ -233,9 +391,28 @@ export function artifactEventAction(
 }
 
 // Reconstruct artifacts-then-browsers-then-workspaces from membership/metadata SoR (legacy mid-run state).
-function ensureOrder(s: Session): TabEntry[] {
-  if (s.workspaceTabOrder && s.workspaceTabOrder.length > 0) return s.workspaceTabOrder
-  const artifactIds = s.openedArtifactIds ?? []
+/**
+ * The chat panel's combined tab order for ONE session: artifacts then browsers then
+ * workspaces when nothing was recorded yet, else the stored order.
+ *
+ * #192 (lane L3): the artifact entries are FED FROM THE GLOBAL `artifactTabs` (this session's
+ * share of them, in global order) — `Session.openedArtifactIds` is not written any more.
+ * `workspaceTabOrder` still orders the three kinds; entries naming a tab that is no longer
+ * open are dropped, and a global tab this order has never seen (one the Library opened for
+ * this session) is appended.
+ */
+function ensureOrder(s: Session, tabs: ArtifactTab[]): TabEntry[] {
+  const artifactIds = tabs.filter((t) => t.sessionId === s.id).map((t) => t.id)
+  const stored = s.workspaceTabOrder
+  if (stored && stored.length > 0) {
+    const kept = stored.filter(
+      (e) => e.kind !== 'artifact' || artifactIds.some((id) => id === e.id),
+    )
+    const missing = artifactIds
+      .filter((id) => !kept.some((e) => e.kind === 'artifact' && e.id === id))
+      .map((id) => ({ kind: 'artifact' as const, id }))
+    return missing.length ? [...kept, ...missing] : kept
+  }
   const browserIds = (s.openedBrowserTabs ?? []).map((t) => t.id)
   const workspaceRoots = Object.keys(s.workspaces ?? {})
   return [
@@ -305,7 +482,10 @@ export const makeSession = (id?: string, modelOverride?: ModelOverride | null): 
 const defaultState: SessionsStore = {
   version: 1,
   activeSessionId: null,
-  sessions: []
+  sessions: [],
+  // #192 (lane L3): the global artifact tab strip. Empty until a card or a Library row opens one.
+  artifactTabs: [],
+  activeArtifactTabId: null,
 }
 
 /**
@@ -330,6 +510,10 @@ export function createInitialState(): SessionsStore {
   if (!loaded) {
     return { ...defaultState, activeSessionId: MAIN_CHAT_ID, sessions: [makeMainChatRow()] }
   }
+  // #192 (lane L3): the persisted global tab pair is validated at the read seam, exactly
+  // like the draft side table — a hand-edited/legacy payload cannot inject a tab. A
+  // pre-#192 payload has neither key and simply boots with an empty strip.
+  const bootTabs = normalizeArtifactTabs(loaded.artifactTabs, loaded.activeArtifactTabId)
   // QA-1026 §9: the main chat row usually has no disk identity on a fresh data
   // root, so `sessions[]` cannot carry its draft (§1 keeps such rows out of the
   // payload). The draft side table does. Lift it out of the loaded store — it is
@@ -381,11 +565,19 @@ export function createInitialState(): SessionsStore {
   const withMain = hasMain
     ? sessions
     : [bootDraft ? { ...makeMainChatRow(), draftText: bootDraft } : makeMainChatRow(), ...sessions]
-  return {
+  const bootedState = {
     ...loaded,
     activeSessionId: MAIN_CHAT_ID,
     sessions: withMain,
+    artifactTabs: bootTabs.tabs,
+    activeArtifactTabId: bootTabs.activeArtifactTabId,
   }
+  // #192 (lane L3): re-derive the deprecated per-session mirror from the restored pair —
+  // `layout/AppShell.tsx` reads `store.activeArtifactTabId ?? activeSession?.activeArtifactId`,
+  // and a persisted row never carries the mirror (storage strips it, `draftPersist` pins that).
+  // A store that lost its active tab (the owner row is gone, the id is not in the list) therefore
+  // boots with nothing showing rather than a stale selection.
+  return syncArtifactTabState(bootedState, bootTabs.tabs, bootTabs.activeArtifactTabId)
 }
 
 /** Exported so `state/artifactRemove.selfcheck.mjs` can drive the REAL reducer
@@ -411,6 +603,8 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       return { ...state, activeSessionId, sessions: [s, ...state.sessions] }
     }
     case 'session/select':
+      // #192 (lane L3): selecting a session must NOT touch the artifact tab strip — the tabs
+      // are global and survive the switch (that is the feature). Nothing is cleared here.
       return { ...state, activeSessionId: action.sessionId }
     case 'session/open': {
       const now = Date.now()
@@ -472,7 +666,25 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         nextActive =
           filtered.find((s) => !isBackgroundSessionId(s.id))?.id ?? null
       }
-      return { ...state, activeSessionId: nextActive, sessions: filtered }
+      // #192 (lane L3): deleting a session closes ONLY the tabs that session owns. The
+      // artifacts themselves survive (issue #192 §0.4 — the Library still lists them), so a
+      // tab opened from the Library for some other session is untouched. When the deleted
+      // session owned the tab that was SHOWING, the global strip's neighbour takes over.
+      const tabs = artifactTabsOf(state)
+      const keptTabs = tabs.filter((t) => t.sessionId !== action.sessionId)
+      if (keptTabs.length === tabs.length) {
+        return { ...state, activeSessionId: nextActive, sessions: filtered }
+      }
+      let active = state.activeArtifactTabId ?? null
+      if (active && !keptTabs.some((t) => t.id === active)) {
+        const neighbor = neighborAfterRemove(
+          tabs.map((t) => ({ kind: 'artifact' as const, id: t.id })),
+          'artifact',
+          active,
+        )
+        active = neighbor && neighbor.kind === 'artifact' && keptTabs.some((t) => t.id === neighbor.id) ? neighbor.id : null
+      }
+      return syncArtifactTabState({ ...state, activeSessionId: nextActive, sessions: filtered }, keptTabs, active)
     }
     case 'message/append': {
       const now = Date.now()
@@ -909,108 +1121,125 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         )
       }
     }
-    case 'ui/selectArtifact':
-      return {
-        ...state,
-        sessions: state.sessions.map((s) => {
-          if (s.id !== action.sessionId) return s
-          const ids = s.openedArtifactIds ?? []
+    case 'ui/selectArtifact': {
+      // #192 (lane L3): the tab lives in the GLOBAL strip; `action.sessionId` is its OWNER
+      // (label + editor prop), NOT the session to switch to. Opening from the Library
+      // therefore does not move the user's session.
+      const tabs = openArtifactTab(artifactTabsOf(state), {
+        id: action.artifactId,
+        sessionId: action.sessionId,
+      })
+      // Whichever row must yield its view: the tab's OWNER (its own browser/workspace tab gives
+      // way to its own artifact tab — the unchanged chat contract) AND the session that is ON
+      // SCREEN. Without the second half, clicking a Library row for another chat would open the
+      // tab but keep showing that chat's browser tab, i.e. the click would look dead.
+      const onViewSessionId = state.activeSessionId
+      const sessions = state.sessions.map((s) => {
+        const isOwner = s.id === action.sessionId
+        if (!isOwner && s.id !== onViewSessionId) return s
+        const order = isOwner
+          ? appendTab(ensureOrder(s, tabs), { kind: 'artifact', id: action.artifactId })
+          : s.workspaceTabOrder
+        const same =
+          s.workspaceTabOrder === order ||
+          (!!order &&
+            (s.workspaceTabOrder ?? []).length === order.length &&
+            (s.workspaceTabOrder ?? []).every((e, i) => e.kind === order[i].kind && e.id === order[i].id))
+        if (same && !s.activeBrowserTabId && !s.activeWorkspaceRoot) return s
+        return {
+          ...s,
+          ...(same || !order ? {} : { workspaceTabOrder: order }),
+          activeBrowserTabId: null,
+          activeWorkspaceRoot: null,
+        }
+      })
+      const withOrder = sessions === state.sessions ? state : { ...state, sessions }
+      return syncArtifactTabState(withOrder, tabs, action.artifactId)
+    }
+    case 'ui/openBrowserTab': {
+      const tabs = artifactTabsOf(state)
+      // Cross-session "steal": a browser tab id is unique per window, so a second session
+      // opening it takes it away from the first (unchanged contract).
+      let next = state
+      for (const row of state.sessions) {
+        if (row.id === action.sessionId) continue
+        if (!(row.openedBrowserTabs ?? []).some((t) => t.id === action.tab.id)) continue
+        next = mapSession(next, row.id, (s) => {
+          const remaining = (s.openedBrowserTabs ?? []).filter((t) => t.id !== action.tab.id)
           return {
             ...s,
-            activeArtifactId: action.artifactId,
-            activeBrowserTabId: null,
-            activeWorkspaceRoot: null,
-            openedArtifactIds: ids.includes(action.artifactId) ? ids : [...ids, action.artifactId],
-            workspaceTabOrder: appendTab(ensureOrder(s), { kind: 'artifact', id: action.artifactId }),
+            openedBrowserTabs: remaining,
+            workspaceTabOrder: removeTab(ensureOrder(s, tabs), 'browser', action.tab.id),
+            activeBrowserTabId:
+              s.activeBrowserTabId === action.tab.id ? remaining[0]?.id ?? null : s.activeBrowserTabId,
           }
-        }),
+        })
       }
-    case 'ui/openBrowserTab':
-      return {
-        ...state,
-        sessions: state.sessions.map((s) => {
-          const steal = (s.openedBrowserTabs ?? []).some((t) => t.id === action.tab.id)
-          if (s.id !== action.sessionId) {
-            if (!steal) return s
-            const remaining = (s.openedBrowserTabs ?? []).filter((t) => t.id !== action.tab.id)
-            return {
-              ...s,
-              openedBrowserTabs: remaining,
-              workspaceTabOrder: removeTab(ensureOrder(s), 'browser', action.tab.id),
-              activeBrowserTabId:
-                s.activeBrowserTabId === action.tab.id
-                  ? remaining[0]?.id ?? null
-                  : s.activeBrowserTabId,
-            }
+      const opened = mapSession(next, action.sessionId, (s) => {
+        const list = s.openedBrowserTabs ?? []
+        const existingIdx = list.findIndex((t) => t.id === action.tab.id)
+        const nextTabs =
+          existingIdx >= 0
+            ? list.map((t) =>
+                t.id === action.tab.id
+                  ? { ...t, title: action.tab.title || t.title, url: action.tab.url || t.url }
+                  : t,
+              )
+            : [...list, action.tab]
+        return {
+          ...s,
+          openedBrowserTabs: nextTabs,
+          activeBrowserTabId: action.tab.id,
+          activeWorkspaceRoot: null,
+          workspaceTabOrder: appendTab(ensureOrder(s, tabs), { kind: 'browser', id: action.tab.id }),
+        }
+      })
+      // A browser tab takes over THIS session's view ⇒ an artifact tab it owns stops showing.
+      // A tab owned by another session is untouched: the global strip is not this session's.
+      return setArtifactActivation(opened, action.sessionId, null)
+    }
+    case 'ui/selectBrowserTab': {
+      const selected = mapSession(state, action.sessionId, (s) => {
+        const tabs = s.openedBrowserTabs ?? []
+        if (!tabs.some((t) => t.id === action.tabId)) return s
+        return { ...s, activeBrowserTabId: action.tabId, activeWorkspaceRoot: null }
+      })
+      return setArtifactActivation(selected, action.sessionId, null)
+    }
+    case 'ui/closeBrowserTab': {
+      const tabs = artifactTabsOf(state)
+      let neighbor: TabEntry | null = null
+      const closed = mapSession(state, action.sessionId, (s) => {
+        const list = s.openedBrowserTabs ?? []
+        const idx = list.findIndex((t) => t.id === action.tabId)
+        if (idx < 0) return s
+        const remaining = list.filter((t) => t.id !== action.tabId)
+        const before = ensureOrder(s, tabs)
+        neighbor = s.activeBrowserTabId === action.tabId ? neighborAfterRemove(before, 'browser', action.tabId) : null
+        const order = removeTab(before, 'browser', action.tabId)
+        let activeBrowserTabId = s.activeBrowserTabId
+        let activeWorkspaceRoot = s.activeWorkspaceRoot
+        if (s.activeBrowserTabId === action.tabId) {
+          if (neighbor && neighbor.kind === 'browser') {
+            activeBrowserTabId = neighbor.id
+          } else if (neighbor && neighbor.kind === 'workspace') {
+            activeBrowserTabId = null
+            activeWorkspaceRoot = neighbor.id
+          } else {
+            activeBrowserTabId = null
+            if (!neighbor || neighbor.kind !== 'artifact') activeWorkspaceRoot = null
           }
-          const tabs = s.openedBrowserTabs ?? []
-          const existingIdx = tabs.findIndex((t) => t.id === action.tab.id)
-          const nextTabs =
-            existingIdx >= 0
-              ? tabs.map((t) =>
-                  t.id === action.tab.id
-                    ? {
-                        ...t,
-                        title: action.tab.title || t.title,
-                        url: action.tab.url || t.url,
-                      }
-                    : t,
-                )
-              : [...tabs, action.tab]
-          return {
-            ...s,
-            openedBrowserTabs: nextTabs,
-            activeBrowserTabId: action.tab.id,
-            activeArtifactId: null,
-            activeWorkspaceRoot: null,
-            workspaceTabOrder: appendTab(ensureOrder(s), { kind: 'browser', id: action.tab.id }),
-          }
-        }),
-      }
-    case 'ui/selectBrowserTab':
-      return {
-        ...state,
-        sessions: state.sessions.map((s) => {
-          if (s.id !== action.sessionId) return s
-          const tabs = s.openedBrowserTabs ?? []
-          if (!tabs.some((t) => t.id === action.tabId)) return s
-          return { ...s, activeBrowserTabId: action.tabId, activeArtifactId: null, activeWorkspaceRoot: null }
-        }),
-      }
-    case 'ui/closeBrowserTab':
-      return {
-        ...state,
-        sessions: state.sessions.map((s) => {
-          if (s.id !== action.sessionId) return s
-          const tabs = s.openedBrowserTabs ?? []
-          const idx = tabs.findIndex((t) => t.id === action.tabId)
-          if (idx < 0) return s
-          const remaining = tabs.filter((t) => t.id !== action.tabId)
-          const before = ensureOrder(s)
-          const neighbor = s.activeBrowserTabId === action.tabId
-            ? neighborAfterRemove(before, 'browser', action.tabId)
-            : null
-          const order = removeTab(before, 'browser', action.tabId)
-          let activeBrowserTabId = s.activeBrowserTabId
-          let activeArtifactId = s.activeArtifactId
-          let activeWorkspaceRoot = s.activeWorkspaceRoot
-          if (s.activeBrowserTabId === action.tabId) {
-            if (neighbor && neighbor.kind === 'browser') {
-              activeBrowserTabId = neighbor.id
-            } else if (neighbor && neighbor.kind === 'artifact') {
-              activeBrowserTabId = null
-              activeArtifactId = neighbor.id
-            } else if (neighbor && neighbor.kind === 'workspace') {
-              activeBrowserTabId = null
-              activeWorkspaceRoot = neighbor.id
-            } else {
-              activeBrowserTabId = null
-              activeArtifactId = null
-            }
-          }
-          return { ...s, openedBrowserTabs: remaining, activeBrowserTabId, activeArtifactId, activeWorkspaceRoot, workspaceTabOrder: order }
-        }),
-      }
+        }
+        return { ...s, openedBrowserTabs: remaining, activeBrowserTabId, activeWorkspaceRoot, workspaceTabOrder: order }
+      })
+      // `artifact` neighbour ⇒ that global tab takes over; otherwise nothing artifact-shaped shows.
+      const artifactNeighbor = neighbor as TabEntry | null
+      return setArtifactActivation(
+        closed,
+        action.sessionId,
+        artifactNeighbor && artifactNeighbor.kind === 'artifact' ? artifactNeighbor.id : null,
+      )
+    }
     case 'ui/updateBrowserTab':
       return {
         ...state,
@@ -1035,81 +1264,76 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
     case 'ui/openWorkspaceTab': {
       // Open (or re-select) a slides-workspace tab keyed by its project root.
       // L4 dispatches this after `workspace:open` resolves with { root, tabId }.
-      return {
-        ...state,
-        sessions: state.sessions.map((s) => {
-          if (s.id !== action.sessionId) return s
-          const prev = s.workspaces ?? {}
-          const prior = prev[action.root]
-          const next = {
-            ...prev,
-            [action.root]: mergeWorkspaceMirror(prior, {
-              status: action.status,
-              port: action.port,
-              url: action.url,
-              tabId: action.tabId,
-            }),
-          }
-          return {
-            ...s,
-            workspaces: next,
-            activeWorkspaceRoot: action.root,
-            activeArtifactId: null,
-            activeBrowserTabId: null,
-            workspaceTabOrder: appendTab(ensureOrder(s), { kind: 'workspace', id: action.root }),
-          }
-        }),
-      }
+      const tabs = artifactTabsOf(state)
+      const opened = mapSession(state, action.sessionId, (s) => {
+        const prev = s.workspaces ?? {}
+        const prior = prev[action.root]
+        const next = {
+          ...prev,
+          [action.root]: mergeWorkspaceMirror(prior, {
+            status: action.status,
+            port: action.port,
+            url: action.url,
+            tabId: action.tabId,
+          }),
+        }
+        return {
+          ...s,
+          workspaces: next,
+          activeWorkspaceRoot: action.root,
+          activeBrowserTabId: null,
+          workspaceTabOrder: appendTab(ensureOrder(s, tabs), { kind: 'workspace', id: action.root }),
+        }
+      })
+      // A workspace tab takes over THIS session's view; another session's artifact tab stays put.
+      return setArtifactActivation(opened, action.sessionId, null)
     }
-    case 'ui/selectWorkspaceTab':
-      return {
-        ...state,
-        sessions: state.sessions.map((s) => {
-          if (s.id !== action.sessionId) return s
-          if (!(s.workspaces ?? {})[action.root]) return s
-          return { ...s, activeWorkspaceRoot: action.root, activeArtifactId: null, activeBrowserTabId: null }
-        }),
-      }
-    case 'ui/closeWorkspaceTab':
-      return {
-        ...state,
-        sessions: state.sessions.map((s) => {
-          if (s.id !== action.sessionId) return s
-          const prev = s.workspaces ?? {}
-          if (!prev[action.root]) return s
-          const remaining = { ...prev }
-          delete remaining[action.root]
-          const before = ensureOrder(s)
-          const neighbor = s.activeWorkspaceRoot === action.root
-            ? neighborAfterRemove(before, 'workspace', action.root)
-            : null
-          const order = removeTab(before, 'workspace', action.root)
-          let activeWorkspaceRoot = s.activeWorkspaceRoot
-          let activeArtifactId = s.activeArtifactId
-          let activeBrowserTabId = s.activeBrowserTabId
-          if (s.activeWorkspaceRoot === action.root) {
-            if (neighbor && neighbor.kind === 'workspace') {
-              activeWorkspaceRoot = neighbor.id
-            } else if (neighbor && neighbor.kind === 'browser') {
-              activeWorkspaceRoot = null
-              activeBrowserTabId = neighbor.id
-            } else if (neighbor && neighbor.kind === 'artifact') {
-              activeWorkspaceRoot = null
-              activeArtifactId = neighbor.id
-            } else {
-              activeWorkspaceRoot = null
-            }
+    case 'ui/selectWorkspaceTab': {
+      const selected = mapSession(state, action.sessionId, (s) => {
+        if (!(s.workspaces ?? {})[action.root]) return s
+        return { ...s, activeWorkspaceRoot: action.root, activeBrowserTabId: null }
+      })
+      return setArtifactActivation(selected, action.sessionId, null)
+    }
+    case 'ui/closeWorkspaceTab': {
+      const tabs = artifactTabsOf(state)
+      let neighbor: TabEntry | null = null
+      const closed = mapSession(state, action.sessionId, (s) => {
+        const prev = s.workspaces ?? {}
+        if (!prev[action.root]) return s
+        const remaining = { ...prev }
+        delete remaining[action.root]
+        const before = ensureOrder(s, tabs)
+        neighbor = s.activeWorkspaceRoot === action.root ? neighborAfterRemove(before, 'workspace', action.root) : null
+        const order = removeTab(before, 'workspace', action.root)
+        let activeWorkspaceRoot = s.activeWorkspaceRoot
+        let activeBrowserTabId = s.activeBrowserTabId
+        if (s.activeWorkspaceRoot === action.root) {
+          if (neighbor && neighbor.kind === 'workspace') {
+            activeWorkspaceRoot = neighbor.id
+          } else if (neighbor && neighbor.kind === 'browser') {
+            activeWorkspaceRoot = null
+            activeBrowserTabId = neighbor.id
+          } else {
+            activeWorkspaceRoot = null
+            if (!neighbor || neighbor.kind !== 'artifact') activeBrowserTabId = null
           }
-          return {
-            ...s,
-            workspaces: Object.keys(remaining).length ? remaining : undefined,
-            activeWorkspaceRoot,
-            activeArtifactId,
-            activeBrowserTabId,
-            workspaceTabOrder: order,
-          }
-        }),
-      }
+        }
+        return {
+          ...s,
+          workspaces: Object.keys(remaining).length ? remaining : undefined,
+          activeWorkspaceRoot,
+          activeBrowserTabId,
+          workspaceTabOrder: order,
+        }
+      })
+      const artifactNeighbor = neighbor as TabEntry | null
+      return setArtifactActivation(
+        closed,
+        action.sessionId,
+        artifactNeighbor && artifactNeighbor.kind === 'artifact' ? artifactNeighbor.id : null,
+      )
+    }
     case 'ui/updateWorkspaceState': {
       // Idempotence gate (see mergeWorkspaceMirror): when a push does not change any
       // session's mirror, `applyWorkspaceState` hands back the SAME map and we hand
@@ -1125,41 +1349,46 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       return unchanged ? state : { ...state, sessions }
     }
     case 'ui/closeArtifact': {
-      // 关闭 tab：从 openedArtifactIds 移除；若是当前激活项则按 workspaceTabOrder 切到相邻项
-      return {
-        ...state,
-        sessions: state.sessions.map((s) => {
-          if (s.id !== action.sessionId) return s
-          if (!action.artifactId) {
-            // legacy：无 artifactId → 仅清激活
-            return { ...s, activeArtifactId: null }
-          }
-          return closeArtifactTab(s, action.artifactId)
-        }),
+      // #192 (lane L3): close a tab of the GLOBAL strip.
+      if (!action.artifactId) {
+        // No id = AppShell's COLLAPSE path ("hide the panel"), an explicit user action, so it
+        // drops the selection whatever session owns the tab — the panel must close even when the
+        // tab showing was opened from the Library for another chat. The tab itself stays open.
+        // (The owner-scoped `null` in `setArtifactActivation` is for IMPLICIT takeovers: a browser
+        // or workspace tab of session A must not hide an artifact tab session B opened.)
+        return syncArtifactTabState(state, artifactTabsOf(state), null)
       }
+      return closeArtifactTabGlobal(state, action.artifactId)
     }
     case 'artifact/remove': {
       // #157: main deleted the document (`artifact:changed` carried `deleted:true`). Drop the
       // card from the store — a persisted session keeps it forever otherwise, which is exactly
       // the ghost card that survived reloads — and close its tab through the ONE shared rule.
       // Idempotent: an id this session does not have is an exact state no-op (no throw).
+      // #192 (lane L3): the tab itself is global, so it is closed from the global strip even
+      // when the owning row is already gone.
       const idx = state.sessions.findIndex((s) => s.id === action.sessionId)
-      if (idx < 0) return state
-      const target = state.sessions[idx]
-      if (!target.artifacts.some((a) => a.id === action.artifactId)) return state
-      const next = closeArtifactTab(
-        {
-          ...target,
-          updatedAt: action.silent ? target.updatedAt : Date.now(),
-          artifacts: target.artifacts.filter((a) => a.id !== action.artifactId),
-        },
-        action.artifactId,
-      )
-      const sessions = [...state.sessions]
-      sessions[idx] = next
-      return { ...state, sessions }
+      const withCard =
+        idx < 0
+          ? state
+          : (() => {
+              const target = state.sessions[idx]
+              if (!target.artifacts.some((a) => a.id === action.artifactId)) return state
+              const sessions = [...state.sessions]
+              sessions[idx] = {
+                ...target,
+                updatedAt: action.silent ? target.updatedAt : Date.now(),
+                artifacts: target.artifacts.filter((a) => a.id !== action.artifactId),
+              }
+              return { ...state, sessions }
+            })()
+      const closed = closeArtifactTabGlobal(withCard, action.artifactId)
+      // A row that lost its last card but never had the tab open is still an exact no-op.
+      return withCard === state && closed === withCard ? state : closed
     }
     case 'session/clearActive':
+      // #192 (lane L3): ONLY the selection clears. The global artifact tab strip is not
+      // session state — it survives going "home" exactly like it survives a session switch.
       return { ...state, activeSessionId: null }
     case 'session/rename':
       return {

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { App, Button, Space } from 'antd'
 import { FolderOpenOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
-import { workspaceMirrorOf, type WorkspaceLastError } from '../state/workspaceMirror'
+import { workspaceMirrorOf, type WorkspaceLastError, type WorkspaceMirror } from '../state/workspaceMirror'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 
@@ -195,7 +195,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   const { locale } = settings
   const { message: msg } = App.useApp()
 
-  const sessionId = store.activeSessionId
+  const sessionId = store.activeSessionId ?? undefined
   const containerRef = useRef<HTMLDivElement | null>(null)
   // `dispatch` is a fresh function every render (it closes over `store`), so it
   // must NOT appear in an effect's dep array: doing so re-runs the effect on every
@@ -204,11 +204,28 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   const dispatchRef = useRef(dispatch)
   dispatchRef.current = dispatch
 
-  const session = store.sessions.find((s) => s.id === sessionId)
-  // Typed through the mirror module: `lastError` / `restarts` live on the live mirror type (D3).
-  const mirror = workspaceMirrorOf(session?.workspaces, root)
+  // #192: the session row may no longer exist (artifacts outlive sessions; a
+  // Library-opened project may never have had one). The mirror lookup must NOT
+  // depend on the row: keep the last-seen session id so pushes received after a
+  // delete (or before a select) still find their mirror slot, and render the
+  // restart counter from the live mirror rather than from the session.
+  const sessionIdRef = useRef<string | undefined>(undefined)
+  if (sessionId) sessionIdRef.current = sessionId
+  const mirrorSessionId = sessionId ?? sessionIdRef.current
+
+  const session = sessionId ? store.sessions.find((s) => s.id === sessionId) : undefined
   const [probe, setProbe] = useState<WorkspaceProbeResult | null>(null)
   const [exporting, setExporting] = useState<'pdf' | 'pptx' | null>(null)
+  // Local mirror slot for the detached (no session row) case: `workspace:state`
+  // pushes and the `getState` hydrate both land here when there is nothing to
+  // dispatch into. `undefined` until the first push arrives.
+  const [detachedMirror, setDetachedMirror] = useState<WorkspaceMirror | undefined>(undefined)
+  // Typed through the mirror module: `lastError` / `restarts` live on the live mirror type (D3).
+  const mirror = session
+    ? workspaceMirrorOf(session.workspaces, root)
+    // Detached (no session row): the local mirror copy — never a crash, and
+    // absence simply renders `starting` with no restart counter.
+    : detachedMirror
 
   const status: WorkspaceStatus = mirror?.status ?? 'starting'
   const port = mirror?.port
@@ -224,15 +241,30 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   const restartsLabel = restartCountLabel(locale, mirror?.restarts, t)
 
   // ── Mirror `workspace:state` pushes into session.workspaces[root] ──
+  // #192: with no session row (detached / Library path) the push still lands —
+  // in a LOCAL mirror slot — so the status chrome keeps working after the
+  // session that owned the project was deleted, or before one was ever selected.
   useEffect(() => {
-    if (!sessionId) return
     let active = true
     const unsub = window.api.workspace.onState((next) => {
       if (!active) return
       if (!next || next.root !== root) return
+      const sid = sessionIdRef.current
+      if (!sid) {
+        setDetachedMirror((prev) => ({
+          ...(prev ?? { status: 'starting' }),
+          status: next.status,
+          ...(next.port !== undefined ? { port: next.port } : {}),
+          ...(next.url !== undefined ? { url: next.url } : {}),
+          ...(next.tabId !== undefined ? { tabId: next.tabId } : {}),
+          ...(next.lastError !== undefined ? { lastError: next.lastError } : {}),
+          ...(next.restarts !== undefined ? { restarts: next.restarts } : {}),
+        }))
+        return
+      }
       dispatchRef.current({
         type: 'ui/updateWorkspaceState',
-        sessionId,
+        sessionId: sid,
         root,
         status: next.status,
         ...(next.port !== undefined ? { port: next.port } : {}),
@@ -246,7 +278,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
       active = false
       unsub()
     }
-  }, [sessionId, root])
+  }, [root])
 
   // ── Hydrate once from the authoritative main-process state ──
   // `open`'s ready push is keyed by the PROJECT root, which this panel may only learn after the
@@ -254,14 +286,26 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   // `getState` snapshot always carries the REPORTED port + url, so it repairs a mirror stuck on
   // the requested port (real-machine E2E, 2026-10-07).
   useEffect(() => {
-    if (!sessionId) return
     let active = true
-    void window.api.workspace.getState({ sessionId }).then((res) => {
+    void window.api.workspace.getState({ sessionId: sessionIdRef.current as string }).then((res) => {
       if (!active || !res.ok || !res.value) return
       if (res.value.root !== root) return
+      const sid = sessionIdRef.current
+      if (!sid) {
+        setDetachedMirror((prev) => ({
+          ...(prev ?? { status: 'starting' }),
+          ...(res.value?.status ? { status: res.value.status } : {}),
+          ...(res.value?.port !== undefined ? { port: res.value.port } : {}),
+          ...(res.value?.url !== undefined ? { url: res.value.url } : {}),
+          ...(res.value?.tabId !== undefined ? { tabId: res.value.tabId } : {}),
+          ...(res.value?.lastError !== undefined ? { lastError: res.value.lastError } : {}),
+          ...(res.value?.restarts !== undefined ? { restarts: res.value.restarts } : {}),
+        }))
+        return
+      }
       dispatchRef.current({
         type: 'ui/updateWorkspaceState',
-        sessionId,
+        sessionId: sid,
         root: res.value.root,
         ...(res.value.status ? { status: res.value.status } : {}),
         ...(res.value.port !== undefined ? { port: res.value.port } : {}),
@@ -277,22 +321,23 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   }, [sessionId, root])
 
   // ── One-shot probe so `unavailable` can decide whether to show the toolchain notice ──
+  // #192: the probe is machine-wide — it never needed a session; run it detached too.
   useEffect(() => {
-    if (!sessionId) return
     let active = true
-    void window.api.workspace.probe({ sessionId }).then((res) => {
+    void window.api.workspace.probe({ sessionId: sessionIdRef.current as string }).then((res) => {
       if (!active) return
       if (res.ok && res.value) setProbe(res.value)
     })
     return () => {
       active = false
     }
-  }, [sessionId])
+  }, [])
 
   // ── Native view bounds (window coordinates; hidden while a surface shows) ──
+  // #192: gated by the TAB alone — a detached project still has a live view.
   useEffect(() => {
     const el = containerRef.current
-    if (!el || !sessionId || !tabId) return
+    if (!el || !tabId) return
     const report = () => {
       const r = el.getBoundingClientRect()
       void window.api.browser.setBounds({
@@ -310,11 +355,10 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
       ro.disconnect()
       void window.api.browser.setBounds({ tabId, x: 0, y: 0, width: 0, height: 0 })
     }
-  }, [sessionId, tabId, showSurface])
+  }, [tabId, showSurface])
 
   const onRestart = async () => {
-    if (!sessionId) return
-    const res = await window.api.workspace.open({ sessionId, path: root, focus: true })
+    const res = await window.api.workspace.open({ sessionId: sessionIdRef.current as string, path: root, focus: true })
     if (!res.ok) msg.warning(res.message || t(locale, 'chat.unknownError'))
   }
 
@@ -331,10 +375,9 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   }
 
   const onExport = async (format: 'pdf' | 'pptx') => {
-    if (!sessionId) return
     setExporting(format)
     try {
-      const res = await window.api.workspace.export({ sessionId, root, format })
+      const res = await window.api.workspace.export({ sessionId: sessionIdRef.current as string, root, format })
       showExportResult(res)
     } catch (err) {
       msg.error(err instanceof Error ? err.message : t(locale, 'chat.unknownError'))
@@ -346,9 +389,10 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   // An export can also be started from INSIDE the editor page (the rerouted ⬇
   // PDF/PPTX items). Main runs the same export and pushes started/result here so
   // the loading state and toast are identical to the toolbar buttons above.
+  // #192: matched by ROOT (the sessionId hint may be '' when the project is
+  // detached); a foreign root never flips this panel's loading state.
   useEffect(() => {
-    if (!sessionId) return
-    const mine = (p: { sessionId: string; root: string }) => p.sessionId === sessionId && p.root === root
+    const mine = (p: { sessionId: string; root: string }) => p.root === root
     const unsubStart = window.api.workspace.onExportStarted((p) => {
       if (mine(p)) setExporting(p.format)
     })
@@ -362,7 +406,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
       unsubResult()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, root, locale])
+  }, [root, locale])
 
   return (
     <div style={rootStyle}>

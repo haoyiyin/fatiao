@@ -165,6 +165,26 @@ const workspaceRootBasename = evalFn('workspaceRootBasename')
   )
 }
 
+// ── D2) #192: the panel must NOT require a session row ─────────────────────
+// A slides project now lives at `library/slides/<projectId>` and outlives its
+// session; `WorkspacePanel` may be mounted for a root whose session row is gone
+// (or never existed). The old code did `store.sessions.find(...)` unconditionally
+// and rendered `undefined` mirrors — acceptable — but the effects were gated on
+// `if (!sessionId) return`, so a detached panel never hydrated and never mirrored.
+{
+  check('the mirror lookup survives a missing session row (session may be undefined)', src.includes("const session = sessionId ? store.sessions.find((s) => s.id === sessionId) : undefined"))
+  check('the mirror falls back to the detached local mirror when there is no session', /const mirror = session\s*\n    \? workspaceMirrorOf\(session\.workspaces, root\)\s*\n    /.test(src))
+  check('the onState push effect is NOT gated on a session id', !src.includes('if (!sessionId) return\n    let active = true\n    const unsub = window.api.workspace.onState'))
+  check('the getState hydrate effect is NOT gated on a session id', !src.includes('if (!sessionId) return\n    let active = true\n    void window.api.workspace.getState'))
+  check('the probe effect is NOT gated on a session id (machine-wide probe)', !src.includes('if (!sessionId) return\n    let active = true\n    void window.api.workspace.probe'))
+  check('detached pushes land in the local mirror slot (setDetachedMirror)', src.includes('setDetachedMirror('))
+  check('the restart counter reads the detached mirror too (no session needed)', src.includes('restartCountLabel(locale, mirror?.restarts, t)'))
+  check('the bounds effect is gated by the TAB alone (not the session)', !src.includes('if (!el || !sessionId || !tabId) return'))
+  check('export started/result events are matched by ROOT (session hint may be empty)', src.includes('const mine = (p: { sessionId: string; root: string }) => p.root === root'))
+  // Negative control for the whole section: the old unconditional find must NOT come back.
+  check('NEG: the old unconditional store.sessions.find must not return', !src.includes('const session = store.sessions.find((s) => s.id === sessionId)\n'))
+}
+
 // ── E) source-level: the IPC effects must not depend on `dispatch` identity ───
 // `dispatch` is re-created every render (it closes over `store`), so listing it
 // in an effect's deps re-runs the effect on every push → the ~37 pushes/s IPC

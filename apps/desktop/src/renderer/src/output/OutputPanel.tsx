@@ -1,7 +1,7 @@
 import { useMemo, useRef } from 'react'
 import { App, Button, Empty } from 'antd'
 import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, GlobalOutlined, FolderOpenOutlined } from '@ant-design/icons'
-import { useSession } from '../state/SessionContext'
+import { artifactTabsOf, useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { Artifact } from '../types/session'
@@ -27,46 +27,70 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
 
   const session = store.sessions.find((s) => s.id === store.activeSessionId)
 
-  const activeArtifactId: string | null = session?.activeArtifactId ?? null
+  // #192 (lane L3): ONE GLOBAL artifact tab strip. The ids live on the store, not on the
+  // session row, so they survive `session/select` / `session/clearActive` and only disappear
+  // when a tab is closed or its OWNER session is deleted. Each tab remembers which session
+  // owns it (`ArtifactTab.sessionId`) purely as a label + the id handed to the editor.
+  const artifactTabs = artifactTabsOf(store)
+  const activeArtifactTabId: string | null = store.activeArtifactTabId ?? null
   const activeBrowserTabId: string | null = session?.activeBrowserTabId ?? null
   const activeWorkspaceRoot: string | null = session?.activeWorkspaceRoot ?? null
   const browserTabs = session?.openedBrowserTabs ?? []
   const workspaces = session?.workspaces ?? {}
+  /** The session that owns a global artifact tab (its label, and the `ui/*` action's owner). */
+  const ownerOf = (artifactId: string): string => artifactTabs.find((t) => t.id === artifactId)?.sessionId ?? ''
   const setActiveArtifactId = (id: string | null) => {
-    if (!store.activeSessionId) return
     if (id) {
-      dispatch({ type: 'ui/selectArtifact', sessionId: store.activeSessionId, artifactId: id })
-    } else {
+      // Owner comes from the tab, so selecting a tab that belongs to another session does not
+      // pretend the current session owns it.
+      dispatch({ type: 'ui/selectArtifact', sessionId: ownerOf(id) || (store.activeSessionId as string), artifactId: id })
+    } else if (store.activeSessionId) {
       dispatch({ type: 'ui/closeArtifact', sessionId: store.activeSessionId })
     }
   }
 
-  // Artifacts with format = new-format entries only
-  const artifactList: Artifact[] = useMemo(() => {
-    if (!session) return []
-    return session.artifacts.filter((a) => a.format != null)
-  }, [session])
-
-  // Single ordered tab list (left-to-right by open order). Reconstruct artifacts-then-
-  // browsers-then-workspaces if workspaceTabOrder is missing (legacy mid-run state). Stale ids skipped at render.
-  const tabOrder: { kind: 'artifact' | 'browser' | 'workspace'; id: string }[] =
-    session?.workspaceTabOrder && session.workspaceTabOrder.length > 0
-      ? session.workspaceTabOrder
-      : [
-          ...(session?.openedArtifactIds ?? []).map((id) => ({ kind: 'artifact' as const, id })),
-          ...(session?.openedBrowserTabs ?? []).map((t) => ({ kind: 'browser' as const, id: t.id })),
-          ...Object.keys(workspaces).map((id) => ({ kind: 'workspace' as const, id })),
-        ]
+  // Artifacts with format = new-format entries only, INDEXED ACROSS EVERY SESSION — the active
+  // tab may belong to a session that is not the one on screen, and its card metadata
+  // (title/format/editable) lives on its own row.
   const artifactById = useMemo(() => {
     const m = new Map<string, Artifact>()
-    for (const a of artifactList) m.set(a.id, a)
+    for (const s of store.sessions) {
+      for (const a of s.artifacts) {
+        if (a.format == null) continue
+        // Owner row wins; a foreign id is only picked up if no other row claims it.
+        if (!m.has(a.id)) m.set(a.id, a)
+      }
+    }
     return m
-  }, [artifactList])
+  }, [store.sessions])
   const browserById = useMemo(() => {
     const m = new Map<string, (typeof browserTabs)[number]>()
     for (const t of browserTabs) m.set(t.id, t)
     return m
   }, [browserTabs])
+
+  // Single ordered tab list (left-to-right by open order): the ACTIVE session's mixed order
+  // (artifacts of that session + its browsers + its workspaces, from `workspaceTabOrder`, the
+  // same combined order the reducer maintains), then the global artifact tabs owned by OTHER
+  // sessions — appended, never grouped, so the strip stays one row of tabs. Stale ids skipped at render.
+  const ownOrder =
+    session?.workspaceTabOrder && session.workspaceTabOrder.length > 0
+      ? session.workspaceTabOrder
+      : [
+          ...artifactTabs.filter((t) => t.sessionId === session?.id).map((t) => ({ kind: 'artifact' as const, id: t.id })),
+          ...browserTabs.map((t) => ({ kind: 'browser' as const, id: t.id })),
+          ...Object.keys(workspaces).map((id) => ({ kind: 'workspace' as const, id })),
+        ]
+  const foreignArtifactTabs = artifactTabs.filter(
+    (t) => t.sessionId !== session?.id && !ownOrder.some((e) => e.kind === 'artifact' && e.id === t.id),
+  )
+  const tabOrder: { kind: 'artifact' | 'browser' | 'workspace'; id: string }[] = [
+    ...ownOrder,
+    ...foreignArtifactTabs.map((t) => ({ kind: 'artifact' as const, id: t.id })),
+  ]
+  // A browser/workspace tab of the session on screen wins over the global artifact tab (same
+  // precedence the body uses) — otherwise the strip would highlight a tab that is not showing.
+  const showingArtifact = !activeWorkspaceRoot && !activeBrowserTabId && activeArtifactTabId !== null
   const hasTabs = tabOrder.length > 0
 
   return (
@@ -140,15 +164,27 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
         {tabOrder.map((entry) => {
           if (entry.kind === 'artifact') {
             const a = artifactById.get(entry.id)
-            if (!a) return null
+            const owner = ownerOf(entry.id)
+            const ownerRow = store.sessions.find((s) => s.id === owner)
+            // Stale id (the owner row exists and no longer has this artifact, e.g. the card was
+            // replaced) ⇒ skip, exactly as before. But a tab whose OWNER SESSION is not in the
+            // store at all (issue #192 §4.1: artifacts outlive their session; the cap can also
+            // drop a row) is still a real, openable tab — render it by id so the user can see
+            // which one is showing and close it.
+            if (!a && ownerRow) return null
+            const label = a ? displayArtifactTitle(a.title, a.path) : entry.id
             return (
               <button
-                key={a.id}
-                className={`ft-output-tab${activeArtifactId === a.id ? ' ft-output-tab-active' : ''}`}
-                onClick={() => setActiveArtifactId(a.id)}
+                key={entry.id}
+                className={`ft-output-tab${showingArtifact && activeArtifactTabId === entry.id ? ' ft-output-tab-active' : ''}`}
+                onClick={() => setActiveArtifactId(entry.id)}
+                // #192 (lane L3): one global strip, so a tab can belong to a session that is not
+                // the one on screen. The owner is a TOOLTIP, never a separate group — the strip
+                // stays a single row of peers.
+                title={ownerRow ? `${label} — ${ownerRow.title}` : undefined}
               >
-                <span className="ft-output-tab-icon">{getFormatIcon(a.format)}</span>
-                <span className="ft-output-tab-label">{displayArtifactTitle(a.title, a.path)}</span>
+                <span className="ft-output-tab-icon">{getFormatIcon(a?.format)}</span>
+                <span className="ft-output-tab-label">{label}</span>
                 <span
                   className="ft-output-tab-close"
                   role="button"
@@ -158,8 +194,8 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
                     e.stopPropagation()
                     dispatch({
                       type: 'ui/closeArtifact',
-                      sessionId: store.activeSessionId as string,
-                      artifactId: a.id,
+                      sessionId: owner || (store.activeSessionId as string),
+                      artifactId: entry.id,
                     })
                   }}
                 >
@@ -228,11 +264,13 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
           <WorkspacePanel key={activeWorkspaceRoot} root={activeWorkspaceRoot} />
         ) : activeBrowserTabId ? (
           <BrowserPanel key={activeBrowserTabId} tabId={activeBrowserTabId} />
-        ) : activeArtifactId ? (
+        ) : showingArtifact && activeArtifactTabId ? (
           <ArtifactEditorShell
-            key={activeArtifactId}
-            artifactId={activeArtifactId}
-            editable={artifactList.find((a) => a.id === activeArtifactId)?.editable !== false}
+            key={activeArtifactTabId}
+            artifactId={activeArtifactTabId}
+            // The tab's OWNER session, explicitly — not “whichever chat is on screen”.
+            sessionId={ownerOf(activeArtifactTabId)}
+            editable={artifactById.get(activeArtifactTabId)?.editable !== false}
             onEnsureOpen={onEnsureOpen}
           />
         ) : (

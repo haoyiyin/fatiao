@@ -175,11 +175,28 @@ export interface Session {
   artifacts: Artifact[]
   pendingArtifactBinds?: { runId?: string; turnId?: string; ids: string[] }[]
   // ephemeral — never persisted (stripped before storage)
+  /**
+   * #192 (L3) DEPRECATED COMPAT MIRROR — do not read as the source of truth.
+   *
+   * Artifact tabs moved to the store-global `artifactTabs` + `activeArtifactTabId`.
+   * The reducer keeps THIS field mirrored onto the tab's OWNER session (and nothing
+   * else) for exactly one reason: `layout/AppShell.tsx:100/194` still derives the
+   * output-overlay visibility from `activeSession.activeArtifactId`, and that file
+   * belongs to lane L4. Once AppShell reads `store.activeArtifactTabId`, this mirror
+   * and the field both go away. `state/artifactTabs.selfcheck.mjs` pins the mirror
+   * contract so it cannot silently diverge from the global fields.
+   */
   activeArtifactId?: string | null
+  /** #192 (L3) DEPRECATED: the tab list lives in `SessionsStore.artifactTabs` now.
+   *  Kept because `state/storage.ts` (outside this lane's file set) type-references
+   *  it while stripping ephemerals; nothing writes it any more. */
   openedArtifactIds?: string[]
   openedBrowserTabs?: { id: string; title: string; url: string }[]
   activeBrowserTabId?: string | null
-  // ephemeral, never persisted: display + activation order of workspace tabs
+  // ephemeral, never persisted: display + activation order of workspace tabs.
+  // #192 (L3): still orders the THREE kinds (artifact entries included), but an
+  // artifact entry only exists while the id is in the global `artifactTabs` — the
+  // store is the tab authority, this row is only the chat panel's order.
   workspaceTabOrder?: { kind: 'artifact' | 'browser' | 'workspace'; id: string }[]
   /** PERSISTED mirror of the slides-workspace tab per project root. Rebuilt from
    *  `workspace:state` pushes; `root` is the open-slide project abs path. */
@@ -193,6 +210,51 @@ export function getKbIds(session?: Session | null): string[] {
   return (session?.mounts?.kb as string[] | undefined) ?? []
 }
 
+/**
+ * #192 (L3) — ONE artifact tab surface for the whole app.
+ *
+ * An artifact tab is GLOBAL: one set shared by the chat right panel and the Library
+ * page, surviving session switches and session deletes (unlike browser tabs and
+ * slides-workspace tabs, which stay per-session). `sessionId` is only the tab's
+ * OWNER — the session that produced the artifact — used for nothing but the editor's
+ * `sessionId` prop and the tab's owner tooltip. The owner may already be deleted
+ * (issue #192 §4.1: artifacts outlive their session), so no consumer may treat it
+ * as "this session exists".
+ */
+export interface ArtifactTab {
+  /** Artifact id; the id IS the tab identity. */
+  id: string
+  /** Owning session id (label + editor prop only; may name a deleted session). */
+  sessionId: string
+}
+
+/**
+ * #192 (L3) — the ONE `editable` rule, shared by the chat card bridge
+ * (`hooks/useAgentBridge.ts`, was `fmt !== 'file'`) and the Library page.
+ *
+ * `editable` says only one thing: mount the editor SHELL (header + draft store +
+ * format router in `ArtifactEditorShell`) instead of the bare read-only
+ * `ArtifactView`. A `file` card is deliberately NOT editable at this level so the
+ * shell's own `case 'file'` router decides by extension (.docx → MarkdownEditor,
+ * .csv/.xlsx → CsvEditor, .html → HtmlPageEditor, everything else → read-only
+ * ArtifactView). There is no second routing table — do not add one.
+ *
+ * `hasOwnDoc` = the artifact has its own document on disk (`artifactDocExists`).
+ * The Library only has an index row, so a row whose document is gone must not mount
+ * a draft editor over nothing (its autosave would paint an empty document); it
+ * renders read-only. A chat card straight out of an `artifact.create`/`update` tool
+ * result always owns its doc, which is why the bridge passes `true` there and the
+ * rule stays byte-identical to the old `fmt !== 'file'`.
+ */
+export function artifactEditable(
+  format: ArtifactFormat | undefined | null,
+  hasOwnDoc: boolean,
+): boolean {
+  if (!format) return false
+  if (!hasOwnDoc) return false
+  return format !== 'file'
+}
+
 export interface LayoutState {
   siderCollapsed: boolean
   splitterSizes: number[]
@@ -203,6 +265,21 @@ export interface SessionsStore {
   version: 1
   activeSessionId: string | null
   sessions: Session[]
+  /**
+   * #192 (L3) — the GLOBAL artifact tab strip (see `ArtifactTab`). Moved OUT of
+   * `Session`: one set of tabs is shared by the chat right panel and the Library
+   * page. Persisted with the rest of the store (`state/storage.ts` writes it next to
+   * `activeSessionId`), so a restart restores the open tabs.
+   *
+   * NOT cleared by `session/select`, `session/open`, `session/clearActive`; only
+   * `session/delete` touches it, and only to drop the deleted session's OWN tabs
+   * (the artifacts themselves survive — that is the product rule of issue #192).
+   * Optional so a pre-#192 payload / a hand-built store literal stays valid; treat
+   * absence as the empty list (`?? []`).
+   */
+  artifactTabs?: ArtifactTab[]
+  /** #192 (L3): the active tab of the global strip; null = no artifact tab showing. */
+  activeArtifactTabId?: string | null
 }
 
 export type SessionAction =
@@ -281,7 +358,12 @@ export type SessionAction =
   | { type: 'session/setProjectPath'; sessionId: string; projectPath: string | null }
   | { type: 'session/setMounts'; sessionId: string; mounts: Record<string, unknown> }
   | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[]; draftText?: string }
+  /** #192 (L3): opens (or re-selects) a tab in the GLOBAL strip; `sessionId` is the
+   *  tab's OWNER, not the session to switch to. Signature unchanged for every call site. */
   | { type: 'ui/selectArtifact'; sessionId: string; artifactId: string }
+  /** #192 (L3): closes a tab in the GLOBAL strip. `artifactId` omitted ⇒ legacy
+   *  "drop the selection only" (AppShell's collapse path), which now clears
+   *  `activeArtifactTabId` instead of a per-session field. */
   | { type: 'ui/closeArtifact'; sessionId: string; artifactId?: string }
   | { type: 'ui/openBrowserTab'; sessionId: string; tab: { id: string; title: string; url: string } }
   | { type: 'ui/selectBrowserTab'; sessionId: string; tabId: string }

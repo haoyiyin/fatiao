@@ -25,6 +25,7 @@ import type { AppLocale, MessageKey } from '../i18n/i18n'
 import { transientErrorText } from '../chat/errorRetry'
 import type { AgentEvent, SubagentAgentView } from '../../../main/agent/types'
 import {
+  artifactEditable,
   getKbIds,
   type SessionAction,
   type Message,
@@ -1063,7 +1064,7 @@ export function applyAgentEvent(
             summary: '',
             format: fmt,
             status: (result.status as Artifact['status']) ?? 'draft',
-            editable: fmt !== 'file',
+            editable: artifactEditable(fmt, true),
             downloadable: true,
             runId,
             messageId,

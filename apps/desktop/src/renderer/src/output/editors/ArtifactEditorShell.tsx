@@ -144,6 +144,22 @@ export function isWorkspaceStartFailure(
 }
 
 /**
+ * #192 (lane L3): the `sessionId` carried on every `workspace:*` request.
+ *
+ * Main (lane L2) turned `sessionId` into an OPTIONAL HINT — a Library-opened project has no
+ * session row, so the root is resolved from the path alone. The renderer's typed `window.api`
+ * surface (`env.d.ts` + `preload/index.ts`, lane L4's files) still declares it REQUIRED, so this
+ * is the ONE place that gap is bridged: the return type promises a `sessionId` and the object
+ * may legitimately omit it. When those two signatures widen to `sessionId?: string`, the cast
+ * here is what goes away — nothing else does.
+ */
+type SessionHint = { sessionId: string }
+
+function wsSession(sessionId: string | null | undefined): SessionHint {
+  return (sessionId ? { sessionId } : {}) as SessionHint
+}
+
+/**
  * The workbench shell for an artifact whose path lies inside an open-slide project.
  *
  * The AUTHORITATIVE project criterion (`protocol.findProjectRoot` over the real filesystem) runs in
@@ -154,17 +170,30 @@ export function isWorkspaceStartFailure(
 function ProjectWorkspacePanel({
   sourcePath,
   artifactId,
+  sessionId: sessionIdProp,
   onEnsureOpen,
 }: {
   sourcePath: string
   artifactId: string
+  /**
+   * #192 (lane L3): the tab's OWNER session, threaded from the shell. `undefined` ⇒ a
+   * host with no session context (the Library page): the panel resolves the project root
+   * from `sourcePath` ALONE and never dispatches the chat-only tab actions
+   * (`ui/openWorkspaceTab` / `ui/closeArtifact`) — those are chat-host affordances and a
+   * Library mount has no chat tab strip to put a workspace tab into.
+   */
+  sessionId?: string
   /** AppShell-owned "keep the output overlay open" hook (same shape as the browser-reveal path). */
   onEnsureOpen?: () => void
 }): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
-  const sessionId = store.activeSessionId
+  // #192 (lane L3): the tab's owner, EXACTLY as the host passed it. Deliberately NOT
+  // `store.activeSessionId` as a fallback: the whole point of the prop is that a Library mount
+  // has no session context, and silently borrowing the chat's active session would make the
+  // Library dispatch chat-host tab actions against an unrelated session.
+  const sessionId = sessionIdProp
   // Do not mount WorkspacePanel under `sourcePath` (relative `…/slides/<id>/index.tsx`).
   // `workspace:state` is keyed by the absolute project root; a subscribe that filters
   // `next.root !== root` drops the ready push and the panel stays `starting` forever.
@@ -194,36 +223,47 @@ function ProjectWorkspacePanel({
   const dedupedRef = useRef<string | null>(null)
   // The one `workspace:open` call site: mount effect + the Retry button both go through here, so
   // a retry re-issues exactly the same request (`sessionId` + `sourcePath`) as the first attempt.
+  // #192 (lane L3): `sessionId` is only a HINT for main (it resolves the jail / finds the
+  // session cwd). With no session context (Library) it is simply absent and main resolves the
+  // project root from the path alone — the request shape stays one call site.
   const openWorkspace = useCallback(async () => {
-    if (!sessionId) return
     const seq = ++runSeq.current
     setOpenError(null)
     setOpenCode(undefined)
     setFailedRestarts(undefined)
     setRetrying(true)
     try {
-      const res = await window.api.workspace.open({ sessionId, path: sourcePath, focus: true })
+      const res = await window.api.workspace.open({
+        ...wsSession(sessionId),
+        path: sourcePath,
+        focus: true,
+      })
       if (seq !== runSeq.current) return
       if (res.ok && res.value?.root) {
         const root = res.value.root as string
         setResolvedRoot(root)
         // Mirror the resolved state immediately. `workspace:state` pushes are keyed by the
-        // PROJECT root, which is not known until `open` resolves.
-        dispatchRef.current({
-          type: 'ui/updateWorkspaceState',
-          sessionId,
-          root,
-          ...(res.value.status ? { status: res.value.status } : {}),
-          ...(res.value.port !== undefined ? { port: res.value.port } : {}),
-          ...(res.value.url !== undefined ? { url: res.value.url } : {}),
-          ...(res.value.tabId !== undefined ? { tabId: res.value.tabId } : {}),
-        })
+        // PROJECT root, which is not known until `open` resolves. The mirror lives on a
+        // session row, so there is nothing to write without one (Library).
+        if (sessionId) {
+          dispatchRef.current({
+            type: 'ui/updateWorkspaceState',
+            sessionId,
+            root,
+            ...(res.value.status ? { status: res.value.status } : {}),
+            ...(res.value.port !== undefined ? { port: res.value.port } : {}),
+            ...(res.value.url !== undefined ? { url: res.value.url } : {}),
+            ...(res.value.tabId !== undefined ? { tabId: res.value.tabId } : {}),
+          })
+        }
         // Lane E (qa7-8): one project = one tab. The artifact tab that launched this
         // project must go away and the workspace tab must take its place — otherwise
         // the same slides project shows two tabs and closing one leaves a stale
         // re-opener. Order matters: open first (activates the workspace tab), then
         // close self (wasActive is already false, so activation is untouched).
-        if (shouldDedupeArtifactTab(sourcePath, root) && dedupedRef.current !== root) {
+        // #192 (lane L3): both dispatches are CHAT-HOST affordances — a Library mount (no
+        // `sessionId` prop) skips them entirely and just renders the resolved workbench.
+        if (sessionId && shouldDedupeArtifactTab(sourcePath, root) && dedupedRef.current !== root) {
           dedupedRef.current = root
           dispatchRef.current({
             type: 'ui/openWorkspaceTab',
@@ -246,7 +286,7 @@ function ProjectWorkspacePanel({
         setOpenCode(res.fatiaoCode)
         // The failure Result has no counter; the live state does. A superseded attempt must not
         // write into the newer surface, so re-check the run id after the await.
-        const snap = await window.api.workspace.getState({ sessionId })
+        const snap = await window.api.workspace.getState({ ...wsSession(sessionId) })
         if (seq !== runSeq.current) return
         const n = snap.ok ? snap.value?.restarts : undefined
         if (typeof n === 'number' && Number.isFinite(n) && n > 0) setFailedRestarts(n)
@@ -256,7 +296,6 @@ function ProjectWorkspacePanel({
     }
   }, [sessionId, sourcePath])
   useEffect(() => {
-    if (!sessionId) return
     setResolvedRoot(null)
     dedupedRef.current = null
     void openWorkspace()
@@ -352,6 +391,16 @@ function degradationNote(list: Degradation[], locale: string): string {
 interface ArtifactEditorShellProps {
   artifactId: string
   editable: boolean
+  /**
+   * #192 (lane L3): the artifact tab's OWNER session, explicit instead of implicit.
+   *
+   * Artifact tabs are global, so the tab that is showing is no longer necessarily a tab of
+   * `store.activeSessionId` — the Library page mounts this shell with a session it picked (or
+   * with none at all), and the chat panel passes the id recorded on the tab. Everything inside
+   * that still needs a session (the slides-workspace tab actions, the `workspaces` mirror
+   * lookup) reads THIS, never `store.activeSessionId`.
+   */
+  sessionId?: string
   /** AppShell reveal hook, threaded to the slides-workspace shell (qa7-8 follow-up). */
   onEnsureOpen?: () => void
 }
@@ -384,6 +433,7 @@ function historyKeyOf(e: KeyboardEvent): 'undo' | 'redo' | null {
 export default function ArtifactEditorShell({
   artifactId,
   editable,
+  sessionId,
   onEnsureOpen,
 }: ArtifactEditorShellProps): JSX.Element {
   const { settings } = useSettings()
@@ -400,16 +450,18 @@ export default function ArtifactEditorShell({
   }
 
   return (
-    <EditableEditor artifactId={artifactId} locale={locale} onEnsureOpen={onEnsureOpen} />
+    <EditableEditor artifactId={artifactId} sessionId={sessionId} locale={locale} onEnsureOpen={onEnsureOpen} />
   )
 }
 
 function EditableEditor({
   artifactId,
+  sessionId,
   locale,
   onEnsureOpen,
 }: {
   artifactId: string
+  sessionId?: string
   locale: string
   onEnsureOpen?: () => void
 }): JSX.Element {
@@ -768,6 +820,7 @@ function EditableEditor({
       <div className="ft-artifact-editor-body" ref={editorAreaRef}>
         <EditorBody
           artifactId={artifactId}
+          sessionId={sessionId}
           onEngineHistory={registerEngineHistory}
           format={format}
           locale={locale}
@@ -789,6 +842,7 @@ function EditableEditor({
 
 function EditorBody({
   artifactId,
+  sessionId,
   format,
   locale,
   draft,
@@ -804,6 +858,8 @@ function EditorBody({
   onEnsureOpen,
 }: {
   artifactId: string
+  /** #192 (lane L3): see `ArtifactEditorShellProps.sessionId` — the tab's owner session. */
+  sessionId?: string
   format: ArtifactFormat
   locale: string
   draft: ArtifactContent | null
@@ -835,7 +891,14 @@ function EditorBody({
       : undefined
   const slidesProjectPath = [sourcePath, contentPath].find((p) => looksLikeSlidesProjectPath(p))
   if (slidesProjectPath) {
-    return <ProjectWorkspacePanel sourcePath={slidesProjectPath} artifactId={artifactId} onEnsureOpen={onEnsureOpen} />
+    return (
+      <ProjectWorkspacePanel
+        sourcePath={slidesProjectPath}
+        artifactId={artifactId}
+        sessionId={sessionId}
+        onEnsureOpen={onEnsureOpen}
+      />
+    )
   }
   switch (format) {
     case 'document':

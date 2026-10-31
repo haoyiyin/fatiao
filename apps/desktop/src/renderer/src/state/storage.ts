@@ -292,6 +292,12 @@ function toPersistedStore(store: SessionsStore): PersistedStore {
       version: capped.version,
       activeSessionId: persistable.some((s) => s.id === capped.activeSessionId) ? capped.activeSessionId : null,
       sessions: persistable.map(toPersistedSession),
+      // #192 (lane L3): the GLOBAL artifact tab strip is top-level store state, so it is
+      // persisted here next to `activeSessionId` (same explicit-pick rule as everything else:
+      // a field not listed here is NOT persisted). Rows are unaffected — an artifact tab is
+      // deliberately not session data, which is why it survives a session switch.
+      artifactTabs: capped.artifactTabs ?? [],
+      activeArtifactTabId: capped.activeArtifactTabId ?? null,
       _shrink: S1_SHRINK_VERSION,
       _cacheVersion: CACHE_VERSION,
       ...(Object.keys(lastPages).length ? { _lastPages: lastPages } : {}),

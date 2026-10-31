@@ -127,9 +127,19 @@ const artifact = (id, sessionId = 'sess-157') => ({
 })
 
 function storeWith({ ids = ['a1', 'a2'], active = 'a1', opened = ['a1', 'a2'] } = {}) {
+  // #192 (lane L3): the artifact TABS are global store fields now (`artifactTabs` +
+  // `activeArtifactTabId`), not session fields — `Session.openedArtifactIds` /
+  // `Session.activeArtifactId` are a deprecated compat mirror that AppShell still reads and
+  // that the reducer derives from the global pair. The fixture therefore builds the NEW shape
+  // and the checks below assert both halves: the global pair (behaviour) and the mirror
+  // (AppShell still sees the same value it used to). A pre-#192 persisted store had no tab
+  // fields at all — nothing is seeded from the rows, because storage never persisted them
+  // (`draftPersist` pins that), so this is not a migration case.
   return {
     version: 1,
     activeSessionId: 'sess-157',
+    artifactTabs: opened.map((id) => ({ id, sessionId: 'sess-157' })),
+    activeArtifactTabId: active,
     sessions: [
       {
         id: 'sess-157',
@@ -138,8 +148,6 @@ function storeWith({ ids = ['a1', 'a2'], active = 'a1', opened = ['a1', 'a2'] } 
         updatedAt: 1,
         messages: [],
         artifacts: ids.map((id) => artifact(id)),
-        openedArtifactIds: opened,
-        activeArtifactId: active,
         workspaceTabOrder: opened.map((id) => ({ kind: 'artifact', id })),
       },
     ],
@@ -178,32 +186,37 @@ await check('(b) artifact/remove drops the card from s.artifacts', () => {
   assert.deepEqual(ids, ['a2'], `artifact must be gone (got ${JSON.stringify(ids)})`)
 })
 
-// ── (c) active artifact moves to the neighbour; id leaves openedArtifactIds ────────────────
+// ── (c) active artifact moves to the neighbour; the tab leaves the global strip ─────────────
 await check('(c) removing the ACTIVE artifact activates the neighbour and closes the tab', () => {
   /* a1 is active, order [a1, a2] ⇒ neighbour is a2 */
   const store = storeWith()
   const next = reducer(store, { type: 'artifact/remove', sessionId: 'sess-157', artifactId: 'a1', silent: true })
   const s = getSession(next)
-  assert.equal(s.activeArtifactId, 'a2', `active must move to the neighbour (got ${s.activeArtifactId})`)
-  assert.deepEqual(s.openedArtifactIds, ['a2'], 'removed id must leave openedArtifactIds')
+  assert.equal(next.activeArtifactTabId, 'a2', `global active must move to the neighbour (got ${next.activeArtifactTabId})`)
+  assert.deepEqual(next.artifactTabs, [{ id: 'a2', sessionId: 'sess-157' }], 'removed id must leave the global tab list')
+  assert.equal(s.activeArtifactId, 'a2', 'the AppShell compat mirror must follow the global pair')
   assert.deepEqual(s.workspaceTabOrder, [{ kind: 'artifact', id: 'a2' }], 'tab order must drop the entry')
   assert.equal(s.updatedAt, 1, 'silent remove must not bump updatedAt')
 })
 
 await check('(c2) removing the LAST active artifact leaves nothing active', () => {
   const store = storeWith({ ids: ['a1'], active: 'a1', opened: ['a1'] })
-  const s = getSession(reducer(store, { type: 'artifact/remove', sessionId: 'sess-157', artifactId: 'a1' }))
-  assert.equal(s.activeArtifactId, null, 'no neighbour ⇒ activeArtifactId is null')
-  assert.deepEqual(s.openedArtifactIds, [])
+  const next = reducer(store, { type: 'artifact/remove', sessionId: 'sess-157', artifactId: 'a1' })
+  const s = getSession(next)
+  assert.equal(next.activeArtifactTabId, null, 'no neighbour ⇒ the global active tab is null')
+  assert.deepEqual(next.artifactTabs, [])
+  assert.equal(s.activeArtifactId ?? null, null, 'mirror cleared with the global pair')
   assert.deepEqual(s.workspaceTabOrder, [])
   assert.equal(s.artifacts.length, 0)
 })
 
 await check('(c3) removing a NON-active artifact leaves activation alone', () => {
   const store = storeWith({ ids: ['a1', 'a2'], active: 'a1', opened: ['a1', 'a2'] })
-  const s = getSession(reducer(store, { type: 'artifact/remove', sessionId: 'sess-157', artifactId: 'a2' }))
-  assert.equal(s.activeArtifactId, 'a1', 'activation untouched')
-  assert.deepEqual(s.openedArtifactIds, ['a1'])
+  const next = reducer(store, { type: 'artifact/remove', sessionId: 'sess-157', artifactId: 'a2' })
+  const s = getSession(next)
+  assert.equal(next.activeArtifactTabId, 'a1', 'activation untouched')
+  assert.deepEqual(next.artifactTabs, [{ id: 'a1', sessionId: 'sess-157' }], 'only the closed tab leaves the strip')
+  assert.equal(s.activeArtifactId, 'a1', 'mirror untouched')
 })
 
 // ── (d) deleted payload for an id the session does not have ⇒ no state change ──────────────
@@ -214,7 +227,15 @@ await check('(d) unknown id ⇒ no action, no throw, identical state', () => {
   const next = reducer(store, { type: 'artifact/remove', sessionId: 'sess-157', artifactId: 'ghost' })
   assert.equal(next, store, 'reducer must be an exact no-op (same reference)')
   const unknownSession = reducer(store, { type: 'artifact/remove', sessionId: 'nope', artifactId: 'a1' })
-  assert.equal(unknownSession, store, 'unknown session must be an exact no-op')
+  // #192 (lane L3): this WAS "exact no-op" — the old tab list lived on the session row, so a
+  // payload naming a session the store does not have could not reach the tab. The strip is
+  // GLOBAL now and the payload means "this document was deleted", so the tab closes by id
+  // regardless of which session row the broadcast names (issue #192 §0.4: artifacts outlive
+  // their session). The CARD drop is still a no-op: no row matched, so no row was rewritten.
+  assert.notEqual(unknownSession, store, 'a delete whose session row is gone still closes the global tab')
+  assert.deepEqual(unknownSession.artifactTabs, [{ id: 'a2', sessionId: 'sess-157' }], 'only a1 left the strip')
+  assert.equal(unknownSession.activeArtifactTabId, 'a2', 'activation moved to the neighbour')
+  assert.equal(getSession(unknownSession).artifacts.length, 2, 'no row matched ⇒ no card was dropped')
   assert.equal(artifactEventAction(null, store.sessions), null, 'null payload ⇒ null')
   assert.equal(artifactEventAction({ sessionId: 'sess-157' }, store.sessions), null, 'id-less payload ⇒ null')
 })
