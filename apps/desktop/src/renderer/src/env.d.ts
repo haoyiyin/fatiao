@@ -311,6 +311,12 @@ automationPing: () => Promise<unknown>
     officeImportFile: (params: { sessionId: string; absPath?: string; fileName?: string }) => Promise<unknown>
     getPathForFile: (file: File) => string
     onArtifactChanged: (cb: (payload: unknown) => void) => (() => void)
+    // Library（issue #192：资源库页）。信封同 artifact*：`{ok,value|message}`。
+    libraryList: () => Promise<unknown>
+    libraryFileInfo: (params: { id: string }) => Promise<unknown>
+    libraryDelete: (params: { ids: string[] }) => Promise<unknown>
+    libraryDownload: (params: { ids: string[] }) => Promise<unknown>
+    libraryRename: (params: { id: string; title: string }) => Promise<unknown>
     // Browser
     browser: {
       create: (params?: { url?: string }) => Promise<{ ok: boolean; value?: { tabId: string; state: BrowserState }; message?: string; fatiaoCode?: string }>

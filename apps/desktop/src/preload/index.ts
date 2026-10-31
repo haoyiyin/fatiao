@@ -510,6 +510,19 @@ const api = {
     return () => { ipcRenderer.removeListener('artifact:changed', handler) }
   },
 
+  // ── Library (issue #192) ──
+  // 资源库页的四个通道 + 一条按需的确认框探针。注意：这里**没有**新的推送通道 ——
+  // 实时刷新走上面的 `onArtifactChanged` 那**一个**桥（#162），渲染端不许逐行监听。
+  libraryList: (): Promise<unknown> => ipcRenderer.invoke('library:list'),
+  libraryFileInfo: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('library:fileInfo', params),
+  libraryDelete: (params: { ids: string[] }): Promise<unknown> =>
+    ipcRenderer.invoke('library:delete', params),
+  libraryDownload: (params: { ids: string[] }): Promise<unknown> =>
+    ipcRenderer.invoke('library:download', params),
+  libraryRename: (params: { id: string; title: string }): Promise<unknown> =>
+    ipcRenderer.invoke('library:rename', params),
+
   // ── Browser ──
   browser: {
     create: (params?: { url?: string }): Promise<unknown> =>

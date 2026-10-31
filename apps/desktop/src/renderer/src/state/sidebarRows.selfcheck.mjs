@@ -13,6 +13,7 @@
  * Mutation knobs（只影响本文件，绝不写回仓库）：
  *   FATIAO_SIDEBAR_MUT=keep-main    不排除主 chat ⇒ 断言 1 红
  *   FATIAO_SIDEBAR_MUT=no-cap       背景行不截断 ⇒ 断言 4 红
+ *   FATIAO_SIDEBAR_MUT=no-library-nav  源码里抽掉资源库导航项 ⇒ 断言 9 红（L4 负向对照）
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -198,15 +199,20 @@ check('8 LeftSidebar.tsx 真的换成调用它（旧内联 filter/sort 整段搬
   assert.match(src, /import \{ buildSidebarRows \} from '\.\.\/state\/sidebarRows'/, '从 state/sidebarRows import')
 })
 
-check('9 导航顺序：Fatiao → 活动 → 灵感 → 插件 → 技能（灵感紧贴活动下方）', () => {
-  const src = readFileSync(join(here, '../layout/LeftSidebar.tsx'), 'utf8')
+check('9 导航顺序：Fatiao → 活动 → 灵感 → 插件 → 技能 → 资源库（灵感紧贴活动下方）', () => {
+  const raw = readFileSync(join(here, '../layout/LeftSidebar.tsx'), 'utf8')
+  // L4（issue #192）**刻意加宽**这条断言：前四项的钉法一位不改，只在它后面接上 library。
+  // 旧行为「正好四个」会变成「前五个」，顺序仍然逐位比对 —— 谁把资源库插到技能前面，这里就红。
+  const src = MUT === 'no-library-nav' ? raw.replace(/onMainViewChange\('library'\)/g, "onMainViewChange('chat')") : raw
   // 展开态与收起态各有一份导航，顺序必须一致；这里按源码里首次出现的顺序核对。
-  const order = [...src.matchAll(/onMainViewChange\('(activity|ideas|plugins|skills)'\)/g)].map((m) => m[1])
-  assert.ok(order.length >= 4, `导航项太少（${order.length}）`)
-  const first = order.slice(0, 4)
-  assert.deepEqual(first, ['activity', 'ideas', 'plugins', 'skills'], `导航顺序错了：${first.join(' → ')}`)
+  const order = [...src.matchAll(/onMainViewChange\('(activity|ideas|plugins|skills|library)'\)/g)].map((m) => m[1])
+  assert.ok(order.length >= 5, `导航项太少（${order.length}）`)
+  const first = order.slice(0, 5)
+  assert.deepEqual(first, ['activity', 'ideas', 'plugins', 'skills', 'library'], `导航顺序错了：${first.join(' → ')}`)
   // 两态都要有灵感项：收起态是 title+aria-label（同一处两个引用），展开态是 <Text>。
   assert.equal((src.match(/'nav\.ideas'/g) || []).length, 3, 'nav.ideas 必须被收起态（title + aria-label）与展开态各引用')
+  // 同一条规矩管资源库项（L4）：两态都在，不许只做一半。
+  assert.equal((src.match(/'nav\.library'/g) || []).length, 3, 'nav.library 必须被收起态（title + aria-label）与展开态各引用')
 })
 
 console.log(MUT ? `\nsidebarRows.selfcheck: knob FATIAO_SIDEBAR_MUT=${MUT}` : '\nsidebarRows.selfcheck: no knob (green run)')

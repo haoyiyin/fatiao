@@ -4864,3 +4864,192 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
     margin-top: 4px;
   }
 }
+
+/* ── 资源库页（issue #192 lane L4）─────────────────────────────────────────────
+   两栏：左 200px 自己的滚动（搜索 + 两组筛选 + 底部 System files），右栏是
+   header + 行区。行是**扁平**的（无卡片填充、无边框、无阴影、无分割线）：与活动页
+   信息流、灵感页同一套语言 —— `flatSurfaces.selfcheck.mjs` 盯的就是这个方向。
+   hover / active 只允许 `--ft-bg-hover` / `--ft-accent-muted` 这两层浅底。 */
+.ft-library {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.ft-library-rail {
+  flex: 0 0 200px;
+  width: 200px;
+  min-width: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-inline-end: var(--ft-border);
+}
+.ft-library-search {
+  flex: 0 0 auto;
+}
+.ft-library-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+/* `System files` 钉在左栏最底部（spec：bottom），但它仍然跟着这一栏一起滚 ——
+   短窗口里不能让一条筛选从可视区消失。 */
+.ft-library-group-bottom {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: var(--ft-border);
+}
+.ft-library-group-title {
+  font-size: 12px;
+  padding: 2px 8px 4px;
+  letter-spacing: 0.02em;
+}
+/* 筛选项 = 一条 pill；选中态才有一层浅底 + 更亮的字（不是 antd 的实心按钮）。 */
+.ft-library-pill {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--ft-ease), color var(--ft-ease);
+}
+.ft-library-pill:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-library-pill.active {
+  background: var(--ft-accent-muted);
+  color: var(--ft-text-title);
+  font-weight: 500;
+}
+.ft-library-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ft-library-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px 10px;
+}
+.ft-library-title {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ft-text-title);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ft-library-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+/* 圆形的纯图标 `+`：没有填充、没有边框，只有 hover 的一层浅底。 */
+.ft-library-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 14px;
+  cursor: pointer;
+  transition: background var(--ft-ease), color var(--ft-ease);
+}
+.ft-library-add:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
+}
+/* 行区自己滚，header 不动。 */
+.ft-library-grid,
+.ft-library-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 18px 18px;
+}
+.ft-library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 2px;
+  align-content: start;
+}
+.ft-library-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/* 一行：图标 + 两行文字（标题 / `format · status · updatedAt`）。没有卡片壳。 */
+.ft-library-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--ft-ease);
+}
+.ft-library-row:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-library-row.selected {
+  background: var(--ft-accent-muted);
+}
+.ft-library-row.missing {
+  cursor: default;
+  opacity: 0.55;
+}
+.ft-library-row-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  color: var(--ft-text-secondary);
+}
+.ft-library-row-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.ft-library-row-title {
+  font-size: 14px;
+  color: var(--ft-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-library-row-meta {
+  font-size: 12px;
+  color: var(--ft-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

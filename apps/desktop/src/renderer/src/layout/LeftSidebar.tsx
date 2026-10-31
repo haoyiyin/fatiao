@@ -13,6 +13,7 @@ import {
   ClockCircleOutlined,
   ApiOutlined,
   BulbOutlined,
+  FolderOpenOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -64,11 +65,11 @@ export function resolveSessionTitle(title: string | null | undefined, locale: st
 
 interface LeftSidebarProps {
   collapsed: boolean
-  mainView: 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
+  mainView: 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library'
   /** Which plugin page is on screen (several packs register one) — nav items use
    *  it to highlight only themselves. */
   pluginPageId?: string
-  onMainViewChange: (v: 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin') => void
+  onMainViewChange: (v: 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library') => void
   /** The gear is a *close* affordance once Settings is already open — the remembered
    *  view it must return to lives in AppShell, so the sidebar can only ask it to close. */
   onCloseSettings?: () => void
@@ -373,6 +374,18 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
               aria-label={t(locale, 'nav.skills')}
             />
           </div>
+          {/* 资源库（issue #192）：排在技能之后，**不动**前四项的顺序。 */}
+          <div style={{ marginTop: 4 }}>
+            <Button
+              type="text"
+              icon={<FolderOpenOutlined />}
+              onMouseDown={preventSidebarFocus}
+              onClick={() => onMainViewChange('library')}
+              style={mainView === 'library' ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'nav.library')}
+              aria-label={t(locale, 'nav.library')}
+            />
+          </div>
           <div className="ft-nav-items-scroll">
             <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus, pluginPageId }} />
           </div>
@@ -477,6 +490,14 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
           >
             <ThunderboltOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.skills')}</Text>
+          </div>
+          <div
+            className={`ft-nav-item${mainView === 'library' ? ' active' : ''}`}
+            onMouseDown={preventSidebarFocus}
+            onClick={() => onMainViewChange('library')}
+          >
+            <FolderOpenOutlined className="ft-nav-icon" />
+            <Text>{t(locale, 'nav.library')}</Text>
           </div>
           <div className="ft-nav-items-scroll">
             <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus, pluginPageId }} />

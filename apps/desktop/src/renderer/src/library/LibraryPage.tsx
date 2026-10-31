@@ -1,0 +1,549 @@
+/**
+ * LibraryPage.tsx — issue #192 lane L4「资源库 / Library」页面本体。
+ *
+ * 形状（照用户给的参考图，**不是**表格）：两栏。
+ *   左栏 ~200px、自己滚动：`Search` 输入框 → 组 `Artifacts`（All artifacts /
+ *   Documents / Web artifacts）→ 组 `Media`（Images / Videos / Podcasts）→
+ *   底部独立一条 `System files`。选中的那条是高亮 pill（`.ft-library-pill.active`）。
+ *   右栏：header（标题 = 当前筛选名、`Select` 开关、网格/列表切换、圆形纯图标 `+`）
+ *   → 行区（默认网格，可切列表）→ 空态一行 `.ft-empty-line` 文字。
+ *
+ * 一行 = 格式图标 + 标题 + 第二行 `format · status · updatedAt`。
+ * 右键菜单：`Modified <date>`（disabled 的说明项）/ `Rename` / `Download` / `Delete`。
+ * `exists === false` 的行（doc 没了 / 会话没了）整行禁用，菜单只剩 Delete（§4.2）。
+ *
+ * `+`（spec 原文）：选中主 chat → 切 chat 视图 → 用与 `handleCreateSkill` **同一套
+ * 三段 timeout** 把 `library.createTemplate` 填进 composer。这一段必须由 AppShell 做
+ * （它持有 dispatch / setMainView），本页只调用传进来的 `onCreate`。
+ *
+ * 实时更新（spec 硬规则）：
+ *   · **只**经由 `state/artifactEvents.ts` 那一个桥订阅 —— 绝不给每一行挂
+ *     `window.api.onArtifactChanged`（#162：84 个卡片各自订阅会打满 EventEmitter）；
+ *   · `deleted: true` 当**移除**处理（#157）；
+ *   · 另外订阅 `window.api.onSessionsChanged`：会话被删 ⇒ 行**留下**、只是
+ *     `sessionTitle` 消失（§4.1 产物活得比会话久）。
+ *
+ * 空态/冷启动：只有一行 `.ft-empty-line` 文字，**没有** antd `Empty` 插画
+ * （`flatSurfaces.selfcheck.mjs` 的 (b) 条把 `.ant-empty-image` 藏了）、**没有** spinner、
+ * 也不往控制台打错。取数失败就一行 `library.actionFailed` 的文字，重试靠重新进页面。
+ *
+ * 所有文案走 `t(locale, key, vars)`；本文件里不写死中英文（§0 规则 8）。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { App, Button, Checkbox, Dropdown, Input, Modal, Segmented, Tooltip, Typography } from 'antd'
+import {
+  AppstoreOutlined,
+  CodeOutlined,
+  DeleteOutlined,
+  DownloadOutlined,
+  FileExcelOutlined,
+  FileOutlined,
+  FilePptOutlined,
+  FileTextOutlined,
+  PictureOutlined,
+  PlusOutlined,
+  UnorderedListOutlined,
+} from '@ant-design/icons'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
+import { subscribeArtifactChanged } from '../state/artifactEvents'
+import {
+  applyArtifactEvent,
+  applySessionEvent,
+  BATCH_DELETE_KEY,
+  deleteConfirmPlan,
+  fileKeptNotice,
+  filterLabelKey,
+  filterRows,
+  formatLibraryDate,
+  LIBRARY_FILTER_GROUPS,
+  LIBRARY_SYSTEM_FILTER,
+  rowIsOpenable,
+  rowLabelKeys,
+  rowMenuItems,
+  ROW_META_SEPARATOR,
+  unwrapList,
+  unwrapValue,
+  type LibraryFileInfo,
+  type LibraryFilterId,
+  type LibraryRow,
+} from './libraryRows'
+
+const { Text } = Typography
+
+export type LibraryView = 'grid' | 'list'
+
+interface LibraryPageProps {
+  /** `+`：AppShell 负责 select 主 chat + 切 chat + 三段 timeout 填 composer。 */
+  onCreate: () => void
+  /** 打开一行：把 artifact 的 tab 选中并切到 chat（editor 只有一个实现，在右栏）。 */
+  onOpenArtifact: (artifactId: string, sessionId: string) => void
+}
+
+/** 格式 → 图标。与 `libraryRows.formatLabelKey` 同一张覆盖表，只是这里是图形。 */
+function FormatIcon({ format }: { format: string }): JSX.Element {
+  const style = { fontSize: 18 }
+  switch (format) {
+    case 'spreadsheet':
+    case 'sheet':
+      return <FileExcelOutlined style={style} />
+    case 'deck':
+      return <FilePptOutlined style={style} />
+    case 'image':
+      return <PictureOutlined style={style} />
+    case 'html':
+      return <CodeOutlined style={style} />
+    case 'app':
+      return <AppstoreOutlined style={style} />
+    case 'file':
+      return <FileOutlined style={style} />
+    default:
+      return <FileTextOutlined style={style} />
+  }
+}
+
+export default function LibraryPage({ onCreate, onOpenArtifact }: LibraryPageProps): JSX.Element {
+  const { settings } = useSettings()
+  const { locale } = settings
+  const { message, modal } = App.useApp()
+
+  const [rows, setRows] = useState<LibraryRow[]>([])
+  const [filter, setFilter] = useState<LibraryFilterId>('all')
+  const [query, setQuery] = useState('')
+  const [view, setView] = useState<LibraryView>('grid')
+  const [selectMode, setSelectMode] = useState(false)
+  const [selected, setSelected] = useState<string[]>([])
+  const [error, setError] = useState<string>('')
+  const [renameTarget, setRenameTarget] = useState<LibraryRow | null>(null)
+  const [renameText, setRenameText] = useState('')
+  const [busy, setBusy] = useState(false)
+  /** 卸载后不 setState（页面被切走时 IPC 可能还在飞）。 */
+  const aliveRef = useRef(true)
+
+  const load = useCallback(() => {
+    void window.api
+      .libraryList()
+      .then((res) => {
+        if (!aliveRef.current) return
+        const r = unwrapList(res)
+        if (!r.ok) {
+          setError(r.message)
+          return
+        }
+        setError('')
+        setRows(r.value)
+      })
+      .catch((err: unknown) => {
+        if (!aliveRef.current) return
+        setError(err instanceof Error ? err.message : String(err))
+      })
+  }, [])
+
+  useEffect(() => {
+    aliveRef.current = true
+    load()
+    return () => {
+      aliveRef.current = false
+    }
+  }, [load])
+
+  // 实时：**一个** artifact 桥（绝不逐行订阅）+ 一个会话桥（§4.1）。
+  useEffect(() => {
+    const offArtifacts = subscribeArtifactChanged((payload) => {
+      setRows((cur) => {
+        const next = applyArtifactEvent(cur, payload)
+        if (next.refetch) load()
+        return next.rows
+      })
+    })
+    const offSessions = window.api.onSessionsChanged((payload: unknown) => {
+      setRows((cur) => applySessionEvent(cur, (payload ?? {}) as { sessionId?: string; deleted?: boolean; title?: string }))
+    })
+    return () => {
+      offArtifacts()
+      offSessions()
+    }
+  }, [load])
+
+  const visible = useMemo(() => filterRows(rows, filter, query), [rows, filter, query])
+  const visibleIds = useMemo(() => visible.map((r) => r.id), [visible])
+  const selectedVisible = useMemo(
+    () => selected.filter((id) => visibleIds.includes(id)),
+    [selected, visibleIds],
+  )
+
+  const toggleSelected = useCallback((id: string) => {
+    setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]))
+  }, [])
+
+  const exitSelect = useCallback(() => {
+    setSelectMode(false)
+    setSelected([])
+  }, [])
+
+  const onRowClick = useCallback(
+    (row: LibraryRow) => {
+      if (selectMode) {
+        toggleSelected(row.id)
+        return
+      }
+      if (!rowIsOpenable(row)) return
+      onOpenArtifact(row.id, row.sessionId)
+    },
+    [selectMode, toggleSelected, onOpenArtifact],
+  )
+
+  // ── 删除（单条：确认框必须念出真正会被删掉的那个文件）─────────────────────────
+  const doDelete = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return
+      setBusy(true)
+      void window.api
+        .libraryDelete({ ids })
+        .then((res) => {
+          const r = unwrapValue<{ deleted: number; failed: { id: string; message: string }[]; fileKept?: boolean; fileKeptIds?: string[] }>(res)
+          if (!r.ok) {
+            message.error(t(locale, 'library.actionFailed', { message: r.message }))
+            return
+          }
+          const gone = ids.filter((id) => !r.value.failed.some((f) => f.id === id))
+          setRows((cur) => cur.filter((row) => !gone.includes(row.id)))
+          setSelected((cur) => cur.filter((id) => !gone.includes(id)))
+          if (fileKeptNotice(r.value)) message.info(t(locale, 'library.fileKept'))
+        })
+        .catch((err: unknown) => {
+          message.error(
+            t(locale, 'library.actionFailed', { message: err instanceof Error ? err.message : String(err) }),
+          )
+        })
+        .finally(() => {
+          if (aliveRef.current) setBusy(false)
+        })
+    },
+    [locale, message],
+  )
+
+  const askDelete = useCallback(
+    (row: LibraryRow) => {
+      // 先问主进程「这一行拥有的真文件叫什么、在不在 library/ 里」——确认框必须说真话。
+      void window.api
+        .libraryFileInfo({ id: row.id })
+        .then((res) => {
+          const r = unwrapValue<LibraryFileInfo>(res)
+          const plan = deleteConfirmPlan(row, r.ok ? r.value : null)
+          modal.confirm({
+            title: t(locale, 'library.delete'),
+            content: t(locale, plan.key, { name: plan.name }),
+            okText: t(locale, 'library.delete'),
+            cancelText: t(locale, 'library.cancel'),
+            okButtonProps: { danger: true },
+            onOk: () => doDelete([row.id]),
+          })
+        })
+        .catch(() => {
+          const plan = deleteConfirmPlan(row, null)
+          modal.confirm({
+            title: t(locale, 'library.delete'),
+            content: t(locale, plan.key, { name: plan.name }),
+            okText: t(locale, 'library.delete'),
+            cancelText: t(locale, 'library.cancel'),
+            okButtonProps: { danger: true },
+            onOk: () => doDelete([row.id]),
+          })
+        })
+    },
+    [doDelete, locale, modal],
+  )
+
+  const askBatchDelete = useCallback(() => {
+    const ids = selectedVisible.slice()
+    if (ids.length === 0) return
+    modal.confirm({
+      title: t(locale, 'library.delete'),
+      content: t(locale, BATCH_DELETE_KEY, { n: ids.length }),
+      okText: t(locale, 'library.delete'),
+      cancelText: t(locale, 'library.cancel'),
+      okButtonProps: { danger: true },
+      onOk: () => doDelete(ids),
+    })
+  }, [doDelete, locale, modal, selectedVisible])
+
+  // ── 下载（批量：一次目录选择器，主进程逐个写进去）────────────────────────────
+  const doDownload = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return
+      setBusy(true)
+      void window.api
+        .libraryDownload({ ids })
+        .then((res) => {
+          const r = unwrapValue<{ saved: number; failed: { id: string; message: string }[]; canceled?: true }>(res)
+          if (!r.ok) {
+            message.error(t(locale, 'library.actionFailed', { message: r.message }))
+            return
+          }
+          if (r.value.canceled) return
+          if (r.value.saved > 0) message.success(t(locale, 'library.savedCount', { n: r.value.saved }))
+          if (r.value.failed.length > 0) {
+            message.error(
+              t(locale, 'library.actionFailed', { message: r.value.failed[0]?.message ?? '' }),
+            )
+          }
+        })
+        .catch((err: unknown) => {
+          message.error(
+            t(locale, 'library.actionFailed', { message: err instanceof Error ? err.message : String(err) }),
+          )
+        })
+        .finally(() => {
+          if (aliveRef.current) setBusy(false)
+        })
+    },
+    [locale, message],
+  )
+
+  // ── 重命名（行内 modal；主进程会把 library/ 里的真文件一起改名）────────────────
+  const openRename = useCallback((row: LibraryRow) => {
+    setRenameTarget(row)
+    setRenameText(row.title)
+  }, [])
+
+  const submitRename = useCallback(() => {
+    const row = renameTarget
+    const title = renameText.trim()
+    if (!row) return
+    if (!title || title === row.title) {
+      setRenameTarget(null)
+      return
+    }
+    setBusy(true)
+    void window.api
+      .libraryRename({ id: row.id, title })
+      .then((res) => {
+        const r = unwrapValue<{ row: LibraryRow; fileRenamed: boolean; fileKept: boolean }>(res)
+        if (!r.ok) {
+          message.error(t(locale, 'library.actionFailed', { message: r.message }))
+          return
+        }
+        const next = r.value.row
+        setRows((cur) => cur.map((x) => (x.id === next.id ? { ...x, ...next } : x)))
+        setRenameTarget(null)
+      })
+      .catch((err: unknown) => {
+        message.error(
+          t(locale, 'library.actionFailed', { message: err instanceof Error ? err.message : String(err) }),
+        )
+      })
+      .finally(() => {
+        if (aliveRef.current) setBusy(false)
+      })
+  }, [locale, message, renameTarget, renameText])
+
+  const metaLine = useCallback(
+    (row: LibraryRow) => {
+      const labels = rowLabelKeys(row)
+      const date = formatLibraryDate(row.updatedAt, locale)
+      return [t(locale, labels.formatKey), t(locale, labels.statusKey), date].join(ROW_META_SEPARATOR)
+    },
+    [locale],
+  )
+
+  const menuFor = useCallback(
+    (row: LibraryRow) => ({
+      items: rowMenuItems(row).map((item) => {
+        if (item.action === 'modified') {
+          return {
+            key: 'modified',
+            disabled: true,
+            label: t(locale, 'library.modified', { date: formatLibraryDate(row.updatedAt, locale) }),
+          }
+        }
+        const label =
+          item.action === 'rename'
+            ? t(locale, 'library.rename')
+            : item.action === 'download'
+              ? t(locale, 'library.download')
+              : t(locale, 'library.delete')
+        return { key: item.action, disabled: item.disabled, label, danger: item.action === 'delete' }
+      }),
+      onClick: ({ key }: { key: string }) => {
+        if (key === 'rename') openRename(row)
+        else if (key === 'download') doDownload([row.id])
+        else if (key === 'delete') askDelete(row)
+      },
+    }),
+    [askDelete, doDownload, locale, openRename],
+  )
+
+  const titleText = t(locale, filterLabelKey(filter))
+
+  return (
+    <div className="ft-library">
+      {/* ── 左栏：搜索 + 两组筛选 + 底部 System files ── */}
+      <div className="ft-library-rail">
+        <Input
+          allowClear
+          size="small"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t(locale, 'library.search')}
+          aria-label={t(locale, 'library.search')}
+          className="ft-library-search"
+        />
+        {LIBRARY_FILTER_GROUPS.map((group) => (
+          <div key={group.titleKey} className="ft-library-group">
+            <Text type="secondary" className="ft-library-group-title">
+              {t(locale, group.titleKey)}
+            </Text>
+            {group.filters.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className={`ft-library-pill${filter === f.id ? ' active' : ''}`}
+                aria-pressed={filter === f.id}
+                onClick={() => setFilter(f.id)}
+              >
+                {t(locale, f.labelKey)}
+              </button>
+            ))}
+          </div>
+        ))}
+        <div className="ft-library-group ft-library-group-bottom">
+          <button
+            type="button"
+            className={`ft-library-pill${filter === LIBRARY_SYSTEM_FILTER.id ? ' active' : ''}`}
+            aria-pressed={filter === LIBRARY_SYSTEM_FILTER.id}
+            onClick={() => setFilter(LIBRARY_SYSTEM_FILTER.id)}
+          >
+            {t(locale, LIBRARY_SYSTEM_FILTER.labelKey)}
+          </button>
+        </div>
+      </div>
+
+      {/* ── 右栏 ── */}
+      <div className="ft-library-main">
+        <div className="ft-library-header">
+          <Text className="ft-library-title">{titleText}</Text>
+          <div className="ft-library-header-actions">
+            {selectMode ? (
+              <>
+                <Button size="small" danger disabled={busy || selectedVisible.length === 0} onClick={askBatchDelete}>
+                  {t(locale, 'library.delete')} ({selectedVisible.length})
+                </Button>
+                <Button
+                  size="small"
+                  disabled={busy || selectedVisible.length === 0}
+                  onClick={() => doDownload(selectedVisible)}
+                >
+                  {t(locale, 'library.download')} ({selectedVisible.length})
+                </Button>
+                <Button size="small" type="text" onClick={exitSelect}>
+                  {t(locale, 'library.cancel')}
+                </Button>
+              </>
+            ) : (
+              <Button size="small" type="text" onClick={() => setSelectMode(true)}>
+                {t(locale, 'library.select')}
+              </Button>
+            )}
+            <Segmented
+              size="small"
+              value={view}
+              onChange={(v) => setView(v as LibraryView)}
+              options={[
+                {
+                  value: 'grid',
+                  title: t(locale, 'library.view.grid'),
+                  icon: <AppstoreOutlined aria-label={t(locale, 'library.view.grid')} />,
+                },
+                {
+                  value: 'list',
+                  title: t(locale, 'library.view.list'),
+                  icon: <UnorderedListOutlined aria-label={t(locale, 'library.view.list')} />,
+                },
+              ]}
+            />
+            <Tooltip title={t(locale, 'library.createTemplate')}>
+              <button
+                type="button"
+                className="ft-library-add"
+                aria-label={t(locale, 'library.createTemplate')}
+                onClick={onCreate}
+              >
+                <PlusOutlined />
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+
+        {error ? (
+          <div className="ft-empty-line">{t(locale, 'library.openFailed', { message: error })}</div>
+        ) : visible.length === 0 ? (
+          <div className="ft-empty-line">{t(locale, 'library.empty')}</div>
+        ) : (
+          <div className={view === 'grid' ? 'ft-library-grid' : 'ft-library-list'} role="list">
+            {visible.map((row) => {
+              const openable = rowIsOpenable(row)
+              return (
+                <Dropdown key={row.id} trigger={['contextMenu']} menu={menuFor(row)}>
+                  <div
+                    role="listitem"
+                    className={`ft-library-row${openable ? '' : ' missing'}${selected.includes(row.id) ? ' selected' : ''}`}
+                    tabIndex={openable || selectMode ? 0 : -1}
+                    onClick={() => onRowClick(row)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        onRowClick(row)
+                      }
+                    }}
+                  >
+                    {selectMode ? (
+                      <Checkbox
+                        checked={selected.includes(row.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleSelected(row.id)}
+                        aria-label={row.title}
+                      />
+                    ) : null}
+                    <span className="ft-library-row-icon" aria-hidden>
+                      <FormatIcon format={row.format} />
+                    </span>
+                    <span className="ft-library-row-text">
+                      <span className="ft-library-row-title" dir="auto">
+                        {row.title}
+                      </span>
+                      <span className="ft-library-row-meta" dir="auto">
+                        {metaLine(row)}
+                      </span>
+                    </span>
+                  </div>
+                </Dropdown>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 重命名：行内 modal（不是 prompt()，Electron 里 window.prompt 不可用） */}
+      <Modal
+        open={renameTarget !== null}
+        title={t(locale, 'library.renameTitle')}
+        okText={t(locale, 'library.rename')}
+        cancelText={t(locale, 'library.cancel')}
+        confirmLoading={busy}
+        onOk={submitRename}
+        onCancel={() => setRenameTarget(null)}
+        destroyOnClose
+      >
+        <Input
+          autoFocus
+          value={renameText}
+          maxLength={200}
+          onChange={(e) => setRenameText(e.target.value)}
+          onPressEnter={submitRename}
+          aria-label={t(locale, 'library.renameTitle')}
+        />
+      </Modal>
+    </div>
+  )
+}

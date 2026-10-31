@@ -30,6 +30,7 @@ import { registerAgentIpc, isTrustedSender } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
 import { setArtifactDataRoot, sweepOrphanArtifactBlobs } from './artifact/store'
 import { runLibraryMigration } from './library/migrate'
+import { registerLibraryIpc } from './library/ipc'
 import { appendDiag } from './agent/agentDiag'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
 import { migrateAgentLayoutIfNeeded } from './agent/agentPaths'
@@ -893,6 +894,10 @@ function bootstrap(): void {
     registerThemeIpc()
     registerModelAuthIpc(() => mainWindow)
     registerArtifactIpc(() => mainWindow)
+    // issue #192 lane L4：资源库页的取数/删除/下载/改名。必须排在 registerArtifactIpc
+    // 之后 —— `library:rename` 用它的 artifact-change notifier 广播新 meta，注册顺序
+    // 决定通知器在第一次改名时已经接好线。
+    registerLibraryIpc(() => mainWindow)
     registerSessionIpc(() => mainWindow)
     // 活动页取数（lane B1）：两个只读 handle（审批审计 + 自动化运行），同样拿主
     // 窗口做发送方闸门，dataRoot 跟 sessionIpc 用同一个。

@@ -555,6 +555,37 @@ export type MessageKey =
   | 'output.workspace.details'
   | 'editor.imageTooLarge'
   | 'editor.imageTotalTooLarge'
+  // issue #192 lane L4：资源库页（LibraryPage + libraryRows）的整套文案键。
+  // 新增一个键必须同时补 zh / en 两份字典 **和** 7 个 locale 包（`hostLocaleParity` 会逐键反问）。
+  | 'nav.library'
+  | 'library.search'
+  | 'library.group.artifacts'
+  | 'library.group.media'
+  | 'library.filter.all'
+  | 'library.filter.documents'
+  | 'library.filter.web'
+  | 'library.filter.images'
+  | 'library.filter.videos'
+  | 'library.filter.podcasts'
+  | 'library.filter.system'
+  | 'library.empty'
+  | 'library.select'
+  | 'library.cancel'
+  | 'library.delete'
+  | 'library.download'
+  | 'library.rename'
+  | 'library.renameTitle'
+  | 'library.modified'
+  | 'library.deleteConfirm'
+  | 'library.deleteConfirmKept'
+  | 'library.batchDeleteConfirm'
+  | 'library.createTemplate'
+  | 'library.savedCount'
+  | 'library.fileKept'
+  | 'library.openFailed'
+  | 'library.view.grid'
+  | 'library.view.list'
+  | 'library.actionFailed'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -1084,6 +1115,35 @@ const zh: Record<MessageKey, string> = {
   'output.workspace.details': '失败原因',
   'editor.imageTooLarge': '单张图片不能超过 {max}MB',
   'editor.imageTotalTooLarge': '图片总量已超过 {max}MB',
+  'nav.library': "资源库",
+  'library.search': "搜索",
+  'library.group.artifacts': "产物",
+  'library.group.media': "媒体",
+  'library.filter.all': "全部产物",
+  'library.filter.documents': "文档",
+  'library.filter.web': "网页产物",
+  'library.filter.images': "图片",
+  'library.filter.videos': "视频",
+  'library.filter.podcasts': "播客",
+  'library.filter.system': "系统文件",
+  'library.empty': "这里还没有产物",
+  'library.select': "选择",
+  'library.cancel': "取消",
+  'library.delete': "删除",
+  'library.download': "下载",
+  'library.rename': "重命名",
+  'library.renameTitle': "重命名产物",
+  'library.modified': "修改于 {date}",
+  'library.deleteConfirm': "将删除「{name}」，它在资源库里拥有的文件也会一起删掉。此操作不可撤销。",
+  'library.deleteConfirmKept': "将从资源库注销「{name}」，但文件保留在原位置（它不在资源库目录里）。",
+  'library.batchDeleteConfirm': "将删除 {n} 个条目，它们在资源库目录里的文件会一起删掉。此操作不可撤销。",
+  'library.createTemplate': "帮我创建一个文件：",
+  'library.savedCount': "已保存 {n} 个文件",
+  'library.fileKept': "资源库外的文件已保留，只注销了条目",
+  'library.openFailed': "打开失败",
+  'library.view.grid': "网格",
+  'library.view.list': "列表",
+  'library.actionFailed': "操作失败：{message}",
 }
 
 // Complete union of chrome message keys, built from the zh dict (the source of
@@ -1607,6 +1667,35 @@ const en: Record<MessageKey, string> = {
   'output.workspace.details': 'Failure details',
   'editor.imageTooLarge': 'Single image must be <= {max}MB',
   'editor.imageTotalTooLarge': 'Total images exceed {max}MB',
+  'nav.library': "Library",
+  'library.search': "Search",
+  'library.group.artifacts': "Artifacts",
+  'library.group.media': "Media",
+  'library.filter.all': "All artifacts",
+  'library.filter.documents': "Documents",
+  'library.filter.web': "Web artifacts",
+  'library.filter.images': "Images",
+  'library.filter.videos': "Videos",
+  'library.filter.podcasts': "Podcasts",
+  'library.filter.system': "System files",
+  'library.empty': "No artifacts yet",
+  'library.select': "Select",
+  'library.cancel': "Cancel",
+  'library.delete': "Delete",
+  'library.download': "Download",
+  'library.rename': "Rename",
+  'library.renameTitle': "Rename artifact",
+  'library.modified': "Modified {date}",
+  'library.deleteConfirm': "Deletes \"{name}\" and the file it owns inside the Library folder. This cannot be undone.",
+  'library.deleteConfirmKept': "Unregisters \"{name}\" but keeps the file where it is (it lives outside the Library folder).",
+  'library.batchDeleteConfirm': "Deletes {n} items and the files they own inside the Library folder. This cannot be undone.",
+  'library.createTemplate': "Help me create a file: ",
+  'library.savedCount': "Saved {n} file(s)",
+  'library.fileKept': "Files outside the Library were kept; only the rows were unregistered",
+  'library.openFailed': "Failed to open",
+  'library.view.grid': "Grid",
+  'library.view.list': "List",
+  'library.actionFailed': "Action failed: {message}",
 }
 
 const overlay = new Map<string, Map<string, string>>()

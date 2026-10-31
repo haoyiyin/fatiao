@@ -6,6 +6,7 @@ import SkillsPanel from '../skills/SkillsPanel'
 import ActivityPage from '../activity/ActivityPage'
 import IdeasPage from '../ideas/IdeasPage'
 import PluginsPanel from '../plugins/PluginsPanel'
+import LibraryPage from '../library/LibraryPage'
 import SettingsPanel from './SettingsPanel'
 import TitleBar from './TitleBar'
 import { OPEN_PLUGIN_CONFIG_EVENT, OPEN_PLUGIN_PAGE_EVENT, OPEN_SETTINGS_MODEL_EVENT, type SettingsTabKey } from './settingsNav'
@@ -22,7 +23,7 @@ import { t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
 
 // 'activity' = 活动页（侧栏「Fatiao」下方那一项）：热力图 + 动态时间线。
-type MainView = 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
+type MainView = 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library'
 
 const { Sider } = Layout
 
@@ -93,14 +94,27 @@ export default function AppShell(): JSX.Element {
 
   const hasActiveTask = Boolean(store.activeSessionId)
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
+  /**
+   * 当前在屏的那个 artifact tab。#192 L3 把 tab 扳成了 store 全局（`activeArtifactTabId`，
+   * 见 `types/session.ts:280-282`），会话上的 `activeArtifactId` 只剩「拥有者镜像」；
+   * L3 在类型里点名让 **本文件**改读全局字段（“Once AppShell reads `store.activeArtifactTabId`，
+   * this mirror and the field both go away”）。这里写成 `?? 镜像` 的两级取数：
+   * L3 的 reducer 到位后自动走全局，今日 reducer 不填全局字段 ⇒ 行为逐字不变。
+   */
+  const activeArtifactTabId = store.activeArtifactTabId ?? activeSession?.activeArtifactId ?? null
   // Panel opens when the user explicitly opened it (openedMap), clicked an artifact
-  // card (activeArtifactId), or the browser was revealed. A live browser tab alone
-  // no longer forces the panel open — collapse keeps the tab alive in background.
-  const isOpened = store.activeSessionId
-    ? !!openedMap[store.activeSessionId] || !!activeSession?.activeArtifactId
-    : false
+  // card (activeArtifactId), or the browser was revealed. A live browser tab alone no
+  // longer forces the panel open — collapse keeps the tab alive in background.
+  //
+  // #192: an artifact tab is GLOBAL and outlives its session, so it must be able to open
+  // the panel with NO active session — that is exactly the Library's "open an artifact
+  // without switching chats" contract (§0.3). Without the `!!activeArtifactTabId` half
+  // outside the ternary the panel stayed hidden and the click looked dead.
+  const isOpened = !!activeArtifactTabId || (store.activeSessionId ? !!openedMap[store.activeSessionId] : false)
 
-  const outputVisible = hasActiveTask && isOpened
+  // A global artifact tab is content in its own right (it carries its own owner session),
+  // so it keeps the panel up even when no session is selected.
+  const outputVisible = isOpened && (hasActiveTask || !!activeArtifactTabId)
 
   const isExpanded = rightExpanded && outputVisible && mainView === 'chat'
   const automationTaken = useSlotHasOccupant('shell.main.automation')
@@ -191,7 +205,7 @@ export default function AppShell(): JSX.Element {
     if (!store.activeSessionId) return
     // Collapse drops the selected artifact so the panel stays closed until the user re-opens.
     // The browser tab stays alive: the view is only hidden (detached) in main, not blanked.
-    if (activeSession?.activeArtifactId) {
+    if (activeArtifactTabId) {
       dispatch({ type: 'ui/closeArtifact', sessionId: store.activeSessionId })
     }
     setOpenedMap((m) => {
@@ -206,7 +220,7 @@ export default function AppShell(): JSX.Element {
         return next
       })
     }
-  }, [store.activeSessionId, rightExpanded, activeSession?.activeArtifactId, dispatch])
+  }, [store.activeSessionId, rightExpanded, activeArtifactTabId, dispatch])
 
   const handleShowOutput = useCallback(() => {
     if (!store.activeSessionId) return
@@ -331,6 +345,27 @@ export default function AppShell(): JSX.Element {
     window.setTimeout(fill, 150)
   }, [dispatch, settings.locale])
 
+  /**
+   * 资源库的 `+`（issue #192 lane L4，spec 逐字）：回到主会话 ⇒ 切到 chat 视图 ⇒
+   * 把 `library.createTemplate` 填进 composer。三段 timeout（0/50/150）与
+   * `handleCreateSkill` 是同一套：视图切完 composer 才 mount，第一枪经常扑空。
+   *
+   * MUST be `session/clearActive`, exactly like 技能/插件: only NewTaskPage listens
+   * for FILL_COMPOSER_EVENT — ChatComposer (the in-session composer, mounted when an
+   * active session is selected) does NOT, so `session/select` made the `+` a no-op
+   * (view switched, nothing typed). QA on 2026-10-31 caught it.
+   */
+  const handleCreateArtifact = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    dispatch({ type: 'session/clearActive' })
+    setMainView('chat')
+    const text = t(settings.locale, 'library.createTemplate')
+    const fill = () => requestComposerFill(text)
+    window.setTimeout(fill, 0)
+    window.setTimeout(fill, 50)
+    window.setTimeout(fill, 150)
+  }, [dispatch, settings.locale])
+
   const handleMainViewChange = useCallback((v: MainView) => {
     // Sidebar → settings: start on general; closing returns to the remembered view.
     if (v === 'settings') {
@@ -439,6 +474,25 @@ export default function AppShell(): JSX.Element {
     [dispatch],
   )
 
+  /**
+   * 资源库一行的出口（issue #192 §0.3：「任意一行都开内置编辑器，**不切会话**」）。
+   *
+   * 与活动页那一份的唯一区别：**没有** `session/select`。`ui/selectArtifact` 的入参
+   * 形状在 L3 之后不变，但它的 `sessionId` 含义从「要切过去的会话」变成「这个 tab 的
+   * 拥有者」（`types/session.ts:361-363`）；而产物活得比会话久（§4.1），所以行所属的
+   * 会话已被删掉时这一枪仍然要打得响（`artifactId` 为空才是真的不能打）。
+   * `setOpenedMap` 把拥有者会话的输出面板标成已开：§0.3 要的就是「不切会话也能看到编辑器」。
+   */
+  const handleOpenLibraryArtifact = useCallback(
+    (artifactId: string, sessionId: string) => {
+      if (!artifactId) return
+      dispatch({ type: 'ui/selectArtifact', sessionId: sessionId ?? '', artifactId })
+      setMainView('chat')
+      if (sessionId) setOpenedMap((m) => ({ ...m, [sessionId]: true }))
+    },
+    [dispatch],
+  )
+
   const overlayPct = clampOverlayPct(
     isValidSizes(layout.splitterSizes) ? layout.splitterSizes[1] : DEFAULT_OVERLAY_PCT,
     hostWidth
@@ -496,6 +550,8 @@ export default function AppShell(): JSX.Element {
           />
         ) : mainView === 'skills' ? (
           <SkillsPanel onCreate={handleCreateSkill} />
+        ) : mainView === 'library' ? (
+          <LibraryPage onCreate={handleCreateArtifact} onOpenArtifact={handleOpenLibraryArtifact} />
         ) : mainView === 'plugins' ? (
           <PluginsPanel
             key={pluginsPanelKey}
