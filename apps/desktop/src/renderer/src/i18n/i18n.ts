@@ -559,6 +559,7 @@ export type MessageKey =
   // 新增一个键必须同时补 zh / en 两份字典 **和** 7 个 locale 包（`hostLocaleParity` 会逐键反问）。
   | 'nav.library'
   | 'library.search'
+  | 'library.back'
   | 'library.group.artifacts'
   | 'library.group.media'
   | 'library.filter.all'
@@ -567,7 +568,6 @@ export type MessageKey =
   | 'library.filter.images'
   | 'library.filter.videos'
   | 'library.filter.podcasts'
-  | 'library.filter.system'
   | 'library.empty'
   | 'library.select'
   | 'library.cancel'
@@ -1117,6 +1117,7 @@ const zh: Record<MessageKey, string> = {
   'editor.imageTotalTooLarge': '图片总量已超过 {max}MB',
   'nav.library': "资源库",
   'library.search': "搜索",
+  'library.back': "返回",
   'library.group.artifacts': "产物",
   'library.group.media': "媒体",
   'library.filter.all': "全部产物",
@@ -1125,7 +1126,6 @@ const zh: Record<MessageKey, string> = {
   'library.filter.images': "图片",
   'library.filter.videos': "视频",
   'library.filter.podcasts': "播客",
-  'library.filter.system': "系统文件",
   'library.empty': "这里还没有产物",
   'library.select': "选择",
   'library.cancel': "取消",
@@ -1669,6 +1669,7 @@ const en: Record<MessageKey, string> = {
   'editor.imageTotalTooLarge': 'Total images exceed {max}MB',
   'nav.library': "Library",
   'library.search': "Search",
+  'library.back': "Back",
   'library.group.artifacts': "Artifacts",
   'library.group.media': "Media",
   'library.filter.all': "All artifacts",
@@ -1677,7 +1678,6 @@ const en: Record<MessageKey, string> = {
   'library.filter.images': "Images",
   'library.filter.videos': "Videos",
   'library.filter.podcasts': "Podcasts",
-  'library.filter.system': "System files",
   'library.empty': "No artifacts yet",
   'library.select': "Select",
   'library.cancel': "Cancel",

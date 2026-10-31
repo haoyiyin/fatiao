@@ -4898,13 +4898,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   gap: 2px;
   min-width: 0;
 }
-/* `System files` 钉在左栏最底部（spec：bottom），但它仍然跟着这一栏一起滚 ——
-   短窗口里不能让一条筛选从可视区消失。 */
-.ft-library-group-bottom {
-  margin-top: auto;
-  padding-top: 10px;
-  border-top: var(--ft-border);
-}
+/* `System files` 那条底部 pill 已删（#211）：`.ft-library-group-bottom` 一并消失，
+   左栏只剩两组筛选。 */
 .ft-library-group-title {
   font-size: 12px;
   padding: 2px 8px 4px;

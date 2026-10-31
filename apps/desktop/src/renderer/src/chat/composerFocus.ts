@@ -75,6 +75,17 @@ export function requestComposerFill(text: string): void {
   requestComposerFocus()
 }
 
+/**
+ * Does an incoming composer fill need to be applied?
+ *
+ * #210: the `+` handlers (plugins / skills / library) fire the fill three times
+ * (0/50/150 ms) because the composer only mounts after the view switch — applying
+ * every shot would duplicate the template. Empty payloads are never a fill.
+ */
+export function shouldApplyComposerFill(currentText: string, incoming: string): boolean {
+  return incoming !== '' && incoming !== currentText
+}
+
 /** What a composer keydown should do: run a native edit command, submit, or escape. */
 export type ComposerKeyIntent = 'native' | 'submit' | 'escape'
 

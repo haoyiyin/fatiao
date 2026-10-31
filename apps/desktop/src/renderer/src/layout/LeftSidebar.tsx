@@ -352,6 +352,18 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
               aria-label={t(locale, 'nav.ideas')}
             />
           </div>
+          {/* 资源库（issue #192）：issue #212 起排在灵感之后、插件与技能之前。 */}
+          <div style={{ marginTop: 4 }}>
+            <Button
+              type="text"
+              icon={<FolderOpenOutlined />}
+              onMouseDown={preventSidebarFocus}
+              onClick={() => onMainViewChange('library')}
+              style={mainView === 'library' ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'nav.library')}
+              aria-label={t(locale, 'nav.library')}
+            />
+          </div>
           <div style={{ marginTop: 4 }}>
             <Button
               type="text"
@@ -372,18 +384,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
               style={mainView === 'skills' ? { color: 'var(--ft-accent)' } : undefined}
               title={t(locale, 'nav.skills')}
               aria-label={t(locale, 'nav.skills')}
-            />
-          </div>
-          {/* 资源库（issue #192）：排在技能之后，**不动**前四项的顺序。 */}
-          <div style={{ marginTop: 4 }}>
-            <Button
-              type="text"
-              icon={<FolderOpenOutlined />}
-              onMouseDown={preventSidebarFocus}
-              onClick={() => onMainViewChange('library')}
-              style={mainView === 'library' ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'nav.library')}
-              aria-label={t(locale, 'nav.library')}
             />
           </div>
           <div className="ft-nav-items-scroll">
@@ -475,6 +475,15 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
             <BulbOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.ideas')}</Text>
           </div>
+          {/* 资源库（issue #192）：issue #212 起排在灵感之后、插件与技能之前。 */}
+          <div
+            className={`ft-nav-item${mainView === 'library' ? ' active' : ''}`}
+            onMouseDown={preventSidebarFocus}
+            onClick={() => onMainViewChange('library')}
+          >
+            <FolderOpenOutlined className="ft-nav-icon" />
+            <Text>{t(locale, 'nav.library')}</Text>
+          </div>
           <div
             className={`ft-nav-item${mainView === 'plugins' ? ' active' : ''}`}
             onMouseDown={preventSidebarFocus}
@@ -490,14 +499,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
           >
             <ThunderboltOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.skills')}</Text>
-          </div>
-          <div
-            className={`ft-nav-item${mainView === 'library' ? ' active' : ''}`}
-            onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange('library')}
-          >
-            <FolderOpenOutlined className="ft-nav-icon" />
-            <Text>{t(locale, 'nav.library')}</Text>
           </div>
           <div className="ft-nav-items-scroll">
             <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus, pluginPageId }} />

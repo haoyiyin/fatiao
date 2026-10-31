@@ -28,6 +28,10 @@
  *                                       ⇒ ⑩ 红（少一个包 / 少一个键必须当场被抓住）
  *   FATIAO_LIB_MUT=page-per-row-listener 页面源码改回逐行 `window.api.onArtifactChanged`
  *                                       ⇒ ⑪ 红（#162 的监听器爆炸）
+ *   FATIAO_LIB_MUT=rail-system-pill     把底部 `System files` pill 加回左栏源码
+ *                                       ⇒ ②b 红（#211 删了那条入口）
+ *   FATIAO_LIB_MUT=orphan-system-key    给 ar 包塞一条孤儿 `library.filter.system`
+ *                                       ⇒ ⑩ 红（反向 parity）
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -165,6 +169,37 @@ check('② System files 与媒体两栏互斥且覆盖全部 file 卡片', () =>
     assert.ok(!(v && p) && !(v && s) && !(p && s), `${n} 同时落进两栏`)
     assert.ok(v || p || s, `${n} 哪一栏都不落（file 卡片必须有个家）`)
   }
+})
+
+// ②b 左栏只两组（#211：底部那条 `System files` pill 与 `library.filter.system` 都已删）。
+check('②b 左栏恰好两组筛选，且页面源码不再有 System files 那条底部栏', () => {
+  const groups = rows.LIBRARY_FILTER_GROUPS
+  assert.equal(groups.length, 2, `左栏必须恰好两组，实际 ${groups.length}`)
+  assert.deepEqual(
+    groups.map((g) => g.filters.map((f) => f.id)),
+    [['all', 'documents', 'web'], ['images', 'videos', 'podcasts']],
+  )
+  // 内部 id 仍然在（`matchesFilter(row,'system')` 与 ② 靠它），但它不进任何一组。
+  assert.equal(rows.LIBRARY_SYSTEM_FILTER.id, 'system')
+  assert.ok(!groups.some((g) => g.filters.some((f) => f.id === 'system')), 'system 不许出现在左栏组里')
+  assert.ok(
+    !rows.LIBRARY_MESSAGE_KEYS.includes('library.filter.system'),
+    'library.filter.system 已从文案表里删掉（#211）',
+  )
+
+  const raw = readFileSync(join(here, 'LibraryPage.tsx'), 'utf8')
+  const src = raw
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split('\n')
+    .filter((l) => !/^\s*(\/\/|\*)/.test(l))
+    .join('\n')
+  // knob：往**被分析的源码**里注入那条 pill —— 断言必须因此变红。
+  const analyzed =
+    MUT === 'rail-system-pill'
+      ? src + '\n<div className="ft-library-group ft-library-group-bottom">{t(locale, LIBRARY_SYSTEM_FILTER.labelKey)}</div>\n'
+      : src
+  assert.ok(!/ft-library-group-bottom/.test(analyzed), '页面不许再渲染那条底部栏（#211）')
+  assert.ok(!/LIBRARY_SYSTEM_FILTER/.test(analyzed), '页面不许再引用 LIBRARY_SYSTEM_FILTER（它只是内部 id）')
 })
 
 // ③ 搜索只搜标题，大小写不敏感，两端去空格。
@@ -344,6 +379,7 @@ check('⑩ library.* 键覆盖：zh/en 两份 base 字典 + 7 个 locale 包全�
     packs[code] = json[code] ?? {}
   }
   if (MUT === 'drop-locale-pack') delete packs.ar['library.empty']
+  if (MUT === 'orphan-system-key') packs.ar['library.filter.system'] = 'ملفات النظام'
   for (const key of keys) {
     assert.ok(MESSAGE_KEYS.has(key), `i18n.ts 里没有这个键：${key}`)
     const zhStr = t('zh', key)
@@ -363,6 +399,15 @@ check('⑩ library.* 键覆盖：zh/en 两份 base 字典 + 7 个 locale 包全�
   }
   // 两个必须分开说的键不许写成同一句话。
   assert.notEqual(t('en', 'library.deleteConfirm'), t('en', 'library.deleteConfirmKept'))
+  // 反向 parity（#211）：`library.filter.system` 已从 union / base 字典 / 页面里删掉，
+  // 任何一个还带着这条孤儿键的包都必须当场被抓住。
+  assert.ok(!MESSAGE_KEYS.has('library.filter.system'), 'i18n.ts 里还留着 library.filter.system')
+  for (const code of PACKS) {
+    assert.ok(
+      !Object.prototype.hasOwnProperty.call(packs[code], 'library.filter.system'),
+      `${code} 包里还留着孤儿键 library.filter.system`,
+    )
+  }
 })
 
 // ⑪ 页面的接线（源码级）：只经 artifactEvents 那一个桥；空态不用 antd Empty / Spin。
@@ -394,6 +439,13 @@ check('⑪ LibraryPage：单桥订阅、无逐行 onArtifactChanged、空态只�
   assert.match(src, /window\.api\s*\.\s*libraryRename\(/)
   assert.match(src, /trigger=\{\['contextMenu'\]\}/, '右键菜单')
   assert.match(src, /onCreate/, '+ 走 AppShell 的三段 timeout')
+  // #213：这一页自己挂编辑器（`openArtifactId` + 返回箭头），**不**跳 chat。
+  assert.match(src, /import ArtifactEditorShell from '\.\.\/output\/editors\/ArtifactEditorShell'/, '必须挂内置编辑器')
+  assert.match(src, /<ArtifactEditorShell/, '必须渲染 ArtifactEditorShell')
+  assert.match(src, /artifactId=\{openArtifactId\}/, '编辑器的 artifactId 来自本页 state')
+  assert.ok(!/onOpenArtifact/.test(analyzed), '页面不许再有 onOpenArtifact（不再跳会话）')
+  assert.ok(!/ui\/selectArtifact/.test(src), '资源库路径不许 dispatch ui/selectArtifact')
+  assert.ok(!/setMainView/.test(src), '资源库路径不许切主视图')
 })
 
 check('⑫ AppShell / preload / 主进程接线在位（一处断链就红）', () => {
@@ -402,7 +454,27 @@ check('⑫ AppShell / preload / 主进程接线在位（一处断链就红）', 
   assert.match(shell, /<LibraryPage/, 'LibraryPage 必须真的被渲染')
   assert.match(shell, /session\/select', sessionId: MAIN_CHAT_ID/, '+ 要选中主 chat')
   assert.match(shell, /t\(settings\.locale, 'library\.createTemplate'\)/, '+ 填的是 library.createTemplate')
-  assert.equal((shell.match(/handleCreateArtifact[\s\S]{0,700}?window\.setTimeout\(fill, 150\)/) || []).length, 1, '+ 必须复用三段 timeout')
+  // `+` 必须复用同一条三段 timeout（0/50/150）：handler 只负责选键与转交，
+  // 阶梯在那个共享 helper 里（#210 合并成一份；名字不钉，钉的是「不直调 requestComposerFill」）。
+  assert.match(
+    shell,
+    /const handleCreateArtifact = useCallback\(\(\) => \{\s*(?!requestComposerFill)\w+\(t\(settings\.locale, 'library\.createTemplate'\)\)/,
+    '+ 必须转交给共享的填字 helper（自己直填就是丢掉阶梯）',
+  )
+  assert.match(
+    shell,
+    /window\.setTimeout\(fill, 0\)[\s\S]{0,200}?window\.setTimeout\(fill, 50\)[\s\S]{0,200}?window\.setTimeout\(fill, 150\)/,
+    '+ 的三段 timeout 阶梯（0/50/150）必须仍在',
+  )
+  // #213：资源库自己开编辑器 ⇒ AppShell 那份跳 chat 的 handler 必须消失；
+  // 活动页那份（真正要切会话的）仍然 dispatch `ui/selectArtifact`。
+  assert.ok(!/handleOpenLibraryArtifact/.test(shell), 'handleOpenLibraryArtifact 必须已删（资源库不再跳 chat）')
+  assert.ok(!/onOpenArtifact=\{handleOpenLibraryArtifact\}/.test(shell))
+  assert.match(
+    shell,
+    /const handleOpenActivityArtifact = useCallback\([\s\S]{0,400}?ui\/selectArtifact/,
+    '活动页那份 handler 仍然要 dispatch ui/selectArtifact',
+  )
   const preload = readFileSync(join(here, '../../../preload/index.ts'), 'utf8')
   for (const m of ['libraryList', 'libraryFileInfo', 'libraryDelete', 'libraryDownload', 'libraryRename']) {
     assert.ok(preload.includes(`${m}:`), `preload 缺 ${m}`)

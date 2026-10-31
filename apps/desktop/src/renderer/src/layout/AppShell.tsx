@@ -323,48 +323,43 @@ export default function AppShell(): JSX.Element {
     return () => window.removeEventListener(OPEN_PLUGIN_PAGE_EVENT, onOpenPluginPage)
   }, [])
 
+  /**
+   * 「新建插件 / 技能 / 资源库」三个 `+` 共用的一条路（issue #210）：切到**主 chat**
+   * ⇒ 切到 chat 视图 ⇒ 把模板填进 composer。
+   *
+   * MUST be `session/select` onto MAIN_CHAT_ID, never `session/clearActive`: the spec
+   * says the `+` fills the MAIN CHAT (no new session, no empty hero). ChatComposer
+   * (the in-session composer) listens for FILL_COMPOSER_EVENT too, so the fill lands
+   * on the main-chat box — the old clearActive path made the `+` look like it opened
+   * a fresh hero instead. Three timeouts (0/50/150) because the view switch mounts
+   * the composer after the click: the first shot often finds no listener (the fill
+   * is idempotent, see shouldApplyComposerFill).
+   */
+  const fillMainChatComposer = useCallback(
+    (text: string) => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+      dispatch({ type: 'session/select', sessionId: MAIN_CHAT_ID })
+      setMainView('chat')
+      const fill = () => requestComposerFill(text)
+      window.setTimeout(fill, 0)
+      window.setTimeout(fill, 50)
+      window.setTimeout(fill, 150)
+    },
+    [dispatch],
+  )
+
   const handleCreatePlugin = useCallback(() => {
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-    dispatch({ type: 'session/clearActive' })
-    setMainView('chat')
-    const text = t(settings.locale, 'plugins.createTemplate')
-    const fill = () => requestComposerFill(text)
-    window.setTimeout(fill, 0)
-    window.setTimeout(fill, 50)
-    window.setTimeout(fill, 150)
-  }, [dispatch, settings.locale])
+    fillMainChatComposer(t(settings.locale, 'plugins.createTemplate'))
+  }, [fillMainChatComposer, settings.locale])
 
   const handleCreateSkill = useCallback(() => {
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-    dispatch({ type: 'session/clearActive' })
-    setMainView('chat')
-    const text = t(settings.locale, 'skills.createTemplate')
-    const fill = () => requestComposerFill(text)
-    window.setTimeout(fill, 0)
-    window.setTimeout(fill, 50)
-    window.setTimeout(fill, 150)
-  }, [dispatch, settings.locale])
+    fillMainChatComposer(t(settings.locale, 'skills.createTemplate'))
+  }, [fillMainChatComposer, settings.locale])
 
-  /**
-   * 资源库的 `+`（issue #192 lane L4，spec 逐字）：回到主会话 ⇒ 切到 chat 视图 ⇒
-   * 把 `library.createTemplate` 填进 composer。三段 timeout（0/50/150）与
-   * `handleCreateSkill` 是同一套：视图切完 composer 才 mount，第一枪经常扑空。
-   *
-   * MUST be `session/clearActive`, exactly like 技能/插件: only NewTaskPage listens
-   * for FILL_COMPOSER_EVENT — ChatComposer (the in-session composer, mounted when an
-   * active session is selected) does NOT, so `session/select` made the `+` a no-op
-   * (view switched, nothing typed). QA on 2026-10-31 caught it.
-   */
+  /** 资源库的 `+`（issue #192 lane L4；#210 与插件/技能合并到同一条路）。 */
   const handleCreateArtifact = useCallback(() => {
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-    dispatch({ type: 'session/clearActive' })
-    setMainView('chat')
-    const text = t(settings.locale, 'library.createTemplate')
-    const fill = () => requestComposerFill(text)
-    window.setTimeout(fill, 0)
-    window.setTimeout(fill, 50)
-    window.setTimeout(fill, 150)
-  }, [dispatch, settings.locale])
+    fillMainChatComposer(t(settings.locale, 'library.createTemplate'))
+  }, [fillMainChatComposer, settings.locale])
 
   const handleMainViewChange = useCallback((v: MainView) => {
     // Sidebar → settings: start on general; closing returns to the remembered view.
@@ -474,25 +469,6 @@ export default function AppShell(): JSX.Element {
     [dispatch],
   )
 
-  /**
-   * 资源库一行的出口（issue #192 §0.3：「任意一行都开内置编辑器，**不切会话**」）。
-   *
-   * 与活动页那一份的唯一区别：**没有** `session/select`。`ui/selectArtifact` 的入参
-   * 形状在 L3 之后不变，但它的 `sessionId` 含义从「要切过去的会话」变成「这个 tab 的
-   * 拥有者」（`types/session.ts:361-363`）；而产物活得比会话久（§4.1），所以行所属的
-   * 会话已被删掉时这一枪仍然要打得响（`artifactId` 为空才是真的不能打）。
-   * `setOpenedMap` 把拥有者会话的输出面板标成已开：§0.3 要的就是「不切会话也能看到编辑器」。
-   */
-  const handleOpenLibraryArtifact = useCallback(
-    (artifactId: string, sessionId: string) => {
-      if (!artifactId) return
-      dispatch({ type: 'ui/selectArtifact', sessionId: sessionId ?? '', artifactId })
-      setMainView('chat')
-      if (sessionId) setOpenedMap((m) => ({ ...m, [sessionId]: true }))
-    },
-    [dispatch],
-  )
-
   const overlayPct = clampOverlayPct(
     isValidSizes(layout.splitterSizes) ? layout.splitterSizes[1] : DEFAULT_OVERLAY_PCT,
     hostWidth
@@ -551,7 +527,7 @@ export default function AppShell(): JSX.Element {
         ) : mainView === 'skills' ? (
           <SkillsPanel onCreate={handleCreateSkill} />
         ) : mainView === 'library' ? (
-          <LibraryPage onCreate={handleCreateArtifact} onOpenArtifact={handleOpenLibraryArtifact} />
+          <LibraryPage onCreate={handleCreateArtifact} />
         ) : mainView === 'plugins' ? (
           <PluginsPanel
             key={pluginsPanelKey}

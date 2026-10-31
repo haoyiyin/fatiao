@@ -575,6 +575,13 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       <div className="ft-hero">
         <h2 className="ft-hero-title">{t(locale, 'hero.noSelection.title')}</h2>
         <p className="ft-hero-sub">{t(locale, 'hero.noSelection.sub')}</p>
+        {/* Same heatmap the Activity page renders (one component, three mounts). The
+            size/dim wrapper lives in HeroHeatmap so the two hero mounts cannot drift;
+            it stays inert here — the click-through lives on the Activity page's copy.
+            #209: it belongs INSIDE `.ft-hero`, right after the subtitle (DOM order is
+            the layout truth — MessageList's empty hero mounts it the same way), not
+            after the composer block. */}
+        <HeroHeatmap locale={locale} />
       </div>
       <div className="ft-composer">
         <div className="ft-input-dock-scroll">
@@ -623,10 +630,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           />
         </div>
       </div>
-      {/* Same heatmap the Activity page renders (one component, three mounts). The
-          size/dim wrapper lives in HeroHeatmap so the two hero mounts cannot drift;
-          it stays inert here — the click-through lives on the Activity page's copy. */}
-      <HeroHeatmap locale={locale} />
     </div>
   )
 }

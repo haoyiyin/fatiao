@@ -22,6 +22,10 @@
  *      hero fall back to top-aligned scrolling instead of clipping the top.
  *   5. TaskHeatmap's PITCH / CELL / `--ft-hm-pitch` are untouched (the month-label maths
  *      depends on them).
+ *   6. DOM order (#209): on BOTH hero mounts the heatmap comes BEFORE the composer. The
+ *      new-task page carries both blocks, so it compares indices in one file; MessageList
+ *      renders the empty hero and ChatPanel renders the composer right below it, so that
+ *      mount is checked against the ChatPanel ordering.
  *
  * #177 pins (2026-10-26): the default hero type and gutters grew so the first screen
  * reads as a real page instead of a squeezed strip — title 24 -> 28px, subtitle
@@ -267,6 +271,25 @@ check(
   'HeroHeatmap still takes `locale` and nothing else',
   /export function HeroHeatmap\(\{ locale \}: \{ locale: string \}\)/.test(heroSrc) && /<TaskHeatmap locale=\{locale\} \/>/.test(heroSrc),
   heroSrc.slice(heroSrc.indexOf('export function')),
+)
+
+// ── 8. DOM order: the heatmap precedes the composer on BOTH hero mounts (#209) ──
+const chatPanelSrc = read('./ChatPanel.tsx')
+const pageHm = pageSrc.indexOf('<HeroHeatmap')
+const pageComposer = pageSrc.indexOf('<div className="ft-composer">')
+// MessageList holds the hero only; its composer is the sibling ChatPanel renders below it.
+const panelHero = chatPanelSrc.indexOf('<MessageList')
+const panelComposer = chatPanelSrc.indexOf('<ChatComposer')
+check(
+  'on both hero mounts the heatmap comes before the composer in DOM order (#209)',
+  pageHm > 0 &&
+    pageComposer > 0 &&
+    pageHm < pageComposer &&
+    listSrc.indexOf('<div className="ft-composer">') < 0 &&
+    panelHero > 0 &&
+    panelComposer > 0 &&
+    panelHero < panelComposer,
+  JSON.stringify({ pageHm, pageComposer, panelHero, panelComposer }),
 )
 
 console.log(`\nheroAboveFold.selfcheck.mjs: ${passed} passed / ${process.exitCode ? '1+' : '0'} failed`)

@@ -22,10 +22,12 @@ import {
 import type { PermissionConfig } from '@fatiao/shared'
 import { type ModelOverride, QueuedMessage, Attachment, type SessionPermissionMode } from '../types/session'
 import {
+  FILL_COMPOSER_EVENT,
   FOCUS_COMPOSER_EVENT,
   clearComposerFocusRequest,
   composerFocusRequestedRecently,
   scheduleComposerFocus,
+  shouldApplyComposerFill,
 } from './composerFocus'
 import {
   composerReportDraft,
@@ -513,6 +515,37 @@ export default function ChatComposer({
       window.removeEventListener(FOCUS_COMPOSER_EVENT, arm)
     }
   }, [store.activeSessionId, focusChipInput])
+
+  /**
+   * Composer fill (#210): the `+` buttons (plugins / skills / library) switch to the main
+   * chat and fire FILL_COMPOSER_EVENT on the 0/50/150 ms ladder because this composer only
+   * mounts after the view switch. `shouldApplyComposerFill` is what keeps the three shots
+   * from duplicating the template — the text is applied at most once.
+   *
+   * The fill counts as the session's restored text: stamping `restoredSidRef` with the
+   * current session makes the once-per-session stash restore below a no-op, so a fill that
+   * lands while this composer is still mounting cannot be overwritten by the old draft.
+   */
+  useEffect(() => {
+    let stop: (() => void) | null = null
+    const onFill = (e: Event) => {
+      const detail = (e as CustomEvent<{ text?: unknown }>).detail
+      const text = typeof detail?.text === 'string' ? detail.text : ''
+      if (!shouldApplyComposerFill(textRef.current, text)) return
+      restoredSidRef.current = store.activeSessionId ?? null
+      chipInputRef.current?.setText(text)
+      textRef.current = text
+      handleTextChange(text)
+      clearComposerFocusRequest()
+      stop?.()
+      stop = scheduleComposerFocus(focusChipInput)
+    }
+    window.addEventListener(FILL_COMPOSER_EVENT, onFill)
+    return () => {
+      window.removeEventListener(FILL_COMPOSER_EVENT, onFill)
+      stop?.()
+    }
+  }, [focusChipInput, handleTextChange, store.activeSessionId])
 
   // ponytail: run-end auto-focus removed 2026-08-27 — it stole caret from model dropdown / text selection; re-add only as explicit user action if ever wanted.
 

@@ -4,9 +4,14 @@
  *
  * WHY this exists: the heatmap was moved off the hero onto the Activity page when that
  * page landed, which left the first screen the user ever sees with no sense of "did I
- * use this thing this week". Requirement: put it back under the hero composer, at full
+ * use this thing this week". Requirement: put it back under the hero title, at full
  * scale / 0.85 opacity, **without** a click-through (the clickable copy stays on the
  * Activity page).
+ *
+ * #209: DOM order is the layout truth — on every hero mount the heatmap lives INSIDE
+ * `.ft-hero`, right after the subtitle and BEFORE `.ft-composer`. The old pin said the
+ * opposite ("after the composer block, last block of the page") and was the baggage of
+ * the QA-1026 placement; it is inverted here, nothing was deleted.
  *
  * QA-1026 §2: there are now TWO hero mounts — the `+` new-task page and the empty
  * session hero that the sidebar `+` actually opens (MessageList). Both render the SAME
@@ -28,7 +33,7 @@
  *
  * Gates:
  *   1. `HeroHeatmap` exists once and owns the agreed size-only wrapper contract.
- *   2. NewTaskPage mounts it below the composer, as the last block of the page.
+ *   2. NewTaskPage mounts it inside `.ft-hero`, after the subtitle and before the composer.
  *   3. MessageList's empty-hero branch mounts it too (the sidebar `+` path), while the
  *      history-preview empty state does not.
  *   4. Neither hero mount passes anything but `locale`; both are inert.
@@ -95,20 +100,30 @@ check('no page re-declares the wrapper/scale (single source of truth)', !pageSrc
 // ── 2. NewTaskPage mount ─────────────────────────────────────────────────────
 check('NewTaskPage imports HeroHeatmap from ./HeroHeatmap', /import \{ HeroHeatmap \} from '\.\/HeroHeatmap'/.test(pageSrc))
 const renderAt = pageSrc.indexOf('<HeroHeatmap')
+const heroOpenAt = pageSrc.indexOf('<div className="ft-hero">')
+const composerAt = pageSrc.indexOf('<div className="ft-composer">')
 check('NewTaskPage renders <HeroHeatmap …>', renderAt > 0)
 const heroTag = tagAt(pageSrc, renderAt)
 check('the NewTaskPage mount passes locale={locale} only', /^<HeroHeatmap locale=\{locale\} \/>$/.test(heroTag.trim()), heroTag)
 check(
-  'the NewTaskPage mount sits AFTER the composer block (under the input, not over the title)',
-  renderAt > pageSrc.indexOf('<div className="ft-composer">') &&
+  'the NewTaskPage mount sits AFTER the hero title/sub and BEFORE the composer block (#209)',
+  heroOpenAt > 0 &&
+    composerAt > 0 &&
     renderAt > pageSrc.indexOf('<h2 className="ft-hero-title">') &&
-    renderAt > pageSrc.lastIndexOf('<HostSlotOutlet name="conversation.composer.dock"'),
+    renderAt > pageSrc.indexOf('<p className="ft-hero-sub">') &&
+    renderAt < composerAt,
+  JSON.stringify({ heroOpenAt, renderAt, composerAt }),
 )
 const mountEnd = pageSrc.indexOf('/>', renderAt) + 2
+// Slice the hero block: from its open tag up to the composer block that follows it.
+// The hero's closing </div> is the last one in that slice, so requiring the tag there
+// means "inside `.ft-hero`", not merely "somewhere above the composer".
+const heroBlockSrc = heroOpenAt > 0 && composerAt > heroOpenAt ? pageSrc.slice(heroOpenAt, composerAt) : ''
 check(
-  'it is the last block of the NewTaskPage (only closing tags follow)',
-  /^\s*<\/div>\s*\)\s*\}\s*$/.test(pageSrc.slice(mountEnd)),
-  JSON.stringify(pageSrc.slice(mountEnd, mountEnd + 80)),
+  'the tag sits INSIDE the `.ft-hero` block (hero open tag up to the </div> before ft-composer)',
+  /<HeroHeatmap locale=\{locale\} \/>/.test(heroBlockSrc) &&
+    heroBlockSrc.lastIndexOf('</div>') > heroBlockSrc.indexOf('<HeroHeatmap'),
+  JSON.stringify(heroBlockSrc.slice(-120)),
 )
 
 // ── 3. MessageList empty-hero mount (what the sidebar `+` opens) ─────────────

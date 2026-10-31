@@ -93,7 +93,7 @@ export const WEB_FORMATS: readonly string[] = ['html', 'app']
 export const VIDEO_NAME_RE = /\.(mp4|webm|mov|mkv|avi)$/i
 export const PODCAST_NAME_RE = /\.(mp3|wav|m4a|ogg|flac)$/i
 
-/** 左栏的两组（`System files` 不在组里：它在最底部，owning 一条独立 pill）。 */
+/** 左栏的两组（`System files` 不再有任何入口：#211 删了底部那条 pill）。 */
 export const LIBRARY_FILTER_GROUPS: LibraryFilterGroup[] = [
   {
     titleKey: 'library.group.artifacts',
@@ -113,13 +113,17 @@ export const LIBRARY_FILTER_GROUPS: LibraryFilterGroup[] = [
   },
 ]
 
-/** 底部那条独立 pill。 */
+/**
+ * 内部筛选 id（仍归 `matchesFilter` 用），**不**在左栏渲染也不会出现在任何文案表里 ——
+ * #211 把底部那条 `System files` pill 删了，但这条判定语义保留（`matchesFilter(row,'system')`
+ * 与 ② 的自检不动）。
+ */
 export const LIBRARY_SYSTEM_FILTER: LibraryFilterDef = {
   id: 'system',
   labelKey: 'library.filter.system',
 }
 
-/** 全部筛选（含底部那条），顺序＝左栏从上到下的顺序。 */
+/** 全部筛选（含内部那条不渲染的 `system`）；左栏只按组渲染，所以它是后者唯一的使用者。 */
 export const LIBRARY_ALL_FILTERS: LibraryFilterDef[] = [
   ...LIBRARY_FILTER_GROUPS[0].filters,
   ...LIBRARY_FILTER_GROUPS[1].filters,
@@ -480,6 +484,7 @@ export function normalizeRows(list: readonly unknown[]): LibraryRow[] {
 export const LIBRARY_MESSAGE_KEYS: readonly string[] = [
   'nav.library',
   'library.search',
+  'library.back',
   'library.group.artifacts',
   'library.group.media',
   'library.filter.all',
@@ -488,7 +493,6 @@ export const LIBRARY_MESSAGE_KEYS: readonly string[] = [
   'library.filter.images',
   'library.filter.videos',
   'library.filter.podcasts',
-  'library.filter.system',
   'library.empty',
   'library.select',
   'library.cancel',

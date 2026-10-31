@@ -318,3 +318,50 @@ assert.equal(
 assert.match(ntpSrc, /saveHeroDraft\(''\)/, 'F1c(§2): the clear routes to removeItem, not an empty string')
 
 console.log('PASS F1c hero draft carrier is wired (§2: owned by state/storage.ts, cleared pre-await)')
+
+// ── #210: a FILL landing during mount wins over the draft restore ─────────────────
+// Evidence: the `+` buttons (plugins / skills / library) switch to the main chat and fire
+// FILL_COMPOSER_EVENT on the 0/50/150 ms ladder, but this composer only mounts after that
+// switch — so a fill can land while the once-per-session restore is still pending. If the
+// restore then wrote the OLD draft it would overwrite the template the user just asked for.
+// ChatComposer stamps `restoredSidRef` with the live session when it applies a fill, which
+// makes `firstForSession` false for that mount: the stash restore is skipped precisely once,
+// so the fill lands once and survives. Pure-function leg on the real guard first.
+const fillGuard = await import('./composerFocus.ts')
+assert.equal(
+  fillGuard.shouldApplyComposerFill('', 'Help me make a plugin: '),
+  true,
+  '#210: the first ladder shot fills the empty box',
+)
+assert.equal(
+  fillGuard.shouldApplyComposerFill('Help me make a plugin: ', 'Help me make a plugin: '),
+  false,
+  '#210: shots 2 and 3 of the ladder are no-ops (no duplicated template)',
+)
+const fillListenerStart = src.indexOf('const onFill = ')
+assert.ok(fillListenerStart > 0, '#210: ChatComposer has a fill listener')
+const fillListenerEnd = src.indexOf('window.addEventListener(FILL_COMPOSER_EVENT', fillListenerStart)
+assert.ok(fillListenerEnd > fillListenerStart, '#210: the fill listener is registered')
+const fillListener = src.slice(fillListenerStart, fillListenerEnd)
+assert.match(
+  fillListener,
+  /if \(!shouldApplyComposerFill\(textRef\.current, text\)\) return/,
+  '#210: the fill is applied only when it differs from the LIVE text (ladder cannot duplicate)',
+)
+assert.match(
+  fillListener,
+  /restoredSidRef\.current = store\.activeSessionId \?\? null/,
+  '#210: the fill claims this mount, so the pending draft restore cannot overwrite it',
+)
+assert.ok(
+  src.includes('window.addEventListener(FILL_COMPOSER_EVENT, onFill)'),
+  '#210: the addEventListener form is what the gate reads',
+)
+// The restore must stay reachable: stamping restoredSidRef makes `firstForSession` false for
+// THIS mount only — the very next session switch compares against a different id again.
+assert.match(
+  effect,
+  /if \(firstForSession\) \{[\s\S]*setText\(stash\.text\)/,
+  '#210: the stash restore still exists behind the once-per-session guard',
+)
+console.log('PASS #210 a composer fill survives the draft restore (applied once, not overwritten)')

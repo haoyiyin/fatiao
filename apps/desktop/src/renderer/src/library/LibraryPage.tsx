@@ -3,10 +3,17 @@
  *
  * 形状（照用户给的参考图，**不是**表格）：两栏。
  *   左栏 ~200px、自己滚动：`Search` 输入框 → 组 `Artifacts`（All artifacts /
- *   Documents / Web artifacts）→ 组 `Media`（Images / Videos / Podcasts）→
- *   底部独立一条 `System files`。选中的那条是高亮 pill（`.ft-library-pill.active`）。
+ *   Documents / Web artifacts）→ 组 `Media`（Images / Videos / Podcasts）。
+ *   选中的那条是高亮 pill（`.ft-library-pill.active`）。**没有**底部那条 `System files`
+ *   （#211 删掉了；`LIBRARY_SYSTEM_FILTER` 仍留在 `libraryRows.ts` 当内部筛选 id，
+ *   `matchesFilter(row,'system')` 的语义不变，只是界面上不再有入口）。
  *   右栏：header（标题 = 当前筛选名、`Select` 开关、网格/列表切换、圆形纯图标 `+`）
  *   → 行区（默认网格，可切列表）→ 空态一行 `.ft-empty-line` 文字。
+ *
+ * 打开一行（#213）：本页**自己**挂内置编辑器 —— `openArtifactId` 一旦有值就把整个两栏
+ * 主体换成「返回箭头 + 标题」的 chrome 加一个 `ArtifactEditorShell`，**不切会话、不切视图、
+ * 不发 `ui/selectArtifact`**（chat 侧那套 tab 归 OutputPanel 管，这里只是同一份 shell 的第二个
+ * 挂载点）。返回只清 `openArtifactId`，筛选/搜索/视图仍留在本组件里。
  *
  * 一行 = 格式图标 + 标题 + 第二行 `format · status · updatedAt`。
  * 右键菜单：`Modified <date>`（disabled 的说明项）/ `Rename` / `Download` / `Delete`。
@@ -14,7 +21,8 @@
  *
  * `+`（spec 原文）：选中主 chat → 切 chat 视图 → 用与 `handleCreateSkill` **同一套
  * 三段 timeout** 把 `library.createTemplate` 填进 composer。这一段必须由 AppShell 做
- * （它持有 dispatch / setMainView），本页只调用传进来的 `onCreate`。
+ * （它持有 dispatch / setMainView），本页只调用传进来的 `onCreate` —— 页面上唯一还会
+ * 离开本页的出口，所以它没有别的 prop。
  *
  * 实时更新（spec 硬规则）：
  *   · **只**经由 `state/artifactEvents.ts` 那一个桥订阅 —— 绝不给每一行挂
@@ -33,6 +41,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App, Button, Checkbox, Dropdown, Input, Modal, Segmented, Tooltip, Typography } from 'antd'
 import {
   AppstoreOutlined,
+  ArrowLeftOutlined,
   CodeOutlined,
   DeleteOutlined,
   DownloadOutlined,
@@ -47,6 +56,7 @@ import {
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { subscribeArtifactChanged } from '../state/artifactEvents'
+import ArtifactEditorShell from '../output/editors/ArtifactEditorShell'
 import {
   applyArtifactEvent,
   applySessionEvent,
@@ -57,7 +67,6 @@ import {
   filterRows,
   formatLibraryDate,
   LIBRARY_FILTER_GROUPS,
-  LIBRARY_SYSTEM_FILTER,
   rowIsOpenable,
   rowLabelKeys,
   rowMenuItems,
@@ -76,8 +85,6 @@ export type LibraryView = 'grid' | 'list'
 interface LibraryPageProps {
   /** `+`：AppShell 负责 select 主 chat + 切 chat + 三段 timeout 填 composer。 */
   onCreate: () => void
-  /** 打开一行：把 artifact 的 tab 选中并切到 chat（editor 只有一个实现，在右栏）。 */
-  onOpenArtifact: (artifactId: string, sessionId: string) => void
 }
 
 /** 格式 → 图标。与 `libraryRows.formatLabelKey` 同一张覆盖表，只是这里是图形。 */
@@ -102,7 +109,7 @@ function FormatIcon({ format }: { format: string }): JSX.Element {
   }
 }
 
-export default function LibraryPage({ onCreate, onOpenArtifact }: LibraryPageProps): JSX.Element {
+export default function LibraryPage({ onCreate }: LibraryPageProps): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
   const { message, modal } = App.useApp()
@@ -117,6 +124,10 @@ export default function LibraryPage({ onCreate, onOpenArtifact }: LibraryPagePro
   const [renameTarget, setRenameTarget] = useState<LibraryRow | null>(null)
   const [renameText, setRenameText] = useState('')
   const [busy, setBusy] = useState(false)
+  /** 正在编辑的那一份（null ⇒ 两栏列表）。 */
+  const [openArtifactId, setOpenArtifactId] = useState<string | null>(null)
+  /** 打开那一行本身：`sessionId` 是它的 owner，`format` 决定 `editable`（`format !== 'file'`）。 */
+  const [openOwner, setOpenOwner] = useState<LibraryRow | null>(null)
   /** 卸载后不 setState（页面被切走时 IPC 可能还在飞）。 */
   const aliveRef = useRef(true)
 
@@ -188,9 +199,10 @@ export default function LibraryPage({ onCreate, onOpenArtifact }: LibraryPagePro
         return
       }
       if (!rowIsOpenable(row)) return
-      onOpenArtifact(row.id, row.sessionId)
+      setOpenOwner(row)
+      setOpenArtifactId(row.id)
     },
-    [selectMode, toggleSelected, onOpenArtifact],
+    [selectMode, toggleSelected],
   )
 
   // ── 删除（单条：确认框必须念出真正会被删掉的那个文件）─────────────────────────
@@ -376,9 +388,43 @@ export default function LibraryPage({ onCreate, onOpenArtifact }: LibraryPagePro
 
   const titleText = t(locale, filterLabelKey(filter))
 
+  // ── 打开的那一份：整个两栏主体换成「返回 + 标题」+ 内置编辑器（#213）───────────
+  if (openArtifactId !== null) {
+    return (
+      <div className="ft-library">
+        <div className="ft-library-main">
+          <div className="ft-library-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+              <Button
+                type="text"
+                size="small"
+                title={t(locale, 'library.back')}
+                aria-label={t(locale, 'library.back')}
+                icon={<ArrowLeftOutlined />}
+                onClick={() => {
+                  setOpenArtifactId(null)
+                  setOpenOwner(null)
+                }}
+              />
+              <Text className="ft-library-title" dir="auto">
+                {openOwner?.title ?? openArtifactId}
+              </Text>
+            </div>
+          </div>
+          <ArtifactEditorShell
+            key={openArtifactId}
+            artifactId={openArtifactId}
+            sessionId={openOwner?.sessionId}
+            editable={openOwner !== null && openOwner.format !== 'file'}
+          />
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="ft-library">
-      {/* ── 左栏：搜索 + 两组筛选 + 底部 System files ── */}
+      {/* ── 左栏：搜索 + 两组筛选 ── */}
       <div className="ft-library-rail">
         <Input
           allowClear
@@ -407,16 +453,6 @@ export default function LibraryPage({ onCreate, onOpenArtifact }: LibraryPagePro
             ))}
           </div>
         ))}
-        <div className="ft-library-group ft-library-group-bottom">
-          <button
-            type="button"
-            className={`ft-library-pill${filter === LIBRARY_SYSTEM_FILTER.id ? ' active' : ''}`}
-            aria-pressed={filter === LIBRARY_SYSTEM_FILTER.id}
-            onClick={() => setFilter(LIBRARY_SYSTEM_FILTER.id)}
-          >
-            {t(locale, LIBRARY_SYSTEM_FILTER.labelKey)}
-          </button>
-        </div>
       </div>
 
       {/* ── 右栏 ── */}
