@@ -18,15 +18,11 @@ import {
   assertSafeArtifactId,
   resolveArtifactPath,
   resolveArtifactPathForSession,
-  artifactStoreDir,
-  listArtifactMetaAll,
-  artifactDocExists,
-  renameArtifact,
 } from './store'
 import { exportArtifactFile, exportFileName, resolveExportFormat, withExportTimeout, ExportTimeoutError, ExportCanceledError, resolveExportTotalTimeoutMs, resolveExportTimeoutMs, MAX_TIMER_MS } from './export'
 import { ingestOffice, officeFileContent, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
-import { readFileSync, statSync, existsSync, rmSync } from 'fs'
+import { readFileSync, statSync, existsSync } from 'fs'
 import { basename, extname, isAbsolute, join } from 'path'
 import { writeFileAtomicSync, copyFileAtomicSync } from './writeAtomic'
 import { readTextPreview } from './textPreview'
@@ -36,23 +32,6 @@ import { CURRENT_PIPELINE_VERSION } from './officeModel'
 import { findProjectRoot } from '../workspace/protocol'
 import { exportDialogTitle } from './exportDialogTitle'
 import { exportDialogMessage } from './exportDialogMessage'
-
-/**
- * #192 (`artifact:deleteMany` helper): delete the real file an artifact owned — but only
- * when it lives inside `library/` (a projectPath session's file is the user's own and
- * is never touched). Returns true when the file was actually removed.
- */
-export function deleteOwnedLibraryFile(abs: string): boolean {
-  try {
-    const rootNorm = artifactStoreDir().replace(/\\/g, '/').replace(/\/+$/, '')
-    const norm = abs.replace(/\\/g, '/')
-    if (!norm.startsWith(rootNorm + '/')) return false
-    rmSync(abs, { force: true })
-    return true
-  } catch {
-    return false
-  }
-}
 
 // ponytail: hydrate cache avoids re-parsing same bytes on re-hydrate/fail-open retries
 // ceiling: unbounded Map; upgrade to LRU+disk when process churn or large files dominate
@@ -79,6 +58,21 @@ import { appendDiag } from '../agent/agentDiag'
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string; fatiaoCode?: string }
 type Result<T> = Ok<T> | Err
+
+/**
+ * 这张卡的 `previewRef` 是否就是「这份产物 id 的 spill 文件」（#214）。
+ *
+ * 新形式是 dataRoot-relative 的本会话路径（`sessions/<rel>/.artifacts/<id>.preview.html`），
+ * 但老文档里还躺着两种历史形式（`artifacts/<id>.preview.html`、`library/<id>.preview.html`）。
+ * 三种都接受——否则升级后老卡的预览会直接变成 "Invalid preview reference"；
+ * 不认识的 ref 仍然一律拒绝（这是防任意文件读取的那道闸，不能放宽成 startsWith）。
+ */
+function isOwnPreviewRef(ref: string, id: string): boolean {
+  if (ref === `artifacts/${id}.preview.html`) return true
+  if (ref === `library/${id}.preview.html`) return true
+  const base = `.artifacts/${id}.preview.html`
+  return ref.replace(/\\/g, '/').endsWith(base)
+}
 
 function success<T>(value: T): Ok<T> {
   return { ok: true, value }
@@ -642,7 +636,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           })
           const saved = await persist(ingested)
           if (doc.content.sub === 'pptx' && saved.content.format === 'deck') {
-            try { await persistDeckMedia(saved.id, abs) } catch {}
+            try { await persistDeckMedia(saved.id, abs, saved.sessionId) } catch {}
           }
           return success(saved)
         } catch {
@@ -681,7 +675,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
                 if (!html) {
                   const cc = c as { previewHtml?: string; previewRef?: string }
                   if (typeof cc.previewHtml === 'string' && cc.previewHtml.trim()) html = cc.previewHtml
-                  if (!html && typeof cc.previewRef === 'string' && (cc.previewRef === `library/${doc.id}.preview.html` || cc.previewRef === `artifacts/${doc.id}.preview.html`)) {
+                  if (!html && typeof cc.previewRef === 'string' && isOwnPreviewRef(cc.previewRef, doc.id)) {
                     try {
                       const pref = resolveArtifactPath(cc.previewRef)
                       if (existsSync(pref)) html = readFileSync(pref, 'utf8')
@@ -704,7 +698,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
               if (parsed3.success) {
                 await saveArtifact(parsed3.data)
                 if ((oe === '.pptx' || oe === '.ppt') && parsed3.data.content.format === 'deck') {
-                  try { await persistDeckMedia(parsed3.data.id, abs) } catch {}
+                  try { await persistDeckMedia(parsed3.data.id, abs, parsed3.data.sessionId) } catch {}
                 }
                 const notifier = getArtifactChangeNotifier()
                 if (notifier) notifier({ artifactId: parsed3.data.id, sessionId: parsed3.data.sessionId })
@@ -787,6 +781,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         const { pdfFile } = await withExportTimeout(ensurePdfGenerated({
           id: existing.id,
           markdown: (content as Record<string, unknown>).markdown as string,
+          sessionId: existing.sessionId,
           pdfFile: existing.content.pdfFile,
         }), resolveExportTotalTimeoutMs())
         // Extracted text is tied to the old markdown — drop it so the next
@@ -938,138 +933,6 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  // ── artifact:exists (issue #192 Library list path) ──
-  // Cheap sync probe, no JSON parse: a Library with thousands of rows must not
-  // load every doc on the main thread. L4's `library:list` calls this per row.
-  ipcMain.handle('artifact:exists', async (_e, params: unknown): Promise<Result<{ exists: boolean }>> => {
-    try {
-      const parsed = FileIdParams.safeParse(params)
-      if (!parsed.success) return failure(formatZodError(parsed.error))
-      const id = assertSafeArtifactId(parsed.data.id)
-      return success({ exists: artifactDocExists(id) })
-    } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
-    }
-  })
-
-  // ── artifact:rename (issue #192 §4.4) ──
-  // Index title + doc title, and the on-disk file rename when the artifact owns
-  // a file inside `library/` (a projectPath session's file is never touched).
-  ipcMain.handle('artifact:rename', async (_e, params: unknown): Promise<Result<unknown>> => {
-    try {
-      const parsed = z
-        .object({ id: z.string().min(1), title: z.string().min(1).max(200) })
-        .safeParse(params)
-      if (!parsed.success) return failure(formatZodError(parsed.error))
-      const id = assertSafeArtifactId(parsed.data.id)
-      const before = await loadArtifact(id)
-      const r = await renameArtifact(id, parsed.data.title)
-      broadcastArtifactChanged({
-        id,
-        artifactId: id,
-        sessionId: r.meta.sessionId,
-        meta: r.meta,
-      })
-      const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
-      if (dr) {
-        try {
-          appendDiag(dr, {
-            phase: 'library.rename',
-            artifactId: id,
-            fileRenamed: r.fileRenamed,
-            ...(r.fileKept ? { fileKept: true } : {}),
-          })
-        } catch { /* diag never blocks */ }
-      }
-      void before
-      return success({
-        meta: r.meta,
-        fileRenamed: r.fileRenamed,
-        ...(r.fileKept ? { fileKept: true } : {}),
-      })
-    } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
-    }
-  })
-
-  // ── artifact:deleteMany (issue #192 Library batch delete) ──
-  // Batch variant of `artifact:delete`: per-id failure isolation — one held doc
-  // must not stop the rest. Each delete still broadcasts `deleted: true` so the
-  // renderer's artifact event bus removes stale views.
-  ipcMain.handle('artifact:deleteMany', async (_e, params: unknown): Promise<Result<unknown>> => {
-    try {
-      const parsed = z
-        .object({ ids: z.array(z.string().min(1)).min(1).max(500) })
-        .safeParse(params)
-      if (!parsed.success) return failure(formatZodError(parsed.error))
-      const ids = parsed.data.ids.map((raw) => assertSafeArtifactId(raw))
-      const failed: { id: string; message: string }[] = []
-      let deleted = 0
-      for (const id of ids) {
-        try {
-          const doc = await loadArtifact(id)
-          // #192: the owned real file goes too — but ONLY inside library/.
-          if (doc?.content.format === 'file') {
-            try {
-              const raw = (doc.content as { path?: unknown }).path
-              if (typeof raw === 'string' && raw) {
-                const abs = resolveArtifactPathForSession(raw, doc.sessionId)
-                deleteOwnedLibraryFile(abs)
-              }
-            } catch { /* owned-file cleanup is best-effort */ }
-          }
-          const removed = await deleteArtifact(id)
-          if (!removed) {
-            failed.push({ id, message: '产物不存在或已被删除。' })
-            continue
-          }
-          deleted++
-          broadcastArtifactChanged({
-            id,
-            artifactId: id,
-            sessionId: doc?.sessionId ?? '',
-            deleted: true,
-            meta: doc
-              ? {
-                  id,
-                  sessionId: doc.sessionId,
-                  format: doc.format,
-                  title: doc.title,
-                  status: doc.status,
-                  updatedAt: doc.updatedAt,
-                  sizeHint: 0,
-                }
-              : {
-                  id,
-                  sessionId: '',
-                  format: 'app' as const,
-                  title: '',
-                  status: 'draft' as const,
-                  updatedAt: Date.now(),
-                  sizeHint: 0,
-                },
-          })
-        } catch (err) {
-          failed.push({ id, message: err instanceof Error ? err.message : String(err) })
-        }
-      }
-      return success({ deleted, failed })
-    } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
-    }
-  })
-
-  // ── artifact:listAll (issue #192 Library data source) ──
-  // The all-sessions, no-cap meta list. `artifact:list` stays session-scoped
-  // and unchanged (§4.3); the Library reads from here.
-  ipcMain.handle('artifact:listAll', async (): Promise<Result<unknown>> => {
-    try {
-      return success({ items: listArtifactMetaAll(), total: listArtifactMetaAll().length })
-    } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
-    }
-  })
-
   // ── artifact:getImage ──
   const GetImageParams = z.object({
     id: z.string().min(1),
@@ -1129,7 +992,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         // was imported from. Serve it through this SAME channel — the renderer already asks for a PDF
         // by artifact id, so no new IPC/preload surface is needed — so the user can look at the file
         // they were given instead of only at our re-rendered model. Since 2026-10-01 the ORIGINAL is
-        // also kept (a copy under artifacts/, `originalRef`), so this preview is a convenience — the
+        // also kept (a copy in the session's `.artifacts/`, `originalRef`), so this preview is a convenience — the
         // export road can re-render the original from that copy when the bypass did not run.
         const ref = (doc as { fidelityPdfRef?: string }).fidelityPdfRef
         if (typeof ref !== 'string' || !ref) return failure('Not a PDF artifact', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
@@ -1153,6 +1016,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         const result = await withExportTimeout(ensurePdfGenerated({
           id: doc.id,
           markdown: doc.content.markdown,
+          sessionId: doc.sessionId,
           pdfFile: doc.content.pdfFile,
         }), resolveExportTotalTimeoutMs())
         pdfFileRel = result.pdfFile
@@ -1530,7 +1394,11 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const { artifactId, ref } = parsed.data
       assertSafeArtifactId(artifactId)
       if (!MEDIA_REF_RE.test(ref)) return failure('Invalid media ref')
-      const bytes = await readMediaFile(artifactId, ref)
+      // media sidecars 跟字节一起住在产物所属会话的 `.artifacts/<id>.media/`（#214），
+      // 所以要先把这个 id 的 owner session 解出来。不知道 owner = 没有字节可读。
+      const doc = await loadArtifact(artifactId)
+      if (!doc) return failure('Media not found', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      const bytes = await readMediaFile(artifactId, ref, doc.sessionId)
       if (!bytes) return failure('Media not found', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
       return success(bytes as unknown as Uint8Array)
     } catch (err) {
@@ -1541,7 +1409,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  // Lazy spill fetch for large file previews (artifacts/<id>.preview.html).
+  // Lazy spill fetch for large file previews (`<session>/.artifacts/<id>.preview.html`).
   // ── artifact:reingest ──
   const ReingestParams = z.object({ id: z.string().min(1) })
   ipcMain.handle('artifact:reingest', async (e, params: unknown): Promise<Result<unknown>> => {
@@ -1604,7 +1472,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       await saveArtifact(parsed2.data)
       // sub-step: deck media — warn but keep re-ingested model
       if ((oe === '.pptx' || oe === '.ppt') && parsed2.data.content.format === 'deck') {
-        try { await persistDeckMedia(parsed2.data.id, abs) } catch (err) { console.warn('[artifact:reingest] persistDeckMedia failed:', err instanceof Error ? err.message : String(err)) }
+        try { await persistDeckMedia(parsed2.data.id, abs, parsed2.data.sessionId) } catch (err) { console.warn('[artifact:reingest] persistDeckMedia failed:', err instanceof Error ? err.message : String(err)) }
       }
       const notifier = getArtifactChangeNotifier()
       if (notifier) notifier({ artifactId: parsed2.data.id, sessionId: parsed2.data.sessionId })
@@ -1629,7 +1497,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       if (typeof c.previewRef !== 'string' || !c.previewRef) {
         return failure('No preview available', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
       }
-      if (c.previewRef !== `library/${id}.preview.html` && c.previewRef !== `artifacts/${id}.preview.html`) {
+      if (!isOwnPreviewRef(c.previewRef, id)) {
         return failure('Invalid preview reference', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
       }
       const abs = resolveArtifactPath(c.previewRef)

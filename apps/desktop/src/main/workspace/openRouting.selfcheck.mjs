@@ -32,7 +32,7 @@ registerHooks({
   },
 })
 
-const { decideOpen, slideRouteUrl, jailAgainstRoots } = await import('./openRouting.ts')
+const { decideOpen, slideRouteUrl } = await import('./openRouting.ts')
 const { PROJECT_ANCHOR_MAX_DEPTH, PROJECT_CONFIG_FILE, PROJECT_SLIDES_DIR, WorkspaceErrorCode } =
   await import('./protocol.ts')
 
@@ -225,40 +225,6 @@ const SLIDES = PROJECT_SLIDES_DIR
   )
   check('8 negative: a non-slide path is returned unchanged', slideRouteUrl(base, '/sess/proj/assets/a.png') === base)
   check('8 negative: the gallery url is not returned for a slide', slideRouteUrl(base, '/p/slides/deck-a/i.tsx') !== base)
-}
-
-// ── 9. #192: jailAgainstRoots — [sessionCwd?, libraryRoot] multi-root jail ────
-{
-  const resolvePosix = (from, p) => (p.startsWith('/') ? p : `${from}/${p}`)
-  const lib = '/data/library'
-
-  // session path resolves through the session cwd (first candidate that contains it)
-  const a = jailAgainstRoots('slides/deck/index.tsx', ['/data/sessions/abc', lib], resolvePosix)
-  check("9 session-relative path jails to the session cwd", a.kind === 'ok' && a.abs === '/data/sessions/abc/slides/deck/index.tsx' && a.root === '/data/sessions/abc')
-  // library path resolves through the library root when the session cwd does NOT contain it
-  const b = jailAgainstRoots('/data/library/slides/deck', ['/data/sessions/abc', lib], resolvePosix)
-  check('9 library path jails to the library root', b.kind === 'ok' && b.abs === '/data/library/slides/deck' && b.root === lib)
-  // first-candidate-wins: a relative path under BOTH roots picks the session cwd
-  // (an absolute path short-circuits through resolve(), so this case uses one).
-  const c = jailAgainstRoots('x', ['/both', '/other/nested'], resolvePosix)
-  check('9 first containing root wins', c.kind === 'ok' && c.root === '/both' && c.abs === '/both/x')
-  // no session at all (null/undefined/'' candidates skipped)
-  const d = jailAgainstRoots('slides/deck/index.tsx', [null, undefined, '', lib], resolvePosix)
-  check('9 missing session cwd is skipped, library still confines', d.kind === 'ok' && d.root === lib)
-  // `..` segments rejected before any resolution
-  const e = jailAgainstRoots('../escape/x', [lib], resolvePosix)
-  check('9 dot-dot segment is rejected outright', e.kind === 'escape')
-  const e2 = jailAgainstRoots('..', [lib], resolvePosix)
-  check('9 bare .. is rejected outright', e2.kind === 'escape')
-  // a path under neither root is an escape
-  const f = jailAgainstRoots('/etc/passwd', ['/data/sessions/abc', lib], resolvePosix)
-  check('9 path under neither root escapes', f.kind === 'escape' && f.message.length > 0)
-  // no candidates at all → escape (fail-closed)
-  const g = jailAgainstRoots('slides/deck/index.tsx', [], resolvePosix)
-  check('9 zero candidates fail closed', g.kind === 'escape')
-  // negative controls
-  neg('9 a session path must NOT be attributed to the library root', a.kind === 'ok' && a.root === lib)
-  neg('9 an escape must NOT be reported as ok', f.kind === 'ok')
 }
 
 console.log(`\nopenRouting.selfcheck: ${checks - failed}/${checks} passed`)

@@ -7,6 +7,9 @@
  *
  * Node only. Temp dataRoot. No electron. Directly constructs the doc (bypasses import) so the
  * assertion covers the store-layer contract regardless of what tools.ts emits.
+ *
+ * Layout (#214): the store root is `<dataRoot>/library/` — index.json + `<id>.json` doc cards only.
+ * The quarantine rename therefore leaves `<id>.json.corrupt.<ts>` NEXT TO the doc, in `library/`.
  */
 import { createRequire } from 'module'
 import { mkdtempSync, readdirSync, rmSync, existsSync } from 'fs'
@@ -57,6 +60,7 @@ function hasId(id) {
 }
 
 function corruptFiles(id) {
+  // #214: doc cards live in `<dataRoot>/library/` (the store root), not in a bytes dir.
   const dir = join(root, 'library')
   if (!existsSync(dir)) return []
   return readdirSync(dir).filter((n) => n.startsWith(`${id}.json.corrupt.`))

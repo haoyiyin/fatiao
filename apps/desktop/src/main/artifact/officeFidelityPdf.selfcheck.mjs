@@ -59,6 +59,7 @@ const { exportArtifactFile, exportImportedOfficePdf, resolveExportFormat } = awa
 const { collectDegradations } = await import('./exportFormats')
 const { disposeConverter } = await import('./officeEngine')
 const { setArtifactDataRoot } = await import('./store')
+const { ensureSessionDir, setSessionsDataRoot } = await import('../session/store')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../../../..')
@@ -116,12 +117,21 @@ function docOf(partial) {
 
 try {
   mkdirSync(dataRoot, { recursive: true })
+  // #214: id-named bytes live in the owner session's `.artifacts/`, so a real session row must exist
+  // or every ref falls back to the deterministic unknown-id bucket (still dataRoot-relative).
+  const SESSION_ID = 'sess-fidelity'
+  setSessionsDataRoot(dataRoot)
+  setArtifactDataRoot(dataRoot)
+  ensureSessionDir(SESSION_ID)
 
   // ── A. the bypass gate ────────────────────────────────────────────────────────────────────────
   ok(fidelityPdfEnabled({}) === false, 'the fidelity bypass is OFF by default (no silent import cost)')
   ok(fidelityPdfEnabled({ FATIAO_OFFICE_FIDELITY_PDF: '0' }) === false, 'any value other than 1 is off')
   ok(fidelityPdfEnabled({ FATIAO_OFFICE_FIDELITY_PDF: '1' }) === true, 'FATIAO_OFFICE_FIDELITY_PDF=1 turns it on')
-  ok(fidelityPdfRefFor('art_1') === 'library/art_1.fidelity.pdf', 'the ref follows the library/ convention')
+  ok(
+    fidelityPdfRefFor('art_1', SESSION_ID) === `sessions/${ensureSessionDir(SESSION_ID).relativeDir}/.artifacts/art_1.fidelity.pdf`,
+    `the ref follows the session .artifacts/ convention (${fidelityPdfRefFor('art_1', SESSION_ID)})`,
+  )
 
   // ── B. which digest may take the engine road (pure, from the card's own record) ───────────────
   ok(OFFICE_SOURCE_EXTS.join(',') === '.docx,.xlsx,.pptx,.doc,.xls,.ppt', `the office-source set is all six Office families (${OFFICE_SOURCE_EXTS.join(',')})`)
@@ -150,18 +160,19 @@ try {
     abs: FIXTURE,
     ext: '.docx',
     artifactId: 'art_fidelity_1',
+    sessionId: SESSION_ID,
     dataRoot,
     engineRoot: STAGED_ROOT,
     timeoutMs: 180_000,
   })
   ok(made.ok === true, `the import bypass rendered the original with the engine in ${Date.now() - t0} ms (${made.ok ? '' : `${made.code} ${made.message}`})`)
-  const fidelityAbs = join(dataRoot, fidelityPdfRefFor('art_fidelity_1'))
+  const fidelityAbs = join(dataRoot, fidelityPdfRefFor('art_fidelity_1', SESSION_ID))
   const bytes = readFileSync(fidelityAbs)
   ok(bytes.length > 0, `the bypass produced a non-empty file (${bytes.length} bytes)`)
   ok(bytes.subarray(0, 5).toString('latin1') === '%PDF-', `the bypass product is a real PDF (magic ${bytes.subarray(0, 5).toString('latin1')})`)
   ok(made.bytes === bytes.length && made.reused === false, 'the outcome reports the bytes it wrote')
 
-  const again = await renderFidelityPdf({ abs: FIXTURE, ext: '.docx', artifactId: 'art_fidelity_1', dataRoot, engineRoot: STAGED_ROOT })
+  const again = await renderFidelityPdf({ abs: FIXTURE, ext: '.docx', artifactId: 'art_fidelity_1', sessionId: SESSION_ID, dataRoot, engineRoot: STAGED_ROOT })
   ok(again.ok === true && again.reused === true && again.bytes === bytes.length, 'a re-import reuses the render instead of calling the engine again (the engine refuses an existing output path)')
 
   // ── E. fail-closed: unstaged engine, main road untouched ──────────────────────────────────────
@@ -169,11 +180,12 @@ try {
     abs: FIXTURE,
     ext: '.docx',
     artifactId: 'art_fidelity_2',
+    sessionId: SESSION_ID,
     dataRoot,
     engineRoot: BAD_ROOT,
   })
   ok(unavailable.ok === false && unavailable.code === 'E_OFFICE_BINARY_MISSING', `an unstaged engine is E_OFFICE_BINARY_MISSING, not a throw (${unavailable.ok ? 'ok' : unavailable.code})`)
-  ok(!existsSync(join(dataRoot, fidelityPdfRefFor('art_fidelity_2'))), 'a failed bypass writes no file')
+  ok(!existsSync(join(dataRoot, fidelityPdfRefFor('art_fidelity_2', SESSION_ID))), 'a failed bypass writes no file')
   const mainAfterFailure = await ingestOffice({ abs: FIXTURE, ext: '.docx', relPath: '别人给的报告.docx' })
   ok(
     mainAfterFailure.format === 'doc' && mainAfterFailure.content.format === 'doc' && mainAfterFailure.content.doc.blocks.length > 0,
@@ -223,7 +235,7 @@ try {
   const engineDoc = docOf({
     id: 'art_fidelity_1',
     sourcePath: '别人给的报告.docx',
-    fidelityPdfRef: fidelityPdfRefFor('art_fidelity_1'),
+    fidelityPdfRef: fidelityPdfRefFor('art_fidelity_1', SESSION_ID),
     content: { format: 'document', markdown: '# 报告\n\n（我们的 md SoR）' },
   })
   const fmt = resolveExportFormat(engineDoc, true, 'pdf')
@@ -237,8 +249,9 @@ try {
   const selfDoc = docOf({ id: 'art_self', content: { format: 'document', markdown: '# 自产' } })
   ok(planPdfExport(selfDoc).road === 'chromium', 'a self-produced md digest is NOT eligible for the engine road')
   // Plant a file where the engine product WOULD live: a self-produced digest must ignore it.
-  mkdirSync(join(dataRoot, 'artifacts'), { recursive: true })
-  writeFileSync(join(dataRoot, 'artifacts', 'art_self.fidelity.pdf'), fakePdf)
+  const selfRef = fidelityPdfRefFor('art_self', SESSION_ID)
+  mkdirSync(join(dataRoot, dirname(selfRef)), { recursive: true })
+  writeFileSync(join(dataRoot, selfRef), fakePdf)
   const attempts = await Promise.race([
     exportArtifactFile(selfDoc, { ext: 'pdf' })
       .then((r) => (r.buffer.equals(fakePdf) ? 'engine' : 'other'))
@@ -254,9 +267,12 @@ try {
   // can only be the engine rendering that copy.
   {
     const artId = 'art_preserved_1'
-    const ref = originalRefFor(artId, '.docx')
-    ok(ref === `library/${artId}.orig.docx`, `originalRefFor names the copy consistently (${ref})`)
-    mkdirSync(join(dataRoot, 'artifacts'), { recursive: true })
+    const ref = originalRefFor(artId, '.docx', SESSION_ID)
+    ok(
+      ref === `sessions/${ensureSessionDir(SESSION_ID).relativeDir}/.artifacts/${artId}.orig.docx`,
+      `originalRefFor names the copy consistently (${ref})`,
+    )
+    mkdirSync(join(dataRoot, dirname(ref)), { recursive: true })
     copyFileSync(FIXTURE, join(dataRoot, ref))
     const preservedDoc = docOf({
       id: artId,
@@ -304,7 +320,7 @@ try {
     const goneDoc = docOf({
       id: 'art_preserved_gone',
       sourcePath: '会话里也没有.docx',
-      originalRef: originalRefFor('art_preserved_gone', '.docx'), // deliberately never written
+      originalRef: originalRefFor('art_preserved_gone', '.docx', SESSION_ID), // deliberately never written
       content: { format: 'document', markdown: '# x' },
     })
     const accountedGone = await collectDegradations(() => exportImportedOfficePdf(goneDoc))

@@ -149,7 +149,6 @@ export type WorkspaceStatus =
   | 'stopped'
   | 'unavailable'
 export type WorkspaceState = {
-  /** #192: the first-opener session hint; `''` when opened with no session (Library path). */
   sessionId: string
   root: string
   status: WorkspaceStatus

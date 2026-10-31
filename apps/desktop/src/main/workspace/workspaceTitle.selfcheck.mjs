@@ -64,10 +64,9 @@ function check(label, cond) {
   check('ipc.ts rewrites document.title via executeJavaScript', ipc.includes('executeJavaScript(buildWorkspaceTitleScript('))
   check('ipc.ts re-pins on did-finish-load', ipc.includes("wc.on('did-finish-load'"))
   check('ipc.ts re-pins on in-page route change', ipc.includes("wc.on('did-navigate-in-page'"))
-  // #192: the registry key is the root alone, so the pin call no longer passes a sessionId.
   check(
     'ipc.ts calls pinWorkspaceTabTitle after binding the tab',
-    /if \(tabId !== existingTabId\) tabByKey\.set\(key, tabId\)\s*\n\s*pinWorkspaceTabTitle\(tabId, root\)/.test(ipc),
+    /if \(tabId !== existingTabId\) tabByKey\.set\(key, tabId\)\s*\n\s*pinWorkspaceTabTitle\(tabId, sessionId, root\)/.test(ipc),
   )
   check('ipc.ts releases the pinned-tab bookkeeping on close', /titlePinnedTabs\.delete\(tabId\)/.test(ipc))
   assert.ok(ipc.length > 0)

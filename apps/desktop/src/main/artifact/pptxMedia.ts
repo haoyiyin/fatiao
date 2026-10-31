@@ -1,7 +1,8 @@
 import { createHash } from 'crypto'
 import { join, extname, sep } from 'path'
 import { mkdirSync, existsSync, readFileSync, statSync, rmSync } from 'fs'
-import { assertSafeArtifactId } from './store'
+import { assertSafeArtifactId, bytesDirForSession, bytesDirOfArtifact } from './store'
+
 import { writeFileAtomicSync } from './writeAtomic'
 
 // ponytail: whitelist only renderable image types; upgrade when Office embeds video/audio or new formats need sidecars.
@@ -19,16 +20,17 @@ export function refForBytes(bytes: Buffer, zipPath: string): string | null {
   return `${sha1}.${rawExt}`
 }
 
-function artifactsDir(): string {
-  const root = process.env['FATIAO_DATA_ROOT']
-  if (!root) throw new Error('Artifact dataRoot not initialized')
-  // #192: one global artifact surface — `dataRoot/library/` (was `artifacts/`).
-  return join(root, 'library')
-}
-
-export function mediaDirFor(artifactId: string): string {
+/**
+ * Absolute media-sidecar dir for one artifact: `<session storage dir>/.artifacts/<id>.media`.
+ * `sessionId` omitted ⇒ the owner comes from the index row / the doc; an artifact nothing knows
+ * about yet still gets a deterministic per-id dir, so a read and a write always agree.
+ */
+export function mediaDirFor(artifactId: string, sessionId?: string): string {
   const safe = assertSafeArtifactId(artifactId)
-  return join(artifactsDir(), `${safe}.media`)
+  const dir = sessionId
+    ? bytesDirForSession(sessionId)
+    : (bytesDirOfArtifact(safe) ?? bytesDirForSession(`artifact:${safe}`))
+  return join(dir, `${safe}.media`)
 }
 
 function validateRef(ref: string): void {
@@ -73,8 +75,12 @@ export async function extractPptxMedia(zip: import('jszip')): Promise<MediaEntry
   return [...out.values()]
 }
 
-export async function writeMediaFiles(artifactId: string, entries: MediaEntry[]): Promise<number> {
-  const dir = mediaDirFor(artifactId)
+export async function writeMediaFiles(
+  artifactId: string,
+  entries: MediaEntry[],
+  sessionId: string,
+): Promise<number> {
+  const dir = mediaDirFor(artifactId, sessionId)
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
   const seen = new Set<string>()
   let written = 0
@@ -97,10 +103,13 @@ export async function writeMediaFiles(artifactId: string, entries: MediaEntry[])
   return written
 }
 
-export async function readMediaFile(artifactId: string, ref: string): Promise<Buffer | null> {
+export async function readMediaFile(
+  artifactId: string,
+  ref: string,
+  sessionId?: string,
+): Promise<Buffer | null> {
   validateRef(ref)
-  const safe = assertSafeArtifactId(artifactId)
-  const dir = join(artifactsDir(), `${safe}.media`)
+  const dir = mediaDirFor(artifactId, sessionId)
   const fp = join(dir, ref)
   if (!fp.startsWith(dir + sep)) throw new Error('Invalid media ref')
   if (!existsSync(fp)) return null
@@ -109,9 +118,8 @@ export async function readMediaFile(artifactId: string, ref: string): Promise<Bu
   return readFileSync(fp)
 }
 
-export async function removeMediaDir(artifactId: string): Promise<void> {
-  const safe = assertSafeArtifactId(artifactId)
-  const dir = join(artifactsDir(), `${safe}.media`)
+export async function removeMediaDir(artifactId: string, sessionId?: string): Promise<void> {
+  const dir = mediaDirFor(artifactId, sessionId)
   try {
     rmSync(dir, { recursive: true, force: true })
   } catch {

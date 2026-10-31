@@ -9,7 +9,7 @@
 // The fixtures are built here from a page's own content stream, so there is no committed binary and
 // no download.
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -102,14 +102,34 @@ try {
   await assert.doesNotReject(() => mod.extractText(truncated), 'fail-open: extractText() rejects on nothing')
 
   // ── the card content the import branch hands to the store ──
-  const card = mod.pdfImportContent(`  ${FIXTURE_TEXT}\n`, 1, 'abc123')
+  // The legacy ref `artifacts/<id>.pdf` no longer resolves (byte files live in the owning
+  // session's `.artifacts/`), so a card carrying it made `artifactGetPdf` regenerate the PDF
+  // from markdown and overwrite the imported bytes. Assert the ref is session-scoped AND resolves.
+  const SESSION_ID = 'sess_pdf_import'
+  const store = await jiti.import('../store.ts')
+  const sessionStore = await jiti.import('../../session/store.ts')
+  sessionStore.setSessionsDataRoot(dir)
+  store.setArtifactDataRoot(dir)
+  const ensured = sessionStore.ensureSessionDir(SESSION_ID)
+  // The card builder stays pure; the import branch computes the byte ref and passes it in.
+  const cardRef = store.artifactByteRef('abc123', 'abc123.pdf', SESSION_ID)
+  const card = mod.pdfImportContent(`  ${FIXTURE_TEXT}\n`, 1, cardRef)
   ok(card.markdown === FIXTURE_TEXT, `import card: markdown carries the extracted text, trimmed (got ${JSON.stringify(card.markdown)})`)
   ok(card.pageCount === 1, 'import card: pageCount carried when the schema allows it')
-  ok(card.pdfFile === 'artifacts/abc123.pdf', `import card: pdfFile unchanged (got ${card.pdfFile})`)
+  ok(card.pdfFile === `sessions/${ensured.relativeDir}/.artifacts/abc123.pdf`,
+    `import card: pdfFile is the session-scoped byte ref (got ${card.pdfFile})`)
+  ok(card.pdfFile !== 'artifacts/abc123.pdf', 'import card: pdfFile is NOT the dead legacy store-root ref')
+  const expectedAbs = store.pdfPath('abc123', SESSION_ID)
+  mkdirSync(dirname(expectedAbs), { recursive: true })
+  writeFileSync(expectedAbs, 'imported bytes')
+  ok(store.resolveArtifactPath(card.pdfFile) === expectedAbs,
+    `import card: the ref RESOLVES to the bytes the import branch copied (${expectedAbs})`)
+  ok(readFileSync(store.resolveArtifactPath(card.pdfFile), 'utf8') === 'imported bytes',
+    'import card: resolveArtifactPath + read returns the imported bytes, not a regenerated PDF')
   ok(card.format === 'pdf', 'import card: format is pdf')
-  const noPage = mod.pdfImportContent('x', 0, 'abc123')
+  const noPage = mod.pdfImportContent('x', 0, cardRef)
   ok(!('pageCount' in noPage), 'import card: pageCount 0 is omitted (the schema requires a positive int)')
-  const long = mod.pdfImportContent('x'.repeat(mod.PDF_TEXT_MAX_CHARS + 500), 2, 'abc123')
+  const long = mod.pdfImportContent('x'.repeat(mod.PDF_TEXT_MAX_CHARS + 500), 2, cardRef)
   ok(long.markdown.length === mod.PDF_TEXT_MAX_CHARS,
     `import card: text is capped at the schema's markdown limit (${mod.PDF_TEXT_MAX_CHARS})`)
 
@@ -119,8 +139,9 @@ try {
   const branchBody = branch.slice(0, branch.indexOf('\n  }'))
   ok(branchBody.includes('await extractText(abs, signal)'),
     "wiring: the .pdf import branch calls extractText(abs, signal)")
-  ok(branchBody.includes('pdfImportContent(extracted.text, extracted.pageCount, artifactId)'),
-    'wiring: the .pdf import branch feeds the extracted text into content.markdown')
+  ok(branchBody.includes('artifactByteRef(artifactId, `${artifactId}.pdf`, sessionId)') &&
+    branchBody.includes('pdfImportContent('),
+    'wiring: the .pdf import branch feeds the extracted text + a session-scoped byte ref into the card')
   ok(!branchBody.includes("markdown: ''"),
     "wiring: the .pdf import branch no longer hard-codes an empty markdown")
 

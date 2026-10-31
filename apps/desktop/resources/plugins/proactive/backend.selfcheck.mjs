@@ -126,11 +126,10 @@ function freshBackend() {
 function makeRoot() {
   const root = mkdtempSync(join(tmpdir(), 'fatiao-proactive-pack-'))
   mkdirSync(join(root, 'sessions'), { recursive: true })
-  // #192: the artifact index lives under library/ now (post-migration path).
-  mkdirSync(join(root, 'library'), { recursive: true })
+  mkdirSync(join(root, 'artifacts'), { recursive: true })
   mkdirSync(join(root, 'logs'), { recursive: true })
   writeFileSync(join(root, 'sessions', 'index.json'), JSON.stringify({ version: 1, items: [{ sessionId: 's-old', title: 'Old chat', createdAt: clock.now - 60_000 }], deleted: [] }))
-  writeFileSync(join(root, 'library', 'index.json'), JSON.stringify({ version: 1, items: [] }))
+  writeFileSync(join(root, 'artifacts', 'index.json'), JSON.stringify({ version: 1, items: [] }))
   // NOT sources any more (QA-1028 #3) — kept on disk so the "ignored" assertions
   // below can prove a job run / an approval row never earns a dispatch.
   writeFileSync(join(root, 'pluginJobs.json'), JSON.stringify({ version: 1, items: [] }))
@@ -142,8 +141,7 @@ function makeRoot() {
 }
 
 function appendArtifact(root, row) {
-  // #192: library/index.json is the post-migration artifact index path.
-  const file = join(root, 'library', 'index.json')
+  const file = join(root, 'artifacts', 'index.json')
   const idx = JSON.parse(readFileSync(file, 'utf-8'))
   idx.items.push(row)
   writeFileSync(file, JSON.stringify(idx))

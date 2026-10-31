@@ -1,4 +1,5 @@
-import { join, resolve, basename, normalize, isAbsolute, sep, dirname, extname, relative } from 'path'
+import { join, resolve, basename, normalize, isAbsolute, sep, relative, dirname, extname } from 'path'
+import { createHash } from 'crypto'
 import {
   readFileSync,
   writeFileSync,
@@ -112,43 +113,117 @@ function ensureDataRoot(): string {
 }
 
 /**
- * One global artifact surface on disk (issue #192): every artifact byte lives
- * under `dataRoot/library/`. The old `dataRoot/artifacts/` is gone after the
- * one-time boot migration (`library/migrate.ts`); this helper is the single
- * seam a future rename goes through.
+ * 产物**卡**（index.json + `<id>.json` doc）的唯一根：`dataRoot/library/`。
+ * 这个目录里只放卡，一个字节都不放 —— id 命名的字节文件跟着拥有它的会话走
+ * （见 `bytesDirForSession`）。
  */
 export function artifactStoreDir(): string {
   return join(ensureDataRoot(), 'library')
 }
 
-/** Kept for the internal call sites below (docs, blobs, index, media). */
-function artifactsDir(): string {
-  return artifactStoreDir()
+/** 会话目录里存 id 命名字节文件的子目录名。 */
+const ARTIFACT_BYTES_DIRNAME = '.artifacts'
+
+/** 没有 index 行时（tooling / legacy）的字节落点，按 id 的 sha1 分桶。 */
+const UNKNOWN_BYTES_ROOT = '.artifacts-unknown'
+
+/**
+ * 拥有某个 artifact id 命名字节文件的目录：`<会话存储目录>/.artifacts`。
+ *
+ * 会话存储目录 = `resolveSessionAbsolutePath(sessionId)`，永远是
+ * `dataRoot/sessions/<relativeDir>`（projectPath 会话也一样 —— 用户的项目文件夹不当存储）。
+ * 没有 index 行时退回 `dataRoot/sessions/.artifacts-unknown/<sha1 前 16 位>/.artifacts`：
+ * 确定性（同一个 id 每次解析到同一个目录），且两个未知 id 不会撞同一个目录。
+ *
+ * `setArtifactDataRoot` 没被调用过时用 `FATIAO_DATA_ROOT`：这个函数在工具/自检里
+ * 也会被调用，不能只认进程内的那一份状态。
+ */
+export function bytesDirForSession(sessionId: string): string {
+  const abs = trySessionDir(sessionId)
+  if (abs) return join(abs, ARTIFACT_BYTES_DIRNAME)
+  const key = createHash('sha1').update(String(sessionId ?? '')).digest('hex').slice(0, 16)
+  return join(resolveDataRoot(), 'sessions', UNKNOWN_BYTES_ROOT, key, ARTIFACT_BYTES_DIRNAME)
+}
+
+/** dataRoot：进程内设置优先，退回 `FATIAO_DATA_ROOT`（无则不抛错的那条路仍走 ensureDataRoot）。 */
+function resolveDataRoot(): string {
+  if (dataRoot) return dataRoot
+  const fromEnv = process.env['FATIAO_DATA_ROOT']
+  if (fromEnv) return fromEnv
+  return ensureDataRoot()
+}
+
+/** 会话存储目录，解析不出（无 index 行 / 脏 id / sessions 未初始化）⇒ null。 */
+function trySessionDir(sessionId: string): string | null {
+  if (typeof sessionId !== 'string' || !sessionId) return null
+  try {
+    return resolveSessionAbsolutePath(sessionId)
+  } catch {
+    return null
+  }
 }
 
 /**
- * Rewrite one legacy dataRoot-relative artifact path to its post-#192 home.
- *
- * Before the migration every durable artifact product was `artifacts/<x>`
- * (blobs, `previewRef`, `fidelityPdfRef`, `originalRef`, generated `pdfFile`,
- * media) while the artifact DOC lived in `artifacts/<id>.json`. #192 moved the
- * whole store to `library/`, so a stale ref recorded by an old doc — or a ref
- * still minted by a producer that was not converted — has to land on
- * `library/<x>`. Anchored on the `artifacts/` prefix only: `sessions/…` and
- * `library/…` refs pass through untouched.
+ * 这个 id 的字节目录；index 行与 doc 都没有（未知产物）⇒ null。
+ * 顺序固定：index 行 → doc 里的 `sessionId`（index 丢行时 doc 还在）。
  */
-export function shiftLegacyArtifactRef(p: string): string {
-  if (isAbsolute(p)) return p
-  const norm = p.replace(/\\/g, '/').replace(/^\.\//, '')
-  if (norm === 'artifacts') return 'library'
-  return norm.startsWith('artifacts/') ? 'library/' + norm.slice('artifacts/'.length) : p
+export function bytesDirOfArtifact(id: string): string | null {
+  const safe = assertSafeArtifactId(id)
+  const sessionId = ownerSessionIdOf(safe)
+  return sessionId ? bytesDirForSession(sessionId) : null
+}
+
+/**
+ * 内部唯一入口：给了 sessionId 就用它，否则从 index 行 / doc 反查；
+ * 反查不到时按 artifact id 自己分桶（写和读都会落到同一处，绝不会落到会话交付物旁边）。
+ */
+function bytesDirFor(id: string, sessionId?: string): string {
+  const safe = assertSafeArtifactId(id)
+  if (sessionId) return bytesDirForSession(sessionId)
+  return bytesDirForSession(ownerSessionIdOf(safe) ?? `artifact:${safe}`)
+}
+
+/** 拥有这个 artifact 的 sessionId：index 行优先，其次 doc 字段；都读不出 ⇒ null。 */
+function ownerSessionIdOf(id: string): string | null {
+  try {
+    const row = loadIndex().items.find((it) => it.id === id)
+    if (row && typeof row.sessionId === 'string' && row.sessionId) return row.sessionId
+  } catch {
+    // 索引读不出（dataRoot 未就绪 / 坏 json）→ 继续看 doc
+  }
+  try {
+    const fp = docPath(id)
+    if (!existsSync(fp)) return null
+    const raw = JSON.parse(readFileSync(fp, 'utf-8')) as { sessionId?: unknown }
+    return typeof raw.sessionId === 'string' && raw.sessionId ? raw.sessionId : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 一个 id 命名字节文件的 dataRoot 相对 REF（存进 `content.previewRef` / `fidelityPdfRef` /
+ * `originalRef` / 返回的 `pdfFile` 的那种形状）：
+ * `sessions/<relativeDir>/.artifacts/<id>.pdf`。
+ */
+export function artifactByteRef(id: string, fileName: string, sessionId?: string): string {
+  const safe = assertSafeArtifactId(id)
+  if (!fileName || fileName !== basename(fileName) || /[\\/]/.test(fileName)) {
+    throw new Error('Invalid artifact byte file name')
+  }
+  const root = resolveDataRoot()
+  const abs = join(bytesDirFor(safe, sessionId), fileName)
+  const rel = relative(root, abs)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new Error('Artifact byte ref escapes data root')
+  }
+  return rel.replace(/\\/g, '/')
 }
 
 /** Resolve a user/agent-supplied path under dataRoot; reject escapes (image artifact paths). */
 export function resolveArtifactPath(userPath: string): string {
   const root = ensureDataRoot()
-  const shifted = shiftLegacyArtifactRef(userPath)
-  const abs = isAbsolute(shifted) ? shifted : join(root, shifted)
+  const abs = isAbsolute(userPath) ? userPath : join(root, userPath)
   const norm = normalize(abs)
   const rootNorm = normalize(root) + sep
   if (!norm.toLowerCase().startsWith(rootNorm.toLowerCase())) {
@@ -229,29 +304,12 @@ export function resolveArtifactPathForSession(userPath: string, sessionId: strin
   // A session owns two legal roots: its storage folder under dataRoot (uploads
   // and host-written files) and, for project sessions, the picked project folder
   // (files the agent wrote there). dataRoot stays allowed as the outer bound so
-  // legacy dataRoot-relative paths keep working, and the post-#192 session tree
-  // lives under dataRoot/library/files/<id> — covered by the dataRoot bound.
+  // legacy dataRoot-relative paths keep working.
   const roots: string[] = []
   const storageDir = resolveSessionAbsolutePath(sessionId)
   if (storageDir) roots.push(storageDir)
   const sessionCwd = resolveSessionCwd(sessionId, dataRoot)
   if (sessionCwd && !roots.includes(sessionCwd)) roots.push(sessionCwd)
-
-  // §2.4 old-layout read fallback: a doc written BEFORE the #192 migration
-  // stores `sessions/<relativeDir>/uploads/a.png` (dataRoot-relative). After the
-  // move the same bytes live at `library/files/<sid>/uploads/a.png`, so that one
-  // legacy form is re-pointed at the migrated location and probed FIRST — the
-  // pre-migration path stays the second candidate ("first existing wins" is
-  // unchanged). The rewrite is anchored on THIS session's relativeDir: shifting
-  // any other `sessions/` prefix would map one session's path onto another's.
-  const relDir = String(entry.relativeDir ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-  const legacyToMigrated = (abs: string): string | null => {
-    if (!relDir) return null
-    const from = normalize(join(dataRoot, 'sessions', relDir)) + sep
-    const n = normalize(abs)
-    if (!n.startsWith(from)) return null
-    return normalize(join(dataRoot, 'library', 'files', sessionId)) + sep + n.slice(from.length)
-  }
   const inRoots = (abs: string): boolean => roots.some((r) => abs === r || abs.startsWith(r + sep))
   const inDataRoot = (abs: string): boolean => {
     const root = normalize(dataRoot)
@@ -265,41 +323,16 @@ export function resolveArtifactPathForSession(userPath: string, sessionId: strin
   // found" (not a jail error).
   const candidates: string[] = []
   if (isAbsolute(userPath)) {
-    const abs = normalize(userPath)
-    const migrated = legacyToMigrated(abs)
-    if (migrated) candidates.push(migrated)
-    candidates.push(abs)
+    candidates.push(normalize(userPath))
   } else {
     // A staged upload path is the one form that cannot be served as stored after the
     // first send: try the moved copy in the session folder first, then the staging
     // file itself (still there while the session has not been sent yet).
     const rewritten = rewriteStagedArtifactPath(userPath, sessionId, storageDir)
     if (rewritten) candidates.push(rewritten)
-    // #192: a legacy `artifacts/<x>` ref (pre-migration doc, or a producer that still
-    // mints that form) points at `library/<x>` now. An `artifacts/`-rooted path is
-    // never cwd-relative, so it short-circuits the cwd joins below.
-    const shifted = shiftLegacyArtifactRef(userPath)
-    if (shifted !== userPath) {
-      candidates.push(normalize(join(dataRoot, shifted)))
-      return firstExistingOr(candidates, inRoots, inDataRoot)
-    }
-    // §2.4: the migrated location of a legacy dataRoot-relative path first, then
-    // the cwd-relative joins (what the agent writes), then the legacy path itself.
-    const dataRootJoin = normalize(join(dataRoot, userPath))
-    const migrated = legacyToMigrated(dataRootJoin)
-    if (migrated) candidates.push(migrated)
+    candidates.push(normalize(join(dataRoot, userPath)))
     for (const r of roots) candidates.push(normalize(join(r, userPath)))
-    candidates.push(dataRootJoin)
   }
-  return firstExistingOr(candidates, inRoots, inDataRoot)
-}
-
-/** First legal candidate that exists; else the first legal one; else the jail error. */
-function firstExistingOr(
-  candidates: string[],
-  inRoots: (abs: string) => boolean,
-  inDataRoot: (abs: string) => boolean,
-): string {
   for (const abs of candidates) {
     if (!inRoots(abs) && !inDataRoot(abs)) continue
     if (existsSync(abs)) return abs
@@ -338,9 +371,10 @@ function tryUnlinkSync(fp: string): void {
 }
 
 /**
- * Absolute path of the real file a `file`-format artifact owns (its
- * `content.path`), when it is currently jailed-resolvable. Null otherwise.
- * Used by delete/rename so the Library owns the file's lifecycle too (#192).
+ * Absolute path of the real file a `file` artifact owns (its `content.path`), when it is
+ * currently jailed-resolvable. Null otherwise. Used by delete/rename so the Library also owns
+ * the file's lifecycle, but ONLY inside the artifact's own session tree (see
+ * `isInsideSessionTree`).
  */
 function ownedFilePathAbs(doc: ArtifactDocumentType): string | null {
   if (doc.content.format !== 'file') return null
@@ -355,127 +389,165 @@ function ownedFilePathAbs(doc: ArtifactDocumentType): string | null {
 }
 
 /**
- * Delete the real file a `file` artifact points at — but ONLY when it lives
- * inside `library/` (#192 `library:delete` contract: a projectPath session's
- * file is the user's own and is never touched; the doc/index row still goes).
+ * Absolute session storage dir for an artifact's owner, or null when it cannot be resolved.
+ * This — NOT `projectPath` — is "this artifact's own tree": a project-bound session's own file
+ * lives in the user's folder and must never be deleted or renamed by us.
  */
-function deleteArtifactOwnedFileIfPresent(id: string): void {
+function sessionTreeOf(sessionId: string | undefined): string | null {
+  if (!sessionId) return null
+  const abs = trySessionDir(sessionId)
+  return abs ? normalize(abs) + sep : null
+}
+
+/** True when `abs` lives inside THIS session's storage tree. */
+function isInsideSessionTree(abs: string, sessionId: string | undefined): boolean {
+  const root = sessionTreeOf(sessionId)
+  if (!root) return false
+  return normalize(abs).startsWith(root)
+}
+
+/**
+ * Stored-ref form of an absolute path for artifact `sessionId`, mirroring `validateFileContent`
+ * in `artifact/tools.ts`: under dataRoot ⇒ dataRoot-relative, otherwise session-cwd-relative.
+ */
+function storeRefFor(target: string, sessionId: string): string {
+  const root = resolveDataRoot()
+  const rel = relative(root, target)
+  if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return rel.replace(/\\/g, '/')
+  let cwd = root
   try {
-    const doc = loadDoc(id)
-    if (!doc) return
+    cwd = resolveSessionCwd(sessionId, root)
+  } catch {
+    // no session index / dataRoot not ready → keep the dataRoot-relative answer if any
+  }
+  const relCwd = relative(cwd, target)
+  return (relCwd && !relCwd.startsWith('..') ? relCwd : basename(target)).replace(/\\/g, '/')
+}
+
+/**
+ * Delete the real file a `file` artifact points at — but ONLY when it lives inside THIS
+ * artifact's session tree. A projectPath session's file is the user's own: the doc/index row
+ * still goes, the bytes stay.
+ */
+function deleteOwnedFileIfPresent(doc: ArtifactDocumentType | null): void {
+  if (!doc) return
+  try {
     const fp = ownedFilePathAbs(doc)
     if (!fp) return
-    const libRoot = normalize(artifactStoreDir() + sep)
-    if (normalize(fp).startsWith(libRoot)) tryUnlinkSync(fp)
+    if (isInsideSessionTree(fp, doc.sessionId)) tryUnlinkSync(fp)
   } catch {
     // never fail the delete over the owned file
   }
 }
 
 /** Unlink a PDF artifact's data + hash cache files together. */
-function tryUnlinkPdfFiles(id: string): void {
-  const pdf = pdfPath(id)
+function tryUnlinkPdfFiles(id: string, sessionId?: string): void {
+  const pdf = pdfPath(id, sessionId)
   tryUnlinkSync(pdf)
   tryUnlinkSync(`${pdf}.mdhash`)
   tryUnlinkSync(`${pdf}.htmlhash`)
 }
 
 /** Absolute filesystem paths for an office artifact's preview cache files. */
-export function officePreviewPaths(id: string): {
+export function officePreviewPaths(
+  id: string,
+  sessionId?: string,
+): {
   html: string
   srchash: string
   thumb: (n: number) => string
   thumbHash: string
 } {
   const safe = assertSafeArtifactId(id)
+  const dir = bytesDirFor(safe, sessionId)
   return {
-    html: join(artifactsDir(), `${safe}.html`),
-    srchash: join(artifactsDir(), `${safe}.html.srchash`),
+    html: join(dir, `${safe}.html`),
+    srchash: join(dir, `${safe}.html.srchash`),
     // Slide 缩略图缓存：独立 hash 文件，避免污染 html.srchash 的 HTML 缓存键。
     thumb: (n: number) => {
       if (!Number.isInteger(n) || n < 1 || n > 50) {
         throw new Error('Invalid slide page')
       }
-      return join(artifactsDir(), `${safe}.slide-${n}.png`)
+      return join(dir, `${safe}.slide-${n}.png`)
     },
-    thumbHash: join(artifactsDir(), `${safe}.thumbs.srchash`),
+    thumbHash: join(dir, `${safe}.thumbs.srchash`),
   }
 }
 
 /** Unlink slide PNG thumbs + thumbs.srchash for one artifact (HTML cache untouched). */
-export function tryUnlinkOfficeThumbs(id: string): void {
+export function tryUnlinkOfficeThumbs(id: string, sessionId?: string): void {
   const safe = assertSafeArtifactId(id)
-  const { thumbHash } = officePreviewPaths(id)
+  const { thumbHash } = officePreviewPaths(safe, sessionId)
   tryUnlinkSync(thumbHash)
   // 批量删除 `<id>.slide-N.png` 缩略图（含历史页码），逐个吞错。
   try {
+    const dir = bytesDirFor(safe, sessionId)
     const slideRe = new RegExp(`^${safe.replace(/\./g, '\\.')}\\.slide-\\d+\\.png$`)
-    for (const name of readdirSync(artifactsDir())) {
-      if (slideRe.test(name)) tryUnlinkSync(join(artifactsDir(), name))
+    for (const name of readdirSync(dir)) {
+      if (slideRe.test(name)) tryUnlinkSync(join(dir, name))
     }
   } catch {
-    // swallow — artifacts dir may be missing
+    // swallow — bytes dir may be missing
   }
 }
 
-/** Unlink preferFile preview spill file (artifacts/<id>.preview.html) if present. */
-export function tryUnlinkPreviewFile(id: string): void {
+/** Unlink preferFile preview spill file (`<id>.preview.html`) if present. */
+export function tryUnlinkPreviewFile(id: string, sessionId?: string): void {
   try {
     const safe = assertSafeArtifactId(id)
-    tryUnlinkSync(join(artifactsDir(), `${safe}.preview.html`))
+    tryUnlinkSync(join(bytesDirFor(safe, sessionId), `${safe}.preview.html`))
   } catch { /* swallow */ }
 }
 
 /**
- * Unlink the P1-D1 fidelity PDF (artifacts/<id>.fidelity.pdf). Deleting the card must not leave a
- * copy of somebody else's document on disk — the bypass product is ours to clean up, and it is the
- * one artifact file whose name is neither `<id>.pdf` nor a known preview/office path.
+ * Unlink the P1-D1 fidelity PDF (`<id>.fidelity.pdf`). Deleting the card must not leave a
+ * copy of somebody else's document on disk — the bypass product is ours to clean up.
  */
-export function tryUnlinkFidelityPdf(id: string): void {
+export function tryUnlinkFidelityPdf(id: string, sessionId?: string): void {
   try {
     const safe = assertSafeArtifactId(id)
-    tryUnlinkSync(join(artifactsDir(), `${safe}.fidelity.pdf`))
+    tryUnlinkSync(join(bytesDirFor(safe, sessionId), `${safe}.fidelity.pdf`))
   } catch { /* swallow */ }
 }
 
 /**
- * Unlink the preserved ORIGINAL copy of an imported Office file (artifacts/<id>.orig.<ext>). Deleting
+ * Unlink the preserved ORIGINAL copy of an imported Office file (`<id>.orig.<ext>`). Deleting
  * the card must not leave a copy of somebody else's document on disk — same rationale as
- * `tryUnlinkFidelityPdf`. The suffix varies by source format, so scan the artifacts dir for the
- * `<id>.orig` prefix (the dot in the prefix keeps `art_1.orig*` from matching `art_10.orig*`) instead
- * of trying to reconstruct the extension.
+ * `tryUnlinkFidelityPdf`. The suffix varies by source format, so scan the bytes dir for the
+ * `<id>.orig` prefix (the dot in the prefix keeps `art_1.orig*` from matching `art_10.orig*`).
  */
-export function tryUnlinkPreservedOriginal(id: string): void {
+export function tryUnlinkPreservedOriginal(id: string, sessionId?: string): void {
   try {
     const safe = assertSafeArtifactId(id)
+    const dir = bytesDirFor(safe, sessionId)
     const prefix = `${safe}.orig`
-    for (const name of readdirSync(artifactsDir())) {
-      if (name.startsWith(prefix)) tryUnlinkSync(join(artifactsDir(), name))
+    for (const name of readdirSync(dir)) {
+      if (name.startsWith(prefix)) tryUnlinkSync(join(dir, name))
     }
-  } catch { /* swallow — artifacts dir may be missing */ }
+  } catch { /* swallow — bytes dir may be missing */ }
 }
 
-/** Unlink media sidecar dir for an artifact (artifacts/<id>.media/). Non-fatal if missing. */
-export function tryUnlinkMediaDir(id: string): void {
+/** Unlink media sidecar dir for an artifact (`<id>.media/`). Non-fatal if missing. */
+export function tryUnlinkMediaDir(id: string, sessionId?: string): void {
   try {
     const safe = assertSafeArtifactId(id)
-    const dir = join(artifactsDir(), `${safe}.media`)
+    const dir = join(bytesDirFor(safe, sessionId), `${safe}.media`)
     rmSync(dir, { recursive: true, force: true })
   } catch { /* swallow */ }
 }
 
 /** Unlink an office artifact's preview cache files together (html, hashes, slide thumbs). */
-export function tryUnlinkOfficeFiles(id: string): void {
-  const { html, srchash } = officePreviewPaths(id)
+export function tryUnlinkOfficeFiles(id: string, sessionId?: string): void {
+  const { html, srchash } = officePreviewPaths(id, sessionId)
   tryUnlinkSync(html)
   tryUnlinkSync(srchash)
-  tryUnlinkOfficeThumbs(id)
+  tryUnlinkOfficeThumbs(id, sessionId)
 }
 
-/** Absolute filesystem path for a PDF artifact file. */
-export function pdfPath(id: string): string {
+/** Absolute filesystem path for a PDF artifact file (inside its session's `.artifacts/`). */
+export function pdfPath(id: string, sessionId?: string): string {
   const safe = assertSafeArtifactId(id)
-  return join(artifactsDir(), `${safe}.pdf`)
+  return join(bytesDirFor(safe, sessionId), `${safe}.pdf`)
 }
 
 /** Reject path traversal / separators in artifact ids. */
@@ -497,7 +569,7 @@ export function assertSafeArtifactId(id: unknown): string {
 
 function docPath(id: string): string {
   const safe = assertSafeArtifactId(id)
-  const dir = resolve(artifactsDir())
+  const dir = resolve(artifactStoreDir())
   const fp = resolve(dir, `${safe}.json`)
   const expected = join(dir, `${safe}.json`)
   if (resolve(fp) !== resolve(expected)) {
@@ -507,7 +579,7 @@ function docPath(id: string): string {
 }
 
 function indexPath(): string {
-  return join(artifactsDir(), 'index.json')
+  return join(artifactStoreDir(), 'index.json')
 }
 
 // ── Index helpers ──
@@ -525,7 +597,7 @@ function loadIndex(): ArtifactIndex {
 }
 
 function saveIndex(idx: ArtifactIndex): void {
-  const dir = artifactsDir()
+  const dir = artifactStoreDir()
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
   // 原子写：崩溃/写满不会留下半截 index.json（旧行为是裸 writeFileSync，损坏后 loadIndex 静默空索引）。
   writeFileAtomicSync(indexPath(), JSON.stringify(idx, null, 2))
@@ -592,7 +664,7 @@ function loadDoc(id: string): ArtifactDocumentType | null {
 }
 
 function saveDoc(doc: ArtifactDocumentType): void {
-  const dir = artifactsDir()
+  const dir = artifactStoreDir()
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
   const fp = docPath(doc.id)
   writeFileAtomicSync(fp, JSON.stringify(doc, null, 2))
@@ -607,30 +679,6 @@ export function listArtifactMeta(opts?: { sessionId?: string }): ArtifactMetaTyp
     items = items.filter((it) => it.sessionId === opts.sessionId)
   }
   return items.sort((a, b) => b.updatedAt - a.updatedAt)
-}
-
-/**
- * The Library's data source (issue #192): every artifact, all sessions, newest
- * first — exactly `listArtifactMeta()` with no filter. A named export so the
- * IPC layer can say "all" instead of relying on the optional-arg default.
- */
-export function listArtifactMetaAll(): ArtifactMetaType[] {
-  return listArtifactMeta()
-}
-
-/**
- * Cheap row liveness probe for the Library list path: does the artifact's JSON
- * doc exist on disk? A sync `existsSync` on purpose — `loadArtifact` per row
- * would parse megabytes of JSON on the main thread for a list of thousands.
- * (The doc can still be corrupt; `exists` is only the list-level probe.
- * Opening a row runs the full parse, exactly as before.)
- */
-export function artifactDocExists(id: string): boolean {
-  try {
-    return existsSync(docPath(id))
-  } catch {
-    return false
-  }
 }
 
 export function getArtifactBySession(sessionId: string): ArtifactMetaType[] {
@@ -658,23 +706,81 @@ export function saveArtifact(doc: ArtifactDocumentType): Promise<ArtifactMetaTyp
 }
 
 export function deleteArtifact(id: string): Promise<boolean> {
-  const fp = docPath(id)
+  const safe = assertSafeArtifactId(id)
+  const fp = docPath(safe)
   try {
+    // ORDERING TRAP: the doc carries the owner sessionId, and the bytes dir is resolved from
+    // it. Resolve BEFORE the doc goes away, or `bytesDirFor` falls back to the unknown-id dir
+    // and every `<id>.*` byte file in the session survives the delete.
+    const doc = loadDoc(safe)
+    const sessionId = doc?.sessionId ?? ownerSessionIdOf(safe) ?? undefined
     if (existsSync(fp)) unlinkSync(fp)
-    tryUnlinkPdfFiles(id)
-    tryUnlinkOfficeFiles(id)
-    tryUnlinkPreviewFile(id)
-    tryUnlinkFidelityPdf(id)
-    tryUnlinkPreservedOriginal(id)
-    tryUnlinkMediaDir(id)
-    removeIndexEntry(id)
-    // #192: when the doc carries a `file`-format content.path or sourcePath,
-    // drop the real file too (a `file` card's bytes lived in the session cwd;
-    // only delete when the file is inside the library tree).
-    deleteArtifactOwnedFileIfPresent(id)
+    tryUnlinkPdfFiles(safe, sessionId)
+    tryUnlinkOfficeFiles(safe, sessionId)
+    tryUnlinkPreviewFile(safe, sessionId)
+    tryUnlinkFidelityPdf(safe, sessionId)
+    tryUnlinkPreservedOriginal(safe, sessionId)
+    tryUnlinkMediaDir(safe, sessionId)
+    deleteOwnedFileIfPresent(doc)
+    removeIndexEntry(safe)
     return Promise.resolve(true)
   } catch {
     return Promise.resolve(false)
+  }
+}
+
+/**
+ * Drop every artifact card owned by `sessionId` together with the bytes each one owns.
+ *
+ * `sessionId` is passed into every unlink so the bytes dir never depends on the index row that
+ * this very loop is removing (DATA-SAFETY GUARD #2: a session delete takes its artifacts AND
+ * their bytes, and nothing else).
+ */
+export function deleteArtifactsBySession(sessionId: string): Promise<number> {
+  const meta = getArtifactBySession(sessionId)
+  let count = 0
+  for (const m of meta) {
+    try {
+      const doc = loadDoc(m.id)
+      const owner = doc?.sessionId ?? sessionId
+      const fp = docPath(m.id)
+      if (existsSync(fp)) unlinkSync(fp)
+      tryUnlinkPdfFiles(m.id, owner)
+      tryUnlinkOfficeFiles(m.id, owner)
+      tryUnlinkPreviewFile(m.id, owner)
+      tryUnlinkFidelityPdf(m.id, owner)
+      tryUnlinkPreservedOriginal(m.id, owner)
+      tryUnlinkMediaDir(m.id, owner)
+      deleteOwnedFileIfPresent(doc)
+      removeIndexEntry(m.id)
+      count++
+    } catch {
+      // continue
+    }
+  }
+  return Promise.resolve(count)
+}
+
+/**
+ * The Library's data source: every artifact, all sessions, newest first — exactly
+ * `listArtifactMeta()` with no filter. A named export so the IPC layer can say "all" instead of
+ * relying on the optional-arg default.
+ */
+export function listArtifactMetaAll(): ArtifactMetaType[] {
+  return listArtifactMeta()
+}
+
+/**
+ * Cheap row liveness probe for the Library list path: does the artifact's JSON doc exist on disk?
+ * A sync `existsSync` on purpose — `loadArtifact` per row would parse megabytes of JSON on the
+ * main thread for a list of thousands. (The doc can still be corrupt; `exists` is only the
+ * list-level probe. Opening a row runs the full parse, exactly as before.)
+ */
+export function artifactDocExists(id: string): boolean {
+  try {
+    return existsSync(docPath(id))
+  } catch {
+    return false
   }
 }
 
@@ -682,18 +788,18 @@ export function deleteArtifact(id: string): Promise<boolean> {
 export interface RenameArtifactResult {
   ok: boolean
   meta: ArtifactMetaType
-  /** true when an owned on-disk file was also renamed (files under library/ only) */
+  /** true when an owned on-disk file was also renamed (files inside this session's tree only) */
   fileRenamed: boolean
-  /** true when the owned file lives outside library/ and was deliberately kept */
+  /** true when the owned file lives outside the session tree and was deliberately kept */
   fileKept?: boolean
 }
 
 /**
- * Rename an artifact: the index title, the doc title, and — when the artifact
- * OWNS a real file inside `library/` — that file on disk too (`<name><ext>`
- * beside its old location, `_1` collision suffix, `content.path` rewritten).
- * A file outside `library/` (a projectPath session's own folder) is never
- * touched — only the titles move.
+ * Rename an artifact: the index title, the doc title, and — when the artifact OWNS a real file
+ * inside its own session tree — that file on disk too (`<name><ext>` beside its old location,
+ * `_1` collision suffix, `content.path` / `sourcePath` rewritten to the stored-ref form).
+ * A file outside that tree (a projectPath session's own folder) is never touched — only the
+ * titles move.
  */
 export async function renameArtifact(id: string, newTitleRaw: string): Promise<RenameArtifactResult> {
   const safe = assertSafeArtifactId(id)
@@ -706,8 +812,7 @@ export async function renameArtifact(id: string, newTitleRaw: string): Promise<R
   let fileRenamed = false
   let fileKept = false
   if (fp) {
-    const libRoot = normalize(artifactStoreDir() + sep)
-    if (normalize(fp).startsWith(libRoot)) {
+    if (isInsideSessionTree(fp, doc.sessionId)) {
       const dir = dirname(fp)
       const ext = extname(fp)
       const desired = exportFileName(title, ext)
@@ -722,26 +827,18 @@ export async function renameArtifact(id: string, newTitleRaw: string): Promise<R
         try {
           renameSync(fp, target)
           fileRenamed = true
-          const relOld = normalize(join(artifactStoreDir(), 'files')) + sep
-          const rel = relative(artifactStoreDir(), target).replace(/\\/g, '/')
-          const rewrite = (p: string): string => {
-            // library-relative stored form: `files/<sid>/uploads/old.md` → new name
-            if (p.replace(/\\/g, '/').startsWith('files/')) {
-              return relative(artifactStoreDir(), target).replace(/\\/g, '/')
-            }
-            return p
-          }
-          void relOld
+          const ref = storeRefFor(target, doc.sessionId)
+          const rewrite = (p: unknown): unknown => (typeof p === 'string' && p ? ref : p)
           if (doc.content.format === 'file' && typeof (doc.content as { path?: unknown }).path === 'string') {
-            ;(doc.content as { path: string }).path = rewrite((doc.content as { path: string }).path)
+            ;(doc.content as { path: string }).path = rewrite((doc.content as { path: string }).path) as string
           }
-          if (typeof doc.sourcePath === 'string' && doc.sourcePath) doc.sourcePath = rewrite(doc.sourcePath)
+          if (typeof doc.sourcePath === 'string' && doc.sourcePath) doc.sourcePath = ref
         } catch {
           // rename failed (held / readonly): titles still move, file stays
         }
       }
     } else {
-      // §4.4: a projectPath session's file lives in the user's folder — never touched.
+      // a projectPath session's file lives in the user's folder — never touched.
       fileKept = true
     }
   }
@@ -764,28 +861,25 @@ export async function renameArtifact(id: string, newTitleRaw: string): Promise<R
 /**
  * Remove artifact blob files whose id is NOT in the index (QA-1029c #200).
  *
- * `deleteArtifactsBySession` walks the INDEX, so a blob written by an ingest that
- * lost the race with the session delete — the `file` card copies its bytes to
- * `<id>.pdf` BEFORE anything writes the index row — is invisible to that loop and
- * survives on disk with nothing pointing at it. Same for the aftermath of a crash
- * between the copy and `saveArtifact`. Nothing in the UI can ever delete such a
- * file, so it leaks for the life of the data root.
+ * `deleteArtifactsBySession` walks the INDEX, so a blob written by an ingest that lost the race
+ * with the session delete — the `file` card copies its bytes to `<id>.pdf` BEFORE anything writes
+ * the index row — is invisible to that loop and survives on disk with nothing pointing at it. Same
+ * for the aftermath of a crash between the copy and `saveArtifact`. Nothing in the UI can ever
+ * delete such a file, so it leaks for the life of the data root.
  *
- * `minAgeMs` protects a concurrent import's not-yet-indexed blob: at boot nothing
- * can be in flight, so 0 is correct there; after a delete a short grace window is.
- * A held file (Windows AV / cloud sync) is simply retried on the next pass.
+ * `minAgeMs` protects a concurrent import's not-yet-indexed blob: at boot nothing can be in
+ * flight, so 0 is correct there; after a delete a short grace window is. A held file (Windows AV /
+ * cloud sync) is simply retried on the next pass.
  *
- * #192: the store root is `library/`, which ALSO holds the session work trees
- * (`files/`) and the slides projects (`slides/`). Those are not blobs and have no
- * index row, so "no row ⇒ orphan" would recursively wipe every session's output and
- * every deck at boot — they are skipped by name (STORE_RESERVED_DIRS).
+ * The store root holds ONLY docs now (`index.json` + `<id>.json`), so a leftover here is either a
+ * doc or the debris of the pre-#214 layout. DATA-SAFETY GUARD #1: only an id-named blob may be
+ * removed — the id is the name before the first dot, and a dot-less name is never touched (a
+ * legacy `files/` / `slides/` DIRECTORY would otherwise be recursively wiped at boot).
  */
-const STORE_RESERVED_DIRS = new Set(['files', 'slides'])
-
 export function sweepOrphanArtifactBlobs(minAgeMs = 0, now: number = Date.now()): number {
   let dir: string
   try {
-    dir = artifactsDir()
+    dir = artifactStoreDir()
   } catch {
     return 0
   }
@@ -796,12 +890,10 @@ export function sweepOrphanArtifactBlobs(minAgeMs = 0, now: number = Date.now())
     const name = ent.name
     // `index.json` itself and the atomic-write temps (`.index.json.<pid>.<n>.tmp`).
     if (name === 'index.json' || name.startsWith('.')) continue
-    // `library/files/` + `library/slides/` are not blobs (see STORE_RESERVED_DIRS).
-    if (ent.isDirectory() && STORE_RESERVED_DIRS.has(name)) continue
-    // Artifact ids are `<prefix><base36>_<hex>_<n>` — never a dot — so the id is
-    // everything before the first dot (`<id>.json`, `<id>.pdf`, `<id>.media`, …).
     const dot = name.indexOf('.')
-    const id = dot < 0 ? name : name.slice(0, dot)
+    // No dot ⇒ not an id-named blob (a legacy directory) ⇒ never removed by a sweep.
+    if (dot < 0) continue
+    const id = name.slice(0, dot)
     if (live.has(id)) continue
     try {
       const fp = join(dir, name)
@@ -816,21 +908,74 @@ export function sweepOrphanArtifactBlobs(minAgeMs = 0, now: number = Date.now())
 }
 
 /**
- * Second half of `session:deleteDir` — but ONLY the session's own assets.
+ * Sweep ONE session's `.artifacts/` against the index (no global boot walk of session dirs).
  *
- * Product rule (issue #192 §0.4): **artifacts outlive their session.** A
- * session delete no longer touches artifact docs, blobs or index rows — the
- * Library still lists them, and delete lives in the Library alone. The result
- * shape keeps `artifactsRemoved` (always 0) so no caller changes.
+ * DATA-SAFETY GUARD #1: a sweep may only remove an id-named artifact byte. Everything the user
+ * (or the agent) produced for this session — `report.md`, `deck/`, `uploads/` — sits one level
+ * ABOVE `.artifacts/` and is never visited; inside `.artifacts/` a dot-less name is skipped for
+ * the same reason as in `sweepOrphanArtifactBlobs`.
+ */
+export function sweepSessionArtifactBlobs(
+  sessionId: string,
+  minAgeMs = 0,
+  now: number = Date.now(),
+): number {
+  const dir = bytesDirForSession(sessionId)
+  if (!existsSync(dir)) return 0
+  let live: Set<string>
+  try {
+    live = new Set(
+      loadIndex()
+        .items.filter((it) => it.sessionId === sessionId)
+        .map((it) => it.id),
+    )
+  } catch {
+    return 0
+  }
+  let removed = 0
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const name = ent.name
+    if (name.startsWith('.')) continue
+    const dot = name.indexOf('.')
+    if (dot < 0) continue
+    const id = name.slice(0, dot)
+    if (live.has(id)) continue
+    try {
+      const fp = join(dir, name)
+      if (minAgeMs > 0 && now - statSync(fp).mtimeMs < minAgeMs) continue
+      rmSync(fp, { recursive: true, force: true })
+      removed++
+    } catch {
+      // held by another process — next pass
+    }
+  }
+  return removed
+}
+
+/**
+ * Second half of `session:deleteDir`: drop every artifact card the session owned, its bytes, and
+ * fold the count into the folder-delete result.
  *
- * `sweepOrphanArtifactBlobs` is deliberately NOT called here (it used to clean
- * the deleted session's blobs; with artifacts surviving it would delete live
- * blobs). The boot sweep owns blob hygiene.
+ * `deleteSessionDir` alone leaves the cards in the index: the folder (and the session row) go
+ * away while `artifact:list` keeps listing a draft card nothing can open or delete any more
+ * (QA14 M23). The cards are dropped even when `removed` is false — that is the aftermath of a
+ * folder an external holder (Defender, cloud sync) pinned on a previous pass, and the card must
+ * not outlive it.
+ *
+ * Bytes die with the session (issue #214, accepted): the cards loop already unlinks each
+ * artifact's own byte files; the session sweep then takes the leftovers of a blob written by an
+ * ingest that lost the race (no index row ⇒ the loop cannot see it). Grace window so a LIVE
+ * import on the SAME session is not collaterally removed.
  */
 export async function deleteSessionAssets(
   sessionId: string,
   dir: DeleteSessionResult,
 ): Promise<DeleteSessionResult & { artifactsRemoved: number }> {
-  void sessionId
-  return { ...dir, artifactsRemoved: 0 }
+  const cards = await deleteArtifactsBySession(sessionId)
+  try {
+    sweepSessionArtifactBlobs(sessionId, 60_000)
+  } catch {
+    /* hygiene must never fail the delete */
+  }
+  return { ...dir, artifactsRemoved: cards }
 }

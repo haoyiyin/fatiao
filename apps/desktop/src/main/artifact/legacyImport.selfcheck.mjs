@@ -11,7 +11,7 @@
  * A. the fixed chain, END TO END, ON REAL OLE FILES: a genuine BIFF8 `.doc`/`.xls`/`.ppt` (magic
  *    D0CF11E0A1B11AE1, NOT a renamed zip) is imported through `importSessionCwdFile` and the card's
  *    md / SheetModel / html is asserted to carry the fixture's own Chinese text, the FULL multi-sheet
- *    workbook, and the bold marker. The original is KEPT and a copy is preserved under artifacts/
+ *    workbook, and the bold marker. The original is KEPT and a copy is preserved under the session's .artifacts/
  *    (2026-10-01: no delete-on-import), and the .doc digest then EXPORTS its PDF through the engine.
  * B. THE ANTI-`→txt` PROBE: the engine's own `.doc → .txt` product is generated next to ours and
  *    asserted to be MISSING the `**bold**` marker that our markdown carries. That is what makes "we
@@ -256,7 +256,7 @@ try {
     ok(existsSync(docImport.target), 'the original .doc is KEPT after import (no delete-on-import since 2026-10-01)')
     ok(
       typeof docArt.originalRef === 'string' && existsSync(join(dataRoot, docArt.originalRef)),
-      `the preserved copy is stored under artifacts/ (${docArt.originalRef})`,
+      `the preserved copy is stored under the session's .artifacts/ (${docArt.originalRef})`,
     )
     ok(
       readFileSync(join(dataRoot, docArt.originalRef)).subarray(0, 8).toString('hex') === OLE_MAGIC,

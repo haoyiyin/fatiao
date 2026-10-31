@@ -14,7 +14,7 @@ import { dirname, join } from 'path'
 import { wrapHtmlDocument } from './wrapHtml'
 import type { PdfPrintFormat } from './wrapHtml'
 import { withPrivateTempDir } from '../privateTemp'
-import { assertSafeArtifactId, pdfPath } from '../store'
+import { artifactByteRef, assertSafeArtifactId, pdfPath } from '../store'
 import {
   createDeadlineQueue,
   resolveExportTimeoutMs,
@@ -540,12 +540,12 @@ function generatePdf(html: string, pdfFileAbs: string, opts?: { preferCssPageSiz
  * All generation is serialized through a module-level queue so concurrent
  * calls do not race on the single hidden BrowserWindow.
  *
- * @returns `{ pdfFile }` where pdfFile is the path relative to dataRoot
- *          (e.g. `artifacts/art_xxx.pdf`), matching the convention used by
- *          image artifact `path` fields.
+ * @returns `{ pdfFile }` where pdfFile is the dataRoot-relative REF of the PDF
+ *          (e.g. `sessions/20260805/143052/.artifacts/art_xxx.pdf`), i.e. the
+ *          `artifactByteRef` form every stored ref uses.
  */
 export async function ensurePdfGenerated(
-  doc: { id: string; markdown: string; pdfFile?: string | null },
+  doc: { id: string; markdown: string; pdfFile?: string | null; sessionId?: string },
   _opts?: Record<string, unknown>,
 ): Promise<{ pdfFile: string; timing?: WorkAccounting }> {
   assertSafeArtifactId(doc.id)
@@ -553,18 +553,14 @@ export async function ensurePdfGenerated(
   const newHash = hashMarkdown(doc.markdown)
 
   // Idempotency: check if cached PDF exists and hash matches
-  const pdfFileAbs = pdfPath(doc.id)
+  const pdfFileAbs = pdfPath(doc.id, doc.sessionId)
+  const pdfFileRef = artifactByteRef(doc.id, `${doc.id}.pdf`, doc.sessionId)
   if (existsSync(pdfFileAbs)) {
     // Check hash cache file alongside the PDF
     const hashFile = `${pdfFileAbs}.mdhash`
     try {
       const oldHash = readFileSync(hashFile, 'utf-8').trim()
-      if (oldHash === newHash) {
-        // pdfFile path relative to dataRoot — same convention as image artifact
-        // `path` field. pdfPath returns `<dataRoot>/artifacts/<id>.pdf`, so
-        // relative path is `artifacts/<id>.pdf`.
-        return { pdfFile: `artifacts/${doc.id}.pdf` }
-      }
+      if (oldHash === newHash) return { pdfFile: pdfFileRef }
     } catch {
       // hash file missing or unreadable — regenerate
     }
@@ -572,6 +568,10 @@ export async function ensurePdfGenerated(
 
   // Convert markdown to HTML
   const html = mdToHtml(doc.markdown)
+
+  // The bytes dir only appears once something is written into it; the hash/PDF writes below are
+  // not `writeFileAtomicSync`, so create it here rather than let a fresh session fail the export.
+  mkdirSync(dirname(pdfFileAbs), { recursive: true })
 
   // Generate PDF (serialized) — markdown artifacts are documents: portrait + text margins
   const timing = await generatePdf(html, pdfFileAbs, { format: 'doc' })
@@ -582,7 +582,7 @@ export async function ensurePdfGenerated(
   // Invalidate the other generator's hash (html renders a different PDF)
   tryUnlinkSync(`${pdfFileAbs}.htmlhash`)
 
-  return { pdfFile: `artifacts/${doc.id}.pdf`, timing }
+  return { pdfFile: pdfFileRef, timing }
 }
 
 /**
@@ -596,7 +596,7 @@ export async function ensurePdfGenerated(
  * All generation is serialized through the same module-level queue.
  */
 export async function ensureHtmlPdfGenerated(
-  doc: { id: string; html: string; pdfFile?: string | null },
+  doc: { id: string; html: string; pdfFile?: string | null; sessionId?: string },
   opts?: { preferCssPageSize?: boolean; format?: PdfPrintFormat },
 ): Promise<{ pdfFile: string; timing?: WorkAccounting }> {
   assertSafeArtifactId(doc.id)
@@ -604,21 +604,21 @@ export async function ensureHtmlPdfGenerated(
   const newHash = htmlPdfCacheKey(doc.html, opts?.format, HTML_PDF_PIPELINE_VERSION)
   const wrappedForHash = wrapHtmlDocument(doc.html, { format: opts?.format })
 
-  const pdfFileAbs = pdfPath(doc.id)
+  const pdfFileAbs = pdfPath(doc.id, doc.sessionId)
+  const pdfFileRef = artifactByteRef(doc.id, `${doc.id}.pdf`, doc.sessionId)
   if (existsSync(pdfFileAbs)) {
     // Separate hash file from markdown generator (.mdhash) to avoid cross-format
     // cache hits when the same artifact id flips between pdf/html formats
     const hashFile = `${pdfFileAbs}.htmlhash`
     try {
       const oldHash = readFileSync(hashFile, 'utf-8').trim()
-      if (oldHash === newHash) {
-        return { pdfFile: `artifacts/${doc.id}.pdf` }
-      }
+      if (oldHash === newHash) return { pdfFile: pdfFileRef }
     } catch {
       // hash file missing or unreadable — regenerate
     }
   }
 
+  mkdirSync(dirname(pdfFileAbs), { recursive: true })
   // Generate PDF directly from HTML (no mdToHtml) — wrapped at generatePdf choke point; hash above is of wrapped output
   const timing = await generatePdf(wrappedForHash, pdfFileAbs, { preferCssPageSize: opts?.preferCssPageSize, format: opts?.format })
 
@@ -628,5 +628,5 @@ export async function ensureHtmlPdfGenerated(
   // Invalidate the other generator's hash (html renders a different PDF)
   tryUnlinkSync(`${pdfFileAbs}.mdhash`)
 
-  return { pdfFile: `artifacts/${doc.id}.pdf`, timing }
+  return { pdfFile: pdfFileRef, timing }
 }

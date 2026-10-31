@@ -166,8 +166,7 @@ const workspaceRootBasename = evalFn('workspaceRootBasename')
 }
 
 // ── D2) #192: the panel must NOT require a session row ─────────────────────
-// A slides project now lives at `library/slides/<projectId>` and outlives its
-// session; `WorkspacePanel` may be mounted for a root whose session row is gone
+// `WorkspacePanel` may be mounted for a root whose session row is gone
 // (or never existed). The old code did `store.sessions.find(...)` unconditionally
 // and rendered `undefined` mirrors — acceptable — but the effects were gated on
 // `if (!sessionId) return`, so a detached panel never hydrated and never mirrored.

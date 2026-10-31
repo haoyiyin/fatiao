@@ -13,7 +13,7 @@
  * 覆盖：
  *   ① 空 dataRoot（什么文件都没有）⇒ 七路全空数组，**不抛**。
  *   ② dataRoot 传空串 ⇒ 需要磁盘的四路直接空，不抛。
- *   ③ 真会话索引 + 真产物索引 ⇒ sessions/artifacts 被读出来，且 session.artifactCount
+ *   ③ 真会话索引 + 真产物索引 ⇒ sessions/library 被读出来，且 session.artifactCount
  *      是按 sessionId 真统计出来的。
  *   ④ 真插件目录 + 真技能目录 ⇒ plugins/skills 读出来（enabled 透传）。
  *   ⑤ 「动态」记录（真 activity/usage.ts）⇒ records 读出来（kind/计数/sessionTitle）。

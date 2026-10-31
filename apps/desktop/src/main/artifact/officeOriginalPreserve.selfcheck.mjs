@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * officeOriginalPreserve.selfcheck.mjs — 2026-10-01 decision: KEEP the original of an imported Office
- * file (a copy under `<dataRoot>/artifacts/<id>.orig.<ext>`) so a later PDF export can re-render it
+ * file (a copy under `<session dir>/.artifacts/<id>.orig.<ext>`) so a later PDF export can re-render it
  * with the engine, and NON-Office imports stay exactly as they were.
  *
  * run: node --import tsx apps/desktop/src/main/artifact/officeOriginalPreserve.selfcheck.mjs
@@ -22,7 +22,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import JSZip from 'jszip'
 
@@ -51,6 +51,8 @@ setSessionsDataRoot(dataRoot)
 
 const sessionId = 'sess-keep-orig-' + Date.now()
 const sessionCwd = ensureSessionDir(sessionId).absolutePath
+/** #214: id-named bytes live in the owner session's `.artifacts/`, not in a store-level dir. */
+const bytesDir = join(sessionCwd, '.artifacts')
 
 /** Minimal but REAL OOXML package (parseDoc accepts it). */
 async function writeMinimalDocx(abs, text) {
@@ -96,15 +98,12 @@ try {
   const doc = await loadArtifact(meta.id)
   ok(doc && typeof doc.originalRef === 'string' && doc.originalRef.length > 0, `the card records originalRef (${doc?.originalRef})`)
   ok(
-    doc.originalRef === originalRefFor(meta.id, '.docx') && doc.originalRef === `library/${meta.id}.orig.docx`,
-    `the ref follows the library/<id>.orig.<ext> convention (${doc.originalRef})`,
+    doc.originalRef === originalRefFor(meta.id, '.docx', sessionId) &&
+      doc.originalRef === `${relative(dataRoot, bytesDir).replace(/\\/g, '/')}/${meta.id}.orig.docx`,
+    `the ref follows the <session dir>/.artifacts/<id>.orig.<ext> convention (${doc.originalRef})`,
   )
-  // #192 left `originalRef` (and the copy's destination) on the stored
-  // `artifacts/<id>.orig.<ext>` convention; this file therefore still reads
-  // `dataRoot/<originalRef>` — #192 moved the store to `library/`, so the ref reads
-  // `library/<id>.orig.<ext>` and must be the ONE durable home (no `artifacts/` leftover).
   const copyAbs = join(dataRoot, doc.originalRef)
-  ok(existsSync(copyAbs), `the preserved copy exists under the store directory (${doc.originalRef})`)
+  ok(existsSync(copyAbs), 'the preserved copy exists under <session dir>/.artifacts')
   ok(readFileSync(copyAbs).equals(sourceBytes), 'the copy bytes are identical to the imported source')
   if (process.platform !== 'win32') {
     ok((statSync(copyAbs).mode & 0o777) === 0o600, `the copy is 0600 (got ${(statSync(copyAbs).mode & 0o777).toString(8)})`)
@@ -112,7 +111,7 @@ try {
     console.log('SKIP the copy-mode assertion on Windows (mode is not meaningful there)')
   }
 
-  const officeOrigAfter = origFilesIn(join(dataRoot, 'library'))
+  const officeOrigAfter = origFilesIn(bytesDir)
   ok(officeOrigAfter.length === 1, `exactly one preserved copy for this import (${officeOrigAfter.join(',')})`)
 
   // ── (b) NON-Office import: behaviour unchanged (no copy, no ref, source untouched) ──────────────
@@ -124,7 +123,7 @@ try {
   const mdDoc = await loadArtifact(mdMeta.id)
   ok(mdDoc && mdDoc.originalRef === undefined, `a .md card carries NO originalRef (got ${String(mdDoc?.originalRef)})`)
   ok(existsSync(mdPath), 'the .md source is left where it was')
-  ok(origFilesIn(join(dataRoot, 'library')).length === officeOrigAfter.length, 'a non-Office import writes no preserved copy')
+  ok(origFilesIn(bytesDir).length === officeOrigAfter.length, 'a non-Office import writes no preserved copy')
 
   const txtPath = join(sessionCwd, 'notes.txt')
   writeFileSync(txtPath, 'plain text')
@@ -146,8 +145,9 @@ try {
   }
   const parsedLegacy = ArtifactDocument.safeParse(legacyJson)
   ok(parsedLegacy.success && parsedLegacy.data.originalRef === undefined, 'an OLD card without originalRef still parses (field optional)')
-  const legacyWith = ArtifactDocument.parse({ ...legacyJson, id: 'art_legacy_with_orig', originalRef: 'artifacts/art_legacy_with_orig.orig.docx' })
-  ok(legacyWith.originalRef === 'artifacts/art_legacy_with_orig.orig.docx', 'the schema does not strip originalRef')
+  const legacyRef = `${relative(dataRoot, bytesDir).replace(/\\/g, '/')}/art_legacy_with_orig.orig.docx`
+  const legacyWith = ArtifactDocument.parse({ ...legacyJson, id: 'art_legacy_with_orig', originalRef: legacyRef })
+  ok(legacyWith.originalRef === legacyRef, 'the schema does not strip originalRef')
 
   // round-trip through the real store: save → load keeps the field
   await saveArtifact({ ...legacyWith, updatedAt: 2 })

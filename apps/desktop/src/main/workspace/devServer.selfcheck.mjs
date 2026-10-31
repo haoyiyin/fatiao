@@ -480,76 +480,34 @@ function emitLocal(child, port) {
   eq('r6', srv.getState().status, 'stopped')
 }
 
-// ── Rule 7: stopAll over registry (RE-KEYED by root — #192) ──────────────────
+// ── Rule 7: stopAll over registry ───────────────────────────────────────────
   rule('r7')
 {
   const h = harness()
   const reg = new WorkspaceRegistry(() => h.deps)
-  // #192: the key is the ABSOLUTE ROOT alone. `sessA` and `sessB` both opening
-  // `/a` now share ONE server (the second getOrCreate returns the first), and a
-  // no-session open (`ownerSessionId` undefined) is legal.
-  const s1 = reg.getOrCreate('/a', undefined, 'sessA')
-  const s2 = reg.getOrCreate('/b', undefined, 'sessA')
-  const s3 = reg.getOrCreate('/a') // same root, NO session → dedupes to s1
-  eq('r7', reg.size, 2)
-  eq('r7', s3 === s1, true)
-  eq('r7', reg.get('/a') === s1, true)
-  eq('r7', reg.get('/a', 'sessB') === s1, true) // legacy 2-arg form: session arg ignored
-  eq('r7', new WorkspaceRegistry(() => h.deps).get('/a'), undefined)
+  const s1 = reg.getOrCreate('sessA', '/a')
+  const s2 = reg.getOrCreate('sessA', '/b')
+  const s3 = reg.getOrCreate('sessB', '/a')
+  eq('r7', reg.size, 3)
+  eq('r7', reg.get('sessA', '/a') === s1, true)
+  eq('r7', new WorkspaceRegistry(() => h.deps).get('sessA', '/a'), undefined)
   const p1 = s1.start('/a')
   const p2 = s2.start('/b')
+  const p3 = s3.start('/a')
   await flush()
   emitLocal(h.spawns[0].child, 5173)
   emitLocal(h.spawns[1].child, 5174)
-  await Promise.all([p1, p2])
+  emitLocal(h.spawns[2].child, 5175)
+  await Promise.all([p1, p2, p3])
   const stopAllP = reg.stopAll()
   await flush()
   h.clock.advance(STOP_GRACE_MS) // each server escalates to SIGKILL → its stop() resolves
   await stopAllP
   eq('r7', reg.size, 0)
   eq('r7', reg.getAll().length, 0)
-  eq('r7', h.kills.filter((k) => k.signal === 'SIGTERM').length, 2)
-  eq('r7', reg.getAllRoots().length, 0)
-  // key format: the root alone, NUL-padded so it can never collide with a path.
-  eq('r7', registryKey('/a'), '\u0000/a')
-}
-
-// ── Rule 7b: stopForSession tears down ONLY the roots that session owns (#192) ──
-  rule('r7b')
-{
-  const h = harness()
-  const reg = new WorkspaceRegistry(() => h.deps)
-  const sMine = reg.getOrCreate('/mine', undefined, 'sessA')
-  const sOther = reg.getOrCreate('/other', undefined, 'sessB')
-  const sDetached = reg.getOrCreate('/detached') // Library-opened, no session
-  const p1 = sMine.start('/mine')
-  const p2 = sOther.start('/other')
-  const p3 = sDetached.start('/detached')
-  await flush()
-  emitLocal(h.spawns[0].child, 5173)
-  emitLocal(h.spawns[1].child, 5174)
-  emitLocal(h.spawns[2].child, 5175)
-  await Promise.all([p1, p2, p3])
-  const stopP = reg.stopForSession('sessA')
-  await flush()
-  h.clock.advance(STOP_GRACE_MS) // the dispose stop() needs its 5s grace on the virtual clock
-  const stopped = await stopP
-  eq('r7b', stopped.length, 1)
-  eq('r7b', stopped[0], '/mine')
-  eq('r7b', reg.get('/mine'), undefined)
-  eq('r7b', reg.get('/other') === sOther, true)
-  eq('r7b', reg.get('/detached') === sDetached, true)
-  // keepRoot survives a delete-teardown (session renamed into a project).
-  const p4 = reg.getOrCreate('/mine', undefined, 'sessA').start('/mine')
-  await flush()
-  emitLocal(h.spawns[3].child, 5176)
-  await p4
-  const stopP2 = reg.stopForSession('sessA', '/mine')
-  await flush()
-  h.clock.advance(STOP_GRACE_MS)
-  const stopped2 = await stopP2
-  eq('r7b', stopped2.length, 0)
-  eq('r7b', reg.get('/mine') !== undefined, true)
+  eq('r7', h.kills.filter((k) => k.signal === 'SIGTERM').length, 3)
+  // key format
+  eq('r7', registryKey('sessA', '/a'), 'sessA\u0000/a')
 }
 
 // ── Rule 8: four terminal exit paths each kill at most once ─────────────────

@@ -6,6 +6,7 @@ import { parseXlsxFirstSheet, sanitizeOfficeHtml } from './officeHtmlSanitize'
 import { convertWithEngine, type ConverterRequest, type EngineOutcome } from './officeEngine'
 import { withPrivateTempDir } from './privateTemp'
 import { copyFileAtomicSync } from './writeAtomic'
+import { artifactByteRef } from './store'
 import { isLegacyOfficeExt, legacyNeedsEngineMessage, withNormalizedOoxml } from './legacyConvert'
 
 // xlsx preview is a bare table with no typography, so it rendered in the card's default while doc/deck
@@ -39,7 +40,12 @@ function mimeForExt(ext: string): string | null {
 }
 
 // ponytail: single writer for deck media sidecars — re-opens zip (entries not carried from parseDeck), content-addressed + idempotent; failure non-fatal (placeholder fallback). Upgrade to carry entries when parseDeck/ingestOffice return them.
-export async function persistDeckMedia(artifactId: string, abs: string, signal?: AbortSignal): Promise<number> {
+export async function persistDeckMedia(
+  artifactId: string,
+  abs: string,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<number> {
   signal?.throwIfAborted?.()
   if (extname(abs).toLowerCase() !== '.pptx') return 0
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
@@ -54,7 +60,7 @@ export async function persistDeckMedia(artifactId: string, abs: string, signal?:
     signal?.throwIfAborted?.()
     if (entries.length === 0) return 0
     const { writeMediaFiles } = await import('./pptxMedia')
-    return await writeMediaFiles(artifactId, entries)
+    return await writeMediaFiles(artifactId, entries, sessionId)
   } catch (e) {
     if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e as Error
     try { console.warn('[artifact] persistDeckMedia non-fatal:', e instanceof Error ? e.message : String(e)) } catch {}
@@ -397,24 +403,28 @@ export function fidelityPdfEnabled(env: NodeJS.ProcessEnv = process.env): boolea
   return env[FIDELITY_PDF_ENV] === '1'
 }
 
-/** dataRoot-relative path of an artifact's fidelity PDF (#192: under `library/`, like every durable product). */
-export function fidelityPdfRefFor(artifactId: string): string {
-  return `library/${artifactId}.fidelity.pdf`
+/**
+ * dataRoot-relative REF of an artifact's fidelity PDF — one id-named byte file inside the OWNER
+ * session's `.artifacts/` (same form as `content.previewRef`): `sessions/<rel>/.artifacts/<id>.fidelity.pdf`.
+ */
+export function fidelityPdfRefFor(artifactId: string, sessionId: string): string {
+  return artifactByteRef(artifactId, `${artifactId}.fidelity.pdf`, sessionId)
 }
 
-// ── ①b the import-side PRESERVED ORIGINAL: bytes under artifacts/, never the session path ────────
+// ── ①b the import-side PRESERVED ORIGINAL: one id-named byte file in the session's `.artifacts/` ──
 
 /**
- * dataRoot-relative path of an artifact's PRESERVED ORIGINAL — the imported Office file's bytes kept
- * for the engine PDF road. Same `artifacts/` convention as `fidelityPdfRefFor`, so it inherits the
- * existing delete/cleanup habits of that directory. `<id>.orig.docx` reads as one suffix unit (the
- * stored `ext` already carries its dot), not the doubled `.orig..docx` a literal `orig.<ext>` gives.
+ * dataRoot-relative REF of an artifact's PRESERVED ORIGINAL — the imported Office file's bytes kept
+ * for the engine PDF road. Same form as `fidelityPdfRefFor` (the owner session's `.artifacts/`), so
+ * it inherits the existing delete/cleanup habits of that directory. `<id>.orig.docx` reads as one
+ * suffix unit (the stored `ext` already carries its dot), not the doubled `.orig..docx` a literal
+ * `orig.<ext>` gives.
  */
-export function originalRefFor(artifactId: string, ext: string): string {
+export function originalRefFor(artifactId: string, ext: string, sessionId: string): string {
   // The ext comes from `extname(abs)` (always `.docx`-shaped), but an id/ext pair flowing into a path
-  // must never be able to climb out of the store; keep only a plain dotted suffix.
+  // must never be able to climb out of the bytes dir; keep only a plain dotted suffix.
   const safeExt = ext.toLowerCase().replace(/[^a-z0-9.]/g, '')
-  return `library/${artifactId}.orig${safeExt}`
+  return artifactByteRef(artifactId, `${artifactId}.orig${safeExt}`, sessionId)
 }
 
 export type PreserveOriginalOutcome =
@@ -428,9 +438,10 @@ export type PreserveOriginalOutcome =
  * WHY A COPY AND NOT A REFERENCE TO THE SESSION PATH:
  *   • the session cwd is the user's scratch space — they may rename/move/delete the file, or the
  *     session folder may be cleaned out; the export road must not silently lose fidelity because of that;
- *   • every other durable artifact product already lives dataRoot-relative under `artifacts/`
- *     (`previewRef`, `fidelityPdfRef`), so the export resolver has one jail to reason about instead of
- *     a second, weaker path (session-cwd-relative) that project sessions keep OUTSIDE dataRoot.
+ *   • every other durable artifact product is an id-named byte file in the owner session's
+ *     `.artifacts/` (`previewRef`, `fidelityPdfRef`), i.e. still dataRoot-relative, so the export
+ *     resolver has one jail to reason about instead of a second, weaker path (session-cwd-relative)
+ *     that project sessions keep OUTSIDE dataRoot.
  * The copy is written with the same atomic 0600 writer the other user-visible products use, so a crash
  * can never leave a half-copied "original" that the engine would then render as a corrupt PDF.
  *
@@ -441,9 +452,10 @@ export function preserveOriginalFile(opts: {
   abs: string
   ext: string
   artifactId: string
+  sessionId: string
   dataRoot: string
 }): PreserveOriginalOutcome {
-  const ref = originalRefFor(opts.artifactId, opts.ext)
+  const ref = originalRefFor(opts.artifactId, opts.ext, opts.sessionId)
   try {
     const out = join(opts.dataRoot, ref)
     mkdirSync(dirname(out), { recursive: true })
@@ -463,10 +475,10 @@ export type FidelityPdfOutcome =
   | { ok: false; code: FatiaoErrorCode; message: string }
 
 /**
- * Import-time bypass: render the ORIGINAL file to `<dataRoot>/artifacts/<id>.fidelity.pdf` while the
- * original is still on disk, so the card can carry a fidelity preview AND a later PDF export has the
- * engine's product. Since 2026-10-01 the importer also KEEPS the original (a copy under `artifacts/`,
- * `originalRef`) and no longer deletes the session-cwd source, so this bypass is now only about
+ * Import-time bypass: render the ORIGINAL file to `<session dir>/.artifacts/<id>.fidelity.pdf` while
+ * the original is still on disk, so the card can carry a fidelity preview AND a later PDF export has
+ * the engine's product. Since 2026-10-01 the importer also KEEPS the original (the `originalRef`
+ * byte file in the same dir) and no longer deletes the session-cwd source, so this bypass is only about
  * showing the render at import time — the export road can re-render from the preserved copy when the
  * bypass is off.
  *
@@ -478,6 +490,7 @@ export async function renderFidelityPdf(opts: {
   abs: string
   ext: OfficeExt
   artifactId: string
+  sessionId: string
   dataRoot: string
   signal?: AbortSignal
   engineRoot?: string
@@ -485,7 +498,7 @@ export async function renderFidelityPdf(opts: {
   probeFrom?: string
   timeoutMs?: number
 }): Promise<FidelityPdfOutcome> {
-  const ref = fidelityPdfRefFor(opts.artifactId)
+  const ref = fidelityPdfRefFor(opts.artifactId, opts.sessionId)
   let outPath: string
   try {
     outPath = join(opts.dataRoot, ref)
@@ -532,9 +545,9 @@ export type FidelityPdfExportDoc = {
   sourcePath?: string
   fidelityPdfRef?: string
   /**
-   * Preserved ORIGINAL copy (dataRoot-relative, written by `preserveOriginalFile` at import). This is
-   * the road a normal user hits: the fidelity bypass is off by default, so no `fidelityPdfRef` exists
-   * and the engine must re-render these bytes.
+   * Preserved ORIGINAL copy (dataRoot-relative REF, written by `preserveOriginalFile` at import). This
+   * is the road a normal user hits: the fidelity bypass is off by default, so no `fidelityPdfRef`
+   * exists and the engine must re-render these bytes.
    */
   originalRef?: string
 }
@@ -622,7 +635,7 @@ export type FidelityPdfBytes =
  * because it is the durable one (see `preserveOriginalFile` for why a copy, not the session path):
  *  ① the import bypass already rendered this file → reuse it (no engine cost). Only present when the
  *     opt-in `FATIAO_OFFICE_FIDELITY_PDF=1` bypass ran at import;
- *  ② the PRESERVED ORIGINAL COPY under `<dataRoot>/artifacts/` → render it now. This is the normal case
+ *  ② the PRESERVED ORIGINAL COPY (dataRoot-relative `originalRef`) → render it now. This is the normal case
  *     (branch ① is off by default) and works even after the user deletes the file from their cwd;
  *  ③ the session-cwd source, if it is still there (the importer no longer deletes it, but the user may
  *     have cleared it) → render it too.

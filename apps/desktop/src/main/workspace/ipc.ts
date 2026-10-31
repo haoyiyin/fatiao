@@ -29,7 +29,7 @@
 
 import { app, ipcMain, BrowserWindow, dialog } from 'electron'
 import { existsSync, statSync } from 'fs'
-import { basename, resolve } from 'path'
+import { basename, resolve, sep } from 'path'
 import { z } from 'zod'
 import { isTrustedSender } from '../agentIpc'
 import { browserViewHost } from '../browser/browserViewHost'
@@ -52,7 +52,7 @@ import {
   type Result,
   type WorkspaceState,
 } from './protocol'
-import { decideOpen, jailAgainstRoots, slideRouteUrl } from './openRouting'
+import { decideOpen, slideRouteUrl } from './openRouting'
 import { openProjectTab, sameUrl } from './openTab'
 import { completeNavigateUrl } from '../browser/completeNavigateUrl'
 import { isWorkspacePresenterUrl } from './presenterPopup'
@@ -158,10 +158,8 @@ function pushExportState(key: string, state: WorkspaceExportState): void {
   void wc.executeJavaScript(buildWorkspaceExportStateScript(state)).catch(() => undefined)
 }
 
-function keyOf(root: string): string {
-  // #192: the registry / tab keys are the ABSOLUTE PROJECT ROOT alone — a
-  // Library-opened project has no session, and two sessions can share one root.
-  return registryKey(root)
+function keyOf(sessionId: string, root: string): string {
+  return registryKey(sessionId, root)
 }
 
 function sendState(state: WorkspaceState): void {
@@ -173,10 +171,14 @@ function sendState(state: WorkspaceState): void {
 
 /** Build the renderer-facing state for a root, decorating the dev-server state
  *  with the tab id this module owns (the dev server itself knows no tab). */
-function stateFor(root: string, server: WorkspaceDevServer | undefined): WorkspaceState | null {
+function stateFor(
+  sessionId: string,
+  root: string,
+  server: WorkspaceDevServer | undefined,
+): WorkspaceState | null {
   const base = server?.getState()
   if (!base) return null
-  const tabId = tabByKey.get(keyOf(root))
+  const tabId = tabByKey.get(keyOf(sessionId, root))
   return { ...base, ...(tabId ? { tabId } : {}) }
 }
 
@@ -187,32 +189,19 @@ function stateFor(root: string, server: WorkspaceDevServer | undefined): Workspa
  * carrying the editor-chrome mask — instead of spawning a second render of their own.
  */
 export function getWorkspaceWebContents(
-  rootOrSessionId: string,
-  legacyRoot?: string,
+  sessionId: string,
+  root: string,
 ): ReturnType<typeof getWebContents> {
-  // LEGACY SIGNATURE COMPAT (#192): callers may still pass `(sessionId, root)`;
-  // the session argument no longer participates in the key — when a second
-  // argument is present it is the real root and the first is ignored.
-  const root = legacyRoot ?? rootOrSessionId
-  const tabId = tabByKey.get(keyOf(root))
+  const tabId = tabByKey.get(keyOf(sessionId, root))
   if (!tabId) return null
   return getWebContents(tabId)
 }
 
-// ── Jail (session cwd OR the library root) ──────────────────────────────────
+// ── Jail (session cwd) ───────────────────────────────────────────────────────
 /** dataRoot source: same as `artifact/ipc.ts`
  *  (`process.env['FATIAO_DATA_ROOT']`, set once in `main/index.ts`). */
 function currentDataRoot(): string {
   return process.env['FATIAO_DATA_ROOT'] ?? ''
-}
-
-/**
- * #192: the library root (`dataRoot/library`) — where slides projects live after
- * the migration (`library/slides/<projectId>`). Exported for the tests of the
- * multi-root jail contract; `''` when the data root is not initialized.
- */
-export function libraryRootOf(dataRoot: string): string {
-  return dataRoot ? resolve(dataRoot, 'library') : ''
 }
 
 function sessionCwdOf(sessionId: string): string {
@@ -235,18 +224,20 @@ function defaultExportDir(): string {
 }
 
 /**
- * Confine a renderer-supplied path to the workspace roots. #192: the candidate
- * list is `[sessionCwd (when a sessionId was supplied), libraryRoot]`; the
- * resolved path must live under the FIRST root that contains it. A path under
- * neither is rejected with the SAME error surface as before (an escape message +
- * `E_WORKSPACE_NOT_A_PROJECT` at the caller), so a jail-breach looks identical
- * to the user. The pure decision lives in `openRouting.jailAgainstRoots`.
+ * Confine a renderer-supplied path to the session cwd. Reuses the exact policy
+ * of `main/tools/browserTools.ts:jailPath` (reject `..`-style segments, then
+ * require the resolved abs to be cwd or below it). Throws on escape.
  */
-function jailPath(cwd: string | null, userPath: string): string {
-  const dr = currentDataRoot()
-  const decision = jailAgainstRoots(userPath, [cwd, libraryRootOf(dr)], resolve)
-  if (decision.kind === 'escape') throw new Error(decision.message)
-  return decision.abs
+function jailPath(cwd: string, userPath: string): string {
+  if (userPath.split(/[\\/]/).some((seg) => /^\.{1,2}[ .]*$/.test(seg))) {
+    throw new Error(`Path escapes session cwd: ${userPath}`)
+  }
+  const abs = resolve(cwd, userPath)
+  const normCwd = resolve(cwd)
+  if (abs !== normCwd && !abs.startsWith(normCwd + sep)) {
+    throw new Error(`Path escapes session cwd: ${userPath}`)
+  }
+  return abs
 }
 
 function isDirSync(p: string): boolean {
@@ -282,12 +273,12 @@ function installWorkspacePresenterHandler(
  * Attached once per tab; failures are cosmetic and swallowed. Also installs the
  * C5 presenter popup handler (once, via titlePinnedTabs).
  */
-function pinWorkspaceTabTitle(tabId: string, root: string): void {
+function pinWorkspaceTabTitle(tabId: string, sessionId: string, root: string): void {
   const wc = getWebContents(tabId)
   if (!wc || titlePinnedTabs.has(tabId)) return
   titlePinnedTabs.add(tabId)
   installWorkspacePresenterHandler(tabId, wc)
-  const key = keyOf(root)
+  const key = keyOf(sessionId, root)
   const apply = (): void => {
     void wc.executeJavaScript(buildWorkspaceTitleScript()).catch(() => undefined)
     // Seed the editor language + theme from the app appearance (and install the
@@ -316,7 +307,7 @@ function pinWorkspaceTabTitle(tabId: string, root: string): void {
     if (!message.startsWith(FATIAO_EXPORT_CONSOLE_PREFIX)) return
     const format = message.slice(FATIAO_EXPORT_CONSOLE_PREFIX.length).trim()
     if (format !== 'pdf' && format !== 'pptx') return
-    void handlePageExportRequest(root, format)
+    void handlePageExportRequest(sessionId, root, format)
   }
   ;(wc as unknown as { on: (n: string, f: (...a: unknown[]) => void) => void }).on('console-message', onConsole)
   if (!wc.isLoading()) apply()
@@ -328,26 +319,26 @@ function pinWorkspaceTabTitle(tabId: string, root: string): void {
  * buttons. `exportStarted` flips the renderer's loading state first.
  */
 async function handlePageExportRequest(
+  sessionId: string,
   root: string,
   format: 'pdf' | 'pptx',
 ): Promise<void> {
   const win = getMainWindow?.()
-  const key = keyOf(root)
+  const key = keyOf(sessionId, root)
   const wasReady = exportStateByKey.get(key) === 'ready'
-  const ownerSessionId = workspaceRegistry.get(root)?.getState().sessionId ?? ''
   if (win && !win.isDestroyed()) {
-    win.webContents.send(WORKSPACE_EXPORT_STARTED_CHANNEL, { sessionId: ownerSessionId, root, format })
+    win.webContents.send(WORKSPACE_EXPORT_STARTED_CHANNEL, { sessionId, root, format })
   }
   pushExportState(key, 'busy')
   let result: Result<WorkspaceExportValue>
   try {
-    result = await performWorkspaceExport(workspaceRegistry.get(root)?.getState().sessionId ?? '', root, format)
+    result = await performWorkspaceExport(sessionId, root, format)
   } catch (err) {
     result = failure(err instanceof Error ? err.message : String(err))
   }
   pushExportState(key, wasReady ? 'ready' : 'off')
   if (win && !win.isDestroyed()) {
-    win.webContents.send(WORKSPACE_EXPORT_RESULT_CHANNEL, { sessionId: ownerSessionId, root, format, ...result })
+    win.webContents.send(WORKSPACE_EXPORT_RESULT_CHANNEL, { sessionId, root, format, ...result })
   }
 }
 
@@ -416,24 +407,11 @@ export async function openWorkspace(
   path: string,
   opts: OpenWorkspaceOpts = {},
 ): Promise<Result<WorkspaceState>> {
-  // #192: `sessionId` is an OPTIONAL HINT. A slides project now lives at
-  // `library/slides/<projectId>` and outlives its session, so opening must not
-  // require a session row: `sessionCwdOf` may fail (no session / no data root)
-  // and the jail then confines against the library root alone. Never create a
-  // session folder as a side effect of opening a workspace.
-  let sessionCwd: string | null = null
-  try {
-    sessionCwd = sessionId ? sessionCwdOf(sessionId) : null
-  } catch {
-    sessionCwd = null
-  }
-
   // (1) jail — the caller for L4 passes an already-jailed path, but the IPC
-  //     entry must jail too (renderer-supplied paths are untrusted). Candidates:
-  //     the session cwd (when resolvable) + the library root.
+  //     entry must jail too (renderer-supplied paths are untrusted).
   let jailAbs: string
   try {
-    jailAbs = jailPath(sessionCwd, path)
+    jailAbs = jailPath(sessionCwdOf(sessionId), path)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     return failure(message, WorkspaceErrorCode.NOT_A_PROJECT)
@@ -456,7 +434,7 @@ export async function openWorkspace(
   }
 
   const root = decision.root
-  const key = keyOf(root)
+  const key = keyOf(sessionId, root)
 
   // (2b) upgrade a pre-rebrand project whose bundled getting-started deck is
   //      still the vendor's. Best-effort and strictly gated (see
@@ -544,9 +522,9 @@ export async function openWorkspace(
   // `openWorkspace` also works when called by L4 before `registerWorkspaceIpc`
   // (the registry returns an existing server early, so this is cheap).
   const server = workspaceRegistry.getOrCreate(
+    sessionId,
     root,
     defaultDevServerDeps(opts.startTimeoutMs ? { startTimeoutMs: opts.startTimeoutMs } : {}),
-    sessionId,
   )
   sendState({ sessionId, root, status: 'starting', restarts: 0, ...(tabByKey.get(key) ? { tabId: tabByKey.get(key) as string } : {}) })
 
@@ -599,7 +577,7 @@ export async function openWorkspace(
   }
   const tabId = plan.tabId
   if (tabId !== existingTabId) tabByKey.set(key, tabId)
-  pinWorkspaceTabTitle(tabId, root)
+  pinWorkspaceTabTitle(tabId, sessionId, root)
   // Record what the tab ACTUALLY landed on (Electron/the dev server may append a
   // trailing slash) so the `ready` push below is not seen as a change.
   urlByKey.set(key, getWebContents(tabId)?.getURL() || url)
@@ -640,17 +618,11 @@ export async function openWorkspace(
   return success(state)
 }
 
-/** Stop the dev server + drop the tab for one project. #192: no session required. */
+/** Stop the dev server + drop the tab for one project. */
 async function closeWorkspace(sessionId: string, path: string): Promise<Result<undefined>> {
-  let sessionCwd: string | null = null
-  try {
-    sessionCwd = sessionId ? sessionCwdOf(sessionId) : null
-  } catch {
-    sessionCwd = null
-  }
   let jailAbs: string
   try {
-    jailAbs = jailPath(sessionCwd, path)
+    jailAbs = jailPath(sessionCwdOf(sessionId), path)
   } catch (err) {
     return failure(err instanceof Error ? err.message : String(err), WorkspaceErrorCode.NOT_A_PROJECT)
   }
@@ -658,7 +630,7 @@ async function closeWorkspace(sessionId: string, path: string): Promise<Result<u
   // Closing is best-effort on a path that may no longer resolve to a project:
   // fall back to the jailed path's own project walk result.
   const root = decision.kind === 'workspace' ? decision.root : jailAbs
-  const key = keyOf(root)
+  const key = keyOf(sessionId, root)
 
   const tabId = tabByKey.get(key)
   if (tabId) {
@@ -673,7 +645,7 @@ async function closeWorkspace(sessionId: string, path: string): Promise<Result<u
     unsubByKey.delete(key)
   }
   exportStateByKey.delete(key)
-  await workspaceRegistry.stop(root)
+  await workspaceRegistry.stop(sessionId, root)
   const stopped: WorkspaceState = {
     sessionId,
     root,
@@ -695,17 +667,14 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
   // Quit cleanup lives in L2's registry; this is its single wiring point.
   registerWorkspaceQuitCleanup(app)
 
-  // #192: sessionId is an OPTIONAL HINT on every channel — a Library-opened
-  // project has no session row. Zod accepts a missing (undefined) sessionId but
-  // still rejects a non-string.
-  const ProbeParams = z.object({ sessionId: z.string().min(1).optional() })
+  const ProbeParams = z.object({ sessionId: z.string().min(1) })
   const OpenParams = z.object({
-    sessionId: z.string().min(1).optional(),
+    sessionId: z.string().min(1),
     path: z.string().min(1),
     focus: z.boolean().optional(),
   })
   const CloseParams = z.object({
-    sessionId: z.string().min(1).optional(),
+    sessionId: z.string().min(1),
     path: z.string().min(1),
   })
   const SetLocaleParams = z.object({
@@ -733,7 +702,7 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
     try {
       const parsed = OpenParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-      return await openWorkspace(parsed.data.sessionId ?? '', parsed.data.path, { focus: parsed.data.focus })
+      return await openWorkspace(parsed.data.sessionId, parsed.data.path, { focus: parsed.data.focus })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -744,7 +713,7 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
     try {
       const parsed = CloseParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-      return await closeWorkspace(parsed.data.sessionId ?? '', parsed.data.path)
+      return await closeWorkspace(parsed.data.sessionId, parsed.data.path)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -769,29 +738,25 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
     try {
       const parsed = ProbeParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-      // #192: the registry is keyed by ROOT; the sessionId (when given) only
-      // narrows to the entries that session opened. No session → the first ready
-      // entry overall (a Library panel hydration with no session context).
-      const all = workspaceRegistry.getAll()
-      const wanted = parsed.data.sessionId
-      const roots = wanted ? all.filter((s) => s.sessionId === wanted) : all
+      const roots = workspaceRegistry
+        .getAll()
+        .filter((s) => s.sessionId === parsed.data.sessionId)
       if (roots.length === 0) return success(null)
       // Prefer the ready/running entry for this session.
       const chosen = roots.find((s) => s.status === 'ready') ?? roots[0]
-      const server = workspaceRegistry.get(chosen.root)
-      return success(stateFor(chosen.root, server))
+      const server = workspaceRegistry.get(chosen.sessionId, chosen.root)
+      return success(stateFor(chosen.sessionId, chosen.root, server))
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
 
   // ── workspace:export (Lane L6b) — the LIVE workspace page → pptx/pdf on disk ──
-  // Path policy mirrors the open/close handlers: jail the renderer-supplied root
-  // against [sessionCwd?, libraryRoot], then take the tab THIS module bound to
-  // that root (the key is the root alone since #192). No new artifact channel, no
-  // `shell.openPath` (L4's job) — we only write the file and report its abs path.
+  // Path policy mirrors the open/close handlers: jail the renderer-supplied root inside the
+  // session cwd, then take the tab THIS module bound to that (sessionId, root). No new artifact
+  // channel, no `shell.openPath` (L4's job) — we only write the file and report its abs path.
   const ExportParams = z.object({
-    sessionId: z.string().min(1).optional(),
+    sessionId: z.string().min(1),
     root: z.string().min(1),
     format: z.enum(['pptx', 'pdf']),
   })
@@ -801,7 +766,7 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
     try {
       const parsed = ExportParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-      return await performWorkspaceExport(parsed.data.sessionId ?? '', parsed.data.root, parsed.data.format)
+      return await performWorkspaceExport(parsed.data.sessionId, parsed.data.root, parsed.data.format)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -811,12 +776,9 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
 /**
  * The single export implementation, shared by the `workspace:export` IPC (renderer
  * toolbar) and the in-page menu bridge. Path policy mirrors the open/close
- * handlers: jail the caller-supplied root against [sessionCwd?, libraryRoot],
- * then take the tab THIS module bound to that root (the key is the root alone
- * since #192). No new artifact channel, no `shell.openPath` — we only write the
- * file and report its abs path. When no session is attached (Library-opened
- * project) the session-dir copy falls back to the library root's own directory,
- * which is still inside the app-owned disk root.
+ * handlers: jail the caller-supplied root inside the session cwd, then take the
+ * tab THIS module bound to that (sessionId, root). No new artifact channel, no
+ * `shell.openPath` — we only write the file and report its abs path.
  */
 async function performWorkspaceExport(
   sessionId: string,
@@ -826,22 +788,13 @@ async function performWorkspaceExport(
   let cwd: string
   let jailRoot: string
   try {
-    let sessionCwd: string | null = null
-    try {
-      sessionCwd = sessionId ? sessionCwdOf(sessionId) : null
-    } catch {
-      sessionCwd = null
-    }
-    jailRoot = jailPath(sessionCwd, root)
-    // The "session-dir copy" target: the session cwd when there is one, else the
-    // project root's own directory (a Library project is already under the
-    // app-owned data root, so writing next to it stays jailed).
-    cwd = sessionCwd ?? jailRoot
+    cwd = sessionCwdOf(sessionId)
+    jailRoot = jailPath(cwd, root)
   } catch (err) {
     return failure(err instanceof Error ? err.message : String(err))
   }
 
-  const tabId = tabByKey.get(keyOf(jailRoot))
+  const tabId = tabByKey.get(keyOf(sessionId, jailRoot))
   if (!tabId) return failure('This project has no open workspace tab to export.')
   const wc = getWebContents(tabId)
   if (!wc) return failure('The workspace tab is gone — reopen the project and try again.')
@@ -878,7 +831,6 @@ async function performWorkspaceExport(
       },
       writeFile: writeFileAtomicSync,
       postCard: async (abs) => {
-        if (!sessionId) return undefined
         const { importSessionCwdFileAsFileCard } = await import('../artifact/tools')
         const meta = await importSessionCwdFileAsFileCard({ absPath: abs, sessionCwd: cwd, sessionId })
         return meta?.id
