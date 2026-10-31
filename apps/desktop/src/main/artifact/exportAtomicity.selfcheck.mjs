@@ -140,7 +140,7 @@ try {
     updatedAt: 2,
     content: { format: 'document', markdown: 'hi' },
   })
-  const artifactsDir = join(root, 'artifacts')
+  const artifactsDir = join(root, 'library')
   const idx = JSON.parse(readFileSync(join(artifactsDir, 'index.json'), 'utf8')) // throws if truncated
   assert(Array.isArray(idx.items) && idx.items.some((i) => i.id === 'art_idx_1'), 'e index.json parses and holds the saved item')
   assert(tmpFiles(artifactsDir).length === 0, 'e index write leaves no tmp')

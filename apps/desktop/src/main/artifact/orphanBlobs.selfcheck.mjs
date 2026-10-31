@@ -1,21 +1,29 @@
 /**
- * QA-1029c #200 — a session delete must not leave an artifact blob with no index row.
+ * QA-1029c #200 — an artifact blob with no index row must not leak forever.
  * Run: node --import tsx apps/desktop/src/main/artifact/orphanBlobs.selfcheck.mjs
  *
  * Reported in the three-machine sweep: after deleting a session that held a corrupt
- * PDF upload, `artifacts/index.json` was empty and `artifacts/<id>.pdf` was still on
+ * PDF upload, the artifact index was empty and `<id>.pdf` was still on
  * disk — nothing pointed at it, so no UI path could ever delete it. The ingest copies
  * the bytes to `<id>.pdf` BEFORE the index row exists, so a delete racing that import
  * (or a crash between the two) produces exactly that shape.
  *
+ * #192 §0.4 changed WHERE the sweep runs: artifacts outlive their session, so
+ * `deleteSessionAssets` no longer sweeps (sweeping there would delete live blobs of
+ * sessions that were just deleted). The boot pass owns blob hygiene, and the
+ * post-delete pass stays available for callers that want it — asserted as an
+ * explicit call below, not as a side effect of a session delete.
+ *
  * Node only: temp dataRoot, no electron, no network.
  *
  * Negative controls (break this and the named check goes red):
- *  - drop the `sweepOrphanArtifactBlobs(60_000)` call from `deleteSessionAssets`  → A2/A3
  *  - sweep without reading the index (`live` empty)                              → B1/B2
  *  - drop the `startsWith('.')` skip                                             → C1
  *  - drop the `minAgeMs` grace window                                            → D1
  *  - drop the `index.json` skip                                                  → E1
+ *  - make the session delete touch blobs again                                   → A0b
+ *  - drop the boot sweep from `index.ts`                                          → F1
+ *  - make `deleteSessionAssets` sweep again                                      → F2
  */
 import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -39,7 +47,9 @@ function assert(cond, label) {
   }
 }
 
-const artDir = join(root, 'artifacts')
+// #192: the artifact store lives at <dataRoot>/library — resolved through the store
+// itself so this file never hardcodes the old directory name.
+const artDir = store.artifactStoreDir()
 mkdirSync(artDir, { recursive: true })
 const now = Date.now()
 
@@ -63,7 +73,7 @@ const sess = sessionStore.ensureSessionDir('sess_200_race', 'race delete')
 const liveId = await seedCard(sess.sessionId, 'live-card')
 writeFileSync(join(artDir, `${liveId}.pdf`), 'live pdf bytes')
 // The orphan: bytes copied by an import that never got its index row. Old enough
-// to be past the grace window the delete path uses.
+// to be past the grace window a post-delete sweep uses.
 const orphanId = store.genArtifactId()
 writeFileSync(join(artDir, `${orphanId}.pdf`), 'corrupt pdf')
 const old = new Date(now - 10 * 60_000)
@@ -71,8 +81,16 @@ const { utimesSync } = await import('node:fs')
 utimesSync(join(artDir, `${orphanId}.pdf`), old, old)
 
 assert(existsSync(join(artDir, `${orphanId}.pdf`)), 'A0 orphan blob exists before the delete')
-await store.deleteSessionAssets(sess.sessionId, sessionStore.deleteSessionDir(sess.sessionId, sess.relativeDir))
-assert(!existsSync(join(artDir, `${orphanId}.pdf`)), 'A2 the orphan blob is gone after the session delete')
+const delOut = await store.deleteSessionAssets(sess.sessionId, sessionStore.deleteSessionDir(sess.sessionId, sess.relativeDir))
+// #192 §0.4: the session delete leaves the artifact store completely alone — the
+// orphan survives it (blob hygiene is the boot sweep's job, see D/F).
+assert(delOut.removed === true && delOut.artifactsRemoved === 0, 'A0b the session delete removes the folder and nothing else')
+assert(existsSync(join(artDir, `${orphanId}.pdf`)), 'A0c the orphan blob survives the session delete (#192)')
+assert(existsSync(join(artDir, `${liveId}.json`)) && existsSync(join(artDir, `${liveId}.pdf`)), 'A0d the live card and its blob survive too (#192)')
+// The explicit sweep (what the boot path runs) is what removes the orphan.
+const swept = store.sweepOrphanArtifactBlobs(0)
+assert(swept === 1, `A1 the sweep removes exactly the orphan blob (got ${swept})`)
+assert(!existsSync(join(artDir, `${orphanId}.pdf`)), 'A2 the orphan blob is gone after the sweep')
 assert(
   !readdirSync(artDir).some((f) => f.startsWith(orphanId)),
   'A3 nothing for that id survives on disk (index was already empty)',
@@ -105,12 +123,32 @@ store.sweepOrphanArtifactBlobs(0)
 assert(existsSync(join(artDir, 'index.json')), 'E1 index.json survives a sweep')
 assert(store.listArtifactMeta().some((m) => m.id === keepId), 'E2 the index still resolves the live card')
 
+// ── H. #192: `library/files/` and `library/slides/` are NOT blobs ──
+// The store root also holds the session work trees and the slides projects. They
+// have no index row, so a sweep that only asked "is this id in the index?" would
+// recursively delete every session's output and every deck at boot.
+{
+  const workTree = join(artDir, 'files', 'sess_work', 'uploads', 'keep.png')
+  mkdirSync(join(artDir, 'files', 'sess_work', 'uploads'), { recursive: true })
+  writeFileSync(workTree, 'session output')
+  mkdirSync(join(artDir, 'slides', 'demo', 'slides'), { recursive: true })
+  writeFileSync(join(artDir, 'slides', 'demo', 'open-slide.config.ts'), 'export default {}')
+  const n = store.sweepOrphanArtifactBlobs(0)
+  assert(n === 0, `H1 the sweep never removes library/files or library/slides (removed ${n})`)
+  assert(existsSync(workTree), 'H2 the session work tree survives a sweep')
+  assert(existsSync(join(artDir, 'slides', 'demo', 'open-slide.config.ts')), 'H3 the slides project survives a sweep')
+  rmSync(join(artDir, 'files'), { recursive: true, force: true })
+  rmSync(join(artDir, 'slides'), { recursive: true, force: true })
+}
+
 // ── F. source guard: the boot pass and the delete path both call the sweep ──
 const fs = await import('node:fs')
 const indexSrc = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8')
 const storeSrc = fs.readFileSync(new URL('./store.ts', import.meta.url), 'utf8')
-assert(/setArtifactDataRoot\(dataRoot\)[\s\S]{0,400}?sweepOrphanArtifactBlobs\(0\)/.test(indexSrc), 'F1 boot runs the sweep right after the data root is set')
-assert(/deleteArtifactsBySession\(sessionId\)[\s\S]{0,400}?sweepOrphanArtifactBlobs\(60_000\)/.test(storeSrc), 'F2 the session delete sweeps with a grace window')
+assert(/sweepOrphanArtifactBlobs\(0\)/.test(indexSrc), 'F1 boot runs the sweep')
+// #192 §0.4: the session delete must NOT sweep any more — sweeping there would
+// delete blobs of artifacts that outlive the session.
+assert(!/deleteSessionAssets[\s\S]{0,600}?sweepOrphanArtifactBlobs/.test(storeSrc), 'F2 the session delete never sweeps (artifacts outlive sessions)')
 
 // ── G. idempotent + never throws on a missing dir ──
 rmSync(artDir, { recursive: true, force: true })

@@ -172,7 +172,7 @@ try {
     const m1 = await importSessionCwdFile({ absPath: j2(cwd2, 'report.md'), sessionCwd: cwd2, sessionId: sid2 })
     assert(m1, 'dedup: first import yields card')
     const id1 = m1.id
-    const doc1Path = j2(root, 'artifacts', `${id1}.json`)
+    const doc1Path = j2(root, 'library', `${id1}.json`)
     assert(ex2(doc1Path), 'dedup: first doc json exists')
     // same content second import → reuse, only 1 card for this session+path
     const m1b = await importSessionCwdFile({ absPath: j2(cwd2, 'report.md'), sessionCwd: cwd2, sessionId: sid2 })
@@ -198,7 +198,7 @@ try {
     const doc1RawAfter = rfs2(doc1Path, 'utf8')
     const doc1ContentAfter = JSON.parse(doc1RawAfter).content?.markdown ?? ''
     assert(doc1ContentAfter === doc1ContentBefore && doc1ContentAfter.includes('v1'), 'old card content untouched after new card')
-    const doc2Path = j2(root, 'artifacts', `${id2}.json`)
+    const doc2Path = j2(root, 'library', `${id2}.json`)
     assert(ex2(doc2Path), 'new card json exists')
     const d1 = await loadArt(id1)
     const d2 = await loadArt(id2)
@@ -380,7 +380,7 @@ try {
         assert(!oldHtml.includes('Para B-0'), 'spill: core - old preview does NOT contain BBB marker')
         assert(newHtml.includes('Para B-0'), 'spill: new preview contains BBB marker')
         assert(!newHtml.includes('Para A-0') || newHtml.includes('Para B-0'), 'spill: new preview does not equal old')
-        const artsPath = j2(root, 'artifacts')
+        const artsPath = j2(root, 'library')
         const { readdirSync: rds } = await import('fs')
         const previews = rds(artsPath).filter((n) => n.endsWith('.preview.html'))
         assert(previews.length === 2, `spill: no orphan preview files (expected 2, got ${previews.length}: ${previews.join(',')})`)

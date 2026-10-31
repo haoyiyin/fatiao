@@ -450,9 +450,9 @@ try {
       updatedAt,
       sizeHint: 10,
     })
-    mkdirSync(join(root, 'artifacts'), { recursive: true })
+    mkdirSync(join(root, 'library'), { recursive: true })
     writeFileSync(
-      join(root, 'artifacts', 'index.json'),
+      join(root, 'library', 'index.json'),
       JSON.stringify({ version: 1, items: [artMeta('art-live', t0 + 90_000), artMeta('art-gone', t0 + 80_000)] }),
       'utf8',
     )
@@ -466,7 +466,7 @@ try {
       updatedAt: t0 + 90_000,
       content: { format: 'document', markdown: '# hi' },
     }
-    writeFileSync(join(root, 'artifacts', 'art-live.json'), JSON.stringify(doc), 'utf8')
+    writeFileSync(join(root, 'library', 'art-live.json'), JSON.stringify(doc), 'utf8')
     setSessionsDataRoot(root)
     setArtifactDataRoot(root)
 
@@ -597,9 +597,9 @@ try {
         lines.map((l) => JSON.stringify(l)).join('\n') + '\n',
         'utf8',
       )
-      mkdirSync(join(root, 'artifacts'), { recursive: true })
+      mkdirSync(join(root, 'library'), { recursive: true })
       writeFileSync(
-        join(root, 'artifacts', 'index.json'),
+        join(root, 'library', 'index.json'),
         JSON.stringify({
           version: 1,
           items: [
@@ -945,8 +945,8 @@ try {
         lines.map((l) => JSON.stringify(l)).join('\n') + '\n',
         'utf8',
       )
-      mkdirSync(join(root, 'artifacts'), { recursive: true })
-      writeFileSync(join(root, 'artifacts', 'index.json'), JSON.stringify({ version: 1, items: [] }), 'utf8')
+      mkdirSync(join(root, 'library'), { recursive: true })
+      writeFileSync(join(root, 'library', 'index.json'), JSON.stringify({ version: 1, items: [] }), 'utf8')
       setSessionsDataRoot(root)
       setArtifactDataRoot(root)
       return root

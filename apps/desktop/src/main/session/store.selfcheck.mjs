@@ -183,7 +183,8 @@ try {
   const ordinaryProjectId = 'sess-project-normal-control'
   const ordinaryProject = ensureSessionDir(ordinaryProjectId, 'hello')
   check('normal session remains under sessions without projectPath', !entryOf(ordinaryProjectId)?.projectPath && ordinaryProject.absolutePath.startsWith(sessionsDir))
-  check('normal session cwd remains its session folder', resolveSessionCwd(ordinaryProjectId, dataRoot) === ordinaryProject.absolutePath)
+  // #192: the cwd moved to library/files/<id> (the storage dir stays under sessions/).
+  check('normal session cwd is its library/files folder', resolveSessionCwd(ordinaryProjectId, dataRoot) === join(dataRoot, 'library', 'files', ordinaryProjectId), resolveSessionCwd(ordinaryProjectId, dataRoot))
 
   // ── 5e-1. project binding survives a background read creating the entry first ──
   // The todo pack reads its state for a brand-new session via
@@ -333,20 +334,24 @@ try {
 
   const sentDraft = ensureSessionDir(draft, '用这个 PPT 继续')
   check('first send creates the folder', folderExists(sentDraft.relativeDir))
-  check('first send moves the staged file (same relative path)', existsSync(join(sentDraft.absolutePath, 'uploads', 'deck.pptx')))
+  // #192: the staged upload moves into the agent cwd (library/files/<id>/uploads/),
+  // not the storage dir — uploads survive the session folder now.
+  check('first send moves the staged file into the library cwd (same relative path)', existsSync(join(resolveSessionCwd(draft, dataRoot), 'uploads', 'deck.pptx')))
+  check('staged file is NOT in the storage dir (that keeps only transcripts)', !existsSync(join(sentDraft.absolutePath, 'uploads', 'deck.pptx')))
   check('staging dir is gone after the move', !existsSync(sessionStagingRootAbs(draft)))
   check('first send stamps the title', entryOf(draft)?.title === '用这个 PPT 继续')
 
   // name collision on move → renamed, never overwritten
   const draft2 = 'sess-draft-2'
   const sent2 = ensureSessionDir(draft2, '第一条')
-  mkdirSync(join(sent2.absolutePath, 'uploads'), { recursive: true })
-  writeFileSync(join(sent2.absolutePath, 'uploads', 'a.txt'), 'in-session', 'utf8')
+  const cwd2 = resolveSessionCwd(draft2, dataRoot)
+  mkdirSync(join(cwd2, 'uploads'), { recursive: true })
+  writeFileSync(join(cwd2, 'uploads', 'a.txt'), 'in-session', 'utf8')
   const staged2 = ensureSessionStagingUploadsDir(draft2)
   writeFileSync(join(staged2, 'a.txt'), 'staged', 'utf8')
   ensureSessionDir(draft2)
-  check('move never overwrites an existing upload', readFileSync(join(ensureSessionDir(draft2).absolutePath, 'uploads', 'a.txt'), 'utf8') === 'in-session')
-  check('collision produced a suffixed copy', existsSync(join(ensureSessionDir(draft2).absolutePath, 'uploads', 'a_1.txt')))
+  check('move never overwrites an existing upload', readFileSync(join(cwd2, 'uploads', 'a.txt'), 'utf8') === 'in-session')
+  check('collision produced a suffixed copy', existsSync(join(cwd2, 'uploads', 'a_1.txt')))
 
   // ── 11. staging hygiene ──
   const abandoned = 'sess-draft-3'
@@ -392,34 +397,39 @@ try {
     dropStagedUpload(draftCase, 'uploads/shot2.png').removed === true && !existsSync(join(draftStaged, 'shot2.png')),
   )
 
-  // Same flow after the upload landed in the session folder (attach inside an
+  // Same flow after the upload landed in the session's library cwd (attach inside an
   // existing chat): the chip is still in the composer, so it is unsent too.
   const sentCase = 'sess-draft-7'
-  const sentDirAbs = ensureSessionDir(sentCase, 'sent').absolutePath
-  mkdirSync(join(sentDirAbs, 'uploads'), { recursive: true })
-  writeFileSync(join(sentDirAbs, 'uploads', 'a.png'), 'a', 'utf8')
-  writeFileSync(join(sentDirAbs, 'uploads', 'b.png'), 'b', 'utf8')
+  ensureSessionDir(sentCase, 'sent')
+  const sentCwd = resolveSessionCwd(sentCase, dataRoot)
+  mkdirSync(join(sentCwd, 'uploads'), { recursive: true })
+  // #192: the attach copy lives in the session's library cwd now.
+  writeFileSync(join(sentCwd, 'uploads', 'a.png'), 'a', 'utf8')
+  writeFileSync(join(sentCwd, 'uploads', 'b.png'), 'b', 'utf8')
   check(
     'session-folder copy of a removed chip is deleted',
-    dropStagedUpload(sentCase, 'uploads/a.png').removed === true && !existsSync(join(sentDirAbs, 'uploads', 'a.png')),
+    dropStagedUpload(sentCase, 'uploads/a.png').removed === true && !existsSync(join(sentCwd, 'uploads', 'a.png')),
   )
-  check('sibling uploads are untouched', existsSync(join(sentDirAbs, 'uploads', 'b.png')))
+  check('sibling uploads are untouched', existsSync(join(sentCwd, 'uploads', 'b.png')))
 
   // The twin: an unsent attach keeps a copy in staging AND lands one in the
   // session folder. Stopping at the first hit left the other behind, so the
   // picker alternated name.ext / name_1.ext forever.
   const twinCase = 'sess-draft-9'
-  const twinDirAbs = ensureSessionDir(twinCase, 'twin').absolutePath
+  ensureSessionDir(twinCase, 'twin')
+  // #192: the landed copy lives in the library cwd (twinDirAbs kept as the
+  // storage-dir probe — pre-#192 copies there must still be swept).
+  const twinCwd = resolveSessionCwd(twinCase, dataRoot)
   // after ensureSessionDir: it drops an empty staging root (moveStagedUploads heal)
   const twinStaged = ensureSessionStagingUploadsDir(twinCase)
-  mkdirSync(join(twinDirAbs, 'uploads'), { recursive: true })
+  mkdirSync(join(twinCwd, 'uploads'), { recursive: true })
   writeFileSync(join(twinStaged, 'twin.png'), 's', 'utf8')
-  writeFileSync(join(twinDirAbs, 'uploads', 'twin.png'), 's', 'utf8')
+  writeFileSync(join(twinCwd, 'uploads', 'twin.png'), 's', 'utf8')
   check(
-    'both copies (staging + session) are dropped',
+    'both copies (staging + cwd) are dropped',
     dropStagedUpload(twinCase, 'uploads/twin.png').removed === true &&
       !existsSync(join(twinStaged, 'twin.png')) &&
-      !existsSync(join(twinDirAbs, 'uploads', 'twin.png')),
+      !existsSync(join(twinCwd, 'uploads', 'twin.png')),
   )
 
   // Sweep before the picker opens: it renames on collision, so a copy left by a
@@ -438,8 +448,10 @@ try {
 
   const moveCase = 'sess-draft-8'
   writeFileSync(join(ensureSessionStagingUploadsDir(moveCase), 'keep.txt'), 'k', 'utf8')
-  const moveDir = ensureSessionDir(moveCase, 'sent').absolutePath
-  check('staged file moved into the session folder', existsSync(join(moveDir, 'uploads', 'keep.txt')))
+  ensureSessionDir(moveCase, 'sent')
+  // #192: the heal move targets the library cwd.
+  const moveDir = resolveSessionCwd(moveCase, dataRoot)
+  check('staged file moved into the session library cwd', existsSync(join(moveDir, 'uploads', 'keep.txt')))
   // (The one boundary main cannot see — send() clearing the box — is locked in
   // composerDraftRestore.selfcheck: the renderer must not call the drop then.)
 
@@ -448,14 +460,17 @@ try {
     const srId = 'sess-sandbox-default'
     ensureSessionDir(srId, '共享沙箱')
     const roots = resolveSessionSandboxRoots(srId, dataRoot)
-    check('default session sandbox root is the shared sessions dir', roots.length === 1 && roots[0] === sessionsDir, JSON.stringify(roots))
+    // #192: the shared root is library/files now (the session cwds live there);
+    // sessions/ stays writable too (transcripts are written by the worker).
+    check('default session sandbox root is the shared library/files dir (plus sessions/)',
+      roots.includes(join(dataRoot, 'library', 'files')) && roots.includes(sessionsDir), JSON.stringify(roots))
     const prId = 'sess-sandbox-project'
     const prPath = join(dataRoot, 'projects', 'sandbox-proj')
     ensureSessionDir(prId, '项目沙箱', prPath)
     const proots = resolveSessionSandboxRoots(prId, dataRoot)
     check('project sandbox roots = the project folder first (+ store dir)', proots[0] === prPath && proots.length >= 2 && proots[1].startsWith(sessionsDir + sep), JSON.stringify(proots))
     const lg = resolveSessionSandboxRoots('sess-sandbox-legacy-none', dataRoot)
-    check('legacy no-entry session: shared sessions dir + its workspace cwd', lg.includes(sessionsDir) && lg.includes(join(dataRoot, 'workspace')), JSON.stringify(lg))
+    check('legacy no-entry session: shared roots + its workspace cwd', lg.includes(join(dataRoot, 'library', 'files')) && lg.includes(join(dataRoot, 'workspace')), JSON.stringify(lg))
 
     // Wiring guard (source-level): the worker's jail roots must come from the
     // shared-root resolver, and the Windows Low-IL pass must label the sessions

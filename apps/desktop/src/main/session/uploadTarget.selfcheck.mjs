@@ -32,7 +32,7 @@ registerHooks({
   },
 })
 
-const { setSessionsDataRoot, ensureSessionDir, moveStagedUploads, sessionStagingRootAbs, getSessionEntry } = await import('./store.ts')
+const { setSessionsDataRoot, ensureSessionDir, moveStagedUploads, sessionStagingRootAbs, getSessionEntry, resolveSessionCwd, getSessionsDataRoot } = await import('./store.ts')
 const { resolveUploadsTarget } = await import('./uploadTarget.ts')
 
 let failed = 0
@@ -62,10 +62,14 @@ try {
   // ── 2. the race: the OTHER attach materialises the session while a copy is pending ──
   const stale = resolveUploadsTarget(draft) // what the old code captured before the modal
   const real = ensureSessionDir(draft, 'hi')
-  const realUploads = join(real.absolutePath, 'uploads')
-  moveStagedUploads(draft, real.absolutePath)
+  // #192: the session's upload target is its AGENT CWD under
+  // library/files/<sessionId>/uploads — the sessions/ storage folder keeps only
+  // transcripts, and deleteSessionAssets no longer recreates it.
+  const realCwd = resolveSessionCwd(draft, getSessionsDataRoot())
+  const realUploads = join(realCwd, 'uploads')
+  moveStagedUploads(draft, realCwd)
   check('materialisation deleted `.staging/<id>`', !existsSync(stagingRoot))
-  check('session folder now exists', existsSync(realUploads))
+  check('session upload target now exists', existsSync(realUploads))
 
   let enoent = null
   try {
@@ -81,13 +85,13 @@ try {
 
   // ── 3. the fix: resolving after the picker survives the same materialisation ──
   const fresh = resolveUploadsTarget(draft)
-  check('post-picker target is the real session folder', fresh.uploadsDir === realUploads, fresh.uploadsDir)
+  check('post-picker target is the real session upload target', fresh.uploadsDir === realUploads, fresh.uploadsDir)
   copyFileSync(src, join(fresh.uploadsDir, 'late.html'))
   check('the concurrent attach now lands in the real folder', existsSync(join(realUploads, 'late.html')))
 
   // ── 4. idempotent for an already-materialised session ──
   const again = resolveUploadsTarget(draft)
-  check('repeat resolution stays in the real folder', again.uploadsDir === realUploads && again.cwdForUploads === real.absolutePath)
+  check('repeat resolution stays in the real folder', again.uploadsDir === realUploads && again.cwdForUploads === realCwd)
 
   // ── 5. source-order guard: the resolution must stay AFTER the picker ──
   const ipc = readFileSync(new URL('../sessionIpc.ts', import.meta.url), 'utf8')

@@ -96,11 +96,15 @@ try {
   const doc = await loadArtifact(meta.id)
   ok(doc && typeof doc.originalRef === 'string' && doc.originalRef.length > 0, `the card records originalRef (${doc?.originalRef})`)
   ok(
-    doc.originalRef === originalRefFor(meta.id, '.docx') && doc.originalRef === `artifacts/${meta.id}.orig.docx`,
-    `the ref follows the artifacts/<id>.orig.<ext> convention (${doc.originalRef})`,
+    doc.originalRef === originalRefFor(meta.id, '.docx') && doc.originalRef === `library/${meta.id}.orig.docx`,
+    `the ref follows the library/<id>.orig.<ext> convention (${doc.originalRef})`,
   )
+  // #192 left `originalRef` (and the copy's destination) on the stored
+  // `artifacts/<id>.orig.<ext>` convention; this file therefore still reads
+  // `dataRoot/<originalRef>` — #192 moved the store to `library/`, so the ref reads
+  // `library/<id>.orig.<ext>` and must be the ONE durable home (no `artifacts/` leftover).
   const copyAbs = join(dataRoot, doc.originalRef)
-  ok(existsSync(copyAbs), 'the preserved copy exists under dataRoot/artifacts')
+  ok(existsSync(copyAbs), `the preserved copy exists under the store directory (${doc.originalRef})`)
   ok(readFileSync(copyAbs).equals(sourceBytes), 'the copy bytes are identical to the imported source')
   if (process.platform !== 'win32') {
     ok((statSync(copyAbs).mode & 0o777) === 0o600, `the copy is 0600 (got ${(statSync(copyAbs).mode & 0o777).toString(8)})`)
@@ -108,7 +112,7 @@ try {
     console.log('SKIP the copy-mode assertion on Windows (mode is not meaningful there)')
   }
 
-  const officeOrigAfter = origFilesIn(join(dataRoot, 'artifacts'))
+  const officeOrigAfter = origFilesIn(join(dataRoot, 'library'))
   ok(officeOrigAfter.length === 1, `exactly one preserved copy for this import (${officeOrigAfter.join(',')})`)
 
   // ── (b) NON-Office import: behaviour unchanged (no copy, no ref, source untouched) ──────────────
@@ -120,7 +124,7 @@ try {
   const mdDoc = await loadArtifact(mdMeta.id)
   ok(mdDoc && mdDoc.originalRef === undefined, `a .md card carries NO originalRef (got ${String(mdDoc?.originalRef)})`)
   ok(existsSync(mdPath), 'the .md source is left where it was')
-  ok(origFilesIn(join(dataRoot, 'artifacts')).length === officeOrigAfter.length, 'a non-Office import writes no preserved copy')
+  ok(origFilesIn(join(dataRoot, 'library')).length === officeOrigAfter.length, 'a non-Office import writes no preserved copy')
 
   const txtPath = join(sessionCwd, 'notes.txt')
   writeFileSync(txtPath, 'plain text')

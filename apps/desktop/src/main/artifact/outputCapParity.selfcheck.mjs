@@ -66,7 +66,7 @@ async function run(name, abs = join(cwd, name)) {
 
 const MD_CAP = 524288
 const HTML_CAP = 1048576
-const hasCorrupt = () => readdirSync(join(root, 'artifacts')).some((f) => f.includes('.corrupt.'))
+const hasCorrupt = () => readdirSync(join(root, 'library')).some((f) => f.includes('.corrupt.'))
 const isCapWarning = (w, cap) =>
   typeof w === 'string' &&
   w.includes('E_ARTIFACT_OUTPUT_TOO_LARGE') &&

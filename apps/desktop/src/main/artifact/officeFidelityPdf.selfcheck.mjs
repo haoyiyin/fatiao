@@ -121,7 +121,7 @@ try {
   ok(fidelityPdfEnabled({}) === false, 'the fidelity bypass is OFF by default (no silent import cost)')
   ok(fidelityPdfEnabled({ FATIAO_OFFICE_FIDELITY_PDF: '0' }) === false, 'any value other than 1 is off')
   ok(fidelityPdfEnabled({ FATIAO_OFFICE_FIDELITY_PDF: '1' }) === true, 'FATIAO_OFFICE_FIDELITY_PDF=1 turns it on')
-  ok(fidelityPdfRefFor('art_1') === 'artifacts/art_1.fidelity.pdf', 'the ref follows the artifacts/ convention')
+  ok(fidelityPdfRefFor('art_1') === 'library/art_1.fidelity.pdf', 'the ref follows the library/ convention')
 
   // ── B. which digest may take the engine road (pure, from the card's own record) ───────────────
   ok(OFFICE_SOURCE_EXTS.join(',') === '.docx,.xlsx,.pptx,.doc,.xls,.ppt', `the office-source set is all six Office families (${OFFICE_SOURCE_EXTS.join(',')})`)
@@ -255,7 +255,7 @@ try {
   {
     const artId = 'art_preserved_1'
     const ref = originalRefFor(artId, '.docx')
-    ok(ref === `artifacts/${artId}.orig.docx`, `originalRefFor names the copy consistently (${ref})`)
+    ok(ref === `library/${artId}.orig.docx`, `originalRefFor names the copy consistently (${ref})`)
     mkdirSync(join(dataRoot, 'artifacts'), { recursive: true })
     copyFileSync(FIXTURE, join(dataRoot, ref))
     const preservedDoc = docOf({

@@ -72,7 +72,7 @@ function writeSessionIndex(root, items, deleted = []) {
 }
 
 function writeArtifactIndex(root, items) {
-  const dir = join(root, 'artifacts')
+  const dir = join(root, 'library')
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'index.json'), JSON.stringify({ version: 1, items }, null, 2), 'utf8')
 }
@@ -90,7 +90,7 @@ const meta = (id, sessionId, updatedAt, extra = {}) => ({
 
 /** 真产物文档（ArtifactDocument.parse 要 createdAt/updatedAt/content）。 */
 function writeDoc(root, id, sessionId, extra = {}) {
-  const dir = join(root, 'artifacts')
+  const dir = join(root, 'library')
   mkdirSync(dir, { recursive: true })
   writeFileSync(
     join(dir, `${id}.json`),
@@ -176,10 +176,10 @@ try {
 
     // 损坏的产物文件：store 会 quarantine 成 null ⇒ exists=false，其它行不受影响
     writeDoc(root, 'corrupt', 's1')
-    writeFileSync(join(root, 'artifacts', 'corrupt.json'), '{not json', 'utf8')
-    const idx = JSON.parse(readFileSync(join(root, 'artifacts', 'index.json'), 'utf8'))
+    writeFileSync(join(root, 'library', 'corrupt.json'), '{not json', 'utf8')
+    const idx = JSON.parse(readFileSync(join(root, 'library', 'index.json'), 'utf8'))
     idx.items.push(meta('corrupt', 's1', T0 + 40))
-    writeFileSync(join(root, 'artifacts', 'index.json'), JSON.stringify(idx), 'utf8')
+    writeFileSync(join(root, 'library', 'index.json'), JSON.stringify(idx), 'utf8')
     setArtifactDataRoot(root)
     const rows2 = await buildArtifactRows(root, 100)
     const byId2 = new Map(rows2.map((r) => [r.artifactId, r]))
@@ -249,9 +249,9 @@ try {
 
     const broken = newRoot('broken')
     mkdirSync(join(broken, 'sessions'), { recursive: true })
-    mkdirSync(join(broken, 'artifacts'), { recursive: true })
+    mkdirSync(join(broken, 'library'), { recursive: true })
     writeFileSync(join(broken, 'sessions', 'index.json'), '{"version":1,"items":[', 'utf8')
-    writeFileSync(join(broken, 'artifacts', 'index.json'), 'not json at all', 'utf8')
+    writeFileSync(join(broken, 'library', 'index.json'), 'not json at all', 'utf8')
     setSessionsDataRoot(broken)
     setArtifactDataRoot(broken)
     let t3 = null

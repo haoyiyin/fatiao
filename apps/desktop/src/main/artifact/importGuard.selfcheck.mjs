@@ -53,7 +53,7 @@ console.warn = (...args) => {
 }
 
 const MD_CAP = 524288
-const artDir = join(root, 'artifacts')
+const artDir = join(root, 'library') // #192: store root moved to library/
 const hasCorrupt = () => readdirSync(artDir).some((f) => f.includes('.corrupt.'))
 
 // ── A. over-limit .docx → file card, alive, no quarantine ──

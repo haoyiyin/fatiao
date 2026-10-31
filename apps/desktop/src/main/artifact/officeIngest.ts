@@ -397,9 +397,9 @@ export function fidelityPdfEnabled(env: NodeJS.ProcessEnv = process.env): boolea
   return env[FIDELITY_PDF_ENV] === '1'
 }
 
-/** dataRoot-relative path of an artifact's fidelity PDF (same `artifacts/` convention as `previewRef`). */
+/** dataRoot-relative path of an artifact's fidelity PDF (#192: under `library/`, like every durable product). */
 export function fidelityPdfRefFor(artifactId: string): string {
-  return `artifacts/${artifactId}.fidelity.pdf`
+  return `library/${artifactId}.fidelity.pdf`
 }
 
 // ── ①b the import-side PRESERVED ORIGINAL: bytes under artifacts/, never the session path ────────
@@ -412,9 +412,9 @@ export function fidelityPdfRefFor(artifactId: string): string {
  */
 export function originalRefFor(artifactId: string, ext: string): string {
   // The ext comes from `extname(abs)` (always `.docx`-shaped), but an id/ext pair flowing into a path
-  // must never be able to climb out of `artifacts/`; keep only a plain dotted suffix.
+  // must never be able to climb out of the store; keep only a plain dotted suffix.
   const safeExt = ext.toLowerCase().replace(/[^a-z0-9.]/g, '')
-  return `artifacts/${artifactId}.orig${safeExt}`
+  return `library/${artifactId}.orig${safeExt}`
 }
 
 export type PreserveOriginalOutcome =

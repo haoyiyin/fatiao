@@ -103,3 +103,56 @@ export function slideRouteUrl(baseUrl: string, jailAbs: string): string {
   if (!id || id.startsWith('.')) return baseUrl
   return `${baseUrl.replace(/\/+$/, '')}/s/${encodeURIComponent(id)}`
 }
+
+// ── #192: multi-root jail (session cwd OR the library root) ─────────────────
+
+export type JailDecision =
+  | { kind: 'ok'; abs: string; /** Which candidate root confined the path. */ root: string }
+  | { kind: 'escape'; message: string }
+
+/**
+ * Pure jail for a renderer-supplied workspace path against a LIST of candidate
+ * roots (issue-192-library-plan.md §Lane L2 work item 2).
+ *
+ * A slides project now lives at `library/slides/<projectId>` — outside any session
+ * cwd — so a single-root jail would reject every Library-owned open. The caller
+ * resolves the candidates (`[sessionCwd (when a sessionId was supplied),
+ * libraryRoot]`; `libraryRoot` itself may be unknown, e.g. before data-root init)
+ * and this function picks the FIRST root that contains the resolved path.
+ *
+ * A path under NO root is an escape (same user-visible meaning as today's single
+ * `Path escapes session cwd` error, `E_WORKSPACE_NOT_A_PROJECT` at the caller).
+ *
+ * Pure: `resolve` is injected so a plain-node selfcheck can drive it.
+ */
+export function jailAgainstRoots(
+  userPath: string,
+  candidateRoots: readonly (string | undefined | null)[],
+  resolve: (from: string, p: string) => string,
+): JailDecision {
+  // Reject `..`-style segments FIRST (same policy as the single-root jail:
+  // `main/tools/browserTools.ts:jailPath`) — a bare resolve() would let `..`
+  // smuggle a path under a root lexically.
+  if (userPath.split(/[\\/]/).some((seg) => /^\.{1,2}[ .]*$/.test(seg))) {
+    return { kind: 'escape', message: `Path escapes the workspace jail: ${userPath}` }
+  }
+  const seen = new Set<string>()
+  for (const candidate of candidateRoots) {
+    const root = candidate ? String(candidate) : ''
+    if (!root) continue
+    // Normalize the root through the injected `resolve` so containment compares
+    // like-for-like: strip a trailing `/`+`.` segment first (resolve('x','.')
+    // keeps it in the injected resolver), then any trailing separators.
+    const normRoot = resolve(root, '.').replace(/[\\/]\.$/, '').replace(/[\\/]+$/, '')
+    if (seen.has(normRoot)) continue
+    seen.add(normRoot)
+    const abs = resolve(root, userPath)
+    if (abs === normRoot || abs.startsWith(normRoot + (normRoot.includes('\\') ? '\\' : '/'))) {
+      return { kind: 'ok', abs, root: normRoot }
+    }
+  }
+  return {
+    kind: 'escape',
+    message: `Path escapes the workspace jail (neither the session cwd nor the library root contains it): ${userPath}`,
+  }
+}

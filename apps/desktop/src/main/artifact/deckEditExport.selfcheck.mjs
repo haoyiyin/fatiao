@@ -89,7 +89,8 @@ const zipDoc = () => ({
 })
 
 try {
-  mkdirSync(join(dataRoot, 'artifacts'), { recursive: true })
+  // #192: the artifact store root is `library/`.
+  mkdirSync(join(dataRoot, 'library'), { recursive: true })
   mkdirSync(join(dataRoot, dirname(ENTRY_REL)), { recursive: true })
   mkdirSync(join(dataRoot, 'uploads'), { recursive: true })
   setArtifactDataRoot(dataRoot)

@@ -156,7 +156,7 @@ function writeTranscript(root, relativeDir, sessionId, msgs) {
 }
 
 function writeArtifactIndex(root, items) {
-  const dir = join(root, 'artifacts')
+  const dir = join(root, 'library')
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'index.json'), JSON.stringify({ version: 1, items }, null, 2), 'utf8')
 }
@@ -553,9 +553,9 @@ try {
 
     const brokenIdx = newRoot('brokenidx')
     mkdirSync(join(brokenIdx, 'sessions'), { recursive: true })
-    mkdirSync(join(brokenIdx, 'artifacts'), { recursive: true })
+    mkdirSync(join(brokenIdx, 'library'), { recursive: true })
     writeFileSync(join(brokenIdx, 'sessions', 'index.json'), '{"version":1,"items":[', 'utf8')
-    writeFileSync(join(brokenIdx, 'artifacts', 'index.json'), 'not json', 'utf8')
+    writeFileSync(join(brokenIdx, 'library', 'index.json'), 'not json', 'utf8')
     setSessionsDataRoot(brokenIdx)
     setArtifactDataRoot(brokenIdx)
     let t4 = null

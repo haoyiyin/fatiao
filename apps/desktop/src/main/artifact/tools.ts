@@ -22,6 +22,7 @@ import { existsSync, readFileSync, statSync, copyFileSync, mkdirSync, writeFileS
 import { extname, basename, dirname, resolve, relative, isAbsolute, sep, join } from 'path'
 
 import { resolveSessionCwd } from '../session/store'
+import { artifactStoreDir } from './store'
 import { findProjectRoot, PROJECT_CONFIG_FILE, PROJECT_SLIDES_DIR } from '../workspace/protocol'
 import { deckCardTitle, isSlidesProjectEntry } from './deckThumb'
 import { extractText, pdfImportContent } from './pdf/extractText'
@@ -330,10 +331,10 @@ function buildFileCardWithPreview(
       try {
         const dr = process.env['FATIAO_DATA_ROOT']
         if (dr) {
-          const fp = join(dr, 'artifacts', `${artifactId}.preview.html`)
+          const fp = join(artifactStoreDir(), `${artifactId}.preview.html`)
           mkdirSync(dirname(fp), { recursive: true })
           writeFileSync(fp, html, 'utf8')
-          base['previewRef'] = `artifacts/${artifactId}.preview.html`
+          base['previewRef'] = `library/${artifactId}.preview.html`
         } else {
           base['previewHtml'] = html.slice(0, PREVIEW_INLINE_LIMIT)
         }
@@ -396,21 +397,61 @@ function dirExists(p: string): boolean {
 }
 
 /**
- * Resolve the open-slide project root for `sessionCwd`, creating a minimal project when none exists.
- * Writes never leave `sessionCwd`: a project found on an ANCESTOR is ignored (its
- * `slides/<id>/index.tsx` would fall outside the session jail and be un-openable), and a fresh
- * minimal project is created under the cwd instead.
+ * Resolve the open-slide project root for an artifact, creating a minimal project when none exists.
+ *
+ * #192: slides projects leave the session. The project root is now
+ * `library/slides/<projectId>` (one per artifact chain), NOT the session cwd —
+ * the Library lists the deck and the workspace opens it without a session.
+ * `dataRoot` is required (the library root lives under it); `sessionCwd` is
+ * kept as the legacy hint: a project that ALREADY exists under the session cwd
+ * (pre-#192 imports) keeps being used so existing cards stay openable — the
+ * boot migration moves those trees afterwards and rewrites the card paths.
  */
-export function ensureSlidesProject(sessionCwd: string): string {
-  const found = findProjectRoot(sessionCwd, (p) => existsSync(p), { isDir: dirExists })
-  if (found && (found === sessionCwd || found.startsWith(sessionCwd + sep))) return found
-  mkdirSync(sessionCwd, { recursive: true })
-  const cfg = join(sessionCwd, PROJECT_CONFIG_FILE)
+export function ensureSlidesProject(
+  dataRoot: string,
+  artifactId: string,
+  sessionCwd?: string,
+  /**
+   * Stable per-SOURCE key (`<sessionId>|<cwd-relative path>`). When given, the library project
+   * dir is named from it — NOT from `artifactId`, which is a fresh `probeId` on the first build
+   * and the real id afterwards; keying on it would move the project between two imports, change
+   * `content.path`, and defeat the content-hash dedupe (one file → two cards).
+   */
+  stableKey?: string,
+): string {
+  const slidesRoot = join(dataRoot, 'library', 'slides')
+  mkdirSync(slidesRoot, { recursive: true })
+  // Existing in-cwd project (pre-#192 layout): keep using it (idempotent).
+  if (sessionCwd) {
+    const found = findProjectRoot(sessionCwd, (p) => existsSync(p), { isDir: dirExists })
+    if (found && (found === sessionCwd || found.startsWith(sessionCwd + sep))) return found
+  }
+  const nameSource = stableKey ? stableKey.slice(stableKey.lastIndexOf('|') + 1) : artifactId || 'slides'
+  // A stable per-source key gets a path-hash suffix: readable project dir, but two sources
+  // with the same basename can never fight over it (and a re-import always lands in the SAME
+  // dir — `content.path` must not drift or the dedupe misses and mints a second card).
+  const base = safeProjectName(nameSource || 'slides')
+  const projectId = stableKey ? `${base}-${createHash('sha1').update(stableKey).digest('hex').slice(0, 8)}` : base
+  const existingRoot = join(slidesRoot, projectId)
+  const projectRoot =
+    existsSync(join(existingRoot, PROJECT_CONFIG_FILE)) ? existingRoot : join(slidesRoot, uniqueSlideIdIn(slidesRoot, projectId))
+  mkdirSync(projectRoot, { recursive: true })
+  const cfg = join(projectRoot, PROJECT_CONFIG_FILE)
   if (!existsSync(cfg)) writeFileSync(cfg, MINIMAL_OPEN_SLIDE_CONFIG, 'utf8')
-  const pkg = join(sessionCwd, 'package.json')
-  if (!existsSync(pkg)) writeFileSync(pkg, minimalOpenSlidePackageJson(safeProjectName(sessionCwd)), 'utf8')
-  mkdirSync(join(sessionCwd, PROJECT_SLIDES_DIR), { recursive: true })
-  return sessionCwd
+  const pkg = join(projectRoot, 'package.json')
+  if (!existsSync(pkg)) writeFileSync(pkg, minimalOpenSlidePackageJson(safeProjectName(projectRoot)), 'utf8')
+  mkdirSync(join(projectRoot, PROJECT_SLIDES_DIR), { recursive: true })
+  return projectRoot
+}
+
+/** A project dir name that cannot clobber an existing `slides/<name>/` (appends -2, -3, …). */
+function uniqueSlideIdIn(slidesRoot: string, base: string): string {
+  if (!existsSync(join(slidesRoot, base))) return base
+  for (let n = 2; n <= 1000; n++) {
+    const candidate = `${base}-${n}`
+    if (!existsSync(join(slidesRoot, candidate))) return candidate
+  }
+  return `${base}-${Date.now()}`
 }
 
 /** A slide id that cannot clobber an existing `slides/<id>/` (appends -2, -3, …). */
@@ -724,18 +765,37 @@ async function buildImportedContent(
             const { convertPptxToWorkspace, isSafeSlideId, slideIdFromFilename } = await import(
               '../workspace/pptxToDeck'
             )
-            const root = ensureSlidesProject(sessionCwd)
+            // #192: slides projects live under `library/slides/<projectId>`, keyed by the
+            // artifact — no session folder, no session jail. The card's stored path is
+            // library-relative (`files/`-style form is not used here; it is the
+            // dataRoot-relative `library/slides/...` form the resolver accepts).
+            const dataRootForSlides = process.env['FATIAO_DATA_ROOT'] ?? ''
+            const wsKey = `${sessionId}|${relFromCwd.replace(/\\/g, '/')}`
+            const root = ensureSlidesProject(dataRootForSlides, artifactId, sessionCwd, wsKey)
             let base = slideIdFromFilename(sourceAbs).slice(0, 60).replace(/-+$/g, '')
             if (!isSafeSlideId(base)) base = 'slide'
-            const wsKey = `${sessionId}|${relFromCwd.replace(/\\/g, '/')}`
             const prior = workspaceSlideIds.get(wsKey)
             const slideId = prior && isSafeSlideId(prior) ? prior : uniqueSlideId(root, base)
             const res = await convertPptxToWorkspace(sourceAbs, root, { slideId, signal })
-            const relIndex = relative(sessionCwd, join(root, PROJECT_SLIDES_DIR, slideId, 'index.tsx'))
+            // #192: the project lives under `library/slides/…`, so the stored payload
+            // path is dataRoot-relative (`library/slides/<proj>/slides/<id>/index.tsx`)
+            // whenever the project is under the data root; a legacy in-cwd project
+            // keeps the old cwd-relative form.
+            const entryAbs = join(root, PROJECT_SLIDES_DIR, slideId, 'index.tsx')
+            const relFromRoot = relative(dataRootForSlides || sessionCwd, entryAbs)
+            const relIndex =
+              dataRootForSlides && relFromRoot && !relFromRoot.startsWith('..') && !isAbsolute(relFromRoot)
+                ? relFromRoot
+                : relative(sessionCwd, entryAbs)
             if (!relIndex || relIndex.startsWith('..') || isAbsolute(relIndex)) {
               throw new Error('workspace import escaped the session cwd')
             }
-            const card = stampedFileCardOrNull(relIndex, sessionId, artifactId, null, signal, sessionCwd)
+            // Library-owned projects carry no session-cwd jail context; stamp directly against the
+            // library root (the card path is `library/slides/…`, which the session jail rejects).
+            const card =
+              dataRootForSlides && relFromRoot && !relFromRoot.startsWith('..') && !isAbsolute(relFromRoot)
+                ? stampedFileCardOrNull(relIndex, sessionId, artifactId, null, signal, dataRootForSlides)
+                : stampedFileCardOrNull(relIndex, sessionId, artifactId, null, signal, sessionCwd)
             if (!card) throw new Error('workspace import produced no readable card')
             workspaceSlideIds.set(wsKey, slideId)
             // A `.pptx` import IS a slides artifact, so the card is a DECK card: the workspace
@@ -1012,27 +1072,27 @@ export async function importSessionCwdFile(opts: {
     let contentForSave: ArtifactContent = built.content
     if (reuse) {
       const rPrev = (built.content as { previewRef?: unknown }).previewRef
-      if (typeof rPrev === 'string' && rPrev === `artifacts/${probeId}.preview.html`) {
-        try { const dr = process.env['FATIAO_DATA_ROOT']; if (dr) { const src = join(dr, 'artifacts', `${probeId}.preview.html`); const dst = join(dr, 'artifacts', `${existing!.id}.preview.html`); if (existsSync(src)) { if (!existsSync(dst)) copyFileSync(src, dst); unlinkSync(src) } } } catch {}
-        contentForSave = { ...(built.content as Record<string, unknown>), previewRef: `artifacts/${existing!.id}.preview.html` } as ArtifactContent
+      if (typeof rPrev === 'string' && rPrev === `library/${probeId}.preview.html`) {
+        try { const dr = process.env['FATIAO_DATA_ROOT']; if (dr) { const src = join(artifactStoreDir(), `${probeId}.preview.html`); const dst = join(artifactStoreDir(), `${existing!.id}.preview.html`); if (existsSync(src)) { if (!existsSync(dst)) copyFileSync(src, dst); unlinkSync(src) } } } catch {}
+        contentForSave = { ...(built.content as Record<string, unknown>), previewRef: `library/${existing!.id}.preview.html` } as ArtifactContent
       } else {
-        try { const dr = process.env['FATIAO_DATA_ROOT']; if (dr) { const orphan = join(dr, 'artifacts', `${probeId}.preview.html`); if (existsSync(orphan)) unlinkSync(orphan) } } catch {}
+        try { const dr = process.env['FATIAO_DATA_ROOT']; if (dr) { const orphan = join(artifactStoreDir(), `${probeId}.preview.html`); if (existsSync(orphan)) unlinkSync(orphan) } } catch {}
       }
       artifactId = existing!.id
     } else if (existing) {
       // 内容变化 → 新建卡；旧卡资源不删。若 built.content 含 previewRef 指向 probeId，需重绑定到新 id
       artifactId = genArtifactId()
       const previewRef = (built.content as { previewRef?: unknown }).previewRef
-      if (typeof previewRef === 'string' && previewRef === `artifacts/${probeId}.preview.html`) {
+      if (typeof previewRef === 'string' && previewRef === `library/${probeId}.preview.html`) {
         try {
           const dr2 = process.env['FATIAO_DATA_ROOT']
           if (dr2) {
-            const src = join(dr2, 'artifacts', `${probeId}.preview.html`)
-            const dst = join(dr2, 'artifacts', `${artifactId}.preview.html`)
+            const src = join(artifactStoreDir(), `${probeId}.preview.html`)
+            const dst = join(artifactStoreDir(), `${artifactId}.preview.html`)
             if (existsSync(src)) { copyFileSync(src, dst); try { unlinkSync(src) } catch {} }
           }
         } catch {}
-        contentForSave = { ...(built.content as Record<string, unknown>), previewRef: `artifacts/${artifactId}.preview.html` } as ArtifactContent
+        contentForSave = { ...(built.content as Record<string, unknown>), previewRef: `library/${artifactId}.preview.html` } as ArtifactContent
       }
     } else {
       artifactId = probeId

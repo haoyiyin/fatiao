@@ -22,7 +22,8 @@ export function refForBytes(bytes: Buffer, zipPath: string): string | null {
 function artifactsDir(): string {
   const root = process.env['FATIAO_DATA_ROOT']
   if (!root) throw new Error('Artifact dataRoot not initialized')
-  return join(root, 'artifacts')
+  // #192: one global artifact surface — `dataRoot/library/` (was `artifacts/`).
+  return join(root, 'library')
 }
 
 export function mediaDirFor(artifactId: string): string {

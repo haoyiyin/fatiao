@@ -105,8 +105,10 @@ try {
     const escaped = ex(join(dataRoot, 'sessions', 'evil.docx'))
     check('traversal name wrote nothing outside uploads/', escaped === false)
     // ensureSessionDir already ran above, so reuse ITS absolute dir rather than assuming the layout.
-    const { ensureSessionDir } = await import('./store.ts')
-    const uploads = join(ensureSessionDir('selfcheck-sess-md').absolutePath, 'uploads')
+    const { resolveSessionCwd, getSessionsDataRoot } = await import('./store.ts')
+    // #192: uploads live with the agent cwd under library/files/<sessionId>/uploads
+    // (the sessions/ folder keeps only transcripts), so the uploads dir is the cwd's.
+    const uploads = join(resolveSessionCwd('selfcheck-sess-md', getSessionsDataRoot()), 'uploads')
     const names = ex(uploads) ? rd(uploads) : []
     check('traversal upload landed inside uploads/', names.includes('evil.docx'))
   }
@@ -147,7 +149,7 @@ try {
     const { readFileSync: rf } = await import('node:fs')
     const ghostMeta = listArtifactMeta({ sessionId: sess })
     check('batch rollback leaves NO artifact row for the session', ghostMeta.length === 0, JSON.stringify(ghostMeta.map((m) => m.id)))
-    const artDir = join(dataRoot, 'artifacts')
+    const artDir = join(dataRoot, 'library')
     const ghostDocs = (ex2(artDir) ? rd2(artDir) : []).filter(
       (n) => n.startsWith('art_') && n.endsWith('.json') && rf(join(artDir, n), 'utf8').includes('uploads/first.txt'),
     )

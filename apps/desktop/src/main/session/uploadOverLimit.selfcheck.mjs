@@ -52,7 +52,7 @@ const alive = entry?.artifactId ? (await loadArtifact(entry.artifactId)) !== nul
 check('card loads back (alive)', alive)
 check(
   'no quarantine file on disk',
-  !readdirSync(join(root, 'artifacts')).some((f) => f.includes('.corrupt.')),
+  !readdirSync(join(root, 'library')).some((f) => f.includes('.corrupt.')),
 )
 
 // Regression: a small file keeps the no-warnings path.

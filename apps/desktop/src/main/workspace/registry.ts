@@ -1,16 +1,25 @@
 /**
- * workspace/registry.ts — Lane L2: per-session workspace dev-server registry.
+ * workspace/registry.ts — per-PROJECT-root workspace dev-server registry (#192).
  *
- * Owns a `Map<sessionId + '\0' + absRoot, WorkspaceDevServer>` so that:
- *  - one project root never gets two dev servers (dedupe key includes the root),
- *  - a session changing/project-closing can tear down exactly its own servers,
- *  - app quit can `stopAll()`.
+ * Issue #192 moved slides projects out of the session tree (`dataRoot/library/slides/<id>`)
+ * and made artifacts outlive sessions, so the dev-server layer can no longer key a
+ * running server by `sessionId + root`: a Library-opened project has NO session, and
+ * two sessions can reference the same library project root. The registry is therefore
+ * keyed by the ABSOLUTE PROJECT ROOT ALONE (`registryKey(root)`); the session id
+ * became an optional HINT (`ownerSessionId`, first opener) carried on the state for
+ * the renderer store mirror and diagnostics only.
+ *
+ * Consequences (all deliberate, see issue-192-library-plan.md §Lane L2):
+ *  - one project root never gets two dev servers — enforced by the root key itself;
+ *  - a session delete tears down only the roots it owns (`stopForSession` filters by
+ *    `ownerSessionId`, keeping `keepRoot`);
+ *  - `stopAll()` on quit is unchanged and idempotent.
  *
  * `registerWorkspaceQuitCleanup(app)` installs the `before-quit` → `stopAll()`
  * hook. It is IMPLEMENTED here but deliberately NOT wired into
- * `apps/desktop/src/main/index.ts` — that file is outside this lane's owned set,
- * so wiring it is a hand-off (see the L2 lane report §3). There must be exactly
- * one `before-quit` hooker for this registry; if the integration owner wires it
+ * `apps/desktop/src/main/index.ts` by this lane — `workspace/ipc.ts`'s
+ * `registerWorkspaceIpc` is the single wiring point. There must be exactly one
+ * `before-quit` hooker for this registry; if the integration owner wires it
  * elsewhere too, the second wire is a no-op hazard, not a correctness bug
  * (`stopAll` is idempotent).
  *
@@ -24,8 +33,13 @@ import type { WorkspaceState } from './protocol'
 
 const KEY_SEP = '\0'
 
-export function registryKey(sessionId: string, absRoot: string): string {
-  return sessionId + KEY_SEP + absRoot
+/**
+ * THE registry key: the absolute project root alone. The `\0` padding keeps the
+ * key a string distinct from a bare path (and keeps old `(sessionId, root)` keys
+ * from ever colliding with the new format).
+ */
+export function registryKey(absRoot: string): string {
+  return KEY_SEP + absRoot
 }
 
 /** Minimal slice of Electron's `app` this registry needs. */
@@ -49,45 +63,68 @@ export class WorkspaceRegistry {
   }
 
   /**
-   * Return the server for `(sessionId, absRoot)`, creating it on first use.
+   * Return the server for `absRoot`, creating it on first use.
    * `deps` wins over the factory for this call; if neither is available the
    * creation throws (a registry entry with no deps is unusable).
+   *
+   * `ownerSessionId` is the optional first-opener hint: it is stamped on the
+   * dev server (and therefore on every `WorkspaceState` push) so the renderer
+   * can mirror the tab under a session, but it does NOT take part in the key —
+   * a second open with a different (or missing) session reuses the SAME server.
    */
-  getOrCreate(sessionId: string, absRoot: string, deps?: DevServerDeps): WorkspaceDevServer {
-    const key = registryKey(sessionId, absRoot)
+  getOrCreate(absRoot: string, deps?: DevServerDeps, ownerSessionId?: string): WorkspaceDevServer {
+    const key = registryKey(absRoot)
     const existing = this.servers.get(key)
     if (existing) return existing
     const resolved = deps ?? this.depsFactory?.()
     if (!resolved) {
       throw new Error('WorkspaceRegistry.getOrCreate: no deps (pass deps or setDepsFactory)')
     }
-    const server = new WorkspaceDevServer({ deps: resolved, sessionId })
+    const server = new WorkspaceDevServer({ deps: resolved, sessionId: ownerSessionId ?? '' })
     this.servers.set(key, server)
     return server
   }
 
-  get(sessionId: string, absRoot: string): WorkspaceDevServer | undefined {
-    return this.servers.get(registryKey(sessionId, absRoot))
+  /**
+   * Lookup by absolute root. LEGACY SIGNATURE COMPAT: pre-#192 callers may still
+   * pass `(sessionId, root)` — the session argument is accepted and IGNORED (the
+   * registry is keyed by the root alone; that ignore IS the #192 contract). Such
+   * call sites should migrate to one-arg form (see lane report BLOCKERs).
+   */
+  get(absRoot: string, legacySessionId?: string): WorkspaceDevServer | undefined {
+    void legacySessionId
+    return this.servers.get(registryKey(absRoot))
   }
 
-  /** Drop entries for `sessionId` (optionally keeping one root). */
-  async stopForSession(sessionId: string, keepRoot?: string): Promise<void> {
-    const prefix = sessionId + KEY_SEP
-    const targets: WorkspaceDevServer[] = []
+  /**
+   * Tear down the dev servers a session OWNED (its ownerSessionId matches) and
+   * return the roots that were stopped. `keepRoot` survives (e.g. the project
+   * the session is being renamed into / is still showing).
+   *
+   * Issue #192: a session delete must no longer kill a Library-opened project's
+   * server that a DIFFERENT (or no) session opened — only the roots this session
+   * itself started.
+   */
+  async stopForSession(sessionId: string, keepRoot?: string): Promise<string[]> {
+    const targets: { key: string; server: WorkspaceDevServer; root: string }[] = []
     for (const [key, server] of this.servers) {
-      if (!key.startsWith(prefix)) continue
-      if (keepRoot !== undefined && key === registryKey(sessionId, keepRoot)) continue
-      targets.push(server)
+      if (server.getState().sessionId !== sessionId) continue
+      if (keepRoot !== undefined && key === registryKey(keepRoot)) continue
+      targets.push({ key, server, root: key.slice(KEY_SEP.length) })
     }
-    for (const server of targets) {
-      await server.dispose()
-      this.removeByInstance(server)
+    const stoppedRoots: string[] = []
+    for (const target of targets) {
+      await target.server.dispose()
+      this.servers.delete(target.key)
+      stoppedRoots.push(target.root)
     }
+    return stoppedRoots
   }
 
-  /** Stop + drop ONE entry (e.g. tab closed). */
-  async stop(sessionId: string, absRoot: string): Promise<void> {
-    const key = registryKey(sessionId, absRoot)
+  /** Stop + drop ONE root (e.g. tab closed). Idempotent. Legacy 2-arg form tolerated (ignored). */
+  async stop(absRoot: string, legacySessionId?: string): Promise<void> {
+    void legacySessionId
+    const key = registryKey(absRoot)
     const server = this.servers.get(key)
     if (!server) return
     await server.dispose()
@@ -103,6 +140,11 @@ export class WorkspaceRegistry {
 
   getAll(): WorkspaceState[] {
     return [...this.servers.values()].map((s) => s.getState())
+  }
+
+  /** Roots of every live registry entry (integration / diagnostics). */
+  getAllRoots(): string[] {
+    return [...this.servers.keys()].map((k) => k.slice(KEY_SEP.length))
   }
 
   get size(): number {
@@ -124,9 +166,8 @@ export class WorkspaceRegistry {
 export const workspaceRegistry = new WorkspaceRegistry()
 
 /**
- * Install the app-quit cleanup. NOTE: this function is implemented but NOT
- * called anywhere in this lane's owned files; the single wiring call belongs in
- * `apps/desktop/src/main/index.ts` (hand-off — see report §3).
+ * Install the app-quit cleanup. NOTE: the single wiring point is
+ * `workspace/ipc.ts`'s `registerWorkspaceIpc` (see header).
  *
  * Returns an `unregister`, so a test can clean up the listener.
  */

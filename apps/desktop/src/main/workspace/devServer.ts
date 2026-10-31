@@ -355,7 +355,8 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: 
 // ── The manager ─────────────────────────────────────────────────────────────
 export class WorkspaceDevServer {
   private readonly deps: DevServerDeps
-  private readonly sessionId: string
+  /** #192: optional first-opener hint (diagnostics + renderer store mirror), NOT a registry key. */
+  private readonly ownerSessionId: string
 
   private child: ChildLike | null = null
   private root = ''
@@ -390,13 +391,13 @@ export class WorkspaceDevServer {
 
   constructor(opts: WorkspaceDevServerOptions) {
     this.deps = opts.deps
-    this.sessionId = opts.sessionId ?? ''
+    this.ownerSessionId = opts.sessionId ?? ''
   }
 
   // ── Public surface ────────────────────────────────────────────────────────
   getState(): WorkspaceState {
     return {
-      sessionId: this.sessionId,
+      sessionId: this.ownerSessionId,
       root: this.root,
       status: this.status,
       port: this.port,

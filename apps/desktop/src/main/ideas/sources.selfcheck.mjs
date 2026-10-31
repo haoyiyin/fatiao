@@ -132,9 +132,9 @@ try {
       }),
       'utf8',
     )
-    mkdirSync(join(root, 'artifacts'), { recursive: true })
+    mkdirSync(join(root, 'library'), { recursive: true })
     writeFileSync(
-      join(root, 'artifacts', 'index.json'),
+      join(root, 'library', 'index.json'),
       JSON.stringify({
         version: 1,
         items: [
@@ -218,9 +218,9 @@ try {
       }),
       'utf8',
     )
-    mkdirSync(join(root, 'artifacts'), { recursive: true })
+    mkdirSync(join(root, 'library'), { recursive: true })
     writeFileSync(
-      join(root, 'artifacts', 'index.json'),
+      join(root, 'library', 'index.json'),
       JSON.stringify({ version: 1, items: [{ id: 'a1', sessionId: 'sess-y', format: 'doc', title: '报表', status: 'final', updatedAt: 3000, sizeHint: 1 }] }),
       'utf8',
     )
@@ -255,8 +255,8 @@ try {
     useRoot(root)
     mkdirSync(join(root, 'sessions'), { recursive: true })
     writeFileSync(join(root, 'sessions', 'index.json'), '{"version":1,"items":[{"sessionId":', 'utf8')
-    mkdirSync(join(root, 'artifacts'), { recursive: true })
-    writeFileSync(join(root, 'artifacts', 'index.json'), 'null', 'utf8')
+    mkdirSync(join(root, 'library'), { recursive: true })
+    writeFileSync(join(root, 'library', 'index.json'), 'null', 'utf8')
     // 插件目录名不是目录（是个文件）→ listPlugins 得跳过而不是炸。
     mkdirSync(join(root, 'agent', 'plugins'), { recursive: true })
     writeFileSync(join(root, 'agent', 'plugins', 'notadir'), 'x', 'utf8')

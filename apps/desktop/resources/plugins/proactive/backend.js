@@ -367,7 +367,10 @@ export function readFacts(root, config) {
     })),
   )
   const artifacts = when(sources.artifacts, () =>
-    rows(readJson(join(root, 'artifacts', 'index.json'))?.items).map((it) => ({
+    // Post-migration path (issue #192): the artifact index moved from
+    // `artifacts/index.json` to `library/index.json` — this is the ONLY artifact
+    // path this pack reads, and it points at the post-migration location.
+    rows(readJson(join(root, 'library', 'index.json'))?.items).map((it) => ({
       id: str(it.id),
       title: str(it.title),
       at: num(it.updatedAt) || num(it.createdAt),

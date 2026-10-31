@@ -105,7 +105,7 @@ function writeSessionIndex(root, items) {
 
 /** 造一份 artifacts/index.json（artifact store 的 SoR 形状）。 */
 function writeArtifactIndex(root, items) {
-  const dir = join(root, 'artifacts')
+  const dir = join(root, 'library')
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'index.json'), JSON.stringify({ version: 1, items }, null, 2), 'utf8')
 }
@@ -253,9 +253,9 @@ try {
     // 坏 index.json（半条 JSON）⇒ 两个 store 自己就会吞掉并回空索引。
     const broken = newRoot('broken')
     mkdirSync(join(broken, 'sessions'), { recursive: true })
-    mkdirSync(join(broken, 'artifacts'), { recursive: true })
+    mkdirSync(join(broken, 'library'), { recursive: true })
     writeFileSync(join(broken, 'sessions', 'index.json'), '{"version":1,"items":[', 'utf8')
-    writeFileSync(join(broken, 'artifacts', 'index.json'), 'not json at all', 'utf8')
+    writeFileSync(join(broken, 'library', 'index.json'), 'not json at all', 'utf8')
     setSessionsDataRoot(broken)
     setArtifactDataRoot(broken)
     let brokeThrew = null

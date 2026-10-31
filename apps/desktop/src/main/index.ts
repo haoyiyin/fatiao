@@ -29,6 +29,8 @@ import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc, isTrustedSender } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
 import { setArtifactDataRoot, sweepOrphanArtifactBlobs } from './artifact/store'
+import { runLibraryMigration } from './library/migrate'
+import { appendDiag } from './agent/agentDiag'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
 import { migrateAgentLayoutIfNeeded } from './agent/agentPaths'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
@@ -780,6 +782,21 @@ function bootstrap(): void {
       /* hygiene only — never blocks startup */
     }
     const droppedGhostIds = setSessionsDataRoot(dataRoot)
+    // #192: one-time library migration — `artifacts/` → `library/`, session agent
+    // cwds → `library/files/<id>/`, slides projects → `library/slides/`. Runs in
+    // the background (fire-and-forget): never blocks the window, never fatal
+    // (a failure leaves the old layout readable). Must start BEFORE the first
+    // `artifact:list`, which happens when the window loads — this line runs at
+    // boot, before any window exists.
+    void runLibraryMigration(dataRoot).catch((err) => {
+      // Never fatal: log and continue with the old layout readable.
+      try {
+        appendDiag(dataRoot, {
+          phase: 'library.migrate.error',
+          message: err instanceof Error ? err.message : String(err),
+        })
+      } catch { /* diag must never throw */ }
+    })
     // Sandbox fallback base: the folder a session's artifacts move to when the
     // sandbox cannot be given write access to the session folder. It MUST be
     // outside the data root (a subfolder inherits the same ownership problem)

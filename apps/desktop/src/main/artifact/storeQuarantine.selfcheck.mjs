@@ -57,7 +57,7 @@ function hasId(id) {
 }
 
 function corruptFiles(id) {
-  const dir = join(root, 'artifacts')
+  const dir = join(root, 'library')
   if (!existsSync(dir)) return []
   return readdirSync(dir).filter((n) => n.startsWith(`${id}.json.corrupt.`))
 }

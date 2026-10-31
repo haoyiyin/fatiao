@@ -229,8 +229,9 @@ try {
     check('(e) at-budget ingest ok:true', r.ok === true, r.ok === false ? r.message : '')
     const landed = r.ok ? r.value[0]?.name : ''
     check('(e) at-budget file keeps its full name', landed === okName, String(landed).length)
-    const { ensureSessionDir } = await import('./store.ts')
-    const uploads = join(ensureSessionDir('sess-at-budget').absolutePath, 'uploads')
+    const { resolveSessionCwd, getSessionsDataRoot } = await import('./store.ts')
+    // #192: uploads live under the session's agent cwd (library/files/<id>/uploads).
+    const uploads = join(resolveSessionCwd('sess-at-budget', getSessionsDataRoot()), 'uploads')
     check('(e) at-budget file is on disk', existsSync(join(uploads, okName)))
     // one char over the budget is refused (the boundary, pinned)
     const overName = `${'a'.repeat(MAX_UPLOAD_NAME_CHARS - tail.length + 1)}${tail}`
@@ -244,9 +245,10 @@ try {
 
   // ══ (f) the REAL batch ingest: same code, and the batch is rolled back ══
   {
-    const { ensureSessionDir } = await import('./store.ts')
+    const { resolveSessionCwd, getSessionsDataRoot } = await import('./store.ts')
     const sess = 'sess-name-guard-batch'
-    const uploads = join(ensureSessionDir(sess).absolutePath, 'uploads')
+    // #192: same upload target as (e).
+    const uploads = join(resolveSessionCwd(sess, getSessionsDataRoot()), 'uploads')
     check('(f) batch fixture starts empty', !existsSync(uploads) || readdirSync(uploads).length === 0)
     const r = await ingestSessionFiles(sess, [
       { name: 'first.txt', bytes: enc.encode('keep me?') },
