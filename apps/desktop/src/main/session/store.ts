@@ -65,15 +65,6 @@ function normalizeProjectPath(input: string): string {
   return abs
 }
 
-/**
- * Absolute sessions dir for an index entry (storage dir: transcripts/ui-events),
- * exported so the boot library migration (#192) can resolve each entry's
- * storage dir without re-implementing the jail. Throws on poisoned relativeDir.
- */
-export function sessionEntryDirAbs(entry: Pick<SessionIndexEntry, 'relativeDir'>): string {
-  return resolveEntryDirAbs(entry)
-}
-
 /** relativeDir is under dataRoot/sessions only (no .. / absolute). */
 function resolveSessionDirAbs(relativeDir: string): string {
   if (typeof relativeDir !== 'string' || !relativeDir) {
@@ -537,13 +528,6 @@ export function dropStagedUpload(sessionId: string, relPath: string): { removed:
   ]
   const sessionDir = resolveSessionAbsolutePath(safe)
   if (sessionDir) candidates.push({ abs: join(sessionDir, 'uploads', name), where: 'session' })
-  // #192: uploads live with the agent cwd (library/files/<id>/uploads/) now —
-  // the storage folder only keeps transcripts, so the cwd copy is the one that
-  // must be probed (and the storage-dir probe is kept for pre-#192 copies).
-  try {
-    const cwd = resolveSessionCwd(safe, ensureDataRoot())
-    if (cwd !== sessionDir) candidates.push({ abs: join(cwd, 'uploads', name), where: 'cwd' })
-  } catch { /* no data root → cwd probe is impossible */ }
   const hits: string[] = []
   for (const { abs, where } of candidates) {
     try {
@@ -577,8 +561,7 @@ export function dropStagedUpload(sessionId: string, relPath: string): { removed:
       const indexed = getSessionEntry(id)
       if (indexed) {
         // Folder exists but the move never ran → heal now.
-        // #192: the heal move targets the agent cwd (library/files/<id>/).
-        try { moveStagedUploads(id, resolveSessionCwd(id, ensureDataRoot())) } catch { /* ignore */ }
+        try { moveStagedUploads(id, resolveEntryDirAbs(indexed)) } catch { /* ignore */ }
         continue
       }
       if (now - statSync(dir).mtimeMs > PRUNE_MIN_AGE_MS) {
@@ -1037,9 +1020,7 @@ export function ensureSessionDir(
     // 目录已在（常见路径）：与普通会话完全相同的后续。
     mkdirSync(mainAbs, { recursive: true })
     backfillIndexTitle(safe, firstMessage)
-    // #192: staged uploads land in the agent cwd (library/files/<id>/), not the
-    // storage dir — uploads survive the session's storage folder now.
-    try { moveStagedUploads(safe, resolveSessionCwd(safe, ensureDataRoot())) } catch { /* staging is best-effort */ }
+    try { moveStagedUploads(safe, mainAbs) } catch { /* staging is best-effort */ }
     return {
       sessionId: safe,
       relativeDir: MAIN_CHAT_FOLDER_NAME,
@@ -1082,8 +1063,7 @@ export function ensureSessionDir(
       }
       backfillIndexTitle(safe, firstMessage)
       const promotedAbs = resolveEntryDirAbs(promoted)
-      // #192: staged uploads go to the agent cwd (project folder), not the storage dir.
-      try { moveStagedUploads(safe, resolveSessionCwd(safe, ensureDataRoot())) } catch { /* staging is best-effort */ }
+      try { moveStagedUploads(safe, promotedAbs) } catch { /* staging is best-effort */ }
       return {
         sessionId: safe,
         relativeDir: existing.relativeDir,
@@ -1098,8 +1078,7 @@ export function ensureSessionDir(
     if (!existsSync(absPath)) mkdirSync(absPath, { recursive: true })
     backfillIndexTitle(safe, firstMessage)
     // Attach-before-send: staged uploads land in the folder by the same relative paths.
-    // #192: the folder for uploads is the agent cwd (library/files/<id>/).
-    try { moveStagedUploads(safe, resolveSessionCwd(safe, ensureDataRoot())) } catch { /* staging is best-effort */ }
+    try { moveStagedUploads(safe, absPath) } catch { /* staging is best-effort */ }
     return {
       sessionId: existing.sessionId,
       relativeDir: existing.relativeDir,
@@ -1145,8 +1124,7 @@ export function ensureSessionDir(
     }
     appendIndexEntry(entry)
     // Attach-before-send: staged uploads land in the session folder's uploads/.
-    // #192: that folder is the agent cwd (library/files/<id>/) now.
-    try { moveStagedUploads(safe, resolveSessionCwd(safe, ensureDataRoot())) } catch { /* staging is best-effort */ }
+    try { moveStagedUploads(safe, sessionDirAbs) } catch { /* staging is best-effort */ }
     return {
       sessionId: safe,
       relativeDir: entry.relativeDir,
@@ -1175,9 +1153,8 @@ export function ensureSessionDir(
   appendIndexEntry(entry)
 
   // Attach-before-send: staged uploads land in the fresh folder by the same
-  // relative path (`uploads/<name>`) so no artifact path needs rewriting.
-  // #192: that folder is the agent cwd (library/files/<id>/) now.
-  try { moveStagedUploads(safe, resolveSessionCwd(safe, ensureDataRoot())) } catch { /* staging is best-effort */ }
+  // relative paths (`uploads/<name>`) so no artifact path needs rewriting.
+  try { moveStagedUploads(safe, sessionDirAbs) } catch { /* staging is best-effort */ }
 
   return {
     sessionId: safe,
@@ -1190,25 +1167,11 @@ export function ensureSessionDir(
 }
 
 /**
- * The shared root that owns every session's agent cwd after #192:
- * `dataRoot/library/files/<sessionId>`. The session tree under
- * `dataRoot/sessions/` keeps ONLY transcripts / subagents / ui-events (see
- * `library/migrate.ts`); `sessions/` stays writable because the worker writes
- * transcripts there and `sessionLayout` relocation still lives there.
- */
-export function libraryFilesRoot(dataRoot: string): string {
-  return join(dataRoot, 'library', 'files')
-}
-
-/**
  * Resolve the cwd for a pi agent session.
  * - project-bound entry → the project folder itself (mkdir if missing; never
  *   falls back to dataRoot/workspace even if the folder was removed)
- * - other index entry → the session's folder under `library/files/` (#192:
- *   the session cwd moved out of dataRoot/sessions; the boot migration moves
- *   the trees, this resolver owns the post-migration layout)
- * - no entry (legacy) → shared dataRoot/workspace (unchanged fallback so old
- *   tooling paths keep working)
+ * - other index entry → per-session folder under dataRoot/sessions/
+ * - no entry (legacy) → shared dataRoot/workspace
  * Always ensures the directory exists.
  */
 export function resolveSessionCwd(sessionId: string, dataRoot: string): string {
@@ -1220,16 +1183,12 @@ export function resolveSessionCwd(sessionId: string, dataRoot: string): string {
       return abs
     }
     try {
-      resolveSessionDirAbs(entry.relativeDir) // jail/validation only — the cwd moved
+      const abs = resolveSessionDirAbs(entry.relativeDir)
+      if (!existsSync(abs)) mkdirSync(abs, { recursive: true })
+      return abs
     } catch {
       // poisoned relativeDir → fall through to shared workspace
-      const legacy = join(dataRoot, 'workspace')
-      if (!existsSync(legacy)) mkdirSync(legacy, { recursive: true })
-      return legacy
     }
-    const abs = join(libraryFilesRoot(dataRoot), sessionId)
-    if (!existsSync(abs)) mkdirSync(abs, { recursive: true })
-    return abs
   }
   // legacy fallback: sessions without index entry share dataRoot/workspace
   const legacy = join(dataRoot, 'workspace')
@@ -1240,12 +1199,10 @@ export function resolveSessionCwd(sessionId: string, dataRoot: string): string {
 /**
  * Sandbox write roots for a session's worker (the fs-jail allowlist).
  *
- * - Default sessions share ONE sandbox rooted at `dataRoot/library/files` (#192:
- *   the session cwds moved there): every default session can write every other
- *   default session's cwd (the shared-sandbox model; a per-session jail made
- *   "one sandbox per conversation", which no mainstream local agent does).
- *   `dataRoot/sessions` stays writable — the worker writes its transcripts and
- *   pack stores there, and sessionLayout relocation still lives under it.
+ * - Default sessions share ONE sandbox rooted at `dataRoot/sessions`: every
+ *   default session can write every other default session's folder (the
+ *   shared-sandbox model; a per-session jail made "one sandbox per
+ *   conversation", which no mainstream local agent does).
  * - Project-bound sessions keep the project folder as their sandbox (all
  *   sessions of one project share it) plus their own store dir, because pi
  *   transcripts and pack stores (todo/subagent snapshots) write there.
@@ -1261,16 +1218,14 @@ export function resolveSessionSandboxRoots(sessionId: string, dataRoot: string):
     // Legacy project entries can resolve the store dir to the project itself.
     if (store && store !== roots[0]) roots.push(store)
   } else {
-    // Shared default sandbox (#192): the session cwds live under
-    // `library/files`, so that is the shared root now. `sessions/` stays
-    // writable too — the worker writes its transcripts/subagents there, and
-    // sessionLayout's relocation logic still lives under it.
-    roots.push(join(dataRoot, 'library', 'files'))
-    roots.push(join(dataRoot, 'sessions'))
+    // Shared default sandbox: one root for every default session.
+    const shared = join(dataRoot, 'sessions')
+    roots.push(shared)
     // Legacy entries (no index entry / poisoned relativeDir) run in
     // dataRoot/workspace — keep that shared cwd writable too.
     const cwd = resolveSessionCwd(sessionId, dataRoot)
-    if (!roots.some((r) => cwd === r || cwd.startsWith(r + sep))) roots.push(cwd)
+    const rel = relative(shared, cwd)
+    if (rel.startsWith('..') || isAbsolute(rel)) roots.push(cwd)
   }
   for (const root of roots) {
     if (!existsSync(root)) mkdirSync(root, { recursive: true })

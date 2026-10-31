@@ -314,15 +314,15 @@ const mainMod = await import(
 const { pdfImportContent } = mainMod
 check('E/main exports pdfImportContent (the import-time content builder)', typeof pdfImportContent === 'function')
 
-const scanContent = pdfImportContent('', 7, 'f8-scan')
+const scanContent = pdfImportContent('', 7, 'sessions/rel/.artifacts/f8-scan.pdf')
 check('E/importer: a scan keeps markdown "" + the real pageCount', scanContent.markdown === '' && scanContent.pageCount === 7)
 check('E/importer scan ⇒ scan', pdfTextLayerKind(scanContent) === 'scan')
-const whitespaceScan = pdfImportContent('  \n\t ', 2, 'f8-scan')
+const whitespaceScan = pdfImportContent('  \n\t ', 2, 'sessions/rel/.artifacts/f8-scan.pdf')
 check('E/importer: whitespace-only extraction is trimmed to ""', whitespaceScan.markdown === '')
 check('E/importer whitespace scan ⇒ scan', pdfTextLayerKind(whitespaceScan) === 'scan')
-const textPdf = pdfImportContent('Page one text\nPage two text', 2, 'f1-doc')
+const textPdf = pdfImportContent('Page one text\nPage two text', 2, 'sessions/rel/.artifacts/f1-doc.pdf')
 check('E/importer text PDF ⇒ text (no notice)', pdfTextLayerKind(textPdf) === 'text')
-const skipped = pdfImportContent('', 0, 'f8-scan')
+const skipped = pdfImportContent('', 0, 'sessions/rel/.artifacts/f8-scan.pdf')
 check('E/importer: a skipped/failed extraction has no pageCount', skipped.pageCount === undefined)
 check('E/importer skipped extraction ⇒ unknown (silent)', pdfTextLayerKind(skipped) === 'unknown')
 if (noticeBranch) {

@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { importSessionCwdFile, forgetImportIndex } from '../artifact/tools'
 import { deleteArtifact } from '../artifact/store'
-import { ensureSessionDir, getSessionsDataRoot, resolveSessionCwd } from './store'
+import { ensureSessionDir } from './store'
 import {
   uploadFailure,
   formatUploadLimit,
@@ -238,10 +238,7 @@ export async function ingestExistingSessionFiles(
   sessionId: string,
   files: { name: string; relPath: string; size?: number }[],
 ): Promise<UploadValue[]> {
-  // #192: the agent cwd (and uploads with it) lives under library/files/<id>/;
-  // ensureSessionDir still materialises the index entry / storage dir first.
-  ensureSessionDir(sessionId)
-  const abs = resolveSessionCwd(sessionId, getSessionsDataRoot())
+  const { absolutePath: abs } = ensureSessionDir(sessionId)
   const out: UploadValue[] = []
   for (const f of files) {
     const rel = String(f.relPath || '')
@@ -300,9 +297,7 @@ export async function ingestSessionFiles(
     writtenThisBatch.length = 0
   }
   try {
-    // #192: same library/files cwd rule as ingestExistingSessionFiles.
-    ensureSessionDir(sessionId)
-    const abs = resolveSessionCwd(sessionId, getSessionsDataRoot())
+    const { absolutePath: abs } = ensureSessionDir(sessionId)
     sessionCwdForRollback = abs
     const uploadsDir = join(abs, 'uploads')
     mkdirSync(uploadsDir, { recursive: true })

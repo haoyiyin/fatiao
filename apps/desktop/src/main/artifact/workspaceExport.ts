@@ -420,11 +420,15 @@ async function runWorkspacePdf(html: string): Promise<Buffer> {
   // Reuse the ONE html→PDF path (hidden window printToPDF, raster per-slide capture for decks);
   // `format:'deck'` is what selects the raster page-per-slide profile. It caches by id, so a
   // stable id-per-content is also the cache key.
+  //
+  // This id has no artifact doc and no session, so the bytes dir is the deterministic per-id
+  // fallback. Read back through the REF the generator just returned — never re-derive the path,
+  // or write and read can drift apart.
   const id = `ws-pdf-${createHash('sha1').update(html).digest('hex').slice(0, 24)}`
   const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
-  const { pdfPath } = await import('./store')
+  const { resolveArtifactPath } = await import('./store')
   const result = await ensureHtmlPdfGenerated({ id, html }, { preferCssPageSize: true, format: 'deck' })
-  return readFileSync(pdfPath(id))
+  return readFileSync(resolveArtifactPath(result.pdfFile))
 }
 
 /** Live page → PDF (one canvas per slide, default 1920×1080). */

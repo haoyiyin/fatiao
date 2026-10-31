@@ -380,7 +380,7 @@ try {
         assert(!oldHtml.includes('Para B-0'), 'spill: core - old preview does NOT contain BBB marker')
         assert(newHtml.includes('Para B-0'), 'spill: new preview contains BBB marker')
         assert(!newHtml.includes('Para A-0') || newHtml.includes('Para B-0'), 'spill: new preview does not equal old')
-        const artsPath = j2(root, 'library')
+        const artsPath = j2(cwdSpillBig, '.artifacts')
         const { readdirSync: rds } = await import('fs')
         const previews = rds(artsPath).filter((n) => n.endsWith('.preview.html'))
         assert(previews.length === 2, `spill: no orphan preview files (expected 2, got ${previews.length}: ${previews.join(',')})`)

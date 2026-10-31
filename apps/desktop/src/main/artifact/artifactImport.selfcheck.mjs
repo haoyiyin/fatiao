@@ -35,9 +35,7 @@ setSessionsDataRoot(root)
 registerArtifactImportTools()
 
 const sessionId = 'sess_artifact_import_1'
-// #192: an ordinary session's agent cwd is library/files/<sessionId> (the
-// sessions/ folder keeps only transcripts), so the fixture writes there.
-const cwd = join(root, 'library', 'files', sessionId)
+const cwd = join(root, 'sessions', '20260824', '120000')
 mkdirSync(cwd, { recursive: true })
 mkdirSync(join(root, 'sessions'), { recursive: true })
 writeFileSync(
@@ -60,8 +58,8 @@ try {
   // prepare files
   writeFileSync(join(cwd, 'note.md'), '# hello\n')
   writeFileSync(join(cwd, '.secret'), 'hidden')
-  // file outside cwd: a sibling dir under library/files
-  const outsidePath = join(root, 'library', 'files', 'outside.bin')
+  // file outside cwd: sibling dir under sessions/20260824
+  const outsidePath = join(cwd, '..', 'outside.bin')
   writeFileSync(outsidePath, 'outside-bytes')
   // absolute outside file at dataRoot level
   const absOutside = join(root, 'outside-abs.bin')

@@ -13,7 +13,7 @@
  * ①..⑤ 断言**一条没删**（语义原样保留），另加 ⑥ 钉住「谁还在用、谁不再用」。
  *
  * 覆盖：
- *   ① 只读两路真 SoR：临时 dataRoot 里造 sessions/index.json + artifacts/index.json
+ *   ① 只读两路真 SoR：临时 dataRoot 里造 sessions/index.json + library/index.json
  *      （走 store 自己的 setSessionsDataRoot / setArtifactDataRoot 接线，和主进程
  *      启动时一样），断言记录行 = 会话 + 产物计数。
  *   ② 按 ts 倒序（逐条比较，不只条数）；summary 非空；kind 正确

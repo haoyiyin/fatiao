@@ -103,7 +103,7 @@ const toolsSrc = readFileSync(join(here, 'tools.ts'), 'utf8')
       ["route target 'workspace' is handled", s.includes("route.target === 'workspace'")],
       ['project root resolved via protocol.findProjectRoot', s.includes('findProjectRoot(sessionCwd, (p) => existsSync(p)')],
       ['writes confined to the session cwd (ancestor project rejected)', s.includes('found.startsWith(sessionCwd + sep)')],
-      ['minimal project created when none exists', s.includes('mkdirSync(join(projectRoot, PROJECT_SLIDES_DIR)')],
+      ['minimal project created when none exists', s.includes('mkdirSync(join(sessionCwd, PROJECT_SLIDES_DIR)')],
       ['slide id made collision-free', s.includes('uniqueSlideId(root, base)')],
       ['page carded from the generated index.tsx', s.includes('stampedFileCardOrNull(relIndex')],
       ['fail-closed readable fallback (never a silent null)', s.includes('E_WORKSPACE_PPTX_IMPORT')],
@@ -243,11 +243,7 @@ try {
   check('3 card path is inside slides/', typeof art1?.content?.path === 'string' && art1.content.path.split(/[\\/]/).slice(-3, -2)[0] === 'slides', art1?.content?.path)
 
   const absIndex = art1 ? resolveArtifactPathForSession(art1.content.path, sessionId) : ''
-  // #192: the deck project left the session — it lives under the Library root, so the entry
-  // resolves OUTSIDE the session cwd but INSIDE `library/slides/`.
-  const deckProjectRoot = join(dataRoot, 'library', 'slides')
-  check('3 card resolves inside library/slides', absIndex.startsWith(deckProjectRoot + '/') || absIndex.startsWith(deckProjectRoot + '\\'), absIndex)
-  check('3 card no longer lives in the session cwd', !absIndex.startsWith(sessionCwd + '/'), absIndex)
+  check('3 card resolves inside the session cwd', absIndex.startsWith(sessionCwd + '/') || absIndex.startsWith(sessionCwd + '\\'))
   check('3 index.tsx exists on disk', existsSync(absIndex), absIndex)
   const tsx = existsSync(absIndex) ? readFileSync(absIndex, 'utf8') : ''
   check('3 page is JSX (export default)', tsx.includes('export default'))
@@ -258,11 +254,10 @@ try {
   const assetsDir = join(dirname(absIndex), 'assets')
   check('3 assets dir copied', existsSync(assetsDir) && readdirSync(assetsDir).length === 1)
   check('3 original .pptx kept', existsSync(src1))
-  const projRoot = dirname(dirname(dirname(absIndex)))
-  check('3 minimal project config created', existsSync(join(projRoot, 'open-slide.config.ts')), projRoot)
-  check('3 minimal project slides/ created', existsSync(join(projRoot, 'slides')))
+  check('3 minimal project config created', existsSync(join(sessionCwd, 'open-slide.config.ts')))
+  check('3 minimal project slides/ created', existsSync(join(sessionCwd, 'slides')))
   {
-    const pkg = JSON.parse(readFileSync(join(projRoot, 'package.json'), 'utf8'))
+    const pkg = JSON.parse(readFileSync(join(sessionCwd, 'package.json'), 'utf8'))
     check('3 package.json has a dev script', typeof pkg.scripts?.dev === 'string')
     check('3 package.json does not pin a port', !JSON.stringify(pkg).includes('5173'))
     check('3 package.json declares @open-slide/core', Boolean(pkg.dependencies?.['@open-slide/core']))
@@ -273,9 +268,9 @@ try {
     const meta1b = await importSessionCwdFile({ absPath: src1, sessionCwd, sessionId })
     check('3b same source re-import reuses the card id', meta1b?.id === meta1?.id, `${meta1b?.id} vs ${meta1?.id}`)
     check(
-      '3b same source does not spawn a second project',
-      readdirSync(deckProjectRoot).filter((d) => d.startsWith('synthesised-deck')).length === 1,
-      readdirSync(deckProjectRoot).join(','),
+      '3b same source does not spawn a -2 sibling',
+      !existsSync(join(sessionCwd, 'slides', 'synthesised-deck-2')),
+      join(sessionCwd, 'slides'),
     )
   }
 
@@ -290,12 +285,9 @@ try {
   check('4 second import returns a card', meta2 !== null && !!meta2.id)
   const art2 = meta2 ? await loadArtifact(meta2.id) : null
   const absIndex2 = art2 ? resolveArtifactPathForSession(art2.content.path, sessionId) : ''
-  check('4 second card resolves inside library/slides', absIndex2.startsWith(deckProjectRoot + '/') || absIndex2.startsWith(deckProjectRoot + '\\'), absIndex2)
+  check('4 second card resolves inside the session cwd', absIndex2.startsWith(sessionCwd + '/') || absIndex2.startsWith(sessionCwd + '\\'))
   check('4 second page exists', existsSync(absIndex2), absIndex2)
-  // #192: collision safety no longer comes from a `-2` slide suffix — each SOURCE gets its own
-  // hashed project dir under `library/slides/`, so two files named the same never share a page.
-  check('4 second page is a different page', absIndex2 !== absIndex, absIndex2)
-  check('4 second page lives in its own project dir', dirname(dirname(dirname(absIndex2))) !== dirname(dirname(dirname(absIndex))), absIndex2)
+  check('4 second page uses a suffixed slide id', absIndex2 !== absIndex && absIndex2.includes('-2'), absIndex2)
   check('4 second page carries its own text', existsSync(absIndex2) && readFileSync(absIndex2, 'utf8').includes('Second Deck'))
   check('4 first page was NOT overwritten', readFileSync(absIndex, 'utf8') === firstTsxBefore)
   check('4 first page still carries the first text', readFileSync(absIndex, 'utf8').includes('Hello Deck'))
@@ -328,15 +320,12 @@ try {
     writeFileSync(join(outer, 'open-slide.config.ts'), 'export default {}\n')
     const inner = join(outer, 'inner-session')
     mkdirSync(inner, { recursive: true })
-    // #192: the project root is `library/slides/<id>`, derived from dataRoot — a project that
-    // merely sits ABOVE the session cwd (the user's own folder) must never be adopted, and
-    // nothing may be written into the cwd either.
-    const chosen = ensureSlidesProject(dataRoot, 'art_conf5', inner)
-    const libSlides = join(dataRoot, 'library', 'slides')
-    check('5 ancestor project is ignored (writes stay under library/slides)', chosen.startsWith(libSlides + '/'), chosen)
-    check('5 a fresh project was created under library/slides', existsSync(join(chosen, 'open-slide.config.ts')))
-    check('5 nothing was written into the session cwd', !existsSync(join(inner, 'open-slide.config.ts')))
-    check('5 the ancestor project was not adopted', !existsSync(join(outer, 'slides', 'inner-session')))
+    const chosen = ensureSlidesProject(inner)
+    check('5 ancestor project is ignored (writes stay in the session cwd)', chosen === inner, chosen)
+    check('5 a fresh project was created in the session cwd', existsSync(join(inner, 'open-slide.config.ts')))
+    check('5 the ancestor project was not used', !existsSync(join(outer, 'slides', 'inner-session')))
+    // mutant: an always-hit criterion would return the nearest ancestor — the confinement check
+    // (chosen === sessionCwd) is exactly what rejects it.
     const wouldPickAncestor = outer
     neg('5 an always-hit root must be rejected by confinement', chosen === wouldPickAncestor)
   }

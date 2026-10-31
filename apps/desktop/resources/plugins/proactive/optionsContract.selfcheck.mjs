@@ -95,12 +95,12 @@ function makeRoot() {
   const root = mkdtempSync(join(tmpdir(), 'fatiao-proactive-cfg-'))
   roots.push(root)
   mkdirSync(join(root, 'sessions'), { recursive: true })
-  mkdirSync(join(root, 'library'), { recursive: true })
+  mkdirSync(join(root, 'artifacts'), { recursive: true })
   mkdirSync(join(root, 'logs'), { recursive: true })
   // One session + one artifact already exist BEFORE the first tick: that is the
   // back catalogue a re-enabled source must not replay.
   writeFileSync(join(root, 'sessions', 'index.json'), JSON.stringify({ version: 1, items: [{ sessionId: 's-old', title: 'Old chat', createdAt: 1_000 }] }))
-  writeFileSync(join(root, 'library', 'index.json'), JSON.stringify({ version: 1, items: [{ id: 'a-old', title: 'Old deck', updatedAt: 1_000 }] }))
+  writeFileSync(join(root, 'artifacts', 'index.json'), JSON.stringify({ version: 1, items: [{ id: 'a-old', title: 'Old deck', updatedAt: 1_000 }] }))
   writeFileSync(join(root, 'pluginJobs.json'), JSON.stringify({ version: 1, items: [] }))
   writeFileSync(join(root, 'logs', 'approvals.jsonl'), '')
   return root
@@ -313,9 +313,9 @@ async function main() {
     assert.equal(afterBaseline.seen.sessionsMaxAt, 1_000)
 
     // A new artifact IS news, even though an old config says the source is off.
-    const art = JSON.parse(readFileSync(join(root, 'library', 'index.json'), 'utf-8'))
+    const art = JSON.parse(readFileSync(join(root, 'artifacts', 'index.json'), 'utf-8'))
     art.items.push({ id: 'a-new', title: 'Fresh deck', updatedAt: at(10, 30) })
-    writeFileSync(join(root, 'library', 'index.json'), JSON.stringify(art))
+    writeFileSync(join(root, 'artifacts', 'index.json'), JSON.stringify(art))
     const second = await backend.tick(at(11, 0))
     assert.equal(second.status, 'dispatched', `the removed switch still silences the pack: ${second.status}`)
     assert.equal(bridge.calls.length, 1)

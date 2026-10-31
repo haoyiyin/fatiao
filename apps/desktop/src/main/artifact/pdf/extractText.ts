@@ -35,16 +35,20 @@ function empty(): PdfTextResult {
 
 /**
  * The `.pdf` card content: extracted text trimmed + capped to the schema's markdown limit,
- * the real page count only when it is a positive int (the schema rejects 0), `pdfFile` untouched.
+ * the real page count only when it is a positive int (the schema rejects 0).
+ * `pdfFile` is the ref the CALLER already copied the bytes to — a legacy `artifacts/<id>.pdf`
+ * ref never resolves after the revert, so `artifactGetPdf` would silently regenerate the file
+ * instead of returning the imported bytes. Kept a pure string-in/string-out function (no data
+ * root, no fs) so the renderer can share it.
  * Split out so the import wiring is testable without pulling electron into a selfcheck.
  */
 export function pdfImportContent(
   text: string,
   pageCount: number,
-  artifactId: string,
+  pdfFile: string,
 ): { format: 'pdf'; markdown: string; pdfFile: string; pageCount?: number } {
   const markdown = text.trim().slice(0, PDF_TEXT_MAX_CHARS)
-  const base = { format: 'pdf' as const, markdown, pdfFile: `artifacts/${artifactId}.pdf` }
+  const base = { format: 'pdf' as const, markdown, pdfFile }
   return Number.isInteger(pageCount) && pageCount > 0 ? { ...base, pageCount } : base
 }
 

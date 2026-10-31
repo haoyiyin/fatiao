@@ -36,6 +36,7 @@ import { dirname, join } from 'node:path'
 
 const { exportArtifactFile, setWorkspaceDeckBytesForTest } = await import('./export')
 const { setArtifactDataRoot } = await import('./store')
+const { setSessionsDataRoot, ensureSessionDir } = await import('../session/store')
 const { originalRefFor } = await import('./officeIngest')
 const { FatiaoErrorCode, fatiaoCodeOf } = await import('@fatiao/shared')
 
@@ -58,6 +59,8 @@ const tmp = mkdtempSync(join(tmpdir(), 'fatiao-deck-edit-'))
 const dataRoot = join(tmp, 'data')
 const ART = 'art_deck_edit_1'
 const ENTRY_REL = 'sessions/20261017/120000/slides/rich-deck/index.tsx'
+/** #214: id-named bytes live in the owner session's `.artifacts/`. */
+const SESSION_ID = 'sess-deck-edit-1'
 const ORIGINAL = Buffer.from('PK\x03\x04ORIGINAL-IMPORTED-PPTX-BYTES', 'latin1')
 const EDITED = Buffer.from('PK\x03\x04RENDERED-FROM-EDITED-PROJECT', 'latin1')
 const IMPORT_AT = 1_600_000_000_000
@@ -73,7 +76,7 @@ const deckDoc = () => ({
   title: 'rich-deck',
   content: { format: 'file', path: ENTRY_REL, name: 'rich-deck.pptx' },
   sourcePath: 'rich-deck.pptx',
-  originalRef: originalRefFor(ART, '.pptx'),
+  originalRef: originalRefFor(ART, '.pptx', SESSION_ID),
 })
 
 const zipDoc = () => ({
@@ -89,13 +92,14 @@ const zipDoc = () => ({
 })
 
 try {
-  // #192: the artifact store root is `library/`.
-  mkdirSync(join(dataRoot, 'library'), { recursive: true })
   mkdirSync(join(dataRoot, dirname(ENTRY_REL)), { recursive: true })
   mkdirSync(join(dataRoot, 'uploads'), { recursive: true })
   setArtifactDataRoot(dataRoot)
-  const origAbs = join(dataRoot, originalRefFor(ART, '.pptx'))
+  setSessionsDataRoot(dataRoot)
+  ensureSessionDir(SESSION_ID)
+  const origAbs = join(dataRoot, originalRefFor(ART, '.pptx', SESSION_ID))
   const entryAbs = join(dataRoot, ENTRY_REL)
+  mkdirSync(dirname(origAbs), { recursive: true })
   writeFileSync(origAbs, ORIGINAL)
   writeFileSync(entryAbs, 'export default function Slide() { return null }\n')
   const zipBytes = Buffer.from('PK\x03\x04zip-card', 'latin1')

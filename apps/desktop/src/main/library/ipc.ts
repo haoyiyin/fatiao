@@ -49,7 +49,6 @@ import { FatiaoErrorCode } from '@fatiao/shared'
 import { isTrustedSender } from '../ipcSender'
 import {
   artifactDocExists,
-  artifactStoreDir,
   assertSafeArtifactId,
   deleteArtifact,
   listArtifactMetaAll,
@@ -69,7 +68,7 @@ import {
   withExportTimeout,
 } from '../artifact/export'
 import { exportDialogTitle } from '../artifact/exportDialogTitle'
-import { listIndexEntries } from '../session/store'
+import { listIndexEntries, resolveSessionAbsolutePath } from '../session/store'
 import { getArtifactChangeNotifier } from '../artifact/ipc'
 
 // ── Result types ──
@@ -136,12 +135,19 @@ export interface LibraryFileInfo {
 // ── Helpers ──
 
 /**
- * 一个绝对路径是否落在 `dataRoot/library/` 里。§4.4 / §L4 的唯一判据：
- * 里面的 ⇒ 归库管（可删、可改名），外面的 ⇒ 用户自己的文件夹，永不碰。
+ * 一个绝对路径是否落在**这份产物的会话自己的存储树**里（`dataRoot/sessions/<relativeDir>`）。
+ * §4.4 / §L4 的唯一判据：里面的 ⇒ 归库管（可删、可改名），外面的 ⇒ 用户自己的文件夹
+ * （projectPath 会话的项目目录），永不碰。
  */
-export function isInsideLibraryRoot(absPath: string): boolean {
-  const root = normalize(artifactStoreDir() + sep)
-  return normalize(absPath).startsWith(root)
+export function isInsideSessionTree(absPath: string, sessionId: string): boolean {
+  let root: string | null = null
+  try {
+    root = resolveSessionAbsolutePath(sessionId)
+  } catch {
+    root = null
+  }
+  if (!root) return false
+  return normalize(absPath).startsWith(normalize(root) + sep)
 }
 
 /**
@@ -251,7 +257,7 @@ export function registerLibraryIpc(getWin: () => BrowserWindow | null): void {
       if (!doc) return success(empty)
       const abs = ownedFileAbsOf(doc)
       if (!abs) return success(empty)
-      return success({ fileName: basename(abs), fileKept: !isInsideLibraryRoot(abs), fileExists: true })
+      return success({ fileName: basename(abs), fileKept: !isInsideSessionTree(abs, doc.sessionId), fileExists: true })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -278,11 +284,11 @@ export function registerLibraryIpc(getWin: () => BrowserWindow | null): void {
         for (const id of ids) {
           try {
             const doc = await loadArtifact(id)
-            // §4.4：只有落在 library/ 里的真文件才跟着删。库外（projectPath 会话自己的
-            // 文件夹）不动一个字节 —— 行注销、文件保留，并在返回里说清楚。
+            // §4.4：只有落在**该会话自己的存储树**里的真文件才跟着删。树外（projectPath 会话
+            // 自己的文件夹）不动一个字节 —— 行注销、文件保留，并在返回里说清楚。
             if (doc) {
               const abs = ownedFileAbsOf(doc)
-              if (abs && !isInsideLibraryRoot(abs)) fileKeptIds.push(id)
+              if (abs && !isInsideSessionTree(abs, doc.sessionId)) fileKeptIds.push(id)
             }
             const removed = await deleteArtifact(id)
             if (!removed) {
@@ -425,7 +431,7 @@ export function registerLibraryIpc(getWin: () => BrowserWindow | null): void {
         const abs = doc ? ownedFileAbsOf(doc) : null
         if (abs) {
           row.filePath = basename(abs)
-          row.fileKept = !isInsideLibraryRoot(abs)
+          row.fileKept = !isInsideSessionTree(abs, doc!.sessionId)
         }
         // 卡片与编辑器跟着刷新：meta 从存好的 doc 再推一遍，走 agent 工具写入用的同一个通知器。
         try {
