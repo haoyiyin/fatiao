@@ -144,6 +144,19 @@ export interface SidebarPackNavRowElement {
 }
 
 /**
+ * Pure decision for a plugin-drawn nav row: what to add, or null to leave it alone.
+ * Split out of the DOM mutation so the rule is testable without a DOM.
+ */
+export function sidebarPackNavRowAttrs(input: { hasRole: boolean; active: boolean }): {
+  role: 'button'
+  tabIndex: 0
+  ariaCurrent: 'true' | null
+} | null {
+  if (input.hasRole) return null
+  return { role: 'button', tabIndex: 0, ariaCurrent: input.active ? 'true' : null }
+}
+
+/**
  * Bring a plugin-drawn nav row (`shell.nav.item` occupant) up to the same keyboard
  * contract as the host rows in this file.
  *
@@ -158,12 +171,16 @@ export interface SidebarPackNavRowElement {
  * never styles anything: role/tabindex/aria-current only.
  */
 export function upgradeSidebarPackNavRow(el: SidebarPackNavRowElement): boolean {
+  const plan = sidebarPackNavRowAttrs({
+    hasRole: el.hasAttribute('role'),
+    active: el.classList.contains('active'),
+  })
   // aria-current follows the pack's own `active` class, exactly one destination.
   if (el.classList.contains('active')) el.setAttribute('aria-current', 'true')
   else el.removeAttribute('aria-current')
-  if (el.hasAttribute('role')) return false
-  el.setAttribute('role', 'button')
-  el.tabIndex = 0
+  if (!plan) return false
+  el.setAttribute('role', plan.role)
+  el.tabIndex = plan.tabIndex
   return true
 }
 
