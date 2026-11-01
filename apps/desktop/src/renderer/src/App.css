@@ -639,6 +639,14 @@ body,
 .ft-nav-item:hover {
   background: var(--ft-bg-hover);
 }
+/* D2: nav rows and session rows are real keyboard targets (role=button +
+   tabindex=0 in LeftSidebar); this is the only ring they get, and it is the same
+   --ft-focus outline every other focusable surface uses. No other styling here. */
+.ft-nav-item:focus-visible,
+.ft-session-item:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
 /* Flat sweep: the 2px inset accent bar was a box-shadow. Active state is carried by
    --ft-bg-active plus the title-coloured label/icon below, with no shadow anywhere. */
 .ft-nav-item.active {
@@ -718,6 +726,7 @@ body,
   pointer-events: none;
 }
 .ft-session-item:hover .ft-session-delete,
+.ft-session-item:focus-within .ft-session-delete,
 .ft-session-item .ft-session-delete:focus-visible {
   opacity: 1;
   pointer-events: auto;

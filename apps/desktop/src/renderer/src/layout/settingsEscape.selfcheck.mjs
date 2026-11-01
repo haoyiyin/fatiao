@@ -7,8 +7,11 @@
  *  REAL `./settingsEscape.ts`. No react / electron / DOM involved.)
  *
  * What it pins:
- *   (a) the Escape truth table — a field (input/textarea/select/contenteditable) or an
- *       open antd overlay owns the key, everything else closes the panel;
+ *   (a) the Escape truth table — a *text* field (text-entry input/textarea/select/
+ *       contenteditable) or an open antd overlay owns the key, everything else closes
+ *       the panel. Non-text inputs (antd `Segmented`'s radio, plus checkbox/button/
+ *       range/...) must NOT own it: that was QA-1101 D3, Settings stuck open after any
+ *       segmented control was clicked;
  *   (b) SettingsPanel renders a close control carrying `data-ft-settings-close="1"` and
  *       the `common.close` label, takes the `onClose` prop, and wires Escape on its root
  *       (+ a document listener, because the sidebar gear never moves focus);
@@ -25,6 +28,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ANTD_OVERLAY_SELECTOR,
+  TEXT_ENTRY_INPUT_TYPES,
   escapeIsOwnedByField,
   hasOpenAntdOverlay,
   shouldCloseSettingsOnEscape,
@@ -72,6 +76,102 @@ check('hidden-only overlays are not "open"', () => {
   // dropdown would freeze Escape forever.
   assert.match(ANTD_OVERLAY_SELECTOR, /:not\(\.ant-select-dropdown-hidden\)/)
   assert.match(ANTD_OVERLAY_SELECTOR, /:not\(\.ant-dropdown-hidden\)/)
+})
+
+// ── (a2) QA-1101 D3 — only *text* fields own Escape ────────────────────────
+// antd `Segmented` renders a real `<input type="radio">` that takes focus on click.
+// The old rule ("any INPUT owns the key") left Settings unclosable after any
+// segmented control was used. The type list lives in ONE exported constant.
+check('the text-entry type list is exactly the seven HTML text types', () =>
+  assert.deepEqual([...TEXT_ENTRY_INPUT_TYPES], ['text', 'search', 'email', 'url', 'tel', 'password', 'number']))
+
+const inputTarget = (type, extra = {}) => ({ tagName: 'INPUT', type, getAttribute: (name) => (name === 'type' ? type : null), ...extra })
+
+const NON_TEXT_INPUT_TYPES = [
+  'radio', 'checkbox', 'button', 'submit', 'reset', 'range', 'color', 'file',
+  'date', 'time', 'datetime-local', 'month', 'week', 'image', 'hidden',
+]
+for (const type of NON_TEXT_INPUT_TYPES) {
+  check(`input[type=${type}] does NOT own the key`, () => assert.equal(escapeIsOwnedByField(inputTarget(type)), false))
+  check(`input[type=${type}] lets Escape close the panel`,
+    () => assert.equal(shouldCloseSettingsOnEscape(inputTarget(type), none), true))
+}
+
+for (const type of TEXT_ENTRY_INPUT_TYPES) {
+  check(`input[type=${type}] owns the key`, () => assert.equal(escapeIsOwnedByField(inputTarget(type)), true))
+  check(`input[type=${type}] blocks the close`,
+    () => assert.equal(shouldCloseSettingsOnEscape(inputTarget(type), none), false))
+}
+
+check('a missing type defaults to text and owns the key', () =>
+  assert.equal(escapeIsOwnedByField({ tagName: 'INPUT', getAttribute: () => null }), true))
+check('an empty type defaults to text and owns the key', () =>
+  assert.equal(escapeIsOwnedByField(inputTarget('')), true))
+check('a missing type blocks the close', () =>
+  assert.equal(shouldCloseSettingsOnEscape({ tagName: 'INPUT' }, none), false))
+check('the type is matched case-insensitively (attribute TEXT)', () =>
+  assert.equal(escapeIsOwnedByField(inputTarget('TEXT')), true))
+check('the type is matched case-insensitively (RADIO does not own it)', () =>
+  assert.equal(escapeIsOwnedByField(inputTarget('RADIO')), false))
+check('the type is trimmed (" Text ")', () => assert.equal(escapeIsOwnedByField(inputTarget(' Text ')), true))
+check('a `type` property (no getAttribute) is honoured', () =>
+  assert.equal(escapeIsOwnedByField({ tagName: 'INPUT', type: 'Email' }), true))
+check('a radio `type` property (no getAttribute) does not own it', () =>
+  assert.equal(escapeIsOwnedByField({ tagName: 'INPUT', type: 'radio' }), false))
+check('the attribute wins over a stale `type` property', () =>
+  assert.equal(escapeIsOwnedByField({ tagName: 'INPUT', type: 'text', getAttribute: () => 'radio' }), false))
+check('a non-string type falls back to text (owns the key)', () =>
+  assert.equal(escapeIsOwnedByField({ tagName: 'INPUT', getAttribute: () => null, type: 42 }), true))
+check('missing attribute + text property owns the key', () =>
+  assert.equal(escapeIsOwnedByField({ tagName: 'INPUT', getAttribute: () => null, type: 'text' }), true))
+check('missing attribute + radio property does NOT own the key', () =>
+  assert.equal(escapeIsOwnedByField({ tagName: 'INPUT', getAttribute: () => null, type: 'radio' }), false))
+
+// The other half of the rule must not regress.
+check('textarea blocks the close', () => assert.equal(shouldCloseSettingsOnEscape({ tagName: 'TEXTAREA' }, none), false))
+check('select blocks the close', () => assert.equal(shouldCloseSettingsOnEscape({ tagName: 'SELECT' }, none), false))
+check('contenteditable blocks the close', () =>
+  assert.equal(shouldCloseSettingsOnEscape({ tagName: 'DIV', isContentEditable: true }, none), false))
+check('a non-text input does not open the door while an overlay is up', () =>
+  assert.equal(shouldCloseSettingsOnEscape(inputTarget('radio'), openOverlay), false))
+
+// Regression guard for the field rule: a segmented WRAPPER whose focused descendant is a
+// text input must still block. (The helper is pure on the target shape, and the target
+// here IS the focused text input living inside antd's segmented wrapper.)
+check('a segmented wrapper holding a focused text input still blocks', () => {
+  const focusedInsideSegmented = {
+    tagName: 'INPUT',
+    type: 'text',
+    className: 'ant-segmented-item-input',
+    getAttribute: () => 'text',
+    closest: (sel) => (sel === '.ant-segmented' ? { tagName: 'DIV' } : null),
+  }
+  assert.equal(escapeIsOwnedByField(focusedInsideSegmented), true)
+  assert.equal(shouldCloseSettingsOnEscape(focusedInsideSegmented, none), false)
+})
+check('antd segmented radio (the D3 repro shape) closes the panel', () => {
+  const segmentedRadio = {
+    tagName: 'INPUT',
+    type: 'radio',
+    className: 'ant-segmented-item-input',
+    getAttribute: () => 'radio',
+    closest: () => ({ tagName: 'DIV', className: 'ant-segmented' }),
+  }
+  assert.equal(escapeIsOwnedByField(segmentedRadio), false)
+  assert.equal(shouldCloseSettingsOnEscape(segmentedRadio, none), true)
+})
+// Purity guard: the helper reads the target's own shape only — it must never walk
+// ancestors. The wrapper itself (document.activeElement is the input, not the
+// wrapper) is a plain DIV and closes the panel either way.
+check('the helper does not walk up to a segmented ancestor', () => {
+  const wrapperOnly = {
+    tagName: 'DIV',
+    isContentEditable: false,
+    className: 'ant-segmented',
+    getAttribute: () => null,
+  }
+  assert.equal(escapeIsOwnedByField(wrapperOnly), false)
+  assert.equal(shouldCloseSettingsOnEscape(wrapperOnly, none), true)
 })
 
 // ── (b) SettingsPanel wiring ──────────────────────────────────────────────

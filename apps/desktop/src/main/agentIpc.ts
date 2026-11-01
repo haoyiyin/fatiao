@@ -956,16 +956,77 @@ export function registerAgentIpc(
     })
     submitChains.set(sessionId, chain)
     try {
-    // Phase 2 / Slice 2.2: streaming inproc resident session → native follow-up.
-    const resident = getResident(sessionId)
-    if (resident?.session.isStreaming) {
-      const r = await followUpResident(sessionId, text)
+    // Phase 2 / Slice 2.2: inproc resident session → native follow-up.
+    // Kickoff window: `beginRun` registers the run BEFORE runPiGoal creates the
+    // resident and calls `session.prompt`, and on a slow box that gap is
+    // seconds. A follow-up sent in the gap found no resident at all (or an idle
+    // one) and fell through to the host FIFO, so it executed as a SEPARATE run
+    // after the live one while its neighbours joined the native queue and ran
+    // inside it — the first follow-up ended up LAST (measured on Windows:
+    // send M0,M1,M2 → run order M1,M2,M0). Hold the send with the same
+    // wall-clock policy as the sandbox path below, so every follow-up of one
+    // live inproc run lands in the same queue in send order.
+    const inprocLive =
+      runRegistry.modeOf(sessionId) === 'agent' &&
+      !(getMainSettings().agentSandbox && sandboxSupported())
+    if (getResident(sessionId) || inprocLive) {
+      const residentStart = Date.now()
+      const residentDeadlineMs = residentStart + KICKOFF_DEADLINE_MS
+      let residentAttempt = 0
+      let r: { ok: boolean; fatiaoCode?: string; message?: string } = {
+        ok: false,
+        fatiaoCode: 'E_SESSION_IDLE',
+      }
+      for (;;) {
+        const resident = getResident(sessionId)
+        if (resident?.session.isStreaming) {
+          r = await followUpResident(sessionId, text)
+          if (r.ok || r.fatiaoCode !== 'E_SESSION_IDLE') break
+        } else if (!resident && !inprocLive) {
+          break
+        }
+        if (
+          !shouldKeepWaitingKickoff({
+            now: Date.now(),
+            deadlineMs: residentDeadlineMs,
+            attempt: residentAttempt,
+            lastReason: 'idle',
+            isRunning: runRegistry.isRunning(sessionId),
+          })
+        ) {
+          break
+        }
+        await new Promise((res) => setTimeout(res, kickoffBackoffMs(residentAttempt)))
+        residentAttempt++
+      }
       if (r.ok) {
+        appendDiag(resolveLlmDataRoot(), {
+          phase: 'submit.route',
+          sessionId,
+          route: 'resident.native',
+          attempts: residentAttempt,
+          textLen: text.length,
+          ts: Date.now(),
+        })
         return r
       }
       if (r.fatiaoCode === 'E_SESSION_IDLE') {
-        // Session settled between the isStreaming check and here → fall through
-        // to executeGoal (idle → fresh run; mirror queue still backs sandboxed).
+        // Run settled (or the budget expired) → fall through to executeGoal
+        const waitedMs = Date.now() - residentStart
+        if (waitedMs > 0 && runRegistry.isRunning(sessionId)) {
+          console.warn('[agentIpc] resident follow-up kickoff fallback', { sessionId, waitedMs })
+        }
+        appendDiag(resolveLlmDataRoot(), {
+          phase: 'submit.route',
+          sessionId,
+          route: 'resident.idleFallback',
+          waitedMs,
+          attempts: residentAttempt,
+          running: runRegistry.isRunning(sessionId),
+          queueLen: runRegistry.queueLength(sessionId),
+          textLen: text.length,
+          ts: Date.now(),
+        })
       } else {
         return r // 满员等
       }
@@ -1039,6 +1100,15 @@ export function registerAgentIpc(
     // (E_SESSION_RUNNING) → enqueue, not surface as internal error.
     if (runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0) {
       const pending = enqueueAwait()
+      appendDiag(resolveLlmDataRoot(), {
+        phase: 'submit.route',
+        sessionId,
+        route: 'fifo',
+        running: runRegistry.isRunning(sessionId),
+        queueLen: runRegistry.queueLength(sessionId),
+        textLen: text.length,
+        ts: Date.now(),
+      })
       if (!runRegistry.isRunning(sessionId)) {
         void tryDrainQueue(sessionId)
       }

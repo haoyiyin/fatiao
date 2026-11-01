@@ -174,6 +174,12 @@ class RunRegistry {
     return this.runs.get(sessionId)?.status === 'running'
   }
 
+  /** Mode of the live run, so callers can tell an inproc agent run from mock/steps. */
+  modeOf(sessionId: string): RunMode | undefined {
+    const h = this.runs.get(sessionId)
+    return h && h.status === 'running' ? h.mode : undefined
+  }
+
   // ── per-session queue ──
 
   enqueue(sessionId: string, item: QueuedGoal): { ok: true; position: number } | { ok: false; message: string; fatiaoCode?: string } {

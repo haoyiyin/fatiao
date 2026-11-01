@@ -1,0 +1,385 @@
+#!/usr/bin/env node
+/**
+ * sidebarKeyboard.selfcheck — D2 "sidebar is unreachable by keyboard" (P1).
+ *
+ * Run (repo root):  node --import tsx apps/desktop/src/renderer/src/layout/sidebarKeyboard.selfcheck.mjs
+ * (plain `node` also works: the TS block is then imported via node's own
+ *  type-stripping fallback — the tsx path is simply the quiet one.)
+ *
+ * Measured defect (rig/probe-r6.mjs, chat view, fresh session list):
+ *   navTotal 9  navFocusable 1   (the single hit was a plugin-injected row)
+ *   rowTotal 21 rowsFocusable 0
+ *   .ft-session-delete: 21 present, computed opacity 0, pointer-events none, no tabindex
+ *   Tab walk: [Collapse sidebar] [Agents div] [New chat] [Delete] x21 … composer
+ * → a keyboard-only user could not switch views or sessions at all, and had to Tab
+ *   through 21 INVISIBLE Delete buttons to reach the composer.
+ *
+ * Why this file has two halves:
+ *   1. BEHAVIOUR — the real helpers are extracted from LeftSidebar.tsx and imported
+ *      (they are inline there because this lane may only touch three files). The
+ *      key mapping, the aria-current value and the Delete tabindex are driven with
+ *      plain event objects, so restoring the old behaviour goes red here, not just
+ *      in a text grep.
+ *   2. WIRING — the rows must actually USE those helpers: role="button",
+ *      tabIndex={0}, aria-current, onKeyDown={sidebarRowKeyDown} on every nav and
+ *      session row, Delete off the tab order, and the CSS reveal on :focus-within.
+ *
+ * The key handler deliberately dispatches `currentTarget.click()`, i.e. the exact
+ * `onClick` route, so keyboard and mouse cannot drift apart; that is asserted too.
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { pathToFileURL, fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const sidebarSrc = readFileSync(join(here, 'LeftSidebar.tsx'), 'utf8')
+const cssSrc = readFileSync(join(here, '..', 'App.css'), 'utf8')
+
+let passed = 0
+let failed = 0
+function check(name, fnOrCond, detail) {
+  let ok = fnOrCond
+  let extra = detail
+  try {
+    if (typeof fnOrCond === 'function') ok = fnOrCond()
+  } catch (e) {
+    ok = false
+    extra = e && e.message ? e.message : String(e)
+  }
+  if (ok) {
+    passed++
+    console.log(`  ok    ${name}`)
+  } else {
+    failed++
+    console.log(`  FAIL  ${name}${extra === undefined ? '' : ` — ${String(extra).slice(0, 300)}`}`)
+  }
+}
+
+// ── extract the inline helper block and import the REAL functions ─────────────
+const BLOCK_START = 'export type SidebarRowActivation'
+const BLOCK_END = 'interface LeftSidebarProps {'
+function helperBlock(src) {
+  const a = src.indexOf(BLOCK_START)
+  const b = src.indexOf(BLOCK_END, a)
+  if (a < 0 || b < 0 || b <= a) throw new Error('helper block anchors missing in LeftSidebar.tsx')
+  return src.slice(a, b)
+}
+
+async function importHelpers(block) {
+  const dir = mkdtempSync(join(tmpdir(), 'sidebarKeyboard-'))
+  const file = join(dir, 'sidebarKeyboardHelpers.ts')
+  writeFileSync(file, block)
+  try {
+    return await import(pathToFileURL(file).href) // tsx (or node's own TS support)
+  } catch (e) {
+    // No TS loader at all: strip the types ourselves and import the result.
+    const { stripTypeScriptTypes } = await import('node:module')
+    const js = stripTypeScriptTypes(block)
+    return await import('data:text/javascript;charset=utf-8,' + encodeURIComponent(js))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+const helpers = await importHelpers(helperBlock(sidebarSrc))
+const { sidebarRowKeyAction, sidebarRowKeyDown, sidebarAriaCurrent, sidebarDeleteTabIndex, sidebarPackNavRowAttrs } = helpers
+
+/** A plain stand-in for a React keyboard event on a row element. */
+function rowEvent(key, { target, self } = {}) {
+  const calls = { preventDefault: 0, click: 0 }
+  const element = { click: () => { calls.click++ } }
+  const ev = {
+    key,
+    target: target ?? element,
+    currentTarget: self ?? element,
+    preventDefault: () => { calls.preventDefault++ },
+  }
+  return { ev, calls, element }
+}
+
+// ── 1. the key mapping ────────────────────────────────────────────────────────
+check('1 the helpers are exported as functions', () =>
+  typeof sidebarRowKeyAction === 'function' &&
+  typeof sidebarRowKeyDown === 'function' &&
+  typeof sidebarAriaCurrent === 'function' &&
+  typeof sidebarDeleteTabIndex === 'function' &&
+  typeof sidebarPackNavRowAttrs === 'function')
+
+check('1 Enter activates', () => sidebarRowKeyAction('Enter') === 'activate', sidebarRowKeyAction('Enter'))
+check('1 Space (U+0020) activates', () => sidebarRowKeyAction(' ') === 'activate', JSON.stringify(sidebarRowKeyAction(' ')))
+check('1 legacy "Spacebar" activates', () => sidebarRowKeyAction('Spacebar') === 'activate', sidebarRowKeyAction('Spacebar'))
+check(
+  '1 everything else is inert (no runaway activation)',
+  () => ['a', 'Tab', 'Escape', 'ArrowDown', 'Enter ', '', 'space'].every((k) => sidebarRowKeyAction(k) === 'none'),
+  ['a', 'Tab', 'Escape', 'ArrowDown'].map((k) => `${k}=${sidebarRowKeyAction(k)}`).join(','),
+)
+
+// ── 2. the key handler: same route as onClick, Space must not scroll ──────────
+check('2 Enter clicks the row exactly once AND prevents the default', () => {
+  const { ev, calls } = rowEvent('Enter')
+  sidebarRowKeyDown(ev)
+  return calls.click === 1 && calls.preventDefault === 1
+}, (() => { const { ev, calls } = rowEvent('Enter'); sidebarRowKeyDown(ev); return JSON.stringify(calls) })())
+
+check('2 Space clicks the row exactly once AND prevents the default (no page/sidebar scroll)', () => {
+  const { ev, calls } = rowEvent(' ')
+  sidebarRowKeyDown(ev)
+  return calls.click === 1 && calls.preventDefault === 1
+}, (() => { const { ev, calls } = rowEvent(' '); sidebarRowKeyDown(ev); return JSON.stringify(calls) })())
+
+check('2 legacy "Spacebar" behaves like Space', () => {
+  const { ev, calls } = rowEvent('Spacebar')
+  sidebarRowKeyDown(ev)
+  return calls.click === 1 && calls.preventDefault === 1
+})
+
+check('2 a non-activation key neither clicks nor swallows the event', () => {
+  const { ev, calls } = rowEvent('Tab')
+  sidebarRowKeyDown(ev)
+  return calls.click === 0 && calls.preventDefault === 0
+}, JSON.stringify((() => { const { ev, calls } = rowEvent('Tab'); sidebarRowKeyDown(ev); return calls })()))
+
+check('2 keys bubbling from a child control (rename Input / Delete) do not also activate the row', () => {
+  const self = { click: () => { throw new Error('row must not be clicked') } }
+  const { ev, calls } = rowEvent('Enter', { target: {}, self })
+  sidebarRowKeyDown(ev)
+  return calls.click === 0 && calls.preventDefault === 0
+})
+
+check(
+  '2 the handler runs the SAME route as onClick (dispatches a real click, not a copy of the logic)',
+  () => /e\.currentTarget\.click\(\)/.test(String(sidebarRowKeyDown)) &&
+    !/dispatch\(/.test(String(sidebarRowKeyDown)) &&
+    !/onMainViewChange/.test(String(sidebarRowKeyDown)),
+  String(sidebarRowKeyDown).slice(0, 300),
+)
+
+// ── 3. aria-current: exactly the active row, absent otherwise ────────────────
+check("3 aria-current is 'true' for the active row", () => sidebarAriaCurrent(true) === 'true', String(sidebarAriaCurrent(true)))
+check('3 aria-current is absent (undefined) for every other row', () => sidebarAriaCurrent(false) === undefined, String(sidebarAriaCurrent(false)))
+
+// ── 4. Delete tab order ──────────────────────────────────────────────────────
+check('4 Delete is out of the tab order while its row is not focused', () => sidebarDeleteTabIndex(false) === -1, String(sidebarDeleteTabIndex(false)))
+check('4 Delete becomes reachable once its row has focus', () => sidebarDeleteTabIndex(true) === 0, String(sidebarDeleteTabIndex(true)))
+
+// ── 4b. plugin-drawn nav rows (Automation / Knowledge Base) ──────────────────
+//
+// Two of the nine destinations are rendered by PLUGIN PACKS as a bare
+// `<div className="ft-nav-item" onClick>` with no role and no tabindex. The packs
+// are out of this lane's file set, so the host upgrades those rows in place. The
+// helper decides what to add; it must never wire a row that already has a role
+// (double wiring = two key handlers = a double activation).
+check('4b a role-less pack row is given role=button + tabIndex=0', () => {
+  const plan = sidebarPackNavRowAttrs({ hasRole: false, active: false })
+  return !!plan && plan.role === 'button' && plan.tabIndex === 0 && plan.ariaCurrent === null
+}, JSON.stringify(sidebarPackNavRowAttrs({ hasRole: false, active: false })))
+
+check('4b the active pack row gets aria-current, the others do not', () =>
+  sidebarPackNavRowAttrs({ hasRole: false, active: true }).ariaCurrent === 'true' &&
+  sidebarPackNavRowAttrs({ hasRole: false, active: false }).ariaCurrent === null)
+
+check('4b a row that already declares a role is left alone (no double wiring)', () =>
+  sidebarPackNavRowAttrs({ hasRole: true, active: true }) === null &&
+  sidebarPackNavRowAttrs({ hasRole: true, active: false }) === null)
+
+check('4b the host really upgrades the pack rows at runtime (effect + observer, not dead code)', () =>
+  /root\.querySelectorAll<HTMLElement>\('\.ft-nav-item'\)/.test(sidebarSrc) &&
+  /const observer = new MutationObserver\(upgradeRows\)/.test(sidebarSrc) &&
+  /el\.addEventListener\('keydown'/.test(sidebarSrc) &&
+  /el\.setAttribute\('aria-current', 'true'\)/.test(sidebarSrc) &&
+  /else el\.removeAttribute\('aria-current'\)/.test(sidebarSrc))
+
+check('4b the pack rows go through the SAME key handler (no second copy of the mapping)', () =>
+  /sidebarRowKeyDown\(\{[\s\S]{0,300}?currentTarget: el/.test(sidebarSrc) &&
+  !/if \(e\.key === 'Enter'/.test(sidebarSrc))
+
+// ── 5. TSX wiring: every nav row and the session row are real keyboard targets ─
+/** The complete opening tag that owns the first `needle` (brace/quote aware). */
+function openingTag(src, needle) {
+  const at = src.indexOf(needle)
+  if (at < 0) return null
+  const open = src.lastIndexOf('<', at)
+  let depth = 0
+  let quote = null
+  for (let i = open + 1; i < src.length; i++) {
+    const ch = src[i]
+    if (quote) { if (ch === quote) quote = null; continue }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue }
+    if (ch === '{') depth++
+    else if (ch === '}') depth--
+    else if (ch === '>' && depth === 0) return src.slice(open, i + 1)
+  }
+  return null
+}
+// The nav rows live in the expanded list; the collapsed rail uses antd <Button>s
+// (already natively focusable) and is deliberately untouched.
+const navStart = sidebarSrc.indexOf('<div className="ft-sidebar-nav">')
+const navEnd = sidebarSrc.indexOf('<div className="ft-nav-items-scroll">', navStart)
+const navRegion = navStart < 0 ? '' : sidebarSrc.slice(navStart, navEnd)
+const navRowTags = navRegion
+  .split('<div')
+  .map((chunk) => '<div' + chunk)
+  .filter((tag) => tag.includes('className={`ft-nav-item'))
+const rowTag = openingTag(sidebarSrc, 'className={`ft-session-item')
+const deleteTag = openingTag(sidebarSrc, 'className="ft-session-delete"')
+
+check('5 six nav rows are in the expanded list (main chat, activity, ideas, library, plugins, skills)', () => navRowTags.length === 6, `found ${navRowTags.length}`)
+
+check('5 every nav row declares role="button" + tabIndex={0}', () =>
+  navRowTags.length === 6 &&
+  navRowTags.every((t) => t.includes('role="button"') && t.includes('tabIndex={0}')),
+  navRowTags.filter((t) => !t.includes('role="button"')).length + ' missing role / ' +
+    navRowTags.filter((t) => !t.includes('tabIndex={0}')).length + ' missing tabIndex')
+
+check('5 every nav row is aria-current from the helper (only the active one gets it)', () =>
+  navRowTags.length === 6 && navRowTags.every((t) => /aria-current=\{sidebarAriaCurrent\([^)]*\)\}/.test(t)) &&
+  !/aria-current="true"/.test(navRegion),
+  navRowTags.filter((t) => !/aria-current=\{sidebarAriaCurrent\(/.test(t)).length + ' without helper')
+
+check('5 every nav row keeps onClick AND maps keys through the shared handler', () =>
+  navRowTags.length === 6 &&
+  navRowTags.every((t) => t.includes('onClick') && t.includes('onKeyDown={sidebarRowKeyDown}')),
+  navRowTags.filter((t) => !t.includes('onKeyDown={sidebarRowKeyDown}')).length + ' without key handler')
+
+check('5 the session row declares role="button" + tabIndex={0} + aria-current', () =>
+  !!rowTag &&
+  rowTag.includes('role="button"') &&
+  rowTag.includes('tabIndex={0}') &&
+  /aria-current=\{sidebarAriaCurrent\(isActive\)\}/.test(rowTag),
+  rowTag === null ? 'session row tag not found' : rowTag.slice(0, 200))
+
+check('5 the session row keeps onMouseDown={preventSidebarFocus} (mouse path unchanged) and adds the key handler', () =>
+  !!rowTag &&
+  rowTag.includes('onMouseDown={preventSidebarFocus}') &&
+  rowTag.includes('onKeyDown={sidebarRowKeyDown}') &&
+  rowTag.includes('onClick={'),
+  rowTag === null ? 'session row tag not found' : 'missing onMouseDown/onKeyDown/onClick')
+
+check('5 the session row tracks focus so its Delete can join the tab order', () =>
+  !!rowTag && rowTag.includes('onFocus={() => setKeyboardRowId(s.id)}') && rowTag.includes('onBlur={(e) => handleRowBlur(s.id, e)}'),
+  rowTag === null ? 'session row tag not found' : 'missing onFocus/onBlur')
+
+check('5 the row blur is a real one (focus moving inside the row keeps it "focused")', () =>
+  /handleRowBlur = \(sessionId: string, e: ReactFocusEvent<HTMLDivElement>\) => \{[\s\S]{0,400}currentTarget\.contains\(next\)/.test(sidebarSrc),
+  'handleRowBlur no longer checks relatedTarget containment')
+
+check('5 Delete is off the tab order unless its own row is focused', () =>
+  !!deleteTag && deleteTag.includes('tabIndex={sidebarDeleteTabIndex(keyboardRowId === s.id)}'),
+  deleteTag === null ? 'Delete button tag not found' : deleteTag.slice(0, 200))
+
+check('5 the plugin-injected Agents row is untouched (no host-slot edits in this file)', () =>
+  sidebarSrc.includes('<HostSlotOutlet name="shell.nav.item"') &&
+  (sidebarSrc.match(/name="shell\.nav\.item"/g) || []).length === 2,
+  `nav outlets: ${(sidebarSrc.match(/name="shell\.nav\.item"/g) || []).length}`)
+
+check('5 the collapse toggle / new-chat button / footer are not restyled (still antd <Button>)', () =>
+  /className="ft-sider-collapse-btn"/.test(sidebarSrc) &&
+  /title=\{t\(locale, 'nav\.newSession'\)\}/.test(sidebarSrc) &&
+  /className="ft-sidebar-settings-btn"/.test(sidebarSrc))
+
+// ── 6. CSS: reveal on :focus-within + one focus ring, nothing else ───────────
+function cssRules(text) {
+  const cssText = text.replace(/\/\*[\s\S]*?\*\//g, '')
+  const out = []
+  let start = 0
+  for (let i = 0; i < cssText.length; i++) {
+    if (cssText[i] === '{') {
+      const selector = cssText.slice(start, i).trim()
+      let depth = 1
+      let j = i + 1
+      while (j < cssText.length && depth > 0) {
+        if (cssText[j] === '{') depth++
+        else if (cssText[j] === '}') depth--
+        j++
+      }
+      if (!selector.startsWith('@')) {
+        out.push({
+          selectors: selector.split(',').map((s) => s.trim().replace(/\s+/g, ' ')).filter(Boolean),
+          body: cssText.slice(i + 1, j - 1),
+        })
+      }
+      i = j - 1
+      start = i + 1
+    } else if (cssText[i] === '}') {
+      start = i + 1
+    }
+  }
+  return out
+}
+const rules = cssRules(cssSrc)
+const ruleFor = (sel) => rules.find((r) => r.selectors.includes(sel))
+const ruleContaining = (frag) => rules.filter((r) => r.selectors.some((s) => s.includes(frag)))
+
+const hiddenRule = ruleFor('.ft-session-item .ft-session-delete')
+check('6 Delete is still visually hidden at rest (opacity 0 + pointer-events none)', () =>
+  !!hiddenRule && /opacity:\s*0\b/.test(hiddenRule.body) && /pointer-events:\s*none/.test(hiddenRule.body),
+  hiddenRule ? hiddenRule.body.replace(/\s+/g, ' ').trim() : 'rule not found')
+
+const revealRule = ruleFor('.ft-session-item:focus-within .ft-session-delete')
+check('6 Delete is revealed for keyboard users on :focus-within (as well as :hover)', () =>
+  !!revealRule && /opacity:\s*1\b/.test(revealRule.body) && /pointer-events:\s*auto/.test(revealRule.body),
+  revealRule ? revealRule.body.replace(/\s+/g, ' ').trim() : 'rule not found')
+
+const hoverRevealRule = ruleFor('.ft-session-item:hover .ft-session-delete')
+check('6 the mouse :hover reveal still exists (unchanged behaviour)', () =>
+  !!hoverRevealRule && /opacity:\s*1\b/.test(hoverRevealRule.body),
+  hoverRevealRule ? hoverRevealRule.body.replace(/\s+/g, ' ').trim() : 'rule not found')
+
+const ringRule = rules.find(
+  (r) => r.selectors.includes('.ft-nav-item:focus-visible') && r.selectors.includes('.ft-session-item:focus-visible'),
+)
+check('6 ONE focus ring rule covers both row classes', () => !!ringRule, ruleContaining(':focus-visible').map((r) => r.selectors.join(', ')).join(' || ').slice(0, 300))
+check('6 the ring is the shared --ft-focus outline, no new colours', () =>
+  !!ringRule && /outline:\s*2px solid var\(--ft-focus\)/.test(ringRule.body) && /outline-offset:\s*-2px/.test(ringRule.body),
+  ringRule ? ringRule.body.replace(/\s+/g, ' ').trim() : 'rule not found')
+
+check('6 the row rules were NOT restyled beyond the ring (no new background/border/padding on focus)', () => {
+  const focusRules = ruleContaining(':focus-visible').filter(
+    (r) => r.selectors.some((s) => /^\.ft-(nav|session)-item:focus-visible$/.test(s)),
+  )
+  return focusRules.every((r) => !/background|border|padding|margin|color:/.test(r.body))
+})
+
+// ── 7. behavioural: the Tab walk the probe measured ──────────────────────────
+//
+// Old behaviour (21 rows, no row focus): every row was unfocusable and every
+// Delete button was in the tab order → the walk hit 21 invisible Deletes before
+// the composer. Rebuild that walk from the two helpers and assert the new shape.
+function tabWalk({ focusableRows, focusedRow }) {
+  const walk = []
+  for (let i = 0; i < focusableRows; i++) {
+    walk.push({ what: 'row', i })
+    const ti = sidebarDeleteTabIndex(focusedRow === i)
+    if (ti >= 0) walk.push({ what: 'delete', i })
+  }
+  return walk
+}
+
+check('7 with no row focused, Tab never stops on a hidden Delete button', () => {
+  const walk = tabWalk({ focusableRows: 21, focusedRow: null })
+  return walk.length === 21 && walk.every((s) => s.what === 'row')
+}, () => JSON.stringify(tabWalk({ focusableRows: 21, focusedRow: null }).filter((s) => s.what === 'delete')))
+
+check('7 with a row focused, exactly one Delete becomes reachable and it follows its own row', () => {
+  const walk = tabWalk({ focusableRows: 21, focusedRow: 7 })
+  const dels = walk.filter((s) => s.what === 'delete')
+  return dels.length === 1 && dels[0].i === 7 && walk[walk.findIndex((s) => s.what === 'delete') - 1].i === 7
+}, JSON.stringify(tabWalk({ focusableRows: 21, focusedRow: 7 }).slice(12, 18)))
+
+check('7 focus leaving a row (focusedRow null again) hides its Delete from the Tab walk again', () => {
+  const afterBlur = tabWalk({ focusableRows: 21, focusedRow: null })
+  const whileFocused = tabWalk({ focusableRows: 21, focusedRow: 3 })
+  return afterBlur.length === 21 && whileFocused.length === 22
+}, `blur=${tabWalk({ focusableRows: 21, focusedRow: null }).length} focused=${tabWalk({ focusableRows: 21, focusedRow: 3 }).length}`)
+
+check('7 no row ever contributes more than one Delete stop (no duplicate reachability)', () => {
+  for (let i = 0; i < 21; i++) {
+    const dels = tabWalk({ focusableRows: 21, focusedRow: i }).filter((s) => s.what === 'delete')
+    if (dels.length !== 1) return false
+  }
+  return true
+})
+
+console.log(`\nlayout/sidebarKeyboard.selfcheck: ${passed} ok, ${failed} failed`)
+if (failed > 0) process.exit(1)

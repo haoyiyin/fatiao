@@ -1,4 +1,10 @@
-import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from 'react'
+import {
+  type FocusEvent as ReactFocusEvent,
+  type MouseEvent as ReactMouseEvent,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { Button, App, Input, Popconfirm, Typography, Spin } from 'antd'
 import { isBackgroundSessionId } from '../state/sessionCap'
 import {
@@ -61,6 +67,104 @@ export function nextDeleteConfirmId(current: string | null, event: DeleteConfirm
 export function resolveSessionTitle(title: string | null | undefined, locale: string): string {
   const raw = typeof title === 'string' ? title : ''
   return raw.length > 0 ? raw : t(locale, 'nav.newSession')
+}
+
+/**
+ * D2 (sidebar unreachable by keyboard) — the ONE key→activation mapping.
+ *
+ * Kept inline in this file because the lane may only touch three files (a fourth
+ * module would be needed otherwise): `sidebarKeyboard.selfcheck.mjs` extracts this
+ * block, imports it for real under tsx, and drives it with plain event objects — so
+ * a behaviour mutation in the mapping goes red, not just a source-text drift.
+ * Space is `' '`; `'Spacebar'` is the legacy spelling older engines/tests send.
+ */
+export type SidebarRowActivation = 'activate' | 'none'
+
+export function sidebarRowKeyAction(key: string): SidebarRowActivation {
+  return key === 'Enter' || key === ' ' || key === 'Spacebar' ? 'activate' : 'none'
+}
+
+/** aria-current value: `'true'` on the ONE active row, absent (`undefined`) otherwise. */
+export function sidebarAriaCurrent(active: boolean): 'true' | undefined {
+  return active ? 'true' : undefined
+}
+
+/**
+ * tabindex of a session row's Delete button.
+ *
+ * `-1` unless that row currently holds focus: CSS `opacity: 0` / `pointer-events: none`
+ * hides the pixels but does NOT remove the button from the Tab order (measured: 21
+ * invisible Deletes before the composer). Once the row is focused the CSS
+ * `:focus-within` rule reveals it and this returns 0, so Tab from the row reaches it.
+ */
+export function sidebarDeleteTabIndex(rowFocused: boolean): 0 | -1 {
+  return rowFocused ? 0 : -1
+}
+
+/**
+ * The slice of a React keyboard event this lane needs. Structural on purpose: it
+ * lets the selfcheck pass a plain object instead of mounting React, and React's
+ * `KeyboardEvent<HTMLDivElement>` is assignable to it (target/currentTarget/preventDefault).
+ */
+export interface SidebarRowKeyEvent {
+  key: string
+  target: object | null
+  currentTarget: { click: () => void }
+  preventDefault: () => void
+}
+
+/**
+ * Shared key handler for nav rows and session rows.
+ *
+ * It deliberately does NOT carry a copy of the click logic: it dispatches a real
+ * click on the row, which is the exact `onClick` route, so keyboard and mouse can
+ * never drift apart. `preventDefault` on both Enter and Space is what keeps Space
+ * from scrolling the sidebar list.
+ */
+export function sidebarRowKeyDown(e: SidebarRowKeyEvent): void {
+  // Keys that bubbled up from a nested control (rename Input, Delete button) belong
+  // to that control; activating the row as well would fire two routes at once.
+  if (e.target !== e.currentTarget) return
+  if (sidebarRowKeyAction(e.key) !== 'activate') return
+  e.preventDefault()
+  e.currentTarget.click()
+}
+
+/**
+ * The slice of a DOM node this lane needs to upgrade a plugin-drawn nav row. Structural
+ * on purpose: `sidebarKeyboard.selfcheck.mjs` drives the REAL function with a plain stub,
+ * so the wiring is asserted behaviourally, not by grepping for attribute names.
+ */
+export interface SidebarPackNavRowElement {
+  classList: { contains: (token: string) => boolean }
+  hasAttribute: (name: string) => boolean
+  setAttribute: (name: string, value: string) => void
+  removeAttribute: (name: string) => void
+  tabIndex: number
+}
+
+/**
+ * Bring a plugin-drawn nav row (`shell.nav.item` occupant) up to the same keyboard
+ * contract as the host rows in this file.
+ *
+ * Packs are out of this lane's file set, and two of the nine destinations (Automation,
+ * Knowledge Base) are bare `<div className="ft-nav-item" onClick>` with no role and no
+ * tabindex; without this the measured `navFocusable === navTotal` can never hold (it was
+ * 1 of 9). A row that ALREADY declares a role (every host row above, plus the
+ * Agents/tavern packs) is only kept in sync for `aria-current` and returns false, so it
+ * is never wired twice (two keydown listeners would activate twice on one keypress).
+ *
+ * The caller attaches the key handler when this returns true. Returns nothing else and
+ * never styles anything: role/tabindex/aria-current only.
+ */
+export function upgradeSidebarPackNavRow(el: SidebarPackNavRowElement): boolean {
+  // aria-current follows the pack's own `active` class, exactly one destination.
+  if (el.classList.contains('active')) el.setAttribute('aria-current', 'true')
+  else el.removeAttribute('aria-current')
+  if (el.hasAttribute('role')) return false
+  el.setAttribute('role', 'button')
+  el.tabIndex = 0
+  return true
 }
 
 interface LeftSidebarProps {
@@ -191,6 +295,51 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+  // D2: which session row currently holds keyboard focus. The Delete button is out
+  // of the tab order (tabIndex=-1) until its own row is focused, so Tab on a focused
+  // row reaches Delete and then leaves the row — instead of walking 21 invisible
+  // Delete buttons before the composer. CSS cannot change tabindex, hence the state.
+  const [keyboardRowId, setKeyboardRowId] = useState<string | null>(null)
+  const handleRowBlur = (sessionId: string, e: ReactFocusEvent<HTMLDivElement>) => {
+    // Focus moving between children of the same row (title -> Delete) is not a blur.
+    const next = e.relatedTarget
+    if (next instanceof Node && e.currentTarget.contains(next)) return
+    setKeyboardRowId((current) => (current === sessionId ? null : current))
+  }
+
+  // D2: two of the nine nav destinations (Automation, Knowledge Base) are drawn by
+  // PLUGIN PACKS as a plain <div className="ft-nav-item"> with onClick only, and this
+  // lane may not edit packs. Without help those two destinations stay unreachable by
+  // keyboard (measured: navFocusable 1 of 9, the one hit being the Agents row). So the
+  // host upgrades such rows IN PLACE — role, tabindex, aria-current from the pack's own
+  // `active` class, and a keydown that CLICKS the row (the same route as its onClick,
+  // not a copy). Rows that already declare role (every host row in this file, plus the
+  // Agents/tavern packs) are skipped, so nothing is ever wired twice. The
+  // MutationObserver covers the plugin UI loader, which registers after first paint.
+  const sidebarRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const root = sidebarRef.current
+    if (!root) return
+    const upgradeRows = (): void => {
+      root.querySelectorAll<HTMLElement>('.ft-nav-item').forEach((el) => {
+        if (!upgradeSidebarPackNavRow(el)) return
+        // Same handler the host rows use (Enter/Space -> preventDefault + click), so
+        // the key mapping and the activation route exist exactly once in this file.
+        el.addEventListener('keydown', (e) => {
+          sidebarRowKeyDown({
+            key: e.key,
+            target: e.target,
+            currentTarget: el, // click() -> the pack's own onClick, not a copy
+            preventDefault: () => e.preventDefault(), // Space must not scroll the sidebar
+          })
+        })
+      })
+    }
+    upgradeRows()
+    const observer = new MutationObserver(upgradeRows)
+    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
+    return () => observer.disconnect()
+  }, [collapsed])
   useEffect(() => {
     setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'active-change', sessionId: store.activeSessionId }))
   }, [store.activeSessionId])
@@ -296,6 +445,10 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
     }
   }
 
+  // D2: the main-chat nav row is "current" only when the chat view shows the fixed
+  // main session — the same predicate the `active` class below uses.
+  const mainChatActive = mainView === 'chat' && store.activeSessionId === MAIN_CHAT_ID
+
   if (collapsed) {
     const collapsedUnfoldBtn = (
       <Button
@@ -310,7 +463,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
       />
     )
     return (
-      <div className="ft-sidebar ft-sidebar--collapsed">
+      <div ref={sidebarRef} className="ft-sidebar ft-sidebar--collapsed">
         <div className="ft-sidebar-collapsed">
           <div className="ft-sidebar-collapsed-brand">
             {window.api.platform !== 'darwin' ? collapsedUnfoldBtn : null}
@@ -412,7 +565,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
 
   return (
     <>
-      <div className="ft-sidebar">
+      <div ref={sidebarRef} className="ft-sidebar">
         <div className="ft-sidebar-brand">
           <img
             src={logo}
@@ -432,9 +585,13 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
         </div>
         <div className="ft-sidebar-nav">
           <div
-            className={`ft-nav-item${mainView === 'chat' && store.activeSessionId === MAIN_CHAT_ID ? ' active' : ''}`}
+            className={`ft-nav-item${mainChatActive ? ' active' : ''}`}
+            role="button"
+            tabIndex={0}
+            aria-current={sidebarAriaCurrent(mainChatActive)}
             onMouseDown={preventSidebarFocus}
             onClick={handleMainChat}
+            onKeyDown={sidebarRowKeyDown}
           >
             <MessageOutlined className="ft-nav-icon" />
             {/* 主 chat 就叫 Fatiao（zh/en 同写，产品决定 §0.1）：固定会话、上下文永久累加。 */}
@@ -461,16 +618,24 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
           </div>
           <div
             className={`ft-nav-item${mainView === 'activity' ? ' active' : ''}`}
+            role="button"
+            tabIndex={0}
+            aria-current={sidebarAriaCurrent(mainView === 'activity')}
             onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('activity')}
+            onKeyDown={sidebarRowKeyDown}
           >
             <LineChartOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.activity')}</Text>
           </div>
           <div
             className={`ft-nav-item${mainView === 'ideas' ? ' active' : ''}`}
+            role="button"
+            tabIndex={0}
+            aria-current={sidebarAriaCurrent(mainView === 'ideas')}
             onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('ideas')}
+            onKeyDown={sidebarRowKeyDown}
           >
             <BulbOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.ideas')}</Text>
@@ -478,24 +643,36 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
           {/* 资源库（issue #192）：issue #212 起排在灵感之后、插件与技能之前。 */}
           <div
             className={`ft-nav-item${mainView === 'library' ? ' active' : ''}`}
+            role="button"
+            tabIndex={0}
+            aria-current={sidebarAriaCurrent(mainView === 'library')}
             onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('library')}
+            onKeyDown={sidebarRowKeyDown}
           >
             <FolderOpenOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.library')}</Text>
           </div>
           <div
             className={`ft-nav-item${mainView === 'plugins' ? ' active' : ''}`}
+            role="button"
+            tabIndex={0}
+            aria-current={sidebarAriaCurrent(mainView === 'plugins')}
             onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('plugins')}
+            onKeyDown={sidebarRowKeyDown}
           >
             <ApiOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.plugins')}</Text>
           </div>
           <div
             className={`ft-nav-item${mainView === 'skills' ? ' active' : ''}`}
+            role="button"
+            tabIndex={0}
+            aria-current={sidebarAriaCurrent(mainView === 'skills')}
             onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('skills')}
+            onKeyDown={sidebarRowKeyDown}
           >
             <ThunderboltOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.skills')}</Text>
@@ -548,7 +725,13 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
                 <div
                   key={s.id}
                   className={`ft-session-item${isActive ? ' active' : ''}${isRunning ? ' running' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  aria-current={sidebarAriaCurrent(isActive)}
                   onMouseDown={preventSidebarFocus}
+                  onFocus={() => setKeyboardRowId(s.id)}
+                  onBlur={(e) => handleRowBlur(s.id, e)}
+                  onKeyDown={sidebarRowKeyDown}
                   onClick={() => {
                     dispatch({ type: 'session/select', sessionId: s.id })
                     onMainViewChange('chat')
@@ -637,6 +820,12 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
                         icon={<DeleteOutlined />}
                         aria-label={t(locale, 'common.delete')}
                         title={t(locale, 'common.delete')}
+                        // D2: out of the tab order until its own row is hovered or
+                        // focused (the CSS rule reveals it on :hover / :focus-within).
+                        // CSS can hide the pixels but cannot remove a button from the
+                        // Tab walk — that is what put 21 invisible Deletes before the
+                        // composer.
+                        tabIndex={sidebarDeleteTabIndex(keyboardRowId === s.id)}
                         onMouseDown={(e) => {
                           e.stopPropagation()
                           preventSidebarFocus(e)
