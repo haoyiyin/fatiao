@@ -3,10 +3,46 @@
     {
       "name": "status",
       "kind": "native",
-      "description": "查看主动消息插件的运行状态，排障用：tick 是否在跑、上次检查时间、上次判定（baseline / silent-no-delta / dispatched / dispatch-failed / error）、上次发现的增量条数、state.json 里的 last-seen 水位。 / Inspect the proactive pack for troubleshooting: whether the hourly tick is running, the last check time, the last verdict (baseline / silent-no-delta / dispatched / dispatch-failed / error), the size of the last delta, and the last-seen watermarks from state.json.",
+      "description": "查看主动消息插件的运行状态，排障用：tick 是否在跑、上次检查时间、上次判定（baseline / silent-no-delta / quiet / silent-judged / would-dispatch / unattributed / dispatched / duplicate / dispatch-failed / busy / error）、上次发现的增量条数、当前检查模式 mode（auto 自动发送 / observe 只记录不打扰）、已静音的对象 muted、state.json 里的 last-seen 水位。 / Inspect the proactive pack for troubleshooting: whether the hourly tick is running, the last check time, the last verdict (baseline / silent-no-delta / quiet / silent-judged / would-dispatch / unattributed / dispatched / duplicate / dispatch-failed / busy / error), the size of the last delta, the current mode (auto = send, observe = record only), the muted subjects and the last-seen watermarks from state.json.",
       "parameters": {
         "type": "object",
         "properties": {}
+      }
+    },
+    {
+      "name": "mute",
+      "kind": "native",
+      "description": "把一个会话或产物静音，之后它再有变化也不打扰你，判定日志里仍会记下这条被跳过的增量。key 形如 session:<会话 id> 或 artifact:<产物 id>；note 是一句可选的原因；permanent 为 true 表示永久静音，否则默认静音 7 天。 / Mute one conversation or artifact so its further changes stop interrupting you, while the judgement log still records the rows it skipped. key reads session:<sessionId> or artifact:<artifactId>; note is an optional one-line reason; permanent:true mutes it for good, otherwise it is muted for 7 days by default.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "要静音的对象，形如 session:<会话 id> 或 artifact:<产物 id>。 / The subject to mute, as session:<sessionId> or artifact:<artifactId>."
+          },
+          "note": {
+            "type": "string",
+            "description": "一句话说明为什么静音，会跟着这条静音记录一起保存，方便以后回看。 / One line saying why, stored with the mute so you can look it up later."
+          },
+          "permanent": {
+            "type": "boolean",
+            "description": "true 表示永久静音；不传或 false 表示静音 7 天，到期后自动恢复。 / true mutes it for good; omitted or false mutes it for 7 days and it comes back by itself."
+          }
+        }
+      }
+    },
+    {
+      "name": "unmute",
+      "kind": "native",
+      "description": "解除静音，让这个会话或产物重新会打扰你。key 形如 session:<会话 id> 或 artifact:<产物 id>，用它静音时用的同一个 key；没被静音的 key 也返回成功，只是什么都不会变。 / Lift a mute so this conversation or artifact can interrupt you again. key reads session:<sessionId> or artifact:<artifactId> — the same key you passed to mute; a key that was never muted also succeeds and simply changes nothing.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "要解除静音的对象，形如 session:<会话 id> 或 artifact:<产物 id>。 / The subject to unmute, as session:<sessionId> or artifact:<artifactId>."
+          }
+        }
       }
     }
   ]

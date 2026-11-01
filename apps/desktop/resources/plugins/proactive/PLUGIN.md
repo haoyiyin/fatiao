@@ -1,7 +1,7 @@
 ---
 name: 主动消息 Proactive
-description: 按设置页的间隔（默认每小时）看一眼本地发生了什么（会话 / 产物），只有真的值得打扰时才在主会话写一条 1-3 句的消息；没有变化就完全静默、零模型调用。 / Looks at local activity on the configured interval (hourly by default) — conversations and artifacts — and only writes a 1-3 sentence message into the main conversation when it genuinely deserves to interrupt; no change means total silence and zero model calls.
-version: 1.2.0
+description: 按设置页的间隔（默认每小时）看一眼本地发生了什么（会话 / 产物），只有真的值得打扰时才在主会话写一条 1-3 句的消息；没有变化就完全静默、零模型调用；也可以切到「只记录不打扰」模式，照常判定但一个字都不发。 / Looks at local activity on the configured interval (hourly by default) — conversations and artifacts — and only writes a 1-3 sentence message into the main conversation when it genuinely deserves to interrupt; no change means total silence and zero model calls, and an observe gear lets it judge as usual while sending nothing at all.
+version: 1.3.0
 ---
 
 ## 主动消息 Proactive
@@ -26,12 +26,14 @@ All of it lives in `options.json`, rendered by the host's generic plugin config 
 | 键 Key | 类型 Type | 默认 Default | 作用 Effect |
 |---|---|---|---|
 | `interval` | `select` `30`/`60`/`120`/`240` | `"60"`（分钟 minutes） | 检查间隔；下一个 beat 就地重排定时器，不用重启 Check interval; the next beat re-arms the timer in place, no restart |
-| `watchSessions` | `boolean` | `true` | 会话列表新增一行，或标题 / 首条消息时间变化 A new row in the chat list, or a title / first-message time change |
-| `watchArtifacts` | `boolean` | `true` | 新产物落盘，或已有产物被改动 An artifact created, or an existing one edited |
+| `mode` | `select` `auto`/`observe` | `"auto"` | 判定值得打扰时是在主会话发一条（`auto`），还是只记下「本来会说什么」（`observe`）Whether a worthwhile beat writes one message into the main conversation (`auto`) or only records what it would have said (`observe`) |
 | `quietHours` | `string` `HH:MM-HH:MM` | `""`（全天 allowed） | 窗内不打扰；越午夜（`22:00-08:00`）合法，填错当没填 Suppresses dispatch inside the window; wrapping past midnight is valid, garbage means no window |
 
 **来源只有两个：会话与产物**（QA-1028 #3，用户口径）。定时任务运行与审批记录**不是**来源——这两个文件还在盘上，本包不读它们；`pluginJobs.json` / `logs/approvals.jsonl` 里发生了什么都不会触发一次检查。
 **Only two sources: conversations and artifacts** (QA-1028 #3, the user's own words). Scheduled job runs and approval rows are **not** sources — both files still exist on disk and this pack never reads them; nothing that happens in `pluginJobs.json` / `logs/approvals.jsonl` can trigger a check.
+
+两个来源**一直是开着的**：设置页上没有、也不会再有按来源的开关了（QA-1028 #3b 把它们删掉了）。旧 `config.json` 里残留的 `watchSessions:false` / `watchArtifacts:false` 一律**忽略**，绝不会因为一份陈旧配置把包变成哑巴。
+Both sources are **always on**: per-source switches were removed from the settings page (QA-1028 #3b) and will not come back. A stale `watchSessions:false` / `watchArtifacts:false` left in an old `config.json` is **ignored** — a stale config must never silence the pack.
 
 `quietHours` 在设置页上不是裸文本框：一个开关 + 两个时间选择器（HH:mm）+ 两个快捷项「22:00-08:00」「关闭」，写入的仍是同一个 `HH:MM-HH:MM` 字符串；盘上是个解析不出来的手填值时，那一条回退成普通文本框并原样保留（绝不吞掉用户自己敲的值）。
 `quietHours` is not a bare text box on the settings page: one switch + two time pickers (HH:mm) + two presets 「22:00-08:00」/「关闭」, writing the SAME `HH:MM-HH:MM` string. When the stored value is hand-typed and unparseable, that row degrades to a plain text input that keeps the value verbatim (a user-typed value is never lost).
@@ -39,10 +41,62 @@ All of it lives in `options.json`, rendered by the host's generic plugin config 
 配置在**每次 beat 开头**通过宿主服务 `getPluginConfig` 现读（宿主保存设置不会重载包后端），读失败一律回落到默认值。
 The config is read through the host service `getPluginConfig` at the **top of every beat** (saving settings does not reload a pack backend); any failure falls back to the defaults.
 
-- 关掉的来源**一行都不贡献**，且它原来的水位保持不动；重新打开时第一次 beat 只为自己取基线（`state.seen.watch` 记着上次开着哪些），所以不会把整段历史当成一次洪峰。
-  A switched-off source contributes **no rows** and keeps its old watermark; its first beat after re-enabling only takes a private baseline (`state.seen.watch` records what was watched last time), so the back catalogue never arrives as one flood.
 - 勿扰时段内的 beat 记 `verdict:'quiet'` / `decidedBy:'rule:quiet-hours'`，只推进 `lastCheckAt` / `checks` / `decisions`，**不**推进 `seen`、**不**推进 `lastDispatchAt`——窗口结束后同一个增量照常投递（与 dispatch 失败同一条重试规则）。
   A beat inside quiet hours records `verdict:'quiet'` / `decidedBy:'rule:quiet-hours'` and advances only `lastCheckAt` / `checks` / `decisions` — never `seen`, never `lastDispatchAt` — so the same delta is delivered once the window ends (the same retry rule as a failed dispatch).
+
+### 检查模式 Mode
+
+`mode` 只管**判定值得打扰之后**做什么，判定本身完全一样；默认 `auto`，老用户升级后行为一点不变。一个解析不出来的 `mode` 值一律回落到 `auto`——配置读坏绝不能把包变成哑巴。
+`mode` only decides what happens **after** a beat is judged worth interrupting; the judgement itself is identical. It defaults to `auto`, so an upgraded install behaves exactly as before. An unparseable `mode` value falls back to `auto` — a broken config must never silence the pack.
+
+- `auto`（默认）：判定值得打扰 ⇒ 恰好一次 `agentRun`，在主会话里发一条 1-3 句的消息。
+  `auto` (default): a worthwhile beat ⇒ exactly one `agentRun` that writes one 1-3 sentence message into the main conversation.
+- `observe`（只记录不打扰）：照常判定，但**一个字都不发**，一次 `agentRun` 都不会发生（判定走 `completeOnce`，它没有聊天面，什么都漏不出去）。三种结局：
+  `observe` (record only, stay silent): judge as usual but send **nothing at all** — not one `agentRun` happens (the judgement goes through `completeOnce`, which has no chat surface, so nothing can leak). Three outcomes:
+
+| 判定结果 Judgement | verdict | 落到日志里的东西 What lands in the log |
+|---|---|---|
+| 不值得打扰 Not worth interrupting | `silent-judged` | `why`（判定者给的一句话原因）`why` (the judge's one-line reason) |
+| 值得打扰，且点名的 id 就在这拍的增量里 Worth it, citing an id that IS in this beat's delta | `would-dispatch` | `wouldSay`（本来会发的那段话，截到 `MAX_MESSAGE_CHARS`）+ `evidence` + `why` |
+| 点名的 id 都不在这拍的增量里，或者回话根本解析不出来 Cites only ids outside the delta, or an unparseable reply | `unattributed` | `why`（例如 `judge cited unknown ids` / `unparseable judge reply`） |
+
+- `would-dispatch` 就是「本来会发什么」：那段话只写进 `decisions.jsonl` 的 `wouldSay`，不会出现在任何一个会话里。想先看几天它到底会不会乱说话，就切到 `observe`，然后翻 `decisions.jsonl`。
+  `would-dispatch` is "what it would have said": the text goes into `decisions.jsonl` as `wouldSay` and never into any conversation. To see for a few days whether it would have said anything silly, switch to `observe` and read `decisions.jsonl`.
+- `unattributed` **绝不投递**——归不到这拍增量上的判定不算证据，宁可什么也不发。这一拍仍算「看过了」（水位照常推进），不会下一拍再问一遍。
+  `unattributed` is **never dispatched** — a judgement that cannot be attributed to this beat's delta is not evidence, so nothing is sent. The beat still counts as looked at (the watermarks advance), so the next beat does not ask again.
+- `completeOnce` 抛错或回 `ok:false` ⇒ `dispatch-failed`，**不**推进 `seen`，下一拍照常重试（与 `agentRun` 被拒同一条规则）。
+  `completeOnce` throwing or answering `ok:false` ⇒ `dispatch-failed`, `seen` is **not** advanced, and the next beat retries (the same rule as a rejected `agentRun`).
+
+判定者的回话必须是**严格 JSON**，没有散文、没有代码围栏：
+The judge's reply must be **strict JSON** — no prose, no code fence:
+
+```json
+{"interrupt": true, "message": "<1-3 sentences, or empty>", "evidence": ["<session|artifact id>"], "why": "<one line>"}
+```
+
+### 静音一个对象 Muting one subject
+
+除了设置页，还有两个 native 工具（`tools.json`）让主会话里的助手直接调：
+Besides the settings page there are two native tools (`tools.json`) the assistant can call straight from the main conversation:
+
+- `mute({key, note?, permanent?})`：静音**一个**会话或产物。`key` 只有 `session:<会话 id>` 和 `artifact:<产物 id>` 两种形态——增量事实里不带路径，所以没有 `path:` 形态（编一个出来就是在记录里撒谎）。`note` 是一句可选原因，会跟着这条静音记录存下来。`permanent:true` ⇒ 永久静音（`until:0`）；否则默认静音 **7 天**（`MUTE_DEFAULT_MS`）。返回 `{ok:true, muted:[…]}`；key 不合法 ⇒ `{ok:false, message}`，什么都不写。
+  `mute({key, note?, permanent?})` mutes **one** conversation or artifact. `key` has exactly two forms — `session:<sessionId>` and `artifact:<artifactId>` — because the delta facts carry no path, so there is no `path:` form (inventing one would be a lie in the record). `note` is an optional one-line reason kept with the mute. `permanent:true` ⇒ muted for good (`until:0`); otherwise **7 days** by default (`MUTE_DEFAULT_MS`). Returns `{ok:true, muted:[…]}`; a bad key ⇒ `{ok:false, message}` and nothing is written.
+- `unmute({key})`：解除静音，让这个会话或产物重新会打扰你；返回 `{ok:true, removed, muted:[…]}`（`removed` 说明这次真的移掉了一条），对没被静音的 key 也成功（幂等，只是 `removed:false`，什么都不会变）。
+  `unmute({key})` lifts the mute so that conversation or artifact can interrupt you again; returns `{ok:true, removed, muted:[…]}` (`removed` says whether one was actually lifted) and also succeeds for a key that was never muted (idempotent — `removed:false`, nothing changes).
+- 被静音的会话 / 产物**一行都不贡献**到增量里，所以它再变也不会触发投递；静音列表最多 **50** 条（留最新的），到期的那条在判定时直接不再生效，并在下一次成功的 state 写入时被清掉。静音只影响**以后**的判定，不撤回已经发出去的消息。
+  A muted session / artifact contributes **no rows** to the delta, so its later changes cannot trigger a dispatch; the mute list is capped at **50** entries (newest kept), an expired entry simply stops applying at judgement time and is pruned by the next successful state write. Mutes affect **future** judgements only — a message already sent is not recalled.
+- `status` 报 `muted`，所以「为什么它今天这么安静」也有答案（被静音了？还是真的没变化？）。
+  `status` reports `muted`, so "why is it so quiet today" has an answer too (muted, or genuinely nothing new?).
+
+### 同一个增量至多投递一次 At most one dispatch per delta
+
+`deltaId` 是这拍增量内容的 sha256 前 16 位（对排序后的 `<source>|<id>|<at>` 行取哈希）——内容一样，id 就一样。
+`deltaId` is the first 16 hex chars of a sha256 over the beat's delta content (the sorted `<source>|<id>|<at>` lines) — same content, same id.
+
+- 同一个 id 在 **6 小时**（`DISPATCH_DEDUPE_MS`）内再来一次 ⇒ verdict `duplicate`：推进 `seen`、清掉 `pendingDispatch`，**一次模型调用都不花**。这不只是省 token——它也是「投递成功了但 state 没写下去」的补救：投递前先把 `pendingDispatch` 和一行 `{verdict:'dispatching'}` 落盘，下一个 beat 因此认得出这是老增量，而不是再发一遍。
+  The same id inside **6 hours** (`DISPATCH_DEDUPE_MS`) ⇒ verdict `duplicate`: advance `seen`, clear `pendingDispatch`, and spend **no model call at all**. That is not just token thrift — it is also the repair for "the dispatch succeeded but the state write did not": `pendingDispatch` plus a `{verdict:'dispatching'}` row hit the disk **before** the call, so the next beat recognises an old delta instead of sending it twice.
+- 真的变了（多了一行，或者某一行的 `at` 更新了）⇒ 新的 id ⇒ 立刻照常投递。
+  A genuinely changed delta (a new row, or a newer `at` on a row) ⇒ a new id ⇒ dispatched immediately as usual.
 
 ### 静默是免费的 Silence is free
 
@@ -53,8 +107,8 @@ Each tick reads local facts only — `sessions/index.json`, `artifacts/index.jso
   The **first run** only records a baseline (`lastVerdict:'baseline'`) and stays silent.
 - **没有新行** ⇒ 记 `lastCheckAt` 直接返回，**零 `host.call`、零模型调用**。
   **No new rows** ⇒ record `lastCheckAt` and return: **zero `host.call`s, zero model calls**.
-- **有新行** ⇒ 恰好一次 `agentRun`：
-  **New rows** ⇒ exactly one `agentRun`:
+- **有新行** ⇒ 正好一次模型交互：`auto` 是 `agentRun`，`observe` 是 `completeOnce`（见上面的检查模式）。
+  **New rows** ⇒ exactly one model interaction: `agentRun` in `auto`, `completeOnce` in `observe` (see the mode section above).
 
   ```js
   host.call('agentRun', {
@@ -72,24 +126,43 @@ Each tick reads local facts only — `sessions/index.json`, `artifacts/index.jso
 `hiddenUserTurn` 让触发提示词不进聊天面。`SILENT` 的那一行**两头都丢**：重载后由投影丢（`packages/shared/src/sessionProjection.ts#isDroppedRow`），live 由 `agentIpc` 在把事件发给渲染器之前丢（proactive 的 assistant 文本先留住，到 `done` / `error` 才判一次：是哨兵就一个字节都不发，不是就整段发一次）——所以 live 与重载看到的东西一致，聊天里不会闪一行 `SILENT`。哨兵常量只有一份（`packages/shared` 的 `SILENT_REPLY_MARKER`），本包硬编码同一个字面量，`backend.selfcheck.mjs` 与 `sessionProjection.selfcheck.mjs` 两处逐字比对防漂移。
 `hiddenUserTurn` keeps the trigger prompt out of the chat. A `SILENT` reply is dropped on **both** paths: the projection drops it on reload (`packages/shared/src/sessionProjection.ts#isDroppedRow`), and the live path drops it in `agentIpc` before the event reaches the renderer (a proactive run's assistant text is held and judged once at `done` / `error`: sentinel ⇒ not one byte is sent, otherwise the whole text is sent once) — so live and reload agree and the chat never flashes a `SILENT` row. There is exactly ONE sentinel constant (`SILENT_REPLY_MARKER` in `packages/shared`); this pack hardcodes the same literal and `backend.selfcheck.mjs` plus `sessionProjection.selfcheck.mjs` compare them byte-for-byte.
 
+### 判定 Verdicts
+
+`decisions.jsonl` 里每一行的 `verdict` 只可能是下面 11 个值之一（`backend.js` 导出的 `VERDICTS` 就是这张表，`docsContract.selfcheck.mjs` 逐值比对，删一个就红）。
+The `verdict` on every `decisions.jsonl` row is exactly one of these 11 values (`VERDICTS`, exported by `backend.js`, is this very list — `docsContract.selfcheck.mjs` compares them value by value, deleting one goes red).
+
+- `baseline` — 首次运行：只取水位，不打扰 / first ever beat: take the watermarks, stay silent
+- `silent-no-delta` — 没有新行：零 host 调用 / nothing new: zero host calls
+- `quiet` — 勿扰时段内：增量留着以后再说 / inside quiet hours: the delta is kept for later
+- `silent-judged` — 仅 observe：判定者说「不值得打扰」 / observe only: the judge said it is not worth interrupting
+- `would-dispatch` — 仅 observe：判定者说「值得」，但一个字都没发 / observe only: the judge said it IS worth it; nothing was sent
+- `unattributed` — 仅 observe：判定者的回话归不到这拍的增量上 / observe only: the judge reply could not be attributed to this beat's delta
+- `dispatched` — auto：`agentRun` 被接受 / auto: `agentRun` accepted
+- `duplicate` — 这个增量最近已经投递过 / this exact delta was already dispatched recently
+- `dispatch-failed` — 宿主拒绝或抛错 / the host rejected it or threw
+- `busy` — 上一拍还没跑完 / a beat was already running
+- `error` — 真的没预料到的错 / truly unexpected
+
 ### 每次判决都有归因 Every verdict is attributed
 
-每次 tick 都在 `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl` 追加一行：`{at, verdict, delta, decidedBy, model?}`。`verdict` 就是 tick 返回的那个状态（`baseline` / `silent-no-delta` / `dispatched` / `dispatch-failed`，另有 `busy` / `error`）；`delta` 是两类增量条数串（`sessions/artifacts=1/0`）；`decidedBy` 零模型调用路径为 `rule:baseline` / `rule:no-delta`，真调了模型是 `model:<provider>/<modelId>`（拿不到就 `model:unknown`）。文件只留最近 **200** 行，写失败只 `console.warn`，永不影响 tick。`state.json` 的 `decisions` 是累计写入条数，`status` 工具报它。
-Every tick appends one row to `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl`: `{at, verdict, delta, decidedBy, model?}`. `verdict` is the tick's own status (`baseline` / `silent-no-delta` / `dispatched` / `dispatch-failed`, plus `busy` / `error`); `delta` is the per-source count string (`sessions/artifacts=1/0`); `decidedBy` is `rule:baseline` / `rule:no-delta` on the zero-model paths and `model:<provider>/<modelId>` on a real dispatch (`model:unknown` when unresolvable). The file keeps only the newest **200** rows, a failed write is a `console.warn` and never affects the tick, and `state.json`'s `decisions` (total rows written) is reported by the `status` tool.
+每次 tick 都在 `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl` 追加一行：`{at, verdict, delta, decidedBy, model?}`。`verdict` 就是 tick 返回的那个状态（见上面那张 11 值表）；`delta` 是两类增量条数串（`sessions/artifacts=1/0`）；`decidedBy` 零模型调用路径为 `rule:baseline` / `rule:no-delta` / `rule:quiet-hours` / `rule:busy`，真调了模型是 `model:<provider>/<modelId>`（拿不到就 `model:unknown`）。**只要这一拍真的判定过一个增量**，行里还会带上 `evidence: [{source, id, at}]`（最多 `MAX_ITEMS_PER_SECTION` 条，就是被判的那几行），非 `dispatched` 的模型判定再带一句 `why`；observe 模式下「本来会发什么」在 `wouldSay`。文件只留最近 **200** 行，写失败只 `console.warn`，永不影响 tick。`state.json` 的 `decisions` 是累计写入条数，`status` 工具报它。
+Every tick appends one row to `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl`: `{at, verdict, delta, decidedBy, model?}`. `verdict` is the tick's own status (the 11-value table above); `delta` is the per-source count string (`sessions/artifacts=1/0`); `decidedBy` is `rule:baseline` / `rule:no-delta` / `rule:quiet-hours` / `rule:busy` on the zero-model paths and `model:<provider>/<modelId>` on a real model call (`model:unknown` when unresolvable). **Whenever the beat actually judged a delta**, the row also carries `evidence: [{source, id, at}]` (capped at `MAX_ITEMS_PER_SECTION` — the very rows that were judged) and every non-`dispatched` model verdict carries a one-line `why`; in observe mode "what it would have sent" is in `wouldSay`. The file keeps only the newest **200** rows, a failed write is a `console.warn` and never affects the tick, and `state.json`'s `decisions` (total rows written) is reported by the `status` tool.
 
 ### 永不抛 Never throws
 
-任何失败（host 抛错 / `ok:false` / state 坏 / 写盘失败）都只 `console.warn`，tick 照样 resolve；**state 只在 dispatch 成功后推进**，失败的那个 delta 下一次重试。
+任何失败（host 抛错 / `ok:false` / state 坏 / 写盘失败）都只 `console.warn`，tick 照样 resolve；**state 只在投递成功后推进**，失败的那个 delta 下一次重试。
 Any failure (host throws / `ok:false` / corrupt state / unwritable dir) is a `console.warn` only and the tick still resolves; **state advances only after a successful dispatch** — a failed delta is retried next time.
 
 ### 排障 Troubleshooting
 
-`status` 工具（`tools.json` 里唯一的 native 工具）返回：`ticking`、`intervalMs`、`lastCheckAt`、`lastDispatchAt`、`lastVerdict`（`baseline` / `silent-no-delta` / `quiet` / `dispatched`）、`lastDelta`（两类增量条数）、`seen`（水位），以及 `config`（`{intervalMs, sources, quietHours}`）——用它回答“为什么它这么安静”。
-The `status` tool (the only native tool in `tools.json`) returns `ticking`, `intervalMs`, `lastCheckAt`, `lastDispatchAt`, `lastVerdict` (`baseline` / `silent-no-delta` / `quiet` / `dispatched`), `lastDelta` (per-source counts), `seen` (the watermarks) and `config` (`{intervalMs, sources, quietHours}`) — that is how you answer "why is it so quiet".
+`status` 工具（`tools.json` 里三个 native 工具之一，另外两个是 `mute` / `unmute`）返回：`ticking`、`intervalMs`、`lastCheckAt`、`lastDispatchAt`、`lastVerdict`（上面那 11 个值之一）、`lastDelta`（两类增量条数）、`muted`（当前静音的对象）、`seen`（水位），以及 `config`（`{intervalMs, sources, quietHours}`）——再加上设置页上的 `mode`，够回答「为什么它这么安静」：没变化？勿扰时段？被静音了？还是 `observe` 模式下判定不值得打扰？
+The `status` tool (one of the three native tools in `tools.json`, the other two being `mute` / `unmute`) returns `ticking`, `intervalMs`, `lastCheckAt`, `lastDispatchAt`, `lastVerdict` (one of the 11 values above), `lastDelta` (per-source counts), `muted` (what is currently muted), `seen` (the watermarks) and `config` (`{intervalMs, sources, quietHours}`) — plus `mode` from the settings page, which is enough to answer "why is it so quiet": nothing new? quiet hours? muted? or does `observe` mode judge it as not worth interrupting?
 
 ### 门 Gates
 
 ```bash
 node apps/desktop/resources/plugins/proactive/backend.selfcheck.mjs
 node apps/desktop/resources/plugins/proactive/optionsContract.selfcheck.mjs
+node apps/desktop/resources/plugins/proactive/docsContract.selfcheck.mjs
+node apps/desktop/resources/plugins/proactive/copy.selfcheck.mjs
 ```

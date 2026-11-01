@@ -144,7 +144,12 @@ function makeBridge({ dataRoot, config } = {}) {
 
 // QA-1028 #3b (user round 2): the two per-source switches were removed from the
 // settings page — the pack always watches sessions + artifacts.
-const OPTION_KEYS = ['interval', 'quietHours']
+// #219: `mode` joined the real knobs (auto / observe). The list stays DERIVED from
+// the backend's own default config, so a new knob cannot ship undocumented and an
+// option nobody reads cannot pass: `MODE_CHOICES` and `defaultPackConfig()` are the
+// single source of truth, and this gate only maps option key → config field.
+const CONFIG_FIELD = { interval: 'intervalMs', mode: 'mode', quietHours: 'quietHours' }
+const OPTION_KEYS = Object.keys(CONFIG_FIELD)
 
 /** register() only adopts a data root once, so every case pins its own. */
 async function mount(backend, root, config) {
@@ -163,9 +168,15 @@ async function main() {
   const defaults = backend.normalizePackConfig({})
 
   // ── 1. every shipped option is read by the backend ──
-  check('options.json ships exactly the two real knobs (cadence + quiet hours)', () => {
-    assert.deepEqual(options.map((o) => o.key), OPTION_KEYS)
+  check('options.json ships exactly the real knobs (cadence + mode + quiet hours)', () => {
+    assert.deepEqual(options.map((o) => o.key).sort(), [...OPTION_KEYS].sort())
     assert.equal(options.filter((o) => o.type === 'boolean').length, 0, 'no per-source switches any more (QA-1028 #3b)')
+    // Every real knob must have a field in the backend's own default config: the
+    // mapping is the contract, so a knob with no config field is RED here rather
+    // than silently decorative.
+    for (const [key, field] of Object.entries(CONFIG_FIELD)) {
+      assert.ok(field in defaults, `${key} maps to config field "${field}" but defaultPackConfig() has no such field`)
+    }
   })
   for (const opt of options) {
     check(`option "${opt.key}" is read by backend.js (literal present in source)`, () => {

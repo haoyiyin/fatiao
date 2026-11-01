@@ -696,11 +696,16 @@ async function main() {
     assert.match(manifest.version, /^\d+\.\d+\.\d+$/)
     assert.ok(manifest.name && manifest.nameEn && manifest.description && manifest.descriptionEn)
   })
-  check('tools.json declares exactly the status native tool the backend registers', () => {
+  check('every tool.json declaration is a tool the backend registers (#223 mute/unmute)', () => {
     const tools = JSON.parse(readFileSync(join(HERE, 'tools.json'), 'utf-8')).tools
-    assert.deepEqual(tools.map((t) => t.name), ['status'])
-    assert.equal(tools[0].kind, 'native')
-    assert.equal(tools[0].parameters.type, 'object')
+    for (const tool of tools) {
+      assert.equal(tool.kind, 'native', `${tool.name} must be a native tool`)
+      assert.equal(tool.parameters.type, 'object', `${tool.name} must take a flat object schema`)
+      assert.equal(typeof bridgeA.tools.get(tool.name), 'function', `tools.json declares ${tool.name} but backend.js never registers it`)
+    }
+    // The backend side of the same contract, independent of when lane B lands its
+    // tools.json half: exactly these three native tools exist, no more.
+    assert.deepEqual([...bridgeA.tools.keys()].sort(), ['mute', 'status', 'unmute'])
   })
 
   // ── O. the pack's settings page (options.json) drives the beat, no restart ──
@@ -727,6 +732,8 @@ async function main() {
       // IGNORED — the sources are not configurable, so both stay on.
       sources: { sessions: true, artifacts: true },
       quietHours: '23:00-08:00',
+      // #219: an absent `mode` is the loud default, never a silent pack.
+      mode: 'auto',
     })
   })
   await checkAsync('the saved cadence re-arms the live interval in place (one handle, no restart)', async () => {
@@ -793,6 +800,575 @@ async function main() {
     const report = bridge.tools.get('status')()
     assert.equal(report.config.quietHours, '23:00-08:00')
     assert.equal(report.lastVerdict, 'dispatched')
+  })
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // P. #219 / #221 / #222 / #223 — observe gear, dispatch dedupe, named
+  //    evidence, mute. One fresh module + one fresh data root per case.
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /** A bridge whose host answers per service name; the un-asked names throw. */
+  function scriptedBridge(root, handlers, config) {
+    const bridge = makeBridge({
+      dataRoot: root,
+      config,
+      hostImpl: (name, args) => {
+        if (name === 'getPluginConfig') return config === undefined ? {} : config
+        const fn = handlers[name]
+        if (!fn) throw new Error(`unexpected host.call ${name}`)
+        return fn(args)
+      },
+    })
+    return bridge
+  }
+
+  /** Mount a fresh backend on a fresh root → {mod, root, bridge}. */
+  async function mount(handlers, config) {
+    const mod = await freshBackend()
+    const root = track(makeRoot())
+    const bridge = scriptedBridge(root, handlers, config)
+    mod.register(bridge)
+    bridge.services.get('setDataRoot')({ root })
+    return { mod, root, bridge }
+  }
+
+  // ── P1. VERDICTS is exported and exactly the cross-lane vocabulary (§3b) ──
+  check('VERDICTS exports exactly the 11 shared verdict names, in order', () => {
+    assert.deepEqual(backend.VERDICTS, [
+      'baseline',
+      'silent-no-delta',
+      'quiet',
+      'silent-judged',
+      'would-dispatch',
+      'unattributed',
+      'dispatched',
+      'duplicate',
+      'dispatch-failed',
+      'busy',
+      'error',
+    ])
+    // Every status tick() can return (plus the internal `dispatching` trace row)
+    // must be drawn from that vocabulary, so the docs cannot document a phantom.
+    for (const verdict of ['baseline', 'silent-no-delta', 'quiet', 'dispatched', 'dispatch-failed', 'busy', 'error', 'duplicate', 'silent-judged', 'would-dispatch', 'unattributed']) {
+      assert.ok(backend.VERDICTS.includes(verdict), `${verdict} missing from VERDICTS`)
+    }
+  })
+
+  // ── P2. the `mode` option is read, and garbage can never silence the pack ──
+  check('defaultPackConfig ships mode:auto and normalizePackConfig accepts only the two gears', () => {
+    assert.equal(backend.defaultPackConfig().mode, 'auto', 'the default must keep today\'s behaviour')
+    assert.deepEqual(backend.MODE_CHOICES, ['auto', 'observe'])
+    assert.equal(backend.normalizePackConfig({ mode: 'observe' }).mode, 'observe')
+    assert.equal(backend.normalizePackConfig({ mode: ' auto ' }).mode, 'auto')
+    for (const bad of ['silent', 'OBSERVE', 'true', '', 1, null, {}, [], true, 'observe2']) {
+      assert.equal(backend.normalizePackConfig({ mode: bad }).mode, 'auto', `mode=${JSON.stringify(bad)} must fall back to auto`)
+    }
+    // A garbage mode must not disturb the other fields either.
+    assert.equal(backend.normalizePackConfig({ mode: 'nope', interval: '120' }).intervalMs, 7_200_000)
+  })
+  await checkAsync('readPackConfig carries the saved mode through', async () => {
+    const { mod } = await mount({}, { mode: 'observe' })
+    assert.equal((await mod.readPackConfig()).mode, 'observe')
+  })
+
+  // ── P3. deltaId: content-addressed, stable, changes with the content ──
+  check('deltaId is stable for the same rows and changes on a new row / newer at', () => {
+    const d1 = { sessions: [{ id: 's-1', at: 10 }], artifacts: [{ id: 'a-1', at: 20 }] }
+    // Same rows in the OTHER order ⇒ same id (the lines are sorted).
+    const d2 = { artifacts: [{ id: 'a-1', at: 20 }], sessions: [{ id: 's-1', at: 10 }] }
+    assert.equal(backend.deltaId(d1), backend.deltaId(d2))
+    assert.match(backend.deltaId(d1), /^[0-9a-f]{16}$/)
+    // A new row is a different delta.
+    assert.notEqual(backend.deltaId(d1), backend.deltaId({ ...d1, artifacts: [...d1.artifacts, { id: 'a-2', at: 21 }] }))
+    // A newer `at` on the same row is a different delta (an edit is news).
+    assert.notEqual(backend.deltaId(d1), backend.deltaId({ sessions: [{ id: 's-1', at: 11 }], artifacts: d1.artifacts }))
+    // Same id in a different source is a different delta.
+    assert.notEqual(backend.deltaId({ sessions: [{ id: 'x', at: 5 }] }), backend.deltaId({ artifacts: [{ id: 'x', at: 5 }] }))
+    // Empty / garbage deltas have no identity at all.
+    assert.equal(backend.deltaId({}), '')
+    assert.equal(backend.deltaId({ sessions: [], artifacts: [] }), '')
+    assert.equal(backend.deltaId(null), '')
+  })
+
+  // ── P4. parseJudgeReply is pure and never guesses ──
+  check('parseJudgeReply parses the exact JSON contract', () => {
+    const ok = backend.parseJudgeReply('{"interrupt":true,"message":"deck updated","evidence":["a-1"],"why":"new deck"}')
+    assert.equal(ok.ok, true)
+    assert.equal(ok.interrupt, true)
+    assert.equal(ok.message, 'deck updated')
+    assert.deepEqual(ok.evidence, ['a-1'])
+    assert.equal(ok.why, 'new deck')
+    const no = backend.parseJudgeReply('{"interrupt":false,"message":"","evidence":[],"why":"routine"}')
+    assert.equal(no.ok, true)
+    assert.equal(no.interrupt, false)
+    assert.equal(no.message, '')
+    // A fenced reply (the prompt forbids it) is still understood rather than
+    // burning a whole beat on punctuation.
+    assert.equal(backend.parseJudgeReply('```json\n{"interrupt":false,"why":"x"}\n```').ok, true)
+  })
+  check('parseJudgeReply rejects prose, half an object, and a missing interrupt flag', () => {
+    for (const bad of ['', '   ', 'I think this is worth it.', '{"interrupt":', '[]', 'null', '42', '{"why":"no flag"}', '{"interrupt":"yes"}']) {
+      const out = backend.parseJudgeReply(bad)
+      assert.equal(out.ok, false, `must not parse: ${JSON.stringify(bad)}`)
+      assert.equal(out.why, 'unparseable judge reply')
+      assert.deepEqual(out.evidence, [])
+    }
+    assert.equal(backend.parseJudgeReply(null).ok, false)
+    assert.equal(backend.parseJudgeReply(undefined).ok, false)
+  })
+  check('parseJudgeReply caps the message at MAX_MESSAGE_CHARS and drops non-string evidence', () => {
+    const long = backend.parseJudgeReply(JSON.stringify({ interrupt: true, message: 'x'.repeat(5000), evidence: ['a-1', 7, '', null, 'b-2'], why: 'y' }))
+    assert.ok(long.message.length <= backend.MAX_MESSAGE_CHARS, `message ${long.message.length} chars`)
+    assert.deepEqual(long.evidence, ['a-1', 'b-2'])
+  })
+
+  // ── P5. observe: judge runs on completeOnce, nothing is ever sent ──
+  await checkAsync('observe: would-dispatch, zero agentRun, wouldSay+evidence recorded, seen advanced', async () => {
+    const { mod, root, bridge } = await mount(
+      {
+        completeOnce: () => ({ ok: true, text: '{"interrupt":true,"message":"季度报告有新版本，值得看一眼。","evidence":["a-obs"],"why":"artifact updated"}' }),
+        agentRun: () => {
+          throw new Error('observe mode must never call agentRun')
+        },
+      },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'baseline')
+    const obsAt = clock.now + 1
+    appendArtifact(root, { id: 'a-obs', title: 'Quarterly deck', updatedAt: obsAt })
+    clock.now += 1_000
+    const res = await mod.tick(clock.now)
+    assert.equal(res.status, 'would-dispatch')
+    // Not one chat-surface call: only the completion port was used.
+    assert.deepEqual(bridge.calls.map((c) => c.name), ['completeOnce'], `host calls: ${JSON.stringify(bridge.calls.map((c) => c.name))}`)
+    // The judge prompt demands strict JSON and carries the delta.
+    const prompt = bridge.calls[0].args
+    assert.equal(typeof prompt.system, 'string')
+    assert.equal(typeof prompt.user, 'string')
+    assert.ok(prompt.system.includes('"interrupt": true|false'), 'system prompt must spell the JSON shape')
+    assert.ok(/JSON object/.test(prompt.system), 'system prompt must demand JSON only')
+    assert.ok(/no code fence/i.test(prompt.system), 'system prompt must forbid a fence')
+    assert.ok(prompt.user.includes('a-obs') && prompt.user.includes('Quarterly deck'), 'the judge must see the concrete row')
+    // The decision row carries what it WOULD have said, plus the rows judged.
+    const rows = readDecisions(root)
+    const would = rows.filter((r) => r.verdict === 'would-dispatch')
+    assert.equal(would.length, 1, `would-dispatch rows: ${would.length}`)
+    assert.equal(would[0].wouldSay, '季度报告有新版本，值得看一眼。')
+    assert.equal(would[0].why, 'artifact updated')
+    assert.ok(would[0].decidedBy.startsWith('model:'), would[0].decidedBy)
+    assert.deepEqual(would[0].evidence, [{ source: 'artifacts', id: 'a-obs', at: obsAt }])
+    assert.equal(would[0].evidenceFrom, 'model:cited', 'a would-dispatch row names the ids the JUDGE cited')
+    assert.equal(typeof would[0].deltaId, 'string')
+    assert.ok(would[0].deltaId.length > 0)
+    // The delta is consumed: the watermark advanced past the new row.
+    const state = readStateFile(root)
+    assert.equal(state.lastVerdict, 'would-dispatch')
+    assert.equal(state.lastDispatchAt, 0, 'observe must not claim a dispatch time')
+    assert.equal(state.seen.artifactsMaxAt, obsAt, 'observe advances `seen` — the beat is final')
+    assert.deepEqual(state.pendingDispatch, { id: '', at: 0 }, 'a finished observe beat leaves nothing in flight')
+    // The next beat is silent: nothing was re-sent, nothing re-judged.
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'silent-no-delta')
+    assert.equal(bridge.calls.length, 1, 'only the first observe beat may call the judge')
+  })
+  await checkAsync('observe: interrupt:false ⇒ silent-judged, why recorded, still zero chat calls', async () => {
+    const { mod, root, bridge } = await mount(
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":false,"message":"","evidence":[],"why":"routine churn"}' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    const mehAt = clock.now + 1
+    appendArtifact(root, { id: 'a-meh', title: 'Meh', updatedAt: mehAt })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'silent-judged')
+    assert.deepEqual(bridge.calls.map((c) => c.name), ['completeOnce'])
+    const last = readDecisions(root).slice(-1)[0]
+    assert.equal(last.verdict, 'silent-judged')
+    assert.equal(last.why, 'routine churn')
+    assert.equal(last.wouldSay, undefined, 'nothing was going to be said')
+    assert.equal(readStateFile(root).seen.artifactsMaxAt, mehAt)
+  })
+
+  await checkAsync('observe: a huge wouldSay is capped at MAX_MESSAGE_CHARS in the row', async () => {
+    const { mod, root } = await mount(
+      { completeOnce: () => ({ ok: true, text: JSON.stringify({ interrupt: true, message: 'long '.repeat(2000), evidence: ['a-long'], why: 'big' }) }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-long', title: 'Long', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'would-dispatch')
+    const last = readDecisions(root).slice(-1)[0]
+    assert.ok(last.wouldSay.length > 0, 'the would-be message must be recorded at all')
+    assert.ok(last.wouldSay.length <= backend.MAX_MESSAGE_CHARS, `wouldSay ${last.wouldSay.length} ch > ${backend.MAX_MESSAGE_CHARS}`)
+  })
+
+  // ── P6. observe: a verdict citing rows outside the delta is NOT evidence ──
+  await checkAsync('observe: interrupt:true citing only unknown ids ⇒ unattributed, nothing sent', async () => {
+    const { mod, root, bridge } = await mount(
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"message":"look!","evidence":["s-ghost","a-ghost"],"why":"ghost"}' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    const realAt = clock.now + 1
+    appendArtifact(root, { id: 'a-real', title: 'Real', updatedAt: realAt })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'unattributed')
+    assert.deepEqual(bridge.calls.map((c) => c.name), ['completeOnce'], 'an unattributable verdict must never dispatch')
+    const last = readDecisions(root).slice(-1)[0]
+    assert.equal(last.verdict, 'unattributed')
+    assert.equal(last.why, 'judge cited unknown ids')
+    assert.equal(last.wouldSay, undefined)
+    assert.deepEqual(last.evidence, [{ source: 'artifacts', id: 'a-real', at: realAt }], 'the judged rows are still named')
+    assert.equal(last.evidenceFrom, 'rule:digest', 'an unattributed verdict falls back to the pack\'s digest rows')
+    assert.equal(readStateFile(root).seen.artifactsMaxAt, realAt)
+  })
+  await checkAsync('observe: an unparseable reply ⇒ unattributed (and no dispatch)', async () => {
+    const { mod, root, bridge } = await mount(
+      { completeOnce: () => ({ ok: true, text: 'Sure! Here is my thinking: it looks interesting.' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    const proseAt = clock.now + 1
+    appendArtifact(root, { id: 'a-prose', title: 'Prose', updatedAt: proseAt })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'unattributed')
+    const last = readDecisions(root).slice(-1)[0]
+    assert.equal(last.verdict, 'unattributed')
+    assert.equal(last.why, 'unparseable judge reply')
+    assert.equal(bridge.calls.length, 1)
+    assert.equal(readStateFile(root).seen.artifactsMaxAt, proseAt, 'the delta is judged-once, not re-asked forever')
+  })
+  await checkAsync('observe: a throwing / not-ok completeOnce ⇒ dispatch-failed and `seen` NOT advanced', async () => {
+    for (const reply of [() => { throw new Error('judge exploded') }, () => ({ ok: false, message: 'no model' })]) {
+      const { mod, root, bridge } = await mount({ completeOnce: reply }, { mode: 'observe' })
+      clock.now += 1_000
+      await mod.tick(clock.now)
+      const baselineSeen = readStateFile(root).seen.artifactsMaxAt
+      appendArtifact(root, { id: 'a-fail', title: 'Fail', updatedAt: clock.now + 1 })
+      clock.now += 1_000
+      const res = await mod.tick(clock.now)
+      assert.equal(res.status, 'dispatch-failed')
+      assert.equal(bridge.calls.length, 1, 'exactly one failed judge call')
+      const after = readStateFile(root)
+      assert.equal(after.seen.artifactsMaxAt, baselineSeen, 'a failed judge must not consume the delta')
+      assert.equal(after.lastVerdict, 'baseline')
+      assert.deepEqual(after.pendingDispatch, { id: '', at: 0 }, 'a failed attempt must clear the in-flight marker')
+      assert.equal(readDecisions(root).slice(-1)[0].verdict, 'dispatch-failed')
+    }
+  })
+
+  // ── P7. #221 at most one dispatch per delta ──
+  await checkAsync('a replayed delta (same deltaId, inside the window) is a duplicate: zero model calls', async () => {
+    const { mod, root, bridge } = await mount({ agentRun: () => ({ ok: true }) })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-dup', title: 'Dup', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+    assert.equal(bridge.calls.length, 1)
+    const afterDispatch = readStateFile(root)
+    assert.equal(typeof afterDispatch.lastDispatchId, 'string')
+    assert.ok(afterDispatch.lastDispatchId.length > 0)
+    // Replay the exact same delta: watermarks rolled back, dispatch memory kept.
+    // (This is what a `seen` write that landed while the caller retried looks like.)
+    writeFileSync(stateFilePath(root), JSON.stringify({ ...afterDispatch, seen: { ...afterDispatch.seen, artifactsMaxAt: 0 } }))
+    clock.now += 1_000
+    const res = await mod.tick(clock.now)
+    assert.equal(res.status, 'duplicate')
+    assert.equal(bridge.calls.length, 1, 'a duplicate must spend no model call at all')
+    const last = readDecisions(root).slice(-1)[0]
+    assert.equal(last.verdict, 'duplicate')
+    assert.equal(last.decidedBy, 'rule:duplicate')
+    assert.equal(last.deltaId, afterDispatch.lastDispatchId)
+    const state = readStateFile(root)
+    assert.equal(state.lastVerdict, 'duplicate')
+    assert.ok(state.seen.artifactsMaxAt > 0, 'the duplicate consumes the delta (no retry storm)')
+    assert.deepEqual(state.pendingDispatch, { id: '', at: 0 })
+  })
+  await checkAsync('a failed state write after a dispatch does not dispatch twice (pendingDispatch replay)', async () => {
+    const { mod, root, bridge } = await mount({ agentRun: () => ({ ok: true }) })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-crash', title: 'Crash', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    const dispatched = await mod.tick(clock.now)
+    assert.equal(dispatched.status, 'dispatched')
+    assert.equal(bridge.calls.length, 1)
+    // Simulate the state write that never landed: the delta is still "new",
+    // nothing says "already sent" except the pre-call pendingDispatch marker.
+    const onDisk = readStateFile(root)
+    const id = backend.deltaId({ sessions: [], artifacts: [{ id: 'a-crash', at: clock.now - 1_000 + 0 }] })
+    writeFileSync(
+      stateFilePath(root),
+      JSON.stringify({
+        ...onDisk,
+        lastDispatchId: '',
+        lastDispatchAt: 0,
+        pendingDispatch: { id: onDisk.lastDispatchId, at: clock.now },
+        seen: { ...onDisk.seen, artifactsMaxAt: 0 },
+      }),
+    )
+    clock.now += 1_000
+    const replay = await mod.tick(clock.now)
+    assert.equal(replay.status, 'duplicate', 'the in-flight marker must stop the second dispatch')
+    assert.equal(bridge.calls.length, 1, `agentRun must not run twice (calls: ${bridge.calls.length})`)
+    assert.equal(readDecisions(root).slice(-1)[0].verdict, 'duplicate')
+    assert.equal(typeof id, 'string') // (id shape is pinned by P3; this is a guard against a silent helper rename)
+  })
+  await checkAsync('a genuinely changed delta dispatches immediately after a duplicate', async () => {
+    const { mod, root, bridge } = await mount({ agentRun: () => ({ ok: true }) })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-one', title: 'One', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+    const first = readStateFile(root).lastDispatchId
+    // Replay ⇒ duplicate.
+    writeFileSync(stateFilePath(root), JSON.stringify({ ...readStateFile(root), seen: { ...readStateFile(root).seen, artifactsMaxAt: 0 } }))
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'duplicate')
+    // A NEW row changes the deltaId ⇒ dispatch at once, even inside the window.
+    appendArtifact(root, { id: 'a-two', title: 'Two', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+    assert.equal(bridge.calls.length, 2, `calls: ${bridge.calls.length}`)
+    assert.notEqual(readStateFile(root).lastDispatchId, first)
+  })
+  await checkAsync('the dispatching trace row is written BEFORE the model call (second, independent trace)', async () => {
+    const { mod, root, bridge } = await mount({
+      agentRun: () => {
+        // By the time the model is asked, both the marker and the trace row exist.
+        assert.ok(existsSync(decisionsFilePath(root)), 'the dispatching row must exist before the call')
+        const rows = readDecisions(root)
+        assert.equal(rows[rows.length - 1].verdict, 'dispatching')
+        assert.equal(typeof rows[rows.length - 1].deltaId, 'string')
+        assert.ok(rows[rows.length - 1].deltaId.length > 0)
+        assert.ok(readStateFile(root).pendingDispatch.id.length > 0, 'pendingDispatch must be set before the call')
+        return { ok: true }
+      },
+    })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-trace', title: 'Trace', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+    assert.equal(bridge.calls.length, 1)
+    const verdicts = readDecisions(root).map((r) => r.verdict)
+    assert.equal(verdicts[verdicts.length - 1], 'dispatched')
+    assert.equal(verdicts[verdicts.length - 2], 'dispatching')
+    // `state.decisions` counts every row written, trace row included.
+    assert.equal(readStateFile(root).decisions, readDecisions(root).length)
+  })
+  await checkAsync('DISPATCH_DEDUPE_MS is 6h and an old dispatch of the same delta is retried', async () => {
+    assert.equal(backend.DISPATCH_DEDUPE_MS, 6 * 60 * 60 * 1000)
+    const { mod, root } = await mount({ agentRun: () => ({ ok: true }) })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-old-dup', title: 'Old', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+    const stale = { ...readStateFile(root), seen: { ...readStateFile(root).seen, artifactsMaxAt: 0 } }
+    // Outside the window the dedupe memory has expired: the pack may speak again.
+    stale.lastDispatchAt = clock.now - backend.DISPATCH_DEDUPE_MS - 1
+    stale.pendingDispatch = { id: '', at: 0 }
+    writeFileSync(stateFilePath(root), JSON.stringify(stale))
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+  })
+
+  // ── P8. #222 every model verdict names the rows it judged ──
+  await checkAsync('auto mode names the digest rows as evidence (rule:digest) and keeps `delta`', async () => {
+    const { mod, root } = await mount({ agentRun: () => ({ ok: true }) })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-ev', title: 'Ev', updatedAt: clock.now + 1 })
+    appendSession(root, { sessionId: 's-ev', title: 'Ev chat', createdAt: clock.now + 2 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+    const last = readDecisions(root).slice(-1)[0]
+    assert.equal(last.verdict, 'dispatched')
+    assert.deepEqual(last.evidence, [
+      { source: 'sessions', id: 's-ev', at: clock.now - 1_000 + 2 },
+      { source: 'artifacts', id: 'a-ev', at: clock.now - 1_000 + 1 },
+    ])
+    // Continuity: the count string survives, and no empty field sneaks in.
+    assert.equal(last.delta, 'sessions/artifacts=1/1')
+    // A3: in auto mode the evidence is the digest rows the judge was fed — the
+    // pack's own bookkeeping (`rule:digest`), never a model claim.
+    assert.equal(last.evidenceFrom, 'rule:digest')
+    // decisionEntry builds conditionally: a row never carries an empty value, and
+    // a rule verdict never claims a model / a would-say.
+    for (const row of readDecisions(root)) {
+      for (const [key, value] of Object.entries(row)) {
+        assert.notEqual(value, undefined, `${row.verdict} row has an undefined "${key}"`)
+        if (typeof value === 'string') assert.notEqual(value, '', `${row.verdict} row has an empty "${key}"`)
+      }
+      if (row.verdict === 'baseline') assert.deepEqual(Object.keys(row).sort(), ['at', 'decidedBy', 'delta', 'verdict'])
+      assert.equal('wouldSay' in row, row.verdict === 'would-dispatch', `${row.verdict} must only carry wouldSay when it would have spoken`)
+    }
+  })
+  check('deltaEvidence caps at MAX_ITEMS_PER_SECTION and skips empty ids', () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({ id: `a-${i}`, at: i }))
+    const ev = backend.deltaEvidence({ sessions: [], artifacts: many })
+    assert.equal(ev.length, backend.MAX_ITEMS_PER_SECTION)
+    assert.deepEqual(ev[0], { source: 'artifacts', id: 'a-0', at: 0 })
+    assert.deepEqual(backend.deltaEvidence({ sessions: [{ id: '', at: 1 }], artifacts: [] }), [])
+    assert.deepEqual(backend.deltaEvidence(null), [])
+  })
+  check('decisionEntry keeps the empty-optional-field rule (bare row) and the 200-row cap', () => {
+    const root = track(makeRoot())
+    // appendDecisionRow writes the entry it is given verbatim — so a bare row is
+    // the shape assertion here; the conditional building lives in decisionEntry,
+    // which the tick cases above exercise end-to-end.
+    assert.equal(backend.appendDecisionRow(root, { at: 1, verdict: 'duplicate', delta: 'd', decidedBy: 'rule:duplicate' }), true)
+    const [written] = readDecisions(root)
+    assert.deepEqual(Object.keys(written).sort(), ['at', 'decidedBy', 'delta', 'verdict'])
+    assert.equal(backend.MAX_DECISION_ROWS, 200)
+    for (let i = 0; i < 205; i += 1) {
+      backend.appendDecisionRow(root, { at: i, verdict: 'duplicate', delta: 'd', decidedBy: 'rule:duplicate' })
+    }
+    assert.equal(readDecisions(root).length, 200, 'the cap must survive the new row fields')
+  })
+
+  // ── P9. #223 mute / unmute ──
+  await checkAsync('mute drops a subject out of the delta; unmute brings it back', async () => {
+    const { mod, root, bridge } = await mount({ agentRun: () => ({ ok: true }) })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    assert.equal(typeof bridge.tools.get('mute'), 'function', 'the mute tool must be registered')
+    assert.equal(typeof bridge.tools.get('unmute'), 'function', 'the unmute tool must be registered')
+    const muted = bridge.tools.get('mute')({ key: 'artifact:a-quiet', note: 'noise' })
+    assert.equal(muted.ok, true)
+    assert.equal(muted.muted.length, 1)
+    assert.equal(muted.muted[0].key, 'artifact:a-quiet')
+    assert.equal(muted.muted[0].note, 'noise')
+    assert.equal(muted.muted[0].until, clock.now + backend.MUTE_DEFAULT_MS)
+    assert.equal(backend.MUTE_DEFAULT_MS, 7 * 24 * 60 * 60 * 1000)
+    // The muted subject never reaches a judge.
+    appendArtifact(root, { id: 'a-quiet', title: 'Quiet', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'silent-no-delta', 'a muted row is not a delta')
+    assert.equal(bridge.calls.length, 0, 'a fully muted delta spends nothing')
+    // ...but everything else still does.
+    appendArtifact(root, { id: 'a-loud', title: 'Loud', updatedAt: clock.now + 2 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+    assert.equal(bridge.calls.length, 1)
+    assert.equal(bridge.calls[0].args.goal.includes('a-loud'), true)
+    assert.equal(bridge.calls[0].args.goal.includes('a-quiet'), false, 'the muted row must not be digested')
+    // Unmute ⇒ the subject is news again.
+    const out = bridge.tools.get('unmute')({ key: 'artifact:a-quiet' })
+    assert.equal(out.ok, true)
+    assert.equal(out.removed, true)
+    assert.deepEqual(out.muted, [])
+    // (Its `at` is older than the watermark now, so drive the mute through
+    // detectDelta directly — that is the unit under test.)
+    const fresh = backend.emptyState()
+    fresh.muted = [{ key: 'artifact:a-quiet', at: clock.now, note: '', until: clock.now + 1000 }]
+    const facts = { sessions: [], artifacts: [{ id: 'a-quiet', title: 'Q', at: 5 }] }
+    assert.equal(backend.detectDelta(facts, fresh, backend.defaultPackConfig().sources, clock.now).changed, false)
+    assert.equal(backend.detectDelta(facts, backend.emptyState(), backend.defaultPackConfig().sources, clock.now).changed, true)
+  })
+  await checkAsync('mute: a bad key writes nothing and reports ok:false', async () => {
+    const { mod, root, bridge } = await mount({})
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    const beforeState = readStateFile(root)
+    for (const key of ['', 'a-bare', 'path:/tmp/x', 'session:', 'session:   ', 42, null, undefined]) {
+      const res = bridge.tools.get('mute')({ key })
+      assert.equal(res.ok, false, `key=${JSON.stringify(key)} must be rejected`)
+      assert.equal(typeof res.message, 'string')
+      assert.equal(res.muted, undefined)
+    }
+    assert.deepEqual(readStateFile(root), beforeState, 'a rejected mute must not touch state.json')
+    for (const key of ['', 'a-bare', 'path:/tmp/x']) {
+      const res = bridge.tools.get('unmute')({ key })
+      assert.equal(res.ok, false, `unmute key=${JSON.stringify(key)} must be rejected`)
+    }
+  })
+  await checkAsync('mute: permanent:true ⇒ until:0, and status reports the muted list', async () => {
+    const { mod, root, bridge } = await mount({})
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    const res = bridge.tools.get('mute')({ key: 'session:s-forever', permanent: true })
+    assert.equal(res.ok, true)
+    assert.equal(res.muted[0].until, 0, 'permanent means no expiry')
+    // A permanent mute never expires, however far the clock moves.
+    const far = backend.emptyState()
+    far.muted = res.muted
+    const facts = { sessions: [{ id: 's-forever', title: 'F', at: 1 }], artifacts: [] }
+    assert.equal(backend.detectDelta(facts, far, backend.defaultPackConfig().sources, clock.now + 10 * backend.MUTE_DEFAULT_MS).changed, false)
+    const report = bridge.tools.get('status')()
+    assert.equal(Array.isArray(report.muted), true)
+    assert.equal(report.muted[0].key, 'session:s-forever')
+    assert.equal(report.mode, 'auto', 'status names the gear the next beat runs in')
+    // Re-muting the same key replaces, never duplicates.
+    bridge.tools.get('mute')({ key: 'session:s-forever', note: 'again', permanent: true })
+    assert.equal(readStateFile(root).muted.length, 1)
+    assert.equal(readStateFile(root).muted[0].note, 'again')
+  })
+  check('an expired mute is ignored and pruned on the next state write (MAX_MUTED newest kept)', () => {
+    const now = clock.now
+    const state = backend.normalizeState({
+      muted: [
+        { key: 'session:expired', at: 1, note: '', until: now - 1 },
+        { key: 'artifact:live', at: 2, note: '', until: now + 1000 },
+        { key: '', at: 3, note: '', until: 0 },
+        { key: 7, at: 4, note: '', until: 0 },
+        'garbage',
+        { key: 'session:permanent', at: 5, note: '', until: 0 },
+      ],
+    })
+    assert.deepEqual(state.muted.map((m) => m.key), ['session:expired', 'artifact:live', 'session:permanent'])
+    const facts = { sessions: [{ id: 'expired', title: 'E', at: 9 }], artifacts: [] }
+    const at = (st) => backend.detectDelta(facts, st, backend.defaultPackConfig().sources, now)
+    // The expired entry no longer silences its row; the live one still does.
+    assert.equal(at(state).changed, true, 'an expired mute must not silence anything')
+    const liveOnly = backend.normalizeState({ muted: [{ key: 'artifact:live', at: 2, until: now + 1000 }] })
+    const artFacts = { sessions: [], artifacts: [{ id: 'live', title: 'L', at: 9 }] }
+    assert.equal(backend.detectDelta(artFacts, liveOnly, backend.defaultPackConfig().sources, now).changed, false)
+    // Graceful: a 4-arg call and a 3-arg call agree (3-arg defaults to Date.now()).
+    const relNow = backend.normalizeState({ muted: [{ key: 'artifact:live', at: 2, until: Date.now() + 1000 }] })
+    assert.equal(backend.detectDelta(artFacts, relNow, backend.defaultPackConfig().sources).changed, false)
+    // Cap: the newest MAX_MUTED survive, the oldest are dropped.
+    const many = Array.from({ length: backend.MAX_MUTED + 10 }, (_, i) => ({ key: `session:s-${i}`, at: i, note: '', until: 0 }))
+    const capped = backend.normalizeState({ muted: many })
+    assert.equal(capped.muted.length, backend.MAX_MUTED)
+    assert.equal(capped.muted[capped.muted.length - 1].key, `session:s-${backend.MAX_MUTED + 9}`, 'the newest mute must survive the cap')
+  })
+  await checkAsync('tick passes its own `now` to the mute check, not Date.now()', async () => {
+    const { mod, root, bridge } = await mount({ agentRun: () => ({ ok: true }) })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    // A mute set now expires MUTE_DEFAULT_MS from now.
+    bridge.tools.get('mute')({ key: 'artifact:a-lapse' })
+    appendArtifact(root, { id: 'a-lapse', title: 'Lapse', updatedAt: clock.now + 1 })
+    // The beat's OWN clock is past the expiry while the wall clock (Date.now(),
+    // frozen by installClock) is still inside it. Only a tick that hands its
+    // `now` to detectDelta sees the mute as lapsed.
+    const beatNow = clock.now + backend.MUTE_DEFAULT_MS + 1
+    assert.equal((await mod.tick(beatNow)).status, 'dispatched', 'the mute had already expired at THIS beat')
+    assert.equal(bridge.calls.length, 1)
+  })
+
+  await checkAsync('an expired mute is pruned from state.json on the next successful write', async () => {
+    const { mod, root } = await mount({})
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    const state = readStateFile(root)
+    writeFileSync(
+      stateFilePath(root),
+      JSON.stringify({ ...state, muted: [{ key: 'artifact:gone', at: 1, note: '', until: clock.now - 1 }] }),
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    assert.deepEqual(readStateFile(root).muted, [], 'a successful state write prunes expired mutes')
   })
 }
 

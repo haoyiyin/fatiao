@@ -29,19 +29,35 @@
 //  4. **No master switch of its own.** The pack being enabled IS the switch —
 //     the legacy boolean left in old settings.json is never read here (it stays
 //     parseable, with no reader, like the rest of the retired proactive knobs).
-//     The pack's `options.json` (cadence / watched sources / quiet hours) is
-//     read through `getPluginConfig` on every beat: the host does not reload a
-//     pack on config save, so nothing here may be cached across beats.
+//     The pack's `options.json` (cadence / mode / quiet hours) is read through
+//     `getPluginConfig` on every beat: the host does not reload a pack on config
+//     save, so nothing here may be cached across beats.
 //  5. **Every verdict is attributed.** Each tick appends one row to
 //     `data/decisions.jsonl` saying what it decided AND who decided it
 //     (`rule:baseline` / `rule:no-delta` / `rule:quiet-hours` = zero model calls,
 //     `model:<provider>/<modelId>` = a real dispatch). Without that line there
 //     is no way to answer "why did it never say anything useful" later. The log
 //     is capped at the newest 200 rows and a failed write only warns.
+//  6. **At most one dispatch per delta** (#221). A beat that is about to spend a
+//     model call first writes a content-addressed `deltaId` (sha256 over the
+//     delta rows) and an in-flight `pendingDispatch` marker, then appends a
+//     `{verdict:'dispatching'}` trace row — all BEFORE the call. A beat whose
+//     deltaId matches a dispatch from the last DISPATCH_DEDUPE_MS (or an
+//     in-flight marker left behind by a beat whose state write was lost) is
+//     `duplicate`: zero model calls, delta consumed.
+//  7. **`mode:'observe'` is a dry run** (#219). In observe the judge is the
+//     host's `completeOnce` port — a single-shot completion with NO chat surface,
+//     so nothing can leak. The beat records what it *would* have said
+//     (`wouldSay`) plus the rows it judged (`evidence`) and sends nothing.
+//  8. **Muting is a first-class verdict input** (#223). The `mute` / `unmute`
+//     tools drop `session:<id>` / `artifact:<id>` rows out of the delta for
+//     MUTE_DEFAULT_MS days (or until `unmute`), so one noisy subject can be
+//     silenced without silencing the pack.
 //
 // Pure ESM, node builtins only, no top-level await. The host calls register()
 // once per (re)load and re-applies setDataRoot after every reload.
 
+import { createHash } from 'node:crypto'
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -81,6 +97,33 @@ export const MAX_SEEN_IDS = 200
 export const MAX_GOAL_CHARS = 12000
 /** Cap on `decisions.jsonl` rows (rewritten in place once exceeded). */
 export const MAX_DECISION_ROWS = 200
+/** Cap on one-line `why` text in a decision row. */
+const MAX_WHY_CHARS = 200
+/**
+ * The exact verdict vocabulary, exported so the docs gate and the settings copy
+ * cannot drift from what `tick()` actually writes (#219/#221/#223).
+ */
+export const VERDICTS = [
+  'baseline', // first ever beat: take watermarks, stay silent
+  'silent-no-delta', // nothing new: zero host calls
+  'quiet', // inside quiet hours: delta kept for later
+  'silent-judged', // observe only: the judge said it is not worth interrupting
+  'would-dispatch', // observe only: the judge said it IS worth it; nothing sent
+  'unattributed', // observe only: the judge reply could not be attributed to the delta
+  'dispatched', // auto: agentRun accepted
+  'duplicate', // this exact delta was already dispatched recently
+  'dispatch-failed', // the host rejected / threw
+  'busy', // a beat was already running
+  'error', // truly unexpected
+]
+/** `mode` accepts exactly these two values; anything else falls back to `auto`. */
+export const MODE_CHOICES = ['auto', 'observe']
+/** A delta is dispatched at most once per this window (#221). */
+export const DISPATCH_DEDUPE_MS = 6 * 60 * 60 * 1000
+/** How long a `mute` lasts unless `permanent:true` (#223). */
+export const MUTE_DEFAULT_MS = 7 * 24 * 60 * 60 * 1000
+/** Cap on `state.muted`, newest kept. */
+export const MAX_MUTED = 50
 
 let BRIDGE = null
 let DATA_ROOT = ''
@@ -125,6 +168,9 @@ export function defaultPackConfig() {
     intervalMs: TICK_INTERVAL_MS,
     sources: { ...SOURCE_ALWAYS_ON },
     quietHours: '',
+    // #219: `auto` keeps today's behaviour for everyone who never touches the
+    // settings page; `observe` is the opt-in dry run.
+    mode: 'auto',
   }
 }
 
@@ -142,6 +188,9 @@ export function normalizePackConfig(raw) {
   // `watchSessions:false` left in an old config.json must not silence the pack.
   base.sources = { ...SOURCE_ALWAYS_ON }
   if (typeof o.quietHours === 'string') base.quietHours = o.quietHours.trim()
+  // #219: only the two known gears are accepted. An unparseable value must
+  // NEVER silence the pack, so anything else is `auto` (the loud default).
+  if (MODE_CHOICES.includes(str(o.mode).trim())) base.mode = str(o.mode).trim()
   return base
 }
 
@@ -210,6 +259,12 @@ function normalizeWatch(raw) {
   return { sessions: o.sessions !== false, artifacts: o.artifacts !== false }
 }
 
+/** The in-flight dispatch marker: `{id, at}`, both empty when nothing is in flight. */
+function normalizePending(raw) {
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  return { id: str(o.id), at: num(o.at) }
+}
+
 export function emptyState() {
   return {
     version: 1,
@@ -220,8 +275,32 @@ export function emptyState() {
     lastDelta: '',
     checks: 0,
     decisions: 0,
+    // #221: at-most-one-dispatch-per-delta bookkeeping.
+    lastDispatchId: '',
+    pendingDispatch: { id: '', at: 0 },
+    // #223: muted subjects (`session:<id>` / `artifact:<id>`).
+    muted: [],
     seen: { sessionIds: [], sessionsMaxAt: 0, artifactIds: [], artifactsMaxAt: 0, watch: normalizeWatch(null) },
   }
+}
+
+/**
+ * `[{key, at, note, until}]` → a usable mute list. A non-string / empty key can
+ * never be matched to a row, so it is dropped rather than carried (a mute that
+ * silences nothing is a lie in the record). `until` is 0 for permanent.
+ */
+export function normalizeMuted(raw) {
+  if (!Array.isArray(raw)) return []
+  const out = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    if (typeof entry.key !== 'string') continue
+    const key = entry.key.trim()
+    if (!key) continue
+    out.push({ key, at: num(entry.at), note: oneLine(entry.note, MAX_WHY_CHARS), until: Math.max(0, num(entry.until)) })
+  }
+  // Newest kept: the cap must never evict the mute the user just set.
+  return out.slice(-MAX_MUTED)
 }
 
 /** Any JSON → a usable state. Never throws (a corrupt file is just "no baseline"). */
@@ -240,6 +319,12 @@ export function normalizeState(raw) {
     lastDelta: typeof o.lastDelta === 'string' ? o.lastDelta : '',
     checks: Math.max(0, Math.floor(num(o.checks))),
     decisions: Math.max(0, Math.floor(num(o.decisions))),
+    // #221: an older state file has neither field — the defaults mean "nothing
+    // has ever been dispatched", which is exactly right.
+    lastDispatchId: str(o.lastDispatchId),
+    pendingDispatch: normalizePending(o.pendingDispatch),
+    // #223: a mute list from a newer version is kept; a corrupt one is dropped.
+    muted: normalizeMuted(o.muted),
     seen: {
       sessionIds: ids(seen.sessionIds),
       sessionsMaxAt: num(seen.sessionsMaxAt),
@@ -265,7 +350,15 @@ function writeState(root, state) {
   const file = statePath(root)
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.tmp-${process.pid}`
-  writeFileSync(tmp, JSON.stringify(state, null, 2))
+  // #223: expired mutes are pruned here — a successful state write is the only
+  // thing that edits the file, so this is the one place pruning can happen
+  // without a second read/modify/write race against the beat.
+  const at = Date.now()
+  const pruned = {
+    ...state,
+    muted: normalizeMuted(state && state.muted).filter((entry) => entry.until === 0 || entry.until > at),
+  }
+  writeFileSync(tmp, JSON.stringify(pruned, null, 2))
   renameSync(tmp, file)
 }
 
@@ -302,6 +395,27 @@ export function appendDecisionRow(root, entry) {
 function decisionEntry(fields) {
   const entry = { at: num(fields.at), verdict: str(fields.verdict), delta: str(fields.delta), decidedBy: str(fields.decidedBy) }
   if (fields.model) entry.model = fields.model
+  // #222: the rows this verdict judged. Only added when there is something to
+  // name — the row must not grow `undefined` / empty fields (it is a log line
+  // a human reads, and `JSON.stringify` would print `"evidence":[]` forever).
+  const evidence = Array.isArray(fields.evidence) ? fields.evidence.filter((e) => e && str(e.id) !== '') : []
+  if (evidence.length > 0) entry.evidence = evidence
+  // Where those rows came from: the rule's digest (`auto`, and any observe beat
+  // whose citation did not survive) or the ids the judge itself cited
+  // (`would-dispatch`). A reader must be able to tell a model's claim from the
+  // pack's own bookkeeping.
+  const evidenceFrom = str(fields.evidenceFrom)
+  if (evidence.length > 0 && (evidenceFrom === 'rule:digest' || evidenceFrom === 'model:cited')) entry.evidenceFrom = evidenceFrom
+  const why = oneLine(fields.why, MAX_WHY_CHARS)
+  if (why) entry.why = why
+  // #219: observe mode records what it WOULD have said. Only present on a
+  // `would-dispatch` row, and already capped by the caller.
+  const wouldSay = oneLine(fields.wouldSay, MAX_MESSAGE_CHARS)
+  if (wouldSay) entry.wouldSay = wouldSay
+  // #221: the content-addressed delta identity, so a later reader can tell
+  // "this exact delta was already handled" from "a new one arrived".
+  const id = str(fields.deltaId)
+  if (id) entry.deltaId = id
   return entry
 }
 
@@ -385,27 +499,97 @@ function newest(rowsIn, watermark, limit) {
     .slice(0, limit)
 }
 
+/** `session:<id>` / `artifact:<id>` — the only two mute key forms (#223). */
+export function muteKey(source, id) {
+  const kind = source === 'sessions' ? 'session' : source === 'artifacts' ? 'artifact' : ''
+  const value = str(id)
+  if (!kind || !value) return ''
+  return `${kind}:${value}`
+}
+
+/**
+ * The mute keys that are live at `now`. An entry with `until === 0` is
+ * permanent; an expired one is ignored (and pruned on the next state write), so
+ * a mute can never outlive its window even if nothing ever prunes the file.
+ */
+export function liveMuteKeys(state, now) {
+  const at = num(now) || Date.now()
+  const keys = new Set()
+  for (const entry of normalizeMuted(state && state.muted)) {
+    if (entry.until === 0 || entry.until > at) keys.add(entry.key)
+  }
+  return keys
+}
+
 /**
  * What changed since the last check. Newness is decided by the per-source
  * watermark (`at > max seen`), NOT by id membership: an artifact edit bumps
  * `updatedAt`, and that is exactly the kind of thing worth mentioning. The id
  * lists in state stay as diagnostics (and to name rows in the digest).
+ *
+ * #223: a row whose `session:<id>` / `artifact:<id>` key is muted-and-live is
+ * dropped here, before it can ever reach a judge. `now` is optional so a caller
+ * with a clock of its own (a selfcheck) can test expiry; the 3-arg call sites
+ * keep working.
  */
-export function detectDelta(facts, state, sources) {
+export function detectDelta(facts, state, sources, now) {
   const seen = state.seen
   const on = sources || defaultPackConfig().sources
+  const muted = liveMuteKeys(state, now)
   // A source that was OFF at the previous snapshot starts watching from NOW:
   // its first enabled beat is a private baseline (empty delta, fresh watermark),
   // so turning it back on cannot replay the whole back catalogue as one flood.
   const wasOff = (name) => ((seen && seen.watch) || {})[name] === false
   const active = (name) => on[name] !== false && !wasOff(name)
+  const notMuted = (source) => (r) => !muted.has(muteKey(source, r.id))
   const delta = {
-    sessions: active('sessions') ? newest(facts.sessions, seen.sessionsMaxAt, MAX_ITEMS_PER_SECTION) : [],
-    artifacts: active('artifacts') ? newest(facts.artifacts, seen.artifactsMaxAt, MAX_ITEMS_PER_SECTION) : [],
+    sessions: active('sessions')
+      ? newest(facts.sessions, seen.sessionsMaxAt, MAX_ITEMS_PER_SECTION).filter(notMuted('sessions'))
+      : [],
+    artifacts: active('artifacts')
+      ? newest(facts.artifacts, seen.artifactsMaxAt, MAX_ITEMS_PER_SECTION).filter(notMuted('artifacts'))
+      : [],
   }
   const changed = delta.sessions.length + delta.artifacts.length > 0
   const counts = `${delta.sessions.length}/${delta.artifacts.length}`
   return { changed, delta, summary: `sessions/artifacts=${counts}` }
+}
+
+/**
+ * Content-addressed identity of one delta (#221): sha256 over the sorted
+ * `"<source>|<id>|<at>"` lines, first 16 hex chars. Two beats that see the SAME
+ * rows get the SAME id (so the second is a `duplicate`); any new row or a newer
+ * `at` on an existing row changes it (so the same session edited again is news).
+ * An empty delta has no identity at all — `''`.
+ */
+export function deltaId(delta) {
+  const lines = []
+  for (const source of SOURCE_NAMES) {
+    for (const row of rows(delta && delta[source])) {
+      const id = str(row.id)
+      if (id === '') continue
+      lines.push(`${source}|${id}|${num(row.at)}`)
+    }
+  }
+  if (lines.length === 0) return ''
+  lines.sort()
+  return createHash('sha256').update(lines.join('\n')).digest('hex').slice(0, 16)
+}
+
+/**
+ * The rows a decision row names as its evidence (#222): `{source, id, at}`,
+ * capped at MAX_ITEMS_PER_SECTION per source, deterministic order.
+ */
+export function deltaEvidence(delta) {
+  const out = []
+  for (const source of SOURCE_NAMES) {
+    for (const row of rows(delta && delta[source]).slice(0, MAX_ITEMS_PER_SECTION)) {
+      const id = str(row.id)
+      if (id === '') continue
+      out.push({ source, id, at: num(row.at) })
+    }
+  }
+  return out
 }
 
 function maxAt(rowsIn) {
@@ -548,6 +732,74 @@ export function buildGoal(digest, locale, now) {
   return goal.length > MAX_GOAL_CHARS ? goal.slice(0, MAX_GOAL_CHARS) : goal
 }
 
+/**
+ * The observe-gear judge (#219). It runs on `completeOnce` — a single-shot
+ * completion with **no chat surface**, so nothing it produces can reach the
+ * conversation. The prompt therefore demands a machine-readable verdict rather
+ * than the `SILENT` sentinel: `auto` reads a sentinel out of a chat reply,
+ * `observe` reads JSON out of a plain completion, and the two never mix.
+ */
+export function buildJudgePrompt(digest, locale, now) {
+  const system = [
+    'You are the judge of a desktop agent app\'s hourly proactive check. You are running unattended and your reply is PARSED BY A PROGRAM, never shown to a user.',
+    '',
+    'Reply with ONE JSON object and nothing else: no prose, no explanation, no markdown, no code fence.',
+    'The exact shape is:',
+    '{"interrupt": true|false, "message": "<1-3 sentences, or empty>", "evidence": ["<session|artifact id>"], "why": "<one line>"}',
+    '',
+    'Rules:',
+    `1. \`interrupt\` is true ONLY if something in the delta below genuinely deserves interrupting the user right now (a conversation moved somewhere they would want to know about, or a document/artifact was created or meaningfully updated and is worth a look). Routine churn is NOT worth it.`,
+    `2. When \`interrupt\` is true, \`message\` is 1-3 sentences in ${languageName(locale)} naming the concrete session / artifact, and \`evidence\` lists the exact ids from the delta that made you decide. When it is false, \`message\` is "".`,
+    '3. `evidence` may only contain ids that appear in the delta below. Never invent an id, a title or a fact.',
+    '4. `why` is one short line explaining the verdict.',
+  ].join('\n')
+  const user = [`NOW: ${new Date(num(now) || Date.now()).toISOString()}`, '', digest].join('\n')
+  const boundedUser = user.length > MAX_GOAL_CHARS ? user.slice(0, MAX_GOAL_CHARS) : user
+  return { system, user: boundedUser }
+}
+
+/**
+ * `completeOnce` text → a usable verdict (#219). Pure, so the gate can test it
+ * without a bridge. Never throws: a reply that is not exactly one JSON object
+ * is `{ok:false}` and the caller turns that into `unattributed`.
+ *
+ * `ok` means "the reply parsed and carried a usable `interrupt` boolean" — the
+ * attribution check (do the cited ids exist in the delta?) belongs to the
+ * caller, because only it knows the delta.
+ */
+export function parseJudgeReply(text) {
+  const fail = (why) => ({ ok: false, interrupt: false, message: '', evidence: [], why })
+  let raw = str(text).trim()
+  if (raw === '') return fail('unparseable judge reply')
+  // Tolerate a fence / leading chatter that the prompt forbade, but never guess
+  // at a half-written object: only a parseable, complete JSON object counts.
+  if (raw.startsWith('```')) raw = raw.replace(/^```[a-zA-Z]*\s*/, '').replace(/```\s*$/, '').trim()
+  if (!raw.startsWith('{')) {
+    const start = raw.indexOf('{')
+    const end = raw.lastIndexOf('}')
+    if (start < 0 || end <= start) return fail('unparseable judge reply')
+    raw = raw.slice(start, end + 1)
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return fail('unparseable judge reply')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fail('unparseable judge reply')
+  if (typeof parsed.interrupt !== 'boolean') return fail('unparseable judge reply')
+  const evidence = Array.isArray(parsed.evidence)
+    ? parsed.evidence.filter((id) => typeof id === 'string' && id.trim() !== '').map((id) => id.trim()).slice(0, MAX_ITEMS_PER_SECTION * 2)
+    : []
+  return {
+    ok: true,
+    interrupt: parsed.interrupt,
+    message: oneLine(parsed.message, MAX_MESSAGE_CHARS),
+    evidence,
+    why: oneLine(parsed.why, MAX_WHY_CHARS),
+  }
+}
+
 // ── one tick ──
 
 /**
@@ -598,7 +850,7 @@ export async function tick(nowArg) {
       // The baseline "decides" over the whole existing history; record what it
       // swallowed so a later reader can tell "nothing happened" from "we never
       // looked at the back catalogue".
-      const baselineDelta = detectDelta(facts, emptyState(), config.sources).summary
+      const baselineDelta = detectDelta(facts, emptyState(), config.sources, now).summary
       state = {
         ...state,
         initialized: true,
@@ -617,7 +869,9 @@ export async function tick(nowArg) {
       return { status: 'baseline' }
     }
 
-    const found = detectDelta(facts, state, config.sources)
+    // `now` is passed through so mute expiry follows the beat's own clock (a
+    // catch-up tick after a long sleep must not honour a mute that already lapsed).
+    const found = detectDelta(facts, state, config.sources, now)
 
     // Silence is free: nothing new ⇒ record the check, spend zero tokens. The
     // snapshot is still refreshed, because a source switched off/on becomes
@@ -648,6 +902,202 @@ export async function tick(nowArg) {
 
     const digest = buildDeltaDigest(found.delta, { now })
     const locale = readUiLocale(root)
+    // #222: the rows this beat judged — named in every model verdict row.
+    const judgedRows = deltaEvidence(found.delta)
+    // #221: content-addressed identity of exactly this delta.
+    const id = deltaId(found.delta)
+    const observe = config.mode === 'observe'
+
+    // Decision-row bookkeeping for the dispatch half of the beat. `dispatching`
+    // is a trace row, not a verdict, but it is still a row on disk — so the
+    // counter `state.decisions` ("rows written") must include it.
+    let decisionsBase = state.decisions
+    const logVerdict = (fields) => {
+      if (appendDecisionRow(root, decisionEntry(fields))) decisionsBase += 1
+    }
+    // The delta was fully judged ⇒ it is now "seen": watermarks + counters
+    // advance and the in-flight marker is cleared.
+    const advanceSeen = (verdict, extra = {}) => ({
+      ...state,
+      lastCheckAt: now,
+      lastVerdict: verdict,
+      lastDelta: found.summary,
+      checks: state.checks + 1,
+      seen: snapshot(facts, config, state),
+      pendingDispatch: { id: '', at: 0 },
+      ...extra,
+      decisions: decisionsBase,
+    })
+    const persist = (next, label) => {
+      try {
+        writeState(root, next)
+      } catch (err) {
+        warn(`state write failed (${label}): ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    // A failed attempt provably sent nothing, so the in-flight marker must go —
+    // otherwise the retry below would read its own marker as "already sent".
+    const clearPending = () => persist({ ...state, pendingDispatch: { id: '', at: 0 } }, 'retry')
+
+    // ── #221: at most one dispatch per delta ──
+    // Two independent replays count as "already sent":
+    //  · lastDispatchId   — the previous beat dispatched this exact delta and its
+    //    state write landed;
+    //  · pendingDispatch  — the previous beat dispatched it but the state write
+    //    was LOST (crash / EACCES between the call and the write), so nothing on
+    //    disk says "already sent" except the pre-call marker.
+    const replayedAsPending =
+      state.pendingDispatch.id === id && now - num(state.pendingDispatch.at) < DISPATCH_DEDUPE_MS
+    const replayedAsLast =
+      state.lastDispatchId === id && now - num(state.lastDispatchAt) < DISPATCH_DEDUPE_MS
+    if (id !== '' && (replayedAsLast || replayedAsPending)) {
+      logVerdict({
+        at: now,
+        verdict: 'duplicate',
+        delta: found.summary,
+        decidedBy: 'rule:duplicate',
+        deltaId: id,
+        evidence: judgedRows,
+        evidenceFrom: 'rule:digest',
+        why: replayedAsPending ? 'previous beat already dispatched this delta' : 'this delta was dispatched recently',
+      })
+      persist(advanceSeen('duplicate'), 'duplicate')
+      return { status: 'duplicate' }
+    }
+
+    // ── #221: write the in-flight marker + the second trace row BEFORE the call ──
+    // Best-effort: a read-only data dir must never block a real dispatch.
+    persist({ ...state, pendingDispatch: { id, at: now } }, 'dispatching')
+    logVerdict({
+      at: now,
+      verdict: 'dispatching',
+      delta: found.summary,
+      decidedBy: 'rule:dispatching',
+      deltaId: id,
+      evidence: judgedRows,
+      evidenceFrom: 'rule:digest',
+    })
+
+    // ── #219: observe gear — judge with the completion port, send nothing ──
+    if (observe) {
+      const prompt = buildJudgePrompt(digest, locale, now)
+      let reply
+      try {
+        reply = await BRIDGE.host.call('completeOnce', prompt)
+      } catch (err) {
+        warn(`completeOnce failed: ${err instanceof Error ? err.message : String(err)}`)
+        clearPending()
+        const ref = resolveModelRef(root, null)
+        logVerdict({
+          at: now,
+          verdict: 'dispatch-failed',
+          delta: found.summary,
+          decidedBy: modelDecidedBy(ref),
+          model: ref,
+          deltaId: id,
+          evidence: judgedRows,
+          why: 'judge call threw',
+          evidenceFrom: 'rule:digest',
+        })
+        return { status: 'dispatch-failed' }
+      }
+      if (!reply || reply.ok !== true || typeof reply.text !== 'string') {
+        const message = reply && typeof reply.message === 'string' ? reply.message : 'completeOnce returned not-ok'
+        warn(`completeOnce rejected: ${message}`)
+        clearPending()
+        const ref = resolveModelRef(root, reply)
+        logVerdict({
+          at: now,
+          verdict: 'dispatch-failed',
+          delta: found.summary,
+          decidedBy: modelDecidedBy(ref),
+          model: ref,
+          deltaId: id,
+          evidence: judgedRows,
+          why: message,
+          evidenceFrom: 'rule:digest',
+        })
+        return { status: 'dispatch-failed', detail: message }
+      }
+
+      const ref = resolveModelRef(root, reply)
+      const judge = parseJudgeReply(reply.text)
+      if (!judge.ok) {
+        // An unparseable reply is not evidence of anything: record it, advance
+        // (asking again about the same delta would only burn another call).
+        logVerdict({
+          at: now,
+          verdict: 'unattributed',
+          delta: found.summary,
+          decidedBy: modelDecidedBy(ref),
+          model: ref,
+          deltaId: id,
+          evidence: judgedRows,
+          why: judge.why || 'unparseable judge reply',
+          evidenceFrom: 'rule:digest',
+        })
+        persist(advanceSeen('unattributed'), 'unattributed')
+        return { status: 'unattributed', detail: judge.why }
+      }
+
+      if (!judge.interrupt) {
+        logVerdict({
+          at: now,
+          verdict: 'silent-judged',
+          delta: found.summary,
+          decidedBy: modelDecidedBy(ref),
+          model: ref,
+          deltaId: id,
+          evidence: judgedRows,
+          why: judge.why || 'judge: not worth interrupting',
+          evidenceFrom: 'rule:digest',
+        })
+        persist(advanceSeen('silent-judged'), 'silent-judged')
+        return { status: 'silent-judged' }
+      }
+
+      // Attribution: a verdict that cites only rows OUTSIDE this delta is not
+      // evidence, and is never turned into a message.
+      const bare = (key) => str(key).replace(/^(session|artifact):/, '')
+      const deltaIds = new Set(judgedRows.map((row) => row.id))
+      const cited = judge.evidence.map(bare).filter((key) => deltaIds.has(key))
+      if (cited.length === 0) {
+        logVerdict({
+          at: now,
+          verdict: 'unattributed',
+          delta: found.summary,
+          decidedBy: modelDecidedBy(ref),
+          model: ref,
+          deltaId: id,
+          evidence: judgedRows,
+          why: 'judge cited unknown ids',
+          evidenceFrom: 'rule:digest',
+        })
+        persist(advanceSeen('unattributed'), 'unattributed')
+        return { status: 'unattributed', detail: 'judge cited unknown ids' }
+      }
+
+      // Worth interrupting — but this is the dry run: the message is RECORDED,
+      // never sent. `completeOnce` has no chat surface, so nothing can leak.
+      const citedSet = new Set(cited)
+      const citedRows = judgedRows.filter((row) => citedSet.has(row.id)).slice(0, MAX_ITEMS_PER_SECTION)
+      logVerdict({
+        at: now,
+        verdict: 'would-dispatch',
+        delta: found.summary,
+        decidedBy: modelDecidedBy(ref),
+        model: ref,
+        deltaId: id,
+        evidence: citedRows.length > 0 ? citedRows : judgedRows,
+        evidenceFrom: 'model:cited',
+        wouldSay: oneLine(judge.message, MAX_MESSAGE_CHARS),
+        why: judge.why || 'judge: worth interrupting',
+      })
+      persist(advanceSeen('would-dispatch'), 'would-dispatch')
+      return { status: 'would-dispatch' }
+    }
+
+    // ── auto (the default): one agentRun into the main conversation ──
     const goal = buildGoal(digest, locale, now)
     let result
     try {
@@ -659,37 +1109,59 @@ export async function tick(nowArg) {
         callerSlug: SLUG,
       })
     } catch (err) {
-      // Do NOT touch state: the same delta is retried on the next hourly beat.
+      // Do NOT touch the watermarks: the same delta is retried next hour.
       warn(`agentRun failed: ${err instanceof Error ? err.message : String(err)}`)
+      clearPending()
       const ref = resolveModelRef(root, null)
-      bumpDecisions(root, state, { at: now, verdict: 'dispatch-failed', delta: found.summary, decidedBy: modelDecidedBy(ref), model: ref })
+      logVerdict({
+        at: now,
+        verdict: 'dispatch-failed',
+        delta: found.summary,
+        decidedBy: modelDecidedBy(ref),
+        model: ref,
+        deltaId: id,
+        evidence: judgedRows,
+        why: 'agentRun threw',
+        evidenceFrom: 'rule:digest',
+      })
       return { status: 'dispatch-failed' }
     }
     if (!result || result.ok !== true) {
       const message = result && typeof result.message === 'string' ? result.message : 'agentRun returned not-ok'
       warn(`agentRun rejected: ${message}`)
+      clearPending()
       const ref = resolveModelRef(root, result)
-      bumpDecisions(root, state, { at: now, verdict: 'dispatch-failed', delta: found.summary, decidedBy: modelDecidedBy(ref), model: ref })
+      logVerdict({
+        at: now,
+        verdict: 'dispatch-failed',
+        delta: found.summary,
+        decidedBy: modelDecidedBy(ref),
+        model: ref,
+        deltaId: id,
+        evidence: judgedRows,
+        why: message,
+        evidenceFrom: 'rule:digest',
+      })
       return { status: 'dispatch-failed', detail: message }
     }
     const modelRef = resolveModelRef(root, result)
 
-    // Dispatch accepted ⇒ the delta is now "seen".
-    state = {
-      ...state,
-      lastCheckAt: now,
-      lastDispatchAt: now,
-      lastVerdict: 'dispatched',
-      lastDelta: found.summary,
-      checks: state.checks + 1,
-      seen: snapshot(facts, config, state),
-      decisions: bumpDecisions(root, state, { at: now, verdict: 'dispatched', delta: found.summary, decidedBy: modelDecidedBy(modelRef), model: modelRef }),
-    }
-    try {
-      writeState(root, state)
-    } catch (err) {
-      warn(`state write failed (dispatched): ${err instanceof Error ? err.message : String(err)}`)
-    }
+    // Dispatch accepted ⇒ the delta is now "seen", and this exact delta is
+    // remembered so a replayed beat inside DISPATCH_DEDUPE_MS is a `duplicate`.
+    logVerdict({
+      at: now,
+      verdict: 'dispatched',
+      delta: found.summary,
+      decidedBy: modelDecidedBy(modelRef),
+      model: modelRef,
+      deltaId: id,
+      evidence: judgedRows,
+      evidenceFrom: 'rule:digest',
+    })
+    persist(
+      advanceSeen('dispatched', { lastDispatchAt: now, lastDispatchId: id }),
+      'dispatched',
+    )
     return { status: 'dispatched' }
   } catch (err) {
     // Belt-and-suspenders: readFacts/readState are individually fail-open, so
@@ -752,6 +1224,69 @@ export function stopTick() {
   }
 }
 
+// ── mute / unmute tools (#223) ──
+
+/**
+ * `session:<sessionId>` / `artifact:<artifactId>` → `{kind, id}`, or null when
+ * the key is not one of the two accepted forms. There is deliberately no
+ * `path:` form: the delta facts carry no path, so accepting one would record a
+ * lie.
+ */
+export function parseMuteKey(key) {
+  const m = /^(session|artifact):(.+)$/.exec(str(key).trim())
+  if (!m) return null
+  const id = m[2].trim()
+  return id === '' ? null : { kind: m[1], id }
+}
+
+/**
+ * Silence ONE subject: `session:<id>` or `artifact:<id>`. A muted row is dropped
+ * out of the delta in `detectDelta`, so it can never reach a judge — the pack
+ * keeps running for everything else. `permanent:true` ⇒ `until:0`; otherwise the
+ * mute lasts MUTE_DEFAULT_MS (7 days). A bad key writes NOTHING.
+ */
+function muteTool(args) {
+  const root = dataRoot()
+  if (!root) return { ok: false, message: 'no data root yet' }
+  const key = str(args && args.key).trim()
+  if (!parseMuteKey(key)) return { ok: false, message: 'key must be session:<id> or artifact:<id>' }
+  const now = Date.now()
+  const permanent = args && args.permanent === true
+  const state = readState(root)
+  const note = oneLine(args && args.note, MAX_WHY_CHARS)
+  const next = normalizeMuted([
+    ...normalizeMuted(state.muted).filter((entry) => entry.key !== key),
+    { key, at: now, note, until: permanent ? 0 : now + MUTE_DEFAULT_MS },
+  ])
+  try {
+    writeState(root, { ...state, muted: next })
+  } catch (err) {
+    warn(`mute state write failed: ${err instanceof Error ? err.message : String(err)}`)
+    return { ok: false, message: 'could not save the mute (state.json is not writable)' }
+  }
+  return { ok: true, muted: normalizeMuted(readState(root).muted) }
+}
+
+/** Un-mute one subject. A bad key writes nothing and changes nothing. */
+function unmuteTool(args) {
+  const root = dataRoot()
+  if (!root) return { ok: false, message: 'no data root yet' }
+  const key = str(args && args.key).trim()
+  if (!parseMuteKey(key)) return { ok: false, message: 'key must be session:<id> or artifact:<id>' }
+  const state = readState(root)
+  const before = normalizeMuted(state.muted)
+  const next = before.filter((entry) => entry.key !== key)
+  if (next.length !== before.length) {
+    try {
+      writeState(root, { ...state, muted: next })
+    } catch (err) {
+      warn(`unmute state write failed: ${err instanceof Error ? err.message : String(err)}`)
+      return { ok: false, message: 'could not save the unmute (state.json is not writable)' }
+    }
+  }
+  return { ok: true, removed: next.length !== before.length, muted: normalizeMuted(readState(root).muted) }
+}
+
 function statusReport() {
   const root = dataRoot()
   const state = root ? readState(root) : emptyState()
@@ -764,13 +1299,20 @@ function statusReport() {
     ticking: !!_timer,
     intervalMs: _intervalMs,
     firstDelayMs: FIRST_TICK_DELAY_MS,
+    // `config` keeps its pre-#219 shape on purpose (`optionsContract` pins it
+    // verbatim); the gear is reported as its own top-level field instead.
     config: { intervalMs: config.intervalMs, sources: { ...config.sources }, quietHours: config.quietHours },
+    // #219: which gear the next beat will run in.
+    mode: config.mode,
     lastCheckAt: state.lastCheckAt,
     lastDispatchAt: state.lastDispatchAt,
     lastVerdict: state.lastVerdict,
     lastDelta: state.lastDelta,
     checks: state.checks,
     decisions: state.decisions,
+    // #223: which subjects are silenced right now (and why), so the user can
+    // answer "why is it quiet about THIS conversation" from the status tool.
+    muted: normalizeMuted(state.muted),
     seen: state.seen,
   }
 }
@@ -794,6 +1336,9 @@ export function register(bridge) {
 
   // Troubleshooting surface (tools.json kind:'native', host seat).
   bridge.registerTool('status', () => statusReport())
+  // #223: one noisy subject can be silenced without silencing the pack.
+  bridge.registerTool('mute', (args) => muteTool(args))
+  bridge.registerTool('unmute', (args) => unmuteTool(args))
 
   bridge.onLifecycle((event) => {
     const type = event && typeof event.type === 'string' ? event.type : ''

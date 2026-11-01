@@ -14,6 +14,19 @@
       "descriptionEn": "How often to look for local activity. A beat with nothing new spends no model call."
     },
     {
+      "key": "mode",
+      "label": "检查模式",
+      "labelEn": "Mode",
+      "type": "select",
+      "required": false,
+      "default": "auto",
+      "choices": ["auto", "observe"],
+      "choiceLabels": ["自动发送", "只记录不打扰"],
+      "choiceLabelsEn": ["Send automatically", "Record only, stay silent"],
+      "description": "auto：判定值得打扰就直接在主会话发一条消息。observe：照常判定，但只把「本来会说什么」记进 decisions.jsonl，一个字都不发。",
+      "descriptionEn": "auto: when a beat is judged worth interrupting, write the message into the main conversation. observe: judge as usual but only record what it would have said in decisions.jsonl — nothing is sent."
+    },
+    {
       "key": "quietHours",
       "label": "勿扰时段",
       "labelEn": "Quiet hours",
