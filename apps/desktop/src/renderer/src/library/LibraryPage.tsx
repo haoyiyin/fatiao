@@ -388,10 +388,51 @@ export default function LibraryPage({ onCreate }: LibraryPageProps): JSX.Element
 
   const titleText = t(locale, filterLabelKey(filter))
 
-  // ── 打开的那一份：整个两栏主体换成「返回 + 标题」+ 内置编辑器（#213）───────────
+  // 左栏（筛选菜单）在「列表」和「打开一份」两种状态下都在：打开文件时编辑器只占右栏，
+  // 左栏保持可点，用户不必先返回再挑下一篇。所以把它提成一段共用 JSX。
+  const libraryRail = (
+    <div className="ft-library-rail">
+      <Input
+        allowClear
+        size="small"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder={t(locale, 'library.search')}
+        aria-label={t(locale, 'library.search')}
+        className="ft-library-search"
+      />
+      {LIBRARY_FILTER_GROUPS.map((group) => (
+        <div key={group.titleKey} className="ft-library-group">
+          <Text type="secondary" className="ft-library-group-title">
+            {t(locale, group.titleKey)}
+          </Text>
+          {group.filters.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className={`ft-library-pill${filter === f.id ? ' active' : ''}`}
+              aria-pressed={filter === f.id}
+              onClick={() => {
+                setFilter(f.id)
+                // 点筛选 = 「我要看这一类」，所以从打开态回到列表；否则这一下在编辑器后面
+                // 看起来毫无反应。
+                setOpenArtifactId(null)
+                setOpenOwner(null)
+              }}
+            >
+              {t(locale, f.labelKey)}
+            </button>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+
+  // ── 打开的那一份：左栏保留，#213 的两栏主体只把**右栏**换成「返回 + 标题」+ 内置编辑器 ──
   if (openArtifactId !== null) {
     return (
       <div className="ft-library">
+        {libraryRail}
         <div className="ft-library-main">
           <div className="ft-library-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -425,35 +466,7 @@ export default function LibraryPage({ onCreate }: LibraryPageProps): JSX.Element
   return (
     <div className="ft-library">
       {/* ── 左栏：搜索 + 两组筛选 ── */}
-      <div className="ft-library-rail">
-        <Input
-          allowClear
-          size="small"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t(locale, 'library.search')}
-          aria-label={t(locale, 'library.search')}
-          className="ft-library-search"
-        />
-        {LIBRARY_FILTER_GROUPS.map((group) => (
-          <div key={group.titleKey} className="ft-library-group">
-            <Text type="secondary" className="ft-library-group-title">
-              {t(locale, group.titleKey)}
-            </Text>
-            {group.filters.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                className={`ft-library-pill${filter === f.id ? ' active' : ''}`}
-                aria-pressed={filter === f.id}
-                onClick={() => setFilter(f.id)}
-              >
-                {t(locale, f.labelKey)}
-              </button>
-            ))}
-          </div>
-        ))}
-      </div>
+      {libraryRail}
 
       {/* ── 右栏 ── */}
       <div className="ft-library-main">
