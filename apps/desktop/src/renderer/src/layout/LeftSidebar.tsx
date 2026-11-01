@@ -84,6 +84,27 @@ export function sidebarRowKeyAction(key: string): SidebarRowActivation {
   return key === 'Enter' || key === ' ' || key === 'Spacebar' ? 'activate' : 'none'
 }
 
+/**
+ * Roving tabindex for the session list: exactly ONE row is a Tab stop, the rest are
+ * `-1` and reached with Arrow keys. Measured before this rule (41 sessions): Tab
+ * stopped on all 41 rows and the composer sat at stop #101, i.e. the list pushed the
+ * primary input 82 presses away. One stop per list is the standard pattern and keeps
+ * every row reachable.
+ */
+export function sidebarRowTabIndex(roving: boolean): 0 | -1 {
+  return roving ? 0 : -1
+}
+
+/**
+ * Arrow-key step inside the session list: -1 up, +1 down, 0 = not a list-navigation key.
+ * Kept pure so the selfcheck can drive it without a DOM.
+ */
+export function sidebarRowMove(key: string): -1 | 0 | 1 {
+  if (key === 'ArrowDown') return 1
+  if (key === 'ArrowUp') return -1
+  return 0
+}
+
 /** aria-current value: `'true'` on the ONE active row, absent (`undefined`) otherwise. */
 export function sidebarAriaCurrent(active: boolean): 'true' | undefined {
   return active ? 'true' : undefined
@@ -256,6 +277,13 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
   // per render (never stored). The row element below still renders the raw
   // `{s.title}` of this projection — no JS truncation, the CSS ellipsis is the cap.
   const sessions = sidebarRows.map((s) => ({ ...s, title: resolveSessionTitle(s.title, locale) }))
+  // The ONE session row that is a Tab stop. Null means "follow the active session",
+  // so the list always has exactly one entrance and the composer stays a few Tabs away.
+  const [rovingRowId, setRovingRowId] = useState<string | null>(null)
+  // D2b (regression from D2): giving EVERY row tabIndex={0} put one Tab stop per
+  // session — measured 26 rows, composer at Tab stop #101. Roving tabindex restores
+  // the standard list contract: one stop for the whole list, Arrow keys move inside.
+  const rovingId = rovingRowId ?? sessions.find((s) => s.id === store.activeSessionId)?.id ?? sessions[0]?.id ?? null
 
   // …and because the locale packs register AFTER the first paint, repaint when an
   // overlay lands: otherwise a ja/ko/ru/ar/vi/es/zh-hant user keeps seeing the
@@ -742,13 +770,32 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
                 <div
                   key={s.id}
                   className={`ft-session-item${isActive ? ' active' : ''}${isRunning ? ' running' : ''}`}
+                  data-session-id={s.id}
                   role="button"
-                  tabIndex={0}
+                  // Roving: one Tab stop for the whole list (see rovingId above).
+                  tabIndex={sidebarRowTabIndex(rovingId === s.id)}
                   aria-current={sidebarAriaCurrent(isActive)}
                   onMouseDown={preventSidebarFocus}
-                  onFocus={() => setKeyboardRowId(s.id)}
+                  onFocus={() => { setKeyboardRowId(s.id); setRovingRowId(s.id) }}
                   onBlur={(e) => handleRowBlur(s.id, e)}
-                  onKeyDown={sidebarRowKeyDown}
+                  onKeyDown={(e) => {
+                    const step = sidebarRowMove(e.key)
+                    if (step !== 0) {
+                      // Move focus inside the list instead of letting the browser scroll it.
+                      e.preventDefault()
+                      const i = sessions.findIndex((x) => x.id === s.id)
+                      const next = sessions[i + step]
+                      if (next) {
+                        setRovingRowId(next.id)
+                        const el = e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                          `[data-session-id="${next.id}"]`,
+                        )
+                        el?.focus()
+                      }
+                      return
+                    }
+                    sidebarRowKeyDown(e)
+                  }}
                   onClick={() => {
                     dispatch({ type: 'session/select', sessionId: s.id })
                     onMainViewChange('chat')

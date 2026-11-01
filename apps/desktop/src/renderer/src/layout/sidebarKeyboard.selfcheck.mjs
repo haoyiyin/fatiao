@@ -83,7 +83,7 @@ async function importHelpers(block) {
 }
 
 const helpers = await importHelpers(helperBlock(sidebarSrc))
-const { sidebarRowKeyAction, sidebarRowKeyDown, sidebarAriaCurrent, sidebarDeleteTabIndex, sidebarPackNavRowAttrs } = helpers
+const { sidebarRowKeyAction, sidebarRowKeyDown, sidebarAriaCurrent, sidebarDeleteTabIndex, sidebarPackNavRowAttrs, sidebarRowTabIndex, sidebarRowMove } = helpers
 
 /** A plain stand-in for a React keyboard event on a row element. */
 function rowEvent(key, { target, self } = {}) {
@@ -104,7 +104,9 @@ check('1 the helpers are exported as functions', () =>
   typeof sidebarRowKeyDown === 'function' &&
   typeof sidebarAriaCurrent === 'function' &&
   typeof sidebarDeleteTabIndex === 'function' &&
-  typeof sidebarPackNavRowAttrs === 'function')
+  typeof sidebarPackNavRowAttrs === 'function' &&
+  typeof sidebarRowTabIndex === 'function' &&
+  typeof sidebarRowMove === 'function')
 
 check('1 Enter activates', () => sidebarRowKeyAction('Enter') === 'activate', sidebarRowKeyAction('Enter'))
 check('1 Space (U+0020) activates', () => sidebarRowKeyAction(' ') === 'activate', JSON.stringify(sidebarRowKeyAction(' ')))
@@ -242,22 +244,55 @@ check('5 every nav row keeps onClick AND maps keys through the shared handler', 
   navRowTags.every((t) => t.includes('onClick') && t.includes('onKeyDown={sidebarRowKeyDown}')),
   navRowTags.filter((t) => !t.includes('onKeyDown={sidebarRowKeyDown}')).length + ' without key handler')
 
-check('5 the session row declares role="button" + tabIndex={0} + aria-current', () =>
+check('5 the session row declares role="button" + a ROVING tabIndex + aria-current', () =>
   !!rowTag &&
   rowTag.includes('role="button"') &&
-  rowTag.includes('tabIndex={0}') &&
+  rowTag.includes('tabIndex={sidebarRowTabIndex(rovingId === s.id)}') &&
   /aria-current=\{sidebarAriaCurrent\(isActive\)\}/.test(rowTag),
-  rowTag === null ? 'session row tag not found' : rowTag.slice(0, 200))
+  rowTag === null ? 'session row tag not found' : rowTag.slice(0, 240))
 
 check('5 the session row keeps onMouseDown={preventSidebarFocus} (mouse path unchanged) and adds the key handler', () =>
   !!rowTag &&
   rowTag.includes('onMouseDown={preventSidebarFocus}') &&
-  rowTag.includes('onKeyDown={sidebarRowKeyDown}') &&
+  /onKeyDown=\{\(e\) => \{[\s\S]{0,1600}?sidebarRowKeyDown\(e\)/.test(rowTag) &&
   rowTag.includes('onClick={'),
   rowTag === null ? 'session row tag not found' : 'missing onMouseDown/onKeyDown/onClick')
 
+// ── 4c. roving tabindex: the session list owns exactly ONE Tab stop ─────────
+// Measured regression (h2.mjs H13, 41 sessions): every row had tabIndex={0}, so Tab
+// stopped 41 times in the list and the composer sat at stop #101. The row tabindex
+// must therefore be a function of "is this the roving row", not the literal 0.
+check('4c only the roving row is a Tab stop', () =>
+  sidebarRowTabIndex(true) === 0 && sidebarRowTabIndex(false) === -1,
+  `${sidebarRowTabIndex(true)},${sidebarRowTabIndex(false)}`)
+
+check('4c exactly one stop for a list of any length', () => {
+  for (const n of [1, 2, 26, 41, 200]) {
+    const stops = Array.from({ length: n }, (_, i) => sidebarRowTabIndex(i === 0)).filter((t) => t === 0)
+    if (stops.length !== 1) return false
+  }
+  return true
+})
+
+check('4c ArrowDown/ArrowUp move inside the list, every other key does not', () =>
+  sidebarRowMove('ArrowDown') === 1 && sidebarRowMove('ArrowUp') === -1 &&
+  ['Enter', ' ', 'Tab', 'Escape', 'a', ''].every((k) => sidebarRowMove(k) === 0),
+  ['ArrowDown', 'ArrowUp', 'Enter', 'Tab'].map((k) => `${k}=${sidebarRowMove(k)}`).join(','))
+
+check('4c the row does not hard-code tabIndex={0} any more (the regression itself)', () =>
+  !!rowTag && !/tabIndex=\{0\}/.test(rowTag) && rowTag.includes('sidebarRowTabIndex('),
+  rowTag === null ? 'session row tag not found' : 'still a literal tabIndex={0}')
+
+check('4c the arrow keys actually move focus to the next row element', () =>
+  /data-session-id=\{s\.id\}/.test(sidebarSrc) &&
+  /querySelector<HTMLElement>\(\s*`\[data-session-id="\$\{next\.id\}"\]`/.test(sidebarSrc) &&
+  /el\?\.focus\(\)/.test(sidebarSrc),
+  'focus move wiring missing')
+
 check('5 the session row tracks focus so its Delete can join the tab order', () =>
-  !!rowTag && rowTag.includes('onFocus={() => setKeyboardRowId(s.id)}') && rowTag.includes('onBlur={(e) => handleRowBlur(s.id, e)}'),
+  !!rowTag &&
+  /onFocus=\{\(\) => \{[^}]*setKeyboardRowId\(s\.id\)/.test(rowTag) &&
+  rowTag.includes('onBlur={(e) => handleRowBlur(s.id, e)}'),
   rowTag === null ? 'session row tag not found' : 'missing onFocus/onBlur')
 
 check('5 the row blur is a real one (focus moving inside the row keeps it "focused")', () =>
