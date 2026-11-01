@@ -47,6 +47,8 @@
 import { lstatSync, realpathSync, readFileSync } from 'node:fs'
 import { resolve as resolvePath, relative as relativePath, isAbsolute, sep, dirname, join as joinPath } from 'node:path'
 import { matchRoutineAllowlist } from './routineAllowlist'
+import { resolveAskToolName } from './askAffordance'
+import { resolveLlmDataRoot } from './llmConfig'
 import {
   decideByRules,
   rulesEnabled,
@@ -663,6 +665,25 @@ function permitKey(req: ApprovalRequest): string {
 }
 
 /**
+ * The ask-user affordance this process actually has (#229): the API name of an
+ * enabled ask pack's agent-seat tool, or `''` when no pack declares
+ * `capabilities.askUser`.
+ *
+ * The refusal copy below used to hardcode `plugin_ask_question`, which only
+ * exists while the ask pack is ENABLED — with it disabled the gate told the
+ * model to call a tool it did not have. Resolved at gate time (memoised for a
+ * short TTL inside `askAffordance`), and EVERY failure degrades to `''`: the
+ * advice must never break the tool call it is attached to.
+ */
+function askToolNameForGate(): string {
+  try {
+    return resolveAskToolName(resolveLlmDataRoot())
+  } catch {
+    return ''
+  }
+}
+
+/**
  * The single terminal for an `uncovered` call that reached the end of the gate
  * (routine allowlist did not exempt it). See the file header for the four
  * branches. `safe` is decided from the rule evaluation: recoverable AND inside
@@ -744,11 +765,14 @@ function unclassifiedTerminal(
       source: 'ask-pending',
       ...auditBase,
     })
+    // #229: name the ask tool only when this process really has one. The rest
+    // of the sentence is pinned byte-identical by toolApproval.selfcheck.mjs.
+    const askTool = askToolNameForGate()
+    const askPath = askTool ? `${askTool}, or just ask in your reply` : 'just ask in your reply'
     return {
       allow: false,
       source: 'ask-pending',
-      reason:
-        "Unclassified action: no rule covers this call, so it needs the user's approval before it runs. Ask the user whether to proceed (plugin_ask_question, or just ask in your reply); once they agree, re-issue EXACTLY the same call — it will be allowed for 5 minutes, and this session will stop asking about the same action. Do not re-issue it before the user agrees. If they reply after those 5 minutes, the window has expired: ask them again, then re-issue the same call — this is not a refusal.",
+      reason: `Unclassified action: no rule covers this call, so it needs the user's approval before it runs. Ask the user whether to proceed (${askPath}); once they agree, re-issue EXACTLY the same call — it will be allowed for 5 minutes, and this session will stop asking about the same action. Do not re-issue it before the user agrees. If they reply after those 5 minutes, the window has expired: ask them again, then re-issue the same call — this is not a refusal.`,
     }
   }
 

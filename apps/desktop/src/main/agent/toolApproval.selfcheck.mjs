@@ -402,8 +402,16 @@ check('跳过 writes one audit row per run', skipLogged)
     check('ask-pending: safe+attended uncovered call is blocked (allow:false)', pending.allow === false && pending.source === 'ask-pending', JSON.stringify(pending))
     check('ask-pending: never sets terminate', pending.terminate === undefined)
     check('ask-pending: a permit is registered', __pendingPermitCount() === 1)
+    // #229: the ask tool NAME is resolved at gate time (this process may or may
+    // not have an enabled ask pack under its data root), so pin the SHAPE here:
+    // the refusal must still tell the model to ASK the user and to re-issue
+    // EXACTLY the same call. Both halves of the old assertion are kept — only
+    // its hardcoded tool name moves to askAffordance.selfcheck.mjs, which owns
+    // the name-specific coverage.
     check('ask-pending: reason tells the agent to ask and re-issue the EXACT call',
-      pending.reason.includes('plugin_ask_question') && /re-issue EXACTLY the same call/i.test(pending.reason))
+      /Ask the user whether to proceed \(/.test(pending.reason) &&
+      /\((?:[A-Za-z0-9_-]+, or )?just ask in your reply\)/.test(pending.reason) &&
+      /re-issue EXACTLY the same call/i.test(pending.reason), pending.reason)
     check('ask-pending: reason never says policy bypass (late reply must not look like a dead-end)',
       !/policy bypass/i.test(pending.reason), pending.reason)
     check('ask-pending: reason says ask again if the 5-minute window expired',

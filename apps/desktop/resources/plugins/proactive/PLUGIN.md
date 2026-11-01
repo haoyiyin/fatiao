@@ -57,7 +57,7 @@ The config is read through the host service `getPluginConfig` at the **top of ev
 | 判定结果 Judgement | verdict | 落到日志里的东西 What lands in the log |
 |---|---|---|
 | 不值得打扰 Not worth interrupting | `silent-judged` | `why`（判定者给的一句话原因）`why` (the judge's one-line reason) |
-| 值得打扰，且点名的 id 就在这拍的增量里 Worth it, citing an id that IS in this beat's delta | `would-dispatch` | `wouldSay`（本来会发的那段话，截到 `MAX_MESSAGE_CHARS`）+ `evidence` + `why` |
+| 值得打扰，且点名的 id 就在这拍的增量里 Worth it, citing an id that IS in this beat's delta | `would-dispatch` | `wouldSay`（本来会发的那段话，截到 `MAX_MESSAGE_CHARS`）+ `evidence` + `why` + `proposal`（提案行的 id，两份日志互相引用） |
 | 点名的 id 都不在这拍的增量里，或者回话根本解析不出来 Cites only ids outside the delta, or an unparseable reply | `unattributed` | `why`（例如 `judge cited unknown ids` / `unparseable judge reply`） |
 
 - `would-dispatch` 就是「本来会发什么」：那段话只写进 `decisions.jsonl` 的 `wouldSay`，不会出现在任何一个会话里。想先看几天它到底会不会乱说话，就切到 `observe`，然后翻 `decisions.jsonl`。
@@ -71,8 +71,51 @@ The config is read through the host service `getPluginConfig` at the **top of ev
 The judge's reply must be **strict JSON** — no prose, no code fence:
 
 ```json
-{"interrupt": true, "message": "<1-3 sentences, or empty>", "evidence": ["<session|artifact id>"], "why": "<one line>"}
+{"interrupt": true, "action": "<one of todo.create / artifact.rename / agent.produce / artifact.edit, or empty>", "message": "<1-3 sentences, or empty>", "evidence": ["<session|artifact id>"], "why": "<one line>"}
 ```
+
+### 提案 Proposals（只记录，不执行）Proposals (recorded, never executed)
+
+`observe` 模式下一次 `would-dispatch` 不只记下「本来会说什么」，还记下「本来会**做什么**」：同一拍往 `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl` 追加一行。
+An `observe`-mode `would-dispatch` beat records not only what it *would have said* but what it *would have **done***: the same beat appends one row to `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl`.
+
+**提案是记录，不是授权**：这一行只说明它想做什么，**什么都不会被执行**——没有新的宿主服务、没有权限变更、没有任何 `agentRun`。真正要把它变成可执行权限是 `#228` 的事；这一波里唯一的授权值是 `mode:observe`（用户打开干跑，授权的是「写这条记录」本身，仅此而已）。
+**A proposal is a record, not a permission**: the row says what it *would* do and **nothing is executed** — no new host service, no permission change, no `agentRun`. Turning it into real authority is `#228`'s job; the only grant value in this wave is `mode:observe` (the user turning the dry run on authorizes *writing the record*, nothing more).
+
+一行一个 JSON 对象（append-only，`appendFileSync` 包在 try/catch 里，写失败只 `console.warn`、永不阻塞一拍；只留最近 **200** 行，与 `decisions.jsonl` 用同一套 trim-to-newest 机制）：
+One JSON object per line (append-only, `appendFileSync` inside try/catch, a failed write is a `console.warn` and never blocks a beat; only the newest **200** rows are kept — the same trim-to-newest mechanism as `decisions.jsonl`):
+
+```json
+{"id":"<deltaId>","at":1740000000000,"deltaId":"a1b2c3d4e5f60718","action":"todo.create","target":"session:<id>","why":"<one line>","scope":"<one line>","evidence":[{"source":"session","id":"<id>","at":1740000000000}],"grant":"mode:observe"}
+```
+
+- `id` 就是这一拍已有的内容寻址 `deltaId`（sha256 前 16 位）——一个增量一条提案，**不另造第二个 id**；同一个 `deltaId` 的重复拍不会写第二条。
+  `id` IS the beat's existing content-addressed `deltaId` (first 16 hex chars of the sha256) — one proposal per delta, **no second id is invented**; a replayed beat with the same `deltaId` writes no second row.
+- `action` 是**封闭词表**（`backend.js` 导出的 `PROPOSAL_ACTIONS`，`docsContract.selfcheck.mjs` 逐值与下表比对，加第五个值而不改文档就红）：
+  `action` is a **closed vocabulary** (`PROPOSAL_ACTIONS`, exported by `backend.js`; `docsContract.selfcheck.mjs` compares it value by value with the table below, so a fifth value without a doc change goes red):
+
+| 动作 Action | 含义 Meaning |
+|---|---|
+| `todo.create` | 写一条 todo 行 / write a todo row |
+| `artifact.rename` | 整理 / 重命名一个产物 / tidy or rename an artifact |
+| `agent.produce` | 起一次产出产物的 agent 运行 / start an agent run that produces an artifact |
+| `artifact.edit` | 编辑一个产物的内容 / edit an artifact's content |
+
+  词表外的动词（例如 `file.delete`）**什么都不会写**，只在日志里 `warn` 一次（每个坏值一次，不是每拍一次）。自由动词会让这个日志没法查询。
+  A verb outside the vocabulary (say `file.delete`) writes **nothing** and only `warn`s once (once per offending value, not once per beat). A free-form verb would make the log unqueryable.
+
+  动作是谁定的：判定者（`completeOnce`）**可以**在自己的 JSON 里给出 `action`（可选）——它必须是上表之一，否则这一拍**不写提案**（不猜、不改写成另一个动词）。判定者没给时，包按**判定者点名的行的类型**推一个固定的：产物行 ⇒ `artifact.edit`，会话行 ⇒ `todo.create`（`agent.produce` / `artifact.rename` 留给 `#228` 的显式动作）。`agent.produce` 的 `target` 永远是 `main`，其余动作指向点名的那一行。
+  Who picks the action: the judge (`completeOnce`) **may** put `action` in its JSON (optional) — it must be one of the table above, otherwise that beat writes **no** proposal (no guessing, no silent rewrite onto a different verb). When the judge names none, the pack derives a fixed one from the **kind of row the judge cited**: an artifact row ⇒ `artifact.edit`, a conversation row ⇒ `todo.create` (`agent.produce` / `artifact.rename` wait for `#228`'s explicit action). `agent.produce` always targets `main`; every other action names the cited row.
+- `target` 只有三种形态：`session:<会话 id>` / `artifact:<产物 id>` / `main`（`agent.produce` 用）。**永远不是路径**——和 `#223` 的静音 key 同一条规则：增量事实里本来就不带路径，所以记录里出现路径就只是一个包圆不回来的断言。
+  `target` has exactly three forms: `session:<sessionId>` / `artifact:<artifactId>` / `main` (for `agent.produce`). **Never a path** — the same rule as #223's mute keys: the delta facts carry no path at all, so a path in the record would be a claim the pack cannot back.
+- `why` 一行，≤ `MAX_WHY_CHARS`；`scope` 一行声明它声称的影响面，≤ `MAX_SCOPE_CHARS`（120）；`evidence` 与判决行同一批 `deltaEvidence()` 行（`{source, id, at}`，最多 `MAX_ITEMS_PER_SECTION` 条）。
+  `why` is one line, ≤ `MAX_WHY_CHARS`; `scope` is one line stating the claimed blast radius, ≤ `MAX_SCOPE_CHARS` (120); `evidence` is the same `deltaEvidence()` rows a verdict row carries (`{source, id, at}`, capped at `MAX_ITEMS_PER_SECTION` rows).
+- 写入顺序是固定的：(a) 先写提案行，(b) 再写 `would-dispatch` 判决行并在 `proposal` 字段里带上**同一个 id**（两份日志互相引用），(c) 仍然**一个字都不发**。没写进盘的提案不会被引用——`proposal` 字段只在真的写成功时出现，两份日志不会互相指向不存在的东西。
+  The write order is fixed: (a) the proposal row first, (b) then the `would-dispatch` decision row carrying the **same id** in its `proposal` field (the two logs cross-reference each other), (c) still **not one byte is sent**. A proposal that did not land is never referenced — `proposal` only appears when the write actually succeeded, so the two logs can never point at something that does not exist.
+- `auto` 模式**不写提案**：它照常说话，不提议。改变 `auto` 是 `#228` 的事，而且对每个现存用户都会是静默的行为变更。
+  `auto` mode writes **no** proposal: it speaks, it does not propose. Changing `auto` is `#228`'s job and would be a silent behaviour change for every existing user.
+- `status` 报 `proposals: {count, newest}`（`newest` 是最后一行，没有就是 `null`），所以「它本来会做什么」也有答案。
+  `status` reports `proposals: {count, newest}` (`newest` is the last row, `null` when there is none), so "what would it have done" has an answer too.
 
 ### 静音一个对象 Muting one subject
 
@@ -155,8 +198,8 @@ Any failure (host throws / `ok:false` / corrupt state / unwritable dir) is a `co
 
 ### 排障 Troubleshooting
 
-`status` 工具（`tools.json` 里三个 native 工具之一，另外两个是 `mute` / `unmute`）返回：`ticking`、`intervalMs`、`lastCheckAt`、`lastDispatchAt`、`lastVerdict`（上面那 11 个值之一）、`lastDelta`（两类增量条数）、`muted`（当前静音的对象）、`seen`（水位），以及 `config`（`{intervalMs, sources, quietHours}`）——再加上设置页上的 `mode`，够回答「为什么它这么安静」：没变化？勿扰时段？被静音了？还是 `observe` 模式下判定不值得打扰？
-The `status` tool (one of the three native tools in `tools.json`, the other two being `mute` / `unmute`) returns `ticking`, `intervalMs`, `lastCheckAt`, `lastDispatchAt`, `lastVerdict` (one of the 11 values above), `lastDelta` (per-source counts), `muted` (what is currently muted), `seen` (the watermarks) and `config` (`{intervalMs, sources, quietHours}`) — plus `mode` from the settings page, which is enough to answer "why is it so quiet": nothing new? quiet hours? muted? or does `observe` mode judge it as not worth interrupting?
+`status` 工具（`tools.json` 里三个 native 工具之一，另外两个是 `mute` / `unmute`）返回：`ticking`、`intervalMs`、`lastCheckAt`、`lastDispatchAt`、`lastVerdict`（上面那 11 个值之一）、`lastDelta`（两类增量条数）、`muted`（当前静音的对象）、`proposals`（`{count, newest}`，提案日志的条数与最后一行）、`seen`（水位），以及 `config`（`{intervalMs, sources, quietHours}`）——再加上设置页上的 `mode`，够回答「为什么它这么安静」：没变化？勿扰时段？被静音了？还是 `observe` 模式下判定不值得打扰？
+The `status` tool (one of the three native tools in `tools.json`, the other two being `mute` / `unmute`) returns `ticking`, `intervalMs`, `lastCheckAt`, `lastDispatchAt`, `lastVerdict` (one of the 11 values above), `lastDelta` (per-source counts), `muted` (what is currently muted), `proposals` (`{count, newest}` — how many proposal rows and the last one), `seen` (the watermarks) and `config` (`{intervalMs, sources, quietHours}`) — plus `mode` from the settings page, which is enough to answer "why is it so quiet": nothing new? quiet hours? muted? or does `observe` mode judge it as not worth interrupting?
 
 ### 门 Gates
 

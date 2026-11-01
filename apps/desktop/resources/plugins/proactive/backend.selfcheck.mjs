@@ -27,7 +27,7 @@
 // unique query string so each case gets its own module state.
 
 import assert from 'node:assert/strict'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -171,6 +171,18 @@ function stateFilePath(root) {
 
 function decisionsFilePath(root) {
   return join(root, 'agent', 'plugins', 'proactive', 'data', 'decisions.jsonl')
+}
+
+function proposalsFilePath(root) {
+  return join(root, 'agent', 'plugins', 'proactive', 'data', 'proposals.jsonl')
+}
+
+function readProposalRows(root) {
+  if (!existsSync(proposalsFilePath(root))) return []
+  return readFileSync(proposalsFilePath(root), 'utf-8')
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line))
 }
 
 function readDecisions(root) {
@@ -1369,6 +1381,313 @@ async function main() {
     clock.now += 1_000
     await mod.tick(clock.now)
     assert.deepEqual(readStateFile(root).muted, [], 'a successful state write prunes expired mutes')
+  })
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // Q. #226 — proposals: the pack writes down what it WOULD do, executes nothing
+  // ══════════════════════════════════════════════════════════════════════════
+
+  // ── Q1. the vocabulary is closed, exported, and has exactly four values ──
+  check('PROPOSAL_ACTIONS is the exact closed vocabulary (four actions, fixed order)', () => {
+    assert.deepEqual(backend.PROPOSAL_ACTIONS, ['todo.create', 'artifact.rename', 'agent.produce', 'artifact.edit'])
+    // Nothing else in the module may hold a second copy of the list.
+    const src = readFileSync(BACKEND, 'utf-8')
+    assert.equal((src.match(/export const PROPOSAL_ACTIONS = \[/g) ?? []).length, 1, 'PROPOSAL_ACTIONS must be declared exactly once')
+    assert.equal(backend.PROPOSAL_GRANT, 'mode:observe')
+    assert.equal(backend.MAX_SCOPE_CHARS, 120)
+    assert.equal(backend.MAX_PROPOSAL_ROWS, backend.MAX_DECISION_ROWS, 'the same retention cap as decisions.jsonl (no second mechanism)')
+  })
+
+  // ── Q2. a would-dispatch beat writes exactly one proposal + one cross-linked row ──
+  await checkAsync('observe would-dispatch: exactly one proposal row + one decision row cross-referenced by the same id', async () => {
+    const citedAt = clock.now + 1
+    const { mod, root, bridge } = await mount(
+      { completeOnce: () => ({ ok: true, text: JSON.stringify({ interrupt: true, message: '季度报告有新版本，值得看一眼。', evidence: ['a-prop'], why: 'artifact updated' }) }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now) // baseline
+    appendArtifact(root, { id: 'a-prop', title: 'Quarterly deck', updatedAt: citedAt })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'would-dispatch')
+    // Nothing was sent: only the judge port was used.
+    assert.deepEqual(bridge.calls.map((c) => c.name), ['completeOnce'], 'a proposal must never execute anything')
+
+    const proposals = readProposalRows(root)
+    assert.equal(proposals.length, 1, `proposal rows: ${proposals.length}`)
+    const row = proposals[0]
+    // Every required key, exactly once — and no invented second id.
+    assert.deepEqual(Object.keys(row).sort(), ['action', 'at', 'deltaId', 'evidence', 'grant', 'id', 'scope', 'target', 'why'])
+    assert.equal(row.id, row.deltaId, 'the proposal id IS the content-addressed deltaId')
+    assert.match(row.id, /^[0-9a-f]{16}$/)
+    assert.equal(row.at, clock.now)
+    assert.equal(row.action, 'artifact.edit', 'an artifact row proposes an artifact edit')
+    assert.equal(row.target, 'artifact:a-prop')
+    assert.equal(row.grant, 'mode:observe', 'a proposal is authorized only by the dry run')
+    assert.equal(typeof row.why, 'string')
+    assert.ok(row.why.length > 0 && row.why.length <= backend.MAX_WHY_CHARS)
+    assert.ok(row.scope.length > 0 && row.scope.length <= backend.MAX_SCOPE_CHARS, `scope ${row.scope.length} ch`)
+    assert.deepEqual(row.evidence, [{ source: 'artifacts', id: 'a-prop', at: citedAt }])
+    assert.ok(row.evidence.length <= backend.MAX_ITEMS_PER_SECTION)
+    // Never a path: the delta facts carry no path, so a path would be a lie.
+    for (const value of [row.target]) {
+      assert.ok(!value.includes('/') && !value.includes('\\'), `a proposal target must never be a path: ${value}`)
+    }
+
+    // The decision row cross-references the VERY row on disk.
+    const would = readDecisions(root).filter((r) => r.verdict === 'would-dispatch')
+    assert.equal(would.length, 1, `would-dispatch rows: ${would.length}`)
+    assert.equal(would[0].proposal, row.id, `decision.proposal=${would[0].proposal} proposal.id=${row.id}`)
+    assert.equal(would[0].deltaId, row.id)
+    assert.equal(would[0].wouldSay, '季度报告有新版本，值得看一眼。', 'the would-be message is still recorded')
+    // `proposal` appears ONLY on a would-dispatch row — no other verdict grows it.
+    for (const other of readDecisions(root)) {
+      if (other.verdict !== 'would-dispatch') assert.equal('proposal' in other, false, `${other.verdict} must not carry "proposal"`)
+    }
+  })
+  await checkAsync('observe would-dispatch via a session row proposes todo.create on session:<id>', async () => {
+    const { mod, root } = await mount(
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"message":"新对话","evidence":["s-prop"],"why":"new chat"}' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendSession(root, { sessionId: 's-prop', title: 'Budget', createdAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'would-dispatch')
+    const [row] = readProposalRows(root)
+    assert.equal(row.action, 'todo.create')
+    assert.equal(row.target, 'session:s-prop')
+  })
+
+  // ── Q3. no proposal unless the beat decided to act (THE falsifiable guard) ──
+  await checkAsync('observe silent-judged: NO proposal row is written', async () => {
+    const { mod, root } = await mount(
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":false,"message":"","evidence":[],"why":"routine churn"}' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-meh2', title: 'Meh', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'silent-judged')
+    assert.deepEqual(readProposalRows(root), [], 'a not-worth-interrupting beat must not propose')
+  })
+  await checkAsync('observe unattributed (unknown ids / unparseable reply): NO proposal row', async () => {
+    for (const text of [
+      '{"interrupt":true,"message":"x","evidence":["a-ghost"],"why":"ghost"}',
+      'Sure! Here is my thinking.',
+    ]) {
+      const { mod, root } = await mount({ completeOnce: () => ({ ok: true, text }) }, { mode: 'observe' })
+      clock.now += 1_000
+      await mod.tick(clock.now)
+      appendArtifact(root, { id: 'a-unattr', title: 'U', updatedAt: clock.now + 1 })
+      clock.now += 1_000
+      assert.equal((await mod.tick(clock.now)).status, 'unattributed')
+      assert.deepEqual(readProposalRows(root), [], `an unattributed beat must not propose: ${text}`)
+    }
+  })
+  await checkAsync('observe dispatch-failed: NO proposal row', async () => {
+    const { mod, root } = await mount({ completeOnce: () => { throw new Error('judge exploded') } }, { mode: 'observe' })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-fail2', title: 'F', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatch-failed')
+    assert.deepEqual(readProposalRows(root), [], 'a failed judge must not propose')
+  })
+  await checkAsync('a duplicate beat writes NO second proposal (one proposal per delta)', async () => {
+    const { mod, root } = await mount(
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"message":"x","evidence":["a-dup2"],"why":"y"}' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-dup2', title: 'Dup', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'would-dispatch')
+    assert.equal(readProposalRows(root).length, 1)
+    // Replay the same delta: the dispatch memory says "already handled".
+    const onDisk = readStateFile(root)
+    writeFileSync(stateFilePath(root), JSON.stringify({ ...onDisk, seen: { ...onDisk.seen, artifactsMaxAt: 0 }, lastDispatchId: readProposalRows(root)[0].id, lastDispatchAt: clock.now }))
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'duplicate')
+    assert.equal(readProposalRows(root).length, 1, 'a duplicate must not write a second proposal')
+  })
+  await checkAsync('auto mode writes NO proposal and still speaks exactly once', async () => {
+    const { mod, root, bridge } = await mount(
+      { agentRun: () => ({ ok: true }), completeOnce: () => { throw new Error('auto must never use the judge port') } },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-auto', title: 'Auto', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+    assert.deepEqual(bridge.calls.map((c) => c.name), ['agentRun'], 'auto speaks, it does not propose')
+    assert.deepEqual(readProposalRows(root), [], 'auto mode must write no proposal (that is #228)')
+  })
+
+  await checkAsync('a blocked decision-log path does not lose the proposal or break the beat', async () => {
+    const { mod, root } = await mount(
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"message":"x","evidence":["a-order"],"why":"y"}' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    // Occupy the DECISION log path with a directory (appendFileSync ⇒ EISDIR): the
+    // beat must still resolve, and the proposal must still be on disk. NOTE: this
+    // proves independence + best-effort, NOT the a→b order — both writes are
+    // individually fail-open, so swapping them also survives this shape. The order
+    // itself is NOT independently falsifiable here; what IS pinned is that a
+    // decision row only carries `proposal` when that row really landed (the
+    // cross-reference case above), so the two logs can never dangle.
+    rmSync(decisionsFilePath(root), { force: true })
+    mkdirSync(decisionsFilePath(root), { recursive: true })
+    appendArtifact(root, { id: 'a-order', title: 'O', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'would-dispatch', 'a failed decision write must not break the beat')
+    assert.equal(readProposalRows(root).length, 1, 'the proposal survives a broken decision log')
+    assert.equal(existsSync(decisionsFilePath(root)), true)
+    assert.equal(statSync(decisionsFilePath(root)).isFile(), false, 'the decision log really could not be written (path is a directory)')
+  })
+
+  // ── Q4. the four actions are the ONLY accepted values ──
+  check('buildProposal accepts exactly the four PROPOSAL_ACTIONS and refuses anything else', () => {
+    const base = { at: clock.now, deltaId: 'abcdef0123456789', why: 'w', target: 'artifact:a-1', evidence: [{ source: 'artifacts', id: 'a-1', at: 1 }] }
+    for (const action of backend.PROPOSAL_ACTIONS) {
+      const row = backend.buildProposal({ ...base, action })
+      assert.ok(row, `${action} must be accepted`)
+      assert.equal(row.action, action)
+      assert.equal(row.grant, 'mode:observe')
+    }
+    for (const action of ['file.delete', 'todo.delete', 'artifact.create', 'TODO.CREATE', 'artifact-edits', '', ' todo.create', 7, null]) {
+      assert.equal(backend.buildProposal({ ...base, action }), null, `action=${JSON.stringify(action)} must write nothing`)
+    }
+    // A path is never a target; an unknown target shape is refused.
+    for (const target of ['/tmp/x', 'C:\\tmp\\x', 'file:a-1', 'artifact:', 'artifact:a/b', '', 'main/x']) {
+      assert.equal(backend.buildProposal({ ...base, action: 'artifact.edit', target }), null, `target=${JSON.stringify(target)} must be refused`)
+    }
+    assert.equal(backend.buildProposal({ ...base, action: 'agent.produce', target: 'main' }).target, 'main')
+    // A grant other than the observe gear is refused: a proposal is not a permission.
+    assert.equal(backend.buildProposal({ ...base, action: 'artifact.edit', grant: 'rule:standing' }), null)
+    assert.equal(backend.buildProposal({ ...base, action: 'artifact.edit', deltaId: '' }), null)
+    // evidence is capped like a verdict row's
+    const many = Array.from({ length: 30 }, (_, i) => ({ source: 'artifacts', id: `a-${i}`, at: i }))
+    assert.equal(backend.buildProposal({ ...base, action: 'artifact.edit', evidence: many }).evidence.length, backend.MAX_ITEMS_PER_SECTION)
+  })
+  await checkAsync('a judge naming a bogus action writes NO proposal (but the beat still records the verdict)', async () => {
+    const { mod, root, bridge } = await mount(
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"action":"file.delete","message":"x","evidence":["a-bogus"],"why":"y"}' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-bogus', title: 'B', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    // The beat still happened and still sent nothing; only the PROPOSAL is refused.
+    assert.equal((await mod.tick(clock.now)).status, 'would-dispatch')
+    assert.deepEqual(readProposalRows(root), [], 'an out-of-vocabulary action must write nothing')
+    const would = readDecisions(root).filter((r) => r.verdict === 'would-dispatch')
+    assert.equal(would.length, 1)
+    assert.equal('proposal' in would[0], false, 'a decision row must never point at a proposal that was not written')
+    assert.deepEqual(bridge.calls.map((c) => c.name), ['completeOnce'])
+  })
+  await checkAsync('a judge naming an accepted action is honoured verbatim (agent.produce ⇒ target main)', async () => {
+    const { mod, root } = await mount(
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"action":"agent.produce","message":"x","evidence":["s-agent"],"why":"y"}' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendSession(root, { sessionId: 's-agent', title: 'A', createdAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'would-dispatch')
+    const [row] = readProposalRows(root)
+    assert.equal(row.action, 'agent.produce')
+    assert.equal(row.target, 'main')
+  })
+
+  await checkAsync('a bogus action warns ONCE per distinct value (not once per beat)', async () => {
+    const fresh = await freshBackend() // its own `_warnedOnce` set
+    const seen = []
+    const realWarn = console.warn
+    console.warn = (line) => seen.push(String(line))
+    try {
+      const base = { at: clock.now, deltaId: 'abcdef0123456789', target: 'artifact:a-1', evidence: [{ source: 'artifacts', id: 'a-1', at: 1 }] }
+      for (let i = 0; i < 3; i += 1) assert.equal(fresh.buildProposal({ ...base, action: 'file.delete' }), null)
+      assert.equal(seen.length, 1, `the same bogus action must warn once, got ${seen.length}: ${JSON.stringify(seen)}`)
+      assert.equal(fresh.buildProposal({ ...base, action: 'todo.delete' }), null)
+      assert.equal(seen.length, 2, 'a DIFFERENT bogus action is its own warning')
+    } finally {
+      console.warn = realWarn
+    }
+  })
+
+  // ── Q5. retention: the very same trim-to-newest mechanism as decisions.jsonl ──
+  check('proposals.jsonl keeps only the newest MAX_PROPOSAL_ROWS rows (205 writes ⇒ 200 lines)', () => {
+    const root = track(makeRoot())
+    for (let i = 0; i < 205; i += 1) {
+      assert.equal(
+        backend.appendProposalRow(root, {
+          id: `p-${i}`, at: i, deltaId: `p-${i}`, action: 'todo.create', target: 'main',
+          why: 'w', scope: 's', evidence: [], grant: 'mode:observe',
+        }),
+        true,
+      )
+    }
+    const rows = readProposalRows(root)
+    assert.equal(rows.length, backend.MAX_PROPOSAL_ROWS, `rows: ${rows.length}`)
+    assert.equal(rows[0].id, 'p-5')
+    assert.equal(rows[rows.length - 1].id, 'p-204')
+  })
+  await checkAsync('a proposal write that cannot land never blocks the beat (and the row is not cross-referenced)', async () => {
+    const { mod, root } = await mount(
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"message":"x","evidence":["a-nofile"],"why":"y"}' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    // Occupy the proposals.jsonl path with a DIRECTORY: appendFileSync throws EISDIR.
+    mkdirSync(proposalsFilePath(root), { recursive: true })
+    appendArtifact(root, { id: 'a-nofile', title: 'N', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'would-dispatch', 'a failed proposal write must never block a beat')
+    const would = readDecisions(root).filter((r) => r.verdict === 'would-dispatch')
+    assert.equal(would.length, 1)
+    assert.equal('proposal' in would[0], false, 'no proposal landed ⇒ no cross-reference (the logs cannot dangle)')
+  })
+  check('readProposals skips a corrupt line and a missing file never throws', () => {
+    const root = track(makeRoot())
+    assert.deepEqual(backend.readProposals(root), [])
+    mkdirSync(dirname(proposalsFilePath(root)), { recursive: true })
+    writeFileSync(proposalsFilePath(root), '{"id":"ok"}\n{not json\n[1,2]\n')
+    assert.deepEqual(backend.readProposals(root), [{ id: 'ok' }])
+  })
+
+  // ── Q6. status reports the proposal log, keeping every existing key ──
+  await checkAsync('status reports proposals {count, newest} and keeps every pre-#226 key', async () => {
+    const { mod, root, bridge } = await mount(
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"message":"x","evidence":["a-status"],"why":"y"}' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    // Before any proposal the block exists and says so honestly.
+    const empty = bridge.tools.get('status')()
+    assert.deepEqual(empty.proposals, { count: 0, newest: null })
+    appendArtifact(root, { id: 'a-status', title: 'S', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    const report = bridge.tools.get('status')()
+    const [row] = readProposalRows(root)
+    assert.equal(report.proposals.count, 1)
+    assert.deepEqual(report.proposals.newest, row, 'status.newest must be the row on disk')
+    // Every pre-existing key survives (optionsContract / copy pin parts of this).
+    for (const key of ['ok', 'slug', 'dataRoot', 'seat', 'ticking', 'intervalMs', 'firstDelayMs', 'config', 'mode', 'lastCheckAt', 'lastDispatchAt', 'lastVerdict', 'lastDelta', 'checks', 'decisions', 'muted', 'seen']) {
+      assert.ok(key in report, `status lost the pre-#226 key ${key}`)
+    }
+    assert.deepEqual(Object.keys(report.config).sort(), ['intervalMs', 'quietHours', 'sources'])
+    assert.equal(report.mode, 'observe')
   })
 }
 

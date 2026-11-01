@@ -3,7 +3,7 @@
     {
       "name": "status",
       "kind": "native",
-      "description": "查看主动消息插件的运行状态，排障用：tick 是否在跑、上次检查时间、上次判定（baseline / silent-no-delta / quiet / silent-judged / would-dispatch / unattributed / dispatched / duplicate / dispatch-failed / busy / error）、上次发现的增量条数、当前检查模式 mode（auto 自动发送 / observe 只记录不打扰）、已静音的对象 muted、state.json 里的 last-seen 水位。 / Inspect the proactive pack for troubleshooting: whether the hourly tick is running, the last check time, the last verdict (baseline / silent-no-delta / quiet / silent-judged / would-dispatch / unattributed / dispatched / duplicate / dispatch-failed / busy / error), the size of the last delta, the current mode (auto = send, observe = record only), the muted subjects and the last-seen watermarks from state.json.",
+      "description": "查看主动消息插件的运行状态，排障用：tick 是否在跑、上次检查时间、上次判定（baseline / silent-no-delta / quiet / silent-judged / would-dispatch / unattributed / dispatched / duplicate / dispatch-failed / busy / error）、上次发现的增量条数、当前检查模式 mode（auto 自动发送 / observe 只记录不打扰）、已静音的对象 muted、提案日志 proposals（条数与最后一条，observe 模式下它本来会做什么）、state.json 里的 last-seen 水位。 / Inspect the proactive pack for troubleshooting: whether the hourly tick is running, the last check time, the last verdict (baseline / silent-no-delta / quiet / silent-judged / would-dispatch / unattributed / dispatched / duplicate / dispatch-failed / busy / error), the size of the last delta, the current mode (auto = send, observe = record only), the muted subjects, the proposal log proposals (how many rows and the newest one — what it would have done in observe mode) and the last-seen watermarks from state.json.",
       "parameters": {
         "type": "object",
         "properties": {}

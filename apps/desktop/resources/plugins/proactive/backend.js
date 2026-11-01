@@ -53,6 +53,12 @@
 //     tools drop `session:<id>` / `artifact:<id>` rows out of the delta for
 //     MUTE_DEFAULT_MS days (or until `unmute`), so one noisy subject can be
 //     silenced without silencing the pack.
+//  9. **A proposal is a record, not a permission** (#226). A `would-dispatch`
+//     beat also appends one row to `data/proposals.jsonl` saying what it WOULD
+//     do (`action` from the closed `PROPOSAL_ACTIONS` vocabulary, a
+//     `session:<id>` / `artifact:<id>` / `main` target — never a path, and
+//     `grant:'mode:observe'`). NOTHING is executed: no new host service, no
+//     allowlist change. `#228` is the issue that would add permission.
 //
 // Pure ESM, node builtins only, no top-level await. The host calls register()
 // once per (re)load and re-applies setDataRoot after every reload.
@@ -97,8 +103,34 @@ export const MAX_SEEN_IDS = 200
 export const MAX_GOAL_CHARS = 12000
 /** Cap on `decisions.jsonl` rows (rewritten in place once exceeded). */
 export const MAX_DECISION_ROWS = 200
-/** Cap on one-line `why` text in a decision row. */
-const MAX_WHY_CHARS = 200
+/**
+ * Cap on `proposals.jsonl` rows (#226). Deliberately the SAME number and the
+ * SAME trim-to-newest mechanism as decisions.jsonl — the spec forbids inventing
+ * a second retention scheme, so the two logs age out identically.
+ */
+export const MAX_PROPOSAL_ROWS = MAX_DECISION_ROWS
+/** Cap on one-line `why` text in a decision / proposal row. */
+export const MAX_WHY_CHARS = 200
+/** Cap on the one-line `scope` (claimed blast radius) in a proposal row (#226). */
+export const MAX_SCOPE_CHARS = 120
+/**
+ * The closed proposal vocabulary (#226). A proposal row's `action` is exactly
+ * one of these; anything else writes NOTHING (a free-form verb would make the
+ * log unqueryable). Exported so `docsContract.selfcheck.mjs` can pin the docs
+ * and the backend to the same list — there is no second copy anywhere.
+ */
+export const PROPOSAL_ACTIONS = [
+  'todo.create', // write a todo row
+  'artifact.rename', // tidy / rename an artifact
+  'agent.produce', // start an agent run that produces an artifact
+  'artifact.edit', // edit an artifact's content
+]
+/**
+ * Who authorized a proposal. In this wave the only value is `mode:observe`: the
+ * user turning the dry run on authorizes WRITING THE RECORD, nothing more.
+ * `#228` adds the standing-rule values; a proposal is never a permission.
+ */
+export const PROPOSAL_GRANT = 'mode:observe'
 /**
  * The exact verdict vocabulary, exported so the docs gate and the settings copy
  * cannot drift from what `tick()` actually writes (#219/#221/#223).
@@ -369,6 +401,22 @@ export function decisionsPath(root) {
   return join(root, 'agent', 'plugins', SLUG, 'data', 'decisions.jsonl')
 }
 
+/** `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl` (#226, next to state.json). */
+export function proposalsPath(root) {
+  return join(root, 'agent', 'plugins', SLUG, 'data', 'proposals.jsonl')
+}
+
+/**
+ * Keys already warned about, so "a bad action ⇒ warn once" really is ONCE per
+ * process instead of one line per hourly beat forever (the log is not a linter).
+ */
+const _warnedOnce = new Set()
+function warnOnce(key, line) {
+  if (_warnedOnce.has(key)) return
+  _warnedOnce.add(key)
+  warn(line)
+}
+
 /**
  * Append one verdict row, then trim to the newest MAX_DECISION_ROWS lines.
  * Returns false (after a warn) on any io error — a decision log is diagnostics,
@@ -416,7 +464,192 @@ function decisionEntry(fields) {
   // "this exact delta was already handled" from "a new one arrived".
   const id = str(fields.deltaId)
   if (id) entry.deltaId = id
+  // #226: the proposal this verdict cross-references (`proposals.jsonl` row id,
+  // which IS the deltaId). Only present on a beat that actually proposed.
+  const proposal = str(fields.proposal)
+  if (proposal) entry.proposal = proposal
   return entry
+}
+
+// ── proposal log (#226: it records what it WOULD do, executes nothing) ──
+
+/**
+ * `session:<id>` / `artifact:<id>` / `main` — the ONLY accepted proposal
+ * targets. Never a path: same rule as #223's mute keys, because the delta facts
+ * carry no path, so a path in the record would be a claim the pack cannot back.
+ * Returns '' for anything else (the caller then writes no row at all).
+ */
+export function proposalTargetFor(evidenceRows) {
+  for (const row of Array.isArray(evidenceRows) ? evidenceRows : []) {
+    if (!row || typeof row !== 'object') continue
+    const id = str(row.id)
+    if (id === '') continue
+    if (row.source === 'sessions') return `session:${id}`
+    if (row.source === 'artifacts') return `artifact:${id}`
+  }
+  return ''
+}
+
+/**
+ * The `target` a proposal may name: exactly `main` or `<session|artifact>:<id>`,
+ * and nothing that could be read as a filesystem path.
+ */
+export function validProposalTarget(value) {
+  const target = str(value).trim()
+  if (target === 'main') return target
+  const m = /^(session|artifact):(.+)$/.exec(target)
+  if (!m) return ''
+  const id = m[2].trim()
+  if (id === '') return ''
+  // A path is never a valid id: the facts the pack reads carry ids only.
+  if (/[/\\]/.test(id) || id === '.' || id === '..') return ''
+  return `${m[1]}:${id}`
+}
+
+/**
+ * Which of the four closed actions a beat's cited rows imply. Deterministic and
+ * boring on purpose: the judge MAY name an action (it is then validated against
+ * PROPOSAL_ACTIONS — anything else writes nothing, warn once); when it does not,
+ * the pack derives one from the KIND of row that earned the interrupt — an
+ * artifact row means "edit that artifact", a conversation row means "write a
+ * todo row about it". `agent.produce` / `artifact.rename` stay in the vocabulary
+ * for `#228`, where the judge carries an explicit action; nothing here invents one.
+ */
+export function proposalActionFor(evidenceRows) {
+  const seen = new Set()
+  for (const row of Array.isArray(evidenceRows) ? evidenceRows : []) {
+    if (!row || typeof row !== 'object') continue
+    if (str(row.id) === '') continue
+    if (row.source === 'artifacts') return 'artifact.edit'
+    if (row.source === 'sessions') seen.add('sessions')
+  }
+  return seen.has('sessions') ? 'todo.create' : ''
+}
+
+/**
+ * The target a proposal names. `agent.produce` is the one action whose subject
+ * is the main conversation (it starts a run that produces an artifact); every
+ * other action names the row that earned the interrupt. Never a path.
+ */
+export function proposalTargetForAction(action, evidenceRows) {
+  if (action === 'agent.produce') return 'main'
+  return proposalTargetFor(evidenceRows)
+}
+
+/**
+ * The claimed blast radius, one line, ≤ MAX_SCOPE_CHARS. A fixed mapping per
+ * target kind rather than free text: a scope the pack cannot state is a scope it
+ * cannot claim.
+ */
+export function proposalScopeFor(target) {
+  const clean = validProposalTarget(target)
+  if (clean === 'main') return 'one agent run on the main conversation'
+  if (clean.startsWith('session:')) return 'one todo row about that conversation'
+  if (clean.startsWith('artifact:')) return 'one artifact, its content only'
+  return ''
+}
+
+/**
+ * Any fields → a usable proposal row, or null when the row would lie. Pure, so
+ * the gate can drive it directly. Rules:
+ *  · `id` IS the content-addressed `deltaId` (one proposal per delta) — no second id;
+ *  · `action` must be in `PROPOSAL_ACTIONS` (warn once, write nothing otherwise);
+ *  · `target` must be `session:<id>` / `artifact:<id>` / `main`, never a path;
+ *  · `grant` may only be `mode:observe` in this wave — a proposal is a record,
+ *    not a permission, so a row claiming any other authority is refused.
+ */
+export function buildProposal(fields) {
+  const f = fields && typeof fields === 'object' ? fields : {}
+  const deltaIdValue = str(f.deltaId) || str(f.id)
+  if (deltaIdValue === '') {
+    warnOnce('proposal:no-delta-id', 'proposal skipped: no deltaId (a proposal needs the delta identity)')
+    return null
+  }
+  // Exact membership, no normalisation: the vocabulary is closed, and the judge
+  // path already trims before it gets here (so a padded valid action from the
+  // model still lands, while a caller passing garbage writes nothing).
+  const action = str(f.action)
+  if (!PROPOSAL_ACTIONS.includes(action)) {
+    warnOnce(`proposal:action:${action}`, `proposal skipped: ${JSON.stringify(action)} is not one of ${PROPOSAL_ACTIONS.join(', ')}`)
+    return null
+  }
+  const target = validProposalTarget(f.target)
+  if (target === '') {
+    warnOnce(`proposal:target:${str(f.target)}`, `proposal skipped: target ${JSON.stringify(str(f.target))} is not session:<id> / artifact:<id> / main`)
+    return null
+  }
+  const grant = str(f.grant) || PROPOSAL_GRANT
+  if (grant !== PROPOSAL_GRANT) {
+    warnOnce(`proposal:grant:${grant}`, `proposal skipped: grant ${JSON.stringify(grant)} is not ${PROPOSAL_GRANT} (a proposal is not a permission)`)
+    return null
+  }
+  const evidence = (Array.isArray(f.evidence) ? f.evidence : [])
+    .filter((e) => e && typeof e === 'object' && str(e.id) !== '')
+    .map((e) => ({ source: str(e.source), id: str(e.id), at: num(e.at) }))
+    .slice(0, MAX_ITEMS_PER_SECTION)
+  const why = oneLine(f.why, MAX_WHY_CHARS) || 'judge: worth interrupting'
+  const scope = oneLine(f.scope, MAX_SCOPE_CHARS) || proposalScopeFor(target)
+  const row = { id: deltaIdValue, at: num(f.at), deltaId: deltaIdValue, action, target, why, scope, evidence, grant }
+  return row
+}
+
+/**
+ * Append one proposal row, then trim to the newest MAX_PROPOSAL_ROWS lines —
+ * the exact mechanism `appendDecisionRow` uses (the spec forbids a second
+ * retention scheme). Returns false (after a warn) on any io error: a proposal
+ * log is a record, never a reason to fail a beat.
+ */
+export function appendProposalRow(root, entry) {
+  const file = proposalsPath(root)
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    appendFileSync(file, `${JSON.stringify(entry)}\n`)
+    const lines = readFileSync(file, 'utf-8')
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+    if (lines.length > MAX_PROPOSAL_ROWS) {
+      writeFileSync(file, `${lines.slice(-MAX_PROPOSAL_ROWS).join('\n')}\n`)
+    }
+    return true
+  } catch (err) {
+    warn(`proposal write failed: ${err instanceof Error ? err.message : String(err)}`)
+    return false
+  }
+}
+
+/**
+ * Build + append. Returns the row that actually landed on disk, or null when
+ * nothing was written (invalid action / target / grant, or an io error) — the
+ * caller then omits the `proposal` cross-reference from its decision row, so
+ * the two logs can never point at a row that does not exist.
+ */
+export function writeProposal(root, fields) {
+  const row = buildProposal(fields)
+  if (row === null) return null
+  return appendProposalRow(root, row) ? row : null
+}
+
+/**
+ * `proposals.jsonl` → rows, newest last. Never throws: a corrupt line is
+ * skipped, a missing file is an empty log. The `status` tool reports
+ * `{count, newest}` from this, so what it says is what is on disk.
+ */
+export function readProposals(root) {
+  try {
+    return readFileSync(proposalsPath(root), 'utf-8')
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => {
+        try {
+          return JSON.parse(line)
+        } catch {
+          return null
+        }
+      })
+      .filter((row) => row && typeof row === 'object' && !Array.isArray(row))
+  } catch {
+    return []
+  }
 }
 
 /** Append + return the new `state.decisions` counter (only successful writes count). */
@@ -745,13 +978,14 @@ export function buildJudgePrompt(digest, locale, now) {
     '',
     'Reply with ONE JSON object and nothing else: no prose, no explanation, no markdown, no code fence.',
     'The exact shape is:',
-    '{"interrupt": true|false, "message": "<1-3 sentences, or empty>", "evidence": ["<session|artifact id>"], "why": "<one line>"}',
+    '{"interrupt": true|false, "action": "<one of the actions below, or empty>", "message": "<1-3 sentences, or empty>", "evidence": ["<session|artifact id>"], "why": "<one line>"}',
     '',
     'Rules:',
     `1. \`interrupt\` is true ONLY if something in the delta below genuinely deserves interrupting the user right now (a conversation moved somewhere they would want to know about, or a document/artifact was created or meaningfully updated and is worth a look). Routine churn is NOT worth it.`,
     `2. When \`interrupt\` is true, \`message\` is 1-3 sentences in ${languageName(locale)} naming the concrete session / artifact, and \`evidence\` lists the exact ids from the delta that made you decide. When it is false, \`message\` is "".`,
     '3. `evidence` may only contain ids that appear in the delta below. Never invent an id, a title or a fact.',
     '4. `why` is one short line explaining the verdict.',
+    `5. \`action\` is optional and must be exactly one of ${PROPOSAL_ACTIONS.map((a) => `\`${a}\``).join(', ')}, or "" / omitted. Anything else is ignored: a free-form verb would make the proposal log unqueryable.`,
   ].join('\n')
   const user = [`NOW: ${new Date(num(now) || Date.now()).toISOString()}`, '', digest].join('\n')
   const boundedUser = user.length > MAX_GOAL_CHARS ? user.slice(0, MAX_GOAL_CHARS) : user
@@ -797,6 +1031,11 @@ export function parseJudgeReply(text) {
     message: oneLine(parsed.message, MAX_MESSAGE_CHARS),
     evidence,
     why: oneLine(parsed.why, MAX_WHY_CHARS),
+    // #226: the judge MAY name one of the four closed actions. It is kept
+    // verbatim (trimmed) here even when it is unknown — `writeProposal` is the
+    // one place that refuses an out-of-vocabulary value (and warns once), so a
+    // bogus verb can never be silently "corrected" into a different action.
+    action: typeof parsed.action === 'string' ? parsed.action.trim() : '',
   }
 }
 
@@ -1081,6 +1320,29 @@ export async function tick(nowArg) {
       // never sent. `completeOnce` has no chat surface, so nothing can leak.
       const citedSet = new Set(cited)
       const citedRows = judgedRows.filter((row) => citedSet.has(row.id)).slice(0, MAX_ITEMS_PER_SECTION)
+      const proposalEvidence = citedRows.length > 0 ? citedRows : judgedRows
+
+      // ── #226: what it would DO, recorded next to what it would SAY ──
+      // Write order is the spec's: (a) the proposal row, (b) the would-dispatch
+      // decision row carrying the SAME id in `proposal`, (c) send nothing.
+      // The action is the judge's own when the judge named one of the four; a
+      // value outside `PROPOSAL_ACTIONS` is refused by writeProposal (warn once,
+      // no row) rather than silently mapped onto a different action.
+      const action = judge.action !== '' ? judge.action : proposalActionFor(proposalEvidence)
+      const proposal =
+        action === ''
+          ? null
+          : writeProposal(root, {
+              at: now,
+              deltaId: id,
+              action,
+              target: proposalTargetForAction(action, proposalEvidence),
+              why: judge.why || 'judge: worth interrupting',
+              scope: proposalScopeFor(proposalTargetForAction(action, proposalEvidence)),
+              evidence: proposalEvidence,
+              grant: PROPOSAL_GRANT,
+            })
+
       logVerdict({
         at: now,
         verdict: 'would-dispatch',
@@ -1092,6 +1354,9 @@ export async function tick(nowArg) {
         evidenceFrom: 'model:cited',
         wouldSay: oneLine(judge.message, MAX_MESSAGE_CHARS),
         why: judge.why || 'judge: worth interrupting',
+        // Only set when a row actually landed: the two logs may never point at a
+        // proposal that does not exist on disk.
+        proposal: proposal ? proposal.id : '',
       })
       persist(advanceSeen('would-dispatch'), 'would-dispatch')
       return { status: 'would-dispatch' }
@@ -1291,6 +1556,11 @@ function statusReport() {
   const root = dataRoot()
   const state = root ? readState(root) : emptyState()
   const config = _config || defaultPackConfig()
+  // #226: what the pack WOULD have done. `count` is rows on disk (honest even
+  // after the retention cap trims), `newest` is the last row or null. Every
+  // pre-existing key below is kept byte-for-byte: optionsContract / copy pin
+  // parts of this shape.
+  const proposals = root ? readProposals(root) : []
   return {
     ok: true,
     slug: SLUG,
@@ -1313,6 +1583,8 @@ function statusReport() {
     // #223: which subjects are silenced right now (and why), so the user can
     // answer "why is it quiet about THIS conversation" from the status tool.
     muted: normalizeMuted(state.muted),
+    // #226: the proposal log, so "what would it have done" has an answer too.
+    proposals: { count: proposals.length, newest: proposals.length > 0 ? proposals[proposals.length - 1] : null },
     seen: state.seen,
   }
 }

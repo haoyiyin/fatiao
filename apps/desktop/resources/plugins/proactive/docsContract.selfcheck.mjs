@@ -84,6 +84,31 @@ function bareKey(cell) {
 }
 
 /**
+ * The `| 动作 Action | 含义 Meaning |` table under "### 提案 Proposals" (#226).
+ * Returns the action names in document order, or null when the table is gone (a
+ * red of its own, never a silent pass — see check ②b).
+ */
+export function parseProposalActionTable(md) {
+  const lines = md.split('\n')
+  const start = lines.findIndex((line) => /^\|\s*动作 Action\s*\|/.test(line.trim()))
+  if (start < 0) return null
+  const rows = []
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i].trim()
+    if (!line.startsWith('|')) break
+    if (/^\|[\s:|-]+\|$/.test(line)) continue // markdown separator row
+    const cells = line
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((cell) => cell.trim())
+    if (cells.length < 2) continue
+    rows.push(bareKey(cells[0]))
+  }
+  return rows
+}
+
+/**
  * The Default cell as the option's own `default` value: tolerates backticks and
  * the doc's habit of annotating a default (`"60"（分钟 minutes）`), so the first
  * code span wins and its quotes are peeled off. A bare cell is used verbatim.
@@ -107,6 +132,26 @@ export function parseVerdicts(src) {
   return values
 }
 
+/**
+ * `export const PROPOSAL_ACTIONS = ['a', 'b']` → `['a','b']`, or null when
+ * absent (#226). DERIVED from backend.js on purpose: the doc gate must never
+ * hold its own copy of the vocabulary, or a fifth action could be added to the
+ * backend while the gate happily keeps comparing the stale list.
+ */
+export function parseProposalActions(src) {
+  const block = /export const PROPOSAL_ACTIONS = \[([\s\S]*?)\n\]/.exec(src)
+  if (!block) return null
+  const values = []
+  // Strip `// …` comments first: an apostrophe inside a comment ("artifact's
+  // content") must not be read as a quoted value, or a fifth action could slip
+  // past this gate behind a misleading parse.
+  for (const line of block[1].split('\n')) {
+    const code = line.replace(/\/\/.*$/, '')
+    for (const m of code.matchAll(/'([^']+)'/g)) values.push(m[1])
+  }
+  return values
+}
+
 /** Every `bridge.registerTool('<name>'` / `registerTool('<name>'` literal. */
 export function parseRegisteredTools(src) {
   const names = []
@@ -127,6 +172,7 @@ const optionKeys = options.map((o) => o.key)
 const optionByKey = new Map(options.map((o) => [o.key, o]))
 const docKeys = table ? table.map((row) => bareKey(row.key)) : []
 const verdicts = parseVerdicts(backendSrc)
+const proposalActions = parseProposalActions(backendSrc)
 const registeredTools = parseRegisteredTools(backendSrc)
 const declaredTools = tools.map((t) => t.name)
 
@@ -137,6 +183,7 @@ console.log(`options.json keys   : ${JSON.stringify(optionKeys)}`)
 console.log(`tools.json tools    : ${JSON.stringify(declaredTools)}`)
 console.log(`backend.js tools    : ${JSON.stringify(registeredTools)}`)
 console.log(`VERDICTS            : ${verdicts === null ? '(not exported yet)' : JSON.stringify(verdicts)}`)
+console.log(`PROPOSAL_ACTIONS    : ${proposalActions === null ? '(not exported yet)' : JSON.stringify(proposalActions)}`)
 
 // ── 1. settings table ↔ options.json (key set, both directions) ──────────────
 
@@ -220,7 +267,49 @@ check('② PLUGIN.md names no verdict-looking value outside VERDICTS', () => {
   assert.deepEqual(missing, [], `PLUGIN.md's verdict list omits ${JSON.stringify(missing)}`)
 })
 
-// ── 3. every option is READ by backend.js (same mechanical proof as optionsContract) ──
+// ── 2b. #226: every PROPOSAL_ACTIONS value is named in PLUGIN.md (derived) ───
+//
+// The list is DERIVED from `backend.js`'s export, never re-typed here: adding a
+// fifth action to the backend therefore reds these checks until the doc names
+// it (and the doc's own table may not invent one either).
+
+check('②b backend.js exports PROPOSAL_ACTIONS (the proposal vocabulary the doc must name)', () => {
+  assert.ok(proposalActions !== null, 'backend.js does not export `PROPOSAL_ACTIONS` — the proposal docs have nothing to be pinned against')
+  assert.ok(proposalActions.length > 0, 'PROPOSAL_ACTIONS is empty')
+  assert.equal(new Set(proposalActions).size, proposalActions.length, `PROPOSAL_ACTIONS has duplicates: ${JSON.stringify(proposalActions)}`)
+})
+
+check('②b every PROPOSAL_ACTIONS value is named in PLUGIN.md', () => {
+  assert.ok(proposalActions !== null, 'PROPOSAL_ACTIONS missing from backend.js')
+  const unnamed = proposalActions.filter((a) => !md.includes(a))
+  assert.deepEqual(unnamed, [], `PLUGIN.md never names the proposal action(s) ${JSON.stringify(unnamed)} — the vocabulary drifted`)
+})
+
+check('②b PLUGIN.md proposal-action table = PROPOSAL_ACTIONS (both directions)', () => {
+  assert.ok(proposalActions !== null, 'PROPOSAL_ACTIONS missing from backend.js')
+  const documented = parseProposalActionTable(md)
+  assert.ok(documented !== null, 'PLUGIN.md has no `| 动作 Action | 含义 Meaning |` proposal-action table — a proposal vocabulary nobody documents')
+  const invented = documented.filter((a) => !proposalActions.includes(a))
+  assert.deepEqual(invented, [], `PLUGIN.md documents proposal action(s) ${JSON.stringify(invented)} that PROPOSAL_ACTIONS does not contain`)
+  const missing = proposalActions.filter((a) => !documented.includes(a))
+  assert.deepEqual(missing, [], `PLUGIN.md's proposal-action table omits ${JSON.stringify(missing)} — a new PROPOSAL_ACTIONS value must be documented`)
+})
+
+check('②b PLUGIN.md calls a proposal a record, not a permission, and names #228', () => {
+  assert.ok(/record, not a permission/i.test(md), 'PLUGIN.md must say a proposal is a record, not a permission')
+  assert.ok(md.includes('#228'), 'PLUGIN.md must name #228 as the issue that would add permission')
+  assert.ok(md.includes('proposals.jsonl'), 'PLUGIN.md must document the proposals.jsonl file')
+  assert.ok(/never a path/i.test(md), 'PLUGIN.md must say why a proposal target is never a path')
+  assert.ok(md.includes('mode:observe'), 'PLUGIN.md must document the only grant value this wave writes')
+})
+
+
+check('②b status tool copy names the proposal block (the status shape grew a key)', () => {
+  const status = tools.find((t) => t.name === 'status')
+  assert.ok(status, 'tools.json has no status tool')
+  assert.ok(status.description.includes('proposals'), 'status description never mentions "proposals" — the status tool grew a key its own description hides')
+})
+
 
 for (const key of optionKeys) {
   check(`③ option "${key}" is read by backend.js (literal present in source)`, () => {
