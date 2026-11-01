@@ -845,7 +845,11 @@ async function main() {
   }
 
   // ── P1. VERDICTS is exported and exactly the cross-lane vocabulary (§3b) ──
-  check('VERDICTS exports exactly the 11 shared verdict names, in order', () => {
+  check('VERDICTS exports exactly the 12 shared verdict names, in order', () => {
+    // #228 added `stale` (a proposal whose target vanished before dispatch). The
+    // count is pinned as well as the contents: a verdict added without the docs
+    // gate being updated is exactly the drift this list exists to catch.
+    assert.equal(backend.VERDICTS.length, 12, `VERDICTS has ${backend.VERDICTS.length} values`)
     assert.deepEqual(backend.VERDICTS, [
       'baseline',
       'silent-no-delta',
@@ -857,11 +861,12 @@ async function main() {
       'duplicate',
       'dispatch-failed',
       'busy',
+      'stale',
       'error',
     ])
     // Every status tick() can return (plus the internal `dispatching` trace row)
     // must be drawn from that vocabulary, so the docs cannot document a phantom.
-    for (const verdict of ['baseline', 'silent-no-delta', 'quiet', 'dispatched', 'dispatch-failed', 'busy', 'error', 'duplicate', 'silent-judged', 'would-dispatch', 'unattributed']) {
+    for (const verdict of ['baseline', 'silent-no-delta', 'quiet', 'dispatched', 'dispatch-failed', 'busy', 'stale', 'error', 'duplicate', 'silent-judged', 'would-dispatch', 'unattributed']) {
       assert.ok(backend.VERDICTS.includes(verdict), `${verdict} missing from VERDICTS`)
     }
   })
@@ -1384,17 +1389,33 @@ async function main() {
   })
 
   // ══════════════════════════════════════════════════════════════════════════
-  // Q. #226 — proposals: the pack writes down what it WOULD do, executes nothing
+  // Q. #226 → #228 — proposals: what it WOULD do (`observe` records it) and what
+  //    it DOES (`auto` carries it into the run, and refuses a stale intent)
   // ══════════════════════════════════════════════════════════════════════════
 
-  // ── Q1. the vocabulary is closed, exported, and has exactly four values ──
-  check('PROPOSAL_ACTIONS is the exact closed vocabulary (four actions, fixed order)', () => {
-    assert.deepEqual(backend.PROPOSAL_ACTIONS, ['todo.create', 'artifact.rename', 'agent.produce', 'artifact.edit'])
+  // ── Q1. the ACTION vocabulary is OPEN; `kind` is the closed GROUPING list ──
+  // REPLACES the old "PROPOSAL_ACTIONS is the exact closed vocabulary (four
+  // actions, fixed order)" assertion. #228 (user decision, FINAL) opened `action`
+  // to free text, so there is no closed action list left to pin — but the
+  // guarantees that assertion was really making still have to hold, so each one
+  // is re-stated against the new shape:
+  //   · there is exactly ONE declaration of the surviving closed list (now
+  //     PROPOSAL_KINDS), and it is exported, not re-typed at a call site;
+  //   · the old export is GONE (nothing may quietly keep comparing against it);
+  //   · the row's shape bounds (grant / scope cap / retention) are unchanged,
+  //     plus the new MAX_ACTION_CHARS bound.
+  check('PROPOSAL_KINDS is the exact closed grouping list (three kinds, fixed order) and PROPOSAL_ACTIONS is gone', () => {
+    assert.deepEqual(backend.PROPOSAL_KINDS, ['todo', 'artifact', 'agent'])
+    assert.equal(backend.PROPOSAL_ACTIONS, undefined, 'the closed ACTION vocabulary must be deleted, not deprecated')
     // Nothing else in the module may hold a second copy of the list.
     const src = readFileSync(BACKEND, 'utf-8')
-    assert.equal((src.match(/export const PROPOSAL_ACTIONS = \[/g) ?? []).length, 1, 'PROPOSAL_ACTIONS must be declared exactly once')
+    assert.equal((src.match(/export const PROPOSAL_KINDS = \[/g) ?? []).length, 1, 'PROPOSAL_KINDS must be declared exactly once')
+    assert.equal((src.match(/export const PROPOSAL_ACTIONS = \[/g) ?? []).length, 0, 'PROPOSAL_ACTIONS must not survive anywhere in the backend')
+    // A closed group label is a PERMISSION nowhere: no policy table came with it
+    // (spec out-of-scope). The pack still has exactly one grant value.
     assert.equal(backend.PROPOSAL_GRANT, 'mode:observe')
     assert.equal(backend.MAX_SCOPE_CHARS, 120)
+    assert.equal(backend.MAX_ACTION_CHARS, 120, 'the free-text action shares the one-line cap')
     assert.equal(backend.MAX_PROPOSAL_ROWS, backend.MAX_DECISION_ROWS, 'the same retention cap as decisions.jsonl (no second mechanism)')
   })
 
@@ -1417,11 +1438,17 @@ async function main() {
     assert.equal(proposals.length, 1, `proposal rows: ${proposals.length}`)
     const row = proposals[0]
     // Every required key, exactly once — and no invented second id.
-    assert.deepEqual(Object.keys(row).sort(), ['action', 'at', 'deltaId', 'evidence', 'grant', 'id', 'scope', 'target', 'why'])
+    // #228: `kind` joined the row (grouping only) and `action` became free text.
+    assert.deepEqual(Object.keys(row).sort(), ['action', 'at', 'deltaId', 'evidence', 'grant', 'id', 'kind', 'scope', 'target', 'why'])
     assert.equal(row.id, row.deltaId, 'the proposal id IS the content-addressed deltaId')
     assert.match(row.id, /^[0-9a-f]{16}$/)
     assert.equal(row.at, clock.now)
-    assert.equal(row.action, 'artifact.edit', 'an artifact row proposes an artifact edit')
+    // No action in the judge's reply and an artifact row cited ⇒ the pack states
+    // the derived default and labels the family `artifact`. The default is a
+    // SENTENCE now, not a verb from a list (that is the #228 change).
+    assert.equal(row.action, backend.proposalDefaultActionFor('artifact'), 'an artifact row gets the artifact default action')
+    assert.ok(row.action.length > 0 && row.action.length <= backend.MAX_ACTION_CHARS)
+    assert.equal(row.kind, 'artifact', 'an artifact row groups as `artifact`')
     assert.equal(row.target, 'artifact:a-prop')
     assert.equal(row.grant, 'mode:observe', 'a proposal is authorized only by the dry run')
     assert.equal(typeof row.why, 'string')
@@ -1445,7 +1472,7 @@ async function main() {
       if (other.verdict !== 'would-dispatch') assert.equal('proposal' in other, false, `${other.verdict} must not carry "proposal"`)
     }
   })
-  await checkAsync('observe would-dispatch via a session row proposes todo.create on session:<id>', async () => {
+  await checkAsync('observe would-dispatch via a session row proposes the todo default on session:<id>', async () => {
     const { mod, root } = await mount(
       { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"message":"新对话","evidence":["s-prop"],"why":"new chat"}' }) },
       { mode: 'observe' },
@@ -1456,7 +1483,12 @@ async function main() {
     clock.now += 1_000
     assert.equal((await mod.tick(clock.now)).status, 'would-dispatch')
     const [row] = readProposalRows(root)
-    assert.equal(row.action, 'todo.create')
+    // Replaces `row.action === 'todo.create'`: the derivation is now a two-step
+    // (row kind ⇒ grouping label ⇒ default sentence) and BOTH steps are pinned,
+    // so the old guarantee (a conversation row ⇒ a todo-shaped proposal) is
+    // still proved, plus the new one (the label is derived, not invented).
+    assert.equal(row.kind, 'todo', 'a session row groups as `todo`')
+    assert.equal(row.action, backend.proposalDefaultActionFor('todo'))
     assert.equal(row.target, 'session:s-prop')
   })
 
@@ -1551,31 +1583,104 @@ async function main() {
     assert.equal(statSync(decisionsFilePath(root)).isFile(), false, 'the decision log really could not be written (path is a directory)')
   })
 
-  // ── Q4. the four actions are the ONLY accepted values ──
-  check('buildProposal accepts exactly the four PROPOSAL_ACTIONS and refuses anything else', () => {
+  // ── Q4. #228: `action` is FREE TEXT (sanitised), `kind` is a closed GROUP ──
+  // REPLACES "buildProposal accepts exactly the four PROPOSAL_ACTIONS and refuses
+  // anything else". The old assertion proved three things, each re-stated below
+  // in the open-vocabulary world:
+  //   1. a valid value is accepted and round-trips  ⇒ ANY non-empty one-line
+  //      action is accepted and round-trips (free text, no verb allowlist);
+  //   2. an invalid value writes nothing            ⇒ the only thing that still
+  //      writes nothing is an action the pack cannot STATE (empty after
+  //      sanitising), plus the unchanged target / grant / id refusals;
+  //   3. `agent.produce` targeted `main`            ⇒ that verb no longer exists,
+  //      so the target rule it exercised (never a path; derived, never implied
+  //      by the verb) is pinned directly on the evidence rows + the fallback.
+  check('buildProposal accepts free-text actions, sanitises them, and keeps the target/grant refusals', () => {
     const base = { at: clock.now, deltaId: 'abcdef0123456789', why: 'w', target: 'artifact:a-1', evidence: [{ source: 'artifacts', id: 'a-1', at: 1 }] }
-    for (const action of backend.PROPOSAL_ACTIONS) {
+    // (1) Free text survives verbatim when it is already one clean line — verbs,
+    // product names, CJK, punctuation. NOTHING is checked against a list.
+    for (const action of [
+      'rename the Q3 budget sheet to something clearer',
+      'todo.create',
+      'file.delete',
+      '在季度报告里补一段结论',
+      'Tidy: 3 files, then ping me.',
+    ]) {
       const row = backend.buildProposal({ ...base, action })
-      assert.ok(row, `${action} must be accepted`)
-      assert.equal(row.action, action)
+      assert.ok(row, `${JSON.stringify(action)} must be accepted — the vocabulary is open`)
+      assert.equal(row.action, action, 'a clean free-text action must survive verbatim')
       assert.equal(row.grant, 'mode:observe')
+      assert.equal(row.kind, 'artifact', 'the kind is derived from the cited rows, not from the action')
     }
-    for (const action of ['file.delete', 'todo.delete', 'artifact.create', 'TODO.CREATE', 'artifact-edits', '', ' todo.create', 7, null]) {
-      assert.equal(backend.buildProposal({ ...base, action }), null, `action=${JSON.stringify(action)} must write nothing`)
+    // (2) The pack refuses only what it cannot state. Whitespace/control chars
+    // are COLLAPSED (a multi-line action becomes one line), and a 500-char action
+    // is truncated to the cap — no coverage lost, the record still says something.
+    const messy = backend.buildProposal({ ...base, action: '  rename\n\tthe\u0000 Q3   sheet  ' })
+    assert.equal(messy.action, 'rename the Q3 sheet', 'whitespace collapses to one line, control chars stripped')
+    const long = backend.buildProposal({ ...base, action: 'x'.repeat(500) })
+    assert.equal(long.action.length, backend.MAX_ACTION_CHARS, `a 500-char action must be truncated to ${backend.MAX_ACTION_CHARS}`)
+    assert.equal(backend.MAX_ACTION_CHARS, 120)
+    // An ABSENT action is not an error (nobody wrote one ⇒ the derived default),
+    // but an action that sanitises to '' cannot be recorded ⇒ null.
+    assert.ok(backend.buildProposal({ ...base, action: '' }), 'an absent action falls back to the derived default instead of refusing')
+    assert.equal(backend.buildProposal({ ...base, action: '' }).action, backend.proposalDefaultActionFor('artifact'))
+    // `undefined` / `null` count as ABSENT (nobody wrote one), so they fall back
+    // like ''; a value that exists but cannot be a non-empty line is refused.
+    assert.ok(backend.buildProposal({ ...base, action: null }), 'null counts as absent, not as an unstatable value')
+    for (const action of ['   ', '\n\t\u0000 ', 7, {}]) {
+      assert.equal(backend.buildProposal({ ...base, action }), null, `action=${JSON.stringify(action)} cannot be stated ⇒ write nothing`)
     }
-    // A path is never a target; an unknown target shape is refused.
+    // (3) Targets: a path is never a target; an unknown shape falls back to the
+    // evidence-derived one, and `main` when there is no usable row — the pack can
+    // ALWAYS record a proposal, it just cannot invent a target it cannot back.
     for (const target of ['/tmp/x', 'C:\\tmp\\x', 'file:a-1', 'artifact:', 'artifact:a/b', '', 'main/x']) {
-      assert.equal(backend.buildProposal({ ...base, action: 'artifact.edit', target }), null, `target=${JSON.stringify(target)} must be refused`)
+      const row = backend.buildProposal({ ...base, target })
+      assert.ok(row, `target=${JSON.stringify(target)} must NOT discard the proposal (it falls back)`)
+      assert.equal(row.target, 'artifact:a-1', `target=${JSON.stringify(target)} must fall back to the evidence row, never to a path`)
     }
-    assert.equal(backend.buildProposal({ ...base, action: 'agent.produce', target: 'main' }).target, 'main')
-    // A grant other than the observe gear is refused: a proposal is not a permission.
-    assert.equal(backend.buildProposal({ ...base, action: 'artifact.edit', grant: 'rule:standing' }), null)
-    assert.equal(backend.buildProposal({ ...base, action: 'artifact.edit', deltaId: '' }), null)
+    assert.equal(backend.buildProposal({ ...base, target: 'artifact:a-1' }).target, 'artifact:a-1')
+    assert.equal(backend.buildProposal({ ...base, target: 'main' }).target, 'main')
+    // No usable evidence row ⇒ `main`, so a proposal is always recordable.
+    assert.equal(backend.buildProposal({ at: clock.now, deltaId: 'abcdef0123456789', action: 'do a thing', evidence: [] }).target, 'main')
+    // A grant other than the observe gear is still refused: a proposal is not a permission.
+    assert.equal(backend.buildProposal({ ...base, grant: 'rule:standing' }), null)
+    assert.equal(backend.buildProposal({ ...base, deltaId: '' }), null)
     // evidence is capped like a verdict row's
     const many = Array.from({ length: 30 }, (_, i) => ({ source: 'artifacts', id: `a-${i}`, at: i }))
-    assert.equal(backend.buildProposal({ ...base, action: 'artifact.edit', evidence: many }).evidence.length, backend.MAX_ITEMS_PER_SECTION)
+    assert.equal(backend.buildProposal({ ...base, evidence: many }).evidence.length, backend.MAX_ITEMS_PER_SECTION)
   })
-  await checkAsync('a judge naming a bogus action writes NO proposal (but the beat still records the verdict)', async () => {
+  check('a judge-named kind OUTSIDE PROPOSAL_KINDS falls back to the derived one (never discards the proposal)', () => {
+    // THE behavioural difference from the old `action` handling, pinned: the old
+    // world refused an out-of-set value and wrote nothing; `kind` may not.
+    const base = { at: clock.now, deltaId: 'abcdef0123456789', action: 'do it', evidence: [{ source: 'artifacts', id: 'a-1', at: 1 }] }
+    for (const kind of ['agent', 'todo', 'artifact']) {
+      assert.equal(backend.buildProposal({ ...base, kind }).kind, kind, `a judge-named in-set kind ${kind} must win`)
+    }
+    for (const kind of ['file.delete', 'ARTIFACT', '', 7, null, {}]) {
+      const row = backend.buildProposal({ ...base, kind })
+      assert.ok(row, `kind=${JSON.stringify(kind)} must NOT discard the proposal`)
+      assert.equal(row.kind, 'artifact', `kind=${JSON.stringify(kind)} must fall back to the derived label`)
+    }
+    // The derivation itself, independent of the judge: artifact row ⇒ artifact,
+    // conversation row ⇒ todo, nothing usable ⇒ '' (the caller then uses `todo`).
+    assert.equal(backend.proposalKindFor([{ source: 'artifacts', id: 'a-1', at: 1 }]), 'artifact')
+    assert.equal(backend.proposalKindFor([{ source: 'sessions', id: 's-1', at: 1 }]), 'todo')
+    assert.equal(backend.proposalKindFor([]), '')
+    assert.equal(backend.proposalKindFor(null), '')
+    assert.equal(backend.proposalKindFor([{ source: 'artifacts', id: '', at: 1 }]), '')
+    // A PADDED in-set label is trimmed and wins (same rule the old closed action
+    // list used: a model that pads a valid value still lands).
+    assert.equal(backend.buildProposal({ ...base, kind: ' todo ' }).kind, 'todo')
+    // Every label is in the closed set and the set is grouping-only: no action is
+    // refused because of it, and no grant is minted from it (a proposal is still
+    // authorized only by the dry run).
+    for (const kind of backend.PROPOSAL_KINDS) {
+      const row = backend.buildProposal({ ...base, kind })
+      assert.equal(row.grant, 'mode:observe', `${kind} must not mint an authority`)
+      assert.equal(row.target, 'artifact:a-1', `${kind} must not move the target`)
+    }
+  })
+  await checkAsync('a judge naming a free-text action is honoured verbatim (and never refused for its verb)', async () => {
     const { mod, root, bridge } = await mount(
       { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"action":"file.delete","message":"x","evidence":["a-bogus"],"why":"y"}' }) },
       { mode: 'observe' },
@@ -1584,17 +1689,21 @@ async function main() {
     await mod.tick(clock.now)
     appendArtifact(root, { id: 'a-bogus', title: 'B', updatedAt: clock.now + 1 })
     clock.now += 1_000
-    // The beat still happened and still sent nothing; only the PROPOSAL is refused.
     assert.equal((await mod.tick(clock.now)).status, 'would-dispatch')
-    assert.deepEqual(readProposalRows(root), [], 'an out-of-vocabulary action must write nothing')
+    // REPLACES "a judge naming a bogus action writes NO proposal": `file.delete`
+    // is a perfectly statable action now, so it is RECORDED. What still has to
+    // hold is that the pack executes nothing — the observe gear only used the
+    // judge port, and the row says what was asked for, verbatim.
+    const [row] = readProposalRows(root)
+    assert.equal(row.action, 'file.delete', 'a free-text action must be honoured verbatim — no verb allowlist')
     const would = readDecisions(root).filter((r) => r.verdict === 'would-dispatch')
     assert.equal(would.length, 1)
-    assert.equal('proposal' in would[0], false, 'a decision row must never point at a proposal that was not written')
-    assert.deepEqual(bridge.calls.map((c) => c.name), ['completeOnce'])
+    assert.equal(would[0].proposal, row.id, 'the decision row still cross-references the row that landed')
+    assert.deepEqual(bridge.calls.map((c) => c.name), ['completeOnce'], 'observe must never execute it')
   })
-  await checkAsync('a judge naming an accepted action is honoured verbatim (agent.produce ⇒ target main)', async () => {
+  await checkAsync('a judge naming a kind the pack does not know keeps the proposal, with the derived kind', async () => {
     const { mod, root } = await mount(
-      { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"action":"agent.produce","message":"x","evidence":["s-agent"],"why":"y"}' }) },
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"action":"do the thing","kind":"file.delete","message":"x","evidence":["s-agent"],"why":"y"}' }) },
       { mode: 'observe' },
     )
     clock.now += 1_000
@@ -1603,21 +1712,37 @@ async function main() {
     clock.now += 1_000
     assert.equal((await mod.tick(clock.now)).status, 'would-dispatch')
     const [row] = readProposalRows(root)
-    assert.equal(row.action, 'agent.produce')
-    assert.equal(row.target, 'main')
+    // REPLACES "a judge naming an accepted action is honoured verbatim
+    // (agent.produce ⇒ target main)". `agent.produce` no longer exists, and an
+    // action no longer implies a target — so the guarantee that assertion was
+    // really making (the judge's words reach the row, and the target still obeys
+    // the session/artifact/main rule) is proved on the new shape instead.
+    assert.equal(row.action, 'do the thing')
+    assert.equal(row.kind, 'todo', 'an out-of-set kind falls back to the derived label, it does not discard the row')
+    assert.equal(row.target, 'session:s-agent', 'the target comes from the cited row, not from the action')
   })
-
-  await checkAsync('a bogus action warns ONCE per distinct value (not once per beat)', async () => {
+  await checkAsync('an action that sanitises to nothing writes nothing and warns ONCE per offending value', async () => {
+    // REPLACES "a bogus action warns ONCE per distinct value": there are no bogus
+    // VERBS any more (the vocabulary is open), so the warn-once mechanism is
+    // re-pinned on the ONE refusal that is left — an action the pack cannot state
+    // as a non-empty line. The same guarantee (once per distinct value, not once
+    // per beat) is what is asserted.
     const fresh = await freshBackend() // its own `_warnedOnce` set
     const seen = []
     const realWarn = console.warn
     console.warn = (line) => seen.push(String(line))
     try {
       const base = { at: clock.now, deltaId: 'abcdef0123456789', target: 'artifact:a-1', evidence: [{ source: 'artifacts', id: 'a-1', at: 1 }] }
-      for (let i = 0; i < 3; i += 1) assert.equal(fresh.buildProposal({ ...base, action: 'file.delete' }), null)
-      assert.equal(seen.length, 1, `the same bogus action must warn once, got ${seen.length}: ${JSON.stringify(seen)}`)
-      assert.equal(fresh.buildProposal({ ...base, action: 'todo.delete' }), null)
-      assert.equal(seen.length, 2, 'a DIFFERENT bogus action is its own warning')
+      for (let i = 0; i < 3; i += 1) assert.equal(fresh.buildProposal({ ...base, action: 7 }), null)
+      assert.equal(seen.length, 1, `the same unstatable action must warn once, got ${seen.length}: ${JSON.stringify(seen)}`)
+      assert.match(seen[0], /not one non-empty line/, 'the warning must say WHY the row was dropped')
+      assert.equal(fresh.buildProposal({ ...base, action: 9 }), null)
+      assert.equal(seen.length, 2, 'a DIFFERENT offending value is its own warning')
+      // A perfectly ordinary free-text action warns ZERO times: the open
+      // vocabulary is not a linter.
+      assert.ok(fresh.buildProposal({ ...base, action: 'file.delete' }))
+      assert.ok(fresh.buildProposal({ ...base, action: 'rewrite the intro paragraph' }))
+      assert.equal(seen.length, 2, `a statable action must not warn (got ${seen.length})`)
     } finally {
       console.warn = realWarn
     }
@@ -1629,7 +1754,9 @@ async function main() {
     for (let i = 0; i < 205; i += 1) {
       assert.equal(
         backend.appendProposalRow(root, {
-          id: `p-${i}`, at: i, deltaId: `p-${i}`, action: 'todo.create', target: 'main',
+          // #228: the row shape gained `kind`; `action` is free text now. The
+          // retention guarantee (the very mechanism, newest-kept) is unchanged.
+          id: `p-${i}`, at: i, deltaId: `p-${i}`, action: 'follow up on the conversation', kind: 'todo', target: 'main',
           why: 'w', scope: 's', evidence: [], grant: 'mode:observe',
         }),
         true,
@@ -1683,11 +1810,213 @@ async function main() {
     assert.equal(report.proposals.count, 1)
     assert.deepEqual(report.proposals.newest, row, 'status.newest must be the row on disk')
     // Every pre-existing key survives (optionsContract / copy pin parts of this).
-    for (const key of ['ok', 'slug', 'dataRoot', 'seat', 'ticking', 'intervalMs', 'firstDelayMs', 'config', 'mode', 'lastCheckAt', 'lastDispatchAt', 'lastVerdict', 'lastDelta', 'checks', 'decisions', 'muted', 'seen']) {
-      assert.ok(key in report, `status lost the pre-#226 key ${key}`)
+    for (const key of ['ok', 'slug', 'dataRoot', 'seat', 'ticking', 'intervalMs', 'firstDelayMs', 'config', 'mode', 'lastCheckAt', 'lastDispatchAt', 'lastRunId', 'lastVerdict', 'lastDelta', 'checks', 'decisions', 'muted', 'proposals', 'seen']) {
+      assert.ok(key in report, `status lost the pre-#228 key ${key}`)
     }
     assert.deepEqual(Object.keys(report.config).sort(), ['intervalMs', 'quietHours', 'sources'])
     assert.equal(report.mode, 'observe')
+    // #228: an observe beat never dispatches, so there is no run to name.
+    assert.equal(report.lastRunId, '', 'observe must not claim a run id')
+  })
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // R. #228 — auto mode ACTS: the goal carries the intent, a stale intent is
+  //    refused before dispatch, and the run id lands on the record.
+  // ══════════════════════════════════════════════════════════════════════════
+
+  // ── R1. the goal contract: WHAT YOU MAY DO THIS RUN ──
+  await checkAsync('auto: the dispatched goal carries the exact action block (action / target / why)', async () => {
+    const { mod, root, bridge } = await mount({ agentRun: () => ({ ok: true, runId: 'run-1' }) })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-act', title: 'Quarterly deck', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+    const goal = bridge.calls[0].args.goal
+    // The block, its header and its three keys — byte-stable, so a reader can see
+    // exactly what the run was allowed to do without guessing from prose.
+    assert.ok(goal.includes('WHAT YOU MAY DO THIS RUN'), `the goal lost the action block:\n${goal}`)
+    const block = goal.slice(goal.indexOf('WHAT YOU MAY DO THIS RUN')).split('\n').slice(0, 4)
+    assert.deepEqual(block.map((line) => line.trimStart().split(':')[0].trim()), ['WHAT YOU MAY DO THIS RUN', 'action', 'target', 'why'])
+    // Every line is ONE line (a multi-line action would break the block's shape).
+    for (const line of block.slice(0, 4)) assert.equal(line.includes('\n'), false)
+    assert.ok(/\n  action: \S/.test(goal), 'the block must state a non-empty action')
+    assert.ok(/\n  target: artifact:a-act\n/.test(goal), 'the target must be the cited artifact, never a path')
+    // The plan it states is the same derivation the proposal row uses (same rows
+    // in ⇒ same sentence out), and every one of the three lines is non-empty.
+    const plan = backend.proposalPlanFor({ evidence: [{ source: 'artifacts', id: 'a-act', at: clock.now - 1_000 + 1 }] })
+    assert.ok(goal.includes(`  action: ${plan.action}`), 'the goal must state the action the pack derived')
+    assert.ok(goal.includes('  why:    the delta changed: sessions/artifacts=0/1'), `the goal must state the plan's one-line why:\n${goal}`)
+    // `buildGoal` is the builder being pinned — the block is not assembled in tick().
+    const built = backend.buildGoal('LOCAL DELTA', 'en', clock.now, plan)
+    assert.ok(built.includes(backend.goalActionBlock(plan)), 'buildGoal must render goalActionBlock(plan) verbatim')
+    assert.ok(built.length <= backend.MAX_GOAL_CHARS)
+    // #228: in `auto` nobody wrote the action (there is no judge in this gear), so
+    // the block must say the verb is a suggestion and the TARGET is the boundary.
+    // Without this the run reads a default sentence as a fixed task list, which is
+    // the opposite of what opening the vocabulary was for.
+    assert.ok(
+      built.includes('the action line is a suggestion: decide yourself what this delta actually needs, and stay on the target above'),
+      `the block must mark the action as a suggestion and the target as the boundary:\n${built}`,
+    )
+  })
+  check('buildGoal states the three #228 invariants verbatim and still carries the SILENT sentinel', () => {
+    const goal = pure.buildGoal('LOCAL DELTA\n- nothing', 'en', clock.now, pure.proposalPlanFor({ evidence: [] }))
+    // The three byte-stable product sentences (spec A2). A gate pins them so a
+    // prompt rewrite cannot quietly drop "an action without a message is half a
+    // beat" or the no-substitution rule.
+    assert.ok(goal.includes('If and only if the delta is worth interrupting: write the 1-3 sentence message AND carry out the action above, using whatever tools fit.'), 'rule 1 drifted')
+    assert.ok(goal.includes('You are not limited to a fixed list - do what the action says.'), 'the open-tools clause drifted')
+    assert.ok(goal.includes('If you carry out the action you MUST also write the message. SILENT means you did nothing at all: no message and no action.'), 'rule 2 drifted')
+    assert.ok(goal.includes('If the action cannot be carried out safely or the target no longer matches what the block describes, do nothing and reply SILENT - do not substitute a different action.'), 'rule 3 drifted')
+    // The run's silence detection still keys on the plain token.
+    assert.ok(goal.includes(pure.SILENT), 'the goal must still contain the SILENT sentinel')
+    assert.ok(/exactly SILENT/.test(goal), 'the reply contract must still say "exactly SILENT"')
+    // …and SILENT is tied to taking no ACTION, within one sentence of the word.
+    assert.ok(/SILENT[^.]{0,300}(no action|did nothing|nothing was done|nothing at all)/i.test(goal), 'SILENT must mean "no action either", not just "no reply"')
+  })
+  await checkAsync('observe: the judge prompt NEVER gains the action block (#228 changes auto only)', async () => {
+    const { mod, root, bridge } = await mount(
+      { completeOnce: () => ({ ok: true, text: '{"interrupt":true,"action":"do a thing","message":"x","evidence":["a-obs2"],"why":"y"}' }) },
+      { mode: 'observe' },
+    )
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-obs2', title: 'O', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'would-dispatch')
+    // The prompt STRING, not a call shape: observe is a single-shot completion
+    // with no chat surface, so an action block there would be an instruction
+    // nobody can carry out (and would leak the intent into a dry run).
+    const prompt = bridge.calls[0].args
+    const text = `${typeof prompt === 'string' ? prompt : JSON.stringify(prompt)}`
+    assert.equal(/WHAT YOU MAY DO|WHAT TO DO/i.test(text), false, 'the observe prompt gained the auto action block')
+    assert.equal(/goalActionBlock/.test(text), false)
+    // Nothing was dispatched at all, and no proposal row claims an execution.
+    assert.deepEqual(bridge.calls.map((c) => c.name), ['completeOnce'])
+    assert.equal(readProposalRows(root).length, 1, 'observe still RECORDS the action it would have taken')
+    assert.equal(readStateFile(root).lastRunId, '')
+  })
+
+  // ── R2. the stale refusal (#228) ──
+  check('targetStillExists: main always, ids by fresh rows, garbage refused', () => {
+    const facts = {
+      sessions: [{ id: 's-1', title: '', at: 1 }],
+      artifacts: [{ id: 'a-1', title: '', at: 1 }],
+    }
+    assert.equal(backend.targetStillExists('main', facts), true, 'the main conversation is not a file — it always exists')
+    assert.equal(backend.targetStillExists('artifact:a-1', facts), true)
+    assert.equal(backend.targetStillExists('session:s-1', facts), true)
+    assert.equal(backend.targetStillExists('artifact:a-gone', facts), false)
+    assert.equal(backend.targetStillExists('session:s-gone', facts), false, 'a session id is not looked up in the artifact rows')
+    assert.equal(backend.targetStillExists('artifact:s-1', facts), false, 'the source prefix decides which rows are searched')
+    assert.equal(backend.targetStillExists('path:/tmp/x', facts), false)
+    assert.equal(backend.targetStillExists('', facts), false)
+    assert.equal(backend.targetStillExists(null, null), false, 'missing facts must fail CLOSED')
+    assert.equal(backend.targetStillExists('main', null), true, 'main needs no facts at all')
+  })
+  await checkAsync('auto: a retried intent whose artifact vanished ⇒ `stale`, zero extra agentRun, watermarks still consumed', async () => {
+    let calls = 0
+    const { mod, root, bridge } = await mount({
+      agentRun: () => {
+        calls += 1
+        if (calls === 1) throw new Error('network is down')
+        return { ok: true, runId: 'run-2' }
+      },
+    })
+    clock.now += 1_000
+    await mod.tick(clock.now) // baseline
+    appendArtifact(root, { id: 'a-stale', title: 'Delete me', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatch-failed', 'the first attempt must fail so a retry is queued')
+    // The queued intent is on disk (so the retry re-verifies what was judged).
+    const queued = readStateFile(root).pendingDispatch
+    assert.equal(queued.attempted, false, 'a failed attempt must be recorded as NOT sent (otherwise the retry is a false duplicate)')
+    assert.equal(queued.target, 'artifact:a-stale')
+    // …and now the artifact is deleted, exactly as a user emptying a folder would.
+    writeFileSync(join(root, 'artifacts', 'index.json'), JSON.stringify({ version: 1, items: [] }))
+    clock.now += 1_000
+    const res = await mod.tick(clock.now)
+    assert.equal(res.status, 'stale', `retry status ${res.status}`)
+    assert.equal(calls, 1, 'a stale intent must NOT spend a second agentRun')
+    // The decision row: new verdict, same delta identity, a reason, and NO run id.
+    const last = readDecisions(root).slice(-1)[0]
+    assert.equal(last.verdict, 'stale')
+    assert.equal(last.decidedBy, 'rule:stale')
+    assert.equal(last.deltaId, queued.id, 'the stale row keeps the deltaId of the intent it refused')
+    assert.ok(/a-stale/.test(last.why), `the row must name the target: ${last.why}`)
+    assert.equal('runId' in last, false, 'nothing ran, so nothing may be recorded as running')
+    const state = readStateFile(root)
+    assert.equal(state.lastVerdict, 'stale')
+    // Never advanced: nothing was dispatched.
+    assert.equal(state.lastDispatchId, '', 'a stale refusal must not advance lastDispatchId')
+    assert.equal(state.lastRunId, '', 'a stale refusal must not advance lastRunId')
+    // Cleared: the next beat starts from a clean slate (the failed attempt must
+    // not leave an intent that every later beat re-checks forever).
+    assert.deepEqual(state.pendingDispatch, { id: '', at: 0 }, 'the queued intent must be cleared')
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'silent-no-delta')
+    assert.equal(calls, 1)
+  })
+  await checkAsync('auto: the dispatch-time facts read is a NEW read (the test hook) and production reads readFacts', async () => {
+    const { mod, root } = await mount({ agentRun: () => ({ ok: true, runId: 'run-hook' }) })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-hook', title: 'Hook', updatedAt: clock.now + 1 })
+    // The hook exists and is narrow: it only replaces the DISPATCH-time read, so
+    // a gate can make the target vanish between the start-of-beat read and the
+    // dispatch without racing anything. (The retry path above proves the same
+    // behaviour end-to-end without the hook; this proves the hook itself.)
+    assert.equal(typeof mod.__setFactsReaderForTest, 'function')
+    // With the hook returning no artifacts the target is gone at dispatch time.
+    mod.__setFactsReaderForTest(() => ({ sessions: [], artifacts: [] }))
+    try {
+      clock.now += 1_000
+      assert.equal((await mod.tick(clock.now)).status, 'stale', 'the hook must be the dispatch-time reader')
+      assert.equal(readStateFile(root).lastDispatchId, '', 'still not advanced')
+    } finally {
+      mod.__setFactsReaderForTest(null)
+    }
+    // Clearing it restores production behaviour byte-for-byte: the same delta
+    // (watermarks were consumed by the stale beat) needs a new row to dispatch.
+    appendArtifact(root, { id: 'a-hook-2', title: 'Hook 2', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched', 'clearing the hook must restore the real readFacts')
+    // No hook ⇒ the dispatch-time read is readFacts, byte for byte.
+    assert.deepEqual(mod.dispatchFactsFor(root), mod.readFacts(root), 'unset hook ⇒ dispatchFactsFor IS readFacts')
+  })
+
+  // ── R3. the run id round-trip (#228) ──
+  await checkAsync('the dispatched row records the run id agentRun returned, and state/status report it', async () => {
+    const { mod, root, bridge } = await mount({ agentRun: () => ({ ok: true, runId: 'run-xyz' }) })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-run', title: 'Run', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+    const dispatched = readDecisions(root).filter((r) => r.verdict === 'dispatched')
+    assert.equal(dispatched.length, 1)
+    assert.equal(dispatched[0].runId, 'run-xyz', 'the dispatched row must carry the run id — it is the join key')
+    const state = readStateFile(root)
+    assert.equal(state.lastRunId, 'run-xyz', 'state.json must remember it alongside lastDispatchId')
+    assert.equal(state.lastDispatchId, dispatched[0].deltaId, 'the delta identity is unchanged')
+    assert.equal(bridge.tools.get('status')().lastRunId, 'run-xyz', 'status must report it')
+  })
+  await checkAsync('a host that echoes no runId degrades to an ABSENT key (never an empty string)', async () => {
+    const { mod, root } = await mount({ agentRun: () => ({ ok: true }) })
+    clock.now += 1_000
+    await mod.tick(clock.now)
+    appendArtifact(root, { id: 'a-norun', title: 'No run', updatedAt: clock.now + 1 })
+    clock.now += 1_000
+    assert.equal((await mod.tick(clock.now)).status, 'dispatched')
+    const row = readDecisions(root).filter((r) => r.verdict === 'dispatched').slice(-1)[0]
+    // decisionEntry's own convention: only non-empty optional values are written.
+    assert.equal('runId' in row, false, 'a missing run id must not appear as ""')
+    assert.equal(readStateFile(root).lastRunId, '', 'state still normalises to the empty string')
+    // And the row's other keys are untouched by the new one.
+    for (const [key, value] of Object.entries(row)) {
+      if (typeof value === 'string') assert.notEqual(value, '', `the dispatched row has an empty "${key}"`)
+    }
   })
 }
 

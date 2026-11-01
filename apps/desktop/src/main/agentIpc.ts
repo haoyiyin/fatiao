@@ -330,7 +330,7 @@ export function registerAgentIpc(
     attended?: boolean,
     /** #183 — hide this run's triggering user turn (see RunAgentGoalOpts). */
     hiddenUserTurn?: boolean,
-  ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
+  ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string }> {
     // Self-heal ghost sessions: callers that hold a stale sessionId (e.g. the
     // connect-qq plugin cache after the user deleted the session) must not run
     // invisibly into the legacy workspace. If the id is tombstoned (deleted),
@@ -761,8 +761,13 @@ export function registerAgentIpc(
                 emit,
               })
             }
+            // wave3 #228 B2: the SUCCESS result echoes the live run id (`agentRun`'s
+            // host service hands it back to the pack, which records it on the
+            // `dispatched` decision row — proposal → row → this run's audit rows is
+            // one join). Only on success: a failed/aborted run has nothing to join,
+            // and the queued path ({ok:true, queued:true}) has no run id yet.
             return result.ok
-              ? { ok: true, value: result }
+              ? { ok: true, value: result, runId: handle.runId }
               : { ok: false, message: result.message, ...(result.fatiaoCode ? { fatiaoCode: result.fatiaoCode } : {}) }
           } finally {
             // Subagent drain is pack-owned: each pack extension cancels +
@@ -814,7 +819,7 @@ export function registerAgentIpc(
             return { ok: false, message: result.message || 'cancelled' }
           }
           return result.ok
-            ? { ok: true, value: result }
+            ? { ok: true, value: result, runId: handle.runId }
             : { ok: false, message: result.message || 'failed', value: result }
         }),
       )
@@ -900,9 +905,19 @@ export function registerAgentIpc(
     attended?: boolean,
     /** #183 — hide this run's triggering user turn; queued with the item. */
     hiddenUserTurn?: boolean,
-  ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; queued?: boolean }> {
+  ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string; queued?: boolean }> {
     skipDrain.delete(sessionId)
-    const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
+    // The queued path deliberately has NO run id at hand-off time: `pending`
+    // resolves when the drain loop actually runs the item, so whatever run id
+    // comes back rides on executeGoal's own result (see tryDrainQueue). This
+    // declared shape therefore leaves `runId` optional and never invents one.
+    const enqueueAwait = (): Promise<{
+      ok: boolean
+      message?: string
+      value?: unknown
+      fatiaoCode?: string
+      runId?: string
+    }> =>
       new Promise((resolve) => {
         const enqResult = runRegistry.enqueue(sessionId, {
           goal: goalStr,

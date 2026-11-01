@@ -1,7 +1,7 @@
 ---
 name: 主动消息 Proactive
-description: 按设置页的间隔（默认每小时）看一眼本地发生了什么（会话 / 产物），只有真的值得打扰时才在主会话写一条 1-3 句的消息；没有变化就完全静默、零模型调用；也可以切到「只记录不打扰」模式，照常判定但一个字都不发。 / Looks at local activity on the configured interval (hourly by default) — conversations and artifacts — and only writes a 1-3 sentence message into the main conversation when it genuinely deserves to interrupt; no change means total silence and zero model calls, and an observe gear lets it judge as usual while sending nothing at all.
-version: 1.3.0
+description: 按设置页的间隔（默认每小时）看一眼本地发生了什么（会话 / 产物），只有真的值得打扰时才在主会话写一条 1-3 句的消息并顺手把该做的事做掉；没有变化就完全静默、零模型调用；也可以切到「只记录不打扰」模式，照常判定但一个字都不发、一件事都不做。 / Looks at local activity on the configured interval (hourly by default) — conversations and artifacts — and, only when it genuinely deserves to interrupt, writes a 1-3 sentence message into the main conversation and carries out the action that goes with it; no change means total silence and zero model calls, and an observe gear judges as usual while sending and doing nothing at all.
+version: 1.4.0
 ---
 
 ## 主动消息 Proactive
@@ -49,10 +49,10 @@ The config is read through the host service `getPluginConfig` at the **top of ev
 `mode` 只管**判定值得打扰之后**做什么，判定本身完全一样；默认 `auto`，老用户升级后行为一点不变。一个解析不出来的 `mode` 值一律回落到 `auto`——配置读坏绝不能把包变成哑巴。
 `mode` only decides what happens **after** a beat is judged worth interrupting; the judgement itself is identical. It defaults to `auto`, so an upgraded install behaves exactly as before. An unparseable `mode` value falls back to `auto` — a broken config must never silence the pack.
 
-- `auto`（默认）：判定值得打扰 ⇒ 恰好一次 `agentRun`，在主会话里发一条 1-3 句的消息。
-  `auto` (default): a worthwhile beat ⇒ exactly one `agentRun` that writes one 1-3 sentence message into the main conversation.
-- `observe`（只记录不打扰）：照常判定，但**一个字都不发**，一次 `agentRun` 都不会发生（判定走 `completeOnce`，它没有聊天面，什么都漏不出去）。三种结局：
-  `observe` (record only, stay silent): judge as usual but send **nothing at all** — not one `agentRun` happens (the judgement goes through `completeOnce`, which has no chat surface, so nothing can leak). Three outcomes:
+- `auto`（默认）：判定值得打扰 ⇒ 恰好一次 `agentRun`，在主会话里发一条 1-3 句的消息**并把该做的动作做掉**（#228）。goal 里带一块 `WHAT YOU MAY DO THIS RUN`（`action` / `target` / `why`），那一句 `action` 是**自由文本**——判定者想到什么就写什么，包不拿词表卡它，运行时用顺手的工具去做；**动作和消息是一体两面**：只发消息不做动作、或只做动作不发消息，都只算半拍。`SILENT` 现在的含义是**两样都没发生**：没有消息，也没有动作。目标不存在了（例如产物在排队重试期间被删）就什么都不做、回 `SILENT`，**绝不换一件事做**。
+  `auto` (default): a worthwhile beat ⇒ exactly one `agentRun` that writes one 1-3 sentence message into the main conversation **and carries out the action that goes with it** (#228). The goal carries a `WHAT YOU MAY DO THIS RUN` block (`action` / `target` / `why`); that `action` is **free text** — the judge writes what it means, the pack never checks it against a list, and the run uses whatever tools fit. **The action and the message are two halves of one beat**: a message without the action, or an action without the message, is only half a beat. `SILENT` now means **neither happened**: no message and no action. If the target no longer exists (say the artifact was deleted while the dispatch was queued), do nothing and reply `SILENT` — **never substitute a different action**.
+- `observe`（只记录不打扰）：照常判定，但**一个字都不发、一件事都不做**，一次 `agentRun` 都不会发生（判定走 `completeOnce`，它没有聊天面，什么都漏不出去；判定提示词里**没有**那块 `WHAT YOU MAY DO`，因为它执行不了任何东西）。三种结局：
+  `observe` (record only, stay silent): judge as usual but send **nothing at all and do nothing at all** — not one `agentRun` happens (the judgement goes through `completeOnce`, which has no chat surface, so nothing can leak; its prompt has **no** `WHAT YOU MAY DO` block, because it cannot carry anything out). Three outcomes:
 
 | 判定结果 Judgement | verdict | 落到日志里的东西 What lands in the log |
 |---|---|---|
@@ -74,48 +74,50 @@ The judge's reply must be **strict JSON** — no prose, no code fence:
 {"interrupt": true, "action": "<one of todo.create / artifact.rename / agent.produce / artifact.edit, or empty>", "message": "<1-3 sentences, or empty>", "evidence": ["<session|artifact id>"], "why": "<one line>"}
 ```
 
-### 提案 Proposals（只记录，不执行）Proposals (recorded, never executed)
+### 提案 Proposals（记录它想做什么；`auto` 真的去做）Proposals (the record of what it means to do; `auto` actually does it)
 
-`observe` 模式下一次 `would-dispatch` 不只记下「本来会说什么」，还记下「本来会**做什么**」：同一拍往 `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl` 追加一行。
-An `observe`-mode `would-dispatch` beat records not only what it *would have said* but what it *would have **done***: the same beat appends one row to `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl`.
+一次 `would-dispatch` 的 `observe` 拍不只记下「本来会说什么」，还记下「本来会**做什么**」：同一拍往 `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl` 追加一行。`auto` 拍用**同一套推导**得到同一形状的意图，把它交给运行（见上面的 `WHAT YOU MAY DO THIS RUN`），并把运行返回的 `runId` 记在 `dispatched` 判决行上——于是 `proposals.jsonl` → `decisions.jsonl`（`runId`）→ `approvals.jsonl`（`runId` + `callerSlug`）是一条一次就能连起来的链，不需要第四个文件。
+An `observe`-mode `would-dispatch` beat records not only what it *would have said* but what it *would have **done***: the same beat appends one row to `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl`. An `auto` beat derives the same intent from the same rows, hands it to the run (see `WHAT YOU MAY DO THIS RUN` above) and records the run id the host echoed on the `dispatched` decision row — so `proposals.jsonl` → `decisions.jsonl` (`runId`) → `approvals.jsonl` (`runId` + `callerSlug`) is one join across three files that already existed, with no fourth file.
 
-**提案是记录，不是授权**：这一行只说明它想做什么，**什么都不会被执行**——没有新的宿主服务、没有权限变更、没有任何 `agentRun`。真正要把它变成可执行权限是 `#228` 的事；这一波里唯一的授权值是 `mode:observe`（用户打开干跑，授权的是「写这条记录」本身，仅此而已）。
-**A proposal is a record, not a permission**: the row says what it *would* do and **nothing is executed** — no new host service, no permission change, no `agentRun`. Turning it into real authority is `#228`'s job; the only grant value in this wave is `mode:observe` (the user turning the dry run on authorizes *writing the record*, nothing more).
+**提案依然是记录，不是授权**（#228 的三条用户决定是终局）：`action` 是**自由文本**，判定者写什么就是什么，包不拿动词表卡它；`kind` 是**封闭的分组标签**，只用来归类，**不是权限**。这一波没有加任何权限表 / 授权语法 / 审批界面，`approvals: 'skip'` 一点没变（用户选的，风险他接受）。唯一的授权值仍然是 `mode:observe`（用户打开干跑，授权的是「写这条记录」本身）。`observe` 拍**什么都不执行**：没有新宿主服务、没有权限变更、没有 `agentRun`。
+**A proposal is still a record, not a permission** (#228's three user decisions are final): `action` is **free text** — the judge writes what it means and the pack never checks it against a verb list — and `kind` is a **closed grouping label**: grouping only, **not a permission**. This wave adds no policy table, no authority grammar and no approval UI, and `approvals: 'skip'` is untouched (the user picked it and accepts the risk). The only grant value is still `mode:observe` (the user turning the dry run on authorizes *writing the record*). An `observe` beat executes **nothing**: no new host service, no permission change, no `agentRun`.
 
 一行一个 JSON 对象（append-only，`appendFileSync` 包在 try/catch 里，写失败只 `console.warn`、永不阻塞一拍；只留最近 **200** 行，与 `decisions.jsonl` 用同一套 trim-to-newest 机制）：
 One JSON object per line (append-only, `appendFileSync` inside try/catch, a failed write is a `console.warn` and never blocks a beat; only the newest **200** rows are kept — the same trim-to-newest mechanism as `decisions.jsonl`):
 
 ```json
-{"id":"<deltaId>","at":1740000000000,"deltaId":"a1b2c3d4e5f60718","action":"todo.create","target":"session:<id>","why":"<one line>","scope":"<one line>","evidence":[{"source":"session","id":"<id>","at":1740000000000}],"grant":"mode:observe"}
+{"id":"<deltaId>","at":1740000000000,"deltaId":"a1b2c3d4e5f60718","action":"rename the Q3 sheet to something clearer","kind":"artifact","target":"artifact:<id>","why":"<one line>","scope":"<one line>","evidence":[{"source":"artifacts","id":"<id>","at":1740000000000}],"grant":"mode:observe"}
 ```
 
 - `id` 就是这一拍已有的内容寻址 `deltaId`（sha256 前 16 位）——一个增量一条提案，**不另造第二个 id**；同一个 `deltaId` 的重复拍不会写第二条。
   `id` IS the beat's existing content-addressed `deltaId` (first 16 hex chars of the sha256) — one proposal per delta, **no second id is invented**; a replayed beat with the same `deltaId` writes no second row.
-- `action` 是**封闭词表**（`backend.js` 导出的 `PROPOSAL_ACTIONS`，`docsContract.selfcheck.mjs` 逐值与下表比对，加第五个值而不改文档就红）：
-  `action` is a **closed vocabulary** (`PROPOSAL_ACTIONS`, exported by `backend.js`; `docsContract.selfcheck.mjs` compares it value by value with the table below, so a fifth value without a doc change goes red):
+- `action` 是**自由文本**（#228 用户决定，终局）：一行、非空、`≤ MAX_ACTION_CHARS`（120），清洗规则与 `scope` 完全一样（折叠空白、去掉控制字符、超长截断）。**没有动词词表**——一句话就是一句话。唯一写不进去的是「清洗完什么都不剩」的值：那这一拍**什么都不写**，并在日志里 `warn` 一次（每个坏值一次，不是每拍一次）。
+  `action` is **free text** (#228 user decision, final): one line, non-empty, `≤ MAX_ACTION_CHARS` (120), sanitised exactly like `scope` (whitespace collapsed, control characters stripped, overlong truncated). **There is no verb list** — a sentence is a sentence. The only value that cannot be recorded is one that sanitises to nothing: that beat writes **nothing** and `warn`s once (once per offending value, not once per beat).
+- `kind` 是**唯一剩下的封闭词表**，而且只是**分组**（`backend.js` 导出的 `PROPOSAL_KINDS`，`docsContract.selfcheck.mjs` 逐值与下表比对，加第四个而不改文档就红）。判定者**可以**在自己的 JSON 里点名它：在集合内就用它的，在集合外**回落到按证据行推导的那个**——**绝不因此丢掉整条提案**（旧行为是「词表外就什么都不写」，那个行为只属于 `action`，`kind` 明令禁止重演）：
 
-| 动作 Action | 含义 Meaning |
+  `kind` is the **one closed list left**, and it is **grouping only** (`PROPOSAL_KINDS`, exported by `backend.js`; `docsContract.selfcheck.mjs` compares it value by value with the table below, so a fourth value without a doc change goes red). The judge **may** name it in its JSON: in-set ⇒ that label wins, out-of-set ⇒ it **falls back to the label derived from the evidence rows** — and it **never discards the proposal** (the old "out of vocabulary ⇒ write nothing" behaviour belonged to `action`; `kind` is explicitly forbidden from repeating it):
+
+| 分组 Kind | 含义 Meaning |
 |---|---|
-| `todo.create` | 写一条 todo 行 / write a todo row |
-| `artifact.rename` | 整理 / 重命名一个产物 / tidy or rename an artifact |
-| `agent.produce` | 起一次产出产物的 agent 运行 / start an agent run that produces an artifact |
-| `artifact.edit` | 编辑一个产物的内容 / edit an artifact's content |
+| `todo` | 一个对话里冒出了要跟进的事 / a conversation turned into something to follow up |
+| `artifact` | 一个文档 / 产物的内容值得整理 / a document or artifact gained content worth tidying |
+| `agent` | 值得起一次产出东西的运行 / a run that produces something is warranted |
 
-  词表外的动词（例如 `file.delete`）**什么都不会写**，只在日志里 `warn` 一次（每个坏值一次，不是每拍一次）。自由动词会让这个日志没法查询。
-  A verb outside the vocabulary (say `file.delete`) writes **nothing** and only `warn`s once (once per offending value, not once per beat). A free-form verb would make the log unqueryable.
+  推导规则和 `#226` 的 `proposalActionFor` 一模一样，只是标签换了：产物行 ⇒ `artifact`，会话行 ⇒ `todo`；`agent` 从不自动推导（包分不出「这个对话想要一次产出运行」和「想要一条 todo」），只能由判定者点名。什么都没点名、也没有可用证据行时用 `todo`——一个值得打扰的拍子必须说得出它要做什么，否则那块 `WHAT YOU MAY DO` 就是空的。
+  The derivation is exactly what `#226`'s `proposalActionFor` did, only the labels changed: an artifact row ⇒ `artifact`, a conversation row ⇒ `todo`. `agent` is never derived (the pack cannot tell "this conversation wants a producer run" from "it wants a todo"); only the judge can name it. With no named kind and no usable evidence row the label is `todo` — a beat that decided to act must be able to say what it will do, or the `WHAT YOU MAY DO` block would be empty.
 
-  动作是谁定的：判定者（`completeOnce`）**可以**在自己的 JSON 里给出 `action`（可选）——它必须是上表之一，否则这一拍**不写提案**（不猜、不改写成另一个动词）。判定者没给时，包按**判定者点名的行的类型**推一个固定的：产物行 ⇒ `artifact.edit`，会话行 ⇒ `todo.create`（`agent.produce` / `artifact.rename` 留给 `#228` 的显式动作）。`agent.produce` 的 `target` 永远是 `main`，其余动作指向点名的那一行。
-  Who picks the action: the judge (`completeOnce`) **may** put `action` in its JSON (optional) — it must be one of the table above, otherwise that beat writes **no** proposal (no guessing, no silent rewrite onto a different verb). When the judge names none, the pack derives a fixed one from the **kind of row the judge cited**: an artifact row ⇒ `artifact.edit`, a conversation row ⇒ `todo.create` (`agent.produce` / `artifact.rename` wait for `#228`'s explicit action). `agent.produce` always targets `main`; every other action names the cited row.
-- `target` 只有三种形态：`session:<会话 id>` / `artifact:<产物 id>` / `main`（`agent.produce` 用）。**永远不是路径**——和 `#223` 的静音 key 同一条规则：增量事实里本来就不带路径，所以记录里出现路径就只是一个包圆不回来的断言。
-  `target` has exactly three forms: `session:<sessionId>` / `artifact:<artifactId>` / `main` (for `agent.produce`). **Never a path** — the same rule as #223's mute keys: the delta facts carry no path at all, so a path in the record would be a claim the pack cannot back.
+- `target` 只有三种形态：`session:<会话 id>` / `artifact:<产物 id>` / `main`。**永远不是路径**——和 `#223` 的静音 key 同一条规则：增量事实里本来就不带路径，所以记录里出现路径就只是一个包圆不回来的断言。词表打开之后，**动词不再蕴含 target**（`agent.produce` 之类没了），target 一律由**证据行**推导（`proposalTargetFor`：会话行 ⇒ `session:<id>`，产物行 ⇒ `artifact:<id>`），没有可用证据行时回落到 `main`——这样一条提案**永远能被记下来**，包不会因为推不出 target 就闭嘴。
+  `target` has exactly three forms: `session:<sessionId>` / `artifact:<artifactId>` / `main`. **Never a path** — the same rule as #223's mute keys: the delta facts carry no path at all, so a path in the record would be a claim the pack cannot back. With the vocabulary open, **an action no longer implies a target** (`agent.produce` and friends are gone), so the target is always derived from the **evidence rows** (`proposalTargetFor`: a session row ⇒ `session:<id>`, an artifact row ⇒ `artifact:<id>`), falling back to `main` when there is no usable row — so a proposal can **always be recorded**, and the pack never goes quiet merely because it could not infer a target.
 - `why` 一行，≤ `MAX_WHY_CHARS`；`scope` 一行声明它声称的影响面，≤ `MAX_SCOPE_CHARS`（120）；`evidence` 与判决行同一批 `deltaEvidence()` 行（`{source, id, at}`，最多 `MAX_ITEMS_PER_SECTION` 条）。
   `why` is one line, ≤ `MAX_WHY_CHARS`; `scope` is one line stating the claimed blast radius, ≤ `MAX_SCOPE_CHARS` (120); `evidence` is the same `deltaEvidence()` rows a verdict row carries (`{source, id, at}`, capped at `MAX_ITEMS_PER_SECTION` rows).
 - 写入顺序是固定的：(a) 先写提案行，(b) 再写 `would-dispatch` 判决行并在 `proposal` 字段里带上**同一个 id**（两份日志互相引用），(c) 仍然**一个字都不发**。没写进盘的提案不会被引用——`proposal` 字段只在真的写成功时出现，两份日志不会互相指向不存在的东西。
   The write order is fixed: (a) the proposal row first, (b) then the `would-dispatch` decision row carrying the **same id** in its `proposal` field (the two logs cross-reference each other), (c) still **not one byte is sent**. A proposal that did not land is never referenced — `proposal` only appears when the write actually succeeded, so the two logs can never point at something that does not exist.
-- `auto` 模式**不写提案**：它照常说话，不提议。改变 `auto` 是 `#228` 的事，而且对每个现存用户都会是静默的行为变更。
-  `auto` mode writes **no** proposal: it speaks, it does not propose. Changing `auto` is `#228`'s job and would be a silent behaviour change for every existing user.
-- `status` 报 `proposals: {count, newest}`（`newest` 是最后一行，没有就是 `null`），所以「它本来会做什么」也有答案。
-  `status` reports `proposals: {count, newest}` (`newest` is the last row, `null` when there is none), so "what would it have done" has an answer too.
+- **`auto` 拍不写提案行**：它直接做。它把同一套推导出来的意图交给运行，把 `runId` 记在 `dispatched` 行上，然后结束。所以「它到底做了什么」的答案在 `decisions.jsonl`（`dispatched` + `runId`）和该次运行自己的 `approvals.jsonl` 行里，不需要一份平行的提案记录。
+  **An `auto` beat writes no proposal row**: it acts. It hands the same derived intent to the run, records the `runId` on the `dispatched` row and returns — so "what did it actually do" is answered by `decisions.jsonl` (`dispatched` + `runId`) plus that run's own `approvals.jsonl` rows, with no parallel proposal record to keep in sync.
+- **`stale`：过期意图一律拒绝**（#228）。`pendingDispatch` + 6 小时去重窗口意味着一个增量可能在判定几个小时后才真正投递（投递失败下一拍重试）。所以**投递前**要用**重新读一遍**的本地事实核对意图的 `target` 还在不在：`artifact:<id>` 必须仍在产物行里、`session:<id>` 必须仍在会话行里、`main` 永远有效。不在了就记一行 `verdict:'stale'`（保留 `deltaId`）、**一次 `agentRun` 都不发**、**不**推进 `lastDispatchId` / `lastRunId`，并清掉 `pendingDispatch`，下一拍从干净状态重新判定。留在队列里的意图连同它的动作和 target 一起写在 `pendingDispatch` 里，所以「重试」核对的是**当初判定的那件事**，不是重试时凑巧看到的东西。
+  **`stale`: a stale intent is always refused** (#228). `pendingDispatch` plus the 6-hour dedupe window mean a delta can be dispatched hours after it was judged (a failed dispatch retries next beat). So **before dispatching**, the pack re-reads the local facts and checks the intent's `target` still exists: `artifact:<id>` must still be in the artifact rows, `session:<id>` must still be in the session rows, and `main` is always valid. If it is gone the beat records `verdict:'stale'` (keeping the `deltaId`), makes **zero `agentRun` calls**, does **not** advance `lastDispatchId` / `lastRunId`, and clears `pendingDispatch` so the next beat starts from a clean slate. The queued intent — action, target and all — is written into `pendingDispatch`, so the retry re-verifies **what was judged**, not whatever it happens to see at retry time.
+- `status` 报 `proposals: {count, newest}`（`newest` 是最后一行，没有就是 `null`）和 `lastRunId`（上一次被接受的投递返回的运行 id，没有就是 `''`），所以「它本来会做什么」和「它上一次真的做了什么」都有答案。
+  `status` reports `proposals: {count, newest}` (`newest` is the last row, `null` when there is none) and `lastRunId` (the run id the last accepted dispatch returned, `''` when there is none), so "what would it have done" and "what did it actually do last time" both have an answer.
 
 ### 静音一个对象 Muting one subject
 
@@ -171,8 +173,8 @@ Each tick reads local facts only — `sessions/index.json`, `artifacts/index.jso
 
 ### 判定 Verdicts
 
-`decisions.jsonl` 里每一行的 `verdict` 只可能是下面 11 个值之一（`backend.js` 导出的 `VERDICTS` 就是这张表，`docsContract.selfcheck.mjs` 逐值比对，删一个就红）。
-The `verdict` on every `decisions.jsonl` row is exactly one of these 11 values (`VERDICTS`, exported by `backend.js`, is this very list — `docsContract.selfcheck.mjs` compares them value by value, deleting one goes red).
+`decisions.jsonl` 里每一行的 `verdict` 只可能是下面 12 个值之一（`backend.js` 导出的 `VERDICTS` 就是这张表，`docsContract.selfcheck.mjs` 逐值比对，删一个就红）。
+The `verdict` on every `decisions.jsonl` row is exactly one of these 12 values (`VERDICTS`, exported by `backend.js`, is this very list — `docsContract.selfcheck.mjs` compares them value by value, deleting one goes red).
 
 - `baseline` — 首次运行：只取水位，不打扰 / first ever beat: take the watermarks, stay silent
 - `silent-no-delta` — 没有新行：零 host 调用 / nothing new: zero host calls
@@ -184,12 +186,13 @@ The `verdict` on every `decisions.jsonl` row is exactly one of these 11 values (
 - `duplicate` — 这个增量最近已经投递过 / this exact delta was already dispatched recently
 - `dispatch-failed` — 宿主拒绝或抛错 / the host rejected it or threw
 - `busy` — 上一拍还没跑完 / a beat was already running
+- `stale` — auto：排队重试期间意图的 target 已经不存在了，拒绝执行 / auto: the intent's target no longer exists when the retry re-reads the facts, so it is refused
 - `error` — 真的没预料到的错 / truly unexpected
 
 ### 每次判决都有归因 Every verdict is attributed
 
-每次 tick 都在 `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl` 追加一行：`{at, verdict, delta, decidedBy, model?}`。`verdict` 就是 tick 返回的那个状态（见上面那张 11 值表）；`delta` 是两类增量条数串（`sessions/artifacts=1/0`）；`decidedBy` 零模型调用路径为 `rule:baseline` / `rule:no-delta` / `rule:quiet-hours` / `rule:busy`，真调了模型是 `model:<provider>/<modelId>`（拿不到就 `model:unknown`）。**只要这一拍真的判定过一个增量**，行里还会带上 `evidence: [{source, id, at}]`（最多 `MAX_ITEMS_PER_SECTION` 条，就是被判的那几行），非 `dispatched` 的模型判定再带一句 `why`；observe 模式下「本来会发什么」在 `wouldSay`。文件只留最近 **200** 行，写失败只 `console.warn`，永不影响 tick。`state.json` 的 `decisions` 是累计写入条数，`status` 工具报它。
-Every tick appends one row to `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl`: `{at, verdict, delta, decidedBy, model?}`. `verdict` is the tick's own status (the 11-value table above); `delta` is the per-source count string (`sessions/artifacts=1/0`); `decidedBy` is `rule:baseline` / `rule:no-delta` / `rule:quiet-hours` / `rule:busy` on the zero-model paths and `model:<provider>/<modelId>` on a real model call (`model:unknown` when unresolvable). **Whenever the beat actually judged a delta**, the row also carries `evidence: [{source, id, at}]` (capped at `MAX_ITEMS_PER_SECTION` — the very rows that were judged) and every non-`dispatched` model verdict carries a one-line `why`; in observe mode "what it would have sent" is in `wouldSay`. The file keeps only the newest **200** rows, a failed write is a `console.warn` and never affects the tick, and `state.json`'s `decisions` (total rows written) is reported by the `status` tool.
+每次 tick 都在 `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl` 追加一行：`{at, verdict, delta, decidedBy, model?}`。`verdict` 就是 tick 返回的那个状态（见上面那张 12 值表）；`delta` 是两类增量条数串（`sessions/artifacts=1/0`）；`decidedBy` 零模型调用路径为 `rule:baseline` / `rule:no-delta` / `rule:quiet-hours` / `rule:busy` / `rule:stale`，真调了模型是 `model:<provider>/<modelId>`（拿不到就 `model:unknown`）。**只要这一拍真的判定过一个增量**，行里还会带上 `evidence: [{source, id, at}]`（最多 `MAX_ITEMS_PER_SECTION` 条，就是被判的那几行），非 `dispatched` 的模型判定再带一句 `why`；observe 模式下「本来会发什么」在 `wouldSay`。`dispatched` 行带 `runId`（宿主回的话），这就是把提案 → 判决 → 审批记录连起来的那把钥匙。文件只留最近 **200** 行，写失败只 `console.warn`，永不影响 tick。`state.json` 的 `decisions` 是累计写入条数，`status` 工具报它。
+Every tick appends one row to `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl`: `{at, verdict, delta, decidedBy, model?}`. `verdict` is the tick's own status (the 12-value table above); `delta` is the per-source count string (`sessions/artifacts=1/0`); `decidedBy` is `rule:baseline` / `rule:no-delta` / `rule:quiet-hours` / `rule:busy` / `rule:stale` on the zero-model paths and `model:<provider>/<modelId>` on a real model call (`model:unknown` when unresolvable). **Whenever the beat actually judged a delta**, the row also carries `evidence: [{source, id, at}]` (capped at `MAX_ITEMS_PER_SECTION` — the very rows that were judged) and every non-`dispatched` model verdict carries a one-line `why`; in observe mode "what it would have sent" is in `wouldSay`. A `dispatched` row carries `runId` (whatever the host echoed) — that is the key that joins proposal → decision → approval records. The file keeps only the newest **200** rows, a failed write is a `console.warn` and never affects the tick, and `state.json`'s `decisions` (total rows written) is reported by the `status` tool.
 
 ### 永不抛 Never throws
 
@@ -198,8 +201,8 @@ Any failure (host throws / `ok:false` / corrupt state / unwritable dir) is a `co
 
 ### 排障 Troubleshooting
 
-`status` 工具（`tools.json` 里三个 native 工具之一，另外两个是 `mute` / `unmute`）返回：`ticking`、`intervalMs`、`lastCheckAt`、`lastDispatchAt`、`lastVerdict`（上面那 11 个值之一）、`lastDelta`（两类增量条数）、`muted`（当前静音的对象）、`proposals`（`{count, newest}`，提案日志的条数与最后一行）、`seen`（水位），以及 `config`（`{intervalMs, sources, quietHours}`）——再加上设置页上的 `mode`，够回答「为什么它这么安静」：没变化？勿扰时段？被静音了？还是 `observe` 模式下判定不值得打扰？
-The `status` tool (one of the three native tools in `tools.json`, the other two being `mute` / `unmute`) returns `ticking`, `intervalMs`, `lastCheckAt`, `lastDispatchAt`, `lastVerdict` (one of the 11 values above), `lastDelta` (per-source counts), `muted` (what is currently muted), `proposals` (`{count, newest}` — how many proposal rows and the last one), `seen` (the watermarks) and `config` (`{intervalMs, sources, quietHours}`) — plus `mode` from the settings page, which is enough to answer "why is it so quiet": nothing new? quiet hours? muted? or does `observe` mode judge it as not worth interrupting?
+`status` 工具（`tools.json` 里三个 native 工具之一，另外两个是 `mute` / `unmute`）返回：`ticking`、`intervalMs`、`lastCheckAt`、`lastDispatchAt`、`lastRunId`（上一次被接受的投递返回的运行 id，没有就是 `''`）、`lastVerdict`（上面那 12 个值之一）、`lastDelta`（两类增量条数）、`muted`（当前静音的对象）、`proposals`（`{count, newest}`，提案日志的条数与最后一行）、`seen`（水位），以及 `config`（`{intervalMs, sources, quietHours}`）——再加上设置页上的 `mode`，够回答「为什么它这么安静」：没变化？勿扰时段？被静音了？`observe` 模式下判定不值得打扰？还是意图过期被 `stale` 拒绝了？
+The `status` tool (one of the three native tools in `tools.json`, the other two being `mute` / `unmute`) returns `ticking`, `intervalMs`, `lastCheckAt`, `lastDispatchAt`, `lastRunId` (the run id the last accepted dispatch returned, `''` when there is none), `lastVerdict` (one of the 12 values above), `lastDelta` (per-source counts), `muted` (what is currently muted), `proposals` (`{count, newest}` — how many proposal rows and the last one), `seen` (the watermarks) and `config` (`{intervalMs, sources, quietHours}`) — plus `mode` from the settings page, which is enough to answer "why is it so quiet": nothing new? quiet hours? muted? did `observe` mode judge it as not worth interrupting? or was the intent refused as `stale`?
 
 ### 门 Gates
 

@@ -21,6 +21,26 @@
  * Tier-2 in-workspace write, the routine allowlist (long-task rules), the pack
  * self-config exemption and the circuit breaker.
  *
+ * wave3 #228 B1 — the audit row says WHO: a decision made under a run context
+ * with `callerSlug` lands that slug (and the run's `approvals` mode) on the
+ * `<dataRoot>/logs/approvals.jsonl` row, next to the pre-existing columns; a run
+ * with no registered context writes neither key (its mode is not knowable). The
+ * skip branch is untouched: still `allow:true, source:'yolo'`, still not
+ * attended.
+ * wave3 #228 B2 — `agentRun` echoes the run id: executeGoal's SUCCESS result
+ * carries `runId` (the live handle's) through submitGoal; the queued hand-off
+ * (`{ok:true, queued:true}`) carries NO runId, so the pack degrades to `''`.
+ *
+ * Negative controls (B1/B2, measured — "break X → assertion Y reds"):
+ *   - drop `...runAudit` from auditApprovalDecision ⇒ the three "row carries
+ *     callerSlug / mode / skip" assertions red (no key on disk at all).
+ *   - make approvalAuditContextForRun return `{approvals:'auto'}` for a run with
+ *     no context ⇒ "no context writes neither key" reds here AND
+ *     approvalAuditTrail.selfcheck's pinned key set reds (the reason the rule is
+ *     "no context ⇒ no keys").
+ *   - remove `runId: handle.runId` from a success return ⇒ both B2 shape reds;
+ *     add `runId` to the queued return ⇒ "queued path echoes NO runId" reds.
+ *
  * Run: node --import tsx apps/desktop/src/main/agent/toolApproval.selfcheck.mjs
  */
 import { mkdtempSync, mkdirSync, symlinkSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
@@ -268,6 +288,51 @@ check('跳过 writes one audit row per run', skipLogged)
     /\.\.\.\(hiddenUserTurn === true \? \{ hiddenUserTurn \} : \{\}\)/.test(ic))
   check('executeGoal writes attended onto the run context',
     /rememberRunContext\(sessionId, handle\.runId, \{[\s\S]{0,600}?attended/.test(ic))
+}
+
+// ── wave3 #228 B2 — `agentRun` echoes the run id ─────────────────────────────
+// The pack records the id on its `dispatched` decision row so
+// proposal → decision row → this run's audit rows is ONE join. Source-pinned for
+// the same reason as the block above: agentIpc.ts needs electron, so the gate
+// reads its text rather than booting the main process. The real behaviour is
+// exercised end-to-end by the proactive pack's own dispatch selfcheck.
+{
+  const read = (rel) => readFileSync(join(here, rel), 'utf8')
+  const ic = read('../agentIpc.ts')
+
+  check('B2: executeGoal SUCCESS returns the live handle runId (both the agent and the mock path)',
+    (ic.match(/\? \{ ok: true, value: result, runId: handle\.runId \}/g) || []).length === 2,
+    `success returns carrying runId: ${(ic.match(/\? \{ ok: true, value: result, runId: handle\.runId \}/g) || []).length} (expected 2)`)
+  check('B2: every success return in executeGoal now carries the id (none left as `value: result` alone)',
+    !/\? \{ ok: true, value: result \}/.test(ic),
+    'a success return still drops the run id')
+  check('B2: executeGoal failure stays WITHOUT a runId (nothing to join)',
+    /: \{ ok: false, message: result\.message, \.\.\.\(result\.fatiaoCode \? \{ fatiaoCode: result\.fatiaoCode \} : \{\}\) \}/.test(ic) &&
+      !/ok: false[^\n]*runId: handle\.runId/.test(ic),
+    'a failed run must not claim a run id')
+  // submitGoal returns executeGoal's result verbatim, so the id reaches agentRun.
+  check('B2: submitGoal returns executeGoal\'s result verbatim (runId rides through)',
+    /const result = await executeGoal\(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn\)/.test(ic) &&
+      /\n\s*return result\n/.test(ic))
+  // The queued path: `{ok:true, queued:true}` must carry NO runId key at all. The
+  // queue-drain resolves the pending promise with executeGoal's own result, so a
+  // queued goal that really ran DOES carry the id; one that is still queued does not.
+  const queuedAt = ic.indexOf('return { ok: true, queued: true }')
+  check('B2: the queued path echoes NO runId (there is none yet — the pack degrades to \'\')',
+    queuedAt > 0 && !/queued: true, runId/.test(ic), 'queued return invented a run id')
+  check('B2: the queue drain resolves the pending item with executeGoal\'s result (id included)',
+    /const result = await executeGoal\(sessionId, item\.goal,[\s\S]{0,600}?item\.resolve\(result\)/.test(ic),
+    'the drain loop no longer resolves with executeGoal\'s result')
+  check('B2: submitGoal + enqueueAwait declare runId as optional (the wider inferred value is assignable)',
+    /\{ ok: boolean; message\?: string; value\?: unknown; fatiaoCode\?: string; runId\?: string \}/.test(ic) &&
+      /\{ ok: boolean; message\?: string; value\?: unknown; fatiaoCode\?: string; runId\?: string; queued\?: boolean \}/.test(ic),
+    'declared result shape lost the optional runId')
+  // runAgentGoal.ts is NOT this lane's file: its declared result stays narrower on
+  // purpose (a wider value is assignable to it), so it must NOT have gained a runId.
+  const rag = read('runAgentGoal.ts')
+  check('B2: runAgentGoal.ts stays untouched (its narrower declared result still typechecks)',
+    /export type RunAgentGoalResult = \{\s*ok: boolean[\s\S]{0,200}?\}/.test(rag) && !/RunAgentGoalResult[\s\S]{0,200}?runId/.test(rag),
+    'runAgentGoal.ts appears to declare runId (outside lane B)')
 }
 
 // ── issue #19: long-task routine allowlist ──────────────────────────────────
@@ -615,6 +680,121 @@ check('跳过 writes one audit row per run', skipLogged)
     row !== null && row.rule === 'read-only-command', JSON.stringify(row && { rule: row.rule }))
 
   rmSync(ws, { recursive: true, force: true })
+}
+
+// ── wave3 #228 B1 — who did it lands in approvals.jsonl ──────────────────────
+//
+// 真打 `decideToolCall`（不是直接调 appendApprovalAudit）：FATIAO_DATA_ROOT 已指到
+// diagRoot，决策那一行会 fire-and-forget 落到 <root>/logs/approvals.jsonl。这一条包住
+// 整条链：rememberRunContext(callerSlug) → 决策 → auditApprovalDecision → pick()。
+{
+  const { approvalsFilePath, readRecentApprovals } = await import('../activity/approvals.ts')
+  const approveFile = approvalsFilePath(diagRoot)
+
+  /** 等到 approvals.jsonl 里出现一个 ts 大于 `since` 的行（fire-and-forget，最多 1s）。 */
+  const waitForRow = async (since) => {
+    const deadline = Date.now() + 1000
+    while (Date.now() < deadline) {
+      const hit = readRecentApprovals(diagRoot, 50).find((r) => r.ts >= since)
+      if (hit) return hit
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    return null
+  }
+
+  // ① 带 callerSlug 的 auto run：行里两个新列都在。
+  __resetApprovalState()
+  mem.__resetApprovalMemoryForTest()
+  rememberRunContext('s-audit', 'r-audit-auto', { cwd: '/tmp/ws', approvals: 'auto', callerSlug: 'proactive' })
+  const sinceAuto = Date.now()
+  const autoDecision = await decideToolCall({
+    sessionId: 's-audit',
+    runId: 'r-audit-auto',
+    toolName: 'write',
+    args: { path: '/tmp/ws/report.md', content: 'SECRET-BODY-should-not-land' },
+  })
+  const autoRow = await waitForRow(sinceAuto)
+  check('B1: the decision itself is unchanged by the audit additions (still the same verdict the gate gives today)',
+    autoDecision.allow === true && autoDecision.source === 'rules' && /workspace-write-mutation/.test(autoDecision.reason),
+    JSON.stringify(autoDecision))
+  check('B1: a row written under a callerSlug round-trips the callerSlug',
+    autoRow?.callerSlug === 'proactive', JSON.stringify(autoRow))
+  check("B1: the row carries the run's mode (auto)",
+    autoRow?.approvals === 'auto', JSON.stringify(autoRow))
+  check('B1: the row still carries the run/session ids',
+    autoRow?.runId === 'r-audit-auto' && autoRow?.sessionId === 's-audit', JSON.stringify(autoRow))
+  // target 是 lane D 的派生人话目标（basename，设计如此）；这里钉的是 **args / 文件内容 /
+  // cwd 原文** 一律不落，而且 target 里没有目录部分。
+  check('B1: no args/goal/cwd or file CONTENT leaks into the row (target stays a basename)',
+    !JSON.stringify(autoRow).includes('SECRET-BODY') &&
+    !JSON.stringify(autoRow).includes('"args"') &&
+    !JSON.stringify(autoRow).includes('/tmp/ws') &&
+    !JSON.stringify(autoRow).includes('"cwd"') &&
+    autoRow?.target === 'report.md',
+    JSON.stringify(autoRow))
+
+  // ② skip run：审批模式是调用方选的 skip（`source:'yolo'` 仍准确，但现在能分开）。
+  //    关键事实：skip **不是**在更上游被绕过的 —— gate 就在 decideToolCallInner 的
+  //    第一行返回，所以 skip run 的**每一次**工具调用仍然走到这里、仍然落一行
+  //    （source:'yolo'）。这次的 `approvals:'skip'` 才让那一行从「yolo 了」变成
+  //    「调用方选了 skip」。
+  __resetApprovalState()
+  mem.__resetApprovalMemoryForTest()
+  rememberRunContext('s-audit', 'r-audit-skip', { approvals: 'skip', callerSlug: 'proactive' })
+  const sinceSkip = Date.now()
+  const skipRowDecision = await decideToolCall({ sessionId: 's-audit', runId: 'r-audit-skip', toolName: 'bash', args: { command: 'rm -rf /' } })
+  const skipRow = await waitForRow(sinceSkip)
+  check('B1: the skip gate is NOT changed (still allow/yolo, no gate)',
+    skipRowDecision.allow === true && skipRowDecision.source === 'yolo', JSON.stringify(skipRowDecision))
+  check("B1: a skip run's row says approvals:'skip' NEXT TO source:'yolo'",
+    skipRow?.approvals === 'skip' && skipRow?.source === 'yolo' && skipRow?.callerSlug === 'proactive',
+    JSON.stringify(skipRow))
+  check('B1: a skip row is still not `attended`, and the skip branch is still a bare allow (no gate, no card)',
+    ta.isRunAttended('r-audit-skip') === false &&
+      readFileSync(join(here, 'toolApproval.ts'), 'utf8').includes(
+        "return { allow: true, reason: 'run permission 跳过 (skip)', source: 'yolo' }",
+      ),
+    String(ta.isRunAttended('r-audit-skip')))
+
+  // ③ 没有注册 run 上下文的 run（自检 / worker 进程 / 直接调用）：两个新键都不许落，
+  //    因为没有上下文时的 mode 是不可知的 —— 猜 'auto' 就是造假。
+  __resetApprovalState()
+  mem.__resetApprovalMemoryForTest()
+  const sinceBare = Date.now()
+  await decideToolCall({ sessionId: 's-bare', runId: 'r-bare-unregistered', toolName: 'read', args: { path: 'a.txt' } })
+  const bareRow = await waitForRow(sinceBare)
+  check('B1: a run with no registered context writes neither callerSlug nor approvals',
+    bareRow !== null && !('callerSlug' in bareRow) && !('approvals' in bareRow), JSON.stringify(bareRow))
+  check('B1: ...and it keeps ONLY the pre-existing columns (the pinned key set elsewhere stays valid)',
+    bareRow !== null &&
+      Object.keys(bareRow).every((k) =>
+        ['allow', 'reason', 'runId', 'sessionId', 'source', 'target', 'toolName', 'ts'].includes(k)),
+    bareRow && Object.keys(bareRow).join(','))
+
+  // ④ 纯函数层：lookup helper 就是唯一的「写不写」判据。
+  rememberRunContext('s-audit', 'r-ctx-slug', { approvals: 'skip', callerSlug: 'agents' })
+  rememberRunContext('s-audit', 'r-ctx-plain', { approvals: 'auto' })
+  check('B1: approvalAuditContextForRun returns the slug + mode for a registered run',
+    JSON.stringify(ta.approvalAuditContextForRun('r-ctx-slug')) === JSON.stringify({ callerSlug: 'agents', approvals: 'skip' }),
+    JSON.stringify(ta.approvalAuditContextForRun('r-ctx-slug')))
+  check('B1: without a callerSlug only the mode is written (no empty callerSlug key)',
+    JSON.stringify(ta.approvalAuditContextForRun('r-ctx-plain')) === JSON.stringify({ approvals: 'auto' }),
+    JSON.stringify(ta.approvalAuditContextForRun('r-ctx-plain')))
+  check('B1: unknown / missing run ⇒ no keys at all (mode not knowable)',
+    JSON.stringify(ta.approvalAuditContextForRun('r-never-registered')) === '{}' &&
+      JSON.stringify(ta.approvalAuditContextForRun(undefined)) === '{}',
+    JSON.stringify([ta.approvalAuditContextForRun('r-never-registered'), ta.approvalAuditContextForRun(undefined)]))
+  check('B1: the mode is read from approvalModeForRun (one source of truth, not a copy)',
+    readFileSync(join(here, 'toolApproval.ts'), 'utf8').includes('approvals: approvalModeForRun(runId)'))
+  // 这两个值从哪来：executeGoal 把 dispatch 的 permissionMode.approvals 与 callerSlug
+  // 写进同一个 run 上下文 —— 审计行里的 approvals 与「这次 run 用的是 skip」是同一个值。
+  check('B1: the run context takes its mode from the dispatch permissionMode (same value the row records)',
+    /rememberRunContext\(sessionId, handle\.runId, \{[\s\S]{0,600}?approvals: permissionMode\.approvals/.test(
+      readFileSync(join(here, '..', 'agentIpc.ts'), 'utf8'),
+    ),
+    'agentIpc no longer stores permissionMode.approvals on the run context')
+  check('B1: the audit file this gate wrote really exists under <FATIAO_DATA_ROOT>/logs',
+    existsSync(approveFile), approveFile)
 }
 
 // ── teardown ────────────────────────────────────────────────────────────────

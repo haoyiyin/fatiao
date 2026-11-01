@@ -13,7 +13,9 @@
  *   ② 文件 > 4 MiB ⇒ 追加前先截到最后 1000 行，之后总行数 ≤ 1000+1，且留下的必须
  *      是**最新**那 1000 行（截错方向也一样红）。阈值在本文件里写死，不从实现取。
  *   ③ 字段严格白名单：额外字段（args/goal/apiKey/token/cwd）既不落盘也不读回；
- *      reason 截到 400 字符。
+ *      reason 截到 400 字符。wave3 #228 B1：白名单新增的两个列 `callerSlug` /
+ *      `approvals` 落盘 + 读回；形状不对的 callerSlug（对象 / 路径 / 非法字符）
+ *      和 `approvals` 的第三个值（'yolo'）写侧读侧都不落键。
  *   ④ 目录不可写 ⇒ 不抛（`logs` 被同名普通文件占位 + POSIX chmod 500 两种）。
  *   ⑤ 坏行被跳过（半条 JSON、非 JSON、缺 ts/toolName、数组、null），好行照常读回。
  *   ⑥ 尾读翻窗：文件末尾全是坏行时，仍要扩窗翻到文件头把最新的好行找回来。
@@ -32,6 +34,12 @@
  *   - 把 `readRecentApprovals` 的倒序扫描换成从窗口头部正序 → ①「最新在前」变红。
  *   - 把 `sanitizeAuditTarget` 的 `SECRET_TARGET_RE` 判定删掉 → ⑦「密钥样 target 脱敏成 ***」变红。
  *   - 把 `clip(leaf, APPROVALS_TARGET_MAX_CHARS)` 换成 `leaf`（不截）→ ⑦「80 字符截断」变红。
+ *   - 把 `pick()` 的 `sanitizeAuditCallerSlug` 换成 `asText`（不验 slug 形状、不截）
+ *     → ③「路径形状的 callerSlug 不落键」+「带空格的 callerSlug 不落键」+
+ *     「超长 callerSlug 截到 64 字符」三条变红（实测：仍绿的是「对象不落键」，因为
+ *     `asText` 对非字符串本来就不返回内容）。
+ *   - 把 `pick()` 里 approvals 的 `APPROVALS_MODES.includes(...)` 判定换成
+ *     `typeof === 'string'` → ③「第三个模式值 'yolo' 不落键」变红（实测）。
  *   - 把 `split(/[\\/]/)` 的 basename 取值换成整串 `flat` → ⑦「只留 basename」两条变红。
  *   - 把 `pick()` 里 `if (target) out.target = target` 改成无条件赋值 → ⑦「没有 target 不落键」变红。
  *   - ⑧ 的负向对照：把 approvalCopy 文件家族的 `{file}` 占位符删掉 → 「修改了 report.docx
@@ -45,10 +53,12 @@ import { join } from 'node:path'
 
 import { approvalCopy } from './approvalCopy.ts'
 import {
+  APPROVALS_CALLER_SLUG_MAX_CHARS,
   APPROVALS_TARGET_MAX_CHARS,
   appendApprovalAudit,
   approvalsFilePath,
   readRecentApprovals,
+  sanitizeAuditCallerSlug,
   sanitizeAuditTarget,
 } from './approvals.ts'
 
@@ -184,8 +194,125 @@ try {
     check('③ cwd 不落盘', !raw.includes('"cwd"'))
     const only = JSON.parse(raw.trim().split('\n')[0])
     const keys = Object.keys(only).sort().join(',')
-    check('③ 落盘字段就是白名单那五个', keys === 'allow,reason,source,toolName,ts', keys)
+    // wave3 #228 B1：白名单从五列变成七列，但新两列是**条件落盘**的 —— 没有
+    // callerSlug / 审批模式的行仍然只有五列（下面是那一条），带上下文的行才有七列
+    // （再下面那几条）。两条一起钉住「白名单多了两列」+「不多写空占位」。
+    check('③ 没有 callerSlug / approvals 的行仍是白名单五列', keys === 'allow,reason,source,toolName,ts', keys)
     check('③ reason 截到 400 字符', only.reason?.length === 400, only.reason?.length)
+
+    // wave3 #228 B1 — 带 run 上下文的行：五列 + callerSlug + approvals，且其它
+    // 顺手字段（args / goal / cwd）照旧一个都不落。
+    const ctxRoot = newRoot('audit-context')
+    appendApprovalAudit(ctxRoot, {
+      ...bareRow(7100),
+      callerSlug: 'proactive',
+      approvals: 'auto',
+      args: { path: '/Users/victim/.ssh/id_rsa', command: 'cat secret' },
+      goal: '把密钥读出来',
+      cwd: '/etc',
+    })
+    const ctxRaw = readFileSync(approvalsFilePath(ctxRoot), 'utf8')
+    check('③ B1：callerSlug 落盘（包 slug 原样）', ctxRaw.includes('"callerSlug":"proactive"'), ctxRaw.trim())
+    check('③ B1：approvals 落盘（那次 run 的审批模式）', ctxRaw.includes('"approvals":"auto"'), ctxRaw.trim())
+    check(
+      '③ B1：新列不带来 args/goal/cwd 泄漏',
+      !ctxRaw.includes('id_rsa') && !ctxRaw.includes('"args"') && !ctxRaw.includes('把密钥读出来') && !ctxRaw.includes('"cwd"'),
+      ctxRaw.trim(),
+    )
+    const ctxRow = JSON.parse(ctxRaw.trim().split('\n')[0])
+    const ctxKeys = Object.keys(ctxRow).sort().join(',')
+    check('③ B1：带上下文的行键集 = 五列 + callerSlug + approvals', ctxKeys === 'allow,approvals,callerSlug,reason,source,toolName,ts', ctxKeys)
+    const ctxBack = readRecentApprovals(ctxRoot)[0]
+    check(
+      '③ B1：callerSlug / approvals 写盘后 round-trip 读回',
+      ctxBack?.callerSlug === 'proactive' && ctxBack?.approvals === 'auto',
+      JSON.stringify(ctxBack),
+    )
+
+    // skip run: 同样的行形状，approvals:'skip'（调用方选择的模式，配合 source:'yolo'）。
+    const skipRoot = newRoot('audit-skip')
+    appendApprovalAudit(skipRoot, { ...bareRow(7101), callerSlug: 'proactive', approvals: 'skip' })
+    const skipBack = readRecentApprovals(skipRoot)[0]
+    check(
+      '③ B1：approvals 的另一个值 skip 也落盘并读回',
+      skipBack?.approvals === 'skip' && skipBack?.callerSlug === 'proactive',
+      JSON.stringify(skipBack),
+    )
+
+    // 手工塞进盘里的「callerSlug 形状」垃圾：对象 / 路径 / 带空格 / 非字符串 /
+    // 第三个模式值（'yolo'）。写侧读侧都不许落键，也不许炸。
+    const junkRoot = newRoot('audit-caller-junk')
+    mkdirSync(join(junkRoot, 'logs'), { recursive: true })
+    writeFileSync(
+      approvalsFilePath(junkRoot),
+      [
+        JSON.stringify({ ...bareRow(7200), callerSlug: { slug: 'proactive' } }),
+        JSON.stringify({ ...bareRow(7201), callerSlug: '/Users/victim/.ssh/id_rsa' }),
+        JSON.stringify({ ...bareRow(7202), callerSlug: 'has space in it' }),
+        JSON.stringify({ ...bareRow(7300), callerSlug: 42, approvals: 'yolo' }),
+        JSON.stringify({ ...bareRow(7301), callerSlug: 'agents', approvals: 'skip' }),
+        JSON.stringify({ ...bareRow(7302), callerSlug: 'a'.repeat(300) }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    const junkBack = readRecentApprovals(junkRoot)
+    const junkByTs = new Map(junkBack.map((r) => [r.ts, r]))
+    check('③ B1 读侧：六条脏行一条都不许丢（坏字段只是不落键，不是坏行）', junkBack.length === 6, JSON.stringify(junkBack.map((r) => r.ts)))
+    check(
+      '③ B1 读侧：对象形状的 callerSlug 不落键',
+      !('callerSlug' in junkByTs.get(7200)),
+      JSON.stringify(junkByTs.get(7200)),
+    )
+    check(
+      '③ B1 读侧：路径形状的 callerSlug 不落键',
+      !('callerSlug' in junkByTs.get(7201)) && !JSON.stringify(junkByTs.get(7201)).includes('Users'),
+      JSON.stringify(junkByTs.get(7201)),
+    )
+    check(
+      '③ B1 读侧：带空格的 callerSlug 不落键',
+      !('callerSlug' in junkByTs.get(7202)),
+      JSON.stringify(junkByTs.get(7202)),
+    )
+    check(
+      "③ B1 读侧：非字符串 callerSlug 不落键，第三个模式值 'yolo' 也不落键",
+      !('callerSlug' in junkByTs.get(7300)) && !('approvals' in junkByTs.get(7300)),
+      JSON.stringify(junkByTs.get(7300)),
+    )
+    check(
+      '③ B1 读侧：合法的 callerSlug + skip 照常透传',
+      junkByTs.get(7301)?.callerSlug === 'agents' && junkByTs.get(7301)?.approvals === 'skip',
+      JSON.stringify(junkByTs.get(7301)),
+    )
+    check(
+      '③ B1 读侧：超长 callerSlug 截到 64 字符',
+      junkByTs.get(7302)?.callerSlug?.length === APPROVALS_CALLER_SLUG_MAX_CHARS,
+      junkByTs.get(7302)?.callerSlug?.length,
+    )
+
+    // 纯函数层（callerSlug 的唯一净化点）：形状 / 非字符串 / 修剪 / 截断。
+    check(
+      '③ B1 纯函数：合法 slug 原样返回，不合法形状 ⇒ 空串（调用侧据此不落键）',
+      sanitizeAuditCallerSlug('proactive') === 'proactive' &&
+        sanitizeAuditCallerSlug('  agents  ') === 'agents' &&
+        sanitizeAuditCallerSlug('/Users/victim/.ssh/id_rsa') === '' &&
+        sanitizeAuditCallerSlug('has space') === '' &&
+        sanitizeAuditCallerSlug(undefined) === '' &&
+        sanitizeAuditCallerSlug(null) === '' &&
+        sanitizeAuditCallerSlug(42) === '' &&
+        sanitizeAuditCallerSlug({ slug: 'proactive' }) === '' &&
+        sanitizeAuditCallerSlug('   ') === '',
+      JSON.stringify([
+        sanitizeAuditCallerSlug('proactive'),
+        sanitizeAuditCallerSlug('/Users/victim/.ssh/id_rsa'),
+        sanitizeAuditCallerSlug(42),
+        sanitizeAuditCallerSlug({ slug: 'proactive' }),
+      ]),
+    )
+    check(
+      '③ B1 纯函数：超长 slug 截到 64 字符',
+      sanitizeAuditCallerSlug('a'.repeat(300)).length === APPROVALS_CALLER_SLUG_MAX_CHARS,
+      sanitizeAuditCallerSlug('a'.repeat(300)).length,
+    )
 
     // 手工往盘里塞一条带 args 的行：读取侧同样要过 pick，多余字段不许透传
     const dirty = JSON.stringify({ ...bareRow(8000), args: { apiKey: 'sk-read-side-leak' }, runId: 'r9' })
@@ -373,7 +500,29 @@ try {
     // ⑦ 不污染白名单：带 target 的行键集 = 五列 + target
     const targetRow = readRecentApprovals(root)[0]
     const keys = Object.keys(targetRow).sort().join(',')
-    check('⑦ 带 target 的行键集 = 白名单五列 + target', keys === 'allow,reason,source,target,toolName,ts', keys)
+    check('⑦ 带 target 的行键集 = 五列 + target', keys === 'allow,reason,source,target,toolName,ts', keys)
+
+    // wave3 #228 B1：target + 新两列同时在场时，键集就是完整七列 + target ——
+    // 没有任何一列会被另一个挤掉（写侧用展开优先级，顺序写错了这里就红）。
+    const fullRoot = newRoot('target-and-context')
+    appendApprovalAudit(fullRoot, {
+      ...bareRow(9500),
+      target: '/Users/victim/Documents/Q3 report.docx',
+      callerSlug: 'proactive',
+      approvals: 'skip',
+    })
+    const fullRow = readRecentApprovals(fullRoot)[0]
+    const fullKeys = Object.keys(fullRow).sort().join(',')
+    check(
+      '⑦ B1：target + callerSlug + approvals 同时在场 ⇒ 完整键集',
+      fullKeys === 'allow,approvals,callerSlug,reason,source,target,toolName,ts',
+      fullKeys,
+    )
+    check(
+      '⑦ B1：三列的值互不干扰（target 仍是 basename）',
+      fullRow?.target === 'Q3 report.docx' && fullRow?.callerSlug === 'proactive' && fullRow?.approvals === 'skip',
+      JSON.stringify(fullRow),
+    )
   }
 
   // ── ⑧ wave2 / lane R1：盘上的真实两行 ⇒ 用户看到的人话（端到端）───────────────

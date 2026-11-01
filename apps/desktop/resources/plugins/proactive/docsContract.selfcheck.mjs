@@ -84,13 +84,17 @@ function bareKey(cell) {
 }
 
 /**
- * The `| 动作 Action | 含义 Meaning |` table under "### 提案 Proposals" (#226).
- * Returns the action names in document order, or null when the table is gone (a
+ * The `| 分组 Kind | 含义 Meaning |` table under "### 提案 Proposals" (#228).
+ * Returns the kind names in document order, or null when the table is gone (a
  * red of its own, never a silent pass — see check ②b).
+ *
+ * #228: the old `| 动作 Action |` table listed a closed ACTION vocabulary that no
+ * longer exists. The table stays, its subject moved: `kind` is the one closed
+ * list left, and the doc must name every member of it.
  */
-export function parseProposalActionTable(md) {
+export function parseProposalKindTable(md) {
   const lines = md.split('\n')
-  const start = lines.findIndex((line) => /^\|\s*动作 Action\s*\|/.test(line.trim()))
+  const start = lines.findIndex((line) => /^\|\s*分组 Kind\s*\|/.test(line.trim()))
   if (start < 0) return null
   const rows = []
   for (let i = start + 1; i < lines.length; i += 1) {
@@ -133,18 +137,23 @@ export function parseVerdicts(src) {
 }
 
 /**
- * `export const PROPOSAL_ACTIONS = ['a', 'b']` → `['a','b']`, or null when
- * absent (#226). DERIVED from backend.js on purpose: the doc gate must never
- * hold its own copy of the vocabulary, or a fifth action could be added to the
- * backend while the gate happily keeps comparing the stale list.
+ * `export const PROPOSAL_KINDS = ['a', 'b']` → `['a','b']`, or null when absent
+ * (#228). DERIVED from backend.js on purpose: the doc gate must never hold its
+ * own copy of the vocabulary, or a fourth kind could be added to the backend
+ * while the gate happily keeps comparing the stale list.
+ *
+ * #228 replaced the closed ACTION list (`PROPOSAL_ACTIONS`, deleted — `action`
+ * is free text the judge writes) with this closed GROUPING list. Same parse, new
+ * subject: the guarantee this gate makes is unchanged ("the one closed list the
+ * backend exports is exactly the one the docs name"), only its noun moved.
  */
-export function parseProposalActions(src) {
-  const block = /export const PROPOSAL_ACTIONS = \[([\s\S]*?)\n\]/.exec(src)
+export function parseProposalKinds(src) {
+  const block = /export const PROPOSAL_KINDS = \[([\s\S]*?)\n\]/.exec(src)
   if (!block) return null
   const values = []
-  // Strip `// …` comments first: an apostrophe inside a comment ("artifact's
-  // content") must not be read as a quoted value, or a fifth action could slip
-  // past this gate behind a misleading parse.
+  // Strip `// …` comments first: an apostrophe inside a comment must not be read
+  // as a quoted value, or a fourth kind could slip past this gate behind a
+  // misleading parse.
   for (const line of block[1].split('\n')) {
     const code = line.replace(/\/\/.*$/, '')
     for (const m of code.matchAll(/'([^']+)'/g)) values.push(m[1])
@@ -172,7 +181,7 @@ const optionKeys = options.map((o) => o.key)
 const optionByKey = new Map(options.map((o) => [o.key, o]))
 const docKeys = table ? table.map((row) => bareKey(row.key)) : []
 const verdicts = parseVerdicts(backendSrc)
-const proposalActions = parseProposalActions(backendSrc)
+const proposalKinds = parseProposalKinds(backendSrc)
 const registeredTools = parseRegisteredTools(backendSrc)
 const declaredTools = tools.map((t) => t.name)
 
@@ -183,7 +192,7 @@ console.log(`options.json keys   : ${JSON.stringify(optionKeys)}`)
 console.log(`tools.json tools    : ${JSON.stringify(declaredTools)}`)
 console.log(`backend.js tools    : ${JSON.stringify(registeredTools)}`)
 console.log(`VERDICTS            : ${verdicts === null ? '(not exported yet)' : JSON.stringify(verdicts)}`)
-console.log(`PROPOSAL_ACTIONS    : ${proposalActions === null ? '(not exported yet)' : JSON.stringify(proposalActions)}`)
+console.log(`PROPOSAL_KINDS      : ${proposalKinds === null ? '(not exported yet)' : JSON.stringify(proposalKinds)}`)
 
 // ── 1. settings table ↔ options.json (key set, both directions) ──────────────
 
@@ -267,40 +276,84 @@ check('② PLUGIN.md names no verdict-looking value outside VERDICTS', () => {
   assert.deepEqual(missing, [], `PLUGIN.md's verdict list omits ${JSON.stringify(missing)}`)
 })
 
-// ── 2b. #226: every PROPOSAL_ACTIONS value is named in PLUGIN.md (derived) ───
+// ── 2b. #228: every PROPOSAL_KINDS value is named in PLUGIN.md (derived) ─────
 //
 // The list is DERIVED from `backend.js`'s export, never re-typed here: adding a
-// fifth action to the backend therefore reds these checks until the doc names
-// it (and the doc's own table may not invent one either).
+// kind to the backend therefore reds these checks until the doc names it (and the
+// doc's own table may not invent one either). `action` is FREE TEXT since #228,
+// so there is deliberately nothing to compare it against — that is the point of
+// the open vocabulary, and the doc says so instead of pinning a phantom list.
 
-check('②b backend.js exports PROPOSAL_ACTIONS (the proposal vocabulary the doc must name)', () => {
-  assert.ok(proposalActions !== null, 'backend.js does not export `PROPOSAL_ACTIONS` — the proposal docs have nothing to be pinned against')
-  assert.ok(proposalActions.length > 0, 'PROPOSAL_ACTIONS is empty')
-  assert.equal(new Set(proposalActions).size, proposalActions.length, `PROPOSAL_ACTIONS has duplicates: ${JSON.stringify(proposalActions)}`)
+check('②b backend.js exports PROPOSAL_KINDS (the one closed list the doc must name)', () => {
+  assert.ok(proposalKinds !== null, 'backend.js does not export `PROPOSAL_KINDS` — the proposal docs have nothing to be pinned against')
+  assert.ok(proposalKinds.length > 0, 'PROPOSAL_KINDS is empty')
+  assert.equal(new Set(proposalKinds).size, proposalKinds.length, `PROPOSAL_KINDS has duplicates: ${JSON.stringify(proposalKinds)}`)
+  // The old closed ACTION list must be GONE, not merely unused: a second list
+  // still exported would be a second vocabulary the docs could drift against.
+  assert.ok(!/export const PROPOSAL_ACTIONS\s*=/.test(backendSrc), 'backend.js still exports PROPOSAL_ACTIONS — #228 deleted the closed action list')
 })
 
-check('②b every PROPOSAL_ACTIONS value is named in PLUGIN.md', () => {
-  assert.ok(proposalActions !== null, 'PROPOSAL_ACTIONS missing from backend.js')
-  const unnamed = proposalActions.filter((a) => !md.includes(a))
-  assert.deepEqual(unnamed, [], `PLUGIN.md never names the proposal action(s) ${JSON.stringify(unnamed)} — the vocabulary drifted`)
+check('②b every PROPOSAL_KINDS value is named in PLUGIN.md', () => {
+  assert.ok(proposalKinds !== null, 'PROPOSAL_KINDS missing from backend.js')
+  const unnamed = proposalKinds.filter((a) => !md.includes(a))
+  assert.deepEqual(unnamed, [], `PLUGIN.md never names the proposal kind(s) ${JSON.stringify(unnamed)} — the vocabulary drifted`)
 })
 
-check('②b PLUGIN.md proposal-action table = PROPOSAL_ACTIONS (both directions)', () => {
-  assert.ok(proposalActions !== null, 'PROPOSAL_ACTIONS missing from backend.js')
-  const documented = parseProposalActionTable(md)
-  assert.ok(documented !== null, 'PLUGIN.md has no `| 动作 Action | 含义 Meaning |` proposal-action table — a proposal vocabulary nobody documents')
-  const invented = documented.filter((a) => !proposalActions.includes(a))
-  assert.deepEqual(invented, [], `PLUGIN.md documents proposal action(s) ${JSON.stringify(invented)} that PROPOSAL_ACTIONS does not contain`)
-  const missing = proposalActions.filter((a) => !documented.includes(a))
-  assert.deepEqual(missing, [], `PLUGIN.md's proposal-action table omits ${JSON.stringify(missing)} — a new PROPOSAL_ACTIONS value must be documented`)
+check('②b PLUGIN.md proposal-kind table = PROPOSAL_KINDS (both directions)', () => {
+  assert.ok(proposalKinds !== null, 'PROPOSAL_KINDS missing from backend.js')
+  const documented = parseProposalKindTable(md)
+  assert.ok(documented !== null, 'PLUGIN.md has no `| 分组 Kind | 含义 Meaning |` proposal-kind table — a closed list nobody documents')
+  const invented = documented.filter((a) => !proposalKinds.includes(a))
+  assert.deepEqual(invented, [], `PLUGIN.md documents proposal kind(s) ${JSON.stringify(invented)} that PROPOSAL_KINDS does not contain`)
+  const missing = proposalKinds.filter((a) => !documented.includes(a))
+  assert.deepEqual(missing, [], `PLUGIN.md's proposal-kind table omits ${JSON.stringify(missing)} — a new PROPOSAL_KINDS value must be documented`)
 })
 
-check('②b PLUGIN.md calls a proposal a record, not a permission, and names #228', () => {
-  assert.ok(/record, not a permission/i.test(md), 'PLUGIN.md must say a proposal is a record, not a permission')
-  assert.ok(md.includes('#228'), 'PLUGIN.md must name #228 as the issue that would add permission')
+check('②b PLUGIN.md says the action is FREE TEXT and the kind is GROUPING only', () => {
+  // The one sentence that keeps a future author from re-closing the vocabulary:
+  // the docs must state the open/closed split in so many words.
+  assert.ok(/free[- ]text/i.test(md), 'PLUGIN.md must say a proposal\'s `action` is free text')
+  assert.ok(/grouping/i.test(md), 'PLUGIN.md must say `kind` is a grouping label (and not a permission)')
   assert.ok(md.includes('proposals.jsonl'), 'PLUGIN.md must document the proposals.jsonl file')
   assert.ok(/never a path/i.test(md), 'PLUGIN.md must say why a proposal target is never a path')
   assert.ok(md.includes('mode:observe'), 'PLUGIN.md must document the only grant value this wave writes')
+  // #228's user decisions, stated as product copy rather than inferred: `auto`
+  // acts, `observe` records and does not, and a stale intent is refused.
+  assert.ok(/auto/i.test(md) && /acts?\b/i.test(md), 'PLUGIN.md must say auto mode ACTS')
+  assert.ok(/stale/i.test(md), 'PLUGIN.md must name the `stale` refusal')
+})
+
+check('②c buildGoal carries the three #228 invariants (the pack acts, and SILENT means no action)', () => {
+  // These are the byte-stable sentences the spec pins. Asserting them HERE as
+  // well as in backend.selfcheck.mjs is deliberate: that gate owns behaviour,
+  // this one owns the promise the docs are allowed to make about it, and a
+  // rewrite that quietly drops "an action without a message is half a beat"
+  // would otherwise pass every other gate.
+  const goalSrc = /export function buildGoal\(([\s\S]*?)\n\}/.exec(backendSrc)
+  assert.ok(goalSrc !== null, 'backend.js has no buildGoal — the goal contract cannot be pinned')
+  const body = goalSrc[1]
+  for (const [label, needle] of [
+    ['the act-with-the-message rule', 'If and only if the delta is worth interrupting: write the 1-3 sentence message AND carry out the action above, using whatever tools fit.'],
+    ['the open-tools clause', 'You are not limited to a fixed list - do what the action says.'],
+    ['the SILENT-means-no-action rule', 'If you carry out the action you MUST also write the message. ${SILENT} means you did nothing at all: no message and no action.'],
+    ['the no-substitution rule', 'If the action cannot be carried out safely or the target no longer matches what the block describes, do nothing and reply ${SILENT} - do not substitute a different action.'],
+  ]) {
+    assert.ok(body.includes(needle), `buildGoal lost ${label}`)
+  }
+  // The block itself is rendered by goalActionBlock and spliced in by buildGoal:
+  // the header, the three keys and the fact that buildGoal actually uses it.
+  assert.ok(body.includes('goalActionBlock('), 'buildGoal no longer renders the action block')
+  const blockSrc = /export function goalActionBlock\(([\s\S]*?)\n\}/.exec(backendSrc)
+  assert.ok(blockSrc !== null, 'backend.js has no goalActionBlock — the block shape cannot be pinned')
+  assert.ok(blockSrc[1].includes('WHAT YOU MAY DO THIS RUN'), 'goalActionBlock lost the WHAT YOU MAY DO THIS RUN header')
+  for (const key of [`action: `, `target: `, `why:    `]) {
+    assert.ok(blockSrc[1].includes(key), `goalActionBlock lost the "${key.trim()}" line`)
+  }
+  // observe must NOT carry the block: the judge prompt is a different builder,
+  // and it must not have grown it.
+  const judgeSrc = /export function buildJudgePrompt\(([\s\S]*?)\n\}/.exec(backendSrc)
+  assert.ok(judgeSrc !== null, 'backend.js has no buildJudgePrompt')
+  assert.equal(/WHAT YOU MAY DO/.test(judgeSrc[1]), false, 'buildJudgePrompt gained the auto action block — observe executes nothing')
 })
 
 
@@ -368,13 +421,17 @@ check('④ every declared parameter is a flat schema property with a zh + en des
   }
 })
 
-check('④ status reports mode, muted and the full verdict vocabulary', () => {
+check('④ status reports mode, muted, lastRunId and the full 12-value verdict vocabulary', () => {
   const status = tools.find((t) => t.name === 'status')
   assert.ok(status, 'tools.json has no status tool')
-  for (const word of ['mode', 'muted']) {
+  for (const word of ['mode', 'muted', 'lastRunId']) {
     assert.ok(status.description.includes(word), `status description never mentions "${word}"`)
   }
   assert.ok(verdicts !== null, 'VERDICTS missing from backend.js')
+  // #228: the count is part of the promise — the description has to name every
+  // value, and the vocabulary now has 12 (`stale` joined).
+  assert.equal(verdicts.length, 12, `VERDICTS has ${verdicts.length} values; the status copy is written for 12`)
+  assert.ok(verdicts.includes('stale'), 'VERDICTS lost `stale`')
   const unnamed = verdicts.filter((v) => !status.description.includes(v))
   assert.deepEqual(unnamed, [], `status description never names the verdict(s) ${JSON.stringify(unnamed)}`)
 })

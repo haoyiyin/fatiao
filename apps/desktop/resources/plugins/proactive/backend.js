@@ -22,7 +22,10 @@
 //     `hiddenUserTurn:true`, `permissionMode:{approvals:'skip'}`,
 //     `callerSlug:'proactive'`). The run is told to reply with exactly `SILENT`
 //     unless it truly deserves to interrupt, so "not worth it" costs no message:
-//     the projection + the live event path drop that sentinel line.
+//     the projection + the live event path drop that sentinel line. #228: the
+//     goal also carries WHAT IT MAY DO (action / target / why) and `SILENT`
+//     explicitly means "no message AND no action" — the pack acts, it no longer
+//     only speaks.
 //  3. **Never throw.** Every failure is `console.warn`; the tick resolves so one
 //     bad hour cannot leak an unhandled rejection into the app. State advances
 //     only after a successful dispatch (a failed one is retried next hour).
@@ -53,12 +56,19 @@
 //     tools drop `session:<id>` / `artifact:<id>` rows out of the delta for
 //     MUTE_DEFAULT_MS days (or until `unmute`), so one noisy subject can be
 //     silenced without silencing the pack.
-//  9. **A proposal is a record, not a permission** (#226). A `would-dispatch`
-//     beat also appends one row to `data/proposals.jsonl` saying what it WOULD
-//     do (`action` from the closed `PROPOSAL_ACTIONS` vocabulary, a
-//     `session:<id>` / `artifact:<id>` / `main` target — never a path, and
-//     `grant:'mode:observe'`). NOTHING is executed: no new host service, no
-//     allowlist change. `#228` is the issue that would add permission.
+//  9. **A proposal is a record, and in `auto` the record is the instruction**
+//     (#226 → #228). An `observe` would-dispatch beat appends one row to
+//     `data/proposals.jsonl` saying what it WOULD do and executes nothing; an
+//     `auto` beat derives the SAME shape and hands it to the run as the action
+//     block, then records the run id on the `dispatched` row. #228 decision (user,
+//     FINAL): the action vocabulary is OPEN (`action` is free text the judge
+//     writes, one line, ≤ MAX_ACTION_CHARS) and `kind` is a closed GROUPING label
+//     (PROPOSAL_KINDS) — grouping only, never a permission. `approvals:'skip'`
+//     does not change and no second policy table is added.
+// 10. **A stale intent is refused** (#228). The dispatch re-reads the facts at
+//     dispatch time and refuses a proposal whose target no longer exists
+//     (`verdict:'stale'`, zero agentRun) — a delta can sit in `pendingDispatch`
+//     for up to DISPATCH_DEDUPE_MS before a retry finally spends the call.
 //
 // Pure ESM, node builtins only, no top-level await. The host calls register()
 // once per (re)load and re-applies setDataRoot after every reload.
@@ -114,21 +124,31 @@ export const MAX_WHY_CHARS = 200
 /** Cap on the one-line `scope` (claimed blast radius) in a proposal row (#226). */
 export const MAX_SCOPE_CHARS = 120
 /**
- * The closed proposal vocabulary (#226). A proposal row's `action` is exactly
- * one of these; anything else writes NOTHING (a free-form verb would make the
- * log unqueryable). Exported so `docsContract.selfcheck.mjs` can pin the docs
- * and the backend to the same list — there is no second copy anywhere.
+ * Cap on the one-line `action` in a proposal row (#228). Same number as `scope`
+ * on purpose: both are one-line claims the pack puts in a log a human reads.
  */
-export const PROPOSAL_ACTIONS = [
-  'todo.create', // write a todo row
-  'artifact.rename', // tidy / rename an artifact
-  'agent.produce', // start an agent run that produces an artifact
-  'artifact.edit', // edit an artifact's content
+export const MAX_ACTION_CHARS = 120
+/**
+ * The closed GROUPING vocabulary (#228, user decision — FINAL): a proposal's
+ * `kind` says which *family* of thing it touches, and that is ALL it says. It is
+ * not a permission and it gates nothing: `action` is free text the judge writes
+ * and the pack carries out whatever it says. Derived from the cited rows the way
+ * `proposalKindFor` does it, and a judge-named value OUTSIDE this set falls back
+ * to the derived one instead of discarding the proposal.
+ *
+ * There is exactly ONE copy of this list in the repo: `docsContract.selfcheck.mjs`
+ * reads this export, never a re-typed literal.
+ */
+export const PROPOSAL_KINDS = [
+  'todo', // a conversation turned into something to do
+  'artifact', // a document / artifact gained content
+  'agent', // a run that produces something, on the main conversation
 ]
 /**
  * Who authorized a proposal. In this wave the only value is `mode:observe`: the
  * user turning the dry run on authorizes WRITING THE RECORD, nothing more.
- * `#228` adds the standing-rule values; a proposal is never a permission.
+ * `#228` made the pack act on the record in `auto`, but it did NOT invent a
+ * second authority: a proposal is still never a permission.
  */
 export const PROPOSAL_GRANT = 'mode:observe'
 /**
@@ -146,6 +166,7 @@ export const VERDICTS = [
   'duplicate', // this exact delta was already dispatched recently
   'dispatch-failed', // the host rejected / threw
   'busy', // a beat was already running
+  'stale', // #228: the proposed target was gone when the dispatch re-read the facts
   'error', // truly unexpected
 ]
 /** `mode` accepts exactly these two values; anything else falls back to `auto`. */
@@ -166,6 +187,46 @@ let _intervalMs = TICK_INTERVAL_MS
 /** Last config the tick ran on — `status` reports it without a second read. */
 let _config = null
 let _ticking = false
+/**
+ * #228 TEST HOOK — the ONE seam that lets a gate make a proposal go stale.
+ *
+ * `tick()` reads the facts at the top of the beat (`readFacts`) and then re-reads
+ * them at dispatch time (`dispatchFactsFor`) to refuse an intent whose target
+ * vanished. The two reads are separated only by synchronous work — there is no
+ * host `await` in between for a gate to hook — so a gate cannot make the target
+ * disappear in that window through the public API alone. Rather than fake the
+ * whole beat, the pack exposes a narrow override: when a test installs one,
+ * `dispatchFactsFor` calls it instead of `readFacts`. Production NEVER sets it,
+ * so both reads are the same function and behaviour is byte-identical (no extra
+ * read, no branch, no cost).
+ *
+ * It is deliberately a setter over a module-local rather than an exported `let`:
+ * a caller that wants to read facts keeps using `readFacts`, and only a gate can
+ * change where the dispatch-time read comes from.
+ */
+let _factsReader = null
+
+/**
+ * The dispatch-time facts read (#228). Calls `readFacts(root, config)` — the
+ * same source of truth the beat started from — unless a gate installed the test
+ * hook above. Never cached: the whole point is that it is a NEW read, so a row
+ * deleted while a dispatch was pending is actually gone.
+ */
+export function dispatchFactsFor(root, config) {
+  if (typeof _factsReader === 'function') return _factsReader(root, config)
+  return readFacts(root, config)
+}
+
+/**
+ * Install / clear the dispatch-time facts reader used by `dispatchFactsFor`.
+ * `null` restores production behaviour. See `_factsReader` for why this exists:
+ * there is no natural asynchronous seam between the start-of-beat read and the
+ * dispatch-time read, so without this the `stale` path is not testable
+ * end-to-end through the public API.
+ */
+export function __setFactsReaderForTest(fn) {
+  _factsReader = typeof fn === 'function' ? fn : null
+}
 
 function str(v) {
   return typeof v === 'string' ? v : ''
@@ -175,8 +236,17 @@ function num(v) {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }
 
+/**
+ * The pack's one-line sanitiser: drop control characters, collapse every run of
+ * whitespace to a single space, trim, and truncate. Used for `scope`, `why`, mute
+ * notes, `wouldSay` and (#228) the free-text `action` — one implementation, so
+ * two one-line claims in the record can never be sanitised differently.
+ */
 function oneLine(value, max) {
-  const s = str(value).replace(/\s+/g, ' ').trim()
+  const s = str(value)
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
   return s.length > max ? s.slice(0, max) : s
 }
 
@@ -291,10 +361,71 @@ function normalizeWatch(raw) {
   return { sessions: o.sessions !== false, artifacts: o.artifacts !== false }
 }
 
-/** The in-flight dispatch marker: `{id, at}`, both empty when nothing is in flight. */
+/**
+ * The dispatch marker. Before #228 it was just `{id, at}`: "a call was made for
+ * this delta". #228 grows it into the judged INTENT (`target` + the words the run
+ * was given), because a failed dispatch is retried on a LATER beat and the pack
+ * must be able to re-verify that intent against fresh facts before acting on it
+ * (a delta can sit here for up to DISPATCH_DEDUPE_MS).
+ *
+ *  · `id` / `at`    — always present; `{id:'', at:0}` means "nothing queued";
+ *  · `attempted`    — true while a call is in flight (or was lost with its state
+ *                     write) — that is the `duplicate` case; false once the
+ *                     attempt provably failed, so the retry is NOT read as a
+ *                     duplicate but must be re-verified before it is made;
+ *  · the intent keys (`action` / `kind` / `target` / `why` / `evidence`) appear
+ *                     only together, and only on a marker that names a target.
+ *                     An older state file, or a test-written `{id, at}` marker,
+ *                     therefore normalises to exactly `{id, at}` — no intent,
+ *                     nothing to re-verify, nothing to refuse.
+ */
 function normalizePending(raw) {
   const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
-  return { id: str(o.id), at: num(o.at) }
+  const id = str(o.id)
+  const target = validProposalTarget(o.target)
+  // A bare `{id, at}` marker is EXACTLY what the previous version wrote, and it
+  // only ever meant "a call is in flight". So: no intent ⇒ nothing to remember
+  // and nothing to re-verify; absence of `attempted` on a marker that DOES carry
+  // an intent means "the call was made" (the #221 reading), never the reverse.
+  if (id === '' || target === '') return { id, at: num(o.at) }
+  return {
+    id,
+    at: num(o.at),
+    attempted: o.attempted !== false,
+    action: oneLine(o.action, MAX_ACTION_CHARS),
+    kind: PROPOSAL_KINDS.includes(str(o.kind)) ? str(o.kind) : 'todo',
+    target,
+    why: oneLine(o.why, MAX_WHY_CHARS),
+    evidence: (Array.isArray(o.evidence) ? o.evidence : [])
+      .filter((e) => e && typeof e === 'object' && str(e.id) !== '')
+      .map((e) => ({ source: str(e.source), id: str(e.id), at: num(e.at) }))
+      .slice(0, MAX_ITEMS_PER_SECTION),
+  }
+}
+
+/** The remembered intent on a marker, or null when it carries none (#228). */
+export function pendingIntentOf(pending) {
+  const p = normalizePending(pending)
+  return p.target ? p : null
+}
+
+/**
+ * The marker written to `state.json` when a bead queues an action for a delta.
+ * `attempted` says whether the call has been made (see `normalizePending`); the
+ * intent is the plan's own words, so the retry can be re-verified verbatim.
+ */
+function pendingMarker(id, at, plan, attempted) {
+  const p = plan && typeof plan === 'object' ? plan : {}
+  return {
+    id: str(id),
+    at: num(at),
+    attempted: attempted === true,
+    action: oneLine(p.action, MAX_ACTION_CHARS),
+    kind: PROPOSAL_KINDS.includes(str(p.kind)) ? str(p.kind) : 'todo',
+    target: validProposalTarget(p.target) || 'main',
+    why: oneLine(p.why, MAX_WHY_CHARS),
+    evidence: (Array.isArray(p.evidence) ? p.evidence : []).slice(0, MAX_ITEMS_PER_SECTION),
+  }
 }
 
 export function emptyState() {
@@ -309,6 +440,11 @@ export function emptyState() {
     decisions: 0,
     // #221: at-most-one-dispatch-per-delta bookkeeping.
     lastDispatchId: '',
+    // #228: the run id the LAST accepted `agentRun` returned, so
+    // proposals.jsonl → decisions.jsonl (`runId`) → approvals.jsonl is one join
+    // and `status` can answer "which run was that". Empty when the host did not
+    // echo one (the queued path has no run id yet).
+    lastRunId: '',
     pendingDispatch: { id: '', at: 0 },
     // #223: muted subjects (`session:<id>` / `artifact:<id>`).
     muted: [],
@@ -354,6 +490,8 @@ export function normalizeState(raw) {
     // #221: an older state file has neither field — the defaults mean "nothing
     // has ever been dispatched", which is exactly right.
     lastDispatchId: str(o.lastDispatchId),
+    // #228: absent in an older state file ⇒ '' ("no run has been recorded yet").
+    lastRunId: str(o.lastRunId),
     pendingDispatch: normalizePending(o.pendingDispatch),
     // #223: a mute list from a newer version is kept; a corrupt one is dropped.
     muted: normalizeMuted(o.muted),
@@ -468,16 +606,23 @@ function decisionEntry(fields) {
   // which IS the deltaId). Only present on a beat that actually proposed.
   const proposal = str(fields.proposal)
   if (proposal) entry.proposal = proposal
+  // #228: the run id the host echoed for THIS dispatch — the missing link from
+  // proposals.jsonl to that run's own audit rows (approvals.jsonl carries the
+  // same id). Follows this builder's one rule for optional fields: never write
+  // an empty value, so a host that echoes nothing (the queued path) simply has
+  // no `runId` key rather than a key that says `""` forever.
+  const runId = str(fields.runId)
+  if (runId) entry.runId = runId
   return entry
 }
 
-// ── proposal log (#226: it records what it WOULD do, executes nothing) ──
+// ── proposal log (#226 records it; #228 hands the same shape to the run) ──
 
 /**
  * `session:<id>` / `artifact:<id>` / `main` — the ONLY accepted proposal
  * targets. Never a path: same rule as #223's mute keys, because the delta facts
  * carry no path, so a path in the record would be a claim the pack cannot back.
- * Returns '' for anything else (the caller then writes no row at all).
+ * Returns '' for anything else (the caller then falls back to `main`).
  */
 export function proposalTargetFor(evidenceRows) {
   for (const row of Array.isArray(evidenceRows) ? evidenceRows : []) {
@@ -507,33 +652,37 @@ export function validProposalTarget(value) {
 }
 
 /**
- * Which of the four closed actions a beat's cited rows imply. Deterministic and
- * boring on purpose: the judge MAY name an action (it is then validated against
- * PROPOSAL_ACTIONS — anything else writes nothing, warn once); when it does not,
- * the pack derives one from the KIND of row that earned the interrupt — an
- * artifact row means "edit that artifact", a conversation row means "write a
- * todo row about it". `agent.produce` / `artifact.rename` stay in the vocabulary
- * for `#228`, where the judge carries an explicit action; nothing here invents one.
+ * The grouping `kind` a beat's cited rows imply (#228). Deterministic and boring
+ * on purpose — it is the SAME derivation `proposalActionFor` used before the
+ * vocabulary opened: an artifact row means "this is about an artifact", a
+ * conversation row means "this is a todo about that conversation". `agent` is
+ * never derived (the pack cannot tell a conversation that wants a producer run
+ * from one that wants a todo); it is only ever a judge-named value.
+ * Returns '' when there is no usable row — `proposalPlanFor` then falls back to
+ * the generic `todo` label, because the closed set must always have a member.
  */
-export function proposalActionFor(evidenceRows) {
-  const seen = new Set()
+export function proposalKindFor(evidenceRows) {
+  let sawSession = false
   for (const row of Array.isArray(evidenceRows) ? evidenceRows : []) {
     if (!row || typeof row !== 'object') continue
     if (str(row.id) === '') continue
-    if (row.source === 'artifacts') return 'artifact.edit'
-    if (row.source === 'sessions') seen.add('sessions')
+    if (row.source === 'artifacts') return 'artifact'
+    if (row.source === 'sessions') sawSession = true
   }
-  return seen.has('sessions') ? 'todo.create' : ''
+  return sawSession ? 'todo' : ''
 }
 
 /**
- * The target a proposal names. `agent.produce` is the one action whose subject
- * is the main conversation (it starts a run that produces an artifact); every
- * other action names the row that earned the interrupt. Never a path.
+ * The instruction a beat carries when NOBODY wrote one (#228). In `observe` the
+ * judge writes `action` (free text) and this is only the fallback; in `auto`
+ * there is no judge reply at all — the pack is its own judge — so this is the
+ * action the run is given. It is derived from `kind`, which is derived from the
+ * cited rows: same rows in, same sentence out, so the goal is byte-stable.
  */
-export function proposalTargetForAction(action, evidenceRows) {
-  if (action === 'agent.produce') return 'main'
-  return proposalTargetFor(evidenceRows)
+export function proposalDefaultActionFor(kind) {
+  if (kind === 'artifact') return 'review the updated artifact and update its content if it clearly needs it'
+  if (kind === 'agent') return 'start the run that produces what the delta is missing'
+  return 'follow up on the conversation and write down what changed'
 }
 
 /**
@@ -550,11 +699,67 @@ export function proposalScopeFor(target) {
 }
 
 /**
+ * Any fields → the PLAN a proposal row is built from, or null when nothing can
+ * honestly be stated. Pure, and shared by BOTH gears so they cannot drift: an
+ * `observe` row is built from it, and an `auto` dispatch hands it to `buildGoal`
+ * as the "WHAT YOU MAY DO THIS RUN" block. Rules (#228 — the action vocabulary
+ * is OPEN, `kind` is grouping only):
+ *  · `action` is free text, ONE line, non-empty after `oneLine()` (collapse
+ *    whitespace, strip control chars, truncate to MAX_ACTION_CHARS). There is no
+ *    verb allowlist. A value that the pack cannot state at all (raw text that
+ *    sanitises to '') is refused with one warn per offending value — the caller
+ *    writes nothing; an ABSENT action ('' or undefined) is not an error, it just
+ *    means "nobody wrote one", and the derived default is used.
+ *  · `kind` is closed (PROPOSAL_KINDS) but only GROUPING: a judge-named value in
+ *    the set wins, and a judge-named value OUTSIDE the set falls back to the
+ *    derived one. It NEVER discards the proposal (that was the old behaviour for
+ *    `action`, and #228 explicitly forbids bringing it back for `kind`).
+ *  · `target` is derived from the cited rows, falling back to `main` when there
+ *    is no usable row, so a proposal can always be recorded. With the vocabulary
+ *    open an action no longer implies a target (`agent.produce` is gone), so the
+ *    evidence — not the verb — decides. Never a path.
+ */
+export function proposalPlanFor(fields) {
+  const f = fields && typeof fields === 'object' ? fields : {}
+  const evidence = (Array.isArray(f.evidence) ? f.evidence : [])
+    .filter((e) => e && typeof e === 'object' && str(e.id) !== '')
+    .map((e) => ({ source: str(e.source), id: str(e.id), at: num(e.at) }))
+    .slice(0, MAX_ITEMS_PER_SECTION)
+  const derivedKind = proposalKindFor(evidence)
+  const namedKind = str(f.kind).trim()
+  const kind = PROPOSAL_KINDS.includes(namedKind) ? namedKind : derivedKind || 'todo'
+  // An ABSENT action (`undefined` / `null` / '') is not an error — it means
+  // "nobody wrote one" and the derived default fills it. Anything else that
+  // cannot become a non-empty one-line string is refused instead of being
+  // silently swapped for a different instruction (a number is a caller bug, and
+  // a row that says something other than what was asked for would be a lie).
+  const rawAction = f.action === undefined || f.action === null ? '' : f.action
+  const action = oneLine(rawAction, MAX_ACTION_CHARS)
+  if (rawAction !== '' && action === '') {
+    // Keyed on the offending VALUE (JSON, so 7 and 9 are different warnings and a
+    // padded/blank string is one warning for that exact string).
+    warnOnce(`proposal:action:${JSON.stringify(rawAction)}`, `proposal action ${JSON.stringify(rawAction)} is not one non-empty line — nothing is recorded for this beat`)
+    return null
+  }
+  const target = validProposalTarget(f.target) || proposalTargetFor(evidence) || 'main'
+  const why = oneLine(f.why, MAX_WHY_CHARS) || 'this delta changed since the last check'
+  return {
+    // An absent action is filled from the kind: a beat that decided to act must
+    // always be able to say what it will do, or the block below would be empty.
+    action: action || oneLine(proposalDefaultActionFor(kind), MAX_ACTION_CHARS),
+    kind,
+    target,
+    why,
+    evidence,
+  }
+}
+
+/**
  * Any fields → a usable proposal row, or null when the row would lie. Pure, so
  * the gate can drive it directly. Rules:
  *  · `id` IS the content-addressed `deltaId` (one proposal per delta) — no second id;
- *  · `action` must be in `PROPOSAL_ACTIONS` (warn once, write nothing otherwise);
- *  · `target` must be `session:<id>` / `artifact:<id>` / `main`, never a path;
+ *  · `action` / `kind` / `target` come from `proposalPlanFor` (see it for the
+ *    #228 rules: free-text action, closed grouping kind, evidence-derived target);
  *  · `grant` may only be `mode:observe` in this wave — a proposal is a record,
  *    not a permission, so a row claiming any other authority is refused.
  */
@@ -565,31 +770,26 @@ export function buildProposal(fields) {
     warnOnce('proposal:no-delta-id', 'proposal skipped: no deltaId (a proposal needs the delta identity)')
     return null
   }
-  // Exact membership, no normalisation: the vocabulary is closed, and the judge
-  // path already trims before it gets here (so a padded valid action from the
-  // model still lands, while a caller passing garbage writes nothing).
-  const action = str(f.action)
-  if (!PROPOSAL_ACTIONS.includes(action)) {
-    warnOnce(`proposal:action:${action}`, `proposal skipped: ${JSON.stringify(action)} is not one of ${PROPOSAL_ACTIONS.join(', ')}`)
-    return null
-  }
-  const target = validProposalTarget(f.target)
-  if (target === '') {
-    warnOnce(`proposal:target:${str(f.target)}`, `proposal skipped: target ${JSON.stringify(str(f.target))} is not session:<id> / artifact:<id> / main`)
-    return null
-  }
+  const plan = proposalPlanFor(f)
+  if (plan === null) return null
   const grant = str(f.grant) || PROPOSAL_GRANT
   if (grant !== PROPOSAL_GRANT) {
     warnOnce(`proposal:grant:${grant}`, `proposal skipped: grant ${JSON.stringify(grant)} is not ${PROPOSAL_GRANT} (a proposal is not a permission)`)
     return null
   }
-  const evidence = (Array.isArray(f.evidence) ? f.evidence : [])
-    .filter((e) => e && typeof e === 'object' && str(e.id) !== '')
-    .map((e) => ({ source: str(e.source), id: str(e.id), at: num(e.at) }))
-    .slice(0, MAX_ITEMS_PER_SECTION)
-  const why = oneLine(f.why, MAX_WHY_CHARS) || 'judge: worth interrupting'
-  const scope = oneLine(f.scope, MAX_SCOPE_CHARS) || proposalScopeFor(target)
-  const row = { id: deltaIdValue, at: num(f.at), deltaId: deltaIdValue, action, target, why, scope, evidence, grant }
+  const scope = oneLine(f.scope, MAX_SCOPE_CHARS) || proposalScopeFor(plan.target)
+  const row = {
+    id: deltaIdValue,
+    at: num(f.at),
+    deltaId: deltaIdValue,
+    action: plan.action,
+    kind: plan.kind,
+    target: plan.target,
+    why: plan.why,
+    scope,
+    evidence: plan.evidence,
+    grant,
+  }
   return row
 }
 
@@ -723,6 +923,26 @@ export function readFacts(root, config) {
   // `pluginJobs.json` (automation's runs) and `logs/approvals.jsonl` are NOT
   // read any more: QA-1028 #3 dropped both sources.
   return { sessions, artifacts }
+}
+
+/**
+ * Is the proposal's `target` still real in a fresh facts read? (#228, pure, so
+ * the gate can drive it directly.)
+ *  · `main`             ⇒ always valid (the main conversation is not a file);
+ *  · `artifact:<id>`    ⇒ that id must still be in the fresh artifact rows;
+ *  · `session:<id>`     ⇒ that id must still be in the fresh session rows;
+ *  · anything else      ⇒ NOT valid. An unparseable target is not a licence to
+ *    act — `proposalPlanFor` never produces one, so reaching this arm means the
+ *    plan was corrupted, and refusing is the only safe answer.
+ */
+export function targetStillExists(target, facts) {
+  const clean = validProposalTarget(target)
+  if (clean === '') return false
+  if (clean === 'main') return true
+  const m = /^(session|artifact):(.+)$/.exec(clean)
+  if (!m) return false
+  const source = m[1] === 'session' ? 'sessions' : 'artifacts'
+  return rows(facts && facts[source]).some((row) => str(row.id) === m[2])
 }
 
 function newest(rowsIn, watermark, limit) {
@@ -940,22 +1160,65 @@ function languageName(locale) {
 }
 
 /**
- * The one prompt this pack sends. It must (a) name the job as the hourly
- * proactive check, (b) demand the exact `SILENT` sentinel otherwise, (c) name
- * the concrete session/artifact/job, and (d) stay bounded by the digest cap.
+ * The action block `buildGoal` carries in `auto` (#228): the ONE thing the run
+ * is allowed to do on this beat, in exactly three lines. Byte-stable — a gate
+ * pins the shape, and the target is always one of the three accepted forms
+ * (`proposalPlanFor` guarantees it). `why`/`action` are already one line and
+ * already capped, so nothing here needs a second sanitiser.
  */
-export function buildGoal(digest, locale, now) {
+export function goalActionBlock(plan) {
+  const p = plan && typeof plan === 'object' ? plan : {}
+  return [
+    'WHAT YOU MAY DO THIS RUN',
+    `  action: ${oneLine(p.action, MAX_ACTION_CHARS)}`,
+    `  target: ${validProposalTarget(p.target) || 'main'}`,
+    `  why:    ${oneLine(p.why, MAX_WHY_CHARS)}`,
+    // #228: the action line is the pack's own default stance (in `auto` nobody
+    // wrote it — there is no judge in this gear), so it is a SUGGESTION, not a
+    // script. The TARGET is the boundary and is not negotiable; the verb is.
+    // Without this line the run reads the block as a fixed task list, which is
+    // the opposite of what opening the vocabulary was for.
+    '  (the action line is a suggestion: decide yourself what this delta actually needs, and stay on the target above)',
+  ].join('\n')
+}
+
+/**
+ * The one prompt the `auto` gear sends. It must (a) name the job as the hourly
+ * proactive check, (b) demand the exact `SILENT` sentinel otherwise, (c) name
+ * the concrete session/artifact/job, (d) stay bounded by the digest cap, and
+ * (#228) (e) carry the action block so the run knows what it may actually DO.
+ *
+ * #228: `auto` is no longer "speak only". The run may carry out the action with
+ * whatever tools fit; what must not change is the coupling — a message without
+ * the action, or an action without the message, is half a beat. `SILENT` now
+ * means BOTH halves were skipped. Those three sentences are byte-stable on
+ * purpose (`docsContract.selfcheck.mjs` pins them): they are the product rule,
+ * not prompt poetry.
+ *
+ * `plan` is optional so every old 3-arg caller keeps working — but the tick
+ * always passes one, and a missing plan degrades to the generic `todo` stance on
+ * `main` rather than losing the block entirely (a goal without it would tell the
+ * run to do nothing while still claiming "what you may do").
+ */
+export function buildGoal(digest, locale, now, plan) {
   const lang = languageName(locale)
+  const bounded = plan && typeof plan === 'object' ? proposalPlanFor(plan) : null
+  const effective = bounded ?? proposalPlanFor({})
   const lines = [
     'This is the hourly proactive check of the desktop agent app. You are running unattended on the main chat.',
     '',
     'Decide whether anything in the local delta below genuinely deserves interrupting the user right now.',
     'Worth interrupting means: a conversation moved somewhere the user would want to know about, or a document/artifact was created or meaningfully updated and is worth a look. Routine churn is NOT worth it.',
     '',
+    goalActionBlock(effective),
+    '',
     'Rules:',
-    `1. If and only if it is genuinely worth interrupting, reply with ONE short message of 1-3 sentences in ${lang}, naming the concrete session / artifact (use its id or title from the delta). Be specific and concrete; no preamble, no headings, no lists.`,
-    `2. Otherwise reply with exactly ${SILENT} (five capital letters) and nothing else — no explanation, no punctuation, no code block. The check is \`reply.trim() === "${SILENT}"\`.`,
-    '3. Never invent facts. Only reference rows that appear in the delta below.',
+    `1. If and only if the delta is worth interrupting: write the 1-3 sentence message AND carry out the action above, using whatever tools fit. You are not limited to a fixed list - do what the action says.`,
+    `2. If you carry out the action you MUST also write the message. ${SILENT} means you did nothing at all: no message and no action.`,
+    `3. If the action cannot be carried out safely or the target no longer matches what the block describes, do nothing and reply ${SILENT} - do not substitute a different action.`,
+    `4. The message is ONE short message of 1-3 sentences in ${lang}, naming the concrete session / artifact (use its id or title from the delta). Be specific and concrete; no preamble, no headings, no lists.`,
+    `5. Otherwise reply with exactly ${SILENT} (five capital letters) and nothing else — no explanation, no punctuation, no code block. The check is \`reply.trim() === "${SILENT}"\`.`,
+    '6. Never invent facts. Only reference rows that appear in the delta below.',
     '',
     `UI language: ${lang}`,
     '',
@@ -978,14 +1241,14 @@ export function buildJudgePrompt(digest, locale, now) {
     '',
     'Reply with ONE JSON object and nothing else: no prose, no explanation, no markdown, no code fence.',
     'The exact shape is:',
-    '{"interrupt": true|false, "action": "<one of the actions below, or empty>", "message": "<1-3 sentences, or empty>", "evidence": ["<session|artifact id>"], "why": "<one line>"}',
+    '{"interrupt": true|false, "action": "<one line saying what should be done, or empty>", "message": "<1-3 sentences, or empty>", "evidence": ["<session|artifact id>"], "why": "<one line>"}',
     '',
     'Rules:',
     `1. \`interrupt\` is true ONLY if something in the delta below genuinely deserves interrupting the user right now (a conversation moved somewhere they would want to know about, or a document/artifact was created or meaningfully updated and is worth a look). Routine churn is NOT worth it.`,
     `2. When \`interrupt\` is true, \`message\` is 1-3 sentences in ${languageName(locale)} naming the concrete session / artifact, and \`evidence\` lists the exact ids from the delta that made you decide. When it is false, \`message\` is "".`,
     '3. `evidence` may only contain ids that appear in the delta below. Never invent an id, a title or a fact.',
     '4. `why` is one short line explaining the verdict.',
-    `5. \`action\` is optional and must be exactly one of ${PROPOSAL_ACTIONS.map((a) => `\`${a}\``).join(', ')}, or "" / omitted. Anything else is ignored: a free-form verb would make the proposal log unqueryable.`,
+    `5. \`action\` is optional: when \`interrupt\` is true, one imperative line saying what should actually be DONE about it (renaming a thing, writing a todo, tidying a document). Free text, one line, at most ${MAX_ACTION_CHARS} characters. It is not checked against a list — say what the delta calls for, or "" when nothing concrete should be done.`,
   ].join('\n')
   const user = [`NOW: ${new Date(num(now) || Date.now()).toISOString()}`, '', digest].join('\n')
   const boundedUser = user.length > MAX_GOAL_CHARS ? user.slice(0, MAX_GOAL_CHARS) : user
@@ -1031,11 +1294,13 @@ export function parseJudgeReply(text) {
     message: oneLine(parsed.message, MAX_MESSAGE_CHARS),
     evidence,
     why: oneLine(parsed.why, MAX_WHY_CHARS),
-    // #226: the judge MAY name one of the four closed actions. It is kept
-    // verbatim (trimmed) here even when it is unknown — `writeProposal` is the
-    // one place that refuses an out-of-vocabulary value (and warns once), so a
-    // bogus verb can never be silently "corrected" into a different action.
+    // #228: the judge MAY write a free-text action. It is kept verbatim here
+    // (only trimmed) and sanitised exactly once, in `proposalPlanFor` — the only
+    // place that decides a proposal's shape — so the log line and the goal block
+    // can never disagree about what was asked for. A judge-named `kind` is kept
+    // the same way: out-of-set is a fallback there, never a refusal.
     action: typeof parsed.action === 'string' ? parsed.action.trim() : '',
+    kind: typeof parsed.kind === 'string' ? parsed.kind.trim() : '',
   }
 }
 
@@ -1061,6 +1326,10 @@ export async function tick(nowArg) {
     _config = config
     reconfigureInterval(config.intervalMs)
     let state = readState(root)
+    // #219: the gear this beat runs in. Needed above the delta branches because
+    // #228's stale check only applies to `auto` (`observe` never carries an
+    // intent forward at all — it executes nothing).
+    const observe = config.mode === 'observe'
 
     // Quiet hours: not a dispatch decision at all. The delta stays unconsumed
     // (`seen` / `lastDispatchAt` untouched), so it is retried as soon as the
@@ -1112,6 +1381,74 @@ export async function tick(nowArg) {
     // catch-up tick after a long sleep must not honour a mute that already lapsed).
     const found = detectDelta(facts, state, config.sources, now)
 
+    // Decision-row bookkeeping for the dispatch half of the beat. `dispatching`
+    // is a trace row, not a verdict, but it is still a row on disk — so the
+    // counter `state.decisions` ("rows written") must include it.
+    let decisionsBase = state.decisions
+    const logVerdict = (fields) => {
+      if (appendDecisionRow(root, decisionEntry(fields))) decisionsBase += 1
+    }
+    // The delta was fully judged ⇒ it is now "seen": watermarks + counters
+    // advance and the in-flight marker is cleared.
+    const advanceSeen = (verdict, extra = {}) => ({
+      ...state,
+      lastCheckAt: now,
+      lastVerdict: verdict,
+      lastDelta: found.summary,
+      checks: state.checks + 1,
+      seen: snapshot(facts, config, state),
+      pendingDispatch: { id: '', at: 0 },
+      ...extra,
+      decisions: decisionsBase,
+    })
+    const persist = (next, label) => {
+      try {
+        writeState(root, next)
+      } catch (err) {
+        warn(`state write failed (${label}): ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+
+    // #228: a QUEUED intent outlives the delta it came from. When a dispatch
+    // provably failed, the marker keeps the judged plan (`attempted:false`) so
+    // the retry re-verifies THAT intent against fresh facts instead of acting on
+    // whatever this beat happens to see. That is checked BEFORE the "no delta"
+    // early return on purpose — the target can vanish while the delta itself is
+    // still unread (`seen` never advanced on a failed dispatch), and a beat that
+    // returns `silent-no-delta` there would leave the stale intent on disk
+    // forever. Refusing it costs nothing (no model call), so it is always safe
+    // to do, and it is the ONE place the pack can honestly say "the thing I was
+    // about to do no longer exists".
+    const queuedIntent = pendingIntentOf(state.pendingDispatch)
+    if (!observe && queuedIntent && queuedIntent.attempted !== true) {
+      const retryPlan = proposalPlanFor({
+        action: queuedIntent.action,
+        kind: queuedIntent.kind,
+        target: queuedIntent.target,
+        why: queuedIntent.why,
+        evidence: queuedIntent.evidence,
+      })
+      const retryFacts = await dispatchFactsFor(root, config)
+      if (!targetStillExists(retryPlan.target, retryFacts)) {
+        logVerdict({
+          at: now,
+          verdict: 'stale',
+          delta: found.summary,
+          decidedBy: 'rule:stale',
+          deltaId: queuedIntent.id,
+          evidence: queuedIntent.evidence,
+          evidenceFrom: 'rule:digest',
+          why: `the proposed target ${retryPlan.target} is no longer in the local facts`,
+        })
+        // `advanceSeen` consumes the judged rows and CLEARS the queue — the
+        // intent is gone, so the next beat re-judges from a clean slate. What it
+        // does NOT do is advance `lastDispatchId` / `lastRunId`: nothing ran.
+        persist(advanceSeen('stale'), 'stale')
+        return { status: 'stale' }
+      }
+    }
+
+
     // Silence is free: nothing new ⇒ record the check, spend zero tokens. The
     // snapshot is still refreshed, because a source switched off/on becomes
     // "watched" here — that is what keeps its re-enable from flooding later.
@@ -1145,48 +1482,30 @@ export async function tick(nowArg) {
     const judgedRows = deltaEvidence(found.delta)
     // #221: content-addressed identity of exactly this delta.
     const id = deltaId(found.delta)
-    const observe = config.mode === 'observe'
 
-    // Decision-row bookkeeping for the dispatch half of the beat. `dispatching`
-    // is a trace row, not a verdict, but it is still a row on disk — so the
-    // counter `state.decisions` ("rows written") must include it.
-    let decisionsBase = state.decisions
-    const logVerdict = (fields) => {
-      if (appendDecisionRow(root, decisionEntry(fields))) decisionsBase += 1
-    }
-    // The delta was fully judged ⇒ it is now "seen": watermarks + counters
-    // advance and the in-flight marker is cleared.
-    const advanceSeen = (verdict, extra = {}) => ({
-      ...state,
-      lastCheckAt: now,
-      lastVerdict: verdict,
-      lastDelta: found.summary,
-      checks: state.checks + 1,
-      seen: snapshot(facts, config, state),
-      pendingDispatch: { id: '', at: 0 },
-      ...extra,
-      decisions: decisionsBase,
-    })
-    const persist = (next, label) => {
-      try {
-        writeState(root, next)
-      } catch (err) {
-        warn(`state write failed (${label}): ${err instanceof Error ? err.message : String(err)}`)
-      }
-    }
-    // A failed attempt provably sent nothing, so the in-flight marker must go —
-    // otherwise the retry below would read its own marker as "already sent".
-    const clearPending = () => persist({ ...state, pendingDispatch: { id: '', at: 0 } }, 'retry')
+    // #228: the plan BOTH gears act on — the same derivation an observe proposal
+    // row is built from. `auto` has no judge reply, so its `action`/`kind` come
+    // from the cited digest rows (`proposalKindFor`) and its `target` from those
+    // same rows (`proposalTargetFor`, falling back to `main`), which is what the
+    // goal block below states. Free text stays free text: nothing here is an
+    // allowlist, and `kind` is grouping only.
+    const plan = proposalPlanFor({ evidence: judgedRows, why: `the delta changed: ${found.summary}` })
 
-    // ── #221: at most one dispatch per delta ──
+    // ── #221/#228: at most one dispatch per delta ──
     // Two independent replays count as "already sent":
     //  · lastDispatchId   — the previous beat dispatched this exact delta and its
     //    state write landed;
     //  · pendingDispatch  — the previous beat dispatched it but the state write
     //    was LOST (crash / EACCES between the call and the write), so nothing on
-    //    disk says "already sent" except the pre-call marker.
+    //    disk says "already sent" except the pre-call marker. #228 narrows this
+    //    to a marker that is still `attempted` — a marker a failed attempt left
+    //    behind records "not sent" and its retry gets re-verified below.
     const replayedAsPending =
-      state.pendingDispatch.id === id && now - num(state.pendingDispatch.at) < DISPATCH_DEDUPE_MS
+      state.pendingDispatch.id === id &&
+      // `attempted === false` is the ONE case that is not a replay: a failed
+      // attempt provably sent nothing and its retry must be re-verified below.
+      state.pendingDispatch.attempted !== false &&
+      now - num(state.pendingDispatch.at) < DISPATCH_DEDUPE_MS
     const replayedAsLast =
       state.lastDispatchId === id && now - num(state.lastDispatchAt) < DISPATCH_DEDUPE_MS
     if (id !== '' && (replayedAsLast || replayedAsPending)) {
@@ -1204,9 +1523,37 @@ export async function tick(nowArg) {
       return { status: 'duplicate' }
     }
 
-    // ── #221: write the in-flight marker + the second trace row BEFORE the call ──
-    // Best-effort: a read-only data dir must never block a real dispatch.
-    persist({ ...state, pendingDispatch: { id, at: now } }, 'dispatching')
+    // ── #221/#228: write the marker + the second trace row BEFORE the call ──
+    // The marker carries the intent from the FIRST attempt when there was one:
+    // a retried beat must re-verify what was judged, not re-derive it from
+    // whatever the retry happens to see. Best-effort: a read-only data dir must
+    // never block a real dispatch.
+    // (A marker for a DIFFERENT delta is not adopted — it belongs to another
+    // judged beat and this one is free to derive its own plan.)
+    const adoptIntent = queuedIntent && state.pendingDispatch.id === id ? queuedIntent : null
+    const effectivePlan = adoptIntent
+      ? proposalPlanFor({ action: adoptIntent.action, kind: adoptIntent.kind, target: adoptIntent.target, why: adoptIntent.why, evidence: adoptIntent.evidence })
+      : plan
+    // A provably-failed attempt sends nothing, so its in-flight marker must stop
+    // claiming a call is in flight — otherwise the retry below would read its own
+    // marker as "already sent". In `auto` the intent SURVIVES (`attempted:false`)
+    // so the retry can re-verify the SAME judged plan instead of inventing a new
+    // one unbeknownst to anyone; in `observe` nothing was going to be executed
+    // anyway, so the marker is cleared outright — the pre-#228 shape, byte for
+    // byte. (Defined here, after `effectivePlan`, so a retry that fails AGAIN
+    // keeps the intent it adopted rather than the one this beat happened to
+    // re-derive.)
+    const clearPending = () =>
+      persist(
+        {
+          ...state,
+          pendingDispatch: observe
+            ? { id: '', at: 0 }
+            : pendingMarker(id, num(state.pendingDispatch.at) || now, effectivePlan, false),
+        },
+        'retry',
+      )
+    persist({ ...state, pendingDispatch: pendingMarker(id, now, effectivePlan, true) }, 'dispatching')
     logVerdict({
       at: now,
       verdict: 'dispatching',
@@ -1322,26 +1669,27 @@ export async function tick(nowArg) {
       const citedRows = judgedRows.filter((row) => citedSet.has(row.id)).slice(0, MAX_ITEMS_PER_SECTION)
       const proposalEvidence = citedRows.length > 0 ? citedRows : judgedRows
 
-      // ── #226: what it would DO, recorded next to what it would SAY ──
+      // ── #226/#228: what it would DO, recorded next to what it would SAY ──
       // Write order is the spec's: (a) the proposal row, (b) the would-dispatch
       // decision row carrying the SAME id in `proposal`, (c) send nothing.
-      // The action is the judge's own when the judge named one of the four; a
-      // value outside `PROPOSAL_ACTIONS` is refused by writeProposal (warn once,
-      // no row) rather than silently mapped onto a different action.
-      const action = judge.action !== '' ? judge.action : proposalActionFor(proposalEvidence)
-      const proposal =
-        action === ''
-          ? null
-          : writeProposal(root, {
-              at: now,
-              deltaId: id,
-              action,
-              target: proposalTargetForAction(action, proposalEvidence),
-              why: judge.why || 'judge: worth interrupting',
-              scope: proposalScopeFor(proposalTargetForAction(action, proposalEvidence)),
-              evidence: proposalEvidence,
-              grant: PROPOSAL_GRANT,
-            })
+      // The action is the judge's FREE TEXT (#228 — no verb allowlist); an
+      // absent one is derived from the cited rows' kind. `kind` is the closed
+      // grouping label: a judge-named value in PROPOSAL_KINDS wins, an out-of-set
+      // value falls back to the derived one WITHOUT discarding the proposal.
+      // `buildProposal` is the single place all of that is decided, so the row
+      // and the goal block can never disagree.
+      // `target` / `scope` are deliberately NOT passed: `buildProposal` derives
+      // them from THESE evidence rows (the ones the judge cited), so the row can
+      // never claim a target the judge did not point at.
+      const proposal = writeProposal(root, {
+        at: now,
+        deltaId: id,
+        action: judge.action,
+        kind: judge.kind,
+        why: judge.why || 'judge: worth interrupting',
+        evidence: proposalEvidence,
+        grant: PROPOSAL_GRANT,
+      })
 
       logVerdict({
         at: now,
@@ -1363,7 +1711,32 @@ export async function tick(nowArg) {
     }
 
     // ── auto (the default): one agentRun into the main conversation ──
-    const goal = buildGoal(digest, locale, now)
+    // #228: re-verify the intent against FRESH facts before spending the call.
+    // A delta can wait in `pendingDispatch` for up to DISPATCH_DEDUPE_MS (a
+    // failed dispatch is retried next hour), and in that window the very row the
+    // action is about can be deleted. Acting then would carry out an instruction
+    // about something that no longer exists, so the beat refuses instead.
+    const dispatchFacts = await dispatchFactsFor(root, config)
+    if (!targetStillExists(effectivePlan.target, dispatchFacts)) {
+      logVerdict({
+        at: now,
+        verdict: 'stale',
+        delta: found.summary,
+        decidedBy: 'rule:stale',
+        deltaId: id,
+        evidence: judgedRows,
+        why: `the proposal target ${effectivePlan.target} is no longer in the local facts`,
+        evidenceFrom: 'rule:digest',
+      })
+      // Consume the delta (the watermarks move, exactly like `duplicate`): the
+      // rows really were looked at, and re-judging the SAME rows forever would
+      // only spin. `lastDispatchId` / `lastRunId` are NOT advanced — nothing was
+      // dispatched — and `advanceSeen` clears `pendingDispatch` so the next beat
+      // starts from a clean slate and can judge whatever is new.
+      persist(advanceSeen('stale'), 'stale')
+      return { status: 'stale' }
+    }
+    const goal = buildGoal(digest, locale, now, effectivePlan)
     let result
     try {
       result = await BRIDGE.host.call('agentRun', {
@@ -1410,6 +1783,10 @@ export async function tick(nowArg) {
       return { status: 'dispatch-failed', detail: message }
     }
     const modelRef = resolveModelRef(root, result)
+    // #228: the host echoes the run id on a real run (`{ok:true, runId}`); the
+    // queued path has none yet, so this degrades to '' and `decisionEntry` then
+    // omits the key entirely (a row never carries an empty value).
+    const runId = str(result && result.runId)
 
     // Dispatch accepted ⇒ the delta is now "seen", and this exact delta is
     // remembered so a replayed beat inside DISPATCH_DEDUPE_MS is a `duplicate`.
@@ -1422,9 +1799,11 @@ export async function tick(nowArg) {
       deltaId: id,
       evidence: judgedRows,
       evidenceFrom: 'rule:digest',
+      // The join: proposals.jsonl → this row → that run's approvals.jsonl rows.
+      runId,
     })
     persist(
-      advanceSeen('dispatched', { lastDispatchAt: now, lastDispatchId: id }),
+      advanceSeen('dispatched', { lastDispatchAt: now, lastDispatchId: id, lastRunId: runId }),
       'dispatched',
     )
     return { status: 'dispatched' }
@@ -1576,6 +1955,10 @@ function statusReport() {
     mode: config.mode,
     lastCheckAt: state.lastCheckAt,
     lastDispatchAt: state.lastDispatchAt,
+    // #228: the run id the last accepted dispatch came back with — '' until a
+    // host echoes one. This is what turns "what did it do" into "which run did
+    // it", matching the `runId` on the `dispatched` decision row.
+    lastRunId: state.lastRunId,
     lastVerdict: state.lastVerdict,
     lastDelta: state.lastDelta,
     checks: state.checks,

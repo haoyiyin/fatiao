@@ -7,12 +7,20 @@
  *
  * 三条硬约束（§2.5，逐条都有自检盯着）：
  *  1. **字段严格白名单**（pick 写法）：只落 ts / toolName / allow / source /
- *     reason / target? / sessionId? / runId?。args、goal、密钥一概不落 —— args
- *     里可能带绝对路径和 token，落盘等于把它们写进用户目录的明文。
+ *     reason / target? / callerSlug? / approvals? / sessionId? / runId?。args、
+ *     goal、密钥一概不落 —— args 里可能带绝对路径和 token，落盘等于把它们写进
+ *     用户目录的明文。
  *     `target` 是 lane D 加的唯一新字段：**派生**出来的人话目标（toolApproval.ts
  *     的 deriveApprovalTarget），不是原始 args。这里读写两侧都再过一遍
  *     `sanitizeAuditTarget`（脱敏 / 只留 basename / ≤80 字符），手工往 jsonl 里
  *     塞一条带绝对路径的 target 也读不出来。
+ *     `callerSlug` / `approvals` 是 wave3 #228 B1 加的两个字段：前者的意义是
+ *     「这一行是哪个包干的」（见 toolApproval.ts 的 ApprovalRunContext.callerSlug），
+ *     后者是那次 run 的审批模式（auto / skip）。两者都只有**跑起来的 run 上下文
+ *     真的存在**时才写（见 toolApproval.ts 的 approvalAuditContextForRun）——
+ *     没有上下文的 run 其 mode 是不可知的，写个默认 'auto' 就是假话。这里读侧
+ *     同样只接受形状合法的值：手工塞进盘里的 `callerSlug: {…}` / 路径 / 随便一个
+ *     `approvals: 'yolo'` 都读不出来。
  *  2. **写盘失败/目录不可写一律吞掉**：审计是旁路，绝不允许影响一次工具调用。
  *  3. **体积有上限**：追加前若文件 > 4 MiB，先把最后 1000 行重写回去，再追加；
  *     读取侧只读最后 200 行（最新在前，坏行跳过）。
@@ -46,6 +54,17 @@ export interface ApprovalAuditRow {
    * 已脱敏、已去掉路径、≤80 字符。拿不到就**不写这个键**（不落空串占位）。
    */
   target?: string
+  /**
+   * §4 B1（wave3 #228）：启动这次 run 的包 slug（`agentRun` 的 callerSlug）。
+   * 「proactive 包对 Y 做了 X」这一问只靠 approvals.jsonl 就能答，不用去读包自己的日志。
+   * 拿不到（不是字符串 / 形状不像 slug）就**不写这个键**。
+   */
+  callerSlug?: string
+  /**
+   * §4 B1：那次 run 的审批模式。`skip` 行以前只有 `source: 'yolo'`（准确，但不等于
+   * 「调用方选择了跳过」）。只有 run 上下文存在时才写；模式未知就不写。
+   */
+  approvals?: ApprovalMode
   sessionId?: string
   runId?: string
 }
@@ -56,6 +75,13 @@ export const APPROVALS_MAX_ROWS = 200
 export const APPROVALS_REASON_MAX_CHARS = 400
 /** §4 Lane D：target 截到 80 字符（人话目标，一行放得下）。 */
 export const APPROVALS_TARGET_MAX_CHARS = 80
+/** §4 B1：callerSlug 截到 64 字符（pack slug 是 `[a-z0-9-]`，真实值远短于此）。 */
+export const APPROVALS_CALLER_SLUG_MAX_CHARS = 64
+/** §4 B1：审批模式的两个值，与 toolApproval.ts#ApprovalRunContext.approvals 同源。 */
+export const APPROVALS_MODES = ['auto', 'skip'] as const
+export type ApprovalMode = (typeof APPROVALS_MODES)[number]
+/** slug 形状：字母数字开头，只含字母数字 / `.` / `_` / `-`（不是路径，不是对象）。 */
+const CALLER_SLUG_RE = /^[a-z0-9][a-z0-9._-]*$/i
 /** §4 Lane D：命中即整段脱敏成 `***`（token / key / secret / password / bearer）。 */
 const SECRET_TARGET_RE = /(token|key|secret|password|bearer)/i
 
@@ -107,6 +133,19 @@ export function sanitizeAuditTarget(input: unknown): string {
 }
 
 /**
+ * callerSlug 的唯一净化点（写侧 + 读侧都过）：只接受形状像 slug 的字符串，压掉
+ * 首尾空白，截到 64 字符。空串 = 「没有可用的 caller」，调用侧据此不落这个键。
+ * 故意不接受路径（`/Users/x` 里没有合法首字符以外的 `/`）和任何非字符串，这样
+ * 手工往 jsonl 里塞一个 callerSlug 形状的垃圾字段也读不出来。
+ */
+export function sanitizeAuditCallerSlug(input: unknown): string {
+  if (typeof input !== 'string') return ''
+  const flat = input.trim()
+  if (!flat || !CALLER_SLUG_RE.test(flat)) return ''
+  return clip(flat, APPROVALS_CALLER_SLUG_MAX_CHARS)
+}
+
+/**
  * 严格白名单：只有这些键能落盘，其它（args / goal / apiKey / token / 任意顺手字段）
  * 一概丢弃。读取侧也过一遍 pick，所以手工往 jsonl 里塞 args 也不会被读出来。
  */
@@ -127,6 +166,15 @@ function pick(input: unknown): ApprovalAuditRow {
   if (sessionId) out.sessionId = sessionId
   const runId = asText(row.runId)
   if (runId) out.runId = runId
+  // callerSlug 走 slug 形状判定（读侧也过）：手工塞进盘里的对象 / 路径读不出来。
+  const callerSlug = sanitizeAuditCallerSlug((row as { callerSlug?: unknown }).callerSlug)
+  if (callerSlug) out.callerSlug = callerSlug
+  // approvals 只认两个值（APPROVALS_MODES 是唯一来源），别的（'yolo'、true、数组…）
+  // 一律不落这个键。
+  const approvals = (row as { approvals?: unknown }).approvals
+  if (typeof approvals === 'string' && (APPROVALS_MODES as readonly string[]).includes(approvals)) {
+    out.approvals = approvals as ApprovalMode
+  }
   return out
 }
 

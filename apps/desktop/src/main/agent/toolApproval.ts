@@ -115,7 +115,9 @@ export interface ApprovalRunContext {
    * Slug of the pack that started this run (host service `agentRun`). A run a
    * pack started may call THAT pack's own tools without a verdict: the pack is
    * the trusted caller (it runs arbitrary code in main), and its tools are the
-   * agent's own configuration surface.
+   * agent's own configuration surface. It also lands on every audit row this run
+   * writes (`callerSlug`), so `approvals.jsonl` alone answers "which pack did
+   * this" (wave3 #228 B1).
    */
   callerSlug?: string
   /**
@@ -426,6 +428,30 @@ export function forgetRun(runId: string): void {
 export function approvalModeForRun(runId: string | undefined): 'auto' | 'skip' {
   if (!runId) return 'auto'
   return runCtx.get(runId)?.approvals ?? 'auto'
+}
+
+/**
+ * wave3 #228 B1 — the two extra audit columns this gate knows about a run, and
+ * NOTHING when it knows nothing. The rule is deliberately "no context ⇒ no
+ * keys": a run that never registered a context (a plain harness call, a worker
+ * process, a selfcheck calling `decideToolCall` directly) has a mode nobody can
+ * know — writing `approvals: 'auto'` for it would be an INVENTED fact, and it
+ * would also perturb `approvalAuditTrail.selfcheck.mjs`'s pinned key set (that
+ * gate deliberately runs without a run context; it must keep seeing the
+ * original columns + target). The mode itself comes from `approvalModeForRun` —
+ * the ONE source of truth, not a second copy.
+ */
+export function approvalAuditContextForRun(
+  runId: string | undefined,
+): { callerSlug?: string; approvals?: 'auto' | 'skip' } {
+  if (!runId) return {}
+  const ctx = runCtx.get(runId)
+  if (!ctx) return {}
+  const callerSlug = String(ctx.callerSlug ?? '').trim()
+  return {
+    ...(callerSlug ? { callerSlug } : {}),
+    approvals: approvalModeForRun(runId),
+  }
 }
 
 /**
@@ -803,12 +829,17 @@ function unclassifiedTerminal(
  * 外面这层只多干一件事 —— 把结论追写到 <dataRoot>/logs/approvals.jsonl。
  *
  * 三个约束全部在这里兜住（§2.5）：
- *  1. **只能落白名单字段**：ts / toolName / allow / source / reason / sessionId? /
- *     runId?。`req.args` 里可能有绝对路径、token、用户文件内容，一律不落盘 ——
- *     筛字段在 `activity/approvals.ts` 的 `pick()` 里再做一重。
+ *  1. **只能落白名单字段**：ts / toolName / allow / source / reason / target? /
+ *     callerSlug? / approvals? / sessionId? / runId?。`req.args` 里可能有绝对路径、
+ *     token、用户文件内容，一律不落盘 —— 筛字段在 `activity/approvals.ts` 的
+ *     `pick()` 里再做一重。
  *  2. **写盘失败不许影响工具调用**：append 本身不抛，这里再套一层 fire-and-forget
  *     的 async IIFE（照本文件 `diag()` 的写法），连动态 import 失败也吞掉。
  *  3. **体积有上限**：单行 ≤4KiB、文件 >4MiB 先截到最后 1000 行（同在 approvals.ts）。
+ *
+ * wave3 #228 B1：从 run 上下文补上「谁发起的」（callerSlug）与「那次 run 的审批模式」
+ * （approvals）。两者只在上下文真的存在时写（approvalAuditContextForRun）——
+ * 盲猜一个 mode 等于造假数据。
  *
  * 调用方（piSession / childSession / agentWorker / 各自检）名字不用改。
  */
@@ -823,6 +854,11 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
  * 未初始化的自检）也走这条路：import 失败或 resolveLlmDataRoot 抛都被吞掉。
  */
 function auditApprovalDecision(req: ApprovalRequest, decision: ApprovalDecision): void {
+  // wave3 #228 B1：run 上下文存在才有 callerSlug / approvals（上下文没有 ⇒ 这两个键
+  // 都不落，mode 不可知）。**在 await 之前同步取**：写盘是 fire-and-forget，等两个
+  // 动态 import 回来时 run 可能已经 forgetRun / __reset 了，那时再读 map 会把这一行
+  // 的归属丢掉 —— 而「谁干的」必须在决策那一刻就已确定。
+  const runAudit = approvalAuditContextForRun(req.runId)
   void (async () => {
     try {
       const { appendApprovalAudit } = await import('../activity/approvals')
@@ -837,6 +873,7 @@ function auditApprovalDecision(req: ApprovalRequest, decision: ApprovalDecision)
         // lane D：派生的人话目标（basename / 命令首 token / host / 工具名），
         // 不是原始 args；拿不到就不写这个键。
         ...(target ? { target } : {}),
+        ...runAudit,
         ...(req.sessionId ? { sessionId: req.sessionId } : {}),
         ...(req.runId ? { runId: req.runId } : {}),
       })
