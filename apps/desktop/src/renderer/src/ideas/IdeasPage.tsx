@@ -471,6 +471,16 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
                   onClick={canTry ? () => onTry?.(prompt) : undefined}
                 />
                 {canDismiss ? (
+                  // QA-1101 B6：× 的**可见性**只由 opacity 控制，不把指针/可达性
+                  // 折叠进样式。原来的 `pointerEvents: hovered ? 'auto' : 'none'` 让未
+                  // hover 的 × 指针命中不到（真机探针 `elementFromPoint` 返回外层 DIV）；
+                  // 这里去掉门控 ⇒ × 始终可命中、可聚焦；可见性仍由行级 onFocus /
+                  // onMouseEnter 置 hoverKey ⇒ opacity 1。Enter / Space 由原生 <button>
+                  // （antd Button）触发同一个 onClick。
+                  // 注：本 lane 实测 Chromium 156 下 pointer-events:none 并不摘除 Tab
+                  // 焦点序（报告 §B6 premise check 有证据），门控对键盘的实际伤害未复现；
+                  // 去掉它修的是指针命中（spec 里 hit: DIV. 的那条）并让“可聚焦”不再
+                  // 依赖浏览器对 pointer-events 的实现细节。
                   <Button
                     type="text"
                     size="small"
@@ -480,7 +490,6 @@ export default function IdeasPage({ onTry, onOpenSession, onOpenArtifact }: Idea
                     onClick={() => void dismiss(card, index)}
                     style={{
                       opacity: hovered ? 1 : 0,
-                      pointerEvents: hovered ? 'auto' : 'none',
                       transition: 'opacity .12s ease',
                     }}
                   />

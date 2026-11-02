@@ -13,6 +13,7 @@ import PluginConfigPage from './PluginConfigPage'
 import WorkshopList from '../skills/WorkshopList'
 import WorkshopUploadButton from '../skills/WorkshopUploadButton'
 import { ListSearch, ListPager, useListQuery } from '../skills/ListControls'
+import { pluginShownSearchFields } from './pluginSearch'
 import { notifyPluginUiReload } from '../slots/pluginUiLoader'
 import { subscribePluginCrashes, getPluginCrashSnapshot } from '../slots/pluginCrashRegistry'
 import { runUninstall, type UninstallResult } from './pluginPane'
@@ -80,8 +81,16 @@ export default function PluginsPanel({
     plugins,
     query,
     // Search matches either language, so a plugin is findable by its English
-    // name even while the UI is Chinese (and the other way round).
-    (p) => [p.name, p.nameEn ?? '', p.description ?? '', p.descriptionEn ?? ''],
+    // name even while the UI is Chinese (and the other way round) — AND by the
+    // pack-localized name the row actually paints for the active locale
+    // (QA-1101 B1: es rows read "Agentes", so typing Agentes must find them).
+    (p) => [
+      p.name,
+      p.nameEn ?? '',
+      p.description ?? '',
+      p.descriptionEn ?? '',
+      ...pluginShownSearchFields(p, locale),
+    ],
   )
 
   // Rows rendered for this locale: a pack that translates its own name in
@@ -89,8 +98,10 @@ export default function PluginsPanel({
   // "nav.title": "エージェント" for ja) supplies both language slots here, so the
   // existing pickLocalizedText call below returns the pack string instead of the
   // manifest's English name. A pack with no table for this locale yields the row
-  // untouched, i.e. exactly today's zh-vs-en behaviour. The search index keeps
-  // reading the RAW rows so a plugin stays findable by its English name.
+  // untouched, i.e. exactly today's zh-vs-en behaviour. The search index reads
+  // the raw pair AND the hydrated name/description (see ./pluginSearch), so a
+  // plugin stays findable both by its English name and by the localized name
+  // the row shows.
   const displayedRows = pageItems.map((row) => hydratePluginCopy(row, locale))
 
   const refresh = useCallback(async () => {

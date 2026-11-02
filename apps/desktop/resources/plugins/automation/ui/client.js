@@ -145,16 +145,23 @@ return (ctx) => {
     const [saving, setSaving] = React.useState(false)
 
     React.useEffect(() => {
-      const s = initial && initial.schedule ? initial.schedule : { kind: 'interval', intervalMs: 60 * 60000 }
+      // B4: the schedule IS what the job does, so its type must never be
+      // pre-filled invisibly on a CREATE. A create opens with an EXPLICIT EMPTY
+      // scheduleType and the field keeps its `required` rule, so Save on an
+      // untouched schedule is blocked with an inline error on that field instead
+      // of silently creating a job with a default the user never chose.
+      // An EDIT seeds the type + sub-fields the job ALREADY has, so an untouched
+      // edit validates (no false block) and re-saves the same schedule.
+      const s = initial && initial.schedule ? initial.schedule : null
       form.setFieldsValue({
         name: initial && initial.name ? initial.name : '',
         goal: initial && initial.goal ? initial.goal : '',
-        scheduleType: s.kind,
-        schedOnceAt: s.kind === 'once' ? toLocalInput(s.at) : '',
-        schedIntervalMin: s.kind === 'interval' ? Math.max(1, Math.round((s.intervalMs || 60000) / 60000)) : 1,
-        schedDailyAt: s.kind === 'daily' ? (s.dailyAt || '09:00') : '09:00',
-        schedWeeklyDays: s.kind === 'weekly' ? (s.days || []) : [],
-        schedWeeklyAt: s.kind === 'weekly' ? (s.at || '09:00') : '09:00',
+        scheduleType: s ? s.kind : '',
+        schedOnceAt: s && s.kind === 'once' ? toLocalInput(s.at) : '',
+        schedIntervalMin: s && s.kind === 'interval' ? Math.max(1, Math.round((s.intervalMs || 60000) / 60000)) : 1,
+        schedDailyAt: s && s.kind === 'daily' ? (s.dailyAt || '09:00') : '09:00',
+        schedWeeklyDays: s && s.kind === 'weekly' ? (s.days || []) : [],
+        schedWeeklyAt: s && s.kind === 'weekly' ? (s.at || '09:00') : '09:00',
         enabled: initial ? initial.enabled !== false : true,
         permissionMode: initial && initial.permissionMode ? initial.permissionMode.approvals : 'skip',
       })
@@ -162,11 +169,17 @@ return (ctx) => {
 
     const handleOk = () => {
       form.validateFields().then((vals) => {
+        // B4: `scheduleType` is required (see the Form.Item below), so an empty
+        // value never reaches here. No catch-all `else`: an unknown type must
+        // not fall through to "weekly" and invent a schedule.
         let schedule
         if (vals.scheduleType === 'once') schedule = { kind: 'once', at: fromLocalInput(vals.schedOnceAt) }
         else if (vals.scheduleType === 'interval') schedule = { kind: 'interval', intervalMs: Math.max(1, Number(vals.schedIntervalMin) || 1) * 60000 }
         else if (vals.scheduleType === 'daily') schedule = { kind: 'daily', dailyAt: vals.schedDailyAt || '09:00' }
-        else schedule = { kind: 'weekly', days: Array.isArray(vals.schedWeeklyDays) ? vals.schedWeeklyDays : [], at: vals.schedWeeklyAt || '09:00' }
+        else if (vals.scheduleType === 'weekly') schedule = { kind: 'weekly', days: Array.isArray(vals.schedWeeklyDays) ? vals.schedWeeklyDays : [], at: vals.schedWeeklyAt || '09:00' }
+        // Defensive: the required rule above makes this unreachable; if it ever
+        // fires, the toast still speaks the page's language, not English.
+        else throw new Error(t('plugin.automation.errors.save'))
         const payload = {
           kind: 'agent',
           id: initial ? initial.id : undefined,

@@ -17,6 +17,7 @@ import { MAIN_CHAT_ID } from '../state/mainChat'
 import { useAgentBridge } from '../hooks/useAgentBridge'
 import { loadLayout, saveLayout } from '../state/storage'
 import { DEFAULT_OVERLAY_PCT, clampOverlayPct, hostWidthForWindow } from './overlayClamp'
+import { shouldCollapseOutputOnEscape } from './overlayEscape'
 import type { LayoutState } from '../types/session'
 import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
@@ -474,6 +475,34 @@ export default function AppShell(): JSX.Element {
     hostWidth
   )
   const showOverlay = mainView === 'chat' && outputVisible
+
+  /**
+   * QA-1101 B2 — Escape dismisses the artifact overlay, calling the SAME `onCollapse`
+   * the header's Collapse button calls (`handleCollapseOutput`, wired to OutputPanel at
+   * `onCollapse={handleCollapseOutput}` below).
+   *
+   * ONE owner: this listener exists only while the overlay is on screen (the effect's
+   * gate), and `overlayEscape` decides when a closer surface owns the key instead — an
+   * artifact-editor field holding in-progress text, an open antd popup, or a handler
+   * that already consumed the event. No second global Escape listener is added: the only
+   * other document-level one is SettingsPanel's, and Settings and the overlay can never
+   * be mounted at the same time (Settings is its own `mainView`, the overlay needs
+   * `mainView === 'chat'`).
+   *
+   * `document` (bubble) rather than `onKeyDown` on the host: opening a card is a click in
+   * the chat column, so focus stays on <body> and no keydown ever reaches the overlay.
+   */
+  useEffect(() => {
+    if (!showOverlay) return
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      if (!shouldCollapseOutputOnEscape(e.target, { root: document, defaultPrevented: e.defaultPrevented })) return
+      e.preventDefault()
+      handleCollapseOutput()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [showOverlay, handleCollapseOutput])
 
   const chatPanel = (
     <ChatPanel

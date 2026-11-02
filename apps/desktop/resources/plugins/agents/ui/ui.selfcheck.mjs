@@ -2190,7 +2190,20 @@ await check('nav label reads the host locale overlay, inline table is the fallba
     assert.equal(typeof v === 'string' && v.length > 0, true, `${l} nav.title missing`)
   }
   assert.equal(locales.en['nav.title'], 'Agents', 'en nav.title')
-  assert.equal(locales.zh['nav.title'], '养龙虾', 'zh nav.title')
+
+  // QA-1101 B5 acceptance, BEHAVIOURALLY: mount the real nav seat with the real
+  // zh table registered as the host overlay (exactly what the host does with
+  // locales.json) and read the rendered label — “zh UI shows 代理 in the
+  // sidebar”. The real-device sidebar read is still the parent's job.
+  const zhOverlay = {}
+  for (const [k, v] of Object.entries(locales.zh)) zhOverlay[`plugin.agents.${k}`] = v
+  const zhNav = await mountWith('zh', zhOverlay)
+  assert.ok(hasText(zhNav, '代理'), `zh sidebar reads 代理: got ${JSON.stringify(textOf(zhNav).slice(0, 120))}`)
+  assert.equal(hasText(zhNav, '养龙虾'), false, 'the old 养龙虾 nav label is gone from the zh sidebar')
+
+  // The pinned value (the same key, asserted literally so a future rename is loud).
+  assert.equal(locales.zh['nav.title'], '代理', 'zh nav.title')
+  assert.equal(locales['zh-hant']['nav.title'], '代理', 'zh-hant nav.title matches zh')
 })
 
 await check('page chrome reads the host locale overlay, inline table is the fallback', async () => {

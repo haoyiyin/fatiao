@@ -21,6 +21,8 @@
 //   * drop a locale's `list.add`                            → RED by name;
 //   * set a non-zh locale's value equal to its English one  → RED by name;
 //   * add `fail('中文', 'E_NEW_CODE')` to bots.js            → RED by name.
+//   * QA-1101 B5: set `zh['nav.title']` back to 养龙虾       → RED by name
+//     (“nav.label / page chrome preserved”).
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -34,7 +36,14 @@ const botsSrc = readFileSync(join(HERE, 'channels', 'telegram', 'bots.js'), 'utf
 // The 8 the product ships plus zh-hant — the same list the sibling packs assert.
 const SHIPPED = ['zh', 'en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es', 'zh-hant']
 const NON_EN = ['ja', 'ko', 'ru', 'vi', 'ar', 'es', 'zh-hant']
-const NON_ZH = ['en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es', 'zh-hant']
+/**
+ * Locales that must not echo the `zh` table verbatim. `zh-hant` is deliberately
+ * NOT here: it is a Chinese locale, so `nav.title` = `page.title` = 代理 matching
+ * `zh` is correct copy, not an untranslated leak (QA-1101 B5 aligned the two on
+ * purpose — before that the two tables happened to differ word by word, which is
+ * the only reason the old loop passed for zh-hant).
+ */
+const NON_ZH_VOICE = ['en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es']
 
 let pass = 0
 let fail = 0
@@ -79,7 +88,7 @@ check('non-zh chrome copy is translated, not leftover English', () => {
       assert.notEqual(locales[locale][key], locales.en[key], `${locale}.${key} is still English`)
     }
   }
-  for (const locale of NON_ZH) {
+  for (const locale of NON_ZH_VOICE) {
     for (const key of ['nav.title', 'page.title']) {
       assert.notEqual(locales[locale][key], locales.zh[key], `${locale}.${key} is still Chinese`)
     }
@@ -87,11 +96,16 @@ check('non-zh chrome copy is translated, not leftover English', () => {
 })
 
 check('nav.label / page chrome preserved', () => {
-  assert.equal(locales.zh['nav.title'], '养龙虾')
+  // QA-1101 B5: the zh sidebar entry used to read 养龙虾 (“raise lobsters”) while
+  // every other locale said Agents/Agentes/…/代理. It now matches zh-hant.
+  assert.equal(locales.zh['nav.title'], '代理')
+  assert.equal(locales['zh-hant']['nav.title'], '代理')
   assert.equal(locales.en['nav.title'], 'Agents')
   assert.equal(locales.ja['nav.title'], 'エージェント')
   assert.equal(locales.ar['nav.title'], 'الوكلاء')
-  assert.equal(locales['zh-hant']['nav.title'], '代理')
+  // …and the rest of the zh chrome keeps its voice (only the nav label moved).
+  assert.equal(locales.zh['page.title'], '养龙虾')
+  assert.equal(locales.zh['list.heading'], '养龙虾')
 })
 
 // ── #199: channel.err.<CODE> in EVERY locale, for every code the pack throws ──
@@ -121,7 +135,7 @@ check('channel.err copy is translated per locale (no English / Chinese leak)', (
     for (const locale of NON_EN) {
       assert.notEqual(locales[locale][key], locales.en[key], `${locale}.${key} is still English`)
     }
-    for (const locale of NON_ZH) {
+    for (const locale of NON_ZH_VOICE) {
       assert.notEqual(locales[locale][key], locales.zh[key], `${locale}.${key} is still Chinese`)
     }
   }
