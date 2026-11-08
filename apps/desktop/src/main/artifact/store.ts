@@ -21,6 +21,32 @@ import { resolveSessionCwd, resolveSessionAbsolutePath, getSessionEntry, type De
 import { writeFileAtomicSync } from './writeAtomic'
 import { exportFileName } from './export'
 
+// ── Search index lifecycle hook (issue #233) ──
+//
+// The host search index is a decoupled observer: it must NOT be imported here
+// (search imports this module for reads, so a direct import would be a cycle).
+// `search/index.ts` installs one hook at boot; every write path below announces
+// the save/delete so the index stays consistent without store.ts knowing where
+// the index lives.
+export type ArtifactIndexEvent =
+  | { type: 'save'; doc: ArtifactDocumentType }
+  | { type: 'delete'; id: string }
+
+let artifactIndexHook: ((event: ArtifactIndexEvent) => void) | null = null
+
+/** Install (or clear) the single search-index observer. Last writer wins. */
+export function setArtifactIndexHook(fn: ((event: ArtifactIndexEvent) => void) | null): void {
+  artifactIndexHook = fn
+}
+
+function emitArtifactIndex(event: ArtifactIndexEvent): void {
+  try {
+    artifactIndexHook?.(event)
+  } catch {
+    /* best-effort: the index must never break a save/delete */
+  }
+}
+
 // ── Slides → document migration (存量数据自动迁移) ──
 
 /** Inline slide-to-markdown converter (no dependency on removed slideToMarkdown). */
@@ -642,6 +668,7 @@ function loadDoc(id: string): ArtifactDocumentType | null {
         updatedAt: doc.updatedAt,
         sizeHint: JSON.stringify(doc.content).length,
       })
+      emitArtifactIndex({ type: 'save', doc })
       return doc
     }
     return ArtifactDocument.parse(rawJson)
@@ -702,6 +729,7 @@ export function saveArtifact(doc: ArtifactDocumentType): Promise<ArtifactMetaTyp
     sizeHint,
   })
   upsertIndexEntry(meta)
+  emitArtifactIndex({ type: 'save', doc })
   return Promise.resolve(meta)
 }
 
@@ -723,6 +751,7 @@ export function deleteArtifact(id: string): Promise<boolean> {
     tryUnlinkMediaDir(safe, sessionId)
     deleteOwnedFileIfPresent(doc)
     removeIndexEntry(safe)
+    emitArtifactIndex({ type: 'delete', id: safe })
     return Promise.resolve(true)
   } catch {
     return Promise.resolve(false)
@@ -753,6 +782,7 @@ export function deleteArtifactsBySession(sessionId: string): Promise<number> {
       tryUnlinkMediaDir(m.id, owner)
       deleteOwnedFileIfPresent(doc)
       removeIndexEntry(m.id)
+      emitArtifactIndex({ type: 'delete', id: m.id })
       count++
     } catch {
       // continue
@@ -855,6 +885,7 @@ export async function renameArtifact(id: string, newTitleRaw: string): Promise<R
     sizeHint: JSON.stringify(doc.content).length,
   })
   upsertIndexEntry(meta)
+  emitArtifactIndex({ type: 'save', doc })
   return { ok: true, meta, fileRenamed, ...(fileKept ? { fileKept: true } : {}) }
 }
 

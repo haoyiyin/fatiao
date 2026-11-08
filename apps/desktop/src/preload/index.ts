@@ -523,6 +523,13 @@ const api = {
   libraryRename: (params: { id: string; title: string }): Promise<unknown> =>
     ipcRenderer.invoke('library:rename', params),
 
+  // ── Search (issue #233) ──
+  // One typed query channel + a status probe. Hits carry ids/snippets only — no
+  // filesystem paths ever cross this bridge.
+  searchQuery: (params: { query: string; kinds?: ('session' | 'message' | 'artifact')[]; limit?: number }): Promise<unknown> =>
+    ipcRenderer.invoke('search:query', params),
+  searchStatus: (): Promise<unknown> => ipcRenderer.invoke('search:status'),
+
   // ── Browser ──
   browser: {
     create: (params?: { url?: string }): Promise<unknown> =>

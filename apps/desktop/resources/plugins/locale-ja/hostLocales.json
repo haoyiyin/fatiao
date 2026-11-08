@@ -518,6 +518,16 @@
     "library.openFailed": "開けませんでした",
     "library.view.grid": "グリッド",
     "library.view.list": "リスト",
-    "library.actionFailed": "操作に失敗しました：{message}"
+    "library.actionFailed": "操作に失敗しました：{message}",
+    "search.open": "検索",
+    "search.placeholder": "会話・メッセージ・成果物を検索",
+    "search.close": "検索を閉じる",
+    "search.loading": "検索中…",
+    "search.empty": "一致なし",
+    "search.error": "検索に失敗しました：{message}",
+    "search.truncated": "結果が多すぎます。先頭 100 件を表示",
+    "search.group.sessions": "会話",
+    "search.group.messages": "メッセージ",
+    "search.group.artifacts": "成果物"
   }
 }

@@ -186,9 +186,18 @@ export function filterRows(
   rows: readonly LibraryRow[],
   filter: LibraryFilterId,
   query: string,
+  /** issue #233: artifact ids whose BODY matched (host search index). Optional so
+   *  the title-only path and its selfcheck keep working unchanged. */
+  bodyIds?: ReadonlySet<string>,
 ): LibraryRow[] {
+  const q = query.trim().toLowerCase()
   return rows
-    .filter((r) => matchesFilter(r, filter) && matchesSearch(r, query))
+    .filter((r) => {
+      if (!matchesFilter(r, filter)) return false
+      if (!q) return true
+      if (matchesSearch(r, query)) return true
+      return bodyIds ? bodyIds.has(r.id) : false
+    })
     .slice()
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }

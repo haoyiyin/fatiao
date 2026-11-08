@@ -5057,3 +5057,104 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ── issue #233: sidebar search ───────────────────────────────────────────────
+   扁平（无底色、无阴影、hairline 分隔），与 composer 扁平化同一套语言。 */
+.ft-search-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 0 6px;
+  min-width: 0;
+}
+.ft-search-input-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.ft-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.ft-search-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ft-search-group-title {
+  font-size: 11px;
+  color: var(--ft-text-muted);
+  padding: 4px 8px 2px;
+  text-transform: none;
+}
+.ft-search-result {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  border-radius: var(--ft-radius-sm);
+  padding: 5px 8px;
+  text-align: start;
+  cursor: pointer;
+  color: var(--ft-text);
+  font: inherit;
+  font-size: 13px;
+}
+.ft-search-result:hover,
+.ft-search-result:focus-visible {
+  background: var(--ft-bg-hover);
+}
+.ft-search-result:focus-visible {
+  outline: 2px solid var(--ft-focus-ring);
+  outline-offset: -2px;
+}
+.ft-search-result.active {
+  background: var(--ft-bg-active);
+}
+.ft-search-result-primary,
+.ft-search-result-secondary {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-search-result-secondary {
+  font-size: 11px;
+  color: var(--ft-text-muted);
+}
+.ft-search-status {
+  font-size: 12px;
+  color: var(--ft-text-muted);
+  padding: 4px 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ft-search-status-error {
+  color: var(--ft-danger);
+}
+.ft-search-more {
+  border-top: 1px solid var(--ft-divider);
+}
+
+/* issue #233 §3: 跳转到搜索结果命中的消息后短暂高亮该行。 */
+.ft-bubble-wrap.ft-message-jump-hit {
+  animation: ft-message-jump-hit 2.6s ease-out;
+  border-radius: var(--ft-radius-md);
+}
+@keyframes ft-message-jump-hit {
+  0%,
+  35% {
+    background: var(--ft-accent-soft);
+  }
+  100% {
+    background: transparent;
+  }
+}

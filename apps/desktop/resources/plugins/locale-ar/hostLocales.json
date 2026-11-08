@@ -518,6 +518,16 @@
     "library.openFailed": "تعذّر الفتح",
     "library.view.grid": "شبكة",
     "library.view.list": "قائمة",
-    "library.actionFailed": "تعذّر تنفيذ الإجراء: {message}"
+    "library.actionFailed": "تعذّر تنفيذ الإجراء: {message}",
+    "search.open": "بحث",
+    "search.placeholder": "ابحث في المحادثات والرسائل والمنتجات",
+    "search.close": "إغلاق البحث",
+    "search.loading": "جارٍ البحث…",
+    "search.empty": "لا نتائج مطابقة",
+    "search.error": "تعذّر البحث: {message}",
+    "search.truncated": "نتائج كثيرة، تُعرض أول 100 نتيجة فقط",
+    "search.group.sessions": "المحادثات",
+    "search.group.messages": "الرسائل",
+    "search.group.artifacts": "المنتجات"
   }
 }

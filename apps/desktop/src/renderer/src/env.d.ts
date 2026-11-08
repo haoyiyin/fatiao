@@ -317,6 +317,13 @@ automationPing: () => Promise<unknown>
     libraryDelete: (params: { ids: string[] }) => Promise<unknown>
     libraryDownload: (params: { ids: string[] }) => Promise<unknown>
     libraryRename: (params: { id: string; title: string }) => Promise<unknown>
+    // Search（issue #233：宿主检索）。信封同 library*：`{ok,value|message}`。
+    searchQuery: (params: {
+      query: string
+      kinds?: ('session' | 'message' | 'artifact')[]
+      limit?: number
+    }) => Promise<unknown>
+    searchStatus: () => Promise<unknown>
     // Browser
     browser: {
       create: (params?: { url?: string }) => Promise<{ ok: boolean; value?: { tabId: string; state: BrowserState }; message?: string; fatiaoCode?: string }>

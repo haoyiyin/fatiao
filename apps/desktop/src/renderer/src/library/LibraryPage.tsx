@@ -55,6 +55,7 @@ import {
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
+import { unwrapSearchResult, clampSnippet } from '../search/searchModel'
 import { subscribeArtifactChanged } from '../state/artifactEvents'
 import ArtifactEditorShell from '../output/editors/ArtifactEditorShell'
 import {
@@ -67,6 +68,7 @@ import {
   filterRows,
   formatLibraryDate,
   LIBRARY_FILTER_GROUPS,
+  matchesSearch,
   rowIsOpenable,
   rowLabelKeys,
   rowMenuItems,
@@ -85,6 +87,10 @@ export type LibraryView = 'grid' | 'list'
 interface LibraryPageProps {
   /** `+`：AppShell 负责 select 主 chat + 切 chat + 三段 timeout 填 composer。 */
   onCreate: () => void
+  /** issue #233：全局搜索点中一条产物结果时，用同一个查询预填本页搜索框。 */
+  seedQuery?: string
+  /** 预填被消费后通知宿主清空，使「同一条查询再点一次」仍能生效（prop 值变）。 */
+  onSeedConsumed?: () => void
 }
 
 /** 格式 → 图标。与 `libraryRows.formatLabelKey` 同一张覆盖表，只是这里是图形。 */
@@ -109,7 +115,7 @@ function FormatIcon({ format }: { format: string }): JSX.Element {
   }
 }
 
-export default function LibraryPage({ onCreate }: LibraryPageProps): JSX.Element {
+export default function LibraryPage({ onCreate, seedQuery, onSeedConsumed }: LibraryPageProps): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
   const { message, modal } = App.useApp()
@@ -117,6 +123,9 @@ export default function LibraryPage({ onCreate }: LibraryPageProps): JSX.Element
   const [rows, setRows] = useState<LibraryRow[]>([])
   const [filter, setFilter] = useState<LibraryFilterId>('all')
   const [query, setQuery] = useState('')
+  // issue #233：正文命中集合（宿主检索索引），标题匹配之外再放行这些产物。
+  const [bodyIds, setBodyIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [bodySnippets, setBodySnippets] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [view, setView] = useState<LibraryView>('grid')
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
@@ -126,6 +135,16 @@ export default function LibraryPage({ onCreate }: LibraryPageProps): JSX.Element
   const [busy, setBusy] = useState(false)
   /** 正在编辑的那一份（null ⇒ 两栏列表）。 */
   const [openArtifactId, setOpenArtifactId] = useState<string | null>(null)
+
+  // issue #233：全局搜索的产物结果带查询进来；同一个查询只预填一次（prop 变化才动）。
+  useEffect(() => {
+    if (!seedQuery) return
+    setFilter('all')
+    setQuery(seedQuery)
+    setOpenArtifactId(null)
+    setOpenOwner(null)
+    onSeedConsumed?.()
+  }, [seedQuery, onSeedConsumed])
   /** 打开那一行本身：`sessionId` 是它的 owner，`format` 决定 `editable`（`format !== 'file'`）。 */
   const [openOwner, setOpenOwner] = useState<LibraryRow | null>(null)
   /** 卸载后不 setState（页面被切走时 IPC 可能还在飞）。 */
@@ -158,6 +177,43 @@ export default function LibraryPage({ onCreate }: LibraryPageProps): JSX.Element
     }
   }, [load])
 
+  // issue #233 §4：正文搜索走宿主索引（永不逐行读 body）。查询变化后防抖一次；
+  // 空查询立即清空，标题匹配的路径完全不变。
+  useEffect(() => {
+    const q = query.trim()
+    if (!q) {
+      setBodyIds(new Set())
+      setBodySnippets(new Map())
+      return
+    }
+    let alive = true
+    const timer = window.setTimeout(() => {
+      void window.api
+        .searchQuery({ query: q, kinds: ['artifact'] })
+        .then((res) => {
+          if (!alive) return
+          const r = unwrapSearchResult(res)
+          if (!r.ok) return
+          const ids = new Set<string>()
+          const snippets = new Map<string, string>()
+          for (const h of r.value.items) {
+            if (h.kind !== 'artifact') continue
+            ids.add(h.artifactId)
+            if (h.snippet) snippets.set(h.artifactId, h.snippet)
+          }
+          setBodyIds(ids)
+          setBodySnippets(snippets)
+        })
+        .catch(() => {
+          /* 正文搜索是增强：失败时不改标题匹配行为 */
+        })
+    }, 180)
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+  }, [query])
+
   // 实时：**一个** artifact 桥（绝不逐行订阅）+ 一个会话桥（§4.1）。
   useEffect(() => {
     const offArtifacts = subscribeArtifactChanged((payload) => {
@@ -176,7 +232,7 @@ export default function LibraryPage({ onCreate }: LibraryPageProps): JSX.Element
     }
   }, [load])
 
-  const visible = useMemo(() => filterRows(rows, filter, query), [rows, filter, query])
+  const visible = useMemo(() => filterRows(rows, filter, query, bodyIds), [rows, filter, query, bodyIds])
   const visibleIds = useMemo(() => visible.map((r) => r.id), [visible])
   const selectedVisible = useMemo(
     () => selected.filter((id) => visibleIds.includes(id)),
@@ -564,6 +620,12 @@ export default function LibraryPage({ onCreate }: LibraryPageProps): JSX.Element
                       <span className="ft-library-row-meta" dir="auto">
                         {metaLine(row)}
                       </span>
+                      {/* issue #233：正文命中（标题没命中）时把宿主给的片段显出来。 */}
+                      {bodySnippets.get(row.id) && !matchesSearch(row, query) ? (
+                        <span className="ft-library-row-snippet" dir="auto">
+                          {clampSnippet(bodySnippets.get(row.id))}
+                        </span>
+                      ) : null}
                     </span>
                   </div>
                 </Dropdown>

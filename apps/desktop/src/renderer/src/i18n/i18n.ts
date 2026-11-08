@@ -586,6 +586,16 @@ export type MessageKey =
   | 'library.view.grid'
   | 'library.view.list'
   | 'library.actionFailed'
+  | 'search.open'
+  | 'search.placeholder'
+  | 'search.close'
+  | 'search.loading'
+  | 'search.empty'
+  | 'search.error'
+  | 'search.truncated'
+  | 'search.group.sessions'
+  | 'search.group.messages'
+  | 'search.group.artifacts'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -1144,6 +1154,16 @@ const zh: Record<MessageKey, string> = {
   'library.view.grid': "网格",
   'library.view.list': "列表",
   'library.actionFailed': "操作失败：{message}",
+  'search.open': "搜索",
+  'search.placeholder': "搜索会话、消息和产物",
+  'search.close': "关闭搜索",
+  'search.loading': "搜索中…",
+  'search.empty': "没有匹配结果",
+  'search.error': "搜索失败：{message}",
+  'search.truncated': "结果过多，仅显示前 100 条",
+  'search.group.sessions': "会话",
+  'search.group.messages': "消息",
+  'search.group.artifacts': "产物",
 }
 
 // Complete union of chrome message keys, built from the zh dict (the source of
@@ -1696,6 +1716,16 @@ const en: Record<MessageKey, string> = {
   'library.view.grid': "Grid",
   'library.view.list': "List",
   'library.actionFailed': "Action failed: {message}",
+  'search.open': "Search",
+  'search.placeholder': "Search chats, messages and artifacts",
+  'search.close': "Close search",
+  'search.loading': "Searching…",
+  'search.empty': "No matches",
+  'search.error': "Search failed: {message}",
+  'search.truncated': "Too many results — showing the first 100",
+  'search.group.sessions': "Chats",
+  'search.group.messages': "Messages",
+  'search.group.artifacts': "Artifacts",
 }
 
 const overlay = new Map<string, Map<string, string>>()

@@ -28,8 +28,10 @@ import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridge
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc, isTrustedSender } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
-import { setArtifactDataRoot, sweepOrphanArtifactBlobs } from './artifact/store'
+import { setArtifactDataRoot, setArtifactIndexHook, sweepOrphanArtifactBlobs } from './artifact/store'
 import { registerLibraryIpc } from './library/ipc'
+import { openSearchIndex, indexArtifactDocument, removeArtifactFromIndex } from './search'
+import { registerSearchIpc } from './search/ipc'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
 import { migrateAgentLayoutIfNeeded } from './agent/agentPaths'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
@@ -781,6 +783,15 @@ function bootstrap(): void {
       /* hygiene only — never blocks startup */
     }
     const droppedGhostIds = setSessionsDataRoot(dataRoot)
+    // issue #233: host-owned search index under <dataRoot>/search. The artifact
+    // lifecycle hook keeps artifact text current from the save/delete paths;
+    // transcript files are refreshed incrementally on the query path.
+    if (openSearchIndex(dataRoot)) {
+      setArtifactIndexHook((ev) => {
+        if (ev.type === 'save') indexArtifactDocument(ev.doc)
+        else removeArtifactFromIndex(ev.id)
+      })
+    }
     // Sandbox fallback base: the folder a session's artifacts move to when the
     // sandbox cannot be given write access to the session folder. It MUST be
     // outside the data root (a subfolder inherits the same ownership problem)
@@ -881,6 +892,7 @@ function bootstrap(): void {
     // 之后 —— `library:rename` 用它的 artifact-change notifier 广播新 meta，注册顺序
     // 决定通知器在第一次改名时已经接好线。
     registerLibraryIpc(() => mainWindow)
+    registerSearchIpc(() => mainWindow)
     registerSessionIpc(() => mainWindow)
     // 活动页取数（lane B1）：两个只读 handle（审批审计 + 自动化运行），同样拿主
     // 窗口做发送方闸门，dataRoot 跟 sessionIpc 用同一个。

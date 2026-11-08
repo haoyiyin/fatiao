@@ -518,6 +518,16 @@
     "library.openFailed": "No se pudo abrir",
     "library.view.grid": "Cuadrícula",
     "library.view.list": "Lista",
-    "library.actionFailed": "La acción falló: {message}"
+    "library.actionFailed": "La acción falló: {message}",
+    "search.open": "Buscar",
+    "search.placeholder": "Busca conversaciones, mensajes y artefactos",
+    "search.close": "Cerrar búsqueda",
+    "search.loading": "Buscando…",
+    "search.empty": "Sin resultados",
+    "search.error": "La búsqueda falló: {message}",
+    "search.truncated": "Demasiados resultados: se muestran los primeros 100",
+    "search.group.sessions": "Conversaciones",
+    "search.group.messages": "Mensajes",
+    "search.group.artifacts": "Artefactos"
   }
 }

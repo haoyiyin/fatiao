@@ -518,6 +518,16 @@
     "library.openFailed": "Không mở được",
     "library.view.grid": "Lưới",
     "library.view.list": "Danh sách",
-    "library.actionFailed": "Thao tác thất bại: {message}"
+    "library.actionFailed": "Thao tác thất bại: {message}",
+    "search.open": "Tìm kiếm",
+    "search.placeholder": "Tìm hội thoại, tin nhắn và sản phẩm",
+    "search.close": "Đóng tìm kiếm",
+    "search.loading": "Đang tìm…",
+    "search.empty": "Không có kết quả",
+    "search.error": "Tìm kiếm thất bại: {message}",
+    "search.truncated": "Quá nhiều kết quả — hiện 100 mục đầu",
+    "search.group.sessions": "Hội thoại",
+    "search.group.messages": "Tin nhắn",
+    "search.group.artifacts": "Sản phẩm"
   }
 }

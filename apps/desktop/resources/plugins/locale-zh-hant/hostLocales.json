@@ -518,6 +518,16 @@
     "library.openFailed": "開啟失敗",
     "library.view.grid": "網格",
     "library.view.list": "列表",
-    "library.actionFailed": "操作失敗：{message}"
+    "library.actionFailed": "操作失敗：{message}",
+    "search.open": "搜尋",
+    "search.placeholder": "搜尋工作階段、訊息與產出",
+    "search.close": "關閉搜尋",
+    "search.loading": "搜尋中…",
+    "search.empty": "沒有相符結果",
+    "search.error": "搜尋失敗：{message}",
+    "search.truncated": "結果過多，僅顯示前 100 筆",
+    "search.group.sessions": "工作階段",
+    "search.group.messages": "訊息",
+    "search.group.artifacts": "產出"
   }
 }

@@ -518,6 +518,16 @@
     "library.openFailed": "Не удалось открыть",
     "library.view.grid": "Сетка",
     "library.view.list": "Список",
-    "library.actionFailed": "Не выполнено: {message}"
+    "library.actionFailed": "Не выполнено: {message}",
+    "search.open": "Поиск",
+    "search.placeholder": "Искать беседы, сообщения и артефакты",
+    "search.close": "Закрыть поиск",
+    "search.loading": "Поиск…",
+    "search.empty": "Совпадений нет",
+    "search.error": "Ошибка поиска: {message}",
+    "search.truncated": "Слишком много результатов — первые 100",
+    "search.group.sessions": "Беседы",
+    "search.group.messages": "Сообщения",
+    "search.group.artifacts": "Артефакты"
   }
 }

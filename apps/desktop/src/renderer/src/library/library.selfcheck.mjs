@@ -219,6 +219,34 @@ check('③ 搜索只按标题过滤（不改筛选语义）', () => {
   assert.deepEqual(sorted.map((r) => r.id), ['y', 'x'])
 })
 
+// ③b issue #233：标题没命中、但正文命中的产物也要留下（bodyIds）——筛选仍然生效。
+check('③b 正文命中集合并入标题结果，且不越过筛选（#233）', () => {
+  // knob：模拟「有人把 filterRows 的 bodyIds 参数丢掉」——下面第一条断言必须变红。
+  const filterBody =
+    MUT === 'body-ignored'
+      ? (c, f, q) => rows.filterRows(c, f, q)
+      : (c, f, q, b) => rows.filterRows(c, f, q, b)
+  const corpus = [
+    row({ id: 'a', title: 'Quarterly Report', format: 'document' }),
+    row({ id: 'b', title: 'demo.mp4', format: 'file', filePath: 'demo.mp4' }),
+    row({ id: 'c', title: 'notes', format: 'document' }),
+  ]
+  const body = new Set(['c'])
+  assert.deepEqual(filterBody(corpus, 'all', 'budget', body).map((r) => r.id), ['c'], '正文命中放行')
+  assert.deepEqual(filterBody(corpus, 'all', 'budget', new Set()).map((r) => r.id), [], '无正文命中＝标题路径不变')
+  assert.deepEqual(filterBody(corpus, 'videos', 'budget', body).map((r) => r.id), [], '正文命中不许越过筛选')
+  assert.deepEqual(filterBody(corpus, 'all', 'report', new Set()).map((r) => r.id), ['a'], '标题命中仍是标题命中')
+  assert.deepEqual(filterBody(corpus, 'all', 'report', new Set(['a'])).map((r) => r.id), ['a'])
+  // 排序仍走 updatedAt（与 ③ 同口径）。
+  const sortedBody = filterBody(
+    [row({ id: 'x', title: 'x', updatedAt: 5 }), row({ id: 'y', title: 'y', updatedAt: 9 })],
+    'all',
+    'zzz',
+    new Set(['x', 'y']),
+  )
+  assert.deepEqual(sortedBody.map((r) => r.id), ['y', 'x'])
+})
+
 // ④ 行的第二行文案 = `format · status · updatedAt`，标签与活动页同一张表。
 check('④ 行内标签复用活动页那张表（12 个格式全覆盖，不新建第二套）', () => {
   // knob：模拟「有人另建了一套 library.format.* 标签表」—— 下面的断言必须因此变红。

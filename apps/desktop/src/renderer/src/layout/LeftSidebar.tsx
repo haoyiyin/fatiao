@@ -20,6 +20,7 @@ import {
   ApiOutlined,
   BulbOutlined,
   FolderOpenOutlined,
+  SearchOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -33,6 +34,9 @@ import { HostSlotOutlet } from '../slots/SlotHost'
 const { Text } = Typography
 
 import { acceptRenameTitle, buildTitleUiEventPayload } from './sessionRename'
+import SearchPanel from '../search/SearchPanel'
+import { sessionTitleMatches, isSearchableQuery } from '../search/searchModel'
+import { requestMessageJump } from '../chat/messageJump'
 
 type DeleteConfirmEvent =
   | { type: 'open'; sessionId: string }
@@ -216,9 +220,11 @@ interface LeftSidebarProps {
    *  view it must return to lives in AppShell, so the sidebar can only ask it to close. */
   onCloseSettings?: () => void
   onToggleCollapse: () => void
+  /** issue #233: an artifact search hit opens the Library seeded with the query. */
+  onOpenSearchArtifact?: (query: string) => void
 }
 
-export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onCloseSettings, onToggleCollapse, pluginPageId }: LeftSidebarProps): JSX.Element {
+export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onCloseSettings, onToggleCollapse, pluginPageId, onOpenSearchArtifact }: LeftSidebarProps): JSX.Element {
   const { message } = App.useApp()
   const { store, dispatch, proactiveUnread, markProactiveRead } = useSession()
   const { settings } = useSettings()
@@ -277,6 +283,19 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
   // per render (never stored). The row element below still renders the raw
   // `{s.title}` of this projection — no JS truncation, the CSS ellipsis is the cap.
   const sessions = sidebarRows.map((s) => ({ ...s, title: resolveSessionTitle(s.title, locale) }))
+  // issue #233: sidebar search. The icon opens an input; while a query is present
+  // the visible session rows are ALSO filtered by title (local substring matcher),
+  // and the panel lists host hits (sessions / messages / artifacts) live.
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const searchActive = searchOpen && isSearchableQuery(searchQuery)
+  const filteredSessions = searchActive
+    ? sessions.filter((s) => sessionTitleMatches(s.title, searchQuery))
+    : sessions
+  const closeSearch = (): void => {
+    setSearchOpen(false)
+    setSearchQuery('')
+  }
   // The ONE session row that is a Tab stop. Null means "follow the active session",
   // so the list always has exactly one entrance and the composer stays a few Tabs away.
   const [rovingRowId, setRovingRowId] = useState<string | null>(null)
@@ -740,18 +759,57 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
           <Text type="secondary" style={{ fontSize: 13 }}>
             {t(locale, 'nav.sessions')}
           </Text>
-          <Button
-            size="small"
-            type="text"
-            icon={<PlusOutlined />}
-            onMouseDown={preventSidebarFocus}
-            onClick={handleNewSession}
-            title={t(locale, 'nav.newSession')}
-            aria-label={t(locale, 'nav.newSession')}
-          />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            {/* issue #233: icon-only search control with an accessible name — the
+                input expands below it. Toggling off clears the query. */}
+            <Button
+              size="small"
+              type="text"
+              icon={<SearchOutlined />}
+              className="ft-sidebar-search-btn"
+              onMouseDown={preventSidebarFocus}
+              onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
+              style={searchOpen ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'search.open')}
+              aria-label={t(locale, 'search.open')}
+              aria-expanded={searchOpen}
+            />
+            <Button
+              size="small"
+              type="text"
+              icon={<PlusOutlined />}
+              onMouseDown={preventSidebarFocus}
+              onClick={handleNewSession}
+              title={t(locale, 'nav.newSession')}
+              aria-label={t(locale, 'nav.newSession')}
+            />
+          </div>
         </div>
+        {searchOpen ? (
+          <SearchPanel
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
+            activeSessionId={store.activeSessionId}
+            onSelectSession={(sessionId) => {
+              dispatch({ type: 'session/select', sessionId })
+              onMainViewChange('chat')
+              closeSearch()
+            }}
+            onSelectMessage={(sessionId, messageId) => {
+              dispatch({ type: 'session/select', sessionId })
+              requestMessageJump(sessionId, messageId)
+              onMainViewChange('chat')
+              closeSearch()
+            }}
+            onSelectArtifact={(q) => {
+              onOpenSearchArtifact?.(q)
+              closeSearch()
+            }}
+            onClose={closeSearch}
+          />
+        ) : null}
         <div className="ft-sidebar-list">
-          {sessions.length === 0 ? (
+          {filteredSessions.length === 0 ? (
             <div
               style={{
                 display: 'flex',
@@ -760,10 +818,10 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
                 padding: '16px 8px'
               }}
             >
-              <Text type="secondary" style={{ fontSize: 13 }}>{t(locale, 'nav.emptyTasks')}</Text>
+              <Text type="secondary" style={{ fontSize: 13 }}>{t(locale, searchActive ? 'search.empty' : 'nav.emptyTasks')}</Text>
             </div>
           ) : (
-            sessions.map((s) => {
+            filteredSessions.map((s) => {
               const isActive = s.id === store.activeSessionId
               const isRunning = !!s.running
               return (
@@ -783,8 +841,8 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
                     if (step !== 0) {
                       // Move focus inside the list instead of letting the browser scroll it.
                       e.preventDefault()
-                      const i = sessions.findIndex((x) => x.id === s.id)
-                      const next = sessions[i + step]
+                      const i = filteredSessions.findIndex((x) => x.id === s.id)
+                      const next = filteredSessions[i + step]
                       if (next) {
                         setRovingRowId(next.id)
                         const el = e.currentTarget.parentElement?.querySelector<HTMLElement>(

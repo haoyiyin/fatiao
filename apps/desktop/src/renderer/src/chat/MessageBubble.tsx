@@ -559,6 +559,8 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
       return (
         <div
           className="ft-bubble-wrap ft-bubble-wrap-assistant"
+          data-message-id={message.id}
+          {...(message.entryId ? { 'data-entry-id': message.entryId } : {})}
           onMouseEnter={() => setHovered(true)}
           onMouseLeave={() => setHovered(false)}
         >
@@ -622,6 +624,8 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
     return (
       <div
         className={`ft-bubble-wrap ft-bubble-wrap-user ft-bubble-group${message.steering ? ' ft-bubble-wrap-steering' : ''}`}
+        data-message-id={message.id}
+        {...(message.entryId ? { 'data-entry-id': message.entryId } : {})}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
       >

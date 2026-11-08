@@ -54,6 +54,8 @@ export default function AppShell(): JSX.Element {
    *  rows are only the post-Stop pin, which main will drain on the next send (F2). */
   const queueBusy = messageQueue.length > 0 && !queueHeld
   const [mainView, setMainView] = useState<MainView>('chat')
+  // issue #233: an artifact search hit opens the Library with the query seeded.
+  const [librarySeed, setLibrarySeed] = useState('')
   /**
    * View Settings was entered from — closing it returns there (F1: a main view with no
    * exit is a dead end). Written only on entry, so re-entering Settings from Settings
@@ -541,6 +543,10 @@ export default function AppShell(): JSX.Element {
           onMainViewChange={handleMainViewChange}
           onCloseSettings={closeSettings}
           onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
+          onOpenSearchArtifact={(q) => {
+            setLibrarySeed(q)
+            setMainView('library')
+          }}
         />
       </Sider>
       <Layout className="ft-main">
@@ -556,7 +562,11 @@ export default function AppShell(): JSX.Element {
         ) : mainView === 'skills' ? (
           <SkillsPanel onCreate={handleCreateSkill} />
         ) : mainView === 'library' ? (
-          <LibraryPage onCreate={handleCreateArtifact} />
+          <LibraryPage
+            onCreate={handleCreateArtifact}
+            seedQuery={librarySeed}
+            onSeedConsumed={() => setLibrarySeed('')}
+          />
         ) : mainView === 'plugins' ? (
           <PluginsPanel
             key={pluginsPanelKey}

@@ -17,6 +17,13 @@ import ArtifactChatCard from './ArtifactChatCard'
 import logo from '../assets/logo.png'
 import type { Session, KBTextSegment } from '../types/session'
 import { messageCardIds } from '../state/sessionHistory'
+import {
+  clearMessageJump,
+  messageDataSelector,
+  pendingMessageJump,
+  subscribeMessageJump,
+  MESSAGE_JUMP_HIGHLIGHT_MS,
+} from './messageJump'
 
 /**
  * 会话首行时间戳（user item #11，2026-10-27）。
@@ -96,6 +103,71 @@ export default function MessageList({
   const listRef = useRef<HTMLDivElement>(null)
   // Follow-the-bottom flag: updated on every scroll, read by the bottom-pin effect.
   const stickRef = useRef(true)
+
+  // issue #233 §3 — reveal a search-hit message. The request lives in a module
+  // store so it survives the async transcript rehydrate after `session/select`.
+  // `jumpTick` re-runs this when a request arrives while the session is mounted.
+  const [jumpTick, setJumpTick] = useState(0)
+  useEffect(() => subscribeMessageJump(() => setJumpTick((v) => v + 1)), [])
+  useEffect(() => {
+    const sid = active?.id
+    const target = pendingMessageJump(sid)
+    if (!sid || !target) return
+    let cancelled = false
+    let highlightTimer: number | null = null
+    let attempts = 0
+    const find = (): HTMLElement | null =>
+      listRef.current?.querySelector<HTMLElement>(messageDataSelector(target.messageId)) ?? null
+    const reveal = (el: HTMLElement): void => {
+      el.scrollIntoView({ block: 'center' })
+      el.classList.add('ft-message-jump-hit')
+      highlightTimer = window.setTimeout(
+        () => el.classList.remove('ft-message-jump-hit'),
+        MESSAGE_JUMP_HIGHLIGHT_MS,
+      )
+      clearMessageJump()
+    }
+    const step = (): void => {
+      if (cancelled) return
+      const el = find()
+      if (el) {
+        reveal(el)
+        return
+      }
+      // Bounded: a target that no longer exists must not stay armed forever.
+      if (attempts >= 40) {
+        clearMessageJump()
+        return
+      }
+      const loader = (window as unknown as { __fatiaoLoadOlder?: (sid: string) => Promise<boolean> })
+        .__fatiaoLoadOlder
+      if (!loader) {
+        clearMessageJump()
+        return
+      }
+      // Not mounted yet: the target is older than the first page — page back until
+      // it appears (or history runs out).
+      void loader(sid)
+        .then((ok) => {
+          if (cancelled) return
+          attempts += 1
+          if (!ok && !find()) {
+            clearMessageJump()
+            return
+          }
+          window.requestAnimationFrame(step)
+        })
+        .catch(() => {
+          if (!cancelled) clearMessageJump()
+        })
+    }
+    const raf = window.requestAnimationFrame(step)
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(raf)
+      if (highlightTimer !== null) window.clearTimeout(highlightTimer)
+    }
+  }, [active?.id, jumpTick, active?.messages.length])
 
   // Ephemeral plugin message stream (capability-gated messageStream, main→renderer).
   // Per-mount local state — never persisted to pi-sessions. Card model:

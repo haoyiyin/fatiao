@@ -518,6 +518,16 @@
     "library.openFailed": "열지 못했습니다",
     "library.view.grid": "격자",
     "library.view.list": "목록",
-    "library.actionFailed": "작업 실패: {message}"
+    "library.actionFailed": "작업 실패: {message}",
+    "search.open": "검색",
+    "search.placeholder": "대화·메시지·산출물 검색",
+    "search.close": "검색 닫기",
+    "search.loading": "검색 중…",
+    "search.empty": "일치 항목 없음",
+    "search.error": "검색 실패: {message}",
+    "search.truncated": "결과가 너무 많아 처음 100개만 표시",
+    "search.group.sessions": "대화",
+    "search.group.messages": "메시지",
+    "search.group.artifacts": "산출물"
   }
 }
