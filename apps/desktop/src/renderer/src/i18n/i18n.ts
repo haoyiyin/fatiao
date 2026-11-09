@@ -593,6 +593,7 @@ export type MessageKey =
   | 'search.empty'
   | 'search.error'
   | 'search.truncated'
+  | 'search.more'
   | 'search.group.sessions'
   | 'search.group.messages'
   | 'search.group.artifacts'
@@ -1161,6 +1162,7 @@ const zh: Record<MessageKey, string> = {
   'search.empty': "没有匹配结果",
   'search.error': "搜索失败：{message}",
   'search.truncated': "结果过多，仅显示前 100 条",
+  'search.more': "继续搜索更早内容…",
   'search.group.sessions': "会话",
   'search.group.messages': "消息",
   'search.group.artifacts': "产物",
@@ -1723,6 +1725,7 @@ const en: Record<MessageKey, string> = {
   'search.empty': "No matches",
   'search.error': "Search failed: {message}",
   'search.truncated': "Too many results — showing the first 100",
+  'search.more': "Search older content…",
   'search.group.sessions': "Chats",
   'search.group.messages': "Messages",
   'search.group.artifacts': "Artifacts",

@@ -322,6 +322,7 @@ automationPing: () => Promise<unknown>
       query: string
       kinds?: ('session' | 'message' | 'artifact')[]
       limit?: number
+      expand?: boolean
     }) => Promise<unknown>
     searchStatus: () => Promise<unknown>
     // Browser

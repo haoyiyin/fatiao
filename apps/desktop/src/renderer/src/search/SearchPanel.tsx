@@ -61,6 +61,8 @@ export default function SearchPanel({
   const [state, setState] = useState<PanelState>('idle')
   const [items, setItems] = useState<SearchHit[]>([])
   const [truncated, setTruncated] = useState(false)
+  const [hasMore, setHasMore] = useState(false)
+  const [expanding, setExpanding] = useState(false)
   const [message, setMessage] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const resultsRef = useRef<HTMLDivElement | null>(null)
@@ -78,6 +80,7 @@ export default function SearchPanel({
       setState('idle')
       setItems([])
       setTruncated(false)
+      setHasMore(false)
       setMessage('')
       return
     }
@@ -97,6 +100,7 @@ export default function SearchPanel({
           }
           setItems(r.value.items)
           setTruncated(r.value.truncated)
+          setHasMore(r.value.hasMore === true)
           setState('ready')
         })
         .catch((err: unknown) => {
@@ -193,6 +197,30 @@ export default function SearchPanel({
     )
   }
 
+  const loadOlder = useCallback(() => {
+    if (!hasMore || expanding || !isSearchableQuery(query)) return
+    setExpanding(true)
+    const seq = ++seqRef.current
+    void window.api.searchQuery({
+      query: query.trim(),
+      kinds: ['session', 'message', 'artifact'] as SearchKind[],
+      expand: true,
+    }).then((res) => {
+      if (seq !== seqRef.current) return
+      const r = unwrapSearchResult(res)
+      if (r.ok) {
+        setItems(r.value.items)
+        setTruncated(r.value.truncated)
+        setHasMore(r.value.hasMore === true)
+      }
+    }).finally(() => setExpanding(false))
+  }, [expanding, hasMore, query])
+
+  const onResultsScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 24) loadOlder()
+  }, [loadOlder])
+
   const showEmpty = state === 'ready' && flat.length === 0
 
   return (
@@ -221,6 +249,7 @@ export default function SearchPanel({
       <div
         className="ft-search-results"
         ref={resultsRef}
+        onScroll={onResultsScroll}
         role="group"
         aria-label={t(locale, 'search.placeholder')}
       >
@@ -259,6 +288,11 @@ export default function SearchPanel({
         {showEmpty ? (
           <div className="ft-search-status" role="status">
             {t(locale, 'search.empty')}
+          </div>
+        ) : null}
+        {hasMore ? (
+          <div className="ft-search-status ft-search-more" role="status">
+            {expanding ? <Spin size="small" /> : null} {t(locale, 'search.more')}
           </div>
         ) : null}
         {truncated ? (

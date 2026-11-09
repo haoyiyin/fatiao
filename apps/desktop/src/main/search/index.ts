@@ -69,17 +69,21 @@ export interface SearchQueryParams {
   query: string
   kinds?: SearchKind[]
   limit?: number
+  /** Expand lazy search scope to include one older batch. */
+  expand?: boolean
 }
 
 export interface SearchQueryResult {
   items: SearchHit[]
   truncated: boolean
+  hasMore?: boolean
 }
 
 export interface RefreshResult {
   indexed: string[]
   dropped: string[]
   artifacts: number
+  hasMore?: boolean
 }
 
 const SCHEMA = `
@@ -135,10 +139,37 @@ let db: SqliteDatabase | null = null
 let rootDir: string | null = null
 let lastRefreshAt = 0
 let refreshInFlight: Promise<RefreshResult> | null = null
+let lastRefreshHasMore = false
 
 const MIN_REFRESH_INTERVAL_MS = 1500
 const MAX_QUERY_LIMIT = 100
 const DEFAULT_QUERY_LIMIT = 30
+const INITIAL_SEARCH_SCOPE = 50
+const SEARCH_SCOPE_BATCH = 50
+let searchScope = INITIAL_SEARCH_SCOPE
+
+function allDiscoveredSources(): TranscriptFile[] {
+  return discoverTranscriptFiles().sort((a, b) => b.mtimeMs - a.mtimeMs)
+}
+
+function scopedSources(): { sources: TranscriptFile[]; hasMore: boolean } {
+  const all = allDiscoveredSources()
+  return { sources: all.slice(0, searchScope), hasMore: all.length > searchScope }
+}
+
+function scopedArtifactMetas(metas: ArtifactMetaType[]): { metas: ArtifactMetaType[]; hasMore: boolean } {
+  const sorted = [...metas].sort((a, b) => b.updatedAt - a.updatedAt)
+  return { metas: sorted.slice(0, searchScope), hasMore: sorted.length > searchScope }
+}
+
+export function expandSearchScope(): void {
+  searchScope += SEARCH_SCOPE_BATCH
+  lastRefreshAt = 0
+}
+
+export function resetSearchScope(): void {
+  searchScope = INITIAL_SEARCH_SCOPE
+}
 
 /** Open (or create) the search DB under `<dataRoot>/search`. False = soft fail. */
 export function openSearchIndex(dataRoot: string): boolean {
@@ -169,6 +200,8 @@ export function closeSearchIndex(): void {
   db = null
   rootDir = null
   refreshInFlight = null
+  lastRefreshHasMore = false
+  resetSearchScope()
 }
 
 export function searchIndexReady(): boolean {
@@ -277,6 +310,8 @@ export function indexArtifactDocument(doc: ArtifactDocumentType): void {
 export interface RefreshOptions {
   /** Test seam: synthetic transcript files. Default = real discovery. */
   sources?: TranscriptFile[]
+  /** Whether omitted sources are the complete universe and may be dropped. */
+  completeSources?: boolean
   readMessages?: (file: TranscriptFile) => Promise<IndexedMessage[]>
   artifactMetas?: ArtifactMetaType[]
   loadArtifactDoc?: (id: string) => Promise<ArtifactDocumentType | null>
@@ -297,7 +332,11 @@ function indexedArtifactUpdatedAt(): Map<string, number> {
 export async function refreshSearchIndex(opts: RefreshOptions = {}): Promise<RefreshResult> {
   if (!db) return { indexed: [], dropped: [], artifacts: 0 }
   const read = opts.readMessages ?? readTranscriptMessages
-  const sources = opts.sources ?? discoverTranscriptFiles()
+  const discovered = opts.sources
+    ? { sources: opts.sources, hasMore: false }
+    : scopedSources()
+  const sources = discovered.sources
+  const completeSources = opts.completeSources ?? Boolean(opts.sources)
   const known = knownFiles()
   const seen = new Set<string>()
   const indexed: string[] = []
@@ -311,12 +350,16 @@ export async function refreshSearchIndex(opts: RefreshOptions = {}): Promise<Ref
   }
   const dropped: string[] = []
   for (const path of known.keys()) {
-    if (seen.has(path)) continue
+    if (!completeSources || seen.has(path)) continue
     removeFile(path)
     dropped.push(path)
   }
 
-  const metas = opts.artifactMetas ?? listArtifactMetaAll()
+  const allMetas = opts.artifactMetas ?? listArtifactMetaAll()
+  const scopedMetas = opts.artifactMetas
+    ? { metas: opts.artifactMetas, hasMore: false }
+    : scopedArtifactMetas(allMetas)
+  const metas = scopedMetas.metas
   const indexedArtifacts = indexedArtifactUpdatedAt()
   const currentIds = new Set<string>()
   let artifacts = 0
@@ -336,9 +379,9 @@ export async function refreshSearchIndex(opts: RefreshOptions = {}): Promise<Ref
     }
   }
   for (const id of indexedArtifacts.keys()) {
-    if (!currentIds.has(id)) removeArtifactFromIndex(id)
+    if (!scopedMetas.hasMore && !currentIds.has(id)) removeArtifactFromIndex(id)
   }
-  return { indexed, dropped, artifacts }
+  return { indexed, dropped, artifacts, hasMore: discovered.hasMore || scopedMetas.hasMore }
 }
 
 /**
@@ -347,13 +390,17 @@ export async function refreshSearchIndex(opts: RefreshOptions = {}): Promise<Ref
  * (the index is already fresh enough for live-search typing).
  */
 export function ensureFresh(): Promise<RefreshResult> {
-  if (!db) return Promise.resolve({ indexed: [], dropped: [], artifacts: 0 })
+  if (!db) return Promise.resolve({ indexed: [], dropped: [], artifacts: 0, hasMore: false })
   if (refreshInFlight) return refreshInFlight
   if (Date.now() - lastRefreshAt < MIN_REFRESH_INTERVAL_MS) {
-    return Promise.resolve({ indexed: [], dropped: [], artifacts: 0 })
+    return Promise.resolve({ indexed: [], dropped: [], artifacts: 0, hasMore: lastRefreshHasMore })
   }
   refreshInFlight = refreshSearchIndex()
-    .catch(() => ({ indexed: [], dropped: [], artifacts: 0 }))
+    .then((result) => {
+      lastRefreshHasMore = result.hasMore === true
+      return result
+    })
+    .catch(() => ({ indexed: [], dropped: [], artifacts: 0, hasMore: lastRefreshHasMore }))
     .finally(() => {
       lastRefreshAt = Date.now()
       refreshInFlight = null

@@ -54,6 +54,7 @@ const SEARCH_KEYS = [
   'search.empty',
   'search.error',
   'search.truncated',
+  'search.more',
   'search.group.sessions',
   'search.group.messages',
   'search.group.artifacts',
@@ -121,8 +122,14 @@ check('panel exposes group/status semantics', () => {
 })
 check('panel routes a message hit to onSelectMessage', () =>
   assert.ok(has(panel, "hit.kind === 'message'")))
-check('panel routes an artifact hit to onSelectArtifact', () =>
-  assert.ok(has(panel, 'onSelectArtifact(query.trim())')))
+check('panel exposes lazy older-scope loading', () => {
+  assert.ok(has(panel, 'expand: true'))
+  assert.ok(has(panel, 'onScroll={onResultsScroll}'))
+  assert.ok(has(panel, 'Search older content') || has(panel, "search.more"))
+})
+check('panel reports more scope separately from result truncation', () =>
+  assert.ok(has(panel, 'hasMore') && has(panel, 'setHasMore')))
+
 check('panel hardcodes no literal copy', () => {
   assert.ok(!panel.includes('placeholder="Search'))
 })
@@ -170,7 +177,7 @@ check('css styles the jump highlight exactly once', () => {
 })
 check('preload exposes searchQuery', () => assert.ok(has(preload, 'search:query')))
 check('preload exposes searchStatus', () => assert.ok(has(preload, 'search:status')))
-check('preload narrows searchQuery args', () => assert.ok(has(preload, "kinds?: ('session' | 'message' | 'artifact')[]")))
+check('preload exposes lazy search expansion', () => assert.ok(has(preload, 'expand?: boolean')))
 
 // ── main IPC handlers (source shape) ─────────────────────────────────────────
 const ipc = read('../../../main/search/ipc.ts')

@@ -45,6 +45,7 @@ export const SEARCH_KINDS: readonly SearchKind[] = ['session', 'message', 'artif
 export interface SearchResultValue {
   items: SearchHit[]
   truncated: boolean
+  hasMore?: boolean
 }
 
 export type SearchUnwrap =
@@ -113,7 +114,8 @@ export function unwrapSearchResult(res: unknown): SearchUnwrap {
   if (!isRecord(value)) return { ok: false, message: 'bad payload' }
   const items = Array.isArray(value.items) ? value.items : null
   if (items === null) return { ok: false, message: 'bad payload' }
-  return { ok: true, value: { items: list(items), truncated: value.truncated === true } }
+  const hasMore = value.hasMore === true
+  return { ok: true, value: { items: list(items), truncated: value.truncated === true, hasMore } }
 }
 
 /** Grouped view for the results panel: sections render in a fixed order. */

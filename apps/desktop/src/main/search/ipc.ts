@@ -7,7 +7,14 @@
 import { ipcMain, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { isTrustedSender } from '../ipcSender'
-import { ensureFresh, querySearchIndex, searchStatus, type SearchHit, type SearchQueryResult } from './index'
+import {
+  ensureFresh,
+  expandSearchScope,
+  querySearchIndex,
+  searchStatus,
+  type SearchHit,
+  type SearchQueryResult,
+} from './index'
 
  type Ok<T> = { ok: true; value: T }
  type Err = { ok: false; message: string }
@@ -31,6 +38,7 @@ const QuerySchema = z.object({
   query: z.string().min(1).max(200),
   kinds: z.array(z.enum(KINDS)).max(3).optional(),
   limit: z.number().int().min(1).max(100).optional(),
+  expand: z.boolean().optional(),
 })
 
 export function registerSearchIpc(getWin: () => BrowserWindow | null): void {
@@ -41,8 +49,9 @@ export function registerSearchIpc(getWin: () => BrowserWindow | null): void {
     try {
       const parsed = QuerySchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-      await ensureFresh()
-      return success(querySearchIndex(parsed.data))
+      if (parsed.data.expand) expandSearchScope()
+      const fresh = await ensureFresh()
+      return success({ ...querySearchIndex(parsed.data), hasMore: fresh.hasMore === true })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

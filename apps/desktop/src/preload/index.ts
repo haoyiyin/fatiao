@@ -526,7 +526,7 @@ const api = {
   // ── Search (issue #233) ──
   // One typed query channel + a status probe. Hits carry ids/snippets only — no
   // filesystem paths ever cross this bridge.
-  searchQuery: (params: { query: string; kinds?: ('session' | 'message' | 'artifact')[]; limit?: number }): Promise<unknown> =>
+  searchQuery: (params: { query: string; kinds?: ('session' | 'message' | 'artifact')[]; limit?: number; expand?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('search:query', params),
   searchStatus: (): Promise<unknown> => ipcRenderer.invoke('search:status'),
 
