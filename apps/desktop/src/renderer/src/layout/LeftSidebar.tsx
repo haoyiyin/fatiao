@@ -20,7 +20,6 @@ import {
   ApiOutlined,
   BulbOutlined,
   FolderOpenOutlined,
-  SearchOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -283,17 +282,12 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
   // per render (never stored). The row element below still renders the raw
   // `{s.title}` of this projection — no JS truncation, the CSS ellipsis is the cap.
   const sessions = sidebarRows.map((s) => ({ ...s, title: resolveSessionTitle(s.title, locale) }))
-  // issue #233: sidebar search. The icon opens an input; while a query is present
-  // the visible session rows are ALSO filtered by title (local substring matcher),
-  // and the panel lists host hits (sessions / messages / artifacts) live.
-  const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const searchActive = searchOpen && isSearchableQuery(searchQuery)
+  const searchActive = isSearchableQuery(searchQuery)
   const filteredSessions = searchActive
     ? sessions.filter((s) => sessionTitleMatches(s.title, searchQuery))
     : sessions
   const closeSearch = (): void => {
-    setSearchOpen(false)
     setSearchQuery('')
   }
   // The ONE session row that is a Tab stop. Null means "follow the active session",
@@ -745,7 +739,28 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
             <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus, pluginPageId }} />
           </div>
         </div>
-        {/* 会话区标题行（spec §0.3 / §3 A7）：左「会话」，右侧一个 `+` = 新建独立上下文的会话。 */}
+        {/* Search stays first: always visible, keyboard reachable, above session rows. */}
+        <SearchPanel
+          query={searchQuery}
+          onQueryChange={setSearchQuery}
+          activeSessionId={store.activeSessionId}
+          onSelectSession={(sessionId) => {
+            dispatch({ type: 'session/select', sessionId })
+            onMainViewChange('chat')
+            closeSearch()
+          }}
+          onSelectMessage={(sessionId, messageId) => {
+            dispatch({ type: 'session/select', sessionId })
+            requestMessageJump(sessionId, messageId)
+            onMainViewChange('chat')
+            closeSearch()
+          }}
+          onSelectArtifact={(q) => {
+            onOpenSearchArtifact?.(q)
+            closeSearch()
+          }}
+          onClose={closeSearch}
+        />
         <div
           className="ft-sidebar-list-header"
           style={{
@@ -759,55 +774,16 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
           <Text type="secondary" style={{ fontSize: 13 }}>
             {t(locale, 'nav.sessions')}
           </Text>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-            {/* issue #233: icon-only search control with an accessible name — the
-                input expands below it. Toggling off clears the query. */}
-            <Button
-              size="small"
-              type="text"
-              icon={<SearchOutlined />}
-              className="ft-sidebar-search-btn"
-              onMouseDown={preventSidebarFocus}
-              onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
-              style={searchOpen ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'search.open')}
-              aria-label={t(locale, 'search.open')}
-              aria-expanded={searchOpen}
-            />
-            <Button
-              size="small"
-              type="text"
-              icon={<PlusOutlined />}
-              onMouseDown={preventSidebarFocus}
-              onClick={handleNewSession}
-              title={t(locale, 'nav.newSession')}
-              aria-label={t(locale, 'nav.newSession')}
-            />
-          </div>
-        </div>
-        {searchOpen ? (
-          <SearchPanel
-            query={searchQuery}
-            onQueryChange={setSearchQuery}
-            activeSessionId={store.activeSessionId}
-            onSelectSession={(sessionId) => {
-              dispatch({ type: 'session/select', sessionId })
-              onMainViewChange('chat')
-              closeSearch()
-            }}
-            onSelectMessage={(sessionId, messageId) => {
-              dispatch({ type: 'session/select', sessionId })
-              requestMessageJump(sessionId, messageId)
-              onMainViewChange('chat')
-              closeSearch()
-            }}
-            onSelectArtifact={(q) => {
-              onOpenSearchArtifact?.(q)
-              closeSearch()
-            }}
-            onClose={closeSearch}
+          <Button
+            size="small"
+            type="text"
+            icon={<PlusOutlined />}
+            onMouseDown={preventSidebarFocus}
+            onClick={handleNewSession}
+            title={t(locale, 'nav.newSession')}
+            aria-label={t(locale, 'nav.newSession')}
           />
-        ) : null}
+        </div>
         <div className="ft-sidebar-list">
           {filteredSessions.length === 0 ? (
             <div

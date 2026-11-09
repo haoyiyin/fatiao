@@ -62,18 +62,17 @@ for (const k of SEARCH_KEYS) {
   check('i18n declares ' + k, () => assert.ok(MESSAGE_KEYS.has(k), 'missing ' + k))
 }
 
-// ── LeftSidebar: icon + panel + filtered rows + jump ─────────────────────────
+// ── LeftSidebar: always-visible first-row input + panel + filtered rows + jump ─
 check('sidebar imports SearchPanel', () => assert.ok(has(left, "from '../search/SearchPanel'")))
-check('sidebar imports title matcher', () => assert.ok(has(left, 'sessionTitleMatches')))
-check('sidebar imports requestMessageJump', () => assert.ok(has(left, 'requestMessageJump')))
-check('sidebar has onOpenSearchArtifact prop', () =>
-  assert.ok(has(left, 'onOpenSearchArtifact')))
-check('sidebar has an icon-only search control with an aria-label', () => {
-  assert.ok(has(left, 'SearchOutlined'))
-  assert.ok(has(left, "title={t(locale, 'search.open')}"))
-  assert.ok(has(left, 'aria-expanded={searchOpen}'))
+check('sidebar renders search as first session-area control', () => {
+  const panel = left.indexOf('<SearchPanel')
+  const sessionHeader = left.indexOf("t(locale, 'nav.sessions')")
+  assert.ok(panel >= 0 && sessionHeader >= 0 && panel < sessionHeader, 'search must precede session header')
 })
-check('sidebar renders the panel when open', () => assert.ok(has(left, '<SearchPanel')))
+check('sidebar has no redundant search button', () => {
+  assert.ok(!has(left, 'SearchOutlined'))
+  assert.ok(!has(left, 'ft-sidebar-search-btn'))
+})
 check('sidebar passes required props to the panel', () => {
   for (const n of ['query={searchQuery}', 'onQueryChange={setSearchQuery}', 'onSelectSession=', 'onSelectMessage=', 'onSelectArtifact=', 'onClose={closeSearch}']) {
     assert.ok(has(left, n), 'missing ' + n)

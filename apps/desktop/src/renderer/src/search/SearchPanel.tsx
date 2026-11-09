@@ -2,8 +2,8 @@
  * search/SearchPanel.tsx — the sidebar's live search surface (issue #233 §3).
  *
  * Behaviour (frozen by `searchPanelWiring.selfcheck.mjs`):
- *   · an icon-only control opens it (LeftSidebar owns that button); the input
- *     auto-focuses on mount;
+ *   · the input is always visible as the first sidebar control;
+ *     Escape/clear resets it;
  *   · typing fires a DEBOUNCED `search:query` and renders results live with
  *     loading / empty / error states;
  *   · every result row is a real `<button>` (keyboard reachable, Enter/Space
@@ -205,7 +205,7 @@ export default function SearchPanel({
           prefix={<SearchOutlined aria-hidden />}
           value={query}
           placeholder={t(locale, 'search.placeholder')}
-          aria-label={t(locale, 'search.open')}
+          aria-label={t(locale, 'search.placeholder')}
           onChange={(e) => onQueryChange(e.target.value)}
           onKeyDown={onInputKeyDown}
         />
