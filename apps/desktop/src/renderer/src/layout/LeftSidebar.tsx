@@ -642,6 +642,31 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
           />
         </div>
         <div className="ft-sidebar-nav">
+          {/* issue #235: the search input is the first row of the nav cluster and
+              sits directly above Fatiao (main chat), full row width and the same
+              control height. It is always visible (no toggle) and its clear × is
+              inside the input's right edge (antd allowClear). */}
+          <SearchPanel
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
+            activeSessionId={store.activeSessionId}
+            onSelectSession={(sessionId) => {
+              dispatch({ type: 'session/select', sessionId })
+              onMainViewChange('chat')
+              closeSearch()
+            }}
+            onSelectMessage={(sessionId, messageId) => {
+              dispatch({ type: 'session/select', sessionId })
+              requestMessageJump(sessionId, messageId)
+              onMainViewChange('chat')
+              closeSearch()
+            }}
+            onSelectArtifact={(q) => {
+              onOpenSearchArtifact?.(q)
+              closeSearch()
+            }}
+            onClose={closeSearch}
+          />
           <div
             className={`ft-nav-item${mainChatActive ? ' active' : ''}`}
             role="button"
@@ -739,28 +764,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
             <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus, pluginPageId }} />
           </div>
         </div>
-        {/* Search stays first: always visible, keyboard reachable, above session rows. */}
-        <SearchPanel
-          query={searchQuery}
-          onQueryChange={setSearchQuery}
-          activeSessionId={store.activeSessionId}
-          onSelectSession={(sessionId) => {
-            dispatch({ type: 'session/select', sessionId })
-            onMainViewChange('chat')
-            closeSearch()
-          }}
-          onSelectMessage={(sessionId, messageId) => {
-            dispatch({ type: 'session/select', sessionId })
-            requestMessageJump(sessionId, messageId)
-            onMainViewChange('chat')
-            closeSearch()
-          }}
-          onSelectArtifact={(q) => {
-            onOpenSearchArtifact?.(q)
-            closeSearch()
-          }}
-          onClose={closeSearch}
-        />
         <div
           className="ft-sidebar-list-header"
           style={{

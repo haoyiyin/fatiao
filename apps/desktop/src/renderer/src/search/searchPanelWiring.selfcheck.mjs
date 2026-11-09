@@ -70,6 +70,28 @@ check('sidebar renders search as first session-area control', () => {
   const sessionHeader = left.indexOf("t(locale, 'nav.sessions')")
   assert.ok(panel >= 0 && sessionHeader >= 0 && panel < sessionHeader, 'search must precede session header')
 })
+// issue #235: search sits INSIDE the nav cluster, on the row directly above Fatiao
+// (main chat) — not above the separate 会话 list header.
+check('sidebar puts search directly above the Fatiao main-chat row', () => {
+  const navStart = left.indexOf('<div className="ft-sidebar-nav">')
+  const navEnd = left.indexOf('<div className="ft-nav-items-scroll">', navStart)
+  assert.ok(navStart >= 0 && navEnd > navStart, 'nav cluster anchors missing')
+  const nav = left.slice(navStart, navEnd)
+  const panel = nav.indexOf('<SearchPanel')
+  const mainRow = nav.indexOf("className={`ft-nav-item${mainChatActive ? ' active' : ''}`}")
+  assert.ok(panel >= 0, 'search must be inside the nav cluster')
+  assert.ok(mainRow > panel, 'search must precede the main-chat row')
+  // The main row's opening <div> is the slice boundary; the SearchPanel's own
+  // nested results container is not a sibling row in this nav sequence.
+  const between = nav.slice(panel, mainRow)
+  assert.ok(!/\n\s*<div className=\{`ft-nav-item/.test(between), 'no nav row may sit between search and main chat')
+  assert.equal(nav.split('<SearchPanel').length - 1, 1, 'exactly one panel inside the nav')
+  // The row right after the field really is the main-chat row: its label follows
+  // its own opening tag and no other nav label appears between field and row.
+  const mainKey = nav.indexOf("t(locale, 'nav.mainChat')")
+  assert.ok(mainKey > mainRow, 'main chat label must belong to that row')
+  assert.ok(!/t\(locale, 'nav\.(?!mainChat)/.test(nav.slice(panel, mainKey)), 'no other nav label between field and main chat')
+})
 check('sidebar has no redundant search button', () => {
   assert.ok(!has(left, 'SearchOutlined'))
   assert.ok(!has(left, 'ft-sidebar-search-btn'))
@@ -100,7 +122,34 @@ check('panel queries via searchQuery', () => assert.ok(has(panel, '.searchQuery(
 check('panel asks for all three kinds', () => {
   assert.ok(has(panel, "['session', 'message', 'artifact']"))
 })
-check('panel input autofocuses', () => assert.ok(has(panel, 'autoFocus')))
+// issue #235: the field is always rendered, so autofocus would steal focus on app
+// mount and on every sidebar re-render. Focus comes from the user, not the mount.
+check('panel input does NOT autofocus', () => {
+  // Look at the JSX tag, not the prose: the header comment explains why it is gone.
+  const at = panel.indexOf('<Input')
+  assert.ok(at >= 0, 'panel input tag not found')
+  const tag = panel.slice(at, panel.indexOf('/>', at))
+  assert.ok(!has(tag, 'autoFocus'), 'the always-rendered field must not steal focus on mount')
+})
+// The clear × must be the antd allowClear suffix inside the input, with an
+// accessible name; there is no second toggle/close button beside the field.
+check('panel clear control is the in-input allowClear suffix', () => {
+  assert.ok(has(panel, 'allowClear'))
+  assert.ok(/allowClear=\{\{[\s\S]{0,200}?clearIcon:/.test(panel), 'expected a custom clearIcon')
+  assert.ok(/clearIcon: <CloseOutlined aria-label=\{t\(locale, 'search\.close'\)\} \/>/.test(panel), 'clear icon needs its accessible name')
+})
+check('panel renders no external close button', () => {
+  assert.ok(!has(panel, 'ft-search-input-row'), 'the button row wrapper is gone')
+  const buttons = panel.split('<Button').length - 1
+  assert.equal(buttons, 0, 'expected no antd Button in the panel, got ' + buttons)
+})
+check('panel styling matches the nav row box', () => {
+  const css = read('../App.css')
+  assert.ok(/\.ft-search-panel \.ant-input-affix-wrapper\s*\{[^}]*width:\s*100%/.test(css), 'search must fill the nav row width')
+  assert.ok(/\.ft-search-panel \.ant-input-affix-wrapper\s*\{[^}]*height:\s*34px/.test(css), 'search must match the 34px nav row height')
+  assert.ok(has(panel, 'data-row-height={SIDEBAR_ROW_HEIGHT_PX}'))
+  assert.ok(has(panel, 'export const SIDEBAR_ROW_HEIGHT_PX = 34'))
+})
 check('panel debounces the query', () => assert.ok(has(panel, 'SEARCH_DEBOUNCE_MS')))
 check('panel uses the pure model helpers', () => {
   for (const n of ['unwrapSearchResult', 'groupHits', 'clampSnippet', 'isSearchableQuery', 'nextResultIndex', 'hitKey']) {

@@ -5064,14 +5064,33 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 0 0 6px;
+  /* Balanced with `.ft-sidebar-nav`'s 4px top padding: 4px above the field and
+     4px below it, so it reads as one more row of the cluster. */
+  margin: 0 0 4px;
+  padding: 0;
   min-width: 0;
 }
-.ft-search-input-row {
+/* issue #235: the search field is one more nav row — same width and control
+   height as `.ft-nav-item` directly below it, and its clear × is an antd
+   suffix INSIDE the box (no separate close button beside it). */
+.ft-search-panel .ant-input-affix-wrapper {
+  width: 100%;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 12px;
   display: flex;
   align-items: center;
-  gap: 2px;
-  min-width: 0;
+  gap: 8px;
+  border-radius: var(--ft-radius-md);
+  box-sizing: border-box;
+}
+.ft-search-panel .ant-input-affix-wrapper > .ant-input {
+  font-size: 13px;
+  line-height: 1.4;
+  padding: 0;
+}
+.ft-search-panel .ant-input-affix-wrapper .ant-input-suffix {
+  margin-inline-start: 4px;
 }
 .ft-search-results {
   display: flex;

@@ -2,8 +2,11 @@
  * search/SearchPanel.tsx — the sidebar's live search surface (issue #233 §3).
  *
  * Behaviour (frozen by `searchPanelWiring.selfcheck.mjs`):
- *   · the input is always visible as the first sidebar control;
- *     Escape/clear resets it;
+ *   · the input is the first row of LeftSidebar's nav cluster, directly above the
+ *     Fatiao (main chat) row, full row width and the same 34px row height; its
+ *     clear × sits INSIDE the input's right edge (antd allowClear suffix). Escape/
+ *     clear resets it. There is no toggle, and no autoFocus (it would steal focus
+ *     on app mount now that the field always renders);
  *   · typing fires a DEBOUNCED `search:query` and renders results live with
  *     loading / empty / error states;
  *   · every result row is a real `<button>` (keyboard reachable, Enter/Space
@@ -16,7 +19,7 @@
  * through `t(locale, key)`; this file hardcodes no Chinese/English literals.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Input, Spin } from 'antd'
+import { Input, Spin } from 'antd'
 import { CloseOutlined, SearchOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -44,6 +47,12 @@ interface SearchPanelProps {
   onSelectArtifact: (query: string) => void
   onClose: () => void
 }
+
+/** Geometry shared with one `.ft-nav-item` row (App.css): 8px padding × 2 +
+ *  13px icon + 1.4 line-height ≈ 34px tall, and the nav cluster's own 8px
+ *  horizontal inset supplies the width — so the field is exactly as wide as the
+ *  Fatiao row it sits above without a hardcoded pixel width. */
+export const SIDEBAR_ROW_HEIGHT_PX = 34
 
 type PanelState = 'idle' | 'loading' | 'ready' | 'error'
 
@@ -224,28 +233,17 @@ export default function SearchPanel({
   const showEmpty = state === 'ready' && flat.length === 0
 
   return (
-    <div className="ft-search-panel" role="search">
-      <div className="ft-search-input-row">
-        <Input
-          autoFocus
-          allowClear
-          size="small"
-          prefix={<SearchOutlined aria-hidden />}
-          value={query}
-          placeholder={t(locale, 'search.placeholder')}
-          aria-label={t(locale, 'search.placeholder')}
-          onChange={(e) => onQueryChange(e.target.value)}
-          onKeyDown={onInputKeyDown}
-        />
-        <Button
-          type="text"
-          size="small"
-          icon={<CloseOutlined />}
-          title={t(locale, 'search.close')}
-          aria-label={t(locale, 'search.close')}
-          onClick={onClose}
-        />
-      </div>
+    <div className="ft-search-panel" role="search" data-row-height={SIDEBAR_ROW_HEIGHT_PX}>
+      <Input
+        allowClear={{ clearIcon: <CloseOutlined aria-label={t(locale, 'search.close')} /> }}
+        size="small"
+        prefix={<SearchOutlined aria-hidden />}
+        value={query}
+        placeholder={t(locale, 'search.placeholder')}
+        aria-label={t(locale, 'search.placeholder')}
+        onChange={(e) => onQueryChange(e.target.value)}
+        onKeyDown={onInputKeyDown}
+      />
       <div
         className="ft-search-results"
         ref={resultsRef}
