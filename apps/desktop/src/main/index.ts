@@ -33,6 +33,8 @@ import { registerLibraryIpc } from './library/ipc'
 import { openSearchIndex, indexArtifactDocument, removeArtifactFromIndex } from './search'
 import { registerSearchIpc } from './search/ipc'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
+import { configureFatiaoAccountHost, initFatiaoAccountHost } from './fatiaoai/accountHost'
+import { registerFatiaoAccountIpc } from './fatiaoai/accountIpc'
 import { migrateAgentLayoutIfNeeded } from './agent/agentPaths'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc, registerThemeIpc } from './settingsIpc'
@@ -810,6 +812,12 @@ function bootstrap(): void {
       setSessionArtifactBase(undefined)
     }
     setModelAuthDataRoot(dataRoot)
+    // FatiaoAI account (email login): configure the host-owned client BEFORE
+    // anything registers providers — modelAuth turns on account routing for
+    // `plugin_fatiao-ai` from this state. Boot init below is background and
+    // never blocks the window: signed-out is the normal first launch.
+    configureFatiaoAccountHost(dataRoot)
+    void initFatiaoAccountHost()
     setAutomationsDataRoot(dataRoot)
     // Pack-owned stores (agent/plugins/<slug>/data) — runs before seed/load so the
     // packs find their data where they expect it. Inert until a pack owns its store.
@@ -887,6 +895,9 @@ function bootstrap(): void {
     registerSettingsIpc(() => mainWindow)
     registerThemeIpc()
     registerModelAuthIpc(() => mainWindow)
+    // FatiaoAI account IPC sits next to model-auth: its login/logout side
+    // effects invalidate the model runtime and notify the same window.
+    registerFatiaoAccountIpc(() => mainWindow)
     registerArtifactIpc(() => mainWindow)
     // issue #192 lane L4：资源库页的取数/删除/下载/改名。必须排在 registerArtifactIpc
     // 之后 —— `library:rename` 用它的 artifact-change notifier 广播新 meta，注册顺序

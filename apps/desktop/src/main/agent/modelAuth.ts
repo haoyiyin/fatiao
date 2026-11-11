@@ -44,6 +44,8 @@ import {
   normalizeAzureEndpoint,
   type AzureEndpointSettings,
 } from './modelCatalog/azureEndpoint'
+import { fatiaoAccountProviderBaseUrl, ensureFatiaoAccountGateway } from '../fatiaoai/accountHost'
+import { FATIAO_ACCOUNT_CREDENTIAL_ID } from '../fatiaoai/account'
 
 // ─── custom model helpers ────────────────────────────────────────────────────
 
@@ -292,6 +294,10 @@ export async function ensureCustomProvidersRegistered(
   runtime?: ModelRuntime,
   dataRootOverride?: string,
 ): Promise<void> {
+  // Bring the account gateway up before reading provider URLs: registration is
+  // synchronous and would otherwise pin plugin_fatiao-ai to the pack's public
+  // proxy for the rest of the process if boot won the race.
+  await ensureFatiaoAccountGateway()
   const rt = runtime ?? (await getModelAuthRuntime())
 
   // ── custom_* providers ──
@@ -382,10 +388,17 @@ export async function ensureCustomProvidersRegistered(
       oauth = resolved.oauth
     }
 
+    // FatiaoAI account routing: while signed in, the shipped pack's provider is
+    // pointed at the host's loopback account gateway (see fatiaoai/accountGateway.ts).
+    // Signed out (or in a worker whose main process has no gateway), the pack's
+    // own loopback proxy URL stays exactly as before, so local provider auth is
+    // untouched. This is the ONLY provider the account layer re-points.
+    const accountBaseUrl = slug === 'fatiao-ai' ? fatiaoAccountProviderBaseUrl() : undefined
+
     toRegister.push({
       id,
       name: row.name,
-      provider: { ...provider, baseUrl: urlR.baseUrl, models },
+      provider: { ...provider, baseUrl: accountBaseUrl ?? urlR.baseUrl, models },
       headers: hdrs.headers,
       config,
       ...(oauth ? { oauth } : {}),
@@ -807,7 +820,11 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
   const isMock = agentMode === 'mock'
 
   // ── credentials ──
-  const credInfos = await runtime.listCredentials()
+  const credInfos = (await runtime.listCredentials()).filter(
+    // The FatiaoAI account credential is a session secret, not a model provider:
+    // it must never show up as a provider row in Settings.
+    (ci) => ci.providerId !== FATIAO_ACCOUNT_CREDENTIAL_ID,
+  )
   const rows: ProviderAuthRow[] = []
 
   for (const ci of credInfos) {

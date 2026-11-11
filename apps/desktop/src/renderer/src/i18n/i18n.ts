@@ -450,6 +450,31 @@ export type MessageKey =
   | 'proactive.cardLabel'
   | 'proactive.notifTitle'
   | 'settings.sandboxUnavailable'
+  | 'settings.account.title'
+  | 'settings.account.subtitle'
+  | 'settings.account.email'
+  | 'settings.account.password'
+  | 'settings.account.signIn'
+  | 'settings.account.signingIn'
+  | 'settings.account.signOut'
+  | 'settings.account.signedOut'
+  | 'settings.account.signedOutHint'
+  | 'settings.account.signedInAs'
+  | 'settings.account.plan'
+  | 'settings.account.tenant'
+  | 'settings.account.quota'
+  | 'settings.account.quotaValue'
+  | 'settings.account.periodEnd'
+  | 'settings.account.quotaUnknown'
+  | 'settings.account.refresh'
+  | 'settings.account.loading'
+  | 'settings.account.revoked'
+  | 'settings.account.offline'
+  | 'settings.account.loginFailed'
+  | 'settings.account.invalidCredentials'
+  | 'settings.account.tooManyAttempts'
+  | 'settings.account.emailRequired'
+  | 'settings.account.passwordRequired'
   | 'settings.model'
   | 'settings.model.title'
   | 'settings.model.subtitle'
@@ -1041,6 +1066,31 @@ const zh: Record<MessageKey, string> = {
   'proactive.cardLabel': '主动提醒',
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': '当前系统不支持',
+  'settings.account.title': 'FatiaoAI 账号',
+  'settings.account.subtitle': '登录后，Fatiao-AI 模型的请求会计入你的账号套餐额度。',
+  'settings.account.email': '邮箱',
+  'settings.account.password': '密码',
+  'settings.account.signIn': '登录',
+  'settings.account.signingIn': '登录中…',
+  'settings.account.signOut': '退出登录',
+  'settings.account.signedOut': '未登录',
+  'settings.account.signedOutHint': '不登录也能继续使用本地模型和本地 provider。',
+  'settings.account.signedInAs': '已登录',
+  'settings.account.plan': '套餐',
+  'settings.account.tenant': '空间',
+  'settings.account.quota': '额度',
+  'settings.account.quotaValue': '{remaining} / {total} 积分',
+  'settings.account.periodEnd': '本周期至 {date}',
+  'settings.account.quotaUnknown': '暂无额度信息',
+  'settings.account.refresh': '刷新',
+  'settings.account.loading': '加载中…',
+  'settings.account.revoked': '登录已失效，请重新登录',
+  'settings.account.offline': '无法连接 FatiaoAI 服务，请稍后重试',
+  'settings.account.loginFailed': '登录失败',
+  'settings.account.invalidCredentials': '邮箱或密码不正确',
+  'settings.account.tooManyAttempts': '尝试过于频繁，请稍后再试',
+  'settings.account.emailRequired': '请输入邮箱',
+  'settings.account.passwordRequired': '请输入密码',
   'settings.model': '模型',
   'settings.model.title': '模型',
   'settings.model.subtitle': '用你自己的 API 密钥管理自定义模型。',
@@ -1609,6 +1659,31 @@ const en: Record<MessageKey, string> = {
   'proactive.cardLabel': 'Heads-up',
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': 'Not available on this OS',
+  'settings.account.title': 'FatiaoAI account',
+  'settings.account.subtitle': 'Sign in to spend your FatiaoAI plan quota on Fatiao-AI models.',
+  'settings.account.email': 'Email',
+  'settings.account.password': 'Password',
+  'settings.account.signIn': 'Sign in',
+  'settings.account.signingIn': 'Signing in…',
+  'settings.account.signOut': 'Sign out',
+  'settings.account.signedOut': 'Not signed in',
+  'settings.account.signedOutHint': 'Local models and local providers keep working without an account.',
+  'settings.account.signedInAs': 'Signed in',
+  'settings.account.plan': 'Plan',
+  'settings.account.tenant': 'Workspace',
+  'settings.account.quota': 'Quota',
+  'settings.account.quotaValue': '{remaining} / {total} credits',
+  'settings.account.periodEnd': 'Until {date}',
+  'settings.account.quotaUnknown': 'No quota information yet',
+  'settings.account.refresh': 'Refresh',
+  'settings.account.loading': 'Loading…',
+  'settings.account.revoked': 'Your session expired. Please sign in again.',
+  'settings.account.offline': 'Cannot reach FatiaoAI right now. Try again later.',
+  'settings.account.loginFailed': 'Sign-in failed',
+  'settings.account.invalidCredentials': 'Incorrect email or password',
+  'settings.account.tooManyAttempts': 'Too many attempts. Try again later.',
+  'settings.account.emailRequired': 'Enter your email',
+  'settings.account.passwordRequired': 'Enter your password',
   'settings.model': 'Model',
   'settings.model.title': 'Models',
   'settings.model.subtitle': 'Manage custom AI models with your own API keys.',

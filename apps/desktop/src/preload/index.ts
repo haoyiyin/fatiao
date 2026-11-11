@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { preloadAccountBridge } from './fatiaoai/fatiaoaiAccount'
 
 // Expose only typed allowlist — no unrestricted ipcRenderer.invoke surface.
 const api = {
@@ -274,6 +275,12 @@ const api = {
     ipcRenderer.on('modelAuth:prompt', handler)
     return () => { ipcRenderer.removeListener('modelAuth:prompt', handler) }
   },
+
+  // ── FatiaoAI account (host-owned email login) ──
+  // Tokens never cross this bridge: the methods return status/login/logout
+  // envelopes only. The access token stays in main for the loopback gateway;
+  // the refresh token stays in the OS-encrypted credential store.
+  fatiaoaiAccount: preloadAccountBridge(ipcRenderer),
 
   // ── Session ──
   sessionEnsureDir: (payload: { sessionId: string; firstMessage: string; projectPath?: string }): Promise<unknown> =>

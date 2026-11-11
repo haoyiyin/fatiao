@@ -14,6 +14,7 @@ import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
 import AboutSection from './AboutSection'
 import { CustomModelsSection } from './CustomModelsSection'
+import { FatiaoAccountSection } from './FatiaoAccountSection'
 import type { SettingsTabKey } from './settingsNav'
 import { shouldCloseSettingsOnEscape } from './settingsEscape'
 import { HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
@@ -105,6 +106,8 @@ export default function SettingsPanel({ tab, onTabChange, onClose }: SettingsPan
       <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: 16 }}>
         {tab === 'general' ? (
           <>
+            {/* Host-owned FatiaoAI account: sign-in, plan/tenant/quota, logout. */}
+            <FatiaoAccountSection />
             <div style={{ marginBottom: 24 }}>
               <div style={{ marginBottom: 8, fontWeight: 500 }}>
                 <BgColorsOutlined /> {t(locale, 'settings.theme')}
