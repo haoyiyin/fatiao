@@ -8,9 +8,12 @@
 //     to the row's trailing slot in `ModelPicker`), so "which level is this model on?"
 //     and "change it" are one place, and a level can never be changed without seeing
 //     its model.
-//   * Every row shows its current level in the frozen Chinese labels
-//     (低 / 中 / 高 / 极致), always — the add-model row included, so the column never
-//     has a hole to interpolate.
+//   * Every row shows its current level in the CURRENT renderer locale's labels
+//     (`t(locale, THINKING_LEVEL_LABEL_KEY[level])`: 低/中/高/极致 in zh,
+//     Low/Medium/High/Ultra in en), always — the add-model row included, so the
+//     column never has a hole to interpolate. The picker must never paint the
+//     frozen Chinese table directly: doing that on an English renderer was the
+//     #240 QA follow-up bug.
 //   * The level control is a real `<button>` with its own accessible name; it opens a
 //     `role="menu"` of four `role="menuitemradio"` items with the current one checked.
 //     Clicking it never selects the model and never closes the model dropdown
@@ -25,6 +28,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom'
 import type { AppLocale } from '../i18n/i18n'
 import { t } from '../i18n/i18n'
+import { placePopupHorizontally } from './popupGeometry'
 import {
   chosenLevelWrite,
   currentThinkingLevelBridge,
@@ -35,7 +39,7 @@ import {
   restoreThinkingLevel,
   storedThinkingLevel,
   THINKING_LEVEL_CONTROL_LABEL_KEY,
-  THINKING_LEVEL_LABELS_ZH,
+  THINKING_LEVEL_LABEL_KEY,
   THINKING_UI_LEVELS,
   thinkingLevelKey,
   thinkingLevelWriteAccepted,
@@ -176,8 +180,13 @@ export function ThinkingLevelRowControl({
   const current = storedThinkingLevel(thinking.levels, key)
 
   const items = useMemo(
-    () => (identity ? levelMenuItems(identity.providerId, identity.modelId, current) : []),
-    [current, identity],
+    () =>
+      identity
+        ? levelMenuItems(identity.providerId, identity.modelId, current, (level) =>
+            t(locale, THINKING_LEVEL_LABEL_KEY[level]),
+          )
+        : [],
+    [current, identity, locale],
   )
 
   useEffect(() => {
@@ -198,17 +207,32 @@ export function ThinkingLevelRowControl({
       if (!btn) return
       const r = btn.getBoundingClientRect()
       const h = menu?.offsetHeight || 112
-      const w = menu?.offsetWidth || 96
       const below = window.innerHeight - r.bottom - 6
       const above = r.top - 6
       const flip = h > below && above > below
+      // #240: the menu paints its right edge at the button and used to run off the
+      // window when that button sat at the right edge. Its own measured width decides;
+      // unmeasured falls back to 96 and the next layout pass re-clamps.
+      const { left, width, minWidth } = placePopupHorizontally({
+        triggerLeft: r.left,
+        triggerRight: r.right,
+        width: menu?.offsetWidth || 0,
+        viewportWidth: window.innerWidth,
+        align: 'right',
+        fallbackWidth: 96,
+        minWidth: 84,
+      })
       // `top` AND `bottom` are always written: an undefined one lets the class's
       // `top: calc(100% + 4px)` win inside the `position: fixed` box.
       setMenuStyle({
         position: 'fixed',
         insetInlineEnd: 'auto',
         right: 'auto',
-        left: Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)),
+        left: `${left}px`,
+        // `minWidth` is clamped to the viewport too: the class's 84px floor outranks
+        // `max-width`, so leaving it alone could overflow a very narrow window.
+        minWidth: `${minWidth}px`,
+        maxWidth: `${width}px`,
         top: flip ? 'auto' : `${Math.round(r.bottom + 4)}px`,
         bottom: flip ? `${Math.round(window.innerHeight - r.top + 4)}px` : 'auto',
       })
@@ -272,7 +296,9 @@ export function ThinkingLevelRowControl({
 
   const rowKey = thinkingLevelKey(identity.providerId, identity.modelId)
   const label = `${modelLabel ?? identity.modelId} · ${t(locale, THINKING_LEVEL_CONTROL_LABEL_KEY)}`
-  const levelLabel = THINKING_LEVEL_LABELS_ZH[current]
+  // Locale-resolved, never the frozen Chinese table: this one string feeds the
+  // trigger, its accessible name/title and the no-bridge static fallback.
+  const levelLabel = t(locale, THINKING_LEVEL_LABEL_KEY[current])
 
   // No host bridge in this build: show the level as text instead of a dead button.
   if (!thinking.available) {

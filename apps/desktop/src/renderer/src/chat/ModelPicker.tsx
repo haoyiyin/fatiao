@@ -40,6 +40,7 @@ import { createPortal } from 'react-dom'
 import { PlusOutlined } from '@ant-design/icons'
 import { BrainIcon } from './BrainIcon'
 import { isAddModelValue } from './composerModelOptions'
+import { placePopupHorizontally } from './popupGeometry'
 import { isLevelMenuNode } from './thinkingLevelPickerModel'
 
 export type ModelPickerOption = {
@@ -142,6 +143,20 @@ export function ModelPicker({
       if (!trigger) return
       const r = trigger.getBoundingClientRect()
       const wanted = listRef.current?.offsetHeight || 0
+      // #240: the list is wider than a flat 240px guess on a narrow window, and the
+      // old `window.innerWidth - 240` floor let it paint past the right edge. Place it
+      // from its OWN measured width, clamped into the viewport.
+      const { left, width, minWidth } = placePopupHorizontally({
+        triggerLeft: r.left,
+        triggerRight: r.right,
+        width: listRef.current?.offsetWidth || 0,
+        viewportWidth: window.innerWidth,
+        align: 'left',
+        // 224 = the `min-width: 14em` floor App.css puts on this list (16px root);
+        // 240 is only the guess while the box has not been measured yet.
+        fallbackWidth: 240,
+        minWidth: 224,
+      })
       const below = window.innerHeight - r.bottom - 8
       const above = r.top - 8
       const flip = wanted > below && above > below
@@ -151,7 +166,12 @@ export function ModelPicker({
       setListStyle({
         position: 'fixed',
         right: 'auto',
-        left: Math.max(8, Math.min(r.left, window.innerWidth - 240)),
+        left: `${left}px`,
+        // `maxWidth` keeps CSS from claiming a width the geometry did not see, and
+        // `minWidth` keeps the class's `14em` floor (which outranks `max-width` in CSS)
+        // from re-introducing the overflow on a window narrower than the list.
+        minWidth: `${minWidth}px`,
+        maxWidth: `${width}px`,
         top: flip ? 'auto' : `${Math.round(r.bottom + 4)}px`,
         bottom: flip ? `${Math.round(window.innerHeight - r.top + 4)}px` : 'auto',
         maxHeight: Math.min(320, Math.max(140, room)),

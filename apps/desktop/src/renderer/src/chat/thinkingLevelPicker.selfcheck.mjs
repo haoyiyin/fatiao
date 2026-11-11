@@ -5,27 +5,30 @@
  * Run:
  *   node apps/desktop/src/renderer/src/chat/thinkingLevelPicker.selfcheck.mjs
  *
- * Gate for issue #238, per-model thinking level. The product rule: the level
- * control lives INSIDE each model row, on its right edge, shows the frozen
- * Chinese label (low/medium/high/ultra), and a pick may only change that row's
- * own (providerId, modelId) entry.
+ * Gate for issue #238, per-model thinking level (plus the #240 QA follow-up: the
+ * labels must follow the renderer locale). The product rule: the level control
+ * lives INSIDE each model row, on its right edge, shows the current level in the
+ * renderer locale (zh 低/中/高/极致, en Low/Medium/High/Ultra), and a pick may only
+ * change that row's own (providerId, modelId) entry.
  *
  *   1. PURE MODEL    frozen order, medium default, provider::model key,
  *                    garbage-tolerant read and revert, chosenLevelWrite
- *                    refusing non-levels and empty ids, the four menu items,
- *                    and the keyboard algebra fed a garbage `active` index.
+ *                    refusing non-levels and empty ids, the four menu items
+ *                    (whose labels come from an injected resolver), and the
+ *                    keyboard algebra fed a garbage `active` index.
  *   2. SOURCE GUARDS one control, in the row seat and never beside the model
  *                    picker; menuitemradio plus aria-checked; an accessible
  *                    name carrying the level; stopPropagation isolation; the
  *                    write addressing this row's identity only; a plain span
- *                    (never a dead button) when the bridge is absent; and the
- *                    level menu never closing the model listbox.
+ *                    (never a dead button) when the bridge is absent; the
+ *                    level menu never closing the model listbox; and every
+ *                    painted level label coming from `t(locale, …)` rather than
+ *                    the frozen Chinese table (#240 QA follow-up).
  *   3. MUTATIONS     every guard is fed a deliberately broken copy made by
  *                    mutate(), which asserts its needle exists and that the
  *                    text really changed, and the guard must report RED.
- *   4. LOCALES       each of the seven locale-<code> packs carries all five
- *                    keys, keeps the zh placeholder set, and keeps four
- *                    distinct labels.
+ *   4. LOCALES       the zh dict matches the frozen table, en does not, and both
+ *                    level labels and the control name resolve in each dict.
  *
  * Guards run on comment-stripped text: prose may claim anything, only code counts.
  */
@@ -403,6 +406,51 @@ check('the control name is translated in both dicts',
   t('zh', THINKING_LEVEL_CONTROL_LABEL_KEY) !== THINKING_LEVEL_CONTROL_LABEL_KEY &&
     t('en', THINKING_LEVEL_CONTROL_LABEL_KEY) !== THINKING_LEVEL_CONTROL_LABEL_KEY)
 
+/* LABEL INJECTION (#240 QA follow-up).
+ *
+ * The row used to render the frozen Chinese table whatever the renderer locale was,
+ * so an English UI showed 低 / 中 / 高 / 极致. `levelMenuItems` now takes a typed label
+ * resolver and the picker injects `t(locale, …)`. These checks pin both directions:
+ * the injection really decides every painted label, and the frozen table survives
+ * only as the no-injection default (so existing callers keep working).
+ */
+const enLevelLabel = (level) => t('en', THINKING_LEVEL_LABEL_KEY[level])
+const zhLevelLabel = (level) => t('zh', THINKING_LEVEL_LABEL_KEY[level])
+const labelsOf = (locale) =>
+  levelMenuItems('openai', 'gpt-5', 'medium', (level) => t(locale, THINKING_LEVEL_LABEL_KEY[level]))
+    .map((item) => item.label)
+
+check('an English renderer renders the four English labels',
+  JSON.stringify(labelsOf('en')) === JSON.stringify(['Low', 'Medium', 'High', 'Ultra']))
+check('a Chinese renderer renders the frozen Chinese labels',
+  JSON.stringify(labelsOf('zh')) === JSON.stringify(['低', '中', '高', '极致']))
+check('English labels are never the hard-coded Chinese ones',
+  labelsOf('en').every((label, index) => label !== THINKING_LEVEL_LABELS_ZH[THINKING_UI_LEVELS[index]]))
+check('the injected resolver is the ONLY label source, called once per level', (() => {
+  const seen = []
+  const items = levelMenuItems('openai', 'gpt-5', 'high', (level) => {
+    seen.push(level)
+    return `<${level}>`
+  })
+  return JSON.stringify(seen) === JSON.stringify(THINKING_UI_LEVELS) &&
+    items.every((item) => item.label === `<${item.value}>`)
+})())
+check('no resolver keeps the frozen Chinese table as the one default',
+  JSON.stringify(levelMenuItems('openai', 'gpt-5', 'low').map((item) => item.label)) ===
+    JSON.stringify(['低', '中', '高', '极致']))
+check('injecting a label changes nothing but the label', (() => {
+  const shape = (items) => items.map((item) => [item.value, item.current, item.selected, item.id])
+  const plain = levelMenuItems('openai', 'gpt-5', 'high')
+  const injected = levelMenuItems('openai', 'gpt-5', 'high', enLevelLabel)
+  return JSON.stringify(shape(injected)) === JSON.stringify(shape(plain)) &&
+    JSON.stringify(injected.map((item) => item.label)) !== JSON.stringify(plain.map((item) => item.label))
+})())
+check('the injected labels are the dict strings, not a second table',
+  THINKING_UI_LEVELS.every((level) =>
+    enLevelLabel(level) === t('en', THINKING_LEVEL_LABEL_KEY[level]) &&
+    zhLevelLabel(level) === t('zh', THINKING_LEVEL_LABEL_KEY[level]) &&
+    enLevelLabel(level) !== zhLevelLabel(level)))
+
 /* ── 2. source guards ──────────────────────────────────────────────────────── */
 
 const picker = stripComments(pickerSrc)
@@ -465,6 +513,17 @@ function levelOrderGuardFailures(src, body) {
   if (!/THINKING_LEVEL_LABELS_ZH\[level\]/.test(body)) {
     failures.push('levelMenuItems paints a label that is not looked up from the one table')
   }
+  // The label must be RESOLVED, not baked in: a hard-coded label (Chinese or English)
+  // is exactly how the row ended up ignoring the renderer locale.
+  if (!body.includes('label: resolveLabel(level),')) {
+    failures.push('levelMenuItems renders a label that did not come from the label resolver')
+  }
+  if (/label:\s*['"`]/.test(body)) {
+    failures.push('levelMenuItems hard-codes a label instead of resolving it per locale')
+  }
+  if (!/ThinkingLevelLabelFor/.test(src)) {
+    failures.push('the typed label injection (ThinkingLevelLabelFor) is gone')
+  }
   return failures
 }
 
@@ -487,21 +546,49 @@ function menuGuardFailures(text) {
     failures.push('the trigger no longer announces that it opens a menu')
   }
   if (countOf(text, 'role="menu"') !== 1) failures.push('the menu must be exactly one `role="menu"`')
-  if (!text.includes('{item.label}')) failures.push('each item no longer paints its Chinese label')
+  if (!text.includes('{item.label}')) failures.push('each item no longer paints the label the builder resolved')
   return failures
 }
 
-/** 9c2. the current level is painted, and only from the stored level. */
+/** 9c2. the current level is painted in the CURRENT LOCALE, from the stored level. */
+const LOCALE_TRIGGER_LABEL_TOKEN = 'const levelLabel = t(locale, THINKING_LEVEL_LABEL_KEY[current])'
+const LOCALE_ITEM_LABEL_TOKEN = 't(locale, THINKING_LEVEL_LABEL_KEY[level])'
+
 function currentLabelGuardFailures(text) {
   const failures = []
-  if (!text.includes('const levelLabel = THINKING_LEVEL_LABELS_ZH[current]')) {
-    failures.push('the painted label no longer comes from the stored level via the one table')
+  if (!text.includes(LOCALE_TRIGGER_LABEL_TOKEN)) {
+    failures.push(
+      'the painted label no longer resolves through t(locale, THINKING_LEVEL_LABEL_KEY[current])',
+    )
   }
   if (!text.includes('        {levelLabel}\n')) {
     failures.push('the trigger no longer paints the current level')
   }
   if (!text.includes('data-thinking-level-static={rowKey}')) {
     failures.push('the static span lost its row identity')
+  }
+  // The trigger label also feeds the no-bridge static span and the aria-label, so a
+  // hard-coded Chinese table here is the whole #240 QA bug in one line.
+  if (text.includes('THINKING_LEVEL_LABELS_ZH')) {
+    failures.push('the picker paints the frozen Chinese labels again, ignoring the locale')
+  }
+  if (/['"`](低|中|高|极致)['"`]/.test(text)) {
+    failures.push('a level label is hard-coded in the picker instead of coming from i18n')
+  }
+  return failures
+}
+
+/** 9c2b. the menu ITEM labels carry the locale too (they are built by the model). */
+function itemLabelLocaleGuardFailures(text) {
+  const failures = []
+  if (!text.includes(LOCALE_ITEM_LABEL_TOKEN)) {
+    failures.push('the level menu items no longer resolve their labels through t(locale, …)')
+  }
+  if (!text.includes('levelMenuItems(')) {
+    failures.push('the level menu no longer goes through the pure item builder')
+  }
+  if (!text.includes('{item.label}')) {
+    failures.push('each item no longer paints the label the builder resolved')
   }
   return failures
 }
@@ -607,6 +694,7 @@ const GUARD_CASES = [
   ['frozen level order and the one label table', model, (src) => levelOrderGuardFailures(src, bodyOf(src, 'levelMenuItems'))],
   ['menu semantics and accessible name', picker, menuGuardFailures],
   ['the painted current level', picker, currentLabelGuardFailures],
+  ['the item labels follow the locale', picker, itemLabelLocaleGuardFailures],
   ['press isolation', picker, isolationGuardFailures],
   ['the row write identity', picker, rowWriteGuardFailures],
   ['the absent-bridge static span', picker, absentBridgeGuardFailures],
@@ -685,8 +773,15 @@ expectRed(
 expectRed(
   'the item builder hard-codes a label',
   model,
-  'label: THINKING_LEVEL_LABELS_ZH[level],',
+  'label: resolveLabel(level),',
   "label: 'High',",
+  (src) => levelOrderGuardFailures(src, bodyOf(src, 'levelMenuItems')),
+)
+expectRed(
+  'the item builder hard-codes the Chinese table instead of the injected label',
+  model,
+  'label: resolveLabel(level),',
+  'label: THINKING_LEVEL_LABELS_ZH[level],',
   (src) => levelOrderGuardFailures(src, bodyOf(src, 'levelMenuItems')),
 )
 
@@ -791,11 +886,39 @@ expectRed(
   absentBridgeGuardFailures,
 )
 expectRed(
-  'the painted label stops coming from the stored level',
+  'the painted label stops following the renderer locale',
   picker,
+  LOCALE_TRIGGER_LABEL_TOKEN,
   'const levelLabel = THINKING_LEVEL_LABELS_ZH[current]',
-  "const levelLabel = 'high'",
   currentLabelGuardFailures,
+)
+expectRed(
+  'the painted label is pinned to a Chinese literal',
+  picker,
+  LOCALE_TRIGGER_LABEL_TOKEN,
+  "const levelLabel = '高'",
+  currentLabelGuardFailures,
+)
+expectRed(
+  'the painted label always resolves against zh, whatever the locale',
+  picker,
+  LOCALE_TRIGGER_LABEL_TOKEN,
+  "const levelLabel = t('zh', THINKING_LEVEL_LABEL_KEY[current])",
+  currentLabelGuardFailures,
+)
+expectRed(
+  'the menu items go back to the hard-coded Chinese table',
+  picker,
+  LOCALE_ITEM_LABEL_TOKEN,
+  'THINKING_LEVEL_LABELS_ZH[level]',
+  itemLabelLocaleGuardFailures,
+)
+expectRed(
+  'the menu items are pinned to zh, whatever the locale',
+  picker,
+  LOCALE_ITEM_LABEL_TOKEN,
+  "t('zh', THINKING_LEVEL_LABEL_KEY[level])",
+  itemLabelLocaleGuardFailures,
 )
 
 /** 9d. the ModelPicker host: listbox, sibling slot, bail-out, list stays open. */

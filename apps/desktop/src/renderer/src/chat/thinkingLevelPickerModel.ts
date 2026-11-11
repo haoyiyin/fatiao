@@ -213,7 +213,9 @@ export function currentThinkingLevelBridge(): ThinkingLevelBridge | null {
 //     removed — it was a second, competing answer to "which level is this model
 //     on?", and it let you change a level without seeing which model it was for);
 //   · EVERY row shows that model's current level on its RIGHT edge, always, in
-//     the frozen Chinese labels (低 / 中 / 高 / 极致);
+//     the current renderer locale's labels (`t(locale, THINKING_LEVEL_LABEL_KEY[level])`:
+//     低/中/高/极致 in zh, Low/Medium/High/Ultra in en — #240 QA caught the
+//     hard-coded Chinese that ignored an English UI);
 //   · clicking the level control in a row opens ONLY the level menu for that row.
 //     It must never select the model, never close the model dropdown, and its
 //     menu's clicks/keys must never reach the model list (event isolation is
@@ -226,10 +228,18 @@ export function currentThinkingLevelBridge(): ThinkingLevelBridge | null {
 // keyboard algebra hardened against garbage, and the event predicates that decide
 // "is this event a level-menu event, not a model-list event?".
 
+/**
+ * Renders one level's label. The picker injects
+ * `t(locale, THINKING_LEVEL_LABEL_KEY[level])` so every painted label follows the
+ * renderer locale; the pure model stays locale-agnostic and only supplies the
+ * frozen Chinese table as its default (see {@link levelMenuItems}).
+ */
+export type ThinkingLevelLabelFor = (level: ThinkingUiLevel) => string
+
 /** One row of the level menu. */
 export type ThinkingLevelMenuItem = {
   readonly value: ThinkingUiLevel
-  /** Chinese product label (低 / 中 / 高 / 极致) — verbatim, never translated. */
+  /** Label rendered by whoever built this item — locale-resolved, never a 2nd table. */
   readonly label: string
   /** `true` for the level that model is currently on. */
   readonly current: boolean
@@ -239,7 +249,8 @@ export type ThinkingLevelMenuItem = {
   readonly id: string
 }
 
-/** Frozen Chinese labels for the four levels — the ONE table (never re-declared). */
+/** Frozen Chinese labels for the four levels — the ONE table (never re-declared).
+ *  It is also what `zh` renders, which the selfcheck cross-checks against the dict. */
 export const THINKING_LEVEL_LABELS_ZH: Readonly<Record<ThinkingUiLevel, string>> = Object.freeze({
   low: '低',
   medium: '中',
@@ -247,16 +258,29 @@ export const THINKING_LEVEL_LABELS_ZH: Readonly<Record<ThinkingUiLevel, string>>
   ultra: '极致',
 })
 
-/** Items for one row's level menu: exactly four levels, frozen order, current marked. */
+/**
+ * Items for one row's level menu: exactly four levels, frozen order, current marked.
+ *
+ * `labelFor` is the typed label injection: the picker passes a `t(locale, …)`
+ * lookup so an English renderer never paints 低 / 中 / 高 / 极致 (the exact defect
+ * #240 QA found on a real Mac). When it is omitted the frozen Chinese table is the
+ * single fallback — never a second copy of any label — so order, `current`,
+ * `selected` and ids are identical with or without an injection.
+ */
 export function levelMenuItems(
   providerId: string,
   modelId: string,
   current: ThinkingUiLevel,
+  labelFor?: ThinkingLevelLabelFor,
 ): ThinkingLevelMenuItem[] {
   const key = thinkingLevelKey(providerId, modelId)
+  // Resolved inside the body on purpose: the frozen table stays the ONE fallback in
+  // here, so a caller that forgets to inject cannot invent a third label table.
+  const resolveLabel: ThinkingLevelLabelFor =
+    labelFor ?? ((level) => THINKING_LEVEL_LABELS_ZH[level])
   return THINKING_UI_LEVELS.map((level) => ({
     value: level,
-    label: THINKING_LEVEL_LABELS_ZH[level],
+    label: resolveLabel(level),
     current: level === current,
     selected: level === current ? 'true' : 'false',
     id: `ft-thinking-level-${key}-${level}`,

@@ -1920,6 +1920,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   top: 0;
   left: 0;
   z-index: 1050;
+  /* #240: ModelPicker passes this floor (14em = 224px) to popupGeometry, which writes
+     the viewport-safe `left`/`minWidth`/`maxWidth` inline; the 24em ceiling here only
+     guards the very first paint, before the measurement lands. */
   min-width: 14em;
   max-width: 24em;
   max-height: 320px;
@@ -2012,7 +2015,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   top: 0;
   inset-inline-end: auto;
   z-index: 1060;
-  min-width: 84px;
+  min-width: 84px; /* #240: ThinkingLevelPicker's inline maxWidth clamp is >= this */
   padding: 4px;
   border: var(--ft-border);
   border-radius: 8px;
