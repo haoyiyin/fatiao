@@ -46,6 +46,8 @@ import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
 import { withAddModelRow, isAddModelValue } from './composerModelOptions'
+import { ModelPicker } from './ModelPicker'
+import { ThinkingLevelRowControl } from './ThinkingLevelPicker'
 import {
   uploadErrorText,
   localizeUploadWarnings,
@@ -1035,40 +1037,32 @@ export default function ChatComposer({
           {modelTaken ? (
             <HostSlotOutlet name="conversation.input.model" />
           ) : (
-            <Select
+            <ModelPicker
               className="ft-composer-model"
-              size="small"
               value={displayModelValue}
               onChange={handleModelChange}
               options={withAddModelRow(
                 options.map((o) => ({ label: o.label, value: o.value })),
                 t(locale, 'composer.model.addCustom'),
               )}
-              // Every row carries a leading 16px icon (user requirement): a brain for
-              // a model (round-2 decision #5), a plus for the add-model action. Model
-              // rows stay ONE line; only the permission picker is two-line.
-              optionRender={(option) => (
-                <span className="ft-composer-option">
-                  <span className="ft-composer-option-icon" aria-hidden="true">
-                    {isAddModelValue(String(option.data.value)) ? <PlusOutlined /> : <BrainIcon />}
-                  </span>
-                  <span className="ft-composer-option-text">
-                    <span className="ft-composer-option-label">{option.label}</span>
-                  </span>
-                </span>
+              // Every row is one line: a leading 16px glyph (brain for a model, plus
+              // for the add-model action) then the label. The model's thinking-level
+              // control rides the row's trailing slot (#238) — it shows the current
+              // 低/中/高/极致 and opens only that model's level menu, never selecting
+              // the model and never closing this dropdown.
+              renderRowTrailing={(modelValue) => (
+                <ThinkingLevelRowControl
+                  modelValue={modelValue}
+                  locale={locale}
+                  modelLabel={options.find((o) => o.value === modelValue)?.label}
+                />
               )}
               placeholder={
                 options.length === 0
                   ? t(locale, 'composer.model.noneConfigured')
                   : t(locale, 'composer.model.placeholder')
               }
-              // Never loading spinner — steals caret from TextArea during modelAuth IPC.
-              loading={false}
-              tabIndex={-1}
-              popupMatchSelectWidth={false}
-              variant="borderless"
-              popupClassName="ft-composer-model-dropdown"
-              prefix={<BrainIcon />}
+              listLabel={t(locale, 'composer.model.placeholder')}
             />
           )}
           <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>

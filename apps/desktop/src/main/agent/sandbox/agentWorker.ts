@@ -3,7 +3,8 @@ import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from '../resolveModel'
 import { resolveLlmConfig } from '../llmConfig'
-import { setSettingsDataRoot } from '../../settings/store'
+import { setSettingsDataRoot, getThinkingLevel } from '../../settings/store'
+import { resolveThinkingRequest } from '../thinkingLevel'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
 import { applyWorkerCredential } from '../credentials/workerCredential'
 import { buildSystemPrompt } from '../systemPrompt'
@@ -556,6 +557,18 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     process.exit(1)
   }
 
+  // #238 — worker mirror of the in-process seat: the level is decided ONCE per
+  // run from the preference saved for THIS `(provider, model)` pair (the worker
+  // reads it from the same `settings.json`, `setSettingsDataRoot` above).
+  // `getThinkingLevel` → product rung; `resolveThinkingRequest` → the pi
+  // vocabulary this model declares (`low` → its floor, `ultra` → its ceiling,
+  // middle rungs walk down); `null` = no positive rung, send no reasoning
+  // override (pre-#238 behaviour). No product label ever reaches pi.
+  const thinkingLevel = resolveThinkingRequest(
+    model,
+    getThinkingLevel(model.provider, model.id),
+  )?.reasoning
+
   const shellRuntime = detectShellRuntime()
   // Slow/ARM machines: pi's 5-minute HTTP *idle* budget trips mid-stream and
   // surfaces as「模型调用失败」. Retry stays as configured; `modelRequestSettings`
@@ -1038,7 +1051,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // Slice 3.1: reuse the resident session across runs (no dispose between runs).
     session = activeSession
     // Model diff-apply: re-apply if the requested model identity (provider+id)
-    // differs. thinkingLevel has no per-run source (P1.2) — left at session default.
+    // differs.
     const cur = session.model
     if (!cur || cur.provider !== model.provider || cur.id !== model.id) {
       try {
@@ -1049,6 +1062,12 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
         return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       }
     }
+    // #238: diff-apply this run's resolved level onto the resident session.
+    // `setModel` above already re-clamped pi's own level for the new model; a
+    // `null` resolution sends nothing and leaves that clamped level alone.
+    if (thinkingLevel && session.thinkingLevel !== thinkingLevel) {
+      session.setThinkingLevel(thinkingLevel)
+    }
   } else {
     const created = await createAgentSession({
       cwd: sessionCwd,
@@ -1057,6 +1076,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       resourceLoader,
       sessionManager,
       settingsManager,
+      // #238: only a resolved patch is an override; absent → pi's own default
+      // (clamped to `off` on a model with no thinking knob).
+      ...(thinkingLevel ? { thinkingLevel } : {}),
     })
     session = created.session
     // Attach the resident forwarder once; it survives the run (session is resident).

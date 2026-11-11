@@ -25,6 +25,8 @@ import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
 import { withAddModelRow, isAddModelValue } from './composerModelOptions'
+import { ModelPicker } from './ModelPicker'
+import { ThinkingLevelRowControl } from './ThinkingLevelPicker'
 import { uploadErrorText, localizeUploadWarnings, uploadWarningSeparator, UPLOAD_TOAST_DURATION_S } from './toast'
 import { openSettingsModelPage } from '../layout/settingsNav'
 import { loadHeroDraft, saveHeroDraft } from '../state/storage'
@@ -485,9 +487,8 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           {modelTaken ? (
             <HostSlotOutlet name="conversation.input.model" />
           ) : (
-            <Select
+            <ModelPicker
               className="ft-composer-model"
-              size="small"
               value={resolved}
               onChange={(val) => {
                 if (isAddModelValue(val)) {
@@ -500,33 +501,22 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
                 options.map((o) => ({ label: o.label, value: o.value })),
                 t(locale, 'composer.model.addCustom'),
               )}
-              // Same per-row icons as the ChatComposer picker (user requirement: every
-              // option gets an icon): brain for a model, plus for the add-model row.
-              optionRender={(option) => (
-                <span className="ft-composer-option">
-                  <span className="ft-composer-option-icon" aria-hidden="true">
-                    {isAddModelValue(String(option.data.value)) ? <PlusOutlined /> : <BrainIcon />}
-                  </span>
-                  <span className="ft-composer-option-text">
-                    <span className="ft-composer-option-label">{option.label}</span>
-                  </span>
-                </span>
+              // Same rows and the same per-row thinking-level control as ChatComposer
+              // (#238): brain for a model, plus for the add-model row, and the level
+              // column on the right of every model row.
+              renderRowTrailing={(modelValue) => (
+                <ThinkingLevelRowControl
+                  modelValue={modelValue}
+                  locale={locale}
+                  modelLabel={options.find((o) => o.value === modelValue)?.label}
+                />
               )}
               placeholder={
                 options.length === 0
                   ? t(locale, 'composer.model.noneConfigured')
                   : t(locale, 'composer.model.placeholder')
               }
-              // Never loading spinner here — antd Select loading steals caret from TextArea
-              // for the duration of modelAuth IPC (felt as "input locked for a while").
-              loading={false}
-              tabIndex={-1}
-              popupMatchSelectWidth={false}
-              variant="borderless"
-              popupClassName="ft-composer-model-dropdown"
-              // Star icon, explicit closing tag (see PermissionControls): a `/>` here
-              // would make source gates cut the <Select> tag short.
-              prefix={<BrainIcon />}
+              listLabel={t(locale, 'composer.model.placeholder')}
             />
           )}
           <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>

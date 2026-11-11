@@ -2,6 +2,8 @@ import type { AgentSession, AgentSessionEvent, SessionManager } from '@earendil-
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from './resolveModel'
 import { resolveLlmConfig } from './llmConfig'
+import { resolveThinkingRequest } from './thinkingLevel'
+import { getThinkingLevel } from '../settings/store'
 import { createRunModelRuntime, resolveLegacyRunOverride, syncCustomModelsToModelsJson } from './modelAuth'
 import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
@@ -566,6 +568,29 @@ export async function runPiGoal(
     return { ok: false, message: c.message, fatiaoCode: c.code }
   }
 
+  // #238 — the run's thinking level is decided HERE, once, from the preference
+  // saved for THIS `(provider, model)` pair. `getThinkingLevel` answers the
+  // product rung (`low|medium|high|ultra`, default `medium`);
+  // `resolveThinkingRequest` turns it into the pi vocabulary (`SimpleStreamOptions
+  // .reasoning`) for what this model actually declares in `thinkingLevelMap`:
+  // `low` takes the model's LOWEST usable rung, `ultra` its HIGHEST, and
+  // `medium`/`high` walk DOWN, clamping to the floor only when nothing below
+  // exists. `null` happens only for a model with no positive rung at all and
+  // means "send no reasoning override" (the pre-#238 behaviour). A product label
+  // can never reach pi or a provider wire field.
+  const thinkingLevel = resolveThinkingRequest(
+    model,
+    getThinkingLevel(model.provider, model.id),
+  )?.reasoning
+  appendDiag(dataRoot, {
+    phase: 'thinking.level',
+    sessionId,
+    runId,
+    ts: Date.now(),
+    ok: true,
+    message: `${model.provider}/${model.id} → ${thinkingLevel ?? 'no override'}`,
+  })
+
   // Phase 1 peel: pi packages are externalized (ESM-only) — load via dynamic
   // import; native import() works from CJS main, require() would fail.
   const { createAgentSession, DefaultResourceLoader, SettingsManager } = await import(
@@ -727,12 +752,17 @@ export async function runPiGoal(
         return { ok: false, message: c.message, fatiaoCode: c.code }
       }
     }
-    // thinkingLevel: runPiGoal has no per-run thinkingLevel target source yet,
-    // so it follows the model (setModel) and is never independently re-applied
-    // here. Add a setThinkingLevel diff once a target (e.g. an opts field) exists.
     session = cached.session
     sessionManager = cached.manager
     cached.lastUsedAt = Date.now()
+    // #238: hot-swap the level of the RESIDENT session to this run's resolved
+    // level. `setModel` above already re-clamped pi's own level for the new
+    // model, so this diff-applies the user's per-model choice on top. A `null`
+    // resolution sends nothing: the session keeps pi's (already model-clamped)
+    // level instead of being handed an override the model did not declare.
+    if (thinkingLevel && session.thinkingLevel !== thinkingLevel) {
+      session.setThinkingLevel(thinkingLevel)
+    }
     // Resident forwarder attached once at session creation; on cache-hit reuse
     // it only if not already attached (don't double-subscribe).
     if (!cached.unsubForwarder) attachResidentForwarder(sessionId, session)
@@ -769,6 +799,9 @@ export async function runPiGoal(
       resourceLoader,
       sessionManager,
       settingsManager,
+      // #238: only a resolved patch is an override. Absent (null) → pi's own
+      // default, which pi clamps to `off` on a model with no thinking knob.
+      ...(thinkingLevel ? { thinkingLevel } : {}),
     })
     session = created.session
     // Re-queue what the old session held (steering first, then followUp).

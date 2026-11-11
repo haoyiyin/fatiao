@@ -644,8 +644,9 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
         <div className="ft-sidebar-nav">
           {/* issue #235: the search input is the first row of the nav cluster and
               sits directly above Fatiao (main chat), full row width and the same
-              control height. It is always visible (no toggle) and its clear × is
-              inside the input's right edge (antd allowClear). */}
+              control height. It is always visible (no toggle). issue #239: one
+              state-aware control at the field's LEFT edge — magnifier when the
+              query is empty, × when it is not; the × clears the query. */}
           <SearchPanel
             query={searchQuery}
             onQueryChange={setSearchQuery}

@@ -79,6 +79,13 @@ export type MessageKey =
   | 'composer.model.noneConfigured'
   | 'composer.model.placeholder'
   | 'composer.model.deleted'
+  // 每模型思考档位（#238）：控件名 + 四档标签（低/中/高/极致）。
+  // 故意不用 `chat.thinking.*` —— 那一组是助手“思考过程”折叠面板的文案。
+  | 'composer.thinking.label'
+  | 'composer.thinking.low'
+  | 'composer.thinking.medium'
+  | 'composer.thinking.high'
+  | 'composer.thinking.ultra'
   | 'composer.context.usage'
   | 'composer.context.unknown'
   | 'composer.context.over'
@@ -588,6 +595,7 @@ export type MessageKey =
   | 'library.actionFailed'
   | 'search.open'
   | 'search.placeholder'
+  | 'search.clear'
   | 'search.close'
   | 'search.loading'
   | 'search.empty'
@@ -638,6 +646,11 @@ const zh: Record<MessageKey, string> = {
   'composer.model.placeholder': '选择模型',
   'composer.model.addCustom': '添加自定义模型',
   'composer.model.deleted': '已删除',
+  'composer.thinking.label': '思考档位',
+  'composer.thinking.low': '低',
+  'composer.thinking.medium': '中',
+  'composer.thinking.high': '高',
+  'composer.thinking.ultra': '极致',
   'composer.context.usage': '上下文 {used} / {window}（{percent}%）',
   'composer.context.unknown': '上下文用量未知（发送后显示）',
   'composer.context.over': '会话已满，将会自动压缩',
@@ -1157,6 +1170,7 @@ const zh: Record<MessageKey, string> = {
   'library.actionFailed': "操作失败：{message}",
   'search.open': "搜索",
   'search.placeholder': "搜索会话、消息和产物",
+  'search.clear': "清除搜索",
   'search.close': "关闭搜索",
   'search.loading': "搜索中…",
   'search.empty': "没有匹配结果",
@@ -1211,6 +1225,11 @@ const en: Record<MessageKey, string> = {
   'composer.model.placeholder': 'Select model',
   'composer.model.addCustom': 'Add custom model',
   'composer.model.deleted': 'deleted',
+  'composer.thinking.label': 'Thinking level',
+  'composer.thinking.low': 'Low',
+  'composer.thinking.medium': 'Medium',
+  'composer.thinking.high': 'High',
+  'composer.thinking.ultra': 'Ultra',
   'composer.context.usage': 'Context {used} / {window} ({percent}%)',
   'composer.context.unknown': 'Context usage unknown (shown after you send)',
   'composer.context.over': "This session is full — it will be compressed automatically",
@@ -1720,6 +1739,7 @@ const en: Record<MessageKey, string> = {
   'library.actionFailed': "Action failed: {message}",
   'search.open': "Search",
   'search.placeholder': "Search chats, messages and artifacts",
+  'search.clear': "Clear search",
   'search.close': "Close search",
   'search.loading': "Searching…",
   'search.empty': "No matches",

@@ -1,0 +1,361 @@
+// ModelPicker — the composer's model dropdown shell (issue #238 correction).
+//
+// WHY THIS IS NOT AN antd `Select` ANY MORE
+// ─────────────────────────────────────────
+// The user-confirmed contract is that every row of the model dropdown carries an
+// interactive level control on its right edge: click it, the level menu for THAT
+// row opens; the model is NOT selected and the model dropdown does NOT close.
+// That cannot be built safely on antd's `optionRender`, and this was verified
+// against the installed antd 5.29 before replacing anything:
+//   · antd/rc-select paints rows inside a virtualized `.rc-virtual-list`, listens
+//     for mousedown/click on the row and closes the popup on selection, so a nested
+//     control has to re-fight rc-select's own handlers on every version bump;
+//   · the rows are NOT focusable (`tabindex` is never set on them) and rc-select
+//     moves the a11y tree into a visually-hidden `role="listbox"` that carries only
+//     the option value, driving navigation through the combobox's
+//     `aria-activedescendant`. A nested `<button>` is therefore visible but NOT
+//     Tab-reachable — a level control only a mouse can operate fails the
+//     keyboard/screen-reader half of the contract;
+//   · closing only the inner menu while keeping the outer popup open has to fight
+//     rc-trigger's outside-click dismissal, which treats every outside mousedown as
+//     a dismiss request.
+// So ONLY the model picker is replaced, and only with the same surface: the same
+// trigger text and brain prefix, the same `providerId::modelId` option values, the
+// same add-model row, the same selection callback. The toolbar slot, the
+// `conversation.input.model` takeover and the send button are untouched.
+//
+// ACCESSIBILITY MODEL (why the per-row control is legitimately interactive here)
+//   · the list is a real `role="listbox"`; each model row is a real `role="option"`
+//     div with roving `tabIndex`, `aria-selected` and its own key handling — so the
+//     option IS focusable, and the level control beside it is a sibling control with
+//     its own accessible name rather than a button buried inside a non-interactive
+//     option;
+//   · Enter/Space on a row selects the model; one Tab (or the level control's own
+//     Tab stop) reaches the level button; arrows/Home/End move between rows;
+//     Escape closes the list and returns focus to the trigger; Tab out closes it
+//     without stealing the Tab back (no focus trap).
+
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { PlusOutlined } from '@ant-design/icons'
+import { BrainIcon } from './BrainIcon'
+import { isAddModelValue } from './composerModelOptions'
+import { isLevelMenuNode } from './thinkingLevelPickerModel'
+
+export type ModelPickerOption = {
+  /** The model's `providerId::modelId`, or the add-model sentinel. */
+  value: string
+  label: string
+}
+
+export type ModelPickerProps = {
+  /** Current `providerId::modelId` (or the sentinel / undefined when unset). */
+  value?: string
+  options: readonly ModelPickerOption[]
+  /** Copy shown in the trigger when no row is selected. */
+  placeholder: string
+  /**
+   * Called with a model row's `providerId::modelId`, or with the add-model
+   * sentinel. Never called from a row's trailing control.
+   */
+  onChange: (value: string) => void
+  /**
+   * Trailing content for one MODEL row (the thinking-level control). Returning
+   * `null` renders nothing — the feature is simply unavailable in that build. The
+   * add-model row never receives this callback.
+   */
+  renderRowTrailing?: (modelValue: string) => JSX.Element | null
+  /** Accessible name of the listbox ("模型" / "Model"). */
+  listLabel: string
+  /** Extra class on the control box — the composer sticks `.ft-composer-model` on it. */
+  className?: string
+}
+
+/** Row index sentinel for "nothing active yet". */
+const NONE = -1
+
+/**
+ * The model dropdown. The parent owns `value`; this component owns only which row
+ * is focused and whether the list is open.
+ */
+export function ModelPicker({
+  value,
+  options,
+  placeholder,
+  onChange,
+  renderRowTrailing,
+  listLabel,
+  className,
+}: ModelPickerProps): JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(NONE)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const rowRefs = useRef<Array<HTMLDivElement | null>>([])
+  const listboxId = useId()
+  /** Viewport-anchored geometry for the portaled listbox (see the effect below). */
+  const [listStyle, setListStyle] = useState<React.CSSProperties>({})
+
+  const selectedIndex = useMemo(
+    () => options.findIndex((option) => option.value === value),
+    [options, value],
+  )
+  const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
+
+  const openList = useCallback(() => {
+    setOpen(true)
+    setActive(selectedIndex >= 0 ? selectedIndex : options.length > 0 ? 0 : NONE)
+  }, [options.length, selectedIndex])
+
+  const closeList = useCallback((returnFocus: boolean) => {
+    setOpen(false)
+    setActive(NONE)
+    if (returnFocus) triggerRef.current?.focus()
+  }, [])
+
+  // Dismiss on a press anywhere outside the picker. The listbox and the level menus
+  // are PORTALED to <body> (the composer card clips its children — see the placement
+  // effect), so "inside" is a three-way test, not `rootRef.contains`.
+  useEffect(() => {
+    if (!open) return
+    const inside = (node: unknown): boolean =>
+      node instanceof Node &&
+      ((rootRef.current?.contains(node) ?? false) ||
+        (listRef.current?.contains(node) ?? false) ||
+        isLevelMenuNode(node))
+    const onDocMouseDown = (event: MouseEvent): void => {
+      if (inside(event.target)) return
+      closeList(false)
+    }
+    document.addEventListener('mousedown', onDocMouseDown)
+    return () => document.removeEventListener('mousedown', onDocMouseDown)
+  }, [closeList, open])
+
+  // Placement: the listbox is drawn in a portal so the composer card's
+  // `overflow: hidden` cannot clip it. Measured: inline, the list was cut at the
+  // card edge and every row below the first was unclickable.
+  useLayoutEffect(() => {
+    if (!open) return
+    const place = (): void => {
+      const trigger = triggerRef.current
+      if (!trigger) return
+      const r = trigger.getBoundingClientRect()
+      const wanted = listRef.current?.offsetHeight || 0
+      const below = window.innerHeight - r.bottom - 8
+      const above = r.top - 8
+      const flip = wanted > below && above > below
+      const room = Math.max(120, flip ? above - 4 : below - 4)
+      // Both `top` and `bottom` are always written: leaving one undefined would let
+      // the class's `top: calc(100% + 4px)` win inside a `position: fixed` box.
+      setListStyle({
+        position: 'fixed',
+        right: 'auto',
+        left: Math.max(8, Math.min(r.left, window.innerWidth - 240)),
+        top: flip ? 'auto' : `${Math.round(r.bottom + 4)}px`,
+        bottom: flip ? `${Math.round(window.innerHeight - r.top + 4)}px` : 'auto',
+        maxHeight: Math.min(320, Math.max(140, room)),
+      })
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [open])
+
+  // The active row is the only Tab stop in the list, so it must also be the
+  // element that actually holds DOM focus while the list is open.
+  useEffect(() => {
+    if (!open || active === NONE) return
+    rowRefs.current[active]?.focus()
+  }, [active, open])
+
+  const moveActive = useCallback(
+    (next: number) => {
+      if (options.length === 0) return
+      setActive(((next % options.length) + options.length) % options.length)
+    },
+    [options.length],
+  )
+
+  const selectAt = useCallback(
+    (index: number) => {
+      const option = options[index]
+      if (option === undefined) return
+      onChange(option.value)
+      closeList(true)
+    },
+    [closeList, onChange, options],
+  )
+
+  const onTriggerKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      switch (event.key) {
+        case 'ArrowDown':
+        case 'ArrowUp':
+          // Both arrows open the list; the browser default is page scroll.
+          event.preventDefault()
+          openList()
+          return
+        case 'Enter':
+        case ' ':
+          event.preventDefault()
+          if (!open) openList()
+          return
+        case 'Escape':
+          if (open) {
+            event.preventDefault()
+            closeList(true)
+          }
+          return
+        default:
+          return
+      }
+    },
+    [closeList, open, openList],
+  )
+
+  const onRowKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>, index: number) => {
+      switch (event.key) {
+        case 'ArrowDown':
+          event.preventDefault()
+          moveActive(index + 1)
+          return
+        case 'ArrowUp':
+          event.preventDefault()
+          moveActive(index - 1)
+          return
+        case 'Home':
+          event.preventDefault()
+          moveActive(0)
+          return
+        case 'End':
+          event.preventDefault()
+          moveActive(options.length - 1)
+          return
+        case 'Enter':
+        case ' ':
+          event.preventDefault()
+          selectAt(index)
+          return
+        case 'Escape':
+          event.preventDefault()
+          closeList(true)
+          return
+        case 'Tab': {
+          // Tab must reach the row's level control (#238). Closing the list HERE would
+          // unmount the row while the browser is still picking the next focus target,
+          // and focus lands on <body> → the next Tab restarts at the sidebar
+          // (measured over CDP). So only the forward key is redirected; Shift+Tab
+          // really is leaving, and the focus-out handler below closes the list.
+          if (!event.shiftKey) {
+            const levelButton = rowRefs.current[index]?.querySelector<HTMLElement>('button')
+            if (levelButton) {
+              event.preventDefault()
+              levelButton.focus()
+              return
+            }
+          }
+          // Focus leaving the listbox closes it without stealing the Tab back.
+          closeList(false)
+          return
+        }
+        default:
+          return
+      }
+    },
+    [closeList, moveActive, options.length, selectAt],
+  )
+
+  return (
+    <div
+      className={`ft-model-picker ft-composer-model${className ? ` ${className}` : ''}`}
+      ref={rootRef}
+      /* Focus leaving the picker for good (Tab past the last level control) closes the
+         list — the Tab key itself no longer closes it, because that would unmount the
+         row before the browser chose where focus goes. */
+      onBlur={(event) => {
+        const next = event.relatedTarget
+        const inside =
+          (rootRef.current && next instanceof Node && rootRef.current.contains(next)) ||
+          (listRef.current && next instanceof Node && listRef.current.contains(next)) ||
+          isLevelMenuNode(next)
+        if (inside) return
+        if (open) closeList(false)
+      }}
+    >
+      <button
+        type="button"
+        ref={triggerRef}
+        className={`ft-model-picker-trigger${selected ? '' : ' ft-model-picker-trigger-empty'}`}
+        onClick={() => (open ? closeList(true) : openList())}
+        onKeyDown={onTriggerKeyDown}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        title={selected ? selected.label : placeholder}
+      >
+        <span className="ft-model-picker-prefix" aria-hidden="true">
+          <BrainIcon />
+        </span>
+        <span className="ft-model-picker-value">{selected ? selected.label : placeholder}</span>
+      </button>
+      {open && options.length > 0
+        ? createPortal(
+            <div
+              id={listboxId}
+              role="listbox"
+              ref={listRef}
+              style={listStyle}
+              aria-label={listLabel}
+              className="ft-model-picker-list ft-composer-model-dropdown"
+            >
+              {options.map((option, index) => {
+                const addRow = isAddModelValue(option.value)
+                const trailing = addRow ? null : (renderRowTrailing?.(option.value) ?? null)
+                return (
+                  <div
+                    key={option.value}
+                    ref={(node) => {
+                      rowRefs.current[index] = node
+                    }}
+                    role="option"
+                    aria-selected={option.value === value}
+                    // Roving tabindex: one row in the Tab order at a time. That is also
+                    // what makes the level control one Tab (or one ArrowDown + Tab)
+                    // away instead of unreachable inside a virtualized list.
+                    tabIndex={index === active ? 0 : -1}
+                    className="ft-model-picker-row ft-composer-option"
+                    onKeyDown={(event) => onRowKeyDown(event, index)}
+                    onClick={(event) => {
+                      // Second isolation layer: even if a level control ever forgets to
+                      // stop propagation, a press that started inside the level UI is
+                      // never a model selection.
+                      if (isLevelMenuNode(event.target)) return
+                      selectAt(index)
+                    }}
+                    onFocus={() => setActive(index)}
+                  >
+                    <span className="ft-composer-option-icon" aria-hidden="true">
+                      {addRow ? <PlusOutlined /> : <BrainIcon />}
+                    </span>
+                    <span className="ft-composer-option-text">
+                      <span className="ft-composer-option-label">{option.label}</span>
+                    </span>
+                    {/* Sibling of the row's activation target, never a child: a level
+                        click cannot bubble into model selection. */}
+                    {trailing === null ? null : <span className="ft-composer-level-slot">{trailing}</span>}
+                  </div>
+                )
+              })}
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
+  )
+}

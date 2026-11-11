@@ -60,6 +60,97 @@ const AzureEndpointField = z.unknown().transform((v): AzureEndpointSettings | un
   return parsed.success ? parsed.data : undefined
 })
 
+// ── #238 per-model thinking level ──
+
+/**
+ * The FOUR levels the model picker offers, softest first (index = ladder rank).
+ *
+ * This is the PRODUCT ladder, not a wire format: `low|medium|high|ultra` must never
+ * be sent to a provider verbatim. Mapping a level onto a model's real thinking
+ * contract (pi-ai `thinkingLevelMap`) is the core resolver's job
+ * (`agent/thinkingLevel.ts`); this module only persists WHICH level the user picked
+ * for a `(providerId, modelId)` pair and validates it on the way in and out.
+ */
+export const THINKING_LEVELS = ['low', 'medium', 'high', 'ultra'] as const
+
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
+
+/** Product default (#238) for a model with no stored preference: 中 / `medium`. */
+export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'medium'
+
+/**
+ * Coerce a persisted/foreign value to the ladder, or `null` when it is not a level.
+ *
+ * Lenient on SHAPE (trim + lower-case, because settings.json is hand-editable) and
+ * strict on VALUE: anything off the four-rung ladder is rejected rather than
+ * silently clamped, so a typo can never look like a user choice.
+ */
+export function parseThinkingLevel(v: unknown): ThinkingLevel | null {
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : ''
+  return (THINKING_LEVELS as readonly string[]).includes(s) ? (s as ThinkingLevel) : null
+}
+
+/**
+ * Persistence key: `${providerId}::${modelId}` — exactly the frozen spec's format.
+ *
+ * Ambiguity proof (measured, not assumed): the key is injective iff neither segment
+ * can contain the `::` separator. Evidence from the shipped catalog
+ * (`agent/modelCatalog/model-catalog-patch.mjs`, read with a one-off `node -e`):
+ * 34 providers × 1388 models, **0** provider ids and **0** model ids contain `::`,
+ * so `new Map(catalog.map(m => [key(m), m])).size === catalog.length` — no two
+ * shipped `(provider, model)` pairs can share a key.
+ *
+ * Single colons DO exist and that is why the separator is exactly two: 151 Bedrock
+ * model ids look like `amazon.nova-pro-v1:0`, so a one-colon key or a `split(':')`
+ * reader would corrupt them. `split('::')` on our keys yields exactly two parts.
+ *
+ * Because "the catalog happens to be clean" is not an invariant a caller can rely
+ * on, the IPC boundary REJECTS any `providerId`/`modelId` containing `::`
+ * (`isThinkingKeySegment`), so a hostile/buggy renderer cannot forge a key that
+ * aliases another model's preference.
+ */
+export function thinkingLevelKey(providerId: string, modelId: string): string {
+  return `${providerId}::${modelId}`
+}
+
+/**
+ * A value usable as one half of `thinkingLevelKey`.
+ *
+ * Rejecting `::` is what makes the key injective: with the separator forbidden
+ * inside a segment, `providerId::modelId` has exactly one parse. Empty segments are
+ * rejected too (`'::x'` would otherwise collide with `('', 'x')`), and the length
+ * cap keeps a hostile renderer from writing megabyte keys into settings.json.
+ */
+export function isThinkingKeySegment(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= 200 && !v.includes('::')
+}
+
+/** `thinkingLevelKey` inverse: `null` when `key` is not exactly two non-empty segments. */
+export function parseThinkingLevelKey(key: string): { providerId: string; modelId: string } | null {
+  if (typeof key !== 'string') return null
+  const parts = key.split('::')
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null
+  return { providerId: parts[0], modelId: parts[1] }
+}
+
+/**
+ * Persisted map, sanitized on every load. A malformed value costs only that entry:
+ * the whole `thinkingLevels` field degrades to `{}` instead of failing
+ * `MainSettingsSchema.parse` and resetting the user's entire profile (the failure
+ * mode documented for `azureEndpoint` above).
+ */
+const ThinkingLevelsField = z.unknown().transform((v): Record<string, ThinkingLevel> => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
+  const out: Record<string, ThinkingLevel> = {}
+  for (const [key, raw] of Object.entries(v as Record<string, unknown>)) {
+    // Only keys our own writer could have produced are reachable by a lookup.
+    if (!parseThinkingLevelKey(key)) continue
+    const level = parseThinkingLevel(raw)
+    if (level) out[key] = level
+  }
+  return out
+})
+
 const MainSettingsSchema = z.object({
   version: z.number().default(2),
   agentSandbox: z.boolean().default(true),
@@ -103,6 +194,14 @@ const MainSettingsSchema = z.object({
    * 裁判每次 tick 都在新进程里读 settings，所以这里就是 SoR。
    */
   proactiveGuidance: z.string().max(500).default(''),
+  /**
+   * #238 — per-`(providerId, modelId)` thinking-level preference, keyed by
+   * `thinkingLevelKey()`. Deliberately a map and never a single global level: two
+   * models in the same session keep independent choices. A missing key means
+   * `DEFAULT_THINKING_LEVEL` (`medium`), so "unset" and "explicitly medium" behave
+   * the same to a reader but only the latter is written to disk.
+   */
+  thinkingLevels: ThinkingLevelsField.default({}),
 })
 
 export type MainSettings = z.infer<typeof MainSettingsSchema>
@@ -112,7 +211,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 /** #165 defaults, exported so the agent tool's gate can assert against them. */
 export const DEFAULT_PROACTIVE_ENABLED = true
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: true, agentSelfImprove: true, sandboxHardening: true, customModels: [], lastModel: null, proactiveEnabled: DEFAULT_PROACTIVE_ENABLED, proactiveGuidance: '' })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: true, agentSelfImprove: true, sandboxHardening: true, customModels: [], lastModel: null, proactiveEnabled: DEFAULT_PROACTIVE_ENABLED, proactiveGuidance: '', thinkingLevels: {} })
 
 // ── Internal state ──
 
@@ -241,6 +340,12 @@ export function setMainSettings(partial: {
   azureEndpoint?: AzureEndpointSettings
   proactiveEnabled?: boolean
   proactiveGuidance?: string
+  /**
+   * #238 — FULL map, not a patch: the caller reads `getMainSettings().thinkingLevels`
+   * and spreads its own entry in. Keeping it whole means a stale snapshot can only
+   * ever clobber the key it names, and the writer (modelAuthIpc) is the only one.
+   */
+  thinkingLevels?: Record<string, ThinkingLevel>
 }): MainSettings {
   const current = getMainSettings()
   // Zod strips unknown keys on load; spreading a partial update is enough.
@@ -249,4 +354,53 @@ export function setMainSettings(partial: {
   cache = merged
   cacheMtimeMs = settingsFileMtimeMs()
   return merged
+}
+
+/**
+ * #238 read side: the level to HONOUR for `(providerId, modelId)`.
+ *
+ * Absent / empty / malformed stored value → `DEFAULT_THINKING_LEVEL` (`medium`).
+ * Never throws when the settings root is not initialised (headless import,
+ * plain-node selfcheck) — it answers the default instead, because a missing
+ * preference must not be able to break a run.
+ */
+export function getThinkingLevel(
+  providerId: string,
+  modelId: string,
+  stored?: Record<string, ThinkingLevel>,
+): ThinkingLevel {
+  let levels = stored
+  if (!levels) {
+    try {
+      levels = getMainSettings().thinkingLevels
+    } catch {
+      levels = undefined
+    }
+  }
+  return levels?.[thinkingLevelKey(providerId, modelId)] ?? DEFAULT_THINKING_LEVEL
+}
+
+/**
+ * #238 write side: persist ONE `(providerId, modelId)` choice.
+ *
+ * Throws on an invalid segment or level — the IPC layer turns that into the
+ * `{ok:false,message}` envelope, so a rejected write never reaches disk and never
+ * appears to have succeeded. Returns the key it wrote, so the caller can echo the
+ * exact string it must look up later (no format duplication in the renderer).
+ */
+export function setThinkingLevel(
+  providerId: unknown,
+  modelId: unknown,
+  level: unknown,
+): { key: string; level: ThinkingLevel } {
+  if (!isThinkingKeySegment(providerId)) throw new Error('providerId must be a non-empty id without "::"')
+  if (!isThinkingKeySegment(modelId)) throw new Error('modelId must be a non-empty id without "::"')
+  const parsed = parseThinkingLevel(level)
+  if (!parsed) throw new Error(`level must be one of ${THINKING_LEVELS.join('|')}`)
+  const key = thinkingLevelKey(providerId, modelId)
+  // Read the CURRENT map and spread: `setMainSettings` takes the whole map, so a
+  // read-modify-write is the only way to keep every other model's preference.
+  const current = getMainSettings().thinkingLevels ?? {}
+  setMainSettings({ thinkingLevels: { ...current, [key]: parsed } })
+  return { key, level: parsed }
 }

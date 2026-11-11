@@ -44,11 +44,30 @@ function check(name, fn) {
   }
 }
 const has = (text, needle) => text.includes(needle)
+/** Blank out comments, preserving length, before scanning for JSX tags: this
+ *  file's own header explains the control in prose that mentions `<button` and
+ *  `allowClear`, and a naive `split('<button')` counts those words (the same
+ *  trap AGENTS.md records for the composer selfchecks). */
+const blankComments = (src) =>
+  src
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/(^|[^:])\/\/[^\n]*/g, (m, p1) => p1 + ' '.repeat(m.length - p1.length))
+const panelCode = blankComments(panel)
+/** The `<Input ... />` JSX element, sliced to its own closing `/>` (the old
+ *  `indexOf('/>')` stopped at the prefix icon's self-closing tag). */
+const inputTag = () => {
+  const at = panelCode.indexOf('<Input')
+  assert.ok(at >= 0, 'panel input tag not found')
+  const end = panelCode.indexOf('onKeyDown={onInputKeyDown}', at)
+  assert.ok(end > at, 'the input tag must still carry its key handler')
+  return panelCode.slice(at, panelCode.indexOf('\n      />', end))
+}
 
 // ── i18n keys (real runtime) ─────────────────────────────────────────────────
 const SEARCH_KEYS = [
   'search.open',
   'search.placeholder',
+  'search.clear',
   'search.close',
   'search.loading',
   'search.empty',
@@ -126,17 +145,55 @@ check('panel asks for all three kinds', () => {
 // mount and on every sidebar re-render. Focus comes from the user, not the mount.
 check('panel input does NOT autofocus', () => {
   // Look at the JSX tag, not the prose: the header comment explains why it is gone.
-  const at = panel.indexOf('<Input')
-  assert.ok(at >= 0, 'panel input tag not found')
-  const tag = panel.slice(at, panel.indexOf('/>', at))
-  assert.ok(!has(tag, 'autoFocus'), 'the always-rendered field must not steal focus on mount')
+  assert.ok(!has(inputTag(), 'autoFocus'), 'the always-rendered field must not steal focus on mount')
 })
-// The clear × must be the antd allowClear suffix inside the input, with an
-// accessible name; there is no second toggle/close button beside the field.
-check('panel clear control is the in-input allowClear suffix', () => {
-  assert.ok(has(panel, 'allowClear'))
-  assert.ok(/allowClear=\{\{[\s\S]{0,200}?clearIcon:/.test(panel), 'expected a custom clearIcon')
-  assert.ok(/clearIcon: <CloseOutlined aria-label=\{t\(locale, 'search\.close'\)\} \/>/.test(panel), 'clear icon needs its accessible name')
+// issue #239: the ONLY icon/clear control is a state-aware <button> in the antd
+// `prefix` (left edge). Empty query → magnifier named `search.open`; non-empty →
+// × named `search.clear` that clears the query. antd's `allowClear` suffix is
+// gone on purpose: keeping it would paint a SECOND × on the right edge.
+check('panel left-edge control is a state-aware real button', () => {
+  const tag = inputTag()
+  const prefixAt = tag.indexOf('prefix={')
+  assert.ok(prefixAt >= 0, 'the state button must live in the input prefix (left edge)')
+  const prefix = tag.slice(prefixAt)
+  assert.ok(/<button[\s\S]*?type="button"/.test(prefix), 'the prefix control must be a real <button type="button">')
+  assert.ok(has(prefix, "data-search-state={hasText ? 'clear' : 'search'}"), 'one control, two states')
+  assert.ok(
+    /aria-label=\{hasText \? t\(locale, 'search\.clear'\) : t\(locale, 'search\.open'\)\}/.test(prefix),
+    'the accessible name must follow the state (clear vs open)',
+  )
+  assert.ok(
+    /\{hasText \? <CloseOutlined aria-hidden \/> : <SearchOutlined aria-hidden \/>\}/.test(prefix),
+    'glyph must follow the state: × when non-empty, magnifier when empty',
+  )
+  assert.ok(has(prefix, 'onClick={onStateButtonClick}'), 'the button needs its state-dependent action')
+  // antd's allowClear button was tabIndex={-1}; this one must stay in the Tab order.
+  assert.ok(!has(prefix, 'tabIndex={-1}'), 'the state control must be keyboard reachable')
+})
+check('panel keeps the clear glyph and the magnifier in the SAME left slot', () => {
+  const slots = panelCode.split('<button').length - 1
+  assert.equal(slots, 2, 'expected the state button + the result-row button, got ' + slots)
+  // The state button is the one INSIDE the input tag (left edge), the other one
+  // is a result row further down — never a second control at the right edge.
+  assert.ok(inputTag().includes('ft-search-state-btn'), 'the state button must sit in the input itself')
+  assert.ok(!has(panelCode, 'allowClear'), 'allowClear would add a second × on the right edge')
+  assert.ok(!has(panelCode, 'ant-input-suffix'), 'no suffix control may be rendered beside the field')
+})
+check('panel state button acts on the query, not on the results', () => {
+  assert.ok(
+    /const clearQuery = useCallback\(\(\): void => \{\s*onQueryChange\(''\)/.test(panel),
+    'the × must clear the query through the controlled prop',
+  )
+  assert.ok(
+    /if \(hasText\) clearQuery\(\)\s*else inputRef\.current\?\.focus\(\)/.test(panel),
+    'empty state hands the caret to the field; non-empty clears',
+  )
+  assert.ok(/const hasText = query\.length > 0/.test(panel), 'the state follows what is IN the box')
+})
+check('panel gives the field a ref so the button can restore the caret', () => {
+  assert.ok(has(panel, 'const inputRef = useRef<InputRef | null>(null)'))
+  assert.ok(has(panel, 'ref={inputRef}'))
+  assert.ok(has(panel, 'inputRef.current?.focus()'))
 })
 check('panel renders no external close button', () => {
   assert.ok(!has(panel, 'ft-search-input-row'), 'the button row wrapper is gone')
@@ -147,6 +204,8 @@ check('panel styling matches the nav row box', () => {
   const css = read('../App.css')
   assert.ok(/\.ft-search-panel \.ant-input-affix-wrapper\s*\{[^}]*width:\s*100%/.test(css), 'search must fill the nav row width')
   assert.ok(/\.ft-search-panel \.ant-input-affix-wrapper\s*\{[^}]*height:\s*34px/.test(css), 'search must match the 34px nav row height')
+  assert.ok(/\.ft-search-state-btn\s*\{[^}]*width:\s*22px/.test(css), 'the state button needs its own fixed 22px box')
+  assert.ok(/\.ft-search-state-btn:focus-visible\s*\{[^}]*outline:/.test(css), 'the button needs a visible keyboard focus ring')
   assert.ok(has(panel, 'data-row-height={SIDEBAR_ROW_HEIGHT_PX}'))
   assert.ok(has(panel, 'export const SIDEBAR_ROW_HEIGHT_PX = 34'))
 })

@@ -56,9 +56,16 @@ interface WorkspaceProbeResult {
   installHint: { steps: string[]; docsUrl: string; skillSlug: string }
 }
 
+/** #238 — the three fields the picker sends; main validates and rejects the rest. */
+interface ThinkingLevelInput {
+  providerId: string
+  modelId: string
+  level: string
+}
+
 interface Window {
   api: {
-automationPing: () => Promise<unknown>
+    automationPing: () => Promise<unknown>
     // Mouse
     automationMoveTo: (x: number, y: number) => Promise<unknown>
     automationMoveR: (rx: number, ry: number) => Promise<unknown>
@@ -156,6 +163,17 @@ automationPing: () => Promise<unknown>
       keep?: { providerId: string; modelId: string },
     ) => Promise<unknown>
     modelAuthSetDefaultModel: (providerId: string, modelId: string) => Promise<unknown>
+    /**
+     * #238 frozen shape. Resolves `Record<`${providerId}::${modelId}`, 'low'|'medium'|'high'|'ultra'>`
+     * — the RAW map, no Result envelope; an absent key means `medium`.
+     */
+    getThinkingLevels: () => Promise<unknown>
+    /** #238 same channel under the repo's `modelAuth*` naming convention. */
+    modelAuthGetThinkingLevels: () => Promise<unknown>
+    /** #238 frozen shape; answers `{ok:true,value:{key,level}} | {ok:false,message}`. */
+    setThinkingLevel: (input: ThinkingLevelInput) => Promise<unknown>
+    /** #238 same channel under the repo's `modelAuth*` naming convention. */
+    modelAuthSetThinkingLevel: (input: ThinkingLevelInput) => Promise<unknown>
     // Login / logout / endpoint / prompt answering are gone from the host: each
     // provider pack's own card drives them through its backend services. The
     // two push channels below stay (an in-flight login reports through them).

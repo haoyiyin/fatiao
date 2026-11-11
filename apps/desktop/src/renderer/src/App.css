@@ -1850,38 +1850,210 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   white-space: nowrap;
   max-width: 8em;
 }
-/* Model picker: size to label, no chrome border; never steal full row */
-.ft-composer-card .ft-composer-model.ant-select {
-  flex: 0 0 auto;
-  width: fit-content !important;
-  max-width: 10em;
-  min-width: 4.5em;
-}
-.ft-composer-card .ft-composer-model .ant-select-selector {
-  border: none !important;
-  box-shadow: none !important;
-  background: transparent !important;
-  padding-inline: 4px !important;
-  height: auto !important;
-}
-.ft-composer-card .ft-composer-model.ant-select-focused .ant-select-selector,
-.ft-composer-card .ft-composer-model.ant-select-open .ant-select-selector {
-  border: none !important;
-  box-shadow: none !important;
-}
-.ft-composer-card .ft-composer-model .ant-select-selection-item {
-  padding-inline-end: 18px !important;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 10em;
-}
+/* Model picker box: size to label, no chrome border, never steal the row.
+   #238 replaced the antd Select with the custom listbox in chat/ModelPicker.tsx,
+   so the four `.ant-select*` overrides that used to size it are gone with it. */
 
 /* ── flat composer dropdowns: one leading icon per row, 8px rows, no shadow ──
    User requirement: EVERY dropdown option carries an icon before its label. The
    icon slot is a fixed 16px box so a star / plus / shield / bolt all line their
    labels up at the same x. Icons inherit (currentColor) and never get a
    colour of their own — the row's own text colour drives them. */
+/* ── #238: the model picker (custom listbox, see chat/ModelPicker.tsx) ────────
+   Same box the antd Select occupied: transparent, no border, sized to its label.
+   It is a real <button> so the whole control is one Tab stop. */
+.ft-composer-card .ft-composer-model {
+  flex: 0 0 auto;
+  width: fit-content;
+  max-width: 10em;
+  min-width: 4.5em;
+  position: relative;
+}
+.ft-model-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 10em;
+  min-width: 0;
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ft-text);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  text-align: start;
+}
+.ft-model-picker-trigger:hover {
+  color: var(--ft-text);
+}
+.ft-model-picker-trigger:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 1px;
+}
+.ft-model-picker-trigger-empty {
+  color: var(--ft-text-muted);
+}
+.ft-model-picker-prefix {
+  display: inline-flex;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+.ft-model-picker-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+/* The list is anchored to the trigger (not portalled), so the level menu inside a
+   row can never be confused with an outside press. */
+/* Portaled to <body> (the composer card clips its children) and positioned by inline
+   `position: fixed` geometry from the trigger's rect. These are the pre-measurement
+   fallback values only. */
+.ft-model-picker-list {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1050;
+  min-width: 14em;
+  max-width: 24em;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px;
+  border: var(--ft-border);
+  border-radius: 8px;
+  background: var(--ft-bg-elevated);
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ft-model-picker-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.ft-model-picker-row:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-model-picker-row:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+.ft-model-picker-row[aria-selected='true'] .ft-composer-option-label {
+  color: var(--ft-text);
+  font-weight: 600;
+}
+.ft-model-picker-row .ft-composer-option-text {
+  flex: 1 1 auto;
+  flex-direction: row;
+  align-items: center;
+  min-width: 0;
+}
+/* The level slot is pushed to the row's RIGHT edge and never shrinks: the level
+   word is 1–2 glyphs, the model label takes every remaining pixel and ellipsizes. */
+.ft-composer-level-slot {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 8px;
+}
+.ft-thinking-level {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.ft-thinking-level-btn {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.ft-thinking-level-btn:hover {
+  border-color: var(--ft-border);
+  color: var(--ft-text);
+}
+.ft-thinking-level-btn:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 1px;
+}
+.ft-thinking-level-btn[aria-expanded='true'] {
+  border-color: var(--ft-border);
+  color: var(--ft-text);
+}
+.ft-thinking-level-static {
+  padding: 1px 6px;
+  font-size: 11px;
+  color: var(--ft-text-muted);
+}
+/* The level menu is PORTALED to <body> and placed with inline `position: fixed`
+   inline styles computed from the button's rect (see ThinkingLevelPicker), because
+   the composer card clips its children (`overflow: hidden`) — drawn inline, the rungs
+   below the card edge were unclickable (measured). These declarations are the
+   fallback that paints it correctly even before the first measurement lands. */
+.ft-thinking-level-menu {
+  position: fixed;
+  top: 0;
+  inset-inline-end: auto;
+  z-index: 1060;
+  min-width: 84px;
+  padding: 4px;
+  border: var(--ft-border);
+  border-radius: 8px;
+  background: var(--ft-bg-elevated);
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ft-thinking-level-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ft-text);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: start;
+  cursor: pointer;
+}
+.ft-thinking-level-item:hover,
+.ft-thinking-level-item-active {
+  background: var(--ft-bg-hover);
+}
+.ft-thinking-level-item:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+.ft-thinking-level-item-current {
+  color: var(--ft-text);
+  font-weight: 600;
+}
+.ft-thinking-level-item-check {
+  color: var(--ft-accent);
+}
 .ft-composer-option {
   display: flex;
   flex-direction: row;
@@ -2113,32 +2285,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 8em;
-}
-/* Model picker: size to label, no chrome border; never steal full row */
-.ft-composer-card .ft-composer-model.ant-select {
-  flex: 0 0 auto;
-  width: fit-content !important;
-  max-width: 10em;
-  min-width: 4.5em;
-}
-.ft-composer-card .ft-composer-model .ant-select-selector {
-  border: none !important;
-  box-shadow: none !important;
-  background: transparent !important;
-  padding-inline: 4px !important;
-  height: auto !important;
-}
-.ft-composer-card .ft-composer-model.ant-select-focused .ant-select-selector,
-.ft-composer-card .ft-composer-model.ant-select-open .ant-select-selector {
-  border: none !important;
-  box-shadow: none !important;
-}
-.ft-composer-card .ft-composer-model .ant-select-selection-item {
-  padding-inline-end: 18px !important;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 10em;
 }
 
 /* ── Step 5 — Queue Strip ── */
@@ -5071,8 +5217,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   min-width: 0;
 }
 /* issue #235: the search field is one more nav row — same width and control
-   height as `.ft-nav-item` directly below it, and its clear × is an antd
-   suffix INSIDE the box (no separate close button beside it). */
+   height as `.ft-nav-item` directly below it. issue #239: the field's ONLY
+   icon/clear control is the state-aware button in the antd `prefix` (left edge);
+   there is no suffix × at all, so nothing is duplicated on the right. */
 .ft-search-panel .ant-input-affix-wrapper {
   width: 100%;
   height: 34px;
@@ -5089,8 +5236,37 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   line-height: 1.4;
   padding: 0;
 }
-.ft-search-panel .ant-input-affix-wrapper .ant-input-suffix {
-  margin-inline-start: 4px;
+/* issue #239: magnifier (empty) and × (non-empty) share this one 22px box, so
+   the glyph never shifts the text baseline when the state flips. Flat: no
+   background, no border, no shadow — the same language as the nav rows. */
+.ft-search-state-btn {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  color: var(--ft-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  transition: color var(--ft-ease);
+}
+.ft-search-state-btn:hover {
+  color: var(--ft-text);
+}
+.ft-search-state-btn:focus-visible {
+  /* Same ring as `.ft-nav-item` / `.ft-session-item`. `--ft-focus-ring` is
+     deliberately `none` (flat sweep), so the visible token is `--ft-focus`. */
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 1px;
+}
+.ant-input-affix-wrapper-focused .ft-search-state-btn {
+  color: var(--ft-text-secondary);
 }
 .ft-search-results {
   display: flex;

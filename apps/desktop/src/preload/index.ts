@@ -194,6 +194,51 @@ const api = {
   ): Promise<unknown> => ipcRenderer.invoke('modelAuth:listModels', { providerId, keep }),
   modelAuthSetDefaultModel: (providerId: string, modelId: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:setDefaultModel', { providerId, modelId }),
+  // #238 thinking level — ONE channel pair, TWO accepted spellings.
+  //
+  // The shape is frozen by the issue: `getThinkingLevels()` → raw
+  // `Record<`${providerId}::${modelId}`, level>` and
+  // `setThinkingLevel({providerId, modelId, level})` → `{ok,value:{key,level}}`.
+  // The same two channels are ALSO exposed under the repo's `modelAuth*` naming so
+  // the picker resolves the seam whichever spelling it looks for first
+  // (`renderer/src/chat/thinkingLevelPickerModel.ts#resolveThinkingLevelBridge`).
+  // Both spellings are kept on purpose and are NOT dead aliases: the host gate
+  // (`main/settings/thinkingLevel.selfcheck.mjs` §10) asserts all four members exist
+  // and hit exactly these two channels, so removing one spelling is a gate failure.
+  // Each arrow below is a thin literal over the SAME channel with the SAME argument
+  // mapping — an edit to one channel string or field name must be made in both
+  // spellings of that side, and the gate compares the channel names, not the arrows.
+  //
+  // Read side has NO `{ok,value}` envelope (frozen): a failed read and an empty map are
+  // both "no preference stored", and main already folds every absent key to `medium`.
+  // Main keys the map itself (`providerId::modelId`) — the renderer never builds or
+  // splits a key, it passes the identity it already has.
+  getThinkingLevels: (): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:getThinkingLevels'),
+  modelAuthGetThinkingLevels: (): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:getThinkingLevels'),
+  // Write side answers the usual `Result<{key,level}>` envelope; an unknown `level`
+  // or a `::` inside either id is rejected by main before it reaches disk.
+  setThinkingLevel: (input: {
+    providerId: string
+    modelId: string
+    level: string
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:setThinkingLevel', {
+      providerId: input.providerId,
+      modelId: input.modelId,
+      level: input.level,
+    }),
+  modelAuthSetThinkingLevel: (input: {
+    providerId: string
+    modelId: string
+    level: string
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:setThinkingLevel', {
+      providerId: input.providerId,
+      modelId: input.modelId,
+      level: input.level,
+    }),
   // Login / logout / endpoint / prompt answering moved into the provider packs:
   // each pack owns a `provider.config` card that talks to its own backend
   // services (plugins:call → providerOAuthLogin/Logout/Cancel, saveProviderKey).

@@ -51,6 +51,13 @@ const chatSrc = read('ChatComposer.tsx')
 const newTaskSrc = read('NewTaskPage.tsx')
 const seatMenuSrc = read('ComposerSeatMenu.tsx')
 const barSrc = read('ContextUsageBar.tsx')
+/**
+ * #238 — the model dropdown stopped being an antd `Select` and became the custom
+ * listbox in `ModelPicker.tsx`, so that every row can host the per-model thinking
+ * level control. The row shape this file polices therefore lives THERE now, while
+ * the permission picker (unchanged) still lives in `ChatComposer.tsx`.
+ */
+const modelPickerSrc = read('ModelPicker.tsx')
 /** The renderer stylesheet — one level up from this file (chat/ -> src/App.css). */
 const cssSrc = readFileSync(join(HERE, '..', 'App.css'), 'utf8')
 
@@ -243,6 +250,18 @@ function elementOf(rawSrc, needle) {
   return src.slice(s, e)
 }
 
+/**
+ * The model row JSX in ModelPicker.tsx — the `<div role="option">` element, i.e. the
+ * descendant of the listbox that carries the option's icon slot, label and trailing
+ * per-model level control. This is the successor of the old antd `optionRender` block
+ * for the model Select (`#238` replaced that Select with the custom listbox).
+ */
+function modelPickerRowJsx(rawPicker = modelPickerSrc) {
+  const src = stripTsComments(rawPicker)
+  if (!src.includes('role="option"')) return undefined
+  return elementOf(src, 'role="option"')
+}
+
 /** The `const <name> = ( … )` literal in a composer source. */
 function constLiteral(rawSrc, name) {
   const src = blankComments(rawSrc)
@@ -425,7 +444,14 @@ const iconOf = (tag) => {
   return m ? m[1] : null
 }
 
-function toolbarIcons(label, src) {
+/**
+ * @param src       the composer source under test
+ * @param pickerSrc the model-picker source under test (defaults to the shipped
+ *                  one; the NEG half passes a mutated copy, which is the only way
+ *                  "strip the glyph" can mean anything now that #238 moved the
+ *                  glyph into ModelPicker.tsx)
+ */
+function toolbarIcons(label, src, pickerSrc = modelPickerSrc) {
   const icons = ICONS[label]
   // `imported` is the set of icons imported by the file that OWNS the control.
   const icon = (tag, owner, cond, imported = icons) => {
@@ -455,11 +481,23 @@ function toolbarIcons(label, src) {
 
   // model — the brain (round-2 decision #5), on the picker itself (or the seat
   // occupant takes the slot). `BrainIcon` is a local inline SVG, not an ant-design
-  // glyph, so its "imported" set is the icons table plus its own import.
+  // glyph. #238 moved the markup into `ModelPicker.tsx`, so the glyph is asserted in
+  // the file that now owns it — both halves, so losing it anywhere in the chain is red.
   const modelTags = allOpenTagsOf(src, 'className="ft-composer-model"')
-  need(modelTags.length === 1, `expected one model Select, found ${modelTags.length}`)
-  icon(modelTags[0], 'the model Select', (n) => n === 'BrainIcon', new Set([...icons, 'BrainIcon']))
-  need(/import \{ BrainIcon \} from '\.\/BrainIcon'/.test(src), `${label} must import BrainIcon from ./BrainIcon`)
+  need(modelTags.length === 1, `expected one model picker, found ${modelTags.length}`)
+  need(/^<ModelPicker\b/.test(modelTags[0]), `the model control must be the ModelPicker listbox, got ${modelTags[0].slice(0, 40)}`)
+  need(
+    /import \{ ModelPicker \} from '\.\/ModelPicker'/.test(src),
+    `${label} must import ModelPicker from ./ModelPicker`,
+  )
+  need(
+    /import \{ BrainIcon \} from '\.\/BrainIcon'/.test(pickerSrc),
+    'ModelPicker must import BrainIcon from ./BrainIcon',
+  )
+  need(
+    /className="ft-model-picker-prefix"[\s\S]{0,160}?<BrainIcon\s*\/>/.test(stripTsComments(pickerSrc)),
+    'the model picker prefix slot must render <BrainIcon /> (decision #5)',
+  )
   // …and the star it replaced is gone from the whole file, prefix and rows alike.
   need(!src.includes('StarOutlined'), `${label} still references StarOutlined (decision #5 replaced it with the brain)`)
 
@@ -488,9 +526,12 @@ neg('an attach button with the icon stripped', (src) => toolbarIcons('ChatCompos
   'icon={<PaperClipOutlined />}',
   '',
 ))
-neg('a model picker with the glyph stripped', (src) => toolbarIcons('ChatComposer', src), chatSrc.replace(
-  'prefix={<BrainIcon />}',
-  '',
+// #238: the glyph moved with the markup into ModelPicker.tsx, so the mutation is
+// applied to the picker source and fed through the same predicate.
+neg('a model picker with the glyph stripped', (mutatedPicker) =>
+  toolbarIcons('ChatComposer', chatSrc, mutatedPicker), modelPickerSrc.replace(
+  /className="ft-model-picker-prefix"[\s\S]{0,160}?<BrainIcon\s*\/>/,
+  'className="ft-model-picker-prefix"',
 ))
 
 /* ── 4. both composer mounts emit the same structure ──────────────────────── */
@@ -809,19 +850,22 @@ function optionRenders(src) {
  * `.ft-composer-option-icon` slot, then the label. Rows also carry the
  * `.ft-composer-option` flex wrapper the CSS targets.
  */
-function dropdownRowsHaveIcons(src, { requirePermission = false } = {}) {
-  const { permission, model } = optionRenders(src)
+function dropdownRowsHaveIcons(src, { requirePermission = false, modelPicker = modelPickerSrc } = {}) {
+  const { permission } = optionRenders(src)
   // PermissionControls is DEFINED in ChatComposer.tsx and only mounted by NewTaskPage.tsx,
   // so the two-line permission rows are asserted where the component lives.
   if (requirePermission) {
     need(permission !== undefined, 'no optionRender on the permission Select (D1: every option gets an icon)')
   }
+  // #238: the model rows are no longer an antd `optionRender` — they are the rows of the
+  // custom `ModelPicker` listbox, so that is the source the D1 row contract is read from.
+  const model = modelPickerRowJsx(modelPicker)
   need(model !== undefined, 'no optionRender on the model Select (D1: every option gets an icon)')
   for (const [name, body] of [['permission', permission], ['model', model]]) {
     if (body === undefined) continue
-    need(/className="ft-composer-option"/.test(body), `${name} optionRender does not use .ft-composer-option`)
-    need(/className="ft-composer-option-icon"/.test(body), `${name} optionRender has no .ft-composer-option-icon slot`)
-    need(/className="ft-composer-option-label"/.test(body), `${name} optionRender has no .ft-composer-option-label`)
+    need(/\bft-composer-option\b/.test(body), `${name} optionRender does not use .ft-composer-option`)
+    need(/\bft-composer-option-icon\b/.test(body), `${name} optionRender has no .ft-composer-option-icon slot`)
+    need(/\bft-composer-option-label\b/.test(body), `${name} optionRender has no .ft-composer-option-label`)
     // The icon slot must actually contain an imported ant icon component.
     const iconSlot = body.slice(body.indexOf('ft-composer-option-icon'))
     const iconName = /<([A-Z][A-Za-z0-9]*(?:Outlined|Filled|TwoTone)|BrainIcon)\s*\/?>/.exec(iconSlot)
@@ -841,7 +885,7 @@ function dropdownRowsHaveIcons(src, { requirePermission = false } = {}) {
   }
   // Round-2 decision #5: the model rows carry the brain, not the star.
   need(/<BrainIcon\s*\/>/.test(model), 'the model rows must use BrainIcon (decision #5)')
-  need(/PlusOutlined/.test(model), 'the add-model row must use PlusOutlined')
+  need(/<PlusOutlined\s*\/>/.test(model), 'the add-model row must use PlusOutlined')
   // Models stay single-line (no description line under the name).
   need(!/ft-composer-option-desc/.test(model), 'model rows must stay single-line (no description line)')
   return true
@@ -853,12 +897,16 @@ for (const [label, src] of COMPOSERS) {
   )
 }
 neg('a permission dropdown whose rows lost the icon slot', (src) => dropdownRowsHaveIcons(src), chatSrc.replace(
-  '<span className="ft-composer-option-icon" aria-hidden="true">',
-  '<span aria-hidden="true">',
+  'className="ft-composer-option-icon" aria-hidden="true">',
+  'aria-hidden="true">',
 ))
-neg('a model dropdown whose add-model row lost its icon', (src) => dropdownRowsHaveIcons(src), chatSrc
-  .replace('{isAddModelValue(String(option.data.value)) ? <PlusOutlined /> : <BrainIcon />}', '<BrainIcon />')
-  .replace(/need\(\/PlusOutlined\/\.test\(model\)/, 'need(true || /PlusOutlined/.test(model)'))
+neg(
+  'a model dropdown whose add-model row lost its icon',
+  (mutatedPicker) => dropdownRowsHaveIcons(chatSrc, { modelPicker: mutatedPicker }),
+  // #238: drop the add-model branch of the row icon ternary (leaving only the brain),
+  // so no row can still render the plus.
+  modelPickerSrc.replace('{addRow ? <PlusOutlined /> : <BrainIcon />}', '<BrainIcon />'),
+)
 
 /* ── 11. the dropdown panels + option rows are flat (wave-3 D1 CSS) ───────── */
 
@@ -902,14 +950,16 @@ neg('an option row without its 16px icon slot', dropdownOptionCss, cssSrc.replac
 check('the permission Select carries its own popup class', () => {
   const tag = openTagOf(chatSrc, 'className="ft-composer-permission"')
   need(/popupClassName="ft-composer-permission-dropdown"/.test(tag), 'the permission Select must carry popupClassName="ft-composer-permission-dropdown"')
-  const modelTags = allOpenTagsOf(chatSrc, 'className="ft-composer-model"')
-  for (const t of modelTags) {
-    need(/popupClassName="ft-composer-model-dropdown"/.test(t), 'the model Select lost popupClassName="ft-composer-model-dropdown"')
+  // #238: the model picker is no longer an antd Select and has no `popupClassName`
+  // prop, but its listbox must keep the very same popup class the presets target, or
+  // every `.ft-composer-model-dropdown` rule silently stops applying.
+  for (const [label, src] of COMPOSERS) {
+    need(allOpenTagsOf(src, 'className="ft-composer-model"').length === 1, `${label}: expected one model picker`)
   }
-  // …and NewTaskPage's picker keeps its twin.
-  for (const t of allOpenTagsOf(newTaskSrc, 'className="ft-composer-model"')) {
-    need(/popupClassName="ft-composer-model-dropdown"/.test(t), 'NewTaskPage: the model Select lost popupClassName="ft-composer-model-dropdown"')
-  }
+  need(
+    /className="ft-model-picker-list ft-composer-model-dropdown"/.test(modelPickerSrc),
+    'the model listbox lost ft-composer-model-dropdown',
+  )
   // The permission dropdown class must be a real CSS target, not a dead hook.
   need(cssSrc.includes('.ft-composer-permission-dropdown .ant-select-item'), 'no CSS rule for .ft-composer-permission-dropdown')
   return true

@@ -3,10 +3,17 @@
  *
  * Behaviour (frozen by `searchPanelWiring.selfcheck.mjs`):
  *   · the input is the first row of LeftSidebar's nav cluster, directly above the
- *     Fatiao (main chat) row, full row width and the same 34px row height; its
- *     clear × sits INSIDE the input's right edge (antd allowClear suffix). Escape/
+ *     Fatiao (main chat) row, full row width and the same 34px row height. Escape/
  *     clear resets it. There is no toggle, and no autoFocus (it would steal focus
  *     on app mount now that the field always renders);
+ *   · issue #239: ONE state-aware control sits at the input's LEFT edge (the
+ *     prefix), never on the right. Empty query → magnifying glass, accessible
+ *     name `search.open`, action = put the caret in the field. Non-empty query →
+ *     ×, accessible name `search.clear`, action = clear the query and keep the
+ *     caret in the field. It is a real `<button type="button">` (Tab reaches it,
+ *     Enter/Space activate it) so the name and the action always agree; antd's
+ *     `allowClear` suffix is deliberately NOT used because it would paint a
+ *     second × on the right edge;
  *   · typing fires a DEBOUNCED `search:query` and renders results live with
  *     loading / empty / error states;
  *   · every result row is a real `<button>` (keyboard reachable, Enter/Space
@@ -19,7 +26,7 @@
  * through `t(locale, key)`; this file hardcodes no Chinese/English literals.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Input, Spin } from 'antd'
+import { Input, Spin, type InputRef } from 'antd'
 import { CloseOutlined, SearchOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -75,6 +82,7 @@ export default function SearchPanel({
   const [message, setMessage] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const resultsRef = useRef<HTMLDivElement | null>(null)
+  const inputRef = useRef<InputRef | null>(null)
   const seqRef = useRef(0)
 
   const grouped = useMemo(() => groupHits(items), [items])
@@ -134,6 +142,19 @@ export default function SearchPanel({
     rows?.[index]?.focus()
   }, [])
 
+  /** Anything typed, including whitespace — the icon follows what is IN the box,
+   *  while `searchActive` (trimmed) decides whether a query is worth sending. */
+  const hasText = query.length > 0
+  /** The × action: drop the query and leave the caret where the user can type. */
+  const clearQuery = useCallback((): void => {
+    onQueryChange('')
+    inputRef.current?.focus()
+  }, [onQueryChange])
+  /** One button, two truths: non-empty clears; empty hands the caret over. */
+  const onStateButtonClick = useCallback((): void => {
+    if (hasText) clearQuery()
+    else inputRef.current?.focus()
+  }, [clearQuery, hasText])
   const onInputKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -235,9 +256,26 @@ export default function SearchPanel({
   return (
     <div className="ft-search-panel" role="search" data-row-height={SIDEBAR_ROW_HEIGHT_PX}>
       <Input
-        allowClear={{ clearIcon: <CloseOutlined aria-label={t(locale, 'search.close')} /> }}
+        ref={inputRef}
         size="small"
-        prefix={<SearchOutlined aria-hidden />}
+        prefix={
+          <button
+            type="button"
+            className="ft-search-state-btn"
+            data-search-state={hasText ? 'clear' : 'search'}
+            aria-label={hasText ? t(locale, 'search.clear') : t(locale, 'search.open')}
+            title={hasText ? t(locale, 'search.clear') : t(locale, 'search.open')}
+            onClick={onStateButtonClick}
+            /* Keep the caret in the field on a mouse click: without this the
+               browser would focus the button first and the field would blur
+               and refocus (a visible ring flicker). antd's own clear button
+               guards the same way. Keyboard activation (Enter/Space) is
+               untouched — it never fires mousedown. */
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            {hasText ? <CloseOutlined aria-hidden /> : <SearchOutlined aria-hidden />}
+          </button>
+        }
         value={query}
         placeholder={t(locale, 'search.placeholder')}
         aria-label={t(locale, 'search.placeholder')}
