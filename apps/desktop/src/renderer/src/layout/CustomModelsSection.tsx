@@ -19,6 +19,7 @@ import { App, Button, Input, InputNumber, Popconfirm, Segmented, Switch } from '
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { useSettings } from '../state/SettingsContext'
+import { FatiaoAccountButton } from './FatiaoAccountButton'
 
 type CustomModelRow = {
   id: string
@@ -463,7 +464,8 @@ export function CustomModelsSection(): JSX.Element {
 
   return (
     <div>
-      {/* 页头：标题 + 一行说明，右侧「+ 添加模型」。添加入口只在这里（用户定）。 */}
+      {/* 页头：标题 + 一行说明，右侧「登录 FatiaoAI」+「+ 添加模型」。
+          账号入口只在这里（用户定）：账号的唯一用途是花套餐额度跑 Fatiao-AI 模型。 */}
       <div
         style={{
           display: 'flex',
@@ -481,20 +483,23 @@ export function CustomModelsSection(): JSX.Element {
             {t(locale, 'settings.model.subtitle')}
           </div>
         </div>
-        <Button
-          style={{
-            background: 'var(--ft-bg-active)',
-            border: 'var(--ft-border-strong)',
-            color: 'var(--ft-text-title)',
-            fontWeight: 500,
-          }}
-          icon={<PlusOutlined />}
-          data-ft-model-add="1"
-          aria-label={t(locale, 'settings.model.addModel')}
-          onClick={openAdd}
-        >
-          {t(locale, 'settings.model.addModel')}
-        </Button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto' }}>
+          <FatiaoAccountButton />
+          <Button
+            style={{
+              background: 'var(--ft-bg-active)',
+              border: 'var(--ft-border-strong)',
+              color: 'var(--ft-text-title)',
+              fontWeight: 500,
+            }}
+            icon={<PlusOutlined />}
+            data-ft-model-add="1"
+            aria-label={t(locale, 'settings.model.addModel')}
+            onClick={openAdd}
+          >
+            {t(locale, 'settings.model.addModel')}
+          </Button>
+        </div>
       </div>
 
       {formOpen ? (

@@ -276,10 +276,11 @@ const api = {
     return () => { ipcRenderer.removeListener('modelAuth:prompt', handler) }
   },
 
-  // ── FatiaoAI account (host-owned email login) ──
-  // Tokens never cross this bridge: the methods return status/login/logout
-  // envelopes only. The access token stays in main for the loopback gateway;
-  // the refresh token stays in the OS-encrypted credential store.
+  // ── FatiaoAI account (host-owned website OAuth sign-in) ──
+  // No credential crosses this bridge: the methods return status/sign-in/logout
+  // envelopes only, and the sign-in call takes no arguments (main builds the URL).
+  // The access credential stays in main for the loopback gateway; the renewal
+  // credential stays in the OS-encrypted credential store.
   fatiaoaiAccount: preloadAccountBridge(ipcRenderer),
 
   // ── Session ──

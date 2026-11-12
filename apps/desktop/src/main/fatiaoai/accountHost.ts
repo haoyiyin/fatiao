@@ -19,6 +19,7 @@
  */
 import {
   createFatiaoAccountClient,
+  DEFAULT_FATIAO_ACCOUNT_BASE_URL,
   encryptedAccountPersistence,
   type FatiaoAccountClient,
   type FatiaoAccountStatus,
@@ -26,6 +27,9 @@ import {
 import { startAccountGateway, type AccountGateway } from './accountGateway'
 
 export const FATIAO_ACCOUNT_GATEWAY_ENV = 'FATIAO_ACCOUNT_GATEWAY_URL'
+
+/** Origin the account API and the website sign-in share (env override wins). */
+let configuredBaseUrl: string | undefined
 
 let client: FatiaoAccountClient | null = null
 let gateway: AccountGateway | null = null
@@ -36,10 +40,20 @@ export function configureFatiaoAccountHost(dataRoot: string): void {
   if (!dataRoot) return
   if (client) return
   const baseUrl = process.env['FATIAO_ACCOUNT_BASE_URL']?.trim()
+  configuredBaseUrl = baseUrl || undefined
   client = createFatiaoAccountClient({
     ...(baseUrl ? { baseUrl } : {}),
     persistence: encryptedAccountPersistence(dataRoot),
   })
+}
+
+/**
+ * The account origin, for the sign-in start URL. Falls back to the shipped
+ * default so a `fatiao://` deep link that arrives before boot configures the
+ * host still resolves to the production website.
+ */
+export function fatiaoAccountBaseUrl(): string {
+  return configuredBaseUrl ?? process.env['FATIAO_ACCOUNT_BASE_URL']?.trim() ?? DEFAULT_FATIAO_ACCOUNT_BASE_URL
 }
 
 export function tryFatiaoAccountClient(): FatiaoAccountClient | null {

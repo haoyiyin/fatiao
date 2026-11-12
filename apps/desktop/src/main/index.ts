@@ -1,7 +1,7 @@
 import { app, BrowserWindow, Menu, shell, ipcMain, screen, session, nativeTheme, powerSaveBlocker, powerMonitor } from 'electron'
 import { createRequire } from 'node:module'
 import { z } from 'zod'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { homedir } from 'os'
 import { appendFileSync, mkdirSync, existsSync, readFileSync, writeFileSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
@@ -34,7 +34,9 @@ import { openSearchIndex, indexArtifactDocument, removeArtifactFromIndex } from 
 import { registerSearchIpc } from './search/ipc'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
 import { configureFatiaoAccountHost, initFatiaoAccountHost } from './fatiaoai/accountHost'
-import { registerFatiaoAccountIpc } from './fatiaoai/accountIpc'
+import { completeDesktopSignIn, registerFatiaoAccountIpc } from './fatiaoai/accountIpc'
+import { clearPendingSignIns } from './fatiaoai/signIn'
+import { DESKTOP_AUTH_SCHEME, parseDesktopAuthCallback } from './fatiaoai/desktopAuth'
 import { migrateAgentLayoutIfNeeded } from './agent/agentPaths'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc, registerThemeIpc } from './settingsIpc'
@@ -405,6 +407,12 @@ if (packagedE2eEntryFile === null) {
 } else {
   // Normal product launch. Unchanged when FATIAO_E2E_ENTRY is unset: the whole launch sequence below
   // is byte-identical to before this hook.
+  //
+  // `fatiao://` FIRST, synchronously, before any await: macOS emits `open-url`
+  // early in launch (and a Windows/Linux cold start puts the URL in argv), so a
+  // listener registered after the Steam gate's await would lose the callback.
+  // Late arrivals are parked and flushed once the account host exists.
+  registerDesktopAuthProtocol()
   void (async () => {
     try {
       const { runSteamLaunchGateForAppStartup } = await import('./workshop/steamLaunchGate')
@@ -643,6 +651,76 @@ function createWindow({ bounds, maximized, dataRoot }: CreateWindowOptions): voi
   }
 }
 
+// ── `fatiao://` website sign-in ──────────────────────────────────────────────
+// Three delivery routes, one consumer: macOS `open-url`, a second instance's argv
+// (Windows/Linux), and the cold-start argv of a launch that WAS the deep link.
+// Every route goes through `consumeDesktopAuthArgv`/`completeDesktopSignIn`, which
+// parse strictly (fatiaoai/desktopAuth.ts) and spend the code once.
+let desktopAuthReady = false
+let pendingDesktopAuthUrl: string | undefined
+
+function desktopAuthUrlFromArgv(argv: readonly string[] | undefined): string | undefined {
+  for (const arg of argv ?? []) {
+    if (typeof arg !== 'string' || !arg.startsWith(`${DESKTOP_AUTH_SCHEME}:`)) continue
+    if (parseDesktopAuthCallback(arg).ok) return arg
+  }
+  return undefined
+}
+
+async function consumeDesktopAuthArgv(argv: readonly string[] | undefined): Promise<void> {
+  const url = desktopAuthUrlFromArgv(argv)
+  if (!url) return
+  // The account host is configured later in boot; a cold-start deep link (or a
+  // macOS open-url delivered during launch) must wait rather than report
+  // E_ACCOUNT_UNAVAILABLE. Exactly one URL is kept — a sign-in is a single link.
+  if (!desktopAuthReady) {
+    pendingDesktopAuthUrl = url
+    return
+  }
+  try {
+    await completeDesktopSignIn(url)
+  } catch (err) {
+    // A deep link must never take the app down; the account simply stays signed out.
+    console.error('[fatiaoai] sign-in callback failed:', err)
+  }
+}
+
+/** Flush a deep link that arrived before the account host existed. */
+function flushPendingDesktopAuthUrl(): void {
+  desktopAuthReady = true
+  const url = pendingDesktopAuthUrl
+  pendingDesktopAuthUrl = undefined
+  if (url) void consumeDesktopAuthArgv([url])
+}
+
+/**
+ * Register this app as the handler for `fatiao://` and subscribe to every
+ * inbound route. Called BEFORE `whenReady` so a cold-start open-url is not lost
+ * (macOS can deliver it during launch).
+ */
+function registerDesktopAuthProtocol(): void {
+  try {
+    // In dev the executable is `electron`, so the scheme must be bound to
+    // electron + this app path; packaged builds bind to the app itself.
+    if (process.defaultApp && process.argv.length >= 2) {
+      app.setAsDefaultProtocolClient(DESKTOP_AUTH_SCHEME, process.execPath, [resolve(process.argv[1])])
+    } else {
+      app.setAsDefaultProtocolClient(DESKTOP_AUTH_SCHEME)
+    }
+  } catch (err) {
+    // Never fail boot over a scheme registration: the sign-in button still opens
+    // the browser, and a machine that refuses the binding is a packaging issue.
+    console.error('[fatiaoai] cannot register the fatiao:// protocol:', err)
+  }
+  app.on('open-url', (event, url) => {
+    event.preventDefault()
+    void consumeDesktopAuthArgv([url])
+  })
+  // Cold start delivered AS the deep link: argv carries it, and no second-instance
+  // event will ever fire for this process.
+  void consumeDesktopAuthArgv(process.argv)
+}
+
 // Only register main-process handlers if we hold the instance lock (invoked once
 // the lock is known — see the launch sequence above).
 function bootstrap(): void {
@@ -668,13 +746,16 @@ function bootstrap(): void {
   // Power/App Nap: keep the suspension blocker in lock-step with run activity.
   setRunActivityObserver((activeRunCount) => setRunActive(activeRunCount > 0))
 
-  // Focus/restore existing window when second instance launched
-  app.on('second-instance', () => {
+  // Focus/restore existing window when second instance launched. A second launch
+  // carrying a `fatiao://auth/callback` URL is how Windows/Linux deliver the
+  // website sign-in result, so its argv is scanned here (macOS uses open-url).
+  app.on('second-instance', (_event, argv) => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.show()
       mainWindow.focus()
     }
+    void consumeDesktopAuthArgv(argv)
   })
 
   app.whenReady().then(() => {
@@ -812,9 +893,9 @@ function bootstrap(): void {
       setSessionArtifactBase(undefined)
     }
     setModelAuthDataRoot(dataRoot)
-    // FatiaoAI account (email login): configure the host-owned client BEFORE
-    // anything registers providers — modelAuth turns on account routing for
-    // `plugin_fatiao-ai` from this state. Boot init below is background and
+    // FatiaoAI account (website OAuth sign-in): configure the host-owned client
+    // BEFORE anything registers providers — modelAuth turns on account routing
+    // for `plugin_fatiao-ai` from this state. Boot init below is background and
     // never blocks the window: signed-out is the normal first launch.
     configureFatiaoAccountHost(dataRoot)
     void initFatiaoAccountHost()
@@ -895,9 +976,13 @@ function bootstrap(): void {
     registerSettingsIpc(() => mainWindow)
     registerThemeIpc()
     registerModelAuthIpc(() => mainWindow)
-    // FatiaoAI account IPC sits next to model-auth: its login/logout side
+    // FatiaoAI account IPC sits next to model-auth: its sign-in/logout side
     // effects invalidate the model runtime and notify the same window.
     registerFatiaoAccountIpc(() => mainWindow)
+    // NOW a deep link that arrived during launch can be exchanged: the account
+    // host exists (above) AND the `changed` push has a subscriber, so a callback
+    // completed here is not invisible to a renderer that already mounted.
+    flushPendingDesktopAuthUrl()
     registerArtifactIpc(() => mainWindow)
     // issue #192 lane L4：资源库页的取数/删除/下载/改名。必须排在 registerArtifactIpc
     // 之后 —— `library:rename` 用它的 artifact-change notifier 广播新 meta，注册顺序
@@ -1052,6 +1137,10 @@ if (process.env.FATIAO_CI_SMOKE && !app.isPackaged) {
 
 app.on('before-quit', () => {
   isQuitting = true
+  // Drop any in-flight sign-in verifier: a PKCE secret must not survive the app
+  // it was minted for (the registry is in-memory only, but quitting is the
+  // explicit terminal outcome the contract names).
+  clearPendingSignIns()
   // Never leave a suspension blocker (or a dangling observer) behind on quit.
   setRunActivityObserver(null)
   releasePowerBlocker()

@@ -10,15 +10,17 @@
  *
  * The rules this file exists to hold:
  *   · No token ever crosses this bridge in the renderer's direction. main
- *     answers status/login/logout/refresh and nothing else (there is no
+ *     answers status/sign-in/logout/refresh and nothing else (there is no
  *     "give me the token" channel; the main lane has no handler for one).
+ *   · `accountSignIn` takes NO arguments: the sign-in URL is built in main from
+ *     the configured account origin. The renderer cannot hand main a URL to open.
  *   · FIVE channels exactly. A sixth one added here is a contract change that
  *     must also be added to `main/fatiaoai/accountIpc.ts` — the gate checks
  *     both sides name the same set.
  */
 export const ACCOUNT_CHANNELS = {
   status: 'fatiaoai:account:status',
-  login: 'fatiaoai:account:login',
+  signIn: 'fatiaoai:account:sign-in',
   logout: 'fatiaoai:account:logout',
   refresh: 'fatiaoai:account:refresh',
   changed: 'fatiaoai:account:changed',
@@ -35,7 +37,8 @@ export interface AccountIpcLike {
 
 export type FatiaoAiAccountBridge = {
   accountStatus: () => Promise<unknown>
-  accountLogin: (params: { email: string; password: string }) => Promise<unknown>
+  /** Opens the website sign-in in the user's browser. No parameters, by design. */
+  accountSignIn: () => Promise<unknown>
   accountLogout: () => Promise<unknown>
   accountRefresh: () => Promise<unknown>
   /** Push `status`-shaped snapshots; returns the unsubscribe. */
@@ -45,7 +48,7 @@ export type FatiaoAiAccountBridge = {
 /** The exact key set `preloadAccountBridge` puts on `api.fatiaoaiAccount`. */
 export const ACCOUNT_BRIDGE_KEYS = [
   'accountStatus',
-  'accountLogin',
+  'accountSignIn',
   'accountLogout',
   'accountRefresh',
   'onAccountChanged',
@@ -54,7 +57,7 @@ export const ACCOUNT_BRIDGE_KEYS = [
 export function preloadAccountBridge(ipcRenderer: AccountIpcLike): FatiaoAiAccountBridge {
   return {
     accountStatus: () => ipcRenderer.invoke(ACCOUNT_CHANNELS.status),
-    accountLogin: (params) => ipcRenderer.invoke(ACCOUNT_CHANNELS.login, params),
+    accountSignIn: () => ipcRenderer.invoke(ACCOUNT_CHANNELS.signIn),
     accountLogout: () => ipcRenderer.invoke(ACCOUNT_CHANNELS.logout),
     accountRefresh: () => ipcRenderer.invoke(ACCOUNT_CHANNELS.refresh),
     onAccountChanged: (cb) => {

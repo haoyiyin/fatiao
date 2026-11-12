@@ -1,12 +1,15 @@
 /**
  * accountIpc.ts — the renderer's whole FatiaoAI account surface.
  *
- * Four invoke channels (trusted-sender-gated, Result-enveloped; login is also
- * zod-validated) plus one main → renderer push channel:
- *   status / login / logout / refresh  (invoke)
- *   changed                            (push)
+ * Four invoke channels (trusted-sender-gated, Result-enveloped) plus one
+ * main → renderer push channel:
+ *   status / signIn / logout / refresh   (invoke)
+ *   changed                              (push)
  *
- * What deliberately does NOT exist: a token channel. This file returns only
+ * `signIn` takes NO parameters: it opens the website sign-in in the user's
+ * browser (see fatiaoai/signIn.ts) and the session arrives later through the
+ * `fatiao://auth/callback` deep link. There is deliberately no email/password
+ * channel any more, and no token channel: this file returns only
  * `FatiaoAccountStatus`, whose type has no credential fields. The access token
  * stays inside the main process for the loopback gateway; the refresh token
  * stays inside the OS-encrypted credential store.
@@ -15,15 +18,14 @@
  * (`afterAccountChange`): invalidate the model-auth runtime so
  * `plugin_fatiao-ai` re-registers against the gateway (or back to its shipped
  * local proxy on logout), notify the model picker, and recycle sandbox workers
- * so no warm worker keeps a stale provider URL. Login/logout themselves are
- * owned by fatiaoai/account.ts.
+ * so no warm worker keeps a stale provider URL.
  */
 import { ipcMain, type BrowserWindow } from 'electron'
-import { z } from 'zod'
 import { isTrustedSender } from '../ipcSender'
 import { invalidateModelAuthRuntime } from '../agent/modelAuth'
 import { notifyProvidersChanged } from '../agent/modelAuthIpc'
 import { ensureFatiaoAccountGateway, initFatiaoAccountHost, tryFatiaoAccountClient } from './accountHost'
+import { clearPendingSignIns, handleDesktopAuthCallback, startDesktopSignIn } from './signIn'
 import type { FatiaoAccountStatus } from './account'
 
 type Ok<T> = { ok: true; value: T }
@@ -38,15 +40,10 @@ const failure = (message: string, fatiaoCode?: string): Err => ({
 })
 
 const CH_STATUS = 'fatiaoai:account:status'
-const CH_LOGIN = 'fatiaoai:account:login'
+const CH_SIGN_IN = 'fatiaoai:account:sign-in'
 const CH_LOGOUT = 'fatiaoai:account:logout'
 const CH_REFRESH = 'fatiaoai:account:refresh'
 const CH_CHANGED = 'fatiaoai:account:changed'
-
-const LoginSchema = z.object({
-  email: z.string().trim().min(3).max(254),
-  password: z.string().min(1).max(512),
-})
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -70,7 +67,20 @@ function recycleSandboxWorkers(reason: string): void {
   })()
 }
 
-function afterAccountChange(status: FatiaoAccountStatus): void {
+/** Set when the IPC is registered, so the deep-link path can reach the window. */
+let mainWindowRef: (() => BrowserWindow | null) | undefined
+
+function pushAccountState(payload: unknown): void {
+  const win = mainWindowRef?.()
+  if (win && !win.isDestroyed()) win.webContents.send(CH_CHANGED, payload)
+}
+
+/**
+ * The one place an account transition touches the rest of the app. Exported
+ * because the `fatiao://` deep link completes the sign-in OUTSIDE this file
+ * (index.ts wires open-url / second-instance) and must run the same effects.
+ */
+export function afterAccountChange(_status: FatiaoAccountStatus): void {
   try {
     invalidateModelAuthRuntime()
   } catch {
@@ -81,6 +91,7 @@ function afterAccountChange(status: FatiaoAccountStatus): void {
 }
 
 export function registerFatiaoAccountIpc(getMainWindow: () => BrowserWindow | null): void {
+  mainWindowRef = getMainWindow
   const trusted = (event: unknown): boolean => {
     const ev = event as { senderFrame?: unknown; sender?: unknown } | null
     const main = getMainWindow()
@@ -88,12 +99,9 @@ export function registerFatiaoAccountIpc(getMainWindow: () => BrowserWindow | nu
   }
 
   // Push every account state machine transition (revocation during a gateway
-  // request included) — the panel never polls for "did my session die".
+  // request included) — the model page never polls for "did my session die".
   const client = tryFatiaoAccountClient()
-  client?.onStatus((status) => {
-    const win = getMainWindow()
-    if (win && !win.isDestroyed()) win.webContents.send(CH_CHANGED, status)
-  })
+  client?.onStatus((status) => pushAccountState(status))
 
   ipcMain.handle(CH_STATUS, async (event): Promise<Result<FatiaoAccountStatus>> => {
     if (!trusted(event)) return failure('untrusted sender', 'E_UNTRUSTED_SENDER')
@@ -107,21 +115,13 @@ export function registerFatiaoAccountIpc(getMainWindow: () => BrowserWindow | nu
     }
   })
 
-  ipcMain.handle(CH_LOGIN, async (event, params: unknown): Promise<Result<FatiaoAccountStatus>> => {
+  // Opens the website sign-in in the browser. Nothing else happens here: the
+  // session arrives through the `fatiao://` callback, which pushes `changed`.
+  ipcMain.handle(CH_SIGN_IN, async (event): Promise<Result<{ started: true }>> => {
     if (!trusted(event)) return failure('untrusted sender', 'E_UNTRUSTED_SENDER')
-    const parsed = LoginSchema.safeParse(params)
-    if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
-    const c = tryFatiaoAccountClient()
-    if (!c) return failure('FatiaoAI account is unavailable', 'E_ACCOUNT_UNAVAILABLE')
-    try {
-      const status = await c.login(parsed.data.email, parsed.data.password)
-      await ensureFatiaoAccountGateway()
-      afterAccountChange(status)
-      return success(status)
-    } catch (err) {
-      // Login failures never change model auth or worker state.
-      return failure(errorMessage(err), errorCode(err))
-    }
+    const result = await startDesktopSignIn()
+    if (!result.ok) return failure(result.message, result.fatiaoCode)
+    return success(result.value)
   })
 
   ipcMain.handle(CH_LOGOUT, async (event): Promise<Result<FatiaoAccountStatus>> => {
@@ -129,6 +129,10 @@ export function registerFatiaoAccountIpc(getMainWindow: () => BrowserWindow | nu
     const c = tryFatiaoAccountClient()
     if (!c) return failure('FatiaoAI account is unavailable', 'E_ACCOUNT_UNAVAILABLE')
     try {
+      // A sign-in the user abandoned by logging out must not keep a verifier
+      // alive: clear the pending flows BEFORE the session changes, so a callback
+      // that lands during the logout round-trip finds nothing to exchange.
+      clearPendingSignIns()
       const status = await c.logout()
       afterAccountChange(status)
       return success(status)
@@ -155,4 +159,25 @@ export function registerFatiaoAccountIpc(getMainWindow: () => BrowserWindow | nu
       return failure(errorMessage(err), errorCode(err))
     }
   })
+}
+
+/**
+ * Complete a sign-in from a `fatiao://auth/callback` deep link.
+ *
+ * Called from index.ts for every dispatch route (open-url on macOS, the argv of
+ * a second instance, and the argv of a cold start). Runs the same side effects
+ * as an IPC-driven transition, so the model picker and sandbox workers agree
+ * with the account no matter how the session arrived.
+ */
+export async function completeDesktopSignIn(rawUrl: string): Promise<void> {
+  const outcome = await handleDesktopAuthCallback(rawUrl)
+  if (outcome.status === 'signed-in') {
+    afterAccountChange(outcome.account)
+    return
+  }
+  // A rejected link needs no UI. A link we ACCEPTED but could not exchange does:
+  // without this push the renderer's "waiting for your browser" button never
+  // clears, because no status transition ever happens. `failed` is the only
+  // field here, and it carries a code — never a URL, never a code value.
+  if (outcome.status === 'failed') pushAccountState({ state: 'signed-out', signedIn: false, failed: outcome.reason })
 }

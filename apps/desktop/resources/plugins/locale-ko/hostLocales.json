@@ -534,6 +534,20 @@
     "search.truncated": "결과가 너무 많아 처음 100개만 표시",
     "search.group.sessions": "대화",
     "search.group.messages": "메시지",
-    "search.group.artifacts": "산출물"
+    "search.group.artifacts": "산출물",
+    "settings.account.signInFatiao": "FatiaoAI 로그인",
+    "settings.account.signingIn": "브라우저에서 로그인하는 중…",
+    "settings.account.signOut": "로그아웃",
+    "settings.account.signedInAs": "로그인됨",
+    "settings.account.plan": "요금제",
+    "settings.account.tenant": "워크스페이스",
+    "settings.account.quota": "할당량",
+    "settings.account.quotaValue": "{remaining} / {total} 크레딧",
+    "settings.account.periodEnd": "{date}까지",
+    "settings.account.quotaUnknown": "아직 할당량 정보가 없습니다",
+    "settings.account.revoked": "세션이 만료되었습니다. 다시 로그인하세요.",
+    "settings.account.offline": "지금은 FatiaoAI에 연결할 수 없습니다. 잠시 후 다시 시도하세요.",
+    "settings.account.loginFailed": "로그인 실패",
+    "search.more": "이전 내용 더 검색…"
   }
 }

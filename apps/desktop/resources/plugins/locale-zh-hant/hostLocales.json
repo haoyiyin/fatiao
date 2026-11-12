@@ -534,6 +534,20 @@
     "search.truncated": "結果過多，僅顯示前 100 筆",
     "search.group.sessions": "工作階段",
     "search.group.messages": "訊息",
-    "search.group.artifacts": "產出"
+    "search.group.artifacts": "產出",
+    "settings.account.signInFatiao": "登入 FatiaoAI",
+    "settings.account.signingIn": "正在瀏覽器中登入…",
+    "settings.account.signOut": "登出",
+    "settings.account.signedInAs": "已登入",
+    "settings.account.plan": "方案",
+    "settings.account.tenant": "空間",
+    "settings.account.quota": "額度",
+    "settings.account.quotaValue": "{remaining} / {total} 點數",
+    "settings.account.periodEnd": "本週期至 {date}",
+    "settings.account.quotaUnknown": "尚無額度資訊",
+    "settings.account.revoked": "登入已失效，請重新登入",
+    "settings.account.offline": "無法連線 FatiaoAI 服務，請稍後再試",
+    "settings.account.loginFailed": "登入失敗",
+    "search.more": "繼續搜尋更早內容…"
   }
 }
