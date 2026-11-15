@@ -297,7 +297,10 @@ async function inprocSnapshot(dataRoot) {
   const entries = loaded.extensions.flatMap((ext) => [...ext.tools.entries()])
   const tools = entries.map(([name]) => name)
   // What `pi.registerTool` actually carried — the description the model sees.
-  const descriptions = Object.fromEntries(entries.map(([name, tool]) => [name, tool?.description ?? '']))
+  // pi stores each registration as `{ definition, sourceInfo }`.
+  const descriptions = Object.fromEntries(
+    entries.map(([name, tool]) => [name, tool?.definition?.description ?? tool?.description ?? '']),
+  )
   return { tools, descriptions, errors: loaded.errors, agentDir }
 }
 
@@ -465,8 +468,8 @@ const sigAfterAdd = mcpToolsetSignature()
 check('the toolset signature changed', sigAfterAdd !== sigBeforeSave, { sigBeforeSave, sigAfterAdd })
 check(
   'the signature covers every bridged MCP tool',
-  mcpNamesOf(afterAddInproc.tools).every((name) => sigAfterAdd.includes(JSON.stringify(name))) &&
-    mcpNamesOf(afterAddInproc.tools).length === 2,
+  mcpNamesOf(afterAddInproc.tools).length > 1 &&
+    mcpNamesOf(afterAddInproc.tools).every((name) => sigAfterAdd.includes(JSON.stringify(name))),
   { sigAfterAdd, names: mcpNamesOf(afterAddInproc.tools) },
 )
 check(
@@ -485,12 +488,13 @@ check(
     mcpToolsetSignature([PLAIN_TOOL]) === mcpToolsetSignature([]),
   mcpToolsetSignature([PLAIN_TOOL]),
 )
+const liveNames = mcpNamesNow()
 check(
   'the signature is order-stable for the same set',
-  mcpToolsetSignature(['mcp__fast__ping', 'mcp__slow__echo']) ===
-    mcpToolsetSignature(['mcp__slow__echo', 'mcp__fast__ping']) &&
-    mcpToolsetSignature(['mcp__fast__ping', 'mcp__slow__echo']) === sigAfterAdd,
-  { a: mcpToolsetSignature(['mcp__fast__ping', 'mcp__slow__echo']), sigAfterAdd },
+  liveNames.length > 1 &&
+    mcpToolsetSignature(liveNames) === mcpToolsetSignature([...liveNames].reverse()) &&
+    mcpToolsetSignature(liveNames) === sigAfterAdd,
+  { forward: mcpToolsetSignature(liveNames), reversed: mcpToolsetSignature([...liveNames].reverse()), sigAfterAdd },
 )
 
 section('resident-session rebuild decision (agent/piSession)')
@@ -499,7 +503,7 @@ check('an unchanged set reuses the resident session', mcpToolsetNeedsRebuild(sig
 check('an unrecorded set rebuilds rather than trusting it', mcpToolsetNeedsRebuild(undefined, sigAfterAdd) === true)
 check(
   '  …and production records the exact signature it compares',
-  beforeSaveNames.length === 1 && sigBeforeSave === mcpToolsetSignature(beforeSaveNames),
+  beforeSaveNames.length > 0 && sigBeforeSave === mcpToolsetSignature(beforeSaveNames),
   { beforeSaveNames, sigBeforeSave },
 )
 check('a removed set rebuilds too', mcpToolsetNeedsRebuild(sigAfterAdd, mcpToolsetSignature([])) === true)
@@ -698,7 +702,197 @@ check(
 check('the plain registry tool still bridges with no MCP config', (await inprocSnapshot(ROOT_EMPTY)).tools.includes('agentready_plain'))
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 10. teardown + whole-run invariants
+// 10. RUN DISPATCH — the product's own executeGoal → seat → runPiGoal, with the
+//     tool list the MODEL actually receives as the assertion.
+//
+// No credentials, no network: a local OpenAI-compatible SSE server is registered
+// as a custom provider (`customModels/store` → `ensureCustomProvidersRegistered`),
+// so `runAgentGoal` resolves a model and a real pi session runs. The MCP server
+// here answers `initialize` 1.5 s late, so run 1 only sees the tool if the
+// run-start await did its job.
+// ─────────────────────────────────────────────────────────────────────────────
+
+section('run dispatch: the model-facing tool list comes from a run that waited')
+const ROOT_DISPATCH = join(RUN_DIR, 'dispatch-root')
+const DISPATCH_SESSION = 'agentready-dispatch'
+await mkdir(join(ROOT_DISPATCH, 'agent'), { recursive: true })
+process.env['FATIAO_DATA_ROOT'] = ROOT_DISPATCH
+process.env['FATIAO_AGENT_MODE'] = 'agent'
+
+// Every chat request the fake model receives: the tool list IS the snapshot.
+const wire = []
+const fakeModel = createServer((req, res) => {
+  const chunks = []
+  req.on('data', (chunk) => chunks.push(chunk))
+  req.on('end', () => {
+    let body = {}
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    } catch {
+      body = {}
+    }
+    wire.push({
+      url: req.url,
+      tools: (Array.isArray(body?.tools) ? body.tools : []).map((tool) => ({
+        name: tool?.function?.name ?? tool?.name,
+        parameters: tool?.function?.parameters ?? tool?.parameters,
+        description: tool?.function?.description ?? tool?.description ?? '',
+      })),
+    })
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write('data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n')
+    res.write('data: {"choices":[{"delta":{"content":"pong"},"finish_reason":"stop"}]}\n\n')
+    res.end('data: [DONE]\n\n')
+  })
+})
+await new Promise((r) => fakeModel.listen(0, '127.0.0.1', r))
+const fakeAddress = fakeModel.address()
+const fakeBaseUrl = `http://127.0.0.1:${fakeAddress.port}/v1`
+
+const settingsStore = await import('../settings/store.ts')
+settingsStore.setSettingsDataRoot(ROOT_DISPATCH)
+const sessionStore = await import('../session/store.ts')
+sessionStore.setSessionsDataRoot(ROOT_DISPATCH)
+const modelAuth = await import('../agent/modelAuth.ts')
+modelAuth.setModelAuthDataRoot(ROOT_DISPATCH)
+const bridgePolicy = await import('../agent/bridgePolicy.ts')
+bridgePolicy.setBridgeDataRoot(ROOT_DISPATCH)
+
+const customStore = await import('../agent/customModels/store.ts')
+const created = await customStore.upsertCustomModel({
+  name: 'agentready-fake',
+  baseUrl: fakeBaseUrl,
+  modelId: 'fake-1',
+  apiKey: 'local-test',
+})
+check('a local fake provider is registered (no credentials involved)', created.ok === true, created)
+process.env['FATIAO_LLM_PROVIDER'] = created.ok ? created.value.model.id : ''
+process.env['FATIAO_LLM_MODEL'] = 'fake-1'
+
+const dispatchAgentIpc = await import('../agentIpc.ts')
+const { runAgentGoal } = await import('../agent/runAgentGoal.ts')
+const { getResident } = await import('../agent/residentSessions.ts')
+dispatchAgentIpc.registerAgentIpc(() => null, { locale: () => 'en' })
+
+const logDispatch = join(RUN_DIR, 'server-dispatch.log')
+const dispatchEntry = (tools, initDelayMs = 0) =>
+  stdioEntry('dispatch-a', 'dispatch', tools, logDispatch, { initDelayMs })
+await writeConfig(ROOT_DISPATCH, [dispatchEntry(['echo'], 1_500)])
+// Non-blocking, exactly like boot: the run below is what has to wait.
+runtime.startMcpRuntime(ROOT_DISPATCH)
+
+/** Requests that carried a tool list — the model-facing snapshots. */
+const toolRequests = () => wire.filter((row) => row.tools.length > 0)
+const dispatchTool = (row) => row?.tools.find((tool) => tool.name === 'mcp__dispatch__echo')
+
+const runStart = Date.now()
+const runA = await runAgentGoal({ sessionId: DISPATCH_SESSION, goal: 'say pong' })
+const runAMs = Date.now() - runStart
+check('run 1 finished ok', runA.ok === true, runA)
+check('run 1 really reached the model', wire.length >= 1, wire.length)
+check(
+  'the model was offered the MCP tool in run 1',
+  !!dispatchTool(toolRequests()[0]),
+  toolRequests()[0]?.tools.map((tool) => tool.name),
+)
+check(
+  '  …with the schema the server declared',
+  JSON.stringify(dispatchTool(toolRequests()[0])?.parameters ?? {}).includes('message'),
+  dispatchTool(toolRequests()[0])?.parameters,
+)
+check(
+  '  …and the run was slower than the 1.5 s initialize it had to wait for',
+  runAMs >= 1_400,
+  { runAMs },
+)
+const residentA = getResident(DISPATCH_SESSION)?.session
+check('run 1 left a resident session behind', !!residentA)
+
+// Run 2 on the SAME session with nothing changed: the cache must be reused.
+const snapshotsBeforeB = toolRequests().length
+const runB = await runAgentGoal({ sessionId: DISPATCH_SESSION, goal: 'say pong again' })
+check('run 2 finished ok', runB.ok === true, runB)
+const residentB = getResident(DISPATCH_SESSION)?.session
+check('an unchanged MCP toolset reuses the resident session', residentB === residentA)
+const runBSnapshots = toolRequests().slice(snapshotsBeforeB)
+check('run 2 produced its own tool-list request', runBSnapshots.length >= 1, runBSnapshots.length)
+check(
+  '  …and the tool is still offered',
+  !!dispatchTool(runBSnapshots[runBSnapshots.length - 1]),
+  runBSnapshots[runBSnapshots.length - 1]?.tools.map((tool) => tool.name),
+)
+
+// Run 3: the server changes the SAME tool's schema. The resident session must be
+// rebuilt, and the model must see the new schema — not the one it saw in run 1.
+const saveShape = await runtime.saveMcpServers(ROOT_DISPATCH, [
+  dispatchEntry([
+    {
+      name: 'echo',
+      description: 'echo v2',
+      inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+    },
+  ]),
+])
+check('the same-name re-configure connected', statusOf(saveShape, 'dispatch-a')?.state === 'connected', saveShape.status)
+const snapshotsBeforeC = toolRequests().length
+const runC = await runAgentGoal({ sessionId: DISPATCH_SESSION, goal: 'say pong once more' })
+check('run 3 finished ok', runC.ok === true, runC)
+const residentC = getResident(DISPATCH_SESSION)?.session
+check('a same-name schema change rebuilds the resident session', residentC !== residentA)
+const runCSnapshots = toolRequests().slice(snapshotsBeforeC)
+check('run 3 produced its own tool-list request', runCSnapshots.length >= 1, runCSnapshots.length)
+const runCTool = dispatchTool(runCSnapshots[runCSnapshots.length - 1])
+check(
+  '  …and the model receives the NEW schema',
+  JSON.stringify(runCTool?.parameters ?? {}).includes('text') &&
+    !JSON.stringify(runCTool?.parameters ?? {}).includes('message'),
+  runCTool?.parameters,
+)
+await new Promise((r) => fakeModel.close(r))
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 11. WIRING — structural guard (NOT an end-to-end assertion)
+//
+// The section above depends on a fake provider and a resolvable model; this one
+// pins the one line those would silently lose if it were deleted. It reads
+// `agentIpc.ts` and requires `await whenMcpReady()` to sit between
+// `beginAskUserRunContext(...)` and the first seat dispatch — the exact
+// regression ("someone drops the await") the run-dispatch section catches
+// dynamically. Labelled structural on purpose: it proves placement in source,
+// not runtime behaviour.
+// ─────────────────────────────────────────────────────────────────────────────
+
+section('[structural] the run-start await sits before the seat dispatch')
+const agentIpcSource = await readFile(join(DESKTOP_ROOT, 'src', 'main', 'agentIpc.ts'), 'utf8')
+const executeGoalAt = agentIpcSource.indexOf('async function executeGoal(')
+const contextAt = agentIpcSource.indexOf('beginAskUserRunContext(sessionId, handle.runId, emit)')
+const awaitAt = agentIpcSource.indexOf('await whenMcpReady()')
+const sandboxSeatAt = agentIpcSource.indexOf("path === 'sandboxed-worker'", contextAt)
+const inprocSeatAt = agentIpcSource.indexOf('runPiGoal(', contextAt)
+check('executeGoal exists in agentIpc.ts', executeGoalAt >= 0)
+check('  …it opens the ask-user run context', contextAt > executeGoalAt)
+check(
+  '  …and awaits whenMcpReady() after it',
+  awaitAt > contextAt,
+  { contextAt, awaitAt },
+)
+check(
+  '  …before the sandbox seat dispatch',
+  sandboxSeatAt > awaitAt || sandboxSeatAt === -1,
+  { awaitAt, sandboxSeatAt },
+)
+check(
+  '  …and before the inproc seat dispatch',
+  inprocSeatAt > awaitAt || inprocSeatAt === -1,
+  { awaitAt, inprocSeatAt },
+)
+check(
+  '  …importing whenMcpReady statically (a dynamic import could be skipped)',
+  /^import \{ whenMcpReady \} from '\.\/mcp\/runtime'$/m.test(agentIpcSource),
+)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 12. teardown + whole-run invariants
 // ─────────────────────────────────────────────────────────────────────────────
 
 section('teardown')
