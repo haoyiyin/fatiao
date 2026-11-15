@@ -752,7 +752,7 @@ export async function runPiGoal(
       runId,
       ts: Date.now(),
       message: 'resident session rebuilt: MCP toolset changed',
-      mcpTools: mcpToolset === '' ? 0 : mcpToolset.split('|').length,
+      mcpTools: bridgedToolNames.filter(isMcpToolName).length,
     })
   }
   let session: AgentSession
