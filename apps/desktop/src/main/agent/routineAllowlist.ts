@@ -35,6 +35,7 @@ import { isAbsolute, resolve as resolvePath } from 'node:path'
 import {
   SAFE_READ_TOOLS,
   isCallerPackTool,
+  isExternalMcpTool,
   isPathInside,
   isWorkspaceWrite,
   type ApprovalRequest,
@@ -159,6 +160,10 @@ function isReadPathAllowed(path: string, ctx: AllowlistCtx): boolean {
  * always exempt; a path-bearing read is exempt only inside `cwd`/`readRoots`.
  */
 function isSafeReadTool(req: ApprovalRequest, ctx: AllowlistCtx): boolean {
+  // Name-level fail-closed: a third-party name is never a read, no matter what
+  // the server calls it (`mcp__fs__read_file`). matchRoutineAllowlist guards the
+  // whole table; this keeps the read rule honest even when called on its own.
+  if (isExternalMcpTool(req.toolName)) return false
   if (PATHLESS_READ_TOOLS.has(req.toolName)) return true
   if (!SAFE_READ_TOOLS.has(req.toolName)) return false
   const path = readPathArg(req.args)
@@ -378,6 +383,15 @@ export function routineAllowlistDisabled(): boolean {
  * Never throws: a rule that errors is treated as "no match".
  */
 export function matchRoutineAllowlist(req: ApprovalRequest, ctx: AllowlistCtx): AllowlistRule | null {
+  // External MCP tools (`mcp__<server>__<tool>`) never earn an exemption here.
+  // Every rule below answers "which HOST code is running this call" — for a
+  // third-party server the answer is "someone else's process", so no rule may
+  // speak for it. Two of them (`bash-readonly`, `artifact-import`) match on
+  // ARGUMENTS ONLY, which is exactly the hole this guard closes: an MCP tool that
+  // declares a `command` arg would otherwise be exempted as if it were our own
+  // `bash` (`mcp__x__exec {command:'ls'}`). Guard first, before any rule runs, so
+  // a future args-only rule cannot reopen it.
+  if (isExternalMcpTool(req.toolName)) return null
   const routineOff = routineAllowlistDisabled()
   for (const rule of ROUTINE_ALLOWLIST) {
     if (rule.tier === 'routine' && routineOff) continue

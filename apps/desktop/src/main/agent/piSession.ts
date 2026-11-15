@@ -20,7 +20,9 @@ import {
 } from './unknownToolNudge'
 import { reportSkillDiagnostics } from './skillDiagnostics'
 import { resolveRunSkillPaths } from './skillPaths'
-import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
+import { fatiaoToolsExtension, fromApiToolName, isMcpToolName, listBridgedToolNames } from './piTools'
+import { getTool } from '../tools/registry'
+import { parametersForRegistry } from './toolTypebox'
 import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
 import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
@@ -146,6 +148,56 @@ function toolCallIdField(
 // session. User-visible copy: NONE (diag only).
 const contextStuckWarnedBucket = new Map<string, number>()
 
+// MCP tools reach pi only through `fatiaoToolsExtension` while a session is
+// BUILT, so a resident session keeps its tool set: a later connect/disable or a
+// same-name schema change must rebuild it on the NEXT run (never mid-run).
+const residentMcpToolset = new WeakMap<AgentSession, string>()
+
+/** Diag phase: a cached resident session was rebuilt for a changed MCP toolset. */
+const MCP_TOOLSET_REBUILD_PHASE = 'mcp.toolset.rebuild'
+
+/** JSON with sorted keys — the fingerprint must not depend on object key order. */
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  const row = value as Record<string, unknown>
+  const keys = Object.keys(row).sort()
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(row[k])}`).join(',')}}`
+}
+
+/**
+ * Fingerprint of the MODEL-FACING shape of every bridged MCP tool right now:
+ * name + description + parameters. Names alone are not enough — a server can
+ * change a tool's schema/description without renaming it, and the cached
+ * session would keep sending the old schema to the model. Sorted, so a re-sync
+ * that reconnects identical defs never looks like a change.
+ */
+export function mcpToolsetSignature(names: readonly string[] = listBridgedToolNames()): string {
+  const rows = [...new Set(names.filter(isMcpToolName))].sort().map((apiName) => {
+    const registryName = fromApiToolName(apiName)
+    const def = getTool(registryName)
+    let parameters: unknown
+    try {
+      parameters = parametersForRegistry(registryName)
+    } catch {
+      // No resolvable schema ⇒ the tool cannot be called anyway; its NAME still
+      // has to count so registering/unregistering it moves the fingerprint.
+      parameters = null
+    }
+    return [apiName, def?.description ?? '', parameters]
+  })
+  return stableJson(rows)
+}
+
+/**
+ * `true` when a cached resident session was built with a different MCP toolset
+ * than this run would register (`undefined` = not provably current ⇒ rebuild;
+ * the rebuild records the value, so that cannot loop).
+ */
+export function mcpToolsetNeedsRebuild(previous: string | undefined, current: string): boolean {
+  return previous !== current
+}
+
 export async function runPiGoal(
   goal: string,
   opts: {
@@ -188,6 +240,8 @@ export async function runPiGoal(
   // Run-start wiring: toolCapability reads the module-level dataRoot.
   // Set before any tool def is built or invoked, so family risk/gates are correct.
   setBridgeDataRoot(dataRoot)
+  // Complete only because the run-start seam (agentIpc.executeGoal) waited for
+  // the MCP host's background sync before either seat snapshots its tools.
   const bridgedToolNames = listBridgedToolNames()
 
   const modelRuntime = await createRunModelRuntime(dataRoot)
@@ -686,6 +740,21 @@ export async function runPiGoal(
   // `promptInputsFingerprint` itself is computed above, beside the extension
   // factories that memoize on it.
   const cached = getResident(sessionId)
+  // Second cache input beside `promptInputsFingerprint`: the MCP toolset this
+  // run's session would register, built from the run's own bridged list.
+  const mcpToolset = mcpToolsetSignature(bridgedToolNames)
+  const mcpToolsChanged =
+    cached !== undefined && mcpToolsetNeedsRebuild(residentMcpToolset.get(cached.session), mcpToolset)
+  if (mcpToolsChanged) {
+    appendDiag(dataRoot, {
+      phase: MCP_TOOLSET_REBUILD_PHASE,
+      sessionId,
+      runId,
+      ts: Date.now(),
+      message: 'resident session rebuilt: MCP toolset changed',
+      mcpTools: mcpToolset === '' ? 0 : mcpToolset.split('|').length,
+    })
+  }
   let session: AgentSession
   let sessionManager: SessionManager
 
@@ -725,7 +794,7 @@ export async function runPiGoal(
     }
   }
 
-  if (cached && cached.promptInputsFingerprint === promptInputsFingerprint) {
+  if (cached && cached.promptInputsFingerprint === promptInputsFingerprint && !mcpToolsChanged) {
     // Defense-in-depth: runRegistry.beginRun already gates concurrent runs on
     // the same sessionId, so a streaming resident session should never be
     // re-entered. If it somehow is (registry race), refuse rather than prompt
@@ -822,6 +891,7 @@ export async function runPiGoal(
       lastUsedAt: Date.now(),
       promptInputsFingerprint,
     })
+    residentMcpToolset.set(session, mcpToolset)
     // Cold start still loads the existing transcript from disk: a context that no
     // longer fits the requested model's window must be compacted while a model
     // that CAN hold it (the one recorded in the transcript) is selected.

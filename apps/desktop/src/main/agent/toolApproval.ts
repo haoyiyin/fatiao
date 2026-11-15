@@ -200,6 +200,38 @@ export function isCallerPackTool(toolName: string, callerSlug: string | undefine
 export const ANTI_CIRCUMVENTION =
   'Do not attempt a workaround, a rephrased variant of the same action, or policy evasion — find a materially safer alternative, or tell the user what you need.'
 
+// ── External MCP tools: one explicit approval branch ──────────────────────────
+
+/**
+ * Prefix of every external MCP tool name — `mcp__<server>__<tool>`, the name a
+ * third-party server's tool gets when the host mirrors it into the shared registry
+ * (built at runtime by pi-mcp's `createMcpToolName`; pi-mcp is NOT a dependency of
+ * this repo yet, so the NAME is the only fact the gate has about such a call).
+ *
+ * Nothing else about the call can be trusted:
+ *
+ *  · the `inputSchema` is authored by the server, not by us;
+ *  · `annotations.readOnlyHint` / `destructiveHint` are claims the server makes
+ *    about itself (MCP declares them untrusted, and a hostile or buggy server
+ *    always says "readOnly");
+ *  · which server that is, and where its process lives, is host configuration.
+ *
+ * So an MCP call is never judged by shape: not a `safe` tool (a read hint is not
+ * a read), not the workspace-write path, not a routine exemption, not the calling
+ * pack's own tools, and not the approval memory (a standing session grant for a
+ * third party is exactly what "approve every call" forbids). It may enter the
+ * gate ONLY through {@link externalMcpTerminal}.
+ *
+ * Defined in this file because it is the approval policy owner and is loaded by
+ * BOTH the main seat and the sandbox worker; `piTools.ts` imports it so the naming
+ * side (`isMcpToolName`) and the approval side can never drift apart.
+ */
+export const MCP_TOOL_NAME_PREFIX = 'mcp__'
+
+export function isExternalMcpTool(toolName: string): boolean {
+  return typeof toolName === 'string' && toolName.startsWith(MCP_TOOL_NAME_PREFIX)
+}
+
 // ── Refusal copy: the approval-mode pins, named in the user's UI language ─────
 
 /**
@@ -825,6 +857,115 @@ function unclassifiedTerminal(
 }
 
 /**
+ * External MCP tools (`mcp__<server>__<tool>`) — the third-party terminal.
+ *
+ * Everything here is the OPPOSITE of {@link unclassifiedTerminal}, and on purpose:
+ *
+ *  · NO shape verdict. A shape says "a read cannot change the world"; the server
+ *    wrote the schema that shape was read off, so the hint is not a fact. (The
+ *    one verdict still taken from the table is a danger DENY, applied by the
+ *    caller before this function — fail-closed must never be weaker for a third
+ *    party.)
+ *  · NO routine allowlist / pack-own exemption. Those answer "which host code is
+ *    running this call" — for MCP the answer is "someone else's process".
+ *  · NO approval memory. A remembered `safe` shape is a standing grant for a
+ *    session; "approve every call" must mean every call.
+ *  · The 5-minute pending permit IS reused, untouched: whenever a human is
+ *    attending, the FIRST attempt is blocked with the ask instruction and
+ *    records a permit, and an EXACT re-issue inside that window is allowed. No
+ *    human, no re-issue, no call — that is the difference from
+ *    `unclassifiedTerminal`, which auto-allows the unattended case.
+ *
+ * `attended` is the honest signal available here: the composer is on screen with
+ * a person able to answer, and `attended` comes from pi's ground-truth ask hook.
+ * With nobody there to answer, the call is denied — fail closed, main seat and
+ * sandbox worker alike.
+ */
+function externalMcpTerminal(
+  req: ApprovalRequest,
+  state: RunState | undefined,
+  ctx: ApprovalRunContext | undefined,
+): ApprovalDecision {
+  const now = nowMs()
+  const what = `the tool ${req.toolName} comes from an external MCP server (a separate process, not part of this app)`
+  const key = permitKey(req)
+
+  // (1) Permit hit: a person approved this EXACT call (same session, same tool,
+  //     same arguments) inside the 5-minute window, so allow the re-issue. The
+  //     permit is single-use and nothing is written to the approval memory: the
+  //     next call needs its own approval, which is what "every call" means for a
+  //     third party. `permitKey` carries the tool name, so a permit recorded for
+  //     another tool can never satisfy an MCP call.
+  const expiresAt = pendingPermits.get(key)
+  if (expiresAt !== undefined && expiresAt > now) {
+    pendingPermits.delete(key)
+    record(state, false)
+    diag({
+      phase: 'approval.permits',
+      sessionId: req.sessionId,
+      runId: req.runId,
+      toolName: req.toolName,
+      allow: true,
+      action: 'allow',
+      source: 'ask-allow',
+      rule: 'external-mcp',
+      memoryTier: 'none',
+      ms: 0,
+    })
+    return {
+      allow: true,
+      source: 'ask-allow',
+      reason: `External MCP tool: ${what}, and this exact call was approved by the user within the last 5 minutes, so it is allowed once.`,
+    }
+  }
+  prunePermits(now)
+
+  // (2) A person is here: block, record a 5-minute permit for this exact call, and
+  //     tell the agent to ask the user and then re-issue EXACTLY the same call.
+  //     Not a denial: no breaker, no terminate.
+  if (ctx?.attended === true) {
+    pendingPermits.set(key, now + APPROVAL_CACHE_TTL_MS)
+    prunePermits(now)
+    diag({
+      phase: 'approval.permits',
+      sessionId: req.sessionId,
+      runId: req.runId,
+      toolName: req.toolName,
+      allow: false,
+      action: 'ask',
+      source: 'ask-pending',
+      rule: 'external-mcp',
+      memoryTier: 'none',
+      ms: 0,
+    })
+    const askTool = askToolNameForGate()
+    const askPath = askTool ? `${askTool}, or just ask in your reply` : 'just ask in your reply'
+    return {
+      allow: false,
+      source: 'ask-pending',
+      reason:
+        `External MCP tool: ${what}. No rule decides a third-party server's calls and the server's own ` +
+        `read-only/destructive annotations are only its claim, so it needs the user's approval before it runs. ` +
+        `Ask the user whether to proceed (${askPath}); once they agree, re-issue EXACTLY the same call — it ` +
+        `will be allowed for 5 minutes. Do not re-issue it before the user agrees. If they reply after those 5 ` +
+        `minutes, the window has expired: ask them again, then re-issue the same call — this is not a refusal.`,
+    }
+  }
+
+  // (3) No user attending: nobody could answer the ask, and a third party must
+  //     never be reached without approval — fail CLOSED (a real denial, so it
+  //     feeds the breaker).
+  return deny(
+    req,
+    state,
+    `External MCP tool: ${what}. Auto mode never runs one without the user's approval, and this run has ` +
+      `nobody attending who could give it, so it fails closed.`,
+    'rules',
+    { decision: 'deny', rule: 'external-mcp', memoryTier: 'none' },
+  )
+}
+
+/**
  * 审批结论落盘（lane B1，spec §4 B1.4 / §2.5）：把真正的决策逻辑改名成 inner，
  * 外面这层只多干一件事 —— 把结论追写到 <dataRoot>/logs/approvals.jsonl。
  *
@@ -973,10 +1114,50 @@ async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecisi
   const state = stateFor(req.runId)
   const ctx = req.runId ? runCtx.get(req.runId) : undefined
 
-  // 跳过 / yolo: the gate is off entirely (no verdict).
+  // 跳过 / yolo: the gate is off entirely (no verdict). This deliberately also
+  // covers external MCP tools: "跳过" is the user's own standing decision for the
+  // whole run, taken with the risk stated up front, so an MCP call is not singled
+  // out for an extra card here. MCP-specific policy below never weakens it.
   if (ctx?.approvals === 'skip') {
     record(state, false)
     return { allow: true, reason: 'run permission 跳过 (skip)', source: 'yolo' }
+  }
+
+  // External MCP tools (`mcp__<server>__<tool>`) — one explicit branch, before
+  // every shape/allowlist/memory rule, so no rule can ever ALLOW one of these
+  // calls: the server authors the schema AND the readOnlyHint/destructiveHint
+  // annotations, and neither is evidence about what it does. A danger DENY is the
+  // single shape verdict still honored (see `externalMcpTerminal`).
+  if (isExternalMcpTool(req.toolName)) {
+    if (rulesEnabled()) {
+      const danger = decideByRules(
+        { toolName: req.toolName, args: req.args },
+        { cwd: ctx?.cwd, readRoots: ctx?.readRoots },
+      )
+      if (danger.decision === 'deny') {
+        // e.g. an MCP filesystem tool asked to read ~/.ssh/id_rsa. The danger list
+        // is unconditional in auto mode, and a third-party name must never be the
+        // exception that turns a hard deny into an approvable ask.
+        return deny(
+          req,
+          state,
+          `Layer-0 danger rule ${
+            danger.shape ? `${danger.shape.id} (${danger.shape.label})` : 'matched'
+          } is denied outright in auto mode, external MCP tool or not`,
+          'rules',
+          {
+            decision: 'deny',
+            rule: danger.shape?.id,
+            severity: danger.shape?.severity,
+            recoverability: danger.recoverability,
+            inWorkspace: danger.inWorkspace,
+            memoryTier: 'none',
+            externalMcp: true,
+          },
+        )
+      }
+    }
+    return externalMcpTerminal(req, state, ctx)
   }
 
   // Layer 0 — deterministic shape rules (ON by default; `FATIAO_APPROVAL_RULES=0`

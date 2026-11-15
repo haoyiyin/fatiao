@@ -20,6 +20,9 @@ import { sandboxSupported } from './agent/sandbox/darwin'
 // darwin-with-Seatbelt. Re-exported so tests can assert the platform result.
 export { sandboxSupported }
 import { appendDiag } from './agent/agentDiag'
+// Run-start MCP readiness seam (see executeGoal). Acyclic: `mcp/runtime` reaches
+// only node builtins, mcp/store|host and the tool registry.
+import { whenMcpReady } from './mcp/runtime'
 import { resolveLlmDataRoot } from './agent/llmConfig'
 import { resolveSessionCwd, getSessionEntry, ensureSessionDir } from './session/store'
 import { sessionStateReplayable } from './session/sessionStateReplay'
@@ -706,6 +709,11 @@ export function registerAgentIpc(
 
           beginAskUserRunContext(sessionId, handle.runId, emit)
           try {
+            // Configured MCP tools are registered asynchronously (boot / save /
+            // refresh). Both seats snapshot the registry inside the dispatch
+            // below (inproc: piSession's extension load; sandbox: buildStart), so
+            // wait here — bounded and never rejecting — before either does.
+            await whenMcpReady()
             // Sandboxed-worker forwards worker terminal events via onEvent;
             // inproc runPiGoal emits done/error/cancelled itself. Both already
             // attach sessionId + runId, so pass emit straight through.

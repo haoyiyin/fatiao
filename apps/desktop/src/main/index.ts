@@ -52,6 +52,11 @@ import { startResidentSessionReaper } from './agent/residentSessions'
 import { registerSkillsIpc } from './skillsIpc'
 import { seedDefaultSkills } from './skillsStore'
 import { registerPluginsIpc } from './pluginsIpc'
+// MCP servers (agent/mcp.json): the host owns one client per ENABLED user entry.
+// `startMcpRuntime` only creates the singleton + queues the boot sync; it never
+// waits for a server, so a slow stdio child cannot delay the window below.
+import { startMcpRuntime, shutdownMcpRuntime } from './mcp/runtime'
+import { registerMcpIpc } from './mcp/ipc'
 import { registerComposerIpc } from './pluginHost/composerIpc'
 import { registerMessageIpc } from './pluginHost/messageIpc'
 import { registerPluginAskIpc } from './pluginHost/pluginAskIpc'
@@ -899,6 +904,12 @@ function bootstrap(): void {
     // never blocks the window: signed-out is the normal first launch.
     configureFatiaoAccountHost(dataRoot)
     void initFatiaoAccountHost()
+    // MCP: create the host for THIS data root and start reading <dataRoot>/agent/
+    // mcp.json + connecting the enabled servers in the BACKGROUND. Returns
+    // immediately (window creation is far below and does not await it); a
+    // corrupt config or an unreachable server is logged and surfaced through
+    // mcp:list, never thrown into boot and never rewritten.
+    startMcpRuntime(dataRoot)
     setAutomationsDataRoot(dataRoot)
     // Pack-owned stores (agent/plugins/<slug>/data) — runs before seed/load so the
     // packs find their data where they expect it. Inert until a pack owns its store.
@@ -1006,6 +1017,9 @@ function bootstrap(): void {
     registerSkillsIpc(dataRoot)
     startPluginHost(dataRoot)
     registerPluginsIpc(dataRoot, () => mainWindow)
+    // MCP config channels: mcp:list / mcp:save / mcp:refresh — main-window sender
+    // gate + Result envelope, same as every other feature module here.
+    registerMcpIpc(() => mainWindow, () => dataRoot)
     registerComposerIpc(dataRoot, ipcMain)
     registerMessageIpc(dataRoot, ipcMain)
     registerPluginAskIpc(dataRoot, ipcMain)
@@ -1149,6 +1163,10 @@ app.on('before-quit', () => {
   )
   stopPluginHost()
   destroyTray()
+  // Quit closes exactly the MCP clients this host spawned (no discovery sweep,
+  // no signals to anything it did not start) and forgets the singleton. Bounded
+  // inside the runtime, and fire-and-forget here like the other quit cleanups.
+  void shutdownMcpRuntime().catch((err) => console.error('[before-quit] MCP shutdown failed:', err))
 })
 
 // Removed the old headless-keep-alive branch: close-to-tray hides the window

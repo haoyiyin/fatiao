@@ -1,5 +1,8 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { preloadAccountBridge } from './fatiaoai/fatiaoaiAccount'
+// Type-only (erased at build): the IPC payload uses the store's frozen entry
+// shape, so the renderer and the file on disk cannot drift apart.
+import type { McpServerEntry } from '../main/mcp/store'
 
 // Expose only typed allowlist — no unrestricted ipcRenderer.invoke surface.
 const api = {
@@ -383,6 +386,17 @@ const api = {
   // debug / agent path; product SkillsPanel has no import UI
   skillsImportDir: (): Promise<unknown> =>
     ipcRenderer.invoke('skills:importDir'),
+
+  // ── MCP servers (agent/mcp.json) ──
+  // Exactly three channels: read the list + per-server status, save a COMPLETE
+  // validated list, re-read the file from disk. There is no generic file or
+  // process bridge here — a server can only run as an explicit entry the user
+  // wrote. Saving an ENABLED stdio entry means "run this command", so the
+  // settings UI must confirm before it does.
+  mcpList: (): Promise<unknown> => ipcRenderer.invoke('mcp:list'),
+  mcpSave: (args: { servers: McpServerEntry[] }): Promise<unknown> =>
+    ipcRenderer.invoke('mcp:save', args),
+  mcpRefresh: (): Promise<unknown> => ipcRenderer.invoke('mcp:refresh'),
 
   // ── Plugins ──
   pluginsList: (): Promise<unknown> => ipcRenderer.invoke('plugins:list'),

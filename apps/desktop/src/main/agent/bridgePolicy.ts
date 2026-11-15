@@ -138,6 +138,15 @@ export function isPluginInstanceTool(name: string): boolean {
  * approval: approval lives in `toolApproval.ts` and decides by behaviour. The
  * only exclusion here is the hard deny list (a name that must never be callable
  * through any path).
+ *
+ * External MCP tools (`mcp__<server>__<tool>` from the host's MCP registration —
+ * a future `src/main/mcp/host.ts`, not part of this tree yet) are covered by
+ * the same rule and MUST stay covered: they are real ToolDefs in this registry,
+ * so they are visible here and must never be filtered out — the worker allowlist
+ * is built from {@link allBridgedRegistryNames}. Being visible is NOT being
+ * approved: `toolApproval.ts` has one explicit branch that asks the user for
+ * every MCP call (denying instead when nobody attends), and no shape rule /
+ * routine exemption / approval memory may decide one.
  */
 export function isAgentBridgedTool(name: string, dataRoot?: string): boolean {
   void dataRoot
@@ -149,6 +158,11 @@ export function isAgentBridgedTool(name: string, dataRoot?: string): boolean {
  * registered, plus the family names the enabled owner packs declare.
  * Plugin-INSTANCE tools (`plugin.<slug>.<tool>`) are enumerated separately by
  * `listEnabledPluginToolDefs` and are not part of this list.
+ *
+ * External MCP tools arrive here through `listToolDefs()` (the host's MCP
+ * registration puts `mcp__<server>__<tool>` in the shared registry) and are deliberately NOT
+ * special-cased: no prefix filter, no separate allowlist. The boot fail-fast
+ * below therefore expects a ToolDef for every one of them too.
  */
 export function allBridgedRegistryNames(
   dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined,

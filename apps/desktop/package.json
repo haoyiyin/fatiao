@@ -25,6 +25,7 @@
     "@ant-design/icons": "^5.6.1",
     "@deepseek-ai/libreoffice-kit": "0.1.4",
     "@earendil-works/pi-coding-agent": "0.80.10",
+    "@earendil-works/pi-mcp": "1.5.2",
     "@electron-toolkit/utils": "^4.0.0",
     "@ff-labs/fff-node": "^0.10.3",
     "@mozilla/readability": "^0.6.0",
