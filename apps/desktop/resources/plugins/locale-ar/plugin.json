@@ -4,7 +4,7 @@
   "nameEn": "Arabic Pack",
   "description": "安装后Fatiao界面可切换为阿拉伯语",
   "descriptionEn": "Adds Arabic UI language to Fatiao.",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "api": 2,
   "bricks": [
     "i18n"

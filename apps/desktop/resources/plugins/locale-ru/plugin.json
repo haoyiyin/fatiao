@@ -2,7 +2,7 @@
   "id": "locale-ru",
   "api": 2,
   "bricks": ["i18n"],
-  "version": "1.0.1",
+  "version": "1.0.2",
   "name": "Русский пакет",
   "nameEn": "Russian Pack",
   "description": "安装后Fatiao界面可切换为俄语",
