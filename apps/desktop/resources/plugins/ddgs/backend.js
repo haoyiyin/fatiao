@@ -1,21 +1,23 @@
-// ddgs/backend.js — pack backend: 10-engine aggregated search + article extract.
+// ddgs/backend.js — pack backend: thin MCP adapter for the ddgs search pack.
 //
-// Pure ESM, loaded by the host via pathToFileURL. Everything runs in the main
-// process; the actual searching happens in a private CPython worker
-// (`worker.py`) bootstrapped on first use under the app data root.
+// Pure ESM, loaded by the host via pathToFileURL. This file owns only what a
+// backend must own: runtime provisioning (`pythonenv.mjs`), pack config, the
+// UI status/control channel and the lifecycle. ALL execution lives behind a
+// private stdio MCP server (`worker.py`, real JSON-RPC 2.0 MCP) driven by
+// `mcpClient.mjs`; this file never imports the ddgs engines itself.
 //
 // Tools (native, declared in tools.json):
 //   search  — DuckDuckGo / Google / Bing / Brave / Yandex / Yahoo / Mojeek / Startpage / Wikipedia
 //   extract — URL → markdown / plain text / raw html
-//   status  — install / worker state (the UI talks to the same state via
+//   status  — install / MCP server state (the UI talks to the same state via
 //             agent/plugins-cache/ddgs/status.json + control.json)
 
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { McpStdioClient } from './mcpClient.mjs'
 import {
   bundledRuntimeTarball,
   bundledWheelDir,
-  PyWorker,
   ensureVenv,
   isVenvReady,
   readPackConfig,
@@ -125,15 +127,17 @@ async function gate() {
   }
 }
 
+/** The private stdio MCP client; a fresh child after a crash/timeout/stop. */
 function getWorker() {
   const dr = dataRoot()
   if (!dr) return null
   if (worker?.alive) return worker
-  worker = new PyWorker({
+  worker = new McpStdioClient({
     python: venvPython(venvDirFor(dr, SLUG)),
     script: join(PACK_DIR, 'worker.py'),
     cwd: PACK_DIR,
     log,
+    clientName: 'fatiao-ddgs-pack',
   })
   return worker
 }
@@ -149,7 +153,7 @@ function pick(args, key) {
 
 // ── tools ──
 
-async function toolSearch(args) {
+async function toolSearch(args, ctx) {
   const g = await gate()
   if (!g.ok) return g.value
   const cfg = config()
@@ -164,7 +168,7 @@ async function toolSearch(args) {
     timelimit: String(pick(args, 'timelimit') ?? cfg.timelimit ?? ''),
     page: pick(args, 'page') !== undefined ? clampInt(pick(args, 'page'), 1, 10, 1) : undefined,
   }
-  const value = await getWorker().call('search', payload, SEARCH_TIMEOUT_MS)
+  const value = await getWorker().callTool('search', payload, { timeoutMs: SEARCH_TIMEOUT_MS, signal: ctx?.signal })
   const results = Array.isArray(value?.results) ? value.results : []
   setState({ phase: 'ready', message: 'ready', error: null })
   return {
@@ -176,13 +180,13 @@ async function toolSearch(args) {
   }
 }
 
-async function toolExtract(args) {
+async function toolExtract(args, ctx) {
   const g = await gate()
   if (!g.ok) return g.value
   const url = String(pick(args, 'url') ?? '').trim()
   if (!url) return { status: 'error', message: 'url is required' }
   const fmt = String(pick(args, 'format') ?? 'text_markdown')
-  const value = await getWorker().call('extract', { url, format: fmt }, EXTRACT_TIMEOUT_MS)
+  const value = await getWorker().callTool('extract', { url, format: fmt }, { timeoutMs: EXTRACT_TIMEOUT_MS, signal: ctx?.signal })
   const content = String(value?.content ?? '')
   const max = clampInt(pick(args, 'max-chars'), 500, 200_000, EXTRACT_MAX_CHARS)
   return {
@@ -212,8 +216,20 @@ async function toolStatus(args) {
     const g = await gate()
     if (!g.ok) return { ...g.value, action }
     try {
-      const pong = await getWorker().call('ping', {}, 20_000)
-      return { action, status: 'ok', installed: true, worker: true, pong: !!pong?.pong, log: logTail.slice(-600) }
+      const client = getWorker()
+      const info = await client.ensureReady(20_000)
+      await client.request('ping', {}, 20_000)
+      return {
+        action,
+        status: 'ok',
+        installed: true,
+        worker: true,
+        pong: true,
+        transport: 'mcp-stdio',
+        protocolVersion: info.protocolVersion,
+        tools: (client.tools || []).map((t) => t.name),
+        log: logTail.slice(-600),
+      }
     } catch (e) {
       return { action, status: 'error', installed: true, worker: false, error: String(e?.message ?? e), log: logTail.slice(-600) }
     }

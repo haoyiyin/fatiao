@@ -1,0 +1,37 @@
+{
+  "tools": [
+    {
+      "name": "word-count",
+      "description": "Count the words and characters of a text. Example of a pack tool whose execution lives in the pack's private MCP server. 统计字数（示例工具）。",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "The text to measure." }
+        },
+        "required": ["text"]
+      }
+    },
+    {
+      "name": "sha256",
+      "description": "SHA-256 of a text, computed inside the pack's private MCP server. 计算文本的 SHA-256（示例工具）。",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "The text to hash." }
+        },
+        "required": ["text"]
+      }
+    },
+    {
+      "name": "status",
+      "description": "Whether the pack's private MCP server is running, plus the tools it advertises. 查看私有 MCP 服务状态。",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

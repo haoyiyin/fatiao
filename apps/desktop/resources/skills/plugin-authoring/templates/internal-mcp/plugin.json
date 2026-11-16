@@ -1,0 +1,10 @@
+{
+  "id": "my-pack",
+  "name": "私有 MCP 示例",
+  "nameEn": "Private MCP Example",
+  "description": "示例：工具的执行逻辑放在 pack 自己的 stdio MCP 服务里，backend.js 只做转发。",
+  "descriptionEn": "Example pack whose tool execution lives in its own private stdio MCP server; backend.js only forwards.",
+  "version": "0.1.0",
+  "api": 2,
+  "bricks": ["tools"]
+}

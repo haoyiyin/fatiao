@@ -30,6 +30,28 @@
 `<数据目录>/crawl4ai/venv`；crawl4ai 自己的缓存/日志被 `FATIAO_CRAWL4AI_DIR` 钉在
 `<数据目录>/crawl4ai/`，不写用户主目录。
 
+## 内部 MCP 通道
+
+抓取本身跑在插件私有的 MCP 服务里（`worker.py`，stdio 传输，JSON-RPC 2.0 一行一帧），
+由 `backend.js` 通过 `mcpClient.mjs` 起停并调用：
+
+```
+backend.js（适配层：工具 schema、配置、out-dir jail、运行环境安装/生命周期）
+   └─ mcpClient.mjs  ── initialize / notifications/initialized / tools/list
+                        / tools/call / notifications/cancelled ──▶  worker.py
+```
+
+- `tools.json` 是 schema 的唯一来源：`tools/list` 直接读它，模型看到的参数与 MCP 看到的一致。
+- `fetch` / `crawl` 的执行在 MCP 服务里；`status` 的 `install` / `install-browsers` / `restart` / `stop`
+  属于适配层（要动 venv、包内 Chromium、进程控制），服务端会明确拒绝并指明改用
+  `plugin.crawl4ai.status`，不假装成功。
+- 调用预算不变：`fetch` 90 秒、`crawl` 115 秒；超时会发 `notifications/cancelled` 并杀掉工作进程，
+  下一次调用重新拉起，错误文案与旧实现一致。
+- 子进程只拿白名单环境变量（PATH / HOME / 代理 / TLS / 临时目录 + 插件自己的三个变量），
+  不继承 `process.env`，模型供应商密钥不进爬虫进程。
+- 自检：`node apps/desktop/resources/plugins/crawl4ai/mcp.selfcheck.mjs`
+  （真起子进程走完整协议；有现成 venv 时设置 `FATIAO_DATA_ROOT` 会自动跑真实抓取段）。
+
 ## 超时与分页
 
 沙箱模式下单个工具调用 **120 秒**上限，因此：

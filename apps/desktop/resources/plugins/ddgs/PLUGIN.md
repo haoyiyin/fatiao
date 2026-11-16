@@ -20,6 +20,20 @@
 安装状态经 `agent/plugins-cache/ddgs/status.json` 暴露给配置页；配置页的按钮写
 `control.json`，由插件后台轮询执行（插件 UI 没有专属 IPC 通道，这是零宿主改动的通用做法）。
 
+## 内部执行传输（MCP）
+
+搜索/正文抓取**不在** Node 主进程里执行：`worker.py` 是一个私有的 **stdio MCP 服务器**
+（JSON-RPC 2.0，换行分帧；`initialize` → `notifications/initialized` → `tools/list` →
+`tools/call`），由 `mcpClient.mjs` 用插件自己的 venv 解释器拉起。服务器只暴露两个内部工具：
+`search` / `extract`；公开的三个宿主工具（`plugin.ddgs.*`）仍由 `backend.js` 注册，名字、
+参数、返回结构和配置页**完全不变**。失败路径语义也保持不变：上游报错 → MCP `isError` → 工具
+抛错；单次调用超时/取消会杀掉子进程，下一次调用自动重启。
+
+- 子进程环境是白名单（不继承 `process.env`），provider key 等秘密不会进入会联网的子进程。
+- 协议版本 `2025-11-25`；`plugin.ddgs.status action=check` 会做一次真实 MCP `ping`。
+- 离线自检：`node --import tsx apps/desktop/resources/plugins/ddgs/mcp.selfcheck.mjs`
+  （用 `tests/fixture_ddgs.py` 替换上游 `ddgs` 包，真实子进程 + 真实管道，无网络）。
+
 ## 注意
 
 - 引擎是**抓取实现**，个别引擎可能被限流或要求验证：`backend=auto` 会退到其它引擎，

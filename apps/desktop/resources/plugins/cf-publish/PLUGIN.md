@@ -32,14 +32,52 @@
 node apps/desktop/resources/plugins/cf-publish/scripts/fetch-cloudflared.mjs
 ```
 
-- 漏了会怎样：`apps/desktop/scripts/verify-bundled-payloads.mjs`（已接进全部 `package*` 脚本）**拒绝打包**；
-  包内 `backend.selfcheck.mjs` 也会红，并打印上面这条命令。
+- 漏了会怎样：按 2026-10-02 的决定（见 `apps/desktop/scripts/verify-bundled-payloads.mjs` 里的注释），
+  本包已不在 `REQUIRED` 里，载荷只存在于工作树、随 workshop item 分发。所以「完全没有 `bin/`」是合法工作树，
+  `backend.selfcheck.mjs` 只打印上面那条命令；但「只装了一半」会红 —— 那是 fetch 中途失败，运行时会按平台随机坏。
 - 运行时解析顺序：**`CLOUDFLARED_PATH` → 本平台内置 → PATH 上的 `cloudflared`**；都没有就报错并给安装指引。
 - 升级内置版本：重跑同一个 fetch 脚本（抓 Cloudflare latest release，mac 两个平台从 `.tgz` 解出）。
+
+## 内部结构（MCP）
+
+隧道的进程与状态**不在宿主进程里**：本包自带一个私有的 MCP stdio 服务端
+（`mcp/server.mjs`，换行分隔的 JSON-RPC 2.0），由薄适配层 `backend.js` 作为子进程拉起。
+
+```
+宿主 pluginRuntime
+  └─ backend.js            只做转发：服务名、工具名、_meta 上下文、dispose
+       └─ mcp/client.mjs   stdio 客户端（initialize → initialized → tools/list → tools/call）
+            └─ mcp/server.mjs   真正的 MCP 服务端
+                 ├─ mcp/engine.mjs   隧道进程表、就绪判定、并发上限、回收
+                 └─ mcp/targets.mjs  目标解析、路径、配置、子进程 env 白名单
+```
+
+- 协议：`initialize` / `notifications/initialized` / `ping` / `tools/list` / `tools/call` /
+  `notifications/cancelled` / `shutdown` + stdin EOF；未知方法是 `-32601`，坏 JSON 是 `-32700`，
+  非法调用上下文是 `-32602`，工具失败是 `isError: true` 的结果而不是协议崩溃。
+- 调用上下文走 MCP 自带的 `params._meta['fatiao/ctx']`（`sessionId` / `runId` / `seat` / `cwd`），
+  **不是**伪造的工具参数，模型无法用它越权；形状校验失败即 `-32602`。
+- 取消/超时会 abort 对应调用并杀掉它拉起的 `cloudflared`；stdin 关闭、插件停用、宿主退出
+  都会回收全部子进程（`register()` 同时把 disposer 交给宿主，所以走宿主自己的
+  dispose 路径也不会漏）。
+- 子进程环境是白名单（`PATH` / `HOME` / `TMPDIR` / 代理 / `CLOUDFLARED_PATH` …），
+  宿主进程里的 provider key **不会**传给服务端，也不会传给 `cloudflared`。
+- 这不是账号管理型 Cloudflare MCP：它只做 Quick Tunnel，不需要 token，不做 DNS / 隧道 CRUD。
 
 ## 自检
 
 ```bash
-node apps/desktop/resources/plugins/cf-publish/backend.selfcheck.mjs
-node apps/desktop/scripts/pluginPacks.selfcheck.mjs   # 仓库根目录跑
+node apps/desktop/resources/plugins/cf-publish/backend.selfcheck.mjs   # 适配层 + 状态机
+node apps/desktop/resources/plugins/cf-publish/mcp.selfcheck.mjs       # MCP 协议与进程边界
+node apps/desktop/scripts/pluginPacks.selfcheck.mjs                    # 仓库根目录跑
 ```
+
+`mcp.selfcheck.mjs` 会真的 spawn `mcp/server.mjs` 并用真实管道通话：一部分用本文件里手写的裸
+JSON-RPC 客户端（不 import `mcp/client.mjs`，避免"用被验证的代码验证它自己"），另一部分通过
+`backend.js` 走完整适配链路，并检查 `cloudflared` 的父进程是服务端而不是加载 `backend.js` 的进程。
+`cloudflared` 用替身脚本（打印 quick tunnel banner / 注册连接 / 直接失败），**不联网**、不需要真隧道。
+
+除协议与生命周期外，它还固定了几条容易回归的契约：调用上下文的 `cwd` 只在目录真实存在时交给
+`cloudflared`（会话目录被删也不能让发布失败，但 `status` 仍报告调用来源）、`register()` 返回的
+宿主 disposer 同样回收子进程、以及服务端按绝对路径作为普通 node 脚本启动（`resources/plugins/**`
+不进 `app.asar`，与 `knowledge` 包的 worker 同一形态）。
