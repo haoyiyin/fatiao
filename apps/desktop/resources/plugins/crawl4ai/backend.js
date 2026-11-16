@@ -1,10 +1,12 @@
 // crawl4ai/backend.js — pack backend: JS-rendered page fetch + site crawl.
 //
-// Pure ESM, loaded by the host via pathToFileURL. Crawling happens in a private
-// CPython worker (`worker.py`, crawl4ai) bootstrapped on first use under the app
-// data root. A Playwright Chromium zip ships in vendor/<platform>/ so a machine
-// with no Chrome/Edge still crawls offline. System Chrome/Edge remains first in
-// the auto channel chain.
+// Pure ESM, loaded by the host via pathToFileURL. This file is the adapter: tool
+// schemas, option/config resolution, the app-data out-dir jail, and lifecycle
+// (private CPython venv + bundled Playwright Chromium). Actual scraping runs in
+// a plugin-private MCP server (`worker.py`, crawl4ai) spoken to over stdio
+// JSON-RPC 2.0 via ./mcpClient.mjs. A Playwright Chromium zip ships in
+// vendor/<platform>/ so a machine with no Chrome/Edge still crawls offline.
+// System Chrome/Edge remains first in the auto channel chain.
 //
 // Tools (native, declared in tools.json):
 //   fetch  — one URL → markdown (+ optional screenshot file)
@@ -19,18 +21,20 @@ import { fileURLToPath } from 'node:url'
 import {
   bundledRuntimeTarball,
   bundledWheelDir,
-  PyWorker,
   ensureVenv,
   isVenvReady,
+  readJsonFile,
   readPackConfig,
   venvDirFor,
   venvPython,
   watchControl,
   writePackStatus,
 } from './pythonenv.mjs'
+import { McpWorker } from './mcpClient.mjs'
 
 const SLUG = 'crawl4ai'
 const PACK_DIR = dirname(fileURLToPath(import.meta.url))
+const PACK_VERSION = String(readJsonFile(join(PACK_DIR, 'plugin.json'))?.version || '0')
 const DEPS = ['crawl4ai==0.9.3']
 const DEFAULTS = {
   'browser-channel': 'auto',
@@ -221,7 +225,7 @@ function getWorker() {
   if (!dr) return null
   if (worker?.alive) return worker
   const browsersDir = playwrightBrowsersDir(dr)
-  worker = new PyWorker({
+  worker = new McpWorker({
     python: venvPython(venvDirFor(dr, SLUG)),
     script: join(PACK_DIR, 'worker.py'),
     cwd: PACK_DIR,
@@ -230,6 +234,7 @@ function getWorker() {
       PLAYWRIGHT_BROWSERS_PATH: browsersDir,
       FATIAO_CRAWL4AI_BROWSERS: browsersDir,
     },
+    client: { name: `fatiao-desktop-${SLUG}`, version: PACK_VERSION },
     log,
   })
   return worker
@@ -268,7 +273,7 @@ async function toolFetch(args) {
     ...(pick(args, 'wait-for') ? { 'wait-for': String(pick(args, 'wait-for')) } : {}),
     ...(outDir.error ? {} : { 'out-dir': outDir.dir }),
   }
-  const value = await getWorker().call('fetch', payload, FETCH_TIMEOUT_MS)
+  const value = await getWorker().callTool('fetch', payload, FETCH_TIMEOUT_MS)
   setState({ phase: 'ready', message: 'ready', error: null })
   return value
 }
@@ -292,7 +297,7 @@ async function toolCrawl(args) {
     'time-budget': clampInt(pick(args, 'time-budget') ?? cfg['time-budget'], 10, 105, 90),
     'include-external': pick(args, 'include-external') === true,
   }
-  const value = await getWorker().call('crawl', payload, CRAWL_TIMEOUT_MS)
+  const value = await getWorker().callTool('crawl', payload, CRAWL_TIMEOUT_MS)
   setState({ phase: 'ready', message: 'ready', error: null })
   return value
 }
@@ -357,8 +362,25 @@ async function toolStatus(args) {
     const g = await gate()
     if (!g.ok) return { ...g.value, action }
     try {
-      const pong = await getWorker().call('ping', {}, 20_000)
-      return { action, status: 'ok', installed: true, worker: true, pong: !!pong?.pong, log: logTail.slice(-600) }
+      const w = getWorker()
+      await w.ready()
+      await w.ping(20_000)
+      const facts = await w.callTool('status', { action: 'check' }, 20_000)
+      return {
+        action,
+        status: 'ok',
+        installed: true,
+        worker: true,
+        pong: facts?.pong === true,
+        mcp: {
+          protocolVersion: w.protocolVersion,
+          serverInfo: w.serverInfo,
+          tools: w.tools.map((t) => t.name),
+          engine: facts?.engine,
+          browsers: facts?.browsers,
+        },
+        log: logTail.slice(-600),
+      }
     } catch (e) {
       return { action, status: 'error', installed: true, worker: false, error: String(e?.message ?? e), log: logTail.slice(-600) }
     }
@@ -369,6 +391,7 @@ async function toolStatus(args) {
     status: readyNow() ? state.phase : state.phase === 'idle' ? 'not-installed' : state.phase,
     installed: readyNow(),
     worker: !!worker?.alive,
+    mcp: worker?.alive ? { protocolVersion: worker.protocolVersion, tools: worker.tools.map((t) => t.name) } : undefined,
     message: state.message,
     pct: state.pct,
     error: state.error,

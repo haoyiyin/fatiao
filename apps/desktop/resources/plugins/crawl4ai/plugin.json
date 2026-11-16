@@ -4,7 +4,7 @@
   "nameEn": "Web Crawler",
   "description": "用真实浏览器渲染页面并转成 Markdown：单页抓取（含截图）与站内深爬（BFS，多页写出 markdown 文件）。自带 Chromium，无系统 Chrome / Edge 也能用。首次使用会准备独立 Python 运行环境（约一分钟）。",
   "descriptionEn": "Render pages in a real browser and turn them into Markdown: single-page fetch (optionally with a screenshot) and site crawls (BFS, one markdown file per page). Ships its own Chromium, so no system Chrome/Edge is required. First use prepares a private Python runtime (about a minute).",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "api": 2,
   "bricks": ["tools", "ui", "i18n"]
 }

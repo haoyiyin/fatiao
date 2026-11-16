@@ -1,15 +1,28 @@
 #!/usr/bin/env python3
-"""crawl4ai worker — JSONL request/response loop used by backend.js.
+"""crawl4ai worker — plugin-private MCP server (stdio transport).
 
-Request : {"id": 1, "op": "fetch", "args": {...}}
-Response: {"id": 1, "ok": true, "value": {...}} | {"id": 1, "ok": false, "error": "..."}
+backend.js spawns this file with the pack venv interpreter; it speaks MCP
+(JSON-RPC 2.0, one message per line on stdin/stdout):
 
-Ops: ping | fetch | crawl
+  initialize | notifications/initialized | ping | tools/list | tools/call
+  notifications/cancelled   (cancels an in-flight request by id; replies -32800)
+
+Tools (schemas read from tools.json next to this file, so the model-facing and
+MCP views cannot drift):
+
+  fetch   one URL → markdown (+ optional screenshot file)
+  crawl   BFS crawl → one markdown file per page + index.md
+  status  the server's own runtime facts (state | check); install /
+          install-browsers / restart / stop are pack-adapter lifecycle work
 
 Browsers: the pack may ship a Playwright Chromium zip. Worker prefers that
 executable (FATIAO_CRAWL4AI_BROWSERS / PLAYWRIGHT_BROWSERS_PATH), then the
 installed Chrome/Edge channel chain, then playwright's own Chromium. Channel
 launch failures are retried down the chain.
+
+The crawl4ai import is guarded: the MCP server must still answer initialize /
+tools/list / status when the private runtime is half-installed, and a scraping
+call then fails with an actionable error instead of the process dying.
 """
 
 import asyncio
@@ -19,15 +32,23 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig
-from crawl4ai.content_filter_strategy import PruningContentFilter
-from crawl4ai.deep_crawling import BFSDeepCrawlStrategy
-from crawl4ai.deep_crawling.filters import FilterChain, URLPatternFilter
-from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
+ENGINE_IMPORT_ERROR = None
+try:
+    from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig
+    from crawl4ai.content_filter_strategy import PruningContentFilter
+    from crawl4ai.deep_crawling import BFSDeepCrawlStrategy
+    from crawl4ai.deep_crawling.filters import FilterChain, URLPatternFilter
+    from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
+except Exception as _engine_exc:  # noqa: BLE001 - reported, never fatal at import
+    AsyncWebCrawler = BrowserConfig = CacheMode = CrawlerRunConfig = None
+    PruningContentFilter = BFSDeepCrawlStrategy = FilterChain = URLPatternFilter = None
+    DefaultMarkdownGenerator = None
+    ENGINE_IMPORT_ERROR = f"{type(_engine_exc).__name__}: {_engine_exc}"
 
 # Non-page URLs never make useful markdown and would eat the page budget.
 NON_PAGE_PATTERNS = [
@@ -43,6 +64,17 @@ CHANNELS = {
     "chromium": [None],
 }
 
+
+class EngineUnavailable(RuntimeError):
+    """crawl4ai is not importable (venv not ready / wheels missing)."""
+
+def _engine_ready():
+    """Fail scraping calls with a usable message instead of a NameError."""
+    if ENGINE_IMPORT_ERROR:
+        raise EngineUnavailable(
+            f"crawl4ai is not importable in this runtime ({ENGINE_IMPORT_ERROR}). "
+            "Run plugin.crawl4ai.status action=install to prepare the private Python runtime."
+        )
 
 def _pack_chromium_ready():
     """True when the extracted pack Chromium is on PLAYWRIGHT_BROWSERS_PATH."""
@@ -106,6 +138,7 @@ def _browser_kwargs(args):
 
 
 def _run_kwargs(args, data_dir):
+    _engine_ready()
     markdown_generator = None
     if str(args.get("filter") or "on") != "off":
         markdown_generator = DefaultMarkdownGenerator(
@@ -261,6 +294,7 @@ async def op_fetch(args, data_dir):
     url = str(args.get("url") or "").strip()
     if not url:
         raise ValueError("url is required")
+    _engine_ready()
     channels = CHANNELS.get(str(args.get("browser-channel") or "auto"), CHANNELS["auto"])
     want = str(args.get("markdown") or "raw")
     max_chars = _int(args, "max-chars", 20000, 500, 200000)
@@ -318,6 +352,7 @@ async def op_crawl(args, data_dir):
     out_dir = str(args.get("out-dir") or "").strip()
     if not out_dir:
         raise ValueError("out-dir is required for crawl")
+    _engine_ready()
     channels = CHANNELS.get(str(args.get("browser-channel") or "auto"), CHANNELS["auto"])
     want = str(args.get("markdown") or "fit")
     budget = _int(args, "time-budget", 90, 10, 300)
@@ -390,45 +425,270 @@ async def op_crawl(args, data_dir):
     }
 
 
-async def dispatch(req, data_dir):
-    op = req.get("op")
-    args = req.get("args") or {}
-    if op == "ping":
-        return {"pong": True}
-    if op == "fetch":
+
+async def op_status(args, data_dir):
+    """Runtime facts only this process can answer.
+
+    Install/repair stays with the pack adapter (venv + bundled Chromium are node
+    side); those actions are reported as such instead of being faked here.
+    """
+    action = str(args.get("action") or "state")
+    if action in MCP_LIFECYCLE_ACTIONS:
+        raise LifecycleAction(
+            f"action {action!r} is pack lifecycle (venv / bundled Chromium / process control), "
+            "handled by the plugin adapter — call plugin.crawl4ai.status instead"
+        )
+    if action not in ("state", "check"):
+        raise ValueError(f"unknown action: {action}")
+    browsers = (os.environ.get("FATIAO_CRAWL4AI_BROWSERS") or os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+    value = {
+        "action": action,
+        "status": "ok" if action == "check" else "state",
+        "server": {
+            "name": MCP_SERVER_NAME,
+            "version": _server_version(),
+            "protocol": _MCP_STATE["protocol"],
+            "pid": os.getpid(),
+        },
+        "python": {"version": sys.version.split()[0], "executable": sys.executable},
+        "engine": {"installed": not ENGINE_IMPORT_ERROR, "error": ENGINE_IMPORT_ERROR},
+        "browsers": {"path": browsers, "pack_chromium": _pack_chromium_ready()},
+        "data_dir": data_dir,
+        "tools": [tool["name"] for tool in _tool_defs()],
+    }
+    if action == "check":
+        value["pong"] = True
+    return value
+
+# ── internal MCP transport ───────────────────────────────────────────────────
+#
+# MCP (stdio) = newline-delimited JSON-RPC 2.0. The previous private dialect
+# ({"id","op","args"} -> {"ok","value"}) is gone; tool arguments, results,
+# output files, timeouts and error strings are unchanged so the pack's public
+# tools keep behaving identically.
+
+MCP_SERVER_NAME = "crawl4ai"
+MCP_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+MCP_DEFAULT_PROTOCOL = MCP_PROTOCOL_VERSIONS[0]
+MCP_LIFECYCLE_ACTIONS = ("install", "install-browsers", "restart", "stop")
+MCP_ERROR = {
+    "parse": -32700,
+    "invalid_request": -32600,
+    "method_not_found": -32601,
+    "invalid_params": -32602,
+    "internal": -32603,
+    "not_initialized": -32002,
+    "cancelled": -32800,
+}
+
+_MCP_STATE = {"protocol": MCP_DEFAULT_PROTOCOL}
+_OUT = None  # protocol channel; never plain sys.stdout (redirected to stderr in main)
+
+class LifecycleAction(RuntimeError):
+    """A tools/call that belongs to the pack adapter, not to this server."""
+
+class UnknownTool(Exception):
+    pass
+
+def _server_version():
+    try:
+        manifest = json.loads(Path(__file__).with_name("plugin.json").read_text("utf-8"))
+        return str(manifest.get("version") or "0")
+    except Exception:  # noqa: BLE001 - a version string must never break the server
+        return "0"
+
+def _tool_defs():
+    """tools/list from the shipped tools.json — one schema source, no drift."""
+    try:
+        raw = json.loads(Path(__file__).with_name("tools.json").read_text("utf-8"))
+        declared = raw.get("tools") or []
+    except Exception:  # noqa: BLE001
+        declared = []
+    defs = []
+    for tool in declared:
+        name = str(tool.get("name") or "").strip()
+        if not name:
+            continue
+        defs.append({
+            "name": name,
+            "description": str(tool.get("description") or name),
+            "inputSchema": tool.get("parameters") or {"type": "object"},
+        })
+    return defs
+
+def _send(obj):
+    out = _OUT if _OUT is not None else sys.stdout
+    out.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    out.flush()
+
+def _result(rid, value):
+    _send({
+        "jsonrpc": "2.0",
+        "id": rid,
+        "result": {
+            "content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}],
+            "isError": False,
+        },
+    })
+
+def _tool_error(rid, message):
+    """Tool-level failure: a protocol result with isError, so the model sees why."""
+    _send({
+        "jsonrpc": "2.0",
+        "id": rid,
+        "result": {"content": [{"type": "text", "text": message}], "isError": True},
+    })
+
+def _rpc_error(rid, code, message):
+    _send({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}})
+
+def _error_text(exc):
+    """Same strings the private transport used to hand to the model."""
+    if isinstance(exc, BrowserUnavailable):
+        return f"browser unavailable: {exc}"
+    if isinstance(exc, (LifecycleAction, UnknownTool)):
+        return str(exc)
+    return f"{type(exc).__name__}: {exc}"
+
+async def _dispatch_tool(name, args, data_dir):
+    if name == "fetch":
         return await op_fetch(args, data_dir)
-    if op == "crawl":
+    if name == "crawl":
         return await op_crawl(args, data_dir)
-    raise ValueError(f"unknown op: {op}")
+    if name == "status":
+        return await op_status(args, data_dir)
+    raise UnknownTool(f"unknown tool: {name}")
 
+async def _run_tool(rid, name, args, data_dir, inflight):
+    try:
+        value = await _dispatch_tool(name, args, data_dir)
+    except asyncio.CancelledError:
+        _rpc_error(rid, MCP_ERROR["cancelled"], "request cancelled")
+        return
+    except UnknownTool as exc:
+        _rpc_error(rid, MCP_ERROR["invalid_params"], str(exc))
+        return
+    except Exception as exc:  # noqa: BLE001 - one bad call must not kill the server
+        _tool_error(rid, _error_text(exc))
+        return
+    finally:
+        inflight.pop(rid, None)
+    _result(rid, value)
 
-def main():
-    data_dir = os.environ.get("FATIAO_CRAWL4AI_DIR") or str(Path.home() / ".crawl4ai-fatiao")
-    out = sys.stdout
-    for line in sys.stdin:
+def _initialize(rid, params):
+    asked = str(params.get("protocolVersion") or "")
+    version = asked if asked in MCP_PROTOCOL_VERSIONS else MCP_DEFAULT_PROTOCOL
+    _MCP_STATE["protocol"] = version
+    _send({
+        "jsonrpc": "2.0",
+        "id": rid,
+        "result": {
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": MCP_SERVER_NAME, "version": _server_version()},
+            "instructions": (
+                "crawl4ai: render pages in a real browser and return markdown. "
+                "Pass out-dir = the session working directory when the files must be publishable."
+            ),
+        },
+    })
+
+async def serve(data_dir):
+    """Read frames on a thread so a long tools/call can still be cancelled."""
+    loop = asyncio.get_running_loop()
+    queue = asyncio.Queue()
+
+    def _reader():
+        try:
+            for line in sys.stdin:
+                loop.call_soon_threadsafe(queue.put_nowait, line)
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+    threading.Thread(target=_reader, name="mcp-stdin", daemon=True).start()
+
+    session = {"initialized": False}
+    inflight = {}
+
+    while True:
+        line = await queue.get()
+        if line is None:  # stdin closed by the client → clean shutdown
+            break
         line = line.strip()
         if not line:
             continue
         try:
-            req = json.loads(line)
+            msg = json.loads(line)
         except Exception:  # noqa: BLE001
+            _rpc_error(None, MCP_ERROR["parse"], "parse error")
             continue
-        rid = req.get("id")
-        try:
-            value = asyncio.run(dispatch(req, data_dir))
-            resp = {"id": rid, "ok": True, "value": value}
-        except BrowserUnavailable as exc:
-            resp = {
-                "id": rid,
-                "ok": False,
-                "error": f"browser unavailable: {exc}",
-                "hint": "the pack Chromium is missing or failed to launch; install Chrome/Edge, or run plugin.crawl4ai.status action=install-browsers",
-            }
-        except Exception as exc:  # noqa: BLE001 - one bad request must not kill the worker
-            resp = {"id": rid, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        out.write(json.dumps(resp, ensure_ascii=False) + "\n")
-        out.flush()
+        if not isinstance(msg, dict):
+            _rpc_error(None, MCP_ERROR["invalid_request"], "invalid request")
+            continue
+        method = msg.get("method")
+        rid = msg.get("id")
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        if not isinstance(method, str) or not method:
+            _rpc_error(rid, MCP_ERROR["invalid_request"], "invalid request: missing method")
+            continue
 
+        if rid is None:  # notification — never answered
+            if method == "notifications/initialized":
+                session["initialized"] = True
+            elif method == "notifications/cancelled":
+                target = params.get("requestId")
+                task = inflight.get(target) if isinstance(target, (int, str)) else None
+                if task is not None:
+                    task.cancel()
+            continue
+
+        if method == "initialize":
+            _initialize(rid, params)
+            continue
+        if method == "ping":
+            _send({"jsonrpc": "2.0", "id": rid, "result": {}})
+            continue
+        if not session["initialized"]:
+            _rpc_error(rid, MCP_ERROR["not_initialized"], "server not initialized (send initialize, then notifications/initialized)")
+            continue
+        if method == "tools/list":
+            _send({"jsonrpc": "2.0", "id": rid, "result": {"tools": _tool_defs()}})
+            continue
+        if method == "tools/call":
+            name = params.get("name")
+            args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            if not isinstance(name, str) or not name:
+                _rpc_error(rid, MCP_ERROR["invalid_params"], "tools/call requires a tool name")
+                continue
+            task = loop.create_task(_run_tool(rid, name, args, data_dir, inflight))
+            inflight[rid] = task
+            continue
+        _rpc_error(rid, MCP_ERROR["method_not_found"], f"unknown method: {method}")
+
+    # stdin closed: let in-flight calls finish, then exit (the adapter kills the
+    # process instead when it wants an immediate stop).
+    while inflight:
+        await asyncio.gather(*list(inflight.values()), return_exceptions=True)
+    inflight.clear()
+
+def main():
+    data_dir = os.environ.get("FATIAO_CRAWL4AI_DIR") or str(Path.home() / ".crawl4ai-fatiao")
+    global _OUT
+    # Protocol channel = the real stdout. Everything else (crawl4ai / playwright
+    # chatter) is pushed to stderr so a stray print can never corrupt a frame.
+    try:
+        _OUT = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
+    except (AttributeError, OSError, ValueError):
+        _OUT = sys.stdout
+    try:
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        sys.stdout = sys.stderr
+    except (AttributeError, OSError, ValueError):
+        pass
+    try:
+        asyncio.run(serve(data_dir))
+    except KeyboardInterrupt:  # pragma: no cover - parent kills the process
+        pass
 
 if __name__ == "__main__":
     main()
