@@ -661,6 +661,40 @@ await checkAsync('closing stdin reaps every cloudflared the server owns', async 
   await c.shutdown()
 })
 
+await checkAsync('a set-but-missing CLOUDFLARED_PATH is refused, never silently replaced', async () => {
+  // `CLOUDFLARED_PATH` names WHICH cloudflared to run, so pointing it at nothing
+  // must be a refusal rather than a hint to go looking for another binary. The
+  // fall-through this pins down used to make the same tree behave two ways: with
+  // the gitignored `bin/` payload unstaged the call failed fast, but with it
+  // staged the server found a *different* cloudflared, spawned it, and then sat in
+  // the readiness window past the client's own request timeout.
+  const root = tmpDir('cf-publish-mcp-bad-override-')
+  const emptyPath = tmpDir('cf-publish-empty-path-')
+  const missing = join(root, 'nope', 'cloudflared')
+  const c = connectRaw({
+    FATIAO_DATA_ROOT: root,
+    CLOUDFLARED_PATH: missing,
+    PATH: emptyPath,
+    HOME: emptyPath,
+  })
+  try {
+    await c.handshake()
+    const startedAt = Date.now()
+    const res = await c.request('tools/call', { name: 'publish-service', arguments: { target: '3000' } })
+    const elapsed = Date.now() - startedAt
+    assert(res.result?.isError === true, 'a broken override is a tool error, not a protocol error')
+    const text = res.result.content.map((x) => x.text).join('\n')
+    assert(text.includes(missing), `the error must name the broken override: ${text}`)
+    assert(/cloudflared/.test(text), `the error must name the missing piece: ${text}`)
+    assert(elapsed < 5000, `a broken override must be refused promptly (no spawn, no ready wait): ${elapsed}ms`)
+    const after = await c.request('tools/call', { name: 'publish-status', arguments: {} })
+    assert(after.result && !after.error, 'the server must still answer after the refusal')
+    assert(!c.exited, 'the server must not have exited')
+  } finally {
+    await c.shutdown()
+  }
+})
+
 await checkAsync('a tool that fails does not take the server down', async () => {
   const root = tmpDir('cf-publish-mcp-survive-')
   // A machine with no cloudflared anywhere: no override, no bundled payload, an

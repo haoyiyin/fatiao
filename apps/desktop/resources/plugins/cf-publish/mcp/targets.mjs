@@ -186,20 +186,43 @@ function fromPath(env, name) {
   return null
 }
 
+/** A regular file (symlinks followed). Missing, unreadable and directory all → false. */
+function isFile(path) {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
 /**
  * Explicit override → bundled binary for this platform → system install.
  * The override wins so a user (or the offline selfcheck) can force a specific
  * cloudflared; the bundled copy is the no-setup default.
+ *
+ * "Wins" is meant literally: once `CLOUDFLARED_PATH` is set it names THE binary,
+ * so a path that is missing (or not a file) is a refusal, never a hint to go
+ * looking for a different cloudflared. Falling through instead would silently
+ * ignore explicit configuration (a typo, a stale path, an unmounted volume) and
+ * make the same tree run a different binary depending on whether the gitignored
+ * `bin/` payload happens to be staged — the difference between a prompt "your
+ * cloudflared is not there" and a tunnel attempt with someone else's binary.
  * Returns { path, source } or throws with something the user can act on.
  */
 export function resolveBinary(env = process.env, platform = process.platform, arch = process.arch) {
+  const key = `${platform}-${arch}`
   const override = env.CLOUDFLARED_PATH
-  if (typeof override === 'string' && override.trim() && existsSync(override.trim())) {
+  if (typeof override === 'string' && override.trim()) {
     const p = override.trim()
+    if (!isFile(p)) {
+      throw new Error(
+        `CLOUDFLARED_PATH 指向的不是一个可执行文件：${p}（不存在，或者不是普通文件）。` +
+          '要么把它改成真正的 cloudflared，要么删掉这个环境变量，改用随包内置 / PATH 上的 cloudflared 再试。',
+      )
+    }
     ensureExecutable(p)
     return { path: p, source: 'env' }
   }
-  const key = `${platform}-${arch}`
   const entry = PLATFORM_DIR[key]
   if (entry) {
     const bundled = join(PACK_DIR, 'bin', entry.dir, entry.exe)
