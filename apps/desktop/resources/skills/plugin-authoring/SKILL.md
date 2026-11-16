@@ -1,7 +1,7 @@
 ---
 name: plugin-authoring
-description: "Build or extend a Fatiao **plugin** — a disk pack (plugin.json + optional provider.json / tools.json / options.json / ui/client.js / backend.js / extension.js). Use whenever the user asks for a plugin, an integration, a provider, custom tools, a UI seat, an agent hook, or 'make this reusable' inside the app. Covers the 23 seats, the 6 tool kinds, the capability keys, the two execution seats (main + sandbox worker), and the verification/publish path. NOT for skills (SKILL.md) — that is write-a-skill / skill_author."
-version: 0.1.0
+description: "Build or extend a Fatiao **plugin** — a disk pack (plugin.json + optional provider.json / tools.json / options.json / ui/client.js / backend.js / extension.js), a private stdio MCP server its tools run in. Use whenever the user asks for a plugin, an integration, a provider, custom tools, a UI seat, an agent hook, or 'make this reusable' inside the app. Covers the 23 seats, the 6 tool kinds, the pack-private MCP server shape (templates/internal-mcp), the capability keys, the two execution seats (main + sandbox worker), and the verification/publish path. NOT for skills (SKILL.md) — that is write-a-skill / skill_author."
+version: 0.2.0
 author: Fatiao
 license: AGPL-3.0-only
 platforms: [windows, macos, linux]
@@ -47,6 +47,7 @@ user plugin, `dataRoot/agent/plugins/<slug>/` — use the `plugin.author` tool f
    | user-facing settings | `options.json` (+ `config.json` values) |
    | anything on screen | `ui/client.js` (see `references/seats.md`) |
    | non-English UI text | `locales.json` |
+   | a tool whose work needs a real program (and the user may want it outside Fatiao too) | `backend.js` + a **pack-private stdio MCP server** — see `references/internal-mcp.md`, copy `templates/internal-mcp/` |
 
 3. **Write the pack** in this order: `plugin.json` → pieces → `backend.js` → `ui/client.js`.
 4. **Verify before telling the user it works:**
@@ -61,7 +62,8 @@ user plugin, `dataRoot/agent/plugins/<slug>/` — use the `plugin.author` tool f
 ## Hard rules
 
 1. **No new dependencies.** `backend.js` imports `node:*` only (plus the reviewed `bridge.require`
-   allowlist). `ui/client.js` has no imports at all — `React`/`antd` arrive as closure symbols.
+   allowlist) and, if the pack ships a private MCP server, `./mcp-client.mjs`. A pack-private server
+   imports `node:*` only too: it is copied into a user pack, not installed. `ui/client.js` has no imports at all — `React`/`antd` arrive as closure symbols.
 2. `ui/client.js` is a **plain JS string** executed with `new Function('React','antd', src)`: no JSX, no
    `import`/`require`, no top-level `await`; it must return a function (or `{apply}`) that registers at
    least one seat.
@@ -77,11 +79,16 @@ user plugin, `dataRoot/agent/plugins/<slug>/` — use the `plugin.author` tool f
    that is intentionally public (a first-party preset).
 7. **Every declared thing must be consumed.** No decorative `options.json` entries, no `tools.json`
    entry without a handler, no capability key you do not actually gate on.
-8. **Fail closed, never throw at the user.** A pack that cannot initialise logs and disables itself;
+8. **A pack-private MCP server owns the execution; the adapter only forwards.** Its tools keep the
+   public ids, descriptions and flat schemas in `tools.json`; `ui/client.js` / `options.json` /
+   `config.json` are unchanged; and the work runs *inside the server process*, not in the handler
+   behind an MCP-shaped pipe. Spawn it with the env allowlist (`childEnv()`), never `...process.env`:
+   `references/internal-mcp.md`, `templates/internal-mcp/`.
+9. **Fail closed, never throw at the user.** A pack that cannot initialise logs and disables itself;
    hooks return `undefined` on error so the run continues as if the pack were absent.
-9. **Never write to another pack's directory and never ship `config.json`/`data/`** — both are user
-   assets (`data/` is excluded from workshop hashes and survives updates).
-10. **English tool ids** (`plugin.<slug>.<tool>`), Zod/JSON-Schema validation only, and user-visible
+10. **Never write to another pack's directory and never ship `config.json`/`data/`** — both are user
+    assets (`data/` is excluded from workshop hashes and survives updates).
+11. **English tool ids** (`plugin.<slug>.<tool>`), Zod/JSON-Schema validation only, and user-visible
     strings go through i18n.
 
 ## The host surface at a glance
@@ -96,7 +103,7 @@ Everything a pack may call, and where it is documented:
 | `ui/client.js` ctx | `slots` (register seats), `t`, `chrome` (`get`/`pins`/`defaults`), `settings.locale`, `config` (masked), `fatiao` (event bus + `composer` + `ask` + `system`), `assets` (pack files + 1 GB cache, envelope), `net.fetch` (loopback only, envelope), `host.call` (PORT A, throws on failure) | `references/client-js.md` |
 | Seats | 24 declared holes, kinds single/list/chain, owner props per seat, list seats are **scroll-capped by the host** (≈3 rows / one line) | `references/seats.md` |
 | Capabilities | the `plugin.json` `capabilities` keys that gate host features (families, prompt, knowledge, model, memory, todo, askUser, schedule, subagent, …); the `clipboard`/`systemNotify` families are retired and the `promptAppendix` placeholders are **unfed** | `references/capabilities.md` |
-| Tools | `tools.json` kinds (`http`/`text`/`artifact`/`retrieval`/`desktop`/`native`), the flat-schema gate, `seat:'agent'`, the handler ctx | `references/tools-json.md` |
+| Tools | `tools.json` kinds (`http`/`text`/`artifact`/`retrieval`/`desktop`/`native`), the flat-schema gate, `seat:'agent'`, the handler ctx; a **pack-private stdio MCP server** for tools that need real code (`templates/internal-mcp/`) | `references/tools-json.md`, `references/internal-mcp.md` |
 | Packaging | workshop upload, updates, `data/` exclusion, tombstones | `references/publishing.md` |
 
 ## Where to look next
@@ -107,6 +114,7 @@ Everything a pack may call, and where it is documented:
 | Which seat do I mount in? What props do I get? How do I build a whole page? | `references/seats.md` |
 | Which capability keys exist and what do they unlock? | `references/capabilities.md` |
 | How do I declare a tool the model can call? | `references/tools-json.md` |
+| The tools need a real program behind them: how do I ship a private MCP server and keep the same tool ids? | `references/internal-mcp.md` |
 | How do I write `ui/client.js` that survives the dry-run? | `references/client-js.md` |
 | How do I ship it (bundle, workshop, updates)? | `references/publishing.md` |
 
