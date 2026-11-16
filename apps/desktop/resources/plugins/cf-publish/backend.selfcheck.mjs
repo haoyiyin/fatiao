@@ -63,8 +63,7 @@ async function checkAsync(name, fn) {
     // Every check starts from a clean machine: one leaked stub child would make
     // the next check fail with "已经在发布了" instead of its own message.
     try {
-      dispose()
-      stopTunnel()
+      await dispose()
     } catch {
       // cleanup must never mask a real failure
     }
@@ -152,20 +151,35 @@ check('bundled binary for this platform exists, is executable, and sits in the p
   }
 })
 
-check('all four bundled binaries are staged (bin/ is gitignored — a clean clone must fetch)', () => {
+check('bundled binaries are all-or-nothing (partial staging is the real bug)', () => {
+  // bin/ is gitignored, and cf-publish left the installer payload on 2026-10-02
+  // (see apps/desktop/scripts/verify-bundled-payloads.mjs): the pack ships through
+  // its workshop item instead of REQUIRED. So "no bin/ at all" is a legitimate
+  // tree — this check then only prints how to stage it. A half-staged bin/ is not
+  // legitimate: it means a fetch died midway and the pack would fail at runtime
+  // on some platforms but not others.
+  const binDir = join(HERE, 'bin')
   const wanted = [
     'darwin-arm64/cloudflared',
     'darwin-x64/cloudflared',
     'linux-x64/cloudflared',
     'win32-x64/cloudflared.exe',
   ]
-  const missing = wanted.filter((rel) => {
-    const p = join(HERE, 'bin', rel)
+  if (!existsSync(binDir)) {
+    console.log(
+      'note: bin/ is not staged — fetch payload with ' +
+        'node apps/desktop/resources/plugins/cf-publish/scripts/fetch-cloudflared.mjs ' +
+        '(the lifecycle checks below drive a stub binary instead)',
+    )
+    return
+  }
+  const bad = wanted.filter((rel) => {
+    const p = join(binDir, rel)
     return !existsSync(p) || statSync(p).size < 1024 * 1024
   })
   assert(
-    missing.length === 0,
-    `缺少内置 cloudflared: ${missing.join(', ')} —— 二进制不进 git，干净 clone 先跑 ` +
+    bad.length === 0,
+    `bin/ 只装了一半: ${bad.join(', ')} 缺失或不完整 —— 重新跑 ` +
       'node apps/desktop/resources/plugins/cf-publish/scripts/fetch-cloudflared.mjs',
   )
 })
@@ -173,7 +187,7 @@ check('all four bundled binaries are staged (bin/ is gitignored — a clean clon
 check('unsupported platform falls back to CLOUDFLARED_PATH or fails with a hint', () => {
   const key = `${process.platform}-${process.arch}`
   if (key === 'linux-x64' || key === 'darwin-arm64' || key === 'darwin-x64' || key === 'win32-x64') return
-  assertThrows(() => resolveBinary('sunos', 'sparc'), 'CLOUDFLARED_PATH', 'unsupported platform')
+  assertThrows(() => resolveBinary(process.env, 'sunos', 'sparc'), 'CLOUDFLARED_PATH', 'unsupported platform')
 })
 
 check('CLOUDFLARED_PATH wins for platforms we do not bundle', () => {
@@ -181,7 +195,7 @@ check('CLOUDFLARED_PATH wins for platforms we do not bundle', () => {
   const prev = process.env.CLOUDFLARED_PATH
   process.env.CLOUDFLARED_PATH = stub
   try {
-    const resolved = resolveBinary('sunos', 'sparc')
+    const resolved = resolveBinary(process.env, 'sunos', 'sparc')
     assert(resolved.path === stub, `expected the override, got ${resolved.path}`)
     assert(resolved.source === 'env', `expected source env, got ${resolved.source}`)
   } finally {
@@ -459,14 +473,14 @@ await checkAsync('the config page prefills from lastTargets, then options.defaul
   }
 })
 
-check('status/idle semantics before anything runs', () => {
-  const s = status()
+await checkAsync('status/idle semantics before anything runs', async () => {
+  const s = await status()
   assert(Array.isArray(s.tunnels) && s.tunnels.length === 0, 'idle status lists no tunnel')
   assert(s.count === 0, `idle count should be 0, got ${s.count}`)
   assert(s.maxTunnels === __test.MAX_TUNNELS, 'the cap is reported to the panel')
   assert(s.platform === `${process.platform}-${process.arch}`, 'platform reported')
   assert(s.lastError === null, 'a fresh process has no remembered failure')
-  const stop = stopTunnel()
+  const stop = await stopTunnel()
   assert(stop.count === 0 && Array.isArray(stop.stopped), 'stopping nothing reports nothing stopped')
 })
 
@@ -512,13 +526,13 @@ if (process.platform === 'win32') {
       assert(first.binary === 'env', `binary source: ${first.binary}`)
       assert(first.already === false, 'a fresh start is not an "already" answer')
 
-      const live = status()
+      const live = await status()
       assert(live.count === 1 && live.tunnels[0].url === first.url, 'status() should list the live tunnel')
 
       // A second, different address is a second tunnel — not a refusal.
       const second = await startTunnel({ target: '192.168.1.5:8080' })
       assert(second.target === '192.168.1.5:8080', `second target label: ${second.target}`)
-      const both = status()
+      const both = await status()
       assert(both.count === 2, `expected 2 tunnels, got ${both.count}`)
       assert(both.tunnels.some((t) => t.id === second.id), 'the second tunnel must be listed')
 
@@ -526,17 +540,17 @@ if (process.platform === 'win32') {
       const again = await startTunnel({ target: '3000' })
       assert(again.already === true, 'repeat publish must be idempotent')
       assert(again.url === first.url, 'repeat publish must return the same url')
-      assert(status().count === 2, `idempotent publish changed the count: ${status().count}`)
+      assert((await status()).count === 2, `idempotent publish changed the count: ${(await status()).count}`)
 
       // Stopping one address leaves the other serving.
-      const one = stopTunnel({ target: '3000' })
+      const one = await stopTunnel({ target: '3000' })
       assert(one.count === 1 && one.stopped[0] === first.id, `stop one: ${JSON.stringify(one.stopped)}`)
-      const rest = status()
+      const rest = await status()
       assert(rest.count === 1 && rest.tunnels[0].id === second.id, `remaining: ${JSON.stringify(rest.tunnels.map((t) => t.id))}`)
 
       // Stopping without a target stops everything.
-      const all = stopTunnel()
-      assert(all.count === 1 && status().count === 0, 'stop all must empty the list')
+      const all = await stopTunnel()
+      assert(all.count === 1 && (await status()).count === 0, 'stop all must empty the list')
 
       // The addresses we published are what the panel prefills from (pack-owned state).
       const remembered = JSON.parse(
@@ -547,7 +561,7 @@ if (process.platform === 'win32') {
         `state.lastTargets = ${JSON.stringify(remembered.lastTargets)}`,
       )
       assert(remembered.lastTargets[0] === '192.168.1.5:8080', 'the newest address is first')
-      assert(status().lastTargets.includes('192.168.1.5:8080'), 'status carries every remembered address')
+      assert((await status()).lastTargets.includes('192.168.1.5:8080'), 'status carries every remembered address')
       // …and it must not be written into the host's config.json.
       assert(
         !existsSync(join(root, 'agent', 'plugins', 'cf-publish', 'config.json')),
@@ -573,21 +587,21 @@ if (process.platform === 'win32') {
 
       const first = await startTunnel({ target: '3000' })
       const second = await startTunnel({ target: '192.168.1.5:8080' })
-      assert(status().count === 2, `fixture should hold two tunnels, got ${status().count}`)
+      assert((await status()).count === 2, `fixture should hold two tunnels, got ${(await status()).count}`)
 
       // Exactly ui/client.js: `call('cfPublishStop', { target: tunnel.id })`. A service
       // that drops its args (the bug) stops every tunnel and takes the second with the first.
-      const one = stop({ target: first.id })
+      const one = await stop({ target: first.id })
       assert(one.count === 1, `service stop-one must stop exactly one tunnel, stopped ${one.count}`)
-      const rest = status()
+      const rest = await status()
       assert(
         rest.count === 1 && rest.tunnels[0].id === second.id,
         `remaining after service stop-one: ${JSON.stringify(rest.tunnels.map((t) => t.id))}`,
       )
 
       // A bare call (the "stop all" button) still means stop everything.
-      const all = stop({})
-      assert(all.count === 1 && status().count === 0, 'service stop-all must empty the list')
+      const all = await stop({})
+      assert(all.count === 1 && (await status()).count === 0, 'service stop-all must empty the list')
       return true
     })
   })
@@ -597,13 +611,13 @@ if (process.platform === 'win32') {
     const root = tmpDir('cf-publish-cap-')
     await withEnv({ CLOUDFLARED_PATH: stub, FATIAO_DATA_ROOT: root }, async () => {
       for (let i = 1; i <= __test.MAX_TUNNELS; i++) await startTunnel({ target: String(7000 + i) })
-      assert(status().count === __test.MAX_TUNNELS, `cap fixture should be full: ${status().count}`)
+      assert((await status()).count === __test.MAX_TUNNELS, `cap fixture should be full: ${(await status()).count}`)
       await assertRejects(() => startTunnel({ target: '7999' }), '最多同时发布', 'over the cap')
-      assert(status().count === __test.MAX_TUNNELS, 'a refused start must not add a tunnel')
-      stopTunnel()
+      assert((await status()).count === __test.MAX_TUNNELS, 'a refused start must not add a tunnel')
+      await stopTunnel()
       const after = await startTunnel({ target: '7999' })
       assert(after.status === 'running', 'room frees up again after a stop')
-      stopTunnel()
+      await stopTunnel()
       return true
     })
   })
@@ -621,15 +635,14 @@ if (process.platform === 'win32') {
         assert(text.includes('还没接通'), `tool text should pass the warning through, got: ${text}`)
         assert(text.includes('https://selfcheck-dialing-only.trycloudflare.com'), 'the URL itself should still be shown')
 
-        const t = status().tunnels[0] || {}
+        const t = (await status()).tunnels[0] || {}
         assert(t.url === 'https://selfcheck-dialing-only.trycloudflare.com', `url: ${t.url}`)
         assert(t.ready === false, 'must not claim ready without a registered connection')
         assert(t.status === 'dialing', `status should be dialing, got ${t.status}`)
         assert(String(t.warning || '').includes('还没接通'), 'the user needs to be told the link is not live yet')
       },
     )
-    dispose()
-    stopTunnel()
+    await dispose()
   })
 
   await checkAsync('cloudflared dying before any URL rejects with the log tail', async () => {
@@ -637,12 +650,12 @@ if (process.platform === 'win32') {
     const root = tmpDir('cf-publish-dead-')
     await withEnv({ CLOUDFLARED_PATH: stub, FATIAO_DATA_ROOT: root, FATIAO_CF_READY_TIMEOUT_MS: '1500' }, async () => {
       await assertRejects(() => startTunnel({ target: '9000' }), 'cloudflared 退出', 'dead stub')
-      const s = status()
+      const s = await status()
       assert(s.count === 0, 'a dead tunnel must not stay in the list')
       assert(s.lastError && s.lastError.error, 'the failure must survive for the log panel')
       assert(String(s.lastError.target).includes('9000'), `lastError target: ${s.lastError.target}`)
     })
-    dispose()
+    await dispose()
   })
 
   await checkAsync('an unusable address fails fast instead of leaving a half-started tunnel', async () => {
@@ -650,11 +663,11 @@ if (process.platform === 'win32') {
     const root = tmpDir('cf-publish-badport-')
     await withEnv({ CLOUDFLARED_PATH: stub, FATIAO_DATA_ROOT: root }, async () => {
       await assertRejects(() => startTunnel({ target: 'nope' }), '看不懂', 'bad target')
-      const s = status()
+      const s = await status()
       assert(s.count === 0, 'a refused start must leave the machine idle')
       assert(s.tunnels.length === 0, 'a refused start must not add a row')
     })
-    dispose()
+    await dispose()
   })
 }
 
