@@ -18,7 +18,6 @@ import {
   ThunderboltOutlined,
   ClockCircleOutlined,
   ApiOutlined,
-  BulbOutlined,
   FolderOpenOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
@@ -210,11 +209,11 @@ export function upgradeSidebarPackNavRow(el: SidebarPackNavRowElement): boolean 
 
 interface LeftSidebarProps {
   collapsed: boolean
-  mainView: 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library'
+  mainView: 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library'
   /** Which plugin page is on screen (several packs register one) — nav items use
    *  it to highlight only themselves. */
   pluginPageId?: string
-  onMainViewChange: (v: 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library') => void
+  onMainViewChange: (v: 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library') => void
   /** The gear is a *close* affordance once Settings is already open — the remembered
    *  view it must return to lives in AppShell, so the sidebar can only ask it to close. */
   onCloseSettings?: () => void
@@ -551,19 +550,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
               aria-label={t(locale, 'nav.activity')}
             />
           </div>
-          <div style={{ marginTop: 4 }}>
-            {/* 灵感页（本轮只有占位）。 */}
-            <Button
-              type="text"
-              icon={<BulbOutlined />}
-              onMouseDown={preventSidebarFocus}
-              onClick={() => onMainViewChange('ideas')}
-              style={mainView === 'ideas' ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'nav.ideas')}
-              aria-label={t(locale, 'nav.ideas')}
-            />
-          </div>
-          {/* 资源库（issue #192）：issue #212 起排在灵感之后、插件与技能之前。 */}
+          {/* 资源库（issue #192）：issue #212 起排在活动之后、插件与技能之前。 */}
           <div style={{ marginTop: 4 }}>
             <Button
               type="text"
@@ -712,19 +699,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
             <LineChartOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.activity')}</Text>
           </div>
-          <div
-            className={`ft-nav-item${mainView === 'ideas' ? ' active' : ''}`}
-            role="button"
-            tabIndex={0}
-            aria-current={sidebarAriaCurrent(mainView === 'ideas')}
-            onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange('ideas')}
-            onKeyDown={sidebarRowKeyDown}
-          >
-            <BulbOutlined className="ft-nav-icon" />
-            <Text>{t(locale, 'nav.ideas')}</Text>
-          </div>
-          {/* 资源库（issue #192）：issue #212 起排在灵感之后、插件与技能之前。 */}
+          {/* 资源库（issue #192）：issue #212 起排在活动之后、插件与技能之前。 */}
           <div
             className={`ft-nav-item${mainView === 'library' ? ' active' : ''}`}
             role="button"

@@ -199,18 +199,20 @@ check('8 LeftSidebar.tsx 真的换成调用它（旧内联 filter/sort 整段搬
   assert.match(src, /import \{ buildSidebarRows \} from '\.\.\/state\/sidebarRows'/, '从 state/sidebarRows import')
 })
 
-check('9 导航顺序：Fatiao → 活动 → 灵感 → 资源库 → 插件 → 技能（灵感紧贴活动下方）', () => {
+check('9 导航顺序：Fatiao → 活动 → 资源库 → 插件 → 技能（Ideas 项已删除，不许回来）', () => {
   const raw = readFileSync(join(here, '../layout/LeftSidebar.tsx'), 'utf8')
   // L4（issue #192）加宽过这条断言；#212 又把 library 从「技能之后」挪到「灵感之后」。
-  // 顺序仍然逐位比对 —— 谁再挪动任何一项，这里就红（#212 的专门检查在 layout/navOrder.selfcheck.mjs）。
+  // UI correction：灵感项（外加灵感页路由）整体删除，顺序逐位比对剩下的五项 ——
+  // 谁再挪动任何一项，这里就红（#212 的专门检查在 layout/navOrder.selfcheck.mjs）。
   const src = MUT === 'no-library-nav' ? raw.replace(/onMainViewChange\('library'\)/g, "onMainViewChange('chat')") : raw
   // 展开态与收起态各有一份导航，顺序必须一致；这里按源码里首次出现的顺序核对。
   const order = [...src.matchAll(/onMainViewChange\('(activity|ideas|plugins|skills|library)'\)/g)].map((m) => m[1])
-  assert.ok(order.length >= 5, `导航项太少（${order.length}）`)
-  const first = order.slice(0, 5)
-  assert.deepEqual(first, ['activity', 'ideas', 'library', 'plugins', 'skills'], `导航顺序错了：${first.join(' → ')}`)
-  // 两态都要有灵感项：收起态是 title+aria-label（同一处两个引用），展开态是 <Text>。
-  assert.equal((src.match(/'nav\.ideas'/g) || []).length, 3, 'nav.ideas 必须被收起态（title + aria-label）与展开态各引用')
+  assert.ok(order.length >= 4, `导航项太少（${order.length}）`)
+  const first = order.slice(0, 4)
+  assert.deepEqual(first, ['activity', 'library', 'plugins', 'skills'], `导航顺序错了：${first.join(' → ')}`)
+  // 灵感项必须彻底消失：banner 文案、收起态 title/aria-label、展开态 <Text> 一律不许留。
+  assert.equal((src.match(/'nav\.ideas'/g) || []).length, 0, 'nav.ideas 必须从两条渲染里都删干净')
+  assert.equal((src.match(/onMainViewChange\('ideas'\)/g) || []).length, 0, "onMainViewChange('ideas') 必须删干净")
   // 同一条规矩管资源库项（L4）：两态都在，不许只做一半。
   assert.equal((src.match(/'nav\.library'/g) || []).length, 3, 'nav.library 必须被收起态（title + aria-label）与展开态各引用')
 })

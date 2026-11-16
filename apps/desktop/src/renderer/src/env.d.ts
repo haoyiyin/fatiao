@@ -63,38 +63,6 @@ interface ThinkingLevelInput {
   level: string
 }
 
-/**
- * Mirror of `McpServerEntry` in `src/main/mcp/store.ts` (the zod schema there is
- * the authority; this file is a global script, so it cannot `import type`).
- * `src/renderer/src/plugins/mcpServers.ts` re-exports main's own type and is what
- * the MCP section and its selfcheck actually use — keep the two in sync.
- */
-type McpServerEntry =
-  | {
-      id: string
-      name: string
-      enabled: boolean
-      transport: 'stdio'
-      command: string
-      args?: string[]
-      cwd?: string
-    }
-  | { id: string; name: string; enabled: boolean; transport: 'http'; url: string }
-
-/** Mirror of `McpHostStatus` in `src/main/mcp/host.ts`. `toolCount` is a COUNT. */
-interface McpHostStatus {
-  id: string
-  state: 'connected' | 'error' | 'disabled'
-  toolCount: number
-  error?: string
-}
-
-/** The `value` half of the MCP envelope (main/mcp/ipc.ts). */
-interface McpListValue {
-  servers: McpServerEntry[]
-  status: McpHostStatus[]
-}
-
 interface Window {
   api: {
     automationPing: () => Promise<unknown>
@@ -298,19 +266,6 @@ interface Window {
       { ok: true; value: unknown } | { ok: false; message: string }
     >
     onPluginsChanged: (cb: () => void) => (() => void)
-    // MCP servers (agent/mcp.json) — see main/mcp/ipc.ts, frozen by
-    // lifecycle-report.md §2. The preload declares `Promise<unknown>`; these
-    // narrow return types are the renderer's own declaration (the payload is
-    // validated by unwrapMcpResult in plugins/mcpServers.ts).
-    mcpList: () => Promise<
-      { ok: true; value: McpListValue } | { ok: false; message: string; fatiaoCode?: string }
-    >
-    mcpSave: (args: { servers: McpServerEntry[] }) => Promise<
-      { ok: true; value: McpListValue } | { ok: false; message: string; fatiaoCode?: string }
-    >
-    mcpRefresh: () => Promise<
-      { ok: true; value: McpListValue } | { ok: false; message: string; fatiaoCode?: string }
-    >
     // Plugin Composer (capability-gated: composer)
     pluginComposerGetDraft: () => Promise<unknown>
     pluginComposerSetDraft: (text: string) => Promise<unknown>

@@ -67,7 +67,7 @@
  *     不动旧缓存）全红。
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -837,11 +837,11 @@ try {
     const again = await h.service(trusted, {})
     check('⑯ 之后打开仍然能拿到上一批好卡（不会白屏）', Array.isArray(again?.value?.items) && again.value.items.length === 1, JSON.stringify(again?.value))
   }
-// ── ⑰ 接线：main 推 `ideas:updated` → preload 暴露 → 页面订阅并忽略坏 payload ────
+// ── ⑰ 接线：main 推 `ideas:updated` → preload 暴露 → （渲染端订阅已随灵感页删除） ───
 //
-// 这一段只能读源码（渲染端/预加载脚本跑不进普通 node），做法照
-// `renderer/src/ideas/ideasPageWiring.selfcheck.mjs` 的既有路子：**切片**而不是全文
-// grep —— 只在 `onIdeasUpdated` 这一键的函数体 / 页面里那个 effect 里断言。
+// 这一段只能读源码（渲染端/预加载脚本跑不进普通 node），做法是**切片**而不是全文
+// grep —— 只在 `onIdeasUpdated` 这一键的函数体里断言。页面侧的切片断言已随
+// `renderer/src/ideas/` 一起删除，改为断言页面文件确实不存在（见下面最后一条）。
 {
   const { readFileSync } = await import('node:fs')
   const { dirname } = await import('node:path')
@@ -849,7 +849,6 @@ try {
   const here = dirname(fileURLToPath(import.meta.url))
   const preload = readFileSync(join(here, '../../preload/index.ts'), 'utf8')
   const envDts = readFileSync(join(here, '../../renderer/src/env.d.ts'), 'utf8')
-  const page = readFileSync(join(here, '../../renderer/src/ideas/IdeasPage.tsx'), 'utf8')
 
   /** 取 `key:` 这个对象键的定义（键行 + 后续缩进更深的行）。 */
   const entryOf = (src, key) => {
@@ -890,23 +889,13 @@ try {
     (envDts.match(/onIdeasUpdated[^\n]*/) ?? ['(缺)'])[0],
   )
 
-  // 页面：订阅 + 只接受「卡片数组」形态的 payload
-  check('⑰ IdeasPage 调用了 window.api.onIdeasUpdated', /onIdeasUpdated/.test(page))
-  check('⑰ IdeasPage 在 cleanup 里取消订阅（不泄漏 listener）', /const off = api\.onIdeasUpdated\(/.test(page) && /\boff\(\)/.test(page), (page.match(/.{0,60}onIdeasUpdated.{0,120}/) ?? [''])[0])
-  const unwrapAt = page.indexOf('function unwrapUpdated')
-  const unwrapBody = unwrapAt >= 0 ? page.slice(unwrapAt, unwrapAt + 900) : ''
-  check('⑰ 页面有「payload ⇒ 卡片数组」的校验函数', unwrapAt >= 0, '没有 unwrapUpdated')
-  check('⑰ 非数组 payload ⇒ 返回 null（忽略，不清空页面）', /if \(!Array\.isArray\(raw\)\) return null/.test(unwrapBody), unwrapBody.slice(0, 300))
-  check('⑰ 数组里混入非对象元素 ⇒ 也返回 null（不是「尽量收下」）', /return null/.test(unwrapBody) && /typeof it !== 'object'/.test(unwrapBody), unwrapBody.slice(0, 300))
-  const applyAt = page.indexOf('const applyUpdated')
-  const applyBody = applyAt >= 0 ? page.slice(applyAt, page.indexOf('}, [])', applyAt) + 20) : ''
-  check('⑰ 收到 null（坏 payload）⇒ 直接 return，不动卡片', /const items = unwrapUpdated\(payload\)\s*\n\s*if \(!items\) return/.test(applyBody), applyBody.slice(0, 300))
-  check('⑰ 收到合法 payload ⇒ setCards + 同步 cardsRef（删除回滚用的是新一批）', /setCards\(items\)/.test(applyBody) && /cardsRef\.current = items/.test(applyBody), applyBody.slice(0, 300))
-
-  // 5 分钟定时器必须走 refresh:false（指纹闸门），不是每次都强制重算。
-  check('⑰ 5 分钟定时器调的是 load(false)（不是 load(true)）', /setInterval\(\(\) => void load\(false\)/.test(page), (page.match(/setInterval\([^)]*\)[^\n]*/) ?? ['(缺)'])[0])
-  check('⑰ mount 仍然是 load(false)（暖缓存秒开）', /void load\(false\)/.test(page))
-  check('⑰ 焦点/可见性刷新也是 load(false)', /if \(Date\.now\(\) - lastLoadedAtRef\.current < IDEAS_AUTO_REFRESH_MS\) return[\s\S]{0,200}?void load\(false\)/.test(page), (page.match(/lastLoadedAtRef\.current < IDEAS_AUTO_REFRESH_MS[\s\S]{0,120}/) ?? ['(缺)'])[0])
+  // The Ideas renderer page was removed (UI correction: the Ideas surface is gone).
+  // The main/preload channel is KEPT so stored idea data stays readable; what must
+  // now hold is that no renderer file still subscribes to it.
+  check(
+    '⑰ renderer IdeasPage is gone (no renderer-side subscriber left behind)',
+    !existsSync(join(here, '../../renderer/src/ideas/IdeasPage.tsx')),
+  )
 }
 } finally {
   rmSync(stubDir, { recursive: true, force: true, maxRetries: 3 })

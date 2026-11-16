@@ -4,7 +4,6 @@ import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import SkillsPanel from '../skills/SkillsPanel'
 import ActivityPage from '../activity/ActivityPage'
-import IdeasPage from '../ideas/IdeasPage'
 import PluginsPanel from '../plugins/PluginsPanel'
 import LibraryPage from '../library/LibraryPage'
 import SettingsPanel from './SettingsPanel'
@@ -24,7 +23,7 @@ import { t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
 
 // 'activity' = 活动页（侧栏「Fatiao」下方那一项）：热力图 + 动态时间线。
-type MainView = 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library'
+type MainView = 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library'
 
 const { Sider } = Layout
 
@@ -67,17 +66,6 @@ export default function AppShell(): JSX.Element {
   /** Plugin config jump target + remount key so PluginsPanel applies initialSelectedId per event. */
   const [pluginConfigTarget, setPluginConfigTarget] = useState<string | null>(null)
   const [pluginsPanelKey, setPluginsPanelKey] = useState(0)
-  /**
-   * #169 「试试」的待发队列（一次只排一条）。为什么不在点击回调里直接
-   * `onSend(prompt)`：`onSend`（hooks/useAgentBridge.ts:2952）读的是
-   * `storeRef.current.activeSessionId`，而 `dispatch({type:'session/select'})` 要等
-   * 下一次 render 才反映到 storeRef 上 —— 同一 tick 直接发，消息会落到**上一个**
-   * 会话里。所以这里只排一条，由下面的 effect 在提交之后（storeRef 已更新）调
-   * 真正的 `onSend`，即 composer 的那条发送链（不复制、不手拼 agentRun）。
-   */
-  const [pendingTry, setPendingTry] = useState<{ prompt: string; seq: number } | null>(null)
-  const trySeqRef = useRef(0)
-  const firedTrySeqRef = useRef(0)
   const [layout, setLayout] = useState<LayoutState>(() => loadLayout() ?? defaultLayout)
   const [rightExpanded, setRightExpanded] = useState(layout.rightExpanded)
   const prevSizesRef = useRef<[number, number]>(
@@ -373,94 +361,10 @@ export default function AppShell(): JSX.Element {
     setMainView(v)
   }, [enterSettings])
 
-  // ── #169 灵感页：「试试」= 直接发（spec §0 / §4 Lane C） ─────────────────
-  /**
-   * 点了「试试」：先把主 chat 选中并切到 chat 视图，然后**排一条待发**。
-   * 真正的发送在下面的 effect 里跑（等 storeRef 看到新的 activeSessionId）。
-   * 这里绝不自拼 `agentRun`：走的是 composer 同一条 `onSend`（useAgentBridge）——
-   * 它已经处理了 sendLock、ensureDir、user_message/queue/busy 分路、错误气泡。
-   */
-  const handleTryIdea = useCallback((prompt: string) => {
-    const text = typeof prompt === 'string' ? prompt.trim() : ''
-    if (!text) return
-    dispatch({ type: 'session/select', sessionId: MAIN_CHAT_ID })
-    setMainView('chat')
-    trySeqRef.current += 1
-    setPendingTry({ prompt: text, seq: trySeqRef.current })
-  }, [dispatch])
-
-  /**
-   * 待发队列的执行者。依赖 `store.activeSessionId`：当它变成 MAIN_CHAT_ID（也就是
-   * 上面的 session/select 真正落地）时才发，且同一个 seq 只发一次。
-   *
-   * `onSend` 返回 false = 发送链正忙（sendLock）或空文本。这时候**不丢用户的字**：
-   * 退回到 composer 填充（与「新建插件/技能」同一个 `requestComposerFill`），
-   * 用户按回车就走同一条链。
-   */
-  useEffect(() => {
-    if (!pendingTry) return
-    if (pendingTry.seq === firedTrySeqRef.current) return
-    if (store.activeSessionId !== MAIN_CHAT_ID) return
-    firedTrySeqRef.current = pendingTry.seq
-    const text = pendingTry.prompt
-    setPendingTry(null) // 出队：一个 prompt 只发一次
-    void (async () => {
-      let sent = false
-      try {
-        sent = await onSend(text)
-      } catch {
-        sent = false
-      }
-      if (sent) return
-      const fill = () => requestComposerFill(text)
-      window.setTimeout(fill, 0)
-      window.setTimeout(fill, 50)
-      window.setTimeout(fill, 150)
-    })()
-  }, [pendingTry, store.activeSessionId, onSend])
-
-  /** 证据里的会话行：选中它并回到 chat（与活动页同一语义）。 */
-  const handleOpenIdeaSession = useCallback(
-    (sessionId: string) => {
-      if (!sessionId) return
-      dispatch({ type: 'session/select', sessionId })
-      setMainView('chat')
-    },
-    [dispatch],
-  )
-
-  /**
-   * 证据里的产物行：打开它所在的会话、选中该产物、切到 chat（OutputPanel 会在
-   * 右侧浮层里渲染它）。产物元数据（含 sessionId）走 `artifact:get`；读不到就只
-   * 切到 chat 不去猜会话 —— 宁可少跳一步，也不能跳到错的会话。
-   */
-  const handleOpenIdeaArtifact = useCallback(
-    (artifactId: string) => {
-      if (!artifactId) return
-      void (async () => {
-        let sessionId = ''
-        try {
-          const res = (await window.api.artifactGet({ id: artifactId })) as {
-            ok?: boolean
-            value?: { sessionId?: unknown }
-          } | null
-          if (res?.ok === true && typeof res.value?.sessionId === 'string') sessionId = res.value.sessionId
-        } catch {
-          sessionId = ''
-        }
-        if (!sessionId) return
-        dispatch({ type: 'session/select', sessionId })
-        dispatch({ type: 'ui/selectArtifact', sessionId, artifactId })
-        setMainView('chat')
-      })()
-    },
-    [dispatch],
-  )
-
   /**
    * 活动页产物栏的出口（spec §4 Lane D-8）：主进程已经把 artifactId + 所属 sessionId
    * 一起给了（`activity:artifacts` 的行），所以这里不需要再问 `artifact:get` —— 直接选中
-   * 会话、选中产物、切 chat（`handleOpenIdeaArtifact` 的语义，只是省掉一次回查）。
+   * 会话、选中产物、切 chat。
    */
   const handleOpenActivityArtifact = useCallback(
     (artifactId: string, sessionId: string) => {
@@ -553,12 +457,6 @@ export default function AppShell(): JSX.Element {
         <TitleBar />
         {mainView === 'activity' ? (
           <ActivityPage onOpenArtifact={handleOpenActivityArtifact} />
-        ) : mainView === 'ideas' ? (
-          <IdeasPage
-            onTry={handleTryIdea}
-            onOpenSession={handleOpenIdeaSession}
-            onOpenArtifact={handleOpenIdeaArtifact}
-          />
         ) : mainView === 'skills' ? (
           <SkillsPanel onCreate={handleCreateSkill} />
         ) : mainView === 'library' ? (

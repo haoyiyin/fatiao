@@ -14,7 +14,8 @@
  *      会被打成 `E_INVALID_PARAMS`，一样删不掉。
  * 旧的 `ideasPageWiring.selfcheck` ⑨ 只 grep 了 IdeasPage 里有 `ideasDismiss(`，**没读
  * preload**，所以全绿、真机红。本闸把「preload 这一环」钉死：纯 node 读源码，
- * 不 import electron、不碰 DOM。
+ * 不 import electron、不碰 DOM。灵感页删除后，页面那一条子断言改成断言页面文件
+ * 确实不存在（不静默读一个已删文件）。
  *
  * 断言都是**切片**而不是全文 grep：只在 `ideasDismiss:` 这个键的函数体里判 channel /
  * 参数形态，避免「别处碰巧也有 ideas:dismiss」造成的假绿。
@@ -34,7 +35,7 @@
  *   - 把 `'ideas:dismiss'` 写错（如 `'ideas:dismissCard'`）→ ② 红。
  *   改完必须还原，`sha256sum` 与改前一致。
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -125,17 +126,12 @@ check(
     envdts.indexOf('ideasDismiss:') - envdts.indexOf('ideasCards:') < 400,
 )
 
-// ⑥ 页面侧合同：仍然传字符串，不传 `{ id }`（本门只读 IdeasPage，不改它）
-const page = read('../renderer/src/ideas/IdeasPage.tsx')
-check('⑥ IdeasPage 仍按字符串调 ideasDismiss(id)', /ideasDismiss\(\s*id\s*\)/.test(page), page.match(/.{0,80}ideasDismiss.{0,80}/)?.[0])
+// ⑥ The Ideas renderer page was removed (UI correction). The preload+main channel is
+// KEPT so stored idea data stays readable and old packs don't break; what must hold
+// now is that the deleted surface leaves no dangling reader behind.
 check(
-  '⑥ IdeasPage 没有把包对象的责任揽到自己身上（不出现 ideasDismiss({ id })）',
-  !/ideasDismiss\(\s*\{/.test(page),
-)
-// §3：老包没这个键时仍要回滚而不是抛 ⇒ 兜底判断必须留着
-check(
-  '⑥ IdeasPage 保留 `typeof api?.ideasDismiss === "function"` 兜底（老包不炸）',
-  /typeof\s+api\?\.ideasDismiss\s*===\s*['"]function['"]/.test(page),
+  '⑥ IdeasPage is gone (the deleted surface is not silently re-read)',
+  !existsSync(join(here, '../renderer/src/ideas/IdeasPage.tsx')),
 )
 
 // ⑦ main 侧通道存在（只读，防「preload 接了个没人听的 channel」）

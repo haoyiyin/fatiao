@@ -1,6 +1,8 @@
 // why: issue #212 — the collapsed rail and the expanded list must both order
-//      主 chat → 动态 → 灵感 → 资源库 → 插件 → 技能. They drifted once already
+//      主 chat → 动态 → 资源库 → 插件 → 技能. They drifted once already
 //      (library sat after skills in both), so pin the source order in both blocks.
+//      The Ideas row is GONE (UI correction): the expected list no longer carries
+//      nav.ideas, and its absence is asserted below so it cannot quietly return.
 // run: node --import tsx apps/desktop/src/renderer/src/layout/navOrder.selfcheck.mjs
 //      FATIAO_NAV_MUT=expanded-swap  ... (must exit 1)
 //      FATIAO_NAV_MUT=collapsed-swap ... (must exit 1)
@@ -10,7 +12,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), 'LeftSidebar.tsx')
-const EXPECTED = ['nav.mainChat', 'nav.activity', 'nav.ideas', 'nav.library', 'nav.plugins', 'nav.skills']
+const EXPECTED = ['nav.mainChat', 'nav.activity', 'nav.library', 'nav.plugins', 'nav.skills']
 
 const KEY_RE = /t\(locale, '(nav\.[a-zA-Z]+)'\)/g
 
@@ -78,8 +80,13 @@ check('expanded list order', () => {
 check('collapsed rail order', () => {
   assert.deepEqual(navKeys(collapsedText).order, EXPECTED)
 })
-check('both renderings carry the same six entries', () => {
+check('both renderings carry the same five entries', () => {
   assert.deepEqual(navKeys(collapsedText).order, navKeys(expandedText).order)
+})
+check('the removed Ideas row is absent from BOTH renderings (no nav.ideas, no ideas route)', () => {
+  assert.ok(!navKeys(expandedText).order.includes('nav.ideas'), 'expanded list still has nav.ideas')
+  assert.ok(!navKeys(collapsedText).order.includes('nav.ideas'), 'collapsed rail still has nav.ideas')
+  assert.ok(!/onMainViewChange\('ideas'\)/.test(raw), 'LeftSidebar still routes to ideas')
 })
 
 console.log(`\n${pass} passed, ${fail} failed`)

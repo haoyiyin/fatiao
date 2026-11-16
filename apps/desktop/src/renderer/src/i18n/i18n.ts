@@ -379,32 +379,6 @@ export type MessageKey =
   | 'plugins.pin.settingsTab'
   | 'plugins.pin.at'
   | 'plugins.pin.saveError'
-  | 'plugins.mcp.section'
-  | 'plugins.mcp.hint'
-  | 'plugins.mcp.add'
-  | 'plugins.mcp.edit'
-  | 'plugins.mcp.empty'
-  | 'plugins.mcp.tools'
-  | 'plugins.mcp.enable'
-  | 'plugins.mcp.reload'
-  | 'plugins.mcp.loadFailed'
-  | 'plugins.mcp.loadFailedHint'
-  | 'plugins.mcp.saved'
-  | 'plugins.mcp.saveError'
-  | 'plugins.mcp.name'
-  | 'plugins.mcp.transport'
-  | 'plugins.mcp.command'
-  | 'plugins.mcp.args'
-  | 'plugins.mcp.argsInvalid'
-  | 'plugins.mcp.cwd'
-  | 'plugins.mcp.url'
-  | 'plugins.mcp.urlInvalid'
-  | 'plugins.mcp.nameRequired'
-  | 'plugins.mcp.commandRequired'
-  | 'plugins.mcp.consentTitle'
-  | 'plugins.mcp.consentBody'
-  | 'plugins.mcp.consentOk'
-  | 'plugins.mcp.deleteConfirm'
   | 'plugins.manifestInvalid'
   | 'plugins.uiError'
   | 'workshop.tab'
@@ -1008,35 +982,6 @@ const zh: Record<MessageKey, string> = {
   'plugins.pin.settingsTab': '设置页签',
   'plugins.pin.at': '输入框左侧',
   'plugins.pin.saveError': '保存失败',
-  'plugins.mcp.section': 'MCP 服务',
-  'plugins.mcp.hint':
-    '这些服务器会以工具的形式提供给助手。标记为启用的 stdio 服务器会在这台电脑上运行它自己的命令。',
-  'plugins.mcp.add': '添加服务器',
-  'plugins.mcp.edit': '编辑服务器',
-  'plugins.mcp.empty': '还没有 MCP 服务器',
-  'plugins.mcp.tools': '工具 {n} 个',
-  'plugins.mcp.enable': '启用服务器',
-  'plugins.mcp.reload': '重新加载',
-  'plugins.mcp.loadFailed': '无法读取 MCP 配置',
-  'plugins.mcp.loadFailedHint':
-    '为避免覆盖你磁盘上的配置文件，在成功读取之前这里不能保存。修好文件后点「重新加载」。',
-  'plugins.mcp.saved': 'MCP 服务器已保存',
-  'plugins.mcp.saveError': '保存 MCP 服务器失败',
-  'plugins.mcp.name': '名称',
-  'plugins.mcp.transport': '连接方式',
-  'plugins.mcp.command': '命令',
-  'plugins.mcp.args': '命令参数（JSON 数组）',
-  'plugins.mcp.argsInvalid': '参数必须是 JSON 字符串数组，例如 ["-y","some-package"]',
-  'plugins.mcp.cwd': '工作目录（可选）',
-  'plugins.mcp.url': '服务器地址',
-  'plugins.mcp.urlInvalid': '地址必须是 http 或 https 的完整 URL，且不能带用户名或密码',
-  'plugins.mcp.nameRequired': '请填写名称',
-  'plugins.mcp.commandRequired': '请填写要运行的命令',
-  'plugins.mcp.consentTitle': '这会在这台电脑上运行命令',
-  'plugins.mcp.consentBody':
-    '启用这个 stdio 服务器意味着 Fatiao 会用下面的命令启动一个本机进程，它可以读写你能访问的文件。只有在你信任这个来源时才继续。',
-  'plugins.mcp.consentOk': '运行并保存',
-  'plugins.mcp.deleteConfirm': '删除服务器「{name}」？',
   'workshop.tab': '市场',
   'workshop.installedTab': '已安装',
   'workshop.steamOffline': 'Steam 未运行，无法浏览市场',
@@ -1616,35 +1561,6 @@ const en: Record<MessageKey, string> = {
   'plugins.pin.settingsTab': 'Settings tab',
   'plugins.pin.at': 'Composer left',
   'plugins.pin.saveError': 'Save failed',
-  'plugins.mcp.section': 'MCP servers',
-  'plugins.mcp.hint':
-    'These servers are offered to the agent as tools. A stdio server marked enabled runs its own command on this computer.',
-  'plugins.mcp.add': 'Add server',
-  'plugins.mcp.edit': 'Edit server',
-  'plugins.mcp.empty': 'No MCP servers yet',
-  'plugins.mcp.tools': 'Tools: {n}',
-  'plugins.mcp.enable': 'Enable server',
-  'plugins.mcp.reload': 'Reload',
-  'plugins.mcp.loadFailed': 'Cannot read the MCP config',
-  'plugins.mcp.loadFailedHint':
-    'Nothing can be saved here until the file loads, so your config is never overwritten. Fix the file, then choose Reload.',
-  'plugins.mcp.saved': 'MCP servers saved',
-  'plugins.mcp.saveError': 'Failed to save MCP servers',
-  'plugins.mcp.name': 'Name',
-  'plugins.mcp.transport': 'Transport',
-  'plugins.mcp.command': 'Command',
-  'plugins.mcp.args': 'Command arguments (JSON array)',
-  'plugins.mcp.argsInvalid': 'Arguments must be a JSON array of strings, e.g. ["-y","some-package"]',
-  'plugins.mcp.cwd': 'Working directory (optional)',
-  'plugins.mcp.url': 'Server URL',
-  'plugins.mcp.urlInvalid': 'URL must be an absolute http or https URL with no username or password',
-  'plugins.mcp.nameRequired': 'Enter a name',
-  'plugins.mcp.commandRequired': 'Enter the command to run',
-  'plugins.mcp.consentTitle': 'This runs a command on this computer',
-  'plugins.mcp.consentBody':
-    'Enabling this stdio server makes Fatiao start a local process with the command below. It can read and write the files you can. Continue only if you trust this source.',
-  'plugins.mcp.consentOk': 'Run and save',
-  'plugins.mcp.deleteConfirm': 'Delete the server "{name}"?',
   'workshop.tab': 'Market',
   'workshop.installedTab': 'Installed',
   'workshop.steamOffline': 'Steam is not running',

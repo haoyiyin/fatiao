@@ -226,21 +226,24 @@ const navRowTags = navRegion
 const rowTag = openingTag(sidebarSrc, 'className={`ft-session-item')
 const deleteTag = openingTag(sidebarSrc, 'className="ft-session-delete"')
 
-check('5 six nav rows are in the expanded list (main chat, activity, ideas, library, plugins, skills)', () => navRowTags.length === 6, `found ${navRowTags.length}`)
+check('5 five nav rows are in the expanded list (main chat, activity, library, plugins, skills)', () => navRowTags.length === 5, `found ${navRowTags.length}`)
+
+check('5 no Ideas row remains in the expanded nav region (UI correction)', () =>
+  !/nav\.ideas/.test(navRegion) && !/onMainViewChange\('ideas'\)/.test(navRegion))
 
 check('5 every nav row declares role="button" + tabIndex={0}', () =>
-  navRowTags.length === 6 &&
+  navRowTags.length === 5 &&
   navRowTags.every((t) => t.includes('role="button"') && t.includes('tabIndex={0}')),
   navRowTags.filter((t) => !t.includes('role="button"')).length + ' missing role / ' +
     navRowTags.filter((t) => !t.includes('tabIndex={0}')).length + ' missing tabIndex')
 
 check('5 every nav row is aria-current from the helper (only the active one gets it)', () =>
-  navRowTags.length === 6 && navRowTags.every((t) => /aria-current=\{sidebarAriaCurrent\([^)]*\)\}/.test(t)) &&
+  navRowTags.length === 5 && navRowTags.every((t) => /aria-current=\{sidebarAriaCurrent\([^)]*\)\}/.test(t)) &&
   !/aria-current="true"/.test(navRegion),
   navRowTags.filter((t) => !/aria-current=\{sidebarAriaCurrent\(/.test(t)).length + ' without helper')
 
 check('5 every nav row keeps onClick AND maps keys through the shared handler', () =>
-  navRowTags.length === 6 &&
+  navRowTags.length === 5 &&
   navRowTags.every((t) => t.includes('onClick') && t.includes('onKeyDown={sidebarRowKeyDown}')),
   navRowTags.filter((t) => !t.includes('onKeyDown={sidebarRowKeyDown}')).length + ' without key handler')
 

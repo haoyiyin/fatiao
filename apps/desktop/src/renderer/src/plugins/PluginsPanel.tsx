@@ -10,7 +10,6 @@ import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import PluginConfigPage from './PluginConfigPage'
-import McpServersSection from './McpServersSection'
 import WorkshopList from '../skills/WorkshopList'
 import WorkshopUploadButton from '../skills/WorkshopUploadButton'
 import { ListSearch, ListPager, useListQuery } from '../skills/ListControls'
@@ -21,7 +20,7 @@ import { runUninstall, type UninstallResult } from './pluginPane'
 
 const { Text } = Typography
 
-type PluginsTab = 'installed' | 'workshop' | 'mcp'
+type PluginsTab = 'installed' | 'workshop'
 
 interface PluginRow {
   pluginId: string
@@ -207,10 +206,6 @@ export default function PluginsPanel({
           options={[
             { label: t(locale, 'plugins.title'), value: 'installed' },
             { label: t(locale, 'workshop.tab'), value: 'workshop' },
-            // MCP servers live here rather than in a new sidebar entry: they are
-            // one more kind of "thing the agent can use", and the sidebar is
-            // already the longest surface in the app.
-            { label: t(locale, 'plugins.mcp.section'), value: 'mcp' },
           ]}
         />
         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -221,7 +216,7 @@ export default function PluginsPanel({
               onUploaded={() => setWorkshopRefreshKey((k) => k + 1)}
               onNeedAgreement={(url) => setWorkshopAgreement({ needed: true, url })}
             />
-          ) : activeTab === 'mcp' ? null : (
+          ) : (
             <Button
               type="text"
               size="small"
@@ -235,9 +230,7 @@ export default function PluginsPanel({
       </div>
 
       <div className="ft-skills-body">
-        {activeTab === 'mcp' ? (
-          <McpServersSection locale={locale} />
-        ) : activeTab === 'workshop' ? (
+        {activeTab === 'workshop' ? (
           <WorkshopList
             kind="plugin"
             refreshKey={workshopRefreshKey}
