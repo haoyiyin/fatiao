@@ -36,6 +36,8 @@ node apps/desktop/resources/plugins/cf-publish/scripts/fetch-cloudflared.mjs
   本包已不在 `REQUIRED` 里，载荷只存在于工作树、随 workshop item 分发。所以「完全没有 `bin/`」是合法工作树，
   `backend.selfcheck.mjs` 只打印上面那条命令；但「只装了一半」会红 —— 那是 fetch 中途失败，运行时会按平台随机坏。
 - 运行时解析顺序：**`CLOUDFLARED_PATH` → 本平台内置 → PATH 上的 `cloudflared`**；都没有就报错并给安装指引。
+  `CLOUDFLARED_PATH` 一旦设了就以它为准：指向的文件不存在（或不是普通文件）会立刻报错，
+  **不会**偷偷回退到内置或 PATH 上的另一个 `cloudflared`——否则同一个工作树会因为 `bin/` 有没有 staged 而跑不同的二进制。
 - 升级内置版本：重跑同一个 fetch 脚本（抓 Cloudflare latest release，mac 两个平台从 `.tgz` 解出）。
 
 ## 内部结构（MCP）
