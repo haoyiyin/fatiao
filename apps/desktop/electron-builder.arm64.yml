@@ -53,6 +53,9 @@ files:
   # bug this change removes. Nothing else imports the package at runtime: officeEngine.ts is the
   # only consumer and it now loads the staged path.
   - '!node_modules/@deepseek-ai/libreoffice-kit/**'
+  # Hoisted workspace conflict deps use repo-root-relative node_modules/node_modules paths.
+  # Exclude only the kit's koffi package and its @koromix optional packages; keep host root koffi.
+  - '!node_modules/node_modules/{koffi{,/**},node_modules/@koromix/koffi-*/**}'
   # onnxruntime-node / onnxruntime-common / tokenizers are native runner packages no host code
   # imports; electron-builder would otherwise fold the *whole* packages — ALL platforms and the
   # ~250 MB of other-arch natives — into app.asar, a copy a native dlopen cannot use anyway.
