@@ -115,7 +115,10 @@ asarUnpack:
   # the launcher and the host). See the files: exclusion above and stage-office-engine.mjs.
   - "**/*.node"
   - "**/*.dylib"
-  - "**/koffi/**"
+  # koffi is a direct dependency of this app, so it lives at the app-root node_modules. Keep this
+  # glob root-anchored: a free-floating koffi match ALSO hits the copy nested under the office kit
+  # and would unpack the staged engine payload a second time under app.asar.unpacked/node_modules/.
+  - "node_modules/koffi/**"
   - "**/out/main/**"
   - "**/node_modules/@earendil-works/**"
   - "**/node_modules/better-sqlite3/**"
