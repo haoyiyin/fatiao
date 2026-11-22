@@ -68,7 +68,23 @@ export default defineConfig(() => ({
         },
         output: {
           entryFileNames: '[name].js',
-          chunkFileNames: 'chunks/[name]-[hash].js',
+          // Main chunks MUST stay FLAT next to the entries (Rollup's default), never in a
+          // `chunks/` subdirectory. Two packaged-only failure modes come from the subdir:
+          //   1. every emitted chunk reference (`require("./chunks/<name>-<hash>.js")`) carries
+          //      an extra directory segment. Any stage that re-roots or joins that specifier
+          //      against a base (packager copy/extract steps, URL/base joins) turns it into a
+          //      filesystem-root path — Windows then reports "Cannot find module '/chunks/...'"
+          //      while the require stack points at <resources>/app.asar/out/main/index.js, and the
+          //      app dies before the UI.
+          //      With flat chunks the reference is a plain sibling (`require("./<name>-<hash>.js")`)
+          //      so there is no segment left to re-root.
+          //   2. `out/main/**` is asarUnpacked, so a chunk file executes with its own `__dirname`.
+          //      In `out/main/chunks` that is one level deeper than `out/main`, which forces
+          //      `__dirname` + '..' guessing in every module that locates a sibling payload
+          //      (spawnSandboxedWorker, workshop/steamHelper/resolveHelperPaths, …). Flat chunks
+          //      make `__dirname` identical (= out/main) for entries and chunks.
+          // Locked by scripts/mainChunkRefs.selfcheck.mjs — do not re-nest.
+          chunkFileNames: '[name]-[hash].js',
         }
       }
     }

@@ -1,5 +1,11 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { randomUUID } from 'crypto'
+// Static import, NOT a runtime require(): the worker is its own bundle
+// (electron.vite.worker.config.ts, noExternal), so a source-relative
+// `require('../agentDiag')` survives into out/main/agentWorker.js as a dangling
+// reference and breaks packaged boot. appendDiag is stateless + fail-open, so
+// inlining it into the worker bundle is behavior-preserving.
+import { appendDiag } from '../agentDiag'
 
 type DefineTool = typeof import("@earendil-works/pi-coding-agent")["defineTool"];
 
@@ -93,7 +99,7 @@ export class PendingToolBridge {
     try {
       const dr0 = process.env['FATIAO_DATA_ROOT'] ?? ''
       const diag = { phase: 'sandbox.bridge_call', callId: callId.slice(0, 8), tool: name, bridgeId: this.bridgeId } as Record<string, unknown>
-      if (dr0) { const { appendDiag: ad } = require('../agentDiag') as typeof import('../agentDiag'); ad(dr0, diag) }
+      if (dr0) { appendDiag(dr0, diag) }
       else { try { process.stderr.write(`[diag sandbox.bridge_call] ${JSON.stringify(diag)}\n`) } catch {} }
     } catch {}
     // Also send bridgeId inside the wire message by re-sending with bridgeId if host supports it
@@ -124,8 +130,7 @@ export class PendingToolBridge {
         try {
           const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
           if (dr) {
-            const { appendDiag: ad } = require('../agentDiag') as typeof import('../agentDiag')
-            ad(dr, { phase: 'sandbox.tool_timeout', event: 'tool_timeout', callId: callId.slice(0, 8), elapsedMs, timeoutMs })
+            appendDiag(dr, { phase: 'sandbox.tool_timeout', event: 'tool_timeout', callId: callId.slice(0, 8), elapsedMs, timeoutMs })
           }
         } catch { /* fail-open */ }
         if (isToolCancelEnabled()) {
@@ -177,7 +182,7 @@ export class PendingToolBridge {
       try {
         const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
         const diag = { phase: 'sandbox.bridge_mismatch', callId: callId.slice(0, 8), expectedBridgeId, currentBridgeId: this.bridgeId, ok: result.ok } as Record<string, unknown>
-        if (dr) { const { appendDiag: ad } = require('../agentDiag') as typeof import('../agentDiag'); ad(dr, diag) }
+        if (dr) { appendDiag(dr, diag) }
         else { try { process.stderr.write(`[diag sandbox.bridge_mismatch] ${JSON.stringify(diag)}\n`) } catch {} }
       } catch {}
     }
@@ -205,7 +210,7 @@ export class PendingToolBridge {
         elapsedMs: 0,
         ok: result.ok,
       } as Record<string, unknown>
-      if (dr) { const { appendDiag: ad } = require('../agentDiag') as typeof import('../agentDiag'); ad(dr, diag2) }
+      if (dr) { appendDiag(dr, diag2) }
       else { try { process.stderr.write(`[diag sandbox.late_tool_result] ${JSON.stringify(diag2)}\n`) } catch {} }
     } catch {
       /* diag must not throw */
