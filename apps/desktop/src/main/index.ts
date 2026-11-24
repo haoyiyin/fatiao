@@ -354,6 +354,20 @@ installVcRuntimePath(vcRuntimeDirs({ dirname: __dirname, resourcesPath: process.
 // the test-only bypass (owned by steamLaunchGate) are no-ops.
 let gotLock = false
 
+// ── `fatiao://` callback state — DECLARED BEFORE THE LAUNCH SEQUENCE ─────────
+//
+// These two bindings are the state `consumeDesktopAuthArgv` parks a cold-start deep
+// link in. The launch sequence below calls `registerDesktopAuthProtocol()` at module
+// top level (it must run before the Steam gate's `await`, or macOS loses the open-url),
+// and that call immediately consumes `process.argv`. Function declarations hoist, `let`
+// does NOT: with these declared further down the file (next to the route docs) a Windows
+// cold start launched AS the deep link died at boot with
+//   ReferenceError: Cannot access 'desktopAuthReady' before initialization
+// and the browser sign-in sat at "Waiting for your browser…" forever. Declaration order
+// is load-bearing here — `desktopAuth.selfcheck.mjs` ⑧ asserts it.
+let desktopAuthReady = false
+let pendingDesktopAuthUrl: string | undefined
+
 // ── P0-B5 · packaged E2E entry hook ─────────────────────────────────────────
 //
 // WHY THIS EXISTS
@@ -660,10 +674,9 @@ function createWindow({ bounds, maximized, dataRoot }: CreateWindowOptions): voi
 // Three delivery routes, one consumer: macOS `open-url`, a second instance's argv
 // (Windows/Linux), and the cold-start argv of a launch that WAS the deep link.
 // Every route goes through `consumeDesktopAuthArgv`/`completeDesktopSignIn`, which
-// parse strictly (fatiaoai/desktopAuth.ts) and spend the code once.
-let desktopAuthReady = false
-let pendingDesktopAuthUrl: string | undefined
-
+// parse strictly (fatiaoai/desktopAuth.ts) and spend the code once. The state they
+// share is declared near the top of this file (before the launch sequence) — see the
+// TDZ note there.
 function desktopAuthUrlFromArgv(argv: readonly string[] | undefined): string | undefined {
   for (const arg of argv ?? []) {
     if (typeof arg !== 'string' || !arg.startsWith(`${DESKTOP_AUTH_SCHEME}:`)) continue

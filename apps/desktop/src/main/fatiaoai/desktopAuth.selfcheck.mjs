@@ -212,6 +212,67 @@ const START = () => addDesktopAuthChallenge(buildDesktopAuthStartUrl(BASE), CHAL
   check('⑦ the account client forwards the verifier only inside the exchange body', /codeVerifier \? \{ code, codeVerifier \} : \{ code \}/.test(account))
 }
 
+// ── ⑧ source gate: callback state is INITIALIZED before the boot call (TDZ) ──
+// index.ts imports electron, so it cannot be executed here — the property that broke
+// Windows cold start is *order of evaluation*, and order is readable from the source:
+// the launch sequence calls `registerDesktopAuthProtocol()` at module top level (it must
+// run before the Steam gate's await), that call synchronously consumes `process.argv`, and
+// `consumeDesktopAuthArgv` reads `desktopAuthReady`. Function declarations hoist, `let`
+// does not — so with the two `let`s declared BELOW that call, a cold start launched as the
+// deep link threw `ReferenceError: Cannot access 'desktopAuthReady' before initialization`
+// and the browser sign-in never left "Waiting for your browser…".
+//
+// Negative control: move the `let desktopAuthReady = false` /
+// `let pendingDesktopAuthUrl: string | undefined` pair back down next to the route docs
+// (below the launch sequence) ⇒ ⑧ goes red, the rest of this file stays green.
+{
+  const src = readFileSync(new URL('../index.ts', import.meta.url), 'utf8')
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  const at = (re) => code.search(re)
+
+  const callSite = at(/^[ \t]*registerDesktopAuthProtocol\(\)[ \t]*$/m)
+  const declaration = at(/^let desktopAuthReady = false$/m)
+  const pendingDeclaration = at(/^let pendingDesktopAuthUrl(: string \| undefined)?$/m)
+  const readyAt = at(/^[ \t]*app\.whenReady\(\)/m)
+
+  check('⑧ the boot call and both declarations are present', callSite >= 0 && declaration >= 0 && pendingDeclaration >= 0, JSON.stringify({ callSite, declaration, pendingDeclaration }))
+  check(
+    '⑧ `desktopAuthReady` is initialized BEFORE the boot call consumes argv',
+    declaration >= 0 && callSite >= 0 && declaration < callSite,
+    `declared@${declaration} bootCall@${callSite}`,
+  )
+  check(
+    '⑧ the parked callback URL is initialized BEFORE the boot call',
+    pendingDeclaration >= 0 && callSite >= 0 && pendingDeclaration < callSite,
+    `declared@${pendingDeclaration} bootCall@${callSite}`,
+  )
+  check(
+    '⑧ the boot call still runs at module top level, before whenReady',
+    callSite >= 0 && readyAt >= 0 && callSite < readyAt,
+    `bootCall@${callSite} whenReady@${readyAt}`,
+  )
+  // A second `let` of the same name (a shadow / a leftover old pair) would defeat the order
+  // check above while the runtime keeps throwing — so the binding must be declared exactly once.
+  check('⑧ `desktopAuthReady` is declared exactly once', (code.match(/\blet desktopAuthReady\b/g) ?? []).length === 1)
+  check('⑧ the parked URL is declared exactly once', (code.match(/\blet pendingDesktopAuthUrl\b/g) ?? []).length === 1)
+
+  // The three delivery routes and the strict consumer must survive the move.
+  const fnStart = at(/^function registerDesktopAuthProtocol\(\)/m)
+  const body = fnStart >= 0 ? code.slice(fnStart, code.indexOf('\nfunction bootstrap()', fnStart)) : ''
+  check('⑧ registration still happens before whenReady (early listener)', fnStart >= 0 && fnStart < readyAt)
+  check('⑧ the cold-start argv route is still consumed at registration time', /consumeDesktopAuthArgv\(process\.argv\)/.test(body))
+  check('⑧ the macOS open-url route is still subscribed', /app\.on\('open-url'/.test(body) && /consumeDesktopAuthArgv\(\[url\]\)/.test(body))
+  check('⑧ the second-instance route is still consumed', /app\.on\('second-instance'[\s\S]{0,400}consumeDesktopAuthArgv\(argv\)/.test(code))
+  check(
+    '⑧ an early callback is still parked, not dropped',
+    /if \(!desktopAuthReady\) \{[\s\S]{0,120}pendingDesktopAuthUrl = url/.test(code),
+  )
+  check(
+    '⑧ the parked URL is flushed only after `ready` is set',
+    /function flushPendingDesktopAuthUrl\(\): void \{[\s\S]{0,160}desktopAuthReady = true[\s\S]{0,200}consumeDesktopAuthArgv\(\[url\]\)/.test(code),
+  )
+}
+
 console.log(`\n${checks - failed}/${checks} checks passed`)
 if (failed > 0) process.exit(1)
 assert.ok(true)
