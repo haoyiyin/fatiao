@@ -33,13 +33,20 @@
  *  12  a blank name is a FIELD error: the Name input is highlighted, the form
  *      says `settings.model.nameRequired`, no toast carries `name: Required`
  *      (QA-1027 L4). The host's `E_NAME_REQUIRED` code takes the same path.
+ *  13  the FatiaoAI account entry is WITHHELD from this page (§1b rendered face,
+ *      §11 source face): no import, no `<FatiaoAccountButton />` mount, no
+ *      `data-ft-account-*` node — while `FatiaoAccountButton.tsx` stays on disk
+ *      (hidden ≠ deleted) and its own behaviour is still pinned in §12/§12b.
+ *      Restoring the import or the JSX mount turns 13 red.
  *
  * Reverse controls (run by the lane, recorded in the report): turning the dashed
  * card into an antd `Button` reds 1 and 11 by name; dropping the `== null` guard
- * in the probe fill reds 4; returning the name unstripped reds 2 and 7.
+ * in the probe fill reds 4; returning the name unstripped reds 2 and 7; putting
+ * `import { FatiaoAccountButton } ...` or `<FatiaoAccountButton />` back in the
+ * page reds 13 (§1b + §11, by name).
  */
 import { registerHooks } from 'node:module'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -349,23 +356,27 @@ check('the subtitle carries no docs link (user decision 2026-10-27)',
   byType(tree, 'a').length === 0, JSON.stringify(byType(tree, 'a').map((n) => n.props.href)))
 check('empty state says there are no models', texts(tree).includes(T('settings.model.empty')))
 check('list was requested from the host', callsOf('list').length === 1)
-// ── 1b. the FatiaoAI sign-in control sits beside the add button ─────────────
-const SIGN_IN_LABEL = T('settings.account.signInFatiao')
-check('the sign-in label is the product copy', SIGN_IN_LABEL === 'Sign in to FatiaoAI', SIGN_IN_LABEL)
-check(
-  'the header renders the FatiaoAI sign-in control',
-  elements(tree).some((n) => n.type === FatiaoAccountButton),
-  JSON.stringify(texts(tree)),
-)
-check(
-  'sign-in sits immediately before the add button',
-  (() => {
-    const els = elements(tree)
-    const at = els.findIndex((n) => n.type === FatiaoAccountButton)
-    const add = els.findIndex((n) => n.props['data-ft-model-add'] !== undefined)
-    return at >= 0 && add > at && add - at <= 4
-  })(),
-)
+// ── 1b. the FatiaoAI account entry is WITHHELD from this page ────────────────
+// The account feature (main-side account/PKCE/gateway, preload's
+// `window.api.fatiaoaiAccount`, and `FatiaoAccountButton.tsx` itself) is merged
+// in main, but the sign-in control must not reach the Models page before the
+// release gate opens. This block is that gate: restoring the import, restoring
+// the `<FatiaoAccountButton />` mount, or mounting ANY `data-ft-account-*`
+// control turns it red (reverse controls are run by the lane and recorded in the
+// report). `FatiaoAccountButton.tsx` must stay on disk — hidden, never deleted.
+console.log('\n[1b] the FatiaoAI account entry is hidden')
+check('the page tree renders no FatiaoAccountButton',
+  !elements(tree).some((n) => n.type === FatiaoAccountButton),
+  JSON.stringify(elements(tree).filter((n) => n.type === FatiaoAccountButton).length))
+check('no FatiaoAI account control is mounted on the page',
+  !elements(tree).some((n) => Object.keys(n.props || {}).some((k) => /^data-ft-account-/.test(k))),
+  JSON.stringify(elements(tree).map((n) => Object.keys(n.props || {})).filter((ks) => ks.some((k) => k.startsWith('data-ft-account')))))
+check('the header still carries exactly one control: the add button',
+  elements(tree).filter((n) => n.props && n.props['data-ft-model-add'] !== undefined).length === 1 &&
+    byType(tree, 'button').length === 1,
+  JSON.stringify(byType(tree, 'button').map((n) => Object.keys(n.props))))
+check('the hidden account control still exists on disk (hidden ≠ deleted)',
+  existsSync(`${HERE}FatiaoAccountButton.tsx`))
 check('no password field was reintroduced', byType(tree, 'input-password').length === 0)
 
 // ── 2. two rows ⇒ two cards + dashed card, full card正文 ────────────────────
@@ -682,11 +693,27 @@ check('the list is a single column, not a card grid', !/gridTemplateColumns/.tes
 check('every row ends with the enabled switch', /<Switch[\s\S]{0,400}handleToggle/.test(src))
 check('the row summary is the limitsSummary key', src.includes("t(locale, 'settings.model.limitsSummary'"))
 check('no second defaults source: the host owns them', src.includes('modelAuthDefaultLimits'))
+// The hidden-entry gate, source face: the import and the JSX mount are what a
+// re-release would add back, so both are pinned here as well as in §1b. The page's
+// own restore note names the component in a comment, and prose is not a mount —
+// the checks run against the source with comments stripped.
+const srcCode = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+check('the page source does not import FatiaoAccountButton',
+  !/^\s*import[^\n]*FatiaoAccountButton/m.test(srcCode),
+  (srcCode.match(/^\s*import[^\n]*FatiaoAccountButton.*$/m) || [''])[0])
+check('the page source mounts no <FatiaoAccountButton>',
+  !/<FatiaoAccountButton[\s/>]/.test(srcCode),
+  (srcCode.match(/<FatiaoAccountButton[^\n]*/) || [''])[0])
 // ── 12. the account button component itself ─────────────────────────────────
-// The page's function components are NOT invoked by the fake renderer (only the
-// page root is), so the control is mounted directly here — same runtime, same
-// stubs, so its hooks and `window.api` calls are the real ones.
+// The page no longer mounts this control (§1b), but the component and the preload
+// API stay in the tree, so its behaviour is still pinned HERE — the page's
+// function components are NOT invoked by the fake renderer (only the page root
+// is), and the control is mounted directly by calling it: same runtime, same
+// stubs, so its hooks and `window.api` calls are the real ones. Keeping these
+// assertions means the withheld entry cannot rot before the release gate opens.
 console.log('\n[12] FatiaoAI account button')
+const SIGN_IN_LABEL = T('settings.account.signInFatiao')
+check('the sign-in label is the product copy', SIGN_IN_LABEL === 'Sign in to FatiaoAI', SIGN_IN_LABEL)
 const renderAccount = () => {
   Runtime.begin()
   return walk(FatiaoAccountButton({}))
@@ -736,8 +763,9 @@ check('sign-out calls the host', callsOf('accountLogout').length === 1, JSON.str
 
 // ── 12b. the compact plan / tenant / quota summary ─────────────────────────
 // The old Settings card showed plan, tenant and quota as three labelled rows. That
-// card is gone (the account control lives beside `+` on this page), but the VALUES
-// are still required, so they come back as one muted line plus a tooltip.
+// card is gone, and the account control that replaced it is itself withheld from
+// the Models page for now (§1b); the VALUES are still required of the component,
+// so they are pinned as one muted line plus a tooltip.
 accountStatusResult = {
   ok: true,
   value: {

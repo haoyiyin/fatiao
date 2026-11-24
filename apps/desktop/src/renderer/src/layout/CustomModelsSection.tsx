@@ -19,7 +19,6 @@ import { App, Button, Input, InputNumber, Popconfirm, Segmented, Switch } from '
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { useSettings } from '../state/SettingsContext'
-import { FatiaoAccountButton } from './FatiaoAccountButton'
 
 type CustomModelRow = {
   id: string
@@ -464,8 +463,12 @@ export function CustomModelsSection(): JSX.Element {
 
   return (
     <div>
-      {/* 页头：标题 + 一行说明，右侧「登录 FatiaoAI」+「+ 添加模型」。
-          账号入口只在这里（用户定）：账号的唯一用途是花套餐额度跑 Fatiao-AI 模型。 */}
+      {/* 页头：标题 + 一行说明，右侧只有「+ 添加模型」。
+          「登录 FatiaoAI」入口**暂时收起**（未发布）：账号能力一件没删——main 侧账号 / PKCE /
+          gateway、preload 的 `window.api.fatiaoaiAccount`、以及 `FatiaoAccountButton.tsx`
+          组件本身都还在，只是不摆到模型页上。恢复入口 = 本文件重新 import 并挂载该组件，
+          同时把 `customModelsSection.selfcheck.mjs` §1b / §11 的反向断言翻回来（preload 侧
+          `fatiaoaiAccount.selfcheck.mjs` 也有同向断言，需一并恢复）。 */}
       <div
         style={{
           display: 'flex',
@@ -484,7 +487,6 @@ export function CustomModelsSection(): JSX.Element {
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto' }}>
-          <FatiaoAccountButton />
           <Button
             style={{
               background: 'var(--ft-bg-active)',

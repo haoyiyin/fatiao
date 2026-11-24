@@ -149,7 +149,8 @@ function sliceKey(src, key) {
   }
   check('② env.d.ts declares no password-taking login', !/accountLogin/.test(env))
 
-  // The Models-page control is the ONLY account affordance left.
+  // The account component remains available for a later release, but its Models-page
+  // entry is withheld in this release. Keep its private contract checked here.
   const button = read('src', 'renderer', 'src', 'layout', 'FatiaoAccountButton.tsx')
   // The button is the only consumer left; `accountRefresh` has no UI caller on
   // purpose (main refreshes on demand for the gateway) — it must exist on the
@@ -165,13 +166,8 @@ function sliceKey(src, key) {
   check('② account button carries a stable test/aria hook', /data-ft-account-signin="1"/.test(button) && /aria-label=\{t\(locale, 'settings\.account\.signInFatiao'\)\}/.test(button))
 
   const section = read('src', 'renderer', 'src', 'layout', 'CustomModelsSection.tsx')
-  check('② Models header renders the account button beside "+"', /<FatiaoAccountButton \/>/.test(section))
+  check('② Models header hides the unreleased account button', !/<FatiaoAccountButton[\s/>]/.test(section))
   check('② the "+" button still lives in the same header row', /data-ft-model-add="1"/.test(section))
-  check(
-    '② account button is declared before the add button in that row',
-    section.indexOf('<FatiaoAccountButton />') > 0 &&
-      section.indexOf('<FatiaoAccountButton />') < section.indexOf('data-ft-model-add="1"'),
-  )
 
   const panel = read('src', 'renderer', 'src', 'layout', 'SettingsPanel.tsx')
   check('② settings General tab no longer renders an account card', !/FatiaoAccountSection/.test(panel))
