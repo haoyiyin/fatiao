@@ -31,13 +31,13 @@ import {
   describeFetchFailure,
   normalizePackLocale,
   packCopyText,
-  register,
+  executeFetch,
   requestHost,
   resolvePackLocale,
 } from './backend.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const backendSource = readFileSync(join(here, 'backend.js'), 'utf8')
+const webCoreSource = readFileSync(join(here, 'webCore.mjs'), 'utf8')
 const locales = JSON.parse(readFileSync(join(here, 'locales.json'), 'utf-8'))
 
 let checks = 0
@@ -173,11 +173,11 @@ function undiciFailure(code = 'ECONNREFUSED') {
 // ── 5. every network catch in the pack goes through the formatter ──────────
 {
   const body = (startMarker, endMarker) => {
-    const start = backendSource.indexOf(startMarker)
-    assert.ok(start >= 0, `backend.js must still contain ${startMarker}`)
-    const end = backendSource.indexOf(endMarker, start)
+    const start = webCoreSource.indexOf(startMarker)
+    assert.ok(start >= 0, `webCore.mjs must still contain ${startMarker}`)
+    const end = webCoreSource.indexOf(endMarker, start)
     assert.ok(end > start, `could not delimit ${startMarker}`)
-    return backendSource.slice(start, end)
+    return webCoreSource.slice(start, end)
   }
 
   const redirects = body('async function fetchWithRedirects(', 'function backoffMs(')
@@ -189,21 +189,16 @@ function undiciFailure(code = 'ECONNREFUSED') {
   check(!retry.includes("message: 'Fetch failed'"), 'the bare `Fetch failed` fallback is gone')
 
   const fetchHtmlFn = body('async function fetchHtml(', 'function parseEngineHtml(')
-  check(fetchHtmlFn.includes('throw describeFetchFailure(err, url, { kind })'), 'the search engine fetchHtml catch is formatted as well')
+  check(fetchHtmlFn.includes('throw describeFetchFailure(err, url, { kind: timedOut ? \'timeout\' : \'network\' })'), 'the search engine fetchHtml catch is formatted as well')
   check(!/const msg = err instanceof Error \? err\.message/.test(fetchHtmlFn), 'fetchHtml no longer passes err.message through')
 
-  const webFetch = body('const webFetchFn = async (args) => {', '// ── web.search tool')
-  check(webFetch.includes('...describeFetchFailure(err, safe.url.href, { kind: \'network\' })'), 'the web.fetch catch-all is formatted')
-  check(/if \(err && typeof err === 'object' && 'fatiaoCode' in err\)/.test(webFetch), 'a coded error from a lower layer still passes through untouched')
+  const executeFetchFn = body('export async function executeFetch(', 'export const SEARCH_ENGINE_ORIGINS')
+  check(executeFetchFn.includes('return { ok: false, ...describeFetchFailure(err, safe.url.href, { kind: \'network\' }) }'), 'executeFetch catch-all is formatted')
+  check(executeFetchFn.includes("if (err && typeof err === 'object' && 'fatiaoCode' in err)"), 'a coded error from a lower layer still passes through untouched')
 }
 
-// ── 6. end to end: the registered web.fetch handler on a dead connection ───
+// ── 6. end to end: the real fetch executor on a dead connection ─────────────
 {
-  const tools = new Map()
-  register({ require: () => { throw new Error('host require not expected in this fixture') }, registerTool: (name, fn) => tools.set(name, fn) })
-  const webFetch = tools.get('web.fetch')
-  check(typeof webFetch === 'function', 'register() still exposes web.fetch')
-
   const savedFetch = globalThis.fetch
   const savedLocale = process.env.FATIAO_UI_LOCALE
   const savedRoot = process.env.FATIAO_DATA_ROOT
@@ -217,7 +212,10 @@ function undiciFailure(code = 'ECONNREFUSED') {
       calls++
       throw undiciFailure('ECONNREFUSED')
     }
-    const result = await webFetch({ url: 'https://1.1.1.1/', timeoutMs: 1000 })
+    const result = await executeFetch(
+      { url: 'https://1.1.1.1/', timeoutMs: 1000 },
+      { allowLoopback: true },
+    )
     check(calls === 3, `the pack still retries a network failure 3 times (got ${calls})`)
     check(result.ok === false, 'the tool result is a failure envelope')
     check(result.fatiaoCode === 'E_FETCH_NETWORK', 'the failure envelope keeps E_FETCH_NETWORK')
