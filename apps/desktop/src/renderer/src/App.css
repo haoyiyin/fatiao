@@ -2516,6 +2516,79 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex-direction: column;
 }
 
+/* ── #254 desktop view (right sidebar) ── */
+/* Flat: hairline borders, 8px radius, zero shadows. Take Over = 2px edge + banner. */
+.ft-desktop-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.ft-desktop-view-toolbar {
+  border-bottom: 1px solid var(--ft-border, #e8e8e8);
+}
+.ft-desktop-view-badge {
+  border-radius: 999px;
+}
+.ft-desktop-view-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ft-text-secondary, #8c8c8c);
+  flex-shrink: 0;
+}
+.ft-desktop-view-dot-connecting,
+.ft-desktop-view-dot-takeover {
+  background: var(--ft-accent, #1677ff);
+}
+.ft-desktop-view-address {
+  border-radius: 8px;
+}
+.ft-desktop-view-surface {
+  border-radius: 8px;
+  margin: 0 8px;
+  outline: none;
+}
+.ft-desktop-view-surface:focus-visible {
+  outline: 2px solid var(--ft-accent, #1677ff);
+  outline-offset: 1px;
+}
+.ft-desktop-view-frame {
+  border-radius: 8px;
+  pointer-events: none;
+}
+.ft-desktop-view-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ft-text-secondary, rgba(0, 0, 0, 0.55));
+}
+.ft-desktop-view-empty .ft-desktop-view-empty-detail {
+  line-height: 1.5;
+}
+.ft-desktop-view-banner {
+  padding: 4px 8px;
+  margin: 0 8px 4px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  background: var(--ft-bg-hover, rgba(0, 0, 0, 0.04));
+  color: var(--ft-text, rgba(0, 0, 0, 0.88));
+  border: 1px solid var(--ft-accent, #1677ff);
+}
+.ft-desktop-view-hint {
+  padding: 4px 8px 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ft-text-secondary, rgba(0, 0, 0, 0.55));
+  flex-shrink: 0;
+}
+
 /* ── Output Panel Tab Bar ── */
 .ft-output-tab-bar {
   display: flex;

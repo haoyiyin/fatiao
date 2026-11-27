@@ -6,7 +6,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { Artifact } from '../types/session'
 import ArtifactEditorShell from './editors/ArtifactEditorShell'
-import BrowserPanel from './BrowserPanel'
+import DesktopViewPanel from './DesktopViewPanel'
 import WorkspacePanel, { workspaceRootBasename } from './WorkspacePanel'
 import { getFormatIcon } from './FormatGlyph'
 import { displayArtifactTitle } from './formats'
@@ -263,7 +263,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
         {activeWorkspaceRoot ? (
           <WorkspacePanel key={activeWorkspaceRoot} root={activeWorkspaceRoot} />
         ) : activeBrowserTabId ? (
-          <BrowserPanel key={activeBrowserTabId} tabId={activeBrowserTabId} />
+          <DesktopViewPanel key={activeBrowserTabId} source={`browser:${activeBrowserTabId}`} />
         ) : showingArtifact && activeArtifactTabId ? (
           <ArtifactEditorShell
             key={activeArtifactTabId}

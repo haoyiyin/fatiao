@@ -649,6 +649,39 @@ const api = {
     },
   },
 
+  // ── Desktop view (#254: right sidebar) ──
+  // Observe by default; `takeOver`/`handBack` move the control owner. Every push
+  // returns its own unsubscribe so a panel that unmounts mid-stream cannot leak.
+  desktopView: {
+    getState: (): Promise<unknown> => ipcRenderer.invoke('desktopView:getState'),
+    connect: (p?: { sessionId?: string; source?: string; fps?: number }): Promise<unknown> =>
+      ipcRenderer.invoke('desktopView:connect', p ?? {}),
+    disconnect: (p?: { sessionId?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('desktopView:disconnect', p ?? {}),
+    reconnect: (p?: { sessionId?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('desktopView:reconnect', p ?? {}),
+    takeOver: (): Promise<unknown> => ipcRenderer.invoke('desktopView:takeOver'),
+    handBack: (): Promise<unknown> => ipcRenderer.invoke('desktopView:handBack'),
+    sendInput: (event: Record<string, unknown>): Promise<unknown> =>
+      ipcRenderer.invoke('desktopView:sendInput', event),
+    navigate: (p: { url: string }): Promise<unknown> => ipcRenderer.invoke('desktopView:navigate', p),
+    browserGo: (p: { op: 'back' | 'forward' | 'reload' }): Promise<unknown> =>
+      ipcRenderer.invoke('desktopView:browserGo', p),
+    openBrowser: (p?: { url?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('desktopView:openBrowser', p ?? {}),
+    closeBrowser: (): Promise<unknown> => ipcRenderer.invoke('desktopView:closeBrowser'),
+    onState: (cb: (state: unknown) => void): (() => void) => {
+      const handler = (_e: unknown, state: unknown) => cb(state)
+      ipcRenderer.on('desktopView:state', handler)
+      return () => { ipcRenderer.removeListener('desktopView:state', handler) }
+    },
+    onFrame: (cb: (frame: unknown) => void): (() => void) => {
+      const handler = (_e: unknown, frame: unknown) => cb(frame)
+      ipcRenderer.on('desktopView:frame', handler)
+      return () => { ipcRenderer.removeListener('desktopView:frame', handler) }
+    },
+  },
+
   // ── Workspace (slides workbench) ──
   workspace: {
     probe: (p: { sessionId: string }): Promise<unknown> => ipcRenderer.invoke('workspace:probe', p),
@@ -763,13 +796,19 @@ const api = {
   },
 }
 
+/** #254: the desktop view lives under its own namespace, not the legacy `api` bag. */
+const fatiao = { desktopView: api.desktopView }
+
 if (process.contextIsolated) {
   try {
     contextBridge.exposeInMainWorld('api', api)
+    contextBridge.exposeInMainWorld('fatiao', fatiao)
   } catch (error) {
     console.error(error)
   }
 } else {
   // @ts-expect-error fallback for non-isolated (won't happen with contextIsolation:true)
   window.api = api
+  // @ts-expect-error fallback for non-isolated (won't happen with contextIsolation:true)
+  window.fatiao = fatiao
 }

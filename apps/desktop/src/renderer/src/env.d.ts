@@ -254,7 +254,68 @@ interface ChannelOnboardingView {
   options: string[]
 }
 
+type DesktopViewConnectionState = 'disconnected' | 'connecting' | 'observing' | 'takeover'
+type DesktopViewControlOwner = 'none' | 'agent' | 'user'
+interface DesktopViewState {
+  sessionId: string | null
+  status: DesktopViewConnectionState
+  controlOwner: DesktopViewControlOwner
+  width: number
+  height: number
+  fps: number
+  lastFrameAt: number | null
+  error?: string
+  browserUrl?: string
+}
+interface DesktopViewFrame {
+  dataUrl: string
+  width: number
+  height: number
+  timestamp: number
+}
+interface IpcResult<T> {
+  ok: boolean
+  value?: T
+  message?: string
+  fatiaoCode?: string
+}
+type DesktopViewInputEvent =
+  | { type: 'mouse-move'; x: number; y: number; buttons?: number }
+  | { type: 'mouse-down'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+  | { type: 'mouse-up'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+  | { type: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+  | { type: 'wheel'; x: number; y: number; deltaX?: number; deltaY?: number }
+  | { type: 'key-down'; key: string; code?: string; modifiers?: DesktopViewModifiers }
+  | { type: 'key-up'; key: string; code?: string; modifiers?: DesktopViewModifiers }
+  | { type: 'key-press'; key: string; code?: string; modifiers?: DesktopViewModifiers }
+  | { type: 'clipboard-paste'; text: string }
+  | { type: 'clipboard-copy'; text?: string }
+interface DesktopViewModifiers {
+  alt?: boolean
+  ctrl?: boolean
+  meta?: boolean
+  shift?: boolean
+}
+
+
 interface Window {
+  fatiao: {
+    desktopView: {
+      getState: () => Promise<IpcResult<DesktopViewState>>
+      connect: (p?: { sessionId?: string; source?: string; fps?: number }) => Promise<IpcResult<DesktopViewState>>
+      disconnect: (p?: { sessionId?: string }) => Promise<IpcResult<DesktopViewState>>
+      reconnect: (p?: { sessionId?: string }) => Promise<IpcResult<DesktopViewState>>
+      takeOver: () => Promise<IpcResult<DesktopViewState>>
+      handBack: () => Promise<IpcResult<DesktopViewState>>
+      sendInput: (event: DesktopViewInputEvent) => Promise<IpcResult<{ ok: boolean; reason?: string }>>
+      navigate: (p: { url: string }) => Promise<IpcResult<DesktopViewState>>
+      browserGo: (p: { op: 'back' | 'forward' | 'reload' }) => Promise<IpcResult<DesktopViewState>>
+      openBrowser: (p?: { url?: string }) => Promise<IpcResult<DesktopViewState>>
+      closeBrowser: () => Promise<IpcResult<DesktopViewState>>
+      onState: (cb: (state: DesktopViewState) => void) => (() => void)
+      onFrame: (cb: (frame: DesktopViewFrame) => void) => (() => void)
+    }
+  }
   api: {
     automationPing: () => Promise<unknown>
     // Mouse

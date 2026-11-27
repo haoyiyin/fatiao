@@ -632,6 +632,25 @@
     "groups.composerPlaceholder": "Tin nhắn, @ một bot",
     "groups.pickHint": "Chọn một nhóm ở bên trái",
     "mention.title": "Nhắc đến bot",
-    "a2a.trace": "Bot phối hợp"
+    "a2a.trace": "Bot phối hợp",
+    "desktopView.title": "Xem màn hình",
+    "desktopView.status.disconnected": "Đã ngắt kết nối",
+    "desktopView.status.connecting": "Đang kết nối",
+    "desktopView.status.observing": "Đang quan sát",
+    "desktopView.status.takeover": "Bạn đang điều khiển",
+    "desktopView.owner": "Quyền điều khiển",
+    "desktopView.ownerOf.none": "Không ai",
+    "desktopView.ownerOf.agent": "Trợ lý",
+    "desktopView.ownerOf.user": "Bạn",
+    "desktopView.takeOver": "Giành quyền điều khiển",
+    "desktopView.handBack": "Trả quyền điều khiển",
+    "desktopView.reconnect": "Kết nối lại",
+    "desktopView.address": "Nhập URL rồi nhấn Enter",
+    "desktopView.frameAlt": "Màn hình trực tiếp",
+    "desktopView.takeoverBanner": "Bạn đang điều khiển — chuột và bàn phím của trợ lý đã tạm dừng",
+    "desktopView.empty.title": "Xem màn hình đã ngắt kết nối",
+    "desktopView.empty.detail": "Không có hình và cũng không nêu lý do.",
+    "desktopView.hint.observe": "Đang quan sát trợ lý làm việc — bấm Giành quyền điều khiển để tự làm",
+    "desktopView.hint.takeover": "Thao tác đi thẳng vào màn hình — bấm Trả quyền điều khiển để trợ lý tiếp tục"
   }
 }

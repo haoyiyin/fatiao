@@ -272,6 +272,25 @@ export type MessageKey =
   | 'output.browserReopen'
   | 'output.browserAddressPlaceholder'
   | 'output.browserClose'
+  | 'desktopView.title'
+  | 'desktopView.status.disconnected'
+  | 'desktopView.status.connecting'
+  | 'desktopView.status.observing'
+  | 'desktopView.status.takeover'
+  | 'desktopView.owner'
+  | 'desktopView.ownerOf.none'
+  | 'desktopView.ownerOf.agent'
+  | 'desktopView.ownerOf.user'
+  | 'desktopView.takeOver'
+  | 'desktopView.handBack'
+  | 'desktopView.reconnect'
+  | 'desktopView.address'
+  | 'desktopView.frameAlt'
+  | 'desktopView.takeoverBanner'
+  | 'desktopView.empty.title'
+  | 'desktopView.empty.detail'
+  | 'desktopView.hint.observe'
+  | 'desktopView.hint.takeover'
 
   | 'output.tabArtifactClose'
   | 'output.artifactEmpty'
@@ -937,6 +956,25 @@ const zh: Record<MessageKey, string> = {
   'output.browserReopen': '打开浏览器',
   'output.browserAddressPlaceholder': '输入网址或本地文件路径，回车访问',
   'output.browserClose': '关闭浏览器',
+  'desktopView.title': '桌面视图',
+  'desktopView.status.disconnected': '已断开',
+  'desktopView.status.connecting': '连接中',
+  'desktopView.status.observing': '观察中',
+  'desktopView.status.takeover': '你在操作',
+  'desktopView.owner': '控制权',
+  'desktopView.ownerOf.none': '无人',
+  'desktopView.ownerOf.agent': '助手',
+  'desktopView.ownerOf.user': '你',
+  'desktopView.takeOver': '接管',
+  'desktopView.handBack': '交还',
+  'desktopView.reconnect': '重新连接',
+  'desktopView.address': '输入网址，回车访问',
+  'desktopView.frameAlt': '桌面画面',
+  'desktopView.takeoverBanner': '你正在操作桌面 —— 助手的鼠标键盘已暂停',
+  'desktopView.empty.title': '桌面视图已断开',
+  'desktopView.empty.detail': '没有画面，也没有断开的说明。',
+  'desktopView.hint.observe': '正在观察助手操作，点「接管」自己上手',
+  'desktopView.hint.takeover': '输入直接送到桌面，点「交还」让助手继续',
 
   'output.tabArtifactClose': '关闭工件',
   'output.artifactEmpty': '工件内容为空',
@@ -1607,6 +1645,25 @@ const en: Record<MessageKey, string> = {
   'output.browserReopen': 'Open browser',
   'output.browserAddressPlaceholder': 'Enter a URL or local file path, then press Enter',
   'output.browserClose': 'Close browser',
+  'desktopView.title': 'Desktop view',
+  'desktopView.status.disconnected': 'Disconnected',
+  'desktopView.status.connecting': 'Connecting',
+  'desktopView.status.observing': 'Observing',
+  'desktopView.status.takeover': 'You are in control',
+  'desktopView.owner': 'Control',
+  'desktopView.ownerOf.none': 'Nobody',
+  'desktopView.ownerOf.agent': 'Agent',
+  'desktopView.ownerOf.user': 'You',
+  'desktopView.takeOver': 'Take over',
+  'desktopView.handBack': 'Hand back',
+  'desktopView.reconnect': 'Reconnect',
+  'desktopView.address': 'Enter a URL, then press Enter',
+  'desktopView.frameAlt': 'Live desktop',
+  'desktopView.takeoverBanner': 'You are in control \u2014 the agent\'s mouse and keyboard are paused',
+  'desktopView.empty.title': 'Desktop view disconnected',
+  'desktopView.empty.detail': 'No picture and no reason given.',
+  'desktopView.hint.observe': 'Watching the agent work — press Take over to drive yourself',
+  'desktopView.hint.takeover': 'Input goes straight to the desktop — press Hand back to resume the agent',
 
   'output.tabArtifactClose': 'Close artifact',
   'output.artifactEmpty': 'Artifact is empty',

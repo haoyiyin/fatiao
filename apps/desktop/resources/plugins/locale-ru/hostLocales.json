@@ -632,6 +632,25 @@
     "groups.composerPlaceholder": "Сообщение, @ бот",
     "groups.pickHint": "Выберите группу слева",
     "mention.title": "Упомянуть бота",
-    "a2a.trace": "Взаимодействие ботов"
+    "a2a.trace": "Взаимодействие ботов",
+    "desktopView.title": "Вид рабочего стола",
+    "desktopView.status.disconnected": "Отключено",
+    "desktopView.status.connecting": "Подключение",
+    "desktopView.status.observing": "Наблюдение",
+    "desktopView.status.takeover": "Управляете вы",
+    "desktopView.owner": "Управление",
+    "desktopView.ownerOf.none": "Никто",
+    "desktopView.ownerOf.agent": "Агент",
+    "desktopView.ownerOf.user": "Вы",
+    "desktopView.takeOver": "Перехватить управление",
+    "desktopView.handBack": "Вернуть управление",
+    "desktopView.reconnect": "Переподключить",
+    "desktopView.address": "Введите URL и нажмите Enter",
+    "desktopView.frameAlt": "Живой рабочий стол",
+    "desktopView.takeoverBanner": "Управляете вы — мышь и клавиатура агента приостановлены",
+    "desktopView.empty.title": "Вид рабочего стола отключён",
+    "desktopView.empty.detail": "Нет ни изображения, ни причины.",
+    "desktopView.hint.observe": "Наблюдение за работой агента. Нажмите Перехватить управление, чтобы управлять самому",
+    "desktopView.hint.takeover": "Ввод идёт прямо на рабочий стол. Нажмите Вернуть управление, чтобы продолжил агент"
   }
 }

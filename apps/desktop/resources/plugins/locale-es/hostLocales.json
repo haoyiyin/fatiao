@@ -632,6 +632,25 @@
     "groups.composerPlaceholder": "Mensaje, @ un bot",
     "groups.pickHint": "Elige un grupo a la izquierda",
     "mention.title": "Mencionar un bot",
-    "a2a.trace": "Colaboración entre bots"
+    "a2a.trace": "Colaboración entre bots",
+    "desktopView.title": "Vista del escritorio",
+    "desktopView.status.disconnected": "Desconectado",
+    "desktopView.status.connecting": "Conectando",
+    "desktopView.status.observing": "Observando",
+    "desktopView.status.takeover": "Tienes el control",
+    "desktopView.owner": "Control",
+    "desktopView.ownerOf.none": "Nadie",
+    "desktopView.ownerOf.agent": "Agente",
+    "desktopView.ownerOf.user": "Tú",
+    "desktopView.takeOver": "Tomar el control",
+    "desktopView.handBack": "Devolver el control",
+    "desktopView.reconnect": "Reconectar",
+    "desktopView.address": "Escribe una URL y pulsa Enter",
+    "desktopView.frameAlt": "Escritorio en vivo",
+    "desktopView.takeoverBanner": "Tienes el control: el ratón y el teclado del agente están en pausa",
+    "desktopView.empty.title": "Vista del escritorio desconectada",
+    "desktopView.empty.detail": "Sin imagen y sin motivo indicado.",
+    "desktopView.hint.observe": "Observando al agente: pulsa Tomar el control para manejar tú",
+    "desktopView.hint.takeover": "La entrada va directo al escritorio: pulsa Devolver el control para seguir con el agente"
   }
 }

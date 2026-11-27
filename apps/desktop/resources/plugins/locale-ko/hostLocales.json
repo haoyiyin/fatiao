@@ -632,6 +632,25 @@
     "groups.composerPlaceholder": "메시지, @ 봇",
     "groups.pickHint": "왼쪽에서 그룹을 선택하세요",
     "mention.title": "봇 멘션",
-    "a2a.trace": "봇 협업"
+    "a2a.trace": "봇 협업",
+    "desktopView.title": "데스크톱 보기",
+    "desktopView.status.disconnected": "연결 끊김",
+    "desktopView.status.connecting": "연결 중",
+    "desktopView.status.observing": "관찰 중",
+    "desktopView.status.takeover": "직접 조작 중",
+    "desktopView.owner": "제어 권한",
+    "desktopView.ownerOf.none": "없음",
+    "desktopView.ownerOf.agent": "에이전트",
+    "desktopView.ownerOf.user": "나",
+    "desktopView.takeOver": "직접 조작하기",
+    "desktopView.handBack": "권한 돌려주기",
+    "desktopView.reconnect": "다시 연결",
+    "desktopView.address": "URL을 입력하고 Enter",
+    "desktopView.frameAlt": "실시간 데스크톱",
+    "desktopView.takeoverBanner": "직접 조작 중입니다 — 에이전트의 마우스와 키보드가 일시 중지되었습니다",
+    "desktopView.empty.title": "데스크톱 보기 연결이 끊겼습니다",
+    "desktopView.empty.detail": "화면도, 끊긴 이유도 없습니다.",
+    "desktopView.hint.observe": "에이전트 작업을 관찰 중입니다. 직접 조작하려면 직접 조작하기를 누르세요",
+    "desktopView.hint.takeover": "입력이 데스크톱으로 바로 전달됩니다. 권한 돌려주기를 누르면 에이전트가 이어갑니다"
   }
 }

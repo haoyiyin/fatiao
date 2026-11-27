@@ -632,6 +632,25 @@
     "groups.composerPlaceholder": "輸入訊息，@ 機器人點名",
     "groups.pickHint": "從左側選擇一個群組",
     "mention.title": "提及機器人",
-    "a2a.trace": "機器人協作"
+    "a2a.trace": "機器人協作",
+    "desktopView.title": "桌面檢視",
+    "desktopView.status.disconnected": "已中斷",
+    "desktopView.status.connecting": "連線中",
+    "desktopView.status.observing": "觀察中",
+    "desktopView.status.takeover": "你在操作",
+    "desktopView.owner": "控制權",
+    "desktopView.ownerOf.none": "無人",
+    "desktopView.ownerOf.agent": "助理",
+    "desktopView.ownerOf.user": "你",
+    "desktopView.takeOver": "接管",
+    "desktopView.handBack": "交還",
+    "desktopView.reconnect": "重新連線",
+    "desktopView.address": "輸入網址，按 Enter 前往",
+    "desktopView.frameAlt": "桌面畫面",
+    "desktopView.takeoverBanner": "你正在操作桌面 —— 助理的滑鼠鍵盤已暫停",
+    "desktopView.empty.title": "桌面檢視已中斷",
+    "desktopView.empty.detail": "沒有畫面，也沒有中斷的說明。",
+    "desktopView.hint.observe": "正在觀察助理操作，點「接管」自己上手",
+    "desktopView.hint.takeover": "輸入直接送到桌面，點「交還」讓助理繼續"
   }
 }

@@ -86,6 +86,7 @@ import { registerGroupsIpc } from './bots/groupsIpc'
 // #251 — the retired `agents` pack's channels are host code under `bots/channels/`.
 import { registerChannelsIpc } from './bots/channels/ipc'
 import { shutdownChannelManager } from './bots/channels/manager'
+import { registerDesktopViewIpc } from './desktopView/ipc'
 import { registerWorkspaceIpc } from './workspace/ipc'
 import { registerWindowIpc } from './windowIpc'
 import {
@@ -1076,6 +1077,8 @@ function bootstrap(): void {
     // never keep the window from opening). `bots:delete` reaches the teardown
     // through `bots/hooks.ts#disconnectChannels`.
     registerChannelsIpc(() => mainWindow, () => dataRoot)
+    // #254: the right sidebar is a live desktop viewport (observe / take over).
+    registerDesktopViewIpc(() => mainWindow)
     // Slides workbench (PLAN §6): probe/open/close/getState + workspace:state
     // push. The dev-server registry's before-quit cleanup is registered inside.
     registerWorkspaceIpc(() => mainWindow)

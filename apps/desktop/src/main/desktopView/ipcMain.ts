@@ -1,0 +1,291 @@
+/**
+ * desktopView/ipcMain.ts — Issue #254: main-process wiring for the right-sidebar
+ * desktop view (Observe by default, Take Over / Hand Back, reconnectable disconnect).
+ *
+ * Split so the gate stays plain-node:
+ *   - `./controller.ts` — pure state machine, injectable transport, no electron.
+ *   - this file — the electron ADAPTERS behind that seam (desktopCapturer for the
+ *     screen, `Page.captureScreenshot` + `Input.dispatch*` for the agent's browser
+ *     tab) and the zod-schemed `desktopView:*` handlers plus the state/frame pushes.
+ *     Electron is only touched inside those adapters, so the handlers can be driven
+ *     on plain node through `registerDesktopViewHandlers` + a fake bridge.
+ *
+ * Channels (renderer -> main):
+ *   desktopView:getState   connect   disconnect   reconnect   takeOver   handBack
+ *   desktopView:sendInput  navigate  browserGo    openBrowser closeBrowser
+ */
+import { z } from 'zod'
+import {
+  DesktopViewController,
+  normalizeFps,
+  normalizeViewport,
+  type DesktopViewFrame,
+  type DesktopViewInputEvent,
+  type DesktopViewState,
+} from './controller'
+
+type Ok<T> = { ok: true; value: T }
+type Err = { ok: false; message: string; zod?: boolean }
+type Result<T> = Ok<T> | Err
+
+/** Everything the handlers need from the world. Electron lives behind these two. */
+export type DesktopViewBridge = {
+  /** Main -> renderer push (`desktopView:state` / `desktopView:frame`). */
+  send: (channel: string, payload: unknown) => void
+  /** Session delete / app quit: stop the view so no frame timer or parked agent outlives it. */
+  closeSessions: (sessionIds?: string[]) => { closed: string[] }
+  /** True when the window can still receive pushes (a destroyed window must not be held). */
+  isOpen: () => boolean
+  /** The Electron half; `null` = observe-only host (no capture/input adapter on this platform). */
+  host: DesktopViewHost | null
+}
+
+/** The Electron half: it may import electron; the bridge above may not. */
+export type DesktopViewHost = {
+  /** `source` is `'desktop'` (default) or `'browser:<tabId>'`. */
+  createTransport: (source: string) => import('./controller').DesktopViewTransport | null
+}
+
+export const DESKTOP_VIEW_SOURCE_REGEX = /^(desktop|browser:[A-Za-z0-9._-]{1,64})$/
+
+// ── Schemas (one per channel; the renderer's env.d.ts types mirror these) ──
+
+const sourceField = z.string().optional()
+const ConnectSchema = z.object({
+  sessionId: z.string().min(1).max(128).optional(),
+  source: sourceField,
+  fps: z.number().int().min(1).max(30).optional(),
+})
+const SessionSchema = z.object({ sessionId: z.string().min(1).max(128).optional() })
+const NavigateSchema = z.object({ url: z.string().min(1).max(2048) })
+const BrowserOpSchema = z.object({ op: z.enum(['back', 'forward', 'reload']) })
+const OpenBrowserSchema = z.object({ url: z.string().min(1).max(2048).optional() })
+
+/** A real desktop is < 16k DIP wide; anything past this is a probe, not a pointer. */
+const COORD_MAX = 16_384
+
+const modifiers = z
+  .object({
+    alt: z.boolean().optional(),
+    ctrl: z.boolean().optional(),
+    meta: z.boolean().optional(),
+    shift: z.boolean().optional(),
+  })
+  .optional()
+const button = z.enum(['left', 'right', 'middle']).optional()
+const x = z.number().min(-COORD_MAX).max(COORD_MAX)
+const y = z.number().min(-COORD_MAX).max(COORD_MAX)
+
+const keyName = z.string().min(1).max(64)
+
+const InputSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('mouse-move'), x, y, buttons: z.number().int().min(0).max(31).optional() }),
+  z.object({ type: z.literal('mouse-down'), x, y, button }),
+  z.object({ type: z.literal('mouse-up'), x, y, button }),
+  z.object({ type: z.literal('click'), x, y, button }),
+  z.object({
+    type: z.literal('wheel'),
+    x,
+    y,
+    deltaX: z.number().min(-10_000).max(10_000).optional(),
+    deltaY: z.number().min(-10_000).max(10_000).optional(),
+  }),
+  z.object({ type: z.literal('key-down'), key: keyName, code: keyName.optional(), modifiers }),
+  z.object({ type: z.literal('key-up'), key: keyName, code: keyName.optional(), modifiers }),
+  z.object({ type: z.literal('key-press'), key: keyName, code: keyName.optional(), modifiers }),
+  z.object({ type: z.literal('clipboard-paste'), text: z.string().max(1_000_000) }),
+  z.object({ type: z.literal('clipboard-copy'), text: z.string().max(1_000_000).optional() }),
+])
+
+// ── Handler table (pure: the caller supplies the IPC face and the bridge) ──
+
+export type DesktopViewChannels = {
+  getState: 'desktopView:getState'
+  connect: 'desktopView:connect'
+  disconnect: 'desktopView:disconnect'
+  reconnect: 'desktopView:reconnect'
+  takeOver: 'desktopView:takeOver'
+  handBack: 'desktopView:handBack'
+  sendInput: 'desktopView:sendInput'
+  navigate: 'desktopView:navigate'
+  browserGo: 'desktopView:browserGo'
+  openBrowser: 'desktopView:openBrowser'
+  closeBrowser: 'desktopView:closeBrowser'
+  statePush: 'desktopView:state'
+  framePush: 'desktopView:frame'
+}
+
+export const DESKTOP_VIEW_CHANNELS: DesktopViewChannels = {
+  getState: 'desktopView:getState',
+  connect: 'desktopView:connect',
+  disconnect: 'desktopView:disconnect',
+  reconnect: 'desktopView:reconnect',
+  takeOver: 'desktopView:takeOver',
+  handBack: 'desktopView:handBack',
+  sendInput: 'desktopView:sendInput',
+  navigate: 'desktopView:navigate',
+  browserGo: 'desktopView:browserGo',
+  openBrowser: 'desktopView:openBrowser',
+  closeBrowser: 'desktopView:closeBrowser',
+  statePush: 'desktopView:state',
+  framePush: 'desktopView:frame',
+}
+
+const C = DESKTOP_VIEW_CHANNELS
+
+const ok = <T>(value: T): Ok<T> => ({ ok: true, value })
+
+/** The single live view (or null). Created by controllerFor, cleared by teardown. */
+let controller: DesktopViewController | null = null
+
+function controllerFor(getBridge: () => DesktopViewBridge): DesktopViewController {
+  if (!controller) {
+    controller = new DesktopViewController()
+    controller.subscribe({
+      onState: (next) => getBridge().send(C.statePush, next),
+      onFrame: (next) => {
+        const b = getBridge()
+        // A frame for a destroyed window is a leak: drop the view instead of pushing.
+        if (!b.isOpen()) {
+          void controller?.teardownAll()
+          return
+        }
+        b.send(C.framePush, next)
+      },
+    })
+  }
+  return controller
+}
+
+function parse<T>(schema: z.ZodType<T>, payload: unknown): T | Err {
+  const res = schema.safeParse(payload ?? {})
+  if (res.success) return res.data
+  const message = res.error.issues.map((i) => `${i.path.join('.') || 'payload'}: ${i.message}`).join('; ')
+  return { ok: false, message, zod: true }
+}
+
+/** IPC face the handlers are registered on (Electron's `ipcMain` satisfies it). */
+export type DesktopViewIpcFace = {
+  handle: (channel: string, fn: (evt: unknown, payload: unknown) => unknown) => void
+}
+
+function toErr(err: unknown): Err {
+  return { ok: false, message: err instanceof Error ? err.message : String(err) }
+}
+
+async function withTransport(
+  getBridge: () => DesktopViewBridge,
+  source: string,
+): Promise<Result<DesktopViewController>> {
+  const bridge = getBridge()
+  const ctrl = controllerFor(getBridge)
+  if (!ctrl.getTransport()) {
+    const transport = bridge.host?.createTransport(source) ?? null
+    if (!transport) return { ok: false, message: `desktop view transport unavailable for ${source}` }
+    ctrl.setTransport(transport)
+  }
+  return { ok: true, value: ctrl }
+}
+
+/**
+ * Register every `desktopView:*` handler. `getBridge` is read per call so a window
+ * rebuild (macOS re-activate) never leaves handlers pointing at a destroyed webContents.
+ */
+export function registerDesktopViewHandlers(
+  ipc: DesktopViewIpcFace,
+  getBridge: () => DesktopViewBridge,
+): void {
+  ipc.handle(C.getState, () => ok(controllerFor(getBridge).getState()))
+
+  ipc.handle(C.connect, async (_evt, payload) => {
+    const parsed = parse(ConnectSchema, payload)
+    if ('ok' in parsed) return parsed
+    const source = parsed.source ?? 'desktop'
+    if (!DESKTOP_VIEW_SOURCE_REGEX.test(source)) {
+      return { ok: false, message: `invalid desktop view source: ${source}`, zod: true } satisfies Err
+    }
+    const ready = await withTransport(getBridge, source)
+    if (!ready.ok) return ready
+    try {
+      return ok(await ready.value.connect({ sessionId: parsed.sessionId ?? null, fps: parsed.fps }))
+    } catch (err) {
+      return toErr(err)
+    }
+  })
+
+  ipc.handle(C.disconnect, async (_evt, payload) => {
+    const parsed = parse(SessionSchema, payload)
+    if ('ok' in parsed) return parsed
+    const ctrl = controllerFor(getBridge)
+    // Session-scoped close from the session store (conversation deleted) vs. the panel's ×.
+    if (parsed.sessionId) await ctrl.teardownSession(parsed.sessionId)
+    else ctrl.disconnect()
+    return ok(ctrl.getState())
+  })
+
+  ipc.handle(C.reconnect, async (_evt, payload) => {
+    const parsed = parse(SessionSchema, payload)
+    if ('ok' in parsed) return parsed
+    try {
+      return ok(await controllerFor(getBridge).reconnect())
+    } catch (err) {
+      return toErr(err)
+    }
+  })
+
+  ipc.handle(C.takeOver, () => ok(controllerFor(getBridge).takeOver()))
+
+  ipc.handle(C.handBack, () => ok(controllerFor(getBridge).handBack()))
+
+  ipc.handle(C.sendInput, async (_evt, payload) => {
+    const parsed = parse(InputSchema, payload)
+    if ('ok' in parsed) return parsed
+    return ok(await controllerFor(getBridge).sendInput(parsed))
+  })
+
+  ipc.handle(C.navigate, async (_evt, payload) => {
+    const parsed = parse(NavigateSchema, payload)
+    if ('ok' in parsed) return parsed
+    return ok(await controllerFor(getBridge).navigate('go', parsed.url))
+  })
+
+  ipc.handle(C.browserGo, async (_evt, payload) => {
+    const parsed = parse(BrowserOpSchema, payload)
+    if ('ok' in parsed) return parsed
+    return ok(await controllerFor(getBridge).navigate(parsed.op))
+  })
+
+  // The desktop browser is a second surface behind the same seam: `connect` with
+  // `source:'browser:active'` swaps the adapter, `closeBrowser` drops it.
+  ipc.handle(C.openBrowser, async (_evt, payload) => {
+    const parsed = parse(OpenBrowserSchema, payload)
+    if ('ok' in parsed) return parsed
+    const transport = getBridge().host?.createTransport('browser:active') ?? null
+    if (!transport) return { ok: false, message: 'desktop browser is unavailable' } satisfies Err
+    const ctrl = controllerFor(getBridge)
+    ctrl.setTransport(transport)
+    if (parsed.url) await ctrl.navigate('go', parsed.url)
+    return ok(ctrl.getState())
+  })
+
+  ipc.handle(C.closeBrowser, async () => {
+    const ctrl = controllerFor(getBridge)
+    await ctrl.teardownSession(ctrl.getState().sessionId)
+    return ok(ctrl.getState())
+  })
+}
+
+/**
+ * Quit / window-close / session-delete teardown. Idempotent; always releases the
+ * agent's parked GUI input even if the capture adapter throws on dispose.
+ */
+export async function disposeDesktopView(sessionIds?: string[]): Promise<void> {
+  const ctrl = controller
+  controller = null
+  if (!ctrl) return
+  if (sessionIds && sessionIds.length > 0) {
+    for (const id of sessionIds) await ctrl.teardownSession(id)
+    return
+  }
+  await ctrl.teardownAll()
+}

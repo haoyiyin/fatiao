@@ -632,6 +632,25 @@
     "groups.composerPlaceholder": "رسالة، @ روبوت",
     "groups.pickHint": "اختر مجموعة من اليسار",
     "mention.title": "الإشارة إلى روبوت",
-    "a2a.trace": "تعاون الروبوتات"
+    "a2a.trace": "تعاون الروبوتات",
+    "desktopView.title": "عرض سطح المكتب",
+    "desktopView.status.disconnected": "منقطع",
+    "desktopView.status.connecting": "جارٍ الاتصال",
+    "desktopView.status.observing": "قيد المراقبة",
+    "desktopView.status.takeover": "أنت تتحكم",
+    "desktopView.owner": "التحكم",
+    "desktopView.ownerOf.none": "لا أحد",
+    "desktopView.ownerOf.agent": "الوكيل",
+    "desktopView.ownerOf.user": "أنت",
+    "desktopView.takeOver": "تولّي التحكم",
+    "desktopView.handBack": "إعادة التحكم",
+    "desktopView.reconnect": "إعادة الاتصال",
+    "desktopView.address": "أدخل عنوانًا ثم اضغط Enter",
+    "desktopView.frameAlt": "سطح المكتب المباشر",
+    "desktopView.takeoverBanner": "أنت تتحكم — تم إيقاف فأرة الوكيل ولوحة مفاتيحه مؤقتًا",
+    "desktopView.empty.title": "تم قطع عرض سطح المكتب",
+    "desktopView.empty.detail": "لا صورة ولا سبب مذكور.",
+    "desktopView.hint.observe": "تراقب عمل الوكيل — اضغط تولّي التحكم لتقود بنفسك",
+    "desktopView.hint.takeover": "الإدخال يمر إلى سطح المكتب مباشرة — اضغط إعادة التحكم ليستأنف الوكيل"
   }
 }

@@ -632,6 +632,25 @@
     "groups.composerPlaceholder": "メッセージ、@ でボットを指名",
     "groups.pickHint": "左からグループを選んでください",
     "mention.title": "ボットをメンション",
-    "a2a.trace": "ボット連携"
+    "a2a.trace": "ボット連携",
+    "desktopView.title": "デスクトップ表示",
+    "desktopView.status.disconnected": "切断されました",
+    "desktopView.status.connecting": "接続中",
+    "desktopView.status.observing": "観察中",
+    "desktopView.status.takeover": "操作中",
+    "desktopView.owner": "制御",
+    "desktopView.ownerOf.none": "なし",
+    "desktopView.ownerOf.agent": "エージェント",
+    "desktopView.ownerOf.user": "あなた",
+    "desktopView.takeOver": "操作を引き継ぐ",
+    "desktopView.handBack": "操作を戻す",
+    "desktopView.reconnect": "再接続",
+    "desktopView.address": "URL を入力して Enter",
+    "desktopView.frameAlt": "デスクトップの画面",
+    "desktopView.takeoverBanner": "あなたが操作中です — エージェントのマウスとキーボードは停止しています",
+    "desktopView.empty.title": "デスクトップ表示は切断されました",
+    "desktopView.empty.detail": "画面も理由もありません。",
+    "desktopView.hint.observe": "エージェントを観察中です。「操作を引き継ぐ」で自分で操作できます",
+    "desktopView.hint.takeover": "入力はデスクトップに直接届きます。「操作を戻す」でエージェントを再開します"
   }
 }
