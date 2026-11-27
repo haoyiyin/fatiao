@@ -675,6 +675,19 @@ const api = {
       return () => { ipcRenderer.removeListener('workspace:exportResult', h) }
     },
   },
+
+  // ── Bots (#248): the multi-bot registry. Registry/metadata only — sessions,
+  //    runs and skill execution still hang off their own channels. Every call
+  //    returns the host `Result` envelope; nothing here decides policy (id
+  //    safety, `default` immutability and the cascade order live in main). ──
+  bots: {
+    list: (): Promise<unknown> => ipcRenderer.invoke('bots:list'),
+    get: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:get', { botId: id }),
+    create: (input: unknown): Promise<unknown> => ipcRenderer.invoke('bots:create', { input }),
+    update: (id: string, patch: unknown): Promise<unknown> =>
+      ipcRenderer.invoke('bots:update', { botId: id, patch }),
+    delete: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:delete', { botId: id }),
+  },
 }
 
 if (process.contextIsolated) {

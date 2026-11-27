@@ -63,6 +63,48 @@ interface ThinkingLevelInput {
   level: string
 }
 
+interface BotResult<T> {
+  ok: boolean
+  value?: T
+  message?: string
+  fatiaoCode?: string
+}
+
+interface BotRecord {
+  id: string
+  name: string
+  avatar?: string
+  soul?: string
+  defaultModel?: { providerId: string; modelId: string } | null
+  createdAt: number
+  updatedAt: number
+}
+
+interface BotCreateInput {
+  id?: string
+  name: string
+  avatar?: string
+  soul?: string
+  defaultModel?: { providerId: string; modelId: string } | null
+}
+
+interface BotUpdateInput {
+  name?: string
+  avatar?: string | null
+  soul?: string | null
+  defaultModel?: { providerId: string; modelId: string } | null
+  touch?: boolean
+}
+
+interface BotDeleteResult {
+  ok: boolean
+  botId: string
+  removed: boolean
+  steps: string[]
+  error?: string
+  fatiaoCode?: string
+}
+
 interface Window {
   api: {
     automationPing: () => Promise<unknown>
@@ -379,6 +421,16 @@ interface Window {
       onState: (cb: (s: WorkspaceState) => void) => (() => void)
       onExportStarted: (cb: (p: { sessionId: string; root: string; format: 'pptx' | 'pdf' }) => void) => (() => void)
       onExportResult: (cb: (p: { sessionId: string; root: string; format: 'pptx' | 'pdf'; ok: boolean; value?: { savedPath: string; canceled?: boolean; message?: string; cardId?: string }; message?: string }) => void) => (() => void)
+    }
+    // Bots (#248) — the multi-bot registry. Metadata only: sessions, runs and
+    // skills keep their own channels. `default` is the pre-#248 install and is
+    // immutable; every call resolves the host Result envelope.
+    bots: {
+      list: () => Promise<BotResult<BotRecord[]>>
+      get: (id: string) => Promise<BotResult<BotRecord>>
+      create: (input: BotCreateInput) => Promise<BotResult<BotRecord>>
+      update: (id: string, patch: BotUpdateInput) => Promise<BotResult<BotRecord>>
+      delete: (id: string) => Promise<BotResult<BotDeleteResult>>
     }
   }
 }

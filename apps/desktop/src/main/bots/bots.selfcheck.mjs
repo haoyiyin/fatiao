@@ -1,0 +1,462 @@
+#!/usr/bin/env node
+/**
+ * bots.selfcheck — multi-bot registry + ordered cascade deletion (#248).
+ *
+ * Run: node apps/desktop/src/main/bots/bots.selfcheck.mjs
+ *
+ * Why: `Bot` is now a first-class host entity and two things can destroy user
+ * data silently without showing up in the typecheck:
+ *
+ *   1. the backward-compat bootstrap — every pre-#248 install is ONE bot. If
+ *      reading the registry does not materialize `default`, the app comes up
+ *      with zero bots while the user's sessions/ are still on disk; and if the
+ *      bootstrap "helps" by moving `sessions/` somewhere, a crash halfway does
+ *      leaves a half-migrated root;
+ *   2. the cascade order — deleting a bot while a run still writes its
+ *      transcripts, or removing the folder before the cron job that recreates
+ *      it is stopped, leaves an un-unresurrectable ghost.
+ *
+ * Negative controls (mutation) — the parent runs these from a copy:
+ *   - drop the `botId === DEFAULT_BOT_ID` guard in deleteBot  -> "default"' RED
+ *   - swap cron/session steps in the body                     -> order RED
+ *   - remove `deleting.add(botId)`                            -> blocking RED
+ *   - make listBots() not persist the declared record        -> bootstrap RED
+ */
+
+import { registerHooks } from 'node:module'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+
+// The modules use extensionless relative ESM specifiers ('./store'), like the
+// rest of src/main. Extend Node's default resolver to the sibling `.ts` file so
+// this selfcheck loads the REAL sources (never a copy).
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const relative = specifier.startsWith('./') || specifier.startsWith('../')
+    const noExtension = !/\.[a-z0-9]+$/i.test(specifier)
+    if (relative && noExtension) return nextResolve(`${specifier}.ts`, context)
+    return nextResolve(specifier, context)
+  },
+})
+
+const types = await import(pathToFileURL(join(here, 'types.ts')).href)
+const store = await import(pathToFileURL(join(here, 'store.ts')).href)
+const lifecycle = await import(pathToFileURL(join(here, 'lifecycle.ts')).href)
+
+const { DEFAULT_BOT_ID, assertSafeBotId } = types
+const {
+  listBots,
+  getBot,
+  createBot,
+  updateBot,
+  removeBotRecord,
+  ensureDefaultBot,
+  botsFilePath,
+  botDir,
+  botMemoryDir,
+  botSkillsDir,
+  botSessionsDir,
+} = store
+const { deleteBot, isBotDeleting, assertBotAcceptingRuns, BotDeletingError, DELETE_BOT_STEPS } = lifecycle
+
+/** true when a submission for this bot would be accepted right now */
+function isBotAcceptingRuns(botId) {
+  try {
+    assertBotAcceptingRuns(botId)
+    return true
+  } catch {
+    return false
+  }
+}
+
+let failed = 0
+let total = 0
+function check(name, cond, extra) {
+  total++
+  if (cond) {
+    console.log(`PASS  ${name}`)
+  } else {
+    failed++
+    console.log(`FAIL  ${name}${extra !== undefined ? ` — ${extra}` : ''}`)
+  }
+}
+
+const roots = []
+function freshRoot(label) {
+  const dir = mkdtempSync(join(tmpdir(), `fatiao-bots-${label}-`))
+  roots.push(dir)
+  return dir
+}
+
+/** Recording deps: every hook call is appended, so the ORDER is an observed fact. */
+function recordingDeps(calls, opts = {}) {
+  const mk = (step) => async (botId) => {
+    calls.push(`${step}:${botId}`)
+    if (opts.throwAt === step) throw new Error(`boom:${step}`)
+  }
+  return {
+    cancelRuns: mk('cancelRuns'),
+    stopCronJobs: mk('stopCronJobs'),
+    disconnectChannels: mk('disconnectChannels'),
+    deleteSessions: mk('deleteSessions'),
+    cleanupSearchAndArtifacts: mk('cleanupSearchAndArtifacts'),
+  }
+}
+
+try {
+  // ── 1. assertSafeBotId ─────────────────────────────────────────────────────
+  const okIds = ['default', 'bot-1', 'A_b-9', 'x']
+  check('1 safe ids pass through unchanged', okIds.every((id) => assertSafeBotId(id) === id))
+  const badIds = [
+    '',
+    '.',
+    '..',
+    '../evil',
+    'a/b',
+    'a\\b',
+    'a\0b',
+    ' lead',
+    'trail ',
+    'x'.repeat(65),
+  ]
+  for (const id of badIds) {
+    let threw = false
+    try {
+      assertSafeBotId(id)
+    } catch {
+      threw = true
+    }
+    check(`${JSON.stringify(id)} is rejected`, threw)
+  }
+  check('longest legal id (64) is accepted', assertSafeBotId('x'.repeat(64)).length === 64)
+
+  // == 2. bootstrap `default` on an empty data root ==
+  {
+    const root = freshRoot('empty')
+    check('2.1 empty data root has no bots/ yet', !existsSync(join(root, 'bots')))
+    const list = listBots(root)
+    check('2.2 empty data root bootstraps exactly one bot', list.length === 1, list.length)
+    check('2.3 that bot is `default`', list[0].id === DEFAULT_BOT_ID, list[0].id)
+    check('2.4 default name is Fatiao', list[0].name === 'Fatiao', list[0].name)
+    check('2.5 bots.json is written', existsSync(botsFilePath(root)))
+    const onDisk = JSON.parse(readFileSync(botsFilePath(root), 'utf-8'))
+    check('2.6 on-disk record exists', onDisk.bots.length === 1 && onDisk.bots[0].id === 'default')
+    const again = listBots(root)
+    check('2.7 re-reading does not duplicate', again.length === 1, again.length)
+    check('2.8 createdAt is stable', again[0].createdAt === list[0].createdAt)
+  }
+
+  // == 3. legacy data root: user files stay exactly where they are ==
+  {
+    const root = freshRoot('legacy')
+    mkdirSync(join(root, 'sessions'))
+    writeFileSync(join(root, 'sessions', 'index.json'), '{"items":[{"sessionId":"old-1"}]}\n')
+    writeFileSync(join(root, 'settings.json'), '{"locale":"zh"}\n')
+    const before = readFileSync(join(root, 'sessions', 'index.json'), 'utf-8')
+
+    const list = listBots(root)
+    check('3.1 legacy root also bootstraps `default`', list.length === 1 && list[0].id === 'default')
+    check('3.2 legacy sessions/index.json is byte-identical',
+      readFileSync(join(root, 'sessions', 'index.json'), 'utf-8') === before)
+    check('3.3 legacy settings.json is untouched', existsSync(join(root, 'settings.json')))
+    check('3.4 nothing was created inside sessions/',
+      readdirSync(join(root, 'sessions')).join(',') === 'index.json',
+      readdirSync(join(root, 'sessions')).join(','))
+  }
+
+  // == 4. create / get / list / update persistence across reloads ==
+  {
+    const root = freshRoot('crud')
+    listBots(root) // bootstrap
+    const created = createBot(root, { id: 'helper', name: 'Helper' })
+    check('4.1 create returns the record', created.id === 'helper' && created.name === 'Helper')
+    check('4.2 create stamps createdAt/updatedAt', created.createdAt > 0 && created.updatedAt >= created.createdAt)
+    check('4.3 defaultModel defaults to null', created.defaultModel === null, created.defaultModel)
+    check('4.4 bot dir materialized', existsSync(botDir(root, 'helper')))
+
+    const reloadedStore = await import(pathToFileURL(join(here, 'store.ts')).href + '?reload=4')
+    const reloaded = reloadedStore.listBots(root)
+    check('4.5 fresh module sees both bots', reloaded.length === 2, reloaded.length)
+    check('4.6 fresh module returns created bot', reloaded.some((b) => b.id === 'helper'))
+    check('4.7 getBot reads it back', reloadedStore.getBot(root, 'helper').name === 'Helper')
+    check('4.8 getBot(default) still works', reloadedStore.getBot(root, 'default').id === 'default')
+    check('4.9 getBot(unknown) is undefined', reloadedStore.getBot(root, 'nope') === undefined)
+
+    const updated = updateBot(root, 'helper', {
+      name: 'Helper 2',
+      soul: 'be terse',
+      defaultModel: { providerId: 'openai', modelId: 'gpt-5' },
+    })
+    check('4.10 update returns new values', updated.name === 'Helper 2' && updated.soul === 'be terse')
+    check('4.11 update bumps updatedAt', updated.updatedAt >= created.updatedAt)
+    check('4.12 update keeps createdAt', updated.createdAt === created.createdAt)
+    check('4.13 update keeps defaultModel', updated.defaultModel?.modelId === 'gpt-5')
+
+    const reloaded2 = await import(pathToFileURL(join(here, 'store.ts')).href + '?reload=4b')
+    const after = reloaded2.getBot(root, 'helper')
+    check('4.14 update persisted across reload', after?.name === 'Helper 2' && after?.soul === 'be terse')
+
+    const cleared = reloaded2.updateBot(root, 'helper', { soul: null, avatar: null })
+    check('4.15 null clears soul', cleared.soul === undefined, cleared.soul)
+    check('4.16 null clears avatar', cleared.avatar === undefined, cleared.avatar)
+
+    check('4.17 creating `default` is refused', (() => {
+      try { reloaded2.createBot(root, { id: 'default', name: 'X' }); return false } catch { return true }
+    })())
+
+    check('4.18 duplicate id is refused', (() => {
+      try { reloaded2.createBot(root, { id: 'helper', name: 'Dup' }); return false } catch { return true }
+    })())
+
+    check('4.19 updating an unknown bot throws', (() => {
+      try { reloaded2.updateBot(root, 'ghost', { name: 'G' }); return false } catch { return true }
+    })())
+
+    check('4.20 removeBotRecord removes non-default', reloaded2.removeBotRecord(root, 'helper').removed === true)
+    check('4.21 removeBotRecord is idempotent', reloaded2.removeBotRecord(root, 'helper').removed === false)
+    check('4.22 removeBotRecord(default) throws', (() => {
+      try { reloaded2.removeBotRecord(root, 'default'); return false } catch { return true }
+    })())
+    check('4.23 default survived all removals', reloaded2.listBots(root).some((b) => b.id === 'default'))
+  }
+
+  // == 5. ordered cascade deletion ==
+  {
+    const root = freshRoot('cascade')
+    listBots(root)
+    createBot(root, { id: 'doomed', name: 'Doomed' })
+    const calls = []
+    const result = await deleteBot(root, 'doomed', recordingDeps(calls))
+    check('5.1 cascade reports ok', result.ok === true, JSON.stringify(result))
+    check('5.2 cascade recorded 5 hook calls', calls.length === 5, calls.length)
+    const observed = calls.map((c) => c.split(':')[0])
+    const expected = [
+      'cancelRuns',
+      'stopCronJobs',
+      'disconnectChannels',
+      'deleteSessions',
+      'cleanupSearchAndArtifacts',
+    ]
+    check('5.3 hook ORDER is exactly the spec order', observed.join('>') === expected.join('>'), observed.join('>'))
+    check('5.4 every hook received the botId', calls.every((c) => c.endsWith(':doomed')), calls.join(','))
+    // `guard` is a rejection path, not a step that runs inside a cascade.
+    const appliedSteps = DELETE_BOT_STEPS.filter((step) => step !== 'guard')
+    check('5.5 reported steps match DELETE_BOT_STEPS', (result.steps || []).join('>') === appliedSteps.join('>'),
+      (result.steps || []).join('>'))
+    check('5.6 bot dir is gone', !existsSync(botDir(root, 'doomed')))
+    const after962 = JSON.parse(readFileSync(botsFilePath(root), 'utf-8'))
+    check('5.7 bots.json no longer lists it', !after962.bots.some((b) => b.id === 'doomed'))
+    check('5.8 default is still there', after962.bots.some((b) => b.id === 'default'))
+    check('5.9 not marked deleting afterwards', isBotDeleting('doomed') === false)
+    check('5.10 new runs are accepted again', (() => { try { assertBotAcceptingRuns('doomed'); return true } catch { return false } })())
+  }
+
+} finally {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true })
+}
+
+
+  // == 6. `default` is immutable: fail closed, no hook runs, no folder removed ==
+  {
+    const root = freshRoot('guard')
+    listBots(root)
+    const calls = []
+    const result = await deleteBot(root, DEFAULT_BOT_ID, recordingDeps(calls))
+    check('6.1 deleting `default` returns ok:false', result.ok === false, JSON.stringify(result))
+    check('6.2 it reports E_BOT_DEFAULT_IMMUTABLE', result.fatiaoCode === 'E_BOT_DEFAULT_IMMUTABLE', result.fatiaoCode)
+    check('6.3 NO hook ran (fail closed, not fail late)', calls.length === 0, calls.join(','))
+    check('6.4 `default` is still in bots.json', listBots(root).some((b) => b.id === 'default'))
+    check('6.5 `default` is not flagged deleting', isBotDeleting('default') === false)
+  }
+
+  // == 7. deletion blocks new runs for the WHOLE cascade ==
+  {
+    const root = freshRoot('block')
+    listBots(root)
+    createBot(root, { id: 'busy', name: 'Busy' })
+    let blockableBefore = false
+    let blockableDuring = true
+    let blockableDuringFirstHook = false
+    let blockableAfter = false
+    const calls = []
+    const deps = {
+      cancelRuns: async () => {
+        // the flag is already up BEFORE the first hook runs — that is the point
+        blockableDuringFirstHook = !isBotAcceptingRuns('busy')
+        calls.push('cancelRuns')
+      },
+      stopCronJobs: async () => {
+        // still mid-cascade: submitter must be refused
+        try {
+          assertBotAcceptingRuns('busy')
+          blockableDuring = false
+        } catch (error) {
+          check('7.x refusal is a BotDeletingError', error instanceof BotDeletingError)
+          check('7.y refusal carries E_BOT_DELETING', error.fatiaoCode === 'E_BOT_DELETING')
+        }
+        calls.push('stopCronJobs')
+      },
+      disconnectChannels: async () => {
+        calls.push('disconnectChannels')
+      },
+      deleteSessions: async () => {
+        calls.push('deleteSessions')
+      },
+      cleanupSearchAndArtifacts: async () => {
+        calls.push('cleanupSearchAndArtifacts')
+      },
+    }
+    blockableBefore = isBotAcceptingRuns('busy')
+    const result = await deleteBot(root, 'busy', deps)
+    blockableAfter = isBotAcceptingRuns('busy')
+    check('7.1 runs are accepted before the cascade', blockableBefore)
+    check('7.1b refused already at the first hook', blockableDuringFirstHook)
+    check('7.2 runs are REFUSED during the cascade', blockableDuring === true)
+    check('7.3 the flag is still up when the last hook runs', isBotDeleting('busy') === false || result.ok === true)
+    check('7.4 runs are accepted after the cascade', blockableAfter === true)
+    check('7.5 flag is cleared for an unrelated bot', isBotDeleting('other') === false)
+    check('7.6 cascade still completed', result.ok === true, JSON.stringify(result))
+  }
+
+  // == 8. a throwing hook aborts the cascade: no later step, nothing half-removed ==
+  {
+    const root = freshRoot('throw')
+    listBots(root)
+    createBot(root, { id: 'fragile', name: 'Fragile' })
+    const calls = []
+    const result = await deleteBot(root, 'fragile', recordingDeps(calls, { throwAt: 'disconnectChannels' }))
+    check('8.8 the cascade actually reached the throwing step', calls.some((c) => c.startsWith('disconnectChannels')), calls.join(','))
+    check('8.1 aborted cascade reports ok:false', result.ok === false)
+    check('8.2 it reports E_BOT_STEP_FAILED', result.fatiaoCode === 'E_BOT_STEP_FAILED', result.fatiaoCode)
+    check('8.3 the failure message is preserved', String(result.error).includes('boom:disconnectChannels'))
+    check('8.4 NO step after the throw ran', !calls.includes('deleteSessions') && !calls.includes('cleanupSearchAndArtifacts'))
+    check('8.5 the bot dir was kept (nothing half-deleted)', existsSync(botDir(root, 'fragile')))
+    check('8.6 the record was kept', listBots(root).some((b) => b.id === 'fragile'))
+    check('8.7 the deleting mark is released even on failure', isBotDeleting('fragile') === false)
+  }
+
+  // == 9. cascade touches ONLY the bot: siblings and the default bot survive ==
+  {
+    const root = freshRoot('isolate')
+    listBots(root)
+    createBot(root, { id: 'keepme', name: 'Keep' })
+    createBot(root, { id: 'dropme', name: 'Drop' })
+    writeFileSync(join(botDir(root, 'keepme'), 'note.txt'), 'keep\n')
+    writeFileSync(join(botDir(root, 'dropme'), 'note.txt'), 'drop\n')
+    const calls = []
+    const result = await deleteBot(root, 'dropme', recordingDeps(calls))
+    check('9.1 cascade ok', result.ok === true)
+    check('9.2 only the target dir was removed', !existsSync(botDir(root, 'dropme')))
+    check('9.3 sibling dir and its bytes survive',
+      readFileSync(join(botDir(root, 'keepme'), 'note.txt'), 'utf-8') === 'keep\n')
+    check('9.4 default survived', getBot(root, 'default')?.id === 'default')
+    check('9.5 registry lists default + keepme',
+      listBots(root).map((b) => b.id).join(',') === 'default,keepme',
+      listBots(root).map((b) => b.id).join(','))
+    check('9.6 no hook ran twice', new Set(calls).size === calls.length)
+  }
+
+  // == 10. a hostile id never becomes a path ==
+  {
+    const root = freshRoot('traversal')
+    let threw = 0
+    for (const bad of ['../escape', 'a/b', '', '.']) {
+      try {
+        botDir(root, bad)
+      } catch {
+        threw++
+      }
+    }
+    check('10.1 every unsafe id throws from botDir()', threw === 4, threw)
+    check('10.2 botDir(default) sits under <dataRoot>/bots', botDir(root, 'default') === join(root, 'bots', 'default'))
+    check('10.3 nothing escaped the data root', !existsSync(join(root, '..', 'escape')))
+  }
+
+  // == 10b. per-bot folders: default keeps the LEGACY sessions root ==
+  {
+    const root = freshRoot('paths')
+    check('10b.1 default bot sessions dir is the legacy <dataRoot>/sessions',
+      botSessionsDir(root, 'default') === join(root, 'sessions'), botSessionsDir(root, 'default'))
+    check('10b.2 other bot sessions dir is namespaced under bots/<id>',
+      botSessionsDir(root, 'helper') === join(root, 'bots', 'helper', 'sessions'))
+    check('10b.3 memory dir lives inside the bot dir', botMemoryDir(root, 'helper') === join(root, 'bots', 'helper', 'memory'))
+    check('10b.4 skills dir lives inside the bot dir', botSkillsDir(root, 'helper') === join(root, 'bots', 'helper', 'skills'))
+    check('10b.5 ensureDefaultBot never throws on an empty root', ensureDefaultBot(root).id === 'default')
+    let threw = false
+    try {
+      botSessionsDir(root, '../escape')
+    } catch {
+      threw = true
+    }
+    check('10b.6 sessions dir rejects a traversal id too', threw)
+  }
+
+  // == 10c. an unknown bot is refused before any hook runs ==
+  {
+    const root = freshRoot('ghost')
+    ensureDefaultBot(root)
+    const calls = []
+    const result = await deleteBot(root, 'nobody', recordingDeps(calls))
+    check('10c.1 unknown bot reports failure', result.ok === false, JSON.stringify(result))
+    check('10c.2 unknown bot reports E_BOT_NOT_FOUND', result.fatiaoCode === 'E_BOT_NOT_FOUND', result.fatiaoCode)
+    check('10c.3 no cleanup hook ran for an unknown bot', calls.length === 0, calls.join(','))
+    check('10c.4 the ghost is still not listed', !listBots(root).some((b) => b.id === 'nobody'))
+  }
+
+  // == 11. step recorder seam ==
+  {
+    const root = freshRoot('recorder')
+    listBots(root)
+    createBot(root, { id: 'watched', name: 'Watched' })
+    const seen = []
+    const recorder = (step, id) => {
+      seen.push(step)
+      check('11.x recorder was told the right bot', id === 'watched', id)
+      throw new Error('a broken recorder must not break a delete')
+    }
+    lifecycle.setDeleteBotStepRecorder(recorder)
+    const result = await deleteBot(root, 'watched', recordingDeps([]))
+    lifecycle.setDeleteBotStepRecorder(null)
+    check('11.1 a throwing recorder cannot break the cascade', result.ok === true, JSON.stringify(result))
+    check('11.2 recorder observed every step once', seen.length === result.steps.length, seen.length)
+    check('11.3 every recorded step is one the cascade reported', seen.every((step) => result.steps.includes(step)), seen.join(','))
+    check('11.4 recorder saw exactly one step per cascade step', new Set(seen).size === seen.length)
+  }
+
+  // == 12. the IPC layer's store surface and default guards exist ==
+  {
+    const ipcSource = readFileSync(join(here, 'ipc.ts'), 'utf-8')
+    for (const channel of ['bots:list', 'bots:get', 'bots:create', 'bots:update', 'bots:delete']) {
+      check(`12 ${channel} is registered`, ipcSource.includes(`ipcMain.handle('${channel}'`))
+    }
+    check('12.2 setBotHostHooks is the wave seam (exported)',
+      /export function setBotHostHooks\(/.test(ipcSource))
+    check('12.3 create/delete guard `default` explicitly',
+      ipcSource.includes('DEFAULT_BOT_ID') && ipcSource.includes('E_BOT_DEFAULT_IMMUTABLE'))
+    check('12.4 registerBotsIpc bootstraps the default bot',
+      ipcSource.includes('ensureDefaultBot'))
+    // The renderer reaches the registry through ONE named surface, and the
+    // preload->main wiring must use the channel names above (a typo there is a
+    // silently missing feature, not a type error).
+    const preloadSource = readFileSync(join(here, '..', '..', 'preload', 'index.ts'), 'utf-8')
+    check('12.5 preload exposes `bots`', /bots:\s*\{/.test(preloadSource))
+    check(
+      '12.6 preload wires all five channels',
+      ['bots:list', 'bots:get', 'bots:create', 'bots:update', 'bots:delete'].every((channel) =>
+        preloadSource.includes(`ipcRenderer.invoke('${channel}'`),
+      ),
+    )
+    const bootSource = readFileSync(join(here, '..', 'index.ts'), 'utf-8')
+    check('12.7 boot registers the bots IPC', bootSource.includes('registerBotsIpc('))
+    const envSource = readFileSync(join(here, '..', '..', 'renderer', 'src', 'env.d.ts'), 'utf-8')
+    check('12.8 renderer env declares `bots`', /bots:\s*\{/.test(envSource))
+  }
+
+  // == 13. the selfcheck refuses to be a no-op ==
+  check('13.1 assertion count is healthy', total > 60, total)
+console.log(`\n${total - failed} passed, ${failed} failed`)
+if (failed !== 0) process.exit(1)

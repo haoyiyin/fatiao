@@ -1,0 +1,377 @@
+// bots/ipc.ts — the five bot-registry channels (#248).
+//
+//   bots:list   ()                 → Result<BotRecord[]>
+//   bots:get    ({ botId })        → Result<BotRecord>
+//   bots:create ({ input })        → Result<BotRecord>
+//   bots:update ({ botId, patch }) → Result<BotRecord>
+//   bots:delete ({ botId })        → Result<DeleteBotResult>
+//
+// Shape copied from `mcp/ipc.ts` and `sessionIpc.ts`: async `ipcMain.handle`,
+// the shared `{ ok, value } | { ok: false, message, fatiaoCode }` envelope, the
+// main-window sender gate, zod params, try/catch so the renderer never sees a
+// thrown handler.
+//
+// THE HOOK REGISTRY IS THE SEAM. The cascade order lives in `lifecycle.ts` and is
+// frozen; the *implementations* live here. Later waves (cron, channels, whatever
+// owns per-bot sessions) call `setBotHostHooks({ stopCronJobs, ... })` at boot and
+// their hook is used by the very next delete — they never edit `lifecycle.ts`.
+//
+// Host deps declared by this wave:
+//   · cancelRuns     — real: `runRegistry.abortRun` for every session the bot owns
+//   · deleteSessions — real: session store index → `deleteSessionDir` (finality)
+//   · cleanupSearchAndArtifacts — real: artifact cards + their search rows
+//   · stopCronJobs / disconnectChannels — honest no-ops (nothing owns them yet)
+
+import { mkdirSync } from 'node:fs'
+import { ipcMain, type BrowserWindow } from 'electron'
+import { z } from 'zod'
+import { isTrustedSender } from '../ipcSender'
+import {
+  DEFAULT_BOT_ID,
+  assertSafeBotId,
+  type BotRecord,
+  type CreateBotInput,
+  type DeleteBotResult,
+  type UpdateBotInput,
+} from './types'
+import {
+  botDir,
+  botMemoryDir,
+  botSkillsDir,
+  createBot,
+  ensureDefaultBot,
+  getBot,
+  listBots,
+  updateBot,
+} from './store'
+import { deleteBot, type DeleteBotDeps } from './lifecycle'
+import { runRegistry } from '../agent/runRegistry'
+import { deleteSessionDir, listIndexEntries } from '../session/store'
+import { deleteSessionAssets } from '../artifact/store'
+
+type Ok<T> = { ok: true; value: T }
+type Err = { ok: false; message: string; fatiaoCode?: string }
+type Result<T> = Ok<T> | Err
+
+function success<T>(value: T): Ok<T> {
+  return { ok: true, value }
+}
+function failure(message: string, fatiaoCode?: string): Err {
+  return fatiaoCode ? { ok: false, message, fatiaoCode } : { ok: false, message }
+}
+
+// ── Params ──
+
+const ModelSchema = z
+  .object({ providerId: z.string().min(1).max(128), modelId: z.string().min(1).max(256) })
+  .strict()
+
+const CreateParamsSchema = z
+  .object({
+    input: z
+      .object({
+        id: z.string().min(1).max(64).optional(),
+        name: z.string().min(1).max(64),
+        avatar: z.string().max(4096).optional(),
+        soul: z.string().max(32_768).optional(),
+        defaultModel: ModelSchema.nullable().optional(),
+      })
+      .strict(),
+  })
+  .strict()
+
+const UpdateParamsSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    patch: z
+      .object({
+        name: z.string().min(1).max(64).optional(),
+        avatar: z.string().max(4096).nullable().optional(),
+        soul: z.string().max(32_768).nullable().optional(),
+        defaultModel: ModelSchema.nullable().optional(),
+        touch: z.boolean().optional(),
+      })
+      .strict(),
+  })
+  .strict()
+
+const GetParamsSchema = z.object({ botId: z.string().min(1).max(64) }).strict()
+const DeleteParamsSchema = z.object({ botId: z.string().min(1).max(64) }).strict()
+
+function invalidParams(error: z.ZodError): Err {
+  const issues = (error.issues as { path: readonly PropertyKey[]; message: string }[])
+    .slice(0, 5)
+    .map((issue) => {
+      const path = issue.path
+        .map((part) => (typeof part === 'symbol' ? String(part.description ?? '?') : String(part)))
+        .join('.')
+      return `${path || '(root)'}: ${issue.message}`
+    })
+    .join('; ')
+  return failure(`拒绝：参数不合法（${issues}）`, 'E_INVALID_PARAMS')
+}
+
+/** Store errors carry actionable text but no stable code; map the known ones. */
+function storeFailure(error: unknown): Err {
+  const message = error instanceof Error ? error.message : String(error)
+  if (/reserved|cannot be removed/.test(message)) return failure(message, 'E_BOT_RESERVED')
+  if (/does not exist/.test(message)) return failure(message, 'E_BOT_NOT_FOUND')
+  if (/already exists/.test(message)) return failure(message, 'E_BOT_EXISTS')
+  if (/botId|store: id |must be a string/.test(message)) return failure(message, 'E_BOT_ID_UNSAFE')
+  return failure(message, 'E_BOT_STORE')
+}
+
+// ── Host state (injected at registration, like every other feature module) ──
+
+let getMainWindowFn: (() => BrowserWindow | null) | undefined
+let getDataRootFn: (() => string) | undefined
+
+function guard(e: { senderFrame?: unknown; sender?: unknown }): boolean {
+  return isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)
+}
+function guardFailure(): Err {
+  return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+}
+function currentDataRoot(): string {
+  try {
+    return getDataRootFn?.() ?? ''
+  } catch {
+    return ''
+  }
+}
+function noDataRoot(): Err {
+  return failure('Bot 管理需要数据根目录，当前不可用', 'E_NO_DATA_ROOT')
+}
+
+// ── Hook registry (later waves plug in here, never into lifecycle.ts) ──
+
+export type BotHostHook = (botId: string) => Promise<void> | void
+
+export interface BotHostHooks {
+  cancelRuns?: BotHostHook
+  stopCronJobs?: BotHostHook
+  disconnectChannels?: BotHostHook
+  deleteSessions?: BotHostHook
+  cleanupSearchAndArtifacts?: BotHostHook
+}
+
+let hostHooks: BotHostHooks = {}
+
+/**
+ * Merge extra/override cleanup hooks. Additive: a wave that only owns cron can
+ * pass `{ stopCronJobs }` and the run/session default hooks stay in place.
+ */
+export function setBotHostHooks(next: BotHostHooks): void {
+  hostHooks = { ...hostHooks, ...next }
+}
+
+export function getBotHostHooks(): Readonly<BotHostHooks> {
+  return hostHooks
+}
+
+/** Safe no-op: a hook nobody registered yet must never fail a deletion. */
+const noop: BotHostHook = () => {}
+
+function resolveDeps(): DeleteBotDeps {
+  return {
+    cancelRuns: hostHooks.cancelRuns ?? noop,
+    stopCronJobs: hostHooks.stopCronJobs ?? noop,
+    disconnectChannels: hostHooks.disconnectChannels ?? noop,
+    deleteSessions: hostHooks.deleteSessions ?? noop,
+    cleanupSearchAndArtifacts: hostHooks.cleanupSearchAndArtifacts ?? noop,
+  }
+}
+
+/**
+ * Session-id prefixes a bot owns.
+ *
+ * Sessions live in ONE host-wide store (`<dataRoot>/sessions`); the default bot
+ * owns all of them, which is literally the pre-#248 world. Any later bot owns a
+ * namespaced subset — the prefix convention is declared here, in one place or
+ * not at all.
+ */
+export function botSessionIdPrefixes(botId: string): string[] {
+  if (botId === DEFAULT_BOT_ID) return ['']
+  return [`${botId}--`, `${botId}/`, `${botId}:`]
+}
+
+function matchesAny(sessionId: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => (prefix === '' ? true : sessionId.startsWith(prefix)))
+}
+
+/** Session ids the bot owns, from the host session index. Never throws. */
+function ownedSessionIds(botId: string): string[] {
+  const prefixes = botSessionIdPrefixes(botId)
+  try {
+    return listIndexEntries()
+      .map((entry) => entry.sessionId)
+      .filter((sessionId) => matchesAny(sessionId, prefixes))
+  } catch {
+    return []
+  }
+}
+
+function wireDefaultHostHooks(): void {
+  setBotHostHooks({
+    // In-flight runs: abort every live run whose session the bot owns. Safe for
+    // the default bot — `botSessionIdPrefixes('default')` is only `['']`, which is
+    // the host-wide list, exactly what pre-#248 did with no bot at all.
+    cancelRuns: (botId) => {
+      for (const sessionId of ownedSessionIds(botId)) {
+        if (runRegistry.isRunning(sessionId)) runRegistry.abortRun(sessionId)
+      }
+    },
+
+    // Sessions (main + children) through the SAME finality path the IPC layer
+    // uses: folder first, then its artifact cards, then a tombstone. A later bot
+    // that keeps its own sessions root (wave A4) also owns re-pointing the store;
+    // until then `bots/<id>/sessions` is not a layout anything reads, so this
+    // deliberately operates on the ONE host session store, filtered by prefix.
+    deleteSessions: async (botId) => {
+      for (const sessionId of ownedSessionIds(botId)) {
+        try {
+          await deleteSessionAssets(sessionId, deleteSessionDir(sessionId))
+        } catch (error) {
+          console.error('[bots] session delete failed', botId, sessionId, error)
+        }
+      }
+    },
+
+    // Search + artifacts: the session delete above already drops the cards that
+    // belong to those sessions; this sweeps rows whose card is gone (dropped
+    // refresh keeps the index honest without loading a document).
+    cleanupSearchAndArtifacts: async () => {
+      try {
+        const { refreshSearchIndex } = await import('../search')
+        await refreshSearchIndex({})
+      } catch {
+        /* search is optional (sqlite payload may be absent) — never fail a delete */
+      }
+    },
+
+    // Nothing owns cron jobs yet: scheduled tasks are the automation pack's own
+    // `backend.js` interval, and the host has no scheduler (#183/#221). Registering
+    // this now means the step exists and runs in order; wave A3 replaces it with
+    // `setBotHostHooks({ stopCronJobs })` and nothing else moves.
+    stopCronJobs: () => {},
+    // Same for channels: no pack binds an external channel runtime yet (wave A4).
+    disconnectChannels: () => {},
+  })
+}
+
+/**
+ * Register the five handlers and wire the default host deps.
+ *
+ * Called from `main/index.ts` next to the other feature modules:
+ *
+ *   registerBotsIpc(() => mainWindow, () => dataRoot)
+ *
+ * Also bootstraps the `default` bot: an empty data root and a legacy (pre-#248)
+ * data root both end up with exactly one `default` record and no user file moved.
+ */
+export function registerBotsIpc(
+  getMainWindow: () => BrowserWindow | null,
+  getDataRoot: () => string,
+): void {
+  getMainWindowFn = getMainWindow
+  getDataRootFn = getDataRoot
+
+  try {
+    const dataRoot = currentDataRoot()
+    if (dataRoot) ensureDefaultBot(dataRoot)
+  } catch (error) {
+    // A registry that cannot be written must not stop the app from booting;
+    // `bots:list` retries (and reports) on demand.
+    console.error('[bots] bootstrap failed:', error instanceof Error ? error.message : error)
+  }
+
+  wireDefaultHostHooks()
+
+  ipcMain.handle('bots:list', async (e): Promise<Result<BotRecord[]>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      return success(listBots(dataRoot))
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:get', async (e, params: unknown): Promise<Result<BotRecord>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = GetParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const bot = getBot(dataRoot, parsed.data.botId)
+      if (!bot) return failure(`bot "${parsed.data.botId}" does not exist`, 'E_BOT_NOT_FOUND')
+      return success(bot)
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:create', async (e, params: unknown): Promise<Result<BotRecord>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = CreateParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const record = createBot(dataRoot, parsed.data.input as CreateBotInput)
+      // Materialize private folders up front: memory/ + skills/ is what the agent
+      // looks at on the FIRST run, and an absent dir there means "no skills"
+      // rather than "a bot with no skills yet".
+      for (const dir of [
+        botDir(dataRoot, record.id),
+        botMemoryDir(dataRoot, record.id),
+        botSkillsDir(dataRoot, record.id),
+      ]) {
+        try {
+          mkdirSync(dir, { recursive: true })
+        } catch {
+          /* best-effort: the store already created the bot dir itself */
+        }
+      }
+      return success(record)
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:update', async (e, params: unknown): Promise<Result<BotRecord>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = UpdateParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      return success(updateBot(dataRoot, parsed.data.botId, parsed.data.patch as UpdateBotInput))
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:delete', async (e, params: unknown): Promise<Result<DeleteBotResult>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = DeleteParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      // `default` fails closed inside the cascade too; reject it here FIRST so no
+      // hook ever runs for the one bot we can never re-create.
+      if (parsed.data.botId === DEFAULT_BOT_ID) {
+        return failure('默认 Bot 不可删除', 'E_BOT_DEFAULT_IMMUTABLE')
+      }
+      assertSafeBotId(parsed.data.botId)
+      const result = await deleteBot(dataRoot, parsed.data.botId, resolveDeps())
+      if (!result.ok) return failure(result.error, result.fatiaoCode)
+      return success(result)
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+}

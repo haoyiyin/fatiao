@@ -72,6 +72,9 @@ import { loadEnabledPackBackends, setHostRuntimeHooks } from './pluginRuntime'
 import { registerKnowledgeIpc } from './pluginHost/knowledgeShell'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
 import { registerBrowserIpc } from './browser/ipc'
+// #248 多 Bot：bots/ 注册表（<dataRoot>/bots/bots.json）+ 有序级联删除。boot 时
+// 先登记 IPC 并物化 `default`（= 老用户的唯一那个 bot，磁盘上什么都不搬）。
+import { registerBotsIpc } from './bots/ipc'
 import { registerWorkspaceIpc } from './workspace/ipc'
 import { registerWindowIpc } from './windowIpc'
 import {
@@ -1041,6 +1044,9 @@ function bootstrap(): void {
     registerWorkshopIpc(dataRoot)
     registerSteamProfileIpc(() => mainWindow)
     registerBrowserIpc(() => mainWindow)
+    // #248 多 Bot：Bot 是一等宿主实体。老数据根读出来就是 `default` 一个 bot
+    // （`ensureDefaultBot` 幂等，零搬移），新 bot 才有自己的 bots/<id>/。
+    registerBotsIpc(() => mainWindow, () => dataRoot)
     // Slides workbench (PLAN §6): probe/open/close/getState + workspace:state
     // push. The dev-server registry's before-quit cleanup is registered inside.
     registerWorkspaceIpc(() => mainWindow)
