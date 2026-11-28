@@ -93,7 +93,9 @@ check('sidebar renders search as first session-area control', () => {
 // (main chat) — not above the separate 会话 list header.
 check('sidebar puts search directly above the Fatiao main-chat row', () => {
   const navStart = left.indexOf('<div className="ft-sidebar-nav">')
-  const navEnd = left.indexOf('<div className="ft-nav-items-scroll">', navStart)
+  // #252: the nav cluster ends at the session/group list header (the old collapsed
+  // rail scroll slot is gone).
+  const navEnd = left.indexOf('ft-sidebar-list-header', navStart)
   assert.ok(navStart >= 0 && navEnd > navStart, 'nav cluster anchors missing')
   const nav = left.slice(navStart, navEnd)
   const panel = nav.indexOf('<SearchPanel')

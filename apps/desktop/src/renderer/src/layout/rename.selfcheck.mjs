@@ -13,8 +13,11 @@ function check(name, ok) {
   if (!ok) failed++
 }
 
-const rowClickAt = src.indexOf('onClick={() => {\n                    dispatch({ type: \'session/select\'')
-const rowClickEnd = src.indexOf('\n                  }}', rowClickAt)
+// #252: the session row is one nesting level deeper (it now lives inside the bot-mode
+// branch of the context-switched sidebar), so anchor on the dispatch itself rather than
+// on a fixed indentation.
+const rowClickAt = src.indexOf("onClick={() => {")
+const rowClickEnd = src.indexOf('\n', src.indexOf('requestComposerFocus()', rowClickAt)) + 1
 const rowClick = rowClickAt < 0 ? '' : src.slice(rowClickAt, rowClickEnd)
 check(
   'row focus request and 50ms retry are skipped while this row is renaming',

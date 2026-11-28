@@ -37,6 +37,9 @@ const read = (rel) => readFileSync(join(ROOT, rel), 'utf8')
 
 const css = read('src/renderer/src/App.css')
 const sidebar = read('src/renderer/src/layout/LeftSidebar.tsx')
+// #252: the app-global nav seat (`shell.nav.item`) moved to the 52px rail, so the nav
+// wrapper/outlet pair is asserted against BotRail. The sidebar keeps its footer group.
+const botRail = read('src/renderer/src/layout/BotRail.tsx')
 const composer = read('src/renderer/src/chat/ChatComposer.tsx')
 const newTask = read('src/renderer/src/chat/NewTaskPage.tsx')
 const seatMenu = read('src/renderer/src/chat/ComposerSeatMenu.tsx')
@@ -614,9 +617,11 @@ check('the capped scroll containers share a thin scrollbar', () => {
 })
 
 check('every capped seat is rendered through its wrapper', () => {
-  if (count(sidebar, 'name="shell.nav.item"') !== 2) throw new Error('expected two nav outlets')
-  if (count(sidebar, 'ft-nav-items-scroll') !== 2) throw new Error('both nav clusters must be wrapped')
-  if (count(sidebar, 'ft-footer-action-scroll') !== 2) throw new Error('both footer action groups must be wrapped')
+  // One nav seat, on the rail (the collapsed-sidebar duplicate died with #252).
+  if (count(botRail, 'name="shell.nav.item"') !== 1) throw new Error('expected one nav outlet on the rail')
+  if (count(sidebar, 'name="shell.nav.item"') !== 0) throw new Error('the sidebar must not mount the nav seat any more')
+  if (count(botRail, 'ft-rail-scroll--plugins') !== 1) throw new Error('the rail nav cluster must be wrapped')
+  if (count(sidebar, 'ft-footer-action-scroll') !== 1) throw new Error('the footer action group must be wrapped')
   for (const [name, src] of COMPOSERS) {
     if (count(src, 'name="conversation.input.dock"') !== 1) throw new Error(`${name}: input.dock outlet missing`)
     if (count(src, 'ft-input-dock-scroll') !== 1) throw new Error(`${name}: input.dock is not wrapped`)
@@ -641,9 +646,9 @@ check('every capped seat is rendered through its wrapper', () => {
 })
 
 check('the nav wrapper encloses the outlet (not the other way round)', () => {
-  const wrapOpen = sidebar.indexOf('<div className="ft-nav-items-scroll">')
-  const outlet = sidebar.indexOf('name="shell.nav.item"', wrapOpen)
-  const wrapClose = sidebar.indexOf('</div>', outlet)
+  const wrapOpen = botRail.indexOf('<div className="ft-rail-scroll ft-rail-scroll--plugins">')
+  const outlet = botRail.indexOf('name="shell.nav.item"', wrapOpen)
+  const wrapClose = botRail.indexOf('</div>', outlet)
   if (!(wrapOpen >= 0 && outlet > wrapOpen && wrapClose > outlet)) throw new Error('nav outlet is outside the scroll wrapper')
 })
 

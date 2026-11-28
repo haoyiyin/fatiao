@@ -88,11 +88,17 @@ function loadMakeSession() {
   const open = ctxSrc.indexOf('({', eq)
   assert.notEqual(open, -1, 'makeSession must return an object literal')
   const body = sliceBlock(ctxSrc, open + 1) // the `{ … }` of the returned object
+  // #249 added a third positional param (`botId`, the row's owner); the body reads it,
+  // so the reconstructed factory must declare it or the slice throws ReferenceError.
   const decl =
-    'const makeSession = (id, modelOverride) => (' + body + ')'
+    'const makeSession = (id, modelOverride, botId) => (' + body + ')'
   const js = stripTypeScriptTypes(decl, { mode: 'transform' })
-  // The factory's only free identifiers we must supply: the uuid source.
-  return new Function('newSessionId', `${js}\nreturn makeSession`)(() => 'generated-id')
+  // The factory's only free identifiers we must supply: the uuid source and the
+  // default bot id it compares against.
+  return new Function('newSessionId', 'DEFAULT_BOT_ID', `${js}\nreturn makeSession`)(
+    () => 'generated-id',
+    'default',
+  )
 }
 const makeSession = loadMakeSession()
 
@@ -222,7 +228,13 @@ check('LeftSidebar projects the sidebar rows through resolveSessionTitle at rend
     ),
     'the visible row list must be the projected one',
   )
-  assert.ok(sidebarSrc.includes('buildSidebarRows(store.sessions, { activeSessionId: store.activeSessionId })'))
+  // #249/#252: the list is scoped to the active bot as well (one contextual column).
+  assert.ok(
+    /buildSidebarRows\(store\.sessions, \{[^}]*activeSessionId: store\.activeSessionId[^}]*botId[^}]*\}\)/.test(
+      sidebarSrc,
+    ),
+    'the row list must still come from buildSidebarRows, scoped to the active bot',
+  )
 })
 
 check('LeftSidebar repaints when a locale overlay lands (packs register after first paint)', () => {

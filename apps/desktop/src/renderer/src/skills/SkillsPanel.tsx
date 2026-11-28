@@ -24,12 +24,27 @@ interface SkillRow {
 // `skillsRead` is not in `env.d.ts`'s `Window['api']` yet (that file is outside this
 // lane's file set) — spell it here so the panel keeps the preload contract in one place.
 type SkillsApi = Window['api'] & {
-  skillsRead: (args: { skillId: string }) => Promise<unknown>
+  skillsRead: (args: { skillId: string; botId?: string }) => Promise<unknown>
+}
+
+/**
+ * #250/#252 — skills are per bot. `botId` is threaded into EVERY `skills:*` call;
+ * omitting it (the pre-#250 shape) means `default`, so the standalone page and the
+ * Bot Config ▸ Skills tab differ only by this prop, never by a second fetch path.
+ */
+function withBot<T extends object>(args: T, botId?: string): T & { botId?: string } {
+  return botId ? { ...args, botId } : args
 }
 
 const api = (): SkillsApi => (window as unknown as Window).api as SkillsApi
 
-export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX.Element {
+export default function SkillsPanel({
+  onCreate,
+  botId,
+}: {
+  onCreate: () => void
+  botId?: string
+}): JSX.Element {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
@@ -58,7 +73,7 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
     setReadFailed(false)
     setReading(true)
     try {
-      const res = (await api().skillsRead({ skillId: row.skillId })) as {
+      const res = (await api().skillsRead(withBot({ skillId: row.skillId }, botId))) as {
         ok: boolean
         value?: { markdown: string; truncated: boolean }
         message?: string
@@ -93,7 +108,7 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const res = (await api().skillsList()) as {
+      const res = (await api().skillsList(withBot({}, botId))) as {
         ok: boolean
         value?: SkillRow[]
         message?: string
@@ -121,10 +136,10 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
     async (row: SkillRow, enabled: boolean) => {
       setToggling(row.skillId)
       try {
-        const res = (await api().skillsSetEnabled({
+        const res = (await api().skillsSetEnabled(withBot({
           skillId: row.skillId,
           enabled,
-        })) as {
+        }, botId))) as {
           ok: boolean
           value?: { ok: boolean; message?: string; row?: SkillRow }
           message?: string
@@ -148,7 +163,7 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
   const handleUninstall = useCallback(
     async (row: SkillRow) => {
       try {
-        const res = (await api().skillsRemove({ skillId: row.skillId })) as {
+        const res = (await api().skillsRemove(withBot({ skillId: row.skillId }, botId))) as {
           ok: boolean
           value?: { removed: boolean; message?: string }
           message?: string

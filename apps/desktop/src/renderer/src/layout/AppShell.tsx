@@ -1,18 +1,27 @@
 import { useRef, useState, useCallback, useEffect, type PointerEvent as ReactPointerEvent } from 'react'
-import { Layout, Empty } from 'antd'
+import { Layout, Button, Empty } from 'antd'
+import { PlusOutlined } from '@ant-design/icons'
 import LeftSidebar from './LeftSidebar'
+import BotRail from './BotRail'
 import ChatPanel from '../chat/ChatPanel'
-import SkillsPanel from '../skills/SkillsPanel'
 import ActivityPage from '../activity/ActivityPage'
 import PluginsPanel from '../plugins/PluginsPanel'
 import LibraryPage from '../library/LibraryPage'
 import SettingsPanel from './SettingsPanel'
 import TitleBar from './TitleBar'
+import BotConfigView from '../bots/BotConfigView'
+import GroupChatView from '../bots/GroupChatView'
+import CreateBotModal from '../bots/CreateBotModal'
+import CreateGroupModal from '../bots/CreateGroupModal'
+import { useBots } from '../bots/useBots'
+import { sortBotsForRail } from '../bots/botConfigModel'
+import { groupUnreadIds, preventSidebarFocus } from './LeftSidebar'
+import { useChatModelOptions } from '../hooks/useChatModelOptions'
 import { OPEN_PLUGIN_CONFIG_EVENT, OPEN_PLUGIN_PAGE_EVENT, OPEN_SETTINGS_MODEL_EVENT, type SettingsTabKey } from './settingsNav'
 import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
-import { MAIN_CHAT_ID } from '../state/mainChat'
+import { MAIN_CHAT_ID, DEFAULT_BOT_ID, mainChatId } from '../state/mainChat'
 import { useAgentBridge } from '../hooks/useAgentBridge'
 import { loadLayout, saveLayout } from '../state/storage'
 import { DEFAULT_OVERLAY_PCT, clampOverlayPct, hostWidthForWindow } from './overlayClamp'
@@ -22,8 +31,8 @@ import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
 
-// 'activity' = 活动页（侧栏「Fatiao」下方那一项）：热力图 + 动态时间线。
-type MainView = 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library'
+// 'activity' = 活动页；'botconfig' / 'groups' / 'group' = #252 的多 Bot 面。
+import type { MainView } from './mainView'
 
 const { Sider } = Layout
 
@@ -53,6 +62,27 @@ export default function AppShell(): JSX.Element {
    *  rows are only the post-Stop pin, which main will drain on the next send (F2). */
   const queueBusy = messageQueue.length > 0 && !queueHeld
   const [mainView, setMainView] = useState<MainView>('chat')
+  // ── #252 multi-bot state ──────────────────────────────────────────────────
+  // The registry lives on disk (#248); this hook is the renderer's mirror and
+  // `refresh` is what the `bots:changed` push (#255) calls, so a mutation made by
+  // an agent tool anywhere in the app re-renders the rail + sidebar + config tabs
+  // WITHOUT a reload.
+  const { bots, groups, refresh: refreshBots } = useBots()
+  useEffect(() => window.api.bots.onChanged(() => refreshBots()), [refreshBots])
+  // `default` first, then custom bots by name (`sortBotsForRail` is pure + gated).
+  const railBots = sortBotsForRail(bots)
+  const activeBotId = store.activeBotId ?? DEFAULT_BOT_ID
+  const activeBot = railBots.find((b) => b.id === activeBotId) ?? null
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null)
+  const activeGroup = groups.find((g) => g.id === activeGroupId) ?? null
+  /** Group "seen" watermark — the host has no per-group unread counter (see
+   *  `groupUnreadIds`); opening a group clears its dot. */
+  const [groupSeenAt, setGroupSeenAt] = useState<Record<string, number>>({})
+  const unreadGroupIds = groupUnreadIds(groups, groupSeenAt)
+  const [createBotOpen, setCreateBotOpen] = useState(false)
+  const [createGroupOpen, setCreateGroupOpen] = useState(false)
+  const { options: modelOptions } = useChatModelOptions()
+  const peerBots = railBots.filter((b) => b.id !== activeBotId)
   // issue #233: an artifact search hit opens the Library with the query seeded.
   const [librarySeed, setLibrarySeed] = useState('')
   /**
@@ -376,6 +406,51 @@ export default function AppShell(): JSX.Element {
     [dispatch],
   )
 
+  /**
+   * Rail → bot. Switching a bot switches the WHOLE context: sessions, skills,
+   * memory and artifacts all belong to it, so we land on that bot's main chat and
+   * drop any group selection (a group is a different subject, not a sub-view).
+   */
+  const handleSelectBot = useCallback(
+    (botId: string) => {
+      if (!botId) return
+      setActiveGroupId(null)
+      // `session/setActiveBot` also selects `mainChatId(botId)` — one action owns it.
+      if (botId !== (store.activeBotId ?? DEFAULT_BOT_ID)) {
+        dispatch({ type: 'session/setActiveBot', botId })
+      } else {
+        dispatch({ type: 'session/select', sessionId: mainChatId(botId) })
+      }
+      setMainView('chat')
+    },
+    [dispatch, store.activeBotId],
+  )
+
+  const handleOpenGroups = useCallback(() => setMainView('groups'), [])
+  const handleSelectGroup = useCallback((groupId: string) => {
+    if (!groupId) return
+    setActiveGroupId(groupId)
+    // Opening a group IS reading it — the dot clears here, not on a timer.
+    setGroupSeenAt((cur) => ({ ...cur, [groupId]: Date.now() }))
+    setMainView('group')
+  }, [])
+
+  /**
+   * A deleted bot takes its sessions/memory/skills/cron with it (#248 host contract),
+   * so the renderer must leave the ghost before the next render: land on `default`'s
+   * main chat, which `mainChatAfterBotDelete` (pure, gated) names.
+   */
+  const handleBotDeleted = useCallback(
+    (nextSessionId: string) => {
+      setActiveGroupId(null)
+      refreshBots()
+      dispatch({ type: 'session/setActiveBot', botId: DEFAULT_BOT_ID })
+      if (nextSessionId) dispatch({ type: 'session/select', sessionId: nextSessionId })
+      setMainView('chat')
+    },
+    [dispatch, refreshBots],
+  )
+
   const overlayPct = clampOverlayPct(
     isValidSizes(layout.splitterSizes) ? layout.splitterSizes[1] : DEFAULT_OVERLAY_PCT,
     hostWidth
@@ -422,43 +497,96 @@ export default function AppShell(): JSX.Element {
       cancelQueuedMessage={cancelQueuedMessage}
       onQueueSendNow={(id) => promoteQueuedMessage(store.activeSessionId ?? '', id)}
       queueBusy={queueBusy}
+      peerBots={peerBots}
       onEditSave={(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases) => editAndRerun(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases)}
     />
   )
 
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
-      <Layout className={`ft-shell${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ flex: 1, minHeight: 0 }}>
-      <Sider
-        collapsible
+      <Layout className={`ft-shell ft-shell-3col${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ flex: 1, minHeight: 0 }}>
+      {/* Column 1 — always visible, 52px, owns switch bot / groups / workbench. */}
+      <BotRail
+        locale={settings.locale}
+        bots={railBots}
+        activeBotId={activeBotId}
+        mainView={mainView}
+        pluginPageId={activePluginPageId}
         collapsed={layout.siderCollapsed}
-        onCollapse={handleCollapse}
-        width={240}
-        collapsedWidth={52}
-        theme={theme}
-        className="ft-sider"
-        trigger={null}
-        style={isExpanded ? { display: 'none' } : undefined}
-      >
-        <LeftSidebar
-          collapsed={layout.siderCollapsed}
-          mainView={mainView}
-          pluginPageId={activePluginPageId}
-          onMainViewChange={handleMainViewChange}
-          onCloseSettings={closeSettings}
-          onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
-          onOpenSearchArtifact={(q) => {
-            setLibrarySeed(q)
-            setMainView('library')
-          }}
-        />
-      </Sider>
+        onCreateBot={() => setCreateBotOpen(true)}
+        onSelectBot={handleSelectBot}
+        onOpenGroups={handleOpenGroups}
+        onMainViewChange={handleMainViewChange}
+        onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
+      />
+      {/* Column 2 — context-switched, collapsible, HIDDEN while the output panel is
+          expanded (expanded = the artifact is the subject; a sidebar would just
+          squeeze it). Not conditional on `collapsed` only, hence both guards. */}
+      {layout.siderCollapsed || isExpanded ? null : (
+        <Sider
+          width={224}
+          theme={theme}
+          className="ft-sider"
+          trigger={null}
+        >
+          <LeftSidebar
+            mainView={mainView}
+            pluginPageId={activePluginPageId}
+            onMainViewChange={handleMainViewChange}
+            onCloseSettings={closeSettings}
+            onOpenSearchArtifact={(q) => {
+              setLibrarySeed(q)
+              setMainView('library')
+            }}
+            bot={activeBot}
+            groups={groups}
+            bots={railBots}
+            activeGroupId={activeGroupId}
+            unreadGroupIds={unreadGroupIds}
+            onOpenBotConfig={() => setMainView('botconfig')}
+            onCreateGroup={() => setCreateGroupOpen(true)}
+            onSelectGroup={handleSelectGroup}
+          />
+        </Sider>
+      )}
       <Layout className="ft-main">
         <TitleBar />
         {mainView === 'activity' ? (
           <ActivityPage onOpenArtifact={handleOpenActivityArtifact} />
-        ) : mainView === 'skills' ? (
-          <SkillsPanel onCreate={handleCreateSkill} />
+        ) : mainView === 'botconfig' ? (
+          activeBot ? (
+            <BotConfigView
+              botId={activeBot.id}
+              bots={railBots}
+              locale={settings.locale}
+              modelOptions={modelOptions}
+              onCreateSkill={handleCreateSkill}
+              onChanged={refreshBots}
+              onDeleted={handleBotDeleted}
+            />
+          ) : (
+            <Empty description={t(settings.locale, 'bot.notFound')} style={{ marginTop: 64 }} />
+          )
+        ) : mainView === 'group' && activeGroup ? (
+          <GroupChatView
+            group={activeGroup}
+            bots={railBots}
+            locale={settings.locale}
+            onGroupChanged={() => {
+              refreshBots()
+              setGroupSeenAt((cur) => ({ ...cur, [activeGroup.id]: Date.now() }))
+            }}
+            onBack={() => setMainView('groups')}
+          />
+        ) : mainView === 'groups' || mainView === 'group' ? (
+          <div className="ft-groups-hub">
+            <div className="ft-empty-line">
+              {groups.length === 0 ? t(settings.locale, 'groups.empty') : t(settings.locale, 'groups.pickHint')}
+            </div>
+            <Button type="text" icon={<PlusOutlined />} onMouseDown={preventSidebarFocus} onClick={() => setCreateGroupOpen(true)}>
+              {t(settings.locale, 'groups.create')}
+            </Button>
+          </div>
         ) : mainView === 'library' ? (
           <LibraryPage
             onCreate={handleCreateArtifact}
@@ -522,6 +650,32 @@ export default function AppShell(): JSX.Element {
         )}
       </Layout>
       </Layout>
+      <CreateBotModal
+        open={createBotOpen}
+        locale={settings.locale}
+        modelOptions={modelOptions}
+        onCancel={() => setCreateBotOpen(false)}
+        onCreated={(bot) => {
+          setCreateBotOpen(false)
+          refreshBots()
+          setActiveGroupId(null)
+          dispatch({ type: 'session/setActiveBot', botId: bot.id })
+          setMainView('chat')
+        }}
+      />
+      <CreateGroupModal
+        open={createGroupOpen}
+        locale={settings.locale}
+        bots={railBots}
+        onCancel={() => setCreateGroupOpen(false)}
+        onCreated={(group) => {
+          setCreateGroupOpen(false)
+          refreshBots()
+          setActiveGroupId(group.id)
+          setGroupSeenAt((cur) => ({ ...cur, [group.id]: Date.now() }))
+          setMainView('group')
+        }}
+      />
     </div>
   )
 }

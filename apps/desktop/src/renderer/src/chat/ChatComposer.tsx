@@ -20,6 +20,14 @@ import {
   parseModelValue,
 } from '../hooks/useChatModelOptions'
 import type { PermissionConfig } from '@fatiao/shared'
+import { BotMentionPopover } from '../bots/BotMentionPopover'
+import {
+  mentionCandidates,
+  mentionMove,
+  mentionToken,
+  withMention,
+  type MentionBot,
+} from '../bots/mentions'
 import { type ModelOverride, QueuedMessage, Attachment, type SessionPermissionMode } from '../types/session'
 import {
   FILL_COMPOSER_EVENT,
@@ -241,6 +249,14 @@ interface ChatComposerProps {
   onQueueSendNow?: (id: string) => Promise<boolean>
   /** Snapshot: whether this session's queue is busy. */
   queueBusy?: boolean
+  /**
+   * #252 — other bots in this install. Non-empty ⇒ typing `@` opens the mention
+   * picker. Typing a mention is the ONLY way to delegate: the host parses
+   * `@<bot id|name>` out of the text in `agentIpc` (`singleChatDelegation`), runs
+   * that bot in ITS own context, and hands its reply back as host-annotated
+   * context. Nothing here creates a second chat.
+   */
+  peerBots?: readonly BotRecord[]
 }
 
 export default function ChatComposer({
@@ -252,6 +268,7 @@ export default function ChatComposer({
   onQueueCancel,
   onQueueSendNow,
   queueBusy,
+  peerBots,
 }: ChatComposerProps): JSX.Element {
   const { store, dispatch } = useSession()
   // Fresh snapshot of store read by stable callbacks (stashNow) so they don't
@@ -270,7 +287,16 @@ export default function ChatComposer({
   const { setLastPermissionMode } = useSettings()
   const { message: msg } = App.useApp()
   const textRef = useRef('')
+  // Read by `handleTextChange` (a stable useCallback); a ref keeps the identity
+  // stable while the bot list refreshes from `bots:changed`.
+  const peerBotsRef = useRef<readonly BotRecord[]>(peerBots ?? [])
+  peerBotsRef.current = peerBots ?? []
   const [hasText, setHasText] = useState(false)
+  // Mention picker: `null` = closed. The draft itself stays in `textRef` (no
+  // per-keystroke state); only the trailing `@query` is mirrored here so the
+  // popover can open/close.
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+  const [mentionIndex, setMentionIndex] = useState(0)
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const [draggingFiles, setDraggingFiles] = useState(false)
   const attachmentsRef = useRef<Attachment[]>([])
@@ -393,9 +419,58 @@ export default function ChatComposer({
     // on the submitted revision, so a new revision makes it inert by construction.
     textRef.current = v
     setHasText(isSendableText(v))
+    const peers = peerBotsRef.current
+    const token = peers.length > 0 ? mentionToken(v) : null
+    setMentionQuery(token ? token.query : null)
+    setMentionIndex(0)
     composerReportDraft(v)
     stashNow(v, attachmentsRef.current)
   }, [stashNow])
+
+  /** Insert `@Name ` in place of the half-typed token. `setText` round-trips
+   *  through `onTextChange`, so the popover closes by the same rule that opened it. */
+  const pickMention = useCallback((bot: MentionBot) => {
+    const next = withMention(textRef.current, bot.name)
+    chipInputRef.current?.setText(next)
+    setMentionQuery(null)
+    chipInputRef.current?.focus()
+  }, [])
+
+  const mentionList = mentionCandidates(
+    { bots: peerBots ?? [], activeBotId: store.activeBotId },
+    mentionQuery ?? '',
+  )
+  const mentionOpen = mentionQuery !== null && mentionList.length > 0
+
+  /**
+   * Capture phase: while the popover is open it OWNS ↑/↓/Enter/Esc, so Enter picks
+   * a bot instead of sending a half-typed mention. Capture (not bubble) because
+   * the chip input submits on its own keydown.
+   */
+  const handleMentionKeys = useCallback(
+    (e: KeyboardEvent<HTMLDivElement>): void => {
+      if (!mentionOpen) return
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        e.stopPropagation()
+        setMentionIndex((i) => mentionMove(i, e.key === 'ArrowDown' ? 1 : -1, mentionList.length))
+        return
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault()
+        e.stopPropagation()
+        pickMention(mentionList[mentionIndex] ?? mentionList[0])
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        // Closing the picker keeps the text: the `@` is the user's keystroke.
+        setMentionQuery(null)
+      }
+    },
+    [mentionOpen, mentionList, mentionIndex, pickMention],
+  )
 
   const handleAttachmentsChange = useCallback((atts: Attachment[]) => {
     // Removing a chip also drops its staged copy (main refuses once the session
@@ -1004,6 +1079,12 @@ export default function ChatComposer({
           onSubmitKey={send}
           onPasteFiles={handlePasteFiles}
         />
+        <BotMentionPopover
+          candidates={mentionList}
+          activeIndex={mentionIndex}
+          locale={locale}
+          onPick={pickMention}
+        />
       </div>
       {/* ONE bottom toolbar row, card width: plus → attach → PermissionControls |
           model → the right seat → send. No plugin glyph sits in the row itself: the
@@ -1134,6 +1215,7 @@ export default function ChatComposer({
       className={`ft-composer${draggingFiles ? ' ft-composer-dragging' : ''}`}
       style={draggingFiles ? { outline: '2px dashed currentColor', outlineOffset: -4 } : undefined}
       onFocus={warmup}
+      onKeyDownCapture={handleMentionKeys}
       onKeyDown={handleComposerKeyDown}
       onDragEnter={(e) => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) setDraggingFiles(true) }}
       onDragOver={(e) => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) { e.dataTransfer.dropEffect = 'copy'; setDraggingFiles(true) } }}

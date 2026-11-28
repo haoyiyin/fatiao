@@ -214,9 +214,12 @@ check('shell passes onClose', () => assert.match(shell, /onClose=\{closeSettings
 // The sidebar cannot know which view Settings was opened from — only AppShell owns
 // `settingsReturnViewRef`. So the gear must ASK AppShell to close (both collapsed and
 // expanded sites), and must never hard-code the destination.
-check('gear closes settings via onCloseSettings (both collapsed and expanded)', () => {
+check('gear closes settings via onCloseSettings (one gear site since #252)', () => {
+  // The collapsed rail is gone (#252 moved the collapse toggle to BotRail), so the
+  // sidebar has ONE gear instead of the old collapsed/expanded pair — but the rule is
+  // unchanged: it asks AppShell to close and never hard-codes a destination.
   const closes = sidebar.match(/mainView === 'settings' && onCloseSettings \? onCloseSettings\(\)/g) ?? []
-  assert.equal(closes.length, 2, `expected 2 gear close sites, found ${closes.length}`)
+  assert.equal(closes.length, 1, `expected 1 gear close site, found ${closes.length}`)
 })
 check('gear never hard-codes the destination view', () => {
   const hardCoded = sidebar.match(/mainView === 'settings' \? 'chat'/g) ?? []

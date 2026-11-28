@@ -13,7 +13,7 @@
  * Mutation knobs（只影响本文件，绝不写回仓库）：
  *   FATIAO_SIDEBAR_MUT=keep-main    不排除主 chat ⇒ 断言 1 红
  *   FATIAO_SIDEBAR_MUT=no-cap       背景行不截断 ⇒ 断言 4 红
- *   FATIAO_SIDEBAR_MUT=no-library-nav  源码里抽掉资源库导航项 ⇒ 断言 9 红（L4 负向对照）
+ *   FATIAO_SIDEBAR_MUT=no-botconfig-nav  源码里抽掉机器人设置项 ⇒ 断言 9 红（#252 负向对照）
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -199,22 +199,33 @@ check('8 LeftSidebar.tsx 真的换成调用它（旧内联 filter/sort 整段搬
   assert.match(src, /import \{ buildSidebarRows \} from '\.\.\/state\/sidebarRows'/, '从 state/sidebarRows import')
 })
 
-check('9 导航顺序：Fatiao → 活动 → 资源库 → 插件 → 技能（Ideas 项已删除，不许回来）', () => {
+check('9 侧栏只剩本文上下文的两项（主对话 → 机器人设置）；全局入口整体搬到 BotRail', () => {
   const raw = readFileSync(join(here, '../layout/LeftSidebar.tsx'), 'utf8')
-  // L4（issue #192）加宽过这条断言；#212 又把 library 从「技能之后」挪到「灵感之后」。
-  // UI correction：灵感项（外加灵感页路由）整体删除，顺序逐位比对剩下的五项 ——
-  // 谁再挪动任何一项，这里就红（#212 的专门检查在 layout/navOrder.selfcheck.mjs）。
-  const src = MUT === 'no-library-nav' ? raw.replace(/onMainViewChange\('library'\)/g, "onMainViewChange('chat')") : raw
-  // 展开态与收起态各有一份导航，顺序必须一致；这里按源码里首次出现的顺序核对。
-  const order = [...src.matchAll(/onMainViewChange\('(activity|ideas|plugins|skills|library)'\)/g)].map((m) => m[1])
-  assert.ok(order.length >= 4, `导航项太少（${order.length}）`)
-  const first = order.slice(0, 4)
-  assert.deepEqual(first, ['activity', 'library', 'plugins', 'skills'], `导航顺序错了：${first.join(' → ')}`)
-  // 灵感项必须彻底消失：banner 文案、收起态 title/aria-label、展开态 <Text> 一律不许留。
-  assert.equal((src.match(/'nav\.ideas'/g) || []).length, 0, 'nav.ideas 必须从两条渲染里都删干净')
+  // #252 三栏：活动 / 资源库 / 插件 / 设置 这些「全局」入口不再属于任何一个 Bot，
+  // 所以整块搬去 52px 的 BotRail；技能没有全局页了（Bot 设置 ▸ 技能）。
+  // 这条断言钉两件事：留在侧栏的两项（主对话、机器人设置），以及全局项「不许再回来」。
+  const src = MUT === 'no-botconfig-nav'
+    ? raw.replace(/onClick=\{onOpenBotConfig\}/g, "onClick={() => onMainViewChange('chat')}")
+    : raw
+  const navFrom = src.indexOf('<div className="ft-sidebar-nav">')
+  const navTo = src.indexOf('ft-sidebar-list-header', navFrom)
+  assert.ok(navFrom >= 0 && navTo > navFrom, '导航块锚点丢了')
+  const nav = src.slice(navFrom, navTo)
+  assert.ok(nav.includes('handleMainChat'), '主对话行必须还在侧栏导航块里')
+  assert.ok(nav.includes('onOpenBotConfig'), '机器人设置行必须还在侧栏导航块里')
+  // 主对话在机器人设置之前（行序就是视觉序）。
+  assert.ok(nav.indexOf('handleMainChat') < nav.indexOf('onOpenBotConfig'), '主对话必须排在机器人设置之前')
+  for (const gone of ['activity', 'library', 'plugins', 'skills', 'ideas']) {
+    assert.ok(!nav.includes(`'${gone}'`), `${gone} 必须搬到 BotRail，侧栏导航块不许再有`)
+  }
+  assert.equal((src.match(/'nav\.ideas'/g) || []).length, 0, 'nav.ideas 必须彻底删干净')
   assert.equal((src.match(/onMainViewChange\('ideas'\)/g) || []).length, 0, "onMainViewChange('ideas') 必须删干净")
-  // 同一条规矩管资源库项（L4）：两态都在，不许只做一半。
-  assert.equal((src.match(/'nav\.library'/g) || []).length, 3, 'nav.library 必须被收起态（title + aria-label）与展开态各引用')
+
+  // 全局入口在轨道上的顺序：活动 → 资源库 → 插件 → 设置，且没有技能。
+  const rail = readFileSync(join(here, '../layout/BotRail.tsx'), 'utf8')
+  const railOrder = [...rail.matchAll(/globalRow\('(activity|library|plugins|settings|skills)'/g)].map((m) => m[1])
+  assert.deepEqual(railOrder, ['activity', 'library', 'plugins', 'settings'], `轨道全局段顺序错了：${railOrder.join(' → ')}`)
+  assert.ok(!/nav\.skills/.test(rail), '轨道不许有技能入口（技能属于单个 Bot）')
 })
 
 console.log(MUT ? `\nsidebarRows.selfcheck: knob FATIAO_SIDEBAR_MUT=${MUT}` : '\nsidebarRows.selfcheck: no knob (green run)')

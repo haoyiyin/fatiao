@@ -478,7 +478,11 @@ check('⑪ LibraryPage：单桥订阅、无逐行 onArtifactChanged、空态只�
 
 check('⑫ AppShell / preload / 主进程接线在位（一处断链就红）', () => {
   const shell = readFileSync(join(here, '../layout/AppShell.tsx'), 'utf8')
-  assert.match(shell, /type MainView = [^;]*'library'/, "MainView 必须含 'library'")
+  // #252: the union moved to layout/mainView.ts (AppShell + BotRail + LeftSidebar share
+  // it), so look there and require AppShell to import THAT type.
+  const views = readFileSync(join(here, '../layout/mainView.ts'), 'utf8')
+  assert.match(views, /export type MainView =(?:\s*\|[^;]*?){1,}'library'/, "MainView 必须含 'library'")
+  assert.match(shell, /import type \{ MainView \} from '\.\/mainView'/, 'AppShell 必须用共享的 MainView')
   assert.match(shell, /<LibraryPage/, 'LibraryPage 必须真的被渲染')
   assert.match(shell, /session\/select', sessionId: MAIN_CHAT_ID/, '+ 要选中主 chat')
   assert.match(shell, /t\(settings\.locale, 'library\.createTemplate'\)/, '+ 填的是 library.createTemplate')

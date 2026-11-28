@@ -1,0 +1,43 @@
+/**
+ * #252 — the ONE list of main-stage views.
+ *
+ * Before the multi-bot rail this union was copy-pasted into `AppShell.tsx` and
+ * `LeftSidebar.tsx`; the 3-column layout added three more values (`botconfig`,
+ * `groups`, `group`), which is where a second copy stops being free. `AppShell`
+ * owns the state, `BotRail` + `LeftSidebar` navigate it, `bots/*` views render it.
+ *
+ * There is deliberately NO `skills` value: skills are managed ONLY inside a bot
+ * (Bot Config ▸ Skills), so a global skills page is not reachable by design.
+ */
+export type MainView =
+  | 'chat'
+  | 'activity'
+  | 'plugins'
+  | 'automation'
+  | 'settings'
+  | 'knowledge'
+  | 'plugin'
+  | 'library'
+  | 'botconfig'
+  | 'groups'
+  | 'group'
+
+/** Every view, in the order the product lists them (used by gates, not by UI). */
+export const MAIN_VIEWS: readonly MainView[] = [
+  'chat',
+  'activity',
+  'plugins',
+  'automation',
+  'settings',
+  'knowledge',
+  'plugin',
+  'library',
+  'botconfig',
+  'groups',
+  'group',
+]
+
+/** Column 2 shows the group list instead of the bot's sessions in these views. */
+export function isGroupsView(view: MainView): boolean {
+  return view === 'groups' || view === 'group'
+}

@@ -32,6 +32,8 @@ interface ChatPanelProps {
   onQueueSendNow?: (id: string) => Promise<boolean>
   /** Snapshot: whether this session's queue is busy. */
   queueBusy?: boolean
+  /** #252 — other bots available for an @ mention in this session. */
+  peerBots?: readonly BotRecord[]
   onEditSave?: (
   sessionId: string,
   messageId: string,
@@ -53,6 +55,7 @@ export default function ChatPanel({
   cancelQueuedMessage,
   onQueueSendNow,
   queueBusy,
+  peerBots,
   onEditSave,
 }: ChatPanelProps): JSX.Element {
   const { store } = useSession()
@@ -98,6 +101,7 @@ export default function ChatPanel({
         onQueueCancel={cancelQueuedMessage}
         onQueueSendNow={onQueueSendNow}
         queueBusy={queueBusy}
+        peerBots={peerBots}
       />
     </div>
   )

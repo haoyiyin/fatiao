@@ -57,6 +57,90 @@ export type MessageKey =
   | 'nav.activity'
   | 'nav.ideas'
   | 'nav.sessions'
+  | 'rail.bots'
+  | 'rail.newBot'
+  | 'rail.groups'
+  | 'rail.workbench'
+  | 'nav.groups'
+  | 'nav.botNoChannel'
+  | 'bot.config'
+  | 'bot.notFound'
+  | 'bot.tab.general'
+  | 'bot.tab.memory'
+  | 'bot.tab.skills'
+  | 'bot.tab.cron'
+  | 'bot.tab.channels'
+  | 'bot.general.name'
+  | 'bot.general.avatar'
+  | 'bot.general.soul'
+  | 'bot.general.model'
+  | 'bot.general.save'
+  | 'bot.general.saved'
+  | 'bot.general.saveFailed'
+  | 'bot.create.title'
+  | 'bot.create.name'
+  | 'bot.create.avatar'
+  | 'bot.create.soul'
+  | 'bot.create.model'
+  | 'bot.create.submit'
+  | 'bot.create.failed'
+  | 'bot.delete.zone'
+  | 'bot.delete.warn'
+  | 'bot.delete.confirm'
+  | 'bot.delete.action'
+  | 'bot.delete.defaultLocked'
+  | 'bot.delete.failed'
+  | 'bot.delete.impact.sessions'
+  | 'bot.delete.impact.memory'
+  | 'bot.delete.impact.skills'
+  | 'bot.delete.impact.cron'
+  | 'bot.delete.impact.channels'
+  | 'bot.memory.add'
+  | 'bot.memory.addPlaceholder'
+  | 'bot.memory.addFailed'
+  | 'bot.memory.remove'
+  | 'bot.memory.removeFailed'
+  | 'bot.memory.empty'
+  | 'bot.cron.add'
+  | 'bot.cron.addFailed'
+  | 'bot.cron.at'
+  | 'bot.cron.goal'
+  | 'bot.cron.remove'
+  | 'bot.cron.target'
+  | 'bot.cron.target.main'
+  | 'bot.cron.target.new'
+  | 'bot.cron.empty'
+  | 'bot.channels.empty'
+  | 'bot.channels.bind'
+  | 'bot.channels.bound'
+  | 'bot.channels.bindFailed'
+  | 'bot.channels.unbind'
+  | 'bot.channels.unbound'
+  | 'groups.title'
+  | 'groups.create'
+  | 'groups.create.title'
+  | 'groups.createFailed'
+  | 'groups.name'
+  | 'groups.minMembers'
+  | 'groups.empty'
+  | 'groups.emptyChat'
+  | 'groups.back'
+  | 'groups.manage'
+  | 'groups.rightPane'
+  | 'groups.members'
+  | 'groups.rename'
+  | 'groups.disband'
+  | 'groups.disbandConfirm'
+  | 'groups.membersFailed'
+  | 'groups.sendFailed'
+  | 'groups.sender.user'
+  | 'groups.mode.mention'
+  | 'groups.mode.auto'
+  | 'groups.routing.note'
+  | 'groups.composerPlaceholder'
+  | 'groups.pickHint'
+  | 'mention.title'
+  | 'a2a.trace'
   | 'nav.newSession'
   | 'task.defaultTitle'
   | 'composer.placeholder'
@@ -636,6 +720,90 @@ const zh: Record<MessageKey, string> = {
   'nav.activity': '动态',
   'nav.ideas': '灵感',
   'nav.sessions': '会话',
+  'rail.bots': '机器人',
+  'rail.newBot': '新建机器人',
+  'rail.groups': '群组',
+  'rail.workbench': '工作台',
+  'nav.groups': '群组',
+  'nav.botNoChannel': '未接入渠道',
+  'bot.config': '机器人设置',
+  'bot.notFound': '未找到该机器人',
+  'bot.tab.general': '常规',
+  'bot.tab.memory': '记忆',
+  'bot.tab.skills': '技能',
+  'bot.tab.cron': '定时',
+  'bot.tab.channels': '渠道',
+  'bot.general.name': '名称',
+  'bot.general.avatar': '头像',
+  'bot.general.soul': '人设',
+  'bot.general.model': '默认模型',
+  'bot.general.save': '保存',
+  'bot.general.saved': '已保存',
+  'bot.general.saveFailed': '保存失败',
+  'bot.create.title': '新建机器人',
+  'bot.create.name': '名称',
+  'bot.create.avatar': '头像',
+  'bot.create.soul': '人设',
+  'bot.create.model': '默认模型',
+  'bot.create.submit': '创建',
+  'bot.create.failed': '创建失败',
+  'bot.delete.zone': '危险操作',
+  'bot.delete.warn': '删除后不可恢复：该机器人的会话、记忆、技能、定时任务与渠道绑定会一并移除。',
+  'bot.delete.confirm': '删除机器人',
+  'bot.delete.action': '删除',
+  'bot.delete.defaultLocked': '默认机器人不可删除',
+  'bot.delete.failed': '删除失败',
+  'bot.delete.impact.sessions': '全部会话',
+  'bot.delete.impact.memory': '全部记忆',
+  'bot.delete.impact.skills': '机器人技能',
+  'bot.delete.impact.cron': '定时任务',
+  'bot.delete.impact.channels': '渠道绑定',
+  'bot.memory.add': '添加',
+  'bot.memory.addPlaceholder': '记一条关于这个机器人的事',
+  'bot.memory.addFailed': '添加失败',
+  'bot.memory.remove': '删除',
+  'bot.memory.removeFailed': '删除失败',
+  'bot.memory.empty': '还没有记忆',
+  'bot.cron.add': '添加任务',
+  'bot.cron.addFailed': '添加失败',
+  'bot.cron.at': '时间',
+  'bot.cron.goal': '目标',
+  'bot.cron.remove': '删除',
+  'bot.cron.target': '运行在',
+  'bot.cron.target.main': '主对话',
+  'bot.cron.target.new': '新会话',
+  'bot.cron.empty': '还没有定时任务',
+  'bot.channels.empty': '没有可用渠道',
+  'bot.channels.bind': '绑定',
+  'bot.channels.bound': '已绑定',
+  'bot.channels.bindFailed': '绑定失败',
+  'bot.channels.unbind': '解绑',
+  'bot.channels.unbound': '已解绑',
+  'groups.title': '群组（{n}）',
+  'groups.create': '新建群组',
+  'groups.create.title': '新建群组',
+  'groups.createFailed': '创建失败',
+  'groups.name': '群组名称',
+  'groups.minMembers': '至少选择 2 个机器人',
+  'groups.empty': '还没有群组',
+  'groups.emptyChat': '说点什么开始这个群组',
+  'groups.back': '返回',
+  'groups.manage': '管理群组',
+  'groups.rightPane': '成员',
+  'groups.members': '成员',
+  'groups.rename': '重命名群组',
+  'groups.disband': '解散群组',
+  'groups.disbandConfirm': '解散后群组消失，机器人本身不会被删除。',
+  'groups.membersFailed': '成员更新失败',
+  'groups.sendFailed': '发送失败',
+  'groups.sender.user': '你',
+  'groups.mode.mention': '仅 @ 提及',
+  'groups.mode.auto': '自动接力',
+  'groups.routing.note': '@ 提及的成员按点名顺序回答；自动接力让他们轮流接着说话。',
+  'groups.composerPlaceholder': '输入消息，@ 机器人点名',
+  'groups.pickHint': '从左侧选择一个群组',
+  'mention.title': '提及机器人',
+  'a2a.trace': '机器人协作',
   'nav.newSession': '新建会话',
   'task.defaultTitle': '新任务',
   'composer.placeholder': '一句话描述你想做的事…（上传附件）',
@@ -1228,6 +1396,90 @@ const en: Record<MessageKey, string> = {
   'nav.activity': 'Activity',
   'nav.ideas': 'Ideas',
   'nav.sessions': 'Chats',
+  'rail.bots': 'Bots',
+  'rail.newBot': 'New bot',
+  'rail.groups': 'Groups',
+  'rail.workbench': 'Workbench',
+  'nav.groups': 'Groups',
+  'nav.botNoChannel': 'No channel',
+  'bot.config': 'Bot settings',
+  'bot.notFound': 'Bot not found',
+  'bot.tab.general': 'General',
+  'bot.tab.memory': 'Memory',
+  'bot.tab.skills': 'Skills',
+  'bot.tab.cron': 'Schedule',
+  'bot.tab.channels': 'Channels',
+  'bot.general.name': 'Name',
+  'bot.general.avatar': 'Avatar',
+  'bot.general.soul': 'Persona',
+  'bot.general.model': 'Default model',
+  'bot.general.save': 'Save',
+  'bot.general.saved': 'Saved',
+  'bot.general.saveFailed': 'Could not save',
+  'bot.create.title': 'New bot',
+  'bot.create.name': 'Name',
+  'bot.create.avatar': 'Avatar',
+  'bot.create.soul': 'Persona',
+  'bot.create.model': 'Default model',
+  'bot.create.submit': 'Create',
+  'bot.create.failed': 'Could not create',
+  'bot.delete.zone': 'Danger zone',
+  'bot.delete.warn': 'This cannot be undone: the bot’s chats, memory, skills, scheduled jobs and channel bindings go with it.',
+  'bot.delete.confirm': 'Delete bot',
+  'bot.delete.action': 'Delete',
+  'bot.delete.defaultLocked': 'The default bot cannot be deleted',
+  'bot.delete.failed': 'Could not delete',
+  'bot.delete.impact.sessions': 'All chats',
+  'bot.delete.impact.memory': 'All memory',
+  'bot.delete.impact.skills': 'Bot skills',
+  'bot.delete.impact.cron': 'Scheduled jobs',
+  'bot.delete.impact.channels': 'Channel bindings',
+  'bot.memory.add': 'Add',
+  'bot.memory.addPlaceholder': 'Something about this bot',
+  'bot.memory.addFailed': 'Could not add',
+  'bot.memory.remove': 'Delete',
+  'bot.memory.removeFailed': 'Could not delete',
+  'bot.memory.empty': 'No memory yet',
+  'bot.cron.add': 'Add job',
+  'bot.cron.addFailed': 'Could not add',
+  'bot.cron.at': 'Time',
+  'bot.cron.goal': 'Goal',
+  'bot.cron.remove': 'Delete',
+  'bot.cron.target': 'Runs in',
+  'bot.cron.target.main': 'Main chat',
+  'bot.cron.target.new': 'New chat',
+  'bot.cron.empty': 'No scheduled jobs',
+  'bot.channels.empty': 'No channels available',
+  'bot.channels.bind': 'Bind',
+  'bot.channels.bound': 'Bound',
+  'bot.channels.bindFailed': 'Could not bind',
+  'bot.channels.unbind': 'Unbind',
+  'bot.channels.unbound': 'Unbound',
+  'groups.title': 'Groups ({n})',
+  'groups.create': 'New group',
+  'groups.create.title': 'New group',
+  'groups.createFailed': 'Could not create',
+  'groups.name': 'Group name',
+  'groups.minMembers': 'Pick at least 2 bots',
+  'groups.empty': 'No groups yet',
+  'groups.emptyChat': 'Say something to start this group',
+  'groups.back': 'Back',
+  'groups.manage': 'Manage group',
+  'groups.rightPane': 'Members',
+  'groups.members': 'Members',
+  'groups.rename': 'Rename group',
+  'groups.disband': 'Disband group',
+  'groups.disbandConfirm': 'The group goes away; the bots themselves stay.',
+  'groups.membersFailed': 'Could not update members',
+  'groups.sendFailed': 'Could not send',
+  'groups.sender.user': 'You',
+  'groups.mode.mention': 'Mentions only',
+  'groups.mode.auto': 'Auto relay',
+  'groups.routing.note': 'Mentioned members answer in the order you named them; auto relay lets them take turns.',
+  'groups.composerPlaceholder': 'Message, @ a bot',
+  'groups.pickHint': 'Pick a group on the left',
+  'mention.title': 'Mention a bot',
+  'a2a.trace': 'Bot handoff',
   'nav.newSession': 'New chat',
   'task.defaultTitle': 'New Task',
   'composer.placeholder': 'Describe what you want done… (attach files)',

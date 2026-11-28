@@ -34,6 +34,10 @@ import { pathToFileURL, fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const sidebarSrc = readFileSync(join(here, 'LeftSidebar.tsx'), 'utf8')
+// #252: the app-global nav rows (activity / library / plugins / settings + the
+// plugin `shell.nav.item` rows) now live on BotRail, so half of the wiring this
+// gate asserts is in that file. Both are the same contract.
+const railSrc = readFileSync(join(here, 'BotRail.tsx'), 'utf8')
 const cssSrc = readFileSync(join(here, '..', 'App.css'), 'utf8')
 
 let passed = 0
@@ -186,15 +190,15 @@ check('4b a row that already declares a role is left alone (no double wiring)', 
   sidebarPackNavRowAttrs({ hasRole: true, active: false }) === null)
 
 check('4b the host really upgrades the pack rows at runtime (effect + observer, not dead code)', () =>
-  /root\.querySelectorAll<HTMLElement>\('\.ft-nav-item'\)/.test(sidebarSrc) &&
-  /const observer = new MutationObserver\(upgradeRows\)/.test(sidebarSrc) &&
-  /el\.addEventListener\('keydown'/.test(sidebarSrc) &&
+  /root\.querySelectorAll<HTMLElement>\('\.ft-nav-item'\)/.test(railSrc) &&
+  /const observer = new MutationObserver\(upgradeRows\)/.test(railSrc) &&
+  /el\.addEventListener\('keydown'/.test(railSrc) &&
   /el\.setAttribute\('aria-current', 'true'\)/.test(sidebarSrc) &&
   /else el\.removeAttribute\('aria-current'\)/.test(sidebarSrc))
 
 check('4b the pack rows go through the SAME key handler (no second copy of the mapping)', () =>
-  /sidebarRowKeyDown\(\{[\s\S]{0,300}?currentTarget: el/.test(sidebarSrc) &&
-  !/if \(e\.key === 'Enter'/.test(sidebarSrc))
+  /sidebarRowKeyDown\(\{[\s\S]{0,300}?currentTarget: el/.test(railSrc) &&
+  !/if \(e\.key === 'Enter'/.test(railSrc))
 
 // ── 5. TSX wiring: every nav row and the session row are real keyboard targets ─
 /** The complete opening tag that owns the first `needle` (brace/quote aware). */
@@ -214,10 +218,10 @@ function openingTag(src, needle) {
   }
   return null
 }
-// The nav rows live in the expanded list; the collapsed rail uses antd <Button>s
-// (already natively focusable) and is deliberately untouched.
+// #252: the sidebar keeps only the two bot-scoped rows (主对话 / 机器人设置); the
+// app-global rows moved to BotRail and are asserted in navOrder.selfcheck.mjs.
 const navStart = sidebarSrc.indexOf('<div className="ft-sidebar-nav">')
-const navEnd = sidebarSrc.indexOf('<div className="ft-nav-items-scroll">', navStart)
+const navEnd = sidebarSrc.indexOf('ft-sidebar-list-header', navStart)
 const navRegion = navStart < 0 ? '' : sidebarSrc.slice(navStart, navEnd)
 const navRowTags = navRegion
   .split('<div')
@@ -226,24 +230,24 @@ const navRowTags = navRegion
 const rowTag = openingTag(sidebarSrc, 'className={`ft-session-item')
 const deleteTag = openingTag(sidebarSrc, 'className="ft-session-delete"')
 
-check('5 five nav rows are in the expanded list (main chat, activity, library, plugins, skills)', () => navRowTags.length === 5, `found ${navRowTags.length}`)
+check('5 two nav rows remain (main chat, bot config)', () => navRowTags.length === 2, `found ${navRowTags.length}`)
 
 check('5 no Ideas row remains in the expanded nav region (UI correction)', () =>
   !/nav\.ideas/.test(navRegion) && !/onMainViewChange\('ideas'\)/.test(navRegion))
 
 check('5 every nav row declares role="button" + tabIndex={0}', () =>
-  navRowTags.length === 5 &&
+  navRowTags.length === 2 &&
   navRowTags.every((t) => t.includes('role="button"') && t.includes('tabIndex={0}')),
   navRowTags.filter((t) => !t.includes('role="button"')).length + ' missing role / ' +
     navRowTags.filter((t) => !t.includes('tabIndex={0}')).length + ' missing tabIndex')
 
 check('5 every nav row is aria-current from the helper (only the active one gets it)', () =>
-  navRowTags.length === 5 && navRowTags.every((t) => /aria-current=\{sidebarAriaCurrent\([^)]*\)\}/.test(t)) &&
+  navRowTags.length === 2 && navRowTags.every((t) => /aria-current=\{sidebarAriaCurrent\([^)]*\)\}/.test(t)) &&
   !/aria-current="true"/.test(navRegion),
   navRowTags.filter((t) => !/aria-current=\{sidebarAriaCurrent\(/.test(t)).length + ' without helper')
 
 check('5 every nav row keeps onClick AND maps keys through the shared handler', () =>
-  navRowTags.length === 5 &&
+  navRowTags.length === 2 &&
   navRowTags.every((t) => t.includes('onClick') && t.includes('onKeyDown={sidebarRowKeyDown}')),
   navRowTags.filter((t) => !t.includes('onKeyDown={sidebarRowKeyDown}')).length + ' without key handler')
 
@@ -257,7 +261,10 @@ check('5 the session row declares role="button" + a ROVING tabIndex + aria-curre
 check('5 the session row keeps onMouseDown={preventSidebarFocus} (mouse path unchanged) and adds the key handler', () =>
   !!rowTag &&
   rowTag.includes('onMouseDown={preventSidebarFocus}') &&
-  /onKeyDown=\{\(e\) => \{[\s\S]{0,1600}?sidebarRowKeyDown\(e\)/.test(rowTag) &&
+  // The row delegates to `onSessionRowKeyDown` (arrows) which falls through to the
+  // shared `sidebarRowKeyDown` for Enter/Space — assert BOTH links exist.
+  /onKeyDown=\{\(e\) => onSessionRowKeyDown\(e, s\.id\)\}/.test(rowTag) &&
+  /sidebarRowKeyDown\(e\)/.test(sidebarSrc) &&
   rowTag.includes('onClick={'),
   rowTag === null ? 'session row tag not found' : 'missing onMouseDown/onKeyDown/onClick')
 
@@ -288,8 +295,7 @@ check('4c the row does not hard-code tabIndex={0} any more (the regression itsel
 
 check('4c the arrow keys actually move focus to the next row element', () =>
   /data-session-id=\{s\.id\}/.test(sidebarSrc) &&
-  /querySelector<HTMLElement>\(\s*`\[data-session-id="\$\{next\.id\}"\]`/.test(sidebarSrc) &&
-  /el\?\.focus\(\)/.test(sidebarSrc),
+  /querySelector<HTMLElement>\(`\[data-session-id="\$\{next\.id\}"\]`\)\?\.focus\(\)/.test(sidebarSrc),
   'focus move wiring missing')
 
 check('5 the session row tracks focus so its Delete can join the tab order', () =>
@@ -306,13 +312,13 @@ check('5 Delete is off the tab order unless its own row is focused', () =>
   !!deleteTag && deleteTag.includes('tabIndex={sidebarDeleteTabIndex(keyboardRowId === s.id)}'),
   deleteTag === null ? 'Delete button tag not found' : deleteTag.slice(0, 200))
 
-check('5 the plugin-injected Agents row is untouched (no host-slot edits in this file)', () =>
-  sidebarSrc.includes('<HostSlotOutlet name="shell.nav.item"') &&
-  (sidebarSrc.match(/name="shell\.nav\.item"/g) || []).length === 2,
-  `nav outlets: ${(sidebarSrc.match(/name="shell\.nav\.item"/g) || []).length}`)
+check('5 the plugin nav outlet moved to the rail exactly once (sidebar has none left)', () =>
+  (railSrc.match(/name="shell\.nav\.item"/g) || []).length === 1 &&
+  !sidebarSrc.includes('name="shell.nav.item"'),
+  `rail outlets: ${(railSrc.match(/name="shell\.nav\.item"/g) || []).length} / sidebar: ${(sidebarSrc.match(/name="shell\.nav\.item"/g) || []).length}`)
 
-check('5 the collapse toggle / new-chat button / footer are not restyled (still antd <Button>)', () =>
-  /className="ft-sider-collapse-btn"/.test(sidebarSrc) &&
+check('5 the collapse toggle (rail) / new-chat button / footer are not restyled (still antd <Button>)', () =>
+  /className="ft-sider-collapse-btn ft-rail-toggle"/.test(railSrc) &&
   /title=\{t\(locale, 'nav\.newSession'\)\}/.test(sidebarSrc) &&
   /className="ft-sidebar-settings-btn"/.test(sidebarSrc))
 

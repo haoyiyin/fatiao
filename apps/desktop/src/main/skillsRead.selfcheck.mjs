@@ -214,7 +214,12 @@ try {
   check('4) preload keeps the three existing skills entries', ['skillsList', 'skillsRemove', 'skillsSetEnabled'].every((k) => preload.includes(`${k}:`)))
 
   const panel = readFileSync(join(repoRoot, 'apps/desktop/src/renderer/src/skills/SkillsPanel.tsx'), 'utf8')
-  check('5) panel calls skillsRead', /api\(\)\.skillsRead\(\{ skillId: row\.skillId \}\)/.test(panel))
+  // #250/#252: the panel now forwards the owning bot id too, through one helper so
+  // no call site can forget it.
+  check(
+    '5) panel calls skillsRead with the bot it belongs to',
+    /api\(\)\.skillsRead\(withBot\(\{ skillId: row\.skillId \}, botId\)\)/.test(panel),
+  )
   check('5) panel renders a Drawer', /<Drawer[\s\S]*?open=\{readRow !== null\}/.test(panel))
   check('5) drawer is right/560', /placement="right"/.test(panel) && /width=\{560\}/.test(panel))
   check('5) drawer body uses the app markdown component', /<Markdown>\{readBody\.markdown\}<\/Markdown>/.test(panel))

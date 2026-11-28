@@ -1,32 +1,24 @@
-// why: issue #212 — the collapsed rail and the expanded list must both order
-//      主 chat → 动态 → 资源库 → 插件 → 技能. They drifted once already
-//      (library sat after skills in both), so pin the source order in both blocks.
-//      The Ideas row is GONE (UI correction): the expected list no longer carries
-//      nav.ideas, and its absence is asserted below so it cannot quietly return.
+// why: #252 moved every APP-GLOBAL destination out of the sidebar and onto the
+//      52px bot rail. The rail's workbench segment order (活动 → 资源库 → 插件 →
+//      设置) and the sidebar's two remaining rows (主对话 → 机器人设置) are the only
+//      navigations left, and they drifted once before (#212), so pin both source
+//      orders here — plus "no global skills page", which is a standing decision:
+//      a skill belongs to ONE bot, so there is no app-level skills destination.
 // run: node --import tsx apps/desktop/src/renderer/src/layout/navOrder.selfcheck.mjs
-//      FATIAO_NAV_MUT=expanded-swap  ... (must exit 1)
-//      FATIAO_NAV_MUT=collapsed-swap ... (must exit 1)
+//      FATIAO_NAV_MUT=rail-swap    ... (must exit 1)
+//      FATIAO_NAV_MUT=sidebar-swap ... (must exit 1)
+//      FATIAO_NAV_MUT=skills-back  ... (must exit 1)
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const SRC = join(dirname(fileURLToPath(import.meta.url)), 'LeftSidebar.tsx')
-const EXPECTED = ['nav.mainChat', 'nav.activity', 'nav.library', 'nav.plugins', 'nav.skills']
+const here = dirname(fileURLToPath(import.meta.url))
+const RAIL = join(here, 'BotRail.tsx')
+const SIDEBAR = join(here, 'LeftSidebar.tsx')
 
-const KEY_RE = /t\(locale, '(nav\.[a-zA-Z]+)'\)/g
-
-// Ordered keys out of a slice. A button renders the same key twice (title + aria-label),
-// so only drops are consecutive duplicates — order is what matters here, not counts.
-function navKeys(text) {
-  const found = []
-  for (const m of text.matchAll(KEY_RE)) {
-    if (!EXPECTED.includes(m[1])) continue
-    found.push({ key: m[1], start: m.index, end: m.index + m[0].length })
-  }
-  const kept = found.filter((e, i) => i === 0 || found[i - 1].key !== e.key)
-  return { order: kept.map((e) => e.key), kept }
-}
+/** Rail workbench order — the app-global segment, bottom to top as rendered. */
+const EXPECTED_RAIL = ['activity', 'library', 'plugins', 'settings']
 
 function slice(src, from, to) {
   const a = src.indexOf(from)
@@ -36,29 +28,36 @@ function slice(src, from, to) {
   return src.slice(a, b)
 }
 
-const raw = readFileSync(SRC, 'utf8')
+let railText = slice(readFileSync(RAIL, 'utf8'), 'ft-rail-seg--global', 'ft-rail-footer')
+let sidebarText = slice(readFileSync(SIDEBAR, 'utf8'), '<div className="ft-sidebar-nav">', 'ft-sidebar-list-header')
 
-// expanded list: <div className="ft-sidebar-nav"> … up to the scroll slot
-let expandedText = slice(raw, '<div className="ft-sidebar-nav">', '<div className="ft-nav-items-scroll">')
-// collapsed rail: the unfold button sits above the icon buttons, so start at its class
-let collapsedText = slice(raw, 'ft-sider-collapse-btn', 'ft-nav-items-scroll')
+/** Ordered `globalRow('<view>' …)` calls of the rail's workbench segment. */
+function railOrder(text) {
+  return [...text.matchAll(/globalRow\('([a-z]+)'/g)].map((m) => m[1])
+}
 
 const MUT = process.env.FATIAO_NAV_MUT
 if (MUT) {
-  const target = MUT === 'expanded-swap' ? 'expanded' : MUT === 'collapsed-swap' ? 'collapsed' : null
-  assert.ok(target, `unknown FATIAO_NAV_MUT=${MUT}`)
-  const text = target === 'expanded' ? expandedText : collapsedText
-  const { kept } = navKeys(text)
-  assert.ok(kept.length >= 2, 'need two entries to swap')
-  // Swap the two key literals across the whole slice (title + aria-label both carry one);
-  // analysed text only, never written to disk.
-  const [x, y] = kept
-  const swapped = text
-    .replaceAll(`'${x.key}'`, `'@@${x.key}'`)
-    .replaceAll(`'${y.key}'`, `'${x.key}'`)
-    .replaceAll(`'@@${x.key}'`, `'${y.key}'`)
-  if (target === 'expanded') expandedText = swapped
-  else collapsedText = swapped
+  if (MUT === 'rail-swap') {
+    // Swap two neighbouring global entries: order must go red.
+    const [x, y] = railOrder(railText)
+    assert.ok(x && y, 'need two rail entries to swap')
+    railText = railText
+      .replaceAll(`globalRow('${x}'`, `globalRow('@@${x}'`)
+      .replaceAll(`globalRow('${y}'`, `globalRow('${x}'`)
+      .replaceAll(`globalRow('@@${x}'`, `globalRow('${y}'`)
+  } else if (MUT === 'sidebar-swap') {
+    // Bot Config before Main Chat: the two row anchors must go red.
+    sidebarText = sidebarText
+      .replaceAll('handleMainChat', '@@MAIN')
+      .replaceAll('onOpenBotConfig', 'handleMainChat')
+      .replaceAll('@@MAIN', 'onOpenBotConfig')
+  } else if (MUT === 'skills-back') {
+    // A global skills entry sneaks back onto the rail: the absence check must go red.
+    railText += `\n${"{globalRow('skills', 'nav.skills', null)}"}\n`
+  } else {
+    assert.ok(false, `unknown FATIAO_NAV_MUT=${MUT}`)
+  }
 }
 
 let pass = 0
@@ -74,19 +73,34 @@ function check(name, fn) {
   }
 }
 
-check('expanded list order', () => {
-  assert.deepEqual(navKeys(expandedText).order, EXPECTED)
+check('rail workbench order: 活动 → 资源库 → 插件 → 设置', () => {
+  assert.deepEqual(railOrder(railText), EXPECTED_RAIL)
 })
-check('collapsed rail order', () => {
-  assert.deepEqual(navKeys(collapsedText).order, EXPECTED)
+
+check('sidebar keeps exactly the two bot-scoped rows, 主对话 before 机器人设置', () => {
+  assert.ok(sidebarText.includes('handleMainChat'), 'main chat row missing')
+  assert.ok(sidebarText.includes('onOpenBotConfig'), 'bot config row missing')
+  assert.ok(sidebarText.indexOf('handleMainChat') < sidebarText.indexOf('onOpenBotConfig'), 'main chat must come first')
+  for (const gone of ['activity', 'library', 'plugins', 'skills', 'ideas']) {
+    assert.ok(!sidebarText.includes(`'${gone}'`), `${gone} must live on the rail, not in the sidebar nav`)
+  }
 })
-check('both renderings carry the same five entries', () => {
-  assert.deepEqual(navKeys(collapsedText).order, navKeys(expandedText).order)
+
+check('no app-global skills destination exists (skills are per bot)', () => {
+  assert.ok(!railOrder(railText).includes('skills'), 'rail grew a skills entry')
+  assert.ok(!/'nav\.skills'/.test(railText), 'rail renders nav.skills')
+  assert.ok(!sidebarText.includes("'skills'"), 'sidebar routes to a skills view')
+  const appShell = readFileSync(join(here, 'AppShell.tsx'), 'utf8')
+  assert.ok(!/mainView === 'skills'/.test(appShell), "AppShell still renders a 'skills' main view")
+  assert.ok(!/SkillsPanel/.test(appShell), 'AppShell still mounts the global SkillsPanel')
 })
-check('the removed Ideas row is absent from BOTH renderings (no nav.ideas, no ideas route)', () => {
-  assert.ok(!navKeys(expandedText).order.includes('nav.ideas'), 'expanded list still has nav.ideas')
-  assert.ok(!navKeys(collapsedText).order.includes('nav.ideas'), 'collapsed rail still has nav.ideas')
-  assert.ok(!/onMainViewChange\('ideas'\)/.test(raw), 'LeftSidebar still routes to ideas')
+
+check('the removed Ideas row stays absent from both columns', () => {
+  const rail = readFileSync(RAIL, 'utf8')
+  assert.ok(!/'nav\.ideas'/.test(rail), 'rail renders nav.ideas')
+  assert.ok(!/onMainViewChange\('ideas'\)/.test(rail), 'rail routes to ideas')
+  const sidebar = readFileSync(SIDEBAR, 'utf8')
+  assert.ok(!/'nav\.ideas'/.test(sidebar), 'sidebar renders nav.ideas')
 })
 
 console.log(`\n${pass} passed, ${fail} failed`)

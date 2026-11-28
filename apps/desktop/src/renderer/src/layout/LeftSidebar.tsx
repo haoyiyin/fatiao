@@ -1,5 +1,26 @@
+/**
+ * #252 — Column 2: the context-switched 224px sidebar.
+ *
+ * ONE column, TWO modes, switched by what the rail selected:
+ *
+ *   bot mode    → the active bot's header (name + channel badge), a search field
+ *                 scoped to this bot, the pinned Main Chat row, the Bot Config
+ *                 entry, and this bot's sessions.
+ *   groups mode → `Groups (N)` + `+ Create Group`, a search field scoped to the
+ *                 groups, and one row per group with a 2×2 member avatar grid.
+ *
+ * What is NOT here any more (it moved to the rail with #252): Activity, Library,
+ * Plugins, Settings and the plugin `shell.nav.item` rows. What is gone for good:
+ * the global `skills` destination — skills are per bot (Bot Config ▸ Skills), and
+ * there is no "inherit global skills" toggle to re-add.
+ *
+ * The collapsed rail rendering is gone too: the sidebar is either 224px or
+ * hidden, and the ONE collapse toggle lives on `BotRail` (the only control that
+ * survives while this column is hidden).
+ */
 import {
   type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   useEffect,
   useRef,
@@ -10,24 +31,20 @@ import { isBackgroundSessionId } from '../state/sessionCap'
 import {
   PlusOutlined,
   MessageOutlined,
-  LineChartOutlined,
   DeleteOutlined,
   SettingOutlined,
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
-  ThunderboltOutlined,
-  ClockCircleOutlined,
-  ApiOutlined,
-  FolderOpenOutlined,
+  UsergroupAddOutlined,
+  WechatOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
-import { MAIN_CHAT_ID, newSessionId } from '../state/mainChat'
+import { DEFAULT_BOT_ID, mainChatId, newSessionId } from '../state/mainChat'
 import { buildSidebarRows } from '../state/sidebarRows'
 import { subscribeLocales, t } from '../i18n/i18n'
 import { isComposerFocusSuppressed, requestComposerFocus, setComposerFocusSuppressed } from '../chat/composerFocus'
-import logo from '../assets/logo.png'
+import { BotAvatar } from '../bots/BotAvatar'
 import { HostSlotOutlet } from '../slots/SlotHost'
+import { isGroupsView, type MainView } from './mainView'
 
 const { Text } = Typography
 
@@ -56,15 +73,15 @@ export function nextDeleteConfirmId(current: string | null, event: DeleteConfirm
 }
 
 /**
- * QA-1026 §6 — the ONE pending-row label rule, extracted as a pure function so
+ * The ONE pending-row label rule, extracted as a pure function so
  * `state/sessionTitleLocale.selfcheck.mjs` can drive it in plain node.
  *
- * A session that has never been sent carries `title: ''` (see
- * `makeSession()` in state/SessionContext.tsx): the label is resolved HERE, at
- * render time, where the plugin locale packs' `hostLocales` overlays are
- * guaranteed to be registered. Baking the string at session-create time froze
- * the zh/en base value (`New chat`) into the row for ja/ko/ru/ar/vi/es/zh-hant.
- * A real (persisted / renamed / first-message) title always wins verbatim.
+ * A session that has never been sent carries `title: ''` (see `makeSession()`):
+ * the label is resolved HERE, at render time, where the plugin locale packs'
+ * `hostLocales` overlays are guaranteed to be registered. Baking the string at
+ * session-create time froze the zh/en base value (`New chat`) into the row for
+ * ja/ko/ru/ar/vi/es/zh-hant. A real (persisted / renamed / first-message) title
+ * always wins verbatim.
  */
 export function resolveSessionTitle(title: string | null | undefined, locale: string): string {
   const raw = typeof title === 'string' ? title : ''
@@ -72,13 +89,14 @@ export function resolveSessionTitle(title: string | null | undefined, locale: st
 }
 
 /**
- * D2 (sidebar unreachable by keyboard) — the ONE key→activation mapping.
+ * The ONE key→activation mapping for every sidebar row (and for the rail, which
+ * imports these helpers so keyboard and mouse can never drift apart).
  *
- * Kept inline in this file because the lane may only touch three files (a fourth
- * module would be needed otherwise): `sidebarKeyboard.selfcheck.mjs` extracts this
- * block, imports it for real under tsx, and drives it with plain event objects — so
- * a behaviour mutation in the mapping goes red, not just a source-text drift.
- * Space is `' '`; `'Spacebar'` is the legacy spelling older engines/tests send.
+ * Kept inline in this file because the lane may only touch a small file set: the
+ * selfchecks extract this block, import it for real under tsx, and drive it with
+ * plain event objects — so a behaviour mutation in the mapping goes red, not just
+ * a source-text drift. Space is `' '`; `'Spacebar'` is the legacy spelling older
+ * engines/tests send.
  */
 export type SidebarRowActivation = 'activate' | 'none'
 
@@ -97,10 +115,7 @@ export function sidebarRowTabIndex(roving: boolean): 0 | -1 {
   return roving ? 0 : -1
 }
 
-/**
- * Arrow-key step inside the session list: -1 up, +1 down, 0 = not a list-navigation key.
- * Kept pure so the selfcheck can drive it without a DOM.
- */
+/** Arrow-key step inside a list: -1 up, +1 down, 0 = not a list-navigation key. */
 export function sidebarRowMove(key: string): -1 | 0 | 1 {
   if (key === 'ArrowDown') return 1
   if (key === 'ArrowUp') return -1
@@ -112,22 +127,24 @@ export function sidebarAriaCurrent(active: boolean): 'true' | undefined {
   return active ? 'true' : undefined
 }
 
-/**
- * tabindex of a session row's Delete button.
- *
- * `-1` unless that row currently holds focus: CSS `opacity: 0` / `pointer-events: none`
- * hides the pixels but does NOT remove the button from the Tab order (measured: 21
- * invisible Deletes before the composer). Once the row is focused the CSS
- * `:focus-within` rule reveals it and this returns 0, so Tab from the row reaches it.
- */
+/** tabindex of a row's Delete button: out of the Tab walk until its own row holds focus. */
 export function sidebarDeleteTabIndex(rowFocused: boolean): 0 | -1 {
   return rowFocused ? 0 : -1
 }
 
 /**
- * The slice of a React keyboard event this lane needs. Structural on purpose: it
- * lets the selfcheck pass a plain object instead of mounting React, and React's
- * `KeyboardEvent<HTMLDivElement>` is assignable to it (target/currentTarget/preventDefault).
+ * mousedown default moves keyboard focus to the clicked control. preventDefault
+ * stops that steal so the composer can take the caret after a click. ONE copy —
+ * `BotRail` imports it.
+ */
+export function preventSidebarFocus(e: ReactMouseEvent): void {
+  if (e.button !== 0) return
+  e.preventDefault()
+}
+
+/**
+ * The slice of a React keyboard event the row handler needs. Structural on purpose: it
+ * lets the selfcheck pass a plain object instead of mounting React.
  */
 export interface SidebarRowKeyEvent {
   key: string
@@ -137,7 +154,7 @@ export interface SidebarRowKeyEvent {
 }
 
 /**
- * Shared key handler for nav rows and session rows.
+ * Shared key handler for nav rows and list rows.
  *
  * It deliberately does NOT carry a copy of the click logic: it dispatches a real
  * click on the row, which is the exact `onClick` route, so keyboard and mouse can
@@ -154,9 +171,8 @@ export function sidebarRowKeyDown(e: SidebarRowKeyEvent): void {
 }
 
 /**
- * The slice of a DOM node this lane needs to upgrade a plugin-drawn nav row. Structural
- * on purpose: `sidebarKeyboard.selfcheck.mjs` drives the REAL function with a plain stub,
- * so the wiring is asserted behaviourally, not by grepping for attribute names.
+ * The slice of a DOM node the pack-row upgrade needs. Structural on purpose:
+ * `sidebarKeyboard.selfcheck.mjs` drives the REAL function with a plain stub.
  */
 export interface SidebarPackNavRowElement {
   classList: { contains: (token: string) => boolean }
@@ -181,17 +197,14 @@ export function sidebarPackNavRowAttrs(input: { hasRole: boolean; active: boolea
 
 /**
  * Bring a plugin-drawn nav row (`shell.nav.item` occupant) up to the same keyboard
- * contract as the host rows in this file.
+ * contract as the host rows.
  *
- * Packs are out of this lane's file set, and two of the nine destinations (Automation,
- * Knowledge Base) are bare `<div className="ft-nav-item" onClick>` with no role and no
- * tabindex; without this the measured `navFocusable === navTotal` can never hold (it was
- * 1 of 9). A row that ALREADY declares a role (every host row above, plus the
- * Agents/tavern packs) is only kept in sync for `aria-current` and returns false, so it
- * is never wired twice (two keydown listeners would activate twice on one keypress).
- *
- * The caller attaches the key handler when this returns true. Returns nothing else and
- * never styles anything: role/tabindex/aria-current only.
+ * Packs are outside this lane's file set, and two destinations (Automation,
+ * Knowledge Base) are bare `<div className="ft-nav-item" onClick>` with no role and
+ * no tabindex; without this the measured `navFocusable === navTotal` can never hold.
+ * A row that ALREADY declares a role is only kept in sync for `aria-current` and
+ * returns false, so it is never wired twice (two keydown listeners would activate
+ * twice on one keypress). Returns nothing else and never styles anything.
  */
 export function upgradeSidebarPackNavRow(el: SidebarPackNavRowElement): boolean {
   const plan = sidebarPackNavRowAttrs({
@@ -207,95 +220,106 @@ export function upgradeSidebarPackNavRow(el: SidebarPackNavRowElement): boolean 
   return true
 }
 
-interface LeftSidebarProps {
-  collapsed: boolean
-  mainView: 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library'
-  /** Which plugin page is on screen (several packs register one) — nav items use
-   *  it to highlight only themselves. */
-  pluginPageId?: string
-  onMainViewChange: (v: 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin' | 'library') => void
-  /** The gear is a *close* affordance once Settings is already open — the remembered
-   *  view it must return to lives in AppShell, so the sidebar can only ask it to close. */
-  onCloseSettings?: () => void
-  onToggleCollapse: () => void
-  /** issue #233: an artifact search hit opens the Library seeded with the query. */
-  onOpenSearchArtifact?: (query: string) => void
+/**
+ * Which groups still owe the user a dot: a group whose record was touched after
+ * the user last opened it. The host has no per-group unread counter yet (group
+ * messages are appended without touching `updatedAt`), so this is a PROXY — it
+ * goes bright on membership/rename too. Recorded in the lane report.
+ */
+export function groupUnreadIds(
+  groups: readonly { id: string; updatedAt: number }[],
+  seenAt: Readonly<Record<string, number>>,
+): string[] {
+  return groups.filter((g) => g.updatedAt > (seenAt[g.id] ?? 0)).map((g) => g.id)
 }
 
-export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onCloseSettings, onToggleCollapse, pluginPageId, onOpenSearchArtifact }: LeftSidebarProps): JSX.Element {
+interface LeftSidebarProps {
+  mainView: MainView
+  pluginPageId?: string
+  onMainViewChange: (v: MainView) => void
+  /** The gear is a *close* affordance once Settings is already open. */
+  onCloseSettings?: () => void
+  /** issue #233: an artifact search hit opens the Library seeded with the query. */
+  onOpenSearchArtifact?: (query: string) => void
+  /** Active bot record (the `default` bot when the registry has not answered yet). */
+  bot: BotRecord | null
+  groups: readonly GroupRecord[]
+  bots: readonly BotRecord[]
+  activeGroupId: string | null
+  unreadGroupIds: readonly string[]
+  onOpenBotConfig: () => void
+  onCreateGroup: () => void
+  onSelectGroup: (groupId: string) => void
+}
+
+export default function LeftSidebar({
+  mainView,
+  onMainViewChange,
+  onCloseSettings,
+  pluginPageId,
+  onOpenSearchArtifact,
+  bot,
+  groups,
+  bots,
+  activeGroupId,
+  unreadGroupIds,
+  onOpenBotConfig,
+  onCreateGroup,
+  onSelectGroup,
+}: LeftSidebarProps): JSX.Element {
   const { message } = App.useApp()
   const { store, dispatch, proactiveUnread, markProactiveRead } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
+  const groupsMode = isGroupsView(mainView)
+  const botId = store.activeBotId ?? DEFAULT_BOT_ID
 
-  // Steam account badge (sidebar footer). The host decides entitlement — paid
-  // accounts only — so the renderer just stays silent when nothing comes back.
-  const [steamAccount, setSteamAccount] = useState<{
-    steamId64: string
-    name?: string
-    avatarDataUrl?: string
-  } | null>(null)
+  // ── Channel badge (this bot's external binding, #251) ──
+  const [channelLabel, setChannelLabel] = useState<string>('')
   useEffect(() => {
     let alive = true
-    void window.api
-      .steamProfile()
-      .then((res) => {
-        const r = res as {
-          ok?: boolean
-          value?: { entitled?: boolean; steamId64?: string; name?: string; avatarDataUrl?: string }
-        }
-        const v = r?.ok ? r.value : undefined
-        if (alive && v?.entitled && v.steamId64) {
-          setSteamAccount({ steamId64: v.steamId64, name: v.name, avatarDataUrl: v.avatarDataUrl })
-        }
+    setChannelLabel('')
+    void window.api.channels
+      .statusForBot(botId)
+      .then((raw) => {
+        if (!alive) return
+        const ok = raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === true
+        const value = (raw as { value?: { bound?: boolean; channel?: string; label?: { zh?: string; en?: string } } })?.value
+        if (!ok || !value?.bound) return
+        const name =
+          (locale === 'zh' ? value.label?.zh : value.label?.en) ?? value.label?.en ?? value.channel ?? ''
+        setChannelLabel(name)
       })
       .catch(() => undefined)
     return () => {
       alive = false
     }
-  }, [])
+  }, [botId, locale])
 
-  const steamBadge = steamAccount ? (
-    <div className="ft-steam-account" title={steamAccount.name ?? 'Steam'}>
-      {steamAccount.avatarDataUrl ? (
-        <img
-          className="ft-steam-avatar"
-          src={steamAccount.avatarDataUrl}
-          alt={steamAccount.name ?? 'Steam'}
-        />
-      ) : (
-        <span className="ft-steam-avatar ft-steam-avatar--empty" />
-      )}
-      {steamAccount.name ? (
-        <Text ellipsis className="ft-steam-name">
-          {steamAccount.name}
-        </Text>
-      ) : null}
-    </div>
-  ) : null
-  // 侧栏会话列表的筛选/排序全部交给纯函数 state/sidebarRows（spec §3 A6）：主 chat 单独
-  // 返回、不进列表；auto_sess_* 与未发送草稿不进列表；plugin_sess_* 截断后排在最后。
-  // 可见集合与原内联实现一致，只是行内渲染仍拿 Session。
-  const { rows: sidebarRows } = buildSidebarRows(store.sessions, { activeSessionId: store.activeSessionId, botId: store.activeBotId ?? 'default' })
-  // QA-1026 §6: pending rows have no title of their own, so the label is resolved
-  // per render (never stored). The row element below still renders the raw
-  // `{s.title}` of this projection — no JS truncation, the CSS ellipsis is the cap.
+  // 侧栏会话列表的筛选/排序全部交给纯函数 state/sidebarRows：主 chat 单独返回、
+  // 不进列表；auto_sess_* 与未发送草稿不进列表；plugin_sess_* 截断后排在最后。
+  const { rows: sidebarRows } = buildSidebarRows(store.sessions, {
+    activeSessionId: store.activeSessionId,
+    botId,
+  })
   const sessions = sidebarRows.map((s) => ({ ...s, title: resolveSessionTitle(s.title, locale) }))
   const [searchQuery, setSearchQuery] = useState('')
   const searchActive = isSearchableQuery(searchQuery)
   const filteredSessions = searchActive
     ? sessions.filter((s) => sessionTitleMatches(s.title, searchQuery))
     : sessions
+  const filteredGroups = searchActive
+    ? groups.filter((g) => sessionTitleMatches(g.name, searchQuery))
+    : groups
   const closeSearch = (): void => {
     setSearchQuery('')
   }
-  // The ONE session row that is a Tab stop. Null means "follow the active session",
-  // so the list always has exactly one entrance and the composer stays a few Tabs away.
+
+  // One Tab stop per list, Arrow keys inside (see sidebarRowTabIndex above).
   const [rovingRowId, setRovingRowId] = useState<string | null>(null)
-  // D2b (regression from D2): giving EVERY row tabIndex={0} put one Tab stop per
-  // session — measured 26 rows, composer at Tab stop #101. Roving tabindex restores
-  // the standard list contract: one stop for the whole list, Arrow keys move inside.
   const rovingId = rovingRowId ?? sessions.find((s) => s.id === store.activeSessionId)?.id ?? sessions[0]?.id ?? null
+  const [rovingGroupId, setRovingGroupId] = useState<string | null>(null)
+  const rovingGroup = rovingGroupId ?? activeGroupId ?? filteredGroups[0]?.id ?? null
 
   // …and because the locale packs register AFTER the first paint, repaint when an
   // overlay lands: otherwise a ja/ko/ru/ar/vi/es/zh-hant user keeps seeing the
@@ -306,7 +330,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
   /**
    * Composer 聚焦序列：点击后焦点会留在侧栏控件上，必须先 blur 再显式要求 composer
    * 拿光标（粘贴型 composer：focus 不在 textarea 上就没法直接贴）。
-   * 原 `handleNewTask` 的序列，现在主 chat / 新建会话两条路径共用。
    */
   const focusComposerSoon = () => {
     if (document.activeElement instanceof HTMLElement) {
@@ -318,10 +341,9 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
     window.setTimeout(() => requestComposerFocus(), 150)
   }
 
-  /** 侧栏第一项「Fatiao」＝主 chat：选中那个固定会话，回到聊天面。 */
+  /** 侧栏第一行「Fatiao」＝这个 Bot 的主 chat：选中那个固定会话，回到聊天面。 */
   const handleMainChat = () => {
-    // 主 chat 行由开机状态保证存在（SessionContext.createInitialState），所以选中即可。
-    dispatch({ type: 'session/select', sessionId: MAIN_CHAT_ID })
+    dispatch({ type: 'session/select', sessionId: mainChatId(botId) })
     onMainViewChange('chat')
     // #165：进来了，未读小圆点就该消失（消息本身已经在主 chat 里）。
     markProactiveRead()
@@ -329,22 +351,13 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
   }
 
   /**
-   * 会话区右侧的 `+`（spec §0.3）：新建一个独立上下文的会话（等同 Muse 的 side chat），
-   * 进库即选中 — 不再回到 hero，hero 那条路径交给「Fatiao」主 chat。
+   * 会话区右侧的 `+`：新建一个独立上下文的会话（等同 Muse 的 side chat），进库即选中。
+   * 会话行带上当前 Bot，`sidebarRows` 只显示这个 Bot 的行。
    */
   const handleNewSession = () => {
     onMainViewChange('chat')
-    dispatch({ type: 'session/create', sessionId: newSessionId() })
+    dispatch({ type: 'session/create', sessionId: newSessionId(), botId })
     focusComposerSoon()
-  }
-
-  /**
-   * mousedown default moves keyboard focus to the clicked control.
-   * preventDefault stops that steal so composer can take caret after click.
-   */
-  const preventSidebarFocus = (e: ReactMouseEvent) => {
-    if (e.button !== 0) return
-    e.preventDefault()
   }
 
   // Inline rename (W1-A): double-click the row title → Input seeded with the
@@ -352,54 +365,18 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
-  // D2: which session row currently holds keyboard focus. The Delete button is out
-  // of the tab order (tabIndex=-1) until its own row is focused, so Tab on a focused
-  // row reaches Delete and then leaves the row — instead of walking 21 invisible
-  // Delete buttons before the composer. CSS cannot change tabindex, hence the state.
+  // D2: which row currently holds keyboard focus. The Delete button is out of the
+  // tab order (tabIndex=-1) until its own row is focused.
   const [keyboardRowId, setKeyboardRowId] = useState<string | null>(null)
   const handleRowBlur = (sessionId: string, e: ReactFocusEvent<HTMLDivElement>) => {
-    // Focus moving between children of the same row (title -> Delete) is not a blur.
     const next = e.relatedTarget
     if (next instanceof Node && e.currentTarget.contains(next)) return
     setKeyboardRowId((current) => (current === sessionId ? null : current))
   }
 
-  // D2: two of the nine nav destinations (Automation, Knowledge Base) are drawn by
-  // PLUGIN PACKS as a plain <div className="ft-nav-item"> with onClick only, and this
-  // lane may not edit packs. Without help those two destinations stay unreachable by
-  // keyboard (measured: navFocusable 1 of 9, the one hit being the Agents row). So the
-  // host upgrades such rows IN PLACE — role, tabindex, aria-current from the pack's own
-  // `active` class, and a keydown that CLICKS the row (the same route as its onClick,
-  // not a copy). Rows that already declare role (every host row in this file, plus the
-  // Agents/tavern packs) are skipped, so nothing is ever wired twice. The
-  // MutationObserver covers the plugin UI loader, which registers after first paint.
-  const sidebarRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    const root = sidebarRef.current
-    if (!root) return
-    const upgradeRows = (): void => {
-      root.querySelectorAll<HTMLElement>('.ft-nav-item').forEach((el) => {
-        if (!upgradeSidebarPackNavRow(el)) return
-        // Same handler the host rows use (Enter/Space -> preventDefault + click), so
-        // the key mapping and the activation route exist exactly once in this file.
-        el.addEventListener('keydown', (e) => {
-          sidebarRowKeyDown({
-            key: e.key,
-            target: e.target,
-            currentTarget: el, // click() -> the pack's own onClick, not a copy
-            preventDefault: () => e.preventDefault(), // Space must not scroll the sidebar
-          })
-        })
-      })
-    }
-    upgradeRows()
-    const observer = new MutationObserver(upgradeRows)
-    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
-    return () => observer.disconnect()
-  }, [collapsed])
   useEffect(() => {
     setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'active-change', sessionId: store.activeSessionId }))
-  }, [store.activeSessionId])
+  }, [store.activeSessionId, botId])
   const sessionFocusTimer = useRef<number | null>(null)
 
   const clearSessionFocusTimer = () => {
@@ -416,11 +393,10 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
 
   const startRename = (sessionId: string, currentTitle: string) => {
     clearSessionFocusTimer()
-    // While the rename Input is open the composer focus machinery must stand
-    // down: the dblclick's own clicks already started ChatComposer's focus
-    // retry loop; without suppression it keeps ticking and steals focus back
-    // after the Input mounts → onBlur → silent instant cancel (frame trace
-    // 2026-10-12: input focus t+199ms, composer steal t+207ms, close t+222ms).
+    // While the rename Input is open the composer focus machinery must stand down:
+    // the dblclick's own clicks already started ChatComposer's focus retry loop;
+    // without suppression it keeps ticking and steals focus back after the Input
+    // mounts → onBlur → silent instant cancel.
     setComposerFocusSuppressed(true)
     setRenamingId(sessionId)
     setRenameDraft(currentTitle)
@@ -492,450 +468,311 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
     }
     dispatch({ type: 'session/delete', sessionId })
     if (goesToHero) {
-      if (document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur()
-      }
-      requestComposerFocus()
-      window.setTimeout(() => requestComposerFocus(), 0)
-      window.setTimeout(() => requestComposerFocus(), 50)
-      window.setTimeout(() => requestComposerFocus(), 150)
+      focusComposerSoon()
     }
   }
 
-  // D2: the main-chat nav row is "current" only when the chat view shows the fixed
-  // main session — the same predicate the `active` class below uses.
-  const mainChatActive = mainView === 'chat' && store.activeSessionId === MAIN_CHAT_ID
+  // D2: the main-chat nav row is "current" only when the chat view shows THIS bot's
+  // fixed main session — the same predicate the `active` class below uses.
+  const mainChatActive = mainView === 'chat' && store.activeSessionId === mainChatId(botId)
 
-  if (collapsed) {
-    const collapsedUnfoldBtn = (
-      <Button
-        size="small"
-        type="text"
-        icon={<MenuUnfoldOutlined />}
-        onMouseDown={preventSidebarFocus}
-        onClick={onToggleCollapse}
-        title={t(locale, 'nav.sider.expand')}
-        aria-label={t(locale, 'nav.sider.expand')}
-        className="ft-sider-collapse-btn"
-      />
-    )
-    return (
-      <div ref={sidebarRef} className="ft-sidebar ft-sidebar--collapsed">
-        <div className="ft-sidebar-collapsed">
-          <div className="ft-sidebar-collapsed-brand">
-            {window.api.platform !== 'darwin' ? collapsedUnfoldBtn : null}
-          </div>
-          {window.api.platform === 'darwin' ? collapsedUnfoldBtn : null}
-          <div style={{ marginTop: 16 }}>
-            {/* 收起态的主 chat 按钮（取代旧的「新建任务」+ 号）：与展开态顶部第一项同一条路径。 */}
-            <Button
-              type="text"
-              icon={<MessageOutlined />}
-              onMouseDown={preventSidebarFocus}
-              onClick={handleMainChat}
-              style={mainView === 'chat' && store.activeSessionId === MAIN_CHAT_ID ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'nav.mainChat')}
-              aria-label={t(locale, 'nav.mainChat')}
-            />
-          </div>
-          <div style={{ marginTop: 4 }}>
-            {/* 活动页（热力图 + 统计 + 动态时间线）。 */}
-            <Button
-              type="text"
-              icon={<LineChartOutlined />}
-              onMouseDown={preventSidebarFocus}
-              onClick={() => onMainViewChange('activity')}
-              style={mainView === 'activity' ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'nav.activity')}
-              aria-label={t(locale, 'nav.activity')}
-            />
-          </div>
-          {/* 资源库（issue #192）：issue #212 起排在活动之后、插件与技能之前。 */}
-          <div style={{ marginTop: 4 }}>
-            <Button
-              type="text"
-              icon={<FolderOpenOutlined />}
-              onMouseDown={preventSidebarFocus}
-              onClick={() => onMainViewChange('library')}
-              style={mainView === 'library' ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'nav.library')}
-              aria-label={t(locale, 'nav.library')}
-            />
-          </div>
-          <div style={{ marginTop: 4 }}>
-            <Button
-              type="text"
-              icon={<ApiOutlined />}
-              onMouseDown={preventSidebarFocus}
-              onClick={() => onMainViewChange('plugins')}
-              style={mainView === 'plugins' ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'nav.plugins')}
-              aria-label={t(locale, 'nav.plugins')}
-            />
-          </div>
-          <div style={{ marginTop: 4 }}>
-            <Button
-              type="text"
-              icon={<ThunderboltOutlined />}
-              onMouseDown={preventSidebarFocus}
-              onClick={() => onMainViewChange('skills')}
-              style={mainView === 'skills' ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'nav.skills')}
-              aria-label={t(locale, 'nav.skills')}
-            />
-          </div>
-          <div className="ft-nav-items-scroll">
-            <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus, pluginPageId }} />
-          </div>
-        </div>
-        <div className="ft-sidebar-footer">
-          {steamBadge}
-          <div className="ft-footer-action-scroll">
-            <HostSlotOutlet name="sidebar.footer.action" />
-          </div>
-          <Button
-            type="text"
-            icon={<SettingOutlined />}
-            className="ft-sidebar-settings-btn"
-            onMouseDown={preventSidebarFocus}
-            onClick={() => (mainView === 'settings' && onCloseSettings ? onCloseSettings() : onMainViewChange('settings'))}
-            style={mainView === 'settings' ? { color: 'var(--ft-accent)' } : undefined}
-            title={t(locale, 'nav.settings')}
-            aria-label={t(locale, 'nav.settings')}
-          />
-        </div>
-      </div>
-    )
+  const onSessionRowKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>, id: string): void => {
+    const step = sidebarRowMove(e.key)
+    if (step === 0) {
+      sidebarRowKeyDown(e)
+      return
+    }
+    e.preventDefault()
+    const list = filteredSessions
+    const next = list[list.findIndex((x) => x.id === id) + step]
+    if (!next) return
+    setRovingRowId(next.id)
+    e.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-session-id="${next.id}"]`)?.focus()
   }
 
   return (
-    <>
-      <div ref={sidebarRef} className="ft-sidebar">
-        <div className="ft-sidebar-brand">
-          <img
-            src={logo}
-            alt="fatiao"
-            className="ft-sidebar-logo"
-          />
-          <Button
-            size="small"
-            type="text"
-            icon={<MenuFoldOutlined />}
-            onMouseDown={preventSidebarFocus}
-            onClick={onToggleCollapse}
-            title={t(locale, 'nav.sider.collapse')}
-            aria-label={t(locale, 'nav.sider.collapse')}
-            className="ft-sider-collapse-btn"
-          />
+    <div className="ft-sidebar">
+      <div className="ft-sidebar-brand">
+        <BotAvatar bot={bot} size={24} />
+        <div className="ft-sidebar-bot-titles">
+          <Text strong ellipsis className="ft-sidebar-bot-name">
+            {groupsMode ? t(locale, 'nav.groups') : bot?.name ?? t(locale, 'nav.mainChat')}
+          </Text>
+          <Text type="secondary" ellipsis className="ft-sidebar-bot-badge">
+            {channelLabel ? (
+              <>
+                <WechatOutlined /> {channelLabel}
+              </>
+            ) : (
+              t(locale, 'nav.botNoChannel')
+            )}
+          </Text>
         </div>
-        <div className="ft-sidebar-nav">
-          {/* issue #235: the search input is the first row of the nav cluster and
-              sits directly above Fatiao (main chat), full row width and the same
-              control height. It is always visible (no toggle). issue #239: one
-              state-aware control at the field's LEFT edge — magnifier when the
-              query is empty, × when it is not; the × clears the query. */}
-          <SearchPanel
-            query={searchQuery}
-            onQueryChange={setSearchQuery}
-            activeSessionId={store.activeSessionId}
-            onSelectSession={(sessionId) => {
-              dispatch({ type: 'session/select', sessionId })
-              onMainViewChange('chat')
-              closeSearch()
-            }}
-            onSelectMessage={(sessionId, messageId) => {
-              dispatch({ type: 'session/select', sessionId })
-              requestMessageJump(sessionId, messageId)
-              onMainViewChange('chat')
-              closeSearch()
-            }}
-            onSelectArtifact={(q) => {
-              onOpenSearchArtifact?.(q)
-              closeSearch()
-            }}
-            onClose={closeSearch}
-          />
-          <div
-            className={`ft-nav-item${mainChatActive ? ' active' : ''}`}
-            role="button"
-            tabIndex={0}
-            aria-current={sidebarAriaCurrent(mainChatActive)}
-            onMouseDown={preventSidebarFocus}
-            onClick={handleMainChat}
-            onKeyDown={sidebarRowKeyDown}
-          >
-            <MessageOutlined className="ft-nav-icon" />
-            {/* 主 chat 就叫 Fatiao（zh/en 同写，产品决定 §0.1）：固定会话、上下文永久累加。 */}
-            <Text>{t(locale, 'nav.mainChat')}</Text>
-            {/* #165 主动消息：用户不在主 chat 时收到一条，就在这行点一个小圆点。
-                只用现有样式变量（--ft-accent / --ft-radius-*），不新建 css；
-                aria-label 用主 chat 的名字，屏幕阅读器不会读到一个无名小点。 */}
-            {proactiveUnread && (
-              <span
-                data-testid="proactive-unread-dot"
-                aria-label={t(locale, 'nav.mainChat')}
-                title={t(locale, 'nav.mainChat')}
-                style={{
-                  marginLeft: 'auto',
-                  width: 6,
-                  height: 6,
-                  flexShrink: 0,
-                  borderRadius: '50%',
-                  background: 'var(--ft-accent)',
-                  boxShadow: '0 0 0 2px var(--ft-accent-muted)',
-                }}
-              />
+      </div>
+
+      <div className="ft-sidebar-nav">
+        <SearchPanel
+          query={searchQuery}
+          onQueryChange={setSearchQuery}
+          activeSessionId={store.activeSessionId}
+          onSelectSession={(sessionId) => {
+            dispatch({ type: 'session/select', sessionId })
+            onMainViewChange('chat')
+            closeSearch()
+          }}
+          onSelectMessage={(sessionId, messageId) => {
+            dispatch({ type: 'session/select', sessionId })
+            requestMessageJump(sessionId, messageId)
+            onMainViewChange('chat')
+            closeSearch()
+          }}
+          onSelectArtifact={(q) => {
+            onOpenSearchArtifact?.(q)
+            closeSearch()
+          }}
+          onClose={closeSearch}
+        />
+        {groupsMode ? null : (
+          <>
+            <div
+              className={`ft-nav-item${mainChatActive ? ' active' : ''}`}
+              role="button"
+              tabIndex={0}
+              aria-current={sidebarAriaCurrent(mainChatActive)}
+              onMouseDown={preventSidebarFocus}
+              onClick={handleMainChat}
+              onKeyDown={sidebarRowKeyDown}
+            >
+              <MessageOutlined className="ft-nav-icon" />
+              <Text>{t(locale, 'nav.mainChat')}</Text>
+              {proactiveUnread && (
+                <span
+                  data-testid="proactive-unread-dot"
+                  aria-label={t(locale, 'nav.mainChat')}
+                  title={t(locale, 'nav.mainChat')}
+                  className="ft-nav-dot"
+                />
+              )}
+            </div>
+            {/* Bot Config — bot-scoped settings. NOT the app's Settings page. */}
+            <div
+              className={`ft-nav-item${mainView === 'botconfig' ? ' active' : ''}`}
+              role="button"
+              tabIndex={0}
+              aria-current={sidebarAriaCurrent(mainView === 'botconfig')}
+              onMouseDown={preventSidebarFocus}
+              onClick={onOpenBotConfig}
+              onKeyDown={sidebarRowKeyDown}
+            >
+              <SettingOutlined className="ft-nav-icon" />
+              <Text>{t(locale, 'bot.config')}</Text>
+            </div>
+          </>
+        )}
+      </div>
+
+      {groupsMode ? (
+        <>
+          <div className="ft-sidebar-list-header">
+            <Text type="secondary" style={{ fontSize: 13 }}>
+              {t(locale, 'groups.title', { n: groups.length })}
+            </Text>
+            <Button
+              size="small"
+              type="text"
+              icon={<UsergroupAddOutlined />}
+              onMouseDown={preventSidebarFocus}
+              onClick={onCreateGroup}
+              title={t(locale, 'groups.create')}
+              aria-label={t(locale, 'groups.create')}
+            />
+          </div>
+          <div className="ft-sidebar-list">
+            {filteredGroups.length === 0 ? (
+              <div className="ft-empty-line">{t(locale, searchActive ? 'search.empty' : 'groups.empty')}</div>
+            ) : (
+              filteredGroups.map((group) => {
+                const isActive = group.id === activeGroupId && mainView === 'group'
+                const members = group.memberBotIds
+                  .map((id) => bots.find((b) => b.id === id))
+                  .filter((b): b is BotRecord => b !== undefined)
+                return (
+                  <div
+                    key={group.id}
+                    className={`ft-group-item${isActive ? ' active' : ''}`}
+                    data-group-id={group.id}
+                    role="button"
+                    tabIndex={sidebarRowTabIndex(rovingGroup === group.id)}
+                    aria-current={sidebarAriaCurrent(isActive)}
+                    onMouseDown={preventSidebarFocus}
+                    onFocus={() => setRovingGroupId(group.id)}
+                    onClick={() => onSelectGroup(group.id)}
+                    onKeyDown={(e) => {
+                      const step = sidebarRowMove(e.key)
+                      if (step !== 0) {
+                        e.preventDefault()
+                        const list = filteredGroups
+                        const next = list[list.findIndex((x) => x.id === group.id) + step]
+                        if (next) {
+                          setRovingGroupId(next.id)
+                          e.currentTarget.parentElement
+                            ?.querySelector<HTMLElement>(`[data-group-id="${next.id}"]`)
+                            ?.focus()
+                        }
+                        return
+                      }
+                      sidebarRowKeyDown(e)
+                    }}
+                  >
+                    <span className="ft-group-grid" aria-hidden="true">
+                      {members.slice(0, 4).map((member) => (
+                        <BotAvatar key={member.id} bot={member} size={14} />
+                      ))}
+                    </span>
+                    <span className="ft-group-copy">
+                      <Text ellipsis className="ft-group-name">
+                        {group.name}
+                      </Text>
+                      <Text type="secondary" ellipsis className="ft-group-members">
+                        {members.map((m) => m.name).join(', ')}
+                      </Text>
+                    </span>
+                    {unreadGroupIds.includes(group.id) ? <span className="ft-nav-dot" aria-hidden="true" /> : null}
+                  </div>
+                )
+              })
             )}
           </div>
-          <div
-            className={`ft-nav-item${mainView === 'activity' ? ' active' : ''}`}
-            role="button"
-            tabIndex={0}
-            aria-current={sidebarAriaCurrent(mainView === 'activity')}
-            onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange('activity')}
-            onKeyDown={sidebarRowKeyDown}
-          >
-            <LineChartOutlined className="ft-nav-icon" />
-            <Text>{t(locale, 'nav.activity')}</Text>
+        </>
+      ) : (
+        <>
+          <div className="ft-sidebar-list-header">
+            <Text type="secondary" style={{ fontSize: 13 }}>
+              {t(locale, 'nav.sessions')}
+            </Text>
+            <Button
+              size="small"
+              type="text"
+              icon={<PlusOutlined />}
+              onMouseDown={preventSidebarFocus}
+              onClick={handleNewSession}
+              title={t(locale, 'nav.newSession')}
+              aria-label={t(locale, 'nav.newSession')}
+            />
           </div>
-          {/* 资源库（issue #192）：issue #212 起排在活动之后、插件与技能之前。 */}
-          <div
-            className={`ft-nav-item${mainView === 'library' ? ' active' : ''}`}
-            role="button"
-            tabIndex={0}
-            aria-current={sidebarAriaCurrent(mainView === 'library')}
-            onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange('library')}
-            onKeyDown={sidebarRowKeyDown}
-          >
-            <FolderOpenOutlined className="ft-nav-icon" />
-            <Text>{t(locale, 'nav.library')}</Text>
-          </div>
-          <div
-            className={`ft-nav-item${mainView === 'plugins' ? ' active' : ''}`}
-            role="button"
-            tabIndex={0}
-            aria-current={sidebarAriaCurrent(mainView === 'plugins')}
-            onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange('plugins')}
-            onKeyDown={sidebarRowKeyDown}
-          >
-            <ApiOutlined className="ft-nav-icon" />
-            <Text>{t(locale, 'nav.plugins')}</Text>
-          </div>
-          <div
-            className={`ft-nav-item${mainView === 'skills' ? ' active' : ''}`}
-            role="button"
-            tabIndex={0}
-            aria-current={sidebarAriaCurrent(mainView === 'skills')}
-            onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange('skills')}
-            onKeyDown={sidebarRowKeyDown}
-          >
-            <ThunderboltOutlined className="ft-nav-icon" />
-            <Text>{t(locale, 'nav.skills')}</Text>
-          </div>
-          <div className="ft-nav-items-scroll">
-            <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus, pluginPageId }} />
-          </div>
-        </div>
-        <div
-          className="ft-sidebar-list-header"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-            padding: '8px 12px 2px',
-          }}
-        >
-          <Text type="secondary" style={{ fontSize: 13 }}>
-            {t(locale, 'nav.sessions')}
-          </Text>
-          <Button
-            size="small"
-            type="text"
-            icon={<PlusOutlined />}
-            onMouseDown={preventSidebarFocus}
-            onClick={handleNewSession}
-            title={t(locale, 'nav.newSession')}
-            aria-label={t(locale, 'nav.newSession')}
-          />
-        </div>
-        <div className="ft-sidebar-list">
-          {filteredSessions.length === 0 ? (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: '16px 8px'
-              }}
-            >
-              <Text type="secondary" style={{ fontSize: 13 }}>{t(locale, searchActive ? 'search.empty' : 'nav.emptyTasks')}</Text>
-            </div>
-          ) : (
-            filteredSessions.map((s) => {
-              const isActive = s.id === store.activeSessionId
-              const isRunning = !!s.running
-              return (
-                <div
-                  key={s.id}
-                  className={`ft-session-item${isActive ? ' active' : ''}${isRunning ? ' running' : ''}`}
-                  data-session-id={s.id}
-                  role="button"
-                  // Roving: one Tab stop for the whole list (see rovingId above).
-                  tabIndex={sidebarRowTabIndex(rovingId === s.id)}
-                  aria-current={sidebarAriaCurrent(isActive)}
-                  onMouseDown={preventSidebarFocus}
-                  onFocus={() => { setKeyboardRowId(s.id); setRovingRowId(s.id) }}
-                  onBlur={(e) => handleRowBlur(s.id, e)}
-                  onKeyDown={(e) => {
-                    const step = sidebarRowMove(e.key)
-                    if (step !== 0) {
-                      // Move focus inside the list instead of letting the browser scroll it.
-                      e.preventDefault()
-                      const i = filteredSessions.findIndex((x) => x.id === s.id)
-                      const next = filteredSessions[i + step]
-                      if (next) {
-                        setRovingRowId(next.id)
-                        const el = e.currentTarget.parentElement?.querySelector<HTMLElement>(
-                          `[data-session-id="${next.id}"]`,
-                        )
-                        el?.focus()
-                      }
-                      return
-                    }
-                    sidebarRowKeyDown(e)
-                  }}
-                  onClick={() => {
-                    dispatch({ type: 'session/select', sessionId: s.id })
-                    onMainViewChange('chat')
-                    setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'select', sessionId: s.id }))
-                    // Row state owns focus suppression; do not schedule a retry
-                    // that can outlive this click and steal rename input focus.
-                    if (renamingId === s.id) return
-                    requestComposerFocus()
-                    clearSessionFocusTimer()
-                    sessionFocusTimer.current = window.setTimeout(() => {
-                      sessionFocusTimer.current = null
+          <div className="ft-sidebar-list">
+            {filteredSessions.length === 0 ? (
+              <div className="ft-empty-line">{t(locale, searchActive ? 'search.empty' : 'nav.emptyTasks')}</div>
+            ) : (
+              filteredSessions.map((s) => {
+                const isActive = s.id === store.activeSessionId
+                const isRunning = !!s.running
+                return (
+                  <div
+                    key={s.id}
+                    className={`ft-session-item${isActive ? ' active' : ''}${isRunning ? ' running' : ''}`}
+                    data-session-id={s.id}
+                    role="button"
+                    // Roving: one Tab stop for the whole list (see rovingId above).
+                    tabIndex={sidebarRowTabIndex(rovingId === s.id)}
+                    aria-current={sidebarAriaCurrent(isActive)}
+                    onMouseDown={preventSidebarFocus}
+                    onFocus={() => { setKeyboardRowId(s.id); setRovingRowId(s.id) }}
+                    onBlur={(e) => handleRowBlur(s.id, e)}
+                    onKeyDown={(e) => onSessionRowKeyDown(e, s.id)}
+                    onClick={() => {
+                      dispatch({ type: 'session/select', sessionId: s.id })
+                      onMainViewChange('chat')
+                      setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'select', sessionId: s.id }))
+                      if (renamingId === s.id) return
+                      // While a rename Input is open the composer must not steal focus
+                      // back (it would blur the Input → silent commit of the draft).
                       if (!isComposerFocusSuppressed()) requestComposerFocus()
-                    }, 50)
-                  }}
-                >
-                  {/* Flat sweep (round 2, user item #11): the row is the title and nothing else.
-                      No chat-bubble icon, no timestamp line — the session start time now lives
-                      on the transcript's first line (chat/MessageList.tsx `ft-session-started-at`).
-                      Rename Input / running spinner / delete Popconfirm are untouched. */}
-                  <div style={{ flex: 1, minWidth: 0 }}>
+                    }}
+                    onDoubleClick={() => startRename(s.id, s.title)}
+                  >
                     {renamingId === s.id ? (
                       <Input
                         size="small"
                         autoFocus
                         value={renameDraft}
-                        onMouseDown={(e) => e.stopPropagation()}
-                        onClick={(e) => e.stopPropagation()}
                         onChange={(e) => setRenameDraft(e.target.value)}
+                        aria-label={t(locale, 'nav.session.rename')}
                         onPressEnter={() => commitRename(s.id, renameDraft)}
+                        onBlur={() => commitRename(s.id, renameDraft)}
                         onKeyDown={(e) => {
                           if (e.key === 'Escape') {
-                            e.stopPropagation()
+                            e.preventDefault()
                             cancelRename()
                           }
+                          e.stopPropagation()
                         }}
-                        onBlur={() => commitRename(s.id, renameDraft)}
+                        onClick={(e) => e.stopPropagation()}
                       />
                     ) : (
-                      // Session titles are user data, not UI chrome: under an RTL locale the row
-                      // inherits direction:rtl and, with unicode-bidi:normal, a long LTR title
-                      // ellipsizes at its left edge, so its first characters disappear (measured
-                      // on ar: scrollWidth 153 > clientWidth 147 with computed direction:rtl,
-                      // "Write a 600 word essay a" rendered as "...ite a 600 word essay a").
-                      // dir="auto" lets each title pick its own base direction from its first
-                      // strong character, so Arabic titles stay right-aligned and Latin titles
-                      // keep their head and lose only the tail.
-                      <Text
-                        ellipsis
-                        dir="auto"
-                        className="ft-session-title"
-                        title={t(locale, 'nav.session.rename')}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation()
-                          startRename(s.id, s.title)
-                        }}
-                      >
+                      <Text ellipsis className="ft-session-title">
                         {s.title}
                       </Text>
                     )}
+                    {isRunning ? (
+                      <Spin size="small" className="ft-session-spinner" />
+                    ) : (
+                      <Popconfirm
+                        open={deleteConfirmId === s.id}
+                        onOpenChange={(open) => {
+                          setDeleteConfirmId((current) =>
+                            nextDeleteConfirmId(current, { type: open ? 'open' : 'close', sessionId: s.id }),
+                          )
+                        }}
+                        title={t(locale, 'common.deleteConfirm')}
+                        okText={t(locale, 'common.delete')}
+                        cancelText={t(locale, 'common.cancel')}
+                        okButtonProps={{ danger: true }}
+                        onConfirm={() => void handleDeleteSession(s.id)}
+                      >
+                        <Button
+                          type="text"
+                          size="small"
+                          className="ft-session-delete"
+                          icon={<DeleteOutlined />}
+                          aria-label={t(locale, 'common.delete')}
+                          title={t(locale, 'common.delete')}
+                          // D2: out of the tab order until its own row is focused.
+                          tabIndex={sidebarDeleteTabIndex(keyboardRowId === s.id)}
+                          onMouseDown={(e) => {
+                            e.stopPropagation()
+                            preventSidebarFocus(e)
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                          }}
+                          style={{ marginLeft: 4 }}
+                        />
+                      </Popconfirm>
+                    )}
                   </div>
-                  {isRunning ? (
-                    <span
-                      className="ft-session-spinner"
-                      role="status"
-                      aria-label={t(locale, 'chat.running')}
-                      title={t(locale, 'chat.running')}
-                    >
-                      <Spin size="small" />
-                    </span>
-                  ) : (
-                    <Popconfirm
-                      open={deleteConfirmId === s.id}
-                      onOpenChange={(open) => {
-                        setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: open ? 'open' : 'close', sessionId: s.id }))
-                      }}
-                      title={t(locale, 'common.deleteConfirm')}
-                      okText={t(locale, 'common.delete')}
-                      cancelText={t(locale, 'common.cancel')}
-                      okButtonProps={{ danger: true }}
-                      onConfirm={() => void handleDeleteSession(s.id)}
-                    >
-                      <Button
-                        type="text"
-                        size="small"
-                        className="ft-session-delete"
-                        icon={<DeleteOutlined />}
-                        aria-label={t(locale, 'common.delete')}
-                        title={t(locale, 'common.delete')}
-                        // D2: out of the tab order until its own row is hovered or
-                        // focused (the CSS rule reveals it on :hover / :focus-within).
-                        // CSS can hide the pixels but cannot remove a button from the
-                        // Tab walk — that is what put 21 invisible Deletes before the
-                        // composer.
-                        tabIndex={sidebarDeleteTabIndex(keyboardRowId === s.id)}
-                        onMouseDown={(e) => {
-                          e.stopPropagation()
-                          preventSidebarFocus(e)
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                        }}
-                        style={{ marginLeft: 4 }}
-                      />
-                    </Popconfirm>
-                  )}
-                </div>
-              )
-            })
-          )}
-        </div>
-        <div className="ft-sidebar-footer">
-          {steamBadge}
-          <div className="ft-footer-action-scroll">
-            <HostSlotOutlet name="sidebar.footer.action" />
+                )
+              })
+            )}
           </div>
-          <Button
-            type="text"
-            icon={<SettingOutlined />}
-            className="ft-sidebar-settings-btn"
-            onMouseDown={preventSidebarFocus}
-            onClick={() => (mainView === 'settings' && onCloseSettings ? onCloseSettings() : onMainViewChange('settings'))}
-            style={mainView === 'settings' ? { color: 'var(--ft-accent)' } : undefined}
-            title={t(locale, 'nav.settings')}
-            aria-label={t(locale, 'nav.settings')}
-          />
+        </>
+      )}
+
+      <div className="ft-sidebar-footer">
+        <div className="ft-footer-action-scroll">
+          <HostSlotOutlet name="sidebar.footer.action" />
         </div>
+        <Button
+          type="text"
+          icon={<SettingOutlined />}
+          className="ft-sidebar-settings-btn"
+          onMouseDown={preventSidebarFocus}
+          onClick={() => (mainView === 'settings' && onCloseSettings ? onCloseSettings() : onMainViewChange('settings'))}
+          style={mainView === 'settings' ? { color: 'var(--ft-accent)' } : undefined}
+          title={t(locale, 'nav.settings')}
+          aria-label={t(locale, 'nav.settings')}
+        />
       </div>
-    </>
+    </div>
   )
 }

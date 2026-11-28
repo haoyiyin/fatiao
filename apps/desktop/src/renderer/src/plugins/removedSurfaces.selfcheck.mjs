@@ -106,15 +106,20 @@ check('AppShell no longer owns idea page-only effects', () => {
   }
 })
 
+// #252: the collapsed rendering is gone (the rail replaced it), so "either rendering"
+// now means the sidebar's nav cluster and the rail's workbench segment.
 check('LeftSidebar no longer paints an Ideas row in either rendering', () => {
   const src = readFileSync(join(renderer, 'layout/LeftSidebar.tsx'), 'utf8')
   assert.equal((src.match(/'nav\.ideas'/g) || []).length, 0, 'nav.ideas still painted')
   assert.equal((src.match(/onMainViewChange\('ideas'\)/g) || []).length, 0, "still routes to 'ideas'")
   assert.ok(!/BulbOutlined/.test(src), 'BulbOutlined import left behind')
   assert.ok(!/'activity' \| 'ideas'/.test(src), "'ideas' still in the mainView prop union")
-  // positive side: the neighbours survived, so the removal is surgical not wholesale
-  assert.ok(/onMainViewChange\('activity'\)/.test(src), 'activity row vanished too')
-  assert.ok(/onMainViewChange\('library'\)/.test(src), 'library row vanished too')
+  // positive side: the neighbours survived, so the removal is surgical not wholesale.
+  // #252 moved them from the sidebar to the rail, so look where they live now.
+  const rail = readFileSync(join(renderer, 'layout/BotRail.tsx'), 'utf8')
+  assert.ok(/globalRow\('activity'/.test(rail), 'activity row vanished too')
+  assert.ok(/globalRow\('library'/.test(rail), 'library row vanished too')
+  assert.ok(!/ideas/i.test(rail), 'the rail must not grow an Ideas entry back')
 })
 
 // ── 3. Deliberately kept plumbing must stay kept ─────────────────────────────

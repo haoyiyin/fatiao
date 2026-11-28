@@ -5356,3 +5356,767 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
     background: transparent;
   }
 }
+
+/* ══════════════════════════════════════════════════════════════════════════════
+   #252 — multi-bot: 3-column shell, 52px bot rail, groups hub, bot config,
+   mention popover, A2A trace.
+
+   Flat by construction: zero box-shadows (--ft-shadow-* are `none` in both
+   themes), radius only 8/10/pill, hairline borders from --ft-border/--ft-divider,
+   and colour only from the existing token set — so dark/light parity is the token
+   layer's job, not a second rule set here.
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+/* Column 1 of three: rail (52) + sidebar (224, may disappear) + main (flex 1). */
+.ft-shell-3col {
+  display: flex;
+  flex-direction: row;
+  min-width: 0;
+}
+.ft-shell-3col > .ft-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.ft-bot-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 52px;
+  width: 52px;
+  height: 100%;
+  min-height: 0;
+  padding: 8px 0 6px;
+  background: var(--ft-bg-elevated);
+  border-right: 1px solid var(--ft-divider);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.ft-rail-seg {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  align-self: stretch;
+  min-width: 0;
+}
+.ft-rail-seg--bots {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.ft-rail-seg--groups,
+.ft-rail-seg--global {
+  flex: 0 0 auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--ft-divider);
+  width: 36px;
+  align-self: center;
+}
+.ft-rail-scroll {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+.ft-rail-scroll::-webkit-scrollbar {
+  display: none;
+}
+.ft-rail-scroll--plugins {
+  flex: 0 1 auto;
+  max-height: 34vh;
+  padding: 2px 0;
+}
+.ft-rail-bot,
+.ft-rail-hub,
+.ft-rail-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  border-radius: var(--ft-radius-md);
+  border: none;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  cursor: default;
+  font-size: 16px;
+  box-sizing: border-box;
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+}
+.ft-rail-bot:hover,
+.ft-rail-hub:hover,
+.ft-rail-btn:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-rail-bot.active,
+.ft-rail-hub.active,
+.ft-rail-btn.active {
+  background: var(--ft-bg-active);
+  color: var(--ft-text-title);
+}
+.ft-rail-bot:focus-visible,
+.ft-rail-hub:focus-visible,
+.ft-rail-btn:focus-visible,
+.ft-rail-add:focus-visible,
+.ft-rail-toggle:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+/* A live run is a left bar, not a badge: the avatar stays the subject. */
+.ft-rail-bot.running::before {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-accent);
+}
+.ft-rail-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-accent);
+}
+/* Pack nav rows (`shell.nav.item`) become 36px icon tiles in the rail. */
+.ft-rail-scroll--plugins .ft-nav-item {
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: var(--ft-radius-md);
+  font-size: 16px;
+  overflow: hidden;
+}
+.ft-rail-scroll--plugins .ft-nav-item > span:not(.anticon):not(.ft-nav-dot) {
+  display: none;
+}
+.ft-rail-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 32px;
+  flex: 0 0 auto;
+  color: var(--ft-text-secondary);
+}
+.ft-rail-footer {
+  flex: 0 0 auto;
+  width: 36px;
+  align-self: center;
+  padding-top: 6px;
+  border-top: 1px solid var(--ft-divider);
+}
+.ft-rail-toggle {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Sidebar header: bot identity, then the channel it answers on. */
+.ft-sidebar-bot-titles {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+.ft-sidebar-bot-name {
+  font-size: 13px;
+  line-height: 1.3;
+}
+.ft-sidebar-bot-badge {
+  font-size: 11px;
+  line-height: 1.3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.ft-sidebar-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px 2px;
+}
+.ft-nav-dot {
+  margin-left: auto;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-accent);
+  flex: 0 0 auto;
+}
+
+/* Groups mode rows: 2×2 member avatar grid + name + member line. */
+.ft-group-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--ft-radius-md);
+  cursor: default;
+  min-width: 0;
+  transition: background-color var(--ft-ease);
+}
+.ft-group-item:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-group-item.active {
+  background: var(--ft-bg-active);
+}
+.ft-group-item:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+.ft-group-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-auto-rows: 1fr;
+  gap: 1px;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: var(--ft-radius-sm);
+  overflow: hidden;
+  background: var(--ft-bg-hover);
+}
+.ft-group-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+.ft-group-name {
+  font-size: 13px;
+  line-height: 1.35;
+}
+.ft-group-members {
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+/* Groups hub empty state (Column 3, before a group is picked). */
+.ft-groups-hub {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+/* ── Group chat stage ── */
+.ft-groupchat {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 4px 16px 12px;
+}
+.ft-groupchat-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 8px;
+  min-width: 0;
+}
+.ft-groupchat-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--ft-text);
+  cursor: default;
+  border-radius: var(--ft-radius-sm);
+  text-align: left;
+}
+.ft-groupchat-title:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-groupchat-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ft-text-title);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-groupchat-stack {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.ft-groupchat-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 12px;
+}
+.ft-groupchat-messages {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 2px 8px;
+}
+.ft-groupchat-members {
+  flex: 0 0 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-left: 1px solid var(--ft-divider);
+  overflow-y: auto;
+}
+.ft-group-member-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ft-group-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
+  border: none;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  border-radius: var(--ft-radius-sm);
+  font-size: 12px;
+  cursor: default;
+  text-align: left;
+}
+.ft-group-member:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-group-member.active {
+  color: var(--ft-text-title);
+  background: var(--ft-bg-active);
+}
+.ft-group-member:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+.ft-group-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13px;
+  color: var(--ft-text);
+  min-width: 0;
+}
+.ft-group-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ft-group-msg-name {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-group-msg-avatar--user {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-active);
+  color: var(--ft-text-title);
+  font-size: 10px;
+}
+.ft-group-msg-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.55;
+  color: var(--ft-text);
+}
+.ft-groupchat-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ft-divider);
+}
+.ft-groupchat-routing {
+  flex: 0 0 auto;
+  padding-bottom: 2px;
+}
+.ft-group-routing-chip {
+  border: 1px solid var(--ft-border);
+  background: transparent;
+  color: var(--ft-text-secondary);
+  border-radius: var(--ft-radius-pill);
+  font-size: 11px;
+  padding: 2px 10px;
+  cursor: default;
+  white-space: nowrap;
+}
+.ft-group-routing-chip:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-group-routing-chip.active {
+  color: var(--ft-text-title);
+  border-color: var(--ft-accent);
+}
+.ft-group-routing-chip:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 1px;
+}
+.ft-groupchat-input {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+/* Group picker (Create Group modal) */
+.ft-group-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--ft-divider);
+  border-radius: var(--ft-radius-md);
+  padding: 4px;
+}
+.ft-group-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border: none;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  border-radius: var(--ft-radius-sm);
+  font-size: 12px;
+  cursor: default;
+  text-align: left;
+  width: 100%;
+}
+.ft-group-picker-row:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-group-picker-row.active {
+  background: var(--ft-bg-active);
+  color: var(--ft-text-title);
+}
+.ft-group-picker-row:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+
+/* ── Mention popover (composer + group composer) ── */
+.ft-mention-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px);
+  z-index: 30;
+  min-width: 200px;
+  max-width: 280px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--ft-bg-elevated);
+  border: 1px solid var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  box-shadow: none;
+}
+.ft-mention-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: var(--ft-radius-sm);
+  font-size: 12px;
+  color: var(--ft-text);
+  cursor: default;
+}
+.ft-mention-row:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-mention-row.active {
+  background: var(--ft-bg-active);
+  color: var(--ft-text-title);
+}
+.ft-mention-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── A2A trace row ── */
+.ft-a2a-trace {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--ft-text-muted);
+  min-width: 0;
+}
+.ft-a2a-trace-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  padding: 1px 4px;
+  border-radius: var(--ft-radius-sm);
+  font-size: 11px;
+  cursor: default;
+}
+.ft-a2a-trace-head:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-a2a-trace-head:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+.ft-a2a-trace-caret {
+  font-size: 9px;
+}
+.ft-a2a-trace-count {
+  color: var(--ft-text-muted);
+}
+.ft-a2a-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 10px;
+  border-left: 1px solid var(--ft-divider);
+}
+.ft-a2a-trace-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ft-a2a-trace-hop {
+  color: var(--ft-text-muted);
+  flex: 0 0 auto;
+}
+.ft-a2a-trace-status {
+  color: var(--ft-text-secondary);
+  flex: 0 0 auto;
+}
+
+/* ── Bot config stage ── */
+.ft-botconfig {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 4px 16px 16px;
+  overflow-y: auto;
+}
+.ft-botconfig-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0 8px;
+  min-width: 0;
+}
+.ft-botconfig-titles {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.ft-botconfig-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ft-text-title);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-botconfig-sub {
+  font-size: 11px;
+  color: var(--ft-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-botconfig-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--ft-divider);
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.ft-botconfig-tab {
+  border: none;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 13px;
+  padding: 6px 10px;
+  border-radius: var(--ft-radius-sm) var(--ft-radius-sm) 0 0;
+  cursor: default;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+}
+.ft-botconfig-tab:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-botconfig-tab.active {
+  color: var(--ft-text-title);
+  border-bottom-color: var(--ft-accent);
+  background: transparent;
+}
+.ft-botconfig-tab:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+.ft-botconfig-panel {
+  flex: 1;
+  min-height: 0;
+}
+.ft-bot-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 520px;
+}
+.ft-bot-form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ft-bot-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ft-bot-field-label {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-bot-field-hint {
+  font-size: 11px;
+  color: var(--ft-text-muted);
+}
+.ft-bot-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ft-bot-danger {
+  border-top: 1px solid var(--ft-divider);
+  padding-top: 12px;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 520px;
+}
+.ft-bot-danger-copy {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  line-height: 1.5;
+}
+.ft-bot-delete-impact {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ft-bot-memory-add {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  max-width: 520px;
+}
+.ft-bot-memory-list,
+.ft-bot-cron-list,
+.ft-bot-channel-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 720px;
+}
+.ft-bot-memory-row,
+.ft-bot-cron-row,
+.ft-bot-channel-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--ft-radius-sm);
+  font-size: 12px;
+  color: var(--ft-text);
+  min-width: 0;
+}
+.ft-bot-memory-row:hover,
+.ft-bot-cron-row:hover,
+.ft-bot-channel-row:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-bot-memory-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-bot-cron-when {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-text-secondary);
+}
+.ft-bot-cron-goal {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-bot-channel-name {
+  flex: 1;
+  min-width: 0;
+}
+.ft-bot-channel-state {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--ft-text-muted);
+}
