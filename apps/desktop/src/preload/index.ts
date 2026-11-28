@@ -761,6 +761,31 @@ const api = {
       ipcRenderer.invoke('groups:messages', limit === undefined ? { groupId: id } : { groupId: id, limit }),
     send: (id: string, text: string, opts?: { coordinatorBotId?: string; timeoutMs?: number }): Promise<unknown> =>
       ipcRenderer.invoke('groups:send', { groupId: id, text, ...(opts ?? {}) }),
+
+    // ── #256 — unified participants: the human seat, bots AND external CLIs. A
+    //    CLI member runs a subprocess in its own git worktree, so these calls are
+    //    async (provisioning) exactly like `send`. `onCliProgress` streams a live
+    //    CLI turn; it is decoration, the terminal `send` result is the contract.
+    probeCli: (opts?: { driver?: string; customCommand?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('groups:probeCli', opts),
+    createWithParticipants: (input: unknown): Promise<unknown> =>
+      ipcRenderer.invoke('groups:createWithParticipants', input),
+    addCliMember: (input: unknown): Promise<unknown> => ipcRenderer.invoke('groups:addCliMember', input),
+    removeParticipant: (id: string, participantId: string): Promise<unknown> =>
+      ipcRenderer.invoke('groups:removeParticipant', { groupId: id, participantId }),
+    deleteWithCleanup: (id: string): Promise<unknown> =>
+      ipcRenderer.invoke('groups:deleteWithCleanup', { groupId: id }),
+    resetCliSession: (id: string, participantId: string): Promise<unknown> =>
+      ipcRenderer.invoke('groups:resetCliSession', { groupId: id, participantId }),
+    cancelCliTurn: (participantId: string): Promise<unknown> =>
+      ipcRenderer.invoke('groups:cancelCliTurn', { participantId }),
+    onCliProgress: (cb: (payload: unknown) => void): (() => void) => {
+      const handler = (_e: unknown, payload: unknown): void => cb(payload)
+      ipcRenderer.on('groups:cliProgress', handler)
+      return () => {
+        ipcRenderer.removeListener('groups:cliProgress', handler)
+      }
+    },
   },
 
   a2a: {

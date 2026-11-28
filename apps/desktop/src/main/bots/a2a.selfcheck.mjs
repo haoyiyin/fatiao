@@ -474,6 +474,174 @@ try {
     assert.equal(long.length, a2a.A2A_SOUL_SUMMARY_MAX_CHARS)
     assert.ok(long.endsWith('…'))
   })
+
+  // ── 11. #256 — participant mentions (`@user` next to `@bot` / `@cli`) ─────
+  const participants = [
+    { id: 'user:local', kind: 'user', displayName: 'You' },
+    { id: 'bot-a', kind: 'bot', displayName: 'Alpha' },
+    { id: 'bot-b', kind: 'bot', displayName: 'Alpha Bot' },
+    { id: 'cli:claude-code:1a2b3c4d', kind: 'cli', displayName: 'Claude Code' },
+  ]
+
+  check('[11] parseParticipantMentions resolves users, bots and CLIs in textual order', () => {
+    assert.deepEqual(
+      a2a.parseParticipantMentions('@Claude Code, summarise — then @You decide', participants).map((m) => m.id),
+      ['cli:claude-code:1a2b3c4d', 'user:local'],
+    )
+    assert.deepEqual(
+      a2a
+        .parseParticipantMentions('@You @Alpha @Alpha Bot @Alpha', participants)
+        .map((m) => m.id),
+      ['user:local', 'bot-a', 'bot-b'],
+      'textual order, de-duplicated',
+    )
+  })
+
+  check('[11b] the LONGEST name wins at a position (Alpha Bot ≠ Alpha + Bot)', () => {
+    const hits = a2a.parseParticipantMentions('@Alpha Bot please review', participants)
+    assert.deepEqual(
+      hits.map((m) => m.id),
+      ['bot-b'],
+      `@Alpha Bot must resolve to Alpha Bot, got ${JSON.stringify(hits.map((m) => m.id))}`,
+    )
+    assert.deepEqual(
+      a2a.parseParticipantMentions('@Alpha Bot and @Alpha', participants).map((m) => m.id),
+      ['bot-b', 'bot-a'],
+    )
+  })
+
+  check('[11c] participant mentions are case-insensitive, bounded and self-excluded', () => {
+    assert.deepEqual(
+      a2a.parseParticipantMentions('@you! ping', participants).map((m) => m.id),
+      ['user:local'],
+    )
+    assert.deepEqual(a2a.parseParticipantMentions('@YouX here', participants), [], 'a longer word is not a mention')
+    assert.deepEqual(
+      a2a.parseParticipantMentions('@You and @Alpha', participants, 'bot-a').map((m) => m.id),
+      ['user:local'],
+      'a participant never mentions itself',
+    )
+    assert.deepEqual(
+      a2a.parseParticipantMentions('@You, @Alpha and @Alpha Bot', participants, 'bot-b').map((m) => m.id),
+      ['user:local', 'bot-a'],
+      'excluding one participant keeps every other mention',
+    )
+    assert.deepEqual(a2a.parseParticipantMentions(undefined, participants), [])
+  })
+
+  // ── 12. #256 — external CLI participants ride the SAME bus ────────────────
+  const cliId = 'cli:claude-code:1a2b3c4d'
+  const GROUP_USER = a2a.GROUP_USER_CALLER
+
+  await checkAsync('[12] a CLI target runs with targetKind="cli" — no bot registry row needed', async () => {
+    const seen = []
+    const res = await a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-d',
+      targetBotId: cliId,
+      targetKind: 'cli',
+      targetDisplayName: 'Claude Code',
+      message: 'refactor the parser',
+      runTargetFn: async (req) => {
+        seen.push(req)
+        return { ok: true, text: 'refactored' }
+      },
+    })
+    assert.equal(res.ok, true, res.ok ? '' : `${res.code}: ${res.message}`)
+    assert.equal(res.reply, 'refactored')
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0].botId, cliId)
+    assert.equal(seen[0].callerBotId, 'bot-d')
+    assert.equal(res.trace.targetBotId, cliId)
+    assert.equal(res.trace.status, 'ok')
+    assert.ok(existsSync(a2a.a2aTracesPath(root)), 'a CLI turn must still be traced')
+  })
+
+  await checkAsync('[12b] a bot target with no registry row is STILL not-found (the skip is CLI-only)', async () => {
+    let called = false
+    const res = await a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: cliId,
+      targetBotId: 'ghost-bot',
+      targetKind: 'bot',
+      message: 'x',
+      runTargetFn: async () => {
+        called = true
+        return { ok: true, text: 'should not run' }
+      },
+    })
+    assert.equal(called, false, 'a bot-kind target must never run without a registry row')
+    assert.equal(res.code, a2a.E_A2A_TARGET_NOT_FOUND)
+  })
+
+  await checkAsync('[12c] CLI targets keep the cycle guard', async () => {
+    let called = false
+    const res = await a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: cliId,
+      targetBotId: cliId,
+      targetKind: 'cli',
+      message: 'talk to yourself',
+      runTargetFn: async () => {
+        called = true
+        return { ok: true, text: 'x' }
+      },
+    })
+    assert.equal(res.code, a2a.E_A2A_CYCLE)
+    assert.equal(called, false)
+    assert.equal(res.trace.status, 'cycle')
+  })
+
+  await checkAsync('[12d] a chain spanning bots and a CLI keeps ONE hop budget and ONE cycle guard', async () => {
+    const runs = []
+    const refused = await a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-c',
+      targetBotId: cliId,
+      targetKind: 'cli',
+      hopChain: ['bot-a', 'bot-b', cliId],
+      runTargetFn: async (req) => {
+        runs.push(req.botId)
+        return { ok: true, text: 'should not run' }
+      },
+    })
+    assert.equal(refused.code, a2a.E_A2A_CYCLE, `a CLI already in the chain is a cycle: got ${refused.code}`)
+    assert.deepEqual(runs, [])
+
+    const tooDeep = await a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-d',
+      targetBotId: cliId,
+      targetKind: 'cli',
+      hopChain: ['bot-a', 'bot-b', 'bot-c', 'bot-e'],
+      runTargetFn: async (req) => {
+        runs.push(req.botId)
+        return { ok: true, text: 'should not run' }
+      },
+    })
+    assert.equal(tooDeep.code, a2a.E_A2A_MAX_HOPS, `a chain spanning bots and a CLI must still be bounded: got ${tooDeep.code}`)
+    assert.deepEqual(runs, [])
+    assert.equal(tooDeep.trace.hopDepth, 4)
+  })
+
+  await checkAsync('[12e] an id that is unsafe for a bot is also refused as a CLI id', async () => {
+    let called = false
+    for (const bad of ['cli:../escape', 'cli:claude code', 'cli:%2e%2e']) {
+      const res = await a2a.invokeA2a({
+        dataRoot: root,
+        callerBotId: GROUP_USER,
+        targetBotId: bad,
+        targetKind: 'cli',
+        message: 'x',
+        runTargetFn: async () => {
+          called = true
+          return { ok: true, text: '' }
+        },
+      })
+      assert.equal(res.code, a2a.E_A2A_INVALID, `expected invalid for ${JSON.stringify(bad)}`)
+    }
+    assert.equal(called, false)
+  })
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

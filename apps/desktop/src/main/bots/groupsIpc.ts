@@ -1,4 +1,4 @@
-// bots/groupsIpc.ts — group chats + the A2A bus, on the wire (#253).
+// bots/groupsIpc.ts — group chats + the A2A bus, on the wire (#253, #256).
 //
 //   groups:list        ()                              → Result<GroupRecord[]>
 //   groups:get         ({ groupId })                   → Result<GroupRecord>
@@ -12,12 +12,22 @@
 //   a2a:traces         ({ limit?, botId? })            → Result<A2aTrace[]>
 //   a2a:invoke         ({ callerBotId, targetBotId, … }) → Result<…>
 //
+// #256 — external CLI participants are group members like bots are:
+//   groups:probeCli           ({ driver?, customCommand? })    → Result<CliProbeResult[]>
+//   groups:createWithParticipants ({ name, memberBotIds?, cliMembers?, … }) → Result<GroupRecord>
+//   groups:addCliMember       ({ groupId, driver, workdir, … }) → Result<GroupRecord>
+//   groups:removeParticipant  ({ groupId, participantId })      → Result<{ group, preservedWorktree? }>
+//   groups:deleteWithCleanup  ({ groupId })                      → Result<{ removed, preservedWorktrees }>
+//   groups:resetCliSession    ({ groupId, participantId })      → Result<GroupRecord>
+//   groups:cancelCliTurn      ({ participantId })               → Result<{ cancelled: boolean }>
+//   push groups:cliProgress   ({ groupId, participantId, event })  live CLI progress
+//
 // Shape copied from `bots/ipc.ts`: async `ipcMain.handle`, the shared
 // `{ ok, value } | { ok: false, message, fatiaoCode }` envelope, the main-window
 // sender gate, zod params, try/catch so the renderer never sees a thrown handler.
 //
-// `groups:send` and `a2a:invoke` START RUNS (up to 3 bot turns each). They are
-// gated exactly like `agent:run` — trusted main window only — and the guards
+// `groups:send` and `a2a:invoke` START RUNS (up to 3 participant turns each). They
+// are gated exactly like `agent:run` — trusted main window only — and the guards
 // that make that safe (hops, cycles, budgets) live in `a2a.ts`, not here.
 
 import { ipcMain, type BrowserWindow } from 'electron'
@@ -31,23 +41,50 @@ import {
   readA2aTraces,
 } from './a2a'
 import {
+  type AddCliMemberInput,
+  type CliParticipantMeta,
   type GroupMessage,
   type GroupRecord,
   type SendGroupMessageResult,
+  addCliGroupMember,
   addGroupMember,
   createGroup,
+  createGroupWithParticipants,
   deleteGroup,
+  deleteGroupWithCleanup,
   getGroup,
+  groupErrorCode,
   listGroups,
   readGroupMessages,
   removeGroupMember,
+  removeGroupParticipant,
+  resetCliMemberSession,
   sendGroupMessage,
   updateGroup,
 } from './groups'
+import {
+  type CliDriverKind,
+  type CliPermissionMode,
+  type CliProgressEvent,
+  type CliProbeResult,
+  CLI_DRIVER_KINDS,
+  cancelCliTurn,
+  probeAllCliDrivers,
+  probeCliDriver,
+} from './cliA2aAdapter'
 
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string; fatiaoCode?: string }
 type Result<T> = Ok<T> | Err
+
+/** #256 — a stored CLI participant rides `groups.json` as `{ driver, worktree… }`. */
+export type StoredCliParticipant = GroupRecord['participants'][number]
+
+/** #256 — the shape the wire accepts for a new CLI member (worktree NOT included). */
+export type CliMemberInput = Pick<AddCliMemberInput, 'driver' | 'workdir'> &
+  Partial<
+    Pick<AddCliMemberInput, 'displayName' | 'permissionMode' | 'modelOverride' | 'customCommand'>
+  >
 
 function failure(message: string, fatiaoCode?: string): Err {
   return fatiaoCode ? { ok: false, message, fatiaoCode } : { ok: false, message }
@@ -91,6 +128,60 @@ const TracesParamsSchema = z
   .object({ limit: z.number().int().min(1).max(2_000).optional(), botId: BotIdSchema.optional() })
   .strict()
   .optional()
+
+// ── #256 — unified participants (external CLI members) ────────────────────────
+
+const ParticipantIdSchema = z.string().min(1).max(80)
+const DriverSchema = z.enum(['claude-code', 'codex', 'pi', 'custom'])
+const PermissionModeSchema = z.enum(['readonly', 'edit'])
+const WorkdirSchema = z.string().min(1).max(4096)
+
+const CliMemberSchema = z
+  .object({
+    driver: DriverSchema,
+    displayName: z.string().min(1).max(64).optional(),
+    workdir: WorkdirSchema,
+    permissionMode: PermissionModeSchema.optional(),
+    modelOverride: z.string().min(1).max(512).optional(),
+    customCommand: z.string().min(1).max(512).optional(),
+  })
+  .strict()
+
+const ProbeCliParamsSchema = z
+  .object({ driver: DriverSchema.optional(), customCommand: z.string().max(512).optional() })
+  .strict()
+  .optional()
+
+const CreateWithParticipantsParamsSchema = z
+  .object({
+    name: z.string().min(1).max(64),
+    memberBotIds: z.array(BotIdSchema).max(32).optional(),
+    cliMembers: z.array(CliMemberSchema).max(32).optional(),
+    routingMode: RoutingModeSchema.optional(),
+    creatorUserId: z.string().min(1).max(80).optional(),
+    creatorDisplayName: z.string().min(1).max(64).optional(),
+  })
+  .strict()
+
+const AddCliMemberParamsSchema = z
+  .object({
+    groupId: GroupIdSchema,
+    driver: DriverSchema,
+    displayName: z.string().min(1).max(64).optional(),
+    workdir: WorkdirSchema,
+    permissionMode: PermissionModeSchema.optional(),
+    modelOverride: z.string().min(1).max(512).optional(),
+    customCommand: z.string().min(1).max(512).optional(),
+  })
+  .strict()
+
+const RemoveParticipantParamsSchema = z
+  .object({ groupId: GroupIdSchema, participantId: ParticipantIdSchema })
+  .strict()
+const ResetCliSessionParamsSchema = z
+  .object({ groupId: GroupIdSchema, participantId: ParticipantIdSchema })
+  .strict()
+const CancelCliTurnParamsSchema = z.object({ participantId: ParticipantIdSchema }).strict()
 const InvokeParamsSchema = z
   .object({
     callerBotId: BotIdSchema,
@@ -118,6 +209,8 @@ function invalidParams(error: z.ZodError): Err {
 
 /** Store errors carry actionable text but no stable code; map the known ones. */
 function storeFailure(error: unknown): Err {
+  const coded = groupErrorCode(error)
+  if (coded) return failure(error instanceof Error ? error.message : String(error), coded)
   const message = error instanceof Error ? error.message : String(error)
   if (/does not exist/.test(message)) return failure(message, 'E_GROUP_NOT_FOUND')
   if (/already exists/.test(message)) return failure(message, 'E_GROUP_EXISTS')
@@ -154,6 +247,25 @@ function noDataRoot(): Err {
  */
 const DEFAULT_TIMEOUT_MS = A2A_DEFAULT_TIMEOUT_MS
 const DEFAULT_MAX_HOPS = MAX_A2A_HOPS
+
+/** Trim the optional strings off a parsed CLI member before it reaches the store. */
+export function parseCliMember(input: CliMemberInput): AddCliMemberInput {
+  const pick = (value: string | undefined): string | undefined => {
+    const text = value?.trim()
+    return text === undefined || text === '' ? undefined : text
+  }
+  const displayName = pick(input.displayName)
+  const modelOverride = pick(input.modelOverride)
+  const customCommand = pick(input.customCommand)
+  return {
+    driver: input.driver,
+    workdir: input.workdir.trim(),
+    ...(displayName ? { displayName } : {}),
+    ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+    ...(modelOverride ? { modelOverride } : {}),
+    ...(customCommand ? { customCommand } : {}),
+  }
+}
 
 export function registerGroupsIpc(
   getMainWindow: () => BrowserWindow | null,
@@ -285,12 +397,168 @@ export function registerGroupsIpc(
         text: parsed.data.text,
         ...(parsed.data.coordinatorBotId ? { coordinatorBotId: parsed.data.coordinatorBotId } : {}),
         ...(parsed.data.timeoutMs !== undefined ? { timeoutMs: parsed.data.timeoutMs } : {}),
+        // #256 — live CLI progress goes to the window that started the turn, as
+        // it happens. Progress is decoration: a destroyed sender must never fail
+        // the run, so the whole push is best-effort.
+        onCliProgress: (ev) => {
+          try {
+            if (e.sender.isDestroyed()) return
+            e.sender.send('groups:cliProgress', {
+              groupId: ev.groupId,
+              participantId: ev.participantId,
+              event: ev.event,
+            })
+          } catch {
+            /* the turn's result is the contract; the stream is not */
+          }
+        },
       })
       return sent.ok ? { ok: true, value: sent } : { ok: false, message: sent.message, ...(sent.fatiaoCode ? { fatiaoCode: sent.fatiaoCode } : {}) }
     } catch (error) {
       return storeFailure(error)
     }
   })
+
+  // ── #256 — external CLI participants ──
+
+  ipcMain.handle('groups:probeCli', async (e, params: unknown): Promise<Result<CliProbeResult[]>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = ProbeCliParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const driver: CliDriverKind | undefined = parsed.data?.driver
+      if (driver) {
+        const res = await probeCliDriver(driver, {
+          ...(parsed.data?.customCommand ? { customCommand: parsed.data.customCommand } : {}),
+        })
+        return { ok: true, value: [res] }
+      }
+      const customCommand = parsed.data?.customCommand?.trim()
+      const all = await probeAllCliDrivers()
+      if (!customCommand) return { ok: true, value: all }
+      const custom = await probeCliDriver('custom', { customCommand })
+      return { ok: true, value: [...all.filter((row) => row.driver !== 'custom'), custom] }
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle(
+    'groups:createWithParticipants',
+    async (e, params: unknown): Promise<Result<GroupRecord>> => {
+      try {
+        if (!guard(e)) return guardFailure()
+        const dataRoot = currentDataRoot()
+        if (!dataRoot) return noDataRoot()
+        const parsed = CreateWithParticipantsParamsSchema.safeParse(params)
+        if (!parsed.success) return invalidParams(parsed.error)
+        const p = parsed.data
+        const group = await createGroupWithParticipants(dataRoot, {
+          name: p.name,
+          ...(p.memberBotIds ? { memberBotIds: p.memberBotIds } : {}),
+          ...(p.cliMembers
+            ? {
+                cliMembers: p.cliMembers.map(
+                  (cli): AddCliMemberInput => ({
+                    driver: cli.driver,
+                    workdir: cli.workdir,
+                    ...(cli.displayName ? { displayName: cli.displayName } : {}),
+                    ...(cli.permissionMode ? { permissionMode: cli.permissionMode } : {}),
+                    ...(cli.modelOverride ? { modelOverride: cli.modelOverride } : {}),
+                    ...(cli.customCommand ? { customCommand: cli.customCommand } : {}),
+                  }),
+                ),
+              }
+            : {}),
+          ...(p.routingMode ? { routingMode: p.routingMode } : {}),
+          ...(p.creatorUserId ? { creatorUserId: p.creatorUserId } : {}),
+          ...(p.creatorDisplayName ? { creatorDisplayName: p.creatorDisplayName } : {}),
+        })
+        return { ok: true, value: group }
+      } catch (error) {
+        return storeFailure(error)
+      }
+    },
+  )
+
+  ipcMain.handle('groups:addCliMember', async (e, params: unknown): Promise<Result<GroupRecord>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const parsed = AddCliMemberParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const group = await addCliGroupMember(dataRoot, parsed.data.groupId, parseCliMember(parsed.data))
+      return { ok: true, value: group }
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle(
+    'groups:removeParticipant',
+    async (e, params: unknown): Promise<Result<{ group: GroupRecord; preservedWorktree?: unknown }>> => {
+      try {
+        if (!guard(e)) return guardFailure()
+        const dataRoot = currentDataRoot()
+        if (!dataRoot) return noDataRoot()
+        const parsed = RemoveParticipantParamsSchema.safeParse(params)
+        if (!parsed.success) return invalidParams(parsed.error)
+        return {
+          ok: true,
+          value: await removeGroupParticipant(dataRoot, parsed.data.groupId, parsed.data.participantId),
+        }
+      } catch (error) {
+        return storeFailure(error)
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'groups:deleteWithCleanup',
+    async (e, params: unknown): Promise<Result<{ removed: boolean; preservedWorktrees: unknown[] }>> => {
+      try {
+        if (!guard(e)) return guardFailure()
+        const dataRoot = currentDataRoot()
+        if (!dataRoot) return noDataRoot()
+        const parsed = DeleteParamsSchema.safeParse(params)
+        if (!parsed.success) return invalidParams(parsed.error)
+        return { ok: true, value: await deleteGroupWithCleanup(dataRoot, parsed.data.groupId) }
+      } catch (error) {
+        return storeFailure(error)
+      }
+    },
+  )
+
+  ipcMain.handle('groups:resetCliSession', async (e, params: unknown): Promise<Result<GroupRecord>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const parsed = ResetCliSessionParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      return {
+        ok: true,
+        value: resetCliMemberSession(dataRoot, parsed.data.groupId, parsed.data.participantId),
+      }
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle(
+    'groups:cancelCliTurn',
+    async (e, params: unknown): Promise<Result<{ cancelled: boolean }>> => {
+      try {
+        if (!guard(e)) return guardFailure()
+        const parsed = CancelCliTurnParamsSchema.safeParse(params)
+        if (!parsed.success) return invalidParams(parsed.error)
+        return { ok: true, value: { cancelled: cancelCliTurn(parsed.data.participantId) } }
+      } catch (error) {
+        return storeFailure(error)
+      }
+    },
+  )
 
   // ── A2A ──
 

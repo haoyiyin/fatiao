@@ -61,9 +61,35 @@ export const A2A_TRACES_FILE_NAME = 'a2a-traces.jsonl'
 const TRACE_FILE_MAX_BYTES = 1024 * 1024
 const TRACE_KEEP_ROWS = 2_000
 
+/**
+ * A2A target ids used to be bot ids only. #256 adds external CLI participants
+ * (`cli:<driver>:<short8>`), which contain `:` and therefore cannot pass
+ * `assertSafeBotId`. This is the *union* validator: still fail-closed (no path
+ * separator, no `..`, bounded), but it also accepts a participant id.
+ *
+ * It is only consulted for `targetKind: "cli"` and for hop-chain entries — a
+ * bot target keeps the stricter `assertSafeBotId`.
+ */
+export function assertSafeA2aId(id: string): string {
+  const value = String(id ?? '')
+  if (value.length === 0) throw new Error('a2a id must not be empty')
+  if (value.length > 80) throw new Error(`a2a id is longer than 80 characters: ${JSON.stringify(id)}`)
+  if (!/^[A-Za-z0-9_:-]+$/.test(value)) {
+    throw new Error(`a2a id must match /^[A-Za-z0-9_:-]+$/ : ${JSON.stringify(id)}`)
+  }
+  if (value === '.' || value === '..' || value.includes('..')) {
+    throw new Error(`a2a id must not contain ".." : ${JSON.stringify(id)}`)
+  }
+  return value
+}
+
 /** The id a bot's A2A turns run under. One per target bot, never per caller. */
 export function a2aSessionId(targetBotId: string): string {
-  return `a2a_${assertSafeBotId(targetBotId)}`
+  // A CLI participant id contains `:`; a session id must not (it becomes part of
+  // a session folder name), so it is flattened rather than rejected.
+  const raw = String(targetBotId ?? '')
+  const safe = /^[A-Za-z0-9_-]{1,64}$/.test(raw) && !raw.includes('..') ? raw : assertSafeA2aId(raw).replace(/:/g, '_')
+  return `a2a_${safe}`
 }
 
 export function a2aTracesPath(dataRoot: string): string {
@@ -113,6 +139,9 @@ export function listPeerBots(dataRoot: string, callerBotId?: string): A2aPeer[] 
 
 const MENTION_SOURCE_CHARS = /[.*+?^${}()|[\]\\]/g
 
+/** A group turn is a USER turn: it is the trace's caller id, never a bot id. */
+export const GROUP_USER_CALLER = 'user'
+
 function escapeRe(value: string): string {
   return value.replace(MENTION_SOURCE_CHARS, '\\$&')
 }
@@ -152,6 +181,79 @@ export function parseBotMentions(
     if (seen.has(hit.id)) continue
     seen.add(hit.id)
     out.push(hit.id)
+  }
+  return out
+}
+
+// ── Participant mentions (#256: `@user` next to `@bot` / `@cli`) ──────────────
+
+/**
+ * The subset of a group participant a mention resolves against. Declared here
+ * (not in `groups.ts`) so this module stays a leaf and `groups.ts` can import it.
+ */
+export interface MentionParticipantRef {
+  id: string
+  kind: 'user' | 'bot' | 'cli'
+  displayName: string
+}
+
+/** What a resolved `@` carries into a transcript row. */
+export interface GroupMentionRef {
+  id: string
+  kind: 'user' | 'bot' | 'cli'
+  displayName: string
+}
+
+/**
+ * Resolve `@displayName` (or `@id`) for every participant, in TEXTUAL order,
+ * case-insensitive, de-duplicated.
+ *
+ * Longest name FIRST is the point: a group with both `Alpha` and `Alpha Bot`
+ * must not answer `@Alpha Bot` with `Alpha`. Matching happens inside ONE regex
+ * alternation (so the leftmost position wins and the longest candidate at that
+ * position wins); the name-scan is only a fallback for ids that are not
+ * name-shaped.
+ */
+export function parseParticipantMentions(
+  text: string,
+  participants: readonly MentionParticipantRef[],
+  excludeId?: string,
+): GroupMentionRef[] {
+  const source = typeof text === 'string' ? text : ''
+  if (source === '' || participants.length === 0) return []
+
+  const candidates: { key: string; id: string; participant: MentionParticipantRef }[] = []
+  for (const participant of participants) {
+    if (!participant || typeof participant.id !== 'string') continue
+    if (excludeId !== undefined && participant.id === excludeId) continue
+    const name = typeof participant.displayName === 'string' ? participant.displayName.trim() : ''
+    // The id is matched as a key too (`@cli:claude-code:ab12cd34`), but a display
+    // name is what a human types, so it is the only *guaranteed* key.
+    for (const key of [name, participant.id]) {
+      if (key === '') continue
+      candidates.push({ key, id: participant.id, participant })
+    }
+  }
+  // Longest first, so `@Alpha Bot` is tried before `@Alpha`.
+  candidates.sort((a, b) => b.key.length - a.key.length)
+  if (candidates.length === 0) return []
+
+  const byId = new Set<string>()
+  const out: GroupMentionRef[] = []
+  const alt = candidates.map((c) => escapeRe(c.key)).join('|')
+  const re = new RegExp(`@(${alt})(?![\\p{L}\\p{N}_-])`, 'giu')
+  for (const match of source.matchAll(re)) {
+    // The alternation is CASE-INSENSITIVE, so the captured text keeps the
+    // author's casing: compare folded, and keep the candidate's own spelling.
+    const key = String(match[1] ?? '').toLowerCase()
+    // Second pass: exactly ONE candidate may own the matched text. An id that
+    // happens to end in a name (`cli:x:Alpha`) is not a match for `@Alpha`.
+    const owned = candidates.filter((c) => c.key.toLowerCase() === key)
+    if (owned.length !== 1) continue
+    const id = owned[0]!.id
+    if (byId.has(id)) continue
+    byId.add(id)
+    out.push({ id, kind: owned[0]!.participant.kind, displayName: owned[0]!.participant.displayName })
   }
   return out
 }
@@ -272,6 +374,15 @@ export interface InvokeA2aOpts {
   dataRoot: string
   callerBotId: string
   targetBotId: string
+  /**
+   * #256 — a CLI participant runs over the same bus. `"bot"` (the default)
+   * keeps the registry/deletion checks; `"cli"` skips them because the target
+   * is not a `BotRecord` (its runner is the CLI adapter). Every other guard —
+   * cycle, hop budget, timeout, cancellation and the trace line — is identical.
+   */
+  targetKind?: 'bot' | 'cli'
+  /** Human label for a non-bot target (trace/tool-facing text). */
+  targetDisplayName?: string
   message: string
   parentSessionId?: string
   hopChain?: readonly string[]
@@ -359,7 +470,9 @@ function normalizeChain(chain: readonly string[] | undefined): string[] {
   if (!chain) return []
   const out: string[] = []
   for (const id of chain.slice(0, A2A_MAX_HOPS_CAP)) {
-    const safe = assertSafeBotId(String(id))
+    // #256 — a chain may carry CLI participant ids, so the same union validator
+    // is used here. It is at least as strict on path safety as bot ids.
+    const safe = assertSafeA2aId(String(id))
     if (out[out.length - 1] !== safe) out.push(safe)
   }
   return out
@@ -390,9 +503,13 @@ export async function invokeA2a(opts: InvokeA2aOpts): Promise<A2aInvokeResult> {
   let callerBotId: string
   let targetBotId: string
   let chain: string[]
+  const targetKind: 'bot' | 'cli' = opts?.targetKind === 'cli' ? 'cli' : 'bot'
   try {
-    callerBotId = assertSafeBotId(String(opts?.callerBotId ?? ''))
-    targetBotId = assertSafeBotId(String(opts?.targetBotId ?? ''))
+    callerBotId = assertSafeA2aId(String(opts?.callerBotId ?? ''))
+    targetBotId =
+      targetKind === 'cli'
+        ? assertSafeA2aId(String(opts?.targetBotId ?? ''))
+        : assertSafeBotId(String(opts?.targetBotId ?? ''))
     chain = normalizeChain(opts?.hopChain)
   } catch (error) {
     return {
@@ -429,17 +546,21 @@ export async function invokeA2a(opts: InvokeA2aOpts): Promise<A2aInvokeResult> {
       : { ok: false, code, message: text, targetBotId, trace }
   }
 
-  // 1. The target must be a real bot, and must not be mid-deletion.
-  if (!getBot(opts.dataRoot, targetBotId)) {
-    return finish('not-found', E_A2A_TARGET_NOT_FOUND, `bot "${targetBotId}" does not exist`)
-  }
-  try {
-    assertBotAcceptingRuns(targetBotId)
-  } catch (error) {
-    if (error instanceof BotDeletingError) {
-      return finish('deleting', E_A2A_TARGET_DELETING, error.message)
+  // 1. The target must be a real bot, and must not be mid-deletion. A CLI
+  //    participant (#256) is not a registry row: its runner is the injected
+  //    adapter, so the existence check does not apply to it — the rest does.
+  if (targetKind === 'bot') {
+    if (!getBot(opts.dataRoot, targetBotId)) {
+      return finish('not-found', E_A2A_TARGET_NOT_FOUND, `bot "${targetBotId}" does not exist`)
     }
-    throw error
+    try {
+      assertBotAcceptingRuns(targetBotId)
+    } catch (error) {
+      if (error instanceof BotDeletingError) {
+        return finish('deleting', E_A2A_TARGET_DELETING, error.message)
+      }
+      throw error
+    }
   }
 
   // 2. Cycles: self-delegation, or a bot that already had a turn.

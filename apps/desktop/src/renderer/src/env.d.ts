@@ -141,10 +141,74 @@ interface BotAuditFilter {
 // (E_A2A_CYCLE / E_A2A_MAX_HOPS / E_A2A_TIMEOUT / E_A2A_CANCELLED / …).
 type GroupRoutingMode = 'mention' | 'auto'
 
+// #256 — a participant is the human, an in-process bot, or an external CLI agent.
+type ParticipantKind = 'user' | 'bot' | 'cli'
+type CliDriverKind = 'claude-code' | 'codex' | 'pi' | 'custom'
+type CliPermissionMode = 'readonly' | 'edit'
+type CliIsolationMode = 'worktree' | 'mutex'
+
+interface CliParticipantMeta {
+  driver: CliDriverKind
+  workdir: string
+  effectiveWorkdir?: string
+  repoRoot?: string
+  worktreePath?: string
+  branch?: string
+  baseCommit?: string
+  isolationMode?: CliIsolationMode
+  isolationNotice?: string
+  sessionHandle?: string
+  /** Defaults to `readonly` on every write path; the host never widens it. */
+  permissionMode: CliPermissionMode
+  modelOverride?: string
+  customCommand?: string
+  lastSeenMessageId?: string
+}
+
+interface GroupParticipant {
+  id: string
+  kind: ParticipantKind
+  displayName: string
+  avatar?: string
+  cli?: CliParticipantMeta
+}
+
+interface GroupMention {
+  id: string
+  kind: ParticipantKind
+  displayName: string
+}
+
+interface CliProgressEvent {
+  kind: 'status' | 'tool' | 'thought' | 'delta'
+  summary: string
+  timestamp: number
+}
+
+interface CliProbeResult {
+  driver: CliDriverKind
+  available: boolean
+  binaryPath?: string
+  version?: string
+  authStatus: 'authenticated' | 'unauthenticated' | 'unknown'
+  authHint?: string
+  error?: string
+}
+
+interface TeardownWorktreeResult {
+  removed: boolean
+  preserved: boolean
+  reason?: 'dirty' | 'unmerged' | 'missing' | 'error'
+  path: string
+  detail?: string
+}
+
 interface GroupRecord {
   id: string
   name: string
+  /** Derived from `participants` (#253 shape kept for every existing caller). */
   memberBotIds: string[]
+  participants?: GroupParticipant[]
   routingMode: GroupRoutingMode
   createdAt: number
   updatedAt: number
@@ -161,8 +225,14 @@ interface A2aTraceRef {
 interface GroupMessage {
   id: string
   groupId: string
-  senderType: 'user' | 'bot'
+  senderType: 'user' | 'bot' | 'cli'
+  /** #256 — who spoke (`user:local`, a bot id, a `cli:<driver>:<short8>` id). */
+  senderId: string
+  senderKind: ParticipantKind
   senderBotId?: string
+  mentions?: GroupMention[]
+  cliProgress?: CliProgressEvent[]
+  cliMeta?: { driver: CliDriverKind; workdir: string; worktreePath?: string; permissionMode: CliPermissionMode }
   text: string
   a2aTraces?: A2aTraceRef[]
   createdAt: number
@@ -671,8 +741,58 @@ interface Window {
         text: string,
         opts?: { coordinatorBotId?: string; timeoutMs?: number },
       ) => Promise<
-        BotResult<{ addressedBotIds: string[]; messages: GroupMessage[]; group: GroupRecord }>
+        BotResult<{
+          addressedBotIds: string[]
+          addressedCliIds?: string[]
+          yieldedToUser?: boolean
+          messages: GroupMessage[]
+          group: GroupRecord
+        }>
       >
+      // ── #256 — unified participants: the human seat, bots AND external CLIs. A
+      //    CLI member runs a subprocess in its own git worktree, so these are
+      //    async exactly like `send`. A dirty / unmerged worktree is PRESERVED and
+      //    reported, never deleted.
+      probeCli: (opts?: { driver?: CliDriverKind; customCommand?: string }) => Promise<
+        BotResult<CliProbeResult[]>
+      >
+      createWithParticipants: (input: {
+        name: string
+        memberBotIds?: string[]
+        cliMembers?: Array<{
+          driver: CliDriverKind
+          displayName?: string
+          workdir: string
+          permissionMode?: CliPermissionMode
+          modelOverride?: string
+          customCommand?: string
+        }>
+        routingMode?: GroupRoutingMode
+        creatorUserId?: string
+        creatorDisplayName?: string
+      }) => Promise<BotResult<GroupRecord>>
+      addCliMember: (input: {
+        groupId: string
+        driver: CliDriverKind
+        displayName?: string
+        workdir: string
+        permissionMode?: CliPermissionMode
+        modelOverride?: string
+        customCommand?: string
+      }) => Promise<BotResult<GroupRecord>>
+      removeParticipant: (
+        id: string,
+        participantId: string,
+      ) => Promise<BotResult<{ group: GroupRecord; preservedWorktree?: TeardownWorktreeResult }>>
+      deleteWithCleanup: (
+        id: string,
+      ) => Promise<BotResult<{ removed: boolean; preservedWorktrees: TeardownWorktreeResult[] }>>
+      resetCliSession: (id: string, participantId: string) => Promise<BotResult<GroupRecord>>
+      cancelCliTurn: (participantId: string) => Promise<BotResult<{ cancelled: boolean }>>
+      /** Live progress of a running CLI turn (untracked surface — always unsubscribe). */
+      onCliProgress: (
+        cb: (payload: { groupId: string; participantId: string; event: CliProgressEvent }) => void,
+      ) => () => void
     }
     a2a: {
       traces: (opts?: { limit?: number; botId?: string }) => Promise<BotResult<A2aTrace[]>>
