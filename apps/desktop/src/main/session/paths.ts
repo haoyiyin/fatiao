@@ -1,5 +1,58 @@
 import { existsSync } from 'fs'
 import { join } from 'path'
+import { DEFAULT_BOT_ID, assertSafeBotId } from '../bots/types'
+
+// ── Per-bot main chat ids (#249) ─────────────────────────────────────────────
+//
+// Every bot owns ONE persistent, non-deletable main session. `default` keeps the
+// historical id `main` (so `<dataRoot>/sessions/main` does not move and every
+// pre-#249 install is byte-identical); a custom bot gets `main_<botId>`.
+//
+// These three helpers are the ONLY definition; the renderer keeps a mirror in
+// `src/renderer/src/state/mainChat.ts` (it cannot import main) and
+// `session/multiBotSession.selfcheck.mjs` pins that the two agree.
+
+export const MAIN_CHAT_ID = 'main'
+
+const MAIN_CHAT_SUFFIX = /^main_([A-Za-z0-9_-]+)$/
+
+/** `<botId>` → its main chat session id. Round-trips through `botIdFromMainChatId`. */
+export function mainChatId(botId: string = DEFAULT_BOT_ID): string {
+  const safe = assertSafeBotId(botId)
+  if (safe === DEFAULT_BOT_ID) return MAIN_CHAT_ID
+  // assertSafeBotId already rejects `/`, `\`, `..` and >64 chars; the session
+  // guard is the second lock (a future narrowing of the bot pattern must not
+  // silently make a folder-traversing session id possible).
+  return assertSafeSessionId(`main_${safe}`)
+}
+
+/** True for `main` and any `main_<safeBotId>`. Never true for an ordinary id. */
+export function isMainChatId(id: string | null | undefined): boolean {
+  if (typeof id !== 'string') return false
+  return id === MAIN_CHAT_ID || MAIN_CHAT_SUFFIX.test(id)
+}
+
+/** `main` → `default`, `main_<botId>` → `<botId>`, anything else → null. */
+export function botIdFromMainChatId(id: string | null | undefined): string | null {
+  if (typeof id !== 'string') return null
+  if (id === MAIN_CHAT_ID) return DEFAULT_BOT_ID
+  return MAIN_CHAT_SUFFIX.exec(id)?.[1] ?? null
+}
+
+/**
+ * Which bot a run/session belongs to. Precedence is the spec's, in one place:
+ * explicit param → session metadata (`SessionIndexEntry.botId`) → the id shape
+ * (`main_<botId>`) → `default`.
+ */
+export function resolveBotId(
+  explicit: string | null | undefined,
+  sessionMetaBotId?: string | null,
+  sessionId?: string | null,
+): string {
+  if (typeof explicit === 'string' && explicit) return assertSafeBotId(explicit)
+  if (typeof sessionMetaBotId === 'string' && sessionMetaBotId) return assertSafeBotId(sessionMetaBotId)
+  return botIdFromMainChatId(sessionId) ?? DEFAULT_BOT_ID
+}
 
 /**
  * Local 时分秒 folder name HHmmss (24h, zero-padded).

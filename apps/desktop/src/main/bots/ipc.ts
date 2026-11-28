@@ -45,8 +45,7 @@ import {
   updateBot,
 } from './store'
 import { deleteBot, type DeleteBotDeps } from './lifecycle'
-import { runRegistry } from '../agent/runRegistry'
-import { deleteSessionDir, listIndexEntries } from '../session/store'
+import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions } from './hooks'
 import { deleteSessionAssets } from '../artifact/store'
 
 type Ok<T> = { ok: true; value: T }
@@ -182,72 +181,22 @@ function resolveDeps(): DeleteBotDeps {
   }
 }
 
-/**
- * Session-id prefixes a bot owns.
- *
- * Sessions live in ONE host-wide store (`<dataRoot>/sessions`); the default bot
- * owns all of them, which is literally the pre-#248 world. Any later bot owns a
- * namespaced subset — the prefix convention is declared here, in one place or
- * not at all.
- */
-export function botSessionIdPrefixes(botId: string): string[] {
-  if (botId === DEFAULT_BOT_ID) return ['']
-  return [`${botId}--`, `${botId}/`, `${botId}:`]
-}
-
-function matchesAny(sessionId: string, prefixes: readonly string[]): boolean {
-  return prefixes.some((prefix) => (prefix === '' ? true : sessionId.startsWith(prefix)))
-}
-
-/** Session ids the bot owns, from the host session index. Never throws. */
-function ownedSessionIds(botId: string): string[] {
-  const prefixes = botSessionIdPrefixes(botId)
-  try {
-    return listIndexEntries()
-      .map((entry) => entry.sessionId)
-      .filter((sessionId) => matchesAny(sessionId, prefixes))
-  } catch {
-    return []
-  }
-}
-
 function wireDefaultHostHooks(): void {
   setBotHostHooks({
-    // In-flight runs: abort every live run whose session the bot owns. Safe for
-    // the default bot — `botSessionIdPrefixes('default')` is only `['']`, which is
-    // the host-wide list, exactly what pre-#248 did with no bot at all.
+    // #249 — the three real hooks live in `./hooks` so the plain-node selfcheck
+    // drives the SAME code (no electron in that graph).
     cancelRuns: (botId) => {
-      for (const sessionId of ownedSessionIds(botId)) {
-        if (runRegistry.isRunning(sessionId)) runRegistry.abortRun(sessionId)
+      const dropped = cancelBotRuns(botId)
+      if (dropped.runs + dropped.queued > 0) {
+        console.log('[bots] cancelled', dropped.runs, 'run(s) and', dropped.queued, 'queued goal(s) for', botId)
       }
     },
 
-    // Sessions (main + children) through the SAME finality path the IPC layer
-    // uses: folder first, then its artifact cards, then a tombstone. A later bot
-    // that keeps its own sessions root (wave A4) also owns re-pointing the store;
-    // until then `bots/<id>/sessions` is not a layout anything reads, so this
-    // deliberately operates on the ONE host session store, filtered by prefix.
     deleteSessions: async (botId) => {
-      for (const sessionId of ownedSessionIds(botId)) {
-        try {
-          await deleteSessionAssets(sessionId, deleteSessionDir(sessionId))
-        } catch (error) {
-          console.error('[bots] session delete failed', botId, sessionId, error)
-        }
-      }
+      await deleteBotSessions(botId)
     },
 
-    // Search + artifacts: the session delete above already drops the cards that
-    // belong to those sessions; this sweeps rows whose card is gone (dropped
-    // refresh keeps the index honest without loading a document).
-    cleanupSearchAndArtifacts: async () => {
-      try {
-        const { refreshSearchIndex } = await import('../search')
-        await refreshSearchIndex({})
-      } catch {
-        /* search is optional (sqlite payload may be absent) — never fail a delete */
-      }
-    },
+    cleanupSearchAndArtifacts: (botId) => cleanupBotSearchAndArtifacts(botId),
 
     // Nothing owns cron jobs yet: scheduled tasks are the automation pack's own
     // `backend.js` interval, and the host has no scheduler (#183/#221). Registering

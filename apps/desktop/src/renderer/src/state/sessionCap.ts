@@ -65,9 +65,11 @@ export function capSessions(store: SessionsStore, opts: SessionCapOptions = {}):
 
   // 主 chat 永远保留，而且**不占** maxSessions 的用户名额（spec §3 A4）。做法与下面
   // 「active session pinned」完全一致：先摘出来，裁完再放回 kept 首位，所以就算
-  // 用户会话涨到 50 条以外，`MAIN_CHAT_ID` 也绝不会从列表／持久化里消失。
-  const mainChat = allNormals.find((s) => isMainChat(s.id)) ?? null
-  const normals = mainChat ? allNormals.filter((s) => !isMainChat(s.id)) : allNormals
+  // 用户会话涨到 50 条以外，主 chat 也绝不会从列表／持久化里消失。
+  // #249：每个 Bot 都有一条主 chat，**全部**都要钉住 —— 只钉第一条会让别的 Bot 的
+  // 主 chat 被当普通会话裁掉（下次切过去就丢上下文页缓存）。
+  const mainChats = allNormals.filter((s) => isMainChat(s.id))
+  const normals = mainChats.length > 0 ? allNormals.filter((s) => !isMainChat(s.id)) : allNormals
   if (normals.length <= maxSessions && autos.length === background.length) return store
 
   const sorted = [...normals].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -83,7 +85,7 @@ export function capSessions(store: SessionsStore, opts: SessionCapOptions = {}):
     keptNormals = sorted.slice(0, maxSessions)
   }
   // 主 chat 放回 kept 首位（active 的 pinning 仍排在它之后的用户会话里）。
-  if (mainChat) keptNormals = [mainChat, ...keptNormals]
+  if (mainChats.length > 0) keptNormals = [...mainChats, ...keptNormals]
 
   const keptIds = new Set([...keptNormals, ...autos].map((s) => s.id))
   return {

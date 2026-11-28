@@ -24,7 +24,9 @@ import { appendDiag } from './agent/agentDiag'
 // only node builtins, mcp/store|host and the tool registry.
 import { whenMcpReady } from './mcp/runtime'
 import { resolveLlmDataRoot } from './agent/llmConfig'
-import { resolveSessionCwd, getSessionEntry, ensureSessionDir } from './session/store'
+import { resolveSessionCwd, getSessionEntry, ensureSessionDir, sessionBotId } from './session/store'
+import { resolveBotId } from './session/paths'
+import { assertBotAcceptingRuns, BotDeletingError } from './bots/lifecycle'
 import { sessionStateReplayable } from './session/sessionStateReplay'
 import { LEGACY_SUBAGENT_STATE_FILE, SUBAGENT_STATE_FILE } from './session/sessionLayout'
 import { broadcastSessionChanged } from './sessionIpc'
@@ -112,7 +114,8 @@ export const RunSchema = z.object({
   editLastUser: z.boolean().optional(),
   /** Composer run permission: auto (reviewer gate) | skip (bypass the gate). */
   permissionMode: PermissionConfigSchema.default({ approvals: 'auto' }),
-  mounts: MountsSchema,
+  /** #249 — owner bot; omitted = resolve from the session, else `default`. */
+  botId: z.string().min(1).max(64).optional(),  mounts: MountsSchema,
   attachments: z
     .array(
       z.object({
@@ -333,7 +336,13 @@ export function registerAgentIpc(
     attended?: boolean,
     /** #183 — hide this run's triggering user turn (see RunAgentGoalOpts). */
     hiddenUserTurn?: boolean,
+    /** #249 — owner bot (already resolved by the caller; fallback resolution below). */
+    botId?: string,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string }> {
+    // #249 — the run's bot, resolved once here: explicit → session index → id shape
+    // → `default`. Everything below (session materialization, beginRun, the cascade)
+    // then speaks about one bot, never a guess.
+    const runBotId = resolveBotId(botId, sessionBotId(sessionId), sessionId)
     // Self-heal ghost sessions: callers that hold a stale sessionId (e.g. the
     // connect-qq plugin cache after the user deleted the session) must not run
     // invisibly into the legacy workspace. If the id is tombstoned (deleted),
@@ -341,7 +350,7 @@ export function registerAgentIpc(
     // it so the run stays visible AND the deleted session stays deleted.
     try {
       if (!getSessionEntry(sessionId)) {
-        const ensured = ensureSessionDir(sessionId)
+        const ensured = ensureSessionDir(sessionId, undefined, undefined, runBotId)
         if (ensured.recreated) {
           console.warn(
             `[agent:run] session ${sessionId} was deleted — running under fresh session ${ensured.sessionId}`,
@@ -394,7 +403,7 @@ export function registerAgentIpc(
       setMainSettings({ lastModel: effectiveOverride })
     }
     const mode = await pickMode(steps, effectiveOverride)
-    const handle = runRegistry.beginRun(sessionId, mode)
+    const handle = runRegistry.beginRun(sessionId, mode, runBotId)
     if (!handle) {
       return { ok: false, message: '内部错误：会话仍在运行', fatiaoCode: 'E_SESSION_RUNNING' }
     }
@@ -880,7 +889,7 @@ export function registerAgentIpc(
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
-          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.attachments, item.skillPaths, undefined, item.callerSlug, item.attended, item.hiddenUserTurn)
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.attachments, item.skillPaths, undefined, item.callerSlug, item.attended, item.hiddenUserTurn, item.botId)
           // If beginRun failed (session still running), don't pop — retry next drain
           if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
             return
@@ -913,7 +922,21 @@ export function registerAgentIpc(
     attended?: boolean,
     /** #183 — hide this run's triggering user turn; queued with the item. */
     hiddenUserTurn?: boolean,
+    /** #249 — owner bot; omitted = resolve from the session, else `default`. */
+    botId?: string,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string; queued?: boolean }> {
+    // #249 — a bot mid-cascade refuses NEW work before anything is queued or run.
+    // `assertBotAcceptingRuns` is the same guard the cascade raises for the whole
+    // delete, so a run created during it cannot resurrect the bot's sessions.
+    const runBotId = resolveBotId(botId, sessionBotId(sessionId), sessionId)
+    try {
+      assertBotAcceptingRuns(runBotId)
+    } catch (err) {
+      if (err instanceof BotDeletingError) {
+        return { ok: false, message: err.message, fatiaoCode: err.fatiaoCode }
+      }
+      throw err
+    }
     skipDrain.delete(sessionId)
     // The queued path deliberately has NO run id at hand-off time: `pending`
     // resolves when the drain loop actually runs the item, so whatever run id
@@ -938,6 +961,7 @@ export function registerAgentIpc(
           callerSlug,
           ...(attended ? { attended } : {}),
           ...(hiddenUserTurn === true ? { hiddenUserTurn } : {}),
+          botId: runBotId,
           enqueuedAt: Date.now(),
           resolve,
           reject: (err: Error) => {
@@ -1138,7 +1162,7 @@ export function registerAgentIpc(
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
@@ -1150,7 +1174,7 @@ export function registerAgentIpc(
     }
   }
 
-  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug, hiddenUserTurn }) => {
+  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug, hiddenUserTurn, botId }) => {
     return submitGoal(
       sessionId,
       goal,
@@ -1166,6 +1190,8 @@ export function registerAgentIpc(
       undefined,
       // #183: automation's fire path + the proactive pack hide their trigger turn.
       hiddenUserTurn,
+      // #249: pack-started runs carry the bot they run for.
+      botId,
     )
   })
 
@@ -1178,7 +1204,7 @@ export function registerAgentIpc(
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, attachments, mounts } = parsed.data
+    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, attachments, mounts, botId } = parsed.data
     if ((goal ?? '').length > 100_000) {
       return { ok: false, message: 'Message too long (limit 100,000 characters) — please split it.', fatiaoCode: 'E_MESSAGE_TOO_LONG' }
     }
@@ -1201,6 +1227,9 @@ export function registerAgentIpc(
       // Only the composer (this handler) starts an ATTENDED run; automation and
       // plugin/scheduler entry points leave it unset (unattended).
       true,
+      undefined,
+      // #249 — the renderer sends with its active bot; omitted = derive.
+      botId,
     )
   })
 

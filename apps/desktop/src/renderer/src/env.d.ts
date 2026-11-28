@@ -240,13 +240,13 @@ interface Window {
       onAccountChanged: (cb: (payload: unknown) => void) => (() => void)
     }
     // Session
-    sessionEnsureDir: (payload: { sessionId: string; firstMessage: string; projectPath?: string }) => Promise<unknown>
+    sessionEnsureDir: (payload: { sessionId: string; firstMessage: string; projectPath?: string; botId?: string }) => Promise<unknown>
     sessionPickDirectory: () => Promise<unknown>
-    sessionCreate: (payload: { sessionId: string; firstMessage?: string }) => Promise<unknown>
+    sessionCreate: (payload: { sessionId: string; firstMessage?: string; botId?: string }) => Promise<unknown>
     onSessionsChanged: (cb: (payload: unknown) => void) => (() => void)
     sessionDeleteDir: (payload: { sessionId: string; relativeDir?: string }) => Promise<unknown>
     sessionReconcile: (payload: { sessionIds: string[] }) => Promise<unknown>
-    sessionListIndex: () => Promise<unknown>
+    sessionListIndex: (payload?: { botId?: string }) => Promise<unknown>
     sessionSetTitle: (payload: { sessionId: string; title: string }) => Promise<unknown>
     sessionGetDir: (payload: { sessionId: string }) => Promise<unknown>
     sessionLoadTranscript: (payload: { sessionId: string }) => Promise<unknown>

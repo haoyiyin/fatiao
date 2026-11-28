@@ -68,7 +68,7 @@ import {
   withExportTimeout,
 } from '../artifact/export'
 import { exportDialogTitle } from '../artifact/exportDialogTitle'
-import { listIndexEntries, resolveSessionAbsolutePath } from '../session/store'
+import { listIndexEntries, resolveSessionAbsolutePath, sessionBotIdOf } from '../session/store'
 import { getArtifactChangeNotifier } from '../artifact/ipc'
 
 // ── Result types ──
@@ -98,6 +98,8 @@ export const LIBRARY_MAX_BATCH_IDS = 500
 const IdsSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(LIBRARY_MAX_BATCH_IDS) })
 const IdSchema = z.object({ id: z.string().min(1) })
 const RenameSchema = z.object({ id: z.string().min(1), title: z.string().min(1).max(200) })
+/** #249 — `library:list` 的可选 Bot 过滤；`{}`/undefined = 全部 Bot。 */
+const ListParamsSchema = z.object({ botId: z.string().min(1).max(64).optional() })
 
 // ── Row / info shapes（渲染端 `library/libraryRows.ts` 的同构镜像）──
 
@@ -167,8 +169,7 @@ function ownedFileAbsOf(doc: ArtifactDocumentType): string | null {
   }
 }
 
-/** 一次索引读 → `sessionId → 标题`。`getSessionEntry` 每调一次都要整份读盘，逐行用它就是把 O(rows) 变成 O(rows×sessions)。 */
-function sessionTitleMap(): Map<string, string> {
+/** 一次索引读 → `sessionId → 标题`。`getSessionEntry` 每调一次都要整份读盘，逐行用它就是把 O(rows) 变成 O(rows×sessions)。 */function sessionTitleMap(): Map<string, string> {
   const map = new Map<string, string>()
   try {
     for (const entry of listIndexEntries()) {
@@ -181,8 +182,24 @@ function sessionTitleMap(): Map<string, string> {
   return map
 }
 
-/** meta → row（不解析 doc，所以 `filePath` 留空，见文件头）。 */
-function rowFromMeta(meta: ArtifactMetaType, titles: Map<string, string>): LibraryRow {
+/**
+ * #249 — 一个 Bot 拥有的 sessionId 集合（`null` = 不过滤）。归属只有一条规则
+ * （`sessionBotIdOf`），与搜索、活动页共用，不在这里发明第二套。
+ */
+function ownedSessionsOfBot(botId: string | undefined): Set<string> | null {
+  if (!botId) return null
+  const owned = new Set<string>()
+  try {
+    for (const entry of listIndexEntries()) {
+      if (sessionBotIdOf(entry) === botId) owned.add(entry.sessionId)
+    }
+  } catch {
+    /* 索引读不出来：指定了 Bot 就不该回别的 Bot 的数据 */
+  }
+  return owned
+}
+
+/** meta → row（不解析 doc，所以 `filePath` 留空，见文件头）。 */function rowFromMeta(meta: ArtifactMetaType, titles: Map<string, string>): LibraryRow {
   const sessionTitle = titles.get(meta.sessionId)
   return {
     id: meta.id,
@@ -233,10 +250,15 @@ export function registerLibraryIpc(getWin: () => BrowserWindow | null): void {
       return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
     }
     try {
-      const parsed = z.undefined().safeParse(params)
+      // #249 — `{}` / undefined = 全部 Bot（老调用方 `z.undefined()` 一字不改）。
+      const parsed = ListParamsSchema.safeParse(params ?? {})
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const titles = sessionTitleMap()
-      const items = listArtifactMetaAll().map((meta) => rowFromMeta(meta, titles))
+      // 归属只有一条规则（`sessionBotIdOf`），与搜索 / 活动同一份。
+      const owned = ownedSessionsOfBot(parsed.data.botId)
+      const items = listArtifactMetaAll()
+        .filter((meta) => !owned || owned.has(meta.sessionId))
+        .map((meta) => rowFromMeta(meta, titles))
       return success({ items, total: items.length })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))

@@ -290,6 +290,9 @@ function toPersistedStore(store: SessionsStore): PersistedStore {
   return withDraftTables(
     {
       version: capped.version,
+      // #249 — the active bot survives a reload. Absent ⇒ default, so a pre-#249
+      // payload keeps booting into the same view (and writes nothing new).
+      ...(capped.activeBotId && capped.activeBotId !== 'default' ? { activeBotId: capped.activeBotId } : {}),
       activeSessionId: persistable.some((s) => s.id === capped.activeSessionId) ? capped.activeSessionId : null,
       sessions: persistable.map(toPersistedSession),
       // #192 (lane L3): the GLOBAL artifact tab strip is top-level store state, so it is

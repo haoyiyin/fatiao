@@ -2690,6 +2690,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         // untitled (the store reserves that for attach-before-send flows).
         firstMessage: text || (attachments?.length ? sessionStampTitle() : text),
         ...(projectPath ? { projectPath } : {}),
+        // #249 — a row that belongs to a non-default bot creates its folder as
+        // that bot's session. `default` rows pass nothing (missing = default).
+        ...(existingSession?.botId ? { botId: existingSession.botId } : {}),
       })) as {
         ok?: boolean
         message?: string
@@ -2969,6 +2972,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const dirRes = (await window.api.sessionEnsureDir({
         sessionId,
         firstMessage: trimmed,
+        // #249 — stamp the folder with the row's bot (absent = default).
+        ...(storeRef.current.sessions.find((s) => s.id === sessionId)?.botId
+          ? { botId: storeRef.current.sessions.find((s) => s.id === sessionId)!.botId! }
+          : {}),
       })) as {
         ok?: boolean
         message?: string
@@ -3196,6 +3203,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
               sessionId: sid,
               firstMessage: trimmed,
               projectPath: opts.projectPath,
+              ...(cur.sessions.find((s) => s.id === sid)?.botId
+                ? { botId: cur.sessions.find((s) => s.id === sid)!.botId! }
+                : {}),
             })) as { ok?: boolean; value?: { relativeDir: string; createdDate: string; folderName: string } }
             if (pre?.ok && pre.value) preDir = pre.value
           } catch {

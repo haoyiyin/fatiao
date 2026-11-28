@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useReducer, useEffect, useRef, 
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ArtifactTab, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode, carryDrafts, type LoadedSessions } from './storage'
 import { isBackgroundSessionId } from './sessionCap'
-import { MAIN_CHAT_ID, MAIN_CHAT_TITLE, isMainChat, newSessionId } from './mainChat'
+import { MAIN_CHAT_ID, MAIN_CHAT_TITLE, DEFAULT_BOT_ID, botIdFromMainChatId, isMainChat, mainChatId, newSessionId } from './mainChat'
 import { projectSessionView } from '@fatiao/shared'
 import { attachArtifactsHeuristic, uniqueArtifactIds, mergeArtifactIntoSessions } from './sessionHistory'
 import { dedupeSessionRows } from './sessionAdopt'
@@ -465,9 +465,11 @@ export function sessionStampFromTime(ts: number): string {
  */
 /** Exported so `state/sessionTitleLocale.selfcheck.mjs` drives the REAL factory
  *  (the pending label must stay un-baked) instead of a replica. */
-export const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session => ({
+export const makeSession = (id?: string, modelOverride?: ModelOverride | null, botId?: string): Session => ({
   id: id ?? newSessionId(),
   title: '',
+  // #249 — 归属写在行上；`default` 不写（缺字段 = default，老缓存字节不变）。
+  ...(botId && botId !== DEFAULT_BOT_ID ? { botId } : {}),
   createdAt: Date.now(),
   updatedAt: Date.now(),
   modelOverride: modelOverride ?? null,
@@ -482,6 +484,7 @@ export const makeSession = (id?: string, modelOverride?: ModelOverride | null): 
 const defaultState: SessionsStore = {
   version: 1,
   activeSessionId: null,
+  activeBotId: DEFAULT_BOT_ID,
   sessions: [],
   // #192 (lane L3): the global artifact tab strip. Empty until a card or a Library row opens one.
   artifactTabs: [],
@@ -493,8 +496,8 @@ const defaultState: SessionsStore = {
  * 默认字段与普通会话新建时一致：权限走 `makeSession` 的 skip 默认，正文/成果为空。
  * id 固定 ⇒ 它的上下文永久累积（Muse 式），是开机唯一会落上的会话。
  */
-const makeMainChatRow = (): Session => ({
-  ...makeSession(MAIN_CHAT_ID),
+const makeMainChatRow = (botId: string = DEFAULT_BOT_ID): Session => ({
+  ...makeSession(mainChatId(botId), null, botId),
   title: MAIN_CHAT_TITLE,
 })
 
@@ -507,8 +510,14 @@ const makeMainChatRow = (): Session => ({
  */
 export function createInitialState(): SessionsStore {
   const loaded = loadSessions() as LoadedSessions | null
+  // #249 — 开机落在 activeBotId 的主 chat（缺字段 = default，与 #248 之前完全一致）。
+  const bootBotId =
+    loaded && typeof (loaded as { activeBotId?: unknown }).activeBotId === 'string'
+      ? ((loaded as { activeBotId: string }).activeBotId || DEFAULT_BOT_ID)
+      : DEFAULT_BOT_ID
+  const bootMainId = mainChatId(bootBotId)
   if (!loaded) {
-    return { ...defaultState, activeSessionId: MAIN_CHAT_ID, sessions: [makeMainChatRow()] }
+    return { ...defaultState, activeBotId: bootBotId, activeSessionId: bootMainId, sessions: [makeMainChatRow(bootBotId)] }
   }
   // #192 (lane L3): the persisted global tab pair is validated at the read seam, exactly
   // like the draft side table — a hand-edited/legacy payload cannot inject a tab. A
@@ -529,7 +538,7 @@ export function createInitialState(): SessionsStore {
   // `_draftActive` now names that one id. Boot still lands on the main chat (§3
   // A2), so the orphan draft is adopted THERE (the view the reload actually
   // shows) instead of being lost; the id never becomes a row.
-  const mainChatDraft = loaded._drafts?.[MAIN_CHAT_ID]
+  const mainChatDraft = loaded._drafts?.[bootMainId]
   const activeDraftId = loaded._draftActive
   const orphanId =
     activeDraftId && !isMainChat(activeDraftId) && !loaded.sessions.some((s) => s.id === activeDraftId)
@@ -545,7 +554,7 @@ export function createInitialState(): SessionsStore {
   // in `_drafts` (and `_draftActive` keeps naming the adopted one, so the next
   // reload adopts it again instead of flip-flopping).
   const bootDraft = orphanDraft || mainChatDraft
-  const adoptedDraftId = orphanDraft ? orphanId : mainChatDraft ? MAIN_CHAT_ID : undefined
+  const adoptedDraftId = orphanDraft ? orphanId : mainChatDraft ? bootMainId : undefined
   carryDrafts(loaded._drafts, adoptedDraftId)
   // `loaded` is a freshly parsed object owned by this call. Drop the side tables
   // before they are spread into the boot state: they are not session data and
@@ -561,13 +570,14 @@ export function createInitialState(): SessionsStore {
   })
   // 老缓存里没有主 chat 行（升级前的存储）⇒ 补一条插到最前；已有就原样保留，
   // 它承载的正是那份永久累积的上下文，绝不重复插入。
-  const hasMain = sessions.some((s) => isMainChat(s.id))
+  const hasMain = sessions.some((s) => s.id === bootMainId)
   const withMain = hasMain
     ? sessions
-    : [bootDraft ? { ...makeMainChatRow(), draftText: bootDraft } : makeMainChatRow(), ...sessions]
+    : [bootDraft ? { ...makeMainChatRow(bootBotId), draftText: bootDraft } : makeMainChatRow(bootBotId), ...sessions]
   const bootedState = {
     ...loaded,
-    activeSessionId: MAIN_CHAT_ID,
+    activeBotId: bootBotId,
+    activeSessionId: bootMainId,
     sessions: withMain,
     artifactTabs: bootTabs.tabs,
     activeArtifactTabId: bootTabs.activeArtifactTabId,
@@ -595,7 +605,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         if (action.activate === false) return state
         return { ...state, activeSessionId: existing.id }
       }
-      const s = makeSession(action.sessionId, action.modelOverride)
+      const s = makeSession(action.sessionId, action.modelOverride, action.botId)
       // A background create (session:changed broadcast / artifact self-heal)
       // must not steal focus: keep the current active session untouched
       // （开机后选中永远是主 chat，绝不能被后台广播抢走）。
@@ -606,6 +616,20 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       // #192 (lane L3): selecting a session must NOT touch the artifact tab strip — the tabs
       // are global and survive the switch (that is the feature). Nothing is cleared here.
       return { ...state, activeSessionId: action.sessionId }
+    case 'session/setActiveBot': {
+      // #249 — switching bots is switching CONTEXT: land on that bot's own main
+      // chat (creating its row if this renderer has never seen it) and let
+      // `sidebarRows` show only that bot from now on.
+      const botId = action.botId || DEFAULT_BOT_ID
+      const mainId = mainChatId(botId)
+      const hasMain = state.sessions.some((s) => s.id === mainId)
+      return {
+        ...state,
+        activeBotId: botId,
+        activeSessionId: mainId,
+        sessions: hasMain ? state.sessions : [makeMainChatRow(botId), ...state.sessions],
+      }
+    }
     case 'session/open': {
       const now = Date.now()
       const idx = state.sessions.findIndex((s) => s.id === action.sessionId)
@@ -635,7 +659,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
           }),
         }
       }
-      const created = makeSession(action.sessionId)
+      const created = makeSession(action.sessionId, null, action.botId)
       if (action.title !== undefined) created.title = action.title
       if (action.projectPath !== undefined) created.projectPath = action.projectPath
       if (action.firstMessageAt !== undefined) created.firstMessageAt = action.firstMessageAt
@@ -1862,7 +1886,13 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
   // `proactiveUnread` / `markProactiveRead` 暂时保留：侧栏（layout/LeftSidebar.tsx，
   // 不在本 lane 的文件集里）还在读这个字段。既然没有任何代码再把它置 true，那
   // 个小圆点永远不亮 —— 字段是死的，不造成行为回退。
-  const [proactiveUnread, setProactiveUnread] = useState(false)
+  //
+  // #249 —— 未读改成按 Bot 存（`Record<botId, boolean>`）：切换 Bot 后每个 Bot 的小
+  // 圆点各算各的。对外暴露的 `proactiveUnread` 仍是**当前 Bot** 的布尔值，所以侧栏
+  // 那句 `if (proactiveUnread)` 一行不用改。
+  const [proactiveUnreadByBot, setProactiveUnreadByBot] = useState<Record<string, boolean>>({})
+  const activeBotId = store.activeBotId ?? DEFAULT_BOT_ID
+  const proactiveUnread = proactiveUnreadByBot[activeBotId] === true
 
   // QA-1026 §6：后台 run（定时任务 / 不在前台时的 run）跑完会发系统通知，点它
   // 回到那个会话。payload 形状不对（空 sessionId）就丢掉，绝不切到一个不存在的会话。
@@ -1876,12 +1906,16 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     return unsub
   }, [])
 
-  /** 用户在主 chat 页面上 ⇒ 未读点没有意义。进入主 chat 的任何路径都会清。 */
+  /** 用户在（本 Bot 的）主 chat 页面上 ⇒ 未读点没有意义。进入主 chat 的任何路径都会清。 */
   useEffect(() => {
-    if (store.activeSessionId === MAIN_CHAT_ID) setProactiveUnread(false)
-  }, [store.activeSessionId])
+    if (!isMainChat(store.activeSessionId)) return
+    const botId = botIdFromMainChatId(store.activeSessionId) ?? store.activeBotId ?? DEFAULT_BOT_ID
+    setProactiveUnreadByBot((prev) => (prev[botId] ? { ...prev, [botId]: false } : prev))
+  }, [store.activeSessionId, store.activeBotId])
 
-  const markProactiveRead = useCallback(() => setProactiveUnread(false), [])
+  const markProactiveRead = useCallback(() => {
+    setProactiveUnreadByBot((prev) => (prev[activeBotId] ? { ...prev, [activeBotId]: false } : prev))
+  }, [activeBotId])
 
   // External/off-run artifact creates (renderer artifactCreate, a plugin card, a
   // second window) only announce themselves on `artifact:changed`, which no

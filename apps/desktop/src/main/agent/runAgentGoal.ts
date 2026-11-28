@@ -40,6 +40,12 @@ export type RunAgentGoalOpts = {
    * gone after a restart. Absent ⇒ byte-identical old behaviour.
    */
   hiddenUserTurn?: boolean
+  /**
+   * #249 — the bot this run belongs to. Omitted ⇒ resolved from the session
+   * index / the session id shape (`main_<botId>`) ⇒ `default`. A pack that runs
+   * work for another bot passes it explicitly; nothing else has to.
+   */
+  botId?: string
 }
 
 export type RunAgentGoalResult = {

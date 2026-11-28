@@ -33,6 +33,7 @@ import { approvalCopy, type ApprovalCopy } from './activity/approvalCopy'
 import { groupApprovalRows, type ApprovalGroupRow } from './activity/approvalGroups'
 import { rewriteEventCopies, type EventCompleteSimple } from './activity/eventCopy'
 import { appendDiag } from './agent/agentDiag'
+import { listIndexEntries, sessionBotIdOf } from './session/store'
 import {
   eventCopyFingerprint,
   findEventCopy,
@@ -58,7 +59,28 @@ function failure(message: string, fatiaoCode?: string): Err {
 /** 三条通道共用的入参：limit 可选，且不许超过后端上限（200）。 */
 const ActivityParamsSchema = z.object({
   limit: z.number().int().min(1).max(200).optional(),
+  /** #249 — 只看某个 Bot 的会话。省略 = 全部 Bot（老调用方一字不改）。 */
+  botId: z.string().min(1).max(64).optional(),
 })
+
+/**
+ * #249 — 一个 Bot 拥有的 sessionId 集合（`null` = 不过滤）。
+ * 归属规则只有一条（`sessionBotIdOf`：行上的 botId → id 形状 → default），所以搜索、
+ * 活动、资源库三个面永远不会各算一套。索引读不出来时返回空集（而不是“全部”）：
+ * 指定了 Bot 却什么都归不到，就不该给别的 Bot 的数据。
+ */
+function sessionsOfBot(botId: string | undefined): Set<string> | null {
+  if (!botId) return null
+  const owned = new Set<string>()
+  try {
+    for (const entry of listIndexEntries()) {
+      if (sessionBotIdOf(entry) === botId) owned.add(entry.sessionId)
+    }
+  } catch {
+    /* no dataRoot/index → nothing attributEs to this bot */
+  }
+  return owned
+}
 
 /**
  * 审批 / 记录两个通道额外收一个 locale（B2-b / lane D）：title/detail/summary 都是
@@ -122,11 +144,15 @@ export function registerActivityIpc(getMainWindow: () => BrowserWindow | null, g
           locale,
         ),
       }))
+      // #249 — Bot 过滤在拼文案之后、分组之前：分组是按 run 的，先过滤再分组才
+      // 不会把两个 Bot 的审批拼成一组。没有 sessionId 的老行归不到任何 Bot。
+      const owned = sessionsOfBot(parsed.data.botId)
+      const scoped = owned ? rows.filter((row) => Boolean(row.sessionId && owned.has(row.sessionId))) : rows
       // QA-174 §3c：聚合在**主进程**（渲染端不许重算文案）。runId 优先，没有就
       // sessionId + 10 分钟窗口；只读、纯函数、绝不抛，输入已经是「最新在前」。
       // `grouped: false` ⇒ 旧的逐条行，信封一字不改。
-      if (parsed.data.grouped === false) return success({ items: rows as ApprovalItem[] })
-      return success({ items: groupApprovalRows(rows, { locale }) as ApprovalItem[] })
+      if (parsed.data.grouped === false) return success({ items: scoped as ApprovalItem[] })
+      return success({ items: groupApprovalRows(scoped, { locale }) as ApprovalItem[] })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), 'E_ACTIVITY_READ_FAILED')
     }
@@ -166,6 +192,8 @@ export function registerActivityIpc(getMainWindow: () => BrowserWindow | null, g
       if (!dataRoot) return failure('活动数据根目录不可用', 'E_NO_DATAROOT')
       const locale = copyLocale(parsed.data.locale)
       const page = buildEventPage(dataRoot, parsed.data.limit, locale)
+      const owned = sessionsOfBot(parsed.data.botId)
+      if (owned) page.rows = page.rows.filter((row) => owned.has(row.sessionId))
       const cache = readEventCopyCache(dataRoot)
       const { rows, missed } = overlayEventCopy(page.rows, page.facts, cache, locale)
       // 有行没命中 ⇒ 后台改写**这一页**（返回给渲染端的那一批）。失败不动缓存。
@@ -184,7 +212,9 @@ export function registerActivityIpc(getMainWindow: () => BrowserWindow | null, g
       if (!parsed.success) return invalidParams(parsed.error.issues[0])
       const dataRoot = currentDataRoot()
       if (!dataRoot) return failure('活动数据根目录不可用', 'E_NO_DATAROOT')
-      return success({ items: await buildArtifactRows(dataRoot, parsed.data.limit) })
+      const owned = sessionsOfBot(parsed.data.botId)
+      const items = await buildArtifactRows(dataRoot, parsed.data.limit)
+      return success({ items: owned ? items.filter((row) => owned.has(row.sessionId)) : items })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), 'E_ACTIVITY_READ_FAILED')
     }

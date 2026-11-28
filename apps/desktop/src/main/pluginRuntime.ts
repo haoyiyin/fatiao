@@ -852,21 +852,23 @@ export function setHostRuntimeHooks(hooks: typeof hostRuntimeHooks): void {
 
 export async function provideHostServices(): Promise<void> {
   const { runAgentGoal } = await import('./agent/runAgentGoal')
-  const { ensureSessionDir } = await import('./session/store')
+  const { ensureSessionDir, sessionBotId } = await import('./session/store')
+  const { resolveBotId } = await import('./session/paths')
   const { getAutomationsDataRoot } = await import('./pluginHost/purgeJobs')
-  provideHostService('agentRun', (args, callerSlug) =>
-    // The caller slug rides into the run so the approval gate can recognise the
-    // pack running its own tools (self-config) without a model verdict, AND so a
-    // background run-completion notice (QA-1026 §6, agentIpc's terminal-event
-    // hook) can tell an unattended `automation` job from a composer turn. That
-    // second reader is the reason this passthrough is load-bearing: it is pinned
-    // by notify/backgroundNotice.selfcheck.mjs, so dropping it reds that gate.
-    runAgentGoal(
-      callerSlug
-        ? ({ ...(args as object), callerSlug } as Parameters<typeof runAgentGoal>[0])
-        : (args as Parameters<typeof runAgentGoal>[0]),
-    ),
-  )
+  provideHostService('agentRun', (args, callerSlug) => {
+    // #249 — give the run an explicit bot even when the caller did not: the
+    // resolution order (explicit → session index → id shape → default) lives in
+    // `paths.resolveBotId`, and doing it once here means the approval audit and
+    // the cascade guard see the SAME answer.
+    const a = (args && typeof args === 'object' ? args : {}) as { sessionId?: unknown; botId?: unknown }
+    const sessionId = typeof a.sessionId === 'string' ? a.sessionId : ''
+    const passed = typeof a.botId === 'string' && a.botId ? a.botId : undefined
+    const withBot = sessionId
+      ? { ...(args as object), botId: passed ?? resolveBotId(undefined, sessionBotId(sessionId), sessionId) }
+      : (args as object)
+    const enriched = callerSlug ? { ...withBot, callerSlug } : withBot
+    return runAgentGoal(enriched as Parameters<typeof runAgentGoal>[0])
+  })
   provideHostService('invokePluginTool', (args) => {
     const a = args as { name: string; args: unknown; ctx: { id: string; runId?: string } }
     return invokePluginTool(getAutomationsDataRoot(), a.name, a.args, a.ctx)
@@ -879,8 +881,9 @@ export async function provideHostServices(): Promise<void> {
     // firstMessage → index title. Automation fires pass the job title/goal so
     // the run is visible + titled in the left task list immediately, even if a
     // failure means pi never writes a transcript.
-    const a = args as { sessionId: string; firstMessage?: string; permissionMode?: { approvals: 'auto' | 'skip' } }
-    const result = ensureSessionDir(a.sessionId, a.firstMessage)
+    const a = args as { sessionId: string; firstMessage?: string; permissionMode?: { approvals: 'auto' | 'skip' }; botId?: string }
+    // #249 — a pack-created session belongs to the bot that asked for it.
+    const result = ensureSessionDir(a.sessionId, a.firstMessage, undefined, a.botId)
     // Pack-created sessions (automation plugin jobs, future packs) must reach
     // the renderer LIVE: agentIpc broadcasts its own runs, but a plugin job runs
     // no agent loop, so without this the run is only visible after next boot's

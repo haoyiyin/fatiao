@@ -313,7 +313,10 @@ check('7 SessionContext boot no longer clears the selection to null / no longer 
   assert.ok(!/Boot always lands on the "new task" hero/.test(src), '旧的「开机落 hero」注释必须整体替换')
   assert.ok(!/only the selection is cleared/.test(src), '旧的「只清选中」注释必须整体替换')
   assert.match(src, /export function createInitialState\(\): SessionsStore/, 'boot 路径必须导出给本自检')
-  assert.match(src, /activeSessionId: MAIN_CHAT_ID/, 'boot 必须把活跃会话定在主 chat')
+  // #249：主 chat 不再是一个常量 —— 它是「当前 bot 的主 chat」(`main_<botId>`)，
+  // 所以这里钉的是「选中 = bootMainId，且 bootMainId 由 mainChatId(bootBotId) 派生」。
+  assert.match(src, /const bootMainId = mainChatId\(bootBotId\)/, 'boot 必须按 bot 派生主 chat id')
+  assert.match(src, /activeSessionId: bootMainId/, 'boot 必须把活跃会话定在该 bot 的主 chat')
 })
 
 // ── 8. boot 的异步对账不改选中（真机回归：重启后落到了上次那个 chat）───────────────

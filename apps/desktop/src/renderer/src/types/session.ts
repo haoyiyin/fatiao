@@ -148,6 +148,8 @@ export interface ContextUsage {
 export interface Session {
   id: string
   title: string
+  /** #249 — the bot that owns this chat. Absent = `default` (every pre-#249 row). */
+  botId?: string
   createdAt: number
   updatedAt: number
   pinned?: boolean
@@ -266,6 +268,13 @@ export interface SessionsStore {
   activeSessionId: string | null
   sessions: Session[]
   /**
+   * #249 — which bot the shell is showing. Default `'default'` (absent = default),
+   * so a pre-#249 payload boots into exactly the same view. Switching it is a
+   * `session/setActiveBot` action: it selects that bot's main chat and makes the
+   * sidebar show only that bot's rows.
+   */
+  activeBotId?: string
+  /**
    * #192 (L3) — the GLOBAL artifact tab strip (see `ArtifactTab`). Moved OUT of
    * `Session`: one set of tabs is shared by the chat right panel and the Library
    * page. Persisted with the rest of the store (`state/storage.ts` writes it next to
@@ -283,11 +292,14 @@ export interface SessionsStore {
 }
 
 export type SessionAction =
-  | { type: 'session/create'; sessionId?: string; modelOverride?: ModelOverride | null; /** false ⇒ keep the current active session (e.g. a background broadcast stub); default true. */ activate?: boolean }
+  | { type: 'session/create'; sessionId?: string; modelOverride?: ModelOverride | null; /** #249 — owner bot (absent = default). */ botId?: string; /** false ⇒ keep the current active session (e.g. a background broadcast stub); default true. */ activate?: boolean }
   | { type: 'session/select'; sessionId: string }
+  | { type: 'session/setActiveBot'; botId: string }
   | {
       type: 'session/open'
       sessionId: string
+      /** #249 — owner bot of the adopted row (absent = default). */
+      botId?: string
       title?: string
       messages?: Message[]
       artifacts?: Artifact[]

@@ -276,7 +276,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onC
   // 侧栏会话列表的筛选/排序全部交给纯函数 state/sidebarRows（spec §3 A6）：主 chat 单独
   // 返回、不进列表；auto_sess_* 与未发送草稿不进列表；plugin_sess_* 截断后排在最后。
   // 可见集合与原内联实现一致，只是行内渲染仍拿 Session。
-  const { rows: sidebarRows } = buildSidebarRows(store.sessions, { activeSessionId: store.activeSessionId })
+  const { rows: sidebarRows } = buildSidebarRows(store.sessions, { activeSessionId: store.activeSessionId, botId: store.activeBotId ?? 'default' })
   // QA-1026 §6: pending rows have no title of their own, so the label is resolved
   // per render (never stored). The row element below still renders the raw
   // `{s.title}` of this projection — no JS truncation, the CSS ellipsis is the cap.

@@ -31,7 +31,7 @@ import {
   type IndexedMessage,
   type TranscriptFile,
 } from './transcripts'
-import { listIndexEntries } from '../session/store'
+import { listIndexEntries, sessionBotIdOf } from '../session/store'
 import { listArtifactMetaAll, loadArtifact } from '../artifact/store'
 import type { ArtifactDocumentType, ArtifactMetaType } from '../artifact/schema'
 
@@ -71,6 +71,8 @@ export interface SearchQueryParams {
   limit?: number
   /** Expand lazy search scope to include one older batch. */
   expand?: boolean
+  /** #249 — only sessions owned by this bot. Omitted = every bot. */
+  botId?: string
 }
 
 export interface SearchQueryResult {
@@ -279,6 +281,45 @@ export function removeArtifactFromIndex(artifactId: string): void {
   } catch {
     /* best-effort */
   }
+}
+
+/**
+ * #249 — drop every row that belongs to the given sessions (bot cascade).
+ *
+ * A plain `refreshSearchIndex({})` cannot do this: it runs on a LAZY source scope
+ * (`completeSources` false), so rows whose transcript is gone stay forever. The
+ * bot delete KNOWS the ids, so it deletes by id instead of scanning.
+ * Returns the number of transcript files whose rows were dropped. Never throws.
+ */
+export function removeSessionsFromIndex(sessionIds: readonly string[]): number {
+  if (!db || sessionIds.length === 0) return 0
+  const ids = [...new Set(sessionIds.filter((id) => typeof id === 'string' && id))]
+  if (ids.length === 0) return 0
+  let dropped = 0
+  try {
+    const tx = db.transaction(() => {
+      for (const id of ids) {
+        const files = db!.prepare('SELECT path FROM messages WHERE session_id = ?').all(id) as Array<{ path: string }>
+        const paths = new Set(files.map((f) => f.path))
+        for (const path of paths) {
+          removeFile(path)
+          dropped++
+        }
+        // Defensive: rows without a file row (or a crashed write) still go.
+        db!.prepare('DELETE FROM messages_fts WHERE rowid IN (SELECT rowid FROM messages WHERE session_id = ?)').run(id)
+        db!.prepare('DELETE FROM messages WHERE session_id = ?').run(id)
+        const artifacts = db!.prepare('SELECT artifact_id FROM artifacts WHERE session_id = ?').all(id) as Array<{
+          artifact_id: string
+        }>
+        for (const a of artifacts) removeArtifactFts(a.artifact_id)
+        db!.prepare('DELETE FROM artifacts WHERE session_id = ?').run(id)
+      }
+    })
+    tx()
+  } catch {
+    /* best-effort: a broken index must never fail a bot delete */
+  }
+  return dropped
 }
 
 /** Index one artifact document (save/import/update lifecycle). */
@@ -577,6 +618,20 @@ export function querySearchIndex(params: SearchQueryParams): SearchQueryResult {
   // Degenerate case (fewer slots than kinds: `limit:1` over three kinds) keeps the
   // historical sessions-first priority; `allocateByKind` already set `truncated`.
   if (items.length > limit) items.length = limit
+  // #249 — bot scope is a post-filter: every hit names a sessionId and the owner
+  // is `sessionBotIdOf`, the ONE rule the session store already uses. Filtering
+  // after allocation means a scoped search is never empty just because another
+  // bot's rows filled the slots (the pools are per-kind, not per-bot).
+  if (typeof params.botId === 'string' && params.botId) {
+    const owners = new Map<string, string>()
+    try {
+      for (const entry of listIndexEntries()) owners.set(entry.sessionId, sessionBotIdOf(entry))
+    } catch {
+      /* no index → nothing is attributable to a bot */
+    }
+    const scoped = items.filter((hit) => owners.get(hit.sessionId) === params.botId)
+    return { items: scoped, truncated: omitted || scoped.length < items.length }
+  }
   return { items, truncated: omitted }
 }
 

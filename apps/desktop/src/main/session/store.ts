@@ -6,7 +6,10 @@ import {
   sessionFolderName,
   allocateFolder,
   assertSafeSessionId,
+  botIdFromMainChatId,
+  isMainChatId,
 } from './paths'
+import { DEFAULT_BOT_ID } from '../bots/types'
 import {
   LEGACY_SUBAGENT_STATE_FILE,
   LEGACY_TRANSCRIPTS_DIR,
@@ -151,6 +154,12 @@ export interface SessionIndexEntry {
    * and by `setSessionTitle` — those are the moments the row becomes history.
    */
   draft?: true
+  /**
+   * #249 — which bot owns this session. Absent on every pre-#249 row, which is
+   * `default` by definition (`sessionBotId`), so a legacy index reads back with
+   * zero data loss and nothing is rewritten on upgrade.
+   */
+  botId?: string
 }
 
 // ── Index ──
@@ -265,6 +274,14 @@ function markDeleted(sessionId: string): void {
   deleted.add(sessionId)
   idx.deleted = [...deleted]
   saveIndex(idx)
+}
+
+/** Drop the row WITHOUT a tombstone — the id stays reusable (#249 bot cascade). */
+function dropIndexEntry(sessionId: string): void {
+  const idx = loadIndex()
+  const items = idx.items.filter((it) => it.sessionId !== sessionId)
+  if (items.length === idx.items.length) return
+  saveIndex({ ...idx, items })
 }
 
 // ── Empty-session hygiene (title / transcript probes + prune) ──
@@ -613,7 +630,7 @@ export function pruneOrphanSessionDirs(now: number = Date.now()): string[] {
     if (name === 'index.json' || name === STAGING_DIRNAME || name === 'steam_autocloud.vdf') continue
     // 主会话目录是用户的持久路径：应用只负责创建和读取，不负责清理（即使 index
     // 行丢了也不当孤儿 —— 用户可能在应用外删它，但清理逻辑不许动它）。
-    if (!MAIN_CHAT_PRUNE_EXEMPTION_DISABLED && name === MAIN_CHAT_FOLDER_NAME) continue
+    if (!MAIN_CHAT_PRUNE_EXEMPTION_DISABLED && isMainChatId(name)) continue
     if (indexed.has(name)) continue
     const abs = join(root, name)
     try {
@@ -640,7 +657,7 @@ export function pruneEmptySessions(now: number = Date.now()): { pruned: string[]
   for (const it of idx.items) {
     // 主会话目录是用户的持久路径：应用只负责创建和读取，不负责清理（主 chat 行在
     // 首条消息之前既无 title 也无 transcript，不豁免会被这里连行带目录删掉）。
-    if (!MAIN_CHAT_PRUNE_EXEMPTION_DISABLED && it.sessionId === MAIN_CHAT_SESSION_ID) {
+    if (!MAIN_CHAT_PRUNE_EXEMPTION_DISABLED && isMainChatId(it.sessionId)) {
       keep.push(it)
       continue
     }
@@ -711,7 +728,7 @@ export function sweepDraftSessions(now: number = Date.now()): { pruned: string[]
   for (const it of idx.items) {
     // 主会话目录是用户的持久路径：应用只负责创建和读取，不负责清理（首条消息之前
     // 主 chat 行是 draft:true，不豁免会被稳态清扫删掉目录）。
-    if (!MAIN_CHAT_PRUNE_EXEMPTION_DISABLED && it.sessionId === MAIN_CHAT_SESSION_ID) {
+    if (!MAIN_CHAT_PRUNE_EXEMPTION_DISABLED && isMainChatId(it.sessionId)) {
       keep.push(it)
       continue
     }
@@ -859,7 +876,7 @@ export function listExistingSessionIds(): Set<string> {
   return existing
 }
 
-export function listIndexEntries(): SessionIndexEntry[] {
+export function listIndexEntries(botId?: string): SessionIndexEntry[] {
   const idx = loadIndex()
   let changed = false
   const items = idx.items.map((it) => {
@@ -888,7 +905,27 @@ export function listIndexEntries(): SessionIndexEntry[] {
   // Hide tooling drafts and never-sent sessions (no title AND no transcript) —
   // they are not history. A draft entry is never surfaced, even if some future
   // caller stamps a title on it without clearing the marker.
-  return items.filter((it) => !it.draft && (Boolean(it.title) || sessionHasTranscript(it)))
+  const history = items.filter((it) => !it.draft && (Boolean(it.title) || sessionHasTranscript(it)))
+  // #249 — an omitted filter still means "every bot" (every pre-#249 caller).
+  return typeof botId === 'string' ? history.filter((it) => sessionBotIdOf(it) === botId) : history
+}
+
+/**
+ * #249 — the bot that owns a session: the index row's `botId`, else the id shape
+ * (`main_<botId>`), else `default`. Works on an entry (no disk read) or on an id
+ * (one index load), so both the hot paths and the IPC filters share one rule.
+ */
+export function sessionBotIdOf(entry: { sessionId: string; botId?: string } | null | undefined): string {
+  if (!entry) return DEFAULT_BOT_ID
+  return entry.botId ?? botIdFromMainChatId(entry.sessionId) ?? DEFAULT_BOT_ID
+}
+
+export function sessionBotId(sessionId: string): string {
+  try {
+    return sessionBotIdOf(getSessionEntry(sessionId))
+  } catch {
+    return botIdFromMainChatId(sessionId) ?? DEFAULT_BOT_ID
+  }
 }
 
 export function listDeletedIds(): Set<string> {
@@ -979,29 +1016,38 @@ export function ensureSessionDir(
   sessionId: string,
   firstMessage?: string,
   projectPath?: string,
+  /** #249 — owner bot. Omitted ⇒ derived from the id shape (`main_<botId>`) or `default`. */
+  botId?: string,
 ): EnsureSessionResult {
   const safe = assertSafeSessionId(sessionId)
+  const resolvedBotId = botId ?? botIdFromMainChatId(safe) ?? DEFAULT_BOT_ID
+  // `default` writes no field: a missing `botId` already MEANS default, so an
+  // upgraded install's index stays byte-identical.
+  const botFields: Pick<SessionIndexEntry, 'botId'> =
+    resolvedBotId !== DEFAULT_BOT_ID ? { botId: resolvedBotId } : {}
 
   // Existing entry → idempotent. A later call with the real first message
   // backfills the title (first ensureDir from an attach-only flow has none).
   const existing = getSessionEntry(safe)
 
-  // 主 chat：固定目录 sessions/main（用户决定 2026-10-29）。墓碑不在此豁免——墓碑
-  // 的主 chat 继续走下面的「分配新 id + recreated:true」语义。
-  const isMain = safe === MAIN_CHAT_SESSION_ID && !isSessionDeleted(safe)
+  // 主 chat：固定目录 sessions/<id>（用户决定 2026-10-29；#249 起每个 Bot 一份，
+  // `main` 与 `main_<botId>` 都落在自己的 id 上）。墓碑不在此豁免——墓碑的主
+  // chat 继续走下面的「分配新 id + recreated:true」语义。
+  const isMain = isMainChatId(safe) && !isSessionDeleted(safe)
   if (isMain && existing) {
-    const mainAbs = join(sessionsDir(), MAIN_CHAT_FOLDER_NAME)
+    const mainAbs = join(sessionsDir(), safe)
     let row = existing
-    // 旧版本的时间戳目录：行就地改指向 sessions/main，当全新行（旧标题/首句时间
+    // 旧版本的时间戳目录：行就地改指向 sessions/<id>，当全新行（旧标题/首句时间
     // 丢弃）。旧目录不 rename、不 rm、不复制 —— 不做数据迁移。
-    if (row.relativeDir !== MAIN_CHAT_FOLDER_NAME) {
+    if (row.relativeDir !== safe) {
       const rewritten: SessionIndexEntry = {
         ...row,
-        relativeDir: MAIN_CHAT_FOLDER_NAME,
-        folderName: MAIN_CHAT_FOLDER_NAME,
+        relativeDir: safe,
+        folderName: safe,
         createdDate: dateStampLocal(new Date()),
         createdAt: row.createdAt,
         draft: true,
+        ...botFields,
       }
       delete rewritten.title
       delete rewritten.firstMessageAt
@@ -1023,9 +1069,9 @@ export function ensureSessionDir(
     try { moveStagedUploads(safe, mainAbs) } catch { /* staging is best-effort */ }
     return {
       sessionId: safe,
-      relativeDir: MAIN_CHAT_FOLDER_NAME,
+      relativeDir: safe,
       createdDate: row.createdDate,
-      folderName: MAIN_CHAT_FOLDER_NAME,
+      folderName: safe,
       absolutePath: mainAbs,
       recreated: false,
     }
@@ -1093,7 +1139,7 @@ export function ensureSessionDir(
   // still gets a real, visible session (no legacy-workspace fallback).
   if (isSessionDeleted(safe)) {
     const fresh = randomUUID()
-    const result = ensureSessionDir(fresh, firstMessage, projectPath)
+    const result = ensureSessionDir(fresh, firstMessage, projectPath, botId)
     return { ...result, recreated: true }
   }
 
@@ -1120,6 +1166,7 @@ export function ensureSessionDir(
       createdDate,
       folderName: allocated,
       createdAt: Date.now(),
+      ...botFields,
       ...newEntryFields(firstMessage),
     }
     appendIndexEntry(entry)
@@ -1135,8 +1182,8 @@ export function ensureSessionDir(
     }
   }
 
-  // 主 chat 的目录名固定为 main，不做时间戳分配（也因此不会撞名、不会 `_2`）。
-  const allocated = isMain ? MAIN_CHAT_FOLDER_NAME : allocateFolder(sessionsDir(), folderName)
+  // 主 chat 的目录名固定为它自己的 id，不做时间戳分配（也因此不会撞名、不会 `_2`）。
+  const allocated = isMain ? safe : allocateFolder(sessionsDir(), folderName)
   const sessionDirAbs = join(sessionsDir(), allocated)
   mkdirSync(sessionDirAbs, { recursive: true })
 
@@ -1148,6 +1195,7 @@ export function ensureSessionDir(
     createdDate,
     folderName: allocated,
     createdAt: Date.now(),
+    ...botFields,
     ...newEntryFields(firstMessage),
   }
   appendIndexEntry(entry)
@@ -1236,6 +1284,8 @@ export function resolveSessionSandboxRoots(sessionId: string, dataRoot: string):
 /** Result of a delete: `dirLeftBehind` means an external holder blocked the rmdir. */
 export interface DeleteSessionResult {
   removed: boolean
+  /** #249 — why a delete was refused (`main-chat` = a bot's permanent context). */
+  reason?: 'main-chat'
   relativeDir?: string
   dirLeftBehind?: boolean
   /** fs error code from the failed remove (EPERM / EBUSY / ENOTEMPTY …) */
@@ -1320,8 +1370,21 @@ export function scheduleSessionDirCleanup(sessionId: string, relativeDir: string
 export function deleteSessionDir(
   sessionId: string,
   relativeDir?: string,
+  /**
+   * #249 — a bot's OWN main chat is not deletable through the normal session
+   * path (it is the bot's permanent context). Only the bot cascade passes
+   * `allowMainChat`; `tombstone:false` keeps the id reusable, otherwise
+   * recreating a bot with the same id could never get a working main chat
+   * (every `ensureSessionDir` answered `recreated` with a fresh id, which the
+   * renderer — which sends with `main_<botId>` — would never adopt).
+   */
+  opts?: { allowMainChat?: boolean; tombstone?: boolean },
 ): DeleteSessionResult {
   const safe = assertSafeSessionId(sessionId)
+  if (isMainChatId(safe) && opts?.allowMainChat !== true) {
+    return { removed: false, reason: 'main-chat' }
+  }
+  const tombstone = opts?.tombstone !== false
   const existing = getSessionEntry(safe)
 
   // Nothing to remove for the project folder (it is the user's); the session
@@ -1350,7 +1413,8 @@ export function deleteSessionDir(
       dirLeftBehind = true
     }
     deleteSessionStaging(safe)
-    markDeleted(safe)
+    if (tombstone) markDeleted(safe)
+    else dropIndexEntry(safe)
     return {
       removed: true,
       relativeDir: target,
@@ -1361,7 +1425,7 @@ export function deleteSessionDir(
 
   // No entry — still tombstone so a future ensureSessionDir can't resurrect an
   // already-deleted id (delete is final, idempotent).
-  if (!isSessionDeleted(safe)) {
+  if (tombstone && !isSessionDeleted(safe)) {
     const idx = loadIndex()
     idx.deleted = [...(idx.deleted ?? []), safe]
     saveIndex(idx)

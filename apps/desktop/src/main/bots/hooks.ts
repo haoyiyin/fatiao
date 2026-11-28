@@ -1,0 +1,88 @@
+// bots/hooks.ts — the real host hooks the #248 cascade step order calls (#249).
+//
+// `lifecycle.ts` owns the ORDER; `bots/ipc.ts` owns the IPC surface. This module
+// owns the three hooks that need the session store, the run registry and the
+// search index — split out so `multiBotSession.selfcheck.mjs` can drive the
+// lives cascade (deleteBot + these hooks) without importing electron.
+//
+// Ownership is ONE rule (`sessionBotIdOf` / `mainChatId`): a bot owns every index
+// row whose `botId` is its own, plus its main chat id `main_<botId>` (which needs
+// cleaning even when it was never materialized, so it has no row).
+
+import { runRegistry } from '../agent/runRegistry'
+import { deleteSessionDir, listIndexEntries, sessionBotIdOf } from '../session/store'
+import { isMainChatId, mainChatId } from '../session/paths'
+import { deleteSessionAssets } from '../artifact/store'
+import { DEFAULT_BOT_ID } from './types'
+
+/** Session ids a bot owns right now. Never throws. */
+export function ownedSessionIds(botId: string): string[] {
+  const owned = new Set<string>()
+  try {
+    for (const entry of listIndexEntries()) {
+      if (sessionBotIdOf(entry) === botId) owned.add(entry.sessionId)
+    }
+  } catch {
+    /* no index yet — the main chat id below is still cleanable */
+  }
+  if (botId !== DEFAULT_BOT_ID) owned.add(mainChatId(botId))
+  return [...owned]
+}
+
+/** Step 3 — stop everything the bot has in flight (live runs + queued goals). */
+export function cancelBotRuns(botId: string): { runs: number; queued: number } {
+  return runRegistry.cancelBot(botId, {
+    ok: false,
+    message: `bot "${botId}" is being deleted`,
+    fatiaoCode: 'E_BOT_DELETING',
+  })
+}
+
+/** Session ids removed by the last `deleteBotSessions`, per bot (for step 6b). */
+const deletedFor = new Map<string, string[]>()
+
+/**
+ * Step 6a — delete the bot's main chat + child sessions through the SAME finality
+ * path the IPC layer uses (folder, then artifact cards, then a tombstone).
+ *
+ * The bot's OWN main chat is the one exception: it is deleted (allowMainChat) but
+ * NOT tombstoned, so recreating a bot with that id gets a working main chat again
+ * (a tombstone would make every `ensureSessionDir` answer `recreated` with a
+ * fresh id, and the renderer sends with `main_<botId>` — it would never adopt it).
+ */
+export async function deleteBotSessions(botId: string): Promise<string[]> {
+  const ids = ownedSessionIds(botId)
+  for (const sessionId of ids) {
+    const main = isMainChatId(sessionId)
+    try {
+      const result = deleteSessionDir(sessionId, main ? sessionId : undefined, {
+        allowMainChat: main,
+        tombstone: !main,
+      })
+      await deleteSessionAssets(sessionId, result)
+    } catch (error) {
+      console.error('[bots] session delete failed', botId, sessionId, error)
+    }
+  }
+  deletedFor.set(botId, ids)
+  return ids
+}
+
+/**
+ * Step 6b — drop this bot's search rows and refresh what is left.
+ *
+ * The ids come from step 6a: by now the rows are gone from the index, so the
+ * cascade cannot re-derive them. `removeSessionsFromIndex` deletes BY ID (a plain
+ * refresh runs on a lazy source scope and would keep the orphans forever).
+ */
+export async function cleanupBotSearchAndArtifacts(botId: string): Promise<void> {
+  const ids = deletedFor.get(botId) ?? []
+  deletedFor.delete(botId)
+  try {
+    const { removeSessionsFromIndex, refreshSearchIndex } = await import('../search')
+    removeSessionsFromIndex(ids)
+    await refreshSearchIndex({})
+  } catch {
+    /* search is optional (sqlite payload may be absent) — never fail a delete */
+  }
+}

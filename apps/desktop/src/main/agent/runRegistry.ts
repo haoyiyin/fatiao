@@ -7,6 +7,8 @@ export type RunMode = 'steps' | 'mock' | 'agent'
 export interface RunHandle {
   sessionId: string
   runId: string
+  /** #249 — owner bot of this run (resolved at submit time; absent = not resolved). */
+  botId?: string
   controller: AbortController
   status: RunStatus
   mode: RunMode
@@ -55,6 +57,8 @@ export interface QueuedGoal {
   callerSlug?: string
   /** #183 — hide this run's triggering user turn; carried through the FIFO queue. */
   hiddenUserTurn?: boolean
+  /** #249 — owner bot, carried through the FIFO queue so a bot cascade can drop it. */
+  botId?: string
   /** Composer-started run; drives the approval terminal (ask-pending vs ask-unanswered). */
   attended?: boolean
   enqueuedAt: number
@@ -77,7 +81,7 @@ class RunRegistry {
   /**
    * Start a run. If same session already running, returns null (caller should enqueue).
    */
-  beginRun(sessionId: string, mode: RunMode = 'mock'): RunHandle | null {
+  beginRun(sessionId: string, mode: RunMode = 'mock', botId?: string): RunHandle | null {
     const prev = this.runs.get(sessionId)
     if (prev?.status === 'running') {
       return null
@@ -88,6 +92,7 @@ class RunRegistry {
     const handle: RunHandle = {
       sessionId,
       runId: `${sessionId}-${Date.now()}`,
+      ...(botId ? { botId } : {}),
       controller: new AbortController(),
       status: 'running',
       mode,
@@ -126,6 +131,33 @@ class RunRegistry {
     // done settled by old handler's finishRun — agentIpc awaits it before beginRun
     notifyRunActivity()
     return true
+  }
+
+  /**
+   * #249 — cancel everything one bot owns: every live run it started, plus every
+   * goal still queued for those sessions (queued callers are RESOLVED as refused,
+   * never abandoned — a dangling promise would hang the pack that submitted it).
+   */
+  cancelBot(
+    botId: string,
+    refused: { ok: false; message: string; fatiaoCode?: string },
+  ): { runs: number; queued: number } {
+    let runs = 0
+    for (const [sessionId, h] of this.runs) {
+      if (h.botId !== botId || h.status !== 'running') continue
+      if (this.abortRun(sessionId)) runs++
+    }
+    let queued = 0
+    for (const [sessionId, q] of this.queues) {
+      const dropped = q.filter((item) => item.botId === botId)
+      if (dropped.length === 0) continue
+      this.queues.set(sessionId, q.filter((item) => item.botId !== botId))
+      for (const item of dropped) {
+        queued++
+        item.resolve(refused)
+      }
+    }
+    return { runs, queued }
   }
 
   /**

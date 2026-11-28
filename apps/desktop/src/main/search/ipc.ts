@@ -39,6 +39,8 @@ const QuerySchema = z.object({
   kinds: z.array(z.enum(KINDS)).max(3).optional(),
   limit: z.number().int().min(1).max(100).optional(),
   expand: z.boolean().optional(),
+  /** #249 — restrict to one bot's sessions. Omitted = all bots. */
+  botId: z.string().min(1).max(64).optional(),
 })
 
 export function registerSearchIpc(getWin: () => BrowserWindow | null): void {

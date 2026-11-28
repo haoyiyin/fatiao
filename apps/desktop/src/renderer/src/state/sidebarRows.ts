@@ -11,7 +11,7 @@
  * `SidebarSession` 是结构最小集，`Session` 天然满足；函数写成泛型，所以
  * `LeftSidebar` 传 `store.sessions` 出来仍然是 `Session[]`，行内渲染不用转型。
  */
-import { isMainChat } from './mainChat'
+import { botIdFromMainChatId, isMainChat } from './mainChat'
 import { isBackgroundSessionId, MAX_BACKGROUND_SESSIONS } from './sessionCap'
 import { isAutoSessionId, isHistoryRow } from './sessionAdopt'
 
@@ -22,6 +22,8 @@ export interface SidebarSession {
   messages?: readonly unknown[]
   sessionDir?: string | null
   folderName?: string | null
+  /** #249 — owner bot. Absent = `default` (every pre-#249 row / hand-built test row). */
+  botId?: string
   /**
    * 工具面物化标记（`main/session/store.ts#SessionIndexEntry.draft`）：目录是因为某个包
    * 需要写入位置才建的，不是因为用户发过消息。`isHistoryRow` 把它当“非历史”，绝不进列表。
@@ -36,6 +38,11 @@ export interface SidebarRowsOptions {
   maxBackground?: number
   /** 当前选中的会话：被上限切掉也要留着，与 sessionCap 的 active pinning 同一条规则。 */
   activeSessionId?: string | null
+  /**
+   * #249 — 只看这个 Bot 的会话（主 chat + 子会话）。省略 = 全部 Bot（老调用方），
+   * 所以「看到所有东西」仍是默认行为，切换 Bot 是调用方显式传值的效果。
+   */
+  botId?: string
 }
 
 export interface SidebarRows<T extends SidebarSession> {
@@ -46,6 +53,11 @@ export interface SidebarRows<T extends SidebarSession> {
 }
 
 const byUpdatedDesc = (a: SidebarSession, b: SidebarSession): number => b.updatedAt - a.updatedAt
+
+/** #249 — 一个会话属于哪个 Bot：行上的 `botId`，否则 id 形状（`main_<botId>`），否则 `default`。 */
+export function sidebarSessionBotId(s: { id: string; botId?: string }): string {
+  return s.botId ?? botIdFromMainChatId(s.id) ?? 'default'
+}
 
 /**
  * 截断并保住 active：先把它摘出来、放回 kept 首位，剩下的补满 cap。
@@ -79,11 +91,15 @@ export function buildSidebarRows<T extends SidebarSession>(
 ): SidebarRows<T> {
   const list = Array.isArray(sessions) ? [...sessions] : []
   const maxBackground = opts.maxBackground ?? MAX_BACKGROUND_SESSIONS
-
+  // #249 — Bot 归属先裁一遍：切换 Bot 看到的就是「它自己的主 chat + 子会话」，别的
+  // Bot 的行（包括它自己的 `main_<bot>`）一行都不进来。省略 botId 时不过滤。
+  const scoped = opts.botId
+    ? list.filter((s) => sidebarSessionBotId(s) === opts.botId)
+    : list
   // 主 chat 单独摘出来。负向对照的靶子就是下面那行的 `!isMainChat(s.id)`：
   // 删掉它，主 chat 会带着永久累积的上下文混进会话列表。
-  const mainChat = list.find((s) => isMainChat(s.id)) ?? null
-  const candidates = list
+  const mainChat = scoped.find((s) => isMainChat(s.id)) ?? null
+  const candidates = scoped
     .filter((s) => !isMainChat(s.id) && !isAutoSessionId(s.id) && isHistoryRow(s))
     .sort(byUpdatedDesc)
 

@@ -23,6 +23,7 @@ import {
   setSessionTitle,
 } from './session/store'
 import { resolveUploadsTarget } from './session/uploadTarget'
+import { isMainChatId } from './session/paths'
 import { collectSupersededTexts } from './session/supersededTexts'
 import { clearSession as clearPackSession } from './pluginHost/packHooks'
 import { runRegistry } from './agent/runRegistry'
@@ -272,11 +273,16 @@ const EnsureDirSchema = z.object({
   // Project-bound session: an absolute folder the session is bound to. First
   // write wins in the store (a later call cannot re-bind or promote an entry).
   projectPath: z.string().min(1).max(1024).optional(),
+  /** #249 — owner bot for a NEW row. Omitted = derive from the id / default. */
+  botId: z.string().min(1).max(64).optional(),
 })
 
 const SessionIdSchema = z.object({
   sessionId: z.string().min(1),
 })
+
+/** #249 — `session:listIndex` optional owner filter. `{}`/undefined = every bot. */
+const ListIndexSchema = z.object({ botId: z.string().min(1).max(64).optional() })
 
 /** Delete: optional relativeDir fallback so folder cleanup also works when the
  * index no longer holds the entry (legacy rows deleted before index-delete). */
@@ -380,8 +386,8 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const parsed = EnsureDirSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
-      const { sessionId, firstMessage, projectPath } = parsed.data
-      const result = ensureSessionDir(sessionId, firstMessage, projectPath)
+      const { sessionId, firstMessage, projectPath, botId } = parsed.data
+      const result = ensureSessionDir(sessionId, firstMessage, projectPath, botId)
       broadcastSessionChanged(result.sessionId)
       return success(result)
     } catch (err) {
@@ -394,8 +400,8 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const parsed = EnsureDirSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
-      const { sessionId, firstMessage, projectPath } = parsed.data
-      const result = ensureSessionDir(sessionId, firstMessage, projectPath)
+      const { sessionId, firstMessage, projectPath, botId } = parsed.data
+      const result = ensureSessionDir(sessionId, firstMessage, projectPath, botId)
       return success(result)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
@@ -408,6 +414,11 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
       const { sessionId, relativeDir } = parsed.data
+      // #249 — a bot's main chat is its permanent context, not a list row: the
+      // normal delete path must never remove it (only the bot cascade does).
+      if (isMainChatId(sessionId)) {
+        return failure('主会话不可删除', 'E_SESSION_MAIN_CHAT_IMMUTABLE')
+      }
       // 双挡：运行中或队列非空 → 拒绝删除（renderer 已挡，此处防竞态/绕过）
       if (runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0) {
         return failure('会话仍在运行，请先停止后再删除', 'E_SESSION_RUNNING')
@@ -551,11 +562,14 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
   // so an all-day run accumulated one empty "New chat" row per `+` forever).
   // The 10-minute grace window inside pruneEmptySessions still protects a draft
   // that is being typed in right now.
-  ipcMain.handle('session:listIndex', async (e): Promise<Result<{ entries: unknown[]; deleted: string[] }>> => {
+  ipcMain.handle('session:listIndex', async (e, params: unknown): Promise<Result<{ entries: unknown[]; deleted: string[] }>> => {
     try {
       if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
         return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
       }
+      // #249 — optional bot filter; omitted keeps "every bot" (old callers).
+      const parsed = ListIndexSchema.safeParse(params ?? {})
+      if (!parsed.success) return failure(formatZodError(parsed.error))
       try {
         const swept = sweepDraftSessions().pruned
         if (swept.length > 0) console.log(`[session:listIndex] swept ${swept.length} draft session(s): ${swept.join(', ')}`)
@@ -563,7 +577,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         // Hygiene must never fail the list call.
         console.warn('[session:listIndex] draft sweep failed:', err)
       }
-      return success({ entries: listIndexEntries(), deleted: [...listDeletedIds()] })
+      return success({ entries: listIndexEntries(parsed.data.botId), deleted: [...listDeletedIds()] })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

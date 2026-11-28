@@ -287,10 +287,10 @@ const api = {
   fatiaoaiAccount: preloadAccountBridge(ipcRenderer),
 
   // ── Session ──
-  sessionEnsureDir: (payload: { sessionId: string; firstMessage: string; projectPath?: string }): Promise<unknown> =>
+  sessionEnsureDir: (payload: { sessionId: string; firstMessage: string; projectPath?: string; botId?: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:ensureDir', payload),
   sessionPickDirectory: (): Promise<unknown> => ipcRenderer.invoke('session:pickDirectory'),
-  sessionCreate: (payload: { sessionId: string; firstMessage?: string }): Promise<unknown> =>
+  sessionCreate: (payload: { sessionId: string; firstMessage?: string; botId?: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:create', payload),
   onSessionsChanged: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown): void => cb(payload)
@@ -301,8 +301,8 @@ const api = {
     ipcRenderer.invoke('session:deleteDir', payload),
   sessionReconcile: (payload: { sessionIds: string[] }): Promise<unknown> =>
     ipcRenderer.invoke('session:reconcile', payload),
-  sessionListIndex: (): Promise<unknown> =>
-    ipcRenderer.invoke('session:listIndex'),
+  sessionListIndex: (payload?: { botId?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('session:listIndex', payload ?? {}),
   sessionSetTitle: (payload: { sessionId: string; title: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:setTitle', payload),
   sessionGetDir: (payload: { sessionId: string }): Promise<unknown> =>
