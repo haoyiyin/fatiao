@@ -216,7 +216,6 @@ check(
 const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web']
 const NOT_BUNDLED = [...WORKSHOP_ONLY]
 const EXPECTED_BUNDLED = [
-  'agents',
   'agent-phone',
   'ask',
   'automation',

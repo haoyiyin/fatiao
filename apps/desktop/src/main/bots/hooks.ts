@@ -94,6 +94,30 @@ export async function stopCronJobs(botId: string): Promise<void> {
 }
 
 /**
+ * Step 5 — stop and detach the bot's external channels (#251).
+ *
+ * The channel gateway is host code now (`bots/channels/manager.ts`), so this hook
+ * is the cascade's only entry point into it: it stops the bot's pollers and
+ * PURGES the channel credentials that were stored for it. A deleted bot must not
+ * leave a working Telegram token behind.
+ *
+ * Loaded lazily because the manager pulls five channel adapters (and their
+ * `node:http` / websocket transports) and the cascade must stay cheap; nothing
+ * here may fail a deletion, so every outcome other than success is logged.
+ */
+export async function disconnectChannels(botId: string): Promise<void> {
+  try {
+    const { disconnectBotChannels } = await import('./channels/manager')
+    const tornDown = await disconnectBotChannels(botId)
+    if (tornDown.length > 0) {
+      console.log('[bots] disconnected', botId, 'from', tornDown.join(', '))
+    }
+  } catch (error) {
+    console.error('[bots] channel teardown failed', botId, error)
+  }
+}
+
+/**
  * Step 6b — drop this bot's search rows and refresh what is left.
  *
  * The ids come from step 6a: by now the rows are gone from the index, so the

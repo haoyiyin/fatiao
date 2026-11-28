@@ -20,7 +20,9 @@
 //   · cancelRuns     — real: `runRegistry.abortRun` for every session the bot owns
 //   · deleteSessions — real: session store index → `deleteSessionDir` (finality)
 //   · cleanupSearchAndArtifacts — real: artifact cards + their search rows
-//   · stopCronJobs / disconnectChannels — honest no-ops (nothing owns them yet)
+//   · stopCronJobs — real: the automation pack's own job store
+//   · disconnectChannels — real since #251: `bots/channels/manager` stops the bot's
+//     external channels and purges the credentials stored for it
 
 import { mkdirSync } from 'node:fs'
 import { ipcMain, type BrowserWindow } from 'electron'
@@ -45,7 +47,7 @@ import {
   updateBot,
 } from './store'
 import { deleteBot, type DeleteBotDeps } from './lifecycle'
-import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions, stopCronJobs } from './hooks'
+import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions, disconnectChannels, stopCronJobs } from './hooks'
 import { deleteSessionAssets } from '../artifact/store'
 
 type Ok<T> = { ok: true; value: T }
@@ -203,8 +205,13 @@ function wireDefaultHostHooks(): void {
     // to drop this bot's rows. `stopCronJobs` never throws: a missing pack must
     // not fail a bot deletion.
     stopCronJobs: (botId) => stopCronJobs(botId),
-    // Same for channels: no pack binds an external channel runtime yet (wave A4).
-    disconnectChannels: () => {},
+
+    // #251 — the `agents` pack is gone: its five adapters are host code under
+    // `bots/channels/`, and this hook is how deleting a bot reaches them. It must
+    // be REAL here, not a no-op: a deleted bot's Telegram token cannot survive it.
+    // (`hooks.disconnectChannels` never throws, so a broken channel cannot block
+    // the cascade.)
+    disconnectChannels: (botId) => disconnectChannels(botId),
   })
 }
 

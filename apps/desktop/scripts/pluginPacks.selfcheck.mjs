@@ -11,6 +11,10 @@
 //     registers nothing / returns no disposer
 //   - the shared pythonenv.mjs drifting between packs that ship copies of it
 //   - worker.py syntax errors (best effort: only when a python3 is on PATH)
+//
+// It ALSO guards the one thing that stopped being a pack in #251: the five channel
+// adapters moved to `src/main/bots/channels/`, so the "one shared filekey.js / qr.js"
+// invariant is asserted there (a drifted copy re-introduces the double-send).
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -21,6 +25,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PACKS_DIR = join(ROOT, 'resources', 'plugins')
+// #251: the retired `agents` pack's channel adapters are host code now.
+const CHANNELS_DIR = join(ROOT, 'src', 'main', 'bots', 'channels')
 
 const SAFE_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const DESKTOP_BRIDGE_SLUG = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)*$/
@@ -213,11 +219,12 @@ check('pythonenv.mjs copies are byte-identical', () => {
   assert(unique.size <= 1, `drifted copies: ${[...pythonenvHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)
 })
 
-check('filekey.js and qr.js exist exactly once, at the agents pack root', () => {
-  // The five channel packs each carried their own copy; agents keeps ONE of
-  // each at the root and the channel adapters import `../../filekey.js` /
-  // `../../qr.js`. A second copy is what re-introduced the double-send / drifted
-  // QR encoder in the pack era.
+check('filekey.js and qr.js exist exactly once, at the host channels root', () => {
+  // The five channel packs each carried their own copy, then the `agents` pack
+  // kept ONE of each at its root. Since #251 both files live in the HOST:
+  // `src/main/bots/channels/<filekey|qr>.js`, and the adapters import
+  // `../filekey.js` / `../qr.js`. A second copy is what re-introduced the
+  // double-send / drifted QR encoder in the pack era.
   const found = []
   const walkPack = (dir, rel) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -228,16 +235,20 @@ check('filekey.js and qr.js exist exactly once, at the agents pack root', () => 
       else if (entry.name === 'filekey.js' || entry.name === 'qr.js') found.push(relPath)
     }
   }
-  walkPack(join(PACKS_DIR, 'agents'), '')
+  walkPack(CHANNELS_DIR, '')
   assert(
     JSON.stringify(found.sort()) === JSON.stringify(['filekey.js', 'qr.js']),
-    `agents must ship exactly one filekey.js + one qr.js at its root (found: ${found.join(', ') || 'none'})`,
+    `the host channels dir must ship exactly one filekey.js + one qr.js at its root (found: ${found.join(', ') || 'none'})`,
   )
-  assert(filekeyHashes.has('agents'), 'agents ships filekey.js')
-  const seen = new Set(filekeyHashes.values())
-  assert(seen.size === 1 && filekeyHashes.size === 1, `unexpected extra filekey.js copies: ${[...filekeyHashes.keys()].join(', ')}`)
+  const seenFilekeys = [...readdirSync(PACKS_DIR, { withFileTypes: true })]
+    .filter((entry) => entry.isDirectory() && existsSync(join(PACKS_DIR, entry.name, 'filekey.js')))
+    .map((entry) => entry.name)
+  assert(
+    seenFilekeys.length === 0,
+    `no pack may ship its own filekey.js any more (found: ${seenFilekeys.join(', ')})`,
+  )
   for (const channel of ['wechat', 'telegram', 'qq', 'feishu', 'signal']) {
-    const dir = join(PACKS_DIR, 'agents', 'channels', channel)
+    const dir = join(CHANNELS_DIR, channel)
     const consumers = readdirSync(dir).filter((n) => n.endsWith('.js'))
     const usesFilekey = consumers.some((n) => /from '(\.\.\/)+filekey\.js'/.test(readFileSync(join(dir, n), 'utf8')))
     assert(usesFilekey, `${channel}: no adapter imports the shared filekey.js`)
@@ -247,7 +258,7 @@ check('filekey.js and qr.js exist exactly once, at the agents pack root', () => 
 // The helper itself: the dedupe key must fold `./` segments and symlinks so a
 // relative `artifact.import` and an absolute `MEDIA:` line collide. One copy is
 // exercised here; the single-copy guard above keeps it that way.
-const { absoluteFilePath, canonicalFilePath } = await import(pathToFileURL(join(PACKS_DIR, 'agents', 'filekey.js')).href)
+const { absoluteFilePath, canonicalFilePath } = await import(pathToFileURL(join(CHANNELS_DIR, 'filekey.js')).href)
 // The SEND path must be absolute (a relative one only resolves when the process
 // cwd is the session cwd — true in the sandbox seat, not in the inproc seat), but
 // it must NOT be realpath-folded: logs, jail checks and outbox entries should show

@@ -476,17 +476,23 @@ export const LEGACY_SLUG_RENAMES: Readonly<Record<string, string>> = {
  * `src/main/agent/customModels/`, the renderer page became
  * `layout/CustomModelsSection.tsx`, and the `settings.model` seat was deleted.
  *
+ * `agents` is the second (#251): its five channel adapters, its binding store and
+ * its per-channel account handling moved to `src/main/bots/channels/`, and its
+ * bot registry IS the host bot registry — leaving the pack installed would run a
+ * SECOND gateway for the same Telegram/WeChat/QQ/Feishu/Signal accounts.
+ *
  * Deleting the pack from `resources/plugins/` only stops NEW installs. A user
  * who already ran a build with the pack on disk keeps a seeded copy under
- * `<dataRoot>/agent/plugins/models`, which then (a) registers the same
- * `models-list`/`models-add`/`models-remove` tool names the host now owns, and
- * (b) keeps an enabled row in the plugin list for a feature the UI no longer
- * routes to. So a retired slug is BOTH tombstoned (never re-seeded, even if a
- * lingering workshop subscription delivers it again) and its installed dir is
- * parked aside, never deleted — the user's `config.json`/`data/` ride along and
- * nothing is destroyed.
+ * `<dataRoot>/agent/plugins/<slug>`, which then (a) registers the same tool names
+ * the host now owns, and (b) keeps an enabled row in the plugin list for a feature
+ * the UI no longer routes to. So a retired slug is BOTH tombstoned (never
+ * re-seeded, even if a lingering workshop subscription delivers it again) and its
+ * installed dir is parked aside, never deleted — the user's `config.json`/`data/`
+ * ride along and nothing is destroyed. `bots/migrateLegacyAgents.ts` reads BOTH the
+ * parked (`<slug>.retired*`) and the still-in-place dir and adopts the agents,
+ * skills, memory and channel credentials into the host bot store.
  */
-export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set(['models'])
+export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set(['models', 'agents'])
 
 /**
  * Renames whose legacy dir keeps live user data INSIDE the pack dir: the

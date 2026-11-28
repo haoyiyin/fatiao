@@ -75,6 +75,9 @@ import { registerBrowserIpc } from './browser/ipc'
 // #248 多 Bot：bots/ 注册表（<dataRoot>/bots/bots.json）+ 有序级联删除。boot 时
 // 先登记 IPC 并物化 `default`（= 老用户的唯一那个 bot，磁盘上什么都不搬）。
 import { registerBotsIpc } from './bots/ipc'
+// #251 — the retired `agents` pack's channels are host code under `bots/channels/`.
+import { registerChannelsIpc } from './bots/channels/ipc'
+import { shutdownChannelManager } from './bots/channels/manager'
 import { registerWorkspaceIpc } from './workspace/ipc'
 import { registerWindowIpc } from './windowIpc'
 import {
@@ -1047,6 +1050,12 @@ function bootstrap(): void {
     // #248 多 Bot：Bot 是一等宿主实体。老数据根读出来就是 `default` 一个 bot
     // （`ensureDefaultBot` 幂等，零搬移），新 bot 才有自己的 bots/<id>/。
     registerBotsIpc(() => mainWindow, () => dataRoot)
+    // #251 — the retired `agents` pack's five channel adapters are host code now.
+    // One gateway per data root: it adopts a legacy pack install, then starts the
+    // enabled channel runtimes (fire-and-forget: a channel that cannot start must
+    // never keep the window from opening). `bots:delete` reaches the teardown
+    // through `bots/hooks.ts#disconnectChannels`.
+    registerChannelsIpc(() => mainWindow, () => dataRoot)
     // Slides workbench (PLAN §6): probe/open/close/getState + workspace:state
     // push. The dev-server registry's before-quit cleanup is registered inside.
     registerWorkspaceIpc(() => mainWindow)
@@ -1180,6 +1189,9 @@ app.on('before-quit', () => {
   void emitHostLifecycle({ type: 'before-quit' }).catch((err) =>
     console.error('[before-quit] lifecycle emit failed:', err),
   )
+  // Stop the external channel pollers (Telegram/WeChat/QQ/Feishu/Signal) so a
+  // quit leaves no long-poll in flight. Fire-and-forget, like every cleanup here.
+  void shutdownChannelManager().catch((err) => console.error('[before-quit] channel shutdown failed:', err))
   stopPluginHost()
   destroyTray()
   // Quit closes exactly the MCP clients this host spawned (no discovery sweep,

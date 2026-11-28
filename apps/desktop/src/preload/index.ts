@@ -695,6 +695,32 @@ const api = {
       ipcRenderer.invoke('bots:update', { botId: id, patch }),
     delete: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:delete', { botId: id }),
   },
+
+  // ── Channels (#251): the retired `agents` pack's five adapters, now host code.
+  //    A bot and its external channel are ONE entity, so these calls take a host
+  //    `botId` — never a channel account id. No reply here carries a raw secret
+  //    (main sanitizes every one of them), and `service` is method-allowlisted in
+  //    main: the renderer can drive a pairing flow, not an arbitrary transport. ──
+  channels: {
+    catalog: (): Promise<unknown> => ipcRenderer.invoke('channels:catalog'),
+    status: (): Promise<unknown> => ipcRenderer.invoke('channels:status'),
+    statusForBot: (id: string): Promise<unknown> =>
+      ipcRenderer.invoke('channels:statusForBot', { botId: id }),
+    accounts: (channel: string): Promise<unknown> =>
+      ipcRenderer.invoke('channels:accounts', { channel }),
+    bind: (input: unknown): Promise<unknown> => ipcRenderer.invoke('channels:bind', input),
+    unbind: (id: string): Promise<unknown> => ipcRenderer.invoke('channels:unbind', { botId: id }),
+    setEnabled: (enabled: boolean): Promise<unknown> =>
+      ipcRenderer.invoke('channels:setEnabled', { enabled }),
+    service: (channel: string, method: string, args?: unknown): Promise<unknown> =>
+      ipcRenderer.invoke('channels:service', { channel, method, args }),
+    onboarding: (id: string): Promise<unknown> =>
+      ipcRenderer.invoke('channels:onboarding', { botId: id }),
+    onboardingStart: (id: string, locale?: string): Promise<unknown> =>
+      ipcRenderer.invoke('channels:onboardingStart', { botId: id, locale }),
+    onboardingAnswer: (id: string, answer: unknown): Promise<unknown> =>
+      ipcRenderer.invoke('channels:onboardingAnswer', { botId: id, ...(answer as object) }),
+  },
 }
 
 if (process.contextIsolated) {

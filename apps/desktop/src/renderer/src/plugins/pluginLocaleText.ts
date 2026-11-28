@@ -123,7 +123,7 @@ export function pluginLocaleText(
 const TITLE_KEYS = ['nav.title', 'nav.label', 'page.title', 'title'] as const
 
 /** Same ordering idea for the one-line description under the name. */
-const DESCRIPTION_KEYS = ['page.subtitle', 'desc', 'description', 'subtitle'] as const
+const DESCRIPTION_KEYS = ['page.subtitle', 'config.subtitle', 'desc', 'description', 'subtitle'] as const
 
 function firstKey(
   slug: string,

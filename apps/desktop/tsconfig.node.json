@@ -11,7 +11,13 @@
     "baseUrl": ".",
     "paths": {
       "@fatiao/shared": ["../../packages/shared/src/index.ts"]
-    }
+    },
+    // #251: the merged channel adapters live in src/main/bots/channels/ as plain
+    // ESM .js (they were the `agents` pack's own files and must stay byte-near
+    // those five transports). They are pulled into the program as DEPENDENCIES of
+    // manager.ts, so the TS side gets real types-free resolution and the bundler
+    // emits them. `checkJs` stays off: the adapters are JS by design.
+    "allowJs": true
   },
   "include": ["src/main/**/*.ts", "src/preload/**/*.ts", "electron.vite.config.ts"]
 }

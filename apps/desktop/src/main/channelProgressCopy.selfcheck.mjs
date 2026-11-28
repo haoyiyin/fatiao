@@ -1,170 +1,148 @@
 #!/usr/bin/env node
-// channelProgressCopy.selfcheck — the 「过程消息」 (replyProgress) contract,
-// now AGENT-level.
+// channelProgressCopy.selfcheck — the reply level has ONE authority (#251).
 //
-// The five channel packs each carried their own replyProgress option (four copy
-// slots + three defaults per pack). The agent-bot pack moved it onto the AGENT
-// record: one setting per agent, shared by every channel the agent owns. The
-// user-facing contract is unchanged:
+// The `agents` pack let every agent carry its own `replyProgress` and let every
+// channel adapter read it (`hookCtx.agent.replyProgress`), so the same bot could
+// narrate differently on WeChat than in the desktop chat. #251 deleted the pack and
+// made a desktop bot and a channel account ONE entity, which means the reply level
+// must come from the host — `deps.progressLevelFor` — and nowhere else.
 //
-//   label    过程消息 / Progress messages
-//   off      只发最终回复 / Final reply only
-//   chat     只发进度 / Progress only
-//   verbose  详细（每步） / Verbose (every step)      ← the default everywhere
-//   hint     工具在跑时是否在聊天里显示进度；「详细」连中间叙述和每个工具都会发。
-//   hint     Whether tool progress shows up in the chat; “verbose” also sends narration and every tool.
+//   1. no adapter reads or defines a per-bot `replyProgress` (in CODE, not comments);
+//   2. the host `Bot` record has no `replyProgress` field, so one cannot be stored
+//      again by accident (`bots/types.ts`);
+//   3. every adapter that PRINTS a level takes it from the injected port;
+//   4. the port itself is a constant in `registry.js` — the single answer;
+//   5. user-facing replies still word the level exactly once (`progressLabel`);
+//      a second copy would drift from the read-only label the command uses.
 //
-// What is asserted:
-//   (a) agents.js declares the three levels with 'verbose' as the fallback;
-//   (b) the pack UI carries the four canonical strings + the hint, zh and en;
-//   (c) every fallback in the pack (store default, backend routing, UI seed) is
-//     'verbose' and no per-channel/per-bot replyProgress survives anywhere;
-//   (d) the four old channel packs (with their replyProgress options) are gone.
-//
-// Fully offline: reads pack sources; nothing evaluates, nothing connects.
+// Fully offline: source text only.
 //
 // Run: node apps/desktop/src/main/channelProgressCopy.selfcheck.mjs
-// Mutation testing seam: FATIAO_AGENT_BOT_DIR points the scan at a /tmp copy.
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const PACKS_DIR = resolve(HERE, '..', '..', 'resources', 'plugins')
-const PACK = process.env.FATIAO_AGENT_BOT_DIR || join(PACKS_DIR, 'agents')
+const DESKTOP = resolve(HERE, '..', '..')
+const CHANNELS = join(HERE, 'bots', 'channels')
+const CHANNEL_IDS = ['feishu', 'qq', 'signal', 'telegram', 'wechat']
 
-const CANON = {
-  zh: { label: '过程消息', off: '只发最终回复', chat: '只发进度', verbose: '详细（每步）' },
-  en: { label: 'Progress messages', off: 'Final reply only', chat: 'Progress only', verbose: 'Verbose (every step)' },
+let pass = 0
+let fail = 0
+const failures = []
+function ok(cond, name, detail) {
+  if (cond) {
+    pass += 1
+    console.log(`ok - ${name}`)
+    return
+  }
+  fail += 1
+  failures.push(name)
+  console.error(`FAIL - ${name}${detail ? `: ${detail}` : ''}`)
 }
-const HINT_ZH = '工具在跑时是否在聊天里显示进度；「详细」连中间叙述和每个工具都会发。'
-const HINT_EN = 'Whether tool progress shows in the chat; “verbose” also sends narration and every tool.'
-
-let failed = 0
-function check(label, fn) {
+const read = (file) => {
   try {
-    fn()
-    console.log('ok -', label)
-  } catch (e) {
-    failed++
-    console.error('FAIL -', label, ':', e && e.message ? e.message : e)
+    return readFileSync(file, 'utf8')
+  } catch {
+    return ''
   }
 }
+const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
 
-const read = (rel) => readFileSync(join(PACK, rel), 'utf8')
-const squash = (s) => s.replace(/\s+/g, ' ')
-const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/** Every .js file in the pack, channel dirs included (selfchecks excluded). */
-function packJs(rel = '') {
+/** [relativePath, code-only source] for every adapter module. */
+function adapterSources() {
   const out = []
-  const dir = join(PACK, rel)
-  for (const name of readdirSync(dir)) {
-    const abs = join(dir, name)
-    if (name === 'node_modules' || name === 'data') continue
-    if (existsSync(abs) && !name.endsWith('.js')) continue
-    if (name.endsWith('.js')) out.push([join(rel, name), readFileSync(abs, 'utf8')])
+  const walk = (dir, rel) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const next = rel ? `${rel}/${entry.name}` : entry.name
+      if (entry.isDirectory()) {
+        walk(join(dir, entry.name), next)
+        continue
+      }
+      if (!entry.name.endsWith('.js')) continue
+      out.push([next, stripComments(read(join(dir, entry.name)))])
+    }
   }
+  walk(CHANNELS, '')
   return out
 }
 
-const CHANNEL_DIR = join(PACK, 'channels')
-const channelJs = () => {
-  const out = []
-  for (const channel of readdirSync(CHANNEL_DIR, { withFileTypes: true })) {
-    if (!channel.isDirectory()) continue
-    for (const [rel, src] of packJs(join('channels', channel.name))) out.push([rel, src])
-  }
-  return out
+// ── (1) no adapter owns a level ─────────────────────────────────────────────
+
+{
+  const offenders = adapterSources()
+    .filter(([, src]) => /replyProgress/.test(src))
+    .map(([rel]) => rel)
+  ok(offenders.length === 0, 'no adapter reads a per-bot replyProgress in code', offenders.join(', '))
+  // The three levels are still recognized; the field they came from is not.
+  const levels = adapterSources().filter(([, src]) => /'off'\s*\|\|\s*level === 'chat'|'verbose'/.test(src))
+  ok(levels.length > 0, 'the level vocabulary (off / chat / verbose) still exists')
 }
 
-// ── (a) the store owns the default ──────────────────────────────────────────
+// ── (2) the host Bot record cannot store one ────────────────────────────────
 
-check('agents.js declares off/chat/verbose with verbose as the fallback', () => {
-  const src = read('agents.js')
-  if (!/export const PROGRESS_LEVELS = \['off', 'chat', 'verbose'\]/.test(src)) throw new Error('PROGRESS_LEVELS changed')
-  if (!/export const DEFAULT_PROGRESS = 'verbose'/.test(src)) throw new Error('DEFAULT_PROGRESS is not verbose')
-  if (!/PROGRESS_LEVELS\.includes\(str\(r\.replyProgress\)\) \? str\(r\.replyProgress\) : DEFAULT_PROGRESS/.test(squash(src))) {
-    throw new Error('normalizeAgent does not fall back to DEFAULT_PROGRESS')
-  }
-})
+{
+  const types = stripComments(read(join(HERE, 'bots', 'types.ts')))
+  ok(types !== '', 'bots/types.ts must exist')
+  ok(!/replyProgress/.test(types), 'the host Bot record must not carry replyProgress')
+  ok(/export interface BotRecord\b/.test(types), 'the Bot record is still declared here')
+  ok(/export interface UpdateBotInput\b/.test(types), 'the update input is the only patch surface')
+  // The store validates its patch keys; an unknown key must not sneak in.
+  const store = stripComments(read(join(HERE, 'bots', 'store.ts')))
+  ok(!/replyProgress/.test(store), 'bots/store.ts must not persist replyProgress')
+}
 
-// ── (b) canonical copy in the single UI ─────────────────────────────────────
+// ── (3) each adapter consumes the injected port ─────────────────────────────
 
-check('ui/client.js carries the four canonical strings + the hint (zh/en)', () => {
-  const src = read('ui/client.js')
-  const start = src.indexOf('const COPY = {')
-  const end = src.indexOf('const copy = (')
-  if (start < 0 || end < 0) throw new Error('COPY table not found')
-  const table = src.slice(start, end)
-  const zhStart = table.search(/\n\s+zh:\s*\{/)
-  const enStart = table.search(/\n\s+en:\s*\{/)
-  if (zhStart < 0 || enStart <= zhStart) throw new Error('COPY table has no zh/en halves')
-  const slices = { zh: table.slice(zhStart, enStart), en: table.slice(enStart) }
-  for (const lang of ['zh', 'en']) {
-    for (const [key, expected] of [
-      ['basic.progress', CANON[lang].label],
-      ['basic.progress.off', CANON[lang].off],
-      ['basic.progress.chat', CANON[lang].chat],
-      ['basic.progress.verbose', CANON[lang].verbose],
-    ]) {
-      const m = slices[lang].match(new RegExp(`'${esc(key)}'\\s*:\\s*'((?:[^'\\\\]|\\\\.)*)'`))
-      if (!m) throw new Error(`${lang}: copy key '${key}' not found`)
-      if (m[1] !== expected) throw new Error(`${lang} ${key}: '${m[1]}' !== '${expected}'`)
+{
+  const missing = []
+  for (const id of CHANNEL_IDS) {
+    const dir = join(CHANNELS, id)
+    if (!existsSync(dir)) {
+      missing.push(`${id} (missing)`)
+      continue
     }
+    const sources = readdirSync(dir)
+      .filter((name) => name.endsWith('.js'))
+      .map((name) => stripComments(read(join(dir, name))))
+    if (!sources.some((src) => /progressLevelFor/.test(src))) missing.push(id)
   }
-  const zhHint = slices.zh.match(/'basic\.progressHint'\s*:\s*'((?:[^'\\]|\\.)*)'/)
-  const enHint = slices.en.match(/'basic\.progressHint'\s*:\s*'((?:[^'\\]|\\.)*)'/)
-  if (!zhHint || zhHint[1] !== HINT_ZH) throw new Error(`zh hint drift → '${zhHint && zhHint[1]}'`)
-  if (!enHint || enHint[1] !== HINT_EN) throw new Error(`en hint drift → '${enHint && enHint[1]}'`)
-})
+  ok(missing.length === 0, 'every adapter takes its level from deps.progressLevelFor', missing.join(', '))
+}
 
-// ── (c) every fallback is verbose; no per-channel copy survives ─────────────
+// ── (4) the port is a constant with one implementation ──────────────────────
 
-check('backend + UI fallbacks are verbose', () => {
-  const registry = squash(read('channels/registry.js'))
-  if (!registry.includes("progressLevelFor: (agent) => (agent && str(agent.replyProgress)) || 'verbose'")) {
-    throw new Error('channels/registry.js progressLevelFor fallback is not verbose')
-  }
-  const ui = squash(read('ui/client.js'))
-  if (!ui.includes("replyProgress: agent.replyProgress || 'verbose'")) throw new Error('the UI seed fallback is not verbose')
-  // v6: the control is an antd Select ({ value } per option), not a Radio.Group.
-  for (const level of ['off', 'chat', 'verbose']) {
-    if (!new RegExp(`Select\\.Option, \\{ value: '${level}' \\}`).test(ui)) {
-      throw new Error(`the UI no longer offers the '${level}' level`)
-    }
-  }
-  if (!/Select,\s*\{ value: form\.replyProgress/.test(ui)) throw new Error('the progress control is not bound to the agent value')
-})
+{
+  const reg = stripComments(read(join(CHANNELS, 'registry.js')))
+  ok(/progressLevelFor:\s*\(\)\s*=>\s*'verbose'/.test(reg), "registry.js declares progressLevelFor: () => 'verbose'")
+  // An adapter may forward the port to its own command module, but the DECISION
+  // must stay in one place: count every module that names a literal level.
+  const deciders = adapterSources()
+    .filter(([, src]) => /[=:]\s*'verbose'\s*$|\?\s*'verbose'\s*:\s*'chat'/.test(src))
+    .map(([rel]) => rel)
+  ok(deciders.length === 0, 'no adapter may decide a level (only pass deps.progressLevelFor through)', deciders.join(', '))
+  // The manager never overrides the deps' answer.
+  const manager = stripComments(read(join(CHANNELS, 'manager.ts')))
+  ok(!/progressLevelFor/.test(manager), 'the manager must not shadow the port')
+}
 
-check('no 过程消息 setting survives inside the channel adapters', () => {
-  // Reading the AGENT's level in hooks (`hookCtx.agent.replyProgress`) is the
-  // contract; anything else (a channel config/status field) is a per-channel
-  // setting that must not come back.
-  const offenders = []
-  for (const [file, src] of channelJs()) {
-    const withoutHookReads = src
-      .split('\n')
-      .filter((line) => !/hookCtx/.test(line) && !line.trim().startsWith('//'))
-      .join('\n')
-    if (/replyProgress/.test(withoutHookReads)) offenders.push(file)
-  }
-  if (offenders.length > 0) throw new Error(`per-channel replyProgress survives in: ${offenders.join(', ')}`)
-  const stale = ["replyProgress: 'chat'", "replyProgress) || 'chat'", "? 'verbose' : 'chat'", ": 'verbose' : 'chat'"]
-  for (const [file, src] of [...packJs(), ...channelJs()]) {
-    const squashed = squash(src)
-    for (const needle of stale) if (squashed.includes(needle)) throw new Error(`${file}: stale 'chat' fallback (${needle})`)
-  }
-})
+// ── (5) the level is worded once per surface ────────────────────────────────
 
-// ── (d) the old per-pack options are gone ───────────────────────────────────
+{
+  const labelDefs = adapterSources().filter(([, src]) => /function progressLabel/.test(src)).map(([rel]) => rel)
+  ok(labelDefs.length > 0, 'progressLabel must exist somewhere (the level is user-visible copy)')
+  // Each channel words its own line; none may re-derive the LEVEL from the words.
+  const reverse = adapterSources()
+    .filter(([, src]) => /'verbose'\s*\.includes\(|indexOf\([^)]*verbose/.test(src))
+    .map(([rel]) => rel)
+  ok(reverse.length === 0, 'no copy may be parsed back into a level', reverse.join(', '))
+}
 
-check('the five old channel packs are gone', () => {
-  for (const slug of ['wechat-channel', 'telegram-channel', 'qq-channel', 'feishu-channel', 'signal-channel']) {
-    if (existsSync(join(PACKS_DIR, slug))) throw new Error(`${slug} still exists`)
-  }
-})
-
-console.log(`\nchannelProgressCopy: ${failed === 0 ? 'all passed' : `${failed} failed`}`)
-process.exit(failed === 0 ? 0 : 1)
+console.log(`\nchannelProgressCopy: ${pass} passed, ${fail} failed`)
+if (fail > 0) {
+  console.error('failed checks:')
+  for (const name of failures) console.error(`  - ${name}`)
+}
+process.exit(fail === 0 ? 0 : 1)

@@ -11,8 +11,8 @@
  * `PluginsPanel` built the search haystack from the RAW manifest row
  * (`p.name`, `p.nameEn`, descriptions) while the row itself renders
  * `hydratePluginCopy(row, locale)` → `pickLocalizedText`. `<pack>/locales.json`
- * substitutes `nav.title`, so with UI=es the Agents row reads **Agentes**:
- * typing `Agentes` returned 0 rows, `Agents` returned 2, and junk returned 0.
+ * substitutes `nav.title`, so with UI=es the Agents row reads **Automatización**:
+ * typing `Automatización` returned 0 rows, `Agents` returned 2, and junk returned 0.
  * A user cannot find the row they are looking at.
  *
  * What is pinned here, against the REAL production chain
@@ -20,7 +20,7 @@
  * localizedText.pickLocalizedText → pluginSearch.pluginShownSearchFields →
  * skills/listQuery.filterByQuery):
  *
- *   (a) UI=es: `Agentes` keeps the Agents row visible (the bug);
+ *   (a) UI=es: `Automatización` keeps the Agents row visible (the bug);
  *   (b) UI=es: `Agents` still finds it (bilingual search is a feature);
  *   (c) junk yields 0 rows;
  *   (d) no regression for en/zh/ja/zh-hant, and every displayed row is findable
@@ -93,10 +93,10 @@ for (const slug of readdirSync(PACKS).sort()) {
 
 check(rows.length > 40, `fixture: read ${rows.length} shipped plugin manifests from resources/plugins`)
 
-const agentsRow = rows.find((r) => r.slug === 'agents')
-check(!!agentsRow, 'fixture: the agents pack is among them')
-check(tables.agents?.es?.['nav.title'] === 'Agentes', 'fixture: agents es table carries nav.title = Agentes')
-check(agentsRow.nameEn === 'Agents', 'fixture: the agents manifest English name is Agents')
+const autoRow = rows.find((r) => r.slug === 'automation')
+check(!!autoRow, 'fixture: the automation pack is among them')
+check(tables.automation?.es?.['nav.label'] === 'Automatización', 'fixture: automation es table carries nav.label = Automatización')
+check(autoRow.nameEn === 'Automation', 'fixture: the automation manifest English name is Automation')
 
 // ── the production haystack ──
 // Mirrors PluginsPanel: the raw bilingual pair (the pre-existing, kept-on-purpose
@@ -120,28 +120,27 @@ const shownName = (row, locale) => {
 setPluginLocaleTables(tables)
 try {
   // ── (a) UI=es: the name the row displays finds the row ──
-  eq(shownName(agentsRow, 'es'), 'Agentes', '(a) control: the es row really renders "Agentes"')
-  const esAgentes = slugs('es', 'Agentes')
-  eq(esAgentes.length, 1, '(a) es + "Agentes" -> exactly the Agents row (was 0 before the fix)')
-  eq(esAgentes[0], 'agents', '(a) and that row is the Agents plugin')
+  eq(shownName(autoRow, 'es'), 'Automatización', '(a) control: the es row really renders "Automatización"')
+  const esAuto = slugs('es', 'Automatización')
+  eq(esAuto.length, 1, '(a) es + "Automatización" -> exactly the automation row (was 0 before the fix)')
+  eq(esAuto[0], 'automation', '(a) and that row is the automation plugin')
   // The exact broken behaviour, pinned by name: the OLD raw-row haystack misses it.
   const rawFields = (row) => [row.name, row.nameEn ?? '', row.description ?? '', row.descriptionEn ?? '']
   eq(
-    filterByQuery(rows, 'Agentes', rawFields).length,
+    filterByQuery(rows, 'Automatización', rawFields).length,
     0,
-    '(a) regression guard: the old raw-only haystack returns 0 for "Agentes" (the B1 bug)',
+    '(a) regression guard: the old raw-only haystack returns 0 for "Automatización" (the B1 bug)',
   )
   // Lowercase / partial typing is part of the same contract.
-  eq(slugs('es', 'agente').length, 1, '(a) es + lowercase "agente" finds the row too')
-  eq(slugs('es', 'AGENTES').length, 1, '(a) es + "AGENTES" (case-insensitive) finds the row too')
+  eq(slugs('es', 'automatizaci').length, 1, '(a) es + a lowercase prefix finds the row too')
+  eq(slugs('es', 'AUTOMATIZACIÓN').length, 1, '(a) es + "AUTOMATIZACIÓN" (case-insensitive) finds the row too')
   // The localized description is searchable as well ("Crea un agente local…").
-  eq(slugs('es', 'crea un agente').join(','), 'agents', '(a) es + a word from the shown description finds it')
+  eq(slugs('es', 'ejecuta objetivos').join(','), 'automation', '(a) es + a word from the shown description finds it')
 
   // ── (b) bilingual search is a feature, not the bug ──
-  const esAgents = slugs('es', 'Agents')
-  eq(esAgents.length, 2, '(b) es + "Agents" still returns 2 rows (unchanged)')
-  eq(esAgents.join(','), 'agents,subagent', '(b) ...and they are still agents + subagent')
-  eq(slugs('es', '养龙虾').join(','), 'agents', '(b) es + the raw zh name still finds it (bilingual kept)')
+  const esAutoEn = slugs('es', 'Automation')
+  check(esAutoEn.includes('automation'), '(b) es + the raw English name still finds it (bilingual kept)')
+  check(slugs('es', autoRow.name).includes('automation'), '(b) es + the raw zh name still finds it (bilingual kept)')
 
   // ── (c) junk yields 0 ──
   eq(slugs('es', 'zzz-no-such-plugin').length, 0, '(c) es + junk -> 0 rows')
@@ -172,17 +171,17 @@ try {
     eq(lost.length, 0, `(d) ${locale}: every previously-findable string still finds its row (lost: ${lost.length})`)
   }
   // en specifically: the pre-fix result for "Agents" is byte-identical.
-  eq(slugs('en', 'Agents').join(','), 'agents,subagent', '(d) en + "Agents" is unchanged (2 rows)')
-  eq(slugs('en', 'Agentes').length, 0, '(d) en + "Agentes" stays 0 (no es string leaks into the en UI)')
+  check(slugs('en', 'Automation').includes('automation'), '(d) en + the English name is unchanged')
+  eq(slugs('en', 'Automatización').length, 0, '(d) en + "Automatización" stays 0 (no es string leaks into the en UI)')
   // zh keeps its manifest pair: nothing localized is invented for zh.
-  eq(slugs('zh', '养龙虾').join(','), 'agents', '(d) zh + 养龙虾 still finds the Agents row')
+  check(slugs('zh', autoRow.name).includes('automation'), '(d) zh + the manifest name still finds the row')
 
   // ── (e) the helper is locale-honest: undeclared locale adds nothing ──
   eq(
-    pluginShownSearchFields(agentsRow, 'de').join('|'),
-    pickLocalizedText('de', agentsRow.name, agentsRow.nameEn) +
+    pluginShownSearchFields(autoRow, 'de').join('|'),
+    pickLocalizedText('de', autoRow.name, autoRow.nameEn) +
       '|' +
-      pickLocalizedText('de', agentsRow.description, agentsRow.descriptionEn),
+      pickLocalizedText('de', autoRow.description, autoRow.descriptionEn),
     '(e) an undeclared locale yields exactly the old pickLocalizedText pair',
   )
   eq(pluginShownSearchFields(null, 'es').length, 0, '(e) a null row contributes no fields')

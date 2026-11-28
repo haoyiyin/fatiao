@@ -1,0 +1,903 @@
+#!/usr/bin/env node
+// hostChannels.selfcheck — the #251 merge of the `agents` pack into the host.
+//
+// Run: node --import tsx apps/desktop/src/main/bots/channels/hostChannels.selfcheck.mjs
+//      (tsx because the gateway itself is TypeScript; the adapters it drives are
+//       the plain-JS ports of the retired pack)
+//
+// WHY THIS FILE EXISTS
+//   The `agents` pack owned five channel adapters, its own bot registry, its own
+//   bindings + channel credentials and its own skill resolution. #251 deleted the
+//   pack and made a desktop bot and a channel account ONE entity. Four things can
+//   go silently wrong afterwards and none of them shows up in a typecheck:
+//
+//     1. the pack comes back / is discovered twice, so two gateways poll the same
+//        Telegram account and every message is answered twice;
+//     2. a channel reply stops carrying the host `botId`, so the run lands in the
+//        wrong bot's memory (or in the default bot's);
+//     3. deleting a bot stops its pollers but LEAVES THE CHANNEL TOKEN on disk;
+//     4. the legacy-pack adoption destroys or forgets user data — a bot with no
+//        skills, a memory store nobody copied, or a second run re-overwriting a
+//        bot the user has already renamed.
+//
+// NEGATIVE CONTROLS (mutation). Two of them run IN THIS FILE, automatically: the
+// mutant is a real copy of the adapter tree in a temp dir and the SAME predicate
+// must flip to false.
+//   M1  bindings.js `bind()` keeps `x.botId !== b.botId`          → B3 RED
+//   M2  channelset.js `purgeAccountCredentials()` returns early    → B4/B5 RED
+// And two more are run by the parent from a copy (documented, not auto-forked):
+//   M3  manager.ts passes no `botId` to the port                   → C1/C2 RED
+//   M4  migrateLegacyAgents.ts overwrites an existing host bot      → D4 RED
+//
+// Everything here is offline: temp data roots, no host app, no network. Each
+// adapter starts with an EMPTY account list, so no transport is opened.
+
+import assert from 'node:assert/strict'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const DESKTOP = resolve(HERE, '..', '..', '..', '..')
+const REPO = resolve(DESKTOP, '..', '..')
+const PACKS_DIR = join(DESKTOP, 'resources', 'plugins')
+
+const CHANNEL_IDS = ['feishu', 'qq', 'signal', 'telegram', 'wechat']
+
+let pass = 0
+let fail = 0
+const failures = []
+async function check(name, fn) {
+  try {
+    await fn()
+    pass += 1
+    console.log(`ok - ${name}`)
+  } catch (error) {
+    fail += 1
+    failures.push(name)
+    console.error(`FAIL - ${name}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+const roots = []
+function mkroot(tag = 'fatiao-chan-') {
+  const dir = mkdtempSync(join(tmpdir(), tag))
+  roots.push(dir)
+  return dir
+}
+function cleanup() {
+  for (const dir of roots) {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch {
+      /* best-effort */
+    }
+  }
+}
+
+const readText = (file) => {
+  try {
+    return readFileSync(file, 'utf8')
+  } catch {
+    return ''
+  }
+}
+const writeJson = (file, value) => {
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify(value, null, 2), 'utf8')
+}
+const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
+
+/** The registry modules are plain JS (see manager.ts). */
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const manager = await import(pathToFileURL(join(HERE, 'manager.ts')).href)
+const migration = await import(pathToFileURL(join(HERE, '..', 'migrateLegacyAgents.ts')).href)
+const botStore = await import(pathToFileURL(join(HERE, '..', 'store.ts')).href)
+const lifecycle = await import(pathToFileURL(join(HERE, '..', 'lifecycle.ts')).href)
+const botHooks = await import(pathToFileURL(join(HERE, '..', 'hooks.ts')).href)
+const registry = await import(pathToFileURL(join(HERE, 'registry.js')).href)
+const bindingsMod = await import(pathToFileURL(join(HERE, 'bindings.js')).href)
+const channelsetMod = await import(pathToFileURL(join(HERE, 'channelset.js')).href)
+
+/** A data root with the gateway OFF (no adapter ever polls → no network). */
+function mkDataRoot() {
+  const root = mkroot()
+  mkdirSync(join(root, 'bots'), { recursive: true })
+  return root
+}
+
+/** Ports that record what the host was asked to do. */
+function mkPorts() {
+  const calls = { runAgent: [], ensureSession: [], titles: [], cancelled: [] }
+  return {
+    calls,
+    ports: {
+      runAgent: async (args) => {
+        calls.runAgent.push(args)
+        return { ok: true, value: args }
+      },
+      cancelAgent: (sessionId) => {
+        calls.cancelled.push(sessionId)
+        return { ok: true }
+      },
+      ensureSession: (args) => {
+        calls.ensureSession.push(args)
+        return { sessionId: args.sessionId, absolutePath: '/tmp/x', relativeDir: 'x' }
+      },
+      setSessionTitle: (args) => {
+        calls.titles.push(args)
+        return { ok: true }
+      },
+    },
+  }
+}
+
+async function boot(root, extra = {}) {
+  const { calls, ports } = mkPorts()
+  await manager.initChannelManager({
+    dataRoot: root,
+    channelsDir: HERE,
+    ports,
+    log: () => {},
+    warn: () => {},
+    ...extra,
+  })
+  // Gateway OFF: the adapters must never open a transport in a selfcheck. Every
+  // assertion below is about state on disk, which does not need a live poller.
+  await manager.setGatewayEnabled(false)
+  return { calls, ports }
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// A. the pack is gone, the adapters are host code, discovery is exactly five
+// ════════════════════════════════════════════════════════════════════════════
+
+await check('A1 the `agents` pack directory no longer exists on disk', () => {
+  assert.equal(existsSync(join(PACKS_DIR, 'agents')), false, 'resources/plugins/agents still exists')
+})
+
+await check('A2 seedPlugins RETIRES `agents` (tombstone + park, never delete)', () => {
+  const src = readText(join(DESKTOP, 'src', 'main', 'seedPlugins.ts'))
+  const m = /RETIRED_BUNDLED_SLUGS[^=]*=\s*new Set\(\[([^\]]*)\]\)/.exec(src)
+  assert.ok(m, 'RETIRED_BUNDLED_SLUGS not found')
+  assert.ok(/'agents'/.test(m[1]), `"agents" is not retired (got ${m[1]})`)
+  assert.ok(/'models'/.test(m[1]), 'the earlier retirement must stay')
+  // The park step must keep the data: migration reads that dir afterwards.
+  assert.ok(/renameSync\(dir, uniqueAsidePathWithSuffix\(dir, '\.retired'\)\)/.test(src), 'retire must PARK, not remove')
+})
+
+await check('A3 the workshop catalog has no `agents` item (nothing to auto-subscribe)', () => {
+  const cat = JSON.parse(readText(join(DESKTOP, 'resources', 'workshop', 'catalog.json')))
+  assert.equal('agents' in cat.plugins, false, 'catalog still ships plugins.agents')
+})
+
+await check('A4 all five adapters live under src/main/bots/channels/<id>/index.js', () => {
+  for (const id of CHANNEL_IDS) {
+    assert.ok(existsSync(join(HERE, id, 'index.js')), `${id}: missing index.js`)
+    const mod = readText(join(HERE, id, 'index.js'))
+    assert.match(mod, /^export const id = /m, `${id}: module id not declared`)
+    assert.ok(/createRuntime/.test(mod), `${id}: createRuntime missing`)
+  }
+  assert.ok(existsSync(join(HERE, 'CONTRACT.md')), 'CONTRACT.md must move with the adapters')
+  assert.ok(existsSync(join(HERE, 'registry.js')), 'registry.js must move with the adapters')
+})
+
+await check('A5 registry discovery finds exactly the five adapters, id === directory', async () => {
+  const modules = await registry.discoverChannels(HERE, { log: () => {} })
+  assert.deepEqual([...modules.keys()].sort(), CHANNEL_IDS, `discovered ${[...modules.keys()].join(', ')}`)
+  for (const [id, mod] of modules) {
+    assert.equal(mod.id, id, `${id}: module id must equal the directory`)
+    assert.equal(typeof mod.createRuntime, 'function', `${id}: createRuntime missing`)
+    assert.ok(mod.label && typeof mod.label.zh === 'string', `${id}: label missing`)
+  }
+})
+
+await check('A6 the manager owns one runtime per discovered channel and the catalog lists them', async () => {
+  const root = mkDataRoot()
+  await boot(root)
+  assert.deepEqual(manager.channelRuntimeIds(), CHANNEL_IDS, `runtimes: ${manager.channelRuntimeIds().join(', ')}`)
+  assert.deepEqual(
+    manager.listChannelCatalog().map((row) => row.channel),
+    CHANNEL_IDS,
+    'catalog must be the discovered set',
+  )
+  await manager.shutdownChannelManager()
+})
+
+await check('A6b no channels/ tree on disk (the packaged shape) still yields five runtimes', async () => {
+  // A packaged build is ONE rollup file: `channelsDir` resolves to '' and the
+  // static imports are the only source of adapters. Zero runtimes here means the
+  // app ships five channels that never answer.
+  const root = mkDataRoot()
+  await boot(root, { channelsDir: '' })
+  assert.deepEqual(manager.channelRuntimeIds(), CHANNEL_IDS, `static fallback runtimes: ${manager.channelRuntimeIds().join(', ')}`)
+  assert.deepEqual(
+    manager.listChannelCatalog().map((row) => row.channel),
+    CHANNEL_IDS,
+    'the catalog must fall back to the static modules too',
+  )
+  await manager.shutdownChannelManager()
+})
+
+await check('A7 exactly one qr.js + one filekey.js at the channels root; pairers import ../qr.js', () => {
+  const found = []
+  const walk = (dir, rel) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'data') continue
+      const abs = join(dir, entry.name)
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name
+      if (entry.isDirectory()) walk(abs, relPath)
+      else if (entry.name === 'qr.js' || entry.name === 'filekey.js') found.push(relPath)
+    }
+  }
+  walk(HERE, '')
+  assert.deepEqual(found.sort(), ['filekey.js', 'qr.js'], `copies: ${found.join(', ')}`)
+  // Ported from channelUiConsistency.selfcheck (its subject, the pack UI, is gone).
+  for (const channel of ['qq', 'feishu', 'signal', 'wechat']) {
+    const dir = join(HERE, channel)
+    const consumers = readdirSync(dir)
+      .filter((name) => name.endsWith('.js'))
+      .map((name) => readFileSync(join(dir, name), 'utf8'))
+    assert.ok(
+      consumers.some((src) => /import\s*\{[^}]*qrMatrixText[^}]*\}\s*from\s*'\.\.\/qr\.js'/.test(src)),
+      `${channel}: no module imports qrMatrixText from ../qr.js`,
+    )
+  }
+})
+
+await check('A8 no adapter carries a data: URL QR name on a wire path (ported)', () => {
+  const offenders = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const abs = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(abs)
+        continue
+      }
+      if (!entry.name.endsWith('.js')) continue
+      const src = readFileSync(abs, 'utf8')
+      const rel = abs.slice(HERE.length + 1)
+      if (/qrDataUrl|qrcodeDataUrl|qrSvgDataUrl/.test(src)) offenders.push(`${rel} (legacy data-URL QR name)`)
+      for (const line of src.split('\n')) {
+        if (!/data:image/.test(line)) continue
+        const trimmed = line.trim()
+        const isComment = trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')
+        if (!isComment) offenders.push(`${rel} (data: URL in code)`)
+      }
+    }
+  }
+  walk(HERE)
+  assert.deepEqual(offenders, [], offenders.join('\n    '))
+})
+
+// Ported from channelProgressCopy.selfcheck (its subject, the pack's own config
+// page, is gone). What survived is the invariant: the reply level has exactly ONE
+// authority — the host port `progressLevelFor` — so no adapter may define a level
+// of its own or read a per-bot `replyProgress` field in code (comments exempt).
+await check('A9 the reply level has one authority: deps.progressLevelFor, no adapter-owned level (ported)', () => {
+  const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  const offenders = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const abs = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(abs)
+        continue
+      }
+      if (!entry.name.endsWith('.js')) continue
+      const rel = abs.slice(HERE.length + 1)
+      const src = stripComments(readFileSync(abs, 'utf8'))
+      if (/replyProgress/.test(src)) offenders.push(`${rel}: reads a per-bot replyProgress`)
+    }
+  }
+  walk(HERE)
+  assert.deepEqual(offenders, [], offenders.join('\n    '))
+  // Every adapter that prints a level takes it from the injected port.
+  for (const channel of CHANNEL_IDS) {
+    const files = readdirSync(join(HERE, channel)).filter((name) => name.endsWith('.js'))
+    const sources = files.map((name) => stripComments(readFileSync(join(HERE, channel, name), 'utf8')))
+    assert.ok(
+      sources.some((src) => /deps\.progressLevelFor|progressLevelFor\(/.test(src)),
+      `${channel}: no module consumes the host progressLevelFor port`,
+    )
+  }
+  // The host side: one place decides, and it is a constant.
+  const reg = readText(join(HERE, 'registry.js'))
+  assert.ok(/progressLevelFor:\s*\(\)\s*=>\s*'verbose'/.test(reg), 'registry must own the single reply style')
+})
+
+await check('A10 the QR encoder still produces a scannable matrix (replaces the deleted QrView check)', async () => {
+  const { qrMatrix, qrMatrixText } = await import(pathToFileURL(join(HERE, 'qr.js')).href)
+  for (const text of ['https://open.feishu.cn/x', 'https://t.me/bot?start=abc', 'fatiao']) {
+    const matrix = qrMatrix(text)
+    assert.ok(Array.isArray(matrix) && matrix.length >= 21, `qrMatrix(${text}) too small: ${matrix.length}`)
+    assert.equal(matrix.length % 4, 1, 'QR size must be 4n+1')
+    for (const row of matrix) assert.equal(row.length, matrix.length, 'matrix must be square')
+    // The three finder patterns are the anchor a scanner looks for first.
+    for (const [oy, ox] of [[0, 0], [0, matrix.length - 7], [matrix.length - 7, 0]]) {
+      for (let y = 0; y < 7; y++) {
+        for (let x = 0; x < 7; x++) {
+          const dark = y === 0 || y === 6 || x === 0 || x === 6 || (y >= 2 && y <= 4 && x >= 2 && x <= 4)
+          assert.equal(Boolean(matrix[oy + y][ox + x]), dark, `finder pattern broken near ${oy},${ox} (+${y},+${x})`)
+        }
+      }
+    }
+    const art = qrMatrixText(text)
+    assert.equal(art.size, matrix.length, 'qrMatrixText size must match the matrix')
+    assert.equal(art.rows.length, matrix.length, 'qrMatrixText must render every row')
+  }
+})
+
+// ════════════════════════════════════════════════════════════════════════════
+// B. bind / transfer-on-rebind / unbind / delete purge
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Writes an account record + a credential dir, the way a pairing flow leaves it. */
+function seedAccount(root, channel, accountId, secret = 'SECRET-TOKEN-VALUE') {
+  const channelsRoot = join(root, 'bots', 'channels')
+  writeJson(join(channelsRoot, channel, 'bots.json'), {
+    version: 1,
+    nextNum: 1,
+    bots: [{ id: accountId, label: 'seeded', enabled: false, createdAt: Date.now() }],
+  })
+  const credDir = join(channelsRoot, channel, 'accounts', accountId)
+  mkdirSync(credDir, { recursive: true })
+  writeFileSync(join(credDir, 'config.json'), JSON.stringify({ token: secret }), 'utf8')
+  return credDir
+}
+
+/**
+ * THE TRANSFER PREDICATE. One account, two bots: the last bind owns it and the
+ * previous bot loses it (never two owners, never zero).
+ *
+ * Takes the bindings module as an argument so the mutation fork below can run the
+ * SAME predicate against a broken copy.
+ */
+function assertTransfer(module, channelsRoot) {
+  module.writeBindings(channelsRoot, [])
+  module.bind(channelsRoot, { botId: 'bot-a', channel: 'telegram', accountId: 'acc1' })
+  module.bind(channelsRoot, { botId: 'bot-b', channel: 'telegram', accountId: 'acc1' })
+  const rows = module.readBindings(channelsRoot)
+  assert.equal(rows.length, 1, `one account must have exactly one owner (got ${rows.length}: ${JSON.stringify(rows)})`)
+  assert.equal(rows[0].botId, 'bot-b', 'the last bind must own the account')
+  assert.equal(module.bindingForBot(channelsRoot, 'bot-a'), null, 'the previous bot must lose the account')
+  assert.equal(module.bindingForAccount(channelsRoot, 'telegram', 'acc1').botId, 'bot-b', 'account lookup must agree')
+  // One bot, one account. THIS is what the guard enforces, so it is what the
+  // mutant must trip first.
+  module.bind(channelsRoot, { botId: 'bot-b', channel: 'wechat', accountId: 'acc2' })
+  const after = module.readBindings(channelsRoot)
+  assert.equal(after.filter((row) => row.botId === 'bot-b').length, 1, 'a bot may own only one account')
+  assert.equal(after.find((row) => row.botId === 'bot-b').channel, 'wechat', 'rebinding replaces the channel')
+  // Fail-closed: an unsafe id never becomes a path segment.
+  assert.throws(() => module.bind(channelsRoot, { botId: '../x', channel: 'telegram', accountId: 'a' }), /不合法/)
+  assert.throws(() => module.bind(channelsRoot, { botId: 'ok', channel: 'telegram', accountId: '../x' }), /不合法/)
+}
+
+/**
+ * THE PURGE PREDICATE. Deleting a bot must destroy the credentials stored for it.
+ * Takes the channelset module so the mutant can be run through the same steps.
+ */
+async function assertPurge(module, root) {
+  const channelsRoot = join(root, 'bots', 'channels')
+  const credDir = seedAccount(root, 'telegram', 'acc1')
+  const credFile = join(credDir, 'config.json')
+  assert.ok(existsSync(credFile), 'fixture: credential file must exist before the purge')
+  // One bot owns it.
+  bindingsMod.writeBindings(channelsRoot, [])
+  bindingsMod.bind(channelsRoot, { botId: 'bot-z', channel: 'telegram', accountId: 'acc1' })
+  const torn = await module.disconnectBotChannels({
+    channelsRoot,
+    botId: 'bot-z',
+    infoFor: () => ({ channel: 'telegram', caps: { multiAccount: true }, label: 'Telegram' }),
+    runtimeFor: () => null,
+    warn: () => {},
+  })
+  assert.deepEqual(torn, ['telegram'], `teardown must report the channel (got ${JSON.stringify(torn)})`)
+  assert.equal(existsSync(credFile), false, 'the deleted bot kept its channel credential on disk')
+  assert.equal(existsSync(credDir), false, 'the account dir survived the purge')
+  assert.deepEqual(readJson(join(channelsRoot, 'telegram', 'bots.json')).bots, [], 'the account row survived')
+  assert.deepEqual(bindingsMod.readBindings(channelsRoot), [], 'the binding survived')
+  // An account another bot owns is NOT touched (transfer-on-rebind semantics).
+  const otherDir = seedAccount(root, 'telegram', 'acc9')
+  bindingsMod.bind(channelsRoot, { botId: 'bot-other', channel: 'telegram', accountId: 'acc9' })
+  await module.disconnectBotChannels({
+    channelsRoot,
+    botId: 'bot-z',
+    infoFor: () => ({ channel: 'telegram', caps: { multiAccount: true }, label: 'Telegram' }),
+    runtimeFor: () => null,
+    warn: () => {},
+  })
+  assert.ok(existsSync(join(otherDir, 'config.json')), "another bot's credential must survive")
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+await check('B1 bindBotChannel binds a host bot to a channel account (no secret in the reply)', async () => {
+  const root = mkDataRoot()
+  await boot(root)
+  seedAccount(root, 'telegram', 'acc1')
+  const bot = botStore.createBot(root, { name: '小明' })
+  const bound = await manager.bindBotChannel({ botId: bot.id, channel: 'telegram', accountId: 'acc1' })
+  assert.equal(bound.botId, bot.id)
+  assert.equal(bound.channel, 'telegram')
+  assert.equal(bound.accountId, 'acc1')
+  assert.deepEqual(bound, { botId: bot.id, channel: 'telegram', accountId: 'acc1' })
+  const view = manager.channelStatusForBot(bot.id)
+  assert.equal(view.bound, true)
+  assert.equal(view.channel, 'telegram')
+  assert.equal(JSON.stringify(view).includes('SECRET-TOKEN-VALUE'), false, 'status leaked the token')
+  await manager.shutdownChannelManager()
+})
+
+await check('B2 the bindings invariant: one account, one bot; one bot, one account (M1 target)', () => {
+  assertTransfer(bindingsMod, join(mkroot(), 'channels'))
+})
+
+await check('B3 unbind drops the binding, the account row and the credentials', async () => {
+  const root = mkDataRoot()
+  await boot(root)
+  const credDir = seedAccount(root, 'telegram', 'acc1')
+  assert.ok(existsSync(join(credDir, 'config.json')), 'fixture: credential must exist')
+  const bot = botStore.createBot(root, { name: '小红' })
+  await manager.bindBotChannel({ botId: bot.id, channel: 'telegram', accountId: 'acc1' })
+  const cleared = await manager.unbindBotChannel(bot.id)
+  assert.deepEqual(cleared, { botId: bot.id, channel: 'telegram', accountId: 'acc1' })
+  assert.equal(manager.channelBindingForBot(bot.id), null, 'the binding must be gone')
+  assert.equal(existsSync(credDir), false, 'unbind must purge the credentials')
+  assert.deepEqual(manager.channelAccountIds('telegram'), [], 'the account row must be gone')
+  await manager.shutdownChannelManager()
+})
+
+await check('B4 disconnectBotChannels purges credentials of a deleted bot only (M2 target)', async () => {
+  await assertPurge(channelsetMod, mkDataRoot())
+})
+
+await check('B5 `deleteBot` runs the REAL cascade hook and loses no channel secret', async () => {
+  const root = mkDataRoot()
+  await boot(root)
+  const credDir = seedAccount(root, 'telegram', 'acc1')
+  const bot = botStore.createBot(root, { name: '小刚' })
+  await manager.bindBotChannel({ botId: bot.id, channel: 'telegram', accountId: 'acc1' })
+  assert.ok(existsSync(join(credDir, 'config.json')), 'fixture: credential must exist')
+
+  // The same hook `bots/ipc.ts#wireDefaultHostHooks` installs, through `bots/hooks.ts`.
+  const steps = []
+  lifecycle.setDeleteBotStepRecorder((step) => steps.push(step))
+  const result = await lifecycle.deleteBot(root, bot.id, {
+    cancelRuns: () => {},
+    stopCronJobs: () => {},
+    disconnectChannels: (botId) => botHooks.disconnectChannels(botId),
+    deleteSessions: () => {},
+    cleanupSearchAndArtifacts: () => {},
+  })
+  lifecycle.setDeleteBotStepRecorder(null)
+  assert.equal(result.ok, true, `deleteBot failed: ${JSON.stringify(result)}`)
+  assert.ok(steps.includes('disconnect-channels'), `cascade steps: ${steps.join(',')}`)
+  assert.equal(existsSync(credDir), false, 'deleting a bot left its channel credentials on disk')
+  assert.equal(manager.channelBindingForBot(bot.id), null, 'the binding survived the deletion')
+  await manager.shutdownChannelManager()
+})
+
+await check('B6 the manager-less purge still drops a deleted bot’s channel state', async () => {
+  // No `initChannelManager`: the app crashed before boot, or the gateway is off.
+  await manager.shutdownChannelManager()
+  const root = mkDataRoot()
+  manager.registerChannelDataRoot(root)
+  const credDir = seedAccount(root, 'telegram', 'acc1')
+  bindingsMod.bind(join(root, 'bots', 'channels'), { botId: 'bot-late', channel: 'telegram', accountId: 'acc1' })
+  const torn = await manager.disconnectBotChannels('bot-late')
+  assert.deepEqual(torn, ['telegram'], `manager-less purge reported ${JSON.stringify(torn)}`)
+  assert.equal(existsSync(credDir), false, 'the manager-less purge kept the credential')
+  assert.deepEqual(bindingsMod.readBindings(join(root, 'bots', 'channels')), [], 'the binding survived')
+})
+
+// ════════════════════════════════════════════════════════════════════════════
+// C. inbound routing: an external message is a normal host run of THAT bot
+// ════════════════════════════════════════════════════════════════════════════
+
+await check('C1 an inbound channel message runs the host bot with `botId` (not the account id)', async () => {
+  const root = mkDataRoot()
+  const { calls } = await boot(root)
+  seedAccount(root, 'telegram', 'acc1')
+  const bot = botStore.createBot(root, { name: '路由' })
+  await manager.bindBotChannel({ botId: bot.id, channel: 'telegram', accountId: 'acc1' })
+  const deps = manager.channelDeps()
+
+  const agent = deps.resolveAgentForBot('telegram', 'acc1')
+  assert.ok(agent, 'a bound account must resolve to its host bot')
+  assert.equal(agent.id, bot.id)
+  assert.equal(agent.name, '路由')
+
+  const result = await deps.runAgent({
+    sessionId: 'main_' + bot.id,
+    goal: 'hello from telegram',
+    agent,
+    room: { channel: 'telegram', botId: 'acc1', peerKey: 'peer-1' },
+  })
+  assert.equal(result.ok, true)
+  assert.equal(calls.runAgent.length, 1, 'the port must be called exactly once')
+  const args = calls.runAgent[0]
+  assert.equal(args.botId, bot.id, `runAgent forwarded botId=${args.botId}, expected the host bot`)
+  assert.notEqual(args.botId, 'acc1', 'the run must NOT be attributed to the channel account')
+  assert.equal(args.sessionId, 'main_' + bot.id)
+  assert.equal(args.goal, 'hello from telegram')
+  // Per-bot skill resolution is the host's job now (`reuseFatiaoSkills` is gone):
+  // forwarding a skillPaths override would silently defeat it.
+  assert.equal('skillPaths' in args, false, 'the channel run must not override the skill set')
+  await manager.shutdownChannelManager()
+})
+
+await check('C2 an unbound account fails closed (no bot, no run)', async () => {
+  const root = mkDataRoot()
+  const { calls } = await boot(root)
+  seedAccount(root, 'telegram', 'acc-nobody')
+  const deps = manager.channelDeps()
+  assert.equal(deps.resolveAgentForBot('telegram', 'acc-nobody'), null, 'an unbound account must resolve to null')
+  assert.equal(deps.resolveAgentForBot('telegram', '../evil'), null, 'an unsafe account id must resolve to null')
+  // A deleted bot must not keep answering: the binding is the only authority.
+  const bot = botStore.createBot(root, { name: '删除中' })
+  await manager.bindBotChannel({ botId: bot.id, channel: 'telegram', accountId: 'acc-nobody' })
+  assert.ok(deps.resolveAgentForBot('telegram', 'acc-nobody'), 'the fixture bot must resolve while it exists')
+  botStore.removeBotRecord(root, bot.id)
+  assert.equal(deps.resolveAgentForBot('telegram', 'acc-nobody'), null, 'a removed bot must stop resolving')
+  assert.equal(calls.runAgent.length, 0, 'no run may be started for an unresolved bot')
+  await manager.shutdownChannelManager()
+})
+
+await check('C3 the session the channel creates belongs to the bot', async () => {
+  const root = mkDataRoot()
+  const { calls } = await boot(root)
+  seedAccount(root, 'telegram', 'acc1')
+  const bot = botStore.createBot(root, { name: '会话' })
+  await manager.bindBotChannel({ botId: bot.id, channel: 'telegram', accountId: 'acc1' })
+  const deps = manager.channelDeps()
+  const agent = deps.resolveAgentForBot('telegram', 'acc1')
+  const roomKey = deps.roomKeyFor(bot.id, 'telegram', 'acc1', 'peer-1')
+  const sessionId = deps.sessionIdFor(roomKey, 'telegram')
+  assert.match(sessionId, /^plugin_sess_bot_[0-9a-f]{16}$/, `unexpected session id: ${sessionId}`)
+  // Byte-compatible with the pack era (agentId|channel|botId|peerKey there,
+  // botId|channel|accountId|peerKey here): a migrated agent keeps its rooms.
+  assert.equal(roomKey, `${bot.id}|telegram|acc1|peer-1`)
+  await deps.ensureSession(sessionId, 'first message', { agent, channel: 'telegram', botId: 'acc1' })
+  assert.equal(calls.ensureSession.length, 1, 'ensureSession must be called')
+  assert.equal(calls.ensureSession[0].sessionId, sessionId)
+  assert.equal(calls.ensureSession[0].firstMessage, 'first message')
+  assert.equal(calls.ensureSession[0].botId, bot.id, 'the session must be created for the HOST bot')
+  await manager.shutdownChannelManager()
+})
+
+await check('C4 the renderer service surface is allowlisted and sanitized', async () => {
+  assert.equal(manager.isRendererChannelMethod('botsList'), true)
+  assert.equal(manager.isRendererChannelMethod('botsAdd'), true)
+  assert.equal(manager.isRendererChannelMethod('definitely-not-a-method'), false)
+  const root = mkDataRoot()
+  await boot(root)
+  seedAccount(root, 'telegram', 'acc1', 'SUPER-SECRET-TOKEN')
+  await assert.rejects(
+    () => manager.callChannelService('telegram', 'definitely-not-a-method', {}),
+    /允许列表/,
+    'a non-allowlisted method must be refused before it reaches the adapter',
+  )
+  // `sanitize` is the ONE place a reply loses its secrets: deny-by-key, recursive.
+  const dirty = {
+    label: 'ok',
+    token: 'x',
+    nested: { apiKey: 'y', accessToken: 'z', keep: 1 },
+    list: [{ secret: 's', id: 'acc1', webhook: 'w' }],
+  }
+  const clean = manager.sanitize(dirty)
+  assert.deepEqual(clean, { label: 'ok', nested: { keep: 1 }, list: [{ id: 'acc1' }] })
+  assert.equal(manager.isSecretKey('refreshToken'), true)
+  assert.equal(manager.isSecretKey('label'), false)
+  await manager.shutdownChannelManager()
+})
+
+// ════════════════════════════════════════════════════════════════════════════
+// D. legacy `agents` pack adoption
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Builds a legacy pack install the way the retired pack left it on disk. */
+function makeLegacy(root, { pluginsRoot = join(root, 'agent', 'plugins'), dirName = 'agents' } = {}) {
+  const pack = join(pluginsRoot, dirName)
+  const data = join(pack, 'data')
+  writeJson(join(data, 'agents.json'), {
+    version: 1,
+    nextNum: 3,
+    agents: [
+      {
+        id: 'a1',
+        name: '旧一号',
+        persona: '你是一个测试助手',
+        reuseFatiaoSkills: true,
+        replyProgress: 'verbose',
+        locale: 'zh',
+        createdAt: 1700000000000,
+      },
+      {
+        id: 'a2',
+        name: '旧二号',
+        persona: '',
+        reuseFatiaoSkills: false,
+        replyProgress: 'chat',
+        locale: 'en',
+        createdAt: 1700000001000,
+      },
+    ],
+  })
+  // a1 owns one skill + a disabled list; a2 owns a different one.
+  mkdirSync(join(data, 'agents', 'a1', 'skills', 'notes'), { recursive: true })
+  writeFileSync(join(data, 'agents', 'a1', 'skills', 'notes', 'SKILL.md'), '# notes\n', 'utf8')
+  writeJson(join(data, 'agents', 'a1', 'disabled.json'), ['hidden'])
+  mkdirSync(join(data, 'agents', 'a2', 'skills', 'calc'), { recursive: true })
+  writeFileSync(join(data, 'agents', 'a2', 'skills', 'calc', 'SKILL.md'), '# calc\n', 'utf8')
+  writeJson(join(data, 'agents', 'a1', 'memory.json'), {
+    version: 1,
+    entries: [{ id: 'm1', target: 'user', content: 'likes tea', createdAt: 1 }],
+  })
+  writeJson(join(data, 'agents', 'a1', 'jobs.json'), { version: 1, nextNum: 2, jobs: [{ id: 'c1', name: '日报' }] })
+  // Channel bindings + credentials: a1 on telegram/acc1.
+  writeJson(join(data, 'bindings.json'), { version: 1, bindings: [{ agentId: 'a1', channel: 'telegram', botId: 'acc1' }] })
+  writeJson(join(data, 'channels', 'telegram', 'bots.json'), {
+    version: 1,
+    nextNum: 1,
+    bots: [{ id: 'acc1', label: '旧账号', enabled: true, createdAt: 1700000002000 }],
+  })
+  const credDir = join(data, 'channels', 'telegram', 'accounts', 'acc1')
+  mkdirSync(credDir, { recursive: true })
+  writeFileSync(join(credDir, 'config.json'), JSON.stringify({ token: 'LEGACY-TOKEN' }), 'utf8')
+  return { pack, data, credDir }
+}
+
+await check('D1 no legacy install ⇒ no migration, no marker written', async () => {
+  const root = mkDataRoot()
+  const result = await migration.migrateLegacyAgents(root)
+  assert.equal(result.migrated, false)
+  assert.equal(result.reason, 'no-legacy')
+  assert.equal(existsSync(migration.migrationMarkerPath(root)), false, 'a marker with nothing to migrate blocks a future adopt')
+  // `listBots` bootstraps the built-in `default`; the migration must add NOTHING.
+  assert.deepEqual(
+    botStore.listBots(root).filter((bot) => bot.id !== 'default'),
+    [],
+    'a fresh root must get no bots from the migration',
+  )
+})
+
+await check('D2 a legacy install is adopted: agents, skills, memory, jobs, bindings, credentials', async () => {
+  const root = mkDataRoot()
+  const { pack, data, credDir } = makeLegacy(root)
+  const legacyAgentsBytes = sha(join(data, 'agents.json'))
+  const legacyCredBytes = sha(join(credDir, 'config.json'))
+
+  const result = await migration.migrateLegacyAgents(root)
+  assert.equal(result.migrated, true, `migration did not run: ${JSON.stringify(result)}`)
+  assert.ok(['migrated', 'partial'].includes(result.reason), `reason: ${result.reason}`)
+  assert.deepEqual(result.bots.sort(), ['a1', 'a2'], `migrated bots: ${JSON.stringify(result.bots)}`)
+  assert.equal(result.source, data)
+
+  // The bots carry the pack's name + persona (its `persona` IS the host `soul`).
+  const a1 = botStore.getBot(root, 'a1')
+  assert.ok(a1, 'a1 was not created as a host bot')
+  assert.equal(a1.name, '旧一号')
+  assert.equal(a1.soul, '你是一个测试助手')
+  const a2 = botStore.getBot(root, 'a2')
+  assert.equal(a2.name, '旧二号')
+  assert.equal(a2.soul, undefined, 'an empty persona must not invent a soul')
+
+  // Skills land in the LIVE per-bot root (fail-closed to this bot's own tree).
+  assert.ok(existsSync(join(root, 'bots', 'a1', 'skills', 'notes', 'SKILL.md')), 'a1 kept no skill')
+  assert.deepEqual(readJson(join(root, 'bots', 'a1', 'skills', 'disabled.json')), ['hidden'])
+  assert.ok(existsSync(join(root, 'bots', 'a2', 'skills', 'calc', 'SKILL.md')), 'a2 kept no skill')
+  assert.equal(
+    existsSync(join(root, 'bots', 'a2', 'skills', 'notes')),
+    false,
+    "one agent's skills must never leak into another bot",
+  )
+  // `reuseFatiaoSkills` is DROPPED — the global tree is not copied in.
+  assert.equal(
+    existsSync(join(root, 'bots', 'a1', 'skills', 'fatiao-docs')),
+    false,
+    'reuseFatiaoSkills must not copy the factory set',
+  )
+
+  // Memory / jobs / provenance are preserved, verbatim, inside the bot.
+  assert.deepEqual(readJson(join(root, 'bots', 'a1', 'memory', 'legacy-memory.json')), {
+    version: 1,
+    entries: [{ id: 'm1', target: 'user', content: 'likes tea', createdAt: 1 }],
+  })
+  assert.deepEqual(readJson(join(root, 'bots', 'a1', 'legacy', 'legacy-jobs.json')), {
+    version: 1,
+    nextNum: 2,
+    jobs: [{ id: 'c1', name: '日报' }],
+  })
+  const provenance = readJson(join(root, 'bots', 'a1', 'legacy', 'legacy-agent.json'))
+  assert.equal(provenance.reuseFatiaoSkills, true, 'the dropped switch must stay visible for support')
+  assert.equal(provenance._dropped.reuseFatiaoSkills, true)
+
+  // The channel binding is now a HOST binding: {botId, channel, accountId}.
+  assert.deepEqual(bindingsMod.readBindings(join(root, 'bots', 'channels')), [
+    { botId: 'a1', channel: 'telegram', accountId: 'acc1' },
+  ])
+  assert.equal(sha(join(root, 'bots', 'channels', 'telegram', 'accounts', 'acc1', 'config.json')), legacyCredBytes)
+  assert.deepEqual(readJson(join(root, 'bots', 'channels', 'telegram', 'bots.json')).bots[0].label, '旧账号')
+
+  // RULE 2 — NOTHING in the legacy tree was moved, renamed or rewritten.
+  assert.equal(sha(join(data, 'agents.json')), legacyAgentsBytes, 'the legacy agents.json was rewritten')
+  assert.equal(sha(join(credDir, 'config.json')), legacyCredBytes, 'the legacy credential was rewritten')
+  assert.ok(existsSync(join(pack, 'data', 'channels', 'telegram', 'accounts', 'acc1', 'config.json')), 'a legacy credential was removed')
+  assert.ok(existsSync(migration.migrationMarkerPath(root)), 'the marker was not written')
+})
+
+await check('D3 a second call is a no-op (idempotent marker, nothing re-written)', async () => {
+  const root = mkDataRoot()
+  makeLegacy(root)
+  const first = await migration.migrateLegacyAgents(root)
+  assert.equal(first.migrated, true)
+  const botsAfterFirst = JSON.stringify(botStore.listBots(root))
+  const second = await migration.migrateLegacyAgents(root)
+  assert.equal(second.migrated, false)
+  assert.equal(second.reason, 'already-migrated')
+  assert.deepEqual(second.bots, [])
+  assert.equal(JSON.stringify(botStore.listBots(root)), botsAfterFirst, 'the second pass changed the bot registry')
+})
+
+await check('D4 an existing host bot is NEVER overwritten (the stale legacy copy loses)', async () => {
+  const root = mkDataRoot()
+  makeLegacy(root)
+  // The user already re-created `a1` on the new UI and renamed it.
+  botStore.createBot(root, { id: 'a1', name: '新的名字', soul: 'new soul' })
+  const result = await migration.migrateLegacyAgents(root)
+  assert.deepEqual(result.skipped, ['a1'], `skipped: ${JSON.stringify(result.skipped)}`)
+  assert.deepEqual(result.bots, ['a2'], `created: ${JSON.stringify(result.bots)}`)
+  const a1 = botStore.getBot(root, 'a1')
+  assert.equal(a1.name, '新的名字', 'the host bot was overwritten by the legacy copy')
+  assert.equal(a1.soul, 'new soul', 'the host soul was overwritten')
+  // Its skills must not be filled in either — a skip is a skip.
+  assert.equal(existsSync(join(root, 'bots', 'a1', 'skills', 'notes')), false, 'a skipped bot must not be mutated')
+})
+
+await check('D5 a PARKED install (`agents.retired`) is still found and adopted', async () => {
+  const root = mkDataRoot()
+  // `seedPlugins.retireBundledSlugs` parks the dir BEFORE the channel boot.
+  makeLegacy(root, { dirName: 'agents.retired' })
+  assert.deepEqual(migration.legacyAgentsRoots(root).filter((dir) => dir.includes('retired')).length, 1)
+  const result = await migration.migrateLegacyAgents(root)
+  assert.equal(result.migrated, true, `a parked install must still migrate: ${JSON.stringify(result)}`)
+  assert.deepEqual(result.bots.sort(), ['a1', 'a2'])
+})
+
+await check('D6 the legacy `<dataRoot>/plugins/agents` root shape is still read', async () => {
+  const root = mkDataRoot()
+  makeLegacy(root, { pluginsRoot: join(root, 'plugins') })
+  const result = await migration.migrateLegacyAgents(root)
+  assert.equal(result.migrated, true, `an old root shape must still migrate: ${JSON.stringify(result)}`)
+  assert.equal(botStore.getBot(root, 'a1').name, '旧一号')
+})
+
+await check('D7 a corrupt legacy store reads as "no agents" and never throws', async () => {
+  const root = mkDataRoot()
+  const data = join(root, 'agent', 'plugins', 'agents', 'data')
+  mkdirSync(data, { recursive: true })
+  writeFileSync(join(data, 'agents.json'), '{not json', 'utf8')
+  const result = await migration.migrateLegacyAgents(root)
+  assert.equal(result.migrated, false)
+  assert.equal(result.reason, 'no-legacy')
+  assert.equal(existsSync(migration.migrationMarkerPath(root)), false)
+})
+
+// ════════════════════════════════════════════════════════════════════════════
+// E. MUTATION PROOF — a real copy of the adapter tree, the SAME predicate flips
+// ════════════════════════════════════════════════════════════════════════════
+
+/** Copies only the plain-JS adapter tree (the `.ts` host files import ../store). */
+function forkChannels() {
+  const dir = join(mkroot('fatiao-chan-fork-'), 'channels')
+  const walk = (src, dest) => {
+    mkdirSync(dest, { recursive: true })
+    for (const entry of readdirSync(src, { withFileTypes: true })) {
+      const from = join(src, entry.name)
+      const to = join(dest, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules') continue
+        walk(from, to)
+        continue
+      }
+      if (!/\.(js|mjs)$/.test(entry.name)) continue
+      if (entry.name.endsWith('.selfcheck.mjs')) continue
+      cpSync(from, to)
+    }
+  }
+  walk(HERE, dir)
+  return dir
+}
+
+await check('E1 mutation M1 — dropping the transfer guard turns B2 RED', async () => {
+  const dir = forkChannels()
+  const target = join(dir, 'bindings.js')
+  const before = sha(target)
+  const source = readFileSync(target, 'utf8')
+  const broken = source.replace(
+    '(x) => x.botId !== b.botId && !(x.channel === b.channel && x.accountId === b.accountId)',
+    '(x) => !(x.channel === b.channel && x.accountId === b.accountId)',
+  )
+  assert.notEqual(broken, source, 'the M1 anchor moved — update this mutation')
+  writeFileSync(target, broken, 'utf8')
+  const mutant = await import(`${pathToFileURL(target).href}?m1=broken`)
+  let red = false
+  let message = ''
+  try {
+    assertTransfer(mutant, join(mkroot(), 'channels'))
+  } catch (error) {
+    red = true
+    message = error instanceof Error ? error.message : String(error)
+  }
+  // Assert on the named invariant the predicate proves, not just "it threw".
+  assert.equal(red, true, 'M1 survived: the transfer guard is not load-bearing')
+  assert.match(
+    message,
+    /previous bot must lose the account|exactly one owner|only one account|rebinding replaces/,
+    `M1 went red for the wrong reason: ${message}`,
+  )
+  // A second COPY (not just a second URL): the tsx loader is free to reuse a
+  // module it already transpiled, and a fresh path cannot be confused for it.
+  writeFileSync(target, source, 'utf8')
+  assert.equal(sha(target), before, 'the restored bindings.js differs from the original')
+  const restored = await import(pathToFileURL(join(forkChannels(), 'bindings.js')).href)
+  assertTransfer(restored, join(mkroot(), 'channels'))
+})
+
+await check('E2 mutation M2 — skipping the credential purge turns B4 RED', async () => {
+  const dir = forkChannels()
+  const target = join(dir, 'channelset.js')
+  const before = sha(target)
+  const source = readFileSync(target, 'utf8')
+  const broken = source.replace(
+    'export function purgeAccountCredentials(channelsRoot, channel, accountId) {\n  const dir = accountDir(channelsRoot, channel, accountId)',
+    'export function purgeAccountCredentials(channelsRoot, channel, accountId) {\n  if (Date.now() > 0) return false\n  const dir = accountDir(channelsRoot, channel, accountId)',
+  )
+  assert.notEqual(broken, source, 'the M2 anchor moved — update this mutation')
+  writeFileSync(target, broken, 'utf8')
+  const mutant = await import(`${pathToFileURL(target).href}?m2=broken`)
+  let red = false
+  let message = ''
+  try {
+    await assertPurge(mutant, mkDataRoot())
+  } catch (error) {
+    red = true
+    message = error instanceof Error ? error.message : String(error)
+  }
+  assert.equal(red, true, 'M2 survived: the credential purge is not load-bearing')
+  assert.match(message, /kept its channel credential|survived the purge/, `M2 went red for the wrong reason: ${message}`)
+  writeFileSync(target, source, 'utf8')
+  assert.equal(sha(target), before, 'the restored channelset.js differs from the original')
+  const restored = await import(pathToFileURL(join(forkChannels(), 'channelset.js')).href)
+  await assertPurge(restored, mkDataRoot())
+})
+
+await check('E3 the shipped tree is unmodified (the mutations ran on copies only)', () => {
+  // The real modules are still the ones loaded at the top of this file.
+  assert.equal(typeof bindingsMod.bind, 'function')
+  assert.equal(typeof channelsetMod.disconnectBotChannels, 'function')
+  assert.equal(
+    readText(join(HERE, 'bindings.js')).includes('(x) => x.botId !== b.botId'),
+    true,
+    'the shipped bindings.js was mutated in place',
+  )
+})
+
+await manager.shutdownChannelManager()
+cleanup()
+
+console.log(`\nhostChannels: ${pass} passed, ${fail} failed`)
+if (fail > 0) {
+  console.error('failed checks:')
+  for (const name of failures) console.error(`  - ${name}`)
+}
+process.exit(fail === 0 ? 0 : 1)

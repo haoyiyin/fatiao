@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // channelPacksCoexistence.selfcheck -- all five channel adapters in ONE process.
 //
-// The five standalone packs are gone; agents ships `channels/<id>/index.js`
-// and the pack backend loads ALL of them into the main process. Each adapter's
-// own selfcheck proves its transport alone; this file is the cross-channel gate:
+// The five standalone packs AND the `agents` pack are gone (#251): the adapters
+// live in `src/main/bots/channels/<id>/index.js` and the HOST gateway
+// (`bots/channels/manager.ts`) loads ALL of them into the main process, where a
+// channel account and a desktop bot are one entity. Each adapter's own selfcheck
+// proves its transport alone; this file is the cross-channel gate:
 //
 //   1. registry discovery finds exactly the five adapters, id === directory;
 //   2. every adapter builds a runtime from the same deps object, and `status()`
@@ -28,12 +30,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { createStickyStore, newSessionId, roomKeyFor } from '../resources/plugins/agents/sessionmap-core.js'
-import { discoverChannels } from '../resources/plugins/agents/channels/registry.js'
+import { createStickyStore, newSessionId, roomKeyFor } from '../src/main/bots/channels/sessionmap-core.js'
+import { discoverChannels } from '../src/main/bots/channels/registry.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..', '..', '..')
-const PACK = join(REPO_ROOT, 'apps', 'desktop', 'resources', 'plugins', 'agents')
+const CHANNELS = join(REPO_ROOT, 'apps', 'desktop', 'src', 'main', 'bots', 'channels')
 
 export const EXPECTED = ['feishu', 'qq', 'signal', 'telegram', 'wechat']
 const SERVICE_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/
@@ -83,7 +85,7 @@ const timing = { on: false, intervals: new Set(), longTimeouts: new Set() }
   }
 }
 
-const TMP = mkdtempSync(join(tmpdir(), 'fatiao-agents-coexist-'))
+const TMP = mkdtempSync(join(tmpdir(), 'fatiao-channels-coexist-'))
 
 /** The deps object CONTRACT.md freezes, stubbed for offline loading. */
 function createDeps(tag) {
@@ -117,7 +119,7 @@ function createDeps(tag) {
   const log = []
   return {
     dataRoot: TMP,
-    packDir: PACK,
+    channelsRoot: join(TMP, tag, 'channels'),
     dataDir,
     log: (line) => log.push(String(line)),
     warns: [],
@@ -163,7 +165,7 @@ function createDeps(tag) {
 let discovered
 let modules
 await check('registry discovers exactly the five adapters (id === directory)', async () => {
-  modules = await discoverChannels(PACK, { log: () => {} })
+  modules = await discoverChannels(CHANNELS, { log: () => {} })
   discovered = [...modules.keys()].sort()
   assert.deepEqual(discovered, EXPECTED, `discovered ${discovered.join(', ')}`)
   for (const [id, mod] of modules) {
@@ -204,7 +206,7 @@ await check('every PORT A method name is host-legal', () => {
   // Each adapter's `const services = { … }` map is the declared surface; the
   // host rejects any name that does not match its registerService regex.
   for (const id of EXPECTED) {
-    const source = readFileSync(join(PACK, 'channels', id, 'index.js'), 'utf8')
+    const source = readFileSync(join(CHANNELS, id, 'index.js'), 'utf8')
     const start = source.indexOf('const services = {')
     assert.ok(start >= 0, `${id}: no services map`)
     const end = source.indexOf('\n  }', start)
