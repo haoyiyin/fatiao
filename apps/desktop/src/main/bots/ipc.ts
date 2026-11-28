@@ -47,7 +47,7 @@ import {
   updateBot,
 } from './store'
 import { deleteBot, type DeleteBotDeps } from './lifecycle'
-import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions, disconnectChannels, stopCronJobs } from './hooks'
+import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions, disconnectChannels, setBotsDataRoot, stopCronJobs } from './hooks'
 import { deleteSessionAssets } from '../artifact/store'
 
 type Ok<T> = { ok: true; value: T }
@@ -231,6 +231,9 @@ export function registerBotsIpc(
 ): void {
   getMainWindowFn = getMainWindow
   getDataRootFn = getDataRoot
+  // #253 — `hooks.deleteBotSessions` also drops the bot out of every group; it
+  // needs the same data root the rest of this module uses.
+  setBotsDataRoot(getDataRoot)
 
   try {
     const dataRoot = currentDataRoot()

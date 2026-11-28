@@ -696,6 +696,35 @@ const api = {
     delete: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:delete', { botId: id }),
   },
 
+  // ── Groups + A2A (#253): multi-bot group chats and bot-to-bot messages. A
+  //    group is a membership list OVER the bots; every reply is one bot running
+  //    in its own context. `groups.send` / `a2a.invoke` START RUNS, so they are
+  //    gated exactly like `agent:run` (trusted main window only) and every
+  //    refusal carries a stable `fatiaoCode` (E_A2A_CYCLE / E_A2A_MAX_HOPS /
+  //    E_A2A_TIMEOUT / E_A2A_CANCELLED / …). ──
+  groups: {
+    list: (): Promise<unknown> => ipcRenderer.invoke('groups:list'),
+    get: (id: string): Promise<unknown> => ipcRenderer.invoke('groups:get', { groupId: id }),
+    create: (input: unknown): Promise<unknown> => ipcRenderer.invoke('groups:create', input),
+    update: (id: string, patch: unknown): Promise<unknown> =>
+      ipcRenderer.invoke('groups:update', { groupId: id, patch }),
+    addMember: (id: string, botId: string): Promise<unknown> =>
+      ipcRenderer.invoke('groups:addMember', { groupId: id, botId }),
+    removeMember: (id: string, botId: string): Promise<unknown> =>
+      ipcRenderer.invoke('groups:removeMember', { groupId: id, botId }),
+    delete: (id: string): Promise<unknown> => ipcRenderer.invoke('groups:delete', { groupId: id }),
+    messages: (id: string, limit?: number): Promise<unknown> =>
+      ipcRenderer.invoke('groups:messages', limit === undefined ? { groupId: id } : { groupId: id, limit }),
+    send: (id: string, text: string, opts?: { coordinatorBotId?: string; timeoutMs?: number }): Promise<unknown> =>
+      ipcRenderer.invoke('groups:send', { groupId: id, text, ...(opts ?? {}) }),
+  },
+
+  a2a: {
+    traces: (opts?: { limit?: number; botId?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('a2a:traces', opts ?? {}),
+    invoke: (input: unknown): Promise<unknown> => ipcRenderer.invoke('a2a:invoke', input),
+  },
+
   // ── Channels (#251): the retired `agents` pack's five adapters, now host code.
   //    A bot and its external channel are ONE entity, so these calls take a host
   //    `botId` — never a channel account id. No reply here carries a raw secret

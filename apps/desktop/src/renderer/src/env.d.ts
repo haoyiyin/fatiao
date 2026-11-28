@@ -105,6 +105,45 @@ interface BotDeleteResult {
   fatiaoCode?: string
 }
 
+// Groups + A2A (#253) — a group is a membership list over the bots; every reply
+// is one bot running in its own context. Refusals carry a stable code
+// (E_A2A_CYCLE / E_A2A_MAX_HOPS / E_A2A_TIMEOUT / E_A2A_CANCELLED / …).
+type GroupRoutingMode = 'mention' | 'auto'
+
+interface GroupRecord {
+  id: string
+  name: string
+  memberBotIds: string[]
+  routingMode: GroupRoutingMode
+  createdAt: number
+  updatedAt: number
+}
+
+interface A2aTraceRef {
+  id: string
+  callerBotId: string
+  targetBotId: string
+  hopDepth: number
+  status: string
+}
+
+interface GroupMessage {
+  id: string
+  groupId: string
+  senderType: 'user' | 'bot'
+  senderBotId?: string
+  text: string
+  a2aTraces?: A2aTraceRef[]
+  createdAt: number
+}
+
+interface A2aTrace extends A2aTraceRef {
+  parentSessionId?: string
+  summary: string
+  durationMs: number
+  createdAt: number
+}
+
 // Channels (#251) — the retired `agents` pack's five adapters, now host code.
 // Everything below is the SANITIZED view: no token, secret or cookie is ever in
 // these shapes (main drops secret-shaped keys before replying).
@@ -515,6 +554,41 @@ interface Window {
       create: (input: BotCreateInput) => Promise<BotResult<BotRecord>>
       update: (id: string, patch: BotUpdateInput) => Promise<BotResult<BotRecord>>
       delete: (id: string) => Promise<BotResult<BotDeleteResult>>
+    }
+    // Groups + A2A (#253). `send` / `invoke` START RUNS (bounded: mention mode answers
+    // only the members named, auto mode at most MAX_GROUP_AUTO_TURNS replies).
+    groups: {
+      list: () => Promise<BotResult<GroupRecord[]>>
+      get: (id: string) => Promise<BotResult<GroupRecord>>
+      create: (input: { name: string; memberBotIds: string[]; routingMode?: GroupRoutingMode }) => Promise<
+        BotResult<GroupRecord>
+      >
+      update: (id: string, patch: { name?: string; routingMode?: GroupRoutingMode }) => Promise<
+        BotResult<GroupRecord>
+      >
+      addMember: (id: string, botId: string) => Promise<BotResult<GroupRecord>>
+      removeMember: (id: string, botId: string) => Promise<BotResult<GroupRecord>>
+      delete: (id: string) => Promise<BotResult<{ removed: boolean }>>
+      messages: (id: string, limit?: number) => Promise<BotResult<GroupMessage[]>>
+      send: (
+        id: string,
+        text: string,
+        opts?: { coordinatorBotId?: string; timeoutMs?: number },
+      ) => Promise<
+        BotResult<{ addressedBotIds: string[]; messages: GroupMessage[]; group: GroupRecord }>
+      >
+    }
+    a2a: {
+      traces: (opts?: { limit?: number; botId?: string }) => Promise<BotResult<A2aTrace[]>>
+      invoke: (input: {
+        callerBotId: string
+        targetBotId: string
+        message: string
+        parentSessionId?: string
+        hopChain?: string[]
+        maxHops?: number
+        timeoutMs?: number
+      }) => Promise<BotResult<{ reply: string; targetBotId: string; trace: A2aTrace }>>
     }
     // Channels (#251) — a bot and its external channel are one entity, so every
     // call takes a host `botId`. `service` is method-allowlisted in main.

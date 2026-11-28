@@ -229,14 +229,33 @@ check('skipDrain.delete(sessionId) is still submitGoal FIRST statement', () => {
   // one after the parameter list.
   const delIdx = src.indexOf('skipDrain.delete(sessionId)', close)
   assert(delIdx > close, 'skipDrain.delete not found after the signature')
-  const brace = src.lastIndexOf('{', delIdx)
+  // The #249 guard sits between the body brace and the skip, and its `return {`
+  // would win a plain lastIndexOf; anchor on the guard's first line instead.
+  const anchor = src.indexOf('const runBotId =', delIdx - 2000) > close ? src.indexOf('const runBotId =', close) : delIdx
+  const brace = src.lastIndexOf('{', anchor)
   assert(brace > close, 'submitGoal body brace not found')
-  assert(/^\s*$/.test(src.slice(brace + 1, delIdx)), 'something runs before skipDrain.delete')
+  // #249 runs first on purpose (a bot mid-cascade must refuse before anything is
+  // queued), so only that guard + the `runBotId` derivation may precede the skip.
+  const stray = src
+    .slice(brace + 1, delIdx)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((t) => {
+      if (!t || t.startsWith('//')) return false
+      if (t.startsWith('const runBotId =')) return false
+      if (['try {', '} catch (err) {', '}'].includes(t)) return false
+      if (t.startsWith('assertBotAcceptingRuns(')) return false
+      if (t.startsWith('if (err instanceof BotDeletingError)')) return false
+      if (t.startsWith('return { ok: false')) return false
+      if (t === 'throw err') return false
+      return true
+    })
+  assert(stray.length === 0, `something runs before skipDrain.delete: ${JSON.stringify(stray)}`)
 })
 
 check('pinned executeGoal(...) direct call line is VERBATIM', () => {
   assert(
-    src.includes('executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn)'),
+    src.includes('executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId)'),
     'pinned executeGoal(...) call line changed',
   )
 })

@@ -75,6 +75,10 @@ import { registerBrowserIpc } from './browser/ipc'
 // #248 多 Bot：bots/ 注册表（<dataRoot>/bots/bots.json）+ 有序级联删除。boot 时
 // 先登记 IPC 并物化 `default`（= 老用户的唯一那个 bot，磁盘上什么都不搬）。
 import { registerBotsIpc } from './bots/ipc'
+// #253 — bot-to-bot A2A bus (`bots/a2a.ts`) + multi-bot group chats
+// (`bots/groups.ts`): `groups:*` and `a2a:*` channels, plus the two agent tools.
+import { registerA2aTools } from './bots/a2a'
+import { registerGroupsIpc } from './bots/groupsIpc'
 // #251 — the retired `agents` pack's channels are host code under `bots/channels/`.
 import { registerChannelsIpc } from './bots/channels/ipc'
 import { shutdownChannelManager } from './bots/channels/manager'
@@ -962,6 +966,10 @@ function bootstrap(): void {
     // pack was removed (2026-10-27) — same boot slot the other static host
     // tool groups are registered in.
     registerCustomModelTools()
+    // #253 — `a2a_list_bots` / `a2a_send`: any bot may discover peers and send an
+    // A2A request during a run. Host-owned registry tools, so BOTH seats get them
+    // (the sandbox worker's allowlist is built from the same registry).
+    registerA2aTools()
     // #183: 主动消息（proactive）是纯插件包（resources/plugins/proactive）自带的
     // 每小时 tick —— boot 不注册它的工具，宿主也不调度它；`src/main/agent/proactive/**`
     // 已整目录删除，主进程没有任何 proactive 调度器。
@@ -1050,6 +1058,10 @@ function bootstrap(): void {
     // #248 多 Bot：Bot 是一等宿主实体。老数据根读出来就是 `default` 一个 bot
     // （`ensureDefaultBot` 幂等，零搬移），新 bot 才有自己的 bots/<id>/。
     registerBotsIpc(() => mainWindow, () => dataRoot)
+    // #253 — group chats + the A2A bus. Registered right after the bots IPC: a
+    // group is a membership list OVER the bots, so it has nothing to say until
+    // the registry (and `default`) exists.
+    registerGroupsIpc(() => mainWindow, () => dataRoot)
     // #251 — the retired `agents` pack's five channel adapters are host code now.
     // One gateway per data root: it adopts a legacy pack install, then starts the
     // enabled channel runtimes (fire-and-forget: a channel that cannot start must

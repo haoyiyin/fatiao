@@ -281,7 +281,7 @@ check('跳过 writes one audit row per run', skipLogged)
   // attended: ONLY the composer's `agent:run` handler passes `true`; the goal
   // runner (automation / plugin / scheduler) deliberately leaves it unset.
   check('the composer agent:run handler marks the run attended',
-    /ipcMain\.handle\('agent:run'[\s\S]*?return submitGoal\([\s\S]*?\n\s*true,\n\s*\)/.test(ic))
+    /ipcMain\.handle\('agent:run'[\s\S]*?return submitGoal\([\s\S]*?\n\s*true,\n\s*undefined,\n\s*(?:\/\/[^\n]*\n\s*)?botId,\n\s*\)/.test(ic))
   check('submitGoal carries attended into the queue',
     /\.\.\.\(attended \? \{ attended \} : \{\}\),\n\s*(\.\.\.\(hiddenUserTurn[\s\S]{0,80}?)?enqueuedAt: Date\.now\(\)/.test(ic))
   check('submitGoal carries hiddenUserTurn into the queue (#183)',
@@ -312,7 +312,7 @@ check('跳过 writes one audit row per run', skipLogged)
     'a failed run must not claim a run id')
   // submitGoal returns executeGoal's result verbatim, so the id reaches agentRun.
   check('B2: submitGoal returns executeGoal\'s result verbatim (runId rides through)',
-    /const result = await executeGoal\(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn\)/.test(ic) &&
+    /const result = await executeGoal\(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId\)/.test(ic) &&
       /\n\s*return result\n/.test(ic))
   // The queued path: `{ok:true, queued:true}` must carry NO runId key at all. The
   // queue-drain resolves the pending promise with executeGoal's own result, so a

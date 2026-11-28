@@ -370,6 +370,26 @@ export function registerAgentIpc(
     // itself (history) — there is no mount state to resolve, and the knowledge
     // pack's `ask` only requires the requested KB to exist.
     const displayGoal = goalStr
+    // #253 — single-chat `@bot` delegation. An ATTENDED (composer) turn that
+    // names another bot asks that bot FIRST, in its own context, and hands the
+    // reply to this bot's run as context. `displayGoal` was captured above, so
+    // the user's own bubble keeps exactly the text they typed; unattended runs
+    // (automation, channels, packs) are never re-routed by an '@' in their goal.
+    if (attended === true && goalStr.trim() !== '') {
+      try {
+        const { singleChatDelegation } = await import('./bots/a2a')
+        const delegation = await singleChatDelegation({
+          dataRoot: resolveLlmDataRoot(),
+          callerBotId: runBotId,
+          text: goalStr,
+          parentSessionId: sessionId,
+        })
+        if (delegation) goalStr = `${goalStr}\n\n${delegation.note}`
+      } catch (error) {
+        // A refused/failed delegation must never swallow the user's own turn.
+        console.error('[a2a] single-chat delegation failed:', error instanceof Error ? error.message : error)
+      }
+    }
     if (attachments && attachments.length > 0) {
       goalStr = goalStr + buildAttachmentContext(resolveSessionStateDir(sessionId), attachments)
     }

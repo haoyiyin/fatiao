@@ -295,6 +295,16 @@ export function matchArtifactImport(req: ApprovalRequest, cwd: string | undefine
 
 // ── The table ─────────────────────────────────────────────────────────────────
 
+/**
+ * #253 — `bots/a2a.ts` owns these tool names (`a2a.list_bots` / `a2a.send`); the
+ * set is repeated here because `a2a.ts` imports the tool REGISTRY and this module
+ * is reached from `toolApproval.ts` during a run — a static import back would make
+ * the approval gate load the bot bus on every call. The pairing is asserted by
+ * `bots/a2a.selfcheck.mjs` ("approval sees the A2A tools"), so the two cannot drift
+ * silently.
+ */
+export const A2A_TOOL_API_NAMES: ReadonlySet<string> = new Set(['a2a.list_bots', 'a2a.send', 'a2a_list_bots', 'a2a_send'])
+
 export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
   {
     id: 'safe-read-tool',
@@ -338,6 +348,20 @@ export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
       'go to the escalation layers.',
     match: (req, ctx) => isCallerPackTool(req.toolName, ctx.callerSlug),
     reason: (_req, ctx) => `self-config tool of the calling pack (${ctx.callerSlug})`,
+  },
+  {
+    id: 'a2a-host-tool',
+    tier: 'core',
+    source: 'routine',
+    label: 'Tier 2 — the host A2A bus (a2a.list_bots / a2a.send)',
+    why:
+      'Both tools are HOST code, not third-party: list_bots is a bounded read of the bot registry\'s '
+      + 'public cards (no secrets), and send starts a run in ANOTHER bot\'s own context where that run\'s '
+      + 'own approvals govern what it may do. Without this rule an unattended group/channel turn could '
+      + 'never delegate at all (auto mode fails closed on an uncovered, non-recoverable call), which is '
+      + 'exactly the case A2A exists for.',
+    match: (req) => A2A_TOOL_API_NAMES.has(req.toolName),
+    reason: () => 'host A2A bus tool',
   },
   {
     id: 'artifact-import',
