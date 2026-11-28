@@ -273,11 +273,16 @@ interface Window {
     onIdeasUpdated: (cb: (payload: unknown) => void) => () => void
     /** QA-1026 §6：后台 run 通知被点 ⇒ payload `{ sessionId }`。 */
     onRunNoticeOpen: (cb: (payload: unknown) => void) => () => void
-    // Skills
-    skillsList: () => Promise<unknown>
-    skillsRemove: (args: { skillId: string }) => Promise<unknown>
-    skillsSetEnabled: (args: { skillId: string; enabled: boolean }) => Promise<unknown>
-    skillsImportDir: () => Promise<unknown>
+    // Skills — #250: optional `botId`; omitted ⇒ `default`.
+    skillsList: (args?: { botId?: string }) => Promise<unknown>
+    skillsRead: (args: { skillId: string; botId?: string }) => Promise<unknown>
+    skillsRemove: (args: { skillId: string; botId?: string }) => Promise<unknown>
+    skillsSetEnabled: (args: {
+      skillId: string
+      enabled: boolean
+      botId?: string
+    }) => Promise<unknown>
+    skillsImportDir: (args?: { botId?: string }) => Promise<unknown>
     // Plugins
     pluginsList: () => Promise<unknown>
     pluginsListUi: () => Promise<unknown>

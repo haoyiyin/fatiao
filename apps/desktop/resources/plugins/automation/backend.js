@@ -85,12 +85,38 @@ function assertSafeJobId(id) {
   return id
 }
 
+// ── Bot ownership (#250) ──
+//
+// A scheduled job belongs to ONE bot: `botId` decides whose main chat it lands
+// in, whose model the run inherits, and which delete cascade removes it. Every
+// row written before #250 carries no `botId` at all — it defaults to `default`
+// on read, which is the bot such a row has always belonged to (zero loss, no
+// rewrite of the store on load).
+const DEFAULT_BOT_ID = 'default'
+/** Mirrors bots/types.ts BOT_ID_PATTERN + BOT_ID_MAX_CHARS. */
+const BOT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+/** Where a fire lands: the bot's main chat (`main`) or a fresh session (`new`). */
+const TARGET_SESSIONS = ['main', 'new']
+
+/** Unknown / unsafe / missing ⇒ `default` (never a path segment, never a drop). */
+function normalizeBotId(raw) {
+  return typeof raw === 'string' && BOT_ID_RE.test(raw) ? raw : DEFAULT_BOT_ID
+}
+
+function normalizeTargetSession(raw) {
+  return raw === 'new' ? 'new' : 'main'
+}
+
 /**
  * Strict validator for a plugin/agent job row. Returns null for any malformed
  * input: bad id, bad pluginSlug, invalid schedule, non-boolean enabled, unknown
  * kind, or kind-specific violations. The interval floor (≥60s) is enforced by
  * clamping up for BOTH kinds; stored intervalMs is always ≥
  * MIN_PLUGIN_INTERVAL_MS. Port of schema.ts validatePluginJob (no zod).
+ *
+ * #250 adds two DERIVED-on-read fields, never rejections: `botId` (missing or
+ * unsafe ⇒ `default`) and `targetSession` (anything but `new` ⇒ `main`). Rows
+ * persisted by any earlier version validate exactly as before.
  */
 function validatePluginJob(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -141,6 +167,8 @@ function validatePluginJob(raw) {
       id: r.id,
       kind: 'plugin',
       pluginSlug: r.pluginSlug,
+      botId: normalizeBotId(r.botId),
+      targetSession: normalizeTargetSession(r.targetSession),
       toolName: r.toolName,
       args,
       schedule,
@@ -175,6 +203,8 @@ function validatePluginJob(raw) {
     id: r.id,
     kind: 'agent',
     pluginSlug: r.pluginSlug,
+    botId: normalizeBotId(r.botId),
+    targetSession: normalizeTargetSession(r.targetSession),
     name,
     nameKey,
     goal: r.goal,
@@ -246,10 +276,16 @@ function savePluginJobs(items) {
  * fail-closed intent as the schedule capability gate. getPlugin returns null
  * for a missing pack, which keeps the job listed (firePluginJob then
  * warns+skips on a missing tool).
+ *
+ * `botId` (#250) is an OPTIONAL listing filter for the UI/port surface. The
+ * tick calls this with no argument on purpose: every bot's jobs must fire.
  */
-function listPluginJobs() {
+function listPluginJobs(botId) {
   const dataRoot = ensureDataRoot()
-  return loadPluginJobs().filter((j) => getPluginEnabled(dataRoot, j.pluginSlug) !== false)
+  const only = typeof botId === 'string' && botId ? normalizeBotId(botId) : null
+  return loadPluginJobs().filter(
+    (j) => (only === null || j.botId === only) && getPluginEnabled(dataRoot, j.pluginSlug) !== false,
+  )
 }
 
 function getPluginJob(id) {
@@ -290,6 +326,9 @@ function upsertPluginJob(input) {
       id,
       kind: 'agent',
       pluginSlug: input.pluginSlug,
+      // #250 — validated (and defaulted) by validatePluginJob below, one place.
+      botId: input.botId,
+      targetSession: input.targetSession,
       name: typeof input.name === 'string' ? input.name : undefined,
       nameKey: typeof input.nameKey === 'string' && input.nameKey.length > 0 ? input.nameKey : undefined,
       goal: input.goal,
@@ -310,6 +349,8 @@ function upsertPluginJob(input) {
       id,
       kind: 'plugin',
       pluginSlug: input.pluginSlug,
+      botId: input.botId,
+      targetSession: input.targetSession,
       toolName: input.toolName,
       args: input.args,
       schedule: input.schedule,
@@ -371,6 +412,47 @@ function removePluginJob(id) {
   items.splice(idx, 1)
   savePluginJobs(items)
   return true
+}
+
+/**
+ * #250 — drop every job owned by ONE bot (the bot-delete cascade's step).
+ *
+ * "Stop" means: no future fire can pick the row up (it is gone from the store
+ * before this returns) and any claim it still holds is released, so a late
+ * finalize cannot resurrect it. Rows are matched on the normalized `botId`, so
+ * every other bot's jobs stay byte-identical.
+ *
+ * Live runs are NOT touched here: the cascade's `cancelRuns` step (#249) already
+ * stopped them, and cancelling by session would hit anything that shares an id.
+ *
+ * `default` is refused unless `force:true` — that bot is immutable, so its jobs
+ * must never disappear because a generic cleanup ran with no bot in hand.
+ */
+export function removeBotJobs(args) {
+  const raw = args && typeof args === 'object' ? args.botId : undefined
+  const botId = typeof raw === 'string' ? raw.trim() : ''
+  if (!botId) throw new Error('botId required')
+  if (botId === DEFAULT_BOT_ID && !(args && args.force === true)) {
+    return {
+      ok: false,
+      botId,
+      removed: 0,
+      ids: [],
+      fatiaoCode: 'E_BOT_DEFAULT_IMMUTABLE',
+      message: 'refusing to delete the default bot jobs without force:true',
+    }
+  }
+  const ids = []
+  const keep = []
+  for (const job of loadPluginJobs()) {
+    if (job.botId === botId) ids.push(job.id)
+    else keep.push(job)
+  }
+  if (ids.length > 0) {
+    savePluginJobs(keep)
+    for (const id of ids) inFlightPlugin.delete(id)
+  }
+  return { ok: true, botId, removed: ids.length, ids }
 }
 
 /**
@@ -506,6 +588,9 @@ export function normalizeUpsertJobInput(input) {
   // Flat job-schema aliases (tools.json uses job-id / skill / permission).
   if (v.id == null) v.id = v['job-id'] ?? v.jobId
   if (v.skillSlug == null && v.skill !== undefined) v.skillSlug = v.skill
+  // #250 — bot ownership / target session, kebab spellings accepted like the rest.
+  if (v.botId == null) v.botId = v['bot-id']
+  if (v.targetSession == null) v.targetSession = v['target-session']
   if (v.permissionMode == null && (v.permission === 'auto' || v.permission === 'skip')) {
     v.permissionMode = { approvals: v.permission }
   }
@@ -589,6 +674,8 @@ async function upsertJobOp(input) {
     id: v.id,
     kind,
     pluginSlug: ownSlug(),
+    botId: v.botId,
+    targetSession: v.targetSession,
     name: v.name,
     nameKey: v.nameKey,
     goal: v.goal,
@@ -690,6 +777,10 @@ function summarizeJob(job) {
   }
   const name = typeof job.name === 'string' ? job.name : ''
   if (name) out.name = name
+  // #250 — only non-default values are surfaced, so a legacy row's reply stays
+  // byte-identical to what it was before this change.
+  if (job.botId && job.botId !== DEFAULT_BOT_ID) out.botId = job.botId
+  if (job.targetSession === 'new') out.targetSession = 'new'
   if (job.kind === 'agent') {
     out.goal = clip(job.goal, 200)
     if (job.skillSlug) out.skill = job.skillSlug
@@ -1145,9 +1236,10 @@ export function register(bridge) {
   // Generic renderer → pack RPC surface. Method names are the strings the pack
   // UI passes to ctx.host.call. Keep the older services below: the host tick and
   // the purge path still call them directly.
-  bridge.registerService('listJobs', () =>
-    listPluginJobs().filter((j) => j.pluginSlug === bridge.slug),
-  )
+  bridge.registerService('listJobs', (args) => {
+    const botId = args && typeof args.botId === 'string' ? args.botId : undefined
+    return listPluginJobs(botId).filter((j) => j.pluginSlug === bridge.slug)
+  })
   // Manual trigger: fire the job immediately (bypassing enabled + due engine),
   // fire-and-forget — an agent run can take minutes and the UI polls
   // lastStatus. lastRunAt is patched by the fire, resetting the interval timer.
@@ -1175,7 +1267,12 @@ export function register(bridge) {
   bridge.registerService('setDataRoot', (args) => {
     _dataRoot = args?.root
   })
-  bridge.registerService('listPluginJobs', () => listPluginJobs())
+  bridge.registerService('listPluginJobs', (args) => listPluginJobs(args && args.botId))
+  // #250 — the bot-delete cascade's `stopCronJobs` step. Refuses `default` unless
+  // `force:true` (that bot is immutable), and leaves every other bot's rows
+  // untouched: rows are matched on their normalized `botId`, never on a guess.
+  bridge.registerService('stopAndRemoveBotJobs', (args) => removeBotJobs(args))
+  bridge.registerService('deleteJobsForBot', (args) => removeBotJobs(args))
   bridge.registerService('getPluginJob', (args) => getPluginJob(args.id))
   bridge.registerService('upsertPluginJob', (args) => upsertPluginJob(args))
   bridge.registerService('patchPluginJob', (args) => patchPluginJob(args.id, args.patch))
@@ -1604,6 +1701,42 @@ function disarmGuideFirstRun() {
  */
 export const MAIN_CHAT_ID = 'main'
 
+/** Mirrors session/paths.ts mainChatId: `default` → `main`, else `main_<botId>`. */
+function mainChatId(botId) {
+  const safe = normalizeBotId(botId)
+  return safe === DEFAULT_BOT_ID ? MAIN_CHAT_ID : `main_${safe}`
+}
+
+/** Fresh, bot-tagged session id for `targetSession:'new'` fires. */
+function genAutoSessionId(botId) {
+  const rnd = Math.floor(Math.random() * 0x100000000).toString(16).padStart(8, '0')
+  return `auto_${normalizeBotId(botId)}_${Date.now().toString(36)}_${rnd}`
+}
+
+/** Where one job's run lands (#250). */
+function jobSessionIdFor(job) {
+  const botId = normalizeBotId(job.botId)
+  return job.targetSession === 'new' ? genAutoSessionId(botId) : mainChatId(botId)
+}
+
+/**
+ * The owning bot's `defaultModel` (#250), read LOCALLY from
+ * `<dataRoot>/bots/bots.json` — the same file `bots/store.ts` owns; packs have no
+ * host service for it. Missing / malformed / no model ⇒ null (follow the host
+ * default), never a throw: a bot without a model must not cost the fire.
+ */
+function botDefaultModel(botId) {
+  try {
+    const json = JSON.parse(readFileSync(join(_dataRoot, 'bots', 'bots.json'), 'utf-8'))
+    const rows = Array.isArray(json?.bots) ? json.bots : []
+    const rec = rows.find((b) => b && b.id === botId)
+    const m = rec && rec.defaultModel
+    if (!m || typeof m.providerId !== 'string' || typeof m.modelId !== 'string') return null
+    return { providerId: m.providerId, modelId: m.modelId }
+  } catch {
+    return null
+  }
+}
 /**
  * Build the goal string for an agent job, merging the skill hint the same way
  * fireAutomation merges skillSlug into an Automation goal. Reuses the S7a
@@ -1647,9 +1780,12 @@ export async function firePluginJob(jobId, opts) {
     }
 
     const at = Date.now()
-    // #183: fixed main chat, no firstMessage (see MAIN_CHAT_ID).
-    const sessionId = MAIN_CHAT_ID
-    const ensured = await hostCall('ensureSessionDir', { sessionId })
+    // #250 — the job's bot decides WHERE the run lands (its own main chat, or a
+    // fresh session tagged with it); #183's rule still holds: no firstMessage,
+    // because that would retitle the bot's main chat.
+    const botId = normalizeBotId(job.botId)
+    const sessionId = jobSessionIdFor(job)
+    const ensured = await hostCall('ensureSessionDir', { sessionId, botId })
     // 'main' is never deletable, so this only guards the host contract: a
     // recreated id would still have to be the one the run row records.
     const runSessionId = ensured && typeof ensured.sessionId === 'string' ? ensured.sessionId : sessionId
@@ -1708,10 +1844,13 @@ export async function fireAgentJob(jobId, opts) {
     }
 
     const at = Date.now()
-    // #183: fixed main chat, no firstMessage (see MAIN_CHAT_ID).
-    const sessionId = MAIN_CHAT_ID
+    // #250 — the fire belongs to the job's bot: its own main chat (or a fresh
+    // session tagged with it), its botId on the run, and its default model when
+    // the job carries no explicit override.
+    const botId = normalizeBotId(job.botId)
+    const sessionId = jobSessionIdFor(job)
     const permissionMode = job.permissionMode ?? { approvals: 'skip' }
-    const ensured = await hostCall('ensureSessionDir', { sessionId, permissionMode })
+    const ensured = await hostCall('ensureSessionDir', { sessionId, permissionMode, botId })
     // Tombstoned id → ensureSessionDir returns a fresh one; the run must use it
     // (see firePluginJob).
     const runSessionId = ensured && typeof ensured.sessionId === 'string' ? ensured.sessionId : sessionId
@@ -1723,8 +1862,13 @@ export async function fireAgentJob(jobId, opts) {
 
     // hiddenUserTurn: the chat surface skips this run's trigger prompt (the user
     // bubble), the assistant's answer still lands in the main chat (#183 §1).
-    const runOpts = { sessionId: runSessionId, goal: goalStr, permissionMode, hiddenUserTurn: true }
-    if (job.modelOverride) runOpts.modelOverride = job.modelOverride
+    const runOpts = { sessionId: runSessionId, goal: goalStr, permissionMode, hiddenUserTurn: true, botId }
+    if (job.modelOverride) {
+      runOpts.modelOverride = job.modelOverride
+    } else {
+      const botModel = botDefaultModel(botId)
+      if (botModel) runOpts.modelOverride = botModel
+    }
     const result = await hostCall('agentRun', runOpts)
     const status = result && result.ok ? 'ok' : 'fail'
     recordPluginRun(jobId, {

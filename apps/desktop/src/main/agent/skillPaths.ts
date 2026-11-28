@@ -2,10 +2,12 @@
  * Per-run skill set for the programmatic agent entry (agent-bot host port,
  * plan 2026-09-29 §3).
  *
- * `undefined` = the caller expressed no preference → the global enabled set
- * (today's behaviour, unchanged). An EXPLICIT empty array = "this run has no
- * skills" (fail-closed: an agent whose own skill dir is empty and that does not
- * reuse the fatiao set must NOT silently inherit the global set).
+ * `undefined` = the caller expressed no preference → the ENABLED set of the
+ * run's own bot (#250: `botId`, defaulting to `default` — a custom bot's empty
+ * skills dir resolves to `[]`, it never inherits the default bot's skills). An
+ * EXPLICIT empty array = "this run has no skills" (fail-closed: an agent whose
+ * own skill dir is empty and that does not reuse the fatiao set must NOT
+ * silently inherit the global set).
  *
  * Every requested entry must be an existing directory INSIDE dataRoot after
  * realpath — this jail is what keeps a pack from smuggling arbitrary host
@@ -30,14 +32,16 @@ function fail(index: number, raw: unknown, reason: string): RunSkillPathsResult 
 export function resolveRunSkillPaths(args: {
   dataRoot: string
   requested?: string[]
+  /** #250 — the run's bot. Omitted = `default` (legacy layout). */
+  botId?: string
 }): RunSkillPathsResult {
-  const { dataRoot, requested } = args
+  const { dataRoot, requested, botId } = args
   // Runtime junk from a pack (host.call payloads are not schema-validated).
   if (requested !== undefined && !Array.isArray(requested)) {
     return { ok: false, paths: [], error: 'skillPaths must be an array of absolute paths' }
   }
   if (requested === undefined) {
-    return { ok: true, paths: resolveEnabledSkillPaths(dataRoot) }
+    return { ok: true, paths: resolveEnabledSkillPaths(dataRoot, botId) }
   }
   if (requested.length === 0) {
     return { ok: true, paths: [] }

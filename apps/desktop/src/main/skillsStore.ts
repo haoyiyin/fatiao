@@ -13,6 +13,7 @@ import {
   lstatSync,
   renameSync,
 } from 'fs'
+import { DEFAULT_BOT_ID, assertSafeBotId } from './bots/types'
 
 // ── Types ──
 
@@ -87,16 +88,25 @@ const LEGACY_CATEGORIES = ['default', 'custom', 'work', 'creative', 'research'] 
 
 // ── Paths ──
 
-export function skillsRoot(dataRoot: string): string {
-  return resolve(join(dataRoot, 'agent', 'skills'))
+/**
+ * #250 — skills are per bot. `default` (and every pre-#250 caller that omits
+ * `botId`) keeps the legacy `<dataRoot>/agent/skills` dir byte-for-byte, so an
+ * existing install loses nothing. Every other bot owns
+ * `<dataRoot>/bots/<botId>/skills/` — strictly inside the bot's own folder, so
+ * deleting the bot takes its skills, disabled list and tombstones with it.
+ */
+export function skillsRoot(dataRoot: string, botId: string = DEFAULT_BOT_ID): string {
+  const id = assertSafeBotId(botId)
+  if (id === DEFAULT_BOT_ID) return resolve(join(dataRoot, 'agent', 'skills'))
+  return resolve(join(dataRoot, 'bots', id, 'skills'))
 }
 
-function disabledPath(dataRoot: string): string {
-  return join(skillsRoot(dataRoot), 'disabled.json')
+function disabledPath(dataRoot: string, botId: string): string {
+  return join(skillsRoot(dataRoot, botId), 'disabled.json')
 }
 
-function uninstalledPath(dataRoot: string): string {
-  return join(skillsRoot(dataRoot), 'uninstalled.json')
+function uninstalledPath(dataRoot: string, botId: string): string {
+  return join(skillsRoot(dataRoot, botId), 'uninstalled.json')
 }
 
 /**
@@ -106,12 +116,12 @@ function uninstalledPath(dataRoot: string): string {
  * renamed / re-cut factory skill actually refreshes on upgrade instead of
  * staying stale forever (the old "SKILL.md exists → skip" behaviour).
  */
-function factoryRecordPath(dataRoot: string): string {
-  return join(skillsRoot(dataRoot), '.factory.json')
+function factoryRecordPath(dataRoot: string, botId: string): string {
+  return join(skillsRoot(dataRoot, botId), '.factory.json')
 }
 
-function readFactoryRecord(dataRoot: string): Record<string, string> {
-  const p = factoryRecordPath(dataRoot)
+function readFactoryRecord(dataRoot: string, botId: string): Record<string, string> {
+  const p = factoryRecordPath(dataRoot, botId)
   if (!existsSync(p)) return {}
   try {
     const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
@@ -126,10 +136,14 @@ function readFactoryRecord(dataRoot: string): Record<string, string> {
   }
 }
 
-function writeFactoryRecord(dataRoot: string, record: Record<string, string>): void {
-  const root = skillsRoot(dataRoot)
+function writeFactoryRecord(
+  dataRoot: string,
+  botId: string,
+  record: Record<string, string>,
+): void {
+  const root = skillsRoot(dataRoot, botId)
   mkdirSync(root, { recursive: true })
-  writeFileSync(factoryRecordPath(dataRoot), JSON.stringify(record, null, 2), 'utf-8')
+  writeFileSync(factoryRecordPath(dataRoot, botId), JSON.stringify(record, null, 2), 'utf-8')
 }
 
 /**
@@ -180,8 +194,8 @@ function findBundledSkillDir(source: string, slug: string): string | null {
   return null
 }
 
-function readUninstalled(dataRoot: string): Set<string> {
-  const p = uninstalledPath(dataRoot)
+function readUninstalled(dataRoot: string, botId: string = DEFAULT_BOT_ID): Set<string> {
+  const p = uninstalledPath(dataRoot, botId)
   if (!existsSync(p)) return new Set()
   try {
     const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
@@ -199,9 +213,13 @@ function readUninstalled(dataRoot: string): Set<string> {
  * deliberate workshop re-subscribe resumes updates. Idempotent; no-op for
  * unsafe slugs or absent entries.
  */
-export function clearSkillTombstone(dataRoot: string, slug: string): void {
+export function clearSkillTombstone(
+  dataRoot: string,
+  slug: string,
+  botId: string = DEFAULT_BOT_ID,
+): void {
   if (!isSafeSlug(slug)) return
-  const p = uninstalledPath(dataRoot)
+  const p = uninstalledPath(dataRoot, botId)
   let slugs: string[] = []
   try {
     const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
@@ -211,7 +229,7 @@ export function clearSkillTombstone(dataRoot: string, slug: string): void {
   }
   if (!slugs.includes(slug)) return
   const next = slugs.filter((s) => s !== slug)
-  mkdirSync(skillsRoot(dataRoot), { recursive: true })
+  mkdirSync(skillsRoot(dataRoot, botId), { recursive: true })
   writeFileSync(p, JSON.stringify(next, null, 2), 'utf-8')
 }
 
@@ -221,15 +239,22 @@ export function clearSkillTombstone(dataRoot: string, slug: string): void {
  * never be re-subscribed, re-seeded, or re-imported from a lingering Steam
  * subscription. Empty/corrupt file → empty set (fail-open read, callers gate).
  */
-export function readUninstalledSkillSlugs(dataRoot: string): Set<string> {
-  return readUninstalled(dataRoot)
+export function readUninstalledSkillSlugs(
+  dataRoot: string,
+  botId: string = DEFAULT_BOT_ID,
+): Set<string> {
+  return readUninstalled(dataRoot, botId)
 }
 
-function writeUninstalled(dataRoot: string, set: Set<string>): void {
-  const root = skillsRoot(dataRoot)
+function writeUninstalled(
+  dataRoot: string,
+  botId: string,
+  set: Set<string>,
+): void {
+  const root = skillsRoot(dataRoot, botId)
   mkdirSync(root, { recursive: true })
   const list = [...set].sort()
-  writeFileSync(uninstalledPath(dataRoot), JSON.stringify(list, null, 2), 'utf-8')
+  writeFileSync(uninstalledPath(dataRoot, botId), JSON.stringify(list, null, 2), 'utf-8')
 }
 
 // ── Path jail ──
@@ -259,8 +284,8 @@ export function isFactorySlug(_slug: string): boolean {
 
 // ── Disabled skills (SoR: agent/skills/disabled.json) ──
 
-function readDisabled(dataRoot: string): Set<string> {
-  const p = disabledPath(dataRoot)
+function readDisabled(dataRoot: string, botId: string): Set<string> {
+  const p = disabledPath(dataRoot, botId)
   if (!existsSync(p)) return new Set()
   try {
     const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
@@ -273,17 +298,21 @@ function readDisabled(dataRoot: string): Set<string> {
   }
 }
 
-function writeDisabled(dataRoot: string, set: Set<string>): void {
-  const root = skillsRoot(dataRoot)
+function writeDisabled(dataRoot: string, botId: string, set: Set<string>): void {
+  const root = skillsRoot(dataRoot, botId)
   mkdirSync(root, { recursive: true })
   const list = [...set].sort()
-  writeFileSync(disabledPath(dataRoot), JSON.stringify(list, null, 2), 'utf-8')
+  writeFileSync(disabledPath(dataRoot, botId), JSON.stringify(list, null, 2), 'utf-8')
 }
 
 // ── Migration: legacy category dirs → flat ──
 
-function migrateLegacyCategoriesToFlat(dataRoot: string): void {
-  const root = skillsRoot(dataRoot)
+function migrateLegacyCategoriesToFlat(dataRoot: string, botId: string): void {
+  // Legacy category dirs (<root>/<category>/<slug>) only ever existed in the
+  // pre-#250 default dir; a bot's dir is created flat, so there is nothing to
+  // migrate and no reason to touch it.
+  if (botId !== DEFAULT_BOT_ID) return
+  const root = skillsRoot(dataRoot, botId)
   if (!existsSync(root)) return
   try {
     for (const cat of LEGACY_CATEGORIES) {
@@ -400,13 +429,14 @@ function readSkillRow(
 export function findSkillDirBySlug(
   dataRoot: string,
   slug: string,
+  botId: string = DEFAULT_BOT_ID,
 ): { path: string } | null {
   if (!isSafeSlug(slug)) return null
-  const root = skillsRoot(dataRoot)
+  const root = skillsRoot(dataRoot, botId)
   if (!existsSync(root)) return null
 
   // migrate legacy before lookup (best-effort, idempotent)
-  migrateLegacyCategoriesToFlat(dataRoot)
+  migrateLegacyCategoriesToFlat(dataRoot, botId)
 
   const flat = join(root, slug)
   if (existsSync(join(flat, 'SKILL.md'))) {
@@ -442,13 +472,17 @@ export type SkillMarkdown = {
  * `..` and absolute ids are refused instead of read. Returns null when nothing
  * resolves — the IPC turns that into E_SKILL_NOT_FOUND.
  */
-export function readSkillMarkdown(dataRoot: string, skillId: string): SkillMarkdown | null {
+export function readSkillMarkdown(
+  dataRoot: string,
+  skillId: string,
+  botId: string = DEFAULT_BOT_ID,
+): SkillMarkdown | null {
   const id = skillId.startsWith('skill:') ? skillId.slice('skill:'.length) : skillId
   if (!id || id.includes('\0')) return null
 
   let skillMd: string
   try {
-    skillMd = join(resolveUnder(skillsRoot(dataRoot), id), 'SKILL.md')
+    skillMd = join(resolveUnder(skillsRoot(dataRoot, botId), id), 'SKILL.md')
   } catch {
     return null
   }
@@ -468,13 +502,13 @@ export function readSkillMarkdown(dataRoot: string, skillId: string): SkillMarkd
   return { markdown: buf.subarray(0, end).toString('utf-8'), path: skillMd, truncated: true }
 }
 
-export function listSkills(dataRoot: string): SkillRow[] {
-  const root = skillsRoot(dataRoot)
+export function listSkills(dataRoot: string, botId: string = DEFAULT_BOT_ID): SkillRow[] {
+  const root = skillsRoot(dataRoot, botId)
   if (!existsSync(root)) return []
 
-  migrateLegacyCategoriesToFlat(dataRoot)
+  migrateLegacyCategoriesToFlat(dataRoot, botId)
 
-  const disabled = readDisabled(dataRoot)
+  const disabled = readDisabled(dataRoot, botId)
   const rows: SkillRow[] = []
   const seen = new Set<string>()
 
@@ -502,13 +536,16 @@ export function listSkills(dataRoot: string): SkillRow[] {
  * Paths for agent additionalSkillPaths: each enabled skill dir.
  * Disabled skills omitted so pi never loads them.
  */
-export function resolveEnabledSkillPaths(dataRoot: string): string[] {
-  const root = skillsRoot(dataRoot)
+export function resolveEnabledSkillPaths(
+  dataRoot: string,
+  botId: string = DEFAULT_BOT_ID,
+): string[] {
+  const root = skillsRoot(dataRoot, botId)
   if (!existsSync(root)) return []
 
-  migrateLegacyCategoriesToFlat(dataRoot)
+  migrateLegacyCategoriesToFlat(dataRoot, botId)
 
-  const disabled = readDisabled(dataRoot)
+  const disabled = readDisabled(dataRoot, botId)
   const paths: string[] = []
 
   for (const slug of FACTORY_SKILLS) {
@@ -561,6 +598,7 @@ export function setSkillEnabled(
   dataRoot: string,
   skillId: string,
   enabled: boolean,
+  botId: string = DEFAULT_BOT_ID,
 ): { ok: boolean; message?: string; row?: SkillRow } {
   let slug: string
   const prefixed = /^skill:([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(skillId)
@@ -568,13 +606,13 @@ export function setSkillEnabled(
   else if (isSafeSlug(skillId)) slug = skillId
   else return { ok: false, message: 'Invalid skill id' }
 
-  const found = findSkillDirBySlug(dataRoot, slug)
+  const found = findSkillDirBySlug(dataRoot, slug, botId)
   if (!found) return { ok: false, message: 'Skill not found' }
 
-  const disabled = readDisabled(dataRoot)
+  const disabled = readDisabled(dataRoot, botId)
   if (enabled) disabled.delete(slug)
   else disabled.add(slug)
-  writeDisabled(dataRoot, disabled)
+  writeDisabled(dataRoot, botId, disabled)
 
   const row = readSkillRow(found.path, slug, disabled)
   return row ? { ok: true, row } : { ok: false, message: 'Skill not found' }
@@ -583,6 +621,7 @@ export function setSkillEnabled(
 export function removeSkill(
   dataRoot: string,
   skillId: string,
+  botId: string = DEFAULT_BOT_ID,
 ): { removed: boolean; message?: string } {
   let slug: string
   const prefixed = /^skill:([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(skillId)
@@ -590,17 +629,17 @@ export function removeSkill(
   else if (isSafeSlug(skillId)) slug = skillId
   else return { removed: false, message: 'Invalid skill id' }
 
-  const found = findSkillDirBySlug(dataRoot, slug)
+  const found = findSkillDirBySlug(dataRoot, slug, botId)
   if (!found) return { removed: false, message: 'Skill not found' }
 
   rmSync(found.path, { recursive: true, force: true })
   // also clean disabled entry if present
-  const disabled = readDisabled(dataRoot)
-  if (disabled.delete(slug)) writeDisabled(dataRoot, disabled)
+  const disabled = readDisabled(dataRoot, botId)
+  if (disabled.delete(slug)) writeDisabled(dataRoot, botId, disabled)
   // tombstone: removed skills must never be re-seeded
-  const uninstalled = readUninstalled(dataRoot)
+  const uninstalled = readUninstalled(dataRoot, botId)
   uninstalled.add(slug)
-  writeUninstalled(dataRoot, uninstalled)
+  writeUninstalled(dataRoot, botId, uninstalled)
   return { removed: true }
 }
 
@@ -614,11 +653,14 @@ export function removeSkill(
 // ponytail: one hardcoded slug; grow into a list only when a second skill retires.
 const RETIRED_FACTORY_SKILLS = ['open-slide'] as const
 
-export function retireRemovedFactorySkills(dataRoot: string): void {
-  const root = skillsRoot(dataRoot)
+export function retireRemovedFactorySkills(
+  dataRoot: string,
+  botId: string = DEFAULT_BOT_ID,
+): void {
+  const root = skillsRoot(dataRoot, botId)
   for (const slug of RETIRED_FACTORY_SKILLS) {
     if (!existsSync(join(root, slug, 'SKILL.md'))) continue
-    const r = removeSkill(dataRoot, slug)
+    const r = removeSkill(dataRoot, slug, botId)
     if (!r.removed) console.warn(`[skills] retire ${slug}:`, r.message ?? 'failed')
   }
 }
@@ -634,12 +676,12 @@ export function retireRemovedFactorySkills(dataRoot: string): void {
  * Returns the reconciled set. Idempotent: no tombstone to clear → no write, no
  * log. One write + one log per stale slug on the run that clears it.
  */
-function reconcileFactoryTombstones(dataRoot: string): Set<string> {
-  const uninstalled = readUninstalled(dataRoot)
+function reconcileFactoryTombstones(dataRoot: string, botId: string): Set<string> {
+  const uninstalled = readUninstalled(dataRoot, botId)
   const stale = [...uninstalled].filter((slug) => FACTORY_SET.has(slug))
   if (stale.length === 0) return uninstalled
   for (const slug of stale) uninstalled.delete(slug)
-  writeUninstalled(dataRoot, uninstalled)
+  writeUninstalled(dataRoot, botId, uninstalled)
   for (const slug of stale) {
     console.info(
       `[skills] seed: cleared stale tombstone '${slug}' — the current version ships it as a factory skill ` +
@@ -747,7 +789,7 @@ function copySkillTree(sourceDir: string, destDir: string): void {
 export function importSkillDir(
   dataRoot: string,
   sourceDir: string,
-  opts?: { preferredSlug?: string },
+  opts?: { preferredSlug?: string; botId?: string },
 ): SkillRow {
   if (!existsSync(sourceDir)) {
     throw new Error('Source directory does not exist: ' + sourceDir)
@@ -792,11 +834,12 @@ export function importSkillDir(
     )
   }
 
-  const root = skillsRoot(dataRoot)
+  const botId = opts?.botId ?? DEFAULT_BOT_ID
+  const root = skillsRoot(dataRoot, botId)
   mkdirSync(root, { recursive: true })
-  migrateLegacyCategoriesToFlat(dataRoot)
+  migrateLegacyCategoriesToFlat(dataRoot, botId)
   const dest = resolveUnder(root, slug)
-  const existing = findSkillDirBySlug(dataRoot, slug)
+  const existing = findSkillDirBySlug(dataRoot, slug, botId)
   const parkedForOverwrite = existing ? existing.path + '.bak-overwrite-' + Date.now() : null
   if (existing) {
     try {
@@ -841,15 +884,16 @@ export type SeedDefaultSkillsOpts = {
 }
 
 export function seedDefaultSkills(dataRoot: string, opts: SeedDefaultSkillsOpts = {}): void {
-  const root = skillsRoot(dataRoot)
+  const botId = DEFAULT_BOT_ID
+  const root = skillsRoot(dataRoot, botId)
   mkdirSync(root, { recursive: true })
-  migrateLegacyCategoriesToFlat(dataRoot)
-  retireRemovedFactorySkills(dataRoot)
+  migrateLegacyCategoriesToFlat(dataRoot, botId)
+  retireRemovedFactorySkills(dataRoot, botId)
 
   // Current factory set wins over a stale tombstone (see
   // `reconcileFactoryTombstones`): drop tombstones for slugs this version still
   // bundles, keep every other tombstone so removed skills are never revived.
-  const uninstalled = reconcileFactoryTombstones(dataRoot)
+  const uninstalled = reconcileFactoryTombstones(dataRoot, botId)
 
   const source = opts.sourceDir ? resolve(opts.sourceDir) : findSeedSource()
   if (!source) {
@@ -857,7 +901,7 @@ export function seedDefaultSkills(dataRoot: string, opts: SeedDefaultSkillsOpts 
     return
   }
 
-  const record = readFactoryRecord(dataRoot)
+  const record = readFactoryRecord(dataRoot, botId)
   let recordDirty = false
 
   for (const slug of FACTORY_SKILLS) {
@@ -910,6 +954,6 @@ export function seedDefaultSkills(dataRoot: string, opts: SeedDefaultSkillsOpts 
     }
   }
 
-  if (recordDirty) writeFactoryRecord(dataRoot, record)
+  if (recordDirty) writeFactoryRecord(dataRoot, botId, record)
 }
 

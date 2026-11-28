@@ -69,6 +69,31 @@ export async function deleteBotSessions(botId: string): Promise<string[]> {
 }
 
 /**
+ * The cascade's `stopCronJobs` step (#250) — stop and remove every scheduled
+ * task the bot owns.
+ *
+ * The jobs live in the automation pack's own store (`<dataRoot>/pluginJobs.json`)
+ * and are driven by that pack's 15s interval, so the host cannot cancel them
+ * itself: it asks the pack to drop the rows (`stopAndRemoveBotJobs`), which
+ * refuses `default` (immutable bot) and leaves every other bot untouched.
+ *
+ * Nothing here may fail a deletion: an absent/disabled pack, an old pack without
+ * the service, or a broken store are all logged and swallowed — the bot is
+ * still gone, and the run/session hooks before this one already ran.
+ */
+export async function stopCronJobs(botId: string): Promise<void> {
+  try {
+    const { invokePluginService } = await import('../plugins/hostBridge')
+    const result = await invokePluginService('automation', 'stopAndRemoveBotJobs', { botId })
+    if (result && result.removed > 0) {
+      console.log('[bots] removed', result.removed, 'cron job(s) of', botId)
+    }
+  } catch (error) {
+    console.error('[bots] cron job cleanup failed', botId, error)
+  }
+}
+
+/**
  * Step 6b — drop this bot's search rows and refresh what is left.
  *
  * The ids come from step 6a: by now the rows are gone from the index, so the

@@ -40,18 +40,34 @@ function formatZodError(err: z.ZodError): string {
 }
 
 // ── Zod schema ──
+// #250 — every skill channel is bot-scoped. `botId` is optional and omitted ⇒
+// `default` (the legacy `<dataRoot>/agent/skills` dir), so old callers are
+// unchanged. Validation of the id itself happens in `skillsRoot` (fail-closed).
+const BotIdSchema = z.string().min(1).max(64).optional()
+const ScopeSchema = z.object({ botId: BotIdSchema })
+
 const RemoveSkillSchema = z.object({
   skillId: z.string().min(1),
+  botId: BotIdSchema,
 })
 
 const SetEnabledSchema = z.object({
   skillId: z.string().min(1),
   enabled: z.boolean(),
+  botId: BotIdSchema,
 })
 
 const ReadSkillSchema = z.object({
   skillId: z.string().min(1),
+  botId: BotIdSchema,
 })
+
+/** `undefined` params ⇒ no scope given ⇒ `default`. */
+function scopeOf(params: unknown): string | undefined {
+  if (params === undefined || params === null) return undefined
+  const parsed = ScopeSchema.safeParse(params)
+  return parsed.success ? parsed.data.botId : undefined
+}
 
 export function registerSkillsIpc(dataRoot: string): void {
   try {
@@ -61,7 +77,7 @@ export function registerSkillsIpc(dataRoot: string): void {
   }
 
   // Keep for agent/debug tools:importDir; product UI has no import entry.
-  ipcMain.handle('skills:importDir', async (): Promise<Result<SkillRow>> => {
+  ipcMain.handle('skills:importDir', async (_e, params: unknown): Promise<Result<SkillRow>> => {
     try {
       const win =
         BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? undefined
@@ -75,16 +91,16 @@ export function registerSkillsIpc(dataRoot: string): void {
       if (result.canceled || result.filePaths.length === 0) {
         return failure('Cancelled', 'E_CANCELLED')
       }
-      const row = importSkillDir(dataRoot, result.filePaths[0])
+      const row = importSkillDir(dataRoot, result.filePaths[0], { botId: scopeOf(params) })
       return success(row)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
 
-  ipcMain.handle('skills:list', async (): Promise<Result<SkillRow[]>> => {
+  ipcMain.handle('skills:list', async (_e, params: unknown): Promise<Result<SkillRow[]>> => {
     try {
-      return success(listSkills(dataRoot))
+      return success(listSkills(dataRoot, scopeOf(params)))
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -101,7 +117,7 @@ export function registerSkillsIpc(dataRoot: string): void {
         if (!parsed.success) {
           return failure(formatZodError(parsed.error))
         }
-        const result = removeSkill(dataRoot, parsed.data.skillId)
+        const result = removeSkill(dataRoot, parsed.data.skillId, parsed.data.botId)
         if (result.removed) resyncFamilies(dataRoot)
         return success(result)
       } catch (err) {
@@ -120,7 +136,7 @@ export function registerSkillsIpc(dataRoot: string): void {
         }
         // null = the id did not resolve inside the skills root (unknown, `..`,
         // absolute). Same failure for both so a probe cannot tell them apart.
-        const value = readSkillMarkdown(dataRoot, parsed.data.skillId)
+        const value = readSkillMarkdown(dataRoot, parsed.data.skillId, parsed.data.botId)
         if (!value) return failure('Skill not found', 'E_SKILL_NOT_FOUND')
         return success(value)
       } catch (err) {
@@ -144,6 +160,7 @@ export function registerSkillsIpc(dataRoot: string): void {
           dataRoot,
           parsed.data.skillId,
           parsed.data.enabled,
+          parsed.data.botId,
         )
         if (result.ok) resyncFamilies(dataRoot)
         return success(result)

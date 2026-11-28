@@ -88,7 +88,13 @@ if (example) {
 // ── load paths the doc names ────────────────────────────────────────────────
 
 const store = rel('src/main/skillsStore.ts')
-check('doc path agent/skills/<slug> is what skillsStore scans', /function skillsRoot[\s\S]{0,160}'skills'/.test(store))
+// #250 — skills are per bot: `default` scans agent/skills, every other bot its
+// own bots/<botId>/skills. The doc names the default layout, so both are pinned.
+check(
+  'doc path agent/skills/<slug> is what skillsStore scans',
+  /function skillsRoot[\s\S]{0,300}'agent', 'skills'/.test(store) &&
+    /'bots', id, 'skills'/.test(store),
+)
 check('doc path agent/evolution/skills is still scanned', /evolution['"]?\s*,\s*['"]skills|evolution\/skills/.test(store))
 check('disabled.json is still the disable list', /disabled\.json/.test(store) && /disabled\.json/.test(refDoc))
 check('uninstalled.json tombstones still exist', /uninstalled\.json/.test(store) && /uninstalled\.json/.test(refDoc))

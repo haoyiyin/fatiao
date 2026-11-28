@@ -7,7 +7,9 @@
 // it once better-sqlite3 resolved) to avoid an import cycle.
 
 import { join, resolve, relative, isAbsolute } from 'node:path'
-import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync, rmSync } from 'node:fs'
+
+import { closeMemoryDb } from './memoryDb.js'
 
 export const ENTRY_DELIMITER = '\n§\n'
 
@@ -26,6 +28,113 @@ let _reconcileIndex = () => false
 
 export function setMemoryIndexReconciler(fn) {
   _reconcileIndex = typeof fn === 'function' ? fn : () => false
+}
+
+// ── Bot partition (#250) ───────────────────────────────────────────
+//
+// Long-term memory is partitioned per bot. `default` (or an omitted id) keeps
+// the directory it always had, so a pre-#250 install reads and writes the exact
+// same files with nothing moved; every other bot lives under
+// `<dataRoot>/bots/<botId>/memory/` — the same folder the host materializes in
+// `bots/ipc.ts`. Every path that reaches the store or the FTS index comes from
+// `memoryDirForBot`, so there is one place a botId becomes a path.
+
+export const DEFAULT_BOT_ID = 'default'
+
+/** Letters, digits, `_`, `-`, 1–64 chars: no dots ⇒ no traversal, no separators. */
+const BOT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+
+/** Reject an id that could become a path segment or an escape. Returns it unchanged. */
+export function assertSafeBotId(id) {
+  if (typeof id !== 'string') throw new Error('botId must be a string')
+  if (id !== id.trim() || id.length === 0) throw new Error('botId must be a non-empty trimmed string')
+  if (!BOT_ID_PATTERN.test(id)) throw new Error(`botId must match ${BOT_ID_PATTERN.source}`)
+  return id
+}
+
+/**
+ * The memory directory of one bot.
+ * `default` → `legacyDir` (unchanged); any other bot → `<dataRoot>/bots/<id>/memory`.
+ */
+export function memoryDirForBot(dataRoot, botId, legacyDir) {
+  const safe = assertSafeBotId(botId === undefined || botId === null || botId === '' ? DEFAULT_BOT_ID : botId)
+  if (safe === DEFAULT_BOT_ID) {
+    if (!legacyDir) throw new Error('memoryDirForBot: legacyDir is required for the default bot')
+    return resolve(legacyDir)
+  }
+  if (typeof dataRoot !== 'string' || dataRoot.trim() === '') {
+    throw new Error('memoryDirForBot: dataRoot must be a non-empty string')
+  }
+  return join(resolve(dataRoot), 'bots', safe, 'memory')
+}
+
+/**
+ * Where session transcripts of one bot live. `default` → `<dataRoot>` (its
+ * sessions are `<dataRoot>/sessions`, the pre-#250 location); other bots →
+ * `<dataRoot>/bots/<botId>` (their sessions are `<dataRoot>/bots/<id>/sessions`).
+ * Callers append `'sessions'` themselves — see `sessionIndex.js`.
+ */
+export function sessionRootForBot(dataRoot, botId) {
+  const safe = assertSafeBotId(botId === undefined || botId === null || botId === '' ? DEFAULT_BOT_ID : botId)
+  if (safe === DEFAULT_BOT_ID) return resolve(dataRoot)
+  return join(resolve(dataRoot), 'bots', safe)
+}
+
+/** `main` → `default`, `main_<botId>` → `<botId>`, anything else → null. */
+export function botIdFromSessionId(sessionId) {
+  if (typeof sessionId !== 'string') return null
+  if (sessionId === 'main') return DEFAULT_BOT_ID
+  const m = /^main_([A-Za-z0-9_-]{1,64})$/.exec(sessionId)
+  return m ? m[1] : null
+}
+
+/** `<dataRoot>/sessions/index.json` → the row's `botId`, or null. Soft-fails. */
+export function readSessionBotId(dataRoot, sessionId) {
+  if (!dataRoot || typeof sessionId !== 'string' || !sessionId) return null
+  try {
+    const raw = readFileSync(join(resolve(dataRoot), 'sessions', 'index.json'), 'utf8')
+    const items = JSON.parse(raw)?.items
+    if (!Array.isArray(items)) return null
+    const row = items.find((it) => it && it.sessionId === sessionId)
+    return row && typeof row.botId === 'string' && row.botId ? row.botId : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Which bot a run/session belongs to. Same precedence as the host
+ * (`session/paths.ts#resolveBotId`): explicit param → session index row → the
+ * `main_<botId>` id shape → `default`. Unknown/unsafe explicit ids throw rather
+ * than silently reading the wrong partition.
+ */
+export function resolveBotId(explicit, sessionId, dataRoot) {
+  if (typeof explicit === 'string' && explicit) return assertSafeBotId(explicit)
+  const fromIndex = readSessionBotId(dataRoot, sessionId)
+  if (fromIndex) return assertSafeBotId(fromIndex)
+  return botIdFromSessionId(sessionId) ?? DEFAULT_BOT_ID
+}
+
+/**
+ * Drop one bot's memory partition: close every open sqlite handle inside it
+ * FIRST (win32 cannot unlink a live WAL), then remove the directory. `default`
+ * is refused — it is the pre-#250 install's own data and is never deleted here.
+ */
+export function deleteBotMemory(dataRoot, botId) {
+  const safe = assertSafeBotId(botId)
+  if (safe === DEFAULT_BOT_ID) {
+    return { ok: false, botId: safe, error: 'refusing to delete the default bot memory' }
+  }
+  // Throws on a missing dataRoot — never let `resolve('')` (= cwd) become the
+  // parent of a recursive delete.
+  const dir = memoryDirForBot(dataRoot, safe, null)
+  closeMemoryDb(dir)
+  try {
+    rmSync(dir, { recursive: true, force: true })
+  } catch (err) {
+    return { ok: false, botId: safe, dir, error: err instanceof Error ? err.message : String(err) }
+  }
+  return { ok: true, botId: safe, dir, removed: true }
 }
 
 // ── Paths ──
@@ -297,7 +406,7 @@ export function removeMemoryEntry(dir, target, content) {
     try { unlinkSync(tmp) } catch { /* ok */ }
   }
 
-  const sqliteReconciled = _reconcileIndex(target, matched)
+  const sqliteReconciled = _reconcileIndex(dir, target, matched)
 
   return { removed: true, sqliteReconciled }
 }
@@ -353,7 +462,7 @@ export function replaceMemoryEntry(dir, target, content, newText) {
 
   atomicWriteTarget(file, target, remaining.join(ENTRY_DELIMITER))
 
-  const sqliteReconciled = _reconcileIndex(target, old)
+  const sqliteReconciled = _reconcileIndex(dir, target, old)
 
   return { replaced: true, sqliteReconciled }
 }

@@ -204,7 +204,11 @@ try {
   // inproc seat
   check(/resolveRunSkillPaths\(\{ dataRoot, requested: opts\.skillPaths \}\)/.test(piSession), 'inproc: resolves the per-run input')
   check(/additionalSkillPaths:\s*runSkillPaths/.test(piSession), 'inproc: loader consumes the resolved set')
-  check(/resolveEnabledSkillPaths\(dataRoot\)/.test(src('agent/skillPaths.ts')), 'inproc: global fallback when omitted (helper)')
+  // #250 — the fallback is the run's OWN bot's enabled set, never the global one.
+  check(
+    /resolveEnabledSkillPaths\(dataRoot, botId\)/.test(src('agent/skillPaths.ts')),
+    'inproc: per-bot fallback when omitted (helper)',
+  )
 
   // sandbox seat: host resolves + puts it in the start payload + identity
   check(
@@ -229,8 +233,14 @@ try {
     'sandbox worker: the payload-resolved set reaches the pi loader (not the global set)',
   )
 
-  // wiring: agentIpc passes it to both seats and the queue carries it
-  check(count(agentIpc, /\.\.\.\(skillPaths !== undefined \? \{ skillPaths \} : \{\}\)/g) === 2, 'agentIpc: both seats receive skillPaths')
+  // wiring: agentIpc passes it to both seats and the queue carries it.
+  // #250 — agentIpc resolves the ENABLED set for the run's own bot when the
+  // caller expressed no preference, and hands that same set to both seats.
+  check(
+    /resolveEnabledSkillPaths\(resolveLlmDataRoot\(\), runBotId\)/.test(agentIpc),
+    'agentIpc: skills resolved for the run bot',
+  )
+  check(count(agentIpc, /skillPaths: botSkillPaths,/g) === 2, 'agentIpc: both seats receive skillPaths')
   check(/item\.skillPaths/.test(agentIpc), 'agentIpc: FIFO queue drains carry skillPaths')
   check(/skillPaths,/.test(agentIpc), 'agentIpc: enqueue carries skillPaths')
 

@@ -9,7 +9,7 @@
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { listMemoryEntries, removeMemoryEntry, replaceMemoryEntry, setMemoryIndexReconciler } from './memoryStore.js'
+import { listMemoryEntries, removeMemoryEntry, replaceMemoryEntry, setMemoryIndexReconciler, memoryDirForBot, resolveBotId } from './memoryStore.js'
 import { createMemoryOpsExecutor } from './memoryLearn.js'
 import { deleteMemory } from './memoryIndex.js'
 import { setMemoryDatabase, closeMemoryDb } from './memoryDb.js'
@@ -47,7 +47,13 @@ function findDataRoot() {
 export async function register(bridge) {
   let dataRoot = findDataRoot()
 
-  const dataDir = () => join(dataRoot, 'agent', 'plugins', bridge.slug, 'data')
+  const legacyDir = () => join(dataRoot, 'agent', 'plugins', bridge.slug, 'data')
+
+  // #250 — every service below accepts an optional `botId`. The Memory UI is not
+  // per-bot (it renders the default bot's partition), but the host and any future
+  // per-bot caller can pass one explicitly; an unsafe id throws instead of
+  // silently reading another partition.
+  const dirFor = (args) => memoryDirForBot(dataRoot, resolveBotId(args?.botId), legacyDir())
 
   // The pack owns its SQLite index; absence (ABI/missing) keeps the markdown
   // store working and the FTS reconcile a no-op — same soft-fail as the host.
@@ -56,9 +62,9 @@ export async function register(bridge) {
     const Database = mod?.default ?? mod
     if (typeof Database === 'function') {
       setMemoryDatabase(Database)
-      setMemoryIndexReconciler((target, content) => {
+      setMemoryIndexReconciler((dir, target, content) => {
         try {
-          const r = deleteMemory(dataDir(), { target, content })
+          const r = deleteMemory(dir, { target, content })
           return r.ok ? r.deleted : false
         } catch {
           return false
@@ -75,16 +81,17 @@ export async function register(bridge) {
     return { ok: true }
   })
 
-  bridge.registerService('list', () => listMemoryEntries(dataDir()))
+  bridge.registerService('list', (args) => listMemoryEntries(dirFor(args)))
 
   // Cross-pack seam: the evolution pack applies `kind:'memory'` refinements
   // through the allowlisted host service `memoryOps`, which the host routes back
   // here BY NAME (invokeServiceByName). The store stays pack-owned — the host
-  // never reads or writes these files.
-  const memoryOps = createMemoryOpsExecutor(dataDir())
+  // never reads or writes these files. `botId` selects the partition; the
+  // executor is rebuilt per call so it can never hold another bot's dir.
   bridge.registerService('memoryOps', (args) => {
     const op = args && typeof args === 'object' ? args.op : undefined
     if (op === 'probe') return { ok: true }
+    const memoryOps = createMemoryOpsExecutor(dirFor(args))
     if (op === 'execute') return memoryOps.execute(args.ops)
     if (op === 'restore') return memoryOps.restore(args.files)
     if (op === 'readTarget') return memoryOps.readTarget(args.target)
@@ -96,7 +103,7 @@ export async function register(bridge) {
     assertTarget(target)
     assertContent(args?.content)
     try {
-      return removeMemoryEntry(dataDir(), target, args.content)
+      return removeMemoryEntry(dirFor(args), target, args.content)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       const notFound = /not found|no matching/i.test(msg)
@@ -110,7 +117,7 @@ export async function register(bridge) {
     assertContent(args?.content)
     assertContent(args?.newText)
     try {
-      return replaceMemoryEntry(dataDir(), target, args.content, args.newText)
+      return replaceMemoryEntry(dirFor(args), target, args.content, args.newText)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       const notFound = /not found|no matching/i.test(msg)
@@ -120,10 +127,10 @@ export async function register(bridge) {
 
   // FIX 10: the host disposes the backend BEFORE deleting/renaming the pack dir
   // (removePlugin on uninstall, deactivatePackBackend on workshop update). The
-  // SQLite handle is cached for the process lifetime and WAL keeps `-wal`/
+  // SQLite handles are cached for the process lifetime and WAL keeps `-wal`/
   // `-shm` open, which win32 cannot delete while the handle lives. Returning a
-  // disposer makes disposePackBackend close it first; closeMemoryDb is
+  // disposer makes disposePackBackend close them first; closeMemoryDb is
   // idempotent and openMemoryDb reopens on demand (enable/update reloads the
-  // backend module anyway).
+  // backend module anyway). No argument = every bot partition.
   return () => closeMemoryDb()
 }

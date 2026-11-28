@@ -716,6 +716,12 @@ export function registerAgentIpc(
           }
           const path = resolveRunPath(agentSandbox, elevated)
 
+          // #250 — skills are per bot, so the enabled set is resolved for THIS
+          // run's bot (never the `default` bot's). A caller that passed its own
+          // list keeps it untouched (an explicit [] still means "no skills").
+          const { resolveEnabledSkillPaths } = await import('./skillsStore')
+          const botSkillPaths = skillPaths ?? resolveEnabledSkillPaths(resolveLlmDataRoot(), runBotId)
+
           beginAskUserRunContext(sessionId, handle.runId, emit)
           try {
             // Configured MCP tools are registered asynchronously (boot / save /
@@ -736,7 +742,7 @@ export function registerAgentIpc(
                 onEvent: emit,
                 modelOverride: effectiveOverride ?? undefined,
                 editLastUser,
-                ...(skillPaths !== undefined ? { skillPaths } : {}),
+                skillPaths: botSkillPaths,
                 // #183: the worker reports the trigger turn's pi entry id and
                 // workerHost writes the durable ui-event (the worker has no
                 // ui-events writer of its own).
@@ -751,7 +757,7 @@ export function registerAgentIpc(
                 onEvent: emit,
                 modelOverride: effectiveOverride ?? undefined,
                 editLastUser,
-                ...(skillPaths !== undefined ? { skillPaths } : {}),
+                skillPaths: botSkillPaths,
                 // #183: piSession writes the durable hidden-turn ui-event.
                 ...(hiddenUserTurn === true ? { hiddenUserTurn } : {}),
               })

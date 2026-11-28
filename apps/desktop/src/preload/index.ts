@@ -375,17 +375,24 @@ const api = {
   },
 
   // ── Skills ──
-  skillsList: (): Promise<unknown> => ipcRenderer.invoke('skills:list'),
+  // #250 — skills are per bot: every channel takes an optional `botId`, and
+  // omitting it means `default` (the legacy skills dir), so old callers keep
+  // working unchanged.
+  skillsList: (args?: { botId?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('skills:list', args),
   /** QA-1029b: read one skill's SKILL.md for the panel drawer (capped main-side). */
-  skillsRead: (args: { skillId: string }): Promise<unknown> =>
+  skillsRead: (args: { skillId: string; botId?: string }): Promise<unknown> =>
     ipcRenderer.invoke('skills:read', args),
-  skillsRemove: (args: { skillId: string }): Promise<unknown> =>
+  skillsRemove: (args: { skillId: string; botId?: string }): Promise<unknown> =>
     ipcRenderer.invoke('skills:remove', args),
-  skillsSetEnabled: (args: { skillId: string; enabled: boolean }): Promise<unknown> =>
-    ipcRenderer.invoke('skills:setEnabled', args),
+  skillsSetEnabled: (args: {
+    skillId: string
+    enabled: boolean
+    botId?: string
+  }): Promise<unknown> => ipcRenderer.invoke('skills:setEnabled', args),
   // debug / agent path; product SkillsPanel has no import UI
-  skillsImportDir: (): Promise<unknown> =>
-    ipcRenderer.invoke('skills:importDir'),
+  skillsImportDir: (args?: { botId?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('skills:importDir', args),
 
   // ── MCP servers (agent/mcp.json) ──
   // Exactly three channels: read the list + per-server status, save a COMPLETE

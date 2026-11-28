@@ -3,7 +3,7 @@
 // constructor via setMemoryDatabase(); when absent every caller soft-fails.
 
 import { mkdirSync } from 'node:fs'
-import { resolve, relative, isAbsolute } from 'node:path'
+import { resolve, relative, isAbsolute, sep } from 'node:path'
 
 let _Database = null
 
@@ -70,8 +70,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(
 CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);
 `.trim()
 
-let _db = null
-let _dbPath = null
+// #250 — memory is partitioned per bot, so more than one database file can be
+// live at once (`default` keeps the legacy dir, every other bot gets its own).
+// Handles are keyed by absolute path; `_lastPath` keeps `getDb()` meaning the
+// same thing it always did (the most recently opened handle).
+const _dbs = new Map()
+let _lastPath = null
 
 /**
  * Open (or return existing) database. Null on any failure (no constructor, ABI,
@@ -79,9 +83,13 @@ let _dbPath = null
  */
 export function openMemoryDb(dir) {
   const targetPath = dbPath(dir)
-  if (_db && _db.open) {
-    if (_dbPath === targetPath) return _db
-    closeMemoryDb()
+  const existing = _dbs.get(targetPath)
+  if (existing) {
+    if (existing.open) {
+      _lastPath = targetPath
+      return existing
+    }
+    _dbs.delete(targetPath)
   }
 
   if (!_Database) return null
@@ -91,8 +99,8 @@ export function openMemoryDb(dir) {
     const db = new _Database(targetPath)
     db.exec('PRAGMA journal_mode=WAL')
     db.exec(SCHEMA_SQL)
-    _db = db
-    _dbPath = targetPath
+    _dbs.set(targetPath, db)
+    _lastPath = targetPath
     return db
   } catch {
     return null
@@ -100,17 +108,26 @@ export function openMemoryDb(dir) {
 }
 
 export function getDb() {
-  return _db && _db.open ? _db : null
+  const db = _lastPath ? _dbs.get(_lastPath) : null
+  return db && db.open ? db : null
 }
 
-export function closeMemoryDb() {
-  if (_db) {
+/**
+ * Close handles. No argument closes every partition (pack dispose / uninstall);
+ * a directory argument closes only the databases inside it — which is what
+ * `deleteBotMemory` needs before removing a bot's folder on win32 (WAL keeps
+ * `-wal`/`-shm` open while the handle lives).
+ */
+export function closeMemoryDb(dir) {
+  const prefix = typeof dir === 'string' && dir ? resolve(dir) : null
+  for (const [path, db] of [..._dbs]) {
+    if (prefix && path !== prefix && !path.startsWith(prefix + sep)) continue
     try {
-      _db.close()
+      db.close()
     } catch {
       /* best-effort */
     }
-    _db = null
-    _dbPath = null
+    _dbs.delete(path)
+    if (_lastPath === path) _lastPath = null
   }
 }

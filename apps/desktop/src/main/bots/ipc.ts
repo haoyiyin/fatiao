@@ -45,7 +45,7 @@ import {
   updateBot,
 } from './store'
 import { deleteBot, type DeleteBotDeps } from './lifecycle'
-import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions } from './hooks'
+import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions, stopCronJobs } from './hooks'
 import { deleteSessionAssets } from '../artifact/store'
 
 type Ok<T> = { ok: true; value: T }
@@ -198,11 +198,11 @@ function wireDefaultHostHooks(): void {
 
     cleanupSearchAndArtifacts: (botId) => cleanupBotSearchAndArtifacts(botId),
 
-    // Nothing owns cron jobs yet: scheduled tasks are the automation pack's own
-    // `backend.js` interval, and the host has no scheduler (#183/#221). Registering
-    // this now means the step exists and runs in order; wave A3 replaces it with
-    // `setBotHostHooks({ stopCronJobs })` and nothing else moves.
-    stopCronJobs: () => {},
+    // #250 — scheduled tasks are the automation pack's own store + interval
+    // (`pluginJobs.json` / 15s tick, no host scheduler), so the host asks the pack
+    // to drop this bot's rows. `stopCronJobs` never throws: a missing pack must
+    // not fail a bot deletion.
+    stopCronJobs: (botId) => stopCronJobs(botId),
     // Same for channels: no pack binds an external channel runtime yet (wave A4).
     disconnectChannels: () => {},
   })

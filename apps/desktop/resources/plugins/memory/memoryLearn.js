@@ -32,7 +32,10 @@ export const DEFAULT_FLUSH_MIN_TURNS = 6
 export const DEFAULT_CONSOLIDATE_ENTRY_CAP = 80
 const AUTO_REFINE_TRAJECTORY_CAP = 6000
 
-// deps = { sessionId, dataDir, dataRoot, completeSimple(prompt)->Promise<string>, signal? }
+// deps = { sessionId, dataDir, dataRoot, botId?, sessionRoot?, completeSimple(prompt)->Promise<string>, signal? }
+// `dataDir` is the owning bot's memory partition and `sessionRoot` the root its
+// sessions hang under (#250); `dataRoot` stays the install root for everything
+// that is not per-bot.
 
 const learnSessions = new Map()
 
@@ -725,7 +728,7 @@ export async function runEndLearn(deps, snippets) {
   }
 
   try {
-    ensureSessionIndex(deps.dataRoot, deps.dataDir, { force: true })
+    ensureSessionIndex(deps.sessionRoot ?? deps.dataRoot, deps.dataDir, { force: true })
   } catch {
     // best-effort
   }

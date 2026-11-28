@@ -16,7 +16,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { scanMemoryContent } from './contentScanner.js'
-import { stripMetadata, addMemoryEntry, removeMemoryEntry, replaceMemoryEntry, findEntriesBySubstring, listMemoryEntries, setMemoryIndexReconciler } from './memoryStore.js'
+import { stripMetadata, addMemoryEntry, removeMemoryEntry, replaceMemoryEntry, findEntriesBySubstring, listMemoryEntries, setMemoryIndexReconciler, memoryDirForBot, sessionRootForBot, resolveBotId } from './memoryStore.js'
 import { upsertMemory, deleteMemory, searchMemories } from './memoryIndex.js'
 import { searchSessions } from './sessionIndex.js'
 import { setMemoryDatabase } from './memoryDb.js'
@@ -346,11 +346,13 @@ function makeCompleteSimple(api) {
 
 // ── Runtime ────────────────────────────────────────────────────────
 
-export function createMemoryRuntime(api, dataDir) {
+export function createMemoryRuntime(api, dataDir, botId = 'default', sessionRoot = api.dataRoot) {
   return {
     api,
     dataDir,
     dataRoot: api.dataRoot,
+    botId,
+    sessionRoot,
     runs: new Map(), // sessionKey -> { goal, text }
     settling: new Set(), // sessionKey being flushed
   }
@@ -365,6 +367,11 @@ function depsFor(runtime, ctx) {
     sessionId: sessionKeyOf(runtime.api),
     dataDir: runtime.dataDir,
     dataRoot: runtime.dataRoot,
+    // #250 — the bot that owns this run. `dataDir` already points at its memory
+    // partition; `sessionRoot` points at the root its sessions hang under, so
+    // session_search cannot read another bot's transcripts either.
+    botId: runtime.botId,
+    sessionRoot: runtime.sessionRoot,
     completeSimple: makeCompleteSimple(runtime.api),
     signal: ctx?.signal,
     // Cross-pack auto-refine seam: the review point fires `refineOnce` and the
@@ -382,6 +389,9 @@ function depsFor(runtime, ctx) {
 export function memoryToolDefs(runtime) {
   const dataDir = runtime.dataDir
   const dataRoot = runtime.dataRoot
+  // #250 — session_search must only see the owning bot's transcripts, so it walks
+  // the bot's session root, not the install root.
+  const sessionRoot = runtime.sessionRoot ?? dataRoot
 
   return [
     {
@@ -435,7 +445,7 @@ export function memoryToolDefs(runtime) {
         'Returns bounded conversation snippets with session dates. Large messages are truncated with their original character count.',
       parameters: SESSION_SEARCH_PARAMS,
       async execute(_id, params) {
-        return executeSessionSearch(params, dataRoot, dataDir)
+        return executeSessionSearch(params, sessionRoot, dataDir)
       },
     },
   ]
@@ -495,7 +505,12 @@ export function registerMemoryExtension(agent, runtime) {
 // ── Factory ────────────────────────────────────────────────────────
 
 export async function createExtensions(api) {
-  const dataDir = api.dataDir || join(api.dataRoot, 'agent', 'plugins', api.slug, 'data')
+  const legacyDir = api.dataDir || join(api.dataRoot, 'agent', 'plugins', api.slug, 'data')
+  // #250 — every memory tool/hook below reads `runtime.dataDir`, so resolving the
+  // owning bot ONCE here is what keeps Bot A's memories out of Bot B's prompt.
+  const botId = resolveBotId(api.botId, api.sessionId, api.dataRoot)
+  const dataDir = memoryDirForBot(api.dataRoot, botId, legacyDir)
+  const sessionRoot = sessionRootForBot(api.dataRoot, botId)
   mkdirSync(dataDir, { recursive: true })
 
   let Database = null
@@ -508,9 +523,9 @@ export async function createExtensions(api) {
 
   if (typeof Database === 'function') {
     setMemoryDatabase(Database)
-    setMemoryIndexReconciler((target, content) => {
+    setMemoryIndexReconciler((dir, target, content) => {
       try {
-        const r = deleteMemory(dataDir, { target, content })
+        const r = deleteMemory(dir, { target, content })
         return r.ok ? r.deleted : false
       } catch {
         return false
@@ -518,7 +533,7 @@ export async function createExtensions(api) {
     })
   }
 
-  const runtime = createMemoryRuntime(api, dataDir)
+  const runtime = createMemoryRuntime(api, dataDir, botId, sessionRoot)
   return {
     memory: [(agent) => registerMemoryExtension(agent, runtime)],
   }

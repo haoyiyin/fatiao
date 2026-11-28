@@ -209,7 +209,7 @@ try {
   const preload = readFileSync(join(repoRoot, 'apps/desktop/src/preload/index.ts'), 'utf8')
   check(
     "4) preload exposes skillsRead on 'skills:read'",
-    /skillsRead:\s*\(args: \{ skillId: string \}\)[^\n]*\n?[^\n]*ipcRenderer\.invoke\('skills:read'/m.test(preload),
+    /skillsRead:\s*\(args: \{ skillId: string; botId\?: string \}\)[^\n]*\n?[^\n]*ipcRenderer\.invoke\('skills:read'/m.test(preload),
   )
   check('4) preload keeps the three existing skills entries', ['skillsList', 'skillsRemove', 'skillsSetEnabled'].every((k) => preload.includes(`${k}:`)))
 
