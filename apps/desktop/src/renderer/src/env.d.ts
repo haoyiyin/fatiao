@@ -105,6 +105,37 @@ interface BotDeleteResult {
   fatiaoCode?: string
 }
 
+// #255 — cross-bot tools: audit rows + the live `bots:changed` push. An audit row
+// exists for every mutation, refused ones included (`outcome` says which).
+type BotChangeKind = 'profile' | 'skills' | 'memory' | 'cron' | 'channels' | 'groups' | 'sessions'
+
+interface BotChangeEvent {
+  kind: BotChangeKind
+  botId?: string
+  action: string
+  ts: number
+}
+
+interface BotAuditEntry {
+  id: string
+  callerBotId: string
+  targetBotId: string
+  action: string
+  toolName: string
+  outcome: 'ok' | 'denied' | 'error'
+  errorCode?: string
+  summary: string
+  createdAt: number
+}
+
+interface BotAuditFilter {
+  botId?: string
+  callerBotId?: string
+  action?: string
+  outcome?: 'ok' | 'denied' | 'error'
+  limit?: number
+}
+
 // Groups + A2A (#253) — a group is a membership list over the bots; every reply
 // is one bot running in its own context. Refusals carry a stable code
 // (E_A2A_CYCLE / E_A2A_MAX_HOPS / E_A2A_TIMEOUT / E_A2A_CANCELLED / …).
@@ -554,6 +585,10 @@ interface Window {
       create: (input: BotCreateInput) => Promise<BotResult<BotRecord>>
       update: (id: string, patch: BotUpdateInput) => Promise<BotResult<BotRecord>>
       delete: (id: string) => Promise<BotResult<BotDeleteResult>>
+      // #255 — cross-bot mutation history, newest last.
+      audit: (filter?: BotAuditFilter) => Promise<BotResult<BotAuditEntry[]>>
+      // #255 — live sync for every agent-tool / plugin bot mutation.
+      onChanged: (cb: (payload: BotChangeEvent) => void) => () => void
     }
     // Groups + A2A (#253). `send` / `invoke` START RUNS (bounded: mention mode answers
     // only the members named, auto mode at most MAX_GROUP_AUTO_TURNS replies).

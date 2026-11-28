@@ -75,6 +75,10 @@ import { registerBrowserIpc } from './browser/ipc'
 // #248 多 Bot：bots/ 注册表（<dataRoot>/bots/bots.json）+ 有序级联删除。boot 时
 // 先登记 IPC 并物化 `default`（= 老用户的唯一那个 bot，磁盘上什么都不搬）。
 import { registerBotsIpc } from './bots/ipc'
+// #255 — cross-bot management tools (`bot_list` / `bot_get` / `bot_create` / …):
+// any bot may create, configure and delete OTHER bots during a run, behind the
+// approval gate / quota caps / audit trail in `bots/botTools.ts`.
+import { registerBotTools } from './bots/botTools'
 // #253 — bot-to-bot A2A bus (`bots/a2a.ts`) + multi-bot group chats
 // (`bots/groups.ts`): `groups:*` and `a2a:*` channels, plus the two agent tools.
 import { registerA2aTools } from './bots/a2a'
@@ -970,6 +974,10 @@ function bootstrap(): void {
     // A2A request during a run. Host-owned registry tools, so BOTH seats get them
     // (the sandbox worker's allowlist is built from the same registry).
     registerA2aTools()
+    // #255 — the cross-bot management surface. Read-only `bot_list`/`bot_get` are
+    // allowlisted (Tier-1); every write goes through the approval gate, and
+    // destructive actions fail closed on unattended runs.
+    registerBotTools()
     // #183: 主动消息（proactive）是纯插件包（resources/plugins/proactive）自带的
     // 每小时 tick —— boot 不注册它的工具，宿主也不调度它；`src/main/agent/proactive/**`
     // 已整目录删除，主进程没有任何 proactive 调度器。

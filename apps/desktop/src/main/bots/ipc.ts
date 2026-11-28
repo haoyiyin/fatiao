@@ -25,7 +25,7 @@
 //     external channels and purges the credentials stored for it
 
 import { mkdirSync } from 'node:fs'
-import { ipcMain, type BrowserWindow } from 'electron'
+import { dialog, ipcMain, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { isTrustedSender } from '../ipcSender'
 import {
@@ -47,6 +47,13 @@ import {
   updateBot,
 } from './store'
 import { deleteBot, type DeleteBotDeps } from './lifecycle'
+import {
+  readBotAuditEntries,
+  setBotApprovalGate,
+  setBotChangeBroadcaster,
+  type BotAuditEntry,
+  type BotAuditFilter,
+} from './botTools'
 import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions, disconnectChannels, setBotsDataRoot, stopCronJobs } from './hooks'
 import { deleteSessionAssets } from '../artifact/store'
 
@@ -98,6 +105,18 @@ const UpdateParamsSchema = z
 
 const GetParamsSchema = z.object({ botId: z.string().min(1).max(64) }).strict()
 const DeleteParamsSchema = z.object({ botId: z.string().min(1).max(64) }).strict()
+
+/** #255 — Activity asks for one bot's (or one caller's) cross-bot history. */
+const AuditParamsSchema = z
+  .object({
+    botId: z.string().min(1).max(64).optional(),
+    callerBotId: z.string().min(1).max(64).optional(),
+    action: z.string().min(1).max(120).optional(),
+    outcome: z.enum(['ok', 'denied', 'error']).optional(),
+    limit: z.number().int().min(1).max(2000).optional(),
+  })
+  .strict()
+  .optional()
 
 function invalidParams(error: z.ZodError): Err {
   const issues = (error.issues as { path: readonly PropertyKey[]; message: string }[])
@@ -246,6 +265,38 @@ export function registerBotsIpc(
 
   wireDefaultHostHooks()
 
+  // #255 — live UI sync. Every cross-bot mutation made by an agent tool emits one
+  // `bots:changed` event, so the rail / sidebar / bot-config tabs refresh without
+  // a reload. A destroyed window is a normal state (app quitting): drop the event.
+  setBotChangeBroadcaster((event) => {
+    const win = getMainWindowFn?.() ?? null
+    if (!win || win.isDestroyed()) return
+    win.webContents.send('bots:changed', event)
+  })
+
+  // #255 — the human gate `botTools.confirmDestructiveAction` calls for
+  // destructive actions. A native confirm on the main window: a tool cannot render
+  // a React card, and this is the one surface that states "this deletes data"
+  // unambiguously. `attended === false` never reaches this gate (fail-closed).
+  setBotApprovalGate(async (req) => {
+    const win = getMainWindowFn?.() ?? null
+    const options = {
+      type: 'warning' as const,
+      buttons: ['Cancel', 'Allow'],
+      defaultId: 0,
+      cancelId: 0,
+      title: 'Bot',
+      message: req.summary,
+      detail: `${req.callerBotId} → ${req.targetBotId}\n${req.action}`,
+    }
+    try {
+      const result = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)
+      return result.response === 1 ? { approved: true } : { approved: false, reason: 'denied by the user' }
+    } catch (error) {
+      return { approved: false, reason: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
   ipcMain.handle('bots:list', async (e): Promise<Result<BotRecord[]>> => {
     try {
       if (!guard(e)) return guardFailure()
@@ -331,6 +382,21 @@ export function registerBotsIpc(
       return success(result)
     } catch (error) {
       return storeFailure(error)
+    }
+  })
+
+  // #255 — the audit trail of every cross-bot mutation (ok / denied / error).
+  // Read-only, newest-last, bounded; Activity renders it, nothing else writes it.
+  ipcMain.handle('bots:audit', async (e, params: unknown): Promise<Result<BotAuditEntry[]>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = AuditParamsSchema.safeParse(params ?? {})
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      return success(readBotAuditEntries(dataRoot, parsed.data as BotAuditFilter))
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : String(error), 'E_BOT_AUDIT')
     }
   })
 }

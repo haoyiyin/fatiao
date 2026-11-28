@@ -694,6 +694,17 @@ const api = {
     update: (id: string, patch: unknown): Promise<unknown> =>
       ipcRenderer.invoke('bots:update', { botId: id, patch }),
     delete: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:delete', { botId: id }),
+    // #255 — cross-bot audit trail (ok / denied / error rows, newest last).
+    audit: (filter?: unknown): Promise<unknown> => ipcRenderer.invoke('bots:audit', filter ?? {}),
+    // #255 — live sync: any bot mutation made by an agent tool (or a plugin) lands
+    // here, so the rail / sidebar / config tabs refresh without a reload.
+    onChanged: (cb: (payload: unknown) => void): (() => void) => {
+      const handler = (_e: unknown, payload: unknown): void => cb(payload)
+      ipcRenderer.on('bots:changed', handler)
+      return () => {
+        ipcRenderer.removeListener('bots:changed', handler)
+      }
+    },
   },
 
   // ── Groups + A2A (#253): multi-bot group chats and bot-to-bot messages. A
