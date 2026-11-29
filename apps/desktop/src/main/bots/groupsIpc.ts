@@ -61,6 +61,7 @@ import {
   removeGroupParticipant,
   resetCliMemberSession,
   sendGroupMessage,
+  setGroupsChangedListener,
   updateGroup,
 } from './groups'
 import {
@@ -305,6 +306,10 @@ export function registerGroupsIpc(
 ): void {
   getMainWindowFn = getMainWindow
   getDataRootFn = getDataRoot
+  // #268 — `groups.handleBotDeletedInGroups` runs inside the bot-delete cascade
+  // (`bots/hooks.ts`, no electron in that graph) and pushes through this sink, so a
+  // deleted bot leaves the open group's member list / avatar grid immediately.
+  setGroupsChangedListener(broadcastGroupsChanged)
 
   ipcMain.handle('groups:list', async (e, params: unknown): Promise<Result<GroupRecord[]>> => {
     try {

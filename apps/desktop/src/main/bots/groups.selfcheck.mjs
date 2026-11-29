@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
  * bots/groups selfcheck — run:
- *   node --import tsx apps/desktop/src/main/bots/groups.selfcheck.mjs
+ *   node apps/desktop/src/main/bots/groups.selfcheck.mjs
+ * (plain `node` works: Node 24 strips the types and the `registerHooks` below
+ *  resolves the extensionless `./store` specifiers src/main is written in. It also
+ *  runs under `--import tsx` — the hook is a no-op next to a real loader.)
  *
  * WHY (issue #253): a group chat is the one surface where "answer everyone" is a
  * single mistake away from turning one user message into N model runs. Two rules
@@ -36,7 +39,18 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { registerHooks } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
+
+// Extensionless relative ESM specifiers ('./store'), like the rest of src/main.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const relative = specifier.startsWith('./') || specifier.startsWith('../')
+    const noExtension = !/\.[a-z0-9]+$/i.test(specifier)
+    if (relative && noExtension) return nextResolve(`${specifier}.ts`, context)
+    return nextResolve(specifier, context)
+  },
+})
 
 const groups = await import('./groups.ts')
 const a2a = await import('./a2a.ts')

@@ -65,6 +65,28 @@ export const GROUPS_DIR_NAME = 'groups'
 export const GROUP_MESSAGES_FILE_NAME = 'messages.jsonl'
 export const GROUPS_STORE_VERSION = 1
 
+/**
+ * #268 — live-sync sink for `groups:changed`. Injected by `groupsIpc.ts` (the only
+ * module that owns a BrowserWindow) so the electron-free bot-delete cascade in
+ * `bots/hooks.ts` can announce membership changes through the SAME push every
+ * member-editing IPC uses. Absent sink = plain-node harness: a no-op, never a throw.
+ */
+export type GroupsChangedListener = (payload: { groupId?: string; mentionedUser?: boolean }) => void
+
+let groupsChangedListener: GroupsChangedListener | undefined
+
+export function setGroupsChangedListener(listener: GroupsChangedListener | undefined): void {
+  groupsChangedListener = listener
+}
+
+function emitGroupsChanged(payload: { groupId?: string }): void {
+  try {
+    groupsChangedListener?.(payload)
+  } catch {
+    /* the mutation result is the contract; the push is decoration */
+  }
+}
+
 /** Group names are UI labels; the id is generated and never user-controlled. */
 export const GROUP_NAME_MAX_CHARS = 64
 export const GROUP_TEXT_MAX_CHARS = 32_768
@@ -1117,7 +1139,13 @@ export function handleBotDeletedInGroups(dataRoot: string, botId: string): { upd
         updatedAt: Date.now(),
       }
     })
-    if (changed) writeGroups(dataRoot, next)
+    if (changed) {
+      writeGroups(dataRoot, next)
+      // #268 — push AFTER the write, one event per changed group: the renderer
+      // re-lists immediately and would otherwise redraw the stale member (2x2
+      // avatar grid, member count, `@` candidates) until the next manual reload.
+      for (const groupId of updated) emitGroupsChanged({ groupId })
+    }
   } catch (error) {
     // Never fail a bot deletion over the group index; log so it is not silent.
     console.error('[groups] failed to update groups after bot delete', botId, error)

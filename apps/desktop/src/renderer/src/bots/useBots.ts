@@ -8,6 +8,8 @@
  * on first read anyway).
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useSession } from '../state/SessionContext'
+import { DEFAULT_BOT_ID } from '../state/mainChat'
 
 export interface BotsSnapshot {
   bots: BotRecord[]
@@ -23,13 +25,44 @@ function ok<T>(raw: unknown): T | null {
   return null
 }
 
+/* #268:DELETE-BOT-FALLBACK:START — `botDeleteEdgeCases.selfcheck.mjs` imports this block verbatim. */
+/**
+ * #268 — which bot the renderer has to fall back to after a re-list, or `null`
+ * when the selected one is still there.
+ *
+ * A bot deleted by anything other than this window (an agent tool's `bots:delete`,
+ * a plugin) reaches the renderer ONLY as a `bots:changed` push: there is no
+ * `onDeleted` callback on that path. Without this, the rail keeps a bot the
+ * registry no longer has and the composer keeps sending with `main_<deadBot>` — a
+ * session the cascade already deleted on disk.
+ *
+ * `prevIds` is the list being replaced: on the FIRST load it is empty, nothing is
+ * known to have gone away, so nothing is switched.
+ */
+export function botDeletedFallback(
+  current: string | undefined,
+  prevIds: readonly string[],
+  next: readonly { id: string }[],
+): string | null {
+  const wanted = current || DEFAULT_BOT_ID
+  if (!prevIds.includes(wanted)) return null
+  if (next.some((bot) => bot.id === wanted)) return null
+  return DEFAULT_BOT_ID
+}
+/* #268:DELETE-BOT-FALLBACK:END */
+
 export function useBots(): BotsSnapshot {
+  const { store, dispatch } = useSession()
   const [bots, setBots] = useState<BotRecord[]>([])
   const [groups, setGroups] = useState<GroupRecord[]>([])
   const [loading, setLoading] = useState(true)
   // Late responses for a superseded refresh must not win.
   const seq = useRef(0)
   const alive = useRef(true)
+  /** Ids from the list a refresh is replacing (the `prevIds` of the fallback). */
+  const knownIds = useRef<string[]>([])
+  const activeBotId = useRef<string | undefined>(undefined)
+  activeBotId.current = store.activeBotId
 
   const refresh = useCallback(() => {
     const mine = ++seq.current
@@ -38,14 +71,23 @@ export function useBots(): BotsSnapshot {
         if (!alive.current || mine !== seq.current) return
         const nextBots = ok<BotRecord[]>(botsRaw)
         const nextGroups = ok<GroupRecord[]>(groupsRaw)
-        if (nextBots) setBots(nextBots)
+        if (nextBots) {
+          // #268 — a bot that vanished from the registry takes its sub-sessions with
+          // it: land on `default`'s main chat instead of keeping a dead one selected.
+          const fallback = botDeletedFallback(activeBotId.current, knownIds.current, nextBots)
+          knownIds.current = nextBots.map((bot) => bot.id)
+          setBots(nextBots)
+          if (fallback) dispatch({ type: 'session/setActiveBot', botId: fallback })
+        }
         if (nextGroups) setGroups(nextGroups)
       })
       .catch((err) => console.warn('[bots] list failed', err))
       .finally(() => {
         if (alive.current && mine === seq.current) setLoading(false)
       })
-  }, [])
+    // `dispatch` is the reducer's stable dispatch; `refresh` must stay stable for
+    // `AppShell`'s `bots:changed` subscription.
+  }, [dispatch])
 
   useEffect(() => {
     alive.current = true

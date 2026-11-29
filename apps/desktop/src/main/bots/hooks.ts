@@ -88,6 +88,10 @@ export async function deleteBotSessions(botId: string, dataRoot?: string): Promi
  * Runs inside the cascade's session step because group membership has no step
  * of its own in the frozen `DELETE_BOT_STEPS` order, and because the bot record
  * still exists at this point (the index row is removed last). Never throws.
+ *
+ * #268 — `handleBotDeletedInGroups` also pushes `groups:changed` per changed group
+ * (through the sink `groupsIpc.ts` installs at boot), so a cascade delete reaches
+ * the open group view the same way `groups:removeMember` does.
  */
 async function removeBotFromGroups(botId: string, dataRoot?: string): Promise<void> {
   const root = dataRoot ?? dataRootFor()
