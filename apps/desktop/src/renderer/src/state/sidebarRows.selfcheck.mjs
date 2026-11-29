@@ -230,10 +230,10 @@ check('9 侧栏不再有导航行：主对话 = 品牌头、机器人设置 = �
   assert.equal((src.match(/'nav\.ideas'/g) || []).length, 0, 'nav.ideas 必须彻底删干净')
   assert.equal((src.match(/onMainViewChange\('ideas'\)/g) || []).length, 0, "onMainViewChange('ideas') 必须删干净")
 
-  // 全局入口在轨道上的顺序：活动 → 资源库 → 插件 → 设置，且没有技能。
+  // 全局入口在轨道上的顺序：活动 → 资源库 → 市场 → 设置，且没有技能。
   const rail = readFileSync(join(here, '../layout/BotRail.tsx'), 'utf8')
-  const railOrder = [...rail.matchAll(/globalRow\('(activity|library|plugins|settings|skills)'/g)].map((m) => m[1])
-  assert.deepEqual(railOrder, ['activity', 'library', 'plugins', 'settings'], `轨道全局段顺序错了：${railOrder.join(' → ')}`)
+  const railOrder = [...rail.matchAll(/globalRow\('(activity|library|marketplace|plugins|settings|skills)'/g)].map((m) => m[1])
+  assert.deepEqual(railOrder, ['activity', 'library', 'marketplace', 'settings'], `轨道全局段顺序错了：${railOrder.join(' → ')}`)
   assert.ok(!/nav\.skills/.test(rail), '轨道不许有技能入口（技能属于单个 Bot）')
 })
 
