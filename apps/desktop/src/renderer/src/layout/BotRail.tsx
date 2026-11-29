@@ -10,7 +10,9 @@
  *                  groups are not flattened into the rail: they are a list, and
  *                  the list lives in Column 2 (`LeftSidebar` groups mode).
  *   3. WORKBENCH — app-global surfaces, shared by every bot: Activity, Library,
- *                  the plugin nav items (`shell.nav.item`), Plugins, Settings.
+ *                  Plugins, Settings. The plugin nav items (`shell.nav.item`) sit
+ *                  between Plugins and Settings, behind a hairline: a pack page is
+ *                  a different kind of destination from a host one (#263).
  *                  Nothing here is bot-scoped, and a bot is never INSIDE the
  *                  plugin manager.
  *
@@ -21,7 +23,7 @@
  * control that must survive when Column 2 is hidden.
  */
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Button } from 'antd'
+import { Button, Tooltip } from 'antd'
 import {
   ApiOutlined,
   AppstoreOutlined,
@@ -136,30 +138,44 @@ export default function BotRail({
 
   const groupsActive = mainView === 'groups' || mainView === 'group'
 
+  /**
+   * #263 — EVERY rail control answers hover the same way: an antd `Tooltip` to the
+   * right, on the first frame of the hover (`mouseEnterDelay={0}`). The native
+   * `title` attribute is dropped where a tooltip wraps the control: it would paint
+   * a second, slower tooltip on top of this one. `aria-label` keeps the accessible
+   * name either way, and antd adds `aria-describedby` for the tooltip itself.
+   */
+  const railTip = (label: string, node: JSX.Element, key?: string): JSX.Element => (
+    <Tooltip key={key} title={label} placement="right" mouseEnterDelay={0}>
+      {node}
+    </Tooltip>
+  )
+
   const globalRow = (
     view: MainView,
     labelKey: string,
     icon: JSX.Element,
     className = 'ft-rail-btn',
-  ): JSX.Element => (
-    <div
-      className={`${className}${mainView === view ? ' active' : ''}`}
-      role="button"
-      tabIndex={0}
-      aria-label={t(locale, labelKey)}
-      title={t(locale, labelKey)}
-      aria-current={sidebarAriaCurrent(mainView === view)}
-      data-main-view={view}
-      onMouseDown={preventSidebarFocus}
-      onClick={() => onMainViewChange(view)}
-      onKeyDown={(e) => {
-        onRowKeyDown(e)
-        sidebarRowKeyDown(e)
-      }}
-    >
-      {icon}
-    </div>
-  )
+  ): JSX.Element =>
+    railTip(
+      t(locale, labelKey),
+      <div
+        className={`${className}${mainView === view ? ' active' : ''}`}
+        role="button"
+        tabIndex={0}
+        aria-label={t(locale, labelKey)}
+        aria-current={sidebarAriaCurrent(mainView === view)}
+        data-main-view={view}
+        onMouseDown={preventSidebarFocus}
+        onClick={() => onMainViewChange(view)}
+        onKeyDown={(e) => {
+          onRowKeyDown(e)
+          sidebarRowKeyDown(e)
+        }}
+      >
+        {icon}
+      </div>,
+    )
 
   return (
     <div className="ft-bot-rail" ref={rootRef} role="navigation" aria-label={t(locale, 'rail.bots')}>
@@ -169,14 +185,13 @@ export default function BotRail({
             const active = bot.id === activeBotId && !groupsActive
             const running = runningBotIds.includes(bot.id)
             const unread = unreadBotIds.includes(bot.id)
-            return (
+            return railTip(
+              bot.name,
               <div
-                key={bot.id}
                 className={`ft-rail-bot${active ? ' active' : ''}${running ? ' running' : ''}`}
                 role="button"
                 tabIndex={0}
                 aria-label={bot.name}
-                title={bot.name}
                 aria-current={sidebarAriaCurrent(active)}
                 data-bot-id={bot.id}
                 onMouseDown={preventSidebarFocus}
@@ -188,50 +203,60 @@ export default function BotRail({
               >
                 <BotAvatar bot={bot} size={28} />
                 {unread ? <span className="ft-rail-dot" aria-hidden="true" /> : null}
-              </div>
+              </div>,
+              bot.id,
             )
           })}
         </div>
-        <Button
-          type="text"
-          className="ft-rail-add"
-          icon={<PlusOutlined />}
-          onMouseDown={preventSidebarFocus}
-          onClick={onCreateBot}
-          title={t(locale, 'rail.newBot')}
-          aria-label={t(locale, 'rail.newBot')}
-        />
+        {railTip(
+          t(locale, 'rail.newBot'),
+          <Button
+            type="text"
+            className="ft-rail-add"
+            icon={<PlusOutlined />}
+            onMouseDown={preventSidebarFocus}
+            onClick={onCreateBot}
+            aria-label={t(locale, 'rail.newBot')}
+          />,
+        )}
       </div>
 
       <div className="ft-rail-seg ft-rail-seg--groups" role="group" aria-label={t(locale, 'rail.groups')}>
-        <div
-          className={`ft-rail-hub${groupsActive ? ' active' : ''}`}
-          role="button"
-          tabIndex={0}
-          aria-label={t(locale, 'rail.groups')}
-          title={t(locale, 'rail.groups')}
-          aria-current={sidebarAriaCurrent(groupsActive)}
-          onMouseDown={preventSidebarFocus}
-          onClick={onOpenGroups}
-          onKeyDown={(e) => {
-            onRowKeyDown(e)
-            sidebarRowKeyDown(e)
-          }}
-        >
-          <AppstoreOutlined />
-          {groupsMentioned ? (
-            <span className="ft-rail-mention-badge" aria-label={t(locale, 'groups.mentionBadge')}>
-              @
-            </span>
-          ) : groupsUnread ? (
-            <span className="ft-rail-dot" aria-hidden="true" />
-          ) : null}
-        </div>
+        {railTip(
+          t(locale, 'rail.groups'),
+          <div
+            className={`ft-rail-hub${groupsActive ? ' active' : ''}`}
+            role="button"
+            tabIndex={0}
+            aria-label={t(locale, 'rail.groups')}
+            aria-current={sidebarAriaCurrent(groupsActive)}
+            onMouseDown={preventSidebarFocus}
+            onClick={onOpenGroups}
+            onKeyDown={(e) => {
+              onRowKeyDown(e)
+              sidebarRowKeyDown(e)
+            }}
+          >
+            <AppstoreOutlined />
+            {groupsMentioned ? (
+              <span className="ft-rail-mention-badge" aria-label={t(locale, 'groups.mentionBadge')}>
+                @
+              </span>
+            ) : groupsUnread ? (
+              <span className="ft-rail-dot" aria-hidden="true" />
+            ) : null}
+          </div>,
+        )}
       </div>
 
       <div className="ft-rail-seg ft-rail-seg--global" role="group" aria-label={t(locale, 'rail.workbench')}>
         {globalRow('activity', 'nav.activity', <LineChartOutlined />)}
         {globalRow('library', 'nav.library', <FolderOpenOutlined />)}
+        {globalRow('plugins', 'nav.plugins', <ApiOutlined />)}
+        {/* #263 — a pack row is a different KIND of destination (its own page, its own
+            owner), so the host's three end here. The hairline paints only when a pack
+            actually mounted a row: CSS `:has`, not a JS count nobody would keep in sync. */}
+        <div className="ft-rail-divider" aria-hidden="true" />
         {/* Plugin surfaces. Scrollable so a pack-heavy install loses nothing. */}
         <div className="ft-rail-scroll ft-rail-scroll--plugins">
           <HostSlotOutlet
@@ -239,22 +264,23 @@ export default function BotRail({
             owner={{ onMainViewChange, mainView, collapsed: true, preventSidebarFocus, pluginPageId }}
           />
         </div>
-        {globalRow('plugins', 'nav.plugins', <ApiOutlined />)}
         {globalRow('settings', 'nav.settings', <SettingOutlined />)}
       </div>
 
       <div className="ft-rail-footer">
-        <Button
-          type="text"
-          size="small"
-          className="ft-sider-collapse-btn ft-rail-toggle"
-          icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-          onMouseDown={preventSidebarFocus}
-          onClick={onToggleCollapse}
-          title={t(locale, collapsed ? 'nav.sider.expand' : 'nav.sider.collapse')}
-          aria-label={t(locale, collapsed ? 'nav.sider.expand' : 'nav.sider.collapse')}
-          aria-expanded={!collapsed}
-        />
+        {railTip(
+          t(locale, collapsed ? 'nav.sider.expand' : 'nav.sider.collapse'),
+          <Button
+            type="text"
+            size="small"
+            className="ft-sider-collapse-btn ft-rail-toggle"
+            icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            onMouseDown={preventSidebarFocus}
+            onClick={onToggleCollapse}
+            aria-label={t(locale, collapsed ? 'nav.sider.expand' : 'nav.sider.collapse')}
+            aria-expanded={!collapsed}
+          />,
+        )}
       </div>
     </div>
   )

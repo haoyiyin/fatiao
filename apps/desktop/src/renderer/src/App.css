@@ -5466,6 +5466,13 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   box-sizing: border-box;
   overflow: hidden;
 }
+/* The macOS window controls (traffic lights) are painted by the OS on top of the
+   app in the 36px title band, and they extend past this 52px column. Same reason
+   `html[data-platform="darwin"] .ft-sidebar-brand` adds `padding-left`: the first
+   bot icon may not sit under them. 36 (title band) + the rail's own 8px. */
+html[data-platform="darwin"] .ft-bot-rail {
+  padding-top: 44px;
+}
 .ft-rail-seg {
   display: flex;
   flex-direction: column;
@@ -5504,6 +5511,19 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex: 0 1 auto;
   max-height: 34vh;
   padding: 2px 0;
+}
+/* #263 — host-owned destinations (活动 / 资源库 / 插件) and pack rows are two kinds
+   of entry, so the host's group ends on a hairline. It paints only when a pack
+   really mounted a row: `:has` reads the DOM, no JS counter to keep in sync. */
+.ft-rail-divider {
+  display: none;
+  align-self: center;
+  width: 20px;
+  margin: 2px 0;
+  border-top: 1px solid var(--ft-divider);
+}
+.ft-rail-seg--global:has(.ft-rail-scroll--plugins .ft-nav-item) .ft-rail-divider {
+  display: block;
 }
 .ft-rail-bot,
 .ft-rail-hub,
@@ -5640,10 +5660,18 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   align-self: center;
   padding-top: 6px;
   border-top: 1px solid var(--ft-divider);
+  display: flex;
+  justify-content: center;
 }
-.ft-rail-toggle {
-  width: 28px;
-  height: 28px;
+/* #263 — same 36x36 box as `.ft-rail-bot` / `.ft-rail-hub` / `.ft-rail-add`, so the
+   collapse icon shares their vertical centreline instead of sitting 4px left of it
+   (antd's icon-only button is 28px here, which left the column ragged). */
+.ft-bot-rail .ft-rail-toggle,
+.ant-btn.ft-rail-toggle {
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5656,6 +5684,18 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   min-width: 0;
   flex: 1;
   gap: 1px;
+}
+/* #263 — the brand row is a window drag region, and a drag region never receives a
+   click; this island is `no-drag` so "the bot's name" can actually open its main chat. */
+.ft-sidebar-brand-entry {
+  position: relative;
+  padding: 2px 4px;
+  border-radius: var(--ft-radius-sm);
+  cursor: default;
+  -webkit-app-region: no-drag;
+}
+.ft-sidebar-brand-entry:hover {
+  background: var(--ft-bg-hover);
 }
 .ft-sidebar-bot-name {
   font-size: 13px;

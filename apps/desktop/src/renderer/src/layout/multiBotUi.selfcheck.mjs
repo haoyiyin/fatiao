@@ -19,6 +19,11 @@
 //   FATIAO_MBOT_MUT=rail-add          the rail `+` loses its 36px box
 //   FATIAO_MBOT_MUT=preset-svg        one preset avatar glyph goes missing
 //   FATIAO_MBOT_MUT=head-preview      the config header avatar falls back to the SAVED bot
+//   FATIAO_MBOT_MUT=rail-inset        the rail loses its darwin (traffic-light) inset
+//   FATIAO_MBOT_MUT=rail-tooltip      the rail tooltips lose their `placement="right"`
+//   FATIAO_MBOT_MUT=rail-toggle       the collapse toggle shrinks back to 28px
+//   FATIAO_MBOT_MUT=rail-divider      the host/plugin group boundary is dropped
+//   FATIAO_MBOT_MUT=brand-draggable   the sidebar brand entry goes back inside the drag region
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -100,9 +105,19 @@ check('2 exactly ONE collapse toggle exists, and it is on the rail', () => {
   assert.equal(sidebarToggle, 0)
 })
 
-check('2 the settings gear is a toggle (it closes Settings when Settings is open)', () => {
+check('2 the bottom-right sidebar button is Bot Settings (pencil), not the window Settings', () => {
   const sidebarSrc = read('layout', 'LeftSidebar.tsx')
-  assert.match(sidebarSrc, /mainView === 'settings' && onCloseSettings \? onCloseSettings\(\) : onMainViewChange\('settings'\)/)
+  const at = sidebarSrc.indexOf('className="ft-sidebar-settings-btn"')
+  assert.ok(at > 0, 'the bottom-right button disappeared')
+  const tag = sidebarSrc.slice(sidebarSrc.lastIndexOf('<Button', at), sidebarSrc.indexOf('/>', at))
+  assert.match(tag, /icon=\{<EditOutlined \/>\}/, 'the pencil is the affordance')
+  assert.match(tag, /onClick=\{onOpenBotConfig\}/, 'it opens Bot Settings')
+  assert.match(tag, /aria-label=\{t\(locale, 'bot\.config'\)\}/)
+  assert.ok(!/onMainViewChange\('settings'\)/.test(tag), 'the window Settings page does not live here any more')
+})
+
+check('2 the window Settings page is still reachable, from the rail', () => {
+  assert.match(railSrc, /globalRow\('settings', 'nav\.settings', <SettingOutlined \/>\)/)
 })
 
 // ── 3. main stage: Bot Config ────────────────────────────────────────────────
@@ -731,6 +746,105 @@ check('12 the config header avatar live-previews the DRAFT (avatar, name fallbac
   assert.doesNotMatch(mutated, /bot=\{bot\}/, 'the header must not read the saved bot')
   // unchanged: the title stays the SAVED name
   assert.match(head, /\{bot\?\.name \?\? botId\}/)
+})
+
+// ── 13. #263 — rail tooltips, darwin inset, host/plugin grouping, centreline ─
+/** Source window around `marker` — "is this control wrapped by a tooltip?". */
+const around = (marker, { after: isAfter = true, len = 900 } = {}) => {
+  const at = railSrc.indexOf(marker)
+  if (at < 0) return ''
+  return isAfter ? railSrc.slice(at, at + len) : railSrc.slice(Math.max(0, at - len), at)
+}
+
+check('13 every host rail control answers hover with an immediate right-side tooltip', () => {
+  const src = MUT === 'rail-tooltip' ? railSrc.replaceAll('placement="right"', '') : railSrc
+  assert.match(src, /placement="right"/, 'tooltips must open away from the rail, to the right')
+  assert.match(src, /mouseEnterDelay=\{0\}/, 'the tooltip may not wait on the native title delay')
+  assert.ok(around('bots.map((bot) => {').includes('railTip('), 'bot tiles render bare')
+  assert.ok(around('className="ft-rail-add"', { after: false }).includes('railTip('), 'the `+` renders bare')
+  assert.ok(around('className={`ft-rail-hub', { after: false }).includes('railTip('), 'the groups hub renders bare')
+  assert.ok(around('ft-rail-toggle', { after: false }).includes('railTip('), 'the collapse toggle renders bare')
+  // `globalRow` builds every workbench tile, so tooltipping it covers all four.
+  const globalRowDef = railSrc.slice(railSrc.indexOf('const globalRow ='), railSrc.indexOf('return (\n    <div className="ft-bot-rail"'))
+  assert.ok(globalRowDef.includes('railTip('), 'workbench rows render bare')
+  // No native `title` on the wrapped tiles: it would paint a second, slower tooltip.
+  assert.ok(!/\n\s+title=\{t\(locale, labelKey\)\}/.test(globalRowDef), 'a native title on a tooltipped row double-paints')
+})
+
+check('13 the rail starts below the macOS window controls (traffic lights)', () => {
+  const mutated = MUT === 'rail-inset'
+    ? multiBotCss.replace(/html\[data-platform="darwin"\] \.ft-bot-rail \{[^}]*\}/, '')
+    : multiBotCss
+  const rule = mutated.match(/html\[data-platform="darwin"\] \.ft-bot-rail\s*\{([^}]*)\}/)
+  assert.ok(rule, 'no darwin inset on the rail')
+  const px = /padding-top:\s*(\d+)px/.exec(rule[1])
+  assert.ok(px, 'the inset has to be a real top padding')
+  assert.ok(Number(px[1]) >= 36, `inset ${px[1]}px still sits inside the 36px title band`)
+})
+
+check('13 pack rows are separated from the host-owned workbench icons', () => {
+  const seg = MUT === 'rail-divider'
+    ? railSrc.replace(/<div className="ft-rail-divider" aria-hidden="true" \/>/, '')
+    : railSrc
+  const workbench = seg.slice(seg.indexOf('ft-rail-seg--global'), seg.indexOf('ft-rail-footer'))
+  const divider = workbench.indexOf('ft-rail-divider')
+  assert.ok(divider > 0, 'no group boundary in the workbench segment')
+  assert.ok(workbench.lastIndexOf("globalRow('plugins'", divider) > 0, 'the host row group must end before the boundary')
+  assert.ok(workbench.indexOf('ft-rail-scroll--plugins') > divider, 'pack rows belong after the boundary')
+  assert.ok(workbench.indexOf("globalRow('activity'") < divider, '活动 stays in the host group')
+  assert.ok(workbench.indexOf("globalRow('library'") < divider, '资源库 stays in the host group')
+  // …and the boundary is a hairline that only paints once a pack mounts a row.
+  assert.match(multiBotCss, /\.ft-rail-divider\s*\{[^}]*display:\s*none;/)
+  assert.match(
+    multiBotCss,
+    /\.ft-rail-seg--global:has\(\.ft-rail-scroll--plugins \.ft-nav-item\) \.ft-rail-divider\s*\{[^}]*display:\s*block;/,
+  )
+})
+
+check('13 the collapse toggle is the same 36x36 box as the other rail icons', () => {
+  const start = multiBotCss.indexOf('.ft-bot-rail .ft-rail-toggle')
+  assert.ok(start > 0, 'missing the toggle geometry rule')
+  const block = multiBotCss.slice(start, multiBotCss.indexOf('}', start))
+  const mutated = MUT === 'rail-toggle' ? block.replace(/height:\s*36px/, 'height: 28px') : block
+  assert.match(mutated, /width:\s*36px;/)
+  assert.match(mutated, /min-width:\s*36px;/)
+  assert.match(mutated, /height:\s*36px;/, 'a 28px toggle is 4px off the rail centreline')
+  assert.match(mutated, /padding:\s*0;/)
+  assert.match(mutated, /justify-content:\s*center;/)
+  assert.match(block, /\.ant-btn\.ft-rail-toggle/, 'must out-specify antd `.ant-btn-icon-only`')
+  assert.match(multiBotCss, /\.ft-rail-footer\s*\{[^}]*justify-content:\s*center;/, 'the footer centres its toggle')
+})
+
+check('13 the sidebar keeps no destination rows: brand = main chat, footer = bot settings', () => {
+  const sidebarSrc = read('layout', 'LeftSidebar.tsx')
+  const navFrom = sidebarSrc.indexOf('<div className="ft-sidebar-nav">')
+  const nav = sidebarSrc.slice(navFrom, sidebarSrc.indexOf('ft-sidebar-list-header', navFrom))
+  assert.ok(nav.length > 0, 'nav block anchors missing')
+  assert.ok(!/className=\{\`ft-nav-item/.test(nav), 'a destination row came back into the sidebar nav block')
+  assert.ok(!/nav\.mainChat/.test(nav), 'the 主对话 row is gone; the brand header owns that entry')
+  assert.ok(!/nav\.settings/.test(nav), 'the window Settings row never existed here and must not come back')
+  assert.match(nav, /<SearchPanel/)
+
+  const brand = sidebarSrc.slice(sidebarSrc.indexOf('className="ft-sidebar-brand"'), navFrom)
+  assert.match(brand, /className="ft-sidebar-bot-titles ft-sidebar-brand-entry"/, 'the brand entry lost its hook')
+  assert.match(brand, /onClick=\{handleMainChat\}/)
+  assert.match(brand, /aria-label=\{t\(locale, 'nav\.mainChat'\)\}/)
+  assert.match(brand, /role="button"/)
+  assert.match(brand, /tabIndex=\{0\}/)
+  assert.match(brand, /sidebarRowKeyDown/)
+  // A drag region swallows the click, so the entry must punch a `no-drag` hole.
+  const entryCss = MUT === 'brand-draggable'
+    ? cssNoComments.replace(/(\.ft-sidebar-brand-entry\s*\{[^}]*)no-drag/, '$1drag')
+    : cssNoComments
+  assert.match(entryCss, /\.ft-sidebar-brand-entry\s*\{[^}]*-webkit-app-region:\s*no-drag;/, 'inside the drag region the click never arrives')
+})
+
+check('13 a rail bot click lands on THAT bot’s main chat', () => {
+  const handler = appShellSrc.slice(appShellSrc.indexOf('const handleSelectBot'), appShellSrc.indexOf('const handleOpenGroups'))
+  assert.ok(handler.length > 0, 'handleSelectBot anchor missing')
+  assert.match(handler, /type: 'session\/setActiveBot'/, 'selecting a bot must switch the whole context')
+  assert.match(handler, /sessionId: mainChatId\(botId\)/, '…and land on its fixed main chat')
+  assert.match(handler, /setMainView\('chat'\)/)
 })
 
 console.log(`\nlayout/multiBotUi.selfcheck: ${passed} passed, ${failed} failed`)

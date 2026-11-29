@@ -17,8 +17,8 @@
  *       (+ a document listener, because the sidebar gear never moves focus);
  *   (c) AppShell remembers the entry view in a ref, routes BOTH entry points through
  *       `enterSettings`, and passes `onClose={closeSettings}`;
- *   (d) the sidebar gear is a CLOSE affordance once Settings is open: both sites call the
- *       optional `onCloseSettings` (AppShell's `closeSettings`, which restores the
+ *   (d) #263 moved the window Settings entry out of the sidebar (rail icon in, Escape
+ *       out) — the sidebar must not grow a second entry point.
  *       remembered entry view) and never fall back to the old hard-coded 'chat'.
  *   (e) `common.close` exists in the i18n union and in both zh + en dictionaries.
  */
@@ -210,16 +210,25 @@ check('shell routes the composer entry through enterSettings', () =>
   assert.match(shell, /const onOpenSettingsModel = \(\) => enterSettings\('model'\)/))
 check('shell passes onClose', () => assert.match(shell, /onClose=\{closeSettings\}/))
 
-// ── (d) sidebar gear closes Settings back to its entry view ────────────────
-// The sidebar cannot know which view Settings was opened from — only AppShell owns
-// `settingsReturnViewRef`. So the gear must ASK AppShell to close (both collapsed and
-// expanded sites), and must never hard-code the destination.
-check('gear closes settings via onCloseSettings (one gear site since #252)', () => {
-  // The collapsed rail is gone (#252 moved the collapse toggle to BotRail), so the
-  // sidebar has ONE gear instead of the old collapsed/expanded pair — but the rule is
-  // unchanged: it asks AppShell to close and never hard-codes a destination.
-  const closes = sidebar.match(/mainView === 'settings' && onCloseSettings \? onCloseSettings\(\)/g) ?? []
-  assert.equal(closes.length, 1, `expected 1 gear close site, found ${closes.length}`)
+// ── (d) #263: the sidebar no longer owns the Settings gear ──────────────────
+// The window Settings page moved out of the sidebar: its entry is the rail's
+// 设置 icon, its exit is the panel's own × (`data-ft-settings-close`) plus Escape,
+// and the sidebar's bottom-right button is Bot Settings (pencil). What has to stay
+// true is that nobody re-grows a second Settings entry point here — a stale one
+// would toggle the wrong page.
+check('#263 the sidebar carries no window-Settings entry or close path', () => {
+  const closes = sidebar.match(/onCloseSettings\(\)/g) ?? []
+  assert.equal(closes.length, 0, `the sidebar must not own the Settings close path (found ${closes.length})`)
+  assert.ok(!/onMainViewChange\('settings'\)/.test(sidebar), 'the sidebar must not route to the window Settings page')
+  assert.ok(!/'nav\.settings'/.test(sidebar), 'the sidebar must not label a window-Settings control')
+})
+check('#263 the window Settings page closes through Escape (no header ×, no sidebar gear)', () => {
+  // #263 removed the sidebar gear; `SettingsPanel` carries no close control on purpose
+  // (`data-ft-settings-close` is asserted ABSENT above). Escape + AppShell's
+  // `closeSettings` are the whole exit path, so both links must stay.
+  assert.match(panel, /const handleEscape = useCallback\([\s\S]{0,300}?onClose\(\)/, 'the Escape path lost its close call')
+  assert.match(panel, /document\.addEventListener\('keydown', handleEscape\)/, 'the document route is what catches <body> focus')
+  assert.match(shell, /onClose=\{closeSettings\}/, 'AppShell stopped handing the close to the panel')
 })
 check('gear never hard-codes the destination view', () => {
   const hardCoded = sidebar.match(/mainView === 'settings' \? 'chat'/g) ?? []

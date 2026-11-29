@@ -89,9 +89,10 @@ check('sidebar renders search as first session-area control', () => {
   const sessionHeader = left.indexOf("t(locale, 'nav.sessions')")
   assert.ok(panel >= 0 && sessionHeader >= 0 && panel < sessionHeader, 'search must precede session header')
 })
-// issue #235: search sits INSIDE the nav cluster, on the row directly above Fatiao
-// (main chat) — not above the separate 会话 list header.
-check('sidebar puts search directly above the Fatiao main-chat row', () => {
+// issue #235: search sits INSIDE the nav cluster. #263 removed the last nav rows
+// (主对话 became the brand header, 机器人设置 the footer button), so the field is now
+// the cluster's ONLY content — the panel may not drift back out to the session header.
+check('sidebar puts search inside the nav cluster, and it is the only thing there', () => {
   const navStart = left.indexOf('<div className="ft-sidebar-nav">')
   // #252: the nav cluster ends at the session/group list header (the old collapsed
   // rail scroll slot is gone).
@@ -99,19 +100,14 @@ check('sidebar puts search directly above the Fatiao main-chat row', () => {
   assert.ok(navStart >= 0 && navEnd > navStart, 'nav cluster anchors missing')
   const nav = left.slice(navStart, navEnd)
   const panel = nav.indexOf('<SearchPanel')
-  const mainRow = nav.indexOf("className={`ft-nav-item${mainChatActive ? ' active' : ''}`}")
   assert.ok(panel >= 0, 'search must be inside the nav cluster')
-  assert.ok(mainRow > panel, 'search must precede the main-chat row')
-  // The main row's opening <div> is the slice boundary; the SearchPanel's own
-  // nested results container is not a sibling row in this nav sequence.
-  const between = nav.slice(panel, mainRow)
-  assert.ok(!/\n\s*<div className=\{`ft-nav-item/.test(between), 'no nav row may sit between search and main chat')
   assert.equal(nav.split('<SearchPanel').length - 1, 1, 'exactly one panel inside the nav')
-  // The row right after the field really is the main-chat row: its label follows
-  // its own opening tag and no other nav label appears between field and row.
-  const mainKey = nav.indexOf("t(locale, 'nav.mainChat')")
-  assert.ok(mainKey > mainRow, 'main chat label must belong to that row')
-  assert.ok(!/t\(locale, 'nav\.(?!mainChat)/.test(nav.slice(panel, mainKey)), 'no other nav label between field and main chat')
+  assert.ok(!/className=\{\`ft-nav-item/.test(nav), 'no destination row may sit in the nav cluster')
+  assert.ok(!/t\(locale, 'nav\./.test(nav), 'no nav label may sit in the nav cluster')
+  // …and the main-chat entry it used to sit above still exists, as the brand header.
+  const brandEntry = left.indexOf('ft-sidebar-brand-entry')
+  assert.ok(brandEntry >= 0 && brandEntry < navStart, 'the main-chat entry must be the brand header')
+  assert.ok(left.slice(brandEntry, navStart).includes('handleMainChat'), 'the brand header must open the main chat')
 })
 check('sidebar has no redundant search button', () => {
   assert.ok(!has(left, 'SearchOutlined'))
