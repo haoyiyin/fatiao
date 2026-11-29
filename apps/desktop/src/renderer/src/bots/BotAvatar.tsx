@@ -89,6 +89,67 @@ export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
       { t: 'path', d: 'M8.8 12.2 11.2 14.6 15.4 10' },
     ],
   },
+  // #264 — eight more, same 24x24 `currentColor` line-art rules as above.
+  {
+    key: `${AVATAR_PRESET_PREFIX}bug`,
+    shapes: [
+      { t: 'circle', cx: 12, cy: 13.5, r: 5 },
+      { t: 'path', d: 'M12 8.5v-3M9.2 5.5 7.8 4M14.8 5.5 16.2 4' },
+      { t: 'path', d: 'M4 12h4M16 12h4M4.5 18.5l3-2.2M19.5 18.5l-3-2.2' },
+    ],
+  },
+  {
+    key: `${AVATAR_PRESET_PREFIX}bulb`,
+    shapes: [
+      { t: 'path', d: 'M12 3.5a5.5 5.5 0 0 1 3 10.1v2.4H9v-2.4a5.5 5.5 0 0 1 3-10.1z' },
+      { t: 'path', d: 'M10.2 19.5h3.6' },
+    ],
+  },
+  {
+    key: `${AVATAR_PRESET_PREFIX}rocket`,
+    shapes: [
+      { t: 'path', d: 'M12 3.5c3 2.2 4.5 5.4 4.5 9L12 17l-4.5-4.5c0-3.6 1.5-6.8 4.5-9z' },
+      { t: 'circle', cx: 12, cy: 10, r: 1.6 },
+      { t: 'path', d: 'M7.5 12.5 4 16M16.5 12.5 20 16M12 17v3.5' },
+    ],
+  },
+  {
+    key: `${AVATAR_PRESET_PREFIX}key`,
+    shapes: [
+      { t: 'circle', cx: 8, cy: 12, r: 4.5 },
+      { t: 'path', d: 'M12.5 12H21M17.5 12v3.5M20 12v2.5' },
+    ],
+  },
+  {
+    key: `${AVATAR_PRESET_PREFIX}layers`,
+    shapes: [
+      { t: 'path', d: 'M12 3.5 20.5 8 12 12.5 3.5 8z' },
+      { t: 'path', d: 'M3.5 12 12 16.5 20.5 12' },
+      { t: 'path', d: 'M3.5 16 12 20.5 20.5 16' },
+    ],
+  },
+  {
+    key: `${AVATAR_PRESET_PREFIX}pulse`,
+    shapes: [
+      { t: 'path', d: 'M2.5 12.5h4.2l2.3-6 3.5 12 2.5-6h6.5' },
+    ],
+  },
+  {
+    key: `${AVATAR_PRESET_PREFIX}mixer`,
+    shapes: [
+      { t: 'path', d: 'M5.5 20.5V13M5.5 9.5V3.5M12 20.5V11M12 7.5V3.5M18.5 20.5v-4M18.5 13V3.5' },
+      { t: 'circle', cx: 5.5, cy: 11.5, r: 1.8 },
+      { t: 'circle', cx: 12, cy: 9.2, r: 1.8 },
+      { t: 'circle', cx: 18.5, cy: 14.8, r: 1.8 },
+    ],
+  },
+  {
+    key: `${AVATAR_PRESET_PREFIX}waves`,
+    shapes: [
+      { t: 'path', d: 'M3.2 9.5c2.4-3 4.9-3 7.4 0s5 3 7.4 0' },
+      { t: 'path', d: 'M3.2 15.5c2.4-3 4.9-3 7.4 0s5 3 7.4 0' },
+    ],
+  },
 ]
 
 export function botInitial(bot: BotAvatarLike | null | undefined): string {
@@ -104,6 +165,21 @@ export function isImageAvatar(avatar: string | undefined): boolean {
 export function isPresetAvatar(avatar: string | undefined): boolean {
   return typeof avatar === 'string' && avatar.trim().startsWith(AVATAR_PRESET_PREFIX)
 }
+
+/** The bot id the store guarantees as a permanent, undeletable record. */
+export const BOT_AVATAR_DEFAULT_BOT_ID = 'default'
+
+/**
+ * #264 — the avatar a bot with no `avatar` of its own falls back to, but ONLY for
+ * the `default` bot.
+ *
+ * New installs get `preset:<first>` written by `main/bots/store.ts`; an install
+ * created before #264 still has `avatar: null` on disk and is intentionally NOT
+ * migrated (the store must never rewrite a user's record for cosmetics). Painting
+ * the first built-in preset here covers both cases with one rule, and keeps the
+ * sidebar/rail/config header from showing a bare `F`.
+ */
+export const DEFAULT_BOT_AVATAR_PRESET = BOT_AVATAR_PRESETS[0].key
 
 export function avatarPresetOf(avatar: string | undefined): BotAvatarPreset | undefined {
   if (typeof avatar !== 'string') return undefined
@@ -147,7 +223,11 @@ export function BotAvatar({
   className?: string
 }): JSX.Element {
   const name = typeof bot?.name === 'string' ? bot.name : ''
-  const avatar = typeof bot?.avatar === 'string' ? bot.avatar.trim() : ''
+  const stored = typeof bot?.avatar === 'string' ? bot.avatar.trim() : ''
+  // #264 — the `default` bot has no custom avatar of its own: give it the first
+  // built-in preset instead of a letter tile. (`store.ts` seeds the same key for
+  // fresh installs; this covers records persisted before #264 with `avatar: null`.)
+  const avatar = stored || (bot?.id === BOT_AVATAR_DEFAULT_BOT_ID ? DEFAULT_BOT_AVATAR_PRESET : '')
   const style = { width: size, height: size, fontSize: Math.max(10, Math.round(size * 0.45)) }
   if (isImageAvatar(avatar)) {
     return <img className={`ft-bot-avatar ${className}`.trim()} style={style} src={avatar} alt={name} />
@@ -176,8 +256,11 @@ export function BotAvatar({
 
 /**
  * One-click preset strip for the create modal and the config's General tab.
- * Re-clicking the active preset clears it (back to custom / initials). The
- * `aria-label` is the raw preset id on purpose: no i18n key, no drift.
+ * Re-clicking the active preset clears it (back to custom / initials).
+ *
+ * #264 — this grid is the ONLY avatar picker: there is no text input next to it, so
+ * a raw `preset:*` token is never visible (and `title` would surface one on hover).
+ * The `aria-label` is the raw preset id on purpose: no i18n key, no drift.
  */
 export function BotAvatarPresetPicker({
   value,
@@ -200,7 +283,6 @@ export function BotAvatarPresetPicker({
             className={`ft-avatar-preset${active ? ' active' : ''}`}
             aria-pressed={active}
             aria-label={preset.key}
-            title={preset.key}
             onClick={() => onSelect(active ? '' : preset.key)}
           >
             <BotAvatarPresetGlyph preset={preset} size={size} />

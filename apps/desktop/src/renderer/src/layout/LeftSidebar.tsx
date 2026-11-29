@@ -39,6 +39,7 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { DEFAULT_BOT_ID, mainChatId, newSessionId } from '../state/mainChat'
 import { buildSidebarRows } from '../state/sidebarRows'
+import logo from '../assets/logo.png'
 import { subscribeLocales, t } from '../i18n/i18n'
 import { isComposerFocusSuppressed, requestComposerFocus, setComposerFocusSuppressed } from '../chat/composerFocus'
 import { BotAvatar } from '../bots/BotAvatar'
@@ -512,7 +513,9 @@ export default function LeftSidebar({
   return (
     <div className="ft-sidebar">
       <div className="ft-sidebar-brand">
-        <BotAvatar bot={bot} size={24} />
+        {/* #264 — the app's mark, not the bot's avatar: the avatar is now a chosen
+            monochrome glyph and two presets on one screen read as two products. */}
+        <img className="ft-sidebar-logo" src={logo} alt="" width={24} height={24} draggable={false} />
         {/* #263 — the inner 主对话 row is gone: the bot's NAME in the brand header is
             the way into its main chat (the rail's bot icon is the other one). The
             wrapper is a no-drag island, because the rest of the brand is window drag. */}

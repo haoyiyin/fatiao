@@ -622,6 +622,15 @@ body,
   max-width: 140px;
   object-fit: contain;
   display: block;
+  flex: 0 0 auto;
+}
+/* #264 — 24px brand mark next to the bot name (square, no stretch, themable via
+   opacity rather than a baked-in colour so it reads on light and dark panels). */
+.ft-sidebar-brand .ft-sidebar-logo {
+  height: 24px;
+  width: 24px;
+  max-width: 24px;
+  border-radius: var(--ft-radius-sm);
 }
 .ft-sidebar-nav {
   padding: 4px 8px 0;
@@ -6229,10 +6238,27 @@ html[data-platform="darwin"] .ft-bot-rail {
   gap: 8px;
   max-width: 520px;
 }
+/* #264 — the narrow measurement card used to run the bold heading and the warning
+   together on one baseline; a column with an explicit gap keeps `Danger zone` a
+   heading and the warning text a paragraph. */
 .ft-bot-danger-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
   font-size: 12px;
   color: var(--ft-text-secondary);
   line-height: 1.5;
+}
+.ft-bot-danger-copy .ft-bot-danger-title {
+  display: block;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.ft-bot-danger-copy .ft-bot-danger-desc {
+  display: block;
+  font-size: 12px;
+  line-height: 1.6;
 }
 .ft-bot-delete-impact {
   margin: 0;

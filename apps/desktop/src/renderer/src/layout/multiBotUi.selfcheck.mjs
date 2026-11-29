@@ -24,10 +24,38 @@
 //   FATIAO_MBOT_MUT=rail-toggle       the collapse toggle shrinks back to 28px
 //   FATIAO_MBOT_MUT=rail-divider      the host/plugin group boundary is dropped
 //   FATIAO_MBOT_MUT=brand-draggable   the sidebar brand entry goes back inside the drag region
+//   FATIAO_MBOT_MUT=default-avatar    the `default` bot loses its seeded preset avatar
+//   FATIAO_MBOT_MUT=sidebar-logo      the sidebar brand shows the bot avatar instead of the logo
+//   FATIAO_MBOT_MUT=avatar-input      the icon-only picker turns back into a text field
+//   FATIAO_MBOT_MUT=danger-spacing    the danger-zone title and warning share one baseline
+//   FATIAO_MBOT_MUT=modal-static      delete confirm falls back to the unthemed `Modal.confirm`
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import { readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+
+// #264 — the renderer imports `../assets/logo.png` and relies on Vite turning a
+// bitmap into a URL string; bare node tries to PARSE the PNG as JavaScript and
+// dies on the first byte. Answer image imports with a data-URL module so the
+// modules under test load here with the same shape Vite gives them.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const image = /\.(png|jpe?g|gif|svg|webp|avif)$/i.test(specifier)
+    const relative = specifier.startsWith('./') || specifier.startsWith('../')
+    // Resolve first: an unknown specifier must still throw the real ENOENT.
+    const resolved = nextResolve(specifier, context)
+    if (!image || !relative) return resolved
+    return { url: `fatiao-asset:${encodeURIComponent(resolved.url)}`, format: 'module', shortCircuit: true }
+  },
+  load(urlNO, context, nextLoad) {
+    if (!urlNO.startsWith('fatiao-asset:')) return nextLoad(urlNO, context)
+    const ext = /\.[a-z0-9]+$/.exec(new URL(decodeURIComponent(urlNO.slice('fatiao-asset:'.length))).pathname)?.[0] ?? ''
+    const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.gif': 'image/gif', '.avif': 'image/avif' }[ext.slice(1) ? ext : '.png']
+    return { format: 'module', source: `export default ${JSON.stringify(`data:${mime};base64,`)}`, shortCircuit: true }
+  },
+})
 
 const here = dirname(fileURLToPath(import.meta.url))
 const rendererRoot = join(here, '..')
@@ -684,19 +712,26 @@ check('12 the rail `+` is a 36px box, centred like `.ft-rail-bot` / `.ft-rail-hu
   assert.match(block, /\.ant-btn\.ft-rail-add/, 'the grouped selector must name `.ant-btn.ft-rail-add`')
 })
 
-check('12 BotAvatar exports the 8 built-in line-art presets', () => {
-  const presets = MUT === 'preset-svg' ? avatars.BOT_AVATAR_PRESETS.slice(0, 7) : avatars.BOT_AVATAR_PRESETS
-  assert.equal(presets.length, 8, 'preset count')
+check('12 BotAvatar exports the 8 built-in line-art presets, plus the 8 more #264 added', () => {
+  const presets = MUT === 'preset-svg' ? avatars.BOT_AVATAR_PRESETS.slice(0, 15) : avatars.BOT_AVATAR_PRESETS
+  // #264 — the picker had 8 glyphs; it now offers 16, and `BOT_AVATAR_PRESETS[0]`
+  // (`preset:code`) is still the one both the store and the `default` bot seed.
+  assert.equal(presets.length, 16, 'preset count')
   assert.equal(avatars.AVATAR_PRESET_PREFIX, 'preset:')
+  assert.equal(avatars.DEFAULT_BOT_AVATAR_PRESET, 'preset:code', 'the default bot avatar must stay the first preset')
   assert.deepEqual(
     [...presets].map((p) => p.key),
-    ['code', 'spark', 'search', 'pen', 'terminal', 'chart', 'globe', 'shield'].map((id) => `preset:${id}`),
+    [
+      'code', 'spark', 'search', 'pen', 'terminal', 'chart', 'globe', 'shield',
+      'bug', 'bulb', 'rocket', 'key', 'layers', 'pulse', 'mixer', 'waves',
+    ].map((id) => `preset:${id}`),
+    'each #264 preset keeps a drawable, unique id',
   )
   for (const p of presets) assert.ok(p.shapes.length >= 1, `${p.key} has no draw ops`)
   const src = read('bots', 'BotAvatar.tsx')
   assert.match(src, /stroke="currentColor"/, 'presets inherit the theme token, never a fixed colour')
   assert.match(src, /fill="none"/)
-  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(src.split('export const BOT_AVATAR_PRESETS')[1].split('export function botInitial')[0]), 'hex colour in a preset glyph')
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(src.split('export const BOT_AVATAR_PRESETS')[1].split('export function botInitial')[0].replace(/\/\/[^\n]*/g, '')), 'hex colour in a preset glyph')
 })
 
 check('12 a preset paints as inline SVG at ANY size (14 grid / 20 picker / 28 rail / 36 head)', () => {
@@ -845,6 +880,124 @@ check('13 a rail bot click lands on THAT bot’s main chat', () => {
   assert.match(handler, /type: 'session\/setActiveBot'/, 'selecting a bot must switch the whole context')
   assert.match(handler, /sessionId: mainChatId\(botId\)/, '…and land on its fixed main chat')
   assert.match(handler, /setMainView\('chat'\)/)
+})
+
+// ── 14. #264 — default avatar, brand logo, icon-only picker, danger spacing, themed confirm ─
+// Five small UX regressions that all share one failure mode: they compile, they
+// render, and nobody notices until they see it. So each leg has a mutation that
+// restores exactly the old behaviour and must turn this gate red.
+const botStore = await import('../../../main/bots/store.ts')
+
+check('14 the `default` bot is BORN with the first preset avatar, not a letter tile', () => {
+  // Mutation: `DEFAULT_BOT_AVATAR` drifts off `BOT_AVATAR_PRESETS[0].key` — a fresh
+  // install then paints "F" where every other bot paints a glyph.
+  const seeded = MUT === 'default-avatar' ? 'preset:shield' : botStore.DEFAULT_BOT_AVATAR
+  assert.equal(seeded, avatars.DEFAULT_BOT_AVATAR_PRESET, 'main cannot import renderer — the constant must still agree')
+  assert.equal(seeded, 'preset:code')
+  assert.ok(avatars.BOT_AVATAR_PRESETS.some((p) => p.key === seeded), 'the seeded key must be a real preset, not a typo that degrades to letters')
+  // A preset token, not a data URL: the default avatar must not be kilobytes of bots.json.
+  assert.ok(!avatars.isImageAvatar(seeded), 'a data URL would be a huge default in bots.json')
+  assert.ok(avatars.isPresetAvatar(seeded))
+  // …and `listBots` on an empty root really WRITES it (the bootstrap, not just the constant).
+  const root = mkdtempSync(join(tmpdir(), 'fatiao-264-bots-'))
+  try {
+    const fresh = botStore.listBots(root)
+    assert.equal(fresh.length, 1)
+    assert.equal(fresh[0].id, 'default')
+    assert.equal(fresh[0].avatar, 'preset:code', 'a fresh install must seed the preset')
+    const onDisk = JSON.parse(readFileSync(join(root, 'bots', 'bots.json'), 'utf8'))
+    assert.equal(onDisk.bots.find((b) => b.id === 'default').avatar, 'preset:code', 'seeded, not a read-time illusion')
+    // A pre-#264 record (`avatar` absent) still PAINTS the preset without being rewritten.
+    writeFileSync(
+      join(root, 'bots', 'bots.json'),
+      JSON.stringify({ version: 1, bots: [{ id: 'default', name: 'Fatiao', defaultModel: null, createdAt: 1, updatedAt: 1 }] }),
+    )
+    const legacy = botStore.listBots(root)
+    assert.equal(legacy[0].avatar, undefined, 'reading a legacy record must not rewrite it')
+    const html = renderToStaticMarkup(avatars.BotAvatar({ bot: legacy[0], size: 28 }))
+    assert.match(html, /^<span class="ft-bot-avatar ft-bot-avatar--preset"/, 'a legacy `avatar: undefined` must fall back to the preset')
+    assert.ok(!html.includes('>F<'), 'a legacy default must not paint the initial')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+check('14 the sidebar brand paints the Fatiao logo next to the bot name, not the bot avatar', () => {
+  const sidebarSrc = read('layout', 'LeftSidebar.tsx')
+  const brand = sidebarSrc.slice(sidebarSrc.indexOf('className="ft-sidebar-brand"'), sidebarSrc.indexOf('<div className="ft-sidebar-nav">'))
+  // Mutation: the bot avatar comes back as the brand mark (two presets on one screen).
+  const mutated = MUT === 'sidebar-logo' ? brand.replace(/<img className="ft-sidebar-logo"[^>]*\/>/, '<BotAvatar bot={bot} size={24} />') : brand
+  assert.match(mutated, /<img className="ft-sidebar-logo" src=\{logo\} alt="" width=\{24\} height=\{24\} draggable=\{false\} \/>/, 'the brand mark must be the app logo')
+  assert.ok(!/<BotAvatar[^>]*size=\{24\}/.test(mutated), 'the brand must not duplicate the bot avatar the rail already shows')
+  // …and the name is still right there in the same header: logo + name = the brand.
+  assert.match(mutated, /ft-sidebar-bot-name/)
+  assert.match(mutated, /bot\?\.name \?\? t\(locale, 'nav\.mainChat'\)/, 'the bot name is the brand text')
+  // CSS sizes the 24px box; the file exists so Vite can resolve the import.
+  assert.match(cssNoComments, /\.ft-sidebar-brand\s+\.ft-sidebar-logo\s*\{[^}]*width:\s*24px;/, 'the 24px attribute and the CSS box must agree')
+  assert.ok(readdirSync(join(rendererRoot, 'assets')).includes('logo.png'), 'renderer/src/assets/logo.png is missing')
+  assert.match(sidebarSrc, /import logo from '\.\.\/assets\/logo\.png'/, 'the logo import is gone')
+})
+
+check('14 the avatar picker is ICON-ONLY: no free-text field on either surface', () => {
+  // Mutation: the picker is swapped back for a text `<Input>`, which is exactly how
+  // `preset:*` tokens (and URLs, and stray emoji) leaked into the UI as something to edit.
+  const pick = (src) =>
+    MUT === 'avatar-input'
+      ? src.replace(/<BotAvatarPresetPicker[^>]*\/>/, '<Input value={avatar} onChange={(e) => setAvatar(e.target.value)} />')
+      : src
+  for (const file of ['CreateBotModal.tsx', 'BotConfigView.tsx']) {
+    const src = pick(read('bots', file))
+    assert.match(src, /<BotAvatarPresetPicker value=\{avatar\} onSelect=\{setAvatar\} \/>/, `${file}: the preset grid must be the only picker`)
+    assert.doesNotMatch(src, /value=\{avatar\}[^>]*onChange=/, `${file}: an avatar text input came back`)
+  }
+  // The grid itself: one `<button>` template per preset, re-click clears, no text input.
+  const avatarSrc = read('bots', 'BotAvatar.tsx')
+  const pickerSrc = avatarSrc.slice(avatarSrc.indexOf('export function BotAvatarPresetPicker'))
+  assert.equal((pickerSrc.match(/<button/g) || []).length, 1, 'the picker maps ONE button template')
+  assert.ok(!/<input/i.test(pickerSrc) && !/<Input/.test(pickerSrc), 'the picker renders no text input')
+  assert.match(pickerSrc, /BOT_AVATAR_PRESETS\.map/, 'the picker offers the expanded 16-preset set')
+})
+
+check('14 the danger zone stacks title over warning with a real gap', () => {
+  // Mutation: the flex-column/gap wrapper is dropped — heading and paragraph share
+  // a baseline again (the original bug: one 12px block read as one sentence).
+  const rule = MUT === 'danger-spacing'
+    ? cssNoComments.replace(/\.ft-bot-danger-copy\s*\{[^}]*display:\s*flex;[^}]*\}/, '.ft-bot-danger-copy { font-size: 12px; }')
+    : cssNoComments
+  const block = /\.ft-bot-danger-copy\s*\{([^}]*)\}/.exec(rule)
+  assert.ok(block, 'missing `.ft-bot-danger-copy`')
+  assert.match(block[1], /display:\s*flex;/, 'a single text flow cannot gap its two children')
+  assert.match(block[1], /flex-direction:\s*column;/, 'the title sits above the warning, not beside it')
+  const gap = /gap:\s*(\d+)px/.exec(block[1])
+  assert.ok(gap, 'the heading and the paragraph need an explicit gap, not just line-height')
+  assert.ok(Number(gap[1]) >= 4, `gap ${gap && gap[1]}px still reads as one paragraph`)
+  // Both children are real blocks with their own sizing rules (title > copy).
+  assert.match(rule, /\.ft-bot-danger-copy\s+\.ft-bot-danger-title\s*\{[^}]*font-size:\s*13px;/, 'the heading must out-size the 12px copy')
+  assert.match(rule, /\.ft-bot-danger-copy\s+\.ft-bot-danger-desc\s*\{[^}]*line-height:\s*1\.6;/, 'the copy needs its own line-height')
+  // …and the markup is two `Text` children, not one interpolated string.
+  const configSrc = read('bots', 'BotConfigView.tsx')
+  const danger = configSrc.slice(configSrc.indexOf('ft-bot-danger-copy'), configSrc.indexOf('ft-bot-danger-copy') + 900)
+  assert.match(danger, /className="ft-bot-danger-title"/)
+  assert.match(danger, /className="ft-bot-danger-desc"/)
+})
+
+check('14 delete confirms through the themed `App.useApp()` modal, never static `Modal.confirm`', () => {
+  const src = read('bots', 'BotConfigView.tsx')
+  // Mutation: the static call comes back — it renders outside this `<App>`'s
+  // ConfigProvider and paints a LIGHT panel over a dark app.
+  const mutated = MUT === 'modal-static'
+    ? src
+        .replace(/const \{ message, modal \} = App\.useApp\(\)/, 'const { message } = App.useApp()')
+        .replace(/    modal\.confirm\(\{/, '    Modal.confirm({')
+        .replace(/\}, \[botId, locale, message, modal, onDeleted\]\)/, '}, [botId, locale, message, onDeleted])')
+    : src
+  assert.match(mutated, /const \{ message, modal \} = App\.useApp\(\)/, 'the themed modal comes from the App provider')
+  assert.match(mutated, /    modal\.confirm\(\{/, 'delete must call the themed instance')
+  assert.doesNotMatch(mutated, /\bModal\.confirm\(/, 'static Modal.confirm drops the theme tokens')
+  // `Modal` itself may stay (other dialogs use it); the static CONFIRM may not.
+  assert.match(mutated, /okButtonProps: \{ danger: true \}/)
+  assert.match(mutated, /onOk: async \(\) => \{/)
+  assert.match(mutated, /\[botId, locale, message, modal, onDeleted\]/, '`modal` must be in the callback deps, or the themed instance is stale')
 })
 
 console.log(`\nlayout/multiBotUi.selfcheck: ${passed} passed, ${failed} failed`)

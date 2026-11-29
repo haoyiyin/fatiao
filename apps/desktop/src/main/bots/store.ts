@@ -59,6 +59,16 @@ export const BOTS_FILE_NAME = 'bots.json'
 /** Name the legacy install shows for its one and only bot. */
 export const DEFAULT_BOT_NAME = 'Fatiao'
 
+/**
+ * #264 — the built-in vector avatar the `default` bot is born with.
+ *
+ * Mirrors `BOT_AVATAR_PRESETS[0].key` in `renderer/src/bots/BotAvatar.tsx` (main
+ * cannot import renderer). `BOT_AVATAR_PRESETS[0]` must stay a preset the store
+ * accepts: no data URL, well under `BOT_AVATAR_MAX_CHARS`. `bots.selfcheck.mjs`
+ * pins that shape; an unknown id here degrades to the letters, not to text.
+ */
+export const DEFAULT_BOT_AVATAR = 'preset:code'
+
 /** Bound on the registry itself — a hand-edited file must not cost unbounded memory. */
 const MAX_BOTS = 200
 const FILE_MAX_BYTES = 1024 * 1024
@@ -259,7 +269,14 @@ export function listBots(dataRoot: string): BotRecord[] {
   const idx = bots.findIndex((b) => b.id === DEFAULT_BOT_ID)
   if (idx === -1) {
     const now = Date.now()
-    bots.push({ id: DEFAULT_BOT_ID, name: DEFAULT_BOT_NAME, defaultModel: null, createdAt: now, updatedAt: now })
+    bots.push({
+      id: DEFAULT_BOT_ID,
+      name: DEFAULT_BOT_NAME,
+      avatar: DEFAULT_BOT_AVATAR,
+      defaultModel: null,
+      createdAt: now,
+      updatedAt: now,
+    })
     changed = true
   }
 

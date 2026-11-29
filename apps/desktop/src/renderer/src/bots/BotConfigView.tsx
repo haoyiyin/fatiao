@@ -13,7 +13,7 @@
  * chat afterwards) are the same module, so the view cannot drift from its gate.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { App, Button, Input, Modal, Select, Spin, Typography } from 'antd'
+import { App, Button, Input, Select, Spin, Typography } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
@@ -83,7 +83,7 @@ export function BotConfigView({
   /** Called after a successful delete; the caller lands on `default`'s main chat. */
   onDeleted: (nextSessionId: string) => void
 }): JSX.Element {
-  const { message } = App.useApp()
+  const { message, modal } = App.useApp()
   const [tab, setTab] = useState<BotConfigTab>('general')
   const bot = useMemo(() => bots.find((b) => b.id === botId) ?? null, [bots, botId])
 
@@ -132,7 +132,10 @@ export function BotConfigView({
   const requestDelete = useCallback(() => {
     if (!canDeleteBot(botId)) return
     if (!needsDeleteConfirm(botId)) return
-    Modal.confirm({
+    // #264 — `modal.confirm` (the `App.useApp()` instance), never the static
+    // `Modal.confirm`: the static call renders outside this `<App>`'s ConfigProvider
+    // context and drops the dark/light theme tokens (light panel on a dark app).
+    modal.confirm({
       title: t(locale, 'bot.delete.confirm'),
       okText: t(locale, 'bot.delete.action'),
       okButtonProps: { danger: true },
@@ -156,7 +159,8 @@ export function BotConfigView({
         onDeleted(mainChatAfterBotDelete(botId))
       },
     })
-  }, [botId, locale, message, onDeleted])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [botId, locale, message, modal, onDeleted])
 
   return (
     <div className="ft-botconfig">
@@ -198,7 +202,8 @@ export function BotConfigView({
             </label>
             <div className="ft-bot-field">
               <span className="ft-bot-field-label">{t(locale, 'bot.general.avatar')}</span>
-              <Input value={avatar} onChange={(e) => setAvatar(e.target.value)} />
+              {/* #264 — icon grid only; a free-text avatar field was how `preset:*`,
+                  URLs and stray emoji leaked into the UI as something to edit. */}
               <BotAvatarPresetPicker value={avatar} onSelect={setAvatar} />
             </div>
             <label className="ft-bot-field">
@@ -224,8 +229,10 @@ export function BotConfigView({
           </div>
           <div className="ft-bot-danger">
             <div className="ft-bot-danger-copy">
-              <Text strong>{t(locale, 'bot.delete.zone')}</Text>
-              <Text type="secondary">
+              <Text strong className="ft-bot-danger-title">
+                {t(locale, 'bot.delete.zone')}
+              </Text>
+              <Text type="secondary" className="ft-bot-danger-desc">
                 {canDeleteBot(botId) ? t(locale, 'bot.delete.warn') : t(locale, 'bot.delete.defaultLocked')}
               </Text>
             </div>

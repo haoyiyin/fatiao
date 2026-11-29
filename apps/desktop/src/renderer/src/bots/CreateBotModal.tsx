@@ -2,8 +2,9 @@
  * #252 — "new bot" quick modal.
  *
  * Only the two fields that make a bot a bot are required (`name`, `soul` is
- * optional). `avatar` is a free string: an emoji, a https URL or a data URL —
- * `BotAvatar` decides how to paint it. `defaultModel` is a plain
+ * optional). `avatar` is picked from the built-in vector presets (#264): the
+ * picker is a grid of icons and there is deliberately NO text input, so a raw
+ * `preset:*` key never becomes user-visible UI. `defaultModel` is a plain
  * `providerId::modelId` string; `null` (the empty Select) means "follow the
  * host default", which is exactly what the host stores for an omitted value.
  */
@@ -91,11 +92,8 @@ export function CreateBotModal({
         </label>
         <div className="ft-bot-field">
           <span className="ft-bot-field-label">{t(locale, 'bot.general.avatar')}</span>
-          <Input
-            value={avatar}
-            onChange={(e) => setAvatar(e.target.value)}
-            placeholder={t(locale, 'bot.create.avatar')}
-          />
+          {/* #264 — pick a built-in icon, nothing to type: no free-text field, so no
+              raw `preset:*` token (or URL, or emoji) is ever exposed to the user. */}
           <BotAvatarPresetPicker value={avatar} onSelect={setAvatar} />
         </div>
         <label className="ft-bot-field">
