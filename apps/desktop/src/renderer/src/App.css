@@ -5811,6 +5811,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-group-msg-head {
   display: flex;
   align-items: center;
+  /* Token-free breathing room so the CLI path and the permission badge
+     never share an edge, whatever the driver name's length. */
   gap: 6px;
 }
 .ft-group-msg-name {
@@ -6241,8 +6243,12 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   color: var(--ft-text-title);
 }
 .ft-mention-pill--user {
-  background: var(--ft-bg-active);
+  /* `--ft-accent-text` is the on-accent ink, so it only reads on `--ft-accent`
+     itself — pairing it with `--ft-bg-active` gave near-white on near-white. */
+  background: var(--ft-accent);
   color: var(--ft-accent-text);
+  font-weight: 500;
+  padding: 0 5px;
 }
 .ft-mention-pill--cli {
   background: var(--ft-accent-muted);

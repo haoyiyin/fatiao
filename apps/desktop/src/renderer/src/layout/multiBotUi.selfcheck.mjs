@@ -373,6 +373,66 @@ check('10 all 7 host locale packs carry every new key', () => {
   }
 })
 
+// #256 — the keys the group UI actually asks for, harvested from the sources so a
+// new `t(locale, '...')` cannot ship as a literal key string on screen. Mutations
+// drop the pack copies / the zh copy to prove the scan sees the real call sites.
+/** Evaluate one `const name: Record<MessageKey, string> = { ... }` dict verbatim. */
+const dictOf = (src, marker) => {
+  const open = src.indexOf('{', src.indexOf(marker))
+  assert.ok(open > 0, `dict not found: ${marker}`)
+  let depth = 0
+  let i = open
+  for (; i < src.length; i++) {
+    if (src[i] === '{') depth++
+    else if (src[i] === '}' && --depth === 0) break
+  }
+  return Function(`return (${src.slice(open, i + 1)})`)()
+}
+const dropKeys = (dict, keys) => {
+  const copy = { ...dict }
+  for (const k of keys) delete copy[k]
+  return copy
+}
+const groupUiKeys = () => {
+  const found = new Set()
+  for (const file of ['GroupChatView.tsx', 'CreateGroupModal.tsx', 'BotMentionPopover.tsx']) {
+    for (const m of read('bots', file).matchAll(/\bt\(locale,\s*'([^']+)'/g)) found.add(m[1])
+  }
+  // Keys reached through an indirection at the call site but still displayed.
+  for (const k of ['groups.cli.progress.status', 'groups.cli.progress.tool',
+    'groups.cli.progress.thought', 'groups.cli.progress.delta',
+    'groups.cli.preserved.dirty', 'groups.cli.preserved.unmerged',
+    'groups.cli.preserved.missing', 'groups.cli.preserved.error',
+    'groups.cli.auth.ok', 'groups.cli.auth.missing', 'groups.cli.auth.unknown']) found.add(k)
+  return [...found].sort()
+}
+check('10 every key the group UI asks for exists in zh, en and all 7 packs', () => {
+  const keys = groupUiKeys()
+  assert.ok(keys.length >= 40, `harvested only ${keys.length} group UI keys`)
+  const zhDict = dictOf(i18nSrc, 'const zh: Record<MessageKey, string> = {')
+  const enDict = dictOf(i18nSrc, 'const en: Record<MessageKey, string> = {')
+  const missing = []
+  for (const key of keys) {
+    if (typeof zhDict[key] !== 'string' || zhDict[key] === '') missing.push(`zh:${key}`)
+    if (typeof enDict[key] !== 'string' || enDict[key] === '') missing.push(`en:${key}`)
+    if (!i18nSrc.includes(`'${key}'`)) missing.push(`union:${key}`)
+  }
+  for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
+    const raw = readFileSync(join(rendererRoot, '..', '..', '..', 'resources', 'plugins', `locale-${code}`, 'hostLocales.json'), 'utf8')
+    // A missing copy must fail here, not silently render the key in the app.
+    const dict = code === 'es' && MUT === 'i18n-pack' ? dropKeys(JSON.parse(raw)[code], keys) : JSON.parse(raw)[code]
+    for (const key of keys) {
+      // placeholders must survive translation ({n} is the only one in this family)
+      const want = (zhDict[key].match(/\{[^}]+\}/g) ?? []).sort().join()
+      const got = (dict[key] ?? '').match(/\{[^}]+\}/g) ?? []
+      if (typeof dict[key] !== 'string' || dict[key] === '' || got.sort().join() !== want) {
+        missing.push(`${code}:${key}`)
+      }
+    }
+  }
+  assert.deepEqual(missing, [], `keys that would render raw: ${missing.join(' ')}`)
+})
+
 check('10 `groups.title` keeps the {n} placeholder the row count needs', () => {
   const values = [...i18nSrc.matchAll(/'groups\.title':\s*'([^']*)'/g)].map((m) => m[1])
   assert.equal(values.length, 2, `groups.title occurrences: ${values.length}`)
