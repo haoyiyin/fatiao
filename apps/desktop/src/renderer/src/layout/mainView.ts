@@ -6,13 +6,17 @@
  * `groups`, `group`), which is where a second copy stops being free. `AppShell`
  * owns the state, `BotRail` + `LeftSidebar` navigate it, `bots/*` views render it.
  *
- * There is deliberately NO `skills` value: skills are managed ONLY inside a bot
- * (Bot Config ▸ Skills), so a global skills page is not reachable by design.
+ * There is deliberately NO `skills` value: skills are managed inside a bot
+ * (Bot Config ▸ Skills) or in the Marketplace, so a standalone skills page is
+ * not reachable by design. `marketplace` replaced the global `plugins` page
+ * (#265) — the rail's third host destination installs/uninstalls BOTH kinds
+ * (skills AND plugins) from the shared catalog; a bot page only switches what
+ * the catalog installed on or off.
  */
 export type MainView =
   | 'chat'
   | 'activity'
-  | 'plugins'
+  | 'marketplace'
   | 'automation'
   | 'settings'
   | 'knowledge'
@@ -26,7 +30,7 @@ export type MainView =
 export const MAIN_VIEWS: readonly MainView[] = [
   'chat',
   'activity',
-  'plugins',
+  'marketplace',
   'automation',
   'settings',
   'knowledge',

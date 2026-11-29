@@ -3,10 +3,13 @@
 //      bot's NAME in the brand header opens its main chat, and the bottom-right
 //      footer button (pencil) opens Bot Settings. What is left in the sidebar nav
 //      block is the search field — so the rail's workbench order (活动 → 资源库 →
-//      插件 → 设置) is the only navigation order there is, and it drifted once
+//      插件市场 → 设置) is the only navigation order there is, and it drifted once
 //      before (#212), so pin it here — plus "no global skills page", which is a
 //      standing decision: a skill belongs to ONE bot, so there is no app-level
 //      skills destination.
+// #265 — the third stop is the Marketplace: the global Plugins page became the one
+//      place that installs BOTH kinds (skills and plugins), so the rail label moved
+//      to `nav.marketplace` and the sidebar must not grow a `marketplace` row back.
 // run: node --import tsx apps/desktop/src/renderer/src/layout/navOrder.selfcheck.mjs
 //      FATIAO_NAV_MUT=rail-swap    ... (must exit 1)
 //      FATIAO_NAV_MUT=sidebar-swap ... (must exit 1)
@@ -21,7 +24,7 @@ const RAIL = join(here, 'BotRail.tsx')
 const SIDEBAR = join(here, 'LeftSidebar.tsx')
 
 /** Rail workbench order — the app-global segment, bottom to top as rendered. */
-const EXPECTED_RAIL = ['activity', 'library', 'plugins', 'settings']
+const EXPECTED_RAIL = ['activity', 'library', 'marketplace', 'settings']
 
 function slice(src, from, to) {
   const a = src.indexOf(from)
@@ -79,7 +82,7 @@ function check(name, fn) {
   }
 }
 
-check('rail workbench order: 活动 → 资源库 → 插件 → 设置', () => {
+check('rail workbench order: 活动 → 资源库 → 插件市场 → 设置', () => {
   assert.deepEqual(railOrder(railText), EXPECTED_RAIL)
 })
 
@@ -90,7 +93,7 @@ check('sidebar nav block has no destination rows left; 主对话 → 机器人�
   assert.ok(entryText.includes('handleMainChat'), 'main chat entry missing (brand header)')
   assert.ok(entryText.includes('onOpenBotConfig'), 'bot settings entry missing (footer button)')
   assert.ok(entryText.indexOf('handleMainChat') < entryText.indexOf('onOpenBotConfig'), 'main chat must come first')
-  for (const gone of ['activity', 'library', 'plugins', 'skills', 'ideas']) {
+  for (const gone of ['activity', 'library', 'marketplace', 'plugins', 'skills', 'ideas']) {
     assert.ok(!sidebarText.includes(`'${gone}'`), `${gone} must live on the rail, not in the sidebar nav`)
   }
 })

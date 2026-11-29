@@ -1167,7 +1167,11 @@ async function opSkills(ctx: BotToolCtx, args: z.infer<typeof SkillsArgsSchema>)
         summary: `remove skill "${slug}" of bot "${bot.name}"`,
         kind: 'skills',
       },
-      () => removeSkill(ctx.dataRoot, slug, bot.id),
+      () => {
+        // #265 — a Marketplace skill belongs to the shared catalog; removing it
+        // here is removing it from the catalog. `removeSkill` drops the entry too.
+        return removeSkill(ctx.dataRoot, slug, bot.id)
+      },
     )
     if (!result.removed) throw new BotToolError(E_BOT_NOT_FOUND, result.message ?? `skill "${slug}" not found`)
     return { botId: bot.id, slug, removed: true, skills: skillRows(ctx.dataRoot, bot.id) }

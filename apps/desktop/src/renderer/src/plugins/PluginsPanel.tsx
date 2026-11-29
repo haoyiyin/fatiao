@@ -35,6 +35,8 @@ interface PluginRow {
   toolNames: string[]
   kind?: 'user' | 'factory'
   loadError?: string
+  /** #265 — `marketplace`: from the shared catalog, so a bot page may only toggle it. */
+  source?: 'marketplace' | 'local'
 }
 
 const api = (): Window['api'] => (window as unknown as Window).api
@@ -42,9 +44,20 @@ const api = (): Window['api'] => (window as unknown as Window).api
 export default function PluginsPanel({
   onCreate,
   initialSelectedId,
+  botId,
+  catalog = false,
 }: {
   onCreate: () => void
   initialSelectedId?: string
+  /** #265 — whose on/off switches this page paints. Omitted ⇒ the pre-#265 shape. */
+  botId?: string
+  /**
+   * #265 — `catalog: true` is the Marketplace ▸ Plugins tab: the workshop shelf
+   * plus install/uninstall against the one shared catalog. A bot's Plugins tab
+   * omits it: no shelf, no uninstall — the bot switches installed packs on/off
+   * and the delete button belongs to the catalog.
+   */
+  catalog?: boolean
 }): JSX.Element {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
@@ -54,7 +67,8 @@ export default function PluginsPanel({
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
-  const [activeTab, setActiveTab] = useState<PluginsTab>('installed')
+  // Catalog mode opens on the workshop shelf; a bot page has no shelf tab at all.
+  const [activeTab, setActiveTab] = useState<PluginsTab>(catalog ? 'workshop' : 'installed')
   const [toggling, setToggling] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [workshopRefreshKey, setWorkshopRefreshKey] = useState(0)
@@ -107,7 +121,7 @@ export default function PluginsPanel({
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const res = (await api().pluginsList()) as {
+      const res = (await api().pluginsList(catalog || !botId ? {} : { botId })) as {
         ok: boolean
         value?: PluginRow[]
         message?: string
@@ -145,6 +159,7 @@ export default function PluginsPanel({
           const res = (await api().pluginsSetEnabled({
             pluginId: row.pluginId,
             enabled,
+            ...(catalog ? {} : botId ? { botId } : {}),
           })) as {
             ok: boolean
             value?: PluginRow
@@ -199,24 +214,26 @@ export default function PluginsPanel({
   return (
     <div className="ft-auto-panel ft-skills-panel">
       <div className="ft-skills-header">
-        <Segmented
-          size="small"
-          value={activeTab}
-          onChange={(v) => setActiveTab(v as PluginsTab)}
-          options={[
-            { label: t(locale, 'plugins.title'), value: 'installed' },
-            { label: t(locale, 'workshop.tab'), value: 'workshop' },
-          ]}
-        />
+        {catalog ? (
+          <Segmented
+            size="small"
+            value={activeTab}
+            onChange={(v) => setActiveTab(v as PluginsTab)}
+            options={[
+              { label: t(locale, 'marketplace.tab.plugins'), value: 'installed' },
+              { label: t(locale, 'workshop.tab'), value: 'workshop' },
+            ]}
+          />
+        ) : null}
         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {activeTab === 'workshop' ? (
+          {catalog && activeTab === 'workshop' ? (
             <WorkshopUploadButton
               kind="plugin"
               items={plugins}
               onUploaded={() => setWorkshopRefreshKey((k) => k + 1)}
               onNeedAgreement={(url) => setWorkshopAgreement({ needed: true, url })}
             />
-          ) : (
+          ) : catalog ? (
             <Button
               type="text"
               size="small"
@@ -225,12 +242,12 @@ export default function PluginsPanel({
               title={t(locale, 'plugins.create')}
               aria-label={t(locale, 'plugins.create')}
             />
-          )}
+          ) : null}
         </span>
       </div>
 
       <div className="ft-skills-body">
-        {activeTab === 'workshop' ? (
+        {catalog && activeTab === 'workshop' ? (
           <WorkshopList
             kind="plugin"
             refreshKey={workshopRefreshKey}
@@ -287,7 +304,9 @@ export default function PluginsPanel({
                             />
                           </span>
                         ),
-                        (
+                        // #265 — a catalog pack is uninstalled from the Marketplace;
+                        // a bot page may only switch it on/off.
+                        row.source === 'marketplace' ? null : (
                           <Popconfirm
                             key="uninstall"
                             title={t(locale, 'plugins.uninstallConfirm')}

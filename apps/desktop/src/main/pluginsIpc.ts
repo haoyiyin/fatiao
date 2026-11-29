@@ -68,10 +68,23 @@ const PluginIdSchema = z.object({
   pluginId: z.string().min(1),
 })
 
+/** #265 — the switch is per bot; omitted keeps today's shape (`default`). */
 const SetEnabledSchema = z.object({
   pluginId: z.string().min(1),
   enabled: z.boolean(),
+  botId: z.string().min(1).max(64).optional(),
 })
+
+/** #265 — one bot's view of the shared catalog. Omitted → the pre-#265 shape. */
+const BotScopeSchema = z.object({
+  botId: z.string().min(1).max(64).optional(),
+})
+
+function botScopeOf(params: unknown): string | undefined {
+  if (params === undefined || params === null) return undefined
+  const parsed = BotScopeSchema.safeParse(params)
+  return parsed.success ? parsed.data.botId : undefined
+}
 
 const SetConfigSchema = z.object({
   pluginId: z.string().min(1),
@@ -174,9 +187,9 @@ export function registerPluginsIpc(
   dataRoot: string,
   getMainWindow: () => BrowserWindow | null,
 ): void {
-  ipcMain.handle('plugins:list', async (): Promise<Result<PluginRow[]>> => {
+  ipcMain.handle('plugins:list', async (_e, params?: unknown): Promise<Result<PluginRow[]>> => {
     try {
-      return success(listAllPlugins(dataRoot))
+      return success(listAllPlugins(dataRoot, botScopeOf(params)))
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -221,6 +234,7 @@ export function registerPluginsIpc(
           dataRoot,
           parsed.data.pluginId,
           parsed.data.enabled,
+          parsed.data.botId,
         )
         void syncPluginProviders(dataRoot)
           .then(() => notifyProvidersChanged())

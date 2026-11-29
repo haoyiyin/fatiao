@@ -27,6 +27,12 @@ export type SkillRow = {
   source: SkillSource
   /** false when user disabled. */
   enabled: boolean
+  /** #265 — installed in the shared Marketplace catalog (installed.js). */
+  installed?: boolean
+  /** #265 — installed from the shared catalog, so a bot page may only toggle it;
+   *  deleting belongs to the Marketplace. Independent of this bot's on/off state:
+   *  switching it OFF must not hand the bot page a delete button back. */
+  marketplace?: boolean
 }
 
 /** Factory catalog kept only for seed + compatibility; no skill is privileged. */
@@ -502,8 +508,54 @@ export function readSkillMarkdown(
   return { markdown: buf.subarray(0, end).toString('utf-8'), path: skillMd, truncated: true }
 }
 
+// ── Shared catalog (#265) ──
+//
+// The skill FOLDERS stay per bot (`skillsRoot`): every bot has its own copy, so
+// one bot's edit/retire cannot reach into another's. What is shared is the
+// INSTALL list — `<dataRoot>/agent/skills/installed.json`, the slugs that came in
+// from the Marketplace — which is what tells a page whether a row may be
+// uninstalled here (Marketplace) or merely switched on/off (inside a bot).
+
+function installedCatalogPath(dataRoot: string): string {
+  return join(skillsRoot(dataRoot), 'installed.json')
+}
+
+/** Slugs the Marketplace installed from the shared catalog. Corrupt → empty. */
+export function readInstalledCatalog(dataRoot: string): Set<string> {
+  const p = installedCatalogPath(dataRoot)
+  if (!existsSync(p)) return new Set()
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
+    const list = Array.isArray(raw) ? raw : (raw as { slugs?: unknown })?.slugs
+    if (!Array.isArray(list)) return new Set()
+    return new Set(list.filter((s): s is string => typeof s === 'string' && isSafeSlug(s)))
+  } catch {
+    return new Set()
+  }
+}
+
+/** Record (or drop) a Marketplace install. Idempotent; mkdirs the skills root. */
+export function setInstalledFromMarketplace(dataRoot: string, slug: string, on: boolean): void {
+  if (!isSafeSlug(slug)) return
+  const set = readInstalledCatalog(dataRoot)
+  if (on === set.has(slug)) return
+  if (on) set.add(slug)
+  else set.delete(slug)
+  mkdirSync(skillsRoot(dataRoot), { recursive: true })
+  writeFileSync(installedCatalogPath(dataRoot), JSON.stringify([...set].sort(), null, 2), 'utf-8')
+}
+
+function markMarketplace(row: SkillRow | null, catalog: Set<string>): SkillRow | null {
+  if (!row) return null
+  const installed = catalog.has(row.slug)
+  // Catalog membership, not "enabled here": the bot page's delete gate keys on
+  // this, and a per-bot OFF must never look like a locally-owned skill.
+  return { ...row, installed, marketplace: installed }
+}
+
 export function listSkills(dataRoot: string, botId: string = DEFAULT_BOT_ID): SkillRow[] {
   const root = skillsRoot(dataRoot, botId)
+  const catalog = readInstalledCatalog(dataRoot)
   if (!existsSync(root)) return []
 
   migrateLegacyCategoriesToFlat(dataRoot, botId)
@@ -522,7 +574,7 @@ export function listSkills(dataRoot: string, botId: string = DEFAULT_BOT_ID): Sk
     } catch {
       continue
     }
-    const row = readSkillRow(skillDir, ent.name, disabled)
+    const row = markMarketplace(readSkillRow(skillDir, ent.name, disabled), catalog)
     if (row) {
       seen.add(ent.name)
       rows.push(row)
@@ -640,6 +692,9 @@ export function removeSkill(
   const uninstalled = readUninstalled(dataRoot, botId)
   uninstalled.add(slug)
   writeUninstalled(dataRoot, botId, uninstalled)
+  // #265 — a Marketplace item belongs to the shared catalog, not to a bot: taking
+  // it out here also takes it out of the catalog, or the next seed puts it back.
+  setInstalledFromMarketplace(dataRoot, slug, false)
   return { removed: true }
 }
 

@@ -102,7 +102,8 @@ check('1 the workbench segment is app-global only, and has NO skills entry', () 
   const seg = railSrc.slice(railSrc.indexOf('ft-rail-seg--global'), railSrc.indexOf('ft-rail-footer'))
   const order = [...seg.matchAll(/globalRow\('([a-z]+)'/g)].map((m) => m[1])
   const mutated = MUT === 'rail-skills' ? [...order, 'skills'] : order
-  assert.deepEqual(mutated, ['activity', 'library', 'plugins', 'settings'])
+  // #265 — the third stop installs BOTH kinds now, so it is the Marketplace.
+  assert.deepEqual(mutated, ['activity', 'library', 'marketplace', 'settings'])
 })
 
 check('1 `default` is pinned first in the rail order, and the input array is untouched', () => {
@@ -149,13 +150,16 @@ check('2 the window Settings page is still reachable, from the rail', () => {
 })
 
 // ── 3. main stage: Bot Config ────────────────────────────────────────────────
-check('3 Bot Config has the five product tabs, in order', () => {
-  assert.deepEqual([...cfg.BOT_CONFIG_TABS], ['general', 'memory', 'skills', 'cron', 'channels'])
+check('3 Bot Config has the six product tabs, in order', () => {
+  // #265 — `plugins` sits beside `skills`: bot A toggling a pack must not move A's
+  // neighbour B, so each tab paints the shared catalog through its own bot's switches.
+  assert.deepEqual([...cfg.BOT_CONFIG_TABS], ['general', 'memory', 'skills', 'plugins', 'cron', 'channels'])
   const labels = cfg.botConfigTabs().map((t) => t.labelKey)
   assert.deepEqual(labels, [
     'bot.tab.general',
     'bot.tab.memory',
     'bot.tab.skills',
+    'bot.tab.plugins',
     'bot.tab.cron',
     'bot.tab.channels',
   ])
@@ -824,7 +828,7 @@ check('13 pack rows are separated from the host-owned workbench icons', () => {
   const workbench = seg.slice(seg.indexOf('ft-rail-seg--global'), seg.indexOf('ft-rail-footer'))
   const divider = workbench.indexOf('ft-rail-divider')
   assert.ok(divider > 0, 'no group boundary in the workbench segment')
-  assert.ok(workbench.lastIndexOf("globalRow('plugins'", divider) > 0, 'the host row group must end before the boundary')
+  assert.ok(workbench.lastIndexOf("globalRow('marketplace'", divider) > 0, 'the host row group must end before the boundary')
   assert.ok(workbench.indexOf('ft-rail-scroll--plugins') > divider, 'pack rows belong after the boundary')
   assert.ok(workbench.indexOf("globalRow('activity'") < divider, '活动 stays in the host group')
   assert.ok(workbench.indexOf("globalRow('library'") < divider, '资源库 stays in the host group')

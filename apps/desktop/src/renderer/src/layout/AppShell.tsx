@@ -5,7 +5,7 @@ import LeftSidebar from './LeftSidebar'
 import BotRail from './BotRail'
 import ChatPanel from '../chat/ChatPanel'
 import ActivityPage from '../activity/ActivityPage'
-import PluginsPanel from '../plugins/PluginsPanel'
+import MarketplacePage from '../marketplace/MarketplacePage'
 import LibraryPage from '../library/LibraryPage'
 import SettingsPanel from './SettingsPanel'
 import TitleBar from './TitleBar'
@@ -99,7 +99,7 @@ export default function AppShell(): JSX.Element {
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('general')
   /** Plugin config jump target + remount key so PluginsPanel applies initialSelectedId per event. */
   const [pluginConfigTarget, setPluginConfigTarget] = useState<string | null>(null)
-  const [pluginsPanelKey, setPluginsPanelKey] = useState(0)
+  const [marketplacePanelKey, setMarketplacePanelKey] = useState(0)
   const [layout, setLayout] = useState<LayoutState>(() => loadLayout() ?? defaultLayout)
   const [rightExpanded, setRightExpanded] = useState(layout.rightExpanded)
   const prevSizesRef = useRef<[number, number]>(
@@ -301,13 +301,14 @@ export default function AppShell(): JSX.Element {
     return unsub
   }, [handleShowOutput, store.activeSessionId, dispatch])
 
-  // Composer "add custom model" → Plugins panel with the target plugin's config selected
+  // Composer "add custom model" → Marketplace ▸ Plugins with the target pack's
+  // config selected (#265: the config card lives in the Marketplace now).
   useEffect(() => {
     const onOpenPluginConfig = (e: Event) => {
       const pluginId = (e as CustomEvent<{ pluginId: string }>).detail?.pluginId
       setPluginConfigTarget(pluginId)
-      setPluginsPanelKey((k) => k + 1)
-      setMainView('plugins')
+      setMarketplacePanelKey((k) => k + 1)
+      setMainView('marketplace')
       setRightExpanded(false)
     }
     window.addEventListener(OPEN_PLUGIN_CONFIG_EVENT, onOpenPluginConfig)
@@ -600,6 +601,7 @@ export default function AppShell(): JSX.Element {
               locale={settings.locale}
               modelOptions={modelOptions}
               onCreateSkill={handleCreateSkill}
+              onCreatePlugin={handleCreatePlugin}
               onChanged={refreshBots}
               onDeleted={handleBotDeleted}
             />
@@ -633,11 +635,13 @@ export default function AppShell(): JSX.Element {
             seedQuery={librarySeed}
             onSeedConsumed={() => setLibrarySeed('')}
           />
-        ) : mainView === 'plugins' ? (
-          <PluginsPanel
-            key={pluginsPanelKey}
+        ) : mainView === 'marketplace' ? (
+          <MarketplacePage
+            key={marketplacePanelKey}
+            initialTab="plugins"
             initialSelectedId={pluginConfigTarget ?? undefined}
-            onCreate={handleCreatePlugin}
+            onCreatePlugin={handleCreatePlugin}
+            onCreateSkill={handleCreateSkill}
           />
         ) : mainView === 'automation' ? (
           automationTaken ? (

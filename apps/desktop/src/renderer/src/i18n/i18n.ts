@@ -489,6 +489,10 @@ export type MessageKey =
   | 'skills.create'
   | 'skills.createTemplate'
   | 'nav.plugins'
+  | 'nav.marketplace'
+  | 'marketplace.tab.skills'
+  | 'marketplace.tab.plugins'
+  | 'bot.tab.plugins'
   | 'plugins.title'
   | 'plugins.empty'
   | 'plugins.emptyHint'
@@ -1228,6 +1232,10 @@ const zh: Record<MessageKey, string> = {
   'skills.create': '制作技能',
   'skills.createTemplate': '帮我创建一个技能：',
   'nav.plugins': '插件',
+  'nav.marketplace': '插件市场',
+  'marketplace.tab.skills': '技能',
+  'marketplace.tab.plugins': '插件',
+  'bot.tab.plugins': '插件',
   'plugins.title': '插件',
   'plugins.empty': '还没有插件',
   'plugins.emptyHint': '在任务里告诉Fatiao要做什么、放在哪',
@@ -1945,6 +1953,10 @@ const en: Record<MessageKey, string> = {
   'skills.create': 'Create skill',
   'skills.createTemplate': 'Help me create a skill: ',
   'nav.plugins': 'Plugins',
+  'nav.marketplace': 'Marketplace',
+  'marketplace.tab.skills': 'Skills',
+  'marketplace.tab.plugins': 'Plugins',
+  'bot.tab.plugins': 'Plugins',
   'plugins.title': 'Plugins',
   'plugins.empty': 'No plugins yet',
   'plugins.emptyHint': 'In a task, tell Fatiao what to build and where it should sit',

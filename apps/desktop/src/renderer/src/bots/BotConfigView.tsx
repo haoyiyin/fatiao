@@ -19,6 +19,7 @@ import { t } from '../i18n/i18n'
 import { parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import { BotAvatar, BotAvatarPresetPicker } from './BotAvatar'
 import SkillsPanel from '../skills/SkillsPanel'
+import PluginsPanel from '../plugins/PluginsPanel'
 import {
   BOT_CONFIG_TABS,
   BOT_CONFIG_TAB_KEYS,
@@ -70,6 +71,7 @@ export function BotConfigView({
   locale,
   modelOptions,
   onCreateSkill,
+  onCreatePlugin,
   onChanged,
   onDeleted,
 }: {
@@ -78,6 +80,8 @@ export function BotConfigView({
   locale: string
   modelOptions: readonly { label: string; value: string }[]
   onCreateSkill: () => void
+  /** #265 — the bot's Plugins tab can author a pack too; it opens in the main chat composer. */
+  onCreatePlugin: () => void
   /** Re-read the registry (the caller owns the rail/sidebar lists). */
   onChanged: () => void
   /** Called after a successful delete; the caller lands on `default`'s main chat. */
@@ -257,6 +261,14 @@ export function BotConfigView({
         <div className="ft-botconfig-panel" role="tabpanel" id="ft-bot-panel-skills" aria-labelledby="ft-bot-tab-skills">
           {/* Bot-scoped: `SkillsPanel` forwards `botId` to every `skills:*` call. */}
           <SkillsPanel botId={botId} onCreate={onCreateSkill} />
+        </div>
+      ) : null}
+
+      {tab === 'plugins' ? (
+        <div className="ft-botconfig-panel" role="tabpanel" id="ft-bot-panel-plugins" aria-labelledby="ft-bot-tab-plugins">
+          {/* #265 — the shared pack catalog through THIS bot's switches: toggle only,
+              no uninstall (that is the Marketplace's), so bot A cannot empty bot B. */}
+          <PluginsPanel botId={botId} onCreate={onCreatePlugin} />
         </div>
       ) : null}
 

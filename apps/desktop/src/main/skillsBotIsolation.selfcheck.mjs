@@ -166,7 +166,17 @@ try {
 
   // ── 6. IPC / preload / env wiring ──────────────────────────────────────────
   const ipc = readFileSync(join(here, 'skillsIpc.ts'), 'utf8')
-  check('6) list + import take a bot scope', /listSkills\(dataRoot, scopeOf\(params\)\)/.test(ipc) && /botId: scopeOf\(params\)/.test(ipc))
+  // #265 — `skills:list` also answers the shared catalog view (`{catalog:true}`), which
+  // is `listSkills` with no bot (the pre-#250 union), so it must branch on the scope
+  // instead of always forwarding one bot's switches. Import stays strictly scoped.
+  check(
+    '6) list + import take a bot scope',
+    /const botId = catalog \? undefined : scopeOf\(params\)/.test(ipc) &&
+      /skillsList: \(args\?: \{ botId\?: string; catalog\?: boolean \}\)/.test(
+        readFileSync(join(repoRoot, 'apps/desktop/src/renderer/src/env.d.ts'), 'utf8'),
+      ) &&
+      /botId: scopeOf\(params\)/.test(ipc),
+  )
   check(
     '6) read/toggle/remove forward the parsed botId',
     /readSkillMarkdown\(dataRoot, parsed\.data\.skillId, parsed\.data\.botId\)/.test(ipc) &&
@@ -181,7 +191,11 @@ try {
     ),
   )
   const envDts = readFileSync(join(repoRoot, 'apps/desktop/src/renderer/src/env.d.ts'), 'utf8')
-  check('6) env.d.ts mirrors the optional botId', /skillsList: \(args\?: \{ botId\?: string \}\)/.test(envDts) && /skillsImportDir: \(args\?: \{ botId\?: string \}\)/.test(envDts))
+  check(
+    '6) env.d.ts mirrors the optional botId',
+    /skillsList: \(args\?: \{ botId\?: string; catalog\?: boolean \}\)/.test(envDts) &&
+      /skillsImportDir: \(args\?: \{ botId\?: string \}\)/.test(envDts),
+  )
   const store = readFileSync(join(here, 'skillsStore.ts'), 'utf8')
   check('6) no global-pool inheritance flag survives', !/inheritGlobalSkills/.test(store))
 } finally {

@@ -559,7 +559,7 @@ interface Window {
     /** QA-1026 §6：后台 run 通知被点 ⇒ payload `{ sessionId }`。 */
     onRunNoticeOpen: (cb: (payload: unknown) => void) => () => void
     // Skills — #250: optional `botId`; omitted ⇒ `default`.
-    skillsList: (args?: { botId?: string }) => Promise<unknown>
+    skillsList: (args?: { botId?: string; catalog?: boolean }) => Promise<unknown>
     skillsRead: (args: { skillId: string; botId?: string }) => Promise<unknown>
     skillsRemove: (args: { skillId: string; botId?: string }) => Promise<unknown>
     skillsSetEnabled: (args: {
@@ -569,7 +569,10 @@ interface Window {
     }) => Promise<unknown>
     skillsImportDir: (args?: { botId?: string }) => Promise<unknown>
     // Plugins
-    pluginsList: () => Promise<unknown>
+    // #265 — shared pack catalog. `botId` = whose on/off switch to paint
+    // (omitted ⇒ `default`'s switches); `catalog: true` = every installed pack,
+    // for the bot's own Plugins tab.
+    pluginsList: (args?: { botId?: string; catalog?: boolean }) => Promise<unknown>
     pluginsListUi: () => Promise<unknown>
     pluginsListLocales: () => Promise<unknown>
     pluginsGet: (args: { pluginId: string }) => Promise<unknown>
@@ -577,7 +580,7 @@ interface Window {
       pluginId: string
       config: Record<string, string | number | boolean>
     }) => Promise<unknown>
-    pluginsSetEnabled: (args: { pluginId: string; enabled: boolean }) => Promise<unknown>
+    pluginsSetEnabled: (args: { pluginId: string; enabled: boolean; botId?: string }) => Promise<unknown>
     pluginsRemove: (args: { pluginId: string }) => Promise<unknown>
     pluginsGetChrome: () => Promise<unknown>
     pluginsSetPin: (args: { storageKey: string; seat: string; pinned: boolean }) => Promise<unknown>

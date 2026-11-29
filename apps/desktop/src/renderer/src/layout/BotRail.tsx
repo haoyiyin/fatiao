@@ -252,7 +252,7 @@ export default function BotRail({
       <div className="ft-rail-seg ft-rail-seg--global" role="group" aria-label={t(locale, 'rail.workbench')}>
         {globalRow('activity', 'nav.activity', <LineChartOutlined />)}
         {globalRow('library', 'nav.library', <FolderOpenOutlined />)}
-        {globalRow('plugins', 'nav.plugins', <ApiOutlined />)}
+        {globalRow('marketplace', 'nav.marketplace', <ApiOutlined />)}
         {/* #263 — a pack row is a different KIND of destination (its own page, its own
             owner), so the host's three end here. The hairline paints only when a pack
             actually mounted a row: CSS `:has`, not a JS count nobody would keep in sync. */}

@@ -89,7 +89,9 @@ check('AppShell no longer mounts IdeasPage / routes to ideas', () => {
   assert.ok(!/mainView === 'ideas'/.test(src), 'ideas mount branch still present')
   // positive side: the other routes survived
   assert.ok(/mainView === 'activity'/.test(src), 'activity route vanished too')
-  assert.ok(/mainView === 'plugins'/.test(src), 'plugins route vanished too')
+  // #265 — the global Plugins page became the Marketplace route; same destination,
+  // now installing BOTH kinds (skills and plugins) from one shared catalog.
+  assert.ok(/mainView === 'marketplace'/.test(src), 'marketplace route vanished too')
 })
 
 check('AppShell no longer owns idea page-only effects', () => {

@@ -406,7 +406,9 @@ const api = {
   mcpRefresh: (): Promise<unknown> => ipcRenderer.invoke('mcp:refresh'),
 
   // ── Plugins ──
-  pluginsList: (): Promise<unknown> => ipcRenderer.invoke('plugins:list'),
+  // #265 — the pack catalog is shared; `botId` says whose on/off switch to paint.
+  // Omitted keeps the pre-#265 shape (`default`'s switches plus any bot's pick).
+  pluginsList: (args?: { botId?: string }): Promise<unknown> => ipcRenderer.invoke('plugins:list', args),
   pluginsListUi: (): Promise<unknown> => ipcRenderer.invoke('plugins:listUi'),
   pluginsReadAsset: (args: { slug: string; path: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:readAsset', args),
@@ -429,7 +431,7 @@ const api = {
     pluginId: string
     config: Record<string, string | number | boolean>
   }): Promise<unknown> => ipcRenderer.invoke('plugins:setConfig', args),
-  pluginsSetEnabled: (args: { pluginId: string; enabled: boolean }): Promise<unknown> =>
+  pluginsSetEnabled: (args: { pluginId: string; enabled: boolean; botId?: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:setEnabled', args),
   pluginsRemove: (args: { pluginId: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:remove', args),

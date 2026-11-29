@@ -19,6 +19,10 @@ interface SkillRow {
   description?: string
   source: 'custom'
   enabled: boolean
+  /** #265 — present in the shared Marketplace catalog. */
+  installed?: boolean
+  /** #265 — installed from the catalog and still on here: toggle only brands, no delete. */
+  marketplace?: boolean
 }
 
 // `skillsRead` is not in `env.d.ts`'s `Window['api']` yet (that file is outside this
@@ -41,9 +45,18 @@ const api = (): SkillsApi => (window as unknown as Window).api as SkillsApi
 export default function SkillsPanel({
   onCreate,
   botId,
+  catalog = false,
 }: {
   onCreate: () => void
   botId?: string
+  /**
+   * #265 — `catalog: true` is the Marketplace ▸ Skills tab: the workshop shelf
+   * plus install/uninstall against the one shared catalog. A bot's own Skills tab
+   * omits it: no workshop shelf there (installs happen in the Marketplace), and a
+   * Marketplace-installed skill may only be switched on/off for that bot — its
+   * delete belongs to the catalog.
+   */
+  catalog?: boolean
 }): JSX.Element {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
@@ -52,7 +65,8 @@ export default function SkillsPanel({
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
-  const [view, setView] = useState<SkillsView>('skills')
+  // Catalog mode opens on the workshop shelf; a bot page has no shelf tab at all.
+  const [view, setView] = useState<SkillsView>(catalog ? 'workshop' : 'skills')
   const [toggling, setToggling] = useState<string | null>(null)
   const [workshopRefreshKey, setWorkshopRefreshKey] = useState(0)
   const [workshopAgreement, setWorkshopAgreement] = useState<{ needed: boolean; url?: string }>({ needed: false })
@@ -108,7 +122,7 @@ export default function SkillsPanel({
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const res = (await api().skillsList(withBot({}, botId))) as {
+      const res = (await api().skillsList(catalog ? { catalog: true } : withBot({}, botId))) as {
         ok: boolean
         value?: SkillRow[]
         message?: string
@@ -186,17 +200,19 @@ export default function SkillsPanel({
   return (
     <div className="ft-auto-panel ft-skills-panel">
       <div className="ft-skills-header">
-        <Segmented
-          size="small"
-          value={view}
-          onChange={(v) => setView(v as SkillsView)}
-          options={[
-            { label: t(locale, 'skills.title'), value: 'skills' },
-            { label: t(locale, 'workshop.tab'), value: 'workshop' },
-          ]}
-        />
+        {catalog ? (
+          <Segmented
+            size="small"
+            value={view}
+            onChange={(v) => setView(v as SkillsView)}
+            options={[
+              { label: t(locale, 'marketplace.tab.skills'), value: 'skills' },
+              { label: t(locale, 'workshop.tab'), value: 'workshop' },
+            ]}
+          />
+        ) : null}
         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {view === 'skills' ? (
+          {catalog && view === 'skills' ? (
             <Button
               type="text"
               size="small"
@@ -205,19 +221,19 @@ export default function SkillsPanel({
               title={t(locale, 'skills.create')}
               aria-label={t(locale, 'skills.create')}
             />
-          ) : (
+          ) : catalog ? (
             <WorkshopUploadButton
               kind="skill"
               items={skills}
               onUploaded={() => setWorkshopRefreshKey((k) => k + 1)}
               onNeedAgreement={(url) => setWorkshopAgreement({ needed: true, url })}
             />
-          )}
+          ) : null}
         </span>
       </div>
 
       <div className="ft-skills-body">
-        {view === 'workshop' ? (
+        {catalog && view === 'workshop' ? (
           <WorkshopList
             kind="skill"
             refreshKey={workshopRefreshKey}
@@ -252,24 +268,28 @@ export default function SkillsPanel({
                           title={t(locale, 'skills.toggle')}
                           onChange={(on) => void handleToggle(row, on)}
                         />,
-                        <Popconfirm
-                          key="uninstall"
-                          title={t(locale, 'skills.uninstallConfirm')}
-                          description={row.name}
-                          okText={t(locale, 'skills.uninstall')}
-                          cancelText={t(locale, 'common.cancel')}
-                          okButtonProps={{ danger: true }}
-                          onConfirm={() => void handleUninstall(row)}
-                        >
-                          <Button
-                            type="text"
-                            size="small"
-                            danger
-                            icon={<DeleteOutlined />}
-                            aria-label={`${t(locale, 'skills.uninstall')} ${row.name}`}
-                            title={t(locale, 'skills.uninstall')}
-                          />
-                        </Popconfirm>,
+                        // #265 — a catalog skill is uninstalled from the
+                        // Marketplace; a bot page may only switch it off.
+                        row.marketplace ? null : (
+                          <Popconfirm
+                            key="uninstall"
+                            title={t(locale, 'skills.uninstallConfirm')}
+                            description={row.name}
+                            okText={t(locale, 'skills.uninstall')}
+                            cancelText={t(locale, 'common.cancel')}
+                            okButtonProps={{ danger: true }}
+                            onConfirm={() => void handleUninstall(row)}
+                          >
+                            <Button
+                              type="text"
+                              size="small"
+                              danger
+                              icon={<DeleteOutlined />}
+                              aria-label={`${t(locale, 'skills.uninstall')} ${row.name}`}
+                              title={t(locale, 'skills.uninstall')}
+                            />
+                          </Popconfirm>
+                        ),
                       ]}
                     >
                       <List.Item.Meta

@@ -2,16 +2,20 @@
  * #252 — Bot Config view model. Pure: no React, no IPC, no i18n (labels are the
  * caller's job), so `layout/multiBotUi.selfcheck.mjs` can drive the real rules.
  *
- * The five tabs are the product contract for a bot's config surface. Two rules
+ * The six tabs are the product contract for a bot's config surface. Two rules
  * live here rather than in JSX because they are the ones that can bite:
  *   · `default` is the pre-#248 install and must never be deletable (host side:
  *     `main/bots/types.ts#IMMUTABLE_BOT_IDS` + `E_BOT_DEFAULT_IMMUTABLE`);
  *   · deleting the bot you are looking at must land on `default`'s main chat,
  *     never on a dead id (`state/mainChat.ts#mainChatId`).
+ *
+ * #265 put `plugins` beside `skills`: both are the SHARED catalog seen through
+ * this bot's switches. Nothing is installed or deleted here — that is the
+ * Marketplace — so a toggle on bot A must never move bot B's row.
  */
 import { DEFAULT_BOT_ID, mainChatId } from '../state/mainChat'
 
-export const BOT_CONFIG_TABS = ['general', 'memory', 'skills', 'cron', 'channels'] as const
+export const BOT_CONFIG_TABS = ['general', 'memory', 'skills', 'plugins', 'cron', 'channels'] as const
 export type BotConfigTab = (typeof BOT_CONFIG_TABS)[number]
 
 /** i18n keys, one per tab, in tab order. */
@@ -19,6 +23,7 @@ export const BOT_CONFIG_TAB_KEYS: Record<BotConfigTab, string> = {
   general: 'bot.tab.general',
   memory: 'bot.tab.memory',
   skills: 'bot.tab.skills',
+  plugins: 'bot.tab.plugins',
   cron: 'bot.tab.cron',
   channels: 'bot.tab.channels',
 }

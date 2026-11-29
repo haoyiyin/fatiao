@@ -14,6 +14,7 @@ import {
   renameSync,
 } from 'fs'
 import { validateClientJs } from './validateClientJs'
+import { DEFAULT_BOT_ID, assertSafeBotId } from './bots/types'
 import {
   readUserPluginRow,
   parsePluginManifest,
@@ -29,6 +30,7 @@ import { isSafeSlug, validParamSchema, validatePluginToolSpec, advertisedToolNam
 import { LEGACY_SUBAGENTS_DIR, SUBAGENTS_DIR } from './session/sessionLayout'
 import { SUPPORTED_MODEL_APIS } from './agent/modelCatalog/index'
 import { emitHostLifecycle } from './plugins/hostBridge'
+import { bundledCatalog } from './marketplace/catalog'
 import { cancelAndDrainAll } from './pluginHost/packHooks'
 import { closePackWindows } from './pluginHost/packWindows'
 
@@ -137,6 +139,10 @@ export type PluginRow = {
   toolNames: string[] // plugin.<slug>.<tool>
   capabilities?: Record<string, unknown> // manifest-declared capabilities (e.g. { knowledge: true })
   loadError?: string
+  /** #265 — `marketplace`: slug is in the shared workshop catalog, so a bot page
+   *  may only switch it on/off. `local`: imported from a source dir; its owner
+   *  may still delete it. */
+  source?: 'marketplace' | 'local'
 }
 
 export type PluginDetail = PluginRow & {
@@ -177,9 +183,27 @@ export function resolveUnder(root: string, ...parts: string[]): string {
 
 export { isSafeSlug, validParamSchema }
 
-// ── Disabled plugins (SoR: agent/plugins/disabled.json) ──
+// ── Disabled plugins (SoR: agent/plugins/disabled.json + disabled-bots.json) ──
+//
+// #265 — the catalog is SHARED and the on/off switch is per bot. `disabled.json`
+// stays the catalog-level `default` bot's list (byte-for-byte, so an existing
+// install loses nothing); every other bot's list is `disabled-bots.json`, a
+// slug → botIds map right beside it. Reading a state needs a bot, and a list
+// read in ONE bot's view (`listPlugins(dataRoot, botId)`) must never see another bot's.
+// Only the places that decide what the whole app runs (provider sync, enable
+// transitions immediately after the toggle itself) read the catalog as a
+// union: one bot's on cannot resurrect a pack the user turned off elsewhere.
 
-function readDisabled(dataRoot: string): Set<string> {
+function readDisabled(dataRoot: string, botId: string = DEFAULT_BOT_ID): Set<string> {
+  if (botId !== DEFAULT_BOT_ID) {
+    // `disabled-bots.json` is slug → botIds, so the SET a bot owns is every
+    // slug whose list names it — never a map lookup by botId.
+    const out = new Set<string>()
+    for (const [slug, ids] of readDisabledBots(dataRoot)) {
+      if (ids.includes(botId)) out.add(slug)
+    }
+    return out
+  }
   const p = disabledPath(dataRoot)
   if (!existsSync(p)) return new Set()
   try {
@@ -193,7 +217,71 @@ function readDisabled(dataRoot: string): Set<string> {
   }
 }
 
-function writeDisabled(dataRoot: string, set: Set<string>): void {
+function disabledBotsPath(dataRoot: string): string {
+  return join(pluginsRoot(dataRoot), 'disabled-bots.json')
+}
+
+/** slug → botIds, mirroring `disabled.json`'s flat shape for the per-bot overrides. */
+function readDisabledBots(dataRoot: string): Map<string, string[]> {
+  const p = disabledBotsPath(dataRoot)
+  if (!existsSync(p)) return new Map()
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return new Map()
+    const out = new Map<string, string[]>()
+    for (const [slug, ids] of Object.entries(raw as Record<string, unknown>)) {
+      if (!isSafeSlug(slug) || !Array.isArray(ids)) continue
+      const safe = [...new Set(ids.filter(assertSafeBotId))].sort()
+      if (safe.length > 0) out.set(slug, safe)
+    }
+    return out
+  } catch {
+    return new Map()
+  }
+}
+
+function writeDisabledBots(dataRoot: string, map: Map<string, string[]>): void {
+  mkdirSync(pluginsRoot(dataRoot), { recursive: true })
+  const keys = [...map.keys()].sort()
+  const obj: Record<string, string[]> = {}
+  for (const k of keys) {
+    const ids = map.get(k) ?? []
+    if (ids.length > 0) obj[k] = [...ids].sort()
+  }
+  writeFileSync(disabledBotsPath(dataRoot), JSON.stringify(obj, null, 2), 'utf-8')
+}
+
+export function disabledPluginBotIds(dataRoot: string): string[] {
+  return [...readDisabledBots(dataRoot).keys()].sort()
+}
+
+/**
+ * Request-time readers (provider sync, shell slots, plugin nav) decide what the
+ * whole app mounts, so they ask with the UNION: a pack one bot switched off but
+ * another still has on must not be unregistered out from under that bot. Use
+ * `listPlugins(dataRoot, botId)` for anything that paints one bot's view.
+ */
+export function botUnionDisabled(dataRoot: string): Set<string> {
+  const union = readDisabled(dataRoot)
+  for (const slug of readDisabledBots(dataRoot).keys()) union.add(slug)
+  return union
+}
+
+function writeDisabled(dataRoot: string, set: Set<string>, botId: string = DEFAULT_BOT_ID): void {
+  if (botId !== DEFAULT_BOT_ID) {
+    const map = readDisabledBots(dataRoot)
+    for (const slug of [...map.keys()]) {
+      const rest = (map.get(slug) ?? []).filter((id) => id !== botId)
+      if (rest.length > 0) map.set(slug, rest)
+      else map.delete(slug)
+    }
+    for (const slug of set) {
+      if (map.has(slug)) continue
+      map.set(slug, [botId])
+    }
+    writeDisabledBots(dataRoot, map)
+    return
+  }
   const root = pluginsRoot(dataRoot)
   mkdirSync(root, { recursive: true })
   writeFileSync(disabledPath(dataRoot), JSON.stringify([...set].sort(), null, 2), 'utf-8')
@@ -240,21 +328,42 @@ export function clearPluginTombstone(dataRoot: string, slug: string): void {
   writeFileSync(p, JSON.stringify(next, null, 2), 'utf-8')
 }
 
-export function isPluginDisabled(dataRoot: string, slug: string): boolean {
+export function isPluginDisabled(
+  dataRoot: string,
+  slug: string,
+  botId: string = DEFAULT_BOT_ID,
+): boolean {
   if (!isSafeSlug(slug)) return false
-  return readDisabled(dataRoot).has(slug)
+  return readDisabled(dataRoot, botId).has(slug)
 }
 
 export function setPluginDisabledKey(
   dataRoot: string,
   slug: string,
   disabled: boolean,
+  botId: string = DEFAULT_BOT_ID,
 ): void {
   if (!isSafeSlug(slug)) throw new Error('Invalid plugin slug')
-  const set = readDisabled(dataRoot)
+  const set = readDisabled(dataRoot, botId)
   if (disabled) set.add(slug)
   else set.delete(slug)
-  writeDisabled(dataRoot, set)
+  writeDisabled(dataRoot, set, botId)
+}
+
+/**
+ * #265 — Marketplace = one shared catalog for whole app. A pack that at least
+ * one bot can still switch off is a catalog item. Only installed-ness counts on
+ * the picks, not enabled-ness: no user pick this session (or a bot that never
+ * opened the page) ⇒ `default`'s state, as before.
+ */
+export function isMarketplacePlugin(
+  dataRoot: string,
+  slug: string,
+  picked: Iterable<string> = [],
+): boolean {
+  if (!isSafeSlug(slug)) return false
+  const ids = [...new Set([DEFAULT_BOT_ID, ...picked, ...readDisabledBots(dataRoot).keys()])]
+  return ids.some((id) => !readDisabled(dataRoot, id).has(slug))
 }
 
 // ── YAML frontmatter (single-line keys only) ──
@@ -904,6 +1013,7 @@ function readPluginRow(
     toolsCount: toolNames.length,
     toolNames,
     capabilities: manifest.capabilities,
+    source: bundledCatalog().plugins.has(slug) ? 'marketplace' : 'local',
   }
 }
 
@@ -975,7 +1085,7 @@ function copyPluginTree(sourceDir: string, destDir: string): void {
 export function importPluginDir(
   dataRoot: string,
   sourceDir: string,
-  opts?: { preferredSlug?: string },
+  opts?: { preferredSlug?: string; botId?: string },
 ): PluginRow {
   if (!existsSync(sourceDir)) {
     throw new Error('Source directory does not exist: ' + sourceDir)
@@ -1154,7 +1264,7 @@ export function importPluginDir(
     throw error
   }
 
-  const row = readPluginRow(dest, slug, readDisabled(dataRoot))
+  const row = readPluginRow(dest, slug, readDisabled(dataRoot, opts?.botId ?? DEFAULT_BOT_ID))
   if (!row) {
     rmSync(dest, { recursive: true, force: true })
     if (parkedForOverwrite && existsSync(parkedForOverwrite)) {
@@ -1191,10 +1301,10 @@ function isEmptyPackHusk(pluginDir: string): boolean {
   }
 }
 
-export function listPlugins(dataRoot: string): PluginRow[] {
+export function listPlugins(dataRoot: string, botId?: string): PluginRow[] {
   const root = pluginsRoot(dataRoot)
   if (!existsSync(root)) return []
-  const disabled = readDisabled(dataRoot)
+  const disabled = readDisabled(dataRoot, botId ?? DEFAULT_BOT_ID)
   const rows: PluginRow[] = []
   for (const ent of readdirSync(root, { withFileTypes: true })) {
     if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue
@@ -1217,20 +1327,28 @@ export function listPlugins(dataRoot: string): PluginRow[] {
   return rows
 }
 
-export function getPlugin(dataRoot: string, pluginIdOrSlug: string): PluginRow | null {
+export function getPlugin(
+  dataRoot: string,
+  pluginIdOrSlug: string,
+  botId?: string,
+): PluginRow | null {
   const slug = parsePluginId(pluginIdOrSlug)
   if (!slug) return null
   const pluginDir = resolvePluginDir(dataRoot, slug)
   if (!pluginDir) return null
-  return readPluginRow(pluginDir, slug, readDisabled(dataRoot))
+  return readPluginRow(pluginDir, slug, readDisabled(dataRoot, botId ?? DEFAULT_BOT_ID))
 }
 
-export function getPluginDetail(dataRoot: string, pluginIdOrSlug: string): PluginDetail | null {
+export function getPluginDetail(
+  dataRoot: string,
+  pluginIdOrSlug: string,
+  botId: string = DEFAULT_BOT_ID,
+): PluginDetail | null {
   const slug = parsePluginId(pluginIdOrSlug)
   if (!slug) return null
   const pluginDir = resolvePluginDir(dataRoot, slug)
   if (!pluginDir) return null
-  const row = readPluginRow(pluginDir, slug, readDisabled(dataRoot))
+  const row = readPluginRow(pluginDir, slug, readDisabled(dataRoot, botId))
   if (!row) return null
   const options = readPluginOptions(pluginDir)
   return {
@@ -1256,7 +1374,7 @@ export function getPluginDetailAny(
   if (!slug) return null
   const pluginDir = resolvePluginDir(dataRoot, slug)
   if (!pluginDir) return null
-  const enabled = !readDisabled(dataRoot).has(slug)
+  const enabled = !botUnionDisabled(dataRoot).has(slug)
   return { ...invalidPluginRow(pluginDir, slug, enabled), options: [], config: {} }
 }
 
@@ -1409,7 +1527,7 @@ export function authorPlugin(
   writeFileSync(join(pluginDir, 'config.json'), JSON.stringify(nextConfig, null, 2), 'utf-8')
 
   const disabled = readDisabled(dataRoot)
-  if (disabled.delete(slug)) writeDisabled(dataRoot, disabled)
+  if (disabled.delete(slug)) writeDisabled(dataRoot, disabled, DEFAULT_BOT_ID)
   return readPluginRow(pluginDir, slug, disabled)!
 }
 
@@ -1603,17 +1721,27 @@ function enqueuePluginTransition(
   run.catch((err) => console.error(`[plugins] transition for ${label} failed:`, err))
 }
 
+/**
+ * #265 — the toggle is per bot: `botId` omitted means the `default` bot’s
+ * catalog-level switch (what every pre-#265 caller meant). The backend
+ * load/dispose below only follows the `default` bot, because there is exactly
+ * one backend per pack in this process — a second bot switching the same pack
+ * off must not kill it out from under the first.
+ */
 export function setPluginEnabled(
   dataRoot: string,
   pluginIdOrSlug: string,
   enabled: boolean,
+  botId: string = DEFAULT_BOT_ID,
 ): PluginRow {
+  const id = assertSafeBotId(botId)
   const row = getPlugin(dataRoot, pluginIdOrSlug)
   if (!row) throw new Error('Plugin not found')
-  const disabled = readDisabled(dataRoot)
+  const disabled = readDisabled(dataRoot, id)
   if (enabled) disabled.delete(row.slug)
   else disabled.add(row.slug)
-  writeDisabled(dataRoot, disabled)
+  writeDisabled(dataRoot, disabled, id)
+  const isDefaultBot = id === DEFAULT_BOT_ID
 
   // Disabling any pack that declares the `subagent` capability immediately
   // kills all running subagents (same as uninstall), but does NOT wipe
@@ -1625,7 +1753,7 @@ export function setPluginEnabled(
   // like the existing syncPluginProviders pattern. Failure is non-fatal.
   const pluginDir = resolvePluginDir(dataRoot, row.slug)
   const manifest = pluginDir ? readPluginManifestFile(pluginDir) : null
-  if (manifest?.capabilities?.subagent && !enabled) {
+  if (isDefaultBot && manifest?.capabilities?.subagent && !enabled) {
     void drainRunningSubagents(dataRoot, 'plugin_disable')
   }
 
@@ -1647,12 +1775,13 @@ export function setPluginEnabled(
   if (enabled) {
     enqueuePluginTransition(row.slug, transitionKey, async () => {
       if (!enabledNow()) return // superseded by a newer disable
+      if (botUnionDisabled(dataRoot).has(row.slug)) return // another bot still off
       const rt = await import('./pluginRuntime')
       await rt.loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug, dataRoot)
       if (!enabledNow()) return
       await emitHostLifecycle({ type: 'plugin-enabled', slug: row.slug })
     })
-  } else {
+  } else if (isDefaultBot) {
     enqueuePluginTransition(row.slug, transitionKey, async () => {
       if (enabledNow()) return // re-enabled while queued; the newer transition owns it
       const rt = await import('./pluginRuntime')
@@ -1665,7 +1794,7 @@ export function setPluginEnabled(
     })
   }
 
-  return getPlugin(dataRoot, row.slug)!
+  return getPlugin(dataRoot, row.slug, id)!
 }
 
 export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Promise<void> {
@@ -1706,8 +1835,14 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
     }
   }
 
-  const disabled = readDisabled(dataRoot)
-  if (disabled.delete(slug)) writeDisabled(dataRoot, disabled)
+  // #265 — uninstall drops the pack from the catalog the switch off list too,
+  // otherwise other bots would carry a dead slug.
+  const disabled = botUnionDisabled(dataRoot)
+  disabled.delete(slug)
+  writeDisabled(dataRoot, readDisabled(dataRoot), DEFAULT_BOT_ID)
+  const botMap = readDisabledBots(dataRoot)
+  const hadBotEntry = botMap.delete(slug)
+  if (hadBotEntry) writeDisabledBots(dataRoot, botMap)
 
   // Any pack that declares the `subagent` capability gets the running-subagent
   // drain on uninstall too (kill subagents + wipe the session subagent working
@@ -1759,7 +1894,7 @@ export type EnabledPluginProvider = {
 export function listEnabledPluginProviders(dataRoot: string): EnabledPluginProvider[] {
   const root = pluginsRoot(dataRoot)
   if (!existsSync(root)) return []
-  const disabled = readDisabled(dataRoot)
+  const disabled = botUnionDisabled(dataRoot)
   const out: EnabledPluginProvider[] = []
   for (const ent of readdirSync(root, { withFileTypes: true })) {
     if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue
@@ -1792,7 +1927,7 @@ export type EnabledPluginUi = {
 export function listEnabledPluginUi(dataRoot: string): EnabledPluginUi[] {
   const root = pluginsRoot(dataRoot)
   if (!existsSync(root)) return []
-  const disabled = readDisabled(dataRoot)
+  const disabled = botUnionDisabled(dataRoot)
   const out: EnabledPluginUi[] = []
   for (const ent of readdirSync(root, { withFileTypes: true })) {
     if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue

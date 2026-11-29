@@ -44,7 +44,11 @@ function formatZodError(err: z.ZodError): string {
 // `default` (the legacy `<dataRoot>/agent/skills` dir), so old callers are
 // unchanged. Validation of the id itself happens in `skillsRoot` (fail-closed).
 const BotIdSchema = z.string().min(1).max(64).optional()
-const ScopeSchema = z.object({ botId: BotIdSchema })
+const ScopeSchema = z.object({
+  botId: BotIdSchema,
+  /** #265 — list the union instead of one bot's switches (a bot's Plugins tab). */
+  catalog: z.boolean().optional(),
+})
 
 const RemoveSkillSchema = z.object({
   skillId: z.string().min(1),
@@ -67,6 +71,13 @@ function scopeOf(params: unknown): string | undefined {
   if (params === undefined || params === null) return undefined
   const parsed = ScopeSchema.safeParse(params)
   return parsed.success ? parsed.data.botId : undefined
+}
+
+/** #265 — `catalog: true` asks for the union (what `listSkills` without a bot means). */
+function wantsCatalog(params: unknown): boolean {
+  if (params === undefined || params === null) return true
+  const parsed = ScopeSchema.safeParse(params)
+  return parsed.success ? parsed.data.catalog === true : true
 }
 
 export function registerSkillsIpc(dataRoot: string): void {
@@ -100,7 +111,9 @@ export function registerSkillsIpc(dataRoot: string): void {
 
   ipcMain.handle('skills:list', async (_e, params: unknown): Promise<Result<SkillRow[]>> => {
     try {
-      return success(listSkills(dataRoot, scopeOf(params)))
+      const catalog = wantsCatalog(params)
+      const botId = catalog ? undefined : scopeOf(params)
+      return success(listSkills(dataRoot, botId))
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

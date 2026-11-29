@@ -39,12 +39,21 @@ export function isPluginHostStarted(): boolean {
   return started
 }
 
-export function listAllPlugins(dataRoot: string): PluginRow[] {
-  return listPlugins(dataRoot)
+/**
+ * #265 — the plugin list is the SHARED catalog; which rows are on is per bot.
+ * `botId` omitted keeps the historical call shape (`default`, plus anything a
+ * bot never switched off). Pass one to paint exactly THAT bot's switches.
+ */
+export function listAllPlugins(dataRoot: string, botId?: string): PluginRow[] {
+  return listPlugins(dataRoot, botId)
 }
 
-export function getAnyPlugin(dataRoot: string, pluginIdOrSlug: string): PluginRow | null {
-  return getPlugin(dataRoot, pluginIdOrSlug)
+export function getAnyPlugin(
+  dataRoot: string,
+  pluginIdOrSlug: string,
+  botId?: string,
+): PluginRow | null {
+  return getPlugin(dataRoot, pluginIdOrSlug, botId)
 }
 
 export function getAnyPluginDetail(
@@ -73,9 +82,11 @@ export function setAnyPluginEnabled(
   dataRoot: string,
   pluginIdOrSlug: string,
   enabled: boolean,
+  botId?: string,
 ): PluginRow {
-  const row = setPluginEnabled(dataRoot, pluginIdOrSlug, enabled)
-  if (!enabled) runDispose(row.slug)
+  const row = setPluginEnabled(dataRoot, pluginIdOrSlug, enabled, botId)
+  const catalogOff = getPlugin(dataRoot, row.slug)?.enabled === false
+  if (catalogOff) runDispose(row.slug)
   emitPluginLifecycle(enabled ? 'plugin:enabled' : 'plugin:disabled', {
     slug: row.slug,
   })
