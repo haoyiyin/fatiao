@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react'
 import { App, Input, Modal, Select } from 'antd'
 import { t } from '../i18n/i18n'
 import { parseModelValue } from '../hooks/useChatModelOptions'
+import { BotAvatarPresetPicker } from './BotAvatar'
 
 export function CreateBotModal({
   open,
@@ -88,14 +89,15 @@ export function CreateBotModal({
             autoFocus
           />
         </label>
-        <label className="ft-bot-field">
+        <div className="ft-bot-field">
           <span className="ft-bot-field-label">{t(locale, 'bot.general.avatar')}</span>
           <Input
             value={avatar}
             onChange={(e) => setAvatar(e.target.value)}
             placeholder={t(locale, 'bot.create.avatar')}
           />
-        </label>
+          <BotAvatarPresetPicker value={avatar} onSelect={setAvatar} />
+        </div>
         <label className="ft-bot-field">
           <span className="ft-bot-field-label">{t(locale, 'bot.general.soul')}</span>
           <Input.TextArea

@@ -5577,14 +5577,62 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-rail-scroll--plugins .ft-nav-item > span:not(.anticon):not(.ft-nav-dot) {
   display: none;
 }
-.ft-rail-add {
-  display: flex;
+/* Ant's `.ant-btn-icon-only` is 32px wide; the `+` has to be a 36px box like
+   `.ft-rail-bot` / `.ft-rail-hub` or it sits off-centre in the rail column. */
+.ft-bot-rail .ft-rail-add,
+.ant-btn.ft-rail-add {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 36px;
-  height: 32px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0;
+  align-self: center;
   flex: 0 0 auto;
   color: var(--ft-text-secondary);
+}
+/* Preset avatars are line art on `currentColor`, so they follow the theme token
+   of whatever container renders them (rail, picker, group grid, config head). */
+.ft-bot-avatar--preset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ft-text-secondary);
+}
+.ft-bot-avatar--preset svg {
+  display: block;
+}
+.ft-avatar-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.ft-avatar-preset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  color: var(--ft-text-secondary);
+  cursor: pointer;
+}
+.ft-avatar-preset:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-avatar-preset.active {
+  background: var(--ft-bg-active);
+  color: var(--ft-text-title);
+}
+.ft-avatar-preset:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
 }
 .ft-rail-footer {
   flex: 0 0 auto;

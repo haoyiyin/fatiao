@@ -1,6 +1,6 @@
 import { useMemo, useRef } from 'react'
 import { App, Button, Empty } from 'antd'
-import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, GlobalOutlined, FolderOpenOutlined } from '@ant-design/icons'
+import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, DesktopOutlined, FolderOpenOutlined } from '@ant-design/icons'
 import { artifactTabsOf, useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -100,7 +100,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
           <Button
             size="small"
             type="text"
-            icon={<GlobalOutlined />}
+            icon={<DesktopOutlined />}
             onClick={async () => {
               if (!store.activeSessionId) return
               // Overlay must stay open even if this click would have cleared activeArtifactId
@@ -243,7 +243,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
                 void window.api.browser.focus({ tabId: tab.id })
               }}
             >
-              <span className="ft-output-tab-icon"><GlobalOutlined /></span>
+              <span className="ft-output-tab-icon"><DesktopOutlined /></span>
               <span className="ft-output-tab-label">{tab.title || t(locale, 'output.browserTab')}</span>
               <span className="ft-output-tab-close" role="button"
                 title={t(locale, 'output.browserClose')}

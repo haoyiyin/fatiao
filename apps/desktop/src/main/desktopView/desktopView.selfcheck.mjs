@@ -700,6 +700,13 @@ check('F13 env.d types every invoke channel', () => {
     assert.ok(new RegExp(`\\n      ${key}:`).test(decl), `missing ${key}`)
   }
 })
+// The tab strip labels a desktop, so it must not wear the browser globe.
+check('F14 OutputPanel icons the desktop view with DesktopOutlined, not GlobalOutlined', () => {
+  assert.match(outputPanel, /import \{[^}]*DesktopOutlined[^}]*\} from '@ant-design\/icons'/)
+  assert.match(outputPanel, /icon=\{<DesktopOutlined \/>\}/, 'new-tab button icon')
+  assert.match(outputPanel, /ft-output-tab-icon"><DesktopOutlined \/>/, 'tab strip icon')
+  assert.doesNotMatch(outputPanel, /GlobalOutlined/)
+})
 
 console.log(`\n${passed} passed, ${failed} failed, ${passed + failed} total`)
 process.exitCode = failed === 0 ? 0 : 1

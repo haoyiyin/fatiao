@@ -15,6 +15,9 @@
 //   FATIAO_MBOT_MUT=cli-mention      #256 group candidates drop the CLI participants
 //   FATIAO_MBOT_MUT=mention-active    groupMentionIds stops excluding the focused group
 //   FATIAO_MBOT_MUT=mention-badge     the sidebar/rail lose their `@` badge markup
+//   FATIAO_MBOT_MUT=desktop-icon      OutputPanel falls back to the browser globe
+//   FATIAO_MBOT_MUT=rail-add          the rail `+` loses its 36px box
+//   FATIAO_MBOT_MUT=preset-svg        one preset avatar glyph goes missing
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -629,6 +632,86 @@ check('11 the sidebar and the rail draw the `@` badge for unfocused mentions', (
   for (const cls of ['.ft-mention-pill', '.ft-mention-pill--user', '.ft-mention-badge', '.ft-group-kind-badge', '.ft-group-perm-badge', '.ft-cli-progress', '.ft-preserved-banner', '.ft-group-cli-member']) {
     assert.ok(multiBotCss.includes(cls), `missing #256 style: ${cls}`)
   }
+})
+
+// ── 12. #261 — desktop tab icon, rail `+` box, preset avatars ──────────────
+const avatars = await import('../bots/BotAvatar.tsx')
+const { renderToStaticMarkup } = await import('react-dom/server')
+// tsx compiles these `.tsx` modules with the classic JSX runtime, so `React`
+// has to exist globally before a component function is actually CALLED. The
+// renderer's vite build uses the automatic runtime and needs nothing.
+globalThis.React ??= (await import('react')).default
+
+check('12 OutputPanel uses the Virtual Desktop icon, not the browser globe', () => {
+  // The mutation puts the globe back, exactly the regression this pins.
+  const src = MUT === 'desktop-icon'
+    ? read('output', 'OutputPanel.tsx').replace(/DesktopOutlined/g, 'GlobalOutlined')
+    : read('output', 'OutputPanel.tsx')
+  assert.doesNotMatch(src, /GlobalOutlined/, 'the browser globe is gone from the output panel')
+  assert.match(src, /import \{[^}]*DesktopOutlined[^}]*\} from '@ant-design\/icons'/)
+  assert.equal((src.match(/<DesktopOutlined \/>/g) || []).length, 2, 'new-tab button + browser/desktop tab strip icon')
+})
+
+check('12 the rail `+` is a 36px box, centred like `.ft-rail-bot` / `.ft-rail-hub`', () => {
+  const start = multiBotCss.indexOf('.ft-bot-rail .ft-rail-add')
+  assert.ok(start > 0, 'missing the `.ft-bot-rail .ft-rail-add` rule')
+  const block = multiBotCss.slice(start, multiBotCss.indexOf('}', start))
+  const mutated = MUT === 'rail-add' ? block.replace(/height: 36px;/, 'height: 32px;') : block
+  assert.match(mutated, /width: 36px;/)
+  assert.match(mutated, /min-width: 36px;/)
+  assert.match(mutated, /height: 36px;/, 'antd `.ant-btn-icon-only` is 32px tall — the `+` must match the 36px bot tiles')
+  assert.match(mutated, /padding: 0;/)
+  assert.match(mutated, /align-self: center;/)
+  assert.match(mutated, /display: inline-flex;/)
+  assert.match(mutated, /justify-content: center;/)
+  // `.ant-btn.ft-rail-add` has to out-specify antd's own `.ant-btn-icon-only` rule.
+  assert.match(block, /\.ant-btn\.ft-rail-add/, 'the grouped selector must name `.ant-btn.ft-rail-add`')
+})
+
+check('12 BotAvatar exports the 8 built-in line-art presets', () => {
+  const presets = MUT === 'preset-svg' ? avatars.BOT_AVATAR_PRESETS.slice(0, 7) : avatars.BOT_AVATAR_PRESETS
+  assert.equal(presets.length, 8, 'preset count')
+  assert.equal(avatars.AVATAR_PRESET_PREFIX, 'preset:')
+  assert.deepEqual(
+    [...presets].map((p) => p.key),
+    ['code', 'spark', 'search', 'pen', 'terminal', 'chart', 'globe', 'shield'].map((id) => `preset:${id}`),
+  )
+  for (const p of presets) assert.ok(p.shapes.length >= 1, `${p.key} has no draw ops`)
+  const src = read('bots', 'BotAvatar.tsx')
+  assert.match(src, /stroke="currentColor"/, 'presets inherit the theme token, never a fixed colour')
+  assert.match(src, /fill="none"/)
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(src.split('export const BOT_AVATAR_PRESETS')[1].split('export function botInitial')[0]), 'hex colour in a preset glyph')
+})
+
+check('12 a preset paints as inline SVG at ANY size (14 grid / 20 picker / 28 rail / 36 head)', () => {
+  for (const size of [14, 20, 28, 36]) {
+    const html = renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'Analyst', avatar: 'preset:code' }, size }))
+    assert.match(html, /^<span class="ft-bot-avatar ft-bot-avatar--preset"/, `size ${size}: not the preset branch`)
+    assert.ok(html.includes(`width="${size}"`) && html.includes(`height="${size}"`), `size ${size}: svg not scaled`)
+    assert.match(html, /stroke="currentColor"/)
+    assert.ok(!html.includes('preset:code'), `size ${size}: the token must never leak as text`)
+  }
+})
+
+check('12 image / emoji / initial behaviour is untouched, and a bogus preset is not text', () => {
+  const img = renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'An', avatar: 'https://x/y.png' } }))
+  assert.match(img, /^<img class="ft-bot-avatar"/)
+  assert.match(img, /src="https:\/\/x\/y.png"/)
+  assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'An', avatar: '🐝' } })), />🐝</)
+  assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: '', avatar: '' } })), />\?</)
+  assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'analyst', avatar: '' } })), />A</)
+  assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'analyst', avatar: 'preset:nope' } })), />A</, 'an unknown preset id falls back to the initial')
+})
+
+check('12 both avatar fields offer the one-click strip, and re-clicking clears it', () => {
+  for (const file of ['CreateBotModal.tsx', 'BotConfigView.tsx']) {
+    assert.match(read('bots', file), /<BotAvatarPresetPicker value=\{avatar\} onSelect=\{setAvatar\} \/>/, `${file} must offer the presets`)
+  }
+  const src = read('bots', 'BotAvatar.tsx')
+  assert.match(src, /onSelect\(active \? '' : preset\.key\)/, 're-clicking the active preset clears it')
+  assert.match(src, /aria-label=\{preset\.key\}/, 'labels come from the preset id — no new i18n key to drift')
+  assert.match(src, /aria-pressed=\{active\}/)
+  assert.match(multiBotCss, /\.ft-avatar-preset\s*\{[^}]*border-radius: var\(--ft-radius-sm\)/, 'the picker stays inside the <=10px radius set')
 })
 
 console.log(`\nlayout/multiBotUi.selfcheck: ${passed} passed, ${failed} failed`)

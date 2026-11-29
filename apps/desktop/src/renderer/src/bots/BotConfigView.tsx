@@ -17,7 +17,7 @@ import { App, Button, Input, Modal, Select, Spin, Typography } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
-import { BotAvatar } from './BotAvatar'
+import { BotAvatar, BotAvatarPresetPicker } from './BotAvatar'
 import SkillsPanel from '../skills/SkillsPanel'
 import {
   BOT_CONFIG_TABS,
@@ -195,10 +195,11 @@ export function BotConfigView({
               <span className="ft-bot-field-label">{t(locale, 'bot.general.name')}</span>
               <Input value={name} maxLength={64} onChange={(e) => setName(e.target.value)} />
             </label>
-            <label className="ft-bot-field">
+            <div className="ft-bot-field">
               <span className="ft-bot-field-label">{t(locale, 'bot.general.avatar')}</span>
               <Input value={avatar} onChange={(e) => setAvatar(e.target.value)} />
-            </label>
+              <BotAvatarPresetPicker value={avatar} onSelect={setAvatar} />
+            </div>
             <label className="ft-bot-field">
               <span className="ft-bot-field-label">{t(locale, 'bot.general.soul')}</span>
               <Input.TextArea value={soul} onChange={(e) => setSoul(e.target.value)} autoSize={{ minRows: 4, maxRows: 14 }} />
