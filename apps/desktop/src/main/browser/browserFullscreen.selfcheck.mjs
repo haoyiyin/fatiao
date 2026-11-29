@@ -96,6 +96,25 @@ class FakeWc {
     this.handlers = new Map()
     this._url = ''
     this.closed = false
+    // Minimal CDP debugger: #269 pins that the probe path emulates the viewport
+    // (`Emulation.setDeviceMetricsOverride`) instead of covering the window.
+    const self = this
+    this.sends = []
+    this.debugger = {
+      isAttached() {
+        return self._attached === true
+      },
+      attach() {
+        self._attached = true
+      },
+      detach() {
+        self._attached = false
+      },
+      sendCommand(method, params) {
+        self.sends.push({ method, params })
+        return Promise.resolve({ data: 'AAAA' })
+      },
+    }
   }
   on(ev, cb) {
     if (!this.handlers.has(ev)) this.handlers.set(ev, [])
@@ -257,6 +276,70 @@ assert(pool.browserPermissionAllows('fullscreen') === true, 'permission: fullscr
 assert(pool.browserPermissionAllows('media') === false, 'permission: media denied')
 assert(pool.browserPermissionAllows('geolocation') === false, 'permission: geolocation denied')
 assert(pool.browserPermissionAllows('notifications') === false, 'permission: notifications denied')
+
+// ── #269: CDP needs a paint surface, NOT the whole window ────────────────────
+// Regression gate for the full-window takeover: any CDP call on a tab the renderer
+// never sized used to attach its `WebContentsView` at `getContentBounds()` (0,0,w,h)
+// and cover the entire app. Now it attaches a 1x1 probe and emulates the viewport.
+{
+  const host = (await import('./browserViewHost.ts')).browserViewHost
+  host.setGetWindow(() => w)
+  const d = pool.createTab('https://example.com/d')
+  const tabD = d.tabId
+  const viewD = globalThis.__lastFakeView
+  const wcD = globalThis.__lastFakeWc
+  const fullContent = { x: 0, y: 0, width: w.contentBounds.width, height: w.contentBounds.height }
+
+  await host.withDebuggerLock(async () => undefined)
+
+  const probe = viewD.getBounds()
+  assert(w.children.has(viewD) === true, '#269 CDP on an unsized tab attaches a paint surface')
+  assert(probe.x === 0 && probe.y === 0 && probe.width === 1 && probe.height === 1, '#269 that surface is a 1x1 probe, not the window')
+  assert(
+    !viewD.setBoundsCalls.some(
+      (r) => r.x === fullContent.x && r.y === fullContent.y && r.width === fullContent.width && r.height === fullContent.height,
+    ),
+    '#269 no native view is ever placed at full-window (0,0,w,h) bounds',
+  )
+  const emulated = wcD.sends.filter((s) => s.method === 'Emulation.setDeviceMetricsOverride').pop()
+  assert(
+    emulated?.params?.width === fullContent.width && emulated?.params?.height === fullContent.height,
+    '#269 the page gets the content-area viewport by EMULATION, not by native bounds',
+  )
+
+  // A probe must not steal visibility from the tab that legitimately owns the window.
+  const e = pool.createTab('https://example.com/e')
+  const tabE = e.tabId
+  const viewE = globalThis.__lastFakeView
+  pool.setBoundsTab(tabE, { x: 0, y: 0, width: 700, height: 500 })
+  pool.focusTab(tabD)
+  await host.withDebuggerLock(async () => undefined)
+  assert(viewD.getBounds().width === 1, '#269 a probe re-attach stays 1x1')
+  assert(pool.getState(tabE).attached === true, '#269 the probe does not detach the tab that owns the window')
+  assert(viewE.getBounds().width === 700 && viewE.getBounds().height === 500, '#269 the visible tab keeps its real bounds')
+
+  // The mirrored panel's own size wins while it streams (panel px, not window px).
+  await host.emulateTabViewport(tabD, 900, 600)
+  const panelView = wcD.sends.filter((s) => s.method === 'Emulation.setDeviceMetricsOverride').pop()
+  assert(
+    panelView?.params?.width === 900 && panelView?.params?.height === 600,
+    '#269 the desktop-view panel emulates its OWN viewport size',
+  )
+
+  // Renderer bounds are authoritative again: a real attach clears the emulation.
+  host.setBoundsTab(tabD, { x: 12, y: 34, width: 400, height: 300 })
+  await new Promise((r) => setImmediate(r))
+  assert(viewD.getBounds().x === 12 && viewD.getBounds().width === 400, '#269 real bounds replace the probe')
+  assert(
+    wcD.sends.some((s) => s.method === 'Emulation.clearDeviceMetricsOverride'),
+    '#269 a real attach clears the emulated viewport',
+  )
+
+  // Closing the mirror releases the surface: no parked native view over the window.
+  host.releaseTabSurface(tabE)
+  assert(pool.getState(tabE).attached === false, '#269 release detaches the probe')
+  pool.destroyAll()
+}
 
 pool.setGetWindow(null)
 console.log(`\nbrowserFullscreen.selfcheck: all passed (${n} assertions)`)
