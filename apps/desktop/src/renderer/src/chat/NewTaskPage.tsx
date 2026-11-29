@@ -20,6 +20,7 @@ import { dropRemovedStaged } from './dropStagedUpload'
 import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock, DRAFT_ATTACH_KEY } from './attachSingleFlight'
 import { PermissionControls, ProjectSelect, ATTACHMENT_MAX, MAX_MESSAGE_CHARS } from './ChatComposer'
+import { isMainChat } from '../state/mainChat'
 import { HeroHeatmap } from './HeroHeatmap'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
@@ -71,9 +72,17 @@ interface NewTaskPageProps {
       projectPath?: string | null
     },
   ) => void | boolean | Promise<void | boolean>
+  /**
+   * #252/#267 — other bots in this install, exactly the list `ChatComposer` gets
+   * from `ChatPanel`. The hero owns its own composer, so it needs its own copy:
+   * the `@` trigger only renders when there is someone to mention (the picker
+   * would otherwise open empty). Same snapshot semantics — the parent recomputes
+   * it from the live `bots:changed` list, so no local subscription is needed.
+   */
+  peerBots?: readonly BotRecord[]
 }
 
-export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element {
+export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): JSX.Element {
   const { settings } = useSettings()
   const { locale, lastChatModel, lastPermissionMode } = settings
   const textRef = useRef('')
@@ -245,6 +254,19 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   }, [handleTextChange])
 
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
+
+  /**
+   * #267 (item #17) — the `@` toolbar button, same seed-the-draft trick as
+   * ChatComposer's: append a trailing `@` (a space first when the draft would
+   * otherwise glue onto a word), which makes `mentionToken` report an empty query
+   * and opens the picker, then put the caret back in the composer.
+   */
+  const openMentionPicker = useCallback(() => {
+    const draft = chipInputRef.current?.getText?.() ?? ''
+    const needsSpace = draft.length > 0 && !/\s$/.test(draft)
+    chipInputRef.current?.setText(`${draft}${needsSpace ? ' ' : ''}@`)
+    chipInputRef.current?.focus()
+  }, [])
 
   useEffect(() => {
     // An explicit gesture (a static suggestion chip click → requestComposerFill) is
@@ -459,11 +481,22 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           onSubmitKey={send}
         />
       </div>
-      {/* ONE bottom toolbar row, card width: + → attach → PermissionControls |
-          model → the right strip → send. No plugin glyph in the row: the toolbar seat
-          (`conversation.input.left`) lives in the `+` panel (round-2 decisions #2/#3). */}
+      {/* ONE bottom toolbar row, card width: PermissionControls → + → attach → `@` |
+          model → the right strip → send. Permission leads because this page is what
+          an empty session (incl. the main chat) shows; Select Project lives on the
+          outside line under the card, never in the toolbar (#267 #17). No plugin
+          glyph in the row: the toolbar seat (`conversation.input.left`) lives in the
+          `+` panel (round-2 decisions #2/#3). */}
       <div className="ft-composer-toolbar">
         <div className="ft-composer-toolbar-left">
+          <PermissionControls
+            value={permissionMode}
+            locale={locale}
+            onChange={(cfg) => {
+              setPermissionMode(cfg)
+              setLastPermissionMode(cfg)
+            }}
+          />
           {/* `+`: ComposerSeatMenu owns the PlusOutlined trigger and its popover. */}
           <ComposerSeatMenu locale={locale} sessionId={store.activeSessionId} />
           <Button
@@ -474,14 +507,20 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             title={t(locale, 'composer.upload')}
             aria-label={t(locale, 'composer.upload')}
           />
-          <PermissionControls
-            value={permissionMode}
-            locale={locale}
-            onChange={(cfg) => {
-              setPermissionMode(cfg)
-              setLastPermissionMode(cfg)
-            }}
-          />
+          {/* #267 #17 — `@` trigger: same 28px icon-button geometry as its siblings,
+              directly right of Attachment. Hidden when there is no peer bot to
+              mention (the picker would always come up empty). */}
+          {(peerBots?.length ?? 0) > 0 && (
+            <Button
+              type="text"
+              className="ft-composer-toolbar-btn ft-composer-mention"
+              onClick={openMentionPicker}
+              title={t(locale, 'mention.title')}
+              aria-label={t(locale, 'mention.title')}
+            >
+              <span className="ft-composer-mention-glyph" aria-hidden="true">@</span>
+            </Button>
+          )}
         </div>
         <div className="ft-composer-toolbar-right">
           {modelTaken ? (
@@ -537,10 +576,14 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   )
 
   // The line UNDER the card: project folder on the left, context gauge on the right.
+  // #267 (#18) — the main chat carries no project folder (same rule as ChatComposer),
+  // so its outside line closes to an empty left cell that never shows a picker.
   const outside = (
     <div className="ft-composer-outside">
       <div className="ft-composer-outside-left">
-        <ProjectSelect value={projectPath} locale={locale} onChange={setProjectPath} />
+        {!isMainChat(store.activeSessionId) && (
+          <ProjectSelect value={projectPath} locale={locale} onChange={setProjectPath} />
+        )}
       </div>
       <div className="ft-composer-outside-right">
         <ContextUsageBar
@@ -563,8 +606,9 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   return (
     <div className="ft-new-task">
       <div className="ft-hero">
-        <h2 className="ft-hero-title">{t(locale, 'hero.noSelection.title')}</h2>
-        <p className="ft-hero-sub">{t(locale, 'hero.noSelection.sub')}</p>
+        {/* #267 #18 — no hero tagline (title/subtitle) on ANY bot: the first screen is
+            the heatmap + the composer. hero.noSelection.* stays in the packs for
+            parity but nothing on this page reads it. */}
         {/* Same heatmap the Activity page renders (one component, three mounts). The
             size/dim wrapper lives in HeroHeatmap so the two hero mounts cannot drift;
             it stays inert here — the click-through lives on the Activity page's copy.

@@ -1497,6 +1497,33 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   color: var(--ft-text-title);
   background: var(--ft-bg-hover);
 }
+/* #267 #17 — the `@` bot-mention trigger. Same 28px icon-button box as its siblings
+   (`+`, attachment, permission), with a text glyph instead of wiping in an icon
+   asset: 15px/500, secondary tone, centred. It sits immediately right of Attachment
+   and is NOT given its own border/fill — the row stays flat. */
+.ft-composer-toolbar-btn.ft-composer-mention.ant-btn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ft-text-secondary);
+}
+.ft-composer-toolbar-btn.ft-composer-mention.ant-btn:hover {
+  color: var(--ft-text-title);
+  background: var(--ft-bg-hover);
+}
+.ft-composer-mention-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+}
 /* ── the meta line UNDER the card ──────────────────────────────────────────── */
 .ft-composer-outside {
   display: flex;
@@ -1770,9 +1797,11 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
    unguarded copy re-painted the ring on mouse clicks and defeated the guard.
    Do not reintroduce a :focus-visible ring here — add the target to that block. */
 /* A9: icon-only controls were 24-27px, below the 28px comfortable hit target.
-   Grow the box, not the glyph — the icon keeps its 14-16px size. */
+   Grow the box, not the glyph — the icon keeps its 14-16px size. #267: the `@`
+   bot-mention trigger is one of those icon-only controls now, so it shares the floor. */
 .ft-sidebar .ant-btn.ant-btn-sm,
 .ft-composer-card .ft-composer-upload-corner.ant-btn,
+.ft-composer-card .ft-composer-mention.ant-btn,
 .ft-session-item .ft-session-delete.ant-btn {
   min-width: 28px;
   min-height: 28px;
@@ -4306,7 +4335,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 :root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-input:focus-visible,
 :root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-chip-input:focus-visible,
 :root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-send.ant-btn:focus-visible,
-:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-upload-corner.ant-btn:focus-visible {
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-upload-corner.ant-btn:focus-visible,
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-mention.ant-btn:focus-visible {
   outline: 2px solid var(--ft-focus);
   outline-offset: 2px;
 }
@@ -4316,7 +4346,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 :root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-input:focus-visible,
 :root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-chip-input:focus-visible,
 :root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-send.ant-btn:focus-visible,
-:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-upload-corner.ant-btn:focus-visible {
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-upload-corner.ant-btn:focus-visible,
+:root[data-input-modality='keyboard'] .ft-composer-card .ft-composer-mention.ant-btn:focus-visible {
   border-radius: var(--ft-radius-sm);
 }
 .ft-composer-card .ft-composer-chip-input {

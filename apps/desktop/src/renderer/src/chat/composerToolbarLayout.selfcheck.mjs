@@ -305,15 +305,73 @@ const COMPOSERS = [
 
 /* ── 1. toolbar order ────────────────────────────────────────────────────── */
 
-/** Ordered control list, as [label, needle] — `+` first, send last. */
+/**
+ * Ordered control list, as [label, needle]. #267 #17 — PermissionControls leads the
+ * left group, then `+`, then Attachment, then the `@` bot-mention button; the right
+ * group is unchanged. Select Project is NOT in this list: it lives on the outside line
+ * under the card (asserted by `outsideShape`), which is why the main chat — where that
+ * outside picker is hidden — still starts with permission.
+ */
 const TOOLBAR_ORDER = [
+  ['PermissionControls', '<PermissionControls'],
   ['the `+` seat-menu trigger', '<ComposerSeatMenu'],
   ['the attach button', 'ft-composer-upload-corner'],
-  ['PermissionControls', '<PermissionControls'],
+  ['the `@` bot-mention button', 'ft-composer-mention'],
   ['the model Select', 'className="ft-composer-model"'],
   ['the conversation.input.right strip', 'name="conversation.input.right"'],
   ['the send button', 'ft-composer-send'],
 ]
+
+/**
+ * #267 #17 — the `@` trigger: a flat, sibling-sized icon button carrying the `@` glyph
+ * (no antd icon asset), immediately RIGHT of `ft-composer-upload-corner` in
+ * `.ft-composer-toolbar-left`, gated on there being a peer bot. Its click seeds the
+ * draft through `setText`, the same round trip typing `@enge` takes, which is what pops
+ * the picker (`mentionToken`).
+ */
+function mentionTriggerShape(rawSrc) {
+  const src = stripTsComments(rawSrc)
+  const at = src.indexOf('className="ft-composer-toolbar-btn ft-composer-mention"')
+  need(at >= 0, 'the toolbar lost the `@` bot-mention button (.ft-composer-mention)')
+  const start = src.lastIndexOf('<Button', at)
+  need(start >= 0, 'the `@` trigger is not a toolbar <Button>')
+  const tag = src.slice(start, tagEnd(src, start) + 1)
+  const bodyStart = tagEnd(src, start) + 1
+  const bodyEnd = src.indexOf('</Button>', bodyStart)
+  need(bodyEnd > bodyStart, 'the `@` trigger never closes')
+  const body = src.slice(bodyStart, bodyEnd)
+  need(/<span className="ft-composer-mention-glyph"[^>]*>@<\/span>/.test(body), 'the `@` trigger body is not the `@` glyph')
+  need(/\btype="text"/.test(tag), 'the `@` trigger must be a flat `type="text"` button like its siblings')
+  need(!/\bicon=\{/.test(tag), 'the `@` trigger must not use an antd icon asset (it renders the `@` glyph)')
+  need(/aria-label=\{\s*t\(locale, 'mention\.title'\)\s*\}/.test(tag), 'the `@` trigger must carry a translatable aria-label')
+  need(/title=\{\s*t\(locale, 'mention\.title'\)\s*\}/.test(tag), 'the `@` trigger must carry a translatable title')
+
+  const leftAt = src.indexOf('className="ft-composer-toolbar-left"')
+  const leftEnd = leftAt >= 0 ? src.indexOf('ft-composer-toolbar-right"', leftAt) : -1
+  need(leftAt >= 0 && leftEnd > leftAt, 'the toolbar lost its left/right groups')
+  const leftGroup = src.slice(leftAt, leftEnd)
+  const attachAt = leftGroup.indexOf('ft-composer-upload-corner')
+  const mentionAt = leftGroup.indexOf('ft-composer-mention')
+  need(attachAt >= 0, 'the left group lost the attachment button')
+  need(mentionAt > attachAt, 'the `@` trigger must sit AFTER Attachment in the left group')
+  // Nothing else may sit between Attachment and `@` (only the mention button's guard).
+  const between = leftGroup.slice(attachAt + 'ft-composer-upload-corner'.length, mentionAt)
+  need(
+    !/<ComposerSeatMenu|<PermissionControls|<ModelPicker|<Select/.test(between),
+    'another control crept in between Attachment and the `@` button',
+  )
+  need(
+    /\(peerBots\?\.length \?\? 0\) > 0/.test(between),
+    'the `@` trigger must be gated on there being a peer bot to mention',
+  )
+  // permission first: the left group opens with PermissionControls.
+  need(
+    leftGroup.indexOf('<PermissionControls') < leftGroup.indexOf('<ComposerSeatMenu'),
+    'PermissionControls must lead the left group (#267 #17)',
+  )
+  need(!leftGroup.includes('<ProjectSelect'), 'Select Project must NOT live in the toolbar (#267 #17)')
+  return true
+}
 
 /**
  * Layout predicate for one composer source: one card, one toolbar, the controls in
@@ -355,16 +413,21 @@ function toolbarShape(rawSrc) {
   need(!left.includes('className="ft-composer-model"'), 'the model Select is in the LEFT group')
   need(!left.includes('ft-composer-send'), 'the send button is in the LEFT group')
   need(!right.includes('<PermissionControls'), 'PermissionControls is in the RIGHT group')
+  need(!right.includes('ft-composer-mention'), 'the `@` trigger is in the RIGHT group')
 
   return card
 }
 
 for (const [label, src] of COMPOSERS) {
-  check(`${label}: one toolbar row, order + → attach → permission | model → input.right → send`, () => {
+  check(`${label}: one toolbar row, order permission -> + -> attach -> @ | model -> input.right -> send`, () => {
     toolbarShape(src)
     return true
   })
+  check(`${label}: the \`@\` bot-mention button is a flat 28px icon button immediately right of Attachment`, () =>
+    mentionTriggerShape(stripTsComments(src)),
+  )
 }
+
 {
   // NEG: swap two controls and the very same predicate must reject the source.
   const broken = chatSrc.replace(
@@ -377,6 +440,53 @@ for (const [label, src] of COMPOSERS) {
     return chatSrc.slice(0, leftOpenEnd) + '<Select className="ft-composer-model" />' + chatSrc.slice(leftOpenEnd)
   })())
   void broken
+}
+
+// ── #267 #17 — the `@` trigger and the permission-first left group ───────────
+{
+  /** Insert `markup` right after the opening tag of `.ft-composer-toolbar-left`. */
+  const intoLeftGroup = (src, markup) => {
+    const at = src.indexOf('className="ft-composer-toolbar-left"')
+    need(at >= 0, 'no left group in the mutation target')
+    const openEnd = src.indexOf('>', at) + 1
+    return src.slice(0, openEnd) + markup + src.slice(openEnd)
+  }
+
+  for (const [label, src] of COMPOSERS) {
+    // NEG: `+` first again (the pre-#267 order) — permission must lead the group.
+    neg(`${label}: a left group that opens with the \`+\` trigger instead of PermissionControls`, mentionTriggerShape,
+      intoLeftGroup(src, '<ComposerSeatMenu locale={locale} sessionId={store.activeSessionId} />'))
+    // NEG: the `@` button's glyph stripped to an empty body.
+    neg(`${label}: an \`@\` trigger with no glyph`, mentionTriggerShape,
+      src.replace(/<span className="ft-composer-mention-glyph" aria-hidden="true">@<\/span>/, ''))
+    // NEG: the peer-bot guard dropped (the picker would open with nothing to list).
+    neg(`${label}: an \`@\` trigger that ignores the peer-bot list`, mentionTriggerShape,
+      src.replace('{(peerBots?.length ?? 0) > 0 && (', '{(true) && ('))
+    // NEG: the `@` button no longer carries its own toolbar class.
+    neg(`${label}: an unclassed \`@\` button`, mentionTriggerShape,
+      src.replace('className="ft-composer-toolbar-btn ft-composer-mention"', 'className="ft-composer-toolbar-btn"'))
+    // NEG: the `@` button hoisted LEFT of Attachment (their class names swapped, so
+    // the attachment class now belongs to the later tag and `@` comes first).
+    neg(`${label}: an \`@\` button placed left of Attachment`, mentionTriggerShape, (() => {
+      const marker = '__FT_MENTION_CLASS__'
+      return src
+        .replace('className="ft-composer-toolbar-btn ft-composer-mention"', `className="ft-composer-toolbar-btn ${marker}"`)
+        .replace('className="ft-composer-toolbar-btn ft-composer-upload-corner"', 'className="ft-composer-toolbar-btn ft-composer-mention"')
+        .replace(`className="ft-composer-toolbar-btn ${marker}"`, 'className="ft-composer-toolbar-btn ft-composer-upload-corner"')
+    })())
+    // NEG: the `@` glyph swapped for an antd icon asset (sibling geometry lost).
+    neg(`${label}: an \`@\` trigger that uses an antd icon instead of the glyph`, mentionTriggerShape,
+      src.replace(
+        /<span className="ft-composer-mention-glyph" aria-hidden="true">@<\/span>/,
+        '<PlusOutlined />',
+      ))
+    // NEG: the `@` button loses its flat `type="text"` (it would paint as a filled button).
+    neg(`${label}: an \`@\` trigger that is not a flat text button`, mentionTriggerShape,
+      src.replace(
+        /<Button\n(\s*)type="text"\n(\s*)className="ft-composer-toolbar-btn ft-composer-mention"/,
+        '<Button\n$1className="ft-composer-toolbar-btn ft-composer-mention"',
+      ))
+  }
 }
 
 /* ── 2. the outside line is a sibling of the card under the frame ─────────── */

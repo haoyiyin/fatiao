@@ -445,8 +445,10 @@ export default function MessageList({
     return (
       <div className="ft-chat-messages" ref={listRef}>
         <div className="ft-hero">
-          <h2 className="ft-hero-title">{t(locale, 'hero.noSelection.title')}</h2>
-          <p className="ft-hero-sub">{t(locale, 'hero.noSelection.sub')}</p>
+          {/* #267 #18 — the hero tagline (title + "describe your goal" subtitle) is
+              gone on every bot: the empty session shows the heatmap and the composer,
+              nothing that reads like a first-run pitch. hero.noSelection.* stays in
+              the packs for parity but has no reader in this mount. */}
           {/* hero.chips.* keys are retained in the locale packs for parity; the
               chip row itself was removed (it crowded the hero above the heatmap). */}
           {/* 会话右侧「+」新建出来的空会话也走这条分支（activeSessionId 非空、消息为 0），

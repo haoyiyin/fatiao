@@ -65,7 +65,7 @@ export default function ChatPanel({
   if (!store.activeSessionId) {
     return (
       <div className="ft-chat">
-        <NewTaskPage onSubmit={onSend} />
+        <NewTaskPage onSubmit={onSend} peerBots={peerBots} />
       </div>
     )
   }
