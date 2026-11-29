@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { App, Button, Input, Select, Spin, Typography } from 'antd'
-import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
+import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import { BotAvatar, BotAvatarPresetPicker } from './BotAvatar'
@@ -50,7 +50,7 @@ function messageOf(raw: unknown): string {
 }
 
 interface MemoryRow {
-  target: string
+  target: 'user' | 'memory' | 'failure'
   content: string
   preview: string
 }
@@ -290,8 +290,8 @@ function BotMemoryPanel({ botId, locale }: { botId: string; locale: string }): J
 
   const load = useCallback(() => {
     setLoading(true)
-    void window.api
-      .pluginsCall({ slug: 'memory', method: 'list', args: { botId } })
+    void window.api.bots
+      .memoryList(botId)
       .then((res) => {
         const value = valueOf<{ entries?: MemoryRow[] }>(res)
         setRows(Array.isArray(value?.entries) ? value.entries : [])
@@ -306,11 +306,7 @@ function BotMemoryPanel({ botId, locale }: { botId: string; locale: string }): J
     if (!content) return
     setBusy(true)
     try {
-      const res = await window.api.pluginsCall({
-        slug: 'memory',
-        method: 'memoryOps',
-        args: { botId, op: 'execute', ops: [{ action: 'add', target: 'memory', content }] },
-      })
+      const res = await window.api.bots.memoryAdd(botId, content)
       if (!(res as { ok?: boolean })?.ok) {
         message.error(messageOf(res) || t(locale, 'bot.memory.addFailed'))
         return
@@ -323,11 +319,7 @@ function BotMemoryPanel({ botId, locale }: { botId: string; locale: string }): J
   }
 
   const remove = async (row: MemoryRow): Promise<void> => {
-    const res = await window.api.pluginsCall({
-      slug: 'memory',
-      method: 'remove',
-      args: { botId, target: row.target, content: row.content },
-    })
+    const res = await window.api.bots.memoryRemove(botId, row.target, row.content)
     if (!(res as { ok?: boolean })?.ok) {
       message.error(messageOf(res) || t(locale, 'bot.memory.removeFailed'))
       return
@@ -372,21 +364,26 @@ function BotMemoryPanel({ botId, locale }: { botId: string; locale: string }): J
   )
 }
 
-/* ── Cron tab: the `automation` pack owns `pluginJobs.json` ──────────────────── */
+/* ── Cron tab: view/edit/delete over the `automation` pack's `pluginJobs.json` ─
+ * #266 — there is deliberately NO create form or "Add" button here. New jobs are
+ * created in conversation (the `automation` tool); this tab only maintains the
+ * jobs the bot already owns.
+ */
 
 function BotCronPanel({ botId, locale }: { botId: string; locale: string }): JSX.Element {
   const { message } = App.useApp()
   const [rows, setRows] = useState<CronRow[]>([])
   const [loading, setLoading] = useState(true)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [goal, setGoal] = useState('')
   const [at, setAt] = useState('09:00')
   const [target, setTarget] = useState<CronTargetSession>('main')
-  const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   const load = useCallback(() => {
     setLoading(true)
-    void window.api
-      .pluginsCall({ slug: 'automation', method: 'listPluginJobs', args: { botId } })
+    void window.api.bots
+      .cronList(botId)
       .then((res) => {
         const value = valueOf<CronRow[]>(res)
         setRows(Array.isArray(value) ? value.filter((j) => typeof j?.goal === 'string') : [])
@@ -396,97 +393,127 @@ function BotCronPanel({ botId, locale }: { botId: string; locale: string }): JSX
   }, [botId])
   useEffect(load, [load])
 
-  const add = async (): Promise<void> => {
+  const startEdit = (row: CronRow): void => {
+    setEditingId(row.id)
+    setGoal(row.goal ?? '')
+    setAt(row.schedule?.dailyAt ?? '09:00')
+    setTarget(row.targetSession === 'new' ? 'new' : 'main')
+  }
+
+  const cancelEdit = (): void => {
+    setEditingId(null)
+    setGoal('')
+  }
+
+  const save = async (id: string): Promise<void> => {
     const text = goal.trim()
     if (!text || !isValidDailyAt(at)) return
-    setBusy(true)
+    setSaving(true)
     try {
-      const res = await window.api.pluginsCall({
-        slug: 'automation',
-        method: 'upsertPluginJob',
-        args: {
-          kind: 'agent',
-          pluginSlug: 'automation',
-          botId,
-          targetSession: target,
-          goal: text,
-          schedule: { kind: 'daily', dailyAt: at.trim() },
-          enabled: true,
-          permissionMode: { approvals: 'skip' },
-        },
+      const res = await window.api.bots.cronUpdate(botId, id, {
+        goal: text,
+        dailyAt: at.trim(),
+        targetSession: target,
       })
       if (!(res as { ok?: boolean })?.ok) {
-        message.error(messageOf(res) || t(locale, 'bot.cron.addFailed'))
+        message.error(messageOf(res) || t(locale, 'bot.cron.saveFailed'))
         return
       }
-      setGoal('')
+      cancelEdit()
       load()
     } finally {
-      setBusy(false)
+      setSaving(false)
     }
   }
 
   const remove = async (id: string): Promise<void> => {
-    await window.api.pluginsCall({ slug: 'automation', method: 'removePluginJob', args: { id } })
+    const res = await window.api.bots.cronRemove(botId, id)
+    if (!(res as { ok?: boolean })?.ok) {
+      message.error(messageOf(res) || t(locale, 'bot.cron.removeFailed'))
+      return
+    }
+    if (editingId === id) cancelEdit()
     load()
   }
 
   return (
     <div className="ft-botconfig-panel" role="tabpanel" id="ft-bot-panel-cron" aria-labelledby="ft-bot-tab-cron">
-      <div className="ft-bot-form">
-        <label className="ft-bot-field">
-          <span className="ft-bot-field-label">{t(locale, 'bot.cron.goal')}</span>
-          <Input.TextArea value={goal} onChange={(e) => setGoal(e.target.value)} autoSize={{ minRows: 2, maxRows: 6 }} />
-        </label>
-        <div className="ft-bot-form-row">
-          <label className="ft-bot-field">
-            <span className="ft-bot-field-label">{t(locale, 'bot.cron.at')}</span>
-            <Input value={at} onChange={(e) => setAt(e.target.value)} placeholder="09:00" style={{ width: 96 }} />
-          </label>
-          <label className="ft-bot-field">
-            <span className="ft-bot-field-label">{t(locale, 'bot.cron.target')}</span>
-            <Select
-              value={target}
-              onChange={(v) => setTarget(v as CronTargetSession)}
-              style={{ width: 180 }}
-              options={[
-                { label: t(locale, 'bot.cron.target.main'), value: 'main' },
-                { label: t(locale, 'bot.cron.target.new'), value: 'new' },
-              ]}
-            />
-          </label>
-          <Button
-            type="text"
-            icon={<PlusOutlined />}
-            loading={busy}
-            disabled={!goal.trim() || !isValidDailyAt(at)}
-            onClick={() => void add()}
-          >
-            {t(locale, 'bot.cron.add')}
-          </Button>
-        </div>
-      </div>
       {loading ? <Spin size="small" /> : null}
       {!loading && rows.length === 0 ? (
         <div className="ft-empty-line">{t(locale, 'bot.cron.empty')}</div>
       ) : (
         <ul className="ft-bot-cron-list">
-          {rows.map((row) => (
-            <li key={row.id} className="ft-bot-cron-row">
-              <Text className="ft-bot-cron-goal">{row.goal}</Text>
-              <Text type="secondary" className="ft-bot-cron-when">
-                {row.schedule?.dailyAt ?? ''} · {t(locale, row.targetSession === 'new' ? 'bot.cron.target.new' : 'bot.cron.target.main')}
-              </Text>
-              <Button
-                type="text"
-                size="small"
-                icon={<DeleteOutlined />}
-                aria-label={t(locale, 'bot.cron.remove')}
-                title={t(locale, 'bot.cron.remove')}
-                onClick={() => void remove(row.id)}
-              />
-            </li>
-          ))}
+          {rows.map((row) =>
+            editingId === row.id ? (
+              <li
+                key={row.id}
+                className="ft-bot-cron-row ft-bot-cron-row-editing"
+                style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}
+              >
+                <label className="ft-bot-field">
+                  <span className="ft-bot-field-label">{t(locale, 'bot.cron.goal')}</span>
+                  <Input.TextArea
+                    value={goal}
+                    onChange={(e) => setGoal(e.target.value)}
+                    autoSize={{ minRows: 2, maxRows: 6 }}
+                  />
+                </label>
+                <div className="ft-bot-form-row">
+                  <label className="ft-bot-field">
+                    <span className="ft-bot-field-label">{t(locale, 'bot.cron.at')}</span>
+                    <Input value={at} onChange={(e) => setAt(e.target.value)} placeholder="09:00" style={{ width: 96 }} />
+                  </label>
+                  <label className="ft-bot-field">
+                    <span className="ft-bot-field-label">{t(locale, 'bot.cron.target')}</span>
+                    <Select
+                      value={target}
+                      onChange={(v) => setTarget(v as CronTargetSession)}
+                      style={{ width: 180 }}
+                      options={[
+                        { label: t(locale, 'bot.cron.target.main'), value: 'main' },
+                        { label: t(locale, 'bot.cron.target.new'), value: 'new' },
+                      ]}
+                    />
+                  </label>
+                  <Button
+                    type="text"
+                    loading={saving}
+                    disabled={!goal.trim() || !isValidDailyAt(at)}
+                    onClick={() => void save(row.id)}
+                  >
+                    {t(locale, 'bot.cron.save')}
+                  </Button>
+                  <Button type="text" onClick={cancelEdit}>
+                    {t(locale, 'common.cancel')}
+                  </Button>
+                </div>
+              </li>
+            ) : (
+              <li key={row.id} className="ft-bot-cron-row">
+                <Text className="ft-bot-cron-goal">{row.goal}</Text>
+                <Text type="secondary" className="ft-bot-cron-when">
+                  {row.schedule?.dailyAt ?? ''} ·{' '}
+                  {t(locale, row.targetSession === 'new' ? 'bot.cron.target.new' : 'bot.cron.target.main')}
+                </Text>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<EditOutlined />}
+                  aria-label={t(locale, 'bot.cron.edit')}
+                  title={t(locale, 'bot.cron.edit')}
+                  onClick={() => startEdit(row)}
+                />
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<DeleteOutlined />}
+                  aria-label={t(locale, 'bot.cron.remove')}
+                  title={t(locale, 'bot.cron.remove')}
+                  onClick={() => void remove(row.id)}
+                />
+              </li>
+            ),
+          )}
         </ul>
       )}
     </div>

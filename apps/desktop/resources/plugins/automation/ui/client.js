@@ -463,22 +463,11 @@ return (ctx) => {
       AutomationMain,
     ),
   )
-  // GATED nav occupant — only renders when the chrome pin is enabled
-  // (pin default false in plugin.json; user toggles it on).
-  if (chromeGate('shell.nav.item')) {
-    disposers.push(
-      slots.register(
-        {
-          name: 'shell.nav.item',
-          id: 'automation',
-          order: 10,
-          registrant: 'automation',
-          priority: 50,
-        },
-        AutomationNavItem,
-      ),
-    )
-  }
+  // #266 — no `shell.nav.item` registration: Automation is a host capability
+  // (Bot Config ▸ Schedule) and must never occupy the outer rail. The
+  // `shell.main.automation` seat stays registered only so the pack's UI file
+  // remains evaluable for its own selfchecks; the manifest no longer declares
+  // the `ui` brick, so the host never loads it.
 
   return () => {
     for (const d of disposers) d()

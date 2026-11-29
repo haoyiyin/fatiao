@@ -4,10 +4,9 @@
   "nameEn": "Automation",
   "description": "定时自动化：按设定的 goal 或 skill 定时触发并执行自动化任务。",
   "descriptionEn": "Scheduled automation that runs tasks on a timer by a defined goal or skill.",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "api": 2,
-  "bricks": ["ui", "i18n", "tools"],
+  "bricks": ["i18n", "tools"],
   "capabilities": { "schedule": true },
-  "pins": { "shell.nav.item": true },
   "purge": ["jobs"]
 }

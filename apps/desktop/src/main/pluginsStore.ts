@@ -14,7 +14,7 @@ import {
   renameSync,
 } from 'fs'
 import { validateClientJs } from './validateClientJs'
-import { DEFAULT_BOT_ID, assertSafeBotId } from './bots/types'
+import { DEFAULT_BOT_ID, assertSafeBotId, isHostIntegratedPlugin } from './bots/types'
 import {
   readUserPluginRow,
   parsePluginManifest,
@@ -1931,6 +1931,9 @@ export function listEnabledPluginUi(dataRoot: string): EnabledPluginUi[] {
   const out: EnabledPluginUi[] = []
   for (const ent of readdirSync(root, { withFileTypes: true })) {
     if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue
+    // #266 — Memory/Automation are host capabilities (Bot Config tabs). Their
+    // client.js is still on disk for pack selfchecks, but must never load.
+    if (isHostIntegratedPlugin(ent.name)) continue
     if (disabled.has(ent.name)) continue
     let pluginDir: string
     try {

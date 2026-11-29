@@ -104,8 +104,12 @@ export type MessageKey =
   | 'bot.cron.add'
   | 'bot.cron.addFailed'
   | 'bot.cron.at'
+  | 'bot.cron.edit'
   | 'bot.cron.goal'
   | 'bot.cron.remove'
+  | 'bot.cron.removeFailed'
+  | 'bot.cron.save'
+  | 'bot.cron.saveFailed'
   | 'bot.cron.target'
   | 'bot.cron.target.main'
   | 'bot.cron.target.new'
@@ -827,8 +831,12 @@ const zh: Record<MessageKey, string> = {
   'bot.cron.add': '添加任务',
   'bot.cron.addFailed': '添加失败',
   'bot.cron.at': '时间',
+  'bot.cron.edit': '编辑',
   'bot.cron.goal': '目标',
   'bot.cron.remove': '删除',
+  'bot.cron.removeFailed': '删除失败',
+  'bot.cron.save': '保存',
+  'bot.cron.saveFailed': '保存失败',
   'bot.cron.target': '运行在',
   'bot.cron.target.main': '主对话',
   'bot.cron.target.new': '新会话',
@@ -1561,8 +1569,12 @@ const en: Record<MessageKey, string> = {
   'bot.cron.add': 'Add job',
   'bot.cron.addFailed': 'Could not add',
   'bot.cron.at': 'Time',
+  'bot.cron.edit': 'Edit',
   'bot.cron.goal': 'Goal',
   'bot.cron.remove': 'Delete',
+  'bot.cron.removeFailed': 'Could not delete',
+  'bot.cron.save': 'Save',
+  'bot.cron.saveFailed': 'Could not save',
   'bot.cron.target': 'Runs in',
   'bot.cron.target.main': 'Main chat',
   'bot.cron.target.new': 'New chat',

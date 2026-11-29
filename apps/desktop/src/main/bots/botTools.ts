@@ -391,6 +391,7 @@ export interface BotCronJobView {
   botId: string
   name?: string
   goal?: string
+  targetSession?: 'main' | 'new'
   schedule?: unknown
   enabled: boolean
   lastRunAt?: number | null
@@ -477,11 +478,13 @@ function cronJobView(raw: unknown): BotCronJobView | null {
   const row = raw as Record<string, unknown>
   if (typeof row.id !== 'string') return null
   const botId = typeof row.botId === 'string' && row.botId ? row.botId : DEFAULT_BOT_ID
+  const targetSession = row.targetSession === 'new' ? 'new' : row.targetSession === 'main' ? 'main' : undefined
   return {
     id: row.id,
     botId,
     ...(typeof row.name === 'string' && row.name ? { name: row.name } : {}),
     ...(typeof row.goal === 'string' ? { goal: row.goal } : {}),
+    ...(targetSession ? { targetSession } : {}),
     ...(row.schedule !== undefined ? { schedule: row.schedule } : {}),
     enabled: row.enabled === true,
     lastRunAt: typeof row.lastRunAt === 'number' ? row.lastRunAt : null,
@@ -569,6 +572,11 @@ const managerChannelsPort: BotChannelsPort = {
 
 function cronPort(): BotCronPort {
   return ports.cron ?? automationCronPort
+}
+
+/** The live cron store seam (host IPC uses the same port as `bot.cron`). */
+export function getBotCronPort(): BotCronPort {
+  return cronPort()
 }
 
 function channelsPort(): BotChannelsPort {
@@ -1276,6 +1284,50 @@ async function opMemory(ctx: BotToolCtx, args: z.infer<typeof MemoryArgsSchema>)
     return { botId: bot.id, cleared, counts: pack.listMemoryEntries(dir).counts }
   }
   return unknownAction('bot.memory', action)
+}
+
+/** Renderer-facing memory rows (raw content is needed to remove an exact entry). */
+export interface BotMemoryUiSnapshot {
+  entries: { target: MemoryTarget; content: string; preview: string }[]
+  counts: Record<string, number>
+}
+
+export async function listBotMemoryForUi(dataRoot: string, botId: string): Promise<BotMemoryUiSnapshot> {
+  const id = assertSafeBotId(botId)
+  const pack = await memoryPack(dataRoot)
+  return pack.listMemoryEntries(botMemoryStoreDir(dataRoot, id))
+}
+
+export async function addBotMemoryForUi(
+  dataRoot: string,
+  botId: string,
+  target: MemoryTarget,
+  content: string,
+): Promise<{ counts: Record<string, number> }> {
+  const id = assertSafeBotId(botId)
+  const pack = await memoryPack(dataRoot)
+  const dir = botMemoryStoreDir(dataRoot, id)
+  const text = assertMemoryContent(pack, content, 'content')
+  const result = await pack.addMemoryEntry(dir, memoryTarget(target), text, {
+    metadata: { created: new Date().toISOString() },
+  })
+  if (!result.ok) {
+    throw new BotToolError(E_BOT_MEMORY_REJECTED, result.message ?? result.reason ?? 'memory entry refused')
+  }
+  return { counts: pack.listMemoryEntries(dir).counts }
+}
+
+export async function removeBotMemoryForUi(
+  dataRoot: string,
+  botId: string,
+  target: MemoryTarget,
+  content: string,
+): Promise<{ removed: boolean; counts: Record<string, number> }> {
+  const id = assertSafeBotId(botId)
+  const pack = await memoryPack(dataRoot)
+  const dir = botMemoryStoreDir(dataRoot, id)
+  pack.removeMemoryEntry(dir, memoryTarget(target), content)
+  return { removed: true, counts: pack.listMemoryEntries(dir).counts }
 }
 
 // ── Cron ────────────────────────────────────────────────────────────────────

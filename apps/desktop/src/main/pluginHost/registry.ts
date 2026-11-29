@@ -9,6 +9,7 @@
  */
 import { emitPluginLifecycle } from './events'
 import { capabilityEnabled } from './capabilityRegistry'
+import { isHostIntegratedPlugin } from '../bots/types'
 import {
   getPlugin,
   getPluginDetailAny,
@@ -45,7 +46,9 @@ export function isPluginHostStarted(): boolean {
  * bot never switched off). Pass one to paint exactly THAT bot's switches.
  */
 export function listAllPlugins(dataRoot: string, botId?: string): PluginRow[] {
-  return listPlugins(dataRoot, botId)
+  // #266 — Memory/Automation are host capabilities, not user-facing packs: the
+  // Marketplace and every bot's Plugins tab must not list them.
+  return listPlugins(dataRoot, botId).filter((row) => !isHostIntegratedPlugin(row.slug))
 }
 
 export function getAnyPlugin(

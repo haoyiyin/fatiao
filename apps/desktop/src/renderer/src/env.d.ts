@@ -105,6 +105,33 @@ interface BotDeleteResult {
   fatiaoCode?: string
 }
 
+// #266 — per-bot memory rows + scheduled jobs (host IPC, not plugin calls).
+type BotMemoryTarget = 'user' | 'memory' | 'failure'
+interface BotMemoryEntry {
+  target: BotMemoryTarget
+  content: string
+  preview: string
+}
+interface BotMemorySnapshot {
+  entries: BotMemoryEntry[]
+  counts: Record<string, number>
+}
+interface BotCronJob {
+  id: string
+  botId: string
+  name?: string
+  goal?: string
+  targetSession?: 'main' | 'new'
+  schedule?: { kind?: string; dailyAt?: string }
+  enabled: boolean
+  lastRunAt?: number | null
+}
+interface BotCronPatch {
+  goal?: string
+  dailyAt?: string
+  targetSession?: 'main' | 'new'
+}
+
 // #255 — cross-bot tools: audit rows + the live `bots:changed` push. An audit row
 // exists for every mutation, refused ones included (`outcome` says which).
 type BotChangeKind = 'profile' | 'skills' | 'memory' | 'cron' | 'channels' | 'groups' | 'sessions'
@@ -726,6 +753,14 @@ interface Window {
       delete: (id: string) => Promise<BotResult<BotDeleteResult>>
       // #255 — cross-bot mutation history, newest last.
       audit: (filter?: BotAuditFilter) => Promise<BotResult<BotAuditEntry[]>>
+      // #266 — host-integrated Memory/Schedule. Creation of jobs stays in chat;
+      // this surface is list / edit / delete only.
+      memoryList: (botId: string) => Promise<BotResult<BotMemorySnapshot>>
+      memoryAdd: (botId: string, content: string, target?: BotMemoryTarget) => Promise<BotResult<unknown>>
+      memoryRemove: (botId: string, target: BotMemoryTarget, content: string) => Promise<BotResult<unknown>>
+      cronList: (botId: string) => Promise<BotResult<BotCronJob[]>>
+      cronUpdate: (botId: string, id: string, patch: BotCronPatch) => Promise<BotResult<BotCronJob>>
+      cronRemove: (botId: string, id: string) => Promise<BotResult<boolean>>
       // #255 — live sync for every agent-tool / plugin bot mutation.
       onChanged: (cb: (payload: BotChangeEvent) => void) => () => void
     }

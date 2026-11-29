@@ -10,6 +10,16 @@
 
 export const DEFAULT_BOT_ID = 'default'
 
+/**
+ * #266 — packs whose capability is now a Bot Config tab. They stay installed
+ * (agent tools, scheduler, storage) but must never appear as user-facing packs:
+ * no rail item, no Marketplace row, no bot Plugins tab row.
+ */
+export const HOST_INTEGRATED_PLUGIN_SLUGS = ['memory', 'automation'] as const
+export function isHostIntegratedPlugin(slug: string): boolean {
+  return (HOST_INTEGRATED_PLUGIN_SLUGS as readonly string[]).includes(slug)
+}
+
 /** Longest accepted botId. Mirrors the session/plugin slug bound (64). */
 export const BOT_ID_MAX_CHARS = 64
 

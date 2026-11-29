@@ -5,8 +5,16 @@
 //   bots:create ({ input })        → Result<BotRecord>
 //   bots:update ({ botId, patch }) → Result<BotRecord>
 //   bots:delete ({ botId })        → Result<DeleteBotResult>
+//   bots:audit  (filter?)          → Result<BotAuditEntry[]>
+//   bots:memoryList   ({ botId })                         → Result<MemorySnapshot>
+//   bots:memoryAdd    ({ botId, content, target? })       → Result<unknown>
+//   bots:memoryRemove ({ botId, target, content })        → Result<unknown>
+//   bots:cronList     ({ botId })                         → Result<BotCronJobView[]>
+//   bots:cronUpdate   ({ botId, id, patch })              → Result<BotCronJobView>
+//   bots:cronRemove   ({ botId, id })                     → Result<boolean>
 //
-// Shape copied from `mcp/ipc.ts` and `sessionIpc.ts`: async `ipcMain.handle`,
+// #266 — Memory and Schedule are host capabilities now, not standalone packs:
+// the stores stay pack-owned, but the per-bot CRUD surface is these channels.: async `ipcMain.handle`,
 // the shared `{ ok, value } | { ok: false, message, fatiaoCode }` envelope, the
 // main-window sender gate, zod params, try/catch so the renderer never sees a
 // thrown handler.
@@ -57,6 +65,17 @@ import {
 } from './botTools'
 import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions, disconnectChannels, setBotsDataRoot, stopCronJobs } from './hooks'
 import { deleteSessionAssets } from '../artifact/store'
+import {
+  addBotMemory,
+  listBotCron,
+  listBotMemory,
+  removeBotCron,
+  removeBotMemory,
+  updateBotCron,
+  type HostMemorySnapshot,
+  type HostMemoryTarget,
+} from './hostMemoryCron'
+import type { BotCronJobView } from './botTools'
 
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string; fatiaoCode?: string }
@@ -118,6 +137,40 @@ const AuditParamsSchema = z
   })
   .strict()
   .optional()
+
+// #266 — per-bot host Memory/Schedule CRUD. `target` is the memory file;
+// `patch.dailyAt` is the same HH:MM gate the UI uses before save.
+const BotIdParamsSchema = z.object({ botId: z.string().min(1).max(64) }).strict()
+const MemoryAddParamsSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    content: z.string().min(1).max(64_000),
+    target: z.enum(['user', 'memory', 'failure']).optional(),
+  })
+  .strict()
+const MemoryRemoveParamsSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    target: z.enum(['user', 'memory', 'failure']),
+    content: z.string().min(1).max(64_000),
+  })
+  .strict()
+const CronUpdateParamsSchema = z
+  .object({
+    botId: z.string().min(1).max(64),
+    id: z.string().min(1).max(128),
+    patch: z
+      .object({
+        goal: z.string().min(1).max(8000).optional(),
+        dailyAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+        targetSession: z.enum(['main', 'new']).optional(),
+      })
+      .strict(),
+  })
+  .strict()
+const CronRemoveParamsSchema = z
+  .object({ botId: z.string().min(1).max(64), id: z.string().min(1).max(128) })
+  .strict()
 
 function invalidParams(error: z.ZodError): Err {
   const issues = (error.issues as { path: readonly PropertyKey[]; message: string }[])
@@ -405,6 +458,105 @@ export function registerBotsIpc(
       return success(readBotAuditEntries(dataRoot, parsed.data as BotAuditFilter))
     } catch (error) {
       return failure(error instanceof Error ? error.message : String(error), 'E_BOT_AUDIT')
+    }
+  })
+
+  // #266 — Memory tab. The pack owns the markdown store; the host owns the
+  // per-bot routing + validation, so the renderer never names a plugin method.
+  ipcMain.handle('bots:memoryList', async (e, params: unknown): Promise<Result<HostMemorySnapshot>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = BotIdParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      return success(await listBotMemory(dataRoot, parsed.data.botId))
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:memoryAdd', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = MemoryAddParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const result = await addBotMemory(
+        dataRoot,
+        parsed.data.botId,
+        parsed.data.content,
+        parsed.data.target as HostMemoryTarget | undefined,
+      )
+      emitBotChangeEvent({ kind: 'memory', botId: parsed.data.botId, action: 'bot.memory.add' })
+      return success(result)
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:memoryRemove', async (e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = MemoryRemoveParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const result = await removeBotMemory(
+        dataRoot,
+        parsed.data.botId,
+        parsed.data.target as HostMemoryTarget,
+        parsed.data.content,
+      )
+      emitBotChangeEvent({ kind: 'memory', botId: parsed.data.botId, action: 'bot.memory.remove' })
+      return success(result)
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  // #266 — Schedule tab: view/edit/delete only. Creation stays in conversation.
+  ipcMain.handle('bots:cronList', async (e, params: unknown): Promise<Result<BotCronJobView[]>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = BotIdParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      return success(await listBotCron(parsed.data.botId))
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:cronUpdate', async (e, params: unknown): Promise<Result<BotCronJobView>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = CronUpdateParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const result = await updateBotCron(parsed.data.botId, parsed.data.id, parsed.data.patch)
+      emitBotChangeEvent({ kind: 'cron', botId: parsed.data.botId, action: 'bot.cron.update' })
+      return success(result)
+    } catch (error) {
+      return storeFailure(error)
+    }
+  })
+
+  ipcMain.handle('bots:cronRemove', async (e, params: unknown): Promise<Result<boolean>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = CronRemoveParamsSchema.safeParse(params)
+      if (!parsed.success) return invalidParams(parsed.error)
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return noDataRoot()
+      const removed = await removeBotCron(parsed.data.botId, parsed.data.id)
+      if (removed) emitBotChangeEvent({ kind: 'cron', botId: parsed.data.botId, action: 'bot.cron.remove' })
+      return success(removed)
+    } catch (error) {
+      return storeFailure(error)
     }
   })
 }

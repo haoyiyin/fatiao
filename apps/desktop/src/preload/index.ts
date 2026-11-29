@@ -731,6 +731,17 @@ const api = {
     delete: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:delete', { botId: id }),
     // #255 — cross-bot audit trail (ok / denied / error rows, newest last).
     audit: (filter?: unknown): Promise<unknown> => ipcRenderer.invoke('bots:audit', filter ?? {}),
+    // #266 — host-integrated per-bot Memory/Schedule (no plugin method names).
+    memoryList: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:memoryList', { botId: id }),
+    memoryAdd: (id: string, content: string, target?: string): Promise<unknown> =>
+      ipcRenderer.invoke('bots:memoryAdd', { botId: id, content, ...(target ? { target } : {}) }),
+    memoryRemove: (id: string, target: string, content: string): Promise<unknown> =>
+      ipcRenderer.invoke('bots:memoryRemove', { botId: id, target, content }),
+    cronList: (id: string): Promise<unknown> => ipcRenderer.invoke('bots:cronList', { botId: id }),
+    cronUpdate: (id: string, jobId: string, patch: unknown): Promise<unknown> =>
+      ipcRenderer.invoke('bots:cronUpdate', { botId: id, id: jobId, patch }),
+    cronRemove: (id: string, jobId: string): Promise<unknown> =>
+      ipcRenderer.invoke('bots:cronRemove', { botId: id, id: jobId }),
     // #255 — live sync: any bot mutation made by an agent tool (or a plugin) lands
     // here, so the rail / sidebar / config tabs refresh without a reload.
     onChanged: (cb: (payload: unknown) => void): (() => void) => {

@@ -430,7 +430,12 @@ try {
   // == 12. the IPC layer's store surface and default guards exist ==
   {
     const ipcSource = readFileSync(join(here, 'ipc.ts'), 'utf-8')
-    for (const channel of ['bots:list', 'bots:get', 'bots:create', 'bots:update', 'bots:delete']) {
+    const botChannels = [
+      'bots:list', 'bots:get', 'bots:create', 'bots:update', 'bots:delete', 'bots:audit',
+      'bots:memoryList', 'bots:memoryAdd', 'bots:memoryRemove',
+      'bots:cronList', 'bots:cronUpdate', 'bots:cronRemove',
+    ]
+    for (const channel of botChannels) {
       check(`12 ${channel} is registered`, ipcSource.includes(`ipcMain.handle('${channel}'`))
     }
     check('12.2 setBotHostHooks is the wave seam (exported)',
@@ -445,8 +450,8 @@ try {
     const preloadSource = readFileSync(join(here, '..', '..', 'preload', 'index.ts'), 'utf-8')
     check('12.5 preload exposes `bots`', /bots:\s*\{/.test(preloadSource))
     check(
-      '12.6 preload wires all five channels',
-      ['bots:list', 'bots:get', 'bots:create', 'bots:update', 'bots:delete'].every((channel) =>
+      '12.6 preload wires every bot channel',
+      botChannels.every((channel) =>
         preloadSource.includes(`ipcRenderer.invoke('${channel}'`),
       ),
     )

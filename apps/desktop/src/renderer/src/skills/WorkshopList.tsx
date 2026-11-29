@@ -2,6 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, App, Button, Empty, List, Space, Tag, Typography } from 'antd'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
+
+// #266 — host-integrated packs: never offer them as installable Marketplace rows.
+// Mirrors `main/bots/types.ts#HOST_INTEGRATED_PLUGIN_SLUGS`.
+const HOST_INTEGRATED_PLUGIN_SLUGS = new Set(['memory', 'automation'])
 import { ListPager, ListSearch, useListQuery } from './ListControls'
 
 const { Text } = Typography
@@ -168,7 +172,11 @@ export default function WorkshopList(props: {
         setHasMore(false)
         return
       }
-      const rawItems: WorkshopItem[] = Array.isArray(list.value?.items) ? list.value.items : []
+      const rawItems: WorkshopItem[] = (Array.isArray(list.value?.items) ? list.value.items : []).filter(
+        // #266 — Memory/Automation are host capabilities; never offer them as
+        // installable packs (or let a stale catalog entry resurrect the rail).
+        (it) => kind !== 'plugin' || !it.slug || !HOST_INTEGRATED_PLUGIN_SLUGS.has(it.slug),
+      )
       const overrides = localUnsubscribedRef.current
       const hasOverrides = Object.keys(overrides).length > 0
       const patched = hasOverrides

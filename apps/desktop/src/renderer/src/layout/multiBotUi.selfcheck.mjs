@@ -189,6 +189,28 @@ check('3 cron times are validated before they reach the automation pack', () => 
   for (const bad of ['24:00', '9:30', '09:60', '', '09:3', 'abc', null]) assert.equal(cfg.isValidDailyAt(bad), false, String(bad))
 })
 
+// #266 — the two retired UI packs moved into the host: Bot Config must call the
+// `bots:*` channels, never name a plugin method, and Schedule must not create.
+check('3 #266 Memory/Schedule use host IPC instead of pluginsCall', () => {
+  const view = read('bots', 'BotConfigView.tsx')
+  assert.match(view, /window\.api\.bots\s*\.memoryList\(botId\)/)
+  assert.match(view, /window\.api\.bots\.memoryAdd\(botId, content\)/)
+  assert.match(view, /window\.api\.bots\.memoryRemove\(botId, row\.target, row\.content\)/)
+  assert.match(view, /window\.api\.bots\s*\.cronList\(botId\)/)
+  assert.match(view, /window\.api\.bots\.cronUpdate\(botId, id, \{/)
+  assert.match(view, /window\.api\.bots\.cronRemove\(botId, id\)/)
+  assert.doesNotMatch(view, /slug:\s*'(?:memory|automation)'/)
+})
+
+check('3 #266 Schedule tab is edit/delete-only (no inline create form)', () => {
+  const view = read('bots', 'BotConfigView.tsx')
+  assert.doesNotMatch(view, /bot\.cron\.add'/, 'the add-job button/key must stay gone')
+  assert.doesNotMatch(view, /upsertPluginJob/, 'creation is a conversation action')
+  assert.match(view, /EditOutlined/)
+  assert.match(view, /bot\.cron\.save/)
+  assert.match(view, /bot\.cron\.removeFailed/)
+})
+
 // ── 4. mentions ─────────────────────────────────────────────────────────────
 const BOTS = [
   { id: 'default', name: 'Fatiao' },
@@ -422,6 +444,7 @@ const NEW_KEYS = [
   'rail.bots', 'rail.newBot', 'rail.groups', 'rail.workbench',
   'bot.config', 'bot.tab.general', 'bot.tab.memory', 'bot.tab.skills', 'bot.tab.cron', 'bot.tab.channels',
   'bot.delete.defaultLocked', 'bot.delete.impact.sessions',
+  'bot.cron.edit', 'bot.cron.save', 'bot.cron.saveFailed', 'bot.cron.removeFailed',
   'groups.title', 'groups.create', 'groups.members', 'groups.mode.mention', 'groups.mode.auto',
   'groups.mentionBadge',
   'mention.title', 'a2a.trace', 'nav.groups', 'nav.botNoChannel',

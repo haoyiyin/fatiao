@@ -4,9 +4,9 @@
   "nameEn": "Memory",
   "description": "跨会话记忆：记住你的偏好与经验，让每一次对话都更连贯贴心。",
   "descriptionEn": "View and manage Fatiao memory entries.",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "api": 2,
-  "bricks": ["ui", "i18n"],
+  "bricks": ["i18n"],
   "capabilities": { "memory": { "write": true } },
   "purge": ["memory"]
 }
