@@ -12,6 +12,9 @@
 //   FATIAO_MBOT_MUT=rail-skills      a global skills row appears on the rail
 //   FATIAO_MBOT_MUT=shadow           the new multi-bot CSS grows a box-shadow
 //   FATIAO_MBOT_MUT=skills-botid     SkillsPanel stops forwarding botId
+//   FATIAO_MBOT_MUT=cli-mention      #256 group candidates drop the CLI participants
+//   FATIAO_MBOT_MUT=mention-active    groupMentionIds stops excluding the focused group
+//   FATIAO_MBOT_MUT=mention-badge     the sidebar/rail lose their `@` badge markup
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -42,6 +45,7 @@ const mentions = await import('../bots/mentions.ts')
 const rail = await import('./BotRail.tsx')
 const sidebar = await import('./LeftSidebar.tsx')
 const view = await import('./mainView.ts')
+const groupChat = await import('../bots/GroupChatView.tsx')
 
 const canDeleteBot = MUT === 'delete-default' ? () => true : cfg.canDeleteBot
 const mentionCandidatesImpl =
@@ -348,6 +352,7 @@ const NEW_KEYS = [
   'bot.config', 'bot.tab.general', 'bot.tab.memory', 'bot.tab.skills', 'bot.tab.cron', 'bot.tab.channels',
   'bot.delete.defaultLocked', 'bot.delete.impact.sessions',
   'groups.title', 'groups.create', 'groups.members', 'groups.mode.mention', 'groups.mode.auto',
+  'groups.mentionBadge',
   'mention.title', 'a2a.trace', 'nav.groups', 'nav.botNoChannel',
 ]
 check('10 every new key exists in the union, zh and en', () => {
@@ -372,6 +377,158 @@ check('10 `groups.title` keeps the {n} placeholder the row count needs', () => {
   const values = [...i18nSrc.matchAll(/'groups\.title':\s*'([^']*)'/g)].map((m) => m[1])
   assert.equal(values.length, 2, `groups.title occurrences: ${values.length}`)
   for (const v of values) assert.ok(v.includes('{n}'), `missing {n} in: ${v}`)
+})
+
+// ── 11. #256 — unified participants: user seat, CLI agents, @user badges ────
+const PARTICIPANTS = [
+  { id: 'user:local', name: 'You', kind: 'user' },
+  { id: 'bot_a', name: 'Analyst', kind: 'bot' },
+  { id: 'cli:codex:ab12', name: 'Codex', kind: 'cli', driver: 'codex' },
+  { id: 'cli:pi:cd34', name: 'Pi', kind: 'cli', driver: 'pi' },
+]
+const cliParticipantsImpl =
+  MUT === 'cli-mention'
+    ? PARTICIPANTS.filter((p) => p.kind !== 'cli')
+    : PARTICIPANTS
+
+check('11 group candidates include the CLI participants, never the human seat', () => {
+  const got = mentionCandidatesImpl({ bots: BOTS, groupParticipants: cliParticipantsImpl }, '').map((b) => b.id)
+  assert.deepEqual(got, ['bot_a', 'cli:codex:ab12', 'cli:pi:cd34'], 'bots and CLIs share ONE candidate pool')
+  assert.ok(!got.includes('user:local'), 'you cannot @ yourself')
+  const typed = mentionCandidatesImpl({ bots: BOTS, groupParticipants: cliParticipantsImpl }, 'cod').map((b) => b.id)
+  assert.deepEqual(typed, ['cli:codex:ab12'], 'a CLI is addressable by name')
+})
+
+check('11 hasUserMention reads the structured list, never the text', () => {
+  const user = { id: 'user:local', kind: 'user', displayName: 'You' }
+  assert.equal(mentions.hasUserMention({ mentions: [user] }), true)
+  assert.equal(mentions.hasUserMention({ mentions: [{ id: 'bot_a', kind: 'bot', displayName: 'Analyst' }] }), false)
+  assert.equal(mentions.hasUserMention({ mentions: [] }), false)
+  assert.equal(mentions.hasUserMention({}), false)
+  assert.equal(mentions.hasUserMention(null), false)
+  assert.equal(mentions.hasUserMention(undefined), false)
+  assert.equal(mentions.LOCAL_USER_ID, 'user:local', 'the host names the human seat exactly this')
+  assert.equal(mentions.isLocalUser('user:local'), true)
+  assert.equal(mentions.isLocalUser('bot_a'), false)
+})
+
+check('11 splitMentionSegments pills every mention and leaves hostile text inert', () => {
+  const list = [
+    { id: 'user:local', kind: 'user', displayName: 'You' },
+    { id: 'cli:codex:ab12', kind: 'cli', displayName: 'Codex' },
+  ]
+  const segs = mentions.splitMentionSegments('hi @You, ask @Codex now', list)
+  assert.deepEqual(
+    segs.map((s) => [s.text, s.mention?.id ?? null]),
+    [
+      ['hi ', null],
+      ['@You', 'user:local'],
+      [', ask ', null],
+      ['@Codex', 'cli:codex:ab12'],
+      [' now', null],
+    ],
+  )
+  // No list ⇒ one plain run: an `@` in prose is not a mention.
+  assert.deepEqual(mentions.splitMentionSegments('hi @You', []), [{ text: 'hi @You' }])
+  // A word boundary is required, and the id form is addressable too.
+  assert.deepEqual(
+    mentions.splitMentionSegments('@CodexIV', list).map((s) => s.mention?.id ?? null),
+    [null],
+  )
+  assert.deepEqual(
+    mentions.splitMentionSegments('ping @user:local', list).map((s) => s.mention?.id ?? null),
+    [null, 'user:local'],
+  )
+  // Display names are data, not markup: they are never re-interpreted.
+  const hostile = [{ id: 'bot_x', kind: 'bot', displayName: '<img onerror=alert(1)>' }]
+  const out = mentions.splitMentionSegments('hi @<img onerror=alert(1)>', hostile)
+  assert.equal(out.map((s) => s.text).join(''), 'hi @<img onerror=alert(1)>')
+})
+
+check('11 groupMentionIds drops the group you are looking at and keeps the rest', () => {
+  const impl = MUT === 'mention-active' ? (ids) => new Set(ids) : sidebar.groupMentionIds
+  const mentioned = new Set(['g1', 'g2'])
+  assert.deepEqual([...impl(mentioned, 'g1')].sort(), ['g2'])
+  assert.deepEqual([...impl(mentioned, 'g9')].sort(), ['g1', 'g2'])
+  assert.deepEqual([...impl(mentioned, null)].sort(), ['g1', 'g2'])
+  assert.deepEqual([...impl(new Set(), 'g1')], [])
+  assert.notEqual(impl(mentioned, null), mentioned, 'must return a NEW set, never the caller’s')
+  assert.deepEqual([...mentioned].sort(), ['g1', 'g2'], 'the input set must not be mutated')
+})
+
+check('11 GroupChatView keeps the human seat and shows the CLI boundary', () => {
+  const groupSrc = read('bots', 'GroupChatView.tsx')
+  // The panel may never offer "remove" for the human seat.
+  const parts = [
+    { id: 'user:local', kind: 'user', displayName: 'You' },
+    { id: 'bot_a', kind: 'bot', displayName: 'Analyst' },
+    { id: 'cli:x', kind: 'cli', displayName: 'X' },
+  ]
+  assert.equal(groupChat.removableParticipant(parts, 'user:local'), false, 'the human seat is not removable')
+  assert.equal(groupChat.removableParticipant(parts, 'bot_a'), true)
+  assert.equal(groupChat.removableParticipant(parts, 'cli:x'), true)
+  assert.equal(groupChat.removableParticipant(parts, 'nobody'), true, 'an unknown id is not the human')
+  assert.match(groupSrc, /const canRemove = removableParticipant\(participants, participant\.id\)/)
+  // A record written before #256 has no participants array and must still render.
+  assert.deepEqual(groupChat.groupParticipantsOf({ memberBotIds: ['bot_a'] }), [
+    { id: 'bot_a', kind: 'bot', displayName: 'bot_a' },
+  ])
+  assert.deepEqual(groupChat.groupParticipantsOf({ participants: parts, memberBotIds: ['bot_a'] }), parts)
+  // permissionMode + the real workdir/worktreePath are on screen.
+  assert.match(groupSrc, /data-permission-mode=\{cli\.permissionMode\}/)
+  assert.match(groupSrc, /cli\.worktreePath \?\? cli\.workdir/)
+  assert.match(groupSrc, /cli\.worktreePath \|\| cli\.workdir/)
+  assert.match(groupSrc, /'groups\.cli\.permission\.edit' : 'groups\.cli\.permission\.readonly'/, 'the boundary is labelled, not implied')
+  // A dirty/unmerged worktree that survived teardown is surfaced, with its path.
+  assert.match(groupSrc, /data-banner="preserved-worktree"/)
+  assert.match(groupSrc, /value\?\.preservedWorktree\?\.preserved/)
+  assert.match(groupSrc, /<code className="ft-preserved-path">/)
+  assert.match(groupSrc, /\.filter\(\(w\) => w\.preserved\)/)
+  // Every #256 IPC the stage needs is wired.
+  for (const call of [
+    'window.api.groups.probeCli(',
+    'window.api.groups.addCliMember(',
+    'window.api.groups.resetCliSession(',
+    'window.api.groups.onCliProgress(',
+  ]) {
+    assert.ok(groupSrc.includes(call), `GroupChatView must call ${call}`)
+  }
+  assert.match(groupSrc, /className=\{`ft-mention-pill ft-mention-pill--\$\{seg\.mention\.kind\}`\}/)
+  assert.match(groupSrc, /hasUserMention\(m\)/, 'the ask signal is the structured mention list')
+  assert.match(groupSrc, /onUserMentioned\?\.\(group\.id\)/)
+})
+
+check('11 AppShell owns the badge state and clears it on focus', () => {
+  assert.match(appShellSrc, /const \[mentionedGroupIds, setMentionedGroupIds\] = useState<Set<string>>/)
+  assert.match(appShellSrc, /const visibleMentionIds = groupMentionIds\(mentionedGroupIds, activeGroupId\)/)
+  const select = appShellSrc.slice(appShellSrc.indexOf('const handleSelectGroup'), appShellSrc.indexOf('const handleUserMentioned'))
+  assert.match(select, /next\.delete\(groupId\)/, 'opening a group clears its badge')
+  const handler = appShellSrc.slice(appShellSrc.indexOf('const handleUserMentioned'), appShellSrc.indexOf('const handleBotDeleted'))
+  assert.match(handler, /if \(!groupId \|\| groupId === activeGroupId\) return/, 'the group on screen is not a badge')
+  assert.match(appShellSrc, /onUserMentioned=\{handleUserMentioned\}/)
+  assert.match(appShellSrc, /mentionedGroupIds=\{visibleMentionIds\}/)
+  assert.match(appShellSrc, /groupsMentioned=\{visibleMentionIds\.size > 0\}/)
+})
+
+check('11 the sidebar and the rail draw the `@` badge for unfocused mentions', () => {
+  // The mutation models "the badge markup was never added" — the source must lose it.
+  const stripBadge = (src) => (MUT === 'mention-badge' ? src.replace(/ft-(group|rail)-mention-badge/g, 'ft-badge-removed') : src)
+  const sidebarSrc = stripBadge(read('layout', 'LeftSidebar.tsx'))
+  const railSource = stripBadge(read('layout', 'BotRail.tsx'))
+  assert.match(sidebarSrc, /mentionedGroupIds\?: ReadonlySet<string>/)
+  assert.ok(sidebarSrc.includes('ft-group-mention-badge'), 'the group row must draw the mention badge')
+  assert.match(sidebarSrc, /mentionedGroupIds\?\.has\(group\.id\) && activeGroupId !== group\.id/)
+  assert.match(sidebarSrc, /aria-label=\{t\(locale, 'groups\.mentionBadge'\)\}/)
+  assert.match(railSource, /groupsMentioned\?: boolean/)
+  assert.ok(railSource.includes('ft-rail-mention-badge'), 'the groups hub must draw the mention badge')
+  assert.match(railSource, /groupsMentioned \? \(/, 'a mention outranks the plain unread dot')
+  assert.match(railSource, /aria-label=\{t\(locale, 'groups\.mentionBadge'\)\}/)
+  // …and both classes are actually styled inside the flat multi-bot block.
+  assert.match(multiBotCss, /\.ft-group-mention-badge\s*\{/)
+  assert.match(multiBotCss, /\.ft-rail-mention-badge\s*\{/)
+  for (const cls of ['.ft-mention-pill', '.ft-mention-pill--user', '.ft-mention-badge', '.ft-group-kind-badge', '.ft-group-perm-badge', '.ft-cli-progress', '.ft-preserved-banner', '.ft-group-cli-member']) {
+    assert.ok(multiBotCss.includes(cls), `missing #256 style: ${cls}`)
+  }
 })
 
 console.log(`\nlayout/multiBotUi.selfcheck: ${passed} passed, ${failed} failed`)

@@ -139,6 +139,7 @@ export type MessageKey =
   | 'groups.routing.note'
   | 'groups.composerPlaceholder'
   | 'groups.pickHint'
+  | 'groups.mentionBadge'
   | 'mention.title'
   | 'a2a.trace'
   | 'nav.newSession'
@@ -821,6 +822,7 @@ const zh: Record<MessageKey, string> = {
   'groups.routing.note': '@ 提及的成员按点名顺序回答；自动接力让他们轮流接着说话。',
   'groups.composerPlaceholder': '输入消息，@ 机器人点名',
   'groups.pickHint': '从左侧选择一个群组',
+  'groups.mentionBadge': '有人 @ 了你',
   'mention.title': '提及机器人',
   'a2a.trace': '机器人协作',
   'nav.newSession': '新建会话',
@@ -1516,6 +1518,7 @@ const en: Record<MessageKey, string> = {
   'groups.routing.note': 'Mentioned members answer in the order you named them; auto relay lets them take turns.',
   'groups.composerPlaceholder': 'Message, @ a bot',
   'groups.pickHint': 'Pick a group on the left',
+  'groups.mentionBadge': 'Mentioned you',
   'mention.title': 'Mention a bot',
   'a2a.trace': 'Bot handoff',
   'nav.newSession': 'New chat',

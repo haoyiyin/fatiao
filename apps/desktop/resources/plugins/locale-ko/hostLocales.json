@@ -631,6 +631,7 @@
     "groups.routing.note": "멘션된 멤버가 지명 순서대로 답합니다. 자동 릴레이는 차례로 이어 말합니다.",
     "groups.composerPlaceholder": "메시지, @ 봇",
     "groups.pickHint": "왼쪽에서 그룹을 선택하세요",
+    "groups.mentionBadge": "누군가 당신을 멘션했습니다",
     "mention.title": "봇 멘션",
     "a2a.trace": "봇 협업",
     "desktopView.title": "데스크톱 보기",

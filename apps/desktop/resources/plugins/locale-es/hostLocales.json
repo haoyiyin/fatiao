@@ -631,6 +631,7 @@
     "groups.routing.note": "Los mencionados responden en el orden en que los nombraste; el relevo automático los turna.",
     "groups.composerPlaceholder": "Mensaje, @ un bot",
     "groups.pickHint": "Elige un grupo a la izquierda",
+    "groups.mentionBadge": "Te mencionaron",
     "mention.title": "Mencionar un bot",
     "a2a.trace": "Colaboración entre bots",
     "desktopView.title": "Vista del escritorio",

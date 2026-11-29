@@ -631,6 +631,7 @@
     "groups.routing.note": "Thành viên được @ trả lời theo thứ tự bạn gọi tên; chế độ tự động để họ lần lượt nói.",
     "groups.composerPlaceholder": "Tin nhắn, @ một bot",
     "groups.pickHint": "Chọn một nhóm ở bên trái",
+    "groups.mentionBadge": "Có người đã nhắc đến bạn",
     "mention.title": "Nhắc đến bot",
     "a2a.trace": "Bot phối hợp",
     "desktopView.title": "Xem màn hình",

@@ -65,6 +65,8 @@ export interface BotRailProps {
   unreadBotIds?: readonly string[]
   /** Any group with unread activity ⇒ the hub dot. */
   groupsUnread?: boolean
+  /** #256 — some group is waiting on the human (@-mention) ⇒ the hub badge. */
+  groupsMentioned?: boolean
   onCreateBot: () => void
   onSelectBot: (botId: string) => void
   onOpenGroups: () => void
@@ -82,6 +84,7 @@ export default function BotRail({
   runningBotIds = [],
   unreadBotIds = [],
   groupsUnread = false,
+  groupsMentioned = false,
   onCreateBot,
   onSelectBot,
   onOpenGroups,
@@ -216,7 +219,13 @@ export default function BotRail({
           }}
         >
           <AppstoreOutlined />
-          {groupsUnread ? <span className="ft-rail-dot" aria-hidden="true" /> : null}
+          {groupsMentioned ? (
+            <span className="ft-rail-mention-badge" aria-label={t(locale, 'groups.mentionBadge')}>
+              @
+            </span>
+          ) : groupsUnread ? (
+            <span className="ft-rail-dot" aria-hidden="true" />
+          ) : null}
         </div>
       </div>
 

@@ -631,6 +631,7 @@
     "groups.routing.note": "メンションされたメンバーが指名順に答えます。自動リレーでは順番に発言します。",
     "groups.composerPlaceholder": "メッセージ、@ でボットを指名",
     "groups.pickHint": "左からグループを選んでください",
+    "groups.mentionBadge": "あなたがメンションされました",
     "mention.title": "ボットをメンション",
     "a2a.trace": "ボット連携",
     "desktopView.title": "デスクトップ表示",

@@ -233,6 +233,20 @@ export function groupUnreadIds(
   return groups.filter((g) => g.updatedAt > (seenAt[g.id] ?? 0)).map((g) => g.id)
 }
 
+/**
+ * #256 — which groups still owe the human an answer. A mention in the group you are
+ * LOOKING AT is already on screen, so it is not a badge: the focused group is
+ * dropped here rather than at every call site.
+ */
+export function groupMentionIds(
+  mentioned: ReadonlySet<string>,
+  activeGroupId: string | null,
+): Set<string> {
+  const out = new Set<string>()
+  for (const id of mentioned) if (id !== activeGroupId) out.add(id)
+  return out
+}
+
 interface LeftSidebarProps {
   mainView: MainView
   pluginPageId?: string
@@ -247,6 +261,8 @@ interface LeftSidebarProps {
   bots: readonly BotRecord[]
   activeGroupId: string | null
   unreadGroupIds: readonly string[]
+  /** #256 — groups whose latest reply @-mentions the human (badge, not a dot). */
+  mentionedGroupIds?: ReadonlySet<string>
   onOpenBotConfig: () => void
   onCreateGroup: () => void
   onSelectGroup: (groupId: string) => void
@@ -263,6 +279,7 @@ export default function LeftSidebar({
   bots,
   activeGroupId,
   unreadGroupIds,
+  mentionedGroupIds,
   onOpenBotConfig,
   onCreateGroup,
   onSelectGroup,
@@ -637,6 +654,15 @@ export default function LeftSidebar({
                         {members.map((m) => m.name).join(', ')}
                       </Text>
                     </span>
+                    {mentionedGroupIds?.has(group.id) && activeGroupId !== group.id ? (
+                      <span
+                        className="ft-group-mention-badge"
+                        aria-label={t(locale, 'groups.mentionBadge')}
+                        title={t(locale, 'groups.mentionBadge')}
+                      >
+                        @
+                      </span>
+                    ) : null}
                     {unreadGroupIds.includes(group.id) ? <span className="ft-nav-dot" aria-hidden="true" /> : null}
                   </div>
                 )

@@ -6193,3 +6193,290 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   font-size: 11px;
   color: var(--ft-text-muted);
 }
+
+/* ── #256 — unified participants: kind / permission badges, CLI members,
+      live progress, preserved worktrees, and the unfocused `@user` badges.
+      Flat by contract: tokens only, no box-shadow, radii from the 8/10/999 set. ── */
+.ft-group-kind-badge,
+.ft-group-perm-badge,
+.ft-mention-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border: 1px solid var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--ft-text-secondary);
+  white-space: nowrap;
+}
+.ft-group-kind-badge--user {
+  border-color: var(--ft-border-strong);
+  color: var(--ft-text-title);
+}
+.ft-group-kind-badge--cli,
+.ft-mention-badge--cli {
+  border-color: var(--ft-accent-muted);
+}
+/* The permission mode IS the boundary: `edit` may write to the repo. */
+.ft-group-perm-badge[data-permission-mode='edit'] {
+  border-color: var(--ft-accent);
+  color: var(--ft-accent-text);
+}
+.ft-group-cli-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--ft-text-muted);
+}
+/* Inline `@participant` runs. Text only — the renderer never builds markup. */
+.ft-mention-pill {
+  padding: 0 3px;
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
+}
+.ft-mention-pill--user {
+  background: var(--ft-bg-active);
+  color: var(--ft-accent-text);
+}
+.ft-mention-pill--cli {
+  background: var(--ft-accent-muted);
+}
+
+/* Live CLI progress stream (collapsed to one line until opened). */
+.ft-cli-progress {
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--ft-divider);
+  border-radius: var(--ft-radius-md);
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+}
+.ft-cli-progress-toggle {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--ft-text-secondary);
+  text-align: left;
+  cursor: default;
+}
+.ft-cli-progress-count {
+  flex: 0 0 auto;
+  color: var(--ft-text-title);
+}
+.ft-cli-progress-last {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-cli-progress-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 180px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+.ft-cli-progress-row {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+.ft-cli-progress-kind {
+  flex: 0 0 auto;
+  color: var(--ft-text-muted);
+}
+.ft-cli-progress-summary {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+.ft-cli-progress-more {
+  color: var(--ft-text-muted);
+}
+
+/* A worktree the teardown refused to delete — the user must see the path. */
+.ft-preserved-banner {
+  padding: 8px 10px;
+  border: 1px solid var(--ft-border-strong);
+  border-radius: var(--ft-radius-md);
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+}
+.ft-preserved-title {
+  font-size: 12px;
+  color: var(--ft-text-title);
+}
+.ft-preserved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding-left: 16px;
+}
+.ft-preserved-path {
+  font-size: 11px;
+  word-break: break-all;
+}
+.ft-preserved-reason {
+  display: block;
+  color: var(--ft-text-muted);
+}
+
+/* CLI members of a group (sidebar aside) + the add form. */
+.ft-group-cli-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ft-group-cli-member {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--ft-divider);
+  border-radius: var(--ft-radius-md);
+}
+.ft-group-cli-member-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ft-group-cli-member-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--ft-text-title);
+}
+.ft-group-cli-member-path,
+.ft-group-cli-member-branch {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--ft-text-muted);
+}
+.ft-group-cli-member-notice {
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+}
+.ft-group-cli-member-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ft-group-cli-add {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ft-group-cli-add-toggle {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+  cursor: default;
+}
+.ft-group-cli-add-toggle:hover {
+  color: var(--ft-text-title);
+}
+.ft-group-cli-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Create Group: driver probe chips. An unavailable driver is shown, not hidden. */
+.ft-group-cli-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ft-group-cli-probes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ft-group-cli-probe {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: transparent;
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+  cursor: default;
+}
+.ft-group-cli-probe:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-group-cli-probe.picked {
+  border-color: var(--ft-accent);
+  color: var(--ft-text-title);
+}
+.ft-group-cli-probe.unavailable {
+  border-style: dashed;
+  color: var(--ft-text-muted);
+}
+.ft-group-cli-driver {
+  font-size: 11px;
+}
+.ft-group-picker-row--you {
+  color: var(--ft-text-title);
+}
+
+/* Unfocused `@user` mentions: sidebar group row + rail groups hub. */
+.ft-group-mention-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-accent);
+  color: var(--ft-bg-canvas);
+  font-size: 11px;
+  line-height: 1;
+}
+.ft-rail-mention-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-accent);
+  color: var(--ft-bg-canvas);
+  font-size: 10px;
+  line-height: 1;
+}

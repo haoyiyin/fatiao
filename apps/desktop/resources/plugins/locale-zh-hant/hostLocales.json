@@ -631,6 +631,7 @@
     "groups.routing.note": "@ 提及的成員依點名順序回答；自動接力會讓他們輪流接著說。",
     "groups.composerPlaceholder": "輸入訊息，@ 機器人點名",
     "groups.pickHint": "從左側選擇一個群組",
+    "groups.mentionBadge": "有人 @ 了你",
     "mention.title": "提及機器人",
     "a2a.trace": "機器人協作",
     "desktopView.title": "桌面檢視",

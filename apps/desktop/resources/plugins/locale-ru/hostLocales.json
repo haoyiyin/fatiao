@@ -631,6 +631,7 @@
     "groups.routing.note": "Упомянутые отвечают в порядке упоминания; автоэстафета даёт им говорить по очереди.",
     "groups.composerPlaceholder": "Сообщение, @ бот",
     "groups.pickHint": "Выберите группу слева",
+    "groups.mentionBadge": "Вас упомянули",
     "mention.title": "Упомянуть бота",
     "a2a.trace": "Взаимодействие ботов",
     "desktopView.title": "Вид рабочего стола",

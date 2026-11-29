@@ -39,6 +39,15 @@ export function BotMentionPopover({
         >
           <BotAvatar bot={bot} size={20} />
           <span className="ft-mention-name">{bot.name}</span>
+          {/* #256 — a CLI row says which command it will spawn; silence would make
+              two agents with the same display name indistinguishable. */}
+          {bot.kind === 'cli' ? (
+            <span className="ft-mention-badge ft-mention-badge--cli">
+              {`CLI · ${bot.driver ?? 'custom'}`}
+            </span>
+          ) : bot.kind === 'user' ? (
+            <span className="ft-mention-badge">{t(locale, 'groups.kind.user')}</span>
+          ) : null}
         </div>
       ))}
     </div>

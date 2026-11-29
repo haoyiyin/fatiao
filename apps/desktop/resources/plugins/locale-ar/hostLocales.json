@@ -631,6 +631,7 @@
     "groups.routing.note": "الأعضاء المذكورون يجيبون بترتيب ذكرهم؛ التتابع التلقائي يجعلهم يتناوبون.",
     "groups.composerPlaceholder": "رسالة، @ روبوت",
     "groups.pickHint": "اختر مجموعة من اليسار",
+    "groups.mentionBadge": "ذكرك أحدهم",
     "mention.title": "الإشارة إلى روبوت",
     "a2a.trace": "تعاون الروبوتات",
     "desktopView.title": "عرض سطح المكتب",
