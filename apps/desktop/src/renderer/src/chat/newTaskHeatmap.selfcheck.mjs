@@ -9,9 +9,17 @@
  * Activity page).
  *
  * #209: DOM order is the layout truth — on every hero mount the heatmap lives INSIDE
- * `.ft-hero`, right after the subtitle and BEFORE `.ft-composer`. The old pin said the
- * opposite ("after the composer block, last block of the page") and was the baggage of
- * the QA-1026 placement; it is inverted here, nothing was deleted.
+ * `.ft-hero`, at the head of the hero branch and BEFORE `.ft-composer`. The old pin said
+ * the opposite ("after the composer block, last block of the page") and was the baggage
+ * of the QA-1026 placement; it is inverted here, nothing was deleted.
+ *
+ * #267 #18: the hero tagline (`hero.noSelection.title` + `.ft-hero-sub`) was removed on
+ * every bot, so the two anchors those assertions used are gone. The heatmap is now the
+ * FIRST child of the hero branch. The pins were re-anchored on the branch itself — the
+ * empty-session branch conditional in MessageList and the `.ft-hero` open tag in
+ * NewTaskPage (the `.ft-chat-messages` wrapper, and `.ft-hero-title`/`.ft-hero-sub` on
+ * the preview empty state, must stay outside it) — not relaxed: the mount must still be
+ * inside `.ft-hero` and before the composer. Same assertions, new anchors.
  *
  * QA-1026 §2: there are now TWO hero mounts — the `+` new-task page and the empty
  * session hero that the sidebar `+` actually opens (MessageList). Both render the SAME
@@ -33,7 +41,8 @@
  *
  * Gates:
  *   1. `HeroHeatmap` exists once and owns the agreed size-only wrapper contract.
- *   2. NewTaskPage mounts it inside `.ft-hero`, after the subtitle and before the composer.
+ *   2. NewTaskPage mounts it inside `.ft-hero`, ahead of the composer (since #267 #18 the
+ *      hero has no tagline, so the heatmap is the first thing in that block).
  *   3. MessageList's empty-hero branch mounts it too (the sidebar `+` path), while the
  *      history-preview empty state does not.
  *   4. Neither hero mount passes anything but `locale`; both are inert.
@@ -106,12 +115,13 @@ check('NewTaskPage renders <HeroHeatmap …>', renderAt > 0)
 const heroTag = tagAt(pageSrc, renderAt)
 check('the NewTaskPage mount passes locale={locale} only', /^<HeroHeatmap locale=\{locale\} \/>$/.test(heroTag.trim()), heroTag)
 check(
-  'the NewTaskPage mount sits AFTER the hero title/sub and BEFORE the composer block (#209)',
+  'the NewTaskPage mount sits INSIDE `.ft-hero` and BEFORE the composer block (#209)',
   heroOpenAt > 0 &&
     composerAt > 0 &&
-    renderAt > pageSrc.indexOf('<h2 className="ft-hero-title">') &&
-    renderAt > pageSrc.indexOf('<p className="ft-hero-sub">') &&
-    renderAt < composerAt,
+    renderAt > heroOpenAt &&
+    renderAt < composerAt &&
+    // nothing but the hero's own comments may precede the mount in that block
+    !/<h2 className="ft-hero-title">|<p className="ft-hero-sub">/.test(pageSrc.slice(heroOpenAt + 1, renderAt)),
   JSON.stringify({ heroOpenAt, renderAt, composerAt }),
 )
 const mountEnd = pageSrc.indexOf('/>', renderAt) + 2
@@ -132,8 +142,21 @@ const listAt = listSrc.indexOf('<HeroHeatmap')
 check('MessageList mounts <HeroHeatmap …>', listAt > 0)
 const listTag = tagAt(listSrc, listAt)
 check('the MessageList mount passes locale={locale} only', /^<HeroHeatmap locale=\{locale\} \/>$/.test(listTag.trim()), listTag)
-const heroBranchAt = listSrc.indexOf('hero.noSelection.title')
-check('the MessageList mount is inside the empty-session hero branch (after hero.noSelection.title)', heroBranchAt > 0 && listAt > heroBranchAt)
+// The empty-session hero branch — `!active || (no messages && !running)`, isPreview
+// handled separately above it. It used to be located by `hero.noSelection.title`;
+// #267 #18 removed that tagline, so the branch conditional is the anchor now.
+const heroBranchAt = listSrc.indexOf('active.messages.length === 0 && !active.running')
+// Inside the branch, `if (isPreview)` returns the plain empty state and the non-preview
+// path falls through to the `.ft-hero` + heatmap mount.
+const previewBranchAt = listSrc.indexOf('if (isPreview) {', heroBranchAt)
+check(
+  'the MessageList mount is inside the empty-session hero branch',
+  heroBranchAt > 0 && listAt > heroBranchAt,
+)
+check(
+  'that branch is the one gated on `!isPreview` (preview gets the textless empty state)',
+  previewBranchAt > heroBranchAt && listAt > previewBranchAt,
+)
 check('the history-preview empty state does NOT get a heatmap', listSrc.indexOf('automation.historyEmpty') < listAt)
 
 // ── 4. hero mounts are inert ─────────────────────────────────────────────────

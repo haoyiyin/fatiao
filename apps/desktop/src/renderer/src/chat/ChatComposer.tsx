@@ -486,6 +486,21 @@ export default function ChatComposer({
 
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 
+  /**
+   * #267 (item #17) — the `@` toolbar button opens the bot mention picker the same
+   * way typing `@` does: seed the draft with a trailing `@` (so `mentionToken`
+   * yields an empty query and lists every peer bot) and put the caret back in the
+   * composer. With no peer bots there is nothing to mention, so the button is not
+   * rendered at all. `setText` round-trips through `onTextChange`, which is what
+   * opens the popover. */
+  const openMentionPicker = useCallback(() => {
+    const draft = textRef.current
+    const needsSpace = draft.length > 0 && !/\s$/.test(draft)
+    const next = `${draft}${needsSpace ? ' ' : ''}@`
+    chipInputRef.current?.setText(next)
+    chipInputRef.current?.focus()
+  }, [])
+
   // ── Plugin composer bridge (capability-gated: composer) ──
   useEffect(() => {
     const offBridge = composerRegister({
@@ -1086,22 +1101,16 @@ export default function ChatComposer({
           onPick={pickMention}
         />
       </div>
-      {/* ONE bottom toolbar row, card width: plus → attach → PermissionControls |
-          model → the right seat → send. No plugin glyph sits in the row itself: the
-          toolbar seat (`conversation.input.left`) is only reachable through the `+`
-          panel (round-2 decisions #2/#3). */}
+      {/* ONE bottom toolbar row, card width: PermissionControls → plus → attach → `@`
+          (regular session) / same without the project row on the main chat, where the
+          Select Project line under the card is hidden and permission therefore leads.
+          Project is an outside-line control, never a toolbar cell (#267 #17). `@` is
+          the last left-group button, immediately right of Attachment, and opens the
+          bot mention picker. No plugin glyph sits in the row itself: the toolbar seat
+          (`conversation.input.left`) is only reachable through the `+` panel
+          (round-2 decisions #2/#3). */}
       <div className="ft-composer-toolbar">
         <div className="ft-composer-toolbar-left">
-          {/* `+`: ComposerSeatMenu owns the PlusOutlined trigger and its popover. */}
-          <ComposerSeatMenu locale={locale} sessionId={store.activeSessionId} />
-          <Button
-            type="text"
-            className="ft-composer-toolbar-btn ft-composer-upload-corner"
-            icon={<PaperClipOutlined />}
-            onClick={handleUpload}
-            title={t(locale, 'composer.upload')}
-            aria-label={t(locale, 'composer.upload')}
-          />
           <PermissionControls
             value={activeSession?.permissionMode}
             locale={locale}
@@ -1113,6 +1122,30 @@ export default function ChatComposer({
               setLastPermissionMode(cfg)
             }}
           />
+          {/* `+`: ComposerSeatMenu owns the PlusOutlined trigger and its popover. */}
+          <ComposerSeatMenu locale={locale} sessionId={store.activeSessionId} />
+          <Button
+            type="text"
+            className="ft-composer-toolbar-btn ft-composer-upload-corner"
+            icon={<PaperClipOutlined />}
+            onClick={handleUpload}
+            title={t(locale, 'composer.upload')}
+            aria-label={t(locale, 'composer.upload')}
+          />
+          {/* #267 #17 — `@` trigger: same 28px icon-button geometry as its siblings,
+              directly right of Attachment. Only shown when there is a peer bot to
+              mention (otherwise the picker would always be empty). */}
+          {(peerBots?.length ?? 0) > 0 && (
+            <Button
+              type="text"
+              className="ft-composer-toolbar-btn ft-composer-mention"
+              onClick={openMentionPicker}
+              title={t(locale, 'mention.title')}
+              aria-label={t(locale, 'mention.title')}
+            >
+              <span className="ft-composer-mention-glyph" aria-hidden="true">@</span>
+            </Button>
+          )}
         </div>
         <div className="ft-composer-toolbar-right">
           {modelTaken ? (
