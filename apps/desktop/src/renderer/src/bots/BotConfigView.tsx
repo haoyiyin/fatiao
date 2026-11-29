@@ -161,7 +161,8 @@ export function BotConfigView({
   return (
     <div className="ft-botconfig">
       <div className="ft-botconfig-head">
-        <BotAvatar bot={bot} size={32} />
+        {/* Draft, not the saved record: the header has to answer "what will I get" while typing. */}
+        <BotAvatar bot={{ id: bot?.id ?? botId, name: name.trim() || bot?.name || botId, avatar }} size={32} />
         <div className="ft-botconfig-titles">
           <Text strong className="ft-botconfig-name">
             {bot?.name ?? botId}

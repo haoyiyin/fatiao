@@ -18,6 +18,7 @@
 //   FATIAO_MBOT_MUT=desktop-icon      OutputPanel falls back to the browser globe
 //   FATIAO_MBOT_MUT=rail-add          the rail `+` loses its 36px box
 //   FATIAO_MBOT_MUT=preset-svg        one preset avatar glyph goes missing
+//   FATIAO_MBOT_MUT=head-preview      the config header avatar falls back to the SAVED bot
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -712,6 +713,24 @@ check('12 both avatar fields offer the one-click strip, and re-clicking clears i
   assert.match(src, /aria-label=\{preset\.key\}/, 'labels come from the preset id — no new i18n key to drift')
   assert.match(src, /aria-pressed=\{active\}/)
   assert.match(multiBotCss, /\.ft-avatar-preset\s*\{[^}]*border-radius: var\(--ft-radius-sm\)/, 'the picker stays inside the <=10px radius set')
+})
+
+check('12 the config header avatar live-previews the DRAFT (avatar, name fallback)', () => {
+  const src = read('bots', 'BotConfigView.tsx')
+  const from = src.indexOf('ft-botconfig-head')
+  const to = src.indexOf('ft-botconfig-tabs')
+  assert.ok(from > 0 && to > from, 'could not slice `.ft-botconfig-head`')
+  const head = src.slice(from, to)
+  // The mutation restores the regression: the 32px avatar reads the saved record
+  // and only catches up after Save.
+  const mutated = MUT === 'head-preview' ? head.replace(/bot=\{\{[^}]*\}\}/, 'bot={bot}') : head
+  assert.match(mutated, /bot=\{\{\s*id: bot\?\.id \?\? botId,/, 'the draft bot id feeds the avatar')
+  assert.match(mutated, /name: name\.trim\(\) \|\| bot\?\.name \|\| botId/, 'draft name drives the initials fallback')
+  assert.match(mutated, /avatar \}\}/, 'draft `avatar` is passed through')
+  assert.match(mutated, /size=\{32\}/)
+  assert.doesNotMatch(mutated, /bot=\{bot\}/, 'the header must not read the saved bot')
+  // unchanged: the title stays the SAVED name
+  assert.match(head, /\{bot\?\.name \?\? botId\}/)
 })
 
 console.log(`\nlayout/multiBotUi.selfcheck: ${passed} passed, ${failed} failed`)
