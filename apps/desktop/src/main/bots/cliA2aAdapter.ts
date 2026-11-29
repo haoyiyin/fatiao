@@ -449,6 +449,51 @@ export function killProcessTree(pid: number): void {
 
 // ── Spawn helpers ───────────────────────────────────────────────────────────
 
+const WIN_CMD_SHIM = /\.(cmd|bat)$/i
+const WIN_EXE_EXT = /\.exe$/i
+const HAS_PATH_SEP = /[\\/]/
+
+/**
+ * One token, quoted for `cmd.exe`. Newlines are collapsed because cmd.exe ends
+ * the command line at the first CR/LF: a multi-line prompt would silently
+ * arrive as its first line only.
+ */
+function quoteForCmd(token: string): string {
+  return `"${String(token).replace(/\r?\n/g, ' ').replace(/"/g, '\\"')}"`
+}
+
+/**
+ * CVE-2024-27980: since Node 22, `spawn('claude', …)` against a `.cmd` shim
+ * throws `EINVAL` synchronously — Node refuses to run a batch file without a
+ * shell. npm installs `claude`/`codex`/`pi` as `.cmd` shims on Windows, so both
+ * the probe and the turn have to route through `cmd.exe /d /s /c`.
+ *
+ * A bare name is wrapped too: `where claude` resolves to `…\claude.cmd`, but a
+ * caller passing `claude` straight through hits the same EINVAL. Explicit
+ * `.exe` paths are spawned directly — a shell there only adds a quoting layer
+ * that can mangle argv.
+ */
+export function planCliSpawn(
+  command: string,
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform
+): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
+  if (platform !== 'win32') return { command, args: [...args] }
+
+  const isBatchShim = WIN_CMD_SHIM.test(command)
+  const isBareName = !HAS_PATH_SEP.test(command) && !WIN_EXE_EXT.test(command)
+  if (!isBatchShim && !isBareName) return { command, args: [...args] }
+
+  const commandLine = [command, ...args].map(quoteForCmd).join(' ')
+  return {
+    command: process.env.ComSpec || 'cmd.exe',
+    // `/s` strips the outer pair of quotes, so the executable path stays quoted
+    // even when it contains spaces (C:\Program Files\…).
+    args: ['/d', '/s', '/c', `"${commandLine}"`],
+    windowsVerbatimArguments: true
+  }
+}
+
 interface CaptureResult {
   code: number | null
   stdout: string
@@ -459,12 +504,14 @@ interface CaptureResult {
 /** Bounded `command args...` capture. Never rejects, never prints. */
 function runCapture(command: string, args: string[], timeoutMs: number): Promise<CaptureResult> {
   return new Promise((resolve) => {
+    const planned = planCliSpawn(command, args)
     let child: ChildProcess
     try {
-      child = nodeSpawn(command, args, {
+      child = nodeSpawn(planned.command, planned.args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
-        detached: !IS_WIN
+        detached: !IS_WIN,
+        windowsVerbatimArguments: planned.windowsVerbatimArguments
       })
     } catch {
       resolve({ code: null, stdout: '', stderr: '', timedOut: false })
@@ -662,14 +709,16 @@ export async function runCliTurn(req: CliTurnRequest): Promise<CliTurnResult> {
 
   const timeoutMs = clampTimeout(req.timeoutMs, CLI_DEFAULT_TIMEOUT_MS)
   const spawnFn = req.spawnFn ?? nodeSpawn
+  const planned = planCliSpawn(command, args)
   let child: ChildProcess
   try {
-    child = spawnFn(command, args, {
+    child = spawnFn(planned.command, planned.args, {
       cwd: req.workdir,
       env: process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: !IS_WIN,
-      windowsHide: true
+      windowsHide: true,
+      windowsVerbatimArguments: planned.windowsVerbatimArguments
     })
   } catch (error) {
     return {

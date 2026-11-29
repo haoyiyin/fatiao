@@ -675,7 +675,81 @@ async function main() {
     assert.deepEqual(empty, { participantId: 'x' })
   })
 
+  // ── (g) Windows spawn planning (CVE-2024-27980) ───────────────────────────
+  check('planCliSpawn leaves POSIX argv untouched', () => {
+    for (const platform of ['linux', 'darwin']) {
+      const args = ['-p', 'hello world', '--mode', 'json']
+      const planned = adapter.planCliSpawn('claude', args, platform)
+      assert.equal(planned.command, 'claude')
+      assert.deepEqual(planned.args, args)
+      assert.notEqual(planned.args, args, 'args must be a copy')
+      assert.equal('windowsVerbatimArguments' in planned, false)
+    }
+    const exe = 'C:\\Program Files\\nodejs\\node.exe'
+    const direct = adapter.planCliSpawn(exe, ['--version'], 'linux')
+    assert.equal(direct.command, exe)
+    assert.deepEqual(direct.args, ['--version'])
+    assert.equal(direct.windowsVerbatimArguments, undefined)
+  })
+
+  check('planCliSpawn wraps .cmd and .bat shims via cmd.exe', () => {
+    for (const shim of ['claude.cmd', 'codex.bat', 'C:\\Users\\me\\AppData\\Roaming\\npm\\pi.CMD']) {
+      const planned = adapter.planCliSpawn(shim, ['-p', 'hi'], 'win32')
+      assert.match(planned.command, /cmd\.exe$/i)
+      assert.deepEqual(planned.args.slice(0, 3), ['/d', '/s', '/c'])
+      assert.equal(planned.args.length, 4)
+      assert.equal(planned.windowsVerbatimArguments, true)
+      // `/s` strips the outer pair ⇒ the exe token stays quoted.
+      assert.equal(planned.args[3].startsWith(`""${shim}"`), true, planned.args[3])
+      assert.equal(planned.args[3].endsWith('""'), true, planned.args[3])
+      assert.equal(planned.args[3].includes('"-p" "hi"'), true, planned.args[3])
+    }
+  })
+
+  check('planCliSpawn wraps bare npm shim names on win32', () => {
+    for (const bare of ['claude', 'codex', 'pi']) {
+      const planned = adapter.planCliSpawn(bare, ['--version'], 'win32')
+      assert.match(planned.command, /cmd\.exe$/i)
+      assert.deepEqual(planned.args, ['/d', '/s', '/c', `""${bare}" "--version""`])
+      assert.equal(planned.windowsVerbatimArguments, true)
+    }
+  })
+
+  check('planCliSpawn keeps spaces and collapses newlines in the cmd line', () => {
+    const shim = 'C:\\Program Files\\nodejs\\claude.cmd'
+    const prompt = 'line one\nline two\r\nline three'
+    const planned = adapter.planCliSpawn(shim, ['-p', prompt], 'win32')
+    const line = planned.args[3]
+    assert.equal(line.includes(shim), true, line)
+    assert.equal(line.includes('"line one line two line three"'), true, line)
+    assert.equal(/[\r\n]/.test(line), false, `newline survived: ${JSON.stringify(line)}`)
+    // One argv token per quoted token: the prompt never splits the command line.
+    assert.equal(line.split('"').length - 1, 8, line)
+  })
+
+  check('planCliSpawn escapes internal double quotes for cmd.exe', () => {
+    const planned = adapter.planCliSpawn('claude.cmd', ['-p', 'say "hi"'], 'win32')
+    assert.equal(planned.args[3].includes('"say \\"hi\\""'), true, planned.args[3])
+  })
+
+  check('planCliSpawn spawns explicit .exe paths directly on win32', () => {
+    for (const exe of ['C:\\Program Files\\nodejs\\node.exe', 'node.exe']) {
+      const args = ['--version']
+      const planned = adapter.planCliSpawn(exe, args, 'win32')
+      assert.equal(planned.command, exe)
+      assert.deepEqual(planned.args, args)
+      assert.equal('windowsVerbatimArguments' in planned, false)
+    }
+  })
+
   // ── static invariants ────────────────────────────────────────────────────
+  check('both spawn sites go through planCliSpawn', () => {
+    const source = readFileSync(join(here, 'cliA2aAdapter.ts'), 'utf8')
+    assert.equal(source.split('planCliSpawn(').length - 1 >= 3, true, 'definition + 2 call sites')
+    assert.equal(/nodeSpawn\(command, args,/.test(source), false, 'runCapture must plan first')
+    assert.equal(/spawnFn\(command, args,/.test(source), false, 'runCliTurn must plan first')
+  })
+
   check('module never reads credential files or prints', () => {
     const source = readFileSync(join(here, 'cliA2aAdapter.ts'), 'utf8')
     assert.equal(/readFileSync|readFile\(/.test(source), false)
