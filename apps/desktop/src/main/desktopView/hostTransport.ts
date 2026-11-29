@@ -34,6 +34,13 @@ export type DesktopViewHostDeps = {
     goBack: () => Promise<unknown> | unknown
     goForward: () => Promise<unknown> | unknown
     reload: () => Promise<unknown> | unknown
+    /**
+     * #269: size the PAGE (emulated viewport) instead of the native view. The panel is a
+     * mirror inside `OutputPanel`; the native view stays a 1x1 probe, so nothing is covered.
+     */
+    setViewport?: (tabId: string, width: number, height: number) => Promise<unknown> | unknown
+    /** #269: panel closed — drop the probe attach + the emulated viewport. */
+    releaseSurface?: (tabId: string) => Promise<unknown> | unknown
   }
   clipboard: { read: () => string; write: (text: string) => void }
 }
@@ -202,14 +209,17 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
     surface() {
       return null
     },
-    async captureFrame() {
-      const res = (await deps.browser.withDebuggerLock(
-        async () =>
-          await deps.browser.cdpSend('Page.captureScreenshot', {
-            format: 'png',
-            captureBeyondViewport: false,
-          }),
-      )) as { data?: string } | null
+    async captureFrame({ width, height }) {
+      const res = (await deps.browser.withDebuggerLock(async () => {
+        // Same lock as the capture: the viewport must be the panel's size BEFORE the
+        // frame is grabbed (a 1x1 probe would otherwise screenshot 1x1). Never a
+        // native `setBounds` — that is what covered the window in #269.
+        if (width > 0 && height > 0) await deps.browser.setViewport?.(tabId, width, height)
+        return await deps.browser.cdpSend('Page.captureScreenshot', {
+          format: 'png',
+          captureBeyondViewport: false,
+        })
+      })) as { data?: string } | null
       if (!res?.data) return null
       return {
         dataUrl: `data:image/png;base64,${res.data}`,
@@ -276,6 +286,14 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
       if (url.length === 0) return false
       await b.navigate(url)
       return true
+    },
+    /** #269: leaving the panel must not leave a native view attached to the window. */
+    async dispose() {
+      try {
+        await deps.browser.releaseSurface?.(tabId)
+      } catch {
+        // window already tearing down — nothing to release
+      }
     },
   }
 }

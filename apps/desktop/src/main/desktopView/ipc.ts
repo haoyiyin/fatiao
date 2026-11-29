@@ -128,6 +128,10 @@ function hostDeps(): DesktopViewHostDeps {
       goBack: () => browserViewHost.goBack(),
       goForward: () => browserViewHost.goForward(),
       reload: () => browserViewHost.reload(),
+      // #269: the panel is a mirror; it sizes the PAGE, never the native view.
+      setViewport: (tabId: string, width: number, height: number) =>
+        browserViewHost.emulateTabViewport(tabId, width, height),
+      releaseSurface: (tabId: string) => browserViewHost.releaseTabSurface(tabId),
     },
     clipboard: {
       read: () => clipboard.readText(),

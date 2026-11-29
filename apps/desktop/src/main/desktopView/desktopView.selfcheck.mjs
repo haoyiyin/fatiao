@@ -2,7 +2,7 @@
 /**
  * desktopView.selfcheck.mjs — Issue #254 (right sidebar = live desktop view).
  *
- * Run: node --import tsx apps/desktop/src/main/desktopView/desktopView.selfcheck.mjs
+ * Run: node src/main/desktopView/desktopView.selfcheck.mjs   (also works with --import tsx)
  * (tsx: the modules under test are `.ts`. No electron is imported by anything here.)
  *
  * Why: the desktop view replaces the right-sidebar browser panel with an
@@ -23,18 +23,47 @@
  */
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import {
+// This file drives the REAL `.ts` modules on plain node too, so it needs two shims
+// before the dynamic imports below (nothing is loaded un-hooked):
+//   - extensionless relative specifiers -> `.ts` (node strips the types, not the path), and
+//   - `electron`, which `hostTransport.ts` imports at load and no test needs live.
+const ELECTRON_STUB =
+  'data:text/javascript,export const desktopCapturer = { getSources: async () => [] };export const screen = { getPrimaryDisplay: () => ({ size: { width: 0, height: 0 }, scaleFactor: 1 }) };'
+
+// Under `--import tsx` the loader already resolves `.ts`/`electron`; a data: short-circuit
+// would be read as a file path there, so the hook is plain-node only.
+const underTsx =
+  process.execArgv.some((a) => a.includes('tsx')) || (process.env.NODE_OPTIONS ?? '').includes('tsx')
+if (!underTsx) {
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'electron') return { url: ELECTRON_STUB, shortCircuit: true }
+      if (
+        (specifier.startsWith('./') || specifier.startsWith('../')) &&
+        !/\.(ts|tsx|mjs|cjs|js|json)$/.test(specifier)
+      ) {
+        return nextResolve(specifier + '.ts', context)
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+}
+
+const {
   isUserTakeoverActive,
   setUserTakeoverActive,
   waitWhileUserTakeover,
   withInputMutex,
-} from '../agent/inputMutex'
-import { DesktopViewController, normalizeFps, normalizeViewport, shouldForwardUserInput } from './controller'
-import { createDesktopTransport, modifierMask, parseDesktopViewSource } from './hostTransport'
-import { DESKTOP_VIEW_CHANNELS, disposeDesktopView, registerDesktopViewHandlers } from './ipcMain'
+} = await import('../agent/inputMutex.ts')
+const { DesktopViewController, normalizeFps, normalizeViewport, shouldForwardUserInput } = await import('./controller.ts')
+const { createBrowserTransport, createDesktopTransport, modifierMask, parseDesktopViewSource } = await import(
+  './hostTransport.ts'
+)
+const { DESKTOP_VIEW_CHANNELS, disposeDesktopView, registerDesktopViewHandlers } = await import('./ipcMain.ts')
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(here, '..', '..', '..', '..', '..', '..')
@@ -521,6 +550,58 @@ check('E3 modifier bits are the CDP ordering (alt1 ctrl2 meta4 shift8)', () => {
   assert.equal(modifierMask({ ctrl: true, shift: true }), 10)
 })
 
+
+// ── E4-E5) #269: the browser mirror sizes the PAGE, never the native view ──────
+{
+  const calls = []
+  const deps = {
+    windowsBackend: () => null,
+    browser: {
+      activeTabId: () => 'tab-1',
+      withDebuggerLock: async (fn) => fn(),
+      cdpSend: async (method) => {
+        calls.push({ method })
+        return { data: 'AAAA' }
+      },
+      navigate: async () => undefined,
+      goBack: () => undefined,
+      goForward: () => undefined,
+      reload: () => undefined,
+      setViewport: async (tabId, width, height) => {
+        calls.push({ method: 'setViewport', tabId, width, height })
+      },
+      releaseSurface: async (tabId) => {
+        calls.push({ method: 'releaseSurface', tabId })
+      },
+    },
+    clipboard: { read: () => '', write: () => undefined },
+  }
+  const transport = createBrowserTransport(deps, 'tab-1')
+
+  const frame = await transport.captureFrame({ width: 900, height: 600 })
+  check('E4 browser capture emulates the PANEL viewport, not the window', () => {
+    assert.equal(frame?.dataUrl, 'data:image/png;base64,AAAA')
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ['setViewport', 'Page.captureScreenshot'],
+    )
+    assert.equal(calls[0].tabId, 'tab-1')
+    assert.equal(calls[0].width, 900)
+    assert.equal(calls[0].height, 600)
+  })
+
+  calls.length = 0
+  await transport.dispose()
+  check('E5 closing the panel releases the probe surface (no parked native view)', () => {
+    assert.deepEqual(calls, [{ method: 'releaseSurface', tabId: 'tab-1' }])
+  })
+
+  check('E6 the panel itself cannot size a native WebContentsView', () => {
+    const panel = readFileSync(join(here, '..', '..', 'renderer', 'src', 'output', 'DesktopViewPanel.tsx'), 'utf8')
+    assert.equal(/\.browser\.setBounds/.test(panel), false, 'DesktopViewPanel must not call browser.setBounds')
+    assert.equal(/\.browser\.attach/.test(panel), false, 'DesktopViewPanel must not attach a native view')
+  })
+}
 
 // ── G) real-device Windows regressions (#258 QA) ───────────────────────────────
 

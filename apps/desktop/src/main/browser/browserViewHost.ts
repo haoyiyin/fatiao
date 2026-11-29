@@ -9,6 +9,9 @@ import {
   getWebContents,
   setBounds as poolSetBounds,
   setBoundsTab,
+  attachProbe,
+  detachProbe,
+  isProbeTab,
   navigate as poolNavigate,
   navigateTab,
   goBack,
@@ -29,6 +32,7 @@ import {
 } from './browserTabPool'
 
 export type { BrowserBounds, BrowserState } from './browserTabPool'
+import type { BrowserBounds, BrowserState } from './browserTabPool'
 
 let revealFn: ((tabId?: string) => void) | null = null
 let browserWindowGetter: (() => import('electron').BrowserWindow | null) | null = null
@@ -75,14 +79,73 @@ function withDebuggerLock<T>(fn: () => Promise<T>): Promise<T> {
   return run
 }
 
-function ensureVisibleTab(tabId: string): void {
+/**
+ * The CDP paint surface (#269).
+ *
+ * CDP (screenshot / Input.dispatch*) only works on a view that is ON the window and
+ * painted; an unattached `WebContentsView` reports a 0x0 viewport, `hidden`, hangs on
+ * `Page.captureScreenshot` and hit-tests nothing. Attaching it at the window's content
+ * bounds "fixed" that by covering the whole app — the full-window takeover. So: attach
+ * a 1x1 probe (live surface, no occlusion) and give the PAGE its size through the
+ * emulated viewport instead of through native bounds. A tab the renderer already sized
+ * keeps its real bounds and is left alone.
+ */
+const PROBE_RECT = { x: 0, y: 0, width: 1, height: 1 } as const
+/** Tabs whose viewport we emulated, so a real attach can clear it again. */
+const emulatedTabs = new Set<string>()
+
+function tabDebugger(tabId: string): WebContents | null {
+  const wc = getWebContents(tabId)
+  if (!wc) return null
+  try {
+    if (!wc.debugger.isAttached()) wc.debugger.attach('1.1')
+    return wc
+  } catch {
+    return null
+  }
+}
+
+/** Emulate a CSS viewport for a tab (its native bounds stay a non-occluding probe). */
+async function emulateViewport(tabId: string, width: number, height: number): Promise<void> {
+  const wc = tabDebugger(tabId)
+  if (!wc) return
+  const w = Math.max(1, Math.round(width))
+  const h = Math.max(1, Math.round(height))
+  try {
+    await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+      width: w,
+      height: h,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
+    emulatedTabs.add(tabId)
+  } catch {
+    // Layout stays whatever it is — never fatal, never a reason to cover the window.
+  }
+}
+
+/** Drop an emulated viewport (a real renderer bounds report is authoritative again). */
+async function clearViewport(tabId: string): Promise<void> {
+  if (!emulatedTabs.delete(tabId)) return
+  const wc = getWebContents(tabId)
+  try {
+    if (wc?.debugger.isAttached()) await wc.debugger.sendCommand('Emulation.clearDeviceMetricsOverride')
+  } catch {
+    // detached meanwhile — nothing to clear
+  }
+}
+
+async function ensureVisibleTab(tabId: string): Promise<void> {
+  if (isProbeTab(tabId)) return
   if (getState(tabId).attached) return
+  attachProbe(tabId, PROBE_RECT)
+  if (!isProbeTab(tabId)) return
   const w = browserWindowGetter?.()
   if (!w || w.isDestroyed()) return
   const bounds = w.getContentBounds()
-  if (bounds.width > 0 && bounds.height > 0) {
-    setBoundsTab(tabId, { x: 0, y: 0, width: bounds.width, height: bounds.height })
-  }
+  // Agent tools keep the viewport they had before #269 (the content area); the
+  // desktop-view panel overrides this per frame with its own panel size.
+  if (bounds.width > 0 && bounds.height > 0) await emulateViewport(tabId, bounds.width, bounds.height)
 }
 
 async function runLocked<T>(fn: () => Promise<T>): Promise<T> {
@@ -91,7 +154,7 @@ async function runLocked<T>(fn: () => Promise<T>): Promise<T> {
   cdpWc = wc
   try {
     const tabId = getActiveTabId()
-    if (tabId) ensureVisibleTab(tabId)
+    if (tabId) await ensureVisibleTab(tabId)
     return await fn()
   } finally {
     cdpWc = null
@@ -231,8 +294,37 @@ export function focusTab(tabId: string) {
 export function getActiveTabId(): string | null {
   return poolGetActiveTabId()
 }
+
 export function getTabIds(): string[] {
   return poolGetTabIds()
+}
+
+/**
+ * Size a tab's PAGE without sizing its native view (#269): the desktop-view panel is a
+ * mirror inside `OutputPanel`, so the native view stays a 1x1 probe while the emulated
+ * viewport matches the panel. Input coordinates the panel sends are CSS px of that
+ * viewport, which is why Take Over stays pixel-accurate.
+ */
+export function emulateTabViewport(tabId: string, width: number, height: number): Promise<void> {
+  return emulateViewport(tabId, width, height)
+}
+
+/** Give the tab back to the native bounds the renderer reports (panel closed / card shown). */
+export function releaseTabSurface(tabId: string): void {
+  detachProbe(tabId)
+  void clearViewport(tabId)
+}
+
+/** Renderer bounds are authoritative: drop whatever viewport the probe emulated. */
+function setBoundsTabSized(tabId: string, rect: BrowserBounds): BrowserState {
+  if (rect.width > 0 && rect.height > 0) void clearViewport(tabId)
+  return setBoundsTab(tabId, rect)
+}
+
+function setBoundsSized(rect: BrowserBounds): BrowserState {
+  const tabId = poolGetActiveTabId()
+  if (tabId && rect.width > 0 && rect.height > 0) void clearViewport(tabId)
+  return poolSetBounds(rect)
 }
 
 export const browserViewHost = {
@@ -245,8 +337,10 @@ export const browserViewHost = {
   ensureTabVisible: ensureVisibleTab,
   reveal,
   attachToWindow,
-  setBounds: poolSetBounds,
-  setBoundsTab,
+  setBounds: setBoundsSized,
+  setBoundsTab: setBoundsTabSized,
+  emulateTabViewport,
+  releaseTabSurface,
   navigate: poolNavigate,
   navigateTab,
   goBack,

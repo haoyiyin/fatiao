@@ -35,6 +35,7 @@ type TabEntry = {
   loading: boolean
   approvedUrls: Set<string> // cap 16 FIFO
   lastBounds: BrowserBounds | null // last non-zero bounds, for post-reload re-assert
+  probe: boolean // attached only as a 1x1 CDP paint surface (#269), never as the visible tab
 }
 
 // ── Pool state ──
@@ -242,6 +243,7 @@ export function createTab(url?: string): { ok: true; tabId: string; state: Brows
     loading: false,
     approvedUrls: new Set<string>(),
     lastBounds: null,
+    probe: false,
   }
 
   wireEvents(entry)
@@ -508,11 +510,66 @@ export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
   }
   entry.view.setBounds(rect)
   entry.attached = true
+  entry.probe = false // a real (renderer-reported) surface replaces any probe
   entry.lastBounds = { ...rect }
   visibleTabId = tabId
   activeTabId = tabId // showing focuses
   broadcast(tabId)
   return getState(tabId)
+}
+
+/**
+ * Attach this tab as a NON-OCCLUDING CDP paint surface (#269).
+ *
+ * CDP needs a laid-out, painted page: a `WebContentsView` that was never added to
+ * the window reports `innerWidth/innerHeight = 0`, `visibilityState:'hidden'`, its
+ * `Page.captureScreenshot` never settles and `Input.dispatch*` hit-tests nothing
+ * (measured, Electron 44). Adding it at the window's content bounds "fixed" that by
+ * covering the whole app — the #269 full-window takeover. A 1x1 probe keeps the
+ * surface live; the emulated viewport (`Emulation.setDeviceMetricsOverride`, set by
+ * `browserViewHost`) gives the page its real size, so screenshots/input are correct
+ * without a single pixel of the chat being covered.
+ *
+ * Deliberately does NOT touch `visibleTabId`/`activeTabId`: a probe is a paint
+ * surface, not the tab the user asked to see. Claiming visibility would blank the
+ * card that legitimately owns the window.
+ */
+export function attachProbe(tabId: string, rect: BrowserBounds): BrowserState {
+  const entry = tabs.get(tabId)
+  const w = getWindowFn?.() ?? win
+  if (!entry || !w || w.isDestroyed()) return getState(tabId)
+  if (entry.attached || fullscreenTabId === tabId) return getState(tabId)
+  w.contentView.addChildView(entry.view)
+  entry.view.setBounds(rect)
+  entry.attached = true
+  entry.probe = true
+  broadcast(tabId)
+  return getState(tabId)
+}
+
+/** Drop a probe attach (#269). No-op unless this tab is attached AS a probe. */
+export function detachProbe(tabId: string): BrowserState {
+  const entry = tabs.get(tabId)
+  if (!entry || !entry.probe) return getState(tabId)
+  const w = getWindowFn?.() ?? win
+  entry.probe = false
+  if (entry.attached) {
+    if (w && !w.isDestroyed()) {
+      try {
+        w.contentView.removeChildView(entry.view)
+      } catch {
+        // ignore — window may already be tearing down
+      }
+    }
+    entry.attached = false
+    broadcast(tabId)
+  }
+  return getState(tabId)
+}
+
+/** True when this tab is on the window only as a CDP probe (#269). */
+export function isProbeTab(tabId: string): boolean {
+  return tabs.get(tabId)?.probe === true
 }
 
 // ── Per-tab navigation ──
