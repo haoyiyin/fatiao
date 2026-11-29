@@ -33,8 +33,8 @@ import {
   withInputMutex,
 } from '../agent/inputMutex'
 import { DesktopViewController, normalizeFps, normalizeViewport, shouldForwardUserInput } from './controller'
-import { modifierMask, parseDesktopViewSource } from './hostTransport'
-import { DESKTOP_VIEW_CHANNELS } from './ipcMain'
+import { createDesktopTransport, modifierMask, parseDesktopViewSource } from './hostTransport'
+import { DESKTOP_VIEW_CHANNELS, disposeDesktopView, registerDesktopViewHandlers } from './ipcMain'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(here, '..', '..', '..', '..', '..', '..')
@@ -521,6 +521,122 @@ check('E3 modifier bits are the CDP ordering (alt1 ctrl2 meta4 shift8)', () => {
   assert.equal(modifierMask({ ctrl: true, shift: true }), 10)
 })
 
+
+// ── G) real-device Windows regressions (#258 QA) ───────────────────────────────
+
+{
+  // Desktop Take Over must map click/wheel onto the windows backend tool ids.
+  const calls = []
+  const backend = {
+    call: async (tool, args) => {
+      calls.push({ tool, args })
+    },
+  }
+  const transport = createDesktopTransport({
+    windowsBackend: async () => backend,
+    browser: {
+      activeTabId: () => null,
+      withDebuggerLock: async (fn) => fn(),
+      cdpSend: async () => ({}),
+      navigate: async () => undefined,
+      goBack: () => undefined,
+      goForward: () => undefined,
+      reload: () => undefined,
+    },
+    clipboard: { read: () => '', write: () => undefined },
+  })
+
+  for (const button of ['left', 'middle', 'right']) {
+    calls.length = 0
+    const ok = await transport.sendInput({ type: 'click', x: 12, y: 34, button })
+    check(`G1 desktop click forwards ${button} at the pointer position`, () => {
+      assert.equal(ok, true)
+      assert.deepEqual(calls, [
+        { tool: 'mouse.moveTo', args: { x: 12, y: 34 } },
+        { tool: `mouse.${button}Click`, args: {} },
+      ])
+    })
+  }
+
+  for (const [deltaY, tool] of [[120, 'mouse.wheelDown'], [-120, 'mouse.wheelUp']]) {
+    calls.length = 0
+    const ok = await transport.sendInput({ type: 'wheel', x: 5, y: 6, deltaY })
+    check(`G2 desktop wheel ${deltaY < 0 ? 'up' : 'down'} reaches ${tool}`, () => {
+      assert.equal(ok, true)
+      assert.deepEqual(calls.map((c) => c.tool), ['mouse.moveTo', tool])
+    })
+  }
+
+  calls.length = 0
+  await transport.sendInput({ type: 'mouse-down', x: 1, y: 2, button: 'left' })
+  await transport.sendInput({ type: 'mouse-up', x: 1, y: 2, button: 'left' })
+  await transport.sendInput({ type: 'click', x: 1, y: 2, button: 'left' })
+  check('G2b the panel down/up+click sequence emits one click, not two', () => {
+    assert.deepEqual(calls.map((c) => c.tool), [
+      'mouse.moveTo',
+      'mouse.leftDown',
+      'mouse.moveTo',
+      'mouse.leftUp',
+    ])
+  })
+}
+
+{
+  // Host wiring: reconnect after a session-scoped disconnect re-attaches the
+  // transport, and a source switch swaps the adapter instead of keeping the old one.
+  const created = []
+  const bridge = {
+    send: () => undefined,
+    closeSessions: () => ({ closed: [] }),
+    isOpen: () => true,
+    host: {
+      createTransport: (source) => {
+        const transport = fakeTransport({ source })
+        created.push(transport)
+        return transport
+      },
+    },
+  }
+  const handlers = new Map()
+  registerDesktopViewHandlers(
+    { handle: (channel, fn) => handlers.set(channel, fn) },
+    () => bridge,
+  )
+  const invoke = (channel, payload) => handlers.get(channel)(null, payload)
+  const C = DESKTOP_VIEW_CHANNELS
+
+  const first = await invoke(C.connect, { sessionId: 'ipc-1', source: 'desktop' })
+  check('G3 connect installs the desktop transport', () => {
+    assert.equal(first.ok, true)
+    assert.equal(first.value.status, 'observing')
+    assert.equal(created.length, 1)
+    assert.equal(created[0].source, 'desktop')
+  })
+
+  const swapped = await invoke(C.connect, { sessionId: 'ipc-1', source: 'browser:tab-9' })
+  check('G4 withTransport swaps when source changes', () => {
+    assert.equal(swapped.ok, true)
+    assert.equal(swapped.value.status, 'observing')
+    assert.deepEqual(created.map((t) => t.source), ['desktop', 'browser:tab-9'])
+    assert.equal(created[0].disposals, 1)
+  })
+
+  const disconnected = await invoke(C.disconnect, { sessionId: 'ipc-1' })
+  check('G5 disconnect({ sessionId }) tears the transport down', () => {
+    assert.equal(disconnected.ok, true)
+    assert.equal(disconnected.value.status, 'disconnected')
+  })
+
+  const reconnected = await invoke(C.reconnect, { sessionId: 'ipc-1' })
+  check('G6 reconnect re-creates the last source and reaches observing', () => {
+    assert.equal(reconnected.ok, true)
+    assert.equal(reconnected.value.status, 'observing')
+    assert.equal(created.length, 3)
+    assert.equal(created[2].source, 'browser:tab-9')
+  })
+
+  await disposeDesktopView()
+}
 
 // -- F) source / UI wiring -------------------------------------------------------
 

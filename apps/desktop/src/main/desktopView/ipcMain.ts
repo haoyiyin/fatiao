@@ -137,6 +137,8 @@ const ok = <T>(value: T): Ok<T> => ({ ok: true, value })
 
 /** The single live view (or null). Created by controllerFor, cleared by teardown. */
 let controller: DesktopViewController | null = null
+/** Last requested adapter source, so reconnect can re-create the transport teardown dropped. */
+let lastSource = 'desktop'
 
 function controllerFor(getBridge: () => DesktopViewBridge): DesktopViewController {
   if (!controller) {
@@ -179,11 +181,15 @@ async function withTransport(
 ): Promise<Result<DesktopViewController>> {
   const bridge = getBridge()
   const ctrl = controllerFor(getBridge)
-  if (!ctrl.getTransport()) {
+  const current = ctrl.getTransport()
+  // A source switch (desktop <-> browser:<tab>) must swap the adapter, not keep
+  // driving the previous surface just because one is already installed.
+  if (!current || (current.source !== undefined && current.source !== source)) {
     const transport = bridge.host?.createTransport(source) ?? null
     if (!transport) return { ok: false, message: `desktop view transport unavailable for ${source}` }
     ctrl.setTransport(transport)
   }
+  lastSource = source
   return { ok: true, value: ctrl }
 }
 
@@ -227,7 +233,11 @@ export function registerDesktopViewHandlers(
     const parsed = parse(SessionSchema, payload)
     if ('ok' in parsed) return parsed
     try {
-      return ok(await controllerFor(getBridge).reconnect())
+      // teardownSession (and the panel's disconnect + session delete path) drops the
+      // adapter; re-attach the last source before replaying the last connect options.
+      const ready = await withTransport(getBridge, lastSource)
+      if (!ready.ok) return ready
+      return ok(await ready.value.reconnect())
     } catch (err) {
       return toErr(err)
     }
@@ -264,6 +274,7 @@ export function registerDesktopViewHandlers(
     if (!transport) return { ok: false, message: 'desktop browser is unavailable' } satisfies Err
     const ctrl = controllerFor(getBridge)
     ctrl.setTransport(transport)
+    lastSource = 'browser:active'
     if (parsed.url) await ctrl.navigate('go', parsed.url)
     return ok(ctrl.getState())
   })
@@ -271,6 +282,7 @@ export function registerDesktopViewHandlers(
   ipc.handle(C.closeBrowser, async () => {
     const ctrl = controllerFor(getBridge)
     await ctrl.teardownSession(ctrl.getState().sessionId)
+    lastSource = 'desktop'
     return ok(ctrl.getState())
   })
 }
@@ -287,5 +299,6 @@ export async function disposeDesktopView(sessionIds?: string[]): Promise<void> {
     for (const id of sessionIds) await ctrl.teardownSession(id)
     return
   }
+  lastSource = 'desktop'
   await ctrl.teardownAll()
 }

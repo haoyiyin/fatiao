@@ -16,13 +16,95 @@ import {
   type DesktopViewBridge,
   type DesktopViewIpcFace,
 } from './ipcMain'
-import { createDesktopViewTransport, type DesktopViewHostDeps } from './hostTransport'
+import { createDesktopViewTransport, type DesktopViewHostDeps, type WindowsInputBackend } from './hostTransport'
 
-/** `windows` pack backend wrapper (tool name -> handler), or `null` when the pack is off. */
+/**
+ * Host-native pointer fallback. The `windows` pack is workshop-only (not part of a
+ * clean install), so a Take Over click/wheel must not depend on it being enabled.
+ * Same tool ids as the pack so `createDesktopTransport.sendInput` stays uniform.
+ */
+let hostInputFallback: Promise<WindowsInputBackend | null> | null = null
+
+function hostInputBackend(): Promise<WindowsInputBackend | null> {
+  if (!hostInputFallback) hostInputFallback = createHostInputBackend()
+  return hostInputFallback
+}
+
+async function createHostInputBackend(): Promise<WindowsInputBackend | null> {
+  if (process.platform !== 'win32') return null
+  try {
+    type NativeFn = (...args: number[]) => unknown
+    type NativeLib = { stdcall: (name: string, result: string, args: string[]) => NativeFn }
+    const mod = (await import('koffi')) as unknown as { default?: { load: (path: string) => NativeLib } } & {
+      load?: (path: string) => NativeLib
+    }
+    const koffi = (mod.default ?? mod) as { load: (path: string) => NativeLib }
+    const user32 = koffi.load('user32.dll')
+    const setCursorPos = user32.stdcall('SetCursorPos', 'bool', ['int32', 'int32'])
+    const mouseEvent = user32.stdcall('mouse_event', 'void', ['uint32', 'uint32', 'uint32', 'int32', 'uintptr_t'])
+    const mouse = (flags: number, data = 0) => mouseEvent(flags, 0, 0, data, 0)
+    const click = (down: number, up: number) => {
+      mouse(down)
+      mouse(up)
+    }
+    const LEFT_DOWN = 0x0002
+    const LEFT_UP = 0x0004
+    const RIGHT_DOWN = 0x0008
+    const RIGHT_UP = 0x0010
+    const MIDDLE_DOWN = 0x0020
+    const MIDDLE_UP = 0x0040
+    const WHEEL = 0x0800
+    const WHEEL_DELTA = 120
+
+    return {
+      call: async (tool, args) => {
+        const a = args as { x?: number; y?: number }
+        switch (tool) {
+          case 'mouse.moveTo':
+            return Boolean(setCursorPos(Math.round(a.x ?? 0), Math.round(a.y ?? 0)))
+          case 'mouse.leftClick':
+            click(LEFT_DOWN, LEFT_UP)
+            return true
+          case 'mouse.rightClick':
+            click(RIGHT_DOWN, RIGHT_UP)
+            return true
+          case 'mouse.middleClick':
+            click(MIDDLE_DOWN, MIDDLE_UP)
+            return true
+          case 'mouse.leftDown':
+            mouse(LEFT_DOWN)
+            return true
+          case 'mouse.leftUp':
+            mouse(LEFT_UP)
+            return true
+          case 'mouse.rightDown':
+            mouse(RIGHT_DOWN)
+            return true
+          case 'mouse.rightUp':
+            mouse(RIGHT_UP)
+            return true
+          case 'mouse.wheelUp':
+            mouse(WHEEL, WHEEL_DELTA)
+            return true
+          case 'mouse.wheelDown':
+            mouse(WHEEL, -WHEEL_DELTA)
+            return true
+          default:
+            return false
+        }
+      },
+    }
+  } catch (err) {
+    console.error('[desktopView] host input fallback unavailable:', err)
+    return null
+  }
+}
+
+/** `windows` pack backend wrapper (tool name -> handler), or the host fallback. */
 function windowsBackend(): DesktopViewHostDeps['windowsBackend'] {
   return async () => {
     const pack = activePackBackends.get('windows')
-    if (!pack) return null
+    if (!pack) return hostInputBackend()
     return {
       call: async (tool: string, args: Record<string, unknown>) => {
         const handler = pack.tools.get(tool)

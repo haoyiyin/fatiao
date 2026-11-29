@@ -240,6 +240,21 @@ check('7 the bot list is live: `bots:changed` re-lists without a reload', () => 
   assert.match(appShellSrc, /window\.api\.bots\.onChanged\(\(\) => refreshBots\(\)\)/)
 })
 
+check('7 groups are live: `groups:changed` re-lists and lights the unfocused `@user` badge', () => {
+  assert.match(appShellSrc, /window\.api\.groups\.onChanged\(/)
+  const effect = appShellSrc.slice(
+    appShellSrc.indexOf('window.api.groups.onChanged'),
+    appShellSrc.indexOf('const handleBotDeleted'),
+  )
+  assert.match(effect, /refreshBots\(\)/, 'a group create/rename/member/delete must re-list')
+  assert.match(effect, /payload\??\.mentionedUser/, 'the send push carries the @user signal')
+  assert.match(effect, /handleUserMentioned\(payload\.groupId\)/, 'rail + sidebar badges must light while GroupChatView is unmounted')
+  // The wire exists on both sides: preload listener + typed renderer surface.
+  const preloadSrc = read('..', '..', 'preload', 'index.ts')
+  assert.match(preloadSrc, /ipcRenderer\.on\('groups:changed', handler\)/)
+  assert.match(read('env.d.ts'), /onChanged: \(cb: \(payload: GroupsChangedEvent\) => void\)/)
+})
+
 check('7 switching bots switches the whole context (activeBotId + that bot’s main chat)', () => {
   const handler = appShellSrc.slice(appShellSrc.indexOf('const handleSelectBot'), appShellSrc.indexOf('const handleOpenGroups'))
   assert.match(handler, /session\/setActiveBot/)
@@ -338,6 +353,11 @@ check('9 no hard-coded colours (dark/light parity is the token layer’s job)', 
     .map((m) => m[1].trim())
     .filter((v) => v !== '' && !/^var\(--ft-[a-z-]+\)$/.test(v) && !['transparent', 'none', 'inherit'].includes(v))
   assert.deepEqual(colours, [], `raw colours: ${colours.join(' ')}`)
+})
+
+check('9 the group create form body scrolls so Permission mode is never clipped', () => {
+  assert.match(read('bots', 'CreateGroupModal.tsx'), /className="ft-bot-form ft-group-create-form"/)
+  assert.match(multiBotCss, /\.ft-group-create-form\s*\{[^}]*max-height:\s*62vh;[^}]*overflow-y:\s*auto;/)
 })
 
 check('9 the group row really draws a 2×2 avatar grid', () => {
@@ -556,6 +576,26 @@ check('11 GroupChatView keeps the human seat and shows the CLI boundary', () => 
   assert.match(groupSrc, /className=\{`ft-mention-pill ft-mention-pill--\$\{seg\.mention\.kind\}`\}/)
   assert.match(groupSrc, /hasUserMention\(m\)/, 'the ask signal is the structured mention list')
   assert.match(groupSrc, /onUserMentioned\?\.\(group\.id\)/)
+})
+
+check('11 CLI messages render a monogram avatar, never a missing-bot ?', () => {
+  const groupSrc = read('bots', 'GroupChatView.tsx')
+  // The helper is the contract: participant initial first, driver initial second.
+  assert.equal(groupChat.cliMonogram('codex', 'Codex'), 'C')
+  assert.equal(groupChat.cliMonogram('claude-code', '  qa agent'), 'Q')
+  assert.equal(groupChat.cliMonogram(undefined, ''), 'C')
+  assert.equal(groupChat.cliMonogram(undefined, undefined), 'C')
+  assert.match(groupSrc, /const isCli = msg\.senderKind === 'cli' \|\| msg\.senderType === 'cli'/, 'CLI rows must be identified before the bot fallback')
+  assert.match(
+    groupSrc,
+    /isCli \? \([\s\S]*?ft-group-msg-avatar--cli[\s\S]*?cliMonogram\(senderCli\?\.driver, displayNameOf\(msg\.senderId\)\)/,
+    'the CLI branch must render the monogram badge before BotAvatar',
+  )
+  // Still flat + <=10px: the new badge is covered by the global CSS gates above.
+  assert.match(
+    multiBotCss,
+    /\.ft-group-msg-avatar--cli\s*\{[^}]*border-radius:\s*var\(--ft-radius-(sm|md|lg|pill)\)/,
+  )
 })
 
 check('11 AppShell owns the badge state and clears it on focus', () => {

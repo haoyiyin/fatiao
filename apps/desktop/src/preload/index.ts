@@ -779,6 +779,16 @@ const api = {
       ipcRenderer.invoke('groups:resetCliSession', { groupId: id, participantId }),
     cancelCliTurn: (participantId: string): Promise<unknown> =>
       ipcRenderer.invoke('groups:cancelCliTurn', { participantId }),
+    // #259 — live group-list sync. Every group mutation pushes `{ groupId }`; a
+    // send whose reply names the human adds `mentionedUser` so rail/sidebar can
+    // light the unfocused `@` badge even while GroupChatView is unmounted.
+    onChanged: (cb: (payload: unknown) => void): (() => void) => {
+      const handler = (_e: unknown, payload: unknown): void => cb(payload)
+      ipcRenderer.on('groups:changed', handler)
+      return () => {
+        ipcRenderer.removeListener('groups:changed', handler)
+      }
+    },
     onCliProgress: (cb: (payload: unknown) => void): (() => void) => {
       const handler = (_e: unknown, payload: unknown): void => cb(payload)
       ipcRenderer.on('groups:cliProgress', handler)

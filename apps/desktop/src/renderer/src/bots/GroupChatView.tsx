@@ -189,6 +189,17 @@ export function cliDriverAvailable(drivers: readonly CliProbeResult[], driver: C
   return drivers.find((d) => d.driver === driver)?.available === true
 }
 
+/**
+ * #259 — a CLI sender has no BotRecord, so the generic avatar fell through to a
+ * missing-bot `?`. A monogram (participant initial, else driver initial) is the
+ * correct badge: it identifies the agent without pretending to be a registered bot.
+ */
+export function cliMonogram(driver: CliDriverKind | undefined, displayName?: string): string {
+  const name = typeof displayName === 'string' ? displayName.trim() : ''
+  const ch = Array.from(name)[0] ?? Array.from(driver ?? 'custom')[0] ?? 'C'
+  return ch.toUpperCase()
+}
+
 function GroupChatStage({
   group,
   bots,
@@ -571,6 +582,7 @@ function GroupChatStage({
           ) : null}
           {messages.map((msg) => {
             const isUser = msg.senderType === 'user'
+            const isCli = msg.senderKind === 'cli' || msg.senderType === 'cli'
             const senderBot = msg.senderBotId ? bots.find((b) => b.id === msg.senderBotId) : undefined
             const senderCli = msg.cliMeta ?? (msg.senderKind === 'cli' ? participantCli(msg.senderId) : undefined)
             return (
@@ -579,6 +591,14 @@ function GroupChatStage({
                   {isUser ? (
                     <span className="ft-group-msg-avatar ft-group-msg-avatar--user">
                       {t(locale, 'groups.sender.user')}
+                    </span>
+                  ) : isCli ? (
+                    <span
+                      className="ft-group-msg-avatar ft-group-msg-avatar--cli"
+                      data-cli-driver={senderCli?.driver ?? 'custom'}
+                      aria-hidden="true"
+                    >
+                      {cliMonogram(senderCli?.driver, displayNameOf(msg.senderId))}
                     </span>
                   ) : (
                     <BotAvatar bot={senderBot} size={20} />

@@ -122,7 +122,14 @@ function detachDebugger(): void {
 async function cdpSend<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
   const wc = debuggerWc()
   if (!wc) throw new Error('Browser not attached')
-  if (!wc.debugger.isAttached()) throw new Error('Debugger not attached')
+  // A freshly created tab has no CDP session yet. Agent tools call ensureDebugger()
+  // first, but the desktop-view adapter (Page.captureScreenshot / Input.dispatch*)
+  // goes straight to cdpSend, so attach here instead of failing with
+  // "Debugger not attached" on the first frame of a new tab.
+  if (!wc.debugger.isAttached()) {
+    const ready = ensureDebugger()
+    if (!ready.ok) throw new Error(`Debugger not attached: ${ready.message}`)
+  }
   return (await withTimeout(wc.debugger.sendCommand(method, params), CDP_TIMEOUT_MS, method)) as T
 }
 

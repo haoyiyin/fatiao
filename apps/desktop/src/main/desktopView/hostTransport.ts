@@ -40,6 +40,10 @@ export type DesktopViewHostDeps = {
 
 const BUTTON_MASK = { left: 0, middle: 1, right: 2 } as const
 const MOUSE_BUTTON = { left: 'left', middle: 'middle', right: 'right' } as const
+/** Windows pack / host-fallback tool ids for the panel's mouse input. */
+const MOUSE_CLICK_TOOL = { left: 'mouse.leftClick', middle: 'mouse.middleClick', right: 'mouse.rightClick' } as const
+const MOUSE_DOWN_TOOL = { left: 'mouse.leftDown', right: 'mouse.rightDown' } as const
+const MOUSE_UP_TOOL = { left: 'mouse.leftUp', right: 'mouse.rightUp' } as const
 
 /** Browser tab id from `browser:<id>`; `null` = the desktop adapter. */
 export function parseDesktopViewSource(source: string): { kind: 'desktop' } | { kind: 'browser'; tabId: string } {
@@ -89,6 +93,9 @@ export function cdpMouseEvent(event: Extract<DesktopViewInputEvent, { type: 'mou
 
 /** The desktop adapter: capture the primary display, drive input through the pack. */
 export function createDesktopTransport(deps: DesktopViewHostDeps): DesktopViewTransport {
+  /** The panel sends down+up then a click; suppress that duplicate click after a real release. */
+  let pressed: 'left' | 'middle' | 'right' | null = null
+  let released: { button: 'left' | 'middle' | 'right'; at: number } | null = null
   return {
     source: 'desktop',
     surface() {
@@ -117,17 +124,45 @@ export function createDesktopTransport(deps: DesktopViewHostDeps): DesktopViewTr
       if (!backend) return false
       switch (event.type) {
         case 'mouse-move':
-          await backend.call('mouse.move', { x: event.x, y: event.y })
+          await backend.call('mouse.moveTo', { x: event.x, y: event.y })
           return true
-        case 'mouse-down':
-          await backend.call('mouse.down', { x: event.x, y: event.y, button: event.button ?? 'left' })
+        case 'mouse-down': {
+          const button = event.button ?? 'left'
+          pressed = button
+          await backend.call('mouse.moveTo', { x: event.x, y: event.y })
+          const tool = MOUSE_DOWN_TOOL[button as keyof typeof MOUSE_DOWN_TOOL]
+          if (tool) await backend.call(tool, {})
           return true
-        case 'mouse-up':
-          await backend.call('mouse.up', { x: event.x, y: event.y, button: event.button ?? 'left' })
+        }
+        case 'mouse-up': {
+          const button = event.button ?? 'left'
+          const tool = MOUSE_UP_TOOL[button as keyof typeof MOUSE_UP_TOOL]
+          // Mark the release BEFORE awaiting the backend: the panel fires the
+          // following click without waiting, and it must see this synchronously.
+          // Middle has no down/up tool; its click is still forwarded below.
+          released = pressed === button && tool ? { button, at: Date.now() } : null
+          pressed = null
+          await backend.call('mouse.moveTo', { x: event.x, y: event.y })
+          if (tool) await backend.call(tool, {})
           return true
-        case 'click':
-        case 'wheel':
-          return false
+        }
+        case 'click': {
+          const button = event.button ?? 'left'
+          if (released && released.button === button && Date.now() - released.at < 1000) {
+            released = null
+            return true
+          }
+          await backend.call('mouse.moveTo', { x: event.x, y: event.y })
+          await backend.call(MOUSE_CLICK_TOOL[button], {})
+          return true
+        }
+        case 'wheel': {
+          await backend.call('mouse.moveTo', { x: event.x, y: event.y })
+          if ((event.deltaY ?? 0) !== 0) {
+            await backend.call((event.deltaY ?? 0) < 0 ? 'mouse.wheelUp' : 'mouse.wheelDown', {})
+          }
+          return true
+        }
         case 'clipboard-paste': {
           deps.clipboard.write(event.text)
           await backend.call('key.press', { key: 'v', modifiers: ['ctrl'] })

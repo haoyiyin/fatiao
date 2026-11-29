@@ -458,6 +458,21 @@ export default function AppShell(): JSX.Element {
   )
 
   /**
+   * #259 — group list + unfocused `@user` badge stay live. Every group mutation
+   * (create / rename / member change / delete) re-lists; a `groups:send` whose
+   * reply names the human carries `mentionedUser` so the rail + sidebar badges
+   * light even when `GroupChatView` is unmounted (the user switched away).
+   */
+  useEffect(
+    () =>
+      window.api.groups.onChanged((payload) => {
+        refreshBots()
+        if (payload?.mentionedUser && payload.groupId) handleUserMentioned(payload.groupId)
+      }),
+    [refreshBots, handleUserMentioned],
+  )
+
+  /**
    * A deleted bot takes its sessions/memory/skills/cron with it (#248 host contract),
    * so the renderer must leave the ghost before the next render: land on `default`'s
    * main chat, which `mainChatAfterBotDelete` (pure, gated) names.

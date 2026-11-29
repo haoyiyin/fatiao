@@ -203,6 +203,11 @@ interface TeardownWorktreeResult {
   detail?: string
 }
 
+interface GroupsChangedEvent {
+  groupId?: string
+  mentionedUser?: boolean
+}
+
 interface GroupRecord {
   id: string
   name: string
@@ -789,6 +794,8 @@ interface Window {
       ) => Promise<BotResult<{ removed: boolean; preservedWorktrees: TeardownWorktreeResult[] }>>
       resetCliSession: (id: string, participantId: string) => Promise<BotResult<GroupRecord>>
       cancelCliTurn: (participantId: string) => Promise<BotResult<{ cancelled: boolean }>>
+      /** #259 — group create/rename/member/delete + mention-producing sends. */
+      onChanged: (cb: (payload: GroupsChangedEvent) => void) => () => void
       /** Live progress of a running CLI turn (untracked surface — always unsubscribe). */
       onCliProgress: (
         cb: (payload: { groupId: string; participantId: string; event: CliProgressEvent }) => void,

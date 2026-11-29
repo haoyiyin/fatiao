@@ -28,7 +28,7 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 // ── Vocabulary ──────────────────────────────────────────────────────────────
@@ -589,7 +589,8 @@ async function probeClaudeAuth(
   const status = await runCapture(binaryPath, ['auth', 'status'], timeoutMs)
   if (status.code === 0) {
     // Newer `claude auth status` prints JSON; older ones print prose. Both are
-    // read as a verdict only — the payload never leaves this function.
+    // read as a verdict only — the payload never leaves this function. Parse ONCE:
+    // a second bare JSON.parse used to throw on prose and reject the whole probe.
     try {
       const payload = asRecord(JSON.parse(status.stdout.trim()))
       const loggedIn = payload?.loggedIn ?? payload?.logged_in
@@ -597,11 +598,11 @@ async function probeClaudeAuth(
         return { authStatus: 'unauthenticated', authHint: 'run `claude auth login`' }
       }
       if (loggedIn === true) return { authStatus: 'authenticated' }
+      const authMethod = asString(payload?.authMethod)
+      if (authMethod) return { authStatus: 'authenticated', authHint: `auth method: ${clip(authMethod, 40)}` }
     } catch {
       /* prose: fall through to the env/config check */
     }
-    const authMethod = asString(asRecord(JSON.parse(status.stdout.trim() || '{}'))?.authMethod)
-    if (authMethod) return { authStatus: 'authenticated', authHint: `auth method: ${clip(authMethod, 40)}` }
   }
   return probeConfigAuth('claude-code')
 }
@@ -627,14 +628,30 @@ export async function probeCliDriver(
     }
   }
 
-  const located = await runCapture(IS_WIN ? 'where' : 'which', [command], timeoutMs)
-  const binaryPath = firstLine(located.stdout)
-  if (located.code !== 0 || !binaryPath) {
-    return {
-      driver,
-      available: false,
-      authStatus: 'unknown',
-      error: `E_CLI_NOT_FOUND: ${clip(command, CLI_VERSION_MAX_CHARS)} not found on PATH`
+  let binaryPath: string
+  if (isAbsolute(command) || HAS_PATH_SEP.test(command)) {
+    // `where`/`which` treat a path as a NAME lookup on Windows and fail for a
+    // valid absolute `customCommand` (e.g. C:\fatiao-qa\qa259-cli.cmd). A path
+    // is already the answer: resolve it directly, exactly as `runCliTurn` will.
+    if (!existsSync(command)) {
+      return {
+        driver,
+        available: false,
+        authStatus: 'unknown',
+        error: `E_CLI_NOT_FOUND: ${clip(command, CLI_VERSION_MAX_CHARS)} not found on PATH`
+      }
+    }
+    binaryPath = command
+  } else {
+    const located = await runCapture(IS_WIN ? 'where' : 'which', [command], timeoutMs)
+    binaryPath = firstLine(located.stdout) ?? ''
+    if (located.code !== 0 || !binaryPath) {
+      return {
+        driver,
+        available: false,
+        authStatus: 'unknown',
+        error: `E_CLI_NOT_FOUND: ${clip(command, CLI_VERSION_MAX_CHARS)} not found on PATH`
+      }
     }
   }
 

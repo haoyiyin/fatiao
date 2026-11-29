@@ -5830,6 +5830,21 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   color: var(--ft-text-title);
   font-size: 10px;
 }
+/* #259 — CLI rows are not bots: an initial badge, not a missing-bot `?`. */
+.ft-group-msg-avatar--cli {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-active);
+  color: var(--ft-text-title);
+  font-size: 10px;
+  font-weight: 600;
+}
 .ft-group-msg-text {
   white-space: pre-wrap;
   word-break: break-word;
@@ -6086,6 +6101,13 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex-direction: column;
   gap: 12px;
   max-width: 520px;
+}
+/* #259 — 976×672 windows clip the CLI permission field. Scroll the form body,
+   never the modal frame: the title and OK/Cancel stay put. */
+.ft-group-create-form {
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 .ft-bot-form-row {
   display: flex;

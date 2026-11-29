@@ -146,7 +146,7 @@ export function CreateGroupModal({
       onOk={() => void submit()}
       destroyOnHidden
     >
-      <div className="ft-bot-form">
+      <div className="ft-bot-form ft-group-create-form">
         <label className="ft-bot-field">
           <span className="ft-bot-field-label">{t(locale, 'groups.name')}</span>
           <Input

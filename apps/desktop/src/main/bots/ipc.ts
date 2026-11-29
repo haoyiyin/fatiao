@@ -48,6 +48,7 @@ import {
 } from './store'
 import { deleteBot, type DeleteBotDeps } from './lifecycle'
 import {
+  emitBotChangeEvent,
   readBotAuditEntries,
   setBotApprovalGate,
   setBotChangeBroadcaster,
@@ -345,6 +346,8 @@ export function registerBotsIpc(
           /* best-effort: the store already created the bot dir itself */
         }
       }
+      // #259 — a bot created outside a modal callback must still reach the rail.
+      emitBotChangeEvent({ kind: 'profile', botId: record.id, action: 'bot.create' })
       return success(record)
     } catch (error) {
       return storeFailure(error)
@@ -358,7 +361,10 @@ export function registerBotsIpc(
       if (!parsed.success) return invalidParams(parsed.error)
       const dataRoot = currentDataRoot()
       if (!dataRoot) return noDataRoot()
-      return success(updateBot(dataRoot, parsed.data.botId, parsed.data.patch as UpdateBotInput))
+      const record = updateBot(dataRoot, parsed.data.botId, parsed.data.patch as UpdateBotInput)
+      // #259 — keep the rail / sidebar live for updates made outside the modal.
+      emitBotChangeEvent({ kind: 'profile', botId: record.id, action: 'bot.update' })
+      return success(record)
     } catch (error) {
       return storeFailure(error)
     }
@@ -379,6 +385,8 @@ export function registerBotsIpc(
       assertSafeBotId(parsed.data.botId)
       const result = await deleteBot(dataRoot, parsed.data.botId, resolveDeps())
       if (!result.ok) return failure(result.error, result.fatiaoCode)
+      // #259 — a delete outside the modal still has to leave the rail immediately.
+      emitBotChangeEvent({ kind: 'profile', botId: parsed.data.botId, action: 'bot.delete' })
       return success(result)
     } catch (error) {
       return storeFailure(error)

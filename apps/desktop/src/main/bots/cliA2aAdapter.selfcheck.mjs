@@ -18,13 +18,17 @@
  *   · replace `killProcessTree` with `child.kill()` → "grandchild is dead after
  *     cancelCliTurn" RED (the fake parent ignores SIGTERM on purpose);
  *   · return `{…}` instead of resolving on 'close' with the accumulated deltas →
- *     "custom plain text is the reply" RED.
+ *     "custom plain text is the reply" RED;
+ *   · re-add a second bare `JSON.parse(status.stdout.trim() || '{}')` → "prose
+ *     `claude auth status` does not throw or fail the probe" RED;
+ *   · route an absolute `customCommand` through `where`/`which` again → "absolute
+ *     customCommand resolves via existsSync with no where/which on PATH" RED.
  */
 import assert from 'node:assert/strict'
 import { spawn as nodeSpawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -113,6 +117,48 @@ if (prompt.startsWith('cancel')) {
 )
 
 if (process.platform !== 'win32') chmodSync(scriptPath, 0o755)
+
+// ── regression fixtures #259 ─────────────────────────────────────────────────
+// `claude auth status` on older builds prints PROSE, not JSON. The probe must
+// read that as `unknown` and continue, never reject. A fake `claude` on PATH is
+// the only way to drive the REAL `probeCliDriver('claude-code')` path.
+const claudeScript = join(root, 'fake-claude.mjs')
+writeFileSync(
+  claudeScript,
+  `#!/usr/bin/env node
+const argv = process.argv.slice(2)
+if (argv.includes('--version')) {
+  console.log('fake-claude 9.9.9')
+  process.exit(0)
+}
+if (argv[0] === 'auth' && argv[1] === 'status') {
+  console.log('You are not logged in. Run claude auth login to authenticate.')
+  process.exit(0)
+}
+process.exit(0)
+`
+)
+const claudeBin = join(root, 'claude-bin')
+mkdirSync(claudeBin, { recursive: true })
+const claudeLauncher = join(claudeBin, process.platform === 'win32' ? 'claude.cmd' : 'claude')
+writeFileSync(
+  claudeLauncher,
+  process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "${claudeScript}" %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${claudeScript}" "$@"\n`
+)
+if (process.platform !== 'win32') chmodSync(claudeLauncher, 0o755)
+
+// An absolute customCommand that runs with a PATH containing neither `where`
+// nor `which`: POSIX uses /bin/sh + an absolute node, Windows a .cmd shim.
+const absoluteCli = join(root, process.platform === 'win32' ? 'absolute-cli.cmd' : 'absolute-cli')
+writeFileSync(
+  absoluteCli,
+  process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`
+)
+if (process.platform !== 'win32') chmodSync(absoluteCli, 0o755)
 
 /** Records argv, then runs the fake CLI through the real `spawn`. */
 function recordingSpawn(sink) {
@@ -640,6 +686,48 @@ async function main() {
     assert.equal(probe.binaryPath.endsWith('fake-cli.mjs'), true)
     assert.equal(probe.version, 'fake-cli 1.2.3')
     assert.equal(['authenticated', 'unauthenticated', 'unknown'].includes(probe.authStatus), true)
+  })
+
+  await checkAsync('prose `claude auth status` does not throw or fail the probe', async () => {
+    const originalPath = process.env.PATH
+    process.env.PATH = `${claudeBin}${delimiter}${originalPath ?? ''}`
+    try {
+      // Before #259 a second bare JSON.parse ran on prose and rejected the probe.
+      const probe = await adapter.probeCliDriver('claude-code', { timeoutMs: 5_000 })
+      assert.equal(probe.driver, 'claude-code')
+      assert.equal(probe.available, true, probe.error)
+      assert.equal(typeof probe.binaryPath, 'string')
+      assert.equal(existsSync(probe.binaryPath), true)
+      assert.equal(probe.version, 'fake-claude 9.9.9')
+      assert.equal(['authenticated', 'unauthenticated', 'unknown'].includes(probe.authStatus), true)
+      assert.equal(probe.error, undefined)
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH
+      else process.env.PATH = originalPath
+    }
+  })
+
+  await checkAsync('absolute customCommand resolves via existsSync with no where/which on PATH', async () => {
+    const originalPath = process.env.PATH
+    const emptyBin = join(root, 'empty-bin')
+    mkdirSync(emptyBin, { recursive: true })
+    // With only this empty dir on PATH, `where`/`which` cannot be spawned at all;
+    // the absolute path must be accepted directly (the #257 Windows bug).
+    process.env.PATH = emptyBin
+    try {
+      const probe = await adapter.probeCliDriver('custom', { customCommand: absoluteCli, timeoutMs: 5_000 })
+      assert.equal(probe.available, true, probe.error)
+      assert.equal(probe.binaryPath, absoluteCli)
+      assert.equal(probe.version, 'fake-cli 1.2.3')
+
+      const missing = await adapter.probeCliDriver('custom', { customCommand: join(root, 'nope-absolute-cli') })
+      assert.equal(missing.available, false)
+      assert.match(missing.error, /E_CLI_NOT_FOUND/)
+      assert.equal(missing.binaryPath, undefined)
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH
+      else process.env.PATH = originalPath
+    }
   })
 
   await checkAsync('probe reports not-found without throwing', async () => {

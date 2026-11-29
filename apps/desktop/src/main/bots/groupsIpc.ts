@@ -21,6 +21,7 @@
 //   groups:resetCliSession    ({ groupId, participantId })      → Result<GroupRecord>
 //   groups:cancelCliTurn      ({ participantId })               → Result<{ cancelled: boolean }>
 //   push groups:cliProgress   ({ groupId, participantId, event })  live CLI progress
+//   push groups:changed      ({ groupId, mentionedUser? })       live list + @user badge
 //
 // Shape copied from `bots/ipc.ts`: async `ipcMain.handle`, the shared
 // `{ ok, value } | { ok: false, message, fatiaoCode }` envelope, the main-window
@@ -240,6 +241,37 @@ function noDataRoot(): Err {
   return failure('群聊需要数据根目录，当前不可用', 'E_NO_DATA_ROOT')
 }
 
+/** #259 — one live-sync push for every group mutation and mention-producing send. */
+export interface GroupsChangedEvent {
+  groupId?: string
+  mentionedUser?: boolean
+}
+
+/**
+ * Best-effort renderer push: the mutation result is the contract, the list refresh
+ * is decoration. A destroyed window is normal while quitting, so it is skipped.
+ */
+function broadcastGroupsChanged(payload: GroupsChangedEvent): void {
+  const win = getMainWindowFn?.() ?? null
+  if (!win || win.isDestroyed()) return
+  try {
+    win.webContents.send('groups:changed', payload)
+  } catch {
+    /* never fail a mutation because the UI could not be notified */
+  }
+}
+
+/** Did any non-user reply name the human? That is the unfocused `@user` badge. */
+function repliesMentionUser(sent: SendGroupMessageResult): boolean {
+  if (!sent.ok) return false
+  return sent.messages.some(
+    (message) =>
+      message.senderKind !== 'user' &&
+      message.senderType !== 'user' &&
+      (message.mentions ?? []).some((mention) => mention.kind === 'user'),
+  )
+}
+
 /**
  * Default per-bot run for a group turn: the real A2A target runner. Not imported
  * eagerly — `a2a.ts` loads the agent graph lazily inside the function, and this
@@ -309,7 +341,9 @@ export function registerGroupsIpc(
       if (!dataRoot) return noDataRoot()
       const parsed = CreateParamsSchema.safeParse(params)
       if (!parsed.success) return invalidParams(parsed.error)
-      return { ok: true, value: createGroup(dataRoot, parsed.data) }
+      const group = createGroup(dataRoot, parsed.data)
+      broadcastGroupsChanged({ groupId: group.id })
+      return { ok: true, value: group }
     } catch (error) {
       return storeFailure(error)
     }
@@ -322,7 +356,9 @@ export function registerGroupsIpc(
       if (!dataRoot) return noDataRoot()
       const parsed = UpdateParamsSchema.safeParse(params)
       if (!parsed.success) return invalidParams(parsed.error)
-      return { ok: true, value: updateGroup(dataRoot, parsed.data.groupId, parsed.data.patch) }
+      const group = updateGroup(dataRoot, parsed.data.groupId, parsed.data.patch)
+      broadcastGroupsChanged({ groupId: group.id })
+      return { ok: true, value: group }
     } catch (error) {
       return storeFailure(error)
     }
@@ -335,7 +371,9 @@ export function registerGroupsIpc(
       if (!dataRoot) return noDataRoot()
       const parsed = MemberParamsSchema.safeParse(params)
       if (!parsed.success) return invalidParams(parsed.error)
-      return { ok: true, value: addGroupMember(dataRoot, parsed.data.groupId, parsed.data.botId) }
+      const group = addGroupMember(dataRoot, parsed.data.groupId, parsed.data.botId)
+      broadcastGroupsChanged({ groupId: group.id })
+      return { ok: true, value: group }
     } catch (error) {
       return storeFailure(error)
     }
@@ -348,7 +386,9 @@ export function registerGroupsIpc(
       if (!dataRoot) return noDataRoot()
       const parsed = MemberParamsSchema.safeParse(params)
       if (!parsed.success) return invalidParams(parsed.error)
-      return { ok: true, value: removeGroupMember(dataRoot, parsed.data.groupId, parsed.data.botId) }
+      const group = removeGroupMember(dataRoot, parsed.data.groupId, parsed.data.botId)
+      broadcastGroupsChanged({ groupId: group.id })
+      return { ok: true, value: group }
     } catch (error) {
       return storeFailure(error)
     }
@@ -361,7 +401,9 @@ export function registerGroupsIpc(
       if (!dataRoot) return noDataRoot()
       const parsed = DeleteParamsSchema.safeParse(params)
       if (!parsed.success) return invalidParams(parsed.error)
-      return { ok: true, value: deleteGroup(dataRoot, parsed.data.groupId) }
+      const deleted = deleteGroup(dataRoot, parsed.data.groupId)
+      broadcastGroupsChanged({ groupId: parsed.data.groupId })
+      return { ok: true, value: deleted }
     } catch (error) {
       return storeFailure(error)
     }
@@ -413,6 +455,11 @@ export function registerGroupsIpc(
           }
         },
       })
+      if (sent.ok) {
+        // #259 — every send re-lists the group (unread watermark), and a reply
+        // that names the human lights the unfocused `@` badge in rail + sidebar.
+        broadcastGroupsChanged({ groupId: parsed.data.groupId, mentionedUser: repliesMentionUser(sent) })
+      }
       return sent.ok ? { ok: true, value: sent } : { ok: false, message: sent.message, ...(sent.fatiaoCode ? { fatiaoCode: sent.fatiaoCode } : {}) }
     } catch (error) {
       return storeFailure(error)
@@ -474,6 +521,7 @@ export function registerGroupsIpc(
           ...(p.creatorUserId ? { creatorUserId: p.creatorUserId } : {}),
           ...(p.creatorDisplayName ? { creatorDisplayName: p.creatorDisplayName } : {}),
         })
+        broadcastGroupsChanged({ groupId: group.id })
         return { ok: true, value: group }
       } catch (error) {
         return storeFailure(error)
@@ -489,6 +537,7 @@ export function registerGroupsIpc(
       const parsed = AddCliMemberParamsSchema.safeParse(params)
       if (!parsed.success) return invalidParams(parsed.error)
       const group = await addCliGroupMember(dataRoot, parsed.data.groupId, parseCliMember(parsed.data))
+      broadcastGroupsChanged({ groupId: group.id })
       return { ok: true, value: group }
     } catch (error) {
       return storeFailure(error)
@@ -504,9 +553,11 @@ export function registerGroupsIpc(
         if (!dataRoot) return noDataRoot()
         const parsed = RemoveParticipantParamsSchema.safeParse(params)
         if (!parsed.success) return invalidParams(parsed.error)
+        const removed = await removeGroupParticipant(dataRoot, parsed.data.groupId, parsed.data.participantId)
+        broadcastGroupsChanged({ groupId: parsed.data.groupId })
         return {
           ok: true,
-          value: await removeGroupParticipant(dataRoot, parsed.data.groupId, parsed.data.participantId),
+          value: removed,
         }
       } catch (error) {
         return storeFailure(error)
@@ -523,7 +574,9 @@ export function registerGroupsIpc(
         if (!dataRoot) return noDataRoot()
         const parsed = DeleteParamsSchema.safeParse(params)
         if (!parsed.success) return invalidParams(parsed.error)
-        return { ok: true, value: await deleteGroupWithCleanup(dataRoot, parsed.data.groupId) }
+        const deleted = await deleteGroupWithCleanup(dataRoot, parsed.data.groupId)
+        broadcastGroupsChanged({ groupId: parsed.data.groupId })
+        return { ok: true, value: deleted }
       } catch (error) {
         return storeFailure(error)
       }
