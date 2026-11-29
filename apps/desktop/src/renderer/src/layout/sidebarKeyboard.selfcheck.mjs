@@ -218,8 +218,9 @@ function openingTag(src, needle) {
   }
   return null
 }
-// #252: the sidebar keeps only the two bot-scoped rows (主对话 / 机器人设置); the
-// app-global rows moved to BotRail and are asserted in navOrder.selfcheck.mjs.
+// #263: the sidebar keeps NO destination rows — 主对话 moved into the brand header
+// (it is a bot's name, after all) and 机器人设置 into the footer button. The
+// app-global rows live on BotRail and are asserted in navOrder.selfcheck.mjs.
 const navStart = sidebarSrc.indexOf('<div className="ft-sidebar-nav">')
 const navEnd = sidebarSrc.indexOf('ft-sidebar-list-header', navStart)
 const navRegion = navStart < 0 ? '' : sidebarSrc.slice(navStart, navEnd)
@@ -227,29 +228,37 @@ const navRowTags = navRegion
   .split('<div')
   .map((chunk) => '<div' + chunk)
   .filter((tag) => tag.includes('className={`ft-nav-item'))
+/** #263 — the brand header's clickable island replaced the 主对话 nav row. */
+const brandEntryTag = openingTag(sidebarSrc, 'className="ft-sidebar-bot-titles ft-sidebar-brand-entry"')
 const rowTag = openingTag(sidebarSrc, 'className={`ft-session-item')
 const deleteTag = openingTag(sidebarSrc, 'className="ft-session-delete"')
 
-check('5 two nav rows remain (main chat, bot config)', () => navRowTags.length === 2, `found ${navRowTags.length}`)
+check('5 no nav rows remain in the sidebar (brand header + footer button took them)', () => navRowTags.length === 0, `found ${navRowTags.length}`)
 
 check('5 no Ideas row remains in the expanded nav region (UI correction)', () =>
   !/nav\.ideas/.test(navRegion) && !/onMainViewChange\('ideas'\)/.test(navRegion))
 
-check('5 every nav row declares role="button" + tabIndex={0}', () =>
-  navRowTags.length === 2 &&
-  navRowTags.every((t) => t.includes('role="button"') && t.includes('tabIndex={0}')),
-  navRowTags.filter((t) => !t.includes('role="button"')).length + ' missing role / ' +
-    navRowTags.filter((t) => !t.includes('tabIndex={0}')).length + ' missing tabIndex')
-
-check('5 every nav row is aria-current from the helper (only the active one gets it)', () =>
-  navRowTags.length === 2 && navRowTags.every((t) => /aria-current=\{sidebarAriaCurrent\([^)]*\)\}/.test(t)) &&
+check('5 the brand header entry is the 主对话 target: role + tabIndex + aria-current helper', () =>
+  !!brandEntryTag &&
+  brandEntryTag.includes('role="button"') &&
+  brandEntryTag.includes('tabIndex={0}') &&
+  /aria-current=\{sidebarAriaCurrent\([^)]*\)\}/.test(brandEntryTag) &&
   !/aria-current="true"/.test(navRegion),
-  navRowTags.filter((t) => !/aria-current=\{sidebarAriaCurrent\(/.test(t)).length + ' without helper')
+  brandEntryTag === null ? 'brand entry tag not found' : brandEntryTag.slice(0, 240))
 
-check('5 every nav row keeps onClick AND maps keys through the shared handler', () =>
-  navRowTags.length === 2 &&
-  navRowTags.every((t) => t.includes('onClick') && t.includes('onKeyDown={sidebarRowKeyDown}')),
-  navRowTags.filter((t) => !t.includes('onKeyDown={sidebarRowKeyDown}')).length + ' without key handler')
+check('5 the brand header entry keeps onClick AND maps keys through the shared handler', () =>
+  !!brandEntryTag &&
+  /onClick=\{handleMainChat\}/.test(brandEntryTag) &&
+  brandEntryTag.includes('onMouseDown={preventSidebarFocus}') &&
+  brandEntryTag.includes('onKeyDown={sidebarRowKeyDown}'),
+  brandEntryTag === null ? 'brand entry tag not found' : 'missing onClick / onMouseDown / onKeyDown')
+
+// The brand row is a window drag region and a drag region receives NO pointer events,
+// so the entry has to punch a `no-drag` hole or the click never fires (mouse path).
+check('5 the brand header entry is a no-drag island inside the drag region', () => {
+  const rule = cssSrc.replace(/\/\*[\s\S]*?\*\//g, '').match(/\.ft-sidebar-brand-entry\s*\{([^}]*)\}/)
+  return !!rule && /-webkit-app-region:\s*no-drag/.test(rule[1])
+}, 'the entry sits inside `-webkit-app-region: drag` ⇒ unclickable')
 
 check('5 the session row declares role="button" + a ROVING tabIndex + aria-current', () =>
   !!rowTag &&

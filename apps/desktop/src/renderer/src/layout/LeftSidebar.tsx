@@ -30,9 +30,8 @@ import { Button, App, Input, Popconfirm, Typography, Spin } from 'antd'
 import { isBackgroundSessionId } from '../state/sessionCap'
 import {
   PlusOutlined,
-  MessageOutlined,
   DeleteOutlined,
-  SettingOutlined,
+  EditOutlined,
   UsergroupAddOutlined,
   WechatOutlined,
 } from '@ant-design/icons'
@@ -251,7 +250,11 @@ interface LeftSidebarProps {
   mainView: MainView
   pluginPageId?: string
   onMainViewChange: (v: MainView) => void
-  /** The gear is a *close* affordance once Settings is already open. */
+  /**
+   * #263 — no longer read here: the bottom-right button is Bot Settings, and the
+   * window's Settings page closes via Escape (`layout/settingsEscape.ts`). The prop
+   * stays in the contract because `AppShell` still passes it.
+   */
   onCloseSettings?: () => void
   /** issue #233: an artifact search hit opens the Library seeded with the query. */
   onOpenSearchArtifact?: (query: string) => void
@@ -271,7 +274,6 @@ interface LeftSidebarProps {
 export default function LeftSidebar({
   mainView,
   onMainViewChange,
-  onCloseSettings,
   pluginPageId,
   onOpenSearchArtifact,
   bot,
@@ -511,7 +513,20 @@ export default function LeftSidebar({
     <div className="ft-sidebar">
       <div className="ft-sidebar-brand">
         <BotAvatar bot={bot} size={24} />
-        <div className="ft-sidebar-bot-titles">
+        {/* #263 — the inner 主对话 row is gone: the bot's NAME in the brand header is
+            the way into its main chat (the rail's bot icon is the other one). The
+            wrapper is a no-drag island, because the rest of the brand is window drag. */}
+        <div
+          className="ft-sidebar-bot-titles ft-sidebar-brand-entry"
+          role="button"
+          tabIndex={0}
+          aria-label={t(locale, 'nav.mainChat')}
+          title={t(locale, 'nav.mainChat')}
+          aria-current={sidebarAriaCurrent(mainChatActive)}
+          onMouseDown={preventSidebarFocus}
+          onClick={handleMainChat}
+          onKeyDown={sidebarRowKeyDown}
+        >
           <Text strong ellipsis className="ft-sidebar-bot-name">
             {groupsMode ? t(locale, 'nav.groups') : bot?.name ?? t(locale, 'nav.mainChat')}
           </Text>
@@ -524,6 +539,14 @@ export default function LeftSidebar({
               t(locale, 'nav.botNoChannel')
             )}
           </Text>
+          {proactiveUnread && (
+            <span
+              data-testid="proactive-unread-dot"
+              aria-label={t(locale, 'nav.mainChat')}
+              title={t(locale, 'nav.mainChat')}
+              className="ft-nav-dot"
+            />
+          )}
         </div>
       </div>
 
@@ -551,39 +574,9 @@ export default function LeftSidebar({
         />
         {groupsMode ? null : (
           <>
-            <div
-              className={`ft-nav-item${mainChatActive ? ' active' : ''}`}
-              role="button"
-              tabIndex={0}
-              aria-current={sidebarAriaCurrent(mainChatActive)}
-              onMouseDown={preventSidebarFocus}
-              onClick={handleMainChat}
-              onKeyDown={sidebarRowKeyDown}
-            >
-              <MessageOutlined className="ft-nav-icon" />
-              <Text>{t(locale, 'nav.mainChat')}</Text>
-              {proactiveUnread && (
-                <span
-                  data-testid="proactive-unread-dot"
-                  aria-label={t(locale, 'nav.mainChat')}
-                  title={t(locale, 'nav.mainChat')}
-                  className="ft-nav-dot"
-                />
-              )}
-            </div>
-            {/* Bot Config — bot-scoped settings. NOT the app's Settings page. */}
-            <div
-              className={`ft-nav-item${mainView === 'botconfig' ? ' active' : ''}`}
-              role="button"
-              tabIndex={0}
-              aria-current={sidebarAriaCurrent(mainView === 'botconfig')}
-              onMouseDown={preventSidebarFocus}
-              onClick={onOpenBotConfig}
-              onKeyDown={sidebarRowKeyDown}
-            >
-              <SettingOutlined className="ft-nav-icon" />
-              <Text>{t(locale, 'bot.config')}</Text>
-            </div>
+            {/* #263 — no destination rows here any more: 主对话 is the brand header
+                above, 机器人设置 the footer button below, and everything app-global
+                lives on the rail. The nav cluster is the search field's home. */}
           </>
         )}
       </div>
@@ -788,15 +781,18 @@ export default function LeftSidebar({
         <div className="ft-footer-action-scroll">
           <HostSlotOutlet name="sidebar.footer.action" />
         </div>
+        {/* #263 — the bottom-right button is Bot Settings now (pencil), not the app's
+            Settings: the window-wide page is on the rail. Class name kept so the
+            flat-surface / RTL / footer rules and the wiring gates still anchor on it. */}
         <Button
           type="text"
-          icon={<SettingOutlined />}
+          icon={<EditOutlined />}
           className="ft-sidebar-settings-btn"
           onMouseDown={preventSidebarFocus}
-          onClick={() => (mainView === 'settings' && onCloseSettings ? onCloseSettings() : onMainViewChange('settings'))}
-          style={mainView === 'settings' ? { color: 'var(--ft-accent)' } : undefined}
-          title={t(locale, 'nav.settings')}
-          aria-label={t(locale, 'nav.settings')}
+          onClick={onOpenBotConfig}
+          style={mainView === 'botconfig' ? { color: 'var(--ft-accent)' } : undefined}
+          title={t(locale, 'bot.config')}
+          aria-label={t(locale, 'bot.config')}
         />
       </div>
     </div>
