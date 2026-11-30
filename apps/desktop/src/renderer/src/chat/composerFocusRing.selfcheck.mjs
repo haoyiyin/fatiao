@@ -304,7 +304,7 @@ for (const rule of allRules) {
  * 的可点卡片/真按钮，指针点击不会让 `:focus-visible` 变真，环本来就是给键盘用户的。
  */
 const COMPOSER_SELECTOR_RE =
-  /\[contenteditable|\.ft-composer-card\s+:focus-visible|\.ft-composer-(chip-input|send|upload-corner)(?![\w-])|\.ft-composer-input(?![\w-])/
+  /\[contenteditable|\.ft-composer-card\s+:focus-visible|\.ft-composer-(chip-input|send|upload-corner|mention)(?![\w-])|\.ft-composer-input(?![\w-])/
 const MODALITY_GUARD_RE = /data-input-modality=['"]keyboard['"]/
 
 const focusVisibleSelectors = flatSelectors.filter((r) => r.sel.includes(':focus-visible'))

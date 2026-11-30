@@ -7,13 +7,15 @@
  *
  *   1. TOOLBAR ORDER — inside `.ft-composer-card`, one row
  *      `.ft-composer-toolbar` = `.ft-composer-toolbar-left`
- *      (`+` → attach → PermissionControls)
+ *      (`+` → attach → `@`)
  *      + `.ft-composer-toolbar-right` (model → `conversation.input.right` → send).
- *      Round-2 decisions #2/#3 removed the toolbar's plugin strip, so the left group
- *      ends at the permission picker and NO `.ft-composer-inline-slots` exists.
- *   2. OUTSIDE LINE — ProjectSelect + ContextUsageBar live in `.ft-composer-outside`,
- *      a SIBLING of the card under `.ft-composer-frame` (they used to be inside the
- *      card's bottom row; decision 4 of the spec puts them under it).
+ *      Round-2 decisions #2/#3 removed the toolbar's plugin strip; #272 then moved
+ *      PermissionControls OUT of the card, so the left group is the input actions
+ *      only and NO picker is inside the card at all.
+ *   2. OUTSIDE LINE — ProjectSelect + PermissionControls + ContextUsageBar live in
+ *      `.ft-composer-outside`, a SIBLING of the card under `.ft-composer-frame`
+ *      (decision 4 of the spec puts them under it). #272 order: `ProjectSelect`
+ *      (only when it is shown) → `PermissionControls` → the gauge on the right.
  *   3. SEAT MENU — ONE seat (`conversation.input.left`) is queried (`useSlotEntries`,
  *      unconditional), filtered down to occupied entries, and every row renders the
  *      seat's REAL occupant through `HostSlotOutlet` (`opts={{ filterId: entry.id }}`)
@@ -33,6 +35,11 @@
  *      which is what the absence buys: the left strip was the only third one.
  *   8. the context gauge's LABEL is never lighter than --ft-text-secondary (wave-3 D3:
  *      an 11px 0.35-alpha label measured below readable contrast on the light theme).
+ *   9. (#272) the `@` pickup: the mention popover paints ONLY from an explicit picker
+ *      state — never from the candidate list (an empty query matches every peer bot, so
+ *      the full bot list used to float above an idle composer), the `@` button TOGGLES
+ *      that state without writing into the draft, and picking a row inserts `@<name> `.
+ *      The typed `@query` path and its ↑/↓/Enter/Esc keys stay pinned.
  *
  * Every inverted pair carries a NEG mutation check: the same predicate is fed a
  * deliberately broken copy of the source and must reject it, so a gate that silently
@@ -60,6 +67,11 @@ const barSrc = read('ContextUsageBar.tsx')
 const modelPickerSrc = read('ModelPicker.tsx')
 /** The renderer stylesheet — one level up from this file (chat/ -> src/App.css). */
 const cssSrc = readFileSync(join(HERE, '..', 'App.css'), 'utf8')
+/**
+ * #272 — the popover itself. It must refuse to paint unless the caller says the picker
+ * is OPEN: gating on `candidates` alone is the defect that floated the bot list.
+ */
+const popoverSrc = readFileSync(join(HERE, '..', 'bots', 'BotMentionPopover.tsx'), 'utf8')
 
 let passed = 0
 let failed = 0
@@ -306,14 +318,14 @@ const COMPOSERS = [
 /* ── 1. toolbar order ────────────────────────────────────────────────────── */
 
 /**
- * Ordered control list, as [label, needle]. #267 #17 — PermissionControls leads the
- * left group, then `+`, then Attachment, then the `@` bot-mention button; the right
- * group is unchanged. Select Project is NOT in this list: it lives on the outside line
- * under the card (asserted by `outsideShape`), which is why the main chat — where that
- * outside picker is hidden — still starts with permission.
+ * Ordered control list, as [label, needle]. #272 — the card's left group is the input
+ * actions only: `+` → Attachment → `@` bot-mention; the right group is unchanged.
+ * PermissionControls is deliberately NOT in this list: it lives on the outside line
+ * under the card now (`outsideLeftShape` pins `ProjectSelect` → `PermissionControls`),
+ * which is why the main chat — where that outside picker is hidden — simply starts
+ * with permission there.
  */
 const TOOLBAR_ORDER = [
-  ['PermissionControls', '<PermissionControls'],
   ['the `+` seat-menu trigger', '<ComposerSeatMenu'],
   ['the attach button', 'ft-composer-upload-corner'],
   ['the `@` bot-mention button', 'ft-composer-mention'],
@@ -323,11 +335,13 @@ const TOOLBAR_ORDER = [
 ]
 
 /**
- * #267 #17 — the `@` trigger: a flat, sibling-sized icon button carrying the `@` glyph
- * (no antd icon asset), immediately RIGHT of `ft-composer-upload-corner` in
- * `.ft-composer-toolbar-left`, gated on there being a peer bot. Its click seeds the
- * draft through `setText`, the same round trip typing `@enge` takes, which is what pops
- * the picker (`mentionToken`).
+ * #267 #17 / #272 — the `@` trigger: a flat, sibling-sized icon button carrying the `@`
+ * glyph (no antd icon asset), immediately RIGHT of `ft-composer-upload-corner` in
+ * `.ft-composer-toolbar-left`, gated on there being a peer bot. #272 — it TOGGLES a
+ * picker state (`toggleMentionPicker`) instead of seeding the draft with `@` the way
+ * #267 did: that wrote a character the user never typed, so cancelling the picker left a
+ * stray `@` behind. PermissionControls is no longer a toolbar sibling (it moved to the
+ * outside line), so its absence here is part of the contract too.
  */
 function mentionTriggerShape(rawSrc) {
   const src = stripTsComments(rawSrc)
@@ -345,6 +359,11 @@ function mentionTriggerShape(rawSrc) {
   need(!/\bicon=\{/.test(tag), 'the `@` trigger must not use an antd icon asset (it renders the `@` glyph)')
   need(/aria-label=\{\s*t\(locale, 'mention\.title'\)\s*\}/.test(tag), 'the `@` trigger must carry a translatable aria-label')
   need(/title=\{\s*t\(locale, 'mention\.title'\)\s*\}/.test(tag), 'the `@` trigger must carry a translatable title')
+  // #272 — it toggles a controlled picker, so it has to advertise that state.
+  need(/onClick=\{toggleMentionPicker\}/.test(tag), 'the `@` trigger must call the TOGGLE handler (toggleMentionPicker), not a seed-the-draft opener')
+  need(/aria-expanded=\{mentionOpen\}/.test(tag), 'the `@` trigger must mirror the picker state (aria-expanded={mentionOpen})')
+  need(/aria-haspopup="listbox"/.test(tag), 'the `@` trigger must advertise the listbox it opens')
+  need(!/setText/.test(tag), 'the `@` trigger must never write into the draft (setText): opening the picker leaves the text untouched')
 
   const leftAt = src.indexOf('className="ft-composer-toolbar-left"')
   const leftEnd = leftAt >= 0 ? src.indexOf('ft-composer-toolbar-right"', leftAt) : -1
@@ -364,11 +383,11 @@ function mentionTriggerShape(rawSrc) {
     /\(peerBots\?\.length \?\? 0\) > 0/.test(between),
     'the `@` trigger must be gated on there being a peer bot to mention',
   )
-  // permission first: the left group opens with PermissionControls.
-  need(
-    leftGroup.indexOf('<PermissionControls') < leftGroup.indexOf('<ComposerSeatMenu'),
-    'PermissionControls must lead the left group (#267 #17)',
-  )
+  // #272: the left group is `+` → attach → `@`, and it opens with the `+` trigger.
+  need(!leftGroup.includes('<PermissionControls'), 'PermissionControls must NOT sit in the card toolbar any more (#272 moved it to the outside line)')
+  const plusAt = leftGroup.indexOf('<ComposerSeatMenu')
+  need(plusAt >= 0, 'the left group lost the `+` seat-menu trigger')
+  need(plusAt < attachAt, 'the left group must open with the `+` trigger (#272: no picker leads it)')
   need(!leftGroup.includes('<ProjectSelect'), 'Select Project must NOT live in the toolbar (#267 #17)')
   return true
 }
@@ -403,7 +422,7 @@ function toolbarShape(rawSrc) {
     prevName = name
   }
 
-  for (const needle of ['<ComposerSeatMenu', 'ft-composer-upload-corner', '<PermissionControls']) {
+  for (const needle of ['<ComposerSeatMenu', 'ft-composer-upload-corner', 'ft-composer-mention']) {
     need(left.includes(needle), `${needle} must sit in .ft-composer-toolbar-left`)
   }
   for (const needle of ['className="ft-composer-model"', 'name="conversation.input.right"', 'ft-composer-send']) {
@@ -412,14 +431,15 @@ function toolbarShape(rawSrc) {
   // The toolbar must not hoist the model picker or the send button out of their groups.
   need(!left.includes('className="ft-composer-model"'), 'the model Select is in the LEFT group')
   need(!left.includes('ft-composer-send'), 'the send button is in the LEFT group')
-  need(!right.includes('<PermissionControls'), 'PermissionControls is in the RIGHT group')
+  // #272 — no picker lives in the card at all: permission moved to the outside line.
+  need(!card.includes('<PermissionControls'), 'PermissionControls must NOT sit inside the card (#272: it belongs on the .ft-composer-outside-left line)')
   need(!right.includes('ft-composer-mention'), 'the `@` trigger is in the RIGHT group')
 
   return card
 }
 
 for (const [label, src] of COMPOSERS) {
-  check(`${label}: one toolbar row, order permission -> + -> attach -> @ | model -> input.right -> send`, () => {
+  check(`${label}: one toolbar row, order + -> attach -> @ | model -> input.right -> send`, () => {
     toolbarShape(src)
     return true
   })
@@ -442,7 +462,7 @@ for (const [label, src] of COMPOSERS) {
   void broken
 }
 
-// ── #267 #17 — the `@` trigger and the permission-first left group ───────────
+// ── #272 — the `@` trigger and the picker-free left group ────────────────────
 {
   /** Insert `markup` right after the opening tag of `.ft-composer-toolbar-left`. */
   const intoLeftGroup = (src, markup) => {
@@ -453,9 +473,15 @@ for (const [label, src] of COMPOSERS) {
   }
 
   for (const [label, src] of COMPOSERS) {
-    // NEG: `+` first again (the pre-#267 order) — permission must lead the group.
-    neg(`${label}: a left group that opens with the \`+\` trigger instead of PermissionControls`, mentionTriggerShape,
-      intoLeftGroup(src, '<ComposerSeatMenu locale={locale} sessionId={store.activeSessionId} />'))
+    // NEG: the pre-#272 card carried PermissionControls INSIDE the toolbar's left group.
+    neg(`${label}: PermissionControls back inside the card toolbar`, toolbarShape,
+      intoLeftGroup(src, '<PermissionControls value={null} locale={locale} onChange={() => {}} />'))
+    // NEG: a control back between Attachment and the `@` button.
+    neg(`${label}: a control squeezed between Attachment and the \`@\` button`, mentionTriggerShape,
+      src.replace(
+        '{(peerBots?.length ?? 0) > 0 && (',
+        '<ComposerSeatMenu locale={locale} sessionId={store.activeSessionId} />\n          {(peerBots?.length ?? 0) > 0 && (',
+      ))
     // NEG: the `@` button's glyph stripped to an empty body.
     neg(`${label}: an \`@\` trigger with no glyph`, mentionTriggerShape,
       src.replace(/<span className="ft-composer-mention-glyph" aria-hidden="true">@<\/span>/, ''))
@@ -486,6 +512,16 @@ for (const [label, src] of COMPOSERS) {
         /<Button\n(\s*)type="text"\n(\s*)className="ft-composer-toolbar-btn ft-composer-mention"/,
         '<Button\n$1className="ft-composer-toolbar-btn ft-composer-mention"',
       ))
+    // NEG (#272): the trigger seeds the draft again — the exact pre-#272 defect where
+    // clicking `@` wrote a character the user never typed.
+    neg(`${label}: an \`@\` trigger that seeds the draft again`, mentionTriggerShape,
+      src.replace(
+        'onClick={toggleMentionPicker}',
+        'onClick={() => { chipInputRef.current?.setText(nextMentionSeed()); toggleMentionPicker() }}',
+      ))
+    // NEG (#272): the trigger stops advertising the picker state.
+    neg(`${label}: an \`@\` trigger with no aria-expanded mirror`, mentionTriggerShape,
+      src.replace('aria-expanded={mentionOpen}', ''))
   }
 }
 
@@ -512,11 +548,47 @@ function outsideShape(rawSrc) {
   need(frame.includes('{outside}'), 'the frame does not render {outside}')
   need(frame.indexOf('{card}') < frame.indexOf('{outside}'), 'the outside line must render BELOW the card')
   need(!outside.includes('ft-composer-toolbar'), 'the toolbar leaked onto the outside line')
+  outsideLeftShape(card, outside)
+  return true
+}
+
+/**
+ * #272 — the outside line's left group, in order: `ProjectSelect` (a regular session)
+ * → `PermissionControls` (second from the left). The project picker is rendered under
+ * `!isMainChat(...)`, so on the main chat it disappears and permission is leftmost
+ * without any other change — that conditional is part of the contract, not an
+ * implementation detail: dropping it would put a project picker on the main chat.
+ * Both literals come from the SAME (possibly mutated) source, so the NEG halves below
+ * really re-read the moved-in-card case instead of the shipped file.
+ */
+function outsideLeftShape(cardLiteral, outsideLiteral) {
+  const outsideLeft = elementOf(outsideLiteral, 'className="ft-composer-outside-left"')
+  const permAt = outsideLeft.indexOf('<PermissionControls')
+  need(permAt >= 0, 'PermissionControls must sit on the outside line under the card (#272)')
+  need(
+    !cardLiteral.includes('<PermissionControls'),
+    'PermissionControls must not be in the card as well (one owner: the outside line)',
+  )
+  const projectAt = outsideLeft.indexOf('<ProjectSelect')
+  need(projectAt >= 0, 'the outside line lost ProjectSelect')
+  need(projectAt < permAt, 'PermissionControls must sit to the RIGHT of Select Project (second from the left)')
+  need(
+    /\{\s*!isMainChat\([^)]*\)\s*&&/.test(outsideLeft.slice(0, projectAt)),
+    'the project picker must stay gated on !isMainChat(...) so the main chat starts with permission',
+  )
+  // Only the project picker's guarded block may precede the permission picker.
+  const head = outsideLeft.slice(outsideLeft.indexOf('>') + 1, projectAt)
+  need(
+    (head.match(/<[A-Z]/g) ?? []).length === 0,
+    'nothing but the project picker may precede PermissionControls in the outside-left group',
+  )
   return true
 }
 
 for (const [label, src] of COMPOSERS) {
-  check(`${label}: ProjectSelect + ContextUsageBar sit on the outside line under the card`, () => outsideShape(src))
+  check(`${label}: ProjectSelect -> PermissionControls + ContextUsageBar sit on the outside line under the card`, () =>
+    outsideShape(src),
+  )
 }
 neg('an outside line nested into the card', outsideShape, chatSrc.replace(
   'const outside = (',
@@ -527,6 +599,21 @@ neg('a card that swallows the project picker', outsideShape, (() => {
   const closeAt = end - '</div>'.length
   return chatSrc.slice(0, closeAt) + '<ProjectSelect />' + chatSrc.slice(closeAt)
 })())
+neg('an outside-left group with PermissionControls left of Select Project', outsideShape, (() => {
+  const marker = '__FT_PERM__'
+  return chatSrc
+    .replace('<PermissionControls', `<PermissionControls ${marker}`)
+    .replace('<ProjectSelect', '<PermissionControls value={null} locale={locale} onChange={() => {}} /><ProjectSelect')
+    .replace(`<PermissionControls ${marker}`, '<PermissionControls')
+})())
+neg('an outside line that dropped PermissionControls (it would be nowhere at all)', outsideShape, (() => {
+  const [start, end] = elementRange(chatSrc, '<PermissionControls')
+  return chatSrc.slice(0, start) + chatSrc.slice(end)
+})())
+neg('a project picker that stopped hiding on the main chat', outsideShape, chatSrc.replace(
+  /\{\s*!isMainChat\([^)]*\)\s*&&\s*\(/,
+  '{(true) && (',
+))
 
 /* ── 3. every toolbar control carries an icon ─────────────────────────────── */
 
@@ -584,10 +671,15 @@ function toolbarIcons(label, src, pickerSrc = modelPickerSrc) {
 
   // permission — the shield lives on the shared PermissionControls select, which is
   // DEFINED in ChatComposer.tsx and imported by NewTaskPage.tsx, so the icon comes from
-  // ChatComposer's import table whichever composer mounts it.
+  // ChatComposer's import table whichever composer mounts it. #272: it is mounted on the
+  // outside line (under the card) now, next to Select Project — not in the toolbar.
   const permTag = openTagOf(chatSrc, 'className="ft-composer-permission"')
   icon(permTag, 'PermissionControls', (n) => n === 'SafetyCertificateOutlined', ICONS.ChatComposer)
-  need(src.includes('<PermissionControls'), `${label} must mount PermissionControls in the toolbar`)
+  need(src.includes('<PermissionControls'), `${label} must mount PermissionControls on the outside line`)
+  need(
+    elementOf(constLiteral(src, 'outside'), 'className="ft-composer-outside-left"').includes('<PermissionControls'),
+    `${label}: PermissionControls must sit in .ft-composer-outside-left (#272)`,
+  )
 
   // model — the brain (round-2 decision #5), on the picker itself (or the seat
   // occupant takes the slot). `BrainIcon` is a local inline SVG, not an ant-design
@@ -693,8 +785,8 @@ for (const [label, src] of COMPOSERS) {
   )
 }
 neg('the deleted inline seat strip coming back', noInlineStrip, chatSrc.replace(
-  '<PermissionControls',
-  '<div className="ft-composer-inline-slots" />\n          <PermissionControls',
+  '<ComposerSeatMenu',
+  '<div className="ft-composer-inline-slots" />\n          <ComposerSeatMenu',
 ))
 
 /* ── 6. the seat menu: ONE seat, occupied entries only, real occupants ─────── */
@@ -1144,6 +1236,130 @@ neg('an idle state that dims the whole gauge with opacity', labelContrast, cssSr
   /\.ft-context-bar-idle \{\n  color: var\(--ft-text-secondary\);/,
   '.ft-context-bar-idle {\n  opacity: 0.6;\n  color: var(--ft-text-secondary);',
 ))
+
+/* ── 13. #272 — the `@` picker: explicit open state, no auto-show, @name insert ── */
+
+/** Body `{ … }` of `const <name> = useCallback( … => { … })`, brace balanced. */
+function callbackBody(rawSrc, name) {
+  const src = blankComments(rawSrc)
+  const head = src.indexOf(`const ${name} = useCallback(`)
+  need(head >= 0, `no \`const ${name} = useCallback(\` block`)
+  const arrow = src.indexOf('=> {', head)
+  need(arrow >= 0, `\`${name}\` has no block body`)
+  const open = src.indexOf('{', arrow)
+  let depth = 0
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++
+    else if (src[i] === '}') {
+      depth--
+      if (depth === 0) return src.slice(open, i + 1)
+    }
+  }
+  throw new Error(`unterminated \`${name}\` body`)
+}
+
+/**
+ * #272 — the mention picker contract, in three parts:
+ *   (a) AUTO-SHOW: the popover may paint ONLY from an explicit picker state. It used to
+ *       be rendered straight from the candidate list, and an empty query matches EVERY
+ *       peer bot — so the whole bot list floated above an idle composer.
+ *   (b) BUTTON: the `@` trigger toggles that state and must not write into the draft
+ *       (the #267 opener seeded `@`, leaving a stray character behind when cancelled).
+ *   (c) PICK + KEYS: picking a row inserts `@<name> ` through `withMention`; the typed
+ *       `@query` path and ↑/↓/Enter/Esc keep driving the same state.
+ */
+function mentionPickerShape(rawSrc) {
+  const src = stripTsComments(rawSrc)
+
+  // (a) closed by default (`null`), opened only by the two triggers. The state is the bare
+  // `@query`, not a wrapper object: nothing downstream cares which trigger opened it.
+  need(/useState<string \| null>\(null\)/.test(src), 'the mention picker state must start CLOSED (useState<string | null>(null))')
+  need(
+    /const mentionOpen = mentionPicker !== null && mentionList\.length > 0/.test(src),
+    'mentionOpen must be derived from the picker state (AND a non-empty list), never from the list alone',
+  )
+  need(
+    /import \{ BotMentionPopover \} from '\.\.\/bots\/BotMentionPopover'/.test(src),
+    'the composer must use the shared bots/BotMentionPopover',
+  )
+  const popover = openTagOf(src, '<BotMentionPopover')
+  need(/open=\{mentionOpen\}/.test(popover), 'the popover must receive the open state (open={mentionOpen})')
+  need(/candidates=\{mentionList\}/.test(popover), 'the popover must receive the candidate list')
+
+  // (b) the `@` button only toggles; no draft mutation of any kind.
+  const toggle = callbackBody(src, 'toggleMentionPicker')
+  need(
+    /setMentionPicker\(\(cur\) => \(cur === null \? '' : null\)\)/.test(toggle),
+    "the `@` trigger must TOGGLE the picker open with an empty query ('' = every peer bot) and close it on a second press",
+  )
+  need(!/setText/.test(toggle), 'the `@` trigger must not write into the draft (setText) — opening and cancelling leaves the text alone')
+  need(!/['"`]@['"`]/.test(toggle), 'the `@` trigger must not insert a literal `@` character')
+  need(/chipInputRef\.current\?\.focus\(\)/.test(toggle), 'the `@` trigger must keep the caret in the composer')
+
+  // (c) pick inserts `@<name> `; the typed token and the arrow/Enter/Esc keys stay.
+  const pick = callbackBody(src, 'pickMention')
+  need(/withMention\(textRef\.current, bot\.name\)/.test(pick), 'picking a row must insert the mention through withMention(textRef.current, bot.name)')
+  need(/withMention\(textRef\.current, bot\.name\)[\s\S]*?chipInputRef\.current\?\.setText\(next\)/.test(pick), 'picking a row must write the new draft through the chip input')
+  need(/setMentionPicker\(null\)/.test(pick), 'picking a row must close the picker')
+
+  const change = callbackBody(src, 'handleTextChange')
+  need(/mentionToken\(v\)/.test(change), 'typing must still be read as a mention token')
+  need(
+    /setMentionPicker\(token \? token\.query : null\)/.test(change),
+    'typing `@query` must open the FILTERED picker and any other keystroke must close it',
+  )
+
+  const keys = callbackBody(src, 'handleMentionKeys')
+  need(/ArrowDown/.test(keys) && /ArrowUp/.test(keys), 'the picker lost its ↑/↓ navigation')
+  need(/mentionMove\(/.test(keys), 'the picker cursor must move through mentionMove')
+  need(/pickMention\(mentionList\[mentionIndex\] \?\? mentionList\[0\]\)/.test(keys), 'Enter must pick the highlighted mention')
+  need(/setMentionPicker\(null\)/.test(keys), 'Esc must close the picker without touching the draft')
+  need(/onKeyDownCapture=\{handleMentionKeys\}/.test(src), 'the mention keys must be captured on the composer (capture phase beats the chip input)')
+  return true
+}
+
+for (const [label, src] of COMPOSERS) {
+  check(`${label}: the \`@\` picker only paints from an explicit open state and inserts @name`, () =>
+    mentionPickerShape(src),
+  )
+}
+
+/**
+ * #272 — the popover itself is the last line of defence: it must bail out on `!open`,
+ * or a caller that hands over an unfiltered list paints the whole bot list untriggered.
+ * `open` defaults to true so the group composer (which filters its candidates and passes
+ * none) keeps working unchanged.
+ */
+function popoverOpenGate(raw) {
+  const src = stripTsComments(raw)
+  need(/open = true/.test(src), 'the popover must declare an `open` prop that defaults to true (the group mount passes none)')
+  need(
+    /if \(!open \|\| candidates\.length === 0\) return null/.test(src),
+    'the popover must bail out on `!open`; gating on `candidates` alone is the floating-bot-list defect',
+  )
+  return true
+}
+check('the mention popover refuses to paint unless the caller says it is open', () => popoverOpenGate(popoverSrc))
+neg('a popover that paints whenever it has candidates (the untriggered floating list)', mentionPickerShape, chatSrc
+  .replace('open={mentionOpen}', 'open'))
+neg('an `@` trigger that seeds the draft with `@`', mentionPickerShape, chatSrc.replace(
+  "setMentionPicker((cur) => (cur === null ? '' : null))",
+  "chipInputRef.current?.setText('@')\n    setMentionPicker((cur) => (cur === null ? '' : null))",
+))
+neg('a pick that never inserts the mention', mentionPickerShape, chatSrc.replace(
+  'const next = withMention(textRef.current, bot.name)',
+  'const next = textRef.current',
+))
+neg('a typed `@` that never opens the picker', mentionPickerShape, chatSrc.replace(
+  'setMentionPicker(token ? token.query : null)',
+  'setMentionPicker(null)',
+))
+neg('a popover component that only looks at its candidate list', popoverOpenGate, popoverSrc.replace(
+  'if (!open || candidates.length === 0) return null',
+  'if (candidates.length === 0) return null',
+))
+neg('a popover whose `open` prop lost its default (the group mount would render nothing)', popoverOpenGate,
+  popoverSrc.replace('open = true,', 'open,'))
 
 console.log(`\nchat/composerToolbarLayout.selfcheck: ${passed} passed / ${failed} failed`)
 if (failed > 0) process.exit(1)

@@ -306,15 +306,17 @@ function assertCardGeometry(label, rawSrc) {
   need(!outsideEl.includes('ft-composer-toolbar'), `${label}: the toolbar belongs inside the card, not the outside line`)
   need(!outsideEl.includes('ft-composer-card'), `${label}: the outside line must not re-create the card`)
 
-  // The toolbar row order: + -> attach -> PermissionControls -> input.left |
-  // model -> input.right -> send (the outside line must not steal any of them).
+  // The toolbar row order: + -> attach -> `@` | model -> input.right -> send (the
+  // outside line must not steal any of them). #272 moved PermissionControls OUT of the
+  // card, so it is no longer a cell in this row — it is asserted on the outside-left
+  // group right below, together with Select Project.
   const cardAt = src.indexOf('className="ft-composer-card"')
   const outsideAt = src.indexOf('className="ft-composer-outside"')
   const inCard = src.slice(cardAt, outsideAt > cardAt ? outsideAt : src.length)
   const order = [
     ['the `+` seat-menu trigger', '<ComposerSeatMenu'],
     ['the attach button', 'ft-composer-upload-corner'],
-    ['PermissionControls', '<PermissionControls'],
+    ['the `@` bot-mention button', 'ft-composer-mention'],
     ['the model Select', 'className="ft-composer-model"'],
     ['the conversation.input.right strip', 'name="conversation.input.right"'],
     ['the send button', 'ft-composer-send'],
@@ -331,7 +333,7 @@ function assertCardGeometry(label, rawSrc) {
   const leftAt = inCard.indexOf('ft-composer-toolbar-left')
   const rightAt = inCard.indexOf('ft-composer-toolbar-right')
   need(leftAt > 0 && rightAt > leftAt, `${label}: the toolbar needs a left group before the right group`)
-  for (const needle of ['<ComposerSeatMenu', 'ft-composer-upload-corner', '<PermissionControls']) {
+  for (const needle of ['<ComposerSeatMenu', 'ft-composer-upload-corner', 'ft-composer-mention']) {
     const at = inCard.indexOf(needle)
     need(at > leftAt && at < rightAt, `${label}: ${needle} must sit in .ft-composer-toolbar-left`)
   }
@@ -339,6 +341,15 @@ function assertCardGeometry(label, rawSrc) {
     const at = inCard.indexOf(needle)
     need(at > rightAt, `${label}: ${needle} must sit in .ft-composer-toolbar-right`)
   }
+  // #272: the card carries no picker at all, and the outside-left group is
+  // `ProjectSelect` -> `PermissionControls`.
+  need(!inCard.includes('<PermissionControls'), `${label}: PermissionControls must NOT sit in the card (#272)`)
+  const outsideLeft = elementWith(src, 'className="ft-composer-outside-left"')
+  need(outsideLeft.includes('<PermissionControls'), `${label}: PermissionControls must sit on the outside-left line`)
+  need(
+    outsideLeft.indexOf('<ProjectSelect') < outsideLeft.indexOf('<PermissionControls'),
+    `${label}: PermissionControls must sit right of Select Project on the outside line`,
+  )
 
   // The toolbar strip is gone (round-2 decisions #2/#3), which is also what keeps
   // the horizontal-wrapper count at exactly 2 (composer.bar + input.right): the
@@ -488,8 +499,8 @@ check('the inline conversation.input.left strip is gone from both composers', ()
   let rejected = false
   try {
     noToolbarStrip('NEG', composer.replace(
-      '<PermissionControls',
-      '<div className="ft-composer-inline-slots" />\n          <PermissionControls',
+      '<ComposerSeatMenu',
+      '<div className="ft-composer-inline-slots" />\n          <ComposerSeatMenu',
     ))
   } catch {
     rejected = true
@@ -508,8 +519,8 @@ check('the toolbar LEFT group mounts no plugin outlet (no glyph beside the permi
   let rejected = false
   try {
     const damaged = composer.replace(
-      '<PermissionControls',
-      '<HostSlotOutlet name="conversation.input.left" />\n          <PermissionControls',
+      '<ComposerSeatMenu',
+      '<HostSlotOutlet name="conversation.input.left" />\n          <ComposerSeatMenu',
     )
     const left = elementWith(damaged, 'className="ft-composer-toolbar-left"')
     need(!left.includes('<HostSlotOutlet'), 'NEG outlet accepted')

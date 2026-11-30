@@ -75,6 +75,14 @@ export const MAX_MESSAGE_CHARS = 100_000
 type ComposerStash = { text: string; attachments: Attachment[] }
 const composerStash = new Map<string, ComposerStash>()
 
+/**
+ * #272 — the `@` mention picker's open state: `null` = closed, a string = the trailing
+ * `@query` the list is filtered by (the `@` toolbar trigger opens with `''`, i.e. every
+ * peer bot). Only the QUERY is state: whether the draft's trailing token or the button
+ * produced it changes nothing downstream, because every close path (pick / Esc /
+ * a keystroke that is not a mention) and every open path re-derives from the text.
+ */
+
 function toPermissionConfig(pm: SessionPermissionMode | undefined | null): PermissionConfig {
   if (pm == null) return { approvals: 'skip' }
   if (typeof pm === 'string') return pm === 'full' ? { approvals: 'skip' } : { approvals: 'auto' }
@@ -82,8 +90,10 @@ function toPermissionConfig(pm: SessionPermissionMode | undefined | null): Permi
 }
 
 /**
- * Run permission picker — the composer bottom toolbar row (shield icon + label +
- * caret), between the attach button and the inline `conversation.input.left` strip.
+ * Run permission picker — #272 moved it OUT of the card's toolbar row and onto the
+ * meta line UNDER the card (`.ft-composer-outside-left`, shield icon + label + caret),
+ * directly to the right of Select Project when that picker is shown, and leftmost on
+ * the main chat where it is hidden.
  *   自动            — the auto-approval reviewer gates tool calls;
  *   跳过 (default) — the reviewer is bypassed entirely (explained inline + toast).
  * The mode an unset session starts in is skip (user decision 2026-10-03).
@@ -292,10 +302,13 @@ export default function ChatComposer({
   const peerBotsRef = useRef<readonly BotRecord[]>(peerBots ?? [])
   peerBotsRef.current = peerBots ?? []
   const [hasText, setHasText] = useState(false)
-  // Mention picker: `null` = closed. The draft itself stays in `textRef` (no
-  // per-keystroke state); only the trailing `@query` is mirrored here so the
-  // popover can open/close.
-  const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+  // #272 — the mention picker (`null` = closed, else the `@query` the list filters by).
+  // The draft itself stays in `textRef` (no per-keystroke state); only the picker's query
+  // is mirrored here. The popover renders ONLY while this is non-null, so an idle composer
+  // can never grow a floating bot list above it (the old code passed the unfiltered
+  // candidate list to the popover unconditionally, and an empty query matches every peer
+  // bot).
+  const [mentionPicker, setMentionPicker] = useState<string | null>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const [draggingFiles, setDraggingFiles] = useState(false)
@@ -421,26 +434,34 @@ export default function ChatComposer({
     setHasText(isSendableText(v))
     const peers = peerBotsRef.current
     const token = peers.length > 0 ? mentionToken(v) : null
-    setMentionQuery(token ? token.query : null)
+    // Typing is authoritative: a `@query` token opens the filtered list, anything else
+    // closes it (that is also what shuts a button-opened picker on the next keystroke).
+    setMentionPicker(token ? token.query : null)
     setMentionIndex(0)
     composerReportDraft(v)
     stashNow(v, attachmentsRef.current)
   }, [stashNow])
 
-  /** Insert `@Name ` in place of the half-typed token. `setText` round-trips
-   *  through `onTextChange`, so the popover closes by the same rule that opened it. */
+  /** Insert `@Name ` in place of the half-typed token (or append it when none is open)
+   *  and close the picker. `setText` round-trips through `onTextChange`, so the closed
+   *  state is re-derived from the text itself by the same rule that opened it. */
   const pickMention = useCallback((bot: MentionBot) => {
     const next = withMention(textRef.current, bot.name)
     chipInputRef.current?.setText(next)
-    setMentionQuery(null)
+    textRef.current = next
+    setMentionPicker(null)
+    setMentionIndex(0)
     chipInputRef.current?.focus()
   }, [])
 
   const mentionList = mentionCandidates(
     { bots: peerBots ?? [], activeBotId: store.activeBotId },
-    mentionQuery ?? '',
+    mentionPicker ?? '',
   )
-  const mentionOpen = mentionQuery !== null && mentionList.length > 0
+  // #272 — the popover is rendered from THIS, never from the candidate list alone: an
+  // empty query matches every peer bot, so gating on `mentionList` showed the full bot
+  // list above an idle composer.
+  const mentionOpen = mentionPicker !== null && mentionList.length > 0
 
   /**
    * Capture phase: while the popover is open it OWNS ↑/↓/Enter/Esc, so Enter picks
@@ -465,8 +486,9 @@ export default function ChatComposer({
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
-        // Closing the picker keeps the text: the `@` is the user's keystroke.
-        setMentionQuery(null)
+        // Closing the picker keeps the text: the `@` is the user's keystroke, and a
+        // button-opened picker never wrote anything into the draft in the first place.
+        setMentionPicker(null)
       }
     },
     [mentionOpen, mentionList, mentionIndex, pickMention],
@@ -487,17 +509,16 @@ export default function ChatComposer({
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 
   /**
-   * #267 (item #17) — the `@` toolbar button opens the bot mention picker the same
-   * way typing `@` does: seed the draft with a trailing `@` (so `mentionToken`
-   * yields an empty query and lists every peer bot) and put the caret back in the
-   * composer. With no peer bots there is nothing to mention, so the button is not
-   * rendered at all. `setText` round-trips through `onTextChange`, which is what
-   * opens the popover. */
-  const openMentionPicker = useCallback(() => {
-    const draft = textRef.current
-    const needsSpace = draft.length > 0 && !/\s$/.test(draft)
-    const next = `${draft}${needsSpace ? ' ' : ''}@`
-    chipInputRef.current?.setText(next)
+   * #272 — the `@` toolbar trigger TOGGLES the mention picker. It deliberately does not
+   * seed the draft with `@` the way #267 did: that wrote a character the user never
+   * typed, so closing the picker left a stray `@` (and an empty composer that looked
+   * like it had text). Open ⇒ the list is every peer bot (`query: ''`), closed ⇒ the
+   * draft is byte-identical to what it was before the click. Picking a row is the only
+   * thing that inserts text (`pickMention` → `withMention`).
+   */
+  const toggleMentionPicker = useCallback(() => {
+    setMentionPicker((cur) => (cur === null ? '' : null))
+    setMentionIndex(0)
     chipInputRef.current?.focus()
   }, [])
 
@@ -1094,34 +1115,27 @@ export default function ChatComposer({
           onSubmitKey={send}
           onPasteFiles={handlePasteFiles}
         />
+        {/* #272 — the popover renders from the picker's OPEN state, never from the
+            candidate list alone: an empty query matches every peer bot, so a list-only
+            gate floated the whole bot list above an idle composer. */}
         <BotMentionPopover
+          open={mentionOpen}
           candidates={mentionList}
           activeIndex={mentionIndex}
           locale={locale}
           onPick={pickMention}
         />
       </div>
-      {/* ONE bottom toolbar row, card width: PermissionControls → plus → attach → `@`
-          (regular session) / same without the project row on the main chat, where the
-          Select Project line under the card is hidden and permission therefore leads.
-          Project is an outside-line control, never a toolbar cell (#267 #17). `@` is
-          the last left-group button, immediately right of Attachment, and opens the
-          bot mention picker. No plugin glyph sits in the row itself: the toolbar seat
+      {/* ONE bottom toolbar row, card width: plus → attach → `@` (regular session and
+          main chat alike — the left group carries NO picker). #272 moved
+          PermissionControls off this row entirely: it belongs on the meta line under the
+          card, next to Select Project. `@` is the last left-group button, immediately
+          right of Attachment, and TOGGLES the bot mention picker (it never seeds the
+          draft). No plugin glyph sits in the row itself: the toolbar seat
           (`conversation.input.left`) is only reachable through the `+` panel
           (round-2 decisions #2/#3). */}
       <div className="ft-composer-toolbar">
         <div className="ft-composer-toolbar-left">
-          <PermissionControls
-            value={activeSession?.permissionMode}
-            locale={locale}
-            onChange={(cfg) => {
-              if (!store.activeSessionId) return
-              permissionModeRef.current = { sessionId: store.activeSessionId, approvals: cfg.approvals }
-              lastStoredApprovalsRef.current = cfg.approvals
-              dispatch({ type: 'session/setPermissionMode', sessionId: store.activeSessionId, permissionMode: cfg })
-              setLastPermissionMode(cfg)
-            }}
-          />
           {/* `+`: ComposerSeatMenu owns the PlusOutlined trigger and its popover. */}
           <ComposerSeatMenu locale={locale} sessionId={store.activeSessionId} />
           <Button
@@ -1132,16 +1146,19 @@ export default function ChatComposer({
             title={t(locale, 'composer.upload')}
             aria-label={t(locale, 'composer.upload')}
           />
-          {/* #267 #17 — `@` trigger: same 28px icon-button geometry as its siblings,
-              directly right of Attachment. Only shown when there is a peer bot to
-              mention (otherwise the picker would always be empty). */}
+          {/* #272 — `@` trigger: same 28px icon-button geometry as its siblings,
+              directly right of Attachment, and it TOGGLES the picker below/above the
+              input without writing into the draft. Only shown when there is a peer bot
+              to mention (otherwise the picker would always be empty). */}
           {(peerBots?.length ?? 0) > 0 && (
             <Button
               type="text"
               className="ft-composer-toolbar-btn ft-composer-mention"
-              onClick={openMentionPicker}
+              onClick={toggleMentionPicker}
               title={t(locale, 'mention.title')}
               aria-label={t(locale, 'mention.title')}
+              aria-expanded={mentionOpen}
+              aria-haspopup="listbox"
             >
               <span className="ft-composer-mention-glyph" aria-hidden="true">@</span>
             </Button>
@@ -1207,8 +1224,11 @@ export default function ChatComposer({
     </div>
   )
 
-  // The line UNDER the card: project folder on the left, context gauge on the right.
-  // 主 chat 是常驻主线程，不挂项目文件夹：选择器整块不渲染（spec 后续决定）。
+  // The line UNDER the card: project folder + run-permission on the left, context gauge
+  // on the right. #272 — PermissionControls lives HERE (second from the left, right of
+  // Select Project) so the card's toolbar only carries the input actions (+ / attach /
+  // `@`). 主 chat 是常驻主线程，不挂项目文件夹：选择器整块不渲染（spec 后续决定），
+  // so permission is simply the leftmost control there.
   const outside = (
     <div className="ft-composer-outside">
       <div className="ft-composer-outside-left">
@@ -1223,6 +1243,17 @@ export default function ChatComposer({
             }}
           />
         )}
+        <PermissionControls
+          value={activeSession?.permissionMode}
+          locale={locale}
+          onChange={(cfg) => {
+            if (!store.activeSessionId) return
+            permissionModeRef.current = { sessionId: store.activeSessionId, approvals: cfg.approvals }
+            lastStoredApprovalsRef.current = cfg.approvals
+            dispatch({ type: 'session/setPermissionMode', sessionId: store.activeSessionId, permissionMode: cfg })
+            setLastPermissionMode(cfg)
+          }}
+        />
       </div>
       <div className="ft-composer-outside-right">
         <ContextUsageBar
