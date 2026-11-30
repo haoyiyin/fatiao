@@ -226,7 +226,7 @@
     "skills.create": "製作技能",
     "skills.createTemplate": "幫我創建一個技能：",
     "nav.plugins": "插件",
-    "nav.marketplace": "外掛市集",
+    "nav.marketplace": "連接器",
     "marketplace.tab.skills": "技能",
     "marketplace.tab.plugins": "外掛",
     "bot.tab.plugins": "外掛",
@@ -694,6 +694,10 @@
     "desktopView.empty.title": "桌面檢視已中斷",
     "desktopView.empty.detail": "沒有畫面，也沒有中斷的說明。",
     "desktopView.hint.observe": "正在觀察助理操作，點「接管」自己上手",
-    "desktopView.hint.takeover": "輸入直接送到桌面，點「交還」讓助理繼續"
+    "desktopView.hint.takeover": "輸入直接送到桌面，點「交還」讓助理繼續",
+    "marketplace.section.manage": "管理",
+    "marketplace.section.market": "市場",
+    "common.edit": "編輯",
+    "bot.menu": "機器人操作"
   }
 }

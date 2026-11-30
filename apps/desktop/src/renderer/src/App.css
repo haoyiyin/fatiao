@@ -602,10 +602,32 @@ body,
   padding: 12px 16px 8px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  /* #271 — the mark + the bot's name are ONE left-aligned block: `space-between`
+     used to shove them apart whenever the row had a third child, so the header
+     read as two unrelated halves. The 3-dot menu is pushed right by the titles'
+     own `flex: 1`, not by the container. */
+  justify-content: flex-start;
   gap: 8px;
   border-bottom: none;
   -webkit-app-region: drag;
+}
+/* #271 — the bot's 3-dot menu sits in the brand row (right of the name), so it has
+   to punch the same `no-drag` hole the name does, or the click never arrives. */
+.ft-sidebar-brand .ft-sidebar-bot-menu-btn {
+  flex: 0 0 auto;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ft-text-secondary);
+  -webkit-app-region: no-drag;
+}
+.ft-sidebar-brand .ft-sidebar-bot-menu-btn:hover {
+  color: var(--ft-text) !important;
+  background: var(--ft-bg-hover) !important;
 }
 .ft-sidebar-brand button,
 .ft-sidebar-brand img,
@@ -2463,6 +2485,32 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+}
+/* #271 — 连接器 / Connectors: two switches (管理 ▸ 市场, 技能 ▸ 插件) over one panel.
+   The nested panel keeps the shared `.ft-auto-panel` behaviour but drops its own
+   padding/height, so the outer page owns the frame and the inner list owns the scroll. */
+.ft-marketplace-kinds {
+  justify-content: flex-start;
+  gap: 8px 16px;
+  margin-bottom: 0;
+}
+.ft-marketplace-kinds .ant-segmented {
+  flex: 0 0 auto;
+}
+.ft-marketplace-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ft-marketplace-body > .ft-auto-panel {
+  height: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
 }
 .ft-list-toolbar {
   margin-bottom: 8px;

@@ -24,6 +24,7 @@
 //   FATIAO_MBOT_MUT=rail-toggle       the collapse toggle shrinks back to 28px
 //   FATIAO_MBOT_MUT=rail-divider      the host/plugin group boundary is dropped
 //   FATIAO_MBOT_MUT=brand-draggable   the sidebar brand entry goes back inside the drag region
+//   FATIAO_MBOT_MUT=menu-pencil       the #263 bottom-right pencil comes back beside the 3-dot menu
 //   FATIAO_MBOT_MUT=default-avatar    the `default` bot loses its seeded preset avatar
 //   FATIAO_MBOT_MUT=sidebar-logo      the sidebar brand shows the bot avatar instead of the logo
 //   FATIAO_MBOT_MUT=avatar-input      the icon-only picker turns back into a text field
@@ -134,15 +135,30 @@ check('2 exactly ONE collapse toggle exists, and it is on the rail', () => {
   assert.equal(sidebarToggle, 0)
 })
 
-check('2 the bottom-right sidebar button is Bot Settings (pencil), not the window Settings', () => {
+check('2 #271 the bottom-right pencil is GONE: 编辑 / 删除 live in the brand 3-dot menu', () => {
   const sidebarSrc = read('layout', 'LeftSidebar.tsx')
-  const at = sidebarSrc.indexOf('className="ft-sidebar-settings-btn"')
-  assert.ok(at > 0, 'the bottom-right button disappeared')
-  const tag = sidebarSrc.slice(sidebarSrc.lastIndexOf('<Button', at), sidebarSrc.indexOf('/>', at))
-  assert.match(tag, /icon=\{<EditOutlined \/>\}/, 'the pencil is the affordance')
-  assert.match(tag, /onClick=\{onOpenBotConfig\}/, 'it opens Bot Settings')
-  assert.match(tag, /aria-label=\{t\(locale, 'bot\.config'\)\}/)
-  assert.ok(!/onMainViewChange\('settings'\)/.test(tag), 'the window Settings page does not live here any more')
+  // Mutation: the #263 pencil comes back into the footer — the only bot-settings
+  // door must be the one in the header, so a second one is a regression, not a spare.
+  const mutated = MUT === 'menu-pencil'
+    ? sidebarSrc.replace(
+        '<div className="ft-sidebar-footer">',
+        '<div className="ft-sidebar-footer"><Button type="text" icon={<EditOutlined />} className="ft-sidebar-settings-btn" onClick={onOpenBotConfig} />',
+      )
+    : sidebarSrc
+  assert.ok(!/ft-sidebar-settings-btn/.test(mutated), 'the bottom-right pencil came back')
+  const footer = mutated.slice(mutated.indexOf('ft-sidebar-footer'))
+  assert.ok(!/onOpenBotConfig/.test(footer), 'the footer must not carry a bot-settings door any more')
+  assert.ok(!/onMainViewChange\('settings'\)/.test(footer), 'the window Settings page does not live here any more')
+  // …and the header menu really is the replacement: one trigger, both actions.
+  const at = mutated.indexOf('className="ft-sidebar-brand"')
+  const nav = mutated.indexOf('<div className="ft-sidebar-nav">', at)
+  assert.ok(at > 0 && nav > at, 'brand row anchors missing')
+  const brand = mutated.slice(at, nav)
+  assert.match(brand, /className="ft-sidebar-bot-menu-btn"/, 'the brand 3-dot trigger disappeared')
+  assert.match(brand, /<Dropdown/, 'the trigger must open a real menu')
+  assert.match(brand, /key === 'edit'\) onOpenBotConfig\(\)/, '编辑 must open Bot Settings')
+  assert.match(brand, /requestBotDelete/, '删除 must go through the confirm')
+  assert.match(mutated, /disabled: !botDeleteAllowed/, '删除 must be disabled for the immutable `default` bot')
 })
 
 check('2 the window Settings page is still reachable, from the rail', () => {

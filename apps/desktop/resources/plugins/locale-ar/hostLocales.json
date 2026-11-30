@@ -226,7 +226,7 @@
     "skills.create": "إنشاء مهارة",
     "skills.createTemplate": "ساعدني في إنشاء مهارة:",
     "nav.plugins": "الإضافات",
-    "nav.marketplace": "السوق",
+    "nav.marketplace": "الموصلات",
     "marketplace.tab.skills": "المهارات",
     "marketplace.tab.plugins": "الإضافات",
     "bot.tab.plugins": "الإضافات",
@@ -694,6 +694,10 @@
     "desktopView.empty.title": "تم قطع عرض سطح المكتب",
     "desktopView.empty.detail": "لا صورة ولا سبب مذكور.",
     "desktopView.hint.observe": "تراقب عمل الوكيل — اضغط تولّي التحكم لتقود بنفسك",
-    "desktopView.hint.takeover": "الإدخال يمر إلى سطح المكتب مباشرة — اضغط إعادة التحكم ليستأنف الوكيل"
+    "desktopView.hint.takeover": "الإدخال يمر إلى سطح المكتب مباشرة — اضغط إعادة التحكم ليستأنف الوكيل",
+    "marketplace.section.manage": "إدارة",
+    "marketplace.section.market": "السوق",
+    "common.edit": "تعديل",
+    "bot.menu": "إجراءات الروبوت"
   }
 }

@@ -226,7 +226,7 @@
     "skills.create": "Tạo kỹ năng",
     "skills.createTemplate": "Giúp tôi tạo một kỹ năng: ",
     "nav.plugins": "Plugin",
-    "nav.marketplace": "Cửa hàng",
+    "nav.marketplace": "Trình kết nối",
     "marketplace.tab.skills": "Kỹ năng",
     "marketplace.tab.plugins": "Tiện ích",
     "bot.tab.plugins": "Tiện ích",
@@ -694,6 +694,10 @@
     "desktopView.empty.title": "Xem màn hình đã ngắt kết nối",
     "desktopView.empty.detail": "Không có hình và cũng không nêu lý do.",
     "desktopView.hint.observe": "Đang quan sát trợ lý làm việc — bấm Giành quyền điều khiển để tự làm",
-    "desktopView.hint.takeover": "Thao tác đi thẳng vào màn hình — bấm Trả quyền điều khiển để trợ lý tiếp tục"
+    "desktopView.hint.takeover": "Thao tác đi thẳng vào màn hình — bấm Trả quyền điều khiển để trợ lý tiếp tục",
+    "marketplace.section.manage": "Quản lý",
+    "marketplace.section.market": "Chợ",
+    "common.edit": "Sửa",
+    "bot.menu": "Thao tác với bot"
   }
 }

@@ -226,7 +226,7 @@
     "skills.create": "Создать навык",
     "skills.createTemplate": "Помогите создать навык: ",
     "nav.plugins": "Плагины",
-    "nav.marketplace": "Магазин",
+    "nav.marketplace": "Коннекторы",
     "marketplace.tab.skills": "Навыки",
     "marketplace.tab.plugins": "Плагины",
     "bot.tab.plugins": "Плагины",
@@ -694,6 +694,10 @@
     "desktopView.empty.title": "Вид рабочего стола отключён",
     "desktopView.empty.detail": "Нет ни изображения, ни причины.",
     "desktopView.hint.observe": "Наблюдение за работой агента. Нажмите Перехватить управление, чтобы управлять самому",
-    "desktopView.hint.takeover": "Ввод идёт прямо на рабочий стол. Нажмите Вернуть управление, чтобы продолжил агент"
+    "desktopView.hint.takeover": "Ввод идёт прямо на рабочий стол. Нажмите Вернуть управление, чтобы продолжил агент",
+    "marketplace.section.manage": "Управление",
+    "marketplace.section.market": "Магазин",
+    "common.edit": "Изменить",
+    "bot.menu": "Действия с ботом"
   }
 }

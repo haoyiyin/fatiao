@@ -226,7 +226,7 @@
     "skills.create": "スキルを作成",
     "skills.createTemplate": "スキルを作って：",
     "nav.plugins": "プラグイン",
-    "nav.marketplace": "マーケット",
+    "nav.marketplace": "コネクタ",
     "marketplace.tab.skills": "スキル",
     "marketplace.tab.plugins": "プラグイン",
     "bot.tab.plugins": "プラグイン",
@@ -694,6 +694,10 @@
     "desktopView.empty.title": "デスクトップ表示は切断されました",
     "desktopView.empty.detail": "画面も理由もありません。",
     "desktopView.hint.observe": "エージェントを観察中です。「操作を引き継ぐ」で自分で操作できます",
-    "desktopView.hint.takeover": "入力はデスクトップに直接届きます。「操作を戻す」でエージェントを再開します"
+    "desktopView.hint.takeover": "入力はデスクトップに直接届きます。「操作を戻す」でエージェントを再開します",
+    "marketplace.section.manage": "管理",
+    "marketplace.section.market": "マーケット",
+    "common.edit": "編集",
+    "bot.menu": "ボットの操作"
   }
 }

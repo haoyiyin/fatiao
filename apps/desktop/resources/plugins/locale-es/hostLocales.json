@@ -226,7 +226,7 @@
     "skills.create": "Crear habilidad",
     "skills.createTemplate": "Ayúdame a crear una habilidad: ",
     "nav.plugins": "Complementos",
-    "nav.marketplace": "Mercado",
+    "nav.marketplace": "Conectores",
     "marketplace.tab.skills": "Habilidades",
     "marketplace.tab.plugins": "Complementos",
     "bot.tab.plugins": "Complementos",
@@ -694,6 +694,10 @@
     "desktopView.empty.title": "Vista del escritorio desconectada",
     "desktopView.empty.detail": "Sin imagen y sin motivo indicado.",
     "desktopView.hint.observe": "Observando al agente: pulsa Tomar el control para manejar tú",
-    "desktopView.hint.takeover": "La entrada va directo al escritorio: pulsa Devolver el control para seguir con el agente"
+    "desktopView.hint.takeover": "La entrada va directo al escritorio: pulsa Devolver el control para seguir con el agente",
+    "marketplace.section.manage": "Gestionar",
+    "marketplace.section.market": "Mercado",
+    "common.edit": "Editar",
+    "bot.menu": "Acciones del bot"
   }
 }

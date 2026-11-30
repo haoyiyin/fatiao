@@ -26,6 +26,14 @@
  *
  * The key handler deliberately dispatches `currentTarget.click()`, i.e. the exact
  * `onClick` route, so keyboard and mouse cannot drift apart; that is asserted too.
+ *
+ * #271 adds a third half — the bot's 3-dot menu in the brand row (编辑 / 删除).
+ *
+ * Negative controls (each must exit 1):
+ *   FATIAO_SKB_MUT=pencil-back        the bottom-right .ft-sidebar-settings-btn returns
+ *   FATIAO_SKB_MUT=menu-flat          the delete item stops consulting `canDeleteBot`
+ *   FATIAO_SKB_MUT=menu-static-modal  the confirm falls back to the unthemed `Modal.confirm`
+ *   FATIAO_SKB_MUT=menu-out-of-brand  the trigger leaves `.ft-sidebar-brand`
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -33,7 +41,28 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const sidebarSrc = readFileSync(join(here, 'LeftSidebar.tsx'), 'utf8')
+const sidebarSrcRaw = readFileSync(join(here, 'LeftSidebar.tsx'), 'utf8')
+
+/** #271 negative controls — see the header. Only the menu/footer legs read the
+ *  mutated text, so a knob can never mask an unrelated green check. */
+const MUT = process.env.FATIAO_SKB_MUT ?? ''
+function mutatedSidebar(src) {
+  if (!MUT) return src
+  if (MUT === 'pencil-back') {
+    return src.replace(
+      '<div className="ft-sidebar-footer">',
+      '<div className="ft-sidebar-footer"><Button className="ft-sidebar-settings-btn" />',
+    )
+  }
+  if (MUT === 'menu-flat') return src.replace('disabled: !botDeleteAllowed,', 'disabled: false,')
+  if (MUT === 'menu-static-modal') return src.replace('    modal.confirm({', '    Modal.confirm({')
+  if (MUT === 'menu-out-of-brand') {
+    return src.replace('className="ft-sidebar-brand"', 'className="ft-sidebar-brand moved"')
+  }
+  console.log(`  FAIL  unknown FATIAO_SKB_MUT=${MUT}`)
+  process.exit(2)
+}
+const sidebarSrc = mutatedSidebar(sidebarSrcRaw)
 // #252: the app-global nav rows (activity / library / plugins / settings + the
 // plugin `shell.nav.item` rows) now live on BotRail, so half of the wiring this
 // gate asserts is in that file. Both are the same contract.
@@ -219,8 +248,9 @@ function openingTag(src, needle) {
   return null
 }
 // #263: the sidebar keeps NO destination rows — 主对话 moved into the brand header
-// (it is a bot's name, after all) and 机器人设置 into the footer button. The
-// app-global rows live on BotRail and are asserted in navOrder.selfcheck.mjs.
+// (it is a bot's name, after all) and 机器人设置 into the brand row's 3-dot menu
+// (#271). The app-global rows live on BotRail and are asserted in
+// navOrder.selfcheck.mjs.
 const navStart = sidebarSrc.indexOf('<div className="ft-sidebar-nav">')
 const navEnd = sidebarSrc.indexOf('ft-sidebar-list-header', navStart)
 const navRegion = navStart < 0 ? '' : sidebarSrc.slice(navStart, navEnd)
@@ -326,10 +356,12 @@ check('5 the plugin nav outlet moved to the rail exactly once (sidebar has none 
   !sidebarSrc.includes('name="shell.nav.item"'),
   `rail outlets: ${(railSrc.match(/name="shell\.nav\.item"/g) || []).length} / sidebar: ${(sidebarSrc.match(/name="shell\.nav\.item"/g) || []).length}`)
 
-check('5 the collapse toggle (rail) / new-chat button / footer are not restyled (still antd <Button>)', () =>
+check('5 the collapse toggle (rail) / new-chat button / 3-dot menu are not restyled (still antd <Button>)', () =>
   /className="ft-sider-collapse-btn ft-rail-toggle"/.test(railSrc) &&
   /title=\{t\(locale, 'nav\.newSession'\)\}/.test(sidebarSrc) &&
-  /className="ft-sidebar-settings-btn"/.test(sidebarSrc))
+  /className="ft-sidebar-bot-menu-btn"/.test(sidebarSrc) &&
+  // #271 — the bottom-right pencil is GONE: 机器人设置 is the brand row's 3-dot menu.
+  !/ft-sidebar-settings-btn/.test(sidebarSrc))
 
 // ── 6. CSS: reveal on :focus-within + one focus ring, nothing else ───────────
 function cssRules(text) {
@@ -433,6 +465,85 @@ check('7 no row ever contributes more than one Delete stop (no duplicate reachab
   }
   return true
 })
+
+// ── 8. #271 — the bot's 3-dot menu is a real keyboard/pointer target in the brand ──
+//
+// The bottom-right pencil is gone, so 编辑 / 删除 are now ONE dropdown in the brand
+// row. Two things can silently break there and neither is a compile error: the
+// trigger sits inside the window drag region (a drag region swallows the click), and
+// `default` is immutable (the delete item must not fire). Both are driven for real:
+// `canDeleteBot` is the SAME pure rule `BotConfigView` uses, and the CSS rule is the
+// same `no-drag` hole the name island punches.
+const botModel = await import('../bots/botConfigModel.ts')
+/** The trigger is a self-closing `<Button … />` with nested `<MoreOutlined />`
+ *  inside, so a naive first-`/>` scan stops at the icon. Anchor on the LAST
+ *  attribute the button declares and close on the `/>` that follows it. */
+const botMenuTag = /<Button[\s\S]*?className="ft-sidebar-bot-menu-btn"[\s\S]*?aria-haspopup="menu"[\s\S]*?\/>/.exec(
+  sidebarSrc,
+)?.[0] ?? null
+const botMenuRegion = sidebarSrc.slice(
+  sidebarSrc.indexOf('className="ft-sidebar-brand"'),
+  sidebarSrc.indexOf('<div className="ft-sidebar-nav">'),
+)
+
+check('8 the 3-dot menu button exists ONCE, in the brand row, right of the name', () => {
+  const tags = sidebarSrc.match(/className="ft-sidebar-bot-menu-btn"/g) ?? []
+  const brand = sidebarSrc.indexOf('className="ft-sidebar-brand"')
+  const name = sidebarSrc.indexOf('className="ft-sidebar-bot-titles ft-sidebar-brand-entry"')
+  const trigger = sidebarSrc.indexOf('className="ft-sidebar-bot-menu-btn"')
+  const nav = sidebarSrc.indexOf('<div className="ft-sidebar-nav">')
+  return tags.length === 1 && brand >= 0 && brand < name && name < trigger && trigger < nav
+}, 'expected exactly one trigger, between the bot name and the nav cluster')
+
+check('8 the trigger is a 3-dot icon button with an aria-label (keyboard + screen reader)', () =>
+  !!botMenuTag &&
+  /icon=\{<MoreOutlined \/>\}/.test(botMenuTag) &&
+  /aria-label=\{t\(locale, 'bot\.menu'\)\}/.test(botMenuTag) &&
+  /type="text"/.test(botMenuTag),
+  botMenuTag === null ? 'trigger tag not found' : botMenuTag.slice(0, 240))
+
+check('8 the trigger punches a no-drag hole in the header drag region', () => {
+  const rule = cssSrc.replace(/\/\*[\s\S]*?\*\//g, '').match(/\.ft-sidebar-brand \.ft-sidebar-bot-menu-btn\s*\{([^}]*)\}/)
+  return !!rule && /-webkit-app-region:\s*no-drag/.test(rule[1])
+}, 'the brand row is `-webkit-app-region: drag` ⇒ the click never arrives')
+
+check('8 the menu offers 编辑 (onOpenBotConfig) and 删除 (themed confirm), and only in bot mode', () =>
+  /<Dropdown/.test(botMenuRegion) &&
+  /items: botMenuItems/.test(botMenuRegion) &&
+  /if \(key === 'edit'\) onOpenBotConfig\(\)/.test(botMenuRegion) &&
+  /requestBotDelete/.test(botMenuRegion) &&
+  // the item list itself (built above the markup) carries both keys.
+  /const botMenuItems: MenuProps\['items'\]/.test(sidebarSrc) &&
+  /key: 'edit'/.test(sidebarSrc) &&
+  /key: 'delete'/.test(sidebarSrc) &&
+  /label: t\(locale, 'common\.edit'\)/.test(sidebarSrc) &&
+  // groups hub mode has no bot to edit or delete.
+  /\{groupsMode \? null : \(/.test(botMenuRegion),
+  'menu wiring missing from the brand row')
+
+check('8 delete is disabled for the immutable `default` bot (the SAME pure rule as BotConfigView)', () =>
+  // Behaviour first: the rule itself.
+  botModel.canDeleteBot('default') === false &&
+  botModel.canDeleteBot('bot_abc') === true &&
+  // …then the menu really consults it, and the handler refuses even if it is bypassed.
+  /const botDeleteAllowed = canDeleteBot\(activeBotId\)/.test(sidebarSrc) &&
+  /disabled: !botDeleteAllowed/.test(sidebarSrc) &&
+  /if \(!canDeleteBot\(activeBotId\)\) return/.test(sidebarSrc),
+  'default must be immutable in the menu too (canDeleteBot + disabled + early return)')
+
+check('8 delete confirms through the themed `App.useApp()` modal, never static `Modal.confirm`', () =>
+  /const \{ message, modal \} = App\.useApp\(\)/.test(sidebarSrc) &&
+  /    modal\.confirm\(\{/.test(sidebarSrc) &&
+  !/\bModal\.confirm\(/.test(sidebarSrc) &&
+  /okButtonProps: \{ danger: true \}/.test(sidebarSrc) &&
+  /window\.api\.bots\.delete\(activeBotId\)/.test(sidebarSrc) &&
+  /onBotDeleted\?\.\(mainChatAfterBotDelete\(activeBotId\)\)/.test(sidebarSrc),
+  'the delete cascade / landing lost its wiring')
+
+check('8 the cascade warning lists every impact row BotConfigView lists', () =>
+  /DELETE_IMPACT_KEYS\.map/.test(sidebarSrc) &&
+  /t\(locale, `bot\.delete\.impact\.\$\{key\}`\)/.test(sidebarSrc),
+  'the confirm no longer spells out what goes with the bot')
 
 console.log(`\nlayout/sidebarKeyboard.selfcheck: ${passed} ok, ${failed} failed`)
 if (failed > 0) process.exit(1)

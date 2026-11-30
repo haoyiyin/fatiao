@@ -584,6 +584,7 @@ export default function AppShell(): JSX.Element {
             unreadGroupIds={unreadGroupIds}
             mentionedGroupIds={visibleMentionIds}
             onOpenBotConfig={() => setMainView('botconfig')}
+            onBotDeleted={handleBotDeleted}
             onCreateGroup={() => setCreateGroupOpen(true)}
             onSelectGroup={handleSelectGroup}
           />

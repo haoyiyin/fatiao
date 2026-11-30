@@ -13,7 +13,8 @@
  * Mutation knobs（只影响本文件，绝不写回仓库）：
  *   FATIAO_SIDEBAR_MUT=keep-main    不排除主 chat ⇒ 断言 1 红
  *   FATIAO_SIDEBAR_MUT=no-cap       背景行不截断 ⇒ 断言 4 红
- *   FATIAO_SIDEBAR_MUT=no-botconfig-nav  源码里抽掉机器人设置项 ⇒ 断言 9 红（#252 / #263 负向对照）
+ *   FATIAO_SIDEBAR_MUT=no-botconfig-nav  源码里抽掉 3 点菜单里的「编辑」⇒ 断言 9 红（#252 / #263 / #271 负向对照）
+ *   FATIAO_SIDEBAR_MUT=pencil-back  源码里把底部铅笔按钮塞回来 ⇒ 断言 9 红（#271 负向对照）
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -199,14 +200,21 @@ check('8 LeftSidebar.tsx 真的换成调用它（旧内联 filter/sort 整段搬
   assert.match(src, /import \{ buildSidebarRows \} from '\.\.\/state\/sidebarRows'/, '从 state/sidebarRows import')
 })
 
-check('9 侧栏不再有导航行：主对话 = 品牌头、机器人设置 = 底部按钮；全局入口整体搬到 BotRail', () => {
+check('9 侧栏不再有导航行：主对话 = 品牌头、编辑/删除 = 品牌头 3 点菜单；全局入口整体搬到 BotRail', () => {
   const raw = readFileSync(join(here, '../layout/LeftSidebar.tsx'), 'utf8')
   // #252 三栏：活动 / 资源库 / 插件 / 设置 这些「全局」入口不再属于任何一个 Bot，
   // 所以整块搬去 52px 的 BotRail；技能没有全局页了（Bot 设置 ▸ 技能）。
-  // 这条断言钉两件事：留在侧栏的两项（主对话、机器人设置），以及全局项「不许再回来」。
+  // #271：底部右下那枚铅笔按钮撤了，机器人设置与删除机器人一起收进「名字右边的 3 点菜单」。
+  // 这条断言钉三件事：留在侧栏的两项（主对话、机器人操作），3 点菜单挂在品牌头里，
+  // 以及全局项「不许再回来」。
   const src = MUT === 'no-botconfig-nav'
-    ? raw.replace(/onClick=\{onOpenBotConfig\}/g, "onClick={() => onMainViewChange('chat')}")
-    : raw
+    ? raw.replace("if (key === 'edit') onOpenBotConfig()", "if (key === 'edit') onMainViewChange('chat')")
+    : MUT === 'pencil-back'
+      ? raw.replace(
+          '<div className="ft-sidebar-footer">',
+          '<div className="ft-sidebar-footer">\n        <Button type="text" icon={<EditOutlined />} className="ft-sidebar-settings-btn" onClick={onOpenBotConfig} />',
+        )
+      : raw
   const navFrom = src.indexOf('<div className="ft-sidebar-nav">')
   const navTo = src.indexOf('ft-sidebar-list-header', navFrom)
   assert.ok(navFrom >= 0 && navTo > navFrom, '导航块锚点丢了')
@@ -218,19 +226,26 @@ check('9 侧栏不再有导航行：主对话 = 品牌头、机器人设置 = �
   assert.ok(brand.includes('ft-sidebar-brand-entry'), '品牌头入口必须还在')
   assert.ok(brand.includes('handleMainChat'), '品牌头必须打开主对话')
   assert.ok(brand.includes("t(locale, 'nav.mainChat')"), '品牌头必须带主对话的 aria-label')
-  // 机器人设置：底部右下那个铅笔按钮（不是窗口 Settings）。
+  // #271 机器人设置 + 删除：同一枚 3 点菜单，就在品牌头里（名字右边），不在底部。
+  assert.ok(brand.includes('ft-sidebar-bot-menu-btn'), '品牌头里那枚 3 点菜单按钮丢了')
+  assert.ok(brand.includes('MoreOutlined'), '触发器必须是 3 点图标')
+  assert.ok(brand.includes('<Dropdown'), '3 点菜单必须真的挂一个 Dropdown')
+  assert.ok(brand.includes("if (key === 'edit') onOpenBotConfig()"), '「编辑」必须打开机器人设置')
+  assert.ok(brand.includes('requestBotDelete'), '「删除」必须走删除确认')
+  assert.ok(brand.includes("t(locale, 'bot.menu')"), '3 点菜单必须带 aria-label')
+  // …底部不再有任何按钮：铅笔按钮 (#263) 已经撤掉。
   const footer = src.slice(src.indexOf('ft-sidebar-footer'))
-  assert.ok(footer.includes('className="ft-sidebar-settings-btn"'), '底部按钮锚点丢了')
-  assert.ok(footer.includes('onOpenBotConfig'), '底部按钮必须打开机器人设置')
-  assert.ok(!footer.includes("nav.settings"), '窗口 Settings 不在这枚按钮上（它在轨道上）')
-  assert.ok(src.indexOf('ft-sidebar-brand-entry') < src.indexOf('ft-sidebar-footer'), '品牌头在主对话、底部在设置')
+  assert.ok(!footer.includes('ft-sidebar-settings-btn'), '底部铅笔按钮必须已经删掉（#271）')
+  assert.ok(!footer.includes('onOpenBotConfig'), '底部不再有机器人设置入口')
+  assert.ok(!footer.includes('nav.settings'), '窗口 Settings 不在这里（它在轨道上）')
+  assert.ok(src.indexOf('ft-sidebar-brand-entry') < src.indexOf('ft-sidebar-footer'), '品牌头在主对话、底部是插件 action 槽')
   for (const gone of ['activity', 'library', 'plugins', 'skills', 'ideas']) {
     assert.ok(!nav.includes(`'${gone}'`), `${gone} 必须搬到 BotRail，侧栏导航块不许再有`)
   }
   assert.equal((src.match(/'nav\.ideas'/g) || []).length, 0, 'nav.ideas 必须彻底删干净')
   assert.equal((src.match(/onMainViewChange\('ideas'\)/g) || []).length, 0, "onMainViewChange('ideas') 必须删干净")
 
-  // 全局入口在轨道上的顺序：活动 → 资源库 → 市场 → 设置，且没有技能。
+  // 全局入口在轨道上的顺序：活动 → 资源库 → 连接器 → 设置，且没有技能。
   const rail = readFileSync(join(here, '../layout/BotRail.tsx'), 'utf8')
   const railOrder = [...rail.matchAll(/globalRow\('(activity|library|marketplace|plugins|settings|skills)'/g)].map((m) => m[1])
   assert.deepEqual(railOrder, ['activity', 'library', 'marketplace', 'settings'], `轨道全局段顺序错了：${railOrder.join(' → ')}`)

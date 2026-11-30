@@ -46,6 +46,7 @@ export default function PluginsPanel({
   initialSelectedId,
   botId,
   catalog = false,
+  view: viewProp,
 }: {
   onCreate: () => void
   initialSelectedId?: string
@@ -58,6 +59,14 @@ export default function PluginsPanel({
    * and the delete button belongs to the catalog.
    */
   catalog?: boolean
+  /**
+   * #271 — the Connectors page owns the shelf switch now that it splits into
+   *  Manage / Market with two panels under each: it pins the view
+   * (`installed` = Manage = the installed list, `workshop` = Market = the shelf)
+   * and this panel's `<Segmented>` stands down so one click never has two owners.
+   * Omitted (a bot page) keeps the pre-#271 behaviour exactly.
+   */
+  view?: PluginsTab
 }): JSX.Element {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
@@ -69,6 +78,10 @@ export default function PluginsPanel({
   const [loadFailed, setLoadFailed] = useState(false)
   // Catalog mode opens on the workshop shelf; a bot page has no shelf tab at all.
   const [activeTab, setActiveTab] = useState<PluginsTab>(catalog ? 'workshop' : 'installed')
+  // #271 — a pinned `view` prop wins: the Connectors page owns the shelf switch.
+  useEffect(() => {
+    if (viewProp) setActiveTab(viewProp)
+  }, [viewProp])
   const [toggling, setToggling] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [workshopRefreshKey, setWorkshopRefreshKey] = useState(0)
@@ -214,7 +227,7 @@ export default function PluginsPanel({
   return (
     <div className="ft-auto-panel ft-skills-panel">
       <div className="ft-skills-header">
-        {catalog ? (
+        {catalog && viewProp === undefined ? (
           <Segmented
             size="small"
             value={activeTab}

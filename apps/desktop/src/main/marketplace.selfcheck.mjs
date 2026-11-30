@@ -35,6 +35,15 @@
  *     `if (false)` and `writeDisabled(dataRoot, disabled, id)` writes
  *     `DEFAULT_BOT_ID`, i.e. the toggle IS the shared catalog switch => D red
  *     (A's toggle moves B).
+ *   FATIAO_265_MUT=market-flat    (source, #271) the page loses the 管理/市场 axis
+ *     and goes back to one flat tab strip => B red.
+ *   FATIAO_265_MUT=label-old      (source, #271) `nav.marketplace` reverts to
+ *     「插件市场」 => B red.
+ *
+ * #271 renamed that rail stop 连接器 / Connectors and split its page into
+ * 管理 ▸ 市场 × 技能 ▸ 插件. The label is pinned here as well as in
+ * `layout/navOrder.selfcheck.mjs`, because it is the only name a user has for
+ * this page and it has to be right in zh, en AND all 7 shipped packs.
  * Plain re-run afterwards is green again.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -54,6 +63,10 @@ const RAIL = join(renderer, 'layout/BotRail.tsx')
 const BOT_MODEL = join(renderer, 'bots/botConfigModel.ts')
 const BOT_VIEW = join(renderer, 'bots/BotConfigView.tsx')
 const MARKET_PAGE = join(renderer, 'marketplace/MarketplacePage.tsx')
+const I18N = join(renderer, 'i18n/i18n.ts')
+const LOCALE_PACKS = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant'].map((code) =>
+  join(here, '../../resources/plugins', 'locale-' + code, 'hostLocales.json'),
+)
 
 /** The two gates a bot page uses to keep the Marketplace delete out of reach. */
 const SKILLS_GATE = 'row.marketplace ? null : ('
@@ -65,7 +78,7 @@ const BOT_WRITE = 'writeDisabled(dataRoot, disabled, id)'
 const SHARED_WRITE = 'writeDisabled(dataRoot, disabled, DEFAULT_BOT_ID)'
 
 const MUT = process.env.FATIAO_265_MUT
-if (MUT && MUT !== 'bot-catalog' && MUT !== 'catalog-shared') {
+if (MUT && !['bot-catalog', 'catalog-shared', 'market-flat', 'label-old'].includes(MUT)) {
   console.error('unknown FATIAO_265_MUT=' + MUT)
   process.exit(2)
 }
@@ -119,7 +132,7 @@ function railChecks() {
   check('A) rail labels Marketplace via nav.marketplace', globalSeg.includes('nav.marketplace'))
 }
 
-/** B. MarketplacePage: Skills + Plugins tabs, both in catalog mode. */
+/** B. MarketplacePage: 管理 ▸ 市场, each with 技能 ▸ 插件; both in catalog mode. */
 function marketplacePageChecks() {
   const page = read(MARKET_PAGE)
   check(
@@ -136,6 +149,55 @@ function marketplacePageChecks() {
     'B) both panels accept the catalog prop',
     /catalog\?: boolean/.test(read(SKILLS_PANEL)) && /catalog\?: boolean/.test(read(PLUGINS_PANEL)),
   )
+  // ── #271 — the 2x2 shape: 管理 ▸ 市场 × 技能 ▸ 插件 ──
+  check(
+    'B) the page has a 管理/市场 switch AND a 技能/插件 switch',
+    (page.match(/<Segmented\b/g) ?? []).length === 2 &&
+      page.includes('marketplace.section.manage') &&
+      page.includes('marketplace.section.market'),
+    'expected two Segmented controls (sections + kinds)',
+  )
+  check(
+    'B) each cell pins the panel view (管理 = installed list, 市场 = workshop shelf)',
+    /section === 'manage' \? 'skills' : 'workshop'/.test(page) &&
+      /section === 'manage' \? 'installed' : 'workshop'/.test(page),
+  )
+  check(
+    'B) both panels honour a pinned view prop',
+    /view\?: SkillsView/.test(read(SKILLS_PANEL)) && /view\?: PluginsTab/.test(read(PLUGINS_PANEL)),
+  )
+  check(
+    'B) the panel keys are per cell, so switching 管理/市场 remounts instead of reusing stale state',
+    page.includes('key={`skills-${section}`}') && page.includes('key={`plugins-${section}`}'),
+  )
+  // ── #271 — the rename: one word, five places (union + zh + en + 7 packs) ──
+  const i18n = read(I18N)
+  check('B) nav.marketplace is 连接器 in zh', /\n {2}'nav\.marketplace': '连接器',\n/.test(i18n), 'the zh copy still says 插件市场')
+  check('B) nav.marketplace is Connectors in en', /\n {2}'nav\.marketplace': 'Connectors',\n/.test(i18n))
+  check(
+    'B) the two section labels exist in the union + both dicts',
+    i18n.includes("| 'marketplace.section.manage'") &&
+      i18n.includes("'marketplace.section.manage': '管理'") &&
+      i18n.includes("'marketplace.section.market': '市场'") &&
+      i18n.includes("'marketplace.section.manage': 'Manage'") &&
+      i18n.includes("'marketplace.section.market': 'Market'"),
+  )
+  let packsBad = 0
+  for (const pack of LOCALE_PACKS) {
+    const table = JSON.parse(read(pack))
+    const code = Object.keys(table)[0]
+    const row = table[code]
+    const ok =
+      typeof row['nav.marketplace'] === 'string' &&
+      row['nav.marketplace'].length > 0 &&
+      typeof row['marketplace.section.manage'] === 'string' &&
+      row['marketplace.section.manage'].length > 0 &&
+      typeof row['marketplace.section.market'] === 'string' &&
+      row['marketplace.section.market'].length > 0
+    if (!ok) packsBad++
+    check('B) pack ' + code + ' carries the renamed + new keys', ok)
+  }
+  check('B) all 7 locale packs are translated (no pack left on the old copy)', packsBad === 0)
 }
 
 /** C. BotConfigView tabs + the bot-scoped "toggle, never delete" split. */
@@ -262,6 +324,15 @@ async function main() {
     await withMutation(SKILLS_PANEL, SKILLS_GATE, 'false ? null : (', () =>
       withMutation(PLUGINS_PANEL, PLUGINS_GATE, 'false ? null : (', botConfigChecks),
     )
+  } else if (MUT === 'market-flat') {
+    // The 管理/市场 axis is gone: both section labels collapse onto one tab key, so
+    // the page is back to a single flat strip and B must go red by name.
+    await withMutation(MARKET_PAGE, 'marketplace.section.manage', 'marketplace.tab.skills', () =>
+      withMutation(MARKET_PAGE, 'marketplace.section.market', 'marketplace.tab.plugins', marketplacePageChecks),
+    )
+  } else if (MUT === 'label-old') {
+    // The pre-#271 shop copy comes back, so the rename check must go red.
+    await withMutation(I18N, "'nav.marketplace': '连接器'", "'nav.marketplace': '插件市场'", marketplacePageChecks)
   } else if (MUT === 'catalog-shared') {
     // The toggle loses its bot scope on both sides (read + write) and becomes
     // the shared catalog switch, so D must go red by name. A fresh module URL

@@ -22,16 +22,19 @@ import {
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  useCallback,
   useEffect,
   useRef,
   useState,
 } from 'react'
-import { Button, App, Input, Popconfirm, Typography, Spin } from 'antd'
+import { Button, App, Dropdown, Input, Popconfirm, Typography, Spin } from 'antd'
+import type { MenuProps } from 'antd'
 import { isBackgroundSessionId } from '../state/sessionCap'
 import {
   PlusOutlined,
   DeleteOutlined,
   EditOutlined,
+  MoreOutlined,
   UsergroupAddOutlined,
   WechatOutlined,
 } from '@ant-design/icons'
@@ -43,6 +46,11 @@ import logo from '../assets/logo.png'
 import { subscribeLocales, t } from '../i18n/i18n'
 import { isComposerFocusSuppressed, requestComposerFocus, setComposerFocusSuppressed } from '../chat/composerFocus'
 import { BotAvatar } from '../bots/BotAvatar'
+import {
+  DELETE_IMPACT_KEYS,
+  canDeleteBot,
+  mainChatAfterBotDelete,
+} from '../bots/botConfigModel'
 import { HostSlotOutlet } from '../slots/SlotHost'
 import { isGroupsView, type MainView } from './mainView'
 
@@ -268,6 +276,13 @@ interface LeftSidebarProps {
   /** #256 — groups whose latest reply @-mentions the human (badge, not a dot). */
   mentionedGroupIds?: ReadonlySet<string>
   onOpenBotConfig: () => void
+  /**
+   * #271 — the brand row's 3-dot menu deletes a bot from HERE now (the bottom-right
+   * pencil is gone). Same host call + same landing as `BotConfigView`, so the shell
+   * hands over the one callback that leaves a deleted bot's context behind.
+   * Optional: a sidebar rendered without it still compiles and still opens settings.
+   */
+  onBotDeleted?: (nextSessionId: string) => void
   onCreateGroup: () => void
   onSelectGroup: (groupId: string) => void
 }
@@ -284,10 +299,11 @@ export default function LeftSidebar({
   unreadGroupIds,
   mentionedGroupIds,
   onOpenBotConfig,
+  onBotDeleted,
   onCreateGroup,
   onSelectGroup,
 }: LeftSidebarProps): JSX.Element {
-  const { message } = App.useApp()
+  const { message, modal } = App.useApp()
   const { store, dispatch, proactiveUnread, markProactiveRead } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -510,6 +526,67 @@ export default function LeftSidebar({
     e.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-session-id="${next.id}"]`)?.focus()
   }
 
+  /**
+   * #271 — the bot's 3-dot menu (right of its name, bot mode only).
+   *
+   * The bottom-right pencil is gone: `编辑` here is the ONLY bot-settings door in this
+   * column, and `删除` is the same destructive action `BotConfigView` offers, built the
+   * same way — `canDeleteBot` decides whether it can fire at all (`default` is
+   * immutable), `DELETE_IMPACT_KEYS` spells out the cascade, and the confirm is the
+   * THEMED `App.useApp()` `modal`, never the static `Modal.confirm` (which renders
+   * outside this `<App>`'s ConfigProvider and paints a light panel on a dark app).
+   */
+  const activeBotId = bot?.id ?? botId
+  const botDeleteAllowed = canDeleteBot(activeBotId)
+
+  const requestBotDelete = useCallback(() => {
+    if (!canDeleteBot(activeBotId)) return
+    modal.confirm({
+      title: t(locale, 'bot.delete.confirm'),
+      okText: t(locale, 'bot.delete.action'),
+      okButtonProps: { danger: true },
+      cancelText: t(locale, 'common.cancel'),
+      content: (
+        <div className="ft-bot-delete-impact">
+          <p>{t(locale, 'bot.delete.warn')}</p>
+          <ul>
+            {DELETE_IMPACT_KEYS.map((key) => (
+              <li key={key}>{t(locale, `bot.delete.impact.${key}`)}</li>
+            ))}
+          </ul>
+        </div>
+      ),
+      onOk: async () => {
+        const res = (await window.api.bots.delete(activeBotId)) as { ok?: boolean; message?: string }
+        if (!res?.ok) {
+          message.error(res?.message || t(locale, 'bot.delete.failed'))
+          return
+        }
+        onBotDeleted?.(mainChatAfterBotDelete(activeBotId))
+      },
+    })
+  }, [activeBotId, locale, message, modal, onBotDeleted])
+
+  const botMenuItems: MenuProps['items'] = [
+    {
+      key: 'edit',
+      icon: <EditOutlined />,
+      label: t(locale, 'common.edit'),
+    },
+    {
+      key: 'delete',
+      icon: <DeleteOutlined />,
+      danger: true,
+      // `default` is immutable, so the item stays on the menu but cannot fire —
+      // the label says why, exactly like the disabled danger-zone button in
+      // BotConfigView.
+      disabled: !botDeleteAllowed,
+      label: botDeleteAllowed
+        ? t(locale, 'common.delete')
+        : t(locale, 'bot.delete.defaultLocked'),
+    },
+  ]
+
   return (
     <div className="ft-sidebar">
       <div className="ft-sidebar-brand">
@@ -551,6 +628,38 @@ export default function LeftSidebar({
             />
           )}
         </div>
+        {/* #271 — the bot's 3-dot menu lives HERE, right of its name, and only in bot
+            mode (the groups hub has no bot to edit or delete). It replaces the
+            bottom-right pencil: one bot, one menu, both actions in it. */}
+        {groupsMode ? null : (
+          <Dropdown
+            trigger={['click']}
+            placement="bottomRight"
+            menu={{
+              items: botMenuItems,
+              onClick: ({ key, domEvent }) => {
+                domEvent.stopPropagation()
+                if (key === 'edit') onOpenBotConfig()
+                else if (key === 'delete') requestBotDelete()
+              },
+            }}
+          >
+            <Button
+              type="text"
+              size="small"
+              className="ft-sidebar-bot-menu-btn"
+              icon={<MoreOutlined />}
+              onMouseDown={preventSidebarFocus}
+              // #271 — the affordance the old pencil had (accent while this bot's
+              // config page is the subject) moves onto the trigger, so "you are here"
+              // stays visible now that settings is one item behind a menu.
+              style={mainView === 'botconfig' ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'bot.menu')}
+              aria-label={t(locale, 'bot.menu')}
+              aria-haspopup="menu"
+            />
+          </Dropdown>
+        )}
       </div>
 
       <div className="ft-sidebar-nav">
@@ -577,9 +686,9 @@ export default function LeftSidebar({
         />
         {groupsMode ? null : (
           <>
-            {/* #263 — no destination rows here any more: 主对话 is the brand header
-                above, 机器人设置 the footer button below, and everything app-global
-                lives on the rail. The nav cluster is the search field's home. */}
+            {/* #263/#271 — no destination rows here any more: 主对话 is the brand header
+                above, 机器人设置 + 删除机器人 the brand row's 3-dot menu, and everything
+                app-global lives on the rail. The nav cluster is the search field's home. */}
           </>
         )}
       </div>
@@ -784,19 +893,9 @@ export default function LeftSidebar({
         <div className="ft-footer-action-scroll">
           <HostSlotOutlet name="sidebar.footer.action" />
         </div>
-        {/* #263 — the bottom-right button is Bot Settings now (pencil), not the app's
-            Settings: the window-wide page is on the rail. Class name kept so the
-            flat-surface / RTL / footer rules and the wiring gates still anchor on it. */}
-        <Button
-          type="text"
-          icon={<EditOutlined />}
-          className="ft-sidebar-settings-btn"
-          onMouseDown={preventSidebarFocus}
-          onClick={onOpenBotConfig}
-          style={mainView === 'botconfig' ? { color: 'var(--ft-accent)' } : undefined}
-          title={t(locale, 'bot.config')}
-          aria-label={t(locale, 'bot.config')}
-        />
+        {/* #271 — the bottom-right pencil is GONE: 机器人设置 and 删除机器人 are the
+            brand row's 3-dot menu now (one bot, one menu). The window Settings page
+            stays on the rail, so this column still owns no app-global entry point. */}
       </div>
     </div>
   )

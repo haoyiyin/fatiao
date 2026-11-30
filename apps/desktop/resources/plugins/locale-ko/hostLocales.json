@@ -226,7 +226,7 @@
     "skills.create": "스킬 만들기",
     "skills.createTemplate": "스킬을 만들어 주세요:",
     "nav.plugins": "플러그인",
-    "nav.marketplace": "마켓",
+    "nav.marketplace": "커넥터",
     "marketplace.tab.skills": "스킬",
     "marketplace.tab.plugins": "플러그인",
     "bot.tab.plugins": "플러그인",
@@ -694,6 +694,10 @@
     "desktopView.empty.title": "데스크톱 보기 연결이 끊겼습니다",
     "desktopView.empty.detail": "화면도, 끊긴 이유도 없습니다.",
     "desktopView.hint.observe": "에이전트 작업을 관찰 중입니다. 직접 조작하려면 직접 조작하기를 누르세요",
-    "desktopView.hint.takeover": "입력이 데스크톱으로 바로 전달됩니다. 권한 돌려주기를 누르면 에이전트가 이어갑니다"
+    "desktopView.hint.takeover": "입력이 데스크톱으로 바로 전달됩니다. 권한 돌려주기를 누르면 에이전트가 이어갑니다",
+    "marketplace.section.manage": "관리",
+    "marketplace.section.market": "마켓",
+    "common.edit": "편집",
+    "bot.menu": "봇 작업"
   }
 }

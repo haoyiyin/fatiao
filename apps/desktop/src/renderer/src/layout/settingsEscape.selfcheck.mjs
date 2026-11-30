@@ -250,6 +250,58 @@ check('shell passes onCloseSettings={closeSettings} exactly once', () => {
 check('shell keeps the settings entry path through enterSettings', () =>
   assert.match(shell, /if \(v === 'settings'\) \{\s*enterSettings\('general'\)/))
 
+// ── (f) #271: the sidebar's bot doors are the brand 3-dot menu ───────────────
+// The bottom-right pencil used to occupy the footer. It is gone; 编辑 / 删除 are
+// ONE dropdown right of the bot's name. Two things must stay true or this file
+// goes blind again: the menu must never become a second window-Settings entry
+// (that is the drift (d) exists for), and it must stay a door IN — Escape / the
+// panel's own handler remain the only way OUT of Settings.
+const MENU_MUT = process.env.FATIAO_SET_ESC_MUT ?? ''
+if (MENU_MUT && MENU_MUT !== 'menu-settings') {
+  console.error('unknown FATIAO_SET_ESC_MUT=' + MENU_MUT)
+  process.exit(2)
+}
+const menuSidebar =
+  MENU_MUT === 'menu-settings'
+    ? sidebar.replace("if (key === 'edit') onOpenBotConfig()", "if (key === 'edit') onMainViewChange('settings')")
+    : sidebar
+const sidebarCss = read('..', 'App.css')
+
+check('#271 the footer pencil is gone (the menu is the ONE bot-settings door here)', () => {
+  assert.equal(/ft-sidebar-settings-btn/.test(menuSidebar), false, 'the bottom-right pencil came back')
+  const footer = menuSidebar.slice(menuSidebar.indexOf('ft-sidebar-footer'))
+  assert.equal(/onOpenBotConfig/.test(footer), false, 'the footer still carries a bot-settings door')
+})
+check('#271 the brand 3-dot menu exists and offers edit + delete', () => {
+  const at = menuSidebar.indexOf('className="ft-sidebar-brand"')
+  const nav = menuSidebar.indexOf('<div className="ft-sidebar-nav">', at)
+  assert.ok(at > 0 && nav > at, 'brand row anchors missing')
+  const brand = menuSidebar.slice(at, nav)
+  assert.match(brand, /className="ft-sidebar-bot-menu-btn"/, 'the trigger disappeared')
+  assert.match(brand, /<Dropdown/, 'the trigger must open a real menu')
+  assert.match(brand, /if \(key === 'edit'\) onOpenBotConfig\(\)/, '编辑 must open Bot Settings')
+  assert.match(brand, /requestBotDelete/, '删除 must go through the confirm')
+})
+check('#271 the menu adds no window-Settings entry to this column', () => {
+  // Mutation: 编辑 routes to the window Settings view — a second entry point with a
+  // different close path, exactly the drift (d) is here to stop.
+  assert.equal(/onMainViewChange\('settings'\)/.test(menuSidebar), false, 'the menu routes to the window Settings page')
+  assert.equal(/'nav\.settings'/.test(menuSidebar), false, 'the menu labels a window-Settings control')
+  assert.equal((menuSidebar.match(/onCloseSettings\(\)/g) ?? []).length, 0, 'the menu became a Settings close path')
+})
+check('#271 the 3-dot trigger punches a no-drag hole (its row is the drag region)', () => {
+  const rule = sidebarCss.replace(/\/\*[\s\S]*?\*\//g, '').match(/\.ft-sidebar-brand \.ft-sidebar-bot-menu-btn\s*\{([^}]*)\}/)
+  assert.ok(rule, 'missing `.ft-sidebar-brand .ft-sidebar-bot-menu-btn` rule')
+  assert.match(rule[1], /-webkit-app-region:\s*no-drag/)
+})
+check('#271 the header block is left-aligned, not spaced apart', () => {
+  const rule = sidebarCss.replace(/\/\*[\s\S]*?\*\//g, '').match(/\.ft-sidebar-brand\s*\{([^}]*)\}/)
+  assert.ok(rule, 'missing `.ft-sidebar-brand` rule')
+  assert.match(rule[1], /justify-content:\s*flex-start;/)
+  // …and the darwin traffic-light clearance survives the realignment.
+  assert.match(sidebarCss, /html\[data-platform="darwin"\] \.ft-sidebar-brand\s*\{[^}]*padding-left:\s*78px;/)
+})
+
 // ── (e) i18n key ──────────────────────────────────────────────────────────
 check('common.close is in the union', () => assert.match(i18n, /\n {2}\| 'common\.close'\n/))
 check('common.close has zh + en', () => {

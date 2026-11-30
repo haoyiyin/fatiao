@@ -46,6 +46,7 @@ export default function SkillsPanel({
   onCreate,
   botId,
   catalog = false,
+  view: viewProp,
 }: {
   onCreate: () => void
   botId?: string
@@ -57,6 +58,15 @@ export default function SkillsPanel({
    * delete belongs to the catalog.
    */
   catalog?: boolean
+  /**
+   * #271 — the Connectors page owns the shelf switch now that it splits into
+   *  Manage / Market with two panels under each: it pins the view
+   * (`skills` = Manage = the installed list, `workshop` = Market = the shelf) and
+   * the panel's own `<Segmented>` stands down so one click never has two owners.
+   * Omitted (a bot page, or any caller that still wants the local switch) keeps
+   * the pre-#271 behaviour exactly.
+   */
+  view?: SkillsView
 }): JSX.Element {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
@@ -67,6 +77,10 @@ export default function SkillsPanel({
   const [loadFailed, setLoadFailed] = useState(false)
   // Catalog mode opens on the workshop shelf; a bot page has no shelf tab at all.
   const [view, setView] = useState<SkillsView>(catalog ? 'workshop' : 'skills')
+  // #271 — a pinned `view` prop wins: the Connectors page owns the shelf switch.
+  useEffect(() => {
+    if (viewProp) setView(viewProp)
+  }, [viewProp])
   const [toggling, setToggling] = useState<string | null>(null)
   const [workshopRefreshKey, setWorkshopRefreshKey] = useState(0)
   const [workshopAgreement, setWorkshopAgreement] = useState<{ needed: boolean; url?: string }>({ needed: false })
@@ -200,7 +214,7 @@ export default function SkillsPanel({
   return (
     <div className="ft-auto-panel ft-skills-panel">
       <div className="ft-skills-header">
-        {catalog ? (
+        {catalog && viewProp === undefined ? (
           <Segmented
             size="small"
             value={view}

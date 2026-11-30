@@ -95,6 +95,7 @@ export type MessageKey =
   | 'bot.delete.impact.skills'
   | 'bot.delete.impact.cron'
   | 'bot.delete.impact.channels'
+  | 'bot.menu'
   | 'bot.memory.add'
   | 'bot.memory.addPlaceholder'
   | 'bot.memory.addFailed'
@@ -477,6 +478,7 @@ export type MessageKey =
   | 'common.noResults'
   | 'common.remove'
   | 'common.close'
+  | 'common.edit'
   | 'automation.historyEmpty'
   | 'automation.deleteFail'
   | 'skills.title'
@@ -494,6 +496,8 @@ export type MessageKey =
   | 'skills.createTemplate'
   | 'nav.plugins'
   | 'nav.marketplace'
+  | 'marketplace.section.manage'
+  | 'marketplace.section.market'
   | 'marketplace.tab.skills'
   | 'marketplace.tab.plugins'
   | 'bot.tab.plugins'
@@ -822,6 +826,7 @@ const zh: Record<MessageKey, string> = {
   'bot.delete.impact.skills': '机器人技能',
   'bot.delete.impact.cron': '定时任务',
   'bot.delete.impact.channels': '渠道绑定',
+  'bot.menu': '机器人操作',
   'bot.memory.add': '添加',
   'bot.memory.addPlaceholder': '记一条关于这个机器人的事',
   'bot.memory.addFailed': '添加失败',
@@ -1224,6 +1229,7 @@ const zh: Record<MessageKey, string> = {
   'common.noResults': '没有匹配结果',
   'common.remove': '移除',
   'common.close': '关闭',
+  'common.edit': '编辑',
   'automation.historyEmpty': '暂无运行历史',
   'automation.deleteFail': '删除失败',
   'skills.title': '技能',
@@ -1240,7 +1246,9 @@ const zh: Record<MessageKey, string> = {
   'skills.create': '制作技能',
   'skills.createTemplate': '帮我创建一个技能：',
   'nav.plugins': '插件',
-  'nav.marketplace': '插件市场',
+  'nav.marketplace': '连接器',
+  'marketplace.section.manage': '管理',
+  'marketplace.section.market': '市场',
   'marketplace.tab.skills': '技能',
   'marketplace.tab.plugins': '插件',
   'bot.tab.plugins': '插件',
@@ -1560,6 +1568,7 @@ const en: Record<MessageKey, string> = {
   'bot.delete.impact.skills': 'Bot skills',
   'bot.delete.impact.cron': 'Scheduled jobs',
   'bot.delete.impact.channels': 'Channel bindings',
+  'bot.menu': 'Bot actions',
   'bot.memory.add': 'Add',
   'bot.memory.addPlaceholder': 'Something about this bot',
   'bot.memory.addFailed': 'Could not add',
@@ -1949,6 +1958,7 @@ const en: Record<MessageKey, string> = {
   'common.noResults': 'No matching results',
   'common.remove': 'Remove',
   'common.close': 'Close',
+  'common.edit': 'Edit',
   'automation.historyEmpty': 'No run history yet',
   'automation.deleteFail': 'Delete failed',
   'skills.title': 'Skills',
@@ -1965,7 +1975,9 @@ const en: Record<MessageKey, string> = {
   'skills.create': 'Create skill',
   'skills.createTemplate': 'Help me create a skill: ',
   'nav.plugins': 'Plugins',
-  'nav.marketplace': 'Marketplace',
+  'nav.marketplace': 'Connectors',
+  'marketplace.section.manage': 'Manage',
+  'marketplace.section.market': 'Market',
   'marketplace.tab.skills': 'Skills',
   'marketplace.tab.plugins': 'Plugins',
   'bot.tab.plugins': 'Plugins',
