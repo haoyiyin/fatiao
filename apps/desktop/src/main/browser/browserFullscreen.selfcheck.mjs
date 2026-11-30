@@ -17,12 +17,21 @@
  *
  * Negative control: comment out the `wc.on('enter-html-full-screen', …)` line
  * in browserTabPool.ts → (a) turns red (view bounds untouched, no fullscreen).
+ *
+ * #273 adds the probe-hosting contract: `attachProbe` must NEVER touch the visible
+ * window's `contentView` (every add/remove on a shown window makes macOS repaint the
+ * whole window — the Desktop View flicker). The gate counts `addChildView` /
+ * `removeChildView` calls on the real app window through (i) the CDP probe path, (ii)
+ * the desktop-view panel's own capture/dispose path, and (iii) a source-level read of
+ * `attachProbe`'s body. Negative control: put `w.contentView.addChildView(entry.view)`
+ * back into `attachProbe` → the probe assertions go red (verified: "the probe view is
+ * never a child of the visible window"), and the source gate reds on its own too.
  */
 import { registerHooks } from 'node:module'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 let n = 0
 function assert(cond, label) {
@@ -45,6 +54,10 @@ writeFileSync(
 export class FakeWindow {
   constructor() {
     this.children = new Set()
+    // #273: every mutation of a visible window's layer tree is recorded — the probe
+    // path must produce ZERO of them.
+    this.adds = []
+    this.removes = []
     this.contentBounds = { width: 800, height: 600 }
     this.fullscreen = false
     this.destroyed = false
@@ -54,8 +67,8 @@ export class FakeWindow {
   get contentView() {
     const self = this
     return {
-      addChildView(v) { self.children.add(v) },
-      removeChildView(v) { self.children.delete(v) },
+      addChildView(v) { self.children.add(v); self.adds.push(v) },
+      removeChildView(v) { self.children.delete(v); self.removes.push(v) },
     }
   }
   getContentBounds() { return { ...this.contentBounds } }
@@ -87,6 +100,9 @@ export const session = {
     return { setPermissionRequestHandler() {}, on() {} }
   },
 }
+// #273: the desktop-view host transport is driven too (the real Desktop View path).
+export const desktopCapturer = { getSources: async () => [] }
+export const screen = { getPrimaryDisplay: () => ({ size: { width: 0, height: 0 }, scaleFactor: 1 }) }
 `,
   'utf8',
 )
@@ -162,6 +178,40 @@ const { FakeWindow } = await import(pathToFileURL(STUB).href)
 // ── setup: one window, two tabs ─────────────────────────────────────────────
 const w = new FakeWindow()
 pool.setGetWindow(() => w)
+// #273: probes are hosted by a HIDDEN off-screen window. A fake stands in for the real
+// `BrowserWindow({show:false, paintWhenInitiallyHidden:true})`, so every attach/detach is
+// observable and the visible window's mutations stay countable.
+let lastProbeHost = null
+const makeProbeHost = () => {
+  const probeHost = {
+    children: new Set(),
+    adds: [],
+    removes: [],
+    destroyed: false,
+    isDestroyed() {
+      return probeHost.destroyed
+    },
+    destroy() {
+      probeHost.destroyed = true
+      probeHost.children.clear()
+    },
+  }
+  probeHost.contentView = {
+    addChildView: (v) => {
+      probeHost.children.add(v)
+      probeHost.adds.push(v)
+    },
+    removeChildView: (v) => {
+      probeHost.children.delete(v)
+      probeHost.removes.push(v)
+    },
+  }
+  return probeHost
+}
+pool.setProbeHostFactory(() => {
+  lastProbeHost = makeProbeHost()
+  return lastProbeHost
+})
 pool.destroyAll()
 
 const a = pool.createTab('https://example.com/a')
@@ -277,10 +327,11 @@ assert(pool.browserPermissionAllows('media') === false, 'permission: media denie
 assert(pool.browserPermissionAllows('geolocation') === false, 'permission: geolocation denied')
 assert(pool.browserPermissionAllows('notifications') === false, 'permission: notifications denied')
 
-// ── #269: CDP needs a paint surface, NOT the whole window ────────────────────
-// Regression gate for the full-window takeover: any CDP call on a tab the renderer
-// never sized used to attach its `WebContentsView` at `getContentBounds()` (0,0,w,h)
-// and cover the entire app. Now it attaches a 1x1 probe and emulates the viewport.
+// ── #269/#273: CDP needs a paint surface — but NEVER on the visible window ────
+// #269 stopped the full-window takeover by attaching a 1x1 probe to the app window;
+// #273 found that every such add/remove on a SHOWN window makes macOS repaint the whole
+// window (the Desktop View flicker). So the probe now lives in a hidden off-screen
+// host window and `w.contentView` is never mutated by the probe path.
 {
   const host = (await import('./browserViewHost.ts')).browserViewHost
   host.setGetWindow(() => w)
@@ -290,10 +341,17 @@ assert(pool.browserPermissionAllows('notifications') === false, 'permission: not
   const wcD = globalThis.__lastFakeWc
   const fullContent = { x: 0, y: 0, width: w.contentBounds.width, height: w.contentBounds.height }
 
+  const visibleAdds = w.adds.length
+  const visibleRemoves = w.removes.length
   await host.withDebuggerLock(async () => undefined)
 
   const probe = viewD.getBounds()
-  assert(w.children.has(viewD) === true, '#269 CDP on an unsized tab attaches a paint surface')
+  assert(lastProbeHost.children.has(viewD) === true, '#273 the probe is attached to the OFF-SCREEN probe host')
+  assert(w.children.has(viewD) === false, '#273 the probe view is never a child of the visible window')
+  assert(
+    w.adds.length === visibleAdds && w.removes.length === visibleRemoves,
+    '#273 the probe path makes ZERO addChildView/removeChildView calls on the visible window',
+  )
   assert(probe.x === 0 && probe.y === 0 && probe.width === 1 && probe.height === 1, '#269 that surface is a 1x1 probe, not the window')
   assert(
     !viewD.setBoundsCalls.some(
@@ -312,9 +370,12 @@ assert(pool.browserPermissionAllows('notifications') === false, 'permission: not
   const tabE = e.tabId
   const viewE = globalThis.__lastFakeView
   pool.setBoundsTab(tabE, { x: 0, y: 0, width: 700, height: 500 })
+  assert(w.children.has(viewE) === true, '#269 a renderer-sized tab IS attached to the visible window (real surface)')
+  const beforeReprobe = w.adds.length
   pool.focusTab(tabD)
   await host.withDebuggerLock(async () => undefined)
   assert(viewD.getBounds().width === 1, '#269 a probe re-attach stays 1x1')
+  assert(w.adds.length === beforeReprobe, '#273 re-probing never adds another child view to the visible window')
   assert(pool.getState(tabE).attached === true, '#269 the probe does not detach the tab that owns the window')
   assert(viewE.getBounds().width === 700 && viewE.getBounds().height === 500, '#269 the visible tab keeps its real bounds')
 
@@ -326,19 +387,112 @@ assert(pool.browserPermissionAllows('notifications') === false, 'permission: not
     '#269 the desktop-view panel emulates its OWN viewport size',
   )
 
-  // Renderer bounds are authoritative again: a real attach clears the emulation.
+  // Renderer bounds are authoritative again: the probe is HANDED BACK to the app window.
+  const addsBeforeReal = w.adds.length
   host.setBoundsTab(tabD, { x: 12, y: 34, width: 400, height: 300 })
   await new Promise((r) => setImmediate(r))
   assert(viewD.getBounds().x === 12 && viewD.getBounds().width === 400, '#269 real bounds replace the probe')
+  assert(lastProbeHost.children.has(viewD) === false, '#273 the off-screen host gives the view back')
+  assert(w.children.has(viewD) === true, '#273 ... and the visible window gets it (a REAL surface, exactly once)')
+  assert(w.adds.length === addsBeforeReal + 1, '#273 reparenting a probe is one visible-window add, not a stream of them')
   assert(
     wcD.sends.some((s) => s.method === 'Emulation.clearDeviceMetricsOverride'),
     '#269 a real attach clears the emulated viewport',
   )
 
-  // Closing the mirror releases the surface: no parked native view over the window.
-  host.releaseTabSurface(tabE)
-  assert(pool.getState(tabE).attached === false, '#269 release detaches the probe')
+  // Closing the mirror releases the OFF-SCREEN surface — the app window is untouched.
+  const f = pool.createTab('https://example.com/f')
+  const tabF = f.tabId
+  const viewF = globalThis.__lastFakeView
+  const addsBeforeRelease = w.adds.length
+  const removesBeforeRelease = w.removes.length
+  await host.withDebuggerLock(async () => undefined)
+  assert(lastProbeHost.children.has(viewF) === true, '#273 a fresh tab probes off-screen')
+  host.releaseTabSurface(tabF)
+  assert(pool.getState(tabF).attached === false, '#273 release detaches the probe')
+  assert(lastProbeHost.children.has(viewF) === false, '#273 ... from the off-screen host')
+  assert(
+    w.adds.length === addsBeforeRelease && w.removes.length === removesBeforeRelease,
+    '#273 closing the panel never adds/removes a child view on the visible window',
+  )
   pool.destroyAll()
+}
+
+// ── #273 P0: Desktop View connect/disconnect is invisible to the visible window ──
+// This is the exact user path from the issue (right-sidebar computer icon): the panel's
+// browser adapter grabs a frame through CDP. It must produce a frame and ZERO mutations
+// of the visible window's native child views.
+{
+  const host = (await import('./browserViewHost.ts')).browserViewHost
+  host.setGetWindow(() => w)
+  const { createBrowserTransport } = await import('../desktopView/hostTransport.ts')
+  const g = pool.createTab('https://example.com/g')
+  const tabG = g.tabId
+  const viewG = globalThis.__lastFakeView
+  const wcG = globalThis.__lastFakeWc
+  const transport = createBrowserTransport(
+    {
+      windowsBackend: () => null,
+      browser: {
+        activeTabId: () => host.getActiveTabId(),
+        withDebuggerLock: (fn) => host.withDebuggerLock(fn),
+        cdpSend: (method, params) => host.cdpSend(method, params),
+        navigate: (url) => host.navigate(url),
+        goBack: () => host.goBack(),
+        goForward: () => host.goForward(),
+        reload: () => host.reload(),
+        setViewport: (tabId, width, height) => host.emulateTabViewport(tabId, width, height),
+        releaseSurface: (tabId) => host.releaseTabSurface(tabId),
+      },
+      clipboard: { read: () => '', write: () => undefined },
+    },
+    tabG,
+  )
+
+  const addsBefore = w.adds.length
+  const removesBefore = w.removes.length
+  const frame = await transport.captureFrame({ width: 900, height: 600 })
+  assert(frame?.dataUrl === 'data:image/png;base64,AAAA', '#273 desktop view connect still gets a live frame')
+  assert(w.adds.length === addsBefore, '#273 Desktop View connect NEVER calls contentView.addChildView on the visible window')
+  assert(w.removes.length === removesBefore, '#273 Desktop View connect never removes a child view either')
+  assert(lastProbeHost.children.has(viewG) === true, '#273 its paint surface lives in the off-screen probe host')
+  const emulatedG = wcG.sends.filter((s) => s.method === 'Emulation.setDeviceMetricsOverride').pop()
+  assert(
+    emulatedG?.params?.width === 900 && emulatedG?.params?.height === 600,
+    '#273 the panel size reaches the page by emulation only',
+  )
+
+  await transport.dispose()
+  assert(
+    w.adds.length === addsBefore && w.removes.length === removesBefore,
+    '#273 Desktop View disconnect never touches the visible window either',
+  )
+  assert(lastProbeHost.children.has(viewG) === false, '#273 disconnect drops the off-screen surface')
+  pool.destroyAll()
+}
+
+// ── #273: the source-level half of the same invariant (mutation gate) ─────────
+// Behaviour can be faked by a stub; this reads the REAL function body. Restoring
+// `w.contentView.addChildView(entry.view)` inside `attachProbe` turns this red.
+{
+  const poolSrc = readFileSync(fileURLToPath(new URL('./browserTabPool.ts', import.meta.url)), 'utf8')
+  const start = poolSrc.indexOf('export function attachProbe')
+  const attachBody = poolSrc.slice(start, poolSrc.indexOf('\n}\n', start) + 3)
+  assert(start > 0 && attachBody.length > 100, '#273 attachProbe is found in the real source')
+  assert(!/w\.contentView/.test(attachBody), '#273 attachProbe never touches the visible window\'s contentView')
+  assert(
+    /host\.contentView\.addChildView\(entry\.view\)/.test(attachBody),
+    '#273 attachProbe attaches to the returned probe host instead',
+  )
+  const hostSrc = readFileSync(fileURLToPath(new URL('./browserViewHost.ts', import.meta.url)), 'utf8')
+  assert(
+    /isProbeTab\(tabId\) \? 'unknown' : 'hidden'/.test(hostSrc),
+    '#273 an off-screen probe\'s hidden visibilityState is a pass-through, never a deny',
+  )
+  assert(
+    /if \(entry\.probe\) return/.test(poolSrc),
+    '#273 the post-reload heal never re-attaches a probe to the visible window',
+  )
 }
 
 pool.setGetWindow(null)

@@ -142,6 +142,9 @@ async function ensureVisibleTab(tabId: string): Promise<void> {
   if (!isProbeTab(tabId)) return
   const w = browserWindowGetter?.()
   if (!w || w.isDestroyed()) return
+  // READ-ONLY use of the app window (#273): its content bounds are the viewport the
+  // agent tools inherit. The probe itself lives in the hidden off-screen host, so this
+  // path never mutates the visible window's native child views.
   const bounds = w.getContentBounds()
   // Agent tools keep the viewport they had before #269 (the content area); the
   // desktop-view panel overrides this per frame with its own panel size.
@@ -243,11 +246,19 @@ async function cdpType(text: string): Promise<void> {
 // session the click/type path already holds (caller must be inside
 // withDebuggerLock). Returns 'visible' | 'hidden' | 'unknown' (unknown = eval
 // failed; callers treat it as pass-through, never as a deny).
+//
+// #273: an off-screen PROBE tab is reported 'hidden' BY DESIGN (its surface lives in
+// the hidden probe window, not over the app). Reporting that as 'hidden' would make the
+// click/type heal deny every agent action on a legitimate probe, so a probe's verdict is
+// 'unknown' — the same pass-through an unresolvable probe already gets.
 async function pageVisibility(): Promise<'visible' | 'hidden' | 'unknown'> {
   try {
     const v = await cdpEval(`document.visibilityState`)
     if (v === 'visible') return 'visible'
-    if (v === 'hidden') return 'hidden'
+    if (v === 'hidden') {
+      const tabId = getActiveTabId()
+      return tabId && isProbeTab(tabId) ? 'unknown' : 'hidden'
+    }
     return 'unknown'
   } catch {
     return 'unknown'
@@ -311,6 +322,8 @@ export function emulateTabViewport(tabId: string, width: number, height: number)
 
 /** Give the tab back to the native bounds the renderer reports (panel closed / card shown). */
 export function releaseTabSurface(tabId: string): void {
+  // #273: `detachProbe` only ever touches the hidden probe host, so closing the panel
+  // cannot flash the visible window either.
   detachProbe(tabId)
   void clearViewport(tabId)
 }

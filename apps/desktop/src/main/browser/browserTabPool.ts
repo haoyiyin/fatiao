@@ -2,6 +2,11 @@ import { randomUUID } from 'crypto'
 import { pathToFileURL } from 'url'
 import { isAbsolute } from 'path'
 import { WebContentsView, session, type WebContents, type BrowserWindow } from 'electron'
+// Namespace import ON PURPOSE (#273): the probe host needs `BrowserWindow` at RUNTIME,
+// but a static named import would break every plain-node selfcheck whose electron stub
+// exports only `WebContentsView`/`session` (ESM link error). The namespace form links
+// against any stub and yields `undefined` when the constructor is absent.
+import * as electronRuntime from 'electron'
 import { completeNavigateUrl } from './completeNavigateUrl'
 import { setLastUrl, upsert } from './browserHistory'
 import { canCreateTab, classifyNavigationOutcome, pickNextActiveTabId } from './browserTabPoolHelpers'
@@ -36,7 +41,24 @@ type TabEntry = {
   approvedUrls: Set<string> // cap 16 FIFO
   lastBounds: BrowserBounds | null // last non-zero bounds, for post-reload re-assert
   probe: boolean // attached only as a 1x1 CDP paint surface (#269), never as the visible tab
+  probeHost: ProbeHostWindow | null // #273: the OFF-SCREEN window hosting a probe (never the app window)
 }
+
+/**
+ * The slice of `BrowserWindow` the off-screen probe host needs (#273). A selfcheck
+ * injects a fake so every add/remove mutation is observable.
+ */
+export interface ProbeHostWindow {
+  contentView: {
+    addChildView: (view: WebContentsView) => void
+    removeChildView: (view: WebContentsView) => void
+  }
+  isDestroyed: () => boolean
+  destroy: () => void
+}
+
+/** Anything that can hold native child views: the app window or the hidden probe host. */
+type ViewHost = { contentView: { removeChildView: (view: WebContentsView) => void } }
 
 // ── Pool state ──
 
@@ -53,6 +75,95 @@ let win: BrowserWindow | null = null
 let getWindowFn: (() => BrowserWindow | null) | null = null
 let broadcastFn: ((state: BrowserState) => void) | null = null
 let sessionHandlersWired = false
+
+// ── #273: the OFF-SCREEN probe host ──────────────────────────────────────────
+//
+// #269 kept CDP alive by attaching a 1x1 `WebContentsView` to the VISIBLE Fatiao
+// window. On macOS every `contentView.addChildView`/`removeChildView` on a shown
+// window rebuilds an NSView in that window's layer tree, so AppKit/compositor
+// repaints the WHOLE window for a couple of frames (a page-level
+// `Emulation.setDeviceMetricsOverride` makes it worse) — the full-window flicker
+// seen when a Desktop View / CDP probe connects (issue #273).
+//
+// A probe never needed the visible window: it needs a paintable surface with a
+// non-zero viewport. So probes are hosted by a HIDDEN, off-screen `BrowserWindow`
+// (`show:false` + `paintWhenInitiallyHidden:true`) and the visible window is never
+// mutated by the probe path again. Removing/adding that hidden window's children
+// cannot flash the app window: it is a different native window.
+
+const PROBE_HOST_RECT = { x: -32000, y: -32000, width: 1280, height: 800 } as const
+
+let probeHostFactory: (() => ProbeHostWindow | null) | null = null
+let probeHost: ProbeHostWindow | null = null
+
+/**
+ * Install (or clear) the probe-host factory. The default is the real hidden
+ * `BrowserWindow`; selfchecks inject a fake with recorded mutations.
+ */
+export function setProbeHostFactory(fn: (() => ProbeHostWindow | null) | null): void {
+  if (probeHostFactory === fn) return
+  destroyProbeHost()
+  probeHostFactory = fn
+}
+
+/** The real hidden window. Never `show()`n, never focused, never over the app window. */
+function createDefaultProbeHost(): ProbeHostWindow | null {
+  const ctor = (electronRuntime as { BrowserWindow?: new (opts: Record<string, unknown>) => BrowserWindow })
+    .BrowserWindow
+  if (typeof ctor !== 'function') return null
+  try {
+    return new ctor({
+      show: false,
+      // A hidden window still paints (and still lays out) with this on — which is
+      // exactly what `Page.captureScreenshot` needs from the probe.
+      paintWhenInitiallyHidden: true,
+      x: PROBE_HOST_RECT.x,
+      y: PROBE_HOST_RECT.y,
+      width: PROBE_HOST_RECT.width,
+      height: PROBE_HOST_RECT.height,
+      frame: false,
+      skipTaskbar: true,
+      focusable: false,
+      hasShadow: false,
+      webPreferences: { backgroundThrottling: false, sandbox: true, contextIsolation: true },
+    }) as unknown as ProbeHostWindow
+  } catch {
+    return null
+  }
+}
+
+function ensureProbeHost(): ProbeHostWindow | null {
+  if (probeHost && !probeHost.isDestroyed()) return probeHost
+  probeHost = null
+  probeHost = probeHostFactory ? probeHostFactory() : createDefaultProbeHost()
+  return probeHost
+}
+
+function destroyProbeHost(): void {
+  const host = probeHost
+  probeHost = null
+  if (!host) return
+  try {
+    host.destroy()
+  } catch {
+    // already gone
+  }
+}
+
+/**
+ * Remove a tab's native view from whichever window hosts it and clear the probe
+ * bookkeeping. The app window is only used when the tab is NOT a probe (#273).
+ */
+function detachView(entry: TabEntry, visible: BrowserWindow | null): void {
+  const host: ViewHost | null = entry.probe ? entry.probeHost ?? probeHost : visible
+  entry.probeHost = null
+  if (!host) return
+  try {
+    host.contentView.removeChildView(entry.view)
+  } catch {
+    // ignore — window may already be tearing down
+  }
+}
 
 const EMPTY_STATE: BrowserState = {
   tabId: '',
@@ -244,6 +355,7 @@ export function createTab(url?: string): { ok: true; tabId: string; state: Brows
     approvedUrls: new Set<string>(),
     lastBounds: null,
     probe: false,
+    probeHost: null,
   }
 
   wireEvents(entry)
@@ -272,12 +384,9 @@ export function destroyTab(tabId: string): { ok: true } {
   const oldActive = activeTabId
   const w = getWindowFn?.() ?? win
   if (fullscreenTabId === tabId) exitFullscreen(tabId)
-  if (entry.attached && w && !w.isDestroyed()) {
-    try {
-      w.contentView.removeChildView(entry.view)
-    } catch {
-      // ignore — window may already be tearing down
-    }
+  if (entry.attached) {
+    // #273: a probe's view lives in the hidden probe host, not in the app window.
+    detachView(entry, w && !w.isDestroyed() ? w : null)
   }
   try {
     entry.view.webContents.close()
@@ -339,11 +448,8 @@ function enterFullscreen(tabId: string): void {
   // cannot paint over the fullscreen page.
   for (const [id, other] of tabs) {
     if (id === tabId || !other.attached) continue
-    try {
-      w.contentView.removeChildView(other.view)
-    } catch {
-      // ignore — window may already be tearing down
-    }
+    // #273: detach from wherever that sibling actually lives (a probe lives off-screen).
+    detachView(other, w)
     other.attached = false
   }
   if (!entry.attached) {
@@ -424,11 +530,7 @@ function exitFullscreen(tabId: string): void {
       // ignore
     }
   } else if (w && !w.isDestroyed() && entry.attached) {
-    try {
-      w.contentView.removeChildView(entry.view)
-    } catch {
-      // ignore
-    }
+    detachView(entry, w)
     entry.attached = false
     if (visibleTabId === tabId) visibleTabId = null
   }
@@ -451,11 +553,7 @@ export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
     // Hidden (collapse / tab close): keep the page alive. Just detach from
     // the window — do NOT loadURL('about:blank').
     if (entry.attached) {
-      try {
-        w.contentView.removeChildView(entry.view)
-      } catch {
-        // ignore — window may already be tearing down
-      }
+      detachView(entry, w)
     }
     entry.attached = false
     if (visibleTabId === tabId) visibleTabId = null
@@ -469,11 +567,7 @@ export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
   if (fullscreenTabId && fullscreenTabId !== tabId) {
     if (rect.width <= 0 || rect.height <= 0) {
       if (entry.attached) {
-        try {
-          w.contentView.removeChildView(entry.view)
-        } catch {
-          // ignore — window may already be tearing down
-        }
+        detachView(entry, w)
       }
       entry.attached = false
       broadcast(tabId)
@@ -482,11 +576,7 @@ export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
     // Sibling wants to show while another tab is fullscreen: keep it detached
     // but record nothing — it re-reports after fullscreen exits.
     if (entry.attached) {
-      try {
-        w.contentView.removeChildView(entry.view)
-      } catch {
-        // ignore
-      }
+      detachView(entry, w)
       entry.attached = false
     }
     broadcast(tabId)
@@ -495,15 +585,16 @@ export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
   if (visibleTabId && visibleTabId !== tabId) {
     const other = tabs.get(visibleTabId)
     if (other && other.attached) {
-      if (w && !w.isDestroyed()) {
-        try {
-          w.contentView.removeChildView(other.view)
-        } catch {
-          // ignore
-        }
-      }
+      detachView(other, w && !w.isDestroyed() ? w : null)
       other.attached = false
     }
+  }
+  // A renderer bounds report makes this tab a REAL visible surface again: a probe
+  // parked in the hidden probe host is handed back to the app window here (#273).
+  if (entry.probe) {
+    detachView(entry, null)
+    entry.probe = false
+    entry.attached = false
   }
   if (!entry.attached && w && !w.isDestroyed()) {
     w.contentView.addChildView(entry.view)
@@ -533,37 +624,44 @@ export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
  * Deliberately does NOT touch `visibleTabId`/`activeTabId`: a probe is a paint
  * surface, not the tab the user asked to see. Claiming visibility would blank the
  * card that legitimately owns the window.
+ *
+ * #273: the probe is hosted by the HIDDEN off-screen probe window — NEVER by the
+ * visible Fatiao window. `w.contentView.addChildView` on a shown window makes macOS
+ * repaint the whole window (the Desktop View flicker), so this function only reads
+ * `w` to know the app still has a window.
  */
 export function attachProbe(tabId: string, rect: BrowserBounds): BrowserState {
   const entry = tabs.get(tabId)
   const w = getWindowFn?.() ?? win
   if (!entry || !w || w.isDestroyed()) return getState(tabId)
   if (entry.attached || fullscreenTabId === tabId) return getState(tabId)
-  w.contentView.addChildView(entry.view)
+  const host = ensureProbeHost()
+  if (!host) return getState(tabId)
+  try {
+    host.contentView.addChildView(entry.view)
+  } catch {
+    return getState(tabId)
+  }
   entry.view.setBounds(rect)
   entry.attached = true
   entry.probe = true
+  entry.probeHost = host
   broadcast(tabId)
   return getState(tabId)
 }
 
-/** Drop a probe attach (#269). No-op unless this tab is attached AS a probe. */
+/** Drop a probe attach (#269/#273). No-op unless this tab is attached AS a probe. */
 export function detachProbe(tabId: string): BrowserState {
   const entry = tabs.get(tabId)
   if (!entry || !entry.probe) return getState(tabId)
-  const w = getWindowFn?.() ?? win
-  entry.probe = false
+  // Order matters: `detachView` reads `entry.probe` to pick the host window.
   if (entry.attached) {
-    if (w && !w.isDestroyed()) {
-      try {
-        w.contentView.removeChildView(entry.view)
-      } catch {
-        // ignore — window may already be tearing down
-      }
-    }
+    detachView(entry, null)
     entry.attached = false
     broadcast(tabId)
   }
+  entry.probe = false
+  entry.probeHost = null
   return getState(tabId)
 }
 
@@ -637,6 +735,9 @@ export function reassertTabVisibility(tabId: string): void {
   const entry = tabs.get(tabId)
   const w = getWindowFn?.() ?? win
   if (!entry || !entry.attached || !entry.lastBounds || !w || w.isDestroyed()) return
+  // #273: a probe is not on the app window, so there is nothing to re-assert there —
+  // and re-attaching it "to heal" would put a native view back over the chat.
+  if (entry.probe) return
   try {
     w.contentView.removeChildView(entry.view)
   } catch {
@@ -722,6 +823,8 @@ export function destroyAll(): { ok: true } {
   tabs.clear()
   activeTabId = null
   visibleTabId = null
+  // #273: the hidden probe window is ours alone; it dies with the pool.
+  destroyProbeHost()
   // Do not unset getWindowFn.
   return { ok: true }
 }

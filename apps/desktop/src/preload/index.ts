@@ -672,6 +672,13 @@ const api = {
     openBrowser: (p?: { url?: string }): Promise<unknown> =>
       ipcRenderer.invoke('desktopView:openBrowser', p ?? {}),
     closeBrowser: (): Promise<unknown> => ipcRenderer.invoke('desktopView:closeBrowser'),
+    // #273: containerized Linux desktop lifecycle (status is a STATE, never a throw).
+    containerStatus: (p?: { sessionId?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('desktopView:containerStatus', p ?? {}),
+    containerStart: (p?: { sessionId?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('desktopView:containerStart', p ?? {}),
+    containerStop: (p?: { sessionId?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('desktopView:containerStop', p ?? {}),
     onState: (cb: (state: unknown) => void): (() => void) => {
       const handler = (_e: unknown, state: unknown) => cb(state)
       ipcRenderer.on('desktopView:state', handler)

@@ -14,8 +14,10 @@ import {
   disposeDesktopView,
   registerDesktopViewHandlers,
   type DesktopViewBridge,
+  type DesktopViewContainerHost,
   type DesktopViewIpcFace,
 } from './ipcMain'
+import { createContainerDesktop, type ContainerDesktopManager } from './containerDesktop'
 import { createDesktopViewTransport, type DesktopViewHostDeps, type WindowsInputBackend } from './hostTransport'
 
 /**
@@ -100,6 +102,35 @@ async function createHostInputBackend(): Promise<WindowsInputBackend | null> {
   }
 }
 
+/**
+ * #273: the containerized Linux desktop. Created lazily — a user who never opens
+ * Desktop View never spawns a docker CLI, and a machine without Docker simply gets a
+ * `state:'unavailable'` status (never an exception, never a window).
+ */
+let containerDesktop: ContainerDesktopManager | null = null
+
+function containerHost(): DesktopViewContainerHost {
+  if (!containerDesktop) containerDesktop = createContainerDesktop()
+  const manager = containerDesktop
+  return {
+    status: (sessionId) => manager.status(sessionId),
+    start: (sessionId) => manager.start(sessionId),
+    stop: (sessionId) => manager.stop(sessionId),
+  }
+}
+
+/** App quit: stop the containers WE started (a dev-owned desktop is left alone). */
+async function disposeContainerDesktop(): Promise<void> {
+  const manager = containerDesktop
+  containerDesktop = null
+  if (!manager) return
+  try {
+    await manager.dispose()
+  } catch {
+    // quit must never throw
+  }
+}
+
 /** `windows` pack backend wrapper (tool name -> handler), or the host fallback. */
 function windowsBackend(): DesktopViewHostDeps['windowsBackend'] {
   return async () => {
@@ -161,6 +192,7 @@ export function registerDesktopViewIpc(getWin: () => BrowserWindow | null): void
     },
     host: {
       createTransport: (source: string) => createDesktopViewTransport(hostDeps(), source),
+      container: containerHost(),
     },
   }
 
@@ -179,6 +211,7 @@ export function registerDesktopViewIpc(getWin: () => BrowserWindow | null): void
   // (a) app quit
   app.on('before-quit', () => {
     void disposeDesktopView()
+    void disposeContainerDesktop()
   })
   // (b) window close — the panel's frames and its parked agent mutex die with it.
   const win = getWin()
