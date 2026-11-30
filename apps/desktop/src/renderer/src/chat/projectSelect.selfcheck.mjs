@@ -7,9 +7,10 @@
  * WHY this exists (issue: 项目选择框字体不对齐 + 下拉是裸选项):
  *   · The folder picker was `size="small" variant="borderless"` with no type ramp of its
  *     own, so it rendered at the composer's inherited font size while the approval
- *     Select is pinned to 12px/muted by
- *     `.ft-composer-card .ft-composer-permission .ant-select-selection-item`. Two selects
- *     in the same row visibly disagreed on font size.
+ *     Select is pinned to 12px/secondary by the permission rule below. #272 put BOTH
+ *     pickers on the same line (`.ft-composer-outside .ft-composer-permission
+ *     .ant-select-selection-item`), so this gate now compares two neighbours instead of
+ *     two rows that merely sat next to each other.
  *   · The dropdown rows were bare labels ("无" / "选择文件夹…"): nothing told the user what
  *     either option does. They are two-line rows now (label + one-line explanation), and
  *     the bound folder's explanation is its FULL path (it used to be in the box tooltip,
@@ -202,7 +203,9 @@ function ruleBody(cssText, selector) {
 }
 // The picker's rules moved with the control: the scope is the outside line now.
 const OUTSIDE_ITEM_SEL = '.ft-composer-outside .ft-composer-project .ant-select-selection-item'
-const permItem = ruleBody(cssSrc, '.ft-composer-card .ft-composer-permission .ant-select-selection-item')
+// #272 — the approval picker moved onto this same line, so its ramp is scoped the same way.
+const PERMISSION_ITEM_SEL = '.ft-composer-outside .ft-composer-permission .ant-select-selection-item'
+const permItem = ruleBody(cssSrc, PERMISSION_ITEM_SEL)
 check('approval select item rule found', permItem !== null)
 const projItem = ruleBody(cssSrc, OUTSIDE_ITEM_SEL)
 // The type-ramp predicate, reused by the NEG mutation below.

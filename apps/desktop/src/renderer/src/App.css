@@ -1506,10 +1506,11 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   color: var(--ft-text-title);
   background: var(--ft-bg-hover);
 }
-/* #267 #17 — the `@` bot-mention trigger. Same 28px icon-button box as its siblings
-   (`+`, attachment, permission), with a text glyph instead of wiping in an icon
-   asset: 15px/500, secondary tone, centred. It sits immediately right of Attachment
-   and is NOT given its own border/fill — the row stays flat. */
+/* #272 — the `@` bot-mention trigger. Same 28px icon-button box as its siblings (`+`,
+   attachment), with a text glyph instead of wiping in an icon asset: 15px/600,
+   secondary tone, centred. It sits immediately right of Attachment and is NOT given its
+   own border/fill — the row stays flat. The button only TOGGLES the picker state; the
+   picker (`.ft-mention-popover`, below) is what the open state paints. */
 .ft-composer-toolbar-btn.ft-composer-mention.ant-btn {
   width: 28px;
   height: 28px;
@@ -1559,6 +1560,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   display: flex;
   flex-direction: row;
   align-items: center;
+  /* #272 — ProjectSelect -> PermissionControls, 4px apart: the permission picker is
+     the second control from the left, and leads the group on the main chat where the
+     project picker is not rendered. */
   gap: 4px;
   min-width: 0;
   flex: 0 1 auto;
@@ -1587,7 +1591,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-composer-outside .ft-composer-project .ant-select-selector {
   padding-inline: 4px;
 }
-/* Same type ramp as the approval picker inside the card: 12px muted + ellipsis. */
+/* Same type ramp as its neighbour on this line (the project picker): 12px secondary +
+   ellipsis. */
 .ft-composer-outside .ft-composer-project .ant-select-selection-item {
   /* 180px cap minus the arrow + padding: long folder names get an ellipsis. */
   font-size: 12px;
@@ -1607,6 +1612,33 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* #272 — the run-permission picker left the card. It now sits on the meta line UNDER
+   the card (`outside-left`, shield icon + label + caret): second from the left, directly
+   right of the project picker in a regular session, and leftmost on the main chat, where
+   that picker is not rendered at all. Its type ramp therefore matches its neighbour
+   (12px secondary) instead of the in-card toolbar ramp it used to inherit. */
+.ft-composer-outside .ft-composer-permission.ant-select {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 180px;
+  min-width: 4em;
+  color: var(--ft-text-muted) !important;
+}
+.ft-composer-outside .ft-composer-permission .ant-select-selector {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding-inline: 4px !important;
+  height: auto !important;
+}
+.ft-composer-outside .ft-composer-permission .ant-select-selection-item {
+  font-size: 12px;
+  color: var(--ft-text-secondary) !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 8em;
 }
 /* Second line of a project dropdown row: what that option actually does. */
 .ft-composer-project-desc {
@@ -1865,28 +1897,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-composer-card .ft-composer-send.ant-btn:disabled {
   color: var(--ft-text-muted);
   background: transparent;
-}
-/* Run-permission picker: in the toolbar, right of the attach button. */
-.ft-composer-card .ft-composer-permission.ant-select {
-  flex: 0 0 auto;
-  width: fit-content !important;
-  min-width: 4em;
-  color: var(--ft-text-muted) !important;
-}
-.ft-composer-card .ft-composer-permission .ant-select-selector {
-  border: none !important;
-  box-shadow: none !important;
-  background: transparent !important;
-  padding-inline: 4px !important;
-  height: auto !important;
-}
-.ft-composer-card .ft-composer-permission .ant-select-selection-item {
-  font-size: 12px;
-  color: var(--ft-text-muted) !important;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 8em;
 }
 /* Model picker box: size to label, no chrome border, never steal the row.
    #238 replaced the antd Select with the custom listbox in chat/ModelPicker.tsx,
@@ -2305,28 +2315,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   color: var(--ft-text-muted);
   background: transparent;
 }
-/* Run-permission picker: embedded inside the input area, left side */
-.ft-composer-card .ft-composer-permission.ant-select {
-  flex: 0 0 auto;
-  width: fit-content !important;
-  min-width: 4em;
-  color: var(--ft-text-muted) !important;
-}
-.ft-composer-card .ft-composer-permission .ant-select-selector {
-  border: none !important;
-  box-shadow: none !important;
-  background: transparent !important;
-  padding-inline: 4px !important;
-  height: auto !important;
-}
-.ft-composer-card .ft-composer-permission .ant-select-selection-item {
-  font-size: 12px;
-  color: var(--ft-text-muted) !important;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 8em;
-}
+/* #272 — (removed) the second, stale copy of the in-card permission ramp. The picker
+   is on the outside line now, so its ONE ramp lives with the project picker's. */
 
 /* ── Step 5 — Queue Strip ── */
 .ft-queue-strip {
@@ -6055,7 +6045,11 @@ html[data-platform="darwin"] .ft-bot-rail {
   outline-offset: -2px;
 }
 
-/* ── Mention popover (composer + group composer) ── */
+/* ─ Mention popover (composer + group composer) —
+   Anchored to the nearest positioned ancestor (`.ft-composer-frame`), so `bottom:
+   100% + 4px` sits it just above the composer card, at the card's left edge. #272:
+   the component only paints while the composer's picker state is OPEN (typing a
+   `@query`, or the `@` toolbar toggle) — it is not a permanent strip over the input. ─ */
 .ft-mention-popover {
   position: absolute;
   left: 0;

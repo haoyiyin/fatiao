@@ -7,23 +7,31 @@
  * draft's mention token starts. `role=listbox` + `role=option` + `aria-selected`
  * are what make it announceable; the rows are real click targets with
  * `onMouseDown` prevented so the composer keeps the caret.
+ *
+ * #272 — `candidates.length === 0` was the ONLY gate, so a caller that handed over
+ * an unfiltered list (an empty mention query matches EVERY peer bot) painted the
+ * whole bot list above an idle composer with nothing to trigger it. Visibility is
+ * now the caller's explicit decision (`open`): the popover never appears by itself.
  */
 import { BotAvatar } from './BotAvatar'
 import { t } from '../i18n/i18n'
 import type { MentionBot } from './mentions'
 
 export function BotMentionPopover({
+  open = true,
   candidates,
   activeIndex,
   locale,
   onPick,
 }: {
+  /** #272 — the composer's picker state (`typed` / `button`) gates every frame. */
+  open?: boolean
   candidates: readonly MentionBot[]
   activeIndex: number
   locale: string
   onPick: (bot: MentionBot) => void
 }): JSX.Element | null {
-  if (candidates.length === 0) return null
+  if (!open || candidates.length === 0) return null
   const active = activeIndex >= 0 && activeIndex < candidates.length ? activeIndex : 0
   return (
     <div className="ft-mention-popover" role="listbox" aria-label={t(locale, 'mention.title')}>

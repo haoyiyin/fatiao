@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
 import { Button, Select, App } from 'antd'
 import { SendOutlined, PaperClipOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
@@ -20,6 +20,14 @@ import { dropRemovedStaged } from './dropStagedUpload'
 import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock, DRAFT_ATTACH_KEY } from './attachSingleFlight'
 import { PermissionControls, ProjectSelect, ATTACHMENT_MAX, MAX_MESSAGE_CHARS } from './ChatComposer'
+import { BotMentionPopover } from '../bots/BotMentionPopover'
+import {
+  mentionCandidates,
+  mentionMove,
+  mentionToken,
+  withMention,
+  type MentionBot,
+} from '../bots/mentions'
 import { isMainChat } from '../state/mainChat'
 import { HeroHeatmap } from './HeroHeatmap'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
@@ -97,6 +105,15 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
   )
   const submittingRef = useRef(false)
   const chipInputRef = useRef<RefChipInputHandle>(null)
+  // #272 — the `@` mention picker (`null` = closed, else the `@query` the list filters
+  // by; see ChatComposer). The hero page has the same `@` trigger as the chat composer,
+  // so it needs the same list + keys; without this state the button used to seed an `@`
+  // into the draft and pop nothing up.
+  const [mentionPicker, setMentionPicker] = useState<string | null>(null)
+  const [mentionIndex, setMentionIndex] = useState(0)
+  // Read by the stable `handleTextChange`; the peer list refreshes from `bots:changed`.
+  const peerBotsRef = useRef<readonly BotRecord[]>(peerBots ?? [])
+  peerBotsRef.current = peerBots ?? []
   // `clear()` (called on send) also fires onAttachmentsChange([]): dropping the
   // staged copies then would delete files the message is about to need, because
   // the first send of a fresh session has no index entry yet (ensureDir runs
@@ -172,6 +189,12 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
     setHasText(isSendableText(v))
+    // #272 — the trailing `@query` (if any) is what opens the mention picker; any other
+    // keystroke closes it, including one that follows the `@` button.
+    const peers = peerBotsRef.current
+    const token = peers.length > 0 ? mentionToken(v) : null
+    setMentionPicker(token ? token.query : null)
+    setMentionIndex(0)
     // host-qa-1023 §2: persist the hero draft on change through the storage helper
     // (debounced + max wait, see scheduleHeroDraft). Empty/whitespace text makes
     // saveHeroDraft() removeItem, so a cleared or sent draft leaves NO key behind.
@@ -256,17 +279,65 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 
   /**
-   * #267 (item #17) — the `@` toolbar button, same seed-the-draft trick as
-   * ChatComposer's: append a trailing `@` (a space first when the draft would
-   * otherwise glue onto a word), which makes `mentionToken` report an empty query
-   * and opens the picker, then put the caret back in the composer.
+   * #272 — the `@` toolbar trigger TOGGLES the mention picker instead of seeding the
+   * draft with `@` (the #267 behaviour wrote a character the user never typed, so
+   * cancelling left a stray `@` behind). Open ⇒ every peer bot (`query: ''`), closed ⇒
+   * the draft is byte-identical to what it was before the click. Only `pickMention`
+   * inserts text (`withMention`).
    */
-  const openMentionPicker = useCallback(() => {
-    const draft = chipInputRef.current?.getText?.() ?? ''
-    const needsSpace = draft.length > 0 && !/\s$/.test(draft)
-    chipInputRef.current?.setText(`${draft}${needsSpace ? ' ' : ''}@`)
+  const toggleMentionPicker = useCallback(() => {
+    setMentionPicker((cur) => (cur === null ? '' : null))
+    setMentionIndex(0)
     chipInputRef.current?.focus()
   }, [])
+
+  /** Insert `@Name ` in place of the half-typed token (or append it when none is open)
+   *  and close the picker. `setText` round-trips through `onTextChange`. */
+  const pickMention = useCallback((bot: MentionBot) => {
+    const next = withMention(textRef.current, bot.name)
+    chipInputRef.current?.setText(next)
+    textRef.current = next
+    setMentionPicker(null)
+    setMentionIndex(0)
+    chipInputRef.current?.focus()
+  }, [])
+
+  const mentionList = mentionCandidates(
+    { bots: peerBots ?? [], activeBotId: store.activeBotId },
+    mentionPicker ?? '',
+  )
+  // #272 — the popover is shown from THIS state, never from the candidate list alone
+  // (an empty query matches every peer bot ⇒ an untriggered floating bot list).
+  const mentionOpen = mentionPicker !== null && mentionList.length > 0
+
+  /**
+   * Capture phase on the composer frame: while the picker is open it OWNS ↑/↓/Enter/Esc,
+   * exactly like ChatComposer's, so Enter picks a bot instead of sending a half-typed
+   * mention and Esc closes the list without touching the draft.
+   */
+  const handleMentionKeys = useCallback(
+    (e: KeyboardEvent<HTMLDivElement>): void => {
+      if (!mentionOpen) return
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        e.stopPropagation()
+        setMentionIndex((i) => mentionMove(i, e.key === 'ArrowDown' ? 1 : -1, mentionList.length))
+        return
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault()
+        e.stopPropagation()
+        pickMention(mentionList[mentionIndex] ?? mentionList[0])
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        setMentionPicker(null)
+      }
+    },
+    [mentionOpen, mentionList, mentionIndex, pickMention],
+  )
 
   useEffect(() => {
     // An explicit gesture (a static suggestion chip click → requestComposerFill) is
@@ -480,23 +551,23 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
           onAttachmentsChange={handleAttachmentsChange}
           onSubmitKey={send}
         />
+        {/* #272 — hero composer's picker, gated on the same open state as the chat one. */}
+        <BotMentionPopover
+          open={mentionOpen}
+          candidates={mentionList}
+          activeIndex={mentionIndex}
+          locale={locale}
+          onPick={pickMention}
+        />
       </div>
-      {/* ONE bottom toolbar row, card width: PermissionControls → + → attach → `@` |
-          model → the right strip → send. Permission leads because this page is what
-          an empty session (incl. the main chat) shows; Select Project lives on the
-          outside line under the card, never in the toolbar (#267 #17). No plugin
-          glyph in the row: the toolbar seat (`conversation.input.left`) lives in the
-          `+` panel (round-2 decisions #2/#3). */}
+      {/* ONE bottom toolbar row, card width: plus → attach → `@` | model → the right
+          strip → send. #272 moved PermissionControls OFF this row: it sits on the meta
+          line under the card (`.ft-composer-outside-left`), directly right of Select
+          Project when that picker is shown and leftmost when it is not. The left group
+          never carries a picker. No plugin glyph in the row: the toolbar seat
+          (`conversation.input.left`) lives in the `+` panel (round-2 decisions #2/#3). */}
       <div className="ft-composer-toolbar">
         <div className="ft-composer-toolbar-left">
-          <PermissionControls
-            value={permissionMode}
-            locale={locale}
-            onChange={(cfg) => {
-              setPermissionMode(cfg)
-              setLastPermissionMode(cfg)
-            }}
-          />
           {/* `+`: ComposerSeatMenu owns the PlusOutlined trigger and its popover. */}
           <ComposerSeatMenu locale={locale} sessionId={store.activeSessionId} />
           <Button
@@ -507,16 +578,18 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
             title={t(locale, 'composer.upload')}
             aria-label={t(locale, 'composer.upload')}
           />
-          {/* #267 #17 — `@` trigger: same 28px icon-button geometry as its siblings,
-              directly right of Attachment. Hidden when there is no peer bot to
-              mention (the picker would always come up empty). */}
+          {/* #272 — `@` trigger: same 28px icon-button geometry as its siblings,
+              directly right of Attachment. It TOGGLES the picker and never writes into
+              the draft. Hidden when there is no peer bot to mention. */}
           {(peerBots?.length ?? 0) > 0 && (
             <Button
               type="text"
               className="ft-composer-toolbar-btn ft-composer-mention"
-              onClick={openMentionPicker}
+              onClick={toggleMentionPicker}
               title={t(locale, 'mention.title')}
               aria-label={t(locale, 'mention.title')}
+              aria-expanded={mentionOpen}
+              aria-haspopup="listbox"
             >
               <span className="ft-composer-mention-glyph" aria-hidden="true">@</span>
             </Button>
@@ -575,15 +648,25 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
     </div>
   )
 
-  // The line UNDER the card: project folder on the left, context gauge on the right.
-  // #267 (#18) — the main chat carries no project folder (same rule as ChatComposer),
-  // so its outside line closes to an empty left cell that never shows a picker.
+  // The line UNDER the card: project folder + run-permission on the left, context gauge
+  // on the right. #272 — PermissionControls lives HERE: second from the left, directly
+  // right of Select Project in a regular session, and leftmost on the main chat, where
+  // the project picker is not rendered at all (#267 #18 — the main chat carries no
+  // project folder).
   const outside = (
     <div className="ft-composer-outside">
       <div className="ft-composer-outside-left">
         {!isMainChat(store.activeSessionId) && (
           <ProjectSelect value={projectPath} locale={locale} onChange={setProjectPath} />
         )}
+        <PermissionControls
+          value={permissionMode}
+          locale={locale}
+          onChange={(cfg) => {
+            setPermissionMode(cfg)
+            setLastPermissionMode(cfg)
+          }}
+        />
       </div>
       <div className="ft-composer-outside-right">
         <ContextUsageBar
@@ -596,8 +679,10 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
   )
 
   // The frame wrapper carries the card plus the outside line (position: relative).
+  // #272 — the mention keys are captured here so ↑/↓/Enter/Esc drive the picker from
+  // the input AND from the `@` trigger, exactly like ChatComposer's root handler.
   const framed = (
-    <div className="ft-composer-frame">
+    <div className="ft-composer-frame" onKeyDownCapture={handleMentionKeys}>
       {card}
       {outside}
     </div>
