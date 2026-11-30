@@ -1,34 +1,46 @@
-// automation/guideSeed.selfcheck.mjs — the shipped default guide job (#183).
+// automation/guideSeed.selfcheck.mjs — the RETIRED default guide job (#183 → #275).
 //
 // Run: node apps/desktop/resources/plugins/automation/guideSeed.selfcheck.mjs
 //
-// WHY: #183 turns the guide into this pack's DEFAULT automation job (visible,
-// editable, disableable, enabled at first launch) that fires into the main chat
-// at 21:00 every day. This gate drives the REAL backend through its REAL
-// lifecycle hook (`app-ready`) against throwaway data roots, and pins:
+// WHY: #183 shipped a built-in "Getting started" automation row
+// (`automation-guide-default`, daily 21:00, enabled) seeded once per install into
+// `<dataRoot>/pluginJobs.json`. #275 removed that job: the app must not create a
+// scheduled task on its own, on a fresh profile or on an upgraded one.
 //
-//   (i)   fresh data root ⇒ exactly one guide row, enabled, daily 21:00, NO
-//         `timeZone` key, kind 'agent', permissionMode skip, and a written
-//         `defaults.json` stamp;
-//   (ii)  marker present ⇒ no second row, and a USER-DELETED row never comes
-//         back;
-//   (iii) `pluginJobs.json` wiped (a reinstall: the manifest purges "jobs") ⇒
-//         the row is seeded again;
-//   (iv)  the goal teaches the five topics, carries the `ui-locale` language
-//         clause with the zh fallback, and is not an inventory of what happens
-//         to be installed;
-//   (v)   seeding twice in one process does not duplicate the row.
+// So this gate is now a REVERSE regression gate. It drives the REAL backend
+// through its REAL lifecycle hook (`app-ready`) against throwaway data roots,
+// with the REAL timers stubbed, and pins:
 //
-// Mutation contract: seeding unconditionally, seeding without the marker,
-// seeding only on a missing marker (which would break (iii)), or dropping
-// `timeZone`-free daily schedule all turn this RED.
+//   (i)   a fresh data root seeds NOTHING — no store, no guide row, no timer;
+//   (ii)  a legacy `pluginJobs.json` that still holds the shipped guide row has
+//         it PRUNED on `app-ready`, and every user-created row in that same file
+//         survives byte-for-byte (goal / schedule / enabled / nameKey / runs);
+//   (iii) a user row that merely reuses the shipped NAME is not the shipped row
+//         and survives — the match is the id, nothing else;
+//   (iv)  a store that does not contain the guide is not rewritten at all;
+//   (v)   the retired seed helper stays dead: `seedDefaultGuideJob()` returns
+//         false and writes nothing, no matter how often it is called;
+//   (vi)  the localized label still resolves in the UI client, and its copy is
+//         intact in `locales.json` — a stale row left by an old build renders as
+//         text, never as the raw key `plugin.automation.job.guide.name`.
+//
+// Mutation contract (each turns this RED, by the names printed here):
+//   - seeding again on `app-ready`: (i) fresh / (v) retired seed;
+//   - `seedDefaultGuideJob` upserting again: (v);
+//   - dropping the prune, or filtering it on anything but the id: (ii);
+//   - filtering the prune on the NAME: (iii);
+//   - rewriting the store when nothing matched: (iv);
+//   - re-arming the 90s first-run timer: (i);
+//   - dropping `job.guide.name` from `locales.json` or from the client's
+//     `nameKey` resolution: (vi).
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   register,
   seedDefaultGuideJob,
+  pruneLegacyGuideJob,
   GUIDE_JOB_ID,
   GUIDE_JOB_NAME,
   GUIDE_JOB_NAME_KEY,
@@ -74,9 +86,9 @@ const bridge = {
 register(bridge)
 const call = (name, args) => services.get(name)(args)
 
-// Stub the real timers: startTick() and the #186-2 one-shot first run both arm on
-// 'app-ready' and must not keep the process alive (the tick itself is covered by
-// backend.selfcheck.mjs, the first-run arming by guideFirstRun.selfcheck.mjs).
+// Stub the REAL timers: startTick() (and formerly the #186-2 one-shot first run)
+// arm on 'app-ready' and must not keep this process alive. `armedTimeouts` is the
+// evidence for (i): a retired feature must arm NOTHING.
 const realSetInterval = globalThis.setInterval
 const realSetTimeout = globalThis.setTimeout
 const armedTimeouts = []
@@ -96,6 +108,8 @@ function makeRoot() {
 }
 
 const storePath = (root) => join(root, 'pluginJobs.json')
+const writeItems = (root, items) =>
+  writeFileSync(storePath(root), JSON.stringify({ version: 1, items }, null, 2), 'utf-8')
 const readItems = (root) => {
   try {
     const json = JSON.parse(readFileSync(storePath(root), 'utf8'))
@@ -104,122 +118,182 @@ const readItems = (root) => {
     return []
   }
 }
-const readMarker = (root) => {
-  try {
-    return JSON.parse(readFileSync(join(root, 'defaults.json'), 'utf8'))
-  } catch {
-    return null
-  }
-}
 const settle = () => new Promise((r) => realSetTimeout(r, 30))
 
+/** A row the USER created through the automation UI — nothing to do with the guide. */
+const userJob = (id, extra = {}) => ({
+  id,
+  kind: 'agent',
+  pluginSlug: 'automation',
+  botId: 'default',
+  targetSession: 'main',
+  name: 'Morning brief',
+  goal: 'Summarize my inbox.',
+  schedule: { kind: 'daily', dailyAt: '09:30' },
+  enabled: true,
+  lastRunAt: null,
+  permissionMode: { approvals: 'skip' },
+  ...extra,
+})
+
+/** The row #183 seeded on a brand-new install (shape copied from the shipped seed). */
+const shippedGuideJob = () => ({
+  id: GUIDE_JOB_ID,
+  kind: 'agent',
+  pluginSlug: 'automation',
+  botId: 'default',
+  targetSession: 'main',
+  name: GUIDE_JOB_NAME,
+  nameKey: GUIDE_JOB_NAME_KEY,
+  goal: 'You are the built-in guide of this desktop agent.',
+  schedule: { kind: 'daily', dailyAt: GUIDE_DAILY_AT },
+  enabled: true,
+  lastRunAt: null,
+  permissionMode: { approvals: 'skip' },
+})
+
 try {
-  // ── (i) fresh data root ⇒ exactly one seeded row ────────────────────────
-  const root1 = makeRoot()
-  await call('setDataRoot', { root: root1 })
-  lifecycle({ type: 'app-ready' })
-  await settle()
-
-  const seeded = readItems(root1)
-  check('(i) fresh data root seeds exactly one guide row', seeded.length === 1, JSON.stringify(seeded.map((j) => j.id)))
-  const guide = seeded[0] ?? {}
-  check('(i) the row uses the stable guide id', guide.id === GUIDE_JOB_ID, guide.id)
-  check('(i) kind is agent (a full agent turn, not a plugin tool)', guide.kind === 'agent', guide.kind)
-  check('(i) the row ships enabled', guide.enabled === true, guide.enabled)
-  check('(i) schedule kind is daily', guide.schedule?.kind === 'daily', JSON.stringify(guide.schedule))
-  check('(i) dailyAt is 21:00', guide.schedule?.dailyAt === '21:00' && GUIDE_DAILY_AT === '21:00', JSON.stringify(guide.schedule))
-  check(
-    '(i) the schedule carries NO timeZone key (machine local zone)',
-    !!guide.schedule && !Object.prototype.hasOwnProperty.call(guide.schedule, 'timeZone'),
-    JSON.stringify(guide.schedule),
-  )
-  check('(i) permissionMode is skip', guide.permissionMode?.approvals === 'skip', JSON.stringify(guide.permissionMode))
-  // #186-2 inverted the name contract: the stored name is the locale-neutral
-  // English fallback (no hour — the schedule column renders the time), and the
-  // localized label comes from the full i18n key in `nameKey`.
-  check('(i) the stored name is the neutral English fallback', guide.name === GUIDE_JOB_NAME && GUIDE_JOB_NAME === 'Getting started', guide.name)
-  check('(i) the stored name carries no hour any more', !/\d{1,2}:\d{2}/.test(String(guide.name ?? '')), guide.name)
-  check('(i) the stored name is not the legacy Chinese literal', guide.name !== '新手指引 21:00', guide.name)
-  check(
-    '(i) the row carries the full i18n key for the localized label',
-    guide.nameKey === GUIDE_JOB_NAME_KEY && GUIDE_JOB_NAME_KEY === 'plugin.automation.job.guide.name',
-    guide.nameKey,
-  )
-  check('(i) the row passes the pack validator round-trip', guide.pluginSlug === 'automation' && Array.isArray(guide.runs), JSON.stringify(guide.pluginSlug))
-  const marker1 = readMarker(root1)
-  check('(i) defaults.json carries a numeric guideSeededAt', !!marker1 && typeof marker1.guideSeededAt === 'number', JSON.stringify(marker1))
-  // #186-2: a brand-new profile also gets ONE immediate run (a 90s timer, not a
-  // same-tick fire). The arming contract is pinned in guideFirstRun.selfcheck.mjs;
-  // here we only prove the boot path reaches it.
-  check(
-    '(i) a brand-new profile arms the one-shot first run',
-    armedTimeouts.length === 1 && armedTimeouts[0].ms === GUIDE_FIRST_RUN_DELAY_MS,
-    JSON.stringify(armedTimeouts.map((a) => a.ms)),
-  )
-
-  // ── (ii) marker present ⇒ no second row; a user-deleted row stays dead ──
-  lifecycle({ type: 'app-ready' })
-  await settle()
-  check('(ii) a second app-ready does not add a second row', readItems(root1).length === 1, JSON.stringify(readItems(root1).map((j) => j.id)))
-  await call('removePluginJob', { id: GUIDE_JOB_ID })
-  check('(ii) fixture: the user deleted the guide row', readItems(root1).length === 0)
-  lifecycle({ type: 'app-ready' })
-  await settle()
-  check('(ii) a user-deleted guide row does NOT come back', readItems(root1).length === 0, JSON.stringify(readItems(root1).map((j) => j.id)))
-  check('(ii) the marker survived the delete-and-reopen', typeof readMarker(root1)?.guideSeededAt === 'number')
-
-  // ── (iii) store wiped (reinstall) ⇒ seeded again ────────────────────────
-  rmSync(storePath(root1), { force: true })
-  check('(iii) fixture: pluginJobs.json is gone', !existsSync(storePath(root1)))
-  lifecycle({ type: 'app-ready' })
-  await settle()
-  const reseeded = readItems(root1)
-  check('(iii) a reinstalled pack re-seeds the guide row', reseeded.length === 1 && reseeded[0].id === GUIDE_JOB_ID, JSON.stringify(reseeded.map((j) => j.id)))
-  check('(iii) the re-seeded row keeps the shipped schedule', reseeded[0]?.schedule?.dailyAt === '21:00' && reseeded[0]?.enabled === true, JSON.stringify(reseeded[0]?.schedule))
-
-  // ── (iv) the goal text ──────────────────────────────────────────────────
-  const goal = String(reseeded[0]?.goal ?? '')
-  // "The four topics" of the plan = plugin / skill / UI language / real work +
-  // the artifact/export loop.
-  for (const [label, needle] of [
-    ['making a plugin', 'plugin.json'],
-    ['making a skill', 'SKILL.md'],
-    ['switching the UI language', 'UI language'],
-    ['real work on the computer', 'real work on the computer'],
-    ['the artifact/export loop', 'artifact'],
-  ]) {
-    check(`(iv) the goal covers ${label}`, goal.includes(needle), goal.slice(0, 200))
-  }
-  check('(iv) the goal names the export targets', /docx/.test(goal) && /xlsx/.test(goal) && /pptx/.test(goal) && /pdf/i.test(goal))
-  check('(iv) the goal carries the ui-locale path', goal.includes(join(root1, 'ui-locale')), goal.slice(-400))
-  check('(iv) the goal states the zh fallback', /unreadable, use zh/.test(goal), goal.slice(-400))
-  check('(iv) the goal forbids an inventory', /Do NOT list, count or advertise/.test(goal))
-  // No installed PLUGIN may be advertised, and no line may name two installed
-  // SKILLS (a doc pointer is fine, a catalogue is not).
+  // ── (i) a fresh data root seeds NOTHING ─────────────────────────────────
   {
-    const here = import.meta.dirname
-    const pluginSlugs = readdirSync(join(here, '..'), { withFileTypes: true })
-      .filter((d) => d.isDirectory() && d.name !== 'automation' && !d.name.startsWith('locale-'))
-      .map((d) => d.name)
-    const skillSlugs = readdirSync(join(here, '..', '..', 'skills'), { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .map((d) => d.name)
-    const tokenRe = (slug) => new RegExp(`(?<![\\w-])${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`)
-    const namedPlugins = pluginSlugs.filter((s) => tokenRe(s).test(goal))
-    check('(iv) the goal advertises no installed plugin', namedPlugins.length === 0, namedPlugins.join(','))
-    const worstLine = goal
-      .split('\n')
-      .map((line) => skillSlugs.filter((s) => tokenRe(s).test(line)))
-      .reduce((max, hits) => (hits.length > max.length ? hits : max), [])
-    check('(iv) no line is a skill inventory (≤1 installed skill slug)', worstLine.length <= 1, worstLine.join(','))
+    armedTimeouts.length = 0
+    const root = makeRoot()
+    await call('setDataRoot', { root })
+    lifecycle({ type: 'app-ready' })
+    await settle()
+
+    check('(i) a fresh data root writes no pluginJobs.json at all', !existsSync(storePath(root)), storePath(root))
+    check('(i) the fresh data root lists zero jobs', readItems(root).length === 0, JSON.stringify(readItems(root).map((j) => j.id)))
+    check('(i) no defaults.json seed stamp is written any more', !existsSync(join(root, 'defaults.json')))
+    check(
+      '(i) a fresh profile arms no first-run timer any more (#186-2 retired with the job)',
+      armedTimeouts.length === 0,
+      JSON.stringify(armedTimeouts.map((t) => t.ms)),
+    )
+    check(
+      '(i) the retired 90s delay is unreachable from the boot path',
+      armedTimeouts.every((t) => t.ms !== GUIDE_FIRST_RUN_DELAY_MS) && GUIDE_FIRST_RUN_DELAY_MS === 90_000,
+      JSON.stringify(armedTimeouts.map((t) => t.ms)),
+    )
+    check(
+      '(i) the listed jobs never contain the shipped guide id',
+      !call('listPluginJobs', {}).some((j) => j.id === GUIDE_JOB_ID),
+      JSON.stringify(call('listPluginJobs', {}).map((j) => j.id)),
+    )
+    check('(i) seedDefaultGuideJob reports "nothing seeded"', seedDefaultGuideJob() === false, 'returned true')
+    check('(i) ... and that call wrote no store', !existsSync(storePath(root)))
   }
 
-  // ── (vi) the localized label: pack copy + the ui/client.js resolution ──
+  // ── (ii) legacy store: the guide row is pruned, the user's rows survive ──
+  {
+    armedTimeouts.length = 0
+    const root = makeRoot()
+    writeItems(root, [
+      shippedGuideJob(),
+      userJob('pj_user_daily'),
+      userJob('pj_user_weekly', {
+        name: 'Weekly review',
+        schedule: { kind: 'weekly', days: [1, 3, 5], at: '18:15' },
+        nameKey: 'plugin.automation.job.user.name',
+        runs: [{ at: 1_700_000_000_000, status: 'ok' }],
+      }),
+      userJob('pj_user_off', { name: 'Paused one', enabled: false }),
+      userJob('pj_other_bot', { botId: 'helper', targetSession: 'new' }),
+    ])
+    const before = readItems(root)
+    const keep = new Map(before.filter((j) => j.id !== GUIDE_JOB_ID).map((j) => [j.id, JSON.stringify(j)]))
+
+    await call('setDataRoot', { root })
+    lifecycle({ type: 'app-ready' })
+    await settle()
+
+    const after = readItems(root)
+    check(
+      '(ii) fixture: the store held the shipped guide row',
+      before.some((j) => j.id === GUIDE_JOB_ID),
+      JSON.stringify(before.map((j) => j.id)),
+    )
+    check(
+      '(ii) app-ready pruned the shipped guide row',
+      !readItems(root).some((j) => j.id === GUIDE_JOB_ID),
+      JSON.stringify(after.map((j) => j.id)),
+    )
+    check('(ii) every user row survived', after.length === before.length - 1, `${before.length}→${after.length}`)
+    check(
+      '(ii) the surviving rows are unchanged (goal/schedule/enabled/runs/nameKey)',
+      after.every((j) => keep.get(j.id) === JSON.stringify(j)),
+      after.map((j) => j.id).join(','),
+    )
+    check('(ii) a disabled user row stays disabled', after.find((j) => j.id === 'pj_user_off')?.enabled === false)
+    check("(ii) another bot's row is untouched", after.find((j) => j.id === 'pj_other_bot')?.botId === 'helper')
+    check('(ii) the store keeps the {version:1, items} shape', JSON.parse(readFileSync(storePath(root), 'utf8')).version === 1)
+    check(
+      '(ii) pruning seeds no replacement row',
+      after.every((j) => j.id !== GUIDE_JOB_ID && !/guide/i.test(String(j.nameKey ?? ''))),
+      after.map((j) => j.id).join(','),
+    )
+    check('(ii) pruning arms no timer', armedTimeouts.length === 0, JSON.stringify(armedTimeouts.map((t) => t.ms)))
+    check('(ii) pruning is idempotent (second call removes nothing)', pruneLegacyGuideJob().length === 0)
+  }
+
+  // ── (iii) same NAME, different id ⇒ a user row, never pruned ────────────
+  {
+    armedTimeouts.length = 0
+    const root = makeRoot()
+    writeItems(root, [
+      userJob('pj_user_mine', { name: GUIDE_JOB_NAME, nameKey: GUIDE_JOB_NAME_KEY, goal: 'My own daily nudge.' }),
+    ])
+    await call('setDataRoot', { root })
+    lifecycle({ type: 'app-ready' })
+    await settle()
+    const after = readItems(root)
+    check(
+      '(iii) a user row that reuses the shipped name/nameKey survives',
+      after.length === 1 && after[0].id === 'pj_user_mine',
+      JSON.stringify(after.map((j) => j.id)),
+    )
+    check('(iii) that row keeps its own goal', after[0]?.goal === 'My own daily nudge.', after[0]?.goal)
+    check('(iii) the prune match is the id alone, not the name', !/name\s*===/.test(String(pruneLegacyGuideJob)))
+  }
+
+  // ── (iv) a store with no guide row is not rewritten ─────────────────────
+  {
+    armedTimeouts.length = 0
+    const root = makeRoot()
+    writeItems(root, [userJob('pj_user_keep')])
+    const rawBefore = readFileSync(storePath(root), 'utf8')
+    await call('setDataRoot', { root })
+    lifecycle({ type: 'app-ready' })
+    await settle()
+    check('(iv) the file is byte-identical after a no-op boot', readFileSync(storePath(root), 'utf8') === rawBefore)
+    check(
+      '(iv) the only row is still the user row',
+      readItems(root).length === 1 && readItems(root)[0].id === 'pj_user_keep',
+      JSON.stringify(readItems(root).map((j) => j.id)),
+    )
+    check('(iv) prune reports an empty removed list when nothing matched', pruneLegacyGuideJob().length === 0)
+  }
+
+  // ── (v) the retired seed helper is dead ───────────────────────────────────
+  {
+    armedTimeouts.length = 0
+    const root = makeRoot()
+    await call('setDataRoot', { root })
+    const r1 = seedDefaultGuideJob()
+    const r2 = seedDefaultGuideJob()
+    await settle()
+    check('(v) seedDefaultGuideJob returns false', r1 === false && r2 === false, `${r1}/${r2}`)
+    check('(v) seedDefaultGuideJob writes no store', !existsSync(storePath(root)))
+    check('(v) seedDefaultGuideJob writes no defaults.json stamp', !existsSync(join(root, 'defaults.json')))
+    check('(v) seedDefaultGuideJob arms no timer', armedTimeouts.length === 0, JSON.stringify(armedTimeouts.map((t) => t.ms)))
+    check('(v) seedDefaultGuideJob leaves the job list empty', call('listPluginJobs', {}).length === 0)
+  }
+
+  // ── (vi) an old row renders as its label, never as the raw key ────────────
   {
     const SHIPPED = ['zh', 'en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es', 'zh-hant']
     const locales = JSON.parse(readFileSync(join(import.meta.dirname, 'locales.json'), 'utf8'))
     const missing = SHIPPED.filter((l) => typeof locales[l]?.['job.guide.name'] !== 'string')
-    check('(vi) every shipped locale carries job.guide.name', missing.length === 0, missing.join(','))
+    check('(vi) every shipped locale still carries job.guide.name', missing.length === 0, missing.join(','))
     check('(vi) the en copy equals the stored neutral name', locales.en?.['job.guide.name'] === GUIDE_JOB_NAME, locales.en?.['job.guide.name'])
     check('(vi) the zh copy is 新手指引', locales.zh?.['job.guide.name'] === '新手指引', locales.zh?.['job.guide.name'])
     check(
@@ -228,36 +302,8 @@ try {
       SHIPPED.filter((l) => /\d{1,2}:\d{2}/.test(String(locales[l]?.['job.guide.name'] ?? ''))).join(','),
     )
     const src = readFileSync(join(import.meta.dirname, 'ui', 'client.js'), 'utf8')
-    check('(vi) the name column resolves job.nameKey through t()', /job\.nameKey\s*\?\s*t\(job\.nameKey\)/.test(src))
-    check(
-      '(vi) the name column falls back to the stored name when the key is missing',
-      /!==\s*job\.nameKey/.test(src),
-    )
-  }
-
-  // ── (v) seeding twice in one process does not duplicate ─────────────────
-  {
-    const root2 = makeRoot()
-    await call('setDataRoot', { root: root2 })
-    lifecycle({ type: 'app-ready' })
-    await settle()
-    check('(v) fixture: the second root seeded once', readItems(root2).length === 1)
-    const again1 = seedDefaultGuideJob()
-    const again2 = seedDefaultGuideJob()
-    check('(v) re-running the seed returns false (already seeded)', again1 === false && again2 === false, `${again1}/${again2}`)
-    check('(v) seeding twice in one process keeps exactly one row', readItems(root2).length === 1, JSON.stringify(readItems(root2).map((j) => j.id)))
-  }
-
-  // ── (vii) a writer that re-upserts the full row keeps `nameKey` ──────────
-  {
-    const root3 = makeRoot()
-    await call('setDataRoot', { root: root3 })
-    lifecycle({ type: 'app-ready' })
-    await settle()
-    const before = readItems(root3)[0]
-    const saved = call('upsertPluginJob', { ...before, goal: before.goal }) ?? {}
-    check('(vii) upsertPluginJob writes nameKey back to disk', readItems(root3)[0]?.nameKey === GUIDE_JOB_NAME_KEY, readItems(root3)[0]?.nameKey)
-    check('(vii) the upsert return value keeps nameKey', saved.nameKey === GUIDE_JOB_NAME_KEY, saved.nameKey)
+    check('(vi) the name column still resolves job.nameKey through t()', /job\.nameKey\s*\?\s*t\(job\.nameKey\)/.test(src))
+    check('(vi) the name column still falls back to the stored name', /!==\s*job\.nameKey/.test(src))
   }
 } finally {
   globalThis.setInterval = realSetInterval

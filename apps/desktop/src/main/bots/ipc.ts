@@ -55,6 +55,8 @@ import {
   updateBot,
 } from './store'
 import { deleteBot, type DeleteBotDeps } from './lifecycle'
+// #275 — a fresh bot introduces itself once, from the host (never a cron row).
+import { sendBotFirstGreeting } from './firstGreeting'
 import {
   emitBotChangeEvent,
   readBotAuditEntries,
@@ -401,6 +403,10 @@ export function registerBotsIpc(
       }
       // #259 — a bot created outside a modal callback must still reach the rail.
       emitBotChangeEvent({ kind: 'profile', botId: record.id, action: 'bot.create' })
+      // #275 — fire-and-forget hello: the modal must close NOW, and a greeting that
+      // needs a model call (or has to fall back) must never make `bots:create` slow.
+      // `sendBotFirstGreeting` never throws and re-checks the bot before writing.
+      void sendBotFirstGreeting(dataRoot, record).catch(() => {})
       return success(record)
     } catch (error) {
       return storeFailure(error)

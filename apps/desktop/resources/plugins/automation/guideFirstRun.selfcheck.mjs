@@ -1,40 +1,39 @@
-// automation/guideFirstRun.selfcheck.mjs — the guide's one-shot first run (#186-2).
+// automation/guideFirstRun.selfcheck.mjs — the RETIRED one-shot guide first run
+// (#186-2 → #275).
 //
 // Run: node apps/desktop/resources/plugins/automation/guideFirstRun.selfcheck.mjs
 //
-// WHY: the shipped guide job only fired at 21:00, so a brand-new install showed
-// nothing until the next evening. #186-2 decision (user): on a BRAND-NEW profile
-// — the main chat has never held a user message — the guide fires once, on a
-// short delay after boot, then keeps the daily 21:00 schedule.
+// WHY: #186-2 armed a one-shot guide run ~90s after boot on a BRAND-NEW profile (the
+// main chat had never held a user message). #275 retired it: the pack no longer
+// schedules any work on its own, and a fresh bot greets its user from its own
+// persona instead (`src/main/bots/firstGreeting.ts`).
 //
-// This gate drives the REAL backend through its REAL lifecycle hook, with stubbed
-// timers so the arming is observed instead of waited for:
+// This gate is now a REVERSE regression gate. It drives the REAL backend through its
+// REAL lifecycle hook with stubbed timers, and pins that the retired timer stays
+// retired on every profile shape that used to arm it:
 //
-//   (i)   `mainChatLooksEmpty` + empty `sessions/index.json` ⇒ the one-shot timer
-//         is armed with GUIDE_FIRST_RUN_DELAY_MS;
-//   (ii)  an index row with a `firstMessageAt` (and no `draft`) ⇒ NOT armed;
-//   (iii) an index whose only row is `draft: true` ⇒ armed;
-//   (iv)  a missing index file (fresh install) ⇒ armed;
-//   (v)   two `app-ready` events in one process ⇒ exactly ONE timer;
-//   (vi)  `before-quit` clears the armed timer.
+//   (i)   empty `sessions/index.json` ⇒ nothing armed, no hidden host run;
+//   (ii)  an index row with a `firstMessageAt` ⇒ nothing armed;
+//   (iii) a draft-only index (`draft: true`) ⇒ nothing armed;
+//   (iv)  a missing index file (fresh install) ⇒ nothing armed;
+//   (v)   two `app-ready` events in one process ⇒ still nothing armed;
+//   (vi)  `before-quit` has nothing to clear (no timer was ever handed to it);
+//   (vii) the `GUIDE_FIRST_RUN_DELAY_MS_` constant is not a live knob — no
+//         `setTimeout` in the boot path receives it;
+//   (viii) `mainChatLooksEmpty` survives as a PREDICATE ONLY (the bot greeting hook
+//         reuses it) and does not schedule anything itself.
 //
-// The predicate and the constants are the SHIPPED ones (`mainChatLooksEmpty`,
-// `GUIDE_FIRST_RUN_DELAY_MS`, `GUIDE_JOB_ID`) — this file never re-implements the
-// rule it is checking.
-//
-// Mutation contract: inverting the empty-index branch in `armGuideFirstRun`
-// (arming only when the chat is NOT empty) turns (i)/(iii)/(iv) RED by name;
-// dropping `clearTimeout` from the teardown turns (vi) RED.
+// Mutation contract (each turns this RED, by name):
+//   - re-arming the one-shot run on `app-ready`: (i)/(iii)/(iv)/(vii);
+//   - arming it only when the chat is NON-empty: (ii);
+//   - arming a second one on a repeated `app-ready`: (v);
+//   - dropping the teardown `clearTimeout`: (vi);
+//   - making `mainChatLooksEmpty` do a host call or arm a timer: (viii).
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  register,
-  mainChatLooksEmpty,
-  GUIDE_JOB_ID,
-  GUIDE_FIRST_RUN_DELAY_MS,
-} from './backend.js'
+import { register, mainChatLooksEmpty, GUIDE_FIRST_RUN_DELAY_MS } from './backend.js'
 
 let failures = 0
 const check = (name, cond, detail) => {
@@ -47,10 +46,9 @@ const check = (name, cond, detail) => {
 }
 
 // ── Stubbed timers ──────────────────────────────────────────────────────────
-// setTimeout is how the one-shot run is armed; setInterval is the 15s tick, which
-// must not keep this process alive. clearTimeout is captured so (vi) can prove the
-// armed timer was really cleared (the real clearTimeout on a token object would
-// throw / be a no-op).
+// setTimeout is how the one-shot run USED to be armed; setInterval is the 15s tick,
+// which must not keep this process alive. clearTimeout is captured so (vi) can prove
+// nothing was handed to a teardown that claims to clear the first run.
 const realSetInterval = globalThis.setInterval
 const realSetTimeout = globalThis.setTimeout
 const realClearTimeout = globalThis.clearTimeout
@@ -119,108 +117,102 @@ const boot = async (root) => {
   await settle()
 }
 const resetTimers = () => {
-  // One install per process in the product, so a case boundary has to go through
-  // the same teardown the host emits between profiles (otherwise the module's
-  // "already armed" guard would leak from the previous case — which is exactly
-  // what case (v) proves is correct within one root).
   lifecycle({ type: 'before-quit' })
   armed = []
   cleared = []
+  hostCalls.length = 0
 }
+/** A boot that tried to greet on its own would show up as one of these. */
+const guideHostCalls = () => hostCalls.filter((c) => c.name === 'agentRun' || c.name === 'ensureSessionDir')
+
+const USER_ROW = { id: 'main', firstMessageAt: 1_700_000_000_000 }
+const DRAFT_ROW = { id: 'main', draft: true }
 
 try {
-  // ── (i) empty index ⇒ armed ─────────────────────────────────────────────
+  // ── (i) an empty main chat arms NOTHING ──────────────────────────────────
   {
     resetTimers()
     const root = makeRoot([])
     await boot(root)
-    check('(i) mainChatLooksEmpty is true for an empty index', mainChatLooksEmpty(root) === true)
-    check(
-      '(i) an empty sessions index arms the one-shot first run',
-      firstRuns().length === 1,
-      JSON.stringify(armed.map((t) => t.ms)),
-    )
-    check(
-      '(i) the first run waits GUIDE_FIRST_RUN_DELAY_MS (90s), not one tick',
-      firstRuns()[0]?.ms === GUIDE_FIRST_RUN_DELAY_MS && GUIDE_FIRST_RUN_DELAY_MS === 90_000,
-      String(firstRuns()[0]?.ms),
-    )
-    // The fresh install really did seed the guide row this one-shot will run.
-    const row = call('getPluginJob', { id: GUIDE_JOB_ID })
-    check('(i) the one-shot timer targets the seeded guide job', row?.id === GUIDE_JOB_ID, JSON.stringify(row))
+    check('(i) an empty sessions index arms no timer', armed.length === 0, JSON.stringify(armed.map((t) => t.ms)))
+    check('(i) … and specifically not the retired 90s first-run timer', firstRuns().length === 0)
+    check('(i) it makes no hidden host run on the user\'s behalf', guideHostCalls().length === 0, JSON.stringify(guideHostCalls().map((c) => c.name)))
+    check('(i) the boot writes no pluginJobs.json at all', !existsSync(join(root, 'pluginJobs.json')))
   }
 
-  // ── (ii) a real conversation ⇒ NOT armed ────────────────────────────────
+  // ── (ii) a profile that already talked arms NOTHING ─────────────────────
   {
     resetTimers()
-    const root = makeRoot([
-      { sessionId: 's1', relativeDir: '20260101/0900', createdDate: '20260101', folderName: 'x', createdAt: 1, firstMessageAt: 2, title: 'hi' },
-    ])
-    await boot(root)
-    check('(ii) mainChatLooksEmpty is false once a user message exists', mainChatLooksEmpty(root) === false)
-    check('(ii) an existing conversation does NOT arm the one-shot run', firstRuns().length === 0, JSON.stringify(armed.map((t) => t.ms)))
+    await boot(makeRoot([USER_ROW]))
+    check('(ii) a used main chat arms no timer', armed.length === 0, JSON.stringify(armed.map((t) => t.ms)))
+    check('(ii) … and not the 90s first-run timer either', firstRuns().length === 0)
+    check('(ii) it makes no hidden host run', guideHostCalls().length === 0, JSON.stringify(guideHostCalls().map((c) => c.name)))
   }
 
-  // ── (iii) draft-only rows (tooling materialized, never sent) ⇒ armed ────
+  // ── (iii) a draft-only index arms NOTHING (it used to arm the run) ──────
   {
     resetTimers()
-    const root = makeRoot([
-      { sessionId: 's2', relativeDir: '20260101/0910', createdDate: '20260101', folderName: 'y', createdAt: 1, draft: true },
-    ])
-    await boot(root)
-    check('(iii) a draft-only index still counts as empty', mainChatLooksEmpty(root) === true)
-    check('(iii) a draft-only profile arms the one-shot run', firstRuns().length === 1, JSON.stringify(armed.map((t) => t.ms)))
+    await boot(makeRoot([DRAFT_ROW]))
+    check('(iii) a draft-only profile arms no timer', armed.length === 0, JSON.stringify(armed.map((t) => t.ms)))
+    check('(iii) … the retired 90s timer included', firstRuns().length === 0)
+    check('(iii) a draft-only profile still makes no hidden host run', guideHostCalls().length === 0, JSON.stringify(guideHostCalls().map((c) => c.name)))
   }
 
-  // ── (iv) missing index file ⇒ armed ─────────────────────────────────────
+  // ── (iv) a missing index (fresh install) arms NOTHING ───────────────────
   {
     resetTimers()
     const root = makeRoot(undefined)
+    check('(iv) fixture: no sessions/index.json on disk', !existsSync(join(root, 'sessions', 'index.json')))
     await boot(root)
-    check('(iv) a missing sessions/index.json is treated as empty', mainChatLooksEmpty(root) === true)
-    check('(iv) a missing index arms the one-shot run', firstRuns().length === 1, JSON.stringify(armed.map((t) => t.ms)))
+    check('(iv) a missing index arms no timer', armed.length === 0, JSON.stringify(armed.map((t) => t.ms)))
+    check('(iv) … the retired 90s timer included', firstRuns().length === 0)
+    check('(iv) a missing index makes no hidden host run', guideHostCalls().length === 0, JSON.stringify(guideHostCalls().map((c) => c.name)))
   }
 
-  // ── (v) two app-ready events ⇒ exactly one timer ────────────────────────
+  // ── (v) a repeated app-ready stays at zero ──────────────────────────────
   {
     resetTimers()
     const root = makeRoot([])
-    await boot(root)
+    await call('setDataRoot', { root })
+    lifecycle({ type: 'app-ready' })
     lifecycle({ type: 'app-ready' })
     await settle()
-    lifecycle({ type: 'app-ready' })
-    await settle()
-    check('(v) two app-ready events arm exactly one first-run timer', firstRuns().length === 1, JSON.stringify(armed.map((t) => t.ms)))
+    check('(v) two app-ready events arm nothing', armed.length === 0, JSON.stringify(armed.map((t) => t.ms)))
+    check('(v) two app-ready events make no hidden host run', guideHostCalls().length === 0, JSON.stringify(guideHostCalls().map((c) => c.name)))
   }
 
-  // ── (vi) before-quit clears the timer ───────────────────────────────────
+  // ── (vi) before-quit never has a first-run timer to clear ───────────────
   {
     resetTimers()
-    const root = makeRoot([])
-    await boot(root)
-    const token = firstRuns()[0]
-    check('(vi) fixture: the timer is armed before quit', !!token)
+    await boot(makeRoot([]))
     lifecycle({ type: 'before-quit' })
-    check('(vi) before-quit clears the armed first-run timer', !!token && cleared.includes(token), JSON.stringify(cleared.length))
+    check('(vi) before-quit cleared nothing (none was armed)', cleared.length === 0, JSON.stringify(cleared.length))
+    check('(vi) the process is left with zero timers armed', armed.length === 0, JSON.stringify(armed.map((t) => t.ms)))
   }
-  // ── (vii) the armed callback really is the shared fire path ─────────────
+
+  // ── (vii) the 90s constant is documentation, not a live schedule ────────
+  {
+    check('(vii) the retired delay constant kept its documented value', GUIDE_FIRST_RUN_DELAY_MS === 90_000, GUIDE_FIRST_RUN_DELAY_MS)
+    const src = readFileSync(join(import.meta.dirname, 'backend.js'), 'utf8')
+    const offenders = [...src.matchAll(/setTimeout\([^)]*GUIDE_FIRST_RUN_DELAY_MS/g)].length
+    check('(vii) no setTimeout in backend.js still consumes GUIDE_FIRST_RUN_DELAY_MS', offenders === 0, offenders)
+    check('(vii) no armGuideFirstRun helper survives', !/armGuideFirstRun/.test(src))
+  }
+
+  // ── (viii) the predicate survives for the bot greeting, and stays pure ──
   {
     resetTimers()
-    const root = makeRoot([])
-    await boot(root)
-    const token = firstRuns()[0]
-    hostCalls.length = 0
-    await token.fn()
-    await settle()
-    const ensure = hostCalls.find((c) => c.name === 'ensureSessionDir')
-    const run = hostCalls.find((c) => c.name === 'agentRun')
-    check('(vii) the one-shot run goes through ensureSessionDir', !!ensure, JSON.stringify(hostCalls.map((c) => c.name)))
+    check('(viii) empty index ⇒ mainChatLooksEmpty true', mainChatLooksEmpty(makeRoot([])) === true)
+    check('(viii) missing index ⇒ mainChatLooksEmpty true', mainChatLooksEmpty(makeRoot(undefined)) === true)
+    check('(viii) draft-only index ⇒ mainChatLooksEmpty true', mainChatLooksEmpty(makeRoot([DRAFT_ROW])) === true)
+    check('(viii) a used main chat ⇒ mainChatLooksEmpty false', mainChatLooksEmpty(makeRoot([USER_ROW])) === false)
+    check('(viii) the predicate arming a timer would be a leak', armed.length === 0, JSON.stringify(armed.map((t) => t.ms)))
+    check('(viii) the predicate makes no host call', hostCalls.length === 0, JSON.stringify(hostCalls.map((c) => c.name)))
     check(
-      '(vii) the one-shot run is the normal main-chat agent run (hiddenUserTurn)',
-      !!run && run.args?.sessionId === 'main' && run.args?.hiddenUserTurn === true,
-      JSON.stringify(run?.args),
+      '(viii) the predicate is read-only over sessions/index.json',
+      /sessions['",\s]*['"]index\.json/.test(String(mainChatLooksEmpty)) && !/writeFileSync/.test(String(mainChatLooksEmpty)),
     )
-    lifecycle({ type: 'before-quit' })
+    check('(viii) the predicate is still exported for the bot greeting hook', typeof mainChatLooksEmpty === 'function')
   }
 } finally {
   globalThis.setInterval = realSetInterval

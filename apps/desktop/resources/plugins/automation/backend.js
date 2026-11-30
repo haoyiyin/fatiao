@@ -1296,29 +1296,23 @@ export function register(bridge) {
     // both 'app-ready' and 'plugin-enabled' — or 'plugin-enabled' twice — still
     // runs exactly one tick.
     if (ev.type === 'app-ready') {
-      // #183: seed the default guide row before the first scan, so a launch after
-      // 21:00 catches up on the boot tick like any other missed daily job.
-      // #186-2: a brand-new profile (no conversation ever) also gets ONE immediate
-      // run ~90s after boot, so the shipped guide is not invisible until 21:00.
-      let seeded = false
+      // #275: no seeding any more. An install that already has the legacy guide
+      // row loses it here, before the first scan, so it can never come due. User
+      // rows (any other id) are left byte-identical — including a same-named row
+      // the user created after deleting the shipped one, see pruneLegacyGuideJob.
       try {
-        seeded = seedDefaultGuideJob()
+        pruneLegacyGuideJob()
       } catch {
-        // No data root yet (or a broken store): the next app-ready/launch retries.
+        // No data root yet (or a broken store): the next launch retries.
       }
-      if (seeded) armGuideFirstRun()
     }
     if (ev.type === 'app-ready' || ev.type === 'plugin-enabled') startTick()
-    if (ev.type === 'before-quit' || ev.type === 'plugin-disabled') {
-      stopTick()
-      disarmGuideFirstRun()
-    }
+    if (ev.type === 'before-quit' || ev.type === 'plugin-disabled') stopTick()
   })
 
   // register() returns a disposer; loadPackBackend keeps it as an extra disposer.
   return () => {
     stopTick()
-    disarmGuideFirstRun()
   }
 }
 
@@ -1342,8 +1336,6 @@ function hostCall(name, args) {
 }
 
 let _timer = null
-/** #186-2: the one-shot "first run on a brand-new profile" timer (guide only). */
-let _guideFirstRunTimer = null
 /**
  * Monotonic 15s-tick counter since the first startTick(). Diagnostic only.
  * #177: the proactive judge that used to ride this counter is GONE (the user
@@ -1536,25 +1528,18 @@ function isAutomationDue(schedule, nowMs, lastRunAt) {
   return false
 }
 
-// ── Default guide job (#183) ──
+// ── Legacy default guide job (#183, retired in #275) ──
 //
-// The guide is not a pack of its own: it ships as THIS pack's default job —
-// visible, editable, disableable, enabled at first launch. It is a full agent
-// turn (`kind:'agent'`), so it can use tools, and it fires into the main chat
-// like every other automation job (#183 item 3).
+// #183 shipped a built-in "Getting started" row (`automation-guide-default`,
+// daily 21:00, enabled) seeded once per install, plus #186-2's one-shot run ~90s
+// after boot on a brand-new profile. #275 retires BOTH: the row is no longer
+// seeded and the 90s timer is gone (a bot now greets its user from its own
+// persona instead — `src/main/bots/firstGreeting.ts`).
 //
-// Seeding happens once per install: `<dataRoot>/defaults.json` carries the
-// `guideSeededAt` stamp. A failed upsert does NOT write the stamp, so the next
-// launch retries. `pluginJobs.json` missing means a reinstall (the pack's
-// `purge:["jobs"]` wipes that file) ⇒ seed again; a store that exists but no
-// longer holds the row means the USER deleted it ⇒ never resurrect it.
+// What survives here is the PRUNE, so an install that already wrote the row
+// stops firing it: see `pruneLegacyGuideJob()`.
 
 export const GUIDE_JOB_ID = 'automation-guide-default'
-// Stored row names are NOT localized: `name` is one neutral English fallback (no
-// hour — the schedule column renders the time), and `nameKey` carries the FULL
-// i18n key (`plugin.<slug>.<key>` — the same shape pluginUiLoader registers) so
-// the UI can render the localized label and fall back to `name` when the pack has
-// no string for that locale (#186-2).
 export const GUIDE_JOB_NAME = 'Getting started'
 export const GUIDE_JOB_NAME_KEY = 'plugin.automation.job.guide.name'
 export const GUIDE_DAILY_AT = '21:00'
@@ -1562,81 +1547,21 @@ export const GUIDE_DAILY_AT = '21:00'
 export const GUIDE_FIRST_RUN_DELAY_MS = 90_000
 
 /**
- * The guide prompt (English constant, stored once per install). It teaches the
- * five host-scope topics and never enumerates what happens to be installed. The
- * locale clause is an INSTRUCTION, not a translation: the goal is byte-identical
- * on every machine, and the only per-run persistence is `lastRunAt`'s day stamp
- * (recordPluginRun) — never a translated string (#183).
+ * #275 — ids of rows the app itself used to ship. They are pruned from
+ * `pluginJobs.json` on `app-ready` and NEVER seeded again. A set (not a
+ * comparison) because the next retired default joins the same prune instead of
+ * growing a second one; today it holds exactly the guide row.
  */
-export function guideGoal(dataRoot) {
-  const localePath = join(dataRoot, 'ui-locale')
-  return [
-    'You are the built-in guide of this desktop agent. Teach LIVE, on this actual machine: inspect the real state with your tools and only claim what you can see or do. Never invent a feature, a menu or a path.',
-    '',
-    'Cover these five topics, in this order, short and concrete:',
-    '1. How to make a plugin — a plugin is a folder under the app plugins directory holding `plugin.json` (api 2) and a `backend.js` that exports `register(ctx)`; it can add tools, a settings card, or a UI seat. Point at the `plugin-authoring` skill for the exact fields instead of listing packs.',
-    '2. How to make a skill — a skill is a folder with a `SKILL.md` the agent loads on demand; describe the front-matter and what belongs inside it, and point at the `write-a-skill` docs rather than listing skills.',
-    '3. How to switch the UI language — the language picker is in the tray menu; the choice is written to `ui-locale` in the app data directory, and it applies immediately.',
-    '4. How to do real work on the computer — do one small real task with the tools you actually have (save a note in a folder, read it back, run a command) instead of describing it in the abstract.',
-    '5. The artifact/export loop — work that produces a document, spreadsheet, presentation or HTML page lands in the chat as an artifact card; the user can edit it in place and export it to docx / xlsx / pptx / pdf.',
-    '',
-    'Rules:',
-    '- Do NOT list, count or advertise the skills or plugins that happen to be installed here. Name one only when a step needs it to be understood, never as an inventory.',
-    '- Keep the whole reply readable in a couple of screens.',
-    '',
-    'Language:',
-    `- Read ${localePath} (UTF-8, a single locale tag such as zh, en, ja). If it is missing, empty or unreadable, use zh.`,
-    '- Write your entire reply in that UI language.',
-  ].join('\n')
-}
-
-function defaultsFilePath() {
-  return join(ensureDataRoot(), 'defaults.json')
-}
-
-function readDefaults() {
-  try {
-    const json = JSON.parse(readFileSync(defaultsFilePath(), 'utf-8'))
-    return json && typeof json === 'object' && !Array.isArray(json) ? json : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeGuideSeededMarker() {
-  writeFileSync(defaultsFilePath(), JSON.stringify({ ...readDefaults(), guideSeededAt: Date.now() }, null, 2), 'utf-8')
-}
+const _legacyGuideIds = new Set([GUIDE_JOB_ID])
 
 /**
- * Seed the default guide row, at most once per install. Returns true when a row
- * was written. Never throws on a bad store: the caller (app-ready) must not be
- * broken by it, and an unwritten marker means the next launch retries.
+ * #275 — the retired seed. Always false: nothing seeds the guide row any more.
+ * `app-ready` prunes it instead (see `pruneLegacyGuideJob`). Kept as a stub so an
+ * old host build calling it cannot resurrect the row.
+ * @deprecated #275 removed the shipped guide job.
  */
 export function seedDefaultGuideJob() {
-  const root = ensureDataRoot()
-  const marked = readDefaults().guideSeededAt != null
-  // Marker + an existing store ⇒ this install already decided about the guide.
-  if (marked && existsSync(pluginJobsFilePath())) return false
-  try {
-    upsertPluginJob({
-      id: GUIDE_JOB_ID,
-      kind: 'agent',
-      pluginSlug: 'automation',
-      name: GUIDE_JOB_NAME,
-      nameKey: GUIDE_JOB_NAME_KEY,
-      goal: guideGoal(root),
-      // No `timeZone` key on purpose: the fire engine then uses the machine's
-      // local zone, which is what a shipped default must do (#183).
-      schedule: { kind: 'daily', dailyAt: GUIDE_DAILY_AT },
-      enabled: true,
-      permissionMode: { approvals: 'skip' },
-    })
-  } catch (err) {
-    console.warn('[automation] guide seed failed; retrying next launch:', err && err.message)
-    return false
-  }
-  writeGuideSeededMarker()
-  return true
+  return false
 }
 
 /**
@@ -1645,9 +1570,14 @@ export function seedDefaultGuideJob() {
  * apps/desktop/src/main/session/store.ts, and the only field that proves a user
  * message was sent is `firstMessageAt` — a row without it is an attach-before-send
  * placeholder (`draft: true`) that the host sweeps as empty. A missing/corrupt
- * file ⇒ EMPTY: that is the safe direction, because a wrongly-skipped guide is
- * exactly the #186-2 bug (a teaching turn that never happened), while a
- * wrongly-fired one is still just a teaching turn.
+ * file ⇒ EMPTY.
+ *
+ * #275 — no longer a fire gate: the one-shot guide run is gone. No reader is left
+ * in the pack either (the bot first-greeting hook asks whether THAT BOT's main chat
+ * has a transcript, which is a per-bot question this profile-wide predicate cannot
+ * answer). It is kept exported, and pinned by `guideFirstRun.selfcheck.mjs`, because
+ * it is the documented definition of "brand-new profile" — the next feature that
+ * needs that rule must reuse it instead of writing a second copy.
  */
 export function mainChatLooksEmpty(dataRoot) {
   try {
@@ -1660,30 +1590,52 @@ export function mainChatLooksEmpty(dataRoot) {
 }
 
 /**
- * Arm the ONE first-run catch-up for a brand-new profile (#186-2). Deliberately
- * not a fake schedule and not a same-tick fire: a single timer, cleared on
- * teardown, whose callback is the same `fireAgentJob` the 15s tick uses — its
- * in-flight guard and `lastRunAt` claim are what make a double fire impossible.
+ * #275 — drop a shipped guide row left behind by #183 from `pluginJobs.json`.
+ *
+ * Matching is on the id ALONE: `automation-guide-default` is a reserved id that
+ * no UI path creates, so any row wearing it is the shipped residue. Every other
+ * row (user-created schedules, other bots' jobs, disabled rows) is preserved
+ * byte-for-byte, and a store with nothing to prune is not rewritten at all —
+ * the user's file keeps its own whitespace unless a row actually goes.
+ *
+ * An old install's `defaults.json` `guideSeededAt` stamp is left untouched: nothing
+ * writes or reads it any more, and rewriting a file just to erase a marker would be
+ * a write for cosmetics.
+ *
+ * `app-ready` calls this on every boot; that is the only retry the pack needs,
+ * because it learns its data root there. Never throws: a broken or absent store
+ * must not cost the boot.
+ *
+ * @returns {string[]} the ids actually removed (diagnostic + selfcheck).
  */
-function armGuideFirstRun() {
-  if (_guideFirstRunTimer) return
-  let root
+export function pruneLegacyGuideJob() {
+  // Raw rows on purpose: loadPluginJobs() re-derives every field, and a prune must
+  // not rewrite the rows it keeps (their own keys, their own order).
+  let raw
   try {
-    root = ensureDataRoot()
+    raw = JSON.parse(readFileSync(pluginJobsFilePath(), 'utf-8'))
   } catch {
-    return
+    return []
   }
-  if (!mainChatLooksEmpty(root)) return
-  _guideFirstRunTimer = setTimeout(() => {
-    _guideFirstRunTimer = null
-    Promise.resolve(fireAgentJob(GUIDE_JOB_ID)).catch(() => {})
-  }, GUIDE_FIRST_RUN_DELAY_MS)
-}
-
-function disarmGuideFirstRun() {
-  if (!_guideFirstRunTimer) return
-  clearTimeout(_guideFirstRunTimer)
-  _guideFirstRunTimer = null
+  const items = Array.isArray(raw?.items) ? raw.items : null
+  if (!items) return []
+  const removed = []
+  const kept = []
+  for (const job of items) {
+    const id = job && typeof job === 'object' ? job.id : undefined
+    if (typeof id === 'string' && _legacyGuideIds.has(id)) removed.push(id)
+    else kept.push(job)
+  }
+  if (removed.length === 0) return []
+  try {
+    savePluginJobs(kept)
+    console.log('[automation] pruned retired guide job(s):', removed.join(','))
+  } catch (err) {
+    // The write failed: let the next boot retry instead of pretending it landed.
+    console.warn('[automation] guide prune not written:', err && err.message)
+    return []
+  }
+  return removed
 }
 
 // ── Fire logic (ported from scheduler.ts; host services via bridge.host.call) ──
