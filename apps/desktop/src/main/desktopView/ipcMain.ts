@@ -23,6 +23,7 @@ import {
   type DesktopViewInputEvent,
   type DesktopViewState,
 } from './controller'
+import { unavailableStatus, type ContainerDesktopStatus } from './containerDesktop'
 
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string; zod?: boolean }
@@ -44,6 +45,18 @@ export type DesktopViewBridge = {
 export type DesktopViewHost = {
   /** `source` is `'desktop'` (default) or `'browser:<tabId>'`. */
   createTransport: (source: string) => import('./controller').DesktopViewTransport | null
+  /**
+   * #273: the containerized Linux desktop (Docker + Xvnc + noVNC). Optional: a host
+   * without Docker support omits it and the panel falls back to the off-screen mirror.
+   */
+  container?: DesktopViewContainerHost
+}
+
+/** Hooks the panel drives to give the Linux desktop a lifecycle (`containerDesktop.ts`). */
+export type DesktopViewContainerHost = {
+  status: (sessionId?: string | null) => Promise<ContainerDesktopStatus>
+  start: (sessionId?: string | null) => Promise<ContainerDesktopStatus>
+  stop: (sessionId?: string | null) => Promise<ContainerDesktopStatus>
 }
 
 export const DESKTOP_VIEW_SOURCE_REGEX = /^(desktop|browser:[A-Za-z0-9._-]{1,64})$/
@@ -111,6 +124,9 @@ export type DesktopViewChannels = {
   browserGo: 'desktopView:browserGo'
   openBrowser: 'desktopView:openBrowser'
   closeBrowser: 'desktopView:closeBrowser'
+  containerStatus: 'desktopView:containerStatus'
+  containerStart: 'desktopView:containerStart'
+  containerStop: 'desktopView:containerStop'
   statePush: 'desktopView:state'
   framePush: 'desktopView:frame'
 }
@@ -127,6 +143,9 @@ export const DESKTOP_VIEW_CHANNELS: DesktopViewChannels = {
   browserGo: 'desktopView:browserGo',
   openBrowser: 'desktopView:openBrowser',
   closeBrowser: 'desktopView:closeBrowser',
+  containerStatus: 'desktopView:containerStatus',
+  containerStart: 'desktopView:containerStart',
+  containerStop: 'desktopView:containerStop',
   statePush: 'desktopView:state',
   framePush: 'desktopView:frame',
 }
@@ -284,6 +303,50 @@ export function registerDesktopViewHandlers(
     await ctrl.teardownSession(ctrl.getState().sessionId)
     lastSource = 'desktop'
     return ok(ctrl.getState())
+  })
+
+  // ── #273: containerized Linux desktop lifecycle ──
+  // The panel owns WHEN; the host owns HOW (docker argv, loopback-only port). Every
+  // answer is a STATUS (never a throw), so "Docker is not installed" is a card in the
+  // panel, not an error dialog. `sessionId` scopes the container (one desktop per chat).
+  const containerUnavailable: ContainerDesktopStatus = unavailableStatus(
+    'the containerized Linux desktop is unavailable in this build',
+  )
+
+  ipc.handle(C.containerStatus, async (_evt, payload) => {
+    const parsed = parse(SessionSchema, payload)
+    if ('ok' in parsed) return parsed
+    const host = getBridge().host?.container
+    if (!host) return ok(containerUnavailable)
+    try {
+      return ok(await host.status(parsed.sessionId ?? null))
+    } catch (err) {
+      return ok(unavailableStatus(toErr(err).message))
+    }
+  })
+
+  ipc.handle(C.containerStart, async (_evt, payload) => {
+    const parsed = parse(SessionSchema, payload)
+    if ('ok' in parsed) return parsed
+    const host = getBridge().host?.container
+    if (!host) return ok(containerUnavailable)
+    try {
+      return ok(await host.start(parsed.sessionId ?? null))
+    } catch (err) {
+      return ok(unavailableStatus(toErr(err).message))
+    }
+  })
+
+  ipc.handle(C.containerStop, async (_evt, payload) => {
+    const parsed = parse(SessionSchema, payload)
+    if ('ok' in parsed) return parsed
+    const host = getBridge().host?.container
+    if (!host) return ok(containerUnavailable)
+    try {
+      return ok(await host.stop(parsed.sessionId ?? null))
+    } catch (err) {
+      return ok(unavailableStatus(toErr(err).message))
+    }
   })
 }
 

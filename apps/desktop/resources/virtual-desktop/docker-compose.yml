@@ -1,0 +1,36 @@
+# docker-compose.yml — Issue #273: the same Linux virtual desktop, for a manual run.
+#
+# The app's own manager (`containerDesktop.ts`) prefers `docker run` (one container per
+# session, dynamic port); this compose file exists so the image can be built and poked
+# at by hand with identical settings.
+#
+#   docker compose -f apps/desktop/resources/virtual-desktop/docker-compose.yml up -d --build
+#   docker compose -f apps/desktop/resources/virtual-desktop/docker-compose.yml port desktop 6080
+#
+# LOOPBACK ONLY: `127.0.0.1::6080` publishes to a docker-chosen host port bound to
+# 127.0.0.1. Never change this to `6080:6080` — that listens on every interface.
+services:
+  desktop:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: fatiao/virtual-desktop:1
+    container_name: fatiao-vd-compose
+    labels:
+      fatiao.role: virtual-desktop
+      fatiao.session: compose
+    ports:
+      - "127.0.0.1::6080"
+    security_opt:
+      - no-new-privileges
+    shm_size: 512m
+    environment:
+      VNC_DISPLAY: ":1"
+      VNC_GEOMETRY: "1280x800"
+      NOVNC_PORT: "6080"
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6080'"]
+      interval: 10s
+      timeout: 3s
+      retries: 3

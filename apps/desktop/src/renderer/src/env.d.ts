@@ -399,6 +399,17 @@ interface DesktopViewModifiers {
   shift?: boolean
 }
 
+/** #273: the containerized Linux desktop's state as the panel sees it. */
+interface DesktopViewContainerStatus {
+  state: 'unavailable' | 'stopped' | 'starting' | 'running' | 'error'
+  dockerAvailable: boolean
+  running: boolean
+  containerName: string | null
+  viewerUrl: string | null
+  image: string
+  reason?: string
+}
+
 
 interface Window {
   fatiao: {
@@ -414,6 +425,9 @@ interface Window {
       browserGo: (p: { op: 'back' | 'forward' | 'reload' }) => Promise<IpcResult<DesktopViewState>>
       openBrowser: (p?: { url?: string }) => Promise<IpcResult<DesktopViewState>>
       closeBrowser: () => Promise<IpcResult<DesktopViewState>>
+      containerStatus: (p?: { sessionId?: string }) => Promise<IpcResult<DesktopViewContainerStatus>>
+      containerStart: (p?: { sessionId?: string }) => Promise<IpcResult<DesktopViewContainerStatus>>
+      containerStop: (p?: { sessionId?: string }) => Promise<IpcResult<DesktopViewContainerStatus>>
       onState: (cb: (state: DesktopViewState) => void) => (() => void)
       onFrame: (cb: (frame: DesktopViewFrame) => void) => (() => void)
     }

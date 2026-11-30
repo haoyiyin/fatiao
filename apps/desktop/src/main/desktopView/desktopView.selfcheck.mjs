@@ -64,6 +64,17 @@ const { createBrowserTransport, createDesktopTransport, modifierMask, parseDeskt
   './hostTransport.ts'
 )
 const { DESKTOP_VIEW_CHANNELS, disposeDesktopView, registerDesktopViewHandlers } = await import('./ipcMain.ts')
+// #273: the containerized Linux desktop is plain node (no electron), so the real code is
+// driven here with a fake docker CLI. Nothing in this file ever spawns docker.
+const {
+  containerNameFor,
+  containerStartArgs,
+  createContainerDesktop,
+  isLoopbackViewerUrl,
+  parsePublishedPort,
+  viewerUrlForPort,
+  unavailableStatus,
+} = await import('./containerDesktop.ts')
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(here, '..', '..', '..', '..', '..', '..')
@@ -719,6 +730,288 @@ check('E3 modifier bits are the CDP ordering (alt1 ctrl2 meta4 shift8)', () => {
   await disposeDesktopView()
 }
 
+// ── H) #273: containerized Linux desktop (Docker + Xvnc + noVNC) ───────────────
+// The manager is plain node, so the REAL code runs here against a fake docker CLI:
+// lifecycle, loopback-only publishing, per-session isolation and the "no Docker"
+// state all get exercised without spawning anything.
+
+check('H1 loopback viewer URLs only', () => {
+  assert.equal(isLoopbackViewerUrl('http://127.0.0.1:49153/vnc.html?autoconnect=1'), true)
+  assert.equal(isLoopbackViewerUrl('http://localhost:6080/vnc.html'), true)
+  assert.equal(isLoopbackViewerUrl('http://[::1]:6080/vnc.html'), true)
+  // Everything that would make the desktop reachable from the LAN / from a stranger.
+  assert.equal(isLoopbackViewerUrl('http://0.0.0.0:6080/vnc.html'), false)
+  assert.equal(isLoopbackViewerUrl('http://192.168.1.5:6080/vnc.html'), false)
+  assert.equal(isLoopbackViewerUrl('https://desktop.example.com:6080/vnc.html'), false)
+  assert.equal(isLoopbackViewerUrl('http://127.0.0.1/vnc.html'), false, 'a URL with no port is refused')
+  assert.equal(isLoopbackViewerUrl('http://user:pass@127.0.0.1:6080/vnc.html'), false, 'credentials are refused')
+  assert.equal(isLoopbackViewerUrl('nope'), false)
+})
+
+check('H2 only a loopback published port is accepted', () => {
+  assert.equal(parsePublishedPort('127.0.0.1:49153\n'), 49153)
+  assert.equal(parsePublishedPort('[::1]:49154'), 49154)
+  assert.equal(parsePublishedPort('0.0.0.0:49153'), null, '0.0.0.0 is exactly the leak this guards')
+  assert.equal(parsePublishedPort(':::49153'), null)
+  assert.equal(parsePublishedPort('192.168.1.5:49153'), null)
+  assert.equal(parsePublishedPort(''), null)
+  assert.equal(parsePublishedPort('garbage'), null)
+  assert.equal(viewerUrlForPort(49153), 'http://127.0.0.1:49153/vnc.html?autoconnect=1&resize=scale&reconnect=1')
+  assert.equal(viewerUrlForPort(0), null)
+  assert.equal(viewerUrlForPort(70000), null)
+})
+
+check('H3 docker run argv publishes loopback-only with a dynamic host port', () => {
+  const args = containerStartArgs('fatiao-vd-x', 'session-1')
+  const publishAt = args.indexOf('--publish')
+  assert.notEqual(publishAt, -1, 'missing --publish')
+  assert.equal(args[publishAt + 1], '127.0.0.1::6080', 'loopback IP + EMPTY host port (docker picks it)')
+  assert.equal(args.includes('0.0.0.0:6080:6080'), false)
+  assert.equal(args[0], 'run')
+  assert.equal(args[args.length - 1], 'fatiao/virtual-desktop:1')
+  assert.ok(args.includes('fatiao.role=virtual-desktop'), 'the container is labelled for teardown')
+  assert.ok(args.includes('fatiao.session=session-1'))
+  assert.ok(args.includes('no-new-privileges'))
+})
+
+check('H4 container names are per-session, deterministic and docker-safe', () => {
+  assert.equal(containerNameFor('abc'), containerNameFor('abc'))
+  assert.notEqual(containerNameFor('abc'), containerNameFor('abd'))
+  assert.notEqual(containerNameFor('abc'), containerNameFor(null))
+  for (const raw of ['../../evil', '--privileged', 'a b; rm -rf /', '', 'ÜNICODE', 'x'.repeat(400)]) {
+    const name = containerNameFor(raw)
+    assert.match(name, /^[a-z0-9][a-z0-9_-]*$/, `unsafe container name for ${JSON.stringify(raw)}: ${name}`)
+    assert.ok(name.length <= 63, `container name too long: ${name.length}`)
+    assert.equal(name.includes('--'), false, 'no double dash that docker could read as a flag')
+  }
+})
+
+// A fake docker CLI: argv in, scripted answer out. Never a shell.
+const mkRunner = (script = {}) => {
+  const calls = []
+  const runner = async (args) => {
+    calls.push(args)
+    assert.ok(Array.isArray(args), 'the runner is always an argv array')
+    const answer = typeof script[args[0]] === 'function' ? script[args[0]](args) : script[args[0]]
+    if (!answer) return { code: 1, stdout: '', stderr: 'docker: command not found' }
+    return { code: answer.code ?? 0, stdout: answer.stdout ?? '', stderr: answer.stderr ?? '' }
+  }
+  runner.calls = calls
+  return runner
+}
+const noSleep = async () => undefined
+const callsOf = (runner, verb) => runner.calls.filter((c) => c[0] === verb)
+
+{
+  const runner = mkRunner({})
+  const vd = createContainerDesktop({ runner, sleep: noSleep, portAttempts: 2 })
+  const st = await vd.status('s1')
+  const started = await vd.start('s1')
+  check('H5 no Docker -> a clean unavailable state (never a throw)', () => {
+    assert.equal(st.state, 'unavailable')
+    assert.equal(st.dockerAvailable, false)
+    assert.equal(st.running, false)
+    assert.equal(st.viewerUrl, null)
+    assert.match(st.reason, /Docker/)
+    assert.equal(started.state, 'unavailable')
+    assert.equal(started.viewerUrl, null)
+    assert.equal(callsOf(runner, 'run').length, 0, 'a machine without Docker never gets a `docker run`')
+  })
+}
+
+{
+  const runner = mkRunner({ info: { stdout: '27.0.0' }, inspect: { code: 1, stderr: 'No such container: x' } })
+  const vd = createContainerDesktop({ runner, sleep: noSleep, portAttempts: 2 })
+  const st = await vd.status('s1')
+  check('H6 a stopped container is a state, not an error', () => {
+    assert.equal(st.state, 'stopped')
+    assert.equal(st.dockerAvailable, true)
+    assert.equal(st.running, false)
+    assert.equal(st.viewerUrl, null)
+  })
+}
+
+{
+  // Stateful fake: `inspect` only reports running AFTER `docker run` (that is the real
+  // ordering, and it is what makes the second start() a no-op refresh).
+  let created = false
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: () => (created ? { stdout: 'running\n' } : { code: 1, stderr: 'No such container: x' }),
+    run: () => {
+      created = true
+      return { stdout: 'abcdef\n' }
+    },
+    port: { stdout: '127.0.0.1:49153\n' },
+  })
+  const vd = createContainerDesktop({ runner, sleep: noSleep, portAttempts: 3 })
+  const st = await vd.start('chat-1')
+  check('H7 start() runs one isolated container and hands out a loopback viewer URL', () => {
+    const runCall = callsOf(runner, 'run')[0]
+    assert.ok(runCall, 'docker run was invoked')
+    assert.equal(runCall[runCall.indexOf('--name') + 1], containerNameFor('chat-1'))
+    assert.equal(runCall[runCall.indexOf('--publish') + 1], '127.0.0.1::6080')
+    assert.equal(st.state, 'running')
+    assert.equal(st.running, true)
+    assert.equal(st.viewerUrl, 'http://127.0.0.1:49153/vnc.html?autoconnect=1&resize=scale&reconnect=1')
+    assert.equal(isLoopbackViewerUrl(st.viewerUrl), true)
+  })
+
+  const beforeRefresh = callsOf(runner, 'run').length
+  const refreshed = await vd.start('chat-1')
+  check('H8 an already-running container is not started twice', () => {
+    assert.equal(callsOf(runner, 'run').length, beforeRefresh, 'no second docker run')
+    assert.equal(refreshed.state, 'running')
+  })
+}
+
+{
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { stdout: 'running' },
+    run: { stdout: 'abcdef' },
+    port: { stdout: '0.0.0.0:49153\n' },
+  })
+  const vd = createContainerDesktop({ runner, sleep: noSleep, portAttempts: 2 })
+  const st = await vd.start('chat-2')
+  const url = await vd.getViewerUrl('chat-2')
+  check('H9 a non-loopback publish is refused, never embedded', () => {
+    assert.equal(st.viewerUrl, null, '0.0.0.0 must never reach the renderer')
+    assert.equal(st.state, 'starting')
+    assert.match(st.reason, /loopback/)
+    assert.equal(url, null)
+  })
+}
+
+{
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { code: 1, stderr: 'No such container' },
+    run: { stdout: 'x' },
+    port: { stdout: '127.0.0.1:49153\n' },
+    rm: { stdout: '' },
+  })
+  const vd = createContainerDesktop({ runner, sleep: noSleep, portAttempts: 2 })
+  const a = await vd.start('chat-a')
+  const b = await vd.start('chat-b')
+  await vd.stop('chat-a')
+  check('H10 per-session isolation: different chats never share a desktop', () => {
+    assert.notEqual(a.containerName, b.containerName)
+    const names = callsOf(runner, 'run').map((c) => c[c.indexOf('--name') + 1])
+    assert.deepEqual(names, [containerNameFor('chat-a'), containerNameFor('chat-b')])
+    const removed = callsOf(runner, 'rm').map((c) => c[2])
+    assert.deepEqual(removed, [containerNameFor('chat-a')], 'stopping one chat leaves the other desktop alone')
+  })
+}
+
+{
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    rm: { code: 1, stderr: 'Error: No such container: fatiao-vd-x' },
+  })
+  const vd = createContainerDesktop({ runner, sleep: noSleep })
+  const first = await vd.stop('gone')
+  const second = await vd.stop('gone')
+  check('H11 stop() is idempotent and tolerates an absent container', () => {
+    assert.equal(first.state, 'stopped')
+    assert.equal(second.state, 'stopped')
+  })
+}
+
+{
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { code: 1, stderr: 'No such container' },
+    run: { stdout: 'x' },
+    port: { stdout: '127.0.0.1:49153\n' },
+    rm: { stdout: '' },
+  })
+  const vd = createContainerDesktop({ runner, sleep: noSleep, portAttempts: 2 })
+  await vd.start('quit-me')
+  await vd.dispose()
+  const afterFirstDispose = runner.calls.length
+  const removed = callsOf(runner, 'rm').map((c) => c[2])
+  await vd.dispose()
+  check('H12 dispose() stops only the containers this manager started', () => {
+    assert.deepEqual(removed, [containerNameFor('quit-me')])
+    assert.equal(runner.calls.length, afterFirstDispose, 'a second dispose is a no-op')
+  })
+}
+
+{
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { code: 1, stderr: 'No such container' },
+    run: { code: 125, stderr: 'docker: Error response from daemon: pull access denied' },
+  })
+  const vd = createContainerDesktop({ runner, sleep: noSleep })
+  const st = await vd.start('bad')
+  check('H13 a failed docker run surfaces as an error state, not a throw', () => {
+    assert.equal(st.state, 'error')
+    assert.equal(st.viewerUrl, null)
+    assert.match(st.reason, /pull access denied/)
+  })
+}
+
+{
+  // IPC envelope: the channels answer a STATUS (never a throw), with or without Docker.
+  const runner = mkRunner({})
+  const vd = createContainerDesktop({ runner, sleep: noSleep, portAttempts: 1 })
+  const handlers = new Map()
+  registerDesktopViewHandlers({ handle: (ch, fn) => handlers.set(ch, fn) }, () => ({
+    send: () => undefined,
+    closeSessions: () => ({ closed: [] }),
+    isOpen: () => true,
+    host: {
+      createTransport: () => null,
+      container: { status: (id) => vd.status(id), start: (id) => vd.start(id), stop: (id) => vd.stop(id) },
+    },
+  }))
+  const invoke = (channel, payload) => handlers.get(channel)(null, payload)
+  const C = DESKTOP_VIEW_CHANNELS
+  const st = await invoke(C.containerStatus, { sessionId: 'ipc-vd' })
+  const started = await invoke(C.containerStart, { sessionId: 'ipc-vd' })
+  const stopped = await invoke(C.containerStop, { sessionId: 'ipc-vd' })
+  const bareHandlers = new Map()
+  registerDesktopViewHandlers({ handle: (ch, fn) => bareHandlers.set(ch, fn) }, () => ({
+    send: () => undefined,
+    closeSessions: () => ({ closed: [] }),
+    isOpen: () => true,
+    host: { createTransport: () => null },
+  }))
+  const bare = await bareHandlers.get(C.containerStatus)(null, {})
+  const fallback = unavailableStatus('no runtime')
+
+  check('H14 containerStatus stays inside the IPC envelope', () => {
+    assert.equal(st.ok, true)
+    assert.equal(st.value.state, 'unavailable')
+    assert.equal(st.value.viewerUrl, null)
+  })
+  check('H15 containerStart/Stop answer with a status even without Docker', () => {
+    assert.equal(started.ok, true)
+    assert.equal(started.value.state, 'unavailable')
+    assert.equal(stopped.ok, true)
+    assert.equal(stopped.value.state, 'unavailable')
+  })
+  check('H16 a host without a container backend still answers unavailable', () => {
+    assert.equal(bare.ok, true)
+    assert.equal(bare.value.state, 'unavailable')
+    assert.match(bare.value.reason, /unavailable/)
+  })
+  check('H17 the fallback status carries no viewer URL', () => {
+    assert.equal(fallback.running, false)
+    assert.equal(fallback.viewerUrl, null)
+    assert.equal(fallback.dockerAvailable, false)
+  })
+  check('H18 the desktop-view channels stay registered after a bare host (no state leak)', () => {
+    for (const ch of Object.values(C)) {
+      if (/:(state|frame)$/.test(ch)) continue
+      assert.ok(bareHandlers.has(ch), `missing handler for ${ch}`)
+    }
+  })
+  await disposeDesktopView()
+}
+
 // -- F) source / UI wiring -------------------------------------------------------
 
 const root = join(here, '..', '..', '..')
@@ -787,6 +1080,73 @@ check('F14 OutputPanel icons the desktop view with DesktopOutlined, not GlobalOu
   assert.match(outputPanel, /icon=\{<DesktopOutlined \/>\}/, 'new-tab button icon')
   assert.match(outputPanel, /ft-output-tab-icon"><DesktopOutlined \/>/, 'tab strip icon')
   assert.doesNotMatch(outputPanel, /GlobalOutlined/)
+})
+
+// #273: the Linux desktop is a DOM iframe inside the panel — never a native overlay,
+// and never reachable unless the host handed out a loopback-only URL.
+check('F15 panel embeds the container desktop as a bounded DOM iframe', () => {
+  assert.match(panelSrc, /className="ft-desktop-view-viewer"/)
+  assert.match(panelSrc, /src=\{viewerUrl\}/)
+  assert.match(panelSrc, /sandbox="allow-scripts allow-same-origin allow-forms"/)
+  assert.equal(/allow-top-navigation|allow-popups/.test(panelSrc), false, 'the viewer cannot navigate or pop up the app')
+  assert.match(panelSrc, /pointerEvents: inControl \? 'auto' : 'none'/, 'Observe still gates clicks on the viewer')
+  assert.equal(/addChildView|WebContentsView/.test(panelSrc), false, 'the renderer never touches native views')
+})
+check('F16 panel offers Start / mirror fallback when Docker is missing', () => {
+  assert.match(panelSrc, /api\.containerStatus\(/)
+  assert.match(panelSrc, /api\.containerStart\(/)
+  assert.match(panelSrc, /api\.containerStop\(/)
+  assert.match(panelSrc, /ft-desktop-view-linux-card/)
+  assert.match(panelSrc, /container\?\.dockerAvailable \? linuxCopy\('idle', zh\) : linuxCopy\('needDocker', zh\)/)
+  assert.match(panelSrc, /setMode\('mirror'\)/, 'falling back to the off-screen mirror stays one click')
+})
+check('F17 preload + env.d expose the container channels', () => {
+  for (const name of ['containerStatus', 'containerStart', 'containerStop']) {
+    assert.ok(preloadSrc.includes(`${name}:`), `preload missing ${name}`)
+    assert.ok(envSrc.includes(`${name}:`), `env.d missing ${name}`)
+    assert.ok(preloadSrc.includes(`'desktopView:${name}'`), `preload missing the ${name} channel`)
+  }
+  assert.match(envSrc, /interface DesktopViewContainerStatus/)
+})
+
+// #273: the image spec exists and matches what the manager asks docker for.
+const vdDir = join(root, 'resources', 'virtual-desktop')
+check('F18 the container image spec ships Docker + compose + launcher', () => {
+  for (const file of ['Dockerfile', 'docker-compose.yml', 'launcher.sh']) {
+    assert.equal(existsSync(join(vdDir, file)), true, `missing resources/virtual-desktop/${file}`)
+  }
+})
+const dockerfile = readFileSync(join(vdDir, 'Dockerfile'), 'utf8')
+const compose = readFileSync(join(vdDir, 'docker-compose.yml'), 'utf8')
+const launcher = readFileSync(join(vdDir, 'launcher.sh'), 'utf8')
+check('F18b the image installs what the launcher needs', () => {
+  for (const pkg of ['tigervnc-standalone-server', 'novnc', 'websockify', 'chromium', 'xfce4-terminal', 'xfce4-settings', 'xfwm4', 'xfdesktop4', 'xfce4-panel']) {
+    assert.ok(dockerfile.includes(pkg), `Dockerfile missing ${pkg}`)
+  }
+  assert.match(dockerfile, /EXPOSE 6080/)
+  assert.match(dockerfile, /ENTRYPOINT \[.*fatiao-virtual-desktop/)
+  assert.match(compose, /"127\.0\.0\.1::6080"/, 'compose publishes loopback-only on a dynamic port')
+  assert.equal(/"6080:6080"/.test(compose), false, 'never publish on every interface')
+  for (const proc of ['Xvnc', 'xfsettingsd', 'xfwm4', 'xfdesktop', 'xfce4-panel', 'websockify', 'xfce4-terminal']) {
+    assert.ok(launcher.includes(proc), `launcher.sh missing ${proc}`)
+  }
+  assert.match(launcher, /websockify --web "\$\{WEB_ROOT\}" "\$\{PORT\}" 127\.0\.0\.1:5900/)
+  assert.equal(/#!/.test(launcher.slice(0, 2)), true, 'launcher.sh starts with a shebang')
+})
+
+// The bug this pins: the first launcher revision started the four Xfce processes in
+// the FOREGROUND, so the script never reached chromium/terminal/websockify and the
+// container had no viewer at all. Every long-lived child must be backgrounded.
+check('F19 no long-lived desktop process runs in the foreground', () => {
+  const lines = launcher
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith('#'))
+  for (const prefix of ['xfsettingsd', 'xfwm4', 'xfdesktop', 'xfce4-panel', 'websockify']) {
+    const line = lines.find((l) => l.startsWith(`${prefix} `) || l.startsWith(`${prefix} --`))
+    assert.ok(line, `launcher never starts ${prefix}`)
+    assert.ok(line.endsWith('&'), `${prefix} must be backgrounded, not blocking: ${line}`)
+  }
 })
 
 console.log(`\n${passed} passed, ${failed} failed, ${passed + failed} total`)

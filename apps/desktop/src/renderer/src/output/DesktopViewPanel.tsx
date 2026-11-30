@@ -94,6 +94,31 @@ function surfaceStyle(inControl: boolean): CSSProperties {
   }
 }
 
+/** #273: the noVNC iframe is a DOM element inside the panel — never a native overlay. */
+function viewerStyle(inControl: boolean): CSSProperties {
+  return {
+    width: '100%',
+    height: '100%',
+    border: 0,
+    display: 'block',
+    background: '#000',
+    // Observe means the agent owns the desktop: the viewer still paints, but a stray
+    // click cannot reach the container. Take Over is what makes it interactive.
+    pointerEvents: inControl ? 'auto' : 'none',
+  }
+}
+
+/** In-panel status/action card (Docker missing, desktop not started yet). */
+const cardStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  gap: 6,
+  maxWidth: 360,
+  padding: 16,
+  textAlign: 'center',
+}
+
 const rootStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
@@ -143,6 +168,31 @@ const statusKey: Record<string, string> = {
   takeover: 'desktopView.status.takeover',
 }
 
+/**
+ * #273 copy. Deliberately NOT added to `i18n.ts` / the locale packs: the desktop-view
+ * strings are already shipped, and copying them here keeps this lane conflict-free.
+ * (The container-specific lines have no key yet; they fall back to these two locales.)
+ */
+const LINUX_COPY = {
+  mode: { zh: 'Linux 桌面', en: 'Linux desktop' },
+  mirror: { zh: '返回镜像', en: 'Back to mirror' },
+  start: { zh: '启动 Linux 桌面', en: 'Start Linux desktop' },
+  stop: { zh: '停止 Linux 桌面', en: 'Stop Linux desktop' },
+  starting: { zh: '正在启动…', en: 'Starting…' },
+  idle: {
+    zh: 'Linux 桌面跑在容器里，不会盖住发条窗口。',
+    en: 'The Linux desktop runs in a container and never covers the Fatiao window.',
+  },
+  needDocker: {
+    zh: '本机没有可用的 Docker，已回退到离屏浏览器镜像。',
+    en: 'Docker is not available — using the off-screen browser mirror.',
+  },
+} as const
+
+function linuxCopy(key: keyof typeof LINUX_COPY, zh: boolean): string {
+  return LINUX_COPY[key][zh ? 'zh' : 'en']
+}
+
 export default function DesktopViewPanel({
   source = 'desktop',
 }: {
@@ -168,11 +218,24 @@ export default function DesktopViewPanel({
   }))
   const [frame, setFrame] = useState<DesktopViewFrame | null>(null)
   const [url, setUrl] = useState('')
+  // #273: the Linux desktop mode. `mirror` is the pre-existing CDP/screen mirror;
+  // `linux` embeds the loopback noVNC viewer of the container desktop.
+  const [mode, setMode] = useState<'mirror' | 'linux'>('mirror')
+  const [container, setContainer] = useState<DesktopViewContainerStatus | null>(null)
+  const [containerBusy, setContainerBusy] = useState(false)
   const imgRef = useRef<HTMLImageElement | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
 
+  const zh = locale.toLowerCase().startsWith('zh')
   const live = state.status === 'observing' || state.status === 'takeover'
   const inControl = state.status === 'takeover' && state.controlOwner === 'user'
+  const viewerUrl = container?.running ? container.viewerUrl : null
+  /**
+   * #273: the container viewer takes clicks while the panel is not streaming another
+   * surface's control. While the mirror IS live (`observing`), Take Over is what grants
+   * input — same `inputMutex` gate as the mirror, so the agent is never driven over.
+   */
+  const viewerInteractive = mode === 'linux' ? inControl || !live : inControl
 
   // Subscribe + connect once per panel mount. Unmount disconnects, which releases the
   // agent's parked input in main even if the user was mid-Take-Over.
@@ -199,6 +262,48 @@ export default function DesktopViewPanel({
       void api.disconnect({ sessionId: sessionId ?? undefined })
     }
   }, [sessionId, source])
+
+  // #273: ask the host whether the containerized Linux desktop can be offered. A host
+  // without Docker answers `state:'unavailable'` + a reason — a status card in the
+  // panel, never an error dialog. If the container is already up we land on it.
+  useEffect(() => {
+    let active = true
+    void api.containerStatus({ sessionId: sessionId ?? undefined }).then((res) => {
+      if (!active) return
+      const next = res.ok ? res.value ?? null : null
+      setContainer(next)
+      if (next?.running && next.viewerUrl) setMode('linux')
+    })
+    return () => {
+      active = false
+    }
+  }, [sessionId])
+
+  const startContainer = useCallback(async () => {
+    setContainerBusy(true)
+    try {
+      const res = await api.containerStart({ sessionId: sessionId ?? undefined })
+      if (res.ok && res.value) {
+        setContainer(res.value)
+        if (res.value.running) setMode('linux')
+      } else if (res.message) message.error(res.message)
+    } finally {
+      setContainerBusy(false)
+    }
+  }, [sessionId])
+
+  const stopContainer = useCallback(async () => {
+    setContainerBusy(true)
+    try {
+      const res = await api.containerStop({ sessionId: sessionId ?? undefined })
+      if (res.ok && res.value) {
+        setContainer(res.value)
+        setMode('mirror')
+      } else if (res.message) message.error(res.message)
+    } finally {
+      setContainerBusy(false)
+    }
+  }, [sessionId])
 
   const toPoint = useCallback(
     (e: { clientX: number; clientY: number }) => {
@@ -325,6 +430,23 @@ export default function DesktopViewPanel({
             spellCheck={false}
           />
         ) : null}
+        {/* #273: switch surfaces. `Viewer` embeds the container desktop as DOM (never a
+            native overlay); `Mirror` is the off-screen CDP/screen capture. */}
+        {container ? (
+          <Button
+            className="ft-desktop-view-mode"
+            size="small"
+            type="text"
+            onClick={() => setMode(mode === 'linux' ? 'mirror' : 'linux')}
+          >
+            {mode === 'linux' ? linuxCopy('mirror', zh) : linuxCopy('mode', zh)}
+          </Button>
+        ) : null}
+        {mode === 'linux' && container?.running ? (
+          <Button size="small" type="text" loading={containerBusy} onClick={() => void stopContainer()}>
+            {linuxCopy('stop', zh)}
+          </Button>
+        ) : null}
         {inControl ? (
           <Button size="small" type="text" onClick={() => void handBack()}>
             {t(locale, 'desktopView.handBack')}
@@ -362,7 +484,20 @@ export default function DesktopViewPanel({
         onKeyUp={onKeyUp}
         onContextMenu={(e) => e.preventDefault()}
       >
-        {frame && live ? (
+        {viewerUrl && mode === 'linux' ? (
+          // #273: pure DOM inside OutputPanel. `pointerEvents` is the Observe gate: while
+          // the agent owns the desktop the viewer still paints but takes no clicks, and
+          // Take Over is what arms inputMutex in main (same gate as the mirror).
+          <iframe
+            className="ft-desktop-view-viewer"
+            title={linuxCopy('mode', zh)}
+            src={viewerUrl}
+            style={viewerStyle(viewerInteractive)}
+            sandbox="allow-scripts allow-same-origin allow-forms"
+            referrerPolicy="no-referrer"
+          />
+        ) : null}
+        {frame && live && mode === 'mirror' ? (
           <img
             ref={imgRef}
             className="ft-desktop-view-frame"
@@ -372,7 +507,24 @@ export default function DesktopViewPanel({
             style={imageStyle}
           />
         ) : null}
-        {!live ? (
+        {mode === 'linux' && !viewerUrl ? (
+          <div className="ft-desktop-view-empty ft-desktop-view-linux-card" style={cardStyle}>
+            <MonitorOutlined style={{ fontSize: 22 }} />
+            <span>{container?.dockerAvailable ? linuxCopy('idle', zh) : linuxCopy('needDocker', zh)}</span>
+            {container?.reason ? <span style={emptyDetailStyle}>{container.reason}</span> : null}
+            <div style={{ display: 'flex', gap: 8 }}>
+              {container?.dockerAvailable ? (
+                <Button size="small" type="text" loading={containerBusy} onClick={() => void startContainer()}>
+                  {containerBusy ? linuxCopy('starting', zh) : linuxCopy('start', zh)}
+                </Button>
+              ) : null}
+              <Button size="small" type="text" onClick={() => setMode('mirror')}>
+                {linuxCopy('mirror', zh)}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {!live && mode === 'mirror' ? (
           <div className="ft-desktop-view-empty">
             {state.status === 'connecting' ? (
               <>
