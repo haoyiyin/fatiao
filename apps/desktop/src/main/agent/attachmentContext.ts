@@ -113,7 +113,19 @@ const INLINE_PREFIX_RE = /^(?:\n\n)?## 附件: [^\n]+\n\n```txt\n[\s\S]*?\n```(?
 /** Issue #20: the file is gone, so the note promises no read (converted / missing). */
 const NO_READ_NOTE_SUFFIX_RE = /\n\n\[附件\] [^\n]* — [^\n]*无法用 read 读取[^\n]*$/
 const NO_READ_NOTE_PREFIX_RE = /^(?:\n\n)?\[附件\] [^\n]* — [^\n]*无法用 read 读取[^\n]*(?:\n\n)?/
+/**
+ * Single-chat `@bot` delegation note, header verbatim from `bots/a2a.ts#singleChatDelegation`.
+ * Display-only: the model still receives it, the user's bubble must not. The `[A2A · `
+ * reply-line requirement keeps a user sentence that merely quotes the header intact.
+ */
+const A2A_HOST_NOTE_SUFFIX_RE =
+  /\n\n--- host: A2A replies from other bots \(not the user\) ---\n\[A2A · [\s\S]*$/
 
+/**
+ * Undo every host annotation appended to a user turn, for display only: the
+ * attachment notes and the single-chat A2A delegation note. Loops because a turn
+ * can carry both, in either order (attachment context is appended after the A2A note).
+ */
 export function stripDisplayAttachmentSuffix(text: string): string {
   if (!text) return text
   let prev: string
@@ -136,6 +148,11 @@ export function stripDisplayAttachmentSuffix(text: string): string {
       continue
     }
     nxt = cur.replace(NO_READ_NOTE_SUFFIX_RE, '')
+    if (nxt !== cur) {
+      cur = nxt
+      continue
+    }
+    nxt = cur.replace(A2A_HOST_NOTE_SUFFIX_RE, '')
     if (nxt !== cur) {
       cur = nxt
       continue

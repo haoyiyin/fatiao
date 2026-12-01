@@ -176,6 +176,46 @@ try {
     assert.deepEqual(a2a.parseBotMentions('@Alpha only', bots, 'bot-a'), [])
   })
 
+  // A real address is not a mention. `user@Alpha.com` used to delegate to Alpha,
+  // spending a live run on an email address that was never meant for a bot.
+  check('[3c1] an email address is NOT a mention (left boundary is an email local part)', () => {
+    const no = (text) => assert.deepEqual(a2a.parseBotMentions(text, bots), [], text)
+    no('Please email user@Alpha.com about invoices')
+    no('user@Alpha.com')
+    no('foo.bar@Alpha')
+    no('a_1@Alpha')
+    no('foo-bar@Alpha')
+    no('foo+tag@Alpha')
+    no('mail me: USER@BOT-C.example')
+    // …while the same address with a space or punctuation before it is a mention.
+    assert.deepEqual(a2a.parseBotMentions('write to user @Alpha', bots), ['bot-a'])
+    assert.deepEqual(a2a.parseBotMentions('mail sent (see user@Alpha.com), cc @Alpha', bots), ['bot-a'])
+  })
+
+  // CJK text runs straight into `@Bot` with no space, and must still delegate:
+  // only ASCII local-part characters count as "part of a word" on the left.
+  check('[3c2] CJK text immediately before @Bot still resolves', () => {
+    assert.deepEqual(a2a.parseBotMentions('请问@Alpha', bots), ['bot-a'])
+    assert.deepEqual(a2a.parseBotMentions('帮我问@Alpha，谢谢', bots), ['bot-a'])
+    assert.deepEqual(a2a.parseBotMentions('问一下@Alpha 吧', bots), ['bot-a'])
+    assert.deepEqual(a2a.parseBotMentions('確認してください@bot-c。', bots), ['bot-c'])
+    assert.deepEqual(a2a.parseBotMentions('「@Alpha」', bots), ['bot-a'])
+    assert.deepEqual(a2a.parseBotMentions('(@Alpha)', bots), ['bot-a'])
+  })
+
+  await checkAsync('[3c3] an email address never reaches the peer bot (no live run)', async () => {
+    const rec = recorder()
+    const delegation = await a2a.singleChatDelegation({
+      dataRoot: root,
+      callerBotId: 'bot-a',
+      text: 'Please email user@Beta.com about the invoices',
+      parentSessionId: 'main',
+      runTargetFn: rec.fn,
+    })
+    assert.equal(delegation, null, 'an address must not start a delegation')
+    assert.equal(rec.calls.length, 0, 'no peer run may be spent on an address')
+  })
+
   await checkAsync('[3d] single-chat @BotB delegation asks B and returns a host note', async () => {
     const rec = recorder('B was asked')
     const delegation = await a2a.singleChatDelegation({
@@ -201,6 +241,14 @@ try {
       runTargetFn: rec.fn,
     })
     assert.equal(none, null, 'no mention ⇒ no delegation, no extra run')
+
+    // The note is host annotation persisted into the transcript, so its header and
+    // reply-line shape are also what `attachmentContext` strips for display. Both
+    // gates carry this literal: change the wording here and THIS goes red.
+    assert.ok(
+      delegation.note.startsWith('--- host: A2A replies from other bots (not the user) ---\n[A2A · '),
+      `unexpected A2A note shape: ${delegation.note}`,
+    )
   })
 
   // ── 4. Cycles ─────────────────────────────────────────────────────────────

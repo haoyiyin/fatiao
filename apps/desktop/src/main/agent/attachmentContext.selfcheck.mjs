@@ -130,6 +130,31 @@ check(stripDisplayAttachmentSuffix(typed + smallOnly + convertedNote) === typed,
 check(stripDisplayAttachmentSuffix(typed + missingNote + missingNote) === typed, 'strip two missing-notes')
 check(stripDisplayAttachmentSuffix('附件里说无法用 read 读取吗？') === '附件里说无法用 read 读取吗？', 'do NOT strip a user sentence about 附件')
 
+// Host A2A delegation note (`bots/a2a.ts#singleChatDelegation`) — same leak class:
+// the model must see the peers' words, the user's own bubble must not.
+// `a2a.selfcheck` [3d] pins the header/reply-line literal these fixtures copy.
+const a2aHeader = '--- host: A2A replies from other bots (not the user) ---'
+const a2aOk = `\n\n${a2aHeader}\n[A2A · Beta (bot bot-b)]\nB was asked`
+const a2aFail = `\n\n${a2aHeader}\n[A2A · Beta (bot bot-b)] failed: E_A2A_BUSY the bot is busy`
+const a2aMulti = `${a2aOk}\n\n[A2A · Gamma (bot bot-c)]\nGamma says hi\n\n[A2A · Delta (bot bot-d)] failed: E_A2A_TIMEOUT took too long`
+check(stripDisplayAttachmentSuffix(typed + a2aOk) === typed, 'strip A2A note (success reply)')
+check(stripDisplayAttachmentSuffix(typed + a2aFail) === typed, 'strip A2A note (failure line)')
+check(stripDisplayAttachmentSuffix(typed + a2aMulti) === typed, 'strip A2A note (multi-line, mixed ok/failed)')
+check(
+  stripDisplayAttachmentSuffix(typed + a2aOk) === typed &&
+    stripDisplayAttachmentSuffix(stripDisplayAttachmentSuffix(typed + a2aOk)) === typed,
+  'strip A2A note is idempotent',
+)
+// agentIpc appends the A2A note FIRST and the attachment context after it, so a turn
+// with both makes the A2A block sit in the middle of the persisted prompt.
+check(stripDisplayAttachmentSuffix(typed + a2aOk + smallOnly) === typed, 'strip A2A note + attachment (agentIpc order)')
+check(stripDisplayAttachmentSuffix(typed + a2aOk + noteSuffix) === typed, 'strip A2A note + read-note')
+check(stripDisplayAttachmentSuffix(typed + a2aOk + convertedNote) === typed, 'strip A2A note + converted-note')
+check(stripDisplayAttachmentSuffix(typed + missingNote + a2aOk) === typed, 'strip attachment then A2A note (reverse order)')
+check(stripDisplayAttachmentSuffix(a2aOk + '\n\n' + typed) !== typed, 'A2A note is a suffix: a note before the text is not stripped')
+check(stripDisplayAttachmentSuffix(`请解释 ${a2aHeader} 是什么`) === `请解释 ${a2aHeader} 是什么`, 'do NOT strip a user sentence quoting the A2A header')
+check(stripDisplayAttachmentSuffix(typed + `\n\n${a2aHeader}\nnot a reply line`) === typed + `\n\n${a2aHeader}\nnot a reply line`, 'do NOT strip the bare header without an A2A reply line')
+
 // inline is whitelist-only: "≤16KB and no U+FFFD" is not proof of text
 writeFileSync(join(sessionDir, 'uploads', 'blob.bin'), Buffer.alloc(64, 0x07))
 const blob = buildAttachmentContext(sessionDir, [{ name: 'blob.bin', relPath: 'uploads/blob.bin', size: 64 }])

@@ -139,6 +139,11 @@ function escapeRe(value: string): string {
  * case-insensitive and bounded on both sides by a non-word character. Mentions
  * are matched by id first and name second; a name may contain spaces.
  *
+ * The left boundary is ASCII-only (`[A-Za-z0-9_.+-]`, i.e. an email local part):
+ * `user@Alpha.com` / `foo.bar@Alpha` are addressed mail, not mentions. It is NOT
+ * `\p{L}`, because CJK text legitimately runs into a mention with no space
+ * (`请问@Alpha`), and that must still delegate.
+ *
  * `excludeBotId` is how a bot's own mention never becomes a self-delegation.
  */
 export function parseBotMentions(
@@ -156,7 +161,7 @@ export function parseBotMentions(
     let best = -1
     for (const key of keys) {
       if (key === '') continue
-      const re = new RegExp(`@${escapeRe(key)}(?![\\p{L}\\p{N}_-])`, 'giu')
+      const re = new RegExp(`(?<![\\w.+-])@${escapeRe(key)}(?![\\p{L}\\p{N}_-])`, 'giu')
       const m = re.exec(source)
       if (m && (best === -1 || m.index < best)) best = m.index
     }
