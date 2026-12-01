@@ -25,15 +25,13 @@
  *
  * Every negative control below is EXECUTED, not just described:
  *   · `cancelRuns` becomes a no-op             -> [a2] "cancelled before sessions" RED
- *   · the push moves before `writeGroups`      -> [b2] "listener sees the new record" RED
- *   · the emit loop is removed from groups.ts  -> [b3] source gate RED
- *   · the emit is moved above `writeGroups`    -> [b3] ordering gate RED
+ *   · a group-membership step comes back       -> [b1] "cascade owns no group state" RED
  *   · `prevIds` guard removed from the helper  -> [c1] "first load" RED
  *   · the fallback dispatch removed from useBots.ts -> [c2] wiring gate RED
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -58,7 +56,6 @@ process.env.FATIAO_DATA_ROOT = root
 const types = await import(pathToFileURL(join(here, 'types.ts')).href)
 const store = await import(pathToFileURL(join(here, 'store.ts')).href)
 const lifecycle = await import(pathToFileURL(join(here, 'lifecycle.ts')).href)
-const groups = await import(pathToFileURL(join(here, 'groups.ts')).href)
 const hooks = await import(pathToFileURL(join(here, 'hooks.ts')).href)
 const sessionStore = await import(pathToFileURL(join(here, '..', 'session', 'store.ts')).href)
 const artifactStore = await import(pathToFileURL(join(here, '..', 'artifact', 'store.ts')).href)
@@ -181,148 +178,45 @@ try {
     assert.notDeepEqual(mutant.seen, real.seen, 'the check must be sensitive to the guard')
   })
 
-  // ══ (b) groups: membership leaves + the renderer is told ════════════════════
-
-  // One data root for bots AND groups: `groups.createGroup` validates membership
-  // against the SAME `bots/bots.json` the cascade deletes from.
-  for (const [id, name] of [
-    ['bot-a', 'Alpha'],
-    ['bot-b', 'Beta'],
-    ['bot-g', 'G7'],
-  ]) {
-    store.createBot(root, { id, name })
-  }
-
-  /** Every bot answers `<name> here`; nothing here reaches a model. */
-  function runner(reply) {
-    const calls = []
-    const fn = async (req) => {
-      calls.push(req)
-      return { ok: true, text: typeof reply === 'function' ? reply(req.botId, req) : reply }
+  // ══ (b) #276 — group membership left the cascade with group chat ════════════
+  await check('[b1] the bot cascade owns no group state any more', async () => {
+    const hooksSrc = readFileSync(join(here, 'hooks.ts'), 'utf8')
+    // The deletion has no group step: no cleanup, no membership rewrite, no push.
+    // Comments are dropped first — `hooks.ts` legitimately explains the removal.
+    const hooksCode = hooksSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    for (const dead of ['handleBotDeletedInGroups', 'emitGroupsChanged', 'setGroupsChangedListener', 'removeBotFromGroups']) {
+      assert.ok(!hooksCode.includes(dead), `${dead} must stay deleted from hooks.ts`)
     }
-    return { fn, calls }
-  }
-
-  await check('[b1] a cascade delete pushes groups:changed for every group it changed', async () => {
-    const groupA = groups.createGroup(root, { name: 'With G', memberBotIds: ['bot-a', 'bot-g'] })
-    const groupB = groups.createGroup(root, { name: 'Also G', memberBotIds: ['bot-b', 'bot-g'] })
-    const untouched = groups.createGroup(root, { name: 'No G', memberBotIds: ['bot-a', 'bot-b'] })
-    // One real transcript row written BY the bot that is about to be deleted.
-    const sent = await groups.sendGroupMessage(root, groupA.id, { text: '@G7 remember me', runTargetFn: runner('hi').fn })
-    assert.equal(sent.ok, true)
-    const before = groups.readGroupMessages(root, groupA.id)
-    assert.ok(before.some((row) => row.senderBotId === 'bot-g'), 'fixture: the bot has spoken in this group')
-    const events = []
-    const atPush = []
-    groups.setGroupsChangedListener((payload) => {
-      events.push(payload)
-      // What the renderer would re-list at that instant.
-      atPush.push({ groupId: payload.groupId, members: groups.getGroup(root, payload.groupId)?.memberBotIds ?? [] })
-    })
-    try {
-      const res = await lifecycle.deleteBot(
-        root,
-        'bot-g',
-        deps({ deleteSessions: (botId) => hooks.deleteBotSessions(botId, root) }),
-      )
-      assert.equal(res.ok, true, res.ok ? '' : `${res.fatiaoCode}: ${res.error}`)
-      assert.deepEqual(
-        events.map((event) => event.groupId),
-        [groupA.id, groupB.id],
-        'one push per changed group, and none for the group the bot was never in',
-      )
-      assert.deepEqual(
-        atPush,
-        [
-          { groupId: groupA.id, members: ['bot-a'] },
-          { groupId: groupB.id, members: ['bot-b'] },
-        ],
-        'the push must come AFTER the write: the re-list has to see the new record',
-      )
-      assert.ok(!events.some((event) => event.groupId === untouched.id))
-      assert.deepEqual(
-        groups.readGroupMessages(root, groupA.id).map((row) => row.id),
-        before.map((row) => row.id),
-        'history is not membership: not one message may be lost',
-      )
-      // Idempotent: a second delete of the same id changes nothing and pushes nothing.
-      const pushesBefore = events.length
-      assert.deepEqual(groups.handleBotDeletedInGroups(root, 'bot-g').updated, [])
-      assert.equal(events.length, pushesBefore, 'no change ⇒ no push (the badge must not flicker)')
-    } finally {
-      groups.setGroupsChangedListener(undefined)
+    // …and the modules that carried it are gone, not just unwired.
+    for (const dead of ['groups.ts', 'groupsIpc.ts']) {
+      assert.equal(existsSync(join(here, dead)), false, `${dead} must be gone`)
     }
-  })
-
-  await check('[b2] membership, member counts and history after the bot is gone', () => {
-    const listed = groups.listGroups(root)
-    const withA = listed.find((group) => group.name === 'With G')
-    assert.deepEqual(withA.memberBotIds, ['bot-a'], 'the deleted bot is no longer a member')
-    assert.equal(
-      withA.memberBotIds.length,
-      withA.participants.filter((participant) => participant.kind === 'bot').length,
-      'memberBotIds is DERIVED from participants (avatar grid + count read it)',
-    )
-    assert.ok(!withA.participants.some((participant) => participant.id === 'bot-g'))
-    assert.deepEqual(
-      withA.participants.filter((participant) => participant.kind === 'user').map((p) => p.id),
-      ['user:local'],
-      'the human seat survives: the group is kept as history',
-    )
-    // Historical sender fallback: the row still names the bot by id, so the view can
-    // render its past messages even though `bots` no longer contains it (`botName()`
-    // falls back to that id instead of a missing-bot `?`).
-    const rows = groups.readGroupMessages(root, withA.id)
-    assert.ok(
-      rows.some((row) => row.senderBotId === 'bot-g'),
-      'the deleted bot’s own message survives, attributed to the same id',
-    )
-    assert.equal(groups.getGroup(root, withA.id).id, withA.id)
-  })
-
-  const groupsSrc = readFileSync(join(here, 'groups.ts'), 'utf8')
-  const groupsIpcSrc = readFileSync(join(here, 'groupsIpc.ts'), 'utf8')
-  const botsIpcSrc = readFileSync(join(here, 'ipc.ts'), 'utf8')
-  const hooksSrc = readFileSync(join(here, 'hooks.ts'), 'utf8')
-  const EMIT_LINE = '      for (const groupId of updated) emitGroupsChanged({ groupId })\n'
-
-  /** The emit must live inside `if (changed)` and after the write it announces. */
-  function emitGate(src) {
-    const start = src.indexOf('export function handleBotDeletedInGroups')
-    if (start < 0) return { found: false, afterWrite: false }
-    const end = src.indexOf('\n}\n', start)
-    const body = src.slice(start, end < 0 ? undefined : end)
-    const gateAt = body.indexOf('if (changed)')
-    if (gateAt < 0) return { found: false, afterWrite: false }
-    const block = body.slice(gateAt)
-    const writeAt = block.indexOf('writeGroups(')
-    const emitAt = block.indexOf('emitGroupsChanged({ groupId })')
-    return { found: emitAt >= 0, afterWrite: writeAt >= 0 && emitAt > writeAt }
-  }
-
-  await check('[b3] the emit sits inside `if (changed)`, after writeGroups (source gate + mutations)', () => {
-    const gate = emitGate(groupsSrc)
-    assert.equal(gate.found, true, 'handleBotDeletedInGroups must push groups:changed')
-    assert.equal(gate.afterWrite, true, 'the push must follow writeGroups')
-    // Mutation 1: the emit loop is deleted (the #268 bug) ⇒ gate RED.
-    const without = groupsSrc.replace(EMIT_LINE, '')
-    assert.notEqual(without, groupsSrc, 'the emit line must be findable verbatim')
-    assert.equal(emitGate(without).found, false, 'gate must catch a removed emit')
-    // Mutation 2: the emit is moved ABOVE the write ⇒ ordering RED.
-    const moved = without.replace('    if (changed) {\n', `    if (changed) {\n${EMIT_LINE.replace(/^ +/, '      ')}`)
-    assert.equal(emitGate(moved).found, true)
-    assert.equal(emitGate(moved).afterWrite, false, 'gate must catch a push that precedes the write')
-  })
-
-  await check('[b4] the push is wired end-to-end (host sink + the cascade’s session step)', () => {
-    assert.match(groupsIpcSrc, /setGroupsChangedListener\(broadcastGroupsChanged\)/, 'groupsIpc must install the sink')
-    assert.match(groupsIpcSrc, /win\.webContents\.send\('groups:changed'/, 'the sink must be the real push')
-    assert.match(hooksSrc, /handleBotDeletedInGroups\(root, botId\)/, 'hooks must call the group cleanup')
+    // The session step of the cascade is still wired to the REAL hook (it is what
+    // the group step used to piggyback on, and it must survive on its own).
+    const botsIpcSrc = readFileSync(join(here, 'ipc.ts'), 'utf8')
     assert.match(
       botsIpcSrc,
       /deleteSessions: async \(botId\) => \{\s*await deleteBotSessions\(botId\)/,
-      'bots:delete must wire the real deleteSessions hook (the hook that runs the group step)',
+      'bots:delete must wire the real deleteSessions hook',
     )
+    // The delete still runs end to end without any group bookkeeping.
+    store.createBot(root, { id: 'bot-solo', name: 'Solo' })
+    const res = await lifecycle.deleteBot(
+      root,
+      'bot-solo',
+      deps({ deleteSessions: (botId) => hooks.deleteBotSessions(botId) }),
+    )
+    assert.equal(res.ok, true, res.ok ? '' : `${res.fatiaoCode}: ${res.error}`)
+    assert.equal(store.getBot(root, 'bot-solo'), undefined, 'the bot must actually be gone')
+  })
+
+  await check('[b2] the delete push is `bots:changed` only — no group channel is left', () => {
+    const botsIpcSrc = readFileSync(join(here, 'ipc.ts'), 'utf8')
+    assert.ok(!/groups:changed/.test(botsIpcSrc), 'bots/ipc.ts must not push a group event')
+    const preloadSrc = readFileSync(join(here, '..', '..', 'preload', 'index.ts'), 'utf8')
+    assert.ok(!/ipcRenderer\.on\('groups:|groups:changed/.test(preloadSrc), 'the preload group channel must be gone')
+    // The one channel a delete DOES use is still there.
+    assert.match(botsIpcSrc, /bots:changed/, 'bots:changed is the delete push')
   })
 
   // ══ (c) the renderer lands on `default`, never on a dead sub-session ════════

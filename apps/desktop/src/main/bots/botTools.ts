@@ -1,9 +1,9 @@
 // bots/botTools.ts — cross-bot management as agent tools (#255).
 //
 // #248–#253 gave the host a real bot entity: a registry, per-bot memory /
-// skills / sessions, external channels, group chats and an A2A bus. Every one of
-// those was reachable from the RENDERER only. This module is the agent's half:
-// any bot may inspect, create, configure and delete OTHER bots during a run.
+// skills / sessions, external channels and an A2A bus. Every one of those was
+// reachable from the RENDERER only. This module is the agent's half: any bot may
+// inspect, create, configure and delete OTHER bots during a run.
 //
 // THE FIVE GUARDS — every mutating tool runs them in this order:
 //
@@ -49,17 +49,6 @@ import { isMainChatId } from '../session/paths'
 import { isSafeSlug, listSkills, removeSkill, setSkillEnabled, skillsRoot } from '../skillsStore'
 import { summarizeSoul } from './a2a'
 import { sanitize } from './channels/manager'
-import {
-  addGroupMember,
-  createGroup,
-  deleteGroup,
-  getGroup,
-  listGroups,
-  removeGroupMember,
-  updateGroup,
-  type GroupRecord,
-  type GroupRoutingMode,
-} from './groups'
 import {
   E_BOT_DEFAULT_IMMUTABLE,
   E_BOT_NOT_FOUND,
@@ -259,7 +248,7 @@ export function readBotAuditEntries(dataRoot: string, filter: BotAuditFilter = {
 
 // ── Live UI sync ────────────────────────────────────────────────────────────
 
-export type BotChangeKind = 'profile' | 'skills' | 'memory' | 'cron' | 'channels' | 'groups' | 'sessions'
+export type BotChangeKind = 'profile' | 'skills' | 'memory' | 'cron' | 'channels' | 'sessions'
 
 export interface BotChangeEvent {
   kind: BotChangeKind
@@ -312,8 +301,7 @@ export const DESTRUCTIVE_BOT_ACTIONS: ReadonlySet<string> = new Set([
   'bot.delete',
   'bot.memory.clear',
   'bot.channels.unbind',
-  'bot.sessions_groups.clear_inactive_sessions',
-  'bot.sessions_groups.group_delete',
+  'bot.sessions.clear_inactive_sessions',
 ])
 
 let approvalGate: BotApprovalGate | null = null
@@ -461,7 +449,7 @@ async function defaultDeleteBot(dataRoot: string, botId: string): Promise<Delete
     stopCronJobs: (id) => hooks.stopCronJobs(id),
     disconnectChannels: (id) => hooks.disconnectChannels(id),
     deleteSessions: async (id) => {
-      await hooks.deleteBotSessions(id, dataRoot)
+      await hooks.deleteBotSessions(id)
     },
     cleanupSearchAndArtifacts: (id) => hooks.cleanupBotSearchAndArtifacts(id),
   }
@@ -657,7 +645,6 @@ export interface BotListRow {
   skills: { count: number; names: string[] }
   cron: { count: number; names: string[]; available: boolean }
   channels: BotChannelSummary
-  groups: { id: string; name: string }[]
 }
 
 export interface BotDetail extends BotListRow {
@@ -683,16 +670,6 @@ async function summariseChannels(botId: string): Promise<BotChannelSummary> {
     return await channelsPort().status(botId)
   } catch {
     return { bound: false, channel: '', accountId: '', enabled: false, connected: false, accountCount: 0, accounts: [] }
-  }
-}
-
-function groupsOf(dataRoot: string, botId: string): { id: string; name: string }[] {
-  try {
-    return listGroups(dataRoot)
-      .filter((group) => group.memberBotIds.includes(botId))
-      .map((group) => ({ id: group.id, name: group.name }))
-  } catch {
-    return []
   }
 }
 
@@ -722,7 +699,6 @@ async function botListRowFor(dataRoot: string, bot: BotRecord): Promise<BotListR
     skills: { count: skills.length, names: skills.slice(0, 50).map((s) => s.slug) },
     cron: { count: cron.jobs.length, names: cron.jobs.slice(0, 50).map((j) => j.name ?? j.id), available: cron.available },
     channels: await summariseChannels(bot.id),
-    groups: groupsOf(dataRoot, bot.id),
   }
   if (bot.avatar) row.avatar = bot.avatar
   return row
@@ -956,25 +932,12 @@ const ChannelsArgsSchema = z
   .object({ botId: BotIdSchema, action: z.enum(['status', 'unbind']) })
   .strict()
 
-const SessionsGroupsArgsSchema = z
+const SessionsArgsSchema = z
   .object({
     botId: BotIdSchema,
-    action: z.enum([
-      'create_session',
-      'clear_inactive_sessions',
-      'group_create',
-      'group_add_member',
-      'group_remove_member',
-      'group_update',
-      'group_delete',
-    ]),
+    action: z.enum(['create_session', 'clear_inactive_sessions']),
     title: z.string().min(1).max(200).optional(),
     olderThanDays: z.number().int().min(1).max(3650).optional(),
-    groupId: z.string().min(1).max(64).optional(),
-    memberBotId: z.string().min(1).max(64).optional(),
-    memberBotIds: z.array(z.string().min(1).max(64)).max(32).optional(),
-    name: z.string().min(1).max(64).optional(),
-    routingMode: z.enum(['mention', 'auto']).optional(),
   })
   .strict()
 
@@ -987,26 +950,6 @@ function requireArg<T>(value: T | undefined, field: string): T {
 
 function unknownAction(toolName: string, action: string): never {
   throw new BotToolError(E_BOT_ACTION_UNKNOWN, `${toolName}: unknown action "${action}"`)
-}
-
-function groupArg(args: { groupId?: string }): string {
-  return requireArg(args.groupId, 'groupId')
-}
-
-/**
- * Scope guard for group actions: the target bot must already be a member —
- * with two deliberate exceptions so a bot can join or leave a group it was
- * just told about (add itself / remove itself). Everything else is out of scope.
- */
-function assertGroupScope(group: GroupRecord, botId: string, action: string, memberId: string): void {
-  if (group.memberBotIds.includes(botId)) return
-  const joinsSelf = action === 'group_add_member' && memberId === botId
-  const leavesSelf = action === 'group_remove_member' && memberId === botId
-  if (joinsSelf || leavesSelf) return
-  throw new BotToolError(
-    E_BOT_TOOL_INVALID,
-    `group "${group.id}" is out of scope for bot "${botId}": it is not a member`,
-  )
 }
 
 // ── Lifecycle + profile ops ─────────────────────────────────────────────────
@@ -1479,9 +1422,9 @@ async function opChannels(ctx: BotToolCtx, args: z.infer<typeof ChannelsArgsSche
   return unknownAction('bot.channels', args.action)
 }
 
-// ── Sessions + groups ───────────────────────────────────────────────────────
+// ── Sessions ────────────────────────────────────────────────────────────────
 
-async function opSessionsGroups(ctx: BotToolCtx, args: z.infer<typeof SessionsGroupsArgsSchema>): Promise<unknown> {
+async function opSessions(ctx: BotToolCtx, args: z.infer<typeof SessionsArgsSchema>): Promise<unknown> {
   const bot = await requireBot(ctx.dataRoot, args.botId)
   const action = args.action
 
@@ -1489,8 +1432,8 @@ async function opSessionsGroups(ctx: BotToolCtx, args: z.infer<typeof SessionsGr
     return mutate(
       ctx,
       {
-        toolName: 'bot.sessions_groups',
-        action: 'bot.sessions_groups.create_session',
+        toolName: 'bot.sessions',
+        action: 'bot.sessions.create_session',
         targetBotId: bot.id,
         summary: `create a session for bot "${bot.name}"`,
         kind: 'sessions',
@@ -1514,16 +1457,16 @@ async function opSessionsGroups(ctx: BotToolCtx, args: z.infer<typeof SessionsGr
     const removed = await mutate(
       ctx,
       {
-        toolName: 'bot.sessions_groups',
-        action: 'bot.sessions_groups.clear_inactive_sessions',
+        toolName: 'bot.sessions',
+        action: 'bot.sessions.clear_inactive_sessions',
         targetBotId: bot.id,
         summary: `delete ${victims.length} inactive session(s) of bot "${bot.name}" older than ${days} day(s)`,
         kind: 'sessions',
       },
       async () => {
         await confirmDestructiveAction(ctx, {
-          toolName: 'bot.sessions_groups',
-          action: 'bot.sessions_groups.clear_inactive_sessions',
+          toolName: 'bot.sessions',
+          action: 'bot.sessions.clear_inactive_sessions',
           targetBotId: bot.id,
           summary: `Delete ${victims.length} inactive session(s) of bot "${bot.name}" with no activity for ${days} day(s). Their messages and artifacts are removed; the bot's main chat is kept.`,
         })
@@ -1543,116 +1486,7 @@ async function opSessionsGroups(ctx: BotToolCtx, args: z.infer<typeof SessionsGr
     return { botId: bot.id, removed, scanned: all.length, days, cutoff }
   }
 
-  if (action === 'group_create') {
-    const memberIds = [
-      ...new Set([...(args.memberBotIds ?? []), bot.id, ctx.callerBotId]),
-    ].filter((id) => {
-      try {
-        return Boolean(getBot(ctx.dataRoot, assertSafeBotId(id)))
-      } catch {
-        return false
-      }
-    })
-    if (memberIds.length < 2) {
-      throw new BotToolError(E_BOT_TOOL_INVALID, 'a group needs at least two existing bots')
-    }
-    const name = requireArg(args.name, 'name')
-    const group = await mutate(
-      ctx,
-      {
-        toolName: 'bot.sessions_groups',
-        action: 'bot.sessions_groups.group_create',
-        targetBotId: bot.id,
-        summary: `create group "${name}" with ${memberIds.length} member(s) including bot "${bot.name}"`,
-        kind: 'groups',
-      },
-      () =>
-        createGroup(ctx.dataRoot, {
-          name,
-          memberBotIds: memberIds,
-          ...(args.routingMode ? { routingMode: args.routingMode } : {}),
-        }),
-    )
-    return { botId: bot.id, group }
-  }
-
-  const groupId = groupArg(args)
-  const group = getGroup(ctx.dataRoot, groupId)
-  if (!group) throw new BotToolError(E_BOT_NOT_FOUND, `group "${groupId}" does not exist`)
-  const memberId = args.memberBotId ?? bot.id
-  assertGroupScope(group, bot.id, action, safeBotId(memberId))
-
-  if (action === 'group_add_member') {
-    const next = await mutate(
-      ctx,
-      {
-        toolName: 'bot.sessions_groups',
-        action: 'bot.sessions_groups.group_add_member',
-        targetBotId: bot.id,
-        summary: `add bot "${memberId}" to group "${group.name}"`,
-        kind: 'groups',
-      },
-      () => addGroupMember(ctx.dataRoot, group.id, memberId),
-    )
-    return { botId: bot.id, group: next }
-  }
-  if (action === 'group_remove_member') {
-    const next = await mutate(
-      ctx,
-      {
-        toolName: 'bot.sessions_groups',
-        action: 'bot.sessions_groups.group_remove_member',
-        targetBotId: bot.id,
-        summary: `remove bot "${memberId}" from group "${group.name}"`,
-        kind: 'groups',
-      },
-      () => removeGroupMember(ctx.dataRoot, group.id, memberId),
-    )
-    return { botId: bot.id, group: next }
-  }
-  if (action === 'group_update') {
-    const patch: { name?: string; routingMode?: GroupRoutingMode } = {}
-    if (args.name !== undefined) patch.name = args.name
-    if (args.routingMode !== undefined) patch.routingMode = args.routingMode
-    if (Object.keys(patch).length === 0) {
-      throw new BotToolError(E_BOT_TOOL_INVALID, 'group_update needs name and/or routingMode')
-    }
-    const next = await mutate(
-      ctx,
-      {
-        toolName: 'bot.sessions_groups',
-        action: 'bot.sessions_groups.group_update',
-        targetBotId: bot.id,
-        summary: `update group "${group.name}"`,
-        kind: 'groups',
-      },
-      () => updateGroup(ctx.dataRoot, group.id, patch),
-    )
-    return { botId: bot.id, group: next }
-  }
-  if (action === 'group_delete') {
-    const result = await mutate(
-      ctx,
-      {
-        toolName: 'bot.sessions_groups',
-        action: 'bot.sessions_groups.group_delete',
-        targetBotId: bot.id,
-        summary: `delete group "${group.name}" (${group.memberBotIds.length} members)`,
-        kind: 'groups',
-      },
-      async () => {
-        await confirmDestructiveAction(ctx, {
-          toolName: 'bot.sessions_groups',
-          action: 'bot.sessions_groups.group_delete',
-          targetBotId: bot.id,
-          summary: `Delete group "${group.name}" with ${group.memberBotIds.length} member(s). Its message history is removed with it.`,
-        })
-        return deleteGroup(ctx.dataRoot, group.id)
-      },
-    )
-    return { botId: bot.id, groupId: group.id, removed: result.removed }
-  }
-  return unknownAction('bot.sessions_groups', action)
+  return unknownAction('bot.sessions', action)
 }
 
 // ── Dispatch ────────────────────────────────────────────────────────────────
@@ -1685,14 +1519,14 @@ export const BOT_TOOL_SPECS: readonly BotToolSpec[] = [
   {
     name: 'bot.list',
     description:
-      'List every bot on this machine with a SAFE summary (id, name, avatar, soulSummary, defaultModel, skill/cron counts, channel binding and group memberships). Never returns a soul, a token or any secret. Use it to discover peers and their capabilities before bot.get.',
+      'List every bot on this machine with a SAFE summary (id, name, avatar, soulSummary, defaultModel, skill/cron counts and channel binding). Never returns a soul, a token or any secret. Use it to discover peers and their capabilities before bot.get.',
     schema: ListArgsSchema,
     run: (ctx) => opList(ctx),
   },
   {
     name: 'bot.get',
     description:
-      'Inspect ONE bot: profile (soul with secret-shaped tokens redacted, model, timestamps), every skill, every cron job, its channel binding WITHOUT credentials, and its group memberships. Read-only.',
+      'Inspect ONE bot: profile (soul with secret-shaped tokens redacted, model, timestamps), every skill, every cron job, its channel binding WITHOUT credentials. Read-only.',
     schema: GetArgsSchema,
     run: (ctx, args) => opGet(ctx, args as z.infer<typeof GetArgsSchema>),
   },
@@ -1746,11 +1580,11 @@ export const BOT_TOOL_SPECS: readonly BotToolSpec[] = [
     run: (ctx, args) => opChannels(ctx, args as z.infer<typeof ChannelsArgsSchema>),
   },
   {
-    name: 'bot.sessions_groups',
+    name: 'bot.sessions',
     description:
-      'Manage ONE bot’s sessions and its group chats, actions: create_session | clear_inactive_sessions (DESTRUCTIVE, approval-gated) | group_create | group_add_member | group_remove_member | group_update | group_delete (DESTRUCTIVE, approval-gated). Every group action is confined to groups the target bot belongs to (or that add the target bot).',
-    schema: SessionsGroupsArgsSchema,
-    run: (ctx, args) => opSessionsGroups(ctx, args as z.infer<typeof SessionsGroupsArgsSchema>),
+      'Manage ONE bot’s sessions, actions: create_session | clear_inactive_sessions (DESTRUCTIVE, approval-gated). Scoped: it can never touch another bot’s sessions.',
+    schema: SessionsArgsSchema,
+    run: (ctx, args) => opSessions(ctx, args as z.infer<typeof SessionsArgsSchema>),
   },
 ]
 

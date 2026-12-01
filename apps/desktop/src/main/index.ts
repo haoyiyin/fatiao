@@ -79,10 +79,10 @@ import { registerBotsIpc } from './bots/ipc'
 // any bot may create, configure and delete OTHER bots during a run, behind the
 // approval gate / quota caps / audit trail in `bots/botTools.ts`.
 import { registerBotTools } from './bots/botTools'
-// #253 — bot-to-bot A2A bus (`bots/a2a.ts`) + multi-bot group chats
-// (`bots/groups.ts`): `groups:*` and `a2a:*` channels, plus the two agent tools.
+// #253 — bot-to-bot A2A bus (`bots/a2a.ts`): the `a2a:*` channels
+// (`bots/a2aIpc.ts`) plus the two agent tools.
 import { registerA2aTools } from './bots/a2a'
-import { registerGroupsIpc } from './bots/groupsIpc'
+import { registerA2aIpc } from './bots/a2aIpc'
 // #251 — the retired `agents` pack's channels are host code under `bots/channels/`.
 import { registerChannelsIpc } from './bots/channels/ipc'
 import { shutdownChannelManager } from './bots/channels/manager'
@@ -1067,10 +1067,10 @@ function bootstrap(): void {
     // #248 多 Bot：Bot 是一等宿主实体。老数据根读出来就是 `default` 一个 bot
     // （`ensureDefaultBot` 幂等，零搬移），新 bot 才有自己的 bots/<id>/。
     registerBotsIpc(() => mainWindow, () => dataRoot)
-    // #253 — group chats + the A2A bus. Registered right after the bots IPC: a
-    // group is a membership list OVER the bots, so it has nothing to say until
-    // the registry (and `default`) exists.
-    registerGroupsIpc(() => mainWindow, () => dataRoot)
+    // #253 — the A2A bus. Registered right after the bots IPC: an A2A target is
+    // a bot, so the bus has nothing to say until the registry (and `default`)
+    // exists.
+    registerA2aIpc(() => mainWindow, () => dataRoot)
     // #251 — the retired `agents` pack's five channel adapters are host code now.
     // One gateway per data root: it adopts a legacy pack install, then starts the
     // enabled channel runtimes (fire-and-forget: a channel that cannot start must

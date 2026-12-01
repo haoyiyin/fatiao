@@ -1,5 +1,5 @@
 /**
- * #252 — the renderer's bot + group lists, loaded from the host registry.
+ * #252 — the renderer's bot list, loaded from the host registry.
  *
  * `refresh` is stable so `AppShell` can hand it to the `bots:changed` push
  * (#255) without re-subscribing on every render. Errors are swallowed into an
@@ -13,7 +13,6 @@ import { DEFAULT_BOT_ID } from '../state/mainChat'
 
 export interface BotsSnapshot {
   bots: BotRecord[]
-  groups: GroupRecord[]
   loading: boolean
   refresh: () => void
 }
@@ -54,7 +53,6 @@ export function botDeletedFallback(
 export function useBots(): BotsSnapshot {
   const { store, dispatch } = useSession()
   const [bots, setBots] = useState<BotRecord[]>([])
-  const [groups, setGroups] = useState<GroupRecord[]>([])
   const [loading, setLoading] = useState(true)
   // Late responses for a superseded refresh must not win.
   const seq = useRef(0)
@@ -66,11 +64,10 @@ export function useBots(): BotsSnapshot {
 
   const refresh = useCallback(() => {
     const mine = ++seq.current
-    void Promise.all([window.api.bots.list(), window.api.groups.list()])
-      .then(([botsRaw, groupsRaw]) => {
+    void Promise.resolve(window.api.bots.list())
+      .then((botsRaw) => {
         if (!alive.current || mine !== seq.current) return
         const nextBots = ok<BotRecord[]>(botsRaw)
-        const nextGroups = ok<GroupRecord[]>(groupsRaw)
         if (nextBots) {
           // #268 — a bot that vanished from the registry takes its sub-sessions with
           // it: land on `default`'s main chat instead of keeping a dead one selected.
@@ -79,7 +76,6 @@ export function useBots(): BotsSnapshot {
           setBots(nextBots)
           if (fallback) dispatch({ type: 'session/setActiveBot', botId: fallback })
         }
-        if (nextGroups) setGroups(nextGroups)
       })
       .catch((err) => console.warn('[bots] list failed', err))
       .finally(() => {
@@ -97,7 +93,7 @@ export function useBots(): BotsSnapshot {
     }
   }, [refresh])
 
-  return { bots, groups, loading, refresh }
+  return { bots, loading, refresh }
 }
 
 export default useBots

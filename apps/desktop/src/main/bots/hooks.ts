@@ -16,10 +16,10 @@ import { deleteSessionAssets } from '../artifact/store'
 import { DEFAULT_BOT_ID } from './types'
 
 /**
- * Data root for the hooks that need one (the group index, #253). Injected at
- * registration (`registerBotsIpc`), because the app sets the data root at boot
- * and `FATIAO_DATA_ROOT` is NOT exported by the desktop process. Falls back to
- * the env var so a plain-node harness (selfchecks, e2e) works unchanged.
+ * Data root injected at registration (`registerBotsIpc`). No hook reads it since
+ * #276 removed the group index; the slot stays so `bots/ipc.ts` keeps compiling
+ * and a future cascade step does not have to re-plumb it.
+ * Falls back to the env var so a plain-node harness (selfchecks, e2e) works unchanged.
  */
 let dataRootFor: () => string = () => process.env.FATIAO_DATA_ROOT ?? ''
 
@@ -62,7 +62,7 @@ const deletedFor = new Map<string, string[]>()
  * (a tombstone would make every `ensureSessionDir` answer `recreated` with a
  * fresh id, and the renderer sends with `main_<botId>` — it would never adopt it).
  */
-export async function deleteBotSessions(botId: string, dataRoot?: string): Promise<string[]> {
+export async function deleteBotSessions(botId: string): Promise<string[]> {
   const ids = ownedSessionIds(botId)
   for (const sessionId of ids) {
     const main = isMainChatId(sessionId)
@@ -76,35 +76,8 @@ export async function deleteBotSessions(botId: string, dataRoot?: string): Promi
       console.error('[bots] session delete failed', botId, sessionId, error)
     }
   }
-  await removeBotFromGroups(botId, dataRoot)
   deletedFor.set(botId, ids)
   return ids
-}
-
-/**
- * #253 — a deleted bot must not stay a GROUP MEMBER. Its past messages stay:
- * deleting a member is not deleting the conversation.
- *
- * Runs inside the cascade's session step because group membership has no step
- * of its own in the frozen `DELETE_BOT_STEPS` order, and because the bot record
- * still exists at this point (the index row is removed last). Never throws.
- *
- * #268 — `handleBotDeletedInGroups` also pushes `groups:changed` per changed group
- * (through the sink `groupsIpc.ts` installs at boot), so a cascade delete reaches
- * the open group view the same way `groups:removeMember` does.
- */
-async function removeBotFromGroups(botId: string, dataRoot?: string): Promise<void> {
-  const root = dataRoot ?? dataRootFor()
-  if (!root) return
-  try {
-    const { handleBotDeletedInGroups } = await import('./groups')
-    const { updated } = handleBotDeletedInGroups(root, botId)
-    if (updated.length > 0) {
-      console.log('[bots] removed', botId, 'from', updated.length, 'group(s)')
-    }
-  } catch (error) {
-    console.error('[bots] group membership cleanup failed', botId, error)
-  }
 }
 
 /**

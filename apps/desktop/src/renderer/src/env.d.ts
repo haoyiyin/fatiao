@@ -134,7 +134,7 @@ interface BotCronPatch {
 
 // #255 — cross-bot tools: audit rows + the live `bots:changed` push. An audit row
 // exists for every mutation, refused ones included (`outcome` says which).
-type BotChangeKind = 'profile' | 'skills' | 'memory' | 'cron' | 'channels' | 'groups' | 'sessions'
+type BotChangeKind = 'profile' | 'skills' | 'memory' | 'cron' | 'channels' | 'sessions'
 
 interface BotChangeEvent {
   kind: BotChangeKind
@@ -163,111 +163,13 @@ interface BotAuditFilter {
   limit?: number
 }
 
-// Groups + A2A (#253) — a group is a membership list over the bots; every reply
-// is one bot running in its own context. Refusals carry a stable code
-// (E_A2A_CYCLE / E_A2A_MAX_HOPS / E_A2A_TIMEOUT / E_A2A_CANCELLED / …).
-type GroupRoutingMode = 'mention' | 'auto'
-
-// #256 — a participant is the human, an in-process bot, or an external CLI agent.
-type ParticipantKind = 'user' | 'bot' | 'cli'
-type CliDriverKind = 'claude-code' | 'codex' | 'pi' | 'custom'
-type CliPermissionMode = 'readonly' | 'edit'
-type CliIsolationMode = 'worktree' | 'mutex'
-
-interface CliParticipantMeta {
-  driver: CliDriverKind
-  workdir: string
-  effectiveWorkdir?: string
-  repoRoot?: string
-  worktreePath?: string
-  branch?: string
-  baseCommit?: string
-  isolationMode?: CliIsolationMode
-  isolationNotice?: string
-  sessionHandle?: string
-  /** Defaults to `readonly` on every write path; the host never widens it. */
-  permissionMode: CliPermissionMode
-  modelOverride?: string
-  customCommand?: string
-  lastSeenMessageId?: string
-}
-
-interface GroupParticipant {
-  id: string
-  kind: ParticipantKind
-  displayName: string
-  avatar?: string
-  cli?: CliParticipantMeta
-}
-
-interface GroupMention {
-  id: string
-  kind: ParticipantKind
-  displayName: string
-}
-
-interface CliProgressEvent {
-  kind: 'status' | 'tool' | 'thought' | 'delta'
-  summary: string
-  timestamp: number
-}
-
-interface CliProbeResult {
-  driver: CliDriverKind
-  available: boolean
-  binaryPath?: string
-  version?: string
-  authStatus: 'authenticated' | 'unauthenticated' | 'unknown'
-  authHint?: string
-  error?: string
-}
-
-interface TeardownWorktreeResult {
-  removed: boolean
-  preserved: boolean
-  reason?: 'dirty' | 'unmerged' | 'missing' | 'error'
-  path: string
-  detail?: string
-}
-
-interface GroupsChangedEvent {
-  groupId?: string
-  mentionedUser?: boolean
-}
-
-interface GroupRecord {
-  id: string
-  name: string
-  /** Derived from `participants` (#253 shape kept for every existing caller). */
-  memberBotIds: string[]
-  participants?: GroupParticipant[]
-  routingMode: GroupRoutingMode
-  createdAt: number
-  updatedAt: number
-}
-
+// A2A (#253) — one hop of a bot-to-bot call, as the chat surface renders it.
 interface A2aTraceRef {
   id: string
   callerBotId: string
   targetBotId: string
   hopDepth: number
   status: string
-}
-
-interface GroupMessage {
-  id: string
-  groupId: string
-  senderType: 'user' | 'bot' | 'cli'
-  /** #256 — who spoke (`user:local`, a bot id, a `cli:<driver>:<short8>` id). */
-  senderId: string
-  senderKind: ParticipantKind
-  senderBotId?: string
-  mentions?: GroupMention[]
-  cliProgress?: CliProgressEvent[]
-  cliMeta?: { driver: CliDriverKind; workdir: string; worktreePath?: string; permissionMode: CliPermissionMode }
-  text: string
-  a2aTraces?: A2aTraceRef[]
-  createdAt: number
 }
 
 interface A2aTrace extends A2aTraceRef {
@@ -778,81 +680,8 @@ interface Window {
       // #255 — live sync for every agent-tool / plugin bot mutation.
       onChanged: (cb: (payload: BotChangeEvent) => void) => () => void
     }
-    // Groups + A2A (#253). `send` / `invoke` START RUNS (bounded: mention mode answers
-    // only the members named, auto mode at most MAX_GROUP_AUTO_TURNS replies).
-    groups: {
-      list: () => Promise<BotResult<GroupRecord[]>>
-      get: (id: string) => Promise<BotResult<GroupRecord>>
-      create: (input: { name: string; memberBotIds: string[]; routingMode?: GroupRoutingMode }) => Promise<
-        BotResult<GroupRecord>
-      >
-      update: (id: string, patch: { name?: string; routingMode?: GroupRoutingMode }) => Promise<
-        BotResult<GroupRecord>
-      >
-      addMember: (id: string, botId: string) => Promise<BotResult<GroupRecord>>
-      removeMember: (id: string, botId: string) => Promise<BotResult<GroupRecord>>
-      delete: (id: string) => Promise<BotResult<{ removed: boolean }>>
-      messages: (id: string, limit?: number) => Promise<BotResult<GroupMessage[]>>
-      send: (
-        id: string,
-        text: string,
-        opts?: { coordinatorBotId?: string; timeoutMs?: number },
-      ) => Promise<
-        BotResult<{
-          addressedBotIds: string[]
-          addressedCliIds?: string[]
-          yieldedToUser?: boolean
-          messages: GroupMessage[]
-          group: GroupRecord
-        }>
-      >
-      // ── #256 — unified participants: the human seat, bots AND external CLIs. A
-      //    CLI member runs a subprocess in its own git worktree, so these are
-      //    async exactly like `send`. A dirty / unmerged worktree is PRESERVED and
-      //    reported, never deleted.
-      probeCli: (opts?: { driver?: CliDriverKind; customCommand?: string }) => Promise<
-        BotResult<CliProbeResult[]>
-      >
-      createWithParticipants: (input: {
-        name: string
-        memberBotIds?: string[]
-        cliMembers?: Array<{
-          driver: CliDriverKind
-          displayName?: string
-          workdir: string
-          permissionMode?: CliPermissionMode
-          modelOverride?: string
-          customCommand?: string
-        }>
-        routingMode?: GroupRoutingMode
-        creatorUserId?: string
-        creatorDisplayName?: string
-      }) => Promise<BotResult<GroupRecord>>
-      addCliMember: (input: {
-        groupId: string
-        driver: CliDriverKind
-        displayName?: string
-        workdir: string
-        permissionMode?: CliPermissionMode
-        modelOverride?: string
-        customCommand?: string
-      }) => Promise<BotResult<GroupRecord>>
-      removeParticipant: (
-        id: string,
-        participantId: string,
-      ) => Promise<BotResult<{ group: GroupRecord; preservedWorktree?: TeardownWorktreeResult }>>
-      deleteWithCleanup: (
-        id: string,
-      ) => Promise<BotResult<{ removed: boolean; preservedWorktrees: TeardownWorktreeResult[] }>>
-      resetCliSession: (id: string, participantId: string) => Promise<BotResult<GroupRecord>>
-      cancelCliTurn: (participantId: string) => Promise<BotResult<{ cancelled: boolean }>>
-      /** #259 — group create/rename/member/delete + mention-producing sends. */
-      onChanged: (cb: (payload: GroupsChangedEvent) => void) => () => void
-      /** Live progress of a running CLI turn (untracked surface — always unsubscribe). */
-      onCliProgress: (
-        cb: (payload: { groupId: string; participantId: string; event: CliProgressEvent }) => void,
-      ) => () => void
-    }
+    // A2A (#253). `invoke` STARTS A RUN (single-chat `@bot` delegation and the
+    // `a2a.send` agent tool both ride it).
     a2a: {
       traces: (opts?: { limit?: number; botId?: string }) => Promise<BotResult<A2aTrace[]>>
       invoke: (input: {

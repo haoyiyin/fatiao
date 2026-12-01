@@ -37,7 +37,6 @@ const load = (rel) => import(pathToFileURL(join(HERE, rel)).href)
 
 const botTools = await load('botTools.ts')
 const botStore = await load('store.ts')
-const groupsMod = await load('groups.ts')
 const sessions = await load('../session/store.ts')
 const paths = await load('../session/paths.ts')
 const approval = await load('../agent/toolApproval.ts')
@@ -228,12 +227,12 @@ await check('A1 the ten tools are registered under the names the brief names', (
     'bot.memory',
     'bot.cron',
     'bot.channels',
-    'bot.sessions_groups',
+    'bot.sessions',
   ])
   // pi exposes dots as underscores (same rule as `a2a.list_bots` → `a2a_list_bots`).
   assert.deepEqual(
     botTools.BOT_TOOLS.map((def) => def.name.replace(/\./g, '_')),
-    ['bot_list', 'bot_get', 'bot_create', 'bot_update', 'bot_delete', 'bot_skills', 'bot_memory', 'bot_cron', 'bot_channels', 'bot_sessions_groups'],
+    ['bot_list', 'bot_get', 'bot_create', 'bot_update', 'bot_delete', 'bot_skills', 'bot_memory', 'bot_cron', 'bot_channels', 'bot_sessions'],
   )
 })
 
@@ -274,13 +273,13 @@ await check('A3 bot.create materializes the dirs, audits, and emits one bots:cha
   assert.equal(rows[0].outcome, 'ok')
 })
 
-await check('A4 bot.get returns the detail (skills / cron / groups) with the soul REDACTED', async () => {
+await check('A4 bot.get returns the detail (skills / cron) with the soul REDACTED', async () => {
   const bot = botStore.createBot(dataRoot, { name: 'Detail', soul: 'token sk-abcdefghijklmnopqrstuvwxyz012345 here' })
   const value = ok(await call('bot.get', { botId: bot.id }))
   assert.equal(value.id, bot.id)
   assert.ok(Array.isArray(value.skillsDetailed))
   assert.ok(Array.isArray(value.cronJobs))
-  assert.ok(Array.isArray(value.groups))
+  assert.equal(value.groups, undefined, '#276 — a bot has no group membership to report')
   assert.equal(value.soul.includes('sk-abcdefghijklmnopqrstuvwxyz012345'), false, 'bot_get echoed the soul token')
   assert.equal(value.soul.includes('here'), true, 'redaction must not eat the whole soul')
 })
@@ -368,29 +367,33 @@ await check('C3 a denied approval is an audited refusal, and the data is untouch
   const before = sessions.listIndexEntries(bot.id).length
   gateVerdict = 'deny'
   err(
-    await call('bot.sessions_groups', { botId: bot.id, action: 'clear_inactive_sessions', olderThanDays: 30 }, { attended: true }),
+    await call('bot.sessions', { botId: bot.id, action: 'clear_inactive_sessions', olderThanDays: 30 }, { attended: true }),
     'E_BOT_APPROVAL_DENIED',
   )
   assert.equal(sessions.listIndexEntries(bot.id).length, before)
-  const row = auditRows({ botId: bot.id, action: 'bot.sessions_groups.clear_inactive_sessions' }).at(-1)
+  const row = auditRows({ botId: bot.id, action: 'bot.sessions.clear_inactive_sessions' }).at(-1)
   assert.equal(row.outcome, 'denied')
   assert.equal(row.errorCode, 'E_BOT_APPROVAL_DENIED')
 })
 
-await check('C4 every destructive action is gated: memory clear, channel unbind, group delete', async () => {
+await check('C4 every destructive action is gated: memory clear, channel unbind, session sweep', async () => {
   const bot = botStore.createBot(dataRoot, { name: 'Gated' })
-  const group = groupsMod.createGroup(dataRoot, { name: 'G', memberBotIds: [bot.id, 'default'] })
   seedChannelAccount(bot.id)
   await manager.bindBotChannel({ botId: bot.id, channel: 'telegram', accountId: 'acc1' })
   gateVerdict = 'deny'
   for (const [name, args] of [
     ['bot.memory', { botId: bot.id, action: 'clear' }],
     ['bot.channels', { botId: bot.id, action: 'unbind' }],
-    ['bot.sessions_groups', { botId: bot.id, action: 'group_delete', groupId: group.id }],
+    ['bot.sessions', { botId: bot.id, action: 'clear_inactive_sessions', olderThanDays: 30 }],
   ]) {
     err(await call(name, args, { attended: true }), 'E_BOT_APPROVAL_DENIED')
   }
-  assert.equal(groupsMod.getGroup(dataRoot, group.id) !== null, true, 'a denied group_delete removed the group')
+  // #276 — `group_delete` left the destructive set with group chat; the sweep that
+  // replaced it in this list must still be gated.
+  assert.deepEqual(
+    [...botTools.DESTRUCTIVE_BOT_ACTIONS],
+    ['bot.delete', 'bot.memory.clear', 'bot.channels.unbind', 'bot.sessions.clear_inactive_sessions'],
+  )
   assert.equal(manager.channelBindingForBot(bot.id) !== null, true, 'a denied unbind dropped the binding')
 })
 
@@ -585,9 +588,9 @@ await check('E7 bot.channels status is secret-free; unbind is gated and purges t
   assert.equal(existsSync(credDir), false, 'an approved unbind must purge the credentials')
 })
 
-await check('E8 bot.sessions_groups create_session writes a real session dir for THAT bot', async () => {
+await check('E8 bot.sessions create_session writes a real session dir for THAT bot', async () => {
   const bot = botStore.createBot(dataRoot, { name: 'SessA' })
-  const value = ok(await call('bot.sessions_groups', { botId: bot.id, action: 'create_session', title: 'First look' }))
+  const value = ok(await call('bot.sessions', { botId: bot.id, action: 'create_session', title: 'First look' }))
   assert.equal(typeof value.sessionId, 'string')
   assert.ok(existsSync(value.absolutePath), 'the session dir was not created')
   const rows = sessions.listIndexEntries(bot.id)
@@ -597,8 +600,8 @@ await check('E8 bot.sessions_groups create_session writes a real session dir for
 
 await check('E9 clear_inactive_sessions keeps the main chat and young sessions', async () => {
   const bot = botStore.createBot(dataRoot, { name: 'SessSweep' })
-  const aged = ok(await call('bot.sessions_groups', { botId: bot.id, action: 'create_session', title: 'old news' }))
-  const young = ok(await call('bot.sessions_groups', { botId: bot.id, action: 'create_session', title: 'fresh' }))
+  const aged = ok(await call('bot.sessions', { botId: bot.id, action: 'create_session', title: 'old news' }))
+  const young = ok(await call('bot.sessions', { botId: bot.id, action: 'create_session', title: 'fresh' }))
   const mainId = paths.mainChatId(bot.id)
   sessions.ensureSessionDir(mainId, 'main chat', undefined, bot.id)
 
@@ -622,7 +625,7 @@ await check('E9 clear_inactive_sessions keeps the main chat and young sessions',
 
   gateVerdict = 'allow'
   const swept = ok(
-    await call('bot.sessions_groups', { botId: bot.id, action: 'clear_inactive_sessions', olderThanDays: 30 }, { attended: true }),
+    await call('bot.sessions', { botId: bot.id, action: 'clear_inactive_sessions', olderThanDays: 30 }, { attended: true }),
   )
   assert.deepEqual(swept.removed, [aged.sessionId])
   assert.equal(existsSync(aged.absolutePath), false, 'the old session dir survived')
@@ -630,43 +633,22 @@ await check('E9 clear_inactive_sessions keeps the main chat and young sessions',
   assert.ok(sessions.listIndexEntries(bot.id).some((row) => row.sessionId === mainId), 'the main chat was swept')
 })
 
-await check('E10 group actions stay inside the target bot’s membership', async () => {
-  const botA = botStore.createBot(dataRoot, { name: 'GroupA' })
-  const botB = botStore.createBot(dataRoot, { name: 'GroupB' })
-  const botC = botStore.createBot(dataRoot, { name: 'GroupC' })
-
-  const created = ok(
-    await call('bot.sessions_groups', { botId: botA.id, action: 'group_create', name: 'Trio', memberBotIds: [botB.id, botC.id] }),
-  )
-  assert.equal(created.group.memberBotIds.includes(botA.id), true, 'the target bot must be a member of the group it creates')
-  assert.equal(created.group.memberBotIds.length, 3)
-
-  ok(await call('bot.sessions_groups', { botId: botA.id, action: 'group_remove_member', groupId: created.group.id, memberBotId: botC.id }))
-  assert.equal(groupsMod.getGroup(dataRoot, created.group.id).memberBotIds.includes(botC.id), false)
-  ok(await call('bot.sessions_groups', { botId: botA.id, action: 'group_add_member', groupId: created.group.id, memberBotId: botC.id }))
-  ok(await call('bot.sessions_groups', { botId: botA.id, action: 'group_update', groupId: created.group.id, name: 'Trio renamed' }))
-  assert.equal(groupsMod.getGroup(dataRoot, created.group.id).name, 'Trio renamed')
-
-  // A group the target bot is not in is out of scope.
-  const foreign = groupsMod.createGroup(dataRoot, { name: 'Foreign', memberBotIds: [botB.id, botC.id] })
-  err(
-    await call('bot.sessions_groups', { botId: botA.id, action: 'group_update', groupId: foreign.id, name: 'hijacked' }),
-    'E_BOT_TOOL_INVALID',
-  )
-  err(
-    await call('bot.sessions_groups', { botId: botA.id, action: 'group_remove_member', groupId: foreign.id, memberBotId: botB.id }),
-    'E_BOT_TOOL_INVALID',
-  )
-  assert.equal(groupsMod.getGroup(dataRoot, foreign.id).name, 'Foreign')
-
-  gateVerdict = 'allow'
-  ok(await call('bot.sessions_groups', { botId: botA.id, action: 'group_delete', groupId: created.group.id }, { attended: true }))
-  assert.equal(groupsMod.getGroup(dataRoot, created.group.id), undefined)
+await check('E10 no group action survives in the sessions tool schema', async () => {
+  // #276 — `bot.sessions` kept only the two session actions. A group action must be
+  // refused at the SCHEMA (invalid), not silently ignored, and no group id may be
+  // accepted as an argument either.
+  const bot = botStore.createBot(dataRoot, { name: 'SessionsOnly' })
+  for (const action of ['group_create', 'group_add_member', 'group_remove_member', 'group_update', 'group_delete']) {
+    err(await call('bot.sessions', { botId: bot.id, action }, { attended: true }), 'E_BOT_TOOL_INVALID')
+  }
+  const def = botTools.BOT_TOOLS.find((d) => d.name === 'bot.sessions')
+  assert.ok(def, 'bot.sessions must exist')
+  const schema = JSON.stringify(def.schema)
+  for (const dead of ['group', 'memberBotIds', 'routingMode']) {
+    assert.ok(!schema.includes(dead), `group argument "${dead}" is still in the schema`)
+  }
+  assert.ok(schema.includes('create_session') && schema.includes('clear_inactive_sessions'), 'the two session actions must stay')
 })
-
-// ════════════════════════════════════════════════════════════════════════════
-// F. audit + live events
-// ════════════════════════════════════════════════════════════════════════════
 
 await check('F1 audit is one JSONL row per mutation with the caller, the target and the outcome', async () => {
   const rows = auditRows({})
@@ -708,7 +690,7 @@ await check('F3 one bots:changed event per successful mutation, with its kind', 
   ok(await call('bot.update', { botId: bot.id, name: 'Evented2' }))
   ok(await call('bot.skills', { botId: bot.id, action: 'create', slug: 'evt-skill', content: 'body' }))
   ok(await call('bot.memory', { botId: bot.id, action: 'add', target: 'user', content: 'noted' }))
-  ok(await call('bot.sessions_groups', { botId: bot.id, action: 'create_session', title: 'hi' }))
+  ok(await call('bot.sessions', { botId: bot.id, action: 'create_session', title: 'hi' }))
   const kinds = events.map((event) => event.kind)
   assert.deepEqual(kinds, ['profile', 'skills', 'memory', 'sessions'])
   assert.equal(events.every((event) => event.botId === bot.id), true)

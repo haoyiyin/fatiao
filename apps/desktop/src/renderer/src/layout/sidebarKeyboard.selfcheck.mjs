@@ -507,7 +507,7 @@ check('8 the trigger punches a no-drag hole in the header drag region', () => {
   return !!rule && /-webkit-app-region:\s*no-drag/.test(rule[1])
 }, 'the brand row is `-webkit-app-region: drag` ⇒ the click never arrives')
 
-check('8 the menu offers 编辑 (onOpenBotConfig) and 删除 (themed confirm), and only in bot mode', () =>
+check('8 the menu offers 编辑 (onOpenBotConfig) and 删除 (themed confirm) — #276: unconditionally', () =>
   /<Dropdown/.test(botMenuRegion) &&
   /items: botMenuItems/.test(botMenuRegion) &&
   /if \(key === 'edit'\) onOpenBotConfig\(\)/.test(botMenuRegion) &&
@@ -517,8 +517,9 @@ check('8 the menu offers 编辑 (onOpenBotConfig) and 删除 (themed confirm), a
   /key: 'edit'/.test(sidebarSrc) &&
   /key: 'delete'/.test(sidebarSrc) &&
   /label: t\(locale, 'common\.edit'\)/.test(sidebarSrc) &&
-  // groups hub mode has no bot to edit or delete.
-  /\{groupsMode \? null : \(/.test(botMenuRegion),
+  // #276 — there is no groups mode left to hide the menu behind, so the 3-dot
+  // trigger must NOT be wrapped in a conditional any more.
+  !/groupsMode/.test(botMenuRegion),
   'menu wiring missing from the brand row')
 
 check('8 delete is disabled for the immutable `default` bot (the SAME pure rule as BotConfigView)', () =>

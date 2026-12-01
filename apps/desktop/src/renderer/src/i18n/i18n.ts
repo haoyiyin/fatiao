@@ -59,9 +59,7 @@ export type MessageKey =
   | 'nav.sessions'
   | 'rail.bots'
   | 'rail.newBot'
-  | 'rail.groups'
   | 'rail.workbench'
-  | 'nav.groups'
   | 'nav.botNoChannel'
   | 'bot.config'
   | 'bot.notFound'
@@ -121,65 +119,8 @@ export type MessageKey =
   | 'bot.channels.bindFailed'
   | 'bot.channels.unbind'
   | 'bot.channels.unbound'
-  | 'groups.title'
-  | 'groups.create'
-  | 'groups.create.title'
-  | 'groups.createFailed'
-  | 'groups.name'
-  | 'groups.minMembers'
-  | 'groups.empty'
-  | 'groups.emptyChat'
-  | 'groups.back'
-  | 'groups.manage'
-  | 'groups.rightPane'
-  | 'groups.members'
-  | 'groups.rename'
-  | 'groups.disband'
-  | 'groups.disbandConfirm'
-  | 'groups.membersFailed'
-  | 'groups.sendFailed'
-  | 'groups.sender.user'
-  | 'groups.mode.mention'
-  | 'groups.mode.auto'
-  | 'groups.routing.note'
-  | 'groups.composerPlaceholder'
-  | 'groups.pickHint'
-  | 'groups.mentionBadge'
   // #256 — unified participants: the human seat, external CLI agents and the
   // progress stream a CLI turn emits while it is still running.
-  | 'groups.kind.user'
-  | 'groups.kind.bot'
-  | 'groups.youIncluded'
-  | 'groups.cli.add'
-  | 'groups.cli.addConfirm'
-  | 'groups.cli.detected'
-  | 'groups.cli.displayName'
-  | 'groups.cli.none'
-  | 'groups.cli.permission'
-  | 'groups.cli.permission.edit'
-  | 'groups.cli.permission.readonly'
-  | 'groups.cli.preserved.title'
-  | 'groups.cli.preserved.dirty'
-  | 'groups.cli.preserved.unmerged'
-  | 'groups.cli.preserved.missing'
-  | 'groups.cli.preserved.error'
-  | 'groups.cli.probeFailed'
-  | 'groups.cli.progress'
-  | 'groups.cli.progressMore'
-  | 'groups.cli.progress.status'
-  | 'groups.cli.progress.tool'
-  | 'groups.cli.progress.thought'
-  | 'groups.cli.progress.delta'
-  | 'groups.cli.removed'
-  | 'groups.cli.resetDone'
-  | 'groups.cli.resetFailed'
-  | 'groups.cli.resetSession'
-  | 'groups.cli.stop'
-  | 'groups.cli.unavailable'
-  | 'groups.cli.workdir'
-  | 'groups.cli.auth.ok'
-  | 'groups.cli.auth.missing'
-  | 'groups.cli.auth.unknown'
   | 'mention.title'
   | 'a2a.trace'
   | 'nav.newSession'
@@ -790,9 +731,7 @@ const zh: Record<MessageKey, string> = {
   'nav.sessions': '会话',
   'rail.bots': '机器人',
   'rail.newBot': '新建机器人',
-  'rail.groups': '群组',
   'rail.workbench': '工作台',
-  'nav.groups': '群组',
   'nav.botNoChannel': '未接入渠道',
   'bot.config': '机器人设置',
   'bot.notFound': '未找到该机器人',
@@ -852,63 +791,6 @@ const zh: Record<MessageKey, string> = {
   'bot.channels.bindFailed': '绑定失败',
   'bot.channels.unbind': '解绑',
   'bot.channels.unbound': '已解绑',
-  'groups.title': '群组（{n}）',
-  'groups.create': '新建群组',
-  'groups.create.title': '新建群组',
-  'groups.createFailed': '创建失败',
-  'groups.name': '群组名称',
-  'groups.minMembers': '至少选择 {n} 个机器人',
-  'groups.empty': '还没有群组',
-  'groups.emptyChat': '说点什么开始这个群组',
-  'groups.back': '返回',
-  'groups.manage': '管理群组',
-  'groups.rightPane': '成员',
-  'groups.members': '成员',
-  'groups.rename': '重命名群组',
-  'groups.disband': '解散群组',
-  'groups.disbandConfirm': '解散后群组消失，机器人本身不会被删除。',
-  'groups.membersFailed': '成员更新失败',
-  'groups.sendFailed': '发送失败',
-  'groups.sender.user': '你',
-  'groups.mode.mention': '仅 @ 提及',
-  'groups.mode.auto': '自动接力',
-  'groups.routing.note': '@ 提及的成员按点名顺序回答；自动接力让他们轮流接着说话。',
-  'groups.composerPlaceholder': '输入消息，@ 机器人点名',
-  'groups.pickHint': '从左侧选择一个群组',
-  'groups.mentionBadge': '有人 @ 了你',
-  'groups.kind.user': '你',
-  'groups.kind.bot': '机器人',
-  'groups.youIncluded': '你始终在群里',
-  'groups.cli.add': '加入外部 CLI 代理',
-  'groups.cli.addConfirm': '加入群组',
-  'groups.cli.detected': '检测到的 CLI',
-  'groups.cli.displayName': '显示名称',
-  'groups.cli.none': '这台机器上没检测到 CLI',
-  'groups.cli.permission': '权限模式',
-  'groups.cli.permission.edit': '可写（edit）',
-  'groups.cli.permission.readonly': '只读（readonly）',
-  'groups.cli.preserved.title': '保留了 {n} 个工作区（含未提交改动）',
-  'groups.cli.preserved.dirty': '有未提交的改动，已保留',
-  'groups.cli.preserved.unmerged': '有未合并的提交，已保留',
-  'groups.cli.preserved.missing': '目录已不存在',
-  'groups.cli.preserved.error': '清理失败，已保留',
-  'groups.cli.probeFailed': '检测 CLI 失败',
-  'groups.cli.progress': '{n} 条进度',
-  'groups.cli.progressMore': '另有 {n} 条更早的进度',
-  'groups.cli.progress.status': '状态',
-  'groups.cli.progress.tool': '工具',
-  'groups.cli.progress.thought': '思考',
-  'groups.cli.progress.delta': '输出',
-  'groups.cli.removed': '已移除该 CLI 成员',
-  'groups.cli.resetDone': '已重置 CLI 会话',
-  'groups.cli.resetFailed': '重置 CLI 会话失败',
-  'groups.cli.resetSession': '重置会话',
-  'groups.cli.stop': '停止',
-  'groups.cli.unavailable': '不可用',
-  'groups.cli.workdir': '工作目录',
-  'groups.cli.auth.ok': '已登录',
-  'groups.cli.auth.missing': '未登录',
-  'groups.cli.auth.unknown': '登录未知',
   'mention.title': '提及机器人',
   'a2a.trace': '机器人协作',
   'nav.newSession': '新建会话',
@@ -1532,9 +1414,7 @@ const en: Record<MessageKey, string> = {
   'nav.sessions': 'Chats',
   'rail.bots': 'Bots',
   'rail.newBot': 'New bot',
-  'rail.groups': 'Groups',
   'rail.workbench': 'Workbench',
-  'nav.groups': 'Groups',
   'nav.botNoChannel': 'No channel',
   'bot.config': 'Bot settings',
   'bot.notFound': 'Bot not found',
@@ -1594,63 +1474,6 @@ const en: Record<MessageKey, string> = {
   'bot.channels.bindFailed': 'Could not bind',
   'bot.channels.unbind': 'Unbind',
   'bot.channels.unbound': 'Unbound',
-  'groups.title': 'Groups ({n})',
-  'groups.create': 'New group',
-  'groups.create.title': 'New group',
-  'groups.createFailed': 'Could not create',
-  'groups.name': 'Group name',
-  'groups.minMembers': 'Pick at least {n} bots',
-  'groups.empty': 'No groups yet',
-  'groups.emptyChat': 'Say something to start this group',
-  'groups.back': 'Back',
-  'groups.manage': 'Manage group',
-  'groups.rightPane': 'Members',
-  'groups.members': 'Members',
-  'groups.rename': 'Rename group',
-  'groups.disband': 'Disband group',
-  'groups.disbandConfirm': 'The group goes away; the bots themselves stay.',
-  'groups.membersFailed': 'Could not update members',
-  'groups.sendFailed': 'Could not send',
-  'groups.sender.user': 'You',
-  'groups.mode.mention': 'Mentions only',
-  'groups.mode.auto': 'Auto relay',
-  'groups.routing.note': 'Mentioned members answer in the order you named them; auto relay lets them take turns.',
-  'groups.composerPlaceholder': 'Message, @ a bot',
-  'groups.pickHint': 'Pick a group on the left',
-  'groups.mentionBadge': 'Mentioned you',
-  'groups.kind.user': 'You',
-  'groups.kind.bot': 'Bot',
-  'groups.youIncluded': 'You are always in this group',
-  'groups.cli.add': 'Add an external CLI agent',
-  'groups.cli.addConfirm': 'Add to group',
-  'groups.cli.detected': 'Detected CLIs',
-  'groups.cli.displayName': 'Display name',
-  'groups.cli.none': 'No CLI agents detected on this machine',
-  'groups.cli.permission': 'Permission mode',
-  'groups.cli.permission.edit': 'Edit (can write)',
-  'groups.cli.permission.readonly': 'Read-only',
-  'groups.cli.preserved.title': '{n} worktree(s) kept (uncommitted work)',
-  'groups.cli.preserved.dirty': 'Uncommitted changes — kept',
-  'groups.cli.preserved.unmerged': 'Unmerged commits — kept',
-  'groups.cli.preserved.missing': 'Directory is already gone',
-  'groups.cli.preserved.error': 'Cleanup failed — kept',
-  'groups.cli.probeFailed': 'Could not detect CLIs',
-  'groups.cli.progress': '{n} progress events',
-  'groups.cli.progressMore': '{n} earlier events',
-  'groups.cli.progress.status': 'Status',
-  'groups.cli.progress.tool': 'Tool',
-  'groups.cli.progress.thought': 'Thinking',
-  'groups.cli.progress.delta': 'Output',
-  'groups.cli.removed': 'CLI member removed',
-  'groups.cli.resetDone': 'CLI session reset',
-  'groups.cli.resetFailed': 'Could not reset the CLI session',
-  'groups.cli.resetSession': 'Reset session',
-  'groups.cli.stop': 'Stop',
-  'groups.cli.unavailable': 'Unavailable',
-  'groups.cli.workdir': 'Working directory',
-  'groups.cli.auth.ok': 'Signed in',
-  'groups.cli.auth.missing': 'Not signed in',
-  'groups.cli.auth.unknown': 'Sign-in unknown',
   'mention.title': 'Mention a bot',
   'a2a.trace': 'Bot handoff',
   'nav.newSession': 'New chat',
