@@ -301,6 +301,18 @@ interface DesktopViewModifiers {
   shift?: boolean
 }
 
+/** #273: why a container status carries a `reason`. The panel localizes this code and
+ *  never the (English, diagnostic) reason text itself. */
+type ContainerDesktopReasonCode =
+  | 'docker_unavailable'
+  | 'image_building'
+  | 'container_exited'
+  | 'port_not_loopback'
+  | 'waiting_port'
+  | 'run_failed'
+  | 'build_failed'
+  | 'stop_failed'
+  | 'unsupported'
 /** #273: the containerized Linux desktop's state as the panel sees it. */
 interface DesktopViewContainerStatus {
   state: 'unavailable' | 'stopped' | 'starting' | 'running' | 'error'
@@ -310,6 +322,7 @@ interface DesktopViewContainerStatus {
   viewerUrl: string | null
   image: string
   reason?: string
+  reasonCode?: ContainerDesktopReasonCode
 }
 
 

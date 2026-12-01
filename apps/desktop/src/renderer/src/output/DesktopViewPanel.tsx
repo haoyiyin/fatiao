@@ -18,7 +18,7 @@ import { Button, App } from 'antd'
 import { LinkOutlined, LoadingOutlined, MonitorOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
-import { t } from '../i18n/i18n'
+import { t, type MessageKey } from '../i18n/i18n'
 
 const toolbarStyle: CSSProperties = {
   display: 'flex',
@@ -27,6 +27,25 @@ const toolbarStyle: CSSProperties = {
   padding: '4px 8px',
   flexShrink: 0,
   minWidth: 0,
+  // #273: a 276px panel cannot fit "Virtual desktop" + "Take over" on one line; wrapping
+  // beats clipping the right-hand button off the edge.
+  flexWrap: 'wrap',
+}
+
+/**
+ * #273: `container.reason` is English diagnostics (often verbatim docker stderr) — the card
+ * shows one of these keys instead, so a zh UI never reads as a bilingual card.
+ * `docker_unavailable` is absent on purpose: `desktopView.virtual.needDocker` already says it.
+ */
+const REASON_KEYS: Partial<Record<NonNullable<DesktopViewContainerStatus['reasonCode']>, MessageKey>> = {
+  image_building: 'desktopView.virtual.building',
+  container_exited: 'desktopView.virtual.reason.exited',
+  waiting_port: 'desktopView.virtual.reason.waitingPort',
+  port_not_loopback: 'desktopView.virtual.reason.portNotLoopback',
+  build_failed: 'desktopView.virtual.reason.buildFailed',
+  run_failed: 'desktopView.virtual.reason.runFailed',
+  stop_failed: 'desktopView.virtual.reason.stopFailed',
+  unsupported: 'desktopView.virtual.reason.unsupported',
 }
 
 const badgeStyle: CSSProperties = {
@@ -210,6 +229,10 @@ export default function DesktopViewPanel({
    * input — same `inputMutex` gate as the mirror, so the agent is never driven over.
    */
   const viewerInteractive = mode === 'linux' ? inControl || !live : inControl
+  // The busy line already names the build; the code path must not say it twice.
+  const reasonKey = container?.reasonCode ? REASON_KEYS[container.reasonCode] : undefined
+  const reasonText =
+    reasonKey && !(containerBusy && reasonKey === 'desktopView.virtual.building') ? t(locale, reasonKey) : null
 
   // Subscribe + connect once per panel mount. Unmount disconnects, which releases the
   // agent's parked input in main even if the user was mid-Take-Over.
@@ -494,7 +517,7 @@ export default function DesktopViewPanel({
             {containerBusy ? (
               <span style={emptyDetailStyle}>{t(locale, 'desktopView.virtual.building')}</span>
             ) : null}
-            {container?.reason ? <span style={emptyDetailStyle}>{container.reason}</span> : null}
+            {reasonText ? <span style={emptyDetailStyle}>{reasonText}</span> : null}
             <div style={{ display: 'flex', gap: 8 }}>
               {container?.dockerAvailable ? (
                 <Button size="small" type="text" loading={containerBusy} onClick={() => void startContainer()}>

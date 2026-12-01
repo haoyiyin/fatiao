@@ -309,9 +309,12 @@ export function registerDesktopViewHandlers(
   // The panel owns WHEN; the host owns HOW (docker argv, loopback-only port). Every
   // answer is a STATUS (never a throw), so "Docker is not installed" is a card in the
   // panel, not an error dialog. `sessionId` scopes the container (one desktop per chat).
-  const containerUnavailable: ContainerDesktopStatus = unavailableStatus(
-    'the containerized Linux desktop is unavailable in this build',
-  )
+  // #273: no container host in this build ⇒ `unsupported`, so the card says exactly that
+  // instead of "Docker is missing" (which would send the user hunting for docker).
+  const containerUnavailable: ContainerDesktopStatus = {
+    ...unavailableStatus('the containerized Linux desktop is unavailable in this build'),
+    reasonCode: 'unsupported',
+  }
 
   ipc.handle(C.containerStatus, async (_evt, payload) => {
     const parsed = parse(SessionSchema, payload)

@@ -47,9 +47,24 @@ export interface ContainerDesktopStatus {
   /** Loopback-only noVNC URL, or `null` whenever we refuse to hand one out. */
   viewerUrl: string | null
   image: string
-  /** Human-readable explanation for `unavailable` / `error` / `starting`. */
+  /** Human-readable explanation for `unavailable` / `error` / `starting`. English,
+   *  diagnostic only — half of them are verbatim docker stderr. */
   reason?: string
+  /** #273: WHY `reason` is set. The panel localizes this code and never the text above
+   *  (a Chinese headline followed by an English docker error read as a bilingual card). */
+  reasonCode?: ContainerDesktopReasonCode
 }
+
+export type ContainerDesktopReasonCode =
+  | 'docker_unavailable'
+  | 'image_building'
+  | 'container_exited'
+  | 'port_not_loopback'
+  | 'waiting_port'
+  | 'run_failed'
+  | 'build_failed'
+  | 'stop_failed'
+  | 'unsupported'
 
 export type ContainerRunnerResult = { code: number; stdout: string; stderr: string }
 
@@ -210,7 +225,11 @@ export function firstLine(text: string, max = 200): string {
   return line.length > max ? `${line.slice(0, max)}…` : line
 }
 
-export function unavailableStatus(reason: string, image = VIRTUAL_DESKTOP_IMAGE): ContainerDesktopStatus {
+export function unavailableStatus(
+  reason: string,
+  image = VIRTUAL_DESKTOP_IMAGE,
+  reasonCode: ContainerDesktopReasonCode = 'docker_unavailable',
+): ContainerDesktopStatus {
   return {
     state: 'unavailable',
     dockerAvailable: false,
@@ -219,6 +238,7 @@ export function unavailableStatus(reason: string, image = VIRTUAL_DESKTOP_IMAGE)
     viewerUrl: null,
     image,
     reason,
+    reasonCode,
   }
 }
 
@@ -304,10 +324,14 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
   }
 
   /** Only a live viewer is `running`: mounting the iframe early shows a browser error page. */
-  async function settled(url: string | null, reason?: string): Promise<{ url: string | null; reason?: string }> {
-    if (!url) return { url: null, reason }
+  async function settled(
+    url: string | null,
+    reason?: string,
+    reasonCode?: ContainerDesktopReasonCode,
+  ): Promise<{ url: string | null; reason?: string; reasonCode?: ContainerDesktopReasonCode }> {
+    if (!url) return { url: null, reason, reasonCode }
     if (await viewerAnswers(url)) return { url }
-    return { url: null, reason: 'the viewer is not answering yet' }
+    return { url: null, reason: 'the viewer is not answering yet', reasonCode: 'waiting_port' }
   }
 
   async function dockerAvailable(): Promise<{ ok: boolean; reason?: string }> {
@@ -328,19 +352,28 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
     return state.length > 0 ? 'exited' : 'missing'
   }
 
-  async function viewerUrl(name: string): Promise<{ url: string | null; reason?: string }> {
+  async function viewerUrl(
+    name: string,
+  ): Promise<{ url: string | null; reason?: string; reasonCode?: ContainerDesktopReasonCode }> {
     const res = await run(['port', name, `${VIRTUAL_DESKTOP_PORT}/tcp`])
     if (res.code !== 0) {
-      return { url: null, reason: firstLine(res.stderr) || 'no published port yet' }
+      return { url: null, reason: firstLine(res.stderr) || 'no published port yet', reasonCode: 'waiting_port' }
     }
     const port = parsePublishedPort(res.stdout)
     if (port === null) {
-      // Published somewhere else (0.0.0.0) or not at all: refuse, never embed.
-      return { url: null, reason: 'the container did not publish a loopback-only viewer port' }
+      // Published somewhere else (0.0.0.0) or not at all: refuse, never embed. An empty
+      // answer is just early (docker has not assigned the port yet), not a security event.
+      return res.stdout.trim() === ''
+        ? { url: null, reason: 'no published port yet', reasonCode: 'waiting_port' }
+        : {
+            url: null,
+            reason: 'the container did not publish a loopback-only viewer port',
+            reasonCode: 'port_not_loopback',
+          }
     }
     const url = viewerUrlForPort(port)
     if (!url || !isLoopbackViewerUrl(url)) {
-      return { url: null, reason: 'refused a non-loopback viewer URL' }
+      return { url: null, reason: 'refused a non-loopback viewer URL', reasonCode: 'port_not_loopback' }
     }
     return { url }
   }
@@ -356,6 +389,7 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
         viewerUrl: null,
         image,
         reason: BUILDING_REASON,
+        reasonCode: 'image_building',
       }
     }
     const docker = await dockerAvailable()
@@ -380,6 +414,7 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
         viewerUrl: null,
         image,
         reason: 'the container exited',
+        reasonCode: 'container_exited',
       }
     }
     const viewer = await viewerUrl(name)
@@ -390,7 +425,7 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
       containerName: name,
       viewerUrl: viewer.url,
       image,
-      ...(viewer.url ? {} : { reason: viewer.reason }),
+      ...(viewer.url ? {} : { reason: viewer.reason, reasonCode: viewer.reasonCode }),
     }
   }
 
@@ -402,7 +437,7 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
     const current = await containerState(name)
     if (current === 'running') {
       const raw = await viewerUrl(name)
-      const viewer = await settled(raw.url, raw.reason)
+      const viewer = await settled(raw.url, raw.reason, raw.reasonCode)
       return {
         state: viewer.url ? 'running' : 'starting',
         dockerAvailable: true,
@@ -410,7 +445,7 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
         containerName: name,
         viewerUrl: viewer.url,
         image,
-        ...(viewer.url ? {} : { reason: viewer.reason }),
+        ...(viewer.url ? {} : { reason: viewer.reason, reasonCode: viewer.reasonCode }),
       }
     }
     // A stopped leftover (--rm containers usually disappear; a crashed one may not).
@@ -426,6 +461,7 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
         viewerUrl: null,
         image,
         reason: firstLine(built.stderr) || 'docker build failed',
+        reasonCode: 'build_failed',
       }
     }
 
@@ -439,19 +475,24 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
         viewerUrl: null,
         image,
         reason: firstLine(created.stderr) || 'docker run failed',
+        reasonCode: 'run_failed',
       }
     }
     started.add(name)
 
     // The container is up as soon as `docker run` returns, but the published port can
     // take a moment to appear. Poll briefly; a miss is `starting`, never an error.
-    let last: { url: string | null; reason?: string } = { url: null, reason: 'waiting for the viewer port' }
+    let last: { url: string | null; reason?: string; reasonCode?: ContainerDesktopReasonCode } = {
+      url: null,
+      reason: 'waiting for the viewer port',
+      reasonCode: 'waiting_port',
+    }
     for (let attempt = 0; attempt < portAttempts; attempt++) {
       last = await viewerUrl(name)
       if (last.url) break
       if (attempt < portAttempts - 1) await sleep(150)
     }
-    last = await settled(last.url, last.reason)
+    last = await settled(last.url, last.reason, last.reasonCode)
     return {
       state: last.url ? 'running' : 'starting',
       dockerAvailable: true,
@@ -459,7 +500,7 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
       containerName: name,
       viewerUrl: last.url,
       image,
-      ...(last.url ? {} : { reason: last.reason }),
+      ...(last.url ? {} : { reason: last.reason, reasonCode: last.reasonCode }),
     }
   }
 
@@ -478,6 +519,7 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
         viewerUrl: null,
         image,
         reason: firstLine(res.stderr) || 'docker rm failed',
+        reasonCode: 'stop_failed',
       }
     }
     return {

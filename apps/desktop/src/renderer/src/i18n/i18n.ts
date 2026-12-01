@@ -281,6 +281,13 @@ export type MessageKey =
   | 'desktopView.virtual.building'
   | 'desktopView.virtual.idle'
   | 'desktopView.virtual.needDocker'
+  | 'desktopView.virtual.reason.exited'
+  | 'desktopView.virtual.reason.waitingPort'
+  | 'desktopView.virtual.reason.portNotLoopback'
+  | 'desktopView.virtual.reason.buildFailed'
+  | 'desktopView.virtual.reason.runFailed'
+  | 'desktopView.virtual.reason.stopFailed'
+  | 'desktopView.virtual.reason.unsupported'
 
   | 'output.tabArtifactClose'
   | 'output.artifactEmpty'
@@ -961,6 +968,13 @@ const zh: Record<MessageKey, string> = {
   'desktopView.virtual.building': '正在准备虚拟桌面（首次构建镜像约 1–2 分钟）…',
   'desktopView.virtual.idle': '虚拟桌面跑在容器里，不会盖住发条窗口。',
   'desktopView.virtual.needDocker': '本机没有可用的 Docker，可返回内置浏览器使用。',
+  'desktopView.virtual.reason.exited': '虚拟桌面容器已退出，可重新启动。',
+  'desktopView.virtual.reason.waitingPort': '正在等待虚拟桌面就绪…',
+  'desktopView.virtual.reason.portNotLoopback': '出于安全原因，已拒绝非本机回环地址的桌面端口。',
+  'desktopView.virtual.reason.buildFailed': '虚拟桌面镜像构建失败，请检查 Docker 状态与网络后重试。',
+  'desktopView.virtual.reason.runFailed': '虚拟桌面启动失败，请检查 Docker 状态后重试。',
+  'desktopView.virtual.reason.stopFailed': '停止虚拟桌面失败，请重试。',
+  'desktopView.virtual.reason.unsupported': '当前版本未启用容器虚拟桌面。',
 
   'output.tabArtifactClose': '关闭工件',
   'output.artifactEmpty': '工件内容为空',
@@ -1648,6 +1662,17 @@ const en: Record<MessageKey, string> = {
     'The virtual desktop runs in a container and never covers the Fatiao window.',
   'desktopView.virtual.needDocker':
     'Docker is not available — switch back to the built-in browser.',
+  'desktopView.virtual.reason.exited':
+    'The virtual desktop container exited. You can start it again.',
+  'desktopView.virtual.reason.waitingPort': 'Waiting for the virtual desktop to become ready…',
+  'desktopView.virtual.reason.portNotLoopback': 'Refused a non-loopback desktop port for security.',
+  'desktopView.virtual.reason.buildFailed':
+    'Failed to build the virtual desktop image. Check Docker and network, then retry.',
+  'desktopView.virtual.reason.runFailed':
+    'Failed to start the virtual desktop. Check Docker and retry.',
+  'desktopView.virtual.reason.stopFailed': 'Failed to stop the virtual desktop. Please try again.',
+  'desktopView.virtual.reason.unsupported':
+    'Containerized virtual desktop is not available in this build.',
 
   'output.tabArtifactClose': 'Close artifact',
   'output.artifactEmpty': 'Artifact is empty',

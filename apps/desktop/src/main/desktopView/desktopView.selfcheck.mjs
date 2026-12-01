@@ -1196,6 +1196,11 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
     assert.equal(fallback.viewerUrl, null)
     assert.equal(fallback.dockerAvailable, false)
   })
+  // #273: "this build has no container backend" must not read as "install Docker".
+  check('H17b a host with no container backend is `unsupported`, not `docker_unavailable`', () => {
+    assert.equal(bare.value.reasonCode, 'unsupported')
+    assert.equal(fallback.reasonCode, 'docker_unavailable')
+  })
   check('H18 the desktop-view channels stay registered after a bare host (no state leak)', () => {
     for (const ch of Object.values(C)) {
       if (/:(state|frame)$/.test(ch)) continue
@@ -1407,5 +1412,128 @@ check('F22 no hardcoded Chinese left in DesktopViewPanel.tsx', () => {
   const hit = code.match(/[\u4e00-\u9fff]+/)
   assert.equal(hit, null, `hardcoded Chinese in DesktopViewPanel.tsx: ${hit && hit[0]}`)
 })
+// ── G) #273: every status carries a machine-readable `reasonCode` ──
+// The card localizes the CODE and never `reason` (English diagnostics, half of them raw
+// docker stderr). A code that goes missing here means the card renders raw English under
+// a localized headline again — exactly the bilingual-card bug this section pins.
+{
+  const noDocker = createContainerDesktop({ runner: mkRunner({}), sleep: noSleep, portAttempts: 2 })
+  const exited = createContainerDesktop({
+    runner: mkRunner({ info: { stdout: '27.0.0' }, inspect: { stdout: 'exited\n' } }),
+    sleep: noSleep,
+    portAttempts: 2,
+  })
+  const badBuild = createContainerDesktop({
+    runner: mkRunner({
+      info: { stdout: '27.0.0' },
+      inspect: { code: 1, stderr: 'No such container' },
+      image: { code: 1, stderr: 'No such image' },
+      build: { code: 1, stderr: 'ERROR: failed to solve: pull access denied' },
+    }),
+    sleep: noSleep,
+    buildContextDir: vdSpecDir,
+  })
+  const badRun = createContainerDesktop({
+    runner: mkRunner({
+      info: { stdout: '27.0.0' },
+      inspect: { code: 1, stderr: 'No such container' },
+      run: { code: 125 },
+    }),
+    sleep: noSleep,
+    portAttempts: 2,
+  })
+  const exposed = createContainerDesktop({
+    runner: mkRunner({
+      info: { stdout: '27.0.0' },
+      inspect: { code: 1, stderr: 'No such container' },
+      run: { stdout: 'x' },
+      port: { stdout: '0.0.0.0:49153\n' },
+    }),
+    sleep: noSleep,
+    portAttempts: 2,
+  })
+  const pending = createContainerDesktop({
+    runner: mkRunner({
+      info: { stdout: '27.0.0' },
+      inspect: { code: 1, stderr: 'No such container' },
+      run: { stdout: 'x' },
+      port: { stdout: '\n' },
+    }),
+    sleep: noSleep,
+    portAttempts: 2,
+  })
+
+  const unavailable = await noDocker.start('rc-1')
+  const exitedSt = await exited.status('rc-2')
+  const builtBadly = await badBuild.start('rc-3')
+  const ranBadly = await badRun.start('rc-4')
+  const leaked = await exposed.start('rc-5')
+  const early = await pending.start('rc-6')
+
+  check('G1 no Docker -> reasonCode `docker_unavailable` (the card already says it)', () => {
+    assert.equal(unavailable.state, 'unavailable')
+    assert.equal(unavailable.reasonCode, 'docker_unavailable')
+  })
+  check('G2 an exited container -> `container_exited`', () => {
+    assert.equal(exitedSt.state, 'stopped')
+    assert.equal(exitedSt.reasonCode, 'container_exited')
+  })
+  check('G3 a failed image build -> `build_failed`', () => {
+    assert.equal(builtBadly.state, 'error')
+    assert.equal(builtBadly.reasonCode, 'build_failed')
+  })
+  check('G4 a failed `docker run` -> `run_failed`', () => {
+    assert.equal(ranBadly.state, 'error')
+    assert.equal(ranBadly.reasonCode, 'run_failed')
+  })
+  check('G5 a non-loopback publish -> `port_not_loopback`', () => {
+    assert.equal(leaked.viewerUrl, null)
+    assert.equal(leaked.reasonCode, 'port_not_loopback')
+  })
+  check('G6 a container with no port yet -> `waiting_port` (not a security refusal)', () => {
+    assert.equal(early.state, 'starting')
+    assert.equal(early.reasonCode, 'waiting_port')
+  })
+}
+
+// #273: the panel must never print `container.reason` — it is English diagnostics (docker
+// stderr). Static, because the render is JSX: any raw `{container?.reason}` is the bug.
+const REASON_CODES = [
+  'exited',
+  'waitingPort',
+  'portNotLoopback',
+  'buildFailed',
+  'runFailed',
+  'stopFailed',
+  'unsupported',
+].map((k) => 'desktopView.virtual.reason.' + k)
+check('G7 DesktopViewPanel never renders the raw container reason', () => {
+  // A raw reason can only reach the DOM through a JSX expression, so `{…container?.reason}`
+  // (not followed by `Code`) is the bug shape; prose may still name the field.
+  assert.equal(
+    /\{[^{}]*container\??\.reason(?!Code)/.test(panelSrc),
+    false,
+    'raw reason is back on the card',
+  )
+  assert.match(panelSrc, /REASON_KEYS\[container\.reasonCode\]/, 'the card maps reasonCode instead')
+})
+check('G8 every reason code maps to a localized key in panel, zh and en', () => {
+  for (const key of REASON_CODES) {
+    const esc = key.replace(/\./g, '\\.')
+    assert.match(panelSrc, new RegExp(`'${esc}'`), `panel never names ${key}`)
+    assert.match(i18nSrc, new RegExp(`\\| '${esc}'`), `${key} is not a MessageKey`)
+    assert.equal(
+      (i18nSrc.match(new RegExp(`'${esc}':`, 'g')) ?? []).length,
+      2,
+      `${key} needs both a zh and an en value`,
+    )
+  }
+})
+// #273 narrow-panel bug: a 276px panel clipped the right-hand button off the toolbar.
+check('G9 the toolbar wraps instead of clipping in a narrow panel', () => {
+  const style = panelSrc.slice(panelSrc.indexOf('const toolbarStyle'), panelSrc.indexOf('const REASON_KEYS'))
+  assert.match(style, /flexWrap: 'wrap'/, 'toolbar must wrap')
+})
+
 console.log(`\n${passed} passed, ${failed} failed, ${passed + failed} total`)
 process.exitCode = failed === 0 ? 0 : 1
