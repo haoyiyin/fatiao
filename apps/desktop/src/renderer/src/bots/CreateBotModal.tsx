@@ -12,7 +12,7 @@ import { useEffect, useState } from 'react'
 import { App, Input, Modal, Select } from 'antd'
 import { t } from '../i18n/i18n'
 import { parseModelValue } from '../hooks/useChatModelOptions'
-import { BotAvatarPresetPicker } from './BotAvatar'
+import { BotAvatarPresetPicker, DEFAULT_BOT_AVATAR_PRESET } from './BotAvatar'
 
 export function CreateBotModal({
   open,
@@ -30,7 +30,7 @@ export function CreateBotModal({
   const { message } = App.useApp()
   const [name, setName] = useState('')
   const [soul, setSoul] = useState('')
-  const [avatar, setAvatar] = useState('')
+  const [avatar, setAvatar] = useState(DEFAULT_BOT_AVATAR_PRESET)
   const [model, setModel] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
 
@@ -39,7 +39,7 @@ export function CreateBotModal({
     if (!open) return
     setName('')
     setSoul('')
-    setAvatar('')
+    setAvatar(DEFAULT_BOT_AVATAR_PRESET)
     setModel(undefined)
     setBusy(false)
   }, [open])
@@ -52,7 +52,7 @@ export function CreateBotModal({
       const res = (await window.api.bots.create({
         name: trimmed,
         ...(soul.trim() ? { soul } : {}),
-        ...(avatar.trim() ? { avatar: avatar.trim() } : {}),
+        avatar: avatar.trim() || DEFAULT_BOT_AVATAR_PRESET,
         defaultModel: parseModelValue(model ?? '') ?? null,
       })) as { ok?: boolean; value?: BotRecord; message?: string }
       if (!res?.ok || !res.value) {

@@ -42,7 +42,7 @@ export type DesktopViewHostDeps = {
     /** #269: panel closed — drop the probe attach + the emulated viewport. */
     releaseSurface?: (tabId: string) => Promise<unknown> | unknown
   }
-  clipboard: { read: () => string; write: (text: string) => void }
+  clipboard: { read: () => string | Promise<string>; write: (text: string) => void }
 }
 
 const BUTTON_MASK = { left: 0, middle: 1, right: 2 } as const
@@ -174,8 +174,18 @@ export function createDesktopTransport(deps: DesktopViewHostDeps): DesktopViewTr
           return true
         }
         case 'clipboard-paste': {
-          deps.clipboard.write(event.text)
+          if (event.text !== undefined) deps.clipboard.write(event.text)
           await backend.call('key.press', { key: 'v', modifiers: ['ctrl'] })
+          return true
+        }
+        case 'clipboard-cut': {
+          // Cut: if text was provided (via clipboard-paste), write it first; otherwise
+          // just send Ctrl+X to trigger native cut in the target application
+          const evt = event as Extract<DesktopViewInputEvent, { type: 'clipboard-cut' | 'clipboard-paste' }>
+          if ('text' in evt && evt.text !== undefined && evt.text.length > 0) {
+            deps.clipboard.write(evt.text)
+          }
+          await backend.call('key.press', { key: 'x', modifiers: ['ctrl'] })
           return true
         }
         case 'clipboard-copy': {
@@ -316,6 +326,21 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
         case 'key-down':
         case 'key-up':
           if (!liveTabId()) return false
+          // Handle Cmd/Ctrl+A select-all reliably in off-screen Chromium (macOS + Win/Linux).
+          if (
+            event.type === 'key-down' &&
+            event.key.toLowerCase() === 'a' &&
+            (event.modifiers?.meta || event.modifiers?.ctrl) &&
+            !event.modifiers?.alt
+          ) {
+            await deps.browser.withDebuggerLock(async () => {
+              await deps.browser.cdpSend('Input.dispatchKeyEvent', {
+                ...cdpKeyEvent('keyDown', event),
+                commands: ['selectAll'],
+              })
+            })
+            return true
+          }
           await deps.browser.withDebuggerLock(async () => {
             await deps.browser.cdpSend('Input.dispatchKeyEvent', cdpKeyEvent(event.type === 'key-down' ? 'keyDown' : 'keyUp', event))
           })
@@ -329,10 +354,26 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
           return true
         case 'clipboard-paste': {
           if (!liveTabId()) return false
-          const params = JSON.stringify(event.text)
+          const rawText = event.text !== undefined ? event.text : await deps.clipboard.read()
+          const text = typeof rawText === 'string' ? rawText : ''
+          if (text.length === 0) return true
+          const encoded = JSON.stringify(text)
           await deps.browser.withDebuggerLock(async () => {
             await deps.browser.cdpSend('Runtime.evaluate', {
-              expression: `document.execCommand('insertText', false, ${params})`,
+              expression: `(() => {
+                const text = ${encoded};
+                if (document.execCommand('insertText', false, text)) return true;
+                const el = document.activeElement;
+                if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && typeof el.setRangeText === 'function') {
+                  const start = el.selectionStart ?? el.value.length;
+                  const end = el.selectionEnd ?? start;
+                  el.setRangeText(text, start, end, 'end');
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                  return true;
+                }
+                return false;
+              })()`,
+              returnByValue: true,
             })
           })
           return true
@@ -347,7 +388,50 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
           if (!liveTabId()) return false
           const res = (await deps.browser.withDebuggerLock(async () =>
             await deps.browser.cdpSend('Runtime.evaluate', {
-              expression: 'String(window.getSelection?.() ?? "")',
+              expression: `(() => {
+                const el = document.activeElement;
+                if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+                  const start = el.selectionStart;
+                  const end = el.selectionEnd;
+                  if (typeof start === 'number' && typeof end === 'number' && start !== end) {
+                    return el.value.slice(start, end);
+                  }
+                }
+                return String(window.getSelection?.() ?? '');
+              })()`,
+              returnByValue: true,
+            }),
+          )) as { result?: { value?: unknown } } | null
+          const selected = typeof res?.result?.value === 'string' ? res.result.value : ''
+          if (selected.length > 0) deps.clipboard.write(selected)
+          return true
+        }
+        case 'clipboard-cut': {
+          if (!liveTabId()) return false
+          const res = (await deps.browser.withDebuggerLock(async () =>
+            await deps.browser.cdpSend('Runtime.evaluate', {
+              expression: `(() => {
+                const el = document.activeElement;
+                if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+                  const start = el.selectionStart;
+                  const end = el.selectionEnd;
+                  if (typeof start === 'number' && typeof end === 'number' && start !== end) {
+                    const selected = el.value.slice(start, end);
+                    if (typeof el.setRangeText === 'function') {
+                      el.setRangeText('', start, end, 'start');
+                      el.dispatchEvent(new Event('input', { bubbles: true }));
+                    } else {
+                      document.execCommand('delete');
+                    }
+                    return selected;
+                  }
+                }
+                const sel = String(window.getSelection?.() ?? '');
+                if (sel.length > 0) {
+                  document.execCommand('delete');
+                }
+                return sel;
+              })()`,
               returnByValue: true,
             }),
           )) as { result?: { value?: unknown } } | null

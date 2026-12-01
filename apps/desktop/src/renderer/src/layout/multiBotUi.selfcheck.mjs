@@ -656,15 +656,34 @@ check('12 image / emoji / initial behaviour is untouched, and a bogus preset is 
   assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'analyst', avatar: 'preset:nope' } })), />A</, 'an unknown preset id falls back to the initial')
 })
 
-check('12 both avatar fields offer the one-click strip, and re-clicking clears it', () => {
+check('12 both avatar fields offer the one-click strip, and re-clicking does NOT clear it', () => {
   for (const file of ['CreateBotModal.tsx', 'BotConfigView.tsx']) {
-    assert.match(read('bots', file), /<BotAvatarPresetPicker value=\{avatar\} onSelect=\{setAvatar\} \/>/, `${file} must offer the presets`)
+    const pattern = /<BotAvatarPresetPicker value=\{avatar\} onSelect=\{setAvatar\}\s*\/?>/
+    assert.match(read('bots', file), pattern, `${file} must offer the presets`)
   }
   const src = read('bots', 'BotAvatar.tsx')
-  assert.match(src, /onSelect\(active \? '' : preset\.key\)/, 're-clicking the active preset clears it')
+  // #264 — re-clicking the active preset keeps it selected (never clears to empty)
+  assert.ok(!/onSelect\(active \? '' : preset\.key\)/.test(src), 're-clicking the active preset MUST NOT clear it')
+  assert.match(src, /onSelect\(preset\.key\)/, 'picker always selects the clicked preset')
   assert.match(src, /aria-label=\{preset\.key\}/, 'labels come from the preset id — no new i18n key to drift')
   assert.match(src, /aria-pressed=\{active\}/)
   assert.match(multiBotCss, /\.ft-avatar-preset\s*\{[^}]*border-radius: var\(--ft-radius-sm\)/, 'the picker stays inside the <=10px radius set')
+})
+// #264 — lane1: avatar always has a value, never empty string
+check('13 CreateBotModal initializes avatar to DEFAULT_BOT_AVATAR_PRESET', () => {
+  const src = read('bots', 'CreateBotModal.tsx')
+  assert.match(src, /import.*DEFAULT_BOT_AVATAR_PRESET.*from.*'\.\/BotAvatar'/, 'must import DEFAULT_BOT_AVATAR_PRESET')
+  assert.match(src, /useState\(DEFAULT_BOT_AVATAR_PRESET\)/, 'avatar state must start with DEFAULT_BOT_AVATAR_PRESET')
+  // There should be useState(DEFAULT_BOT_AVATAR_PRESET) for avatar, not useState('')
+  const avatarMatch = src.match(/const \[avatar, setAvatar\] = useState\(([^)]+)\)/)
+  assert.ok(avatarMatch && avatarMatch[1].includes('DEFAULT_BOT_AVATAR_PRESET'), 'avatar useState must use DEFAULT_BOT_AVATAR_PRESET')
+})
+check('14 BotConfigView syncs avatar with fallback to DEFAULT_BOT_AVATAR_PRESET', () => {
+  const src = read('bots', 'BotConfigView.tsx')
+  assert.match(src, /import.*DEFAULT_BOT_AVATAR_PRESET.*from.*'\.\/BotAvatar'/, 'must import DEFAULT_BOT_AVATAR_PRESET')
+  // Check both useState initialization and useEffect sync
+  assert.ok(/useState\(bot\?\.avatar \|\| DEFAULT_BOT_AVATAR_PRESET\)/.test(src), 'useState must fallback to DEFAULT_BOT_AVATAR_PRESET')
+  assert.ok(/setAvatar\(fresh\?\.avatar \|\| DEFAULT_BOT_AVATAR_PRESET\)/.test(src), 'setAvatar must fallback to DEFAULT_BOT_AVATAR_PRESET')
 })
 
 check('12 the config header avatar live-previews the DRAFT (avatar, name fallback)', () => {

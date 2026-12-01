@@ -611,7 +611,7 @@ const api = {
 
   // ── Browser ──
   browser: {
-    create: (params?: { url?: string }): Promise<unknown> =>
+    create: (params?: { url?: string; botId?: string }): Promise<unknown> =>
       ipcRenderer.invoke('browser:create', params ?? {}),
     close: (params: { tabId: string }): Promise<unknown> =>
       ipcRenderer.invoke('browser:close', params),
@@ -676,12 +676,16 @@ const api = {
       ipcRenderer.invoke('desktopView:openBrowser', p ?? {}),
     closeBrowser: (): Promise<unknown> => ipcRenderer.invoke('desktopView:closeBrowser'),
     // #273: containerized Linux desktop lifecycle (status is a STATE, never a throw).
-    containerStatus: (p?: { sessionId?: string }): Promise<unknown> =>
+    containerStatus: (p?: { sessionId?: string; botId?: string }): Promise<unknown> =>
       ipcRenderer.invoke('desktopView:containerStatus', p ?? {}),
-    containerStart: (p?: { sessionId?: string }): Promise<unknown> =>
+    containerStart: (p?: { sessionId?: string; botId?: string }): Promise<unknown> =>
       ipcRenderer.invoke('desktopView:containerStart', p ?? {}),
-    containerStop: (p?: { sessionId?: string }): Promise<unknown> =>
+    containerStop: (p?: { sessionId?: string; botId?: string }): Promise<unknown> =>
       ipcRenderer.invoke('desktopView:containerStop', p ?? {}),
+    clipboardRead: (): Promise<unknown> =>
+      ipcRenderer.invoke('desktopView:clipboardRead'),
+    clipboardWrite: (text: string): Promise<unknown> =>
+      ipcRenderer.invoke('desktopView:clipboardWrite', { text }),
     onState: (cb: (state: unknown) => void): (() => void) => {
       const handler = (_e: unknown, state: unknown) => cb(state)
       ipcRenderer.on('desktopView:state', handler)

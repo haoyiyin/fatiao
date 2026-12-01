@@ -47,7 +47,10 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
   })
 
   const TabIdParams = z.object({ tabId: z.string().min(1) })
-  const CreateParams = z.object({ url: z.string().min(1).optional() })
+  const CreateParams = z.object({ 
+    url: z.string().min(1).optional(),
+    botId: z.string().min(1).max(128).optional(),
+  })
   const BoundsParams = z.object({
     tabId: z.string().min(1),
     x: z.number(),
@@ -62,7 +65,7 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     try {
       const parsed = CreateParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-      const res = browserViewHost.createTab(parsed.data.url)
+      const res = browserViewHost.createTab(parsed.data.url, { botId: parsed.data.botId })
       if (!res.ok) return failure(res.message)
       return success({ tabId: res.tabId, state: res.state })
     } catch (err) {

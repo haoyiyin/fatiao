@@ -89,6 +89,12 @@ if [ ! -d "${WEB_ROOT}" ]; then
   log "noVNC static files are missing (${WEB_ROOT})"
   exit 1
 fi
+# Start vncconfig in background right after Xvnc is ready (X11 CLIPBOARD/PRIMARY syncs
+# bidirectionally with TigerVNC RFB ServerCutText/ClientCutText).
+if command -v vncconfig >/dev/null 2>&1; then
+  log "starting vncconfig"
+  vncconfig -nowin >/tmp/vncconfig.log 2>&1 &
+fi
 log "serving noVNC on :${PORT} (rfb://127.0.0.1:5900)"
 websockify --web "${WEB_ROOT}" "${PORT}" 127.0.0.1:5900 &
 WEBSOCKIFY_PID=$!

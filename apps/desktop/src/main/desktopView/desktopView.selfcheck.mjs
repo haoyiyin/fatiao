@@ -756,7 +756,7 @@ check('H2 only a loopback published port is accepted', () => {
   assert.equal(parsePublishedPort('192.168.1.5:49153'), null)
   assert.equal(parsePublishedPort(''), null)
   assert.equal(parsePublishedPort('garbage'), null)
-  assert.equal(viewerUrlForPort(49153), 'http://127.0.0.1:49153/vnc.html?autoconnect=1&resize=scale&reconnect=1')
+  assert.equal(viewerUrlForPort(49153), 'http://127.0.0.1:49153/fatiao.html?autoconnect=1&resize=scale&reconnect=1')
   assert.equal(viewerUrlForPort(0), null)
   assert.equal(viewerUrlForPort(70000), null)
 })
@@ -768,7 +768,7 @@ check('H3 docker run argv publishes loopback-only with a dynamic host port', () 
   assert.equal(args[publishAt + 1], '127.0.0.1::6080', 'loopback IP + EMPTY host port (docker picks it)')
   assert.equal(args.includes('0.0.0.0:6080:6080'), false)
   assert.equal(args[0], 'run')
-  assert.equal(args[args.length - 1], 'fatiao/virtual-desktop:1')
+  assert.equal(args[args.length - 1], 'fatiao/virtual-desktop:2')
   assert.ok(args.includes('fatiao.role=virtual-desktop'), 'the container is labelled for teardown')
   assert.ok(args.includes('fatiao.session=session-1'))
   assert.ok(args.includes('no-new-privileges'))
@@ -853,7 +853,7 @@ const callsOf = (runner, verb) => runner.calls.filter((c) => c[0] === verb)
     assert.equal(runCall[runCall.indexOf('--publish') + 1], '127.0.0.1::6080')
     assert.equal(st.state, 'running')
     assert.equal(st.running, true)
-    assert.equal(st.viewerUrl, 'http://127.0.0.1:49153/vnc.html?autoconnect=1&resize=scale&reconnect=1')
+    assert.equal(st.viewerUrl, 'http://127.0.0.1:49153/fatiao.html?autoconnect=1&resize=scale&reconnect=1')
     assert.equal(isLoopbackViewerUrl(st.viewerUrl), true)
   })
 
@@ -964,7 +964,7 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
   let imageExists = false
   const runner = mkRunner({
     info: { stdout: '27.0.0' },
-    image: () => (imageExists ? { stdout: 'sha256:abc\n' } : { code: 1, stderr: 'Error: No such image: fatiao/virtual-desktop:1' }),
+    image: () => (imageExists ? { stdout: 'sha256:abc\n' } : { code: 1, stderr: 'Error: No such image: fatiao/virtual-desktop:2' }),
     build: () => {
       imageExists = true
       return { stdout: 'Successfully built abc\n' }
@@ -986,7 +986,7 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
     assert.deepEqual(builds[0], [
       'build',
       '-t',
-      'fatiao/virtual-desktop:1',
+      'fatiao/virtual-desktop:2',
       vdSpecDir,
     ])
     const order = runner.calls.map((c) => c[0])
@@ -995,7 +995,7 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
       'the build must finish before docker run (that is the bug this pins)',
     )
     assert.equal(st.state, 'running', 'the desktop still comes up on the same call')
-    assert.equal(st.viewerUrl, 'http://127.0.0.1:49153/vnc.html?autoconnect=1&resize=scale&reconnect=1')
+    assert.equal(st.viewerUrl, 'http://127.0.0.1:49153/fatiao.html?autoconnect=1&resize=scale&reconnect=1')
   })
 
   // A second start reuses the now-present image: never a rebuild per click.
@@ -1118,7 +1118,7 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
   const st = await vd.start('probe-me')
   check('H20 the viewer is only `running` once it answers HTTP 2xx', () => {
     assert.equal(probed.length, 3, 'the probe retried until the viewer answered')
-    assert.equal(probed[0], 'http://127.0.0.1:49153/vnc.html?autoconnect=1&resize=scale&reconnect=1')
+    assert.equal(probed[0], 'http://127.0.0.1:49153/fatiao.html?autoconnect=1&resize=scale&reconnect=1')
     assert.equal(st.state, 'running')
     assert.equal(st.running, true)
   })
@@ -1221,7 +1221,7 @@ const preloadSrc = readSrc('src/preload/index.ts')
 const envSrc = readSrc('src/renderer/src/env.d.ts')
 const i18nSrc = readSrc('src/renderer/src/i18n/i18n.ts')
 // #273: every string the virtual-desktop card and toolbar show, in the order they appear.
-const VIRTUAL_KEYS = ['mode', 'backToBrowser', 'start', 'stop', 'starting', 'building', 'idle', 'needDocker'].map(
+const VIRTUAL_KEYS = ['mode', 'backToBrowser', 'start', 'starting', 'building', 'needDocker'].map(
   (k) => 'desktopView.virtual.' + k,
 )
 const mainIndexSrc = readSrc('src/main/index.ts')
@@ -1298,7 +1298,8 @@ check('F15 panel embeds the container desktop as a bounded DOM iframe', () => {
 check('F16 panel offers Start / mirror fallback when Docker is missing', () => {
   assert.match(panelSrc, /api\.containerStatus\(/)
   assert.match(panelSrc, /api\.containerStart\(/)
-  assert.match(panelSrc, /api\.containerStop\(/)
+  // Stop button was intentionally merged into single Back button
+  assert.doesNotMatch(panelSrc, /api\.containerStop\(/)
   assert.match(panelSrc, /ft-desktop-view-linux-card/)
   assert.match(panelSrc, /t\(locale, 'desktopView\.virtual\.needDocker'\)/)
   assert.match(panelSrc, /setMode\('mirror'\)/, 'falling back to the off-screen mirror stays one click')
@@ -1370,10 +1371,9 @@ check('F18d both packagers ship the image spec as extraResources', () => {
 check('F20 the virtual desktop card names the first-run image build while it is busy', () => {
   assert.match(i18nSrc, /首次构建镜像约 1–2 分钟/)
   assert.match(i18nSrc, /first-time image build may take 1–2 min/)
-  assert.match(
-    panelSrc,
-    /containerBusy\s*\?\s*\(?\s*<span style=\{emptyDetailStyle\}>\{t\(locale, 'desktopView\.virtual\.building'\)\}/,
-  )
+  assert.match(panelSrc, /containerBusy\s*\?\s*\(\s*<>/)
+  assert.match(panelSrc, /<LoadingOutlined \/>/)
+  assert.match(panelSrc, /t\(locale, 'desktopView\.virtual\.building'\)/)
 })
 
 check('F19 no long-lived desktop process runs in the foreground', () => {
@@ -1942,6 +1942,137 @@ check('I13 the address bar follows state.browserUrl', () => {
       { tabId: 'tab-1', width: 700, height: 500 },
       { tabId: 'tab-2', width: 700, height: 500 },
     ])
+  })
+}
+
+
+// ── L) R2 handoff fixes: fatiao.html (no noVNC menu), clipboard cut/copy/paste, per-bot volume ──
+{
+  const fatiaoHtmlPath = join(vdDir, 'fatiao.html')
+  check('L1 fatiao.html ships as ESM RFB viewer with ZERO noVNC menu and copy/cut/paste bridge', () => {
+    assert.equal(existsSync(fatiaoHtmlPath), true, 'missing resources/virtual-desktop/fatiao.html')
+    const html = readFileSync(fatiaoHtmlPath, 'utf8')
+    assert.match(html, /<script type="module">/)
+    assert.match(html, /import RFB from '\.\/core\/rfb\.js'/)
+    assert.match(html, /\/websockify/)
+    assert.match(html, /fatiao-vd-clipboard/)
+    assert.match(html, /fatiao-vd-paste-request/)
+    assert.match(html, /addEventListener\('copy'/)
+    assert.match(html, /addEventListener\('cut'/)
+    assert.match(html, /addEventListener\('paste'/)
+    assert.equal(/noVNC_control_bar/.test(html), false, 'noVNC control bar must never appear')
+    assert.match(launcher, /vncconfig -nowin/, 'launcher must run vncconfig for X11 clipboard sync')
+  })
+
+  check('L2 DesktopViewPanel uses contentWindow.postMessage, hides idle/stop, handles cut', () => {
+    assert.match(panelSrc, /iframeRef\.current\?\.contentWindow\?\.postMessage/)
+    assert.equal(/iframeRef\.current as any\)\?\.postMessage/.test(panelSrc), false)
+    assert.match(panelSrc, /fatiao-vd-clipboard/)
+    assert.match(panelSrc, /fatiao-vd-paste-request/)
+    assert.match(panelSrc, /type: 'clipboard-cut'/)
+    assert.equal(/desktopView\.virtual\.idle/.test(panelSrc), false, 'idle card copy must be gone')
+    assert.equal(/desktopView\.virtual\.stop/.test(panelSrc), false, 'stop button must be gone')
+  })
+
+  // Browser transport: clipboard-cut + text-less clipboard-paste + Cmd/Ctrl+A selectAll
+  const cdpCalls = []
+  let hostClip = 'HOST_CLIP_TEXT'
+  const transport = createBrowserTransport(
+    {
+      backend: { call: async () => undefined },
+      clipboard: {
+        read: () => hostClip,
+        write: (t) => {
+          hostClip = t
+        },
+      },
+      browser: {
+        activeTabId: () => 'tab-l',
+        withDebuggerLock: async (fn) => await fn(),
+        cdpSend: async (method, params) => {
+          cdpCalls.push({ method, params })
+          if (method === 'Runtime.evaluate' && String(params.expression).includes('setRangeText')) {
+            return { result: { value: 'CUT_WORD' } }
+          }
+          return { result: { value: '' } }
+        },
+        navigate: async () => ({ ok: true }),
+        goBack: () => undefined,
+        goForward: () => undefined,
+        reload: () => undefined,
+      },
+    },
+    'tab-l',
+  )
+
+  await transport.sendInput({ type: 'clipboard-paste' })
+  check('L3 text-less clipboard-paste reads host OS clipboard and executes inside a single lock', () => {
+    const evalCall = cdpCalls.find((c) => c.method === 'Runtime.evaluate')
+    assert.ok(evalCall, 'expected Runtime.evaluate')
+    assert.match(String(evalCall.params.expression), /HOST_CLIP_TEXT/)
+  })
+
+  cdpCalls.length = 0
+  await transport.sendInput({ type: 'clipboard-cut' })
+  check('L4 clipboard-cut copies selection to host clipboard and deletes it in the tab', () => {
+    assert.equal(hostClip, 'CUT_WORD')
+    assert.equal(cdpCalls.length, 1, 'single locked Runtime.evaluate for extract+delete')
+  })
+
+  cdpCalls.length = 0
+  await transport.sendInput({ type: 'key-down', key: 'a', code: 'KeyA', modifiers: { meta: true } })
+  check('L5 Cmd+A passes numeric CDP modifiers bitmask + commands:[selectAll]', () => {
+    assert.equal(cdpCalls.length, 1)
+    assert.equal(typeof cdpCalls[0].params.modifiers, 'number')
+    assert.deepEqual(cdpCalls[0].params.commands, ['selectAll'])
+  })
+
+  check('L6 containerStartArgs mounts distinct per-bot persistent /root volume', () => {
+    const aArgs = containerStartArgs('c-a', 'bot-alpha')
+    const bArgs = containerStartArgs('c-b', 'bot-beta')
+    const aVol = aArgs[aArgs.indexOf('-v') + 1]
+    const bVol = bArgs[bArgs.indexOf('-v') + 1]
+    assert.match(aVol, /^fatiao-vd-home-[a-f0-9]{12}:\/root$/)
+    assert.match(bVol, /^fatiao-vd-home-[a-f0-9]{12}:\/root$/)
+    assert.notEqual(aVol, bVol)
+  })
+
+  // Electron 44 on macOS returns Promise<string> from clipboard.readText(): transport MUST await it.
+  cdpCalls.length = 0
+  const asyncTransport = createBrowserTransport(
+    {
+      backend: { call: async () => undefined },
+      clipboard: {
+        read: async () => 'ASYNC_ELECTRON44_CLIP',
+        write: () => undefined,
+      },
+      browser: {
+        activeTabId: () => 'tab-async',
+        withDebuggerLock: async (fn) => await fn(),
+        cdpSend: async (method, params) => {
+          cdpCalls.push({ method, params })
+          return { result: { value: true } }
+        },
+        navigate: async () => ({ ok: true }),
+        goBack: () => undefined,
+        goForward: () => undefined,
+        reload: () => undefined,
+      },
+    },
+    'tab-async',
+  )
+  await asyncTransport.sendInput({ type: 'clipboard-paste' })
+  check('L7 text-less clipboard-paste awaits async clipboard.read() (Electron 44 Promise<string>)', () => {
+    const evalCall = cdpCalls.find((c) => c.method === 'Runtime.evaluate')
+    assert.ok(evalCall, 'expected Runtime.evaluate')
+    assert.match(String(evalCall.params.expression), /"ASYNC_ELECTRON44_CLIP"/)
+    assert.equal(String(evalCall.params.expression).includes('const text = {}'), false)
+  })
+
+  check('L8 ipc.ts containerHost exposes removeBotData and DesktopViewPanel focuses bot browser tab on connect', () => {
+    const ipcSrc = readFileSync(join(here, 'ipc.ts'), 'utf8')
+    assert.match(ipcSrc, /removeBotData:\s*\(botId\)\s*=>\s*manager\.removeBotData\(botId\)/)
+    assert.match(panelSrc, /window\.api\.browser\.focus\(\{ tabId \}\)/)
   })
 }
 

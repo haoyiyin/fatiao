@@ -204,6 +204,13 @@ check('②b 左栏恰好两组筛选，且页面源码不再有 System files 那
   assert.ok(!/ft-library-group-bottom/.test(analyzed), '页面不许再渲染那条底部栏（#211）')
   assert.ok(!/LIBRARY_SYSTEM_FILTER/.test(analyzed), '页面不许再引用 LIBRARY_SYSTEM_FILTER（它只是内部 id）')
 })
+// #264 — lane1: library.filter.all = '所有' / 'All'
+check('④ library.filter.all zh = "所有"', () => {
+  return t('zh', 'library.filter.all') === '所有'
+})
+check('⑤ library.filter.all en = "All"', () => {
+  return t('en', 'library.filter.all') === 'All'
+})
 
 // ③ 搜索只搜标题，大小写不敏感，两端去空格。
 check('③ 搜索只按标题过滤（不改筛选语义）', () => {

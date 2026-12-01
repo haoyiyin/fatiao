@@ -61,7 +61,8 @@ export type DesktopViewInputEvent =
   | { type: 'key-down'; key: string; code?: string; modifiers?: DesktopViewModifiers }
   | { type: 'key-up'; key: string; code?: string; modifiers?: DesktopViewModifiers }
   | { type: 'key-press'; key: string; code?: string; modifiers?: DesktopViewModifiers }
-  | { type: 'clipboard-paste'; text: string }
+  | { type: 'clipboard-cut' }
+  | { type: 'clipboard-paste'; text?: string }
   | { type: 'clipboard-copy'; text?: string }
 
 export interface DesktopViewConnectOptions {
@@ -167,6 +168,7 @@ export const DESKTOP_VIEW_INPUT_TYPES = [
   'key-down',
   'key-up',
   'key-press',
+  'clipboard-cut',
   'clipboard-paste',
   'clipboard-copy',
 ] as const

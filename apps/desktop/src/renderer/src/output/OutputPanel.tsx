@@ -2,6 +2,7 @@ import { useMemo, useRef } from 'react'
 import { App, Button, Empty } from 'antd'
 import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, DesktopOutlined, FolderOpenOutlined } from '@ant-design/icons'
 import { artifactTabsOf, useSession } from '../state/SessionContext'
+import { DEFAULT_BOT_ID, botIdFromMainChatId } from '../state/mainChat'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { Artifact } from '../types/session'
@@ -26,6 +27,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
   const { message } = App.useApp()
 
   const session = store.sessions.find((s) => s.id === store.activeSessionId)
+  const activeBotId = botIdFromMainChatId(session?.id) ?? session?.botId ?? store.activeBotId ?? DEFAULT_BOT_ID
 
   // #192 (lane L3): ONE GLOBAL artifact tab strip. The ids live on the store, not on the
   // session row, so they survive `session/select` / `session/clearActive` and only disappear
@@ -120,7 +122,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
               creatingRef.current = true
               try {
                 const sid = store.activeSessionId
-                const res = await window.api.browser.create()
+                const res = await window.api.browser.create({ botId: activeBotId })
                 if (!res.ok) {
                   message.warning(res.message || t(locale, 'chat.unknownError'))
                   return
@@ -263,7 +265,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
         {activeWorkspaceRoot ? (
           <WorkspacePanel key={activeWorkspaceRoot} root={activeWorkspaceRoot} />
         ) : activeBrowserTabId ? (
-          <DesktopViewPanel key={activeBrowserTabId} source={`browser:${activeBrowserTabId}`} />
+          <DesktopViewPanel key={activeBrowserTabId} source={`browser:${activeBrowserTabId}`} botId={activeBotId} />
         ) : showingArtifact && activeArtifactTabId ? (
           <ArtifactEditorShell
             key={activeArtifactTabId}

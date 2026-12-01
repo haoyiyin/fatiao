@@ -50,6 +50,8 @@ export type DesktopViewHost = {
    * without Docker support omits it and the panel falls back to the off-screen mirror.
    */
   container?: DesktopViewContainerHost
+  /** Clipboard access for IPC handlers. */
+  clipboard?: { read: () => Promise<string>; write: (text: string) => void }
 }
 
 /** Hooks the panel drives to give the Linux desktop a lifecycle (`containerDesktop.ts`). */
@@ -57,6 +59,7 @@ export type DesktopViewContainerHost = {
   status: (sessionId?: string | null) => Promise<ContainerDesktopStatus>
   start: (sessionId?: string | null) => Promise<ContainerDesktopStatus>
   stop: (sessionId?: string | null) => Promise<ContainerDesktopStatus>
+  removeBotData?: (botId: string) => Promise<void>
 }
 
 export const DESKTOP_VIEW_SOURCE_REGEX = /^(desktop|browser:[A-Za-z0-9._-]{1,64})$/
@@ -69,7 +72,10 @@ const ConnectSchema = z.object({
   source: sourceField,
   fps: z.number().int().min(1).max(30).optional(),
 })
-const SessionSchema = z.object({ sessionId: z.string().min(1).max(128).optional() })
+const SessionSchema = z.object({
+  sessionId: z.string().min(1).max(128).optional(),
+  botId: z.string().min(1).max(128).optional(),
+})
 const NavigateSchema = z.object({ url: z.string().min(1).max(2048) })
 const BrowserOpSchema = z.object({ op: z.enum(['back', 'forward', 'reload']) })
 const OpenBrowserSchema = z.object({ url: z.string().min(1).max(2048).optional() })
@@ -106,7 +112,8 @@ const InputSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('key-down'), key: keyName, code: keyName.optional(), modifiers }),
   z.object({ type: z.literal('key-up'), key: keyName, code: keyName.optional(), modifiers }),
   z.object({ type: z.literal('key-press'), key: keyName, code: keyName.optional(), modifiers }),
-  z.object({ type: z.literal('clipboard-paste'), text: z.string().max(1_000_000) }),
+  z.object({ type: z.literal('clipboard-cut') }),
+  z.object({ type: z.literal('clipboard-paste'), text: z.string().max(1_000_000).optional() }),
   z.object({ type: z.literal('clipboard-copy'), text: z.string().max(1_000_000).optional() }),
 ])
 
@@ -127,6 +134,8 @@ export type DesktopViewChannels = {
   containerStatus: 'desktopView:containerStatus'
   containerStart: 'desktopView:containerStart'
   containerStop: 'desktopView:containerStop'
+  clipboardRead: 'desktopView:clipboardRead'
+  clipboardWrite: 'desktopView:clipboardWrite'
   statePush: 'desktopView:state'
   framePush: 'desktopView:frame'
 }
@@ -146,6 +155,8 @@ export const DESKTOP_VIEW_CHANNELS: DesktopViewChannels = {
   containerStatus: 'desktopView:containerStatus',
   containerStart: 'desktopView:containerStart',
   containerStop: 'desktopView:containerStop',
+  clipboardRead: 'desktopView:clipboardRead',
+  clipboardWrite: 'desktopView:clipboardWrite',
   statePush: 'desktopView:state',
   framePush: 'desktopView:frame',
 }
@@ -329,7 +340,9 @@ export function registerDesktopViewHandlers(
     const host = getBridge().host?.container
     if (!host) return ok(containerUnavailable)
     try {
-      return ok(await host.status(parsed.sessionId ?? null))
+      // Use botId if provided, fallback to sessionId for backward compatibility
+      const botId = parsed.botId ?? parsed.sessionId
+      return ok(await host.status(botId ?? null))
     } catch (err) {
       return ok(unavailableStatus(toErr(err).message))
     }
@@ -341,7 +354,9 @@ export function registerDesktopViewHandlers(
     const host = getBridge().host?.container
     if (!host) return ok(containerUnavailable)
     try {
-      return ok(await host.start(parsed.sessionId ?? null))
+      // Use botId if provided, fallback to sessionId for backward compatibility
+      const botId = parsed.botId ?? parsed.sessionId
+      return ok(await host.start(botId ?? null))
     } catch (err) {
       return ok(unavailableStatus(toErr(err).message))
     }
@@ -353,9 +368,33 @@ export function registerDesktopViewHandlers(
     const host = getBridge().host?.container
     if (!host) return ok(containerUnavailable)
     try {
-      return ok(await host.stop(parsed.sessionId ?? null))
+      // Use botId if provided, fallback to sessionId for backward compatibility
+      const botId = parsed.botId ?? parsed.sessionId
+      return ok(await host.stop(botId ?? null))
     } catch (err) {
       return ok(unavailableStatus(toErr(err).message))
+    }
+  })
+  ipc.handle(C.clipboardRead, async () => {
+    const host = getBridge().host
+    if (!host?.clipboard) return { ok: false, message: 'no clipboard host available' }
+    try {
+      const text = await host.clipboard.read()
+      return ok(text)
+    } catch (err) {
+      return { ok: false, message: toErr(err).message }
+    }
+  })
+  ipc.handle(C.clipboardWrite, async (_evt, payload) => {
+    const parsed = z.object({ text: z.string().max(1_000_000) }).safeParse(payload)
+    if (!parsed.success) return { ok: false, message: 'invalid payload' }
+    const host = getBridge().host
+    if (!host?.clipboard) return { ok: false, message: 'no clipboard host available' }
+    try {
+      host.clipboard.write(parsed.data.text)
+      return ok(undefined)
+    } catch (err) {
+      return { ok: false, message: toErr(err).message }
     }
   })
 }

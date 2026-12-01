@@ -176,7 +176,9 @@ try {
     check('4.1 create returns the record', created.id === 'helper' && created.name === 'Helper')
     check('4.2 create stamps createdAt/updatedAt', created.createdAt > 0 && created.updatedAt >= created.createdAt)
     check('4.3 defaultModel defaults to null', created.defaultModel === null, created.defaultModel)
-    check('4.4 bot dir materialized', existsSync(botDir(root, 'helper')))
+    // #264 — createBot always assigns DEFAULT_BOT_AVATAR
+    check('4.4 avatar defaults to preset:code', created.avatar === 'preset:code', created.avatar)
+    check('4.5 bot dir materialized', existsSync(botDir(root, 'helper')))
 
     const reloadedStore = await import(pathToFileURL(join(here, 'store.ts')).href + '?reload=4')
     const reloaded = reloadedStore.listBots(root)
@@ -202,7 +204,8 @@ try {
 
     const cleared = reloaded2.updateBot(root, 'helper', { soul: null, avatar: null })
     check('4.15 null clears soul', cleared.soul === undefined, cleared.soul)
-    check('4.16 null clears avatar', cleared.avatar === undefined, cleared.avatar)
+    // #264 — null avatar keeps prev.avatar || DEFAULT_BOT_AVATAR
+    check('4.16 null keeps avatar', cleared.avatar === 'preset:code', cleared.avatar)
 
     check('4.17 creating `default` is refused', (() => {
       try { reloaded2.createBot(root, { id: 'default', name: 'X' }); return false } catch { return true }

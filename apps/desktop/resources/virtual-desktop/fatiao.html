@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Fatiao Desktop</title>
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden; background: #111; }
+    #screen { position: fixed; inset: 0; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <div id="screen"></div>
+  <script type="module">
+    import RFB from './core/rfb.js';
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = proto + '//' + window.location.host + '/websockify';
+    const screen = document.getElementById('screen');
+    const rfb = new RFB(screen, url);
+
+    rfb.scaleViewport = true;
+    rfb.resizeSession = true;
+    rfb.clipViewport = false;
+    rfb.focusOnClick = true;
+    rfb.background = '#111111';
+
+    const lastActionAt = { copy: 0, cut: 0, paste: 0 };
+    function recentlyRan(kind) {
+      const now = Date.now();
+      if (now - lastActionAt[kind] < 140) return true;
+      lastActionAt[kind] = now;
+      return false;
+    }
+
+    function sendCtrlKey(keysym, code, shift) {
+      rfb.sendKey(0xffe3, 'ControlLeft', true);
+      if (shift) rfb.sendKey(0xffe1, 'ShiftLeft', true);
+      rfb.sendKey(keysym, code, true);
+      rfb.sendKey(keysym, code, false);
+      if (shift) rfb.sendKey(0xffe1, 'ShiftLeft', false);
+      rfb.sendKey(0xffe3, 'ControlLeft', false);
+    }
+
+    function performPaste(text, shift) {
+      if (typeof text === 'string' && text.length > 0) {
+        rfb.clipboardPasteFrom(text);
+      }
+      setTimeout(() => {
+        sendCtrlKey(0x0076, 'KeyV', Boolean(shift));
+      }, 45);
+    }
+
+    // Container X11 clipboard -> Host OS clipboard (via parent Electron IPC)
+    rfb.addEventListener('clipboard', (e) => {
+      const text = e?.detail?.text;
+      if (typeof text === 'string' && text.length > 0) {
+        window.parent.postMessage({ type: 'fatiao-vd-clipboard', text }, '*');
+      }
+    });
+
+    // Parent -> Container clipboard sync / paste / focus
+    window.addEventListener('message', (e) => {
+      if (!e.data || typeof e.data !== 'object') return;
+      if (e.data.type === 'fatiao-vd-sync-clipboard' && typeof e.data.text === 'string') {
+        if (e.data.text.length > 0) rfb.clipboardPasteFrom(e.data.text);
+      } else if (e.data.type === 'fatiao-vd-paste') {
+        performPaste(e.data.text, e.data.shift);
+      } else if (e.data.type === 'fatiao-vd-focus') {
+        rfb.focus();
+      }
+    });
+
+    // Capture-phase keydown handles Cmd/Ctrl + C/V/X/A on Windows, Linux, and macOS
+    window.addEventListener('keydown', (e) => {
+      const isMetaOrCtrl = (e.metaKey || e.ctrlKey) && !e.altKey;
+      if (!isMetaOrCtrl) return;
+      const key = String(e.key || '').toLowerCase();
+
+      if (key === 'v') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (recentlyRan('paste')) return;
+        window.parent.postMessage({ type: 'fatiao-vd-paste-request', shift: e.shiftKey }, '*');
+        return;
+      }
+
+      if (e.metaKey && !e.ctrlKey && (key === 'c' || key === 'x' || key === 'a')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (key === 'c') {
+          if (recentlyRan('copy')) return;
+          sendCtrlKey(0x0063, 'KeyC', e.shiftKey);
+        } else if (key === 'x') {
+          if (recentlyRan('cut')) return;
+          sendCtrlKey(0x0078, 'KeyX', e.shiftKey);
+        } else if (key === 'a') {
+          sendCtrlKey(0x0061, 'KeyA', false);
+        }
+      }
+    }, true);
+
+    // Native DOM copy/cut/paste fallback for macOS Edit menu accelerators (Cmd+C/X/V)
+    window.addEventListener('copy', (e) => {
+      e.preventDefault();
+      if (recentlyRan('copy')) return;
+      sendCtrlKey(0x0063, 'KeyC', false);
+    }, true);
+
+    window.addEventListener('cut', (e) => {
+      e.preventDefault();
+      if (recentlyRan('cut')) return;
+      sendCtrlKey(0x0078, 'KeyX', false);
+    }, true);
+
+    window.addEventListener('paste', (e) => {
+      e.preventDefault();
+      if (recentlyRan('paste')) return;
+      const clip = e.clipboardData?.getData('text/plain') ?? '';
+      if (clip.length > 0) {
+        performPaste(clip, false);
+      } else {
+        window.parent.postMessage({ type: 'fatiao-vd-paste-request', shift: false }, '*');
+      }
+    }, true);
+  </script>
+</body>
+</html>

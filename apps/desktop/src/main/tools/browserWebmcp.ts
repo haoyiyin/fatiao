@@ -1,6 +1,31 @@
 import { z } from 'zod'
 import type { Observation, ToolDef } from './types'
 import { browserViewHost } from '../browser/browserViewHost'
+import { getSessionEntry, sessionBotIdOf } from '../session/store'
+import { getCurrentAgentSessionId } from '../agent/runContext'
+import { botIdFromMainChatId } from '../session/paths'
+
+/**
+ * Resolve the current running bot ID from the active session.
+ * Falls back to 'default' when outside a session or in selfchecks.
+ */
+function getCurrentBotId(): string {
+  try {
+    const sid = getCurrentAgentSessionId()
+    if (sid) {
+      const mainBotId = botIdFromMainChatId(sid)
+      if (mainBotId) return mainBotId
+      // Child session of custom bot: look up via session store
+      const entry = getSessionEntry(sid)
+      const botId = sessionBotIdOf(entry)
+      if (botId && botId !== 'default') return botId
+    }
+  } catch {
+    // Outside a session or selfcheck - fall through to default
+  }
+  return 'default'
+
+}
 
 // ── Local view helpers (duplicated from browserTools.ts) ──
 // Deliberately NOT imported from browserTools.ts and NOT exported, so that
@@ -8,12 +33,15 @@ import { browserViewHost } from '../browser/browserViewHost'
 // lifecycle pattern here.
 
 function ensureBrowser(): { tabId: string; created: boolean } {
-  const existing = browserViewHost.getActiveTabId()
+  const botId = getCurrentBotId()
+  const existing = browserViewHost.getActiveTabIdForBot(botId)
   if (existing) {
+    // Focus the bot's tab BEFORE ensuring visibility so subsequent CDP ops target THIS bot
+    browserViewHost.focusTab(existing)
     browserViewHost.reveal(existing)
     return { tabId: existing, created: false }
   }
-  const created = browserViewHost.createTab()
+  const created = browserViewHost.createTab(undefined, { botId })
   if (!created.ok) throw new Error(created.message)
   browserViewHost.reveal(created.tabId)
   return { tabId: created.tabId, created: true }

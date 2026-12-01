@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto'
+import { randomUUID, createHash } from 'crypto'
 import { pathToFileURL } from 'url'
 import { isAbsolute } from 'path'
 import { WebContentsView, session, type WebContents, type BrowserWindow } from 'electron'
@@ -8,7 +8,7 @@ import { WebContentsView, session, type WebContents, type BrowserWindow } from '
 // against any stub and yields `undefined` when the constructor is absent.
 import * as electronRuntime from 'electron'
 import { completeNavigateUrl } from './completeNavigateUrl'
-import { setLastUrl, upsert } from './browserHistory'
+import { setLastUrl, upsert, clearHistory } from './browserHistory'
 import { canCreateTab, classifyNavigationOutcome, pickNextActiveTabId } from './browserTabPoolHelpers'
 
 export const DEFAULT_HOME_URL = 'https://www.bing.com/?mkt=en-US'
@@ -42,6 +42,8 @@ type TabEntry = {
   lastBounds: BrowserBounds | null // last non-zero bounds, for post-reload re-assert
   probe: boolean // attached only as a 1x1 CDP paint surface (#269), never as the visible tab
   probeHost: ProbeHostWindow | null // #273: the OFF-SCREEN window hosting a probe (never the app window)
+  botId: string
+  partition: string
 }
 
 /**
@@ -77,7 +79,8 @@ const fullscreenFollowWired = new WeakSet<object>()
 let win: BrowserWindow | null = null
 let getWindowFn: (() => BrowserWindow | null) | null = null
 let broadcastFn: ((state: BrowserState) => void) | null = null
-let sessionHandlersWired = false
+// Per-partition wiring: track which partitions have had session handlers wired
+const wiredPartitions = new Set<string>()
 
 // ── #273: the OFF-SCREEN probe host ──────────────────────────────────────────
 //
@@ -213,10 +216,38 @@ export function browserPermissionAllows(permission: string): boolean {
   return permission === 'fullscreen'
 }
 
-function wireSessionHandlers(): void {
-  if (sessionHandlersWired) return
-  sessionHandlersWired = true
-  const s = session.fromPartition(BROWSER_SESSION_PARTITION)
+
+// ── Bot ID utilities ──
+
+/** Preserve exact trimmed botId (falling back to 'default') so distinct IDs never collide. */
+function normalizeBotId(botId?: string | null): string {
+  const trimmed = typeof botId === 'string' ? botId.trim() : ''
+  return trimmed.length > 0 ? trimmed : 'default'
+}
+
+/**
+ * Generate a deterministic, collision-free partition name for a bot.
+ * 'default' -> 'persist:fatiao-browser'
+ * Custom botId -> 'persist:fatiao-browser-{slug}-{sha256(id).slice(0,8)}'
+ * Uses SHA256 hash to prevent collisions between similar botIds (e.g., bot-a:1 vs bot-a/1)
+ */
+export function browserPartitionForBot(botId?: string | null): string {
+  // Normalize: trim whitespace, fallback to 'default'
+  const id = typeof botId === 'string' && botId.trim() ? botId.trim() : 'default'
+  if (id === 'default') {
+    return BROWSER_SESSION_PARTITION
+  }
+  // Create slug from sanitized ID (max 32 chars)
+  const slug = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)
+  // Add SHA256 hash prefix to prevent collisions
+  const hash = createHash('sha256').update(id).digest('hex').slice(0, 8)
+  return `persist:fatiao-browser-${slug}-${hash}`
+}
+
+function wireSessionHandlers(partition: string): void {
+  if (wiredPartitions.has(partition)) return
+  wiredPartitions.add(partition)
+  const s = session.fromPartition(partition)
   s.setPermissionRequestHandler((_wc, permission, callback) => {
     callback(browserPermissionAllows(permission))
   })
@@ -229,8 +260,8 @@ function wireSessionHandlers(): void {
 
 function recordVisit(entry: TabEntry, url: string): void {
   if (!/^https?:\/\//i.test(url)) return
-  upsert({ url, title: entry.title, ts: Date.now() })
-  setLastUrl(url)
+  upsert({ url, title: entry.title, ts: Date.now(), botId: entry.botId })
+  setLastUrl(url, entry.botId)
 }
 
 // ── State / broadcast ──
@@ -299,7 +330,7 @@ function wireEvents(entry: TabEntry): void {
   wc.on('page-title-updated', (_e, t) => {
     entry.title = t
     if (/^https?:\/\//i.test(entry.currentUrl)) {
-      upsert({ url: entry.currentUrl, title: t, ts: Date.now() })
+      upsert({ url: entry.currentUrl, title: t, ts: Date.now(), botId: entry.botId })
     }
     broadcast(entry.tabId)
   })
@@ -350,16 +381,19 @@ function sanitizeNavigateUrl(raw: string): { ok: true; url: string } | { ok: fal
 // ── Tab lifecycle ──
 
 // 两级 cap 语义：per-session 8（renderer OutputPanel UI 入口）/ global 32 安全阀（此处，防直接 IPC 绕过）
-export function createTab(url?: string): { ok: true; tabId: string; state: BrowserState } | { ok: false; message: string; fatiaoCode?: string } {
+export function createTab(url?: string, options?: { botId?: string }): { ok: true; tabId: string; state: BrowserState } | { ok: false; message: string; fatiaoCode?: string } {
   if (!canCreateTab(tabs.size)) {
     return { ok: false, message: 'Too many browser tabs', fatiaoCode: 'E_BROWSER_TAB_CAP' }
   }
-  wireSessionHandlers()
+  
+  const botId = normalizeBotId(options?.botId)
+  const partition = browserPartitionForBot(botId)
+  wireSessionHandlers(partition)
 
   const tabId = randomUUID()
   const view = new WebContentsView({
     webPreferences: {
-      partition: BROWSER_SESSION_PARTITION,
+      partition: partition,
       backgroundThrottling: false,
       sandbox: true,
       contextIsolation: true,
@@ -378,6 +412,8 @@ export function createTab(url?: string): { ok: true; tabId: string; state: Brows
     lastBounds: null,
     probe: false,
     probeHost: null,
+    botId: botId,
+    partition: partition,
   }
 
   wireEvents(entry)
@@ -444,6 +480,72 @@ export function getActiveTabId(): string | null {
 
 export function getTabIds(): string[] {
   return [...tabs.keys()]
+}
+
+
+
+// ── Per-bot tab query helpers ──
+
+export function getTabBotId(tabId: string): string | undefined {
+  const entry = tabs.get(tabId)
+  return entry?.botId
+}
+
+export function getTabIdsForBot(botId?: string | null): string[] {
+  const normalized = normalizeBotId(botId)
+  return [...tabs.entries()]
+    .filter(([_, entry]) => entry.botId === normalized)
+    .map(([id]) => id)
+}
+
+export function getActiveTabIdForBot(botId?: string | null): string | null {
+  const normalized = normalizeBotId(botId)
+  // First check if active tab belongs to this bot
+  if (activeTabId) {
+    const activeEntry = tabs.get(activeTabId)
+    if (activeEntry && activeEntry.botId === normalized) {
+      return activeTabId
+    }
+  }
+  // Otherwise return most recently added live tab belonging to this bot
+  const botTabs = getTabIdsForBot(botId)
+  if (botTabs.length === 0) return null
+  // Tabs are stored in insertion order, so the last one is the most recent
+  return botTabs[botTabs.length - 1]
+}
+
+/**
+ * Purge browser data for a specific bot.
+ * - Refuses to purge 'default' bot
+ * - Destroys all open tabs belonging to the bot
+ * - Clears Electron partition storage/cache via session.clearStorageData()
+ * - Removes that bot's history file via clearHistory(botId)
+ */
+export async function purgeBotBrowserData(botId: string): Promise<void> {
+  const normalized = normalizeBotId(botId)
+  if (normalized === 'default') {
+    throw new Error('Cannot purge browser data for the default bot')
+  }
+  
+  const partition = browserPartitionForBot(normalized)
+  
+  // Destroy all tabs belonging to this bot
+  const botTabIds = getTabIdsForBot(normalized)
+  for (const tabId of botTabIds) {
+    destroyTab(tabId)
+  }
+  
+  // Clear partition storage & cache (wrapped in try/catch for non-Electron selfchecks)
+  try {
+    const s = session.fromPartition(partition)
+    await s.clearStorageData()
+    await s.clearCache()
+  } catch {
+    // ignore - may fail in selfcheck environments without full Electron
+  }
+  
+  // Clear history for this bot
+  clearHistory(normalized)
 }
 
 // ── HTML fullscreen (enter/leave-html-full-screen) ──

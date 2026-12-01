@@ -189,9 +189,12 @@ const statusKey: Record<string, string> = {
 
 export default function DesktopViewPanel({
   source = 'desktop',
+  botId,
 }: {
   /** `desktop` = the live screen; `browser:<tabId>` = that tab's CDP surface. */
   source?: string
+  /** Optional botId for per-bot desktop isolation. Defaults to 'default'. */
+  botId?: string
 }): JSX.Element {
   const { store } = useSession()
   const { settings } = useSettings()
@@ -215,9 +218,11 @@ export default function DesktopViewPanel({
   // #273: the Linux desktop mode. `mirror` is the pre-existing CDP/screen mirror;
   // `linux` embeds the loopback noVNC viewer of the container desktop.
   const [mode, setMode] = useState<'mirror' | 'linux'>('mirror')
+  const effectiveBotId = botId ?? 'default'
   const [container, setContainer] = useState<DesktopViewContainerStatus | null>(null)
   const [containerBusy, setContainerBusy] = useState(false)
   const imgRef = useRef<HTMLImageElement | null>(null)
+  const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   /** The address bar mirrors the live URL, but never while the user is typing in it. */
   const addressFocused = useRef(false)
@@ -256,8 +261,13 @@ export default function DesktopViewPanel({
     void api.getState().then((res) => {
       if (active && res.ok && res.value) setState(res.value)
     })
-    void api.connect({ sessionId: sessionId ?? undefined, source }).then((res) => {
-      if (!active) return
+    const tabId = source?.startsWith('browser:') && source !== 'browser:active' ? source.slice('browser:'.length) : null
+    const ready = tabId ? window.api.browser.focus({ tabId }).catch(() => undefined) : Promise.resolve()
+    void ready.then(() => {
+      if (!active) return undefined
+      return api.connect({ sessionId: sessionId ?? undefined, source })
+    }).then((res) => {
+      if (!active || !res) return
       if (res.ok && res.value) setState(res.value)
       else if (res.message) message.error(res.message)
     })
@@ -274,21 +284,31 @@ export default function DesktopViewPanel({
   // panel, never an error dialog. If the container is already up we land on it.
   useEffect(() => {
     let active = true
-    void api.containerStatus({ sessionId: sessionId ?? undefined }).then((res) => {
+    void api.containerStatus({ sessionId: sessionId ?? undefined, botId: effectiveBotId }).then((res) => {
       if (!active) return
       const next = res.ok ? res.value ?? null : null
       setContainer(next)
-      if (next?.running && next.viewerUrl) setMode('linux')
+      // Do NOT auto-switch into linux mode on mount; always start in mirror mode and
+      // enter linux when user clicks Desktop button.
     })
     return () => {
       active = false
     }
-  }, [sessionId])
+  }, [sessionId, effectiveBotId])
+
+  const prevBotIdRef = useRef(effectiveBotId)
+  const lastClipAtRef = useRef<{ copy: number; cut: number; paste: number }>({ copy: 0, cut: 0, paste: 0 })
+  const claimClip = (kind: 'copy' | 'cut' | 'paste'): boolean => {
+    const now = Date.now()
+    if (now - lastClipAtRef.current[kind] < 140) return false
+    lastClipAtRef.current[kind] = now
+    return true
+  }
 
   const startContainer = useCallback(async () => {
     setContainerBusy(true)
     try {
-      const res = await api.containerStart({ sessionId: sessionId ?? undefined })
+      const res = await api.containerStart({ sessionId: sessionId ?? undefined, botId: effectiveBotId })
       if (res.ok && res.value) {
         setContainer(res.value)
         if (res.value.running) setMode('linux')
@@ -296,20 +316,94 @@ export default function DesktopViewPanel({
     } finally {
       setContainerBusy(false)
     }
-  }, [sessionId])
+  }, [sessionId, effectiveBotId])
 
-  const stopContainer = useCallback(async () => {
-    setContainerBusy(true)
-    try {
-      const res = await api.containerStop({ sessionId: sessionId ?? undefined })
-      if (res.ok && res.value) {
-        setContainer(res.value)
-        setMode('mirror')
-      } else if (res.message) message.error(res.message)
-    } finally {
-      setContainerBusy(false)
+  // If the user switches bot while actively viewing Desktop, switch to that bot's own container.
+  // Never start Docker while sitting in browser (mirror) mode.
+  useEffect(() => {
+    if (prevBotIdRef.current === effectiveBotId) return
+    prevBotIdRef.current = effectiveBotId
+    setContainer(null)
+    if (mode === 'linux') {
+      void startContainer()
     }
-  }, [sessionId])
+  }, [effectiveBotId, mode, startContainer])
+
+  // #273: Linux desktop mode - wire message bridge for host <-> container clipboard sync
+  useEffect(() => {
+    if (mode !== 'linux' || !inControl || !viewerUrl) return
+    let viewerOrigin: string | null = null
+    try {
+      viewerOrigin = new URL(viewerUrl).origin
+    } catch {
+      return
+    }
+    if (!viewerOrigin) return
+
+    const handleMessage = async (e: MessageEvent) => {
+      if (e.origin !== viewerOrigin) return
+      if (e.source !== iframeRef.current?.contentWindow) return
+      if (!e.data || typeof e.data !== 'object') return
+
+      if (e.data.type === 'fatiao-vd-clipboard') {
+        const text = e.data.text
+        if (typeof text === 'string' && text.length > 0) {
+          void api.clipboardWrite(text)
+        }
+      } else if (e.data.type === 'fatiao-vd-paste-request') {
+        const shift = Boolean(e.data.shift)
+        const res = await api.clipboardRead()
+        const text = res.ok && typeof res.value === 'string' ? res.value : ''
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'fatiao-vd-paste', text, shift },
+          viewerOrigin,
+        )
+      }
+    }
+
+    window.addEventListener('message', handleMessage)
+    return () => {
+      window.removeEventListener('message', handleMessage)
+    }
+  }, [mode, inControl, viewerUrl, effectiveBotId])
+
+  // #273: Linux desktop mode - push host clipboard and focus iframe on entering takeover
+  useEffect(() => {
+    if (mode !== 'linux' || !inControl || !viewerUrl) return
+    let viewerOrigin: string | null = null
+    try {
+      viewerOrigin = new URL(viewerUrl).origin
+    } catch {
+      return
+    }
+    if (!viewerOrigin) return
+
+    const syncClipboardAndFocus = async () => {
+      const res = await api.clipboardRead()
+      const text = res.ok && typeof res.value === 'string' ? res.value : ''
+      if (text.length > 0) {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'fatiao-vd-sync-clipboard', text },
+          viewerOrigin,
+        )
+      }
+      iframeRef.current?.contentWindow?.postMessage({ type: 'fatiao-vd-focus' }, viewerOrigin)
+    }
+
+    void syncClipboardAndFocus()
+
+    const handleLoad = () => {
+      void syncClipboardAndFocus()
+    }
+    const iframe = iframeRef.current
+    if (iframe) {
+      iframe.addEventListener('load', handleLoad)
+      return () => {
+        iframe.removeEventListener('load', handleLoad)
+      }
+    }
+    return undefined
+  }, [mode, inControl, viewerUrl, effectiveBotId])
 
   const toPoint = useCallback(
     (e: { clientX: number; clientY: number }) => {
@@ -378,6 +472,26 @@ export default function DesktopViewPanel({
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!inControl) return
+    // Intercept Ctrl/Cmd+C/V/X in browser takeover mode so OS clipboard syncs cleanly.
+    const isMetaOrCtrl = (e.metaKey || e.ctrlKey) && !e.altKey
+    if (isMetaOrCtrl) {
+      const key = e.key.toLowerCase()
+      if (key === 'c') {
+        e.preventDefault()
+        if (claimClip('copy')) void api.sendInput({ type: 'clipboard-copy' })
+        return
+      }
+      if (key === 'x') {
+        e.preventDefault()
+        if (claimClip('cut')) void api.sendInput({ type: 'clipboard-cut' })
+        return
+      }
+      if (key === 'v') {
+        e.preventDefault()
+        if (claimClip('paste')) void api.sendInput({ type: 'clipboard-paste' })
+        return
+      }
+    }
     e.preventDefault()
     void api.sendInput({ type: 'key-down', key: e.key, code: e.code, modifiers: modifiersOf(e) })
   }
@@ -390,16 +504,23 @@ export default function DesktopViewPanel({
 
   const onPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     if (!inControl) return
-    const text = e.clipboardData.getData('text/plain')
-    if (!text) return
     e.preventDefault()
-    void api.sendInput({ type: 'clipboard-paste', text })
+    if (!claimClip('paste')) return
+    const text = e.clipboardData.getData('text/plain')
+    if (text) void api.sendInput({ type: 'clipboard-paste', text })
+    else void api.sendInput({ type: 'clipboard-paste' })
   }
 
   const onCopy = (e: React.ClipboardEvent<HTMLDivElement>) => {
     if (!inControl) return
     e.preventDefault()
-    void api.sendInput({ type: 'clipboard-copy' })
+    if (claimClip('copy')) void api.sendInput({ type: 'clipboard-copy' })
+  }
+
+  const onCut = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (!inControl) return
+    e.preventDefault()
+    if (claimClip('cut')) void api.sendInput({ type: 'clipboard-cut' })
   }
 
   const statusLabel = t(locale, statusKey[state.status] ?? 'desktopView.status.disconnected')
@@ -420,7 +541,7 @@ export default function DesktopViewPanel({
           {t(locale, 'desktopView.owner')}: {t(locale, 'desktopView.ownerOf.' + state.controlOwner)}
         </span>
         <span style={{ flex: '1 1 auto' }} />
-        {state.browserUrl !== undefined && live ? (
+        {mode === 'mirror' && state.browserUrl !== undefined && live ? (
           <input
             className="ft-desktop-view-address"
             style={addressStyle}
@@ -442,23 +563,27 @@ export default function DesktopViewPanel({
             spellCheck={false}
           />
         ) : null}
-        {/* #273: switch surfaces. `Viewer` embeds the container desktop as DOM (never a
-            native overlay); `Mirror` is the off-screen CDP/screen capture. */}
+        {/* #273: Desktop button immediately switches to linux mode and auto-starts container.
+            In linux mode, ONLY ONE navigation button: "Back" returns to browser (mirror). */}
         {container ? (
           <Button
             className="ft-desktop-view-mode"
             size="small"
             type="text"
-            onClick={() => setMode(mode === 'linux' ? 'mirror' : 'linux')}
+            onClick={() => {
+              if (mode === 'mirror') {
+                // Clicking Desktop button immediately switches to linux and auto-starts
+                setMode('linux')
+                void startContainer()
+              } else {
+                // Back button returns to mirror mode
+                setMode('mirror')
+              }
+            }}
           >
             {mode === 'linux'
               ? t(locale, 'desktopView.virtual.backToBrowser')
               : t(locale, 'desktopView.virtual.mode')}
-          </Button>
-        ) : null}
-        {mode === 'linux' && container?.running ? (
-          <Button size="small" type="text" loading={containerBusy} onClick={() => void stopContainer()}>
-            {t(locale, 'desktopView.virtual.stop')}
           </Button>
         ) : null}
         {inControl ? (
@@ -494,6 +619,7 @@ export default function DesktopViewPanel({
         onWheel={onWheel}
         onPaste={onPaste}
         onCopy={onCopy}
+        onCut={onCut}
         onKeyDown={onKeyDown}
         onKeyUp={onKeyUp}
         onContextMenu={(e) => e.preventDefault()}
@@ -503,6 +629,7 @@ export default function DesktopViewPanel({
           // the agent owns the desktop the viewer still paints but takes no clicks, and
           // Take Over is what arms inputMutex in main (same gate as the mirror).
           <iframe
+            ref={iframeRef}
             className="ft-desktop-view-viewer"
             title={t(locale, 'desktopView.virtual.mode')}
             src={viewerUrl}
@@ -523,28 +650,37 @@ export default function DesktopViewPanel({
         ) : null}
         {mode === 'linux' && !viewerUrl ? (
           <div className="ft-desktop-view-empty ft-desktop-view-linux-card" style={cardStyle}>
-            <MonitorOutlined style={{ fontSize: 22 }} />
-            <span>
-              {container?.dockerAvailable
-                ? t(locale, 'desktopView.virtual.idle')
-                : t(locale, 'desktopView.virtual.needDocker')}
-            </span>
+            {/* Minimal centered status while building/starting */}
             {containerBusy ? (
-              <span style={emptyDetailStyle}>{t(locale, 'desktopView.virtual.building')}</span>
+              <>
+                <LoadingOutlined />
+                <span>{t(locale, 'desktopView.virtual.starting')}</span>
+                <span style={emptyDetailStyle}>{t(locale, 'desktopView.virtual.building')}</span>
+              </>
+            ) : reasonText || !container?.dockerAvailable ? (
+              // Error state: Docker missing or start failed
+              <>
+                <MonitorOutlined style={{ fontSize: 22 }} />
+                <span>
+                  {!container?.dockerAvailable
+                    ? t(locale, 'desktopView.virtual.needDocker')
+                    : reasonText}
+                </span>
+                {reasonText && container?.dockerAvailable ? (
+                  <span style={emptyDetailStyle}>{reasonText}</span>
+                ) : null}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {container?.dockerAvailable ? (
+                    <Button size="small" type="text" onClick={() => void startContainer()}>
+                      {t(locale, 'desktopView.virtual.start')}
+                    </Button>
+                  ) : null}
+                  <Button size="small" type="text" onClick={() => setMode('mirror')}>
+                    {t(locale, 'desktopView.virtual.backToBrowser')}
+                  </Button>
+                </div>
+              </>
             ) : null}
-            {reasonText ? <span style={emptyDetailStyle}>{reasonText}</span> : null}
-            <div style={{ display: 'flex', gap: 8 }}>
-              {container?.dockerAvailable ? (
-                <Button size="small" type="text" loading={containerBusy} onClick={() => void startContainer()}>
-                  {containerBusy
-                    ? t(locale, 'desktopView.virtual.starting')
-                    : t(locale, 'desktopView.virtual.start')}
-                </Button>
-              ) : null}
-              <Button size="small" type="text" onClick={() => setMode('mirror')}>
-                {t(locale, 'desktopView.virtual.backToBrowser')}
-              </Button>
-            </div>
           </div>
         ) : null}
         {!live && mode === 'mirror' ? (

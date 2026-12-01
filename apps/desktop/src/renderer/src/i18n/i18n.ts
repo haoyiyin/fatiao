@@ -276,10 +276,8 @@ export type MessageKey =
   | 'desktopView.virtual.mode'
   | 'desktopView.virtual.backToBrowser'
   | 'desktopView.virtual.start'
-  | 'desktopView.virtual.stop'
   | 'desktopView.virtual.starting'
   | 'desktopView.virtual.building'
-  | 'desktopView.virtual.idle'
   | 'desktopView.virtual.needDocker'
   | 'desktopView.virtual.reason.exited'
   | 'desktopView.virtual.reason.waitingPort'
@@ -932,9 +930,9 @@ const zh: Record<MessageKey, string> = {
   'output.pdfZoomIn': '放大',
   'output.pdfPageOf': '第 {cur} / {total} 页',
   'output.pdfNoTextLayer': '这份 PDF 没有文本层（扫描件）—— 文字无法选择、复制或导出，页面仍可查看。',
-  'output.browserTab': '浏览器',
-  'output.browserTabCap': '最多 8 个浏览器标签',
-  'output.browserNewTab': '新建浏览器标签',
+  'output.browserTab': '电脑',
+  'output.browserTabCap': '最多 8 个电脑标签',
+  'output.browserNewTab': '新建电脑标签',
   'output.browserBack': '后退',
   'output.browserForward': '前进',
   'output.browserReload': '刷新',
@@ -960,14 +958,12 @@ const zh: Record<MessageKey, string> = {
   'desktopView.empty.detail': '没有画面，也没有断开的说明。',
   'desktopView.hint.observe': '正在观察助手操作，点「接管」自己上手',
   'desktopView.hint.takeover': '输入直接送到桌面，点「交还」让助手继续',
-  'desktopView.virtual.mode': '虚拟桌面',
-  'desktopView.virtual.backToBrowser': '返回浏览器',
-  'desktopView.virtual.start': '启动虚拟桌面',
-  'desktopView.virtual.stop': '停止虚拟桌面',
-  'desktopView.virtual.starting': '正在启动…',
-  'desktopView.virtual.building': '正在准备虚拟桌面（首次构建镜像约 1–2 分钟）…',
-  'desktopView.virtual.idle': '虚拟桌面跑在容器里，不会盖住发条窗口。',
-  'desktopView.virtual.needDocker': '本机没有可用的 Docker，可返回内置浏览器使用。',
+  'desktopView.virtual.mode': '桌面',
+  'desktopView.virtual.backToBrowser': '返回',
+  'desktopView.virtual.start': '重试进入桌面',
+  'desktopView.virtual.starting': '正在进入桌面…',
+  'desktopView.virtual.building': '正在准备桌面环境（首次构建镜像约 1–2 分钟）…',
+  'desktopView.virtual.needDocker': '桌面需要本机运行 Docker，可返回内置浏览器使用。',
   'desktopView.virtual.reason.exited': '虚拟桌面容器已退出，可重新启动。',
   'desktopView.virtual.reason.waitingPort': '正在等待虚拟桌面就绪…',
   'desktopView.virtual.reason.portNotLoopback': '出于安全原因，已拒绝非本机回环地址的桌面端口。',
@@ -1384,7 +1380,7 @@ const zh: Record<MessageKey, string> = {
   'library.back': "返回",
   'library.group.artifacts': "产物",
   'library.group.media': "媒体",
-  'library.filter.all': "产物",
+  'library.filter.all': "所有",
   'library.filter.documents': "文档",
   'library.filter.web': "网页",
   'library.filter.images': "图片",
@@ -1624,9 +1620,9 @@ const en: Record<MessageKey, string> = {
   'output.pdfZoomIn': 'Zoom in',
   'output.pdfPageOf': 'Page {cur} / {total}',
   'output.pdfNoTextLayer': 'This PDF has no text layer (a scan) — the text cannot be selected, copied or exported; the pages are still viewable.',
-  'output.browserTab': 'Browser',
-  'output.browserTabCap': 'Maximum 8 browser tabs',
-  'output.browserNewTab': 'New browser tab',
+  'output.browserTab': 'Computer',
+  'output.browserTabCap': 'Maximum 8 computer tabs',
+  'output.browserNewTab': 'New computer tab',
   'output.browserBack': 'Back',
   'output.browserForward': 'Forward',
   'output.browserReload': 'Reload',
@@ -1652,16 +1648,13 @@ const en: Record<MessageKey, string> = {
   'desktopView.empty.detail': 'No picture and no reason given.',
   'desktopView.hint.observe': 'Watching the agent work — press Take over to drive yourself',
   'desktopView.hint.takeover': 'Input goes straight to the desktop — press Hand back to resume the agent',
-  'desktopView.virtual.mode': 'Virtual desktop',
-  'desktopView.virtual.backToBrowser': 'Back to browser',
-  'desktopView.virtual.start': 'Start virtual desktop',
-  'desktopView.virtual.stop': 'Stop virtual desktop',
-  'desktopView.virtual.starting': 'Starting…',
-  'desktopView.virtual.building': 'Preparing virtual desktop (first-time image build may take 1–2 min)...',
-  'desktopView.virtual.idle':
-    'The virtual desktop runs in a container and never covers the Fatiao window.',
+  'desktopView.virtual.mode': 'Desktop',
+  'desktopView.virtual.backToBrowser': 'Back',
+  'desktopView.virtual.start': 'Retry desktop',
+  'desktopView.virtual.starting': 'Opening desktop…',
+  'desktopView.virtual.building': 'Preparing desktop (first-time image build may take 1–2 min)...',
   'desktopView.virtual.needDocker':
-    'Docker is not available — switch back to the built-in browser.',
+    'Desktop needs Docker running locally — switch back to the built-in browser.',
   'desktopView.virtual.reason.exited':
     'The virtual desktop container exited. You can start it again.',
   'desktopView.virtual.reason.waitingPort': 'Waiting for the virtual desktop to become ready…',

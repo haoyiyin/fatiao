@@ -272,10 +272,12 @@ export function BotAvatarPresetPicker({
   size?: number
 }): JSX.Element {
   const current = value.trim()
+  // #264 — if value is empty/whitespace, treat DEFAULT_BOT_AVATAR_PRESET as active
+  const effectiveValue = current === '' ? DEFAULT_BOT_AVATAR_PRESET : current
   return (
     <div className="ft-avatar-presets" role="group">
       {BOT_AVATAR_PRESETS.map((preset) => {
-        const active = current === preset.key
+        const active = effectiveValue === preset.key
         return (
           <button
             key={preset.key}
@@ -283,7 +285,7 @@ export function BotAvatarPresetPicker({
             className={`ft-avatar-preset${active ? ' active' : ''}`}
             aria-pressed={active}
             aria-label={preset.key}
-            onClick={() => onSelect(active ? '' : preset.key)}
+            onClick={() => onSelect(preset.key)}
           >
             <BotAvatarPresetGlyph preset={preset} size={size} />
           </button>

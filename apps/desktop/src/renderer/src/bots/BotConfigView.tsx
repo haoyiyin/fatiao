@@ -17,7 +17,7 @@ import { App, Button, Input, Select, Spin, Typography } from 'antd'
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
-import { BotAvatar, BotAvatarPresetPicker } from './BotAvatar'
+import { BotAvatar, BotAvatarPresetPicker, DEFAULT_BOT_AVATAR_PRESET } from './BotAvatar'
 import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
 import {
@@ -93,14 +93,14 @@ export function BotConfigView({
 
   // ── General tab draft ──
   const [name, setName] = useState(bot?.name ?? '')
-  const [avatar, setAvatar] = useState(bot?.avatar ?? '')
+  const [avatar, setAvatar] = useState(bot?.avatar || DEFAULT_BOT_AVATAR_PRESET)
   const [soul, setSoul] = useState(bot?.soul ?? '')
   const [model, setModel] = useState<string | undefined>(modelValueFromOverride(bot?.defaultModel ?? null))
   const [saving, setSaving] = useState(false)
   useEffect(() => {
     const fresh = bots.find((b) => b.id === botId) ?? null
     setName(fresh?.name ?? '')
-    setAvatar(fresh?.avatar ?? '')
+    setAvatar(fresh?.avatar || DEFAULT_BOT_AVATAR_PRESET)
     setSoul(fresh?.soul ?? '')
     setModel(modelValueFromOverride(fresh?.defaultModel ?? null))
     setTab('general')
@@ -116,7 +116,7 @@ export function BotConfigView({
     try {
       const res = await window.api.bots.update(botId, {
         name: trimmed,
-        avatar: avatar.trim() || null,
+        avatar: avatar.trim() || DEFAULT_BOT_AVATAR_PRESET,
         soul: soul || null,
         defaultModel: parseModelValue(model ?? '') ?? null,
       })

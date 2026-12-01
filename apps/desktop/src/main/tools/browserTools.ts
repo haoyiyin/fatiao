@@ -5,9 +5,11 @@ import { tmpdir } from 'os'
 import { randomUUID } from 'crypto'
 import type { Observation, ToolDef } from './types'
 import { assertSafeUrl, assertResolvedIp } from './urlGuard'
-import { resolveSessionCwd } from '../session/store'
+import { resolveSessionCwd, getSessionEntry } from '../session/store'
 import { getCurrentAgentSessionId } from '../agent/runContext'
 import { browserViewHost } from '../browser/browserViewHost'
+import { botIdFromMainChatId } from '../session/paths'
+import { sessionBotIdOf } from '../session/store'
 import { completeNavigateUrl } from '../browser/completeNavigateUrl'
 import { WEBMCP_TOOLS } from './browserWebmcp'
 
@@ -21,6 +23,7 @@ type GuardResult =
   | { ok: false; message: string; fatiaoCode?: string }
 
 async function guardUrl(raw: string): Promise<GuardResult> {
+
   const completed = completeNavigateUrl(raw)
   if (!completed.ok) return { ok: false, message: completed.message }
   const safe = assertSafeUrl(completed.url)
@@ -30,18 +33,44 @@ async function guardUrl(raw: string): Promise<GuardResult> {
   return { ok: true, url: safe.url }
 }
 
+
+
+/**
+ * Resolve the current running bot ID from the active session.
+ * Falls back to 'default' when outside a session or in selfchecks.
+ */
+function getCurrentBotId(): string {
+  try {
+    const sid = getCurrentAgentSessionId()
+    if (sid) {
+      const mainBotId = botIdFromMainChatId(sid)
+      if (mainBotId) return mainBotId
+      // Child session of custom bot: look up via session store
+      const entry = getSessionEntry(sid)
+      const botId = sessionBotIdOf(entry)
+      if (botId && botId !== 'default') return botId
+    }
+  } catch {
+    // Outside a session or selfcheck - fall through to default
+  }
+  return 'default'
+}
+
 // ── View attach / reveal ──
 // Reuse the last-focused tab. Create one (Bing) only when the pool is empty.
 // Always reveal: collapse only hides (detaches) the view; later click/read must reopen preview.
 
 function ensureBrowser(): { tabId: string; created: boolean } {
-  const existing = browserViewHost.getActiveTabId()
+  const botId = getCurrentBotId()
+  const existing = browserViewHost.getActiveTabIdForBot(botId)
   if (existing) {
+    // Focus the bot's tab BEFORE ensuring visibility so subsequent CDP ops target THIS bot
+    browserViewHost.focusTab(existing)
     browserViewHost.ensureTabVisible(existing)
     browserViewHost.reveal(existing)
     return { tabId: existing, created: false }
   }
-  const created = browserViewHost.createTab()
+  const created = browserViewHost.createTab(undefined, { botId })
   if (!created.ok) throw new Error(created.message)
   browserViewHost.reveal(created.tabId)
   return { tabId: created.tabId, created: true }

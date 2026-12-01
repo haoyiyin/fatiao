@@ -292,7 +292,8 @@ type DesktopViewInputEvent =
   | { type: 'key-down'; key: string; code?: string; modifiers?: DesktopViewModifiers }
   | { type: 'key-up'; key: string; code?: string; modifiers?: DesktopViewModifiers }
   | { type: 'key-press'; key: string; code?: string; modifiers?: DesktopViewModifiers }
-  | { type: 'clipboard-paste'; text: string }
+  | { type: 'clipboard-cut' }
+  | { type: 'clipboard-paste'; text?: string }
   | { type: 'clipboard-copy'; text?: string }
 interface DesktopViewModifiers {
   alt?: boolean
@@ -340,9 +341,11 @@ interface Window {
       browserGo: (p: { op: 'back' | 'forward' | 'reload' }) => Promise<IpcResult<DesktopViewState>>
       openBrowser: (p?: { url?: string }) => Promise<IpcResult<DesktopViewState>>
       closeBrowser: () => Promise<IpcResult<DesktopViewState>>
-      containerStatus: (p?: { sessionId?: string }) => Promise<IpcResult<DesktopViewContainerStatus>>
-      containerStart: (p?: { sessionId?: string }) => Promise<IpcResult<DesktopViewContainerStatus>>
-      containerStop: (p?: { sessionId?: string }) => Promise<IpcResult<DesktopViewContainerStatus>>
+      containerStatus: (p?: { sessionId?: string; botId?: string }) => Promise<IpcResult<DesktopViewContainerStatus>>
+      containerStart: (p?: { sessionId?: string; botId?: string }) => Promise<IpcResult<DesktopViewContainerStatus>>
+      containerStop: (p?: { sessionId?: string; botId?: string }) => Promise<IpcResult<DesktopViewContainerStatus>>
+      clipboardRead: () => Promise<IpcResult<string>>
+      clipboardWrite: (text: string) => Promise<IpcResult<void>>
       onState: (cb: (state: DesktopViewState) => void) => (() => void)
       onFrame: (cb: (frame: DesktopViewFrame) => void) => (() => void)
     }
@@ -645,7 +648,7 @@ interface Window {
     searchStatus: () => Promise<unknown>
     // Browser
     browser: {
-      create: (params?: { url?: string }) => Promise<{ ok: boolean; value?: { tabId: string; state: BrowserState }; message?: string; fatiaoCode?: string }>
+      create: (params?: { url?: string; botId?: string }) => Promise<{ ok: boolean; value?: { tabId: string; state: BrowserState }; message?: string; fatiaoCode?: string }>
       close: (params: { tabId: string }) => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
       focus: (params: { tabId: string }) => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
       attach: (params: { tabId: string }) => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>

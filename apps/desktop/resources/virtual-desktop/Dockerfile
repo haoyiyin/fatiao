@@ -49,6 +49,7 @@ RUN apt-get update \
 
 # The image ships its launcher next to the noVNC static files so a `docker cp` or a
 # plain `docker run <image>` needs no bind mount.
+COPY fatiao.html /usr/share/novnc/fatiao.html
 COPY launcher.sh /usr/local/bin/fatiao-virtual-desktop
 RUN chmod 0755 /usr/local/bin/fatiao-virtual-desktop \
  && mkdir -p /root/.vnc /root/Desktop

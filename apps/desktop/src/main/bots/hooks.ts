@@ -76,6 +76,20 @@ export async function deleteBotSessions(botId: string): Promise<string[]> {
       console.error('[bots] session delete failed', botId, sessionId, error)
     }
   }
+  if (botId !== DEFAULT_BOT_ID) {
+    try {
+      const { browserViewHost } = await import('../browser/browserViewHost')
+      await browserViewHost.purgeBotBrowserData(botId)
+    } catch {
+      /* best-effort: plain-node selfchecks or headless runs may not load Electron session */
+    }
+    try {
+      const { purgeBotDesktopData } = await import('../desktopView/ipc')
+      await purgeBotDesktopData(botId)
+    } catch {
+      /* best-effort: Docker / desktopView host may be absent */
+    }
+  }
   deletedFor.set(botId, ids)
   return ids
 }

@@ -137,6 +137,7 @@ function containerHost(): DesktopViewContainerHost {
     status: (sessionId) => manager.status(sessionId),
     start: (sessionId) => manager.start(sessionId),
     stop: (sessionId) => manager.stop(sessionId),
+    removeBotData: (botId) => manager.removeBotData(botId),
   }
 }
 
@@ -214,6 +215,10 @@ export function registerDesktopViewIpc(getWin: () => BrowserWindow | null): void
     host: {
       createTransport: (source: string) => createDesktopViewTransport(hostDeps(), source),
       container: containerHost(),
+      clipboard: {
+        read: () => Promise.resolve(clipboard.readText()),
+        write: (text: string) => clipboard.writeText(text),
+      },
     },
   }
 
@@ -241,6 +246,12 @@ export function registerDesktopViewIpc(getWin: () => BrowserWindow | null): void
       void disposeDesktopView()
     })
   }
+}
+
+
+/** Export for renderer IPC - purge bot desktop data */
+export async function purgeBotDesktopData(botId: string): Promise<void> {
+  await containerHost().removeBotData?.(botId)
 }
 
 /**

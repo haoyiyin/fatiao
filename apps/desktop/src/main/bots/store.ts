@@ -361,7 +361,9 @@ export function createBot(dataRoot: string, input: CreateBotInput): BotRecord {
   const name = cleanText(input?.name, 'name', BOT_NAME_MAX_CHARS)
   const botId = input?.id === undefined ? `bot-${randomUUID()}` : cleanId(input.id)
   if (isReservedBotId(botId)) throw new Error(`bots store: "${botId}" is reserved and cannot be created`)
-  const avatar = cleanOptional(input.avatar, 'avatar', BOT_AVATAR_MAX_CHARS)
+  let avatar = cleanOptional(input.avatar, 'avatar', BOT_AVATAR_MAX_CHARS)
+  // #264 — default missing/blank avatar to DEFAULT_BOT_AVATAR
+  if (avatar === undefined) avatar = DEFAULT_BOT_AVATAR
   const soul = cleanOptional(input.soul, 'soul', BOT_SOUL_MAX_CHARS)
   const defaultModel = cleanModel(input.defaultModel)
 
@@ -371,7 +373,7 @@ export function createBot(dataRoot: string, input: CreateBotInput): BotRecord {
 
   const now = Date.now()
   const record: BotRecord = { id: botId, name, defaultModel, createdAt: now, updatedAt: now }
-  if (avatar !== undefined) record.avatar = avatar
+  record.avatar = avatar
   if (soul !== undefined) record.soul = soul
   writeAll(dataRoot, [...bots, record])
   mkdirSync(botDir(dataRoot, botId), { recursive: true })
@@ -392,7 +394,8 @@ export function updateBot(dataRoot: string, botId: string, patch: UpdateBotInput
   }
   if (patch.avatar !== undefined) {
     const avatar = cleanOptional(patch.avatar, 'avatar', BOT_AVATAR_MAX_CHARS)
-    if (avatar === undefined) delete next.avatar
+    // #264 — if caller passed blank, keep prev.avatar || DEFAULT_BOT_AVATAR
+    if (avatar === undefined) next.avatar = prev.avatar || DEFAULT_BOT_AVATAR
     else next.avatar = avatar
   }
   if (patch.soul !== undefined) {

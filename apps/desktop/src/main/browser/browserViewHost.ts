@@ -29,6 +29,11 @@ import {
   setBroadcast,
   setGetWindow,
   destroyAll,
+  browserPartitionForBot,
+  getTabBotId,
+  getTabIdsForBot,
+  getActiveTabIdForBot,
+  purgeBotBrowserData,
 } from './browserTabPool'
 
 export type { BrowserBounds, BrowserState } from './browserTabPool'
@@ -296,8 +301,8 @@ function destroyTab(tabId: string): { ok: true } {
 }
 
 // Re-export new slice API (wrappers where needed)
-export function createTab(url?: string) {
-  return poolCreateTab(url)
+export function createTab(url?: string, options?: { botId?: string }) {
+  return poolCreateTab(url, options)
 }
 export function focusTab(tabId: string) {
   return poolFocusTab(tabId)
@@ -383,4 +388,13 @@ export const browserViewHost = {
   focusTab,
   getActiveTabId,
   getTabIds,
+  // per-bot isolation helpers
+  browserPartitionForBot,
+  getTabBotId,
+  getTabIdsForBot,
+  getActiveTabIdForBot,
+  purgeBotBrowserData,
 }
+
+// Named export for browserPartitionForBot
+export { browserPartitionForBot }

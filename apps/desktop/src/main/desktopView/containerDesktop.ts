@@ -99,19 +99,20 @@ export interface ContainerDesktopManager {
   start: (sessionId?: string | null) => Promise<ContainerDesktopStatus>
   stop: (sessionId?: string | null) => Promise<ContainerDesktopStatus>
   getViewerUrl: (sessionId?: string | null) => Promise<string | null>
+  removeBotData: (botId: string) => Promise<void>
   /** App quit: stop every container this manager started. Idempotent. */
   dispose: () => Promise<void>
 }
 
 // ── Constants (the contract the image/compose spec must satisfy) ──
 
-export const VIRTUAL_DESKTOP_IMAGE = 'fatiao/virtual-desktop:1'
+export const VIRTUAL_DESKTOP_IMAGE = 'fatiao/virtual-desktop:2'
 /** Inside the container noVNC/websockify listens here. */
 export const VIRTUAL_DESKTOP_PORT = 6080
 /** `docker run --publish` value: loopback IP, EMPTY host port = docker picks a free one. */
 export const VIRTUAL_DESKTOP_PUBLISH = `127.0.0.1::${VIRTUAL_DESKTOP_PORT}`
 /** noVNC static viewer + autoconnect, served by the image on the published port. */
-export const VIRTUAL_DESKTOP_VIEWER_PATH = '/vnc.html?autoconnect=1&resize=scale&reconnect=1'
+export const VIRTUAL_DESKTOP_VIEWER_PATH = '/fatiao.html?autoconnect=1&resize=scale&reconnect=1'
 export const VIRTUAL_DESKTOP_LABEL_ROLE = 'fatiao.role=virtual-desktop'
 export const DEFAULT_CONTAINER_TIMEOUT_MS = 20_000
 /** A cold `docker build` of the image is 1–2 min, so it gets its own, much larger cap. */
@@ -193,8 +194,15 @@ export function containerNameFor(sessionId?: string | null, image = VIRTUAL_DESK
   return `fatiao-vd-${prefix}-${slug.length > 0 ? slug + '-' : ''}${digest}`
 }
 
+/** Volume name for a botId (deterministic, valid Docker volume name). Different bots never collide. */
+export function volumeNameFor(botId?: string | null): string {
+  const seed = botId ?? 'default'
+  const hash = createHash('sha256').update(seed).digest('hex').slice(0, 12)
+  return `fatiao-vd-home-${hash}`
+}
 /** The `docker run` argv for one isolated desktop. Pure: the selfcheck pins it. */
-export function containerStartArgs(name: string, sessionId?: string | null, image = VIRTUAL_DESKTOP_IMAGE): string[] {
+export function containerStartArgs(name: string, scopeId?: string | null, image = VIRTUAL_DESKTOP_IMAGE): string[] {
+  const volName = volumeNameFor(scopeId)
   return [
     'run',
     '-d',
@@ -204,7 +212,12 @@ export function containerStartArgs(name: string, sessionId?: string | null, imag
     '--label',
     VIRTUAL_DESKTOP_LABEL_ROLE,
     '--label',
-    `fatiao.session=${(sessionId ?? 'default').slice(0, 128)}`,
+    `fatiao.bot=${scopeId ?? 'default'}`,
+    '--label',
+    `fatiao.session=${(scopeId ?? 'default').slice(0, 128)}`,
+    // Persistent home directory per bot
+    '-v',
+    `${volName}:/root`,
     // Loopback-only publish with an EMPTY host port: docker assigns a free one.
     '--publish',
     VIRTUAL_DESKTOP_PUBLISH,
@@ -536,7 +549,23 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
     const next = await status(sessionId)
     return next.running ? next.viewerUrl : null
   }
-
+  async function removeBotData(botId: string): Promise<void> {
+    if (botId === 'default') {
+      throw new Error('cannot remove default bot data')
+    }
+    const name = containerNameFor(botId, image)
+    try {
+      await run(['rm', '-f', name])
+    } catch {
+      // best-effort: deletion must never throw
+    }
+    const volName = volumeNameFor(botId)
+    try {
+      await run(['volume', 'rm', '-f', volName])
+    } catch {
+      // best-effort: volume removal must never throw
+    }
+  }
   async function dispose(): Promise<void> {
     const names = [...started]
     started.clear()
@@ -549,5 +578,5 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
     }
   }
 
-  return { status, start, stop, getViewerUrl, dispose }
+  return { status, start, stop, getViewerUrl, removeBotData, dispose }
 }

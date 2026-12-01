@@ -1,5 +1,6 @@
 import { join } from 'path'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'fs'
+import { createHash } from 'crypto'
 
 export interface HistoryEntry {
   url: string
@@ -14,14 +15,36 @@ export interface HistoryData {
 
 const CAP = 200
 
-function historyPath(): string | null {
-  const root = process.env.FATIAO_DATA_ROOT
-  if (!root) return null
-  return join(root, 'browser/history.json')
+/**
+ * Generate collision-free key for bot history file.
+ * Uses SHA256 hash to prevent collisions between similar botIds (e.g., bot-a:1 vs bot-a/1).
+ * Format: slug-{sha256(id).slice(0,8)} where slug is sanitized ID (max 32 chars).
+ */
+function botHistoryKey(botId?: string | null): string {
+  // Normalize: trim whitespace, fallback to 'default'
+  const id = typeof botId === 'string' && botId.trim() ? botId.trim() : 'default'
+  if (id === 'default') {
+    return 'default'
+  }
+  // Create slug from sanitized ID (max 32 chars)
+  const slug = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)
+  // Add SHA256 hash suffix to prevent collisions
+  const hash = createHash('sha256').update(id).digest('hex').slice(0, 8)
+  return `${slug}-${hash}`
 }
 
-function load(): HistoryData {
-  const p = historyPath()
+function historyPath(botId?: string | null): string | null {
+  const root = process.env.FATIAO_DATA_ROOT
+  if (!root) return null
+  const key = botHistoryKey(botId)
+  if (key === 'default') {
+    return join(root, 'browser/history.json')
+  }
+  return join(root, `browser/history-${key}.json`)
+}
+
+function load(botId?: string | null): HistoryData {
+  const p = historyPath(botId)
   if (!p) return { entries: [] }
   try {
     if (!existsSync(p)) return { entries: [] }
@@ -41,9 +64,9 @@ function load(): HistoryData {
   }
 }
 
-function save(data: HistoryData): void {
+function save(data: HistoryData, botId?: string | null): void {
   const root = process.env.FATIAO_DATA_ROOT
-  const p = historyPath()
+  const p = historyPath(botId)
   if (!root || !p) return
   try {
     // mkdir jail: only ever create dataRoot/browser, never cwd or anything else
@@ -54,20 +77,44 @@ function save(data: HistoryData): void {
   }
 }
 
-export function upsert(entry: HistoryEntry): void {
-  const data = load()
+export function upsert(entry: HistoryEntry & { botId?: string }): void {
+  const botId = entry.botId ?? 'default'
+  const data = load(botId)
   data.entries = [entry, ...data.entries.filter((e) => e.url !== entry.url)].slice(0, CAP)
-  save(data)
+  save(data, botId)
 }
 
-export function setLastUrl(url: string): void {
-  const data = load()
+export function setLastUrl(url: string, botId?: string): void {
+  const data = load(botId)
   data.lastUrl = url
-  save(data)
+  save(data, botId)
 }
 
-export function getLastUrl(): string | null {
-  return load().lastUrl ?? null
+export function getLastUrl(botId?: string): string | null {
+  return load(botId).lastUrl ?? null
+}
+
+export function listHistory(limit?: number, botId?: string): HistoryEntry[] {
+  const data = load(botId)
+  const entries = data.entries.slice(0, limit ?? data.entries.length)
+  return entries
+}
+
+export function clearHistory(botId?: string): void {
+  const p = historyPath(botId)
+  if (!p) return
+  try {
+    const key = botHistoryKey(botId)
+    if (key === 'default') {
+      // For 'default', overwrite with empty entries
+      writeFileSync(p, JSON.stringify({ entries: [] }), 'utf8')
+    } else {
+      // For non-default bots, delete the file entirely
+      unlinkSync(p)
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export const browserHistory = {
