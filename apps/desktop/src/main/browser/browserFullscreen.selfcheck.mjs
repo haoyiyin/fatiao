@@ -100,6 +100,22 @@ export const session = {
     return { setPermissionRequestHandler() {}, on() {} }
   },
 }
+// #279: the DEFAULT probe host is a real BrowserWindow(...). This fake records the
+// constructor options plus the two win32-only calls, so createDefaultProbeHost can be
+// driven directly (it is never constructed by the rest of this file — a fake factory is
+// installed instead).
+export class BrowserWindow {
+  constructor(opts) {
+    this.opts = { ...opts }
+    this.calls = []
+    this.contentView = { addChildView() {}, removeChildView() {} }
+    globalThis.__lastProbeWindow = this
+  }
+  isDestroyed() { return false }
+  destroy() {}
+  setIgnoreMouseEvents(v) { this.calls.push(['setIgnoreMouseEvents', v]) }
+  showInactive() { this.calls.push(['showInactive']) }
+}
 // #273: the desktop-view host transport is driven too (the real Desktop View path).
 export const desktopCapturer = { getSources: async () => [] }
 export const screen = { getPrimaryDisplay: () => ({ size: { width: 0, height: 0 }, scaleFactor: 1 }) }
@@ -493,6 +509,68 @@ assert(pool.browserPermissionAllows('notifications') === false, 'permission: not
     /if \(entry\.probe\) return/.test(poolSrc),
     '#273 the post-reload heal never re-attaches a probe to the visible window',
   )
+}
+
+// ── #279: the win32 probe window must keep painting after frame #1 ────────────
+// Real-machine win-x64 A/B: an off-screen window that is NEVER shown services the first
+// `Page.captureScreenshot` and then hangs on every later frame of a static page (15s
+// CDP timeout → debugger lock held → Desktop View disconnect). Animated pages kept
+// working, i.e. it is the "nothing to repaint" state, not CDP itself.
+// Mutation control: drop `opacity: 0` / the `setIgnoreMouseEvents` + `showInactive`
+// pair, or call them on every platform, and the assertions below go red.
+{
+  const withPlatform = (value, fn) => {
+    const desc = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value, configurable: true })
+    try {
+      return fn()
+    } finally {
+      Object.defineProperty(process, 'platform', desc)
+    }
+  }
+
+  const winHost = withPlatform('win32', () => pool.createDefaultProbeHost())
+  assert(winHost !== null, '#279 a win32 probe host is still a real BrowserWindow')
+  assert(winHost.opts.opacity === 0, '#279 win32 probe window is fully transparent (shown, but invisible)')
+  assert(
+    winHost.opts.show === false && winHost.opts.paintWhenInitiallyHidden === true,
+    '#279 ... and is still constructed hidden + painting',
+  )
+  assert(
+    winHost.opts.x === -32000 && winHost.opts.y === -32000 && winHost.opts.width === 1280 && winHost.opts.height === 800,
+    '#279 ... off-screen at the unchanged probe rect',
+  )
+  assert(
+    winHost.opts.frame === false &&
+      winHost.opts.skipTaskbar === true &&
+      winHost.opts.focusable === false &&
+      winHost.opts.hasShadow === false,
+    '#279 ... never focusable, never in the taskbar, no frame, no shadow',
+  )
+  assert(
+    winHost.opts.webPreferences?.backgroundThrottling === false,
+    '#279 ... and still never throttled (capture needs it un-throttled)',
+  )
+  assert(
+    JSON.stringify(winHost.calls) === JSON.stringify([['setIgnoreMouseEvents', true], ['showInactive']]),
+    '#279 win32 shows the probe INACTIVE and mouse-transparent, in that order',
+  )
+
+  for (const platform of ['darwin', 'linux']) {
+    const other = withPlatform(platform, () => pool.createDefaultProbeHost())
+    assert(other !== null, `#279 ${platform} still gets a probe host`)
+    assert(other.opts.opacity === undefined, `#279 ${platform} probe host is 100% unchanged (no opacity)`)
+    assert(other.opts.show === false, `#279 ${platform} probe host is never shown`)
+    assert(other.calls.length === 0, `#279 ${platform} makes no show/ignore-mouse call at all`)
+  }
+
+  // #273 still holds: the win32 change is about HOW the other window is presented.
+  const poolSrc = readFileSync(fileURLToPath(new URL('./browserTabPool.ts', import.meta.url)), 'utf8')
+  const start = poolSrc.indexOf('export function createDefaultProbeHost')
+  const body = poolSrc.slice(start, poolSrc.indexOf('\n}\n', start) + 3)
+  assert(start > 0 && body.length > 200, '#279 createDefaultProbeHost is found in the real source')
+  assert(!/\.contentView/.test(body), '#279 the probe window constructor never touches any contentView')
+  assert(/process\.platform === 'win32'/.test(body), '#279 the extra presentation is guarded by win32 only')
 }
 
 pool.setGetWindow(null)

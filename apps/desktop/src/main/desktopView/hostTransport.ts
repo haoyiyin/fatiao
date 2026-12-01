@@ -216,6 +216,12 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
   /** Last tab the token resolved to — `dispose` must never hand `'active'` to the host. */
   let bound: string | null = tabId === ACTIVE_TAB_TOKEN ? null : tabId
   /**
+   * The viewport the probe is already emulating. Re-issuing the same
+   * `Emulation.setDeviceMetricsOverride` 2×/s makes a static page look busy to the
+   * compositor and costs a CDP round trip under the debugger lock on every frame.
+   */
+  let lastViewport: { tabId: string; width: number; height: number } | null = null
+  /**
    * The tab to drive RIGHT NOW; `null` = nothing live, so every caller fails closed.
    * `browser:active` follows the front tab; a pinned `browser:<id>` stays strict, so a
    * backgrounded tab never receives the panel's input.
@@ -238,7 +244,14 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
         // Same lock as the capture: the viewport must be the panel's size BEFORE the
         // frame is grabbed (a 1x1 probe would otherwise screenshot 1x1). Never a
         // native `setBounds` — that is what covered the window in #269.
-        if (width > 0 && height > 0) await deps.browser.setViewport?.(target, width, height)
+        if (
+          width > 0 &&
+          height > 0 &&
+          (lastViewport?.tabId !== target || lastViewport.width !== width || lastViewport.height !== height)
+        ) {
+          await deps.browser.setViewport?.(target, width, height)
+          lastViewport = { tabId: target, width, height }
+        }
         return await deps.browser.cdpSend('Page.captureScreenshot', {
           format: 'png',
           captureBeyondViewport: false,
@@ -362,6 +375,7 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
     },
     /** #269: leaving the panel must not leave a native view attached to the window. */
     async dispose() {
+      lastViewport = null
       // The tab that actually got the probe, not "whatever is in front" at close time.
       const target = bound ?? liveTabId()
       if (!target) return

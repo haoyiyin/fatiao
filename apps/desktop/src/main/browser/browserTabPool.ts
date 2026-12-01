@@ -55,6 +55,9 @@ export interface ProbeHostWindow {
   }
   isDestroyed: () => boolean
   destroy: () => void
+  /** win32 only: the probe is shown (inactive) so it keeps painting. */
+  setIgnoreMouseEvents?: (ignore: boolean) => void
+  showInactive?: () => void
 }
 
 /** Anything that can hold native child views: the app window or the hidden probe host. */
@@ -106,17 +109,27 @@ export function setProbeHostFactory(fn: (() => ProbeHostWindow | null) | null): 
   probeHostFactory = fn
 }
 
-/** The real hidden window. Never `show()`n, never focused, never over the app window. */
-function createDefaultProbeHost(): ProbeHostWindow | null {
+/**
+ * The real off-screen window. Never focused, never over the app window.
+ *
+ * win32: a window that is NEVER shown stops servicing `Page.captureScreenshot` after
+ * the first frame (real-machine A/B on win-x64: frame #1 fine, any later frame on a
+ * static page hangs until the CDP timeout). So on Windows the probe is additionally
+ * `opacity: 0` and shown ONCE inactive (mouse-transparent) — a different native
+ * window all the same, so #273 still holds.
+ */
+export function createDefaultProbeHost(): ProbeHostWindow | null {
   const ctor = (electronRuntime as { BrowserWindow?: new (opts: Record<string, unknown>) => BrowserWindow })
     .BrowserWindow
   if (typeof ctor !== 'function') return null
+  const win32 = process.platform === 'win32'
   try {
-    return new ctor({
+    const host = new ctor({
       show: false,
       // A hidden window still paints (and still lays out) with this on — which is
       // exactly what `Page.captureScreenshot` needs from the probe.
       paintWhenInitiallyHidden: true,
+      ...(win32 ? { opacity: 0 } : {}),
       x: PROBE_HOST_RECT.x,
       y: PROBE_HOST_RECT.y,
       width: PROBE_HOST_RECT.width,
@@ -127,6 +140,15 @@ function createDefaultProbeHost(): ProbeHostWindow | null {
       hasShadow: false,
       webPreferences: { backgroundThrottling: false, sandbox: true, contextIsolation: true },
     }) as unknown as ProbeHostWindow
+    if (win32) {
+      try {
+        host.setIgnoreMouseEvents?.(true)
+        host.showInactive?.()
+      } catch {
+        // stay hidden: one usable frame beats no probe host at all
+      }
+    }
+    return host
   } catch {
     return null
   }

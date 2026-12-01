@@ -1868,5 +1868,82 @@ check('I13 the address bar follows state.browserUrl', () => {
   })
 }
 
+// ── K) #279: the 2 fps poller must not re-emulate an unchanged viewport ────────
+// `captureFrame` used to call `browser.setViewport(target, w, h)` on EVERY frame, so a
+// static page took a `Emulation.setDeviceMetricsOverride` round trip under the debugger
+// lock 2×/s (real-machine win-x64 A/B: that plus an unshown probe window is what wedged
+// `Page.captureScreenshot`). Only a real change may reach the host.
+{
+  const cdp = []
+  const viewports = []
+  const browserDeps = (over = {}) => ({
+    windowsBackend: () => null,
+    browser: {
+      activeTabId: () => 'tab-1',
+      withDebuggerLock: async (fn) => fn(),
+      cdpSend: async (method) => {
+        cdp.push(method)
+        return method === 'Page.captureScreenshot' ? { data: 'AAAA' } : {}
+      },
+      navigate: async () => undefined,
+      goBack: () => undefined,
+      goForward: () => undefined,
+      reload: () => undefined,
+      setViewport: async (tabId, width, height) => viewports.push({ tabId, width, height }),
+      releaseSurface: async () => undefined,
+      ...over,
+    },
+    clipboard: { read: () => '', write: () => undefined },
+  })
+
+  const transport = createBrowserTransport(browserDeps(), 'tab-1')
+  for (let i = 0; i < 5; i += 1) await transport.captureFrame({ width: 900, height: 600 })
+  check('K1 repeated capture at the SAME viewport emulates it once, but still grabs 5 frames', () => {
+    assert.deepEqual(viewports, [{ tabId: 'tab-1', width: 900, height: 600 }])
+    assert.equal(cdp.filter((m) => m === 'Page.captureScreenshot').length, 5)
+  })
+
+  viewports.length = 0
+  await transport.captureFrame({ width: 901, height: 600 })
+  await transport.captureFrame({ width: 901, height: 601 })
+  check('K2 a changed width or height DOES re-emulate the viewport', () => {
+    assert.deepEqual(viewports, [
+      { tabId: 'tab-1', width: 901, height: 600 },
+      { tabId: 'tab-1', width: 901, height: 601 },
+    ])
+  })
+
+  viewports.length = 0
+  await transport.captureFrame({ width: 0, height: 0 })
+  check('K3 zero-sized capture neither emulates nor poisons the memo', () => {
+    assert.deepEqual(viewports, [])
+  })
+  await transport.captureFrame({ width: 901, height: 601 })
+  check('K3b ... the same viewport as before a zero-sized frame is still a no-op', () => {
+    assert.deepEqual(viewports, [])
+  })
+
+  viewports.length = 0
+  await transport.dispose()
+  await transport.captureFrame({ width: 901, height: 601 })
+  check('K4 dispose() forgets the memo — a reopened panel re-emulates its viewport', () => {
+    assert.deepEqual(viewports, [{ tabId: 'tab-1', width: 901, height: 601 }])
+  })
+
+  // `browser:active` follows the front tab: a tab switch is a real change.
+  let front = 'tab-1'
+  viewports.length = 0
+  const active = createBrowserTransport(browserDeps({ activeTabId: () => front }), 'active')
+  await active.captureFrame({ width: 700, height: 500 })
+  front = 'tab-2'
+  await active.captureFrame({ width: 700, height: 500 })
+  check('K5 a different active tab re-emulates even at identical dimensions', () => {
+    assert.deepEqual(viewports, [
+      { tabId: 'tab-1', width: 700, height: 500 },
+      { tabId: 'tab-2', width: 700, height: 500 },
+    ])
+  })
+}
+
 console.log(`\n${passed} passed, ${failed} failed, ${passed + failed} total`)
 process.exitCode = failed === 0 ? 0 : 1
