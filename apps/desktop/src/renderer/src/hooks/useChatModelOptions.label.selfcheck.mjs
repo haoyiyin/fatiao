@@ -21,7 +21,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const APPS_DESKTOP = resolve(here, '../../../..')
@@ -132,6 +132,125 @@ check('4 negative control — reverted label expression is rejected', () => {
     const m = /label: (stripCustomName\(m\.name\) [^\n]*?),/.exec(reverted)
     assert.ok(m, 'label expression not found (this is the RED rule 2 produces on a revert)')
   }, /label expression not found/)
+})
+
+// ── 5. load coalescing: a mutation event mid-flight is not answered with the ──
+//      stale in-flight list (it started BEFORE the write).
+//
+// `createSharedLoader` is the real module-level coalescer; the test drives it with a
+// controllable fetch, so "event lands while a fetch is running" is deterministic.
+let shared = null
+let sharedErr = null
+try {
+  const mod = await import(pathToFileURL(join(here, 'useChatModelOptions.ts')).href)
+  shared = mod.createSharedLoader
+} catch (e) {
+  sharedErr = e
+}
+
+/** A promise whose resolution the test controls. */
+function gate() {
+  let resolve = () => {}
+  const promise = new Promise((r) => { resolve = r })
+  return { promise, resolve }
+}
+const tick = () => new Promise((r) => setTimeout(r, 0))
+
+/** fetch stub: one gate per call, values handed out in call order. */
+function controlledFetch() {
+  const gates = []
+  const calls = []
+  const fetch = () => {
+    const g = gate()
+    gates.push(g)
+    calls.push(g)
+    return g.promise
+  }
+  return { fetch, gates, calls }
+}
+
+await (async () => {
+  if (sharedErr) {
+    check('5 createSharedLoader is importable from the hook module', () => { throw sharedErr })
+    return
+  }
+
+  // 5a. concurrent initial-mount callers share ONE fetch (no IPC burst).
+  {
+    const { fetch, gates } = controlledFetch()
+    const loadShared = shared(fetch)
+    const a = loadShared()
+    const b = loadShared()
+    check('5a concurrent loads coalesce into one fetch', () => assert.equal(gates.length, 1))
+    gates[0].resolve([{ value: 'm1' }])
+    const [ra, rb] = await Promise.all([a, b])
+    check('5a every coalesced caller gets the same list', () => {
+      assert.deepEqual(ra, [{ value: 'm1' }])
+      assert.deepEqual(rb, [{ value: 'm1' }])
+    })
+  }
+
+  // 5b. THE BUG: event (force) arrives while the pre-mutation fetch is in flight.
+  //     The forced caller must receive the TRAILING fetch's list, not the stale one.
+  {
+    const { fetch, gates } = controlledFetch()
+    const loadShared = shared(fetch)
+    const first = loadShared()
+    const forced = loadShared(true) // custom_models_changed / login_done
+    check('5b forced load while in flight queues a trailing fetch (not a second parallel one)', () =>
+      assert.equal(gates.length, 1))
+    gates[0].resolve([{ value: 'stale' }])
+    await tick()
+    check('5b the trailing fetch starts once the running one settles', () =>
+      assert.equal(gates.length, 2, 'no trailing fetch was started — the event was dropped'))
+    gates[1].resolve([{ value: 'stale' }, { value: 'fresh' }])
+    const [rFirst, rForced] = await Promise.all([first, forced])
+    check('5b the forced caller resolves with the post-mutation list', () => {
+      assert.deepEqual(rFirst, [{ value: 'stale' }])
+      assert.deepEqual(rForced.map((o) => o.value), ['stale', 'fresh'],
+        'forced caller got the pre-mutation list — the new model was dropped')
+    })
+    check('5b exactly one trailing fetch (no stampede)', () => assert.equal(gates.length, 2))
+  }
+
+  // 5c. two events during the same flight share ONE trailing fetch.
+  {
+    const { fetch, gates } = controlledFetch()
+    const loadShared = shared(fetch)
+    const first = loadShared()
+    const f1 = loadShared(true)
+    const f2 = loadShared(true)
+    gates[0].resolve([{ value: 'stale' }])
+    await tick()
+    check('5c a second event joins the trailing fetch instead of starting a third', () =>
+      assert.equal(gates.length, 2))
+    gates[1].resolve([{ value: 'fresh' }])
+    const [r1, r2] = await Promise.all([f1, f2])
+    await first
+    check('5c both forced callers get the fresh list', () => {
+      assert.deepEqual(r1, [{ value: 'fresh' }])
+      assert.deepEqual(r2, [{ value: 'fresh' }])
+    })
+  }
+
+  // 5d. no in flight ⇒ forcing must not fetch twice.
+  {
+    const { fetch, gates } = controlledFetch()
+    const loadShared = shared(fetch)
+    const p = loadShared(true)
+    check('5d idle forced load issues exactly one fetch', () => assert.equal(gates.length, 1))
+    gates[0].resolve([{ value: 'x' }])
+    await p
+  }
+})()
+
+// ── 6. the event path and the exposed reload must actually FORCE ──
+check('6 mutation events + reload() force the load', () => {
+  need()
+  assert.match(src, /t === 'custom_models_changed' \|\| t === 'login_done'\) void load\(true\)/,
+    'the model-auth event handler must call load(true) — load() would coalesce onto the stale fetch')
+  assert.match(src, /const reload = useCallback\(\(\) => load\(true\), \[load\]\)/,
+    'reload() is an explicit refresh: it must force too')
 })
 
 console.log(`\n${pass} passed, ${fail} failed`)

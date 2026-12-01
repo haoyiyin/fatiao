@@ -776,6 +776,198 @@ if (freshBuiltin) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Part 4 — plugin-provider DNS: concurrent, cached, bounded
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// ~12 enabled provider packs each needed a `dns.lookup` before it could register.
+// Run row by row on a slow/blocked resolver that stalled modelAuthListModels /
+// modelAuthStatus / modelAuthListProviders AND every new sandbox worker's first
+// createRunModelRuntime (measured 10.6s, 40s cold). Two halves fixed here:
+//   • modelAuth awaits the rows concurrently (same order, same skips),
+//   • urlGuard bounds each lookup (2500ms) and caches verdicts (60s ok / 5s fail).
+// The lookup is injected (`setDnsLookupForTest`) so the timing is deterministic.
+
+console.log('\n-- plugin-provider DNS fan-out --')
+
+const { setDnsLookupForTest, clearDnsCacheForTest, assertResolvedIp } = await import('../tools/urlGuard.ts')
+
+const FAKE_IP = '93.184.216.34'
+
+/** Fake ModelRuntime: only the members ensureCustomProvidersRegistered touches. */
+function makeFakeRuntime() {
+  const providers = []
+  const registered = new Map()
+  const keys = new Map()
+  return {
+    registered,
+    keys,
+    getProviders: () => providers,
+    registerProvider(id, cfg) {
+      registered.set(id, cfg)
+      const at = providers.findIndex((p) => p.id === id)
+      const entry = { id, name: cfg.name ?? id, baseUrl: cfg.baseUrl, auth: cfg.oauth ? { oauth: cfg.oauth } : {} }
+      if (at >= 0) Object.assign(providers[at], entry)
+      else providers.push(entry)
+    },
+    unregisterProvider(id) {
+      registered.delete(id)
+      const at = providers.findIndex((p) => p.id === id)
+      if (at >= 0) providers.splice(at, 1)
+    },
+    async setRuntimeApiKey(id, key) {
+      keys.set(id, key)
+    },
+    async removeRuntimeApiKey(id) {
+      keys.delete(id)
+    },
+  }
+}
+
+/** Write one provider pack into a data root. */
+function writePack(root, slug, provider) {
+  const dir = join(root, 'agent', 'plugins', slug)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(
+    join(dir, 'plugin.json'),
+    JSON.stringify({ id: slug, name: slug, version: '1.0.0', api: 2, bricks: ['provider'] }),
+  )
+  writeFileSync(join(dir, 'provider.json'), JSON.stringify(provider))
+  return dir
+}
+
+const SLOW_MS = 150
+const HOSTS = Array.from({ length: 12 }, (_, i) => `p${String(i).padStart(2, '0')}.example.test`)
+
+// ── (a) IP literals never touch DNS ──
+{
+  let lookups = 0
+  setDnsLookupForTest(async () => {
+    lookups++
+    return [FAKE_IP]
+  })
+  const v = await assertResolvedIp('127.0.0.1')
+  check('(a) IP literals return ok without a DNS lookup', v.ok === true && lookups === 0, `lookups=${lookups}`)
+}
+
+// ── (b) concurrent lookups for ONE host dedupe into a single query ──
+{
+  let lookups = 0
+  setDnsLookupForTest(async () => {
+    lookups++
+    await new Promise((r) => setTimeout(r, 20))
+    return [FAKE_IP]
+  })
+  const all = await Promise.all([assertResolvedIp('same.test'), assertResolvedIp('same.test'), assertResolvedIp('same.test')])
+  check(
+    '(b) three concurrent lookups of the same host issue one DNS query',
+    lookups === 1 && all.every((v) => v.ok === true),
+    `lookups=${lookups}`,
+  )
+}
+
+// ── (c) a stalled resolver is bounded, never left to the OS DNS timeout ──
+{
+  setDnsLookupForTest(() => new Promise(() => {}))
+  // the bound's timer is unref'd on purpose (never keeps Node alive on quit), so the
+  // test has to hold the loop open itself
+  const keepAlive = setInterval(() => {}, 100)
+  const t0 = Date.now()
+  const v = await assertResolvedIp('stalled.test')
+  const ms = Date.now() - t0
+  clearInterval(keepAlive)
+  check(
+    `(c) a stalled lookup is bounded (${ms}ms, resolver never answers)`,
+    v.ok === false && ms >= 2000 && ms <= 4000,
+    `ok=${v.ok} ms=${ms}`,
+  )
+}
+
+// ── (d) 12 slow provider hosts register CONCURRENTLY (order preserved) ──
+const dnsRoot = mkdtempSync(join(tmpdir(), 'fatiao-models-sync-dns-'))
+scratchDirs.push(dnsRoot)
+setSettingsDataRoot(dnsRoot)
+modelAuth.setModelAuthDataRoot(dnsRoot)
+const dnsSlugs = HOSTS.map((_, i) => `p${String(i).padStart(2, '0')}`)
+for (const [i, host] of HOSTS.entries()) {
+  writePack(dnsRoot, dnsSlugs[i], { baseUrl: `https://${host}/v1`, models: [{ id: 'm' }] })
+}
+{
+  let active = 0
+  let peak = 0
+  const seen = []
+  setDnsLookupForTest(async (host) => {
+    seen.push(host)
+    active++
+    peak = Math.max(peak, active)
+    await new Promise((r) => setTimeout(r, SLOW_MS))
+    active--
+    return [FAKE_IP]
+  })
+  const rt = makeFakeRuntime()
+  const t0 = Date.now()
+  await modelAuth.ensureCustomProvidersRegistered(rt, dnsRoot)
+  const ms = Date.now() - t0
+  const ids = [...rt.registered.keys()].filter((id) => id.startsWith('plugin_'))
+  check(
+    `(d) 12 slow providers resolve in ~one host time (${ms}ms, peak ${peak} concurrent, sequential would be ~${12 * SLOW_MS}ms)`,
+    ms < 900 && peak === 12 && seen.length === 12,
+    `ms=${ms} peak=${peak} lookups=${seen.length}`,
+  )
+  check(
+    '(d) every slow provider still registered, in enabled (index) order',
+    ids.length === 12 && ids.map((id) => id.slice('plugin_'.length)).join(',') === dnsSlugs.join(','),
+    ids.join(','),
+  )
+}
+
+// ── (e) the second registration inside the TTL does ZERO lookups ──
+{
+  let lookups = 0
+  setDnsLookupForTest(async () => {
+    lookups++
+    await new Promise((r) => setTimeout(r, SLOW_MS))
+    return [FAKE_IP]
+  })
+  const warmRt = makeFakeRuntime()
+  await modelAuth.ensureCustomProvidersRegistered(warmRt, dnsRoot)
+  const before = lookups
+  const t0 = Date.now()
+  const rt2 = makeFakeRuntime()
+  await modelAuth.ensureCustomProvidersRegistered(rt2, dnsRoot)
+  const ms = Date.now() - t0
+  check(
+    `(e) re-registration inside the TTL hits the DNS cache (${ms}ms, ${lookups - before} lookups)`,
+    lookups - before === 0 && ms < 300 && [...rt2.registered.keys()].filter((id) => id.startsWith('plugin_')).length === 12,
+    `lookups=${lookups - before} ms=${ms}`,
+  )
+}
+
+// ── (f) one unresolvable host skips itself, siblings still register ──
+{
+  clearDnsCacheForTest()
+  let lookups = 0
+  setDnsLookupForTest(async (host) => {
+    lookups++
+    await new Promise((r) => setTimeout(r, 20))
+    return host === 'p05.example.test' ? [] : [FAKE_IP]
+  })
+  const rt = makeFakeRuntime()
+  await modelAuth.ensureCustomProvidersRegistered(rt, dnsRoot)
+  const ids = [...rt.registered.keys()].filter((id) => id.startsWith('plugin_'))
+  check(
+    '(f) an unresolvable provider is skipped, the other 11 still register',
+    !ids.includes('plugin_p05') && ids.length === 11,
+    ids.join(','),
+  )
+  // the FAIL verdict is cached too (5s) — a retry must not re-query
+  const before = lookups
+  const v = await assertResolvedIp('p05.example.test')
+  check('(f) the failure verdict is cached (no second query inside the fail TTL)', v.ok === false && lookups === before, `lookups=${lookups - before}`)
+}
+
+setDnsLookupForTest(null)
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 for (const d of scratchDirs) {
   try {

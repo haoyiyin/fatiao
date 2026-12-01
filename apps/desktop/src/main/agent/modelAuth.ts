@@ -323,6 +323,7 @@ export async function ensureCustomProvidersRegistered(
     }
   }
   if (!root) return
+  const pluginRoot: string = root
 
   let enabled: Array<{
     slug: string
@@ -338,6 +339,18 @@ export async function ensureCustomProvidersRegistered(
     return
   }
 
+  // Adopt-builtin packs (`provider.providerId`) register NO provider at all: pi's
+  // builtin already exists with its own per-credential baseUrl (GitHub Copilot's
+  // proxy-ep / enterprise hosts), model filtering and token refresh — a
+  // `plugin_<slug>` clone loses all of that (getApiKey returns only a key).
+  // Skipped BEFORE the URL/DNS checks on purpose.
+  const candidates: typeof enabled = []
+  for (const row of enabled) {
+    const { provider } = row
+    if (provider.providerId) continue
+    candidates.push(row)
+  }
+
   type ReadyRow = {
     id: string
     name: string
@@ -347,63 +360,62 @@ export async function ensureCustomProvidersRegistered(
     /** Resolved `provider.oauth` (ExtensionOAuthConfig shape), when declared. */
     oauth?: PluginOAuthConfig
   }
-  const toRegister: ReadyRow[] = []
-  for (const row of enabled) {
-    const { slug, provider, config, options } = row
-    // Adopt-builtin packs (`provider.providerId`) register NO provider at all:
-    // pi's builtin already exists with its own per-credential baseUrl
-    // (GitHub Copilot's proxy-ep / enterprise hosts), model filtering and token
-    // refresh — a `plugin_<slug>` clone loses all of that (getApiKey returns
-    // only a key). Skipped BEFORE the URL/DNS checks on purpose.
-    if (provider.providerId) continue
-    const id = pluginProviderId(slug)
-    if (id.startsWith('custom_')) continue
+  const toRegister = (
+    await Promise.all(
+      candidates.map(async (row): Promise<ReadyRow | null> => {
+        const { slug, provider, config, options } = row
+        const id = pluginProviderId(slug)
+        if (id.startsWith('custom_')) return null
 
-    const urlR = interpolateProviderBaseUrl(provider.baseUrl, config)
-    if (!urlR.ok) continue
-    const urlCheck = assertPluginProviderUrl(urlR.baseUrl)
-    if (!urlCheck.ok) continue
-    const dns = await assertResolvedIp(urlCheck.url.hostname)
-    if (!dns.ok) continue
-    const hdrs = interpolateProviderHeaders(provider.headers, config)
-    if (!hdrs.ok) continue
+        const urlR = interpolateProviderBaseUrl(provider.baseUrl, config)
+        if (!urlR.ok) return null
+        const urlCheck = assertPluginProviderUrl(urlR.baseUrl)
+        if (!urlCheck.ok) return null
+        // Concurrently, not row by row: on a slow/blocked resolver ~12 rows ran this
+        // sequentially and stalled every model-list IPC + each worker's first runtime.
+        const dns = await assertResolvedIp(urlCheck.url.hostname)
+        if (!dns.ok) return null
+        const hdrs = interpolateProviderHeaders(provider.headers, config)
+        if (!hdrs.ok) return null
 
-    const key = resolvePluginModelConfigKey(provider, options)
-    let models = provider.models
-    if (key) {
-      const chatId = resolvePluginChatModel(provider, config, options)
-      if (!chatId) continue
-      models = provider.models.filter((m) => m.id === chatId)
-      if (models.length === 0) continue
-    }
+        const key = resolvePluginModelConfigKey(provider, options)
+        let models = provider.models
+        if (key) {
+          const chatId = resolvePluginChatModel(provider, config, options)
+          if (!chatId) return null
+          models = provider.models.filter((m) => m.id === chatId)
+          if (models.length === 0) return null
+        }
 
-    // OAuth: one log line + skip on a bad reference, never throw at boot.
-    let oauth: PluginOAuthConfig | undefined
-    if (provider.oauth !== undefined) {
-      const resolved = await resolvePluginOAuth(rt, root, slug, provider.oauth)
-      if (!resolved.ok) {
-        console.warn(`[modelAuth] plugin provider ${slug} skipped: ${resolved.message}`)
-        continue
-      }
-      oauth = resolved.oauth
-    }
+        // OAuth: one log line + skip on a bad reference, never throw at boot.
+        let oauth: PluginOAuthConfig | undefined
+        if (provider.oauth !== undefined) {
+          const resolved = await resolvePluginOAuth(rt, pluginRoot, slug, provider.oauth)
+          if (!resolved.ok) {
+            console.warn(`[modelAuth] plugin provider ${slug} skipped: ${resolved.message}`)
+            return null
+          }
+          oauth = resolved.oauth
+        }
 
-    // FatiaoAI account routing: while signed in, the shipped pack's provider is
-    // pointed at the host's loopback account gateway (see fatiaoai/accountGateway.ts).
-    // Signed out (or in a worker whose main process has no gateway), the pack's
-    // own loopback proxy URL stays exactly as before, so local provider auth is
-    // untouched. This is the ONLY provider the account layer re-points.
-    const accountBaseUrl = slug === 'fatiao-ai' ? fatiaoAccountProviderBaseUrl() : undefined
+        // FatiaoAI account routing: while signed in, the shipped pack's provider is
+        // pointed at the host's loopback account gateway (see fatiaoai/accountGateway.ts).
+        // Signed out (or in a worker whose main process has no gateway), the pack's
+        // own loopback proxy URL stays exactly as before, so local provider auth is
+        // untouched. This is the ONLY provider the account layer re-points.
+        const accountBaseUrl = slug === 'fatiao-ai' ? fatiaoAccountProviderBaseUrl() : undefined
 
-    toRegister.push({
-      id,
-      name: row.name,
-      provider: { ...provider, baseUrl: accountBaseUrl ?? urlR.baseUrl, models },
-      headers: hdrs.headers,
-      config,
-      ...(oauth ? { oauth } : {}),
-    })
-  }
+        return {
+          id,
+          name: row.name,
+          provider: { ...provider, baseUrl: accountBaseUrl ?? urlR.baseUrl, models },
+          headers: hdrs.headers,
+          config,
+          ...(oauth ? { oauth } : {}),
+        }
+      }),
+    )
+  ).filter((row): row is ReadyRow => row !== null)
 
   // Stale unregister: drop plugin_* no longer in the ready set (disabled or invalid config).
   const currentIds = new Set(toRegister.map((row) => row.id))

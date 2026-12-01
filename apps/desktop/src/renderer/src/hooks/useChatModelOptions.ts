@@ -45,7 +45,49 @@ export function modelValueFromOverride(o: ModelOverride | null | undefined): str
 
 // Module cache: NewTaskPage remount must NOT flip Select loading=true (antd spinner steals caret).
 let cachedOptions: ChatModelOption[] = []
-let inflight: Promise<ChatModelOption[]> | null = null
+
+/**
+ * Load-coalescing for the module cache above.
+ *
+ * Concurrent callers share ONE fetch (initial mount: ChatComposer + NewTaskPage both
+ * call in, one IPC burst). A FORCED call — a `custom_models_changed` / `login_done`
+ * event or an explicit reload — that lands while a fetch is still in flight gets ONE
+ * trailing fetch queued: the running fetch started BEFORE the mutation, so answering
+ * the event with it would silently drop the new model list. The forced caller's
+ * promise resolves with the trailing (post-mutation) list.
+ */
+export function createSharedLoader(fetch: () => Promise<ChatModelOption[]>) {
+  let inflight: Promise<ChatModelOption[]> | null = null
+  let pendingRefresh = false
+
+  function start(): Promise<ChatModelOption[]> {
+    pendingRefresh = false
+    const p = fetch()
+      .then((opts) => {
+        cachedOptions = opts
+        return opts
+      })
+      .catch(() => cachedOptions)
+    inflight = p
+    return p.then((opts) => {
+      if (inflight === p) inflight = null
+      return opts
+    })
+  }
+
+  return function loadShared(force = false): Promise<ChatModelOption[]> {
+    if (inflight) {
+      if (!force) return inflight
+      pendingRefresh = true
+      // `start()` clears the flag, so a second waiter falls into loadShared(false)
+      // and joins the trailing fetch instead of starting a third one.
+      return inflight.then(() => (pendingRefresh ? start() : loadShared(false)))
+    }
+    return start()
+  }
+}
+
+const loadShared = createSharedLoader(fetchOptions)
 
 /**
  * The composer's persisted choice. It is what the Select renders, so it has to
@@ -167,30 +209,17 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
   return opts
 }
 
-function loadShared(): Promise<ChatModelOption[]> {
-  if (inflight) return inflight
-  inflight = fetchOptions()
-    .then((opts) => {
-      cachedOptions = opts
-      return opts
-    })
-    .catch(() => cachedOptions)
-    .finally(() => {
-      inflight = null
-    })
-  return inflight
-}
-
 export function useChatModelOptions() {
   // Seed from cache so remount never starts with empty + loading spinner.
   const [options, setOptions] = useState<ChatModelOption[]>(() => cachedOptions)
   // Only show loading when we truly have nothing yet (first app paint).
   const [loading, setLoading] = useState(() => cachedOptions.length === 0)
 
-  const load = useCallback(async () => {
+  // `force` = an event/explicit reload, i.e. the cached list is known stale.
+  const load = useCallback(async (force = false) => {
     if (cachedOptions.length === 0) setLoading(true)
     try {
-      const opts = await loadShared()
+      const opts = await loadShared(force)
       setOptions(opts)
     } catch {
       /* ignore — main not ready */
@@ -205,12 +234,13 @@ export function useChatModelOptions() {
         payload && typeof payload === 'object' && 'type' in payload
           ? String((payload as { type?: unknown }).type ?? '')
           : ''
-      if (t === 'custom_models_changed' || t === 'login_done') void load()
+      if (t === 'custom_models_changed' || t === 'login_done') void load(true)
     })
     return () => {
       unsub?.()
     }
   }, [load])
 
-  return { options, loading, reload: load }
+  const reload = useCallback(() => load(true), [load])
+  return { options, loading, reload }
 }

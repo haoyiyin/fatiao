@@ -115,7 +115,20 @@ export function assertSafeUrl(raw: string): { ok: true; url: URL } | { ok: false
 
 // ── DNS-rebind protection: resolve hostname and check resolved IPs ──
 
-function dnsLookup(hostname: string): Promise<string[]> {
+// A blocked resolver keeps a `dns.lookup` pending for the OS DNS timeout (30s+ on
+// Windows). Bounding it here is what keeps modelAuthListModels / modelAuthStatus /
+// every worker's createRunModelRuntime off that cliff.
+const DNS_TIMEOUT_MS = 2500
+// Re-resolving the same ~12 provider hosts on every invalidateModelAuthRuntime() is
+// pure latency. The verdict only says "this host resolves", and private IPs are
+// allowed by product decision, so a short TTL costs no protection.
+const DNS_CACHE_OK_MS = 60_000
+const DNS_CACHE_FAIL_MS = 5_000
+const DNS_CACHE_MAX = 256
+
+type DnsVerdict = { ok: true } | { ok: false; message: string; fatiaoCode: string }
+
+function nodeDnsLookup(hostname: string): Promise<string[]> {
   return new Promise((resolve) => {
     dns.lookup(hostname, { all: true, family: 0 }, (err, addresses) => {
       if (err || !addresses || addresses.length === 0) {
@@ -127,9 +140,45 @@ function dnsLookup(hostname: string): Promise<string[]> {
   })
 }
 
-export async function assertResolvedIp(
-  hostname: string,
-): Promise<{ ok: true } | { ok: false; message: string; fatiaoCode: string }> {
+/** Bound the resolver: a blocked DNS query otherwise hangs for the OS timeout. */
+function withTimeout(p: Promise<string[]>): Promise<string[]> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve([]), DNS_TIMEOUT_MS)
+    timer.unref?.()
+    const done = (ips: string[]): void => {
+      clearTimeout(timer)
+      resolve(ips)
+    }
+    p.then(done, () => done([]))
+  })
+}
+
+let dnsLookup: (hostname: string) => Promise<string[]> = nodeDnsLookup
+const dnsCache = new Map<string, { at: number; verdict: DnsVerdict }>()
+const dnsInflight = new Map<string, Promise<DnsVerdict>>()
+
+/** Test seam: swap the resolver (null = node:dns). Clears cache + inflight. */
+export function setDnsLookupForTest(fn: ((hostname: string) => Promise<string[]>) | null): void {
+  dnsLookup = fn ?? nodeDnsLookup
+  clearDnsCacheForTest()
+}
+
+export function clearDnsCacheForTest(): void {
+  dnsCache.clear()
+  dnsInflight.clear()
+}
+
+async function resolveVerdict(hostname: string): Promise<DnsVerdict> {
+  const ips = await withTimeout(dnsLookup(hostname))
+  if (ips.length === 0) {
+    return { ok: false, message: `DNS resolution failed for: ${hostname}`, fatiaoCode: FatiaoErrorCode.FETCH_NETWORK }
+  }
+
+  // Product decision: global http+private open — resolved private IPs are allowed.
+  return { ok: true }
+}
+
+export async function assertResolvedIp(hostname: string): Promise<DnsVerdict> {
   // Skip DNS for IP literals (already checked in assertSafeUrl)
   const isIpLiteral =
     /^\d+\.\d+\.\d+\.\d+$/.test(hostname) ||
@@ -137,11 +186,28 @@ export async function assertResolvedIp(
 
   if (isIpLiteral) return { ok: true }
 
-  const ips = await dnsLookup(hostname)
-  if (ips.length === 0) {
-    return { ok: false, message: `DNS resolution failed for: ${hostname}`, fatiaoCode: FatiaoErrorCode.FETCH_NETWORK }
+  const hit = dnsCache.get(hostname)
+  if (hit) {
+    const ttl = hit.verdict.ok ? DNS_CACHE_OK_MS : DNS_CACHE_FAIL_MS
+    if (Date.now() - hit.at < ttl) return hit.verdict
+    dnsCache.delete(hostname)
   }
 
-  // Product decision: global http+private open — resolved private IPs are allowed.
-  return { ok: true }
+  // Same host already in flight (12 provider rows, or parallel web.fetch) ⇒ one lookup.
+  const running = dnsInflight.get(hostname)
+  if (running) return running
+
+  const pending = resolveVerdict(hostname)
+  dnsInflight.set(hostname, pending)
+  try {
+    const verdict = await pending
+    dnsCache.set(hostname, { at: Date.now(), verdict })
+    if (dnsCache.size > DNS_CACHE_MAX) {
+      const oldest = dnsCache.keys().next().value
+      if (oldest !== undefined) dnsCache.delete(oldest)
+    }
+    return verdict
+  } finally {
+    dnsInflight.delete(hostname)
+  }
 }
