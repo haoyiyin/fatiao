@@ -22,20 +22,18 @@ log() { printf '[virtual-desktop] %s\n' "$*" >&2; }
 
 # ── TigerVNC server ────────────────────────────────────────────────────────────────
 mkdir -p /root/.vnc
-# Insecure viewer auth is fine: the socket only exists inside this container and the
-# host publishes it on loopback.
-printf 'fatiao\n' | vncpasswd -f > /root/.vnc/passwd
-chmod 600 /root/.vnc/passwd
-
+# #273: `-SecurityTypes None`, never `VncAuth`. The RFB socket only exists inside this
+# container's network namespace and the only way in is the loopback-published noVNC port,
+# so a password bought nothing and cost the user a prompt that noVNC's own `autoconnect`
+# cannot answer (the embedded viewer deadlocked on "Password required").
 log "starting Xvnc on ${DISPLAY_NUM} (${GEOMETRY}x${DEPTH})"
 Xvnc "${DISPLAY_NUM}" \
   -geometry "${GEOMETRY}" \
   -depth "${DEPTH}" \
   -rfbport 5900 \
-  -rfbauth /root/.vnc/passwd \
   -AlwaysShared \
   -localhost yes \
-  -SecurityTypes VncAuth \
+  -SecurityTypes None \
   -nolisten tcp \
   &
 XVNC_PID=$!

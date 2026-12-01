@@ -896,8 +896,14 @@ body,
 .ft-sidebar-collapsed-brand img {
   -webkit-app-region: no-drag;
 }
+/* #271: on macOS the BotRail owns x=0..52px and the traffic lights sit in the top 36px
+   band, so this header clears them VERTICALLY (padding-top, same idea as
+   `.ft-bot-rail { padding-top: 44px }`) and then stays flush-left with the search box
+   below. The old `padding-left: 78px` counted the rail a second time and pushed the
+   logo to x=130px with 78px of dead space (real macOS measurement). */
 html[data-platform="darwin"] .ft-sidebar-brand {
-  padding-left: 78px;
+  padding-top: 40px;
+  padding-left: 16px;
 }
 html[data-platform="darwin"] .ft-sidebar-collapsed-brand {
   height: 36px;
@@ -5546,8 +5552,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 /* The macOS window controls (traffic lights) are painted by the OS on top of the
    app in the 36px title band, and they extend past this 52px column. Same reason
-   `html[data-platform="darwin"] .ft-sidebar-brand` adds `padding-left`: the first
-   bot icon may not sit under them. 36 (title band) + the rail's own 8px. */
+   `html[data-platform="darwin"] .ft-sidebar-brand` clears them with `padding-top`:
+   the first bot icon may not sit under them. 36 (title band) + the rail's own 8px. */
 html[data-platform="darwin"] .ft-bot-rail {
   padding-top: 44px;
 }

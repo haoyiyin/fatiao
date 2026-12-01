@@ -23,12 +23,15 @@
  *     docker runner and this module can never flash a window.
  *
  * ponytail: the image is NOT a packaged payload — `apps/desktop/resources/virtual-desktop/`
- * is the buildable spec and the user builds `fatiao/virtual-desktop:1` once (Dockerfile,
- * compose and launcher are pinned by the selfcheck). Ship a prebuilt image with the
- * installer only if image availability ever becomes the blocker.
+ * (now shipped as `extraResources` → `<resources>/virtual-desktop`) is the buildable spec,
+ * and a missing image is built on demand from it before the first `docker run` (a cold
+ * `docker build` takes 1–2 min, so the panel says so). Ship a prebuilt image with the
+ * installer only if that build ever becomes the blocker.
  */
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 
 // ── Types ──
 
@@ -62,6 +65,18 @@ export interface ContainerDesktopOptions {
   sleep?: (ms: number) => Promise<void>
   /** Port-poll attempts after `docker run` before the status stays `starting`. */
   portAttempts?: number
+  /**
+   * #273: the dir holding `Dockerfile` (the shipped image spec). Set ⇒ a missing image is
+   * built automatically before `docker run`; unset/null ⇒ we only ever run.
+   */
+  buildContextDir?: string | null
+  /** Cap for the auto build (`docker build`, not the ordinary CLI timeout). */
+  buildTimeoutMs?: number
+  /**
+   * Viewer readiness probe (HTTP 2xx). `undefined` ⇒ probe with the real docker runner
+   * only (a fake runner in a test must not touch the network); `null` ⇒ never probe.
+   */
+  probeViewer?: ((url: string) => Promise<boolean>) | null
 }
 
 export interface ContainerDesktopManager {
@@ -84,6 +99,14 @@ export const VIRTUAL_DESKTOP_PUBLISH = `127.0.0.1::${VIRTUAL_DESKTOP_PORT}`
 export const VIRTUAL_DESKTOP_VIEWER_PATH = '/vnc.html?autoconnect=1&resize=scale&reconnect=1'
 export const VIRTUAL_DESKTOP_LABEL_ROLE = 'fatiao.role=virtual-desktop'
 export const DEFAULT_CONTAINER_TIMEOUT_MS = 20_000
+/** A cold `docker build` of the image is 1–2 min, so it gets its own, much larger cap. */
+export const DEFAULT_BUILD_TIMEOUT_MS = 600_000
+/** `status().reason` while the image is being built: the panel shows this verbatim. */
+export const BUILDING_REASON = 'building the Linux desktop image (the first build takes 1–2 min)'
+/** The port appears before noVNC answers; an iframe on a dead port paints a browser error. */
+export const VIEWER_PROBE_ATTEMPTS = 20
+export const VIEWER_PROBE_INTERVAL_MS = 500
+export const VIEWER_PROBE_TIMEOUT_MS = 1_500
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 /** `docker run` refusal worth surfacing verbatim in the panel card. */
@@ -209,6 +232,16 @@ const defaultRunner: ContainerRunner = (args, { timeoutMs }) =>
     })
   })
 
+/** Real readiness probe: a 2xx from the noVNC page means websockify is actually up. */
+async function defaultProbeViewer(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(VIEWER_PROBE_TIMEOUT_MS) })
+    return res.status >= 200 && res.status < 300
+  } catch {
+    return false
+  }
+}
+
 // ── Manager ──
 
 export function createContainerDesktop(options: ContainerDesktopOptions = {}): ContainerDesktopManager {
@@ -217,15 +250,64 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
   const timeoutMs = options.timeoutMs ?? DEFAULT_CONTAINER_TIMEOUT_MS
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const portAttempts = options.portAttempts ?? 10
+  const buildContextDir = options.buildContextDir ?? null
+  const buildTimeoutMs = options.buildTimeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS
+  // Default-on with the real runner, default-off with an injected one (a fake runner in a
+  // selfcheck must never wait on a socket). An explicit value always wins.
+  const probeViewer =
+    options.probeViewer === undefined ? (options.runner ? null : defaultProbeViewer) : options.probeViewer
   /** Containers THIS manager started: quit teardown only stops our own. */
   const started = new Set<string>()
+  /** One build at a time: concurrent starts share it instead of racing two `docker build`s. */
+  let buildInFlight: Promise<ContainerRunnerResult> | null = null
 
-  async function run(args: string[]): Promise<ContainerRunnerResult> {
+  async function run(args: string[], timeoutOverride?: number): Promise<ContainerRunnerResult> {
     try {
-      return await runner(args, { timeoutMs })
+      return await runner(args, { timeoutMs: timeoutOverride ?? timeoutMs })
     } catch (err) {
       return { code: 1, stdout: '', stderr: err instanceof Error ? err.message : String(err) }
     }
+  }
+
+  function buildContext(): string | null {
+    if (!buildContextDir) return null
+    return existsSync(join(buildContextDir, 'Dockerfile')) ? buildContextDir : null
+  }
+
+  /**
+   * #273: the image no longer has to be built by hand — a missing `fatiao/virtual-desktop:1`
+   * is built from the shipped spec before the first `docker run`. Answers `null` when there
+   * was nothing to do (no spec, or the image is already there).
+   */
+  async function ensureImage(): Promise<ContainerRunnerResult | null> {
+    const context = buildContext()
+    if (!context) return null
+    const inspected = await run(['image', 'inspect', '--format', '{{.Id}}', image])
+    if (inspected.code === 0) return null
+    if (!buildInFlight) {
+      buildInFlight = run(['build', '-t', image, context], buildTimeoutMs).then((res) => {
+        buildInFlight = null
+        return res
+      })
+    }
+    return await buildInFlight
+  }
+
+  /** True when the viewer answers (or when probing is off — the URL is then taken on trust). */
+  async function viewerAnswers(url: string): Promise<boolean> {
+    if (!probeViewer) return true
+    for (let attempt = 0; attempt < VIEWER_PROBE_ATTEMPTS; attempt++) {
+      if (await probeViewer(url)) return true
+      if (attempt < VIEWER_PROBE_ATTEMPTS - 1) await sleep(VIEWER_PROBE_INTERVAL_MS)
+    }
+    return false
+  }
+
+  /** Only a live viewer is `running`: mounting the iframe early shows a browser error page. */
+  async function settled(url: string | null, reason?: string): Promise<{ url: string | null; reason?: string }> {
+    if (!url) return { url: null, reason }
+    if (await viewerAnswers(url)) return { url }
+    return { url: null, reason: 'the viewer is not answering yet' }
   }
 
   async function dockerAvailable(): Promise<{ ok: boolean; reason?: string }> {
@@ -265,6 +347,17 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
 
   async function status(sessionId?: string | null): Promise<ContainerDesktopStatus> {
     const name = containerNameFor(sessionId, image)
+    if (buildInFlight) {
+      return {
+        state: 'starting',
+        dockerAvailable: true,
+        running: false,
+        containerName: name,
+        viewerUrl: null,
+        image,
+        reason: BUILDING_REASON,
+      }
+    }
     const docker = await dockerAvailable()
     if (!docker.ok) return unavailableStatus(docker.reason ?? 'Docker is not available', image)
     const state = await containerState(name)
@@ -308,7 +401,8 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
 
     const current = await containerState(name)
     if (current === 'running') {
-      const viewer = await viewerUrl(name)
+      const raw = await viewerUrl(name)
+      const viewer = await settled(raw.url, raw.reason)
       return {
         state: viewer.url ? 'running' : 'starting',
         dockerAvailable: true,
@@ -321,6 +415,19 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
     }
     // A stopped leftover (--rm containers usually disappear; a crashed one may not).
     if (current === 'exited') await run(['rm', '-f', name])
+
+    const built = await ensureImage()
+    if (built && built.code !== 0) {
+      return {
+        state: 'error',
+        dockerAvailable: true,
+        running: false,
+        containerName: name,
+        viewerUrl: null,
+        image,
+        reason: firstLine(built.stderr) || 'docker build failed',
+      }
+    }
 
     const created = await run(containerStartArgs(name, sessionId, image))
     if (created.code !== 0) {
@@ -344,6 +451,7 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
       if (last.url) break
       if (attempt < portAttempts - 1) await sleep(150)
     }
+    last = await settled(last.url, last.reason)
     return {
       state: last.url ? 'running' : 'starting',
       dockerAvailable: true,

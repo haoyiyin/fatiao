@@ -179,6 +179,12 @@ const LINUX_COPY = {
   start: { zh: '启动 Linux 桌面', en: 'Start Linux desktop' },
   stop: { zh: '停止 Linux 桌面', en: 'Stop Linux desktop' },
   starting: { zh: '正在启动…', en: 'Starting…' },
+  // #273: a missing image is now built on demand (`docker build`), which is 1–2 min on a
+  // cold machine — say so instead of an unexplained spinner.
+  building: {
+    zh: '正在准备 Linux 桌面（首次构建镜像约 1–2 分钟）…',
+    en: 'Preparing Linux desktop (first-time image build may take 1–2 min)...',
+  },
   idle: {
     zh: 'Linux 桌面跑在容器里，不会盖住发条窗口。',
     en: 'The Linux desktop runs in a container and never covers the Fatiao window.',
@@ -511,6 +517,7 @@ export default function DesktopViewPanel({
           <div className="ft-desktop-view-empty ft-desktop-view-linux-card" style={cardStyle}>
             <MonitorOutlined style={{ fontSize: 22 }} />
             <span>{container?.dockerAvailable ? linuxCopy('idle', zh) : linuxCopy('needDocker', zh)}</span>
+            {containerBusy ? <span style={emptyDetailStyle}>{linuxCopy('building', zh)}</span> : null}
             {container?.reason ? <span style={emptyDetailStyle}>{container.reason}</span> : null}
             <div style={{ display: 'flex', gap: 8 }}>
               {container?.dockerAvailable ? (

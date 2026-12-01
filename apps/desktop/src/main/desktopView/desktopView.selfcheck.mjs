@@ -953,6 +953,199 @@ const callsOf = (runner, verb) => runner.calls.filter((c) => c[0] === verb)
   })
 }
 
+// The shipped image spec, read from THIS test file's location (the F section's `root` is
+// declared further down and is out of reach here).
+const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
+
+{
+  // #273: the image is no longer something the user builds by hand. A missing image +
+  // a shipped Dockerfile ⇒ one `docker build` BEFORE `docker run`, never a pull attempt
+  // that fails with "Unable to find image locally" on the first click.
+  let imageExists = false
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    image: () => (imageExists ? { stdout: 'sha256:abc\n' } : { code: 1, stderr: 'Error: No such image: fatiao/virtual-desktop:1' }),
+    build: () => {
+      imageExists = true
+      return { stdout: 'Successfully built abc\n' }
+    },
+    inspect: { code: 1, stderr: 'No such container' },
+    run: { stdout: 'x' },
+    port: { stdout: '127.0.0.1:49153\n' },
+  })
+  const vd = createContainerDesktop({
+    runner,
+    sleep: noSleep,
+    portAttempts: 2,
+    buildContextDir: vdSpecDir,
+  })
+  const st = await vd.start('build-me')
+  check('H19 a missing image is built from the shipped spec before docker run', () => {
+    const builds = callsOf(runner, 'build')
+    assert.equal(builds.length, 1, `expected exactly one docker build, got ${builds.length}`)
+    assert.deepEqual(builds[0], [
+      'build',
+      '-t',
+      'fatiao/virtual-desktop:1',
+      vdSpecDir,
+    ])
+    const order = runner.calls.map((c) => c[0])
+    assert.ok(
+      order.indexOf('build') < order.indexOf('run'),
+      'the build must finish before docker run (that is the bug this pins)',
+    )
+    assert.equal(st.state, 'running', 'the desktop still comes up on the same call')
+    assert.equal(st.viewerUrl, 'http://127.0.0.1:49153/vnc.html?autoconnect=1&resize=scale&reconnect=1')
+  })
+
+  // A second start reuses the now-present image: never a rebuild per click.
+  await vd.start('build-me')
+  check('H19b an existing image is never rebuilt', () => {
+    assert.equal(callsOf(runner, 'build').length, 1)
+    assert.equal(callsOf(runner, 'image').length, 2, 'one inspect per start, no build')
+  })
+}
+
+{
+  // Two chats started at once share ONE build (in-flight promise), not two racing
+  // `docker build`s that fight over the same tag.
+  let imageExists = false
+  let release = () => undefined
+  const gate = new Promise((r) => {
+    release = r
+  })
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    image: () => (imageExists ? { stdout: 'sha256:abc\n' } : { code: 1, stderr: 'No such image' }),
+    inspect: { code: 1, stderr: 'No such container' },
+    run: { stdout: 'x' },
+    port: { stdout: '127.0.0.1:49153\n' },
+  })
+  const slowRunner = async (args, opts) => {
+    if (args[0] === 'build') {
+      runner.calls.push(args)
+      await gate
+      imageExists = true
+      return { code: 0, stdout: 'ok', stderr: '' }
+    }
+    return runner(args, opts)
+  }
+  const vd = createContainerDesktop({
+    runner: slowRunner,
+    sleep: noSleep,
+    portAttempts: 2,
+    buildContextDir: vdSpecDir,
+  })
+  const both = Promise.all([vd.start('race-a'), vd.start('race-b')])
+  await tick(5)
+  const buildsWhileBuilding = callsOf(runner, 'build').length
+  const during = await vd.status('race-a')
+  release()
+  await both
+  const buildsAfter = callsOf(runner, 'build').length
+  check('H19c concurrent starts share one in-flight build and report `starting`', () => {
+    assert.equal(buildsWhileBuilding, 1, 'a second build was started')
+    assert.equal(during.state, 'starting')
+    assert.equal(during.running, false)
+    assert.match(during.reason, /building/i, 'the build must be named, not an anonymous spinner')
+    assert.equal(buildsAfter, 1, 'the shared build ran twice')
+  })
+}
+
+{
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    image: { code: 1, stderr: 'No such image' },
+    build: { code: 1, stderr: 'ERROR: failed to solve: pull access denied for fatiao/virtual-desktop\nmore' },
+  })
+  const vd = createContainerDesktop({
+    runner,
+    sleep: noSleep,
+    buildContextDir: vdSpecDir,
+  })
+  const st = await vd.start('bad-build')
+  check('H19d a failed build is an error state with the daemon\'s first line', () => {
+    assert.equal(st.state, 'error')
+    assert.equal(st.viewerUrl, null)
+    assert.match(st.reason, /pull access denied/)
+    assert.equal(callsOf(runner, 'run').length, 0, 'a failed build never reaches docker run')
+  })
+}
+
+{
+  // No spec on disk (or no Dockerfile in it) ⇒ no build, exactly the old behaviour.
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { code: 1, stderr: 'No such container' },
+    run: { stdout: 'x' },
+    port: { stdout: '127.0.0.1:49153\n' },
+  })
+  const noSpec = createContainerDesktop({ runner, sleep: noSleep, portAttempts: 2 })
+  const noDockerfile = createContainerDesktop({
+    runner,
+    sleep: noSleep,
+    portAttempts: 2,
+    buildContextDir: join(vdSpecDir, 'nope'),
+  })
+  await noSpec.start('specless-a')
+  await noDockerfile.start('specless-b')
+  check('H19e without a build context there is no build and no image inspect', () => {
+    assert.equal(callsOf(runner, 'build').length, 0)
+    assert.equal(callsOf(runner, 'image').length, 0)
+  })
+}
+
+{
+  // Launch the viewer only once noVNC/websockify actually answers: an iframe mounted on
+  // the bare published port paints "connection refused" in front of the user.
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { code: 1, stderr: 'No such container' },
+    run: { stdout: 'x' },
+    port: { stdout: '127.0.0.1:49153\n' },
+  })
+  const answers = [false, false, true]
+  const probed = []
+  const vd = createContainerDesktop({
+    runner,
+    sleep: noSleep,
+    portAttempts: 2,
+    probeViewer: async (url) => {
+      probed.push(url)
+      return answers.shift() ?? false
+    },
+  })
+  const st = await vd.start('probe-me')
+  check('H20 the viewer is only `running` once it answers HTTP 2xx', () => {
+    assert.equal(probed.length, 3, 'the probe retried until the viewer answered')
+    assert.equal(probed[0], 'http://127.0.0.1:49153/vnc.html?autoconnect=1&resize=scale&reconnect=1')
+    assert.equal(st.state, 'running')
+    assert.equal(st.running, true)
+  })
+}
+
+{
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { code: 1, stderr: 'No such container' },
+    run: { stdout: 'x' },
+    port: { stdout: '127.0.0.1:49153\n' },
+  })
+  const vd = createContainerDesktop({
+    runner,
+    sleep: noSleep,
+    portAttempts: 2,
+    probeViewer: async () => false,
+  })
+  const st = await vd.start('dead-viewer')
+  check('H20b a viewer that never answers stays `starting`, never a dead iframe', () => {
+    assert.equal(st.state, 'starting')
+    assert.equal(st.running, false)
+    assert.equal(st.viewerUrl, null)
+    assert.match(st.reason, /not answering/)
+  })
+}
+
 {
   // IPC envelope: the channels answer a STATUS (never a throw), with or without Docker.
   const runner = mkRunner({})
@@ -1134,9 +1327,42 @@ check('F18b the image installs what the launcher needs', () => {
   assert.equal(/#!/.test(launcher.slice(0, 2)), true, 'launcher.sh starts with a shebang')
 })
 
+// #273 real-device bug: the container came up but the embedded viewer sat on TigerVNC's
+// "Password required" dialog forever. noVNC's `autoconnect` cannot answer a prompt, so
+// `VncAuth` in front of a loopback-only, single-use container bought nothing.
+check('F18c the launcher serves a passwordless, loopback-only desktop', () => {
+  assert.match(launcher, /-SecurityTypes None/)
+  assert.equal(/-SecurityTypes VncAuth/.test(launcher), false, 'VncAuth deadlocks the embedded viewer')
+  assert.equal(/vncpasswd/.test(launcher), false, 'no password file is set up any more')
+  assert.equal(/-rfbauth/.test(launcher), false, 'Xvnc must not be pointed at a password file')
+  assert.match(launcher, /-localhost yes/, 'the RFB port stays unreachable from outside the container')
+  assert.match(launcher, /-nolisten tcp/)
+})
+
+// #273: the auto-build reads the spec from <resources>/virtual-desktop, so the spec has to
+// ride in extraResources — otherwise a packaged app can never build the image.
+check('F18d both packagers ship the image spec as extraResources', () => {
+  for (const file of ['electron-builder.yml', 'electron-builder.arm64.yml']) {
+    const text = readFileSync(join(root, file), 'utf8')
+    assert.match(
+      text,
+      /- from: resources\/virtual-desktop\n\s+to: virtual-desktop/,
+      `${file} does not ship resources/virtual-desktop`,
+    )
+  }
+})
+
 // The bug this pins: the first launcher revision started the four Xfce processes in
 // the FOREGROUND, so the script never reached chromium/terminal/websockify and the
 // container had no viewer at all. Every long-lived child must be backgrounded.
+// #273: a first run has no image yet, so Start triggers a 1–2 min `docker build`. The card
+// says so instead of showing an unexplained spinner.
+check('F20 the Linux card names the first-run image build while it is busy', () => {
+  assert.match(panelSrc, /首次构建镜像约 1–2 分钟/)
+  assert.match(panelSrc, /first-time image build may take 1–2 min/)
+  assert.match(panelSrc, /containerBusy \? <span style=\{emptyDetailStyle\}>\{linuxCopy\('building', zh\)\}/)
+})
+
 check('F19 no long-lived desktop process runs in the foreground', () => {
   const lines = launcher
     .split('\n')

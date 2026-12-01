@@ -70,6 +70,11 @@ extraResources:
   # 首次 --linux dir 打包实测：这个目录确实没进包（只有平台 payload 进了），故补上。
   - from: resources/office/bin
     to: office/bin
+  # #273：容器化 Linux 桌面的镜像spec（Dockerfile / compose / launcher.sh）。宿主侧
+  # desktopView/ipc.ts 只读 <resources>/virtual-desktop，镜像缺失时据此自动 `docker build`；
+  # 不打进包就只能用户自己去 repo 里找。
+  - from: resources/virtual-desktop
+    to: virtual-desktop
   - from: resources/skills
     to: skills
     # __pycache__/*.pyc 是 Python 导入兄弟模块时在源码旁生成的字节码缓存（fatiao-slides 的

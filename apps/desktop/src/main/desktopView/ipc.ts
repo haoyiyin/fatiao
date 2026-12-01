@@ -7,6 +7,8 @@
  * face (same split as `session/ingest.ts` vs `sessionIpc.ts`).
  */
 import { BrowserWindow, app, clipboard, ipcMain } from 'electron'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { activePackBackends } from '../plugins/hostBridge'
 import { isTrustedSender } from '../ipcSender'
 import { browserViewHost } from '../browser/browserViewHost'
@@ -109,8 +111,27 @@ async function createHostInputBackend(): Promise<WindowsInputBackend | null> {
  */
 let containerDesktop: ContainerDesktopManager | null = null
 
+/**
+ * The shipped image spec (`extraResources` → `<resources>/virtual-desktop`). Packaged
+ * builds read `process.resourcesPath`; a dev/unpacked run finds the repo copy from this
+ * module's own `out/main` directory. The Dockerfile check is what makes a missing payload
+ * a plain "no auto-build" instead of a `docker build` of the wrong directory.
+ */
+export function resolveVirtualDesktopSpecDir(candidates?: string[]): string | null {
+  const list = candidates ?? [
+    process.resourcesPath ? join(process.resourcesPath, 'virtual-desktop') : '',
+    join(__dirname, '..', '..', 'resources', 'virtual-desktop'),
+  ]
+  for (const dir of list) {
+    if (dir.length > 0 && existsSync(join(dir, 'Dockerfile'))) return dir
+  }
+  return null
+}
+
 function containerHost(): DesktopViewContainerHost {
-  if (!containerDesktop) containerDesktop = createContainerDesktop()
+  if (!containerDesktop) {
+    containerDesktop = createContainerDesktop({ buildContextDir: resolveVirtualDesktopSpecDir() })
+  }
   const manager = containerDesktop
   return {
     status: (sessionId) => manager.status(sessionId),

@@ -298,8 +298,16 @@ check('#271 the header block is left-aligned, not spaced apart', () => {
   const rule = sidebarCss.replace(/\/\*[\s\S]*?\*\//g, '').match(/\.ft-sidebar-brand\s*\{([^}]*)\}/)
   assert.ok(rule, 'missing `.ft-sidebar-brand` rule')
   assert.match(rule[1], /justify-content:\s*flex-start;/)
-  // …and the darwin traffic-light clearance survives the realignment.
-  assert.match(sidebarCss, /html\[data-platform="darwin"\] \.ft-sidebar-brand\s*\{[^}]*padding-left:\s*78px;/)
+  // …and the darwin traffic-light clearance survives the realignment. #271: it is
+  // VERTICAL now — the BotRail already owns x=0..52px, so a `padding-left` counted the
+  // rail twice and pushed the logo to x=130px (real macOS measurement).
+  const darwin = sidebarCss.match(/html\[data-platform="darwin"\] \.ft-sidebar-brand\s*\{([^}]*)\}/)
+  assert.ok(darwin, 'missing the darwin `.ft-sidebar-brand` override')
+  assert.match(darwin[1], /padding-top:\s*40px;/)
+  assert.match(darwin[1], /padding-left:\s*16px;/, 'flush-left with the search box below')
+  // Comments stripped: the rule's own comment quotes the old value it explains.
+  const live = sidebarCss.replace(/\/\*[\s\S]*?\*\//g, '')
+  assert.equal(/padding-left:\s*78px/.test(live), false, 'the 78px dead band is back')
 })
 
 // ── (e) i18n key ──────────────────────────────────────────────────────────
