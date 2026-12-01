@@ -294,6 +294,13 @@ export function registerDesktopViewHandlers(
     const ctrl = controllerFor(getBridge)
     ctrl.setTransport(transport)
     lastSource = 'browser:active'
+    // #254: attach alone leaves `status:'disconnected'` (no capture, no frame timer), so
+    // the panel answered `observing` never. Connect first — `navigate` needs a live view.
+    try {
+      await ctrl.connect()
+    } catch (err) {
+      return toErr(err)
+    }
     if (parsed.url) await ctrl.navigate('go', parsed.url)
     return ok(ctrl.getState())
   })

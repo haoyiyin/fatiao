@@ -1535,5 +1535,338 @@ check('G9 the toolbar wraps instead of clipping in a narrow panel', () => {
   assert.match(style, /flexWrap: 'wrap'/, 'toolbar must wrap')
 })
 
+// ── I) #254 regressions: stuck mouse button, double keystroke, clipboard wipe, ──
+// address bar, openBrowser. All five were silent: wrong input still "works" for the
+// first click, and an empty clipboard only shows up when the user pastes elsewhere.
+{
+  const cdp = []
+  const writes = []
+  let selection = ''
+  const browserDeps = (over = {}) => ({
+    windowsBackend: () => null,
+    browser: {
+      activeTabId: () => 'tab-1',
+      withDebuggerLock: async (fn) => fn(),
+      cdpSend: async (method, params) => {
+        cdp.push({ method, params })
+        if (method === 'Runtime.evaluate') return { result: { value: selection } }
+        return {}
+      },
+      navigate: async () => undefined,
+      goBack: () => undefined,
+      goForward: () => undefined,
+      reload: () => undefined,
+      ...over,
+    },
+    clipboard: { read: () => '', write: (t) => writes.push(t) },
+  })
+  const mouseTypes = () => cdp.filter((c) => c.method === 'Input.dispatchMouseEvent').map((c) => c.params.type)
+  const transport = createBrowserTransport(browserDeps(), 'tab-1')
+
+  cdp.length = 0
+  const bare = await transport.sendInput({ type: 'click', x: 7, y: 8, button: 'left' })
+  check('I1 a standalone browser click is PRESS + RELEASE (button never stuck down)', () => {
+    assert.equal(bare, true)
+    assert.deepEqual(mouseTypes(), ['mousePressed', 'mouseReleased'])
+    const [press, release] = cdp.map((c) => c.params)
+    assert.equal(press.buttons, 1, 'press sets the left mask')
+    assert.equal(release.buttons, 0, 'release clears it — a stale mask is the stuck button')
+    assert.deepEqual([release.x, release.y, release.button], [7, 8, 'left'])
+    assert.equal(release.clickCount, 1)
+  })
+
+  cdp.length = 0
+  const down = await transport.sendInput({ type: 'mouse-down', x: 3, y: 4, button: 'left' })
+  const up = await transport.sendInput({ type: 'mouse-up', x: 3, y: 4, button: 'left' })
+  const dup = await transport.sendInput({ type: 'click', x: 3, y: 4, button: 'left' })
+  check('I2 the panel down/up+click sequence emits ONE press/release pair', () => {
+    assert.deepEqual([down, up, dup], [true, true, true], 'the synthetic click is swallowed as success')
+    assert.deepEqual(mouseTypes(), ['mousePressed', 'mouseReleased'])
+  })
+
+  cdp.length = 0
+  await transport.sendInput({ type: 'mouse-down', x: 1, y: 1, button: 'left' })
+  await transport.sendInput({ type: 'mouse-up', x: 1, y: 1, button: 'left' })
+  await transport.sendInput({ type: 'click', x: 1, y: 1, button: 'right' })
+  check('I3 only the button that was released is deduped', () => {
+    assert.deepEqual(mouseTypes(), ['mousePressed', 'mouseReleased', 'mousePressed', 'mouseReleased'])
+    assert.equal(cdp[3].params.button, 'right')
+  })
+
+  cdp.length = 0
+  await transport.sendInput({ type: 'mouse-down', x: 2, y: 2, button: 'left' })
+  await transport.sendInput({ type: 'mouse-up', x: 2, y: 2, button: 'left' })
+  const realNow = Date.now
+  Date.now = () => realNow() + 5000
+  try {
+    await transport.sendInput({ type: 'click', x: 2, y: 2, button: 'left' })
+  } finally {
+    Date.now = realNow
+  }
+  check('I4 the dedup window is bounded — a click 5s later is a real click', () => {
+    assert.equal(mouseTypes().length, 4)
+  })
+
+  cdp.length = 0
+  const idle = createBrowserTransport(browserDeps({ activeTabId: () => 'tab-2' }), 'tab-1')
+  const refused = [
+    await idle.sendInput({ type: 'click', x: 1, y: 1, button: 'left' }),
+    await idle.sendInput({ type: 'mouse-down', x: 1, y: 1, button: 'left' }),
+    await idle.sendInput({ type: 'clipboard-copy' }),
+  ]
+  check('I5 a background tab still refuses input (and copies nothing)', () => {
+    assert.deepEqual(refused, [false, false, false])
+    assert.deepEqual(cdp, [])
+    assert.deepEqual(writes, [])
+  })
+
+  writes.length = 0
+  cdp.length = 0
+  const withText = await transport.sendInput({ type: 'clipboard-copy', text: 'explicit' })
+  check('I6 clipboard-copy WITH text writes it and never reads the page', () => {
+    assert.equal(withText, true)
+    assert.deepEqual(writes, ['explicit'])
+    assert.deepEqual(cdp, [])
+  })
+
+  writes.length = 0
+  cdp.length = 0
+  selection = 'selected in the tab'
+  const fromSel = await transport.sendInput({ type: 'clipboard-copy' })
+  check('I7 clipboard-copy without text copies the TAB selection', () => {
+    assert.equal(fromSel, true)
+    assert.deepEqual(cdp.map((c) => c.method), ['Runtime.evaluate'])
+    assert.equal(cdp[0].params.returnByValue, true)
+    assert.match(String(cdp[0].params.expression), /getSelection/)
+    assert.deepEqual(writes, ['selected in the tab'])
+  })
+
+  writes.length = 0
+  selection = ''
+  const nothing = await transport.sendInput({ type: 'clipboard-copy' })
+  check('I8 an empty selection NEVER wipes the user OS clipboard', () => {
+    assert.equal(nothing, true)
+    assert.deepEqual(writes, [])
+  })
+
+  writes.length = 0
+  selection = '   '
+  await transport.sendInput({ type: 'clipboard-copy' })
+  check('I9 the guard is EMPTY, not blank — a whitespace selection still copies', () => {
+    assert.deepEqual(writes, ['   '])
+  })
+}
+
+{
+  const calls = []
+  const desktop = createDesktopTransport({
+    windowsBackend: async () => ({ call: async (tool, args) => calls.push({ tool, args }) }),
+    browser: {
+      activeTabId: () => null,
+      withDebuggerLock: async (fn) => fn(),
+      cdpSend: async () => ({}),
+      navigate: async () => undefined,
+      goBack: () => undefined,
+      goForward: () => undefined,
+      reload: () => undefined,
+    },
+    clipboard: { read: () => '', write: () => undefined },
+  })
+
+  calls.length = 0
+  const kd = await desktop.sendInput({ type: 'key-down', key: 'a', code: 'KeyA' })
+  const ku = await desktop.sendInput({ type: 'key-up', key: 'a', code: 'KeyA' })
+  check('I10 the panel key-down+key-up sequence types the key ONCE', () => {
+    assert.deepEqual([kd, ku], [true, true], 'key-up is a no-op, not a failure')
+    assert.deepEqual(calls, [{ tool: 'key.press', args: { key: 'a', modifiers: [] } }])
+  })
+
+  calls.length = 0
+  await desktop.sendInput({ type: 'key-press', key: 'Enter', modifiers: { shift: true } })
+  check('I11 key-press still presses once, with its modifiers', () => {
+    assert.deepEqual(calls, [{ tool: 'key.press', args: { key: 'Enter', modifiers: ['shift'] } }])
+  })
+}
+
+// The panel must keep sending a text-less clipboard-copy: with text it would overwrite
+// the OS clipboard with our own buffer instead of copying the tab's selection.
+check('I12 the panel copies the tab selection, not a buffer of its own', () => {
+  assert.match(panelSrc, /sendInput\(\{ type: 'clipboard-copy' \}\)/)
+  assert.equal(/type: 'clipboard-copy',\s*text:/.test(panelSrc), false, 'the panel must not send text')
+})
+
+// #254: the address bar read `''` forever — navigation never reached the input.
+check('I13 the address bar follows state.browserUrl', () => {
+  assert.match(panelSrc, /if \(state\.browserUrl === undefined \|\| addressFocused\.current\) return/, 'sync must be skipped while typing')
+  assert.match(panelSrc, /setUrl\(state\.browserUrl\)/)
+  assert.match(panelSrc, /\}, \[state\.browserUrl\]\)/)
+  assert.match(panelSrc, /onFocus=\{\(\) => \{\s*addressFocused\.current = true/, 'focus must be tracked')
+  assert.match(panelSrc, /onBlur=\{\(\) => \{\s*addressFocused\.current = false/)
+})
+
+{
+  const created = []
+  const bridge = {
+    send: () => undefined,
+    closeSessions: () => ({ closed: [] }),
+    isOpen: () => true,
+    host: {
+      createTransport: (source) => {
+        const transport = fakeTransport({ source })
+        created.push(transport)
+        return transport
+      },
+    },
+  }
+  const handlers = new Map()
+  registerDesktopViewHandlers({ handle: (channel, fn) => handlers.set(channel, fn) }, () => bridge)
+  const invoke = (channel, payload) => handlers.get(channel)(null, payload)
+  const C = DESKTOP_VIEW_CHANNELS
+
+  const opened = await invoke(C.openBrowser, { url: 'https://example.com/a' })
+  check('I14 openBrowser CONNECTS, so the browser surface is live (was: disconnected)', () => {
+    assert.equal(opened.ok, true)
+    assert.equal(opened.value.status, 'observing')
+    assert.equal(opened.value.controlOwner, 'agent')
+    assert.equal(opened.value.browserUrl, 'https://example.com/a')
+    assert.equal(created.length, 1)
+    assert.equal(created[0].captures, 1, 'one frame captured — the connect handshake ran')
+    assert.deepEqual(created[0].navigations, [{ url: 'https://example.com/a', op: 'go' }])
+  })
+
+  const plain = await invoke(C.openBrowser, {})
+  check('I15 openBrowser without a url still goes live and navigates nowhere', () => {
+    assert.equal(plain.ok, true)
+    assert.equal(plain.value.status, 'observing')
+    assert.equal(plain.value.browserUrl, undefined)
+    assert.equal(created[1].navigations.length, 0)
+    assert.equal(created[0].disposals, 1, 'the previous adapter is released, not leaked')
+  })
+
+  const closed = await invoke(C.closeBrowser, {})
+  check('I16 closeBrowser still tears the browser surface down', () => {
+    assert.equal(closed.ok, true)
+    assert.equal(closed.value.status, 'disconnected')
+  })
+
+  await disposeDesktopView()
+}
+
+// ── J) #275: `browser:active` FOLLOWS the front tab; it is not a tab id ────────
+// The panel opens with `source:'browser:active'` (openBrowser). Taken literally, the
+// token compared against `activeTabId()` always lost — input, history and reload went
+// `false` forever, and `setViewport`/`releaseSurface` were handed the string 'active'.
+{
+  const cdp = []
+  const calls = []
+  const deps = (over = {}) => ({
+    windowsBackend: () => null,
+    browser: {
+      activeTabId: () => 'tab-live',
+      withDebuggerLock: async (fn) => fn(),
+      cdpSend: async (method) => {
+        cdp.push(method)
+        return method === 'Page.captureScreenshot' ? { data: 'AAAA' } : {}
+      },
+      navigate: async (url) => calls.push({ op: 'go', url }),
+      goBack: () => calls.push({ op: 'back' }),
+      goForward: () => calls.push({ op: 'forward' }),
+      reload: () => calls.push({ op: 'reload' }),
+      setViewport: async (tabId, width, height) => calls.push({ op: 'setViewport', tabId, width, height }),
+      releaseSurface: async (tabId) => calls.push({ op: 'releaseSurface', tabId }),
+      ...over,
+    },
+    clipboard: { read: () => '', write: () => undefined },
+  })
+
+  const active = createBrowserTransport(deps(), 'active')
+
+  cdp.length = 0
+  const typed = await active.sendInput({ type: 'key-press', key: 'a' })
+  check('J1 "browser:active" input reaches the tab that is actually in front', () => {
+    assert.equal(typed, true, 'the token was compared against itself and always lost')
+    assert.deepEqual(cdp, ['Input.dispatchKeyEvent', 'Input.dispatchKeyEvent'])
+  })
+
+  calls.length = 0
+  const frame = await active.captureFrame({ width: 800, height: 500 })
+  check('J2 "browser:active" capture sizes the RESOLVED tab, never the literal token', () => {
+    assert.equal(frame?.dataUrl, 'data:image/png;base64,AAAA')
+    assert.deepEqual(calls, [{ op: 'setViewport', tabId: 'tab-live', width: 800, height: 500 }])
+  })
+
+  calls.length = 0
+  const hist = [
+    await active.navigate('', 'back'),
+    await active.navigate('', 'forward'),
+    await active.navigate('', 'reload'),
+  ]
+  check('J3 "browser:active" history/reload act on the front tab', () => {
+    assert.deepEqual(hist, [true, true, true], 'back/forward/reload used to answer false')
+    assert.deepEqual(calls.map((c) => c.op), ['back', 'forward', 'reload'])
+  })
+
+  calls.length = 0
+  await active.dispose()
+  check('J4 "browser:active" releases the resolved tab, never the literal token', () => {
+    assert.deepEqual(calls, [{ op: 'releaseSurface', tabId: 'tab-live' }])
+  })
+}
+
+{
+  const cdp = []
+  let front = null
+  const deps = {
+    windowsBackend: () => null,
+    browser: {
+      activeTabId: () => front,
+      withDebuggerLock: async (fn) => fn(),
+      cdpSend: async (method) => {
+        cdp.push(method)
+        return {}
+      },
+      navigate: async () => undefined,
+      goBack: () => undefined,
+      goForward: () => undefined,
+      reload: async () => undefined,
+      setViewport: async () => {
+        cdp.push('setViewport')
+      },
+      releaseSurface: async () => {
+        cdp.push('releaseSurface')
+      },
+    },
+    clipboard: { read: () => '', write: () => undefined },
+  }
+  const transport = createBrowserTransport(deps, 'active')
+
+  const refused = [
+    await transport.sendInput({ type: 'key-press', key: 'a' }),
+    await transport.navigate('', 'back'),
+    await transport.navigate('', 'reload'),
+  ]
+  const noFrame = await transport.captureFrame({ width: 100, height: 100 })
+  await transport.dispose()
+  check('J5 no active tab ⇒ "browser:active" fails closed (no input, no nav, no frame)', () => {
+    assert.deepEqual(refused, [false, false, false])
+    assert.equal(noFrame, null)
+    assert.deepEqual(cdp, [], 'nothing may reach the host with a null or literal tab id')
+  })
+
+  front = 'tab-live'
+  const pinned = createBrowserTransport(deps, 'tab-pinned')
+  const background = [
+    await pinned.sendInput({ type: 'key-press', key: 'a' }),
+    await pinned.navigate('', 'back'),
+    await pinned.navigate('', 'reload'),
+  ]
+  const pinnedFrame = await pinned.captureFrame({ width: 100, height: 100 })
+  check('J6 a pinned browser:<id> is still strict against a background tab', () => {
+    assert.deepEqual(background, [false, false, false])
+    assert.equal(pinnedFrame, null)
+    assert.deepEqual(cdp, [])
+  })
+}
+
 console.log(`\n${passed} passed, ${failed} failed, ${passed + failed} total`)
 process.exitCode = failed === 0 ? 0 : 1

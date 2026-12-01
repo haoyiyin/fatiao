@@ -52,6 +52,9 @@ const MOUSE_CLICK_TOOL = { left: 'mouse.leftClick', middle: 'mouse.middleClick',
 const MOUSE_DOWN_TOOL = { left: 'mouse.leftDown', right: 'mouse.rightDown' } as const
 const MOUSE_UP_TOOL = { left: 'mouse.leftUp', right: 'mouse.rightUp' } as const
 
+/** `browser:active` = whatever tab the agent has in front; `openBrowser` uses it. */
+export const ACTIVE_TAB_TOKEN = 'active'
+
 /** Browser tab id from `browser:<id>`; `null` = the desktop adapter. */
 export function parseDesktopViewSource(source: string): { kind: 'desktop' } | { kind: 'browser'; tabId: string } {
   if (source.startsWith('browser:')) return { kind: 'browser', tabId: source.slice('browser:'.length) }
@@ -180,8 +183,11 @@ export function createDesktopTransport(deps: DesktopViewHostDeps): DesktopViewTr
           await backend.call('key.press', { key: 'c', modifiers: ['ctrl'] })
           return true
         }
-        case 'key-down':
         case 'key-up':
+          // The pack only exposes an atomic `key.press`; the panel sends down AND up, so
+          // replaying it here would type every keystroke twice. The press already happened.
+          return true
+        case 'key-down':
         case 'key-press':
           await backend.call('key.press', { key: event.key, modifiers: modifierNames(event.modifiers) })
           return true
@@ -204,17 +210,35 @@ function modifierNames(m?: { alt?: boolean; ctrl?: boolean; meta?: boolean; shif
 
 /** The browser adapter: screenshot + synthetic input over the agent's own tab. */
 export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string): DesktopViewTransport {
+  /** Same panel sequence as the desktop adapter: down, up, then a duplicate click. */
+  let pressed: 'left' | 'middle' | 'right' | null = null
+  let released: { button: 'left' | 'middle' | 'right'; at: number } | null = null
+  /** Last tab the token resolved to — `dispose` must never hand `'active'` to the host. */
+  let bound: string | null = tabId === ACTIVE_TAB_TOKEN ? null : tabId
+  /**
+   * The tab to drive RIGHT NOW; `null` = nothing live, so every caller fails closed.
+   * `browser:active` follows the front tab; a pinned `browser:<id>` stays strict, so a
+   * backgrounded tab never receives the panel's input.
+   */
+  const liveTabId = (): string | null => {
+    const active = deps.browser.activeTabId()
+    const target = tabId === ACTIVE_TAB_TOKEN ? active : active === tabId ? tabId : null
+    if (target) bound = target
+    return target
+  }
   return {
     source: `browser:${tabId}`,
     surface() {
       return null
     },
     async captureFrame({ width, height }) {
+      const target = liveTabId()
+      if (!target) return null
       const res = (await deps.browser.withDebuggerLock(async () => {
         // Same lock as the capture: the viewport must be the panel's size BEFORE the
         // frame is grabbed (a 1x1 probe would otherwise screenshot 1x1). Never a
         // native `setBounds` — that is what covered the window in #269.
-        if (width > 0 && height > 0) await deps.browser.setViewport?.(tabId, width, height)
+        if (width > 0 && height > 0) await deps.browser.setViewport?.(target, width, height)
         return await deps.browser.cdpSend('Page.captureScreenshot', {
           format: 'png',
           captureBeyondViewport: false,
@@ -231,32 +255,67 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
     async sendInput(event) {
       switch (event.type) {
         case 'mouse-move':
-        case 'mouse-down':
-        case 'mouse-up':
-        case 'click':
         case 'wheel':
           // Only the ACTIVE tab owns a CDP session; a background tab is status-only.
-          if (deps.browser.activeTabId() !== tabId) return false
+          if (!liveTabId()) return false
           await deps.browser.withDebuggerLock(async () => {
             await deps.browser.cdpSend('Input.dispatchMouseEvent', cdpMouseEvent(event))
           })
           return true
+        case 'mouse-down': {
+          if (!liveTabId()) return false
+          pressed = event.button ?? 'left'
+          await deps.browser.withDebuggerLock(async () => {
+            await deps.browser.cdpSend('Input.dispatchMouseEvent', cdpMouseEvent(event))
+          })
+          return true
+        }
+        case 'mouse-up': {
+          if (!liveTabId()) return false
+          const button = event.button ?? 'left'
+          // Mark the release BEFORE the CDP round trip: the panel fires the following
+          // click without waiting, and it must see this synchronously.
+          released = pressed === button ? { button, at: Date.now() } : null
+          pressed = null
+          await deps.browser.withDebuggerLock(async () => {
+            await deps.browser.cdpSend('Input.dispatchMouseEvent', cdpMouseEvent(event))
+          })
+          return true
+        }
+        case 'click': {
+          if (!liveTabId()) return false
+          const button = event.button ?? 'left'
+          if (released && released.button === button && Date.now() - released.at < 1000) {
+            released = null
+            return true
+          }
+          // #254: a bare click must be a PRESS + RELEASE. Dispatching only
+          // `mousePressed` left the left button stuck down in the tab forever.
+          await deps.browser.withDebuggerLock(async () => {
+            await deps.browser.cdpSend('Input.dispatchMouseEvent', cdpMouseEvent(event))
+            await deps.browser.cdpSend(
+              'Input.dispatchMouseEvent',
+              cdpMouseEvent({ type: 'mouse-up', x: event.x, y: event.y, button: event.button }),
+            )
+          })
+          return true
+        }
         case 'key-down':
         case 'key-up':
-          if (deps.browser.activeTabId() !== tabId) return false
+          if (!liveTabId()) return false
           await deps.browser.withDebuggerLock(async () => {
             await deps.browser.cdpSend('Input.dispatchKeyEvent', cdpKeyEvent(event.type === 'key-down' ? 'keyDown' : 'keyUp', event))
           })
           return true
         case 'key-press':
-          if (deps.browser.activeTabId() !== tabId) return false
+          if (!liveTabId()) return false
           await deps.browser.withDebuggerLock(async () => {
             await deps.browser.cdpSend('Input.dispatchKeyEvent', cdpKeyEvent('keyDown', event))
             await deps.browser.cdpSend('Input.dispatchKeyEvent', cdpKeyEvent('keyUp', event))
           })
           return true
         case 'clipboard-paste': {
-          if (deps.browser.activeTabId() !== tabId) return false
+          if (!liveTabId()) return false
           const params = JSON.stringify(event.text)
           await deps.browser.withDebuggerLock(async () => {
             await deps.browser.cdpSend('Runtime.evaluate', {
@@ -265,9 +324,24 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
           })
           return true
         }
-        case 'clipboard-copy':
-          deps.clipboard.write(event.text ?? '')
+        case 'clipboard-copy': {
+          if (event.text !== undefined) {
+            deps.clipboard.write(event.text)
+            return true
+          }
+          // The panel sends no text: the selection lives INSIDE the tab. Read it there,
+          // and never overwrite the user's clipboard with an empty string.
+          if (!liveTabId()) return false
+          const res = (await deps.browser.withDebuggerLock(async () =>
+            await deps.browser.cdpSend('Runtime.evaluate', {
+              expression: 'String(window.getSelection?.() ?? "")',
+              returnByValue: true,
+            }),
+          )) as { result?: { value?: unknown } } | null
+          const selected = typeof res?.result?.value === 'string' ? res.result.value : ''
+          if (selected.length > 0) deps.clipboard.write(selected)
           return true
+        }
         default:
           return false
       }
@@ -276,8 +350,7 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
       const b = deps.browser
       if (op === 'back' || op === 'forward' || op === 'reload') {
         // Focus the tab we are driving: history/reload primitives act on the ACTIVE tab.
-        const active = b.activeTabId()
-        if (active !== tabId) return false
+        if (!liveTabId()) return false
         if (op === 'back') b.goBack()
         else if (op === 'forward') b.goForward()
         else b.reload()
@@ -289,8 +362,11 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
     },
     /** #269: leaving the panel must not leave a native view attached to the window. */
     async dispose() {
+      // The tab that actually got the probe, not "whatever is in front" at close time.
+      const target = bound ?? liveTabId()
+      if (!target) return
       try {
-        await deps.browser.releaseSurface?.(tabId)
+        await deps.browser.releaseSurface?.(target)
       } catch {
         // window already tearing down — nothing to release
       }

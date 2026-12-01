@@ -219,6 +219,15 @@ export default function DesktopViewPanel({
   const [containerBusy, setContainerBusy] = useState(false)
   const imgRef = useRef<HTMLImageElement | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
+  /** The address bar mirrors the live URL, but never while the user is typing in it. */
+  const addressFocused = useRef(false)
+
+  // #254: `state.browserUrl` changes on navigation, reconnect and initial connect; the
+  // bar used to stay empty forever because nothing copied it across.
+  useEffect(() => {
+    if (state.browserUrl === undefined || addressFocused.current) return
+    setUrl(state.browserUrl)
+  }, [state.browserUrl])
 
   const live = state.status === 'observing' || state.status === 'takeover'
   const inControl = state.status === 'takeover' && state.controlOwner === 'user'
@@ -417,6 +426,12 @@ export default function DesktopViewPanel({
             style={addressStyle}
             value={url}
             onChange={(e) => setUrl(e.target.value)}
+            onFocus={() => {
+              addressFocused.current = true
+            }}
+            onBlur={() => {
+              addressFocused.current = false
+            }}
             onKeyDown={(e) => {
               if (e.key !== 'Enter') return
               e.preventDefault()
