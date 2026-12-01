@@ -40,8 +40,12 @@ export function setEncryptedStoreWriteHookForTest(fn: (() => void) | null): void
 }
 
 /** Per-file read cache, invalidated by stat (mtime + size + inode). */
-type CacheEntry = { stamp: string; file: CredentialsFile }
-const cache = new Map<string, CacheEntry>()
+type FileCacheEntry = { stamp: string; file: CredentialsFile }
+const fileCache = new Map<string, FileCacheEntry>()
+
+/** Per-file decrypted-credential cache, keyed by (path, blob). Stores Credential objects with deep-ish clones. */
+type PlainMap = Map<string, Credential>
+const plainCache = new Map<string, PlainMap>()
 
 function stampOf(path: string): string {
   try {
@@ -54,7 +58,8 @@ function stampOf(path: string): string {
 
 /** Drop the in-process cache (tests that rewrite the file by hand). */
 export function invalidateEncryptedStoreCache(): void {
-  cache.clear()
+  fileCache.clear()
+  plainCache.clear()
 }
 
 function emptyFile(): CredentialsFile {
@@ -78,11 +83,11 @@ function normalizeItems(raw: unknown): Record<string, StoredEntry> {
 export function readCredentialsFile(root: string): CredentialsFile {
   const path = credentialsPath(root)
   const stamp = stampOf(path)
-  const hit = cache.get(path)
+  const hit = fileCache.get(path)
   if (hit && hit.stamp === stamp) return hit.file
   if (stamp === 'missing') {
     const file = emptyFile()
-    cache.set(path, { stamp, file })
+    fileCache.set(path, { stamp, file })
     return file
   }
   let file = emptyFile()
@@ -95,7 +100,7 @@ export function readCredentialsFile(root: string): CredentialsFile {
     // likely to be recoverable by a later login than by us destroying bytes.
     file = emptyFile()
   }
-  cache.set(path, { stamp, file })
+  fileCache.set(path, { stamp, file })
   return file
 }
 
@@ -121,7 +126,8 @@ function writeCredentialsFile(root: string, file: CredentialsFile): void {
     }
     throw err
   } finally {
-    cache.delete(path)
+    fileCache.delete(path)
+    plainCache.delete(path)
   }
 }
 
@@ -146,6 +152,16 @@ export function listStoredEntries(root: string): Array<{ providerId: string; typ
 export function readCredentialSync(root: string, providerId: string): Credential | undefined {
   const entry = readStoredEntry(root, providerId)
   if (!entry) return undefined
+  const path = credentialsPath(root)
+  const plainMap = plainCache.get(path)
+  if (plainMap?.has(entry.blob)) {
+    // Return a fresh clone so callers can't mutate cached data.
+    const cached = plainMap.get(entry.blob)!
+    return {
+      ...cached,
+      ...(cached.env ? { env: { ...cached.env } } : {}),
+    }
+  }
   const json = decryptString(entry.blob)
   if (json === undefined) {
     if (!isPlaintextFallbackBlob(entry.blob)) {
@@ -160,9 +176,17 @@ export function readCredentialSync(root: string, providerId: string): Credential
   try {
     const parsed = JSON.parse(json) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
-    const cred = parsed as { type?: unknown }
+    const cred = parsed as { type?: unknown; env?: unknown }
     if (cred.type !== 'api_key' && cred.type !== 'oauth') return undefined
-    return parsed as Credential
+    // Store raw parsed object; clone on every read.
+    const pm = plainCache.get(path) ?? new Map()
+    pm.set(entry.blob, cred)
+    plainCache.set(path, pm)
+    // Return a fresh clone so callers can't mutate cached data.
+    return {
+      ...cred,
+      ...(cred.env ? { env: { ...cred.env } } : {}),
+    } as Credential
   } catch {
     return undefined
   }

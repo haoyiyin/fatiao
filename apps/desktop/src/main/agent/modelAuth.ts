@@ -289,6 +289,23 @@ function readStoredKey(root: string, providerId: string): string | undefined {
   }
 }
 
+/**
+ * True when the runtime holds an in-memory (non-persistent) key for `id`.
+ * `removeRuntimeApiKey()` awaits a full `refresh()` — an availability cycle —
+ * even when there is nothing to remove, so the ~12 unconfigured `config-key`
+ * packs used to pay one serialized refresh each on every register (win-x64:
+ * 2,500ms in a worker, 6,000ms in main). Minimal fake runtimes may omit the
+ * method; those keep the old behaviour (attempt the removal).
+ */
+function runtimeHasApiKey(rt: ModelRuntime, id: string): boolean {
+  if (typeof rt.getProviderAuthStatus !== 'function') return true
+  try {
+    return rt.getProviderAuthStatus(id).source === 'runtime'
+  } catch {
+    return true
+  }
+}
+
 /** Register custom_* and plugin_* providers with the runtime. */
 export async function ensureCustomProvidersRegistered(
   runtime?: ModelRuntime,
@@ -423,11 +440,16 @@ export async function ensureCustomProvidersRegistered(
     for (const p of rt.getProviders()) {
       if (!p.id.startsWith('plugin_')) continue
       if (currentIds.has(p.id)) continue
+      // Read the flag BEFORE unregistering: the removal itself must still happen
+      // for a stale provider that does hold a key, and must not happen otherwise.
+      const heldKey = runtimeHasApiKey(rt, p.id)
       rt.unregisterProvider(p.id)
-      try {
-        await rt.removeRuntimeApiKey(p.id)
-      } catch {
-        /* ignore */
+      if (heldKey) {
+        try {
+          await rt.removeRuntimeApiKey(p.id)
+        } catch {
+          /* ignore */
+        }
       }
       try {
         if (getMainSettings().llmProvider === p.id) {
@@ -473,7 +495,7 @@ export async function ensureCustomProvidersRegistered(
       const val = key ? row.config[key] : undefined
       if (typeof val === 'string' && val.length > 0) {
         await rt.setRuntimeApiKey(row.id, val)
-      } else {
+      } else if (runtimeHasApiKey(rt, row.id)) {
         try {
           await rt.removeRuntimeApiKey(row.id)
         } catch {

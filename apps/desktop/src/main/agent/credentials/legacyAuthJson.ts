@@ -24,7 +24,7 @@
  * Synchronous, tolerant, never throws: a corrupt/missing auth.json is "no legacy
  * entry".
  */
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'fs'
 import { authPath } from '../agentPaths'
 import type { Credential } from '@earendil-works/pi-ai'
 
@@ -38,19 +38,50 @@ export function isSecretReference(key: unknown): boolean {
   return key.startsWith('$') || key.startsWith('!')
 }
 
-/** Read auth.json; undefined for missing/corrupt/non-object. Never throws. */
-export function readLegacyAuthJson(root: string): Record<string, unknown> | undefined {
+/** Per-file read cache, invalidated by stat (mtime + size + inode). */
+type CacheEntry = { stamp: string; data: Record<string, unknown> | undefined }
+const cache = new Map<string, CacheEntry>()
+
+function stampOf(path: string): string {
   try {
-    const path = authPath(root)
-    if (!existsSync(path)) return undefined
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
-    return parsed as Record<string, unknown>
+    const st = statSync(path)
+    return `${st.mtimeMs}:${st.size}:${st.ino}`
   } catch {
-    return undefined
+    return 'missing'
   }
 }
 
+/** Drop the in-process cache (tests that rewrite the file by hand). */
+export function invalidateLegacyAuthJsonCache(): void {
+  cache.clear()
+}
+
+/** Read auth.json; undefined for missing/corrupt/non-object. Never throws. */
+export function readLegacyAuthJson(root: string): Record<string, unknown> | undefined {
+  const path = authPath(root)
+  const stamp = stampOf(path)
+  const hit = cache.get(path)
+  if (hit && hit.stamp === stamp) return hit.data
+  
+  // Mirror the original behavior exactly: existsSync check inside try, parse with fallback.
+  let data: Record<string, unknown> | undefined = undefined
+  try {
+    if (!existsSync(path)) {
+      cache.set(path, { stamp, data: undefined })
+      return undefined
+    }
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      cache.set(path, { stamp, data: undefined })
+      return undefined
+    }
+    data = parsed as Record<string, unknown>
+  } catch {
+    data = undefined
+  }
+  cache.set(path, { stamp, data })
+  return data
+}
 /**
  * The legacy credential for one provider, but ONLY when it is a non-secret
  * reference (see the header). A literal key, a `key: null` stub, or anything
@@ -103,6 +134,12 @@ export function removeLegacyReference(root: string, providerId: string): void {
     const tmp = `${path}.tmp-${process.pid}-${Date.now()}`
     writeFileSync(tmp, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 })
     renameSync(tmp, path)
+    // Invalidate the stat-stamp cache on success so the next read sees the new file.
+    try {
+      cache.delete(path)
+    } catch {
+      /* best-effort */
+    }
   } catch {
     /* best-effort: the enc-side delete already happened */
   }

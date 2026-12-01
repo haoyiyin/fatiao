@@ -22,12 +22,16 @@ const CONTROL_CHARS = /[\r\n\0]/
 
 const CONFIG_KEY_SLUG = /[a-z0-9]+(?:-[a-z0-9]+)*/
 
+function configPlaceholderPattern(): RegExp {
+  return new RegExp(`\\{\\{config\\.(${CONFIG_KEY_SLUG.source})\\}\\}`, 'g')
+}
+
 function interpolateConfigValue(
   template: string,
   config: Record<string, string | number | boolean>,
 ): string {
   return template.replace(
-    new RegExp(`\\{\\{config\\.(${CONFIG_KEY_SLUG.source})\\}\\}`, 'g'),
+    configPlaceholderPattern(),
     (_m, key: string) => String(config[key] ?? ''),
   )
 }
@@ -74,6 +78,14 @@ export function interpolateProviderBaseUrl(
   baseUrl: string,
   config: Record<string, string | number | boolean>,
 ): { ok: true; baseUrl: string } | { ok: false; message: string } {
+  // A blank substitution produced `https:///compatible-mode/v1`, and WHATWG URL
+  // parses that as hostname `compatible-mode` — one DNS/NetBIOS stall per boot and
+  // per worker for a host the pack never named. Refuse the URL instead.
+  for (const [, key] of baseUrl.matchAll(configPlaceholderPattern())) {
+    if (String(config[key] ?? '').trim().length === 0) {
+      return { ok: false, message: 'Missing required config value in provider.baseUrl' }
+    }
+  }
   const value = interpolateConfigValue(baseUrl, config)
   if (value.includes('{{')) {
     return { ok: false, message: 'Unrecognized template in provider.baseUrl' }

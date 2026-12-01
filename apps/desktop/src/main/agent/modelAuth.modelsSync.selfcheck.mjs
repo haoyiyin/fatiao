@@ -798,9 +798,11 @@ function makeFakeRuntime() {
   const providers = []
   const registered = new Map()
   const keys = new Map()
+  const removals = []
   return {
     registered,
     keys,
+    removals,
     getProviders: () => providers,
     registerProvider(id, cfg) {
       registered.set(id, cfg)
@@ -818,6 +820,7 @@ function makeFakeRuntime() {
       keys.set(id, key)
     },
     async removeRuntimeApiKey(id) {
+      removals.push(id)
       keys.delete(id)
     },
   }
@@ -963,6 +966,93 @@ for (const [i, host] of HOSTS.entries()) {
   const before = lookups
   const v = await assertResolvedIp('p05.example.test')
   check('(f) the failure verdict is cached (no second query inside the fail TTL)', v.ok === false && lookups === before, `lookups=${lookups - before}`)
+}
+
+// ── (g) an unconfigured config-key pack pays NO runtime-key removal ──────
+// `removeRuntimeApiKey()` awaits a full availability refresh, and ~12 unconfigured
+// `auth: "config-key"` packs called it on every register: ~24 serialized refresh
+// cycles on each cold boot (win-x64: 2,500ms in a worker, 6,000ms in main). The
+// removal must still happen for a pack that DOES hold a runtime key.
+{
+  setDnsLookupForTest(async () => [FAKE_IP])
+  const ckRoot = mkdtempSync(join(tmpdir(), 'fatiao-models-sync-configkey-'))
+  scratchDirs.push(ckRoot)
+  setSettingsDataRoot(ckRoot)
+  modelAuth.setModelAuthDataRoot(ckRoot)
+  for (const slug of ['ck-idle', 'ck-held']) {
+    const packDir = writePack(ckRoot, slug, {
+      baseUrl: `https://${slug}.example.test/v1`,
+      auth: 'config-key',
+      apiKeyConfigKey: 'apiKey',
+      models: [{ id: 'm' }],
+    })
+    writeFileSync(
+      join(packDir, 'options.json'),
+      JSON.stringify({ options: [{ key: 'apiKey', label: 'Key', type: 'string' }] }),
+    )
+  }
+
+  /** Fake runtime that reports where a provider's auth actually comes from. */
+  function makeKeyedRuntime() {
+    const providers = []
+    const keys = new Map()
+    const removals = []
+    return {
+      keys,
+      removals,
+      getProviders: () => providers,
+      registerProvider(id, cfg) {
+        providers.push({ id, name: cfg.name ?? id })
+      },
+      unregisterProvider(id) {
+        const at = providers.findIndex((p) => p.id === id)
+        if (at >= 0) providers.splice(at, 1)
+      },
+      async setRuntimeApiKey(id, key) {
+        keys.set(id, key)
+      },
+      async removeRuntimeApiKey(id) {
+        removals.push(id)
+        keys.delete(id)
+      },
+      getProviderAuthStatus(id) {
+        return keys.has(id) ? { configured: true, source: 'runtime' } : { configured: false }
+      },
+    }
+  }
+
+  const idleRt = makeKeyedRuntime()
+  await modelAuth.ensureCustomProvidersRegistered(idleRt, ckRoot)
+  check(
+    '(g) unconfigured config-key packs are registered without a runtime key',
+    idleRt.getProviders().map((p) => p.id).sort().join(',') === 'plugin_ck-held,plugin_ck-idle' &&
+      idleRt.keys.size === 0,
+    JSON.stringify(idleRt.keys.size),
+  )
+  check(
+    '(g) no removeRuntimeApiKey() call when the runtime holds no key (would await a refresh each)',
+    idleRt.removals.length === 0,
+    idleRt.removals.join(','),
+  )
+
+  const heldRt = makeKeyedRuntime()
+  heldRt.keys.set('plugin_ck-held', 'sk-from-a-previous-run')
+  await modelAuth.ensureCustomProvidersRegistered(heldRt, ckRoot)
+  check(
+    '(g) a runtime key that the config key no longer covers IS removed',
+    heldRt.removals.join(',') === 'plugin_ck-held' && !heldRt.keys.has('plugin_ck-held'),
+    heldRt.removals.join(','),
+  )
+
+  // Negative control: the guard is a skip, not a blanket removal of the cleanup —
+  // a runtime that cannot report auth status keeps the old behaviour.
+  const blindRt = makeFakeRuntime()
+  await modelAuth.ensureCustomProvidersRegistered(blindRt, ckRoot)
+  check(
+    '(g) a runtime without getProviderAuthStatus still attempts the removal (compat fallback)',
+    blindRt.removals.length === 2,
+    blindRt.removals.join(','),
+  )
 }
 
 setDnsLookupForTest(null)

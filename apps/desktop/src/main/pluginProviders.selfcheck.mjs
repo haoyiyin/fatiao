@@ -126,8 +126,24 @@ check('url rejects javascript', !assertPluginProviderUrl('javascript:alert(1)').
   check('interpolateProviderBaseUrl rejects leftover {{foo}}', !r.ok)
 }
 {
+  // Blank substitution used to yield `https:///v1` → WHATWG hostname `v` → a real
+  // DNS/NetBIOS stall at boot and in every worker (win-x64: 2,778ms per cold boot).
   const r = interpolateProviderBaseUrl('https://{{config.host}}/v1', {})
-  check('interpolateProviderBaseUrl missing key becomes empty', r.ok && r.baseUrl === 'https:///v1')
+  check('interpolateProviderBaseUrl missing key is refused (no empty-host URL)', !r.ok, JSON.stringify(r))
+}
+{
+  const r = interpolateProviderBaseUrl('https://{{config.host}}/v1', { host: '   ' })
+  check('interpolateProviderBaseUrl blank (whitespace) key is refused', !r.ok, JSON.stringify(r))
+}
+{
+  const r = interpolateProviderBaseUrl('https://{{config.host}}/compatible-mode/v1', {
+    host: 'dashscope.aliyuncs.com',
+  })
+  check(
+    'interpolateProviderBaseUrl qwen pack shape resolves a real host',
+    r.ok && r.baseUrl === 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    JSON.stringify(r),
+  )
 }
 check(
   'assertPluginProviderUrl allows http',
