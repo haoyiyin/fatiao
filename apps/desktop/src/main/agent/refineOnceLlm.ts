@@ -104,23 +104,38 @@ export type Converse = (args: {
 }) => Promise<ConverseResult>
 
 /**
+ * 只给「由某个 Bot 发起的一次性调用」用的模型钉子（#275：新建 Bot 的问候语要用
+ * 这只 Bot 自己的 `defaultModel`）。不传 ⇒ 完全走原来的 `getMainSettings()` 路径。
+ */
+export type RefineModelOverride = { providerId: string; modelId: string }
+
+/**
  * 解析「当前这次调用用哪个 runtime/model」——`makeRefineCompleteSimple` 与
  * `makeConverse` 共用这一份（**不要复制第二份**：模型的优先级规则改一次就得改两处，
  * 第二份迟早漂移）。解析失败 / 没配模型 / 没凭据 ⇒ null（**永不抛**）。
  */
-async function resolveRefineModel(): Promise<{
+async function resolveRefineModel(modelOverride?: RefineModelOverride | null): Promise<{
   runtime: Awaited<ReturnType<typeof createRunModelRuntime>>
   model: ReturnType<typeof resolveModel>
 } | null> {
   try {
     let override: { providerId: string; modelId: string } | undefined
-    try {
-      const { getMainSettings } = await import('../settings/store')
-      const s = getMainSettings()
-      if (s.lastModel?.providerId && s.lastModel?.modelId) override = s.lastModel
-      else if (s.llmProvider && s.llmModel) override = { providerId: s.llmProvider, modelId: s.llmModel }
-    } catch {
-      /* settings not ready — fall through to env/config resolution */
+    const pinned =
+      modelOverride && typeof modelOverride.providerId === 'string' && modelOverride.providerId.trim()
+        && typeof modelOverride.modelId === 'string' && modelOverride.modelId.trim()
+        ? { providerId: modelOverride.providerId.trim(), modelId: modelOverride.modelId.trim() }
+        : undefined
+    if (pinned) {
+      override = pinned
+    } else {
+      try {
+        const { getMainSettings } = await import('../settings/store')
+        const s = getMainSettings()
+        if (s.lastModel?.providerId && s.lastModel?.modelId) override = s.lastModel
+        else if (s.llmProvider && s.llmModel) override = { providerId: s.llmProvider, modelId: s.llmModel }
+      } catch {
+        /* settings not ready — fall through to env/config resolution */
+      }
     }
 
     const dataRoot = resolveLlmDataRoot()
@@ -147,8 +162,10 @@ async function resolveRefineModel(): Promise<{
 }
 
 /** Resolves null (never throws) when no model is configured/reachable. */
-export async function makeRefineCompleteSimple(): Promise<RefineCompleteSimple | null> {
-  const resolved = await resolveRefineModel()
+export async function makeRefineCompleteSimple(
+  modelOverride?: RefineModelOverride | null,
+): Promise<RefineCompleteSimple | null> {
+  const resolved = await resolveRefineModel(modelOverride)
   if (!resolved) return null
   const { runtime, model } = resolved
   return async (systemPrompt, userMessages, opts) => {

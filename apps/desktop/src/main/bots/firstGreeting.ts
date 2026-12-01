@@ -151,10 +151,12 @@ function hasTranscript(sessionDirAbs: string | null): boolean {
 const inFlight = new Set<string>()
 
 // ── Injectables (production defaults; selfcheck swaps them) ─────────────────
-async function realComplete(): Promise<GreetingComplete | null> {
+async function realComplete(defaultModel: BotRecord['defaultModel']): Promise<GreetingComplete | null> {
   try {
     const mod = await import('../agent/refineOnceLlm')
-    const complete = await mod.makeRefineCompleteSimple()
+    // #275: greet with the BOT's own model when it has one; otherwise the seam's
+    // usual "current model" resolution (byte-identical zero-arg path).
+    const complete = await mod.makeRefineCompleteSimple(defaultModel ?? null)
     if (!complete) return null
     return async (system, user) => complete(system, [user])
   } catch {
@@ -165,7 +167,10 @@ function realNotify(sessionId: string): void {
   // Already loaded at boot (registerSessionIpc); a dynamic import keeps this file
   // importable from plain node, where `electron` does not exist.
   void import('../sessionIpc')
-    .then((m) => m.broadcastSessionChanged(sessionId))
+    // #275: `transcriptUpdated` is what makes the greeting appear LIVE. The renderer
+    // already rehydrated `main_<botId>` while it was empty, so a plain broadcast
+    // only refreshed the row — the transcript stayed invisible until a restart.
+    .then((m) => m.broadcastSessionChanged(sessionId, false, { transcriptUpdated: true }))
     .catch(() => {
       /* the greeting is on disk either way; a missed broadcast is not fatal */
     })
@@ -248,7 +253,7 @@ async function writeGreeting(
  */
 export async function sendBotFirstGreeting(
   dataRoot: string,
-  bot: Pick<BotRecord, 'id' | 'name' | 'soul'> | null | undefined,
+  bot: Pick<BotRecord, 'id' | 'name' | 'soul' | 'defaultModel'> | null | undefined,
   deps: FirstGreetingDeps = {},
 ): Promise<FirstGreetingResult> {
   const botId = typeof bot?.id === 'string' ? bot.id : ''
@@ -274,7 +279,7 @@ export async function sendBotFirstGreeting(
     try {
       // The injection wins; otherwise the real one-shot seam (null = no model).
       const complete =
-        resolve.complete !== undefined ? resolve.complete : await realComplete()
+        resolve.complete !== undefined ? resolve.complete : await realComplete(bot?.defaultModel)
       if (complete) {
         const prompt = greetingPrompt({ ...bot, id: botId } as BotRecord, locale)
         const answer = await completeWithTimeout(

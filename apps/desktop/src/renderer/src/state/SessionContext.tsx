@@ -1835,6 +1835,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         relativeDir?: string
         title?: string
         permissionMode?: Session['permissionMode']
+        transcriptUpdated?: boolean
       }
       if (!p.sessionId) return
       if (p.deleted) {
@@ -1845,6 +1846,16 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         // is a no-op. This is the renderer-side half of ghost-session
         // reconciliation; see round10-F report.
         rawDispatch({ type: 'session/delete', sessionId: p.sessionId })
+        return
+      }
+      // #275: the transcript grew outside a run (a new bot's first greeting is
+      // written 1–5s after `bots:create`). This chat was already rehydrated while
+      // it was empty, so drop the mark and — when it is the open one — re-run the
+      // F4 projection now. Returns before the create/setDir path on purpose: a
+      // greeting must never mint a row for a chat the user is not looking at.
+      if (p.transcriptUpdated) {
+        _rehydrateIds.current.delete(p.sessionId)
+        if (p.sessionId === storeRef.current.activeSessionId) setRehydrateTick((n) => n + 1)
         return
       }
       if (!storeRef.current.sessions.some((s) => s.id === p.sessionId)) {
@@ -2126,6 +2137,9 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
   // active 切换时：先用 lastPage 首屏(≤50 cache) → 再拉末页分页覆盖
   // 标记: rehydrateDone + pagination cursor per session
   const _rehydrateIds = useRef<Set<string>>(new Set())
+  // #275: bumped when a broadcast says a transcript changed mid-life, so the F4
+  // effect below re-runs for the ACTIVE chat without touching the id mark logic.
+  const [rehydrateTick, setRehydrateTick] = useState(0)
   const paginationRef = useRef<Map<string, { hasMore: boolean; nextBeforeOffset: number | null; loading: boolean }>>(new Map())
   // expose loader for MessageList scroll-top pagination
   const loadOlderRef = useRef<((sid: string) => Promise<boolean>) | null>(null)
@@ -2196,7 +2210,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           rawDispatch({ type: 'session/open', sessionId: sid, messages: msgs as Message[], activate: false })
       } catch {}
     })()
-  }, [store.activeSessionId])
+  }, [store.activeSessionId, rehydrateTick])
   // attach loadOlder to window for MessageList
   useEffect(() => {
     loadOlderRef.current = async (sid: string): Promise<boolean> => {

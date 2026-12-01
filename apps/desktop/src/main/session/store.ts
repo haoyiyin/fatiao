@@ -786,6 +786,13 @@ export interface SessionChangedExtra {
   relativeDir?: string
   title?: string
   permissionMode?: { approvals: 'auto' | 'skip' }
+  /**
+   * #275: this session's transcript grew OUTSIDE a run — a new bot's first
+   * greeting is appended 1–5s after `bots:create` already replied, so the
+   * renderer had marked the chat "rehydrated" while it was still empty and the
+   * greeting never showed up until a restart. The flag asks for one re-read.
+   */
+  transcriptUpdated?: boolean
 }
 
 /**
@@ -808,6 +815,15 @@ export function historyExtraFor(
   extra: SessionChangedExtra | undefined,
 ): SessionChangedExtra | undefined {
   if (!extra || deleted || !isDraft) return extra
+  // `transcriptUpdated` survives the draft filter on purpose: a bot's main chat
+  // IS still a draft when its greeting lands, and the hint only asks the
+  // renderer to re-read a chat it already shows — it never mints a row.
+  if (extra.transcriptUpdated) {
+    return {
+      ...(extra.permissionMode ? { permissionMode: extra.permissionMode } : {}),
+      transcriptUpdated: true,
+    }
+  }
   return extra.permissionMode ? { permissionMode: extra.permissionMode } : undefined
 }
 

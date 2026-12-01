@@ -21,6 +21,9 @@
  *   (iv)   the store-not-ready path is a skip, not a throw;
  *   (v)    the text cleaner (fences, quotes, cap);
  *   (vi)   wiring: `bots:create` calls it WITHOUT awaiting (non-blocking);
+ *   (viii) #275 integration polish: the notify asks for a LIVE rehydrate
+ *          (`transcriptUpdated` survives the draft filter end-to-end), and the
+ *          greeting uses the bot's own `defaultModel` when it has one;
  *   (vii)  three mutation proofs: dropping the has-messages guard, the default-bot
  *          guard, or the post-model bot re-check each turns a shipped assertion red.
  */
@@ -384,6 +387,45 @@ await check('(vi) bots:create fires the greeting without awaiting it', async () 
   assert.ok(
     body.indexOf('void sendBotFirstGreeting') > body.indexOf('emitBotChangeEvent'),
     'the greeting must come after the bot is usable (change event first)',
+  )
+})
+
+// ── (viii) #275 integration polish: live refresh, bot model, transport ─────
+await check('(viii) the notify carries transcriptUpdated so the greeting renders live', async () => {
+  const src = readFileSync(SHIPPED, 'utf8')
+  assert.ok(
+    /broadcastSessionChanged\(sessionId, false, \{ transcriptUpdated: true \}\)/.test(src),
+    'a plain broadcast only refreshes the row — the transcript stays invisible until restart',
+  )
+  // The transport must forward the flag AND the draft filter must keep it: a bot's
+  // main chat is still `draft: true` when its greeting is written.
+  const ipcSrc = readFileSync(join(HERE, '..', 'sessionIpc.ts'), 'utf8')
+  assert.ok(/effective\?\.transcriptUpdated \? \{ transcriptUpdated: true \}/.test(ipcSrc), 'sessionIpc drops transcriptUpdated')
+  const storeSrc = readFileSync(join(HERE, '..', 'session', 'store.ts'), 'utf8')
+  const hist = storeSrc.slice(storeSrc.indexOf('export function historyExtraFor'))
+  assert.ok(
+    /if \(extra\.transcriptUpdated\)[\s\S]{0,200}transcriptUpdated: true/.test(hist.slice(0, 800)),
+    'historyExtraFor drops transcriptUpdated for a draft (that IS the bot main chat)',
+  )
+  const ctx = readFileSync(join(HERE, '..', '..', 'renderer', 'src', 'state', 'SessionContext.tsx'), 'utf8')
+  assert.ok(/transcriptUpdated\?: boolean/.test(ctx), 'renderer payload type lost transcriptUpdated')
+  assert.ok(/if \(p\.transcriptUpdated\)[\s\S]{0,400}_rehydrateIds\.current\.delete\(p\.sessionId\)/.test(ctx), 'the rehydrate mark is not dropped')
+  assert.ok(/setRehydrateTick\(\(n\) => n \+ 1\)/.test(ctx), 'the active chat is never re-projected')
+  assert.ok(/\}, \[store\.activeSessionId, rehydrateTick\]\)/.test(ctx), 'rehydrateTick is not a dep of the F4 effect')
+})
+
+await check('(viii) the greeting uses the bot own defaultModel', async () => {
+  const src = readFileSync(SHIPPED, 'utf8')
+  assert.ok(/realComplete\(defaultModel: BotRecord\['defaultModel'\]\)/.test(src), 'realComplete takes no model')
+  assert.ok(/makeRefineCompleteSimple\(defaultModel \?\? null\)/.test(src), 'defaultModel never reaches the one-shot seam')
+  assert.ok(/await realComplete\(bot\?\.defaultModel\)/.test(src), 'the bot record is not passed to realComplete')
+  assert.ok(/Pick<BotRecord, 'id' \| 'name' \| 'soul' \| 'defaultModel'>/.test(src), 'Pick type hides defaultModel')
+  const seam = readFileSync(join(HERE, '..', 'agent', 'refineOnceLlm.ts'), 'utf8')
+  assert.ok(/resolveRefineModel\(modelOverride[\s\S]{0,600}if \(pinned\)/.test(seam), 'the seam ignores the override')
+  // A pinned model must win over getMainSettings(): read the override branch first.
+  assert.ok(
+    seam.indexOf('if (pinned)') < seam.indexOf('getMainSettings()', seam.indexOf('async function resolveRefineModel')),
+    'the global model still wins over the bot default',
   )
 })
 

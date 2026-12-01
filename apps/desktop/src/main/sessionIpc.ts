@@ -365,6 +365,7 @@ export function broadcastSessionChanged(
     ...(effective?.relativeDir ? { relativeDir: effective.relativeDir } : {}),
     ...(effective?.title ? { title: effective.title } : {}),
     ...(effective?.permissionMode ? { permissionMode: effective.permissionMode } : {}),
+    ...(effective?.transcriptUpdated ? { transcriptUpdated: true } : {}),
   })
 }
 
