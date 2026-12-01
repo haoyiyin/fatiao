@@ -630,7 +630,7 @@ interface Window {
     getPathForFile: (file: File) => string
     onArtifactChanged: (cb: (payload: unknown) => void) => (() => void)
     // Library（issue #192：资源库页）。信封同 artifact*：`{ok,value|message}`。
-    libraryList: () => Promise<unknown>
+    libraryList: (params?: { botId?: string }) => Promise<unknown>
     libraryFileInfo: (params: { id: string }) => Promise<unknown>
     libraryDelete: (params: { ids: string[] }) => Promise<unknown>
     libraryDownload: (params: { ids: string[] }) => Promise<unknown>

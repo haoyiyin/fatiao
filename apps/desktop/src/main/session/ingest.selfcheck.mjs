@@ -37,7 +37,7 @@ registerHooks({
   },
 })
 
-const { ingestSessionFiles, MAX_UPLOAD_BYTES } = await import('./ingest.ts')
+const { ingestSessionFiles, MAX_UPLOAD_BYTES, resolveUploadName, isReservedUploadName } = await import('./ingest.ts')
 const { setSessionsDataRoot } = await import('./store.ts')
 const { setArtifactDataRoot, listArtifactMeta } = await import('../artifact/store.ts')
 
@@ -90,6 +90,44 @@ try {
     )
   } else {
     console.log('SKIP  reserved-name ingest is win32-only')
+  }
+
+  // ── Windows reserved stems: the prefix before the FIRST dot decides ──
+  // Measured on win11 before the fix: the guard took the stem with `lastIndexOf('.')`,
+  // so `nul.tar.gz` (`nul.tar`) and `con.backup.txt` (`con.backup`) missed the device
+  // table and were WRITTEN into uploads/. Win32 matches the device name against the
+  // text before the first dot, so every one of these must be refused on win32.
+  {
+    const reserved = [
+      'CON.txt',
+      'nul.tar.gz',
+      'con.backup.txt',
+      'LPT1.a.b',
+      'aux.v1.0.docx',
+      'COM9.tar.gz',
+      'prn',
+      'nul',
+    ]
+    for (const name of reserved) {
+      check(`win32 reserved name is refused: ${name}`, resolveUploadName(name, 'win32').kind === 'refuse')
+      check(`isReservedUploadName(${name})`, isReservedUploadName(name) === true)
+    }
+    const verdict = resolveUploadName('nul.tar.gz', 'win32')
+    check(
+      'reserved refusal carries E_UPLOAD_RESERVED_NAME',
+      verdict.kind === 'refuse' && verdict.envelope.fatiaoCode === 'E_UPLOAD_RESERVED_NAME',
+      verdict.kind === 'refuse' ? String(verdict.envelope.fatiaoCode) : verdict.kind,
+    )
+    // The same rule must NOT over-reach: a leading dot means the whole name is the stem
+    // (`.nul` ≠ `nul`), and only the text before the first dot is compared, so these are
+    // ordinary filenames on win32 too.
+    const allowed = ['.nul', '.aux', 'console.txt', 'null.md', 'my.nul', 'auxiliary-notes.md', 'lpt1x.txt', 'com0.txt']
+    for (const name of allowed) {
+      check(`not a reserved stem: ${name}`, isReservedUploadName(name) === false)
+      check(`win32 accepts ${name}`, resolveUploadName(name, 'win32').kind === 'ok')
+    }
+    // Product behaviour stays win32-only (the gate is a Windows rule, not a policy).
+    check('non-win32 still accepts a reserved stem', resolveUploadName('nul.tar.gz', 'linux').kind === 'ok')
   }
 
   // ── a renderer-supplied name must never escape the session's uploads/ dir ──

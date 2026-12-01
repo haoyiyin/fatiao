@@ -255,6 +255,86 @@ try {
     check('5.10 new runs are accepted again', (() => { try { assertBotAcceptingRuns('doomed'); return true } catch { return false } })())
   }
 
+  // == 5b. a corrupt registry is NEVER overwritten by a READ ==
+  // `readRaw()` used to return `[]` for both "missing" and "corrupt", so `listBots()`
+  // saw no `default`, appended one and PERSISTED over the user's broken file — a read
+  // destroying data. Corrupt now means: keep the bytes, report the default from memory.
+  {
+    const root = freshRoot('corrupt')
+    mkdirSync(join(root, 'bots'), { recursive: true })
+    const file = botsFilePath(root)
+    const corrupt = '{"version":1,"bots":[{"id":"helper","name":"Hel'
+    writeFileSync(file, corrupt)
+
+    const list = listBots(root)
+    check('5b.1 corrupt read still reports the declared default',
+      list.length === 1 && list[0].id === DEFAULT_BOT_ID, list.map((b) => b.id).join(','))
+    check('5b.2 corrupt listBots left the file byte-identical', readFileSync(file, 'utf-8') === corrupt)
+    check('5b.3 corrupt read created NO backup and NO temp file',
+      readdirSync(join(root, 'bots')).join(',') === 'bots.json', readdirSync(join(root, 'bots')).join(','))
+    check('5b.4 getBot on a corrupt registry is read-only',
+      getBot(root, 'default')?.id === DEFAULT_BOT_ID && readFileSync(file, 'utf-8') === corrupt)
+    check('5b.5 ensureDefaultBot on a corrupt registry is read-only',
+      ensureDefaultBot(root).id === DEFAULT_BOT_ID && readFileSync(file, 'utf-8') === corrupt)
+
+    // A real mutation must keep the broken file: back it up, then write a fresh one.
+    const made = createBot(root, { id: 'rescued', name: 'Rescued' })
+    check('5b.6 create after corruption still succeeds', made.id === 'rescued')
+    const entries = readdirSync(join(root, 'bots'))
+    const backup = entries.find((n) => /^bots\.json\.corrupt\.\d+$/.test(n))
+    check('5b.7 the corrupt file was backed up, not dropped', typeof backup === 'string', entries.join(','))
+    check('5b.8 the backup holds the original bytes verbatim',
+      typeof backup === 'string' && readFileSync(join(root, 'bots', backup), 'utf-8') === corrupt)
+    const after = JSON.parse(readFileSync(file, 'utf-8'))
+    check('5b.9 fresh registry lists default + the new bot',
+      after.bots.map((b) => b.id).join(',') === 'default,rescued', after.bots.map((b) => b.id).join(','))
+    check('5b.10 nothing else was left next to the registry (no temp leftovers)',
+      entries.filter((n) => n.startsWith('bots.json') && !/^bots\.json(\.corrupt\.\d+)?$/.test(n)).length === 0,
+      entries.join(','))
+  }
+
+  // == 5c. every "not a registry" document shape counts as corrupt, not as empty ==
+  {
+    const shapes = {
+      'wrong document shape': '{"version":1,"bots":{"helper":{"id":"helper"}}}',
+      'json array document': '[]',
+      'empty file': '',
+      'not json at all': 'hello, this is a note',
+      'null document': 'null',
+    }
+    for (const [label, bytes] of Object.entries(shapes)) {
+      const root = freshRoot('shape')
+      mkdirSync(join(root, 'bots'), { recursive: true })
+      const file = botsFilePath(root)
+      writeFileSync(file, bytes)
+      const list = listBots(root)
+      check(`5c ${label}: read yields the default bot only`,
+        list.length === 1 && list[0].id === DEFAULT_BOT_ID, list.map((b) => b.id).join(','))
+      check(`5c ${label}: read leaves the bytes untouched`, readFileSync(file, 'utf-8') === bytes)
+      // `updateBot` is the other mutation path: it must back up as well.
+      const renamed = updateBot(root, DEFAULT_BOT_ID, { name: 'Renamed' })
+      check(`5c ${label}: update wrote the new value`, renamed.name === 'Renamed')
+      const entries = readdirSync(join(root, 'bots'))
+      const backup = entries.find((n) => /^bots\.json\.corrupt\.\d+$/.test(n))
+      check(`5c ${label}: update backed the corrupt file up`, typeof backup === 'string', entries.join(','))
+      check(`5c ${label}: the backup is byte-identical`,
+        typeof backup === 'string' && readFileSync(join(root, 'bots', backup), 'utf-8') === bytes)
+    }
+  }
+
+  // == 5d. the size bound must not turn "too big to read" into "wipe it" ==
+  {
+    const root = freshRoot('toobig')
+    mkdirSync(join(root, 'bots'), { recursive: true })
+    const file = botsFilePath(root)
+    const bytes = `{"version":1,"bots":[]}${' '.repeat(1024 * 1024)}`
+    writeFileSync(file, bytes)
+    const list = listBots(root)
+    check('5d.1 over-size registry still reports the default bot',
+      list.length === 1 && list[0].id === DEFAULT_BOT_ID, list.map((b) => b.id).join(','))
+    check('5d.2 over-size registry is left untouched by the read', readFileSync(file, 'utf-8') === bytes)
+  }
+
 } finally {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true })
 }

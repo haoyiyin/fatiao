@@ -21,6 +21,11 @@
 // Writes are crash-atomic (same-dir `wx` temp + rename), like `mcp/store.ts`:
 // a failed write leaves the previous `bots.json` byte-identical.
 //
+// A CORRUPT `bots.json` (invalid JSON, wrong document shape) is never replaced in
+// place: reads leave it byte-identical, and the first mutation renames it to
+// `bots.json.corrupt.<ts>` before writing a fresh registry — a plain `listBots()`
+// used to treat "could not parse" the same as "empty" and overwrite it.
+//
 // ELECTRON-FREE on purpose: plain node fs, so `bots.selfcheck.mjs` can prove
 // every rule without an app instance.
 
@@ -191,24 +196,41 @@ function normalize(raw: unknown): BotRecord | null {
   return out
 }
 
-/** Parse `bots.json`. Missing ⇒ empty list. Corrupt ⇒ keep the file untouched, report nothing. */
-function readRaw(dataRoot: string): BotRecord[] {
+type RawRead = { records: BotRecord[]; state: 'ok' | 'missing' | 'corrupt' }
+
+/**
+ * Parse `bots.json`.
+ *
+ *  - `missing` — no file yet (empty data root): the caller may bootstrap it;
+ *  - `corrupt` — the bytes on disk are not a registry we can read (unreadable, over the
+ *                size bound, invalid JSON, non-object document, `bots` not an array). The
+ *                file is left BYTE-IDENTICAL and nothing may overwrite it without a
+ *                backup (`writeAll`). This distinction is the fix: `[]` used to be
+ *                returned for both, so a plain read of a corrupt registry looked exactly
+ *                like an empty one and `listBots()` persisted the declared default over
+ *                the user's broken file — destroying it on a READ;
+ *  - `ok` — usable records. An individual unusable entry is dropped silently (that is
+ *           the pre-existing behaviour and is not "corrupt").
+ */
+function readRaw(dataRoot: string): RawRead {
   const file = botsFilePath(dataRoot)
   let text: string
   try {
-    if (statSync(file).size > FILE_MAX_BYTES) return []
+    if (statSync(file).size > FILE_MAX_BYTES) return { records: [], state: 'corrupt' }
     text = readFileSync(file, 'utf-8')
-  } catch {
-    return []
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code
+    return { records: [], state: code === 'ENOENT' ? 'missing' : 'corrupt' }
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    return []
+    return { records: [], state: 'corrupt' }
   }
-  const list = (parsed as { bots?: unknown })?.bots
-  if (!Array.isArray(list)) return []
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { records: [], state: 'corrupt' }
+  const list = (parsed as { bots?: unknown }).bots
+  if (!Array.isArray(list)) return { records: [], state: 'corrupt' }
   const seen = new Set<string>()
   const out: BotRecord[] = []
   for (const item of list.slice(0, MAX_BOTS)) {
@@ -217,7 +239,7 @@ function readRaw(dataRoot: string): BotRecord[] {
     seen.add(rec.id)
     out.push(rec)
   }
-  return out
+  return { records: out, state: 'ok' }
 }
 
 let writeCounter = 0
@@ -244,7 +266,29 @@ function writeAtomic(file: string, data: string): void {
   }
 }
 
+/**
+ * Preserve an unreadable `bots.json` before a mutation replaces it.
+ *
+ * Every write lands here, so this is the ONE guard that keeps "the app made my broken
+ * registry disappear" from happening: the bad bytes are renamed to
+ * `bots.json.corrupt.<ts>` (same dir, atomic) and the fresh file is written next to them.
+ * A `missing`/`ok` file is left alone — there is nothing to preserve.
+ */
+function backupCorruptRegistry(dataRoot: string): void {
+  if (readRaw(dataRoot).state !== 'corrupt') return
+  const file = botsFilePath(dataRoot)
+  try {
+    renameSync(file, `${file}.corrupt.${Date.now()}`)
+  } catch (error) {
+    // Fail closed on purpose: refuse the write rather than drop the only copy of
+    // whatever the user meant. `listBots()` already logs and returns the computed list.
+    console.error('[bots] failed to back up the corrupt registry:', error instanceof Error ? error.message : error)
+    throw error
+  }
+}
+
 function writeAll(dataRoot: string, bots: BotRecord[]): void {
+  backupCorruptRegistry(dataRoot)
   writeAtomic(botsFilePath(dataRoot), `${JSON.stringify({ version: BOTS_STORE_VERSION, bots }, null, 2)}\n`)
 }
 
@@ -257,9 +301,14 @@ function writeAll(dataRoot: string, bots: BotRecord[]): void {
  * their order and bytes. Nothing under the data root is moved or deleted — the
  * legacy `sessions/` tree the default bot is responsible for is left exactly
  * where it is (see `botSessionsDir`).
+ *
+ * Read-only on a CORRUPT registry: the declared record is computed in memory and
+ * `bots.json` keeps its exact bytes (the next mutation backs it up first, see
+ * `backupCorruptRegistry`), so a plain read can never destroy the file.
  */
 export function listBots(dataRoot: string): BotRecord[] {
-  const bots = readRaw(dataRoot)
+  const raw = readRaw(dataRoot)
+  const bots = raw.records
   let changed = false
 
   // `default` is DECLARED, not migrated: nothing on disk is moved, renamed or
@@ -280,16 +329,20 @@ export function listBots(dataRoot: string): BotRecord[] {
     changed = true
   }
 
-  if (changed) {
-    try {
-      mkdirSync(botsRootDir(dataRoot), { recursive: true })
-      writeAll(dataRoot, bots)
-    } catch (error) {
-      // Reading must still work on a read-only data root: report the record we
-      // computed (the default bot still owns the legacy `sessions/` dir); log
-      // so a real disk problem is not silent.
-      console.error('[bots] failed to persist registry:', error instanceof Error ? error.message : error)
-    }
+  if (!changed) return bots
+
+  // Corrupt: report the record we computed, write nothing. Persisting here is what
+  // overwrote the user's file on a read (the `[]` from a failed parse looked empty).
+  if (raw.state === 'corrupt') return bots
+
+  try {
+    mkdirSync(botsRootDir(dataRoot), { recursive: true })
+    writeAll(dataRoot, bots)
+  } catch (error) {
+    // Reading must still work on a read-only data root: report the record we
+    // computed (the default bot still owns the legacy `sessions/` dir); log
+    // so a real disk problem is not silent.
+    console.error('[bots] failed to persist registry:', error instanceof Error ? error.message : error)
   }
   return bots
 }

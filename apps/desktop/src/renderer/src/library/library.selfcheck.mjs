@@ -32,6 +32,9 @@
  *                                       ⇒ ②b 红（#211 删了那条入口）
  *   FATIAO_LIB_MUT=orphan-system-key    给 ar 包塞一条孤儿 `library.filter.system`
  *                                       ⇒ ⑩ 红（反向 parity）
+ *   FATIAO_LIB_MUT=preload-list-drops-params
+ *                                       preload 的 `libraryList` 改回不转发参数
+ *                                       ⇒ ⑬ 红（#249 的 Bot 过滤在半路上被丢掉）
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -527,6 +530,26 @@ check('⑫ AppShell / preload / 主进程接线在位（一处断链就红）', 
   assert.match(ipc, /isTrustedSender/, '必须过发送方闸门')
   assert.match(ipc, /deleted: true/, '删除必须广播 deleted:true（#157）')
   assert.ok(!/loadArtifact\([^)]*\)[\s\S]{0,200}?\.map\(/.test(ipc.split('library:delete')[0].slice(0, 1200)), 'list 不许逐行解析 doc')
+})
+
+check('⑬ libraryList 把可选的 { botId } 转发到 library:list（#249）', () => {
+  const preload = readFileSync(join(here, '../../../preload/index.ts'), 'utf8')
+  // knob：把 preload 改回「不接参数、不转发」—— 下面两条断言必须因此变红。
+  const analyzed = MUT === 'preload-list-drops-params'
+    ? preload.replace(/libraryList:[\s\S]*?ipcRenderer\.invoke\('library:list'[^)]*\)/, "libraryList: (): Promise<unknown> => ipcRenderer.invoke('library:list'),")
+    : preload
+  // 声明接受 params（`{}` / undefined ＝ 全部 Bot，老调用方一字不改）…
+  assert.match(analyzed, /libraryList:\s*\(\s*params\?:\s*\{\s*botId\?:\s*string\s*\}\s*\)/, 'preload 的 libraryList 必须接受可选 params')
+  // …并且真的把它交给主进程：漏这一句，页面的 Bot 过滤会静默变成「全部 Bot」。
+  assert.match(analyzed, /ipcRenderer\.invoke\('library:list',\s*params\)/, 'preload 必须把 params 转发给 library:list')
+  // env.d.ts 的声明与 preload 同形（渲染端按它写代码）。
+  const envd = readFileSync(join(here, '../env.d.ts'), 'utf8')
+  assert.match(envd, /libraryList:\s*\(params\?:\s*\{\s*botId\?:\s*string\s*\}\s*\)/, 'env.d.ts 的 libraryList 也必须接受可选 params')
+  // 消费端仍在（主进程 schema 收 botId），三处缺一处就是断链。
+  const ipc = readFileSync(join(here, '../../../main/library/ipc.ts'), 'utf8')
+  assert.match(ipc, /ListParamsSchema\s*=\s*z\.object\(\{\s*botId:/, 'library:list 的 schema 必须仍然收 botId')
+  // 页面那一路不传参数（全部 Bot）——不传＝undefined，主进程按 `{}` 处理。
+  assert.match(readFileSync(join(here, 'LibraryPage.tsx'), 'utf8'), /window\.api\s*\.\s*libraryList\(\)/, '页面默认调用保持无参（全部 Bot）')
 })
 
 console.log(MUT ? `\nlibrary.selfcheck: knob FATIAO_LIB_MUT=${MUT}` : '\nlibrary.selfcheck: no knob (green run)')

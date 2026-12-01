@@ -117,9 +117,15 @@ export function sanitizeWindowsIllegalName(raw: string): { name: string; renamed
   return { name, renamed: base.renamed || name !== base.name }
 }
 
-/** `CON`, `aux.txt`, `nul.tar.gz` — the stem decides (`dot > 0`, so `.aux` is fine). */
+/**
+ * `CON`, `aux.txt`, `nul.tar.gz` — the stem decides (`dot > 0`, so `.aux` is fine).
+ *
+ * The stem is the prefix before the FIRST dot, because that is how Win32 matches: measured
+ * on win11, `nul.tar.gz` and `con.backup.txt` wrote fine through the old `lastIndexOf`
+ * (`nul.tar` / `con.backup` both miss the device table) and landed in `uploads/`.
+ */
 export function isReservedUploadName(name: string): boolean {
-  const dot = name.lastIndexOf('.')
+  const dot = name.indexOf('.')
   return WINDOWS_RESERVED_NAME.test(dot > 0 ? name.slice(0, dot) : name)
 }
 
