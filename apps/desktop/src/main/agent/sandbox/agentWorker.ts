@@ -473,6 +473,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   const modelRuntime = await ModelRuntime.create({
     authPath: authPath(dataRoot),
     modelsPath: modelsPath(dataRoot),
+    allowModelNetwork: false, // worker startup critical path: pi's refresh cost 11-15s
   })
   sandboxDebug('runGoal:modelRuntime:after')
 

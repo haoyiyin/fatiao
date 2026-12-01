@@ -968,6 +968,130 @@ for (const [i, host] of HOSTS.entries()) {
 setDnsLookupForTest(null)
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Part 5 — no production ModelRuntime.create() may reach the remote catalog
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// pi's `ModelRuntime.create()` defaults `allowModelNetwork` to true whenever
+// `PI_OFFLINE` is unset, and then AWAITS `runtime.refresh({allowNetwork:true})`
+// under a 15s timeout over the internet (model-runtime.js:67-80). Measured on a
+// packaged Windows build with a WARM DNS cache (0 DNS calls): modelAuthListModels
+// still stalled 11,196ms after invalidateModelAuthRuntime(), and every new sandbox
+// worker paid 11-15s at startup. The catalog Fatiao ships is the pinned overlay in
+// models.json, so the network refresh is pure latency. Every selfcheck above sets
+// PI_OFFLINE=1 (or passes allowModelNetwork:false) — which is exactly why the
+// production stall was invisible here. Hence this gate: it asserts the option on
+// ALL production call sites, and then proves it BEHAVIOURALLY with PI_OFFLINE
+// unset and a counting fetch stub.
+
+console.log('\n-- no remote catalog refresh from production runtimes --')
+
+/** Every `ModelRuntime.create({ … })` argument object in a source file. */
+function createArgSlices(src) {
+  const marker = 'ModelRuntime.create({'
+  const out = []
+  for (let at = src.indexOf(marker); at >= 0; at = src.indexOf(marker, at + marker.length)) {
+    const end = src.indexOf('})', at)
+    out.push(end < 0 ? '' : src.slice(at, end))
+  }
+  return out
+}
+
+{
+  // Only childSession + agentWorker are read through ~260-char slices
+  // (credentials/injection.selfcheck.mjs, workerCredential.selfcheck.mjs); both
+  // modelAuth factories are sliced much wider. Keep the option AFTER
+  // authPath/modelsPath so those two windows never have to grow.
+  const sites = [
+    ['modelAuth.ts', join(here, 'modelAuth.ts'), 2, false],
+    ['childSession.ts', join(here, 'childSession.ts'), 1, true],
+    ['sandbox/agentWorker.ts', join(here, 'sandbox', 'agentWorker.ts'), 1, true],
+  ]
+  const problems = []
+  const sliceProblems = []
+  let total = 0
+  for (const [label, file, expected, narrowSlice] of sites) {
+    const slices = createArgSlices(readFileSync(file, 'utf8'))
+    total += slices.length
+    if (slices.length !== expected) problems.push(`${label}: ${slices.length} create() call(s), expected ${expected}`)
+    slices.forEach((slice, i) => {
+      if (!/\ballowModelNetwork\s*:\s*false\b/.test(slice)) problems.push(`${label}#${i + 1}: no allowModelNetwork: false`)
+      if (!narrowSlice) return
+      const at = slice.search(/\ballowModelNetwork\s*:/)
+      if (at < 0 || at > 260) sliceProblems.push(`${label}#${i + 1}: option at ${at}`)
+    })
+  }
+  check('all 4 production ModelRuntime.create() call sites pass allowModelNetwork: false', problems.length === 0 && total === 4, problems.join(' | '))
+  check('allowModelNetwork stays within the 260-char slice windows (childSession, agentWorker)', sliceProblems.length === 0, sliceProblems.join(' | '))
+
+  // The detector must be able to go red, otherwise the assertion above is vacuous.
+  const bad = 'const rt = await ModelRuntime.create({\n  authPath: a,\n  modelsPath: m,\n})'
+  const good = 'const rt = await ModelRuntime.create({\n  authPath: a,\n  modelsPath: m,\n  allowModelNetwork: false,\n})'
+  check(
+    'the call-site detector flags a create() without the option and accepts one with it',
+    createArgSlices(bad).length === 1 &&
+      !/allowModelNetwork\s*:\s*false/.test(createArgSlices(bad)[0]) &&
+      /allowModelNetwork\s*:\s*false/.test(createArgSlices(good)[0]),
+  )
+}
+
+// ── behavioural: PI_OFFLINE unset, a fresh runtime must make ZERO fetch calls ──
+// A credential is seeded on purpose: pi only calls a provider's remote catalog
+// refresh when that provider resolves a credential (models.js#resolveRefreshCredential),
+// so an empty profile would make the check below pass even with the bug present.
+const fxNoNet = makeFixture('nonet', {
+  auth: { openai: { type: 'api_key', key: 'sk-selfcheck-not-used' } },
+  settings: { version: 2, customModels: [] },
+})
+setSettingsDataRoot(fxNoNet.root)
+modelAuth.setModelAuthDataRoot(fxNoNet.root)
+{
+  const realFetch = globalThis.fetch
+  const hadOffline = process.env['PI_OFFLINE']
+  let calls = 0
+  // Counts and fails fast: a real request would make this gate take the very
+  // latency it is measuring out of the run.
+  globalThis.fetch = async () => {
+    calls++
+    throw new Error('selfcheck: network disabled')
+  }
+  try {
+    delete process.env['PI_OFFLINE']
+    modelAuth.invalidateModelAuthRuntime()
+    const rt = await modelAuth.getModelAuthRuntime()
+    check(
+      `getModelAuthRuntime() with PI_OFFLINE unset performs no remote catalog fetch (${calls} call(s))`,
+      calls === 0 && rt.getProviders().length > 0,
+      `fetch calls=${calls}`,
+    )
+
+    const runRt = await modelAuth.createRunModelRuntime(fxNoNet.root)
+    check(
+      'createRunModelRuntime() with PI_OFFLINE unset performs no remote catalog fetch',
+      calls === 0 && runRt.getProviders().length > 0,
+      `fetch calls=${calls}`,
+    )
+
+    // Negative control: the SAME stub must observe pi's default network refresh,
+    // otherwise "0 calls" could just mean the stub is never reachable. Needs a
+    // PLAINTEXT key in auth.json — the options-less runtime uses pi's own store.
+    const plainAuth = join(fxNoNet.root, 'agent', 'auth-plain.json')
+    writeFileSync(plainAuth, JSON.stringify({ openai: { type: 'api_key', key: 'sk-selfcheck-not-used' } }))
+    const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
+    const before = calls
+    await ModelRuntime.create({ authPath: plainAuth, modelsPath: join(fxNoNet.root, 'agent', 'models.json') })
+    check(
+      'negative control: an option-less create() DOES attempt the remote refresh (stub is reachable)',
+      calls > before,
+      `fetch calls=${calls - before}`,
+    )
+  } finally {
+    globalThis.fetch = realFetch
+    if (hadOffline !== undefined) process.env['PI_OFFLINE'] = hadOffline
+    modelAuth.invalidateModelAuthRuntime()
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 for (const d of scratchDirs) {
   try {

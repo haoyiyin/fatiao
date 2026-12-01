@@ -75,6 +75,7 @@ async function createChildModelRuntime(opts: {
     credentials: getCredentialStore(dataRoot),
     authPath: authPath(dataRoot),
     modelsPath: modelsPath(dataRoot),
+    allowModelNetwork: false, // pi otherwise awaits a 15s remote catalog refresh
   })
   await ensureCustomProvidersRegistered(rt, dataRoot)
 

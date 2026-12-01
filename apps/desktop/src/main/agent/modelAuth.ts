@@ -620,12 +620,15 @@ export function getModelAuthRuntime(): Promise<ModelRuntime> {
     // credentials/migrate.selfcheck.mjs).
     migrateAuthJsonToEncryptedSafe(root)
     const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
+    // allowModelNetwork:false — pi otherwise AWAITS a remote catalog refresh (15s
+    // timeout) on every create, measured 11.2s here; our catalog is the overlay.
     const rt = await ModelRuntime.create({
       credentials: getCredentialStore(root),
       // Legacy fallback: pi's AuthStorage still reads this file for
       // non-secret `$…`/`!…` references (see encryptedPersistence).
       authPath: authPath(root),
       modelsPath: modelsPath(root),
+      allowModelNetwork: false,
     })
     await ensureCustomProvidersRegistered(rt)
     return rt
@@ -650,6 +653,7 @@ export async function createRunModelRuntime(root: string): Promise<ModelRuntime>
     credentials: getCredentialStore(root),
     authPath: authPath(root),
     modelsPath: modelsPath(root),
+    allowModelNetwork: false, // same as the singleton: no remote catalog refresh
   })
   await ensureCustomProvidersRegistered(rt)
   return rt
