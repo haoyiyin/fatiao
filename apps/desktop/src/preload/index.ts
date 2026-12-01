@@ -760,64 +760,10 @@ const api = {
     },
   },
 
-  // ── Groups + A2A (#253): multi-bot group chats and bot-to-bot messages. A
-  //    group is a membership list OVER the bots; every reply is one bot running
-  //    in its own context. `groups.send` / `a2a.invoke` START RUNS, so they are
-  //    gated exactly like `agent:run` (trusted main window only) and every
-  //    refusal carries a stable `fatiaoCode` (E_A2A_CYCLE / E_A2A_MAX_HOPS /
+  // ── A2A (#253): bot-to-bot messages. `a2a.invoke` STARTS A RUN, so it is gated
+  //    exactly like `agent:run` (trusted main window only) and every refusal
+  //    carries a stable `fatiaoCode` (E_A2A_CYCLE / E_A2A_MAX_HOPS /
   //    E_A2A_TIMEOUT / E_A2A_CANCELLED / …). ──
-  groups: {
-    list: (): Promise<unknown> => ipcRenderer.invoke('groups:list'),
-    get: (id: string): Promise<unknown> => ipcRenderer.invoke('groups:get', { groupId: id }),
-    create: (input: unknown): Promise<unknown> => ipcRenderer.invoke('groups:create', input),
-    update: (id: string, patch: unknown): Promise<unknown> =>
-      ipcRenderer.invoke('groups:update', { groupId: id, patch }),
-    addMember: (id: string, botId: string): Promise<unknown> =>
-      ipcRenderer.invoke('groups:addMember', { groupId: id, botId }),
-    removeMember: (id: string, botId: string): Promise<unknown> =>
-      ipcRenderer.invoke('groups:removeMember', { groupId: id, botId }),
-    delete: (id: string): Promise<unknown> => ipcRenderer.invoke('groups:delete', { groupId: id }),
-    messages: (id: string, limit?: number): Promise<unknown> =>
-      ipcRenderer.invoke('groups:messages', limit === undefined ? { groupId: id } : { groupId: id, limit }),
-    send: (id: string, text: string, opts?: { coordinatorBotId?: string; timeoutMs?: number }): Promise<unknown> =>
-      ipcRenderer.invoke('groups:send', { groupId: id, text, ...(opts ?? {}) }),
-
-    // ── #256 — unified participants: the human seat, bots AND external CLIs. A
-    //    CLI member runs a subprocess in its own git worktree, so these calls are
-    //    async (provisioning) exactly like `send`. `onCliProgress` streams a live
-    //    CLI turn; it is decoration, the terminal `send` result is the contract.
-    probeCli: (opts?: { driver?: string; customCommand?: string }): Promise<unknown> =>
-      ipcRenderer.invoke('groups:probeCli', opts),
-    createWithParticipants: (input: unknown): Promise<unknown> =>
-      ipcRenderer.invoke('groups:createWithParticipants', input),
-    addCliMember: (input: unknown): Promise<unknown> => ipcRenderer.invoke('groups:addCliMember', input),
-    removeParticipant: (id: string, participantId: string): Promise<unknown> =>
-      ipcRenderer.invoke('groups:removeParticipant', { groupId: id, participantId }),
-    deleteWithCleanup: (id: string): Promise<unknown> =>
-      ipcRenderer.invoke('groups:deleteWithCleanup', { groupId: id }),
-    resetCliSession: (id: string, participantId: string): Promise<unknown> =>
-      ipcRenderer.invoke('groups:resetCliSession', { groupId: id, participantId }),
-    cancelCliTurn: (participantId: string): Promise<unknown> =>
-      ipcRenderer.invoke('groups:cancelCliTurn', { participantId }),
-    // #259 — live group-list sync. Every group mutation pushes `{ groupId }`; a
-    // send whose reply names the human adds `mentionedUser` so rail/sidebar can
-    // light the unfocused `@` badge even while GroupChatView is unmounted.
-    onChanged: (cb: (payload: unknown) => void): (() => void) => {
-      const handler = (_e: unknown, payload: unknown): void => cb(payload)
-      ipcRenderer.on('groups:changed', handler)
-      return () => {
-        ipcRenderer.removeListener('groups:changed', handler)
-      }
-    },
-    onCliProgress: (cb: (payload: unknown) => void): (() => void) => {
-      const handler = (_e: unknown, payload: unknown): void => cb(payload)
-      ipcRenderer.on('groups:cliProgress', handler)
-      return () => {
-        ipcRenderer.removeListener('groups:cliProgress', handler)
-      }
-    },
-  },
-
   a2a: {
     traces: (opts?: { limit?: number; botId?: string }): Promise<unknown> =>
       ipcRenderer.invoke('a2a:traces', opts ?? {}),

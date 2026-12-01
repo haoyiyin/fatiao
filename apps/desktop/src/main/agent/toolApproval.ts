@@ -177,8 +177,8 @@ export const SAFE_READ_TOOLS: ReadonlySet<string> = new Set([
   // #255 — cross-bot READS are pure host-registry reads with no filesystem path
   // (and no secret: `bot.list`/`bot.get` return allowlisted fields only), so they
   // belong on the Tier-1 list. Every WRITE (`bot_create` / `bot_delete` /
-  // `bot_skills` / `bot_memory` / `bot_cron` / `bot_channels` /
-  // `bot_sessions_groups`) stays out: it reaches the human card here, and each
+  // `bot_skills` / `bot_memory` / `bot_cron` / `bot_channels` / `bot_sessions`)
+  // stays out: it reaches the human card here, and each
   // destructive action additionally passes `confirmDestructiveAction`.
   'bot_list',
   'bot_get',

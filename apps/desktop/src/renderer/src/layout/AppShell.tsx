@@ -10,12 +10,9 @@ import LibraryPage from '../library/LibraryPage'
 import SettingsPanel from './SettingsPanel'
 import TitleBar from './TitleBar'
 import BotConfigView from '../bots/BotConfigView'
-import GroupChatView from '../bots/GroupChatView'
 import CreateBotModal from '../bots/CreateBotModal'
-import CreateGroupModal from '../bots/CreateGroupModal'
 import { useBots } from '../bots/useBots'
 import { sortBotsForRail } from '../bots/botConfigModel'
-import { groupMentionIds, groupUnreadIds, preventSidebarFocus } from './LeftSidebar'
 import { useChatModelOptions } from '../hooks/useChatModelOptions'
 import { OPEN_PLUGIN_CONFIG_EVENT, OPEN_PLUGIN_PAGE_EVENT, OPEN_SETTINGS_MODEL_EVENT, type SettingsTabKey } from './settingsNav'
 import OutputPanel from '../output/OutputPanel'
@@ -31,7 +28,7 @@ import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
 
-// 'activity' = 活动页；'botconfig' / 'groups' / 'group' = #252 的多 Bot 面。
+// 'activity' = 活动页；'botconfig' = #252 的多 Bot 面（#276 删了群聊视图）。
 import type { MainView } from './mainView'
 
 const { Sider } = Layout
@@ -67,24 +64,13 @@ export default function AppShell(): JSX.Element {
   // `refresh` is what the `bots:changed` push (#255) calls, so a mutation made by
   // an agent tool anywhere in the app re-renders the rail + sidebar + config tabs
   // WITHOUT a reload.
-  const { bots, groups, refresh: refreshBots } = useBots()
+  const { bots, refresh: refreshBots } = useBots()
   useEffect(() => window.api.bots.onChanged(() => refreshBots()), [refreshBots])
   // `default` first, then custom bots by name (`sortBotsForRail` is pure + gated).
   const railBots = sortBotsForRail(bots)
   const activeBotId = store.activeBotId ?? DEFAULT_BOT_ID
   const activeBot = railBots.find((b) => b.id === activeBotId) ?? null
-  const [activeGroupId, setActiveGroupId] = useState<string | null>(null)
-  const activeGroup = groups.find((g) => g.id === activeGroupId) ?? null
-  /** Group "seen" watermark — the host has no per-group unread counter (see
-   *  `groupUnreadIds`); opening a group clears its dot. */
-  const [groupSeenAt, setGroupSeenAt] = useState<Record<string, number>>({})
-  const unreadGroupIds = groupUnreadIds(groups, groupSeenAt)
-  /** #256 — groups whose latest reply @-mentions the human. Cleared by opening the
-   *  group, so the badge means "you have not looked at this yet". */
-  const [mentionedGroupIds, setMentionedGroupIds] = useState<Set<string>>(() => new Set())
-  const visibleMentionIds = groupMentionIds(mentionedGroupIds, activeGroupId)
   const [createBotOpen, setCreateBotOpen] = useState(false)
-  const [createGroupOpen, setCreateGroupOpen] = useState(false)
   const { options: modelOptions } = useChatModelOptions()
   const peerBots = railBots.filter((b) => b.id !== activeBotId)
   // issue #233: an artifact search hit opens the Library with the query seeded.
@@ -413,13 +399,11 @@ export default function AppShell(): JSX.Element {
 
   /**
    * Rail → bot. Switching a bot switches the WHOLE context: sessions, skills,
-   * memory and artifacts all belong to it, so we land on that bot's main chat and
-   * drop any group selection (a group is a different subject, not a sub-view).
+   * memory and artifacts all belong to it, so we land on that bot's main chat.
    */
   const handleSelectBot = useCallback(
     (botId: string) => {
       if (!botId) return
-      setActiveGroupId(null)
       // `session/setActiveBot` also selects `mainChatId(botId)` — one action owns it.
       if (botId !== (store.activeBotId ?? DEFAULT_BOT_ID)) {
         dispatch({ type: 'session/setActiveBot', botId })
@@ -431,48 +415,6 @@ export default function AppShell(): JSX.Element {
     [dispatch, store.activeBotId],
   )
 
-  const handleOpenGroups = useCallback(() => setMainView('groups'), [])
-  const handleSelectGroup = useCallback((groupId: string) => {
-    if (!groupId) return
-    setActiveGroupId(groupId)
-    // Opening a group IS reading it — the dot clears here, not on a timer.
-    setGroupSeenAt((cur) => ({ ...cur, [groupId]: Date.now() }))
-    // …and so does the mention badge (see `groupMentionIds`).
-    setMentionedGroupIds((cur) => {
-      if (!cur.has(groupId)) return cur
-      const next = new Set(cur)
-      next.delete(groupId)
-      return next
-    })
-    setMainView('group')
-  }, [])
-  /**
-   * #256 — a group reply that names the human. The group already on screen is not a
-   * badge (the message is right there), and `groupMentionIds` re-checks that on read.
-   */
-  const handleUserMentioned = useCallback(
-    (groupId: string) => {
-      if (!groupId || groupId === activeGroupId) return
-      setMentionedGroupIds((cur) => (cur.has(groupId) ? cur : new Set(cur).add(groupId)))
-    },
-    [activeGroupId],
-  )
-
-  /**
-   * #259 — group list + unfocused `@user` badge stay live. Every group mutation
-   * (create / rename / member change / delete) re-lists; a `groups:send` whose
-   * reply names the human carries `mentionedUser` so the rail + sidebar badges
-   * light even when `GroupChatView` is unmounted (the user switched away).
-   */
-  useEffect(
-    () =>
-      window.api.groups.onChanged((payload) => {
-        refreshBots()
-        if (payload?.mentionedUser && payload.groupId) handleUserMentioned(payload.groupId)
-      }),
-    [refreshBots, handleUserMentioned],
-  )
-
   /**
    * A deleted bot takes its sessions/memory/skills/cron with it (#248 host contract),
    * so the renderer must leave the ghost before the next render: land on `default`'s
@@ -480,7 +422,6 @@ export default function AppShell(): JSX.Element {
    */
   const handleBotDeleted = useCallback(
     (nextSessionId: string) => {
-      setActiveGroupId(null)
       refreshBots()
       dispatch({ type: 'session/setActiveBot', botId: DEFAULT_BOT_ID })
       if (nextSessionId) dispatch({ type: 'session/select', sessionId: nextSessionId })
@@ -543,7 +484,7 @@ export default function AppShell(): JSX.Element {
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
       <Layout className={`ft-shell ft-shell-3col${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ flex: 1, minHeight: 0 }}>
-      {/* Column 1 — always visible, 52px, owns switch bot / groups / workbench. */}
+      {/* Column 1 — always visible, 52px, owns switch bot / workbench. */}
       <BotRail
         locale={settings.locale}
         bots={railBots}
@@ -553,8 +494,6 @@ export default function AppShell(): JSX.Element {
         collapsed={layout.siderCollapsed}
         onCreateBot={() => setCreateBotOpen(true)}
         onSelectBot={handleSelectBot}
-        onOpenGroups={handleOpenGroups}
-        groupsMentioned={visibleMentionIds.size > 0}
         onMainViewChange={handleMainViewChange}
         onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
       />
@@ -578,15 +517,8 @@ export default function AppShell(): JSX.Element {
               setMainView('library')
             }}
             bot={activeBot}
-            groups={groups}
-            bots={railBots}
-            activeGroupId={activeGroupId}
-            unreadGroupIds={unreadGroupIds}
-            mentionedGroupIds={visibleMentionIds}
             onOpenBotConfig={() => setMainView('botconfig')}
             onBotDeleted={handleBotDeleted}
-            onCreateGroup={() => setCreateGroupOpen(true)}
-            onSelectGroup={handleSelectGroup}
           />
         </Sider>
       )}
@@ -609,27 +541,6 @@ export default function AppShell(): JSX.Element {
           ) : (
             <Empty description={t(settings.locale, 'bot.notFound')} style={{ marginTop: 64 }} />
           )
-        ) : mainView === 'group' && activeGroup ? (
-          <GroupChatView
-            group={activeGroup}
-            bots={railBots}
-            locale={settings.locale}
-            onGroupChanged={() => {
-              refreshBots()
-              setGroupSeenAt((cur) => ({ ...cur, [activeGroup.id]: Date.now() }))
-            }}
-            onBack={() => setMainView('groups')}
-            onUserMentioned={handleUserMentioned}
-          />
-        ) : mainView === 'groups' || mainView === 'group' ? (
-          <div className="ft-groups-hub">
-            <div className="ft-empty-line">
-              {groups.length === 0 ? t(settings.locale, 'groups.empty') : t(settings.locale, 'groups.pickHint')}
-            </div>
-            <Button type="text" icon={<PlusOutlined />} onMouseDown={preventSidebarFocus} onClick={() => setCreateGroupOpen(true)}>
-              {t(settings.locale, 'groups.create')}
-            </Button>
-          </div>
         ) : mainView === 'library' ? (
           <LibraryPage
             onCreate={handleCreateArtifact}
@@ -703,22 +614,8 @@ export default function AppShell(): JSX.Element {
         onCreated={(bot) => {
           setCreateBotOpen(false)
           refreshBots()
-          setActiveGroupId(null)
           dispatch({ type: 'session/setActiveBot', botId: bot.id })
           setMainView('chat')
-        }}
-      />
-      <CreateGroupModal
-        open={createGroupOpen}
-        locale={settings.locale}
-        bots={railBots}
-        onCancel={() => setCreateGroupOpen(false)}
-        onCreated={(group) => {
-          setCreateGroupOpen(false)
-          refreshBots()
-          setActiveGroupId(group.id)
-          setGroupSeenAt((cur) => ({ ...cur, [group.id]: Date.now() }))
-          setMainView('group')
         }}
       />
     </div>

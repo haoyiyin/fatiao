@@ -12,9 +12,8 @@
 //   FATIAO_MBOT_MUT=rail-skills      a global skills row appears on the rail
 //   FATIAO_MBOT_MUT=shadow           the new multi-bot CSS grows a box-shadow
 //   FATIAO_MBOT_MUT=skills-botid     SkillsPanel stops forwarding botId
-//   FATIAO_MBOT_MUT=cli-mention      #256 group candidates drop the CLI participants
-//   FATIAO_MBOT_MUT=mention-active    groupMentionIds stops excluding the focused group
-//   FATIAO_MBOT_MUT=mention-badge     the sidebar/rail lose their `@` badge markup
+//   FATIAO_MBOT_MUT=group-file       a deleted group module is back on disk
+//   FATIAO_MBOT_MUT=group-ref        a deleted group module is referenced again
 //   FATIAO_MBOT_MUT=desktop-icon      OutputPanel falls back to the browser globe
 //   FATIAO_MBOT_MUT=rail-add          the rail `+` loses its 36px box
 //   FATIAO_MBOT_MUT=preset-svg        one preset avatar glyph goes missing
@@ -32,7 +31,7 @@
 //   FATIAO_MBOT_MUT=modal-static      delete confirm falls back to the unthemed `Modal.confirm`
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
-import { readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -83,7 +82,6 @@ const mentions = await import('../bots/mentions.ts')
 const rail = await import('./BotRail.tsx')
 const sidebar = await import('./LeftSidebar.tsx')
 const view = await import('./mainView.ts')
-const groupChat = await import('../bots/GroupChatView.tsx')
 
 const canDeleteBot = MUT === 'delete-default' ? () => true : cfg.canDeleteBot
 const mentionCandidatesImpl =
@@ -91,12 +89,16 @@ const mentionCandidatesImpl =
     ? (scope, query) => mentions.mentionCandidates({ ...scope, activeBotId: null }, query)
     : mentions.mentionCandidates
 
-// ── 1. column 1: the rail's three segments ───────────────────────────────────
+// ── 1. column 1: the rail's two segments ─────────────────────────────────────
 const railSrc = read('layout', 'BotRail.tsx')
 
-check('1 rail has exactly three segments: bots | groups | workbench', () => {
+check('1 rail has exactly two segments: bots | workbench (no groups hub, #276)', () => {
   const segs = [...railSrc.matchAll(/className="ft-rail-seg (ft-rail-seg--(\w+))"/g)].map((m) => m[2])
-  assert.deepEqual(segs, ['bots', 'groups', 'global'])
+  assert.deepEqual(segs, ['bots', 'global'])
+  // The negative half: a groups hub cannot come back without this failing.
+  assert.ok(!railSrc.includes('ft-rail-hub'), 'the groups hub button must stay gone')
+  assert.ok(!railSrc.includes('onOpenGroups'), 'the rail must not navigate to a groups view')
+  assert.ok(!railSrc.includes('groupsUnread'), 'a groups unread flag implies a groups surface')
 })
 
 check('1 the workbench segment is app-global only, and has NO skills entry', () => {
@@ -119,11 +121,13 @@ check('1 `default` is pinned first in the rail order, and the input array is unt
   assert.deepEqual(input.map((b) => b.id), ['zzz', 'default', 'aaa'], 'sortBotsForRail must not mutate its input')
 })
 
-// ── 2. column 2: two modes, one collapse control ─────────────────────────────
-check('2 sidebar renders a groups mode and a bot mode (no third "collapsed rail")', () => {
+// ── 2. column 2: one mode, one collapse control ──────────────────────────────
+check('2 sidebar has ONE mode — sessions of the active bot (no groups mode, #276)', () => {
   const sidebarSrc = read('layout', 'LeftSidebar.tsx')
-  assert.match(sidebarSrc, /const groupsMode = isGroupsView\(mainView\)/)
-  assert.match(sidebarSrc, /groupsMode \? \(/)
+  assert.ok(!/isGroupsView|groupsMode/.test(sidebarSrc), 'the groups mode branch must stay gone')
+  assert.ok(!/ft-group-item|ft-group-grid/.test(sidebarSrc), 'no group rows may render')
+  assert.ok(!/onCreateGroup|onSelectGroup/.test(sidebarSrc), 'no group callbacks may be plumbed')
+  assert.match(sidebarSrc, /ft-session-item/, 'the session rows are the list')
   assert.ok(!/collapsed\s*&&/.test(sidebarSrc), 'the collapsed rail branch must be gone (it lives on BotRail)')
   assert.ok(!/ft-nav-items-scroll/.test(sidebarSrc), 'the old scroll-slot collapsed rail must be gone')
 })
@@ -245,18 +249,15 @@ check('4 single-chat candidates filter by the typed query (case-insensitive)', (
   assert.deepEqual(got, ['bot_b'])
 })
 
-check('4 group candidates are scoped to THAT group’s members, in membership order', () => {
-  const got = mentionCandidatesImpl({ bots: BOTS, groupMemberBotIds: ['bot_c', 'bot_a'] }, '').map((b) => b.id)
-  assert.deepEqual(got.sort(), ['bot_a', 'bot_c'])
-  assert.ok(!got.includes('default'), 'a non-member must not be addressable in a group')
-})
-
-check('4 a group needs two members (one bot alone is just a chat)', () => {
-  assert.equal(mentions.canCreateGroup(0), false)
-  assert.equal(mentions.canCreateGroup(1), false)
-  assert.equal(mentions.canCreateGroup(2), true)
-  assert.equal(mentions.canCreateGroup(Number.NaN), false)
-  assert.equal(mentions.MIN_GROUP_MEMBERS, 2)
+check('4 #276 the group scope is gone from the mention model', () => {
+  // One chat, one bot, its peers. The mutation restores the group scoping and
+  // must fail here: a group-only field would silently change the candidate pool.
+  assert.ok(!('groupMemberBotIds' in (mentions.default ?? {})), 'no group scope may be exported')
+  for (const dead of ['canCreateGroup', 'MIN_GROUP_MEMBERS', 'isLocalUser', 'hasUserMention', 'splitMentionSegments']) {
+    assert.equal(mentions[dead], undefined, `${dead} was group-only and must stay deleted`)
+  }
+  const got = mentionCandidatesImpl({ bots: BOTS, activeBotId: 'bot_a' }, '').map((b) => b.id)
+  assert.deepEqual(got.sort(), ['bot_b', 'bot_c', 'default'], 'the scope is flat: every peer, no membership filter')
 })
 
 check('4 the @ token only starts a mention at a word boundary', () => {
@@ -282,16 +283,13 @@ check('4 the popover cursor wraps and never leaves the list', () => {
   assert.equal(mentions.mentionMove(0, 1, 0), -1)
 })
 
-// ── 5. group unread watermark ───────────────────────────────────────────────
-check('5 the group dot clears once the group has been opened', () => {
-  const groups = [
-    { id: 'g1', updatedAt: 100 },
-    { id: 'g2', updatedAt: 200 },
-    { id: 'g3', updatedAt: 50 },
-  ]
-  assert.deepEqual(sidebar.groupUnreadIds(groups, {}), ['g1', 'g2', 'g3'])
-  assert.deepEqual(sidebar.groupUnreadIds(groups, { g1: 100 }), ['g2', 'g3'])
-  assert.deepEqual(sidebar.groupUnreadIds(groups, { g1: 999, g2: 999, g3: 999 }), [])
+// ── 5. the sidebar's row-selection helpers survive without groups ────────────
+check('5 #276 no group watermark helper is left to import', () => {
+  assert.equal(sidebar.groupUnreadIds, undefined, 'the group dot helper must stay deleted')
+  assert.equal(sidebar.groupMentionIds, undefined, 'the @user badge helper must stay deleted')
+  // The helper the session rows DO use is still exported and still pure.
+  assert.equal(sidebar.sidebarRowTabIndex(true), 0)
+  assert.equal(sidebar.sidebarRowTabIndex(false), -1)
 })
 
 // ── 6. keyboard: rail arrows wrap inside a segment ──────────────────────────
@@ -307,12 +305,13 @@ check('6 rail arrows/Home/End step inside the segment and wrap', () => {
 
 check('6 every rail row is a real keyboard target (role + tabIndex + shared handler)', () => {
   // The workbench rows come from the `globalRow()` factory (one literal, four rows),
-  // so count the SOURCE targets, not the rendered rows: the inline bot/group rows +
-  // the factory, and never a row outside the tab walk.
-  assert.ok((railSrc.match(/role="button"/g) || []).length >= 3, 'rail rows are missing role=button')
-  assert.ok((railSrc.match(/tabIndex=\{0\}/g) || []).length >= 3, 'rail rows are missing tabIndex={0}')
+  // so count the SOURCE targets, not the rendered rows: the factory + the inline
+  // bot rows, and never a row outside the tab walk. (Two literals is now the whole
+  // set — #276 dropped the third, the groups hub.)
+  assert.ok((railSrc.match(/role="button"/g) || []).length >= 2, 'rail rows are missing role=button')
+  assert.ok((railSrc.match(/tabIndex=\{0\}/g) || []).length >= 2, 'rail rows are missing tabIndex={0}')
   assert.ok(!/tabIndex=\{-1\}/.test(railSrc), 'no rail row may be removed from the tab walk')
-  assert.ok((railSrc.match(/sidebarRowKeyDown\(e\)/g) || []).length >= 3, 'rail rows must reuse the shared key handler')
+  assert.ok((railSrc.match(/sidebarRowKeyDown\(e\)/g) || []).length >= 2, 'rail rows must reuse the shared key handler')
 })
 
 // ── 7. main stage wiring ────────────────────────────────────────────────────
@@ -329,49 +328,47 @@ check('7 the bot list is live: `bots:changed` re-lists without a reload', () => 
   assert.match(appShellSrc, /window\.api\.bots\.onChanged\(\(\) => refreshBots\(\)\)/)
 })
 
-check('7 groups are live: `groups:changed` re-lists and lights the unfocused `@user` badge', () => {
-  assert.match(appShellSrc, /window\.api\.groups\.onChanged\(/)
-  const effect = appShellSrc.slice(
-    appShellSrc.indexOf('window.api.groups.onChanged'),
-    appShellSrc.indexOf('const handleBotDeleted'),
-  )
-  assert.match(effect, /refreshBots\(\)/, 'a group create/rename/member/delete must re-list')
-  assert.match(effect, /payload\??\.mentionedUser/, 'the send push carries the @user signal')
-  assert.match(effect, /handleUserMentioned\(payload\.groupId\)/, 'rail + sidebar badges must light while GroupChatView is unmounted')
-  // The wire exists on both sides: preload listener + typed renderer surface.
+check('7 the A2A bus is still wired end to end (single-chat `@bot` + `a2a.send`)', () => {
+  // #276 — group chat is gone; the A2A surface is NOT. It moved out of the deleted
+  // `groupsIpc.ts` into its own module, wired from `main/index.ts`.
+  const a2aIpcSrc = read('..', '..', 'main', 'bots', 'a2aIpc.ts')
+  assert.match(a2aIpcSrc, /export function registerA2aIpc\(/)
+  for (const channel of ["'a2a:traces'", "'a2a:invoke'"]) {
+    assert.ok(a2aIpcSrc.includes(channel), `${channel} handler missing from a2aIpc.ts`)
+  }
+  const indexSrc = read('..', '..', 'main', 'index.ts')
+  assert.match(indexSrc, /registerA2aIpc\(\(\) => mainWindow, \(\) => dataRoot\)/)
+  assert.match(indexSrc, /registerA2aTools\(\)/, 'the agent-facing a2a.send tool must stay registered')
+  // Both sides of the preload wire.
   const preloadSrc = read('..', '..', 'preload', 'index.ts')
-  assert.match(preloadSrc, /ipcRenderer\.on\('groups:changed', handler\)/)
-  assert.match(read('env.d.ts'), /onChanged: \(cb: \(payload: GroupsChangedEvent\) => void\)/)
+  assert.match(preloadSrc, /a2a: \{[\s\S]{0,200}ipcRenderer\.invoke\('a2a:invoke'/)
+  assert.match(read('env.d.ts'), /a2a: \{[\s\S]{0,120}traces:/)
+  // The renderer never grew a groups IPC back.
+  assert.ok(!/window\.api\.groups/.test(appShellSrc), 'AppShell must not touch a groups IPC')
+  assert.ok(!/ipcRenderer\.(invoke|on)\('groups:/.test(preloadSrc), 'the preload groups namespace must stay gone')
 })
 
 check('7 switching bots switches the whole context (activeBotId + that bot’s main chat)', () => {
-  const handler = appShellSrc.slice(appShellSrc.indexOf('const handleSelectBot'), appShellSrc.indexOf('const handleOpenGroups'))
+  const handler = appShellSrc.slice(appShellSrc.indexOf('const handleSelectBot'), appShellSrc.indexOf('const handleBotDeleted'))
   assert.match(handler, /session\/setActiveBot/)
-  assert.match(handler, /setActiveGroupId\(null\)/)
   assert.match(handler, /setMainView\('chat'\)/)
+  assert.ok(!/Group/.test(handler), 'switching bots must not carry any group state')
 })
 
-check('7 the main view union has no `skills`, and does have the three new bot views', () => {
+check('7 the main view union has no `skills` and no group views (#276)', () => {
   assert.ok(![...view.MAIN_VIEWS].includes('skills'), 'skills must not be a main view')
-  for (const v of ['botconfig', 'groups', 'group']) assert.ok([...view.MAIN_VIEWS].includes(v), v)
-  assert.equal(view.isGroupsView('groups'), true)
-  assert.equal(view.isGroupsView('group'), true)
-  assert.equal(view.isGroupsView('chat'), false)
+  assert.ok([...view.MAIN_VIEWS].includes('botconfig'), 'botconfig is the one bot-scoped view')
+  for (const v of ['groups', 'group']) assert.ok(![...view.MAIN_VIEWS].includes(v), `${v} must stay gone`)
+  assert.equal(view.isGroupsView, undefined, 'isGroupsView has no caller left')
 })
 
-check('7 group chat sends through the host router (no renderer-side fan-out)', () => {
-  const groupSrc = read('bots', 'GroupChatView.tsx')
-  assert.match(groupSrc, /window\.api\.groups\.send\(group\.id, text\)/)
-  assert.ok(!/agentRun|window\.api\.agent/i.test(groupSrc), 'the renderer must not start bots one by one')
-})
-
-check('7 a group message renders its A2A trace above the reply', () => {
-  const groupSrc = read('bots', 'GroupChatView.tsx')
-  assert.match(groupSrc, /<A2aTraceRow traces=\{msg\.a2aTraces\}/)
+check('7 the A2A trace row is still a rendered, self-contained component', () => {
+  // #276 keeps it: a single chat can still surface a bot-to-bot hop.
   const traceSrc = read('bots', 'A2aTraceRow.tsx')
   for (const col of ['callerBotId', 'targetBotId', 'hop', 'status']) {
     assert.ok(traceSrc.includes(col), `A2A row must show ${col}`)
   }
+  assert.ok(read('App.css').includes('.ft-a2a-trace'), 'the trace styles must survive')
 })
 
 check('7 the composer owns the mention keys and inserts through the chip input', () => {
@@ -444,26 +441,23 @@ check('9 no hard-coded colours (dark/light parity is the token layer’s job)', 
   assert.deepEqual(colours, [], `raw colours: ${colours.join(' ')}`)
 })
 
-check('9 the group create form body scrolls so Permission mode is never clipped', () => {
-  assert.match(read('bots', 'CreateGroupModal.tsx'), /className="ft-bot-form ft-group-create-form"/)
-  assert.match(multiBotCss, /\.ft-group-create-form\s*\{[^}]*max-height:\s*62vh;[^}]*overflow-y:\s*auto;/)
-})
-
-check('9 the group row really draws a 2×2 avatar grid', () => {
-  assert.match(multiBotCss, /\.ft-group-grid\s*\{[^}]*grid-template-columns:\s*1fr 1fr/)
-  assert.match(read('layout', 'LeftSidebar.tsx'), /members\.slice\(0, 4\)/)
+check('9 #276 the group surfaces left no dead CSS behind', () => {
+  // Dead selectors are worse than no selectors: they read as a live feature.
+  for (const dead of ['.ft-group', '.ft-groups', '.ft-preserved', '.ft-cli-', '.ft-rail-hub', '.ft-rail-mention-badge']) {
+    assert.ok(!multiBotCss.includes(dead), `dead group CSS selector: ${dead}`)
+  }
+  // …and the A2A trace styling is NOT group-only: it stays.
+  assert.match(multiBotCss, /\.ft-a2a-trace\s*\{/)
 })
 
 // ── 10. i18n: every new key is translated in zh/en and in all 7 packs ──────
 const i18nSrc = read('i18n', 'i18n.ts')
 const NEW_KEYS = [
-  'rail.bots', 'rail.newBot', 'rail.groups', 'rail.workbench',
+  'rail.bots', 'rail.newBot', 'rail.workbench',
   'bot.config', 'bot.tab.general', 'bot.tab.memory', 'bot.tab.skills', 'bot.tab.cron', 'bot.tab.channels',
   'bot.delete.defaultLocked', 'bot.delete.impact.sessions',
   'bot.cron.edit', 'bot.cron.save', 'bot.cron.saveFailed', 'bot.cron.removeFailed',
-  'groups.title', 'groups.create', 'groups.members', 'groups.mode.mention', 'groups.mode.auto',
-  'groups.mentionBadge',
-  'mention.title', 'a2a.trace', 'nav.groups', 'nav.botNoChannel',
+  'mention.title', 'a2a.trace', 'nav.botNoChannel',
 ]
 check('10 every new key exists in the union, zh and en', () => {
   for (const key of NEW_KEYS) {
@@ -483,9 +477,6 @@ check('10 all 7 host locale packs carry every new key', () => {
   }
 })
 
-// #256 — the keys the group UI actually asks for, harvested from the sources so a
-// new `t(locale, '...')` cannot ship as a literal key string on screen. Mutations
-// drop the pack copies / the zh copy to prove the scan sees the real call sites.
 /** Evaluate one `const name: Record<MessageKey, string> = { ... }` dict verbatim. */
 const dictOf = (src, marker) => {
   const open = src.indexOf('{', src.indexOf(marker))
@@ -503,222 +494,90 @@ const dropKeys = (dict, keys) => {
   for (const k of keys) delete copy[k]
   return copy
 }
-const groupUiKeys = () => {
-  const found = new Set()
-  for (const file of ['GroupChatView.tsx', 'CreateGroupModal.tsx', 'BotMentionPopover.tsx']) {
-    for (const m of read('bots', file).matchAll(/\bt\(locale,\s*'([^']+)'/g)) found.add(m[1])
-  }
-  // Keys reached through an indirection at the call site but still displayed.
-  for (const k of ['groups.cli.progress.status', 'groups.cli.progress.tool',
-    'groups.cli.progress.thought', 'groups.cli.progress.delta',
-    'groups.cli.preserved.dirty', 'groups.cli.preserved.unmerged',
-    'groups.cli.preserved.missing', 'groups.cli.preserved.error',
-    'groups.cli.auth.ok', 'groups.cli.auth.missing', 'groups.cli.auth.unknown']) found.add(k)
-  return [...found].sort()
-}
-check('10 every key the group UI asks for exists in zh, en and all 7 packs', () => {
-  const keys = groupUiKeys()
-  assert.ok(keys.length >= 40, `harvested only ${keys.length} group UI keys`)
+// #276 — the group keys are gone from every layer. This is the anti-drift half of
+// the removal: a stray `t(locale, 'groups.x')` would render a literal key on
+// screen, and a pack that keeps the key would be carried forever.
+const GROUP_KEY_RE = /^groups\.|^(rail|nav)\.groups$/
+check('10 no group key survives in the union, the dictionaries or the packs', () => {
   const zhDict = dictOf(i18nSrc, 'const zh: Record<MessageKey, string> = {')
   const enDict = dictOf(i18nSrc, 'const en: Record<MessageKey, string> = {')
-  const missing = []
-  for (const key of keys) {
-    if (typeof zhDict[key] !== 'string' || zhDict[key] === '') missing.push(`zh:${key}`)
-    if (typeof enDict[key] !== 'string' || enDict[key] === '') missing.push(`en:${key}`)
-    if (!i18nSrc.includes(`'${key}'`)) missing.push(`union:${key}`)
-  }
+  const leaked = [
+    ...Object.keys(zhDict).filter((k) => GROUP_KEY_RE.test(k)).map((k) => `zh:${k}`),
+    ...Object.keys(enDict).filter((k) => GROUP_KEY_RE.test(k)).map((k) => `en:${k}`),
+    ...[...i18nSrc.matchAll(/'((?:groups\.|(?:rail|nav)\.groups)[^']*)'/g)].map((m) => `union:${m[1]}`),
+  ]
   for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
     const raw = readFileSync(join(rendererRoot, '..', '..', '..', 'resources', 'plugins', `locale-${code}`, 'hostLocales.json'), 'utf8')
-    // A missing copy must fail here, not silently render the key in the app.
-    const dict = code === 'es' && MUT === 'i18n-pack' ? dropKeys(JSON.parse(raw)[code], keys) : JSON.parse(raw)[code]
-    for (const key of keys) {
-      // placeholders must survive translation ({n} is the only one in this family)
-      const want = (zhDict[key].match(/\{[^}]+\}/g) ?? []).sort().join()
-      const got = (dict[key] ?? '').match(/\{[^}]+\}/g) ?? []
-      if (typeof dict[key] !== 'string' || dict[key] === '' || got.sort().join() !== want) {
-        missing.push(`${code}:${key}`)
-      }
+    for (const key of Object.keys(JSON.parse(raw)[code])) {
+      if (GROUP_KEY_RE.test(key)) leaked.push(`${code}:${key}`)
     }
   }
-  assert.deepEqual(missing, [], `keys that would render raw: ${missing.join(' ')}`)
+  assert.deepEqual(leaked, [], `group keys that would render raw: ${leaked.join(' ')}`)
 })
 
-check('10 `groups.title` keeps the {n} placeholder the row count needs', () => {
-  const values = [...i18nSrc.matchAll(/'groups\.title':\s*'([^']*)'/g)].map((m) => m[1])
-  assert.equal(values.length, 2, `groups.title occurrences: ${values.length}`)
-  for (const v of values) assert.ok(v.includes('{n}'), `missing {n} in: ${v}`)
-})
-
-// ── 11. #256 — unified participants: user seat, CLI agents, @user badges ────
-const PARTICIPANTS = [
-  { id: 'user:local', name: 'You', kind: 'user' },
-  { id: 'bot_a', name: 'Analyst', kind: 'bot' },
-  { id: 'cli:codex:ab12', name: 'Codex', kind: 'cli', driver: 'codex' },
-  { id: 'cli:pi:cd34', name: 'Pi', kind: 'cli', driver: 'pi' },
-]
-const cliParticipantsImpl =
-  MUT === 'cli-mention'
-    ? PARTICIPANTS.filter((p) => p.kind !== 'cli')
-    : PARTICIPANTS
-
-check('11 group candidates include the CLI participants, never the human seat', () => {
-  const got = mentionCandidatesImpl({ bots: BOTS, groupParticipants: cliParticipantsImpl }, '').map((b) => b.id)
-  assert.deepEqual(got, ['bot_a', 'cli:codex:ab12', 'cli:pi:cd34'], 'bots and CLIs share ONE candidate pool')
-  assert.ok(!got.includes('user:local'), 'you cannot @ yourself')
-  const typed = mentionCandidatesImpl({ bots: BOTS, groupParticipants: cliParticipantsImpl }, 'cod').map((b) => b.id)
-  assert.deepEqual(typed, ['cli:codex:ab12'], 'a CLI is addressable by name')
-})
-
-check('11 hasUserMention reads the structured list, never the text', () => {
-  const user = { id: 'user:local', kind: 'user', displayName: 'You' }
-  assert.equal(mentions.hasUserMention({ mentions: [user] }), true)
-  assert.equal(mentions.hasUserMention({ mentions: [{ id: 'bot_a', kind: 'bot', displayName: 'Analyst' }] }), false)
-  assert.equal(mentions.hasUserMention({ mentions: [] }), false)
-  assert.equal(mentions.hasUserMention({}), false)
-  assert.equal(mentions.hasUserMention(null), false)
-  assert.equal(mentions.hasUserMention(undefined), false)
-  assert.equal(mentions.LOCAL_USER_ID, 'user:local', 'the host names the human seat exactly this')
-  assert.equal(mentions.isLocalUser('user:local'), true)
-  assert.equal(mentions.isLocalUser('bot_a'), false)
-})
-
-check('11 splitMentionSegments pills every mention and leaves hostile text inert', () => {
-  const list = [
-    { id: 'user:local', kind: 'user', displayName: 'You' },
-    { id: 'cli:codex:ab12', kind: 'cli', displayName: 'Codex' },
-  ]
-  const segs = mentions.splitMentionSegments('hi @You, ask @Codex now', list)
-  assert.deepEqual(
-    segs.map((s) => [s.text, s.mention?.id ?? null]),
-    [
-      ['hi ', null],
-      ['@You', 'user:local'],
-      [', ask ', null],
-      ['@Codex', 'cli:codex:ab12'],
-      [' now', null],
-    ],
-  )
-  // No list ⇒ one plain run: an `@` in prose is not a mention.
-  assert.deepEqual(mentions.splitMentionSegments('hi @You', []), [{ text: 'hi @You' }])
-  // A word boundary is required, and the id form is addressable too.
-  assert.deepEqual(
-    mentions.splitMentionSegments('@CodexIV', list).map((s) => s.mention?.id ?? null),
-    [null],
-  )
-  assert.deepEqual(
-    mentions.splitMentionSegments('ping @user:local', list).map((s) => s.mention?.id ?? null),
-    [null, 'user:local'],
-  )
-  // Display names are data, not markup: they are never re-interpreted.
-  const hostile = [{ id: 'bot_x', kind: 'bot', displayName: '<img onerror=alert(1)>' }]
-  const out = mentions.splitMentionSegments('hi @<img onerror=alert(1)>', hostile)
-  assert.equal(out.map((s) => s.text).join(''), 'hi @<img onerror=alert(1)>')
-})
-
-check('11 groupMentionIds drops the group you are looking at and keeps the rest', () => {
-  const impl = MUT === 'mention-active' ? (ids) => new Set(ids) : sidebar.groupMentionIds
-  const mentioned = new Set(['g1', 'g2'])
-  assert.deepEqual([...impl(mentioned, 'g1')].sort(), ['g2'])
-  assert.deepEqual([...impl(mentioned, 'g9')].sort(), ['g1', 'g2'])
-  assert.deepEqual([...impl(mentioned, null)].sort(), ['g1', 'g2'])
-  assert.deepEqual([...impl(new Set(), 'g1')], [])
-  assert.notEqual(impl(mentioned, null), mentioned, 'must return a NEW set, never the caller’s')
-  assert.deepEqual([...mentioned].sort(), ['g1', 'g2'], 'the input set must not be mutated')
-})
-
-check('11 GroupChatView keeps the human seat and shows the CLI boundary', () => {
-  const groupSrc = read('bots', 'GroupChatView.tsx')
-  // The panel may never offer "remove" for the human seat.
-  const parts = [
-    { id: 'user:local', kind: 'user', displayName: 'You' },
-    { id: 'bot_a', kind: 'bot', displayName: 'Analyst' },
-    { id: 'cli:x', kind: 'cli', displayName: 'X' },
-  ]
-  assert.equal(groupChat.removableParticipant(parts, 'user:local'), false, 'the human seat is not removable')
-  assert.equal(groupChat.removableParticipant(parts, 'bot_a'), true)
-  assert.equal(groupChat.removableParticipant(parts, 'cli:x'), true)
-  assert.equal(groupChat.removableParticipant(parts, 'nobody'), true, 'an unknown id is not the human')
-  assert.match(groupSrc, /const canRemove = removableParticipant\(participants, participant\.id\)/)
-  // A record written before #256 has no participants array and must still render.
-  assert.deepEqual(groupChat.groupParticipantsOf({ memberBotIds: ['bot_a'] }), [
-    { id: 'bot_a', kind: 'bot', displayName: 'bot_a' },
-  ])
-  assert.deepEqual(groupChat.groupParticipantsOf({ participants: parts, memberBotIds: ['bot_a'] }), parts)
-  // permissionMode + the real workdir/worktreePath are on screen.
-  assert.match(groupSrc, /data-permission-mode=\{cli\.permissionMode\}/)
-  assert.match(groupSrc, /cli\.worktreePath \?\? cli\.workdir/)
-  assert.match(groupSrc, /cli\.worktreePath \|\| cli\.workdir/)
-  assert.match(groupSrc, /'groups\.cli\.permission\.edit' : 'groups\.cli\.permission\.readonly'/, 'the boundary is labelled, not implied')
-  // A dirty/unmerged worktree that survived teardown is surfaced, with its path.
-  assert.match(groupSrc, /data-banner="preserved-worktree"/)
-  assert.match(groupSrc, /value\?\.preservedWorktree\?\.preserved/)
-  assert.match(groupSrc, /<code className="ft-preserved-path">/)
-  assert.match(groupSrc, /\.filter\(\(w\) => w\.preserved\)/)
-  // Every #256 IPC the stage needs is wired.
-  for (const call of [
-    'window.api.groups.probeCli(',
-    'window.api.groups.addCliMember(',
-    'window.api.groups.resetCliSession(',
-    'window.api.groups.onCliProgress(',
-  ]) {
-    assert.ok(groupSrc.includes(call), `GroupChatView must call ${call}`)
+check('10 the single-chat mention keys are still translated everywhere', () => {
+  const keys = ['mention.title', 'a2a.trace']
+  const zhDict = dictOf(i18nSrc, 'const zh: Record<MessageKey, string> = {')
+  const enDict = dictOf(i18nSrc, 'const en: Record<MessageKey, string> = {')
+  for (const key of keys) {
+    assert.ok(typeof zhDict[key] === 'string' && zhDict[key] !== '', `zh missing ${key}`)
+    assert.ok(typeof enDict[key] === 'string' && enDict[key] !== '', `en missing ${key}`)
+    assert.ok(i18nSrc.includes(`'${key}'`), `union missing ${key}`)
+    for (const code of ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']) {
+      const raw = readFileSync(join(rendererRoot, '..', '..', '..', 'resources', 'plugins', `locale-${code}`, 'hostLocales.json'), 'utf8')
+      const dict = code === 'es' && MUT === 'i18n-pack' ? dropKeys(JSON.parse(raw)[code], keys) : JSON.parse(raw)[code]
+      assert.ok(typeof dict[key] === 'string' && dict[key] !== '', `${code} missing ${key}`)
+    }
   }
-  assert.match(groupSrc, /className=\{`ft-mention-pill ft-mention-pill--\$\{seg\.mention\.kind\}`\}/)
-  assert.match(groupSrc, /hasUserMention\(m\)/, 'the ask signal is the structured mention list')
-  assert.match(groupSrc, /onUserMentioned\?\.\(group\.id\)/)
 })
 
-check('11 CLI messages render a monogram avatar, never a missing-bot ?', () => {
-  const groupSrc = read('bots', 'GroupChatView.tsx')
-  // The helper is the contract: participant initial first, driver initial second.
-  assert.equal(groupChat.cliMonogram('codex', 'Codex'), 'C')
-  assert.equal(groupChat.cliMonogram('claude-code', '  qa agent'), 'Q')
-  assert.equal(groupChat.cliMonogram(undefined, ''), 'C')
-  assert.equal(groupChat.cliMonogram(undefined, undefined), 'C')
-  assert.match(groupSrc, /const isCli = msg\.senderKind === 'cli' \|\| msg\.senderType === 'cli'/, 'CLI rows must be identified before the bot fallback')
-  assert.match(
-    groupSrc,
-    /isCli \? \([\s\S]*?ft-group-msg-avatar--cli[\s\S]*?cliMonogram\(senderCli\?\.driver, displayNameOf\(msg\.senderId\)\)/,
-    'the CLI branch must render the monogram badge before BotAvatar',
-  )
-  // Still flat + <=10px: the new badge is covered by the global CSS gates above.
-  assert.match(
-    multiBotCss,
-    /\.ft-group-msg-avatar--cli\s*\{[^}]*border-radius:\s*var\(--ft-radius-(sm|md|lg|pill)\)/,
-  )
+// ── 11. #276 — group chat is GONE; single-chat `@bot` + A2A stay ────────────
+const botsDir = join(rendererRoot, 'bots')
+const mainBotsDir = join(rendererRoot, '..', '..', 'main', 'bots')
+
+check('11 the group modules and their adapters no longer exist', () => {
+  const dead = [
+    join(mainBotsDir, 'groups.ts'),
+    join(mainBotsDir, 'groupsIpc.ts'),
+    join(mainBotsDir, 'groups.selfcheck.mjs'),
+    join(mainBotsDir, 'cliA2aAdapter.ts'),
+    join(mainBotsDir, 'cliA2aAdapter.selfcheck.mjs'),
+    join(mainBotsDir, 'cliWorktree.ts'),
+    join(mainBotsDir, 'cliWorktree.selfcheck.mjs'),
+    join(botsDir, 'GroupChatView.tsx'),
+    join(botsDir, 'CreateGroupModal.tsx'),
+  ]
+  // The control proves the check can see a file at all: swap a live module in.
+  const probe = MUT === 'group-file' ? [...dead, join(mainBotsDir, 'a2a.ts')] : dead
+  for (const file of probe) assert.equal(existsSync(file), false, `still on disk: ${file}`)
 })
 
-check('11 AppShell owns the badge state and clears it on focus', () => {
-  assert.match(appShellSrc, /const \[mentionedGroupIds, setMentionedGroupIds\] = useState<Set<string>>/)
-  assert.match(appShellSrc, /const visibleMentionIds = groupMentionIds\(mentionedGroupIds, activeGroupId\)/)
-  const select = appShellSrc.slice(appShellSrc.indexOf('const handleSelectGroup'), appShellSrc.indexOf('const handleUserMentioned'))
-  assert.match(select, /next\.delete\(groupId\)/, 'opening a group clears its badge')
-  const handler = appShellSrc.slice(appShellSrc.indexOf('const handleUserMentioned'), appShellSrc.indexOf('const handleBotDeleted'))
-  assert.match(handler, /if \(!groupId \|\| groupId === activeGroupId\) return/, 'the group on screen is not a badge')
-  assert.match(appShellSrc, /onUserMentioned=\{handleUserMentioned\}/)
-  assert.match(appShellSrc, /mentionedGroupIds=\{visibleMentionIds\}/)
-  assert.match(appShellSrc, /groupsMentioned=\{visibleMentionIds\.size > 0\}/)
-})
-
-check('11 the sidebar and the rail draw the `@` badge for unfocused mentions', () => {
-  // The mutation models "the badge markup was never added" — the source must lose it.
-  const stripBadge = (src) => (MUT === 'mention-badge' ? src.replace(/ft-(group|rail)-mention-badge/g, 'ft-badge-removed') : src)
-  const sidebarSrc = stripBadge(read('layout', 'LeftSidebar.tsx'))
-  const railSource = stripBadge(read('layout', 'BotRail.tsx'))
-  assert.match(sidebarSrc, /mentionedGroupIds\?: ReadonlySet<string>/)
-  assert.ok(sidebarSrc.includes('ft-group-mention-badge'), 'the group row must draw the mention badge')
-  assert.match(sidebarSrc, /mentionedGroupIds\?\.has\(group\.id\) && activeGroupId !== group\.id/)
-  assert.match(sidebarSrc, /aria-label=\{t\(locale, 'groups\.mentionBadge'\)\}/)
-  assert.match(railSource, /groupsMentioned\?: boolean/)
-  assert.ok(railSource.includes('ft-rail-mention-badge'), 'the groups hub must draw the mention badge')
-  assert.match(railSource, /groupsMentioned \? \(/, 'a mention outranks the plain unread dot')
-  assert.match(railSource, /aria-label=\{t\(locale, 'groups\.mentionBadge'\)\}/)
-  // …and both classes are actually styled inside the flat multi-bot block.
-  assert.match(multiBotCss, /\.ft-group-mention-badge\s*\{/)
-  assert.match(multiBotCss, /\.ft-rail-mention-badge\s*\{/)
-  for (const cls of ['.ft-mention-pill', '.ft-mention-pill--user', '.ft-mention-badge', '.ft-group-kind-badge', '.ft-group-perm-badge', '.ft-cli-progress', '.ft-preserved-banner', '.ft-group-cli-member']) {
-    assert.ok(multiBotCss.includes(cls), `missing #256 style: ${cls}`)
+check('11 no source still references the deleted group modules or IPC', () => {
+  const scanRoots = [rendererRoot, join(rendererRoot, '..', '..', 'main'), join(rendererRoot, '..', '..', 'preload')]
+  const banned = [/GroupChatView/, /CreateGroupModal/, /groupsIpc/, /cliA2aAdapter/, /cliWorktree/, /api\.groups/, /groups:changed/, /GroupsChangedEvent/]
+  const hits = []
+  for (const root of scanRoots) {
+    for (const file of readdirSync(root, { recursive: true })) {
+      const abs = join(root, String(file))
+      if (!/\.[cm]?tsx?$/.test(abs) || /selfcheck/.test(abs)) continue
+      const src = readFileSync(abs, 'utf8')
+      for (const re of banned) if (re.test(src)) hits.push(`${abs.replace(rendererRoot, '')}: ${re}`)
+    }
   }
+  if (MUT === 'group-ref') hits.push('injected: window.api.groups.list()')
+  assert.deepEqual(hits, [], `dangling group references: ${hits.join(' | ')}`)
+})
+
+check('11 the single-chat mention popover keeps the #272 explicit-open gate', () => {
+  const popover = read('bots', 'BotMentionPopover.tsx')
+  assert.match(popover, /if \(!open \|\| candidates\.length === 0\) return null/, 'an unfiltered list must never paint itself')
+  assert.match(popover, /onMouseDown=\{\(e\) => e\.preventDefault\(\)\}/, 'picking must not blur the composer')
+  assert.match(popover, /role="listbox"/)
+  assert.ok(!/groups\.|kind === 'cli'|kind === 'user'/.test(popover), 'the group-only badges must stay deleted')
+  // The single-chat path is the ONLY consumer left, and it is still wired.
+  const composer = read('chat', 'ChatComposer.tsx')
+  assert.match(composer, /<BotMentionPopover/)
+  assert.match(composer, /mentionPicker !== null && mentionList\.length > 0/)
 })
 
 // ── 12. #261 — desktop tab icon, rail `+` box, preset avatars ──────────────
@@ -840,7 +699,7 @@ check('13 every host rail control answers hover with an immediate right-side too
   assert.match(src, /mouseEnterDelay=\{0\}/, 'the tooltip may not wait on the native title delay')
   assert.ok(around('bots.map((bot) => {').includes('railTip('), 'bot tiles render bare')
   assert.ok(around('className="ft-rail-add"', { after: false }).includes('railTip('), 'the `+` renders bare')
-  assert.ok(around('className={`ft-rail-hub', { after: false }).includes('railTip('), 'the groups hub renders bare')
+  assert.ok(!railSrc.includes('ft-rail-hub'), 'the groups hub is not a control any more')
   assert.ok(around('ft-rail-toggle', { after: false }).includes('railTip('), 'the collapse toggle renders bare')
   // `globalRow` builds every workbench tile, so tooltipping it covers all four.
   const globalRowDef = railSrc.slice(railSrc.indexOf('const globalRow ='), railSrc.indexOf('return (\n    <div className="ft-bot-rail"'))

@@ -1,20 +1,20 @@
 /**
  * #252 — Column 1: the 52px bot rail.
  *
- * Three vertically separated segments, and the separation is the whole point:
+ * Two vertically separated segments, and the separation is the whole point:
  *
  *   1. BOTS      — `default` (Fatiao) pinned first, then custom bots, then `+`.
  *                  Clicking one switches `activeBotId` and lands on THAT bot's
  *                  main chat (`mainChatId(botId)`).
- *   2. GROUPS    — ONE hub icon for all groups (unread aggregated). Individual
- *                  groups are not flattened into the rail: they are a list, and
- *                  the list lives in Column 2 (`LeftSidebar` groups mode).
- *   3. WORKBENCH — app-global surfaces, shared by every bot: Activity, Library,
+ *   2. WORKBENCH — app-global surfaces, shared by every bot: Activity, Library,
  *                  Plugins, Settings. The plugin nav items (`shell.nav.item`) sit
  *                  between Plugins and Settings, behind a hairline: a pack page is
  *                  a different kind of destination from a host one (#263).
  *                  Nothing here is bot-scoped, and a bot is never INSIDE the
  *                  plugin manager.
+ *
+ * There is no groups segment: #276 removed group chat, so a bot is one chat and
+ * cross-bot work goes through the A2A bus instead of a room.
  *
  * There is deliberately NO skills entry: skills belong to a bot (Bot Config ▸
  * Skills), so a global skills page does not exist.
@@ -26,7 +26,6 @@ import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'rea
 import { Button, Tooltip } from 'antd'
 import {
   ApiOutlined,
-  AppstoreOutlined,
   FolderOpenOutlined,
   LineChartOutlined,
   MenuFoldOutlined,
@@ -65,13 +64,8 @@ export interface BotRailProps {
   runningBotIds?: readonly string[]
   /** Bots with an unread dot. */
   unreadBotIds?: readonly string[]
-  /** Any group with unread activity ⇒ the hub dot. */
-  groupsUnread?: boolean
-  /** #256 — some group is waiting on the human (@-mention) ⇒ the hub badge. */
-  groupsMentioned?: boolean
   onCreateBot: () => void
   onSelectBot: (botId: string) => void
-  onOpenGroups: () => void
   onMainViewChange: (view: MainView) => void
   onToggleCollapse: () => void
 }
@@ -85,11 +79,8 @@ export default function BotRail({
   collapsed,
   runningBotIds = [],
   unreadBotIds = [],
-  groupsUnread = false,
-  groupsMentioned = false,
   onCreateBot,
   onSelectBot,
-  onOpenGroups,
   onMainViewChange,
   onToggleCollapse,
 }: BotRailProps): JSX.Element {
@@ -136,8 +127,6 @@ export default function BotRail({
     rows[next]?.focus()
   }
 
-  const groupsActive = mainView === 'groups' || mainView === 'group'
-
   /**
    * #263 — EVERY rail control answers hover the same way: an antd `Tooltip` to the
    * right, on the first frame of the hover (`mouseEnterDelay={0}`). The native
@@ -182,7 +171,7 @@ export default function BotRail({
       <div className="ft-rail-seg ft-rail-seg--bots" role="group" aria-label={t(locale, 'rail.bots')}>
         <div className="ft-rail-scroll">
           {bots.map((bot) => {
-            const active = bot.id === activeBotId && !groupsActive
+            const active = bot.id === activeBotId
             const running = runningBotIds.includes(bot.id)
             const unread = unreadBotIds.includes(bot.id)
             return railTip(
@@ -218,34 +207,6 @@ export default function BotRail({
             onClick={onCreateBot}
             aria-label={t(locale, 'rail.newBot')}
           />,
-        )}
-      </div>
-
-      <div className="ft-rail-seg ft-rail-seg--groups" role="group" aria-label={t(locale, 'rail.groups')}>
-        {railTip(
-          t(locale, 'rail.groups'),
-          <div
-            className={`ft-rail-hub${groupsActive ? ' active' : ''}`}
-            role="button"
-            tabIndex={0}
-            aria-label={t(locale, 'rail.groups')}
-            aria-current={sidebarAriaCurrent(groupsActive)}
-            onMouseDown={preventSidebarFocus}
-            onClick={onOpenGroups}
-            onKeyDown={(e) => {
-              onRowKeyDown(e)
-              sidebarRowKeyDown(e)
-            }}
-          >
-            <AppstoreOutlined />
-            {groupsMentioned ? (
-              <span className="ft-rail-mention-badge" aria-label={t(locale, 'groups.mentionBadge')}>
-                @
-              </span>
-            ) : groupsUnread ? (
-              <span className="ft-rail-dot" aria-hidden="true" />
-            ) : null}
-          </div>,
         )}
       </div>
 

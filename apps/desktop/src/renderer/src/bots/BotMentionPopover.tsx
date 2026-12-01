@@ -1,9 +1,8 @@
 /**
- * #252 — the `@bot` mention popover (shared by the single-bot composer and the
- * group composer).
+ * #252 — the `@bot` mention popover (single-chat composer + new-task page).
  *
  * Rendering only: the KEY handling lives with the text field that owns the caret
- * (`ChatComposer` / `GroupChatView`), because a popover cannot know where the
+ * (`ChatComposer` / `NewTaskPage`), because a popover cannot know where the
  * draft's mention token starts. `role=listbox` + `role=option` + `aria-selected`
  * are what make it announceable; the rows are real click targets with
  * `onMouseDown` prevented so the composer keeps the caret.
@@ -47,15 +46,6 @@ export function BotMentionPopover({
         >
           <BotAvatar bot={bot} size={20} />
           <span className="ft-mention-name">{bot.name}</span>
-          {/* #256 — a CLI row says which command it will spawn; silence would make
-              two agents with the same display name indistinguishable. */}
-          {bot.kind === 'cli' ? (
-            <span className="ft-mention-badge ft-mention-badge--cli">
-              {`CLI · ${bot.driver ?? 'custom'}`}
-            </span>
-          ) : bot.kind === 'user' ? (
-            <span className="ft-mention-badge">{t(locale, 'groups.kind.user')}</span>
-          ) : null}
         </div>
       ))}
     </div>

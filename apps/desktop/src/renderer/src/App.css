@@ -5563,7 +5563,6 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex: 1 1 auto;
   min-height: 0;
 }
-.ft-rail-seg--groups,
 .ft-rail-seg--global {
   flex: 0 0 auto;
   padding-top: 6px;
@@ -5604,7 +5603,6 @@ html[data-platform="darwin"] .ft-bot-rail {
   display: block;
 }
 .ft-rail-bot,
-.ft-rail-hub,
 .ft-rail-btn {
   position: relative;
   display: flex;
@@ -5623,19 +5621,16 @@ html[data-platform="darwin"] .ft-bot-rail {
   transition: background-color var(--ft-ease), color var(--ft-ease);
 }
 .ft-rail-bot:hover,
-.ft-rail-hub:hover,
 .ft-rail-btn:hover {
   background: var(--ft-bg-hover);
   color: var(--ft-text);
 }
 .ft-rail-bot.active,
-.ft-rail-hub.active,
 .ft-rail-btn.active {
   background: var(--ft-bg-active);
   color: var(--ft-text-title);
 }
 .ft-rail-bot:focus-visible,
-.ft-rail-hub:focus-visible,
 .ft-rail-btn:focus-visible,
 .ft-rail-add:focus-visible,
 .ft-rail-toggle:focus-visible {
@@ -5676,7 +5671,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   display: none;
 }
 /* Ant's `.ant-btn-icon-only` is 32px wide; the `+` has to be a 36px box like
-   `.ft-rail-bot` / `.ft-rail-hub` or it sits off-centre in the rail column. */
+   `.ft-rail-bot` or it sits off-centre in the rail column. */
 .ft-bot-rail .ft-rail-add,
 .ant-btn.ft-rail-add {
   display: inline-flex;
@@ -5741,7 +5736,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   display: flex;
   justify-content: center;
 }
-/* #263 — same 36x36 box as `.ft-rail-bot` / `.ft-rail-hub` / `.ft-rail-add`, so the
+/* #263 — same 36x36 box as `.ft-rail-bot` / `.ft-rail-add`, so the
    collapse icon shares their vertical centreline instead of sitting 4px left of it
    (antd's icon-only button is 28px here, which left the column ragged). */
 .ft-bot-rail .ft-rail-toggle,
@@ -5801,299 +5796,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   border-radius: var(--ft-radius-pill);
   background: var(--ft-accent);
   flex: 0 0 auto;
-}
-
-/* Groups mode rows: 2×2 member avatar grid + name + member line. */
-.ft-group-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: var(--ft-radius-md);
-  cursor: default;
-  min-width: 0;
-  transition: background-color var(--ft-ease);
-}
-.ft-group-item:hover {
-  background: var(--ft-bg-hover);
-}
-.ft-group-item.active {
-  background: var(--ft-bg-active);
-}
-.ft-group-item:focus-visible {
-  outline: 2px solid var(--ft-focus);
-  outline-offset: -2px;
-}
-.ft-group-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  grid-auto-rows: 1fr;
-  gap: 1px;
-  width: 30px;
-  height: 30px;
-  flex: 0 0 30px;
-  border-radius: var(--ft-radius-sm);
-  overflow: hidden;
-  background: var(--ft-bg-hover);
-}
-.ft-group-copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-  gap: 1px;
-}
-.ft-group-name {
-  font-size: 13px;
-  line-height: 1.35;
-}
-.ft-group-members {
-  font-size: 11px;
-  line-height: 1.3;
-}
-
-/* Groups hub empty state (Column 3, before a group is picked). */
-.ft-groups-hub {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  flex: 1;
-  min-height: 0;
-}
-
-/* ── Group chat stage ── */
-.ft-groupchat {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  padding: 4px 16px 12px;
-}
-.ft-groupchat-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 0 8px;
-  min-width: 0;
-}
-.ft-groupchat-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-  padding: 2px 4px;
-  border: none;
-  background: transparent;
-  color: var(--ft-text);
-  cursor: default;
-  border-radius: var(--ft-radius-sm);
-  text-align: left;
-}
-.ft-groupchat-title:hover {
-  background: var(--ft-bg-hover);
-}
-.ft-groupchat-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ft-text-title);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ft-groupchat-stack {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: 0 0 auto;
-}
-.ft-groupchat-body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  gap: 12px;
-}
-.ft-groupchat-messages {
-  flex: 1;
-  min-width: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 4px 2px 8px;
-}
-.ft-groupchat-members {
-  flex: 0 0 180px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-  border-left: 1px solid var(--ft-divider);
-  overflow-y: auto;
-}
-.ft-group-member-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.ft-group-member {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 4px 6px;
-  border: none;
-  background: transparent;
-  color: var(--ft-text-secondary);
-  border-radius: var(--ft-radius-sm);
-  font-size: 12px;
-  cursor: default;
-  text-align: left;
-}
-.ft-group-member:hover {
-  background: var(--ft-bg-hover);
-}
-.ft-group-member.active {
-  color: var(--ft-text-title);
-  background: var(--ft-bg-active);
-}
-.ft-group-member:focus-visible {
-  outline: 2px solid var(--ft-focus);
-  outline-offset: -2px;
-}
-.ft-group-msg {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 13px;
-  color: var(--ft-text);
-  min-width: 0;
-}
-.ft-group-msg-head {
-  display: flex;
-  align-items: center;
-  /* Token-free breathing room so the CLI path and the permission badge
-     never share an edge, whatever the driver name's length. */
-  gap: 6px;
-}
-.ft-group-msg-name {
-  font-size: 12px;
-  color: var(--ft-text-secondary);
-}
-.ft-group-msg-avatar--user {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--ft-radius-pill);
-  background: var(--ft-bg-active);
-  color: var(--ft-text-title);
-  font-size: 10px;
-}
-/* #259 — CLI rows are not bots: an initial badge, not a missing-bot `?`. */
-.ft-group-msg-avatar--cli {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--ft-border);
-  border-radius: var(--ft-radius-sm);
-  background: var(--ft-bg-active);
-  color: var(--ft-text-title);
-  font-size: 10px;
-  font-weight: 600;
-}
-.ft-group-msg-text {
-  white-space: pre-wrap;
-  word-break: break-word;
-  line-height: 1.55;
-  color: var(--ft-text);
-}
-.ft-groupchat-composer {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--ft-divider);
-}
-.ft-groupchat-routing {
-  flex: 0 0 auto;
-  padding-bottom: 2px;
-}
-.ft-group-routing-chip {
-  border: 1px solid var(--ft-border);
-  background: transparent;
-  color: var(--ft-text-secondary);
-  border-radius: var(--ft-radius-pill);
-  font-size: 11px;
-  padding: 2px 10px;
-  cursor: default;
-  white-space: nowrap;
-}
-.ft-group-routing-chip:hover {
-  background: var(--ft-bg-hover);
-  color: var(--ft-text);
-}
-.ft-group-routing-chip.active {
-  color: var(--ft-text-title);
-  border-color: var(--ft-accent);
-}
-.ft-group-routing-chip:focus-visible {
-  outline: 2px solid var(--ft-focus);
-  outline-offset: 1px;
-}
-.ft-groupchat-input {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-}
-
-/* Group picker (Create Group modal) */
-.ft-group-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 240px;
-  overflow-y: auto;
-  border: 1px solid var(--ft-divider);
-  border-radius: var(--ft-radius-md);
-  padding: 4px;
-}
-.ft-group-picker-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 6px;
-  border: none;
-  background: transparent;
-  color: var(--ft-text-secondary);
-  border-radius: var(--ft-radius-sm);
-  font-size: 12px;
-  cursor: default;
-  text-align: left;
-  width: 100%;
-}
-.ft-group-picker-row:hover {
-  background: var(--ft-bg-hover);
-}
-.ft-group-picker-row.active {
-  background: var(--ft-bg-active);
-  color: var(--ft-text-title);
-}
-.ft-group-picker-row:focus-visible {
-  outline: 2px solid var(--ft-focus);
-  outline-offset: -2px;
-}
-
-/* ─ Mention popover (composer + group composer) —
+}/* ─ Mention popover (composer + group composer) —
    Anchored to the nearest positioned ancestor (`.ft-composer-frame`), so `bottom:
    100% + 4px` sits it just above the composer card, at the card's left edge. #272:
    the component only paints while the composer's picker state is OPEN (typing a
@@ -6271,15 +5974,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex-direction: column;
   gap: 12px;
   max-width: 520px;
-}
-/* #259 — 976×672 windows clip the CLI permission field. Scroll the form body,
-   never the modal frame: the title and OK/Cancel stay put. */
-.ft-group-create-form {
-  max-height: 62vh;
-  overflow-y: auto;
-  padding-right: 4px;
-}
-.ft-bot-form-row {
+}.ft-bot-form-row {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -6403,48 +6098,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex: 0 0 auto;
   font-size: 11px;
   color: var(--ft-text-muted);
-}
-
-/* ── #256 — unified participants: kind / permission badges, CLI members,
-      live progress, preserved worktrees, and the unfocused `@user` badges.
-      Flat by contract: tokens only, no box-shadow, radii from the 8/10/999 set. ── */
-.ft-group-kind-badge,
-.ft-group-perm-badge,
-.ft-mention-badge {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  padding: 0 5px;
-  border: 1px solid var(--ft-border);
-  border-radius: var(--ft-radius-sm);
-  font-size: 10px;
-  line-height: 1.6;
-  color: var(--ft-text-secondary);
-  white-space: nowrap;
-}
-.ft-group-kind-badge--user {
-  border-color: var(--ft-border-strong);
-  color: var(--ft-text-title);
-}
-.ft-group-kind-badge--cli,
-.ft-mention-badge--cli {
-  border-color: var(--ft-accent-muted);
-}
-/* The permission mode IS the boundary: `edit` may write to the repo. */
-.ft-group-perm-badge[data-permission-mode='edit'] {
-  border-color: var(--ft-accent);
-  color: var(--ft-accent-text);
-}
-.ft-group-cli-path {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--ft-text-muted);
-}
-/* Inline `@participant` runs. Text only — the renderer never builds markup. */
+}/* Inline `@participant` runs. Text only — the renderer never builds markup. */
 .ft-mention-pill {
   padding: 0 3px;
   border-radius: var(--ft-radius-sm);
@@ -6461,237 +6115,4 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-mention-pill--cli {
   background: var(--ft-accent-muted);
-}
-
-/* Live CLI progress stream (collapsed to one line until opened). */
-.ft-cli-progress {
-  min-width: 0;
-  padding: 4px 8px;
-  border: 1px solid var(--ft-divider);
-  border-radius: var(--ft-radius-md);
-  font-size: 11px;
-  color: var(--ft-text-secondary);
-}
-.ft-cli-progress-toggle {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  width: 100%;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  color: var(--ft-text-secondary);
-  text-align: left;
-  cursor: default;
-}
-.ft-cli-progress-count {
-  flex: 0 0 auto;
-  color: var(--ft-text-title);
-}
-.ft-cli-progress-last {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ft-cli-progress-list {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  max-height: 180px;
-  margin: 6px 0 0;
-  padding: 0;
-  list-style: none;
-  overflow-y: auto;
-}
-.ft-cli-progress-row {
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-}
-.ft-cli-progress-kind {
-  flex: 0 0 auto;
-  color: var(--ft-text-muted);
-}
-.ft-cli-progress-summary {
-  flex: 1;
-  min-width: 0;
-  word-break: break-word;
-}
-.ft-cli-progress-more {
-  color: var(--ft-text-muted);
-}
-
-/* A worktree the teardown refused to delete — the user must see the path. */
-.ft-preserved-banner {
-  padding: 8px 10px;
-  border: 1px solid var(--ft-border-strong);
-  border-radius: var(--ft-radius-md);
-  font-size: 11px;
-  color: var(--ft-text-secondary);
-}
-.ft-preserved-title {
-  font-size: 12px;
-  color: var(--ft-text-title);
-}
-.ft-preserved-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 6px 0 0;
-  padding-left: 16px;
-}
-.ft-preserved-path {
-  font-size: 11px;
-  word-break: break-all;
-}
-.ft-preserved-reason {
-  display: block;
-  color: var(--ft-text-muted);
-}
-
-/* CLI members of a group (sidebar aside) + the add form. */
-.ft-group-cli-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ft-group-cli-member {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--ft-divider);
-  border-radius: var(--ft-radius-md);
-}
-.ft-group-cli-member-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.ft-group-cli-member-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--ft-text-title);
-}
-.ft-group-cli-member-path,
-.ft-group-cli-member-branch {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--ft-text-muted);
-}
-.ft-group-cli-member-notice {
-  font-size: 11px;
-  color: var(--ft-text-secondary);
-}
-.ft-group-cli-member-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.ft-group-cli-add {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.ft-group-cli-add-toggle {
-  align-self: flex-start;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font-size: 11px;
-  color: var(--ft-text-secondary);
-  cursor: default;
-}
-.ft-group-cli-add-toggle:hover {
-  color: var(--ft-text-title);
-}
-.ft-group-cli-add-form {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-/* Create Group: driver probe chips. An unavailable driver is shown, not hidden. */
-.ft-group-cli-form {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ft-group-cli-probes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.ft-group-cli-probe {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border: 1px solid var(--ft-border);
-  border-radius: var(--ft-radius-pill);
-  background: transparent;
-  font-size: 11px;
-  color: var(--ft-text-secondary);
-  cursor: default;
-}
-.ft-group-cli-probe:hover {
-  background: var(--ft-bg-hover);
-}
-.ft-group-cli-probe.picked {
-  border-color: var(--ft-accent);
-  color: var(--ft-text-title);
-}
-.ft-group-cli-probe.unavailable {
-  border-style: dashed;
-  color: var(--ft-text-muted);
-}
-.ft-group-cli-driver {
-  font-size: 11px;
-}
-.ft-group-picker-row--you {
-  color: var(--ft-text-title);
-}
-
-/* Unfocused `@user` mentions: sidebar group row + rail groups hub. */
-.ft-group-mention-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: var(--ft-radius-pill);
-  background: var(--ft-accent);
-  color: var(--ft-bg-canvas);
-  font-size: 11px;
-  line-height: 1;
-}
-.ft-rail-mention-badge {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
-  border-radius: var(--ft-radius-pill);
-  background: var(--ft-accent);
-  color: var(--ft-bg-canvas);
-  font-size: 10px;
-  line-height: 1;
 }
