@@ -1214,6 +1214,11 @@ const outputPanel = readSrc('src/renderer/src/output/OutputPanel.tsx')
 const panelSrc = readSrc('src/renderer/src/output/DesktopViewPanel.tsx')
 const preloadSrc = readSrc('src/preload/index.ts')
 const envSrc = readSrc('src/renderer/src/env.d.ts')
+const i18nSrc = readSrc('src/renderer/src/i18n/i18n.ts')
+// #273: every string the virtual-desktop card and toolbar show, in the order they appear.
+const VIRTUAL_KEYS = ['mode', 'backToBrowser', 'start', 'stop', 'starting', 'building', 'idle', 'needDocker'].map(
+  (k) => 'desktopView.virtual.' + k,
+)
 const mainIndexSrc = readSrc('src/main/index.ts')
 
 check('F1 OutputPanel renders DesktopViewPanel', () => {
@@ -1290,7 +1295,7 @@ check('F16 panel offers Start / mirror fallback when Docker is missing', () => {
   assert.match(panelSrc, /api\.containerStart\(/)
   assert.match(panelSrc, /api\.containerStop\(/)
   assert.match(panelSrc, /ft-desktop-view-linux-card/)
-  assert.match(panelSrc, /container\?\.dockerAvailable \? linuxCopy\('idle', zh\) : linuxCopy\('needDocker', zh\)/)
+  assert.match(panelSrc, /t\(locale, 'desktopView\.virtual\.needDocker'\)/)
   assert.match(panelSrc, /setMode\('mirror'\)/, 'falling back to the off-screen mirror stays one click')
 })
 check('F17 preload + env.d expose the container channels', () => {
@@ -1356,11 +1361,14 @@ check('F18d both packagers ship the image spec as extraResources', () => {
 // the FOREGROUND, so the script never reached chromium/terminal/websockify and the
 // container had no viewer at all. Every long-lived child must be backgrounded.
 // #273: a first run has no image yet, so Start triggers a 1–2 min `docker build`. The card
-// says so instead of showing an unexplained spinner.
-check('F20 the Linux card names the first-run image build while it is busy', () => {
-  assert.match(panelSrc, /首次构建镜像约 1–2 分钟/)
-  assert.match(panelSrc, /first-time image build may take 1–2 min/)
-  assert.match(panelSrc, /containerBusy \? <span style=\{emptyDetailStyle\}>\{linuxCopy\('building', zh\)\}/)
+// says so instead of showing an unexplained spinner — from i18n, not a local table.
+check('F20 the virtual desktop card names the first-run image build while it is busy', () => {
+  assert.match(i18nSrc, /首次构建镜像约 1–2 分钟/)
+  assert.match(i18nSrc, /first-time image build may take 1–2 min/)
+  assert.match(
+    panelSrc,
+    /containerBusy\s*\?\s*\(?\s*<span style=\{emptyDetailStyle\}>\{t\(locale, 'desktopView\.virtual\.building'\)\}/,
+  )
 })
 
 check('F19 no long-lived desktop process runs in the foreground', () => {
@@ -1375,5 +1383,29 @@ check('F19 no long-lived desktop process runs in the foreground', () => {
   }
 })
 
+// #273: the panel copy lives in i18n (MessageKey + zh + en) so every pack can carry it;
+// the local LINUX_COPY table is gone and no Chinese literal may come back.
+check('F21 the virtual desktop copy comes from i18n, not a local copy table', () => {
+  assert.doesNotMatch(panelSrc, /LINUX_COPY|linuxCopy/, 'the local copy table must stay deleted')
+  for (const k of VIRTUAL_KEYS) {
+    const esc = k.replace(/\./g, '\\.')
+    assert.match(panelSrc, new RegExp(`t\\(locale, '${esc}'\\)`), `panel never renders ${k}`)
+    assert.match(i18nSrc, new RegExp(`\\| '${esc}'`), `${k} is not a MessageKey`)
+    assert.equal(
+      (i18nSrc.match(new RegExp(`'${esc}':`, 'g')) ?? []).length,
+      2,
+      `${k} needs both a zh and an en value`,
+    )
+  }
+})
+check('F22 no hardcoded Chinese left in DesktopViewPanel.tsx', () => {
+  const code = panelSrc
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split('\n')
+    .filter((l) => !/^\s*(\/\/|\*)/.test(l))
+    .join('\n')
+  const hit = code.match(/[\u4e00-\u9fff]+/)
+  assert.equal(hit, null, `hardcoded Chinese in DesktopViewPanel.tsx: ${hit && hit[0]}`)
+})
 console.log(`\n${passed} passed, ${failed} failed, ${passed + failed} total`)
 process.exitCode = failed === 0 ? 0 : 1

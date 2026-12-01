@@ -102,7 +102,7 @@ export const DEFAULT_CONTAINER_TIMEOUT_MS = 20_000
 /** A cold `docker build` of the image is 1–2 min, so it gets its own, much larger cap. */
 export const DEFAULT_BUILD_TIMEOUT_MS = 600_000
 /** `status().reason` while the image is being built: the panel shows this verbatim. */
-export const BUILDING_REASON = 'building the Linux desktop image (the first build takes 1–2 min)'
+export const BUILDING_REASON = 'building the virtual desktop image (the first build takes 1–2 min)'
 /** The port appears before noVNC answers; an iframe on a dead port paints a browser error. */
 export const VIEWER_PROBE_ATTEMPTS = 20
 export const VIEWER_PROBE_INTERVAL_MS = 500

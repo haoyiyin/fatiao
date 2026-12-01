@@ -168,37 +168,6 @@ const statusKey: Record<string, string> = {
   takeover: 'desktopView.status.takeover',
 }
 
-/**
- * #273 copy. Deliberately NOT added to `i18n.ts` / the locale packs: the desktop-view
- * strings are already shipped, and copying them here keeps this lane conflict-free.
- * (The container-specific lines have no key yet; they fall back to these two locales.)
- */
-const LINUX_COPY = {
-  mode: { zh: 'Linux 桌面', en: 'Linux desktop' },
-  mirror: { zh: '返回镜像', en: 'Back to mirror' },
-  start: { zh: '启动 Linux 桌面', en: 'Start Linux desktop' },
-  stop: { zh: '停止 Linux 桌面', en: 'Stop Linux desktop' },
-  starting: { zh: '正在启动…', en: 'Starting…' },
-  // #273: a missing image is now built on demand (`docker build`), which is 1–2 min on a
-  // cold machine — say so instead of an unexplained spinner.
-  building: {
-    zh: '正在准备 Linux 桌面（首次构建镜像约 1–2 分钟）…',
-    en: 'Preparing Linux desktop (first-time image build may take 1–2 min)...',
-  },
-  idle: {
-    zh: 'Linux 桌面跑在容器里，不会盖住发条窗口。',
-    en: 'The Linux desktop runs in a container and never covers the Fatiao window.',
-  },
-  needDocker: {
-    zh: '本机没有可用的 Docker，已回退到离屏浏览器镜像。',
-    en: 'Docker is not available — using the off-screen browser mirror.',
-  },
-} as const
-
-function linuxCopy(key: keyof typeof LINUX_COPY, zh: boolean): string {
-  return LINUX_COPY[key][zh ? 'zh' : 'en']
-}
-
 export default function DesktopViewPanel({
   source = 'desktop',
 }: {
@@ -232,7 +201,6 @@ export default function DesktopViewPanel({
   const imgRef = useRef<HTMLImageElement | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
 
-  const zh = locale.toLowerCase().startsWith('zh')
   const live = state.status === 'observing' || state.status === 'takeover'
   const inControl = state.status === 'takeover' && state.controlOwner === 'user'
   const viewerUrl = container?.running ? container.viewerUrl : null
@@ -445,12 +413,14 @@ export default function DesktopViewPanel({
             type="text"
             onClick={() => setMode(mode === 'linux' ? 'mirror' : 'linux')}
           >
-            {mode === 'linux' ? linuxCopy('mirror', zh) : linuxCopy('mode', zh)}
+            {mode === 'linux'
+              ? t(locale, 'desktopView.virtual.backToBrowser')
+              : t(locale, 'desktopView.virtual.mode')}
           </Button>
         ) : null}
         {mode === 'linux' && container?.running ? (
           <Button size="small" type="text" loading={containerBusy} onClick={() => void stopContainer()}>
-            {linuxCopy('stop', zh)}
+            {t(locale, 'desktopView.virtual.stop')}
           </Button>
         ) : null}
         {inControl ? (
@@ -496,7 +466,7 @@ export default function DesktopViewPanel({
           // Take Over is what arms inputMutex in main (same gate as the mirror).
           <iframe
             className="ft-desktop-view-viewer"
-            title={linuxCopy('mode', zh)}
+            title={t(locale, 'desktopView.virtual.mode')}
             src={viewerUrl}
             style={viewerStyle(viewerInteractive)}
             sandbox="allow-scripts allow-same-origin allow-forms"
@@ -516,17 +486,25 @@ export default function DesktopViewPanel({
         {mode === 'linux' && !viewerUrl ? (
           <div className="ft-desktop-view-empty ft-desktop-view-linux-card" style={cardStyle}>
             <MonitorOutlined style={{ fontSize: 22 }} />
-            <span>{container?.dockerAvailable ? linuxCopy('idle', zh) : linuxCopy('needDocker', zh)}</span>
-            {containerBusy ? <span style={emptyDetailStyle}>{linuxCopy('building', zh)}</span> : null}
+            <span>
+              {container?.dockerAvailable
+                ? t(locale, 'desktopView.virtual.idle')
+                : t(locale, 'desktopView.virtual.needDocker')}
+            </span>
+            {containerBusy ? (
+              <span style={emptyDetailStyle}>{t(locale, 'desktopView.virtual.building')}</span>
+            ) : null}
             {container?.reason ? <span style={emptyDetailStyle}>{container.reason}</span> : null}
             <div style={{ display: 'flex', gap: 8 }}>
               {container?.dockerAvailable ? (
                 <Button size="small" type="text" loading={containerBusy} onClick={() => void startContainer()}>
-                  {containerBusy ? linuxCopy('starting', zh) : linuxCopy('start', zh)}
+                  {containerBusy
+                    ? t(locale, 'desktopView.virtual.starting')
+                    : t(locale, 'desktopView.virtual.start')}
                 </Button>
               ) : null}
               <Button size="small" type="text" onClick={() => setMode('mirror')}>
-                {linuxCopy('mirror', zh)}
+                {t(locale, 'desktopView.virtual.backToBrowser')}
               </Button>
             </div>
           </div>

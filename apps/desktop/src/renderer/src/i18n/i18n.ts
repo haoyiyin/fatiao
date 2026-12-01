@@ -273,6 +273,14 @@ export type MessageKey =
   | 'desktopView.empty.detail'
   | 'desktopView.hint.observe'
   | 'desktopView.hint.takeover'
+  | 'desktopView.virtual.mode'
+  | 'desktopView.virtual.backToBrowser'
+  | 'desktopView.virtual.start'
+  | 'desktopView.virtual.stop'
+  | 'desktopView.virtual.starting'
+  | 'desktopView.virtual.building'
+  | 'desktopView.virtual.idle'
+  | 'desktopView.virtual.needDocker'
 
   | 'output.tabArtifactClose'
   | 'output.artifactEmpty'
@@ -945,6 +953,14 @@ const zh: Record<MessageKey, string> = {
   'desktopView.empty.detail': '没有画面，也没有断开的说明。',
   'desktopView.hint.observe': '正在观察助手操作，点「接管」自己上手',
   'desktopView.hint.takeover': '输入直接送到桌面，点「交还」让助手继续',
+  'desktopView.virtual.mode': '虚拟桌面',
+  'desktopView.virtual.backToBrowser': '返回浏览器',
+  'desktopView.virtual.start': '启动虚拟桌面',
+  'desktopView.virtual.stop': '停止虚拟桌面',
+  'desktopView.virtual.starting': '正在启动…',
+  'desktopView.virtual.building': '正在准备虚拟桌面（首次构建镜像约 1–2 分钟）…',
+  'desktopView.virtual.idle': '虚拟桌面跑在容器里，不会盖住发条窗口。',
+  'desktopView.virtual.needDocker': '本机没有可用的 Docker，可返回内置浏览器使用。',
 
   'output.tabArtifactClose': '关闭工件',
   'output.artifactEmpty': '工件内容为空',
@@ -1622,6 +1638,16 @@ const en: Record<MessageKey, string> = {
   'desktopView.empty.detail': 'No picture and no reason given.',
   'desktopView.hint.observe': 'Watching the agent work — press Take over to drive yourself',
   'desktopView.hint.takeover': 'Input goes straight to the desktop — press Hand back to resume the agent',
+  'desktopView.virtual.mode': 'Virtual desktop',
+  'desktopView.virtual.backToBrowser': 'Back to browser',
+  'desktopView.virtual.start': 'Start virtual desktop',
+  'desktopView.virtual.stop': 'Stop virtual desktop',
+  'desktopView.virtual.starting': 'Starting…',
+  'desktopView.virtual.building': 'Preparing virtual desktop (first-time image build may take 1–2 min)...',
+  'desktopView.virtual.idle':
+    'The virtual desktop runs in a container and never covers the Fatiao window.',
+  'desktopView.virtual.needDocker':
+    'Docker is not available — switch back to the built-in browser.',
 
   'output.tabArtifactClose': 'Close artifact',
   'output.artifactEmpty': 'Artifact is empty',
