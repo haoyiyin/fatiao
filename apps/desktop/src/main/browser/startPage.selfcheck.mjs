@@ -82,6 +82,21 @@ assert(!html.includes('<script src="http'), 'HTML has no external HTTP scripts')
 assert(!html.includes('<link href="http'), 'HTML has no external HTTP links')
 assert(html.includes('<title>New Tab</title>'), 'HTML has correct title')
 
+// ── Syntax assertion: verify inline script is valid JS ──
+const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
+if (!scriptMatch) {
+  console.error('FAIL: Could not extract inline script from rendered HTML')
+  process.exit(1)
+}
+const scriptBody = scriptMatch[1]
+try {
+  new Function(scriptBody)
+} catch (e) {
+  console.error('FAIL: Inline script body throws when evaluated:', e.message)
+  process.exit(1)
+}
+assert(true, 'Inline script syntax is valid (new Function does not throw)')
+
 // ── Test ensureStartPageFile and isStartPageUrl / extractEngineFromStartPageUrl ──
 const testDir = mkdtempSync(join(tmpdir(), 'fatiao-startpage-test-'))
 try {

@@ -129,11 +129,16 @@ export function renderStartPageHtml(): string {
       border: 1px solid #ddd;
       border-radius: 20px;
       background: transparent;
+      color: #333;
       cursor: pointer;
       font-size: 14px;
       transition: all 0.2s ease;
     }
     .engine-pill:hover { background: #f5f5f5; }
+    @media (prefers-color-scheme: dark) {
+      .engine-pill { color: #ddd; border-color: #444; }
+      .engine-pill:hover { background: #2a2a2a; }
+    }
     .engine-pill.active { background: #007aff; color: white; border-color: #007aff; }
     .search-form { display: flex; gap: 8px; }
     #q {
@@ -186,18 +191,24 @@ export function renderStartPageHtml(): string {
       const ENGINE_LABELS = { duckduckgo: 'DuckDuckGo', bing: 'Bing', google: 'Google' };
       
       function getPreferredEngine() {
-        const stored = localStorage.getItem(STORAGE_KEY);
-        if (stored && ['duckduckgo', 'bing', 'google'].includes(stored)) {
-          return stored;
-        }
+        try {
+          const stored = localStorage.getItem(STORAGE_KEY);
+          if (stored && ['duckduckgo', 'bing', 'google'].includes(stored)) {
+            return stored;
+          }
+        } catch (e) {}
         const isZh = typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('zh');
         return isZh ? 'bing' : 'duckduckgo';
       }
       
       function setPreferredEngine(engine) {
-        localStorage.setItem(STORAGE_KEY, engine);
-        location.hash = 'engine=' + engine;
-        history.replaceState(null, '', '#engine=' + engine);
+        try {
+          localStorage.setItem(STORAGE_KEY, engine);
+        } catch (e) {}
+        try {
+          location.hash = 'engine=' + engine;
+          history.replaceState(null, '', '#engine=' + engine);
+        } catch (e) {}
         updateActivePill();
       }
       
@@ -223,12 +234,19 @@ export function renderStartPageHtml(): string {
       
       // Title handling
       const isZh = typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('zh');
+      document.title = isZh ? '新标签页' : 'New Tab';
       document.getElementById('title').textContent = isZh ? '新标签页' : 'New Tab';
       
       // Placeholder handling
       const qInput = document.getElementById('q');
       if (isZh) {
         qInput.placeholder = '搜索';
+      }
+      
+      // Submit button text
+      const submitBtn = document.querySelector('button[type="submit"]');
+      if (submitBtn) {
+        submitBtn.textContent = isZh ? '搜索' : 'Search';
       }
       
       // Initialize
@@ -249,7 +267,8 @@ export function renderStartPageHtml(): string {
         if (query) {
           const engine = getPreferredEngine();
           const engines = { duckduckgo: 'https://duckduckgo.com/?q=', bing: 'https://www.bing.com/search?q=', google: 'https://www.google.com/search?q=' };
-          if (/^https?:\/\//i.test(query)) {
+          const urlPattern = new RegExp("^https?://", "i");
+          if (urlPattern.test(query)) {
             window.location.href = query;
           } else {
             window.location.href = engines[engine] + encodeURIComponent(query);
@@ -262,7 +281,9 @@ export function renderStartPageHtml(): string {
         if (location.hash.startsWith('#engine=')) {
           const engine = location.hash.slice(8).toLowerCase();
           if (['duckduckgo', 'bing', 'google'].includes(engine)) {
-            localStorage.setItem(STORAGE_KEY, engine);
+            try {
+              localStorage.setItem(STORAGE_KEY, engine);
+            } catch (e) {}
             updateActivePill();
           }
         }
