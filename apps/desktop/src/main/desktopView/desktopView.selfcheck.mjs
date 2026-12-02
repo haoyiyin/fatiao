@@ -2381,7 +2381,7 @@ check('I13 the address bar follows state.browserUrl', () => {
 }
 
 {
-  // takeover() bumps polling interval to DESKTOP_VIEW_TAKEOVER_FPS (12fps)
+  // takeover() bumps polling interval to DESKTOP_VIEW_TAKEOVER_FPS (8fps)
   const transport = fakeTransport()
   const timer = fakeTimer()
   const gate = fakeGate()
@@ -2393,10 +2393,10 @@ check('I13 the address bar follows state.browserUrl', () => {
   const initialMs = initialJob?.ms ?? 0
   
   ctrl.takeOver()
-  // After takeover, polling should restart at 12fps (83ms)
-  const afterTakeoverMs = Math.round(1000 / 12)
-  check('M9 takeover() bumps polling interval to DESKTOP_VIEW_TAKEOVER_FPS (12fps)', () => {
-    assert.ok(afterTakeoverMs <= 84 && afterTakeoverMs >= 82, `expected ~83ms, got ${afterTakeoverMs}`)
+  // After takeover, polling should restart at 8fps (125ms)
+  const afterTakeoverMs = Math.round(1000 / 8)
+  check('M9 takeover() bumps polling interval to DESKTOP_VIEW_TAKEOVER_FPS (8fps)', () => {
+    assert.ok(afterTakeoverMs <= 126 && afterTakeoverMs >= 124, `expected ~125ms, got ${afterTakeoverMs}`)
   })
   
   ctrl.handBack()
@@ -2461,6 +2461,53 @@ check('I13 the address bar follows state.browserUrl', () => {
     assert.equal(surface?.canGoBack, true)
     assert.equal(surface?.canGoForward, true)
     assert.equal(surface?.browserTitle, 'Example')
+  })
+}
+
+{
+  // M13: transient Page.captureScreenshot timeout (2500ms) returns null without disconnecting
+  const transportCalls = []
+  let cdpCallCount = 0
+  const deps = {
+    windowsBackend: () => null,
+    browser: {
+      activeTabId: () => 'tab-m13',
+      withDebuggerLock: async (fn) => fn(),
+      cdpSend: async (method) => {
+        transportCalls.push(method)
+        if (method === 'Page.captureScreenshot' && cdpCallCount++ < 1) {
+          throw new Error('Browser CDP timeout after 2500ms: Page.captureScreenshot')
+        }
+        return { data: 'AAAA' }
+      },
+      navigate: async () => undefined,
+      goBack: () => undefined,
+      goForward: () => undefined,
+      reload: () => undefined,
+      setViewport: async (tabId, width, height) => {
+        transportCalls.push({ method: 'setViewport', tabId, width, height })
+      },
+      releaseSurface: async (tabId) => {},
+      getState: (tabId) => ({ url: 'https://example.com', title: 'Example', canGoBack: true, canGoForward: true }),
+      setFocusEmulation: async (tabId) => {},
+    },
+    clipboard: { read: () => '', write: () => undefined },
+  }
+  const transport = createBrowserTransport(deps, 'tab-m13')
+  
+  // First capture should throw and return null
+  const firstFrame = await transport.captureFrame({ width: 800, height: 600 })
+  check('M13a transient timeout returns null without throwing', () => {
+    assert.equal(firstFrame, null)
+  })
+  
+  // Second capture should succeed and reset viewport memo
+  const secondFrame = await transport.captureFrame({ width: 800, height: 600 })
+  check('M13b recovery frame succeeds after transient timeout', () => {
+    assert.ok(secondFrame !== null)
+    assert.equal(secondFrame.dataUrl.startsWith('data:image/jpeg;base64,'), true)
+    const viewportCalls = transportCalls.filter((c) => c && c.method === 'setViewport')
+    assert.equal(viewportCalls.length, 2)
   })
 }
 

@@ -177,7 +177,7 @@ function hostDeps(): DesktopViewHostDeps {
       withDebuggerLock: <T>(fn: () => Promise<T>) =>
         browserViewHost.withDebuggerLock(fn) as Promise<T>,
       cdpSend: (method: string, params?: Record<string, unknown>) =>
-        browserViewHost.cdpSend(method, params) as Promise<unknown>,
+        method === 'Page.captureScreenshot' ? browserViewHost.cdpSend(method, params, 2500) : browserViewHost.cdpSend(method, params),
       navigate: (url: string) => browserViewHost.navigate(url),
       goBack: () => browserViewHost.goBack(),
       goForward: () => browserViewHost.goForward(),

@@ -160,7 +160,7 @@ export interface DesktopViewControllerOptions {
 }
 
 export const DESKTOP_VIEW_DEFAULT_FPS = 2
-export const DESKTOP_VIEW_TAKEOVER_FPS = 12
+export const DESKTOP_VIEW_TAKEOVER_FPS = 8
 export const DESKTOP_VIEW_MIN_FPS = 1
 export const DESKTOP_VIEW_MAX_FPS = 30
 export const DESKTOP_VIEW_DEFAULT_WIDTH = 1280
@@ -534,7 +534,27 @@ export class DesktopViewController {
       const frame = await this.transport.captureFrame({ width: this.state.width, height: this.state.height })
       // Tear-down raced the capture: an in-flight frame must not resurrect the view.
       if (this.disposed || this.state.status === 'disconnected') return null
-      if (!frame) return null
+      if (!frame) {
+        // Even without a frame, sync browserUrl/nav state from surface()
+        const surface = this.transport.surface()
+        if (surface) {
+          const updatedState = {
+            ...this.state,
+            ...(surface.browserUrl !== undefined ? { browserUrl: surface.browserUrl } : {}),
+            ...(surface.canGoBack !== undefined ? { canGoBack: surface.canGoBack } : {}),
+            ...(surface.canGoForward !== undefined ? { canGoForward: surface.canGoForward } : {}),
+            ...(surface.browserTitle !== undefined ? { browserTitle: surface.browserTitle } : {}),
+          }
+          if (updatedState.browserUrl !== this.state.browserUrl ||
+              updatedState.canGoBack !== this.state.canGoBack ||
+              updatedState.canGoForward !== this.state.canGoForward ||
+              updatedState.browserTitle !== this.state.browserTitle) {
+            this.state = updatedState
+            this.emitState()
+          }
+        }
+        return null
+      }
       this.frame = frame
       // Sync live browser URL/nav state on every frame
       const surface = this.transport.surface()

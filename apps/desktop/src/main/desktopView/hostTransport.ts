@@ -392,6 +392,19 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
    * compositor and costs a CDP round trip under the debugger lock on every frame.
    */
   let lastViewport: { tabId: string; width: number; height: number } | null = null
+  /** Track origin to detect cross-process RFH swaps */
+  let lastOrigin: string | null = null
+  const originOf = (url?: string): string => {
+    if (!url) return ''
+    try {
+      const u = new URL(url)
+      return u.origin
+    } catch {
+      // file:// URLs: return 'file://'
+      if (url.startsWith('file://')) return 'file://'
+      return ''
+    }
+  }
   /**
    * The tab to drive RIGHT NOW; `null` = nothing live, so every caller fails closed.
    * `browser:active` follows the front tab; a pinned `browser:<id>` stays strict, so a
@@ -421,6 +434,19 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
     async captureFrame({ width, height }) {
       const target = liveTabId()
       if (!target) return null
+      // Track origin changes and reset viewport on cross-process RFH swaps
+      let curOrigin: string | null = null
+      if (deps.browser.getState) {
+        const st = deps.browser.getState(target)
+        curOrigin = originOf(st?.url)
+      }
+      if (curOrigin !== null && lastOrigin !== null && curOrigin !== lastOrigin) {
+        // Cross-origin navigation: new RFH drops emulation state
+        lastViewport = null
+        focusEmulatedTab = null
+      }
+      lastOrigin = curOrigin
+      
       const res = (await deps.browser.withDebuggerLock(async () => {
         // Same lock as the capture: the viewport must be the panel's size BEFORE the
         // frame is grabbed (a 1x1 probe would otherwise screenshot 1x1). Never a
@@ -435,11 +461,23 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
         }
         // Ensure focus emulation is active before any capture (so clicks/keystrokes work)
         await ensureFocusEmulated(target)
-        return await deps.browser.cdpSend('Page.captureScreenshot', {
-          format: 'jpeg',
-          quality: 82,
-          captureBeyondViewport: false,
-        })
+        try {
+          const result = await deps.browser.cdpSend('Page.captureScreenshot', {
+            format: 'jpeg',
+            quality: 82,
+            captureBeyondViewport: false,
+          })
+          return result
+        } catch (err) {
+          // Transient navigation / screenshot timeout errors: reset viewport memo and return null
+          const msg = err instanceof Error ? err.message : String(err)
+          if (/timeout|Cannot find context|Inspected target navigated|Execution context|Target closed|Session closed|detached|Protocol error/i.test(msg)) {
+            lastViewport = null
+            focusEmulatedTab = null
+            return null
+          }
+          throw err
+        }
       })) as { data?: string } | null
       if (!res?.data) return null
       return {
@@ -655,6 +693,7 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
     async dispose() {
       lastViewport = null
       focusEmulatedTab = null
+      lastOrigin = null
       // The tab that actually got the probe, not "whatever is in front" at close time.
       const target = bound ?? liveTabId()
       if (!target) return

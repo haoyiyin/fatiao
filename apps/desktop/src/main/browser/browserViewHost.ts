@@ -195,7 +195,7 @@ function detachDebugger(): void {
   }
 }
 
-async function cdpSend<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
+async function cdpSend<T = unknown>(method: string, params?: Record<string, unknown>, timeoutMs: number = CDP_TIMEOUT_MS): Promise<T> {
   const wc = debuggerWc()
   if (!wc) throw new Error('Browser not attached')
   // A freshly created tab has no CDP session yet. Agent tools call ensureDebugger()
@@ -206,7 +206,7 @@ async function cdpSend<T = unknown>(method: string, params?: Record<string, unkn
     const ready = ensureDebugger()
     if (!ready.ok) throw new Error(`Debugger not attached: ${ready.message}`)
   }
-  return (await withTimeout(wc.debugger.sendCommand(method, params), CDP_TIMEOUT_MS, method)) as T
+  return (await withTimeout(wc.debugger.sendCommand(method, params), timeoutMs, method)) as T
 }
 
 async function cdpEval(expression: string): Promise<unknown> {

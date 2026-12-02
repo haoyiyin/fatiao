@@ -261,6 +261,26 @@ export default function DesktopViewPanel({
     setUrl(formatDisplayUrl(state.browserUrl))
   }, [state.browserUrl])
 
+  // #254 Fix: In mirror mode, subscribe to browser state events for instant URL/nav sync
+  useEffect(() => {
+    if (mode !== 'mirror' || !source?.startsWith('browser:')) return
+    const tabId = source.slice('browser:'.length) || 'active'
+    const unsub = window.api.browser.onState((bState) => {
+      if (bState.tabId !== tabId && bState.tabId !== 'active') return
+      setState((prev) => ({
+        ...prev,
+        browserUrl: bState.url,
+        canGoBack: bState.canGoBack,
+        canGoForward: bState.canGoForward,
+        browserTitle: bState.title,
+      }))
+      if (!addressFocused.current) {
+        setUrl(formatDisplayUrl(bState.url))
+      }
+    })
+    return () => unsub()
+  }, [mode, source])
+
   const live = state.status === 'observing' || state.status === 'takeover'
   const inControl = state.status === 'takeover' && state.controlOwner === 'user'
   const viewerUrl = container?.running ? container.viewerUrl : null
