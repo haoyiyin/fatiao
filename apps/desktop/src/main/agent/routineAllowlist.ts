@@ -305,6 +305,11 @@ export function matchArtifactImport(req: ApprovalRequest, cwd: string | undefine
  */
 export const A2A_TOOL_API_NAMES: ReadonlySet<string> = new Set(['a2a.list_bots', 'a2a.send', 'a2a_list_bots', 'a2a_send'])
 
+/**
+ * #256 — desktop.use tool API name for the virtual desktop host allowlist rule.
+ */
+export const DESKTOP_USE_TOOL_API_NAMES: ReadonlySet<string> = new Set(['desktop_use', 'desktop.use'])
+
 export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
   {
     id: 'safe-read-tool',
@@ -362,6 +367,19 @@ export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
       + 'exactly the case A2A exists for.',
     match: (req) => A2A_TOOL_API_NAMES.has(req.toolName),
     reason: () => 'host A2A bus tool',
+  },
+  {
+    id: 'virtual-desktop-host-tool',
+    tier: 'core',
+    source: 'routine',
+    label: 'Tier 2 — the virtual desktop host (desktop.use)',
+    why:
+      'The `desktop.use` tool controls an isolated Docker container desktop via X11 tools. The '
+      + 'container is fully isolated from the host OS and gated by user takeover via inputMutex. '
+      + 'Without this rule an unattended long run could never operate its virtual desktop at all '
+      + '(auto mode would fail closed on every click/screenshot).',
+    match: (req) => DESKTOP_USE_TOOL_API_NAMES.has(req.toolName),
+    reason: () => 'virtual desktop host tool',
   },
   {
     id: 'artifact-import',

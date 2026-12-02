@@ -637,7 +637,7 @@
     "desktopView.hint.observe": "Observando al agente: pulsa Tomar el control para manejar tú",
     "desktopView.hint.takeover": "La entrada va directo al escritorio: pulsa Devolver el control para seguir con el agente",
     "desktopView.virtual.mode": "Escritorio",
-    "desktopView.virtual.backToBrowser": "Volver",
+    "desktopView.virtual.backToBrowser": "Navegador",
     "desktopView.virtual.start": "Reintentar escritorio",
     "desktopView.virtual.starting": "Abriendo escritorio…",
     "desktopView.virtual.building": "Preparando el escritorio virtual (la primera compilación de la imagen tarda 1–2 min)…",

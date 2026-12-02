@@ -67,19 +67,162 @@ export function modifierMask(m?: { alt?: boolean; ctrl?: boolean; meta?: boolean
   return (m.alt ? 1 : 0) | (m.ctrl ? 2 : 0) | (m.meta ? 4 : 0) | (m.shift ? 8 : 0)
 }
 
+/** Windows Virtual Key codes for special keys that CDP needs to type correctly. */
+const WINDOWS_VIRTUAL_KEY_CODES: Record<string, number> = {
+  // Navigation & editing
+  Backspace: 8,
+  Tab: 9,
+  Enter: 13,
+  Shift: 16,
+  Control: 17,
+  Alt: 18,
+  Pause: 19,
+  CapsLock: 20,
+  Escape: 27,
+  ' ': 32,
+  PageUp: 33,
+  PageDown: 34,
+  End: 35,
+  Home: 36,
+  ArrowLeft: 37,
+  ArrowUp: 38,
+  ArrowRight: 39,
+  ArrowDown: 40,
+  Insert: 45,
+  Delete: 46,
+  Meta: 91,
+  ContextMenu: 93,
+  // Function keys
+  F1: 112,
+  F2: 113,
+  F3: 114,
+  F4: 115,
+  F5: 116,
+  F6: 117,
+  F7: 118,
+  F8: 119,
+  F9: 120,
+  F10: 121,
+  F11: 122,
+  F12: 123,
+}
+
+/** Map code names to virtual key codes for alphanumeric and punctuation. */
+function virtualKeyCodeFor(key: string, code?: string): number | null {
+  // Direct lookup from the map
+  if (key in WINDOWS_VIRTUAL_KEY_CODES) {
+    return WINDOWS_VIRTUAL_KEY_CODES[key]
+  }
+  // Code fallbacks for KeyA–KeyZ (65–90)
+  if (code?.startsWith('Key')) {
+    const char = code.slice(3).toUpperCase()
+    if (/^[A-Z]$/.test(char)) {
+      return char.charCodeAt(0)
+    }
+  }
+  // Digit0–Digit9 (48–57)
+  if (code?.startsWith('Digit')) {
+    const digit = code.slice(5)
+    if (/^[0-9]$/.test(digit)) {
+      return 48 + parseInt(digit, 10)
+    }
+  }
+  // Numpad0–Numpad9 (96–105)
+  if (code?.startsWith('Numpad')) {
+    const digit = code.slice(6)
+    if (/^[0-9]$/.test(digit)) {
+      return 96 + parseInt(digit, 10)
+    }
+  }
+  // Punctuation codes
+  const punctMap: Record<string, number> = {
+    Semicolon: 186,
+    Equal: 187,
+    Comma: 188,
+    Minus: 189,
+    Period: 190,
+    Slash: 191,
+    Backquote: 192,
+    BracketLeft: 219,
+    Backslash: 220,
+    BracketRight: 221,
+    Quote: 222,
+  }
+  if (code && code in punctMap) {
+    return punctMap[code]
+  }
+  // Single ASCII printable character fallback
+  if (key.length === 1) {
+    return key.toUpperCase().charCodeAt(0)
+  }
+  return null
+}
+
 /**
- * CDP `Input.dispatchKeyEvent` params for one key. `key-press` becomes keyDown+keyUp
- * in `browserSendInput`; `text` lets printable keys actually type.
+ * CDP `Input.dispatchKeyEvent` params for one key.
+ *
+ * Root cause of #254: `cdpKeyEvent` omitted `windowsVirtualKeyCode` / `nativeVirtualKeyCode`
+ * (Chromium CDP defaults keyCode to `0`, so Blink ignores Backspace, Delete, ArrowLeft/Right/Up/Down,
+ * Home, End, PageUp, PageDown, Tab, Escape, Enter!).
+ *
+ * Fix: compute windowsVirtualKeyCode from a WINDOWS_VIRTUAL_KEY_CODES map and include it
+ * in the emitted event. For keyDown with printable characters, emit text/unmodifiedText.
+ * For non-printable keys (Backspace, Delete, Arrows, etc.) or command-modified keys,
+ * emit rawKeyDown without text fields.
  */
 export function cdpKeyEvent(type: 'keyDown' | 'keyUp', event: Extract<DesktopViewInputEvent, { type: 'key-down' | 'key-up' | 'key-press' }>): Record<string, unknown> {
   const modifiers = modifierMask(event.modifiers)
   const printable = event.key.length === 1
+  const vk = virtualKeyCodeFor(event.key, event.code)
+  
+  // Handle keyUp: always emit keyUp with vk
+  if (type === 'keyUp') {
+    return {
+      type: 'keyUp',
+      key: event.key,
+      code: event.code ?? event.key,
+      modifiers,
+      ...(vk ? { windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk } : {}),
+    }
+  }
+  
+  // For keyDown, distinguish between printable and non-printable keys
+  const hasCommandMod = Boolean(event.modifiers?.ctrl || event.modifiers?.meta || event.modifiers?.alt)
+  
+  if (event.key === 'Enter') {
+    // Enter always emits text '\r'
+    return {
+      type: 'keyDown',
+      key: 'Enter',
+      code: event.code ?? 'Enter',
+      modifiers,
+      text: '\r',
+      unmodifiedText: '\r',
+      ...(vk ? { windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk } : {}),
+    }
+  }
+  
+  if (printable && !hasCommandMod) {
+    // Printable single-char keys without command mod: emit text
+    return {
+      type: 'keyDown',
+      key: event.key,
+      code: event.code ?? event.key,
+      modifiers,
+      text: event.key,
+      unmodifiedText: event.key,
+      ...(vk ? { windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk } : {}),
+    }
+  }
+  
+  // Non-printable keys (Backspace, Delete, Arrows, Home, End, Tab, Escape, PageUp, PageDown)
+  // or command-modified keys: emit rawKeyDown without text fields
   return {
-    type,
+    type: 'rawKeyDown',
     key: event.key,
     code: event.code ?? event.key,
     modifiers,
-    ...(type === 'keyDown' && printable ? { text: event.key, unmodifiedText: event.key } : {}),
+    ...(vk ? { windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk } : {}),
   }
 }
 

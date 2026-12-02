@@ -8,8 +8,14 @@
 # never listens on a routable interface of the machine and needs no authentication —
 # see `apps/desktop/src/main/desktopView/containerDesktop.ts`.
 #
-# Build:  docker build -t fatiao/virtual-desktop:1 apps/desktop/resources/virtual-desktop
-# Run  :  docker run -d --rm --name fatiao-vd --publish 127.0.0.1::6080 fatiao/virtual-desktop:1
+# Build:  docker build -t fatiao/virtual-desktop:3 apps/desktop/resources/virtual-desktop
+# Run  :  docker run -d --rm --name fatiao-vd --publish 127.0.0.1::6080 fatiao/virtual-desktop:3
+#
+# v3 changes (issue #254 lane 2):
+#   - Apps stay CLOSED on startup (no auto-launch chromium/xfce4-terminal).
+#   - Desktop has 3 clean icons: Files, Browser, Terminal (via thunar/chromium/xfce4-terminal).
+#   - .desktop launchers are marked trusted via gio so double-click launches directly.
+#   - Icon theme Adwaita for crisp English icons (no CJK fonts, image stays lean).
 #
 # Deliberately NOT `:latest`: a pinned release keeps the image reproducible. Debian rather
 # than Ubuntu on purpose — Ubuntu 24.04 only ships `chromium-browser` as a snap shim,
@@ -38,6 +44,11 @@ RUN apt-get update \
       xfdesktop4 \
       xfce4-panel \
       xfce4-terminal \
+      thunar \
+      adwaita-icon-theme \
+      xdotool \
+      scrot \
+      libglib2.0-bin \
       chromium \
       dbus-x11 \
       xauth \

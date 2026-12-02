@@ -107,13 +107,12 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
               if (!store.activeSessionId) return
               // Overlay must stay open even if this click would have cleared activeArtifactId
               onEnsureOpen()
-              if (browserTabs.length >= 8) {
-                message.warning(t(locale, 'output.browserTabCap'))
-                const last = browserTabs[browserTabs.length - 1]
-                if (last) {
-                  dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId, tabId: last.id })
-                  void window.api.browser.focus({ tabId: last.id })
-                }
+              // Single Computer Tab: at most ONE browser tab per session
+              if (browserTabs.length > 0) {
+                // Select and focus the existing tab instead of creating a second one
+                const existing = browserTabs[0]
+                dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId, tabId: existing.id })
+                void window.api.browser.focus({ tabId: existing.id })
                 return
               }
               // In-flight guard: a fast double-click must not create a 2nd tab

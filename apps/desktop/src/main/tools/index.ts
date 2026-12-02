@@ -7,3 +7,11 @@ export { registerKnowledgeTools } from './knowledgeTools'
 export { SKILL_TOOLS, SKILL_TOOL_NAMES, registerSkillTools } from './skillTools'
 export { PLUGIN_TOOLS, PLUGIN_TOOL_NAMES, registerPluginTools } from './pluginTools'
 export { BROWSER_TOOLS, BROWSER_TOOL_NAMES } from './browserTools'
+export {
+  DESKTOP_TOOLS,
+  DESKTOP_TOOL_NAMES,
+  registerDesktopTools,
+  setDesktopToolsHost,
+  type DesktopToolsExecResult,
+  type DesktopToolsHost,
+} from './desktopTools'

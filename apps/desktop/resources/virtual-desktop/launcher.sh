@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# launcher.sh — Issue #273: container entrypoint for the Linux virtual desktop.
+# launcher.sh — Issue #273 v3: container entrypoint for the Linux virtual desktop.
 #
-# Starts, in order: TigerVNC `Xvnc` on :1, the four minimal Xfce processes
-# (xfsettingsd, xfwm4, xfdesktop, xfce4-panel), a `chromium` + `xfce4-terminal` pair so
-# the desktop is never empty, and finally `websockify` serving noVNC on 6080.
+# Starts, in order: TigerVNC `Xvnc` on :1, D-Bus session + clean desktop config with
+# 3 trusted English icons (Files, Browser, Terminal), the four minimal Xfce processes
+# (xfsettingsd, xfwm4, xfdesktop, xfce4-panel), vncconfig clipboard sync, and websockify
+# serving noVNC on 6080. All apps stay CLOSED by default on entry.
 #
 # Everything runs in the foreground group: when Docker stops the container, tini reaps
 # the whole tree, so no orphan Xvnc survives a restart.
@@ -49,7 +50,86 @@ fi
 
 export DISPLAY="${DISPLAY_NUM}"
 
-# ── Minimal Xfce (exactly the four processes the desktop needs) ────────────────────
+# ── Session D-Bus + clean desktop icons (MUST run before xfdesktop) ────────────────
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-launch >/dev/null 2>&1; then
+  eval "$(dbus-launch --sh-syntax)" || true
+fi
+
+# Configure Xfce desktop: disable default Home/Filesystem/Trash/Removable icons so only
+# our 3 clean launchers (Files, Browser, Terminal) appear on the desktop.
+mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
+XFCDESKTOP_XML="/root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
+if [ ! -f "$XFCDESKTOP_XML" ]; then
+  cat > "$XFCDESKTOP_XML" << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-desktop" version="1.0">
+  <property name="last" type="empty"/>
+  <property name="desktop-icons" type="empty">
+    <property name="file-icons" type="empty">
+      <property name="show-home" type="bool" value="false"/>
+      <property name="show-filesystem" type="bool" value="false"/>
+      <property name="show-trash" type="bool" value="false"/>
+      <property name="show-removable" type="bool" value="false"/>
+    </property>
+  </property>
+</channel>
+EOF
+fi
+
+XSETTINGS_XML="/root/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml"
+if [ ! -f "$XSETTINGS_XML" ]; then
+  cat > "$XSETTINGS_XML" << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xsettings" version="1.0">
+  <property name="Net" type="empty">
+    <property name="IconThemeName" type="string" value="Adwaita"/>
+  </property>
+</channel>
+EOF
+fi
+
+mkdir -p /root/Desktop
+
+if [ ! -f /root/Desktop/files.desktop ]; then
+  cat > /root/Desktop/files.desktop << 'EOF'
+[Desktop Entry]
+Name=Files
+Exec=thunar /root
+Icon=system-file-manager
+Type=Application
+Terminal=false
+EOF
+fi
+
+if [ ! -f /root/Desktop/browser.desktop ]; then
+  cat > /root/Desktop/browser.desktop << 'EOF'
+[Desktop Entry]
+Name=Browser
+Exec=chromium --no-sandbox --disable-dev-shm-usage --no-first-run --disable-gpu
+Icon=chromium
+Type=Application
+Terminal=false
+EOF
+fi
+
+if [ ! -f /root/Desktop/terminal.desktop ]; then
+  cat > /root/Desktop/terminal.desktop << 'EOF'
+[Desktop Entry]
+Name=Terminal
+Exec=xfce4-terminal
+Icon=utilities-terminal
+Type=Application
+Terminal=false
+EOF
+fi
+
+chmod 0755 /root/Desktop/*.desktop 2>/dev/null || true
+for f in /root/Desktop/*.desktop; do
+  [ -f "$f" ] || continue
+  gio set -t string "$f" metadata::trusted true 2>/dev/null || true
+done
+
+# ── Minimal Xfce (exactly the four processes the desktop needs; apps stay closed) ──
 log "starting xfsettingsd"
 xfsettingsd --sm-client-disable &
 log "starting xfwm4"
@@ -58,30 +138,8 @@ log "starting xfdesktop"
 xfdesktop --sm-client-disable &
 log "starting xfce4-panel"
 xfce4-panel --disable-wm-check --sm-client-disable &
-# Give the WM a moment to map before clients start, otherwise the window layout is
-# applied by whatever happens to be first.
+
 sleep 1
-
-# ── Something to look at: a terminal + the browser the agent will drive ────────────
-if command -v chromium >/dev/null 2>&1; then
-  CHROME_BIN=chromium
-elif command -v chromium-browser >/dev/null 2>&1; then
-  CHROME_BIN=chromium-browser
-elif command -v google-chrome >/dev/null 2>&1; then
-  CHROME_BIN=google-chrome
-else
-  CHROME_BIN=""
-fi
-
-if [ -n "${CHROME_BIN}" ]; then
-  log "starting ${CHROME_BIN}"
-  "${CHROME_BIN}" --no-sandbox --disable-dev-shm-usage --no-first-run \
-    --disable-gpu --start-maximized about:blank &
-fi
-if command -v xfce4-terminal >/dev/null 2>&1; then
-  log "starting xfce4-terminal"
-  xfce4-terminal --maximize --command=/bin/bash &
-fi
 
 # ── noVNC viewer (static files + websockify proxy to the RFB port) ─────────────────
 WEB_ROOT=/usr/share/novnc

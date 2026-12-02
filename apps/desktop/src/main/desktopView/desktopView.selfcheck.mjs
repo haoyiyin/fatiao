@@ -60,7 +60,7 @@ const {
   withInputMutex,
 } = await import('../agent/inputMutex.ts')
 const { DesktopViewController, normalizeFps, normalizeViewport, shouldForwardUserInput } = await import('./controller.ts')
-const { createBrowserTransport, createDesktopTransport, modifierMask, parseDesktopViewSource } = await import(
+const { createBrowserTransport, createDesktopTransport, modifierMask, parseDesktopViewSource, cdpKeyEvent } = await import(
   './hostTransport.ts'
 )
 const { DESKTOP_VIEW_CHANNELS, disposeDesktopView, registerDesktopViewHandlers } = await import('./ipcMain.ts')
@@ -768,7 +768,7 @@ check('H3 docker run argv publishes loopback-only with a dynamic host port', () 
   assert.equal(args[publishAt + 1], '127.0.0.1::6080', 'loopback IP + EMPTY host port (docker picks it)')
   assert.equal(args.includes('0.0.0.0:6080:6080'), false)
   assert.equal(args[0], 'run')
-  assert.equal(args[args.length - 1], 'fatiao/virtual-desktop:2')
+  assert.equal(args[args.length - 1], 'fatiao/virtual-desktop:3')
   assert.ok(args.includes('fatiao.role=virtual-desktop'), 'the container is labelled for teardown')
   assert.ok(args.includes('fatiao.session=session-1'))
   assert.ok(args.includes('no-new-privileges'))
@@ -964,7 +964,7 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
   let imageExists = false
   const runner = mkRunner({
     info: { stdout: '27.0.0' },
-    image: () => (imageExists ? { stdout: 'sha256:abc\n' } : { code: 1, stderr: 'Error: No such image: fatiao/virtual-desktop:2' }),
+    image: () => (imageExists ? { stdout: 'sha256:abc\n' } : { code: 1, stderr: 'Error: No such image: fatiao/virtual-desktop:3' }),
     build: () => {
       imageExists = true
       return { stdout: 'Successfully built abc\n' }
@@ -986,7 +986,7 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
     assert.deepEqual(builds[0], [
       'build',
       '-t',
-      'fatiao/virtual-desktop:2',
+      'fatiao/virtual-desktop:3',
       vdSpecDir,
     ])
     const order = runner.calls.map((c) => c[0])
@@ -1143,6 +1143,92 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
     assert.equal(st.running, false)
     assert.equal(st.viewerUrl, null)
     assert.match(st.reason, /not answering/)
+  })
+}
+
+// #254 lane 2: exec and copyFrom methods on ContainerDesktopManager
+{
+  const runner = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { stdout: 'running\n' },
+    port: { stdout: '127.0.0.1:49153\n' },
+    exec: { stdout: 'hello\n' },
+  })
+  const vd = createContainerDesktop({ runner, sleep: noSleep, portAttempts: 1 })
+  await vd.start('exec-test')
+
+  const r2 = await vd.exec('exec-test', ['echo', 'hello'])
+  check('J2 manager.exec runs argv-only inside running container', () => {
+    assert.equal(r2.code, 0)
+    assert.ok(r2.stdout.includes('hello'))
+    const calls = runner.calls.filter((c) => c[0] === 'exec')
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0].slice(0, 3), ['exec', '-e', 'DISPLAY=:1'])
+    assert.equal(calls[0][calls[0].length - 2], 'echo')
+    assert.equal(calls[0][calls[0].length - 1], 'hello')
+  })
+
+  const runner2 = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { code: 1, stderr: 'No such container' },
+    run: { stdout: 'abc123\n' },
+    port: { stdout: '127.0.0.1:49154\n' },
+    exec: { stdout: 'from-start\n' },
+  })
+  const vd2 = createContainerDesktop({ runner: runner2, sleep: noSleep, portAttempts: 1 })
+  const r3 = await vd2.exec('start-me', ['echo', 'from-start'])
+  check('J3 manager.exec starts container if not running', () => {
+    assert.equal(r3.code, 0)
+    assert.ok(r3.stdout.includes('from-start'))
+    const runCalls = runner2.calls.filter((c) => c[0] === 'run')
+    assert.equal(runCalls.length, 1)
+  })
+
+  const runner3 = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { code: 1, stderr: 'No such container' },
+    run: { code: 125, stderr: 'docker run failed' },
+  })
+  const vd3 = createContainerDesktop({ runner: runner3, sleep: noSleep, portAttempts: 1 })
+  const r4 = await vd3.exec('fail-me', ['echo', 'test'])
+  check('J4 manager.exec returns error when container is not running', () => {
+    assert.equal(r4.code, 1)
+    assert.ok(r4.stderr.length > 0)
+  })
+
+  const vd4 = createContainerDesktop({ runner: mkRunner({}), sleep: noSleep, portAttempts: 1 })
+  const r5 = await vd4.exec('test', [])
+  check('J5 manager.exec validates argv length > 0', () => {
+    assert.equal(r5.code, 1)
+    assert.ok(r5.stderr.includes('argv'))
+  })
+
+  const runner5 = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { stdout: 'running\n' },
+    port: { stdout: '127.0.0.1:49155\n' },
+    cp: { stdout: '' },
+  })
+  const vd5 = createContainerDesktop({ runner: runner5, sleep: noSleep, portAttempts: 1 })
+  await vd5.start('copy-test')
+  const r6 = await vd5.copyFrom('copy-test', '/root/test.txt', '/tmp/test.txt')
+  check('J6 manager.copyFrom copies file from running container', () => {
+    assert.equal(r6.code, 0)
+    const cpCalls = runner5.calls.filter((c) => c[0] === 'cp')
+    assert.equal(cpCalls.length, 1)
+    assert.ok(cpCalls[0].some((a) => a.endsWith(':/root/test.txt')))
+    assert.ok(cpCalls[0].includes('/tmp/test.txt'))
+  })
+
+  const runner6 = mkRunner({
+    info: { stdout: '27.0.0' },
+    inspect: { code: 1, stderr: 'No such container' },
+  })
+  const vd6 = createContainerDesktop({ runner: runner6, sleep: noSleep, portAttempts: 1 })
+  const r7 = await vd6.copyFrom('nonexistent', '/root/file.txt', '/tmp/file.txt')
+  check('J7 manager.copyFrom returns error when container is not running', () => {
+    assert.equal(r7.code, 1)
+    assert.ok(r7.stderr.includes('not running'))
   })
 }
 
@@ -1348,6 +1434,49 @@ check('F18c the launcher serves a passwordless, loopback-only desktop', () => {
   assert.equal(/-rfbauth/.test(launcher), false, 'Xvnc must not be pointed at a password file')
   assert.match(launcher, /-localhost yes/, 'the RFB port stays unreachable from outside the container')
   assert.match(launcher, /-nolisten tcp/)
+})
+
+// #254 lane 2 v3: launcher does NOT auto-start chromium/terminal, creates 3 trusted desktop icons
+check('F18e virtual-desktop v3 launcher keeps apps CLOSED by default', () => {
+  // No chromium or xfce4-terminal should be launched on startup
+  assert.equal(/chromium.*--start-maximized/.test(launcher), false, 'never auto-start chromium')
+  assert.equal(/xfce4-terminal.*--maximize/.test(launcher), false, 'never auto-start terminal')
+  // But websockify and Xfce processes are still started
+  assert.ok(launcher.includes('websockify'), 'launcher must start websockify')
+  assert.ok(launcher.includes('xfdesktop'), 'launcher must start xfdesktop')
+  assert.ok(launcher.includes('wait -n'), 'launcher must keep container alive with wait -n')
+  assert.ok(launcher.indexOf('/root/Desktop/files.desktop') < launcher.indexOf('xfdesktop --sm-client-disable'), 'icons must be written before xfdesktop starts')
+  assert.ok(launcher.includes('Name=Files') && launcher.includes('Name=Browser') && launcher.includes('Name=Terminal'), 'icons must use English capitalized labels')
+})
+
+check('F18f virtual-desktop v3 launcher creates 3 trusted desktop icons', () => {
+  // Must create .desktop files for Files, Browser, Terminal
+  assert.ok(launcher.includes('/root/Desktop/files.desktop'), 'must create files.desktop')
+  assert.ok(launcher.includes('/root/Desktop/browser.desktop'), 'must create browser.desktop')
+  assert.ok(launcher.includes('/root/Desktop/terminal.desktop'), 'must create terminal.desktop')
+  // Each launcher must have correct Exec lines
+  assert.ok(launcher.includes('Exec=thunar /root'), 'files launcher must exec thunar')
+  assert.ok(launcher.includes('Exec=chromium --no-sandbox'), 'browser launcher must exec chromium')
+  assert.ok(launcher.includes('Exec=xfce4-terminal'), 'terminal launcher must exec xfce4-terminal')
+  // Must mark launchers as trusted via gio
+  assert.ok(launcher.includes('gio set -t string'), 'must mark launchers trusted via gio')
+  assert.ok(launcher.includes('metadata::trusted true'), 'launchers must be marked trusted')
+  // Must chmod to make executable
+  assert.ok(launcher.includes('chmod 0755'), 'must chmod .desktop files')
+  // Must ensure D-Bus session exists
+  assert.ok(launcher.includes('dbus-launch'), 'must start D-Bus session')
+})
+
+check('F18g virtual-desktop v3 launcher configures clean desktop (no default icons)', () => {
+  // Must configure xfce4-desktop.xml to disable default icons
+  assert.ok(launcher.includes('xfce4-desktop.xml'), 'must configure xfce4-desktop.xml')
+  assert.ok(launcher.includes('show-home" type="bool" value="false"'), 'must disable show-home')
+  assert.ok(launcher.includes('show-filesystem" type="bool" value="false"'), 'must disable show-filesystem')
+  assert.ok(launcher.includes('show-trash" type="bool" value="false"'), 'must disable show-trash')
+  assert.ok(launcher.includes('show-removable" type="bool" value="false"'), 'must disable show-removable')
+  // Must configure xsettings.xml with Adwaita icon theme
+  assert.ok(launcher.includes('xsettings.xml'), 'must configure xsettings.xml')
+  assert.ok(launcher.includes('IconThemeName" type="string" value="Adwaita"'), 'must set Adwaita icon theme')
 })
 
 // #273: the auto-build reads the spec from <resources>/virtual-desktop, so the spec has to
@@ -1687,6 +1816,72 @@ check('G9 the toolbar wraps instead of clipping in a narrow panel', () => {
     assert.deepEqual(calls, [{ tool: 'key.press', args: { key: 'Enter', modifiers: ['shift'] } }])
   })
 }
+
+// #254 lane 2: cdpKeyEvent must emit windowsVirtualKeyCode for special keys
+check('J1 cdpKeyEvent emits correct vk codes and types for special keys', () => {
+  // Backspace: rawKeyDown, vk=8
+  const backspace = cdpKeyEvent('keyDown', { type: 'key-down', key: 'Backspace', code: 'Backspace' })
+  assert.equal(backspace.type, 'rawKeyDown')
+  assert.equal(backspace.windowsVirtualKeyCode, 8)
+  assert.equal(backspace.nativeVirtualKeyCode, 8)
+  assert.equal(backspace.text, undefined)
+  assert.equal(backspace.unmodifiedText, undefined)
+  
+  // Delete: rawKeyDown, vk=46
+  const del = cdpKeyEvent('keyDown', { type: 'key-down', key: 'Delete', code: 'Delete' })
+  assert.equal(del.type, 'rawKeyDown')
+  assert.equal(del.windowsVirtualKeyCode, 46)
+  assert.equal(del.nativeVirtualKeyCode, 46)
+  
+  // ArrowLeft: rawKeyDown, vk=37
+  const arrowLeft = cdpKeyEvent('keyDown', { type: 'key-down', key: 'ArrowLeft', code: 'ArrowLeft' })
+  assert.equal(arrowLeft.type, 'rawKeyDown')
+  assert.equal(arrowLeft.windowsVirtualKeyCode, 37)
+  
+  // ArrowRight: rawKeyDown, vk=39
+  const arrowRight = cdpKeyEvent('keyDown', { type: 'key-down', key: 'ArrowRight', code: 'ArrowRight' })
+  assert.equal(arrowRight.type, 'rawKeyDown')
+  assert.equal(arrowRight.windowsVirtualKeyCode, 39)
+  
+  // ArrowUp: rawKeyDown, vk=38
+  const arrowUp = cdpKeyEvent('keyDown', { type: 'key-down', key: 'ArrowUp', code: 'ArrowUp' })
+  assert.equal(arrowUp.type, 'rawKeyDown')
+  assert.equal(arrowUp.windowsVirtualKeyCode, 38)
+  
+  // ArrowDown: rawKeyDown, vk=40
+  const arrowDown = cdpKeyEvent('keyDown', { type: 'key-down', key: 'ArrowDown', code: 'ArrowDown' })
+  assert.equal(arrowDown.type, 'rawKeyDown')
+  assert.equal(arrowDown.windowsVirtualKeyCode, 40)
+  
+  // Enter: keyDown with text='\r', vk=13
+  const enter = cdpKeyEvent('keyDown', { type: 'key-down', key: 'Enter', code: 'Enter' })
+  assert.equal(enter.type, 'keyDown')
+  assert.equal(enter.text, '\r')
+  assert.equal(enter.unmodifiedText, '\r')
+  assert.equal(enter.windowsVirtualKeyCode, 13)
+  assert.equal(enter.nativeVirtualKeyCode, 13)
+
+  // Digit '5': keyDown with text='5', vk=53 (48+5)
+  const d5 = cdpKeyEvent('keyDown', { type: 'key-down', key: '5', code: 'Digit5' })
+  assert.equal(d5.type, 'keyDown')
+  assert.equal(d5.text, '5')
+  assert.equal(d5.windowsVirtualKeyCode, 53)
+  
+  // Printable 'a': keyDown with text='a', vk=65
+  const a = cdpKeyEvent('keyDown', { type: 'key-down', key: 'a', code: 'KeyA' })
+  assert.equal(a.type, 'keyDown')
+  assert.equal(a.text, 'a')
+  assert.equal(a.unmodifiedText, 'a')
+  assert.equal(a.windowsVirtualKeyCode, 65)
+  assert.equal(a.nativeVirtualKeyCode, 65)
+  
+  // keyUp always emits keyUp with vk
+  const aUp = cdpKeyEvent('keyUp', { type: 'key-up', key: 'a', code: 'KeyA' })
+  assert.equal(aUp.type, 'keyUp')
+  assert.equal(aUp.windowsVirtualKeyCode, 65)
+})
+
+// #254 lane 2: exec and copyFrom methods on ContainerDesktopManager
 
 // The panel must keep sending a text-less clipboard-copy: with text it would overwrite
 // the OS clipboard with our own buffer instead of copying the tab's selection.

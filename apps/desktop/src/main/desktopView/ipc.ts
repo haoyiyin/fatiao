@@ -20,6 +20,7 @@ import {
   type DesktopViewIpcFace,
 } from './ipcMain'
 import { createContainerDesktop, type ContainerDesktopManager } from './containerDesktop'
+import { setDesktopToolsHost } from '../tools/desktopTools'
 import { createDesktopViewTransport, type DesktopViewHostDeps, type WindowsInputBackend } from './hostTransport'
 
 /**
@@ -233,6 +234,26 @@ export function registerDesktopViewIpc(getWin: () => BrowserWindow | null): void
       }),
   }
   registerDesktopViewHandlers(face, () => bridge)
+
+  // Wire the virtual desktop agent tool (`desktop.use`) to the same ContainerDesktopManager.
+  setDesktopToolsHost({
+    status: (botId) => {
+      containerHost()
+      return containerDesktop!.status(botId)
+    },
+    start: (botId) => {
+      containerHost()
+      return containerDesktop!.start(botId)
+    },
+    exec: (botId, argv, opts) => {
+      containerHost()
+      return containerDesktop!.exec(botId, argv, opts)
+    },
+    copyFrom: (botId, containerPath, hostDestPath) => {
+      containerHost()
+      return containerDesktop!.copyFrom(botId, containerPath, hostDestPath)
+    },
+  })
 
   // (a) app quit
   app.on('before-quit', () => {

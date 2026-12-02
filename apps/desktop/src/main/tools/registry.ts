@@ -148,7 +148,15 @@ async function invokeToolInner(name: string, args: unknown, ctx?: InvokeContext)
 /** Zod SoR. mouse/key serialized via input mutex (multi-session safe). */
 export async function invokeTool(name: string, args: unknown, ctx?: InvokeContext): Promise<Observation> {
   if (isInputTool(name)) {
-    return withInputMutex(() => invokeToolInner(name, args, ctx))
+    try {
+      return await withInputMutex(() => invokeToolInner(name, args, ctx), ctx?.signal)
+    } catch (e) {
+      // Abort error from withInputMutex - return cleanly instead of throwing
+      if (e instanceof Error && e.message === 'Aborted while waiting for user takeover') {
+        return { ok: false, message: 'Aborted while waiting for user takeover' }
+      }
+      throw e
+    }
   }
   return invokeToolInner(name, args, ctx)
 }

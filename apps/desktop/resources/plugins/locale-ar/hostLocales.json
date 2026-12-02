@@ -637,7 +637,7 @@
     "desktopView.hint.observe": "تراقب عمل الوكيل — اضغط تولّي التحكم لتقود بنفسك",
     "desktopView.hint.takeover": "الإدخال يمر إلى سطح المكتب مباشرة — اضغط إعادة التحكم ليستأنف الوكيل",
     "desktopView.virtual.mode": "سطح المكتب",
-    "desktopView.virtual.backToBrowser": "رجوع",
+    "desktopView.virtual.backToBrowser": "المتصفح",
     "desktopView.virtual.start": "إعادة المحاولة",
     "desktopView.virtual.starting": "جارٍ فتح سطح المكتب…",
     "desktopView.virtual.building": "جارٍ تحضير سطح المكتب الافتراضي (بناء الصورة لأول مرة يستغرق ١–٢ دقيقة)…",

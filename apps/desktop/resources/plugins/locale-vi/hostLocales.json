@@ -637,7 +637,7 @@
     "desktopView.hint.observe": "Đang quan sát trợ lý làm việc — bấm Giành quyền điều khiển để tự làm",
     "desktopView.hint.takeover": "Thao tác đi thẳng vào màn hình — bấm Trả quyền điều khiển để trợ lý tiếp tục",
     "desktopView.virtual.mode": "Desktop",
-    "desktopView.virtual.backToBrowser": "Quay lại",
+    "desktopView.virtual.backToBrowser": "Trình duyệt",
     "desktopView.virtual.start": "Thử lại desktop",
     "desktopView.virtual.starting": "Đang mở desktop…",
     "desktopView.virtual.building": "Đang chuẩn bị desktop ảo (lần đầu dựng image mất khoảng 1–2 phút)…",

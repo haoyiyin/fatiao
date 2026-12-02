@@ -102,11 +102,14 @@ export interface ContainerDesktopManager {
   removeBotData: (botId: string) => Promise<void>
   /** App quit: stop every container this manager started. Idempotent. */
   dispose: () => Promise<void>
+  // #254 lane 2: argv-only exec and copyFrom for bot containers
+  exec: (botId: string | null | undefined, argv: string[], opts?: { timeoutMs?: number }) => Promise<ContainerRunnerResult>
+  copyFrom: (botId: string | null | undefined, containerPath: string, hostDestPath: string) => Promise<ContainerRunnerResult>
 }
 
 // ── Constants (the contract the image/compose spec must satisfy) ──
 
-export const VIRTUAL_DESKTOP_IMAGE = 'fatiao/virtual-desktop:2'
+export const VIRTUAL_DESKTOP_IMAGE = 'fatiao/virtual-desktop:3'
 /** Inside the container noVNC/websockify listens here. */
 export const VIRTUAL_DESKTOP_PORT = 6080
 /** `docker run --publish` value: loopback IP, EMPTY host port = docker picks a free one. */
@@ -578,5 +581,47 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
     }
   }
 
-  return { status, start, stop, getViewerUrl, removeBotData, dispose }
+  // #254 lane 2: argv-only exec inside a bot's container
+  async function exec(
+    botId: string | null | undefined,
+    argv: string[],
+    opts?: { timeoutMs?: number },
+  ): Promise<ContainerRunnerResult> {
+    if (argv.length === 0) {
+      return { code: 1, stdout: '', stderr: 'argv must have at least one element' }
+    }
+    const name = containerNameFor(botId, image)
+    let st = await status(botId)
+    if (!st.running) {
+      st = await start(botId)
+    }
+    if (!st.running || !st.containerName) {
+      return {
+        code: 1,
+        stdout: '',
+        stderr: st.reason ?? 'virtual desktop container is not running',
+      }
+    }
+    return await run(['exec', '-e', 'DISPLAY=:1', name, ...argv], opts?.timeoutMs)
+  }
+
+  // #254 lane 2: copy a file from a bot's container to host
+  async function copyFrom(
+    botId: string | null | undefined,
+    containerPath: string,
+    hostDestPath: string,
+  ): Promise<ContainerRunnerResult> {
+    const name = containerNameFor(botId, image)
+    const st = await status(botId)
+    if (!st.running || !st.containerName) {
+      return {
+        code: 1,
+        stdout: '',
+        stderr: st.reason ?? 'virtual desktop container is not running',
+      }
+    }
+    return await run(['cp', `${name}:${containerPath}`, hostDestPath])
+  }
+
+  return { status, start, stop, getViewerUrl, removeBotData, dispose, exec, copyFrom }
 }

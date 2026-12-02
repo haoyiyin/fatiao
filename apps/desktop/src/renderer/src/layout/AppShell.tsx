@@ -214,6 +214,18 @@ export default function AppShell(): JSX.Element {
 
   const handleCollapseOutput = useCallback(() => {
     if (!store.activeSessionId) return
+    // Two-Step Maximize Collapse:
+    // If rightExpanded is true: ONLY un-maximize and return early (sidebar stays open at normal width)
+    if (rightExpanded) {
+      setRightExpanded(false)
+      setLayout((prev) => {
+        const next: LayoutState = { ...prev, rightExpanded: false }
+        saveLayout(next)
+        return next
+      })
+      return
+    }
+    // rightExpanded is false: keep existing close behavior
     // Collapse drops the selected artifact so the panel stays closed until the user re-opens.
     // The browser tab stays alive: the view is only hidden (detached) in main, not blanked.
     if (activeArtifactTabId) {
@@ -223,14 +235,6 @@ export default function AppShell(): JSX.Element {
       const { [store.activeSessionId!]: _, ...rest } = m
       return rest
     })
-    if (rightExpanded) {
-      setRightExpanded(false)
-      setLayout((prev) => {
-        const next: LayoutState = { ...prev, rightExpanded: false }
-        saveLayout(next)
-        return next
-      })
-    }
   }, [store.activeSessionId, rightExpanded, activeArtifactTabId, dispatch])
 
   const handleShowOutput = useCallback(() => {

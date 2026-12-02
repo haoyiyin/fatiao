@@ -21,7 +21,14 @@ let userTakeover = false
 let takeoverWaiters: Array<() => void> = []
 
 export function isInputTool(name: string): boolean {
-  return name.startsWith('mouse.') || name.startsWith('key.') || name === 'window.clickClient' || name === 'vision.clickPic'
+  return (
+    name.startsWith('mouse.') ||
+    name.startsWith('key.') ||
+    name.startsWith('browser.') ||
+    name.startsWith('desktop.') ||
+    name === 'window.clickClient' ||
+    name === 'vision.clickPic'
+  )
 }
 
 export function setUserTakeoverActive(active: boolean): void {
@@ -38,21 +45,37 @@ export function isUserTakeoverActive(): boolean {
 }
 
 /** Resolve once the user has handed control back. Synchronous fast path when inactive. */
-export function waitWhileUserTakeover(): Promise<void> {
+export function waitWhileUserTakeover(signal?: AbortSignal): Promise<void> {
   if (!userTakeover) return Promise.resolve()
+  // If already aborted before waiting, reject cleanly
+  if (signal?.aborted) {
+    throw new Error('Aborted while waiting for user takeover')
+  }
   // ponytail: no ceiling on the wait — every path that leaves Take Over
   // (handBack / disconnect / teardownSession / teardownAll) calls
   // setUserTakeoverActive(false), so a stuck waiter would be a bug elsewhere.
-  return new Promise<void>((resolve) => {
-    takeoverWaiters.push(resolve)
+  return new Promise<void>((resolve, reject) => {
+    const resolveFn = () => {
+      if (signal) signal.removeEventListener('abort', rejectFn)
+      resolve()
+    }
+    const rejectFn = () => {
+      const idx = takeoverWaiters.indexOf(resolveFn)
+      if (idx >= 0) takeoverWaiters.splice(idx, 1)
+      reject(new Error('Aborted while waiting for user takeover'))
+    }
+    if (signal) {
+      signal.addEventListener('abort', rejectFn, { once: true })
+    }
+    takeoverWaiters.push(resolveFn)
   })
 }
 
 /** Run fn exclusively with other input-tool invocations, deferring to the user's takeover. */
-export async function withInputMutex<T>(fn: () => T | Promise<T>): Promise<T> {
+export async function withInputMutex<T>(fn: () => T | Promise<T>, signal?: AbortSignal): Promise<T> {
   // Wait OUTSIDE the slot: a paused agent input must not hold the chain while the
   // user drives the desktop. The slot is only claimed once this resolves.
-  await waitWhileUserTakeover()
+  await waitWhileUserTakeover(signal)
 
   // Claim the slot without parking on `prev` inside it (pre-#254 `await prev` here
   // let a paused call hold the chain, which deadlocked every other agent input).
@@ -66,8 +89,8 @@ export async function withInputMutex<T>(fn: () => T | Promise<T>): Promise<T> {
   // the slot becoming free. Waits OUTSIDE too — `release()` first, claim after.
   if (userTakeover) {
     release()
-    await waitWhileUserTakeover()
-    return await withInputMutex(fn)
+    await waitWhileUserTakeover(signal)
+    return await withInputMutex(fn, signal)
   }
   try {
     return await fn()

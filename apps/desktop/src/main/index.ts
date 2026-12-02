@@ -79,6 +79,8 @@ import { registerBotsIpc } from './bots/ipc'
 // any bot may create, configure and delete OTHER bots during a run, behind the
 // approval gate / quota caps / audit trail in `bots/botTools.ts`.
 import { registerBotTools } from './bots/botTools'
+// #256 — virtual desktop host tool (desktop.use): controls X11 inside an isolated container.
+import { registerDesktopTools } from './tools'
 // #253 — bot-to-bot A2A bus (`bots/a2a.ts`): the `a2a:*` channels
 // (`bots/a2aIpc.ts`) plus the two agent tools.
 import { registerA2aTools } from './bots/a2a'
@@ -979,6 +981,8 @@ function bootstrap(): void {
     // allowlisted (Tier-1); every write goes through the approval gate, and
     // destructive actions fail closed on unattended runs.
     registerBotTools()
+    // #256 — virtual desktop host tool registration (idempotent)
+    registerDesktopTools()
     // #183: 主动消息（proactive）是纯插件包（resources/plugins/proactive）自带的
     // 每小时 tick —— boot 不注册它的工具，宿主也不调度它；`src/main/agent/proactive/**`
     // 已整目录删除，主进程没有任何 proactive 调度器。

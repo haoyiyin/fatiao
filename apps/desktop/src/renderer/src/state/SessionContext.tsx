@@ -1202,20 +1202,33 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       const opened = mapSession(next, action.sessionId, (s) => {
         const list = s.openedBrowserTabs ?? []
         const existingIdx = list.findIndex((t) => t.id === action.tab.id)
-        const nextTabs =
-          existingIdx >= 0
-            ? list.map((t) =>
-                t.id === action.tab.id
-                  ? { ...t, title: action.tab.title || t.title, url: action.tab.url || t.url }
-                  : t,
-              )
-            : [...list, action.tab]
+        // Enforce at most ONE computer (browser) tab per session
+        const existing = existingIdx >= 0 ? list[existingIdx] : null
+        const singleTab = existing
+          ? { ...existing, title: action.tab.title || existing.title, url: action.tab.url || existing.url }
+          : action.tab
+        const baseOrder = ensureOrder(s, tabs)
+        let replacedBrowserSlot = false
+        const dedupedOrder: typeof baseOrder = []
+        for (const entry of baseOrder) {
+          if (entry.kind === 'browser') {
+            if (!replacedBrowserSlot) {
+              dedupedOrder.push({ kind: 'browser', id: singleTab.id })
+              replacedBrowserSlot = true
+            }
+            continue
+          }
+          dedupedOrder.push(entry)
+        }
+        const nextOrder = replacedBrowserSlot
+          ? dedupedOrder
+          : appendTab(dedupedOrder, { kind: 'browser', id: singleTab.id })
         return {
           ...s,
-          openedBrowserTabs: nextTabs,
-          activeBrowserTabId: action.tab.id,
+          openedBrowserTabs: [singleTab],
+          activeBrowserTabId: singleTab.id,
           activeWorkspaceRoot: null,
-          workspaceTabOrder: appendTab(ensureOrder(s, tabs), { kind: 'browser', id: action.tab.id }),
+          workspaceTabOrder: nextOrder,
         }
       })
       // A browser tab takes over THIS session's view ⇒ an artifact tab it owns stops showing.

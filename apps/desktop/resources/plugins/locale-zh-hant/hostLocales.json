@@ -637,7 +637,7 @@
     "desktopView.hint.observe": "正在觀察助理操作，點「接管」自己上手",
     "desktopView.hint.takeover": "輸入直接送到桌面，點「交還」讓助理繼續",
     "desktopView.virtual.mode": "桌面",
-    "desktopView.virtual.backToBrowser": "返回",
+    "desktopView.virtual.backToBrowser": "瀏覽器",
     "desktopView.virtual.start": "重試進入桌面",
     "desktopView.virtual.starting": "正在進入桌面…",
     "desktopView.virtual.building": "正在準備虛擬桌面（首次建置映像檔約 1–2 分鐘）…",

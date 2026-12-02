@@ -637,7 +637,7 @@
     "desktopView.hint.observe": "Наблюдение за работой агента. Нажмите Перехватить управление, чтобы управлять самому",
     "desktopView.hint.takeover": "Ввод идёт прямо на рабочий стол. Нажмите Вернуть управление, чтобы продолжил агент",
     "desktopView.virtual.mode": "Рабочий стол",
-    "desktopView.virtual.backToBrowser": "Назад",
+    "desktopView.virtual.backToBrowser": "Браузер",
     "desktopView.virtual.start": "Повторить",
     "desktopView.virtual.starting": "Открытие рабочего стола…",
     "desktopView.virtual.building": "Готовим виртуальный рабочий стол (первая сборка образа занимает 1–2 мин)…",

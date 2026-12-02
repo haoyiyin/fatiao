@@ -637,7 +637,7 @@
     "desktopView.hint.observe": "에이전트 작업을 관찰 중입니다. 직접 조작하려면 직접 조작하기를 누르세요",
     "desktopView.hint.takeover": "입력이 데스크톱으로 바로 전달됩니다. 권한 돌려주기를 누르면 에이전트가 이어갑니다",
     "desktopView.virtual.mode": "데스크톱",
-    "desktopView.virtual.backToBrowser": "뒤로",
+    "desktopView.virtual.backToBrowser": "브라우저",
     "desktopView.virtual.start": "다시 시도",
     "desktopView.virtual.starting": "데스크톱을 여는 중…",
     "desktopView.virtual.building": "가상 데스크톱을 준비하는 중입니다(최초 이미지 빌드는 약 1–2분)…",
