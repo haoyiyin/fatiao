@@ -364,7 +364,7 @@ function applyShrinkMigrationInPlace(parsed: SessionsStore & { _shrink?: number 
     // also clear ephemeral keys if some old dump had them
     const c = s as unknown as Record<string, unknown>
     let drop = false
-    for (const k of ['activeArtifactId', 'openedArtifactIds', 'openedBrowserTabs', 'activeBrowserTabId', 'workspaceTabOrder', 'activeWorkspaceRoot', 'pendingArtifactBinds'] as const) {
+    for (const k of ['activeArtifactId', 'openedArtifactIds', 'openedBrowserTabs', 'activeBrowserTabId', 'workspaceTabOrder', 'activeWorkspaceRoot', 'pendingArtifactBinds', 'openedComputerBotId', 'activeComputerTab'] as const) {
       if (k in c) { delete c[k]; drop = true }
     }
     if (drop) mutated = true
@@ -378,8 +378,8 @@ function stripRunning(store: SessionsStore): SessionsStore {
     ...store,
     sessions: store.sessions.map((s) => {
       const cast = s as typeof s & { agentStatus?: unknown; activeBrowserTab?: boolean }
-      const { agentStatus: _drop, running: _r, activeArtifactId: _aa, openedArtifactIds: _oi, activeBrowserTab: _ab, openedBrowserTabs: _ob, activeBrowserTabId: _abi, workspaceTabOrder: _wto, activeWorkspaceRoot: _awr, ...rest } = cast
-      return cast.running || 'agentStatus' in cast || cast.activeArtifactId != null || cast.openedArtifactIds != null || cast.activeBrowserTab != null || cast.openedBrowserTabs != null || cast.activeBrowserTabId != null || cast.workspaceTabOrder != null || cast.activeWorkspaceRoot != null
+      const { agentStatus: _drop, running: _r, activeArtifactId: _aa, openedArtifactIds: _oi, activeBrowserTab: _ab, openedBrowserTabs: _ob, activeBrowserTabId: _abi, workspaceTabOrder: _wto, activeWorkspaceRoot: _awr, openedComputerBotId: _ocb, activeComputerTab: _act, ...rest } = cast
+      return cast.running || 'agentStatus' in cast || cast.activeArtifactId != null || cast.openedArtifactIds != null || cast.activeBrowserTab != null || cast.openedBrowserTabs != null || cast.activeBrowserTabId != null || cast.workspaceTabOrder != null || cast.activeWorkspaceRoot != null || cast.openedComputerBotId != null || cast.activeComputerTab != null
         ? { ...rest, running: false }
         : rest
     })

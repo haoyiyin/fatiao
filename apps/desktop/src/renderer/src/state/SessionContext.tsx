@@ -29,13 +29,19 @@ const DURABLE_MESSAGE_FIELDS = [
 
 // --- workspaceTabOrder helpers (display + activation order only) ---
 
-type TabEntry = { kind: 'artifact' | 'browser' | 'workspace'; id: string }
+type TabEntry = { kind: 'artifact' | 'browser' | 'workspace' | 'computer'; id: string }
 
 function appendTab(order: TabEntry[] | undefined, entry: TabEntry): TabEntry[] {
   const list = order ?? []
   // Selecting an already-open tab does NOT move it.
   if (list.some((e) => e.kind === entry.kind && e.id === entry.id)) return list
   return [...list, entry]
+}
+
+/** Remove one computer entry from order (used when closing/selecting). */
+function removeComputerTab(order: TabEntry[] | undefined, botId: string): TabEntry[] {
+  const list = order ?? []
+  return list.filter((e) => !(e.kind === 'computer' && e.id === botId))
 }
 
 function removeTab(order: TabEntry[] | undefined, kind: 'artifact' | 'browser' | 'workspace', id: string): TabEntry[] {
@@ -46,7 +52,7 @@ function removeTab(order: TabEntry[] | undefined, kind: 'artifact' | 'browser' |
 /** Previous entry, else the one that slides into this index after removal. */
 function neighborAfterRemove(
   before: TabEntry[],
-  kind: 'artifact' | 'browser' | 'workspace',
+  kind: 'artifact' | 'browser' | 'workspace' | 'computer',
   id: string,
 ): TabEntry | null {
   const idx = before.findIndex((e) => e.kind === kind && e.id === id)
@@ -411,12 +417,18 @@ function ensureOrder(s: Session, tabs: ArtifactTab[]): TabEntry[] {
     const missing = artifactIds
       .filter((id) => !kept.some((e) => e.kind === 'artifact' && e.id === id))
       .map((id) => ({ kind: 'artifact' as const, id }))
-    return missing.length ? [...kept, ...missing] : kept
+    // Add computer tab if open
+    const withComputer = s.openedComputerBotId
+      ? [...kept.filter((e) => e.kind !== 'computer'), { kind: 'computer' as const, id: s.openedComputerBotId }]
+      : kept.filter((e) => e.kind !== 'computer')
+    return missing.length ? [...withComputer, ...missing] : withComputer
   }
   const browserIds = (s.openedBrowserTabs ?? []).map((t) => t.id)
   const workspaceRoots = Object.keys(s.workspaces ?? {})
+  const computerTab = s.openedComputerBotId ? [{ kind: 'computer' as const, id: s.openedComputerBotId }] : []
   return [
     ...artifactIds.map((id) => ({ kind: 'artifact' as const, id })),
+    ...computerTab,
     ...browserIds.map((id) => ({ kind: 'browser' as const, id })),
     ...workspaceRoots.map((id) => ({ kind: 'workspace' as const, id })),
   ]
@@ -1175,6 +1187,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
           ...(same || !order ? {} : { workspaceTabOrder: order }),
           activeBrowserTabId: null,
           activeWorkspaceRoot: null,
+          activeComputerTab: false,
         }
       })
       const withOrder = sessions === state.sessions ? state : { ...state, sessions }
@@ -1202,33 +1215,28 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       const opened = mapSession(next, action.sessionId, (s) => {
         const list = s.openedBrowserTabs ?? []
         const existingIdx = list.findIndex((t) => t.id === action.tab.id)
-        // Enforce at most ONE computer (browser) tab per session
-        const existing = existingIdx >= 0 ? list[existingIdx] : null
-        const singleTab = existing
-          ? { ...existing, title: action.tab.title || existing.title, url: action.tab.url || existing.url }
-          : action.tab
-        const baseOrder = ensureOrder(s, tabs)
-        let replacedBrowserSlot = false
-        const dedupedOrder: typeof baseOrder = []
-        for (const entry of baseOrder) {
-          if (entry.kind === 'browser') {
-            if (!replacedBrowserSlot) {
-              dedupedOrder.push({ kind: 'browser', id: singleTab.id })
-              replacedBrowserSlot = true
-            }
-            continue
+        // Multi-tab support: update existing or append new (do NOT replace all browser tabs!)
+        if (existingIdx >= 0) {
+          // Update existing tab's title/url
+          const updatedList = [...list]
+          updatedList[existingIdx] = { ...updatedList[existingIdx], title: action.tab.title || updatedList[existingIdx].title, url: action.tab.url || updatedList[existingIdx].url }
+          return {
+            ...s,
+            openedBrowserTabs: updatedList,
+            activeBrowserTabId: action.tab.id,
+            activeWorkspaceRoot: null,
+            activeComputerTab: false,
+            workspaceTabOrder: appendTab(ensureOrder(s, tabs), { kind: 'browser', id: action.tab.id }),
           }
-          dedupedOrder.push(entry)
         }
-        const nextOrder = replacedBrowserSlot
-          ? dedupedOrder
-          : appendTab(dedupedOrder, { kind: 'browser', id: singleTab.id })
+        // Append new tab (multi-tab up to 8 enforced in OutputPanel)
         return {
           ...s,
-          openedBrowserTabs: [singleTab],
-          activeBrowserTabId: singleTab.id,
+          openedBrowserTabs: [...list, action.tab],
+          activeBrowserTabId: action.tab.id,
           activeWorkspaceRoot: null,
-          workspaceTabOrder: nextOrder,
+          activeComputerTab: false,
+          workspaceTabOrder: appendTab(ensureOrder(s, tabs), { kind: 'browser', id: action.tab.id }),
         }
       })
       // A browser tab takes over THIS session's view ⇒ an artifact tab it owns stops showing.
@@ -1239,7 +1247,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       const selected = mapSession(state, action.sessionId, (s) => {
         const tabs = s.openedBrowserTabs ?? []
         if (!tabs.some((t) => t.id === action.tabId)) return s
-        return { ...s, activeBrowserTabId: action.tabId, activeWorkspaceRoot: null }
+        return { ...s, activeBrowserTabId: action.tabId, activeWorkspaceRoot: null, activeComputerTab: false }
       })
       return setArtifactActivation(selected, action.sessionId, null)
     }
@@ -1256,18 +1264,26 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         const order = removeTab(before, 'browser', action.tabId)
         let activeBrowserTabId = s.activeBrowserTabId
         let activeWorkspaceRoot = s.activeWorkspaceRoot
+        let activeComputerTab = s.activeComputerTab
         if (s.activeBrowserTabId === action.tabId) {
           if (neighbor && neighbor.kind === 'browser') {
             activeBrowserTabId = neighbor.id
+            activeComputerTab = false
           } else if (neighbor && neighbor.kind === 'workspace') {
             activeBrowserTabId = null
             activeWorkspaceRoot = neighbor.id
+            activeComputerTab = false
+          } else if (neighbor && neighbor.kind === 'computer') {
+            activeBrowserTabId = null
+            activeWorkspaceRoot = null
+            activeComputerTab = true
           } else {
             activeBrowserTabId = null
             if (!neighbor || neighbor.kind !== 'artifact') activeWorkspaceRoot = null
+            activeComputerTab = false
           }
         }
-        return { ...s, openedBrowserTabs: remaining, activeBrowserTabId, activeWorkspaceRoot, workspaceTabOrder: order }
+        return { ...s, openedBrowserTabs: remaining, activeBrowserTabId, activeWorkspaceRoot, activeComputerTab, workspaceTabOrder: order }
       })
       // `artifact` neighbour ⇒ that global tab takes over; otherwise nothing artifact-shaped shows.
       const artifactNeighbor = neighbor as TabEntry | null
@@ -1298,6 +1314,105 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
           }
         }),
       }
+    case 'ui/openComputerTab': {
+      // Cross-session uniqueness per bot: for every OTHER session whose openedComputerBotId === action.botId,
+      // clear its openedComputerBotId, activeComputerTab, and remove computer entry from order.
+      const tabs = artifactTabsOf(state)
+      let next = state
+      for (const row of state.sessions) {
+        if (row.id === action.sessionId) continue
+        if (row.openedComputerBotId !== action.botId) continue
+        next = mapSession(next, row.id, (s) => {
+          const order = removeComputerTab(ensureOrder(s, tabs), action.botId)
+          return {
+            ...s,
+            openedComputerBotId: null,
+            activeComputerTab: false,
+            workspaceTabOrder: order,
+          }
+        })
+      }
+      // In target session: if already has different openedComputerBotId, replace it in order
+      // If same botId already open, keep position and just activate
+      const opened = mapSession(next, action.sessionId, (s) => {
+        const wasDifferent = s.openedComputerBotId && s.openedComputerBotId !== action.botId
+        const baseOrder = ensureOrder(s, tabs)
+        // Remove existing computer entry if any
+        const withoutComputer = baseOrder.filter((e) => e.kind !== 'computer')
+        // Add computer entry at the end (or replace if wasDifferent)
+        const newOrder = appendTab(withoutComputer, { kind: 'computer', id: action.botId })
+        return {
+          ...s,
+          openedComputerBotId: action.botId,
+          activeComputerTab: true,
+          activeBrowserTabId: null,
+          activeWorkspaceRoot: null,
+          workspaceTabOrder: newOrder,
+        }
+      })
+      // Clear artifact activation when computer tab is active
+      return setArtifactActivation(opened, action.sessionId, null)
+    }
+    case 'ui/selectComputerTab': {
+      // Select an already-open computer tab (activate it)
+      const selected = mapSession(state, action.sessionId, (s) => {
+        if (s.openedComputerBotId !== action.botId) return s
+        return {
+          ...s,
+          activeComputerTab: true,
+          activeBrowserTabId: null,
+          activeWorkspaceRoot: null,
+        }
+      })
+      // Clear artifact activation when computer tab is active
+      return setArtifactActivation(selected, action.sessionId, null)
+    }
+    case 'ui/closeComputerTab': {
+      // Close a computer tab: clear openedComputerBotId, activeComputerTab, remove from order
+      const tabs = artifactTabsOf(state)
+      let neighbor: TabEntry | null = null
+      const closed = mapSession(state, action.sessionId, (s) => {
+        if (s.openedComputerBotId !== action.botId) return s
+        const before = ensureOrder(s, tabs)
+        neighbor = s.activeComputerTab ? neighborAfterRemove(before, 'computer', action.botId) : null
+        const order = removeComputerTab(before, action.botId)
+        let activeComputerTab = s.activeComputerTab
+        let activeBrowserTabId = s.activeBrowserTabId
+        let activeWorkspaceRoot = s.activeWorkspaceRoot
+        if (s.activeComputerTab) {
+          if (neighbor && neighbor.kind === 'browser') {
+            activeComputerTab = false
+            activeBrowserTabId = neighbor.id
+          } else if (neighbor && neighbor.kind === 'workspace') {
+            activeComputerTab = false
+            activeBrowserTabId = null
+            activeWorkspaceRoot = neighbor.id
+          } else if (neighbor && neighbor.kind === 'artifact') {
+            activeComputerTab = false
+            // Artifact takes over via setArtifactActivation
+          } else {
+            activeComputerTab = false
+            activeBrowserTabId = null
+            activeWorkspaceRoot = null
+          }
+        }
+        return {
+          ...s,
+          openedComputerBotId: null,
+          activeComputerTab,
+          activeBrowserTabId,
+          activeWorkspaceRoot,
+          workspaceTabOrder: order,
+        }
+      })
+      // Activate neighbor artifact if present
+      const artifactNeighbor = neighbor as TabEntry | null
+      return setArtifactActivation(
+        closed,
+        action.sessionId,
+        artifactNeighbor && artifactNeighbor.kind === 'artifact' ? artifactNeighbor.id : null,
+      )
+    }
     case 'ui/openWorkspaceTab': {
       // Open (or re-select) a slides-workspace tab keyed by its project root.
       // L4 dispatches this after `workspace:open` resolves with { root, tabId }.
@@ -1328,7 +1443,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
     case 'ui/selectWorkspaceTab': {
       const selected = mapSession(state, action.sessionId, (s) => {
         if (!(s.workspaces ?? {})[action.root]) return s
-        return { ...s, activeWorkspaceRoot: action.root, activeBrowserTabId: null }
+        return { ...s, activeWorkspaceRoot: action.root, activeBrowserTabId: null, activeComputerTab: false }
       })
       return setArtifactActivation(selected, action.sessionId, null)
     }

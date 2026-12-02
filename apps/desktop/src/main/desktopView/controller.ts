@@ -41,6 +41,9 @@ export interface DesktopViewState {
   lastFrameAt: number | null
   error?: string
   browserUrl?: string
+  canGoBack?: boolean
+  canGoForward?: boolean
+  browserTitle?: string
 }
 
 export interface DesktopViewFrame {
@@ -54,13 +57,14 @@ export type DesktopViewModifiers = { alt?: boolean; ctrl?: boolean; meta?: boole
 
 export type DesktopViewInputEvent =
   | { type: 'mouse-move'; x: number; y: number; buttons?: number }
-  | { type: 'mouse-down'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
-  | { type: 'mouse-up'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
-  | { type: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+  | { type: 'mouse-down'; x: number; y: number; button?: 'left' | 'right' | 'middle'; clickCount?: number }
+  | { type: 'mouse-up'; x: number; y: number; button?: 'left' | 'right' | 'middle'; clickCount?: number }
+  | { type: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle'; clickCount?: number }
   | { type: 'wheel'; x: number; y: number; deltaX?: number; deltaY?: number }
   | { type: 'key-down'; key: string; code?: string; modifiers?: DesktopViewModifiers }
   | { type: 'key-up'; key: string; code?: string; modifiers?: DesktopViewModifiers }
   | { type: 'key-press'; key: string; code?: string; modifiers?: DesktopViewModifiers }
+  | { type: 'text-input'; text: string }
   | { type: 'clipboard-cut' }
   | { type: 'clipboard-paste'; text?: string }
   | { type: 'clipboard-copy'; text?: string }
@@ -77,6 +81,9 @@ export interface DesktopViewSurface {
   width: number
   height: number
   browserUrl?: string
+  canGoBack?: boolean
+  canGoForward?: boolean
+  browserTitle?: string
 }
 
 /**
@@ -98,7 +105,7 @@ export interface DesktopViewTransport {
 }
 
 /** What the panel can ask a browsable surface to do. */
-export type DesktopViewBrowserOp = 'go' | 'back' | 'forward' | 'reload'
+export type DesktopViewBrowserOp = 'go' | 'back' | 'forward' | 'reload' | 'home'
 
 /** The veto the controller consults in its own forwarding path (never the transport). */
 export interface DesktopViewGate {
@@ -153,6 +160,7 @@ export interface DesktopViewControllerOptions {
 }
 
 export const DESKTOP_VIEW_DEFAULT_FPS = 2
+export const DESKTOP_VIEW_TAKEOVER_FPS = 12
 export const DESKTOP_VIEW_MIN_FPS = 1
 export const DESKTOP_VIEW_MAX_FPS = 30
 export const DESKTOP_VIEW_DEFAULT_WIDTH = 1280
@@ -168,6 +176,7 @@ export const DESKTOP_VIEW_INPUT_TYPES = [
   'key-down',
   'key-up',
   'key-press',
+  'text-input',
   'clipboard-cut',
   'clipboard-paste',
   'clipboard-copy',
@@ -240,6 +249,8 @@ export class DesktopViewController {
   private lastConnect: DesktopViewConnectOptions | null = null
   /** Whether THIS controller is the one holding the agent parked. */
   private holdsTakeoverGate = false
+  /** Debounced immediate frame scheduler (cancelled in stopPolling/disconnect) */
+  private immediateFrameHandle: DesktopTimer | null = null
 
   constructor(opts: DesktopViewControllerOptions = {}) {
     this.transport = opts.transport ?? null
@@ -367,6 +378,15 @@ export class DesktopViewController {
       this.setState({ status: 'disconnected', controlOwner: 'none', error: this.state.error ?? 'no frame captured' })
       return this.getState()
     }
+    // Merge browser navigation state from surface on connect
+    if (surface) {
+      this.state = {
+        ...this.state,
+        ...(surface.canGoBack !== undefined ? { canGoBack: surface.canGoBack } : {}),
+        ...(surface.canGoForward !== undefined ? { canGoForward: surface.canGoForward } : {}),
+        ...(surface.browserTitle !== undefined ? { browserTitle: surface.browserTitle } : {}),
+      }
+    }
     this.startPolling()
     return this.setState({ status: 'observing', controlOwner: 'agent', error: undefined })
   }
@@ -406,14 +426,24 @@ export class DesktopViewController {
   takeOver(): DesktopViewState {
     if (this.disposed || this.state.status !== 'observing') return this.getState()
     this.setTakeoverGate(true)
-    return this.setState({ status: 'takeover', controlOwner: 'user', error: undefined })
+    const newState = this.setState({ status: 'takeover', controlOwner: 'user', error: undefined })
+    // Dynamic FPS on Take Over: bump polling to takeover FPS if polling is active
+    if (this.pollHandle !== null) {
+      void this.startPolling(DESKTOP_VIEW_TAKEOVER_FPS)
+    }
+    return newState
   }
 
   /** Take Over -> Observe. Parked agent input (`waitWhileUserTakeover`) resumes. */
   handBack(): DesktopViewState {
     if (this.disposed || this.state.status !== 'takeover') return this.getState()
     this.releaseTakeoverGate()
-    return this.setState({ status: 'observing', controlOwner: 'agent', error: undefined })
+    const newState = this.setState({ status: 'observing', controlOwner: 'agent', error: undefined })
+    // Dynamic FPS on Hand Back: restore default FPS if polling is active
+    if (this.pollHandle !== null) {
+      void this.startPolling(normalizeFps(this.state.fps))
+    }
+    return newState
   }
 
   /**
@@ -427,13 +457,34 @@ export class DesktopViewController {
     try {
       const res = await this.transport.sendInput(event)
       if (res === false) return { ok: false, reason: 'rejected' }
+      // Immediate post-input visual feedback: debounced ~40ms pump frame after successful input (except mouse-move)
+      if (
+        this.pollHandle !== null &&
+        event.type !== 'mouse-move' &&
+        !this.pumping
+      ) {
+        this.scheduleImmediateFrame()
+      }
       return { ok: true }
     } catch (err) {
       return { ok: false, reason: err instanceof Error ? err.message : String(err) }
     }
   }
 
-  /** Address bar / back / forward / reload — a browsable adapter only. */
+  /** Schedule an immediate frame update ~40ms after input (debounced). */
+  private scheduleImmediateFrame(): void {
+    if (this.immediateFrameHandle !== null) {
+      this.timer.clearInterval(this.immediateFrameHandle)
+    }
+    this.immediateFrameHandle = this.timer.setInterval(() => {
+      const handle = this.immediateFrameHandle
+      this.immediateFrameHandle = null
+      if (handle !== null) this.timer.clearInterval(handle)
+      void this.pumpFrame()
+    }, 40)
+  }
+
+  /** Address bar / back / forward / reload / home — a browsable adapter only. */
   async navigate(op: DesktopViewBrowserOp, url?: string): Promise<DesktopViewState> {
     if (this.disposed || !this.transport || !this.transport.navigate) return this.getState()
     if (!this.isLive()) return this.getState()
@@ -441,12 +492,18 @@ export class DesktopViewController {
     if (op === 'go' && target.length === 0) return this.getState()
     const res = await this.transport.navigate(op === 'go' ? target : url ?? '', op)
     if (res === false) return this.getState()
-    return this.setState({ browserUrl: target.length > 0 ? target : this.state.browserUrl })
+    const updatedState = this.setState({ browserUrl: target.length > 0 ? target : this.state.browserUrl })
+    // Immediate post-navigation visual feedback: only in takeover mode (debounced for others)
+    if (this.pollHandle !== null && !this.pumping && this.state.status === 'takeover') {
+      void this.pumpFrame()
+    }
+    return updatedState
   }
 
-  private startPolling(): void {
+  private startPolling(overrideFps?: number): void {
     this.stopPolling()
-    const intervalMs = Math.round(1000 / normalizeFps(this.state.fps))
+    const fps = overrideFps !== undefined ? overrideFps : normalizeFps(this.state.fps)
+    const intervalMs = Math.round(1000 / fps)
     this.pollHandle = this.timer.setInterval(() => {
       void this.pumpFrame()
     }, intervalMs)
@@ -460,6 +517,11 @@ export class DesktopViewController {
     if (this.pollHandle === null) return
     this.timer.clearInterval(this.pollHandle)
     this.pollHandle = null
+    // Cancel any pending immediate frame
+    if (this.immediateFrameHandle !== null) {
+      this.timer.clearInterval(this.immediateFrameHandle)
+      this.immediateFrameHandle = null
+    }
   }
 
   /** One capture attempt; publishes the frame. Safe to call from tests (no timer needed). */
@@ -474,12 +536,19 @@ export class DesktopViewController {
       if (this.disposed || this.state.status === 'disconnected') return null
       if (!frame) return null
       this.frame = frame
-      this.state = {
+      // Sync live browser URL/nav state on every frame
+      const surface = this.transport.surface()
+      const mergedState = {
         ...this.state,
         lastFrameAt: typeof frame.timestamp === 'number' ? frame.timestamp : this.now(),
         width: frame.width > 0 ? frame.width : this.state.width,
         height: frame.height > 0 ? frame.height : this.state.height,
+        ...(surface?.browserUrl !== undefined ? { browserUrl: surface.browserUrl } : {}),
+        ...(surface?.canGoBack !== undefined ? { canGoBack: surface.canGoBack } : {}),
+        ...(surface?.canGoForward !== undefined ? { canGoForward: surface.canGoForward } : {}),
+        ...(surface?.browserTitle !== undefined ? { browserTitle: surface.browserTitle } : {}),
       }
+      this.state = mergedState
       this.emitState()
       for (const l of [...this.listeners]) l.onFrame?.(frame)
       return frame

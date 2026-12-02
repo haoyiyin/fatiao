@@ -70,14 +70,14 @@
     "output.pdfZoomOut": "Thu nhỏ",
     "output.pdfZoomIn": "Phóng to",
     "output.pdfPageOf": "Trang {cur} / {total}",
-    "output.browserTab": "Máy tính",
-    "output.browserTabCap": "Tối đa 8 thẻ máy tính",
-    "output.browserNewTab": "Thẻ máy tính mới",
+    "output.browserTab": "Trình duyệt",
+    "output.browserTabCap": "Tối đa 8 thẻ trình duyệt",
+    "output.browserNewTab": "Thẻ trình duyệt mới",
     "output.browserBack": "Quay lại",
     "output.browserForward": "Tiếp",
     "output.browserReload": "Tải lại",
     "output.browserReopen": "Mở trình duyệt",
-    "output.browserAddressPlaceholder": "Nhập URL hoặc đường dẫn tệp cục bộ, rồi nhấn Enter",
+    "output.browserAddressPlaceholder": "Nhập URL hoặc từ khóa tìm kiếm rồi nhấn Enter",
     "output.browserClose": "Đóng trình duyệt",
     "output.tabArtifactClose": "Đóng sản phẩm",
     "output.artifactEmpty": "Sản phẩm trống",
@@ -652,6 +652,10 @@
     "marketplace.section.manage": "Quản lý",
     "marketplace.section.market": "Chợ",
     "common.edit": "Sửa",
-    "bot.menu": "Thao tác với bot"
+    "bot.menu": "Thao tác với bot",
+    "output.browserHome": "Trang chủ",
+    "output.computerTab": "Máy tính",
+    "output.computerNewTab": "Mở máy tính",
+    "output.computerUnavailable": "Không có Docker hoặc môi trường ảo hóa"
   }
 }

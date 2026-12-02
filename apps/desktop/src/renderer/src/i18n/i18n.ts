@@ -249,6 +249,12 @@ export type MessageKey =
   | 'output.browserTabCap'
   | 'output.browserNewTab'
   | 'output.browserBack'
+  | 'output.browserAddressPlaceholder'
+  | 'output.browserClose'
+  | 'output.computerTab'
+  | 'output.computerNewTab'
+  | 'output.computerUnavailable'
+  | 'output.browserHome'
   | 'output.browserForward'
   | 'output.browserReload'
   | 'output.browserReopen'
@@ -930,15 +936,19 @@ const zh: Record<MessageKey, string> = {
   'output.pdfZoomIn': '放大',
   'output.pdfPageOf': '第 {cur} / {total} 页',
   'output.pdfNoTextLayer': '这份 PDF 没有文本层（扫描件）—— 文字无法选择、复制或导出，页面仍可查看。',
-  'output.browserTab': '电脑',
-  'output.browserTabCap': '最多 8 个电脑标签',
-  'output.browserNewTab': '新建电脑标签',
+  'output.browserTab': '浏览器',
+  'output.browserTabCap': '最多 8 个浏览器标签',
+  'output.browserNewTab': '新建浏览器标签',
   'output.browserBack': '后退',
   'output.browserForward': '前进',
   'output.browserReload': '刷新',
   'output.browserReopen': '打开浏览器',
-  'output.browserAddressPlaceholder': '输入网址或本地文件路径，回车访问',
+  'output.browserAddressPlaceholder': '输入网址或搜索内容，回车访问',
   'output.browserClose': '关闭浏览器',
+  'output.browserHome': '主页',
+  'output.computerTab': '电脑',
+  'output.computerNewTab': '打开电脑',
+  'output.computerUnavailable': '未检测到 Docker 或虚拟化环境，无法打开电脑',
   'desktopView.title': '桌面视图',
   'desktopView.status.disconnected': '已断开',
   'desktopView.status.connecting': '连接中',
@@ -1620,15 +1630,19 @@ const en: Record<MessageKey, string> = {
   'output.pdfZoomIn': 'Zoom in',
   'output.pdfPageOf': 'Page {cur} / {total}',
   'output.pdfNoTextLayer': 'This PDF has no text layer (a scan) — the text cannot be selected, copied or exported; the pages are still viewable.',
-  'output.browserTab': 'Computer',
-  'output.browserTabCap': 'Maximum 8 computer tabs',
-  'output.browserNewTab': 'New computer tab',
+  'output.browserTab': 'Browser',
+  'output.browserTabCap': 'Maximum 8 browser tabs',
+  'output.browserNewTab': 'New browser tab',
   'output.browserBack': 'Back',
   'output.browserForward': 'Forward',
   'output.browserReload': 'Reload',
   'output.browserReopen': 'Open browser',
-  'output.browserAddressPlaceholder': 'Enter a URL or local file path, then press Enter',
+  'output.browserAddressPlaceholder': 'Search or enter URL, press Enter',
   'output.browserClose': 'Close browser',
+  'output.browserHome': 'Home',
+  'output.computerTab': 'Computer',
+  'output.computerNewTab': 'Open computer',
+  'output.computerUnavailable': 'Docker or virtualization unavailable',
   'desktopView.title': 'Desktop view',
   'desktopView.status.disconnected': 'Disconnected',
   'desktopView.status.connecting': 'Connecting',

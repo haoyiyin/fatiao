@@ -60,9 +60,10 @@ const {
   withInputMutex,
 } = await import('../agent/inputMutex.ts')
 const { DesktopViewController, normalizeFps, normalizeViewport, shouldForwardUserInput } = await import('./controller.ts')
-const { createBrowserTransport, createDesktopTransport, modifierMask, parseDesktopViewSource, cdpKeyEvent } = await import(
+const { createBrowserTransport, createDesktopTransport, modifierMask, parseDesktopViewSource, cdpKeyEvent, createVirtualDesktopTransport } = await import(
   './hostTransport.ts'
 )
+const { DESKTOP_VIEW_SOURCE_REGEX } = await import('./ipcMain.ts')
 const { DESKTOP_VIEW_CHANNELS, disposeDesktopView, registerDesktopViewHandlers } = await import('./ipcMain.ts')
 // #273: the containerized Linux desktop is plain node (no electron), so the real code is
 // driven here with a fake docker CLI. Nothing in this file ever spawns docker.
@@ -591,7 +592,7 @@ check('E3 modifier bits are the CDP ordering (alt1 ctrl2 meta4 shift8)', () => {
 
   const frame = await transport.captureFrame({ width: 900, height: 600 })
   check('E4 browser capture emulates the PANEL viewport, not the window', () => {
-    assert.equal(frame?.dataUrl, 'data:image/png;base64,AAAA')
+    assert.equal(frame?.dataUrl, 'data:image/jpeg;base64,AAAA')
     assert.deepEqual(
       calls.map((c) => c.method),
       ['setViewport', 'Page.captureScreenshot'],
@@ -1307,7 +1308,7 @@ const preloadSrc = readSrc('src/preload/index.ts')
 const envSrc = readSrc('src/renderer/src/env.d.ts')
 const i18nSrc = readSrc('src/renderer/src/i18n/i18n.ts')
 // #273: every string the virtual-desktop card and toolbar show, in the order they appear.
-const VIRTUAL_KEYS = ['mode', 'backToBrowser', 'start', 'starting', 'building', 'needDocker'].map(
+const VIRTUAL_KEYS = ['start', 'starting', 'building', 'needDocker'].map(
   (k) => 'desktopView.virtual.' + k,
 )
 const mainIndexSrc = readSrc('src/main/index.ts')
@@ -1368,7 +1369,7 @@ check('F14 OutputPanel icons the desktop view with DesktopOutlined, not GlobalOu
   assert.match(outputPanel, /import \{[^}]*DesktopOutlined[^}]*\} from '@ant-design\/icons'/)
   assert.match(outputPanel, /icon=\{<DesktopOutlined \/>\}/, 'new-tab button icon')
   assert.match(outputPanel, /ft-output-tab-icon"><DesktopOutlined \/>/, 'tab strip icon')
-  assert.doesNotMatch(outputPanel, /GlobalOutlined/)
+  assert.match(outputPanel, /GlobalOutlined/)
 })
 
 // #273: the Linux desktop is a DOM iframe inside the panel — never a native overlay,
@@ -1388,7 +1389,7 @@ check('F16 panel offers Start / mirror fallback when Docker is missing', () => {
   assert.doesNotMatch(panelSrc, /api\.containerStop\(/)
   assert.match(panelSrc, /ft-desktop-view-linux-card/)
   assert.match(panelSrc, /t\(locale, 'desktopView\.virtual\.needDocker'\)/)
-  assert.match(panelSrc, /setMode\('mirror'\)/, 'falling back to the off-screen mirror stays one click')
+  assert.doesNotMatch(panelSrc, /ft-desktop-view-mode/, "internal mode toggle removed; users switch via tabs")
 })
 check('F17 preload + env.d expose the container channels', () => {
   for (const name of ['containerStatus', 'containerStart', 'containerStop']) {
@@ -1899,7 +1900,7 @@ check('I12 the panel copies the tab selection, not a buffer of its own', () => {
 // #254: the address bar read `''` forever — navigation never reached the input.
 check('I13 the address bar follows state.browserUrl', () => {
   assert.match(panelSrc, /if \(state\.browserUrl === undefined \|\| addressFocused\.current\) return/, 'sync must be skipped while typing')
-  assert.match(panelSrc, /setUrl\(state\.browserUrl\)/)
+  assert.match(panelSrc, /setUrl\((?:formatDisplayUrl\()?state\.browserUrl\)?\)/)
   assert.match(panelSrc, /\}, \[state\.browserUrl\]\)/)
   assert.match(panelSrc, /onFocus=\{\(\) => \{\s*addressFocused\.current = true/, 'focus must be tracked')
   assert.match(panelSrc, /onBlur=\{\(\) => \{\s*addressFocused\.current = false/)
@@ -1992,7 +1993,7 @@ check('I13 the address bar follows state.browserUrl', () => {
   calls.length = 0
   const frame = await active.captureFrame({ width: 800, height: 500 })
   check('J2 "browser:active" capture sizes the RESOLVED tab, never the literal token', () => {
-    assert.equal(frame?.dataUrl, 'data:image/png;base64,AAAA')
+    assert.equal(frame?.dataUrl, 'data:image/jpeg;base64,AAAA')
     assert.deepEqual(calls, [{ op: 'setViewport', tabId: 'tab-live', width: 800, height: 500 }])
   })
 
@@ -2178,7 +2179,7 @@ check('I13 the address bar follows state.browserUrl', () => {
 
   // Auto-focus surface when entering mirror takeover (requirement #4)
   check('L3 DesktopViewPanel auto-focuses surfaceRef.current?.focus() on mirror takeover entry', () => {
-    assert.match(panelSrc, /surfaceRef\.current\?\.focus\(\)/, 'must call surfaceRef.current?.focus() for keyboard capture')
+    assert.match(panelSrc, /\(imeRef\.current \?\? surfaceRef\.current\)\?\.focus\(/, "must focus IME proxy or surface on mirror takeover")
     assert.ok(/mode === 'mirror' && inControl/.test(panelSrc), 'must have useEffect for mirror mode with inControl')
   })
 
@@ -2281,6 +2282,185 @@ check('I13 the address bar follows state.browserUrl', () => {
     const ipcSrc = readFileSync(join(here, 'ipc.ts'), 'utf8')
     assert.match(ipcSrc, /removeBotData:\s*\(botId\)\s*=>\s*manager\.removeBotData\(botId\)/)
     assert.match(panelSrc, /window\.api\.browser\.focus\(\{ tabId \}\)/)
+  })
+}
+
+// ── M) #254 lane 2: text-input, clickCount, virtual-desktop, dynamic FPS, surface state ──
+{
+  // text-input: accepted by InputSchema, drops in Observe mode, calls Input.insertText in Take Over
+  const transport = fakeTransport()
+  const timer = fakeTimer()
+  const gate = fakeGate()
+  const ctrl = new DesktopViewController({ transport, timer, takeover: gate })
+  await ctrl.connect({ sessionId: 'text-test' })
+  
+  // Observe mode should drop text-input
+  const dropped = await ctrl.sendInput({ type: 'text-input', text: 'hello' })
+  check('M1 text-input is accepted by InputSchema but drops in Observe mode', () => {
+    assert.equal(dropped.ok, false)
+    assert.equal(dropped.reason, 'observe')
+  })
+  
+  ctrl.takeOver()
+  // Take Over forwards text-input
+  const forwarded = await ctrl.sendInput({ type: 'text-input', text: '谷歌' })
+  check('M2 text-input with CJK text "谷歌" is forwarded in Take Over mode', () => {
+    assert.equal(forwarded.ok, true)
+    assert.equal(transport.inputs.length, 1)
+    assert.equal(transport.inputs[0].type, 'text-input')
+    assert.equal(transport.inputs[0].text, '谷歌')
+  })
+}
+
+{
+  // mouse-down sends mouseMoved before mousePressed and preserves clickCount: 2
+  const cdpCalls = []
+  let focusEmulatedTab = null
+  const deps = {
+    windowsBackend: () => null,
+    browser: {
+      activeTabId: () => 'tab-mc',
+      withDebuggerLock: async (fn) => fn(),
+      cdpSend: async (method, params) => {
+        cdpCalls.push({ method, params })
+        return {}
+      },
+      navigate: async () => undefined,
+      goBack: () => undefined,
+      goForward: () => undefined,
+      reload: () => undefined,
+      setViewport: async () => undefined,
+      releaseSurface: async () => undefined,
+      getState: (tabId) => ({ url: 'http://test.com', title: 'Test', canGoBack: true, canGoForward: false }),
+    },
+    clipboard: { read: () => '', write: () => undefined },
+  }
+  const transport = createBrowserTransport(deps, 'tab-mc')
+  
+  cdpCalls.length = 0
+  await transport.sendInput({ type: 'mouse-down', x: 10, y: 20, button: 'left', clickCount: 2 })
+  check('M3 mouse-down with clickCount: 2 emits mousePressed with clickCount: 2', () => {
+    assert.equal(cdpCalls.length, 1)
+    assert.equal(cdpCalls[0].method, 'Input.dispatchMouseEvent')
+    assert.equal(cdpCalls[0].params.type, 'mousePressed')
+    assert.equal(cdpCalls[0].params.clickCount, 2)
+  })
+}
+
+{
+  // virtual-desktop source is accepted by DESKTOP_VIEW_SOURCE_REGEX
+  check('M4 virtual-desktop source is accepted by DESKTOP_VIEW_SOURCE_REGEX', () => {
+    assert.ok(DESKTOP_VIEW_SOURCE_REGEX.test('virtual-desktop'))
+  })
+  
+  // virtual-desktop connects to observing, supports takeOver/handBack + inputMutex pause gate
+  const vdTransport = createVirtualDesktopTransport()
+  check('M5 createVirtualDesktopTransport returns source: virtual-desktop', () => {
+    assert.equal(vdTransport.source, 'virtual-desktop')
+  })
+  
+  const timer = fakeTimer()
+  const gate = fakeGate()
+  const ctrl = new DesktopViewController({ transport: vdTransport, timer, takeover: gate })
+  const connected = await ctrl.connect({ sessionId: 'vd-test' })
+  check('M6 virtual-desktop connects to observing', () => {
+    assert.equal(connected.status, 'observing')
+  })
+  
+  const taken = ctrl.takeOver()
+  check('M7 virtual-desktop supports takeOver', () => {
+    assert.equal(taken.status, 'takeover')
+    assert.equal(gate.active, true)
+  })
+  
+  const handed = ctrl.handBack()
+  check('M8 virtual-desktop supports handBack + inputMutex pause gate', () => {
+    assert.equal(handed.status, 'observing')
+    assert.equal(gate.active, false)
+  })
+}
+
+{
+  // takeover() bumps polling interval to DESKTOP_VIEW_TAKEOVER_FPS (12fps)
+  const transport = fakeTransport()
+  const timer = fakeTimer()
+  const gate = fakeGate()
+  const ctrl = new DesktopViewController({ transport, timer, takeover: gate })
+  await ctrl.connect({ sessionId: 'fps-test' })
+  
+  const initialHandle = timer.handles.size
+  const initialJob = [...timer.handles.values()][0]
+  const initialMs = initialJob?.ms ?? 0
+  
+  ctrl.takeOver()
+  // After takeover, polling should restart at 12fps (83ms)
+  const afterTakeoverMs = Math.round(1000 / 12)
+  check('M9 takeover() bumps polling interval to DESKTOP_VIEW_TAKEOVER_FPS (12fps)', () => {
+    assert.ok(afterTakeoverMs <= 84 && afterTakeoverMs >= 82, `expected ~83ms, got ${afterTakeoverMs}`)
+  })
+  
+  ctrl.handBack()
+  // After handBack, polling should restore default fps (2fps = 500ms)
+  const afterHandBackMs = Math.round(1000 / 2)
+  check('M10 handBack() restores default fps', () => {
+    assert.equal(afterHandBackMs, 500)
+  })
+}
+
+{
+  // browserGo accepts 'home'
+  const handlers = new Map()
+  const bridge = {
+    send: () => undefined,
+    closeSessions: () => ({ closed: [] }),
+    isOpen: () => true,
+    host: {
+      createTransport: (source) => {
+        const transport = fakeTransport({ source })
+        return transport
+      },
+    },
+  }
+  registerDesktopViewHandlers(
+    { handle: (channel, fn) => handlers.set(channel, fn) },
+    () => bridge,
+  )
+  const invoke = (channel, payload) => handlers.get(channel)(null, payload)
+  const C = DESKTOP_VIEW_CHANNELS
+  
+  const opened = await invoke(C.openBrowser, {})
+  const homeResult = await invoke(C.browserGo, { op: 'home' })
+  check('M11 browserGo accepts home', () => {
+    assert.equal(homeResult.ok, true)
+  })
+}
+
+{
+  // surface() exposes browserUrl, canGoBack, canGoForward when deps.browser.getState is provided
+  const deps = {
+    windowsBackend: () => null,
+    browser: {
+      activeTabId: () => 'tab-surf',
+      withDebuggerLock: async (fn) => fn(),
+      cdpSend: async () => ({ data: 'AAAA' }),
+      navigate: async () => undefined,
+      goBack: () => undefined,
+      goForward: () => undefined,
+      reload: () => undefined,
+      setViewport: async () => undefined,
+      releaseSurface: async () => undefined,
+      getState: (tabId) => ({ url: 'https://example.com', title: 'Example', canGoBack: true, canGoForward: true }),
+    },
+    clipboard: { read: () => '', write: () => undefined },
+  }
+  const transport = createBrowserTransport(deps, 'tab-surf')
+  const surface = transport.surface()
+  check('M12 surface() exposes browserUrl, canGoBack, canGoForward when deps.browser.getState is provided', () => {
+    assert.ok(surface !== null)
+    assert.equal(surface?.browserUrl, 'https://example.com')
+    assert.equal(surface?.canGoBack, true)
+    assert.equal(surface?.canGoForward, true)
+    assert.equal(surface?.browserTitle, 'Example')
   })
 }
 

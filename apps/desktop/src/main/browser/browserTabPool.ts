@@ -10,9 +10,38 @@ import * as electronRuntime from 'electron'
 import { completeNavigateUrl } from './completeNavigateUrl'
 import { setLastUrl, upsert, clearHistory } from './browserHistory'
 import { canCreateTab, classifyNavigationOutcome, pickNextActiveTabId } from './browserTabPoolHelpers'
+import {
+  sanitizeBrowserUserAgent,
+  ensureStartPageFile,
+  isStartPageUrl,
+  extractEngineFromStartPageUrl,
+  normalizeSearchEngine,
+  type SearchEngineId,
+  buildSearchUrl,
+} from './startPage'
 
 export const DEFAULT_HOME_URL = 'https://www.bing.com/?mkt=en-US'
 export { canCreateTab, classifyNavigationOutcome, pickNextActiveTabId, GLOBAL_TAB_CAP } from './browserTabPoolHelpers'
+export { isStartPageUrl, extractEngineFromStartPageUrl } from './startPage'
+
+// ── Preferred search engine state ──
+let preferredSearchEngine: SearchEngineId = 'bing'
+
+export function getPreferredSearchEngine(): SearchEngineId {
+  return preferredSearchEngine
+}
+
+export function setPreferredSearchEngine(engine: SearchEngineId): void {
+  preferredSearchEngine = engine
+}
+
+export function getHomeUrl(): string {
+  try {
+    return ensureStartPageFile()
+  } catch {
+    return DEFAULT_HOME_URL
+  }
+}
 
 export interface BrowserBounds {
   x: number
@@ -254,6 +283,15 @@ function wireSessionHandlers(partition: string): void {
   s.on('will-download', (e) => {
     e.preventDefault()
   })
+  // Apply clean Chrome User-Agent via getUserAgent/setUserAgent if available
+  if (typeof s.getUserAgent === 'function' && typeof s.setUserAgent === 'function') {
+    try {
+      const currentUa = s.getUserAgent()
+      s.setUserAgent(sanitizeBrowserUserAgent(currentUa))
+    } catch {
+      // Ignore errors in plain-node selfcheck stubs
+    }
+  }
 }
 
 // ── History ──
@@ -312,19 +350,30 @@ function wireEvents(entry: TabEntry): void {
     return { action: 'deny' as const }
   })
   wc.on('will-navigate', (e, url) => {
-    if (url === 'about:blank' || entry.approvedUrls.has(url) || /^https?:\/\//i.test(url)) return
+    if (
+      url === 'about:blank' ||
+      entry.approvedUrls.has(url) ||
+      /^https?:\/\//i.test(url) ||
+      isStartPageUrl(url)
+    ) return
     e.preventDefault()
   })
 
   wc.on('did-navigate', (_e, url) => {
     entry.currentUrl = url
     recordVisit(entry, url)
+    // Update preferred engine if navigating within start page
+    const engine = extractEngineFromStartPageUrl(url)
+    if (engine) setPreferredSearchEngine(engine)
     broadcast(entry.tabId)
   })
   wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
     if (!isMainFrame) return
     entry.currentUrl = url
     recordVisit(entry, url)
+    // Update preferred engine if navigating within start page
+    const engine = extractEngineFromStartPageUrl(url)
+    if (engine) setPreferredSearchEngine(engine)
     broadcast(entry.tabId)
   })
   wc.on('page-title-updated', (_e, t) => {
@@ -378,6 +427,32 @@ function sanitizeNavigateUrl(raw: string): { ok: true; url: string } | { ok: fal
   return { ok: false, message: 'Only http://, https://, file:// or absolute paths are allowed' }
 }
 
+// ── Address bar resolution (for IPC) ──
+export function resolveNavigateInput(raw: string): { ok: true; url: string } | { ok: false; message: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: false, message: 'Empty URL' }
+  
+  // Check if already a valid scheme
+  if (/^https?:\/\//i.test(trimmed) || /^file:\/\//i.test(trimmed)) {
+    return { ok: true, url: trimmed }
+  }
+  
+  // Try completeNavigateUrl first
+  const c = completeNavigateUrl(trimmed)
+  if (c.ok) {
+    if (/^https?:\/\//i.test(c.url) || /^file:\/\//i.test(c.url)) {
+      return { ok: true, url: c.url }
+    }
+    // Absolute path → file://
+    if (/^[a-zA-Z]:[\\/]/.test(c.url) || isAbsolute(c.url)) {
+      return { ok: true, url: pathToFileURL(c.url).href }
+    }
+  }
+  
+  // Plain keyword → search with preferred engine
+  return { ok: true, url: buildSearchUrl(trimmed, preferredSearchEngine) }
+}
+
 // ── Tab lifecycle ──
 
 // 两级 cap 语义：per-session 8（renderer OutputPanel UI 入口）/ global 32 安全阀（此处，防直接 IPC 绕过）
@@ -421,14 +496,14 @@ export function createTab(url?: string, options?: { botId?: string }): { ok: tru
   activeTabId = tabId
   // Do NOT addChildView here — the renderer attaches via setBounds.
 
-  const res = sanitizeNavigateUrl(url ?? DEFAULT_HOME_URL)
-  if (!res.ok) {
+  const homeUrl = url ? sanitizeNavigateUrl(url) : { ok: true as const, url: getHomeUrl() }
+  if (!homeUrl.ok) {
     destroyTab(tabId)
-    return { ok: false, message: res.message }
+    return { ok: false, message: homeUrl.message }
   }
   // Navigation itself is async (see `navigateTab`); `createTab` stays synchronous,
   // so fire it and settle the tab state through the normal event wiring.
-  void navigateTab(tabId, res.url)
+  void navigateTab(tabId, homeUrl.url)
 
   return { ok: true, tabId, state: getState(tabId) }
 }
@@ -811,13 +886,22 @@ export async function navigateTab(
   if (!entry) return { ok: false, message: 'Browser not attached' }
   const s = sanitizeNavigateUrl(rawUrl)
   if (!s.ok) return { ok: false, message: s.message }
+  // Apply clean Chrome User-Agent on entry view
+  const wc = entry.view.webContents
+  if (typeof wc.getUserAgent === 'function' && typeof wc.setUserAgent === 'function') {
+    try {
+      const currentUa = wc.getUserAgent()
+      wc.setUserAgent(sanitizeBrowserUserAgent(currentUa))
+    } catch {
+      // Ignore errors in plain-node selfcheck stubs
+    }
+  }
   entry.approvedUrls.add(s.url)
   if (entry.approvedUrls.size > 16) {
     const first = entry.approvedUrls.values().next().value
     if (first !== undefined) entry.approvedUrls.delete(first)
   }
   entry.currentUrl = s.url
-  const wc = entry.view.webContents
   try {
     await wc.loadURL(s.url)
     return { ok: true }

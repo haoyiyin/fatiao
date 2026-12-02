@@ -1,6 +1,6 @@
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { App, Button, Empty } from 'antd'
-import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, DesktopOutlined, FolderOpenOutlined } from '@ant-design/icons'
+import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, DesktopOutlined, FolderOpenOutlined, GlobalOutlined } from '@ant-design/icons'
 import { artifactTabsOf, useSession } from '../state/SessionContext'
 import { DEFAULT_BOT_ID, botIdFromMainChatId } from '../state/mainChat'
 import { useSettings } from '../state/SettingsContext'
@@ -29,6 +29,16 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
   const session = store.sessions.find((s) => s.id === store.activeSessionId)
   const activeBotId = botIdFromMainChatId(session?.id) ?? session?.botId ?? store.activeBotId ?? DEFAULT_BOT_ID
 
+  // #192 (lane L3): computer available state moved out of IIFE to satisfy React hooks rules
+  const [computerAvailable, setComputerAvailable] = useState(false)
+  useEffect(() => {
+    let mounted = true
+    void window.fatiao?.desktopView?.containerStatus({ botId: activeBotId }).then((res) => {
+      if (mounted) setComputerAvailable(Boolean(res.ok && res.value?.dockerAvailable))
+    })
+    return () => { mounted = false }
+  }, [activeBotId])
+
   // #192 (lane L3): ONE GLOBAL artifact tab strip. The ids live on the store, not on the
   // session row, so they survive `session/select` / `session/clearActive` and only disappear
   // when a tab is closed or its OWNER session is deleted. Each tab remembers which session
@@ -37,6 +47,8 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
   const activeArtifactTabId: string | null = store.activeArtifactTabId ?? null
   const activeBrowserTabId: string | null = session?.activeBrowserTabId ?? null
   const activeWorkspaceRoot: string | null = session?.activeWorkspaceRoot ?? null
+  const openedComputerBotId: string | null = session?.openedComputerBotId ?? null
+  const activeComputerTab: boolean = Boolean(session?.activeComputerTab)
   const browserTabs = session?.openedBrowserTabs ?? []
   const workspaces = session?.workspaces ?? {}
   /** The session that owns a global artifact tab (its label, and the `ui/*` action's owner). */
@@ -71,6 +83,22 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
     return m
   }, [browserTabs])
 
+  // Subscribe to browser state changes and dispatch updates when tab title/url changes
+  useEffect(() => {
+    if (browserTabs.length === 0) return
+    let mounted = true
+    const offState = window.api.browser.onState((state) => {
+      if (mounted) {
+        // Update ANY tab in browserTabs matching state.tabId, not only activeBrowserTabId
+        const matchingTab = browserTabs.find((t) => t.id === state.tabId)
+        if (matchingTab) {
+          dispatch({ type: 'ui/updateBrowserTab', sessionId: store.activeSessionId as string, tabId: state.tabId, title: state.title, url: state.url })
+        }
+      }
+    })
+    return () => { mounted = false; offState() }
+  }, [browserTabs, store.activeSessionId])
+
   // Single ordered tab list (left-to-right by open order): the ACTIVE session's mixed order
   // (artifacts of that session + its browsers + its workspaces, from `workspaceTabOrder`, the
   // same combined order the reducer maintains), then the global artifact tabs owned by OTHER
@@ -81,47 +109,38 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
       : [
           ...artifactTabs.filter((t) => t.sessionId === session?.id).map((t) => ({ kind: 'artifact' as const, id: t.id })),
           ...browserTabs.map((t) => ({ kind: 'browser' as const, id: t.id })),
+          ...(session?.openedComputerBotId ? [{ kind: 'computer' as const, id: session.openedComputerBotId }] : []),
           ...Object.keys(workspaces).map((id) => ({ kind: 'workspace' as const, id })),
         ]
   const foreignArtifactTabs = artifactTabs.filter(
     (t) => t.sessionId !== session?.id && !ownOrder.some((e) => e.kind === 'artifact' && e.id === t.id),
   )
-  const tabOrder: { kind: 'artifact' | 'browser' | 'workspace'; id: string }[] = [
+  const tabOrder: { kind: 'artifact' | 'browser' | 'workspace' | 'computer'; id: string }[] = [
     ...ownOrder,
     ...foreignArtifactTabs.map((t) => ({ kind: 'artifact' as const, id: t.id })),
   ]
-  // A browser/workspace tab of the session on screen wins over the global artifact tab (same
+  // A browser/workspace/tab of the session on screen wins over the global artifact tab (same
   // precedence the body uses) — otherwise the strip would highlight a tab that is not showing.
-  const showingArtifact = !activeWorkspaceRoot && !activeBrowserTabId && activeArtifactTabId !== null
+  const showingArtifact = !activeWorkspaceRoot && !activeBrowserTabId && !activeComputerTab && activeArtifactTabId !== null
   const hasTabs = tabOrder.length > 0
 
   return (
     <div className="ft-output">
       <div className="ft-output-header">
         <div className="ft-output-header-left">
+          {/* Browser button */}
           <Button
             size="small"
             type="text"
-            icon={<DesktopOutlined />}
-            onClick={async () => {
-              if (!store.activeSessionId) return
-              // Overlay must stay open even if this click would have cleared activeArtifactId
-              onEnsureOpen()
-              // Single Computer Tab: at most ONE browser tab per session
-              if (browserTabs.length > 0) {
-                // Select and focus the existing tab instead of creating a second one
-                const existing = browserTabs[0]
-                dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId, tabId: existing.id })
-                void window.api.browser.focus({ tabId: existing.id })
+            icon={<GlobalOutlined />}
+            className="ft-output-browser-btn"
+            onClick={() => {
+              if (browserTabs.length >= 8) {
+                message.warning(t(locale, 'output.browserTabCap'))
                 return
               }
-              // In-flight guard: a fast double-click must not create a 2nd tab
-              // past the cap 8 while the first create() is still resolving.
-              if (creatingRef.current) return
-              creatingRef.current = true
-              try {
-                const sid = store.activeSessionId
-                const res = await window.api.browser.create({ botId: activeBotId })
+              onEnsureOpen()
+              void window.api.browser.create({ botId: activeBotId }).then((res) => {
                 if (!res.ok) {
                   message.warning(res.message || t(locale, 'chat.unknownError'))
                   return
@@ -130,15 +149,30 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
                 if (!tabId) return
                 dispatch({
                   type: 'ui/openBrowserTab',
-                  sessionId: sid,
+                  sessionId: store.activeSessionId as string,
                   tab: { id: tabId, title: res.value?.state?.title ?? '', url: res.value?.state?.url ?? '' },
                 })
-              } finally {
-                creatingRef.current = false
-              }
+              })
             }}
             title={t(locale, 'output.browserNewTab')}
             aria-label={t(locale, 'output.browserNewTab')}
+          />
+          {/* Computer button */}
+          <Button
+            size="small"
+            type="text"
+            icon={<DesktopOutlined />}
+            className="ft-output-computer-btn"
+            disabled={!computerAvailable}
+            onClick={() => {
+              if (creatingRef.current) return
+              creatingRef.current = true
+              onEnsureOpen()
+              dispatch({ type: 'ui/openComputerTab', sessionId: store.activeSessionId as string, botId: activeBotId })
+              setTimeout(() => { creatingRef.current = false }, 0)
+            }}
+            title={computerAvailable ? t(locale, 'output.computerNewTab') : t(locale, 'output.computerUnavailable')}
+            aria-label={computerAvailable ? t(locale, 'output.computerNewTab') : t(locale, 'output.computerUnavailable')}
           />
         </div>
         <div className="ft-output-header-right">
@@ -232,6 +266,29 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
               </button>
             )
           }
+          if (entry.kind === 'computer') {
+            return (
+              <button
+                key={entry.id}
+                className={`ft-output-tab${activeComputerTab && openedComputerBotId === entry.id ? ' ft-output-tab-active' : ''}`}
+                onClick={() => {
+                  onEnsureOpen()
+                  dispatch({ type: 'ui/selectComputerTab', sessionId: store.activeSessionId as string, botId: entry.id })
+                }}
+              >
+                <span className="ft-output-tab-icon"><DesktopOutlined /></span>
+                <span className="ft-output-tab-label">{t(locale, 'output.computerTab')}</span>
+                <span className="ft-output-tab-close" role="button"
+                  title={t(locale, 'output.browserClose')}
+                  aria-label={t(locale, 'output.browserClose')}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    dispatch({ type: 'ui/closeComputerTab', sessionId: store.activeSessionId as string, botId: entry.id })
+                  }}
+                >×</span>
+              </button>
+            )
+          }
           const tab = browserById.get(entry.id)
           if (!tab) return null
           return (
@@ -244,8 +301,8 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
                 void window.api.browser.focus({ tabId: tab.id })
               }}
             >
-              <span className="ft-output-tab-icon"><DesktopOutlined /></span>
-              <span className="ft-output-tab-label">{tab.title || t(locale, 'output.browserTab')}</span>
+              <span className="ft-output-tab-icon"><GlobalOutlined /></span>
+              <span className="ft-output-tab-label">{tab.title && tab.title !== 'New Tab' && tab.title !== '新标签页' ? tab.title : t(locale, 'output.browserTab')}</span>
               <span className="ft-output-tab-close" role="button"
                 title={t(locale, 'output.browserClose')}
                 aria-label={t(locale, 'output.browserClose')}
@@ -263,13 +320,15 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
       <div className="ft-output-body">
         {activeWorkspaceRoot ? (
           <WorkspacePanel key={activeWorkspaceRoot} root={activeWorkspaceRoot} />
+        ) : activeComputerTab && openedComputerBotId ? (
+          <DesktopViewPanel key={'computer:' + openedComputerBotId} mode="linux" source="virtual-desktop" botId={openedComputerBotId} />
         ) : activeBrowserTabId ? (
-          <DesktopViewPanel key={activeBrowserTabId} source={`browser:${activeBrowserTabId}`} botId={activeBotId} />
+          <DesktopViewPanel key={'browser:' + activeBrowserTabId} mode="mirror" source={`browser:${activeBrowserTabId}`} botId={activeBotId} />
         ) : showingArtifact && activeArtifactTabId ? (
           <ArtifactEditorShell
             key={activeArtifactTabId}
             artifactId={activeArtifactTabId}
-            // The tab's OWNER session, explicitly — not “whichever chat is on screen”.
+            // The tab's OWNER session, explicitly — not "whichever chat is on screen".
             sessionId={ownerOf(activeArtifactTabId)}
             editable={artifactById.get(activeArtifactTabId)?.editable !== false}
             onEnsureOpen={onEnsureOpen}

@@ -41,6 +41,14 @@ export type DesktopViewHostDeps = {
     setViewport?: (tabId: string, width: number, height: number) => Promise<unknown> | unknown
     /** #269: panel closed — drop the probe attach + the emulated viewport. */
     releaseSurface?: (tabId: string) => Promise<unknown> | unknown
+    /** Optional: get browser state for URL/nav sync */
+    getState?: (tabId: string) => { url?: string; title?: string; canGoBack?: boolean; canGoForward?: boolean } | null
+    /** Optional: get home URL */
+    getHomeUrl?: () => string
+    /** Optional: resolve address bar URL */
+    resolveUrl?: (raw: string) => string
+    /** Optional: focus emulation for input events */
+    setFocusEmulation?: (tabId: string) => Promise<void>
   }
   clipboard: { read: () => string | Promise<string>; write: (text: string) => void }
 }
@@ -56,8 +64,9 @@ const MOUSE_UP_TOOL = { left: 'mouse.leftUp', right: 'mouse.rightUp' } as const
 export const ACTIVE_TAB_TOKEN = 'active'
 
 /** Browser tab id from `browser:<id>`; `null` = the desktop adapter. */
-export function parseDesktopViewSource(source: string): { kind: 'desktop' } | { kind: 'browser'; tabId: string } {
+export function parseDesktopViewSource(source: string): { kind: 'desktop' } | { kind: 'browser'; tabId: string } | { kind: 'virtual-desktop' } {
   if (source.startsWith('browser:')) return { kind: 'browser', tabId: source.slice('browser:'.length) }
+  if (source === 'virtual-desktop') return { kind: 'virtual-desktop' }
   return { kind: 'desktop' }
 }
 
@@ -229,18 +238,19 @@ export function cdpKeyEvent(type: 'keyDown' | 'keyUp', event: Extract<DesktopVie
 /** CDP mouse params (browser surface). */
 export function cdpMouseEvent(event: Extract<DesktopViewInputEvent, { type: 'mouse-move' | 'mouse-down' | 'mouse-up' | 'click' | 'wheel' }>): Record<string, unknown> {
   const button = MOUSE_BUTTON[(event as { button?: keyof typeof MOUSE_BUTTON }).button ?? 'left']
+  const clickCount = Math.max(1, Math.min(4, (event as { clickCount?: number }).clickCount ?? 1))
   switch (event.type) {
     case 'mouse-move':
       return { type: 'mouseMoved', x: event.x, y: event.y, button: 'none', buttons: event.buttons ?? 0 }
     case 'mouse-down':
-      return { type: 'mousePressed', x: event.x, y: event.y, button, buttons: 1 << BUTTON_MASK[button], clickCount: 1 }
+      return { type: 'mousePressed', x: event.x, y: event.y, button, buttons: 1 << BUTTON_MASK[button], clickCount }
     case 'mouse-up':
-      return { type: 'mouseReleased', x: event.x, y: event.y, button, buttons: 0, clickCount: 1 }
+      return { type: 'mouseReleased', x: event.x, y: event.y, button, buttons: 0, clickCount }
     case 'wheel':
       return { type: 'mouseWheel', x: event.x, y: event.y, deltaX: event.deltaX ?? 0, deltaY: event.deltaY ?? 0 }
     case 'click':
     default:
-      return { type: 'mousePressed', x: event.x, y: event.y, button, buttons: 1 << BUTTON_MASK[button], clickCount: 1 }
+      return { type: 'mousePressed', x: event.x, y: event.y, button, buttons: 1 << BUTTON_MASK[button], clickCount }
   }
 }
 
@@ -363,6 +373,14 @@ function modifierNames(m?: { alt?: boolean; ctrl?: boolean; meta?: boolean; shif
 
 /** The browser adapter: screenshot + synthetic input over the agent's own tab. */
 export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string): DesktopViewTransport {
+  /** Track focus-emulated tab to avoid redundant CDP calls */
+  let focusEmulatedTab: string | null = null
+  const ensureFocusEmulated = async (target: string) => {
+    if (focusEmulatedTab !== target) {
+      await deps.browser.setFocusEmulation?.(target).catch(() => undefined)
+      focusEmulatedTab = target
+    }
+  }
   /** Same panel sequence as the desktop adapter: down, up, then a duplicate click. */
   let pressed: 'left' | 'middle' | 'right' | null = null
   let released: { button: 'left' | 'middle' | 'right'; at: number } | null = null
@@ -388,7 +406,17 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
   return {
     source: `browser:${tabId}`,
     surface() {
-      return null
+      const target = liveTabId()
+      if (!target || !deps.browser.getState) return null
+      const st = deps.browser.getState(target)
+      return {
+        width: 1280,
+        height: 800,
+        browserUrl: st?.url ?? '',
+        browserTitle: st?.title ?? '',
+        canGoBack: Boolean(st?.canGoBack),
+        canGoForward: Boolean(st?.canGoForward),
+      }
     },
     async captureFrame({ width, height }) {
       const target = liveTabId()
@@ -405,14 +433,17 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
           await deps.browser.setViewport?.(target, width, height)
           lastViewport = { tabId: target, width, height }
         }
+        // Ensure focus emulation is active before any capture (so clicks/keystrokes work)
+        await ensureFocusEmulated(target)
         return await deps.browser.cdpSend('Page.captureScreenshot', {
-          format: 'png',
+          format: 'jpeg',
+          quality: 82,
           captureBeyondViewport: false,
         })
       })) as { data?: string } | null
       if (!res?.data) return null
       return {
-        dataUrl: `data:image/png;base64,${res.data}`,
+        dataUrl: `data:image/jpeg;base64,${res.data}`,
         width: 0,
         height: 0,
         timestamp: Date.now(),
@@ -430,6 +461,7 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
           return true
         case 'mouse-down': {
           if (!liveTabId()) return false
+          const target = liveTabId()!
           pressed = event.button ?? 'left'
           await deps.browser.withDebuggerLock(async () => {
             await deps.browser.cdpSend('Input.dispatchMouseEvent', cdpMouseEvent(event))
@@ -469,28 +501,30 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
         case 'key-down':
         case 'key-up':
           if (!liveTabId()) return false
-          // Handle Cmd/Ctrl+A select-all reliably in off-screen Chromium (macOS + Win/Linux).
-          if (
-            event.type === 'key-down' &&
-            event.key.toLowerCase() === 'a' &&
-            (event.modifiers?.meta || event.modifiers?.ctrl) &&
-            !event.modifiers?.alt
-          ) {
-            await deps.browser.withDebuggerLock(async () => {
+          const targetKey = liveTabId()!
+          await deps.browser.withDebuggerLock(async () => {
+            await ensureFocusEmulated(targetKey)
+            // Handle Cmd/Ctrl+A select-all reliably in off-screen Chromium (macOS + Win/Linux).
+            if (
+              event.type === 'key-down' &&
+              event.key.toLowerCase() === 'a' &&
+              (event.modifiers?.meta || event.modifiers?.ctrl) &&
+              !event.modifiers?.alt
+            ) {
               await deps.browser.cdpSend('Input.dispatchKeyEvent', {
                 ...cdpKeyEvent('keyDown', event),
                 commands: ['selectAll'],
               })
-            })
-            return true
-          }
-          await deps.browser.withDebuggerLock(async () => {
-            await deps.browser.cdpSend('Input.dispatchKeyEvent', cdpKeyEvent(event.type === 'key-down' ? 'keyDown' : 'keyUp', event))
+            } else {
+              await deps.browser.cdpSend('Input.dispatchKeyEvent', cdpKeyEvent(event.type === 'key-down' ? 'keyDown' : 'keyUp', event))
+            }
           })
           return true
         case 'key-press':
           if (!liveTabId()) return false
+          const targetPress = liveTabId()!
           await deps.browser.withDebuggerLock(async () => {
+            await ensureFocusEmulated(targetPress)
             await deps.browser.cdpSend('Input.dispatchKeyEvent', cdpKeyEvent('keyDown', event))
             await deps.browser.cdpSend('Input.dispatchKeyEvent', cdpKeyEvent('keyUp', event))
           })
@@ -521,6 +555,15 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
           })
           return true
         }
+        case 'text-input':
+          if (!liveTabId()) return false
+          if (!event.text) return true
+          const targetInput = liveTabId()!
+          await deps.browser.withDebuggerLock(async () => {
+            await ensureFocusEmulated(targetInput)
+            await deps.browser.cdpSend('Input.insertText', { text: event.text })
+          })
+          return true
         case 'clipboard-copy': {
           if (event.text !== undefined) {
             deps.clipboard.write(event.text)
@@ -588,6 +631,12 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
     },
     async navigate(url: string, op: DesktopViewBrowserOp) {
       const b = deps.browser
+      if (op === 'home') {
+        if (!liveTabId()) return false
+        const homeUrl = deps.browser.getHomeUrl?.() ?? 'https://www.bing.com/'
+        await b.navigate(homeUrl)
+        return true
+      }
       if (op === 'back' || op === 'forward' || op === 'reload') {
         // Focus the tab we are driving: history/reload primitives act on the ACTIVE tab.
         if (!liveTabId()) return false
@@ -597,12 +646,15 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
         return true
       }
       if (url.length === 0) return false
-      await b.navigate(url)
+      // Resolve URL if resolver is available
+      const resolved = deps.browser.resolveUrl ? deps.browser.resolveUrl(url) : url
+      await b.navigate(resolved)
       return true
     },
     /** #269: leaving the panel must not leave a native view attached to the window. */
     async dispose() {
       lastViewport = null
+      focusEmulatedTab = null
       // The tab that actually got the probe, not "whatever is in front" at close time.
       const target = bound ?? liveTabId()
       if (!target) return
@@ -615,8 +667,26 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
   }
 }
 
+/** Virtual desktop transport: noVNC iframe paints the actual desktop, zero desktopCapturer. */
+export function createVirtualDesktopTransport(): DesktopViewTransport {
+  return {
+    source: 'virtual-desktop',
+    surface() {
+      return { width: 1280, height: 800 }
+    },
+    async captureFrame({ width, height }) {
+      // Zero desktopCapturer call — noVNC iframe paints the actual desktop!
+      return { dataUrl: '', width: 1280, height: 800, timestamp: Date.now() }
+    },
+    async sendInput() {
+      return true
+    },
+  }
+}
+
 export function createDesktopViewTransport(deps: DesktopViewHostDeps, source = 'desktop'): DesktopViewTransport {
   const parsed = parseDesktopViewSource(source)
+  if (parsed.kind === 'virtual-desktop') return createVirtualDesktopTransport()
   if (parsed.kind === 'browser') return createBrowserTransport(deps, parsed.tabId)
   return createDesktopTransport(deps)
 }

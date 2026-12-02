@@ -2607,9 +2607,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   min-height: 0;
   overflow: hidden;
 }
-.ft-desktop-view-toolbar {
-  border-bottom: 1px solid var(--ft-border, #e8e8e8);
-}
+
 .ft-desktop-view-badge {
   border-radius: 999px;
 }
@@ -2669,6 +2667,75 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   line-height: 18px;
   color: var(--ft-text-secondary, rgba(0, 0, 0, 0.55));
   flex-shrink: 0;
+}
+
+/* Desktop view nav bar */
+.ft-desktop-view-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--ft-border);
+  flex-shrink: 0;
+  height: 32px;
+}
+.ft-desktop-view-nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  cursor: pointer;
+  border-radius: 4px;
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+}
+.ft-desktop-view-nav button:hover:not(:disabled) {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-desktop-view-nav button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.ft-desktop-view-address {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  margin: 0;
+  border: 1px solid var(--ft-border);
+  border-radius: 4px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 22px;
+  background: transparent;
+  color: inherit;
+  outline: none;
+}
+
+/* IME proxy textarea */
+.ft-desktop-view-ime {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  resize: none;
+  overflow: hidden;
+}
+
+/* Disabled computer button in OutputPanel */
+.ft-output-computer-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
 }
 
 /* ── Output Panel Tab Bar ── */

@@ -62,7 +62,7 @@ export type DesktopViewContainerHost = {
   removeBotData?: (botId: string) => Promise<void>
 }
 
-export const DESKTOP_VIEW_SOURCE_REGEX = /^(desktop|browser:[A-Za-z0-9._-]{1,64})$/
+export const DESKTOP_VIEW_SOURCE_REGEX = /^(desktop|virtual-desktop|browser:[A-Za-z0-9._-]{1,64})$/
 
 // ── Schemas (one per channel; the renderer's env.d.ts types mirror these) ──
 
@@ -77,7 +77,7 @@ const SessionSchema = z.object({
   botId: z.string().min(1).max(128).optional(),
 })
 const NavigateSchema = z.object({ url: z.string().min(1).max(2048) })
-const BrowserOpSchema = z.object({ op: z.enum(['back', 'forward', 'reload']) })
+const BrowserOpSchema = z.object({ op: z.enum(['back', 'forward', 'reload', 'home']) })
 const OpenBrowserSchema = z.object({ url: z.string().min(1).max(2048).optional() })
 
 /** A real desktop is < 16k DIP wide; anything past this is a probe, not a pointer. */
@@ -97,11 +97,12 @@ const y = z.number().min(-COORD_MAX).max(COORD_MAX)
 
 const keyName = z.string().min(1).max(64)
 
+const clickCount = z.number().int().min(1).max(4).optional()
 const InputSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('mouse-move'), x, y, buttons: z.number().int().min(0).max(31).optional() }),
-  z.object({ type: z.literal('mouse-down'), x, y, button }),
-  z.object({ type: z.literal('mouse-up'), x, y, button }),
-  z.object({ type: z.literal('click'), x, y, button }),
+  z.object({ type: z.literal('mouse-down'), x, y, button, clickCount }),
+  z.object({ type: z.literal('mouse-up'), x, y, button, clickCount }),
+  z.object({ type: z.literal('click'), x, y, button, clickCount }),
   z.object({
     type: z.literal('wheel'),
     x,
@@ -112,6 +113,7 @@ const InputSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('key-down'), key: keyName, code: keyName.optional(), modifiers }),
   z.object({ type: z.literal('key-up'), key: keyName, code: keyName.optional(), modifiers }),
   z.object({ type: z.literal('key-press'), key: keyName, code: keyName.optional(), modifiers }),
+  z.object({ type: z.literal('text-input'), text: z.string().min(1).max(10_000) }),
   z.object({ type: z.literal('clipboard-cut') }),
   z.object({ type: z.literal('clipboard-paste'), text: z.string().max(1_000_000).optional() }),
   z.object({ type: z.literal('clipboard-copy'), text: z.string().max(1_000_000).optional() }),

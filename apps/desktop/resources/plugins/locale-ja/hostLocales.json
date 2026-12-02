@@ -70,14 +70,14 @@
     "output.pdfZoomOut": "縮小",
     "output.pdfZoomIn": "拡大",
     "output.pdfPageOf": "ページ {cur} / {total}",
-    "output.browserTab": "コンピューター",
-    "output.browserTabCap": "コンピュータータブは最大8個",
-    "output.browserNewTab": "新しいコンピュータータブ",
+    "output.browserTab": "ブラウザ",
+    "output.browserTabCap": "ブラウザタブは最大 8 個まで",
+    "output.browserNewTab": "新しいブラウザタブ",
     "output.browserBack": "戻る",
     "output.browserForward": "進む",
     "output.browserReload": "再読み込み",
     "output.browserReopen": "ブラウザを開く",
-    "output.browserAddressPlaceholder": "URLまたはローカルファイルのパスを入力し、Enterで移動",
+    "output.browserAddressPlaceholder": "URL または検索語句を入力して Enter",
     "output.browserClose": "ブラウザを閉じる",
     "output.tabArtifactClose": "アーティファクトを閉じる",
     "output.artifactEmpty": "アーティファクトが空です",
@@ -652,6 +652,10 @@
     "marketplace.section.manage": "管理",
     "marketplace.section.market": "マーケット",
     "common.edit": "編集",
-    "bot.menu": "ボットの操作"
+    "bot.menu": "ボットの操作",
+    "output.browserHome": "ホーム",
+    "output.computerTab": "コンピューター",
+    "output.computerNewTab": "コンピューターを開く",
+    "output.computerUnavailable": "Docker または仮想化環境が見つからないため開けません"
   }
 }

@@ -195,11 +195,15 @@ export interface Session {
   openedArtifactIds?: string[]
   openedBrowserTabs?: { id: string; title: string; url: string }[]
   activeBrowserTabId?: string | null
+  /** #254 — ephemeral: which bot's computer tab is open in this session (at most one). */
+  openedComputerBotId?: string | null
+  /** #254 — ephemeral: whether the computer tab is currently active (vs browser/artifact/workspace). */
+  activeComputerTab?: boolean
   // ephemeral, never persisted: display + activation order of workspace tabs.
   // #192 (L3): still orders the THREE kinds (artifact entries included), but an
   // artifact entry only exists while the id is in the global `artifactTabs` — the
   // store is the tab authority, this row is only the chat panel's order.
-  workspaceTabOrder?: { kind: 'artifact' | 'browser' | 'workspace'; id: string }[]
+  workspaceTabOrder?: { kind: 'artifact' | 'browser' | 'workspace' | 'computer'; id: string }[]
   /** PERSISTED mirror of the slides-workspace tab per project root. Rebuilt from
    *  `workspace:state` pushes; `root` is the open-slide project abs path. */
   workspaces?: Record<string, { tabId?: string; status: 'probing' | 'starting' | 'ready' | 'crashed' | 'stopped' | 'unavailable'; port?: number; url?: string; lastError?: { message: string; fatiaoCode?: string }; restarts?: number }>
@@ -381,6 +385,10 @@ export type SessionAction =
   | { type: 'ui/selectBrowserTab'; sessionId: string; tabId: string }
   | { type: 'ui/closeBrowserTab'; sessionId: string; tabId: string }
   | { type: 'ui/updateBrowserTab'; sessionId: string; tabId: string; title?: string; url?: string }
+  /** #254 — open a computer tab for a bot (at most one per bot across all sessions). */
+  | { type: 'ui/openComputerTab'; sessionId: string; botId: string }
+  | { type: 'ui/selectComputerTab'; sessionId: string; botId: string }
+  | { type: 'ui/closeComputerTab'; sessionId: string; botId: string }
   | { type: 'ui/openWorkspaceTab'; sessionId: string; root: string; tabId?: string; status?: 'probing' | 'starting' | 'ready' | 'crashed' | 'stopped' | 'unavailable'; port?: number; url?: string }
   | { type: 'ui/selectWorkspaceTab'; sessionId: string; root: string }
   | { type: 'ui/closeWorkspaceTab'; sessionId: string; root: string }

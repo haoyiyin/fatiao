@@ -34,6 +34,11 @@ import {
   getTabIdsForBot,
   getActiveTabIdForBot,
   purgeBotBrowserData,
+  getPreferredSearchEngine,
+  setPreferredSearchEngine,
+  getHomeUrl,
+  isStartPageUrl,
+  resolveNavigateInput,
 } from './browserTabPool'
 
 export type { BrowserBounds, BrowserState } from './browserTabPool'
@@ -394,6 +399,12 @@ export const browserViewHost = {
   getTabIdsForBot,
   getActiveTabIdForBot,
   purgeBotBrowserData,
+  // start page / search engine helpers
+  getHomeUrl,
+  isStartPageUrl,
+  resolveAddressBarUrl: resolveNavigateInput,
+  getPreferredSearchEngine,
+  setPreferredSearchEngine,
 }
 
 // Named export for browserPartitionForBot

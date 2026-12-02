@@ -186,6 +186,17 @@ function hostDeps(): DesktopViewHostDeps {
       setViewport: (tabId: string, width: number, height: number) =>
         browserViewHost.emulateTabViewport(tabId, width, height),
       releaseSurface: (tabId: string) => browserViewHost.releaseTabSurface(tabId),
+      // Lane 2: optional browser state hooks for URL/nav sync
+      getState: (tabId: string) => browserViewHost.getState(tabId),
+      getHomeUrl: () => (browserViewHost as { getHomeUrl?: () => string }).getHomeUrl?.() ?? 'https://www.bing.com/',
+      resolveUrl: (raw: string) => {
+        const fn = (browserViewHost as { resolveAddressBarUrl?: (u: string) => { ok: boolean; url?: string } }).resolveAddressBarUrl
+        const r = fn?.(raw)
+        return r?.ok && r.url ? r.url : raw
+      },
+      setFocusEmulation: async (tabId: string) => {
+        await browserViewHost.cdpSend('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)
+      },
     },
     clipboard: {
       read: () => clipboard.readText(),

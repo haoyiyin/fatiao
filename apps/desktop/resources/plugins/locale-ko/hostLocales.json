@@ -70,14 +70,14 @@
     "output.pdfZoomOut": "축소",
     "output.pdfZoomIn": "확대",
     "output.pdfPageOf": "{cur} / {total} 페이지",
-    "output.browserTab": "컴퓨터",
-    "output.browserTabCap": "최대 8개 컴퓨터 탭",
-    "output.browserNewTab": "새 컴퓨터 탭",
+    "output.browserTab": "브라우저",
+    "output.browserTabCap": "브라우저 탭은 최대 8 개까지",
+    "output.browserNewTab": "새 브라우저 탭",
     "output.browserBack": "뒤로",
     "output.browserForward": "앞으로",
     "output.browserReload": "새로고침",
     "output.browserReopen": "브라우저 열기",
-    "output.browserAddressPlaceholder": "웹 주소 또는 로컬 파일 경로를 입력하고 엔터를 누르세요",
+    "output.browserAddressPlaceholder": "URL 또는 검색어 입력 후 Enter",
     "output.browserClose": "브라우저 닫기",
     "output.tabArtifactClose": "아티팩트 닫기",
     "output.artifactEmpty": "아티팩트 내용이 비어 있습니다",
@@ -652,6 +652,10 @@
     "marketplace.section.manage": "관리",
     "marketplace.section.market": "마켓",
     "common.edit": "편집",
-    "bot.menu": "봇 작업"
+    "bot.menu": "봇 작업",
+    "output.browserHome": "홈",
+    "output.computerTab": "컴퓨터",
+    "output.computerNewTab": "컴퓨터 열기",
+    "output.computerUnavailable": "Docker 또는 가상화 환경이 없어 열 수 없습니다"
   }
 }

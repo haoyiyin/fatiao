@@ -70,14 +70,14 @@
     "output.pdfZoomOut": "Уменьшить",
     "output.pdfZoomIn": "Увеличить",
     "output.pdfPageOf": "Страница {cur} / {total}",
-    "output.browserTab": "Компьютер",
-    "output.browserTabCap": "Максимум 8 вкладок компьютера",
-    "output.browserNewTab": "Новая вкладка компьютера",
+    "output.browserTab": "Браузер",
+    "output.browserTabCap": "Максимум 8 вкладок браузера",
+    "output.browserNewTab": "Новая вкладка браузера",
     "output.browserBack": "Назад",
     "output.browserForward": "Вперёд",
     "output.browserReload": "Обновить",
     "output.browserReopen": "Открыть браузер",
-    "output.browserAddressPlaceholder": "Введите URL или путь к локальному файлу и нажмите Enter",
+    "output.browserAddressPlaceholder": "Введите URL или поисковый запрос и нажмите Enter",
     "output.browserClose": "Закрыть браузер",
     "output.tabArtifactClose": "Закрыть артефакт",
     "output.artifactEmpty": "Артефакт пуст",
@@ -652,6 +652,10 @@
     "marketplace.section.manage": "Управление",
     "marketplace.section.market": "Магазин",
     "common.edit": "Изменить",
-    "bot.menu": "Действия с ботом"
+    "bot.menu": "Действия с ботом",
+    "output.browserHome": "Главная",
+    "output.computerTab": "Компьютер",
+    "output.computerNewTab": "Открыть компьютер",
+    "output.computerUnavailable": "Docker или виртуализация недоступны"
   }
 }

@@ -70,14 +70,14 @@
     "output.pdfZoomOut": "Reducir",
     "output.pdfZoomIn": "Ampliar",
     "output.pdfPageOf": "Página {cur} / {total}",
-    "output.browserTab": "Equipo",
-    "output.browserTabCap": "Máximo 8 pestañas de equipo",
-    "output.browserNewTab": "Nueva pestaña de equipo",
+    "output.browserTab": "Navegador",
+    "output.browserTabCap": "Máximo 8 pestañas de navegador",
+    "output.browserNewTab": "Nueva pestaña del navegador",
     "output.browserBack": "Atrás",
     "output.browserForward": "Adelante",
     "output.browserReload": "Recargar",
     "output.browserReopen": "Abrir navegador",
-    "output.browserAddressPlaceholder": "Introduce una URL o ruta de archivo local y pulsa Enter",
+    "output.browserAddressPlaceholder": "Busca o escribe una URL y pulsa Enter",
     "output.browserClose": "Cerrar navegador",
     "output.tabArtifactClose": "Cerrar artefacto",
     "output.artifactEmpty": "El artefacto está vacío",
@@ -652,6 +652,10 @@
     "marketplace.section.manage": "Gestionar",
     "marketplace.section.market": "Mercado",
     "common.edit": "Editar",
-    "bot.menu": "Acciones del bot"
+    "bot.menu": "Acciones del bot",
+    "output.browserHome": "Inicio",
+    "output.computerTab": "Equipo",
+    "output.computerNewTab": "Abrir equipo",
+    "output.computerUnavailable": "Docker o virtualización no disponible"
   }
 }

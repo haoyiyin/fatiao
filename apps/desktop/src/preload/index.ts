@@ -670,7 +670,7 @@ const api = {
     sendInput: (event: Record<string, unknown>): Promise<unknown> =>
       ipcRenderer.invoke('desktopView:sendInput', event),
     navigate: (p: { url: string }): Promise<unknown> => ipcRenderer.invoke('desktopView:navigate', p),
-    browserGo: (p: { op: 'back' | 'forward' | 'reload' }): Promise<unknown> =>
+    browserGo: (p: { op: 'back' | 'forward' | 'reload' | 'home' }): Promise<unknown> =>
       ipcRenderer.invoke('desktopView:browserGo', p),
     openBrowser: (p?: { url?: string }): Promise<unknown> =>
       ipcRenderer.invoke('desktopView:openBrowser', p ?? {}),

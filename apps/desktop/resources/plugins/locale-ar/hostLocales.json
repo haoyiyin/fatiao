@@ -70,14 +70,14 @@
     "output.pdfZoomOut": "تصغير",
     "output.pdfZoomIn": "تكبير",
     "output.pdfPageOf": "الصفحة {cur} / {total}",
-    "output.browserTab": "الكمبيوتر",
-    "output.browserTabCap": "الحد الأقصى 8 علامات تبويب للكمبيوتر",
-    "output.browserNewTab": "علامة تبويب كمبيوتر جديدة",
+    "output.browserTab": "المتصفح",
+    "output.browserTabCap": "الحد الأقصى 8 علامات تبويب للمتصفح",
+    "output.browserNewTab": "علامة تبويب متصفح جديدة",
     "output.browserBack": "رجوع",
     "output.browserForward": "تقدّم",
     "output.browserReload": "تحديث",
     "output.browserReopen": "فتح المتصفح",
-    "output.browserAddressPlaceholder": "أدخل رابطاً أو مسار ملف محلي ثم اضغط Enter",
+    "output.browserAddressPlaceholder": "أدخل عنوان URL أو كلمة بحث واضغط Enter",
     "output.browserClose": "إغلاق المتصفح",
     "output.tabArtifactClose": "إغلاق المصنف",
     "output.artifactEmpty": "المصنف فارغ",
@@ -652,6 +652,10 @@
     "marketplace.section.manage": "إدارة",
     "marketplace.section.market": "السوق",
     "common.edit": "تعديل",
-    "bot.menu": "إجراءات الروبوت"
+    "bot.menu": "إجراءات الروبوت",
+    "output.browserHome": "الرئيسية",
+    "output.computerTab": "الكمبيوتر",
+    "output.computerNewTab": "فتح الكمبيوتر",
+    "output.computerUnavailable": "Docker أو المحاكاة الافتراضية غير متوفرة"
   }
 }

@@ -270,6 +270,9 @@ interface DesktopViewState {
   lastFrameAt: number | null
   error?: string
   browserUrl?: string
+  canGoBack?: boolean
+  canGoForward?: boolean
+  browserTitle?: string
 }
 interface DesktopViewFrame {
   dataUrl: string
@@ -285,9 +288,10 @@ interface IpcResult<T> {
 }
 type DesktopViewInputEvent =
   | { type: 'mouse-move'; x: number; y: number; buttons?: number }
-  | { type: 'mouse-down'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
-  | { type: 'mouse-up'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
-  | { type: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+  | { type: 'mouse-down'; x: number; y: number; button?: 'left' | 'right' | 'middle'; clickCount?: number }
+  | { type: 'mouse-up'; x: number; y: number; button?: 'left' | 'right' | 'middle'; clickCount?: number }
+  | { type: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle'; clickCount?: number }
+  | { type: 'text-input'; text: string }
   | { type: 'wheel'; x: number; y: number; deltaX?: number; deltaY?: number }
   | { type: 'key-down'; key: string; code?: string; modifiers?: DesktopViewModifiers }
   | { type: 'key-up'; key: string; code?: string; modifiers?: DesktopViewModifiers }
@@ -338,7 +342,7 @@ interface Window {
       handBack: () => Promise<IpcResult<DesktopViewState>>
       sendInput: (event: DesktopViewInputEvent) => Promise<IpcResult<{ ok: boolean; reason?: string }>>
       navigate: (p: { url: string }) => Promise<IpcResult<DesktopViewState>>
-      browserGo: (p: { op: 'back' | 'forward' | 'reload' }) => Promise<IpcResult<DesktopViewState>>
+      browserGo: (p: { op: 'back' | 'forward' | 'reload' | 'home' }) => Promise<IpcResult<DesktopViewState>>
       openBrowser: (p?: { url?: string }) => Promise<IpcResult<DesktopViewState>>
       closeBrowser: () => Promise<IpcResult<DesktopViewState>>
       containerStatus: (p?: { sessionId?: string; botId?: string }) => Promise<IpcResult<DesktopViewContainerStatus>>
