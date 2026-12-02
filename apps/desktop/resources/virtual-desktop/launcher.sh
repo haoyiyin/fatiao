@@ -141,6 +141,14 @@ xfce4-panel --disable-wm-check --sm-client-disable &
 
 sleep 1
 
+# Unconditionally hide default icons on upgraded volumes (best-effort || true)
+if command -v xfconf-query >/dev/null 2>&1; then
+  for k in show-home show-filesystem show-trash show-removable; do
+    xfconf-query -c xfce4-desktop -p "/desktop-icons/file-icons/${k}" -n -t bool -s false 2>/dev/null || true
+  done
+  xfconf-query -c xsettings -p /Net/IconThemeName -n -t string -s Adwaita 2>/dev/null || true
+fi
+
 # ── noVNC viewer (static files + websockify proxy to the RFB port) ─────────────────
 WEB_ROOT=/usr/share/novnc
 if [ ! -d "${WEB_ROOT}" ]; then

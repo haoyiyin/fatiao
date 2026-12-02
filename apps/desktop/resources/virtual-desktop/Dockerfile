@@ -8,8 +8,8 @@
 # never listens on a routable interface of the machine and needs no authentication —
 # see `apps/desktop/src/main/desktopView/containerDesktop.ts`.
 #
-# Build:  docker build -t fatiao/virtual-desktop:3 apps/desktop/resources/virtual-desktop
-# Run  :  docker run -d --rm --name fatiao-vd --publish 127.0.0.1::6080 fatiao/virtual-desktop:3
+# Build:  docker build -t fatiao/virtual-desktop:4 apps/desktop/resources/virtual-desktop
+# Run  :  docker run -d --rm --name fatiao-vd --publish 127.0.0.1::6080 fatiao/virtual-desktop:4
 #
 # v3 changes (issue #254 lane 2):
 #   - Apps stay CLOSED on startup (no auto-launch chromium/xfce4-terminal).

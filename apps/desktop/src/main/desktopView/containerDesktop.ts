@@ -109,7 +109,7 @@ export interface ContainerDesktopManager {
 
 // ── Constants (the contract the image/compose spec must satisfy) ──
 
-export const VIRTUAL_DESKTOP_IMAGE = 'fatiao/virtual-desktop:3'
+export const VIRTUAL_DESKTOP_IMAGE = 'fatiao/virtual-desktop:4'
 /** Inside the container noVNC/websockify listens here. */
 export const VIRTUAL_DESKTOP_PORT = 6080
 /** `docker run --publish` value: loopback IP, EMPTY host port = docker picks a free one. */

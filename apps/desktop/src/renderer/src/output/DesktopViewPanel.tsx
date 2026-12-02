@@ -405,6 +405,13 @@ export default function DesktopViewPanel({
     return undefined
   }, [mode, inControl, viewerUrl, effectiveBotId])
 
+  // Auto-focus surface when entering mirror takeover
+  useEffect(() => {
+    if (mode === 'mirror' && inControl) {
+      surfaceRef.current?.focus()
+    }
+  }, [mode, inControl])
+
   const toPoint = useCallback(
     (e: { clientX: number; clientY: number }) => {
       const el = surfaceRef.current
@@ -440,6 +447,7 @@ export default function DesktopViewPanel({
 
   const onMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!inControl) return
+    surfaceRef.current?.focus()
     const p = toPoint(e)
     if (!p) return
     e.preventDefault()

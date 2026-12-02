@@ -768,7 +768,7 @@ check('H3 docker run argv publishes loopback-only with a dynamic host port', () 
   assert.equal(args[publishAt + 1], '127.0.0.1::6080', 'loopback IP + EMPTY host port (docker picks it)')
   assert.equal(args.includes('0.0.0.0:6080:6080'), false)
   assert.equal(args[0], 'run')
-  assert.equal(args[args.length - 1], 'fatiao/virtual-desktop:3')
+  assert.equal(args[args.length - 1], 'fatiao/virtual-desktop:4')
   assert.ok(args.includes('fatiao.role=virtual-desktop'), 'the container is labelled for teardown')
   assert.ok(args.includes('fatiao.session=session-1'))
   assert.ok(args.includes('no-new-privileges'))
@@ -964,7 +964,7 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
   let imageExists = false
   const runner = mkRunner({
     info: { stdout: '27.0.0' },
-    image: () => (imageExists ? { stdout: 'sha256:abc\n' } : { code: 1, stderr: 'Error: No such image: fatiao/virtual-desktop:3' }),
+    image: () => (imageExists ? { stdout: 'sha256:abc\n' } : { code: 1, stderr: 'Error: No such image: fatiao/virtual-desktop:4' }),
     build: () => {
       imageExists = true
       return { stdout: 'Successfully built abc\n' }
@@ -986,7 +986,7 @@ const vdSpecDir = join(here, '..', '..', '..', 'resources', 'virtual-desktop')
     assert.deepEqual(builds[0], [
       'build',
       '-t',
-      'fatiao/virtual-desktop:3',
+      'fatiao/virtual-desktop:4',
       vdSpecDir,
     ])
     const order = runner.calls.map((c) => c[0])
@@ -1474,6 +1474,12 @@ check('F18g virtual-desktop v3 launcher configures clean desktop (no default ico
   assert.ok(launcher.includes('show-filesystem" type="bool" value="false"'), 'must disable show-filesystem')
   assert.ok(launcher.includes('show-trash" type="bool" value="false"'), 'must disable show-trash')
   assert.ok(launcher.includes('show-removable" type="bool" value="false"'), 'must disable show-removable')
+  // Must run xfconf-query to hide default icons on upgraded volumes (best-effort)
+  assert.ok(launcher.includes('xfconf-query -c xfce4-desktop'), 'launcher.sh must run xfconf-query for xfce4-desktop')
+  assert.ok(launcher.includes('show-home'), 'launcher.sh xfconf-query must set show-home')
+  assert.ok(launcher.includes('show-filesystem'), 'launcher.sh xfconf-query must set show-filesystem')
+  assert.ok(launcher.includes('show-trash'), 'launcher.sh xfconf-query must set show-trash')
+  assert.ok(launcher.includes('show-removable'), 'launcher.sh xfconf-query must set show-removable')
   // Must configure xsettings.xml with Adwaita icon theme
   assert.ok(launcher.includes('xsettings.xml'), 'must configure xsettings.xml')
   assert.ok(launcher.includes('IconThemeName" type="string" value="Adwaita"'), 'must set Adwaita icon theme')
@@ -2157,6 +2163,7 @@ check('I13 the address bar follows state.browserUrl', () => {
     assert.match(html, /addEventListener\('paste'/)
     assert.equal(/noVNC_control_bar/.test(html), false, 'noVNC control bar must never appear')
     assert.match(launcher, /vncconfig -nowin/, 'launcher must run vncconfig for X11 clipboard sync')
+    assert.match(html, /rfb\.resizeSession = false;/, 'fatiao.html must set rfb.resizeSession = false to keep fixed 1280x800')
   })
 
   check('L2 DesktopViewPanel uses contentWindow.postMessage, hides idle/stop, handles cut', () => {
@@ -2167,6 +2174,12 @@ check('I13 the address bar follows state.browserUrl', () => {
     assert.match(panelSrc, /type: 'clipboard-cut'/)
     assert.equal(/desktopView\.virtual\.idle/.test(panelSrc), false, 'idle card copy must be gone')
     assert.equal(/desktopView\.virtual\.stop/.test(panelSrc), false, 'stop button must be gone')
+  })
+
+  // Auto-focus surface when entering mirror takeover (requirement #4)
+  check('L3 DesktopViewPanel auto-focuses surfaceRef.current?.focus() on mirror takeover entry', () => {
+    assert.match(panelSrc, /surfaceRef\.current\?\.focus\(\)/, 'must call surfaceRef.current?.focus() for keyboard capture')
+    assert.ok(/mode === 'mirror' && inControl/.test(panelSrc), 'must have useEffect for mirror mode with inControl')
   })
 
   // Browser transport: clipboard-cut + text-less clipboard-paste + Cmd/Ctrl+A selectAll
