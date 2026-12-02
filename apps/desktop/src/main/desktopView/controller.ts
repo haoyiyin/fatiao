@@ -242,7 +242,8 @@ export class DesktopViewController {
   private state: DesktopViewState
   private frame: DesktopViewFrame | null = null
   private pollHandle: DesktopTimer | null = null
-  private pumping = false
+  private transportGen = 0
+  private pumpingGen: number | null = null
   private disposed = false
   private listeners = new Set<DesktopViewListener>()
   /** Last connect options — `reconnect()` replays these and nothing else. */
@@ -274,6 +275,7 @@ export class DesktopViewController {
   setTransport(transport: DesktopViewTransport | null): void {
     if (this.transport && this.transport !== transport) {
       void this.transport.dispose?.()
+      this.transportGen++
     }
     this.transport = transport
     if (transport?.source) this.state = { ...this.state, browserUrl: undefined }
@@ -461,7 +463,7 @@ export class DesktopViewController {
       if (
         this.pollHandle !== null &&
         event.type !== 'mouse-move' &&
-        !this.pumping
+        this.pumpingGen !== this.transportGen
       ) {
         this.scheduleImmediateFrame()
       }
@@ -494,7 +496,7 @@ export class DesktopViewController {
     if (res === false) return this.getState()
     const updatedState = this.setState({ browserUrl: target.length > 0 ? target : this.state.browserUrl })
     // Immediate post-navigation visual feedback: only in takeover mode (debounced for others)
-    if (this.pollHandle !== null && !this.pumping && this.state.status === 'takeover') {
+    if (this.pollHandle !== null && this.pumpingGen !== this.transportGen && this.state.status === 'takeover') {
       void this.pumpFrame()
     }
     return updatedState
@@ -526,17 +528,19 @@ export class DesktopViewController {
 
   /** One capture attempt; publishes the frame. Safe to call from tests (no timer needed). */
   async pumpFrame(): Promise<DesktopViewFrame | null> {
+    const gen = this.transportGen
+    const transport = this.transport
     const status = this.state.status
-    if (this.pumping || this.disposed || !this.transport) return null
+    if (this.pumpingGen === gen || this.disposed || !transport) return null
     if (status !== 'connecting' && status !== 'observing' && status !== 'takeover') return null
-    this.pumping = true
+    this.pumpingGen = gen
     try {
-      const frame = await this.transport.captureFrame({ width: this.state.width, height: this.state.height })
-      // Tear-down raced the capture: an in-flight frame must not resurrect the view.
-      if (this.disposed || this.state.status === 'disconnected') return null
+      const frame = await transport.captureFrame({ width: this.state.width, height: this.state.height })
+      // Stale frame from previous tab MUST NOT touch state or listeners!
+      if (this.disposed || gen !== this.transportGen || this.state.status === 'disconnected') return null
       if (!frame) {
         // Even without a frame, sync browserUrl/nav state from surface()
-        const surface = this.transport.surface()
+        const surface = transport.surface()
         if (surface) {
           const updatedState = {
             ...this.state,
@@ -557,7 +561,7 @@ export class DesktopViewController {
       }
       this.frame = frame
       // Sync live browser URL/nav state on every frame
-      const surface = this.transport.surface()
+      const surface = transport.surface()
       const mergedState = {
         ...this.state,
         lastFrameAt: typeof frame.timestamp === 'number' ? frame.timestamp : this.now(),
@@ -573,10 +577,11 @@ export class DesktopViewController {
       for (const l of [...this.listeners]) l.onFrame?.(frame)
       return frame
     } catch (err) {
-      if (!this.disposed) this.handleDisconnect(err instanceof Error ? err.message : String(err))
+      // A failing capture from an unmounted previous tab MUST NEVER disconnect the newly mounted tab!
+      if (!this.disposed && gen === this.transportGen) this.handleDisconnect(err instanceof Error ? err.message : String(err))
       return null
     } finally {
-      this.pumping = false
+      if (this.pumpingGen === gen) this.pumpingGen = null
     }
   }
 
@@ -590,6 +595,7 @@ export class DesktopViewController {
     const transport = this.transport
     this.stopPolling()
     this.releaseTakeoverGate()
+    this.transportGen++
     this.transport = null
     this.lastConnect = null
     this.frame = null
@@ -610,6 +616,7 @@ export class DesktopViewController {
     this.stopPolling()
     this.holdsTakeoverGate = false
     this.takeoverGate.setUserTakeoverActive(false)
+    this.transportGen++
     this.transport = null
     this.lastConnect = null
     this.frame = null

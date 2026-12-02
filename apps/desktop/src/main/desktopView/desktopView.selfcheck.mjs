@@ -2511,5 +2511,66 @@ check('I13 the address bar follows state.browserUrl', () => {
   })
 }
 
+// ── M14) multi-tab switch race: Tab 1's in-flight capture must not hijack Tab 2 ────
+{
+  // Real mac multi-tab switching: Tab 1 holds `pumping` while its captureFrame is in
+  // flight; Tab 1 unmounts, Tab 2 mounts and connect() saw `pumping === true`, bailed
+  // with "no frame captured" and disconnected a perfectly good Tab 2. Generations pin
+  // it: a stale capture (resolve OR reject) must never touch the new tab's state.
+  const switchTabs = async (settleStale) => {
+    const tab1 = fakeTransport({ source: 'browser:tab-1' })
+    const ctrl = new DesktopViewController({ transport: tab1, timer: fakeTimer(), takeover: fakeGate() })
+    await ctrl.connect({ sessionId: 's1' })
+    assert.equal(ctrl.getState().status, 'observing', 'tab1 did not reach observing')
+
+    // Tab 1 leaves a capture unresolved (the real in-flight koffi/CDP capture).
+    let pending = null
+    tab1.captureFrame = () =>
+      new Promise((resolve, reject) => {
+        pending = { resolve, reject }
+      })
+    const inflight = ctrl.pumpFrame() // deliberately NOT awaited
+    await tick(1)
+    assert.ok(pending !== null, 'tab1 capture never started')
+
+    // Switch tabs BEFORE tab1's promise settles.
+    const tab2 = fakeTransport({ source: 'browser:tab-2' })
+    const frames = []
+    ctrl.subscribe({ onFrame: (f) => frames.push(f) })
+    const torn = await ctrl.teardownSession('s1')
+    assert.equal(torn, true, 'tab1 teardown refused')
+    ctrl.setTransport(tab2)
+    const state = await ctrl.connect({ sessionId: 's1' })
+
+    const framesBeforeStale = frames.length
+    settleStale(pending)
+    await inflight
+    await tick(1)
+
+    return { ctrl, state, tab2, frames, framesBeforeStale }
+  }
+
+  const resolved = await switchTabs((p) =>
+    p.resolve({ dataUrl: 'data:image/png;base64,STALE', width: 1, height: 1, timestamp: 1 }),
+  )
+  check('M14a Tab 2 connects cleanly while Tab 1 has an in-flight capture', () => {
+    assert.equal(resolved.state.status, 'observing', 'tab2 was killed by tab1 pumping')
+    assert.equal(resolved.state.error, undefined, `tab2 disconnected: ${resolved.state.error}`)
+    assert.equal(resolved.tab2.captures, 1, 'tab2 never captured')
+  })
+  check('M14b Tab 1\'s stale resolved frame never touches Tab 2', () => {
+    assert.equal(resolved.ctrl.getState().status, 'observing')
+    assert.equal(resolved.ctrl.getFrame()?.width, 640, 'the stale frame replaced tab2\'s')
+    assert.equal(resolved.frames.length, resolved.framesBeforeStale, 'a stale frame was emitted')
+  })
+
+  const rejected = await switchTabs((p) => p.reject(new Error('tab1 capture failed')))
+  check('M14c Tab 1\'s stale REJECTED frame never disconnects Tab 2', () => {
+    assert.equal(rejected.ctrl.getState().status, 'observing', 'a stale capture failure killed tab2')
+    assert.equal(rejected.ctrl.getState().error, undefined)
+    assert.equal(rejected.ctrl.getFrame()?.width, 640)
+  })
+}
+
 console.log(`\n${passed} passed, ${failed} failed, ${passed + failed} total`)
 process.exitCode = failed === 0 ? 0 : 1
