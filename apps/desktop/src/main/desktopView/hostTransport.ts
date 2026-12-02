@@ -471,7 +471,7 @@ export function createBrowserTransport(deps: DesktopViewHostDeps, tabId: string)
         } catch (err) {
           // Transient navigation / screenshot timeout errors: reset viewport memo and return null
           const msg = err instanceof Error ? err.message : String(err)
-          if (/timeout|Cannot find context|Inspected target navigated|Execution context|Target closed|Session closed|detached|Protocol error/i.test(msg)) {
+          if (/timeout|Cannot find context|Inspected target navigated|Execution context|Target closed|Session closed|detached|Protocol error|Not attached to an active page|No target|Unable to capture|Render frame/i.test(msg)) {
             lastViewport = null
             focusEmulatedTab = null
             return null

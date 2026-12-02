@@ -2511,6 +2511,46 @@ check('I13 the address bar follows state.browserUrl', () => {
   })
 }
 
+// ── M13c) "Not attached to an active page" is transient → null, no throw ──────────
+{
+  const detachedTransport = createBrowserTransport(
+    {
+      windowsBackend: () => null,
+      browser: {
+        activeTabId: () => 'tab-m13c',
+        withDebuggerLock: async (fn) => fn(),
+        cdpSend: async (method) => {
+          if (method === 'Page.captureScreenshot') {
+            throw new Error('Not attached to an active page')
+          }
+          return {}
+        },
+        navigate: async () => undefined,
+        goBack: () => undefined,
+        goForward: () => undefined,
+        reload: () => undefined,
+        setViewport: async () => undefined,
+        releaseSurface: async () => {},
+        getState: () => ({ url: 'https://example.com', title: 'Example', canGoBack: true, canGoForward: true }),
+        setFocusEmulation: async () => {},
+      },
+      clipboard: { read: () => '', write: () => undefined },
+    },
+    'tab-m13c',
+  )
+  let m13cFrame
+  let m13cThrew = false
+  try {
+    m13cFrame = await detachedTransport.captureFrame({ width: 800, height: 600 })
+  } catch {
+    m13cThrew = true
+  }
+  check('M13c "Not attached to an active page" returns null without throwing', () => {
+    assert.equal(m13cThrew, false)
+    assert.equal(m13cFrame, null)
+  })
+}
+
 // ── M14) multi-tab switch race: Tab 1's in-flight capture must not hijack Tab 2 ────
 {
   // Real mac multi-tab switching: Tab 1 holds `pumping` while its captureFrame is in
