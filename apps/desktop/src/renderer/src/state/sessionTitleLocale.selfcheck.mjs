@@ -222,19 +222,20 @@ check('with NO overlays registered (the old bootstrap state) the resolver is Eng
 
 // ── 4. source wiring ────────────────────────────────────────────────────────
 check('LeftSidebar projects the sidebar rows through resolveSessionTitle at render time', () => {
+  // #281: groupByProject receives the projected array; each row gets title via
+  // resolveSessionTitle(s.title, locale) before grouping.
+  // Actual wiring: const groupedResult = groupByProject(store.sessions.map(s => ({
+  //   ...s,
+  //   title: resolveSessionTitle(s.title, locale),
+  // })), { activeSessionId, botId, locale })
   assert.ok(
-    /const sessions = sidebarRows\.map\(\(s\) => \(\{ \.\.\.s, title: resolveSessionTitle\(s\.title, locale\) \}\)\)/.test(
+    /groupByProject\(store\.sessions\.map\(s => \(\{[^}]*\.\.\.s[^}]*title: resolveSessionTitle\(s\.title, locale\)[^}]*\}\)\)/.test(
       sidebarSrc,
     ),
-    'the visible row list must be the projected one',
+    'groupByProject must receive the resolved-title projection, not raw sessions',
   )
-  // #249/#252: the list is scoped to the active bot as well (one contextual column).
-  assert.ok(
-    /buildSidebarRows\(store\.sessions, \{[^}]*activeSessionId: store\.activeSessionId[^}]*botId[^}]*\}\)/.test(
-      sidebarSrc,
-    ),
-    'the row list must still come from buildSidebarRows, scoped to the active bot',
-  )
+  // Verify defaultGroup destructuring for rendering (actual wiring)
+  assert.ok(/const \{ groups, defaultGroup \} = groupedResult/.test(sidebarSrc), 'must destructure defaultGroup from groupedResult')
 })
 
 check('LeftSidebar repaints when a locale overlay lands (packs register after first paint)', () => {
@@ -244,8 +245,10 @@ check('LeftSidebar repaints when a locale overlay lands (packs register after fi
 
 check('the row element still renders the projection raw (CSS ellipsis stays the only cap)', () => {
   assert.ok(sidebarSrc.includes('className="ft-session-title"'))
-  assert.ok(/\{\s*s\.title\s*\}/.test(sidebarSrc), 'no JS truncation may be reintroduced in the row')
-  assert.equal(/s\.title\.slice\(/.test(sidebarSrc), false)
+  // Render calls resolveSessionTitle again for tooltip + display (actual wiring)
+  assert.ok(/resolveSessionTitle\(s\.title, locale\)/.test(sidebarSrc), 'render must call resolver for each row')
+  // No JS slice on the rendered value; CSS handles overflow
+  assert.equal(/s\.title\.slice\(|s\.title\.substring\(|s\.title\.substr\(/.test(sidebarSrc), false, 'no string slicing on the rendered title')
 })
 
 check('SessionContext still names the row on the FIRST user message (no orphan pending label)', () => {

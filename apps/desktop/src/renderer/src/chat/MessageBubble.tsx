@@ -24,7 +24,6 @@ import { t } from '../i18n/i18n'
 import { UPLOAD_TOAST_DURATION_S } from './toast'
 import { Markdown } from './Markdown'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
-import logo from '../assets/logo.png'
 import { HostSlotOutlet } from '../slots/SlotHost'
 import { ToolCallRow } from './StreamRows'
 
@@ -334,7 +333,6 @@ interface MessageBubbleProps {
   isLastAssistant?: boolean
   sessionId?: string
   nestedTools?: Message[]
-  showAvatar?: boolean
   /**
    * Optional retry affordance for a terminal-failure system row: the label to
    * render and the callback that re-sends the last user message. MessageList
@@ -348,7 +346,7 @@ export function editWidthAtLeastBody(bodyWidth: number): number {
   return Math.max(320, bodyWidth)
 }
 
-export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, showAvatar = true, retry }: MessageBubbleProps): JSX.Element {
+export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, retry }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
@@ -565,20 +563,8 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
           onMouseLeave={() => setHovered(false)}
         >
           <div className="ft-assistant-row">
-            {showAvatar && (
-              <img
-                src={logo}
-                alt=""
-                className="ft-assistant-avatar"
-                width={28}
-                height={28}
-                draggable={false}
-              />
-            )}
             <div className="ft-assistant-col">
-              {/* Grouped rows (same run / consecutive assistants) show neither avatar nor name. */}
-              {showAvatar && <div className="ft-bubble-name">{name}</div>}
-              {/* #177: proactive 卡片头已删除（功能被用户删了）；旧消息就是普通回复。 */}
+              {/* Assistant logo and name hidden per issue #281 user confirmation. */}
               {thinkingBlock}
               {nestedTools && nestedTools.length > 0 && (
                 <div className="ft-nested-tools">

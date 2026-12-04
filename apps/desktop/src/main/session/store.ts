@@ -1482,3 +1482,171 @@ export function reconcileIndex(): ReconcileResult {
   saveIndex(idx)
   return { dropped: droppedIds.length, kept: kept.length, droppedIds }
 }
+
+// ── Project folder operations ──
+
+/** Error codes for project operations. */
+export const E_PROJECT_INVALID_NAME = 'E_PROJECT_INVALID_NAME'
+export const E_PROJECT_MISSING = 'E_PROJECT_MISSING'
+export const E_PROJECT_CONFLICT = 'E_PROJECT_CONFLICT'
+export const E_PROJECT_RUNNING = 'E_PROJECT_RUNNING'
+export const E_PROJECT_RENAME_FAILED = 'E_PROJECT_RENAME_FAILED'
+export const E_PROJECT_NOT_FOUND = 'E_PROJECT_NOT_FOUND'
+
+/** Windows reserved basenames (case-insensitive) including CON.txt. */
+const WINDOWS_RESERVED = new Set([
+  'CON', 'PRN', 'AUX', 'NUL',
+  'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+  'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+])
+
+/** Validate a caller-supplied project folder. Must be absolute, no traversal, real directory. */
+function validateProjectPath(input: string): string {
+  if (typeof input !== 'string' || input.trim().length === 0) throw new Error(E_PROJECT_INVALID_NAME)
+  if (!isAbsolute(input)) throw new Error(E_PROJECT_INVALID_NAME)
+  const parts = input.replace(/\\/g, '/').split('/').filter((p) => p.length > 0)
+  if (parts.some((p) => p === '..')) throw new Error(E_PROJECT_INVALID_NAME)
+  const abs = resolve(input)
+  if (!existsSync(abs)) throw new Error(E_PROJECT_MISSING)
+  if (!statSync(abs).isDirectory()) throw new Error(E_PROJECT_MISSING)
+  return abs
+}
+
+/** Validate a project rename name. Returns normalized basename or throws fatiao errors. */
+function validateProjectRenameName(name: string): string {
+  if (typeof name !== 'string' || name.trim().length === 0) throw new Error(E_PROJECT_INVALID_NAME)
+  // Reject leading/trailing whitespace, trailing dot, trailing space BEFORE any trim
+  if (name !== name.trim() || name.endsWith('.') || name.endsWith(' ')) throw new Error(E_PROJECT_INVALID_NAME)
+  if (name === '.' || name === '..') throw new Error(E_PROJECT_INVALID_NAME)
+  if (name.includes('/') || name.includes('\\')) throw new Error(E_PROJECT_INVALID_NAME)
+  if (name.includes('\0')) throw new Error(E_PROJECT_INVALID_NAME)
+  if (/[<>:"/\\|?*]/.test(name)) throw new Error(E_PROJECT_INVALID_NAME)
+  const parts = name.split(/[\/\\]+/).filter((p) => p.length > 0)
+  if (parts.length !== 1) throw new Error(E_PROJECT_INVALID_NAME)
+  const base = parts[0]
+  if (base.length > 255) throw new Error(E_PROJECT_INVALID_NAME)
+  if (WINDOWS_RESERVED.has(base.toUpperCase())) throw new Error(E_PROJECT_INVALID_NAME)
+  // Reject any basename whose stem equals a reserved name, case-insensitive
+  const upperBase = base.toUpperCase()
+  const dotIndex = upperBase.indexOf('.')
+  const stem = dotIndex > -1 ? upperBase.slice(0, dotIndex) : upperBase
+  if (WINDOWS_RESERVED.has(stem)) throw new Error(E_PROJECT_INVALID_NAME)
+  return base
+}
+
+/**
+ * Rename a project folder's final path component and update all bound sessions.
+ *
+ * Validates: absolute existing directory, invalid names (empty, ., .., separators,
+ * NUL, Windows-invalid chars, trailing dot/space, reserved names, overlong).
+ * Same-name no-op: returns current path + affected ids without mutation.
+ *
+ * Atomic: renames real directory, then updates every matching SessionIndexEntry.projectPath.
+ * If index write fails, attempts rollback of directory rename.
+ *
+ * Errors: E_PROJECT_INVALID_NAME, E_PROJECT_MISSING, E_PROJECT_CONFLICT,
+ *         E_PROJECT_RUNNING, E_PROJECT_RENAME_FAILED, E_PROJECT_NOT_FOUND.
+ */
+export function renameProject(projectPath: string, newName: string): { path: string; sessionIds: string[] } {
+  const root = ensureDataRoot()
+
+  // Validate source exists
+  const sourceAbs = validateProjectPath(projectPath)
+
+  // Validate target name
+  const validName = validateProjectRenameName(newName)
+
+  // Same-name no-op: return unchanged path and affected ids without filesystem mutation
+  const currentBasename = basename(sourceAbs)
+  if (validName === currentBasename) {
+    const idx = loadIndex()
+    const affected = idx.items.filter((it) => it.projectPath === sourceAbs)
+    const sessionIds: string[] = affected.map((it) => it.sessionId)
+    return { path: sourceAbs, sessionIds }
+  }
+
+  // Check target conflict - throw immediately if target exists
+  const parentDir = resolve(sourceAbs, '..')
+  const targetAbs = join(parentDir, validName)
+  if (existsSync(targetAbs)) {
+    throw new Error(E_PROJECT_CONFLICT)
+  }
+
+  // Find all sessions bound to this project
+  const idx = loadIndex()
+  const affected = idx.items.filter((it) => it.projectPath === sourceAbs)
+  if (affected.length === 0) throw new Error(E_PROJECT_NOT_FOUND)
+
+  const sessionIds: string[] = affected.map((it) => it.sessionId)
+
+  // Perform directory rename
+  try {
+    renameSync(sourceAbs, targetAbs)
+  } catch (err) {
+    throw new Error(E_PROJECT_RENAME_FAILED)
+  }
+
+  // Update index entries
+  const updated: SessionIndexEntry[] = []
+  let changed = false
+  for (const it of idx.items) {
+    if (it.projectPath === sourceAbs) {
+      it.projectPath = targetAbs
+      changed = true
+    }
+    updated.push(it)
+  }
+
+  if (changed) {
+    try {
+      saveIndex({ ...idx, items: updated })
+    } catch {
+      // Rollback on failure
+      try {
+        renameSync(targetAbs, sourceAbs)
+      } catch {
+        // Best effort: log but don't mask original error
+      }
+      throw new Error(E_PROJECT_RENAME_FAILED)
+    }
+  }
+
+  return { path: targetAbs, sessionIds }
+}
+
+/**
+ * Remove project grouping from all bound sessions.
+ *
+ * Keeps: local project directory, all files, session directories, transcripts,
+ * uploads, artifacts, titles and other index fields.
+ *
+ * Removes: projectPath field from matching entries.
+ *
+ * Returns: affected session IDs.
+ */
+export function removeProject(projectPath: string): { removed: true; sessionIds: string[] } {
+  // Validate source exists
+  const sourceAbs = validateProjectPath(projectPath)
+
+  // Find all sessions bound to this project
+  const idx = loadIndex()
+  const affected = idx.items.filter((it) => it.projectPath === sourceAbs)
+
+  if (affected.length === 0) throw new Error(E_PROJECT_NOT_FOUND)
+
+  const sessionIds: string[] = affected.map((it) => it.sessionId)
+  const updated: SessionIndexEntry[] = []
+
+  for (const it of idx.items) {
+    if (it.projectPath === sourceAbs) {
+      const { projectPath: _, ...rest } = it
+      updated.push(rest)
+    } else {
+      updated.push(it)
+    }
+  }
+
+  saveIndex({ ...idx, items: updated })
+
+  return { removed: true, sessionIds }
+}

@@ -321,6 +321,10 @@ const api = {
     ipcRenderer.invoke('session:pruneStagedUploads', payload),
   sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }): Promise<unknown> =>
     ipcRenderer.invoke('session:ingestFiles', payload),
+  sessionRenameProject: (payload: { projectPath: string; name: string }): Promise<{ ok: boolean; value?: { path: string; sessionIds: string[] }; message?: string; fatiaoCode?: string; vars?: Record<string, string | number> }> =>
+    ipcRenderer.invoke('session:renameProject', payload),
+  sessionRemoveProject: (payload: { projectPath: string }): Promise<{ ok: boolean; value?: { removed: true; sessionIds: string[] }; message?: string; fatiaoCode?: string; vars?: Record<string, string | number> }> =>
+    ipcRenderer.invoke('session:removeProject', payload),
 
   // ── Activity（主聊天活动页，lane B1 / B2-b / D）──
   // 四个都是只读取数：{ok, value:{items}} 信封，坏数据/读不到一律空数组。

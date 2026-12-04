@@ -504,6 +504,8 @@ interface Window {
     dropStagedUpload: (payload: { sessionId: string; relPath: string; artifactId?: string }) => Promise<unknown>
     pruneStagedUploads: (payload: { sessionId: string; keep: string[] }) => Promise<unknown>
     sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }) => Promise<unknown>
+    sessionRenameProject: (payload: { projectPath: string; name: string }) => Promise<{ ok: boolean; value?: { path: string; sessionIds: string[] }; message?: string; fatiaoCode?: string; vars?: Record<string, string | number> }>
+    sessionRemoveProject: (payload: { projectPath: string }) => Promise<{ ok: boolean; value?: { removed: true; sessionIds: string[] }; message?: string; fatiaoCode?: string; vars?: Record<string, string | number> }>
     // Activity（主聊天活动页，lane B1 / B2-b / D）：只读，返回 `{ok:true, value:{items:[]}}`。
     // approvals 的每行自带人话化的 title/detail（可能还有 risk）；usage 是记录栏
     // （lane D：事件级，每行 = 一个事件）；artifacts 是产物栏（每行自带 exists）。

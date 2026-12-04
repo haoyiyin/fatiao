@@ -1,6 +1,6 @@
 import { ipcMain, dialog, BrowserWindow } from 'electron'
 import { z } from 'zod'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { existsSync, statSync, copyFileSync, realpathSync } from 'node:fs'
 import { computeSessionPrune } from '@fatiao/shared'
 import { isTrustedSender } from './ipcSender'
@@ -21,6 +21,9 @@ import {
   isDraftSession,
   scheduleSessionDirCleanup,
   setSessionTitle,
+  renameProject,
+  removeProject,
+
 } from './session/store'
 import { resolveUploadsTarget } from './session/uploadTarget'
 import { isMainChatId } from './session/paths'
@@ -313,6 +316,16 @@ const DropStagedSchema = z.object({
 const PruneStagedSchema = z.object({
   sessionId: z.string().min(1).max(200),
   keep: z.array(z.string().min(1).max(512)).max(40),
+})
+
+/** Payload for project rename/remove operations. */
+const RenameProjectSchema = z.object({
+  projectPath: z.string().min(1).max(1024),
+  name: z.string().min(1).max(200),
+})
+
+const RemoveProjectSchema = z.object({
+  projectPath: z.string().min(1).max(1024),
 })
 
 const IngestFilesSchema = z.object({
@@ -952,6 +965,61 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
     } catch (err) {
       console.warn('[session:readUiEvents] failed:', err)
       return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // Project rename/remove operations
+  ipcMain.handle('session:renameProject', async (e, params: unknown): Promise<Result<{ path: string; sessionIds: string[] }>> => {
+    try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      }
+      const parsed = RenameProjectSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID_PARAMS')
+      const normalizedPath = resolve(parsed.data.projectPath)
+      for (const entry of listIndexEntries()) {
+        if (entry.projectPath && resolve(entry.projectPath) === normalizedPath) {
+          if (runRegistry.isRunning(entry.sessionId) || runRegistry.queueLength(entry.sessionId) > 0) {
+            return failure('项目操作失败', 'E_PROJECT_RUNNING')
+          }
+        }
+      }
+      const result = renameProject(parsed.data.projectPath, parsed.data.name)
+      return success(result)
+    } catch (err) {
+      const code = err instanceof Error ? err.message : undefined
+      // Map all known E_PROJECT_* codes to path-free failure
+      if (code === 'E_PROJECT_INVALID_NAME' || code === 'E_PROJECT_MISSING' || code === 'E_PROJECT_CONFLICT' || code === 'E_PROJECT_RUNNING' || code === 'E_PROJECT_RENAME_FAILED' || code === 'E_PROJECT_NOT_FOUND') {
+        return failure('项目操作失败', code)
+      }
+      return failure('项目操作失败', 'E_PROJECT_RENAME_FAILED')
+    }
+  })
+
+  ipcMain.handle('session:removeProject', async (e, params: unknown): Promise<Result<{ removed: true; sessionIds: string[] }>> => {
+    try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      }
+      const parsed = RemoveProjectSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID_PARAMS')
+      const normalizedPath = resolve(parsed.data.projectPath)
+      for (const entry of listIndexEntries()) {
+        if (entry.projectPath && resolve(entry.projectPath) === normalizedPath) {
+          if (runRegistry.isRunning(entry.sessionId) || runRegistry.queueLength(entry.sessionId) > 0) {
+            return failure('项目操作失败', 'E_PROJECT_RUNNING')
+          }
+        }
+      }
+      const result = removeProject(parsed.data.projectPath)
+      return success(result)
+    } catch (err) {
+      const code = err instanceof Error ? err.message : undefined
+      // Map all known E_PROJECT_* codes to path-free failure
+      if (code === 'E_PROJECT_INVALID_NAME' || code === 'E_PROJECT_MISSING' || code === 'E_PROJECT_CONFLICT' || code === 'E_PROJECT_RUNNING' || code === 'E_PROJECT_RENAME_FAILED' || code === 'E_PROJECT_NOT_FOUND') {
+        return failure('项目操作失败', code)
+      }
+      return failure('项目操作失败', 'E_PROJECT_RENAME_FAILED')
     }
   })
 }

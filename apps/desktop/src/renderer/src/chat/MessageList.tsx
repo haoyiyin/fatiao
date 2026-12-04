@@ -14,7 +14,6 @@ import { shouldShowGapBetween, gapDividerParts, gapDividerAbsolute } from './gap
 import { isNearBottom } from './stickToBottom'
 import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
-import logo from '../assets/logo.png'
 import type { Session, KBTextSegment } from '../types/session'
 import { messageCardIds } from '../state/sessionHistory'
 import {
@@ -488,12 +487,6 @@ export default function MessageList({
       {paintMessages.map((m, i) => {
           // Artifact cards for this row (assistant artifactIds; deduped by role).
           const cardIds = messageCardIds(m)
-          // Show avatar only on the first assistant in a consecutive run.
-          const isConsecutiveAssistant =
-            m.role === 'assistant' &&
-            paintMessages
-              .slice(0, i)
-              .findLast((prev) => prev.role !== 'tool-call')?.role === 'assistant'
           return (
           // #203：分隔条与消息是兄弟节点，外面这层 Fragment 只为了把 key 挂到
           // 数组项上（map 返回的元素必须有 key），里面的 Fragment 保持原样。
@@ -521,7 +514,6 @@ export default function MessageList({
             isLastAssistant={i === lastAssistantDisplayIdx}
             sessionId={active?.id}
             nestedTools={m.role === 'assistant' ? toolsByAssistantId.get(m.id) : undefined}
-            showAvatar={!isConsecutiveAssistant}
             retry={buildRetry(m)}
             onEditSave={
               onEditSave && active
@@ -575,16 +567,8 @@ export default function MessageList({
           aria-label={t(locale, 'chat.pending')}
         >
           <div className="ft-assistant-row">
-            <img
-              src={logo}
-              alt=""
-              className="ft-assistant-avatar"
-              width={28}
-              height={28}
-              draggable={false}
-            />
             <div className="ft-assistant-col">
-              <div className="ft-bubble-name">{t(locale, 'chat.name.assistant')}</div>
+              {/* #281 — assistant logo/name hidden per user confirmation */}
               <div className="ft-bubble-pending">
                 <span className="ft-run-spinner" aria-hidden />
               </div>

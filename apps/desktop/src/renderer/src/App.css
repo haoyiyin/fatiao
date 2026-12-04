@@ -772,6 +772,54 @@ body,
 .ft-session-item.running .ft-session-spinner {
   color: var(--ft-text-title);
 }
+/* #281 — project groups */
+.ft-project-group {
+  margin-bottom: 4px;
+}
+.ft-group-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 8px 12px;
+  border-radius: var(--ft-radius-md);
+  cursor: pointer;
+  transition: background-color var(--ft-ease);
+  color: var(--ft-text-secondary);
+  font-size: 13px;
+}
+.ft-group-row:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-group-row:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+.ft-group-label {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.ft-group-menu-btn {
+  flex: 0 0 auto;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ft-text-secondary);
+  border: none;
+  background: transparent;
+}
+.ft-group-menu-btn:hover {
+  color: var(--ft-text-title);
+  background: var(--ft-bg-hover);
+}
+.ft-group-children {
+  margin-top: 2px;
+  margin-left: 20px;
+}
 .ft-sidebar-footer {
   padding: 8px 16px 14px;
   border-top: none;

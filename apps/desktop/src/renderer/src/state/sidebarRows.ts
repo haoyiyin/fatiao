@@ -26,9 +26,14 @@ export interface SidebarSession {
   botId?: string
   /**
    * 工具面物化标记（`main/session/store.ts#SessionIndexEntry.draft`）：目录是因为某个包
-   * 需要写入位置才建的，不是因为用户发过消息。`isHistoryRow` 把它当“非历史”，绝不进列表。
+   * 需要写入位置才建的，不是因为用户发过消息。`isHistoryRow` 把它当"非历史"，绝不进列表。
    */
   draft?: boolean | null
+  /** #281 — 会话绑定的项目绝对路径；未绑定为 null。 */
+  projectPath?: string | null
+  // Additional fields added by LeftSidebar after mapping
+  title?: string | null
+  running?: boolean
 }
 
 export interface SidebarRowsOptions {
@@ -43,8 +48,11 @@ export interface SidebarRowsOptions {
    * 所以「看到所有东西」仍是默认行为，切换 Bot 是调用方显式传值的效果。
    */
   botId?: string
+  /** #281 — UI locale，用于 Default 组标签本地化。 */
+  locale?: string
 }
 
+/** @deprecated Use groupByProject instead. Returns grouped result flattened for backward compatibility. */
 export interface SidebarRows<T extends SidebarSession> {
   /** 主 chat 行本身（没有则 null）。它永远不在 `rows` 里。 */
   mainChat: T | null
@@ -73,7 +81,7 @@ function capByPinnedActive<T extends SidebarSession>(rows: readonly T[], cap: nu
 }
 
 /**
- * 侧栏要显示什么：`{ mainChat, rows }`。
+ * 侧栏要显示什么：`{ mainChat, rows }` (deprecated, use groupByProject).
  *
  * 规则（逐条对应旧的 `LeftSidebar` 内联代码）：
  *  1. 主 chat 不进列表（单独返回）。
@@ -89,15 +97,51 @@ export function buildSidebarRows<T extends SidebarSession>(
   sessions: readonly T[],
   opts: SidebarRowsOptions = {},
 ): SidebarRows<T> {
+  const grouped = groupByProject(sessions, opts)
+  // Flatten all groups for backward compatibility
+  const rows = [...grouped.groups.flatMap((g) => g.sessions), ...grouped.defaultGroup.sessions] as T[]
+  return { mainChat: grouped.mainChat, rows }
+}
+
+/** #281 — 按 projectPath 分组会话：返回 `{ groups, default }`。*/
+export interface ProjectGroup {
+  projectPath: string
+  label: string // basename of projectPath
+  sessions: SidebarSession[]
+}
+
+export interface GroupedSidebarRows<T extends SidebarSession> {
+  mainChat: T | null
+  groups: ProjectGroup[]
+  defaultGroup: ProjectGroup
+}
+
+/** 从绝对路径计算显示标签：取 basename；路径相同则用完整路径做稳定 tie-breaker。 */
+export function projectPathLabel(absolutePath: string): string {
+  const parts = absolutePath.split(/[/\\]/)
+  return parts[parts.length - 1] || absolutePath
+}
+
+/**
+ * 侧栏会话按项目分组：{ groups, default }。
+ *
+ * 规则：
+ *   · 主 chat 单独返回（不进组）。
+ *   · 普通过滤规则同 buildSidebarRows（auto_sess_*、草稿等排除）。
+ *   · 按 durable `projectPath` 分组；null 归入 Default。
+ *   · 项目组排序：先按 label 升序，再按 path 升序；Default 永远最后。
+ *   · 每组内会话按 updatedAt 降序。
+ *   · 每个会话只出现一次。
+ */
+export function groupByProject<T extends SidebarSession>(
+  sessions: readonly T[],
+  opts: SidebarRowsOptions = {},
+): GroupedSidebarRows<T> {
   const list = Array.isArray(sessions) ? [...sessions] : []
   const maxBackground = opts.maxBackground ?? MAX_BACKGROUND_SESSIONS
-  // #249 — Bot 归属先裁一遍：切换 Bot 看到的就是「它自己的主 chat + 子会话」，别的
-  // Bot 的行（包括它自己的 `main_<bot>`）一行都不进来。省略 botId 时不过滤。
   const scoped = opts.botId
     ? list.filter((s) => sidebarSessionBotId(s) === opts.botId)
     : list
-  // 主 chat 单独摘出来。负向对照的靶子就是下面那行的 `!isMainChat(s.id)`：
-  // 删掉它，主 chat 会带着永久累积的上下文混进会话列表。
   const mainChat = scoped.find((s) => isMainChat(s.id)) ?? null
   const candidates = scoped
     .filter((s) => !isMainChat(s.id) && !isAutoSessionId(s.id) && isHistoryRow(s))
@@ -111,6 +155,38 @@ export function buildSidebarRows<T extends SidebarSession>(
     : userRows
   const cappedBackground = capByPinnedActive(backgroundRows, maxBackground, opts.activeSessionId)
 
-  // 普通会话在前、背景运行整组在后（两组内部都已按 updatedAt 降序）。
-  return { mainChat, rows: [...cappedUser, ...cappedBackground] }
+  const allRows = [...cappedUser, ...cappedBackground]
+  const activeSession = opts.activeSessionId ? allRows.find((s) => s.id === opts.activeSessionId) ?? null : null
+
+  // 分组：projectPath 为 null 的进 Default，其他按 path 分组
+  const groupsMap = new Map<string, T[]>()
+  const defaultSessions: T[] = []
+  for (const s of allRows) {
+    if (s.projectPath == null) {
+      defaultSessions.push(s)
+    } else {
+      const existing = groupsMap.get(s.projectPath) ?? []
+      existing.push(s)
+      groupsMap.set(s.projectPath, existing)
+    }
+  }
+
+  // 构建组对象：label = basename(path)，排序键 = [label, path]
+  const groups: ProjectGroup[] = Array.from(groupsMap.entries()).map(([path, sessions]) => ({
+    projectPath: path,
+    label: projectPathLabel(path),
+    sessions,
+  }))
+
+  // 排序：先按 label 升序，再按 path 升序
+  groups.sort((a, b) => {
+    const cmp = a.label.localeCompare(b.label)
+    if (cmp !== 0) return cmp
+    return a.projectPath.localeCompare(b.projectPath)
+  })
+
+  // Default 永远最后
+  const defaultGroup: ProjectGroup = { projectPath: '', label: 'Default', sessions: defaultSessions }
+
+  return { mainChat, groups, defaultGroup }
 }

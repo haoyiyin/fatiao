@@ -56,6 +56,14 @@ export type MessageKey =
   | 'nav.mainChat'
   | 'nav.activity'
   | 'nav.ideas'
+  | 'nav.projectDefault'
+  | 'nav.projectEdit'
+  | 'nav.projectRemove'
+  | 'nav.projectRenameTitle'
+  | 'nav.projectRenamePlaceholder'
+  | 'nav.projectRemoveConfirm'
+  | 'nav.projectRunning'
+  | 'nav.projectOperationFailed'
   | 'nav.sessions'
   | 'rail.bots'
   | 'rail.newBot'
@@ -747,7 +755,15 @@ const zh: Record<MessageKey, string> = {
   'nav.mainChat': 'Fatiao',
   'nav.activity': '动态',
   'nav.ideas': '灵感',
-  'nav.sessions': '会话',
+  'nav.sessions': '历史会话',
+  'nav.projectDefault': '默认',
+  'nav.projectEdit': '编辑文件夹名称',
+  'nav.projectRemove': '移除项目',
+  'nav.projectRenameTitle': '编辑项目文件夹名称',
+  'nav.projectRenamePlaceholder': '文件夹名称',
+  'nav.projectRemoveConfirm': '仅移除发条中的项目分组？本地文件夹和会话历史会保留。',
+  'nav.projectRunning': '项目中有会话正在运行或排队，请先停止后再修改。',
+  'nav.projectOperationFailed': '项目操作失败',
   'rail.bots': '机器人',
   'rail.newBot': '新建机器人',
   'rail.workbench': '工作台',
@@ -1447,7 +1463,15 @@ const en: Record<MessageKey, string> = {
   'nav.mainChat': 'Fatiao',
   'nav.activity': 'Activity',
   'nav.ideas': 'Ideas',
-  'nav.sessions': 'Chats',
+  'nav.sessions': 'History sessions',
+  'nav.projectDefault': 'Default',
+  'nav.projectEdit': 'Edit folder name',
+  'nav.projectRemove': 'Remove project',
+  'nav.projectRenameTitle': 'Edit project folder name',
+  'nav.projectRenamePlaceholder': 'Folder name',
+  'nav.projectRemoveConfirm': 'Remove this project grouping? The local folder and session history will be kept.',
+  'nav.projectRunning': 'A session in this project is running or queued. Stop it before changing the project.',
+  'nav.projectOperationFailed': 'Project operation failed',
   'rail.bots': 'Bots',
   'rail.newBot': 'New bot',
   'rail.workbench': 'Workbench',
