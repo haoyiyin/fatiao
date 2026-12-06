@@ -1,0 +1,232 @@
+/**
+ * OAuth host singleton — facade over registry, gateway, quotaService.
+ *
+ * House conventions from credentialStore.ts:
+ *  - Credential writes go through CredentialStore.modify() only.
+ *  - listOAuthProviderStatuses() is strictly secret-free (no access/refresh/idToken).
+ *  - buildWorkerOAuthBridge() contains ZERO real OAuth tokens.
+ */
+import type { FatiaoCredentialStore } from '../credentials/credentialStore'
+import { createCredentialStore } from '../credentials/credentialStore'
+import { startOAuthGateway } from './gateway'
+import { createOAuthQuotaService } from './quotaService'
+import { clearOAuthAdapters, ensureBuiltinOAuthAdaptersRegistered, getOAuthAdapter, listOAuthAdapters } from './registry'
+import type { FatiaoCredentialStore as FCS } from '../credentials/credentialStore'
+import type { OAuthForwardRequest, OAuthStoredCredential } from './types'
+import type { QuotaSnapshot } from './types'
+import type {
+  OAuthLoginContext,
+  OAuthProviderStatus,
+  WorkerOAuthBridge,
+  WorkerOAuthProviderConfig,
+} from './types'
+
+let _dataRoot: string | undefined
+let _credStore: FatiaoCredentialStore | undefined
+let _gateway: Awaited<ReturnType<typeof startOAuthGateway>> | null = null
+let _quotaService: ReturnType<typeof createOAuthQuotaService> | null = null
+let _sendEvent: ((payload: unknown) => void) | undefined
+let _pollingActive = false
+
+export function configureOAuthHost(
+  dataRoot: string,
+  opts?: { sendEvent?: (payload: unknown) => void; credentialStore?: FatiaoCredentialStore },
+): void {
+  _dataRoot = dataRoot
+  _sendEvent = opts?.sendEvent
+  _credStore = opts?.credentialStore ?? createCredentialStore(dataRoot)
+  ensureBuiltinOAuthAdaptersRegistered()
+}
+
+export async function initOAuthHost(): Promise<void> {
+  if (!_dataRoot || !_credStore) throw new Error('configureOAuthHost not called')
+  const gateway = await startOAuthGateway({
+    dataRoot: _dataRoot!,
+    credentialStore: _credStore!,
+    onPassiveQuota: (snap) => {
+      _quotaService?.recordPassiveSnapshot(snap)
+      _sendEvent?.({ type: 'oauth_quota_updated', snapshot: snap })
+    },
+  })
+  _gateway = gateway
+  _quotaService = createOAuthQuotaService({
+    dataRoot: _dataRoot!,
+    getCredential: async (providerId) => {
+      const c = await _credStore!.read(providerId)
+      return c && c.type === 'oauth' ? (c as import('@earendil-works/pi-ai').Credential) : undefined
+    },
+    onSnapshotUpdated: (snap) => {
+      _sendEvent?.({ type: 'oauth_quota_updated', snapshot: snap })
+    },
+    onPassiveQuota: (snap) => {
+      _sendEvent?.({ type: 'oauth_quota_updated', snapshot: snap })
+    },
+  })
+}
+
+export function ensureOAuthGateway(): Awaited<ReturnType<typeof startOAuthGateway>> | null {
+  return _gateway
+}
+
+export function getOAuthGatewayInfo(): { baseUrl: string; bearer: string } | null {
+  if (!_gateway) return null
+  return { baseUrl: _gateway.baseUrl, bearer: _gateway.bearer }
+}
+
+export async function listOAuthProviderStatuses(): Promise<readonly OAuthProviderStatus[]> {
+  const adapters = listOAuthAdapters()
+  const result: OAuthProviderStatus[] = []
+  for (const adapter of adapters) {
+    let signedIn = false
+    let status: OAuthProviderStatus['status'] = 'signed_out'
+    let accountLabel: string | undefined
+    let plan: string | undefined
+    let error: string | undefined
+    try {
+      const cred = await _credStore?.read(adapter.id)
+      if (cred && cred.type === 'oauth') {
+        const oauthCred = cred as OAuthStoredCredential
+        const st = await adapter.status?.({ dataRoot: _dataRoot! }, oauthCred)
+        if (st) {
+          signedIn = st.signedIn
+          status = st.status
+          accountLabel = st.accountLabel
+          plan = st.plan
+          error = st.error
+        } else {
+          signedIn = true
+          status = 'connected'
+        }
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message.slice(0, 200) : 'unknown'
+    }
+    result.push({
+      providerId: adapter.id,
+      displayName: adapter.displayName,
+      authKinds: adapter.authKinds,
+      quotaSupport: adapter.quotaSupport,
+      usageUrl: adapter.usageUrl,
+      signedIn,
+      status,
+      accountLabel,
+      plan,
+      error,
+    })
+  }
+  return result
+}
+
+export async function loginOAuthProvider(providerId: string, loginCtx: OAuthLoginContext): Promise<void> {
+  const adapter = getOAuthAdapter(providerId)
+  if (!adapter) throw new Error(`Unknown provider: ${providerId}`)
+  await adapter.login(loginCtx)
+  void _quotaService?.refreshProvider(providerId, { force: true }).catch(() => {})
+  _sendEvent?.({ type: 'oauth_providers_changed' })
+}
+
+export async function logoutOAuthProvider(providerId: string): Promise<void> {
+  const adapter = getOAuthAdapter(providerId)
+  if (adapter?.logout) {
+    try {
+      await adapter.logout({ dataRoot: _dataRoot!, signal: undefined })
+    } catch {
+      // ignore
+    }
+  }
+  if (_credStore) {
+    await _credStore.delete(providerId)
+  }
+  _quotaService?.clearProvider(providerId)
+  _sendEvent?.({ type: 'oauth_providers_changed' })
+}
+
+export function getOAuthQuotas(opts?: { subscribe?: boolean }): Record<string, QuotaSnapshot> {
+  if (!_quotaService) return {}
+  const result: Record<string, QuotaSnapshot> = {}
+  for (const [providerId, snap] of _quotaService.snapshots) {
+    result[providerId] = snap
+  }
+  return result
+}
+
+export function refreshOAuthQuota(opts?: { providerId?: string; force?: boolean }): Promise<void> {
+  if (!opts?.providerId) {
+    const promises: Promise<void>[] = []
+    for (const adapter of listOAuthAdapters()) {
+      promises.push(_quotaService?.refreshProvider(adapter.id, { force: opts?.force }) ?? Promise.resolve())
+    }
+    return Promise.all(promises).then(() => {})
+  }
+  return _quotaService?.refreshProvider(opts.providerId, { force: opts.force }) ?? Promise.resolve()
+}
+
+export function setOAuthQuotaPolling(active: boolean): void {
+  _quotaService?.setPollingActive(active)
+  _pollingActive = active
+}
+
+export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | undefined> {
+  if (!_gateway || !_credStore) return undefined
+  const providers: WorkerOAuthProviderConfig[] = []
+  for (const adapter of listOAuthAdapters()) {
+    const cred = await _credStore.read(adapter.id)
+    if (!cred || cred.type !== 'oauth') continue
+    const oauthCred = cred as OAuthStoredCredential
+    let models: import('./types').OAuthModelDef[] = []
+    try {
+      models = await adapter.listModels?.({ dataRoot: _dataRoot! }, oauthCred) ?? []
+    } catch {
+      // fail-soft: skip this provider if listModels fails
+      continue
+    }
+    if (models.length === 0) continue
+    providers.push({
+      id: adapter.id,
+      displayName: adapter.displayName,
+      api: adapter.defaultApi,
+      models,
+    })
+  }
+  if (providers.length === 0) return undefined
+  return {
+    gatewayBaseUrl: _gateway.baseUrl,
+    gatewayBearer: _gateway.bearer,
+    providers,
+  }
+}
+
+export async function registerOAuthProvidersInRuntime(runtime: { registerProvider: (id: string, cfg: any) => void; setRuntimeApiKey: (id: string, key: string) => Promise<void> }, bridge: WorkerOAuthBridge): Promise<void> {
+  for (const p of bridge.providers) {
+    const cfg = {
+      baseUrl: `${bridge.gatewayBaseUrl.replace(/\/+$/, '')}/${encodeURIComponent(p.id)}`,
+      apiKey: bridge.gatewayBearer,
+      api: p.api,
+      models: p.models,
+    }
+    runtime.registerProvider(p.id, cfg)
+    await runtime.setRuntimeApiKey(p.id, bridge.gatewayBearer)
+  }
+}
+
+export function getOAuthDataRoot(): string | undefined {
+  return _dataRoot
+}
+
+export function getOAuthCredentialStore(): FatiaoCredentialStore | undefined {
+  return _credStore
+}
+
+export function disposeOAuthHost(): void {
+  if (_gateway) {
+    void _gateway.close().catch(() => {})
+    _gateway = null
+  }
+  _quotaService?.dispose()
+  _quotaService = null
+  _pollingActive = false
+  clearOAuthAdapters()
+  _dataRoot = undefined
+  _credStore = undefined
+  _sendEvent = undefined
+}

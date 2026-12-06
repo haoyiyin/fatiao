@@ -7,6 +7,7 @@ import * as readline from 'readline'
 import { app } from 'electron'
 import { resolveLlmConfig } from '../llmConfig'
 import { ensureCustomProvidersRegistered, getCredentialStore, getModelAuthRuntime } from '../modelAuth'
+import { buildWorkerOAuthBridge } from '../oauth/index'
 import { workerCredentialFor } from '../credentials/workerCredential'
 import { azureRequestEnv, azureRuntimeSettings } from '../modelCatalog/azureEndpoint'
 import { fatiaoAccountGatewayEnv } from '../../fatiaoai/accountHost'
@@ -1203,6 +1204,15 @@ function runOnEntry(
       ...(() => {
         const credential = workerCredentialFor(llm.provider, (id) => getCredentialStore(dr).resolveApiKey(id))
         return credential ? { credential } : {}
+      })(),
+      ...(async () => {
+        // OAuth bridge for signed-in providers (main→worker pass-through)
+        try {
+          const oauthBridge = await buildWorkerOAuthBridge().catch(() => undefined)
+          return oauthBridge ? { oauthBridge } : {}
+        } catch {
+          return {}
+        }
       })(),
       agentMemory: capabilityEnabled(dr, 'memory'),
       agentSelfImprove: capabilityEnabled(dr, 'selfImprove'),

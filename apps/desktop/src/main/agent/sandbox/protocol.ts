@@ -1,4 +1,5 @@
 import type { AgentEvent } from '../types'
+import type { WorkerOAuthBridge } from '../oauth/types'
 
 export type HostToWorker =
   | {
@@ -49,6 +50,8 @@ export type HostToWorker =
        * Always guarded: a `plugin_*` or mismatched providerId is dropped host-side.
        */
       credential?: { providerId: string; type: 'api_key'; key: string }
+      /** OAuth bridge for signed-in providers (main→worker pass-through). */
+      oauthBridge?: WorkerOAuthBridge
       agentMemory: boolean
       agentSelfImprove: boolean
       /**

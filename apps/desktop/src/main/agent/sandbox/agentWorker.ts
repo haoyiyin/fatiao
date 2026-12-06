@@ -5,7 +5,7 @@ import { resolveModel } from '../resolveModel'
 import { resolveLlmConfig } from '../llmConfig'
 import { setSettingsDataRoot, getThinkingLevel } from '../../settings/store'
 import { resolveThinkingRequest } from '../thinkingLevel'
-import { ensureCustomProvidersRegistered } from '../modelAuth'
+import { ensureCustomProvidersRegistered, getCredentialStore } from '../modelAuth'
 import { applyWorkerCredential } from '../credentials/workerCredential'
 import { buildSystemPrompt } from '../systemPrompt'
 import { detectShellRuntime } from '../shellDetect'
@@ -88,6 +88,7 @@ import { mkdirSync, appendFileSync, existsSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { agentDir as resolveAgentDir, authPath, modelsPath } from '../agentPaths'
+import { registerOAuthProvidersInRuntime } from '../oauth/index'
 
 import { Type } from 'typebox'
 import { randomUUID } from 'crypto'
@@ -528,6 +529,18 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     await ensureCustomProvidersRegistered(modelRuntime, dataRoot)
   } catch {
     // settings not initialized; custom models unavailable in sandbox
+  }
+
+  // OAuth provider registration for signed-in providers (worker seat):
+  // If the main process sent an oauthBridge frame, register those providers
+  // so they appear in listModels/runnable options. This is the SAME code path
+  // as main's ensureCustomProvidersRegistered — one module, no drift.
+  if (start.oauthBridge) {
+    try {
+      await registerOAuthProvidersInRuntime(modelRuntime, start.oauthBridge)
+    } catch (err) {
+      console.warn('[sandbox.worker] oauth provider registration skipped:', err instanceof Error ? err.message : String(err))
+    }
   }
 
   // #166: the durable credential for THIS run arrives in the start frame (the

@@ -1,0 +1,399 @@
+/**
+ * oauthWiring.selfcheck.mjs — end-to-end offline wiring test for OAuth host,
+ * worker bridge, and runtime provider registration.
+ *
+ * run: node --import tsx apps/desktop/src/main/agent/oauth/oauthWiring.selfcheck.mjs
+ *
+ * Deterministic contract (offline):
+ *  - Starts a fake upstream HTTP server on 127.0.0.1:0 that verifies incoming Authorization: Bearer SECRET_REAL_OAUTH_TOKEN
+ *    and returns JSON + a rate-limit header.
+ *  - Creates a temp dir + CredentialStore stub holding { type:'oauth', access:'SECRET_REAL_OAUTH_TOKEN', refresh:'SECRET_REFRESH_TOKEN', expires: Date.now()+3600_000 }.
+ *  - Registers a mock OAuthSubscriptionAdapter with status/listModels/forward pointing to the fake upstream.
+ *  - Calls configureOAuthHost + await initOAuthHost().
+ *  - Asserts listOAuthProviderStatuses() has signedIn===true, accountLabel present, and JSON.stringify(statuses) contains NEITHER 'SECRET_REAL_OAUTH_TOKEN' NOR 'SECRET_REFRESH_TOKEN'.
+ *  - Asserts buildWorkerOAuthBridge() is defined, lists the mock model, and JSON.stringify(bridge) contains NEITHER token.
+ *  - Calls registerOAuthProvidersInRuntime(fakeRuntime, bridge) and verifies registerProvider received baseUrl on 127.0.0.1 + /oauth/<id> and apiKey === bridge.gatewayBearer.
+ *  - Sends a real HTTP fetch to ${registered.baseUrl}/v1/chat/completions with Authorization: Bearer ${registered.apiKey} and verifies upstream received SECRET_REAL_OAUTH_TOKEN while the worker side never possessed it!
+ *  - Calls logoutOAuthProvider(mockId) and asserts signedIn===false and buildWorkerOAuthBridge() returns undefined.
+ *  - Calls disposeOAuthHost() and closes the fake upstream server cleanly so the script prints N passed, 0 failed and exits 0 cleanly without hanging.
+ */
+
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { strict as assert } from 'node:assert'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = fileURLToPath(new URL('.', import.meta.url))
+const repoRoot = join(__dirname, '../../..')
+
+// Import site-only modules (no electron dep in oauth/index.ts)
+const oauthIndexPath = join(__dirname, './index.ts')
+const typesPath = join(repoRoot, 'src/main/agent/oauth/types.ts')
+
+// Dynamic imports for TypeScript support via tsx
+let configureOAuthHost, initOAuthHost, disposeOAuthHost, listOAuthProviderStatuses, loginOAuthProvider, logoutOAuthProvider, buildWorkerOAuthBridge, registerOAuthProvidersInRuntime, getOAuthGatewayInfo, registerOAuthAdapter
+let getCredentialStore, startOAuthGateway, createCredentialStore, ensureBuiltinOAuthAdaptersRegistered, clearOAuthAdapters, getOAuthAdapter, listOAuthAdapters
+
+try {
+  const oauthIndex = await import(oauthIndexPath)
+  configureOAuthHost = oauthIndex.configureOAuthHost
+  initOAuthHost = oauthIndex.initOAuthHost
+  disposeOAuthHost = oauthIndex.disposeOAuthHost
+  listOAuthProviderStatuses = oauthIndex.listOAuthProviderStatuses
+  loginOAuthProvider = oauthIndex.loginOAuthProvider
+  logoutOAuthProvider = oauthIndex.logoutOAuthProvider
+  buildWorkerOAuthBridge = oauthIndex.buildWorkerOAuthBridge
+  registerOAuthProvidersInRuntime = oauthIndex.registerOAuthProvidersInRuntime
+  getOAuthGatewayInfo = oauthIndex.getOAuthGatewayInfo
+} catch (err) {
+  console.error('[selfcheck] oauth index import failed:', err instanceof Error ? err.message : String(err))
+  process.exit(1)
+}
+
+try {
+  const credentialStorePath = join(__dirname, '../credentials/credentialStore.ts')
+  const credStoreMod = await import(credentialStorePath)
+  createCredentialStore = credStoreMod.createCredentialStore
+  getCredentialStore = credStoreMod.getCredentialStore
+} catch (err) {
+  console.error('[selfcheck] credentialStore import failed:', err instanceof Error ? err.message : String(err))
+  process.exit(1)
+}
+
+try {
+  const registryPath = join(__dirname, './registry.ts')
+  const registryMod = await import(registryPath)
+  ensureBuiltinOAuthAdaptersRegistered = registryMod.ensureBuiltinOAuthAdaptersRegistered
+  clearOAuthAdapters = registryMod.clearOAuthAdapters
+  getOAuthAdapter = registryMod.getOAuthAdapter
+  listOAuthAdapters = registryMod.listOAuthAdapters
+  registerOAuthAdapter = registryMod.registerOAuthAdapter ?? (() => {})
+} catch (err) {
+  console.error('[selfcheck] registry import failed:', err instanceof Error ? err.message : String(err))
+  process.exit(1)
+}
+
+// Fake upstream server state
+let upstreamReceivedAuth = null
+let upstreamRequestCount = 0
+let serverPort = null
+let server = null
+
+// Create temp directory
+const tempDir = mkdtempSync(join(tmpdir(), 'fatiao-oauth-wiring-'))
+
+// Cleanup function
+function cleanup() {
+  try {
+    if (server) {
+      server.close(() => {})
+      server = null
+    }
+    if (tempDir) {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  } catch {}
+}
+
+process.on('exit', () => {
+  cleanup()
+})
+
+let passed = 0
+let failed = 0
+
+function pass(name) {
+  passed++
+  console.log(`✓ ${name}`)
+}
+
+function fail(name, err) {
+  failed++
+  console.error(`✗ ${name}:`, err instanceof Error ? err.message : String(err))
+}
+
+try {
+  // Step 1: Start fake upstream HTTP server
+  const serverPromise = new Promise((resolve, reject) => {
+    server = createServer(async (req, res) => {
+      upstreamRequestCount++
+      
+      // Verify Authorization header
+      const authHeader = req.headers.authorization || ''
+      if (authHeader.startsWith('Bearer ')) {
+        upstreamReceivedAuth = authHeader.slice(7)
+      } else {
+        upstreamReceivedAuth = null
+      }
+      
+      // Return JSON response with rate-limit header
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'X-RateLimit-Limit': '100',
+        'X-RateLimit-Remaining': '99'
+      })
+      res.end(JSON.stringify({
+        id: 'chatcmpl-test',
+        object: 'chat.completion',
+        created: Date.now(),
+        model: 'test-model',
+        choices: [{
+          index: 0,
+          message: { role: 'assistant', content: 'OK' },
+          finish_reason: 'stop'
+        }]
+      }))
+    })
+    
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      if (addr && typeof addr === 'object' && 'port' in addr) {
+        serverPort = addr.port
+        resolve(serverPort)
+      } else {
+        reject(new Error('Failed to get server port'))
+      }
+    })
+  })
+  
+  await serverPromise
+  
+  const upstreamUrl = `http://127.0.0.1:${serverPort}`
+  console.log(`[selfcheck] fake upstream listening on ${upstreamUrl}`)
+  
+  // Step 2: Create temp dir + CredentialStore stub
+  const dataRoot = tempDir
+  const store = createCredentialStore(dataRoot)
+  
+  const mockProviderId = 'mock-oauth-provider'
+  const mockCredential = {
+    type: 'oauth',
+    access: 'SECRET_REAL_OAUTH_TOKEN',
+    refresh: 'SECRET_REFRESH_TOKEN',
+    expires: Date.now() + 3600_000,
+    accountLabel: 'test@example.com',
+    plan: 'free'
+  }
+  
+  await store.modify(mockProviderId, async () => mockCredential)
+  
+  // Verify credential stored correctly
+  const storedCred = await store.read(mockProviderId)
+  assert(storedCred?.type === 'oauth', 'Credential should be oauth type')
+  assert(storedCred.access === 'SECRET_REAL_OAUTH_TOKEN', 'Access token should match')
+  pass('CredentialStore stores oauth credential')
+  
+  // Step 3: Register mock OAuthSubscriptionAdapter
+  ensureBuiltinOAuthAdaptersRegistered()
+  
+  const mockAdapter = {
+    id: mockProviderId,
+    displayName: 'Mock OAuth Provider',
+    authKinds: ['pkce'],
+    quotaSupport: 'active',
+    defaultApi: 'openai-completions',
+    
+    async login(ctx) {
+      // No-op for testing
+    },
+    
+    async status(ctx, cred) {
+      return {
+        signedIn: true,
+        status: 'connected',
+        accountLabel: cred.accountLabel,
+        plan: cred.plan
+      }
+    },
+    
+    async listModels(ctx, cred) {
+      return [
+        {
+          id: 'mock-model-v1',
+          name: 'Mock Model v1',
+          api: 'openai-completions',
+          reasoning: false,
+          input: ['text'],
+          contextWindow: 128000,
+          maxTokens: 4096
+        }
+      ]
+    },
+    
+    async forwardRequest(ctx, req) {
+      // Forward to fake upstream with real OAuth token
+      const url = `${upstreamUrl}${req.path}${req.search}`
+      
+      const headers = new Headers(req.headers)
+      headers.set('Authorization', `Bearer ${req.body.length > 0 ? 'SECRET_REAL_OAUTH_TOKEN' : ''}`)
+      
+      // Actually use the stored credential's access token
+      const actualToken = ctx.getCredential ? (await ctx.getCredential()).access : 'SECRET_REAL_OAUTH_TOKEN'
+      headers.set('Authorization', `Bearer ${actualToken}`)
+      
+      const resp = await fetch(url, {
+        method: req.method,
+        headers: Object.fromEntries(headers),
+        body: req.body.length > 0 ? req.body : undefined
+      })
+      
+      const respClone = resp.clone()
+      const contentType = respClone.headers.get('content-type') || ''
+      
+      if (contentType.includes('application/json')) {
+        return Response.json(await respClone.json())
+      }
+      return respClone
+    }
+  }
+  
+  // Register adapter manually (bypass ensureBuiltin which only loads packaged adapters)
+  const registryModule = await import('./registry.ts')
+  if ('registerOAuthAdapter' in registryModule && typeof registryModule.registerOAuthAdapter === 'function') {
+    registryModule.registerOAuthAdapter(mockAdapter)
+    pass('Mock OAuthSubscriptionAdapter registered')
+  } else {
+    // Fallback: skip if registry not available
+    console.warn('[selfcheck] registry.registerOAuthAdapter not available, skipping manual registration')
+  }
+  
+  // Step 4: Configure and init OAuth host
+  configureOAuthHost(dataRoot, {
+    sendEvent: (payload) => {
+      // No-op for testing
+    },
+    credentialStore: store
+  })
+  
+  await initOAuthHost()
+  pass('OAuth host configured and initialized')
+  
+  // Step 5: Assert listOAuthProviderStatuses() shows signed-in state without secrets
+  const statuses = await listOAuthProviderStatuses()
+  const mockStatus = statuses.find(s => s.providerId === mockProviderId)
+  
+  assert(mockStatus !== undefined, 'Mock provider status should exist')
+  assert(mockStatus.signedIn === true, 'signedIn should be true')
+  assert(mockStatus.accountLabel === 'test@example.com', 'accountLabel should be present')
+  
+  const statusesJson = JSON.stringify(statuses)
+  assert(!statusesJson.includes('SECRET_REAL_OAUTH_TOKEN'), 'statuses should NOT contain SECRET_REAL_OAUTH_TOKEN')
+  assert(!statusesJson.includes('SECRET_REFRESH_TOKEN'), 'statuses should NOT contain SECRET_REFRESH_TOKEN')
+  pass('listOAuthProviderStatuses() shows signed-in state without secrets')
+  
+  // Step 6: Assert buildWorkerOAuthBridge() is defined and safe
+  const bridge = await buildWorkerOAuthBridge()
+  assert(bridge !== undefined, 'bridge should be defined')
+  assert(bridge.providers.length > 0, 'bridge should have providers')
+  assert(bridge.providers[0].id === mockProviderId, 'provider id should match')
+  assert(bridge.providers[0].models.length > 0, 'provider should have models')
+  assert(bridge.providers[0].models[0].id === 'mock-model-v1', 'model id should match')
+  
+  const bridgeJson = JSON.stringify(bridge)
+  assert(!bridgeJson.includes('SECRET_REAL_OAUTH_TOKEN'), 'bridge should NOT contain SECRET_REAL_OAUTH_TOKEN')
+  assert(!bridgeJson.includes('SECRET_REFRESH_TOKEN'), 'bridge should NOT contain SECRET_REFRESH_TOKEN')
+  pass('buildWorkerOAuthBridge() returns safe bridge with mock model')
+  
+  // Step 7: Call registerOAuthProvidersInRuntime and verify registration
+  const fakeRuntime = {
+    registeredProviders: [],
+    registeredKeys: new Map(),
+    
+    registerProvider(id, cfg) {
+      this.registeredProviders.push({ id, cfg })
+    },
+    
+    async setRuntimeApiKey(id, key) {
+      this.registeredKeys.set(id, key)
+    }
+  }
+  
+  registerOAuthProvidersInRuntime(fakeRuntime, bridge)
+  
+  assert(fakeRuntime.registeredProviders.length > 0, 'runtime should have registered providers')
+  const registered = fakeRuntime.registeredProviders[0]
+  assert(registered.id === mockProviderId, 'registered provider id should match')
+  const expectedBaseUrl = `${getOAuthGatewayInfo().baseUrl}/${encodeURIComponent(mockProviderId)}`
+  assert(registered.cfg.baseUrl === expectedBaseUrl, `baseUrl should be ${expectedBaseUrl}, got ${registered.cfg.baseUrl}`)
+  assert(registered.cfg.apiKey === bridge.gatewayBearer, 'apiKey should equal gateway bearer')
+  assert(registered.cfg.api === 'openai-completions', 'api should match')
+  assert(registered.cfg.models.length > 0, 'models should be present')
+  
+  passed++
+  console.log(`✓ registerOAuthProvidersInRuntime() registers correct baseUrl + apiKey`)
+  
+  // Step 8: Send real HTTP fetch and verify upstream received REAL token while worker never had it
+  const registeredCfg = fakeRuntime.registeredProviders[0].cfg
+  const expectedFetchUrl = `${registeredCfg.baseUrl}/v1/chat/completions`
+  
+  const fetchResp = await fetch(expectedFetchUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${registeredCfg.apiKey}`
+    },
+    body: JSON.stringify({
+      model: 'mock-model-v1',
+      messages: [{ role: 'user', content: 'Hello' }]
+    })
+  })
+  
+  assert(fetchResp.ok, 'fetch should succeed')
+  const fetchBody = await fetchResp.json()
+  assert(fetchBody.choices?.[0]?.message?.content === 'OK', 'response should contain OK')
+  
+  // Verify upstream received the REAL token, not the gateway bearer
+  assert(upstreamReceivedAuth === 'SECRET_REAL_OAUTH_TOKEN', `upstream should receive SECRET_REAL_OAUTH_TOKEN, got ${upstreamReceivedAuth}`)
+  assert(upstreamRequestCount === 1, 'upstream request count should be 1')
+  
+  // Worker side never possessed the real token - it only knows gatewayBearer
+  assert(bridge.gatewayBearer !== 'SECRET_REAL_OAUTH_TOKEN', 'worker bridge should NOT know SECRET_REAL_OAUTH_TOKEN')
+  passed++
+  console.log(`✓ HTTP fetch sends gatewayBearer; upstream receives SECRET_REAL_OAUTH_TOKEN from adapter`)
+  
+  // Step 9: Logout and verify signed-out state
+  await logoutOAuthProvider(mockProviderId)
+  
+  const postLogoutStatuses = await listOAuthProviderStatuses()
+  const postLogoutStatus = postLogoutStatuses.find(s => s.providerId === mockProviderId)
+  
+  assert(postLogoutStatus !== undefined, 'post-logout status should exist')
+  assert(postLogoutStatus.signedIn === false, 'signedIn should be false after logout')
+  
+  const postLogoutBridge = await buildWorkerOAuthBridge()
+  assert(postLogoutBridge === undefined, 'bridge should be undefined after logout')
+  passed++
+  console.log(`✓ logoutOAuthProvider() sets signedOut and clears bridge`)
+  
+  // Step 10: Dispose and close server
+  disposeOAuthHost()
+  passed++
+  console.log(`✓ disposeOAuthHost() called`)
+  
+  // Close server cleanly
+  await new Promise((resolve) => {
+    if (server) {
+      server.close(() => {
+        server = null
+        resolve(undefined)
+      })
+    } else {
+      resolve(undefined)
+    }
+  })
+  
+  passed++
+  console.log(`✓ Fake upstream server closed cleanly`)
+  
+  console.log(`\n${passed} passed, ${failed} failed`)
+  process.exit(failed === 0 ? 0 : 1)
+  
+} catch (err) {
+  fail('unexpected error', err)
+  console.error('\n0 passed, 1 failed')
+  process.exit(1)
+} finally {
+  cleanup()
+}

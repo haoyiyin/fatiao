@@ -29,6 +29,7 @@ import {
 } from './modelCatalog/index'
 import { declaredDefaultModel } from '../pluginHost/capabilityRegistry'
 import { setAuthInteractionWindow, registerAuthPromptAnswerIpc } from './modelAuthInteraction'
+import { registerOAuthIpc } from './oauth/ipc'
 import {
   THINKING_LEVELS,
   getMainSettings,
@@ -134,6 +135,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   // `modelAuth:answer` channel for the prompts they raise.
   setAuthInteractionWindow(getMainWindow)
   registerAuthPromptAnswerIpc()
+  registerOAuthIpc(getMainWindow)
 
   // ── status ──
   ipcMain.handle('modelAuth:status', async (): Promise<Result<ModelAuthStatus>> => {

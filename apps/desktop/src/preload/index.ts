@@ -192,6 +192,18 @@ const api = {
   modelAuthStatus: (): Promise<unknown> => ipcRenderer.invoke('modelAuth:status'),
   modelAuthListProviders: (query?: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:listProviders', { query }),
+  modelAuthListOAuthProviders: (): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:listOAuthProviders'),
+  modelAuthOAuthLogin: (providerId: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:oauthLogin', { providerId }),
+  modelAuthOAuthCancel: (providerId: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:oauthCancel', { providerId }),
+  modelAuthOAuthLogout: (providerId: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:oauthLogout', { providerId }),
+  modelAuthOAuthQuotas: (subscribe?: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:oauthQuotas', { subscribe }),
+  modelAuthOAuthRefreshQuota: (providerId?: string, force?: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:oauthRefreshQuota', { providerId, force }),
   modelAuthListModels: (
     providerId?: string,
     keep?: { providerId: string; modelId: string },

@@ -102,6 +102,8 @@ import { browserViewHost } from './browser/browserViewHost'
 import { setRunActivityObserver } from './agent/runRegistry'
 import { applyDarwinPathAugmentation } from './agent/pathAugment'
 import { applyOfficeCliEnv } from './artifact/officeCli'
+import { configureOAuthHost, initOAuthHost, disposeOAuthHost } from './agent/oauth/index'
+import { getCredentialStore } from './agent/modelAuth'
 
 // BEGIN dataroot-helper
 /**
@@ -934,6 +936,17 @@ function bootstrap(): void {
     // never blocks the window: signed-out is the normal first launch.
     configureFatiaoAccountHost(dataRoot)
     void initFatiaoAccountHost()
+    // OAuth host: configure gateway + credential store, then init in background.
+    // Signed-out is the normal first launch; init never blocks the window.
+    configureOAuthHost(dataRoot, {
+      sendEvent: (payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('modelAuth:event', payload)
+        }
+      },
+      credentialStore: getCredentialStore(dataRoot),
+    })
+    void initOAuthHost().catch((err) => console.warn('[oauth] host init failed:', err))
     // MCP: create the host for THIS data root and start reading <dataRoot>/agent/
     // mcp.json + connecting the enabled servers in the BACKGROUND. Returns
     // immediately (window creation is far below and does not await it); a
@@ -1225,6 +1238,8 @@ app.on('before-quit', () => {
   // no signals to anything it did not start) and forgets the singleton. Bounded
   // inside the runtime, and fire-and-forget here like the other quit cleanups.
   void shutdownMcpRuntime().catch((err) => console.error('[before-quit] MCP shutdown failed:', err))
+  // OAuth gateway cleanup: close the gateway listener and dispose quota service.
+  disposeOAuthHost()
 })
 
 // Removed the old headless-keep-alive branch: close-to-tray hides the window

@@ -46,6 +46,7 @@ import {
 } from './modelCatalog/azureEndpoint'
 import { fatiaoAccountProviderBaseUrl, ensureFatiaoAccountGateway } from '../fatiaoai/accountHost'
 import { FATIAO_ACCOUNT_CREDENTIAL_ID } from '../fatiaoai/account'
+import { buildWorkerOAuthBridge, getOAuthGatewayInfo, registerOAuthProvidersInRuntime } from './oauth/index'
 
 // ─── custom model helpers ────────────────────────────────────────────────────
 
@@ -502,6 +503,18 @@ export async function ensureCustomProvidersRegistered(
           /* none stored */
         }
       }
+    }
+  }
+
+  // OAuth provider registration for signed-in providers (main process only):
+  // When an OAuth gateway exists, build the worker bridge and register those
+  // providers in the runtime so they appear in listModels/runnable options.
+  if (getOAuthGatewayInfo()) {
+    try {
+      const oauthBridge = await buildWorkerOAuthBridge()
+      if (oauthBridge) await registerOAuthProvidersInRuntime(rt, oauthBridge)
+    } catch (err) {
+      console.warn('[modelAuth] oauth provider registration skipped:', err instanceof Error ? err.message : String(err))
     }
   }
 }

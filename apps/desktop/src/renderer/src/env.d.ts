@@ -448,6 +448,12 @@ interface Window {
     // Model Auth
     modelAuthStatus: () => Promise<unknown>
     modelAuthListProviders: (query?: string) => Promise<unknown>
+    modelAuthListOAuthProviders: () => Promise<unknown>
+    modelAuthOAuthLogin: (providerId: string) => Promise<unknown>
+    modelAuthOAuthCancel: (providerId: string) => Promise<unknown>
+    modelAuthOAuthLogout: (providerId: string) => Promise<unknown>
+    modelAuthOAuthQuotas: (subscribe?: boolean) => Promise<unknown>
+    modelAuthOAuthRefreshQuota: (providerId?: string, force?: boolean) => Promise<unknown>
     modelAuthListModels: (
       providerId?: string,
       keep?: { providerId: string; modelId: string },

@@ -1,0 +1,166 @@
+/**
+ * OAuth IPC handlers — modelAuthIpc.ts registers these channels.
+ *
+ * Six zod-validated handlers: listProviders, login, cancel, logout, quotas, refreshQuota.
+ * All return `{ ok: true, value }` or `{ ok: false, message }`.
+ */
+import { ipcMain, type BrowserWindow } from 'electron'
+import { z } from 'zod'
+import type { QuotaSnapshot, OAuthProviderStatus } from './types'
+import {
+  listOAuthProviderStatuses,
+  loginOAuthProvider,
+  logoutOAuthProvider,
+  getOAuthQuotas,
+  refreshOAuthQuota,
+  setOAuthQuotaPolling,
+  getOAuthDataRoot,
+  getOAuthCredentialStore,
+} from './index'
+import { invalidateModelAuthRuntime } from '../modelAuth'
+import { createAuthInteraction, providerOAuthLogin as hostProviderOAuthLogin } from '../modelAuthInteraction'
+
+type Ok<T> = { ok: true; value: T }
+type Err = { ok: false; message: string }
+type Result<T> = Ok<T> | Err
+
+function success<T>(value: T): Ok<T> {
+  return { ok: true, value }
+}
+function failure(message: string): Err {
+  return { ok: false, message }
+}
+
+// ── per-provider login controller tracking ──
+const loginControllers = new Map<string, AbortController>()
+
+export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): void {
+  // ── modelAuth:listOAuthProviders ──
+  ipcMain.handle('modelAuth:listOAuthProviders', async (): Promise<Result<{ providers: OAuthProviderStatus[] }>> => {
+    try {
+      const providers = await listOAuthProviderStatuses()
+      return success({ providers: [...providers] })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── modelAuth:oauthLogin ──
+  ipcMain.handle('modelAuth:oauthLogin', async (_e, params: unknown): Promise<Result<{ providerId: string }>> => {
+    try {
+      const parsed = z.object({ providerId: z.string().min(1) }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const { providerId } = parsed.data
+
+      const existing = loginControllers.get(providerId)
+      if (existing) {
+        return failure(`Login already in progress for ${providerId}`)
+      }
+
+      const abortController = new AbortController()
+      loginControllers.set(providerId, abortController)
+
+      try {
+        const dataRoot = getOAuthDataRoot()
+        if (!dataRoot) return failure('OAuth data root not set')
+        const credStore = getOAuthCredentialStore()
+        if (!credStore) return failure('OAuth credential store not available')
+
+        const win = getMainWindow()
+        if (!win || win.isDestroyed()) return failure('Main window not available')
+
+        const interaction = createAuthInteraction(abortController.signal)
+        const loginCtx: import('./types').OAuthLoginContext = {
+          dataRoot,
+          signal: abortController.signal,
+          prompt: interaction.prompt as any,
+          notify: interaction.notify.bind(interaction),
+          openExternal: async (url: string) => {
+            const { shell } = await import('electron')
+            const { assertOpenExternalUrl } = await import('../modelAuth')
+            if (assertOpenExternalUrl(url)) {
+              void shell.openExternal(url)
+              return true
+            }
+            return false
+          },
+        }
+
+        await loginOAuthProvider(providerId, loginCtx)
+
+        loginControllers.delete(providerId)
+        return success({ providerId })
+      } catch (err) {
+        loginControllers.delete(providerId)
+        throw err
+      }
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── modelAuth:oauthCancel ──
+  ipcMain.handle('modelAuth:oauthCancel', async (_e, params: unknown): Promise<Result<{ cancelled: boolean }>> => {
+    try {
+      const parsed = z.object({ providerId: z.string().min(1) }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const { providerId } = parsed.data
+
+      const ctrl = loginControllers.get(providerId)
+      if (!ctrl) return success({ cancelled: false })
+      ctrl.abort()
+      loginControllers.delete(providerId)
+      return success({ cancelled: true })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── modelAuth:oauthLogout ──
+  ipcMain.handle('modelAuth:oauthLogout', async (_e, params: unknown): Promise<Result<{ providerId: string }>> => {
+    try {
+      const parsed = z.object({ providerId: z.string().min(1) }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const { providerId } = parsed.data
+
+      await logoutOAuthProvider(providerId)
+      invalidateModelAuthRuntime()
+      return success({ providerId })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── modelAuth:oauthQuotas ──
+  ipcMain.handle('modelAuth:oauthQuotas', async (_e, params: unknown): Promise<Result<{ quotas: Record<string, QuotaSnapshot> }>> => {
+    try {
+      const parsed = z.object({ subscribe: z.boolean().optional() }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const { subscribe } = parsed.data
+
+      if (typeof subscribe === 'boolean') {
+        setOAuthQuotaPolling(subscribe)
+      }
+
+      const quotas = getOAuthQuotas()
+      return success({ quotas })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── modelAuth:oauthRefreshQuota ──
+  ipcMain.handle('modelAuth:oauthRefreshQuota', async (_e, params: unknown): Promise<Result<{ quotas: Record<string, QuotaSnapshot> }>> => {
+    try {
+      const parsed = z.object({ providerId: z.string().optional(), force: z.boolean().optional() }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const { providerId, force } = parsed.data
+
+      await refreshOAuthQuota({ providerId, force })
+      const quotas = getOAuthQuotas()
+      return success({ quotas })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+}
