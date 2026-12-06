@@ -28,6 +28,7 @@ import { spawnSandboxedWorker, resolveWorkerScriptPath, type SandboxChild } from
 import { stdinSupportsDrain } from './sandboxStdin'
 import { applyLowIntegrityLabel, cancelHostToolCall, cancelHostToolCallsForRun, ensureLowIlLabels, ensureLowLabel, handleHostToolCall } from './hostRunner'
 import { resolveSessionCwd, resolveSessionAbsolutePath, resolveSessionSandboxRoots } from '../../session/store'
+import { DEFAULT_BOT_ID } from '../../bots/types'
 import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
@@ -106,6 +107,8 @@ export type RunSandboxedWorkerOpts = {
    * (the worker has no ui-events writer of its own).
    */
   hiddenUserTurn?: boolean
+  /** #286 — owner bot this run belongs to (drives memory/skills/model resolution). */
+  botId?: string
 }
 
 interface RunContext {
@@ -383,9 +386,9 @@ function waitForWarmupReady(
 // Pool identity: any per-run input that shapes the system prompt must be in
 // here, otherwise a pooled worker with a stale prompt would be reused. The
 // warmup path has no skillPaths → the global enabled set (host-level default).
-async function computeWorkerIdentity(
+export async function computeWorkerIdentity(
   dr: string,
-  opts: { kbs?: Array<{ id: string; name: string }>; skillPaths?: string[] },
+  opts: { kbs?: Array<{ id: string; name: string }>; skillPaths?: string[]; botId?: string },
 ): Promise<string> {
   let enabledSkillPaths: string[] = []
   if (opts.skillPaths !== undefined) {
@@ -394,7 +397,7 @@ async function computeWorkerIdentity(
   } else {
     try {
       const { resolveEnabledSkillPaths } = await import('../../skillsStore')
-      enabledSkillPaths = resolveEnabledSkillPaths(dr)
+      enabledSkillPaths = resolveEnabledSkillPaths(dr, opts.botId ?? DEFAULT_BOT_ID)
     } catch {
       // skills store unavailable — treat as no enabled skills
     }
@@ -416,6 +419,7 @@ async function computeWorkerIdentity(
     enabledSkillPaths: enabledSkillPaths.join('\n'),
     agentMemory,
     agentSelfImprove,
+    botId: opts.botId ?? DEFAULT_BOT_ID,
     agentTools: collectAgentSeatTools(dr).map((tool) => {
       const backendPath = join(pluginsRoot(dr), tool.slug, 'backend.js')
       let backendHash = ''
@@ -1227,6 +1231,8 @@ function runOnEntry(
       // Resolved per-run skill set: worker uses it verbatim (it is already
       // jailed to dataRoot here); absent → old payloads keep the global default.
       ...(skillPaths !== undefined ? { skillPaths } : {}),
+      // #286 — owner bot this run belongs to (drives memory/skills/model resolution).
+      ...(opts.botId ? { botId: opts.botId } : {}),
       // #183: only a hidden run adds the field — every other payload stays
       // byte-identical to the pre-#183 frame.
       ...(opts.hiddenUserTurn === true ? { hiddenUserTurn: true } : {}),
@@ -1393,7 +1399,7 @@ export async function runSandboxedWorker(
   const { sessionId, runId, signal, onEvent, dataRoot, modelOverride } = opts
 
   const dr = resolveDataRoot(dataRoot)
-  const llm = resolveLlmConfig({ dataRoot: dr, override: modelOverride })
+  const llm = resolveLlmConfig({ dataRoot: dr, override: modelOverride, botId: opts.botId })
 
   // 1. Worker script must exist — fail closed before any spawn.
   let workerPath: string
@@ -1435,8 +1441,8 @@ export async function runSandboxedWorker(
   // Worker identity — decides whether the pooled worker for this sessionId
   // can be reused (15a). Includes the resolved skill set so switching agent /
   // editing a skill dir forces a fresh worker (fresh prompt) instead of a stale
-  // resident prompt.
-  const identity = await computeWorkerIdentity(dr, { kbs: opts.kbs, skillPaths: skillResolution.paths })
+  // resident prompt. #286 — bot identity must be part of the identity hash.
+  const identity = await computeWorkerIdentity(dr, { kbs: opts.kbs, skillPaths: skillResolution.paths, botId: opts.botId })
 
   try {
     const rt = await getModelAuthRuntime()
@@ -1930,6 +1936,7 @@ export type WarmupPoolOpts = {
   dataRoot?: string
   modelOverride?: { providerId: string; modelId: string }
   kbs?: Array<{ id: string; name: string }>
+  botId?: string
 }
 
 /**
@@ -1942,8 +1949,8 @@ export type WarmupPoolOpts = {
 export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
   const { sessionId } = opts
   const dr = resolveDataRoot(opts.dataRoot)
-  const llm = resolveLlmConfig({ dataRoot: dr, override: opts.modelOverride })
-  const identity = await computeWorkerIdentity(dr, { kbs: opts.kbs })
+  const llm = resolveLlmConfig({ dataRoot: dr, override: opts.modelOverride, botId: opts.botId })
+  const identity = await computeWorkerIdentity(dr, { kbs: opts.kbs, botId: opts.botId })
 
   // Idempotent: an existing worker with a matching identity is already warm
   // enough (idle or in use by an active run — never clobber an active run).

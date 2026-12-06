@@ -117,6 +117,8 @@ export type PackAgentExtensionApi = {
   dataDir: string
   sessionId: string | null
   cwd: string
+  /** #286 — owner bot this run belongs to (drives memory/skills/model resolution). */
+  botId?: string
   require(id: string): Promise<any>
   hostCall(name: string, args: unknown): Promise<unknown>
   log(message: string, ...args: unknown[]): void

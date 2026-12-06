@@ -53,13 +53,17 @@ const RESIDENT_REAPER_INTERVAL_MS = 5 * 60_000
 // reorder is a real prompt change. undefined and [] fold to the same empty
 // value. Model/thinkingLevel changes are hot-swapped on the resident session
 // via setModel/setThinkingLevel diff-apply and deliberately do NOT belong here.
+// #286 — bot identity drives memory/skills/model resolution, so it must be
+// part of the fingerprint to prevent cross-bot identity reuse.
 export function computePromptInputsFingerprint(inputs: {
   skillPaths: readonly string[]
   kbs?: ReadonlyArray<{ id: string; name: string }>
+  botId?: string
 }): string {
   const skills = inputs.skillPaths.join('|')
   const kbs = (inputs.kbs ?? []).map((kb) => `${kb.id}:${kb.name}`).join('|')
-  return `${skills}\u0000${kbs}`
+  const botId = inputs.botId ?? ''
+  return `${skills}\u0000${kbs}\u0000${botId}`
 }
 
 // ── Phase 2 / Slice 2.1: resident forwarder ──

@@ -388,7 +388,7 @@ function startRuntimeImport(): Promise<PiModule> {
 // ─── run pi goal ──────────────────────────────────────────────────────────────
 
 async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEvent | void> {
-  const { goal, sessionId, runId, toolNames, toolParameters, toolDescriptions, provider, model: modelId } = start
+  const { goal, sessionId, runId, toolNames, toolParameters, toolDescriptions, provider, model: modelId, botId } = start
   // Agent-seat tools (plan §4): their api names stay in `toolNames` (allowed
   // set / active tools / builtin-row suppression) but they register from
   // start.agentTools and execute the worker-loaded pack backend locally, so
@@ -412,8 +412,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   activeRunId = runId
   workerResetTurn(sessionId, runId)
 
-  const llm = resolveLlmConfig()
   const dataRoot = resolveDataRoot()
+  const llm = resolveLlmConfig({ dataRoot, botId: start.botId })
 
   // P2 preload: reuse the eagerly-started pi import (kicked off at boot in main(),
   // overlapping host-side spawn overhead). The module is kept in memory; awaiting
@@ -460,7 +460,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // Per-run skill set (agent-bot port): the host validates + jails the paths
   // before sending; absent (older host) → the global enabled set.
   const { resolveEnabledSkillPaths } = await import('../../skillsStore')
-  const enabledSkillPaths = start.skillPaths ?? resolveEnabledSkillPaths(dataRoot)
+  const enabledSkillPaths = start.skillPaths ?? resolveEnabledSkillPaths(dataRoot, botId)
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
   const agentMemoryWanted = start.agentMemory === true
@@ -778,6 +778,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     agentDir,
     cwd: sessionCwd,
     sessionId,
+    botId,
     seat: 'worker',
     require: (id, slug) => workerPackRequire(slug)(id),
     hostCall: (name, args, slug) => makeWorkerHostCall(slug)(name, args),
@@ -818,7 +819,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // Slice 2A: single source of truth for the composed system prompt (mirrors
   // piSession). Declared after every input above is assigned; consumed by
   // systemPromptOverride and once by the bounded preview event.
-  const composeSystemPrompt = (): string => buildSystemPrompt(shellRuntime, start.kbs, dataRoot)
+  const composeSystemPrompt = (): string => buildSystemPrompt(shellRuntime, start.kbs, dataRoot, {}, start.botId)
 
   // ── pre-send context slimming (mirror of piSession; same host-owned module) ─
   // The sandbox seat needs it for the same reason the in-process seat does: a

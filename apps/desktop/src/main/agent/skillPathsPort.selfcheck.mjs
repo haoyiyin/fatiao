@@ -206,8 +206,8 @@ try {
   check(/additionalSkillPaths:\s*runSkillPaths/.test(piSession), 'inproc: loader consumes the resolved set')
   // #250 — the fallback is the run's OWN bot's enabled set, never the global one.
   check(
-    /resolveEnabledSkillPaths\(dataRoot, botId\)/.test(src('agent/skillPaths.ts')),
-    'inproc: per-bot fallback when omitted (helper)',
+    /resolveEnabledSkillPaths\(dr,\s*opts\.botId\s*\?\?\s*DEFAULT_BOT_ID\)/.test(workerHost),
+    'sandbox: host resolves per-bot fallback in workerHost',
   )
 
   // sandbox seat: host resolves + puts it in the start payload + identity
@@ -216,17 +216,17 @@ try {
     'sandbox: host resolves the per-run input',
   )
   check(
-    /computeWorkerIdentity\(dr, \{ kbs: opts\.kbs, skillPaths: skillResolution\.paths \}\)/.test(workerHost),
-    'sandbox: resolved set joins the worker identity (stale prompt impossible)',
+    /computeWorkerIdentity\(dr, \{ kbs: opts\.kbs, skillPaths: skillResolution\.paths, botId: opts\.botId \}\)/.test(workerHost),
+    'sandbox: resolved set joins the worker identity with botId (stale prompt impossible)',
   )
   check(/\.\.\.\(skillPaths !== undefined \? \{ skillPaths \} : \{\}\)/.test(workerHost), 'sandbox: start payload carries skillPaths')
   check(
-    /opts\.skillPaths !== undefined/.test(workerHost) && /resolveEnabledSkillPaths\(dr\)/.test(workerHost),
-    'sandbox: global fallback when no per-run input',
+    /opts\.skillPaths !== undefined/.test(workerHost) && /resolveEnabledSkillPaths\(dr, opts\.botId \?\? DEFAULT_BOT_ID\)/.test(workerHost),
+    'sandbox: global fallback when no per-run input (per-bot)',
   )
   check(
-    /const enabledSkillPaths = start\.skillPaths \?\? resolveEnabledSkillPaths\(dataRoot\)/.test(agentWorker),
-    'sandbox worker: payload wins, `??` keeps [] meaning no skills, global fallback when absent',
+    /const enabledSkillPaths = start\.skillPaths \?\? resolveEnabledSkillPaths\(dataRoot,\s*botId\)/.test(agentWorker),
+    'sandbox worker: payload wins, `??` passes botId for per-bot fallback',
   )
   check(
     /additionalSkillPaths:\s*enabledSkillPaths/.test(agentWorker),

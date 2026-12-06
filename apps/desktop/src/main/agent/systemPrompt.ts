@@ -25,6 +25,38 @@
  */
 import { listPluginCapabilities } from '../pluginHost/capabilityRegistry'
 import { getPluginDetail } from '../pluginsStore'
+import { DEFAULT_BOT_ID, type BotRecord } from '../bots/types'
+import { getBot } from '../bots/store'
+
+/**
+ * Render bot context into system prompt.
+ *
+ * Product decision: the target bot's identity (name + soul) is part of every
+ * run's system prompt. The soul text is user-configured and may be large; we
+ * never interpolate it directly into code paths — only into the prompt string.
+ * Prompt length remains bounded by the template mechanism; the soul semantics
+ * are preserved exactly as the user wrote them.
+ */
+export function resolveBotContext(dataRoot?: string, botId?: string): string {
+  if (!dataRoot || !botId) return ''
+  try {
+    const bot = getBot(dataRoot, botId)
+    if (!bot) return ''
+    const lines: string[] = []
+    lines.push(`# Bot Identity`)
+    lines.push(`- id: ${bot.id}`)
+    lines.push(`- name: ${bot.name}`)
+    if (bot.soul && bot.soul.trim()) {
+      lines.push('')
+      lines.push('# Soul (user-defined persona)')
+      lines.push(bot.soul)
+    }
+    return lines.join('\n')
+  } catch {
+    // bot store unavailable — empty context
+    return ''
+  }
+}
 
 /**
  * Generic per-session prompt appendix (S1.6c).
@@ -119,7 +151,7 @@ export function resolvePromptTemplate(dataRoot: string | undefined): string {
 }
 
 /**
- * Production system prompt: pack template + appendix.
+ * Production system prompt: pack template + appendix + bot context.
  *
  * Template-owns-everything (decision B): the prompt pack template is
  * the sole product copy. When no template resolves (pack missing/disabled/
@@ -132,9 +164,11 @@ export function buildSystemPrompt(
   kbs?: Array<{ id: string; name: string }>,
   dataRoot?: string,
   mounts: Record<string, unknown> = {},
+  botId?: string,
 ): string {
   void runtime
   const base = [resolvePromptTemplate(dataRoot)].filter(Boolean).join('\n\n')
   const appendix = buildAppendixes(dataRoot, mounts, kbs)
-  return [base, appendix].filter(Boolean).join('\n')
+  const botContext = resolveBotContext(dataRoot, botId)
+  return [base, appendix, botContext].filter(Boolean).join('\n')
 }

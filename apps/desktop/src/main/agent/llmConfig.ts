@@ -3,6 +3,8 @@ import { join } from 'path'
 import { homedir } from 'os'
 import { getMainSettings } from '../settings/store'
 import { listEnabledPluginProviders, resolvePluginChatModel } from '../pluginsStore'
+import { DEFAULT_BOT_ID } from '../bots/types'
+import { getBot } from '../bots/store'
 
 export type LlmConfig = {
   provider: string
@@ -44,10 +46,11 @@ function readFileConfig(dataRoot: string): LlmFile {
 /**
  * Resolution order:
  *   1. opts.override (per-task modelOverride from agent:run)
- *   2. Env only when BOTH FATIAO_LLM_PROVIDER and FATIAO_LLM_MODEL are set
- *   3. Else empty string (not deepseek; caller must validate)
+ *   2. Target bot's defaultModel (when no override and botId provided)
+ *   3. Env only when BOTH FATIAO_LLM_PROVIDER and FATIAO_LLM_MODEL are set
+ *   4. Else empty string (not deepseek; caller must validate)
  */
-export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { providerId: string; modelId: string } }): LlmConfig {
+export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { providerId: string; modelId: string }; botId?: string }): LlmConfig {
   const dataRoot = resolveLlmDataRoot(opts?.dataRoot)
   const file = readFileConfig(dataRoot)
 
@@ -62,17 +65,34 @@ export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { provid
     // dataRoot not initialized yet
   }
 
+  // Apply bot defaultModel when no override exists and botId is provided
+  let botProvider: string | undefined
+  let botModel: string | undefined
+  if (!opts?.override?.providerId && !opts?.override?.modelId && opts?.botId) {
+    try {
+      const bot = getBot(dataRoot, opts.botId)
+      if (bot?.defaultModel !== undefined && bot.defaultModel !== null) {
+        botProvider = bot.defaultModel.providerId
+        botModel = bot.defaultModel.modelId
+      }
+    } catch {
+      // bot store unavailable — fall through to settings/env
+    }
+  }
+
   const envProvider = process.env['FATIAO_LLM_PROVIDER']?.trim()
   const envModel = process.env['FATIAO_LLM_MODEL']?.trim()
   const envIdsLocked = !!(envProvider && envModel)
 
   const provider = (
     opts?.override?.providerId ||
+    botProvider ||
     (envIdsLocked ? envProvider : '') ||
     ''
   ).trim()
   let model = (
     opts?.override?.modelId ||
+    botModel ||
     (envIdsLocked ? envModel : '') ||
     ''
   ).trim()

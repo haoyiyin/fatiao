@@ -338,6 +338,7 @@ export function resetA2aState(): void {
 export async function defaultA2aRunTarget(req: A2aRunRequest): Promise<A2aRunReply> {
   const { runAgentGoal } = await import('../agent/runAgentGoal')
   const { runRegistry } = await import('../agent/runRegistry')
+  const { getBot } = await import('./store')
   // The signal must reach the RUN, not just this promise: a timeout that only
   // stopped waiting would leave the target bot writing transcripts forever.
   const onAbort = (): void => {
@@ -346,9 +347,22 @@ export async function defaultA2aRunTarget(req: A2aRunRequest): Promise<A2aRunRep
   if (req.signal.aborted) return { ok: false, message: 'cancelled' }
   req.signal.addEventListener('abort', onAbort, { once: true })
   try {
+    // Best-effort lookup for diagnostic framing; missing bots don't fail the run.
+    let callerBotName: string | undefined
+    let targetBotName: string | undefined
+    try {
+      const caller = getBot(req.dataRoot, req.callerBotId)
+      if (caller) callerBotName = caller.name
+    } catch {}
+    try {
+      const target = getBot(req.dataRoot, req.botId)
+      if (target) targetBotName = target.name
+    } catch {}
+    const framedGoal = `【A2A 代理：${callerBotName ?? req.callerBotId} → ${targetBotName ?? req.botId}】\n${req.message}`
+    console.log(`[a2a] delegate: ${req.callerBotId} → ${req.botId}, session=${req.sessionId}`)
     const res = await runAgentGoal({
       sessionId: req.sessionId,
-      goal: req.message,
+      goal: framedGoal,
       botId: req.botId,
       callerSlug: A2A_CALLER_SLUG,
       permissionMode: { approvals: 'auto' },

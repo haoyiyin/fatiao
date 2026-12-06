@@ -76,6 +76,8 @@ export type HostToWorker =
        * (agent-bot port). Absent → worker falls back to resolveEnabledSkillPaths.
        */
       skillPaths?: string[]
+      /** #286 — owner bot this run belongs to (drives memory/skills/model resolution). */
+      botId?: string
       /** Fingerprint of toolParameters for session reuse freshness (slice-2). */
       toolParametersHash?: string
     }

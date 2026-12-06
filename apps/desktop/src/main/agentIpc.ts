@@ -27,6 +27,7 @@ import { resolveLlmDataRoot } from './agent/llmConfig'
 import { resolveSessionCwd, getSessionEntry, ensureSessionDir, sessionBotId } from './session/store'
 import { resolveBotId } from './session/paths'
 import { assertBotAcceptingRuns, BotDeletingError } from './bots/lifecycle'
+import { A2A_CALLER_SLUG } from './bots/a2a'
 import { sessionStateReplayable } from './session/sessionStateReplay'
 import { LEGACY_SUBAGENT_STATE_FILE, SUBAGENT_STATE_FILE } from './session/sessionLayout'
 import { broadcastSessionChanged } from './sessionIpc'
@@ -405,22 +406,42 @@ export function registerAgentIpc(
     let inventedHead: RunModelPair | undefined
     let inventedByUs = false
     if (!effectiveOverride && !envLocked) {
-      // Auto-resolve, in order: the last model this seat really ran, then the
-      // user's explicit default (settings.llmModel — previously skipped, so a
-      // fresh install silently ran the catalog head named 'auto' and froze it),
-      // then the first runnable option. See agent/runModelPick.ts.
+      // Auto-resolve, in order: target bot's defaultModel (when no override),
+      // then the last model this seat really ran, then the user's explicit default
+      // (settings.llmModel — previously skipped, so a fresh install silently ran
+      // the catalog head named 'auto' and froze it), then the first runnable option.
+      // See agent/runModelPick.ts.
       const runnable = await listRunnableChatOptions()
       const s = getMainSettings()
+
+      // Check target bot's defaultModel first (when no override exists)
+      let botDefaultModel: { providerId: string; modelId: string } | undefined
+      try {
+        const { getBot } = await import('./bots/store')
+        const bot = getBot(resolveLlmDataRoot(), runBotId)
+        if (bot?.defaultModel !== undefined && bot.defaultModel !== null) {
+          botDefaultModel = bot.defaultModel
+        }
+      } catch {
+        // bot store unavailable — fall through to settings/env
+      }
+
+      // Prefer bot default over global lastModel when no explicit override
+      const effectiveLastModel = botDefaultModel || s.lastModel
+
       inventedHead = runnable.length > 0 ? runnable[0] : undefined
       effectiveOverride =
-        pickRunModel([s.lastModel, settingsPair(s)], runnable, { invented: inventedHead ?? null }) ??
+        pickRunModel([effectiveLastModel, settingsPair(s)], runnable, { invented: inventedHead ?? null }) ??
         inventedHead
       inventedByUs = !!effectiveOverride && effectiveOverride === inventedHead
     }
     // Only remember a choice the user actually holds. Persisting the invented
     // catalog head is what pinned installs to `auto` (see runModelPick.ts).
     if (effectiveOverride && (explicitOverride || !inventedByUs)) {
-      setMainSettings({ lastModel: effectiveOverride })
+      // A2A target runs must not mutate the user's global lastModel.
+      if (callerSlug !== A2A_CALLER_SLUG) {
+        setMainSettings({ lastModel: effectiveOverride })
+      }
     }
     const mode = await pickMode(steps, effectiveOverride)
     const handle = runRegistry.beginRun(sessionId, mode, runBotId)
@@ -767,6 +788,8 @@ export function registerAgentIpc(
                 // workerHost writes the durable ui-event (the worker has no
                 // ui-events writer of its own).
                 ...(hiddenUserTurn === true ? { hiddenUserTurn } : {}),
+                // #286 — owner bot this run belongs to.
+                ...(runBotId ? { botId: runBotId } : {}),
               })
             } else {
               const { runPiGoal } = await import('./agent/piSession')
@@ -780,6 +803,8 @@ export function registerAgentIpc(
                 skillPaths: botSkillPaths,
                 // #183: piSession writes the durable hidden-turn ui-event.
                 ...(hiddenUserTurn === true ? { hiddenUserTurn } : {}),
+                // #286 — owner bot this run belongs to.
+                ...(runBotId ? { botId: runBotId } : {}),
               })
             }
 
@@ -1482,7 +1507,8 @@ export function registerAgentIpc(
     // Await ready so callers (Send path) can rely on a pooled worker existing
     // when agent:run arrives. Failure falls back to cold spawn (non-fatal).
     try {
-      const entry = await warmupPool({ sessionId, dataRoot: dr, modelOverride })
+      const warmupBotId = resolveBotId(undefined, sessionBotId(sessionId), sessionId)
+      const entry = await warmupPool({ sessionId, dataRoot: dr, modelOverride, kbs: [], botId: warmupBotId })
       return { ok: true, ready: true, pid: entry.child.pid }
     } catch {
       return { ok: true, ready: false }

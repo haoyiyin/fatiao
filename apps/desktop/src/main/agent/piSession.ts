@@ -217,6 +217,8 @@ export async function runPiGoal(
      * ui-event written below (see the message_end(user) branch).
      */
     hiddenUserTurn?: boolean
+    /** #286 — owner bot this run belongs to (drives memory/skills/model resolution). */
+    botId?: string
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
   const emitRaw = (e: AgentEvent) => opts.onEvent(e)
@@ -235,7 +237,7 @@ export async function runPiGoal(
   // armed by the previous settle can never fire into this run.
   cancelIdleCompaction(sessionId, { forgetMemo: true })
 
-  const llm = resolveLlmConfig({ dataRoot: opts.dataRoot, override: opts.modelOverride })
+  const llm = resolveLlmConfig({ dataRoot: opts.dataRoot, override: opts.modelOverride, botId: opts.botId })
   const dataRoot = resolveDataRoot(opts.dataRoot)
   // Run-start wiring: toolCapability reads the module-level dataRoot.
   // Set before any tool def is built or invoked, so family risk/gates are correct.
@@ -335,6 +337,7 @@ export async function runPiGoal(
     agentDir,
     cwd: sessionCwd,
     sessionId,
+    botId: opts.botId,
     seat: 'inproc',
     require: (id, slug) => requireHostModule(id, slug),
     hostCall: (name, args, slug) => callHostService(name, args, slug),
@@ -438,7 +441,7 @@ export async function runPiGoal(
   // systemPromptOverride (per session reload) and once by the prompt preview
   // event. Pack extensions contribute their own prompt text via
   // `pi.on('before_agent_start')`; the host adds nothing per capability.
-  const composeSystemPrompt = (): string => buildSystemPrompt(shellRuntime, opts.kbs, dataRoot)
+  const composeSystemPrompt = (): string => buildSystemPrompt(shellRuntime, opts.kbs, dataRoot, {}, opts.botId)
 
   // Per-run system-prompt INPUTS (enabled skills + @-KB list). Declared here —
   // before the extension factories — because the pre-send slim hook below keys
@@ -448,6 +451,7 @@ export async function runPiGoal(
   const promptInputsFingerprint = computePromptInputsFingerprint({
     skillPaths: runSkillPaths,
     kbs: opts.kbs,
+    botId: opts.botId,
   })
 
   // ── pre-send context slimming (product decision: silent, no jargon) ──────
