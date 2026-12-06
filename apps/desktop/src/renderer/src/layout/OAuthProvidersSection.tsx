@@ -11,13 +11,20 @@ import {
 import { loadQuotaDisplayMode, saveQuotaDisplayMode, type QuotaDisplayMode } from './quotaRingModel';
 
 interface OAuthProviderStatusItem {
-  id: string;
-  status: 'connected' | 'not_connected';
+  id?: string;
+  providerId: string;
+  displayName?: string;
+  authKinds?: string[];
+  quotaSupport?: 'available' | 'passive' | 'unavailable';
+  usageUrl?: string;
+  signedIn?: boolean;
+  status?: 'connected' | 'signed_out' | 'expired' | 'action_required' | 'not_connected';
   accountLabel?: string;
+  plan?: string;
   planBadge?: string;
   error?: string | { code: string; message: string };
-  usageUrl?: string;
-  quotaSupport?: 'available' | 'passive' | 'unavailable';
+  actionUrl?: string;
+  actionLabel?: string;
   snapshot?: QuotaSnapshotView;
 }
 
@@ -51,7 +58,12 @@ export function OAuthProvidersSection() {
     const res = await window.api.modelAuthListOAuthProviders();
     const data = unwrapValue<{ providers: OAuthProviderStatusItem[] }>(res);
     if (data?.providers) {
-      setProviders(data.providers);
+      // Normalize connection status: signedIn === true || status === "connected" -> "connected", else "not_connected"
+      const normalized: OAuthProviderStatusItem[] = data.providers.map(p => ({
+        ...p,
+        status: (p.signedIn === true || p.status === 'connected') ? 'connected' : 'not_connected',
+      }));
+      setProviders(normalized);
     }
   }, []);
 
@@ -138,10 +150,18 @@ export function OAuthProvidersSection() {
   };
 
   const mergedProviders = (): OAuthProviderRow[] => {
-    const map = new Map(providers.map(p => [p.id, p]));
+    const map = new Map(providers.map(p => [p.providerId ?? p.id, p]));
     return DEFAULT_OAUTH_PROVIDER_CATALOG.map(cat => {
       const status = map.get(cat.id);
-      return { ...cat, statusInfo: status };
+      // Merge snapshot from quotas[cat.id] or fallback to status.snapshot
+      const quotaSnap = quotas[cat.id];
+      const mergedStatus = status ? {
+        ...status,
+        snapshot: quotaSnap ?? status.snapshot,
+        planBadge: status.planBadge ?? status.plan ?? quotaSnap?.plan,
+        accountLabel: status.accountLabel ?? quotaSnap?.accountLabel,
+      } : undefined;
+      return { ...cat, statusInfo: mergedStatus };
     });
   };
 
@@ -187,14 +207,14 @@ export function OAuthProvidersSection() {
         <h2>{t(locale, 'oauth.section.title')}</h2>
         <div className="ft-oauth-actions">
           <div className="ft-quota-mode-pill">
-            <button type="button" onClick={() => { setMode(m => { const next = m === 'used' ? 'left' : 'used'; saveQuotaDisplayMode(next); return next; }) }} className={mode === 'used' ? 'active' : ''}>
+            <button type="button" onClick={() => { setMode("used"); saveQuotaDisplayMode("used"); }} className={mode === 'used' ? 'active' : ''}>
               {t(locale, 'oauth.mode.used')}
             </button>
-            <button type="button" onClick={() => { setMode(m => { const next = m === 'used' ? 'left' : 'used'; saveQuotaDisplayMode(next); return next; }) }} className={mode === 'left' ? 'active' : ''}>
+            <button type="button" onClick={() => { setMode("left"); saveQuotaDisplayMode("left"); }} className={mode === 'left' ? 'active' : ''}>
               {t(locale, 'oauth.mode.left')}
             </button>
           </div>
-          <button type="button" onClick={handleRefreshAll}>{t(locale, 'oauth.refresh')}</button>
+          <button type="button" className="ft-oauth-btn" onClick={handleRefreshAll}>{t(locale, 'oauth.refresh')}</button>
         </div>
       </div>
       <div className="ft-oauth-grid">
@@ -211,8 +231,10 @@ export function OAuthProvidersSection() {
             <div key={row.id} className="ft-oauth-card">
               <div className="ft-oauth-card-head">
                 <span className="ft-oauth-icon">{row.icon}</span>
-                <div className="ft-oauth-name">{row.displayName}</div>
-                <div className="ft-oauth-desc">{row.description}</div>
+                <div className="ft-oauth-card-title">
+                  <div className="ft-oauth-name">{row.displayName}</div>
+                  <div className="ft-oauth-desc">{row.description}</div>
+                </div>
                 {statusInfo?.status === 'connected' && <span className="badge-connected">{t(locale, 'oauth.status.connected')}</span>}
                 {statusInfo?.status === 'not_connected' && <span className="badge-not-connected">{t(locale, 'oauth.status.not_connected')}</span>}
                 {snapshot?.stale && <span className="badge-stale">{t(locale, 'oauth.stale')}</span>}
@@ -224,23 +246,23 @@ export function OAuthProvidersSection() {
                   <div className="ft-quota-error">
                     {typeof statusInfo.error === 'string' ? statusInfo.error : t(locale, 'oauth.error.generic')}
                     {(statusInfo.usageUrl || snapshot?.usageUrl) && (
-                      <button type="button" onClick={() => openExternal(statusInfo.usageUrl ?? snapshot!.usageUrl!)}>
+                      <button type="button" className="ft-oauth-btn" onClick={() => openExternal(statusInfo.usageUrl ?? snapshot!.usageUrl!)}>
                         {t(locale, 'oauth.quota.external')}
                       </button>
                     )}
                   </div>
                 )}
-                {quotaSupport === 'unavailable' && !snapshot?.windows?.length && (
+                {statusInfo?.status === 'connected' && quotaSupport === 'unavailable' && !snapshot?.windows?.length && (
                   <div className="ft-quota-unavailable">
                     {t(locale, 'oauth.quota.unavailable')}
                     {usageUrl && (
-                      <button type="button" onClick={() => openExternal(usageUrl)}>
+                      <button type="button" className="ft-oauth-btn" onClick={() => openExternal(usageUrl)}>
                         {t(locale, 'oauth.quota.external')}
                       </button>
                     )}
                   </div>
                 )}
-                {quotaSupport === 'passive' && !snapshot?.windows?.length && (
+                {statusInfo?.status === 'connected' && quotaSupport === 'passive' && !snapshot?.windows?.length && (
                   <div className="ft-quota-passive">
                     {t(locale, 'oauth.quota.afterFirstRequest')}
                   </div>
@@ -269,34 +291,60 @@ export function OAuthProvidersSection() {
                 {pendingPrompt && pendingPrompt.providerId === row.id && (
                   <div className="ft-oauth-pending">
                     <div className="ft-input-text">{pendingPrompt.message ?? pendingPrompt.prompt}</div>
-                    <input
-                      type="text"
-                      className="ft-input-code"
-                      placeholder="Enter response"
-                      value=""
-                      onChange={() => {}}
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        handleAnswer((e.target as HTMLInputElement).value);
-                      }}
-                    />
-                    <button type="button" onClick={handleCancel}>{t(locale, 'oauth.actions.cancel')}</button>
+                    <PromptInput providerId={row.id} onAnswer={handleAnswer} onCancel={handleCancel} locale={locale} />
                   </div>
                 )}
               </div>
               <div className="ft-oauth-actions">
                 {statusInfo?.status !== 'connected' && (
-                  <button type="button" onClick={() => handleSignIn(row.id)} disabled={!!busyProvider[row.id]}>{t(locale, 'oauth.actions.signin')}</button>
+                  <button type="button" className="ft-oauth-btn ft-oauth-btn-primary" onClick={() => handleSignIn(row.id)} disabled={!!busyProvider[row.id]}>{t(locale, 'oauth.actions.signin')}</button>
                 )}
                 {statusInfo?.status === 'connected' && (
-                  <button type="button" onClick={() => handleSignOut(row.id)}>{t(locale, 'oauth.actions.signout')}</button>
+                  <button type="button" className="ft-oauth-btn" onClick={() => handleSignOut(row.id)}>{t(locale, 'oauth.actions.signout')}</button>
                 )}
-                <button type="button" onClick={() => handleRefresh(row.id)} disabled={!!cooldowns[row.id] || busyProvider[row.id]}>{t(locale, 'oauth.actions.refresh')}</button>
+                <button type="button" className="ft-oauth-btn" onClick={() => handleRefresh(row.id)} disabled={!!cooldowns[row.id] || busyProvider[row.id]}>{t(locale, 'oauth.actions.refresh')}</button>
               </div>
             </div>
           );
         })}
       </div>
+    </div>
+  );
+}
+
+interface PromptInputProps {
+  providerId: string;
+  onAnswer: (value: string) => void;
+  onCancel: () => void;
+  locale: string;
+}
+
+function PromptInput({ providerId, onAnswer, onCancel, locale }: PromptInputProps) {
+  const [promptInput, setPromptInput] = useState('');
+  const handleSubmit = () => {
+    if (promptInput.trim()) {
+      onAnswer(promptInput);
+      setPromptInput('');
+    }
+  };
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleSubmit();
+    }
+  };
+  return (
+    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '8px' }}>
+      <input
+        type="text"
+        className="ft-input-code"
+        placeholder="Enter response"
+        value={promptInput}
+        onChange={(e) => setPromptInput(e.target.value)}
+        onKeyDown={handleKeyDown}
+      />
+      <button type="button" className="ft-oauth-btn" onClick={handleSubmit}>{t(locale, 'bot.create.submit')}</button>
+      <button type="button" className="ft-oauth-btn" onClick={onCancel}>{t(locale, 'oauth.actions.cancel')}</button>
     </div>
   );
 }

@@ -165,6 +165,10 @@ function checkCssClasses() {
     '.ft-quota-unavailable',
     '.ft-quota-passive',
     '.ft-oauth-actions',
+    '.ft-quota-mode-pill',
+    '.ft-oauth-btn-primary',
+    '.ft-oauth-btn',
+    '.ft-oauth-card-title',
   ];
   const cssPath = join(process.cwd(), 'apps/desktop/src/renderer/src/layout/App.css');
   try {
@@ -194,12 +198,43 @@ function checkCssClasses() {
   }
 }
 
+// Check providerId mapping and quotas merge
+function checkProviderIdMapping() {
+  const tsxPath = join(process.cwd(), 'apps/desktop/src/renderer/src/layout/OAuthProvidersSection.tsx');
+  try {
+    const content = readFileSync(tsxPath, 'utf-8');
+    if (content.includes('providerId ?? p.id')) {
+      pass('OAuthProvidersSection.tsx uses providerId ?? p.id for mapping');
+    } else {
+      fail('OAuthProvidersSection.tsx missing providerId ?? p.id mapping');
+    }
+    if (content.includes('quotas[cat.id]')) {
+      pass('OAuthProvidersSection.tsx merges quotas[cat.id]');
+    } else {
+      fail('OAuthProvidersSection.tsx missing quotas[cat.id] merge');
+    }
+    if (content.includes('setMode("used")') && content.includes('setMode("left")')) {
+      pass('OAuthProvidersSection.tsx has explicit setMode("used") and setMode("left")');
+    } else {
+      fail('OAuthProvidersSection.tsx missing explicit setMode("used") or setMode("left")');
+    }
+    if (content.includes('promptInput') && content.includes('setPromptInput')) {
+      pass('OAuthProvidersSection.tsx has prompt input state');
+    } else {
+      fail('OAuthProvidersSection.tsx missing prompt input state');
+    }
+  } catch (e) {
+    fail(`Cannot read OAuthProvidersSection.tsx: ${e.message}`);
+  }
+}
+
 // Run all tests
 testComputeRingMetrics();
 testCatalog();
 checkSourceFiles();
 checkI18nKeys();
 checkCssClasses();
+checkProviderIdMapping();
 
 console.log(`\n${PASS_COUNT.passed} passed, ${PASS_COUNT.failed} failed`);
 process.exit(PASS_COUNT.failed > 0 ? 1 : 0);

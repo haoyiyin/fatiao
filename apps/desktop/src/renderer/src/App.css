@@ -6348,6 +6348,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   background: rgba(82, 196, 26, 0.1);
   padding: 2px 8px;
   border-radius: 4px;
+  font-weight: 500;
 }
 .badge-not-connected {
   font-size: 11px;
@@ -6355,6 +6356,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   background: var(--ft-bg-hover);
   padding: 2px 8px;
   border-radius: 4px;
+  font-weight: 500;
 }
 .ft-account, .ft-plan {
   font-size: 10px;
@@ -6414,6 +6416,87 @@ html[data-platform="darwin"] .ft-bot-rail {
   border-radius: 4px;
   align-self: flex-start;
 }
+/* OAuth section layout */
+.ft-oauth-section {
+  padding-right: 4px;
+}
+.ft-oauth-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ft-oauth-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.ft-quota-mode-pill {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--ft-bg-surface-secondary, #f0f0f0);
+  border: 1px solid var(--ft-border, #e5e5e5);
+  gap: 2px;
+}
+.ft-quota-mode-pill button {
+  padding: 4px 12px;
+  border: none;
+  background: transparent;
+  color: var(--ft-text-primary, #1f1f1f);
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background-color var(--ft-ease);
+}
+.ft-quota-mode-pill button.active {
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  color: #1f1f1f;
+  font-weight: 500;
+}
+.ft-oauth-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.ft-oauth-card-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.ft-oauth-desc {
+  font-size: 12px;
+  color: var(--ft-text-secondary, #595959);
+}
+.ft-oauth-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--ft-border, #d9d9d9);
+  background: var(--ft-bg-surface, #fff);
+  color: var(--ft-text-primary, #1f1f1f);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color var(--ft-ease), border-color var(--ft-ease);
+}
+.ft-oauth-btn:hover:not(:disabled) {
+  background: var(--ft-bg-hover);
+  border-color: var(--ft-text-title);
+}
+.ft-oauth-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.ft-oauth-btn-primary {
+  background: var(--ft-accent, #1677ff);
+  border-color: var(--ft-accent, #1677ff);
+  color: #fff;
+}
+.ft-oauth-btn-primary:hover:not(:disabled) {
+  background: var(--ft-accent-hover, #4096ff);
+  border-color: var(--ft-accent-hover, #4096ff);
+  color: #fff;
+}
 .ft-quota-unavailable {
   font-size: 12px;
   color: var(--ft-text-secondary);
@@ -6433,6 +6516,11 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-oauth-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
-  margin-top: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.ft-oauth-header .ft-oauth-actions {
+  margin-top: 0;
 }
