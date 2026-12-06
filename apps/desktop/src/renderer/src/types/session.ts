@@ -96,6 +96,10 @@ export interface Message {
    * id-less producers (mock/steps) omit it and keep the legacy name+run/turn
    * matching path. Never synthesized from name/args/order. */
   toolCallId?: string
+  /** When tool_start was seen (timestamp in ms). Optional — only set during
+   * live streaming; used to compute durationMs on tool_end. Absent on older
+   * persisted rows. */
+  toolStartedAt?: number
   /** Assistant delta identity (Slice 1b): 1-based per-turn delta watermark of the
    * contiguous prefix durably persisted into this row. Lets replay/live re-seed
    * exact dedupe so a repeated chunk (a,b,b) stays abb instead of collapsing.

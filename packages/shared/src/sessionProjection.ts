@@ -90,6 +90,7 @@ export interface ProjectionMessage {
   toolQuestion?: string
   toolRunning?: boolean
   toolCallId?: string
+  toolStartedAt?: number
   toolRequestId?: string
   artifactIds?: string[]
   attachments?: ProjectionAttachment[]

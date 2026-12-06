@@ -162,6 +162,15 @@ type PendingSendMeta = {
   annotations?: MessageAnnotation[]
 }
 
+/** Track tool start times keyed by toolCallId or fallback `${sid}:${toolName}`. */
+type ToolStartMap = Map<string, number>
+const toolStartTimes = new WeakMap<StreamMap, ToolStartMap>()
+function toolStartMapFor(m: StreamMap): ToolStartMap {
+  let x = toolStartTimes.get(m)
+  if (!x) { x = new Map(); toolStartTimes.set(m, x) }
+  return x
+}
+
 const finalizedByStream = new WeakMap<StreamMap, Map<string, { messageId: string }>>()
 function finalizedOf(m: StreamMap): Map<string, { messageId: string }> {
   let x = finalizedByStream.get(m)
@@ -992,6 +1001,10 @@ export function applyAgentEvent(
     // losing it forever). Metadata only: every other field is unchanged.
     const cat = traceCategoryOf(event.call)
     const displayName = event.call.name.replace(/_/g, '.')
+    // Track start time for duration computation on tool_end
+    const startMap = toolStartMapFor(streamMsg)
+    const timeKey = startCallId ?? `${sid}:${displayName}`
+    startMap.set(timeKey, Date.now())
     dispatch({
       type: 'message/append',
       sessionId: sid,
@@ -1009,7 +1022,8 @@ export function applyAgentEvent(
         traceCategory: cat,
         traceLabel: displayName,
         ...(startCallId ? { toolCallId: startCallId } : {}),
-        ...(event.turnId ? { turnId: event.turnId } : {})
+        ...(event.turnId ? { turnId: event.turnId } : {}),
+        ...(startCallId ? { toolStartedAt: Date.now() } : {}),
       },
     })
     return
@@ -1028,6 +1042,12 @@ export function applyAgentEvent(
     // toolCallId, the reducer finalizes ONLY the row with that exact id —
     // otherwise the legacy (toolName, runId, turnId) fallback applies.
     const endCallId = toolCallIdOf(event.call)
+    // Compute durationMs from start time
+    const startMap = toolStartMapFor(streamMsg)
+    const timeKey = endCallId ?? `${sid}:${event.call.name.replace(/_/g, '.')}`
+    const startedAt = startMap.get(timeKey)
+    const durationMs = startedAt != null ? Math.max(0, Date.now() - startedAt) : undefined
+    startMap.delete(timeKey)
     dispatch({
       type: 'message/toolFinalize',
       sessionId: sid,
@@ -1040,7 +1060,8 @@ export function applyAgentEvent(
       ...(typeof event.message === 'string' && event.message ? { content: event.message } : {}),
       runId: event.runId,
       ...(endCallId ? { toolCallId: endCallId } : {}),
-      ...(event.turnId ? { turnId: event.turnId } : {})
+      ...(event.turnId ? { turnId: event.turnId } : {}),
+      ...(durationMs != null ? { durationMs } : {})
     })
     // tool_end.result may be object (details) or JSON string (content text).
     const toolName = event.call.name.replace(/_/g, '.')
@@ -1159,6 +1180,11 @@ export function applyAgentEvent(
       finalizedSet(streamMsg, key, messageId)
     }
     streamMsg.delete(key)
+    // Clear tool start times for this session on done
+    const startMap = toolStartMapFor(streamMsg)
+    for (const [k] of startMap) {
+      if (k.startsWith(sid + ':')) startMap.delete(k)
+    }
     // no status bubble — agent text/tools already in chat
     // running flag: do NOT clear here — queue drain may still own session.
     // onAgentLog / onSend finally re-sync via agentSubscribe.busy.
@@ -1455,6 +1481,8 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
    * collapse into ONE row. Renderer-local (never persisted) and hard-capped
    * (PROMPT_SEEN_MAX), so it cannot grow without bound. */
   const promptSeenRef = useRef(new Set<string>())
+  /** Per-tool-call start timestamps: toolCallId -> startedAt. Cleaned on tool_end or run end. */
+  const toolStartRef = useRef<Map<string, number>>(new Map())
   // Event-before-render records stay briefly reserved so live/replay duplicate
   // delivery cannot append a second row before React exposes optimistic append.
   useEffect(() => {

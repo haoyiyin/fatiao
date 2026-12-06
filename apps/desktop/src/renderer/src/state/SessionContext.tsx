@@ -27,8 +27,8 @@ const DURABLE_MESSAGE_FIELDS = [
   'knowledgeBases',
   'kbSegments',
   'annotations',
+  'durationMs',
 ] as const
-
 // --- workspaceTabOrder helpers (display + activation order only) ---
 
 type TabEntry = { kind: 'artifact' | 'browser' | 'workspace' | 'computer'; id: string }

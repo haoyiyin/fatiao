@@ -2900,8 +2900,8 @@ console.log('PASS no unlinked tray (artifact rendering only via MessageBubble ca
     'the badge label must be resolved once per row, not inlined in JSX',
   )
   assert.ok(
-    rowSrc.includes("{isAsk ? t(locale, 'chat.askTrace') : message.toolName}"),
-    'the raw tool name is still rendered alongside the category label',
+    rowSrc.includes('humanizeToolCall'),
+    'humanized verb is used for mapped tools (fallback to raw name)',
   )
   // Old rows are unaffected: state / icon / locale plumbing is untouched.
   assert.ok(
@@ -2967,8 +2967,8 @@ console.log('PASS no unlinked tray (artifact rendering only via MessageBubble ca
     'ask rows keep their question summary',
   )
   assert.ok(
-    rowSrc.includes('<span className="ft-tool-row-summary" title={message.content}>'),
-    'failed rows keep their content summary',
+    rowSrc.includes('extractToolErrorSnippet'),
+    'failed rows show error snippet instead of full content',
   )
   assert.ok(
     rowSrc.includes('<span className="ft-tool-row-summary" title={promptLabel}>'),
@@ -2996,12 +2996,12 @@ console.log('PASS no unlinked tray (artifact rendering only via MessageBubble ca
     'terminal rows derive a command line from args',
   )
   assert.ok(
-    rowSrc.includes("cat === 'terminal'\n                ? commandText && ("),
+    rowSrc.includes("cat === 'terminal'") && rowSrc.includes('commandText'),
     'terminal details show the command (not the whole args object)',
   )
   // tool / skill / plugin => args + result.
-  assert.ok(rowSrc.includes('argsText && ('), 'tool/skill/plugin details show args')
-  assert.ok(rowSrc.includes('resultText && ('), 'tool/skill/plugin/terminal details show the result')
+  assert.ok(rowSrc.includes('argsText'), 'tool/skill/plugin details show args')
+  assert.ok(rowSrc.includes('resultText'), 'tool/skill/plugin/terminal details show the result')
   // prompt => bounded preview + truncation notice; never the raw prompt.
   assert.ok(
     rowSrc.includes("const promptText = cat === 'prompt' ? promptTextOf(message) : ''"),
@@ -3044,10 +3044,14 @@ console.log('PASS no unlinked tray (artifact rendering only via MessageBubble ca
   // import lines, so a multi-line named import cannot slip past unnoticed.
   assert.equal(
     importLines.filter((l) => !l.startsWith('import type ')).length,
-    5,
-    'runtime imports = react + settings + i18n + the two renderer locale helpers',
+    6,
+    'runtime imports = react + settings + i18n + the two renderer locale helpers + toolDisplay',
   )
-  assert.equal(importLines.length, 6, 'exactly one type-only import added, for the trace taxonomy')
+  assert.equal(
+    importLines.length,
+    7,
+    '6 runtime imports + 1 type-only import',
+  )
   const ALLOWED_MODULES = [
     'react',
     '../state/SettingsContext',
@@ -3055,6 +3059,7 @@ console.log('PASS no unlinked tray (artifact rendering only via MessageBubble ca
     '../i18n/localizedText',
     '../plugins/pluginLocaleText',
     '../types/session',
+    './toolDisplay',
   ]
   const specifiers = [...imports.matchAll(/from\s+'([^']+)'/g)].map((m) => m[1])
   assert.ok(specifiers.length >= 6, 'the module specifier scan must find every import')

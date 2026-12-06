@@ -670,6 +670,19 @@
     "common.edit": "編輯",
     "bot.menu": "機器人操作",
     "bot.avatar.clickToGenerate": "Click to generate bot avatar",
-    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: ",
+    "toolRow.duration": "耗时",
+    "toolRow.copy": "复制",
+    "toolRow.copied": "已复制",
+    "toolRow.rawName": "原始工具名",
+    "toolRow.action.readFile": "读取文件",
+    "toolRow.action.writeFile": "写入文件",
+    "toolRow.action.editFile": "编辑文件",
+    "toolRow.action.runCommand": "运行命令",
+    "toolRow.action.searchCode": "搜索代码",
+    "toolRow.action.webSearch": "网页搜索",
+    "toolRow.action.fetchWeb": "抓取网页",
+    "toolRow.action.delegateBot": "委派机器人",
+    "toolRow.action.memory": "查询记忆"
   }
 }

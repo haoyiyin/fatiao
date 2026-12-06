@@ -6381,3 +6381,59 @@ html[data-platform="darwin"] .ft-bot-rail {
 [data-theme="light"] .ft-chat-jump-bottom:hover {
   border-color: rgba(0, 0, 0, 0.18);
 }
+
+/* ── Tool row duration badge (flat, tabular nums) ─────────────────────────── */
+.ft-tool-row-duration {
+  font-size: 12px;
+  color: var(--ft-text-muted);
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: var(--ft-radius-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Tool row copy button (flat, icon-only) ──────────────────────────────── */
+.ft-tool-row-copy-btn {
+  appearance: none;
+  border: var(--ft-border);
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: var(--ft-radius-sm);
+  cursor: pointer;
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+  box-shadow: none;
+  margin-left: 8px;
+}
+.ft-tool-row-copy-btn:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
+  border-color: var(--ft-text-secondary);
+}
+
+/* ── Tool row detail head (flat label + copy) ─────────────────────────────── */
+.ft-tool-row-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.ft-tool-row-detail-label {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  flex: 1;
+}
+
+/* ── Tool row summary error state (muted red text) ─────────────────────────── */
+.ft-tool-row-summary--error {
+  color: var(--ft-text-secondary);
+}
+
+/* ── Tool row raw name (muted, small) ─────────────────────────────────────── */
+.ft-tool-row-raw-name {
+  font-size: 11px;
+  color: var(--ft-text-muted);
+  margin-left: 6px;
+  font-style: italic;
+}

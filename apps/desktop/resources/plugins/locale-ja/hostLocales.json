@@ -670,6 +670,19 @@
     "output.computerNewTab": "コンピューターを開く",
     "output.computerUnavailable": "Docker または仮想化環境が見つからないため開けません",
     "bot.avatar.clickToGenerate": "Click to generate bot avatar",
-    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: ",
+    "toolRow.duration": "Duration",
+    "toolRow.copy": "Copy",
+    "toolRow.copied": "Copied",
+    "toolRow.rawName": "Raw tool name",
+    "toolRow.action.readFile": "Read file",
+    "toolRow.action.writeFile": "Write file",
+    "toolRow.action.editFile": "Edit file",
+    "toolRow.action.runCommand": "Run command",
+    "toolRow.action.searchCode": "Search code",
+    "toolRow.action.webSearch": "Web search",
+    "toolRow.action.fetchWeb": "Fetch web",
+    "toolRow.action.delegateBot": "Delegate bot",
+    "toolRow.action.memory": "Query memory"
   }
 }

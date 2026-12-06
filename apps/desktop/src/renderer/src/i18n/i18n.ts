@@ -408,6 +408,19 @@ export type MessageKey =
   | 'toolRow.completed'
   | 'toolRow.truncated'
   | 'toolRow.withheld'
+  | 'toolRow.duration'
+  | 'toolRow.copy'
+  | 'toolRow.copied'
+  | 'toolRow.rawName'
+  | 'toolRow.action.readFile'
+  | 'toolRow.action.writeFile'
+  | 'toolRow.action.editFile'
+  | 'toolRow.action.runCommand'
+  | 'toolRow.action.searchCode'
+  | 'toolRow.action.webSearch'
+  | 'toolRow.action.fetchWeb'
+  | 'toolRow.action.delegateBot'
+  | 'toolRow.action.memory'
   | 'toolRow.approvalNeeded'
   | 'toolRow.approvalDenied'
   | 'chat.toolFail'
@@ -1131,6 +1144,19 @@ const zh: Record<MessageKey, string> = {
   'toolRow.completed': '已完成',
   'toolRow.truncated': '预览已截断，仅显示开头部分',
   'toolRow.withheld': '无预览内容',
+  'toolRow.duration': '耗时',
+  'toolRow.copy': '复制',
+  'toolRow.copied': '已复制',
+  'toolRow.rawName': '原始工具名',
+  'toolRow.action.readFile': '读取文件',
+  'toolRow.action.writeFile': '写入文件',
+  'toolRow.action.editFile': '编辑文件',
+  'toolRow.action.runCommand': '运行命令',
+  'toolRow.action.searchCode': '搜索代码',
+  'toolRow.action.webSearch': '网页搜索',
+  'toolRow.action.fetchWeb': '抓取网页',
+  'toolRow.action.delegateBot': '委派机器人',
+  'toolRow.action.memory': '查询记忆',
   'toolRow.approvalNeeded': '需要你的确认',
   'toolRow.approvalDenied': '自动审批已拒绝',
   'chat.toolFail': '失败',
@@ -1837,6 +1863,19 @@ const en: Record<MessageKey, string> = {
   'toolRow.completed': 'Completed',
   'toolRow.truncated': 'Preview truncated — showing the beginning only',
   'toolRow.withheld': 'No preview content',
+  'toolRow.duration': 'Duration',
+  'toolRow.copy': 'Copy',
+  'toolRow.copied': 'Copied',
+  'toolRow.rawName': 'Raw tool name',
+  'toolRow.action.readFile': 'Read file',
+  'toolRow.action.writeFile': 'Write file',
+  'toolRow.action.editFile': 'Edit file',
+  'toolRow.action.runCommand': 'Run command',
+  'toolRow.action.searchCode': 'Search code',
+  'toolRow.action.webSearch': 'Web search',
+  'toolRow.action.fetchWeb': 'Fetch web',
+  'toolRow.action.delegateBot': 'Delegate bot',
+  'toolRow.action.memory': 'Query memory',
   'toolRow.approvalNeeded': 'Needs your confirmation',
   'toolRow.approvalDenied': 'Auto-approval denied',
   'chat.toolFail': 'Failed',
