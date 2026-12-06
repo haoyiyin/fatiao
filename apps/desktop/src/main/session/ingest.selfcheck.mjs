@@ -37,7 +37,7 @@ registerHooks({
   },
 })
 
-const { ingestSessionFiles, MAX_UPLOAD_BYTES, resolveUploadName, isReservedUploadName } = await import('./ingest.ts')
+const { ingestSessionFiles, MAX_UPLOAD_BYTES, resolveUploadName, isReservedUploadName, ingestExistingSessionFiles } = await import('./ingest.ts')
 const { setSessionsDataRoot } = await import('./store.ts')
 const { setArtifactDataRoot, listArtifactMeta } = await import('../artifact/store.ts')
 
@@ -60,19 +60,27 @@ try {
   // ── MAX_UPLOAD_BYTES constant ──
   check('MAX_UPLOAD_BYTES === 50MiB', MAX_UPLOAD_BYTES === 50 * 1024 * 1024)
 
-  // ── ingest a .md → ok:true with an attached artifact card ──
-  const md = await ingestSessionFiles('selfcheck-sess-md', [
+  // ── ingest a .md → selection phase stages without artifactId, send-time gets it ──
+  const staging = await ingestSessionFiles('selfcheck-sess-md', [
     { name: 'notes.md', bytes: new TextEncoder().encode('# hello\n\nbody\n') },
   ])
-  check('md ingest ok:true', md.ok === true)
-  if (md.ok) {
-    const v = md.value
-    check('md ingest returns one value', Array.isArray(v) && v.length === 1)
-    check(
-      'md ingest value carries artifactId',
-      Array.isArray(v) && typeof v[0]?.artifactId === 'string' && v[0].artifactId.length > 0,
-    )
-    check('md ingest relPath under uploads/', Array.isArray(v) && v[0]?.relPath.startsWith('uploads/'))
+  check('staging ok:true', staging.ok === true)
+  if (staging.ok) {
+    const v = staging.value
+    check('staging returns one value', Array.isArray(v) && v.length === 1)
+    check('staging does NOT carry artifactId', !v[0]?.artifactId)
+    check('staging relPath under uploads/', Array.isArray(v) && v[0]?.relPath.startsWith('uploads/'))
+  }
+  // Send-time path: ensure session dir + ingestExistingSessionFiles stamps artifactId.
+  if (staging.ok) {
+    const { ensureSessionDir } = await import('./store.ts')
+    const sessDir = ensureSessionDir('selfcheck-sess-md')
+    const sendTime = await ingestExistingSessionFiles('selfcheck-sess-md', staging.value)
+    check('send-time ok:true', Array.isArray(sendTime.rows))
+    if (Array.isArray(sendTime.rows)) {
+      check('send-time returns one value', sendTime.rows.length === 1)
+      check('send-time DOES carry artifactId', sendTime.rows.every((r) => typeof r.artifactId === 'string' && r.artifactId.length > 0))
+    }
   }
 
   // ── ingest a Windows reserved name → ok:false with Chinese message ──
@@ -195,9 +203,21 @@ try {
       { name: 'first.txt', bytes: new TextEncoder().encode('keep me?') },
       { name: 'second.txt', bytes: new TextEncoder().encode('small now') },
     ])
-    check('retry after a rolled-back batch succeeds', retry.ok === true)
-    const retryNames = (retry.ok ? retry.value : []).map((v) => v.name)
-    check('retry does not produce a _1 duplicate', retryNames.includes('first.txt') && !retryNames.some((n) => n.includes('_1')))
+    check('retry staging ok:true', retry.ok === true)
+    if (retry.ok) {
+      const rv = retry.value
+      check('retry staging has no _1', !rv[0]?.name.includes('_1'))
+      check('retry staging does NOT carry artifactId', !rv[0]?.artifactId)
+      // Send-time: ensureSessionDir + ingestExistingSessionFiles stamps artifactId.
+      const { ensureSessionDir } = await import('./store.ts')
+      const sessDir = ensureSessionDir(sess)
+      const sendTime = await ingestExistingSessionFiles(sess, rv)
+      check('retry send-time ok:true', Array.isArray(sendTime.rows))
+      if (Array.isArray(sendTime.rows)) {
+        check('retry send-time returns two values', sendTime.rows.length === 2)
+        check('retry send-time DOES carry artifactId', sendTime.rows.every((r) => typeof r.artifactId === 'string' && r.artifactId.length > 0))
+      }
+    }
     // one card per file, and a NEW id: reusing the rolled-back one would mean `forgetImportIndex`
     // did not run (the retry would then point at a deleted card).
     const retryMeta = listArtifactMeta({ sessionId: sess })

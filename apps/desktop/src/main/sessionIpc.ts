@@ -4,7 +4,6 @@ import { basename, join, resolve } from 'node:path'
 import { existsSync, statSync, copyFileSync, realpathSync } from 'node:fs'
 import { computeSessionPrune } from '@fatiao/shared'
 import { isTrustedSender } from './ipcSender'
-import { importSessionCwdFile } from './artifact/tools'
 import { deleteArtifact, deleteSessionAssets } from './artifact/store'
 import {
   ensureSessionDir,
@@ -697,26 +696,11 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
           )
           return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
         }
-        let artifactId: string | undefined
-        try {
-          const meta = await importSessionCwdFile({
-            absPath: dest,
-            sessionCwd: cwdForUploads,
-            sessionId,
-            // QA13: degradation reasons (over-limit fallback, unreadable Office file) must reach the
-            // composer instead of only the main-process log. Prefixed with the file name so a
-            // multi-file upload says WHICH file degraded.
-            onWarnings: (w) => warnings.push(...w.map((x) => `“${finalName}”：${x}`)),
-          })
-          if (meta?.id) artifactId = meta.id
-        } catch {
-          // preview artifact is best-effort; upload still succeeds
-        }
+        // Selection phase: stage bytes ONLY, NO artifact import. Artifact import happens at send-time.
         const uploaded = {
           name: finalName,
           relPath: `uploads/${finalName}`,
           size,
-          ...(artifactId ? { artifactId } : {}),
         }
         sourceMap.set(sourceKey, uploaded)
         out.push(uploaded)
@@ -747,14 +731,10 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const parsed = DropStagedSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const r = dropStagedUpload(parsed.data.sessionId, parsed.data.relPath)
-      // The upload also registered a preview artifact; with the chip gone nothing
-      // references it (cards bind on send), so drop it in the same breath.
-      if (r.removed && parsed.data.artifactId) {
-        await deleteArtifact(parsed.data.artifactId).catch(() => { /* best-effort */ })
-      }
+      // Selection-only path: no preview artifact created at selection time. Artifact import happens at send-time only.
       console.log(
         `[session] dropStagedUpload ${parsed.data.relPath} -> ${r.removed ? 'removed' : 'no-op'}` +
-          `${r.reason ? ' (' + r.reason + ')' : ''}${parsed.data.artifactId ? ' +artifact' : ''}`,
+          `${r.reason ? ' (' + r.reason + ')' : ''}`,
       )
       return success({ removed: r.removed })
     } catch (err) {

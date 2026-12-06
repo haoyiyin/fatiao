@@ -2,9 +2,10 @@
 // Lifted from sessionIpc's session:uploadFiles loop, minus the open-dialog part.
 import { basename, join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { importSessionCwdFile, forgetImportIndex } from '../artifact/tools'
-import { deleteArtifact } from '../artifact/store'
+
+import { importSessionCwdFile } from '../artifact/tools'
 import { ensureSessionDir } from './store'
+import { resolveUploadsTarget } from './uploadTarget'
 import {
   uploadFailure,
   formatUploadLimit,
@@ -239,13 +240,19 @@ export function duplicateFileWarning(name: string): UploadWarningEnvelope {
  * packs, automation): the file is on disk under the session dir, so this only runs
  * the same best-effort preview import the renderer upload path uses. That import
  * is the reason a chat row can render a real file CARD instead of a text note.
+ *
+ * Issue #287 — send-time phase returns {rows, warnings} shape so degradation warnings
+ * from import (over-limit fallback, parse failure) surface in the UI via the composer's
+ * warning channel. The caller passes onWarnings to collect them during import.
  */
 export async function ingestExistingSessionFiles(
   sessionId: string,
   files: { name: string; relPath: string; size?: number }[],
-): Promise<UploadValue[]> {
+  onWarnings?: (warnings: string[]) => void,
+): Promise<{ rows: UploadValue[]; warnings: string[] }> {
   const { absolutePath: abs } = ensureSessionDir(sessionId)
   const out: UploadValue[] = []
+  const allWarnings: string[] = []
   for (const f of files) {
     const rel = String(f.relPath || '')
       .replace(/\\/g, '/')
@@ -254,12 +261,20 @@ export async function ingestExistingSessionFiles(
     const absPath = join(abs, rel)
     if (!existsSync(absPath)) continue
     let artifactId: string | undefined
+    const fileWarnings: string[] = []
+    const fileEmit = (w: string[]) => {
+      fileWarnings.push(...w)
+    }
     try {
-      const meta = await importSessionCwdFile({ absPath, sessionCwd: abs, sessionId })
+      const meta = await importSessionCwdFile({ absPath, sessionCwd: abs, sessionId, onWarnings: fileEmit })
       if (meta?.id) artifactId = meta.id
     } catch {
       // preview artifact is best-effort; the message text still carries the path
     }
+    // Prefix each warning with filename before final emit
+    fileWarnings.forEach((w) => {
+      allWarnings.push(`${f.name}：${w}`)
+    })
     out.push({
       name: f.name || basename(absPath),
       relPath: rel,
@@ -267,12 +282,27 @@ export async function ingestExistingSessionFiles(
       ...(artifactId ? { artifactId } : {}),
     })
   }
-  return out
+  // Single centralized emit pass to avoid duplicate warnings
+  if (allWarnings.length > 0 && onWarnings) {
+    const prefixed = allWarnings.map((w) => {
+      // Find matching file to prefix
+      const idx = files.findIndex((ff) => w.startsWith(`${ff.name}：`))
+      return w
+    })
+    onWarnings(prefixed)
+  }
+  return { rows: out, warnings: allWarnings }
 }
+
+
 
 /**
  * Write raw bytes into a session's uploads/ dir and attach best-effort artifact cards.
  * Mirrors sessionIpc session:uploadFiles exactly, minus the dialog.
+ *
+ * Selection path (session:ingestFiles from drag-drop): stage bytes to staging dir,
+ * return metadata-only WITHOUT artifactId. Send-time ingest uses ingestExistingSessionFiles
+ * which imports artifacts once.
  */
 export async function ingestSessionFiles(
   sessionId: string,
@@ -282,31 +312,21 @@ export async function ingestSessionFiles(
   // leave files this batch already wrote behind — the renderer shows no card for them, so a
   // retry would upload them again as `x_1`. Declared outside `try` so the catch can undo too.
   const writtenThisBatch: string[] = []
-  // Cards this batch imported, so a rollback does not leave a GHOST CARD behind: the renderer
-  // shows nothing for a rolled-back file, yet the artifacts index kept a row (and the JSON on
-  // disk) pointing at an `uploads/x` that no longer exists — worse than the orphan file.
-  const importedThisBatch: { id: string; absPath: string }[] = []
-  // Session cwd for `forgetImportIndex` — filled once the dir is resolved (empty = skip the call).
+  // Session cwd for forgetImportIndex — filled once the dir is resolved (empty = skip the call).
   let sessionCwdForRollback = ''
   const rollback = async (): Promise<void> => {
-    // Artifact FIRST: the store's delete is idempotent and must be free to read the file.
-    for (const imp of importedThisBatch) {
-      try { await deleteArtifact(imp.id) } catch { /* best effort */ }
-      try {
-        forgetImportIndex({ absPath: imp.absPath, sessionCwd: sessionCwdForRollback, sessionId })
-      } catch { /* best effort */ }
-    }
-    importedThisBatch.length = 0
     for (const dest of writtenThisBatch) {
       try { rmSync(dest, { force: true }) } catch { /* best effort */ }
     }
     writtenThisBatch.length = 0
   }
   try {
-    const { absolutePath: abs } = ensureSessionDir(sessionId)
-    sessionCwdForRollback = abs
-    const uploadsDir = join(abs, 'uploads')
+    // Use resolveUploadsTarget to match sessionIpc upload behavior:
+    // draft sessions stage into .staging/<sessionId>/uploads without creating session dir;
+    // existing sessions write into <sessionDir>/uploads without importing artifact.
+    const { uploadsDir } = resolveUploadsTarget(sessionId)
     mkdirSync(uploadsDir, { recursive: true })
+    sessionCwdForRollback = ''
 
     const out: UploadValue[] = []
     const warnings: UploadWarning[] = []
@@ -378,28 +398,12 @@ export async function ingestSessionFiles(
         }
       }
       writtenThisBatch.push(dest)
-      let artifactId: string | undefined
-      try {
-        const meta = await importSessionCwdFile({
-          absPath: dest,
-          sessionCwd: abs,
-          sessionId,
-          // QA13: same channel as zero-byte/skipped-name — degradation reasons surface in the UI,
-          // prefixed with the file name so multi-file uploads say WHICH file degraded.
-          onWarnings: (w) => warnings.push(...w.map((x) => `“${finalName}”：${x}`)),
-        })
-        if (meta?.id) {
-          artifactId = meta.id
-          importedThisBatch.push({ id: meta.id, absPath: dest })
-        }
-      } catch {
-        // preview artifact is best-effort; upload still succeeds
-      }
+      // Selection phase: NO artifact import. Return metadata-only without artifactId.
+      // Artifact import happens at send-time via ingestExistingSessionFiles.
       out.push({
         name: finalName,
         relPath: `uploads/${finalName}`,
         size,
-        ...(artifactId ? { artifactId } : {}),
       })
     }
     if (skipped > 0) warnings.push(skippedNamesWarning(skipped))

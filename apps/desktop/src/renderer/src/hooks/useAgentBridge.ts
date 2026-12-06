@@ -1236,7 +1236,7 @@ export function sessionRowTitle(text: unknown): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, MAX_SESSION_TITLE)
 }
 
-export function useAgentBridge() {
+export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) => void }) {
   const { store, dispatch } = useSession()
   const { settings, setLastChatModel } = useSettings()
   const storeRef = useRef(store)
@@ -1246,6 +1246,8 @@ export function useAgentBridge() {
   const setLastChatModelRef = useRef(setLastChatModel)
   setLastChatModelRef.current = setLastChatModel
 
+  const onUploadWarningsRef = useRef(opts?.onUploadWarnings)
+  onUploadWarningsRef.current = opts?.onUploadWarnings
   const unsubRef = useRef<(() => void) | null>(null)
   const streamMsgRef = useRef<StreamMap>(new Map())
   /** Skip ring replay once this sid:runId was already painted or reattached. */
@@ -1573,6 +1575,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         // same-text event holds no record and cannot consume a promoted row.
         const reservedPromote = pendingPromoteReserved(pendingPromoteRef.current, sid, cur?.messages)
         const decision = resolveUserMessageAction(event, last, cur?.messages, reservedPromote)
+        // Emit upload warnings once per event (before ignore/backfill/append paths)
+        if (Array.isArray(event.warnings) && event.warnings.length > 0) {
+          onUploadWarningsRef.current?.(event.warnings)
+        }
         if (decision.action === 'ignore') return
         // #183: a hidden trigger turn (automation / proactive `hiddenUserTurn`)
         // never paints a bubble, but the turn bookkeeping below MUST still run so

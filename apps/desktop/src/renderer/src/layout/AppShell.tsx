@@ -1,5 +1,5 @@
 import { useRef, useState, useCallback, useEffect, type PointerEvent as ReactPointerEvent } from 'react'
-import { Layout, Button, Empty } from 'antd'
+import { Layout, Button, Empty, message as antdMessage } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
 import LeftSidebar from './LeftSidebar'
 import BotRail from './BotRail'
@@ -54,7 +54,11 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 export default function AppShell(): JSX.Element {
   const { settings, theme } = useSettings()
   const { store, dispatch } = useSession()
-  const { onSend, onStop, running, messageQueue, queueHeld, updateQueuedMessage, cancelQueuedMessage, editAndRerun, promoteQueuedMessage } = useAgentBridge()
+  const { onSend, onStop, running, messageQueue, queueHeld, updateQueuedMessage, cancelQueuedMessage, editAndRerun, promoteQueuedMessage } = useAgentBridge({
+    onUploadWarnings: (warnings) => {
+      for (const w of warnings) antdMessage.warning(w)
+    },
+  })
   /** Mirror mode: send-now (↑) is always available while the queue has entries — unless the
    *  rows are only the post-Stop pin, which main will drain on the next send (F2). */
   const queueBusy = messageQueue.length > 0 && !queueHeld

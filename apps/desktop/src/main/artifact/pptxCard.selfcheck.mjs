@@ -122,7 +122,7 @@ try {
   const { setArtifactDataRoot, loadArtifact, resolveArtifactPathForSession } = await import('./store.ts')
   const { setSessionsDataRoot, ensureSessionDir } = await import('../session/store.ts')
   const { importSessionCwdFile } = await import('./tools.ts')
-  const { ingestSessionFiles } = await import('../session/ingest.ts')
+  const { ingestSessionFiles, ingestExistingSessionFiles } = await import('../session/ingest.ts')
   setArtifactDataRoot(dataRoot)
   setSessionsDataRoot(dataRoot)
 
@@ -161,15 +161,22 @@ try {
   {
     const sid = 'sess-lane-d-2'
     ensureSessionDir(sid)
-    const res = await ingestSessionFiles(sid, [
+    const stagingRes = await ingestSessionFiles(sid, [
       { name: 'broken.pptx', bytes: new Uint8Array(Buffer.from('not a zip at all')) },
     ])
-    const warnings = res.ok ? res.warnings ?? [] : [res.message]
-    check('2 ingest still succeeds (a bad file never fails the upload)', res.ok === true)
-    check('2 warnings are non-empty', warnings.length > 0, warnings)
+    check('2 ingest stages without artifactId', stagingRes.ok === true && !(stagingRes.value?.[0])?.artifactId)
+    const warnings = []
+    const sendRes = await ingestExistingSessionFiles(sid, [{ name: 'broken.pptx', relPath: 'uploads/broken.pptx' }], (w) => warnings.push(...w))
+    check('2 send-time imports and returns rows', sendRes.rows.length > 0)
+    check('2 warnings are non-empty after send-time', warnings.length > 0, warnings)
     check(
       '2 warning names the workspace pptx import',
       warnings.some((w) => w.includes('E_WORKSPACE_PPTX_IMPORT')),
+      warnings,
+    )
+    check(
+      '2 warning does not leak sessionCwd or dataRoot',
+      warnings.every((w) => !w.includes(sessionCwd) && !w.includes(dataRoot)),
       warnings,
     )
   }
@@ -181,19 +188,21 @@ try {
     const sid = 'sess-lane-d-3'
     ensureSessionDir(sid)
     const big = Buffer.concat([Buffer.from('not a zip at all'), Buffer.alloc(25 * 1024 * 1024, 7)])
-    const res = await ingestSessionFiles(sid, [{ name: 'huge-broken.pptx', bytes: new Uint8Array(big) }])
-    const warnings = res.ok ? res.warnings ?? [] : [res.message]
-    check('3 ingest still succeeds', res.ok === true)
-    const first = res.ok ? res.value[0] : undefined
+    const stagingRes = await ingestSessionFiles(sid, [{ name: 'huge-broken.pptx', bytes: new Uint8Array(big) }])
+    check('3 ingest stages without artifactId', stagingRes.ok === true && !(stagingRes.value?.[0])?.artifactId)
+    const warnings = []
+    const sendRes = await ingestExistingSessionFiles(sid, [{ name: 'huge-broken.pptx', relPath: 'uploads/huge-broken.pptx' }], (w) => warnings.push(...w))
+    check('3 send-time returns rows', sendRes.rows.length > 0)
+    const first = sendRes.rows[0]
     check('3 no card is produced for an oversized unreadable source', !first?.artifactId, first?.artifactId)
-    check('3 warnings are non-empty', warnings.length > 0, warnings)
+    check('3 warnings are non-empty after send-time', warnings.length > 0, warnings)
     check(
       '3 warning names the workspace pptx import',
       warnings.some((w) => w.includes('E_WORKSPACE_PPTX_IMPORT')),
       warnings,
     )
     check(
-      '3 warning does not leak the absolute session path',
+      '3 warning does not leak sessionCwd or dataRoot',
       warnings.every((w) => !w.includes(sessionCwd) && !w.includes(dataRoot)),
       warnings,
     )

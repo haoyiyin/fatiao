@@ -224,12 +224,19 @@ try {
   check('dotfile: keeps .gitignore', dotfile.ok === true && dotfile.value[0]?.name === '.gitignore')
   check('dotfile: no warnings', dotfile.ok === true && dotfile.warnings === undefined)
 
-  // ── normal file: no warnings (regression) ──
+  // ── normal file: no warnings at selection (regression) ──
   const normal = await ingestSessionFiles('sess-ok', [
     { name: 'notes.md', bytes: enc.encode('# hello\n\nbody\n') },
   ])
-  check('normal: ok:true with card', normal.ok === true && typeof normal.value[0]?.artifactId === 'string')
+  check('normal: ok:true without card', normal.ok === true && normal.value[0]?.artifactId === undefined)
   check('normal: warnings absent', normal.ok === true && normal.warnings === undefined)
+
+  // ── Send-time creates cards for normal files ──
+  const { ingestExistingSessionFiles } = await import('./ingest.ts')
+  const { ensureSessionDir } = await import('./store.ts')
+  ensureSessionDir('sess-ok')
+  const normalResult = await ingestExistingSessionFiles('sess-ok', normal.value)
+  check('normal send-time: got card', typeof normalResult.rows[0]?.artifactId === 'string')
 
   // ── mixed batch: both files land, one warning ──
   const mixed = await ingestSessionFiles('sess-mix', [

@@ -706,11 +706,14 @@ export function registerAgentIpc(
     // Plugin/automation runs carry attachments the renderer never saw (no
     // composer row), so build the preview artifacts the chat card needs and ship
     // them on the user turn. Best-effort: a failed import just means no card.
+    // Issue #287 — send-time phase returns {rows, warnings} shape; warnings surface
+    // in the UI via the composer's warning channel.
     let eventAttachments: EventAttachmentView[] | undefined
+    const ingestWarnings: string[] = []
     if (attachments && attachments.length > 0) {
       try {
         const { ingestExistingSessionFiles } = await import('./session/ingest')
-        const rows = await ingestExistingSessionFiles(sessionId, attachments)
+        const { rows } = await ingestExistingSessionFiles(sessionId, attachments, (w) => ingestWarnings.push(...w))
         if (rows.length > 0) {
           const stamp = Date.now().toString(36)
           eventAttachments = rows.map((r, i) => ({
@@ -742,6 +745,7 @@ export function registerAgentIpc(
         turnId: initTurn.turnId,
         turnSeq: initTurn.turnSeq,
         ...(eventAttachments ? { attachments: eventAttachments } : {}),
+        ...(ingestWarnings.length > 0 ? { warnings: ingestWarnings } : {}),
       },
     })
 

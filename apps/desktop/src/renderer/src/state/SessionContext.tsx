@@ -1024,6 +1024,8 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         const isDuplicate = s.artifacts.some((x) => x.id === a.id)
         const now = Date.now()
         let targetMsgId: string | undefined
+        const matchesAttachment = (att: { name: string }, title: string) =>
+          att.name === title || att.name.replace(/\.[^.]+$/, '') === title
         if (msgId) {
           const hasTarget = s.messages.some((m) => m.role === 'assistant' && m.id === msgId)
           if (hasTarget) targetMsgId = msgId
@@ -1032,16 +1034,20 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         } else {
           if (action.turnId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant' && m.turnId === action.turnId)?.id
           if (!targetMsgId && runId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
-          if (!targetMsgId && a.title) {
+          // Check if ANY message already has this artifact attached — don't fall through
+          const alreadyAttached = s.messages.some((m) =>
+            m.attachments?.some((att) => att.artifactId === a.id),
+          )
+          if (!alreadyAttached && !targetMsgId && a.title) {
             const userMessage = [...s.messages].reverse().find((m) =>
-              m.role === 'user' && m.attachments?.some((attachment) => attachment.name === a.title),
+              m.role === 'user' && m.attachments?.some((attachment) => matchesAttachment(attachment, a.title)),
             )
             if (userMessage) targetMsgId = userMessage.id
           }
           // Host-created artifacts without a matching uploaded attachment belong
           // to latest assistant message so MessageList renders their cards.
-          if (!targetMsgId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant')?.id
-          if (!targetMsgId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'user')?.id
+          if (!alreadyAttached && !targetMsgId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant')?.id
+          if (!alreadyAttached && !targetMsgId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'user')?.id
         }
         let nextMessages = s.messages
         let didBind = false
@@ -1049,11 +1055,11 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
           didBind = true
           nextMessages = s.messages.map((m) => {
             if (m.id !== targetMsgId) return m
-            if (m.role === 'user' && a.title && m.attachments?.some((attachment) => attachment.name === a.title)) {
+            if (m.role === 'user' && a.title && m.attachments?.some((attachment) => matchesAttachment(attachment, a.title))) {
               return {
                 ...m,
                 attachments: m.attachments.map((attachment) =>
-                  attachment.name === a.title ? { ...attachment, artifactId: a.id } : attachment,
+                  matchesAttachment(attachment, a.title) ? { ...attachment, artifactId: a.id } : attachment,
                 ),
               }
             }

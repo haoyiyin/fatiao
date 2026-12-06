@@ -132,6 +132,8 @@ export type AgentEvent = {
   result?: unknown
   message?: string
   fatiaoCode?: string
+  /** Non-fatal upload conversion/degradation warnings for user_message events. */
+  warnings?: string[]
   /**
    * i18n key of a USER-VISIBLE system line (assistant_text channel), resolved by
    * the renderer through `t(locale, noticeKey)` — main never knows the UI
