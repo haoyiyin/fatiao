@@ -585,13 +585,13 @@ interface Window {
     steamProfile: () => Promise<unknown>
     steamAuthTicket: () => Promise<unknown>
     workshopStatus: () => Promise<unknown>
-    workshopList: (args: { tag: 'skill' | 'plugin'; page?: number }) => Promise<unknown>
-    workshopInstall: (args: { itemId: string; kind: 'skill' | 'plugin'; reinstall?: boolean }) => Promise<unknown>
-    workshopUnsubscribe: (args: { itemId: string; kind: 'skill' | 'plugin' }) => Promise<unknown>
+    workshopList: (args: { tag: 'skill' | 'plugin' | 'bot'; page?: number }) => Promise<unknown>
+    workshopInstall: (args: { itemId: string; kind: 'skill' | 'plugin' | 'bot'; reinstall?: boolean }) => Promise<unknown>
+    workshopUnsubscribe: (args: { itemId: string; kind: 'skill' | 'plugin' | 'bot' }) => Promise<unknown>
     workshopSync: () => Promise<unknown>
     workshopOpenExternal: (payload: { url: string }) => Promise<unknown>
     workshopUpload: (args: {
-      kind: 'skill' | 'plugin'
+      kind: 'skill' | 'plugin' | 'bot'
       slug: string
       title?: string
       description?: string
