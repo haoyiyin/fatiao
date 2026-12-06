@@ -112,6 +112,12 @@ export type MessageKey =
   | 'bot.delete.action'
   | 'bot.delete.defaultLocked'
   | 'bot.delete.failed'
+  | 'nav.market'
+  | 'marketplace.tab.bots'
+  | 'bot.menu.publish'
+  | 'workshop.botPublishNotice'
+  | 'workshop.botUnsubscribed'
+  | 'workshop.uploadBot'
   | 'bot.delete.impact.sessions'
   | 'bot.delete.impact.memory'
   | 'bot.delete.impact.skills'
@@ -361,6 +367,8 @@ export type MessageKey =
   | 'chat.thinking.label'
   | 'chat.thinking.expand'
   | 'chat.thinking.collapse'
+  | 'chat.thinking.active'
+  | 'chat.thinking.done'
   | 'chat.toolRunning'
   | 'chat.toolArgs'
   | 'chat.toolNameless'
@@ -373,6 +381,8 @@ export type MessageKey =
   | 'chat.failed'
   | 'chat.unknownError'
   | 'chat.sessionStartedAt'
+  | 'chat.jumpToBottom'
+  | 'chat.jumpToLatest'
   | 'chat.gapDivider.today'
   | 'chat.gapDivider.yesterday'
   | 'chat.gapDivider.older'
@@ -418,6 +428,19 @@ export type MessageKey =
   | 'toolRow.completed'
   | 'toolRow.truncated'
   | 'toolRow.withheld'
+  | 'toolRow.duration'
+  | 'toolRow.copy'
+  | 'toolRow.copied'
+  | 'toolRow.rawName'
+  | 'toolRow.action.readFile'
+  | 'toolRow.action.writeFile'
+  | 'toolRow.action.editFile'
+  | 'toolRow.action.runCommand'
+  | 'toolRow.action.searchCode'
+  | 'toolRow.action.webSearch'
+  | 'toolRow.action.fetchWeb'
+  | 'toolRow.action.delegateBot'
+  | 'toolRow.action.memory'
   | 'toolRow.approvalNeeded'
   | 'toolRow.approvalDenied'
   | 'chat.toolFail'
@@ -431,6 +454,14 @@ export type MessageKey =
   | 'chat.name.assistant'
   | 'chat.name.user'
   | 'chat.pending'
+  // #293: turn process rail keys
+  | 'chat.rail.summary'
+  | 'chat.rail.summaryNoDuration'
+  | 'chat.rail.summaryWithFailure'
+  | 'chat.rail.failedBadge'
+  | 'chat.rail.thinkingStep'
+  | 'chat.phase.preparing'
+  | 'chat.phase.synthesizing'
   | 'chat.project'
   | 'chat.projectNone'
   | 'chat.projectPick'
@@ -827,6 +858,12 @@ const zh: Record<MessageKey, string> = {
   'bot.delete.action': '删除',
   'bot.delete.defaultLocked': '默认机器人不可删除',
   'bot.delete.failed': '删除失败',
+  'nav.market': '市场',
+  'marketplace.tab.bots': '机器人',
+  'bot.menu.publish': '发布到市场',
+  'workshop.botPublishNotice': '将打包此机器人的基础配置、已启用技能和已启用第三方插件；聊天记录、记忆、通道凭据、定时任务和密钥将被自动排除或脱敏。',
+  'workshop.botUnsubscribed': '已退订，本地机器人及数据已保留',
+  'workshop.uploadBot': '发布机器人',
   'bot.delete.impact.sessions': '全部会话',
   'bot.delete.impact.memory': '全部记忆',
   'bot.delete.impact.skills': '机器人技能',
@@ -1074,6 +1111,8 @@ const zh: Record<MessageKey, string> = {
   'chat.thinking.label': '思考过程',
   'chat.thinking.expand': '展开思考',
   'chat.thinking.collapse': '收起思考',
+  'chat.thinking.active': '思考中… {duration}',
+  'chat.thinking.done': '已思考 {duration}',
   'chat.toolRunning': '执行中',
   'chat.toolArgs': '参数',
   'chat.toolNameless': '未命名的工具调用',
@@ -1088,6 +1127,8 @@ const zh: Record<MessageKey, string> = {
   // 会话首行的时间戳（侧栏行不再显示时间）。{date} 是本地化的短日期，{time} 是 24/12
   // 小时制的本地化时间；中文里两者直接相邻，英文用 `at` 连起来（Oct 16 at 20:04）。
   'chat.sessionStartedAt': '{date} {time}',
+  'chat.jumpToBottom': '↓ 回到底部',
+  'chat.jumpToLatest': '↓ 回到最新',
   // 消息之间的时间分隔线（间隔 ≥ 15 分钟才出现）。今天只显示时间，昨天加「昨天」，
   // 更早的日期显示短日期（跨年时带年份）。{date} / {time} 与上面的会话首行同一套本地化。
   'chat.gapDivider.today': '{time}',
@@ -1151,6 +1192,19 @@ const zh: Record<MessageKey, string> = {
   'toolRow.completed': '已完成',
   'toolRow.truncated': '预览已截断，仅显示开头部分',
   'toolRow.withheld': '无预览内容',
+  'toolRow.duration': '耗时',
+  'toolRow.copy': '复制',
+  'toolRow.copied': '已复制',
+  'toolRow.rawName': '原始工具名',
+  'toolRow.action.readFile': '读取文件',
+  'toolRow.action.writeFile': '写入文件',
+  'toolRow.action.editFile': '编辑文件',
+  'toolRow.action.runCommand': '运行命令',
+  'toolRow.action.searchCode': '搜索代码',
+  'toolRow.action.webSearch': '网页搜索',
+  'toolRow.action.fetchWeb': '抓取网页',
+  'toolRow.action.delegateBot': '委派机器人',
+  'toolRow.action.memory': '查询记忆',
   'toolRow.approvalNeeded': '需要你的确认',
   'toolRow.approvalDenied': '自动审批已拒绝',
   'chat.toolFail': '失败',
@@ -1164,6 +1218,14 @@ const zh: Record<MessageKey, string> = {
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': '你',
   'chat.pending': '正在回复…',
+  // #293: turn process rail
+  'chat.rail.summary': '已思考并执行 {count} 步 · {duration}',
+  'chat.rail.summaryNoDuration': '已思考并执行 {count} 步',
+  'chat.rail.summaryWithFailure': '已思考并执行 {count} 步 · {failed} 项失败{duration}',
+  'chat.rail.failedBadge': '{count} 项失败',
+  'chat.rail.thinkingStep': '思考过程',
+  'chat.phase.preparing': '正在连接模型…',
+  'chat.phase.synthesizing': '正在基于工具结果整理回答…',
   'chat.project': '项目文件夹',
   'chat.projectNone': '无',
   'chat.projectPick': '选择项目',
@@ -1551,6 +1613,12 @@ const en: Record<MessageKey, string> = {
   'bot.delete.action': 'Delete',
   'bot.delete.defaultLocked': 'The default bot cannot be deleted',
   'bot.delete.failed': 'Could not delete',
+  'nav.market': 'Market',
+  'marketplace.tab.bots': 'Bots',
+  'bot.menu.publish': 'Publish to Market',
+  'workshop.botPublishNotice': "Packages this bot's basic config, enabled skills, and enabled third-party plugins. Chats, memory, channel credentials, scheduled jobs, and secrets are automatically excluded or redacted.",
+  'workshop.botUnsubscribed': 'Unsubscribed; local bot and its data were kept',
+  'workshop.uploadBot': 'Publish Bot',
   'bot.delete.impact.sessions': 'All chats',
   'bot.delete.impact.memory': 'All memory',
   'bot.delete.impact.skills': 'Bot skills',
@@ -1797,6 +1865,8 @@ const en: Record<MessageKey, string> = {
   'chat.thinking.label': 'Thinking',
   'chat.thinking.expand': 'Expand thinking',
   'chat.thinking.collapse': 'Collapse thinking',
+  'chat.thinking.active': 'Thinking… {duration}',
+  'chat.thinking.done': 'Thought for {duration}',
   'chat.toolRunning': 'Running',
   'chat.toolArgs': 'Arguments',
   'chat.toolNameless': 'Unnamed tool call',
@@ -1809,6 +1879,8 @@ const en: Record<MessageKey, string> = {
   'chat.failed': 'Failed',
   'chat.unknownError': 'Unknown error',
   'chat.sessionStartedAt': '{date} at {time}',
+  'chat.jumpToBottom': '↓ Back to bottom',
+  'chat.jumpToLatest': '↓ Latest',
   // Divider between messages when a significant gap passed (≥ 15 min). Today
   // shows the time only, yesterday is labelled, older messages show the short
   // date (with the year only when it differs).
@@ -1867,6 +1939,19 @@ const en: Record<MessageKey, string> = {
   'toolRow.completed': 'Completed',
   'toolRow.truncated': 'Preview truncated — showing the beginning only',
   'toolRow.withheld': 'No preview content',
+  'toolRow.duration': 'Duration',
+  'toolRow.copy': 'Copy',
+  'toolRow.copied': 'Copied',
+  'toolRow.rawName': 'Raw tool name',
+  'toolRow.action.readFile': 'Read file',
+  'toolRow.action.writeFile': 'Write file',
+  'toolRow.action.editFile': 'Edit file',
+  'toolRow.action.runCommand': 'Run command',
+  'toolRow.action.searchCode': 'Search code',
+  'toolRow.action.webSearch': 'Web search',
+  'toolRow.action.fetchWeb': 'Fetch web',
+  'toolRow.action.delegateBot': 'Delegate bot',
+  'toolRow.action.memory': 'Query memory',
   'toolRow.approvalNeeded': 'Needs your confirmation',
   'toolRow.approvalDenied': 'Auto-approval denied',
   'chat.toolFail': 'Failed',
@@ -1880,6 +1965,14 @@ const en: Record<MessageKey, string> = {
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': 'You',
   'chat.pending': 'Responding…',
+  // #293: turn process rail
+  'chat.rail.summary': 'Thought and ran {count} steps · {duration}',
+  'chat.rail.summaryNoDuration': 'Thought and ran {count} steps',
+  'chat.rail.summaryWithFailure': 'Thought and ran {count} steps · {failed} failed{duration}',
+  'chat.rail.failedBadge': '{count} failed',
+  'chat.rail.thinkingStep': 'Thinking',
+  'chat.phase.preparing': 'Preparing response…',
+  'chat.phase.synthesizing': 'Synthesizing response from tool output…',
   'chat.project': 'Project folder',
   'chat.projectNone': 'None',
   'chat.projectPick': 'Choose project',

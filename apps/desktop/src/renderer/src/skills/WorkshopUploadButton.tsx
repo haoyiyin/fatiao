@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { pickLocalizedText } from '../i18n/localizedText'
-import { App, Button, Form, Input, Modal, Select, Typography } from 'antd'
+import { App, Alert, Button, Form, Input, Modal, Select, Typography } from 'antd'
 import { CloudUploadOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -8,9 +8,18 @@ import { t } from '../i18n/i18n'
 const { Text } = Typography
 const { TextArea } = Input
 
-type Kind = 'skill' | 'plugin'
+type Kind = 'skill' | 'plugin' | 'bot'
 
-type Item = { slug: string; name: string; nameEn?: string; description?: string; descriptionEn?: string }
+export type WorkshopUploadButtonProps = {
+  kind: Kind
+  items: { slug: string; name: string; nameEn?: string; description?: string; descriptionEn?: string }[]
+  onUploaded?: () => void
+  onNeedAgreement?: (url: string) => void
+  open?: boolean
+  onClose?: () => void
+  fixedSlug?: string
+  hideTrigger?: boolean
+}
 
 type IpcResult =
   | {
@@ -26,17 +35,12 @@ type IpcResult =
 
 const api = (): Window['api'] => (window as unknown as Window).api
 
-export default function WorkshopUploadButton(props: {
-  kind: Kind
-  items: Item[]
-  onUploaded?: () => void
-  onNeedAgreement?: (url: string) => void
-}): JSX.Element {
+export default function WorkshopUploadButton(props: WorkshopUploadButtonProps): JSX.Element {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
 
-  const [open, setOpen] = useState(false)
+  const [internalOpen, setInternalOpen] = useState(false)
   const [slug, setSlug] = useState<string>()
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -48,15 +52,18 @@ export default function WorkshopUploadButton(props: {
   const [uploading, setUploading] = useState(false)
   const previewInput = useRef<HTMLInputElement>(null)
 
+  const open = props.open ?? internalOpen
+  const setOpen = props.onClose ? (v: boolean) => { if (!v) props.onClose?.() ; else setInternalOpen(true) } : setInternalOpen
+
   const selected = useMemo(
     () => props.items.find((it) => it.slug === slug),
     [props.items, slug],
   )
 
-  const displayName = (it: Item) => pickLocalizedText(locale, it.name, it.nameEn)
-  const displayDesc = (it: Item) => pickLocalizedText(locale, it.description, it.descriptionEn)
+  const displayName = (it: typeof props.items[number]) => pickLocalizedText(locale, it.name, it.nameEn)
+  const displayDesc = (it: typeof props.items[number]) => pickLocalizedText(locale, it.description, it.descriptionEn)
 
-  const resetFromItem = (item: Item | undefined) => {
+  const resetFromItem = (item: typeof props.items[number] | undefined) => {
     setSlug(item?.slug)
     setTitle(item ? displayName(item) ?? '' : '')
     setDescription((item ? displayDesc(item) : undefined) ?? '')
@@ -68,7 +75,8 @@ export default function WorkshopUploadButton(props: {
   }
 
   const openModal = () => {
-    resetFromItem(props.items[0])
+    const firstItem = props.items[0]
+    resetFromItem(firstItem)
     setOpen(true)
   }
 
@@ -163,16 +171,24 @@ export default function WorkshopUploadButton(props: {
     }
   }
 
+  // Sync controlled mode when opened
+  if (props.open && !props.hideTrigger) {
+    if (props.fixedSlug) setSlug(props.fixedSlug)
+    else if (props.items.length > 0) resetFromItem(props.items[0])
+  }
+
   return (
     <>
-      <Button
-        type="text"
-        size="small"
-        icon={<CloudUploadOutlined />}
-        onClick={openModal}
-        title={t(locale, 'workshop.upload')}
-        aria-label={t(locale, 'workshop.upload')}
-      />
+      {!props.hideTrigger && (
+        <Button
+          type="text"
+          size="small"
+          icon={<CloudUploadOutlined />}
+          onClick={openModal}
+          title={t(locale, 'workshop.upload')}
+          aria-label={t(locale, props.kind === 'bot' ? 'workshop.uploadBot' : 'workshop.upload')}
+        />
+      )}
       <Modal
         open={open}
         title={t(locale, 'workshop.uploadTitle')}
@@ -183,6 +199,9 @@ export default function WorkshopUploadButton(props: {
         onCancel={() => setOpen(false)}
         destroyOnClose
       >
+        {props.kind === 'bot' && (
+          <Alert type="info" showIcon message={t(locale, 'workshop.botPublishNotice')} style={{ marginBottom: 12 }} />
+        )}
         <Form layout="vertical" size="small" style={{ marginTop: 8 }}>
           <Form.Item label={t(locale, 'workshop.pickItem')} required>
             <Select

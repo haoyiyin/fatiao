@@ -1344,7 +1344,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   max-height: 7.5em; /* ~5 lines @ 12px/1.5 */
   overflow-x: hidden;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  /* B1: allow scroll chaining to chat messages */
   scrollbar-width: thin;
 }
 .ft-assistant-thinking-scroll.ft-think-fade-top {
@@ -1390,6 +1390,41 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   border: none;
   border-radius: 0;
   box-shadow: none;
+}
+/* Full natural flow for completed thinking (no max-height, no scrollbar) */
+.ft-assistant-thinking-full,
+.ft-assistant-thinking-expanded {
+  overflow: visible;
+  max-height: none;
+  margin-top: 4px;
+}
+.ft-assistant-thinking-expanded .ft-assistant-thinking-body {
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+  background: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* Live pulse indicator for active thinking */
+.ft-thinking-live-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ft-accent);
+  margin-right: 6px;
+  animation: ft-thinking-pulse 1.5s ease-in-out infinite;
+  opacity: 0.7;
+}
+@keyframes ft-thinking-pulse {
+  0%, 100% { opacity: 0.5; transform: scale(0.9); }
+  50% { opacity: 0.9; transform: scale(1.1); }
 }
 
 /* ── Step 5 — Bubble wrap + name label ── */
@@ -6523,4 +6558,199 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-oauth-header .ft-oauth-actions {
   margin-top: 0;
+}
+
+/* B1: Jump-to-latest button for thinking scroll (compact flat pill) */
+.ft-assistant-thinking-scroll-wrap {
+  position: relative;
+}
+.ft-thinking-jump-latest {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--ft-border);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text);
+  font-size: 12px;
+  border-radius: var(--ft-radius-pill);
+  cursor: pointer;
+  transition: background-color var(--ft-ease), border-color var(--ft-ease);
+  box-shadow: none;
+  z-index: 1;
+}
+.ft-thinking-jump-latest:hover {
+  background: var(--ft-bg-hover);
+  border-color: var(--ft-text-secondary);
+}
+[data-theme="light"] .ft-thinking-jump-latest {
+  border-color: rgba(0, 0, 0, 0.1);
+}
+[data-theme="light"] .ft-thinking-jump-latest:hover {
+  border-color: rgba(0, 0, 0, 0.18);
+}
+
+/* B1: Jump-to-bottom pill for chat messages (compact flat pill, floats above composer) */
+.ft-chat-jump-bottom {
+  position: sticky;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 14px;
+  border: 1px solid var(--ft-border);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text);
+  font-size: 13px;
+  border-radius: var(--ft-radius-pill);
+  cursor: pointer;
+  transition: background-color var(--ft-ease), border-color var(--ft-ease);
+  box-shadow: none;
+  z-index: 2;
+  margin-top: 8px;
+}
+.ft-chat-jump-bottom:hover {
+  background: var(--ft-bg-hover);
+  border-color: var(--ft-text-secondary);
+}
+[data-theme="light"] .ft-chat-jump-bottom {
+  border-color: rgba(0, 0, 0, 0.1);
+}
+[data-theme="light"] .ft-chat-jump-bottom:hover {
+  border-color: rgba(0, 0, 0, 0.18);
+}
+
+/* ── Tool row duration badge (flat, tabular nums) ─────────────────────────── */
+.ft-tool-row-duration {
+  font-size: 12px;
+  color: var(--ft-text-muted);
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: var(--ft-radius-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Tool row copy button (flat, icon-only) ──────────────────────────────── */
+.ft-tool-row-copy-btn {
+  appearance: none;
+  border: var(--ft-border);
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: var(--ft-radius-sm);
+  cursor: pointer;
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+  box-shadow: none;
+  margin-left: 8px;
+}
+.ft-tool-row-copy-btn:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
+  border-color: var(--ft-text-secondary);
+}
+
+/* ── Tool row detail head (flat label + copy) ─────────────────────────────── */
+.ft-tool-row-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.ft-tool-row-detail-label {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  flex: 1;
+}
+
+/* ── Tool row summary error state (muted red text) ─────────────────────────── */
+.ft-tool-row-summary--error {
+  color: var(--ft-text-secondary);
+}
+
+/* ── Tool row raw name (muted, small) ─────────────────────────────────────── */
+.ft-tool-row-raw-name {
+  margin-left: 6px;
+  font-family: var(--ft-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.58;
+}
+
+/* ── #293 Turn Process Rail (flat UI) ────────────────────────────────────── */
+.ft-turn-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  box-shadow: none;
+}
+.ft-turn-rail-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  background: transparent;
+  border: 1px solid var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  padding: 4px 10px;
+  cursor: pointer;
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+  box-shadow: none;
+}
+.ft-turn-rail-toggle:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
+  border-color: var(--ft-border);
+}
+.ft-turn-rail-failed {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  font-size: 10px;
+  color: var(--ft-danger);
+  background: transparent;
+  border-radius: var(--ft-radius-sm);
+  padding: 2px 6px;
+}
+.ft-turn-rail-body {
+  position: relative;
+  padding-left: 12px;
+  margin-left: 4px;
+  border-left: 1px solid var(--ft-border);
+}
+.ft-turn-rail-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ft-text-body);
+  background: transparent;
+  border-radius: var(--ft-radius-sm);
+  padding: 4px 0;
+  box-shadow: none;
+}
+.ft-phase-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+  background: transparent;
+  border-radius: var(--ft-radius-sm);
+  padding: 2px 8px;
+  box-shadow: none;
+}
+.ft-phase-hint-text {
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+  font-weight: 500;
 }

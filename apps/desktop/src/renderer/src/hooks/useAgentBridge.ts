@@ -24,6 +24,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import { transientErrorText } from '../chat/errorRetry'
+import { setThinkingActiveReader, isThinkingActiveReader, clearThinkingActiveReader } from '../chat/thinkingDisplay'
 import type { AgentEvent, SubagentAgentView } from '../../../main/agent/types'
 import {
   artifactEditable,
@@ -126,6 +127,8 @@ type StreamEntry = {
   text: string
   thinking: string
   firstTextTs: number
+  thinkingStartedAt?: number
+  thinkingEndedAt?: number
   runId?: string
   /** Persisted contiguous-prefix watermark (seeded from Message.deltaSeq at
    * reattach). A delta seq <= this is already durable → skip on replay. Bounded:
@@ -159,6 +162,15 @@ type PendingSendMeta = {
   annotations?: MessageAnnotation[]
 }
 
+/** Track tool start times keyed by toolCallId or fallback `${sid}:${toolName}`. */
+type ToolStartMap = Map<string, number>
+const toolStartTimes = new WeakMap<StreamMap, ToolStartMap>()
+function toolStartMapFor(m: StreamMap): ToolStartMap {
+  let x = toolStartTimes.get(m)
+  if (!x) { x = new Map(); toolStartTimes.set(m, x) }
+  return x
+}
+
 const finalizedByStream = new WeakMap<StreamMap, Map<string, { messageId: string }>>()
 function finalizedOf(m: StreamMap): Map<string, { messageId: string }> {
   let x = finalizedByStream.get(m)
@@ -168,6 +180,8 @@ function finalizedOf(m: StreamMap): Map<string, { messageId: string }> {
 function finalizedSet(m: StreamMap, key: string, messageId: string): void {
   const mp = finalizedOf(m)
   mp.set(key, { messageId })
+  // Clean up active reader latch on finalization
+  clearThinkingActiveReader(messageId)
   if (mp.size > 32) {
     const oldest = mp.keys().next().value as string | undefined
     if (oldest !== undefined) mp.delete(oldest)
@@ -369,7 +383,10 @@ function closePriorTurnStreams(
       durationMs: Math.max(0, ts - v.firstTextTs),
     }
     if (v.thinking.length > 0) {
-      patch.thinkingCollapsed = true
+      const keepExpanded = isThinkingActiveReader(v.messageId)
+      if (!keepExpanded) {
+        patch.thinkingCollapsed = true
+      }
       patch.thinking = v.thinking
     }
     dispatch({ type: 'message/update', sessionId: sid, messageId: v.messageId, silent: true, ...patch } as SessionAction)
@@ -781,8 +798,14 @@ function applyAssistantDelta(
       durationMs: Math.max(0, nowTs - current.firstTextTs),
     }
     if (current.thinking.length > 0) {
-      closed['thinkingCollapsed'] = true
+      const keepExpanded = isThinkingActiveReader(current.messageId)
+      if (!keepExpanded) {
+        closed['thinkingCollapsed'] = true
+      }
       closed['thinking'] = current.thinking
+      if (current.thinkingStartedAt && !closed.thinkingDurationMs) {
+        closed.thinkingDurationMs = Math.max(0, nowTs - current.thinkingStartedAt)
+      }
     }
     dispatch({
       type: 'message/update',
@@ -807,26 +830,30 @@ function applyAssistantDelta(
       text: kind === 'text' ? event.text! : '',
       thinking: kind === 'thinking' ? event.text! : '',
       firstTextTs: nowTs,
+      thinkingStartedAt: kind === 'thinking' ? nowTs : undefined,
+      thinkingEndedAt: undefined,
       runId: event.runId,
       ...(seq != null ? { deltaSeqs: new Set<number>([seq]) } : {}),
     }
     if (seq != null) markDelta(entry, seq)
     streamMsg.set(key, entry)
     finalizedSet(streamMsg, key, messageId)
+    const newMsg: Message = {
+      id: messageId,
+      role: 'assistant',
+      content: kind === 'text' ? event.text! : '',
+      ...(kind === 'thinking' ? { thinking: event.text! } : {}),
+      ...(entry.thinkingStartedAt != null ? { thinkingStartedAt: entry.thinkingStartedAt } : {}),
+      createdAt: nowTs,
+      runId: event.runId,
+      ...(event.turnId ? { turnId: event.turnId } : {}),
+      ...(seq != null ? { deltaSeq: entry.deltaBase } : {}),
+    }
     dispatch({
       type: 'message/append',
       sessionId: sid,
       silent: !!opts?.silent,
-      message: {
-        id: messageId,
-        role: 'assistant',
-        content: kind === 'text' ? event.text! : '',
-        ...(kind === 'thinking' ? { thinking: event.text! } : {}),
-        createdAt: nowTs,
-        runId: event.runId,
-        ...(event.turnId ? { turnId: event.turnId } : {}),
-        ...(seq != null ? { deltaSeq: entry.deltaBase } : {}),
-      },
+      message: newMsg,
     })
     return
   }
@@ -836,17 +863,33 @@ function applyAssistantDelta(
     : curField + event.text!
   // Exact path: advance the contiguous watermark on the new entry and persist it
   // (deltaSeq = contiguous base), never the raw seq. Repeated chunks stay intact.
-  const entry = { ...prev, [kind === 'thinking' ? 'thinking' : 'text']: next }
+  const entry: StreamEntry = { ...prev, [kind === 'thinking' ? 'thinking' : 'text']: next }
   if (seq != null) markDelta(entry, seq)
   streamMsg.set(key, entry)
   finalizedSet(streamMsg, key, entry.messageId)
+  const updatePatch: Record<string, unknown> = {
+    ...(kind === 'thinking' ? { thinking: next } : { content: next }),
+    ...(seq != null ? { deltaSeq: entry.deltaBase } : {}),
+  }
+  // Track thinking duration: first text after thinking marks end
+  if (kind === 'text' && prev.thinking.length > 0 && !prev.thinkingEndedAt && prev.thinkingStartedAt) {
+    entry.thinkingEndedAt = nowTs
+    updatePatch.thinkingDurationMs = Math.max(0, nowTs - prev.thinkingStartedAt)
+  }
+  if (kind === 'thinking' && !prev.thinkingStartedAt) {
+    entry.thinkingStartedAt = nowTs
+    updatePatch.thinkingStartedAt = nowTs
+  }
+  // Compute thinkingDurationMs when thinking ends (first text after thinking)
+  if (kind === 'text' && prev.thinking.length > 0 && entry.thinkingEndedAt && entry.thinkingStartedAt && !updatePatch.thinkingDurationMs) {
+    updatePatch.thinkingDurationMs = Math.max(0, entry.thinkingEndedAt - entry.thinkingStartedAt)
+  }
   dispatch({
     type: 'message/update',
     sessionId: sid,
     messageId: prev.messageId,
     silent: !!opts?.silent,
-    ...(kind === 'thinking' ? { thinking: next } : { content: next }),
-    ...(seq != null ? { deltaSeq: entry.deltaBase } : {}),
+    ...updatePatch,
   })
 }
 
@@ -958,6 +1001,10 @@ export function applyAgentEvent(
     // losing it forever). Metadata only: every other field is unchanged.
     const cat = traceCategoryOf(event.call)
     const displayName = event.call.name.replace(/_/g, '.')
+    // Track start time for duration computation on tool_end
+    const startMap = toolStartMapFor(streamMsg)
+    const timeKey = startCallId ?? `${sid}:${displayName}`
+    startMap.set(timeKey, Date.now())
     dispatch({
       type: 'message/append',
       sessionId: sid,
@@ -975,7 +1022,8 @@ export function applyAgentEvent(
         traceCategory: cat,
         traceLabel: displayName,
         ...(startCallId ? { toolCallId: startCallId } : {}),
-        ...(event.turnId ? { turnId: event.turnId } : {})
+        ...(event.turnId ? { turnId: event.turnId } : {}),
+        ...(startCallId ? { toolStartedAt: Date.now() } : {}),
       },
     })
     return
@@ -994,6 +1042,12 @@ export function applyAgentEvent(
     // toolCallId, the reducer finalizes ONLY the row with that exact id —
     // otherwise the legacy (toolName, runId, turnId) fallback applies.
     const endCallId = toolCallIdOf(event.call)
+    // Compute durationMs from start time
+    const startMap = toolStartMapFor(streamMsg)
+    const timeKey = endCallId ?? `${sid}:${event.call.name.replace(/_/g, '.')}`
+    const startedAt = startMap.get(timeKey)
+    const durationMs = startedAt != null ? Math.max(0, Date.now() - startedAt) : undefined
+    startMap.delete(timeKey)
     dispatch({
       type: 'message/toolFinalize',
       sessionId: sid,
@@ -1006,7 +1060,8 @@ export function applyAgentEvent(
       ...(typeof event.message === 'string' && event.message ? { content: event.message } : {}),
       runId: event.runId,
       ...(endCallId ? { toolCallId: endCallId } : {}),
-      ...(event.turnId ? { turnId: event.turnId } : {})
+      ...(event.turnId ? { turnId: event.turnId } : {}),
+      ...(durationMs != null ? { durationMs } : {})
     })
     // tool_end.result may be object (details) or JSON string (content text).
     const toolName = event.call.name.replace(/_/g, '.')
@@ -1098,8 +1153,14 @@ export function applyAgentEvent(
         durationMs: Math.max(0, nowTs - entry.firstTextTs),
       }
       if (entry.thinking.length > 0) {
-        patch.thinkingCollapsed = true
+        const keepExpanded = isThinkingActiveReader(entry.messageId)
+        if (!keepExpanded) {
+          patch.thinkingCollapsed = true
+        }
         patch.thinking = entry.thinking
+        if (entry.thinkingStartedAt && !patch.thinkingDurationMs) {
+          patch.thinkingDurationMs = Math.max(0, nowTs - entry.thinkingStartedAt)
+        }
       }
       dispatch({
         type: 'message/update',
@@ -1119,6 +1180,11 @@ export function applyAgentEvent(
       finalizedSet(streamMsg, key, messageId)
     }
     streamMsg.delete(key)
+    // Clear tool start times for this session on done
+    const startMap = toolStartMapFor(streamMsg)
+    for (const [k] of startMap) {
+      if (k.startsWith(sid + ':')) startMap.delete(k)
+    }
     // no status bubble — agent text/tools already in chat
     // running flag: do NOT clear here — queue drain may still own session.
     // onAgentLog / onSend finally re-sync via agentSubscribe.busy.
@@ -1133,17 +1199,25 @@ export function applyAgentEvent(
     if (entry) {
       const nowTs = event.ts || Date.now()
       // Always stamp durationMs so UI never re-typewriters this bubble on session switch.
-      dispatch({
+      const patch: Record<string, unknown> = {
         type: 'message/update',
         sessionId: sid,
         messageId: entry.messageId,
         silent,
         content: entry.text,
         durationMs: Math.max(0, nowTs - entry.firstTextTs),
-        ...(entry.thinking.length > 0
-          ? { thinkingCollapsed: true, thinking: entry.thinking }
-          : {})
-      })
+      }
+      if (entry.thinking.length > 0) {
+        const keepExpanded = isThinkingActiveReader(entry.messageId)
+        if (!keepExpanded) {
+          patch.thinkingCollapsed = true
+        }
+        patch.thinking = entry.thinking
+        if (entry.thinkingStartedAt && !patch.thinkingDurationMs) {
+          patch.thinkingDurationMs = Math.max(0, nowTs - entry.thinkingStartedAt)
+        }
+      }
+      dispatch(patch as SessionAction)
     }
     streamMsg.delete(key)
     if (!opts?.skipIfReplay) {
@@ -1407,6 +1481,8 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
    * collapse into ONE row. Renderer-local (never persisted) and hard-capped
    * (PROMPT_SEEN_MAX), so it cannot grow without bound. */
   const promptSeenRef = useRef(new Set<string>())
+  /** Per-tool-call start timestamps: toolCallId -> startedAt. Cleaned on tool_end or run end. */
+  const toolStartRef = useRef<Map<string, number>>(new Map())
   // Event-before-render records stay briefly reserved so live/replay duplicate
   // delivery cannot append a second row before React exposes optimistic append.
   useEffect(() => {

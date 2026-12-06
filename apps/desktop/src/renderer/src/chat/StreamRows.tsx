@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useSyncExternalStore } from 'react'
 import { useSettings } from '../state/SettingsContext'
-import { t } from '../i18n/i18n'
+import { t, type MessageKey } from '../i18n/i18n'
 import { pickLocalizedText } from '../i18n/localizedText'
 import {
   getPluginLocaleVersion,
@@ -8,6 +8,7 @@ import {
   subscribePluginLocaleTables,
 } from '../plugins/pluginLocaleText'
 import type { Message, TraceCategory } from '../types/session'
+import { humanizeToolCall, formatToolDuration, shouldShowLiveToolTimer, extractToolErrorSnippet } from './toolDisplay'
 
 function firstLine(text: string): string {
   const nl = text.indexOf('\n')
@@ -293,10 +294,22 @@ export function promptRowHead(input: {
 export function ToolCallRow({ message }: { message: Message }): JSX.Element {
   const { locale } = useSettings().settings
   const [open, setOpen] = useState(false)
+  const [elapsedMs, setElapsedMs] = useState<number | null>(null)
   const running = message.toolRunning === true
   const ok = message.toolOk === true
   const isAsk = message.toolName === 'plugin.ask.question' || message.toolName === 'ask_user_question'
   const cat = traceCategoryOf(message)
+  // Live duration timer while running
+  useEffect(() => {
+    if (!running) {
+      setElapsedMs(null)
+      return
+    }
+    const interval = setInterval(() => {
+      setElapsedMs(Date.now() - (message.toolStartedAt ?? Date.now()))
+    }, 200)
+    return () => clearInterval(interval)
+  }, [running, message.toolStartedAt])
   // QA-1028 #5: badge copy for the row (one shared cache per app run).
   const badgeCopy = useSyncExternalStore(subscribeBadgeCopy, badgeCopySnapshot)
   useSyncExternalStore(subscribePluginLocaleTables, getPluginLocaleVersion)
@@ -343,6 +356,13 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
     promptType,
     traceLabel: promptLabel,
   })
+  // Humanized verb for non-ask/non-prompt rows
+  const humanized = !isAsk && cat !== 'prompt'
+    ? humanizeToolCall(message.toolName, message.toolArgs ?? {}, locale, (key, vars) => t(locale, key as MessageKey, vars))
+    : null
+  // Duration display: live timer while running, static on completion
+  const showDuration = running && elapsedMs != null ? shouldShowLiveToolTimer(elapsedMs) : (!running && message.durationMs != null)
+  const durationText = running && elapsedMs != null ? formatToolDuration(elapsedMs) : (message.durationMs != null ? formatToolDuration(message.durationMs) : undefined)
   return (
     <div
       className="ft-tool-row"
@@ -364,11 +384,15 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
           className="ft-tool-row-name"
           title={!isAsk && !message.toolName ? message.content : undefined}
         >
-          {isAsk ? t(locale, 'chat.askTrace') : message.toolName}
+          {isAsk ? t(locale, 'chat.askTrace') : (humanized?.mapped === true ? humanized.verb : message.toolName)}
           {/* QA-1029b: a call that arrived with an empty function.name used to
               render as a bare "⚙ Tool" — indistinguishable from a product bug. The
               raw pi sentence stays in `title`; the row gets a real label. */}
           {!isAsk && !message.toolName ? t(locale, 'chat.toolNameless') : null}
+          {/* Raw tool name when mapped */}
+          {humanized?.mapped === true && humanized.rawName !== humanized.verb && (
+            <span className="ft-tool-row-raw-name" title={humanized.rawName}> {' '}{humanized.rawName}</span>
+          )}
         </span>
         {promptHead.kind && <span className="ft-tool-row-kind">{promptHead.kind}</span>}
         {running ? (
@@ -392,22 +416,52 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
             </span>
           )
         ) : ok === false && message.content ? (
-          <span className="ft-tool-row-summary" title={message.content}>
-            {approvalSummaryOf(message.content, (key) => t(locale, key)) ?? (message.content.split('\n')[0] ?? message.content).slice(0, 60)}
+          <span className="ft-tool-row-summary ft-tool-row-summary--error" title={message.content}>
+            {approvalSummaryOf(message.content, (key) => t(locale, key)) ?? extractToolErrorSnippet(message.content, message.toolValue) ?? (message.content.split('\n')[0] ?? message.content).slice(0, 60)}
           </span>
         ) : cat === 'terminal' && commandText ? (
           <span className="ft-tool-row-summary" title={commandText}>
             {commandText.slice(0, 60)}
+          </span>
+        ) : humanized?.target ? (
+          <span className="ft-tool-row-summary" title={humanized.target}>
+            {humanized.target}
           </span>
         ) : (
           <span className="ft-tool-row-summary">
             {ok ? t(locale, 'toolRow.completed') : t(locale, 'chat.toolFail')}
           </span>
         )}
+        {showDuration && <span className="ft-tool-row-duration" title={t(locale, 'toolRow.duration')}>{durationText}</span>}
         <span className="ft-tool-row-chevron">{open ? '▾' : '▸'}</span>
       </button>
       {open && (
         <div className="ft-tool-row-detail">
+          {/* Arguments/Command section with copy button */}
+          {(cat === 'terminal' ? commandText : argsText) && (
+            <>
+              <div className="ft-tool-row-detail-head">
+                <span className="ft-tool-row-detail-label">
+                  {cat === 'terminal' ? t(locale, 'toolRow.command') : t(locale, 'chat.toolArgs')}
+                </span>
+                <button
+                  type="button"
+                  className="ft-tool-row-copy-btn"
+                  onClick={async () => {
+                    const text = cat === 'terminal' ? commandText : argsText
+                    await navigator.clipboard.writeText(text)
+                    // 1500ms feedback
+                    setTimeout(() => {}, 1500)
+                  }}
+                  aria-label={t(locale, 'toolRow.copy')}
+                  title={t(locale, 'toolRow.copy')}
+                >
+                  {t(locale, 'toolRow.copy')}
+                </button>
+              </div>
+              <pre className="ft-tool-row-pre">{cat === 'terminal' ? commandText : argsText}</pre>
+            </>
+          )}
           {isAsk && message.toolQuestion && (
             <>
               <div className="ft-tool-row-detail-label">{t(locale, 'chat.askQuestion')}</div>
@@ -432,27 +486,26 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
                 <div className="ft-tool-row-note">{t(locale, 'toolRow.truncated')}</div>
               )}
             </>
-          ) : (
+          ) : null}
+          {resultText && (
             <>
-              {cat === 'terminal'
-                ? commandText && (
-                  <>
-                    <div className="ft-tool-row-detail-label">{t(locale, 'toolRow.command')}</div>
-                    <pre className="ft-tool-row-pre">{commandText}</pre>
-                  </>
-                )
-                : argsText && (
-                  <>
-                    <div className="ft-tool-row-detail-label">{t(locale, 'chat.toolArgs')}</div>
-                    <pre className="ft-tool-row-pre">{argsText}</pre>
-                  </>
-                )}
-              {resultText && (
-                <>
-                  <div className="ft-tool-row-detail-label">{t(locale, 'chat.toolResult')}</div>
-                  <pre className="ft-tool-row-pre">{resultText}</pre>
-                </>
-              )}
+              <div className="ft-tool-row-detail-head">
+                <span className="ft-tool-row-detail-label">{t(locale, 'chat.toolResult')}</span>
+                <button
+                  type="button"
+                  className="ft-tool-row-copy-btn"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(resultText)
+                    // 1500ms feedback
+                    setTimeout(() => {}, 1500)
+                  }}
+                  aria-label={t(locale, 'toolRow.copy')}
+                  title={t(locale, 'toolRow.copy')}
+                >
+                  {t(locale, 'toolRow.copy')}
+                </button>
+              </div>
+              <pre className="ft-tool-row-pre">{resultText}</pre>
             </>
           )}
           {!running && (
@@ -465,42 +518,6 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
           )}
         </div>
       )}
-    </div>
-  )
-}
-
-/**
- * Reasoning stream row (dsh ReasoningRow): collapsed one-liner — latest line
- * scrolling while streaming, first line when done — expandable to full text.
- */
-export function ReasoningStreamRow({ text, running }: { text: string; running: boolean }): JSX.Element {
-  const { locale } = useSettings().settings
-  const [open, setOpen] = useState(false)
-  const summaryRef = useRef<HTMLSpanElement>(null)
-  const summary = running ? latestLine(text) : firstLine(text)
-  // While streaming, keep the summary scrolled to its tail (left→right scroll).
-  useEffect(() => {
-    const el = summaryRef.current
-    if (!el) return
-    el.scrollLeft = running ? el.scrollWidth - el.clientWidth : 0
-  }, [running, summary])
-
-  return (
-    <div className="ft-reason-row" data-state={running ? 'running' : 'ok'} data-open={open || undefined}>
-      <button
-        type="button"
-        className="ft-reason-row-head"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className="ft-reason-row-icon">✻</span>
-        <span className="ft-reason-row-title">{t(locale, 'chat.thinking.label')}</span>
-        <span ref={summaryRef} className="ft-reason-row-summary">
-          {summary}
-        </span>
-        <span className="ft-reason-row-chevron">{open ? '▾' : '▸'}</span>
-      </button>
-      {open && <pre className="ft-reason-row-body">{text}</pre>}
     </div>
   )
 }

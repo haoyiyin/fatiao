@@ -32,6 +32,7 @@ import {
   EditOutlined,
   MoreOutlined,
   WechatOutlined,
+  CloudUploadOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -55,6 +56,7 @@ import { acceptRenameTitle, buildTitleUiEventPayload } from './sessionRename'
 import SearchPanel from '../search/SearchPanel'
 import { sessionTitleMatches, isSearchableQuery } from '../search/searchModel'
 import { requestMessageJump } from '../chat/messageJump'
+import WorkshopUploadButton, { type WorkshopUploadButtonProps } from '../skills/WorkshopUploadButton'
 
 type DeleteConfirmEvent =
   | { type: 'open'; sessionId: string }
@@ -619,11 +621,24 @@ export default function LeftSidebar({
     })
   }, [activeBotId, locale, message, modal, onBotDeleted])
 
+  const [publishModalOpen, setPublishModalOpen] = useState(false)
+  const [publishFixedSlug, setPublishFixedSlug] = useState<string | undefined>(undefined)
+
+  const handlePublishBot = (botId: string) => {
+    setPublishFixedSlug(botId)
+    setPublishModalOpen(true)
+  }
+
   const botMenuItems: MenuProps['items'] = [
     {
       key: 'edit',
       icon: <EditOutlined />,
       label: t(locale, 'common.edit'),
+    },
+    {
+      key: 'publish',
+      icon: <CloudUploadOutlined />,
+      label: t(locale, 'bot.menu.publish'),
     },
     {
       key: 'delete',
@@ -720,6 +735,7 @@ export default function LeftSidebar({
             onClick: ({ key, domEvent }) => {
               domEvent.stopPropagation()
               if (key === 'edit') onOpenBotConfig()
+              else if (key === 'publish') handlePublishBot(activeBotId)
               else if (key === 'delete') requestBotDelete()
             },
           }}
@@ -1102,6 +1118,21 @@ export default function LeftSidebar({
             brand row's 3-dot menu now (one bot, one menu). The window Settings page
             stays on the rail, so this column still owns no app-global entry point. */}
       </div>
+      {publishModalOpen && (
+        <WorkshopUploadButton
+          kind="bot"
+          items={[
+            {
+              slug: activeBotId,
+              name: bot?.name ?? t(locale, 'nav.mainChat'),
+              description: `Bot: ${bot?.name ?? ''}`,
+            },
+          ]}
+          open={publishModalOpen}
+          onClose={() => setPublishModalOpen(false)}
+          fixedSlug={publishFixedSlug}
+        />
+      )}
     </div>
   )
 }

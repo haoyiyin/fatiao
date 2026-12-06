@@ -29,9 +29,11 @@ export type MarketplaceTab = 'skills' | 'plugins'
  *
  * `initialSelectedId` is the composer's jump: it opens 管理 ▸ 插件 on that pack's
  * config card (one mount, keyed per cell, like the old single page did).
+ *
+ * #289: removed the Manage/Market toggle; this page now ONLY shows Skills/Plugins tabs
+ * for LOCAL management (installed skills + installed plugins). Steam Workshop browsing
+ * moved to Market (nav.market) with 3 tabs: Skills / Plugins / Bots.
  */
-export type MarketplaceSection = 'manage' | 'market'
-
 export default function MarketplacePage({
   initialTab,
   initialSelectedId,
@@ -46,27 +48,14 @@ export default function MarketplacePage({
   const { settings } = useSettings()
   const { locale } = settings
   const [kind, setKind] = useState<MarketplaceTab>(initialTab ?? 'skills')
-  // 管理 first: the page is 连接器, and what you already have wired up is the subject.
+  // 管理 first: the page is 连接器，and what you already have wired up is the subject.
   // (A "configure this pack" jump is likewise something already installed.)
-  const [section, setSection] = useState<MarketplaceSection>('manage')
   // Consumed once: leaving 管理 ▸ 插件 and coming back must not re-open the card.
   const [jumpId, setJumpId] = useState<string | undefined>(initialSelectedId)
 
   return (
     <div className="ft-auto-panel ft-marketplace">
       <div className="ft-skills-header ft-marketplace-kinds">
-        <Segmented
-          size="small"
-          value={section}
-          onChange={(v) => {
-            setSection(v as MarketplaceSection)
-            setJumpId(undefined)
-          }}
-          options={[
-            { label: t(locale, 'marketplace.section.manage'), value: 'manage' },
-            { label: t(locale, 'marketplace.section.market'), value: 'market' },
-          ]}
-        />
         <Segmented
           size="small"
           value={kind}
@@ -84,16 +73,16 @@ export default function MarketplacePage({
         {kind === 'skills' ? (
           <SkillsPanel
             catalog
-            key={`skills-${section}`}
-            view={section === 'manage' ? 'skills' : 'workshop'}
+            key="skills-manage"
+            view="skills"
             onCreate={onCreateSkill}
           />
         ) : (
           <PluginsPanel
             catalog
-            key={`plugins-${section}`}
-            view={section === 'manage' ? 'installed' : 'workshop'}
-            initialSelectedId={section === 'manage' ? jumpId : undefined}
+            key="plugins-manage"
+            view="installed"
+            initialSelectedId={jumpId}
             onCreate={onCreatePlugin}
           />
         )}

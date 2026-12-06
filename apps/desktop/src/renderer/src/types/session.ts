@@ -96,6 +96,10 @@ export interface Message {
    * id-less producers (mock/steps) omit it and keep the legacy name+run/turn
    * matching path. Never synthesized from name/args/order. */
   toolCallId?: string
+  /** When tool_start was seen (timestamp in ms). Optional — only set during
+   * live streaming; used to compute durationMs on tool_end. Absent on older
+   * persisted rows. */
+  toolStartedAt?: number
   /** Assistant delta identity (Slice 1b): 1-based per-turn delta watermark of the
    * contiguous prefix durably persisted into this row. Lets replay/live re-seed
    * exact dedupe so a repeated chunk (a,b,b) stays abb instead of collapsing.
@@ -107,6 +111,10 @@ export interface Message {
   traceLabel?: string
   /** Trace body text (Slice 4): the details shown when the row is expanded. */
   traceText?: string
+  /** When thinking started (timestamp in ms). Optional — only set during streaming turns. */
+  thinkingStartedAt?: number
+  /** Total thinking duration in milliseconds when turn completed. Optional — persisted via ui-events for history replay. */
+  thinkingDurationMs?: number
   /** Trace body was clipped to a producer-side length cap (Slice 4). */
   traceTruncated?: boolean
   /** Trace prompt subtype (Slice 4): which prompt variant this row records. */

@@ -106,7 +106,7 @@ check('1 the workbench segment is app-global only, and has NO skills entry', () 
   const order = [...seg.matchAll(/globalRow\('([a-z]+)'/g)].map((m) => m[1])
   const mutated = MUT === 'rail-skills' ? [...order, 'skills'] : order
   // #265 — the third stop installs BOTH kinds now, so it is the Marketplace.
-  assert.deepEqual(mutated, ['activity', 'library', 'marketplace', 'settings'])
+  assert.deepEqual(mutated, ['activity', 'library', 'marketplace', 'market', 'settings'])
 })
 
 check('1 `default` is pinned first in the rail order, and the input array is untouched', () => {

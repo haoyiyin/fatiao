@@ -81,6 +81,8 @@ export interface ProjectionMessage {
   turnId?: string
   thinking?: string
   thinkingCollapsed?: boolean
+  thinkingStartedAt?: number
+  thinkingDurationMs?: number
   toolName?: string
   toolArgs?: unknown
   toolOk?: boolean
@@ -88,6 +90,7 @@ export interface ProjectionMessage {
   toolQuestion?: string
   toolRunning?: boolean
   toolCallId?: string
+  toolStartedAt?: number
   toolRequestId?: string
   artifactIds?: string[]
   attachments?: ProjectionAttachment[]

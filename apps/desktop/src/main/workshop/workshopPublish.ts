@@ -7,6 +7,7 @@
  * inside publishWorkshopItem, never at module top-level.
  */
 import {
+  copyFileSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -27,37 +28,49 @@ import {
   isWorkshopAgreementError,
   rethrowHelperError,
   throwSteamUnavailable,
+  readSubscriptions,
 } from './workshopInstall'
 import {
   findSkillDirBySlug,
+  listSkills,
   parseFrontmatter,
+  skillsRoot,
   isSafeSlug as isSafeSkillSlug,
 } from '../skillsStore'
 import {
-  resolvePluginDir,
   isSafeSlug as isSafePluginSlug,
+  listPlugins,
+  pluginsRoot,
+  resolvePluginDir,
 } from '../pluginsStore'
+import { getBot } from '../bots/store'
+import {
+  isHostIntegratedPlugin,
+  assertSafeBotId,
+  DEFAULT_BOT_ID,
+  BOT_AVATAR_MAX_CHARS,
+  type BotRecord,
+} from '../bots/types'
+import { redactSecretText } from '../bots/botTools'
+import { redactSecrets } from '../agent/traceEvents'
 import {
   getWorkshopClientAsync,
   STEAM_APP_ID,
+  WORKSHOP_TAG_BOT,
   WORKSHOP_TAG_PLUGIN,
   WORKSHOP_TAG_SKILL,
   publishedFileIdToString,
   parsePublishedFileId,
   type AsyncWorkshopClient,
+  type WorkshopKind,
 } from './steamClient'
 
-export function buildWorkshopTags(kind: 'skill' | 'plugin', extraTags?: string[]): string[] {
+const KIND_TAGS: readonly string[] = [WORKSHOP_TAG_SKILL, WORKSHOP_TAG_PLUGIN, WORKSHOP_TAG_BOT]
+
+export function buildWorkshopTags(kind: WorkshopKind, extraTags?: string[]): string[] {
   const extras = (extraTags ?? [])
     .map((s) => s.trim().toLowerCase())
-    .filter(
-      (s) =>
-        s.length > 0 &&
-        s.length <= 255 &&
-        !s.includes(',') &&
-        s !== WORKSHOP_TAG_SKILL &&
-        s !== WORKSHOP_TAG_PLUGIN,
-    )
+    .filter((s) => s.length > 0 && s.length <= 255 && !s.includes(',') && !KIND_TAGS.includes(s))
   return [kind, ...extras]
 }
 
@@ -125,11 +138,14 @@ export function publishedMapPath(dataRoot: string): string {
   return join(dataRoot, 'agent', 'workshop-published.json')
 }
 
-export function publishedMapKey(kind: 'skill' | 'plugin', slug: string): string {
+export function publishedMapKey(kind: WorkshopKind, slug: string): string {
   return `${kind}:${slug}`
 }
 
-const MAP_KEY_RE = /^(skill|plugin):[a-z0-9]+(-[a-z0-9]+)*$/
+// `skill:`/`plugin:` keys stay strict kebab slugs; a bot key carries the bot id
+// (`[A-Za-z0-9_-]{1,64}`), which is wider but still path-safe.
+const MAP_KEY_RE =
+  /^(?:skill|plugin):[a-z0-9]+(?:-[a-z0-9]+)*$|^bot:[A-Za-z0-9_-]{1,64}$/
 const MAP_VALUE_RE = /^\d+$/
 
 export function readPublishedMap(dataRoot: string): Record<string, string> {
@@ -149,7 +165,7 @@ export function readPublishedMap(dataRoot: string): Record<string, string> {
 
 export function writePublishedId(
   dataRoot: string,
-  kind: 'skill' | 'plugin',
+  kind: WorkshopKind,
   slug: string,
   itemId: string,
 ): void {
@@ -217,8 +233,252 @@ export function stageWorkshopPackage(
   return staging
 }
 
+// ── Bot package (#289) ──
+//
+// A bot publishes as ONE workshop item: `<staging>/<botSlug>/bot.json` plus the
+// bot's own enabled skills and the enabled, non-host-integrated plugins it uses.
+//
+// REDACTION IS MANDATORY AND FAILS CLOSED, not best-effort: a soul is free text a
+// user may have pasted a key into, so it passes through BOTH redactors before it
+// ever reaches a staging byte. Anything we cannot judge (a local avatar path, a
+// `custom_*` model provider) is DROPPED — publishing less is always recoverable,
+// publishing a path or a credential is not.
+
+/** Name of the marker file inside a staged bot package. */
+export const BOT_PACKAGE_MARKER = 'bot.json'
+/** Schema version of `bot.json`. Bump only with a real migration. */
+export const BOT_PACKAGE_VERSION = 1
+
+/** Package-side junk that is never package content (user state / secrets). */
+const NEVER_SHIP_NAMES = new Set([
+  'disabled.json',
+  'uninstalled.json',
+  'installed.json',
+  '.factory.json',
+  'config.json',
+  'data',
+  'pluginJobs.json',
+])
+const NEVER_SHIP_SUFFIXES = ['.pem', '.key']
+/** Anything named `.env` or `.env.*` is a dotenv file, whatever the extension. */
+function isNeverShip(rel: string): boolean {
+  const name = rel.split(/[/\\]/).pop() ?? rel
+  if (NEVER_SHIP_NAMES.has(name)) return true
+  if (name === '.env' || name.startsWith('.env.')) return true
+  return NEVER_SHIP_SUFFIXES.some((s) => name.toLowerCase().endsWith(s))
+}
+
+/**
+ * Throw when `root` (or anything below it) is a symlink. A staged tree must be
+ * one physical subtree: a link is either an escape or an aliased copy of user
+ * data, and we can prove neither is harmless.
+ */
+function assertNoSymlinks(root: string): void {
+  const stack: string[] = ['']
+  while (stack.length > 0) {
+    const rel = stack.pop()!
+    const dir = rel ? join(root, rel) : root
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const entRel = rel ? join(rel, ent.name) : ent.name
+      const abs = join(root, entRel)
+      if (lstatSync(abs).isSymbolicLink()) {
+        throw new WorkshopError('E_WORKSHOP_INVALID', `bot package contains a symlink: ${entRel}`)
+      }
+      if (ent.isDirectory()) stack.push(entRel)
+    }
+  }
+}
+
+/**
+ * Copy `src` → `dest`, dropping everything in `isNeverShip` and refusing any
+ * symlink on the way. Nothing is dereferenced: a link stops the publish.
+ */
+function copyFiltered(src: string, dest: string): void {
+  if (lstatSync(src).isSymbolicLink()) {
+    throw new WorkshopError('E_WORKSHOP_INVALID', `bot package source is a symlink: ${src}`)
+  }
+  const walk = (from: string, to: string, rel: string): void => {
+    mkdirSync(to, { recursive: true })
+    for (const ent of readdirSync(from, { withFileTypes: true })) {
+      const entRel = rel ? join(rel, ent.name) : ent.name
+      const abs = join(from, ent.name)
+      if (lstatSync(abs).isSymbolicLink()) {
+        throw new WorkshopError('E_WORKSHOP_INVALID', `bot package contains a symlink: ${entRel}`)
+      }
+      if (isNeverShip(ent.name)) continue
+      if (ent.isDirectory()) walk(abs, join(to, ent.name), entRel)
+      else if (ent.isFile()) copyFileSync(abs, join(to, ent.name))
+    }
+  }
+  walk(src, dest, '')
+}
+
+/**
+ * A bot avatar may only be a preset key, a single emoji, or a bounded
+ * `data:image/` URL. A filesystem path (absolute, Windows, UNC, `file://`, or
+ * containing `..`) is never published: it names a file on the author's machine.
+ */
+export function sanitizeBotAvatar(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const avatar = value.trim()
+  if (avatar === '' || avatar.length > BOT_AVATAR_MAX_CHARS) return undefined
+  if (avatar.includes('\0')) return undefined
+  if (avatar.includes('..')) return undefined
+  if (avatar.startsWith('file:')) return undefined
+  if (/^[A-Za-z]:[\\/]/.test(avatar)) return undefined
+  if (/^[\\/]/.test(avatar)) return undefined
+  if (avatar.startsWith('data:')) return /^data:image\//i.test(avatar) ? avatar : undefined
+  // Remaining forms are a preset key or an emoji: short, no separators.
+  return avatar.length <= 64 && !/[\\/]/.test(avatar) ? avatar : undefined
+}
+
+/**
+ * `defaultModel` is published only when it can be re-resolved on another
+ * machine: a `custom_*` provider or anything secret/URL-shaped is dropped.
+ */
+export function sanitizeBotDefaultModel(
+  value: unknown,
+): { providerId: string; modelId: string } | null {
+  if (!value || typeof value !== 'object') return null
+  const rec = value as { providerId?: unknown; modelId?: unknown }
+  if (typeof rec.providerId !== 'string' || typeof rec.modelId !== 'string') return null
+  const providerId = rec.providerId.trim()
+  const modelId = rec.modelId.trim()
+  if (providerId === '' || modelId === '' || modelId.length > 200) return null
+  if (providerId.startsWith('custom_')) return null
+  if (/[:/\\]/.test(providerId) || /^sk-|^Bearer|^eyJ/.test(providerId)) return null
+  return { providerId, modelId }
+}
+
+/** Both redactors, in one place: free text never leaves without passing both. */
+export function redactBotText(text: unknown): string {
+  if (typeof text !== 'string' || text === '') return ''
+  return redactSecretText(redactSecrets(text))
+}
+
+export type BotWorkshopManifest = {
+  version: 1
+  name: string
+  description: string
+  avatar?: string
+  soul?: string
+  defaultModel?: { providerId: string; modelId: string } | null
+  enabledSkills: string[]
+  enabledPlugins: string[]
+  workshopRefs?: { skills?: Record<string, string>; plugins?: Record<string, string> }
+}
+
+/**
+ * Stage a bot as a workshop package. Pure filesystem + store reads: no Steam, so
+ * `workshopBot.selfcheck.mjs` drives this exact code.
+ *
+ * Throws WorkshopError and removes its staging dir on any failure — a half
+ * staged bot package must never reach updateItem.
+ */
+export function stageBotWorkshopPackage(
+  dataRoot: string,
+  botId: string,
+  opts: { title?: string; description?: string } = {},
+): {
+  staging: string
+  /** The staged child dir name — what `publishWorkshopItem` keys the map on. */
+  botSlug: string
+  /** Alias of `staging` for the manifest path; kept explicit for readability. */
+  stagedBotDir: string
+  manifest: BotWorkshopManifest
+  summary: { skills: string[]; plugins: string[] }
+} {
+  assertSafeBotId(botId)
+  const bot = getBot(dataRoot, botId)
+  if (!bot) throw new WorkshopError('E_WORKSHOP_INVALID', `bot not found: ${botId}`)
+  const botSlug = botId
+  if (!isSafePluginSlug(botSlug)) {
+    throw new WorkshopError('E_WORKSHOP_INVALID', `unsafe bot slug: ${JSON.stringify(botSlug)}`)
+  }
+
+  const skillRows = listSkills(dataRoot, botId).filter((r) => r.enabled && isSafeSkillSlug(r.slug))
+  // Host-integrated packs (memory / automation) are app capabilities, not bot
+  // content: they have no meaning on another machine.
+  const pluginRows = listPlugins(dataRoot, botId).filter(
+    (r) => r.enabled && isSafePluginSlug(r.slug) && !isHostIntegratedPlugin(r.slug),
+  )
+  const subs = readSubscriptions(dataRoot)
+  const published = readPublishedMap(dataRoot)
+  const refsFor = (kind: 'skill' | 'plugin', slug: string): string | undefined => {
+    // Ours first (we published it), then a workshop item we are subscribed to.
+    const own = published[publishedMapKey(kind, slug)]
+    if (own) return own
+    for (const [itemId, entry] of Object.entries(subs)) {
+      if (entry.kind === kind && entry.slug === slug) return itemId
+    }
+    return undefined
+  }
+  const skillRefs: Record<string, string> = {}
+  for (const row of skillRows) {
+    const ref = refsFor('skill', row.slug)
+    if (ref) skillRefs[row.slug] = ref
+  }
+  const pluginRefs: Record<string, string> = {}
+  for (const row of pluginRows) {
+    const ref = refsFor('plugin', row.slug)
+    if (ref) pluginRefs[row.slug] = ref
+  }
+
+  const manifest: BotWorkshopManifest = {
+    version: BOT_PACKAGE_VERSION,
+    name: redactBotText(opts.title?.trim() || bot.name).slice(0, 64),
+    description: redactBotText(opts.description ?? bot.soul ?? '').slice(0, 8000),
+    enabledSkills: skillRows.map((r) => r.slug),
+    enabledPlugins: pluginRows.map((r) => r.slug),
+  }
+  const avatar = sanitizeBotAvatar(bot.avatar)
+  if (avatar) manifest.avatar = avatar
+  const soul = redactBotText(bot.soul)
+  if (soul) manifest.soul = soul
+  manifest.defaultModel = sanitizeBotDefaultModel(bot.defaultModel)
+  if (Object.keys(skillRefs).length > 0 || Object.keys(pluginRefs).length > 0) {
+    manifest.workshopRefs = {}
+    if (Object.keys(skillRefs).length > 0) manifest.workshopRefs.skills = skillRefs
+    if (Object.keys(pluginRefs).length > 0) manifest.workshopRefs.plugins = pluginRefs
+  }
+
+  const staging = mkdtempSync(join(tmpdir(), 'fatiao-workshop-bot-'))
+  try {
+    const root = join(staging, botSlug)
+    mkdirSync(root, { recursive: true })
+    for (const row of skillRows) {
+      const found = findSkillDirBySlug(dataRoot, row.slug, botId)
+      if (!found) continue
+      copyFiltered(found.path, join(root, 'skills', row.slug))
+    }
+    for (const row of pluginRows) {
+      const dir = resolvePluginDir(dataRoot, row.slug)
+      if (!dir) continue
+      copyFiltered(dir, join(root, 'plugins', row.slug))
+    }
+    assertNoSymlinks(root)
+    writeFileSync(join(root, BOT_PACKAGE_MARKER), JSON.stringify(manifest, null, 2), 'utf-8')
+    const bytes = stagedContentBytes(root)
+    if (bytes > WORKSHOP_MAX_CONTENT_BYTES) {
+      throw new WorkshopError('E_WORKSHOP_INVALID', '内容超过 1 GB，无法上传到创意工坊')
+    }
+    return {
+      staging,
+      botSlug,
+      stagedBotDir: root,
+      manifest,
+      summary: { skills: manifest.enabledSkills, plugins: manifest.enabledPlugins },
+    }
+  } catch (err) {
+    rmSync(staging, { recursive: true, force: true })
+    throw err instanceof WorkshopError
+      ? err
+      : new WorkshopError('E_WORKSHOP_INVALID', err instanceof Error ? err.message : String(err))
+  }
+}
+
 export type PublishArgs = {
-  kind: 'skill' | 'plugin' // SoR / map key; Steam tag = kind (page-fixed)
+  kind: WorkshopKind // SoR / map key; Steam tag = kind (page-fixed)
   slug: string
   title?: string
   description?: string
@@ -280,10 +540,26 @@ export async function publishWorkshopItem(
   if (steam === null) throw await throwSteamUnavailable()
 
   const { kind, slug } = args
-  const safe = kind === 'skill' ? isSafeSkillSlug(slug) : isSafePluginSlug(slug)
+  const safe =
+    kind === 'skill'
+      ? isSafeSkillSlug(slug)
+      : kind === 'plugin'
+        ? isSafePluginSlug(slug)
+        : (() => {
+            try {
+              assertSafeBotId(slug)
+              return isSafePluginSlug(slug)
+            } catch {
+              return false
+            }
+          })()
   if (!safe) {
     throw new WorkshopError('E_WORKSHOP_INVALID', `unsafe ${kind} slug: ${JSON.stringify(slug)}`)
   }
+
+  // A bot is staged from the bot entity (bot.json + its enabled skills/plugins),
+  // not from a single source dir, so it has its own path here.
+  if (kind === 'bot') return publishBotWorkshopItem(dataRoot, steam, args)
 
   const marker = kind === 'skill' ? 'SKILL.md' : 'plugin.json'
   let contentPath: string
@@ -471,6 +747,122 @@ export async function publishWorkshopItem(
     rmSync(staging, { recursive: true, force: true })
   }
 
+  return {
+    itemId: publishedFileIdToString(itemId),
+    created,
+    needsToAcceptAgreement: needsAgree,
+    agreementUrl: WORKSHOP_AGREEMENT_URL,
+  }
+}
+
+/**
+ * Bot half of `publishWorkshopItem`. Stages the bot package, then runs the same
+ * create/update/agreement flow as a skill or plugin, keyed `bot:<botId>` in the
+ * published map. Kept separate so the staging failure path can clean up before
+ * any Steam call.
+ */
+async function publishBotWorkshopItem(
+  dataRoot: string,
+  steam: AsyncWorkshopClient,
+  args: PublishArgs,
+): Promise<PublishResult> {
+  const { slug } = args
+  const staged = stageBotWorkshopPackage(dataRoot, slug, {
+    ...(args.title !== undefined ? { title: args.title } : {}),
+    ...(args.description !== undefined ? { description: args.description } : {}),
+  })
+  const title = (args.title?.trim() || staged.manifest.name || slug).slice(0, 128)
+  const description = (args.description ?? staged.manifest.description ?? '').slice(0, 8000)
+  const tags = buildWorkshopTags('bot', args.extraTags)
+  let previewPath: string | undefined
+  if (args.previewPath) {
+    const ok = validatePreviewPath(args.previewPath)
+    if (!ok) {
+      rmSync(staged.staging, { recursive: true, force: true })
+      throw new WorkshopError('E_WORKSHOP_INVALID', 'preview must be an existing jpg/png/gif file')
+    }
+    previewPath = ok
+  }
+  const visibility =
+    args.visibility === UGC_VISIBILITY_FRIENDS || args.visibility === UGC_VISIBILITY_PRIVATE
+      ? args.visibility
+      : UGC_VISIBILITY_PUBLIC
+  let itemId: bigint | null = null
+  let created = false
+  let needsAgree = false
+  try {
+    const existingRaw = readPublishedMap(dataRoot)[publishedMapKey('bot', slug)]
+    if (existingRaw !== undefined) {
+      itemId = parsePublishedFileId(existingRaw)
+      const me = (await steam.localplayer.getSteamId()).accountId
+      let rawOwner: { owner?: { accountId: number } } | null | undefined
+      let gotError = false
+      try {
+        rawOwner = (await steam.workshop.getItem(itemId)) as unknown as
+          | { owner?: { accountId: number } }
+          | null
+      } catch {
+        gotError = true
+        rawOwner = null
+      }
+      if (rawOwner === null && !gotError) {
+        removePublishedEntryByItemId(dataRoot, publishedFileIdToString(itemId))
+        itemId = null
+      } else if ((rawOwner?.owner?.accountId ?? null) !== me) {
+        throw new WorkshopError(WORKSHOP_NOT_OWNER_CODE, '只能更新自己发布的市场内容')
+      }
+    }
+    if (isAgreementPending(dataRoot)) {
+      throw new WorkshopError(
+        WORKSHOP_NEEDS_AGREEMENT_CODE,
+        '请先在 Steam 接受工坊法律协议',
+        WORKSHOP_AGREEMENT_URL,
+      )
+    }
+    if (itemId === null) {
+      const createdItem = await steam.workshop.createItem(STEAM_APP_ID)
+      itemId = createdItem.itemId
+      // Persist NOW so a failed update still knows this id next run.
+      writePublishedId(dataRoot, 'bot', slug, publishedFileIdToString(itemId))
+      created = true
+      if (createdItem.needsToAcceptAgreement === true) {
+        setAgreementPending(dataRoot)
+        throw new WorkshopError(
+          WORKSHOP_NEEDS_AGREEMENT_CODE,
+          '请先在 Steam 接受工坊法律协议',
+          WORKSHOP_AGREEMENT_URL,
+        )
+      }
+      needsAgree = needsAgree || createdItem.needsToAcceptAgreement
+    }
+    const updated = await steam.workshop.updateItem(
+      itemId,
+      {
+        title,
+        description,
+        changeNote: args.changeNote?.trim() || (created ? 'Initial upload' : 'Update from Fatiao'),
+        contentPath: staged.staging,
+        tags,
+        visibility,
+        ...(previewPath ? { previewPath } : {}),
+      },
+      STEAM_APP_ID,
+    )
+    needsAgree = needsAgree || Boolean(updated.needsToAcceptAgreement)
+    clearAgreementPending(dataRoot)
+  } catch (err) {
+    if (isWorkshopAgreementError(err)) {
+      setAgreementPending(dataRoot)
+      throw new WorkshopError(
+        WORKSHOP_NEEDS_AGREEMENT_CODE,
+        '请先在 Steam 接受工坊法律协议',
+        WORKSHOP_AGREEMENT_URL,
+      )
+    }
+    throw err
+  } finally {
+    rmSync(staged.staging, { recursive: true, force: true })
+  }
   return {
     itemId: publishedFileIdToString(itemId),
     created,

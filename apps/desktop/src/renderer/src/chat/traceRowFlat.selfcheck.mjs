@@ -273,8 +273,8 @@ check('a blank/whitespace pack name never wins over the category word', () => {
 
 // ── §3 render wiring ────────────────────────────────────────────────────────
 const rowStart = rowsSrc.indexOf('export function ToolCallRow')
-const rowEnd = rowsSrc.indexOf('export function ReasoningStreamRow')
-assert.ok(rowStart !== -1 && rowEnd > rowStart, 'ToolCallRow and ReasoningStreamRow must both exist')
+const rowEnd = rowsSrc.length // slice to end of file since ReasoningStreamRow was removed
+assert.ok(rowStart !== -1, 'ToolCallRow must exist')
 const rowSrc = rowsSrc.slice(rowStart, rowEnd)
 
 check('the row renders the resolved badge, not the inline category word', () => {

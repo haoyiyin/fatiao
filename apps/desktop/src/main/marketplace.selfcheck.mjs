@@ -120,16 +120,17 @@ function railChecks() {
   const globalSeg = rail.slice(start, end > start ? end : rail.length)
   const order = [...globalSeg.matchAll(/globalRow\('([a-z]+)'/g)].map((m) => m[1])
   check(
-    'A) rail order starts Activity -> Library -> Marketplace',
-    order[0] === 'activity' && order[1] === 'library' && order[2] === 'marketplace',
+    'A) rail order starts Activity -> Library -> Marketplace -> Market',
+    order[0] === 'activity' && order[1] === 'library' && order[2] === 'marketplace' && order[3] === 'market',
     order.join(','),
   )
   check('A) rail has no standalone plugins page', !globalSeg.includes("globalRow('plugins'"))
   check(
-    'A) MainView drops plugins and gains marketplace',
-    /'marketplace'/.test(mainView) && !/'plugins'/.test(mainView),
+    'A) MainView drops plugins and gains marketplace + market',
+    /'marketplace'/.test(mainView) && /'market'/.test(mainView) && !/'plugins'/.test(mainView),
   )
   check('A) rail labels Marketplace via nav.marketplace', globalSeg.includes('nav.marketplace'))
+  check('A) rail labels Market via nav.market', globalSeg.includes('nav.market'))
 }
 
 /** B. MarketplacePage: 管理 ▸ 市场, each with 技能 ▸ 插件; both in catalog mode. */
@@ -149,26 +150,23 @@ function marketplacePageChecks() {
     'B) both panels accept the catalog prop',
     /catalog\?: boolean/.test(read(SKILLS_PANEL)) && /catalog\?: boolean/.test(read(PLUGINS_PANEL)),
   )
-  // ── #271 — the 2x2 shape: 管理 ▸ 市场 × 技能 ▸ 插件 ──
+  // ── #289 — single Segmented for Skills/Plugins only (local management)
   check(
-    'B) the page has a 管理/市场 switch AND a 技能/插件 switch',
-    (page.match(/<Segmented\b/g) ?? []).length === 2 &&
-      page.includes('marketplace.section.manage') &&
-      page.includes('marketplace.section.market'),
-    'expected two Segmented controls (sections + kinds)',
+    'B) the page has ONE Segmented for Skills/Plugins tabs',
+    (page.match(/<Segmented\b/g) ?? []).length === 1,
+    'expected one Segmented control',
   )
   check(
-    'B) each cell pins the panel view (管理 = installed list, 市场 = workshop shelf)',
-    /section === 'manage' \? 'skills' : 'workshop'/.test(page) &&
-      /section === 'manage' \? 'installed' : 'workshop'/.test(page),
+    'B) the page shows SkillsPanel with view="skills" and PluginsPanel with view="installed"',
+    /view="skills"/.test(page) && /view="installed"/.test(page),
   )
   check(
     'B) both panels honour a pinned view prop',
     /view\?: SkillsView/.test(read(SKILLS_PANEL)) && /view\?: PluginsTab/.test(read(PLUGINS_PANEL)),
   )
   check(
-    'B) the panel keys are per cell, so switching 管理/市场 remounts instead of reusing stale state',
-    page.includes('key={`skills-${section}`}') && page.includes('key={`plugins-${section}`}'),
+    'B) the panel keys are per kind, so switching Skills/Plugins remounts',
+    page.includes('key="skills-manage"') && page.includes('key="plugins-manage"'),
   )
   // ── #271 — the rename: one word, five places (union + zh + en + 7 packs) ──
   const i18n = read(I18N)
