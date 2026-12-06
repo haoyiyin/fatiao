@@ -1,0 +1,173 @@
+/**
+ * Kimi usage parser — pure functions, no HTTP.
+ *
+ * Handles both `limits[]` and top-level `usage` shapes from GET /usages.
+ */
+
+import type { QuotaSnapshot } from '../types.js'
+
+export function parseKimiUsageResponse(payload: unknown, opts?: { nowMs?: number }): QuotaSnapshot {
+  const nowMs = opts?.nowMs ?? Date.now()
+  const windows: any[] = []
+
+  if (!payload || typeof payload !== 'object') {
+    return {
+      providerId: 'kimi-oauth',
+      status: 'error',
+      windows: [],
+      source: 'unavailable',
+      error: 'Invalid or empty Kimi usage response.',
+    }
+  }
+
+  const data = payload as Record<string, unknown>
+
+  // Try limits[] first (proto-style with window + detail)
+  const limits = Array.isArray(data.limits) ? data.limits : null
+  if (limits && limits.length > 0) {
+    for (const item of limits) {
+      if (!item || typeof item !== 'object') continue
+      const windowDef = item.window as Record<string, unknown> | undefined
+      const detail = item.detail as Record<string, unknown> | undefined
+      if (!windowDef || !detail) continue
+
+      const duration = (windowDef.duration as number) || 1
+      const timeUnitRaw = (windowDef.timeUnit as string) || ''
+      const spanSeconds = mapTimeUnitToSeconds(timeUnitRaw, duration)
+      const display = formatWindowLabel(timeUnitRaw, duration)
+
+      const limit = parseFloat(toNumberString((detail.limit as string | number) ?? 0))
+      const remaining = parseFloat(toNumberString((detail.remaining as string | number) ?? 0))
+      const usedRaw = (detail.used as string | number | undefined)
+      const used = usedRaw !== undefined ? parseFloat(toNumberString(usedRaw)) : Math.max(0, limit - remaining)
+      const resetTimeRaw = detail.resetTime ?? detail.reset_time
+      const resetsAt = normalizeResetTime(resetTimeRaw, nowMs)
+
+      let status: 'ok' | 'warn' | 'rejected' = 'ok'
+      if (limit > 0) {
+        const pct = (used / limit) * 100
+        if (pct >= 100) status = 'rejected'
+        else if (pct >= 80) status = 'warn'
+      }
+
+      const noteParts: string[] = []
+      const booster = (item.booster_wallet as number) ?? (item.boosterWallet as number)
+      if (booster !== undefined && booster !== null) {
+        noteParts.push(`Booster wallet: ${toNumberString(booster)}`)
+      }
+
+      windows.push({
+        id: `kimi-${timeUnitRaw.toLowerCase()}-${duration}`,
+        name: display,
+        used,
+        limit,
+        resetsAt,
+        spanSeconds,
+        status,
+        unit: timeUnitRaw.toUpperCase().replace('TIME_UNIT_', ''),
+        note: noteParts.length > 0 ? noteParts.join('; ') : undefined,
+      })
+    }
+  }
+
+  // Fallback to top-level usage
+  if (windows.length === 0 && data.usage) {
+    const usage = data.usage as Record<string, unknown>
+    const limit = parseFloat(toNumberString((usage.limit as string | number) ?? 0))
+    const remaining = parseFloat(toNumberString((usage.remaining as string | number) ?? 0))
+    const usedRaw = (usage.used as string | number | undefined)
+    const used = usedRaw !== undefined ? parseFloat(toNumberString(usedRaw)) : Math.max(0, limit - remaining)
+    const resetTimeRaw = usage.resetTime ?? usage.reset_time
+    const resetsAt = normalizeResetTime(resetTimeRaw, nowMs)
+
+    let status: 'ok' | 'warn' | 'rejected' = 'ok'
+    if (limit > 0) {
+      const pct = (used / limit) * 100
+      if (pct >= 100) status = 'rejected'
+      else if (pct >= 80) status = 'warn'
+    }
+
+    const noteParts: string[] = []
+    const booster = (usage.booster_wallet as number) ?? (usage.boosterWallet as number)
+    if (booster !== undefined && booster !== null) {
+      noteParts.push(`Booster wallet: ${toNumberString(booster)}`)
+    }
+
+    windows.push({
+      id: 'kimi-top-level',
+      name: 'Total Usage',
+      used,
+      limit,
+      resetsAt,
+      status,
+      note: noteParts.length > 0 ? noteParts.join('; ') : undefined,
+    })
+  }
+
+  if (windows.length === 0) {
+    return {
+      providerId: 'kimi-oauth',
+      status: 'error',
+      windows: [],
+      source: 'unavailable',
+      error: 'No usable quota windows in Kimi usage response.',
+    }
+  }
+
+  return {
+    providerId: 'kimi-oauth',
+    status: 'ok',
+    windows,
+    source: 'active',
+    readAt: new Date().toISOString(),
+  }
+}
+
+function toNumberString(v: unknown): string {
+  if (typeof v === 'number') return String(v)
+  if (typeof v === 'string') return v.trim()
+  return '0'
+}
+
+export const TIME_UNIT_MINUTE = 'TIME_UNIT_MINUTE' as const
+export const TIME_UNIT_HOUR = 'TIME_UNIT_HOUR' as const
+export const TIME_UNIT_DAY = 'TIME_UNIT_DAY' as const
+export const TIME_UNIT_MONTH = 'TIME_UNIT_MONTH' as const
+
+function mapTimeUnitToSeconds(unit: string, duration: number): number {
+  const u = unit.toUpperCase().replace('TIME_UNIT_', '')
+  if (u === TIME_UNIT_MINUTE.replace('TIME_UNIT_', '')) return duration * 60
+  if (u === TIME_UNIT_HOUR.replace('TIME_UNIT_', '')) return duration * 3600
+  if (u === TIME_UNIT_DAY.replace('TIME_UNIT_', '')) return duration * 86400
+  if (u === TIME_UNIT_MONTH.replace('TIME_UNIT_', '')) return duration * 2592000 // approx
+  return duration * 3600 // default hour
+}
+
+function formatWindowLabel(unit: string, duration: number): string {
+  const u = unit.toUpperCase()
+  if (u === TIME_UNIT_MINUTE) return `${duration}m`
+  if (u === TIME_UNIT_HOUR) return `${duration}h`
+  if (u === TIME_UNIT_DAY) return `${duration}d`
+  if (u === TIME_UNIT_MONTH) return 'Monthly'
+  return `${duration}h`
+}
+
+function normalizeResetTime(raw: unknown, nowMs: number): string | undefined {
+  if (!raw) return undefined
+  if (typeof raw === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) {
+      const d = new Date(raw)
+      if (!isNaN(d.getTime())) return d.toISOString()
+    }
+    const secs = parseFloat(raw)
+    if (secs > 0) {
+      if (secs < 1e12) return new Date(secs * 1000).toISOString()
+      return new Date(secs).toISOString()
+    }
+  }
+  if (typeof raw === 'number') {
+    if (raw < 1e12) return new Date(raw * 1000).toISOString()
+    return new Date(raw).toISOString()
+  }
+  return undefined
+}

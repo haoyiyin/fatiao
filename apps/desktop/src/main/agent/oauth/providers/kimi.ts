@@ -1,0 +1,280 @@
+/**
+ * Kimi OAuth adapter — device flow + real-time quota.
+ *
+ * Protocol: https://auth.kimi.com with official OAuth device code flow.
+ */
+
+import { parseKimiUsageResponse } from './kimiUsage.js'
+import type {
+  OAuthAdapterContext,
+  OAuthLoginContext,
+  OAuthStoredCredential,
+  OAuthForwardRequest,
+  OAuthForwardContext,
+  OAuthSubscriptionAdapter,
+  QuotaSnapshot,
+  FatiaoCredentialStore,
+} from '../types.js'
+import { sanitizeOAuthError, OAuthCredentialExpiredError } from '../types.js'
+
+const DEFAULT_HOST = 'https://auth.kimi.com' as const
+const CLIENT_ID = '17e5f671-d194-4dfb-9706-5516cb48c098' as const
+
+const ENDPOINTS = {
+  deviceAuth: '/api/oauth/device_authorization',
+  token: '/api/oauth/token',
+} as const
+
+const BASE_URLS = {
+  'mainland-cn': 'https://api.kimi.com/coding/v1',
+  global: 'https://api.kimi.ai/coding/v1',
+} as const
+
+type Region = 'mainland-cn' | 'global'
+
+export function createKimiOAuthAdapter(opts?: {
+  dataRoot?: string
+  credentialStore?: FatiaoCredentialStore
+  host?: string
+  clientId?: string
+}): OAuthSubscriptionAdapter {
+  const dataRoot = opts?.dataRoot ?? process.env.FATIAO_DATA_ROOT ?? '.'
+  const credentialStore = opts?.credentialStore
+  const host = opts?.host ?? DEFAULT_HOST
+  const clientId = opts?.clientId ?? CLIENT_ID
+
+  return {
+    id: 'kimi-oauth',
+    displayName: 'Kimi',
+    authKinds: ['device_code'] as const,
+    quotaSupport: 'active' as const,
+    defaultApi: 'openai-completions',
+
+    async login(ctx: OAuthLoginContext): Promise<void> {
+      const regionRaw = await ctx.prompt({
+        type: 'select',
+        message: 'Select Kimi region:',
+        options: [
+          { id: 'mainland-cn', label: 'Mainland China (api.kimi.com)', description: 'Default for CN users' },
+          { id: 'global', label: 'Global (api.kimi.ai)', description: 'For international users' },
+        ],
+        signal: ctx.signal,
+      })
+      const region: Region = (regionRaw === 'mainland-cn' || regionRaw === 'global') ? regionRaw : 'mainland-cn'
+      const baseUrl = BASE_URLS[region]
+
+      ctx.notify({ type: 'info', message: 'Requesting device authorization...' })
+
+      const authResp = await fetchJson(`${host}${ENDPOINTS.deviceAuth}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: clientId }),
+      })
+
+      if (!authResp || typeof authResp !== 'object') throw new Error('Invalid device authorization response')
+
+      const userCode = (authResp as any).user_code || (authResp as any).device_code
+      const verificationUri = (authResp as any).verification_uri_complete || (authResp as any).verification_uri
+      const expiresIn = (authResp as any).expires_in ?? 900
+
+      if (!userCode || !verificationUri) throw new Error('Missing device code or verification URI')
+
+      ctx.notify({ type: 'device_code', userCode, verificationUri, expiresIn })
+
+      if (ctx.openExternal) {
+        try {
+          await ctx.openExternal(verificationUri)
+        } catch {
+          console.warn('Open browser failed; user must navigate manually.')
+        }
+      }
+
+      let tokenResp: Record<string, unknown> | undefined
+      let interval = (authResp as any).interval ?? 5
+
+      while (!tokenResp) {
+        try {
+          const pollResp = await fetchJson(`${host}${ENDPOINTS.token}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: `grant_type=urn:ietf:params:oauth:grant-type:device_code&client_id=${clientId}&code=${userCode}`,
+          })
+
+          if (pollResp && typeof pollResp === 'object') {
+            if ((pollResp as any).error === 'authorization_pending') {
+              // continue polling
+            } else if ((pollResp as any).error === 'slow_down') {
+              interval += 5
+            } else if ((pollResp as any).error === 'expired_token') {
+              throw new Error('Device code expired')
+            } else if ((pollResp as any).access_token) {
+              tokenResp = pollResp as Record<string, unknown>
+            }
+          }
+        } catch (err) {
+          const msg = sanitizeOAuthError(err)
+          if (/invalid_grant|401/i.test(msg)) throw new OAuthCredentialExpiredError(msg)
+          throw err
+        }
+
+        await sleep(interval * 1000)
+
+        if (ctx.signal.aborted) throw new Error('Device flow cancelled by user')
+      }
+
+      const accessToken = (tokenResp as any).access_token
+      const refreshToken = (tokenResp as any).refresh_token
+      const lifetimeMs = (tokenResp as any).expires_in ?? 3600_000
+
+      await credentialStore?.modify('kimi-oauth', async () => ({
+        type: 'oauth',
+        access: accessToken,
+        refresh: refreshToken,
+        expires: Date.now() + lifetimeMs,
+        extra: { lifetimeMs, region },
+      }))
+    },
+
+    needsRefresh(cred: OAuthStoredCredential, nowMs: number): boolean {
+      const lifetimeMs = typeof cred.extra?.lifetimeMs === 'number' ? cred.extra.lifetimeMs : 0
+      const threshold = Math.max(300_000, lifetimeMs * 0.5)
+      const expires = cred.expires ?? 0
+      return nowMs + threshold >= expires
+    },
+
+    async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
+      if (!cred.refresh) throw new Error('No refresh token available')
+
+      const hostUrl = new URL(DEFAULT_HOST)
+      const resp = await fetch(`${hostUrl.origin}${ENDPOINTS.token}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `grant_type=refresh_token&client_id=${CLIENT_ID}&refresh_token=${cred.refresh}`,
+      })
+
+      if (resp.status === 401 || resp.status === 400) {
+        const text = await resp.text().catch(() => '')
+        if (/invalid_grant|unauthorized_client/i.test(text)) {
+          throw new OAuthCredentialExpiredError('Refresh rejected: credential invalid')
+        }
+      }
+
+      if (!resp.ok) throw new Error(`Refresh failed: ${resp.status}`)
+
+      const data = await resp.json().catch(() => ({}))
+      const accessToken = (data as any).access_token || cred.access
+      const refreshToken = (data as any).refresh_token ?? cred.refresh
+      const lifetimeMs = (data as any).expires_in ?? 3600_000
+
+      await credentialStore?.modify('kimi-oauth', async () => ({
+        type: 'oauth',
+        access: accessToken,
+        refresh: refreshToken,
+        expires: Date.now() + lifetimeMs,
+        extra: cred.extra,
+      }))
+
+      return { ...cred, access: accessToken, refresh: refreshToken, expires: Date.now() + lifetimeMs }
+    },
+
+    async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
+      const region = (cred.extra?.region as Region) ?? 'mainland-cn'
+      const baseUrl = BASE_URLS[region]
+
+      try {
+        const resp = await fetch(`${baseUrl}/models`, {
+          headers: { Authorization: `Bearer ${cred.access}` },
+        })
+
+        if (!resp.ok) return []
+
+        const data = await resp.json().catch(() => ({}))
+        const models = Array.isArray(data.data) ? data.data : []
+
+        return models.map((m: any) => ({
+          id: m.id || m.model || 'unknown',
+          name: m.name || m.display_name || m.id || 'Unknown Model',
+          api: 'openai-completions',
+          contextWindow: m.context_window || m.max_input_tokens || 200000,
+          maxTokens: m.max_output_tokens || 8192,
+        }))
+      } catch {
+        return [
+          { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', contextWindow: 256000 },
+          { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', contextWindow: 256000 },
+        ]
+      }
+    },
+
+    async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
+      const cred = await ctx.getCredential()
+      const region = (cred.extra?.region as Region) ?? 'mainland-cn'
+      const baseUrl = BASE_URLS[region]
+
+      const url = `${baseUrl}${req.path}${req.search}`
+
+      const headers: Record<string, string> = {}
+      for (const [k, v] of Object.entries(req.headers)) {
+        const lk = k.toLowerCase()
+        if (lk === 'authorization' || lk === 'cookie') continue
+        headers[k] = v
+      }
+      headers['Authorization'] = `Bearer ${cred.access}`
+
+      const resp = await fetch(url, {
+        method: req.method,
+        headers,
+        body: req.body && req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined,
+      })
+
+      await ctx.onResponse(resp)
+      return resp
+    },
+
+    async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
+      const region = (cred.extra?.region as Region) ?? 'mainland-cn'
+      const baseUrl = BASE_URLS[region]
+
+      try {
+        const resp = await fetch(`${baseUrl}/usages`, {
+          headers: { Authorization: `Bearer ${cred.access}` },
+        })
+
+        if (resp.status === 401 || resp.status === 400) {
+          const text = await resp.text().catch(() => '')
+          if (/invalid_grant|unauthorized_client/i.test(text)) {
+            throw new OAuthCredentialExpiredError('Quota check failed: credential invalid')
+          }
+        }
+
+        if (!resp.ok) throw new Error(`Quota request failed: ${resp.status}`)
+
+        const json = await resp.json().catch(() => ({}))
+        return parseKimiUsageResponse(json)
+      } catch (err) {
+        const msg = sanitizeOAuthError(err)
+        if (/invalid_grant|401|unauthorized_client/i.test(msg)) {
+          throw new OAuthCredentialExpiredError(msg)
+        }
+        throw err
+      }
+    },
+
+    dispose(): void {},
+  }
+}
+
+async function fetchJson(url: string, init: RequestInit): Promise<unknown> {
+  const resp = await fetch(url, init)
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '')
+    throw new Error(`${resp.status}: ${text.slice(0, 200)}`)
+  }
+  return resp.json().catch(() => ({}))
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+export const kimiOAuthAdapter = createKimiOAuthAdapter()
