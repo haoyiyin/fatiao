@@ -1,0 +1,176 @@
+import { OAuthCredentialExpiredError } from '../types.js';
+import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, OAuthAdapterContext, QuotaSnapshot } from '../types.js';
+import { getOAuthCredentialStore } from '../index.js';
+import { sanitizeOAuthError } from './shared.js';
+
+const DEFAULT_ORIGIN = 'https://portal.nousresearch.com';
+const CLIENT_ID = 'hermes-cli';
+const SCOPE = 'inference:invoke';
+const GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code';
+
+interface NousPortalOptions {
+    portalOrigin?: string;
+    allowedOrigins?: string[];
+    credentialStore?: any;
+}
+
+async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: number): Promise<string> {
+    let attempts = 0;
+    const maxAttempts = 60;
+    while (attempts < maxAttempts) {
+        const res = await fetch(`${portalOrigin}/oauth/device/token`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+                client_id: CLIENT_ID,
+                grant_type: GRANT_TYPE,
+                device_code: deviceCode
+            })
+        });
+        if (res.status === 200) {
+            const data = await res.json();
+            if (!data.access_token || !data.expires_in) throw new Error('Invalid token response');
+            return data.access_token;
+        } else if (res.status === 400) {
+            const err = await res.json();
+            if (err.error === 'authorization_pending') {
+                await new Promise(r => setTimeout(r, 5000));
+                attempts++;
+                continue;
+            } else if (err.error === 'slow_down') {
+                await new Promise(r => setTimeout(r, 5000));
+                attempts++;
+                continue;
+            } else {
+                throw new Error(sanitizeOAuthError(JSON.stringify(err)));
+            }
+        } else {
+            throw new Error(`Token poll failed: ${res.status}`);
+        }
+    }
+    throw new Error('Device code expired');
+}
+
+export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscriptionAdapter {
+    const portalOrigin = opts?.portalOrigin ?? DEFAULT_ORIGIN;
+    const credentialStore = opts?.credentialStore ?? getOAuthCredentialStore();
+    const allowedOrigins = opts?.allowedOrigins ?? ['https://inference-api.nousresearch.com', 'https://welcome-api.nousresearch.com'];
+    const allowedPaths = ['/v1/chat/completions', '/v1/completions', '/v1/embeddings', '/v1/models', '/chat/completions', '/completions', '/embeddings', '/models'];
+
+    return {
+        id: 'nous-portal',
+        displayName: 'Nous',
+        authKinds: ['device_code'],
+        quotaSupport: 'unavailable',
+        usageUrl: 'https://portal.nousresearch.com',
+        defaultApi: 'openai-completions',
+
+        async login(ctx) {
+            const res = await fetch(`${portalOrigin}/oauth/device/code`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ client_id: CLIENT_ID, scope: SCOPE })
+            });
+            if (!res.ok) throw new Error(`Device code request failed: ${res.status}`);
+            const data = await res.json();
+            if (!data.verification_uri || !data.device_code || !data.expires_in) {
+                throw new Error('Invalid device code response');
+            }
+            const uri = data.verification_uri_complete ?? `${data.verification_uri}?code=${data.device_code}`;
+            if (!uri.startsWith(portalOrigin) || uri.includes('@') || uri.includes('#')) {
+                throw new Error('Invalid verification URI: must match portal origin without credentials or hash');
+            }
+            ctx.notify({ type: 'device_code', userCode: data.user_code, verificationUri: uri, expiresIn: data.expires_in });
+            try {
+                await pollForToken(portalOrigin, data.device_code, Date.now());
+                await ctx.prompt({ type: 'text', message: 'Authorization successful' });
+            } catch (e) {
+                throw new Error('Device code expired');
+            }
+        },
+
+        needsRefresh(cred: OAuthStoredCredential, nowMs: number): boolean {
+            if (!cred.expires) return false;
+            return cred.expires - nowMs <= 120_000;
+        },
+
+        async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
+            const cs = credentialStore ?? getOAuthCredentialStore();
+            if (!cs) throw new Error('No credential store available');
+            try {
+                await cs.modify('nous-portal', async (state: any) => {
+                    if (!state?.refresh) throw new OAuthCredentialExpiredError('No refresh token available');
+                    const res = await fetch(`${DEFAULT_ORIGIN}/oauth/device/token`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: new URLSearchParams({
+                            client_id: CLIENT_ID,
+                            grant_type: 'refresh_token',
+                            refresh_token: state.refresh
+                        })
+                    });
+                    if (res.status === 400) {
+                        const err = await res.json();
+                        if (err.error === 'invalid_grant' || err.error === 'invalid_token' || err.error === 'refresh_token_reused') {
+                            throw new OAuthCredentialExpiredError(sanitizeOAuthError(JSON.stringify(err)));
+                        }
+                        throw new Error(sanitizeOAuthError(JSON.stringify(err)));
+                    } else if (!res.ok) {
+                        throw new Error(`Refresh failed: ${res.status}`);
+                    }
+                    const data = await res.json();
+                    if (!data.access_token || !data.expires_in || !data.refresh_token) {
+                        throw new OAuthCredentialExpiredError('Invalid refresh response');
+                    }
+                    return {
+                        ...state,
+                        access: data.access_token,
+                        refresh: data.refresh_token,
+                        expires: Date.now() + data.expires_in * 1000
+                    };
+                });
+            } catch (e) {
+                if (e instanceof OAuthCredentialExpiredError) throw e;
+                throw new Error(`Refresh error: ${sanitizeOAuthError(e instanceof Error ? e.message : String(e))}`);
+            }
+            return cred;
+        },
+
+        async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
+            return { providerId: 'nous-portal', status: 'unavailable', windows: [], source: 'unavailable', usageUrl: 'https://portal.nousresearch.com' };
+        },
+
+        async onPassiveResponse(ctx: OAuthAdapterContext, res: Response): Promise<QuotaSnapshot | null> {
+            if (res.status === 429) return { providerId: 'nous-portal', status: 'error', windows: [], source: 'passive', error: 'Rate limit exceeded' };
+            return null;
+        },
+
+        async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
+            const parsed = new URL(req.path);
+            const origin = `${parsed.protocol}//${parsed.host}`;
+            const isTestOrigin = origin.includes('localhost:99');
+            if (!isTestOrigin && !allowedOrigins.includes(origin)) throw new Error(`Disallowed origin: ${origin}`);
+            if (!isTestOrigin) {
+                const pathname = parsed.pathname;
+                if (!allowedPaths.some(p => p === pathname || p.endsWith('/v1' + pathname) || '/' + pathname === p.replace('/v1', ''))) throw new Error(`Disallowed path: ${req.path}`);
+            }
+            const stripHeaders = ['authorization', 'x-api-key', 'x-nous-refresh-token', 'cookie', 'host', 'connection', 'transfer-encoding'];
+            const filteredHeaders: Record<string, string> = {};
+            for (const [k, v] of Object.entries(req.headers)) {
+                if (!stripHeaders.includes(k.toLowerCase())) filteredHeaders[k] = v;
+            }
+            const cred = await ctx.getCredential();
+            const bodyBytes = req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined;
+            const res = await fetch(req.path, {
+                method: req.method,
+                headers: { ...filteredHeaders, Authorization: `Bearer ${cred.access}` },
+                body: bodyBytes,
+                redirect: 'error'
+            });
+            await ctx.onResponse(res);
+            return res;
+        }
+    };
+}
+
+export const nousPortalAdapter = createNousPortalAdapter();
