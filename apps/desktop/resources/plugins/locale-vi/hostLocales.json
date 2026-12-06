@@ -666,6 +666,12 @@
     "output.computerNewTab": "Mở máy tính",
     "output.computerUnavailable": "Không có Docker hoặc môi trường ảo hóa",
     "bot.avatar.clickToGenerate": "Click to generate bot avatar",
-    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: ",
+    "nav.market": "Chợ",
+    "marketplace.tab.bots": "Bot",
+    "bot.menu.publish": "Xuất bản trên Chợ",
+    "workshop.botPublishNotice": "Gói bot này chứa cấu hình cơ bản, kỹ năng được bật và plugin bên thứ ba được bật. Cuộc trò chuyện, bộ nhớ, thông tin xác thực kênh, công việc lên lịch và bí mật sẽ tự động bị loại trừ hoặc làm mờ.",
+    "workshop.botUnsubscribed": "Đã hủy đăng ký; bot cục bộ và dữ liệu của nó được giữ lại",
+    "workshop.uploadBot": "Xuất bản Bot"
   }
 }

@@ -666,6 +666,12 @@
     "output.computerNewTab": "فتح الكمبيوتر",
     "output.computerUnavailable": "Docker أو المحاكاة الافتراضية غير متوفرة",
     "bot.avatar.clickToGenerate": "Click to generate bot avatar",
-    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: ",
+    "nav.market": "السوق",
+    "marketplace.tab.bots": "الروبوتات",
+    "bot.menu.publish": "نشر في السوق",
+    "workshop.botPublishNotice": "حزمة هذا الروبوت تحتوي على التكوين الأساسي، المهارات المفعّلة، والإضافات الطرفية المفعّلة. المحادثات، الذاكرة، بيانات قنوات الاتصال، المهام الجدولة، والأسرار يتم استبعادها أو إخفاؤها تلقائيًا.",
+    "workshop.botUnsubscribed": "تم إلغاء الاشتراك؛ تم الاحتفاظ بالروبوت المحلي وبياناته",
+    "workshop.uploadBot": "نشر روبوت"
   }
 }

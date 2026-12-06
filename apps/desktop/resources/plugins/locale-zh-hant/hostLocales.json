@@ -666,6 +666,12 @@
     "common.edit": "編輯",
     "bot.menu": "機器人操作",
     "bot.avatar.clickToGenerate": "Click to generate bot avatar",
-    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: ",
+    "nav.market": "市集",
+    "marketplace.tab.bots": "機器人",
+    "bot.menu.publish": "發布到市集",
+    "workshop.botPublishNotice": "此機器人的套件包含其基本配置、已啟用的技能和已啟用的第三方插件。聊天、記憶、頻道憑證、排程工作和機密會自動排除或遮蓋。",
+    "workshop.botUnsubscribed": "已取消訂閱；本地機器人及其資料已保留",
+    "workshop.uploadBot": "發布機器人"
   }
 }

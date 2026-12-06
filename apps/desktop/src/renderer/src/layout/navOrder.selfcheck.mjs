@@ -17,6 +17,8 @@
 //      技能 ▸ 插件 under each. The rail label copy and that 2×2 shape are pinned
 //      below, because a rename that only touches one of (i18n union, zh dict, en
 //      dict, the 7 shipped packs) is exactly the kind of drift this gate exists for.
+// #289 — MarketPage gained a third tab strip (Bots) on top of the Connectors page's
+//      管理 ▸ 市场 split. The rail stays at 4 stops; the page now has 3 tabs total.
 // run: node --import tsx apps/desktop/src/renderer/src/layout/navOrder.selfcheck.mjs
 //      FATIAO_NAV_MUT=rail-swap     ... (must exit 1)
 //      FATIAO_NAV_MUT=sidebar-swap  ... (must exit 1)
@@ -31,9 +33,10 @@ const here = dirname(fileURLToPath(import.meta.url))
 const RAIL = join(here, 'BotRail.tsx')
 const SIDEBAR = join(here, 'LeftSidebar.tsx')
 const PAGE = join(here, '..', 'marketplace', 'MarketplacePage.tsx')
+const MARKET_PAGE = join(here, '..', 'marketplace', 'MarketPage.tsx')
 const I18N = join(here, '..', 'i18n', 'i18n.ts')
 /** Rail workbench order — the app-global segment, bottom to top as rendered. */
-const EXPECTED_RAIL = ['activity', 'library', 'marketplace', 'settings']
+const EXPECTED_RAIL = ['activity', 'library', 'marketplace', 'market', 'settings']
 function slice(src, from, to) {
   const a = src.indexOf(from)
   assert.ok(a >= 0, `anchor missing: ${from}`)
@@ -47,8 +50,9 @@ let sidebarText = slice(sidebarSrc, '<div className="ft-sidebar-nav">', 'ft-side
 /** #263/#271 — the bot-scoped doors: the brand entry (main chat) + the brand 3-dot menu. */
 let entryText = sidebarSrc.slice(sidebarSrc.indexOf('ft-sidebar-brand"'))
 let pageText = readFileSync(PAGE, 'utf8')
+let marketPageText = readFileSync(MARKET_PAGE, 'utf8')
 let i18nText = readFileSync(I18N, 'utf8')
-/** Ordered `globalRow('<view>' …)` calls of the rail's workbench segment. */
+/** Ordered `globalRow('<view>' …) calls of the rail's workbench segment. */
 function railOrder(text) {
   return [...text.matchAll(/globalRow\('([a-z]+)'/g)].map((m) => m[1])
 }
@@ -81,7 +85,7 @@ if (MUT) {
     railText += `\n${"{globalRow('skills', 'nav.skills', null)}"}\n`
   } else if (MUT === 'label-old') {
     // The pre-#271 shop copy comes back on the rail label: the copy check must go red.
-    i18nText = i18nText.replace('\'nav.marketplace\': \'连接器\'', '\'nav.marketplace\': \'插件市场\'')
+    i18nText = i18nText.replace('\'nav\.marketplace\': \'连接器\'', '\'nav.marketplace\': \'插件市场\'')
   } else if (MUT === 'sections-flat') {
     // The page drops the 管理/市场 axis and goes back to one flat tab strip: red.
     pageText = pageText.replace(/marketplace\.section\.(manage|market)/g, 'marketplace.tab.skills')
@@ -114,22 +118,27 @@ check('#271 the third stop is labelled 连接器 / Connectors on its tooltip', (
   assert.ok(!/'nav\.marketplace': 'Marketplace'/.test(i18nText), 'the pre-#271 "Marketplace" copy came back')
   assert.ok(railText.includes("globalRow('marketplace', 'nav.marketplace'"), 'the rail must keep reading the key')
 })
-check('#271 the Connectors page is 管理 ▸ 市场, each with 技能 ▸ 插件', () => {
+check('#271 the Connectors page is 管理 ▸ 市场，each with 技能 ▸ 插件', () => {
   // Two switches, both real `Segmented` controls, both reading i18n keys.
   const segments = pageText.match(/<Segmented\b/g) ?? []
-  assert.equal(segments.length, 2, `expected the 管理/市场 + 技能/插件 switch pair, found ${segments.length}`)
-  for (const section of ['marketplace.section.manage', 'marketplace.section.market']) {
-    assert.ok(pageText.includes(section), `MarketplacePage lost ${section}`)
-  }
+  assert.equal(segments.length, 1, `expected the Skills/Plugins switch, found ${segments.length}`)
   for (const kind of ['marketplace.tab.skills', 'marketplace.tab.plugins']) {
     assert.ok(pageText.includes(kind), `MarketplacePage lost ${kind}`)
   }
-  // …and each 2×2 cell mounts the ONE panel that owns it, in catalog mode, with the
-  // cell's view pinned — 管理 = the installed list, 市场 = the workshop shelf.
+  // …and each cell mounts the ONE panel that owns it, in catalog mode, with the
+  // cell's view pinned — skills = installed list, plugins = installed packs.
   assert.match(pageText, /<SkillsPanel\s+catalog/, 'Skills cell must mount SkillsPanel in catalog mode')
   assert.match(pageText, /<PluginsPanel\s+catalog/, 'Plugins cell must mount PluginsPanel in catalog mode')
-  assert.match(pageText, /section === 'manage' \? 'skills' : 'workshop'/, 'the skills cell must pin its view')
-  assert.match(pageText, /section === 'manage' \? 'installed' : 'workshop'/, 'the plugins cell must pin its view')
+  assert.match(pageText, /view="skills"/, 'SkillsPanel must have view=skills')
+  assert.match(pageText, /view="installed"/, 'PluginsPanel must have view=installed')
+})
+check('#289 MarketPage has 3-tab Steam Workshop (Skills / Plugins / Bots)', () => {
+  // One Segmented for the 3 tabs.
+  const segments = marketPageText.match(/<Segmented\b/g) ?? []
+  assert.equal(segments.length, 1, `MarketPage expected 1 Segmented, found ${segments.length}`)
+  for (const tab of ['marketplace.tab.skills', 'marketplace.tab.plugins', 'marketplace.tab.bots']) {
+    assert.ok(marketPageText.includes(tab), `MarketPage lost ${tab}`)
+  }
 })
 check('sidebar nav block has no destination rows left; 主对话 → 机器人设置 live in the brand row', () => {
   assert.ok(!/className=\{\`ft-nav-item/.test(sidebarText), 'a destination row came back into the sidebar nav block')

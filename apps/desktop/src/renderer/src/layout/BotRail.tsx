@@ -32,6 +32,7 @@ import {
   MenuUnfoldOutlined,
   PlusOutlined,
   SettingOutlined,
+  ShopOutlined,
 } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { HostSlotOutlet } from '../slots/SlotHost'
@@ -214,6 +215,7 @@ export default function BotRail({
         {globalRow('activity', 'nav.activity', <LineChartOutlined />)}
         {globalRow('library', 'nav.library', <FolderOpenOutlined />)}
         {globalRow('marketplace', 'nav.marketplace', <ApiOutlined />)}
+        {globalRow('market', 'nav.market', <ShopOutlined />)}
         {/* #263 — a pack row is a different KIND of destination (its own page, its own
             owner), so the host's three end here. The hairline paints only when a pack
             actually mounted a row: CSS `:has`, not a JS count nobody would keep in sync. */}

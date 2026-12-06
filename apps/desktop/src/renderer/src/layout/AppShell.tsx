@@ -6,6 +6,7 @@ import BotRail from './BotRail'
 import ChatPanel from '../chat/ChatPanel'
 import ActivityPage from '../activity/ActivityPage'
 import MarketplacePage from '../marketplace/MarketplacePage'
+import MarketPage from '../marketplace/MarketPage'
 import LibraryPage from '../library/LibraryPage'
 import SettingsPanel from './SettingsPanel'
 import TitleBar from './TitleBar'
@@ -584,6 +585,16 @@ export default function AppShell(): JSX.Element {
             initialSelectedId={pluginConfigTarget ?? undefined}
             onCreatePlugin={handleCreatePlugin}
             onCreateSkill={handleCreateSkill}
+          />
+        ) : mainView === 'market' ? (
+          <MarketPage
+            bots={railBots.filter((b) => b.id !== activeBotId)}
+            onRefresh={() => refreshBots()}
+            onInstall={(botId) => {
+              refreshBots()
+              setMainView('chat')
+              dispatch({ type: 'session/select', sessionId: mainChatId(botId) })
+            }}
           />
         ) : mainView === 'automation' ? (
           automationTaken ? (

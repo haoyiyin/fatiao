@@ -666,6 +666,12 @@
     "output.computerNewTab": "컴퓨터 열기",
     "output.computerUnavailable": "Docker 또는 가상화 환경이 없어 열 수 없습니다",
     "bot.avatar.clickToGenerate": "Click to generate bot avatar",
-    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: ",
+    "nav.market": "마켓",
+    "marketplace.tab.bots": "봇",
+    "bot.menu.publish": "마켓에 게시",
+    "workshop.botPublishNotice": "이 봇의 기본 구성, 사용 가능한 스킬 및 활성화된 서드파티 플러그인이 포함됩니다. 채팅, 메모리, 채널 자격 증명, 예약된 작업 및 비밀은 자동으로 제외되거나 숨겨집니다.",
+    "workshop.botUnsubscribed": "구독 취소됨; 로컬 봇 및 데이터가 유지되었습니다",
+    "workshop.uploadBot": "봇 게시"
   }
 }

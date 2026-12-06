@@ -666,6 +666,12 @@
     "output.computerNewTab": "コンピューターを開く",
     "output.computerUnavailable": "Docker または仮想化環境が見つからないため開けません",
     "bot.avatar.clickToGenerate": "Click to generate bot avatar",
-    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: ",
+    "nav.market": "マーケット",
+    "marketplace.tab.bots": "ボット",
+    "bot.menu.publish": "マーケットに公開",
+    "workshop.botPublishNotice": "このボットの基本設定、有効なスキル、および有効なサードパーティプラグインが含まれています。チャット、メモリ、チャンネル認証情報、スケジュールされたジョブ、および秘密は自動的に除外または隠されます。",
+    "workshop.botUnsubscribed": "購読解除されました。ローカルボットとそのデータは保持されました",
+    "workshop.uploadBot": "ボットの公開"
   }
 }

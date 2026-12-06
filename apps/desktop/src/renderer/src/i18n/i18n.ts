@@ -98,6 +98,12 @@ export type MessageKey =
   | 'bot.delete.action'
   | 'bot.delete.defaultLocked'
   | 'bot.delete.failed'
+  | 'nav.market'
+  | 'marketplace.tab.bots'
+  | 'bot.menu.publish'
+  | 'workshop.botPublishNotice'
+  | 'workshop.botUnsubscribed'
+  | 'workshop.uploadBot'
   | 'bot.delete.impact.sessions'
   | 'bot.delete.impact.memory'
   | 'bot.delete.impact.skills'
@@ -799,6 +805,12 @@ const zh: Record<MessageKey, string> = {
   'bot.delete.action': '删除',
   'bot.delete.defaultLocked': '默认机器人不可删除',
   'bot.delete.failed': '删除失败',
+  'nav.market': '市场',
+  'marketplace.tab.bots': '机器人',
+  'bot.menu.publish': '发布到市场',
+  'workshop.botPublishNotice': '将打包此机器人的基础配置、已启用技能和已启用第三方插件；聊天记录、记忆、通道凭据、定时任务和密钥将被自动排除或脱敏。',
+  'workshop.botUnsubscribed': '已退订，本地机器人及数据已保留',
+  'workshop.uploadBot': '发布机器人',
   'bot.delete.impact.sessions': '全部会话',
   'bot.delete.impact.memory': '全部记忆',
   'bot.delete.impact.skills': '机器人技能',
@@ -1509,6 +1521,12 @@ const en: Record<MessageKey, string> = {
   'bot.delete.action': 'Delete',
   'bot.delete.defaultLocked': 'The default bot cannot be deleted',
   'bot.delete.failed': 'Could not delete',
+  'nav.market': 'Market',
+  'marketplace.tab.bots': 'Bots',
+  'bot.menu.publish': 'Publish to Market',
+  'workshop.botPublishNotice': "Packages this bot's basic config, enabled skills, and enabled third-party plugins. Chats, memory, channel credentials, scheduled jobs, and secrets are automatically excluded or redacted.",
+  'workshop.botUnsubscribed': 'Unsubscribed; local bot and its data were kept',
+  'workshop.uploadBot': 'Publish Bot',
   'bot.delete.impact.sessions': 'All chats',
   'bot.delete.impact.memory': 'All memory',
   'bot.delete.impact.skills': 'Bot skills',

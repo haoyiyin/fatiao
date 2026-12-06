@@ -666,6 +666,12 @@
     "output.computerNewTab": "Abrir equipo",
     "output.computerUnavailable": "Docker o virtualización no disponible",
     "bot.avatar.clickToGenerate": "Click to generate bot avatar",
-    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: ",
+    "nav.market": "Mercado",
+    "marketplace.tab.bots": "Robots",
+    "bot.menu.publish": "Publicar en el Mercado",
+    "workshop.botPublishNotice": "El paquete de este robot incluye su configuración básica, habilidades habilitadas y plugins de terceros habilitados. Los chats, memoria, credenciales de canales, trabajos programados y secretos se excluyen o ocultan automáticamente.",
+    "workshop.botUnsubscribed": "Desuscripto; se mantuvo el robot local y sus datos",
+    "workshop.uploadBot": "Publicar Robot"
   }
 }
