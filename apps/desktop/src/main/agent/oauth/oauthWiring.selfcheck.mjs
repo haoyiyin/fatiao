@@ -119,7 +119,7 @@ try {
   const serverPromise = new Promise((resolve, reject) => {
     server = createServer(async (req, res) => {
       upstreamRequestCount++
-      
+
       // Verify Authorization header
       const authHeader = req.headers.authorization || ''
       if (authHeader.startsWith('Bearer ')) {
@@ -127,7 +127,7 @@ try {
       } else {
         upstreamReceivedAuth = null
       }
-      
+
       // Return JSON response with rate-limit header
       res.writeHead(200, {
         'Content-Type': 'application/json',
@@ -146,7 +146,7 @@ try {
         }]
       }))
     })
-    
+
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address()
       if (addr && typeof addr === 'object' && 'port' in addr) {
@@ -157,16 +157,16 @@ try {
       }
     })
   })
-  
+
   await serverPromise
-  
+
   const upstreamUrl = `http://127.0.0.1:${serverPort}`
   console.log(`[selfcheck] fake upstream listening on ${upstreamUrl}`)
-  
+
   // Step 2: Create temp dir + CredentialStore stub
   const dataRoot = tempDir
   const store = createCredentialStore(dataRoot)
-  
+
   const mockProviderId = 'mock-oauth-provider'
   const mockCredential = {
     type: 'oauth',
@@ -176,29 +176,29 @@ try {
     accountLabel: 'test@example.com',
     plan: 'free'
   }
-  
+
   await store.modify(mockProviderId, async () => mockCredential)
-  
+
   // Verify credential stored correctly
   const storedCred = await store.read(mockProviderId)
   assert(storedCred?.type === 'oauth', 'Credential should be oauth type')
   assert(storedCred.access === 'SECRET_REAL_OAUTH_TOKEN', 'Access token should match')
   pass('CredentialStore stores oauth credential')
-  
+
   // Step 3: Register mock OAuthSubscriptionAdapter
   ensureBuiltinOAuthAdaptersRegistered()
-  
+
   const mockAdapter = {
     id: mockProviderId,
     displayName: 'Mock OAuth Provider',
     authKinds: ['pkce'],
     quotaSupport: 'active',
     defaultApi: 'openai-completions',
-    
+
     async login(ctx) {
       // No-op for testing
     },
-    
+
     async status(ctx, cred) {
       return {
         signedIn: true,
@@ -207,7 +207,7 @@ try {
         plan: cred.plan
       }
     },
-    
+
     async listModels(ctx, cred) {
       return [
         {
@@ -221,34 +221,34 @@ try {
         }
       ]
     },
-    
+
     async forwardRequest(ctx, req) {
       // Forward to fake upstream with real OAuth token
       const url = `${upstreamUrl}${req.path}${req.search}`
-      
+
       const headers = new Headers(req.headers)
       headers.set('Authorization', `Bearer ${req.body.length > 0 ? 'SECRET_REAL_OAUTH_TOKEN' : ''}`)
-      
+
       // Actually use the stored credential's access token
       const actualToken = ctx.getCredential ? (await ctx.getCredential()).access : 'SECRET_REAL_OAUTH_TOKEN'
       headers.set('Authorization', `Bearer ${actualToken}`)
-      
+
       const resp = await fetch(url, {
         method: req.method,
         headers: Object.fromEntries(headers),
         body: req.body.length > 0 ? req.body : undefined
       })
-      
+
       const respClone = resp.clone()
       const contentType = respClone.headers.get('content-type') || ''
-      
+
       if (contentType.includes('application/json')) {
         return Response.json(await respClone.json())
       }
       return respClone
     }
   }
-  
+
   // Register adapter manually (bypass ensureBuiltin which only loads packaged adapters)
   const registryModule = await import('./registry.ts')
   if ('registerOAuthAdapter' in registryModule && typeof registryModule.registerOAuthAdapter === 'function') {
@@ -258,7 +258,7 @@ try {
     // Fallback: skip if registry not available
     console.warn('[selfcheck] registry.registerOAuthAdapter not available, skipping manual registration')
   }
-  
+
   // Step 4: Configure and init OAuth host
   configureOAuthHost(dataRoot, {
     sendEvent: (payload) => {
@@ -266,52 +266,64 @@ try {
     },
     credentialStore: store
   })
-  
+
   await initOAuthHost()
   pass('OAuth host configured and initialized')
-  
+
   // Step 5: Assert listOAuthProviderStatuses() shows signed-in state without secrets
   const statuses = await listOAuthProviderStatuses()
   const mockStatus = statuses.find(s => s.providerId === mockProviderId)
-  
+
   assert(mockStatus !== undefined, 'Mock provider status should exist')
   assert(mockStatus.signedIn === true, 'signedIn should be true')
   assert(mockStatus.accountLabel === 'test@example.com', 'accountLabel should be present')
-  
+
   const statusesJson = JSON.stringify(statuses)
   assert(!statusesJson.includes('SECRET_REAL_OAUTH_TOKEN'), 'statuses should NOT contain SECRET_REAL_OAUTH_TOKEN')
   assert(!statusesJson.includes('SECRET_REFRESH_TOKEN'), 'statuses should NOT contain SECRET_REFRESH_TOKEN')
   pass('listOAuthProviderStatuses() shows signed-in state without secrets')
-  
-  // Step 6: Assert buildWorkerOAuthBridge() is defined and safe
+
+  // Verify builtin adapters registered by ensureBuiltinOAuthAdaptersRegistered()
+  const expectedBuiltinIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot']
+  const builtinStatuses = statuses.filter(s => expectedBuiltinIds.includes(s.providerId))
+  assert(builtinStatuses.length === 7, `Should have exactly 7 builtin providers, got ${builtinStatuses.length}`)
+  for (const id of expectedBuiltinIds) {
+    const found = builtinStatuses.find(s => s.providerId === id)
+    assert(found !== undefined, `Expected builtin provider ${id} to be registered`)
+  }
+  pass('ensureBuiltinOAuthAdaptersRegistered() registers all 7 builtin providers')
+
+  // Step 6: Assert buildWorkerOAuthBridge() is defined and safe — ONLY signed-in providers appear
   const bridge = await buildWorkerOAuthBridge()
   assert(bridge !== undefined, 'bridge should be defined')
-  assert(bridge.providers.length > 0, 'bridge should have providers')
-  assert(bridge.providers[0].id === mockProviderId, 'provider id should match')
-  assert(bridge.providers[0].models.length > 0, 'provider should have models')
-  assert(bridge.providers[0].models[0].id === 'mock-model-v1', 'model id should match')
-  
+  assert(bridge.providers.length === 1, 'bridge should have exactly 1 provider (only signed-in mock)')
+  assert(bridge.providers[0].id === mockProviderId, 'bridge provider id should match mock')
+  const mockFound = bridge.providers.find(p => p.id === mockProviderId)
+  assert(mockFound !== undefined, 'mock provider should be in bridge')
+  assert(mockFound.models.length > 0, 'mock provider should have models')
+  assert(mockFound.models[0].id === 'mock-model-v1', 'mock model id should match')
+
   const bridgeJson = JSON.stringify(bridge)
   assert(!bridgeJson.includes('SECRET_REAL_OAUTH_TOKEN'), 'bridge should NOT contain SECRET_REAL_OAUTH_TOKEN')
   assert(!bridgeJson.includes('SECRET_REFRESH_TOKEN'), 'bridge should NOT contain SECRET_REFRESH_TOKEN')
   pass('buildWorkerOAuthBridge() returns safe bridge with mock model')
-  
+
   // Step 7: Call registerOAuthProvidersInRuntime and verify registration
   const fakeRuntime = {
     registeredProviders: [],
     registeredKeys: new Map(),
-    
+
     registerProvider(id, cfg) {
       this.registeredProviders.push({ id, cfg })
     },
-    
+
     async setRuntimeApiKey(id, key) {
       this.registeredKeys.set(id, key)
     }
   }
-  
+
   registerOAuthProvidersInRuntime(fakeRuntime, bridge)
-  
+
   assert(fakeRuntime.registeredProviders.length > 0, 'runtime should have registered providers')
   const registered = fakeRuntime.registeredProviders[0]
   assert(registered.id === mockProviderId, 'registered provider id should match')
@@ -320,14 +332,14 @@ try {
   assert(registered.cfg.apiKey === bridge.gatewayBearer, 'apiKey should equal gateway bearer')
   assert(registered.cfg.api === 'openai-completions', 'api should match')
   assert(registered.cfg.models.length > 0, 'models should be present')
-  
+
   passed++
   console.log(`✓ registerOAuthProvidersInRuntime() registers correct baseUrl + apiKey`)
-  
+
   // Step 8: Send real HTTP fetch and verify upstream received REAL token while worker never had it
   const registeredCfg = fakeRuntime.registeredProviders[0].cfg
   const expectedFetchUrl = `${registeredCfg.baseUrl}/v1/chat/completions`
-  
+
   const fetchResp = await fetch(expectedFetchUrl, {
     method: 'POST',
     headers: {
@@ -339,39 +351,39 @@ try {
       messages: [{ role: 'user', content: 'Hello' }]
     })
   })
-  
+
   assert(fetchResp.ok, 'fetch should succeed')
   const fetchBody = await fetchResp.json()
   assert(fetchBody.choices?.[0]?.message?.content === 'OK', 'response should contain OK')
-  
+
   // Verify upstream received the REAL token, not the gateway bearer
   assert(upstreamReceivedAuth === 'SECRET_REAL_OAUTH_TOKEN', `upstream should receive SECRET_REAL_OAUTH_TOKEN, got ${upstreamReceivedAuth}`)
   assert(upstreamRequestCount === 1, 'upstream request count should be 1')
-  
+
   // Worker side never possessed the real token - it only knows gatewayBearer
   assert(bridge.gatewayBearer !== 'SECRET_REAL_OAUTH_TOKEN', 'worker bridge should NOT know SECRET_REAL_OAUTH_TOKEN')
   passed++
   console.log(`✓ HTTP fetch sends gatewayBearer; upstream receives SECRET_REAL_OAUTH_TOKEN from adapter`)
-  
+
   // Step 9: Logout and verify signed-out state
   await logoutOAuthProvider(mockProviderId)
-  
+
   const postLogoutStatuses = await listOAuthProviderStatuses()
   const postLogoutStatus = postLogoutStatuses.find(s => s.providerId === mockProviderId)
-  
+
   assert(postLogoutStatus !== undefined, 'post-logout status should exist')
   assert(postLogoutStatus.signedIn === false, 'signedIn should be false after logout')
-  
+
   const postLogoutBridge = await buildWorkerOAuthBridge()
   assert(postLogoutBridge === undefined, 'bridge should be undefined after logout')
   passed++
   console.log(`✓ logoutOAuthProvider() sets signedOut and clears bridge`)
-  
+
   // Step 10: Dispose and close server
   disposeOAuthHost()
   passed++
   console.log(`✓ disposeOAuthHost() called`)
-  
+
   // Close server cleanly
   await new Promise((resolve) => {
     if (server) {
@@ -383,13 +395,13 @@ try {
       resolve(undefined)
     }
   })
-  
+
   passed++
   console.log(`✓ Fake upstream server closed cleanly`)
-  
+
   console.log(`\n${passed} passed, ${failed} failed`)
   process.exit(failed === 0 ? 0 : 1)
-  
+
 } catch (err) {
   fail('unexpected error', err)
   console.error('\n0 passed, 1 failed')

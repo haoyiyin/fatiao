@@ -1,8 +1,8 @@
-import { OAuthCredentialExpiredError } from '../types.js';
-import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext } from '../types.js';
-import { getOAuthCredentialStore } from '../index.js';
-import { parseCopilotUsage } from './githubCopilotUsage.js';
-import { sanitizeOAuthError } from './shared.js';
+import { OAuthCredentialExpiredError } from '../types.js'
+import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext } from '../types.js'
+import { getOAuthCredentialStore } from '../storeRef'
+import { parseCopilotUsage } from './githubCopilotUsage.js'
+import { sanitizeOAuthError } from './shared.js'
 
 const GITHUB_CLIENT_ID = 'Iv1.b507a08c87ecfe98';
 
@@ -50,7 +50,6 @@ async function pollForToken(oauthHost: string, apiHost: string, deviceCode: stri
 
 export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSubscriptionAdapter {
     const enterpriseDomain = opts?.enterpriseDomain;
-    const credentialStore = opts?.credentialStore ?? getOAuthCredentialStore();
     const apiHost = enterpriseDomain ? `https://api.${enterpriseDomain}` : 'https://api.github.com';
     const oauthHost = enterpriseDomain ? `https://${enterpriseDomain}` : 'https://github.com';
 
@@ -85,7 +84,8 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
         },
 
         async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
-            const cs = opts?.credentialStore ?? getOAuthCredentialStore();
+            const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore();
+            const cs = getStore();
             if (!cs) throw new Error('No credential store available');
             const updated = await cs.modify('github-copilot', async (state: any) => {
                 const [access, proxyEp] = state.access.split('|');
@@ -104,7 +104,8 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
         },
 
         async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
-            const cs = opts?.credentialStore ?? getOAuthCredentialStore();
+            const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore();
+            const cs = getStore();
             if (!cs) throw new Error('No credential store available');
             const credData = await cs.read('github-copilot');
             const [access] = credData?.access.split('|') ?? ['', ''];

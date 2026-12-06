@@ -1,17 +1,19 @@
-import { OAuthCredentialExpiredError } from '../types.js';
-import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, OAuthAdapterContext, QuotaSnapshot } from '../types.js';
-import { getOAuthCredentialStore } from '../index.js';
-import { sanitizeOAuthError } from './shared.js';
+import { OAuthCredentialExpiredError } from '../types.js'
+import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, OAuthAdapterContext, QuotaSnapshot } from '../types.js'
+import { getOAuthCredentialStore } from '../storeRef'
+import { sanitizeOAuthError } from './shared.js'
 
 const DEFAULT_ORIGIN = 'https://portal.nousresearch.com';
 const CLIENT_ID = 'hermes-cli';
 const SCOPE = 'inference:invoke';
 const GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code';
 
+import type { FatiaoCredentialStore } from '../types.js'
+
 interface NousPortalOptions {
     portalOrigin?: string;
     allowedOrigins?: string[];
-    credentialStore?: any;
+    credentialStore?: FatiaoCredentialStore;
 }
 
 async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: number): Promise<string> {
@@ -53,7 +55,7 @@ async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: num
 
 export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscriptionAdapter {
     const portalOrigin = opts?.portalOrigin ?? DEFAULT_ORIGIN;
-    const credentialStore = opts?.credentialStore ?? getOAuthCredentialStore();
+
     const allowedOrigins = opts?.allowedOrigins ?? ['https://inference-api.nousresearch.com', 'https://welcome-api.nousresearch.com'];
     const allowedPaths = ['/v1/chat/completions', '/v1/completions', '/v1/embeddings', '/v1/models', '/chat/completions', '/completions', '/embeddings', '/models'];
 
@@ -95,7 +97,7 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
         },
 
         async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
-            const cs = credentialStore ?? getOAuthCredentialStore();
+            const cs = opts?.credentialStore ?? getOAuthCredentialStore();
             if (!cs) throw new Error('No credential store available');
             try {
                 await cs.modify('nous-portal', async (state: any) => {

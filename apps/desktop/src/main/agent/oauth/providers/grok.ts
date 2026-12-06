@@ -1,8 +1,8 @@
-import { OAuthCredentialExpiredError } from '../types.js';
-import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext } from '../types.js';
-import { resolveGrokBinary, classifyGrok401, parseGrokBillingUsage, parseGrok429Reset } from './grokUsage.js';
-import { getOAuthCredentialStore } from '../index.js';
-import { sanitizeOAuthError } from './shared.js';
+import { OAuthCredentialExpiredError } from '../types.js'
+import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext } from '../types.js'
+import { resolveGrokBinary, classifyGrok401, parseGrokBillingUsage, parseGrok429Reset } from './grokUsage.js'
+import { getOAuthCredentialStore } from '../storeRef'
+import { sanitizeOAuthError } from './shared.js'
 
 interface GrokOptions {
     proxyUrl?: string;
@@ -64,7 +64,8 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
         },
 
         async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
-            const credentialStore = getOAuthCredentialStore();
+            const getStore = () => getOAuthCredentialStore();
+            const credentialStore = getStore();
             if (!credentialStore) throw new Error('No credential store available');
             const binary = resolveGrokBinary();
             if (!binary?.path) throw new Error('Grok CLI not found');

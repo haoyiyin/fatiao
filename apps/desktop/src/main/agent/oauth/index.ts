@@ -20,6 +20,7 @@ import type {
   WorkerOAuthBridge,
   WorkerOAuthProviderConfig,
 } from './types'
+import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
 
 let _dataRoot: string | undefined
 let _credStore: FatiaoCredentialStore | undefined
@@ -35,6 +36,7 @@ export function configureOAuthHost(
   _dataRoot = dataRoot
   _sendEvent = opts?.sendEvent
   _credStore = opts?.credentialStore ?? createCredentialStore(dataRoot)
+  setOAuthCredentialStore(_credStore)
   ensureBuiltinOAuthAdaptersRegistered()
 }
 
@@ -213,9 +215,7 @@ export function getOAuthDataRoot(): string | undefined {
   return _dataRoot
 }
 
-export function getOAuthCredentialStore(): FatiaoCredentialStore | undefined {
-  return _credStore
-}
+export { getOAuthCredentialStore } from './storeRef'
 
 export function disposeOAuthHost(): void {
   if (_gateway) {
@@ -227,6 +227,7 @@ export function disposeOAuthHost(): void {
   _pollingActive = false
   clearOAuthAdapters()
   _dataRoot = undefined
+  setOAuthCredentialStore(undefined)
   _credStore = undefined
   _sendEvent = undefined
 }

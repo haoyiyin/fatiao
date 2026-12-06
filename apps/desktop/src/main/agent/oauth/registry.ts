@@ -4,6 +4,13 @@
  * House convention: singleton-like registration, test seam via clearOAuthAdapters().
  */
 import type { OAuthSubscriptionAdapter } from './types'
+import { chatgptSiwcAdapter } from './providers/chatgptSiwc'
+import { claudeOAuthAdapter } from './providers/claude'
+import { antigravityAcpAdapter } from './providers/antigravityAcp'
+import { kimiOAuthAdapter } from './providers/kimi'
+import { nousPortalAdapter } from './providers/nousPortal'
+import { grokOAuthAdapter } from './providers/grok'
+import { githubCopilotAdapter } from './providers/githubCopilot'
 
 const ADAPTERS = new Map<string, OAuthSubscriptionAdapter>()
 
@@ -27,7 +34,20 @@ export function clearOAuthAdapters(): void {
   ADAPTERS.clear()
 }
 
-/** Placeholder for Wave C2/C3 builtin provider registrations (no-op). */
+/** Register all 7 builtin OAuth adapters if not already present. Idempotent. */
 export function ensureBuiltinOAuthAdaptersRegistered(): void {
-  // No-op; providers will be registered in later waves.
+  const adapters = [
+    chatgptSiwcAdapter,
+    claudeOAuthAdapter,
+    antigravityAcpAdapter,
+    kimiOAuthAdapter,
+    nousPortalAdapter,
+    grokOAuthAdapter,
+    githubCopilotAdapter,
+  ]
+  for (const adapter of adapters) {
+    if (!ADAPTERS.has(adapter.id)) {
+      ADAPTERS.set(adapter.id, adapter)
+    }
+  }
 }

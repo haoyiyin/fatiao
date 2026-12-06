@@ -1,10 +1,3 @@
-/**
- * ChatGPT Official OpenAI Sign in with ChatGPT (SIWC) OAuth adapter — id: 'chatgpt-api'.
- *
- * PKCE + dynamic client registration flow to auth.openai.com.
- * Persist credentials via credentialStore.modify() only; never leak access/refresh/idToken.
- */
-
 import { sanitizeOAuthError, type FatiaoCredentialStore, type OAuthAdapterContext, type OAuthForwardContext, type OAuthForwardRequest, type OAuthLoginContext, type OAuthLoginNotifyEvent, type OAuthModelDef, type OAuthStoredCredential, type OAuthSubscriptionAdapter } from '../types'
 import { OAuthCredentialExpiredError } from '../types'
 import type { Server } from 'node:http'
@@ -13,6 +6,7 @@ import * as http from 'node:http'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { getOAuthCredentialStore } from '../storeRef'
 
 const AUTH_BASE_URL = 'https://auth.openai.com/api/accounts'
 const API_BASE_URL = 'https://api.openai.com/v1'
@@ -446,15 +440,6 @@ export function createChatgptSiwcAdapter(opts?: {
 }
 
 let _singleton: import('../types').OAuthSubscriptionAdapter | undefined
-
-export function getOAuthCredentialStore(): import('../types').FatiaoCredentialStore | undefined {
-  try {
-    const idx = require('../index') as { getOAuthCredentialStore?: () => import('../types').FatiaoCredentialStore }
-    return idx?.getOAuthCredentialStore?.()
-  } catch {
-    return undefined
-  }
-}
 
 const _quotaCache = new Map<string, import('../types').QuotaSnapshot>()
 
