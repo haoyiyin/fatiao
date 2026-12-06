@@ -462,6 +462,7 @@ interface MessageBubbleProps {
    * withholds it while a run is in flight (and when there is nothing to resend),
    * so the button can never submit a second goal into the same session.
    */
+  suppressOwnThinking?: boolean
   retry?: { label: string; onRetry: () => void }
 }
 
@@ -469,7 +470,7 @@ export function editWidthAtLeastBody(bodyWidth: number): number {
   return Math.max(320, bodyWidth)
 }
 
-export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, retry }: MessageBubbleProps): JSX.Element {
+export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, suppressOwnThinking, retry }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
@@ -664,7 +665,7 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
       ) : null
 
     const thinkingBlock =
-      isAssistant && hasThinking ? (
+      isAssistant && hasThinking && !suppressOwnThinking ? (
         <div
           className={`ft-assistant-thinking${thinkingCollapsed ? ' ft-assistant-thinking-collapsed' : ''}`}
         >

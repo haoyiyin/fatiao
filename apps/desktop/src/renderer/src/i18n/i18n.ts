@@ -434,6 +434,14 @@ export type MessageKey =
   | 'chat.name.assistant'
   | 'chat.name.user'
   | 'chat.pending'
+  // #293: turn process rail keys
+  | 'chat.rail.summary'
+  | 'chat.rail.summaryNoDuration'
+  | 'chat.rail.summaryWithFailure'
+  | 'chat.rail.failedBadge'
+  | 'chat.rail.thinkingStep'
+  | 'chat.phase.preparing'
+  | 'chat.phase.synthesizing'
   | 'chat.project'
   | 'chat.projectNone'
   | 'chat.projectPick'
@@ -1170,6 +1178,14 @@ const zh: Record<MessageKey, string> = {
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': '你',
   'chat.pending': '正在回复…',
+  // #293: turn process rail
+  'chat.rail.summary': '已思考并执行 {count} 步 · {duration}',
+  'chat.rail.summaryNoDuration': '已思考并执行 {count} 步',
+  'chat.rail.summaryWithFailure': '已思考并执行 {count} 步 · {failed} 项失败{duration}',
+  'chat.rail.failedBadge': '{count} 项失败',
+  'chat.rail.thinkingStep': '思考过程',
+  'chat.phase.preparing': '正在连接模型…',
+  'chat.phase.synthesizing': '正在基于工具结果整理回答…',
   'chat.project': '项目文件夹',
   'chat.projectNone': '无',
   'chat.projectPick': '选择项目',
@@ -1889,6 +1905,14 @@ const en: Record<MessageKey, string> = {
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': 'You',
   'chat.pending': 'Responding…',
+  // #293: turn process rail
+  'chat.rail.summary': 'Thought and ran {count} steps · {duration}',
+  'chat.rail.summaryNoDuration': 'Thought and ran {count} steps',
+  'chat.rail.summaryWithFailure': 'Thought and ran {count} steps · {failed} failed{duration}',
+  'chat.rail.failedBadge': '{count} failed',
+  'chat.rail.thinkingStep': 'Thinking',
+  'chat.phase.preparing': 'Preparing response…',
+  'chat.phase.synthesizing': 'Synthesizing response from tool output…',
   'chat.project': 'Project folder',
   'chat.projectNone': 'None',
   'chat.projectPick': 'Choose project',

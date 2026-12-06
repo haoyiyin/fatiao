@@ -19,6 +19,8 @@ import {
 } from './stickToBottom'
 import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
+import { buildTurnProcessLayout, derivePreFirstTokenHint } from './turnProcessRail'
+import { TurnProcessRail } from './TurnProcessRail'
 import type { Session, KBTextSegment } from '../types/session'
 import { messageCardIds } from '../state/sessionHistory'
 import {
@@ -346,6 +348,9 @@ export default function MessageList({
   // BELOW the finished answer in array order. Group them onto the owning
   // assistant (same turnId, else same runId) so they render between thinking
   // and the answer — after the run ends they stay visible with the bubble.
+  // #293: build turn process rail layout (pure function, view-level grouping)
+  const { railByAssistantId, suppressOwnThinkingIds, trailingActiveRail } = buildTurnProcessLayout(displayMessages, isRunning)
+
   const toolsByAssistantId = new Map<string, typeof transcript>()
   const nestedToolIds = new Set<string>()
   const assistants = displayMessages.filter((m) => m.role === 'assistant')
@@ -601,21 +606,27 @@ export default function MessageList({
             {m.role === 'tool-call' ? (
               <ToolCallRow message={m} />
             ) : (
-          <MessageBubble
-            message={m}
-            canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
-            isLastAssistant={i === lastAssistantDisplayIdx}
-            sessionId={active?.id}
-            nestedTools={m.role === 'assistant' ? toolsByAssistantId.get(m.id) : undefined}
-            retry={buildRetry(m)}
-            onEditSave={
-              onEditSave && active
-                ? (messageId, content, kbIds, kbSegments, knowledgeBases) =>
-                    onEditSave(active.id, messageId, content, kbIds, kbSegments, knowledgeBases)
-                : undefined
-            }
-          />
-          )}
+              <> {/* #293: attach turn process rail to assistant messages */}
+                {railByAssistantId.has(m.id) && (
+                  <TurnProcessRail group={railByAssistantId.get(m.id)!} />
+                )}
+                <MessageBubble
+                  message={m}
+                  canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
+                  isLastAssistant={i === lastAssistantDisplayIdx}
+                  sessionId={active?.id}
+                  nestedTools={m.role === 'assistant' ? toolsByAssistantId.get(m.id) : undefined}
+                  suppressOwnThinking={suppressOwnThinkingIds.has(m.id)}
+                  retry={buildRetry(m)}
+                  onEditSave={
+                    onEditSave && active
+                      ? (messageId, content, kbIds, kbSegments, knowledgeBases) =>
+                          onEditSave(active.id, messageId, content, kbIds, kbSegments, knowledgeBases)
+                      : undefined
+                  }
+                />
+              </>
+            )}
           {m.role === 'assistant' && cardIds.length > 0 && (
             <div className="ft-artifact-card-group">
               {cardIds.map((aid) => {
@@ -650,9 +661,18 @@ export default function MessageList({
                 </div>
               </div>
             )}
-        </React.Fragment>
-          </React.Fragment>
+      </React.Fragment>
+      </React.Fragment>
       )})}
+      {trailingActiveRail && (
+        <div className="ft-bubble-wrap ft-bubble-wrap-assistant">
+          <div className="ft-assistant-row">
+            <div className="ft-assistant-col">
+              <TurnProcessRail group={trailingActiveRail} />
+            </div>
+          </div>
+        </div>
+      )}
       {showPending && (
         <div
           className="ft-bubble-wrap ft-bubble-wrap-assistant"
@@ -664,6 +684,13 @@ export default function MessageList({
               {/* #281 — assistant logo/name hidden per user confirmation */}
               <div className="ft-bubble-pending">
                 <span className="ft-run-spinner" aria-hidden />
+                {/* #293: pre-first-token phase hint */}
+                {(() => {
+                  const phase = derivePreFirstTokenHint(showPending, isRunning)
+                  return phase === 'pre-first-token' ? (
+                    <span className="ft-phase-hint-text">{t(locale, 'chat.phase.preparing')}</span>
+                  ) : null
+                })()}
               </div>
             </div>
           </div>
@@ -679,6 +706,13 @@ export default function MessageList({
           sessionId={active?.id}
         />
       ))}
+
+      {/* #293: trailing active rail when tools are still running with no final answer */}
+      {trailingActiveRail && (
+        <div className="ft-bubble-wrap ft-bubble-wrap-assistant">
+          <TurnProcessRail group={trailingActiveRail} />
+        </div>
+      )}
 
       {/* Jump-to-bottom pill when detached from bottom (not in preview mode) */}
       {!isPreview && detached && (

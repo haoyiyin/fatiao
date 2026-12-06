@@ -6437,3 +6437,76 @@ html[data-platform="darwin"] .ft-bot-rail {
   margin-left: 6px;
   font-style: italic;
 }
+
+/* ── #293 Turn Process Rail (flat UI) ────────────────────────────────────── */
+.ft-turn-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  box-shadow: none;
+}
+.ft-turn-rail-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  background: transparent;
+  border: 1px solid var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  padding: 4px 10px;
+  cursor: pointer;
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+  box-shadow: none;
+}
+.ft-turn-rail-toggle:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
+  border-color: var(--ft-border);
+}
+.ft-turn-rail-failed {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  font-size: 10px;
+  color: var(--ft-danger);
+  background: transparent;
+  border-radius: var(--ft-radius-sm);
+  padding: 2px 6px;
+}
+.ft-turn-rail-body {
+  position: relative;
+  padding-left: 12px;
+  margin-left: 4px;
+  border-left: 1px solid var(--ft-border);
+}
+.ft-turn-rail-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ft-text-body);
+  background: transparent;
+  border-radius: var(--ft-radius-sm);
+  padding: 4px 0;
+  box-shadow: none;
+}
+.ft-phase-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+  background: transparent;
+  border-radius: var(--ft-radius-sm);
+  padding: 2px 8px;
+  box-shadow: none;
+}
+.ft-phase-hint-text {
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+  font-weight: 500;
+}
