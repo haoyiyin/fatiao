@@ -1,0 +1,297 @@
+/**
+ * Selfcheck for Claude OAuth adapter + rate limit parser.
+ *
+ * run: node --import tsx apps/desktop/src/main/agent/oauth/providers/claude.selfcheck.mjs
+ */
+
+import http from 'node:http'
+import assert from 'node:assert/strict'
+import { parseClaudeRateLimitHeaders, parseClaudeCliUsageOutput } from './claudeLimits'
+import { createClaudeOAuthAdapter } from './claude.ts'
+
+let passCount = 0
+let failCount = 0
+
+function pass() { passCount++ }
+function fail(msg) { failCount++; console.error(`FAIL: ${msg}`) }
+
+let loopbackResolve
+
+async function testParseRateLimitHeadersAllKinds() {
+  try {
+    const headers = new Map([
+      ['anthropic-ratelimit-five_hour-utilization', '0.75'],
+      ['anthropic-ratelimit-five_hour-reset', String(Math.floor(Date.now() / 1000) + 18000)],
+      ['anthropic-ratelimit-five_hour-status', 'allowed'],
+      ['anthropic-ratelimit-seven_day-utilization', '0.5'],
+      ['anthropic-ratelimit-seven_day-reset', String(Math.floor(Date.now() / 1000) + 604800)],
+      ['anthropic-ratelimit-seven_day-status', 'allowed_warning'],
+      ['anthropic-ratelimit-seven_day_opus-utilization', '0.9'],
+      ['anthropic-ratelimit-seven_day_opus-reset', String(Math.floor(Date.now() / 1000) + 604800)],
+      ['anthropic-ratelimit-seven_day_opus-status', 'rejected'],
+      ['anthropic-ratelimit-seven_day_sonnet-utilization', '0.3'],
+      ['anthropic-ratelimit-seven_day_sonnet-reset', String(Math.floor(Date.now() / 1000) + 604800)],
+      ['anthropic-ratelimit-seven_day_sonnet-status', 'allowed'],
+      ['anthropic-ratelimit-seven_day_overage_included-utilization', '0.2'],
+      ['anthropic-ratelimit-seven_day_overage_included-reset', String(Math.floor(Date.now() / 1000) + 604800)],
+      ['anthropic-ratelimit-seven_day_overage_included-status', 'allowed'],
+    ])
+    const windows = parseClaudeRateLimitHeaders(headers)
+    assert.equal(windows.length, 5, 'Must have 5 windows')
+    assert.equal(windows[0].name, '5h', 'First must be 5h')
+    assert.equal(windows[1].name, '7d', 'Second must be 7d')
+    assert.equal(windows[2].name, '7d · Opus', 'Third must be 7d · Opus')
+    assert.equal(windows[3].name, '7d · Sonnet', 'Fourth must be 7d · Sonnet')
+    assert.equal(windows[4].name, '7d · Fable', 'Fifth must be 7d · Fable (overage_included)')
+    assert.equal(windows[0].used, 75, '5h used must be 75')
+    assert.equal(windows[1].status, 'warn', '7d status must be warn')
+    assert.equal(windows[2].status, 'rejected', 'Opus status must be rejected')
+    pass()
+  } catch (err) {
+    fail(`Parse rate limit all kinds: ${err.message}`)
+  }
+}
+
+async function testParseRateLimitHeadersNoFiveHourGuard() {
+  try {
+    const headers = new Map([
+      ['anthropic-ratelimit-five_hour-utilization', '0.75'],
+      ['anthropic-ratelimit-five_hour-reset', String(Math.floor(Date.now() / 1000) + 18000)],
+      ['anthropic-ratelimit-five_hour-status', 'allowed'],
+    ])
+    const windowsWith = parseClaudeRateLimitHeaders(headers)
+    assert.equal(windowsWith.length, 1, 'Must include 5h when allowed')
+    const windowsWithout = parseClaudeRateLimitHeaders(headers, { noFiveHour: true })
+    assert.equal(windowsWithout.length, 0, 'Must exclude 5h when guard is set')
+    pass()
+  } catch (err) {
+    fail(`Parse rate limit noFiveHour guard: ${err.message}`)
+  }
+}
+
+async function testParseRateLimitHeadersStatusMapping() {
+  try {
+    const headers = new Map([
+      ['anthropic-ratelimit-five_hour-utilization', '0.5'],
+      ['anthropic-ratelimit-five_hour-reset', String(Math.floor(Date.now() / 1000) + 18000)],
+      ['anthropic-ratelimit-five_hour-status', 'rejected'],
+    ])
+    const windows = parseClaudeRateLimitHeaders(headers)
+    assert.equal(windows[0].status, 'rejected', 'Status must map to rejected')
+    const headersWarn = new Map([
+      ['anthropic-ratelimit-five_hour-utilization', '0.5'],
+      ['anthropic-ratelimit-five_hour-reset', String(Math.floor(Date.now() / 1000) + 18000)],
+      ['anthropic-ratelimit-five_hour-status', 'allowed_warning'],
+    ])
+    const windowsWarn = parseClaudeRateLimitHeaders(headersWarn)
+    assert.equal(windowsWarn[0].status, 'warn', 'Status must map to warn')
+    pass()
+  } catch (err) {
+    fail(`Parse rate limit status mapping: ${err.message}`)
+  }
+}
+
+async function testParseRateLimitHeadersLongFormNames() {
+  try {
+    const headers = new Map([
+      ['anthropic-ratelimit-five_hour-utilization', '0.5'],
+      ['anthropic-ratelimit-five_hour-reset', String(Math.floor(Date.now() / 1000) + 18000)],
+      ['anthropic-ratelimit-five_hour-status', 'allowed'],
+      ['anthropic-ratelimit-seven_day_utilization', '0.6'],
+      ['anthropic-ratelimit-seven_day_reset', String(Math.floor(Date.now() / 1000) + 604800)],
+      ['anthropic-ratelimit-seven_day_status', 'ok'],
+      ['anthropic-ratelimit-seven_day_opus_utilization', '0.7'],
+      ['anthropic-ratelimit-seven_day_opus_reset', String(Math.floor(Date.now() / 1000) + 604800)],
+      ['anthropic-ratelimit-seven_day_opus_status', 'ok'],
+      ['anthropic-ratelimit-seven_day_sonnet_utilization', '0.8'],
+      ['anthropic-ratelimit-seven_day_sonnet_reset', String(Math.floor(Date.now() / 1000) + 604800)],
+      ['anthropic-ratelimit-seven_day_sonnet_status', 'ok'],
+      ['anthropic-ratelimit-seven_day_overage_included_utilization', '0.9'],
+      ['anthropic-ratelimit-seven_day_overage_included_reset', String(Math.floor(Date.now() / 1000) + 604800)],
+      ['anthropic-ratelimit-seven_day_overage_included_status', 'ok'],
+    ])
+    const windows = parseClaudeRateLimitHeaders(headers)
+    assert.equal(windows.length, 5, 'Must accept long form names too')
+    pass()
+  } catch (err) {
+    fail(`Parse rate limit long form names: ${err.message}`)
+  }
+}
+
+async function testParseCliUsageOutputNormal() {
+  try {
+    const stdout = `
+Session: 75% (reset at Mon, 1 Jan 2025 12:00:00 GMT)
+Weekly: 50% (reset at Mon, 8 Jan 2025 12:00:00 GMT)
+Opus: 90% (reset at Mon, 8 Jan 2025 12:00:00 GMT)
+Sonnet: 30% (reset at Mon, 8 Jan 2025 12:00:00 GMT)
+Plan: pro
+`
+    const result = parseClaudeCliUsageOutput(stdout)
+    assert.equal(result.windows.length, 4, 'Must have 4 windows')
+    assert.equal(result.plan, 'pro', 'Plan must be pro')
+    assert.ok(result.windows[0].id === 'session-5h', 'First window must be session-5h')
+    pass()
+  } catch (err) {
+    fail(`Parse CLI usage normal: ${err.message}`)
+  }
+}
+
+async function testParseCliUsageOutputEnterprise() {
+  try {
+    const stdout = `
+enterprise_usage_based: true
+Overage: $10.00
+`
+    const result = parseClaudeCliUsageOutput(stdout)
+    assert.equal(result.enterpriseUsageBased, true, 'Must detect enterprise usage based')
+    assert.equal(result.windows.length, 0, 'No fixed windows for enterprise')
+    assert.ok(result.overageNote?.includes('$10.00'), 'Must capture overage note')
+    pass()
+  } catch (err) {
+    fail(`Parse CLI usage enterprise: ${err.message}`)
+  }
+}
+
+async function testParseCliUsageOutputIdleUnstarted() {
+  try {
+    const stdout = `
+Session: 0% (not started)
+`
+    const result = parseClaudeCliUsageOutput(stdout)
+    assert.equal(result.windows.length, 0, 'Idle unstarted session not fabricated')
+    pass()
+  } catch (err) {
+    fail(`Parse CLI usage idle unstarted: ${err.message}`)
+  }
+}
+
+async function testPkceSignInStoresUnderClaudeOAuthOnly() {
+  try {
+    const localStore = { store: { anthropic: { type: 'api_key', key: 'existing-key' } }, read: async (id) => localStore.store[id], modify: async (id, fn) => { localStore.store[id] = await fn(localStore.store[id]); return localStore.store[id] }, delete: async () => {} }
+    const fetchFn = async (url, opts) => {
+      if (url.includes('/token')) {
+        return { ok: true, json: async () => ({ access_token: 'mock-access', refresh_token: '', expires_in: 3600, account_label: 'test@claude.ai' }) }
+      }
+      return { ok: false }
+    }
+    const adapter = createClaudeOAuthAdapter({ fetchFn, callbackPort: 0, credentialStore: localStore })
+    let notifyEvents = []
+    await adapter.login({
+      dataRoot: '/tmp/test',
+      signal: AbortSignal.timeout(10_000),
+      method: 'pkce',
+      prompt: async () => '',
+      notify: (ev) => { notifyEvents.push(ev) },
+      openExternal: async (u) => { const p = new URL(u); const redir = p.searchParams.get('redirect_uri'); const st = p.searchParams.get('state'); await fetch(`${redir}?code=mock-code&state=${st}`); return true },
+    })
+    const cred = localStore.store['claude-oauth']
+    assert.ok(cred?.type === 'oauth', 'Credential type must be oauth')
+    assert.ok(cred.access === 'mock-access', 'Access token must match')
+    assert.equal(localStore.store['anthropic']?.key, 'existing-key', 'Anthropic key must remain unchanged')
+    assert.equal(cred.authMode, 'pkce', 'Auth mode must be pkce')
+    pass()
+  } catch (err) {
+    fail(`PKCE sign-in stores under claude-oauth only: ${err.message}`)
+  }
+}
+
+async function testForwardRequestAndOnPassiveResponse() {
+  try {
+    const localStore = { store: { 'claude-oauth': { type: 'oauth', access: 'secret-token', refresh: '', expires: Date.now() + 3600_000 } }, read: async (id) => localStore.store[id], modify: async (id, fn) => { localStore.store[id] = await fn(localStore.store[id]); return localStore.store[id] }, delete: async () => {} }
+    let capturedHeaders = {}
+    const mockRes = {
+      status: 200,
+      headers: new Map([
+        ['anthropic-ratelimit-five_hour-utilization', '0.5'],
+        ['anthropic-ratelimit-five_hour-reset', String(Math.floor(Date.now() / 1000) + 18000)],
+        ['anthropic-ratelimit-five_hour-status', 'allowed'],
+      ]),
+      ok: true,
+      json: async () => ({ output: [] }),
+    }
+    const fetchFn = async (_url, init) => { const hdrs = init?.headers ?? {}; capturedHeaders = typeof hdrs === 'object' ? hdrs : {}; return mockRes }
+    const adapter = createClaudeOAuthAdapter({ fetchFn, apiBaseUrl: 'https://api.anthropic.com', callbackPort: 0, credentialStore: localStore })
+    const cred = localStore.store['claude-oauth']
+    assert.ok(cred, 'Credential must exist')
+    await adapter.forwardRequest?.(
+      { dataRoot: '/tmp/test', signal: AbortSignal.timeout(10_000), getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async (res) => {} },
+      { method: 'POST', path: '/messages', search: '', headers: {}, body: new Uint8Array() },
+    )
+    assert.equal(capturedHeaders['authorization'], 'Bearer secret-token', 'Must attach Bearer token')
+    assert.equal(capturedHeaders['anthropic-version'], '2023-06-01', 'Must set version header')
+    const snap = await adapter.onPassiveResponse?.({ dataRoot: '/tmp/test' }, mockRes)
+    assert.ok(snap, 'Must return snapshot on passive response')
+    assert.equal(snap?.source, 'passive', 'Source must be passive')
+    assert.equal(snap?.windows.length, 1, 'Must have one window')
+    pass()
+  } catch (err) {
+    fail(`Forward request and onPassiveResponse: ${err.message}`)
+  }
+}
+
+async function testMissingCliDegradesCleanly() {
+  try {
+    const localStore = { store: {}, read: async (id) => localStore.store[id], modify: async (id, fn) => { localStore.store[id] = await fn(localStore.store[id]); return localStore.store[id] }, delete: async () => {} }
+    const adapter = createClaudeOAuthAdapter({ execCli: undefined, callbackPort: 0, credentialStore: localStore })
+    const snap = await adapter.readQuota?.({ dataRoot: '/tmp/test' }, { type: 'oauth', access: 't', accountLabel: 'u', authMode: 'cli' })
+    assert.equal(snap?.status, 'unavailable', 'Status must be unavailable')
+    assert.equal(snap?.windows.length, 0, 'No windows')
+    assert.equal(snap?.source, 'passive', 'Source must be passive')
+    pass()
+  } catch (err) {
+    fail(`Missing CLI degrades cleanly: ${err.message}`)
+  }
+}
+
+async function testLoopbackRedirectWithCodeAndState() {
+  try {
+    const localStore = { 'anthropic': { type: 'api_key', key: 'existing-key' }, 'claude-oauth': undefined, read: async (id) => localStore[id], modify: async (id, fn) => { localStore[id] = await fn(localStore[id]); return localStore[id] }, delete: async () => {} }
+    const fetchFn = async (url, opts) => {
+      if (url.includes('/token')) {
+        return { ok: true, json: async () => ({ access_token: 'mock-access', refresh_token: '', expires_in: 3600, account_label: 'test@claude.ai' }) }
+      }
+      return { ok: false }
+    }
+    const adapter = createClaudeOAuthAdapter({ fetchFn, callbackPort: 0, credentialStore: localStore })
+    await adapter.login({
+      dataRoot: '/tmp/test',
+      signal: AbortSignal.timeout(10_000),
+      method: 'pkce',
+      prompt: async () => '',
+      notify: () => {},
+      openExternal: async (u) => {
+        const authorizeUrl = new URL(u)
+        const redirectUri = authorizeUrl.searchParams.get('redirect_uri')
+        const state = authorizeUrl.searchParams.get('state')
+        await fetch(`${redirectUri}?code=mock-code&state=${state}`).catch(() => {})
+        return true
+      },
+    })
+    assert.ok(localStore['claude-oauth']?.access === 'mock-access', 'Access token must be stored')
+    assert.equal(localStore['anthropic'].key, 'existing-key', 'Anthropic key must remain unchanged')
+    pass()
+  } catch (err) {
+    fail(`Loopback redirect with code and state: ${err.message}`)
+  }
+}
+
+try {
+  await testParseRateLimitHeadersAllKinds()
+  await testParseRateLimitHeadersNoFiveHourGuard()
+  await testParseRateLimitHeadersStatusMapping()
+  await testParseRateLimitHeadersLongFormNames()
+  await testParseCliUsageOutputNormal()
+  await testParseCliUsageOutputEnterprise()
+  await testParseCliUsageOutputIdleUnstarted()
+  await testPkceSignInStoresUnderClaudeOAuthOnly()
+  await testForwardRequestAndOnPassiveResponse()
+  await testMissingCliDegradesCleanly()
+  await testLoopbackRedirectWithCodeAndState()
+  console.log(`${passCount} passed, ${failCount} failed`)
+  process.exit(failCount > 0 ? 1 : 0)
+} catch (err) {
+  console.error(`Fatal: ${err.message}`)
+  console.error(`${passCount} passed, ${failCount + 1} failed`)
+  process.exit(1)
+}
