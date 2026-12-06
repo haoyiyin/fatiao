@@ -637,6 +637,26 @@ export default function LeftSidebar({
     },
   ]
 
+  // Project group menu items: New session (first), Edit name, Remove project
+  const projectGroupMenuItems = (): MenuProps['items'] => [
+    {
+      key: 'new-session',
+      icon: <PlusOutlined />,
+      label: t(locale, 'nav.newSession'),
+    },
+    {
+      key: 'edit',
+      icon: <EditOutlined />,
+      label: t(locale, 'nav.projectEdit'),
+    },
+    {
+      key: 'remove',
+      icon: <DeleteOutlined />,
+      danger: true,
+      label: t(locale, 'nav.projectRemove'),
+    },
+  ]
+
   return (
     <div className="ft-sidebar">
       <div className="ft-sidebar-brand">
@@ -763,11 +783,13 @@ export default function LeftSidebar({
                     role="button"
                     tabIndex={0}
                     aria-expanded={isExpanded}
+                    onMouseDown={preventSidebarFocus}
                     onClick={(e) => {
                       e.stopPropagation()
                       toggleGroupExpand(group.projectPath)
                     }}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return
                       if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
                         e.preventDefault()
                         e.stopPropagation()
@@ -813,21 +835,17 @@ export default function LeftSidebar({
                       trigger={['click']}
                       placement="bottomRight"
                       menu={{
-                        items: [
-                          {
-                            key: 'edit',
-                            icon: <EditOutlined />,
-                            label: t(locale, 'nav.projectEdit'),
-                          },
-                          {
-                            key: 'remove',
-                            icon: <DeleteOutlined />,
-                            danger: true,
-                            label: t(locale, 'nav.projectRemove'),
-                          },
-                        ],
+                        items: projectGroupMenuItems(),
                         onClick: ({ key, domEvent }) => {
                           domEvent.stopPropagation()
+                          if (key === 'new-session') {
+                            onMainViewChange('chat')
+                            const sid = newSessionId()
+                            dispatch({ type: 'session/create', sessionId: sid, botId })
+                            dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: group.projectPath })
+                            focusComposerSoon()
+                            return
+                          }
                           if (key === 'edit') startProjectRename(group.projectPath, group.label)
                           else if (key === 'remove') requestProjectRemove(group.projectPath)
                         },
@@ -927,7 +945,6 @@ export default function LeftSidebar({
                                   onClick={(e) => {
                                     e.stopPropagation()
                                   }}
-                                  style={{ marginLeft: 4 }}
                                 />
                               </Popconfirm>
                             )}
@@ -951,11 +968,13 @@ export default function LeftSidebar({
                       role="button"
                       tabIndex={0}
                       aria-expanded={isExpanded}
+                      onMouseDown={preventSidebarFocus}
                       onClick={(e) => {
                         e.stopPropagation()
                         toggleGroupExpand('')
                       }}
                       onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return
                         if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
                           e.preventDefault()
                           e.stopPropagation()
@@ -964,7 +983,7 @@ export default function LeftSidebar({
                       }}
                     >
                       <span style={{ transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform var(--ft-ease)', display: 'inline-block', fontSize: 10 }}>▶</span>
-                      <Text ellipsis className="ft-group-label">{t(locale, 'nav.projectDefault')}</Text>
+                      <Text ellipsis className="ft-group-label ft-group-label--default" type="secondary">{t(locale, 'nav.projectDefault')}</Text>
                     </div>
                     {isExpanded && filteredDefaultGroup.sessions.length > 0 && (
                       <div className="ft-group-children">
@@ -1046,7 +1065,6 @@ export default function LeftSidebar({
                                     onClick={(e) => {
                                       e.stopPropagation()
                                     }}
-                                    style={{ marginLeft: 4 }}
                                   />
                                 </Popconfirm>
                               )}

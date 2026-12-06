@@ -701,7 +701,8 @@ body,
 .ft-session-item {
   display: flex;
   align-items: center;
-  padding: 8px 10px 8px 12px;
+  padding: 8px 3px 8px 12px;
+  gap: 6px;
   border-radius: var(--ft-radius-md);
   cursor: pointer;
   margin-bottom: 4px;
@@ -724,6 +725,8 @@ body,
 }
 .ft-session-title {
   font-size: 13px;
+  flex: 1 1 auto;
+  min-width: 0;
   display: block;
   /* Session titles are user content, so they must resolve their own base direction
      instead of inheriting the UI's. Under an RTL locale this row measured
@@ -780,30 +783,35 @@ body,
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px 8px 12px;
+  padding: 8px 4px 8px 12px;
   border-radius: var(--ft-radius-md);
   cursor: pointer;
   transition: background-color var(--ft-ease);
-  color: var(--ft-text-secondary);
   font-size: 13px;
 }
 .ft-group-row:hover {
   background: var(--ft-bg-hover);
+}
+.ft-group-row .ft-group-label {
   color: var(--ft-text);
+}
+.ft-group-row .ft-group-label--default,
+.ft-group-row:hover .ft-group-label--default {
+  color: var(--ft-text-secondary);
 }
 .ft-group-row:focus-visible {
   outline: 2px solid var(--ft-focus);
   outline-offset: -2px;
 }
 .ft-group-label {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
 }
 .ft-group-menu-btn {
   flex: 0 0 auto;
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -811,6 +819,7 @@ body,
   color: var(--ft-text-secondary);
   border: none;
   background: transparent;
+  flex-shrink: 0;
 }
 .ft-group-menu-btn:hover {
   color: var(--ft-text-title);
