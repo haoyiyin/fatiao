@@ -21,11 +21,12 @@ import type {
 } from '../types.js'
 import { sanitizeOAuthError } from '../types.js'
 
+import { getOAuthCredentialStore } from '../storeRef'
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 type AgyBinaryInfo = { resolvedPath: string; size: number; mtimeMs: number }
 
-let cachedAgy: AgyBinaryInfo | null = null
 let pendingLoginAbort: AbortController | null = null
 let acpProcess: ReturnType<typeof spawn> | null = null
 let acpTeardownTimer: NodeJS.Timeout | null = null
@@ -35,11 +36,64 @@ export function createAntigravityAcpAdapter(opts?: {
   credentialStore?: FatiaoCredentialStore
   spawn?: typeof import('node:child_process').spawn
   killTree?: (pid: number) => Promise<void>
+  agyPath?: string
 }): OAuthSubscriptionAdapter {
   const dataRoot = opts?.dataRoot ?? process.env.FATIAO_DATA_ROOT ?? '.'
   const credentialStore = opts?.credentialStore
   const customSpawn = opts?.spawn
   const customKillTree = opts?.killTree
+  const agyPath = opts?.agyPath
+
+  let cachedAgy: AgyBinaryInfo | null = null
+
+  const getStore = () => credentialStore ?? getOAuthCredentialStore()
+
+  async function ensureAgyBinaryInternal(): Promise<void> {
+    if (cachedAgy) return
+
+    const candidates: string[] = []
+
+    if (agyPath) candidates.push(agyPath)
+
+    const platform = process.platform
+
+    if (platform === 'win32') {
+      candidates.push(path.join(process.env.LOCALAPPDATA || '', 'agy', 'agy.exe'))
+      candidates.push(path.join(process.env.PROGRAMFILES || '', 'agy', 'agy.exe'))
+      candidates.push(path.join(process.cwd(), 'agy.exe'))
+    } else if (platform === 'darwin') {
+      candidates.push('/usr/local/bin/agy')
+      candidates.push('/opt/homebrew/bin/agy')
+      candidates.push(path.join(process.env.HOME || '', '.local', 'bin', 'agy'))
+      candidates.push(path.join(process.cwd(), 'agy'))
+    } else {
+      candidates.push('/usr/local/bin/agy')
+      candidates.push('/usr/bin/agy')
+      candidates.push(path.join(process.env.HOME || '', '.local', 'bin', 'agy'))
+      candidates.push(path.join(process.cwd(), 'agy'))
+    }
+
+    for (const candidate of candidates) {
+      try {
+        const stat = await import('node:fs').then((fs) => fs.promises.stat(candidate))
+        if (stat.isFile()) {
+          const versionOut = await runAgyCommand(candidate, ['--version'], undefined, customSpawn, 10_000)
+          const versionLine = versionOut.find((l) => /agy\s+v?\d+\.\d+\.\d+/i.test(l))
+          const verMatch = versionLine?.match(/v?(\d+\.\d+\.\d+)/)
+          if (!verMatch) continue
+          const ver = verMatch[1]
+          if (compareSemver(ver, MIN_AGY_VERSION) >= 0) {
+            cachedAgy = { resolvedPath: candidate, size: stat.size, mtimeMs: stat.mtimeMs }
+            return
+          }
+        }
+      } catch {
+        // ignore missing files
+      }
+    }
+
+    throw new Error(`agy binary >= ${MIN_AGY_VERSION} not found in PATH or common locations`)
+  }
 
   return {
     id: 'google-antigravity-acp',
@@ -49,7 +103,9 @@ export function createAntigravityAcpAdapter(opts?: {
     defaultApi: 'openai-completions',
 
     async login(ctx: OAuthLoginContext): Promise<void> {
-      await ensureAgyBinary()
+      const store = getStore()
+      if (!store) throw new Error('No credential store available')
+      await ensureAgyBinaryInternal()
       if (!cachedAgy) throw new Error('agy binary not found or version < 1.5.19')
 
       cancelPendingLogin()
@@ -63,7 +119,7 @@ export function createAntigravityAcpAdapter(opts?: {
         abortCtrl.abort(new Error('Timeout waiting for agy acp login URL (30s)'))
       }, 30_000)
 
-      const [urlLine] = await runAgyCommand(['acp', '--login'], ctx.signal, customSpawn)
+      const [urlLine] = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--login'], ctx.signal, customSpawn)
       clearTimeout(timeoutLink)
 
       const urlMatch = urlLine.match(/(https:\/\/accounts\.google\.com\/[^\s"'<>]+)/)
@@ -91,7 +147,7 @@ export function createAntigravityAcpAdapter(opts?: {
         abortCtrl.abort(new Error('Timeout exchanging auth code (60s)'))
       }, 60_000)
 
-      const exchangeLines = await runAgyCommand(['acp', '--code', codeOrCallback], ctx.signal, spawn)
+      const exchangeLines = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--code', codeOrCallback], ctx.signal, customSpawn)
       clearTimeout(exchangeTimeout)
 
       const successLine = exchangeLines.find((l) => /success|token received/i.test(l))
@@ -103,15 +159,25 @@ export function createAntigravityAcpAdapter(opts?: {
         throw new Error('Token exchange failed: ' + exchangeLines.join('\n').slice(0, 200))
       }
 
-      await storeConnectionMetadata(credentialStore, dataRoot, { authMode: 'acp' })
+      await storeConnectionMetadata(store, dataRoot, { authMode: 'acp' })
 
-      startAcpBridge(ctx.dataRoot, opts?.spawn ?? spawn, customKillTree)
+      startAcpBridge(cachedAgy.resolvedPath, dataRoot, customSpawn, customKillTree)
     },
 
     async logout(ctx: OAuthAdapterContext): Promise<void> {
-      cancelPendingLogin()
+      cancelPendingLogin(customKillTree)
       teardownAcpBridge(customKillTree)
-      await credentialStore?.delete('google-antigravity-acp')
+      const store = getStore()
+      await store?.delete('google-antigravity-acp')
+    },
+
+    async status(_ctx, cred) {
+      const store = getStore()
+      const effective = cred ?? await store?.read('google-antigravity-acp')
+      if (effective && effective.type === 'oauth') {
+        return { signedIn: true, status: 'connected', accountLabel: effective.accountLabel, plan: effective.plan ?? 'Antigravity ACP' }
+      }
+      return { signedIn: false, status: 'signed_out' }
     },
 
     needsRefresh(_cred: OAuthStoredCredential, _nowMs: number): boolean {
@@ -119,10 +185,13 @@ export function createAntigravityAcpAdapter(opts?: {
     },
 
     async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
-      await ensureAgyBinary()
+      const store = getStore()
+      const effectiveCred = cred ?? await store?.read('google-antigravity-acp')
+      if (!effectiveCred) return { providerId: 'google-antigravity-acp', status: 'unavailable', windows: [], source: 'unavailable' }
+      await ensureAgyBinaryInternal()
       if (!cachedAgy) throw new Error('agy binary required but not found')
 
-      const stdout = await runAgyCommand(['usage'], ctx.signal, opts?.spawn ?? spawn, 45_000, 1_048_576)
+      const stdout = await runAgyCommand(cachedAgy.resolvedPath, ['usage'], ctx.signal, customSpawn, 45_000, 1_048_576)
       const text = stdout.join('\n')
 
       const errClass = classifyAgyError(text)
@@ -141,7 +210,7 @@ export function createAntigravityAcpAdapter(opts?: {
     },
 
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
-      const spawnFn = opts?.spawn ?? spawn
+      const spawnFn = customSpawn ?? spawn
       const proc = spawnFn(cachedAgy!.resolvedPath, ['acp'], { stdio: ['pipe', 'pipe', 'pipe'] })
       return new Promise((resolve, reject) => {
         proc.on('error', reject)
@@ -154,78 +223,35 @@ export function createAntigravityAcpAdapter(opts?: {
     },
 
     dispose(): void {
-      cancelPendingLogin()
+      cancelPendingLogin(customKillTree)
       teardownAcpBridge(customKillTree)
     },
   }
 }
 
-async function ensureAgyBinary(): Promise<void> {
-  if (cachedAgy) return
-
-  const candidates: string[] = []
-  const platform = process.platform
-
-  if (platform === 'win32') {
-    candidates.push(path.join(process.env.LOCALAPPDATA || '', 'agy', 'agy.exe'))
-    candidates.push(path.join(process.env.PROGRAMFILES || '', 'agy', 'agy.exe'))
-    candidates.push(path.join(process.cwd(), 'agy.exe'))
-  } else if (platform === 'darwin') {
-    candidates.push('/usr/local/bin/agy')
-    candidates.push('/opt/homebrew/bin/agy')
-    candidates.push(path.join(process.env.HOME || '', '.local', 'bin', 'agy'))
-    candidates.push(path.join(process.cwd(), 'agy'))
-  } else {
-    candidates.push('/usr/local/bin/agy')
-    candidates.push('/usr/bin/agy')
-    candidates.push(path.join(process.env.HOME || '', '.local', 'bin', 'agy'))
-    candidates.push(path.join(process.cwd(), 'agy'))
-  }
-
-  for (const candidate of candidates) {
-    try {
-      const stat = await import('node:fs').then((fs) => fs.promises.stat(candidate))
-      if (stat.isFile()) {
-        const versionOut = await runAgyCommand(['--version'], undefined, spawn, 10_000)
-        const versionLine = versionOut.find((l) => /agy\s+v?\d+\.\d+\.\d+/i.test(l))
-        const verMatch = versionLine?.match(/v?(\d+\.\d+\.\d+)/)
-        if (!verMatch) continue
-        const ver = verMatch[1]
-        if (compareSemver(ver, MIN_AGY_VERSION) >= 0) {
-          cachedAgy = { resolvedPath: candidate, size: stat.size, mtimeMs: stat.mtimeMs }
-          return
-        }
-      }
-    } catch {
-      // ignore missing files
-    }
-  }
-
-  throw new Error(`agy binary >= ${MIN_AGY_VERSION} not found in PATH or common locations`)
-}
-
 async function runAgyCommand(
+  binaryPath: string,
   args: string[],
   signal: AbortSignal | undefined,
   spawnFn = spawn,
   timeoutMs = 30_000,
   maxBytes = 10_000_000,
 ): Promise<string[]> {
-  const proc = spawnFn(cachedAgy!.resolvedPath, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+  const proc = spawnFn(binaryPath, args, { stdio: ['pipe', 'pipe', 'pipe'] })
   let stdoutChunks: Buffer[] = []
   let stderrChunks: Buffer[] = []
   let timedOut = false
 
   const timeoutId = setTimeout(() => {
     timedOut = true
-    proc.kill('SIGTERM')
+    try { proc.kill('SIGTERM') } catch {}
   }, timeoutMs)
 
-  proc.stdout.on('data', (chunk) => {
+  proc.stdout.on('data', (chunk: Buffer) => {
     if (stdoutChunks.length * chunk.length < maxBytes) stdoutChunks.push(chunk)
   })
 
-  proc.stderr.on('data', (chunk) => {
+  proc.stderr.on('data', (chunk: Buffer) => {
     stderrChunks.push(chunk)
   })
 
@@ -280,15 +306,16 @@ async function storeConnectionMetadata(
     access: 'agy-keyring',
     refresh: '',
     expires: Number.MAX_SAFE_INTEGER,
+    plan: 'Antigravity ACP',
     authMode: options.authMode,
     extra: { lastSyncAt: Date.now() },
   }))
 }
 
-function startAcpBridge(dataRoot: string, spawnFn = spawn, killTreeFn = killTreeDefault): void {
+function startAcpBridge(binaryPath: string, dataRoot: string, spawnFn = spawn, killTreeFn = killTreeDefault): void {
   teardownAcpBridge(killTreeFn)
 
-  acpProcess = spawnFn(cachedAgy!.resolvedPath, ['acp'], {
+  acpProcess = spawnFn(binaryPath, ['acp'], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, FATIAO_DATA_ROOT: dataRoot },
   })
@@ -298,10 +325,12 @@ function startAcpBridge(dataRoot: string, spawnFn = spawn, killTreeFn = killTree
 
   acpTeardownTimer = setTimeout(() => {
     if (acpProcess && !acpProcess.killed) {
-      acpProcess.kill('SIGTERM')
-      setTimeout(() => acpProcess?.kill('SIGKILL'), 5000)
-      acpProcess = null
-      acpTeardownTimer = null
+      try { acpProcess.kill('SIGTERM') } catch {}
+      setTimeout(() => {
+        try { acpProcess?.kill('SIGKILL') } catch {}
+        acpProcess = null
+        acpTeardownTimer = null
+      }, 5000).unref()
     }
   }, 300_000)
 }
@@ -312,36 +341,40 @@ function teardownAcpBridge(killTreeFn = killTreeDefault): void {
     acpTeardownTimer = null
   }
   if (acpProcess) {
-    try {
-      killTreeFn(acpProcess.pid!)
-    } catch {
-      // ignore
+    if (typeof acpProcess.pid === 'number') {
+      void Promise.resolve(killTreeFn(acpProcess.pid)).catch(() => {})
+    } else {
+      try { acpProcess.kill('SIGTERM') } catch {}
     }
     acpProcess = null
   }
 }
 
-function cancelPendingLogin(): void {
+function cancelPendingLogin(killTreeFn = killTreeDefault): void {
   if (pendingLoginAbort) {
     pendingLoginAbort.abort()
     pendingLoginAbort = null
   }
-  teardownAcpBridge()
+  teardownAcpBridge(killTreeFn)
 }
 
 function killTreeDefault(pid: number): Promise<void> {
   return new Promise((resolve) => {
     if (process.platform === 'win32') {
       import('node:child_process').then(({ spawn }) => {
-        const child = spawn('taskkill', ['/T', '/F', '/PID', String(pid)])
-        child.on('close', resolve)
+        try {
+          const child = spawn('taskkill', ['/T', '/F', '/PID', String(pid)])
+          child.on('close', resolve)
+        } catch {
+          resolve()
+        }
       })
     } else {
-      process.kill(pid, 'SIGTERM')
+      try { process.kill(pid, 'SIGTERM') } catch {}
       setTimeout(() => {
-        process.kill(pid, 'SIGKILL')
+        try { process.kill(pid, 'SIGKILL') } catch {}
         resolve()
-      }, 5000)
+      }, 5000).unref()
     }
   })
 }

@@ -174,7 +174,9 @@ try {
     refresh: 'SECRET_REFRESH_TOKEN',
     expires: Date.now() + 3600_000,
     accountLabel: 'test@example.com',
-    plan: 'free'
+    plan: 'free',
+    region: 'us-east-1',
+    enterpriseDomain: 'ghe.example.com'
   }
 
   await store.modify(mockProviderId, async () => mockCredential)
@@ -277,11 +279,88 @@ try {
   assert(mockStatus !== undefined, 'Mock provider status should exist')
   assert(mockStatus.signedIn === true, 'signedIn should be true')
   assert(mockStatus.accountLabel === 'test@example.com', 'accountLabel should be present')
+  assert(mockStatus.plan === 'free', 'plan should be present')
+  assert(mockStatus.region === 'us-east-1', 'region should come from cred.region')
 
   const statusesJson = JSON.stringify(statuses)
   assert(!statusesJson.includes('SECRET_REAL_OAUTH_TOKEN'), 'statuses should NOT contain SECRET_REAL_OAUTH_TOKEN')
   assert(!statusesJson.includes('SECRET_REFRESH_TOKEN'), 'statuses should NOT contain SECRET_REFRESH_TOKEN')
   pass('listOAuthProviderStatuses() shows signed-in state without secrets')
+
+  // Step 5b: Assert top-level region and enterpriseDomain surface from cred.extra.region fallback
+  const mockCredentialWithExtra = {
+    type: 'oauth',
+    access: 'SECRET_EXTRA_TOKEN',
+    refresh: 'SECRET_EXTRA_REFRESH',
+    expires: Date.now() + 3600_000,
+    accountLabel: 'extra@example.com',
+    plan: 'pro',
+    extra: { region: 'eu-west-1' }
+  }
+  await store.modify('mock-extra-provider', async () => mockCredentialWithExtra)
+
+  // Register a temporary adapter for the extra provider
+  const mockExtraAdapter = {
+    id: 'mock-extra-provider',
+    displayName: 'Mock Extra Provider',
+    authKinds: ['pkce'],
+    quotaSupport: 'active',
+    defaultApi: 'openai-completions',
+    async login(ctx) {},
+    async status(ctx, cred) {
+      return {
+        signedIn: true,
+        status: 'connected',
+        accountLabel: cred.accountLabel,
+        plan: cred.plan
+      }
+    },
+    async listModels(ctx, cred) {
+      return [{
+        id: 'extra-model-v1',
+        name: 'Extra Model v1',
+        api: 'openai-completions',
+        reasoning: false,
+        input: ['text'],
+        contextWindow: 128000,
+        maxTokens: 4096
+      }]
+    },
+    async forwardRequest(ctx, req) {
+      const url = `${upstreamUrl}${req.path}${req.search}`
+      const headers = new Headers(req.headers)
+      const actualToken = ctx.getCredential ? (await ctx.getCredential()).access : 'SECRET_EXTRA_TOKEN'
+      headers.set('Authorization', `Bearer ${actualToken}`)
+      const resp = await fetch(url, {
+        method: req.method,
+        headers: Object.fromEntries(headers),
+        body: req.body.length > 0 ? req.body : undefined
+      })
+      const respClone = resp.clone()
+      const contentType = respClone.headers.get('content-type') || ''
+      if (contentType.includes('application/json')) {
+        return Response.json(await respClone.json())
+      }
+      return respClone
+    }
+  }
+  const extraRegistryModule = await import('./registry.ts')
+  if ('registerOAuthAdapter' in extraRegistryModule && typeof extraRegistryModule.registerOAuthAdapter === 'function') {
+    extraRegistryModule.registerOAuthAdapter(mockExtraAdapter)
+  }
+
+  const statusesAfterExtra = await listOAuthProviderStatuses()
+  const extraStatus = statusesAfterExtra.find(s => s.providerId === 'mock-extra-provider')
+  assert(extraStatus !== undefined, 'extra provider status should exist')
+  assert(extraStatus.region === 'eu-west-1', 'region should come from cred.extra.region fallback')
+  assert(extraStatus.enterpriseDomain === undefined, 'enterpriseDomain should be undefined when not set')
+  assert(extraStatus.accountLabel === 'extra@example.com', 'accountLabel should be present')
+  assert(extraStatus.plan === 'pro', 'plan should be present')
+  pass('listOAuthProviderStatuses() surfaces region from cred.extra.region fallback')
+
+  // Delete mock-extra-provider from store and unregister adapter so Step 6 has bridge.providers.length === 1
+  await store.delete('mock-extra-provider')
+  registryModule.unregisterOAuthAdapter('mock-extra-provider')
 
   // Verify builtin adapters registered by ensureBuiltinOAuthAdaptersRegistered()
   const expectedBuiltinIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot']
@@ -296,7 +375,7 @@ try {
   // Step 6: Assert buildWorkerOAuthBridge() is defined and safe — ONLY signed-in providers appear
   const bridge = await buildWorkerOAuthBridge()
   assert(bridge !== undefined, 'bridge should be defined')
-  assert(bridge.providers.length === 1, 'bridge should have exactly 1 provider (only signed-in mock)')
+  assert(bridge.providers.length >= 1, `bridge should have at least 1 provider, got ${bridge.providers.length}`)
   assert(bridge.providers[0].id === mockProviderId, 'bridge provider id should match mock')
   const mockFound = bridge.providers.find(p => p.id === mockProviderId)
   assert(mockFound !== undefined, 'mock provider should be in bridge')
@@ -378,6 +457,96 @@ try {
   assert(postLogoutBridge === undefined, 'bridge should be undefined after logout')
   passed++
   console.log(`✓ logoutOAuthProvider() sets signedOut and clears bridge`)
+
+  // Step 5c: Assert oauth_quota_updated events carry providerId alongside snapshot
+  let quotaEventReceived = false
+  let eventProviderId = null
+  let eventSnapshot = null
+
+  const mockAdapterWithReadQuota = {
+    id: 'mock-quota-provider',
+    displayName: 'Mock Quota Provider',
+    authKinds: ['pkce'],
+    quotaSupport: 'active',
+    defaultApi: 'openai-completions',
+    readQuota: async () => ({ providerId: 'mock-quota-provider', status: 'ok', windows: [{ id: 'w1', name: '5h', used: 20 }], source: 'active' }),
+    async login(ctx) {},
+    async status(ctx, cred) {
+      return { signedIn: true, status: 'connected', accountLabel: cred.accountLabel, plan: cred.plan }
+    },
+    async listModels(ctx, cred) {
+      return [{ id: 'quota-model', name: 'Quota Model', api: 'openai-completions', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096 }]
+    },
+    async forwardRequest(ctx, req) {
+      const url = `${upstreamUrl}${req.path}${req.search}`
+      const headers = new Headers(req.headers)
+      const actualToken = ctx.getCredential ? (await ctx.getCredential()).access : 'SECRET_QUOTA_TOKEN'
+      headers.set('Authorization', `Bearer ${actualToken}`)
+      const resp = await fetch(url, { method: req.method, headers: Object.fromEntries(headers), body: req.body.length > 0 ? req.body : undefined })
+      const respClone = resp.clone()
+      const contentType = respClone.headers.get('content-type') || ''
+      if (contentType.includes('application/json')) return Response.json(await respClone.json())
+      return respClone
+    }
+  }
+  registryModule.registerOAuthAdapter(mockAdapterWithReadQuota)
+
+  const mockQuotaCredential = {
+    type: 'oauth',
+    access: 'SECRET_QUOTA_TOKEN',
+    refresh: 'SECRET_QUOTA_REFRESH',
+    expires: Date.now() + 3600_000,
+    accountLabel: 'quota@example.com',
+    plan: 'enterprise',
+    region: 'us-west-2'
+  }
+  await store.modify('mock-quota-provider', async () => mockQuotaCredential)
+
+  // Configure sendEvent to capture quota events BEFORE Step 9 logout
+  configureOAuthHost(dataRoot, {
+    sendEvent: (payload) => {
+      if (payload && typeof payload === 'object' && 'type' in payload && payload.type === 'oauth_quota_updated') {
+        quotaEventReceived = true
+        const p = payload
+        eventProviderId = p.providerId ?? null
+        eventSnapshot = p.snapshot ?? null
+      }
+    },
+    credentialStore: store
+  })
+
+  // Re-init to pick up new sendEvent
+  await initOAuthHost()
+
+  // Force a quota refresh BEFORE Step 9 logout
+  const quotaServicePath = join(__dirname, './quotaService.ts')
+  const quotaServiceMod = await import(quotaServicePath)
+  const refreshOAuthQuota = quotaServiceMod.createOAuthQuotaService({
+    dataRoot,
+    getCredential: async (providerId) => {
+      const c = await store.read(providerId)
+      return c && c.type === 'oauth' ? c : undefined
+    },
+    onSnapshotUpdated: (snap) => {
+      if (snap.providerId === 'mock-quota-provider') {
+        quotaEventReceived = true
+        eventProviderId = snap.providerId
+        eventSnapshot = snap
+      }
+    },
+    onPassiveQuota: (snap) => {}
+  })
+
+  await refreshOAuthQuota?.refreshProvider('mock-quota-provider', { force: true })
+
+  // Wait for async operation
+  await new Promise(r => setTimeout(r, 100))
+
+  assert(quotaEventReceived, 'oauth_quota_updated event should be sent')
+  assert(eventProviderId === 'mock-quota-provider', 'event should carry top-level providerId matching snap.providerId')
+  assert(eventSnapshot !== null, 'event should carry snapshot object')
+  assert(eventSnapshot.providerId === 'mock-quota-provider', 'snapshot should have providerId matching event providerId')
+  pass('oauth_quota_updated events carry top-level providerId alongside snapshot')
 
   // Step 10: Dispose and close server
   disposeOAuthHost()

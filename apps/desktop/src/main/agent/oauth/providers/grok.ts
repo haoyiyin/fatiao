@@ -3,9 +3,15 @@ import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardConte
 import { resolveGrokBinary, classifyGrok401, parseGrokBillingUsage, parseGrok429Reset } from './grokUsage.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { sanitizeOAuthError } from './shared.js'
+import type { FatiaoCredentialStore } from '../types.js'
+
+type SpawnFn = typeof import('node:child_process').spawn
 
 interface GrokOptions {
     proxyUrl?: string;
+    credentialStore?: FatiaoCredentialStore;
+    resolveBinary?: typeof resolveGrokBinary;
+    spawn?: SpawnFn;
 }
 
 async function pollForToken(proxyUrl: string, deviceCode: string, nowMs: number): Promise<string> {
@@ -35,26 +41,65 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
         defaultApi: 'openai-responses',
 
         async login(ctx) {
-            const binary = resolveGrokBinary();
-            if (!binary) {
-                throw new Error('Grok CLI not found');
-            }
-            if (!binary.path) {
-                throw new Error(binary.instructions || 'Grok CLI not found');
-            }
+            const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore();
+            const credentialStore = getStore();
+            if (!credentialStore) throw new Error('No credential store available');
+            const binary = (opts?.resolveBinary ?? resolveGrokBinary)();
+            if (!binary?.path) throw new Error(binary?.instructions || 'Grok CLI not found');
+
+            if (ctx.signal?.aborted) throw new Error('Login aborted');
+
             ctx.notify({ type: 'info', message: `Run: ${binary.path} login` });
-            await new Promise<void>((resolve, reject) => {
-                const timeout = setTimeout(() => reject(new Error('CLI login timeout')), 120_000);
-                (async () => {
-                    try {
-                        await ctx.prompt({ type: 'text', message: 'Waiting for CLI login...' });
-                        clearTimeout(timeout);
-                        resolve();
-                    } catch (e) {
-                        clearTimeout(timeout);
-                        reject(e);
+            const spawnPromise = opts?.spawn ? Promise.resolve(opts.spawn) : import('node:child_process').then(m => m.spawn);
+            return new Promise<void>(async (resolve, reject) => {
+                const onAbort = () => {
+                    clearTimeout(timeoutId);
+                    child.kill('SIGTERM');
+                    reject(new Error('Login aborted'));
+                };
+
+                ctx.signal?.addEventListener('abort', onAbort, { once: true });
+
+                const spawnFn = await spawnPromise;
+                const child = spawnFn(binary.path, ['login'], { stdio: ['ignore', 'pipe', 'pipe'] });
+                let notified = false;
+
+                const scanOutput = (data: Buffer) => {
+                    const str = data.toString();
+                    const urlMatch = str.match(/https:\/\/[^\s]+/);
+                    if (urlMatch && !notified) {
+                        notified = true;
+                        ctx.notify({ type: 'auth_url', url: urlMatch[0] });
                     }
-                })();
+                };
+
+                child.stdout.on('data', scanOutput);
+                child.stderr.on('data', scanOutput);
+
+                const timeoutId = setTimeout(() => {
+                    child.kill('SIGTERM');
+                    reject(new Error('CLI login timeout'));
+                }, 120_000);
+
+                child.on('close', async (code: number | null) => {
+                    ctx.signal?.removeEventListener('abort', onAbort);
+                    clearTimeout(timeoutId);
+                    if (code === 0) {
+                        try {
+                            await credentialStore.modify('grok-oauth', async () => ({ type: 'oauth', access: 'xai-grok-cli', refresh: '', expires: Date.now() + 30 * 24 * 3600_000, authMode: 'cli_bridge', plan: 'Grok CLI' }));
+                            resolve();
+                        } catch (err) {
+                            reject(err);
+                        }
+                    } else {
+                        reject(new Error(`Grok CLI login failed with code ${code}`));
+                    }
+                });
+                child.on('error', (err: Error) => {
+                    ctx.signal?.removeEventListener('abort', onAbort);
+                    clearTimeout(timeoutId);
+                    reject(err);
+                });
             });
         },
 
@@ -64,7 +109,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
         },
 
         async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
-            const getStore = () => getOAuthCredentialStore();
+            const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore();
             const credentialStore = getStore();
             if (!credentialStore) throw new Error('No credential store available');
             const binary = resolveGrokBinary();
@@ -108,6 +153,10 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             if (res.status === 429) return { providerId: 'grok-oauth', status: 'ok', windows: [{ id: 'rate_limit', name: 'Rate limit', used: 100, status: 'rejected', resetsAt: parseGrok429Reset(res.headers) }], source: 'passive' };
             if (res.status >= 200 && res.status < 300) return { providerId: 'grok-oauth', status: 'ok', windows: [], source: 'passive' };
             return null;
+        },
+
+        async status(_ctx, cred) {
+            return { signedIn: true, status: 'connected', accountLabel: cred.accountLabel, plan: cred.plan ?? 'Grok CLI' };
         },
 
         async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {

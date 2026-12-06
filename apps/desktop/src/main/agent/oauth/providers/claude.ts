@@ -14,6 +14,7 @@ import * as http from 'node:http'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { getOAuthCredentialStore } from '../storeRef'
 
 const AUTH_BASE_URL = 'https://claude.ai/oauth/authorize'
 const API_BASE_URL = 'https://api.anthropic.com'
@@ -37,14 +38,12 @@ export function createClaudeOAuthAdapter(opts?: {
   async function generatePkce(): Promise<{ verifier: string; challenge: string }> {
     const randomBytes = new Uint8Array(32)
     crypto.getRandomValues(randomBytes)
-    const verifier = Array.from(randomBytes)
-      .map((b) => String.fromCharCode(b + 97))
-      .join('')
+    const verifier = Buffer.from(randomBytes).toString('base64url')
     const encoder = new TextEncoder()
     const data = encoder.encode(verifier)
     const hash = await crypto.subtle.digest('SHA-256', data)
     const hashBuffer = Array.from(new Uint8Array(hash))
-    const challenge = btoa(String.fromCharCode(...hashBuffer))
+    const challenge = Buffer.from(hashBuffer).toString('base64url')
       .replace(/\+/g, '-')
       .replace(/\//g, '_')
       .replace(/=+$/, '')
@@ -53,6 +52,7 @@ export function createClaudeOAuthAdapter(opts?: {
 
   let callbackServer: Server | undefined
   let callbackResolve: ((value: { code: string }) => void) | null = null
+  let callbackReject: ((reason: Error) => void) | null = null
 
   async function createCallbackServer(state: string, signal: AbortSignal): Promise<{ server: Server; boundPort: number }> {
     return new Promise((resolve, reject) => {
@@ -69,20 +69,20 @@ export function createClaudeOAuthAdapter(opts?: {
           if (error) {
             res.writeHead(400)
             res.end('Authorization failed')
-            reject(new Error(`OAuth error: ${error}`))
+            callbackReject?.(new Error(`OAuth error: ${error}`))
             return
           }
           if (!code) {
             res.writeHead(400)
             res.end('Missing code')
-            reject(new Error('Missing authorization code'))
+            callbackReject?.(new Error('Missing authorization code'))
             return
           }
           const receivedState = url.searchParams.get('state')
           if (receivedState !== state) {
             res.writeHead(400)
             res.end('State mismatch')
-            reject(new Error('State mismatch'))
+            callbackReject?.(new Error('State mismatch'))
             return
           }
           res.writeHead(200)
@@ -92,8 +92,7 @@ export function createClaudeOAuthAdapter(opts?: {
           req.destroy()
         }
       })
-      srv.on('error', reject)
-      srv.on('error', reject)
+      srv.on('error', (err) => { reject(err); callbackReject?.(err) })
       srv.listen(callbackPort, '127.0.0.1', async () => {
         let boundPort = (srv.address() as import('net').AddressInfo).port
         if (boundPort === 0) {
@@ -113,7 +112,7 @@ export function createClaudeOAuthAdapter(opts?: {
         }
         signal.addEventListener('abort', () => {
           srv.close(() => {})
-          reject(new Error('Login aborted'))
+          callbackReject?.(new Error('Login aborted'))
         })
         callbackServer = srv
         resolve({ server: srv, boundPort })
@@ -122,17 +121,18 @@ export function createClaudeOAuthAdapter(opts?: {
   }
 
   async function waitForCallback(): Promise<{ code: string }> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       callbackResolve = resolve
+      callbackReject = reject
     })
   }
 
-  async function exchangeCode(code: string, clientId: string, verifier: string, signal: AbortSignal): Promise<{ access: string; refresh: string; expires: number; accountLabel: string }> {
+  async function exchangeCode(code: string, clientId: string, verifier: string, boundPort: number, signal: AbortSignal): Promise<{ access: string; refresh: string; expires: number; accountLabel: string }> {
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
       client_id: clientId,
-      redirect_uri: `http://127.0.0.1:${callbackPort}/callback`,
+      redirect_uri: `http://127.0.0.1:${boundPort}/callback`,
       code_verifier: verifier,
     })
     const res = await fetchFn(`${AUTH_BASE_URL.replace('/authorize', '/token')}`, {
@@ -200,9 +200,10 @@ export function createClaudeOAuthAdapter(opts?: {
       const signal = ctx.signal
       const method = ctx.method ?? 'pkce'
       const cliConfigDir = join(ctx.dataRoot, CLI_CONFIG_DIR)
-      let tokens: { access: string; accountLabel: string }
+      let tokens: { access: string; refresh: string; expires: number; accountLabel: string }
       if (method === 'cli') {
-        tokens = await runCliLogin(ctx, cliConfigDir)
+        const cliTokens = await runCliLogin(ctx, cliConfigDir)
+        tokens = { ...cliTokens, refresh: '', expires: Date.now() + 3600_000 }
       } else {
         const { verifier, challenge } = await generatePkce()
         const state = randomUUID()
@@ -214,11 +215,14 @@ export function createClaudeOAuthAdapter(opts?: {
         if (opened === false) {
           ctx.notify({ type: 'info', message: 'Opening browser failed. Please visit the URL manually.' })
         }
-        const { code } = await cbPromise
         try {
-          tokens = await exchangeCode(code, 'fatiao-client', verifier, signal)
+          const { code } = await cbPromise
+          tokens = await exchangeCode(code, 'fatiao-client', verifier, boundPort, signal)
         } finally {
           server.close(() => {})
+          callbackServer = undefined
+          callbackResolve = null
+          callbackReject = null
         }
       }
       const credStore = credentialStore ?? getOAuthCredentialStore()
@@ -228,8 +232,8 @@ export function createClaudeOAuthAdapter(opts?: {
         return {
           type: 'oauth',
           access: tokens.access,
-          refresh: '',
-          expires: now + 3600_000,
+          refresh: tokens.refresh ?? '',
+          expires: tokens.expires ?? (now + 3600_000),
           accountLabel: tokens.accountLabel,
           email: tokens.accountLabel,
           authMode: method,
@@ -360,6 +364,10 @@ export function createClaudeOAuthAdapter(opts?: {
       }
     },
 
+    async status(_ctx, cred) {
+      return { signedIn: true, status: 'connected', accountLabel: cred.accountLabel ?? cred.email, plan: cred.plan };
+    },
+
     dispose() {
       if (callbackServer) {
         callbackServer.close(() => {})
@@ -379,9 +387,5 @@ function cleanEnv(): NodeJS.ProcessEnv {
 }
 
 let _singleton: import('../types').OAuthSubscriptionAdapter | undefined
-
-export function getOAuthCredentialStore(): import('../types').FatiaoCredentialStore | undefined {
-  return typeof require !== 'undefined' ? require('../index').getOAuthCredentialStore() : undefined
-}
 
 export const claudeOAuthAdapter = createClaudeOAuthAdapter()

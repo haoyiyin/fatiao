@@ -10,6 +10,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { setOAuthCredentialStore } from '../storeRef.ts'
 
 let passCount = 0
 let failCount = 0
@@ -31,7 +32,7 @@ async function startMockServers() {
     const base = Date.now() % 10000 + 30000
     const cbPort = base
     const authPort = base + 2
-    
+
     const cbServer = http.createServer((req, res) => {
       const url = new URL(req.url, `http://127.0.0.1:${mockCallbackPort}`)
       if (url.pathname === '/callback') {
@@ -45,7 +46,7 @@ async function startMockServers() {
         res.end('Not found')
       }
     })
-    
+
     cbServer.listen(cbPort, '127.0.0.1', (err) => {
       if (err) {
         reject(err)
@@ -53,7 +54,7 @@ async function startMockServers() {
       }
       const addr = cbServer.address()
       mockCallbackPort = addr.port
-      
+
       const authServer = http.createServer(async (req, res) => {
         const url = new URL(req.url, `http://127.0.0.1:${mockAuthPort}`)
         if (url.pathname === '/authorize') {
@@ -82,7 +83,7 @@ async function startMockServers() {
           res.end('Not found')
         }
       })
-      
+
       authServer.listen(authPort, '127.0.0.1', (err) => {
         if (err) {
           cbServer.close(() => {})
@@ -112,6 +113,69 @@ function stopMockServers() {
   }
 }
 
+async function testChatgptLoginPersistenceStatus() {
+  try {
+    const inMemStore = { store: {}, read: async (id) => inMemStore.store[id], modify: async (id, fn) => { inMemStore.store[id] = await fn(inMemStore.store[id]); return inMemStore.store[id] }, delete: async (id) => { delete inMemStore.store[id] } }
+    setOAuthCredentialStore(inMemStore)
+
+
+
+    let capturedNonce = null
+    const fetchFn = async (url, opts) => {
+      if (url.includes('/oauth/token')) {
+        const hdr = { alg: 'HS256', typ: 'JWT' }
+        const payload = { iss: 'https://auth.openai.com', aud: 'issued-client-123', nonce: capturedNonce, sub: 'sub-123', email: 'user@example.com', chatgpt_plan_type: 'plus' }
+        const hdrB64 = Buffer.from(JSON.stringify(hdr)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        const payB64 = Buffer.from(JSON.stringify(payload)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        const idToken = `${hdrB64}.${payB64}.sig`
+        return { ok: true, json: async () => ({ access_token: 'mock-access', refresh_token: 'mock-refresh', expires_in: 3600, id_token: idToken }) }
+      }
+      return { ok: false }
+    }
+    const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
+    const adapter = createChatgptSiwcAdapter({ fetchFn, callbackPort: 0 }) // omit credentialStore to use storeRef
+
+    const ctx = {
+      dataRoot: TEST_DATA_ROOT,
+      signal: AbortSignal.timeout(10_000),
+      prompt: async () => '',
+      notify: () => {},
+      openExternal: async (u) => {
+        const authorizeUrl = new URL(u)
+        capturedNonce = authorizeUrl.searchParams.get('nonce')
+        const redirectUri = authorizeUrl.searchParams.get('redirect_uri')
+        const state = authorizeUrl.searchParams.get('state')
+        await fetch(`${redirectUri}?code=mock-code&state=${state}&client_id=issued-client-123`).catch(() => {})
+        return true
+      },
+    }
+
+    await adapter.login(ctx)
+
+    const saved = inMemStore.store['chatgpt-api']
+    assert.ok(saved, 'Default store must persist chatgpt-api')
+    assert.equal(saved.type, 'oauth', 'Type must be oauth')
+    assert.ok(saved.access, 'Must have access token')
+    assert.equal(saved.email, 'user@example.com', 'Email must match')
+    assert.equal(saved.plan, 'plus', 'Plan must be plus')
+
+    const status = await adapter.status(ctx, saved)
+    assert.equal(status.signedIn, true, 'Must be signed in')
+    assert.equal(status.status, 'connected', 'Status must be connected')
+    assert.equal(status.accountLabel, 'user@example.com', 'Account label must match email')
+    assert.equal(status.plan, 'plus', 'Plan must be plus')
+
+
+
+    pass()
+  } catch (err) {
+    fail(`ChatGPT login/persistence/status: ${err.message}`)
+  } finally {
+    setOAuthCredentialStore(undefined)
+    stopMockServers()
+  }
+}
+
 async function testDynamicRegistrationAndPkce() {
   try {
     const credStore = {
@@ -122,7 +186,7 @@ async function testDynamicRegistrationAndPkce() {
     }
     const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
     const adapter = createChatgptSiwcAdapter({ authBaseUrl: 'https://auth.openai.com/api/accounts', callbackPort: 1455, credentialStore: credStore })
-    
+
     // Verify adapter structure without full OAuth flow
     assert.equal(adapter.id, 'chatgpt-api', 'Adapter id must be chatgpt-api')
     assert.equal(adapter.displayName, 'ChatGPT', 'Display name must be ChatGPT')
@@ -218,6 +282,7 @@ try {
   await testLogoutRevoke()
   await testReadQuotaUnavailable()
   await testOnPassiveResponse429()
+  await testChatgptLoginPersistenceStatus()
   console.log(`${passCount} passed, ${failCount} failed`)
   process.exit(failCount > 0 ? 1 : 0)
 } catch (err) {

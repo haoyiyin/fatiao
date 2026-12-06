@@ -18,7 +18,7 @@ import {
   getOAuthCredentialStore,
 } from './index'
 import { invalidateModelAuthRuntime } from '../modelAuth'
-import { createAuthInteraction, providerOAuthLogin as hostProviderOAuthLogin } from '../modelAuthInteraction'
+import { createAuthInteraction } from '../modelAuthInteraction'
 
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string }
@@ -48,9 +48,14 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   // ── modelAuth:oauthLogin ──
   ipcMain.handle('modelAuth:oauthLogin', async (_e, params: unknown): Promise<Result<{ providerId: string }>> => {
     try {
-      const parsed = z.object({ providerId: z.string().min(1) }).safeParse(params)
+      const parsed = z.object({
+        providerId: z.string().min(1),
+        region: z.string().min(1).max(64).optional(),
+        enterpriseDomain: z.string().max(255).optional(),
+        method: z.string().min(1).max(64).optional(),
+      }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
-      const { providerId } = parsed.data
+      const { providerId, region, enterpriseDomain, method } = parsed.data
 
       const existing = loginControllers.get(providerId)
       if (existing) {
@@ -69,10 +74,13 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
         const win = getMainWindow()
         if (!win || win.isDestroyed()) return failure('Main window not available')
 
-        const interaction = createAuthInteraction(abortController.signal)
+        const interaction = createAuthInteraction(abortController.signal, providerId)
         const loginCtx: import('./types').OAuthLoginContext = {
           dataRoot,
           signal: abortController.signal,
+          method,
+          region,
+          enterpriseDomain,
           prompt: interaction.prompt as any,
           notify: interaction.notify.bind(interaction),
           openExternal: async (url: string) => {
@@ -159,6 +167,25 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       await refreshOAuthQuota({ providerId, force })
       const quotas = getOAuthQuotas()
       return success({ quotas })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── modelAuth:oauthOpenExternal ──
+  ipcMain.handle('modelAuth:oauthOpenExternal', async (_e, params: unknown): Promise<Result<{ opened: boolean }>> => {
+    try {
+      const parsed = z.object({ url: z.string().min(1) }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+
+      const { shell } = await import('electron')
+      const { assertOpenExternalUrl } = await import('../modelAuth')
+
+      if (assertOpenExternalUrl(parsed.data.url)) {
+        void shell.openExternal(parsed.data.url)
+        return success({ opened: true })
+      }
+      return failure('Blocked unsafe URL')
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

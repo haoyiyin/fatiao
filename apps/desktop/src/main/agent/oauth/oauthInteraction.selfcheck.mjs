@@ -1,0 +1,348 @@
+// oauthInteraction.selfcheck.mjs - verify OAuth interaction flow in main process with real Electron IPC stubbing
+// run: node --import tsx src/main/agent/oauth/oauthInteraction.selfcheck.mjs
+// Why: ensure modelAuth:oauthLogin/oauthCancel handlers work correctly with real IPC paths
+
+import { strict as assert } from 'node:assert';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { registerHooks } from 'node:module';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+let passed = 0;
+let failed = 0;
+
+function pass() { passed++; }
+function fail() { failed++; }
+
+async function disposeOAuthHost() {
+  try {
+    const { disposeOAuthHost: dispose } = await import('./index.ts');
+    await dispose();
+  } catch {}
+}
+
+try {
+  globalThis.__oauthTestIpcMap = new Map();
+  globalThis.__oauthTestOpenedUrls = [];
+
+  const tempStubDir = mkdtempSync(join(tmpdir(), 'fatiao-oauth-int-'));
+  const stubPath = join(tempStubDir, 'electronStub.mjs');
+  writeFileSync(stubPath, `
+let __openedUrls = [];
+export const ipcMain = { handle(ch, fn) { globalThis.__oauthTestIpcMap.set(ch, fn); } };
+export const shell = { openExternal(u) { __openedUrls.push(u); } };
+export const getOpenedUrls = () => [...__openedUrls];
+export const resetOpenedUrls = () => { __openedUrls = []; };
+export const safeStorage = { isEncryptionAvailable: () => false };
+export const app = { getPath: () => process.env.TMPDIR || '/tmp' };
+export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrls };
+`);
+
+  registerHooks({ resolve(spec, ctx, next) { if (spec === 'electron') return next(pathToFileURL(stubPath).href, ctx); return next(spec, ctx); } });
+
+  let capturedEvents = [];
+  let mockWin = {
+    id: 999,
+    webContents: {
+      send: (channel, payload) => {
+        capturedEvents.push({ channel, payload });
+      }
+    },
+    isDestroyed: () => false
+  };
+
+  // Test 1: setAuthInteractionWindow + prompt resolution
+  {
+    const interactionMod = await import('../modelAuthInteraction.ts');
+
+    interactionMod.setAuthInteractionWindow(() => mockWin);
+
+    const ctrl = new AbortController();
+    const interaction = interactionMod.createAuthInteraction(ctrl.signal, 'kimi-oauth');
+
+    const p1 = interaction.prompt({ type: 'select', message: 'pick' });
+
+    const evt = capturedEvents.find(e => e.channel === 'modelAuth:prompt');
+    assert(evt !== undefined, 'should emit modelAuth:prompt');
+    assert(evt.payload.providerId === 'kimi-oauth', 'emitted payload providerId should be kimi-oauth');
+
+    const requestId = evt.payload.requestId;
+    const resolved = interactionMod.resolveAuthPrompt(requestId, 'ok');
+    assert(resolved === true, 'resolveAuthPrompt should return true');
+
+    const result = await p1;
+    assert(result === 'ok', 'resolved value should match');
+
+    pass();
+  }
+
+  // Test 2: notify with real shapes and providerId assertions
+  {
+    capturedEvents = [];
+    const interactionMod = await import('../modelAuthInteraction.ts');
+    const interaction = interactionMod.createAuthInteraction(new AbortController().signal, 'kimi-oauth');
+
+    interaction.notify({ type: 'device_code', userCode: 'ABC-123', verificationUri: 'https://example.com/v' });
+    interaction.notify({ type: 'auth_url', url: 'https://example.com/a' });
+    interaction.notify({ type: 'auth_url', url: 'javascript:alert(1)' });
+    interaction.notify(Object.freeze({ type: 'info', message: 'hi' }));
+
+    assert(capturedEvents.length >= 4, 'should have at least 4 events');
+
+    const deviceEvt = capturedEvents.find(e => e.payload.type === 'device_code');
+    assert(deviceEvt !== undefined, 'device_code event should exist');
+    assert(deviceEvt.payload.providerId === 'kimi-oauth', 'device_code event providerId should be kimi-oauth');
+    assert(deviceEvt.payload.userCode === 'ABC-123', 'device_code userCode should be ABC-123');
+
+    const unsafeEvt = capturedEvents.find(e => e.payload.message === 'Blocked unsafe login URL');
+    assert(unsafeEvt !== undefined, 'unsafe URL event should exist');
+    assert(unsafeEvt.payload.type === 'info', 'unsafe URL should be emitted as info type');
+
+    capturedEvents.forEach(e => {
+      if (e.payload.type !== 'device_code' && e.payload.type !== 'info') {
+        assert(e.payload.providerId === 'kimi-oauth', `event ${e.payload.type} providerId should be kimi-oauth`);
+      }
+    });
+
+    const frozenEvent = capturedEvents.find(e => e.payload.message === 'hi');
+    assert(frozenEvent !== undefined, 'frozen event should exist');
+    assert(frozenEvent.payload.type === 'info', 'frozen object should not be mutated');
+
+    pass();
+  }
+
+  // Test 3: omitted providerId
+  {
+    capturedEvents = [];
+    const interactionMod = await import('../modelAuthInteraction.ts');
+    const ctrl = new AbortController();
+    const interaction = interactionMod.createAuthInteraction(ctrl.signal);
+
+    const p = interaction.prompt({ type: 'select', message: 'pick' });
+    const evt = capturedEvents.find(e => e.channel === 'modelAuth:prompt');
+    assert(!('providerId' in evt.payload), 'payload should not have providerId');
+
+    const requestId = evt.payload.requestId;
+    interactionMod.resolveAuthPrompt(requestId, 'val');
+    await p;
+
+    capturedEvents = [];
+    interaction.notify({ type: 'info', message: 'test' });
+    const infoEvt = capturedEvents.find(e => e.payload.type === 'info');
+    assert(!('providerId' in infoEvt.payload), 'info event should not have providerId');
+
+    pass();
+  }
+
+  // Test 4: full OAuth login flow with IPC and temp dir cleanup
+  {
+    capturedEvents = [];
+    const tempDir = mkdtempSync(join(tmpdir(), 'fatiao-oauth-data-'));
+    try {
+      const indexMod = await import('./index.ts');
+      const interactionMod = await import('../modelAuthInteraction.ts');
+      const ipcMod = await import('./ipc.ts');
+      const registryMod = await import('./registry.ts');
+
+    let recordedCtx = null;
+    const mockAdapter = {
+      id: 'test-ipc-oauth',
+      displayName: 'Test IPC',
+      authKinds: ['pkce'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'v1',
+      async login(ctx) {
+        recordedCtx = {
+          region: ctx.region,
+          enterpriseDomain: ctx.enterpriseDomain,
+          method: ctx.method,
+          promptAnswer: await ctx.prompt({ type: 'select', message: 'pick' })
+        };
+      },
+      logout() {},
+    };
+    registryMod.registerOAuthAdapter(mockAdapter);
+
+    interactionMod.registerAuthPromptAnswerIpc();
+    ipcMod.registerOAuthIpc(() => mockWin);
+    indexMod.configureOAuthHost('/tmp', { sendEvent: () => {} });
+    await indexMod.initOAuthHost();
+
+    const loginP = globalThis.__oauthTestIpcMap.get('modelAuth:oauthLogin')(null, {
+      providerId: 'test-ipc-oauth',
+      region: 'global',
+      enterpriseDomain: 'ghe.example.com',
+      method: 'pkce'
+    });
+
+    await new Promise(r => setTimeout(r, 20));
+
+    const promptEvt = capturedEvents.find(e => e.channel === 'modelAuth:prompt');
+    const requestId = promptEvt.payload.requestId;
+    const ans = await globalThis.__oauthTestIpcMap.get('modelAuth:answer')(null, { requestId, value: 'global' });
+
+    assert(ans.ok === true, 'answer should succeed');
+    assert((await loginP).ok === true, 'login should succeed');
+    assert(recordedCtx.region === 'global', 'region should be captured');
+    assert(recordedCtx.enterpriseDomain === 'ghe.example.com', 'enterpriseDomain should be captured');
+    assert(recordedCtx.method === 'pkce', 'method should be captured');
+    assert(recordedCtx.promptAnswer === 'global', 'prompt answer should be captured');
+
+    pass();
+    } finally {
+      try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+
+  // Test 5: unknown requestId fails
+  {
+    const interactionMod = await import('../modelAuthInteraction.ts');
+    interactionMod.registerAuthPromptAnswerIpc();
+
+    const bad = await globalThis.__oauthTestIpcMap.get('modelAuth:answer')(null, {
+      requestId: 'unknown-id',
+      value: 'x'
+    });
+
+    assert(bad.ok === false, 'bad answer should fail');
+    assert(bad.message === 'No pending prompt for this requestId', 'error message should match');
+
+    pass();
+  }
+
+  // Test 6: cancel login with proper assertion
+  {
+    capturedEvents = [];
+    const indexMod = await import('./index.ts');
+    const interactionMod = await import('../modelAuthInteraction.ts');
+    const ipcMod = await import('./ipc.ts');
+    const registryMod = await import('./registry.ts');
+
+    const cancelAdapter = {
+      id: 'test-cancel-oauth',
+      displayName: 'Test Cancel',
+      authKinds: ['pkce'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'v1',
+      async login(ctx) {
+        await ctx.prompt({ type: 'text', message: 'wait' });
+      },
+      logout() {},
+    };
+    registryMod.registerOAuthAdapter(cancelAdapter);
+
+    ipcMod.registerOAuthIpc(() => mockWin);
+
+    const loginP = globalThis.__oauthTestIpcMap.get('modelAuth:oauthLogin')(null, {
+      providerId: 'test-cancel-oauth',
+      region: undefined,
+      enterpriseDomain: undefined,
+      method: undefined
+    });
+
+    await new Promise(r => setTimeout(r, 20));
+
+    const cancelResult = await globalThis.__oauthTestIpcMap.get('modelAuth:oauthCancel')(null, {
+      providerId: 'test-cancel-oauth'
+    });
+
+    assert(cancelResult.ok === true, 'cancel should succeed');
+    assert(cancelResult.value.cancelled === true, 'cancel value should indicate cancelled');
+
+    const cancelRes = await loginP;
+    assert(cancelRes.ok === false && /cancel/i.test(cancelRes.message), 'login should return cancelled result');
+
+    pass();
+  }
+
+  // Test 7: preload forwards options
+  {
+    const preloadPath = join(__dirname, '../../../preload/index.ts');
+    const preloadContent = readFileSync(preloadPath, 'utf-8');
+    assert(preloadContent.includes('modelAuthOAuthLogin'), 'preload should export modelAuthOAuthLogin');
+    assert(preloadContent.includes("'modelAuth:oauthLogin'"), 'preload should handle modelAuth:oauthLogin');
+    assert(preloadContent.includes('...(options ?? {})'), 'preload should spread options');
+
+    pass();
+  }
+
+  // Test 8: modelAuth:oauthOpenExternal opens allowed URL
+  {
+    capturedEvents = [];
+    const stubMod = await import(pathToFileURL(stubPath).href);
+    const ipcMod = await import('./ipc.ts');
+    ipcMod.registerOAuthIpc(() => mockWin);
+
+    const result = await globalThis.__oauthTestIpcMap.get('modelAuth:oauthOpenExternal')(null, {
+      url: 'https://github.com/login/device'
+    });
+
+    assert(result.ok === true, 'should allow https URL');
+    assert(result.value.opened === true, 'opened should be true');
+    const openedUrls = stubMod.getOpenedUrls();
+    assert(openedUrls.length === 1, 'should push one URL');
+    assert(openedUrls[0] === 'https://github.com/login/device', 'URL should match');
+
+    pass();
+  }
+
+  // Reset opened URLs before next test
+  { const stubMod = await import(pathToFileURL(stubPath).href); stubMod.resetOpenedUrls(); }
+
+  // Test 9: modelAuth:oauthOpenExternal rejects javascript: URL
+  {
+    capturedEvents = [];
+    const stubMod = await import(pathToFileURL(stubPath).href);
+    const ipcMod = await import('./ipc.ts');
+    ipcMod.registerOAuthIpc(() => mockWin);
+
+    const result = await globalThis.__oauthTestIpcMap.get('modelAuth:oauthOpenExternal')(null, {
+      url: 'javascript:alert(1)'
+    });
+
+    assert(result.ok === false, 'should reject javascript: URL');
+    assert(result.message === 'Blocked unsafe URL', 'error message should match');
+    const openedUrls = stubMod.getOpenedUrls();
+    assert(openedUrls.length === 0, 'should not push blocked URL');
+
+    pass();
+  }
+
+  // Reset opened URLs before next test
+  { const stubMod = await import(pathToFileURL(stubPath).href); stubMod.resetOpenedUrls(); }
+
+  // Test 10: modelAuth:oauthOpenExternal rejects http: URL
+  {
+    capturedEvents = [];
+    const stubMod = await import(pathToFileURL(stubPath).href);
+    const ipcMod = await import('./ipc.ts');
+    ipcMod.registerOAuthIpc(() => mockWin);
+
+    const result = await globalThis.__oauthTestIpcMap.get('modelAuth:oauthOpenExternal')(null, {
+      url: 'http://evil.example.com'
+    });
+
+    assert(result.ok === false, 'should reject http: URL');
+    assert(result.message === 'Blocked unsafe URL', 'error message should match');
+    const openedUrls = stubMod.getOpenedUrls();
+    assert(openedUrls.length === 0, 'should not push blocked URL');
+
+    pass();
+  }
+
+  console.log(`${passed} passed, ${failed} failed`);
+  process.exit(0);
+
+} catch (err) {
+  console.error('Selfcheck error:', err);
+  console.log(`${passed} passed, ${failed + 1} failed`);
+  process.exit(1);
+} finally {
+  await disposeOAuthHost();
+  delete globalThis.__oauthTestIpcMap;
+  delete globalThis.__oauthTestOpenedUrls;
+  try { rmSync(tempStubDir, { recursive: true, force: true }); } catch {}
+}

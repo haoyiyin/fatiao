@@ -16,6 +16,7 @@ import type {
   FatiaoCredentialStore,
 } from '../types.js'
 import { sanitizeOAuthError, OAuthCredentialExpiredError } from '../types.js'
+import { getOAuthCredentialStore } from '../storeRef'
 
 const DEFAULT_HOST = 'https://auth.kimi.com' as const
 const CLIENT_ID = '17e5f671-d194-4dfb-9706-5516cb48c098' as const
@@ -39,7 +40,6 @@ export function createKimiOAuthAdapter(opts?: {
   clientId?: string
 }): OAuthSubscriptionAdapter {
   const dataRoot = opts?.dataRoot ?? process.env.FATIAO_DATA_ROOT ?? '.'
-  const credentialStore = opts?.credentialStore
   const host = opts?.host ?? DEFAULT_HOST
   const clientId = opts?.clientId ?? CLIENT_ID
 
@@ -51,16 +51,24 @@ export function createKimiOAuthAdapter(opts?: {
     defaultApi: 'openai-completions',
 
     async login(ctx: OAuthLoginContext): Promise<void> {
-      const regionRaw = await ctx.prompt({
-        type: 'select',
-        message: 'Select Kimi region:',
-        options: [
-          { id: 'mainland-cn', label: 'Mainland China (api.kimi.com)', description: 'Default for CN users' },
-          { id: 'global', label: 'Global (api.kimi.ai)', description: 'For international users' },
-        ],
-        signal: ctx.signal,
-      })
-      const region: Region = (regionRaw === 'mainland-cn' || regionRaw === 'global') ? regionRaw : 'mainland-cn'
+      const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore()
+      if (!getStore()) throw new Error('OAuth credential store not available')
+
+      let region: Region
+      if (ctx.region === 'mainland-cn' || ctx.region === 'global') {
+        region = ctx.region
+      } else {
+        const regionRaw = await ctx.prompt({
+          type: 'select',
+          message: 'Select Kimi region:',
+          options: [
+            { id: 'mainland-cn', label: 'Mainland China (api.kimi.com)', description: 'Default for CN users' },
+            { id: 'global', label: 'Global (api.kimi.ai)', description: 'For international users' },
+          ],
+          signal: ctx.signal,
+        })
+        region = (regionRaw === 'mainland-cn' || regionRaw === 'global') ? regionRaw : 'mainland-cn'
+      }
       const baseUrl = BASE_URLS[region]
 
       ctx.notify({ type: 'info', message: 'Requesting device authorization...' })
@@ -109,6 +117,7 @@ export function createKimiOAuthAdapter(opts?: {
               throw new Error('Device code expired')
             } else if ((pollResp as any).access_token) {
               tokenResp = pollResp as Record<string, unknown>
+              break
             }
           }
         } catch (err) {
@@ -117,20 +126,24 @@ export function createKimiOAuthAdapter(opts?: {
           throw err
         }
 
-        await sleep(interval * 1000)
-
         if (ctx.signal.aborted) throw new Error('Device flow cancelled by user')
+        await sleep(interval * 1000)
       }
 
       const accessToken = (tokenResp as any).access_token
       const refreshToken = (tokenResp as any).refresh_token
       const lifetimeMs = (tokenResp as any).expires_in ?? 3600_000
 
-      await credentialStore?.modify('kimi-oauth', async () => ({
+      const plan = region === 'global' ? 'Kimi Code · Global' : 'Kimi Code · CN'
+      const store = getStore()
+      if (!store) throw new Error('OAuth credential store not available')
+      await store.modify('kimi-oauth', async () => ({
         type: 'oauth',
         access: accessToken,
         refresh: refreshToken,
         expires: Date.now() + lifetimeMs,
+        region,
+        plan,
         extra: { lifetimeMs, region },
       }))
     },
@@ -145,7 +158,11 @@ export function createKimiOAuthAdapter(opts?: {
     async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
       if (!cred.refresh) throw new Error('No refresh token available')
 
-      const hostUrl = new URL(DEFAULT_HOST)
+      const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore()
+      const store = getStore()
+      if (!store) throw new Error('OAuth credential store not available')
+
+      const hostUrl = new URL(host)
       const resp = await fetch(`${hostUrl.origin}${ENDPOINTS.token}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -165,20 +182,24 @@ export function createKimiOAuthAdapter(opts?: {
       const accessToken = (data as any).access_token || cred.access
       const refreshToken = (data as any).refresh_token ?? cred.refresh
       const lifetimeMs = (data as any).expires_in ?? 3600_000
+      const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
+      const plan = region === 'global' ? 'Kimi Code · Global' : 'Kimi Code · CN'
 
-      await credentialStore?.modify('kimi-oauth', async () => ({
+      await store.modify('kimi-oauth', async () => ({
         type: 'oauth',
         access: accessToken,
         refresh: refreshToken,
         expires: Date.now() + lifetimeMs,
-        extra: cred.extra,
+        region,
+        plan,
+        extra: { lifetimeMs, region },
       }))
 
-      return { ...cred, access: accessToken, refresh: refreshToken, expires: Date.now() + lifetimeMs }
+      return { ...cred, access: accessToken, refresh: refreshToken, expires: Date.now() + lifetimeMs, region, plan, extra: { lifetimeMs, region } }
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
-      const region = (cred.extra?.region as Region) ?? 'mainland-cn'
+      const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
       const baseUrl = BASE_URLS[region]
 
       try {
@@ -208,7 +229,7 @@ export function createKimiOAuthAdapter(opts?: {
 
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
       const cred = await ctx.getCredential()
-      const region = (cred.extra?.region as Region) ?? 'mainland-cn'
+      const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
       const baseUrl = BASE_URLS[region]
 
       const url = `${baseUrl}${req.path}${req.search}`
@@ -232,7 +253,7 @@ export function createKimiOAuthAdapter(opts?: {
     },
 
     async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
-      const region = (cred.extra?.region as Region) ?? 'mainland-cn'
+      const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
       const baseUrl = BASE_URLS[region]
 
       try {
@@ -257,6 +278,16 @@ export function createKimiOAuthAdapter(opts?: {
           throw new OAuthCredentialExpiredError(msg)
         }
         throw err
+      }
+    },
+
+    async status(_ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
+      const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
+      return {
+        signedIn: true,
+        status: 'connected',
+        accountLabel: cred.accountLabel,
+        plan: cred.plan ?? (region === 'global' ? 'Kimi Code · Global' : 'Kimi Code · CN'),
       }
     },
 

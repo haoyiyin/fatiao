@@ -62,14 +62,12 @@ export function createChatgptSiwcAdapter(opts?: {
   async function generatePkce(): Promise<{ verifier: string; challenge: string }> {
     const randomBytes = new Uint8Array(32)
     crypto.getRandomValues(randomBytes)
-    const verifier = Array.from(randomBytes)
-      .map((b) => String.fromCharCode(b + 97))
-      .join('')
+    const verifier = Buffer.from(randomBytes).toString('base64url')
     const encoder = new TextEncoder()
     const data = encoder.encode(verifier)
     const hash = await crypto.subtle.digest('SHA-256', data)
     const hashBuffer = Array.from(new Uint8Array(hash))
-    const challenge = btoa(String.fromCharCode(...hashBuffer))
+    const challenge = Buffer.from(hashBuffer).toString('base64url')
       .replace(/\+/g, '-')
       .replace(/\//g, '_')
       .replace(/=+$/, '')
@@ -133,20 +131,20 @@ export function createChatgptSiwcAdapter(opts?: {
           if (error) {
             res.writeHead(400)
             res.end('Authorization failed')
-            reject(new Error(`OAuth error: ${error}`))
+            callbackReject?.(new Error(`OAuth error: ${error}`))
             return
           }
           if (!code) {
             res.writeHead(400)
             res.end('Missing code')
-            reject(new Error('Missing authorization code'))
+            callbackReject?.(new Error('Missing authorization code'))
             return
           }
           const receivedState = url.searchParams.get('state')
           if (receivedState !== state) {
             res.writeHead(400)
             res.end('State mismatch')
-            reject(new Error('State mismatch'))
+            callbackReject?.(new Error('State mismatch'))
             return
           }
           res.writeHead(200)
@@ -156,7 +154,7 @@ export function createChatgptSiwcAdapter(opts?: {
           req.destroy()
         }
       })
-      srv.on('error', reject)
+      srv.on('error', (err) => { reject(err); callbackReject?.(err) })
       srv.listen(callbackPort, CALLBACK_HOST, async () => {
         let boundPort = (srv.address() as import('net').AddressInfo).port
         if (boundPort === 0) {
@@ -176,7 +174,7 @@ export function createChatgptSiwcAdapter(opts?: {
         }
         signal.addEventListener('abort', () => {
           srv.close(() => {})
-          reject(new Error('Login aborted'))
+          callbackReject?.(new Error('Login aborted'))
         })
         callbackServer = srv
         resolve({ server: srv, boundPort })
@@ -191,12 +189,12 @@ export function createChatgptSiwcAdapter(opts?: {
     })
   }
 
-  async function exchangeCode(code: string, clientId: string, verifier: string, signal: AbortSignal): Promise<{ access: string; refresh: string; expires: number; idToken: string }> {
+  async function exchangeCode(code: string, clientId: string, verifier: string, boundPort: number, signal: AbortSignal): Promise<{ access: string; refresh: string; expires: number; idToken: string }> {
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
       client_id: clientId,
-      redirect_uri: `http://${CALLBACK_HOST}:${callbackPort}/callback`,
+      redirect_uri: `http://${CALLBACK_HOST}:${boundPort}/callback`,
       code_verifier: verifier,
     })
     const res = await fetchFn(`${authBaseUrl}/oauth/token`, {
@@ -251,13 +249,14 @@ export function createChatgptSiwcAdapter(opts?: {
       if (opened === false) {
         ctx.notify({ type: 'info', message: 'Opening browser failed. Please visit the URL manually.' })
       }
-      const { code, clientId: returnedClientId } = await cbPromise
-      const finalClientId = returnedClientId ?? 'dynamic_agent_client'
-      const tokens = await exchangeCode(code, finalClientId, verifier, ctx.signal)
-      const { email, plan, subject } = await validateIdToken(tokens.idToken, finalClientId, nonce)
-      const credStore = credentialStore ?? getOAuthCredentialStore()
-      if (!credStore) throw new Error('Credential store not configured')
-      const saved = await credStore.modify('chatgpt-api', async (current: import('@earendil-works/pi-ai').Credential | undefined) => {
+      try {
+        const { code, clientId: returnedClientId } = await cbPromise
+        const finalClientId = returnedClientId ?? 'dynamic_agent_client'
+        const tokens = await exchangeCode(code, finalClientId, verifier, boundPort, ctx.signal)
+        const { email, plan, subject } = await validateIdToken(tokens.idToken, finalClientId, nonce)
+        const credStore = credentialStore ?? getOAuthCredentialStore()
+        if (!credStore) throw new Error('Credential store not configured')
+        const saved = await credStore.modify('chatgpt-api', async (current: import('@earendil-works/pi-ai').Credential | undefined) => {
         const existing = current as OAuthStoredCredential | undefined
         const loginHint = existing?.[EMAIL_KEY]
         const idTokenHint = existing?.[ID_TOKEN_KEY]
@@ -282,6 +281,16 @@ export function createChatgptSiwcAdapter(opts?: {
         return newCred as unknown as import('@earendil-works/pi-ai').Credential
       })
       if (!saved) throw new OAuthCredentialExpiredError('Login failed')
+      } finally {
+        server.close(() => {})
+        callbackServer = undefined
+        callbackResolve = null
+        callbackReject = null
+      }
+    },
+
+    async status(_ctx, cred) {
+      return { signedIn: true, status: 'connected', accountLabel: cred.accountLabel ?? cred.email, plan: cred.plan };
     },
 
     async logout(ctx: OAuthAdapterContext): Promise<void> {

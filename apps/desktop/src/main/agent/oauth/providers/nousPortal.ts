@@ -16,10 +16,11 @@ interface NousPortalOptions {
     credentialStore?: FatiaoCredentialStore;
 }
 
-async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: number): Promise<string> {
+async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: number, signal?: AbortSignal): Promise<{ access: string; refresh?: string; expires: number }> {
     let attempts = 0;
     const maxAttempts = 60;
     while (attempts < maxAttempts) {
+        if (signal?.aborted) throw new Error('Login cancelled');
         const res = await fetch(`${portalOrigin}/oauth/device/token`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -32,16 +33,18 @@ async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: num
         if (res.status === 200) {
             const data = await res.json();
             if (!data.access_token || !data.expires_in) throw new Error('Invalid token response');
-            return data.access_token;
+            return { access: data.access_token, refresh: typeof data.refresh_token === 'string' ? data.refresh_token : undefined, expires: Date.now() + data.expires_in * 1000 };
         } else if (res.status === 400) {
             const err = await res.json();
             if (err.error === 'authorization_pending') {
                 await new Promise(r => setTimeout(r, 5000));
                 attempts++;
+                if (signal?.aborted) throw new Error('Login cancelled');
                 continue;
             } else if (err.error === 'slow_down') {
                 await new Promise(r => setTimeout(r, 5000));
                 attempts++;
+                if (signal?.aborted) throw new Error('Login cancelled');
                 continue;
             } else {
                 throw new Error(sanitizeOAuthError(JSON.stringify(err)));
@@ -83,12 +86,10 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
                 throw new Error('Invalid verification URI: must match portal origin without credentials or hash');
             }
             ctx.notify({ type: 'device_code', userCode: data.user_code, verificationUri: uri, expiresIn: data.expires_in });
-            try {
-                await pollForToken(portalOrigin, data.device_code, Date.now());
-                await ctx.prompt({ type: 'text', message: 'Authorization successful' });
-            } catch (e) {
-                throw new Error('Device code expired');
-            }
+            const tokens = await pollForToken(portalOrigin, data.device_code, Date.now(), ctx.signal);
+            const cs = opts?.credentialStore ?? getOAuthCredentialStore();
+            if (!cs) throw new Error('No credential store available');
+            await cs.modify('nous-portal', async () => ({ type: 'oauth', access: tokens.access, refresh: tokens.refresh ?? '', expires: tokens.expires, plan: 'Nous Portal' }))
         },
 
         needsRefresh(cred: OAuthStoredCredential, nowMs: number): boolean {
@@ -102,7 +103,7 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
             try {
                 await cs.modify('nous-portal', async (state: any) => {
                     if (!state?.refresh) throw new OAuthCredentialExpiredError('No refresh token available');
-                    const res = await fetch(`${DEFAULT_ORIGIN}/oauth/device/token`, {
+                    const res = await fetch(`${portalOrigin}/oauth/device/token`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                         body: new URLSearchParams({
@@ -135,7 +136,12 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
                 if (e instanceof OAuthCredentialExpiredError) throw e;
                 throw new Error(`Refresh error: ${sanitizeOAuthError(e instanceof Error ? e.message : String(e))}`);
             }
-            return cred;
+            const updated = await cs.read('nous-portal') as OAuthStoredCredential | undefined;
+            return updated ?? cred;
+        },
+
+        async status(_ctx, cred) {
+            return { signedIn: true, status: 'connected', accountLabel: cred.accountLabel, plan: cred.plan ?? 'Nous Portal' };
         },
 
         async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {

@@ -57,19 +57,62 @@ export type MessageKey =
   | 'nav.activity'
   | 'nav.ideas'
   | 'oauth.section.title'
+  | 'oauth.section.subtitle'
+  | 'oauth.addLogin'
   | 'oauth.mode.used'
   | 'oauth.mode.left'
   | 'oauth.refresh'
   | 'oauth.status.connected'
   | 'oauth.status.not_connected'
+  | 'oauth.status.expired'
+  | 'oauth.status.actionRequired'
   | 'oauth.stale'
   | 'oauth.quota.unavailable'
   | 'oauth.quota.external'
   | 'oauth.quota.afterFirstRequest'
   | 'oauth.actions.signin'
+  | 'oauth.actions.reauth'
   | 'oauth.actions.signout'
   | 'oauth.actions.refresh'
   | 'oauth.actions.cancel'
+  | 'oauth.actions.collapse'
+  | 'oauth.actions.submit'
+  | 'oauth.actions.openUrl'
+  | 'oauth.actions.copyCode'
+  | 'oauth.form.provider'
+  | 'oauth.form.region'
+  | 'oauth.form.githubHost'
+  | 'oauth.form.enterpriseDomain'
+  | 'oauth.form.enterpriseDomainRequired'
+  | 'oauth.region.kimiCn'
+  | 'oauth.region.kimiGlobal'
+  | 'oauth.region.githubCom'
+  | 'oauth.region.githubGhe'
+  | 'oauth.authKind.pkce'
+  | 'oauth.authKind.deviceCode'
+  | 'oauth.authKind.cliBridge'
+  | 'oauth.empty'
+  | 'oauth.pending.deviceCodeHint'
+  | 'oauth.pending.authUrlHint'
+  | 'oauth.pending.promptPlaceholder'
+  | 'oauth.pending.inFlight'
+  | 'oauth.source.active'
+  | 'oauth.source.passive'
+  | 'oauth.legend.normal'
+  | 'oauth.legend.warn'
+  | 'oauth.legend.exhausted'
+  | 'oauth.legend.unlimited'
+  | 'oauth.quota.resetDone'
+  | 'oauth.quota.resetInHm'
+  | 'oauth.quota.resetInDm'
+  | 'oauth.quota.resetOnDate'
+  | 'oauth.quota.ariaLabel'
+  | 'oauth.quota.tooltipUsed'
+  | 'oauth.quota.tooltipLeft'
+  | 'oauth.quota.tooltipUnlimited'
+  | 'oauth.quota.tooltipUnavailable'
+  | 'oauth.quota.tooltipPool'
+  | 'oauth.quota.tooltipModels'
   | 'nav.projectDefault'
   | 'nav.projectEdit'
   | 'nav.projectRemove'
@@ -802,20 +845,63 @@ const zh: Record<MessageKey, string> = {
   'nav.mainChat': 'Fatiao',
   'nav.activity': '动态',
   'nav.ideas': '灵感',
-  'oauth.section.title': 'OAuth 提供商',
-  'oauth.mode.used': '已用',
-  'oauth.mode.left': '剩余',
-  'oauth.refresh': '刷新全部',
-  'oauth.status.connected': '已连接',
+  'oauth.section.title': '订阅账号',
+  'oauth.section.subtitle': '仅展示已登录的订阅账号与实时额度圆环',
+  'oauth.addLogin': '+ OAuth 登录',
+  'oauth.mode.used': '已用 %',
+  'oauth.mode.left': '剩余 %',
+  'oauth.refresh': '刷新额度',
+  'oauth.status.connected': '已登录',
   'oauth.status.not_connected': '未登录',
-  'oauth.stale': '数据陈旧',
-  'oauth.quota.unavailable': '此提供商不支持配额显示',
-  'oauth.quota.external': '查看使用情况',
+  'oauth.status.expired': '登录已过期',
+  'oauth.status.actionRequired': '需要处理',
+  'oauth.stale': '已过期缓存',
+  'oauth.quota.unavailable': '该服务未提供额度接口',
+  'oauth.quota.external': '查看用量',
   'oauth.quota.afterFirstRequest': '首次请求后更新',
-  'oauth.actions.signin': '登录',
-  'oauth.actions.signout': '登出',
-  'oauth.actions.refresh': '刷新配额',
+  'oauth.actions.signin': '开始授权',
+  'oauth.actions.reauth': '重新授权',
+  'oauth.actions.signout': '退出',
+  'oauth.actions.refresh': '刷新',
   'oauth.actions.cancel': '取消',
+  'oauth.actions.collapse': '收起',
+  'oauth.actions.submit': '提交',
+  'oauth.actions.openUrl': '打开链接',
+  'oauth.actions.copyCode': '复制授权码',
+  'oauth.form.provider': '订阅服务',
+  'oauth.form.region': '服务地区',
+  'oauth.form.githubHost': 'GitHub 站点',
+  'oauth.form.enterpriseDomain': 'Enterprise 域名',
+  'oauth.form.enterpriseDomainRequired': '请输入 GitHub Enterprise 域名',
+  'oauth.region.kimiCn': '中国区 (CN)',
+  'oauth.region.kimiGlobal': '国际区 (Global)',
+  'oauth.region.githubCom': 'GitHub.com',
+  'oauth.region.githubGhe': 'GitHub Enterprise',
+  'oauth.authKind.pkce': '浏览器 OAuth (PKCE)',
+  'oauth.authKind.deviceCode': '设备码授权',
+  'oauth.authKind.cliBridge': '本地 CLI 授权',
+  'oauth.empty': '尚未登录任何订阅账号，点击左上角「+ OAuth 登录」添加账号',
+  'oauth.pending.deviceCodeHint': '请在打开的页面输入此授权码完成登录',
+  'oauth.pending.authUrlHint': '请在浏览器中完成授权',
+  'oauth.pending.promptPlaceholder': '输入回复内容',
+  'oauth.pending.inFlight': '授权进行中…',
+  'oauth.source.active': '实时',
+  'oauth.source.passive': '响应头',
+  'oauth.legend.normal': '正常',
+  'oauth.legend.warn': '预警',
+  'oauth.legend.exhausted': '耗尽',
+  'oauth.legend.unlimited': '无限',
+  'oauth.quota.resetDone': '已重置',
+  'oauth.quota.resetInHm': '{h}小时{m}分后',
+  'oauth.quota.resetInDm': '{d}天{h}小时后',
+  'oauth.quota.resetOnDate': '{date} 重置',
+  'oauth.quota.ariaLabel': '{name} 额度：{value}',
+  'oauth.quota.tooltipUsed': '已用 {pct}',
+  'oauth.quota.tooltipLeft': '剩余 {pct}',
+  'oauth.quota.tooltipUnlimited': '无限额度',
+  'oauth.quota.tooltipUnavailable': '暂无额度数据',
+  'oauth.quota.tooltipPool': '额度池：{pool}',
+  'oauth.quota.tooltipModels': '适用模型：{models}',
   'nav.sessions': '历史会话',
   'nav.projectDefault': '默认',
   'nav.projectEdit': '编辑文件夹名称',
@@ -1557,20 +1643,63 @@ const en: Record<MessageKey, string> = {
   'nav.mainChat': 'Fatiao',
   'nav.activity': 'Activity',
   'nav.ideas': 'Ideas',
-  'oauth.section.title': 'OAuth Providers',
-  'oauth.mode.used': 'Used',
-  'oauth.mode.left': 'Left',
-  'oauth.refresh': 'Refresh all',
+  'oauth.section.title': 'Subscriptions',
+  'oauth.section.subtitle': 'Showing connected subscription accounts and live quota rings',
+  'oauth.addLogin': '+ OAuth Sign in',
+  'oauth.mode.used': 'Used %',
+  'oauth.mode.left': 'Left %',
+  'oauth.refresh': 'Refresh quota',
   'oauth.status.connected': 'Connected',
-  'oauth.status.not_connected': 'Not signed in',
+  'oauth.status.not_connected': 'Signed out',
+  'oauth.status.expired': 'Expired',
+  'oauth.status.actionRequired': 'Action required',
   'oauth.stale': 'Stale',
-  'oauth.quota.unavailable': 'This provider does not support quota display',
+  'oauth.quota.unavailable': 'Quota API unavailable',
   'oauth.quota.external': 'View usage',
   'oauth.quota.afterFirstRequest': 'Updates after first request',
-  'oauth.actions.signin': 'Sign in',
+  'oauth.actions.signin': 'Start sign in',
+  'oauth.actions.reauth': 'Re-authorize',
   'oauth.actions.signout': 'Sign out',
-  'oauth.actions.refresh': 'Refresh quota',
+  'oauth.actions.refresh': 'Refresh',
   'oauth.actions.cancel': 'Cancel',
+  'oauth.actions.collapse': 'Collapse',
+  'oauth.actions.submit': 'Submit',
+  'oauth.actions.openUrl': 'Open link',
+  'oauth.actions.copyCode': 'Copy code',
+  'oauth.form.provider': 'Provider',
+  'oauth.form.region': 'Region',
+  'oauth.form.githubHost': 'GitHub Host',
+  'oauth.form.enterpriseDomain': 'Enterprise Domain',
+  'oauth.form.enterpriseDomainRequired': 'Please enter your GitHub Enterprise domain',
+  'oauth.region.kimiCn': 'Mainland China (CN)',
+  'oauth.region.kimiGlobal': 'Global',
+  'oauth.region.githubCom': 'GitHub.com',
+  'oauth.region.githubGhe': 'GitHub Enterprise',
+  'oauth.authKind.pkce': 'Browser OAuth (PKCE)',
+  'oauth.authKind.deviceCode': 'Device code',
+  'oauth.authKind.cliBridge': 'Local CLI',
+  'oauth.empty': 'No connected subscription accounts yet. Click "+ OAuth Sign in" above to add one.',
+  'oauth.pending.deviceCodeHint': 'Enter this code on the verification page to finish signing in',
+  'oauth.pending.authUrlHint': 'Complete authorization in your browser',
+  'oauth.pending.promptPlaceholder': 'Enter response',
+  'oauth.pending.inFlight': 'Authorizing…',
+  'oauth.source.active': 'Live',
+  'oauth.source.passive': 'Passive',
+  'oauth.legend.normal': 'Normal',
+  'oauth.legend.warn': 'Warning',
+  'oauth.legend.exhausted': 'Exhausted',
+  'oauth.legend.unlimited': 'Unlimited',
+  'oauth.quota.resetDone': 'Reset',
+  'oauth.quota.resetInHm': 'in {h}h {m}m',
+  'oauth.quota.resetInDm': 'in {d}d {h}h',
+  'oauth.quota.resetOnDate': 'resets {date}',
+  'oauth.quota.ariaLabel': '{name} quota: {value}',
+  'oauth.quota.tooltipUsed': 'Used {pct}',
+  'oauth.quota.tooltipLeft': 'Left {pct}',
+  'oauth.quota.tooltipUnlimited': 'Unlimited',
+  'oauth.quota.tooltipUnavailable': 'Quota unavailable',
+  'oauth.quota.tooltipPool': 'Pool: {pool}',
+  'oauth.quota.tooltipModels': 'Models: {models}',
   'nav.sessions': 'History sessions',
   'nav.projectDefault': 'Default',
   'nav.projectEdit': 'Edit folder name',

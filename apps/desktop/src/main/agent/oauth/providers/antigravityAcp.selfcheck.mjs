@@ -6,13 +6,33 @@
 
 import assert from 'node:assert/strict'
 import { stripGlogLines, classifyAgyError, parseAntigravityUsageReport, compareSemver, MIN_AGY_VERSION } from './antigravityUsage.js'
+import { createAntigravityAcpAdapter } from './antigravityAcp.ts'
+import { setOAuthCredentialStore } from '../storeRef.ts'
+import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 let passed = 0
 let failed = 0
 
-function test(name, fn) {
+const TEST_TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'fatiao-antigravity-'))
+const agyPath = path.join(TEST_TMPDIR, 'agy')
+fs.writeFileSync(agyPath, '#!/bin/sh\n')
+
+function cleanup() {
   try {
-    fn()
+    fs.rmSync(TEST_TMPDIR, { recursive: true, force: true })
+  } catch {}
+}
+
+process.on('exit', () => cleanup())
+process.on('SIGINT', () => { cleanup(); process.exit(0) })
+process.on('SIGTERM', () => { cleanup(); process.exit(0) })
+
+async function test(name, fn) {
+  try {
+    await fn()
     passed++
   } catch (e) {
     console.error(`FAIL: ${name}`)
@@ -144,17 +164,78 @@ test('parseAntigravityUsageReport: status warn at 80%', () => {
 })
 
 // === Source guard: ZERO direct HTTP to Google Code Assist undocumented endpoints ===
-const fs = await import('node:fs')
 const antigravityAcpSrc = fs.readFileSync(new URL('./antigravityAcp.ts', import.meta.url), 'utf8')
 const antigravityUsageSrc = fs.readFileSync(new URL('./antigravityUsage.ts', import.meta.url), 'utf8')
 const combinedSrc = antigravityAcpSrc + antigravityUsageSrc
 
 const forbiddenPatterns = [/cloudcode-pa\.googleapis\.com/, /daily-cloudcode-pa/]
 for (const pattern of forbiddenPatterns) {
-  test(`source guard: no ${pattern.source}`, () => {
+  await test(`source guard: no ${pattern.source}`, async () => {
     assert.equal(combinedSrc.match(pattern), null, `Forbidden URL pattern found: ${pattern.source}`)
   })
 }
+
+// === OAuth credential store tests ===
+await test('antigravityAcp login/persistence/status with default store', async () => {
+  const fakeSpawn = (cmd, args) => {
+    const proc = new EventEmitter()
+    proc.stdout = new EventEmitter()
+    proc.stderr = new EventEmitter()
+    proc.kill = () => {}
+
+    setTimeout(() => {
+      if (args?.[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from('agy 1.5.20\n'))
+        proc.stdout.emit('end')
+        proc.emit('close', 0)
+      } else if (args?.[0] === 'acp' && args?.[1] === '--login') {
+        proc.stdout.emit('data', Buffer.from('https://accounts.google.com/o/oauth2/auth?x=1\n'))
+        proc.stdout.emit('end')
+        proc.emit('close', 0)
+      } else if (args?.[0] === 'acp' && args?.[1] === '--code') {
+        proc.stdout.emit('data', Buffer.from('token received\n'))
+        proc.stdout.emit('end')
+        proc.emit('close', 0)
+      } else if (args?.[0] === 'acp') {
+        // Bridge stays idle until killed
+      }
+    }, 10)
+    return proc
+  }
+
+  const inMemStore = { store: {}, read: async (id) => inMemStore.store[id], modify: async (id, fn) => { inMemStore.store[id] = await fn(inMemStore.store[id]); return inMemStore.store[id] }, delete: async (id) => { delete inMemStore.store[id] } }
+  setOAuthCredentialStore(inMemStore)
+
+  let adapter
+  try {
+    adapter = createAntigravityAcpAdapter({ agyPath, spawn: fakeSpawn, killTree: async () => {} })
+
+    const ctx = {
+      dataRoot: TEST_TMPDIR,
+      signal: new AbortController().signal,
+      prompt: async () => 'test-code',
+      notify: () => {},
+    }
+
+    await adapter.login(ctx)
+
+    const saved = inMemStore.store['google-antigravity-acp']
+    assert.ok(saved, 'Default store must persist google-antigravity-acp')
+    assert.equal(saved.type, 'oauth', 'Type must be oauth')
+    assert.equal(saved.authMode, 'acp', 'Auth mode must be acp')
+    assert.equal(saved.plan, 'Antigravity ACP', 'Plan must be Antigravity ACP')
+
+    const status = await adapter.status(ctx, saved)
+    assert.equal(status.signedIn, true, 'Must be signed in')
+    assert.equal(status.status, 'connected', 'Status must be connected')
+
+    await adapter.logout(ctx)
+    assert.equal(inMemStore.store['google-antigravity-acp'], undefined, 'Default store must delete after logout')
+  } finally {
+    if (adapter) adapter.dispose()
+    setOAuthCredentialStore(undefined)
+  }
+})
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

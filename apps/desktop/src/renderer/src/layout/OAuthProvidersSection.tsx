@@ -1,352 +1,632 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { useSettings } from '../state/SettingsContext';
-import { t } from '../i18n/i18n';
-import { QuotaRing } from './QuotaRing';
+import React, { useEffect, useState, useCallback, useRef } from 'react'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
+import { QuotaRing } from './QuotaRing'
 import {
   DEFAULT_OAUTH_PROVIDER_CATALOG,
-  type OAuthProviderRow,
   type QuotaSnapshotView,
   type QuotaWindowView,
-} from './quotaRingModel';
-import { loadQuotaDisplayMode, saveQuotaDisplayMode, type QuotaDisplayMode } from './quotaRingModel';
+  loadQuotaDisplayMode,
+  saveQuotaDisplayMode,
+  type QuotaDisplayMode,
+  isProviderVisibleInConnectedList,
+  getProviderRegionConfig,
+  buildLoginOptions,
+  supportsActiveQuotaRefresh,
+  type OAuthProviderStatusItem,
+} from './quotaRingModel'
 
-interface OAuthProviderStatusItem {
-  id?: string;
-  providerId: string;
-  displayName?: string;
-  authKinds?: string[];
-  quotaSupport?: 'available' | 'passive' | 'unavailable';
-  usageUrl?: string;
-  signedIn?: boolean;
-  status?: 'connected' | 'signed_out' | 'expired' | 'action_required' | 'not_connected';
-  accountLabel?: string;
-  plan?: string;
-  planBadge?: string;
-  error?: string | { code: string; message: string };
-  actionUrl?: string;
-  actionLabel?: string;
-  snapshot?: QuotaSnapshotView;
+interface PendingDeviceCode {
+  kind: 'device_code'
+  providerId: string
+  userCode: string
+  verificationUrl: string
 }
 
-function unwrapValue<T>(res: unknown): T | undefined {
-  if (res && typeof res === 'object' && 'ok' in res && (res as { ok?: unknown }).ok === true) {
-    return (res as { value?: T }).value;
-  }
-  return undefined;
+interface PendingAuthUrl {
+  kind: 'auth_url'
+  providerId: string
+  url: string
 }
 
-const PROVIDER_COOLDOWN_MS = 30000;
-
-interface PendingProgress {
-  message: string;
-  deviceCode?: string;
-  verifyUrl?: string;
+interface PendingInfo {
+  kind: 'info'
+  providerId: string
+  message: string
 }
+
+type PendingState = PendingDeviceCode | PendingAuthUrl | PendingInfo
+
+interface PromptState {
+  requestId: string
+  providerId: string
+  type: 'text' | 'select'
+  message: string
+  placeholder: string
+  options?: { id: string; label: string }[]
+}
+
+const PROVIDER_COOLDOWN_MS = 30000
 
 export function OAuthProvidersSection() {
-  const { settings } = useSettings();
-  const locale = settings.locale;
-  const [mode, setMode] = useState<QuotaDisplayMode>(loadQuotaDisplayMode());
-  const [providers, setProviders] = useState<OAuthProviderStatusItem[]>([]);
-  const [quotas, setQuotas] = useState<Record<string, QuotaSnapshotView>>({});
-  const [cooldowns, setCooldowns] = useState<Record<string, number>>({});
-  const [busyProvider, setBusyProvider] = useState<Record<string, boolean>>({});
-  const [pendingProgress, setPendingProgress] = useState<Record<string, PendingProgress>>({});
-  const [pendingPrompt, setPendingPrompt] = useState<{ requestId: string; providerId?: string; message?: string; prompt?: string } | null>(null);
-
-  const fetchProviders = useCallback(async () => {
-    const res = await window.api.modelAuthListOAuthProviders();
-    const data = unwrapValue<{ providers: OAuthProviderStatusItem[] }>(res);
-    if (data?.providers) {
-      // Normalize connection status: signedIn === true || status === "connected" -> "connected", else "not_connected"
-      const normalized: OAuthProviderStatusItem[] = data.providers.map(p => ({
-        ...p,
-        status: (p.signedIn === true || p.status === 'connected') ? 'connected' : 'not_connected',
-      }));
-      setProviders(normalized);
-    }
-  }, []);
-
-  const subscribeQuotas = useCallback(async (subscribe: boolean) => {
-    const res = await window.api.modelAuthOAuthQuotas(subscribe);
-    const data = unwrapValue<{ quotas: Record<string, QuotaSnapshotView> }>(res);
-    if (data?.quotas) {
-      setQuotas(data.quotas);
-    }
-  }, []);
+  const { settings } = useSettings()
+  const locale = settings.locale
+  const [mode, setMode] = useState<QuotaDisplayMode>(loadQuotaDisplayMode())
+  const [providers, setProviders] = useState<OAuthProviderStatusItem[]>([])
+  const [quotas, setQuotas] = useState<Record<string, QuotaSnapshotView>>({})
+  const [cooldowns, setCooldowns] = useState<Record<string, number>>({})
+  const [pending, setPending] = useState<PendingState | null>(null)
+  const [prompt, setPrompt] = useState<PromptState | null>(null)
+  const [loginOpen, setLoginOpen] = useState(false)
+  const [selectedProviderId, setSelectedProviderId] = useState<string>(() => DEFAULT_OAUTH_PROVIDER_CATALOG[0].id)
+  const selectedProviderIdRef = useRef<string>(DEFAULT_OAUTH_PROVIDER_CATALOG[0].id)
+  useEffect(() => { selectedProviderIdRef.current = selectedProviderId }, [selectedProviderId])
+  const [selectedRegion, setSelectedRegion] = useState<string>(() => getProviderRegionConfig(DEFAULT_OAUTH_PROVIDER_CATALOG[0].id)?.defaultRegion ?? '')
+  const [enterpriseDomain, setEnterpriseDomain] = useState('')
+  const [domainError, setDomainError] = useState(false)
+  const [loginInFlight, setLoginInFlight] = useState(false)
+  const [copiedCode, setCopiedCode] = useState(false)
+  const [promptInput, setPromptInput] = useState('')
+  const [loginError, setLoginError] = useState<string | null>(null)
+  const [nowMs, setNowMs] = useState(() => Date.now())
 
   useEffect(() => {
-    fetchProviders();
-    subscribeQuotas(true);
-    const unsubAll = window.api.onModelAuthEvent((payload) => {
-      const data = payload as { type?: string; providerId?: string; snapshot?: QuotaSnapshotView; message?: string; deviceCode?: string; verifyUrl?: string };
-      if (data.type === 'oauth_providers_changed') {
-        fetchProviders();
-        subscribeQuotas(true);
-      } else if (data.type === 'oauth_quota_updated' && data.providerId && data.snapshot) {
-        const snap = data.snapshot;
-        if (snap && snap.providerId) {
-          setQuotas((prev) => ({ ...prev, [snap.providerId as string]: snap }));
-        }
-      } else if (data.type === 'oauth_progress' && data.providerId) {
-        setPendingProgress(prev => ({
-          ...prev,
-          [data.providerId!]: { message: data.message!, deviceCode: data.deviceCode, verifyUrl: data.verifyUrl },
-        }));
-      }
-    });
-    const unsubPrompt = window.api.onModelAuthPrompt((payload) => {
-      const req = payload as { requestId: string; providerId?: string; message?: string; prompt?: string };
-      setPendingPrompt(req);
-    });
-    return () => {
-      unsubAll();
-      unsubPrompt();
-      subscribeQuotas(false);
-    };
-  }, [fetchProviders, subscribeQuotas]);
+    const activeCooldowns = Object.values(cooldowns).some(v => v > Date.now())
+    const cooldownsActive = activeCooldowns || pending
+    const interval = cooldownsActive ? 1000 : 30000
+    const timer = setInterval(() => {
+      setNowMs(Date.now())
+    }, interval)
+    return () => clearInterval(timer)
+  }, [cooldowns, pending])
 
-  const handleSignIn = async (id: string) => {
-    setBusyProvider(prev => ({ ...prev, [id]: true }));
+  const fetchProviders = useCallback(async () => {
     try {
-      await window.api.modelAuthOAuthLogin(id);
-    } finally {
-      setBusyProvider(prev => { const next = { ...prev }; delete next[id]; return next; });
+      const res = await window.api.modelAuthListOAuthProviders()
+      const data = (res as { ok?: boolean; value?: { providers: OAuthProviderStatusItem[] } }).value?.providers ?? (res as { providers?: OAuthProviderStatusItem[] }).providers
+      if (data) {
+        const normalized: OAuthProviderStatusItem[] = data.map(p => ({
+          ...p,
+          status: p.status ?? (p.signedIn === true ? 'connected' : 'signed_out'),
+        }))
+        setProviders(normalized)
+      }
+    } catch {}
+  }, [])
+
+  const subscribeQuotas = useCallback(async (subscribe: boolean) => {
+    try {
+      const res = await window.api.modelAuthOAuthQuotas(subscribe)
+      const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
+      if (data) {
+        setQuotas(data)
+      }
+    } catch {}
+  }, [])
+
+  useEffect(() => {
+    fetchProviders()
+    subscribeQuotas(true)
+
+    const unsubAll = window.api.onModelAuthEvent((payload) => {
+      const ev = payload as { type?: string; providerId?: string; snapshot?: QuotaSnapshotView; message?: string; userCode?: string; code?: string; verificationUri?: string; verificationUrl?: string; url?: string }
+      if (ev.type === 'oauth_providers_changed') {
+        fetchProviders()
+        subscribeQuotas(true)
+      } else if (ev.type === 'oauth_quota_updated') {
+        const pid = ev.providerId ?? ev.snapshot?.providerId
+        const snap = ev.snapshot
+        if (snap && pid) {
+          setQuotas(prev => ({ ...prev, [pid]: snap }))
+        }
+      } else if (ev.type === 'device_code' && ev.providerId) {
+        setPending({
+          kind: 'device_code',
+          providerId: ev.providerId,
+          userCode: ev.userCode ?? ev.code!,
+          verificationUrl: ev.verificationUri ?? ev.verificationUrl!,
+        })
+        setLoginOpen(true)
+        setSelectedProviderId(ev.providerId)
+      } else if (ev.type === 'auth_url' && ev.providerId) {
+        setPending({
+          kind: 'auth_url',
+          providerId: ev.providerId,
+          url: ev.url!,
+        })
+        setLoginOpen(true)
+        setSelectedProviderId(ev.providerId)
+      } else if (ev.type === 'info' && ev.providerId) {
+        setPending({
+          kind: 'info',
+          providerId: ev.providerId,
+          message: ev.message!,
+        })
+      }
+
+    })
+
+    const unsubPrompt = window.api.onModelAuthPrompt((payload) => {
+      const p = payload as { requestId: string; providerId?: string; type?: string; message?: string; placeholder?: string; options?: { id: string; label: string }[] }
+      const pid = p.providerId ?? selectedProviderIdRef.current
+      setPrompt({
+        requestId: p.requestId,
+        providerId: pid,
+        type: (p.type === 'select' ? 'select' : 'text') as 'text' | 'select',
+        message: p.message ?? '',
+        placeholder: p.placeholder ?? '',
+        options: p.options,
+      })
+      setLoginOpen(true)
+      setSelectedProviderId(pid)
+    })
+
+    return () => {
+      unsubAll()
+      unsubPrompt()
+      subscribeQuotas(false)
     }
-    fetchProviders();
-  };
+  }, [fetchProviders, subscribeQuotas])
+
+  const handleStartLogin = async () => {
+    const cfg = getProviderRegionConfig(selectedProviderId)
+    const requiresDomain = Boolean(cfg?.options.find(o => o.id === selectedRegion)?.requiresEnterpriseDomain)
+    if (requiresDomain && !enterpriseDomain.trim()) {
+      setDomainError(true)
+      return
+    }
+    setDomainError(false)
+    let succeeded = false
+    setLoginInFlight(true)
+    setPending(null)
+    setPrompt(null)
+    setLoginError(null)
+    setPromptInput('')
+    try {
+      const res = await window.api.modelAuthOAuthLogin(selectedProviderId, buildLoginOptions(selectedProviderId, selectedRegion, enterpriseDomain.trim())) as { ok?: boolean; message?: string }
+      if (res?.ok === false) {
+        setLoginError(res.message || t(locale, 'oauth.status.actionRequired'))
+      } else {
+        succeeded = true
+        setLoginOpen(false)
+      }
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoginInFlight(false)
+      setPending(null)
+      setPrompt(null)
+      if (succeeded) {
+        await fetchProviders()
+        await subscribeQuotas(true)
+      } else {
+        await fetchProviders()
+      }
+    }
+  }
 
   const handleSignOut = async (id: string) => {
-    setBusyProvider(prev => ({ ...prev, [id]: true }));
     try {
-      await window.api.modelAuthOAuthLogout(id);
-    } finally {
-      setBusyProvider(prev => { const next = { ...prev }; delete next[id]; return next; });
-    }
-    fetchProviders();
-  };
+      await window.api.modelAuthOAuthLogout(id)
+    } catch {}
+    await fetchProviders()
+  }
 
   const handleRefreshAll = useCallback(async () => {
-    const res = await window.api.modelAuthOAuthRefreshQuota(undefined, false);
-    const data = unwrapValue<{ quotas: Record<string, QuotaSnapshotView> }>(res);
-    if (data?.quotas) {
-      setQuotas(data.quotas);
-    }
-    fetchProviders();
-  }, [fetchProviders]);
+    try {
+      const res = await window.api.modelAuthOAuthRefreshQuota(undefined, false)
+      const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
+      if (data) {
+        setQuotas(data)
+      }
+    } catch {}
+    await fetchProviders()
+  }, [fetchProviders])
 
   const handleCancel = async () => {
-    if (!pendingPrompt?.providerId) return;
-    await window.api.modelAuthOAuthCancel(pendingPrompt.providerId);
-    setPendingPrompt(null);
-    fetchProviders();
-  };
+    const providerId = pending?.providerId ?? prompt?.providerId ?? selectedProviderId
+    if (prompt?.requestId) {
+      try {
+        await window.api.modelAuthAnswer(prompt.requestId, '')
+      } catch {}
+      setPrompt(null)
+    }
+    try {
+      await window.api.modelAuthOAuthCancel(providerId)
+    } catch {}
+    setPending(null)
+    setPrompt(null)
+    setPromptInput('')
+    setLoginInFlight(false)
+    setLoginError(null)
+    await fetchProviders()
+  }
 
   const handleAnswer = async (value: string) => {
-    if (!pendingPrompt?.requestId) return;
-    await window.api.modelAuthAnswer(pendingPrompt.requestId, value);
-    setPendingPrompt(null);
-    fetchProviders();
-  };
+    try {
+      if (prompt?.requestId) {
+        await window.api.modelAuthAnswer(prompt.requestId, value)
+      }
+    } catch {}
+    setPrompt(null)
+    await fetchProviders()
+  }
 
-  const mergedProviders = (): OAuthProviderRow[] => {
-    const map = new Map(providers.map(p => [p.providerId ?? p.id, p]));
+  const copyToClipboard = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {}
+  }
+
+  const openExternal = async (url: string) => {
+    try {
+      await window.api.modelAuthOAuthOpenExternal?.(url)
+    } catch {}
+  }
+
+  const mergedRows = (() => {
+    const map = new Map(providers.map(p => [p.providerId ?? p.id, p]))
     return DEFAULT_OAUTH_PROVIDER_CATALOG.map(cat => {
-      const status = map.get(cat.id);
-      // Merge snapshot from quotas[cat.id] or fallback to status.snapshot
-      const quotaSnap = quotas[cat.id];
+      const status = map.get(cat.id)
+      const quotaSnap = quotas[cat.id]
       const mergedStatus = status ? {
         ...status,
         snapshot: quotaSnap ?? status.snapshot,
         planBadge: status.planBadge ?? status.plan ?? quotaSnap?.plan,
         accountLabel: status.accountLabel ?? quotaSnap?.accountLabel,
-      } : undefined;
-      return { ...cat, statusInfo: mergedStatus };
-    });
-  };
+      } : undefined
+      return { ...cat, statusInfo: mergedStatus }
+    })
+  })()
 
-
-
-  const copyToClipboard = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {}
-  };
-
-  const openExternal = async (url: string) => {
-    try {
-      await window.api.workshopOpenExternal({ url });
-    } catch {}
-  };
-
-  const handleRefresh = useCallback(async (id: string) => {
-    if (cooldowns[id]) return;
-    const now = Date.now();
-    setCooldowns(prev => ({ ...prev, [id]: now + PROVIDER_COOLDOWN_MS }));
-    try {
-      const res = await window.api.modelAuthOAuthRefreshQuota(id, false);
-      const data = unwrapValue<{ quotas: Record<string, QuotaSnapshotView> }>(res);
-      if (data?.quotas) {
-        setQuotas(data.quotas);
-      }
-    } finally {
-      setTimeout(() => {
-        setCooldowns(prev => {
-          const next = { ...prev };
-          delete next[id];
-          return next;
-        });
-      }, PROVIDER_COOLDOWN_MS);
-    }
-    fetchProviders();
-  }, [cooldowns, fetchProviders]);
+  const nowMsRef = useRef(nowMs)
+  useEffect(() => { nowMsRef.current = nowMs }, [nowMs])
 
   return (
     <div className="ft-oauth-section">
       <div className="ft-oauth-header">
-        <h2>{t(locale, 'oauth.section.title')}</h2>
-        <div className="ft-oauth-actions">
+        <div className="ft-oauth-header-left">
+          <button type="button" className="ft-oauth-btn ft-oauth-btn-primary" data-ft-oauth-add="1" onClick={() => setLoginOpen(!loginOpen)}>
+            {t(locale, 'oauth.addLogin')}
+          </button>
+          <div className="ft-oauth-title-wrap">
+            <h2>{t(locale, 'oauth.section.title')}</h2>
+            <p className="ft-oauth-subtitle">{t(locale, 'oauth.section.subtitle')}</p>
+          </div>
+        </div>
+        <div className="ft-oauth-header-controls">
           <div className="ft-quota-mode-pill">
-            <button type="button" onClick={() => { setMode("used"); saveQuotaDisplayMode("used"); }} className={mode === 'used' ? 'active' : ''}>
+            <button type="button" onClick={() => { setMode('used'); saveQuotaDisplayMode('used'); }} className={mode === 'used' ? 'active' : ''} data-ft-quota-mode="used">
               {t(locale, 'oauth.mode.used')}
             </button>
-            <button type="button" onClick={() => { setMode("left"); saveQuotaDisplayMode("left"); }} className={mode === 'left' ? 'active' : ''}>
+            <button type="button" onClick={() => { setMode('left'); saveQuotaDisplayMode('left'); }} className={mode === 'left' ? 'active' : ''} data-ft-quota-mode="left">
               {t(locale, 'oauth.mode.left')}
             </button>
           </div>
-          <button type="button" className="ft-oauth-btn" onClick={handleRefreshAll}>{t(locale, 'oauth.refresh')}</button>
+          <button type="button" className="ft-oauth-btn" data-ft-oauth-refresh-all="1" onClick={handleRefreshAll}>
+            {t(locale, 'oauth.refresh')}
+          </button>
         </div>
       </div>
-      <div className="ft-oauth-grid">
-        {mergedProviders().map((row: OAuthProviderRow) => {
-          const statusInfo = row.statusInfo;
-          const snapshot = statusInfo?.snapshot;
-          const quota = snapshot?.quota;
-          const isUnavailable = quota?.status === 'unavailable';
-          const hasBeenUsed = snapshot != null && quota != null;
-          const quotaSupport = snapshot?.quotaSupport ?? statusInfo?.quotaSupport;
-          const usageUrl = statusInfo?.usageUrl ?? snapshot?.usageUrl;
 
-          return (
-            <div key={row.id} className="ft-oauth-card">
-              <div className="ft-oauth-card-head">
-                <span className="ft-oauth-icon">{row.icon}</span>
-                <div className="ft-oauth-card-title">
-                  <div className="ft-oauth-name">{row.displayName}</div>
-                  <div className="ft-oauth-desc">{row.description}</div>
-                </div>
-                {statusInfo?.status === 'connected' && <span className="badge-connected">{t(locale, 'oauth.status.connected')}</span>}
-                {statusInfo?.status === 'not_connected' && <span className="badge-not-connected">{t(locale, 'oauth.status.not_connected')}</span>}
-                {snapshot?.stale && <span className="badge-stale">{t(locale, 'oauth.stale')}</span>}
-              </div>
-              <div className="ft-oauth-body">
-                {statusInfo?.accountLabel && <div className="ft-account">{statusInfo.accountLabel}</div>}
-                {statusInfo?.planBadge && <div className="ft-plan">{statusInfo.planBadge}</div>}
-                {statusInfo?.error && (
-                  <div className="ft-quota-error">
-                    {typeof statusInfo.error === 'string' ? statusInfo.error : t(locale, 'oauth.error.generic')}
-                    {(statusInfo.usageUrl || snapshot?.usageUrl) && (
-                      <button type="button" className="ft-oauth-btn" onClick={() => openExternal(statusInfo.usageUrl ?? snapshot!.usageUrl!)}>
-                        {t(locale, 'oauth.quota.external')}
-                      </button>
-                    )}
-                  </div>
-                )}
-                {statusInfo?.status === 'connected' && quotaSupport === 'unavailable' && !snapshot?.windows?.length && (
-                  <div className="ft-quota-unavailable">
-                    {t(locale, 'oauth.quota.unavailable')}
-                    {usageUrl && (
-                      <button type="button" className="ft-oauth-btn" onClick={() => openExternal(usageUrl)}>
-                        {t(locale, 'oauth.quota.external')}
-                      </button>
-                    )}
-                  </div>
-                )}
-                {statusInfo?.status === 'connected' && quotaSupport === 'passive' && !snapshot?.windows?.length && (
-                  <div className="ft-quota-passive">
-                    {t(locale, 'oauth.quota.afterFirstRequest')}
-                  </div>
-                )}
-                {quotaSupport !== 'unavailable' && snapshot?.windows && snapshot.windows.length > 0 ? (
-                  <div className="ft-quota-rings">
-                    {snapshot.windows.map((w: QuotaWindowView) => (
-                      <QuotaRing key={w.id ?? w.name ?? -1} window={w} mode={mode} locale={locale} />
-                    ))}
-                    {snapshot.stale && <span className="badge-stale">{t(locale, 'oauth.stale')}</span>}
-                  </div>
-                ) : (!isUnavailable && quota ? (
-                  <QuotaRing window={quota} mode={mode} locale={locale} />
-                ) : null)}
-                {pendingProgress[row.id] && (
-                  <div className="ft-oauth-pending">
-                    <div className="ft-input-text">{pendingProgress[row.id].message}</div>
-                    {pendingProgress[row.id].deviceCode && (
-                      <div className="ft-device-code">{pendingProgress[row.id].deviceCode}</div>
-                    )}
-                    {pendingProgress[row.id].verifyUrl && (
-                      <a href={pendingProgress[row.id].verifyUrl} target="_blank" rel="noopener noreferrer">{pendingProgress[row.id].verifyUrl}</a>
-                    )}
-                  </div>
-                )}
-                {pendingPrompt && pendingPrompt.providerId === row.id && (
-                  <div className="ft-oauth-pending">
-                    <div className="ft-input-text">{pendingPrompt.message ?? pendingPrompt.prompt}</div>
-                    <PromptInput providerId={row.id} onAnswer={handleAnswer} onCancel={handleCancel} locale={locale} />
-                  </div>
-                )}
-              </div>
-              <div className="ft-oauth-actions">
-                {statusInfo?.status !== 'connected' && (
-                  <button type="button" className="ft-oauth-btn ft-oauth-btn-primary" onClick={() => handleSignIn(row.id)} disabled={!!busyProvider[row.id]}>{t(locale, 'oauth.actions.signin')}</button>
-                )}
-                {statusInfo?.status === 'connected' && (
-                  <button type="button" className="ft-oauth-btn" onClick={() => handleSignOut(row.id)}>{t(locale, 'oauth.actions.signout')}</button>
-                )}
-                <button type="button" className="ft-oauth-btn" onClick={() => handleRefresh(row.id)} disabled={!!cooldowns[row.id] || busyProvider[row.id]}>{t(locale, 'oauth.actions.refresh')}</button>
-              </div>
+      {loginOpen && (
+        <div className="ft-oauth-login-card" data-ft-oauth-login-form={loginOpen ? 'open' : 'closed'}>
+          <div className="ft-oauth-form-row">
+            <div className="ft-oauth-form-field">
+              <label>{t(locale, 'oauth.form.provider')}</label>
+              <select
+                data-ft-oauth-provider-select="1"
+                className="ft-oauth-select"
+                value={selectedProviderId}
+                onChange={(e) => {
+                  const nextId = e.target.value
+                  setSelectedProviderId(nextId)
+                  setSelectedRegion(getProviderRegionConfig(nextId)?.defaultRegion ?? '')
+                  setEnterpriseDomain('')
+                  setDomainError(false)
+                  setPending(null)
+                  setPrompt(null)
+                  setPromptInput('')
+                  setLoginError(null)
+                }}
+              >
+                {DEFAULT_OAUTH_PROVIDER_CATALOG.map(p => {
+                  const statusInfo = mergedRows.find(r => r.id === p.id)?.statusInfo
+                  const isConnected = statusInfo?.status === 'connected'
+                  const suffix = isConnected ? ` (${t(locale, 'oauth.status.connected')})` : ` (${t(locale, 'oauth.status.not_connected')})`
+                  return <option key={p.id} value={p.id}>{p.displayName}{suffix}</option>
+                })}
+              </select>
             </div>
-          );
-        })}
+
+            {(() => {
+              const cfg = getProviderRegionConfig(selectedProviderId)
+              if (!cfg) return null
+              return (
+                <div className="ft-oauth-form-field">
+                  <label>{t(locale, cfg.labelKey)}</label>
+                  <select
+                    data-ft-oauth-region-select="1"
+                    className="ft-oauth-select"
+                    value={selectedRegion}
+                    onChange={(e) => {
+                      const nextRegion = e.target.value
+                      setSelectedRegion(nextRegion)
+                      const requiresDomain = cfg.options.some(o => o.id === nextRegion && o.requiresEnterpriseDomain)
+                      if (!requiresDomain) setEnterpriseDomain('')
+                      setDomainError(false)
+                      setLoginError(null)
+                    }}
+                  >
+                    {cfg.options.map(opt => <option key={opt.id} value={opt.id}>{t(locale, opt.labelKey)}</option>)}
+                  </select>
+                </div>
+              )
+            })()}
+
+            {(() => {
+              const cfg = getProviderRegionConfig(selectedProviderId)
+              const requiresDomain = cfg?.options.find(o => o.id === selectedRegion)?.requiresEnterpriseDomain
+              if (!requiresDomain) return null
+              return (
+                <div className="ft-oauth-form-field">
+                  <label>{t(locale, 'oauth.form.enterpriseDomain')}</label>
+                  <input
+                    data-ft-oauth-enterprise-domain="1"
+                    className={`ft-oauth-input ${domainError ? 'ft-oauth-input--error' : ''}`}
+                    placeholder="github.company.com"
+                    value={enterpriseDomain}
+                    onChange={(e) => { setEnterpriseDomain(e.target.value); setDomainError(false) }}
+                  />
+                  {domainError && <div className="ft-oauth-error-text">{t(locale, 'oauth.form.enterpriseDomainRequired')}</div>}
+                </div>
+              )
+            })()}
+
+            <div className="ft-oauth-form-actions">
+              {(() => {
+                const isAuthActive = loginInFlight || (pending !== null && pending.providerId === selectedProviderId)
+                if (isAuthActive) return null
+                return (
+                  <button
+                    type="button"
+                    className="ft-oauth-btn ft-oauth-btn-primary"
+                    data-ft-oauth-start-login="1"
+                    onClick={handleStartLogin}
+                    disabled={loginInFlight || (pending?.providerId === selectedProviderId && pending.kind !== 'info')}
+                  >
+                    {loginInFlight && !pending ? t(locale, 'oauth.pending.inFlight') : (() => {
+                      const statusInfo = mergedRows.find(r => r.id === selectedProviderId)?.statusInfo
+                      return statusInfo?.status === 'connected' ? t(locale, 'oauth.actions.reauth') : t(locale, 'oauth.actions.signin')
+                    })()}
+                  </button>
+                )
+              })()}
+              <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={() => {
+                setLoginOpen(false)
+                setLoginError(null)
+              }}>
+                {t(locale, 'oauth.actions.collapse')}
+              </button>
+            </div>
+          </div>
+
+          <div className="ft-oauth-form-meta">
+            <div className="ft-oauth-auth-kinds">
+              {(() => {
+                const entry = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === selectedProviderId)
+                if (!entry?.authKinds) return null
+                return entry.authKinds.map(k => <span key={k} className="ft-oauth-chip">{t(locale, k === 'device_code' ? 'oauth.authKind.deviceCode' : k === 'cli_bridge' ? 'oauth.authKind.cliBridge' : 'oauth.authKind.pkce')}</span>)
+              })()}
+            </div>
+            <div className="ft-oauth-endpoint-chips">
+              {(() => {
+                const entry = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === selectedProviderId)
+                if (!entry?.endpoints) return null
+                const cfg = getProviderRegionConfig(selectedProviderId)
+                if (cfg) {
+                  const opt = cfg.options.find(o => o.id === selectedRegion) ?? cfg.options[0]
+                  const endpoint = opt?.requiresEnterpriseDomain ? (enterpriseDomain.trim() || opt.endpoint) : opt?.endpoint
+                  if (endpoint) return <span className="ft-oauth-chip">{endpoint}</span>
+                  return null
+                }
+                return <>{entry.endpoints.map(ep => <span key={ep} className="ft-oauth-chip">{ep}</span>)}</>
+              })()}
+            </div>
+          </div>
+
+          {loginError && <div className="ft-oauth-login-error" data-ft-oauth-login-error="1">{loginError}</div>}
+
+          {pending && pending.providerId === selectedProviderId && (
+            <div className="ft-oauth-pending">
+              {pending.kind === 'device_code' && (
+                <>
+                  <div className="ft-oauth-pending-message">{t(locale, 'oauth.pending.deviceCodeHint')}</div>
+                  <div className="ft-oauth-device-code-row">
+                    <code className="ft-oauth-device-code" data-ft-oauth-device-code="1">{pending.userCode}</code>
+                    <button
+                      type="button"
+                      className="ft-oauth-btn"
+                      onClick={() => {
+                        copyToClipboard(pending.userCode)
+                        setCopiedCode(true)
+                        setTimeout(() => setCopiedCode(false), 2000)
+                      }}
+                    >
+                      {copiedCode ? t(locale, 'chat.copied') : t(locale, 'oauth.actions.copyCode')}
+                    </button>
+                    <button type="button" className="ft-oauth-btn" onClick={() => openExternal(pending.verificationUrl)}>
+                      {t(locale, 'oauth.actions.openUrl')}
+                    </button>
+                    <button type="button" className="ft-oauth-btn" onClick={handleCancel}>
+                      {t(locale, 'oauth.actions.cancel')}
+                    </button>
+                  </div>
+                </>
+              )}
+              {pending.kind === 'auth_url' && (
+                <>
+                  <div className="ft-oauth-pending-message">{t(locale, 'oauth.pending.authUrlHint')}</div>
+                  <div className="ft-oauth-pending-url-row">
+                    <a href="#" onClick={(e) => { e.preventDefault(); void openExternal(pending.url) }}>{pending.url}</a>
+                    <button type="button" className="ft-oauth-btn" onClick={() => openExternal(pending.url)}>
+                      {t(locale, 'oauth.actions.openUrl')}
+                    </button>
+                    <button type="button" className="ft-oauth-btn" onClick={handleCancel}>
+                      {t(locale, 'oauth.actions.cancel')}
+                    </button>
+                  </div>
+                </>
+              )}
+              {pending.kind === 'info' && (
+                <div>
+                  <div className="ft-oauth-pending-message">{pending.message}</div>
+                  <button type="button" className="ft-oauth-btn" onClick={handleCancel}>
+                    {t(locale, 'oauth.actions.cancel')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {prompt && prompt.providerId === selectedProviderId && (
+            <div className="ft-oauth-prompt">
+              <div className="ft-oauth-prompt-message">{prompt.message}</div>
+              {prompt.type === 'select' && prompt.options?.length ? (
+                <div className="ft-oauth-prompt-options">
+                  {prompt.options.map(opt => (
+                    <button key={opt.id} type="button" className="ft-oauth-btn" data-ft-oauth-prompt-option={opt.id} onClick={() => handleAnswer(opt.id)}>
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="ft-oauth-prompt-input-row">
+                  <input
+                    className="ft-oauth-prompt-input"
+                    placeholder={prompt.placeholder}
+                    value={promptInput}
+                    onChange={(e) => setPromptInput(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') handleAnswer(promptInput) }}
+                  />
+                  <button type="button" className="ft-oauth-btn" onClick={() => handleAnswer(promptInput)}>
+                    {t(locale, 'oauth.actions.submit')}
+                  </button>
+                  <button type="button" className="ft-oauth-btn" onClick={handleCancel}>
+                    {t(locale, 'oauth.actions.cancel')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="ft-oauth-list">
+        {mergedRows.filter(row => isProviderVisibleInConnectedList(row.statusInfo)).length === 0 ? (
+          <div className="ft-oauth-empty" data-ft-oauth-empty="1">{t(locale, 'oauth.empty')}</div>
+        ) : (
+          mergedRows.filter(row => isProviderVisibleInConnectedList(row.statusInfo)).map(row => {
+            const statusInfo = row.statusInfo!
+            const snapshot = statusInfo.snapshot
+            const quotaSupport = snapshot?.quotaSupport ?? statusInfo.quotaSupport ?? row.quotaSupport
+            const usageUrl = statusInfo.usageUrl ?? snapshot?.usageUrl ?? row.usageUrl
+            const cooldownUntil = cooldowns[row.id!]
+            const timeLeft = cooldownUntil ? Math.max(0, Math.ceil((cooldownUntil - nowMs) / 1000)) : 0
+
+            return (
+              <div key={row.id} className="ft-oauth-row" data-ft-oauth-row={row.id!}>
+                <div className="ft-oauth-row-left">
+                  <span className={`ft-oauth-dot ${statusInfo.status === 'expired' ? 'ft-oauth-dot--danger' : statusInfo.status === 'action_required' || snapshot?.stale ? 'ft-oauth-dot--warn' : 'ft-oauth-dot--ok'}`} />
+                  <div className="ft-oauth-row-content">
+                    <div className="ft-oauth-row-name">
+                      {row.displayName}
+                      {statusInfo.planBadge && <span className="ft-oauth-pill">{statusInfo.planBadge}</span>}
+                      {(() => {
+                        const cfg = getProviderRegionConfig(row.id!)
+                        const region = statusInfo.region
+                        if (!cfg || !region) return null
+                        if (region === 'ghe') {
+                          const domain = statusInfo.enterpriseDomain
+                          if (domain) return <span className="ft-oauth-pill">{domain}</span>
+                          return <span className="ft-oauth-pill">{t(locale, 'oauth.region.githubGhe')}</span>
+                        }
+                        const opt = cfg.options.find(o => o.id === region)
+                        if (!opt) return null
+                        const planBadgeStr = statusInfo.planBadge || ''
+                        const mainlandMatch = planBadgeStr.includes('CN')
+                        const globalMatch = planBadgeStr.includes('Global')
+                        const gheDomain = region === 'ghe' ? statusInfo.enterpriseDomain : undefined
+                        const hasRegionText = mainlandMatch || globalMatch || (gheDomain && gheDomain.length > 0)
+                        if (hasRegionText) return null
+                        return <span className="ft-oauth-pill">{t(locale, opt.labelKey)}</span>
+                      })()}
+                    </div>
+                    <div className="ft-oauth-row-meta">
+                      {statusInfo.accountLabel && <span>{statusInfo.accountLabel}</span>}
+                      {snapshot && (
+                        <span className="ft-oauth-chip">{snapshot.source === 'active' ? t(locale, 'oauth.source.active') : t(locale, 'oauth.source.passive')}</span>
+                      )}
+                      {snapshot?.stale && <span className="ft-oauth-chip">{t(locale, 'oauth.stale')}</span>}
+                      {statusInfo.error && <span className="ft-oauth-error">{typeof statusInfo.error === 'string' ? statusInfo.error : (statusInfo.error.message ?? statusInfo.error.code ?? t(locale, 'oauth.status.actionRequired'))}</span>}
+                      {statusInfo.actionUrl && (
+                        <a href="#" onClick={(e) => { e.preventDefault(); void openExternal(statusInfo.actionUrl!) }}>{statusInfo.actionLabel}</a>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="ft-oauth-row-right">
+                  {snapshot?.windows?.length ? (
+                    <div className="ft-quota-rings">
+                      {snapshot.windows.map((w: QuotaWindowView) => (
+                        <QuotaRing key={w.id ?? w.name ?? -1} window={w} mode={mode} locale={locale} />
+                      ))}
+                    </div>
+                  ) : quotaSupport === 'unavailable' ? (
+                    <div className="ft-quota-unavailable">
+                      {t(locale, 'oauth.quota.unavailable')}
+                      {usageUrl && <button type="button" className="ft-oauth-btn" onClick={() => openExternal(usageUrl)}>{t(locale, 'oauth.quota.external')}</button>}
+                    </div>
+                  ) : (
+                    <div className="ft-quota-passive">{t(locale, 'oauth.quota.afterFirstRequest')}</div>
+                  )}
+                </div>
+                <div className="ft-oauth-row-actions">
+                  {supportsActiveQuotaRefresh(quotaSupport) && (
+                    <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={() => {
+                      setCooldowns(prev => ({ ...prev, [row.id!]: nowMs + PROVIDER_COOLDOWN_MS }))
+                      window.api.modelAuthOAuthRefreshQuota(row.id!, false).then(res => {
+                        const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
+                        if (data) setQuotas(data)
+                      }).catch(() => {})
+                      setTimeout(() => {
+                        setCooldowns(prev => { const next = { ...prev }; delete next[row.id!]; return next })
+                      }, PROVIDER_COOLDOWN_MS)
+                      fetchProviders()
+                    }} disabled={timeLeft > 0}>
+                      {timeLeft > 0 ? `${timeLeft}s` : t(locale, 'oauth.actions.refresh')}
+                    </button>
+                  )}
+                  <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={() => handleSignOut(row.id!)}>
+                    {t(locale, 'oauth.actions.signout')}
+                  </button>
+                </div>
+              </div>
+            )
+          })
+        )}
+      </div>
+
+      <div className="ft-oauth-legend">
+        <div className="ft-oauth-legend-item"><span className="ft-legend-dot ft-legend-dot--normal" />{t(locale, 'oauth.legend.normal')} ({mode === 'used' ? '<80%' : '>20%'})</div>
+        <div className="ft-oauth-legend-item"><span className="ft-legend-dot ft-legend-dot--warn" />{t(locale, 'oauth.legend.warn')} ({mode === 'used' ? '80–99%' : '1–20%'})</div>
+        <div className="ft-oauth-legend-item"><span className="ft-legend-dot ft-legend-dot--exhausted" />{t(locale, 'oauth.legend.exhausted')} ({mode === 'used' ? '100%' : '0%'})</div>
+        <div className="ft-oauth-legend-item"><span className="ft-legend-dot ft-legend-dot--unlimited" />{t(locale, 'oauth.legend.unlimited')} (∞)</div>
       </div>
     </div>
-  );
+  )
 }
 
-interface PromptInputProps {
-  providerId: string;
-  onAnswer: (value: string) => void;
-  onCancel: () => void;
-  locale: string;
-}
 
-function PromptInput({ providerId, onAnswer, onCancel, locale }: PromptInputProps) {
-  const [promptInput, setPromptInput] = useState('');
-  const handleSubmit = () => {
-    if (promptInput.trim()) {
-      onAnswer(promptInput);
-      setPromptInput('');
-    }
-  };
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      handleSubmit();
-    }
-  };
-  return (
-    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '8px' }}>
-      <input
-        type="text"
-        className="ft-input-code"
-        placeholder="Enter response"
-        value={promptInput}
-        onChange={(e) => setPromptInput(e.target.value)}
-        onKeyDown={handleKeyDown}
-      />
-      <button type="button" className="ft-oauth-btn" onClick={handleSubmit}>{t(locale, 'bot.create.submit')}</button>
-      <button type="button" className="ft-oauth-btn" onClick={onCancel}>{t(locale, 'oauth.actions.cancel')}</button>
-    </div>
-  );
-}
 
-export default OAuthProvidersSection;
+export default OAuthProvidersSection

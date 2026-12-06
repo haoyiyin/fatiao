@@ -76,6 +76,8 @@ export type OAuthProviderStatus = {
   status: 'connected' | 'signed_out' | 'expired' | 'action_required'
   accountLabel?: string
   plan?: string
+  region?: string
+  enterpriseDomain?: string
   error?: string
   actionUrl?: string
   actionLabel?: string
@@ -136,6 +138,8 @@ export type OAuthLoginContext = {
   dataRoot: string
   signal: AbortSignal
   method?: string
+  region?: string
+  enterpriseDomain?: string
   prompt: (p: OAuthLoginPrompt) => Promise<string>
   notify: (ev: OAuthLoginNotifyEvent) => void
   openExternal?: (url: string) => Promise<boolean> | boolean

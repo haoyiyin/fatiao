@@ -47,7 +47,7 @@ export async function initOAuthHost(): Promise<void> {
     credentialStore: _credStore!,
     onPassiveQuota: (snap) => {
       _quotaService?.recordPassiveSnapshot(snap)
-      _sendEvent?.({ type: 'oauth_quota_updated', snapshot: snap })
+      _sendEvent?.({ type: 'oauth_quota_updated', providerId: snap.providerId, snapshot: snap })
     },
   })
   _gateway = gateway
@@ -58,10 +58,10 @@ export async function initOAuthHost(): Promise<void> {
       return c && c.type === 'oauth' ? (c as import('@earendil-works/pi-ai').Credential) : undefined
     },
     onSnapshotUpdated: (snap) => {
-      _sendEvent?.({ type: 'oauth_quota_updated', snapshot: snap })
+      _sendEvent?.({ type: 'oauth_quota_updated', providerId: snap.providerId, snapshot: snap })
     },
     onPassiveQuota: (snap) => {
-      _sendEvent?.({ type: 'oauth_quota_updated', snapshot: snap })
+      _sendEvent?.({ type: 'oauth_quota_updated', providerId: snap.providerId, snapshot: snap })
     },
   })
 }
@@ -83,17 +83,23 @@ export async function listOAuthProviderStatuses(): Promise<readonly OAuthProvide
     let status: OAuthProviderStatus['status'] = 'signed_out'
     let accountLabel: string | undefined
     let plan: string | undefined
+    let region: string | undefined
+    let enterpriseDomain: string | undefined
     let error: string | undefined
     try {
       const cred = await _credStore?.read(adapter.id)
       if (cred && cred.type === 'oauth') {
         const oauthCred = cred as OAuthStoredCredential
+        region = oauthCred.region ?? (typeof oauthCred.extra?.region === 'string' ? oauthCred.extra.region : undefined)
+        enterpriseDomain = oauthCred.enterpriseDomain
+        accountLabel = oauthCred.accountLabel
+        plan = oauthCred.plan
         const st = await adapter.status?.({ dataRoot: _dataRoot! }, oauthCred)
         if (st) {
           signedIn = st.signedIn
           status = st.status
-          accountLabel = st.accountLabel
-          plan = st.plan
+          accountLabel = st.accountLabel ?? oauthCred.accountLabel
+          plan = st.plan ?? oauthCred.plan
           error = st.error
         } else {
           signedIn = true
@@ -113,6 +119,8 @@ export async function listOAuthProviderStatuses(): Promise<readonly OAuthProvide
       status,
       accountLabel,
       plan,
+      region,
+      enterpriseDomain,
       error,
     })
   }

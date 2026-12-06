@@ -8,6 +8,7 @@ import http from 'node:http'
 import assert from 'node:assert/strict'
 import { parseClaudeRateLimitHeaders, parseClaudeCliUsageOutput } from './claudeLimits'
 import { createClaudeOAuthAdapter } from './claude.ts'
+import { setOAuthCredentialStore } from '../storeRef.ts'
 
 let passCount = 0
 let failCount = 0
@@ -166,6 +167,57 @@ Session: 0% (not started)
   }
 }
 
+async function testClaudeLoginPersistenceStatus() {
+  try {
+    const inMemStore = { store: {}, read: async (id) => inMemStore.store[id], modify: async (id, fn) => { inMemStore.store[id] = await fn(inMemStore.store[id]); return inMemStore.store[id] }, delete: async (id) => { delete inMemStore.store[id] } }
+    setOAuthCredentialStore(inMemStore)
+
+    const fetchFn = async (url, opts) => {
+      if (url.includes('/token')) {
+        return { ok: true, json: async () => ({ access_token: 'mock-access', refresh_token: 'mock-refresh', expires_in: 3600, account_label: 'test@claude.ai' }) }
+      }
+      return { ok: false }
+    }
+
+    const adapter = createClaudeOAuthAdapter({ fetchFn, callbackPort: 0 }) // omit credentialStore to use storeRef
+
+    const ctx = {
+      dataRoot: '/tmp/test',
+      signal: AbortSignal.timeout(10_000),
+      method: 'pkce',
+      prompt: async () => '',
+      notify: () => {},
+      openExternal: async (u) => {
+        const authorizeUrl = new URL(u)
+        const redirectUri = authorizeUrl.searchParams.get('redirect_uri')
+        const state = authorizeUrl.searchParams.get('state')
+        await fetch(`${redirectUri}?code=mock-code&state=${state}`).catch(() => {})
+        return true
+      },
+    }
+
+    await adapter.login(ctx)
+
+    const saved = inMemStore.store['claude-oauth']
+    assert.ok(saved, 'Default store must persist claude-oauth')
+    assert.equal(saved.type, 'oauth', 'Type must be oauth')
+    assert.ok(saved.access, 'Must have access token')
+    assert.equal(saved.refresh, 'mock-refresh', 'Refresh token must be preserved')
+    assert.equal(saved.accountLabel, 'test@claude.ai', 'Account label must match')
+
+    const status = await adapter.status(ctx, saved)
+    assert.equal(status.signedIn, true, 'Must be signed in')
+    assert.equal(status.status, 'connected', 'Status must be connected')
+    assert.equal(status.accountLabel, 'test@claude.ai', 'Account label must match')
+
+    pass()
+  } catch (err) {
+    fail(`Claude login/persistence/status: ${err.message}`)
+  } finally {
+    setOAuthCredentialStore(undefined)
+  }
+}
+
 async function testPkceSignInStoresUnderClaudeOAuthOnly() {
   try {
     const localStore = { store: { anthropic: { type: 'api_key', key: 'existing-key' } }, read: async (id) => localStore.store[id], modify: async (id, fn) => { localStore.store[id] = await fn(localStore.store[id]); return localStore.store[id] }, delete: async () => {} }
@@ -288,10 +340,13 @@ try {
   await testForwardRequestAndOnPassiveResponse()
   await testMissingCliDegradesCleanly()
   await testLoopbackRedirectWithCodeAndState()
+  await testClaudeLoginPersistenceStatus()
   console.log(`${passCount} passed, ${failCount} failed`)
   process.exit(failCount > 0 ? 1 : 0)
 } catch (err) {
   console.error(`Fatal: ${err.message}`)
   console.error(`${passCount} passed, ${failCount + 1} failed`)
   process.exit(1)
+} finally {
+  stopMockServers?.()
 }

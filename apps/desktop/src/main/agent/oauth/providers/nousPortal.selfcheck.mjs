@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createNousPortalAdapter } from './nousPortal.js';
 import { sanitizeOAuthError } from './shared.js';
+import { setOAuthCredentialStore } from '../storeRef.ts';
+import http from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 await test('nousPortal selfcheck: device code flow', async () => {
     const mockServer = await startMockServer(9999, (req, res) => {
@@ -88,20 +93,59 @@ await test('nousPortal selfcheck: single-flight refresh rotating single-use refr
     }
 });
 
-await test('nousPortal selfcheck: refresh_token_reused -> expired vs 5xx -> kept', async () => {
-    const adapter = createNousPortalAdapter();
-    const ctx = {
-        credentialStore: {
-            modify: async (key, fn) => {
-                throw new Error('500 server error');
+await test('nousPortal selfcheck: refresh_token_reused 400->OAuthCredentialExpiredError 500->non-expired', async () => {
+    let callCount = 0
+    const mockServer = await startMockServer(9995, (req, res) => {
+        if (req.url === '/oauth/device/token' && req.method === 'POST') {
+            callCount++
+            if (callCount === 1) {
+                res.writeHead(400, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ error: 'refresh_token_reused' }))
+            } else {
+                res.writeHead(500, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ error: 'internal_error' }))
             }
+        } else {
+            res.writeHead(404)
+            res.end()
         }
-    };
+    })
     try {
-        await adapter.refreshAccessToken(ctx, { access: 'old-token', refresh: undefined, expires: Date.now() + 300_000 });
-        assert.fail('Should have thrown');
-    } catch (e) {
-        assert.ok(!(e instanceof Error) || !e.message.includes('expired'));
+        const entries = new Map()
+        const store = {
+          read: async (key) => entries.get(key) || null,
+          modify: async (key, fn) => {
+            const existing = entries.get(key) || { refresh: 'old-refresh' }
+            const updated = await fn(existing)
+            entries.set(key, updated)
+            return updated
+          }
+        }
+        setOAuthCredentialStore(store)
+
+        const adapter = createNousPortalAdapter({ portalOrigin: 'http://localhost:9995' })
+        const ctx = {
+            getCredential: async () => ({ access: 'old-token', refresh: 'old-refresh', expires: Date.now() + 300_000 }),
+            forceRefresh: async () => ({ access: 'new-token', refresh: 'new-refresh', expires: Date.now() + 300_000 })
+        }
+
+        try {
+            await adapter.refresh(ctx, { access: 'old-token', refresh: 'old-refresh', expires: Date.now() + 300_000 })
+            assert.fail('Should have thrown for 400')
+        } catch (e) {
+            assert.ok(e.message.includes('refresh_token_reused'), '400 should include refresh_token_reused in message')
+        }
+
+        try {
+            await adapter.refresh(ctx, { access: 'old-token', refresh: 'old-refresh', expires: Date.now() + 300_000 })
+            assert.fail('Should have thrown for 500')
+        } catch (e) {
+            assert.ok(!e.message.includes('expired'), '500 should not mark as expired')
+        }
+
+        setOAuthCredentialStore(undefined)
+    } finally {
+        mockServer.close()
     }
 });
 
@@ -195,15 +239,77 @@ await test('nousPortal selfcheck: needsRefresh uses cred.access and cred.expires
     assert.equal(adapter.needsRefresh(expiredCred, Date.now()), true);
 });
 
+const tempDir = mkdtempSync(join(tmpdir(), 'fatiao-nous-'))
+
+try {
+  await test('nousPortal selfcheck: login persists without prompt', async () => {
+    const entries = new Map()
+    const store = {
+      read: async (key) => entries.get(key) || null,
+      modify: async (key, fn) => {
+        const existing = entries.get(key) || {}
+        const updated = await fn(existing)
+        entries.set(key, updated)
+        return updated
+      }
+    }
+    setOAuthCredentialStore(store)
+
+    let promptCalled = false
+    const mockServer = await startMockServer(9994, (req, res) => {
+        if (req.url === '/oauth/device/code' && req.method === 'POST') {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({
+                device_code: 'test-code',
+                user_code: 'TEST-123',
+                verification_uri: 'http://localhost:9994/verify',
+                verification_uri_complete: 'http://localhost:9994/verify?code=test-code',
+                expires_in: 900
+            }))
+        } else if (req.url === '/oauth/device/token' && req.method === 'POST') {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({
+                access_token: 'nous-access-token',
+                refresh_token: 'nous-refresh-token',
+                expires_in: 3600,
+                token_type: 'Bearer'
+            }))
+        } else {
+            res.writeHead(404)
+            res.end()
+        }
+    })
+    try {
+        const adapter = createNousPortalAdapter({ portalOrigin: 'http://localhost:9994' })
+        await adapter.login({
+            notify: () => {},
+            prompt: async () => { promptCalled = true; throw new Error('prompt should not be called') }
+        })
+
+        assert.strictEqual(promptCalled, false, 'prompt should not be called during login')
+
+        const cred = entries.get('nous-portal')
+        assert.ok(cred, 'credential should be persisted')
+        assert.strictEqual(cred.type, 'oauth')
+        assert.ok(cred.access?.startsWith('nous-access-token'), 'access should be nous-access-token')
+        assert.ok(cred.refresh?.startsWith('nous-refresh-token'), 'refresh should be nous-refresh-token')
+        assert.ok(cred.expires > Date.now(), 'expires should be in future')
+        assert.strictEqual(cred.plan, 'Nous Portal')
+    } finally {
+        mockServer.close()
+        setOAuthCredentialStore(undefined)
+    }
+  })
+} finally {
+  try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+}
+
 await test('nousPortal selfcheck: source guard asserting zero reference to .hermes/auth.json', async () => {
     const fs = await import('fs');
-    const code = fs.readFileSync('./apps/desktop/src/main/agent/oauth/providers/nousPortal.ts', 'utf8');
+    const path = new URL('./nousPortal.ts', import.meta.url).pathname;
+    const code = fs.readFileSync(path, 'utf8');
     assert.ok(!code.includes('.hermes') && !code.includes('auth.json'));
 });
-
-console.log('\nnousPortal.selfcheck.mjs: all tests passed\n');
-
-import http from 'node:http';
 
 function startMockServer(port, handler) {
     return new Promise((resolve) => {

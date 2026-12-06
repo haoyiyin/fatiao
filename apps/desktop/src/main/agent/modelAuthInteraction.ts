@@ -84,6 +84,7 @@ interface PendingPrompt {
   resolve: (value: string) => void
   reject: (reason: Error) => void
   timer: ReturnType<typeof setTimeout>
+  cleanup?: () => void
 }
 
 const pendingPrompts = new Map<string, PendingPrompt>()
@@ -92,27 +93,51 @@ function registerPending(
   prompt: AuthPrompt,
   resolve: (value: string) => void,
   reject: (reason: Error) => void,
-  signal?: AbortSignal,
+  signals: (AbortSignal | undefined)[],
 ): string {
   const requestId = randomUUID()
   const timer = setTimeout(() => {
     const p = pendingPrompts.get(requestId)
     if (!p) return
+    clearTimeout(p.timer)
+    p.cleanup?.()
     pendingPrompts.delete(requestId)
     p.reject(new Error('Prompt timed out'))
   }, 5 * 60 * 1000) // 5 min timeout
 
-  pendingPrompts.set(requestId, { prompt, resolve, reject, timer })
-
-  if (signal) {
-    signal.addEventListener('abort', () => {
+  const abortListeners: (() => void)[] = []
+  const uniqueSignals = [...new Set(signals.filter(Boolean))]
+  for (const signal of uniqueSignals) {
+    if ((signal as AbortSignal).aborted) {
+      clearTimeout(timer)
+      reject(new Error('Login cancelled'))
+      return ''
+    }
+    const handleAbort = () => {
       const p = pendingPrompts.get(requestId)
       if (!p) return
       clearTimeout(p.timer)
+      p.cleanup?.()
       pendingPrompts.delete(requestId)
       p.reject(new Error('Login cancelled'))
-    }, { once: true })
+    }
+    signal!.addEventListener('abort', handleAbort, { once: true })
+    abortListeners.push(handleAbort)
   }
+
+  const cleanup = () => {
+    clearTimeout(timer)
+    for (let i = 0; i < uniqueSignals.length; i++) {
+      const s = uniqueSignals[i]
+      if (s) {
+        try {
+          s.removeEventListener('abort', abortListeners[i])
+        } catch {}
+      }
+    }
+  }
+
+  pendingPrompts.set(requestId, { prompt, resolve, reject, timer, cleanup })
 
   return requestId
 }
@@ -122,6 +147,7 @@ export function resolveAuthPrompt(requestId: string, value: string): boolean {
   const p = pendingPrompts.get(requestId)
   if (!p) return false
   clearTimeout(p.timer)
+  p.cleanup?.()
   pendingPrompts.delete(requestId)
   p.resolve(value)
   return true
@@ -146,8 +172,8 @@ export function registerAuthPromptAnswerIpc(): void {
       const requestId = typeof a.requestId === 'string' ? a.requestId : ''
       const value = typeof a.value === 'string' ? a.value : ''
       if (!requestId) return failure('requestId required')
-      if (!loginInProgress) return failure('No login in progress')
-      if (!resolveAuthPrompt(requestId, value)) return failure('No pending prompt for this requestId')
+      const resolved = resolveAuthPrompt(requestId, value)
+      if (!resolved) return failure('No pending prompt for this requestId')
       return success({ ok: true })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
@@ -158,6 +184,7 @@ export function registerAuthPromptAnswerIpc(): void {
 function rejectAllPending(reason: string): void {
   for (const [id, p] of pendingPrompts) {
     clearTimeout(p.timer)
+    p.cleanup?.()
     p.reject(new Error(reason))
     pendingPrompts.delete(id)
   }
@@ -166,21 +193,26 @@ function rejectAllPending(reason: string): void {
 
 // ── interaction factory ──
 
-export function createAuthInteraction(signal: AbortSignal): AuthInteraction {
+export function createAuthInteraction(signal: AbortSignal, providerId?: string): AuthInteraction {
   return {
     signal,
     prompt: async (p: AuthPrompt): Promise<string> => {
       return new Promise<string>((resolve, reject) => {
-        const requestId = registerPending(p, resolve, reject, p.signal)
+        const requestId = registerPending(p, resolve, reject, [signal, p.signal])
+        if (requestId === '') {
+          return
+        }
         const win = getMainWindow()
         if (win && !win.isDestroyed()) {
-          win.webContents.send('modelAuth:prompt', {
+          const payload: Record<string, unknown> = {
             requestId,
             type: p.type,
             message: (p as { message?: string }).message,
             placeholder: (p as { placeholder?: string }).placeholder,
             options: (p as { options?: readonly { id: string; label: string; description?: string }[] }).options,
-          })
+          }
+          if (providerId) payload.providerId = providerId
+          win.webContents.send('modelAuth:prompt', payload)
         }
       })
     },
@@ -194,26 +226,33 @@ export function createAuthInteraction(signal: AbortSignal): AuthInteraction {
         if (verificationUri && assertOpenExternalUrl(verificationUri)) {
           void shell.openExternal(verificationUri)
         }
-        win.webContents.send('modelAuth:event', {
+        const payload: Record<string, unknown> = {
           type: 'device_code',
           userCode,
           verificationUri,
           code: userCode,
           verificationUrl: verificationUri,
-        })
+        }
+        if (providerId) payload.providerId = providerId
+        win.webContents.send('modelAuth:event', payload)
         return
       }
       if (event.type === 'auth_url') {
         const opened = assertOpenExternalUrl(event.url)
         if (opened) void shell.openExternal(event.url)
         if (opened) {
-          win.webContents.send('modelAuth:event', { type: 'auth_url', url: event.url, opened: true })
+          const payload: Record<string, unknown> = { type: 'auth_url', url: event.url, opened: true }
+          if (providerId) payload.providerId = providerId
+          win.webContents.send('modelAuth:event', payload)
         } else {
-          win.webContents.send('modelAuth:event', { type: 'info', message: 'Blocked unsafe login URL' })
+          const payload: Record<string, unknown> = { type: 'info', message: 'Blocked unsafe login URL' }
+          if (providerId) payload.providerId = providerId
+          win.webContents.send('modelAuth:event', payload)
         }
         return
       }
-      win.webContents.send('modelAuth:event', event)
+      const payload: Record<string, unknown> = providerId ? { ...event, providerId } : event
+      win.webContents.send('modelAuth:event', payload)
     },
   }
 }
@@ -275,7 +314,7 @@ export async function providerOAuthLogin(
   activeAbortController = abortController
   try {
     const runtime = await getModelAuthRuntime()
-    await runtime.login(providerId, 'oauth', createAuthInteraction(abortController.signal))
+    await runtime.login(providerId, 'oauth', createAuthInteraction(abortController.signal, providerId))
     invalidateModelAuthRuntime()
     // Disk is the SoR — do not await a status rebuild (it refreshes every catalog).
     sendEvent({ type: 'login_done', providerId })

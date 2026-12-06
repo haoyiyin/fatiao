@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { resolveGrokBinary, classifyGrok401, parseGrokBillingUsage, parseGrok429Reset } from './grokUsage.js';
 import { createGrokOAuthAdapter } from './grok.js';
+import { setOAuthCredentialStore } from '../storeRef.ts';
+import { EventEmitter } from 'node:events';
 
 await test('grokUsage selfcheck: billing parsing primary + ondemand aside ring', async () => {
     const payload = {
@@ -57,6 +59,68 @@ await test('grok selfcheck: login uses notify for info message', async () => {
     }
 });
 
+await test('grok selfcheck: login/persistence/status with default store', async () => {
+    const fakeSpawn = () => {
+        const proc = new EventEmitter();
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        proc.kill = () => {};
+
+        setTimeout(() => {
+            proc.stdout.emit('data', Buffer.from('Open https://accounts.x.ai/auth to continue\n'));
+            proc.stdout.emit('end');
+            proc.emit('close', 0);
+        }, 10);
+        return proc;
+    };
+
+    const inMemStore = { store: {}, read: async (id) => inMemStore.store[id], modify: async (id, fn) => { inMemStore.store[id] = await fn(inMemStore.store[id]); return inMemStore.store[id] }, delete: async (id) => { delete inMemStore.store[id] } };
+    // Omit credentialStore param to exercise setOAuthCredentialStore(inMemStore) via storeRef
+    setOAuthCredentialStore(inMemStore);
+
+    let adapter;
+    try {
+        adapter = createGrokOAuthAdapter({ resolveBinary: () => ({ path: '/fake/grok', instructions: '' }), spawn: fakeSpawn });
+
+        let notifyEvents = [];
+        const ctx = {
+            dataRoot: '/tmp/test',
+            signal: new AbortController().signal,
+            notify: (ev) => { notifyEvents.push(ev); },
+            prompt: async () => { throw new Error('prompt must never be called'); },
+        };
+
+        await adapter.login(ctx);
+
+        const saved = inMemStore.store['grok-oauth'];
+        assert.ok(saved, 'Default store must persist grok-oauth');
+        assert.equal(saved.type, 'oauth', 'Type must be oauth');
+        assert.equal(saved.plan, 'Grok CLI', 'Plan must be Grok CLI');
+        assert.equal(saved.authMode, 'cli_bridge', 'Auth mode must be cli_bridge');
+
+        assert.ok(saved, 'Default store must persist grok-oauth');
+        assert.equal(saved.type, 'oauth', 'Type must be oauth');
+        assert.equal(saved.plan, 'Grok CLI', 'Plan must be Grok CLI');
+        assert.equal(saved.authMode, 'cli_bridge', 'Auth mode must be cli_bridge');
+
+        // Assert notify events were emitted
+        const infoEvent = notifyEvents.find(e => e.type === 'info');
+        assert.ok(infoEvent, 'Must emit info event');
+        assert.ok(infoEvent.message.includes('Run: /fake/grok login'), 'Info message must contain Run:');
+
+        const authUrlEvent = notifyEvents.find(e => e.type === 'auth_url');
+        assert.ok(authUrlEvent, 'Must emit auth_url event');
+        assert.equal(authUrlEvent.url, 'https://accounts.x.ai/auth', 'Auth URL must be accounts.x.ai/auth');
+
+        const status = await adapter.status(ctx, saved);
+        assert.equal(status.signedIn, true, 'Must be signed in');
+        assert.equal(status.status, 'connected', 'Status must be connected');
+        assert.equal(status.plan, 'Grok CLI', 'Plan must be Grok CLI');
+    } finally {
+        setOAuthCredentialStore(undefined);
+    }
+});
+
 await test('grok selfcheck: needsRefresh uses cred.access and cred.expires', async () => {
     const adapter = createGrokOAuthAdapter();
     const mockCred = { access: 'test-token', refresh: undefined, expires: Date.now() + 600_000 };
@@ -66,3 +130,5 @@ await test('grok selfcheck: needsRefresh uses cred.access and cred.expires', asy
 });
 
 console.log('\ngrok.selfcheck.mjs: all tests passed\n');
+
+process.exit(0);

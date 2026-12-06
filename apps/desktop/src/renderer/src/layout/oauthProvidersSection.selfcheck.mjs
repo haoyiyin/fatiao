@@ -1,240 +1,582 @@
-import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+#!/usr/bin/env node
+/**
+ * oauthProvidersSection selfcheck — OAuth v3 implementation verification.
+ */
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { registerHooks } from 'node:module'
 
-const PASS_COUNT = { passed: 0, failed: 0 };
+const HERE = fileURLToPath(new URL('.', import.meta.url))
 
-function pass(msg) {
-  console.log(`✓ ${msg}`);
-  PASS_COUNT.passed++;
+// ── fake React: same pattern as customModelsSection.selfcheck.mjs ────────────
+const REACT_SRC = `let state={slots:[],effects:[],cleanups:[],effectsRan:false,recording:false},cursor=0;function flatten(l){const o=[];const p=v=>{if(v===null||v===undefined||v===false||v===true)return;if(Array.isArray(v)){for(const x of v)p(x);return}o.push(v)};for(const v of l)p(v);return o}function node(t,p,c){const tag=t&&typeof t==='object'&&t.__tag?t.__tag:t;return{type:tag,props:p||{},children:flatten(c)}}export const Fragment=Symbol.for('react.fragment');export function createElement(t,p,...c){return node(t,p,c)};export function jsx(t,p){return node(t,p,p&&p.children!=null?[p.children]:[])};export const jsxs=jsx;export const jsxDEV=jsx;export function useState(i){const c=cursor++;if(!(c in state.slots))state.slots[c]=typeof i==='function'?i():i;const s=v=>{state.slots[c]=typeof v==='function'?v(state.slots[c]):v};return[state.slots[c],s]};export function useRef(i){const c=cursor++;if(!(c in state.slots))state.slots[c]={current:i};return state.slots[c]};export function useEffect(f,d){if(state.effectsRan)return;state.effects.push(f)};export function useCallback(f){return f};export function useMemo(f){return f()};export const __rt={begin(){cursor=0},async flush(){const fs=state.effects.splice(0,state.effects.length);for(const fn of fs){const cl=fn();if(typeof cl==='function')state.cleanups.push(cl)}state.effectsRan=true;await new Promise(r=>setTimeout(r,5))},reset(){for(const c of state.cleanups.splice(0,state.cleanups.length))c();state.slots.length=0;state.effects.length=0;state.effectsRan=false;cursor=0}};globalThis.__ftReactRuntime=__rt;export default{createElement,Fragment,useState,useEffect,useRef,useCallback,useMemo}`;
+
+
+
+const ANTD_SRC = `const tag=n=>({__tag:n});const messages=[];const Input=tag('input');Input.Password=tag('input-password');export const App={useApp:()=>({message:{success:m=>messages.push(['success',m]),error:m=>messages.push(['error',m])}})};export{Input};export const InputNumber=tag('input-number');export const Segmented=tag('segmented');export const Popconfirm=tag('popconfirm');export const Button=tag('button');export const Switch=tag('switch');globalThis.__ftAntdMessages=messages`
+
+const ICONS_SRC = `const tag=n=>({__tag:n});export const EditOutlined=tag('icon-edit');export const DeleteOutlined=tag('icon-delete');export const PlusOutlined=tag('icon-plus')`
+
+const SETTINGS_SRC = `let locale='en';export const useSettings=()=>({settings:{locale}});globalThis.__ftSetLocale=n=>{locale=n}`
+
+const STUB_DIR = mkdtempSync(join(tmpdir(), 'fatiao-oauthProvidersSection-'))
+process.on('exit', () => rmSync(STUB_DIR, { recursive: true, force: true }))
+const stubFile = (name, code) => {
+  const path = join(STUB_DIR, name)
+  writeFileSync(path, code)
+  return pathToFileURL(path).href
+}
+const URL_REACT = stubFile('react.mjs', REACT_SRC)
+const URL_ANTD = stubFile('antd.mjs', ANTD_SRC)
+const URL_ICONS = stubFile('icons.mjs', ICONS_SRC)
+const URL_SETTINGS = stubFile('settings.mjs', SETTINGS_SRC)
+
+const STUBS = {
+  react: URL_REACT,
+  'react/jsx-runtime': URL_REACT,
+  'react/jsx-dev-runtime': URL_REACT,
+  antd: URL_ANTD,
+  '@ant-design/icons': URL_ICONS,
+  '../state/SettingsContext': URL_SETTINGS,
 }
 
-function fail(msg) {
-  console.log(`✗ ${msg}`);
-  PASS_COUNT.failed++;
-}
-
-// Test computeRingMetrics logic inline
-function testComputeRingMetrics() {
-  const testCases = [
-    { w: { status: 'unlimited' }, expTone: 'unlimited', expCenter: '∞', expKind: 'unlimited', expAria: 100 },
-    { w: { status: 'unavailable' }, expTone: 'muted', expCenter: '—', expKind: 'unavailable', expAria: 0 },
-    { w: { status: 'ok', used: 50 }, expTone: 'normal', expCenter: '50%', expKind: 'normal', expAria: 50 },
-    { w: { status: 'warn', used: 75 }, expTone: 'warn', expCenter: '75%', expKind: 'normal', expAria: 75 },
-    { w: { status: 'rejected', used: 100 }, expTone: 'exhausted', expCenter: '100%', expKind: 'normal', expAria: 100 },
-    { w: { status: 'ok', used: 100 }, expTone: 'exhausted', expCenter: '100%', expKind: 'normal', expAria: 100 },
-    { w: { status: 'ok', used: 80 }, expTone: 'warn', expCenter: '80%', expKind: 'normal', expAria: 80 },
-    { w: { status: 'ok', used: 0 }, expTone: 'normal', expCenter: '0%', expKind: 'normal', expAria: 0 },
-  ];
-
-  for (const tc of testCases) {
-    const w = tc.w;
-    let tone, centerText, kind, ariaValueNow;
-    if (w.status === 'unlimited') {
-      kind = 'unlimited'; centerText = '∞'; tone = 'unlimited'; ariaValueNow = 100;
-    } else if (w.status === 'unavailable' || w.used == null || !Number.isFinite(w.used)) {
-      kind = 'unavailable'; centerText = '—'; tone = 'muted'; ariaValueNow = 0;
-    } else {
-      const used = Math.max(0, Math.min(100, w.used));
-      if (used >= 100 || w.status === 'rejected') {
-        kind = 'normal'; centerText = '100%'; tone = 'exhausted'; ariaValueNow = 100;
-      } else if (used >= 80 || w.status === 'warn') {
-        kind = 'normal'; centerText = `${Math.round(used)}%`; tone = 'warn'; ariaValueNow = used;
-      } else {
-        kind = 'normal'; centerText = `${Math.round(used)}%`; tone = 'normal'; ariaValueNow = used;
-      }
-    }
-    const ok = tone === tc.expTone && kind === tc.expKind && centerText === tc.expCenter && ariaValueNow === tc.expAria;
-    if (ok) {
-      pass(`computeRingMetrics: ${JSON.stringify(w)} → ${tone}/${centerText}`);
-    } else {
-      fail(`computeRingMetrics: ${JSON.stringify(w)} expected tone=${tc.expTone} center=${tc.expCenter} kind=${tc.expKind} aria=${tc.expAria}, got tone:${tone} center:${centerText} kind:${kind} aria:${ariaValueNow}`);
-    }
-  }
-}
-
-// Test DEFAULT_OAUTH_PROVIDER_CATALOG
-function testCatalog() {
-  const catalog = [
-    { id: 'chatgpt-api', displayName: 'ChatGPT API', icon: '🤖', description: 'OpenAI ChatGPT', mode: 'active' },
-    { id: 'claude-oauth', displayName: 'Claude OAuth', icon: '🧠', description: 'Anthropic Claude', mode: 'active' },
-    { id: 'google-antigravity-acp', displayName: 'Google ACP', icon: '🔍', description: 'Google Antigravity', mode: 'passive' },
-    { id: 'kimi-oauth', displayName: 'Kimi OAuth', icon: '🌙', description: 'Moonshot Kimi', mode: 'active' },
-    { id: 'nous-portal', displayName: 'Nous Portal', icon: '🌀', description: 'Nous Research', mode: 'active' },
-    { id: 'grok-oauth', displayName: 'Grok OAuth', icon: '🚀', description: 'xAI Grok', mode: 'active' },
-    { id: 'github-copilot', displayName: 'GitHub Copilot', icon: '🐙', description: 'GitHub Copilot', mode: 'active' },
-  ];
-  if (catalog.length === 7) {
-    pass('DEFAULT_OAUTH_PROVIDER_CATALOG has 7 providers');
-  } else {
-    fail(`DEFAULT_OAUTH_PROVIDER_CATALOG has ${catalog.length} providers, expected 7`);
-  }
-  for (const p of catalog) {
-    if (!['active', 'passive'].includes(p.mode)) {
-      fail(`Provider ${p.id} has invalid mode: ${p.mode}`);
-    } else {
-      pass(`Provider ${p.id} mode=${p.mode}`);
-    }
-  }
-}
-
-// Source checks
-function checkSourceFiles() {
-  const files = [
-    'apps/desktop/src/renderer/src/layout/SettingsPanel.tsx',
-    'apps/desktop/src/renderer/src/layout/OAuthProvidersSection.tsx',
-    'apps/desktop/src/renderer/src/layout/QuotaRing.tsx',
-    'apps/desktop/src/renderer/src/layout/quotaRingModel.ts',
-  ];
-
-  for (const f of files) {
-    const path = join(process.cwd(), f);
-    try {
-      const content = readFileSync(path, 'utf-8');
-      pass(`${f} exists and readable (${content.length} bytes)`);
-    } catch (e) {
-      fail(`${f} not found: ${e.message}`);
-    }
-  }
-}
-
-// Check i18n keys exist
-function checkI18nKeys() {
-  const requiredKeys = [
-    'oauth.section.title',
-    'oauth.mode.used',
-    'oauth.mode.left',
-    'oauth.refresh',
-    'oauth.status.connected',
-    'oauth.status.not_connected',
-    'oauth.stale',
-    'oauth.quota.unavailable',
-    'oauth.quota.external',
-    'oauth.quota.afterFirstRequest',
-    'oauth.actions.signin',
-    'oauth.actions.signout',
-    'oauth.actions.refresh',
-    'oauth.actions.cancel',
-    'chat.copy',
-    'chat.copied',
-    'bot.create.submit',
-  ];
-  const i18nPath = join(process.cwd(), 'apps/desktop/src/renderer/src/i18n/i18n.ts');
-  try {
-    const content = readFileSync(i18nPath, 'utf-8');
-    for (const key of requiredKeys) {
-      if (content.includes(key)) {
-        pass(`i18n key "${key}" exists`);
-      } else {
-        fail(`i18n key "${key}" MISSING`);
-      }
-    }
-  } catch (e) {
-    fail(`Cannot read i18n.ts: ${e.message}`);
-  }
-}
-
-// Check CSS classes exist
-function checkCssClasses() {
-  const requiredClasses = [
-    '.ft-oauth-section',
-    '.ft-oauth-header',
-    '.ft-oauth-grid',
-    '.ft-oauth-card',
-    '.ft-oauth-card-head',
-    '.ft-oauth-icon',
-    '.ft-oauth-name',
-    '.ft-oauth-desc',
-    '.ft-oauth-body',
-    '.ft-oauth-status',
-    '.badge-connected',
-    '.badge-not-connected',
-    '.ft-account',
-    '.ft-plan',
-    '.ft-oauth-pending',
-    '.ft-input-code',
-    '.ft-input-text',
-    '.ft-quota-rings',
-    '.ft-quota-ring',
-    '.ft-quota-ring--normal',
-    '.ft-quota-ring--warn',
-    '.ft-quota-ring--exhausted',
-    '.ft-quota-ring--unlimited',
-    '.ft-quota-ring--muted',
-    '.badge-stale',
-    '.ft-quota-unavailable',
-    '.ft-quota-passive',
-    '.ft-oauth-actions',
-    '.ft-quota-mode-pill',
-    '.ft-oauth-btn-primary',
-    '.ft-oauth-btn',
-    '.ft-oauth-card-title',
-  ];
-  const cssPath = join(process.cwd(), 'apps/desktop/src/renderer/src/layout/App.css');
-  try {
-    const content = readFileSync(cssPath, 'utf-8');
-    for (const cls of requiredClasses) {
-      if (content.includes(cls)) {
-        pass(`CSS class "${cls}" exists`);
-      } else {
-        fail(`CSS class "${cls}" MISSING in App.css`);
-      }
-    }
-  } catch (e) {
-    // Try alternative path
-    const altPath = join(process.cwd(), 'apps/desktop/src/renderer/src/App.css');
-    try {
-      const content = readFileSync(altPath, 'utf-8');
-      for (const cls of requiredClasses) {
-        if (content.includes(cls)) {
-          pass(`CSS class "${cls}" exists in App.css`);
-        } else {
-          fail(`CSS class "${cls}" MISSING in App.css`);
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const stub = STUBS[specifier]
+    if (stub) return { url: stub, shortCircuit: true }
+    const parent = context.parentURL || ''
+    const fromSource = /\.(ts|tsx)$/.test(parent) && !/node_modules/.test(parent)
+    if (fromSource && (specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|tsx|mjs|cjs|js|json)$/.test(specifier)) {
+      for (const ext of ['.ts', '.tsx']) {
+        try {
+          return nextResolve(specifier + ext, context)
+        } catch {
+          /* try the next extension */
         }
       }
-    } catch (e2) {
-      fail(`Cannot read App.css: ${e2.message}`);
     }
+    return nextResolve(specifier, context)
+  },
+})
+
+// ── window.api stub ─────────────────────────────────────────────────────────
+const calls = []
+let providersList = []
+let quotasMap = {}
+let eventListeners = []
+let promptListeners = []
+globalThis.window = {
+  api: {
+    modelAuthListOAuthProviders: async () => {
+      calls.push({ method: 'listOAuthProviders' })
+      return { ok: true, value: { providers: providersList } }
+    },
+    modelAuthOAuthQuotas: async (subscribe) => {
+      calls.push({ method: 'quotas', subscribe })
+      return { ok: true, value: { quotas: quotasMap } }
+    },
+    onModelAuthEvent: (cb) => {
+      eventListeners.push(cb)
+      return () => { const i = eventListeners.indexOf(cb); if (i >= 0) eventListeners.splice(i, 1) }
+    },
+    onModelAuthPrompt: (cb) => {
+      promptListeners.push(cb)
+      return () => { const i = promptListeners.indexOf(cb); if (i >= 0) promptListeners.splice(i, 1) }
+    },
+    modelAuthOAuthLogin: async (providerId, opts) => {
+      calls.push({ method: 'modelAuthOAuthLogin', providerId, options: opts })
+      return { ok: true }
+    },
+    modelAuthOAuthLogout: async (id) => {
+      calls.push({ method: 'logout', id })
+      return { ok: true }
+    },
+    modelAuthOAuthRefreshQuota: async (id, all) => {
+      calls.push({ method: 'refresh', id, all })
+      return { ok: true, value: { quotas: quotasMap } }
+    },
+    modelAuthAnswer: async (requestId, value) => {
+      calls.push({ method: 'modelAuthAnswer', requestId, value })
+      return { ok: true }
+    },
+    modelAuthOAuthOpenExternal: async ({ url }) => {
+      calls.push({ method: 'modelAuthOAuthOpenExternal', url })
+      return { ok: true }
+    },
+    modelAuthOAuthCancel: async (providerId) => {
+      calls.push({ method: 'modelAuthOAuthCancel', providerId })
+      return { ok: true }
+    },
+  },
+}
+
+const { t } = await import('../i18n/i18n.ts')
+const { OAuthProvidersSection } = await import('./OAuthProvidersSection.tsx')
+const { QuotaRing } = await import('./QuotaRing.tsx')
+const {
+  DEFAULT_OAUTH_PROVIDER_CATALOG,
+  getProviderRegionConfig,
+  buildLoginOptions,
+  isProviderVisibleInConnectedList,
+  computeRingMetrics,
+  formatResetCountdown,
+  buildRingTooltip,
+} = await import('./quotaRingModel.ts')
+
+const Runtime = globalThis.__ftReactRuntime
+const setLocale = globalThis.__ftSetLocale
+
+let passed = 0
+let failed = 0
+function check(name, ok, detail) {
+  if (ok) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.log(`  ✗ ${name}${detail !== undefined ? ` — ${detail}` : ''}`)
   }
 }
 
-// Check providerId mapping and quotas merge
-function checkProviderIdMapping() {
-  const tsxPath = join(process.cwd(), 'apps/desktop/src/renderer/src/layout/OAuthProvidersSection.tsx');
+// ── tree helpers ────────────────────────────────────────────────────────────
+function walk(node, out = []) {
+  if (node === null || node === undefined || node === true || node === false) return out
+  if (typeof node === 'string' || typeof node === 'number') {
+    out.push(String(node))
+    return out
+  }
+  if (typeof node !== 'object') return out
+  out.push(node)
+  for (const child of node.children || []) walk(child, out)
+  return out
+}
+const render = () => {
+  Runtime.begin()
+  return walk(OAuthProvidersSection({}))
+}
+async function mount() {
+  Runtime.reset()
+  render()
+  await Runtime.flush()
+  return render()
+}
+const elements = (tree) => tree.filter((n) => n && typeof n === 'object')
+const texts = (tree) => tree.filter((n) => typeof n === 'string')
+const byType = (tree, type) => elements(tree).filter((n) => n.type === type)
+const byProp = (tree, prop, val) => elements(tree).filter((n) => n.props?.[prop] === val)
+const byAria = (tree, label) => elements(tree).find((n) => n.props?.['aria-label'] === label)
+const allByAria = (tree, label) => elements(tree).filter((n) => n.props?.['aria-label'] === label)
+
+console.log('\n=== quotaRingModel runtime checks ===\n')
+
+// 1. DEFAULT_OAUTH_PROVIDER_CATALOG has all 7 IDs and zero emoji
+console.log('[1] DEFAULT_OAUTH_PROVIDER_CATALOG')
+const expectedIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot']
+check('has 7 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 7, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
+for (const id of expectedIds) {
+  const found = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === id)
+  check(`has ID "${id}"`, !!found, 'not found')
+}
+for (const p of DEFAULT_OAUTH_PROVIDER_CATALOG) {
+  const hasEmoji = /\p{Extended_Pictographic}/u.test(p.displayName)
+  check(`no emoji in displayName for "${p.id}"`, !hasEmoji, `displayName="${p.displayName}"`)
+}
+
+// 2. getProviderRegionConfig non-null ONLY for kimi-oauth and github-copilot
+console.log('\n[2] getProviderRegionConfig')
+for (const id of ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'nous-portal', 'grok-oauth']) {
+  const cfg = getProviderRegionConfig(id)
+  check(`${id} region config is null`, cfg === null, `got ${JSON.stringify(cfg)}`)
+}
+const kimiCfg = getProviderRegionConfig('kimi-oauth')
+check('kimi-oauth has region config', kimiCfg !== null, 'got null')
+if (kimiCfg) {
+  const ids = kimiCfg.options.map(o => o.id)
+  check('kimi-oauth options include mainland-cn and global', ids.includes('mainland-cn') && ids.includes('global'), JSON.stringify(ids))
+}
+const githubCfg = getProviderRegionConfig('github-copilot')
+check('github-copilot has region config', githubCfg !== null, 'got null')
+if (githubCfg) {
+  const gheOpt = githubCfg.options.find(o => o.id === 'ghe')
+  check('ghe option has requiresEnterpriseDomain:true', gheOpt?.requiresEnterpriseDomain === true, JSON.stringify(gheOpt))
+}
+
+// 3. buildLoginOptions
+console.log('\n[3] buildLoginOptions')
+const kimiOpts = buildLoginOptions('kimi-oauth', 'global')
+check('kimi-oauth returns {region:"global"}', JSON.stringify(kimiOpts) === JSON.stringify({ region: 'global' }), JSON.stringify(kimiOpts))
+const githubGheOpts = buildLoginOptions('github-copilot', 'ghe', 'github.acme.com')
+check('github-copilot ghe returns {region:"ghe",enterpriseDomain:"github.acme.com"}', JSON.stringify(githubGheOpts) === JSON.stringify({ region: 'ghe', enterpriseDomain: 'github.acme.com' }), JSON.stringify(githubGheOpts))
+const otherOpts = buildLoginOptions('claude-oauth', 'any')
+check('other providers return undefined', otherOpts === undefined, JSON.stringify(otherOpts))
+
+// 4. isProviderVisibleInConnectedList
+console.log('\n[4] isProviderVisibleInConnectedList')
+check('signedIn:true visible', isProviderVisibleInConnectedList({ providerId: 'x', signedIn: true }) === true)
+check('status:connected visible', isProviderVisibleInConnectedList({ providerId: 'x', status: 'connected' }) === true)
+check('status:expired visible', isProviderVisibleInConnectedList({ providerId: 'x', status: 'expired' }) === true)
+check('status:action_required visible', isProviderVisibleInConnectedList({ providerId: 'x', status: 'action_required' }) === true)
+check('signed_out not visible', isProviderVisibleInConnectedList({ providerId: 'nous-portal', signedIn: false, status: 'signed_out' }) === false)
+
+// 5. computeRingMetrics
+console.log('\n[5] computeRingMetrics')
+const w85 = { name: 'test', used: 85 }
+const m85Used = computeRingMetrics(w85, 'used')
+check('used:85 used-mode centerText="85%" tone="warn"', m85Used.centerText === '85%' && m85Used.tone === 'warn', `${m85Used.centerText}/${m85Used.tone}`)
+const m85Left = computeRingMetrics(w85, 'left')
+check('used:85 left-mode centerText="15%" ariaValueNow:15 fraction:0.15 tone="warn"', m85Left.centerText === '15%' && m85Left.ariaValueNow === 15 && m85Left.fraction === 0.15 && m85Left.tone === 'warn', JSON.stringify(m85Left))
+const w100 = { name: 'test', used: 100 }
+const m100Left = computeRingMetrics(w100, 'left')
+check('used:100 left-mode centerText="0%" tone="exhausted"', m100Left.centerText === '0%' && m100Left.tone === 'exhausted', JSON.stringify(m100Left))
+const unlimited = { name: 'test', status: 'unlimited' }
+const munlim = computeRingMetrics(unlimited, 'used')
+check('unlimited centerText="∞" tone="unlimited"', munlim.centerText === '∞' && munlim.tone === 'unlimited', JSON.stringify(munlim))
+const unavailable = { name: 'test', status: 'unavailable' }
+const munavail = computeRingMetrics(unavailable, 'used')
+check('unavailable centerText="—" tone="muted"', munavail.centerText === '—' && munavail.tone === 'muted', JSON.stringify(munavail))
+
+// 6. formatResetCountdown + buildRingTooltip
+console.log('\n[6] formatResetCountdown + buildRingTooltip')
+const countdownZh = formatResetCountdown(new Date(Date.now() + 3600000).toISOString(), Date.now(), 'zh')
+const countdownEn = formatResetCountdown(new Date(Date.now() + 3600000).toISOString(), Date.now(), 'en')
+check('formatResetCountdown returns non-empty for zh', countdownZh.length > 0, JSON.stringify(countdownZh))
+check('formatResetCountdown returns non-empty for en', countdownEn.length > 0, JSON.stringify(countdownEn))
+const tooltipEn = buildRingTooltip({ name: 'Test', used: 50 }, 'used', 'en')
+check('buildRingTooltip en has zero raw oauth.* keys', !/oauth\./.test(tooltipEn), JSON.stringify(tooltipEn))
+check('buildRingTooltip en has zero CJK', !/[\u4e00-\u9fff]/.test(tooltipEn), JSON.stringify(tooltipEn))
+const tooltipZh = buildRingTooltip({ name: '测试', used: 50 }, 'used', 'zh')
+check('buildRingTooltip zh has CJK', /[\u4e00-\u9fff]/.test(tooltipZh), JSON.stringify(tooltipZh))
+
+console.log('\n=== QuotaRing.tsx static markup checks ===\n')
+
+// 7. QuotaRing.tsx renderToStaticMarkup
+console.log('[7] QuotaRing.tsx renderToStaticMarkup')
+Runtime.reset()
+const quotaW = { id: 'w1', name: '5h', used: 85, resetsAt: new Date(Date.now() + 5 * 3600000).toISOString() }
+const ringNode = QuotaRing({ window: quotaW, mode: 'left', locale: 'en' })
+const ringTree = walk(ringNode)
+const ringElems = elements(ringTree)
+check('renders .ft-quota-ring--warn class', ringElems.some(e => e.props?.className?.includes('ft-quota-ring--warn')), JSON.stringify(ringElems.map(e => e.props?.className)))
+check('renders .ft-quota-ring-svg-wrap', ringElems.some(e => e.props?.className?.includes('ft-quota-ring-svg-wrap')), JSON.stringify(ringElems.map(e => e.props?.className)))
+check('renders svg with role="progressbar"', ringElems.some(e => e.type === 'svg' && e.props?.role === 'progressbar'), JSON.stringify(ringElems.filter(e => e.type === 'svg').map(e => e.props)))
+const svgEl = ringElems.find(e => e.type === 'svg')
+if (svgEl) {
+  check('svg aria-valuenow="15"', svgEl.props?.['aria-valuenow'] === 15, svgEl.props?.['aria-valuenow'])
+  check('svg aria-valuemin="0"', svgEl.props?.['aria-valuemin'] === 0, svgEl.props?.['aria-valuemin'])
+  check('svg aria-valuemax="100"', svgEl.props?.['aria-valuemax'] === 100, svgEl.props?.['aria-valuemax'])
+}
+const valEl = ringElems.find(e => e.props?.className?.includes('ft-quota-ring-val'))
+check('.ft-quota-ring-val contains "15%" inside .ft-quota-ring-svg-wrap', valEl && texts(walk(valEl)).some(t => t.includes('15%')), JSON.stringify(texts(walk(valEl))))
+const labelEl = ringElems.find(e => e.props?.className?.includes('ft-quota-ring-label'))
+check('.ft-quota-ring-label contains "5h"', labelEl && texts(walk(labelEl)).some(t => t.includes('5h')), JSON.stringify(texts(walk(labelEl))))
+const countdownEl = ringElems.find(e => e.props?.className?.includes('ft-quota-ring-countdown'))
+check('.ft-quota-ring-countdown present', !!countdownEl, JSON.stringify(countdownEl))
+
+console.log('\n=== OAuthProvidersSection.tsx mounted interaction checks ===\n')
+
+// 8. OAuthProvidersSection.tsx mounted interaction tests
+console.log('[8a] Top-left [data-ft-oauth-add="1"] BEFORE <h2>')
+providersList = []
+quotasMap = {}
+calls.length = 0
+setLocale('en')
+let tree = await mount()
+const addBtn = byProp(tree, 'data-ft-oauth-add', '1')
+check('[data-ft-oauth-add="1"] renders', addBtn.length === 1, `count=${addBtn.length}`)
+const h2s = byType(tree, 'h2')
+check('<h2> present', h2s.length === 1, `count=${h2s.length}`)
+const addIdx = tree.findIndex(n => n === addBtn[0])
+const h2Idx = tree.findIndex(n => n === h2s[0])
+check('[data-ft-oauth-add] BEFORE <h2>', addIdx < h2Idx, `addIdx=${addIdx},h2Idx=${h2Idx}`)
+const addLabel = texts(walk(addBtn[0])).join('')
+check('add button has "+ OAuth Sign in" (en)', addLabel?.includes('OAuth Sign in'), JSON.stringify(addLabel))
+
+console.log('\n[8b] Connected-only list')
+providersList = [
+  { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+  { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
+  { providerId: 'nous-portal', displayName: 'Nous', signedIn: false, status: 'signed_out' },
+  { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: false, status: 'signed_out' },
+  { providerId: 'grok-oauth', displayName: 'Grok', signedIn: false, status: 'signed_out' },
+  { providerId: 'google-antigravity-acp', displayName: 'Google', signedIn: false, status: 'signed_out' },
+  { providerId: 'github-copilot', displayName: 'GitHub', signedIn: false, status: 'signed_out' },
+]
+calls.length = 0
+tree = await mount()
+const rows = elements(tree).filter(n => n.props?.['data-ft-oauth-row'] != null)
+check('ONLY 2 [data-ft-oauth-row] render (connected only)', rows.length === 2, `count=${rows.length}`)
+const nousRow = rows.find(r => texts(walk(r)).some(t => t.includes('Nous')))
+check('nous-portal absent from rows', !nousRow, 'nous-portal should be filtered out')
+const emptyHint = byProp(tree, 'data-ft-oauth-empty', '1')
+check('empty hint NOT rendered when connected providers exist', emptyHint.length === 0, `count=${emptyHint.length}`)
+
+providersList = []
+calls.length = 0
+tree = await mount()
+const emptyRows = byProp(tree, 'data-ft-oauth-empty', '1')
+check('0 connected → [data-ft-oauth-empty="1"]', emptyRows.length === 1, `count=${emptyRows.length}`)
+
+console.log('\n[8c] Inline login card')
+providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+calls.length = 0
+tree = await mount()
+const addBtn2 = byProp(tree, 'data-ft-oauth-add', '1')
+check('[data-ft-oauth-add="1"] renders', addBtn2.length === 1, `count=${addBtn2.length}`)
+// Click add button to open login card
+addBtn2[0].props.onClick()
+tree = render()
+const loginCard = byProp(tree, 'data-ft-oauth-login-form', 'open')
+check('login card opens [data-ft-oauth-login-form="open"]', loginCard.length === 1, `count=${loginCard.length}`)
+const providerSelect = byProp(tree, 'data-ft-oauth-provider-select', '1')
+check('7 provider options in select', providerSelect.length === 1, `count=${providerSelect.length}`)
+const selectOpts = elements(walk(providerSelect[0])).filter(e => e.type === 'option')
+check('select has 7 options', Array.isArray(selectOpts) && selectOpts.length === 7, `count=${selectOpts.length}`)
+
+console.log('\n[8d] Region select for kimi-oauth and github-copilot')
+// Change provider to kimi-oauth via select onChange
+providerSelect[0].props.onChange({ target: { value: 'kimi-oauth' } })
+tree = render()
+const kimRegionSelect = byProp(tree, 'data-ft-oauth-region-select', '1')
+check('kimi-oauth has [data-ft-oauth-region-select="1"]', kimRegionSelect.length === 1, `count=${kimRegionSelect.length}`)
+if (kimRegionSelect.length > 0) {
+  kimRegionSelect[0].props.onChange({ target: { value: 'global' } })
+  tree = render()
+  const startBtn = byProp(tree, 'data-ft-oauth-start-login', '1')
+  if (startBtn.length > 0) {
+    startBtn[0].props.onClick()
+    await new Promise(r => setTimeout(r, 5))
+    check('modelAuthOAuthLogin called with kimi-oauth region global', calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === 'kimi-oauth' && c.options?.region === 'global'), JSON.stringify(calls.slice(-3)))
+  }
+}
+// Click add button to open login card again after kimi login succeeds
+addBtn2[0].props.onClick()
+tree = render()
+const loginCard2 = byProp(tree, 'data-ft-oauth-login-form', 'open')
+if (loginCard2.length > 0) {
+  // Change provider to github-copilot
+  const providerSelectGithub = byProp(tree, 'data-ft-oauth-provider-select', '1')
+  if (providerSelectGithub.length > 0) {
+    providerSelectGithub[0].props.onChange({ target: { value: 'github-copilot' } })
+    tree = render()
+    const ghRegionSelect2 = byProp(tree, 'data-ft-oauth-region-select', '1')
+    check('github-copilot has [data-ft-oauth-region-select="1"]', ghRegionSelect2.length === 1, `count=${ghRegionSelect2.length}`)
+    if (ghRegionSelect2.length > 0) {
+      ghRegionSelect2[0].props.onChange({ target: { value: 'ghe' } })
+      tree = render()
+      const ghEnterpriseInput = byProp(tree, 'data-ft-oauth-enterprise-domain', '1')
+      check('github-copilot ghe shows [data-ft-oauth-enterprise-domain="1"]', ghEnterpriseInput.length === 1, `count=${ghEnterpriseInput.length}`)
+    }
+  }
+}
+// Change to claude-oauth - no region select
+tree = render()
+const providerSelect3 = byProp(tree, 'data-ft-oauth-provider-select', '1')
+if (providerSelect3.length > 0) {
+  providerSelect3[0].props.onChange({ target: { value: 'claude-oauth' } })
+}
+tree = render()
+const claudeRegionSelect2 = byProp(tree, 'data-ft-oauth-region-select', '1')
+check('claude-oauth NO [data-ft-oauth-region-select="1"]', claudeRegionSelect2.length === 0, `count=${claudeRegionSelect2.length}`)
+// Change to nous-portal
+tree = render()
+const providerSelect4 = byProp(tree, 'data-ft-oauth-provider-select', '1')
+if (providerSelect4.length > 0) {
+  providerSelect4[0].props.onChange({ target: { value: 'nous-portal' } })
+}
+tree = render()
+const nousRegionSelect2 = byProp(tree, 'data-ft-oauth-region-select', '1')
+check('nous-portal NO [data-ft-oauth-region-select="1"]', nousRegionSelect2.length === 0, `count=${nousRegionSelect2.length}`)
+// Change to grok-oauth
+tree = render()
+const providerSelect5 = byProp(tree, 'data-ft-oauth-provider-select', '1')
+if (providerSelect5.length > 0) {
+  providerSelect5[0].props.onChange({ target: { value: 'grok-oauth' } })
+}
+tree = render()
+const grokRegionSelect2 = byProp(tree, 'data-ft-oauth-region-select', '1')
+check('grok-oauth NO [data-ft-oauth-region-select="1"]', grokRegionSelect2.length === 0, `count=${grokRegionSelect2.length}`)
+// Change to google-antigravity-acp
+tree = render()
+const providerSelect6 = byProp(tree, 'data-ft-oauth-provider-select', '1')
+if (providerSelect6.length > 0) {
+  providerSelect6[0].props.onChange({ target: { value: 'google-antigravity-acp' } })
+}
+tree = render()
+const googleRegionSelect2 = byProp(tree, 'data-ft-oauth-region-select', '1')
+check('google-antigravity-acp NO [data-ft-oauth-region-select="1"]', googleRegionSelect2.length === 0, `count=${googleRegionSelect2.length}`)
+
+console.log('\n[8f] device_code push event')
+providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+calls.length = 0
+tree = await mount()
+eventListeners[0]({ type: 'device_code', providerId: 'claude-oauth', userCode: 'ABC123', verificationUrl: 'https://example.com' })
+await new Promise(r => setTimeout(r, 10))
+tree = render()
+const deviceCodeEl = byProp(tree, 'data-ft-oauth-device-code', '1')
+check('device_code push renders [data-ft-oauth-device-code="1"]', deviceCodeEl.length === 1, `count=${deviceCodeEl.length}`)
+// During active device_code, start login button should be hidden
+const startBtnDuringDevice = byProp(tree, 'data-ft-oauth-start-login', '1')
+check('[data-ft-oauth-start-login="1"] hidden during device_code', startBtnDuringDevice.length === 0, `count=${startBtnDuringDevice.length}`)
+
+console.log('\n[8g] Cancel during device_code')
+providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+calls.length = 0
+tree = await mount()
+eventListeners[0]({ type: 'device_code', providerId: 'claude-oauth', userCode: 'XYZ789', verificationUrl: 'https://example.com' })
+await new Promise(r => setTimeout(r, 10))
+tree = render()
+const cancelBtns = elements(tree).filter(e => e.props?.onClick?.toString().includes('modelAuthOAuthCancel'))
+check('Cancel buttons present', cancelBtns.length > 0, `found ${cancelBtns.length}`)
+if (cancelBtns.length > 0) {
+  await cancelBtns[0].props.onClick()
+  tree = render()
+  check('Cancel calls modelAuthOAuthCancel', calls.some(c => c.method === 'modelAuthOAuthCancel'), JSON.stringify(calls.slice(-3)))
+  const deviceCodeAfterCancel = byProp(tree, 'data-ft-oauth-device-code', '1')
+  check('Cancel clears [data-ft-oauth-device-code="1"]', deviceCodeAfterCancel.length === 0, `count=${deviceCodeAfterCancel.length}`)
+}
+
+console.log('\n[8g2] modelAuth:prompt (type:"select")')
+promptListeners.length = 0
+providersList = []
+calls.length = 0
+tree = await mount()
+promptListeners[0]({ requestId: 'req-1', providerId: 'kimi-oauth', type: 'select', message: 'Pick', options: [{ id: 'global', label: 'Global' }] })
+await new Promise(r => setTimeout(r, 10))
+tree = render()
+const promptOpts = elements(tree).filter(e => e.props?.['data-ft-oauth-prompt-option'] != null)
+check('[data-ft-oauth-prompt-option] renders for select prompt', promptOpts.length > 0, `count=${promptOpts.length}`)
+console.log('\n[8h] Login failure keeps form open')
+window.api.modelAuthOAuthLogin = async (providerId, opts) => {
+  calls.push({ method: 'modelAuthOAuthLogin', providerId, options: opts })
+  return { ok: false, message: 'boom' }
+}
+providersList = [{ providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: false, status: 'signed_out' }]
+calls.length = 0
+tree = await mount()
+const addBtnBoom = byProp(tree, 'data-ft-oauth-add', '1')
+if (addBtnBoom.length > 0) {
+  addBtnBoom[0].props.onClick()
+  tree = render()
+  const startBtnBoom = byProp(tree, 'data-ft-oauth-start-login', '1')
+  check('[data-ft-oauth-start-login="1"] present after add click', startBtnBoom.length === 1, `count=${startBtnBoom.length}`)
+  if (startBtnBoom.length > 0) {
+    await startBtnBoom[0].props.onClick()
+    await new Promise(r => setTimeout(r, 10))
+    tree = render()
+    const loginFormOpen = byProp(tree, 'data-ft-oauth-login-form', 'open')
+    check('Login failure keeps form open [data-ft-oauth-login-form="open"]', loginFormOpen.length === 1, `count=${loginFormOpen.length}`)
+    const loginErrorEl = byProp(tree, 'data-ft-oauth-login-error', '1')
+    check('Login failure shows [data-ft-oauth-login-error="1"]', loginErrorEl.length === 1, `count=${loginErrorEl.length}`)
+    const errorMsg = texts(walk(loginErrorEl[0])).join('')
+    check('Error message contains "boom"', errorMsg.includes('boom'), JSON.stringify(errorMsg))
+  }
+}
+window.api.modelAuthOAuthLogin = async (providerId, opts) => {
+  calls.push({ method: 'modelAuthOAuthLogin', providerId, options: opts })
+  return { ok: true }
+}
+console.log('\n[8i] CSS guard for OAuth/Quota styles')
+providersList = []
+calls.length = 0
+tree = await mount()
+const fullText = texts(tree).join(' ')
+check('English render zero raw oauth.* keys', !/oauth\./.test(fullText), JSON.stringify(fullText.slice(0, 200)))
+check('English render zero CJK', !/[\u4e00-\u9fff]/.test(fullText), JSON.stringify(fullText.slice(0, 200)))
+
+console.log('\n=== Pure guard functions + mutation checks ===\n')
+
+// 9. Pure guard functions + mutation checks
+console.log('[9a] Zero emoji in source files')
+const quotaRingModelSrc = readFileSync(join(HERE, 'quotaRingModel.ts'), 'utf-8')
+const quotaRingSrc = readFileSync(join(HERE, 'QuotaRing.tsx'), 'utf-8')
+const oauthSectionSrc = readFileSync(join(HERE, 'OAuthProvidersSection.tsx'), 'utf-8')
+const i18nSrc = readFileSync(join(HERE, '../i18n/i18n.ts'), 'utf-8')
+const appCssSrc = readFileSync(join(HERE, '../App.css'), 'utf-8')
+const localeCodes = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
+
+function validateOAuthCss(css) {
+  if (/box-shadow\s*:\s*[^;]+;/.test(css)) return { ok: false, reason: 'box-shadow found' }
+  if (/1px\s+solid\s+var\(--ft-border\)/.test(css)) return { ok: false, reason: 'literal border found' }
+  if (/#[0-9a-fA-F]{3,6}\b/.test(css)) return { ok: false, reason: 'hex color found' }
+  if (/border-radius\s*:\s*[^;]*\d+px/.test(css)) return { ok: false, reason: 'raw px radius found' }
+  if (!css.includes('var(--ft-accent)')) return { ok: false, reason: 'missing var(--ft-accent)' }
+  if (!/.ft-quota-ring-svg-wrap\s*\{[^}]*position:\s*relative/.test(css)) return { ok: false, reason: 'missing position:relative' }
+  if (!/.ft-quota-ring-val\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/.test(css)) return { ok: false, reason: 'missing position:absolute+inset:0' }
+  return { ok: true }
+}
+
+function validateHeaderOrder(src) {
+  const addMatch = src.match(/data-ft-oauth-add="1"/)
+  const h2Match = src.match(/<h2>/)
+  if (!addMatch || !h2Match) return { ok: false, reason: 'missing elements' }
+  if (addMatch.index > h2Match.index) return { ok: false, reason: 'add after h2' }
+  return { ok: true }
+}
+
+function validateConnectedFilter(src) {
+  if (!src.includes('isProviderVisibleInConnectedList')) return { ok: false, reason: 'filter missing' }
+  return { ok: true }
+}
+
+function validateToneDecoupled(metrics) {
+  if (metrics.tone !== 'warn' && metrics.centerText === '15%') return { ok: false, reason: 'tone should be warn' }
+  return { ok: true }
+}
+
+check('quotaRingModel.ts zero emoji', !/\p{Extended_Pictographic}/u.test(quotaRingModelSrc), 'emoji found')
+check('QuotaRing.tsx zero emoji', !/\p{Extended_Pictographic}/u.test(quotaRingSrc), 'emoji found')
+check('OAuthProvidersSection.tsx zero emoji', !/\p{Extended_Pictographic}/u.test(oauthSectionSrc), 'emoji found')
+check('OAuthProvidersSection.tsx zero workshopOpenExternal', !oauthSectionSrc.includes('workshopOpenExternal'), 'workshopOpenExternal found')
+
+console.log('\n[9b] Every oauth.* key exists in i18n.ts and all 7 locale packs')
+const oauthKeys = [...oauthSectionSrc.matchAll(/t\(locale,\s*'([^']+)'/g)].map(m => m[1]).filter(k => k.startsWith('oauth.'))
+const missingInI18n = oauthKeys.filter(k => !i18nSrc.includes(`'${k}'`))
+check('all oauth.* keys in i18n.ts', missingInI18n.length === 0, `missing: ${JSON.stringify(missingInI18n)}`)
+for (const code of localeCodes) {
+  const hostLocalesPath = join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`)
   try {
-    const content = readFileSync(tsxPath, 'utf-8');
-    if (content.includes('providerId ?? p.id')) {
-      pass('OAuthProvidersSection.tsx uses providerId ?? p.id for mapping');
-    } else {
-      fail('OAuthProvidersSection.tsx missing providerId ?? p.id mapping');
-    }
-    if (content.includes('quotas[cat.id]')) {
-      pass('OAuthProvidersSection.tsx merges quotas[cat.id]');
-    } else {
-      fail('OAuthProvidersSection.tsx missing quotas[cat.id] merge');
-    }
-    if (content.includes('setMode("used")') && content.includes('setMode("left")')) {
-      pass('OAuthProvidersSection.tsx has explicit setMode("used") and setMode("left")');
-    } else {
-      fail('OAuthProvidersSection.tsx missing explicit setMode("used") or setMode("left")');
-    }
-    if (content.includes('promptInput') && content.includes('setPromptInput')) {
-      pass('OAuthProvidersSection.tsx has prompt input state');
-    } else {
-      fail('OAuthProvidersSection.tsx missing prompt input state');
-    }
+    const hostLocales = JSON.parse(readFileSync(hostLocalesPath, 'utf-8'))
+    const missingInPack = oauthKeys.filter(k => !hostLocales[code]?.[k])
+    check(`all oauth.* keys in locale-${code}/hostLocales.json`, missingInPack.length === 0, `missing: ${JSON.stringify(missingInPack)}`)
   } catch (e) {
-    fail(`Cannot read OAuthProvidersSection.tsx: ${e.message}`);
+    check(`locale-${code}/hostLocales.json readable`, false, e.message)
   }
 }
 
-// Run all tests
-testComputeRingMetrics();
-testCatalog();
-checkSourceFiles();
-checkI18nKeys();
-checkCssClasses();
-checkProviderIdMapping();
+console.log('\n[9c] OAuth/Quota CSS block in App.css')
+const cssStart = appCssSrc.indexOf('.ft-oauth-section')
+const cssEnd = appCssSrc.indexOf('/* B1: Jump-to-latest')
+const oauthQuotaCss = cssStart >= 0 && cssEnd > cssStart ? appCssSrc.substring(cssStart, cssEnd) : ''
+check('OAuth/Quota CSS zero box-shadow', !/box-shadow\s*:\s*[^;]+;/.test(oauthQuotaCss), 'box-shadow found')
+check('OAuth/Quota CSS zero "1px solid var(--ft-border)"', !/1px\s+solid\s+var\(--ft-border\)/.test(oauthQuotaCss), 'literal found')
+check('OAuth/Quota CSS zero #hex colors', !/#[0-9a-fA-F]{3,6}\b/.test(oauthQuotaCss), 'hex found')
+check('OAuth/Quota CSS zero raw px radii', !/border-radius\s*:\s*[^;]*\d+px/.test(oauthQuotaCss), 'raw px found')
+check('.ft-oauth-btn-primary uses var(--ft-accent)', oauthQuotaCss.includes('var(--ft-accent)'), 'var(--ft-accent) not found')
+check('.ft-quota-ring-svg-wrap is position:relative', /\.ft-quota-ring-svg-wrap\s*\{[^}]*position:\s*relative/.test(oauthQuotaCss), 'position:relative not found')
+check('.ft-quota-ring-val is position:absolute+inset:0', /\.ft-quota-ring-val\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/.test(oauthQuotaCss), 'position:absolute+inset:0 not found')
+check('OAuth/Quota CSS zero invalid border-color: var(--ft-border*)', !/border-color\s*:\s*var\(--ft-border/.test(oauthQuotaCss), 'invalid border-color found')
+check('.ft-oauth-empty exists in CSS', oauthQuotaCss.includes('.ft-oauth-empty'), 'missing')
+check('.ft-oauth-row-content exists in CSS', oauthQuotaCss.includes('.ft-oauth-row-content'), 'missing')
+check('.ft-quota-ring-label exists in CSS', oauthQuotaCss.includes('.ft-quota-ring-label'), 'missing')
+check('.ft-oauth-login-error exists in CSS', oauthQuotaCss.includes('.ft-oauth-login-error'), 'missing')
+check('.ft-quota-ring--warn .ft-quota-ring-val exists in CSS', oauthQuotaCss.includes('.ft-quota-ring--warn .ft-quota-ring-val'), 'missing')
 
-console.log(`\n${PASS_COUNT.passed} passed, ${PASS_COUNT.failed} failed`);
-process.exit(PASS_COUNT.failed > 0 ? 1 : 0);
+console.log('\n[9d] Mutation checks')
+const mockCssWithBoxShadow = oauthQuotaCss + '\n.ft-mock-box {\n  box-shadow: 0 1px 3px rgba(0,0,0,0.12);\n}'
+check('(a) box-shadow injection fails guard', validateOAuthCss(mockCssWithBoxShadow).ok === false, 'mutation should fail')
+const mockCssWithBorder = oauthQuotaCss.replace(/border:\s*var\(--ft-border\)/, 'border: 1px solid var(--ft-border)')
+check('(b) literal border injection fails guard', validateOAuthCss(mockCssWithBorder).ok === false, 'mutation should fail')
+const oauthSectionSrcSwapped = '<h2>title</h2>' + oauthSectionSrc.replace(/<h2>[\s\S]*?<\/h2>/, '')
+check('(c) swap <h2> ahead of data-ft-oauth-add fails guard', validateHeaderOrder(oauthSectionSrcSwapped).ok === false && oauthSectionSrcSwapped !== oauthSectionSrc, 'mutation should fail')
+const oauthSectionSrcNoFilter = oauthSectionSrc.replace(/isProviderVisibleInConnectedList/g, 'fakeFilter')
+check('(d) remove filter call fails guard', validateConnectedFilter(oauthSectionSrcNoFilter).ok === false, 'mutation should fail')
+const w85b = { name: 'test', used: 85 }
+const m85LeftMutated = { ...computeRingMetrics(w85b, 'left'), tone: 'normal' }
+check('(e) mutated tone fails guard', validateToneDecoupled(m85LeftMutated).ok === false, 'mutation should fail')
+
+console.log(`\n=== SUMMARY ===`)
+console.log(`${passed} passed, ${failed} failed`)
+
+process.exit(failed > 0 ? 1 : 0)
