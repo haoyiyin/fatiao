@@ -22,10 +22,12 @@ import {
 import type { PermissionConfig } from '@fatiao/shared'
 import { BotMentionPopover } from '../bots/BotMentionPopover'
 import {
+  dedupeMentions,
   mentionCandidates,
   mentionMove,
   mentionToken,
-  withMention,
+  stripMentionTrigger,
+  type BotMentionToken,
   type MentionBot,
 } from '../bots/mentions'
 import { type ModelOverride, QueuedMessage, Attachment, type SessionPermissionMode } from '../types/session'
@@ -72,7 +74,7 @@ export const ATTACHMENT_MAX = 10
 export const MAX_MESSAGE_CHARS = 100_000
 
 /** Unsent composer body, per session. Survives ChatComposer remount on session switch. */
-type ComposerStash = { text: string; attachments: Attachment[] }
+type ComposerStash = { text: string; attachments: Attachment[]; mentions?: BotMentionToken[] }
 const composerStash = new Map<string, ComposerStash>()
 
 /**
@@ -246,6 +248,7 @@ interface ChatComposerProps {
       modelOverride?: ModelOverride | null
       permissionMode?: SessionPermissionMode
       projectPath?: string | null
+      mentions?: BotMentionToken[]
     },
     attachments?: Attachment[],
   ) => void | boolean | Promise<void | boolean>
@@ -311,8 +314,10 @@ export default function ChatComposer({
   const [mentionPicker, setMentionPicker] = useState<string | null>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
+  const [pendingMentions, setPendingMentions] = useState<BotMentionToken[]>([])
   const [draggingFiles, setDraggingFiles] = useState(false)
   const attachmentsRef = useRef<Attachment[]>([])
+  const mentionsRef = useRef<BotMentionToken[]>([])
   // `clear()` (called on send) also fires onAttachmentsChange([]): dropping the
   // staged copies then would delete files the message is about to need, because
   // the first send of a fresh session has no index entry yet (ensureDir runs
@@ -336,6 +341,7 @@ export default function ChatComposer({
   const clearedDraftRef = useRef<ClearedDraft | null>(null)
   attachmentsRef.current = pendingAttachments
   const chipInputRef = useRef<RefChipInputHandle>(null)
+  mentionsRef.current = pendingMentions
   // #186-4 M2: while an IME composition owns the editable DOM, a draft that lands
   // from the store must not be pushed back in (setText -> rebuildDom would wipe the
   // composed character). The chip input is the only thing that knows, so it reports.
@@ -356,7 +362,7 @@ export default function ChatComposer({
   // draft). Idempotent by design: when the store already matches, nothing is
   // dispatched — otherwise the dispatch → re-render → effect-cleanup → stashNow
   // cycle would re-dispatch forever.
-  const persistDraft = useCallback((text: string, atts?: Attachment[], sidArg?: string) => {
+  const persistDraft = useCallback((text: string, atts?: Attachment[], sidArg?: string, mentions?: BotMentionToken[]) => {
     // QA-1027 L2a: `sid` is the session the TEXT belongs to, never "whatever is
     // selected right now". The draft-restore effect's cleanup runs after a switch
     // has already changed the active id, so reading it live here wrote the
@@ -366,18 +372,27 @@ export default function ChatComposer({
     const row = storeRef.current.sessions.find((x) => x.id === sid)
     if (!row) return
     const curAtts = row.draftAttachments
+    const curMentions = row.draftMentions ?? []
     // draftAttachments is a REQUIRED field on this action and the reducer assigns it
     // unconditionally (SessionContext.tsx:912 — only draftText is guarded by
     // !== undefined), so a text-only write must echo the store snapshot: passing []
     // would wipe a New Task hand-off that the composer has not consumed yet (issue #6).
     const nextAtts = atts ?? curAtts ?? []
+    const isExplicitClear = text === '' && atts !== undefined && atts.length === 0 && mentions === undefined
+    const nextMentions = mentions !== undefined ? mentions : isExplicitClear ? [] : mentionsRef.current
     const attsChanged = atts !== undefined && atts !== curAtts
-    if (!attsChanged && (row.draftText ?? '') === text) return
+    const mentionsChanged =
+      nextMentions.length !== curMentions.length ||
+      nextMentions.some((m, i) => m.botId !== curMentions[i]?.botId || m.name !== curMentions[i]?.name)
+    if (!mentionsChanged) {
+      if (!attsChanged && (row.draftText ?? '') === text) return
+    }
     dispatchRef.current({
       type: 'session/setDraftAttachments',
       sessionId: sid,
       draftAttachments: nextAtts,
       draftText: text,
+      draftMentions: nextMentions,
     })
     draftWriteRevRef.current = { sid, rev: editRevisionRef.current }
   }, [])
@@ -419,8 +434,12 @@ export default function ChatComposer({
       persistDraft('', undefined, sid)
       return
     }
-    if (isSendableText(text) || atts.length) composerStash.set(sid, { text, attachments: atts })
-    else composerStash.delete(sid)
+    const curMentions = mentionsRef.current
+    if (isSendableText(text) || atts.length || curMentions.length) {
+      composerStash.set(sid, { text, attachments: atts, mentions: curMentions })
+    } else {
+      composerStash.delete(sid)
+    }
     // Same sites (keystroke / unmount / session switch cleanup) also flush the
     // persisted mirror, so a kill immediately after typing still persists.
     persistDraft(text, undefined, sid)
@@ -446,12 +465,20 @@ export default function ChatComposer({
    *  and close the picker. `setText` round-trips through `onTextChange`, so the closed
    *  state is re-derived from the text itself by the same rule that opened it. */
   const pickMention = useCallback((bot: MentionBot) => {
-    const next = withMention(textRef.current, bot.name)
-    chipInputRef.current?.setText(next)
-    textRef.current = next
+    const input = chipInputRef.current
+    const prevAtts = input?.getAttachments() ?? attachmentsRef.current
+    const prevMentions = input?.getMentions() ?? mentionsRef.current
+    const stripped = stripMentionTrigger(textRef.current)
+    if (stripped !== textRef.current) {
+      input?.setText(stripped)
+      textRef.current = stripped
+      for (const a of prevAtts) { try { input?.insertAttachment(a) } catch {} }
+      for (const m of prevMentions) { try { input?.insertMention(m) } catch {} }
+    }
+    input?.insertMention({ botId: bot.id, name: bot.name })
     setMentionPicker(null)
     setMentionIndex(0)
-    chipInputRef.current?.focus()
+    input?.focus()
   }, [])
 
   const mentionList = mentionCandidates(
@@ -506,20 +533,18 @@ export default function ChatComposer({
     stashNow(textRef.current, atts)
   }, [stashNow, store.activeSessionId])
 
+  const handleMentionsChange = useCallback((mentions: BotMentionToken[]) => {
+    setPendingMentions(mentions)
+    mentionsRef.current = mentions
+    stashNow(textRef.current, attachmentsRef.current)
+  }, [stashNow])
+
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 
-  /**
-   * #272 — the `@` toolbar trigger TOGGLES the mention picker. It deliberately does not
-   * seed the draft with `@` the way #267 did: that wrote a character the user never
-   * typed, so closing the picker left a stray `@` (and an empty composer that looked
-   * like it had text). Open ⇒ the list is every peer bot (`query: ''`), closed ⇒ the
-   * draft is byte-identical to what it was before the click. Picking a row is the only
-   * thing that inserts text (`pickMention` → `withMention`).
-   */
-  const toggleMentionPicker = useCallback(() => {
-    setMentionPicker((cur) => (cur === null ? '' : null))
+  const handleMentionOpenChange = useCallback((nextOpen: boolean) => {
+    setMentionPicker(nextOpen ? '' : null)
     setMentionIndex(0)
-    chipInputRef.current?.focus()
+    if (nextOpen) chipInputRef.current?.focus()
   }, [])
 
   // ── Plugin composer bridge (capability-gated: composer) ──
@@ -879,7 +904,9 @@ export default function ChatComposer({
     // undefined = input not mounted yet → fallback to state; [] = mounted but empty/deleted → respect it
     const domAtts = chipInputRef.current?.getAttachments()
     const atts: Attachment[] = domAtts !== undefined ? domAtts : pendingAttachments
-    if ((!isSendableText(textRef.current) && atts.length === 0) || !store.activeSessionId) return
+    const domMentions = chipInputRef.current?.getMentions()
+    const mentions: BotMentionToken[] = dedupeMentions(domMentions !== undefined ? domMentions : pendingMentions)
+    if ((!isSendableText(textRef.current) && atts.length === 0 && mentions.length === 0) || !store.activeSessionId) return
     if (textRef.current.length > MAX_MESSAGE_CHARS) {
       msg.warning(t(locale, 'composer.tooLong'))
       return
@@ -920,6 +947,10 @@ export default function ChatComposer({
     // Optimistic: onSend Promise resolves only after full agent run (minutes) — clear chips now, rollback on queue-full
     // 乐观清空附件：onSend 直到整轮 run 结束才 resolve，不能等 then 再清，否则 chip 长时间挂着
     if (atts.length > 0) setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
+    if (mentions.length > 0) {
+      setPendingMentions([])
+      mentionsRef.current = []
+    }
     if (store.activeSessionId) {
       composerStash.delete(store.activeSessionId)
       // QA-1027 L2a: the send consumed this session's draft AND the adopted boot
@@ -948,6 +979,7 @@ export default function ChatComposer({
           // 主 chat 不绑定项目：选择器整块不渲染，这里也必须回 null，
           // 否则历史里残留的 projectPath 会继续被 ensureDir 绑上。
           projectPath: isMainChat(store.activeSessionId) ? null : activeSession?.projectPath ?? null,
+          ...(mentions.length > 0 ? { mentions } : {}),
         },
         atts,
       ),
@@ -961,9 +993,12 @@ export default function ChatComposer({
       // Restore only if user has not started a newer draft since submit.
       if (textRef.current || editRevisionRef.current !== submittedRevision) return
       chipInputRef.current?.setText(originalDraft)
-      persistDraft(originalDraft, atts)
+      persistDraft(originalDraft, atts, undefined, mentions)
       setPendingAttachments(atts)
       for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+      setPendingMentions(mentions)
+      mentionsRef.current = mentions
+      for (const m of mentions) { try { chipInputRef.current?.insertMention(m) } catch {} }
       msg.error(t(locale, 'composer.sendRejected'))
     }).catch(() => {
       sentDraftRef.current = null
@@ -971,9 +1006,12 @@ export default function ChatComposer({
       clearedDraftRef.current = null
       if (textRef.current || editRevisionRef.current !== submittedRevision) return
       chipInputRef.current?.setText(originalDraft)
-      persistDraft(originalDraft, atts)
+      persistDraft(originalDraft, atts, undefined, mentions)
       setPendingAttachments(atts)
       for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+      setPendingMentions(mentions)
+      mentionsRef.current = mentions
+      for (const m of mentions) { try { chipInputRef.current?.insertMention(m) } catch {} }
       msg.error(t(locale, 'composer.sendRejected'))
     })
   }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, activeSession, persistDraft])
@@ -1112,18 +1150,9 @@ export default function ChatComposer({
           onTextChange={handleTextChange}
           onComposingChange={handleChipComposingChange}
           onAttachmentsChange={handleAttachmentsChange}
+          onMentionsChange={handleMentionsChange}
           onSubmitKey={send}
           onPasteFiles={handlePasteFiles}
-        />
-        {/* #272 — the popover renders from the picker's OPEN state, never from the
-            candidate list alone: an empty query matches every peer bot, so a list-only
-            gate floated the whole bot list above an idle composer. */}
-        <BotMentionPopover
-          open={mentionOpen}
-          candidates={mentionList}
-          activeIndex={mentionIndex}
-          locale={locale}
-          onPick={pickMention}
         />
       </div>
       {/* ONE bottom toolbar row, card width: plus → attach → `@` (regular session and
@@ -1151,17 +1180,25 @@ export default function ChatComposer({
               input without writing into the draft. Only shown when there is a peer bot
               to mention (otherwise the picker would always be empty). */}
           {(peerBots?.length ?? 0) > 0 && (
-            <Button
-              type="text"
-              className="ft-composer-toolbar-btn ft-composer-mention"
-              onClick={toggleMentionPicker}
-              title={t(locale, 'mention.title')}
-              aria-label={t(locale, 'mention.title')}
-              aria-expanded={mentionOpen}
-              aria-haspopup="listbox"
+            <BotMentionPopover
+              open={mentionOpen}
+              onOpenChange={handleMentionOpenChange}
+              candidates={mentionList}
+              activeIndex={mentionIndex}
+              locale={locale}
+              onPick={pickMention}
             >
-              <span className="ft-composer-mention-glyph" aria-hidden="true">@</span>
-            </Button>
+              <Button
+                type="text"
+                className="ft-composer-toolbar-btn ft-composer-mention"
+                title={t(locale, 'mention.title')}
+                aria-label={t(locale, 'mention.title')}
+                aria-expanded={mentionOpen}
+                aria-haspopup="listbox"
+              >
+                <span className="ft-composer-mention-glyph" aria-hidden="true">@</span>
+              </Button>
+            </BotMentionPopover>
           )}
         </div>
         <div className="ft-composer-toolbar-right">

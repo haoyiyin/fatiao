@@ -22,10 +22,12 @@ import { isAttachInFlight, withAttachLock, DRAFT_ATTACH_KEY } from './attachSing
 import { PermissionControls, ProjectSelect, ATTACHMENT_MAX, MAX_MESSAGE_CHARS } from './ChatComposer'
 import { BotMentionPopover } from '../bots/BotMentionPopover'
 import {
+  dedupeMentions,
   mentionCandidates,
   mentionMove,
   mentionToken,
-  withMention,
+  stripMentionTrigger,
+  type BotMentionToken,
   type MentionBot,
 } from '../bots/mentions'
 import { isMainChat } from '../state/mainChat'
@@ -78,6 +80,7 @@ interface NewTaskPageProps {
       permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
       projectPath?: string | null
+      mentions?: BotMentionToken[]
     },
   ) => void | boolean | Promise<void | boolean>
   /**
@@ -134,6 +137,9 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
   const { setLastPermissionMode } = useSettings()
   const { message: msg } = App.useApp()
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
+  const [pendingMentions, setPendingMentions] = useState<BotMentionToken[]>([])
+  const mentionsRef = useRef<BotMentionToken[]>([])
+  mentionsRef.current = pendingMentions
 
   // ── Hero draft carrier: trailing debounce + max wait (§2) ─────────────────────
   // `pending` holds the newest text; the save at fire time writes THAT, never the
@@ -285,21 +291,32 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
    * the draft is byte-identical to what it was before the click. Only `pickMention`
    * inserts text (`withMention`).
    */
-  const toggleMentionPicker = useCallback(() => {
-    setMentionPicker((cur) => (cur === null ? '' : null))
+  const handleMentionOpenChange = useCallback((nextOpen: boolean) => {
+    setMentionPicker(nextOpen ? '' : null)
     setMentionIndex(0)
-    chipInputRef.current?.focus()
+    if (nextOpen) chipInputRef.current?.focus()
   }, [])
 
-  /** Insert `@Name ` in place of the half-typed token (or append it when none is open)
-   *  and close the picker. `setText` round-trips through `onTextChange`. */
   const pickMention = useCallback((bot: MentionBot) => {
-    const next = withMention(textRef.current, bot.name)
-    chipInputRef.current?.setText(next)
-    textRef.current = next
+    const input = chipInputRef.current
+    const prevAtts = input?.getAttachments() ?? pendingAttachments
+    const prevMentions = input?.getMentions() ?? mentionsRef.current
+    const stripped = stripMentionTrigger(textRef.current)
+    if (stripped !== textRef.current) {
+      input?.setText(stripped)
+      textRef.current = stripped
+      for (const a of prevAtts) { try { input?.insertAttachment(a) } catch {} }
+      for (const m of prevMentions) { try { input?.insertMention(m) } catch {} }
+    }
+    input?.insertMention({ botId: bot.id, name: bot.name })
     setMentionPicker(null)
     setMentionIndex(0)
-    chipInputRef.current?.focus()
+    input?.focus()
+  }, [pendingAttachments])
+
+  const handleMentionsChange = useCallback((mentions: BotMentionToken[]) => {
+    setPendingMentions(mentions)
+    mentionsRef.current = mentions
   }, [])
 
   const mentionList = mentionCandidates(
@@ -460,7 +477,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
       // composer never renders an empty hand-off state.
       dispatch({ type: 'session/create', sessionId: sid, modelOverride: null })
       dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath })
-      dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files, draftText: textRef.current })
+      dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files, draftText: textRef.current, draftMentions: mentionsRef.current })
       pendingDraftSid = null
       // Explicit user gesture (📎 → upload resolved → session/create switches the
       // view to ChatComposer). The request is stamped + dispatched here and consumed
@@ -486,7 +503,9 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
     const currentTrimmed = textRef.current.trim()
     const domAtts0 = chipInputRef.current?.getAttachments()
     const atts0: Attachment[] = domAtts0 !== undefined ? domAtts0 : pendingAttachments
-    if (!isSendableText(textRef.current) && atts0.length === 0) return
+    const domMentions0 = chipInputRef.current?.getMentions()
+    const mentions0: BotMentionToken[] = dedupeMentions(domMentions0 !== undefined ? domMentions0 : pendingMentions)
+    if (!isSendableText(textRef.current) && atts0.length === 0 && mentions0.length === 0) return
     // WIN-C3-01: the hero composer had no length gate (ChatComposer.send has one),
     // so a 100,001-char paste was submitted, the box was cleared, and the run then
     // failed in-chat — the text survived only in a bubble the user could not edit.
@@ -521,11 +540,16 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
         permissionMode,
         attachments: atts,
         projectPath,
+        ...(mentions0.length > 0 ? { mentions: mentions0 } : {}),
       })
       clearingForSendRef.current = true
       chipInputRef.current?.clear()
       clearingForSendRef.current = false
-      if (ok) setPendingAttachments([])
+      if (ok) {
+        setPendingAttachments([])
+        setPendingMentions([])
+        mentionsRef.current = []
+      }
     } catch {
       /* send already left the box; no restore, no toast */
     } finally {
@@ -534,10 +558,10 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, locale, msg, clearHeroDraft])
+  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, pendingMentions, locale, msg, clearHeroDraft])
 
-  // Send disabled: empty text + no attachments, submitting, or no model options.
-  const sendDisabled = (!hasText && pendingAttachments.length === 0) || submitting || options.length === 0
+  // Send disabled: empty text + no attachments + no mentions, submitting, or no model options.
+  const sendDisabled = (!hasText && pendingAttachments.length === 0 && pendingMentions.length === 0) || submitting || options.length === 0
 
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
@@ -549,15 +573,8 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
           placeholder={t(locale, 'composer.placeholder')}
           onTextChange={handleTextChange}
           onAttachmentsChange={handleAttachmentsChange}
+          onMentionsChange={handleMentionsChange}
           onSubmitKey={send}
-        />
-        {/* #272 — hero composer's picker, gated on the same open state as the chat one. */}
-        <BotMentionPopover
-          open={mentionOpen}
-          candidates={mentionList}
-          activeIndex={mentionIndex}
-          locale={locale}
-          onPick={pickMention}
         />
       </div>
       {/* ONE bottom toolbar row, card width: plus → attach → `@` | model → the right
@@ -582,17 +599,25 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
               directly right of Attachment. It TOGGLES the picker and never writes into
               the draft. Hidden when there is no peer bot to mention. */}
           {(peerBots?.length ?? 0) > 0 && (
-            <Button
-              type="text"
-              className="ft-composer-toolbar-btn ft-composer-mention"
-              onClick={toggleMentionPicker}
-              title={t(locale, 'mention.title')}
-              aria-label={t(locale, 'mention.title')}
-              aria-expanded={mentionOpen}
-              aria-haspopup="listbox"
+            <BotMentionPopover
+              open={mentionOpen}
+              onOpenChange={handleMentionOpenChange}
+              candidates={mentionList}
+              activeIndex={mentionIndex}
+              locale={locale}
+              onPick={pickMention}
             >
-              <span className="ft-composer-mention-glyph" aria-hidden="true">@</span>
-            </Button>
+              <Button
+                type="text"
+                className="ft-composer-toolbar-btn ft-composer-mention"
+                title={t(locale, 'mention.title')}
+                aria-label={t(locale, 'mention.title')}
+                aria-expanded={mentionOpen}
+                aria-haspopup="listbox"
+              >
+                <span className="ft-composer-mention-glyph" aria-hidden="true">@</span>
+              </Button>
+            </BotMentionPopover>
           )}
         </div>
         <div className="ft-composer-toolbar-right">

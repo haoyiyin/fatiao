@@ -64,3 +64,137 @@ export function mentionMove(index: number, delta: -1 | 1, length: number): numbe
   if (length <= 0) return -1
   return (index + delta + length) % length
 }
+
+// ── Structured mention types & helpers (issue #284 Lane A) ───────────────────
+
+/** Canonical structured mention token for A2A routing. */
+export interface BotMentionToken {
+  botId: string
+  name: string
+}
+
+/** Validation codes for mention targets. */
+export type MentionValidationCode = 'self' | 'unknown' | 'duplicate' | 'malformed'
+
+/** Warning emitted when a mention fails validation. */
+export interface MentionValidationWarning {
+  code: MentionValidationCode
+  botId?: string
+  name?: string
+}
+
+/**
+ * Strip half-typed trailing `@query` from text.
+ *
+ * If `mentionToken(text)` is non-null, returns `text.slice(0, tok.start)`
+ * (strips only the in-progress `@query` token); otherwise returns `text` unchanged.
+ */
+export function stripMentionTrigger(text: string): string {
+  const tok = mentionToken(text)
+  if (!tok) return text
+  return text.slice(0, tok.start)
+}
+
+/**
+ * Deduplicate mentions by `botId`, keeping first occurrence.
+ *
+ * Only valid `{ botId, name }` entries with trimmed non-empty strings are kept.
+ */
+export function dedupeMentions(mentions: readonly unknown[]): BotMentionToken[] {
+  const out: BotMentionToken[] = []
+  const seen = new Set<string>()
+  for (const m of mentions) {
+    if (!m || typeof m !== 'object') continue
+    const botId = (m as { botId?: unknown }).botId
+    const name = (m as { name?: unknown }).name
+    if (typeof botId !== 'string' || typeof name !== 'string') continue
+    const bid = botId.trim()
+    const n = name.trim()
+    if (bid.length === 0 || n.length === 0) continue
+    if (seen.has(bid)) continue
+    seen.add(bid)
+    out.push({ botId: bid, name: n })
+  }
+  return out
+}
+
+/**
+ * Validate mention targets against available bots and active bot.
+ *
+ * Fail-closed validation:
+ *   · malformed (`!botId` or `!name` or non-object) -> warning `code: 'malformed'`
+ *   · self (`activeBotId && botId === activeBotId`) -> warning `code: 'self'`
+ *   · unknown (not in `bots` by `id`) -> warning `code: 'unknown'`
+ *   · duplicate (`seen.has(botId)`) -> warning `code: 'duplicate'`
+ *   · otherwise add canonical `{ botId: found.id, name: found.name }` to `valid`.
+ */
+export function validateMentionTargets(
+  mentions: readonly unknown[],
+  bots: readonly MentionBot[],
+  activeBotId: string | null | undefined,
+): { valid: BotMentionToken[]; warnings: MentionValidationWarning[] } {
+  const valid: BotMentionToken[] = []
+  const warnings: MentionValidationWarning[] = []
+  const seen = new Set<string>()
+  const botMap = new Map<string, MentionBot>()
+  for (const b of bots) {
+    if (b && typeof b === 'object' && typeof b.id === 'string' && b.id.length > 0) {
+      botMap.set(b.id, b)
+    }
+  }
+  for (const m of mentions) {
+    if (!m || typeof m !== 'object') {
+      warnings.push({ code: 'malformed' })
+      continue
+    }
+    const botId = (m as { botId?: unknown }).botId
+    const name = (m as { name?: unknown }).name
+    if (typeof botId !== 'string' || typeof name !== 'string') {
+      warnings.push({ code: 'malformed' })
+      continue
+    }
+    const bid = botId.trim()
+    const n = name.trim()
+    if (bid.length === 0 || n.length === 0) {
+      warnings.push({ code: 'malformed' })
+      continue
+    }
+    if (activeBotId && bid === activeBotId) {
+      warnings.push({ code: 'self', botId: bid, name: n })
+      continue
+    }
+    if (!botMap.has(bid)) {
+      warnings.push({ code: 'unknown', botId: bid, name: n })
+      continue
+    }
+    if (seen.has(bid)) {
+      warnings.push({ code: 'duplicate', botId: bid, name: n })
+      continue
+    }
+    seen.add(bid)
+    const found = botMap.get(bid)!
+    valid.push({ botId: found.id, name: found.name })
+  }
+  return { valid, warnings }
+}
+
+/**
+ * Format mention goal with visible `@Name` tags.
+ *
+ * Returns `text` unchanged when `mentions.length === 0`.
+ * Otherwise prefixes visible `@${m.name}` tags (only for mentions whose
+ * `@${m.name}` isn't already at the start) cleanly separated by spaces before
+ * `text` (or just the `@Name` tags joined by space if `text.trim() === ''`).
+ * Never alters ordinary email-like `@` text.
+ */
+export function formatMentionGoal(text: string, mentions: readonly BotMentionToken[]): string {
+  if (mentions.length === 0) return text
+  const tags = mentions.map((m) => `@${m.name}`)
+  const prefix = tags.join(' ')
+  const trimmed = text.trim()
+  if (trimmed.length === 0) return prefix
+  // Check if any tag is already at the start of text
+  const startsWithTag = tags.some((tag) => trimmed.startsWith(tag))
+  if (startsWithTag) return text
+  return `${prefix} ${trimmed}`
+}

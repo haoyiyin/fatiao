@@ -95,6 +95,21 @@ export type LoadedSessions = SessionsStore & {
   _draftActive?: string
 }
 
+function sanitizeDraftMentions(raw: unknown): { botId: string; name: string }[] {
+  if (!Array.isArray(raw)) return []
+  const out: { botId: string; name: string }[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const botId = typeof (item as { botId?: unknown }).botId === 'string' ? (item as { botId: string }).botId.trim() : ''
+    const name = typeof (item as { name?: unknown }).name === 'string' ? (item as { name: string }).name.trim() : ''
+    if (!botId || !name || seen.has(botId)) continue
+    seen.add(botId)
+    out.push({ botId, name })
+  }
+  return out
+}
+
 function toPersistedSession(s: Session): PersistedSession {
   // Strip everything large/ephemeral: full chat body, plus transient UI/binding state.
   // Keep stable identity + display heads + artifact index (small).
@@ -121,6 +136,9 @@ function toPersistedSession(s: Session): PersistedSession {
     // draft the user could see on screen. Same collapse/trim shape as
     // draftAttachments: explicit pick, missing → '' (never recorded = empty).
     draftText: s.draftText ?? '',
+    // Lane B1 (#284): persist structured @bot mention tokens alongside draftText.
+    // Sanitized on hydrate (deduped by botId, non-empty botId+name), stored in side table.
+    draftMentions: sanitizeDraftMentions(s.draftMentions),
     artifacts,
     messages: [],
     // PERSISTED: the slides-workspace mirror (root → tab/status/port/url). Unlike
@@ -472,6 +490,8 @@ export function loadSessions(): SessionsStore | null {
               // same way toPersistedSession does — skipping it re-loses the unsent
               // text on the first restart after a migrated store.
               draftText: (s as Session).draftText ?? '',
+              // Lane B1 (#284): persist structured @bot mention tokens in shrink migration too.
+              draftMentions: sanitizeDraftMentions((s as Session).draftMentions),
               artifacts: cappedArts,
               messages: [],
             } as PersistedSession
@@ -521,6 +541,9 @@ export function loadSessions(): SessionsStore | null {
       // out of loadSessions has a string draft and an older dump still loads
       // without throwing; a real persisted draft is left untouched.
       if (s.draftText == null) (s as unknown as { draftText: string }).draftText = ''
+      // Lane B1 (#284): normalize + sanitize draftMentions if missing or invalid.
+      const rawDraftMentions = (s as unknown as { draftMentions: Session['draftMentions'] }).draftMentions
+      ;(s as unknown as { draftMentions: Session['draftMentions'] }).draftMentions = sanitizeDraftMentions(rawDraftMentions)
     }
     // Re-attach the validated table. Deliberately NOT merged into rows here: the
     // persisted `sessions[]` is the row authority, and creating a row from a draft

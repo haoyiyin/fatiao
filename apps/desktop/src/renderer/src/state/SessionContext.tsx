@@ -1605,6 +1605,8 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
                 draftAttachments: action.draftAttachments,
                 // omitted draftText = leave unchanged (attach-only callers)
                 ...(action.draftText !== undefined ? { draftText: action.draftText } : {}),
+                // Lane B1 (#284): omit draftMentions = leave unchanged (mention-only callers)
+                ...(action.draftMentions !== undefined ? { draftMentions: action.draftMentions } : {}),
               }
             : s
         )

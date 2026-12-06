@@ -116,7 +116,8 @@ export const RunSchema = z.object({
   /** Composer run permission: auto (reviewer gate) | skip (bypass the gate). */
   permissionMode: PermissionConfigSchema.default({ approvals: 'auto' }),
   /** #249 — owner bot; omitted = resolve from the session, else `default`. */
-  botId: z.string().min(1).max(64).optional(),  mounts: MountsSchema,
+  botId: z.string().min(1).max(64).optional(),
+  mounts: MountsSchema,
   attachments: z
     .array(
       z.object({
@@ -127,6 +128,11 @@ export const RunSchema = z.object({
     )
     .max(20)
     .default([]),
+  /** #284 Lane A — structured mention targets for single-chat A2A routing. */
+  mentions: z
+    .array(z.object({ botId: z.string().min(1).max(64), name: z.string().max(80).optional() }))
+    .max(8)
+    .optional(),
 })
 
 export type ResolvedRunPath = 'inproc' | 'sandboxed-worker'
@@ -339,7 +345,9 @@ export function registerAgentIpc(
     hiddenUserTurn?: boolean,
     /** #249 — owner bot (already resolved by the caller; fallback resolution below). */
     botId?: string,
-  ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string }> {
+    /** #284 — structured mentions from composer (@bot routing). */
+    mentions?: Array<{ botId: string; name?: string }>,
+  ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string; warnings?: string[] }> {
     // #249 — the run's bot, resolved once here: explicit → session index → id shape
     // → `default`. Everything below (session materialization, beginRun, the cascade)
     // then speaks about one bot, never a guess.
@@ -371,12 +379,14 @@ export function registerAgentIpc(
     // itself (history) — there is no mount state to resolve, and the knowledge
     // pack's `ask` only requires the requested KB to exist.
     const displayGoal = goalStr
+    // #284 Lane A2: prepare container for mention validation warnings.
+    let mentionWarnings: string[] = []
     // #253 — single-chat `@bot` delegation. An ATTENDED (composer) turn that
     // names another bot asks that bot FIRST, in its own context, and hands the
     // reply to this bot's run as context. `displayGoal` was captured above, so
     // the user's own bubble keeps exactly the text they typed; unattended runs
     // (automation, channels, packs) are never re-routed by an '@' in their goal.
-    if (attended === true && goalStr.trim() !== '') {
+    if (attended === true && (goalStr.trim() !== '' || (mentions && mentions.length > 0))) {
       try {
         const { singleChatDelegation } = await import('./bots/a2a')
         const delegation = await singleChatDelegation({
@@ -384,8 +394,10 @@ export function registerAgentIpc(
           callerBotId: runBotId,
           text: goalStr,
           parentSessionId: sessionId,
+          ...(mentions !== undefined ? { mentions } : {}),
         })
-        if (delegation) goalStr = `${goalStr}\n\n${delegation.note}`
+        if (delegation?.note) goalStr = `${goalStr}\n\n${delegation.note}`
+        mentionWarnings = delegation?.warnings?.map((w) => w.message) ?? []
       } catch (error) {
         // A refused/failed delegation must never swallow the user's own turn.
         console.error('[a2a] single-chat delegation failed:', error instanceof Error ? error.message : error)
@@ -839,8 +851,8 @@ export function registerAgentIpc(
             // one join). Only on success: a failed/aborted run has nothing to join,
             // and the queued path ({ok:true, queued:true}) has no run id yet.
             return result.ok
-              ? { ok: true, value: result, runId: handle.runId }
-              : { ok: false, message: result.message, ...(result.fatiaoCode ? { fatiaoCode: result.fatiaoCode } : {}) }
+              ? { ok: true, value: result, runId: handle.runId, ...(mentionWarnings.length ? { warnings: mentionWarnings } : {}) }
+              : { ok: false, message: result.message, ...(result.fatiaoCode ? { fatiaoCode: result.fatiaoCode } : {}), ...(mentionWarnings.length ? { warnings: mentionWarnings } : {}) }
           } finally {
             // Subagent drain is pack-owned: each pack extension cancels +
             // drains its children in its `agent_settled` hook (normal, error
@@ -944,7 +956,7 @@ export function registerAgentIpc(
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
-          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.attachments, item.skillPaths, undefined, item.callerSlug, item.attended, item.hiddenUserTurn, item.botId)
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.attachments, item.skillPaths, undefined, item.callerSlug, item.attended, item.hiddenUserTurn, item.botId, item.mentions)
           // If beginRun failed (session still running), don't pop — retry next drain
           if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
             return
@@ -979,6 +991,8 @@ export function registerAgentIpc(
     hiddenUserTurn?: boolean,
     /** #249 — owner bot; omitted = resolve from the session, else `default`. */
     botId?: string,
+    /** #284 Lane A — structured mention targets for single-chat A2A routing. */
+    mentions?: Array<{ botId: string; name?: string }>,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; runId?: string; queued?: boolean }> {
     // #249 — a bot mid-cascade refuses NEW work before anything is queued or run.
     // `assertBotAcceptingRuns` is the same guard the cascade raises for the whole
@@ -1017,6 +1031,7 @@ export function registerAgentIpc(
           ...(attended ? { attended } : {}),
           ...(hiddenUserTurn === true ? { hiddenUserTurn } : {}),
           botId: runBotId,
+          ...(mentions !== undefined ? { mentions } : {}),
           enqueuedAt: Date.now(),
           resolve,
           reject: (err: Error) => {

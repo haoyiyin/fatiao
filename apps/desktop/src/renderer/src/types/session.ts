@@ -173,6 +173,11 @@ export interface Session {
    *  draftAttachments (single atomic draft — the old fire-and-forget
    *  requestComposerFill event was lost when the composer was not mounted yet). */
   draftText?: string
+  /** Lane B1 (#284): structured @bot mention tokens persisted alongside draftText.
+   *  Sanitized on hydrate (deduped by botId, non-empty botId+name), stored in side table.
+   *  Optional — legacy sessions carry no key.
+   */
+  draftMentions?: { botId: string; name: string }[]
   messages: Message[]
   artifacts: Artifact[]
   pendingArtifactBinds?: { runId?: string; turnId?: string; ids: string[] }[]
@@ -373,7 +378,7 @@ export type SessionAction =
   | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: SessionPermissionMode }
   | { type: 'session/setProjectPath'; sessionId: string; projectPath: string | null }
   | { type: 'session/setMounts'; sessionId: string; mounts: Record<string, unknown> }
-  | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[]; draftText?: string }
+  | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[]; draftText?: string; draftMentions?: { botId: string; name: string }[] }
   /** #192 (L3): opens (or re-selects) a tab in the GLOBAL strip; `sessionId` is the
    *  tab's OWNER, not the session to switch to. Signature unchanged for every call site. */
   | { type: 'ui/selectArtifact'; sessionId: string; artifactId: string }

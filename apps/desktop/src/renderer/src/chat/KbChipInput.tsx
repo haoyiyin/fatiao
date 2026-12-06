@@ -9,6 +9,7 @@ import {
 import type { ClipboardEvent, FormEvent, KeyboardEvent } from 'react'
 
 import type { Attachment, RefSegment } from '../types/session'
+import type { BotMentionToken } from '../bots/mentions'
 import { composerChipsSatisfied, composerKeyIntent, shouldKeepComposerRange } from './composerFocus'
 
 export interface RefChip {
@@ -25,6 +26,9 @@ export interface RefChipInputHandle {
   removeChip: (id: string) => void
   insertAttachment: (attachment: Attachment) => void
   removeAttachment: (id: string) => void
+  insertMention: (mention: BotMentionToken) => void
+  removeMention: (botId: string) => void
+  getMentions: () => BotMentionToken[]
   setText: (text: string) => void
   /** Wipe chips + text. Prefer this after send — setText keeps chips. */
   clear: () => void
@@ -51,6 +55,7 @@ interface RefChipInputProps {
   onComposingChange?: (composing: boolean) => void
   onKbIdsChange?: (ids: string[]) => void
   onAttachmentsChange?: (atts: Attachment[]) => void
+  onMentionsChange?: (mentions: BotMentionToken[]) => void
   onSubmitKey?: () => void
   onEscapeKey?: () => void
   showKbChips?: boolean
@@ -73,7 +78,8 @@ function syncEmptyAttr(root: HTMLElement, composing: boolean): void {
     !composing &&
     readText(root).trim() === '' &&
     getKbIds(root).length === 0 &&
-    getAttachments(root).length === 0
+    getAttachments(root).length === 0 &&
+    getMentions(root).length === 0
   if (empty) delete ph.dataset.filled
   else ph.dataset.filled = '1'
 }
@@ -91,6 +97,27 @@ function getChipKind(el: HTMLElement): string | undefined {
 
 function getChipId(el: HTMLElement): string {
   return el.dataset.refId ?? el.dataset.kbId ?? ''
+}
+
+/** Read mention chips ([data-kind="mention"]) from DOM, deduped by botId. */
+export function getMentions(root: HTMLElement): BotMentionToken[] {
+  const nodes = root.querySelectorAll<HTMLElement>('[data-kind="mention"]')
+  const out: BotMentionToken[] = []
+  const seen = new Set<string>()
+  for (const el of Array.from(nodes)) {
+    const botId = el.dataset.refId ?? ''
+    const name = el.dataset.name ?? ''
+    if (!botId || !name) continue
+    if (seen.has(botId)) continue
+    seen.add(botId)
+    out.push({ botId, name })
+  }
+  return out
+}
+
+/** Get mention botIds from DOM (for quick membership checks). */
+function getMentionIds(root: HTMLElement): string[] {
+  return getMentions(root).map((m) => m.botId)
 }
 
 function getKbIds(root: HTMLElement): string[] {
@@ -251,19 +278,10 @@ function readText(root: HTMLElement): string {
   return out
 }
 
-/**
- * QA-1028 #1 — an emptied editor keeps its block residue behind: Chromium leaves a
- * lone `<br>` (or an empty `<div>`) so `readText()` trims to '' and every text-shaped
- * check said "empty", while the root still held a line Backspace could not remove
- * (the reported "the last character is stuck"). Truly empty the root instead: with
- * zero child nodes Chromium shows the caret and the placeholder behaves.
- * Only called for edits that cleared the box, so an Enter-ed blank first line is not
- * eaten.
- */
 function dropEmptyResidue(root: HTMLElement): void {
   if (root.childNodes.length === 0) return
   if (readText(root).trim() !== '') return
-  if (getKbIds(root).length > 0 || getAttachments(root).length > 0) return
+  if (getKbIds(root).length > 0 || getAttachments(root).length > 0 || getMentions(root).length > 0) return
   while (root.firstChild) root.removeChild(root.firstChild)
 }
 
@@ -277,7 +295,7 @@ function appendText(parent: Node, text: string): void {
 
 export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
   function RefChipInput(
-    { initialText = '', initialSegments, kbIds = [], kbOptions = [], placeholder, onTextChange, onComposingChange, onKbIdsChange, onAttachmentsChange, onSubmitKey, onEscapeKey, showKbChips = true, onPasteFiles },
+    { initialText = '', initialSegments, kbIds = [], kbOptions = [], placeholder, onTextChange, onComposingChange, onKbIdsChange, onAttachmentsChange, onMentionsChange, onSubmitKey, onEscapeKey, showKbChips = true, onPasteFiles },
     ref,
   ) {
     const rootRef = useRef<HTMLDivElement>(null)
@@ -285,6 +303,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const initialTextRef = useRef(initialText)
     const savedRangeRef = useRef<Range | null>(null)
     const knownIdsRef = useRef<string[]>(kbIds)
+    const knownMentionIdsRef = useRef<string[]>([])
     const builtRef = useRef(false)
     const composingRef = useRef(false)
     /** #186-4: a write requested while a composition is open — applied in onCompositionEnd.
@@ -299,6 +318,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const onSubmitKeyRef = useRef(onSubmitKey)
   const onEscapeRef = useRef(onEscapeKey)
     const onPasteFilesRef = useRef(onPasteFiles)
+    const onMentionsChangeRef = useRef(onMentionsChange)
 
     useLayoutEffect(() => {
       const root = rootRef.current
@@ -339,6 +359,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     useEffect(() => {
       onPasteFilesRef.current = onPasteFiles
     }, [onPasteFiles])
+    useEffect(() => {
+      onMentionsChangeRef.current = onMentionsChange
+    }, [onMentionsChange])
 
     const nameOf = useCallback((id: string) => {
       return kbOptionsRef.current.find((k) => k.id === id)?.name ?? id
@@ -355,7 +378,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     }, [])
 
     const makeChip = useCallback(
-      (id: string, name: string, onRemove: (id: string) => void, kind: 'kb' | 'attachment' = 'kb', attachment?: Attachment) => {
+      (id: string, name: string, onRemove: (id: string) => void, kind: 'kb' | 'attachment' | 'mention' = 'kb', attachment?: Attachment) => {
         const span = document.createElement('span')
         span.className = 'ft-composer-ref-chip'
         span.setAttribute('contenteditable', 'false')
@@ -365,6 +388,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         if (kind === 'kb') {
           span.dataset.kbId = id
           span.dataset.name = name
+        } else if (kind === 'mention') {
+          span.className = 'ft-composer-ref-chip ft-composer-mention-chip'
+          span.dataset.name = name
         } else {
           span.dataset.name = name
           if (attachment?.relPath) {
@@ -373,7 +399,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
             if (attachment.artifactId) span.dataset.artifactId = attachment.artifactId
           }
         }
-        span.appendChild(document.createTextNode(name))
+        span.appendChild(document.createTextNode(kind === 'mention' ? `@${name}` : name))
         const x = document.createElement('span')
         x.className = 'ft-composer-ref-chip-x'
         x.setAttribute('contenteditable', 'false')
@@ -435,8 +461,66 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       onAttachmentsChangeRef.current?.(getAttachments(root))
     }, [])
 
+    const removeMention = useCallback((botId: string) => {
+      const root = rootRef.current
+      if (!root) return
+      const el = root.querySelector<HTMLElement>(`[data-kind="mention"][data-ref-id="${CSS.escape(botId)}"]`)
+      if (!el) return
+      const range = document.createRange()
+      range.setStartAfter(el)
+      range.collapse(true)
+      el.remove()
+      const next = el.nextSibling
+      if (next && next.nodeType === Node.TEXT_NODE && next.textContent === ' ') {
+        next.remove()
+      }
+      root.focus({ preventScroll: true })
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+      savedRangeRef.current = range
+      syncEmptyAttr(root, composingRef.current)
+      knownMentionIdsRef.current = getMentionIds(root)
+      onMentionsChangeRef.current?.(getMentions(root))
+    }, [])
+
+    const insertMention = useCallback((mention: BotMentionToken) => {
+      const root = rootRef.current
+      if (!root) return
+      const botId = mention.botId.trim()
+      const name = mention.name.trim()
+      if (!botId || !name) return
+      if (getMentionIds(root).includes(botId)) return
+
+      const span = makeChip(botId, name, removeMention, 'mention')
+      const space = document.createTextNode(' ')
+
+      const sel = window.getSelection()
+      let range = savedRangeRef.current
+      if (!range || !root.contains(range.commonAncestorContainer)) {
+        range = document.createRange()
+        range.selectNodeContents(root)
+        range.collapse(false)
+      }
+      range.deleteContents()
+      const frag = document.createDocumentFragment()
+      frag.appendChild(span)
+      frag.appendChild(space)
+      range.insertNode(frag)
+
+      const after = document.createRange()
+      after.setStartAfter(space)
+      after.collapse(true)
+      sel?.removeAllRanges()
+      sel?.addRange(after)
+      savedRangeRef.current = after
+      syncEmptyAttr(root, composingRef.current)
+      knownMentionIdsRef.current = getMentionIds(root)
+      onMentionsChangeRef.current?.(getMentions(root))
+    }, [makeChip, removeMention])
+
     const rebuildDom = useCallback(
-      (root: HTMLElement, ids: string[], text: string, attachments: Attachment[] = []) => {
+      (root: HTMLElement, ids: string[], text: string, attachments: Attachment[] = [], mentions: BotMentionToken[] = []) => {
         root.textContent = ''
         for (const id of ids) {
           root.appendChild(makeChip(id, nameOf(id), removeChip, 'kb'))
@@ -446,11 +530,15 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
           root.appendChild(makeChip(a.id, a.name, removeAttachment, 'attachment', a))
           root.appendChild(document.createTextNode(' '))
         }
+        for (const m of mentions) {
+          root.appendChild(makeChip(m.botId, m.name, removeMention, 'mention'))
+          root.appendChild(document.createTextNode(' '))
+        }
         appendText(root, text)
         placeCaretEnd(root)
         syncEmptyAttr(root, composingRef.current)
       },
-      [nameOf, makeChip, removeChip, removeAttachment, placeCaretEnd],
+      [nameOf, makeChip, removeChip, removeAttachment, removeMention, placeCaretEnd],
     )
 
     // Interleave chips at their original positions (edit mode).
@@ -572,9 +660,15 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         // chip insert/remove, etc.), not only when the chip id set changed.
         syncEmptyAttr(root, false)
         const domIds = getKbIds(root)
-        if (arraysEqual(domIds, knownIdsRef.current)) return
-        knownIdsRef.current = domIds
-        onKbIdsChangeRef.current?.(domIds)
+        if (!arraysEqual(domIds, knownIdsRef.current)) {
+          knownIdsRef.current = domIds
+          onKbIdsChangeRef.current?.(domIds)
+        }
+        const domMentionIds = getMentionIds(root)
+        if (!arraysEqual(domMentionIds, knownMentionIdsRef.current)) {
+          knownMentionIdsRef.current = domMentionIds
+          onMentionsChangeRef.current?.(getMentions(root))
+        }
       })
       observer.observe(root, { childList: true, subtree: true, characterData: true })
       return () => observer.disconnect()
@@ -688,7 +782,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
           pendingWriteRef.current = { text }
           return
         }
-        rebuildDom(root, getKbIds(root), text, getAttachments(root))
+        rebuildDom(root, getKbIds(root), text, getAttachments(root), getMentions(root))
         knownIdsRef.current = getKbIds(root)
         onTextChangeRef.current?.(text)
       },
@@ -704,11 +798,13 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         pendingWriteRef.current = { clear: true }
         return
       }
-      rebuildDom(root, [], '', [])
+      rebuildDom(root, [], '', [], [])
       knownIdsRef.current = []
+      knownMentionIdsRef.current = []
       onTextChangeRef.current?.('')
       onKbIdsChangeRef.current?.([])
       onAttachmentsChangeRef.current?.([])
+      onMentionsChangeRef.current?.([])
     }, [rebuildDom])
 
     /** Apply a write that was requested while a composition was open. Returns true
@@ -720,15 +816,18 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       const root = rootRef.current
       if (!root) return false
       if ('clear' in pending) {
-        rebuildDom(root, [], '', [])
+        rebuildDom(root, [], '', [], [])
         knownIdsRef.current = []
+        knownMentionIdsRef.current = []
         onTextChangeRef.current?.('')
         onKbIdsChangeRef.current?.([])
         onAttachmentsChangeRef.current?.([])
+        onMentionsChangeRef.current?.([])
         return true
       }
-      rebuildDom(root, getKbIds(root), pending.text, getAttachments(root))
+      rebuildDom(root, getKbIds(root), pending.text, getAttachments(root), getMentions(root))
       knownIdsRef.current = getKbIds(root)
+      knownMentionIdsRef.current = getMentionIds(root)
       onTextChangeRef.current?.(pending.text)
       return true
     }, [rebuildDom])
@@ -778,6 +877,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         removeChip,
         insertAttachment,
         removeAttachment,
+        insertMention,
+        removeMention,
+        getMentions: () => getMentions(rootRef.current as HTMLElement),
         setText,
         clear,
         getText: () => readText(rootRef.current as HTMLElement),
@@ -812,6 +914,8 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
               const id = getChipId(el)
               if (kind === 'attachment') {
                 out.push({ t: 'ref', id, kind: 'attachment' })
+              } else if (kind === 'mention') {
+                out.push({ t: 'ref', id, kind: 'mention' })
               } else {
                 out.push({ t: 'ref', id, kind: 'kb' })
               }
@@ -828,7 +932,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
           return out
         },
       }),
-      [focusRoot, insertChip, removeChip, insertAttachment, removeAttachment, setText, clear],
+      [focusRoot, insertChip, removeChip, insertAttachment, removeAttachment, insertMention, removeMention, setText, clear],
     )
 
     const handleInput = useCallback((e: FormEvent<HTMLDivElement>) => {

@@ -61,6 +61,8 @@ export interface QueuedGoal {
   botId?: string
   /** Composer-started run; drives the approval terminal (ask-pending vs ask-unanswered). */
   attended?: boolean
+  /** #284 Lane A — structured mention targets for single-chat A2A routing. */
+  mentions?: Array<{ botId: string; name?: string }>
   enqueuedAt: number
   resolve: (value: { ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }) => void
   reject: (err: Error) => void

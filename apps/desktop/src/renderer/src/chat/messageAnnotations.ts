@@ -77,3 +77,30 @@ export function knowledgeAnnotationIds(items: readonly AnnotationMentionItem[]):
   }
   return out
 }
+
+// ── Mention annotation producer (issue #284 Lane A) ───────────────────────────
+
+/**
+ * Bot mention selection → a canonical mention annotation.
+ *
+ * Returns null when nothing usable is selected; item caps/dedupe come from
+ * normalizeMessageAnnotation.
+ */
+export function mentionAnnotationFrom(
+  mentions?: readonly { botId?: unknown; name?: unknown }[] | null,
+): MessageAnnotation | null {
+  if (!Array.isArray(mentions) || mentions.length === 0) return null
+  const items = mentions
+    .filter(
+      (m): m is { botId: string; name: string } =>
+        !!m &&
+        typeof m === 'object' &&
+        typeof (m as { botId?: unknown }).botId === 'string' &&
+        typeof (m as { name?: unknown }).name === 'string' &&
+        (m as { botId: string }).botId.length > 0 &&
+        (m as { name: string }).name.length > 0,
+    )
+    .map((m) => ({ id: m.botId, label: m.name, prefix: '@' }))
+  if (items.length === 0) return null
+  return normalizeMessageAnnotation({ kind: 'mention', items }, 'mention')
+}

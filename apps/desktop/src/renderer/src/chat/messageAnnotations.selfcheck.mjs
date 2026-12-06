@@ -133,7 +133,7 @@ ok(bridge.includes('onMessageAnnotation'), 'useAgentBridge subscribes to the ann
 ok(bridge.includes('mergeMessageAnnotation('), 'useAgentBridge merges annotations onto the target message')
 ok(bridge.includes('pickAnnotationTarget('), 'useAgentBridge resolves targets through the shared helper')
 ok(bridge.includes('kbAnnotationFrom(knowledgeBases)'), 'send path produces a knowledge annotation')
-ok(/annotations: \[sendKbAnnotation\]/.test(bridge), 'optimistic/stashed row carries the annotation')
+ok(/annotations: sendAnnotations/.test(bridge), 'optimistic/stashed row carries the annotation')
 ok(bridge.includes('messageAnnotationAck'), 'renderer acks applied/dropped outcomes')
 ok(bridge.includes("message-not-loaded"), 'explicit messageId miss is dropped, not silently retargeted')
 ok(/pendingSendMetaRef\.current\.get\(metaKey\) \?\? \[\]/.test(bridge), 'send-meta stash is FIFO per (session,text)')

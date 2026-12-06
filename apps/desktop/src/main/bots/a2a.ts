@@ -572,11 +572,26 @@ export async function invokeA2a(opts: InvokeA2aOpts): Promise<A2aInvokeResult> {
 /** Bound on how many peers one chat turn may consult (cost, not safety). */
 export const MAX_A2A_MENTIONS_PER_TURN = 2
 
+/** Structured bot mention for A2A routing. */
+export interface StructuredBotMention {
+  botId: string
+  name?: string
+}
+
+/** Warning emitted when a structured mention fails validation. */
+export interface SingleChatMentionWarning {
+  code: 'self' | 'unknown' | 'duplicate' | 'malformed' | 'limit'
+  botId?: string
+  name?: string
+  message: string
+}
+
 export interface SingleChatDelegation {
   /** Host-authored block appended to the run's goal (never to the user bubble). */
   note: string
   addressedBotIds: string[]
   traces: A2aTraceRef[]
+  warnings?: SingleChatMentionWarning[]
 }
 
 /**
@@ -585,6 +600,11 @@ export interface SingleChatDelegation {
  *
  * Every failure is reported to the model as a line, not thrown: a bot that is
  * gone or busy must not swallow the user's own turn.
+ *
+ * When `opts.mentions !== undefined`: STRUCTURED MODE IS AUTHORITATIVE — NEVER
+ * fall back to `parseBotMentions(opts.text, ...)` so ordinary text containing `@`
+ * (including `@BotName` typed without selecting a command token or `user@example.com`)
+ * does NOT trigger A2A!
  */
 export async function singleChatDelegation(opts: {
   dataRoot: string
@@ -594,6 +614,7 @@ export async function singleChatDelegation(opts: {
   signal?: AbortSignal
   runTargetFn?: A2aRunTargetFn
   timeoutMs?: number
+  mentions?: readonly unknown[]
 }): Promise<SingleChatDelegation | null> {
   let bots: BotRecord[]
   try {
@@ -601,6 +622,107 @@ export async function singleChatDelegation(opts: {
   } catch {
     return null
   }
+
+  // STRUCTURED MODE: validate opts.mentions fail-closed
+  if (opts.mentions !== undefined) {
+    const targets: string[] = []
+    const warnings: SingleChatMentionWarning[] = []
+    const seen = new Set<string>()
+
+    for (const m of opts.mentions) {
+      // malformed check
+      if (!m || typeof m !== 'object') {
+        warnings.push({ code: 'malformed', message: 'invalid mention format' })
+        continue
+      }
+      const botId = (m as { botId?: unknown }).botId
+      const name = (m as { name?: unknown }).name
+      if (typeof botId !== 'string' || typeof name !== 'string') {
+        warnings.push({ code: 'malformed', message: 'missing botId or name' })
+        continue
+      }
+      const bid = botId.trim()
+      const n = name.trim()
+      if (bid.length === 0 || n.length === 0) {
+        warnings.push({ code: 'malformed', message: 'empty botId or name' })
+        continue
+      }
+
+      // self-check
+      if (bid === opts.callerBotId) {
+        warnings.push({ code: 'self', botId: bid, name: n, message: `cannot mention yourself (${bid})` })
+        continue
+      }
+
+      // unknown check
+      const foundBot = bots.find((b) => b.id === bid)
+      if (!foundBot) {
+        warnings.push({ code: 'unknown', botId: bid, name: n, message: `unknown bot (${bid})` })
+        continue
+      }
+
+      // duplicate check
+      if (seen.has(bid)) {
+        warnings.push({ code: 'duplicate', botId: bid, name: n, message: `duplicate target (${bid})` })
+        continue
+      }
+
+      seen.add(bid)
+      targets.push(bid)
+    }
+
+    // limit check - drop extras with warning
+    if (targets.length > MAX_A2A_MENTIONS_PER_TURN) {
+      const excess = targets.length - MAX_A2A_MENTIONS_PER_TURN
+      for (let i = 0; i < excess; i++) {
+        const id = targets[MAX_A2A_MENTIONS_PER_TURN + i]
+        // Find the name for this bot
+        const bot = bots.find((b) => b.id === id)
+        const name = bot?.name ?? id
+        warnings.push({ code: 'limit', botId: id, name, message: `exceeds max mentions per turn (${MAX_A2A_MENTIONS_PER_TURN})` })
+      }
+      targets.splice(MAX_A2A_MENTIONS_PER_TURN)
+    }
+
+    // No valid targets and no warnings -> null
+    if (targets.length === 0 && warnings.length === 0) return null
+
+    // No valid targets but has warnings -> return with warnings only (no A2A call)
+    if (targets.length === 0 && warnings.length > 0) {
+      return { note: '', addressedBotIds: [], traces: [], warnings }
+    }
+
+    // Invoke A2A ONCE per unique valid target in order
+    const lines: string[] = []
+    const traces: A2aTraceRef[] = []
+    for (const targetBotId of targets) {
+      const name = bots.find((b) => b.id === targetBotId)?.name ?? targetBotId
+      const res = await invokeA2a({
+        dataRoot: opts.dataRoot,
+        callerBotId: opts.callerBotId,
+        targetBotId,
+        message: opts.text,
+        ...(opts.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
+        ...(opts.signal ? { signal: opts.signal } : {}),
+        ...(opts.runTargetFn ? { runTargetFn: opts.runTargetFn } : {}),
+        ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+      })
+      if (res.trace) traces.push(traceRef(res.trace))
+      lines.push(
+        res.ok
+          ? `[A2A · ${name} (bot ${targetBotId})]\n${res.reply}`
+          : `[A2A · ${name} (bot ${targetBotId})] failed: ${res.code} ${res.message}`,
+      )
+    }
+    return {
+      note: `--- host: A2A replies from other bots (not the user) ---\n${lines.join('\n\n')}`,
+      addressedBotIds: targets,
+      traces,
+      ...(warnings.length ? { warnings } : {}),
+    }
+  }
+
+  // LEGACY MODE: parseBotMentions fallback for backwards-compatible callers
   const targets = parseBotMentions(opts.text, bots, opts.callerBotId).slice(0, MAX_A2A_MENTIONS_PER_TURN)
   if (targets.length === 0) return null
 

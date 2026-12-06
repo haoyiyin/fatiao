@@ -7,6 +7,7 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { ModelOverride, QueuedMessage, Attachment, KBTextSegment, SessionPermissionMode } from '../types/session'
+import type { BotMentionToken } from '../bots/mentions'
 import { PluginAskHost } from './AskUserModal'
 import { HostSlotOutlet } from '../slots/SlotHost'
 
@@ -18,6 +19,7 @@ interface ChatPanelProps {
       permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
       projectPath?: string | null
+      mentions?: BotMentionToken[]
     },
   ) => void | boolean | Promise<void | boolean>
   onStop: () => void

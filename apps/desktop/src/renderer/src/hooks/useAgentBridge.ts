@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { mergeMessageAnnotation, pickAnnotationTarget, sanitizeAnnotationList, type MessageAnnotation } from '@fatiao/shared'
-import { kbAnnotationFrom } from '../chat/messageAnnotations'
+import { kbAnnotationFrom, mentionAnnotationFrom } from '../chat/messageAnnotations'
+import type { BotMentionToken } from '../bots/mentions'
 import {
   addOptimistic,
   createOptimisticQueue,
@@ -2574,6 +2575,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       permissionMode?: import('../types/session').SessionPermissionMode
       mounts?: Record<string, unknown>
       projectPath?: string | null
+      mentions?: BotMentionToken[]
     },
     attachments?: Attachment[],
     knowledgeBases?: { id: string; name: string }[],
@@ -2598,18 +2600,21 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       if (dropOptimistic(optimisticQueueRef.current, sid, optimisticEntry.id)) bumpQueue()
       optimisticEntry = undefined
     }
-    // Host composer KB selection → a canonical knowledge annotation (the first
-    // producer of the generic message-annotation channel).
+    // Host composer KB + @bot mention selections → canonical message annotations.
     const sendKbAnnotation = kbAnnotationFrom(knowledgeBases)
+    const sendMentionAnnotation = mentionAnnotationFrom(opts?.mentions)
+    const sendAnnotations = [sendKbAnnotation, sendMentionAnnotation].filter(
+      (a): a is MessageAnnotation => a !== null,
+    )
     // Stash the send-time payload before the busy split: a queued send's bubble
     // comes from the user_message event (text only) and needs this merge.
-    if (knowledgeBases?.length || kbSegments?.length || sendKbAnnotation) {
+    if (knowledgeBases?.length || kbSegments?.length || sendAnnotations.length > 0) {
       const metaKey = `${sid}\u0000${text}`
       const queue = pendingSendMetaRef.current.get(metaKey) ?? []
       queue.push({
         ...(knowledgeBases?.length ? { knowledgeBases } : {}),
         ...(kbSegments?.length ? { kbSegments } : {}),
-        ...(sendKbAnnotation ? { annotations: [sendKbAnnotation] } : {}),
+        ...(sendAnnotations.length > 0 ? { annotations: sendAnnotations } : {}),
       })
       pendingSendMetaRef.current.set(metaKey, queue)
       if (pendingSendMetaRef.current.size > 50) {
@@ -2629,7 +2634,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           ...(attachments?.length ? { attachments } : {}),
           ...(knowledgeBases?.length ? { knowledgeBases } : {}),
           ...(kbSegments?.length ? { kbSegments } : {}),
-          ...(sendKbAnnotation ? { annotations: [sendKbAnnotation] } : {}),
+          ...(sendAnnotations.length > 0 ? { annotations: sendAnnotations } : {}),
         },
       })
     } else {
@@ -2798,6 +2803,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         modelOverride: mo,
         permissionMode,
         ...(mounts && Object.keys(mounts).length ? { mounts } : {}),
+        ...(opts?.mentions?.length ? { mentions: opts.mentions } : {}),
         attachments: attachments?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
       }) as Promise<{
         ok?: boolean
@@ -3180,12 +3186,14 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         kbSegments?: KBTextSegment[]
         mounts?: Record<string, unknown>
         projectPath?: string | null
+        mentions?: BotMentionToken[]
       },
       attachments?: Attachment[],
     ): Promise<boolean> => {
       const trimmed = text.trim()
       const atts = attachments ?? opts?.attachments
-      if (!trimmed && !atts?.length) return false
+      const sendMentions = opts?.mentions
+      if (!trimmed && !atts?.length && !sendMentions?.length) return false
       if (sendLockRef.current) return false
       sendLockRef.current = true
 
@@ -3240,7 +3248,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode: opts.permissionMode })
       }
 
-      const rowTitle = sessionRowTitle(trimmed || (atts?.length ? sessionStampTitle() : ''))
+      const mentionFallback = sendMentions?.length ? sendMentions.map((m) => `@${m.name}`).join(' ') : ''
+      const rowTitle = sessionRowTitle(trimmed || mentionFallback || (atts?.length ? sessionStampTitle() : ''))
       if (justCreated) {
         dispatch({ type: 'session/rename', sessionId: sid, title: rowTitle })
       } else {

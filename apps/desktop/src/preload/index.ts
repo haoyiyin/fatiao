@@ -99,7 +99,7 @@ const api = {
     ipcRenderer.invoke('tools:invoke', { name, args: args ?? {} }),
 
   // ── Agent ──
-  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: { approvals: 'auto' | 'skip' }; editLastUser?: boolean; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<unknown> =>
+  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: { approvals: 'auto' | 'skip' }; editLastUser?: boolean; attachments?: { name: string; relPath: string; size?: number }[]; mentions?: { botId: string; name?: string }[] }): Promise<unknown> =>
     ipcRenderer.invoke('agent:run', params),
   agentSteer: (params: { sessionId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<{ ok: boolean; reason?: string }> =>
     ipcRenderer.invoke('agent:steer', params) as Promise<{ ok: boolean; reason?: string }>,
