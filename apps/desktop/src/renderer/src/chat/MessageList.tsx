@@ -11,7 +11,12 @@ import MessageBubble from './MessageBubble'
 import { isRetryableErrorRow, retryTargetText } from './errorRetry'
 // #203：时间间隔分隔条（纯函数，固定 now 在 selfcheck 里跑）。
 import { shouldShowGapBetween, gapDividerParts, gapDividerAbsolute } from './gapTimestamps'
-import { isNearBottom } from './stickToBottom'
+import {
+  nextStickStateOnScroll,
+  shouldDetachOnTouchMove,
+  shouldDetachOnWheel,
+  REATTACH_BOTTOM_PX
+} from './stickToBottom'
 import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
 import type { Session, KBTextSegment } from '../types/session'
@@ -102,6 +107,10 @@ export default function MessageList({
   const listRef = useRef<HTMLDivElement>(null)
   // Follow-the-bottom flag: updated on every scroll, read by the bottom-pin effect.
   const stickRef = useRef(true)
+  const prevScrollTopRef = useRef(0)
+  const programmaticRef = useRef(false)
+  const rAFScrollRef = useRef<number | null>(null)
+  const [detached, setDetached] = useState(false)
 
   // issue #233 §3 — reveal a search-hit message. The request lives in a module
   // store so it survives the async transcript rehydrate after `session/select`.
@@ -371,10 +380,67 @@ export default function MessageList({
   useEffect(() => {
     const el = listRef.current
     if (!el) return
+
+    const onWheel = (e: WheelEvent): void => {
+      if (shouldDetachOnWheel(e.deltaY)) {
+        stickRef.current = false
+        setDetached(true)
+        if (rAFScrollRef.current) {
+          cancelAnimationFrame(rAFScrollRef.current)
+          rAFScrollRef.current = null
+        }
+      }
+    }
+
+    let touchStartY = 0
+    const onTouchStart = (e: TouchEvent): void => {
+      if (!e.touches.length) return
+      touchStartY = e.touches[0].clientY
+    }
+    const onTouchMove = (e: TouchEvent): void => {
+      if (!e.touches.length) return
+      const currentY = e.touches[0].clientY
+      if (shouldDetachOnTouchMove(touchStartY, currentY)) {
+        stickRef.current = false
+        setDetached(true)
+        if (rAFScrollRef.current) {
+          cancelAnimationFrame(rAFScrollRef.current)
+          rAFScrollRef.current = null
+        }
+      }
+    }
+
+    const onPointerDown = (e: PointerEvent): void => {
+      // Clicking scrollbar track → detach immediately
+      if (e.offsetX > el.clientWidth || e.offsetX < 0) {
+        stickRef.current = false
+        setDetached(true)
+        if (rAFScrollRef.current) {
+          cancelAnimationFrame(rAFScrollRef.current)
+          rAFScrollRef.current = null
+        }
+      }
+    }
+
+    el.addEventListener('wheel', onWheel, { passive: true })
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchmove', onTouchMove, { passive: true })
+    el.addEventListener('pointerdown', onPointerDown, { passive: true })
+
     const onScroll = async (): Promise<void> => {
+      const { scrollTop, scrollHeight, clientHeight } = el
+      const result = nextStickStateOnScroll({
+        currentStick: stickRef.current,
+        prevScrollTop: prevScrollTopRef.current,
+        metrics: el,
+        programmatic: programmaticRef.current
+      })
+      stickRef.current = result.stick
+      setDetached(result.detached)
+      prevScrollTopRef.current = scrollTop
+
       // Stick tracking runs in BOTH preview and live mode; only the load-older
       // branch below stays preview-gated (unchanged behaviour).
-      stickRef.current = isNearBottom(el)
       if (isPreview) return
       if (el.scrollTop > 40) return
       if (loadingOlderRef.current) return
@@ -400,7 +466,17 @@ export default function MessageList({
       }
     }
     el.addEventListener('scroll', onScroll, { passive: true })
-    return () => el.removeEventListener('scroll', onScroll)
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchmove', onTouchMove)
+      el.removeEventListener('pointerdown', onPointerDown)
+      if (rAFScrollRef.current) {
+        cancelAnimationFrame(rAFScrollRef.current)
+        rAFScrollRef.current = null
+      }
+    }
   }, [active?.id, isPreview, active?.messages.length])
   // reset hint on session switch
   useEffect(() => { atTopHintRef.current = false; setAtTopReached(false) }, [active?.id])
@@ -414,12 +490,29 @@ export default function MessageList({
     const el = listRef.current
     if (!el) return
     let cancelled = false
+
     const pin = (): void => {
       if (cancelled || !listRef.current) return
       // Follow only when the user is at the bottom, or they just sent a message.
       // Assistant/tool growth and older-page prepends must not yank the view back.
       if (!stickRef.current && !newestVisibleIsUser) return
-      listRef.current.scrollTop = listRef.current.scrollHeight
+
+      // Set stick state BEFORE scheduling rAF scroll for newestVisibleIsUser case
+      if (newestVisibleIsUser) {
+        stickRef.current = true
+        setDetached(false)
+      }
+
+      // Coalesce via requestAnimationFrame
+      if (rAFScrollRef.current) cancelAnimationFrame(rAFScrollRef.current)
+      rAFScrollRef.current = window.requestAnimationFrame(() => {
+        if (!stickRef.current || !listRef.current) return
+        programmaticRef.current = true
+        el.scrollTop = el.scrollHeight
+        prevScrollTopRef.current = el.scrollTop
+        queueMicrotask(() => { programmaticRef.current = false })
+        rAFScrollRef.current = null
+      })
     }
     pin()
     const id = window.requestAnimationFrame(pin)
@@ -586,6 +679,28 @@ export default function MessageList({
           sessionId={active?.id}
         />
       ))}
+
+      {/* Jump-to-bottom pill when detached from bottom (not in preview mode) */}
+      {!isPreview && detached && (
+        <button
+          className="ft-chat-jump-bottom"
+          type="button"
+          onClick={() => {
+            stickRef.current = true
+            setDetached(false)
+            programmaticRef.current = true
+            if (listRef.current) {
+              listRef.current.scrollTop = listRef.current.scrollHeight
+              prevScrollTopRef.current = listRef.current.scrollTop
+            }
+            queueMicrotask(() => { programmaticRef.current = false })
+          }}
+          aria-label={t(locale, 'chat.jumpToBottom')}
+          title={t(locale, 'chat.jumpToBottom')}
+        >
+          {t(locale, 'chat.jumpToBottom')}
+        </button>
+      )}
 
     </div>
   )

@@ -107,6 +107,10 @@ export interface Message {
   traceLabel?: string
   /** Trace body text (Slice 4): the details shown when the row is expanded. */
   traceText?: string
+  /** When thinking started (timestamp in ms). Optional — only set during streaming turns. */
+  thinkingStartedAt?: number
+  /** Total thinking duration in milliseconds when turn completed. Optional — persisted via ui-events for history replay. */
+  thinkingDurationMs?: number
   /** Trace body was clipped to a producer-side length cap (Slice 4). */
   traceTruncated?: boolean
   /** Trace prompt subtype (Slice 4): which prompt variant this row records. */

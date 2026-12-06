@@ -21,11 +21,13 @@ import { annotationItems, knowledgeAnnotationIds, type AnnotationMentionItem } f
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
+import { nextStickStateOnScroll, shouldDetachOnTouchMove, shouldDetachOnWheel, REATTACH_BOTTOM_PX } from './stickToBottom'
 import { UPLOAD_TOAST_DURATION_S } from './toast'
 import { Markdown } from './Markdown'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet } from '../slots/SlotHost'
 import { ToolCallRow } from './StreamRows'
+import { formatThinkingDurationSeconds, isThinkingActiveReader, setThinkingActiveReader, clearThinkingActiveReader } from './thinkingDisplay'
 
 /** Render user body with ref chips interleaved at their sent positions. */
 function UserRefSegments({
@@ -141,22 +143,32 @@ function AnnotationMentionRow({ items }: { items: AnnotationMentionItem[] }): Re
 }
 
 
-/** Compact thinking pane: real-time text + stick bottom + edge fade. */
+/** Compact thinking pane: real-time text + stick bottom + edge fade + jump-to-latest button when detached. */
 function ThinkingScroll({
   text,
   animate,
-  collapsed
+  collapsed,
+  streaming = false,
+  locale = 'zh',
+  onUserDetachedChange
 }: {
   text: string
   animate: boolean
   collapsed?: boolean
+  streaming?: boolean
+  locale?: string
+  onUserDetachedChange?: (detached: boolean) => void
 }): ReactNode {
   void animate
   const ref = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
+  const prevScrollTopRef = useRef(0)
+  const programmaticRef = useRef(false)
   const fadeRafRef = useRef(0)
+  const rAFScrollRef = useRef<number | null>(null)
   const [fadeTop, setFadeTop] = useState(false)
   const [fadeBottom, setFadeBottom] = useState(false)
+  const [detached, setDetached] = useState(false)
 
   const applyFade = (): void => {
     const el = ref.current
@@ -179,12 +191,68 @@ function ThinkingScroll({
   useEffect(() => {
     const el = ref.current
     if (!el) return
+
     const onScroll = (): void => {
       const { scrollTop, scrollHeight, clientHeight } = el
-      stickRef.current = scrollTop + clientHeight >= scrollHeight - 24
+      const result = nextStickStateOnScroll({
+        currentStick: stickRef.current,
+        prevScrollTop: prevScrollTopRef.current,
+        metrics: el,
+        programmatic: programmaticRef.current
+      })
+      stickRef.current = result.stick
+      setDetached(result.detached)
+      prevScrollTopRef.current = scrollTop
       scheduleFade()
+      onUserDetachedChange?.(result.detached)
     }
+
+    const onWheel = (e: WheelEvent): void => {
+      if (shouldDetachOnWheel(e.deltaY)) {
+        stickRef.current = false
+        setDetached(true)
+        if (rAFScrollRef.current) {
+          cancelAnimationFrame(rAFScrollRef.current)
+          rAFScrollRef.current = null
+        }
+      }
+    }
+
+    let touchStartY = 0
+    const onTouchStart = (e: TouchEvent): void => {
+      if (!e.touches.length) return
+      touchStartY = e.touches[0].clientY
+    }
+    const onTouchMove = (e: TouchEvent): void => {
+      if (!e.touches.length) return
+      const currentY = e.touches[0].clientY
+      if (shouldDetachOnTouchMove(touchStartY, currentY)) {
+        stickRef.current = false
+        setDetached(true)
+        if (rAFScrollRef.current) {
+          cancelAnimationFrame(rAFScrollRef.current)
+          rAFScrollRef.current = null
+        }
+      }
+    }
+
+    const onPointerDown = (e: PointerEvent): void => {
+      // Clicking scrollbar track → detach immediately
+      if (e.offsetX > el.clientWidth || e.offsetX < 0) {
+        stickRef.current = false
+        setDetached(true)
+        if (rAFScrollRef.current) {
+          cancelAnimationFrame(rAFScrollRef.current)
+          rAFScrollRef.current = null
+        }
+      }
+    }
+
     el.addEventListener('scroll', onScroll, { passive: true })
+    el.addEventListener('wheel', onWheel, { passive: true })
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchmove', onTouchMove, { passive: true })
+    el.addEventListener('pointerdown', onPointerDown, { passive: true })
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleFade) : null
     ro?.observe(el)
     const body = el.firstElementChild
@@ -192,18 +260,49 @@ function ThinkingScroll({
     applyFade()
     return () => {
       el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchmove', onTouchMove)
+      el.removeEventListener('pointerdown', onPointerDown)
       ro?.disconnect()
       if (fadeRafRef.current) window.cancelAnimationFrame(fadeRafRef.current)
+      if (rAFScrollRef.current) {
+        cancelAnimationFrame(rAFScrollRef.current)
+        rAFScrollRef.current = null
+      }
     }
   }, [])
 
   useEffect(() => {
-    if (collapsed) return
+    if (collapsed || !streaming) return
     const el = ref.current
     if (!el) return
-    if (stickRef.current) el.scrollTop = el.scrollHeight
-    scheduleFade()
-  }, [text, collapsed])
+
+    // Only schedule programmatic scroll if stick is true
+    if (!stickRef.current) return
+
+    // Coalesce via requestAnimationFrame
+    if (rAFScrollRef.current) cancelAnimationFrame(rAFScrollRef.current)
+    rAFScrollRef.current = window.requestAnimationFrame(() => {
+      if (!stickRef.current || !ref.current) return
+      programmaticRef.current = true
+      el.scrollTop = el.scrollHeight
+      prevScrollTopRef.current = el.scrollTop
+      // Release programmatic flag on next microtask so browser's async scroll event is recognized
+      queueMicrotask(() => { programmaticRef.current = false })
+      rAFScrollRef.current = null
+      scheduleFade()
+    })
+  }, [text, collapsed, streaming])
+
+  if (!streaming) {
+    if (collapsed) return null
+    return (
+      <div className="ft-assistant-thinking-full ft-assistant-thinking-expanded">
+        <div className="ft-assistant-thinking-body">{text}</div>
+      </div>
+    )
+  }
 
   const cls =
     'ft-assistant-thinking-scroll' +
@@ -211,8 +310,32 @@ function ThinkingScroll({
     (fadeBottom ? ' ft-think-fade-bottom' : '')
 
   return (
-    <div ref={ref} className={cls} style={collapsed ? { display: 'none' } : undefined}>
-      <div className="ft-assistant-thinking-body">{text}</div>
+    <div className="ft-assistant-thinking-scroll-wrap">
+      <div ref={ref} className={cls} style={collapsed ? { display: 'none' } : undefined}>
+        <div className="ft-assistant-thinking-body">{text}</div>
+      </div>
+      {/* Jump-to-latest button when detached from bottom */}
+      {streaming && detached && !collapsed && (
+        <button
+          className="ft-thinking-jump-latest"
+          type="button"
+          onClick={() => {
+            const el = ref.current
+            if (el) {
+              stickRef.current = true
+              setDetached(false)
+              programmaticRef.current = true
+              el.scrollTop = el.scrollHeight
+              prevScrollTopRef.current = el.scrollTop
+              queueMicrotask(() => { programmaticRef.current = false })
+            }
+          }}
+          aria-label={t(locale, 'chat.jumpToLatest')}
+          title={t(locale, 'chat.jumpToLatest')}
+        >
+          {t(locale, 'chat.jumpToLatest')}
+        </button>
+      )}
     </div>
   )
 }
@@ -477,15 +600,36 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
   // New live message with thinkingCollapsed undefined stays open.
   const thinkingCollapsed = message.thinkingCollapsed === true
 
+  // Live ticking for elapsed time while streaming
+  const thinkingStreaming = liveStream && !hasContent
+  const [liveElapsedMs, setLiveElapsedMs] = useState(0)
+  useEffect(() => {
+    if (!thinkingStreaming || !hasThinking) {
+      setLiveElapsedMs(0)
+      return
+    }
+    const startTs = message.thinkingStartedAt ?? message.createdAt
+    const id = setInterval(() => {
+      setLiveElapsedMs(Date.now() - startTs)
+    }, 1000)
+    return () => clearInterval(id)
+  }, [thinkingStreaming, hasThinking, message.thinkingStartedAt, message.createdAt])
+
+  const targetSessionId = sessionId ?? store.activeSessionId
   const toggleThinking = (): void => {
-    if (!store.activeSessionId) return
+    if (!targetSessionId) return
     dispatch({
       type: 'message/update',
-      sessionId: store.activeSessionId,
+      sessionId: targetSessionId,
       messageId: message.id,
       thinkingCollapsed: !thinkingCollapsed
     })
   }
+
+  // Cleanup active reader only on unmount (useAgentBridge clears it after turn finalization)
+  useEffect(() => () => {
+    clearThinkingActiveReader(message.id)
+  }, [message.id])
 
   if (isUser || isAssistant) {
     const name = isUser
@@ -542,9 +686,20 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             <span className="ft-assistant-thinking-chevron">
               {thinkingCollapsed ? '▸' : '▾'}
             </span>
-            <span>{t(locale, 'chat.thinking.label')}</span>
+            <span>
+              {thinkingStreaming ? (
+                <>
+                  <span className="ft-thinking-live-dot" aria-hidden="true" />
+                  {t(locale, 'chat.thinking.active', { duration: formatThinkingDurationSeconds(liveElapsedMs) })}
+                </>
+              ) : message.thinkingDurationMs != null ? (
+                t(locale, 'chat.thinking.done', { duration: formatThinkingDurationSeconds(message.thinkingDurationMs) })
+              ) : (
+                t(locale, 'chat.thinking.label')
+              )}
+            </span>
           </button>
-          <ThinkingScroll text={thinkingRaw} animate={false} collapsed={thinkingCollapsed} />
+          <ThinkingScroll text={thinkingRaw} animate={false} collapsed={thinkingCollapsed} streaming={liveStream && !hasContent} locale={locale} onUserDetachedChange={(d) => setThinkingActiveReader(message.id, d)} />
         </div>
       ) : null
 

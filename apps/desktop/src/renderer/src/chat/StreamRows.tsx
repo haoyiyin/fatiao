@@ -468,39 +468,3 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
     </div>
   )
 }
-
-/**
- * Reasoning stream row (dsh ReasoningRow): collapsed one-liner — latest line
- * scrolling while streaming, first line when done — expandable to full text.
- */
-export function ReasoningStreamRow({ text, running }: { text: string; running: boolean }): JSX.Element {
-  const { locale } = useSettings().settings
-  const [open, setOpen] = useState(false)
-  const summaryRef = useRef<HTMLSpanElement>(null)
-  const summary = running ? latestLine(text) : firstLine(text)
-  // While streaming, keep the summary scrolled to its tail (left→right scroll).
-  useEffect(() => {
-    const el = summaryRef.current
-    if (!el) return
-    el.scrollLeft = running ? el.scrollWidth - el.clientWidth : 0
-  }, [running, summary])
-
-  return (
-    <div className="ft-reason-row" data-state={running ? 'running' : 'ok'} data-open={open || undefined}>
-      <button
-        type="button"
-        className="ft-reason-row-head"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className="ft-reason-row-icon">✻</span>
-        <span className="ft-reason-row-title">{t(locale, 'chat.thinking.label')}</span>
-        <span ref={summaryRef} className="ft-reason-row-summary">
-          {summary}
-        </span>
-        <span className="ft-reason-row-chevron">{open ? '▾' : '▸'}</span>
-      </button>
-      {open && <pre className="ft-reason-row-body">{text}</pre>}
-    </div>
-  )
-}

@@ -240,7 +240,7 @@ check('locale default: an unknown locale falls back to the en label, never a raw
 
 // ── 4. source structure: the DOM slot feeds these values ─────────────────────
 const rowStart = rowsSrc.indexOf('export function ToolCallRow')
-const rowEnd = rowsSrc.indexOf('export function ReasoningStreamRow')
+const rowEnd = rowsSrc.length // slice to end of file since ReasoningStreamRow was removed
 const rowSrc = rowsSrc.slice(rowStart, rowEnd)
 
 check('the row calls the extracted rule (no inlined collapse logic)', () => {

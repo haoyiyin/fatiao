@@ -22,6 +22,8 @@ const DURABLE_MESSAGE_FIELDS = [
   'attachments',
   'artifactIds',
   'thinkingCollapsed',
+  'thinkingStartedAt',
+  'thinkingDurationMs',
   'knowledgeBases',
   'kbSegments',
   'annotations',

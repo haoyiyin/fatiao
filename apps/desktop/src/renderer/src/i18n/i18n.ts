@@ -347,6 +347,8 @@ export type MessageKey =
   | 'chat.thinking.label'
   | 'chat.thinking.expand'
   | 'chat.thinking.collapse'
+  | 'chat.thinking.active'
+  | 'chat.thinking.done'
   | 'chat.toolRunning'
   | 'chat.toolArgs'
   | 'chat.toolNameless'
@@ -359,6 +361,8 @@ export type MessageKey =
   | 'chat.failed'
   | 'chat.unknownError'
   | 'chat.sessionStartedAt'
+  | 'chat.jumpToBottom'
+  | 'chat.jumpToLatest'
   | 'chat.gapDivider.today'
   | 'chat.gapDivider.yesterday'
   | 'chat.gapDivider.older'
@@ -1046,6 +1050,8 @@ const zh: Record<MessageKey, string> = {
   'chat.thinking.label': '思考过程',
   'chat.thinking.expand': '展开思考',
   'chat.thinking.collapse': '收起思考',
+  'chat.thinking.active': '思考中… {duration}',
+  'chat.thinking.done': '已思考 {duration}',
   'chat.toolRunning': '执行中',
   'chat.toolArgs': '参数',
   'chat.toolNameless': '未命名的工具调用',
@@ -1060,6 +1066,8 @@ const zh: Record<MessageKey, string> = {
   // 会话首行的时间戳（侧栏行不再显示时间）。{date} 是本地化的短日期，{time} 是 24/12
   // 小时制的本地化时间；中文里两者直接相邻，英文用 `at` 连起来（Oct 16 at 20:04）。
   'chat.sessionStartedAt': '{date} {time}',
+  'chat.jumpToBottom': '↓ 回到底部',
+  'chat.jumpToLatest': '↓ 回到最新',
   // 消息之间的时间分隔线（间隔 ≥ 15 分钟才出现）。今天只显示时间，昨天加「昨天」，
   // 更早的日期显示短日期（跨年时带年份）。{date} / {time} 与上面的会话首行同一套本地化。
   'chat.gapDivider.today': '{time}',
@@ -1755,6 +1763,8 @@ const en: Record<MessageKey, string> = {
   'chat.thinking.label': 'Thinking',
   'chat.thinking.expand': 'Expand thinking',
   'chat.thinking.collapse': 'Collapse thinking',
+  'chat.thinking.active': 'Thinking… {duration}',
+  'chat.thinking.done': 'Thought for {duration}',
   'chat.toolRunning': 'Running',
   'chat.toolArgs': 'Arguments',
   'chat.toolNameless': 'Unnamed tool call',
@@ -1767,6 +1777,8 @@ const en: Record<MessageKey, string> = {
   'chat.failed': 'Failed',
   'chat.unknownError': 'Unknown error',
   'chat.sessionStartedAt': '{date} at {time}',
+  'chat.jumpToBottom': '↓ Back to bottom',
+  'chat.jumpToLatest': '↓ Latest',
   // Divider between messages when a significant gap passed (≥ 15 min). Today
   // shows the time only, yesterday is labelled, older messages show the short
   // date (with the year only when it differs).

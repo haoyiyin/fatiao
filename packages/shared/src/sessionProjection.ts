@@ -81,6 +81,8 @@ export interface ProjectionMessage {
   turnId?: string
   thinking?: string
   thinkingCollapsed?: boolean
+  thinkingStartedAt?: number
+  thinkingDurationMs?: number
   toolName?: string
   toolArgs?: unknown
   toolOk?: boolean

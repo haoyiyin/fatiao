@@ -2885,8 +2885,8 @@ console.log('PASS no unlinked tray (artifact rendering only via MessageBubble ca
 
   // -- (5) Render wiring: category label + raw name for ALL categories ------
   const rowStart = rows.indexOf('export function ToolCallRow')
-  const rowEnd = rows.indexOf('export function ReasoningStreamRow')
-  assert.ok(rowStart !== -1 && rowEnd > rowStart, 'ToolCallRow and ReasoningStreamRow must both exist')
+  const rowEnd = rows.length // slice to end of file since ReasoningStreamRow was removed
+  assert.ok(rowStart !== -1, 'ToolCallRow must exist')
   const rowSrc = rows.slice(rowStart, rowEnd)
   assert.ok(rowSrc.includes('data-category={cat}'), 'every row ships its category to the DOM (styling/locators)')
   assert.ok(
