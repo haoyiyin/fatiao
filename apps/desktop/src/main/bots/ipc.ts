@@ -66,6 +66,9 @@ import {
   type BotAuditEntry,
   type BotAuditFilter,
 } from './botTools'
+
+/** Event shape for bot lifecycle changes. */
+export type BotChangeEvent = { kind: 'created' | 'updated' | 'deleted'; botId: string }
 import { cancelBotRuns, cleanupBotSearchAndArtifacts, deleteBotSessions, disconnectChannels, setBotsDataRoot, stopCronJobs } from './hooks'
 import { deleteSessionAssets } from '../artifact/store'
 import {
@@ -244,6 +247,13 @@ export function setBotHostHooks(next: BotHostHooks): void {
 
 export function getBotHostHooks(): Readonly<BotHostHooks> {
   return hostHooks
+}
+
+/** Notify renderer that a bot changed (created/updated/deleted). */
+export function notifyBotsChanged(event: BotChangeEvent): void {
+  const win = getMainWindowFn?.() ?? null
+  if (!win || win.isDestroyed()) return
+  win.webContents.send('bots:changed', event)
 }
 
 /** Safe no-op: a hook nobody registered yet must never fail a deletion. */

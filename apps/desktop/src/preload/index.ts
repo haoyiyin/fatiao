@@ -521,15 +521,15 @@ const api = {
   // Steam Web API session ticket (hex) for the paid-quota backend handshake.
   steamAuthTicket: (): Promise<unknown> => ipcRenderer.invoke('steam:authTicket'),
   workshopStatus: (): Promise<unknown> => ipcRenderer.invoke('workshop:status'),
-  workshopList: (args: { tag: 'skill' | 'plugin'; page?: number }): Promise<unknown> =>
+  workshopList: (args: { tag: 'skill' | 'plugin' | 'bot'; page?: number }): Promise<unknown> =>
     ipcRenderer.invoke('workshop:list', args),
-  workshopInstall: (args: { itemId: string; kind: 'skill' | 'plugin'; reinstall?: boolean }): Promise<unknown> =>
+  workshopInstall: (args: { itemId: string; kind: 'skill' | 'plugin' | 'bot'; reinstall?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('workshop:install', args),
-  workshopUnsubscribe: (args: { itemId: string; kind: 'skill' | 'plugin' }): Promise<unknown> =>
+  workshopUnsubscribe: (args: { itemId: string; kind: 'skill' | 'plugin' | 'bot' }): Promise<unknown> =>
     ipcRenderer.invoke('workshop:unsubscribe', args),
   workshopSync: (): Promise<unknown> => ipcRenderer.invoke('workshop:sync'),
   workshopUpload: (args: {
-    kind: 'skill' | 'plugin'
+    kind: 'skill' | 'plugin' | 'bot'
     slug: string
     title?: string
     description?: string

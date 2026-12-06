@@ -26,6 +26,7 @@ import { publishWorkshopItem, type PublishResult } from './workshopPublish'
 import { notifyPluginsChanged } from '../pluginsIpc'
 import { syncPluginProviders } from '../agent/modelAuth'
 import { notifyProvidersChanged } from '../agent/modelAuthIpc'
+import { notifyBotsChanged } from '../bots/ipc'
 import { resolveSteamHelperPaths } from './steamHelper/resolveHelperPaths'
 
 // ── Result types (copied from skillsIpc.ts — do not extract a shared helper) ──
@@ -48,23 +49,23 @@ function formatZodError(err: z.ZodError): string {
 
 // ── Zod schema ──
 const ListSchema = z.object({
-  tag: z.enum(['skill', 'plugin']),
+  tag: z.enum(['skill', 'plugin', 'bot']),
   page: z.number().int().min(1).max(100).optional(),
 })
 
 const InstallSchema = z.object({
   itemId: z.string().regex(/^\d+$/),
-  kind: z.enum(['skill', 'plugin']),
+  kind: z.enum(['skill', 'plugin', 'bot']),
   reinstall: z.boolean().optional(),
 })
 
 const UnsubscribeSchema = z.object({
   itemId: z.string().regex(/^\d+$/),
-  kind: z.enum(['skill', 'plugin']),
+  kind: z.enum(['skill', 'plugin', 'bot']),
 })
 
 const UploadSchema = z.object({
-  kind: z.enum(['skill', 'plugin']),
+  kind: z.enum(['skill', 'plugin', 'bot']),
   slug: z.string().min(1),
   title: z.string().max(128).optional(),
   description: z.string().max(8000).optional(),
@@ -172,6 +173,15 @@ export function registerWorkshopIpc(dataRoot: string): void {
             .then(() => notifyProvidersChanged())
             .catch(() => { /* runtime not ready */ })
         }
+        if (parsed.data.kind === 'bot' && result.status === 'installed') {
+          notifyBotsChanged({ kind: 'created', botId: result.slug! })
+          if (result.pluginsChanged) {
+            notifyPluginsChanged()
+            void syncPluginProviders(dataRoot)
+              .then(() => notifyProvidersChanged())
+              .catch(() => { /* runtime not ready */ })
+          }
+        }
         return success(result)
       } catch (err) {
         if (err instanceof WorkshopError) {
@@ -193,6 +203,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
         }
         const result = await unsubscribeWorkshopItem(dataRoot, parsed.data)
         invalidateWorkshopQueryCache()
+        // Bot unsubscribe: never delete local bot, only remove subscription
         if (parsed.data.kind === 'plugin') {
           notifyPluginsChanged()
           void syncPluginProviders(dataRoot)

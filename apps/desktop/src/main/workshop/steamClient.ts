@@ -26,6 +26,10 @@ const _require = createRequire(import.meta.url)
 export const STEAM_APP_ID = 1416190
 export const WORKSHOP_TAG_SKILL = 'skill'
 export const WORKSHOP_TAG_PLUGIN = 'plugin'
+/** #289 — a bot package (bot.json + skills/ + plugins/) published as one workshop item. */
+export const WORKSHOP_TAG_BOT = 'bot'
+/** SoR kind of a workshop item; the Steam tag equals the kind (page-fixed). */
+export type WorkshopKind = 'skill' | 'plugin' | 'bot'
 
 // EItemState bits (Valve / steamworks.js client.d.ts)
 export const ITEM_STATE_SUBSCRIBED = 1

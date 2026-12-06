@@ -33,7 +33,7 @@ const persistedUnsubscribed: Record<string, boolean> = Object.create(null)
 const persistedInstalled: Record<string, boolean> = Object.create(null)
 
 export default function WorkshopList(props: {
-  kind: 'skill' | 'plugin'
+  kind: 'skill' | 'plugin' | 'bot'
   refreshKey?: number
   agreementNeeded?: boolean
   agreementUrl?: string
@@ -292,8 +292,13 @@ export default function WorkshopList(props: {
           setItems((prev) =>
             prev.map((it) => (it.itemId === item.itemId ? { ...it, subscribed: true } : it)),
           )
-          if (res.value?.status === 'installed') onInstalled?.()
-          else if (res.value?.status === 'downloading') msg.info(t(locale, 'workshop.downloading'))
+          if (kind === 'bot') {
+            msg.success(t(locale, 'workshop.botSubscribed'))
+          } else if (res.value?.status === 'installed') {
+            onInstalled?.()
+          } else if (res.value?.status === 'downloading') {
+            msg.info(t(locale, 'workshop.downloading'))
+          }
           await refresh()
         } else {
           msg.error(res?.message || t(locale, 'workshop.error'))
@@ -335,8 +340,12 @@ export default function WorkshopList(props: {
               it.itemId === item.itemId ? { ...it, subscribed: false, installed: false } : it,
             ),
           )
-          msg.success(t(locale, 'workshop.unsubscribed'))
-          onInstalled?.()
+          if (kind === 'bot') {
+            msg.success(t(locale, 'workshop.botUnsubscribed'))
+          } else {
+            msg.success(t(locale, 'workshop.unsubscribed'))
+            onInstalled?.()
+          }
           await refresh()
         } else {
           msg.error(res?.message || t(locale, 'workshop.unsubscribeError'))

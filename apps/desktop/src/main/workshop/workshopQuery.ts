@@ -11,6 +11,7 @@ import {
   publishedFileIdToString,
   STEAM_APP_ID,
   yieldToEventLoop,
+  type WorkshopKind,
 } from './steamClient'
 
 export type WorkshopItem = {
@@ -56,7 +57,7 @@ const FILL_PAGE_GAP_MS = 250
 
 /** partial = the background fill has not merged the remaining pages yet. */
 type QueryCacheEntry = { at: number; raws: WorkshopEntry[]; partial: boolean }
-const queryCache = new Map<'skill' | 'plugin', QueryCacheEntry>()
+const queryCache = new Map<WorkshopKind, QueryCacheEntry>()
 // Bumped by invalidate; an in-flight background fill stops writing once stale.
 let cacheGeneration = 0
 
@@ -85,7 +86,7 @@ function pageItems(res: PageResult): WorkshopEntry[] {
  */
 async function fillQueryCache(
   dataRoot: string,
-  tag: 'skill' | 'plugin',
+  tag: WorkshopKind,
   gen: number,
 ): Promise<void> {
   const t0 = Date.now()
@@ -150,7 +151,7 @@ function logOnce(msg: string): void {
 
 export async function listWorkshopItems(
   dataRoot: string,
-  tag: 'skill' | 'plugin',
+  tag: WorkshopKind,
   page?: number,
 ): Promise<{ available: boolean; items: WorkshopItem[]; hasMore: boolean }> {
   const t0 = Date.now()
