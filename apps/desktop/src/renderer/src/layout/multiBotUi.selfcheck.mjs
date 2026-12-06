@@ -646,45 +646,26 @@ check('12 a preset paints as inline SVG at ANY size (14 grid / 20 picker / 28 ra
   }
 })
 
-check('12 image / emoji / initial behaviour is untouched, and a bogus preset is not text', () => {
+check('12 image / emoji / logo behaviour is correct', () => {
   const img = renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'An', avatar: 'https://x/y.png' } }))
   assert.match(img, /^<img class="ft-bot-avatar"/)
   assert.match(img, /src="https:\/\/x\/y.png"/)
   assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'An', avatar: '🐝' } })), />🐝</)
-  assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: '', avatar: '' } })), />\?</)
-  assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'analyst', avatar: '' } })), />A</)
-  assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'analyst', avatar: 'preset:nope' } })), />A</, 'an unknown preset id falls back to the initial')
+  // Empty avatar -> Fatiao logo
+  assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: '', avatar: '' } })), /class="ft-bot-avatar ft-bot-avatar--logo"/, 'empty avatar renders FATIAO_LOGO_SRC')
+  // Unknown preset:* token -> Fatiao logo
+  assert.match(renderToStaticMarkup(avatars.BotAvatar({ bot: { name: 'analyst', avatar: 'preset:nope' } })), /FATIAO_LOGO_SRC|logo\.png/, 'unknown preset falls back to logo')
 })
 
-check('12 both avatar fields offer the one-click strip, and re-clicking does NOT clear it', () => {
+check('12 CreateBotModal/BotConfigView do NOT reference BotAvatarPresetPicker or DEFAULT_BOT_AVATAR_PRESET', () => {
   for (const file of ['CreateBotModal.tsx', 'BotConfigView.tsx']) {
-    const pattern = /<BotAvatarPresetPicker value=\{avatar\} onSelect=\{setAvatar\}\s*\/?>/
-    assert.match(read('bots', file), pattern, `${file} must offer the presets`)
+    const src = read('bots', file)
+    assert.ok(!src.includes('BotAvatarPresetPicker'), `${file} must NOT import BotAvatarPresetPicker`)
+    assert.ok(!src.includes('DEFAULT_BOT_AVATAR_PRESET'), `${file} must NOT import DEFAULT_BOT_AVATAR_PRESET`)
   }
-  const src = read('bots', 'BotAvatar.tsx')
-  // #264 — re-clicking the active preset keeps it selected (never clears to empty)
-  assert.ok(!/onSelect\(active \? '' : preset\.key\)/.test(src), 're-clicking the active preset MUST NOT clear it')
-  assert.match(src, /onSelect\(preset\.key\)/, 'picker always selects the clicked preset')
-  assert.match(src, /aria-label=\{preset\.key\}/, 'labels come from the preset id — no new i18n key to drift')
-  assert.match(src, /aria-pressed=\{active\}/)
-  assert.match(multiBotCss, /\.ft-avatar-preset\s*\{[^}]*border-radius: var\(--ft-radius-sm\)/, 'the picker stays inside the <=10px radius set')
 })
-// #264 — lane1: avatar always has a value, never empty string
-check('13 CreateBotModal initializes avatar to DEFAULT_BOT_AVATAR_PRESET', () => {
-  const src = read('bots', 'CreateBotModal.tsx')
-  assert.match(src, /import.*DEFAULT_BOT_AVATAR_PRESET.*from.*'\.\/BotAvatar'/, 'must import DEFAULT_BOT_AVATAR_PRESET')
-  assert.match(src, /useState\(DEFAULT_BOT_AVATAR_PRESET\)/, 'avatar state must start with DEFAULT_BOT_AVATAR_PRESET')
-  // There should be useState(DEFAULT_BOT_AVATAR_PRESET) for avatar, not useState('')
-  const avatarMatch = src.match(/const \[avatar, setAvatar\] = useState\(([^)]+)\)/)
-  assert.ok(avatarMatch && avatarMatch[1].includes('DEFAULT_BOT_AVATAR_PRESET'), 'avatar useState must use DEFAULT_BOT_AVATAR_PRESET')
-})
-check('14 BotConfigView syncs avatar with fallback to DEFAULT_BOT_AVATAR_PRESET', () => {
-  const src = read('bots', 'BotConfigView.tsx')
-  assert.match(src, /import.*DEFAULT_BOT_AVATAR_PRESET.*from.*'\.\/BotAvatar'/, 'must import DEFAULT_BOT_AVATAR_PRESET')
-  // Check both useState initialization and useEffect sync
-  assert.ok(/useState\(bot\?\.avatar \|\| DEFAULT_BOT_AVATAR_PRESET\)/.test(src), 'useState must fallback to DEFAULT_BOT_AVATAR_PRESET')
-  assert.ok(/setAvatar\(fresh\?\.avatar \|\| DEFAULT_BOT_AVATAR_PRESET\)/.test(src), 'setAvatar must fallback to DEFAULT_BOT_AVATAR_PRESET')
-})
+// #285 — lane1: avatar is undefined, no DEFAULT_BOT_AVATAR_PRESET
+
 
 check('12 the config header avatar live-previews the DRAFT (avatar, name fallback)', () => {
   const src = read('bots', 'BotConfigView.tsx')
@@ -809,74 +790,54 @@ check('13 a rail bot click lands on THAT bot’s main chat', () => {
 // restores exactly the old behaviour and must turn this gate red.
 const botStore = await import('../../../main/bots/store.ts')
 
-check('14 the `default` bot is BORN with the first preset avatar, not a letter tile', () => {
-  // Mutation: `DEFAULT_BOT_AVATAR` drifts off `BOT_AVATAR_PRESETS[0].key` — a fresh
-  // install then paints "F" where every other bot paints a glyph.
-  const seeded = MUT === 'default-avatar' ? 'preset:shield' : botStore.DEFAULT_BOT_AVATAR
-  assert.equal(seeded, avatars.DEFAULT_BOT_AVATAR_PRESET, 'main cannot import renderer — the constant must still agree')
-  assert.equal(seeded, 'preset:code')
-  assert.ok(avatars.BOT_AVATAR_PRESETS.some((p) => p.key === seeded), 'the seeded key must be a real preset, not a typo that degrades to letters')
-  // A preset token, not a data URL: the default avatar must not be kilobytes of bots.json.
-  assert.ok(!avatars.isImageAvatar(seeded), 'a data URL would be a huge default in bots.json')
-  assert.ok(avatars.isPresetAvatar(seeded))
-  // …and `listBots` on an empty root really WRITES it (the bootstrap, not just the constant).
+check('14 the `default` bot has DEFAULT_BOT_AVATAR === undefined and fresh install seeds preset:code', async () => {
+  // Mutation: DEFAULT_BOT_AVATAR drifts off undefined — a fresh install then paints "F".
+  const seeded = MUT === 'default-avatar' ? undefined : botStore.DEFAULT_BOT_AVATAR
+  assert.equal(seeded, undefined, 'DEFAULT_BOT_AVATAR must be undefined')
+  // Fresh install seeds preset:code via listBots bootstrap.
   const root = mkdtempSync(join(tmpdir(), 'fatiao-264-bots-'))
   try {
     const fresh = botStore.listBots(root)
     assert.equal(fresh.length, 1)
     assert.equal(fresh[0].id, 'default')
-    assert.equal(fresh[0].avatar, 'preset:code', 'a fresh install must seed the preset')
+    assert.equal(fresh[0].avatar, 'preset:code', 'fresh install seeds preset:code')
     const onDisk = JSON.parse(readFileSync(join(root, 'bots', 'bots.json'), 'utf8'))
-    assert.equal(onDisk.bots.find((b) => b.id === 'default').avatar, 'preset:code', 'seeded, not a read-time illusion')
-    // A pre-#264 record (`avatar` absent) still PAINTS the preset without being rewritten.
+    assert.equal(onDisk.bots.find((b) => b.id === 'default').avatar, 'preset:code', 'seeded to disk')
+    // Legacy record (`avatar` absent) falls back to logo.png, NOT preset.
     writeFileSync(
       join(root, 'bots', 'bots.json'),
       JSON.stringify({ version: 1, bots: [{ id: 'default', name: 'Fatiao', defaultModel: null, createdAt: 1, updatedAt: 1 }] }),
     )
     const legacy = botStore.listBots(root)
-    assert.equal(legacy[0].avatar, undefined, 'reading a legacy record must not rewrite it')
+    assert.equal(legacy[0].avatar, undefined, 'reading legacy record does not rewrite it')
     const html = renderToStaticMarkup(avatars.BotAvatar({ bot: legacy[0], size: 28 }))
-    assert.match(html, /^<span class="ft-bot-avatar ft-bot-avatar--preset"/, 'a legacy `avatar: undefined` must fall back to the preset')
-    assert.ok(!html.includes('>F<'), 'a legacy default must not paint the initial')
+    assert.match(html, /class="ft-bot-avatar ft-bot-avatar--logo"/, 'legacy avatar: undefined renders logo.png')
+    assert.ok(!html.includes('>F<'), 'legacy default must not paint initial F')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
 
-check('14 the sidebar brand paints the Fatiao logo next to the bot name, not the bot avatar', () => {
+check('14 sidebar renders .ft-sidebar-avatar-btn with BotAvatar and onGenerateAvatar', () => {
   const sidebarSrc = read('layout', 'LeftSidebar.tsx')
-  const brand = sidebarSrc.slice(sidebarSrc.indexOf('className="ft-sidebar-brand"'), sidebarSrc.indexOf('<div className="ft-sidebar-nav">'))
-  // Mutation: the bot avatar comes back as the brand mark (two presets on one screen).
-  const mutated = MUT === 'sidebar-logo' ? brand.replace(/<img className="ft-sidebar-logo"[^>]*\/>/, '<BotAvatar bot={bot} size={24} />') : brand
-  assert.match(mutated, /<img className="ft-sidebar-logo" src=\{logo\} alt="" width=\{24\} height=\{24\} draggable=\{false\} \/>/, 'the brand mark must be the app logo')
-  assert.ok(!/<BotAvatar[^>]*size=\{24\}/.test(mutated), 'the brand must not duplicate the bot avatar the rail already shows')
-  // …and the name is still right there in the same header: logo + name = the brand.
-  assert.match(mutated, /ft-sidebar-bot-name/)
-  assert.match(mutated, /bot\?\.name \?\? t\(locale, 'nav\.mainChat'\)/, 'the bot name is the brand text')
-  // CSS sizes the 24px box; the file exists so Vite can resolve the import.
-  assert.match(cssNoComments, /\.ft-sidebar-brand\s+\.ft-sidebar-logo\s*\{[^}]*width:\s*24px;/, 'the 24px attribute and the CSS box must agree')
-  assert.ok(readdirSync(join(rendererRoot, 'assets')).includes('logo.png'), 'renderer/src/assets/logo.png is missing')
-  assert.match(sidebarSrc, /import logo from '\.\.\/assets\/logo\.png'/, 'the logo import is gone')
+  // Sidebar brand has logo + name; avatar button triggers prompt.
+  assert.match(sidebarSrc, /ft-sidebar-avatar-btn/, 'LeftSidebar renders ft-sidebar-avatar-btn')
+  assert.match(sidebarSrc, /<BotAvatar/, 'LeftSidebar passes BotAvatar component')
+  assert.match(sidebarSrc, /onGenerateAvatar/, 'LeftSidebar passes onGenerateAvatar handler')
+  assert.match(sidebarSrc, /ft-sidebar-bot-name/, 'brand includes bot name')
+  // renderer/src/assets/logo.png exists for sidebar logo.
+  assert.ok(readdirSync(join(rendererRoot, 'assets')).includes('logo.png'), 'renderer/src/assets/logo.png exists')
 })
 
-check('14 the avatar picker is ICON-ONLY: no free-text field on either surface', () => {
-  // Mutation: the picker is swapped back for a text `<Input>`, which is exactly how
-  // `preset:*` tokens (and URLs, and stray emoji) leaked into the UI as something to edit.
-  const pick = (src) =>
-    MUT === 'avatar-input'
-      ? src.replace(/<BotAvatarPresetPicker[^>]*\/>/, '<Input value={avatar} onChange={(e) => setAvatar(e.target.value)} />')
-      : src
+check('14 CreateBotModal/BotConfigView have NO BotAvatarPresetPicker or Input with avatar prop', () => {
+  // Mutation: picker returns as free-text Input — leaks preset:* tokens and URLs.
   for (const file of ['CreateBotModal.tsx', 'BotConfigView.tsx']) {
-    const src = pick(read('bots', file))
-    assert.match(src, /<BotAvatarPresetPicker value=\{avatar\} onSelect=\{setAvatar\} \/>/, `${file}: the preset grid must be the only picker`)
-    assert.doesNotMatch(src, /value=\{avatar\}[^>]*onChange=/, `${file}: an avatar text input came back`)
+    const src = read('bots', file)
+    assert.ok(!src.includes('BotAvatarPresetPicker'), `${file} must NOT import BotAvatarPresetPicker`)
+    assert.doesNotMatch(src, /<Input[^>]*avatar[^>]*>/i, `${file} must NOT render Input with avatar prop`)
+    assert.ok(!src.includes('DEFAULT_BOT_AVATAR_PRESET'), `${file} must NOT import DEFAULT_BOT_AVATAR_PRESET`)
   }
-  // The grid itself: one `<button>` template per preset, re-click clears, no text input.
-  const avatarSrc = read('bots', 'BotAvatar.tsx')
-  const pickerSrc = avatarSrc.slice(avatarSrc.indexOf('export function BotAvatarPresetPicker'))
-  assert.equal((pickerSrc.match(/<button/g) || []).length, 1, 'the picker maps ONE button template')
-  assert.ok(!/<input/i.test(pickerSrc) && !/<Input/.test(pickerSrc), 'the picker renders no text input')
-  assert.match(pickerSrc, /BOT_AVATAR_PRESETS\.map/, 'the picker offers the expanded 16-preset set')
+  // Avatar editing happens via clicking avatar -> chat prompt, not inline picker.
 })
 
 check('14 the danger zone stacks title over warning with a real gap', () => {

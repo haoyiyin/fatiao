@@ -60,7 +60,7 @@ export type DeleteBotResult =
   | { ok: false; botId?: string; error: string; fatiaoCode?: string; steps?: readonly string[] }
 
 export const BOT_NAME_MAX_CHARS = 64
-export const BOT_AVATAR_MAX_CHARS = 4096
+export const BOT_AVATAR_MAX_CHARS = 262_144
 export const BOT_SOUL_MAX_CHARS = 32_768
 
 /** Bots whose id must never be created/renamed/deleted through the normal paths. */

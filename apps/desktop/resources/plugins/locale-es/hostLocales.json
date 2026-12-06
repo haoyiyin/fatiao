@@ -664,6 +664,8 @@
     "output.browserHome": "Inicio",
     "output.computerTab": "Equipo",
     "output.computerNewTab": "Abrir equipo",
-    "output.computerUnavailable": "Docker o virtualización no disponible"
+    "output.computerUnavailable": "Docker o virtualización no disponible",
+    "bot.avatar.clickToGenerate": "Click to generate bot avatar",
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
   }
 }

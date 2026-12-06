@@ -64,15 +64,7 @@ export const BOTS_FILE_NAME = 'bots.json'
 /** Name the legacy install shows for its one and only bot. */
 export const DEFAULT_BOT_NAME = 'Fatiao'
 
-/**
- * #264 — the built-in vector avatar the `default` bot is born with.
- *
- * Mirrors `BOT_AVATAR_PRESETS[0].key` in `renderer/src/bots/BotAvatar.tsx` (main
- * cannot import renderer). `BOT_AVATAR_PRESETS[0]` must stay a preset the store
- * accepts: no data URL, well under `BOT_AVATAR_MAX_CHARS`. `bots.selfcheck.mjs`
- * pins that shape; an unknown id here degrades to the letters, not to text.
- */
-export const DEFAULT_BOT_AVATAR = 'preset:code'
+
 
 /** Bound on the registry itself — a hand-edited file must not cost unbounded memory. */
 const MAX_BOTS = 200
@@ -321,7 +313,6 @@ export function listBots(dataRoot: string): BotRecord[] {
     bots.push({
       id: DEFAULT_BOT_ID,
       name: DEFAULT_BOT_NAME,
-      avatar: DEFAULT_BOT_AVATAR,
       defaultModel: null,
       createdAt: now,
       updatedAt: now,
@@ -361,9 +352,7 @@ export function createBot(dataRoot: string, input: CreateBotInput): BotRecord {
   const name = cleanText(input?.name, 'name', BOT_NAME_MAX_CHARS)
   const botId = input?.id === undefined ? `bot-${randomUUID()}` : cleanId(input.id)
   if (isReservedBotId(botId)) throw new Error(`bots store: "${botId}" is reserved and cannot be created`)
-  let avatar = cleanOptional(input.avatar, 'avatar', BOT_AVATAR_MAX_CHARS)
-  // #264 — default missing/blank avatar to DEFAULT_BOT_AVATAR
-  if (avatar === undefined) avatar = DEFAULT_BOT_AVATAR
+  const avatar = cleanOptional(input.avatar, 'avatar', BOT_AVATAR_MAX_CHARS)
   const soul = cleanOptional(input.soul, 'soul', BOT_SOUL_MAX_CHARS)
   const defaultModel = cleanModel(input.defaultModel)
 
@@ -393,10 +382,7 @@ export function updateBot(dataRoot: string, botId: string, patch: UpdateBotInput
     next.updatedAt = Date.now()
   }
   if (patch.avatar !== undefined) {
-    const avatar = cleanOptional(patch.avatar, 'avatar', BOT_AVATAR_MAX_CHARS)
-    // #264 — if caller passed blank, keep prev.avatar || DEFAULT_BOT_AVATAR
-    if (avatar === undefined) next.avatar = prev.avatar || DEFAULT_BOT_AVATAR
-    else next.avatar = avatar
+    next.avatar = cleanOptional(patch.avatar, 'avatar', BOT_AVATAR_MAX_CHARS)
   }
   if (patch.soul !== undefined) {
     const soul = cleanOptional(patch.soul, 'soul', BOT_SOUL_MAX_CHARS)

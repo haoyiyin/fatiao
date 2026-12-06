@@ -17,7 +17,7 @@ import { App, Button, Input, Select, Spin, Typography } from 'antd'
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import { parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
-import { BotAvatar, BotAvatarPresetPicker, DEFAULT_BOT_AVATAR_PRESET } from './BotAvatar'
+import { BotAvatar } from './BotAvatar'
 import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
 import {
@@ -74,6 +74,7 @@ export function BotConfigView({
   onCreatePlugin,
   onChanged,
   onDeleted,
+  onGenerateAvatar,
 }: {
   botId: string
   bots: readonly BotRecord[]
@@ -86,6 +87,7 @@ export function BotConfigView({
   onChanged: () => void
   /** Called after a successful delete; the caller lands on `default`'s main chat. */
   onDeleted: (nextSessionId: string) => void
+  onGenerateAvatar?: (botId: string) => void
 }): JSX.Element {
   const { message, modal } = App.useApp()
   const [tab, setTab] = useState<BotConfigTab>('general')
@@ -93,14 +95,12 @@ export function BotConfigView({
 
   // ── General tab draft ──
   const [name, setName] = useState(bot?.name ?? '')
-  const [avatar, setAvatar] = useState(bot?.avatar || DEFAULT_BOT_AVATAR_PRESET)
   const [soul, setSoul] = useState(bot?.soul ?? '')
   const [model, setModel] = useState<string | undefined>(modelValueFromOverride(bot?.defaultModel ?? null))
   const [saving, setSaving] = useState(false)
   useEffect(() => {
     const fresh = bots.find((b) => b.id === botId) ?? null
     setName(fresh?.name ?? '')
-    setAvatar(fresh?.avatar || DEFAULT_BOT_AVATAR_PRESET)
     setSoul(fresh?.soul ?? '')
     setModel(modelValueFromOverride(fresh?.defaultModel ?? null))
     setTab('general')
@@ -116,7 +116,6 @@ export function BotConfigView({
     try {
       const res = await window.api.bots.update(botId, {
         name: trimmed,
-        avatar: avatar.trim() || DEFAULT_BOT_AVATAR_PRESET,
         soul: soul || null,
         defaultModel: parseModelValue(model ?? '') ?? null,
       })
@@ -131,7 +130,7 @@ export function BotConfigView({
     } finally {
       setSaving(false)
     }
-  }, [avatar, botId, locale, message, model, name, onChanged, soul])
+  }, [botId, locale, message, onChanged, name, soul, model])
 
   const requestDelete = useCallback(() => {
     if (!canDeleteBot(botId)) return
@@ -170,7 +169,15 @@ export function BotConfigView({
     <div className="ft-botconfig">
       <div className="ft-botconfig-head">
         {/* Draft, not the saved record: the header has to answer "what will I get" while typing. */}
-        <BotAvatar bot={{ id: bot?.id ?? botId, name: name.trim() || bot?.name || botId, avatar }} size={32} />
+        <button
+          type="button"
+          className="ft-botconfig-avatar-btn"
+          title={t(locale, 'bot.avatar.clickToGenerate')}
+          aria-label={t(locale, 'bot.avatar.clickToGenerate')}
+          onClick={() => onGenerateAvatar?.(botId)}
+        >
+          <BotAvatar bot={{ id: bot?.id ?? botId, name: name.trim() || bot?.name || botId, avatar: bot?.avatar }} size={32} />
+        </button>
         <div className="ft-botconfig-titles">
           <Text strong className="ft-botconfig-name">
             {bot?.name ?? botId}
@@ -204,12 +211,7 @@ export function BotConfigView({
               <span className="ft-bot-field-label">{t(locale, 'bot.general.name')}</span>
               <Input value={name} maxLength={64} onChange={(e) => setName(e.target.value)} />
             </label>
-            <div className="ft-bot-field">
-              <span className="ft-bot-field-label">{t(locale, 'bot.general.avatar')}</span>
-              {/* #264 — icon grid only; a free-text avatar field was how `preset:*`,
-                  URLs and stray emoji leaked into the UI as something to edit. */}
-              <BotAvatarPresetPicker value={avatar} onSelect={setAvatar} />
-            </div>
+
             <label className="ft-bot-field">
               <span className="ft-bot-field-label">{t(locale, 'bot.general.soul')}</span>
               <Input.TextArea value={soul} onChange={(e) => setSoul(e.target.value)} autoSize={{ minRows: 4, maxRows: 14 }} />

@@ -43,6 +43,7 @@ import {
   type CreateBotInput,
   type DeleteBotResult,
   type UpdateBotInput,
+  BOT_AVATAR_MAX_CHARS,
 } from './types'
 import {
   botDir,
@@ -102,7 +103,7 @@ const CreateParamsSchema = z
       .object({
         id: z.string().min(1).max(64).optional(),
         name: z.string().min(1).max(64),
-        avatar: z.string().max(4096).optional(),
+        avatar: z.string().max(BOT_AVATAR_MAX_CHARS).optional(),
         soul: z.string().max(32_768).optional(),
         defaultModel: ModelSchema.nullable().optional(),
       })
@@ -116,7 +117,7 @@ const UpdateParamsSchema = z
     patch: z
       .object({
         name: z.string().min(1).max(64).optional(),
-        avatar: z.string().max(4096).nullable().optional(),
+        avatar: z.string().max(BOT_AVATAR_MAX_CHARS).nullable().optional(),
         soul: z.string().max(32_768).nullable().optional(),
         defaultModel: ModelSchema.nullable().optional(),
         touch: z.boolean().optional(),

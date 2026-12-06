@@ -90,6 +90,8 @@ export type MessageKey =
   | 'bot.create.model'
   | 'bot.create.submit'
   | 'bot.create.failed'
+  | 'bot.avatar.clickToGenerate'
+  | 'bot.avatar.generateTemplate'
   | 'bot.delete.zone'
   | 'bot.delete.warn'
   | 'bot.delete.confirm'
@@ -789,6 +791,8 @@ const zh: Record<MessageKey, string> = {
   'bot.create.model': '默认模型',
   'bot.create.submit': '创建',
   'bot.create.failed': '创建失败',
+  'bot.avatar.clickToGenerate': '点击生成 bot 头像',
+  'bot.avatar.generateTemplate': '请帮我为机器人「{name}」（botId: {id}）设计并生成一个专属头像（可以是清晰的 SVG 或图片），生成后调用 bot.update 工具将该头像设置为它的新头像。期望风格：',
   'bot.delete.zone': '危险操作',
   'bot.delete.warn': '删除后不可恢复：该机器人的会话、记忆、技能、定时任务与渠道绑定会一并移除。',
   'bot.delete.confirm': '删除机器人',
@@ -1497,6 +1501,8 @@ const en: Record<MessageKey, string> = {
   'bot.create.model': 'Default model',
   'bot.create.submit': 'Create',
   'bot.create.failed': 'Could not create',
+  'bot.avatar.clickToGenerate': 'Click to generate bot avatar',
+  'bot.avatar.generateTemplate': 'Please design and generate a custom avatar (SVG or image) for bot "{name}" (botId: {id}), then use the bot.update tool to apply it as this bot\'s avatar. Desired style: ',
   'bot.delete.zone': 'Danger zone',
   'bot.delete.warn': 'This cannot be undone: the bot’s chats, memory, skills, scheduled jobs and channel bindings go with it.',
   'bot.delete.confirm': 'Delete bot',

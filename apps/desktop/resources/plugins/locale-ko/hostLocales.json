@@ -664,6 +664,8 @@
     "output.browserHome": "홈",
     "output.computerTab": "컴퓨터",
     "output.computerNewTab": "컴퓨터 열기",
-    "output.computerUnavailable": "Docker 또는 가상화 환경이 없어 열 수 없습니다"
+    "output.computerUnavailable": "Docker 또는 가상화 환경이 없어 열 수 없습니다",
+    "bot.avatar.clickToGenerate": "Click to generate bot avatar",
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
   }
 }

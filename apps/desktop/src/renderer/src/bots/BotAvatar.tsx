@@ -5,8 +5,8 @@
  * `BotRecord.avatar` is a free string (`bots/types.ts#BOT_AVATAR_MAX_CHARS`): a
  * data URL / http(s) URL renders as an image, a `preset:<id>` token renders the
  * built-in line-art SVG, anything else (an emoji, a glyph) renders as text, and
- * an empty field falls back to the bot's initial. Doing this in one place is
- * what keeps the rail and the group grid from disagreeing.
+ * an empty field falls back to the Fatiao product logo. Doing this in one place
+ * is what keeps the rail and the group grid from agreeing.
  */
 export interface BotAvatarLike {
   id?: string
@@ -187,8 +187,8 @@ export function avatarPresetOf(avatar: string | undefined): BotAvatarPreset | un
   return BOT_AVATAR_PRESETS.find((p) => p.key === key)
 }
 
-/** The glyph itself — shared by `BotAvatar` and the picker so they cannot drift. */
-export function BotAvatarPresetGlyph({ preset, size }: { preset: BotAvatarPreset; size: number }): JSX.Element {
+/** Render a preset token as inline SVG. */
+function renderPreset(preset: BotAvatarPreset, size: number): JSX.Element {
   return (
     <svg
       width={size}
@@ -213,6 +213,19 @@ export function BotAvatarPresetGlyph({ preset, size }: { preset: BotAvatarPreset
   )
 }
 
+export const FATIAO_LOGO_SRC = new URL('../assets/logo.png', import.meta.url).href
+
+import { t } from '../i18n/i18n'
+
+/**
+ * Build the avatar generation prompt for a bot. Localizes the template and substitutes
+ * {name} with (bot.name?.trim() || bot.id) and {id} with bot.id.
+ */
+export function buildBotAvatarPrompt(locale: string, bot: { id: string; name?: string }): string {
+  const name = bot.name?.trim() ?? ''
+  return t(locale, 'bot.avatar.generateTemplate', { name: name || bot.id, id: bot.id })
+}
+
 export function BotAvatar({
   bot,
   size = 28,
@@ -224,74 +237,59 @@ export function BotAvatar({
 }): JSX.Element {
   const name = typeof bot?.name === 'string' ? bot.name : ''
   const stored = typeof bot?.avatar === 'string' ? bot.avatar.trim() : ''
-  // #264 — the `default` bot has no custom avatar of its own: give it the first
-  // built-in preset instead of a letter tile. (`store.ts` seeds the same key for
-  // fresh installs; this covers records persisted before #264 with `avatar: null`.)
-  const avatar = stored || (bot?.id === BOT_AVATAR_DEFAULT_BOT_ID ? DEFAULT_BOT_AVATAR_PRESET : '')
   const style = { width: size, height: size, fontSize: Math.max(10, Math.round(size * 0.45)) }
-  if (isImageAvatar(avatar)) {
-    return <img className={`ft-bot-avatar ${className}`.trim()} style={style} src={avatar} alt={name} />
+
+  if (isImageAvatar(stored)) {
+    // Image URL (data: or http(s):)
+    return <img className={`ft-bot-avatar ${className}`.trim()} style={style} src={stored} alt={name} draggable={false} />
   }
-  const preset = avatarPresetOf(avatar)
+
+  const preset = avatarPresetOf(stored)
   if (preset) {
+    // Valid preset token like `preset:code`
     return (
-      <span
-        className={`ft-bot-avatar ft-bot-avatar--preset ${className}`.trim()}
-        style={style}
-        aria-hidden="true"
-      >
-        <BotAvatarPresetGlyph preset={preset} size={size} />
+      <span className={`ft-bot-avatar ft-bot-avatar--preset ${className}`.trim()} style={style} aria-hidden="true">
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          focusable="false"
+        >
+          {preset.shapes.map((s, i) =>
+            s.t === 'circle' ? (
+              <circle key={i} cx={s.cx} cy={s.cy} r={s.r} />
+            ) : (
+              <path key={i} d={s.d} />
+            ),
+          )}
+        </svg>
       </span>
     )
   }
-  // A `preset:` token with no matching id is not text anyone wants on a 28px
-  // tile — fall back to the initial instead of painting `preset:nope`.
-  const text = isPresetAvatar(avatar) ? '' : avatar
+
+  if (!stored || isPresetAvatar(stored)) {
+    // Empty avatar OR unknown preset:* token -> Fatiao product logo
+    return (
+      <img
+        className={`ft-bot-avatar ft-bot-avatar--logo ${className}`.trim()}
+        style={style}
+        src={FATIAO_LOGO_SRC}
+        alt={name}
+        draggable={false}
+      />
+    )
+  }
+  // Legacy emoji / custom short glyph
   return (
     <span className={`ft-bot-avatar ft-bot-avatar--text ${className}`.trim()} style={style} aria-hidden="true">
-      {text || botInitial(bot)}
+      {stored}
     </span>
-  )
-}
-
-/**
- * One-click preset strip for the create modal and the config's General tab.
- * Re-clicking the active preset clears it (back to custom / initials).
- *
- * #264 — this grid is the ONLY avatar picker: there is no text input next to it, so
- * a raw `preset:*` token is never visible (and `title` would surface one on hover).
- * The `aria-label` is the raw preset id on purpose: no i18n key, no drift.
- */
-export function BotAvatarPresetPicker({
-  value,
-  onSelect,
-  size = 20,
-}: {
-  value: string
-  onSelect: (next: string) => void
-  size?: number
-}): JSX.Element {
-  const current = value.trim()
-  // #264 — if value is empty/whitespace, treat DEFAULT_BOT_AVATAR_PRESET as active
-  const effectiveValue = current === '' ? DEFAULT_BOT_AVATAR_PRESET : current
-  return (
-    <div className="ft-avatar-presets" role="group">
-      {BOT_AVATAR_PRESETS.map((preset) => {
-        const active = effectiveValue === preset.key
-        return (
-          <button
-            key={preset.key}
-            type="button"
-            className={`ft-avatar-preset${active ? ' active' : ''}`}
-            aria-pressed={active}
-            aria-label={preset.key}
-            onClick={() => onSelect(preset.key)}
-          >
-            <BotAvatarPresetGlyph preset={preset} size={size} />
-          </button>
-        )
-      })}
-    </div>
   )
 }
 

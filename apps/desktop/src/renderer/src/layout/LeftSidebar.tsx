@@ -48,10 +48,9 @@ import {
 } from '../bots/botConfigModel'
 import { HostSlotOutlet } from '../slots/SlotHost'
 import type { MainView } from './mainView'
+import { BotAvatar } from '../bots/BotAvatar'
 
 const { Text } = Typography
-
-import logo from '../assets/logo.png'
 import { acceptRenameTitle, buildTitleUiEventPayload } from './sessionRename'
 import SearchPanel from '../search/SearchPanel'
 import { sessionTitleMatches, isSearchableQuery } from '../search/searchModel'
@@ -246,6 +245,8 @@ interface LeftSidebarProps {
    * Optional: a sidebar rendered without it still compiles and still opens settings.
    */
   onBotDeleted?: (nextSessionId: string) => void
+  /** #285 — click avatar to generate prompt for this bot. */
+  onGenerateAvatar?: (botId: string) => void
 }
 
 export default function LeftSidebar({
@@ -256,6 +257,7 @@ export default function LeftSidebar({
   bot,
   onOpenBotConfig,
   onBotDeleted,
+  onGenerateAvatar,
 }: LeftSidebarProps): JSX.Element {
   const { message, modal } = App.useApp()
   const { store, dispatch, proactiveUnread, markProactiveRead } = useSession()
@@ -661,8 +663,18 @@ export default function LeftSidebar({
     <div className="ft-sidebar">
       <div className="ft-sidebar-brand">
         {/* #264 — the app's mark, not the bot's avatar: the avatar is now a chosen
-            monochrome glyph and two presets on one screen read as two products. */}
-        <img className="ft-sidebar-logo" src={logo} alt="" width={24} height={24} draggable={false} />
+            monochrome glyph and two presets on one screen read as two products.
+            #285 — clickable avatar triggers generation prompt for this bot. */}
+        <button
+          type="button"
+          className="ft-sidebar-avatar-btn"
+          title={t(locale, 'bot.avatar.clickToGenerate')}
+          aria-label={t(locale, 'bot.avatar.clickToGenerate')}
+          onMouseDown={preventSidebarFocus}
+          onClick={() => onGenerateAvatar?.(botId)}
+        >
+          <BotAvatar bot={{ id: botId, name: bot?.name ?? t(locale, 'nav.mainChat'), avatar: bot?.avatar }} size={24} />
+        </button>
         {/* #263 — the inner 主对话 row is gone: the bot's NAME in the brand header is
             the way into its main chat (the rail's bot icon is the other one). The
             wrapper is a no-drag island, because the rest of the brand is window drag. */}

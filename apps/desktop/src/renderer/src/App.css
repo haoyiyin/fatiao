@@ -6224,6 +6224,27 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex: 1;
   min-width: 0;
 }
+.ft-sidebar-avatar-btn,
+.ft-botconfig-avatar-btn {
+  -webkit-app-region: no-drag;
+  cursor: pointer;
+  padding: 0;
+  border: none;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--ft-radius-md);
+  transition: opacity var(--ft-ease), transform var(--ft-ease);
+}
+.ft-botconfig-avatar-btn {
+  border-radius: var(--ft-radius-md);
+}
+.ft-sidebar-avatar-btn:hover,
+.ft-botconfig-avatar-btn:hover {
+  opacity: 0.85;
+  transform: scale(1.05);
+}
 .ft-bot-channel-state {
   flex: 0 0 auto;
   font-size: 11px;

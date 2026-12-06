@@ -664,6 +664,8 @@
     "marketplace.section.manage": "管理",
     "marketplace.section.market": "市場",
     "common.edit": "編輯",
-    "bot.menu": "機器人操作"
+    "bot.menu": "機器人操作",
+    "bot.avatar.clickToGenerate": "Click to generate bot avatar",
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
   }
 }

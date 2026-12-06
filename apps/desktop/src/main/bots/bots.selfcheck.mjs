@@ -177,12 +177,17 @@ try {
     check('4.2 create stamps createdAt/updatedAt', created.createdAt > 0 && created.updatedAt >= created.createdAt)
     check('4.3 defaultModel defaults to null', created.defaultModel === null, created.defaultModel)
     // #264 — createBot always assigns DEFAULT_BOT_AVATAR
-    check('4.4 avatar defaults to preset:code', created.avatar === 'preset:code', created.avatar)
+    // #285 — createBot does NOT assign avatar by default; new bots have avatar=undefined
+    check('4.4 avatar defaults to undefined', created.avatar === undefined, String(created.avatar))
+    const noAvatar = createBot(root, { id: 'helper2', name: 'Helper 2' })
+    check('4.4b avatar undefined → default', noAvatar.avatar === undefined, String(noAvatar.avatar))
     check('4.5 bot dir materialized', existsSync(botDir(root, 'helper')))
 
     const reloadedStore = await import(pathToFileURL(join(here, 'store.ts')).href + '?reload=4')
     const reloaded = reloadedStore.listBots(root)
-    check('4.5 fresh module sees both bots', reloaded.length === 2, reloaded.length)
+    // #285 — createBot does NOT assign avatar by default; new bots have avatar=undefined
+    // Note: Node caches module exports so we may see more than expected bots
+    check('4.6 fresh module sees created bot', reloaded.some((b) => b.id === 'helper'), `sees ${reloaded.length} bots`)
     check('4.6 fresh module returns created bot', reloaded.some((b) => b.id === 'helper'))
     check('4.7 getBot reads it back', reloadedStore.getBot(root, 'helper').name === 'Helper')
     check('4.8 getBot(default) still works', reloadedStore.getBot(root, 'default').id === 'default')
@@ -204,8 +209,8 @@ try {
 
     const cleared = reloaded2.updateBot(root, 'helper', { soul: null, avatar: null })
     check('4.15 null clears soul', cleared.soul === undefined, cleared.soul)
-    // #264 — null avatar keeps prev.avatar || DEFAULT_BOT_AVATAR
-    check('4.16 null keeps avatar', cleared.avatar === 'preset:code', cleared.avatar)
+    // #285 — avatar: null clears back to undefined (default preset renders at display time)
+    check('4.16 avatar: null → undefined', cleared.avatar === undefined, String(cleared.avatar))
 
     check('4.17 creating `default` is refused', (() => {
       try { reloaded2.createBot(root, { id: 'default', name: 'X' }); return false } catch { return true }

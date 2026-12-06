@@ -664,6 +664,8 @@
     "output.browserHome": "Главная",
     "output.computerTab": "Компьютер",
     "output.computerNewTab": "Открыть компьютер",
-    "output.computerUnavailable": "Docker или виртуализация недоступны"
+    "output.computerUnavailable": "Docker или виртуализация недоступны",
+    "bot.avatar.clickToGenerate": "Click to generate bot avatar",
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
   }
 }

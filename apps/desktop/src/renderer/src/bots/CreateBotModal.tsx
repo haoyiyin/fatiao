@@ -2,9 +2,8 @@
  * #252 — "new bot" quick modal.
  *
  * Only the two fields that make a bot a bot are required (`name`, `soul` is
- * optional). `avatar` is picked from the built-in vector presets (#264): the
- * picker is a grid of icons and there is deliberately NO text input, so a raw
- * `preset:*` key never becomes user-visible UI. `defaultModel` is a plain
+ * optional). `avatar` is NOT editable here: new bots get no avatar field,
+ * falling back to Fatiao product logo. `defaultModel` is a plain
  * `providerId::modelId` string; `null` (the empty Select) means "follow the
  * host default", which is exactly what the host stores for an omitted value.
  */
@@ -12,7 +11,6 @@ import { useEffect, useState } from 'react'
 import { App, Input, Modal, Select } from 'antd'
 import { t } from '../i18n/i18n'
 import { parseModelValue } from '../hooks/useChatModelOptions'
-import { BotAvatarPresetPicker, DEFAULT_BOT_AVATAR_PRESET } from './BotAvatar'
 
 export function CreateBotModal({
   open,
@@ -30,7 +28,6 @@ export function CreateBotModal({
   const { message } = App.useApp()
   const [name, setName] = useState('')
   const [soul, setSoul] = useState('')
-  const [avatar, setAvatar] = useState(DEFAULT_BOT_AVATAR_PRESET)
   const [model, setModel] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
 
@@ -39,7 +36,6 @@ export function CreateBotModal({
     if (!open) return
     setName('')
     setSoul('')
-    setAvatar(DEFAULT_BOT_AVATAR_PRESET)
     setModel(undefined)
     setBusy(false)
   }, [open])
@@ -52,7 +48,6 @@ export function CreateBotModal({
       const res = (await window.api.bots.create({
         name: trimmed,
         ...(soul.trim() ? { soul } : {}),
-        avatar: avatar.trim() || DEFAULT_BOT_AVATAR_PRESET,
         defaultModel: parseModelValue(model ?? '') ?? null,
       })) as { ok?: boolean; value?: BotRecord; message?: string }
       if (!res?.ok || !res.value) {
@@ -90,12 +85,7 @@ export function CreateBotModal({
             autoFocus
           />
         </label>
-        <div className="ft-bot-field">
-          <span className="ft-bot-field-label">{t(locale, 'bot.general.avatar')}</span>
-          {/* #264 — pick a built-in icon, nothing to type: no free-text field, so no
-              raw `preset:*` token (or URL, or emoji) is ever exposed to the user. */}
-          <BotAvatarPresetPicker value={avatar} onSelect={setAvatar} />
-        </div>
+
         <label className="ft-bot-field">
           <span className="ft-bot-field-label">{t(locale, 'bot.general.soul')}</span>
           <Input.TextArea

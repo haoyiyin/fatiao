@@ -95,6 +95,7 @@ export const BOT_SKILL_CONTENT_MAX_CHARS = 100_000
 export const BOT_MEMORY_DEFAULT_TARGET = 'memory'
 export const BOT_MEMORY_TARGETS = ['user', 'memory', 'failure'] as const
 export const BOT_CLEAR_SESSIONS_DEFAULT_DAYS = 30
+export const BOT_AVATAR_MAX_CHARS = 262_144
 
 type MemoryTarget = (typeof BOT_MEMORY_TARGETS)[number]
 
@@ -872,7 +873,7 @@ const CreateArgsSchema = z
   .object({
     name: z.string().min(1).max(64),
     soul: z.string().max(32_768).optional(),
-    avatar: z.string().max(4096).optional(),
+    avatar: z.string().max(BOT_AVATAR_MAX_CHARS).optional(),
     defaultModel: ModelSchema.nullable().optional(),
   })
   .strict()
@@ -882,7 +883,7 @@ const UpdateArgsSchema = z
     botId: BotIdSchema,
     name: z.string().min(1).max(64).optional(),
     soul: z.string().max(32_768).nullable().optional(),
-    avatar: z.string().max(4096).nullable().optional(),
+    avatar: z.string().max(BOT_AVATAR_MAX_CHARS).nullable().optional(),
     defaultModel: ModelSchema.nullable().optional(),
   })
   .strict()

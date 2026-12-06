@@ -21,6 +21,7 @@ import { useSettings } from '../state/SettingsContext'
 import { MAIN_CHAT_ID, DEFAULT_BOT_ID, mainChatId } from '../state/mainChat'
 import { useAgentBridge } from '../hooks/useAgentBridge'
 import { loadLayout, saveLayout } from '../state/storage'
+import { buildBotAvatarPrompt } from '../bots/BotAvatar'
 import { DEFAULT_OVERLAY_PCT, clampOverlayPct, hostWidthForWindow } from './overlayClamp'
 import { shouldCollapseOutputOnEscape } from './overlayEscape'
 import type { LayoutState } from '../types/session'
@@ -347,30 +348,49 @@ export default function AppShell(): JSX.Element {
    * 「新建插件 / 技能 / 资源库」三个 `+` 共用的一条路（issue #210）：切到**主 chat**
    * ⇒ 切到 chat 视图 ⇒ 把模板填进 composer。
    *
-   * MUST be `session/select` onto MAIN_CHAT_ID, never `session/clearActive`: the spec
-   * says the `+` fills the MAIN CHAT (no new session, no empty hero). ChatComposer
-   * (the in-session composer) listens for FILL_COMPOSER_EVENT too, so the fill lands
-   * on the main-chat box — the old clearActive path made the `+` look like it opened
-   * a fresh hero instead. Three timeouts (0/50/150) because the view switch mounts
-   * the composer after the click: the first shot often finds no listener (the fill
-   * is idempotent, see shouldApplyComposerFill).
+   * When targetBotId is passed: if different from active bot, switch bot; otherwise
+   * select that bot's main chat. When omitted: keep selecting MAIN_CHAT_ID.
+   * MUST be `session/select` onto MAIN_CHAT_ID (or mainChatId(botId)), never
+   * `session/clearActive`: the spec says the `+` fills the MAIN CHAT (no new session,
+   * no empty hero). ChatComposer (the in-session composer) listens for FILL_COMPOSER_EVENT
+   * too, so the fill lands on the main-chat box — the old clearActive path made the
+   * `+` look like it opened a fresh hero instead. Three timeouts (0/50/150) because
+   * the view switch mounts the composer after the click: the first shot often finds
+   * no listener (the fill is idempotent, see shouldApplyComposerFill).
    */
   const fillMainChatComposer = useCallback(
-    (text: string) => {
+    (text: string, targetBotId?: string) => {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-      dispatch({ type: 'session/select', sessionId: MAIN_CHAT_ID })
+      if (targetBotId) {
+        if (targetBotId !== (store.activeBotId ?? DEFAULT_BOT_ID)) {
+          dispatch({ type: 'session/setActiveBot', botId: targetBotId })
+        } else {
+          dispatch({ type: 'session/select', sessionId: mainChatId(targetBotId) })
+        }
+      } else {
+        dispatch({ type: 'session/select', sessionId: MAIN_CHAT_ID })
+      }
       setMainView('chat')
       const fill = () => requestComposerFill(text)
       window.setTimeout(fill, 0)
       window.setTimeout(fill, 50)
       window.setTimeout(fill, 150)
     },
-    [dispatch],
+    [dispatch, store.activeBotId],
   )
 
   const handleCreatePlugin = useCallback(() => {
     fillMainChatComposer(t(settings.locale, 'plugins.createTemplate'))
   }, [fillMainChatComposer, settings.locale])
+
+  /** #285 — generate avatar prompt for a bot. */
+  const handleGenerateBotAvatar = useCallback((targetBotId: string) => {
+    const target = bots.find((b) => b.id === targetBotId)
+    fillMainChatComposer(
+      buildBotAvatarPrompt(settings.locale, { id: targetBotId, name: target?.name ?? targetBotId }),
+      targetBotId,
+    )
+  }, [bots, fillMainChatComposer, settings.locale])
 
   const handleCreateSkill = useCallback(() => {
     fillMainChatComposer(t(settings.locale, 'skills.createTemplate'))
@@ -527,6 +547,7 @@ export default function AppShell(): JSX.Element {
             bot={activeBot}
             onOpenBotConfig={() => setMainView('botconfig')}
             onBotDeleted={handleBotDeleted}
+            onGenerateAvatar={handleGenerateBotAvatar}
           />
         </Sider>
       )}
@@ -545,6 +566,7 @@ export default function AppShell(): JSX.Element {
               onCreatePlugin={handleCreatePlugin}
               onChanged={refreshBots}
               onDeleted={handleBotDeleted}
+              onGenerateAvatar={handleGenerateBotAvatar}
             />
           ) : (
             <Empty description={t(settings.locale, 'bot.notFound')} style={{ marginTop: 64 }} />

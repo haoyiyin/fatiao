@@ -664,6 +664,8 @@
     "output.browserHome": "Trang chủ",
     "output.computerTab": "Máy tính",
     "output.computerNewTab": "Mở máy tính",
-    "output.computerUnavailable": "Không có Docker hoặc môi trường ảo hóa"
+    "output.computerUnavailable": "Không có Docker hoặc môi trường ảo hóa",
+    "bot.avatar.clickToGenerate": "Click to generate bot avatar",
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
   }
 }
