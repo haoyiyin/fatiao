@@ -391,7 +391,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
           {!isAsk && !message.toolName ? t(locale, 'chat.toolNameless') : null}
           {/* Raw tool name when mapped */}
           {humanized?.mapped === true && humanized.rawName !== humanized.verb && (
-            <span className="ft-tool-row-raw-name" title={humanized.rawName}>{humanized.rawName}</span>
+            <span className="ft-tool-row-raw-name" title={humanized.rawName}> {' '}{humanized.rawName}</span>
           )}
         </span>
         {promptHead.kind && <span className="ft-tool-row-kind">{promptHead.kind}</span>}

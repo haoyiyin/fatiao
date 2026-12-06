@@ -349,12 +349,17 @@ export default function MessageList({
   // assistant (same turnId, else same runId) so they render between thinking
   // and the answer — after the run ends they stay visible with the bubble.
   // #293: build turn process rail layout (pure function, view-level grouping)
-  const { railByAssistantId, suppressOwnThinkingIds, trailingActiveRail } = buildTurnProcessLayout(displayMessages, isRunning)
+  const { railByAssistantId, suppressOwnThinkingIds, trailingActiveRail, consumedMessageIds } = buildTurnProcessLayout(displayMessages, isRunning)
 
   const toolsByAssistantId = new Map<string, typeof transcript>()
   const nestedToolIds = new Set<string>()
   const assistants = displayMessages.filter((m) => m.role === 'assistant')
+  // #293: handle consumedMessageIds cleanly - omit consumed rail steps from both paintMessages and toolsByAssistantId
   for (const m of displayMessages) {
+    if (consumedMessageIds.has(m.id)) {
+      nestedToolIds.add(m.id)
+      continue
+    }
     if (m.role !== 'tool-call') continue
     const owner = m.turnId
       ? assistants.findLast((a) => a.turnId === m.turnId)

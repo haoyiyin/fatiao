@@ -38,9 +38,11 @@ export function buildTurnProcessLayout(
   railByAssistantId: Map<string, TurnProcessGroup>
   suppressOwnThinkingIds: Set<string>
   trailingActiveRail: TurnProcessGroup | null
+  consumedMessageIds: Set<string>
 } {
   const railByAssistantId = new Map<string, TurnProcessGroup>()
   const suppressOwnThinkingIds = new Set<string>()
+  const consumedMessageIds = new Set<string>()
   let trailingActiveRail: TurnProcessGroup | null = null
 
   // Partition into segments between user/system boundaries
@@ -82,6 +84,23 @@ export function buildTurnProcessLayout(
         assistantRows.push(msg)
       } else if (msg.role === 'tool-call') {
         toolRows.push(msg)
+      }
+    }
+
+    // #293: track IDs to consume (tool-calls + empty intermediate assistants)
+    for (const tool of toolRows) {
+      consumedMessageIds.add(tool.id)
+    }
+    for (let i = 0; i < assistantRows.length - 1; i++) {
+      const assistant = assistantRows[i]
+      const trimmedContent = typeof assistant.content === 'string' ? assistant.content.trim() : ''
+      // Empty text content → consume ID (thinking already in rail steps)
+      if (trimmedContent === '') {
+        consumedMessageIds.add(assistant.id)
+      }
+      // Non-empty text with thinking → keep visible, suppress duplicate rendering
+      else if (typeof assistant.thinking === 'string' && assistant.thinking.length > 0) {
+        suppressOwnThinkingIds.add(assistant.id)
       }
     }
 
@@ -198,7 +217,7 @@ export function buildTurnProcessLayout(
     }
   }
 
-  return { railByAssistantId, suppressOwnThinkingIds, trailingActiveRail }
+  return { railByAssistantId, suppressOwnThinkingIds, trailingActiveRail, consumedMessageIds }
 }
 
 /** Active reader protection: collapse on finish only if user didn't interact. */

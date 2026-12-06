@@ -6432,10 +6432,11 @@ html[data-platform="darwin"] .ft-bot-rail {
 
 /* ── Tool row raw name (muted, small) ─────────────────────────────────────── */
 .ft-tool-row-raw-name {
-  font-size: 11px;
-  color: var(--ft-text-muted);
   margin-left: 6px;
-  font-style: italic;
+  font-family: var(--ft-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.58;
 }
 
 /* ── #293 Turn Process Rail (flat UI) ────────────────────────────────────── */
