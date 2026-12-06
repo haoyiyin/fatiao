@@ -56,6 +56,20 @@ export type MessageKey =
   | 'nav.mainChat'
   | 'nav.activity'
   | 'nav.ideas'
+  | 'oauth.section.title'
+  | 'oauth.mode.used'
+  | 'oauth.mode.left'
+  | 'oauth.refresh'
+  | 'oauth.status.connected'
+  | 'oauth.status.not_connected'
+  | 'oauth.stale'
+  | 'oauth.quota.unavailable'
+  | 'oauth.quota.external'
+  | 'oauth.quota.afterFirstRequest'
+  | 'oauth.actions.signin'
+  | 'oauth.actions.signout'
+  | 'oauth.actions.refresh'
+  | 'oauth.actions.cancel'
   | 'nav.projectDefault'
   | 'nav.projectEdit'
   | 'nav.projectRemove'
@@ -757,6 +771,20 @@ const zh: Record<MessageKey, string> = {
   'nav.mainChat': 'Fatiao',
   'nav.activity': '动态',
   'nav.ideas': '灵感',
+  'oauth.section.title': 'OAuth 提供商',
+  'oauth.mode.used': '已用',
+  'oauth.mode.left': '剩余',
+  'oauth.refresh': '刷新全部',
+  'oauth.status.connected': '已连接',
+  'oauth.status.not_connected': '未登录',
+  'oauth.stale': '数据陈旧',
+  'oauth.quota.unavailable': '此提供商不支持配额显示',
+  'oauth.quota.external': '查看使用情况',
+  'oauth.quota.afterFirstRequest': '首次请求后更新',
+  'oauth.actions.signin': '登录',
+  'oauth.actions.signout': '登出',
+  'oauth.actions.refresh': '刷新配额',
+  'oauth.actions.cancel': '取消',
   'nav.sessions': '历史会话',
   'nav.projectDefault': '默认',
   'nav.projectEdit': '编辑文件夹名称',
@@ -1467,6 +1495,20 @@ const en: Record<MessageKey, string> = {
   'nav.mainChat': 'Fatiao',
   'nav.activity': 'Activity',
   'nav.ideas': 'Ideas',
+  'oauth.section.title': 'OAuth Providers',
+  'oauth.mode.used': 'Used',
+  'oauth.mode.left': 'Left',
+  'oauth.refresh': 'Refresh all',
+  'oauth.status.connected': 'Connected',
+  'oauth.status.not_connected': 'Not signed in',
+  'oauth.stale': 'Stale',
+  'oauth.quota.unavailable': 'This provider does not support quota display',
+  'oauth.quota.external': 'View usage',
+  'oauth.quota.afterFirstRequest': 'Updates after first request',
+  'oauth.actions.signin': 'Sign in',
+  'oauth.actions.signout': 'Sign out',
+  'oauth.actions.refresh': 'Refresh quota',
+  'oauth.actions.cancel': 'Cancel',
   'nav.sessions': 'History sessions',
   'nav.projectDefault': 'Default',
   'nav.projectEdit': 'Edit folder name',

@@ -666,6 +666,20 @@
     "output.computerNewTab": "Mở máy tính",
     "output.computerUnavailable": "Không có Docker hoặc môi trường ảo hóa",
     "bot.avatar.clickToGenerate": "Click to generate bot avatar",
-    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: "
+    "bot.avatar.generateTemplate": "Please design and generate a custom avatar (SVG or image) for bot \"{name}\" (botId: {id}), then use the bot.update tool to apply it as this bot's avatar. Desired style: ",
+    "oauth.section.title": "OAuth Providers",
+    "oauth.mode.used": "Used",
+    "oauth.mode.left": "Left",
+    "oauth.refresh": "Refresh all",
+    "oauth.status.connected": "Connected",
+    "oauth.status.not_connected": "Not signed in",
+    "oauth.stale": "Stale",
+    "oauth.quota.unavailable": "This provider does not support quota display",
+    "oauth.quota.external": "View usage",
+    "oauth.quota.afterFirstRequest": "Updates after first request",
+    "oauth.actions.signin": "Sign in",
+    "oauth.actions.signout": "Sign out",
+    "oauth.actions.refresh": "Refresh quota",
+    "oauth.actions.cancel": "Cancel"
   }
 }

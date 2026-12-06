@@ -14,6 +14,7 @@ import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
 import AboutSection from './AboutSection'
 import { CustomModelsSection } from './CustomModelsSection'
+import { OAuthProvidersSection } from './OAuthProvidersSection'
 import type { SettingsTabKey } from './settingsNav'
 import { shouldCloseSettingsOnEscape } from './settingsEscape'
 import { HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
@@ -214,10 +215,10 @@ export default function SettingsPanel({ tab, onTabChange, onClose }: SettingsPan
             )}
           </>
         ) : tab === 'model' ? (
-          // 模型页由宿主自己渲染（2026-10-27 自定义模型收归宿主）：CRUD 的落盘、
-          // 探测与校验都在 main 的 agent/customModels，页面只是卡片网格。
-          // 没有任何 pack 座位、也没有回退提示 —— 页面永远在。
-          <CustomModelsSection />
+          <>
+            <OAuthProvidersSection />
+            <CustomModelsSection />
+          </>
         ) : tab === 'evolution' ? (
           <HostSlotOutlet name="shell.main.evolution" />
         ) : (
