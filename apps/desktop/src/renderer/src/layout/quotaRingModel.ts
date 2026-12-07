@@ -146,12 +146,7 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
     authKinds: ['device_code'],
     quotaSupport: 'active',
     usageUrl: 'https://github.com/settings/copilot',
-    endpoints: ['github.com', 'api.github.com'],
-    regionFieldLabelKey: 'oauth.form.githubHost',
-    regions: [
-      { id: 'github.com', labelKey: 'oauth.region.githubCom', endpoint: 'github.com' },
-      { id: 'ghe', labelKey: 'oauth.region.githubGhe', endpoint: 'enterprise', requiresEnterpriseDomain: true }
-    ]
+    endpoints: ['github.com', 'api.github.com']
   }
 ]
 
@@ -196,12 +191,6 @@ export function getProviderRegionConfig(providerId: string): { labelKey: string;
 export function buildLoginOptions(providerId: string, region?: string, enterpriseDomain?: string): { region?: string; enterpriseDomain?: string } | undefined {
   if (providerId === 'kimi-oauth' && region) {
     return { region }
-  }
-  if (providerId === 'github-copilot') {
-    if (region) {
-      return enterpriseDomain?.trim() ? { region, enterpriseDomain: enterpriseDomain.trim() } : { region }
-    }
-    return enterpriseDomain?.trim() ? { enterpriseDomain: enterpriseDomain.trim() } : undefined
   }
   return undefined
 }

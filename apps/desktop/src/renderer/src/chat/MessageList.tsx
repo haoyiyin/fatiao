@@ -19,7 +19,7 @@ import {
 } from './stickToBottom'
 import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
-import { buildTurnProcessLayout, derivePreFirstTokenHint } from './turnProcessRailModel'
+import { buildTurnProcessLayout, derivePreFirstTokenHint, shouldShowPreFirstTokenPending } from './turnProcessRailModel'
 import { TurnProcessRail } from './TurnProcessRail'
 import type { Session, KBTextSegment } from '../types/session'
 import { messageCardIds } from '../state/sessionHistory'
@@ -267,21 +267,7 @@ export default function MessageList({
   })()
 
   // Ephemeral pending: agent running and no assistant reply after last user message.
-  const showPending = ((): boolean => {
-    if (!active?.running) return false
-    if (transcript.length === 0) return true
-    let lastUserIdx = -1
-    for (let i = transcript.length - 1; i >= 0; i--) {
-      if (transcript[i].role === 'user') {
-        lastUserIdx = i
-        break
-      }
-    }
-    if (lastUserIdx === -1) {
-      return !transcript.some((m) => m.role === 'assistant')
-    }
-    return !transcript.slice(lastUserIdx + 1).some((m) => m.role === 'assistant')
-  })()
+  const showPending = shouldShowPreFirstTokenPending(transcript, Boolean(active?.running))
 
   const lastMsg = transcript[transcript.length - 1]
 

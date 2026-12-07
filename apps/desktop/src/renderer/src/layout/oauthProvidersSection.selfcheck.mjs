@@ -197,18 +197,14 @@ if (kimiCfg) {
   check('kimi-oauth options include mainland-cn and global', ids.includes('mainland-cn') && ids.includes('global'), JSON.stringify(ids))
 }
 const githubCfg = getProviderRegionConfig('github-copilot')
-check('github-copilot has region config', githubCfg !== null, 'got null')
-if (githubCfg) {
-  const gheOpt = githubCfg.options.find(o => o.id === 'ghe')
-  check('ghe option has requiresEnterpriseDomain:true', gheOpt?.requiresEnterpriseDomain === true, JSON.stringify(gheOpt))
-}
+check('github-copilot has no region config (github.com only)', githubCfg === null, JSON.stringify(githubCfg))
 
 // 3. buildLoginOptions
 console.log('\n[3] buildLoginOptions')
 const kimiOpts = buildLoginOptions('kimi-oauth', 'global')
 check('kimi-oauth returns {region:"global"}', JSON.stringify(kimiOpts) === JSON.stringify({ region: 'global' }), JSON.stringify(kimiOpts))
-const githubGheOpts = buildLoginOptions('github-copilot', 'ghe', 'github.acme.com')
-check('github-copilot ghe returns {region:"ghe",enterpriseDomain:"github.acme.com"}', JSON.stringify(githubGheOpts) === JSON.stringify({ region: 'ghe', enterpriseDomain: 'github.acme.com' }), JSON.stringify(githubGheOpts))
+const githubOpts = buildLoginOptions('github-copilot', 'ghe', 'github.acme.com')
+check('github-copilot returns undefined (github.com only)', githubOpts === undefined, JSON.stringify(githubOpts))
 const otherOpts = buildLoginOptions('claude-oauth', 'any')
 check('other providers return undefined', otherOpts === undefined, JSON.stringify(otherOpts))
 
@@ -289,9 +285,12 @@ const h2s = byType(tree, 'h2')
 check('<h2> present', h2s.length === 1, `count=${h2s.length}`)
 const addIdx = tree.findIndex(n => n === addBtn[0])
 const h2Idx = tree.findIndex(n => n === h2s[0])
-check('[data-ft-oauth-add] BEFORE <h2>', addIdx < h2Idx, `addIdx=${addIdx},h2Idx=${h2Idx}`)
+check('[data-ft-oauth-add] AFTER <h2>', addIdx > h2Idx, `addIdx=${addIdx},h2Idx=${h2Idx}`)
 const addLabel = texts(walk(addBtn[0])).join('')
-check('add button has "+ OAuth Sign in" (en)', addLabel?.includes('OAuth Sign in'), JSON.stringify(addLabel))
+check('add button label is "Sign in" (en)', addLabel === 'Sign in', JSON.stringify(addLabel))
+check('t("zh", "oauth.addLogin") === "登录"', t('zh', 'oauth.addLogin') === '登录', JSON.stringify(t('zh', 'oauth.addLogin')))
+check('t("zh", "oauth.section.subtitle") === "订阅账号的实时额度"', t('zh', 'oauth.section.subtitle') === '订阅账号的实时额度', JSON.stringify(t('zh', 'oauth.section.subtitle')))
+check('t("en", "oauth.section.subtitle") === "Live quota for subscription accounts"', t('en', 'oauth.section.subtitle') === 'Live quota for subscription accounts', JSON.stringify(t('en', 'oauth.section.subtitle')))
 
 console.log('\n[8b] Connected-only list')
 providersList = [
@@ -361,13 +360,9 @@ if (loginCard2.length > 0) {
     providerSelectGithub[0].props.onChange({ target: { value: 'github-copilot' } })
     tree = render()
     const ghRegionSelect2 = byProp(tree, 'data-ft-oauth-region-select', '1')
-    check('github-copilot has [data-ft-oauth-region-select="1"]', ghRegionSelect2.length === 1, `count=${ghRegionSelect2.length}`)
-    if (ghRegionSelect2.length > 0) {
-      ghRegionSelect2[0].props.onChange({ target: { value: 'ghe' } })
-      tree = render()
-      const ghEnterpriseInput = byProp(tree, 'data-ft-oauth-enterprise-domain', '1')
-      check('github-copilot ghe shows [data-ft-oauth-enterprise-domain="1"]', ghEnterpriseInput.length === 1, `count=${ghEnterpriseInput.length}`)
-    }
+    check('github-copilot has NO [data-ft-oauth-region-select="1"]', ghRegionSelect2.length === 0, `count=${ghRegionSelect2.length}`)
+    const ghEnterpriseInput2 = byProp(tree, 'data-ft-oauth-enterprise-domain', '1')
+    check('github-copilot has NO [data-ft-oauth-enterprise-domain="1"]', ghEnterpriseInput2.length === 0, `count=${ghEnterpriseInput2.length}`)
   }
 }
 // Change to claude-oauth - no region select
@@ -511,7 +506,7 @@ function validateHeaderOrder(src) {
   const addMatch = src.match(/data-ft-oauth-add="1"/)
   const h2Match = src.match(/<h2>/)
   if (!addMatch || !h2Match) return { ok: false, reason: 'missing elements' }
-  if (addMatch.index > h2Match.index) return { ok: false, reason: 'add after h2' }
+  if (addMatch.index < h2Match.index) return { ok: false, reason: 'add before h2' }
   return { ok: true }
 }
 
@@ -568,8 +563,9 @@ const mockCssWithBoxShadow = oauthQuotaCss + '\n.ft-mock-box {\n  box-shadow: 0 
 check('(a) box-shadow injection fails guard', validateOAuthCss(mockCssWithBoxShadow).ok === false, 'mutation should fail')
 const mockCssWithBorder = oauthQuotaCss.replace(/border:\s*var\(--ft-border\)/, 'border: 1px solid var(--ft-border)')
 check('(b) literal border injection fails guard', validateOAuthCss(mockCssWithBorder).ok === false, 'mutation should fail')
-const oauthSectionSrcSwapped = '<h2>title</h2>' + oauthSectionSrc.replace(/<h2>[\s\S]*?<\/h2>/, '')
-check('(c) swap <h2> ahead of data-ft-oauth-add fails guard', validateHeaderOrder(oauthSectionSrcSwapped).ok === false && oauthSectionSrcSwapped !== oauthSectionSrc, 'mutation should fail')
+const oauthSectionSrcSwapped = '<button data-ft-oauth-add="1"></button>' + oauthSectionSrc.replace(/<button[^>]*data-ft-oauth-add="1"[^>]*>[\s\S]*?<\/button>/, '')
+check('(c) swap data-ft-oauth-add ahead of <h2> fails guard', validateHeaderOrder(oauthSectionSrcSwapped).ok === false && oauthSectionSrcSwapped !== oauthSectionSrc, 'mutation should fail')
+check('validateHeaderOrder(oauthSectionSrc).ok === true', validateHeaderOrder(oauthSectionSrc).ok === true, 'original must pass')
 const oauthSectionSrcNoFilter = oauthSectionSrc.replace(/isProviderVisibleInConnectedList/g, 'fakeFilter')
 check('(d) remove filter call fails guard', validateConnectedFilter(oauthSectionSrcNoFilter).ok === false, 'mutation should fail')
 const w85b = { name: 'test', used: 85 }

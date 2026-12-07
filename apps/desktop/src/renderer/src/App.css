@@ -6891,8 +6891,6 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-chat-jump-bottom {
   position: sticky;
   bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -6906,6 +6904,9 @@ html[data-platform="darwin"] .ft-bot-rail {
   box-shadow: none;
   z-index: 2;
   margin-top: 8px;
+  align-self: center;
+  width: fit-content;
+  flex-shrink: 0;
 }
 
 .ft-chat-jump-bottom:hover {

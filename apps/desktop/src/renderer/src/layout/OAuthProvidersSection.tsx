@@ -62,8 +62,6 @@ export function OAuthProvidersSection() {
   const selectedProviderIdRef = useRef<string>(DEFAULT_OAUTH_PROVIDER_CATALOG[0].id)
   useEffect(() => { selectedProviderIdRef.current = selectedProviderId }, [selectedProviderId])
   const [selectedRegion, setSelectedRegion] = useState<string>(() => getProviderRegionConfig(DEFAULT_OAUTH_PROVIDER_CATALOG[0].id)?.defaultRegion ?? '')
-  const [enterpriseDomain, setEnterpriseDomain] = useState('')
-  const [domainError, setDomainError] = useState(false)
   const [loginInFlight, setLoginInFlight] = useState(false)
   const [copiedCode, setCopiedCode] = useState(false)
   const [promptInput, setPromptInput] = useState('')
@@ -169,13 +167,6 @@ export function OAuthProvidersSection() {
   }, [fetchProviders, subscribeQuotas])
 
   const handleStartLogin = async () => {
-    const cfg = getProviderRegionConfig(selectedProviderId)
-    const requiresDomain = Boolean(cfg?.options.find(o => o.id === selectedRegion)?.requiresEnterpriseDomain)
-    if (requiresDomain && !enterpriseDomain.trim()) {
-      setDomainError(true)
-      return
-    }
-    setDomainError(false)
     let succeeded = false
     setLoginInFlight(true)
     setPending(null)
@@ -183,7 +174,7 @@ export function OAuthProvidersSection() {
     setLoginError(null)
     setPromptInput('')
     try {
-      const res = await window.api.modelAuthOAuthLogin(selectedProviderId, buildLoginOptions(selectedProviderId, selectedRegion, enterpriseDomain.trim())) as { ok?: boolean; message?: string }
+      const res = await window.api.modelAuthOAuthLogin(selectedProviderId, buildLoginOptions(selectedProviderId, selectedRegion)) as { ok?: boolean; message?: string }
       if (res?.ok === false) {
         setLoginError(res.message || t(locale, 'oauth.status.actionRequired'))
       } else {
@@ -286,9 +277,6 @@ export function OAuthProvidersSection() {
     <div className="ft-oauth-section">
       <div className="ft-oauth-header">
         <div className="ft-oauth-header-left">
-          <button type="button" className="ft-oauth-btn ft-oauth-btn-primary" data-ft-oauth-add="1" onClick={() => setLoginOpen(!loginOpen)}>
-            {t(locale, 'oauth.addLogin')}
-          </button>
           <div className="ft-oauth-title-wrap">
             <h2>{t(locale, 'oauth.section.title')}</h2>
             <p className="ft-oauth-subtitle">{t(locale, 'oauth.section.subtitle')}</p>
@@ -306,6 +294,9 @@ export function OAuthProvidersSection() {
           <button type="button" className="ft-oauth-btn" data-ft-oauth-refresh-all="1" onClick={handleRefreshAll}>
             {t(locale, 'oauth.refresh')}
           </button>
+          <button type="button" className="ft-oauth-btn ft-oauth-btn-primary" data-ft-oauth-add="1" onClick={() => setLoginOpen(!loginOpen)}>
+            {t(locale, 'oauth.addLogin')}
+          </button>
         </div>
       </div>
 
@@ -322,8 +313,6 @@ export function OAuthProvidersSection() {
                   const nextId = e.target.value
                   setSelectedProviderId(nextId)
                   setSelectedRegion(getProviderRegionConfig(nextId)?.defaultRegion ?? '')
-                  setEnterpriseDomain('')
-                  setDomainError(false)
                   setPending(null)
                   setPrompt(null)
                   setPromptInput('')
@@ -352,9 +341,6 @@ export function OAuthProvidersSection() {
                     onChange={(e) => {
                       const nextRegion = e.target.value
                       setSelectedRegion(nextRegion)
-                      const requiresDomain = cfg.options.some(o => o.id === nextRegion && o.requiresEnterpriseDomain)
-                      if (!requiresDomain) setEnterpriseDomain('')
-                      setDomainError(false)
                       setLoginError(null)
                     }}
                   >
@@ -364,24 +350,7 @@ export function OAuthProvidersSection() {
               )
             })()}
 
-            {(() => {
-              const cfg = getProviderRegionConfig(selectedProviderId)
-              const requiresDomain = cfg?.options.find(o => o.id === selectedRegion)?.requiresEnterpriseDomain
-              if (!requiresDomain) return null
-              return (
-                <div className="ft-oauth-form-field">
-                  <label>{t(locale, 'oauth.form.enterpriseDomain')}</label>
-                  <input
-                    data-ft-oauth-enterprise-domain="1"
-                    className={`ft-oauth-input ${domainError ? 'ft-oauth-input--error' : ''}`}
-                    placeholder="github.company.com"
-                    value={enterpriseDomain}
-                    onChange={(e) => { setEnterpriseDomain(e.target.value); setDomainError(false) }}
-                  />
-                  {domainError && <div className="ft-oauth-error-text">{t(locale, 'oauth.form.enterpriseDomainRequired')}</div>}
-                </div>
-              )
-            })()}
+
 
             <div className="ft-oauth-form-actions">
               {(() => {
@@ -426,7 +395,7 @@ export function OAuthProvidersSection() {
                 const cfg = getProviderRegionConfig(selectedProviderId)
                 if (cfg) {
                   const opt = cfg.options.find(o => o.id === selectedRegion) ?? cfg.options[0]
-                  const endpoint = opt?.requiresEnterpriseDomain ? (enterpriseDomain.trim() || opt.endpoint) : opt?.endpoint
+                  const endpoint = opt?.endpoint
                   if (endpoint) return <span className="ft-oauth-chip">{endpoint}</span>
                   return null
                 }

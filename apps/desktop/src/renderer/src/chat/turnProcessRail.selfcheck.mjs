@@ -9,7 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const srcDir = path.join(__dirname, '..') // renderer/src/
 
 // Import helper functions (need to mock DOM for React components)
-const { buildTurnProcessLayout, derivePreFirstTokenHint, shouldCollapseRailOnFinish, formatRailDuration } = await import('./turnProcessRailModel.ts')
+const { buildTurnProcessLayout, derivePreFirstTokenHint, shouldCollapseRailOnFinish, formatRailDuration, shouldShowPreFirstTokenPending } = await import('./turnProcessRailModel.ts')
 
 let passed = 0
 let failed = 0
@@ -252,6 +252,51 @@ test('No two .ts/.tsx files share same case-insensitive basename in chat/', () =
   // Verify turnProcessRailModel.ts and TurnProcessRail.tsx both exist
   assert.ok(stems.includes('turnprocessrailmodel'), 'turnProcessRailModel.ts must exist')
   assert.ok(stems.includes('turnprocessrail'), 'TurnProcessRail.tsx must exist')
+})
+
+// Test: shouldShowPreFirstTokenPending
+
+test('shouldShowPreFirstTokenPending returns false when !running', () => {
+  assert.strictEqual(shouldShowPreFirstTokenPending([], false), false)
+  assert.strictEqual(shouldShowPreFirstTokenPending([{ role: 'user' }], false), false)
+})
+
+test('shouldShowPreFirstTokenPending returns true when running=true, empty transcript', () => {
+  assert.strictEqual(shouldShowPreFirstTokenPending([], true), true)
+})
+
+test('shouldShowPreFirstTokenPending returns true when running=true, [user]', () => {
+  assert.strictEqual(shouldShowPreFirstTokenPending([{ role: 'user' }], true), true)
+})
+
+test('shouldShowPreFirstTokenPending returns false when running=true, [user, tool-call]', () => {
+  assert.strictEqual(shouldShowPreFirstTokenPending([{ role: 'user' }, { role: 'tool-call' }], true), false)
+})
+
+test('shouldShowPreFirstTokenPending returns false when running=true, [user, assistant]', () => {
+  assert.strictEqual(shouldShowPreFirstTokenPending([{ role: 'user' }, { role: 'assistant' }], true), false)
+})
+
+test('shouldShowPreFirstTokenPending returns true when running=true, [user, assistant, user]', () => {
+  assert.strictEqual(shouldShowPreFirstTokenPending([{ role: 'user' }, { role: 'assistant' }, { role: 'user' }], true), true)
+})
+
+test('shouldShowPreFirstTokenPending returns false when running=true, [user, assistant, user, tool-call]', () => {
+  assert.strictEqual(shouldShowPreFirstTokenPending([{ role: 'user' }, { role: 'assistant' }, { role: 'user' }, { role: 'tool-call' }], true), false)
+})
+
+// Test: .ft-chat-jump-bottom CSS assertions
+
+test('.ft-chat-jump-bottom has position: sticky, align-self: center, width: fit-content, no left/transform', () => {
+  const cssContent = fs.readFileSync(path.join(srcDir, 'App.css'), 'utf8')
+  const jumpBottomMatch = cssContent.match(/\.ft-chat-jump-bottom\s*\{[^}]+\}/s)
+  assert.ok(jumpBottomMatch, '.ft-chat-jump-bottom class found')
+  const styleBlock = jumpBottomMatch[0]
+  assert.ok(styleBlock.includes('position: sticky'), '.ft-chat-jump-bottom must have position: sticky')
+  assert.ok(styleBlock.includes('align-self: center'), '.ft-chat-jump-bottom must have align-self: center')
+  assert.ok(styleBlock.includes('width: fit-content'), '.ft-chat-jump-bottom must have width: fit-content')
+  assert.ok(!styleBlock.includes('left: 50%'), '.ft-chat-jump-bottom must NOT have left: 50%')
+  assert.ok(!styleBlock.includes('translateX(-50%)'), '.ft-chat-jump-bottom must NOT have translateX(-50%)')
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

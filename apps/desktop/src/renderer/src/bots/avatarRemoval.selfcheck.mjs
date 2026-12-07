@@ -5,20 +5,26 @@
 // Why: issue #285 removes preset avatar choices from bot create/config UI,
 // uses the existing Fatiao logo as default (preset:code), keeps legacy records
 // safe, and adds localized prompt text. This selfcheck verifies the new shape.
+import React from 'react'
+globalThis.React = React
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const here = dirname(fileURLToPath(import.meta.url))
+const HERE = dirname(fileURLToPath(import.meta.url))
 function read(relFile) {
   try {
-    return readFileSync(join(here, relFile), 'utf8')
+    return readFileSync(join(HERE, relFile), 'utf8')
   } catch (e) {
     console.error(`readFileSync error for ${relFile}:`, e.message)
     throw e
   }
 }
+
+const load = (rel) => import(pathToFileURL(join(HERE, rel)).href)
+
+const BotAvatar = await load('./BotAvatar.tsx')
 
 let passed = 0
 let failed = 0
@@ -26,20 +32,20 @@ function check(name, cond) {
   if (typeof cond === 'function') {
     try {
       cond()
-      console.log(`PASS  ${name}`)
-      passed++
-    } catch (e) {
-      console.log(`FAIL  ${name}: ${e instanceof Error ? e.message : String(e)}`)
-      failed++
+      passed += 1
+      console.log(`PASS ${name}`)
+    } catch (error) {
+      failed += 1
+      console.error(`FAIL ${name} — ${error instanceof Error ? error.message : String(error)}`)
     }
     return
   }
   if (cond) {
-    console.log(`PASS  ${name}`)
-    passed++
+    passed += 1
+    console.log(`PASS ${name}`)
   } else {
-    console.log(`FAIL  ${name}`)
-    failed++
+    failed += 1
+    console.error(`FAIL ${name}`)
   }
 }
 
@@ -106,7 +112,7 @@ check('#285 buildBotAvatarPrompt function exists and uses t()', () => {
 check('#285 i18n + all 7 hostLocales.json carry bot.avatar.clickToGenerate and bot.avatar.generateTemplate', () => {
   const codes = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
   for (const code of codes) {
-    const path = join(here, '../../../../resources/plugins/locale-' + code + '/hostLocales.json')
+    const path = join(HERE, '../../../../resources/plugins/locale-' + code + '/hostLocales.json')
     const data = JSON.parse(readFileSync(path, 'utf8'))
     const keys = Object.keys(data[code]?.strings || data[code])
     assert.ok(keys.includes('bot.avatar.clickToGenerate'), `locale-${code} has clickToGenerate`)
@@ -154,7 +160,7 @@ const avatarSrc = read('BotAvatar.tsx')
 check('#285 BotAvatar exports FATIAO_LOGO_SRC', avatarSrc.includes('FATIAO_LOGO_SRC'))
 check('#285 BotAvatar renders FATIAO_LOGO_SRC for unknown presets', avatarSrc.includes('ft-bot-avatar--logo'))
 check('#285 BotAvatar renders preset SVGs', avatarSrc.includes('ft-bot-avatar--preset'))
-check('#285 BotAvatar renders images for data/http URLs', avatarSrc.includes('isImageAvatar'))
+check('#285 BotAvatar renders images for URLs/SVG', avatarSrc.includes('isImageAvatar'))
 
 // ── 10. buildBotAvatarPrompt targets both default and custom bots ──────────────
 check('#285 buildBotAvatarPrompt function exists', avatarSrc.includes('export function buildBotAvatarPrompt'))
@@ -168,6 +174,104 @@ check('#285 LeftSidebar passes onGenerateAvatar to BotAvatar', sidebarSrc.includ
 // ── 12. AppShell wires onGenerateAvatar to target bot's main chat ──────────────
 const appShellSrc = read('../layout/AppShell.tsx')
 check('#285 AppShell passes onGenerateAvatar prop', appShellSrc.includes('onGenerateAvatar'))
+
+// ── SVG normalization & rendering tests ─────────────────────────────────────
+
+check('normalizeRenderableAvatarImage: raw inline SVG → data URL with xmlns', () => {
+  const input = '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="24"/></svg>'
+  const result = BotAvatar.normalizeRenderableAvatarImage(input)
+  assert.ok(result.startsWith('data:image/svg+xml;charset=utf-8,'), 'returns data URL')
+  assert.ok(decodeURIComponent(result).includes('xmlns="http://www.w3.org/2000/svg"'), 'injects xmlns')
+})
+
+check('normalizeRenderableAvatarImage: XML declaration stripped before SVG match', () => {
+  const input = '<?xml version="1.0"?><svg viewBox="0 0 64 64"></svg>'
+  const result = BotAvatar.normalizeRenderableAvatarImage(input)
+  assert.ok(result.startsWith('data:image/svg+xml;charset=utf-8,'), 'handles XML decl')
+})
+
+check('normalizeRenderableAvatarImage: script tag stripped from inline SVG', () => {
+  const input = '<svg><script>alert(1)</script><circle r="10"/></svg>'
+  const result = BotAvatar.normalizeRenderableAvatarImage(input)
+  assert.ok(!decodeURIComponent(result).includes('<script>'), 'removes <script>')
+})
+
+check('normalizeRenderableAvatarImage: onclick attribute stripped', () => {
+  const input = '<svg><circle r="10" onclick="alert(1)"/></svg>'
+  const result = BotAvatar.normalizeRenderableAvatarImage(input)
+  assert.ok(!decodeURIComponent(result).includes('onclick='), 'removes onclick')
+})
+
+check('normalizeRenderableAvatarImage: foreignObject stripped', () => {
+  const input = '<svg><foreignObject><html>body</html></foreignObject></svg>'
+  const result = BotAvatar.normalizeRenderableAvatarImage(input)
+  assert.ok(!decodeURIComponent(result).includes('<foreignObject>'), 'removes <foreignObject>')
+})
+
+check('normalizeRenderableAvatarImage: javascript: URI stripped', () => {
+  const input = '<svg><a href="javascript:alert(1)"><text x="10" y="20">hi</text></a></svg>'
+  const result = BotAvatar.normalizeRenderableAvatarImage(input)
+  assert.ok(result !== null, 'returns data URL')
+  assert.ok(!decodeURIComponent(result).includes('javascript:'), 'removes javascript:')
+})
+
+check('normalizeRenderableAvatarImage: long invalid text returns null', () => {
+  const input = '/tmp/dog.svg'
+  const result = BotAvatar.normalizeRenderableAvatarImage(input)
+  assert.equal(result, null, 'file path returns null')
+})
+
+check('normalizeRenderableAvatarImage: broken HTML returns null', () => {
+  const input = '<div class="broken">...</div>'
+  const result = BotAvatar.normalizeRenderableAvatarImage(input)
+  assert.equal(result, null, 'non-SVG markup returns null')
+})
+
+check('normalizeRenderableAvatarImage: emoji returns null (not an image)', () => {
+  const input = '🐶'
+  const result = BotAvatar.normalizeRenderableAvatarImage(input)
+  assert.equal(result, null, 'emoji is not an image, returns null')
+})
+
+check('isImageAvatar: true for data/http URLs and inline SVG', () => {
+  assert.ok(BotAvatar.isImageAvatar('data:image/png;base64,ABC'))
+  assert.ok(BotAvatar.isImageAvatar('https://example.com/img.png'))
+  assert.ok(BotAvatar.isImageAvatar('<svg></svg>'))
+})
+
+check('isImageAvatar: false for empty/null/unknown preset/glyph', () => {
+  assert.equal(BotAvatar.isImageAvatar(undefined), false)
+  assert.equal(BotAvatar.isImageAvatar(''), false)
+  assert.equal(BotAvatar.isImageAvatar('preset:code'), false)
+  assert.equal(BotAvatar.isImageAvatar('🐶'), false)
+})
+
+// ── BotAvatar rendering tests with react-dom/server ───────────────────────────
+const { createElement } = await import('react')
+const { renderToStaticMarkup } = await import('react-dom/server')
+
+function renderBot(bot) {
+  return renderToStaticMarkup(createElement(BotAvatar.default, { bot }))
+}
+
+check('BotAvatar renders emoji as text (ft-bot-avatar--text)', () => {
+  const result = renderBot({ id: 'b', name: 'B', avatar: '🐶' })
+  assert.ok(result.includes('ft-bot-avatar--text'), 'has text class')
+  assert.ok(result.includes('🐶'), 'contains emoji')
+})
+
+check('BotAvatar renders inline SVG as img with data URL', () => {
+  const result = renderBot({ id: 'b', name: 'B', avatar: '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="24"/></svg>' })
+  assert.ok(result.includes('<img'), 'renders <img>')
+  assert.ok(result.includes('data:image/svg+xml;charset=utf-8,'), 'has data URL')
+  assert.ok(!result.includes('<circle'), 'no raw <circle>')
+})
+
+check('BotAvatar renders local file path as logo fallback', () => {
+  const result = renderBot({ id: 'b', name: 'B', avatar: '/tmp/dog.svg' })
+  assert.ok(result.includes('ft-bot-avatar--logo'), 'has logo class')
+  assert.ok(!result.includes('/tmp/dog.svg'), 'no raw path')
+})
 
 // ── Summary ───────────────────────────────────────────────────────────────────
 console.log(`\navatarRemoval.selfcheck: ${passed} passed, ${failed} failed`)

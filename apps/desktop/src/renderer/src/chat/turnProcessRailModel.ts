@@ -223,6 +223,24 @@ export function derivePostToolWaitingPhase(group: TurnProcessGroup | null): Wait
   return group.postToolWaiting ? 'post-tool' : null
 }
 
+/** Should show "Preparing response..." before first assistant/tool-call token. */
+export function shouldShowPreFirstTokenPending(
+  transcript: readonly { role: string }[],
+  running: boolean,
+): boolean {
+  if (!running) return false
+  if (transcript.length === 0) return true
+  let lastUserIdx = -1
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    if (transcript[i].role === 'user') {
+      lastUserIdx = i
+      break
+    }
+  }
+  const tail = lastUserIdx === -1 ? transcript : transcript.slice(lastUserIdx + 1)
+  return !tail.some((m) => m.role === 'assistant' || m.role === 'tool-call')
+}
+
 /** Format duration compactly: 1.2s / 450ms / 1m 12s. */
 export function formatRailDuration(ms: number | undefined): string {
   if (ms == null) return ''

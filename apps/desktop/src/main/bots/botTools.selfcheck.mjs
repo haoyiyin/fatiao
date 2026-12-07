@@ -36,6 +36,7 @@ const DESKTOP = resolve(HERE, '..', '..', '..')
 const load = (rel) => import(pathToFileURL(join(HERE, rel)).href)
 
 const botTools = await load('botTools.ts')
+const { normalizeBotToolAvatar } = botTools
 const botStore = await load('store.ts')
 const sessions = await load('../session/store.ts')
 const paths = await load('../session/paths.ts')
@@ -704,6 +705,91 @@ await check('F4 an unknown tool name and a malformed argument are typed refusals
   err(await call('bot.nuke', {}), 'E_BOT_ACTION_UNKNOWN')
   err(await call('bot.get', { botId: 42 }), 'E_BOT_TOOL_INVALID')
   err(await call('bot.memory', { botId: 'default', action: 'clear', target: 'user', extra: 1 }), 'E_BOT_TOOL_INVALID')
+})
+
+// ── Avatar normalization tests ───────────────────────────────────────────────
+
+await check('normalizeBotToolAvatar: inline SVG → data URL with xmlns', () => {
+  const input = '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="24"/></svg>'
+  const result = normalizeBotToolAvatar(input)
+  assert.ok(result.startsWith('data:image/svg+xml;charset=utf-8,'), 'returns data URL')
+  assert.ok(decodeURIComponent(result).includes('xmlns="http://www.w3.org/2000/svg"'), 'injects xmlns')
+})
+
+await check('normalizeBotToolAvatar: markdown-fenced SVG unwrapped', () => {
+  const input = '```svg\n<svg viewBox="0 0 64 64"></svg>\n```'
+  const result = normalizeBotToolAvatar(input)
+  assert.ok(result.startsWith('data:image/svg+xml;charset=utf-8,'), 'unwraps fence')
+})
+
+await check('normalizeBotToolAvatar: script tag stripped', () => {
+  const input = '<svg><script>alert(1)</script></svg>'
+  const result = normalizeBotToolAvatar(input)
+  assert.ok(!decodeURIComponent(result).includes('<script>'), 'removes <script>')
+})
+
+await check('normalizeBotToolAvatar: onclick attribute stripped', () => {
+  const input = '<svg><circle onclick="alert(1)"/></svg>'
+  const result = normalizeBotToolAvatar(input)
+  assert.ok(!decodeURIComponent(result).includes('onclick='), 'removes onclick')
+})
+
+await check('normalizeBotToolAvatar: foreignObject stripped', () => {
+  const input = '<svg><foreignObject></foreignObject></svg>'
+  const result = normalizeBotToolAvatar(input)
+  assert.ok(!decodeURIComponent(result).includes('<foreignObject>'), 'removes <foreignObject>')
+})
+
+await check('normalizeBotToolAvatar: data:image/png passes through', () => {
+  const input = 'data:image/png;base64,ABC'
+  const result = normalizeBotToolAvatar(input)
+  assert.equal(result, input, 'passes through unchanged')
+})
+
+await check('normalizeBotToolAvatar: emoji passes through', () => {
+  const input = '🐶'
+  const result = normalizeBotToolAvatar(input)
+  assert.equal(result, input, 'emoji passes through')
+})
+
+await check('normalizeBotToolAvatar: local file path rejected', () => {
+  const input = '/Users/test/dog.svg'
+  try {
+    normalizeBotToolAvatar(input)
+    assert.fail('should have thrown')
+  } catch (error) {
+    assert.equal(error.fatiaoCode, 'E_BOT_TOOL_INVALID', 'returns E_BOT_TOOL_INVALID')
+  }
+})
+
+await check('normalizeBotToolAvatar: long plain text rejected', () => {
+  const input = 'this is a very long string that is not an image or svg'
+  try {
+    normalizeBotToolAvatar(input)
+    assert.fail('should have thrown')
+  } catch (error) {
+    assert.equal(error.fatiaoCode, 'E_BOT_TOOL_INVALID', 'returns E_BOT_TOOL_INVALID')
+  }
+})
+
+await check('bot.create: avatar normalized in opCreate', async () => {
+  botTools.__resetBotToolState()
+  const svg = '<svg viewBox="0 0 64 64"><circle r="32"/></svg>'
+  const value = ok(await call('bot.create', { name: 'SvgBot', avatar: svg }))
+  assert.ok(value.bot.avatar.startsWith('data:image/svg+xml'), 'avatar converted to data URL')
+})
+
+await check('bot.update: avatar normalized in opUpdate', async () => {
+  const bot = botStore.createBot(dataRoot, { name: 'Updater' })
+  const svg = '<svg><rect width="10" height="10"/></svg>'
+  const value = ok(await call('bot.update', { botId: bot.id, avatar: svg }))
+  assert.ok(value.bot.avatar.startsWith('data:image/svg+xml'), 'avatar converted to data URL')
+})
+
+await check('bot.update: avatar=null clears avatar', async () => {
+  const bot = botStore.createBot(dataRoot, { name: 'Clearer', avatar: '🐶' })
+  const value = ok(await call('bot.update', { botId: bot.id, avatar: null }))
+  assert.equal(value.bot.avatar, undefined, 'null clears avatar field')
 })
 
 // ════════════════════════════════════════════════════════════════════════════

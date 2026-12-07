@@ -97,6 +97,14 @@ export const BOT_MEMORY_TARGETS = ['user', 'memory', 'failure'] as const
 export const BOT_CLEAR_SESSIONS_DEFAULT_DAYS = 30
 export const BOT_AVATAR_MAX_CHARS = 262_144
 
+// ── Avatar normalization ────────────────────────────────────────────────────
+
+const URL_LIKE = /^(?:data:image\/|https?:\/\/|preset:)/i
+const INLINE_SVG_START = /^\s*<svg(?:\s|>)/i
+const INLINE_SVG_END = /<\/svg>\s*$/i
+const XML_DECLARATION = /^\s*<\?xml[^>]+\?>/
+const MARKDOWN_FENCE = /^```(?:svg|xml)?\n?([\s\S]*?)^```\s*$/m
+
 type MemoryTarget = (typeof BOT_MEMORY_TARGETS)[number]
 
 // ── Call context ────────────────────────────────────────────────────────────
@@ -610,6 +618,63 @@ function noteBotCreated(runId: string | undefined): void {
 
 // ── Shared helpers ──────────────────────────────────────────────────────────
 
+/**
+ * Normalize bot avatar from tool args.
+ *
+ * Accepts:
+ *   - data:image/... URL
+ *   - https:// URL
+ *   - preset:<id>
+ *   - inline <svg>...</svg> (auto-converted to data URL with xmlns)
+ *   - short emoji/glyph (≤8 chars, no <> or whitespace)
+ *
+ * Sanitizes inline SVG:
+ *   - Removes <script>, <foreignObject>, on*= handlers, javascript:
+ *   - Injects xmlns="http://www.w3.org/2000/svg" if missing
+ *
+ * Rejects local file paths and long plain text.
+ */
+export function normalizeBotToolAvatar(raw: string): string {
+  let s = (raw ?? '').trim()
+  if (!s) return ''
+
+  // Unwrap markdown fence
+  const fenceMatch = s.match(MARKDOWN_FENCE)
+  if (fenceMatch) s = fenceMatch[1].trim()
+
+  // Inline SVG
+  let svg = s.replace(XML_DECLARATION, '').trim()
+  if (INLINE_SVG_START.test(svg) && INLINE_SVG_END.test(svg)) {
+    svg = svg
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/javascript:/gi, '')
+
+    // Ensure xmlns for reliable Chromium <img> rendering (case-insensitive)
+    if (!/xmlns\s*=\s*/i.test(svg)) {
+      svg = svg.replace(/^<svg(?=[\s>])/i, '<svg xmlns="http://www.w3.org/2000/svg"')
+    }
+
+    const encoded = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+    if (encoded.length > BOT_AVATAR_MAX_CHARS) {
+      throw new BotToolError(E_BOT_TOOL_INVALID, 'avatar SVG exceeds maximum size after encoding')
+    }
+    return encoded
+  }
+
+  // URL or preset
+  if (URL_LIKE.test(s) && s.length <= BOT_AVATAR_MAX_CHARS) return s
+
+  // Short glyph/emoji
+  if (Array.from(s).length <= 8 && !/[<>\\\/\r\n]/.test(s)) return s
+
+  throw new BotToolError(
+    E_BOT_TOOL_INVALID,
+    'avatar must be a data:image/... URL, https:// URL, inline <svg>...</svg>, or a short emoji (do not pass a local file path)',
+  )
+}
+
 /** User-supplied id → a typed refusal (`E_BOT_TOOL_INVALID`), not a bare throw. */
 function safeBotId(id: string): string {
   try {
@@ -977,8 +1042,6 @@ async function opGet(ctx: BotToolCtx, args: z.infer<typeof GetArgsSchema>): Prom
 
 async function opCreate(ctx: BotToolCtx, args: z.infer<typeof CreateArgsSchema>): Promise<{ ok: true; botId: string; bot: BotListRow }> {
   assertCreateQuota(ctx.dataRoot, ctx.runId)
-  // The audit row and the `bots:changed` event must name the CREATED bot, not the
-  // placeholder — `mutate` reads the id after the body has run.
   const meta = {
     toolName: 'bot.create',
     action: 'bot.create',
@@ -990,15 +1053,14 @@ async function opCreate(ctx: BotToolCtx, args: z.infer<typeof CreateArgsSchema>)
     const record = createBot(ctx.dataRoot, {
       name: args.name,
       ...(args.soul !== undefined ? { soul: args.soul } : {}),
-      ...(args.avatar !== undefined ? { avatar: args.avatar } : {}),
+      ...(args.avatar !== undefined ? { avatar: normalizeBotToolAvatar(args.avatar) } : {}),
       ...(args.defaultModel !== undefined ? { defaultModel: args.defaultModel } : {}),
     })
     materializeBotDirs(ctx.dataRoot, record.id)
     noteBotCreated(ctx.runId)
     meta.targetBotId = record.id
     return record
-    },
-  )
+  })
   return { ok: true, botId: bot.id, bot: await botListRowFor(ctx.dataRoot, bot) }
 }
 
@@ -1007,7 +1069,8 @@ async function opUpdate(ctx: BotToolCtx, args: z.infer<typeof UpdateArgsSchema>)
   const patch: Record<string, unknown> = {}
   if (args.name !== undefined) patch.name = args.name
   if (args.soul !== undefined) patch.soul = args.soul
-  if (args.avatar !== undefined) patch.avatar = args.avatar
+  if (typeof args.avatar === 'string') patch.avatar = normalizeBotToolAvatar(args.avatar)
+  else if (args.avatar === null) patch.avatar = null
   if (args.defaultModel !== undefined) patch.defaultModel = args.defaultModel
   if (Object.keys(patch).length === 0) {
     throw new BotToolError(E_BOT_TOOL_INVALID, 'bot.update needs at least one of: name, soul, avatar, defaultModel')
@@ -1534,14 +1597,14 @@ export const BOT_TOOL_SPECS: readonly BotToolSpec[] = [
   {
     name: 'bot.create',
     description:
-      'Create a new bot (name, optional soul / avatar / defaultModel) via the host registry. Quota-guarded: at most 3 per run, 5 per 60s, 32 in total — over the cap returns E_BOT_QUOTA_EXCEEDED. Returns { ok, botId, bot }.',
+      'Create a new bot (name, optional soul / avatar / defaultModel) via the host registry. avatar accepts a data:image/... URL, https:// URL, inline <svg>...</svg> (auto-converted to data URL), or a short emoji — never a local file path. Quota-guarded: at most 3 per run, 5 per 60s, 32 in total — over the cap returns E_BOT_QUOTA_EXCEEDED. Returns { ok, botId, bot }.',
     schema: CreateArgsSchema,
     run: (ctx, args) => opCreate(ctx, args as z.infer<typeof CreateArgsSchema>),
   },
   {
     name: 'bot.update',
     description:
-      'Update one bot’s metadata: name, soul (null clears), avatar (null clears), defaultModel (null = follow the host default). Reversible; audited.',
+      'Update one bot’s metadata: name, soul (null clears), avatar (null clears, or data:image/... URL, https:// URL, inline <svg>..., or short emoji), defaultModel (null = follow the host default). Reversible; audited.',
     schema: UpdateArgsSchema,
     run: (ctx, args) => opUpdate(ctx, args as z.infer<typeof UpdateArgsSchema>),
   },

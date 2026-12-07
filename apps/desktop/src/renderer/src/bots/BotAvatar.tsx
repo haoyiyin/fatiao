@@ -14,7 +14,10 @@ export interface BotAvatarLike {
   avatar?: string
 }
 
-const URL_LIKE = /^(?:data:|https?:)/i
+const URL_LIKE = /^(?:data:image\/|https?:)/i
+const INLINE_SVG_START = /^\s*<svg(?:\s|>)/i
+const INLINE_SVG_END = /<\/svg>\s*$/i
+const XML_DECLARATION = /^\s*<\?xml[^>]+\?>/
 export const AVATAR_PRESET_PREFIX = 'preset:'
 
 /** One monochrome line-art glyph on a 24×24 grid (`stroke="currentColor"`). */
@@ -158,8 +161,48 @@ export function botInitial(bot: BotAvatarLike | null | undefined): string {
   return (ch ?? '?').toUpperCase()
 }
 
+/**
+ * Normalize an inline SVG to a data URL for <img> rendering.
+ *
+ * Sanitization:
+ *   - Remove <script>...</script>
+ *   - Remove <foreignObject>...</foreignObject>
+ *   - Strip inline event handlers (on*=)
+ *   - Drop javascript: URIs
+ *   - Inject xmlns="http://www.w3.org/2000/svg" if missing
+ *
+ * Returns the normalized data URL, or null if not renderable.
+ */
+export function normalizeRenderableAvatarImage(raw: string | undefined): string | null {
+  const s = (raw ?? '').trim()
+  if (!s) return null
+
+  // Image URL (data:image/... or http(s):)
+  if (URL_LIKE.test(s)) return s
+
+  // Inline SVG
+  let svg = s.replace(XML_DECLARATION, '').trim()
+  if (INLINE_SVG_START.test(svg) && INLINE_SVG_END.test(svg)) {
+    // Sanitize: remove script, foreignObject, inline handlers, javascript: URIs
+    svg = svg
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/javascript:/gi, '')
+
+    // Ensure xmlns for reliable Chromium <img> rendering (case-insensitive)
+    if (!/xmlns\s*=\s*/i.test(svg)) {
+      svg = svg.replace(/^<svg(?=[\s>])/i, '<svg xmlns="http://www.w3.org/2000/svg"')
+    }
+
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+  }
+
+  return null
+}
+
 export function isImageAvatar(avatar: string | undefined): boolean {
-  return typeof avatar === 'string' && URL_LIKE.test(avatar.trim())
+  return normalizeRenderableAvatarImage(avatar) !== null
 }
 
 export function isPresetAvatar(avatar: string | undefined): boolean {
@@ -239,9 +282,9 @@ export function BotAvatar({
   const stored = typeof bot?.avatar === 'string' ? bot.avatar.trim() : ''
   const style = { width: size, height: size, fontSize: Math.max(10, Math.round(size * 0.45)) }
 
-  if (isImageAvatar(stored)) {
-    // Image URL (data: or http(s):)
-    return <img className={`ft-bot-avatar ${className}`.trim()} style={style} src={stored} alt={name} draggable={false} />
+  const imageSrc = normalizeRenderableAvatarImage(stored)
+  if (imageSrc) {
+    return <img className={`ft-bot-avatar ${className}`.trim()} style={style} src={imageSrc} alt={name} draggable={false} />
   }
 
   const preset = avatarPresetOf(stored)
@@ -285,11 +328,25 @@ export function BotAvatar({
       />
     )
   }
-  // Legacy emoji / custom short glyph
+  // Legacy emoji / custom short glyph — only if it's safe text
+  const isSafeTextGlyph =
+    stored && !isPresetAvatar(stored) && Array.from(stored).length <= 8 && !/[<>\r\n]/.test(stored)
+  if (isSafeTextGlyph) {
+    return (
+      <span className={`ft-bot-avatar ft-bot-avatar--text ${className}`.trim()} style={style} aria-hidden="true">
+        {stored}
+      </span>
+    )
+  }
+  // Fallback: product logo
   return (
-    <span className={`ft-bot-avatar ft-bot-avatar--text ${className}`.trim()} style={style} aria-hidden="true">
-      {stored}
-    </span>
+    <img
+      className={`ft-bot-avatar ft-bot-avatar--logo ${className}`.trim()}
+      style={style}
+      src={FATIAO_LOGO_SRC}
+      alt={name}
+      draggable={false}
+    />
   )
 }
 
