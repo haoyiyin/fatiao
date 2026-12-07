@@ -3289,13 +3289,12 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         let preDir: { relativeDir: string; createdDate: string; folderName: string } | undefined
         if (opts?.projectPath) {
           try {
+            const newBotId = cur.sessions.find((s) => s.id === sid)?.botId ?? (cur.activeBotId && cur.activeBotId !== 'default' ? cur.activeBotId : undefined)
             const pre = (await window.api.sessionEnsureDir({
               sessionId: sid,
               firstMessage: trimmed,
               projectPath: opts.projectPath,
-              ...(cur.sessions.find((s) => s.id === sid)?.botId
-                ? { botId: cur.sessions.find((s) => s.id === sid)!.botId! }
-                : {}),
+              ...(newBotId ? { botId: newBotId } : {}),
             })) as { ok?: boolean; value?: { relativeDir: string; createdDate: string; folderName: string } }
             if (pre?.ok && pre.value) preDir = pre.value
           } catch {

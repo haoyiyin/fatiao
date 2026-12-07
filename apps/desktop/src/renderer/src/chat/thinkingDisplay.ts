@@ -30,8 +30,9 @@ export function clearThinkingActiveReader(messageId: string): void {
   ACTIVE_READER_STORE.delete(messageId)
 }
 
-/** Format thinking duration in seconds or minutes+seconds. */
+/** Format thinking duration in seconds or minutes+seconds. Clamps negative/NaN, rounds total seconds before split to prevent "1m 60s". */
 export function formatThinkingDurationSeconds(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return ''
   const s = Math.max(1, Math.round(ms / 1000))
   if (s < 60) {
     return `${s}s`

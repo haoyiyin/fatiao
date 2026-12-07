@@ -317,6 +317,7 @@ export const A2A_CALLER_SLUG = 'a2a'
  * fresh one — that is what makes A→B→A a cycle at runtime, not only in tests.
  */
 const hopChains = new Map<string, string[]>()
+const targetQueues = new Map<string, Promise<void>>()
 
 export function a2aHopChainForSession(sessionId: string): string[] {
   return hopChains.get(sessionId) ?? []
@@ -531,28 +532,39 @@ export async function invokeA2a(opts: InvokeA2aOpts): Promise<A2aInvokeResult> {
   const childChain = chain[chain.length - 1] === callerBotId ? [...chain] : [...chain, callerBotId]
   const runTarget = opts.runTargetFn ?? defaultA2aRunTarget
   let reply: A2aRunReply = {}
+  let releaseTail!: () => void
+  let myTail!: Promise<void>
   try {
-    hopChains.set(sessionId, childChain)
-    const raced = await Promise.race([
-      runTarget({
-        dataRoot: opts.dataRoot,
-        callerBotId,
-        botId: targetBotId,
-        sessionId,
-        message,
-        hopChain: childChain,
-        ...(opts.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
-        signal: ac.signal,
-      }),
-      abortRace(ac.signal),
-    ])
-    reply = raced === null ? {} : typeof raced === 'string' ? { ok: true, text: raced } : (raced ?? {})
-  } catch (error) {
-    reply = { ok: false, message: error instanceof Error ? error.message : String(error) }
+    const prevTail = targetQueues.get(targetBotId)
+    myTail = new Promise<void>((r) => { releaseTail = r })
+    targetQueues.set(targetBotId, myTail)
+    if (prevTail) await prevTail
+    try {
+      hopChains.set(sessionId, childChain)
+      const raced = await Promise.race([
+        runTarget({
+          dataRoot: opts.dataRoot,
+          callerBotId,
+          botId: targetBotId,
+          sessionId,
+          message,
+          hopChain: childChain,
+          ...(opts.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
+          signal: ac.signal,
+        }),
+        abortRace(ac.signal),
+      ])
+      reply = raced === null ? {} : typeof raced === 'string' ? { ok: true, text: raced } : (raced ?? {})
+    } catch (error) {
+      reply = { ok: false, message: error instanceof Error ? error.message : String(error) }
+    } finally {
+      clearTimeout(timer)
+      opts.signal?.removeEventListener('abort', onCallerAbort)
+      if (hopChains.get(sessionId) === childChain) hopChains.delete(sessionId)
+    }
   } finally {
-    clearTimeout(timer)
-    opts.signal?.removeEventListener('abort', onCallerAbort)
-    if (hopChains.get(sessionId) === childChain) hopChains.delete(sessionId)
+    releaseTail()
+    if (targetQueues.get(targetBotId) === myTail) targetQueues.delete(targetBotId)
   }
 
   if (until.stop === 'timeout') {

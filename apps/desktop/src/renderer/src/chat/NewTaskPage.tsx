@@ -335,6 +335,8 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
   const handleMentionKeys = useCallback(
     (e: KeyboardEvent<HTMLDivElement>): void => {
       if (!mentionOpen) return
+      // Guard against CJK IME composition (Enter/Arrow hijacks candidate selection)
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
         e.stopPropagation()
@@ -519,12 +521,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
       return
     }
     const atts = atts0
-    if (atts.length > 0) setPendingAttachments([])
-    // host-qa-1023 §2: drop the hero restart carrier the moment the send is
-    // admitted — onSubmit resolves only at turn end, so clearing after the await
-    // would resurrect the draft if the app is killed mid-turn. saveHeroDraft('')
-    // removes the key outright (never an empty-string value).
-    clearHeroDraft()
+    const curMentions = mentions0
     submittingRef.current = true
     setSubmitting(true)
     try {
@@ -545,13 +542,28 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
       clearingForSendRef.current = true
       chipInputRef.current?.clear()
       clearingForSendRef.current = false
-      if (ok) {
+      if (ok !== false) {
         setPendingAttachments([])
         setPendingMentions([])
         mentionsRef.current = []
+        clearHeroDraft()
+      } else {
+        // Rollback on failure: restore text/attachments/mentions + error feedback
+        chipInputRef.current?.setText(currentTrimmed)
+        setPendingAttachments(atts)
+        for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+        setPendingMentions(curMentions)
+        mentionsRef.current = curMentions
+        msg.error(t(locale, 'composer.sendRejected'))
       }
-    } catch {
-      /* send already left the box; no restore, no toast */
+    } catch (err) {
+      // Rollback on error: restore text/attachments/mentions + error feedback
+      chipInputRef.current?.setText(currentTrimmed)
+      setPendingAttachments(atts)
+      for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+      setPendingMentions(curMentions)
+      mentionsRef.current = curMentions
+      msg.error(t(locale, 'composer.sendRejected'))
     } finally {
       queueMicrotask(() => {
         submittingRef.current = false

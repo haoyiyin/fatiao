@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect } from 'react'
+import { useRef, useState, useEffect, useMemo } from 'react'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { TurnProcessGroup } from './turnProcessRailModel'
@@ -17,6 +17,18 @@ export function TurnProcessRail({ group }: TurnProcessRailProps): JSX.Element {
   const userInteractedRef = useRef(false)
   const [liveMs, setLiveMs] = useState<number | null>(null)
   const activeStartRef = useRef<number | null>(null)
+  // Derive live elapsed base time from first step's createdAt (fallback to activeStartRef)
+  const elapsedBaseTime = useMemo(() => {
+    if (!group.isActive) return null
+    const firstStep = group.steps[0]
+    let createdAt: number | undefined
+    if (firstStep.kind === 'thinking') {
+      createdAt = undefined // thinking steps don't have createdAt
+    } else if (firstStep.kind === 'tool') {
+      createdAt = firstStep.message.createdAt ?? undefined
+    }
+    return createdAt ?? (activeStartRef.current ?? Date.now())
+  }, [group.steps, group.isActive])
 
   useEffect(() => {
     if (!group.isActive) {
@@ -24,10 +36,15 @@ export function TurnProcessRail({ group }: TurnProcessRailProps): JSX.Element {
       setLiveMs(null)
       return
     }
-    if (activeStartRef.current == null) activeStartRef.current = Date.now()
+    // Use elapsedBaseTime for stable timer across mount handoff
+    if (activeStartRef.current == null && elapsedBaseTime != null) {
+      activeStartRef.current = elapsedBaseTime
+    } else if (activeStartRef.current == null) {
+      activeStartRef.current = Date.now()
+    }
     const interval = setInterval(() => setLiveMs(Date.now() - (activeStartRef.current ?? Date.now())), 200)
     return () => clearInterval(interval)
-  }, [group.isActive])
+  }, [group.isActive, elapsedBaseTime])
 
   // Auto-collapse when active -> inactive transition and user didn't interact
   useEffect(() => {

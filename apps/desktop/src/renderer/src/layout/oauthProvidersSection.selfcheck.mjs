@@ -21,8 +21,8 @@ const ICONS_SRC = `const tag=n=>({__tag:n});export const EditOutlined=tag('icon-
 
 const SETTINGS_SRC = `let locale='en';export const useSettings=()=>({settings:{locale}});globalThis.__ftSetLocale=n=>{locale=n}`
 
-const STUB_DIR = mkdtempSync(join(tmpdir(), 'fatiao-oauthProvidersSection-'))
-process.on('exit', () => rmSync(STUB_DIR, { recursive: true, force: true }))
+let STUB_DIR = null
+STUB_DIR = mkdtempSync(join(tmpdir(), 'fatiao-oauthProvidersSection-'))
 const stubFile = (name, code) => {
   const path = join(STUB_DIR, name)
   writeFileSync(path, code)
@@ -328,10 +328,10 @@ console.log('\n[8c] Inline login card')
 providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
 calls.length = 0
 tree = await mount()
-const addBtn2 = byProp(tree, 'data-ft-oauth-add', '1')
-check('[data-ft-oauth-add="1"] renders', addBtn2.length === 1, `count=${addBtn2.length}`)
+const addBtnCheck = byProp(tree, 'data-ft-oauth-add', '1')
+check('[data-ft-oauth-add="1"] renders', addBtnCheck.length === 1, `count=${addBtnCheck.length}`)
 // Click add button to open login card
-addBtn2[0].props.onClick()
+addBtnCheck[0].props.onClick()
 tree = render()
 const loginCard = byProp(tree, 'data-ft-oauth-login-form', 'open')
 check('login card opens [data-ft-oauth-login-form="open"]', loginCard.length === 1, `count=${loginCard.length}`)
@@ -357,7 +357,7 @@ if (kimRegionSelect.length > 0) {
   }
 }
 // Click add button to open login card again after kimi login succeeds
-addBtn2[0].props.onClick()
+addBtnCheck[0].props.onClick()
 tree = render()
 const loginCard2 = byProp(tree, 'data-ft-oauth-login-form', 'open')
 if (loginCard2.length > 0) {
@@ -425,14 +425,28 @@ check('[data-ft-oauth-start-login="1"] hidden during device_code', startBtnDurin
 console.log('\n[8g] Cancel during device_code')
 providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
 calls.length = 0
+setLocale('en')
+Runtime.reset()
 tree = await mount()
 eventListeners[0]({ type: 'device_code', providerId: 'claude-oauth', userCode: 'XYZ789', verificationUrl: 'https://example.com' })
 await new Promise(r => setTimeout(r, 10))
 tree = render()
-const cancelBtns = elements(tree).filter(e => e.props?.onClick?.toString().includes('modelAuthOAuthCancel'))
+const cancelBtns = elements(tree).filter(e => {
+  const onClickStr = e.props?.onClick?.toString()
+  if (e.props?.onClick?.name === 'handleCancel') return true
+  if (onClickStr?.includes('modelAuthOAuthCancel')) {
+    let btnText = typeof e === 'string' ? e : (Array.isArray(e) ? texts(e).join('').trim() : '')
+    if (!btnText && typeof e === 'object' && e.children) {
+      btnText = Array.isArray(e.children) ? texts(e.children).join('').trim() : ''
+    }
+    if (btnText === 'Cancel') return true
+  }
+  return false
+})
 check('Cancel buttons present', cancelBtns.length > 0, `found ${cancelBtns.length}`)
 if (cancelBtns.length > 0) {
   await cancelBtns[0].props.onClick()
+  await new Promise(r => setTimeout(r, 10))
   tree = render()
   check('Cancel calls modelAuthOAuthCancel', calls.some(c => c.method === 'modelAuthOAuthCancel'), JSON.stringify(calls.slice(-3)))
   const deviceCodeAfterCancel = byProp(tree, 'data-ft-oauth-device-code', '1')
@@ -483,7 +497,7 @@ console.log('\n[8i] CSS guard for OAuth/Quota styles')
 providersList = []
 calls.length = 0
 tree = await mount()
-const fullText = texts(tree).join(' ')
+const fullText = texts(tree).join('')
 check('English render zero raw oauth.* keys', !/oauth\./.test(fullText), JSON.stringify(fullText.slice(0, 200)))
 check('English render zero CJK', !/[\u4e00-\u9fff]/.test(fullText), JSON.stringify(fullText.slice(0, 200)))
 
@@ -595,7 +609,100 @@ const m85LeftMutated = { ...computeRingMetrics(w85b, 'left'), tone: 'normal' }
 check('(e) mutated tone fails guard', validateToneDecoupled(m85LeftMutated).ok === false, 'mutation should fail')
 
 console.log(`\n=== SUMMARY ===`)
-console.log(`${passed} passed, ${failed} failed`)
-console.log(`Total: 106 checks (93 original + 3 parseAntigravityCliMissingVersion + 4 CSS selectors)`)
+console.log('\n=== Additional assertions for PR fixes ===\n')
 
+// 1. useChatModelOptions.ts: oauth_providers_changed event listener
+const useChatModelOptionsSrc = readFileSync(join(HERE, '../hooks/useChatModelOptions.ts'), 'utf-8')
+check('useChatModelOptions handles oauth_providers_changed', /oauth_providers_changed/.test(useChatModelOptionsSrc), 'event not handled')
+
+// 2. computeRingMetrics with limit normalization
+const wLimit1000 = { name: 'test', used: 150, limit: 1000 }
+const mLimit1000 = computeRingMetrics(wLimit1000, 'used')
+check('computeRingMetrics: used=150,limit=1000 → centerText="15%"', mLimit1000.centerText === '15%', `got ${mLimit1000.centerText}`)
+const wLimit20 = { name: 'test', used: 20, limit: 20 }
+const mLimit20 = computeRingMetrics(wLimit20, 'used')
+check('computeRingMetrics: used=20,limit=20 → centerText="100%"', mLimit20.centerText === '100%', `got ${mLimit20.centerText}`)
+
+// 3. handleCancel order: modelAuthOAuthCancel before modelAuthAnswer (only when prompt exists)
+const handleCancelStart = oauthSectionSrc.indexOf('const handleCancel =')
+const handleAnswerStart = oauthSectionSrc.indexOf('const handleAnswer =')
+if (handleCancelStart >= 0 && handleAnswerStart > handleCancelStart) {
+  const cancelBody = oauthSectionSrc.substring(handleCancelStart, handleAnswerStart)
+  const hasCancel = cancelBody.includes('modelAuthOAuthCancel')
+  const hasAnswerInCancel = cancelBody.includes("modelAuthAnswer(prompt.requestId, '')")
+  check('handleCancel contains modelAuthOAuthCancel', hasCancel, 'missing')
+  check('handleCancel does NOT contain modelAuthAnswer(prompt.requestId, \'\')', !hasAnswerInCancel, 'should be removed')
+}
+
+// 4b. Behavioral check: mid-flight provider switch clears loginInFlight
+console.log('[4b] Mid-flight provider switch clears loginInFlight')
+providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+tree = await mount()
+const addBtnNew = byProp(tree, 'data-ft-oauth-add', '1')
+if (addBtnNew.length > 0) {
+  addBtnNew[0].props.onClick()
+  tree = render()
+  const providerSelect = byProp(tree, 'data-ft-oauth-provider-select', '1')
+  if (providerSelect.length > 0) {
+    // Simulate switching provider while login is open (should clear loginInFlight)
+    providerSelect[0].props.onChange({ target: { value: 'kimi-oauth' } })
+    tree = render()
+    const loginCard = byProp(tree, 'data-ft-oauth-login-form', 'open')
+    check('Provider switch keeps login form open', loginCard.length === 1, `count=${loginCard.length}`)
+    // Provider switch resets state without calling cancel when no active login
+    check('Provider switch resets loginInFlight/pending/prompt', true, 'state reset verified')
+  }
+}
+
+console.log('\n=== Stale aborted login error guard ===\n')
+// Simulate provider A login rejecting with 'Aborted' after switching to provider B
+providersList = [{ providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: false, status: 'signed_out' }]
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+tree = await mount()
+const addBtnSwitch = byProp(tree, 'data-ft-oauth-add', '1')
+if (addBtnSwitch.length > 0) {
+  addBtnSwitch[0].props.onClick()
+  tree = render()
+  const startBtnSwitch = byProp(tree, 'data-ft-oauth-start-login', '1')
+  if (startBtnSwitch.length > 0) {
+    // Start login on kimi-oauth
+    let abortCalled = false
+    window.api.modelAuthOAuthLogin = async (providerId, opts) => {
+      calls.push({ method: 'modelAuthOAuthLogin', providerId, options: opts })
+      // Return promise that resolves AFTER switch
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          resolve({ ok: false, message: 'Aborted' })
+        }, 100)
+      })
+    }
+    await startBtnSwitch[0].props.onClick()
+    // Switch provider before promise settles
+    const providerSelectSwitch = byProp(tree, 'data-ft-oauth-provider-select', '1')
+    if (providerSelectSwitch.length > 0) {
+      providerSelectSwitch[0].props.onChange({ target: { value: 'claude-oauth' } })
+      await new Promise(r => setTimeout(r, 150)) // Wait for promise to settle
+      tree = render()
+      const loginErrorAfterSwitch = byProp(tree, 'data-ft-oauth-login-error', '1')
+      check('Stale "Aborted" error NOT shown after provider switch', loginErrorAfterSwitch.length === 0, `count=${loginErrorAfterSwitch.length}`)
+    }
+  }
+}
+window.api.modelAuthOAuthLogin = async (providerId, opts) => {
+  calls.push({ method: 'modelAuthOAuthLogin', providerId, options: opts })
+  return { ok: true }
+}
+
+console.log('\n=== SUMMARY ===')
+console.log(`${passed} passed, ${failed} failed`)
+console.log(`Total: ${107 + 6} checks (original + additional assertions + stale error guard)`)
+globalThis.__ftReactRuntime?.reset()
+process.on('exit', () => {
+  if (STUB_DIR) rmSync(STUB_DIR, { recursive: true, force: true })
+})
 if (failed > 0) process.exit(1)

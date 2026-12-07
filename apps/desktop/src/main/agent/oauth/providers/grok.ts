@@ -16,12 +16,13 @@ interface GrokOptions {
     apiBaseUrl?: string;
 }
 
-async function pollForToken(authOrigin: string, deviceCode: string, clientId: string, nowMs: number, signal?: AbortSignal, initialInterval?: number): Promise<{ access_token: string; refresh_token?: string; expires_in: number }> {
+async function pollForToken(authOrigin: string, deviceCode: string, clientId: string, nowMs: number, signal?: AbortSignal, initialInterval?: number, expiresIn?: number): Promise<{ access_token: string; refresh_token?: string; expires_in: number }> {
     let attempts = 0;
     const maxAttempts = 60;
     let interval = Math.max(1, Number(initialInterval) || 5);
+    const deadline = expiresIn ? Math.min(15 * 60_000, expiresIn * 1000) + nowMs : nowMs + 15 * 60_000;
     while (attempts < maxAttempts) {
-        if (signal?.aborted) throw new Error('Login cancelled');
+        if (signal?.aborted || Date.now() > deadline) throw new Error('Device code expired');
         const params = new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: clientId, device_code: deviceCode }).toString();
         const res = await fetch(`${authOrigin}/oauth2/token`, {
             method: 'POST',
@@ -126,8 +127,18 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
 
             const data = await authResp.json().catch(() => ({}));
 
-            if (!data.user_code || !data.verification_uri || !data.expires_in) {
+            if (!data.user_code || typeof data.user_code !== 'string' || !data.verification_uri || typeof data.verification_uri !== 'string' || !data.device_code || typeof data.device_code !== 'string' || !data.expires_in || typeof data.expires_in !== 'number') {
                 throw new Error('Invalid device authorization response');
+            }
+
+            try {
+                const verificationUriObj = new URL(data.verification_uri_complete ?? data.verification_uri);
+                const authOriginObj = new URL(authOrigin);
+                if (verificationUriObj.origin !== authOriginObj.origin) {
+                    throw new Error('Verification URI origin mismatch');
+                }
+            } catch {
+                throw new Error('Invalid verification URI');
             }
 
             const verificationUri = data.verification_uri_complete ?? data.verification_uri;
@@ -149,7 +160,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             }
 
             // Step 2: Poll for token
-            const tokenResult = await pollForToken(authOrigin, data.device_code, XAI_CLIENT_ID, Date.now(), ctx.signal, data.interval);
+            const tokenResult = await pollForToken(authOrigin, data.device_code, XAI_CLIENT_ID, Date.now(), ctx.signal, data.interval, data.expires_in);
 
             // Step 3: Persist credentials
             const lifetimeMs = tokenResult.expires_in * 1000;

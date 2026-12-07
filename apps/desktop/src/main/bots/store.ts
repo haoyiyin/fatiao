@@ -383,13 +383,20 @@ export function updateBot(dataRoot: string, botId: string, patch: UpdateBotInput
   }
   if (patch.avatar !== undefined) {
     next.avatar = cleanOptional(patch.avatar, 'avatar', BOT_AVATAR_MAX_CHARS)
+    next.updatedAt = Date.now()
   }
   if (patch.soul !== undefined) {
     const soul = cleanOptional(patch.soul, 'soul', BOT_SOUL_MAX_CHARS)
     if (soul === undefined) delete next.soul
-    else next.soul = soul
+    else {
+      next.soul = soul
+      next.updatedAt = Date.now()
+    }
   }
-  if (patch.defaultModel !== undefined) next.defaultModel = cleanModel(patch.defaultModel)
+  if (patch.defaultModel !== undefined) {
+    next.defaultModel = cleanModel(patch.defaultModel)
+    next.updatedAt = Date.now()
+  }
   if (patch.touch === true) next.updatedAt = Date.now()
 
   bots[at] = next

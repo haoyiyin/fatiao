@@ -206,7 +206,12 @@ export function computeRingMetrics(w: QuotaWindowView, mode: QuotaDisplayMode): 
   if (w.status === 'unavailable' || w.used == null || !Number.isFinite(w.used)) {
     return { kind: 'unavailable', centerText: '—', fraction: 0, tone: 'muted', ariaValueNow: 0 }
   }
-  const used = Math.max(0, Math.min(100, w.used))
+  let used
+  if (typeof w.limit === 'number' && Number.isFinite(w.limit) && w.limit > 0 && w.limit !== 100) {
+    used = Math.max(0, Math.min(100, (w.used / w.limit) * 100))
+  } else {
+    used = Math.max(0, Math.min(100, w.used))
+  }
   let tone: 'normal' | 'warn' | 'exhausted' = 'normal'
   if (used >= 100 || w.status === 'rejected') {
     tone = 'exhausted'

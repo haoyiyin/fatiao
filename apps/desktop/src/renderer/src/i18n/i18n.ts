@@ -830,6 +830,7 @@ export type MessageKey =
   | 'search.group.sessions'
   | 'search.group.messages'
   | 'search.group.artifacts'
+  | 'common.more'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -1626,6 +1627,7 @@ const zh: Record<MessageKey, string> = {
   'search.group.sessions': "会话",
   'search.group.messages': "消息",
   'search.group.artifacts': "产物",
+  'common.more': "更多",
 }
 
 // Complete union of chrome message keys, built from the zh dict (the source of
@@ -2421,6 +2423,7 @@ const en: Record<MessageKey, string> = {
   'search.group.sessions': "Chats",
   'search.group.messages': "Messages",
   'search.group.artifacts': "Artifacts",
+  'common.more': "More",
 }
 
 const overlay = new Map<string, Map<string, string>>()

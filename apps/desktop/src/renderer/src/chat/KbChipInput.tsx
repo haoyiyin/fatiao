@@ -304,6 +304,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const savedRangeRef = useRef<Range | null>(null)
     const knownIdsRef = useRef<string[]>(kbIds)
     const knownMentionIdsRef = useRef<string[]>([])
+    const knownAttachmentIdsRef = useRef<string[]>([])
     const builtRef = useRef(false)
     const composingRef = useRef(false)
     /** #186-4: a write requested while a composition is open — applied in onCompositionEnd.
@@ -425,8 +426,8 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       const range = document.createRange()
       range.setStartAfter(el)
       range.collapse(true)
-      el.remove()
       const next = el.nextSibling
+      el.remove()
       if (next && next.nodeType === Node.TEXT_NODE && next.textContent === ' ') {
         next.remove()
       }
@@ -448,8 +449,8 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       const range = document.createRange()
       range.setStartAfter(el)
       range.collapse(true)
-      el.remove()
       const next = el.nextSibling
+      el.remove()
       if (next && next.nodeType === Node.TEXT_NODE && next.textContent === ' ') {
         next.remove()
       }
@@ -458,6 +459,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       sel?.removeAllRanges()
       sel?.addRange(range)
       savedRangeRef.current = range
+      knownAttachmentIdsRef.current = getAttachmentIds(root)
       onAttachmentsChangeRef.current?.(getAttachments(root))
     }, [])
 
@@ -469,8 +471,8 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       const range = document.createRange()
       range.setStartAfter(el)
       range.collapse(true)
-      el.remove()
       const next = el.nextSibling
+      el.remove()
       if (next && next.nodeType === Node.TEXT_NODE && next.textContent === ' ') {
         next.remove()
       }
@@ -608,8 +610,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       const emptyKb = effKbIds.length === 0 && (!initialSegments || initialSegments.length === 0)
       if (root.childNodes.length === 0 && emptyKb && (builtRef.current || initialTextRef.current === '')) {
         // Preserve existing attachments if any were imperatively inserted before props settled
-        if (domAttachments.length > 0) {
-          rebuildDom(root, effKbIds, text, domAttachments)
+        const curMentions = getMentions(root)
+        if (domAttachments.length > 0 || curMentions.length > 0) {
+          rebuildDom(root, effKbIds, text, domAttachments, curMentions)
           knownIdsRef.current = getKbIds(root)
           return
         }
@@ -624,7 +627,8 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         // Try to enrich attachment segments with existing DOM attachments (Map approach fallback)
         rebuildFromSegments(root, initialSegments, domAttachments)
       } else {
-        rebuildDom(root, effKbIds, text, domAttachments)
+        const curMentions = getMentions(root)
+        rebuildDom(root, effKbIds, text, domAttachments, curMentions)
       }
       if (keepRange) restoreCharRange(root, keepRange)
       knownIdsRef.current = getKbIds(root)
@@ -668,6 +672,12 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         if (!arraysEqual(domMentionIds, knownMentionIdsRef.current)) {
           knownMentionIdsRef.current = domMentionIds
           onMentionsChangeRef.current?.(getMentions(root))
+        }
+        // Track attachment chips removed by Backspace/Delete
+        const domAttachmentIds = getAttachmentIds(root)
+        if (!arraysEqual(domAttachmentIds, knownAttachmentIdsRef.current)) {
+          knownAttachmentIdsRef.current = domAttachmentIds
+          onAttachmentsChangeRef.current?.(getAttachments(root))
         }
       })
       observer.observe(root, { childList: true, subtree: true, characterData: true })
@@ -801,6 +811,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       rebuildDom(root, [], '', [], [])
       knownIdsRef.current = []
       knownMentionIdsRef.current = []
+      knownAttachmentIdsRef.current = []
       onTextChangeRef.current?.('')
       onKbIdsChangeRef.current?.([])
       onAttachmentsChangeRef.current?.([])
@@ -819,6 +830,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         rebuildDom(root, [], '', [], [])
         knownIdsRef.current = []
         knownMentionIdsRef.current = []
+        knownAttachmentIdsRef.current = []
         onTextChangeRef.current?.('')
         onKbIdsChangeRef.current?.([])
         onAttachmentsChangeRef.current?.([])

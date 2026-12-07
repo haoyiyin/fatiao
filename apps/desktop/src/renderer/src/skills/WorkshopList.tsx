@@ -28,7 +28,8 @@ const autoOpenedAgreementUrls = new Set<string>()
 
 // Optimistic overrides that survive WorkshopList remount (Segmented tab switch / sidebar nav).
 // WorkshopList is conditionally mounted, so per-instance state is lost on switch.
-// Keep module-scoped maps keyed by itemId — Steam state (bit 1) still lags async.
+// Track concurrent busy operations with Set instead of single busyId.
+const busyIds = new Set<string>()
 const persistedUnsubscribed: Record<string, boolean> = Object.create(null)
 const persistedInstalled: Record<string, boolean> = Object.create(null)
 
@@ -55,7 +56,6 @@ export default function WorkshopList(props: {
   const [helperMissing, setHelperMissing] = useState(false)
   const [helperMissingDev, setHelperMissingDev] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
-  const [busyId, setBusyId] = useState<string | null>(null)
   const [localInstalled, setLocalInstalled] = useState<Record<string, boolean>>(() => ({ ...persistedInstalled }))
   const [localUnsubscribed, setLocalUnsubscribed] = useState<Record<string, boolean>>(() => ({ ...persistedUnsubscribed }))
   const localUnsubscribedRef = useRef<Record<string, boolean>>({ ...persistedUnsubscribed })
@@ -158,7 +158,7 @@ export default function WorkshopList(props: {
         }
       }
       const list = (await api().workshopList({
-        tag: kind === 'skill' ? 'skill' : 'plugin',
+        tag: kind,
       })) as IpcResult<{ available: boolean; items: WorkshopItem[]; hasMore?: boolean }>
       if (cancelledRef.current) return
       if (!list?.ok) {
@@ -262,7 +262,7 @@ export default function WorkshopList(props: {
 
   const handleSubscribe = useCallback(
     async (item: WorkshopItem) => {
-      setBusyId(item.itemId)
+      busyIds.add(item.itemId)
       try {
         const res = (await api().workshopInstall({
           itemId: item.itemId,
@@ -307,7 +307,7 @@ export default function WorkshopList(props: {
       } catch {
         msg.error(t(locale, 'workshop.error'))
       } finally {
-        setBusyId(null)
+        busyIds.delete(item.itemId)
       }
     },
     [kind, locale, msg, onInstalled, refresh],
@@ -315,7 +315,7 @@ export default function WorkshopList(props: {
 
   const handleUnsubscribe = useCallback(
     async (item: WorkshopItem) => {
-      setBusyId(item.itemId)
+      busyIds.add(item.itemId)
       try {
         const res = (await api().workshopUnsubscribe({
           itemId: item.itemId,
@@ -354,7 +354,7 @@ export default function WorkshopList(props: {
       } catch (e: unknown) {
         msg.error((e as { message?: string })?.message || t(locale, 'workshop.unsubscribeError'))
       } finally {
-        setBusyId(null)
+        busyIds.delete(item.itemId)
       }
     },
     [kind, locale, msg, onInstalled, refresh],
@@ -437,7 +437,7 @@ export default function WorkshopList(props: {
         renderItem={(item) => {
         const baseSubscribed = (item.subscribed ?? item.installed) || localInstalled[item.itemId] === true
         const subscribed = baseSubscribed && localUnsubscribed[item.itemId] !== true
-        const busy = busyId === item.itemId
+        const busy = busyIds.has(item.itemId)
         return (
           <List.Item
             actions={[

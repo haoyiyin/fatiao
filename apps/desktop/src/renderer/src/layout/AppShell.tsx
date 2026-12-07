@@ -593,7 +593,7 @@ export default function AppShell(): JSX.Element {
             onInstall={(botId) => {
               refreshBots()
               setMainView('chat')
-              dispatch({ type: 'session/select', sessionId: mainChatId(botId) })
+              dispatch({ type: 'session/setActiveBot', botId })
             }}
           />
         ) : mainView === 'automation' ? (

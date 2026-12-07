@@ -4,7 +4,7 @@
   "bricks": [
     "i18n"
   ],
-  "version": "1.0.5",
+  "version": "1.0.6",
   "name": "Русский пакет",
   "nameEn": "Russian Pack",
   "description": "安装后Fatiao界面可切换为俄语",

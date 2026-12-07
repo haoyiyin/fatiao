@@ -85,6 +85,7 @@ interface PendingPrompt {
   reject: (reason: Error) => void
   timer: ReturnType<typeof setTimeout>
   cleanup?: () => void
+  providerId?: string
 }
 
 const pendingPrompts = new Map<string, PendingPrompt>()
@@ -94,6 +95,7 @@ function registerPending(
   resolve: (value: string) => void,
   reject: (reason: Error) => void,
   signals: (AbortSignal | undefined)[],
+  providerId?: string,
 ): string {
   const requestId = randomUUID()
   const timer = setTimeout(() => {
@@ -137,7 +139,7 @@ function registerPending(
     }
   }
 
-  pendingPrompts.set(requestId, { prompt, resolve, reject, timer, cleanup })
+  pendingPrompts.set(requestId, { prompt, resolve, reject, timer, cleanup, providerId })
 
   return requestId
 }
@@ -181,14 +183,15 @@ export function registerAuthPromptAnswerIpc(): void {
   })
 }
 
-function rejectAllPending(reason: string): void {
+function rejectAllPending(reason: string, providerId?: string): void {
   for (const [id, p] of pendingPrompts) {
+    if (providerId !== undefined && p.providerId !== providerId) continue
     clearTimeout(p.timer)
     p.cleanup?.()
     p.reject(new Error(reason))
     pendingPrompts.delete(id)
   }
-  pendingPrompts.clear()
+  if (providerId === undefined) pendingPrompts.clear()
 }
 
 // ── interaction factory ──
@@ -202,7 +205,7 @@ export function createAuthInteraction(
     signal,
     prompt: async (p: AuthPrompt): Promise<string> => {
       return new Promise<string>((resolve, reject) => {
-        const requestId = registerPending(p, resolve, reject, [signal, p.signal])
+        const requestId = registerPending(p, resolve, reject, [signal, p.signal], providerId)
         if (requestId === '') {
           return
         }

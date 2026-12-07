@@ -129,7 +129,7 @@ check('5. rollback happens only on ok === false / catch, and it re-arms the draf
   const clears = send.match(/sentDraftRef\.current = null/g) || []
   assert.equal(clears.length, 2, 'each rollback branch clears the sent record first, so the restore is not swallowed by the guard')
   assert.equal(
-    (send.match(/persistDraft\(originalDraft, atts\)/g) || []).length,
+    (send.match(/persistDraft\(originalDraft, atts(?:,[^)]*)?\)/g) || []).length,
     2,
     'both branches put the text back (success never reaches them)',
   )

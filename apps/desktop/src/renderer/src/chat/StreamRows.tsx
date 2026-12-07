@@ -351,25 +351,28 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
   // Duration display: live timer while running, static on completion
   const showDuration = running && elapsedMs != null ? shouldShowLiveToolTimer(elapsedMs) : (!running && message.durationMs != null)
   const durationText = running && elapsedMs != null ? formatToolDuration(elapsedMs) : (message.durationMs != null ? formatToolDuration(message.durationMs) : undefined)
-  const argsText = (() => {
+  // Lazy stringify only when open to avoid 200ms unbounded JSON.stringify on every render
+  const MAX_DETAIL_CHARS = 50_000
+  const truncateDetail = (s: string): string => s.length > MAX_DETAIL_CHARS ? s.slice(0, MAX_DETAIL_CHARS) + '…' : s
+  const argsText = open && message.toolArgs != null ? (() => {
     try {
-      return message.toolArgs != null ? JSON.stringify(message.toolArgs, null, 2) : ''
+      return truncateDetail(JSON.stringify(message.toolArgs, null, 2))
     } catch {
-      return String(message.toolArgs)
+      return truncateDetail(String(message.toolArgs))
     }
-  })()
-  const resultText = (() => {
+  })() : ''
+  const resultText = open ? (() => {
     // N2: the host already flattened pi's error envelope into plain text —
     // never JSON-dump `{content:[{type:'text',text}]}` at the user.
-    if (message.toolOk === false && message.content) return message.content
-    if (message.toolValue == null) return message.toolOk === false ? message.content || '' : ''
-    if (typeof message.toolValue === 'string') return message.toolValue
+    if (message.toolOk === false && message.content) return truncateDetail(message.content)
+    if (message.toolValue == null) return message.toolOk === false ? truncateDetail(message.content || '') : ''
+    if (typeof message.toolValue === 'string') return truncateDetail(message.toolValue)
     try {
-      return JSON.stringify(message.toolValue, null, 2)
+      return truncateDetail(JSON.stringify(message.toolValue, null, 2))
     } catch {
-      return String(message.toolValue)
+      return truncateDetail(String(message.toolValue))
     }
-  })()
+  })() : ''
   return (
     <div
       className="ft-tool-row"
@@ -458,15 +461,25 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
                       onClick={(e) => {
                         e.stopPropagation()
                         void (async () => {
+                          const text = cat === 'terminal' ? commandText : argsText
                           try {
-                            const text = cat === 'terminal' ? commandText : argsText
                             await navigator.clipboard.writeText(text)
-                            setCopiedKey('args')
-                            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
-                            copiedTimerRef.current = setTimeout(() => setCopiedKey(null), 1500)
                           } catch {
-                            // clipboard unavailable — stay silent
+                            // fallback for older browsers / restricted contexts
+                            const ta = document.createElement('textarea')
+                            ta.value = text
+                            document.body.appendChild(ta)
+                            ta.select()
+                            try {
+                              document.execCommand('copy')
+                            } catch {
+                              // still fail — silently drop
+                            }
+                            document.body.removeChild(ta)
                           }
+                          setCopiedKey('args')
+                          if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+                          copiedTimerRef.current = setTimeout(() => setCopiedKey(null), 1500)
                         })()
                       }}
                       aria-label={t(locale, 'toolRow.copy')}
@@ -520,12 +533,22 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
                     void (async () => {
                       try {
                         await navigator.clipboard.writeText(resultText)
-                        setCopiedKey('result')
-                        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
-                        copiedTimerRef.current = setTimeout(() => setCopiedKey(null), 1500)
                       } catch {
-                        // clipboard unavailable — stay silent
+                        // fallback for older browsers / restricted contexts
+                        const ta = document.createElement('textarea')
+                        ta.value = resultText
+                        document.body.appendChild(ta)
+                        ta.select()
+                        try {
+                          document.execCommand('copy')
+                        } catch {
+                          // still fail — silently drop
+                        }
+                        document.body.removeChild(ta)
                       }
+                      setCopiedKey('result')
+                      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+                      copiedTimerRef.current = setTimeout(() => setCopiedKey(null), 1500)
                     })()
                   }}
                   aria-label={t(locale, 'toolRow.copy')}

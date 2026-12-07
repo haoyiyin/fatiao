@@ -65,15 +65,24 @@ export function parseGrokBillingUsage(payload: unknown): QuotaSnapshot {
 
 export function parseGrok429Reset(headers: Headers | Record<string, string>, nowMs?: number): string {
     const hdrs = headers instanceof Headers ? Object.fromEntries(headers.entries()) : headers;
-    const retryAfter = hdrs['retry-after'];
+    const lowerKeys = typeof hdrs === 'object' && hdrs !== null ? Object.fromEntries(Object.keys(hdrs).map(k => [k.toLowerCase(), hdrs[k]])) : {};
+    const retryAfter = lowerKeys['retry-after'];
     if (retryAfter) {
-        const secs = parseInt(retryAfter, 10);
-        if (!isNaN(secs)) return new Date(Date.now() + secs * 1000).toISOString();
+        const parsedDate = Date.parse(retryAfter);
+        if (!Number.isNaN(parsedDate)) {
+            return new Date(parsedDate).toISOString();
+        }
+        const secs = Number(retryAfter);
+        if (Number.isFinite(secs) && secs > 0) {
+            return new Date(Date.now() + secs * 1000).toISOString();
+        }
     }
-    const ratelimitReset = hdrs['*ratelimit*reset*'];
+    const ratelimitReset = lowerKeys['anthropic-ratelimit-reset'] || lowerKeys['*ratelimit*reset*'];
     if (ratelimitReset) {
-        const ts = parseInt(ratelimitReset, 10);
-        if (!isNaN(ts)) return new Date(ts * 1000).toISOString();
+        const ts = Number(ratelimitReset);
+        if (Number.isFinite(ts)) {
+            return new Date(ts * 1000).toISOString();
+        }
     }
     const fallback = nowMs ?? Date.now();
     return new Date(fallback + 5 * 60_000).toISOString();

@@ -234,7 +234,7 @@ export function useChatModelOptions() {
         payload && typeof payload === 'object' && 'type' in payload
           ? String((payload as { type?: unknown }).type ?? '')
           : ''
-      if (t === 'custom_models_changed' || t === 'login_done') void load(true)
+      if (t === 'custom_models_changed' || t === 'login_done' || t === 'oauth_providers_changed') void load(true)
     })
     return () => {
       unsub?.()

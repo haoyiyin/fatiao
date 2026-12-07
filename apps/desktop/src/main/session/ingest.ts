@@ -124,6 +124,10 @@ export function sanitizeWindowsIllegalName(raw: string): { name: string; renamed
  * The stem is the prefix before the FIRST dot, because that is how Win32 matches: measured
  * on win11, `nul.tar.gz` and `con.backup.txt` wrote fine through the old `lastIndexOf`
  * (`nul.tar` / `con.backup` both miss the device table) and landed in `uploads/`.
+ *
+ * Product decision: refuse reserved names on ALL platforms, not just win32. The name
+ * travels across machines via data-root sync, so accepting it on macOS would create
+ * files that cannot be read on Windows. One refusal gate, one message shape.
  */
 export function isReservedUploadName(name: string): boolean {
   const dot = name.indexOf('.')
@@ -179,9 +183,9 @@ export type UploadNameVerdict =
  * selfcheck drives for BOTH upload entry points and can exercise the win32 branch
  * from any host.
  *
- * `platform` defaults to the running platform, so product behaviour is unchanged:
- * the reserved-name refusal stays win32-only exactly as it was, while the
- * Windows-illegal pass and the length precheck apply everywhere.
+ * Reserved-name check applies on ALL platforms: the name travels across machines,
+ * so accepting CON.txt on macOS creates files unreadable on Windows. One refusal
+ * gate, one message shape.
  */
 export function resolveUploadName(raw: string, platform: string = process.platform): UploadNameVerdict {
   const cleaned = sanitizeWindowsIllegalName(raw)
@@ -196,7 +200,7 @@ export function resolveUploadName(raw: string, platform: string = process.platfo
       envelope: uploadFailure(UPLOAD_ERR_NAME_UNUSABLE, { name: clipUploadName(raw), reason: UPLOAD_NAME_REASON_EMPTY }),
     }
   }
-  if (isReservedUploadName(name) && platform === 'win32') {
+  if (isReservedUploadName(name)) {
     return { kind: 'refuse', envelope: uploadFailure(UPLOAD_ERR_RESERVED_NAME, { name }) }
   }
   if (name.length > MAX_UPLOAD_NAME_CHARS) {

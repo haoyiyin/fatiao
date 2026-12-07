@@ -491,12 +491,21 @@ function validateBotPackage(packageRoot: string, existingBotId?: string): void {
     }
   }
 
-  // Read and validate bot.json
+  // Read and validate bot.json with try/catch + plain-object check
   const botJsonPath = join(packageRoot, BOT_PACKAGE_MARKER)
   if (!existsSync(botJsonPath)) {
     throw new WorkshopError('E_WORKSHOP_INVALID', 'bot package missing bot.json')
   }
-  const manifest = JSON.parse(readFileSync(botJsonPath, 'utf-8')) as {
+  let manifest: Record<string, unknown>
+  try {
+    manifest = JSON.parse(readFileSync(botJsonPath, 'utf-8')) as Record<string, unknown>
+    if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) {
+      throw new WorkshopError('E_WORKSHOP_INVALID', 'bot.json must be a plain object')
+    }
+  } catch (err) {
+    throw new WorkshopError('E_WORKSHOP_INVALID', `bot.json parse error: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  const rec = manifest as {
     version?: unknown
     name?: unknown
     avatar?: unknown
@@ -504,8 +513,8 @@ function validateBotPackage(packageRoot: string, existingBotId?: string): void {
     enabledPlugins?: unknown
   }
 
-  if (manifest.version !== BOT_PACKAGE_VERSION) {
-    throw new WorkshopError('E_WORKSHOP_INVALID', `bot package version ${manifest.version} != expected ${BOT_PACKAGE_VERSION}`)
+  if ((rec.version ?? null) !== BOT_PACKAGE_VERSION) {
+    throw new WorkshopError('E_WORKSHOP_INVALID', `bot package version ${(rec.version ?? 'undefined')} != expected ${BOT_PACKAGE_VERSION}`)
   }
 
   if (typeof manifest.name !== 'string' || manifest.name.trim() === '') {
@@ -636,7 +645,7 @@ export async function importBotWorkshopPackage(
 
   // Install/enable plugins for this bot
   const installedPlugins: string[] = []
-  const pluginsRootDir = join(dataRoot, 'plugins')
+  const pluginsRootDir = pluginsRoot(dataRoot)
   mkdirSync(pluginsRootDir, { recursive: true })
 
   let pluginsChanged = false

@@ -142,7 +142,7 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
           if (!activeAdapter.refresh) return cur
           try {
             const refreshed = await activeAdapter.refresh({ dataRoot, signal: controller.signal }, cur)
-            return refreshed as Credential
+            return { ...cur, ...refreshed, type: 'oauth' } as Credential
           } catch (err) {
             throw err
           }
@@ -156,7 +156,7 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
           if (!activeAdapter.refresh) return cur
           try {
             const refreshed = await activeAdapter.refresh({ dataRoot, signal: controller.signal }, cur)
-            return refreshed as Credential
+            return { ...cur, ...refreshed, type: 'oauth' } as Credential
           } catch (err) {
             throw err
           }
@@ -179,6 +179,7 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
         const lower = name.toLowerCase()
         if (lower === 'authorization' || lower === 'host' || lower === 'content-length') continue
         if (lower === 'accept-encoding') continue
+        if (lower === 'x-api-key' || lower === 'cookie') continue
         if (HOP_BY_HOP.has(lower) || value === undefined) continue
         forwardHeaders[name] = Array.isArray(value) ? value.join(', ') : value
       }
@@ -257,9 +258,32 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
           res.end()
           return
         }
-        Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0])
-          .on('error', () => res.destroy())
-          .pipe(res)
+        const upstreamStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0])
+        const onStreamClose = (): void => {
+          if (!res.writableEnded) {
+            controller.abort()
+            upstreamStream.destroy()
+          }
+        }
+        res.once('close', onStreamClose)
+        req.once('aborted', onStreamClose)
+        await new Promise<void>((resolve) => {
+          let settled = false
+          const finish = (): void => {
+            if (settled) return
+            settled = true
+            res.off('close', onStreamClose)
+            req.off('aborted', onStreamClose)
+            resolve()
+          }
+          upstreamStream.on('error', () => {
+            res.destroy()
+            finish()
+          })
+          res.once('finish', finish)
+          res.once('close', finish)
+          upstreamStream.pipe(res)
+        })
       } catch (err) {
         if (controller.signal.aborted || res.destroyed) return
         if (!res.headersSent) {

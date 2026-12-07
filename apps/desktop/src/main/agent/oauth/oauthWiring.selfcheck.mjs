@@ -28,6 +28,14 @@ import { fileURLToPath } from 'node:url'
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const repoRoot = join(__dirname, '../../..')
 
+// Verify workerHost.ts does not contain un-awaited spread of async IIFE
+const workerHostPath = join(__dirname, './workerHost.ts')
+let workerHostContent = ''
+try {
+  workerHostContent = readFileSync(workerHostPath, 'utf8')
+} catch {}
+assert(!workerHostContent.includes('...(async () =>'), 'workerHost.ts must not contain un-awaited spread of async IIFE')
+
 // Import site-only modules (no electron dep in oauth/index.ts)
 const oauthIndexPath = join(__dirname, './index.ts')
 const typesPath = join(repoRoot, 'src/main/agent/oauth/types.ts')
@@ -412,7 +420,12 @@ try {
   assert(registered.cfg.baseUrl === expectedBaseUrl, `baseUrl should be ${expectedBaseUrl}, got ${registered.cfg.baseUrl}`)
   assert(registered.cfg.apiKey === bridge.gatewayBearer, 'apiKey should equal gateway bearer')
   assert(registered.cfg.api === 'openai-completions', 'api should match')
+  assert(registered.cfg.authHeader === true, 'authHeader should be true for provider config')
   assert(registered.cfg.models.length > 0, 'models should be present')
+  const firstModel = registered.cfg.models[0]
+  assert(typeof firstModel.cost === 'object', 'cost should be defined')
+  assert(typeof firstModel.contextWindow === 'number', 'contextWindow should be defined')
+  assert(typeof firstModel.maxTokens === 'number', 'maxTokens should be defined')
 
   passed++
   console.log(`✓ registerOAuthProvidersInRuntime() registers correct baseUrl + apiKey`)

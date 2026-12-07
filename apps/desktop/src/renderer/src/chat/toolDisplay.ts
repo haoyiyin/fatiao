@@ -95,8 +95,9 @@ function extractFirstStringArg(args: Record<string, unknown>): string | null {
   return null
 }
 
-/** Format milliseconds → human string. */
+/** Format milliseconds → human string. Clamps negative/NaN, rounds total seconds before split to prevent "1m 60s". */
 export function formatToolDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return ''
   if (ms < 1000) {
     const rounded = Math.max(1, Math.round(ms))
     return `${rounded}ms`
@@ -104,8 +105,9 @@ export function formatToolDuration(ms: number): string {
   if (ms < 60_000) {
     return `${(ms / 1000).toFixed(1)}s`
   }
-  const m = Math.floor(ms / 60_000)
-  const s = Math.round((ms % 60_000) / 1000)
+  const totalSec = Math.round(ms / 1000)
+  const m = Math.floor(totalSec / 60)
+  const s = totalSec % 60
   return `${m}m ${s}s`
 }
 

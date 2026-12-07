@@ -794,7 +794,7 @@ const streamRowsSrc = readFileSync(
 check(
   'row: StreamRows renders chat.toolNameless when toolName is empty',
   /!isAsk && !message\.toolName \? t\(locale, 'chat\.toolNameless'\) : null/.test(streamRowsSrc) &&
-    /\{isAsk \? t\(locale, 'chat\.askTrace'\) : message\.toolName\}/.test(streamRowsSrc),
+    /\{isAsk \? t\(locale, 'chat\.askTrace'\) : [^\n]*message\.toolName[^\n]*\}/.test(streamRowsSrc),
 )
 check(
   'row: the empty-name row still keeps the raw error text in `title`',

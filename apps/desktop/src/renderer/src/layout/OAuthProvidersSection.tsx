@@ -68,16 +68,13 @@ export function OAuthProvidersSection() {
   const [promptInput, setPromptInput] = useState('')
   const [loginError, setLoginError] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const loginSeqRef = useRef(0)
 
   useEffect(() => {
-    const activeCooldowns = Object.values(cooldowns).some(v => v > Date.now())
-    const cooldownsActive = activeCooldowns || pending
-    const interval = cooldownsActive ? 1000 : 30000
-    const timer = setInterval(() => {
-      setNowMs(Date.now())
-    }, interval)
-    return () => clearInterval(timer)
-  }, [cooldowns, pending])
+    const id = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [])
+  const activeLoginProviderRef = useRef<string | null>(null)
 
   const fetchProviders = useCallback(async () => {
     try {
@@ -119,6 +116,7 @@ export function OAuthProvidersSection() {
           setQuotas(prev => ({ ...prev, [pid]: snap }))
         }
       } else if (ev.type === 'device_code' && ev.providerId) {
+        activeLoginProviderRef.current = ev.providerId
         setPending({
           kind: 'device_code',
           providerId: ev.providerId,
@@ -136,6 +134,7 @@ export function OAuthProvidersSection() {
         setLoginOpen(true)
         setSelectedProviderId(ev.providerId)
       } else if (ev.type === 'info' && ev.providerId) {
+        activeLoginProviderRef.current = ev.providerId
         setPending({
           kind: 'info',
           providerId: ev.providerId,
@@ -169,19 +168,30 @@ export function OAuthProvidersSection() {
 
   const handleStartLogin = async () => {
     let succeeded = false
+    const mySeq = ++loginSeqRef.current
+    const myProviderId = selectedProviderId
     setLoginInFlight(true)
     setPending(null)
     setPrompt(null)
     setLoginError(null)
     setPromptInput('')
+    activeLoginProviderRef.current = selectedProviderId
     try {
       const res = await window.api.modelAuthOAuthLogin(selectedProviderId, buildLoginOptions(selectedProviderId, selectedRegion)) as { ok?: boolean; message?: string }
       if (res?.ok === false) {
         let msg = res.message || t(locale, 'oauth.status.actionRequired')
         const version = parseAntigravityCliMissingVersion(msg)
         if (version) msg = t(locale, 'oauth.error.antigravityCliMissing', { version })
+        if (loginSeqRef.current !== mySeq || selectedProviderIdRef.current !== myProviderId) {
+          void fetchProviders()
+          return
+        }
         setLoginError(msg)
       } else {
+        if (loginSeqRef.current !== mySeq || selectedProviderIdRef.current !== myProviderId) {
+          void fetchProviders()
+          return
+        }
         setLoginError(null)
         succeeded = true
         setLoginOpen(false)
@@ -193,11 +203,20 @@ export function OAuthProvidersSection() {
       if (version) {
         msg = t(locale, 'oauth.error.antigravityCliMissing', { version })
       }
+      if (loginSeqRef.current !== mySeq || selectedProviderIdRef.current !== myProviderId) {
+        void fetchProviders()
+        return
+      }
       setLoginError(msg)
     } finally {
+      if (loginSeqRef.current !== mySeq || selectedProviderIdRef.current !== myProviderId) {
+        void fetchProviders()
+        return
+      }
       setLoginInFlight(false)
       setPending(null)
       setPrompt(null)
+      activeLoginProviderRef.current = null
       if (succeeded) {
         await fetchProviders()
         await subscribeQuotas(true)
@@ -227,15 +246,11 @@ export function OAuthProvidersSection() {
 
   const handleCancel = async () => {
     const providerId = pending?.providerId ?? prompt?.providerId ?? selectedProviderId
-    if (prompt?.requestId) {
-      try {
-        await window.api.modelAuthAnswer(prompt.requestId, '')
-      } catch {}
-      setPrompt(null)
-    }
     try {
       await window.api.modelAuthOAuthCancel(providerId)
     } catch {}
+    loginSeqRef.current++
+    activeLoginProviderRef.current = null
     setPending(null)
     setPrompt(null)
     setPromptInput('')
@@ -243,6 +258,10 @@ export function OAuthProvidersSection() {
     setLoginError(null)
     await fetchProviders()
   }
+
+  useEffect(() => () => {
+    if (activeLoginProviderRef.current) void window.api.modelAuthOAuthCancel(activeLoginProviderRef.current).catch(() => {})
+  }, [])
 
   const handleAnswer = async (value: string) => {
     try {
@@ -281,8 +300,7 @@ export function OAuthProvidersSection() {
     })
   })()
 
-  const nowMsRef = useRef(nowMs)
-  useEffect(() => { nowMsRef.current = nowMs }, [nowMs])
+
 
   return (
     <div className="ft-oauth-section">
@@ -322,8 +340,14 @@ export function OAuthProvidersSection() {
                 value={selectedProviderId}
                 onChange={(e) => {
                   const nextId = e.target.value
+                  if (loginInFlight || pending || prompt) {
+                    void window.api.modelAuthOAuthCancel(selectedProviderIdRef.current).catch(() => {})
+                  }
+                  loginSeqRef.current++
+                  activeLoginProviderRef.current = null
                   setSelectedProviderId(nextId)
                   setSelectedRegion(getProviderRegionConfig(nextId)?.defaultRegion ?? '')
+                  setLoginInFlight(false)
                   setPending(null)
                   setPrompt(null)
                   setPromptInput('')
@@ -383,6 +407,15 @@ export function OAuthProvidersSection() {
                 )
               })()}
               <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={() => {
+                const providerIdToCancel = activeLoginProviderRef.current ?? pending?.providerId ?? prompt?.providerId ?? selectedProviderId
+                if (loginOpen && activeLoginProviderRef.current) {
+                  void window.api.modelAuthOAuthCancel(providerIdToCancel).catch(() => {})
+                }
+                loginSeqRef.current++
+                activeLoginProviderRef.current = null
+                setLoginInFlight(false)
+                setPending(null)
+                setPrompt(null)
                 setLoginOpen(false)
                 setLoginError(null)
               }}>
@@ -544,7 +577,7 @@ export function OAuthProvidersSection() {
                     </div>
                     <div className="ft-oauth-row-meta">
                       {statusInfo.accountLabel && <span>{statusInfo.accountLabel}</span>}
-                      {snapshot && (
+                      {snapshot && snapshot.source !== 'unavailable' && (
                         <span className="ft-oauth-chip">{snapshot.source === 'active' ? t(locale, 'oauth.source.active') : t(locale, 'oauth.source.passive')}</span>
                       )}
                       {snapshot?.stale && <span className="ft-oauth-chip">{t(locale, 'oauth.stale')}</span>}
@@ -574,7 +607,8 @@ export function OAuthProvidersSection() {
                 <div className="ft-oauth-row-actions">
                   {supportsActiveQuotaRefresh(quotaSupport) && (
                     <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={() => {
-                      setCooldowns(prev => ({ ...prev, [row.id!]: nowMs + PROVIDER_COOLDOWN_MS }))
+                      const cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS
+                      setCooldowns(prev => ({ ...prev, [row.id!]: cooldownUntil }))
                       window.api.modelAuthOAuthRefreshQuota(row.id!, false).then(res => {
                         const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
                         if (data) setQuotas(data)
@@ -583,8 +617,8 @@ export function OAuthProvidersSection() {
                         setCooldowns(prev => { const next = { ...prev }; delete next[row.id!]; return next })
                       }, PROVIDER_COOLDOWN_MS)
                       fetchProviders()
-                    }} disabled={timeLeft > 0}>
-                      {timeLeft > 0 ? `${timeLeft}s` : t(locale, 'oauth.actions.refresh')}
+                    }} disabled={(cooldowns[row.id!] || 0) > Date.now()}>
+                      {(cooldowns[row.id!] || 0) > Date.now() ? `${Math.max(0, Math.ceil(((cooldowns[row.id!] || 0) - Date.now()) / 1000))}s` : t(locale, 'oauth.actions.refresh')}
                     </button>
                   )}
                   <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={() => handleSignOut(row.id!)}>

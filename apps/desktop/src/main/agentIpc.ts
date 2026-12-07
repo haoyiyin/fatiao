@@ -1083,10 +1083,11 @@ export function registerAgentIpc(
     // send M0,M1,M2 → run order M1,M2,M0). Hold the send with the same
     // wall-clock policy as the sandbox path below, so every follow-up of one
     // live inproc run lands in the same queue in send order.
+    const hasMentions = Boolean(mentions && mentions.length > 0)
     const inprocLive =
       runRegistry.modeOf(sessionId) === 'agent' &&
       !(getMainSettings().agentSandbox && sandboxSupported())
-    if (getResident(sessionId) || inprocLive) {
+    if (!hasMentions && (getResident(sessionId) || inprocLive)) {
       const residentStart = Date.now()
       const residentDeadlineMs = residentStart + KICKOFF_DEADLINE_MS
       let residentAttempt = 0
@@ -1152,7 +1153,7 @@ export function registerAgentIpc(
     // Phase 3 / Slice 3.1: sandboxed-worker resident session follow-up.
     // Sandbox sessions have no main-side resident, so route a streaming sandbox
     // session's follow-up to its resident worker (which now owns a native queue).
-    if (getMainSettings().agentSandbox && sandboxSupported()) {
+    if (!hasMentions && getMainSettings().agentSandbox && sandboxSupported()) {
       const { sandboxFollowUp } = await import('./agent/sandbox/workerHost')
       let sb = await sandboxFollowUp(sessionId, text)
       // Kickoff window: the submit gate releases at beginRun, but the worker's
@@ -1232,7 +1233,7 @@ export function registerAgentIpc(
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
@@ -1274,7 +1275,7 @@ export function registerAgentIpc(
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, attachments, mounts, botId } = parsed.data
+    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, attachments, mounts, botId, mentions } = parsed.data
     if ((goal ?? '').length > 100_000) {
       return { ok: false, message: 'Message too long (limit 100,000 characters) — please split it.', fatiaoCode: 'E_MESSAGE_TOO_LONG' }
     }
@@ -1300,6 +1301,7 @@ export function registerAgentIpc(
       undefined,
       // #249 — the renderer sends with its active bot; omitted = derive.
       botId,
+      mentions,
     )
   })
 

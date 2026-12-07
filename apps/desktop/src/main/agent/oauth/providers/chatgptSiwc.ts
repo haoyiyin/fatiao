@@ -94,7 +94,12 @@ export function createChatgptSiwcAdapter(opts?: {
   async function validateIdToken(idToken: string, clientId: string, nonce: string, expectedSub?: string): Promise<{ email: string; plan: string; subject: string }> {
     const claims = await decodeJwt(idToken)
     const iss = claims.iss as string
-    if (!iss.startsWith('https://auth.openai.com') && !iss.startsWith('https://auth.openai.com/')) throw new Error('Invalid issuer')
+    try {
+      const origin = new URL(iss).origin
+      if (origin !== 'https://auth.openai.com') throw new Error('Invalid issuer')
+    } catch {
+      throw new Error('Invalid issuer')
+    }
     const aud = claims.aud as string | string[]
     const audList = Array.isArray(aud) ? aud : [aud]
     if (!audList.includes(clientId)) throw new Error('Invalid audience')
@@ -477,13 +482,26 @@ export function createChatgptSiwcAdapter(opts?: {
     async onPassiveResponse(ctx: OAuthAdapterContext, res: Response): Promise<import('../types').QuotaSnapshot | null> {
       if (res.status !== 429) return null
       const retryAfter = res.headers.get('Retry-After')
-      const resetsAt = retryAfter ? new Date(Date.now() + Number(retryAfter) * 1000).toISOString() : undefined
+      let resetMs: number | undefined
+      if (retryAfter) {
+        const parsedDate = Date.parse(retryAfter)
+        if (!Number.isNaN(parsedDate)) {
+          resetMs = parsedDate - Date.now()
+        } else {
+          const seconds = Number(retryAfter)
+          if (Number.isFinite(seconds) && seconds > 0) {
+            resetMs = seconds * 1000
+          }
+        }
+      }
+      const fallbackMs = retryAfter ? Number(retryAfter) * 1000 : 60_000
+      const resetsAt = (resetMs && resetMs > 0) ? new Date(Date.now() + resetMs).toISOString() : new Date(Date.now() + fallbackMs).toISOString()
       return {
         providerId: 'chatgpt-api',
         status: 'ok',
         plan: ctx.dataRoot ? undefined : undefined,
         accountLabel: undefined,
-        windows: [{ id: 'rate_limit', name: 'Rate limit', used: 100, resetsAt, spanSeconds: Number(retryAfter) ?? 60, status: 'rejected' }],
+        windows: [{ id: 'rate_limit', name: 'Rate limit', used: 100, resetsAt, spanSeconds: (resetMs && resetMs > 0) ? resetMs : fallbackMs, status: 'rejected' }],
         source: 'passive',
         readAt: new Date().toISOString(),
         usageUrl: 'https://chatgpt.com/settings/usage',

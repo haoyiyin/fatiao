@@ -1732,6 +1732,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
   const [store, rawDispatch] = useReducer(reducer, null, createInitialState)
   const storeRef = useRef(store)
   storeRef.current = store
+  const activeSessionIdRef = useRef<string | null>(null)
 
   // F4 ui-events append queue — 200ms merge, fail-warn, never blocks render
   const uiQueueRef = useRef<Map<string, { id: string; patch: Record<string, unknown>; kind: 'msg' | 'ask' | 'title' | 'meta' }[]>>(new Map())
@@ -2288,6 +2289,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     _rehydrateIds.current.add(sid)
     void (async () => {
       try {
+        // #275: guard against stale responses during session switch — only hydrate if this session is still active
+        if (storeRef.current.activeSessionId !== sid) return
         const cur = storeRef.current.sessions.find((x) => x.id === sid)
         // lastPage already in cur.messages (storage cache), keep it as首屏
         // parallel fetch transcript tail + ui-events, then project
@@ -2354,6 +2357,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     loadOlderRef.current = async (sid: string): Promise<boolean> => {
       const cur = paginationRef.current.get(sid)
       if (!cur || !cur.hasMore || cur.loading || cur.nextBeforeOffset == null) return false
+      // #275: guard against stale responses during session switch
+      if (storeRef.current.activeSessionId !== sid) return false
       paginationRef.current.set(sid, { ...cur, loading: true })
       try {
         const [tRes, uRes] = await Promise.all([

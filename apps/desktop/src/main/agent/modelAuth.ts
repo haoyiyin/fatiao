@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
+import { ensureOAuthHostReady } from './oauth/index'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
@@ -509,6 +510,7 @@ export async function ensureCustomProvidersRegistered(
   // OAuth provider registration for signed-in providers (main process only):
   // When an OAuth gateway exists, build the worker bridge and register those
   // providers in the runtime so they appear in listModels/runnable options.
+  await ensureOAuthHostReady().catch(() => {})
   if (getOAuthGatewayInfo()) {
     try {
       const oauthBridge = await buildWorkerOAuthBridge()

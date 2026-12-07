@@ -477,6 +477,30 @@ export default function MessageList({
   // reset hint on session switch
   useEffect(() => { atTopHintRef.current = false; setAtTopReached(false) }, [active?.id])
 
+  // ResizeObserver to preserve pin-to-bottom when content size changes
+  useEffect(() => {
+    const el = listRef.current
+    if (!el) return
+    let cancelled = false
+    const scheduleReattach = (): void => {
+      if (cancelled || !listRef.current) return
+      if (stickRef.current) {
+        const innerEl = listRef.current
+        if (!innerEl) return
+        window.requestAnimationFrame(() => {
+          if (!innerEl) return
+          innerEl.scrollTop = innerEl.scrollHeight
+        })
+      }
+    }
+    const resizeObserver = new ResizeObserver(() => scheduleReattach())
+    resizeObserver.observe(el)
+    return () => {
+      cancelled = true
+      resizeObserver.disconnect()
+    }
+  }, [])
+
   // Newest visible row is the user's own → their send forces the view back to the bottom.
   const newestVisible = visible[visible.length - 1]
   const newestVisibleIsUser = newestVisible?.role === 'user'
@@ -506,7 +530,7 @@ export default function MessageList({
         programmaticRef.current = true
         el.scrollTop = el.scrollHeight
         prevScrollTopRef.current = el.scrollTop
-        queueMicrotask(() => { programmaticRef.current = false })
+        window.requestAnimationFrame(() => { programmaticRef.current = false })
         rAFScrollRef.current = null
       })
     }

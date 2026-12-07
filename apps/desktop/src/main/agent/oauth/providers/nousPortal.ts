@@ -16,12 +16,13 @@ interface NousPortalOptions {
     credentialStore?: FatiaoCredentialStore;
 }
 
-async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: number, signal?: AbortSignal, initialInterval?: number): Promise<{ access: string; refresh?: string; expires: number; inferenceBaseUrl?: string }> {
+async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: number, signal?: AbortSignal, initialInterval?: number, expiresIn?: number): Promise<{ access: string; refresh?: string; expires: number; inferenceBaseUrl?: string }> {
     let attempts = 0;
     const maxAttempts = 60;
     let interval = Math.max(1, Number(initialInterval) || 5);
+    const deadline = expiresIn ? Math.min(15 * 60_000, expiresIn * 1000) + nowMs : nowMs + 15 * 60_000;
     while (attempts < maxAttempts) {
-        if (signal?.aborted) throw new Error('Login cancelled');
+        if (signal?.aborted || Date.now() > deadline) throw new Error('Device code expired');
         const res = await fetch(`${portalOrigin}/api/oauth/token`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
@@ -103,11 +104,17 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
                 throw new Error('Invalid device code response');
             }
             const uri = data.verification_uri_complete ?? data.verification_uri;
-            if (!uri.startsWith(portalOrigin) || uri.includes('@') || uri.includes('#')) {
-                throw new Error('Invalid verification URI: must match portal origin without credentials or hash');
+            try {
+                const uriOrigin = new URL(uri).origin;
+                const portalOriginObj = new URL(portalOrigin);
+                if (uriOrigin !== portalOriginObj.origin || uri.includes('@') || uri.includes('#')) {
+                    throw new Error('Invalid verification URI: must match portal origin without credentials or hash');
+                }
+            } catch {
+                throw new Error('Invalid verification URI');
             }
             ctx.notify({ type: 'device_code', userCode: data.user_code, verificationUri: uri, expiresIn: data.expires_in });
-            const tokens = await pollForToken(portalOrigin, data.device_code, Date.now(), ctx.signal, data.interval);
+            const tokens = await pollForToken(portalOrigin, data.device_code, Date.now(), ctx.signal, data.interval, data.expires_in);
             const cs = opts?.credentialStore ?? getOAuthCredentialStore();
             if (!cs) throw new Error('No credential store available');
             await cs.modify('nous-portal', async () => ({ type: 'oauth', access: tokens.access, refresh: tokens.refresh ?? '', expires: tokens.expires, plan: 'Nous Portal', extra: { inferenceBaseUrl: tokens.inferenceBaseUrl } }))

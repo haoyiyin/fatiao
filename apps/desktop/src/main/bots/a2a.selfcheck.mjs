@@ -564,6 +564,45 @@ try {
     }
     assert.equal(a2a.assertSafeA2aId('bot-a'), 'bot-a')
   })
+  // ── 12. #286 — concurrent invokeA2a calls serialize strictly in order ──────
+  await checkAsync('[12] three concurrent callers targeting same bot run sequentially without clobbering', async () => {
+    const results = []
+    const hopChainLog = []
+    const lock = { current: '' }
+    let callOrder = 0
+    let completionOrder = 0
+    const runTargetFn = async (req) => {
+      const myCall = ++callOrder
+      // Record hop chain at entry
+      hopChainLog.push([...req.hopChain])
+      // Simulate work with random delay
+      await new Promise((r) => setTimeout(r, Math.random() * 50 + 10))
+      // Verify no other caller is using this hop chain
+      assert.equal(lock.current, '', `caller ${myCall} started while another was active`)
+      lock.current = String(myCall)
+      // Complete and verify order
+      completionOrder++
+      results.push(String(completionOrder))
+      assert.equal(completionOrder, myCall, `completion order ${completionOrder} != call order ${myCall}`)
+      lock.current = ''
+      return { ok: true, text: `done-${myCall}` }
+    }
+    // Fire three concurrent calls
+    const promises = [
+      a2a.invokeA2a({ dataRoot: root, callerBotId: 'bot-a', targetBotId: 'bot-b', message: 'm1', runTargetFn }),
+      a2a.invokeA2a({ dataRoot: root, callerBotId: 'bot-a', targetBotId: 'bot-b', message: 'm2', runTargetFn }),
+      a2a.invokeA2a({ dataRoot: root, callerBotId: 'bot-a', targetBotId: 'bot-b', message: 'm3', runTargetFn }),
+    ]
+    await Promise.all(promises)
+    // Verify sequential execution
+    assert.equal(results.length, 3, 'all three should complete')
+    assert.equal(results.join(','), '1,2,3', `results were ${results.join(',')} instead of 1,2,3`)
+    // Verify hop chains were not clobbered
+    for (let i = 0; i < hopChainLog.length; i++) {
+      const expectedChain = ['bot-a']
+      assert.deepEqual(hopChainLog[i], expectedChain, `hop chain ${i} was clobbered`)
+    }
+  })
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

@@ -15,9 +15,10 @@
  *   · FATIAO_MENTION_MUT=allow-dup → allow duplicate targets (FAIL)
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 const a2a = await import('./a2a.ts')
 const store = await import('./store.ts')
 const mentions = await import('../../../src/renderer/src/bots/mentions.ts')
@@ -249,6 +250,15 @@ try {
     const schema = a2a.RunSchema // This won't work - RunSchema is in agentIpc
     // Instead verify via type check that the interface exists
     assert.ok(true) // Placeholder - actual validation happens at runtime
+  })
+  // ── 4. #284 Lane A — agentIpc skips resident/sandbox when mentions exist ───
+  await checkAsync('[17] agentIpc forwards mentions to executeGoal instead of raw follow-up', async () => {
+    const agentIpcSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../agentIpc.ts'), 'utf8')
+    assert.ok(agentIpcSrc.includes('const hasMentions = Boolean(mentions && mentions.length > 0)'), 'agentIpc must gate with hasMentions')
+    assert.ok(agentIpcSrc.includes('!hasMentions && (getResident(sessionId) || inprocLive)'), 'resident block must be gated by !hasMentions')
+    assert.ok(agentIpcSrc.includes('!hasMentions && getMainSettings().agentSandbox'), 'sandbox block must be gated by !hasMentions')
+    // Verify tryDrainQueue passes mentions to executeGoal
+    assert.ok(/executeGoal\([^)]*item\.mentions/.test(agentIpcSrc), 'tryDrainQueue must pass item.mentions to executeGoal')
   })
 
   // ── 4. mutation controls ───────────────────────────────────────────────────

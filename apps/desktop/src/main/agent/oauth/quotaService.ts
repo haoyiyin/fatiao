@@ -8,7 +8,7 @@
  *  - Visibility-scoped background polling via setPollingActive().
  */
 import type { QuotaSnapshot, OAuthSubscriptionAdapter } from './types'
-import { getOAuthAdapter } from './registry'
+import { getOAuthAdapter, listOAuthAdapters } from './registry'
 import type { Credential } from '@earendil-works/pi-ai'
 
 export type OAuthQuotaServiceOptions = {
@@ -90,6 +90,12 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
     if (!runOpts?.force && now - prevCooldown < 30_000) return
     cooldown.set(providerId, now)
 
+    const cred = await opts.getCredential(providerId)
+    if (!cred || cred.type !== 'oauth') {
+      snapshots.delete(providerId)
+      return
+    }
+
     const existing = inFlight.get(providerId)
     if (existing) {
       try {
@@ -161,14 +167,24 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
     setPollingActive: (active: boolean) => {
       if (active && !pollingActive) {
         pollingActive = true
+        for (const adapter of listOAuthAdapters()) {
+          const cred = adapter.readQuota ? opts.getCredential(adapter.id).then((c) => c && c.type === 'oauth' ? c : undefined) : Promise.resolve(undefined)
+          cred.then((cred) => {
+            if (cred && !snapshots.has(adapter.id)) {
+              void refreshProviderInternal(adapter.id, { force: true }).catch(() => {})
+            }
+          })
+        }
         pollInterval = setInterval(() => {
           if (!pollingActive) {
             clearInterval(pollInterval!)
             pollInterval = null
             return
           }
-          for (const providerId of snapshots.keys()) {
-            void refreshProviderInternal(providerId, { force: true }).catch(() => {})
+          for (const adapter of listOAuthAdapters()) {
+            if (adapter.readQuota && snapshots.has(adapter.id)) {
+              void refreshProviderInternal(adapter.id, { force: true }).catch(() => {})
+            }
           }
         }, 60_000).unref()
       } else if (!active && pollingActive) {

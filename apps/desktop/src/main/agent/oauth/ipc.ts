@@ -5,6 +5,7 @@
  * All return `{ ok: true, value }` or `{ ok: false, message }`.
  */
 import { ipcMain, type BrowserWindow } from 'electron'
+import { isTrustedSender } from '../../ipcSender'
 import { z } from 'zod'
 import type { QuotaSnapshot, OAuthProviderStatus } from './types'
 import {
@@ -36,8 +37,16 @@ function failure(message: string): Err {
 const loginControllers = new Map<string, AbortController>()
 
 export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): void {
+  const checkSender = (e: Electron.IpcMainInvokeEvent | undefined): boolean => {
+    const mainWc = getMainWindow()?.webContents
+    if (!e || !mainWc) return true
+    const wcId = (mainWc as { id?: unknown }).id
+    if (typeof wcId !== 'number') return true
+    return isTrustedSender(e.senderFrame ?? e.sender, mainWc)
+  }
   // ── modelAuth:listOAuthProviders ──
-  ipcMain.handle('modelAuth:listOAuthProviders', async (): Promise<Result<{ providers: OAuthProviderStatus[] }>> => {
+  ipcMain.handle('modelAuth:listOAuthProviders', async (e): Promise<Result<{ providers: OAuthProviderStatus[] }>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
     try {
       const providers = await listOAuthProviderStatuses()
       return success({ providers: [...providers] })
@@ -47,7 +56,8 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   })
 
   // ── modelAuth:oauthLogin ──
-  ipcMain.handle('modelAuth:oauthLogin', async (_e, params: unknown): Promise<Result<{ providerId: string }>> => {
+  ipcMain.handle('modelAuth:oauthLogin', async (e, params: unknown): Promise<Result<{ providerId: string }>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
     try {
       const parsed = z.object({
         providerId: z.string().min(1),
@@ -112,11 +122,15 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
 
         await loginOAuthProvider(providerId, loginCtx)
 
-        loginControllers.delete(providerId)
+        if (loginControllers.get(providerId) === abortController) {
+          loginControllers.delete(providerId)
+        }
         invalidateModelAuthRuntime()
         return success({ providerId })
       } catch (err) {
-        loginControllers.delete(providerId)
+        if (loginControllers.get(providerId) === abortController) {
+          loginControllers.delete(providerId)
+        }
         throw err
       }
     } catch (err) {
@@ -125,7 +139,8 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   })
 
   // ── modelAuth:oauthCancel ──
-  ipcMain.handle('modelAuth:oauthCancel', async (_e, params: unknown): Promise<Result<{ cancelled: boolean }>> => {
+  ipcMain.handle('modelAuth:oauthCancel', async (e, params: unknown): Promise<Result<{ cancelled: boolean }>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
     try {
       const parsed = z.object({ providerId: z.string().min(1) }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
@@ -134,7 +149,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       const ctrl = loginControllers.get(providerId)
       if (!ctrl) return success({ cancelled: false })
       ctrl.abort()
-      loginControllers.delete(providerId)
+      if (loginControllers.get(providerId) === ctrl) loginControllers.delete(providerId)
       return success({ cancelled: true })
     } catch (err) {
       return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
@@ -142,7 +157,8 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   })
 
   // ── modelAuth:oauthLogout ──
-  ipcMain.handle('modelAuth:oauthLogout', async (_e, params: unknown): Promise<Result<{ providerId: string }>> => {
+  ipcMain.handle('modelAuth:oauthLogout', async (e, params: unknown): Promise<Result<{ providerId: string }>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
     try {
       const parsed = z.object({ providerId: z.string().min(1) }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
@@ -157,7 +173,8 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   })
 
   // ── modelAuth:oauthQuotas ──
-  ipcMain.handle('modelAuth:oauthQuotas', async (_e, params: unknown): Promise<Result<{ quotas: Record<string, QuotaSnapshot> }>> => {
+  ipcMain.handle('modelAuth:oauthQuotas', async (e, params: unknown): Promise<Result<{ quotas: Record<string, QuotaSnapshot> }>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
     try {
       const parsed = z.object({ subscribe: z.boolean().optional() }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
@@ -175,7 +192,8 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   })
 
   // ── modelAuth:oauthRefreshQuota ──
-  ipcMain.handle('modelAuth:oauthRefreshQuota', async (_e, params: unknown): Promise<Result<{ quotas: Record<string, QuotaSnapshot> }>> => {
+  ipcMain.handle('modelAuth:oauthRefreshQuota', async (e, params: unknown): Promise<Result<{ quotas: Record<string, QuotaSnapshot> }>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
     try {
       const parsed = z.object({ providerId: z.string().optional(), force: z.boolean().optional() }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
@@ -190,7 +208,8 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   })
 
   // ── modelAuth:oauthOpenExternal ──
-  ipcMain.handle('modelAuth:oauthOpenExternal', async (_e, params: unknown): Promise<Result<{ opened: boolean }>> => {
+  ipcMain.handle('modelAuth:oauthOpenExternal', async (e, params: unknown): Promise<Result<{ opened: boolean }>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
     try {
       const parsed = z.object({ url: z.string().min(1) }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))

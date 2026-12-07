@@ -51,6 +51,7 @@ export default function WorkshopUploadButton(props: WorkshopUploadButtonProps): 
   const [previewName, setPreviewName] = useState<string>()
   const [uploading, setUploading] = useState(false)
   const previewInput = useRef<HTMLInputElement>(null)
+  const reEntryLock = useRef(false)
 
   const open = props.open ?? internalOpen
   const setOpen = props.onClose ? (v: boolean) => { if (!v) props.onClose?.() ; else setInternalOpen(true) } : setInternalOpen
@@ -98,38 +99,45 @@ export default function WorkshopUploadButton(props: WorkshopUploadButtonProps): 
   }
 
   const handleOk = async () => {
+    // Synchronous re-entry lock to prevent double-click
+    if (reEntryLock.current) return
     if (!slug) {
       msg.error(t(locale, 'workshop.pickItem'))
       return
     }
+    reEntryLock.current = true
     setUploading(true)
-    const buildPayload = () => {
-      const extras = extraTags
-        .split(/[,，]/)
-        .map((s) => s.trim())
-        .filter(Boolean)
-      return {
-        kind: props.kind,
-        slug,
-        title: title.trim() || undefined,
-        description,
-        changeNote: changeNote.trim() || undefined,
-        visibility,
-        previewPath,
-        extraTags: extras.length ? extras : undefined,
-      } as const
-    }
-    const doUpload = () => api().workshopUpload(buildPayload()) as Promise<IpcResult>
     try {
+      const buildPayload = () => {
+        const extras = extraTags
+          .split(/[,，]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+        return {
+          kind: props.kind,
+          slug,
+          title: title.trim() || undefined,
+          description,
+          changeNote: changeNote.trim() || undefined,
+          visibility,
+          previewPath,
+          extraTags: extras.length ? extras : undefined,
+        } as const
+      }
+      const doUpload = () => api().workshopUpload(buildPayload()) as Promise<IpcResult>
       const res = (await doUpload()) as IpcResult
       if (res?.ok) {
         if (res.value.needsToAcceptAgreement) {
           const url = res.value.agreementUrl || 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
-          props.onNeedAgreement?.(url)
-          try { await api().workshopOpenExternal({ url }) } catch {}
-          msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
-          msg.info(t(locale, 'workshop.agreementHint'))
-          msg.info(t(locale, 'workshop.agreementRestartHint'))
+          if (!props.onNeedAgreement) {
+            // Only call internal workshopOpenExternal + toast when onNeedAgreement is not provided
+            try { await api().workshopOpenExternal({ url }) } catch {}
+            msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
+            msg.info(t(locale, 'workshop.agreementHint'))
+            msg.info(t(locale, 'workshop.agreementRestartHint'))
+          } else {
+            props.onNeedAgreement(url)
+          }
           setOpen(false)
           return
         }
@@ -142,12 +150,15 @@ export default function WorkshopUploadButton(props: WorkshopUploadButtonProps): 
       }
       if (res?.fatiaoCode === 'E_WORKSHOP_NEEDS_AGREEMENT') {
         const url = res.agreementUrl || 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
-        props.onNeedAgreement?.(url)
-        try { await api().workshopOpenExternal({ url }) } catch {}
-        msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
-        msg.warning(t(locale, 'workshop.agreementBanner'))
-        msg.info(t(locale, 'workshop.agreementHint'))
-        msg.info(t(locale, 'workshop.agreementRestartHint'))
+        if (!props.onNeedAgreement) {
+          try { await api().workshopOpenExternal({ url }) } catch {}
+          msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
+          msg.warning(t(locale, 'workshop.agreementBanner'))
+          msg.info(t(locale, 'workshop.agreementHint'))
+          msg.info(t(locale, 'workshop.agreementRestartHint'))
+        } else {
+          props.onNeedAgreement(url)
+        }
         setOpen(false)
         return
       }
@@ -168,6 +179,7 @@ export default function WorkshopUploadButton(props: WorkshopUploadButtonProps): 
       msg.error(t(locale, 'workshop.uploadError'))
     } finally {
       setUploading(false)
+      reEntryLock.current = false
     }
   }
 

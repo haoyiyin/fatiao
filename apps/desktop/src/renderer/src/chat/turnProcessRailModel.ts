@@ -241,15 +241,15 @@ export function shouldShowPreFirstTokenPending(
   return !tail.some((m) => m.role === 'assistant' || m.role === 'tool-call')
 }
 
-/** Format duration compactly: 1.2s / 450ms / 1m 12s. */
+/** Format duration compactly: 1.2s / 450ms / 1m 12s. Clamps negative/NaN, rounds total seconds before split to prevent "1m 60s". */
 export function formatRailDuration(ms: number | undefined): string {
-  if (ms == null) return ''
-  const s = ms / 1000
-  if (s < 60) {
-    const rounded = Math.round(s * 10) / 10
+  if (ms == null || !Number.isFinite(ms)) return ''
+  const totalSec = Math.round(ms / 1000)
+  if (totalSec < 60) {
+    const rounded = Math.round((ms / 1000) * 10) / 10
     return rounded < 1 ? `${Math.round(ms)}ms` : `${rounded}s`
   }
-  const m = Math.floor(s / 60)
-  const r = Math.round(s % 60)
+  const m = Math.floor(totalSec / 60)
+  const r = totalSec % 60
   return `${m}m ${String(r).padStart(2, '0')}s`
 }

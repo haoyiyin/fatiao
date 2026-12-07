@@ -12,7 +12,7 @@ export type MarketTab = 'skills' | 'plugins' | 'bots'
 interface BotItem {
   id: string
   name: string
-  description?: string
+  soul?: string
 }
 
 export default function MarketPage({
@@ -47,7 +47,7 @@ export default function MarketPage({
         {tab === 'bots' && (
           <WorkshopUploadButton
             kind="bot"
-            items={bots.map((b) => ({ slug: b.id, name: b.name, description: b.description }))}
+            items={bots.map((b) => ({ slug: b.id, name: b.name, soul: b.soul }))}
             onUploaded={() => { setRefreshKey((k) => k + 1); onRefresh?.() }}
             onNeedAgreement={(url) => { setAgreementUrl(url); setAgreementNeeded(true) }}
           />

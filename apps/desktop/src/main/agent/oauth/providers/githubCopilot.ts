@@ -33,11 +33,12 @@ function resolveCopilotHosts(domain?: string) {
   }
 }
 
-async function pollForToken(oauthHost: string, apiHost: string, deviceCode: string, nowMs: number, signal?: AbortSignal, initialInterval?: number): Promise<{ githubToken: string; access: string; tokenData: any; proxyEp: string; expires?: number }> {
+async function pollForToken(oauthHost: string, apiHost: string, deviceCode: string, nowMs: number, signal?: AbortSignal, initialInterval?: number, expiresIn?: number): Promise<{ githubToken: string; access: string; tokenData: any; proxyEp: string; expires?: number }> {
     let attempts = 0;
     let interval = Math.max(1, Number(initialInterval) || 5);
+    const deadline = expiresIn ? Math.min(15 * 60_000, expiresIn * 1000) + nowMs : nowMs + 15 * 60_000;
     while (attempts < 60) {
-        if (signal?.aborted) throw new Error('Login cancelled');
+        if (signal?.aborted || Date.now() > deadline) throw new Error('Device code expired');
         const res = await fetch(`${oauthHost}/login/oauth/access_token`, {
             method: 'POST',
             headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'GitHubCopilotChat/0.35.0' },
@@ -144,9 +145,21 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
             });
             if (!res.ok) throw new Error(`Device code request failed: ${res.status}`);
             const data = await res.json();
+            if (!data.device_code || typeof data.device_code !== 'string' || !data.user_code || typeof data.user_code !== 'string' || !data.verification_uri || typeof data.verification_uri !== 'string' || !data.expires_in || typeof data.expires_in !== 'number') {
+                throw new Error('Invalid device code response');
+            }
             const verificationUri = data.verification_uri_complete ?? data.verification_uri;
+            try {
+                const uriOrigin = new URL(verificationUri).origin;
+                const oauthHostObj = new URL(hosts.oauthHost);
+                if (uriOrigin !== oauthHostObj.origin) {
+                    throw new Error('Verification URI origin mismatch');
+                }
+            } catch {
+                throw new Error('Invalid verification URI');
+            }
             ctx.notify({ type: 'device_code', userCode: data.user_code, verificationUri, expiresIn: data.expires_in });
-            const tokenResult = await pollForToken(hosts.oauthHost, hosts.apiHost, data.device_code, Date.now(), ctx.signal, data.interval);
+            const tokenResult = await pollForToken(hosts.oauthHost, hosts.apiHost, data.device_code, Date.now(), ctx.signal, data.interval, data.expires_in);
             const region = effectiveDomain ? 'ghe' : 'github.com'
             const plan = effectiveDomain ? 'Copilot Enterprise (' + effectiveDomain + ')' : 'GitHub Copilot'
             const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore()

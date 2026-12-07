@@ -560,6 +560,9 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         .safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID_PARAMS')
       const res = setSessionTitle(parsed.data.sessionId, parsed.data.title)
+      if (res.changed) {
+        broadcastSessionChanged(parsed.data.sessionId)
+      }
       return success({ changed: res.changed, title: res.title })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
@@ -965,6 +968,10 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         }
       }
       const result = renameProject(parsed.data.projectPath, parsed.data.name)
+      // Broadcast project change to all affected sessions
+      for (const sid of result.sessionIds) {
+        broadcastSessionChanged(sid)
+      }
       return success(result)
     } catch (err) {
       const code = err instanceof Error ? err.message : undefined
@@ -992,6 +999,10 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         }
       }
       const result = removeProject(parsed.data.projectPath)
+      // Broadcast project removal to all affected sessions
+      for (const sid of result.sessionIds) {
+        broadcastSessionChanged(sid, true)
+      }
       return success(result)
     } catch (err) {
       const code = err instanceof Error ? err.message : undefined

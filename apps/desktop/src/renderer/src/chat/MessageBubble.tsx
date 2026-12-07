@@ -292,7 +292,7 @@ function ThinkingScroll({
       el.scrollTop = el.scrollHeight
       prevScrollTopRef.current = el.scrollTop
       // Release programmatic flag on next microtask so browser's async scroll event is recognized
-      queueMicrotask(() => { programmaticRef.current = false })
+      window.requestAnimationFrame(() => { programmaticRef.current = false })
       rAFScrollRef.current = null
       scheduleFade()
     })
@@ -331,7 +331,7 @@ function ThinkingScroll({
                 programmaticRef.current = true
                 el.scrollTop = el.scrollHeight
                 prevScrollTopRef.current = el.scrollTop
-                queueMicrotask(() => { programmaticRef.current = false })
+                window.requestAnimationFrame(() => { programmaticRef.current = false })
               }
             }}
             aria-label={t(locale, 'chat.jumpToLatest')}

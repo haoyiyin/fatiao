@@ -498,6 +498,8 @@ export default function ChatComposer({
   const handleMentionKeys = useCallback(
     (e: KeyboardEvent<HTMLDivElement>): void => {
       if (!mentionOpen) return
+      // Guard against CJK IME composition (Enter/Arrow hijacks candidate selection)
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
         e.stopPropagation()
@@ -717,6 +719,10 @@ export default function ChatComposer({
           setPendingAttachments(stash.attachments)
           for (const a of stash.attachments) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
         }
+        if (stash.mentions && stash.mentions.length) {
+          setPendingMentions(stash.mentions)
+          for (const m of stash.mentions) { try { chipInputRef.current?.insertMention(m) } catch {} }
+        }
       }
     }
     // Consume the New Task page hand-off draft — deliberately OUTSIDE the
@@ -807,7 +813,7 @@ export default function ChatComposer({
     overrideStillValid ||
     (!!displayModelValue && options.some((o) => o.value === displayModelValue)) ||
     options.length >= 1
-  const sendDisabled = (!hasText && pendingAttachments.length === 0) || !canResolveModel
+  const sendDisabled = (!hasText && pendingAttachments.length === 0 && pendingMentions.length === 0) || !canResolveModel
 
   // Drop deleted/stale session model; fall back to last used or sole option.
   useEffect(() => {
@@ -961,7 +967,7 @@ export default function ChatComposer({
       // resurrects in the composer on the next restart. chipInput.clear() above
       // already fired onTextChange(''); this is the deterministic store-side clear
       // (attachment-only sends included) and it also drops the sent chips.
-      persistDraft('', [])
+      persistDraft('', [], undefined, [])
       // QA-1029b wave3 F: make the clear UN-ORDERABLE. `chipInput.clear()`'s
       // onTextChange('') only cleared while the text still matched `sentDraftRef`;
       // every later write-back for this (session, revision) — the pre-clear snapshot
@@ -1035,14 +1041,15 @@ export default function ChatComposer({
       }
       const current = chipInputRef.current?.getAttachments() ?? attachmentsRef.current
       const remaining = current.filter((a) => !submitted.attachmentIds.has(a.id))
+      const curMentions = mentionsRef.current
       for (const a of current) {
         if (submitted.attachmentIds.has(a.id)) chipInputRef.current?.removeAttachment(a.id)
       }
       attachmentsRef.current = remaining
       setPendingAttachments(remaining)
-      if (isSendableText(text) || remaining.length) composerStash.set(sid, { text, attachments: remaining })
+      if (isSendableText(text) || remaining.length || curMentions.length) composerStash.set(sid, { text, attachments: remaining, mentions: curMentions })
       else composerStash.delete(sid)
-      persistDraft(text, remaining)
+      persistDraft(text, remaining, sid, curMentions)
     }
     submittedRef.current = null
     onStop?.()
@@ -1062,6 +1069,13 @@ export default function ChatComposer({
       return
     }
     if (isAttachInFlight(sid)) return
+    // Prune staged uploads consistently before attaching (matching paperclip handler)
+    await window.api
+      .pruneStagedUploads({
+        sessionId: sid,
+        keep: chipInputRef.current?.getAttachments()?.map((a) => a.relPath) ?? [],
+      })
+      .catch(() => {})
     await withAttachLock(sid, async () => {
       const currentCount = chipInputRef.current?.getAttachments()?.length ?? attachmentsRef.current.length
       const remaining = Math.max(0, ATTACHMENT_MAX - currentCount)

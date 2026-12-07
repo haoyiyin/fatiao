@@ -41,11 +41,13 @@ export interface MentionToken {
  * `@` must start the draft or follow whitespace — `mail@host` is not a mention.
  * The token stops at whitespace and at a second `@`.
  */
-export function mentionToken(text: string): MentionToken | null {
+export function mentionToken(text: string, cursorOffset?: number): MentionToken | null {
   if (typeof text !== 'string') return null
-  const m = /(?:^|\s)@([^\s@]*)$/.exec(text)
+  const pos = typeof cursorOffset === 'number' ? cursorOffset : text.length
+  const prefix = text.slice(0, pos)
+  const m = /(?:^|\s)@([^\s@]*)$/.exec(prefix)
   if (!m) return null
-  return { query: m[1], start: text.length - m[1].length - 1 }
+  return { query: m[1], start: pos - m[1].length - 1 }
 }
 
 /** Replace the in-progress token with `@Name ` — or append one when none is open. */
@@ -190,11 +192,9 @@ export function validateMentionTargets(
 export function formatMentionGoal(text: string, mentions: readonly BotMentionToken[]): string {
   if (mentions.length === 0) return text
   const tags = mentions.map((m) => `@${m.name}`)
-  const prefix = tags.join(' ')
   const trimmed = text.trim()
-  if (trimmed.length === 0) return prefix
-  // Check if any tag is already at the start of text
-  const startsWithTag = tags.some((tag) => trimmed.startsWith(tag))
-  if (startsWithTag) return text
-  return `${prefix} ${trimmed}`
+  if (trimmed.length === 0) return tags.join(' ')
+  const missingTags = tags.filter((tag) => !trimmed.startsWith(tag) && !trimmed.includes(`${tag} `) && trimmed !== tag)
+  if (missingTags.length === 0) return text
+  return `${missingTags.join(' ')} ${trimmed}`
 }

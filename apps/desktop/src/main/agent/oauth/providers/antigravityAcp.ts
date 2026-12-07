@@ -35,6 +35,7 @@ export function createAntigravityAcpAdapter(opts?: {
   dataRoot?: string
   credentialStore?: FatiaoCredentialStore
   spawn?: typeof import('node:child_process').spawn
+  execFile?: typeof import('node:child_process').execFile
   killTree?: (pid: number) => Promise<void>
   agyPath?: string
 }): OAuthSubscriptionAdapter {
@@ -68,8 +69,11 @@ export function createAntigravityAcpAdapter(opts?: {
 
     if (platform === 'win32') {
       candidates.push(path.join(process.env.LOCALAPPDATA || '', 'agy', 'agy.exe'))
+      candidates.push(path.join(process.env.LOCALAPPDATA || '', 'agy', 'agy.cmd'))
       candidates.push(path.join(process.env.PROGRAMFILES || '', 'agy', 'agy.exe'))
+      candidates.push(path.join(process.env.PROGRAMFILES || '', 'agy', 'agy.cmd'))
       candidates.push(path.join(process.cwd(), 'agy.exe'))
+      candidates.push(path.join(process.cwd(), 'agy.cmd'))
     } else if (platform === 'darwin') {
       candidates.push('/usr/local/bin/agy')
       candidates.push('/opt/homebrew/bin/agy')
@@ -84,7 +88,10 @@ export function createAntigravityAcpAdapter(opts?: {
 
     for (const candidate of candidates) {
       try {
-        const stat = await import('node:fs').then((fs) => fs.promises.stat(candidate))
+        const fs = await import('node:fs');
+        const exists = await fs.promises.access(candidate).then(() => true).catch(() => false);
+        if (!exists) continue;
+        const stat = await fs.promises.stat(candidate)
         if (stat.isFile()) {
           const versionOut = await runAgyCommand(candidate, ['--version'], undefined, customSpawn, 10_000)
           const versionLine = versionOut.find((l) => /agy\s+v?\d+\.\d+\.\d+/i.test(l))
@@ -262,7 +269,7 @@ async function runAgyCommand(
   timeoutMs = 30_000,
   maxBytes = 10_000_000,
 ): Promise<string[]> {
-  const proc = spawnFn(binaryPath, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+  const proc = spawnFn(binaryPath, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
   let stdoutChunks: Buffer[] = []
   let stderrChunks: Buffer[] = []
   let timedOut = false
@@ -280,8 +287,6 @@ async function runAgyCommand(
   proc.stderr.on('data', (chunk: Buffer) => {
     stderrChunks.push(chunk)
   })
-
-
 
   await new Promise<void>((resolve, reject) => {
     const onAbort = () => {
@@ -302,6 +307,8 @@ async function runAgyCommand(
       cleanup()
       reject(new Error(sanitizeOAuthError(`agy command error: ${err.message}`)))
     })
+
+
 
     proc.on('close', (_code: number | null) => {
       if (cleanupDone) return
@@ -367,6 +374,7 @@ function startAcpBridge(binaryPath: string, dataRoot: string, spawnFn = spawn, k
   acpProcess = spawnFn(binaryPath, ['acp'], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, FATIAO_DATA_ROOT: dataRoot },
+    windowsHide: true,
   })
 
   acpProcess.stdout?.on('data', () => {})

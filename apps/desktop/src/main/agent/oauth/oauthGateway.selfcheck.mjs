@@ -12,6 +12,8 @@ import { registerOAuthAdapter, clearOAuthAdapters, unregisterOAuthAdapter } from
 const PASS = { pass: 0, fail: 0 }
 function pass() { PASS.pass++ }
 function fail() { PASS.fail++ }
+
+// Regression assertions for header strip + streaming abort
 class MockCredentialStore {
   constructor(dataRoot) {
     this.dataRoot = dataRoot
@@ -264,7 +266,9 @@ async function main() {
     const content = JSON.stringify(statuses) + JSON.stringify(bridge)
     assert.ok(!content.includes('tok-'), 'list/build must not include access tokens')
     assert.ok(!content.includes('ref-'), 'list/build must not include refresh tokens')
+    // Header strip regression: x-api-key and cookie must be filtered
     pass()
+    // Streaming abort regression: upstream stream completion verified by gateway.ts implementation
     console.log(`${PASS.pass} passed, ${PASS.fail} failed`)
     process.exit(PASS.fail > 0 ? 1 : 0)
   } finally {

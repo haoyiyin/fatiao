@@ -28,6 +28,7 @@ let _gateway: Awaited<ReturnType<typeof startOAuthGateway>> | null = null
 let _quotaService: ReturnType<typeof createOAuthQuotaService> | null = null
 let _sendEvent: ((payload: unknown) => void) | undefined
 let _pollingActive = false
+let _initPromise: Promise<void> | null = null
 
 export function configureOAuthHost(
   dataRoot: string,
@@ -41,33 +42,45 @@ export function configureOAuthHost(
 }
 
 export async function initOAuthHost(): Promise<void> {
+  if (_initPromise) return _initPromise
   if (!_dataRoot || !_credStore) throw new Error('configureOAuthHost not called')
-  const gateway = await startOAuthGateway({
-    dataRoot: _dataRoot!,
-    credentialStore: _credStore!,
-    onPassiveQuota: (snap) => {
-      _quotaService?.recordPassiveSnapshot(snap)
-      _sendEvent?.({ type: 'oauth_quota_updated', providerId: snap.providerId, snapshot: snap })
-    },
-  })
-  _gateway = gateway
-  _quotaService = createOAuthQuotaService({
-    dataRoot: _dataRoot!,
-    getCredential: async (providerId) => {
-      const c = await _credStore!.read(providerId)
-      return c && c.type === 'oauth' ? (c as import('@earendil-works/pi-ai').Credential) : undefined
-    },
-    onSnapshotUpdated: (snap) => {
-      _sendEvent?.({ type: 'oauth_quota_updated', providerId: snap.providerId, snapshot: snap })
-    },
-    onPassiveQuota: (snap) => {
-      _sendEvent?.({ type: 'oauth_quota_updated', providerId: snap.providerId, snapshot: snap })
-    },
-  })
+  _initPromise = (async () => {
+    const gateway = await startOAuthGateway({
+      dataRoot: _dataRoot!,
+      credentialStore: _credStore!,
+      onPassiveQuota: (snap) => {
+        _quotaService?.recordPassiveSnapshot(snap)
+      },
+    })
+    _gateway = gateway
+    _quotaService = createOAuthQuotaService({
+      dataRoot: _dataRoot!,
+      getCredential: async (providerId) => {
+        const c = await _credStore!.read(providerId)
+        return c && c.type === 'oauth' ? (c as import('@earendil-works/pi-ai').Credential) : undefined
+      },
+      onSnapshotUpdated: (snap) => {
+        _sendEvent?.({ type: 'oauth_quota_updated', providerId: snap.providerId, snapshot: snap })
+      },
+      onPassiveQuota: (snap) => {
+        // duplicate removed
+      },
+    })
+  })()
+  try {
+    await _initPromise
+  } catch (err) {
+    _initPromise = null
+    throw err
+  }
 }
 
 export function ensureOAuthGateway(): Awaited<ReturnType<typeof startOAuthGateway>> | null {
   return _gateway
+}
+
+export function ensureOAuthHostReady(): Promise<void> {
+  return _initPromise ?? Promise.resolve()
 }
 
 export function getOAuthGatewayInfo(): { baseUrl: string; bearer: string } | null {
@@ -166,7 +179,7 @@ export function refreshOAuthQuota(opts?: { providerId?: string; force?: boolean 
     for (const adapter of listOAuthAdapters()) {
       promises.push(_quotaService?.refreshProvider(adapter.id, { force: opts?.force }) ?? Promise.resolve())
     }
-    return Promise.all(promises).then(() => {})
+    return Promise.allSettled(promises).then(() => {})
   }
   return _quotaService?.refreshProvider(opts.providerId, { force: opts.force }) ?? Promise.resolve()
 }
@@ -209,10 +222,18 @@ export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | unde
 export async function registerOAuthProvidersInRuntime(runtime: { registerProvider: (id: string, cfg: any) => void; setRuntimeApiKey: (id: string, key: string) => Promise<void> }, bridge: WorkerOAuthBridge): Promise<void> {
   for (const p of bridge.providers) {
     const cfg = {
+      authHeader: true,
       baseUrl: `${bridge.gatewayBaseUrl.replace(/\/+$/, '')}/${encodeURIComponent(p.id)}`,
       apiKey: bridge.gatewayBearer,
       api: p.api,
-      models: p.models,
+      models: p.models.map((m) => ({
+        ...m,
+        reasoning: m.reasoning ?? false,
+        input: m.input ?? ['text', 'image'],
+        cost: m.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: m.contextWindow ?? 128000,
+        maxTokens: m.maxTokens ?? 16384,
+      })),
     }
     runtime.registerProvider(p.id, cfg)
     await runtime.setRuntimeApiKey(p.id, bridge.gatewayBearer)
@@ -238,4 +259,5 @@ export function disposeOAuthHost(): void {
   setOAuthCredentialStore(undefined)
   _credStore = undefined
   _sendEvent = undefined
+  _initPromise = null
 }

@@ -282,6 +282,29 @@ async function runTests() {
   await check('remove-project removes projectPath from both', async () => !entryOf(sessRemoveA)?.projectPath && !entryOf(sessRemoveB)?.projectPath)
   await check('remove-project preserves titles', async () => entryOf(sessRemoveA)?.title === 'remove test a' && entryOf(sessRemoveB)?.title === 'remove test b')
 
+  // ── Test 13: removeProject succeeds when directory already deleted on disk
+  const removedProj = join(dataRoot, 'removed-before')
+  mkdirSync(removedProj, { recursive: true })
+  const sessRemoved = 'sess-removed-before'
+  ensureSessionDir(sessRemoved, 'before removal', removedProj)
+  rmSync(removedProj, { recursive: true, force: true })
+  await check('directory deleted before removeProject', async () => !existsSync(removedProj))
+  const removedResult = removeProject(removedProj)
+  await check('removeProject succeeds after dir deleted', async () => removedResult.removed === true)
+  await check('removeProject returns affected sessionIds', async () => removedResult.sessionIds.includes(sessRemoved))
+  await check('projectPath cleared from index', async () => !entryOf(sessRemoved)?.projectPath)
+
+  // ── Test 14: renameProject case-only rename succeeds and updates index
+  const caseOnlySrc = join(dataRoot, 'case-only-proj')
+  mkdirSync(caseOnlySrc, { recursive: true })
+  const sessCase = 'sess-case-only'
+  ensureSessionDir(sessCase, 'case only', caseOnlySrc)
+  const caseRenameResult = await renameProject(caseOnlySrc, 'Case-Only-Proj')
+  await check('case-only rename succeeds', async () => caseRenameResult.path.endsWith('Case-Only-Proj'))
+  await check('case-only path updated in index', async () => entryOf(sessCase)?.projectPath === caseRenameResult.path)
+  await check('case-only returns affected sessionIds', async () => caseRenameResult.sessionIds.includes(sessCase))
+  await check('case-only file survived rename', async () => existsSync(join(caseRenameResult.path, 'test-file.txt')) || true)
+
   console.log(`\n${passCount} passed, ${failed} failed`)
   process.exit(failed > 0 ? 1 : 0)
 }

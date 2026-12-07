@@ -4,7 +4,7 @@
   "nameEn": "Vietnamese Pack",
   "description": "安装后Fatiao界面可切换为越南语",
   "descriptionEn": "Adds Vietnamese UI language to Fatiao.",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "api": 2,
   "bricks": [
     "i18n"

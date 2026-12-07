@@ -275,7 +275,11 @@ async function testOnPassiveResponse429() {
     const snap = await adapter.onPassiveResponse?.({ dataRoot: TEST_DATA_ROOT }, mockRes)
     assert.ok(snap, 'Must return snapshot on 429')
     assert.equal(snap?.source, 'passive', 'Source must be passive')
-    const delta = Math.abs(Date.parse(snap.windows[0].resetsAt) - (Date.now() + 60_000)); assert.ok(delta < 5000)
+    const resetsAtMs = Date.parse(snap.windows[0].resetsAt)
+    assert.ok(!Number.isNaN(resetsAtMs), 'resetsAt must be valid date')
+    const expectedMs = Date.now() + 60_000
+    const delta = Math.abs(resetsAtMs - expectedMs)
+    assert.ok(delta < 5000, `resetsAt ${snap.windows[0].resetsAt} should be ~${expectedMs}`)
     assert.equal(snap?.status, 'ok', 'Snapshot status must be ok when window is rejected')
     pass()
   } catch (err) {

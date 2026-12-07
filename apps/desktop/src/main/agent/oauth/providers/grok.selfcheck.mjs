@@ -56,8 +56,8 @@ await test('grok selfcheck: login uses /oauth2/device/code endpoint with form-ur
         res.end(JSON.stringify({
           device_code: 'xai-device-123',
           user_code: 'XAI-456',
-          verification_uri: 'https://auth.x.ai/verify',
-          verification_uri_complete: 'https://auth.x.ai/verify',
+          verification_uri: 'http://localhost:9991/oauth2/authorize',
+          verification_uri_complete: 'http://localhost:9991/oauth2/authorize',
           expires_in: 900,
           interval: 5
         }))

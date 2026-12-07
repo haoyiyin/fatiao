@@ -84,27 +84,25 @@ try {
   }
 
   // ── ingest a Windows reserved name → ok:false with Chinese message ──
-  // (reuse the same session so uploads/ already exists; ensureSessionDir is idempotent)
-  // NOTE: product code only enforces WINDOWS_RESERVED_NAME on win32, so this check is
-  // win32-only. On mac/linux the file ingests ok:true, which would false-fail here.
-  if (process.platform === 'win32') {
+  // NOTE: product code now enforces WINDOWS_RESERVED_NAME on ALL platforms,
+  // not just win32. The name travels across machines, so accepting CON.txt
+  // on macOS creates files unreadable on Windows.
+  {
     const reserved = await ingestSessionFiles('selfcheck-sess-md', [
       { name: 'CON.txt', bytes: new TextEncoder().encode('x') },
     ])
-    check('reserved name ingest ok:false', reserved.ok === false)
+    check('reserved name ingest ok:false (cross-platform)', reserved.ok === false)
     check(
-      'reserved name ingest Chinese error message',
+      'reserved name ingest error message',
       reserved.ok === false && typeof reserved.message === 'string' && reserved.message.length > 0,
     )
-  } else {
-    console.log('SKIP  reserved-name ingest is win32-only')
   }
 
   // ── Windows reserved stems: the prefix before the FIRST dot decides ──
   // Measured on win11 before the fix: the guard took the stem with `lastIndexOf('.')`,
   // so `nul.tar.gz` (`nul.tar`) and `con.backup.txt` (`con.backup`) missed the device
   // table and were WRITTEN into uploads/. Win32 matches the device name against the
-  // text before the first dot, so every one of these must be refused on win32.
+  // text before the first dot, so every one of these must be refused on ALL platforms.
   {
     const reserved = [
       'CON.txt',
@@ -117,10 +115,10 @@ try {
       'nul',
     ]
     for (const name of reserved) {
-      check(`win32 reserved name is refused: ${name}`, resolveUploadName(name, 'win32').kind === 'refuse')
+      check(`reserved name is refused: ${name}`, resolveUploadName(name).kind === 'refuse')
       check(`isReservedUploadName(${name})`, isReservedUploadName(name) === true)
     }
-    const verdict = resolveUploadName('nul.tar.gz', 'win32')
+    const verdict = resolveUploadName('nul.tar.gz')
     check(
       'reserved refusal carries E_UPLOAD_RESERVED_NAME',
       verdict.kind === 'refuse' && verdict.envelope.fatiaoCode === 'E_UPLOAD_RESERVED_NAME',
@@ -128,14 +126,12 @@ try {
     )
     // The same rule must NOT over-reach: a leading dot means the whole name is the stem
     // (`.nul` ≠ `nul`), and only the text before the first dot is compared, so these are
-    // ordinary filenames on win32 too.
+    // ordinary filenames on all platforms too.
     const allowed = ['.nul', '.aux', 'console.txt', 'null.md', 'my.nul', 'auxiliary-notes.md', 'lpt1x.txt', 'com0.txt']
     for (const name of allowed) {
       check(`not a reserved stem: ${name}`, isReservedUploadName(name) === false)
-      check(`win32 accepts ${name}`, resolveUploadName(name, 'win32').kind === 'ok')
+      check(`accepts ${name}`, resolveUploadName(name).kind === 'ok')
     }
-    // Product behaviour stays win32-only (the gate is a Windows rule, not a policy).
-    check('non-win32 still accepts a reserved stem', resolveUploadName('nul.tar.gz', 'linux').kind === 'ok')
   }
 
   // ── a renderer-supplied name must never escape the session's uploads/ dir ──

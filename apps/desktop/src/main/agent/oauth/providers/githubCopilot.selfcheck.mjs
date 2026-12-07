@@ -83,6 +83,7 @@ let capturedUrls = []
 
 try {
   let accessCallCount = 0
+  let effectiveDomain = undefined
   globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.url
     capturedUrls.push(url)
@@ -94,9 +95,10 @@ try {
       const body = init?.body.toString()
       assert.ok(body.includes('client_id='), '/login/device/code must receive form-urlencoded client_id')
       assert.ok(!body.includes('{'), '/login/device/code must NOT receive JSON body')
+      const expectedDomain = effectiveDomain || 'ghe.company.com'
       return {
         ok: true,
-        json: async () => ({ device_code: 'gh-device-123', user_code: 'GHI-456', verification_uri: 'https://github.com/login/device', verification_uri_complete: 'https://github.com/login/device', expires_in: 900, interval: 5 })
+        json: async () => ({ device_code: 'gh-device-123', user_code: 'GHI-456', verification_uri: `https://${expectedDomain}/login/device`, verification_uri_complete: `https://${expectedDomain}/login/device`, expires_in: 900, interval: 5 })
       }
     } else if (url.includes('/login/oauth/access_token')) {
       const headers = init?.headers
@@ -143,6 +145,7 @@ try {
     setOAuthCredentialStore(store)
 
     const adapter = createGitHubCopilotAdapter()
+    effectiveDomain = 'ghe.company.com'
     let promptCalled = false
 
     await adapter.login({
@@ -189,9 +192,10 @@ try {
       const url = typeof input === 'string' ? input : input.url
 
       if (url.includes('/login/device/code')) {
+        const expectedDomain = effectiveDomain || 'ghe.company.com'
         return {
           ok: true,
-          json: async () => ({ device_code: 'gh-device-123', user_code: 'GHI-456', verification_uri: 'https://github.com/login/device', verification_uri_complete: 'https://github.com/login/device', expires_in: 900, interval: 5 })
+          json: async () => ({ device_code: 'gh-device-123', user_code: 'GHI-456', verification_uri: `https://${expectedDomain}/login/device`, verification_uri_complete: `https://${expectedDomain}/login/device`, expires_in: 900, interval: 5 })
         }
       } else if (url.includes('/login/oauth/access_token')) {
         accessCallCount++
@@ -220,6 +224,7 @@ try {
     await adapter.login({
       dataRoot: '/tmp',
       signal: new AbortController().signal,
+      enterpriseDomain: 'ghe.company.com',
       prompt: async () => { throw new Error('no prompt') },
       notify: () => {}
     })

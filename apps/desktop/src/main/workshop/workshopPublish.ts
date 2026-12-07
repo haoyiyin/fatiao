@@ -44,6 +44,7 @@ import {
   resolvePluginDir,
 } from '../pluginsStore'
 import { getBot } from '../bots/store'
+import { bundledCatalog } from '../marketplace/catalog'
 import {
   isHostIntegratedPlugin,
   assertSafeBotId,
@@ -263,9 +264,10 @@ const NEVER_SHIP_SUFFIXES = ['.pem', '.key']
 /** Anything named `.env` or `.env.*` is a dotenv file, whatever the extension. */
 function isNeverShip(rel: string): boolean {
   const name = rel.split(/[/\\]/).pop() ?? rel
-  if (NEVER_SHIP_NAMES.has(name)) return true
-  if (name === '.env' || name.startsWith('.env.')) return true
-  return NEVER_SHIP_SUFFIXES.some((s) => name.toLowerCase().endsWith(s))
+  const lower = name.toLowerCase()
+  if (NEVER_SHIP_NAMES.has(lower)) return true
+  if (lower === '.env' || lower.startsWith('.env.')) return true
+  return NEVER_SHIP_SUFFIXES.some((s) => lower.endsWith(s))
 }
 
 /**
@@ -396,9 +398,10 @@ export function stageBotWorkshopPackage(
 
   const skillRows = listSkills(dataRoot, botId).filter((r) => r.enabled && isSafeSkillSlug(r.slug))
   // Host-integrated packs (memory / automation) are app capabilities, not bot
-  // content: they have no meaning on another machine.
+  // content: they have no meaning on another machine. Exclude bundled factory plugins too.
+  const bundledSlugs = new Set(bundledCatalog().plugins.keys())
   const pluginRows = listPlugins(dataRoot, botId).filter(
-    (r) => r.enabled && isSafePluginSlug(r.slug) && !isHostIntegratedPlugin(r.slug),
+    (r) => r.enabled && isSafePluginSlug(r.slug) && !isHostIntegratedPlugin(r.slug) && !bundledSlugs.has(r.slug),
   )
   const subs = readSubscriptions(dataRoot)
   const published = readPublishedMap(dataRoot)
@@ -770,7 +773,7 @@ async function publishBotWorkshopItem(
     ...(args.description !== undefined ? { description: args.description } : {}),
   })
   const title = (args.title?.trim() || staged.manifest.name || slug).slice(0, 128)
-  const description = (args.description ?? staged.manifest.description ?? '').slice(0, 8000)
+  const description = (args.description ?? redactBotText(staged.manifest.description) ?? '').slice(0, 8000)
   const tags = buildWorkshopTags('bot', args.extraTags)
   let previewPath: string | undefined
   if (args.previewPath) {

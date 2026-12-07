@@ -158,7 +158,11 @@ export function registerWorkshopIpc(dataRoot: string): void {
 
   ipcMain.handle(
     'workshop:install',
-    async (_e, params: unknown): Promise<Result<InstallResult>> => {
+    async (e, params: unknown): Promise<Result<InstallResult>> => {
+      const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+      if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
       try {
         retrySteamInitIfFailed()
         const parsed = InstallSchema.safeParse(params)
@@ -194,7 +198,11 @@ export function registerWorkshopIpc(dataRoot: string): void {
 
   ipcMain.handle(
     'workshop:unsubscribe',
-    async (_e, params: unknown): Promise<Result<UnsubscribeResult>> => {
+    async (e, params: unknown): Promise<Result<UnsubscribeResult>> => {
+      const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+      if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
       try {
         retrySteamInitIfFailed()
         const parsed = UnsubscribeSchema.safeParse(params)
@@ -222,7 +230,11 @@ export function registerWorkshopIpc(dataRoot: string): void {
 
   ipcMain.handle(
     'workshop:sync',
-    async (): Promise<Result<{ synced: number; botsSynced?: string[]; pluginsChanged?: boolean }>> => {
+    async (e): Promise<Result<{ synced: number; botsSynced?: string[]; pluginsChanged?: boolean }>> => {
+      const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+      if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
       try {
         retrySteamInitIfFailed()
         const result = await syncWorkshopSubscriptions(dataRoot)
@@ -244,7 +256,11 @@ export function registerWorkshopIpc(dataRoot: string): void {
 
   ipcMain.handle(
     'workshop:upload',
-    async (_e, params: unknown): Promise<Result<PublishResult>> => {
+    async (e, params: unknown): Promise<Result<PublishResult>> => {
+      const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+      if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
       try {
         retrySteamInitIfFailed()
         const parsed = UploadSchema.safeParse(params)

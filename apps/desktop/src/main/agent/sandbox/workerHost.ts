@@ -1128,6 +1128,7 @@ function runOnEntry(
     reuse: boolean
     /** Validated skill dirs for this run (undefined → worker resolves global). */
     skillPaths?: string[]
+    oauthBridge?: Awaited<ReturnType<typeof buildWorkerOAuthBridge>>
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
   const {
@@ -1205,15 +1206,7 @@ function runOnEntry(
         const credential = workerCredentialFor(llm.provider, (id) => getCredentialStore(dr).resolveApiKey(id))
         return credential ? { credential } : {}
       })(),
-      ...(async () => {
-        // OAuth bridge for signed-in providers (main→worker pass-through)
-        try {
-          const oauthBridge = await buildWorkerOAuthBridge().catch(() => undefined)
-          return oauthBridge ? { oauthBridge } : {}
-        } catch {
-          return {}
-        }
-      })(),
+      ...(args.oauthBridge ? { oauthBridge: args.oauthBridge } : {}),
       agentMemory: capabilityEnabled(dr, 'memory'),
       agentSelfImprove: capabilityEnabled(dr, 'selfImprove'),
       transcriptDir,
@@ -1538,6 +1531,7 @@ export async function runSandboxedWorker(
       pooled.idleTimer = null
     }
     appendDiag(dr, { phase: 'sandbox.reuse', pid: pooled.child.pid })
+    const oauthBridge = await buildWorkerOAuthBridge().catch(() => undefined)
     return runOnEntry(pooled, {
       goal,
       opts,
@@ -1548,6 +1542,7 @@ export async function runSandboxedWorker(
       privateTmp: pooled.privateTmp,
       reuse: true,
       skillPaths: skillResolution.paths,
+      oauthBridge,
     })
   }
   if (pooled) {
@@ -1574,6 +1569,7 @@ export async function runSandboxedWorker(
     inUse: true,
   })
   entry.inUse = true
+  const oauthBridge = await buildWorkerOAuthBridge().catch(() => undefined)
   return runOnEntry(entry, {
     goal,
     opts,
@@ -1584,6 +1580,7 @@ export async function runSandboxedWorker(
     privateTmp: entry.privateTmp,
     reuse: false,
     skillPaths: skillResolution.paths,
+    oauthBridge,
   })
 }
 

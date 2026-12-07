@@ -27,7 +27,9 @@ export function parseClaudeRateLimitHeaders(
     if (Number.isNaN(val)) return
     const reset = h[resetKey]
     if (!reset) return
-    const resetsAt = new Date(Number(reset) * 1000).toISOString()
+    const resetMs = Number(reset) * 1000
+    if (!Number.isFinite(resetMs)) return
+    const resetsAt = new Date(resetMs).toISOString()
     let status: QuotaWindow['status'] = 'ok'
     const statusVal = h[statusKey]
     if (statusVal === 'allowed_warning') status = 'warn'
@@ -59,7 +61,9 @@ export function parseClaudeRateLimitHeaders(
     let reset = tryKey(resetKey)
     if (!reset) return
     let statusVal = tryKey(statusKey)
-    const resetsAt = new Date(Number(reset) * 1000).toISOString()
+    const resetMs = Number(reset) * 1000
+    if (!Number.isFinite(resetMs)) return
+    const resetsAt = new Date(resetMs).toISOString()
     let status: QuotaWindow['status'] = 'ok'
     if (statusVal === 'allowed_warning') status = 'warn'
     else if (statusVal === 'rejected') status = 'rejected'

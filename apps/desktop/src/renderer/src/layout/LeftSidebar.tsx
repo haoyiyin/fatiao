@@ -301,15 +301,33 @@ export default function LeftSidebar({
   })
   const { groups, defaultGroup } = groupedResult
   const [searchQuery, setSearchQuery] = useState('')
-  // #281 — track expanded groups by projectPath. Default group always expandable/collapsible.
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
+  // #281 — persist expandedGroups in localStorage so collapsing/re-opening sidebar preserves state.
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => {
+    try {
+      const saved = localStorage.getItem('fatiao.sidebarExpandedGroups.v1')
+      if (saved) {
+        const arr = JSON.parse(saved) as string[]
+        return new Set(arr)
+      }
+    } catch {
+      // safe ignore
+    }
+    return new Set()
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('fatiao.sidebarExpandedGroups.v1', JSON.stringify([...expandedGroups]))
+    } catch {
+      // localStorage may be unavailable
+    }
+  }, [expandedGroups])
   // Project rename/remove operations
   const [projectRenamePath, setProjectRenamePath] = useState<string | null>(null)
   // #281 — guard against duplicate IPC on Enter+Blur or Escape+Blur; cancelled ref tracks Escape cancel to block blur submit after cancel
   const projectRenameSubmitted = useRef(false)
   const projectRenameCancelled = useRef(false)
   const searchActive = isSearchableQuery(searchQuery)
-  // #281 — filtered groups / default group for search mode: keep only groups with matching children, drop empty ones.
+  // #281 — when searchActive, auto-expand groups containing matching sessions.
   const filteredGroups = searchActive
     ? (groups as ProjectGroup[])
         .map((g: ProjectGroup) => ({ ...g, sessions: g.sessions.filter((s) => sessionTitleMatches(s.title, searchQuery)) }))
@@ -318,6 +336,24 @@ export default function LeftSidebar({
   const filteredDefaultGroup = searchActive
     ? { ...defaultGroup, sessions: defaultGroup.sessions.filter((s) => sessionTitleMatches(s.title, searchQuery)) }
     : defaultGroup
+  // Auto-expand matching groups during search
+  useEffect(() => {
+    if (!searchActive) return
+    const matchedGroups = new Set<string>()
+    for (const g of groups) {
+      if (g.sessions.some((s) => sessionTitleMatches(s.title, searchQuery))) {
+        matchedGroups.add(g.projectPath)
+      }
+    }
+    if (defaultGroup.sessions.some((s) => sessionTitleMatches(s.title, searchQuery))) {
+      matchedGroups.add('')
+    }
+    setExpandedGroups(prev => {
+      const next = new Set(prev)
+      for (const p of matchedGroups) next.add(p)
+      return next
+    })
+  }, [searchActive, searchQuery, groups, defaultGroup])
   // Flatten for search: all sessions from groups + defaultGroup
   const allSessions = [...(groups as ProjectGroup[]).flatMap((g: ProjectGroup) => g.sessions), ...defaultGroup.sessions]
   const filteredSessions = searchActive
@@ -532,6 +568,13 @@ export default function LeftSidebar({
       for (const sid of sessionIds) {
         dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: newPath })
       }
+      // Update in-memory draft sessions matching the normalized projectPath to prevent ghost old groups
+      for (const sid of sessionIds) {
+        const s = store.sessions.find(x => x.id === sid)
+        if (s?.projectPath === projectPath) {
+          dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: newPath })
+        }
+      }
     } catch {
       message.error(t(locale, 'nav.projectOperationFailed'))
     }
@@ -555,6 +598,12 @@ export default function LeftSidebar({
           for (const sid of sessionIds) {
             dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: null })
           }
+          // Remove from expandedGroups
+          setExpandedGroups(prev => {
+            const next = new Set(prev)
+            next.delete(projectPath)
+            return next
+          })
         } catch {
           message.error(t(locale, 'nav.projectOperationFailed'))
         }
@@ -573,11 +622,16 @@ export default function LeftSidebar({
       return
     }
     e.preventDefault()
-    const list = filteredSessions
-    const next = list[list.findIndex((x) => x.id === id) + step]
-    if (!next) return
-    setRovingRowId(next.id)
-    e.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-session-id="${next.id}"]`)?.focus()
+    // Move across ALL visible session rows in the sidebar list container, not only siblings of current element
+    const listContainer = e.currentTarget.closest('.ft-sidebar-list')
+    if (!listContainer) return
+    const allRows = Array.from(listContainer.querySelectorAll<HTMLElement>('[data-session-id]'))
+    const currentIndex = allRows.findIndex(row => row.getAttribute('data-session-id') === id)
+    const nextIndex = currentIndex + step
+    if (nextIndex < 0 || nextIndex >= allRows.length) return
+    const nextRow = allRows[nextIndex]
+    setRovingRowId(nextRow.getAttribute('data-session-id') ?? null)
+    nextRow.focus()
   }
 
   /**

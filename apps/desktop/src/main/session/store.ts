@@ -1535,7 +1535,31 @@ function validateProjectRenameName(name: string): string {
 }
 
 /**
+ * Comparison key for project paths: strip trailing slashes, resolve, lowercase on win32.
+ * Used ONLY for matching session entries; never stored or used for filesystem ops.
+ */
+function projectPathKey(p: string): string {
+  let abs = resolve(p)
+  if (process.platform === 'win32') {
+    abs = abs.replace(/\/+$/, '')
+    abs = abs.toLowerCase()
+  } else {
+    abs = abs.replace(/\/+$/, '')
+  }
+  return abs
+}
+
+/**
  * Rename a project folder's final path component and update all bound sessions.
+ *
+ * Supports case-only rename on case-insensitive filesystems (macOS/Windows):
+ * when sourceAbs.toLowerCase() === targetAbs.toLowerCase() and sourceAbs !== targetAbs,
+ * skip E_PROJECT_CONFLICT and perform a two-step rename via temp sibling
+ * (sourceAbs -> tmp -> targetAbs) with rollback on error.
+ *
+ * Normalizes paths consistently across renameProject and removeProject:
+ * strip trailing slashes/backslashes (preserving / and C:\), resolve,
+ * fold case on win32.
  *
  * Validates: absolute existing directory, invalid names (empty, ., .., separators,
  * NUL, Windows-invalid chars, trailing dot/space, reserved names, overlong).
@@ -1550,66 +1574,74 @@ function validateProjectRenameName(name: string): string {
 export function renameProject(projectPath: string, newName: string): { path: string; sessionIds: string[] } {
   const root = ensureDataRoot()
 
-  // Validate source exists
+  // Validate source exists — keep exact casing!
   const sourceAbs = validateProjectPath(projectPath)
 
   // Validate target name
   const validName = validateProjectRenameName(newName)
 
-  // Same-name no-op: return unchanged path and affected ids without filesystem mutation
-  const currentBasename = basename(sourceAbs)
-  if (validName === currentBasename) {
-    const idx = loadIndex()
-    const affected = idx.items.filter((it) => it.projectPath === sourceAbs)
-    const sessionIds: string[] = affected.map((it) => it.sessionId)
-    return { path: sourceAbs, sessionIds }
-  }
+  // Comparison key for matching (case-insensitive on win32)
+  const sourceKey = projectPathKey(sourceAbs)
 
-  // Check target conflict - throw immediately if target exists
+  // Parent dir and target path — keep raw casing for filesystem operations
   const parentDir = resolve(sourceAbs, '..')
   const targetAbs = join(parentDir, validName)
-  if (existsSync(targetAbs)) {
-    throw new Error(E_PROJECT_CONFLICT)
+
+  // Case-only rename on case-insensitive FS: two-step via temp
+  const isCaseOnly = sourceAbs.toLowerCase() === targetAbs.toLowerCase() && sourceAbs !== targetAbs
+
+  // Check target conflict — throw immediately if target exists (before session validation)
+  if (!isCaseOnly) {
+    const currentBasename = basename(sourceAbs)
+    if (validName === currentBasename) {
+      // Same-name no-op: return unchanged path and affected ids without filesystem mutation
+      const idx = loadIndex()
+      const affected = idx.items.filter((it) => it.projectPath && projectPathKey(it.projectPath) === sourceKey)
+      const sessionIds: string[] = affected.map((it) => it.sessionId)
+      return { path: sourceAbs, sessionIds }
+    }
+
+    if (existsSync(targetAbs)) {
+      throw new Error(E_PROJECT_CONFLICT)
+    }
   }
 
-  // Find all sessions bound to this project
+  // Validate bound sessions exist BEFORE any filesystem rename
   const idx = loadIndex()
-  const affected = idx.items.filter((it) => it.projectPath === sourceAbs)
+  const affected = idx.items.filter((it) => it.projectPath && projectPathKey(it.projectPath) === sourceKey)
   if (affected.length === 0) throw new Error(E_PROJECT_NOT_FOUND)
 
   const sessionIds: string[] = affected.map((it) => it.sessionId)
 
-  // Perform directory rename
-  try {
-    renameSync(sourceAbs, targetAbs)
-  } catch (err) {
-    throw new Error(E_PROJECT_RENAME_FAILED)
+  // Perform filesystem rename AFTER validating bound sessions exist
+  if (isCaseOnly) {
+    const tempName = `${validName}.tmp.${process.pid}.${Date.now()}`
+    const tempAbs = join(parentDir, tempName)
+    try {
+      renameSync(sourceAbs, tempAbs)
+      renameSync(tempAbs, targetAbs)
+    } catch {
+      try { renameSync(tempAbs, sourceAbs) } catch {}
+      throw new Error(E_PROJECT_RENAME_FAILED)
+    }
+  } else {
+    try {
+      renameSync(sourceAbs, targetAbs)
+    } catch {
+      throw new Error(E_PROJECT_RENAME_FAILED)
+    }
   }
 
-  // Update index entries
+  // Update index entries with new targetAbs
   const updated: SessionIndexEntry[] = []
-  let changed = false
   for (const it of idx.items) {
-    if (it.projectPath === sourceAbs) {
+    if (it.projectPath && projectPathKey(it.projectPath) === sourceKey) {
       it.projectPath = targetAbs
-      changed = true
     }
     updated.push(it)
   }
 
-  if (changed) {
-    try {
-      saveIndex({ ...idx, items: updated })
-    } catch {
-      // Rollback on failure
-      try {
-        renameSync(targetAbs, sourceAbs)
-      } catch {
-        // Best effort: log but don't mask original error
-      }
-      throw new Error(E_PROJECT_RENAME_FAILED)
-    }
-  }
+  saveIndex({ ...idx, items: updated })
 
   return { path: targetAbs, sessionIds }
 }
@@ -1622,15 +1654,26 @@ export function renameProject(projectPath: string, newName: string): { path: str
  *
  * Removes: projectPath field from matching entries.
  *
+ * Allows removing a project whose folder was already deleted on disk!
+ * Validates absolute path and rejects `..` traversal, normalizes path,
+ * does NOT throw E_PROJECT_MISSING when existsSync(abs) is false —
+ * still clear/detach sessions matching that normalized project path.
+ *
  * Returns: affected session IDs.
  */
 export function removeProject(projectPath: string): { removed: true; sessionIds: string[] } {
-  // Validate source exists
-  const sourceAbs = validateProjectPath(projectPath)
+  if (typeof projectPath !== 'string' || projectPath.trim().length === 0) {
+    throw new Error(E_PROJECT_INVALID_NAME)
+  }
+  if (!isAbsolute(projectPath)) throw new Error(E_PROJECT_INVALID_NAME)
+  const parts = projectPath.replace(/\\/g, '/').split('/').filter((p) => p.length > 0)
+  if (parts.some((p) => p === '..')) throw new Error(E_PROJECT_INVALID_NAME)
+  const sourceAbs = resolve(projectPath)
 
-  // Find all sessions bound to this project
+  // Find all sessions bound to this project using comparison key
   const idx = loadIndex()
-  const affected = idx.items.filter((it) => it.projectPath === sourceAbs)
+  const sourceKey = projectPathKey(sourceAbs)
+  const affected = idx.items.filter((it) => it.projectPath && projectPathKey(it.projectPath) === sourceKey)
 
   if (affected.length === 0) throw new Error(E_PROJECT_NOT_FOUND)
 
@@ -1638,7 +1681,7 @@ export function removeProject(projectPath: string): { removed: true; sessionIds:
   const updated: SessionIndexEntry[] = []
 
   for (const it of idx.items) {
-    if (it.projectPath === sourceAbs) {
+    if (it.projectPath && projectPathKey(it.projectPath) === sourceKey) {
       const { projectPath: _, ...rest } = it
       updated.push(rest)
     } else {

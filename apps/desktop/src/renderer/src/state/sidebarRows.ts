@@ -116,9 +116,11 @@ export interface GroupedSidebarRows<T extends SidebarSession> {
   defaultGroup: ProjectGroup
 }
 
-/** 从绝对路径计算显示标签：取 basename；路径相同则用完整路径做稳定 tie-breaker。 */
+/** 从绝对路径计算显示标签：strip trailing slashes/backslashes before splitting so `/foo/bar/` -> `bar` and `C:\proj\` -> `proj`. */
 export function projectPathLabel(absolutePath: string): string {
-  const parts = absolutePath.split(/[/\\]/)
+  // Strip trailing non-root slashes (preserve / and C:\)
+  let path = absolutePath.replace(/\/+$/, '')
+  const parts = path.split(/[/\\]/)
   return parts[parts.length - 1] || absolutePath
 }
 
@@ -158,16 +160,25 @@ export function groupByProject<T extends SidebarSession>(
   const allRows = [...cappedUser, ...cappedBackground]
   const activeSession = opts.activeSessionId ? allRows.find((s) => s.id === opts.activeSessionId) ?? null : null
 
-  // 分组：projectPath 为 null 的进 Default，其他按 path 分组
+  // 分组：空/纯空白 projectPath 归入 Default，其他按 path 分组
+  // Normalize path keys: strip trailing slashes, normalize separators, fold case on Windows-style paths `^[A-Za-z]:`
+  function normalizeProjectKey(path: string): string {
+    let key = path.replace(/\/+$/, '') // strip trailing slashes
+    if (/^[A-Za-z]:/.test(key)) {
+      key = key.toLowerCase() // fold case on Windows
+    }
+    return key.replace(/[\\]/g, '/') // normalize separators
+  }
   const groupsMap = new Map<string, T[]>()
   const defaultSessions: T[] = []
   for (const s of allRows) {
-    if (s.projectPath == null) {
+    if (!s.projectPath || s.projectPath.trim().length === 0) {
       defaultSessions.push(s)
     } else {
-      const existing = groupsMap.get(s.projectPath) ?? []
+      const key = normalizeProjectKey(s.projectPath)
+      const existing = groupsMap.get(key) ?? []
       existing.push(s)
-      groupsMap.set(s.projectPath, existing)
+      groupsMap.set(key, existing)
     }
   }
 

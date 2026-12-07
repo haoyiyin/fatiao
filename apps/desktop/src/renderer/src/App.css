@@ -711,6 +711,7 @@ body,
   border: 1px solid transparent;
   transition: background-color var(--ft-ease), border-color var(--ft-ease);
   color: var(--ft-text);
+  text-align: start;
 }
 .ft-session-item:hover {
   background: var(--ft-bg-hover);
@@ -768,7 +769,7 @@ body,
   pointer-events: auto;
 }
 .ft-session-spinner {
-  margin-left: 4px;
+  margin-inline-start: 4px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -790,6 +791,7 @@ body,
   cursor: pointer;
   transition: background-color var(--ft-ease);
   font-size: 13px;
+  text-align: start;
 }
 .ft-group-row:hover {
   background: var(--ft-bg-hover);
@@ -829,7 +831,7 @@ body,
 }
 .ft-group-children {
   margin-top: 2px;
-  margin-left: 20px;
+  margin-inline-start: 20px;
 }
 .ft-sidebar-footer {
   padding: 8px 16px 14px;
@@ -5712,7 +5714,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 @keyframes ft-message-jump-hit {
   0%,
   35% {
-    background: var(--ft-accent-soft);
+    background: var(--ft-accent-muted);
   }
   100% {
     background: transparent;
@@ -6384,6 +6386,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
+  color: var(--ft-text-title);
 }
 .ft-oauth-subtitle {
   font-size: 12px;
@@ -6574,6 +6577,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   align-items: center;
   gap: 8px;
   margin-top: 8px;
+  flex-wrap: wrap;
 }
 .ft-oauth-device-code {
   font-family: monospace;
@@ -6776,9 +6780,27 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-quota-rings {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 10px;
   align-items: flex-start;
+}
+.ft-quota-unavailable {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-secondary);
+}
+.ft-quota-passive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text-secondary);
 }
 .ft-quota-ring {
   width: 66px;
@@ -6978,12 +7000,12 @@ html[data-platform="darwin"] .ft-bot-rail {
 
 /* ── Tool row raw name (muted, small) ─────────────────────────────────────── */
 .ft-tool-row-raw-name {
-  margin-left: 6px;
+  margin-inline-start: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   font-weight: 400;
   color: var(--ft-text-muted);
-  background: var(--ft-bg-code);
+  background: var(--ft-bg-elevated);
   padding: 1px 5px;
   border-radius: var(--ft-radius-sm);
 }
