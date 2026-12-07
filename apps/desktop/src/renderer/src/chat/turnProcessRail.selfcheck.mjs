@@ -9,7 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const srcDir = path.join(__dirname, '..') // renderer/src/
 
 // Import helper functions (need to mock DOM for React components)
-const { buildTurnProcessLayout, derivePreFirstTokenHint, shouldCollapseRailOnFinish, formatRailDuration } = await import('./turnProcessRail.ts')
+const { buildTurnProcessLayout, derivePreFirstTokenHint, shouldCollapseRailOnFinish, formatRailDuration } = await import('./turnProcessRailModel.ts')
 
 let passed = 0
 let failed = 0
@@ -227,6 +227,31 @@ test('formatRailDuration formats correctly', () => {
   assert.strictEqual(formatRailDuration(1500), '1.5s')
   assert.strictEqual(formatRailDuration(65000), '1m 05s')
   assert.strictEqual(formatRailDuration(undefined), '')
+})
+
+// Test 12: Case-insensitive basename collision check (prevents macOS/Windows Vite resolution breaks)
+test('No two .ts/.tsx files share same case-insensitive basename in chat/', () => {
+  const files = fs.readdirSync(__dirname)
+  const stems = []
+  
+  for (const file of files) {
+    if (!/\.(ts|tsx)$/.test(file)) continue
+    const stem = file.replace(/\.(ts|tsx)$/, '').toLowerCase()
+    stems.push(stem)
+  }
+  
+  // Assert no duplicate stems
+  const seen = new Set()
+  for (const stem of stems) {
+    if (seen.has(stem)) {
+      assert.fail(`duplicate stem: ${stem}`)
+    }
+    seen.add(stem)
+  }
+  
+  // Verify turnProcessRailModel.ts and TurnProcessRail.tsx both exist
+  assert.ok(stems.includes('turnprocessrailmodel'), 'turnProcessRailModel.ts must exist')
+  assert.ok(stems.includes('turnprocessrail'), 'TurnProcessRail.tsx must exist')
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

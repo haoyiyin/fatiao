@@ -1,8 +1,8 @@
 import { useRef, useState, useEffect } from 'react'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
-import type { TurnProcessGroup } from './turnProcessRail'
-import { formatRailDuration, shouldCollapseRailOnFinish } from './turnProcessRail'
+import type { TurnProcessGroup } from './turnProcessRailModel'
+import { formatRailDuration, shouldCollapseRailOnFinish } from './turnProcessRailModel'
 import { ToolCallRow } from './StreamRows'
 
 interface TurnProcessRailProps {

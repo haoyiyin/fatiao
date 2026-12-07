@@ -19,7 +19,7 @@ import {
 } from './stickToBottom'
 import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
-import { buildTurnProcessLayout, derivePreFirstTokenHint } from './turnProcessRail'
+import { buildTurnProcessLayout, derivePreFirstTokenHint } from './turnProcessRailModel'
 import { TurnProcessRail } from './TurnProcessRail'
 import type { Session, KBTextSegment } from '../types/session'
 import { messageCardIds } from '../state/sessionHistory'
