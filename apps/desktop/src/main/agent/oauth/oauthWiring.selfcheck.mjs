@@ -77,6 +77,7 @@ try {
 
 // Fake upstream server state
 let upstreamReceivedAuth = null
+let upstreamReceivedPath = null
 let upstreamRequestCount = 0
 let serverPort = null
 let server = null
@@ -127,6 +128,7 @@ try {
       } else {
         upstreamReceivedAuth = null
       }
+      upstreamReceivedPath = req.url.split('?')[0]  // Strip query params
 
       // Return JSON response with rate-limit header
       res.writeHead(200, {
@@ -437,6 +439,7 @@ try {
 
   // Verify upstream received the REAL token, not the gateway bearer
   assert(upstreamReceivedAuth === 'SECRET_REAL_OAUTH_TOKEN', `upstream should receive SECRET_REAL_OAUTH_TOKEN, got ${upstreamReceivedAuth}`)
+  assert(upstreamReceivedPath === '/v1/chat/completions', `upstream should receive /v1/chat/completions (no /oauth/<id> prefix), got ${upstreamReceivedPath}`)
   assert(upstreamRequestCount === 1, 'upstream request count should be 1')
 
   // Worker side never possessed the real token - it only knows gatewayBearer

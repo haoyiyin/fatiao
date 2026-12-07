@@ -19,6 +19,7 @@ import {
 } from './index'
 import { invalidateModelAuthRuntime } from '../modelAuth'
 import { createAuthInteraction } from '../modelAuthInteraction'
+import { sanitizeOAuthError } from './providers/shared'
 
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string }
@@ -112,13 +113,14 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
         await loginOAuthProvider(providerId, loginCtx)
 
         loginControllers.delete(providerId)
+        invalidateModelAuthRuntime()
         return success({ providerId })
       } catch (err) {
         loginControllers.delete(providerId)
         throw err
       }
     } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }
   })
 
@@ -135,7 +137,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       loginControllers.delete(providerId)
       return success({ cancelled: true })
     } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }
   })
 
@@ -150,7 +152,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       invalidateModelAuthRuntime()
       return success({ providerId })
     } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }
   })
 
@@ -168,7 +170,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       const quotas = getOAuthQuotas()
       return success({ quotas })
     } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }
   })
 
@@ -183,7 +185,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       const quotas = getOAuthQuotas()
       return success({ quotas })
     } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }
   })
 
@@ -202,7 +204,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       }
       return failure('Blocked unsafe URL')
     } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }
   })
 }

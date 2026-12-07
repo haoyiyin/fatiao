@@ -55,6 +55,15 @@ export function createAntigravityAcpAdapter(opts?: {
 
     if (agyPath) candidates.push(agyPath)
 
+    // Scan PATH entries
+    if (process.env.PATH) {
+      for (const dir of process.env.PATH.split(path.delimiter)) {
+        if (!dir) continue
+        const exeName = process.platform === 'win32' ? 'agy.exe' : 'agy'
+        candidates.push(path.join(dir, exeName))
+      }
+    }
+
     const platform = process.platform
 
     if (platform === 'win32') {
@@ -110,58 +119,74 @@ export function createAntigravityAcpAdapter(opts?: {
 
       cancelPendingLogin()
 
+      let exchangeTimeout: NodeJS.Timeout | undefined
       const abortCtrl = new AbortController()
       pendingLoginAbort = abortCtrl
 
+      // Wire ctx.signal to abortCtrl so user cancel aborts promptForCode too
+      const onCtxAbort = () => abortCtrl.abort(new Error('Login cancelled by user'))
+      ctx.signal.addEventListener('abort', onCtxAbort, { once: true })
+
       ctx.notify({ type: 'info', message: 'Starting agy acp --login...' })
 
-      const timeoutLink = setTimeout(() => {
-        abortCtrl.abort(new Error('Timeout waiting for agy acp login URL (30s)'))
-      }, 30_000)
+      let timeoutLink: NodeJS.Timeout | undefined
+      try {
+        timeoutLink = setTimeout(() => {
+          abortCtrl.abort(new Error(sanitizeOAuthError('Timeout waiting for agy acp login URL (30s)')))
+        }, 30_000)
 
-      const [urlLine] = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--login'], ctx.signal, customSpawn)
-      clearTimeout(timeoutLink)
+        const [urlLine] = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--login'], ctx.signal, customSpawn)
 
-      const urlMatch = urlLine.match(/(https:\/\/accounts\.google\.com\/[^\s"'<>]+)/)
-      if (!urlMatch) throw new Error('agy acp --login did not emit Google auth URL')
+        if (!timeoutLink) throw new Error('Timeout cleared unexpectedly')
+        clearTimeout(timeoutLink)
+        timeoutLink = undefined
 
-      const authUrl = urlMatch[1]
-      ctx.notify({ type: 'auth_url', url: authUrl })
+        const urlMatch = urlLine.match(/(https:\/\/accounts\.google\.com\/[^\s"'<>]+)/)
+        if (!urlMatch) throw new Error('agy acp --login did not emit Google auth URL')
 
-      let opened = false
-      if (ctx.openExternal) {
-        try {
-          opened = await ctx.openExternal(authUrl)
-        } catch {
-          opened = false
+        const authUrl = urlMatch[1]
+        ctx.notify({ type: 'auth_url', url: authUrl })
+
+        let opened = false
+        if (ctx.openExternal) {
+          try {
+            opened = await ctx.openExternal(authUrl)
+          } catch {
+            opened = false
+          }
         }
-      }
-      if (!opened) console.warn('Open browser failed; user must copy URL manually.')
+        if (!opened) console.warn('Open browser failed; user must copy URL manually.')
 
-      const codeOrCallback = await promptForCode(ctx, abortCtrl.signal)
-      if (!codeOrCallback) throw new Error('Authentication code not provided within 15m')
+        const codeOrCallback = await promptForCode(ctx, abortCtrl.signal)
+        if (!codeOrCallback) throw new Error('Authentication code not provided within 15m')
 
-      ctx.notify({ type: 'info', message: 'Exchanging code for token...' })
+        ctx.notify({ type: 'info', message: 'Exchanging code for token...' })
 
-      const exchangeTimeout = setTimeout(() => {
-        abortCtrl.abort(new Error('Timeout exchanging auth code (60s)'))
-      }, 60_000)
+        exchangeTimeout = setTimeout(() => {
+          abortCtrl.abort(new Error(sanitizeOAuthError('Timeout exchanging auth code (60s)')))
+        }, 60_000)
 
-      const exchangeLines = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--code', codeOrCallback], ctx.signal, customSpawn)
-      clearTimeout(exchangeTimeout)
+        const exchangeLines = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--code', codeOrCallback], ctx.signal, customSpawn)
+        clearTimeout(exchangeTimeout)
 
-      const successLine = exchangeLines.find((l) => /success|token received/i.test(l))
-      if (!successLine) {
-        const errClass = classifyAgyError(exchangeLines.join('\n'))
-        if (errClass.kind === 'LICENSE_REFUSED' || errClass.kind === 'ACCOUNT_DISABLED_REFUSED') {
-          throw new Error(errClass.message)
+        const successLine = exchangeLines.find((l) => /success|token received/i.test(l))
+        if (!successLine) {
+          const errClass = classifyAgyError(exchangeLines.join('\n'))
+          if (errClass.kind === 'LICENSE_REFUSED' || errClass.kind === 'ACCOUNT_DISABLED_REFUSED') {
+            throw new Error(errClass.message)
+          }
+          throw new Error('Token exchange failed: ' + exchangeLines.join('\n').slice(0, 200))
         }
-        throw new Error('Token exchange failed: ' + exchangeLines.join('\n').slice(0, 200))
+
+        await storeConnectionMetadata(store, dataRoot, { authMode: 'acp' })
+
+        startAcpBridge(cachedAgy.resolvedPath, dataRoot, customSpawn, customKillTree)
+      } finally {
+        if (timeoutLink) clearTimeout(timeoutLink)
+        if (exchangeTimeout) clearTimeout(exchangeTimeout)
+        ctx.signal.removeEventListener('abort', onCtxAbort)
+        if (pendingLoginAbort && pendingLoginAbort !== abortCtrl) pendingLoginAbort = null
       }
-
-      await storeConnectionMetadata(store, dataRoot, { authMode: 'acp' })
-
-      startAcpBridge(cachedAgy.resolvedPath, dataRoot, customSpawn, customKillTree)
     },
 
     async logout(ctx: OAuthAdapterContext): Promise<void> {
@@ -241,6 +266,7 @@ async function runAgyCommand(
   let stdoutChunks: Buffer[] = []
   let stderrChunks: Buffer[] = []
   let timedOut = false
+  let cleanupDone = false
 
   const timeoutId = setTimeout(() => {
     timedOut = true
@@ -255,27 +281,50 @@ async function runAgyCommand(
     stderrChunks.push(chunk)
   })
 
+
+
   await new Promise<void>((resolve, reject) => {
-    proc.on('close', (code: number | null) => {
+    const onAbort = () => {
+      if (cleanupDone) return
+      cleanup()
+      reject(new Error('agy command aborted'))
+    }
+    const cleanup = () => {
+      if (cleanupDone) return
+      cleanupDone = true
       clearTimeout(timeoutId)
+      signal?.removeEventListener('abort', onAbort)
+      try { proc.kill('SIGTERM') } catch {}
+    }
+
+    proc.on('error', (err: Error) => {
+      if (cleanupDone) return
+      cleanup()
+      reject(new Error(sanitizeOAuthError(`agy command error: ${err.message}`)))
+    })
+
+    proc.on('close', (_code: number | null) => {
+      if (cleanupDone) return
+      cleanup()
       if (timedOut) reject(new Error('agy command timed out'))
       else resolve()
     })
 
-    signal?.addEventListener('abort', () => {
-      clearTimeout(timeoutId)
-      proc.kill('SIGTERM')
-      reject(new Error('agy command aborted'))
-    })
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 
-  proc.kill()
+  if (!cleanupDone) {
+    cleanupDone = true
+    try { proc.kill('SIGTERM') } catch {}
+  }
 
   const stdout = Buffer.concat(stdoutChunks).toString('utf8')
   const stderr = Buffer.concat(stderrChunks).toString('utf8')
 
   return [...stdout.split('\n'), ...stderr.split('\n')]
 }
+
+
 
 async function promptForCode(ctx: OAuthLoginContext, signal: AbortSignal): Promise<string | null> {
   const timeoutId = setTimeout(() => {

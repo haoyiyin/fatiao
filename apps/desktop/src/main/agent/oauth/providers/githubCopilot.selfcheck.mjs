@@ -99,12 +99,11 @@ try {
         json: async () => ({ device_code: 'gh-device-123', user_code: 'GHI-456', verification_uri: 'https://github.com/login/device', verification_uri_complete: 'https://github.com/login/device', expires_in: 900, interval: 5 })
       }
     } else if (url.includes('/login/oauth/access_token')) {
-      // Assert HTTP 200 with authorization_pending JSON before success
       const headers = init?.headers
       assert.ok(headers?.Accept === 'application/json', '/login/oauth/access_token must have Accept: application/json')
+      assert.ok(headers?.['User-Agent'] === 'GitHubCopilotChat/0.35.0', '/login/oauth/access_token must have User-Agent header')
       accessCallCount++
       if (accessCallCount < 3) {
-        // Return HTTP 200 with JSON error (GitHub behavior)
         return {
           status: 200,
           ok: true,
@@ -119,7 +118,7 @@ try {
     } else if (url.includes('/copilot_internal/v2/token')) {
       return {
         ok: true,
-        json: async () => ({ 'proxy-ep': 'https://copilot-api.ghe.company.com', expires_at: 1800000000 })
+        json: async () => ({ token: 'tid=abc123;exp=1700000000;proxy-ep=proxy.individual.githubcopilot.com', 'proxy-ep': 'proxy.individual.githubcopilot.com', expires_at: Math.floor(Date.now() / 1000) + 1800 })
       }
     } else if (url.includes('/copilot_internal/user')) {
       return {
@@ -159,7 +158,9 @@ try {
     const cred = entries.get('github-copilot')
     assert.ok(cred, 'credential should be persisted')
     assert.strictEqual(cred.type, 'oauth')
-    assert.strictEqual(cred.access, 'ghu_test|https://copilot-api.ghe.company.com')
+    assert.strictEqual(cred.refresh, 'ghu_test', 'cred.refresh must be GitHub OAuth token ghu_...')
+    assert.ok(cred.access.startsWith('tid='), 'cred.access must be Copilot short-lived token tid=...')
+    assert.ok(!cred.access.includes('|'), 'cred.access must NOT contain legacy pipe separator')
     assert.strictEqual(cred.enterpriseDomain, 'ghe.company.com')
     assert.strictEqual(cred.region, 'ghe')
     assert.strictEqual(cred.plan, 'Copilot Enterprise (ghe.company.com)')
@@ -167,6 +168,70 @@ try {
     assert.ok(capturedUrls.some(u => u.includes('https://ghe.company.com/login/device/code')), 'should hit /login/device/code endpoint')
     assert.ok(capturedUrls.some(u => u.includes('https://ghe.company.com/login/oauth/access_token')), 'should hit access token endpoint')
     assert.ok(capturedUrls.some(u => u.includes('https://api.ghe.company.com/copilot_internal/v2/token')), 'should hit copilot internal token endpoint')
+  })
+
+  // Test: pollForToken retries authorization_pending without throwing
+  await test('githubCopilot selfcheck: pollForToken retries HTTP 400 authorization_pending', async () => {
+    const entries = new Map()
+    const store = {
+      read: async (key) => entries.get(key) || null,
+      modify: async (key, fn) => {
+        const existing = entries.get(key) || {}
+        const updated = await fn(existing)
+        entries.set(key, updated)
+        return updated
+      }
+    }
+    setOAuthCredentialStore(store)
+
+    let accessCallCount = 0
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+
+      if (url.includes('/login/device/code')) {
+        return {
+          ok: true,
+          json: async () => ({ device_code: 'gh-device-123', user_code: 'GHI-456', verification_uri: 'https://github.com/login/device', verification_uri_complete: 'https://github.com/login/device', expires_in: 900, interval: 5 })
+        }
+      } else if (url.includes('/login/oauth/access_token')) {
+        accessCallCount++
+        if (accessCallCount < 3) {
+          return {
+            status: 400,
+            ok: false,
+            text: async () => JSON.stringify({ error: 'authorization_pending' })
+          }
+        }
+        return {
+          status: 200,
+          ok: true,
+          text: async () => 'access_token=ghu_test&token_type=bearer'
+        }
+      } else if (url.includes('/copilot_internal/v2/token')) {
+        return {
+          ok: true,
+          json: async () => ({ token: 'tid=test123;exp=1700000000;proxy-ep=proxy.individual.githubcopilot.com', 'proxy-ep': 'proxy.individual.githubcopilot.com', expires_at: Math.floor(Date.now() / 1000) + 1800 })
+        }
+      }
+      return { ok: false }
+    }
+
+    const adapter = createGitHubCopilotAdapter()
+    await adapter.login({
+      dataRoot: '/tmp',
+      signal: new AbortController().signal,
+      prompt: async () => { throw new Error('no prompt') },
+      notify: () => {}
+    })
+
+    assert.strictEqual(accessCallCount, 3, 'pollForToken must retry 400 authorization_pending without throwing')
+
+    const cred = entries.get('github-copilot')
+    assert.ok(cred, 'credential persisted after retries')
+    assert.strictEqual(cred.refresh, 'ghu_test')
+    assert.ok(cred.access.startsWith('tid='))
+
+    globalThis.fetch = originalFetch
   })
 
   await test('githubCopilot selfcheck: rejects invalid enterprise domains', async () => {
@@ -191,22 +256,103 @@ try {
     }
   })
 
+  // Test: listModels returns models
+  await test('githubCopilot selfcheck: listModels returns models', async () => {
+    const store = {
+      read: async (key) => ({ access: 'tid=test123;exp=1700000000;proxy-ep=proxy.individual.githubcopilot.com', refresh: 'ghu_test', enterpriseDomain: undefined, extra: { proxyEp: 'https://api.individual.githubcopilot.com' } }),
+      modify: async (key, fn) => await fn(null)
+    }
+    setOAuthCredentialStore(store)
+    const adapter = createGitHubCopilotAdapter()
+
+    let capturedUrl = ''
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      capturedUrl = url
+      if (url.includes('/models')) {
+        return {
+          ok: true,
+          json: async () => ({ data: [{ id: 'gpt-4o', name: 'GPT-4o', context_window: 128000 }] })
+        }
+      }
+      return { ok: false }
+    }
+
+    const ctx = { getCredential: async () => ({ access: 'tid=test', refresh: 'ghu_test', extra: { proxyEp: 'https://api.test' } }), forceRefresh: async () => ({}) }
+    const cred = { access: 'tid=test', refresh: 'ghu_test', extra: { proxyEp: 'https://api.test' } }
+    const models = await adapter.listModels(ctx, cred)
+
+    assert.ok(Array.isArray(models), 'listModels returns array')
+    assert.ok(models.length > 0, 'listModels returns models')
+    assert.ok(capturedUrl.includes('/models'), 'listModels hits /models endpoint')
+
+    globalThis.fetch = originalFetch
+  })
+
   await test('githubCopilot selfcheck: readQuota hits correct endpoint', async () => {
     const store = {
-      read: async (key) => ({ access: 'ghu_test|https://copilot-api.ghe.company.com', enterpriseDomain: 'ghe.company.com' }),
+      read: async (key) => ({ access: 'ghu_test|https://copilot-api.ghe.company.com', refresh: 'ghu_test', enterpriseDomain: 'ghe.company.com' }),
       modify: async (key, fn) => await fn(null)
     }
     setOAuthCredentialStore(store)
     const adapter = createGitHubCopilotAdapter()
 
     capturedUrls = []
+    let capturedAuth = ''
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      capturedUrls.push(url)
+      capturedAuth = init?.headers?.Authorization || ''
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ login: 'octocat', copilot_plan: 'enterprise', quota_snapshots: {} })
+      }
+    }
     const result = await adapter.readQuota(
-      { getCredential: async () => ({ access: 'ghu_test|https://copilot-api.ghe.company.com' }), forceRefresh: async () => ({ access: 'ghu_test|https://copilot-api.ghe.company.com' }) },
-      { access: 'ghu_test|https://copilot-api.ghe.company.com', enterpriseDomain: 'ghe.company.com' }
+      { getCredential: async () => ({ access: 'ghu_test|https://copilot-api.ghe.company.com', refresh: 'ghu_test' }), forceRefresh: async () => ({ access: 'ghu_test|https://copilot-api.ghe.company.com', refresh: 'ghu_test' }) },
+      { access: 'ghu_test|https://copilot-api.ghe.company.com', refresh: 'ghu_test', enterpriseDomain: 'ghe.company.com' }
     )
+    assert.strictEqual(capturedAuth, 'Bearer ghu_test', 'readQuota should authenticate with GitHub OAuth token')
 
     assert.ok(result, 'readQuota should return result')
     assert.ok(capturedUrls.some(u => u.includes('https://api.ghe.company.com/copilot_internal/user')), 'readQuota should hit /copilot_internal/user')
+  })
+
+  // Test: forwardRequest sends Copilot token + headers
+  await test('githubCopilot selfcheck: forwardRequest sends Copilot token + headers', async () => {
+    const store = {
+      read: async (key) => ({ access: 'tid=test123;exp=1700000000;proxy-ep=proxy.individual.githubcopilot.com', refresh: 'ghu_test', enterpriseDomain: undefined, extra: { proxyEp: 'https://api.individual.githubcopilot.com' } }),
+      modify: async (key, fn) => await fn(null)
+    }
+    setOAuthCredentialStore(store)
+    const adapter = createGitHubCopilotAdapter()
+
+    let capturedHeaders = null
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      capturedHeaders = init?.headers
+      if (url.includes('/v1/chat/completions')) {
+        return {
+          ok: true,
+          json: async () => ({ choices: [{ message: { content: 'ok' } }] })
+        }
+      }
+      return { ok: false }
+    }
+
+    const ctx = { getCredential: async () => ({ access: 'tid=test123', refresh: 'ghu_test', extra: { proxyEp: 'https://api.individual.githubcopilot.com' } }), onResponse: async () => {} }
+    const req = { method: 'POST', path: '/v1/chat/completions', search: '', headers: {}, body: new Uint8Array() }
+    const cred = { access: 'tid=test123', refresh: 'ghu_test', extra: { proxyEp: 'https://api.individual.githubcopilot.com' } }
+    await adapter.forwardRequest(ctx, req)
+
+    assert.ok(capturedHeaders, 'forwardRequest sends headers')
+    assert.ok(capturedHeaders.Authorization.startsWith('Bearer tid='), 'forwardRequest uses Copilot short-lived token in Authorization')
+    assert.strictEqual(capturedHeaders['User-Agent'], 'GitHubCopilotChat/0.35.0', 'forwardRequest sends User-Agent header')
+    assert.strictEqual(capturedHeaders['Editor-Version'], 'vscode/1.107.0', 'forwardRequest sends Editor-Version header')
+    assert.strictEqual(capturedHeaders['Copilot-Integration-Id'], 'vscode-chat', 'forwardRequest sends Copilot-Integration-Id header')
+
+    globalThis.fetch = originalFetch
   })
 } finally {
   globalThis.fetch = originalFetch

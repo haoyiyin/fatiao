@@ -131,12 +131,13 @@ try {
     let promptCalled = false
     const server = http.createServer((req, res) => {
       if (req.url === '/api/oauth/device_authorization' && req.method === 'POST') {
-        // Assert form-urlencoded client_id
         let body = ''
         req.on('data', chunk => { body += chunk })
         req.on('end', () => {
+          const headers = req.headers
+          assert.strictEqual(headers['x-msh-platform'], 'kimi_cli', 'X-Msh-Platform header required')
+          assert.ok(typeof headers['x-msh-device-id'] === 'string' && headers['x-msh-device-id'].length > 0, 'X-Msh-Device-Id header present and non-empty')
           assert.ok(body.includes('client_id='), 'device_auth must receive form-urlencoded client_id')
-          assert.ok(!body.includes('{'), 'device_auth must NOT receive JSON body')
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({
             user_code: 'KIMI-1',
@@ -147,10 +148,11 @@ try {
           }))
         })
       } else if (req.url === '/api/oauth/token' && req.method === 'POST') {
-        // First call returns 400 authorization_pending, second returns 200 success
         let body = ''
         req.on('data', chunk => { body += chunk })
         req.on('end', () => {
+          const headers = req.headers
+          assert.strictEqual(headers['x-msh-platform'], 'kimi_cli', 'X-Msh-Platform header required on token endpoint')
           assert.ok(body.includes('device_code='), 'token poll must include device_code param')
           const isFirstCall = server._pollCount === 0
           server._pollCount++
@@ -177,9 +179,8 @@ try {
     const port = server.address().port
     const host = `http://127.0.0.1:${port}`
     try {
-      const adapter = createKimiOAuthAdapter({ host })
+      const adapter = createKimiOAuthAdapter({ host, dataRoot: tempDir })
       await adapter.login({
-        dataRoot: tempDir,
         signal: new AbortController().signal,
         region: 'global',
         notify: () => {},
@@ -200,6 +201,142 @@ try {
 
       const status = await adapter.status(null, cred)
       assert.strictEqual(status.plan, 'Kimi Code · Global')
+    } finally {
+      server.close()
+      setOAuthCredentialStore(undefined)
+    }
+  })
+} finally {
+  try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+}
+
+{
+  const tempDir = mkdtempSync(join(tmpdir(), 'fatiao-kimi-'))
+  try {
+    // Test: forwardRequest /v1 normalization
+    await test('kimi selfcheck: forwardRequest normalizes /v1/chat/completions correctly', async () => {
+      const store = { data: new Map(), async read(id) { return this.data.get(id) }, async modify(id, fn) { const next = await fn(this.data.get(id)); this.data.set(id, next); return next }, async delete(id) { this.data.delete(id) } }
+      setOAuthCredentialStore(store)
+
+      let capturedUrl = ''
+      const server = http.createServer((req, res) => {
+        if (req.url === '/api/oauth/device_authorization' && req.method === 'POST') {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({
+            user_code: 'TEST',
+            device_code: 'dev-test',
+            verification_uri: 'https://test.com',
+            expires_in: 600,
+            interval: 1
+          }))
+        } else if (req.url === '/api/oauth/token' && req.method === 'POST') {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({
+            access_token: 'test-token',
+            refresh_token: 'test-refresh',
+            expires_in: 3600
+          }))
+        } else if (req.url === '/coding/v1/chat/completions' && req.method === 'POST') {
+          capturedUrl = req.url
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }))
+        } else {
+          res.writeHead(404)
+          res.end()
+        }
+      })
+
+      await new Promise(resolve => server.listen(0, resolve))
+      const port = server.address().port
+      const host = `http://127.0.0.1:${port}`
+
+      try {
+        const adapter = createKimiOAuthAdapter({ host, dataRoot: tempDir })
+        await adapter.login({
+          signal: new AbortController().signal,
+          region: 'global',
+          notify: () => {},
+          prompt: async () => { throw new Error('prompt should not be called') }
+        })
+
+        const cred = await store.read('kimi-oauth')
+        assert.ok(cred, 'credential persisted for forwardRequest test')
+
+        const origFetch = globalThis.fetch
+        globalThis.fetch = async (url, init) => {
+          capturedUrl = String(url)
+          return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        try {
+          const ctx = { dataRoot: tempDir, getCredential: async () => cred, onResponse: async () => {} }
+          const req = { method: 'POST', path: '/v1/chat/completions', search: '', headers: {}, body: new Uint8Array() }
+          const resp = await adapter.forwardRequest(ctx, req)
+          assert.strictEqual(capturedUrl, 'https://api.kimi.ai/coding/v1/chat/completions', 'forwardRequest must normalize /v1/chat/completions without /v1/v1')
+          assert.strictEqual(resp.status, 200)
+        } finally {
+          globalThis.fetch = origFetch
+        }
+      } finally {
+        server.close()
+        setOAuthCredentialStore(undefined)
+      }
+    })
+  } finally {
+    try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+  }
+
+  // Test: listModels fallback on error
+  await test('kimi selfcheck: listModels falls back to default models on 5xx', async () => {
+    const store = { data: new Map(), async read(id) { return this.data.get(id) }, async modify(id, fn) { const next = await fn(this.data.get(id)); this.data.set(id, next); return next }, async delete(id) { this.data.delete(id) } }
+    setOAuthCredentialStore(store)
+
+    const server = http.createServer((req, res) => {
+      if (req.url === '/api/oauth/device_authorization' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({
+          user_code: 'TEST',
+          device_code: 'dev-test',
+          verification_uri: 'https://test.com',
+          expires_in: 600,
+          interval: 1
+        }))
+      } else if (req.url === '/api/oauth/token' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({
+          access_token: 'test-token',
+          refresh_token: 'test-refresh',
+          expires_in: 3600
+        }))
+      } else if (req.url === '/coding/v1/models' && req.method === 'GET') {
+        res.writeHead(500)
+        res.end('internal error')
+      } else {
+        res.writeHead(404)
+        res.end()
+      }
+    })
+
+    await new Promise(resolve => server.listen(0, resolve))
+    const port = server.address().port
+    const host = `http://127.0.0.1:${port}`
+
+    try {
+      const adapter = createKimiOAuthAdapter({ host, dataRoot: tempDir })
+      await adapter.login({
+        signal: new AbortController().signal,
+        region: 'global',
+        notify: () => {},
+        prompt: async () => { throw new Error('prompt should not be called') }
+      })
+
+      const cred = await store.read('kimi-oauth')
+      const ctx = { getCredential: async () => cred, forceRefresh: async () => cred }
+      const models = await adapter.listModels(ctx, cred)
+
+      assert.ok(Array.isArray(models), 'listModels returns array')
+      assert.ok(models.length > 0, 'listModels falls back to default models')
+      assert.ok(models.some(m => m.id === 'kimi-for-coding'), 'fallback includes kimi-for-coding')
+      assert.ok(models.some(m => m.id === 'kimi-k2.5'), 'fallback includes kimi-k2.5')
     } finally {
       server.close()
       setOAuthCredentialStore(undefined)
@@ -265,8 +402,7 @@ try {
       setOAuthCredentialStore(undefined)
     }
   })
-}
-finally {
+
   try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
 }
 

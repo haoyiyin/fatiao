@@ -17,23 +17,27 @@ import type {
 } from '../types.js'
 import { sanitizeOAuthError, OAuthCredentialExpiredError } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
+import os from 'node:os'
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 
 const DEFAULT_HOST = 'https://auth.kimi.com' as const
-const CLIENT_ID = '17e5f671-d194-4dfb-9706-5516cb48c098' as const
+const DEFAULT_CLIENT_ID = '17e5f671-d194-4dfb-9706-5516cb48c098' as const
 
 const AUTH_HOSTS = {
   'mainland-cn': 'https://auth.kimi.com',
   global: 'https://auth.kimi.ai',
 } as const
 
-const ENDPOINTS = {
-  deviceAuth: '/api/oauth/device_authorization',
-  token: '/api/oauth/token',
-} as const
-
 const BASE_URLS = {
   'mainland-cn': 'https://api.kimi.com/coding/v1',
   global: 'https://api.kimi.ai/coding/v1',
+} as const
+
+const ENDPOINTS = {
+  deviceAuth: '/api/oauth/device_authorization',
+  token: '/api/oauth/token',
 } as const
 
 type DeviceAuthResponse = {
@@ -53,9 +57,43 @@ export function createKimiOAuthAdapter(opts?: {
   host?: string
   clientId?: string
 }): OAuthSubscriptionAdapter {
-  const dataRoot = opts?.dataRoot ?? process.env.FATIAO_DATA_ROOT ?? '.'
+  const dataRoot = opts?.dataRoot ?? process.env.FATIAO_DATA_ROOT
   const host = opts?.host ?? DEFAULT_HOST
-  const clientId = opts?.clientId ?? CLIENT_ID
+  const clientId = opts?.clientId ?? DEFAULT_CLIENT_ID
+
+  function getDeviceId(dir?: string): string {
+    const actualDir = dir ?? ''
+    if (actualDir === '') {
+      return randomUUID()
+    }
+    const deviceIdPath = join(actualDir, '.oauth-kimi-device-id')
+    try {
+      mkdirSync(actualDir, { recursive: true })
+      let id = readFileSync(deviceIdPath, 'utf8').trim()
+      if (!id) throw new Error('empty')
+      return id
+    } catch {
+      const newId = randomUUID()
+      writeFileSync(deviceIdPath, newId + '\n', { mode: 0o600 })
+      return newId
+    }
+  }
+
+  function sanitizeAscii(str: string): string {
+    return str.replace(/[^\x20-\x7E]/g, '_')
+  }
+
+  function kimiCommonHeaders(dataRoot?: string): Record<string, string> {
+    return {
+      'X-Msh-Platform': 'kimi_cli',
+      'X-Msh-Version': '1.0.0',
+      'X-Msh-Device-Name': sanitizeAscii(os.hostname()),
+      'X-Msh-Device-Model': sanitizeAscii(`${os.platform()} ${os.arch()}`),
+      'X-Msh-Os-Version': sanitizeAscii(os.release()),
+      'X-Msh-Device-Id': getDeviceId(dataRoot),
+      'User-Agent': 'kimi-cli/1.0.0',
+    }
+  }
 
   return {
     id: 'kimi-oauth',
@@ -90,7 +128,7 @@ export function createKimiOAuthAdapter(opts?: {
 
       const authRespRaw = await fetchJsonSafe(`${authHost}${ENDPOINTS.deviceAuth}`, {
         method: 'POST',
-        headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+        headers: { ...kimiCommonHeaders(ctx.dataRoot), 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ client_id: clientId }).toString(),
         signal: ctx.signal,
       })
@@ -128,13 +166,18 @@ export function createKimiOAuthAdapter(opts?: {
         try {
           const pollResp = await fetch(`${authHost}${ENDPOINTS.token}`, {
             method: 'POST',
-            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+            headers: { ...kimiCommonHeaders(ctx.dataRoot), 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
             body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: clientId, device_code: deviceCode }).toString(),
             signal: ctx.signal,
           })
 
           const text = await pollResp.text().catch(() => '')
-          const json = JSON.parse(text.slice(0, 10_000)) as Record<string, unknown>
+          let json: Record<string, unknown>
+          try {
+            json = JSON.parse(text.slice(0, 10_000))
+          } catch {
+            throw new Error(`Invalid token response: ${sanitizeOAuthError(text.slice(0, 200))}`)
+          }
 
           if (pollResp.ok && json.access_token) {
             tokenResp = json
@@ -199,8 +242,8 @@ export function createKimiOAuthAdapter(opts?: {
       const authHost = opts?.host ?? AUTH_HOSTS[region]
       const resp = await fetch(`${authHost}${ENDPOINTS.token}`, {
         method: 'POST',
-        headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ grant_type: 'refresh_token', client_id: CLIENT_ID, refresh_token: cred.refresh }).toString(),
+        headers: { ...kimiCommonHeaders(ctx.dataRoot), 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'refresh_token', client_id: clientId, refresh_token: cred.refresh }).toString(),
       })
 
       if (resp.status === 401 || resp.status === 400) {
@@ -238,10 +281,10 @@ export function createKimiOAuthAdapter(opts?: {
 
       try {
         const resp = await fetch(`${baseUrl}/models`, {
-          headers: { Authorization: `Bearer ${cred.access}` },
+          headers: { ...kimiCommonHeaders(ctx.dataRoot), Authorization: `Bearer ${cred.access}` },
         })
 
-        if (!resp.ok) return []
+        if (!resp.ok) throw new Error(`listModels failed: ${resp.status}`)
 
         const data = await resp.json().catch(() => ({}))
         const models = Array.isArray(data.data) ? data.data : []
@@ -266,7 +309,11 @@ export function createKimiOAuthAdapter(opts?: {
       const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
       const baseUrl = BASE_URLS[region]
 
-      const url = `${baseUrl}${req.path}${req.search}`
+      let path = req.path
+      if (path === '/v1' || path.startsWith('/v1/')) {
+        path = path.slice(3)
+      }
+      const url = `${baseUrl}${path}${req.search}`
 
       const headers: Record<string, string> = {}
       for (const [k, v] of Object.entries(req.headers)) {
@@ -278,7 +325,7 @@ export function createKimiOAuthAdapter(opts?: {
 
       const resp = await fetch(url, {
         method: req.method,
-        headers,
+        headers: { ...kimiCommonHeaders(ctx.dataRoot), ...headers },
         body: req.body && req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined,
       })
 
@@ -292,7 +339,7 @@ export function createKimiOAuthAdapter(opts?: {
 
       try {
         const resp = await fetch(`${baseUrl}/usages`, {
-          headers: { Authorization: `Bearer ${cred.access}` },
+          headers: { ...kimiCommonHeaders(ctx.dataRoot), Authorization: `Bearer ${cred.access}` },
         })
 
         if (resp.status === 401 || resp.status === 400) {

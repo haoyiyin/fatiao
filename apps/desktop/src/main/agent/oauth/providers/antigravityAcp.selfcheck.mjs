@@ -237,5 +237,78 @@ await test('antigravityAcp login/persistence/status with default store', async (
   }
 })
 
+
+
+// === Test ensureAgyBinaryInternal checks PATH ===
+await test('antigravityAcp selfcheck: ensureAgyBinaryInternal checks PATH entries', async () => {
+  // Save original PATH
+  const originalPath = process.env.PATH
+
+  try {
+    // Set up a custom PATH with our test binary
+    const customDir = path.join(TEST_TMPDIR, 'custom-bin')
+    fs.mkdirSync(customDir, { recursive: true })
+    const customAgypath = path.join(customDir, process.platform === 'win32' ? 'agy.exe' : 'agy')
+    fs.copyFileSync(agyPath, customAgypath)
+    if (process.platform !== 'win32') {
+      fs.chmodSync(customAgypath, 0o755)
+    }
+
+    process.env.PATH = `${customDir}${path.delimiter}${originalPath || ''}`
+
+    const fakeSpawnForVersion = (cmd, args) => {
+      const proc = new EventEmitter()
+      proc.stdout = new EventEmitter()
+      proc.stderr = new EventEmitter()
+      proc.kill = () => {}
+
+      setTimeout(() => {
+        if (args?.[0] === '--version') {
+          proc.stdout.emit('data', Buffer.from('agy 1.5.20\n'))
+          proc.stdout.emit('end')
+          proc.emit('close', 0)
+        } else {
+          proc.stderr.emit('data', Buffer.from('usage unavailable\n'))
+          proc.stderr.emit('end')
+          proc.emit('close', 1)
+        }
+      }, 10)
+
+      return proc
+    }
+
+    const adapter = createAntigravityAcpAdapter({
+      agyPath: undefined, // Don't use hardcoded path, rely on PATH scanning
+      spawn: fakeSpawnForVersion,
+      killTree: async () => {}
+    })
+
+    // Trigger ensureAgyBinaryInternal via login or other method
+    const cred = {
+      type: 'oauth',
+      access: 'test-token',
+      refresh: '',
+      expires: Date.now() + 3600_000,
+      plan: 'Antigravity ACP'
+    }
+
+    const ctx = {
+      getCredential: async () => cred,
+      onResponse: async () => {}
+    }
+
+    // Call readQuota which triggers ensureAgyBinaryInternal
+    try {
+      await adapter.readQuota(ctx, cred)
+    } catch (e) {
+      // Expected to fail because we don't have full agy setup, but ensureAgyBinaryInternal should have succeeded
+      assert.ok(e.message.includes('agy') || e.message.includes('usage'), 'should have found agy binary and proceeded to usage command')
+    }
+  } finally {
+    // Restore original PATH
+    process.env.PATH = originalPath
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

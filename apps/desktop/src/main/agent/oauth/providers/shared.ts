@@ -1,16 +1,28 @@
 export function sanitizeOAuthError(message: string): string {
     const sensitivePatterns = [
-        /access_token=[^&\s]*/gi,
-        /refresh_token=[^&\s]*/gi,
+        /"access_token":"[^"]*"/gi,
+        /"refresh_token":"[^"]*"/gi,
+        /"id_token":"[^"]*"/gi,
+        /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
+        /client_secret=[^&\s]*/gi,
+        /id_token_hint=[^&\s]*/gi,
         /Bearer\s+[a-zA-Z0-9._-]+/gi,
         /token=[a-zA-Z0-9._-]+/gi,
         /authorization:\s*[^\n\r]*/gi,
         /x-api-key:[^\n\r]*/gi,
-        /cookie:\s*[^\n\r]*/gi
+        /cookie:\s*[^\n\r]*/gi,
+        /access_token=[^&\s]*/gi,
+        /refresh_token=[^&\s]*/gi,
+        /"(?:access_token|refresh_token|id_token)"\s*:\s*"[^"]*"/gi
     ];
     let sanitized = message;
     for (const pattern of sensitivePatterns) {
         sanitized = sanitized.replace(pattern, '[REDACTED]');
     }
-    return sanitized;
+        sanitized = sanitized.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+    // Truncate to max 300 chars
+    if (sanitized.length > 300) {
+        sanitized = sanitized.slice(0, 300) + '...';
+    }
+    return sanitized.trim();
 }

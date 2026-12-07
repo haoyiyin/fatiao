@@ -434,6 +434,269 @@ await test('nousPortal selfcheck: source guard asserting zero reference to .herm
   assert.ok(!code.includes('.hermes') && !code.includes('auth.json'))
 })
 
+// === Test listModels works ===
+await test('nousPortal selfcheck: listModels fetches models from inferenceBaseUrl', async () => {
+  // Mock server serves models at /v1/models
+  let receivedPath = ''
+  const mockServer = await startMockServer(9990, (req, res) => {
+    receivedPath = req.url
+    if (req.url === '/v1/models' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        data: [
+          { id: 'model-1' },
+          { id: 'model-2' }
+        ]
+      }))
+    } else {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+
+  try {
+    // Create credential with inferenceBaseUrl pointing to our mock server
+    const cred = {
+      type: 'oauth',
+      access: 'test-token',
+      refresh: '',
+      expires: Date.now() + 3600_000,
+      plan: 'Nous Portal',
+      extra: { inferenceBaseUrl: 'http://localhost:9990/v1' }
+    }
+
+    const adapter = createNousPortalAdapter()
+    const ctx = { getCredential: async () => cred }
+    const models = await adapter.listModels(ctx, cred)
+
+    assert.ok(Array.isArray(models), 'listModels should return array')
+    const ids = models.map((m) => m.id)
+    assert.ok(ids.includes('model-1'), `should include model-1, got: ${ids.join(', ')}`)
+    assert.ok(ids.includes('model-2'), `should include model-2, got: ${ids.join(', ')}`)
+    assert.strictEqual(receivedPath, '/v1/models', 'should call /v1/models endpoint')
+  } finally {
+    mockServer.close()
+  }
+})
+
+// === Test relative gateway path forwarding ===
+await test('nousPortal selfcheck: relative gateway path /chat/completions forwards correctly', async () => {
+  let receivedPath = ''
+  const mockServer = await startMockServer(9989, (req, res) => {
+    receivedPath = req.url
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ choices: [] }))
+  })
+
+  try {
+    const adapter = createNousPortalAdapter()
+
+    const cred = {
+      type: 'oauth',
+      access: 'test-token',
+      refresh: '',
+      expires: Date.now() + 3600_000,
+      plan: 'Nous Portal',
+      extra: { inferenceBaseUrl: 'http://localhost:9989/v1' }
+    }
+
+    const ctx = {
+      getCredential: async () => cred,
+      onResponse: async () => {}
+    }
+
+    await adapter.forwardRequest(ctx, {
+      method: 'POST',
+      path: '/chat/completions',
+      headers: {},
+      body: Buffer.from('{}')
+    })
+
+    assert.strictEqual(receivedPath, '/v1/chat/completions', `should forward to /v1/chat/completions, got ${receivedPath}`)
+  } finally {
+    mockServer.close()
+  }
+})
+
+await test('nousPortal selfcheck: relative gateway path /v1/chat/completions forwards correctly (no double /v1)', async () => {
+  let receivedPath = ''
+  const mockServer = await startMockServer(9988, (req, res) => {
+    receivedPath = req.url
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ choices: [] }))
+  })
+
+  try {
+    const adapter = createNousPortalAdapter()
+
+    const cred = {
+      type: 'oauth',
+      access: 'test-token',
+      refresh: '',
+      expires: Date.now() + 3600_000,
+      plan: 'Nous Portal',
+      extra: { inferenceBaseUrl: 'http://localhost:9988/v1' }
+    }
+
+    const ctx = {
+      getCredential: async () => cred,
+      onResponse: async () => {}
+    }
+
+    await adapter.forwardRequest(ctx, {
+      method: 'POST',
+      path: '/v1/chat/completions',
+      headers: {},
+      body: Buffer.from('{}')
+    })
+
+    // Should be /v1/chat/completions (not /v1/v1/...)
+    assert.strictEqual(receivedPath, '/v1/chat/completions', `should forward to /v1/chat/completions without double /v1, got ${receivedPath}`)
+  } finally {
+    mockServer.close()
+  }
+})
+
+// === Test inference_base_url from token response routes to welcome-api ===
+await test('nousPortal selfcheck: inference_base_url from token response routes to welcome-api.nousresearch.com/v1', async () => {
+  let deviceCodeHandled = false
+  let tokenHandled = false
+
+  const mockServer = await startMockServer(9987, (req, res) => {
+    if (req.url === '/api/oauth/device/code' && req.method === 'POST') {
+      deviceCodeHandled = true
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        device_code: 'test-device-code',
+        user_code: 'TEST-USER-CODE',
+        verification_uri: 'http://localhost:9987/verify',
+        verification_uri_complete: 'http://localhost:9987/verify',
+        expires_in: 900
+      }))
+    } else if (req.url === '/api/oauth/token' && req.method === 'POST') {
+      tokenHandled = true
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        access_token: 'test-token',
+        refresh_token: 'test-refresh',
+        expires_in: 3600,
+        inference_base_url: 'http://localhost:9987'
+      }))
+    } else if (req.url === '/v1/models' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ data: [{ id: 'test-model' }] }))
+    } else {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+
+  try {
+    const entries = new Map()
+    const store = {
+      read: async (key) => entries.get(key) || null,
+      modify: async (key, fn) => {
+        const existing = entries.get(key) || {}
+        const updated = await fn(existing)
+        entries.set(key, updated)
+        return updated
+      }
+    }
+    setOAuthCredentialStore(store)
+
+    const adapter = createNousPortalAdapter({ portalOrigin: 'http://localhost:9987' })
+    await adapter.login({
+      notify: () => {},
+      prompt: async () => { throw new Error('prompt should not be called') }
+    })
+
+    const cred = entries.get('nous-portal')
+    assert.ok(cred, 'credential should be persisted')
+    assert.ok(cred.extra?.inferenceBaseUrl, 'extra.inferenceBaseUrl should be set')
+    assert.strictEqual(cred.extra.inferenceBaseUrl, 'http://localhost:9987/v1', 'should use inference_base_url from token response')
+
+    // Now test listModels uses the stored inferenceBaseUrl
+    const ctx = { getCredential: async () => cred }
+    const models = await adapter.listModels(ctx, cred)
+
+    assert.ok(Array.isArray(models), 'listModels should return array')
+    const ids = models.map((m) => m.id)
+    assert.ok(ids.includes('test-model'), `should include test-model, got: ${ids.join(', ')}`)
+  } finally {
+    mockServer.close()
+    setOAuthCredentialStore(undefined)
+  }
+})
+
+// === Test disallowed origins are rejected ===
+await test('nousPortal selfcheck: disallowed origins are rejected', async () => {
+  let deviceCodeHandled = false
+
+  const mockServer = await startMockServer(9986, (req, res) => {
+    if (req.url === '/api/oauth/device/code' && req.method === 'POST') {
+      deviceCodeHandled = true
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        device_code: 'test-device-code',
+        user_code: 'TEST-USER-CODE',
+        verification_uri: 'http://localhost:9986/verify',
+        verification_uri_complete: 'http://localhost:9986/verify',
+        expires_in: 900
+      }))
+    } else if (req.url === '/api/oauth/token' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        access_token: 'test-token',
+        refresh_token: 'test-refresh',
+        expires_in: 3600,
+        inference_base_url: 'http://localhost:9986'
+      }))
+    } else {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+
+  try {
+    const entries = new Map()
+    const store = {
+      read: async (key) => entries.get(key) || null,
+      modify: async (key, fn) => {
+        const existing = entries.get(key) || {}
+        const updated = await fn(existing)
+        entries.set(key, updated)
+        return updated
+      }
+    }
+    setOAuthCredentialStore(store)
+
+    const adapter = createNousPortalAdapter({ portalOrigin: 'http://localhost:9986' })
+    await adapter.login({
+      notify: () => {},
+      prompt: async () => { throw new Error('prompt should not be called') }
+    })
+
+    const cred = entries.get('nous-portal')
+    const ctx = { getCredential: async () => cred }
+
+    try {
+      // Try to use disallowed origin (not in allowedOrigins)
+      await adapter.forwardRequest(ctx, {
+        method: 'GET',
+        path: 'https://evil-domain.com/v1/models',
+        headers: {},
+        body: Buffer.from('')
+      })
+      assert.fail('Should have thrown for disallowed origin')
+    } catch (e) {
+      assert.ok(e.message.includes('Disallowed origin'), `should reject disallowed origin, got: ${e.message}`)
+    }
+  } finally {
+    mockServer.close()
+    setOAuthCredentialStore(undefined)
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
 

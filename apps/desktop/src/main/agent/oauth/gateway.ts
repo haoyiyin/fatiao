@@ -90,7 +90,7 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
       }
 
       const isStatus = req.method === 'GET' && !restPath
-      const isHealth = req.method === 'GET' && restPath === '/_fatiao-ai/health'
+      const isHealth = req.method === 'GET' && restPath === '_fatiao-ai/health'
       if (isStatus || isHealth) {
         try {
           const cred = await credentialStore.read(providerId)
@@ -183,21 +183,27 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
         forwardHeaders[name] = Array.isArray(value) ? value.join(', ') : value
       }
 
+      const forwardPath = restPath ? '/' + restPath : '/'
       const forwardReq: OAuthForwardRequest = {
         method: req.method ?? 'GET',
-        path: url.pathname,
+        path: forwardPath,
         search: url.search,
         headers: forwardHeaders,
         body,
       }
 
       try {
-        let accessToken = (cred as OAuthStoredCredential).access
+        const activeCred = await getFreshCredential()
+        if (!activeCred || activeCred.type !== 'oauth') {
+          json(res, 401, { error: { message: 'E_OAUTH_SIGNED_OUT', type: 'invalid_request_error' } })
+          return
+        }
+        let accessToken = activeCred.access
         let upstream = await activeAdapter.forwardRequest(
           {
             dataRoot,
             signal: controller.signal,
-            getCredential: () => Promise.resolve(cred!),
+            getCredential: () => Promise.resolve(activeCred),
             forceRefresh: forceRefreshCredential,
             onResponse: async (res) => {
               if (opts.onPassiveQuota && adapter.onPassiveResponse) {
@@ -226,7 +232,7 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
                   }
                 },
               },
-              { ...forwardReq, headers: { ...forwardReq.headers, authorization: `Bearer ${accessToken}` } },
+              forwardReq,
             )
           } catch (err) {
             const code = (err as { code?: unknown } | null)?.code

@@ -172,8 +172,16 @@ async function testClaudeLoginPersistenceStatus() {
     const inMemStore = { store: {}, read: async (id) => inMemStore.store[id], modify: async (id, fn) => { inMemStore.store[id] = await fn(inMemStore.store[id]); return inMemStore.store[id] }, delete: async (id) => { delete inMemStore.store[id] } }
     setOAuthCredentialStore(inMemStore)
 
+    let capturedClientId = null
+    let capturedRedirectUri = null
     const fetchFn = async (url, opts) => {
       if (url.includes('/token')) {
+        assert.equal(opts?.headers?.['Content-Type'], 'application/json', 'Token exchange must use JSON')
+        const body = JSON.parse(opts.body)
+        assert.equal(body.client_id, '9d1c250a-e61b-44d9-88ed-5944d1962f5e', 'Must use real Anthropic client_id')
+        assert.ok(body.state, 'Token exchange must include state')
+        assert.ok(body.redirect_uri, 'Token exchange must include redirect_uri')
+        assert.ok(body.code_verifier, 'Token exchange must include code_verifier')
         return { ok: true, json: async () => ({ access_token: 'mock-access', refresh_token: 'mock-refresh', expires_in: 3600, account_label: 'test@claude.ai' }) }
       }
       return { ok: false }
@@ -189,6 +197,10 @@ async function testClaudeLoginPersistenceStatus() {
       notify: () => {},
       openExternal: async (u) => {
         const authorizeUrl = new URL(u)
+        capturedClientId = authorizeUrl.searchParams.get('client_id')
+        capturedRedirectUri = authorizeUrl.searchParams.get('redirect_uri')
+        assert.equal(capturedClientId, '9d1c250a-e61b-44d9-88ed-5944d1962f5e', 'Authorize URL must use real Anthropic client_id')
+        assert.ok(capturedRedirectUri?.startsWith('http://localhost:'), 'redirect_uri must use localhost')
         const redirectUri = authorizeUrl.searchParams.get('redirect_uri')
         const state = authorizeUrl.searchParams.get('state')
         await fetch(`${redirectUri}?code=mock-code&state=${state}`).catch(() => {})
@@ -272,6 +284,8 @@ async function testForwardRequestAndOnPassiveResponse() {
     )
     assert.equal(capturedHeaders['authorization'], 'Bearer secret-token', 'Must attach Bearer token')
     assert.equal(capturedHeaders['anthropic-version'], '2023-06-01', 'Must set version header')
+    assert.equal(capturedHeaders['x-api-key'], undefined, 'Must strip x-api-key header')
+    assert.ok(capturedHeaders['anthropic-beta']?.includes('oauth-2025-04-20'), 'Must include oauth-2025-04-20 beta flag')
     const snap = await adapter.onPassiveResponse?.({ dataRoot: '/tmp/test' }, mockRes)
     assert.ok(snap, 'Must return snapshot on passive response')
     assert.equal(snap?.source, 'passive', 'Source must be passive')
@@ -328,6 +342,49 @@ async function testLoopbackRedirectWithCodeAndState() {
   }
 }
 
+async function testCallbackServerEaddrinuse() {
+  try {
+    const localStore = { 'anthropic': { type: 'api_key', key: 'existing-key' }, 'claude-oauth': undefined, read: async (id) => localStore[id], modify: async (id, fn) => { localStore[id] = await fn(localStore[id]); return localStore[id] }, delete: async () => {} }
+    // Start a server on port 0 to get an available port
+    const blocker = await new Promise((resolve) => {
+      const srv = http.createServer(() => {})
+      srv.listen(0, '127.0.0.1', () => resolve(srv))
+    })
+    const blockedPort = blocker.address().port
+    const fetchFn = async (url, opts) => {
+      if (url.includes('/token')) {
+        return { ok: true, json: async () => ({ access_token: 'mock-access', refresh_token: '', expires_in: 3600, account_label: 'test@claude.ai' }) }
+      }
+      return { ok: false }
+    }
+    const adapter = createClaudeOAuthAdapter({ fetchFn, callbackPort: blockedPort, credentialStore: localStore })
+    let notifyEvents = []
+    await adapter.login({
+      dataRoot: '/tmp/test',
+      signal: AbortSignal.timeout(10_000),
+      method: 'pkce',
+      prompt: async () => '',
+      notify: (ev) => { notifyEvents.push(ev) },
+      openExternal: async (u) => {
+        const authorizeUrl = new URL(u)
+        const redirectUri = authorizeUrl.searchParams.get('redirect_uri')
+        const state = authorizeUrl.searchParams.get('state')
+        // Use the port that was bound (likely different due to EADDRINUSE fallback)
+        await fetch(`${redirectUri}?code=mock-code&state=${state}`).catch(() => {})
+        return true
+      },
+    })
+    try {
+      assert.ok(localStore['claude-oauth']?.access === 'mock-access', 'Must succeed with EADDRINUSE fallback')
+      pass()
+    } finally {
+      blocker.close()
+    }
+  } catch (err) {
+    fail(`Callback server EADDRINUSE handling: ${err.message}`)
+  }
+}
+
 try {
   await testParseRateLimitHeadersAllKinds()
   await testParseRateLimitHeadersNoFiveHourGuard()
@@ -341,6 +398,7 @@ try {
   await testMissingCliDegradesCleanly()
   await testLoopbackRedirectWithCodeAndState()
   await testClaudeLoginPersistenceStatus()
+  await testCallbackServerEaddrinuse()
   console.log(`${passCount} passed, ${failCount} failed`)
   process.exit(failCount > 0 ? 1 : 0)
 } catch (err) {

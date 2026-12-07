@@ -51,7 +51,7 @@ await test('grok selfcheck: login uses /oauth2/device/code endpoint with form-ur
         assert.ok(body.includes('scope='), 'device_code request must include scope')
         assert.ok(body.includes('referrer=pi'), 'device_code request must include referrer=pi')
         assert.ok(!body.includes('{'), 'device_code request must NOT receive JSON body')
-        
+
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({
           device_code: 'xai-device-123',
@@ -71,7 +71,7 @@ await test('grok selfcheck: login uses /oauth2/device/code endpoint with form-ur
         const params = new URLSearchParams(body)
         assert.ok(params.has('device_code'), 'token poll must include device_code')
         assert.strictEqual(params.get('grant_type'), 'urn:ietf:params:oauth:grant-type:device_code', 'token poll must include full grant_type')
-        
+
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({
           access_token: 'xai-access-token',
@@ -245,7 +245,7 @@ await test('grok selfcheck: refresh succeeds and preserves refresh token', async
   const store = {
     read: async (key) => entries.get(key) || null,
     modify: async (key, fn) => {
-      const existing = entries.get(key) || { 
+      const existing = entries.get(key) || {
         refresh: 'old-refresh-token',
         access: 'old-access-token',
         expires: Date.now() + 300_000,
@@ -266,7 +266,7 @@ await test('grok selfcheck: refresh succeeds and preserves refresh token', async
         const params = new URLSearchParams(body)
         assert.strictEqual(params.get('grant_type'), 'refresh_token', 'refresh must use refresh_token grant_type')
         assert.strictEqual(params.get('refresh_token'), 'old-refresh-token', 'refresh must include old refresh token')
-        
+
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({
           access_token: 'new-access-token',
@@ -341,6 +341,181 @@ await test('grok selfcheck: refresh invalid_grant throws OAuthCredentialExpiredE
   }
 })
 
+// === Test listModels works ===
+await test('grok selfcheck: listModels returns models', async () => {
+  const entries = new Map()
+  const store = {
+    read: async (key) => entries.get(key) || null,
+    modify: async (key, fn) => {
+      const existing = entries.get(key) || {}
+      const updated = await fn(existing)
+      entries.set(key, updated)
+      return updated
+    }
+  }
+  setOAuthCredentialStore(store)
+
+  let modelRequestUrl = ''
+  const mockServer = await startMockServer(9985, (req, res) => {
+    if (req.url === '/v1/models' && req.method === 'GET') {
+      modelRequestUrl = req.url
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        data: [
+          { id: 'grok-4.5' },
+          { id: 'grok-4.3' }
+        ]
+      }))
+    } else {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+
+  try {
+    const adapter = createGrokOAuthAdapter({ apiBaseUrl: 'http://localhost:9985/v1' })
+
+    const cred = {
+      type: 'oauth',
+      access: 'test-token',
+      refresh: '',
+      expires: Date.now() + 3600_000,
+      plan: 'xAI (Grok)',
+      authMode: 'device_code'
+    }
+
+    const ctx = { getCredential: async () => cred }
+    const models = await adapter.listModels(ctx, cred)
+
+    assert.ok(Array.isArray(models), 'listModels should return array')
+    const ids = models.map((m) => m.id)
+    assert.ok(ids.includes('grok-4.5'), `should include grok-4.5, got: ${ids.join(', ')}`)
+    assert.ok(ids.includes('grok-4.3'), `should include grok-4.3, got: ${ids.join(', ')}`)
+  } finally {
+    mockServer.close()
+    setOAuthCredentialStore(undefined)
+  }
+})
+
+// === Test unknown HTTP 400 poll error fails fast ===
+await test('grok selfcheck: unknown HTTP 400 poll error fails fast (does not loop)', async () => {
+  const entries = new Map()
+  const store = {
+    read: async (key) => entries.get(key) || null,
+    modify: async (key, fn) => {
+      const existing = entries.get(key) || {}
+      const updated = await fn(existing)
+      entries.set(key, updated)
+      return updated
+    }
+  }
+  setOAuthCredentialStore(store)
+
+  let callCount = 0
+  const mockServer = await startMockServer(9984, (req, res) => {
+    if (req.url === '/oauth2/device/code' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        device_code: 'xai-device-123',
+        user_code: 'XAI-456',
+        verification_uri: 'http://localhost:9984/verify',
+        verification_uri_complete: 'http://localhost:9984/verify',
+        expires_in: 900,
+        interval: 1
+      }))
+    } else if (req.url === '/oauth2/token' && req.method === 'POST') {
+      callCount++
+      // Return unknown error immediately - should fail fast, not loop 60 times
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'unknown_error', message: 'Something went wrong' }))
+    } else {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+
+  try {
+    const adapter = createGrokOAuthAdapter({ authOrigin: 'http://localhost:9984' })
+
+    try {
+      await adapter.login({
+        notify: () => {},
+        prompt: async () => { throw new Error('prompt should not be called') },
+        signal: new AbortController().signal,
+      })
+      assert.fail('Should have thrown')
+    } catch (e) {
+      assert.ok(e.message.includes('Unknown error') || e.message.includes('400'), 'should fail with unknown error')
+      assert.ok(callCount === 1, `should fail fast after 1 call, not loop; got ${callCount}`)
+    }
+  } finally {
+    mockServer.close()
+    setOAuthCredentialStore(undefined)
+  }
+})
+
+// === Test forwardRequest normalizes /v1/responses ===
+await test('grok selfcheck: forwardRequest normalizes /v1/responses -> https://api.x.ai/v1/responses', async () => {
+  const entries = new Map()
+  const store = {
+    read: async (key) => entries.get(key) || null,
+    modify: async (key, fn) => {
+      const existing = entries.get(key) || {}
+      const updated = await fn(existing)
+      entries.set(key, updated)
+      return updated
+    }
+  }
+  setOAuthCredentialStore(store)
+
+  let receivedPath = ''
+  const mockServer = await startMockServer(9983, (req, res) => {
+    receivedPath = req.url
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ output: [] }))
+  })
+
+  try {
+    const adapter = createGrokOAuthAdapter({ apiBaseUrl: 'https://api.x.ai/v1' })
+
+    const cred = {
+      type: 'oauth',
+      access: 'test-token',
+      refresh: '',
+      expires: Date.now() + 3600_000,
+      plan: 'xAI (Grok)',
+      authMode: 'device_code'
+    }
+
+    const ctx = {
+      getCredential: async () => cred,
+      onResponse: async () => {}
+    }
+
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async (url) => {
+      receivedPath = String(url)
+      return new Response(JSON.stringify({ output: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    try {
+      const res = await adapter.forwardRequest(ctx, {
+        method: 'POST',
+        path: '/v1/responses',
+        search: '',
+        headers: {},
+        body: Buffer.from('{}')
+      })
+      assert.strictEqual(res.status, 200)
+      assert.strictEqual(receivedPath, 'https://api.x.ai/v1/responses', 'should normalize /v1/responses to https://api.x.ai/v1/responses')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  } finally {
+    mockServer.close()
+    setOAuthCredentialStore(undefined)
+  }
+})
+
 // === Test readQuota returns unavailable without proxyUrl ===
 await test('grok selfcheck: readQuota returns unavailable when no proxyUrl', async () => {
   const adapter = createGrokOAuthAdapter()
@@ -349,7 +524,7 @@ await test('grok selfcheck: readQuota returns unavailable when no proxyUrl', asy
     forceRefresh: async () => ({ access: 'test-token', refresh: '', expires: Date.now() + 300_000 })
   }
   const cred = { access: 'test-token', refresh: '', expires: Date.now() + 300_000 }
-  
+
   const result = await adapter.readQuota(ctx, cred)
   assert.strictEqual(result.status, 'unavailable')
   assert.strictEqual(result.source, 'unavailable')
@@ -364,7 +539,7 @@ await test('grok selfcheck: status returns xAI (Grok) plan', async () => {
     forceRefresh: async () => ({ access: 'test-token', refresh: '', expires: Date.now() + 300_000 })
   }
   const cred = { access: 'test-token', refresh: '', expires: Date.now() + 300_000 }
-  
+
   const status = await adapter.status(ctx, cred)
   assert.strictEqual(status.signedIn, true)
   assert.strictEqual(status.status, 'connected')
@@ -375,13 +550,13 @@ await test('grok selfcheck: status returns xAI (Grok) plan', async () => {
 await test('grok selfcheck: needsRefresh uses cred.expires', async () => {
   const adapter = createGrokOAuthAdapter()
   const now = Date.now()
-  
+
   const freshCred = { access: 'test-token', refresh: '', expires: now + 600_000 }
   assert.strictEqual(adapter.needsRefresh(freshCred, now), false)
-  
+
   const expiredCred = { access: 'test-token', refresh: '', expires: now - 100_000 }
   assert.strictEqual(adapter.needsRefresh(expiredCred, now), true)
-  
+
   const soonExpiredCred = { access: 'test-token', refresh: '', expires: now + 200_000 }
   assert.strictEqual(adapter.needsRefresh(soonExpiredCred, now), true)
 })

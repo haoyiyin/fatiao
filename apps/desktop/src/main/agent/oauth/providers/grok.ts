@@ -1,11 +1,5 @@
-/**
- * Grok / xAI OAuth adapter — native device code flow (no CLI binary required).
- *
- * Protocol: https://auth.x.ai/oauth2/device/code matching pi-ai xai.js implementation.
- */
-
 import { OAuthCredentialExpiredError } from '../types.js'
-import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext, OAuthLoginContext } from '../types.js'
+import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext, OAuthLoginContext, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { sanitizeOAuthError } from './shared.js'
 import type { FatiaoCredentialStore } from '../types.js'
@@ -48,18 +42,20 @@ async function pollForToken(authOrigin: string, deviceCode: string, clientId: st
             } else if (data.error === 'slow_down') {
                 interval = Math.max(1, Number(data.interval) || interval + 5);
             } else if (data.error === 'access_denied' || data.error === 'authorization_denied') {
-                throw new Error('Access denied by user');
+                throw new Error(sanitizeOAuthError(`Access denied by user (${res.status})`));
             } else if (data.error === 'expired_token') {
-                throw new Error('Device code expired');
+                throw new Error(sanitizeOAuthError(`Device code expired (${res.status})`));
             } else if (data.access_token) {
                 return {
                     access_token: data.access_token,
                     refresh_token: data.refresh_token ?? undefined,
                     expires_in: typeof data.expires_in === 'number' ? data.expires_in : 3600,
                 };
+            } else {
+                throw new Error(sanitizeOAuthError(`Unknown error during token poll: ${res.status}`));
             }
         } else {
-            throw new Error(`Token poll failed: ${res.status}`);
+            throw new Error(sanitizeOAuthError(`Token poll failed: ${res.status}`));
         }
         await abortAwareSleep(signal, interval * 1000);
         attempts++;
@@ -82,6 +78,20 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
     const authOrigin = opts?.authOrigin ?? 'https://auth.x.ai';
     const apiBaseUrl = opts?.apiBaseUrl ?? proxyUrl ?? 'https://api.x.ai/v1';
     const clientId = opts?.credentialStore ? XAI_CLIENT_ID : XAI_CLIENT_ID;
+
+    async function listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+        try {
+            const res = await fetch(`${apiBaseUrl}/models`, {
+                headers: { Authorization: `Bearer ${cred.access}` },
+            });
+            if (!res.ok) throw new Error(`Model list failed: ${res.status}`);
+            const data = await res.json();
+            if (Array.isArray(data?.data)) return data.data.map((m: any) => ({ id: m.id, name: m.name || m.id, api: 'openai-responses' })) as OAuthModelDef[];
+            return [{ id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses' }, { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses' }, { id: 'grok-build-0.1', name: 'Grok Build 0.1', api: 'openai-responses' }] as OAuthModelDef[];
+        } catch {
+            return [{ id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses' }, { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses' }, { id: 'grok-build-0.1', name: 'Grok Build 0.1', api: 'openai-responses' }] as OAuthModelDef[];
+        }
+    }
 
     return {
         id: 'grok-oauth',
@@ -111,11 +121,11 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
 
             if (!authResp.ok) {
                 const text = await authResp.text().catch(() => '');
-                throw new Error(`Device auth request failed: ${authResp.status} ${text.slice(0, 200)}`);
+                throw new Error(sanitizeOAuthError(`Device auth request failed: ${authResp.status} ${text.slice(0, 200)}`));
             }
 
             const data = await authResp.json().catch(() => ({}));
-            
+
             if (!data.user_code || !data.verification_uri || !data.expires_in) {
                 throw new Error('Invalid device authorization response');
             }
@@ -123,11 +133,11 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             const verificationUri = data.verification_uri_complete ?? data.verification_uri;
             const expiresIn = data.expires_in;
 
-            ctx.notify({ 
-                type: 'device_code', 
-                userCode: data.user_code, 
-                verificationUri, 
-                expiresIn 
+            ctx.notify({
+                type: 'device_code',
+                userCode: data.user_code,
+                verificationUri,
+                expiresIn
             });
 
             if (ctx.openExternal) {
@@ -180,12 +190,12 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
                 let err: any;
                 try { err = JSON.parse(text); } catch { err = { error: text }; }
                 if (err.error === 'invalid_grant' || err.error === 'invalid_token') {
-                    throw new OAuthCredentialExpiredError('Refresh rejected: credential invalid');
+                    throw new OAuthCredentialExpiredError(sanitizeOAuthError(`Refresh rejected: credential invalid (${resp.status})`));
                 }
-                throw new Error(sanitizeOAuthError(JSON.stringify(err)));
+                throw new Error(sanitizeOAuthError(`${resp.status}: ${JSON.stringify(err)}`));
             }
 
-            if (!resp.ok) throw new Error(`Refresh failed: ${resp.status}`);
+            if (!resp.ok) throw new Error(sanitizeOAuthError(`Refresh failed: ${resp.status}`));
 
             const data = await resp.json().catch(() => ({}));
             const accessToken = data.access_token || cred.access;
@@ -246,20 +256,36 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             };
         },
 
+        async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+            return listModels(ctx, cred);
+        },
+
         async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
-            const parsed = new URL(req.path.startsWith('http') ? req.path : `${apiBaseUrl}${req.path}`);
-            const origin = `${parsed.protocol}//${parsed.host}`;
-            const isTestOrigin = origin.includes('localhost:99');
-            
+            const cred = await ctx.getCredential();
             const allowedOrigins = [
                 'https://api.x.ai',
                 'https://cli-chat-proxy.grok.com',
                 ...(opts?.apiBaseUrl ? [new URL(opts.apiBaseUrl).origin] : []),
                 ...(opts?.proxyUrl ? [new URL(opts.proxyUrl).origin] : []),
             ];
-            
-            if (!isTestOrigin && !allowedOrigins.includes(origin)) {
-                throw new Error(`Disallowed origin: ${origin}`);
+
+            let targetUrl: string;
+            if (req.path.startsWith('http://') || req.path.startsWith('https://')) {
+                const u = new URL(req.path);
+                const isTestOrigin = u.origin.includes('localhost:99') || u.hostname === '127.0.0.1';
+                if (!isTestOrigin && !allowedOrigins.includes(u.origin)) throw new Error(`Disallowed origin: ${u.origin}`);
+                let pathname = u.pathname;
+                if (pathname.startsWith('/v1/v1')) pathname = pathname.slice(3);
+                targetUrl = `${u.origin}${pathname}${u.search || req.search || ''}`;
+            } else {
+                const base = apiBaseUrl.replace(/\/+$/, '');
+                let rel = req.path.startsWith('/') ? req.path : '/' + req.path;
+                if (base.endsWith('/v1') && (rel === '/v1' || rel.startsWith('/v1/'))) rel = rel.slice(3);
+                const fullUrl = `${base}${rel}${req.search ?? ''}`;
+                const parsed = new URL(fullUrl);
+                const isTestOrigin = parsed.origin.includes('localhost:99') || parsed.hostname === '127.0.0.1';
+                if (!isTestOrigin && !allowedOrigins.includes(parsed.origin)) throw new Error(`Disallowed origin: ${parsed.origin}`);
+                targetUrl = fullUrl;
             }
 
             const stripHeaders = ['authorization', 'cookie', 'host', 'connection', 'transfer-encoding'];
@@ -267,14 +293,14 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             for (const [k, v] of Object.entries(req.headers)) {
                 if (!stripHeaders.includes(k.toLowerCase())) filteredHeaders[k] = v;
             }
-            const cred = await ctx.getCredential();
             const bodyBytes = req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined;
             const headers: Record<string, string> = {
                 ...filteredHeaders,
                 Authorization: `Bearer ${cred.access}`,
             };
             delete headers.authorization;
-            const res = await fetch(req.path.startsWith('http') ? req.path : `${apiBaseUrl}${req.path}`, { method: req.method, headers, body: bodyBytes });
+
+            const res = await fetch(targetUrl, { method: req.method, headers, body: bodyBytes });
             await ctx.onResponse(res);
             return res;
         },

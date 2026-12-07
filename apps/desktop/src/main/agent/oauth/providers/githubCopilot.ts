@@ -1,5 +1,5 @@
 import { OAuthCredentialExpiredError } from '../types.js'
-import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext } from '../types.js'
+import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { parseCopilotUsage } from './githubCopilotUsage.js'
 import { sanitizeOAuthError } from './shared.js'
@@ -33,14 +33,14 @@ function resolveCopilotHosts(domain?: string) {
   }
 }
 
-async function pollForToken(oauthHost: string, apiHost: string, deviceCode: string, nowMs: number, signal?: AbortSignal, initialInterval?: number): Promise<{ access: string; expires?: number }> {
+async function pollForToken(oauthHost: string, apiHost: string, deviceCode: string, nowMs: number, signal?: AbortSignal, initialInterval?: number): Promise<{ githubToken: string; access: string; tokenData: any; proxyEp: string; expires?: number }> {
     let attempts = 0;
     let interval = Math.max(1, Number(initialInterval) || 5);
     while (attempts < 60) {
         if (signal?.aborted) throw new Error('Login cancelled');
         const res = await fetch(`${oauthHost}/login/oauth/access_token`, {
             method: 'POST',
-            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'GitHubCopilotChat/0.35.0' },
             body: new URLSearchParams({ client_id: GITHUB_CLIENT_ID, grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: deviceCode }),
             signal,
         });
@@ -69,9 +69,9 @@ async function pollForToken(oauthHost: string, apiHost: string, deviceCode: stri
                     throw new Error(`Token exchange failed: ${tokenRes.status}`);
                 }
                 const tokenData = await tokenRes.json();
-                const proxyEp = tokenData['proxy-ep'];
-                const expires = typeof tokenData.expires_at === 'number' ? tokenData.expires_at * 1000 : undefined;
-                return { access: `${accessToken}|${proxyEp}`, expires };
+                const proxyEp = deriveProxyEp(tokenData);
+                const expires = typeof tokenData.expires_at === 'number' ? tokenData.expires_at * 1000 - 5 * 60_000 : Date.now() + 25 * 60_000;
+                return { githubToken: accessToken, access: tokenData.token, tokenData, proxyEp, expires };
             }
         } else if (res.status === 400) {
             if (data.error === 'authorization_pending') {
@@ -80,8 +80,9 @@ async function pollForToken(oauthHost: string, apiHost: string, deviceCode: stri
                 interval = Math.max(1, Number(data.interval) || interval + 5);
             } else if (data.error === 'expired_token' || data.error === 'access_denied') {
                 throw new Error('Device code expired or access denied');
+            } else {
+                throw new Error(sanitizeOAuthError(JSON.stringify(data)));
             }
-            throw new Error(sanitizeOAuthError(JSON.stringify(data)));
         } else {
             throw new Error(`Poll failed: ${res.status}`);
         }
@@ -90,6 +91,18 @@ async function pollForToken(oauthHost: string, apiHost: string, deviceCode: stri
         if (signal?.aborted) throw new Error('Login cancelled');
     }
     throw new Error('Device code expired');
+}
+
+function deriveProxyEp(tokenData: any): string {
+  if (tokenData?.endpoints?.api) return tokenData.endpoints.api
+  const fromToken = tokenData?.token?.match(/proxy-ep=([^;]+)/)?.[1]
+  if (fromToken) {
+    const match = fromToken.match(/^proxy\.(.+)$/)
+    if (match) return `https://api.${match[1]}`
+    return fromToken.replace(/^proxy\./, 'https://api.')
+  }
+  if (tokenData?.['proxy-ep']) return tokenData['proxy-ep'].replace(/^proxy\./, 'https://api.')
+  return 'https://api.individual.githubcopilot.com'
 }
 
 function abortAwareSleep(signal: AbortSignal | undefined, ms: number): Promise<void> {
@@ -134,20 +147,20 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
             const verificationUri = data.verification_uri_complete ?? data.verification_uri;
             ctx.notify({ type: 'device_code', userCode: data.user_code, verificationUri, expiresIn: data.expires_in });
             const tokenResult = await pollForToken(hosts.oauthHost, hosts.apiHost, data.device_code, Date.now(), ctx.signal, data.interval);
-            const [accessToken, proxyEp] = tokenResult.access.split('|');
-            const expires = tokenResult.expires;
-            const region = effectiveDomain ? 'ghe' : 'github.com';
-            const plan = effectiveDomain ? 'Copilot Enterprise (' + effectiveDomain + ')' : 'GitHub Copilot';
-            const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore();
-            if (!getStore()) throw new Error('OAuth credential store not available');
+            const region = effectiveDomain ? 'ghe' : 'github.com'
+            const plan = effectiveDomain ? 'Copilot Enterprise (' + effectiveDomain + ')' : 'GitHub Copilot'
+            const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore()
+            if (!getStore()) throw new Error('OAuth credential store not available')
             await getStore().modify('github-copilot', async () => ({
                 type: 'oauth',
+                refresh: tokenResult.githubToken,
                 access: tokenResult.access,
-                expires,
+                expires: tokenResult.expires,
                 enterpriseDomain: effectiveDomain,
                 region,
                 plan,
-            }));
+                extra: { proxyEp: tokenResult.proxyEp }
+            }))
         },
 
         needsRefresh(cred: OAuthStoredCredential, nowMs: number): boolean {
@@ -162,19 +175,36 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
             const credData = await cs.read('github-copilot');
             const effectiveDomainFromCred = (credData as OAuthStoredCredential | undefined)?.enterpriseDomain ?? cred.enterpriseDomain ?? opts?.enterpriseDomain;
             const hosts = resolveCopilotHosts(effectiveDomainFromCred);
-            const updated = await cs.modify('github-copilot', async (state: any) => {
-                const [access, proxyEp] = state.access.split('|');
-                const tokenRes = await fetch(`${hosts.apiHost}/copilot_internal/v2/token`, {
-                    headers: { Authorization: `token ${access}`, 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
-                });
-                if (!tokenRes.ok) {
-                    if (tokenRes.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot token refresh failed');
-                    throw new Error(`Refresh failed: ${tokenRes.status}`);
-                }
-                const tokenData = await tokenRes.json();
-                return { ...state, access: `${access}|${tokenData['proxy-ep']}` };
-            });
-            if (!updated) throw new OAuthCredentialExpiredError('Copilot token update failed');
+
+            let ghToken: string
+            if (cred.refresh) {
+                ghToken = cred.refresh
+            } else if (credData?.access && credData.access.includes('|')) {
+                const parts = credData.access.split('|')
+                ghToken = parts[0]
+            } else {
+                throw new OAuthCredentialExpiredError('No GitHub OAuth token available for refresh')
+            }
+
+            const tokenRes = await fetch(`${hosts.apiHost}/copilot_internal/v2/token`, {
+                headers: { Authorization: `Bearer ${ghToken}`, 'Accept': 'application/json', 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
+            })
+            if (!tokenRes.ok) {
+                if (tokenRes.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot token refresh failed')
+                throw new Error(`Refresh failed: ${tokenRes.status}`)
+            }
+            const tokenData = await tokenRes.json()
+            const proxyEp = deriveProxyEp(tokenData)
+            const expires = typeof tokenData.expires_at === 'number' ? tokenData.expires_at * 1000 - 5 * 60_000 : Date.now() + 25 * 60_000
+
+            const updated = await cs.modify('github-copilot', async (state: any) => ({
+                ...state,
+                access: tokenData.token,
+                refresh: ghToken,
+                expires,
+                extra: { ...state?.extra, proxyEp }
+            }))
+            if (!updated) throw new OAuthCredentialExpiredError('Copilot token update failed')
             return updated;
         },
 
@@ -185,13 +215,25 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
             const credData = await cs.read('github-copilot');
             const effectiveDomainFromCred = (credData as OAuthStoredCredential | undefined)?.enterpriseDomain ?? cred.enterpriseDomain ?? opts?.enterpriseDomain;
             const hosts = resolveCopilotHosts(effectiveDomainFromCred);
-            const [access] = credData?.access.split('|') ?? ['', ''];
+
+            let ghToken: string
+            if (cred.refresh) {
+                ghToken = cred.refresh
+            } else if (credData?.access && credData.access.includes('|')) {
+                ghToken = credData.access.split('|')[0]
+            } else {
+                throw new OAuthCredentialExpiredError('No GitHub OAuth token available for quota check')
+            }
+
             const res = await fetch(`${hosts.apiHost}/copilot_internal/user`, {
-                headers: { Authorization: `token ${access}` }
-            });
-            if (!res.ok) throw new Error(`Quota fetch failed: ${res.status}`);
-            const data = await res.json();
-            return parseCopilotUsage(data);
+                headers: { Authorization: `Bearer ${ghToken}`, 'Accept': 'application/json', 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
+            })
+            if (!res.ok) throw new Error(`Quota fetch failed: ${res.status}`)
+            const data = await res.json()
+            const result = parseCopilotUsage(data)
+            if (data.login) result.accountLabel = data.login
+            if (data.copilot_plan) result.plan = data.copilot_plan
+            return result
         },
 
         async onPassiveResponse(ctx: OAuthAdapterContext, res: Response): Promise<QuotaSnapshot | null> {
@@ -202,25 +244,45 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
 
         async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
             const cred = await ctx.getCredential();
-            const [access, proxyEp] = cred.access.split('|');
             const effectiveDomain = cred.enterpriseDomain ?? opts?.enterpriseDomain;
             const hosts = resolveCopilotHosts(effectiveDomain);
-            const parsed = new URL(req.path.startsWith('http') ? req.path : `${proxyEp}${req.path}`);
-            const origin = `${parsed.protocol}//${parsed.host}`;
-            const isTestOrigin = origin.includes('localhost:99');
-            const allowedOrigins = effectiveDomain
-                ? [`https://api.${effectiveDomain}`, `https://copilot-api.${effectiveDomain}`, `https://${effectiveDomain}`]
-                : ['https://api.github.com', 'https://api.githubcopilot.com', 'https://api.individual.githubcopilot.com'];
-            if (!isTestOrigin && !allowedOrigins.includes(origin)) throw new Error(`Disallowed origin: ${origin}`);
+            const proxyEp = (typeof cred.extra?.proxyEp === 'string' && cred.extra.proxyEp) || deriveProxyEp({ token: cred.access }) || 'https://api.individual.githubcopilot.com';
+
+            let path = req.path
+            if (path.startsWith('http')) {
+                const parsed = new URL(path)
+                const origin = `${parsed.protocol}//${parsed.host}`
+                const isTestOrigin = origin.includes('localhost:99') || origin.includes('127.0.0.1')
+                const allowedOrigins: (string | RegExp)[] = effectiveDomain
+                    ? [`https://api.${effectiveDomain}`, `https://copilot-api.${effectiveDomain}`, `https://${effectiveDomain}`]
+                    : ['https://api.github.com', 'https://api.githubcopilot.com', 'https://api.individual.githubcopilot.com', /^https:\/\/api(?:\.[a-z0-9-]+)?\.githubcopilot\.com$/]
+                if (!isTestOrigin && !allowedOrigins.some(o => o instanceof RegExp ? o.test(origin) : o === origin)) throw new Error(`Disallowed origin: ${origin}`)
+            } else {
+                let normalizedPath = path
+                if (normalizedPath.startsWith('/v1')) {
+                    if (proxyEp.endsWith('/v1')) {
+                        normalizedPath = normalizedPath.slice(3)
+                    }
+                }
+                path = `${proxyEp}${normalizedPath}${req.search ?? ''}`
+            }
+
+            const access = cred.access
             const stripHeaders = ['authorization', 'cookie', 'host', 'connection', 'transfer-encoding'];
             const filteredHeaders: Record<string, string> = {};
             for (const [k, v] of Object.entries(req.headers)) {
                 if (!stripHeaders.includes(k.toLowerCase())) filteredHeaders[k] = v;
             }
             const bodyBytes = req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined;
-            const headers: Record<string, string> = { ...filteredHeaders, Authorization: `token ${access}` };
-            delete headers.authorization;
-            const res = await fetch(req.path.startsWith('http') ? req.path : `${proxyEp}${req.path}`, { method: req.method, headers, body: bodyBytes });
+            const headers: Record<string, string> = {
+                ...filteredHeaders,
+                Authorization: `Bearer ${access}`,
+                'User-Agent': 'GitHubCopilotChat/0.35.0',
+                'Editor-Version': 'vscode/1.107.0',
+                'Editor-Plugin-Version': 'copilot-chat/0.35.0',
+                'Copilot-Integration-Id': 'vscode-chat'
+            };
+            const res = await fetch(path, { method: req.method, headers, body: bodyBytes });
             await ctx.onResponse(res);
             return res;
         },
@@ -232,6 +294,42 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 status: 'connected',
                 accountLabel: cred.accountLabel,
                 plan: cred.plan ?? (effectiveDomain ? 'Copilot Enterprise (' + effectiveDomain + ')' : 'GitHub Copilot'),
+            }
+        },
+
+        async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+            const effectiveDomain = cred.enterpriseDomain ?? opts?.enterpriseDomain
+            const hosts = resolveCopilotHosts(effectiveDomain)
+            const proxyEp = (typeof cred.extra?.proxyEp === 'string' && cred.extra.proxyEp) || deriveProxyEp({ token: cred.access }) || 'https://api.individual.githubcopilot.com'
+
+            try {
+                const res = await fetch(`${proxyEp}/models`, {
+                    headers: {
+                        Authorization: `Bearer ${cred.access}`,
+                        'User-Agent': 'GitHubCopilotChat/0.35.0',
+                        'Editor-Version': 'vscode/1.107.0',
+                        'Editor-Plugin-Version': 'copilot-chat/0.35.0',
+                        'Copilot-Integration-Id': 'vscode-chat',
+                        'X-GitHub-Api-Version': '2026-06-01'
+                    }
+                })
+                if (!res.ok) throw new Error(`listModels failed: ${res.status}`)
+                const data = await res.json()
+                const models = Array.isArray(data.data) ? data.data : []
+                return models.map((m: any) => ({
+                    id: m.id || m.model || 'unknown',
+                    name: m.name || m.display_name || m.id || 'Unknown Model',
+                    api: 'openai-completions',
+                    contextWindow: m.context_window || m.max_input_tokens || 200000,
+                    maxTokens: m.max_output_tokens || 8192
+                }))
+            } catch {
+                return [
+                    { id: 'gpt-4o', name: 'GPT-4o', api: 'openai-completions', contextWindow: 128000 },
+                    { id: 'gpt-5.2', name: 'GPT-5.2', api: 'openai-completions', contextWindow: 200000 },
+                    { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', contextWindow: 200000 },
+                    { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', contextWindow: 200000 }
+                ]
             }
         }
     };

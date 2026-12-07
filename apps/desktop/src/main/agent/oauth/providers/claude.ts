@@ -16,9 +16,13 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { getOAuthCredentialStore } from '../storeRef'
 
+const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e'
 const AUTH_BASE_URL = 'https://claude.ai/oauth/authorize'
+const TOKEN_URL = 'https://console.anthropic.com/v1/oauth/token'
 const API_BASE_URL = 'https://api.anthropic.com'
 const CALLBACK_PORT = 53692
+const REDIRECT_HOST = 'localhost'
+const SCOPES = 'org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload'
 const CLI_CONFIG_DIR = 'claude-cli-config'
 const CLI_TIMEOUT_MS = 45_000
 
@@ -28,12 +32,14 @@ export function createClaudeOAuthAdapter(opts?: {
   execCli?: (cmd: string, args: string[], opts?: any) => Promise<{ stdout: string; stderr: string; exitCode: number }>
   callbackPort?: number
   credentialStore?: FatiaoCredentialStore
+  tokenUrl?: string
 }): import('../types').OAuthSubscriptionAdapter {
   const fetchFn = opts?.fetchFn ?? globalThis.fetch
   const apiBaseUrl = opts?.apiBaseUrl ?? API_BASE_URL
   const execCli = opts?.execCli
   const callbackPort = opts?.callbackPort ?? CALLBACK_PORT
   const credentialStore = opts?.credentialStore
+  const tokenUrl = opts?.tokenUrl ?? TOKEN_URL
 
   async function generatePkce(): Promise<{ verifier: string; challenge: string }> {
     const randomBytes = new Uint8Array(32)
@@ -58,7 +64,7 @@ export function createClaudeOAuthAdapter(opts?: {
     return new Promise((resolve, reject) => {
       const srv = http.createServer(async (req, res) => {
         try {
-          const url = new URL(req.url!, `http://127.0.0.1:${callbackPort}`)
+          const url = new URL(req.url!, `http://${REDIRECT_HOST}:${callbackPort}`)
           if (url.pathname !== '/callback') {
             res.writeHead(404)
             res.end('Not found')
@@ -92,28 +98,22 @@ export function createClaudeOAuthAdapter(opts?: {
           req.destroy()
         }
       })
-      srv.on('error', (err) => { reject(err); callbackReject?.(err) })
-      srv.listen(callbackPort, '127.0.0.1', async () => {
-        let boundPort = (srv.address() as import('net').AddressInfo).port
-        if (boundPort === 0) {
-          srv.close()
-          try {
-            await new Promise<void>((res, rej) => {
-              srv.listen(0, '127.0.0.1', () => {
-                boundPort = (srv.address() as import('net').AddressInfo).port
-                res()
-              })
-              srv.on('error', rej)
-            })
-          } catch (err) {
-            reject(err)
-            return
-          }
+      srv.on('error', (err) => {
+        if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE' && callbackPort !== 0) {
+          srv.listen(0, '127.0.0.1', () => {
+            const bp = (srv.address() as import('net').AddressInfo).port
+            signal.addEventListener('abort', () => { srv.close(() => {}); callbackReject?.(new Error('Login aborted')) })
+            callbackServer = srv
+            resolve({ server: srv, boundPort: bp })
+          })
+          return
         }
-        signal.addEventListener('abort', () => {
-          srv.close(() => {})
-          callbackReject?.(new Error('Login aborted'))
-        })
+        reject(err)
+        callbackReject?.(err)
+      })
+      srv.listen(callbackPort, '127.0.0.1', () => {
+        const boundPort = (srv.address() as import('net').AddressInfo).port
+        signal.addEventListener('abort', () => { srv.close(() => {}); callbackReject?.(new Error('Login aborted')) })
         callbackServer = srv
         resolve({ server: srv, boundPort })
       })
@@ -127,30 +127,36 @@ export function createClaudeOAuthAdapter(opts?: {
     })
   }
 
-  async function exchangeCode(code: string, clientId: string, verifier: string, boundPort: number, signal: AbortSignal): Promise<{ access: string; refresh: string; expires: number; accountLabel: string }> {
-    const body = new URLSearchParams({
+  async function exchangeCode(code: string, clientId: string, verifier: string, boundPort: number, state: string, signal: AbortSignal): Promise<{ access: string; refresh: string; expires: number; accountLabel: string }> {
+    const body = JSON.stringify({
       grant_type: 'authorization_code',
-      code,
       client_id: clientId,
-      redirect_uri: `http://127.0.0.1:${boundPort}/callback`,
+      code,
+      state,
+      redirect_uri: `http://${REDIRECT_HOST}:${boundPort}/callback`,
       code_verifier: verifier,
     })
-    const res = await fetchFn(`${AUTH_BASE_URL.replace('/authorize', '/token')}`, {
+    const res = await fetchFn(tokenUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
       body,
       signal,
     })
     if (!res.ok) {
       const text = await res.text().catch(() => '')
-      throw new Error(sanitizeOAuthError(text))
+      const msg = sanitizeOAuthError(text)
+      if (/invalid_grant|invalid_token|401/.test(msg)) throw new OAuthCredentialExpiredError(msg)
+      throw new Error(`Claude token exchange failed (${res.status}): ${msg}`)
     }
     const data = await res.json()
     return {
       access: data.access_token,
       refresh: data.refresh_token ?? '',
       expires: Date.now() + (data.expires_in ?? 3600) * 1000,
-      accountLabel: data.account_label ?? data.email ?? 'Claude user',
+      accountLabel: data.account?.email_address ?? data.account_label ?? data.email ?? 'Claude user',
     }
   }
 
@@ -162,13 +168,29 @@ export function createClaudeOAuthAdapter(opts?: {
     const child = spawn('claude', ['auth', 'login'], { cwd: cliConfigDir, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
-    child.stdout.on('data', d => { stdout += d })
-    child.stderr.on('data', d => { stderr += d })
+    let urlNotified = false
+
+    child.stdout.on('data', (d) => {
+      stdout += d
+      if (!urlNotified) {
+        const authUrlMatch = stdout.match(/https:\/\/[^\s]+/)
+        if (authUrlMatch) {
+          urlNotified = true
+          void ctx.openExternal?.(authUrlMatch[0])
+        }
+      }
+    })
+    child.stderr.on('data', (d) => {
+      stderr += d
+      if (!urlNotified) {
+        const authUrlMatch = stderr.match(/https:\/\/[^\s]+/)
+        if (authUrlMatch) {
+          urlNotified = true
+          void ctx.openExternal?.(authUrlMatch[0])
+        }
+      }
+    })
     ctx.notify({ type: 'info', message: 'Running CLI login... Open the URL in your browser.' })
-    const authUrlMatch = stdout.match(/https:\/\/[^\s]+/)
-    if (authUrlMatch) {
-      ctx.notify({ type: 'auth_url', url: authUrlMatch[0] })
-    }
     const timeoutId = setTimeout(() => { child.kill('SIGTERM') }, CLI_TIMEOUT_MS)
     await new Promise<void>((resolve, reject) => {
       child.on('close', (code) => {
@@ -176,10 +198,13 @@ export function createClaudeOAuthAdapter(opts?: {
         if (code === 0) resolve()
         else reject(new Error(`CLI login failed with code ${code}: ${stderr}`))
       })
-      ctx.signal.addEventListener('abort', () => {
+      child.on('error', (err) => {
         clearTimeout(timeoutId)
-        child.kill('SIGTERM')
-        reject(new Error('Login aborted'))
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          reject(new Error('Claude CLI (claude) not found in PATH'))
+        } else {
+          reject(err)
+        }
       })
     })
     const credPath = join(cliConfigDir, 'credentials.json')
@@ -209,15 +234,23 @@ export function createClaudeOAuthAdapter(opts?: {
         const state = randomUUID()
         const cbPromise = waitForCallback()
         const { server, boundPort } = await createCallbackServer(state, signal)
-        const authorizeUrl = `${AUTH_BASE_URL}?response_type=code&client_id=fatiao-client&redirect_uri=http://127.0.0.1:${boundPort}/callback&scope=profile+email&state=${state}&code_challenge=${challenge}&code_challenge_method=S256`
-        ctx.notify({ type: 'auth_url', url: authorizeUrl })
-        const opened = await ctx.openExternal?.(authorizeUrl)
+        const authorizeUrl = new URL(AUTH_BASE_URL)
+        authorizeUrl.searchParams.set('response_type', 'code')
+        authorizeUrl.searchParams.set('client_id', CLIENT_ID)
+        authorizeUrl.searchParams.set('redirect_uri', `http://${REDIRECT_HOST}:${boundPort}/callback`)
+        authorizeUrl.searchParams.set('scope', SCOPES)
+        authorizeUrl.searchParams.set('state', state)
+        authorizeUrl.searchParams.set('code_challenge', challenge)
+        authorizeUrl.searchParams.set('code_challenge_method', 'S256')
+        authorizeUrl.searchParams.set('code', 'true')
+        ctx.notify({ type: 'auth_url', url: authorizeUrl.toString() })
+        const opened = await ctx.openExternal?.(authorizeUrl.toString())
         if (opened === false) {
           ctx.notify({ type: 'info', message: 'Opening browser failed. Please visit the URL manually.' })
         }
         try {
           const { code } = await cbPromise
-          tokens = await exchangeCode(code, 'fatiao-client', verifier, boundPort, signal)
+          tokens = await exchangeCode(code, CLIENT_ID, verifier, boundPort, state, signal)
         } finally {
           server.close(() => {})
           callbackServer = undefined
@@ -250,21 +283,24 @@ export function createClaudeOAuthAdapter(opts?: {
     async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
       if (!cred.refresh) throw new Error('No refresh token for Claude')
       try {
-        const body = new URLSearchParams({
+        const body = JSON.stringify({
           grant_type: 'refresh_token',
+          client_id: CLIENT_ID,
           refresh_token: cred.refresh,
-          client_id: 'fatiao-client',
         })
-        const res = await fetchFn(`${AUTH_BASE_URL.replace('/authorize', '/token')}`, {
+        const res = await fetchFn(tokenUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
           body,
         })
         if (!res.ok) {
           const text = await res.text().catch(() => '')
           const msg = sanitizeOAuthError(text)
           if (/invalid_grant|invalid_token|401/.test(msg)) throw new OAuthCredentialExpiredError(msg)
-          throw new Error(msg)
+          throw new Error(`Claude token refresh failed (${res.status}): ${msg}`)
         }
         const data = await res.json()
         const credStore = credentialStore ?? getOAuthCredentialStore()
@@ -298,14 +334,27 @@ export function createClaudeOAuthAdapter(opts?: {
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
       const credStore = credentialStore ?? getOAuthCredentialStore()
       if (!credStore) throw new Error('Credential store not configured')
-      const cred = await credStore.read('claude-oauth')
+      const cred = await ctx.getCredential()
       if (!cred || cred.type !== 'oauth') throw new Error('Not signed in')
       const oauthCred = cred as OAuthStoredCredential
       const headers = new Headers(req.headers)
-      for (const k of ['authorization', 'cookie']) headers.delete(k)
+      for (const k of ['authorization', 'x-api-key', 'cookie']) headers.delete(k)
       headers.set('Authorization', `Bearer ${oauthCred.access}`)
       headers.set('anthropic-version', '2023-06-01')
-      const url = `${apiBaseUrl}${req.path}${req.search}`
+      headers.set('user-agent', 'claude-cli/2.1.75')
+      headers.set('x-app', 'cli')
+      const existingBeta = headers.get('anthropic-beta')
+      const betaFlags = [
+        'oauth-2025-04-20',
+        'claude-code-20250219',
+        ...(existingBeta ? existingBeta.split(',') : []),
+      ].filter((v, i, a) => a.indexOf(v) === i)
+      headers.set('anthropic-beta', betaFlags.join(','))
+      let path = req.path
+      if (!apiBaseUrl.endsWith('/v1') && !path.startsWith('/v1')) {
+        path = `/v1${path}`
+      }
+      const url = `${apiBaseUrl}${path}${req.search}`
       const res = await fetchFn(url, {
         method: req.method,
         headers: Object.fromEntries(headers.entries()),

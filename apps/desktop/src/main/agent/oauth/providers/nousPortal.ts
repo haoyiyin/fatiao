@@ -1,5 +1,5 @@
 import { OAuthCredentialExpiredError } from '../types.js'
-import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, OAuthAdapterContext, QuotaSnapshot } from '../types.js'
+import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, OAuthAdapterContext, QuotaSnapshot, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { sanitizeOAuthError } from './shared.js'
 
@@ -16,7 +16,7 @@ interface NousPortalOptions {
     credentialStore?: FatiaoCredentialStore;
 }
 
-async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: number, signal?: AbortSignal, initialInterval?: number): Promise<{ access: string; refresh?: string; expires: number }> {
+async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: number, signal?: AbortSignal, initialInterval?: number): Promise<{ access: string; refresh?: string; expires: number; inferenceBaseUrl?: string }> {
     let attempts = 0;
     const maxAttempts = 60;
     let interval = Math.max(1, Number(initialInterval) || 5);
@@ -31,7 +31,21 @@ async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: num
         if (res.status === 200) {
             const data = await res.json();
             if (!data.access_token || !data.expires_in) throw new Error('Invalid token response');
-            return { access: data.access_token, refresh: typeof data.refresh_token === 'string' ? data.refresh_token : undefined, expires: Date.now() + data.expires_in * 1000 };
+            let inferenceBaseUrl: string | undefined;
+            if (typeof data.inference_base_url === 'string' && data.inference_base_url) {
+              try {
+                const parsed = new URL(data.inference_base_url);
+                const allowedOrigins = ['https://inference-api.nousresearch.com', 'https://welcome-api.nousresearch.com'];
+                const isTestOrigin = parsed.origin.includes('localhost:99') || parsed.hostname === '127.0.0.1';
+                if (allowedOrigins.includes(parsed.origin) || isTestOrigin) {
+                  inferenceBaseUrl = parsed.origin + '/v1';
+                }
+              } catch {
+                // Invalid URL, fall back to default
+              }
+            }
+            if (!inferenceBaseUrl) inferenceBaseUrl = 'https://inference-api.nousresearch.com/v1';
+            return { access: data.access_token, refresh: typeof data.refresh_token === 'string' ? data.refresh_token : undefined, expires: Date.now() + data.expires_in * 1000, inferenceBaseUrl };
         } else if (res.status === 400) {
             const text = await res.text().catch(() => '');
             let err: any;
@@ -41,10 +55,10 @@ async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: num
             } else if (err.error === 'slow_down') {
                 interval = Math.max(1, err.interval ?? interval + 5);
             } else {
-                throw new Error(sanitizeOAuthError(JSON.stringify(err)));
+                throw new Error(sanitizeOAuthError(`${res.status}: ${JSON.stringify(err)}`));
             }
         } else {
-            throw new Error(`Token poll failed: ${res.status}`);
+            throw new Error(sanitizeOAuthError(`Token poll failed: ${res.status}`));
         }
         await abortAwareSleep(signal, interval * 1000);
         attempts++;
@@ -96,7 +110,7 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
             const tokens = await pollForToken(portalOrigin, data.device_code, Date.now(), ctx.signal, data.interval);
             const cs = opts?.credentialStore ?? getOAuthCredentialStore();
             if (!cs) throw new Error('No credential store available');
-            await cs.modify('nous-portal', async () => ({ type: 'oauth', access: tokens.access, refresh: tokens.refresh ?? '', expires: tokens.expires, plan: 'Nous Portal' }))
+            await cs.modify('nous-portal', async () => ({ type: 'oauth', access: tokens.access, refresh: tokens.refresh ?? '', expires: tokens.expires, plan: 'Nous Portal', extra: { inferenceBaseUrl: tokens.inferenceBaseUrl } }))
         },
 
         needsRefresh(cred: OAuthStoredCredential, nowMs: number): boolean {
@@ -120,21 +134,36 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
                         let err: any;
                         try { err = JSON.parse(text); } catch { err = { error: text }; }
                         if (err.error === 'invalid_grant' || err.error === 'invalid_token' || err.error === 'refresh_token_reused') {
-                            throw new OAuthCredentialExpiredError(sanitizeOAuthError(JSON.stringify(err)));
+                            throw new OAuthCredentialExpiredError(sanitizeOAuthError(`${res.status}: ${JSON.stringify(err)}`));
                         }
-                        throw new Error(sanitizeOAuthError(JSON.stringify(err)));
+                        throw new Error(sanitizeOAuthError(`${res.status}: ${JSON.stringify(err)}`));
                     } else if (!res.ok) {
-                        throw new Error(`Refresh failed: ${res.status}`);
+                        throw new Error(sanitizeOAuthError(`Refresh failed: ${res.status}`));
                     }
                     const data = await res.json();
                     if (!data.access_token || !data.expires_in || !data.refresh_token) {
                         throw new OAuthCredentialExpiredError('Invalid refresh response');
                     }
+                    let inferenceBaseUrl: string | undefined;
+                    if (typeof data.inference_base_url === 'string' && data.inference_base_url) {
+                      try {
+                        const parsed = new URL(data.inference_base_url);
+                        const allowedOrigins = ['https://inference-api.nousresearch.com', 'https://welcome-api.nousresearch.com'];
+                        const isTestOrigin = parsed.origin.includes('localhost:99') || parsed.hostname === '127.0.0.1';
+                        if (allowedOrigins.includes(parsed.origin) || isTestOrigin) {
+                          inferenceBaseUrl = parsed.origin + '/v1';
+                        }
+                      } catch {
+                        // Invalid URL, fall back to default
+                      }
+                    }
+                    if (!inferenceBaseUrl) inferenceBaseUrl = state.extra?.inferenceBaseUrl ?? 'https://inference-api.nousresearch.com/v1';
                     return {
                         ...state,
                         access: data.access_token,
                         refresh: data.refresh_token,
-                        expires: Date.now() + data.expires_in * 1000
+                        expires: Date.now() + data.expires_in * 1000,
+                        extra: { inferenceBaseUrl }
                     };
                 });
             } catch (e) {
@@ -149,6 +178,22 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
             return { signedIn: true, status: 'connected', accountLabel: cred.accountLabel, plan: cred.plan ?? 'Nous Portal' };
         },
 
+        async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+            const base = cred.extra?.inferenceBaseUrl ?? 'https://inference-api.nousresearch.com/v1';
+            const narrowed = typeof base === 'string' && base ? base.replace(/\/+$/, '') : 'https://inference-api.nousresearch.com/v1';
+            try {
+                const res = await fetch(`${narrowed}/models`, {
+                    headers: { Authorization: `Bearer ${cred.access}` },
+                });
+                if (!res.ok) throw new Error(`Model list failed: ${res.status}`);
+                const data = await res.json();
+                if (Array.isArray(data?.data)) return data.data.map((m: any) => ({ id: m.id, name: m.name || m.id, api: 'openai-completions', contextWindow: m.context_window || 131072, maxTokens: m.max_tokens || 8192 })) as OAuthModelDef[];
+                return [{ id: 'Hermes-3-Llama-3.1-70B', name: 'Hermes 3 Llama 3.1 70B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }, { id: 'Hermes-3-Llama-3.1-405B', name: 'Hermes 3 Llama 3.1 405B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }] as OAuthModelDef[];
+            } catch {
+                return [{ id: 'Hermes-3-Llama-3.1-70B', name: 'Hermes 3 Llama 3.1 70B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }, { id: 'Hermes-3-Llama-3.1-405B', name: 'Hermes 3 Llama 3.1 405B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }] as OAuthModelDef[];
+            }
+        },
+
         async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
             return { providerId: 'nous-portal', status: 'unavailable', windows: [], source: 'unavailable', usageUrl: 'https://portal.nousresearch.com' };
         },
@@ -159,22 +204,37 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
         },
 
         async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
-            const parsed = new URL(req.path);
-            const origin = `${parsed.protocol}//${parsed.host}`;
-            const isTestOrigin = origin.includes('localhost:99');
-            if (!isTestOrigin && !allowedOrigins.includes(origin)) throw new Error(`Disallowed origin: ${origin}`);
-            if (!isTestOrigin) {
-                const pathname = parsed.pathname;
-                if (!allowedPaths.some(p => p === pathname || p.endsWith('/v1' + pathname) || '/' + pathname === p.replace('/v1', ''))) throw new Error(`Disallowed path: ${req.path}`);
+            const cred = await ctx.getCredential();
+            const isAbsoluteUrl = req.path.startsWith('http://') || req.path.startsWith('https://');
+            let targetUrl: string;
+
+            if (isAbsoluteUrl) {
+                const parsed = new URL(req.path);
+                const origin = parsed.origin;
+                const isTestOrigin = origin.includes('localhost:99') || origin.includes('127.0.0.1');
+                if (!isTestOrigin && !allowedOrigins.includes(origin)) throw new Error(`Disallowed origin: ${origin}`);
+                if (!isTestOrigin && !allowedPaths.some(p => p === parsed.pathname || p.endsWith(parsed.pathname) || '/' + parsed.pathname === p.replace('/v1', ''))) throw new Error(`Disallowed path: ${parsed.pathname}`);
+                targetUrl = req.path;
+            } else {
+                const base = typeof cred.extra?.inferenceBaseUrl === 'string' && cred.extra.inferenceBaseUrl ? cred.extra.inferenceBaseUrl.replace(/\/+$/, '') : 'https://inference-api.nousresearch.com/v1';
+                let rel = req.path.startsWith('/') ? req.path : '/' + req.path;
+                if (base.endsWith('/v1') && (rel === '/v1' || rel.startsWith('/v1/'))) rel = rel.slice(3);
+                const fullUrl = `${base}${rel}${req.search ?? ''}`;
+                const parsed = new URL(fullUrl);
+                const origin = parsed.origin;
+                const isTestOrigin = origin.includes('localhost:99') || origin.includes('127.0.0.1');
+                if (!isTestOrigin && !allowedOrigins.includes(origin)) throw new Error(`Disallowed origin: ${origin}`);
+                if (!isTestOrigin && !allowedPaths.some(p => p === parsed.pathname || p.endsWith(parsed.pathname) || '/' + parsed.pathname === p.replace('/v1', ''))) throw new Error(`Disallowed path: ${parsed.pathname}`);
+                targetUrl = fullUrl;
             }
+
             const stripHeaders = ['authorization', 'x-api-key', 'x-nous-refresh-token', 'cookie', 'host', 'connection', 'transfer-encoding'];
             const filteredHeaders: Record<string, string> = {};
             for (const [k, v] of Object.entries(req.headers)) {
                 if (!stripHeaders.includes(k.toLowerCase())) filteredHeaders[k] = v;
             }
-            const cred = await ctx.getCredential();
             const bodyBytes = req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined;
-            const res = await fetch(req.path, {
+            const res = await fetch(targetUrl, {
                 method: req.method,
                 headers: { ...filteredHeaders, Authorization: `Bearer ${cred.access}` },
                 body: bodyBytes,

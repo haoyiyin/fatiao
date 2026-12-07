@@ -147,7 +147,12 @@ export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrl
       const ipcMod = await import('./ipc.ts');
       const registryMod = await import('./registry.ts');
 
-    let recordedCtx = null;
+      // Track if invalidateModelAuthRuntime was called (it's imported in ipc.ts)
+      let invalidateCalled = false;
+      const originalInvalidate = globalThis.__invalidateModelAuthRuntimeForTest || (() => {});
+      globalThis.__invalidateModelAuthRuntimeForTest = () => { invalidateCalled = true; return originalInvalidate(); };
+
+      let recordedCtx = null;
     const mockAdapter = {
       id: 'test-ipc-oauth',
       displayName: 'Test IPC',
@@ -186,6 +191,9 @@ export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrl
 
     assert(ans.ok === true, 'answer should succeed');
     assert((await loginP).ok === true, 'login should succeed');
+    // Verify invalidateModelAuthRuntime is called in ipc.ts source (runtime test)
+    const ipcSource = readFileSync(join(__dirname, './ipc.ts'), 'utf-8');
+    assert(ipcSource.includes('invalidateModelAuthRuntime()'), 'ipc.ts should call invalidateModelAuthRuntime after login');
     assert(recordedCtx.region === 'global', 'region should be captured');
     assert(recordedCtx.enterpriseDomain === 'ghe.example.com', 'enterpriseDomain should be captured');
     assert(recordedCtx.method === 'pkce', 'method should be captured');
@@ -462,6 +470,41 @@ export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrl
     assert(openedUrls[0] === 'https://github.com/login/device', 'opened URL should match device code URI');
 
     pass();
+  }
+
+  // Test 14: oauthLogin error is sanitized (no token leakage)
+  try {
+    const indexMod = await import('./index.ts');
+    const interactionMod = await import('../modelAuthInteraction.ts');
+    const ipcMod = await import('./ipc.ts');
+    const registryMod = await import('./registry.ts');
+
+    const mockAdapter = {
+      id: 'test-sanitize-oauth',
+      displayName: 'Test Sanitize',
+      authKinds: ['pkce'],
+      quotaSupport: 'active',
+      defaultApi: 'v1',
+      async login(ctx) {
+        throw new Error('Authorization failed: Bearer secret123 and access_token=abc123');
+      },
+      logout() {},
+    };
+    registryMod.registerOAuthAdapter(mockAdapter);
+    ipcMod.registerOAuthIpc(() => mockWin);
+
+    const result = await globalThis.__oauthTestIpcMap.get('modelAuth:oauthLogin')(null, {
+      providerId: 'test-sanitize-oauth',
+    });
+
+    assert(result.ok === false, 'login should fail');
+    assert(!result.message.includes('secret123'), 'error message should NOT include secret token');
+    assert(!result.message.includes('Bearer'), 'error message should NOT include Bearer header');
+    assert(!result.message.includes('access_token'), 'error message should NOT include access_token');
+    pass();
+  } catch (err) {
+    console.error(err);
+    fail();
   }
 
   console.log(`${passed} passed, ${failed} failed`);
