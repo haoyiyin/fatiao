@@ -754,6 +754,7 @@
     "oauth.quota.tooltipUnlimited": "غير محدود",
     "oauth.quota.tooltipUnavailable": "الحصة غير متوفرة",
     "oauth.quota.tooltipPool": "الخزان: {pool}",
-    "oauth.quota.tooltipModels": "النماذج: {models}"
+    "oauth.quota.tooltipModels": "النماذج: {models}",
+    "oauth.error.antigravityCliMissing": "لم يتم العثور على Antigravity CLI (agy >= {version}) في PATH أو المواقع الشائعة. يرجى تثبيته والمحاولة مرة أخرى."
   }
 }

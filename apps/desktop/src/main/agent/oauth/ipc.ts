@@ -74,7 +74,18 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
         const win = getMainWindow()
         if (!win || win.isDestroyed()) return failure('Main window not available')
 
-        const interaction = createAuthInteraction(abortController.signal, providerId)
+        const openedUrls = new Set<string>()
+        const openOnce = async (url: string): Promise<boolean> => {
+          const { shell } = await import('electron')
+          const { assertOpenExternalUrl } = await import('../modelAuth')
+          if (!assertOpenExternalUrl(url)) return false
+          if (openedUrls.has(url)) return true
+          openedUrls.add(url)
+          void shell.openExternal(url)
+          return true
+        }
+
+        const interaction = createAuthInteraction(abortController.signal, providerId, { openExternal: false })
         const loginCtx: import('./types').OAuthLoginContext = {
           dataRoot,
           signal: abortController.signal,
@@ -82,16 +93,20 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
           region,
           enterpriseDomain,
           prompt: interaction.prompt as any,
-          notify: interaction.notify.bind(interaction),
-          openExternal: async (url: string) => {
-            const { shell } = await import('electron')
-            const { assertOpenExternalUrl } = await import('../modelAuth')
-            if (assertOpenExternalUrl(url)) {
-              void shell.openExternal(url)
-              return true
+          notify: (event) => {
+            interaction.notify(event)
+            if (event.type === 'auth_url' && typeof event.url === 'string' && event.url.length > 0) {
+              void openOnce(event.url).catch(() => {})
             }
-            return false
+            if (event.type === 'device_code') {
+              const e = event as { verificationUri?: string; verificationUrl?: string }
+              const url = e.verificationUri ?? e.verificationUrl
+              if (typeof url === 'string' && url.length > 0) {
+                void openOnce(url).catch(() => {})
+              }
+            }
           },
+          openExternal: openOnce,
         }
 
         await loginOAuthProvider(providerId, loginCtx)

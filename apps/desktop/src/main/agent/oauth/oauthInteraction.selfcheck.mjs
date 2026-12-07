@@ -333,6 +333,137 @@ export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrl
     pass();
   }
 
+  // Test 11: createAuthInteraction with openExternal: false skips shell.openExternal
+  {
+    capturedEvents = [];
+    const interactionMod = await import('../modelAuthInteraction.ts');
+    const stubMod = await import(pathToFileURL(stubPath).href);
+    const ctrl = new AbortController();
+    const interaction = interactionMod.createAuthInteraction(ctrl.signal, 'test-provider', { openExternal: false });
+
+    interaction.notify({ type: 'auth_url', url: 'https://example.com/auth' });
+    interaction.notify({ type: 'device_code', userCode: 'ABC-123', verificationUri: 'https://example.com/device' });
+
+    const openedUrls = stubMod.getOpenedUrls();
+    assert(openedUrls.length === 0, 'openExternal:false should not call shell.openExternal');
+
+    const authEvt = capturedEvents.find(e => e.payload.type === 'auth_url');
+    assert(authEvt !== undefined, 'auth_url event should still be emitted');
+    assert(authEvt.payload.url === 'https://example.com/auth', 'auth_url payload should contain URL');
+
+    const deviceEvt = capturedEvents.find(e => e.payload.type === 'device_code');
+    assert(deviceEvt !== undefined, 'device_code event should still be emitted');
+    assert(deviceEvt.payload.userCode === 'ABC-123', 'device_code payload should contain userCode');
+
+    pass();
+  }
+
+  // Reset opened URLs before next test
+  { const stubMod = await import(pathToFileURL(stubPath).href); stubMod.resetOpenedUrls(); }
+
+  // Test 12: oauthLogin with adapter calling both notify and openExternal opens URL once
+  {
+    capturedEvents = [];
+    const indexMod = await import('./index.ts');
+    const ipcMod = await import('./ipc.ts');
+    const registryMod = await import('./registry.ts');
+    const stubMod = await import(pathToFileURL(stubPath).href);
+
+    let recordedCtx = null;
+    const duplicateAdapter = {
+      id: 'test-dup-oauth',
+      displayName: 'Test Duplicate',
+      authKinds: ['pkce'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'v1',
+      async login(ctx) {
+        ctx.notify({ type: 'auth_url', url: 'https://github.com/login/oauth/authorize?client_id=x' });
+        await ctx.openExternal('https://github.com/login/oauth/authorize?client_id=x');
+        await ctx.prompt({ type: 'text', message: 'code' });
+      },
+      logout() {},
+    };
+    registryMod.registerOAuthAdapter(duplicateAdapter);
+
+    ipcMod.registerOAuthIpc(() => mockWin);
+
+    const loginP = globalThis.__oauthTestIpcMap.get('modelAuth:oauthLogin')(null, {
+      providerId: 'test-dup-oauth',
+      region: undefined,
+      enterpriseDomain: undefined,
+      method: undefined
+    });
+
+    await new Promise(r => setTimeout(r, 50));
+
+    const promptEvt = capturedEvents.find(e => e.channel === 'modelAuth:prompt');
+    const requestId = promptEvt.payload.requestId;
+    await globalThis.__oauthTestIpcMap.get('modelAuth:answer')(null, { requestId, value: 'code123' });
+
+    await loginP;
+
+    const openedUrls = stubMod.getOpenedUrls();
+    assert(openedUrls.length === 1, 'should open URL exactly once despite both notify+openExternal calls');
+    assert(openedUrls[0].includes('client_id=x'), 'opened URL should match the one from notify');
+
+    pass();
+  }
+
+  // Reset opened URLs before next test
+  { const stubMod = await import(pathToFileURL(stubPath).href); stubMod.resetOpenedUrls(); }
+
+  // Test 13: oauthLogin with device_code + openExternal opens verification URI once
+  {
+    capturedEvents = [];
+    const indexMod = await import('./index.ts');
+    const ipcMod = await import('./ipc.ts');
+    const registryMod = await import('./registry.ts');
+    const stubMod = await import(pathToFileURL(stubPath).href);
+
+    let recordedCtx = null;
+    const deviceDuplicateAdapter = {
+      id: 'test-device-dup',
+      displayName: 'Test Device Dup',
+      authKinds: ['device_code'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'v1',
+      async login(ctx) {
+        ctx.notify({
+          type: 'device_code',
+          userCode: 'ABCD-1234',
+          verificationUri: 'https://github.com/login/device'
+        });
+        await ctx.openExternal('https://github.com/login/device');
+        await ctx.prompt({ type: 'text', message: 'token' });
+      },
+      logout() {},
+    };
+    registryMod.registerOAuthAdapter(deviceDuplicateAdapter);
+
+    ipcMod.registerOAuthIpc(() => mockWin);
+
+    const loginP = globalThis.__oauthTestIpcMap.get('modelAuth:oauthLogin')(null, {
+      providerId: 'test-device-dup',
+      region: undefined,
+      enterpriseDomain: undefined,
+      method: undefined
+    });
+
+    await new Promise(r => setTimeout(r, 50));
+
+    const promptEvt = capturedEvents.find(e => e.channel === 'modelAuth:prompt');
+    const requestId = promptEvt.payload.requestId;
+    await globalThis.__oauthTestIpcMap.get('modelAuth:answer')(null, { requestId, value: 'token456' });
+
+    await loginP;
+
+    const openedUrls = stubMod.getOpenedUrls();
+    assert(openedUrls.length === 1, 'should open device code URI exactly once');
+    assert(openedUrls[0] === 'https://github.com/login/device', 'opened URL should match device code URI');
+
+    pass();
+  }
+
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(0);
 

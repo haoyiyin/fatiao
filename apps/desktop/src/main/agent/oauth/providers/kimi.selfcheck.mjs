@@ -131,32 +131,51 @@ try {
     let promptCalled = false
     const server = http.createServer((req, res) => {
       if (req.url === '/api/oauth/device_authorization' && req.method === 'POST') {
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({
-          user_code: 'KIMI-1',
-          device_code: 'dev-1',
-          verification_uri: 'https://auth.kimi.com/v',
-          expires_in: 600,
-          interval: 1
-        }))
+        // Assert form-urlencoded client_id
+        let body = ''
+        req.on('data', chunk => { body += chunk })
+        req.on('end', () => {
+          assert.ok(body.includes('client_id='), 'device_auth must receive form-urlencoded client_id')
+          assert.ok(!body.includes('{'), 'device_auth must NOT receive JSON body')
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({
+            user_code: 'KIMI-1',
+            device_code: 'dev-1',
+            verification_uri: 'https://auth.kimi.com/v',
+            expires_in: 600,
+            interval: 1
+          }))
+        })
       } else if (req.url === '/api/oauth/token' && req.method === 'POST') {
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({
-          access_token: 'kimi-tok',
-          refresh_token: 'kimi-ref',
-          expires_in: 3600000,
-          lifetime_ms: 86400000
-        }))
+        // First call returns 400 authorization_pending, second returns 200 success
+        let body = ''
+        req.on('data', chunk => { body += chunk })
+        req.on('end', () => {
+          assert.ok(body.includes('device_code='), 'token poll must include device_code param')
+          const isFirstCall = server._pollCount === 0
+          server._pollCount++
+          if (isFirstCall) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'authorization_pending' }))
+          } else {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({
+              access_token: 'kimi-tok',
+              refresh_token: 'kimi-ref',
+              expires_in: 3600
+            }))
+          }
+        })
       } else {
         res.writeHead(404)
         res.end()
       }
     })
 
+    server._pollCount = 0
     await new Promise(resolve => server.listen(0, resolve))
     const port = server.address().port
     const host = `http://127.0.0.1:${port}`
-
     try {
       const adapter = createKimiOAuthAdapter({ host })
       await adapter.login({

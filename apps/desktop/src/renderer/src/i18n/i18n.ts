@@ -66,6 +66,7 @@ export type MessageKey =
   | 'oauth.status.not_connected'
   | 'oauth.status.expired'
   | 'oauth.status.actionRequired'
+  | 'oauth.error.antigravityCliMissing'
   | 'oauth.stale'
   | 'oauth.quota.unavailable'
   | 'oauth.quota.external'
@@ -856,6 +857,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.status.not_connected': '未登录',
   'oauth.status.expired': '登录已过期',
   'oauth.status.actionRequired': '需要处理',
+  'oauth.error.antigravityCliMissing': '未找到 Antigravity CLI（agy >= {version}），请先安装并加入 PATH 后重试。',
   'oauth.stale': '已过期缓存',
   'oauth.quota.unavailable': '该服务未提供额度接口',
   'oauth.quota.external': '查看用量',
@@ -1655,6 +1657,7 @@ const en: Record<MessageKey, string> = {
   'oauth.status.not_connected': 'Signed out',
   'oauth.status.expired': 'Expired',
   'oauth.status.actionRequired': 'Action required',
+  'oauth.error.antigravityCliMissing': 'Antigravity CLI (agy >= {version}) was not found in PATH or common locations. Install it and try again.',
   'oauth.stale': 'Stale',
   'oauth.quota.unavailable': 'Quota API unavailable',
   'oauth.quota.external': 'View usage',

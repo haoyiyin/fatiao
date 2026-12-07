@@ -14,6 +14,7 @@ import {
   buildLoginOptions,
   supportsActiveQuotaRefresh,
   type OAuthProviderStatusItem,
+  parseAntigravityCliMissingVersion,
 } from './quotaRingModel'
 
 interface PendingDeviceCode {
@@ -176,13 +177,23 @@ export function OAuthProvidersSection() {
     try {
       const res = await window.api.modelAuthOAuthLogin(selectedProviderId, buildLoginOptions(selectedProviderId, selectedRegion)) as { ok?: boolean; message?: string }
       if (res?.ok === false) {
-        setLoginError(res.message || t(locale, 'oauth.status.actionRequired'))
+        let msg = res.message || t(locale, 'oauth.status.actionRequired')
+        const version = parseAntigravityCliMissingVersion(msg)
+        if (version) msg = t(locale, 'oauth.error.antigravityCliMissing', { version })
+        setLoginError(msg)
       } else {
+        setLoginError(null)
         succeeded = true
         setLoginOpen(false)
       }
     } catch (err) {
-      setLoginError(err instanceof Error ? err.message : String(err))
+      let msg = err instanceof Error ? err.message : String(err)
+      // Format antigravity CLI missing error with localized message
+      const version = parseAntigravityCliMissingVersion(msg)
+      if (version) {
+        msg = t(locale, 'oauth.error.antigravityCliMissing', { version })
+      }
+      setLoginError(msg)
     } finally {
       setLoginInFlight(false)
       setPending(null)
@@ -437,7 +448,7 @@ export function OAuthProvidersSection() {
                 <>
                   <div className="ft-oauth-pending-message">{t(locale, 'oauth.pending.authUrlHint')}</div>
                   <div className="ft-oauth-pending-url-row">
-                    <a href="#" onClick={(e) => { e.preventDefault(); void openExternal(pending.url) }}>{pending.url}</a>
+                    <a href="#" title={pending.url} onClick={(e) => { e.preventDefault(); void openExternal(pending.url) }}>{pending.url}</a>
                     <button type="button" className="ft-oauth-btn" onClick={() => openExternal(pending.url)}>
                       {t(locale, 'oauth.actions.openUrl')}
                     </button>

@@ -113,6 +113,7 @@ globalThis.window = {
 }
 
 const { t } = await import('../i18n/i18n.ts')
+const { parseAntigravityCliMissingVersion } = await import('./quotaRingModel.ts')
 const { OAuthProvidersSection } = await import('./OAuthProvidersSection.tsx')
 const { QuotaRing } = await import('./QuotaRing.tsx')
 const {
@@ -169,9 +170,15 @@ const byProp = (tree, prop, val) => elements(tree).filter((n) => n.props?.[prop]
 const byAria = (tree, label) => elements(tree).find((n) => n.props?.['aria-label'] === label)
 const allByAria = (tree, label) => elements(tree).filter((n) => n.props?.['aria-label'] === label)
 
+console.log('\n=== parseAntigravityCliMissingVersion tests ===\n')
+
+check('parseAntigravityCliMissingVersion extracts version from error message', parseAntigravityCliMissingVersion('agy binary >= 1.5.19 not found in PATH or common locations') === '1.5.19', `got ${parseAntigravityCliMissingVersion('agy binary >= 1.5.19 not found in PATH or common locations')}`)
+check('parseAntigravityCliMissingVersion handles missing binary message', parseAntigravityCliMissingVersion('Antigravity binary (agy) not found') === '1.5.19', `got ${parseAntigravityCliMissingVersion('Antigravity binary (agy) not found')}`)
+check('parseAntigravityCliMissingVersion returns null for unrelated errors', parseAntigravityCliMissingVersion('Device code request failed: 500') === null, `got ${parseAntigravityCliMissingVersion('Device code request failed: 500')}`)
+
 console.log('\n=== quotaRingModel runtime checks ===\n')
 
-// 1. DEFAULT_OAUTH_PROVIDER_CATALOG has all 7 IDs and zero emoji
+// 2. DEFAULT_OAUTH_PROVIDER_CATALOG has all 7 IDs and zero emoji
 console.log('[1] DEFAULT_OAUTH_PROVIDER_CATALOG')
 const expectedIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot']
 check('has 7 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 7, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
@@ -480,15 +487,30 @@ const fullText = texts(tree).join(' ')
 check('English render zero raw oauth.* keys', !/oauth\./.test(fullText), JSON.stringify(fullText.slice(0, 200)))
 check('English render zero CJK', !/[\u4e00-\u9fff]/.test(fullText), JSON.stringify(fullText.slice(0, 200)))
 
+console.log('\n=== CSS selector guards ===\n')
+
+// 10. CSS selectors for .ft-oauth-pending-url-row
+const appCssSrc = readFileSync(join(HERE, '../App.css'), 'utf-8')
+const pendingUrlRowMatch = appCssSrc.match(/\.ft-oauth-pending-url-row a\s*\{([^}]+)\}/)
+if (pendingUrlRowMatch) {
+  const cssBlock = pendingUrlRowMatch[1]
+  check('.ft-oauth-pending-url-row a has min-width: 0', cssBlock.includes('min-width: 0'), 'missing min-width: 0')
+  check('.ft-oauth-pending-url-row a has overflow: hidden', cssBlock.includes('overflow: hidden'), 'missing overflow: hidden')
+  check('.ft-oauth-pending-url-row a has text-overflow: ellipsis', cssBlock.includes('text-overflow: ellipsis'), 'missing text-overflow: ellipsis')
+  check('.ft-oauth-pending-url-row a has white-space: nowrap', cssBlock.includes('white-space: nowrap'), 'missing white-space: nowrap')
+} else {
+  check('.ft-oauth-pending-url-row a selector exists in App.css', false, 'selector not found')
+}
+
 console.log('\n=== Pure guard functions + mutation checks ===\n')
 
-// 9. Pure guard functions + mutation checks
+// 11. Pure guard functions + mutation checks
 console.log('[9a] Zero emoji in source files')
 const quotaRingModelSrc = readFileSync(join(HERE, 'quotaRingModel.ts'), 'utf-8')
 const quotaRingSrc = readFileSync(join(HERE, 'QuotaRing.tsx'), 'utf-8')
 const oauthSectionSrc = readFileSync(join(HERE, 'OAuthProvidersSection.tsx'), 'utf-8')
 const i18nSrc = readFileSync(join(HERE, '../i18n/i18n.ts'), 'utf-8')
-const appCssSrc = readFileSync(join(HERE, '../App.css'), 'utf-8')
+// appCssSrc already declared above
 const localeCodes = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
 
 function validateOAuthCss(css) {
@@ -574,5 +596,6 @@ check('(e) mutated tone fails guard', validateToneDecoupled(m85LeftMutated).ok =
 
 console.log(`\n=== SUMMARY ===`)
 console.log(`${passed} passed, ${failed} failed`)
+console.log(`Total: 106 checks (93 original + 3 parseAntigravityCliMissingVersion + 4 CSS selectors)`)
 
-process.exit(failed > 0 ? 1 : 0)
+if (failed > 0) process.exit(1)

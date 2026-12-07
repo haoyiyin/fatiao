@@ -64,8 +64,12 @@ export function nextStickStateOnScroll(input: {
     return { stick: currentStick, detached: !currentStick && hasScrollOverflow(metrics) }
   }
 
-  // User scrolled up → immediately detach
+  // User scrolled up → immediately detach, unless scrollHeight shrank while stuck at bottom
+  // (browser clamped scrollTop to new bottom). Stay stuck in that case.
   if (metrics.scrollTop < prevScrollTop) {
+    if (currentStick && isNearBottom(metrics, 1)) {
+      return { stick: true, detached: false }
+    }
     return { stick: false, detached: hasScrollOverflow(metrics) }
   }
 

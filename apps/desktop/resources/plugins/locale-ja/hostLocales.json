@@ -754,6 +754,7 @@
     "oauth.quota.tooltipUnlimited": "無制限",
     "oauth.quota.tooltipUnavailable": "クォータ利用不可",
     "oauth.quota.tooltipPool": "プール：{pool}",
-    "oauth.quota.tooltipModels": "モデル：{models}"
+    "oauth.quota.tooltipModels": "モデル：{models}",
+    "oauth.error.antigravityCliMissing": "Antigravity CLI（agy >= {version}）が PATH または既定の場所に見つかりません。インストールして再試行してください。"
   }
 }

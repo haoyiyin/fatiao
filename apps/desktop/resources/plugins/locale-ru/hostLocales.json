@@ -754,6 +754,7 @@
     "oauth.quota.tooltipUnlimited": "Безлимитно",
     "oauth.quota.tooltipUnavailable": "Квота недоступна",
     "oauth.quota.tooltipPool": "Пул: {pool}",
-    "oauth.quota.tooltipModels": "Модели: {models}"
+    "oauth.quota.tooltipModels": "Модели: {models}",
+    "oauth.error.antigravityCliMissing": "Antigravity CLI (agy >= {version}) не найден в PATH или стандартных каталогах. Установите его и повторите попытку."
   }
 }

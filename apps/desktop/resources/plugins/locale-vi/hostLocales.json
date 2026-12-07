@@ -754,6 +754,7 @@
     "oauth.quota.tooltipUnlimited": "Không giới hạn",
     "oauth.quota.tooltipUnavailable": "Hạn ngạch không khả dụng",
     "oauth.quota.tooltipPool": "Hồ: {pool}",
-    "oauth.quota.tooltipModels": "Mô hình: {models}"
+    "oauth.quota.tooltipModels": "Mô hình: {models}",
+    "oauth.error.antigravityCliMissing": "Không tìm thấy Antigravity CLI (agy >= {version}) trong PATH hoặc các thư mục mặc định. Hãy cài đặt và thử lại."
   }
 }

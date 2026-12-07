@@ -754,6 +754,7 @@
     "oauth.quota.tooltipUnlimited": "Ilimitado",
     "oauth.quota.tooltipUnavailable": "Cuota no disponible",
     "oauth.quota.tooltipPool": "Grupo: {pool}",
-    "oauth.quota.tooltipModels": "Modelos: {models}"
+    "oauth.quota.tooltipModels": "Modelos: {models}",
+    "oauth.error.antigravityCliMissing": "No se encontró Antigravity CLI (agy >= {version}) en PATH ni en ubicaciones comunes. Instálalo e inténtalo de nuevo."
   }
 }

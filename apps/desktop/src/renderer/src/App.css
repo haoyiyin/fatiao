@@ -1001,6 +1001,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   display: flex;
   flex-direction: column;
 }
+.ft-chat-messages-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ft-hero {
   flex: 1;
   display: flex;
@@ -6559,6 +6560,9 @@ html[data-platform="darwin"] .ft-bot-rail {
   margin-top: 12px;
   padding-top: 12px;
   border-top: var(--ft-border);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .ft-oauth-pending-message {
   font-size: 12px;
@@ -6588,11 +6592,22 @@ html[data-platform="darwin"] .ft-bot-rail {
   align-items: center;
   gap: 8px;
   margin-top: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 .ft-oauth-pending-url-row a {
   font-size: 12px;
   color: var(--ft-accent);
   text-decoration: none;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+.ft-oauth-pending-url-row .ft-oauth-btn {
+  flex-shrink: 0;
 }
 .ft-oauth-prompt {
   margin-top: 12px;
@@ -6666,6 +6681,8 @@ html[data-platform="darwin"] .ft-bot-rail {
   background: var(--ft-danger-bg);
   color: var(--ft-danger);
   font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .ft-oauth-list {
   display: flex;
@@ -6889,8 +6906,10 @@ html[data-platform="darwin"] .ft-bot-rail {
 
 /* B1: Jump-to-bottom pill for chat messages (compact flat pill, floats above composer) */
 .ft-chat-jump-bottom {
-  position: sticky;
+  position: absolute;
   bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -6902,9 +6921,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   border-radius: var(--ft-radius-pill);
   cursor: pointer;
   box-shadow: none;
-  z-index: 2;
-  margin-top: 8px;
-  align-self: center;
+  z-index: 4;
   width: fit-content;
   flex-shrink: 0;
 }

@@ -87,18 +87,28 @@ try {
     const url = typeof input === 'string' ? input : input.url
     capturedUrls.push(url)
 
-    if (url.includes('/login/oauth/device/code')) {
+    if (url.includes('/login/device/code')) {
+      // Assert Accept header and form-urlencoded body
+      const headers = init?.headers
+      assert.ok(headers?.Accept === 'application/json', '/login/device/code must have Accept: application/json')
+      const body = init?.body.toString()
+      assert.ok(body.includes('client_id='), '/login/device/code must receive form-urlencoded client_id')
+      assert.ok(!body.includes('{'), '/login/device/code must NOT receive JSON body')
       return {
         ok: true,
-        json: async () => ({ device_code: 'gh-device-123', user_code: 'GHI-456', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 })
+        json: async () => ({ device_code: 'gh-device-123', user_code: 'GHI-456', verification_uri: 'https://github.com/login/device', verification_uri_complete: 'https://github.com/login/device', expires_in: 900, interval: 5 })
       }
     } else if (url.includes('/login/oauth/access_token')) {
+      // Assert HTTP 200 with authorization_pending JSON before success
+      const headers = init?.headers
+      assert.ok(headers?.Accept === 'application/json', '/login/oauth/access_token must have Accept: application/json')
       accessCallCount++
       if (accessCallCount < 3) {
+        // Return HTTP 200 with JSON error (GitHub behavior)
         return {
-          status: 400,
-          ok: false,
-          json: async () => ({ error: 'authorization_pending' })
+          status: 200,
+          ok: true,
+          text: async () => JSON.stringify({ error: 'authorization_pending', interval: 5 })
         }
       }
       return {
@@ -154,7 +164,7 @@ try {
     assert.strictEqual(cred.region, 'ghe')
     assert.strictEqual(cred.plan, 'Copilot Enterprise (ghe.company.com)')
 
-    assert.ok(capturedUrls.some(u => u.includes('https://ghe.company.com/login/oauth/device/code')), 'should hit device code endpoint')
+    assert.ok(capturedUrls.some(u => u.includes('https://ghe.company.com/login/device/code')), 'should hit /login/device/code endpoint')
     assert.ok(capturedUrls.some(u => u.includes('https://ghe.company.com/login/oauth/access_token')), 'should hit access token endpoint')
     assert.ok(capturedUrls.some(u => u.includes('https://api.ghe.company.com/copilot_internal/v2/token')), 'should hit copilot internal token endpoint')
   })

@@ -65,6 +65,10 @@ assert(nextStickStateOnScroll(scrollInput(false, 496, 496, 1000, 500, false)).st
 assert(nextStickStateOnScroll(scrollInput(false, 496, 496, 1000, 500, false)).stick === true, 'gap=4 → re-attach')
 assert(nextStickStateOnScroll(scrollInput(false, 476, 495, 1000, 500, false, 20)).stick === true, 'within larger threshold → re-attach')
 
+// Regression: scrollHeight shrank while stuck at bottom (browser clamped scrollTop to new bottom)
+assert(nextStickStateOnScroll(scrollInput(true, 235, 194, 715, 521, false)).stick === true, 'stuck + shrink → stay stuck')
+assert(nextStickStateOnScroll(scrollInput(true, 235, 194, 715, 521, false)).detached === false, 'stuck + shrink → detached=false')
+
 // Far from bottom: keep currentStick (do NOT snap back)
 assert(nextStickStateOnScroll(scrollInput(true, 400, 400, 1000, 500, false)).stick === true, 'far from bottom but was stuck → stay stuck')
 assert(nextStickStateOnScroll(scrollInput(false, 400, 400, 1000, 500, false)).stick === false, 'far from bottom and detached → stay detached')
@@ -92,6 +96,8 @@ assert(/onPointerDown/.test(mlSrc), 'ML has pointerdown listener')
 assert(/rAFScrollRef/.test(mlSrc), 'ML uses rAF for coalesced programmatic scroll')
 assert(/programmaticRef/.test(mlSrc), 'ML uses programmaticRef guard')
 assert(/ft-chat-jump-bottom/.test(mlSrc), 'ML renders jump-to-bottom pill')
+assert(/ft-chat-messages-wrap/.test(mlSrc), 'ML wraps messages in ft-chat-messages-wrap')
+assert(/window\.requestAnimationFrame\(\(\) => \{\s*window\.requestAnimationFrame\(\(\) => \{ programmaticRef\.current = false \}\)/s.test(mlSrc.replace(/\s+/g, ' ')), 'ML clears programmaticRef via nested RAF')
 
 // ---- source guards on MessageBubble.tsx (ThinkingScroll) ----
 const mbSrc = readFileSync(join(here, 'MessageBubble.tsx'), 'utf8')

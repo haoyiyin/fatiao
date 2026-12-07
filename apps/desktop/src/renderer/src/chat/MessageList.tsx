@@ -551,7 +551,8 @@ export default function MessageList({
     setPluginCards((prev) => prev.filter((c) => c.id !== id))
 
   return (
-    <div className="ft-chat-messages" ref={listRef}>
+    <div className="ft-chat-messages-wrap">
+      <div className="ft-chat-messages" ref={listRef}>
       {/* 会话首行时间（user item #11）：侧栏行只剩标题，时间到这里来，居中、只用一次。 */}
       <div className="ft-session-started-at" style={SESSION_STARTED_STYLE}>
         {t(
@@ -693,6 +694,8 @@ export default function MessageList({
         />
       ))}
 
+      </div>
+
       {/* Jump-to-bottom pill when detached from bottom (not in preview mode) */}
       {!isPreview && detached && (
         <button
@@ -706,7 +709,9 @@ export default function MessageList({
               listRef.current.scrollTop = listRef.current.scrollHeight
               prevScrollTopRef.current = listRef.current.scrollTop
             }
-            queueMicrotask(() => { programmaticRef.current = false })
+            window.requestAnimationFrame(() => {
+              window.requestAnimationFrame(() => { programmaticRef.current = false })
+            })
           }}
           aria-label={t(locale, 'chat.jumpToBottom')}
           title={t(locale, 'chat.jumpToBottom')}
@@ -714,7 +719,6 @@ export default function MessageList({
           {t(locale, 'chat.jumpToBottom')}
         </button>
       )}
-
     </div>
   )
 }

@@ -4,7 +4,7 @@ import { getOAuthCredentialStore } from '../storeRef'
 import { parseCopilotUsage } from './githubCopilotUsage.js'
 import { sanitizeOAuthError } from './shared.js'
 
-const GITHUB_CLIENT_ID = 'Iv1.b507a08c87ecfe98';
+const GITHUB_CLIENT_ID = 'Iv1.b507a08c87ecfe98' as const
 
 interface GitHubCopilotOptions {
     enterpriseDomain?: string;
@@ -33,42 +33,72 @@ function resolveCopilotHosts(domain?: string) {
   }
 }
 
-async function pollForToken(oauthHost: string, apiHost: string, deviceCode: string, nowMs: number, signal?: AbortSignal): Promise<{ access: string; expires?: number }> {
+async function pollForToken(oauthHost: string, apiHost: string, deviceCode: string, nowMs: number, signal?: AbortSignal, initialInterval?: number): Promise<{ access: string; expires?: number }> {
     let attempts = 0;
+    let interval = Math.max(1, Number(initialInterval) || 5);
     while (attempts < 60) {
+        if (signal?.aborted) throw new Error('Login cancelled');
         const res = await fetch(`${oauthHost}/login/oauth/access_token`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({ client_id: GITHUB_CLIENT_ID, grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: deviceCode })
+            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ client_id: GITHUB_CLIENT_ID, grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: deviceCode }),
+            signal,
         });
-        if (res.status === 200) {
-            const text = await res.text();
-            const params = new URLSearchParams(text);
-            const accessToken = params.get('access_token');
-            if (!accessToken) throw new Error('No access token');
-            const tokenRes = await fetch(`${apiHost}/copilot_internal/v2/token`, {
-                headers: { Authorization: `token ${accessToken}` }
-            });
-            if (!tokenRes.ok) {
-                if (tokenRes.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot token exchange failed');
-                throw new Error(`Token exchange failed: ${tokenRes.status}`);
-            }
-            const tokenData = await tokenRes.json();
-            const proxyEp = tokenData['proxy-ep'];
-            const expires = typeof tokenData.expires_at === 'number' ? tokenData.expires_at * 1000 : undefined;
-            return { access: `${accessToken}|${proxyEp}`, expires };
-        } else if (res.status === 400) {
-            const err = await res.json();
-            if (err.error === 'authorization_pending') {
-                await new Promise(r => setTimeout(r, 5000));
-                attempts++;
-                continue;
-            }
-            throw new Error(sanitizeOAuthError(JSON.stringify(err)));
+        const text = await res.text().catch(() => '');
+        let data: any;
+        try {
+            data = JSON.parse(text);
+        } catch {
+            data = Object.fromEntries(new URLSearchParams(text));
         }
-        throw new Error(`Poll failed: ${res.status}`);
+        if (res.status === 200) {
+            if (data.error === 'authorization_pending') {
+                // keep interval unchanged
+            } else if (data.error === 'slow_down') {
+                interval = Math.max(1, Number(data.interval) || interval + 5);
+            } else if (data.error === 'expired_token' || data.error === 'access_denied') {
+                throw new Error('Device code expired or access denied');
+            }
+            if (data.access_token) {
+                const accessToken = data.access_token;
+                const tokenRes = await fetch(`${apiHost}/copilot_internal/v2/token`, {
+                    headers: { 'Accept': 'application/json', 'Authorization': `Bearer ${accessToken}`, 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
+                });
+                if (!tokenRes.ok) {
+                    if (tokenRes.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot token exchange failed');
+                    throw new Error(`Token exchange failed: ${tokenRes.status}`);
+                }
+                const tokenData = await tokenRes.json();
+                const proxyEp = tokenData['proxy-ep'];
+                const expires = typeof tokenData.expires_at === 'number' ? tokenData.expires_at * 1000 : undefined;
+                return { access: `${accessToken}|${proxyEp}`, expires };
+            }
+        } else if (res.status === 400) {
+            if (data.error === 'authorization_pending') {
+                // keep interval unchanged
+            } else if (data.error === 'slow_down') {
+                interval = Math.max(1, Number(data.interval) || interval + 5);
+            } else if (data.error === 'expired_token' || data.error === 'access_denied') {
+                throw new Error('Device code expired or access denied');
+            }
+            throw new Error(sanitizeOAuthError(JSON.stringify(data)));
+        } else {
+            throw new Error(`Poll failed: ${res.status}`);
+        }
+        await abortAwareSleep(signal, interval * 1000);
+        attempts++;
+        if (signal?.aborted) throw new Error('Login cancelled');
     }
     throw new Error('Device code expired');
+}
+
+function abortAwareSleep(signal: AbortSignal | undefined, ms: number): Promise<void> {
+    if (!signal) return new Promise(r => setTimeout(r, ms));
+    return new Promise((resolve, reject) => {
+        const timeout = setTimeout(resolve, ms);
+        const onAbort = () => { clearTimeout(timeout); reject(new Error('Aborted')) };
+        signal.addEventListener('abort', onAbort, { once: true });
+    });
 }
 
 export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSubscriptionAdapter {
@@ -93,15 +123,17 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 effectiveDomain = normalizeEnterpriseDomain(opts?.enterpriseDomain)
             }
             const hosts = resolveCopilotHosts(effectiveDomain);
-            const res = await fetch(`${hosts.oauthHost}/login/oauth/device/code`, {
+            const res = await fetch(`${hosts.oauthHost}/login/device/code`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ client_id: GITHUB_CLIENT_ID, scope: 'read:org user:email' })
+                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ client_id: GITHUB_CLIENT_ID, scope: 'read:user' }),
+                signal: ctx.signal,
             });
             if (!res.ok) throw new Error(`Device code request failed: ${res.status}`);
             const data = await res.json();
-            ctx.notify({ type: 'device_code', userCode: data.user_code, verificationUri: data.verification_uri_complete ?? `${data.verification_uri}?code=${data.device_code}`, expiresIn: data.expires_in });
-            const tokenResult = await pollForToken(hosts.oauthHost, hosts.apiHost, data.device_code, Date.now(), ctx.signal);
+            const verificationUri = data.verification_uri_complete ?? data.verification_uri;
+            ctx.notify({ type: 'device_code', userCode: data.user_code, verificationUri, expiresIn: data.expires_in });
+            const tokenResult = await pollForToken(hosts.oauthHost, hosts.apiHost, data.device_code, Date.now(), ctx.signal, data.interval);
             const [accessToken, proxyEp] = tokenResult.access.split('|');
             const expires = tokenResult.expires;
             const region = effectiveDomain ? 'ghe' : 'github.com';
@@ -133,7 +165,7 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
             const updated = await cs.modify('github-copilot', async (state: any) => {
                 const [access, proxyEp] = state.access.split('|');
                 const tokenRes = await fetch(`${hosts.apiHost}/copilot_internal/v2/token`, {
-                    headers: { Authorization: `token ${access}` }
+                    headers: { Authorization: `token ${access}`, 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
                 });
                 if (!tokenRes.ok) {
                     if (tokenRes.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot token refresh failed');

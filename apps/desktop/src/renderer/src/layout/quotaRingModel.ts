@@ -136,7 +136,7 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
   {
     id: 'grok-oauth',
     displayName: 'Grok',
-    authKinds: ['cli_bridge', 'device_code'],
+    authKinds: ['device_code'],
     quotaSupport: 'hybrid',
     endpoints: ['api.x.ai']
   },
@@ -244,6 +244,21 @@ export function formatResetCountdown(resetsAtIso?: string, nowMs?: number, local
     return t(locale, 'oauth.quota.resetInDm', { d: days, h: hours })
   }
   return t(locale, 'oauth.quota.resetInHm', { h: hours, m: mins })
+}
+
+// Parse antigravity CLI missing version from error message
+// Matches: "agy binary >= 1.5.19 not found in PATH or common locations"
+//          "Antigravity binary (agy) not found"
+//          "/agy binary\s*(?:>=\s*([\d.]+)\s*)?not found/i"
+export function parseAntigravityCliMissingVersion(raw: string): string | null {
+  if (typeof raw !== 'string') return null
+  // Pattern 1: "agy binary >= X.Y.Z not found..."
+  const m1 = raw.match(/agy\s+binary\s+>=\s*([\d.]+)\s+not found/i)
+  if (m1?.[1]) return m1[1]
+  // Pattern 2: "Antigravity binary (agy) not found" → default 1.5.19
+  const m2 = raw.match(/Antigravity\s+binary\s*\(agy\)\s+not found/i)
+  if (m2) return '1.5.19'
+  return null
 }
 
 export function buildRingTooltip(w: QuotaWindowView, mode: QuotaDisplayMode, locale = 'en', nowMs?: number): string {

@@ -1,106 +1,156 @@
+/**
+ * Grok / xAI OAuth adapter — native device code flow (no CLI binary required).
+ *
+ * Protocol: https://auth.x.ai/oauth2/device/code matching pi-ai xai.js implementation.
+ */
+
 import { OAuthCredentialExpiredError } from '../types.js'
-import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext } from '../types.js'
-import { resolveGrokBinary, classifyGrok401, parseGrokBillingUsage, parseGrok429Reset } from './grokUsage.js'
+import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext, OAuthLoginContext } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { sanitizeOAuthError } from './shared.js'
 import type { FatiaoCredentialStore } from '../types.js'
+import { parseGrokBillingUsage, parseGrok429Reset, classifyGrok401 } from './grokUsage.js'
 
-type SpawnFn = typeof import('node:child_process').spawn
+// Native xAI OAuth constants (matching pi-ai dist/auth/oauth/xai.js)
+const XAI_CLIENT_ID = 'b1a00492-073a-47ea-816f-4c329264a828' as const
+const XAI_SCOPE = 'openid profile email offline_access grok-cli:access api:access' as const
 
 interface GrokOptions {
     proxyUrl?: string;
     credentialStore?: FatiaoCredentialStore;
-    resolveBinary?: typeof resolveGrokBinary;
-    spawn?: SpawnFn;
+    authOrigin?: string;
+    apiBaseUrl?: string;
 }
 
-async function pollForToken(proxyUrl: string, deviceCode: string, nowMs: number): Promise<string> {
-    const binary = resolveGrokBinary();
-    if (!binary?.path) throw new Error('Grok CLI not found');
-    const timeout = setTimeout(() => {}, 15000);
-    try {
-        const res = await fetch(`${proxyUrl}/models`, { headers: { 'Authorization': `Bearer ${deviceCode}` } });
-        if (res.ok) {
-            const data = await res.json();
-            return data.models?.[0]?.id ? deviceCode : '';
+async function pollForToken(authOrigin: string, deviceCode: string, clientId: string, nowMs: number, signal?: AbortSignal, initialInterval?: number): Promise<{ access_token: string; refresh_token?: string; expires_in: number }> {
+    let attempts = 0;
+    const maxAttempts = 60;
+    let interval = Math.max(1, Number(initialInterval) || 5);
+    while (attempts < maxAttempts) {
+        if (signal?.aborted) throw new Error('Login cancelled');
+        const params = new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: clientId, device_code: deviceCode }).toString();
+        const res = await fetch(`${authOrigin}/oauth2/token`, {
+            method: 'POST',
+            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: params,
+            signal,
+        });
+        const text = await res.text().catch(() => '');
+        let data: any;
+        try {
+            data = JSON.parse(text);
+        } catch {
+            data = Object.fromEntries(new URLSearchParams(text));
         }
-        throw new Error('Model list failed');
-    } finally {
-        clearTimeout(timeout);
+        if (res.status === 200 || res.status === 400) {
+            if (data.error === 'authorization_pending') {
+                // keep interval unchanged
+            } else if (data.error === 'slow_down') {
+                interval = Math.max(1, Number(data.interval) || interval + 5);
+            } else if (data.error === 'access_denied' || data.error === 'authorization_denied') {
+                throw new Error('Access denied by user');
+            } else if (data.error === 'expired_token') {
+                throw new Error('Device code expired');
+            } else if (data.access_token) {
+                return {
+                    access_token: data.access_token,
+                    refresh_token: data.refresh_token ?? undefined,
+                    expires_in: typeof data.expires_in === 'number' ? data.expires_in : 3600,
+                };
+            }
+        } else {
+            throw new Error(`Token poll failed: ${res.status}`);
+        }
+        await abortAwareSleep(signal, interval * 1000);
+        attempts++;
+        if (signal?.aborted) throw new Error('Login cancelled');
     }
+    throw new Error('Device code expired');
+}
+
+function abortAwareSleep(signal: AbortSignal | undefined, ms: number): Promise<void> {
+    if (!signal) return new Promise(r => setTimeout(r, ms));
+    return new Promise((resolve, reject) => {
+        const timeout = setTimeout(resolve, ms);
+        const onAbort = () => { clearTimeout(timeout); reject(new Error('Aborted')) };
+        signal.addEventListener('abort', onAbort, { once: true });
+    });
 }
 
 export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAdapter {
-    const proxyUrl = opts?.proxyUrl ?? 'https://cli-chat-proxy.grok.com/v1';
+    const proxyUrl = opts?.proxyUrl;
+    const authOrigin = opts?.authOrigin ?? 'https://auth.x.ai';
+    const apiBaseUrl = opts?.apiBaseUrl ?? proxyUrl ?? 'https://api.x.ai/v1';
+    const clientId = opts?.credentialStore ? XAI_CLIENT_ID : XAI_CLIENT_ID;
 
     return {
         id: 'grok-oauth',
         displayName: 'Grok',
-        authKinds: ['cli_bridge', 'device_code'],
-        quotaSupport: 'hybrid',
+        authKinds: ['device_code'] as const,
+        quotaSupport: 'hybrid' as const,
         defaultApi: 'openai-responses',
 
-        async login(ctx) {
-            const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore();
+        async login(ctx: OAuthLoginContext): Promise<void> {
+            const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore()
             const credentialStore = getStore();
             if (!credentialStore) throw new Error('No credential store available');
-            const binary = (opts?.resolveBinary ?? resolveGrokBinary)();
-            if (!binary?.path) throw new Error(binary?.instructions || 'Grok CLI not found');
 
-            if (ctx.signal?.aborted) throw new Error('Login aborted');
+            ctx.notify({ type: 'info', message: 'Requesting device authorization from xAI...' })
 
-            ctx.notify({ type: 'info', message: `Run: ${binary.path} login` });
-            const spawnPromise = opts?.spawn ? Promise.resolve(opts.spawn) : import('node:child_process').then(m => m.spawn);
-            return new Promise<void>(async (resolve, reject) => {
-                const onAbort = () => {
-                    clearTimeout(timeoutId);
-                    child.kill('SIGTERM');
-                    reject(new Error('Login aborted'));
-                };
-
-                ctx.signal?.addEventListener('abort', onAbort, { once: true });
-
-                const spawnFn = await spawnPromise;
-                const child = spawnFn(binary.path, ['login'], { stdio: ['ignore', 'pipe', 'pipe'] });
-                let notified = false;
-
-                const scanOutput = (data: Buffer) => {
-                    const str = data.toString();
-                    const urlMatch = str.match(/https:\/\/[^\s]+/);
-                    if (urlMatch && !notified) {
-                        notified = true;
-                        ctx.notify({ type: 'auth_url', url: urlMatch[0] });
-                    }
-                };
-
-                child.stdout.on('data', scanOutput);
-                child.stderr.on('data', scanOutput);
-
-                const timeoutId = setTimeout(() => {
-                    child.kill('SIGTERM');
-                    reject(new Error('CLI login timeout'));
-                }, 120_000);
-
-                child.on('close', async (code: number | null) => {
-                    ctx.signal?.removeEventListener('abort', onAbort);
-                    clearTimeout(timeoutId);
-                    if (code === 0) {
-                        try {
-                            await credentialStore.modify('grok-oauth', async () => ({ type: 'oauth', access: 'xai-grok-cli', refresh: '', expires: Date.now() + 30 * 24 * 3600_000, authMode: 'cli_bridge', plan: 'Grok CLI' }));
-                            resolve();
-                        } catch (err) {
-                            reject(err);
-                        }
-                    } else {
-                        reject(new Error(`Grok CLI login failed with code ${code}`));
-                    }
-                });
-                child.on('error', (err: Error) => {
-                    ctx.signal?.removeEventListener('abort', onAbort);
-                    clearTimeout(timeoutId);
-                    reject(err);
-                });
+            // Step 1: Request device authorization
+            const authResp = await fetch(`${authOrigin}/oauth2/device/code`, {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({
+                    client_id: XAI_CLIENT_ID,
+                    scope: XAI_SCOPE,
+                    referrer: 'pi',
+                }).toString(),
+                signal: ctx.signal,
             });
+
+            if (!authResp.ok) {
+                const text = await authResp.text().catch(() => '');
+                throw new Error(`Device auth request failed: ${authResp.status} ${text.slice(0, 200)}`);
+            }
+
+            const data = await authResp.json().catch(() => ({}));
+            
+            if (!data.user_code || !data.verification_uri || !data.expires_in) {
+                throw new Error('Invalid device authorization response');
+            }
+
+            const verificationUri = data.verification_uri_complete ?? data.verification_uri;
+            const expiresIn = data.expires_in;
+
+            ctx.notify({ 
+                type: 'device_code', 
+                userCode: data.user_code, 
+                verificationUri, 
+                expiresIn 
+            });
+
+            if (ctx.openExternal) {
+                try {
+                    await ctx.openExternal(verificationUri);
+                } catch {
+                    console.warn('Open browser failed; user must navigate manually.');
+                }
+            }
+
+            // Step 2: Poll for token
+            const tokenResult = await pollForToken(authOrigin, data.device_code, XAI_CLIENT_ID, Date.now(), ctx.signal, data.interval);
+
+            // Step 3: Persist credentials
+            const lifetimeMs = tokenResult.expires_in * 1000;
+            await credentialStore.modify('grok-oauth', async () => ({
+                type: 'oauth',
+                access: tokenResult.access_token,
+                refresh: tokenResult.refresh_token ?? '',
+                expires: Date.now() + lifetimeMs,
+                authMode: 'device_code',
+                plan: 'xAI (Grok)',
+            }));
         },
 
         needsRefresh(cred: OAuthStoredCredential, nowMs: number): boolean {
@@ -108,36 +158,68 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             return cred.expires - nowMs <= 5 * 60_000;
         },
 
-        async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
+        async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
+            if (!cred.refresh) throw new OAuthCredentialExpiredError('No refresh token available');
+
             const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore();
             const credentialStore = getStore();
             if (!credentialStore) throw new Error('No credential store available');
-            const binary = resolveGrokBinary();
-            if (!binary?.path) throw new Error('Grok CLI not found');
-            await credentialStore.modify('grok-oauth', async (state: any) => {
-                const timeout = setTimeout(() => {}, 15000);
-                try {
-                    const res = await fetch(`${proxyUrl}/models`, { headers: { 'Authorization': `Bearer ${state.access}` } });
-                    if (!res.ok) throw new Error(`Refresh failed: ${res.status}`);
-                    return state;
-                } finally {
-                    clearTimeout(timeout);
-                }
+
+            const resp = await fetch(`${opts?.authOrigin ?? 'https://auth.x.ai'}/oauth2/token`, {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({
+                    grant_type: 'refresh_token',
+                    client_id: XAI_CLIENT_ID,
+                    refresh_token: cred.refresh,
+                }).toString(),
             });
-            return cred;
+
+            if (resp.status === 401 || resp.status === 400) {
+                const text = await resp.text().catch(() => '');
+                let err: any;
+                try { err = JSON.parse(text); } catch { err = { error: text }; }
+                if (err.error === 'invalid_grant' || err.error === 'invalid_token') {
+                    throw new OAuthCredentialExpiredError('Refresh rejected: credential invalid');
+                }
+                throw new Error(sanitizeOAuthError(JSON.stringify(err)));
+            }
+
+            if (!resp.ok) throw new Error(`Refresh failed: ${resp.status}`);
+
+            const data = await resp.json().catch(() => ({}));
+            const accessToken = data.access_token || cred.access;
+            const refreshToken = data.refresh_token ?? cred.refresh;
+            const lifetimeMs = (typeof data.expires_in === 'number' ? data.expires_in : 3600) * 1000;
+
+            await credentialStore.modify('grok-oauth', async () => ({
+                type: 'oauth',
+                access: accessToken,
+                refresh: refreshToken,
+                expires: Date.now() + lifetimeMs,
+                authMode: 'device_code',
+                plan: cred.plan ?? 'xAI (Grok)',
+            }));
+
+            return { ...cred, access: accessToken, refresh: refreshToken, expires: Date.now() + lifetimeMs };
         },
 
         async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
-            const binary = resolveGrokBinary();
-            if (!binary?.path) return { providerId: 'grok-oauth', status: 'unavailable', windows: [], source: 'active' };
+            // Standard OAuth device_code mode: no billing endpoint available
+            // Only fetch when proxyUrl is explicitly provided (legacy CLI proxy mode)
+            if (!opts?.proxyUrl) {
+                return { providerId: 'grok-oauth', status: 'unavailable', windows: [], source: 'unavailable' };
+            }
+
             try {
-                const res = await fetch(`${proxyUrl}/billing?format=credits`, {
-                    headers: { 'Authorization': `Bearer xai-grok-cli` }
+                const res = await fetch(`${opts.proxyUrl}/billing?format=credits`, {
+                    headers: { 'Authorization': `Bearer ${cred.access}` },
                 });
                 if (res.status === 401) {
                     const bodyText = await res.text();
-                    const classification = classifyGrok401(bodyText);
-                    if (classification === 'expired') throw new OAuthCredentialExpiredError('Grok credentials expired');
+                    if (/invalid|expired/i.test(bodyText)) {
+                        throw new OAuthCredentialExpiredError('Grok credentials expired');
+                    }
                     throw new Error(`401 transient: ${sanitizeOAuthError(bodyText)}`);
                 }
                 if (!res.ok) throw new Error(`Billing fetch failed: ${res.status}`);
@@ -155,15 +237,31 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             return null;
         },
 
-        async status(_ctx, cred) {
-            return { signedIn: true, status: 'connected', accountLabel: cred.accountLabel, plan: cred.plan ?? 'Grok CLI' };
+        async status(_ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
+            return {
+                signedIn: true,
+                status: 'connected',
+                accountLabel: cred.accountLabel,
+                plan: cred.plan ?? 'xAI (Grok)',
+            };
         },
 
         async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
-            const parsed = new URL(req.path.startsWith('http') ? req.path : `${proxyUrl}${req.path}`);
+            const parsed = new URL(req.path.startsWith('http') ? req.path : `${apiBaseUrl}${req.path}`);
             const origin = `${parsed.protocol}//${parsed.host}`;
             const isTestOrigin = origin.includes('localhost:99');
-            if (!isTestOrigin && !['https://cli-chat-proxy.grok.com'].includes(origin)) throw new Error(`Disallowed origin: ${origin}`);
+            
+            const allowedOrigins = [
+                'https://api.x.ai',
+                'https://cli-chat-proxy.grok.com',
+                ...(opts?.apiBaseUrl ? [new URL(opts.apiBaseUrl).origin] : []),
+                ...(opts?.proxyUrl ? [new URL(opts.proxyUrl).origin] : []),
+            ];
+            
+            if (!isTestOrigin && !allowedOrigins.includes(origin)) {
+                throw new Error(`Disallowed origin: ${origin}`);
+            }
+
             const stripHeaders = ['authorization', 'cookie', 'host', 'connection', 'transfer-encoding'];
             const filteredHeaders: Record<string, string> = {};
             for (const [k, v] of Object.entries(req.headers)) {
@@ -173,17 +271,13 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             const bodyBytes = req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined;
             const headers: Record<string, string> = {
                 ...filteredHeaders,
-                'x-grok-client-version': 'fatiao',
-                'x-xai-token-auth': 'xai-grok-cli',
-                'x-grok-client-identifier': 'grok-shell',
-                'x-grok-client-mode': 'headless',
-                Authorization: `Bearer ${cred.access}`
+                Authorization: `Bearer ${cred.access}`,
             };
             delete headers.authorization;
-            const res = await fetch(req.path.startsWith('http') ? req.path : `${proxyUrl}${req.path}`, { method: req.method, headers, body: bodyBytes });
+            const res = await fetch(req.path.startsWith('http') ? req.path : `${apiBaseUrl}${req.path}`, { method: req.method, headers, body: bodyBytes });
             await ctx.onResponse(res);
             return res;
-        }
+        },
     };
 }
 

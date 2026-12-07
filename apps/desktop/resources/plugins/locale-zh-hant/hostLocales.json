@@ -754,6 +754,7 @@
     "oauth.quota.tooltipUnlimited": "無限額度",
     "oauth.quota.tooltipUnavailable": "暫無額度資料",
     "oauth.quota.tooltipPool": "額度池：{pool}",
-    "oauth.quota.tooltipModels": "適用模型：{models}"
+    "oauth.quota.tooltipModels": "適用模型：{models}",
+    "oauth.error.antigravityCliMissing": "未找到 Antigravity CLI（agy >= {version}），請先安裝並加入 PATH 後重試。"
   }
 }

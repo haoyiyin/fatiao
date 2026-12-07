@@ -114,12 +114,19 @@ test('TurnProcessRail.tsx renders both ft-turn-rail-failed-badge and ft-turn-rai
   assert.ok(railContent.includes('group.totalDurationMs'), 'should use group.totalDurationMs for completed turns')
 })
 
-test('App.css .ft-chat-jump-bottom retains position: sticky', () => {
+test('App.css .ft-chat-messages-wrap has position: relative and .ft-chat-jump-bottom uses absolute positioning', () => {
   const cssContent = fs.readFileSync(path.join(srcDir, 'App.css'), 'utf8')
+  const wrapMatch = cssContent.match(/\.ft-chat-messages-wrap\s*\{[^}]+\}/s)
+  assert.ok(wrapMatch, '.ft-chat-messages-wrap class found')
+  const wrapStyle = wrapMatch[0]
+  assert.ok(wrapStyle.includes('position: relative'), '.ft-chat-messages-wrap must have position: relative')
+  
   const jumpBottomMatch = cssContent.match(/\.ft-chat-jump-bottom\s*\{[^}]+\}/s)
   assert.ok(jumpBottomMatch, '.ft-chat-jump-bottom class found')
-  const styleBlock = jumpBottomMatch[0]
-  assert.ok(styleBlock.includes('position: sticky'), '.ft-chat-jump-bottom must have position: sticky')
+  const jumpStyle = jumpBottomMatch[0]
+  assert.ok(jumpStyle.includes('position: absolute'), '.ft-chat-jump-bottom must have position: absolute')
+  assert.ok(jumpStyle.includes('left: 50%'), '.ft-chat-jump-bottom must have left: 50%')
+  assert.ok(jumpStyle.includes('transform: translateX(-50%)'), '.ft-chat-jump-bottom must have transform: translateX(-50%)')
 })
 
 // Test 4: postToolWaiting transitions
@@ -287,16 +294,18 @@ test('shouldShowPreFirstTokenPending returns false when running=true, [user, ass
 
 // Test: .ft-chat-jump-bottom CSS assertions
 
-test('.ft-chat-jump-bottom has position: sticky, align-self: center, width: fit-content, no left/transform', () => {
+test('.ft-chat-jump-bottom uses absolute positioning with centered layout', () => {
   const cssContent = fs.readFileSync(path.join(srcDir, 'App.css'), 'utf8')
   const jumpBottomMatch = cssContent.match(/\.ft-chat-jump-bottom\s*\{[^}]+\}/s)
   assert.ok(jumpBottomMatch, '.ft-chat-jump-bottom class found')
   const styleBlock = jumpBottomMatch[0]
-  assert.ok(styleBlock.includes('position: sticky'), '.ft-chat-jump-bottom must have position: sticky')
-  assert.ok(styleBlock.includes('align-self: center'), '.ft-chat-jump-bottom must have align-self: center')
+  assert.ok(styleBlock.includes('position: absolute'), '.ft-chat-jump-bottom must have position: absolute')
+  assert.ok(styleBlock.includes('bottom: 16px'), '.ft-chat-jump-bottom must have bottom: 16px')
+  assert.ok(styleBlock.includes('left: 50%'), '.ft-chat-jump-bottom must have left: 50%')
+  assert.ok(styleBlock.includes('transform: translateX(-50%)'), '.ft-chat-jump-bottom must have transform: translateX(-50%)')
   assert.ok(styleBlock.includes('width: fit-content'), '.ft-chat-jump-bottom must have width: fit-content')
-  assert.ok(!styleBlock.includes('left: 50%'), '.ft-chat-jump-bottom must NOT have left: 50%')
-  assert.ok(!styleBlock.includes('translateX(-50%)'), '.ft-chat-jump-bottom must NOT have translateX(-50%)')
+  assert.ok(!styleBlock.includes('position: sticky'), '.ft-chat-jump-bottom must NOT have position: sticky')
+  assert.ok(!styleBlock.includes('align-self: center'), '.ft-chat-jump-bottom must NOT have align-self: center')
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

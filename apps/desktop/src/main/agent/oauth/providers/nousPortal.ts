@@ -16,44 +16,50 @@ interface NousPortalOptions {
     credentialStore?: FatiaoCredentialStore;
 }
 
-async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: number, signal?: AbortSignal): Promise<{ access: string; refresh?: string; expires: number }> {
+async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: number, signal?: AbortSignal, initialInterval?: number): Promise<{ access: string; refresh?: string; expires: number }> {
     let attempts = 0;
     const maxAttempts = 60;
+    let interval = Math.max(1, Number(initialInterval) || 5);
     while (attempts < maxAttempts) {
         if (signal?.aborted) throw new Error('Login cancelled');
-        const res = await fetch(`${portalOrigin}/oauth/device/token`, {
+        const res = await fetch(`${portalOrigin}/api/oauth/token`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({
-                client_id: CLIENT_ID,
-                grant_type: GRANT_TYPE,
-                device_code: deviceCode
-            })
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ client_id: CLIENT_ID, grant_type: GRANT_TYPE, device_code: deviceCode }),
+            signal,
         });
         if (res.status === 200) {
             const data = await res.json();
             if (!data.access_token || !data.expires_in) throw new Error('Invalid token response');
             return { access: data.access_token, refresh: typeof data.refresh_token === 'string' ? data.refresh_token : undefined, expires: Date.now() + data.expires_in * 1000 };
         } else if (res.status === 400) {
-            const err = await res.json();
+            const text = await res.text().catch(() => '');
+            let err: any;
+            try { err = JSON.parse(text); } catch { err = { error: text }; }
             if (err.error === 'authorization_pending') {
-                await new Promise(r => setTimeout(r, 5000));
-                attempts++;
-                if (signal?.aborted) throw new Error('Login cancelled');
-                continue;
+                // keep interval unchanged
             } else if (err.error === 'slow_down') {
-                await new Promise(r => setTimeout(r, 5000));
-                attempts++;
-                if (signal?.aborted) throw new Error('Login cancelled');
-                continue;
+                interval = Math.max(1, err.interval ?? interval + 5);
             } else {
                 throw new Error(sanitizeOAuthError(JSON.stringify(err)));
             }
         } else {
             throw new Error(`Token poll failed: ${res.status}`);
         }
+        await abortAwareSleep(signal, interval * 1000);
+        attempts++;
+        if (signal?.aborted) throw new Error('Login cancelled');
     }
     throw new Error('Device code expired');
+}
+
+function abortAwareSleep(signal: AbortSignal | undefined, ms: number): Promise<void> {
+    if (!signal) return new Promise(r => setTimeout(r, ms));
+    return new Promise((resolve, reject) => {
+        const timeout = setTimeout(resolve, ms);
+        const onAbort = () => { clearTimeout(timeout); reject(new Error('Aborted')) };
+        signal.addEventListener('abort', onAbort, { once: true });
+    });
 }
 
 export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscriptionAdapter {
@@ -71,22 +77,23 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
         defaultApi: 'openai-completions',
 
         async login(ctx) {
-            const res = await fetch(`${portalOrigin}/oauth/device/code`, {
+            const res = await fetch(`${portalOrigin}/api/oauth/device/code`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ client_id: CLIENT_ID, scope: SCOPE })
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ client_id: CLIENT_ID, scope: SCOPE }),
+                signal: ctx.signal,
             });
             if (!res.ok) throw new Error(`Device code request failed: ${res.status}`);
             const data = await res.json();
             if (!data.verification_uri || !data.device_code || !data.expires_in) {
                 throw new Error('Invalid device code response');
             }
-            const uri = data.verification_uri_complete ?? `${data.verification_uri}?code=${data.device_code}`;
+            const uri = data.verification_uri_complete ?? data.verification_uri;
             if (!uri.startsWith(portalOrigin) || uri.includes('@') || uri.includes('#')) {
                 throw new Error('Invalid verification URI: must match portal origin without credentials or hash');
             }
             ctx.notify({ type: 'device_code', userCode: data.user_code, verificationUri: uri, expiresIn: data.expires_in });
-            const tokens = await pollForToken(portalOrigin, data.device_code, Date.now(), ctx.signal);
+            const tokens = await pollForToken(portalOrigin, data.device_code, Date.now(), ctx.signal, data.interval);
             const cs = opts?.credentialStore ?? getOAuthCredentialStore();
             if (!cs) throw new Error('No credential store available');
             await cs.modify('nous-portal', async () => ({ type: 'oauth', access: tokens.access, refresh: tokens.refresh ?? '', expires: tokens.expires, plan: 'Nous Portal' }))
@@ -103,17 +110,15 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
             try {
                 await cs.modify('nous-portal', async (state: any) => {
                     if (!state?.refresh) throw new OAuthCredentialExpiredError('No refresh token available');
-                    const res = await fetch(`${portalOrigin}/oauth/device/token`, {
+                    const res = await fetch(`${portalOrigin}/api/oauth/token`, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                        body: new URLSearchParams({
-                            client_id: CLIENT_ID,
-                            grant_type: 'refresh_token',
-                            refresh_token: state.refresh
-                        })
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                        body: JSON.stringify({ client_id: CLIENT_ID, grant_type: 'refresh_token', refresh_token: state.refresh }),
                     });
                     if (res.status === 400) {
-                        const err = await res.json();
+                        const text = await res.text().catch(() => '');
+                        let err: any;
+                        try { err = JSON.parse(text); } catch { err = { error: text }; }
                         if (err.error === 'invalid_grant' || err.error === 'invalid_token' || err.error === 'refresh_token_reused') {
                             throw new OAuthCredentialExpiredError(sanitizeOAuthError(JSON.stringify(err)));
                         }

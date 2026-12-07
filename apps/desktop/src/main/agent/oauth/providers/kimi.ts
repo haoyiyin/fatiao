@@ -21,6 +21,11 @@ import { getOAuthCredentialStore } from '../storeRef'
 const DEFAULT_HOST = 'https://auth.kimi.com' as const
 const CLIENT_ID = '17e5f671-d194-4dfb-9706-5516cb48c098' as const
 
+const AUTH_HOSTS = {
+  'mainland-cn': 'https://auth.kimi.com',
+  global: 'https://auth.kimi.ai',
+} as const
+
 const ENDPOINTS = {
   deviceAuth: '/api/oauth/device_authorization',
   token: '/api/oauth/token',
@@ -30,6 +35,15 @@ const BASE_URLS = {
   'mainland-cn': 'https://api.kimi.com/coding/v1',
   global: 'https://api.kimi.ai/coding/v1',
 } as const
+
+type DeviceAuthResponse = {
+  device_code?: string
+  user_code?: string
+  verification_uri?: string
+  verification_uri_complete?: string
+  interval?: number
+  expires_in?: number
+}
 
 type Region = 'mainland-cn' | 'global'
 
@@ -70,22 +84,27 @@ export function createKimiOAuthAdapter(opts?: {
         region = (regionRaw === 'mainland-cn' || regionRaw === 'global') ? regionRaw : 'mainland-cn'
       }
       const baseUrl = BASE_URLS[region]
+      const authHost = opts?.host ?? AUTH_HOSTS[region]
 
       ctx.notify({ type: 'info', message: 'Requesting device authorization...' })
 
-      const authResp = await fetchJson(`${host}${ENDPOINTS.deviceAuth}`, {
+      const authRespRaw = await fetchJsonSafe(`${authHost}${ENDPOINTS.deviceAuth}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ client_id: clientId }),
+        headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ client_id: clientId }).toString(),
+        signal: ctx.signal,
       })
 
-      if (!authResp || typeof authResp !== 'object') throw new Error('Invalid device authorization response')
+      if (!authRespRaw || typeof authRespRaw !== 'object') throw new Error('Invalid device authorization response')
 
-      const userCode = (authResp as any).user_code || (authResp as any).device_code
+      const authResp = authRespRaw as DeviceAuthResponse
+
+      const deviceCode = (authResp as any).device_code
+      const userCode = (authResp as any).user_code || deviceCode
       const verificationUri = (authResp as any).verification_uri_complete || (authResp as any).verification_uri
       const expiresIn = (authResp as any).expires_in ?? 900
 
-      if (!userCode || !verificationUri) throw new Error('Missing device code or verification URI')
+      if (!deviceCode || !userCode || !verificationUri) throw new Error('Missing device code or verification URI')
 
       ctx.notify({ type: 'device_code', userCode, verificationUri, expiresIn })
 
@@ -98,27 +117,41 @@ export function createKimiOAuthAdapter(opts?: {
       }
 
       let tokenResp: Record<string, unknown> | undefined
-      let interval = (authResp as any).interval ?? 5
+      let interval = Math.max(1, Number(authResp.interval) || 5)
+      const expiresInRaw = authResp.expires_in
+      const expiresAtMs = typeof expiresInRaw === 'number' && expiresInRaw > 0 ? Date.now() + (expiresInRaw < 100_000 ? expiresInRaw * 1000 : expiresInRaw) : Date.now() + 900_000
 
       while (!tokenResp) {
+        if (ctx.signal.aborted) throw new Error('Device flow cancelled by user')
+        if (Date.now() >= expiresAtMs) throw new Error('Device code expired')
+
         try {
-          const pollResp = await fetchJson(`${host}${ENDPOINTS.token}`, {
+          const pollResp = await fetch(`${authHost}${ENDPOINTS.token}`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: `grant_type=urn:ietf:params:oauth:grant-type:device_code&client_id=${clientId}&code=${userCode}`,
+            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: clientId, device_code: deviceCode }).toString(),
+            signal: ctx.signal,
           })
 
-          if (pollResp && typeof pollResp === 'object') {
-            if ((pollResp as any).error === 'authorization_pending') {
-              // continue polling
-            } else if ((pollResp as any).error === 'slow_down') {
-              interval += 5
-            } else if ((pollResp as any).error === 'expired_token') {
-              throw new Error('Device code expired')
-            } else if ((pollResp as any).access_token) {
-              tokenResp = pollResp as Record<string, unknown>
-              break
-            }
+          const text = await pollResp.text().catch(() => '')
+          const json = JSON.parse(text.slice(0, 10_000)) as Record<string, unknown>
+
+          if (pollResp.ok && json.access_token) {
+            tokenResp = json
+            break
+          }
+
+          const err = (json as any)?.error
+          if (err === 'authorization_pending') {
+            // keep polling without changing interval
+          } else if (err === 'slow_down') {
+            interval += 5
+          } else if (err === 'expired_token' || err === 'access_denied') {
+            throw new Error('Device code expired or access denied')
+          } else if (err === 'invalid_grant') {
+            throw new OAuthCredentialExpiredError('Invalid grant')
+          } else if (!pollResp.ok) {
+            throw new Error(`${pollResp.status}: ${sanitizeOAuthError(text.slice(0, 200))}`)
           }
         } catch (err) {
           const msg = sanitizeOAuthError(err)
@@ -126,13 +159,13 @@ export function createKimiOAuthAdapter(opts?: {
           throw err
         }
 
-        if (ctx.signal.aborted) throw new Error('Device flow cancelled by user')
-        await sleep(interval * 1000)
+        await abortAwareSleep(ctx.signal, interval * 1000)
       }
 
       const accessToken = (tokenResp as any).access_token
       const refreshToken = (tokenResp as any).refresh_token
-      const lifetimeMs = (tokenResp as any).expires_in ?? 3600_000
+      const rawLifetime = (tokenResp as any).expires_in
+      const lifetimeMs = typeof rawLifetime === 'number' && rawLifetime > 0 ? (rawLifetime < 100_000 ? rawLifetime * 1000 : rawLifetime) : 3600_000
 
       const plan = region === 'global' ? 'Kimi Code · Global' : 'Kimi Code · CN'
       const store = getStore()
@@ -162,11 +195,12 @@ export function createKimiOAuthAdapter(opts?: {
       const store = getStore()
       if (!store) throw new Error('OAuth credential store not available')
 
-      const hostUrl = new URL(host)
-      const resp = await fetch(`${hostUrl.origin}${ENDPOINTS.token}`, {
+      const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
+      const authHost = opts?.host ?? AUTH_HOSTS[region]
+      const resp = await fetch(`${authHost}${ENDPOINTS.token}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: `grant_type=refresh_token&client_id=${CLIENT_ID}&refresh_token=${cred.refresh}`,
+        headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'refresh_token', client_id: CLIENT_ID, refresh_token: cred.refresh }).toString(),
       })
 
       if (resp.status === 401 || resp.status === 400) {
@@ -181,8 +215,8 @@ export function createKimiOAuthAdapter(opts?: {
       const data = await resp.json().catch(() => ({}))
       const accessToken = (data as any).access_token || cred.access
       const refreshToken = (data as any).refresh_token ?? cred.refresh
-      const lifetimeMs = (data as any).expires_in ?? 3600_000
-      const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
+      const rawLifetime = (data as any).expires_in
+      const lifetimeMs = typeof rawLifetime === 'number' && rawLifetime > 0 ? (rawLifetime < 100_000 ? rawLifetime * 1000 : rawLifetime) : 3600_000
       const plan = region === 'global' ? 'Kimi Code · Global' : 'Kimi Code · CN'
 
       await store.modify('kimi-oauth', async () => ({
@@ -295,7 +329,7 @@ export function createKimiOAuthAdapter(opts?: {
   }
 }
 
-async function fetchJson(url: string, init: RequestInit): Promise<unknown> {
+async function fetchJsonSafe(url: string, init: RequestInit): Promise<unknown> {
   const resp = await fetch(url, init)
   if (!resp.ok) {
     const text = await resp.text().catch(() => '')
@@ -304,8 +338,12 @@ async function fetchJson(url: string, init: RequestInit): Promise<unknown> {
   return resp.json().catch(() => ({}))
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+function abortAwareSleep(signal: AbortSignal, ms: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(resolve, ms)
+    const onAbort = () => { clearTimeout(timeout); reject(new Error('Aborted')) }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 export const kimiOAuthAdapter = createKimiOAuthAdapter()

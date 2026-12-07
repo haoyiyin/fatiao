@@ -193,7 +193,11 @@ function rejectAllPending(reason: string): void {
 
 // ── interaction factory ──
 
-export function createAuthInteraction(signal: AbortSignal, providerId?: string): AuthInteraction {
+export function createAuthInteraction(
+  signal: AbortSignal,
+  providerId?: string,
+  opts?: { openExternal?: boolean },
+): AuthInteraction {
   return {
     signal,
     prompt: async (p: AuthPrompt): Promise<string> => {
@@ -223,7 +227,7 @@ export function createAuthInteraction(signal: AbortSignal, providerId?: string):
         const e = event as { type: 'device_code'; userCode?: string; verificationUri?: string; code?: string; verificationUrl?: string }
         const userCode = e.userCode ?? e.code ?? ''
         const verificationUri = e.verificationUri ?? e.verificationUrl ?? ''
-        if (verificationUri && assertOpenExternalUrl(verificationUri)) {
+        if (opts?.openExternal !== false && verificationUri && assertOpenExternalUrl(verificationUri)) {
           void shell.openExternal(verificationUri)
         }
         const payload: Record<string, unknown> = {
@@ -239,7 +243,7 @@ export function createAuthInteraction(signal: AbortSignal, providerId?: string):
       }
       if (event.type === 'auth_url') {
         const opened = assertOpenExternalUrl(event.url)
-        if (opened) void shell.openExternal(event.url)
+        if (opts?.openExternal !== false && opened) void shell.openExternal(event.url)
         if (opened) {
           const payload: Record<string, unknown> = { type: 'auth_url', url: event.url, opened: true }
           if (providerId) payload.providerId = providerId
