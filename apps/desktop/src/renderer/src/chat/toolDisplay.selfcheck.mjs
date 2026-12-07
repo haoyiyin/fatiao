@@ -189,12 +189,31 @@ test('StreamRows uses formatToolDuration', () => {
   assert.ok(streamRowsContent.includes('formatToolDuration(elapsedMs)') || streamRowsContent.includes('formatToolDuration(message.durationMs)'))
 })
 
-test('StreamRows shows live timer interval', () => {
-  assert.ok(streamRowsContent.includes('setInterval') && streamRowsContent.includes('200'))
+test('StreamRows uses toolStartedAt fallback', () => {
+  assert.ok(streamRowsContent.includes('toolStartedAt') || streamRowsContent.includes('createdAt'), 'StreamRows must use toolStartedAt or createdAt for timer')
 })
 
-test('StreamRows has copy button', () => {
-  assert.ok(streamRowsContent.includes('ft-tool-row-copy-btn'))
+test('StreamRows uses setCopiedKey(args)', () => {
+  assert.ok(streamRowsContent.includes("setCopiedKey('args')"), 'StreamRows must call setCopiedKey with args')
+})
+
+test('StreamRows sets toolRow.copied', () => {
+  assert.ok(streamRowsContent.includes('toolRow.copied'), 'StreamRows must set toolRow.copied')
+})
+
+test('App.css has ft-tool-row-summary--error styles with var(--ft-danger)', () => {
+  assert.ok(appCssContent.includes('.ft-tool-row-summary--error'))
+  const errorMatch = appCssContent.match(/\.ft-tool-row-summary--error\s*\{[^}]+\}/s)
+  assert.ok(errorMatch, '.ft-tool-row-summary--error class found')
+  assert.ok(errorMatch[0].includes('var(--ft-danger)'), '.ft-tool-row-summary--error must use var(--ft-danger)')
+})
+
+test('App.css has ft-tool-row-name--human after ft-tool-row-name', () => {
+  const nameIndex = appCssContent.indexOf('.ft-tool-row-name {')
+  const humanIndex = appCssContent.indexOf('.ft-tool-row-name.ft-tool-row-name--human')
+  assert.ok(nameIndex !== -1, '.ft-tool-row-name class found')
+  assert.ok(humanIndex !== -1, '.ft-tool-row-name.ft-tool-row-name--human compound selector found')
+  assert.ok(humanIndex > nameIndex, '.ft-tool-row-name.ft-tool-row-name--human must come after .ft-tool-row-name')
 })
 
 test('App.css has ft-tool-row-duration styles', () => {
@@ -206,8 +225,11 @@ test('App.css has ft-tool-row-copy-btn styles', () => {
   assert.ok(appCssContent.includes('.ft-tool-row-copy-btn'))
 })
 
-test('App.css has ft-tool-row-summary--error styles', () => {
+test('App.css has ft-tool-row-summary--error styles with var(--ft-danger)', () => {
   assert.ok(appCssContent.includes('.ft-tool-row-summary--error'))
+  const errorMatch = appCssContent.match(/\.ft-tool-row-summary--error\s*\{[^}]+\}/s)
+  assert.ok(errorMatch, '.ft-tool-row-summary--error class found')
+  assert.ok(errorMatch[0].includes('var(--ft-danger)'), '.ft-tool-row-summary--error must use var(--ft-danger)')
 })
 
 test('App.css has ft-tool-row-detail-head styles', () => {

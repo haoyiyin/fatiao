@@ -295,6 +295,11 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
   const { locale } = useSettings().settings
   const [open, setOpen] = useState(false)
   const [elapsedMs, setElapsedMs] = useState<number | null>(null)
+  const [copiedKey, setCopiedKey] = useState<'args' | 'result' | null>(null)
+  const copiedTimerRef = useRef<NodeJS.Timeout | null>(null)
+  useEffect(() => () => {
+    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+  }, [])
   const running = message.toolRunning === true
   const ok = message.toolOk === true
   const isAsk = message.toolName === 'plugin.ask.question' || message.toolName === 'ask_user_question'
@@ -305,8 +310,9 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
       setElapsedMs(null)
       return
     }
+    const startTs = message.toolStartedAt ?? message.createdAt ?? Date.now()
     const interval = setInterval(() => {
-      setElapsedMs(Date.now() - (message.toolStartedAt ?? Date.now()))
+      setElapsedMs(Date.now() - startTs)
     }, 200)
     return () => clearInterval(interval)
   }, [running, message.toolStartedAt])
@@ -325,25 +331,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
       badgeCopy,
     ),
   })
-  const argsText = (() => {
-    try {
-      return message.toolArgs != null ? JSON.stringify(message.toolArgs, null, 2) : ''
-    } catch {
-      return String(message.toolArgs)
-    }
-  })()
-  const resultText = (() => {
-    // N2: the host already flattened pi's error envelope into plain text —
-    // never JSON-dump `{content:[{type:'text',text}]}` at the user.
-    if (message.toolOk === false && message.content) return message.content
-    if (message.toolValue == null) return message.toolOk === false ? message.content || '' : ''
-    if (typeof message.toolValue === 'string') return message.toolValue
-    try {
-      return JSON.stringify(message.toolValue, null, 2)
-    } catch {
-      return String(message.toolValue)
-    }
-  })()
+
   const commandText = cat === 'terminal' ? terminalCommandOf(message.toolArgs) : ''
   const promptText = cat === 'prompt' ? promptTextOf(message) : ''
   const promptLabel = typeof message.traceLabel === 'string' ? message.traceLabel : ''
@@ -363,6 +351,25 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
   // Duration display: live timer while running, static on completion
   const showDuration = running && elapsedMs != null ? shouldShowLiveToolTimer(elapsedMs) : (!running && message.durationMs != null)
   const durationText = running && elapsedMs != null ? formatToolDuration(elapsedMs) : (message.durationMs != null ? formatToolDuration(message.durationMs) : undefined)
+  const argsText = (() => {
+    try {
+      return message.toolArgs != null ? JSON.stringify(message.toolArgs, null, 2) : ''
+    } catch {
+      return String(message.toolArgs)
+    }
+  })()
+  const resultText = (() => {
+    // N2: the host already flattened pi's error envelope into plain text —
+    // never JSON-dump `{content:[{type:'text',text}]}` at the user.
+    if (message.toolOk === false && message.content) return message.content
+    if (message.toolValue == null) return message.toolOk === false ? message.content || '' : ''
+    if (typeof message.toolValue === 'string') return message.toolValue
+    try {
+      return JSON.stringify(message.toolValue, null, 2)
+    } catch {
+      return String(message.toolValue)
+    }
+  })()
   return (
     <div
       className="ft-tool-row"
@@ -381,7 +388,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
           <span aria-hidden="true">{CATEGORY_ICON[cat]}</span> {badge}
         </span>
         <span
-          className="ft-tool-row-name"
+          className={`ft-tool-row-name${humanized?.mapped === true ? ' ft-tool-row-name--human' : ''}`}
           title={!isAsk && !message.toolName ? message.content : undefined}
         >
           {isAsk ? t(locale, 'chat.askTrace') : (humanized?.mapped === true ? humanized.verb : message.toolName)}
@@ -389,15 +396,11 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
               render as a bare "⚙ Tool" — indistinguishable from a product bug. The
               raw pi sentence stays in `title`; the row gets a real label. */}
           {!isAsk && !message.toolName ? t(locale, 'chat.toolNameless') : null}
-          {/* Raw tool name when mapped */}
-          {humanized?.mapped === true && humanized.rawName !== humanized.verb && (
-            <span className="ft-tool-row-raw-name" title={humanized.rawName}> {' '}{humanized.rawName}</span>
-          )}
         </span>
         {promptHead.kind && <span className="ft-tool-row-kind">{promptHead.kind}</span>}
         {running ? (
           <span className="ft-tool-row-summary" aria-label={t(locale, 'chat.toolRunning')}>
-            {t(locale, 'chat.toolRunning')}
+            {commandText.slice(0, 60) || humanized?.target || t(locale, 'chat.toolRunning')}
             <span className="ft-tool-row-dots" />
           </span>
         ) : isAsk ? (
@@ -424,7 +427,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
             {commandText.slice(0, 60)}
           </span>
         ) : humanized?.target ? (
-          <span className="ft-tool-row-summary" title={humanized.target}>
+          <span className="ft-tool-row-summary ft-tool-row-summary--target" title={humanized.target}>
             {humanized.target}
           </span>
         ) : (
@@ -438,30 +441,48 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
       {open && (
         <div className="ft-tool-row-detail">
           {/* Arguments/Command section with copy button */}
-          {(cat === 'terminal' ? commandText : argsText) && (
-            <>
-              <div className="ft-tool-row-detail-head">
-                <span className="ft-tool-row-detail-label">
-                  {cat === 'terminal' ? t(locale, 'toolRow.command') : t(locale, 'chat.toolArgs')}
-                </span>
-                <button
-                  type="button"
-                  className="ft-tool-row-copy-btn"
-                  onClick={async () => {
-                    const text = cat === 'terminal' ? commandText : argsText
-                    await navigator.clipboard.writeText(text)
-                    // 1500ms feedback
-                    setTimeout(() => {}, 1500)
-                  }}
-                  aria-label={t(locale, 'toolRow.copy')}
-                  title={t(locale, 'toolRow.copy')}
-                >
-                  {t(locale, 'toolRow.copy')}
-                </button>
-              </div>
-              <pre className="ft-tool-row-pre">{cat === 'terminal' ? commandText : argsText}</pre>
-            </>
-          )}
+          {(() => {
+            const argsPayload = cat === 'terminal' ? commandText : argsText
+            const rawNameBadge = humanized?.mapped === true && humanized.rawName ? (<code className="ft-tool-row-raw-name" title={t(locale, 'toolRow.rawName')}>{humanized.rawName}</code>) : null
+            return (
+              <>
+                {argsPayload && (
+                  <div className="ft-tool-row-detail-head">
+                    <span className="ft-tool-row-detail-label">
+                      {cat === 'terminal' ? t(locale, 'toolRow.command') : t(locale, 'chat.toolArgs')}
+                    </span>
+                    {rawNameBadge && <>{rawNameBadge}</>}
+                    <button
+                      type="button"
+                      className="ft-tool-row-copy-btn"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void (async () => {
+                          try {
+                            const text = cat === 'terminal' ? commandText : argsText
+                            await navigator.clipboard.writeText(text)
+                            setCopiedKey('args')
+                            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+                            copiedTimerRef.current = setTimeout(() => setCopiedKey(null), 1500)
+                          } catch {
+                            // clipboard unavailable — stay silent
+                          }
+                        })()
+                      }}
+                      aria-label={t(locale, 'toolRow.copy')}
+                      title={t(locale, 'toolRow.copy')}
+                    >
+                      {copiedKey === 'args' ? t(locale, 'toolRow.copied') : t(locale, 'toolRow.copy')}
+                    </button>
+                  </div>
+                )}
+                {argsPayload && <pre className="ft-tool-row-pre">{cat === 'terminal' ? commandText : argsText}</pre>}
+                {!argsPayload && rawNameBadge && (
+                  <div className="ft-tool-row-detail-head">{rawNameBadge}</div>
+                )}
+              </>
+            )
+          })()}
           {isAsk && message.toolQuestion && (
             <>
               <div className="ft-tool-row-detail-label">{t(locale, 'chat.askQuestion')}</div>
@@ -494,15 +515,23 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
                 <button
                   type="button"
                   className="ft-tool-row-copy-btn"
-                  onClick={async () => {
-                    await navigator.clipboard.writeText(resultText)
-                    // 1500ms feedback
-                    setTimeout(() => {}, 1500)
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void (async () => {
+                      try {
+                        await navigator.clipboard.writeText(resultText)
+                        setCopiedKey('result')
+                        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+                        copiedTimerRef.current = setTimeout(() => setCopiedKey(null), 1500)
+                      } catch {
+                        // clipboard unavailable — stay silent
+                      }
+                    })()
                   }}
                   aria-label={t(locale, 'toolRow.copy')}
                   title={t(locale, 'toolRow.copy')}
                 >
-                  {t(locale, 'toolRow.copy')}
+                  {copiedKey === 'result' ? t(locale, 'toolRow.copied') : t(locale, 'toolRow.copy')}
                 </button>
               </div>
               <pre className="ft-tool-row-pre">{resultText}</pre>

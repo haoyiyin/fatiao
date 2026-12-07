@@ -611,26 +611,22 @@ export default function MessageList({
             {m.role === 'tool-call' ? (
               <ToolCallRow message={m} />
             ) : (
-              <> {/* #293: attach turn process rail to assistant messages */}
-                {railByAssistantId.has(m.id) && (
-                  <TurnProcessRail group={railByAssistantId.get(m.id)!} />
-                )}
-                <MessageBubble
-                  message={m}
-                  canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
-                  isLastAssistant={i === lastAssistantDisplayIdx}
-                  sessionId={active?.id}
-                  nestedTools={m.role === 'assistant' ? toolsByAssistantId.get(m.id) : undefined}
-                  suppressOwnThinking={suppressOwnThinkingIds.has(m.id)}
-                  retry={buildRetry(m)}
-                  onEditSave={
-                    onEditSave && active
-                      ? (messageId, content, kbIds, kbSegments, knowledgeBases) =>
-                          onEditSave(active.id, messageId, content, kbIds, kbSegments, knowledgeBases)
-                      : undefined
-                  }
-                />
-              </>
+              <MessageBubble
+                message={m}
+                canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
+                isLastAssistant={i === lastAssistantDisplayIdx}
+                sessionId={active?.id}
+                nestedTools={m.role === 'assistant' ? toolsByAssistantId.get(m.id) : undefined}
+                suppressOwnThinking={suppressOwnThinkingIds.has(m.id)}
+                retry={buildRetry(m)}
+                processRail={railByAssistantId.has(m.id) ? <TurnProcessRail group={railByAssistantId.get(m.id)!} /> : undefined}
+                onEditSave={
+                  onEditSave && active
+                    ? (messageId, content, kbIds, kbSegments, knowledgeBases) =>
+                        onEditSave(active.id, messageId, content, kbIds, kbSegments, knowledgeBases)
+                    : undefined
+                }
+              />
             )}
           {m.role === 'assistant' && cardIds.length > 0 && (
             <div className="ft-artifact-card-group">
@@ -650,22 +646,22 @@ export default function MessageList({
             </div>
           )}
           {/* Follow-up chips: only on last finished assistant with followUps */}
-          {i === lastAssistantDisplayIdx &&
-            !active?.running &&
-            m.durationMs != null &&
-            m.followUps &&
-            m.followUps.length > 0 && (
-              <div className="ft-followups">
-                <div className="ft-followups-label">{t(locale, 'chat.followUps.label')}</div>
-                <div className="ft-followups-chips">
-                  {m.followUps.map((text, fi) => (
-                    <button key={fi} className="ft-chip" onClick={() => onSend?.(text)}>
-                      {text}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+      {i === lastAssistantDisplayIdx &&
+        !active?.running &&
+        m.durationMs != null &&
+        m.followUps &&
+        m.followUps.length > 0 && (
+          <div className="ft-followups">
+            <div className="ft-followups-label">{t(locale, 'chat.followUps.label')}</div>
+            <div className="ft-followups-chips">
+              {m.followUps.map((text, fi) => (
+                <button key={fi} className="ft-chip" onClick={() => onSend?.(text)}>
+                  {text}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </React.Fragment>
       </React.Fragment>
       )})}
@@ -701,7 +697,6 @@ export default function MessageList({
           </div>
         </div>
       )}
-      {/* With no persisted assistant yet, keep promote rows below ephemeral output. */}
       {lastAssistantIdx < 0 && pendingPromotes.map((m) => (
         <MessageBubble
           key={m.id}
@@ -711,13 +706,6 @@ export default function MessageList({
           sessionId={active?.id}
         />
       ))}
-
-      {/* #293: trailing active rail when tools are still running with no final answer */}
-      {trailingActiveRail && (
-        <div className="ft-bubble-wrap ft-bubble-wrap-assistant">
-          <TurnProcessRail group={trailingActiveRail} />
-        </div>
-      )}
 
       {/* Jump-to-bottom pill when detached from bottom (not in preview mode) */}
       {!isPreview && detached && (

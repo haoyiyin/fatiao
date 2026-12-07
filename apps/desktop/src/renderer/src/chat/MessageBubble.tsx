@@ -211,6 +211,7 @@ function ThinkingScroll({
       if (shouldDetachOnWheel(e.deltaY)) {
         stickRef.current = false
         setDetached(true)
+        onUserDetachedChange?.(true)
         if (rAFScrollRef.current) {
           cancelAnimationFrame(rAFScrollRef.current)
           rAFScrollRef.current = null
@@ -229,6 +230,7 @@ function ThinkingScroll({
       if (shouldDetachOnTouchMove(touchStartY, currentY)) {
         stickRef.current = false
         setDetached(true)
+        onUserDetachedChange?.(true)
         if (rAFScrollRef.current) {
           cancelAnimationFrame(rAFScrollRef.current)
           rAFScrollRef.current = null
@@ -241,6 +243,7 @@ function ThinkingScroll({
       if (e.offsetX > el.clientWidth || e.offsetX < 0) {
         stickRef.current = false
         setDetached(true)
+        onUserDetachedChange?.(true)
         if (rAFScrollRef.current) {
           cancelAnimationFrame(rAFScrollRef.current)
           rAFScrollRef.current = null
@@ -316,25 +319,27 @@ function ThinkingScroll({
       </div>
       {/* Jump-to-latest button when detached from bottom */}
       {streaming && detached && !collapsed && (
-        <button
-          className="ft-thinking-jump-latest"
-          type="button"
-          onClick={() => {
-            const el = ref.current
-            if (el) {
-              stickRef.current = true
-              setDetached(false)
-              programmaticRef.current = true
-              el.scrollTop = el.scrollHeight
-              prevScrollTopRef.current = el.scrollTop
-              queueMicrotask(() => { programmaticRef.current = false })
-            }
-          }}
-          aria-label={t(locale, 'chat.jumpToLatest')}
-          title={t(locale, 'chat.jumpToLatest')}
-        >
-          {t(locale, 'chat.jumpToLatest')}
-        </button>
+        <div className="ft-thinking-jump-latest-wrap">
+          <button
+            className="ft-thinking-jump-latest"
+            type="button"
+            onClick={() => {
+              const el = ref.current
+              if (el) {
+                stickRef.current = true
+                setDetached(false)
+                programmaticRef.current = true
+                el.scrollTop = el.scrollHeight
+                prevScrollTopRef.current = el.scrollTop
+                queueMicrotask(() => { programmaticRef.current = false })
+              }
+            }}
+            aria-label={t(locale, 'chat.jumpToLatest')}
+            title={t(locale, 'chat.jumpToLatest')}
+          >
+            {t(locale, 'chat.jumpToLatest')}
+          </button>
+        </div>
       )}
     </div>
   )
@@ -464,13 +469,14 @@ interface MessageBubbleProps {
    */
   suppressOwnThinking?: boolean
   retry?: { label: string; onRetry: () => void }
+  processRail?: ReactNode
 }
 
 export function editWidthAtLeastBody(bodyWidth: number): number {
   return Math.max(320, bodyWidth)
 }
 
-export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, suppressOwnThinking, retry }: MessageBubbleProps): JSX.Element {
+export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, suppressOwnThinking, retry, processRail }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
@@ -604,17 +610,19 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
   // Live ticking for elapsed time while streaming
   const thinkingStreaming = liveStream && !hasContent
   const [liveElapsedMs, setLiveElapsedMs] = useState(0)
+
   useEffect(() => {
     if (!thinkingStreaming || !hasThinking) {
       setLiveElapsedMs(0)
       return
     }
     const startTs = message.thinkingStartedAt ?? message.createdAt
-    const id = setInterval(() => {
+    const interval = setInterval(() => {
       setLiveElapsedMs(Date.now() - startTs)
     }, 1000)
-    return () => clearInterval(id)
+    return () => clearInterval(interval)
   }, [thinkingStreaming, hasThinking, message.thinkingStartedAt, message.createdAt])
+
 
   const targetSessionId = sessionId ?? store.activeSessionId
   const toggleThinking = (): void => {
@@ -684,15 +692,13 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
                 : t(locale, 'chat.thinking.collapse')
             }
           >
+            {thinkingStreaming && <span className="ft-thinking-live-dot" aria-hidden="true" />}
             <span className="ft-assistant-thinking-chevron">
               {thinkingCollapsed ? '▸' : '▾'}
             </span>
             <span>
               {thinkingStreaming ? (
-                <>
-                  <span className="ft-thinking-live-dot" aria-hidden="true" />
-                  {t(locale, 'chat.thinking.active', { duration: formatThinkingDurationSeconds(liveElapsedMs) })}
-                </>
+                t(locale, 'chat.thinking.active', { duration: formatThinkingDurationSeconds(liveElapsedMs) })
               ) : message.thinkingDurationMs != null ? (
                 t(locale, 'chat.thinking.done', { duration: formatThinkingDurationSeconds(message.thinkingDurationMs) })
               ) : (
@@ -721,6 +727,7 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
           <div className="ft-assistant-row">
             <div className="ft-assistant-col">
               {/* Assistant logo and name hidden per issue #281 user confirmation. */}
+              {processRail}
               {thinkingBlock}
               {nestedTools && nestedTools.length > 0 && (
                 <div className="ft-nested-tools">

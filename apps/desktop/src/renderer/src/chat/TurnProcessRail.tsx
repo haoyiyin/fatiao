@@ -15,12 +15,23 @@ export function TurnProcessRail({ group }: TurnProcessRailProps): JSX.Element {
   const [expanded, setExpanded] = useState(group.isActive)
   const wasActiveRef = useRef(group.isActive)
   const userInteractedRef = useRef(false)
+  const [liveMs, setLiveMs] = useState<number | null>(null)
+  const activeStartRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!group.isActive) {
+      activeStartRef.current = null
+      setLiveMs(null)
+      return
+    }
+    if (activeStartRef.current == null) activeStartRef.current = Date.now()
+    const interval = setInterval(() => setLiveMs(Date.now() - (activeStartRef.current ?? Date.now())), 200)
+    return () => clearInterval(interval)
+  }, [group.isActive])
 
   // Auto-collapse when active -> inactive transition and user didn't interact
   useEffect(() => {
-    if (wasActiveRef.current && !group.isActive && !userInteractedRef.current) {
-      setExpanded(false)
-    }
+    shouldCollapseRailOnFinish(wasActiveRef.current, group.isActive, userInteractedRef.current) && setExpanded(false)
     wasActiveRef.current = group.isActive
   }, [group.isActive])
 
@@ -33,42 +44,29 @@ export function TurnProcessRail({ group }: TurnProcessRailProps): JSX.Element {
     userInteractedRef.current = true
   }
 
-  const summaryText = (() => {
-    if (group.failedCount > 0) {
-      return t(locale, 'chat.rail.summaryWithFailure', {
-        count: group.stepCount,
-        failed: group.failedCount,
-        duration: formatRailDuration(group.totalDurationMs),
-      })
-    }
-    if (group.totalDurationMs != null) {
-      return t(locale, 'chat.rail.summary', {
-        count: group.stepCount,
-        duration: formatRailDuration(group.totalDurationMs),
-      })
-    }
-    return t(locale, 'chat.rail.summaryNoDuration', {
-      count: group.stepCount,
-    })
-  })()
-
-  const ariaExpanded = expanded || group.isActive
+  const summaryText = t(locale, 'chat.rail.summaryNoDuration', { count: group.stepCount })
 
   return (
-    <div className="ft-turn-rail" data-step-count={group.stepCount}>
+    <div className="ft-turn-rail" data-step-count={group.stepCount} data-active={group.isActive || undefined}>
       <button
         type="button"
         className="ft-turn-rail-toggle"
         onClick={toggleExpand}
-        aria-expanded={ariaExpanded}
+        aria-expanded={expanded}
         aria-label={summaryText}
         title={summaryText}
       >
+        {group.isActive && <span className="ft-thinking-live-dot" aria-hidden="true" />}
+        <span className="ft-turn-rail-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
         <span className="ft-turn-rail-summary">{summaryText}</span>
         {group.failedCount > 0 && (
-          <span className="ft-turn-rail-failed-badge">· {t(locale, 'chat.rail.failedBadge', { count: group.failedCount })}</span>
+          <span className="ft-turn-rail-failed-badge">{t(locale, 'chat.rail.failedBadge', { count: group.failedCount })}</span>
         )}
-        <span className="ft-turn-rail-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+        {group.isActive && liveMs != null ? (
+          <span className="ft-turn-rail-meta">{formatRailDuration(liveMs)}</span>
+        ) : group.totalDurationMs != null ? (
+          <span className="ft-turn-rail-meta">{formatRailDuration(group.totalDurationMs)}</span>
+        ) : null}
       </button>
       {expanded && (
         <div className="ft-turn-rail-body">
@@ -76,6 +74,7 @@ export function TurnProcessRail({ group }: TurnProcessRailProps): JSX.Element {
             <div
               key={`${step.kind}-${idx}`}
               className={`ft-turn-rail-step ft-turn-rail-step-${step.kind}`}
+              data-step-status={step.kind === 'tool' ? (step.message.toolRunning ? 'running' : step.message.toolOk ? 'ok' : 'fail') : (step.streaming ? 'running' : 'ok')}
               onClick={handleStepClick}
             >
               {step.kind === 'thinking' ? (
@@ -86,9 +85,11 @@ export function TurnProcessRail({ group }: TurnProcessRailProps): JSX.Element {
             </div>
           ))}
           {group.postToolWaiting && (
-            <div className="ft-phase-hint">
-              <span className="ft-run-spinner" aria-hidden />
-              <span>{t(locale, 'chat.phase.synthesizing')}</span>
+            <div className="ft-turn-rail-step ft-turn-rail-step-phase" data-step-status="running">
+              <div className="ft-phase-hint">
+                <span className="ft-run-spinner" aria-hidden />
+                <span>{t(locale, 'chat.phase.synthesizing')}</span>
+              </div>
             </div>
           )}
         </div>
@@ -98,7 +99,9 @@ export function TurnProcessRail({ group }: TurnProcessRailProps): JSX.Element {
 }
 
 function ThinkingStep({ step, locale }: { step: NonNullable<TurnProcessGroup['steps'][number]> & { kind: 'thinking' }; locale: string }): JSX.Element {
-  const [collapsed, setCollapsed] = useState(true)
+  const [collapsed, setCollapsed] = useState(!step.streaming)
+  const firstLine = step.text.split('\n').find((l) => l.trim().length > 0) ?? ''
+  const snippet = firstLine.length > 0 ? firstLine.slice(0, 80) : t(locale, 'chat.rail.thinkingStep')
 
   return (
     <div className="ft-thinking-step">
@@ -110,14 +113,14 @@ function ThinkingStep({ step, locale }: { step: NonNullable<TurnProcessGroup['st
         aria-label={collapsed ? t(locale, 'chat.thinking.expand') : t(locale, 'chat.thinking.collapse')}
       >
         <span className="ft-thinking-step-chevron">{collapsed ? '▸' : '▾'}</span>
-        <span>{t(locale, 'chat.rail.thinkingStep')}</span>
+        <span className="ft-thinking-step-snippet">{snippet}</span>
         {step.durationMs != null && (
           <span className="ft-thinking-step-duration">{formatRailDuration(step.durationMs)}</span>
         )}
       </button>
       {!collapsed && (
         <div className="ft-thinking-step-content">
-          <pre>{step.text}</pre>
+          <div className="ft-thinking-step-body">{step.text}</div>
         </div>
       )}
     </div>

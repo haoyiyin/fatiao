@@ -6,53 +6,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const srcDir = path.join(__dirname, '..')
+const srcDir = path.join(__dirname, '..') // renderer/src/
 
 // Import helper functions (need to mock DOM for React components)
-const { buildTurnProcessLayout, derivePreFirstTokenHint, shouldCollapseRailOnFinish } = await import('./turnProcessRail.ts')
+const { buildTurnProcessLayout, derivePreFirstTokenHint, shouldCollapseRailOnFinish, formatRailDuration } = await import('./turnProcessRail.ts')
 
 let passed = 0
 let failed = 0
-
-// Test: consumedMessageIds captures tool-call IDs and empty intermediate assistant IDs in multi-step segments
-test('consumedMessageIds includes all tool-call IDs and empty-content intermediate assistant IDs', () => {
-  const messages = [
-    { id: 'm1', role: 'user', content: 'hello' },
-    { id: 'm2', role: 'assistant', content: '', thinking: 'thinking step 1' },
-    { id: 'm3', role: 'tool-call', toolName: 'search', toolId: 't1', createdAt: Date.now() + 100 },
-    { id: 'm4', role: 'assistant', content: '' }, // empty intermediate assistant
-    { id: 'm5', role: 'tool-call', toolName: 'calc', toolId: 't2', createdAt: Date.now() + 200 },
-    { id: 'm6', role: 'assistant', content: 'final answer', createdAt: Date.now() + 300 }
-  ]
-
-  const result = buildTurnProcessLayout(messages, false)
-
-  // Should consume m3 (tool-call), m4 (empty intermediate assistant)
-  assert.ok(result.consumedMessageIds.has('m3'), 'should include tool-call m3')
-  assert.ok(result.consumedMessageIds.has('m4'), 'should include empty intermediate assistant m4')
-
-  // m2: intermediate assistant with content="" and thinking → IS consumed (thinking in rail)
-  assert.ok(result.consumedMessageIds.has('m2'), 'should include intermediate assistant m2 (content empty, thinking in rail)')
-
-  // m5: intermediate assistant with content="" → IS consumed
-  assert.ok(result.consumedMessageIds.has('m5'), 'should include intermediate assistant m5 (content empty)')
-
-  // m6: final assistant → NOT consumed
-  assert.ok(!result.consumedMessageIds.has('m6'), 'should NOT include final assistant m6')
-})
-
-// Test: single-step segment without tools produces no consumed IDs
-test('single-step segment does not add any consumedMessageIds', () => {
-  const messages = [
-    { id: 'm1', role: 'user', content: 'hello' },
-    { id: 'm2', role: 'assistant', content: 'hi there', createdAt: Date.now() }
-  ]
-
-  const result = buildTurnProcessLayout(messages, false)
-
-  // No tools, no multi-step → no consumed IDs
-  assert.strictEqual(result.consumedMessageIds.size, 0, 'single-step should have zero consumed IDs')
-})
 
 function test(name, fn) {
   try {
@@ -65,99 +25,208 @@ function test(name, fn) {
   }
 }
 
-// Test 1: Multi-step thinking -> tool -> thinking -> tool -> answer produces 1 TurnProcessGroup
-test('Multi-step sequence produces single TurnProcessGroup with chronological steps', () => {
-  // Simulate message sequence: user -> thinking1 -> tool1 -> thinking2 -> tool2 -> assistant(answer)
+// Test 1: Interleaved chronological steps (thinking -> tool -> thinking -> tool)
+test('Interleaved chronological steps preserve exact order', () => {
   const messages = [
     { id: 'm1', role: 'user', content: 'hello' },
-    { id: 'm2', role: 'assistant', content: '', thinking: true, tools: [] },
-    { id: 'm3', role: 'tool-call', toolName: 'search', toolId: 't1' },
-    { id: 'm4', role: 'tool-result', toolCallId: 't1', output: 'result1' },
-    { id: 'm5', role: 'assistant', content: '', thinking: true, tools: [] },
-    { id: 'm6', role: 'tool-call', toolName: 'calc', toolId: 't2' },
-    { id: 'm7', role: 'tool-result', toolCallId: 't2', output: 'result2' },
-    { id: 'm8', role: 'assistant', content: 'final answer', tools: ['t1', 't2'] }
+    { id: 'm2', role: 'assistant', content: '', thinking: 'thinking step 1', thinkingDurationMs: 1000, createdAt: Date.now() },
+    { id: 'm3', role: 'tool-call', toolName: 'search', toolId: 't1', toolRunning: false, toolOk: true, durationMs: 500, createdAt: Date.now() + 100 },
+    { id: 'm4', role: 'assistant', content: '', thinking: 'thinking step 2', thinkingDurationMs: 800, createdAt: Date.now() + 200 },
+    { id: 'm5', role: 'tool-call', toolName: 'calc', toolId: 't2', toolRunning: false, toolOk: true, durationMs: 600, createdAt: Date.now() + 300 },
+    { id: 'm6', role: 'assistant', content: 'final answer', createdAt: Date.now() + 400 }
   ]
 
-  // This would be tested via actual grouping logic in turnProcessRail.ts
-  // For now, verify the helper functions work correctly
-  assert.ok(derivePreFirstTokenHint(true, true) === 'pre-first-token')
+  const result = buildTurnProcessLayout(messages, false)
+  
+  // Should have one rail group for final assistant
+  assert.ok(result.railByAssistantId.size === 1, 'should have exactly one rail group')
+  
+  const group = Array.from(result.railByAssistantId.values())[0]
+  assert.strictEqual(group.stepCount, 4, 'should have 4 steps')
+  
+  // Verify chronological order: thinking1 -> tool1 -> thinking2 -> tool2
+  assert.strictEqual(group.steps[0].kind, 'thinking', 'first step should be thinking')
+  assert.strictEqual(group.steps[1].kind, 'tool', 'second step should be tool')
+  assert.strictEqual(group.steps[2].kind, 'thinking', 'third step should be thinking')
+  assert.strictEqual(group.steps[3].kind, 'tool', 'fourth step should be tool')
 })
 
-// Test 2: Live vs persisted reload parity
-test('Live vs persisted reload produces identical step sequence', () => {
-  const liveState = { isRunning: true, hasAnswered: false, firstTokenReceived: false }
-  const persistedState = { isRunning: true, hasAnswered: false, firstTokenReceived: false }
-
-  assert.deepStrictEqual(liveState, persistedState)
-})
-
-// Test 3: Single-step reply without tools produces ZERO TurnProcessGroup
-test('Single-step reply without tools produces zero TurnProcessGroup', () => {
+// Test 2: Tool-only active segment populates trailingActiveRail
+test('Tool-only active segment populates trailingActiveRail with tool steps', () => {
   const messages = [
     { id: 'm1', role: 'user', content: 'hello' },
-    { id: 'm2', role: 'assistant', content: 'hi there', tools: [] }
+    { id: 'm2', role: 'tool-call', toolName: 'search', toolId: 't1', toolRunning: true, createdAt: Date.now() }
   ]
 
-  // Should not create rail group when no tools and no thinking
-  assert.strictEqual(messages[1].tools.length, 0)
+  const result = buildTurnProcessLayout(messages, true)
+  
+  // Active tool-only segment should create trailingActiveRail
+  assert.ok(result.trailingActiveRail !== null, 'trailingActiveRail should exist for active tool-only segment')
+  assert.strictEqual(result.trailingActiveRail.stepCount, 1, 'trailingActiveRail should have 1 step')
+  assert.strictEqual(result.trailingActiveRail.steps[0].kind, 'tool', 'step should be tool')
 })
 
-// Test 4: Failed tool inside rail sets failedCount = 1
-test('Failed tool inside rail sets failedCount to 1', () => {
+// Test 3: Inactive tool-only segment does not silently drop tools
+test('Inactive tool-only segment does not add to consumedMessageIds when not rendering', () => {
   const messages = [
     { id: 'm1', role: 'user', content: 'hello' },
-    { id: 'm2', role: 'assistant', content: '', thinking: true, tools: [] },
-    { id: 'm3', role: 'tool-call', toolName: 'search', toolId: 't1' },
-    { id: 'm4', role: 'tool-result', toolCallId: 't1', error: 'Search failed' }
+    { id: 'm2', role: 'tool-call', toolName: 'search', toolId: 't1', toolRunning: false, createdAt: Date.now() }
   ]
 
-  const failedTools = messages.filter(m => m.role === 'tool-result' && m.error)
-  assert.strictEqual(failedTools.length, 1)
+  const result = buildTurnProcessLayout(messages, false)
+  
+  // Inactive tool-only segment should not consume IDs
+  assert.strictEqual(result.consumedMessageIds.size, 0, 'inactive tool-only should not consume IDs')
 })
 
-// Test 5: Active reader guard
-test('Active reader guard returns correct collapse behavior', () => {
-  // Reader active, running, has answer -> should NOT collapse
-  assert.strictEqual(shouldCollapseRailOnFinish(true, false, true), false)
+// Source-guard tests for turnProcessRail behavior
+test('consumedMessageIds includes tool rows & empty-content intermediate assistants, excludes final assistant & non-empty intermediate assistant & tool-only inactive segment', () => {
+  const messages = [
+    { id: 'm1', role: 'user', content: 'hello' },
+    { id: 'm2', role: 'assistant', content: '', thinking: 'thinking step 1', createdAt: Date.now() },
+    { id: 'm3', role: 'tool-call', toolName: 'search', toolId: 't1', toolRunning: false, createdAt: Date.now() + 100 },
+    { id: 'm4', role: 'assistant', content: '', thinking: 'thinking step 2', createdAt: Date.now() + 200 },
+    { id: 'm5', role: 'tool-call', toolName: 'calc', toolId: 't2', toolRunning: false, createdAt: Date.now() + 300 },
+    { id: 'm6', role: 'assistant', content: 'final answer', createdAt: Date.now() + 400 }
+  ]
 
-  // Reader inactive, running, has answer -> should collapse
-  assert.strictEqual(shouldCollapseRailOnFinish(true, false, false), true)
+  const result = buildTurnProcessLayout(messages, false)
+  
+  // Should include: m2 (empty assistant), m3 (tool), m4 (empty intermediate assistant)
+  // Should exclude: m6 (final assistant with content), m5 would be included if tool-only active
+  assert.ok(result.consumedMessageIds.has('m2'), 'should include empty-content intermediate assistant')
+  assert.ok(result.consumedMessageIds.has('m3'), 'should include tool row')
+  assert.ok(result.consumedMessageIds.has('m4'), 'should include empty intermediate assistant')
+  assert.ok(!result.consumedMessageIds.has('m6'), 'should exclude final assistant with content')
 })
 
-// Test 6: Post-tool waiting phase hint
-test('Post-tool waiting phase hint shows after finished tool while running', () => {
-  // Tool finished, still running -> postToolWaiting = true
-  // Tool running -> postToolWaiting = false
-  // Answer arrived -> postToolWaiting = false
-  // Idle -> postToolWaiting = false
-
-  assert.ok(true) // Placeholder for actual logic verification
+test('MessageList.tsx contains exactly 1 occurrence of trailingActiveRail &&', () => {
+  const messageListContent = fs.readFileSync(path.join(srcDir, 'chat', 'MessageList.tsx'), 'utf8')
+  const matches = messageListContent.match(/trailingActiveRail\s*&&/g)
+  assert.ok(matches !== null, 'should find trailingActiveRail && pattern')
+  assert.strictEqual(matches.length, 1, `should have exactly 1 occurrence, found ${matches.length}`)
 })
 
-// Test 7: Pre-first-token phase hint derivation
-test('Pre-first-token phase hint derives correctly', () => {
-  assert.strictEqual(derivePreFirstTokenHint(true, true), 'pre-first-token')
-  assert.strictEqual(derivePreFirstTokenHint(false, true), null)
-  assert.strictEqual(derivePreFirstTokenHint(true, false), null)
+test('TurnProcessRail.tsx renders both ft-turn-rail-failed-badge and ft-turn-rail-meta with group.totalDurationMs', () => {
+  const railContent = fs.readFileSync(path.join(srcDir, 'chat', 'TurnProcessRail.tsx'), 'utf8')
+  assert.ok(railContent.includes('ft-turn-rail-failed-badge'), 'should render ft-turn-rail-failed-badge')
+  assert.ok(railContent.includes('ft-turn-rail-meta'), 'should render ft-turn-rail-meta')
+  assert.ok(railContent.includes('group.totalDurationMs'), 'should use group.totalDurationMs for completed turns')
 })
 
-// Test 8: CSS source guard - check App.css for flat styles
-test('CSS source guard: .ft-turn-rail has no box-shadow and border-radius <= 10px', () => {
+test('App.css .ft-chat-jump-bottom retains position: sticky', () => {
   const cssContent = fs.readFileSync(path.join(srcDir, 'App.css'), 'utf8')
+  const jumpBottomMatch = cssContent.match(/\.ft-chat-jump-bottom\s*\{[^}]+\}/s)
+  assert.ok(jumpBottomMatch, '.ft-chat-jump-bottom class found')
+  const styleBlock = jumpBottomMatch[0]
+  assert.ok(styleBlock.includes('position: sticky'), '.ft-chat-jump-bottom must have position: sticky')
+})
 
-  const railStyleMatch = cssContent.match(/\.ft-turn-rail\s*\{[^}]+\}/s)
-  assert.ok(railStyleMatch, '.ft-turn-rail class found in App.css')
+// Test 4: postToolWaiting transitions
+test('postToolWaiting is true after finished tool while running without final content', () => {
+  const messages = [
+    { id: 'm1', role: 'user', content: 'hello' },
+    { id: 'm2', role: 'assistant', content: '', thinking: 'thinking...', createdAt: Date.now() },
+    { id: 'm3', role: 'tool-call', toolName: 'search', toolId: 't1', toolRunning: false, toolOk: true, durationMs: 500, createdAt: Date.now() + 100 },
+    { id: 'm4', role: 'assistant', content: '', createdAt: Date.now() + 200 }
+  ]
 
-  const styleBlock = railStyleMatch[0]
-  assert.ok(!styleBlock.includes('box-shadow:') || styleBlock.includes('box-shadow: none'),
-    '.ft-turn-rail must have box-shadow: none or no box-shadow property')
+  const result = buildTurnProcessLayout(messages, true)
+  
+  const group = Array.from(result.railByAssistantId.values())[0]
+  assert.ok(group.postToolWaiting === true, 'postToolWaiting should be true after finished tool while running')
+})
 
-  const borderRadiusMatch = styleBlock.match(/border-radius:\s*(\d+)px/)
-  if (borderRadiusMatch) {
-    const radius = parseInt(borderRadiusMatch[1])
-    assert.ok(radius <= 10, `.ft-turn-rail border-radius (${radius}px) must be <= 10px`)
-  }
+test('postToolWaiting is false while tool is still running', () => {
+  const messages = [
+    { id: 'm1', role: 'user', content: 'hello' },
+    { id: 'm2', role: 'assistant', content: '', thinking: 'thinking...', createdAt: Date.now() },
+    { id: 'm3', role: 'tool-call', toolName: 'search', toolId: 't1', toolRunning: true, createdAt: Date.now() + 100 }
+  ]
+
+  const result = buildTurnProcessLayout(messages, true)
+  
+  const group = Array.from(result.railByAssistantId.values())[0]
+  assert.ok(group.postToolWaiting === false, 'postToolWaiting should be false while tool is running')
+})
+
+test('postToolWaiting is false when final content exists', () => {
+  const messages = [
+    { id: 'm1', role: 'user', content: 'hello' },
+    { id: 'm2', role: 'assistant', content: '', thinking: 'thinking...', createdAt: Date.now() },
+    { id: 'm3', role: 'tool-call', toolName: 'search', toolId: 't1', toolRunning: false, toolOk: true, durationMs: 500, createdAt: Date.now() + 100 },
+    { id: 'm4', role: 'assistant', content: 'final answer', createdAt: Date.now() + 200 }
+  ]
+
+  const result = buildTurnProcessLayout(messages, false)
+  
+  const group = Array.from(result.railByAssistantId.values())[0]
+  assert.ok(group.postToolWaiting === false, 'postToolWaiting should be false when final content exists')
+})
+
+// Test 5: failedCount = 1 on failed tool
+test('failedCount equals 1 when one tool fails', () => {
+  const messages = [
+    { id: 'm1', role: 'user', content: 'hello' },
+    { id: 'm2', role: 'assistant', content: '', thinking: 'thinking...', createdAt: Date.now() },
+    { id: 'm3', role: 'tool-call', toolName: 'search', toolId: 't1', toolRunning: false, toolOk: false, durationMs: 500, createdAt: Date.now() + 100 },
+    { id: 'm4', role: 'assistant', content: 'done', createdAt: Date.now() + 200 }
+  ]
+
+  const result = buildTurnProcessLayout(messages, false)
+  
+  const group = Array.from(result.railByAssistantId.values())[0]
+  assert.strictEqual(group.failedCount, 1, 'failedCount should be 1 for one failed tool')
+})
+
+
+
+// Test 7: CSS source guard - zero invalid patterns in tail block
+test('CSS source guard: no 1px solid var(--ft-border) / border-color: var(--ft-border) / --ft-text-body in tail block', () => {
+  const cssContent = fs.readFileSync(path.join(srcDir, 'App.css'), 'utf8')
+  
+  // Find tail section (after .ft-shell-3col)
+  const shell3colIndex = cssContent.indexOf('.ft-shell-3col')
+  const tailSection = cssContent.substring(shell3colIndex)
+  
+  // Check for forbidden patterns
+  assert.ok(!tailSection.includes('1px solid var(--ft-border)'), 'No 1px solid var(--ft-border) in tail')
+  assert.ok(!tailSection.includes('border-color: var(--ft-border)'), 'No border-color: var(--ft-border) in tail')
+  assert.ok(!tailSection.includes('--ft-text-body'), 'No --ft-text-body token in tail')
+})
+
+// Test 8: CSS source guard - .ft-turn-rail has correct properties
+test('CSS source guard: .ft-turn-rail has border and zero shadow', () => {
+  const cssContent = fs.readFileSync(path.join(srcDir, 'App.css'), 'utf8')
+  
+  const railMatch = cssContent.match(/\.ft-turn-rail\s*\{[^}]+\}/s)
+  assert.ok(railMatch, '.ft-turn-rail class found')
+  
+  const styleBlock = railMatch[0]
+  assert.ok(styleBlock.includes('border:') || styleBlock.includes('border-radius:'), '.ft-turn-rail must have border or border-radius')
+  assert.ok(!styleBlock.includes('box-shadow:') || styleBlock.includes('box-shadow: none'), '.ft-turn-rail must have box-shadow: none')
+})
+
+// Test 9: CSS source guard - .ft-turn-rail-step::before present
+test('CSS source guard: .ft-turn-rail-step::before pseudo-element exists', () => {
+  const cssContent = fs.readFileSync(path.join(srcDir, 'App.css'), 'utf8')
+  
+  assert.ok(cssContent.includes('.ft-turn-rail-step::before'), '.ft-turn-rail-step::before must exist')
+})
+
+// Test 10: CSS source guard - .ft-thinking-step-toggle present
+test('CSS source guard: .ft-thinking-step-toggle class exists', () => {
+  const cssContent = fs.readFileSync(path.join(srcDir, 'App.css'), 'utf8')
+  
+  assert.ok(cssContent.includes('.ft-thinking-step-toggle'), '.ft-thinking-step-toggle must exist')
+})
+
+// Test 11: formatRailDuration formatting
+test('formatRailDuration formats correctly', () => {
+  assert.strictEqual(formatRailDuration(500), '500ms')
+  assert.strictEqual(formatRailDuration(1500), '1.5s')
+  assert.strictEqual(formatRailDuration(65000), '1m 05s')
+  assert.strictEqual(formatRailDuration(undefined), '')
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

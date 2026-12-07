@@ -33,7 +33,7 @@ export type WaitPhase = 'pre-first-token' | 'post-tool' | null
 /** Build turn process layout from display messages. Pure deterministic grouping. */
 export function buildTurnProcessLayout(
   displayMessages: ChatMessage[],
-  isRunning: boolean,
+  isRunningFlag: boolean,
 ): {
   railByAssistantId: Map<string, TurnProcessGroup>
   suppressOwnThinkingIds: Set<string>
@@ -87,75 +87,43 @@ export function buildTurnProcessLayout(
       }
     }
 
-    // #293: track IDs to consume (tool-calls + empty intermediate assistants)
-    for (const tool of toolRows) {
-      consumedMessageIds.add(tool.id)
-    }
-    for (let i = 0; i < assistantRows.length - 1; i++) {
-      const assistant = assistantRows[i]
-      const trimmedContent = typeof assistant.content === 'string' ? assistant.content.trim() : ''
-      // Empty text content → consume ID (thinking already in rail steps)
-      if (trimmedContent === '') {
-        consumedMessageIds.add(assistant.id)
-      }
-      // Non-empty text with thinking → keep visible, suppress duplicate rendering
-      else if (typeof assistant.thinking === 'string' && assistant.thinking.length > 0) {
-        suppressOwnThinkingIds.add(assistant.id)
-      }
-    }
+    // Compute before building steps
+    const isLastSegment = segment === segments[segments.length - 1]
+    const lastAssistant = assistantRows.length > 0 ? assistantRows[assistantRows.length - 1] : null
 
-    // Build steps chronologically
-    let lastWasTool = false
-    let lastAssistantIdx = -1
-
-    for (let i = 0; i < assistantRows.length; i++) {
-      const assistant = assistantRows[i]
-      const isLastAssistant = i === assistantRows.length - 1
-
-      // Intermediate assistant rows before final answer
-      if (!isLastAssistant) {
-        // If intermediate row has non-empty thinking, push thinking step
-        if (typeof assistant.thinking === 'string' && assistant.thinking.length > 0) {
+    // Build steps chronologically: single pass over segment
+    let suppressOwnThinkingIdsForThisSegment: Set<string> | undefined
+    for (const msg of segment) {
+      if (msg.role === 'assistant') {
+        // If non-empty thinking, push { kind: 'thinking', streaming flag }
+        if (typeof msg.thinking === 'string' && msg.thinking.length > 0) {
+          const streaming = msg === lastAssistant && isRunningFlag && isLastSegment && !msg.durationMs && !(typeof msg.content === 'string' && msg.content.trim().length > 0)
           steps.push({
             kind: 'thinking',
-            id: assistant.id,
-            text: assistant.thinking,
-            durationMs: assistant.thinkingDurationMs,
-            streaming: false,
+            id: msg.id,
+            text: msg.thinking,
+            durationMs: msg.thinkingDurationMs,
+            streaming,
           })
+          // Track IDs to suppress own thinking on final assistant (and non-empty intermediate assistants with thinking)
+          if (msg === lastAssistant || (typeof msg.content === 'string' && msg.content.trim().length > 0)) {
+            if (!suppressOwnThinkingIdsForThisSegment) suppressOwnThinkingIdsForThisSegment = new Set()
+            suppressOwnThinkingIdsForThisSegment.add(msg.id)
+          }
         }
-        // Intermediate rows with empty content are folded (not rendered separately)
-      } else {
-        // Final assistant row: if it has thinking, include it in rail and mark suppression
-        if (typeof assistant.thinking === 'string' && assistant.thinking.length > 0) {
-          steps.push({
-            kind: 'thinking',
-            id: assistant.id,
-            text: assistant.thinking,
-            durationMs: assistant.thinkingDurationMs,
-            streaming: !assistant.durationMs,
-          })
-          suppressOwnThinkingIds.add(assistant.id)
-        }
+      } else if (msg.role === 'tool-call') {
+        steps.push({
+          kind: 'tool',
+          message: msg,
+        })
       }
-
-      // Insert tool calls that occurred after this assistant but before next
-      while (lastWasTool && toolRows.length > 0) {
-        // Find tools that should come before this position
-        break
-      }
-      lastWasTool = false
-      lastAssistantIdx = i
     }
 
-    // Insert tool calls in chronological order
-    let toolIdx = 0
-    for (const tool of toolRows) {
-      steps.push({
-        kind: 'tool',
-        message: tool,
-      })
-      toolIdx++
+    // Add suppress IDs from this segment
+    if (suppressOwnThinkingIdsForThisSegment) {
+      for (const id of suppressOwnThinkingIdsForThisSegment) {
+        suppressOwnThinkingIds.add(id)
+      }
     }
 
     if (steps.length === 0) continue
@@ -187,15 +155,16 @@ export function buildTurnProcessLayout(
       }
     }
 
-    // Determine isActive: isRunning AND last segment AND (any tool running OR final assistant no duration)
-    const isLastSegment = segment === segments[segments.length - 1]
+    // Determine isActive: isRunning AND last segment AND (any tool running OR final assistant no duration OR tool-only awaiting synthesis)
     const hasRunningTool = toolRows.some((t) => t.toolRunning === true)
     const finalAssistant = assistantRows[assistantRows.length - 1]
     const finalStreaming = finalAssistant ? !finalAssistant.durationMs : false
-    const isActive = isRunning && isLastSegment && (hasRunningTool || finalStreaming)
+    const isActive = isRunningFlag && isLastSegment && (hasRunningTool || finalStreaming || (assistantRows.length === 0 && toolRows.length > 0))
 
-    // Determine postToolWaiting: isActive AND at least one tool AND NO tool running AND last msg is finished tool-call
-    const postToolWaiting = isActive && steps.some((s) => s.kind === 'tool') && !hasRunningTool
+    // Determine postToolWaiting: true ONLY when isActive && !hasRunningTool && lastStepIsFinishedTool && !finalHasContent
+    const lastStepIsFinishedTool = steps.length > 0 && steps[steps.length - 1]?.kind === 'tool' && !toolRows.some((t) => t.toolRunning === true)
+    const finalHasContent = finalAssistant && typeof finalAssistant.content === 'string' && finalAssistant.content.trim().length > 0
+    const postToolWaiting = isActive && !hasRunningTool && lastStepIsFinishedTool && !finalHasContent
 
     const group: TurnProcessGroup = {
       key: segment.map((m) => m.id).join('|'),
@@ -207,6 +176,20 @@ export function buildTurnProcessLayout(
       postToolWaiting,
     }
 
+    // Populate consumedMessageIds when rail renders (assistantRows.length > 0 || isActive)
+    if (assistantRows.length > 0 || isActive) {
+      // Add every tool.id in toolRows to consumedMessageIds
+      for (const tool of toolRows) {
+        consumedMessageIds.add(tool.id)
+      }
+      // For each intermediate assistant (i < assistantRows.length - 1), if trimmed content === '', add to consumedMessageIds
+      for (let i = 0; i < assistantRows.length - 1; i++) {
+        const assistant = assistantRows[i]
+        if (typeof assistant.content === 'string' && assistant.content.trim().length === 0) {
+          consumedMessageIds.add(assistant.id)
+        }
+      }
+    }
     // Attach to final assistant message
     if (assistantRows.length > 0) {
       const finalAssistant = assistantRows[assistantRows.length - 1]
