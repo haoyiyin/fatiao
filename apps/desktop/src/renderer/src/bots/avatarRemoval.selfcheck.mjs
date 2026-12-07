@@ -12,12 +12,28 @@ import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 function read(relFile) {
-  return readFileSync(join(here, relFile), 'utf8')
+  try {
+    return readFileSync(join(here, relFile), 'utf8')
+  } catch (e) {
+    console.error(`readFileSync error for ${relFile}:`, e.message)
+    throw e
+  }
 }
 
 let passed = 0
 let failed = 0
 function check(name, cond) {
+  if (typeof cond === 'function') {
+    try {
+      cond()
+      console.log(`PASS  ${name}`)
+      passed++
+    } catch (e) {
+      console.log(`FAIL  ${name}: ${e instanceof Error ? e.message : String(e)}`)
+      failed++
+    }
+    return
+  }
   if (cond) {
     console.log(`PASS  ${name}`)
     passed++
@@ -49,12 +65,14 @@ check('#285 BotConfigView does NOT render BotAvatarPresetPicker', !configSrc.inc
 check('#285 BotConfigView header passes draft name to BotAvatar', configSrc.includes('BotAvatar') && configSrc.includes('name: name.trim()'))
 
 // ── 4. Localized prompt added to config header ────────────────────────────────
+const configHeaderSrc = read('BotConfigView.tsx')
+assert.ok(configHeaderSrc.includes('bot.avatar.clickToGenerate'), 'BotConfigView uses bot.avatar.clickToGenerate key')
 
 // ── 5. i18n keys exist ────────────────────────────────────────────────────────
 const i18nSrc = read('../i18n/i18n.ts')
 
 // ── 6. Locale packs updated ───────────────────────────────────────────────────
-const locales = ['ar', 'es', 'ja', 'ko', 'ru']
+const locales = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
 for (const code of locales) {
   const locSrc = read(`../../../../resources/plugins/locale-${code}/hostLocales.json`)
 }
@@ -64,44 +82,66 @@ const cssSrc = read('../App.css')
 
 // ── New #285 assertions ────────────────────────────────────────────────────────
 check('#285 BotAvatar exports FATIAO_LOGO_SRC', () => {
-  const avatarsSrc = read('BotAvatar.tsx')
-  assert.ok(avatarsSrc.includes('export const FATIAO_LOGO_SRC'), 'FATIAO_LOGO_SRC exported')
-  assert.ok(!avatarsSrc.includes('require'), 'No require() in ESM module')
+  try {
+    const avatarsSrc = read('BotAvatar.tsx')
+    assert.ok(avatarsSrc.includes('export const FATIAO_LOGO_SRC'), 'FATIAO_LOGO_SRC exported')
+    assert.ok(!avatarsSrc.includes('require'), 'No require() in ESM module')
+  } catch (e) {
+    console.error('BotAvatar check failed:', e.message)
+    throw e
+  }
 })
 
 check('#285 buildBotAvatarPrompt function exists and uses t()', () => {
-  const avatarsSrc = read('BotAvatar.tsx')
-  assert.ok(avatarsSrc.includes('export function buildBotAvatarPrompt'), 'buildBotAvatarPrompt exported')
-  assert.ok(avatarsSrc.includes("t(locale, 'bot.avatar.generateTemplate'"), 'uses t() with template key')
+  try {
+    const avatarsSrc = read('BotAvatar.tsx')
+    assert.ok(avatarsSrc.includes('export function buildBotAvatarPrompt'), 'buildBotAvatarPrompt exported')
+    assert.ok(avatarsSrc.includes("t(locale, 'bot.avatar.generateTemplate'"), 'uses t() with template key')
+  } catch (e) {
+    console.error('buildBotAvatarPrompt check failed:', e.message)
+    throw e
+  }
 })
 
 check('#285 i18n + all 7 hostLocales.json carry bot.avatar.clickToGenerate and bot.avatar.generateTemplate', () => {
-  const fs = require('fs')
   const codes = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
   for (const code of codes) {
-    const path = `/home/user/fatiao-285-avatar/apps/desktop/resources/plugins/locale-${code}/hostLocales.json`
-    const data = JSON.parse(fs.readFileSync(path, 'utf8'))
+    const path = join(here, '../../../../resources/plugins/locale-' + code + '/hostLocales.json')
+    const data = JSON.parse(readFileSync(path, 'utf8'))
     const keys = Object.keys(data[code]?.strings || data[code])
     assert.ok(keys.includes('bot.avatar.clickToGenerate'), `locale-${code} has clickToGenerate`)
     assert.ok(keys.includes('bot.avatar.generateTemplate'), `locale-${code} has generateTemplate`)
   }
+  // Also assert i18nSrc includes both keys
+  assert.ok(i18nSrc.includes('bot.avatar.clickToGenerate'), 'i18n.ts has clickToGenerate')
+  assert.ok(i18nSrc.includes('bot.avatar.generateTemplate'), 'i18n.ts has generateTemplate')
 })
 
 check('#285 CreateBotModal/BotConfigView no preset picker', () => {
-  const createSrc = read('CreateBotModal.tsx')
-  const configSrc = read('BotConfigView.tsx')
-  assert.ok(!createSrc.includes('BotAvatarPresetPicker'), 'CreateBotModal no picker')
-  assert.ok(!configSrc.includes('BotAvatarPresetPicker'), 'BotConfigView no picker')
-  assert.ok(!createSrc.includes('DEFAULT_BOT_AVATAR_PRESET'), 'CreateBotModal no DEFAULT_BOT_AVATAR_PRESET')
-  assert.ok(!configSrc.includes('DEFAULT_BOT_AVATAR_PRESET'), 'BotConfigView no DEFAULT_BOT_AVATAR_PRESET')
+  try {
+    const createSrc = read('CreateBotModal.tsx')
+    const configSrc = read('BotConfigView.tsx')
+    assert.ok(!createSrc.includes('BotAvatarPresetPicker'), 'CreateBotModal no picker')
+    assert.ok(!configSrc.includes('BotAvatarPresetPicker'), 'BotConfigView no picker')
+    assert.ok(!createSrc.includes('DEFAULT_BOT_AVATAR_PRESET'), 'CreateBotModal no DEFAULT_BOT_AVATAR_PRESET')
+    assert.ok(!configSrc.includes('DEFAULT_BOT_AVATAR_PRESET'), 'BotConfigView no DEFAULT_BOT_AVATAR_PRESET')
+  } catch (e) {
+    console.error('CreateBotModal/BotConfigView check failed:', e.message)
+    throw e
+  }
 })
 
 check('#285 LeftSidebar/BotConfigView/AppShell clickable avatar triggers onGenerateAvatar', () => {
-  const sidebarSrc = read('../layout/LeftSidebar.tsx')
-  const appShellSrc = read('../layout/AppShell.tsx')
-  assert.match(sidebarSrc, /ft-sidebar-avatar-btn/, 'LeftSidebar renders ft-sidebar-avatar-btn')
-  assert.match(sidebarSrc, /onGenerateAvatar/, 'LeftSidebar passes onGenerateAvatar')
-  assert.match(appShellSrc, /onGenerateAvatar/, 'AppShell passes onGenerateAvatar prop')
+  try {
+    const sidebarSrc = read('../layout/LeftSidebar.tsx')
+    const appShellSrc = read('../layout/AppShell.tsx')
+    assert.match(sidebarSrc, /ft-sidebar-avatar-btn/, 'LeftSidebar renders ft-sidebar-avatar-btn')
+    assert.match(sidebarSrc, /onGenerateAvatar/, 'LeftSidebar passes onGenerateAvatar')
+    assert.match(appShellSrc, /onGenerateAvatar/, 'AppShell passes onGenerateAvatar prop')
+  } catch (e) {
+    console.error('LeftSidebar/AppShell check failed:', e.message)
+    throw e
+  }
 })
 
 check('#285 types.ts BOT_AVATAR_MAX_CHARS = 262_144', () => {

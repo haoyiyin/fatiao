@@ -672,6 +672,7 @@
     "bot.menu.publish": "Publicar en el Mercado",
     "workshop.botPublishNotice": "El paquete de este robot incluye su configuración básica, habilidades habilitadas y plugins de terceros habilitados. Los chats, memoria, credenciales de canales, trabajos programados y secretos se excluyen o ocultan automáticamente.",
     "workshop.botUnsubscribed": "Desuscripto; se mantuvo el robot local y sus datos",
+    "workshop.botSubscribed": "Suscrito y robot local creado",
     "workshop.uploadBot": "Publicar Robot",
     "chat.thinking.active": "Pensando… {duration}",
     "chat.thinking.done": "Pensó durante {duration}",

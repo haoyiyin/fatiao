@@ -1125,12 +1125,14 @@ export default function LeftSidebar({
             {
               slug: activeBotId,
               name: bot?.name ?? t(locale, 'nav.mainChat'),
-              description: `Bot: ${bot?.name ?? ''}`,
+              description: bot?.soul ?? '',
             },
           ]}
           open={publishModalOpen}
           onClose={() => setPublishModalOpen(false)}
           fixedSlug={publishFixedSlug}
+          hideTrigger
+          onNeedAgreement={(url) => void window.api.workshopOpenExternal({ url })}
         />
       )}
     </div>

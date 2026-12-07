@@ -38,7 +38,7 @@ export default function WorkshopList(props: {
   agreementNeeded?: boolean
   agreementUrl?: string
   onAgreementHandled?: () => void
-  onInstalled?: () => void
+  onInstalled?: (slug?: string) => void
 }): JSX.Element {
   const { kind, refreshKey, agreementNeeded, agreementUrl, onAgreementHandled, onInstalled } = props
   const { message: msg } = App.useApp()
@@ -292,12 +292,13 @@ export default function WorkshopList(props: {
           setItems((prev) =>
             prev.map((it) => (it.itemId === item.itemId ? { ...it, subscribed: true } : it)),
           )
-          if (kind === 'bot') {
-            msg.success(t(locale, 'workshop.botSubscribed'))
-          } else if (res.value?.status === 'installed') {
-            onInstalled?.()
-          } else if (res.value?.status === 'downloading') {
+          if (res.value?.status === 'downloading') {
             msg.info(t(locale, 'workshop.downloading'))
+          } else if (kind === 'bot') {
+            msg.success(t(locale, 'workshop.botSubscribed'))
+            onInstalled?.(res.value?.slug)
+          } else if (res.value?.status === 'installed') {
+            onInstalled?.(res.value?.slug)
           }
           await refresh()
         } else {

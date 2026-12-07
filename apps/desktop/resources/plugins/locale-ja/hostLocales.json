@@ -672,6 +672,7 @@
     "bot.menu.publish": "マーケットに公開",
     "workshop.botPublishNotice": "このボットの基本設定、有効なスキル、および有効なサードパーティプラグインが含まれています。チャット、メモリ、チャンネル認証情報、スケジュールされたジョブ、および秘密は自動的に除外または隠されます。",
     "workshop.botUnsubscribed": "購読解除されました。ローカルボットとそのデータは保持されました",
+    "workshop.botSubscribed": "購読してローカルボットを作成しました",
     "workshop.uploadBot": "ボットの公開",
     "chat.thinking.active": "思考中… {duration}",
     "chat.thinking.done": "{duration} 思考しました",

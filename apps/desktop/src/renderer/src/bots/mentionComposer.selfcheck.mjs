@@ -2,9 +2,11 @@
 // run: node --import tsx apps/desktop/src/renderer/src/bots/mentionComposer.selfcheck.mjs
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = '/home/user/fatiao-284-mentions'
+const here = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(here, '../../../../../..')
 const rendererSrc = join(ROOT, 'apps/desktop/src/renderer/src')
 const mainSrc = join(ROOT, 'apps/desktop/src/main')
 

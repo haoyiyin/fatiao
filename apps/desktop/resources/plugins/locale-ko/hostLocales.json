@@ -672,6 +672,7 @@
     "bot.menu.publish": "마켓에 게시",
     "workshop.botPublishNotice": "이 봇의 기본 구성, 사용 가능한 스킬 및 활성화된 서드파티 플러그인이 포함됩니다. 채팅, 메모리, 채널 자격 증명, 예약된 작업 및 비밀은 자동으로 제외되거나 숨겨집니다.",
     "workshop.botUnsubscribed": "구독 취소됨; 로컬 봇 및 데이터가 유지되었습니다",
+    "workshop.botSubscribed": "구독하고 로컬 봇을 생성했습니다",
     "workshop.uploadBot": "봇 게시",
     "chat.thinking.active": "생각 중… {duration}",
     "chat.thinking.done": "{duration} 동안 생각함",

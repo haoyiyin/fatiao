@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { pickLocalizedText } from '../i18n/localizedText'
 import { App, Alert, Button, Form, Input, Modal, Select, Typography } from 'antd'
 import { CloudUploadOutlined } from '@ant-design/icons'
@@ -171,11 +171,20 @@ export default function WorkshopUploadButton(props: WorkshopUploadButtonProps): 
     }
   }
 
-  // Sync controlled mode when opened
-  if (props.open && !props.hideTrigger) {
-    if (props.fixedSlug) setSlug(props.fixedSlug)
-    else if (props.items.length > 0) resetFromItem(props.items[0])
-  }
+  // Sync controlled mode when opened - use useEffect instead of render-time mutation
+  useEffect(() => {
+    if (props.open) {
+      const target = props.fixedSlug
+        ? props.items.find((it) => it.slug === props.fixedSlug)
+        : props.items[0]
+      if (target) {
+        resetFromItem(target)
+      } else if (props.fixedSlug) {
+        // fixedSlug provided but not found - still set slug to pinned value
+        setSlug(props.fixedSlug)
+      }
+    }
+  }, [props.open, props.fixedSlug])
 
   return (
     <>
@@ -215,6 +224,7 @@ export default function WorkshopUploadButton(props: WorkshopUploadButtonProps): 
               }))}
               placeholder={t(locale, 'workshop.pickItem')}
               notFoundContent={t(locale, 'workshop.noItems')}
+              disabled={Boolean(props.fixedSlug)}
             />
           </Form.Item>
           <Form.Item label={t(locale, 'workshop.titleField')}>

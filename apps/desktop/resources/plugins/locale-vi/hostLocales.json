@@ -672,6 +672,7 @@
     "bot.menu.publish": "Xuất bản trên Chợ",
     "workshop.botPublishNotice": "Gói bot này chứa cấu hình cơ bản, kỹ năng được bật và plugin bên thứ ba được bật. Cuộc trò chuyện, bộ nhớ, thông tin xác thực kênh, công việc lên lịch và bí mật sẽ tự động bị loại trừ hoặc làm mờ.",
     "workshop.botUnsubscribed": "Đã hủy đăng ký; bot cục bộ và dữ liệu của nó được giữ lại",
+    "workshop.botSubscribed": "Đã đăng ký và tạo bot cục bộ",
     "workshop.uploadBot": "Xuất bản Bot",
     "chat.thinking.active": "Đang suy nghĩ… {duration}",
     "chat.thinking.done": "Đã suy nghĩ {duration}",

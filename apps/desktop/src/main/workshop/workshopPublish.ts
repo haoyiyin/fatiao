@@ -392,9 +392,7 @@ export function stageBotWorkshopPackage(
   const bot = getBot(dataRoot, botId)
   if (!bot) throw new WorkshopError('E_WORKSHOP_INVALID', `bot not found: ${botId}`)
   const botSlug = botId
-  if (!isSafePluginSlug(botSlug)) {
-    throw new WorkshopError('E_WORKSHOP_INVALID', `unsafe bot slug: ${JSON.stringify(botSlug)}`)
-  }
+  // assertSafeBotId already enforces [A-Za-z0-9_-]{1,64} and path safety
 
   const skillRows = listSkills(dataRoot, botId).filter((r) => r.enabled && isSafeSkillSlug(r.slug))
   // Host-integrated packs (memory / automation) are app capabilities, not bot
@@ -547,8 +545,8 @@ export async function publishWorkshopItem(
         ? isSafePluginSlug(slug)
         : (() => {
             try {
-              assertSafeBotId(slug)
-              return isSafePluginSlug(slug)
+              assertSafeBotId(slug) // bot ids allow uppercase and underscores
+              return true
             } catch {
               return false
             }

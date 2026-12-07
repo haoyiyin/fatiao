@@ -8,6 +8,7 @@
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import assert from 'node:assert/strict'
 import { join as joinPath, dirname as dirnamePath, join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -304,6 +305,90 @@ try {
     rmSync(stagedBotDir, { recursive: true, force: true })
   }
   
+  // ── Test 6b: Chinese/Unicode bot name installs with unique bot-* id ──
+  {
+    const dataRoot2 = mkdtempSync(join(TEMP_BASE, 'data-chinese-'))
+    
+    // Create staged bot package with Chinese name
+    const stagedBotDir = mkdtempSync(join(TEMP_BASE, 'staged-chinese-'))
+    const botPackageRoot = join(stagedBotDir, '产品助手') // Chinese name
+    mkdirSync(botPackageRoot, { recursive: true })
+    writeFileSync(join(botPackageRoot, BOT_PACKAGE_MARKER), JSON.stringify({
+      version: BOT_PACKAGE_VERSION,
+      name: '产品助手', // Chinese name that would become "----" if stripped
+      description: 'A Chinese bot',
+      enabledSkills: [],
+      enabledPlugins: []
+    }))
+    
+    // Import the bot package - should auto-generate unique bot-* id
+    const result = await importBotWorkshopPackage(dataRoot2, botPackageRoot)
+    
+    // Assert new bot exists with unique bot-* id (not default, not from name)
+    check(result.botId.startsWith('bot-'), `Chinese bot gets unique bot-* id: ${result.botId}`)
+    check(result.botId !== DEFAULT_BOT_ID, `imported botId (${result.botId}) !== DEFAULT_BOT_ID`)
+    check(getBot(dataRoot2, result.botId) !== undefined, 'getBot returns imported Chinese bot')
+    
+    // Cleanup
+    rmSync(stagedBotDir, { recursive: true, force: true })
+  }
+  
+  // ── Test 6c: Bot with uppercase/underscore ID stages cleanly ──
+  {
+    const dataRoot3 = mkdtempSync(join(TEMP_BASE, 'data-uppercase-'))
+    
+    // Create bot with uppercase and underscore
+    const botId = 'My_Bot_1'
+    assertSafeBotId(botId)
+    const bot = createBot(dataRoot3, { id: botId, name: 'My Bot' })
+    check(getBot(dataRoot3, botId) !== undefined, 'bot with uppercase/underscore created')
+    
+    // Stage it
+    const staged = stageBotWorkshopPackage(dataRoot3, botId)
+    check(existsSync(join(staged.stagedBotDir, BOT_PACKAGE_MARKER)), 'staged bot.json exists for uppercase bot')
+    
+    // Cleanup
+    rmSync(staged.staging, { recursive: true, force: true })
+  }
+  
+  // ── Test 6d: Updating existing bot sanitizes custom_* defaultModel ──
+  {
+    const dataRoot4 = mkdtempSync(join(TEMP_BASE, 'data-update-'))
+    
+    // Create bot with custom_* model
+    const botId = 'update-test-bot'
+    assertSafeBotId(botId)
+    const bot = createBot(dataRoot4, { 
+      id: botId, 
+      name: 'Update Test Bot',
+      defaultModel: { providerId: 'custom_fake', modelId: 'xxx' }
+    })
+    check(getBot(dataRoot4, botId) !== undefined, 'bot with custom_* model created')
+    
+    // Create staged bot package with same bot but different model
+    const stagedBotDir = mkdtempSync(join(TEMP_BASE, 'staged-update-'))
+    const botPackageRoot = join(stagedBotDir, botId)
+    mkdirSync(botPackageRoot, { recursive: true })
+    writeFileSync(join(botPackageRoot, BOT_PACKAGE_MARKER), JSON.stringify({
+      version: BOT_PACKAGE_VERSION,
+      name: 'Updated Bot Name',
+      description: 'Updated description',
+      defaultModel: { providerId: 'custom_new', modelId: 'yyy' }, // Still custom_*
+      enabledSkills: [],
+      enabledPlugins: []
+    }))
+    
+    // Update the bot package
+    const result = await importBotWorkshopPackage(dataRoot4, botPackageRoot, { existingBotId: botId })
+    
+    // Assert defaultModel is sanitized to null (custom_* stripped)
+    const updatedBot = getBot(dataRoot4, botId)
+    check(updatedBot?.defaultModel === null, `custom_* model sanitized to null on update: ${JSON.stringify(updatedBot?.defaultModel)}`)
+    
+    // Cleanup
+    rmSync(stagedBotDir, { recursive: true, force: true })
+  }
+  
   // ── Test 7: importBotWorkshopPackage rejects symlinks ──
   {
     const dataRoot3 = mkdtempSync(join(TEMP_BASE, 'data-symlink-'))
@@ -375,6 +460,53 @@ try {
     const subsAfter = readSubscriptions(dataRoot2)
     check(!subsAfter['999888777'], 'subscription removed after unsubscribe')
     check(getBot(dataRoot2, newBotId) !== undefined, 'bot still exists after unsubscribe')
+  }
+  
+  // ── Test 9: Source guards for UI components ──
+  {
+    const fs = await import('node:fs')
+    
+    // WorkshopUploadButton.tsx does not mutate state directly in render body
+    const uploadBtnPath = join(__dirname, '..', '..', '..', 'src', 'renderer', 'src', 'skills', 'WorkshopUploadButton.tsx')
+    const uploadBtnCode = fs.readFileSync(uploadBtnPath, 'utf-8')
+    check(uploadBtnCode.includes('useEffect'), 'WorkshopUploadButton uses useEffect for sync')
+    check(!uploadBtnCode.match(/if\s*\(\s*props\.open\s*&&\s*!props\.hideTrigger\s*\)/), 'WorkshopUploadButton does NOT mutate in render body')
+    
+    // LeftSidebar.tsx passes hideTrigger
+    const sidebarPath = join(__dirname, '..', '..', '..', 'src', 'renderer', 'src', 'layout', 'LeftSidebar.tsx')
+    const sidebarCode = fs.readFileSync(sidebarPath, 'utf-8')
+    check(sidebarCode.includes('hideTrigger'), 'LeftSidebar passes hideTrigger to WorkshopUploadButton')
+    
+    // AppShell.tsx passes all railBots to MarketPage (not filtered by activeBotId)
+    const appShellPath = join(__dirname, '..', '..', '..', 'src', 'renderer', 'src', 'layout', 'AppShell.tsx')
+    const appShellCode = fs.readFileSync(appShellPath, 'utf-8')
+    // AppShell has peerBots filtered for @mentions, but passes ALL railBots to MarketPage
+    const marketPageMatch = appShellCode.match(/<MarketPage\s+[^>]*bots=\{([^}]+)\}/)
+    assert.ok(marketPageMatch && marketPageMatch[1].trim() === 'railBots', 'MarketPage receives bots={railBots} (not filtered)')
+    
+    // WorkshopList.tsx checks status === 'downloading' before toasting botSubscribed and calls onInstalled?.()
+    const wsPath = join(__dirname, '..', '..', '..', 'src', 'renderer', 'src', 'skills', 'WorkshopList.tsx')
+    const wsCode = fs.readFileSync(wsPath, 'utf-8')
+    check(wsCode.includes("res.value?.status === 'downloading'"), 'WorkshopList checks downloading status first')
+    check(wsCode.includes("msg.success(t(locale, 'workshop.botSubscribed'))"), 'WorkshopList toasts botSubscribed')
+    // onInstalled may be called with or without slug argument
+    const hasOnInstalledCall = wsCode.match(/onInstalled\?\.\s*\(/)
+    check(hasOnInstalledCall !== null, 'WorkshopList calls onInstalled?.() for bot installs')
+    
+    // i18n.ts defines workshop.botSubscribed
+    const i18nPath = join(__dirname, '..', '..', '..', 'src', 'renderer', 'src', 'i18n', 'i18n.ts')
+    const i18nCode = fs.readFileSync(i18nPath, 'utf-8')
+    check(i18nCode.includes("'workshop.botSubscribed'"), 'i18n.ts defines workshop.botSubscribed key')
+    check(i18nCode.includes("'workshop.botSubscribed':"), 'i18n.ts has workshop.botSubscribed value')
+    
+    // All 7 locale packs define workshop.botSubscribed
+    const locales = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
+    for (const code of locales) {
+      const localePath = join(__dirname, '..', '..', '..', 'resources', 'plugins', `locale-${code}`, 'hostLocales.json')
+      const localeData = JSON.parse(fs.readFileSync(localePath, 'utf-8'))
+      const keys = Object.keys(localeData[code]?.strings || localeData[code])
+      check(keys.includes('workshop.botSubscribed'), `locale-${code}.hostLocales.json defines workshop.botSubscribed`)
+    }
   }
   
   console.log(`\n${passed} passed, ${failed} failed`)

@@ -198,10 +198,9 @@ export function readSubscriptions(dataRoot: string): Record<string, SubEntry> {
       if (rec.kind === 'skill') isSafe = isSafeSkillSlug(rec.slug)
       else if (rec.kind === 'plugin') isSafe = isSafePluginSlug(rec.slug)
       else {
-        // A bot slug is the local bot id: same alphabet, plus the path safety
-        // `assertSafeBotId` enforces (this is the one that becomes a dir name).
+        // A bot slug is the local bot id: assertSafeBotId enforces [A-Za-z0-9_-]{1,64}
         try {
-          isSafe = assertSafeBotId(rec.slug) === rec.slug && isSafePluginSlug(rec.slug)
+          isSafe = assertSafeBotId(rec.slug) === rec.slug
         } catch {
           isSafe = false
         }
@@ -573,14 +572,11 @@ export async function importBotWorkshopPackage(
   const botJsonPath = join(packageRoot, BOT_PACKAGE_MARKER)
   const manifest = JSON.parse(readFileSync(botJsonPath, 'utf-8')) as BotWorkshopManifest
 
-  const botId = existingBotId ?? manifest.name.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 64)
-  assertSafeBotId(botId)
-
   let bot: BotRecord
   const existingBot = existingBotId ? getBot(dataRoot, existingBotId) : null
 
   if (existingBot) {
-    // Update existing bot
+    // Update existing bot - sanitize defaultModel via sanitizeBotDefaultModel
     const patch: Record<string, unknown> = {
       name: redactBotText(manifest.name),
       touch: true,
@@ -593,11 +589,17 @@ export async function importBotWorkshopPackage(
       patch.soul = redactBotText(manifest.soul)
     }
     if (manifest.defaultModel !== undefined) {
-      patch.defaultModel = manifest.defaultModel
+      const sanitized = sanitizeBotDefaultModel(manifest.defaultModel)
+      patch.defaultModel =
+        sanitized &&
+        !sanitized.providerId.startsWith('custom_') &&
+        (!availableProviderIds || availableProviderIds.has(sanitized.providerId))
+          ? sanitized
+          : null
     }
     bot = updateBot(dataRoot, existingBot.id, patch as any)
   } else {
-    // Fresh install: create bot with model stripped if provider unavailable
+    // Fresh install: let createBot auto-generate unique bot-* id to avoid collision with "default" or existing bots
     const defaultModel = (() => {
       if (!manifest.defaultModel) return null
       const sanitized = sanitizeBotDefaultModel(manifest.defaultModel)
@@ -609,7 +611,6 @@ export async function importBotWorkshopPackage(
     })()
 
     bot = createBot(dataRoot, {
-      id: botId,
       name: redactBotText(manifest.name),
       avatar: manifest.avatar ? sanitizeBotAvatar(manifest.avatar) ?? undefined : undefined,
       soul: manifest.soul ? redactBotText(manifest.soul) : undefined,
@@ -647,9 +648,9 @@ export async function importBotWorkshopPackage(
     const alreadyInstalled = existsSync(destDir)
 
     if (!alreadyInstalled) {
-      // Install fresh
+      // Install fresh via importPluginDir (validates manifest, strips symlinks, clears tombstones)
       try {
-        cpSync(srcDir, destDir, { recursive: true, dereference: false })
+        importPluginDir(dataRoot, srcDir, { preferredSlug: slug })
         pluginsChanged = true
       } catch (err) {
         console.warn(`[workshop] failed to install plugin ${slug} for bot ${bot.id}:`, err instanceof Error ? err.message : String(err))
@@ -737,32 +738,28 @@ async function installWorkshopItemInner(
       throw new WorkshopError('E_WORKSHOP_INVALID', 'invalid bot package manifest')
     }
 
-    const botId = manifest.name.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 64)
-    try {
-      assertSafeBotId(botId)
-    } catch {
-      throw new WorkshopError('E_WORKSHOP_INVALID', 'unsafe bot id in package')
-    }
-
-    // Check subscription state
+    // Check subscription state BEFORE importing
     const subMap = readSubscriptions(dataRoot)
     const existingSub = subMap[args.itemId]
 
-    // Import bot package
-    let pluginsChanged = false
-    try {
-      const res = await importBotWorkshopPackage(dataRoot, botPackageRoot)
-      pluginsChanged = res.pluginsChanged
-      writeSubscription(dataRoot, args.itemId, { kind: 'bot', slug: res.botId })
-      return { status: 'installed', slug: res.botId, itemId: args.itemId, pluginsChanged }
-    } catch (err) {
-      // If already subscribed with same bot id, treat as installed
-      if (existingSub?.kind === 'bot' && existingSub.slug === botId) {
-        writeSubscription(dataRoot, args.itemId, { kind: 'bot', slug: botId })
-        return { status: 'already_installed', slug: botId, itemId: args.itemId }
+    // If already subscribed and bot exists, treat as installed
+    if (existingSub?.kind === 'bot') {
+      const existingBot = getBot(dataRoot, existingSub.slug)
+      if (existingBot && !args.reinstall) {
+        const sig = tryDirSignature(botPackageRoot, botMarker)
+        writeSubscription(dataRoot, args.itemId, { kind: 'bot', slug: existingSub.slug, ...(sig ? { sig } : {}) })
+        return { status: 'already_installed', slug: existingSub.slug, itemId: args.itemId }
       }
-      throw err
     }
+
+    // Import bot package - pass existingBotId for updates
+    let pluginsChanged = false
+    const importOpts = existingSub?.kind === 'bot' && getBot(dataRoot, existingSub.slug) ? { existingBotId: existingSub.slug } : undefined
+    const res = await importBotWorkshopPackage(dataRoot, botPackageRoot, importOpts)
+    pluginsChanged = res.pluginsChanged
+    const sig = tryDirSignature(botPackageRoot, botMarker)
+    writeSubscription(dataRoot, args.itemId, { kind: 'bot', slug: res.botId, ...(sig ? { sig } : {}) })
+    return { status: 'installed', slug: res.botId, itemId: args.itemId, pluginsChanged }
   }
 
   const packageRoot = resolvePackageRoot(info.folder, marker)
@@ -1020,7 +1017,7 @@ function pkgVersionOf(root: string): string | null {
   }
 }
 
-export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ synced: number }> {
+export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ synced: number; botsSynced?: string[]; pluginsChanged?: boolean }> {
   const steam = await getWorkshopClientAsync()
   if (steam === null) return { synced: 0 }
   const t0 = Date.now()
@@ -1034,6 +1031,8 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
     return { synced: 0 }
   }
   let synced = 0
+  const botsSynced: string[] = []
+  let pluginsChanged = false
   // Read once per sync: tombstoned slugs are skipped for BOTH import and the
   // map-write (a tombstoned slug must not silently re-enter the subscriptions
   // map either — that would make uninstall look subscribed again in the UI).
@@ -1053,53 +1052,83 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
     // Handle bot subscriptions first (different marker/path)
     const botSub = subMap[idStr]
     if (botSub?.kind === 'bot') {
+      let state: number
+      try {
+        state = await steam.workshop.state(id)
+      } catch {
+        continue
+      }
+      if (!itemReadyToImport(state)) continue
+
       const botMarker = BOT_PACKAGE_MARKER
       const botFolder = (await steam.workshop.installInfo(id))?.folder
       if (!botFolder) continue
       const botPackageRoot = resolvePackageRoot(botFolder, botMarker)
       if (!botPackageRoot) continue
 
-      // Read manifest to get bot id
-      const botJsonPath = join(botPackageRoot, botMarker)
-      if (!existsSync(botJsonPath)) continue
-      const manifest = JSON.parse(readFileSync(botJsonPath, 'utf-8')) as { version?: unknown; name?: unknown }
-      if (manifest.version !== BOT_PACKAGE_VERSION || typeof manifest.name !== 'string') continue
-
-      const botId = manifest.name.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 64)
-      try {
-        assertSafeBotId(botId)
-      } catch {
-        continue
-      }
-
-      // Check if bot exists locally and is not default
-      const existingBot = getBot(dataRoot, botId)
-      if (!existingBot || botId === DEFAULT_BOT_ID) continue
+      // Check if bot exists locally and is not default - use slug from subscription directly
+      if (botSub.slug === DEFAULT_BOT_ID) continue
+      const existingBot = getBot(dataRoot, botSub.slug)
+      if (!existingBot) continue
 
       // Compute signature and check if update needed
       const sig = tryDirSignature(botPackageRoot, botMarker)
       if (botSub.sig && sig && botSub.sig === sig) {
-        // Unchanged, just ensure map is up to date
-        if (botSub.sig !== sig) {
-          writeSubscription(dataRoot, idStr, { kind: 'bot', slug: botId, sig })
-        }
         continue
       }
 
-      // Import updated bot package
+      // Import updated bot package using existingBotId from subscription
       try {
-        await importBotWorkshopPackage(dataRoot, botPackageRoot, { existingBotId: botId })
-        writeSubscription(dataRoot, idStr, { kind: 'bot', slug: botId, sig })
+        const res = await importBotWorkshopPackage(dataRoot, botPackageRoot, { existingBotId: botSub.slug })
+        writeSubscription(dataRoot, idStr, { kind: 'bot', slug: botSub.slug, ...(sig ? { sig } : {}) })
+        botsSynced.push(botSub.slug)
+        if (res.pluginsChanged) pluginsChanged = true
         synced++
       } catch (err) {
-        warnImportFailure(idStr, botId, err)
+        warnImportFailure(idStr, botSub.slug, err)
       }
       continue
     }
 
+    // UNKNOWN SUBSCRIPTION: initial install timed out with { status: 'downloading' }
+    // Before skill/plugin loop, check if this is a bot package we need to import fresh
+    const remembered = subMap[idStr]
+    if (!remembered) {
+      let state: number
+      try {
+        state = await steam.workshop.state(id)
+      } catch {
+        continue
+      }
+      if (!itemReadyToImport(state)) continue
+      let info: { folder: string } | null = null
+      try {
+        info = await steam.workshop.installInfo(id)
+      } catch {
+        info = null
+      }
+      if (info?.folder) {
+        const botMarker = BOT_PACKAGE_MARKER
+        const botPackageRoot = resolvePackageRoot(info.folder, botMarker)
+        if (botPackageRoot) {
+          // Fresh import for unknown bot subscription
+          try {
+            const res = await importBotWorkshopPackage(dataRoot, botPackageRoot)
+            const sig = tryDirSignature(botPackageRoot, botMarker)
+            writeSubscription(dataRoot, idStr, { kind: 'bot', slug: res.botId, ...(sig ? { sig } : {}) })
+            botsSynced.push(res.botId)
+            if (res.pluginsChanged) pluginsChanged = true
+            synced++
+            continue
+          } catch (err) {
+            warnImportFailure(idStr, 'unknown-bot', err)
+          }
+        }
+      }
+    }
+
     // Try both markers: we don't know kind without querying tags, so probe both.
     // Prefer remembered kind to avoid double import attempt.
-    const remembered = subMap[idStr]
     const kinds: Array<'skill' | 'plugin'> = remembered && (remembered.kind === 'skill' || remembered.kind === 'plugin')
       ? [remembered.kind]
       : ['skill', 'plugin']
@@ -1230,10 +1259,10 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
   if (process.env.FATIAO_WS_TIMING === '1') {
     console.log(
       `[ws-timing] sync ${Date.now() - t0}ms (${ids.length} subscribed, ${synced} imported,` +
-        ` fast=${stats.fast} hashed=${stats.hashed})`,
+        ` fast=${stats.fast} hashed=${stats.hashed}, bots=${botsSynced.join(',')})`,
     )
   }
-  return { synced }
+  return { synced, botsSynced, pluginsChanged }
 }
 
 /**

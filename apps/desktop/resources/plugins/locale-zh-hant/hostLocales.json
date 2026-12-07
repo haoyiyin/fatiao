@@ -672,6 +672,7 @@
     "bot.menu.publish": "發布到市集",
     "workshop.botPublishNotice": "此機器人的套件包含其基本配置、已啟用的技能和已啟用的第三方插件。聊天、記憶、頻道憑證、排程工作和機密會自動排除或遮蓋。",
     "workshop.botUnsubscribed": "已取消訂閱；本地機器人及其資料已保留",
+    "workshop.botSubscribed": "已訂閱並建立本地機器人",
     "workshop.uploadBot": "發布機器人",
     "chat.thinking.active": "思考中… {duration}",
     "chat.thinking.done": "已思考 {duration}",

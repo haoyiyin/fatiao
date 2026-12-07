@@ -588,7 +588,7 @@ export default function AppShell(): JSX.Element {
           />
         ) : mainView === 'market' ? (
           <MarketPage
-            bots={railBots.filter((b) => b.id !== activeBotId)}
+            bots={railBots}
             onRefresh={() => refreshBots()}
             onInstall={(botId) => {
               refreshBots()

@@ -222,10 +222,19 @@ export function registerWorkshopIpc(dataRoot: string): void {
 
   ipcMain.handle(
     'workshop:sync',
-    async (): Promise<Result<{ synced: number }>> => {
+    async (): Promise<Result<{ synced: number; botsSynced?: string[]; pluginsChanged?: boolean }>> => {
       try {
         retrySteamInitIfFailed()
         const result = await syncWorkshopSubscriptions(dataRoot)
+        if (result.botsSynced?.length) {
+          for (const botId of result.botsSynced) notifyBotsChanged({ kind: 'updated', botId })
+        }
+        if (result.pluginsChanged) {
+          notifyPluginsChanged()
+          void syncPluginProviders(dataRoot)
+            .then(() => notifyProvidersChanged())
+            .catch(() => { /* runtime not ready */ })
+        }
         return success(result)
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))

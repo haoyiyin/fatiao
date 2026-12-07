@@ -2592,20 +2592,37 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-marketplace-kinds .ant-segmented {
   flex: 0 0 auto;
 }
-.ft-marketplace-body {
+.ft-market-tabs {
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 0;
+}
+.ft-market-tabs .ant-segmented {
+  flex: 0 0 auto;
+}
+.ft-marketplace-body,
+.ft-market-body {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
-.ft-marketplace-body > .ft-auto-panel {
+.ft-marketplace-body > .ft-auto-panel,
+.ft-market-body > .ft-auto-panel {
   height: auto;
   min-height: 0;
   flex: 1 1 auto;
   padding: 0;
   background: transparent;
   overflow: hidden;
+}
+.ft-workshop-container {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
 }
 .ft-list-toolbar {
   margin-bottom: 8px;

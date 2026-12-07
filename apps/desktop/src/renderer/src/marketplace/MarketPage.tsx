@@ -22,7 +22,7 @@ export default function MarketPage({
 }: {
   bots: BotItem[]
   onRefresh: () => void
-  onInstall: (botId: string) => void
+  onInstall?: (botId: string) => void
 }): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
@@ -44,6 +44,14 @@ export default function MarketPage({
             { label: t(locale, 'marketplace.tab.bots'), value: 'bots' },
           ]}
         />
+        {tab === 'bots' && (
+          <WorkshopUploadButton
+            kind="bot"
+            items={bots.map((b) => ({ slug: b.id, name: b.name, description: b.description }))}
+            onUploaded={() => { setRefreshKey((k) => k + 1); onRefresh?.() }}
+            onNeedAgreement={(url) => { setAgreementUrl(url); setAgreementNeeded(true) }}
+          />
+        )}
       </div>
       <div className="ft-market-body">
         {tab === 'skills' ? (
@@ -52,8 +60,7 @@ export default function MarketPage({
           <PluginsPanel catalog view="workshop" onCreate={() => {}} />
         ) : (
           <div className="ft-workshop-container">
-            <WorkshopList kind="bot" refreshKey={refreshKey} agreementNeeded={agreementNeeded} agreementUrl={agreementUrl} onAgreementHandled={() => setAgreementNeeded(false)} onInstalled={onRefresh} />
-            <WorkshopUploadButton kind="bot" items={bots.map((b) => ({ slug: b.id, name: b.name, description: b.description }))} onUploaded={() => { setRefreshKey((k) => k + 1); onRefresh?.() }} onNeedAgreement={(url) => { setAgreementUrl(url); setAgreementNeeded(true) }} />
+            <WorkshopList kind="bot" refreshKey={refreshKey} agreementNeeded={agreementNeeded} agreementUrl={agreementUrl} onAgreementHandled={() => setAgreementNeeded(false)} onInstalled={(slug) => { if (slug && onInstall) onInstall(slug); else onRefresh() }} />
           </div>
         )}
       </div>
