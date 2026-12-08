@@ -660,6 +660,16 @@ async function main() {
   // for the very tool names / seats the host now owns. retireBundledSlugs must
   // park it aside and tombstone it, without destroying anything.
   check('C(0) RETIRED_BUNDLED_SLUGS names models', RETIRED_BUNDLED_SLUGS.has('models'))
+  check('C(0a) RETIRED_BUNDLED_SLUGS includes legacy decisions pack', RETIRED_BUNDLED_SLUGS.has('decisions'))
+  check('C(0b) RETIRED_BUNDLED_SLUGS includes legacy phone pack', RETIRED_BUNDLED_SLUGS.has('phone'))
+  check('C(0c) RETIRED_BUNDLED_SLUGS includes feishu-channel', RETIRED_BUNDLED_SLUGS.has('feishu-channel'))
+  check('C(0d) RETIRED_BUNDLED_SLUGS includes qq-channel', RETIRED_BUNDLED_SLUGS.has('qq-channel'))
+  check('C(0e) RETIRED_BUNDLED_SLUGS includes signal-channel', RETIRED_BUNDLED_SLUGS.has('signal-channel'))
+  check('C(0f) RETIRED_BUNDLED_SLUGS includes telegram-channel', RETIRED_BUNDLED_SLUGS.has('telegram-channel'))
+  check('C(0g) RETIRED_BUNDLED_SLUGS includes wechat-channel', RETIRED_BUNDLED_SLUGS.has('wechat-channel'))
+  check('C(0h) RETIRED_BUNDLED_SLUGS includes clipboard', RETIRED_BUNDLED_SLUGS.has('clipboard'))
+  check('C(0i) RETIRED_BUNDLED_SLUGS includes notify', RETIRED_BUNDLED_SLUGS.has('notify'))
+  check('C(0j) RETIRED_BUNDLED_SLUGS includes jev', RETIRED_BUNDLED_SLUGS.has('jev'))
   {
     const dr = makeRoot()
     try {
@@ -686,6 +696,28 @@ async function main() {
       // A tombstone left by an earlier boot is not duplicated.
       const tomb2 = JSON.parse(read(join(dr, 'agent', 'plugins', 'uninstalled.json')) ?? '[]')
       check('C(iv) tombstone is not duplicated', tomb2.filter((x) => x === slug).length === 1)
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+  // Simulate a legacy `decisions` pack on disk: must be parked + tombstoned.
+  {
+    const dr = makeRoot()
+    try {
+      const slug = 'decisions'
+      const dir = join(dr, 'agent', 'plugins', slug)
+      write(join(dir, 'plugin.json'), JSON.stringify({ id: slug, api: 2 }, null, 2))
+      write(join(dir, 'config.json'), '{"user":"decisions-value"}\n')
+      write(join(dir, 'data', 'analytics.json'), '{"events":[]}\n')
+      write(join(dr, 'agent', 'plugins', 'disabled.json'), JSON.stringify([slug], null, 2))
+
+      const parked = retireBundledSlugs(dr)
+      check('C(vi) decisions dir is parked aside', parked === 1 && !existsSync(dir))
+      check('C(vii) parked decisions keeps user config + data', read(join(dr, 'agent', 'plugins', `${slug}.retired`, 'config.json')) === '{"user":"decisions-value"}\n'
+        && existsSync(join(dr, 'agent', 'plugins', `${slug}.retired`, 'data', 'analytics.json')))
+      const tomb = JSON.parse(read(join(dr, 'agent', 'plugins', 'uninstalled.json')) ?? '[]')
+      check('C(viii) decisions is tombstoned', Array.isArray(tomb) && tomb.includes(slug))
+      check('C(ix) disabled row cleared for decisions', JSON.parse(read(join(dr, 'agent', 'plugins', 'disabled.json')) ?? '[]').length === 0)
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }

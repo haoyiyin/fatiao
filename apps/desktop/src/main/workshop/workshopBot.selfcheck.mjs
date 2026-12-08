@@ -230,6 +230,27 @@ try {
     cpSync(freeaiSrc, freeaiDir, { recursive: true, force: true })
     setPluginDisabledKey(dataRoot, 'freeai', false, botId)
 
+    // Simulated legacy `decisions` pack (retired in 3.6.1) — enabled on the bot,
+    // so only the RETIRED_BUNDLED_SLUGS filter keeps it out of the package. A
+    // pack that could not be parked (Windows EBUSY) must still never ship.
+    const decisionsSrc = mkdtempSync(join(TEMP_BASE, 'decisions-src-'))
+    mkdirSync(join(decisionsSrc, 'locales'), { recursive: true })
+    writeFileSync(join(decisionsSrc, 'plugin.json'), JSON.stringify({
+      id: 'decisions',
+      name: 'Decisions',
+      description: 'Retired legacy plugin regression test',
+      version: '1.0.0',
+      api: 2,
+      bricks: ['i18n'],
+    }))
+    writeFileSync(join(decisionsSrc, 'backend.js'), 'export function register(ctx) {}')
+    writeFileSync(join(decisionsSrc, 'PLUGIN.md'), '---\nname: decisions\ndescription: Decisions\n---\n')
+    writeFileSync(join(decisionsSrc, 'locales', 'hostLocales.json'), JSON.stringify({ 'test.key': 'test value' }))
+    const decisionsDir = join(pluginsRoot(dataRoot), 'decisions')
+    mkdirSync(decisionsDir, { recursive: true })
+    cpSync(decisionsSrc, decisionsDir, { recursive: true, force: true })
+    setPluginDisabledKey(dataRoot, 'decisions', false, botId)
+
     // Assert BEFORE staging that listPlugins contains BOTH cf-publish and freeai
     const preList = listPlugins(dataRoot, botId)
     assert(preList.some(p => p.slug === 'cf-publish'), 'Test 5: listPlugins must contain cf-publish before staging')
@@ -267,6 +288,8 @@ try {
     check(!manifest.enabledPlugins.includes('cf-publish'), 'enabledPlugins excludes official catalog plugin cf-publish')
     // Bundled factory plugin (freeai) MUST be excluded
     check(!manifest.enabledPlugins.includes('freeai'), 'enabledPlugins excludes bundled factory plugin freeai')
+    // Retired legacy pack (decisions) MUST be excluded even when enabled on the bot
+    check(!manifest.enabledPlugins.includes('decisions'), 'enabledPlugins excludes retired legacy plugin decisions')
 
     // Assert staged tree contains SKILL.md
     check(existsSync(join(staged.stagedBotDir, 'skills', 'demo-skill', 'SKILL.md')), 'staged tree has skills/demo-skill/SKILL.md')
@@ -277,6 +300,8 @@ try {
     check(!existsSync(join(staged.stagedBotDir, 'plugins', 'cf-publish')), 'staged tree excludes plugins/cf-publish')
     // Bundled factory plugin freeai MUST NOT be in staged tree
     check(!existsSync(join(staged.stagedBotDir, 'plugins', 'freeai')), 'staged tree excludes plugins/freeai')
+    // Retired legacy plugin decisions MUST NOT be in staged tree
+    check(!existsSync(join(staged.stagedBotDir, 'plugins', 'decisions')), 'staged tree excludes plugins/decisions')
 
     // Assert staged tree EXCLUDES sessions/
     check(!existsSync(join(staged.stagedBotDir, 'sessions')), 'staged tree excludes sessions/')

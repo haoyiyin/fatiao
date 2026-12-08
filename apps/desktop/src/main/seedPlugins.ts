@@ -481,8 +481,13 @@ export const LEGACY_SLUG_RENAMES: Readonly<Record<string, string>> = {
  * bot registry IS the host bot registry — leaving the pack installed would run a
  * SECOND gateway for the same Telegram/WeChat/QQ/Feishu/Signal accounts.
  *
- * Deleting the pack from `resources/plugins/` only stops NEW installs. A user
- * who already ran a build with the pack on disk keeps a seeded copy under
+ * `decisions` (legacy analytics), `phone` (deprecated telephony), the five IM
+ * channels (`feishu-channel`, `qq-channel`, `signal-channel`, `telegram-channel`,
+ * `wechat-channel`), `clipboard`, `notify`, and `jev` are all legacy bundled packs
+ * that retired before the app shipped. Retiring them prevents stale binaries from
+ * lingering on upgrades and stops users from accidentally uploading them to Bot
+ * Workshop. Deleting the pack from `resources/plugins/` only stops NEW installs.
+ * A user who already ran a build with the pack on disk keeps a seeded copy under
  * `<dataRoot>/agent/plugins/<slug>`, which then (a) registers the same tool names
  * the host now owns, and (b) keeps an enabled row in the plugin list for a feature
  * the UI no longer routes to. So a retired slug is BOTH tombstoned (never
@@ -492,7 +497,20 @@ export const LEGACY_SLUG_RENAMES: Readonly<Record<string, string>> = {
  * parked (`<slug>.retired*`) and the still-in-place dir and adopts the agents,
  * skills, memory and channel credentials into the host bot store.
  */
-export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set(['models', 'agents'])
+export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set([
+  'models',
+  'agents',
+  'decisions',
+  'phone',
+  'feishu-channel',
+  'qq-channel',
+  'signal-channel',
+  'telegram-channel',
+  'wechat-channel',
+  'clipboard',
+  'notify',
+  'jev',
+])
 
 /**
  * Renames whose legacy dir keeps live user data INSIDE the pack dir: the

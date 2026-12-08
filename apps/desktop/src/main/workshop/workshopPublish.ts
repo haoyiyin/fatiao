@@ -44,6 +44,7 @@ import {
   resolvePluginDir,
 } from '../pluginsStore'
 import { getBot } from '../bots/store'
+import { RETIRED_BUNDLED_SLUGS } from '../seedPlugins'
 import { bundledCatalog } from '../marketplace/catalog'
 import {
   isHostIntegratedPlugin,
@@ -400,7 +401,14 @@ export function stageBotWorkshopPackage(
   // Official catalog packs (both bundled and workshop-only like cf-publish at 215 MB) are excluded so only third-party plugins are packaged.
   const bundledSlugs = new Set(bundledCatalog().plugins.keys())
   const pluginRows = listPlugins(dataRoot, botId).filter(
-    (r) => r.enabled && isSafePluginSlug(r.slug) && !isHostIntegratedPlugin(r.slug) && !bundledSlugs.has(r.slug),
+    (r) =>
+      r.enabled &&
+      isSafePluginSlug(r.slug) &&
+      !isHostIntegratedPlugin(r.slug) &&
+      !bundledSlugs.has(r.slug) &&
+      // Defense-in-depth: a retired pack that could not be parked (Windows
+      // EBUSY) must never end up inside a published bot package.
+      !RETIRED_BUNDLED_SLUGS.has(r.slug),
   )
   const subs = readSubscriptions(dataRoot)
   const published = readPublishedMap(dataRoot)
