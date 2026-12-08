@@ -441,7 +441,7 @@
     "workshop.helperMissingDev": "마켓을 사용하려면 설치된 앱이 필요합니다.",
     "composer.tooLong": "메시지가 너무 깁니다(최대 100,000자). 나누어 보내세요.",
     "nav.tavern": "선술집",
-    "workshop.freeNotice": "플러그인 및 스킬 마켓은 정식 버전에서만 사용할 수 있습니다. 무료 버전은 업로드만 가능하며 구독할 수 없습니다.",
+    "workshop.freeNotice": "마켓 구독은 정식 버전에서만 사용할 수 있습니다. 무료 버전은 업로드만 가능하며 구독할 수 없습니다.",
     "chat.warn.E_UPLOAD_WARN_DUPLICATE": "\"{name}\" 파일은 이미 추가되었으므로 중복을 건너뛰었습니다",
     "chat.warn.E_UPLOAD_WARN_EMPTY": "\"{name}\" 파일은 비어 있어(0바이트) 미리보기 카드를 만들 수 없습니다",
     "chat.warn.E_UPLOAD_WARN_RENAMED": "\"{from}\" 파일은 이름 정리 후 사용할 수 있는 문자가 없어 \"{to}\"(으)로 업로드했습니다",

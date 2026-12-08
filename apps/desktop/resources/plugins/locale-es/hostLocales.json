@@ -441,7 +441,7 @@
     "workshop.helperMissingDev": "El Mercado requiere una versión instalada de la aplicación.",
     "composer.tooLong": "El mensaje es demasiado largo (límite: 100.000 caracteres). Divídelo para enviarlo.",
     "nav.tavern": "Taberna",
-    "workshop.freeNotice": "El mercado de plugins y habilidades solo está disponible en la versión completa; la versión gratuita puede subir contenido pero no suscribirse.",
+    "workshop.freeNotice": "Suscribirse en el Mercado requiere la versión completa; la versión gratuita permite subir contenido pero no suscribirse.",
     "chat.warn.E_UPLOAD_WARN_DUPLICATE": "El archivo \"{name}\" ya se había añadido — duplicado omitido",
     "chat.warn.E_UPLOAD_WARN_EMPTY": "El archivo \"{name}\" está vacío (0 bytes), así que no tiene tarjeta de vista previa",
     "chat.warn.E_UPLOAD_WARN_RENAMED": "El archivo \"{from}\" no tenía caracteres utilizables tras limpiarlo, se subió como \"{to}\"",

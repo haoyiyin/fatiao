@@ -12,6 +12,7 @@
  *   (b) the banner renders in every list state (offline / empty / loaded)
  *   (c) 'workshop.freeNotice' exists in zh + en and in all seven locale packs
  *   (d) subscribe is NOT disabled for free users (they may still upload)
+ *   (e) freeNotice rendered ONLY when entitled === false; null when loading/true
  */
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
@@ -32,6 +33,11 @@ assert.equal(
   false,
   'subscribe must stay clickable for free users (upload is still allowed)',
 )
+
+// #266 — steamProfile probe with entitled cache, freeNotice gated on entitled === false
+assert.ok(listSrc.includes('api().steamProfile'), 'WorkshopList probes steamProfile')
+assert.ok(listSrc.includes('entitledCache'), 'WorkshopList caches entitled at module scope')
+assert.ok(listSrc.includes('entitled === false'), 'freeNotice renders only when entitled === false')
 
 assert.ok(i18nSrc.includes("'workshop.freeNotice'"), 'zh/en dicts carry the key')
 const zh = /'workshop\.freeNotice': '([^']+)'/.exec(i18nSrc)

@@ -33,6 +33,10 @@ const busyIds = new Set<string>()
 const persistedUnsubscribed: Record<string, boolean> = Object.create(null)
 const persistedInstalled: Record<string, boolean> = Object.create(null)
 
+// #266 — Steam paid entitlement cache at module scope. Switching Skills/Plugins/Bots tabs
+// never flickers the banner. null = not yet probed; true = paid; false = free/family-shared/free-weekend.
+let entitledCache: boolean | null = null
+
 export default function WorkshopList(props: {
   kind: 'skill' | 'plugin' | 'bot'
   refreshKey?: number
@@ -76,6 +80,7 @@ export default function WorkshopList(props: {
   const { page, setPage, pageItems, filtered, total } = useListQuery(items, query)
   const didSyncRef = useRef(false)
   const autoOpenedRef = useRef(false)
+  const [entitled, setEntitled] = useState<boolean | null>(() => entitledCache)
 
   const showAgreement = Boolean(agreementNeeded || localAgreement)
   const activeAgreementUrl = agreementUrl || localAgreementUrl || AGREEMENT_URL
@@ -105,6 +110,26 @@ export default function WorkshopList(props: {
       if (ok) autoOpenedAgreementUrls.add(activeAgreementUrl)
     })
   }, [showAgreement, openAgreement, activeAgreementUrl])
+
+  // Probe Steam entitlement once on mount; re-probe when switching tabs to catch Steam start.
+  useEffect(() => {
+    if (entitledCache === true) return
+    if (typeof api().steamProfile !== 'function') {
+      setEntitled(false)
+      return
+    }
+    let cancelled = false
+    api().steamProfile?.().then((raw: unknown) => {
+      if (cancelled) return
+      const res = raw as { ok?: boolean; value?: { entitled?: boolean }; entitled?: boolean } | null | undefined
+      const val = res?.ok ? Boolean(res?.value?.entitled) : Boolean(res?.entitled)
+      if (!cancelled) setEntitled(val)
+      if (val === true) entitledCache = true
+    }).catch(() => {
+      if (!cancelled) setEntitled(false)
+    })
+    return () => { cancelled = true }
+  }, [])
 
   const handleAgreementClose = useCallback(() => {
     setLocalAgreement(false)
@@ -377,10 +402,10 @@ export default function WorkshopList(props: {
   ) : null
 
   // Product rule: the market is a full-version feature; the free build can only
-  // upload. One always-on line keeps that honest without entitlements plumbing.
-  const freeNotice = (
-    <Alert type="info" showIcon style={{ marginBottom: 12 }} message={t(locale, 'workshop.freeNotice')} />
-  )
+  // upload. Entitlement gating prevents flicker across tab switches.
+  const freeNotice = entitled === false
+    ? <Alert type="info" showIcon style={{ marginBottom: 12 }} message={t(locale, 'workshop.freeNotice')} />
+    : null
 
   if (offline || archUnsupported || helperMissing) {
     return (

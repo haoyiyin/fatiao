@@ -445,7 +445,7 @@
     "workshop.helperMissingDev": "工坊需要使用已安裝的應用程式版本。",
     "composer.tooLong": "訊息過長（上限 100,000 字元），請拆分後傳送。",
     "nav.tavern": "酒館",
-    "workshop.freeNotice": "外掛與技能市場僅正式版可用；免費版可上傳，不能訂閱。",
+    "workshop.freeNotice": "市場訂閱僅正式版可用；免費版可上傳，不支援訂閱。",
     "chat.warn.E_UPLOAD_WARN_DUPLICATE": "「{name}」已加入，已略過重複檔案",
     "chat.warn.E_UPLOAD_WARN_EMPTY": "「{name}」是空檔案（0 位元組），無法產生預覽卡片",
     "chat.warn.E_UPLOAD_WARN_RENAMED": "「{from}」的檔名清理後為空，已改名為「{to}」上傳",

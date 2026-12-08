@@ -47,7 +47,7 @@ export default function MarketPage({
         {tab === 'bots' && (
           <WorkshopUploadButton
             kind="bot"
-            items={bots.map((b) => ({ slug: b.id, name: b.name, soul: b.soul }))}
+            items={bots.map((b) => ({ slug: b.id, name: b.name, description: b.soul ?? '' }))}
             onUploaded={() => { setRefreshKey((k) => k + 1); onRefresh?.() }}
             onNeedAgreement={(url) => { setAgreementUrl(url); setAgreementNeeded(true) }}
           />

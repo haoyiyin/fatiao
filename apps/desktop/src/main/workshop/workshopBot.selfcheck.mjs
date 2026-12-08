@@ -189,6 +189,52 @@ try {
     cpSync(pluginSrc, pluginDir, { recursive: true, force: true })
     setPluginDisabledKey(dataRoot, 'third-party-plugin', false, botId)
 
+    // Create workshop-only official catalog plugin (cf-publish) — must be EXCLUDED from bot package
+    const cfPublishSrc = mkdtempSync(join(TEMP_BASE, 'cf-publish-src-'))
+    mkdirSync(join(cfPublishSrc, 'data'), { recursive: true })
+    mkdirSync(join(cfPublishSrc, 'locales'), { recursive: true })
+    writeFileSync(join(cfPublishSrc, 'plugin.json'), JSON.stringify({
+      id: 'cf-publish',
+      name: 'Cloudflare Publish',
+      description: 'Workshop-only plugin regression test',
+      version: '1.0.0',
+      api: 2,
+      bricks: ['i18n'],
+    }))
+    writeFileSync(join(cfPublishSrc, 'backend.js'), 'export function register(ctx) {}')
+    writeFileSync(join(cfPublishSrc, 'PLUGIN.md'), '---\nname: cf-publish\ndescription: Cloudflare Publish\n---\n')
+    writeFileSync(join(cfPublishSrc, 'config.json'), JSON.stringify({ token: 'cf-secret' }))
+    writeFileSync(join(cfPublishSrc, 'data', 'token.txt'), 'cf-data')
+    writeFileSync(join(cfPublishSrc, 'locales', 'hostLocales.json'), JSON.stringify({ 'test.key': 'test value' }))
+    const cfPublishDir = join(pluginsRoot(dataRoot), 'cf-publish')
+    mkdirSync(cfPublishDir, { recursive: true })
+    cpSync(cfPublishSrc, cfPublishDir, { recursive: true, force: true })
+    setPluginDisabledKey(dataRoot, 'cf-publish', false, botId)
+
+    // Create bundled factory plugin (freeai) — must be EXCLUDED from bot package
+    const freeaiSrc = mkdtempSync(join(TEMP_BASE, 'freeai-src-'))
+    mkdirSync(join(freeaiSrc, 'locales'), { recursive: true })
+    writeFileSync(join(freeaiSrc, 'plugin.json'), JSON.stringify({
+      id: 'freeai',
+      name: 'FreeAI',
+      description: 'Bundled factory plugin',
+      version: '1.0.0',
+      api: 2,
+      bricks: ['i18n'],
+    }))
+    writeFileSync(join(freeaiSrc, 'backend.js'), 'export function register(ctx) {}')
+    writeFileSync(join(freeaiSrc, 'PLUGIN.md'), '---\nname: freeai\ndescription: FreeAI\n---\n')
+    writeFileSync(join(freeaiSrc, 'locales', 'hostLocales.json'), JSON.stringify({ 'test.key': 'test value' }))
+    const freeaiDir = join(pluginsRoot(dataRoot), 'freeai')
+    mkdirSync(freeaiDir, { recursive: true })
+    cpSync(freeaiSrc, freeaiDir, { recursive: true, force: true })
+    setPluginDisabledKey(dataRoot, 'freeai', false, botId)
+
+    // Assert BEFORE staging that listPlugins contains BOTH cf-publish and freeai
+    const preList = listPlugins(dataRoot, botId)
+    assert(preList.some(p => p.slug === 'cf-publish'), 'Test 5: listPlugins must contain cf-publish before staging')
+    assert(preList.some(p => p.slug === 'freeai'), 'Test 5: listPlugins must contain freeai before staging')
+
     // Create dummy sessions/memory dirs under bot dir
     const botSessionsDir = join(dataRoot, 'sessions', `${botId}-sess`)
     const botMemoryDir = join(dataRoot, 'agent', 'bots', botId, 'memory')
@@ -217,12 +263,20 @@ try {
     check(!manifest.enabledPlugins.includes('automation'), 'enabledPlugins excludes automation')
     // Third-party plugin should be included
     check(manifest.enabledPlugins.includes('third-party-plugin'), 'enabledPlugins includes third-party-plugin')
+    // Workshop-only plugin (cf-publish) MUST be excluded from bot packages like freeai
+    check(!manifest.enabledPlugins.includes('cf-publish'), 'enabledPlugins excludes official catalog plugin cf-publish')
+    // Bundled factory plugin (freeai) MUST be excluded
+    check(!manifest.enabledPlugins.includes('freeai'), 'enabledPlugins excludes bundled factory plugin freeai')
 
     // Assert staged tree contains SKILL.md
     check(existsSync(join(staged.stagedBotDir, 'skills', 'demo-skill', 'SKILL.md')), 'staged tree has skills/demo-skill/SKILL.md')
 
     // Assert staged tree contains plugin.json
     check(existsSync(join(staged.stagedBotDir, 'plugins', 'third-party-plugin', 'plugin.json')), 'staged tree has plugins/third-party-plugin/plugin.json')
+    // Workshop-only plugin cf-publish MUST NOT be in staged tree (official catalog)
+    check(!existsSync(join(staged.stagedBotDir, 'plugins', 'cf-publish')), 'staged tree excludes plugins/cf-publish')
+    // Bundled factory plugin freeai MUST NOT be in staged tree
+    check(!existsSync(join(staged.stagedBotDir, 'plugins', 'freeai')), 'staged tree excludes plugins/freeai')
 
     // Assert staged tree EXCLUDES sessions/
     check(!existsSync(join(staged.stagedBotDir, 'sessions')), 'staged tree excludes sessions/')
@@ -515,6 +569,10 @@ try {
     const publishCode = readFileSync(publishPath, 'utf-8')
     // Should use staged.manifest.description (redacted) not args.description directly
     check(publishCode.includes('redactBotText(staged.manifest.description)'), 'publishBotWorkshopItem redacts description from manifest')
+    // Should redact title, description, changeNote before passing to updateItem
+    check(publishCode.includes('title: redactBotText(title)'), 'publishBotWorkshopItem redacts title')
+    check(publishCode.includes('description: redactBotText(description)'), 'publishBotWorkshopItem redacts description')
+    check(publishCode.includes('changeNote: redactBotText(args.changeNote'), 'publishBotWorkshopItem redacts changeNote')
   }
 
   // ── Test 11: Case-insensitive isNeverShip assertion ──

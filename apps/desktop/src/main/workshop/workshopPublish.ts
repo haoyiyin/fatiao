@@ -397,8 +397,7 @@ export function stageBotWorkshopPackage(
   // assertSafeBotId already enforces [A-Za-z0-9_-]{1,64} and path safety
 
   const skillRows = listSkills(dataRoot, botId).filter((r) => r.enabled && isSafeSkillSlug(r.slug))
-  // Host-integrated packs (memory / automation) are app capabilities, not bot
-  // content: they have no meaning on another machine. Exclude bundled factory plugins too.
+  // Official catalog packs (both bundled and workshop-only like cf-publish at 215 MB) are excluded so only third-party plugins are packaged.
   const bundledSlugs = new Set(bundledCatalog().plugins.keys())
   const pluginRows = listPlugins(dataRoot, botId).filter(
     (r) => r.enabled && isSafePluginSlug(r.slug) && !isHostIntegratedPlugin(r.slug) && !bundledSlugs.has(r.slug),
@@ -839,9 +838,9 @@ async function publishBotWorkshopItem(
     const updated = await steam.workshop.updateItem(
       itemId,
       {
-        title,
-        description,
-        changeNote: args.changeNote?.trim() || (created ? 'Initial upload' : 'Update from Fatiao'),
+        title: redactBotText(title).slice(0, 128),
+        description: redactBotText(description).slice(0, 8000),
+        changeNote: redactBotText(args.changeNote?.trim() || (created ? 'Initial upload' : 'Update from Fatiao')).slice(0, 8000),
         contentPath: staged.staging,
         tags,
         visibility,
