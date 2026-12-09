@@ -485,15 +485,7 @@ interface Window {
     modelAuthAnswer: (requestId: string, value: string) => Promise<unknown>
     onModelAuthEvent: (cb: (payload: unknown) => void) => (() => void)
     onModelAuthPrompt: (cb: (payload: unknown) => void) => (() => void)
-    // FatiaoAI account (host-owned website OAuth sign-in). Status/envelopes only —
-    // no token method, and `accountSignIn` takes no arguments (main builds the URL).
-    fatiaoaiAccount: {
-      accountStatus: () => Promise<unknown>
-      accountSignIn: () => Promise<unknown>
-      accountLogout: () => Promise<unknown>
-      accountRefresh: () => Promise<unknown>
-      onAccountChanged: (cb: (payload: unknown) => void) => (() => void)
-    }
+
     // Session
     sessionEnsureDir: (payload: { sessionId: string; firstMessage: string; projectPath?: string; botId?: string }) => Promise<unknown>
     sessionPickDirectory: () => Promise<unknown>

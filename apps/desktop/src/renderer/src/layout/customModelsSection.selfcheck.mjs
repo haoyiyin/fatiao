@@ -33,17 +33,16 @@
  *  12  a blank name is a FIELD error: the Name input is highlighted, the form
  *      says `settings.model.nameRequired`, no toast carries `name: Required`
  *      (QA-1027 L4). The host's `E_NAME_REQUIRED` code takes the same path.
- *  13  the FatiaoAI account entry is WITHHELD from this page (§1b rendered face,
- *      §11 source face): no import, no `<FatiaoAccountButton />` mount, no
- *      `data-ft-account-*` node — while `FatiaoAccountButton.tsx` stays on disk
- *      (hidden ≠ deleted) and its own behaviour is still pinned in §12/§12b.
- *      Restoring the import or the JSX mount turns 13 red.
+ *  13  the retired FatiaoAI account entry is GONE (§1b rendered face, §11 source
+ *      face): `FatiaoAccountButton.tsx` is absent from disk, no `data-ft-account-*`
+ *      node is mounted, the header carries exactly one control (the add button),
+ *      and the page neither imports nor mounts the deleted component.
  *
  * Reverse controls (run by the lane, recorded in the report): turning the dashed
  * card into an antd `Button` reds 1 and 11 by name; dropping the `== null` guard
  * in the probe fill reds 4; returning the name unstripped reds 2 and 7; putting
- * `import { FatiaoAccountButton } ...` or `<FatiaoAccountButton />` back in the
- * page reds 13 (§1b + §11, by name).
+ * `import { FatiaoAccountButton } ...`, `<FatiaoAccountButton />` or the deleted
+ * `FatiaoAccountButton.tsx` file back reds 13 (§1b + §11, by name).
  */
 import { registerHooks } from 'node:module'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
@@ -199,8 +198,6 @@ let detectDefault = { ok: true, value: { contextWindow: 128000, maxTokens: 8192 
 let detectQueue = []
 let upsertResult = { ok: true, value: { model: { id: 'custom_new' } } }
 let removeResult = { ok: true, value: { id: 'custom_a' } }
-let accountStatusResult = { ok: true, value: { state: 'signed-out', signedIn: false } }
-const accountListeners = []
 const events = []
 globalThis.window = {
   api: {
@@ -235,35 +232,11 @@ globalThis.window = {
         if (i >= 0) events.splice(i, 1)
       }
     },
-    // FatiaoAI account (website OAuth): the header control's whole surface.
-    fatiaoaiAccount: {
-      accountStatus: async () => {
-        calls.push({ method: 'accountStatus' })
-        return accountStatusResult
-      },
-      accountSignIn: async (...args) => {
-        calls.push({ method: 'accountSignIn', args })
-        return { ok: true, value: { started: true } }
-      },
-      accountLogout: async (...args) => {
-        calls.push({ method: 'accountLogout', args })
-        return { ok: true, value: { state: 'signed-out', signedIn: false } }
-      },
-      accountRefresh: async () => ({ ok: true, value: { state: 'signed-out', signedIn: false } }),
-      onAccountChanged: (cb) => {
-        accountListeners.push(cb)
-        return () => {
-          const i = accountListeners.indexOf(cb)
-          if (i >= 0) accountListeners.splice(i, 1)
-        }
-      },
-    },
   },
 }
 
 const { t } = await import('../i18n/i18n.ts')
 const { CustomModelsSection } = await import('./CustomModelsSection.tsx')
-const { FatiaoAccountButton } = await import('./FatiaoAccountButton.tsx')
 
 // The stub modules hand their control surfaces back through globals: importing a
 // `data:` URL a second time from here goes through the tsx loader, which treats
@@ -356,28 +329,19 @@ check('the subtitle carries no docs link (user decision 2026-10-27)',
   byType(tree, 'a').length === 0, JSON.stringify(byType(tree, 'a').map((n) => n.props.href)))
 check('empty state says there are no models', texts(tree).includes(T('settings.model.empty')))
 check('list was requested from the host', callsOf('list').length === 1)
-// ── 1b. the FatiaoAI account entry is WITHHELD from this page ────────────────
-// The account feature (main-side account/PKCE/gateway, preload's
-// `window.api.fatiaoaiAccount`, and `FatiaoAccountButton.tsx` itself) is merged
-// in main, but the sign-in control must not reach the Models page before the
-// release gate opens. This block is that gate: restoring the import, restoring
-// the `<FatiaoAccountButton />` mount, or mounting ANY `data-ft-account-*`
-// control turns it red (reverse controls are run by the lane and recorded in the
-// report). `FatiaoAccountButton.tsx` must stay on disk — hidden, never deleted.
-console.log('\n[1b] the FatiaoAI account entry is hidden')
-check('the page tree renders no FatiaoAccountButton',
-  !elements(tree).some((n) => n.type === FatiaoAccountButton),
-  JSON.stringify(elements(tree).filter((n) => n.type === FatiaoAccountButton).length))
+// ── 1b. the retired FatiaoAI account entry is gone ──────────────────────────
+// `FatiaoAccountButton.tsx` and the `window.api.fatiaoaiAccount` surface were
+// deleted; this block pins the absence. Re-adding the file, the import, the JSX
+// mount, or any `data-ft-account-*` control turns it red.
+console.log('\n[1b] the retired FatiaoAI account entry is gone')
+check('FatiaoAccountButton.tsx is absent from disk', !existsSync(`${HERE}FatiaoAccountButton.tsx`))
 check('no FatiaoAI account control is mounted on the page',
   !elements(tree).some((n) => Object.keys(n.props || {}).some((k) => /^data-ft-account-/.test(k))),
   JSON.stringify(elements(tree).map((n) => Object.keys(n.props || {})).filter((ks) => ks.some((k) => k.startsWith('data-ft-account')))))
-check('the header still carries exactly one control: the add button',
+check('the header carries exactly one control: the add button',
   elements(tree).filter((n) => n.props && n.props['data-ft-model-add'] !== undefined).length === 1 &&
     byType(tree, 'button').length === 1,
   JSON.stringify(byType(tree, 'button').map((n) => Object.keys(n.props))))
-check('the hidden account control still exists on disk (hidden ≠ deleted)',
-  existsSync(`${HERE}FatiaoAccountButton.tsx`))
-check('no password field was reintroduced', byType(tree, 'input-password').length === 0)
 
 // ── 2. two rows ⇒ two cards + dashed card, full card正文 ────────────────────
 console.log('\n[2] two configured models')
@@ -704,129 +668,6 @@ check('the page source does not import FatiaoAccountButton',
 check('the page source mounts no <FatiaoAccountButton>',
   !/<FatiaoAccountButton[\s/>]/.test(srcCode),
   (srcCode.match(/<FatiaoAccountButton[^\n]*/) || [''])[0])
-// ── 12. the account button component itself ─────────────────────────────────
-// The page no longer mounts this control (§1b), but the component and the preload
-// API stay in the tree, so its behaviour is still pinned HERE — the page's
-// function components are NOT invoked by the fake renderer (only the page root
-// is), and the control is mounted directly by calling it: same runtime, same
-// stubs, so its hooks and `window.api` calls are the real ones. Keeping these
-// assertions means the withheld entry cannot rot before the release gate opens.
-console.log('\n[12] FatiaoAI account button')
-const SIGN_IN_LABEL = T('settings.account.signInFatiao')
-check('the sign-in label is the product copy', SIGN_IN_LABEL === 'Sign in to FatiaoAI', SIGN_IN_LABEL)
-const renderAccount = () => {
-  Runtime.begin()
-  return walk(FatiaoAccountButton({}))
-}
-async function mountAccount() {
-  Runtime.reset()
-  renderAccount()
-  await Runtime.flush()
-  return renderAccount()
-}
-// NOT `flushAsync`: that re-renders the PAGE, whose hook slots now belong to the
-// button (the fake runtime keys state by cursor, not by component).
-const settleAccount = async () => {
-  await new Promise((r) => setTimeout(r, 5))
-  return renderAccount()
-}
-calls.length = 0
-accountStatusResult = { ok: true, value: { state: 'signed-out', signedIn: false } }
-let acc = await mountAccount()
-check('signed out shows the exact sign-in copy', texts(acc).includes(SIGN_IN_LABEL), JSON.stringify(texts(acc)))
-const signInBtn = byAria(acc, SIGN_IN_LABEL)
-check('the sign-in control is reachable by its accessible name', signInBtn !== undefined, JSON.stringify(elements(acc).map((n) => n.props['aria-label'])))
-check('it carries a stable hook attribute', signInBtn?.props['data-ft-account-signin'] === '1')
-check('it also carries a title tooltip', signInBtn?.props.title === SIGN_IN_LABEL)
-check('the status is read exactly once on mount', callsOf('accountStatus').length === 1, JSON.stringify(callsOf('accountStatus')))
-check('the push channel is subscribed on mount', accountListeners.length === 1)
-check('no signed-in chrome while signed out', !texts(acc).includes(T('settings.account.signOut')))
-signInBtn?.props.onClick?.()
-const pending = await settleAccount()
-check(
-  'clicking sign-in calls the host with NO arguments',
-  callsOf('accountSignIn').length === 1 && callsOf('accountSignIn')[0].args.length === 0,
-  JSON.stringify(callsOf('accountSignIn')),
-)
-check('while waiting it says it is waiting for the browser', texts(pending).includes(T('settings.account.signingIn')), JSON.stringify(texts(pending)))
-// A pushed signed-in status replaces the button with the compact status row.
-accountStatusResult = { ok: true, value: { state: 'signed-in', signedIn: true, user: { email: 'a@b.c' } } }
-acc = await mountAccount()
-check('signed in shows the status instead of the sign-in button', byAria(acc, SIGN_IN_LABEL) === undefined && texts(acc).includes(T('settings.account.signedInAs')), JSON.stringify(texts(acc)))
-check('signed in shows who is signed in', texts(acc).join(' ').includes('a@b.c'), JSON.stringify(texts(acc)))
-const signOutBtn = elements(acc).find((n) => n.props['data-ft-account-signout'] === '1')
-check('signed in offers a sign-out control', signOutBtn !== undefined && texts(acc).includes(T('settings.account.signOut')))
-calls.length = 0
-signOutBtn?.props.onClick?.()
-await settleAccount()
-check('sign-out calls the host', callsOf('accountLogout').length === 1, JSON.stringify(callsOf('accountLogout')))
-
-// ── 12b. the compact plan / tenant / quota summary ─────────────────────────
-// The old Settings card showed plan, tenant and quota as three labelled rows. That
-// card is gone, and the account control that replaced it is itself withheld from
-// the Models page for now (§1b); the VALUES are still required of the component,
-// so they are pinned as one muted line plus a tooltip.
-accountStatusResult = {
-  ok: true,
-  value: {
-    state: 'signed-in',
-    signedIn: true,
-    user: { email: 'a@b.c' },
-    tenant: { name: 'Acme', role: 'owner' },
-    plan: { slug: 'pro', name: 'Pro' },
-    quota: { period: 'month', periodEnd: '2026-12-01T00:00:00.000Z', creditsRemaining: 990, creditsPerPeriod: 1000 },
-  },
-}
-acc = await mountAccount()
-const summaryEl = elements(acc).find((n) => n.props['data-ft-account-summary'] === '1')
-// `walk` emits nodes in source order, so the first string AFTER the summary element
-// is its own text child (its sibling spans carry their own strings later).
-const summaryText = acc.slice(acc.indexOf(summaryEl) + 1).find((n) => typeof n === 'string') ?? ''
-check('signed in renders a plan/quota summary line', summaryEl !== undefined, JSON.stringify(texts(acc)))
-check('the summary names the plan', summaryText.includes('Pro'), summaryText)
-check('the summary names the tenant', summaryText.includes('Acme'), summaryText)
-check(
-  'the summary shows remaining / total credits',
-  summaryText.includes(T('settings.account.quotaValue', { remaining: '990', total: '1000' })),
-  summaryText,
-)
-check('the summary line stays ONE line (no card, no rows)', summaryText.split('\n').length === 1, summaryText)
-const detail = String(summaryEl?.props.title ?? '')
-check('the tooltip names the tenant', detail.includes('Acme'), detail)
-check('the tooltip names the tenant role', detail.includes('owner'), detail)
-check('the tooltip labels the plan', detail.includes(T('settings.account.plan')), detail)
-check('the tooltip carries the period end', /2026/.test(detail) || detail.includes(T('settings.account.periodEnd')), detail)
-check('no token-ish text in the summary', !/token|bearer|refresh/i.test(summaryText + detail), summaryText + detail)
-
-// Quota unknown must degrade, never print 'undefined / undefined'.
-accountStatusResult = { ok: true, value: { state: 'signed-in', signedIn: true, user: { email: 'a@b.c' }, plan: { slug: 'pro' } } }
-acc = await mountAccount()
-check(
-  'a status without quota shows the unknown-quota copy, not undefined',
-  texts(acc).some((s) => s.includes(T('settings.account.quotaUnknown'))) && !texts(acc).some((s) => /undefined|NaN/.test(s)),
-  JSON.stringify(texts(acc)),
-)
-
-// Offline warning still shows a compact marker beside the summary.
-accountStatusResult = {
-  ok: true,
-  value: { state: 'signed-in', signedIn: true, user: { email: 'a@b.c' }, plan: { slug: 'pro' }, quota: { creditsRemaining: 1, creditsPerPeriod: 10 }, warning: 'offline' },
-}
-acc = await mountAccount()
-check(
-  'the offline warning is visible beside the summary',
-  elements(acc).some((n) => n.props?.['aria-label'] === T('settings.account.offline')) && String(elements(acc).find((n) => n.props['data-ft-account-summary'] === '1')?.props.title ?? '').includes(T('settings.account.offline')),
-  JSON.stringify(texts(acc)),
-)
-
-// A revoked session must offer the way back in, not just an error.
-accountStatusResult = { ok: true, value: { state: 'revoked', signedIn: false, user: { email: 'a@b.c' } } }
-acc = await mountAccount()
-check(
-  'a revoked session shows the revoked copy AND the sign-in control',
-  elements(acc).some((n) => n.props['data-ft-account-revoked'] === '1') && byAria(acc, SIGN_IN_LABEL) !== undefined,
-  JSON.stringify(texts(acc)),
-)
 
 console.log(`\ncustomModelsSection selfcheck: ${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

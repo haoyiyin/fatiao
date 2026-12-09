@@ -10,7 +10,6 @@ import { ensureCustomProvidersRegistered, getCredentialStore, getModelAuthRuntim
 import { buildWorkerOAuthBridge } from '../oauth/index'
 import { workerCredentialFor } from '../credentials/workerCredential'
 import { azureRequestEnv, azureRuntimeSettings } from '../modelCatalog/azureEndpoint'
-import { fatiaoAccountGatewayEnv } from '../../fatiaoai/accountHost'
 import { getTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames, toApiToolName } from '../piToolNames'
 import { isPluginInstanceTool } from '../bridgePolicy'
@@ -1855,10 +1854,6 @@ async function spawnFreshWorker(args: {
   // are set. Bad settings yield {} — never a throw on the spawn path; the user
   // already got the validator's message from the IPC handler.
   Object.assign(envExtra, azureRequestEnv(azureRuntimeSettings(dr)))
-  // FatiaoAI account routing: point the worker's `plugin_fatiao-ai` at the MAIN
-  // process's account gateway (loopback). The worker never sees a token and
-  // never refreshes one — single-use rotation stays serialized in main.
-  Object.assign(envExtra, fatiaoAccountGatewayEnv())
 
   appendDiag(dr, { phase: 'sandbox.token.begin', sessionId, runId })
   const tokenT0 = Date.now()

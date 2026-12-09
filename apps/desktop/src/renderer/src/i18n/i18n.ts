@@ -641,19 +641,6 @@ export type MessageKey =
   | 'proactive.cardLabel'
   | 'proactive.notifTitle'
   | 'settings.sandboxUnavailable'
-  | 'settings.account.signInFatiao'
-  | 'settings.account.signingIn'
-  | 'settings.account.signOut'
-  | 'settings.account.signedInAs'
-  | 'settings.account.plan'
-  | 'settings.account.tenant'
-  | 'settings.account.quota'
-  | 'settings.account.quotaValue'
-  | 'settings.account.periodEnd'
-  | 'settings.account.quotaUnknown'
-  | 'settings.account.revoked'
-  | 'settings.account.offline'
-  | 'settings.account.loginFailed'
   | 'settings.model'
   | 'settings.model.title'
   | 'settings.model.subtitle'
@@ -1414,19 +1401,6 @@ const zh: Record<MessageKey, string> = {
   'proactive.cardLabel': '主动提醒',
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': '当前系统不支持',
-  'settings.account.signInFatiao': '登录 FatiaoAI',
-  'settings.account.signingIn': '正在浏览器中登录…',
-  'settings.account.signOut': '退出登录',
-  'settings.account.signedInAs': '已登录',
-  'settings.account.plan': '套餐',
-  'settings.account.tenant': '空间',
-  'settings.account.quota': '额度',
-  'settings.account.quotaValue': '{remaining} / {total} 积分',
-  'settings.account.periodEnd': '本周期至 {date}',
-  'settings.account.quotaUnknown': '暂无额度信息',
-  'settings.account.revoked': '登录已失效，请重新登录',
-  'settings.account.offline': '无法连接 FatiaoAI 服务，请稍后重试',
-  'settings.account.loginFailed': '登录失败',
   'settings.model': '模型',
   'settings.model.title': '模型',
   'settings.model.subtitle': '用你自己的 API 密钥管理自定义模型。',
@@ -2169,19 +2143,6 @@ const en: Record<MessageKey, string> = {
   'proactive.cardLabel': 'Heads-up',
   'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': 'Not available on this OS',
-  'settings.account.signInFatiao': 'Sign in to FatiaoAI',
-  'settings.account.signingIn': 'Waiting for your browser…',
-  'settings.account.signOut': 'Sign out',
-  'settings.account.signedInAs': 'Signed in',
-  'settings.account.plan': 'Plan',
-  'settings.account.tenant': 'Workspace',
-  'settings.account.quota': 'Quota',
-  'settings.account.quotaValue': '{remaining} / {total} credits',
-  'settings.account.periodEnd': 'Until {date}',
-  'settings.account.quotaUnknown': 'No quota information yet',
-  'settings.account.revoked': 'Your session expired. Please sign in again.',
-  'settings.account.offline': 'Cannot reach FatiaoAI right now. Try again later.',
-  'settings.account.loginFailed': 'Sign-in failed',
   'settings.model': 'Model',
   'settings.model.title': 'Models',
   'settings.model.subtitle': 'Manage custom AI models with your own API keys.',

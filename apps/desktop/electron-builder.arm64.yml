@@ -8,15 +8,6 @@
 # Keep the rest byte-faithful to the base config.
 appId: com.fatiao.desktop
 productName: Fatiao
-# `fatiao://` website sign-in callback (fatiaoai/desktopAuth.ts). electron-builder
-# writes the NSIS registry entry (Windows) / CFBundleURLTypes (macOS) / the
-# .desktop MimeType (Linux); main registers the runtime half via
-# app.setAsDefaultProtocolClient. Both halves are required — one alone means the
-# OS never dispatches the link.
-protocols:
-  - name: Fatiao Sign-in
-    schemes:
-      - fatiao
 electronVersion: 44.0.0
 # Every native module in this repo is an N-API *prebuild* — nothing compiles here:
 # better-sqlite3 13.0.3 ships prebuilds/{platform}-{arch}.node inside its tarball,
@@ -185,13 +176,6 @@ mac:
   extendInfo:
     # TCC kills the process on first mic use without this key (voice-input plugin).
     NSMicrophoneUsageDescription: "Fatiao uses the microphone for voice input. Fatiao 使用麦克风进行语音输入。"
-    # `fatiao://` sign-in callback. electron-builder's top-level `protocols:`
-    # cannot reach a `dir`-target .app on its own for every Electron version, so
-    # the URL type is stated here too (identical in both packager configs).
-    CFBundleURLTypes:
-      - CFBundleURLName: com.fatiao.desktop
-        CFBundleURLSchemes:
-          - fatiao
     # Notification Center reads this bundle key for our background-run notices
     # (QA-1028 §6 / #186-6). The bundle is ad-hoc signed by scripts/after-pack.cjs
     # with the bundle id (electron-builder `identity: null` cannot express it);

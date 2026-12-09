@@ -1,5 +1,4 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { preloadAccountBridge } from './fatiaoai/fatiaoaiAccount'
 // Type-only (erased at build): the IPC payload uses the store's frozen entry
 // shape, so the renderer and the file on disk cannot drift apart.
 import type { McpServerEntry } from '../main/mcp/store'
@@ -292,13 +291,6 @@ const api = {
     ipcRenderer.on('modelAuth:prompt', handler)
     return () => { ipcRenderer.removeListener('modelAuth:prompt', handler) }
   },
-
-  // ── FatiaoAI account (host-owned website OAuth sign-in) ──
-  // No credential crosses this bridge: the methods return status/sign-in/logout
-  // envelopes only, and the sign-in call takes no arguments (main builds the URL).
-  // The access credential stays in main for the loopback gateway; the renewal
-  // credential stays in the OS-encrypted credential store.
-  fatiaoaiAccount: preloadAccountBridge(ipcRenderer),
 
   // ── Session ──
   sessionEnsureDir: (payload: { sessionId: string; firstMessage: string; projectPath?: string; botId?: string }): Promise<unknown> =>
