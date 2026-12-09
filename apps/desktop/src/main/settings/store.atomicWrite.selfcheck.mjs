@@ -1,19 +1,12 @@
 #!/usr/bin/env node
 // ponytail: retries transient Windows rename locks; does not serialize independent processes.
 import assert from 'node:assert/strict'
-import { registerHooks } from 'node:module'
 import { mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if ((specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { atomicWriteFileSync } = await import('./store.ts')
 const dir = mkdtempSync(join(tmpdir(), 'fatiao-atomic-write-'))

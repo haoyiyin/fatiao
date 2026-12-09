@@ -31,24 +31,12 @@
  *      appendApprovalAudit 的 try/catch。只拆一层不红，两层都拆 → ④ 那段直接
  *      `Error: ENOTDIR` 把自检打死（红）。
  */
-import { registerHooks } from 'node:module'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier) &&
-      !context.parentURL?.includes('/node_modules/') &&
-      context.parentURL?.includes('/apps/desktop/')
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 let passed = 0
 let failed = 0

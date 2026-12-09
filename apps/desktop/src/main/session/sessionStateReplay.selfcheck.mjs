@@ -19,22 +19,13 @@
  *
  * Run: node apps/desktop/src/main/session/sessionStateReplay.selfcheck.mjs
  */
-import { registerHooks } from 'node:module'
 import { readFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const parent = context.parentURL || ''
-    const fromSource = /\.ts$/.test(parent) && !/node_modules/.test(parent)
-    if (fromSource && (specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const { sessionStateReplayable } = await import('./sessionStateReplay.ts')

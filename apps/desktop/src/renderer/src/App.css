@@ -390,25 +390,8 @@ body,
   z-index: 6;
   touch-action: none;
 }
-.ft-splitter {
-  height: 100%;
-  background: var(--ft-bg-canvas);
-}
-.chat-placeholder,
-.output-placeholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  font-size: 12px;
-}
 
 /* ── Legacy 脚本 Drawer (scoped) ── */
-.legacy-drawer-body {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
 
 .legacy-drawer-body .toolbar {
   display: flex;
@@ -441,153 +424,15 @@ body,
   flex-direction: column;
   min-height: 0;
 }
-.legacy-drawer-body .panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px 12px;
-  background: #f5f5f5;
-  border-bottom: 1px solid #e8e8e8;
-}
-.legacy-drawer-body .panel-title {
-  margin: 0 !important;
-  font-size: 13px !important;
-  font-weight: 600;
-  color: #434343;
-}
 .legacy-drawer-body .panel-title .anticon {
   margin-right: 4px;
-}
-.legacy-drawer-body .panel-flow {
-  border-right: 1px solid #d9d9d9;
-  background: #fff;
-  flex: 1;
-}
-.legacy-drawer-body .panel-command {
-  background: #fff;
-  flex: 1;
-}
-.legacy-drawer-body .panel-log {
-  height: 120px;
-  background: #1e1e1e;
-  flex-shrink: 0;
-}
-.legacy-drawer-body .panel-log .panel-header {
-  background: #2d2d2d;
-  border-bottom-color: #444;
-}
-.legacy-drawer-body .panel-log .panel-title {
-  color: #ccc;
-}
-.legacy-drawer-body .log-placeholder {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #888;
-  font-family: 'Consolas', 'Courier New', monospace;
-  font-size: 13px;
-}
-
-.legacy-drawer-body .script-list {
-  flex: 0 0 auto;
-  max-height: 40%;
-  overflow-y: auto;
-  border-bottom: 1px solid #e8e8e8;
-}
-.legacy-drawer-body .script-item {
-  padding: 3px 12px !important;
-  font-size: 13px;
-  cursor: pointer !important;
-  border-bottom: 1px solid #f0f0f0;
-  transition: background 0.15s;
-}
-.legacy-drawer-body .script-item:hover {
-  background: #e6f7ff;
 }
 .legacy-drawer-body .script-item.selected {
   background: #bae7ff;
   font-weight: 500;
 }
-.legacy-drawer-body .empty-hint {
-  padding: 24px 12px;
-  text-align: center;
-  line-height: 1.8;
-}
-
-.legacy-drawer-body .panel-content {
-  flex: 1;
-  overflow-y: auto;
-  min-height: 0;
-}
-.legacy-drawer-body .content-placeholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  color: #bbb;
-  font-size: 13px;
-}
-.legacy-drawer-body .content-lines {
-  padding: 4px 0;
-  font-family: 'Consolas', 'Courier New', monospace;
-  font-size: 12px;
-}
-.legacy-drawer-body .content-line {
-  display: flex;
-  padding: 0 12px;
-  line-height: 1.6;
-}
-.legacy-drawer-body .content-line:hover {
-  background: #fafafa;
-}
-.legacy-drawer-body .line-num {
-  flex: 0 0 36px;
-  text-align: right;
-  padding-right: 8px;
-  color: #bbb;
-  user-select: none;
-}
-.legacy-drawer-body .content-line code {
-  color: #333;
-  white-space: pre;
-}
-
-.legacy-drawer-body .log-lines {
-  flex: 1;
-  overflow-y: auto;
-  padding: 4px 12px;
-  font-family: 'Consolas', 'Courier New', monospace;
-  font-size: 12px;
-}
-.legacy-drawer-body .log-line {
-  line-height: 1.6;
-  color: #ccc;
-}
-.legacy-drawer-body .log-time {
-  color: #666;
-  margin-right: 8px;
-}
 .legacy-drawer-body .log-line.log-error {
   color: #ff4d4f;
-}
-.legacy-drawer-body .log-line.log-success {
-  color: #52c41a;
-}
-.legacy-drawer-body .log-line.log-info {
-  color: #ccc;
-}
-
-.legacy-drawer-body .status-bar {
-  height: 28px;
-  line-height: 28px;
-  padding: 0 12px;
-  background: #f0f0f0;
-  border-top: 1px solid #d9d9d9;
-  flex-shrink: 0;
-}
-.legacy-drawer-body .status-text {
-  font-size: 12px;
 }
 
 /* ── Step 3 — LeftSidebar ── */
@@ -640,22 +485,10 @@ body,
   flex-shrink: 0;
   color: var(--ft-text-secondary);
 }
-.ft-sidebar-logo {
-  height: 28px;
-  width: auto;
-  max-width: 140px;
-  object-fit: contain;
-  display: block;
-  flex: 0 0 auto;
-}
+
 /* #264 — 24px brand mark next to the bot name (square, no stretch, themable via
    opacity rather than a baked-in colour so it reads on light and dark panels). */
-.ft-sidebar-brand .ft-sidebar-logo {
-  height: 24px;
-  width: 24px;
-  max-width: 24px;
-  border-radius: var(--ft-radius-sm);
-}
+
 .ft-sidebar-nav {
   padding: 4px 8px 0;
 }
@@ -843,30 +676,7 @@ body,
   gap: 4px;
 }
 /* Steam account badge — paid accounts only (host-side entitlement gate). */
-.ft-steam-account {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin-right: auto;
-  padding: 2px 4px;
-  border-radius: var(--ft-radius-md);
-}
-.ft-steam-avatar {
-  width: 26px;
-  height: 26px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  object-fit: cover;
-  background: var(--ft-bg-hover);
-}
-.ft-steam-avatar--empty {
-  display: inline-block;
-}
-.ft-steam-name {
-  font-size: 13px;
-  color: var(--ft-text-secondary);
-}
+
 .ft-sidebar-footer .ant-btn {
   border-radius: var(--ft-radius-md);
   border-color: rgba(255,255,255,0.1);
@@ -901,62 +711,10 @@ body,
   background: var(--ft-bg-hover);
   border: none !important;
 }
-.ft-sidebar-collapsed {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 0 0 14px;
-  text-align: center;
-}
-.ft-sidebar--collapsed .ft-sidebar-footer {
-  padding: 8px 0 14px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-.ft-sidebar--collapsed .ft-sidebar-footer .ft-sidebar-settings-btn {
-  margin-left: 0;
-  margin-right: 0;
-}
-.ft-sidebar--collapsed .ft-nav-items-scroll {
-  /* The scrollbar gutter (10px on this platform) narrowed the plugin rail's content box to 41px,
-     so plugin icons centred at x=20.5 while the host buttons centred at 25.5 — the pack rows read as
-     "shifted left". The collapsed rail is icon-only and 3 rows tall; drop the scrollbar there and keep
-     it in the expanded sidebar. */
-  scrollbar-width: none;
-  overflow-y: auto;
-}
-.ft-sidebar--collapsed .ft-nav-items-scroll::-webkit-scrollbar {
-  display: none;
-}
+
 /* One vertical line for every icon in the rail: host rows are 36px buttons inset 8px, so pack rows
    match that box exactly instead of inheriting the expanded row's 12px side padding. */
-.ft-sidebar--collapsed .ft-nav-items-scroll .ft-nav-item {
-  width: 36px;
-  margin: 0 auto;
-  padding: 8px 0;
-  gap: 0;
-  justify-content: center;
-}
-.ft-sidebar--collapsed .ft-steam-account {
-  margin-right: 0;
-}
-.ft-sidebar--collapsed .ft-steam-name {
-  display: none;
-}
-.ft-sidebar-collapsed-brand {
-  height: auto;
-  min-height: 12px;
-  padding-top: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  -webkit-app-region: drag;
-}
-.ft-sidebar-collapsed-brand button,
-.ft-sidebar-collapsed-brand img {
-  -webkit-app-region: no-drag;
-}
+
 /* #271: on macOS the BotRail owns x=0..52px and the traffic lights sit in the top 36px
    band, so this header clears them VERTICALLY (padding-top, same idea as
    `.ft-bot-rail { padding-top: 44px }`) and then stays flush-left with the search box
@@ -965,14 +723,6 @@ body,
 html[data-platform="darwin"] .ft-sidebar-brand {
   padding-top: 40px;
   padding-left: 16px;
-}
-html[data-platform="darwin"] .ft-sidebar-collapsed-brand {
-  height: 36px;
-  min-height: 36px;
-  padding-top: 0;
-}
-html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
-  display: none; /* spacer-only; unfold+logo live below in markup */
 }
 
 /* ── Step 4 — ChatPanel + MessageList + MessageBubble ── */
@@ -1040,14 +790,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   max-width: 600px;
   line-height: 1.45;
 }
-.ft-hero-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  justify-content: center;
-  margin-top: 12px;
-  max-width: 520px;
-}
+
 .ft-chip {
   appearance: none;
   border: 1px solid rgba(255,255,255,0.1);
@@ -2517,51 +2260,13 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   overflow: hidden;
   min-height: 0;
 }
-.ft-auto-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-  height: 32px;
-  min-height: 32px;
-  max-height: 32px;
-  flex: 0 0 32px;
-  overflow: hidden;
-}
+
 .ft-auto-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
 }
-.ft-auto-history-detail {
-  flex: 1;
-  min-height: 0;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.ft-auto-history-detail-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-  margin-bottom: 8px;
-}
-.ft-auto-history-detail-body {
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-  border: var(--ft-border);
-  border-radius: var(--ft-radius-md);
-  background: var(--ft-bg-surface);
-}
-.ft-auto-history-detail-body .ft-splitter,
-.ft-auto-history-detail-body .ft-chat,
-.ft-auto-history-detail-body .ft-output {
-  height: 100%;
-}
+
 .ft-auto-panel > .ft-auto-list,
 .ft-auto-panel > .ant-empty {
   flex: 1 1 auto;
@@ -2702,13 +2407,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   align-items: center;
   gap: 4px;
 }
-.ft-output-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ft-text-secondary, rgba(0, 0, 0, 0.65));
-  margin-right: auto;
-  white-space: nowrap;
-}
+
 .ft-output-body {
   flex: 1;
   min-height: 0;
@@ -2767,9 +2466,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   font-size: 13px;
   color: var(--ft-text-secondary, rgba(0, 0, 0, 0.55));
 }
-.ft-desktop-view-empty .ft-desktop-view-empty-detail {
-  line-height: 1.5;
-}
+
 .ft-desktop-view-banner {
   padding: 4px 8px;
   margin: 0 8px 4px;
@@ -2976,67 +2673,10 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   background: var(--ft-bg-surface, #fafafa);
   font-weight: 600;
 }
-.ft-artifact-slides {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 4px 2px;
-  align-items: center;
-}
 
 /* Slide look — 16:9 page cards (read-only view) */
-.ft-slide-page {
-  position: relative;
-  width: min(100%, 560px);
-  aspect-ratio: 16 / 9;
-  flex-shrink: 0;
-  border: 1px solid var(--ft-border, #e8e8e8);
-  border-radius: var(--ft-radius-lg);
-  background: var(--ft-bg-surface, #fafafa);
-  box-shadow: none;
-  padding: 7% 9%;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 10px;
-  box-sizing: border-box;
-  overflow: hidden;
-}
+
 /* legacy .ft-slide-page-title / .ft-slide-page-bullets kept for reference; new slides use .ft-slide-page-md */
-.ft-slide-page-title {
-  font-size: clamp(15px, 2.6vw, 24px);
-  font-weight: 700;
-  line-height: 1.3;
-  color: var(--ft-text);
-  word-break: break-word;
-}
-.ft-slide-page-bullets {
-  margin: 0;
-  padding-left: 22px;
-  font-size: clamp(12px, 1.8vw, 16px);
-  line-height: 1.7;
-  color: var(--ft-text-secondary);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.ft-slide-page-md {
-  padding: 0 2%;
-  overflow: auto;
-  font-size: clamp(12px, 1.6vw, 15px);
-  line-height: 1.6;
-}
-.ft-slide-page-num {
-  position: absolute;
-  bottom: 4%;
-  right: 5%;
-  font-size: 11px;
-  color: var(--ft-text-muted);
-}
-.ft-artifact-app {
-  max-width: 100%;
-  overflow: auto;
-}
 
 /* ── Artifact Chat Cards ── */
 .ft-artifact-card-group {
@@ -3176,7 +2816,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   border-radius: var(--ft-radius-sm);
 }
 
-
 /* ── Message Attachment Cards ── */
 .ft-attachment-card-group {
   display: flex;
@@ -3278,18 +2917,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   white-space: nowrap;
 }
 
-.ft-artifact-pre {
-  margin: 0;
-  padding: 10px 12px;
-  background: var(--ft-bg-code, #f5f5f5);
-  border-radius: 6px;
-  font-size: 12px;
-  line-height: 1.5;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
 .ft-artifact-image-wrap {
   display: flex;
   justify-content: center;
@@ -3318,19 +2945,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 
 /* ── Output Panel & Flow Editor ── */
-.ft-output-fullscreen {
-  height: 100%;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.ft-flow-host {
-  flex: 1;
-  min-height: 0;
-  height: 100%;
-  width: 100%;
-  position: relative;
-}
 
 /* ── Shell expand (no remount) ── */
 /* Overlay covers .ft-main; sider hidden; chat stays mounted underneath */
@@ -3358,53 +2972,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   height: 100%;
 }
 /* Flow nodes — theme-aware (dark: no white-on-white) */
-.ft-flow-node {
-  padding: 6px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--ft-flow-node-border);
-  background: var(--ft-flow-node-bg);
-  color: var(--ft-text);
-  font-size: 12px;
-  min-width: 88px;
-  text-align: center;
-  box-sizing: border-box;
-}
-.ft-flow-node-selected {
-  border-color: var(--ft-accent);
-}
-.ft-flow-host,
-.ft-flow-canvas,
-.ft-flow-canvas .react-flow {
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  background: var(--ft-bg-canvas);
-}
-.ft-flow-canvas .react-flow__node {
-  color: var(--ft-text);
-}
-.ft-flow-canvas .react-flow__controls {
-  background: var(--ft-bg-elevated);
-  border: var(--ft-border);
-  /* Flat sweep: was var(--ft-shadow-sm); the token is already `none`, but the literal
-     keeps the no-shadow rule grep-auditable. */
-  box-shadow: none;
-}
-.ft-flow-canvas .react-flow__controls-button {
-  background: var(--ft-bg-elevated);
-  border-bottom: var(--ft-border);
-  fill: var(--ft-text);
-}
-.ft-flow-canvas .react-flow__minimap {
-  background: var(--ft-bg-elevated);
-}
-.ft-log-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
+
 /* ── Artifact Editor Shell ── */
 .ft-artifact-editor {
   flex: 1;
@@ -3470,15 +3038,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex: 1;
   min-height: 0;
   overflow: auto;
-}
-.ft-artifact-editor-placeholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  min-height: 120px;
-  color: var(--ft-text-muted);
-  font-size: 13px;
 }
 
 /* ── Markdown editor ── */
@@ -3550,9 +3109,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   display: flex;
   flex-direction: column;
 }
-.ft-artifact-html--empty {
-  min-height: 200px;
-}
 
 /* ── Word (WYSIWYG) editor ── */
 .ft-word-editor {
@@ -3562,12 +3118,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   min-height: 0;
 }
 
-.ft-html-editor {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
 .ft-word-canvas:empty::before {
   content: attr(data-placeholder);
   color: var(--ft-text-muted);
@@ -3769,11 +3319,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-editor-sheet-input:focus {
   background: var(--ft-bg-hover);
 }
-.ft-editor-sheet-col-input {
-  font-weight: 600;
-  font-size: 12px;
-  color: var(--ft-text-title);
-}
 
 .ft-editor-sheet-empty {
   display: flex;
@@ -3781,10 +3326,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   justify-content: center;
   height: 100%;
   min-height: 120px;
-}
-.ft-editor-sheet-empty-text {
-  color: var(--ft-text-muted);
-  font-size: 13px;
 }
 
 .ft-editor-md-empty {
@@ -3928,217 +3469,27 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 
 /* ── Blueprint editors (Doc / Deck / Sheet) ── */
 /* Doc: full-bleed white reading surface */
-.bp-doc-editor {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  background: #fff;
-  overflow: hidden;
-}
 /* Doc editing surface (Lexical ContentEditable).
    The font-family is set inline from CJK_FALLBACK (@fatiao/shared) in DocEditor.tsx so the CJK
    chain has a single source of truth in TS — everything else lives here. */
-.bp-doc-contentEditable {
-  min-height: 320px;
-  padding: 24px 32px;
-  box-sizing: border-box;
-  background: #fff;
-  color: #1f2937;
-  font-size: 14px;
-  line-height: 1.75;
-  outline: none;
-  overflow-wrap: break-word;
-  -webkit-font-smoothing: antialiased;
-}
-.bp-doc-contentEditable:focus {
-  outline: none;
-}
 /* Plain-document typography: no default UA margins stacking up like a web page. */
-.bp-doc-contentEditable > *:first-child {
-  margin-top: 0;
-}
-.bp-doc-contentEditable > *:last-child {
-  margin-bottom: 0;
-}
-.bp-doc-contentEditable p {
-  margin: 0 0 8px;
-}
-.bp-doc-contentEditable h1,
-.bp-doc-contentEditable h2,
-.bp-doc-contentEditable h3 {
-  margin: 16px 0 8px;
-  line-height: 1.3;
-}
-.bp-doc-contentEditable h1 { font-size: 24px; }
-.bp-doc-contentEditable h2 { font-size: 20px; }
-.bp-doc-contentEditable h3 { font-size: 16px; }
-.bp-doc-contentEditable ul,
-.bp-doc-contentEditable ol {
-  margin: 0 0 8px;
-  padding-left: 24px;
-}
-.bp-doc-contentEditable li {
-  margin: 0 0 2px;
-}
 /* Editable table grid: without borders an empty table is invisible. */
-.bp-doc-contentEditable table {
-  border-collapse: collapse;
-  margin: 8px 0;
-  table-layout: fixed;
-}
-.bp-doc-contentEditable td,
-.bp-doc-contentEditable th {
-  border: 1px solid #d1d5db;
-  padding: 4px 8px;
-  min-width: 32px;
-  vertical-align: top;
-  position: relative;
-  outline: 1px solid transparent;
-}
-.bp-doc-contentEditable td > *:first-child,
-.bp-doc-contentEditable th > *:first-child {
-  margin-top: 0;
-}
-.bp-doc-contentEditable td > *:last-child,
-.bp-doc-contentEditable th > *:last-child {
-  margin-bottom: 0;
-}
-.bp-doc-contentEditable td:focus-within,
-.bp-doc-contentEditable th:focus-within {
-  outline: 1px solid #2563eb;
-}
 /* Lexical theme classes referenced by DocEditor's editorConfig.theme. Lexical builds <strong>/<em>
    itself for bold/italic, but underline has NO semantic element (getElementInnerTag returns
    'span'), so with no rule here toggling it changed the model while the screen showed nothing —
    which is what "the underline button stopped working" looked like. Strikethrough + the combined
    class exist because both share the text-decoration property (Lexical's own contract). */
-.bp-doc-contentEditable .bp-lex-bold { font-weight: 700; }
-.bp-doc-contentEditable .bp-lex-italic { font-style: italic; }
-.bp-doc-contentEditable .bp-lex-underline { text-decoration: underline; }
-.bp-doc-contentEditable .bp-lex-strikethrough { text-decoration: line-through; }
-.bp-doc-contentEditable .bp-lex-underlineStrikethrough { text-decoration: underline line-through; }
 
 /* Deck: supplement ft-pres-* (DeckEditor mounts both) */
-.bp-deck-editor {
-  /* ft-pres-* already sets flex; just ensure full container */
-  min-height: 0;
-}
-.bp-deck-stage-frame {
-  aspect-ratio: 16 / 9;
-  flex: none;
-  align-self: center;
-}
-.bp-deck-thumb-frame {
-  /* inline already sets width/height; no extra needed */
-}
-.bp-deck-footer {
-  /* no override needed — ft-pres-footer handles it */
-}
 
 /* Sheet: 7-class complete styling — only editor fully lacking CSS */
-.bp-sheet-editor {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  background: var(--ft-bg-surface);
-  overflow: hidden;
-}
-.bp-sheet-grid {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  overflow: auto;
-}
-.bp-sheet-table {
-  border-collapse: collapse;
-  width: max-content;
-  min-width: 100%;
-  font-size: 13px;
-  color: var(--ft-text);
-  background: var(--ft-bg-surface);
-}
 /* Grid lines for cells, row/column gutters and frozen-pane edges come from the theme token so
    they stay visible on dark surfaces: the old hardcoded rgba(255, 255, 255, 0.08) line vanished
    over --ft-bg-elevated #171717 / --ft-bg-surface #1a1a1a. --ft-border-strong is the existing
    theme-driven border (0.12 white in dark / 0.12 black in light), so the [data-theme="light"]
    override is no longer needed here. */
-.bp-sheet-table th,
-.bp-sheet-table td {
-  border: var(--ft-border-strong);
-}
-.bp-sheet-col-head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--ft-bg-elevated);
-  color: var(--ft-text-secondary);
-  font-size: 11px;
-  font-weight: 600;
-  text-align: center;
-  padding: 6px 8px;
-  white-space: nowrap;
-}
-.bp-sheet-gutter {
-  position: sticky;
-  left: 0;
-  z-index: 1;
-  background: var(--ft-bg-elevated);
-  color: var(--ft-text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  text-align: center;
-  padding: 6px 8px;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
 /* corner cell (thead gutter) must sit above both stickies */
-.bp-sheet-table thead .bp-sheet-gutter {
-  z-index: 2;
-}
-.bp-sheet-cell {
-  padding: 0;
-  background: var(--ft-bg-surface);
-}
-.bp-sheet-input {
-  width: 100%;
-  box-sizing: border-box;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--ft-text);
-  padding: 6px 8px;
-  font: inherit;
-  font-size: 13px;
-  outline: none;
-  border-radius: 0;
-}
-.bp-sheet-style-btn[data-active="true"]{ background: var(--ft-bg-active); border-color: var(--ft-accent) !important; }
-.bp-sheet-style-btn:disabled{ opacity:0.45; }
-.bp-sheet-input:focus {
-  border-color: var(--ft-focus);
-  /* Flat sweep: the old `var(--ft-focus-ring)` box-shadow was the last non-none shadow
-     in the file. The focus cue is the border-color above (plus the surface flip), so
-     nothing is lost visually and no ring is drawn. */
-  box-shadow: none;
-  background: var(--ft-bg-surface);
-}
 
-
-.ft-artifact-pre {
-  font-size: 11px;
-  background: #111;
-  color: var(--ft-text-secondary);
-  padding: 8px 10px;
-  border-radius: var(--ft-radius-sm);
-  border: 1px solid rgba(255,255,255,0.08);
-  max-height: 200px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-  margin: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
 .ft-output .ant-empty-description {
   color: var(--ft-text-secondary) !important;
 }
@@ -4360,24 +3711,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   border-color: var(--ft-primary, #1677ff);
   background: var(--ft-bg-hover, rgba(22, 119, 255, 0.06));
 }
-.ft-ask-user-custom {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ft-ask-user-input {
-  width: 100%;
-  resize: vertical;
-  min-height: 52px;
-  padding: 8px 10px;
-  border: 1px solid var(--ft-border, rgba(0, 0, 0, 0.12));
-  border-radius: var(--ft-radius-sm, 6px);
-  background: transparent;
-  color: var(--ft-text);
-  font-size: 12px;
-  line-height: 1.4;
-  font-family: inherit;
-}
+
 .ft-ask-user-actions {
   display: flex;
   gap: 8px;
@@ -4517,12 +3851,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   gap: 6px;
 }
 
-.ft-at-glyph {
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1;
-}
-
 .ft-composer-chip-wrap {
   position: relative;
   flex: 1 1 auto;
@@ -4646,13 +3974,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-composer-ref-chip-x:hover {
   background: rgba(0, 0, 0, 0.12);
   color: #000;
-}
-
-.ft-bubble-ref-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
 }
 
 .ft-bubble-ref-seg-text {
@@ -5051,9 +4372,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   margin-left: 0;
   margin-inline-start: auto;
 }
-[dir='rtl'] .ft-sidebar--collapsed .ft-sidebar-footer .ft-sidebar-settings-btn {
-  margin-inline-start: 0;
-}
+
 [dir='rtl'] .ft-composer-bottom-right {
   margin-left: 0;
   margin-inline-start: auto;
@@ -5909,37 +5228,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-bot-avatar--preset svg {
   display: block;
 }
-.ft-avatar-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-.ft-avatar-preset {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border: var(--ft-border);
-  border-radius: var(--ft-radius-sm);
-  background: transparent;
-  color: var(--ft-text-secondary);
-  cursor: pointer;
-}
-.ft-avatar-preset:hover {
-  background: var(--ft-bg-hover);
-  color: var(--ft-text);
-}
-.ft-avatar-preset.active {
-  background: var(--ft-bg-active);
-  color: var(--ft-text-title);
-}
-.ft-avatar-preset:focus-visible {
-  outline: 2px solid var(--ft-focus);
-  outline-offset: -2px;
-}
+
 .ft-rail-footer {
   flex: 0 0 auto;
   width: 36px;
@@ -6215,10 +5504,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-size: 12px;
   color: var(--ft-text-secondary);
 }
-.ft-bot-field-hint {
-  font-size: 11px;
-  color: var(--ft-text-muted);
-}
+
 .ft-bot-form-actions {
   display: flex;
   align-items: center;
@@ -6347,23 +5633,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-size: 11px;
   color: var(--ft-text-muted);
 }/* Inline `@participant` runs. Text only — the renderer never builds markup. */
-.ft-mention-pill {
-  padding: 0 3px;
-  border-radius: var(--ft-radius-sm);
-  background: var(--ft-bg-hover);
-  color: var(--ft-text-title);
-}
-.ft-mention-pill--user {
-  /* `--ft-accent-text` is the on-accent ink, so it only reads on `--ft-accent`
-     itself — pairing it with `--ft-bg-active` gave near-white on near-white. */
-  background: var(--ft-accent);
-  color: var(--ft-accent-text);
-  font-weight: 500;
-  padding: 0 5px;
-}
-.ft-mention-pill--cli {
-  background: var(--ft-accent-muted);
-}
+
 .ft-oauth-section {
   padding: 0 0 20px;
   margin-bottom: 20px;
@@ -6461,16 +5731,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   background: transparent;
   border: var(--ft-border);
 }
-.ft-oauth-btn-sm {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 11px;
-}
-.ft-oauth-btn-small {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 11px;
-}
+
 .ft-oauth-login-card {
   background: var(--ft-bg-elevated);
   border: var(--ft-border);
@@ -6496,8 +5757,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-size: 12px;
   color: var(--ft-text-secondary);
 }
-.ft-oauth-select,
-.ft-oauth-input {
+.ft-oauth-select {
   height: 32px;
   width: 100%;
   box-sizing: border-box;
@@ -6508,15 +5768,11 @@ html[data-platform="darwin"] .ft-bot-rail {
   color: var(--ft-text);
   font-size: 12px;
 }
-.ft-oauth-select:focus,
-.ft-oauth-input:focus {
+.ft-oauth-select:focus {
   border-color: var(--ft-focus);
   outline: none;
 }
-.ft-oauth-error-text {
-  font-size: 11px;
-  color: var(--ft-danger);
-}
+
 .ft-oauth-form-actions {
   display: flex;
   align-items: center;
@@ -6550,14 +5806,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   background: var(--ft-bg-hover);
   color: var(--ft-text-secondary);
 }
-.ft-oauth-chip-error {
-  background: var(--ft-danger-bg);
-  color: var(--ft-danger);
-}
-.ft-oauth-chip-alert {
-  background: var(--ft-warn-bg);
-  color: var(--ft-warn);
-}
+
 .ft-oauth-pending,
 .ft-oauth-prompt {
   margin-top: 12px;
@@ -6664,12 +5913,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-size: 12px;
   box-sizing: border-box;
 }
-.ft-oauth-prompt-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-}
+
 .ft-oauth-empty {
   padding: 24px;
   border: 1px dashed var(--ft-divider);
@@ -6726,9 +5970,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-oauth-dot--danger {
   background: var(--ft-danger);
 }
-.ft-oauth-dot--muted {
-  background: var(--ft-text-muted);
-}
+
 .ft-oauth-row-content {
   display: flex;
   flex-direction: column;
@@ -6753,10 +5995,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-size: 12px;
   color: var(--ft-text-secondary);
 }
-.ft-oauth-account {
-  font-size: 11px;
-  color: var(--ft-text-secondary);
-}
+
 .ft-oauth-pill {
   font-size: 10px;
   padding: 2px 6px;

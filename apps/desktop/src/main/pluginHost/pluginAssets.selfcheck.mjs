@@ -9,35 +9,18 @@
  * gate (mediaGateAllows). Fixture packs are authored to a tmp dataRoot; the
  * directory is removed at the end.
  */
-import { registerHooks } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, existsSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { dirname as dirnamePath } from 'node:path'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const SRC_PATH = joinPath(dirnamePath(fileURLToPath(import.meta.url)), 'pluginAssets.ts')
 const pluginAssetsSrc = readFileSync(SRC_PATH, 'utf8')
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') {
-      return nextResolve(
-        pathToFileURL(joinPath(process.cwd(), 'packages/shared/src/index.ts')).href,
-        context,
-      )
-    }
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const pluginAssets = await import('./pluginAssets.ts')
 const {

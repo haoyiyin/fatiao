@@ -9,22 +9,8 @@
  * the NEGATIVE extreme, not at 0).
  */
 import assert from 'node:assert/strict'
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const parent = context.parentURL || ''
-    if (
-      /\.ts$/.test(parent) &&
-      !parent.includes('node_modules') &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+import { installTsHooks } from '../../../../scripts/selfcheckHarness.mjs'
+installTsHooks()
 
 const { maxScrollWidth, newestScrollLeft, isAtNewest, scrollLeftAfterResize } = await import('./heatmapPin.ts')
 

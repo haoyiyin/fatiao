@@ -14,28 +14,11 @@
  * hook as pluginManifest.selfcheck.mjs. The pack files are parsed straight off
  * disk under resources/plugins/soul.
  */
-import { registerHooks } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
 import { readFileSync } from 'node:fs'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') {
-      return nextResolve(
-        pathToFileURL(joinPath(process.cwd(), 'packages/shared/src/index.ts')).href,
-        context,
-      )
-    }
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { parsePluginManifest } = await import('../pluginManifest.ts')
 

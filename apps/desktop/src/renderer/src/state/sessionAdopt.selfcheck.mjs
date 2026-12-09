@@ -1,16 +1,8 @@
 #!/usr/bin/env node
-import { registerHooks } from 'node:module'
 import { readFileSync } from 'node:fs'
+import { installTsHooks } from '../../../../scripts/selfcheckHarness.mjs'
 const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', import.meta.url).href
-registerHooks({
-  resolve(s, c, n) {
-    if (s === '@fatiao/shared') return { url: SHARED_INDEX, shortCircuit: true }
-    const p = c.parentURL || ''
-    const from = /\.ts$/.test(p) && !/node_modules/.test(p)
-    if (from && (s.startsWith('./') || s.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(s)) return n(s + '.ts', c)
-    return n(s, c)
-  },
-})
+installTsHooks()
 const { computeAdoptEntries, isAutoSessionId, adoptEntryToOpen, isHistoryRow, rehydrateAction, isProjectSelectionLocked, projectSelectValue, shouldBindProjectPath, dedupeSessionRows } = await import('./sessionAdopt.ts')
 let failed = 0
 function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { failed++; console.log(`FAIL  ${name}`) } }

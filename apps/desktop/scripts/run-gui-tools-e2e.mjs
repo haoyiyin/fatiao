@@ -21,7 +21,10 @@ if (!electronVite) { console.error('electron-vite not found'); process.exit(1) }
 console.log('building desktop main…')
 await run(process.execPath, [electronVite, 'build'], { cwd: desktopRoot })
 const entry = join(desktopRoot, 'out/main/guiToolsE2e.js')
-if (!existsSync(entry)) { console.error('missing', entry); process.exit(1) }
+if (!existsSync(entry)) {
+  console.error('missing', entry, '(did you forget FATIAO_BUILD_E2E=1?)')
+  process.exit(1)
+}
 const require = createRequire(import.meta.url)
 const electronDir = dirname(require.resolve('electron/package.json', { paths: [desktopRoot, repoRoot] }))
 const rel = readFileSync(join(electronDir, 'path.txt'), 'utf8').trim()

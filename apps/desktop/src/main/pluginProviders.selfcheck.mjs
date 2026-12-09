@@ -8,27 +8,9 @@
  * as pluginsStore.selfcheck.mjs). pluginProviders pulls only node:urlGuard
  * helpers and @fatiao/shared, so no electron is loaded.
  */
-import { registerHooks } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') {
-      return nextResolve(
-        pathToFileURL(joinPath(process.cwd(), 'packages/shared/src/index.ts')).href,
-        context,
-      )
-    }
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const {
   pluginProviderId,
@@ -242,6 +224,7 @@ console.log(`\n${passed} passed, ${failed} failed (behavior)`)
 
 // ── SOURCE GREPS (integration wiring; do NOT import modelAuth) ──
 import { readFileSync } from 'node:fs'
+import { installTsHooks } from '../../scripts/selfcheckHarness.mjs'
 
 function grepCheck(name, fileRel, needles) {
   const src = readFileSync(joinPath(process.cwd(), fileRel), 'utf-8')

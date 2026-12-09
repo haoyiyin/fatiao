@@ -36,22 +36,12 @@
  *   · delete the `emit({ … })` statement from the new piSession length branch ⇒
  *     the piSession assertions redden by name.
  */
-import { registerHooks } from 'node:module'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { OUTPUT_TRUNCATED_NOTICE_KEY } = await import('./modelFallback.ts')
 

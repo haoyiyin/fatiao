@@ -13,24 +13,14 @@
  * the filesystem level), the post-picker target landing in the real folder, and a
  * source-order guard that the resolution stays after the picker.
  */
-import { registerHooks } from 'node:module'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const SHARED_INDEX = new URL('../../../../packages/shared/src/index.ts', import.meta.url).href
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') return { url: SHARED_INDEX, shortCircuit: true }
-    const parent = context.parentURL || ''
-    const fromSource = /\.ts$/.test(parent) && !/node_modules/.test(parent)
-    if (fromSource && (specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { setSessionsDataRoot, ensureSessionDir, moveStagedUploads, sessionStagingRootAbs, getSessionEntry } = await import('./store.ts')
 const { resolveUploadsTarget } = await import('./uploadTarget.ts')

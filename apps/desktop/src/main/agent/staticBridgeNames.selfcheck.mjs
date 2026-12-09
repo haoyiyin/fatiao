@@ -82,7 +82,7 @@ const OWNER_PACKS = [
   { slug: 'file', cap: 'file', ns: /^file\./ },
   { slug: 'browser', cap: 'browser', ns: /^browser\./ },
   { slug: 'web', cap: 'web', ns: /^web\./ },
-]
+].filter((p) => existsSync(join(bundledPacksDir, p.slug)))
 
 let failed = 0
 

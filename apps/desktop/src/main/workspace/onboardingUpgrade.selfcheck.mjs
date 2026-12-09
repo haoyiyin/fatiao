@@ -15,24 +15,12 @@
  *   c) re-running after the upgrade is a no-op
  *   d) a missing bundle degrades to "do nothing" + a log, never a crash
  */
-import { registerHooks } from 'node:module'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const fromNodeModules = (context.parentURL ?? '').includes('/node_modules/')
-    if (
-      !fromNodeModules &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const {
   ONBOARDING_SLIDE_ID,

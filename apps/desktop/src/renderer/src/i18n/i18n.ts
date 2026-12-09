@@ -233,22 +233,10 @@ export type MessageKey =
   // + 插件座位面板（§4）：面板标题/空态/六个座位名/关闭 + 线性进度条百分比。
   | 'composer.seatMenu.title'
   | 'composer.seatMenu.empty'
-  | 'composer.seatMenu.seat.left'
-  | 'composer.seatMenu.seat.model'
-  | 'composer.seatMenu.seat.right'
-  | 'composer.seatMenu.seat.overlay'
-  | 'composer.seatMenu.seat.bar'
-  | 'composer.seatMenu.seat.dock'
   | 'composer.seatMenu.close'
   | 'composer.context.percent'
   | 'hero.noSelection.title'
   | 'hero.noSelection.sub'
-  | 'hero.emptyTask.title'
-  | 'hero.emptyTask.sub'
-  | 'hero.chips.1'
-  | 'hero.chips.2'
-  | 'hero.chips.3'
-  | 'hero.chips.4'
   | 'hero.heatmap.day'
   | 'hero.heatmap.dayOne'
   | 'hero.heatmap.none'
@@ -386,15 +374,6 @@ export type MessageKey =
   | 'output.redo'
   | 'output.showCode'
   | 'output.showPreview'
-  | 'output.sheet.addRow'
-  | 'output.sheet.addCol'
-  | 'output.sheet.delRow'
-  | 'output.sheet.delCol'
-   | 'output.pptx.findPlaceholder'
-  | 'output.pptx.replacePlaceholder'
-  | 'output.pptx.replaceBtn'
-  | 'output.pptx.replaceSuccess'
-  | 'output.pptx.replaceFail'
   | 'output.dropImportHint'
   | 'output.dropImportBad'
   | 'settings.title'
@@ -720,28 +699,11 @@ export type MessageKey =
   | 'settings.about.ossIntro'
   | 'settings.about.apacheNote'
   | 'settings.about.ossMore'
-  | 'node.kind.start'
-  | 'node.kind.end'
-  | 'node.kind.wait'
-  | 'node.kind.if'
-  | 'node.kind.loop'
-  | 'node.kind.switch'
-  | 'node.kind.parallel'
-  | 'node.kind.tool'
-  | 'node.kind.script'
-  | 'node.kind.command'
-  | 'node.kind.skill'
-  | 'node.kind.code'
-  | 'node.kind.action'
   | 'askUser.title'
   | 'askUser.ok'
   | 'askUser.cancel'
   | 'askUser.typeSomething'
   | 'askUser.confirmHint'
-  | 'hooks.trigger.fileWatch'
-  | 'hooks.trigger.hotkey'
-  | 'hooks.trigger.imap'
-  | 'hooks.trigger.webhook'
   | 'artifact.format.doc'
   | 'artifact.format.sheet'
   | 'artifact.format.app'
@@ -763,8 +725,6 @@ export type MessageKey =
   | 'chat.err.SESSION_BUSY'
   | 'chat.err.E_SESSION_IDLE'
   | 'browser.history'
-  | 'browser.history.empty'
-  | 'browser.history.clear'
   | 'output.workspace.missingToolchain'
   | 'output.workspace.missingToolchainBody'
   | 'output.workspace.docsLink'
@@ -1020,22 +980,10 @@ const zh: Record<MessageKey, string> = {
   'composer.context.over': '会话已满，将会自动压缩',
   'composer.seatMenu.title': '插件',
   'composer.seatMenu.empty': '没有插件',
-  'composer.seatMenu.seat.left': '输入框工具条',
-  'composer.seatMenu.seat.model': '模型位置',
-  'composer.seatMenu.seat.right': '发送左侧',
-  'composer.seatMenu.seat.overlay': '输入框角标',
-  'composer.seatMenu.seat.bar': '输入框工具条上方',
-  'composer.seatMenu.seat.dock': '输入框上方',
   'composer.seatMenu.close': '关闭',
   'composer.context.percent': '{percent}%',
   'hero.noSelection.title': 'Fatiao',
   'hero.noSelection.sub': '一句话描述你的目标，Fatiao直接动手——生成文档、表格、演示文稿等成果，或读写本地文件',
-  'hero.emptyTask.title': '新建任务',
-  'hero.emptyTask.sub': '一句话描述你的目标，Fatiao直接动手——生成文档、表格、演示文稿等成果，或读写本地文件',
-  'hero.chips.1': '批量处理文件夹里的文件并生成表格',
-  'hero.chips.2': '把资料整理成一份带目录的 Word 文档',
-  'hero.chips.3': '生成一份图文并茂的演示文稿',
-  'hero.chips.4': '写一段脚本处理本地文件并运行验证',
   'hero.heatmap.day': '{date} · {n} 个任务',
   'hero.heatmap.dayOne': '{date} · 1 个任务',
   'hero.heatmap.none': '当天没有任务',
@@ -1175,15 +1123,6 @@ const zh: Record<MessageKey, string> = {
   'output.redo': '重做',
   'output.showCode': '查看代码',
   'output.showPreview': '查看预览',
-  'output.sheet.addRow': '加行',
-  'output.sheet.addCol': '加列',
-  'output.sheet.delRow': '删行',
-  'output.sheet.delCol': '删列',
-  'output.pptx.findPlaceholder': '查找文本',
-  'output.pptx.replacePlaceholder': '替换为',
-  'output.pptx.replaceBtn': '全部替换',
-  'output.pptx.replaceSuccess': '替换完成',
-  'output.pptx.replaceFail': '替换失败',
   'output.dropImportHint': '可拖入 docx/xlsx/pptx 文件导入',
   'output.dropImportBad': '仅支持 docx/xlsx/pptx 文件',
   'settings.title': '设置',
@@ -1532,28 +1471,11 @@ const zh: Record<MessageKey, string> = {
   'settings.about.ossIntro': '本产品使用了下列开源软件。相关版权归其各自作者所有。',
   'settings.about.apacheNote': 'Apache-2.0 组件须保留其版权与 NOTICE；完整许可文本见各项目主页。',
   'settings.about.ossMore': '此外还包含其他开源组件及其依赖，均按其各自开源许可使用。',
-  'node.kind.start': '开始',
-  'node.kind.end': '结束',
-  'node.kind.wait': '等待',
-  'node.kind.if': '条件',
-  'node.kind.loop': '循环',
-  'node.kind.switch': '分支',
-  'node.kind.parallel': '并行',
-  'node.kind.tool': '工具',
-  'node.kind.script': '脚本',
-  'node.kind.command': '命令',
-  'node.kind.skill': '技能',
-  'node.kind.code': '代码',
-  'node.kind.action': '动作',
   'askUser.title': '需要你的选择',
   'askUser.ok': '确定',
   'askUser.cancel': '取消',
   'askUser.typeSomething': '或自行输入…',
   'askUser.confirmHint': '确定 = 是，取消 = 否',
-  'hooks.trigger.fileWatch': '文件监听',
-  'hooks.trigger.hotkey': '热键',
-  'hooks.trigger.imap': '邮件',
-  'hooks.trigger.webhook': 'Webhook',
   'artifact.format.doc': '文档',
   'artifact.format.sheet': '表格',
   'artifact.format.app': '应用',
@@ -1562,8 +1484,6 @@ const zh: Record<MessageKey, string> = {
   'global.errorTitle': '出错了',
   'global.errorReload': '重新加载',
   'browser.history': '历史',
-  'browser.history.empty': '暂无历史',
-  'browser.history.clear': '清空',
   'output.workspace.missingToolchain': '需要 Node.js',
   'output.workspace.missingToolchainBody': '幻灯片工作台需要 Node.js（20.19 以上或 22.12 以上）。直接对 fatiao 说一声，它会自己装好 —— 技能里有完整的安装指引。装好后点「重试」。',
   'output.workspace.docsLink': '查看文档',
@@ -1821,21 +1741,10 @@ const en: Record<MessageKey, string> = {
   'composer.context.over': "This session is full — it will be compressed automatically",
   'composer.seatMenu.title': 'Plugins',
   'composer.seatMenu.empty': 'No plugins',
-  'composer.seatMenu.seat.left': 'Composer toolbar',
-  'composer.seatMenu.seat.model': 'Model slot',
-  'composer.seatMenu.seat.right': 'Left of send',
-  'composer.seatMenu.seat.overlay': 'Composer corner',
-  'composer.seatMenu.seat.bar': 'Above the toolbar',
-  'composer.seatMenu.seat.dock': 'Above the composer',
   'composer.seatMenu.close': 'Close',
   'composer.context.percent': '{percent}%',
   'hero.noSelection.title': 'Fatiao',
   'hero.noSelection.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
-  'hero.emptyTask.title': 'New Task',
-  'hero.chips.1': 'Batch-process files in a folder into a sheet',
-  'hero.chips.2': 'Organize materials into a Word document with a table of contents',
-  'hero.chips.3': 'Create an illustrated presentation',
-  'hero.chips.4': 'Write a script to process local files and run it',
   'hero.heatmap.day': '{date} · {n} tasks',
   'hero.heatmap.dayOne': '{date} · 1 task',
   'hero.heatmap.none': 'No tasks on this day',
@@ -1892,7 +1801,6 @@ const en: Record<MessageKey, string> = {
   // Neutral title when the group mixes more than one action shape.
   'activity.approval.groupTitle': 'Approved {n} actions',
   'activity.approval.groupTitleMixed': 'Handled {n} actions',
-  'hero.emptyTask.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
   'output.empty': 'No output yet. Run a task to see tool results.',
   'output.expand': 'Expand',
   'output.collapse': 'Collapse',
@@ -1975,15 +1883,6 @@ const en: Record<MessageKey, string> = {
   'output.redo': 'Redo',
   'output.showCode': 'View code',
   'output.showPreview': 'View preview',
-  'output.sheet.addRow': 'Add row',
-  'output.sheet.addCol': 'Add column',
-  'output.sheet.delRow': 'Delete row',
-  'output.sheet.delCol': 'Delete column',
-  'output.pptx.findPlaceholder': 'Find text',
-  'output.pptx.replacePlaceholder': 'Replace with',
-  'output.pptx.replaceBtn': 'Replace all',
-  'output.pptx.replaceSuccess': 'Replaced',
-  'output.pptx.replaceFail': 'Replace failed',
   'output.dropImportHint': 'Drop a .docx/.xlsx/.pptx file to import',
   'output.dropImportBad': 'Only .docx/.xlsx/.pptx files are supported',
   'settings.title': 'Settings',
@@ -2328,28 +2227,11 @@ const en: Record<MessageKey, string> = {
   'settings.about.ossIntro': 'This product uses the following open-source software. Copyright remains with the respective authors.',
   'settings.about.apacheNote': 'Apache-2.0 components require retention of copyright and NOTICE files; full license text is on each project homepage.',
   'settings.about.ossMore': 'Other open-source components and transitive dependencies are used under their respective licenses.',
-  'node.kind.start': 'Start',
-  'node.kind.end': 'End',
-  'node.kind.wait': 'Wait',
-  'node.kind.if': 'If',
-  'node.kind.loop': 'Loop',
-  'node.kind.switch': 'Switch',
-  'node.kind.parallel': 'Parallel',
-  'node.kind.tool': 'Tool',
-  'node.kind.script': 'Script',
-  'node.kind.command': 'Command',
-  'node.kind.skill': 'Skill',
-  'node.kind.code': 'Code',
-  'node.kind.action': 'Action',
   'askUser.title': 'Your choice needed',
   'askUser.ok': 'OK',
   'askUser.cancel': 'Cancel',
   'askUser.typeSomething': 'Or type something…',
   'askUser.confirmHint': 'OK = yes, Cancel = no',
-  'hooks.trigger.fileWatch': 'File Watch',
-  'hooks.trigger.hotkey': 'Hotkey',
-  'hooks.trigger.imap': 'Email',
-  'hooks.trigger.webhook': 'Webhook',
   'artifact.format.doc': 'Doc',
   'artifact.format.sheet': 'Sheet',
   'artifact.format.app': 'App',
@@ -2358,8 +2240,6 @@ const en: Record<MessageKey, string> = {
   'global.errorTitle': 'Something went wrong',
   'global.errorReload': 'Reload',
   'browser.history': 'History',
-  'browser.history.empty': 'No history',
-  'browser.history.clear': 'Clear',
   'output.workspace.missingToolchain': 'Node.js needed',
   'output.workspace.missingToolchainBody': 'The slides workspace needs Node.js (20.19+ or 22.12+). Just ask fatiao to install it — the skill has full guidance. Click Retry when it\'s done.',
   'output.workspace.docsLink': 'Documentation',

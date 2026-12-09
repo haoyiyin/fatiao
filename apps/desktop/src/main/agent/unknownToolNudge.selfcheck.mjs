@@ -27,28 +27,11 @@
  *         DEFAULT_SETTINGS.agentSandbox === true — so family E alone would leave
  *         #149 live on a stock install.
  */
-import { registerHooks } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
 import { readFileSync, readdirSync } from 'node:fs'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') {
-      return nextResolve(
-        pathToFileURL(joinPath(process.cwd(), 'packages/shared/src/index.ts')).href,
-        context,
-      )
-    }
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const {
   NAMELESS_TOOL_CALL,

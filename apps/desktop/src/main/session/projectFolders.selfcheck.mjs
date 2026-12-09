@@ -9,20 +9,10 @@
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const SHARED_INDEX = new URL('../../../../packages/shared/src/index.ts', import.meta.url).href
-import { registerHooks } from 'node:module'
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') return { url: SHARED_INDEX, shortCircuit: true }
-    const parent = context.parentURL || ''
-    const fromSource = /\.ts$/.test(parent) && !/node_modules/.test(parent)
-    if (fromSource && (specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 async function runTests() {
   const store = await import('./store.ts')

@@ -22,26 +22,16 @@
  * plus: boot-wide migratePackDataDirs migrates every known legacy store, and
  * unknown slugs are a no-op.
  */
-import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, renameSync, readdirSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../scripts/selfcheckHarness.mjs'
 
 // Resolve extensionless relative specifiers (seedPlugins imports './pluginsStore')
 // to their TS source, exactly like the sibling selfchecks.
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const {

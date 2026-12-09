@@ -15,26 +15,15 @@
  * "[hostBridge] completeOnce busy: 2 LLM host call(s) already in flight …";
  * this selfcheck fails if the cap is lowered back.
  */
-import { registerHooks } from 'node:module'
-
 // hostBridge.ts imports agent/agentToolRunContext.ts at runtime (agent-seat
 // ports); resolve the extensionless relative specifier to its TS source. The
 // agent-seat ports themselves are not exercised by this selfcheck.
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 import { pathToFileURL } from 'node:url'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 // hostBridge.ts now imports agent/agentToolRunContext.ts at runtime (agent-seat
 // ports). Static imports link BEFORE registerHooks runs, so load it dynamically

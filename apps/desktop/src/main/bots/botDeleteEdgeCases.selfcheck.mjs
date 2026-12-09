@@ -32,21 +32,14 @@
 
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const relative = specifier.startsWith('./') || specifier.startsWith('../')
-    const noExtension = !/\.[a-z0-9]+$/i.test(specifier)
-    if (relative && noExtension) return nextResolve(`${specifier}.ts`, context)
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const root = mkdtempSync(join(tmpdir(), 'fatiao-botdelete-'))
 const helperDir = mkdtempSync(join(tmpdir(), 'fatiao-botdelete-helper-'))

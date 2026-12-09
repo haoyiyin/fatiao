@@ -14,30 +14,13 @@
  * Imports the REAL messageIpc.ts + capabilityRegistry.ts via the node
  * typeless ESM resolve hook (same mechanism as composerIpc.selfcheck.mjs).
  */
-import { registerHooks } from 'node:module'
 import { join as joinPath } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') {
-      return nextResolve(
-        pathToFileURL(joinPath(process.cwd(), 'packages/shared/src/index.ts')).href,
-        context,
-      )
-    }
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { messageStreamGateAllows, parseMessagePush } = await import('./messageIpc.ts')
 const { setPluginDisabledKey } = await import('../pluginsStore.ts')

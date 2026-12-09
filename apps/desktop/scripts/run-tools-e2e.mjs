@@ -58,7 +58,7 @@ async function main() {
 
   const entry = join(desktopRoot, 'out/main/toolsE2e.js')
   if (!existsSync(entry)) {
-    console.error('missing', entry)
+    console.error('missing', entry, '(did you forget FATIAO_BUILD_E2E=1?)')
     process.exit(1)
   }
 

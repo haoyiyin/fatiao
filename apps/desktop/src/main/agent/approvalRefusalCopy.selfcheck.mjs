@@ -20,27 +20,15 @@
  *      (`renderer/src/i18n/i18n.ts`), read here from the file so a rename that
  *      forgets `toolApproval.ts` fails THIS gate.
  */
-import { registerHooks } from 'node:module'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier) &&
-      !context.parentURL?.includes('/node_modules/') &&
-      context.parentURL?.includes('/apps/desktop/')
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 // The audit trail (diag) resolves FATIAO_DATA_ROOT lazily: keep it in a temp dir,
 // never the real data root. This is also the file-backed locale mirror we drive.

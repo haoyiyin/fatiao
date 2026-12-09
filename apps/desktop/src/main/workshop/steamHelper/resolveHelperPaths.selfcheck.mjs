@@ -3,16 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if ((specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) {
-      return nextResolve(`${specifier}.ts`, context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+import { installTsHooks } from '../../../../scripts/selfcheckHarness.mjs'
+installTsHooks()
 
 const root = mkdtempSync(join(tmpdir(), 'steam-helper-paths-'))
 globalThis.__dirname = join(root, 'module')

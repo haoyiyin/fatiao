@@ -6,23 +6,13 @@
  * never-sent sessions hidden from the index list, prune (folder+entry+tombstone),
  * delete-by-relativeDir fallback (folder really removed), delete is final.
  */
-import { registerHooks } from 'node:module'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, utimesSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const SHARED_INDEX = new URL('../../../../packages/shared/src/index.ts', import.meta.url).href
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') return { url: SHARED_INDEX, shortCircuit: true }
-    const parent = context.parentURL || ''
-    const fromSource = /\.ts$/.test(parent) && !/node_modules/.test(parent)
-    if (fromSource && (specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const {
   setSessionsDataRoot,

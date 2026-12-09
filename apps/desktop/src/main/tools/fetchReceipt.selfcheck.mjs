@@ -12,19 +12,12 @@
  * Imports the real fetchReceipt.ts through the node typeless-ESM resolve hook
  * (same mechanism as pluginAskIpc.selfcheck.mjs).
  */
-import { registerHooks } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (/^\.\.?\//.test(specifier) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const here = dirname(fileURLToPath(import.meta.url))
 const { buildFetchReceipt, contentIsEmpty, EMPTY_CONTENT_MESSAGE } = await import(

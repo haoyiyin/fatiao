@@ -10,23 +10,13 @@
  *  - 删除后 deleteSessionDir 返回 removed 正确
  *  - 变异测试：把 ensureSessionDir 的墓碑检查去掉（旧行为重实现）→ 会复活同 id（bug 回归）
  */
-import { registerHooks } from 'node:module'
 import { mkdtempSync, rmSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', import.meta.url).href
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') return { url: SHARED_INDEX, shortCircuit: true }
-    const parent = context.parentURL || ''
-    const fromSource = /\.ts$/.test(parent) && !/node_modules/.test(parent)
-    if (fromSource && (specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const store = await import('./store.ts')
 const paths = await import('./paths.ts')

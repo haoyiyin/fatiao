@@ -19,5 +19,5 @@
     // emits them. `checkJs` stays off: the adapters are JS by design.
     "allowJs": true
   },
-  "include": ["src/main/**/*.ts", "src/preload/**/*.ts", "electron.vite.config.ts"]
+  "include": ["src/main/**/*.ts", "src/preload/**/*.ts", "electron.vite.config.ts", "e2e/**/*.ts"]
 }

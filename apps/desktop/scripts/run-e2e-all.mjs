@@ -138,7 +138,7 @@ async function buildOnce() {
   if (!existsSync(electronVite)) throw new Error('electron-vite not found')
 
   console.log('[e2e-all] building desktop (main + renderer)…')
-  await runSync(process.execPath, [electronVite, 'build'])
+  await runSync(process.execPath, [electronVite, 'build'], { env: { FATIAO_BUILD_E2E: '1' } })
 
   // electron-vite build empties out/main, so the sandboxed worker bundle must be
   // rebuilt after it (agentFaceE2e/runAgentE2e/sandboxQuickE2e/stopQueueE2e need it).

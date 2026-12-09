@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 /**
  * contextEstimatorCjk.selfcheck.mjs — issue #193 step 4 (CJK token weighting).
  *
@@ -36,19 +37,7 @@
  *     nothing else, so the mix is computed in one pass (asserted by shape, not
  *     by GC).
  */
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { tokenCost, estimateMessageTokens, estimateContextTokens, estimateGap } = await import(
   './contextUsage.ts'

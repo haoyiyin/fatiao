@@ -7,9 +7,9 @@
  */
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { registerHooks } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { installTsHooks } from '../../../../../scripts/selfcheckHarness.mjs'
 
 // `@fatiao/shared` must load the WORKTREE copy: npm links node_modules/@fatiao/shared
 // to a tree outside this worktree, so the runtime import in sheetModelView.ts would
@@ -20,14 +20,7 @@ const sharedIndex =
     join(here, '../../../../../../../packages/shared/src/index.ts'),
     join(process.cwd(), 'packages/shared/src/index.ts'),
   ].find((p) => existsSync(p)) ?? ''
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared' && sharedIndex) {
-      return nextResolve(pathToFileURL(sharedIndex).href, context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const {
   colLetter, cellText, tabToGrid, gridToTab,

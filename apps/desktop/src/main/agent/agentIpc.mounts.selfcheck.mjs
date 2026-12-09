@@ -9,22 +9,12 @@
  * fs). Builds two temp dataRoots with on-disk plugins to exercise the
  * enabled-plugin allowlist for non-kb mount types.
  */
-import { registerHooks } from 'node:module'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { MountsSchema, normalizeMounts } = await import('./mounts.ts')
 

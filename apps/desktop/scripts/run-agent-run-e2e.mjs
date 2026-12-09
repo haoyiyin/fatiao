@@ -33,7 +33,10 @@ async function main() {
   console.log('building desktop main…')
   await run(process.execPath, [electronVite, 'build'], { cwd: desktopRoot })
   const entry = join(desktopRoot, `out/main/${ENTRY}.js`)
-  if (!existsSync(entry)) { console.error('missing', entry); process.exit(1) }
+  if (!existsSync(entry)) {
+    console.error('missing', entry, '(did you forget FATIAO_BUILD_E2E=1?)')
+    process.exit(1)
+  }
   const require = createRequire(import.meta.url)
   const electronPkg = require.resolve('electron/package.json', { paths: [desktopRoot, repoRoot] })
   const electronDir = dirname(electronPkg)

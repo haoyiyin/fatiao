@@ -1,16 +1,5 @@
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
+installTsHooks()
 
 const { pluginEvents, PLUGIN_EVENT_CHANNEL } = await import('./pluginEvents.ts')
 const { evaluatePluginEvent } = await import('./bridgePolicy.ts')

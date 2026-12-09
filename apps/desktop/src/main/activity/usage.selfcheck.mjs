@@ -42,27 +42,13 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { registerHooks } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 // store.ts 里用的是无扩展名相对 import（`./paths`、`./sessionLayout`），
 // 普通 node ESM 解析不了 → 用同一套 resolve hook（照 sessionTitle.selfcheck.mjs）。
 const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', import.meta.url).href
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') return { url: SHARED_INDEX, shortCircuit: true }
-    const parent = context.parentURL || ''
-    const fromSource = /\.ts$/.test(parent) && !/node_modules/.test(parent)
-    if (
-      fromSource &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { buildUsageRows } = await import('./usage.ts')
 const { setSessionsDataRoot } = await import('../session/store.ts')

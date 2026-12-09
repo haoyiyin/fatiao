@@ -32,25 +32,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { registerHooks } from 'node:module'
-
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 // `@fatiao/shared` 是 workspace 包（pluginsStore 那条链会拉进来），普通 node 解析不到。
 const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', import.meta.url).href
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') return nextResolve(SHARED_INDEX, context)
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier) &&
-      !context.parentURL?.includes('/node_modules/') &&
-      (context.parentURL?.includes('/apps/desktop/') || context.parentURL?.includes('/packages/shared/'))
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 let passed = 0
 let failed = 0

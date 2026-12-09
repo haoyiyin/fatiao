@@ -11,25 +11,12 @@
  * Contract: a bundled file missing from the installed pack counts as a difference
  * and the pack refreshes.
  */
-import { registerHooks } from 'node:module'
 import { join } from 'node:path'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    if (specifier.startsWith('@/')) {
-      return nextResolve(join(process.cwd(), 'apps/desktop/src', specifier.slice(2)) + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  }
-})
+installTsHooks()
 
 let failed = 0
 function check(name, cond, detail) {

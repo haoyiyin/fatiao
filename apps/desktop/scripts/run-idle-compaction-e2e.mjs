@@ -162,7 +162,7 @@ async function main() {
   const esbuild = createRequire(import.meta.url)(join(repoRoot, 'node_modules/esbuild')).default
   await esbuild.build({
     absWorkingDir: desktopRoot,
-    entryPoints: [`src/main/${ENTRY_NAME}.ts`],
+    entryPoints: [`e2e/${ENTRY_NAME}.ts`],
     bundle: true,
     platform: 'node',
     format: 'cjs',

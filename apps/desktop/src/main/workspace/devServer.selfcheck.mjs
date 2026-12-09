@@ -37,22 +37,10 @@
  *      wall-clock window — the D2 defect)
  *   16 'ready' resets the consecutive counter (and the backoff with it)
  */
-import { registerHooks } from 'node:module'
 import { EventEmitter } from 'node:events'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const fromNodeModules = (context.parentURL ?? '').includes('/node_modules/')
-    if (
-      !fromNodeModules &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const {
   WorkspaceDevServer,

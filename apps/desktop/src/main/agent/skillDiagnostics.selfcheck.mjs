@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 /**
  * skillDiagnostics contract — run:
  *   node apps/desktop/src/main/agent/skillDiagnostics.selfcheck.mjs
@@ -9,20 +10,7 @@
  *   - process-wide dedupe on (path|message), so a per-run reload does not spam
  *   - defensive: a weird/throwing loader must never break the run
  */
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      specifier.startsWith('./') &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier) &&
-      context.parentURL?.includes('/apps/desktop/')
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { reportSkillDiagnostics } = await import('./skillDiagnostics.ts')
 

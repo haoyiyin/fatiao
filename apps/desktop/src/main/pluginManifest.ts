@@ -245,9 +245,11 @@ export function declaredBricksPresent(pluginDir: string, manifest: PluginManifes
   const declared = manifest.bricks
   if (!declared || declared.length === 0) return true
   for (const b of declared) {
+    const hasStandardProviderUi =
+      declared.includes('provider') && existsSync(join(pluginDir, 'provider.json'))
     if (b === 'provider' && !existsSync(join(pluginDir, 'provider.json'))) return false
     if (b === 'tools' && !existsSync(join(pluginDir, 'tools.json'))) return false
-    if (b === 'ui' && !existsSync(join(pluginDir, 'ui', 'client.js'))) return false
+    if (b === 'ui' && !existsSync(join(pluginDir, 'ui', 'client.js')) && !hasStandardProviderUi) return false
   }
   return true
 }

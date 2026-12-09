@@ -32,25 +32,13 @@
  *   F. 把 `auditApprovalDecision` 里 `...(target ? { target } : {})` 删掉
  *      → ⑥ 三条红（审计行没有 target）。
  */
-import { registerHooks } from 'node:module'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 // toolApproval.ts 里是无扩展名的相对 import，普通 node 解析不了。
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier) &&
-      !context.parentURL?.includes('/node_modules/') &&
-      context.parentURL?.includes('/apps/desktop/')
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 let passed = 0
 let failed = 0

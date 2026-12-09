@@ -161,3 +161,10 @@ apps/desktop/resources/plugins/freeai/.pool.json
 apps/desktop/resources/plugins/*/screenshots/
 
 __pycache__/
+
+# voice-input offline Whisper model weights + transformers.js runtime — staged at packaging
+# time by scripts/stage-voice-input.mjs (verified against vendor/manifest.json).
+apps/desktop/resources/plugins/voice-input/models/base/*
+!apps/desktop/resources/plugins/voice-input/models/base/config.json
+!apps/desktop/resources/plugins/voice-input/models/base/files.json
+apps/desktop/resources/plugins/voice-input/vendor/transformers/

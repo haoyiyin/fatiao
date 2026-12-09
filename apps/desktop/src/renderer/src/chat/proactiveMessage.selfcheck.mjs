@@ -39,24 +39,12 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { registerHooks } from 'node:module'
-
+import { installTsHooks } from '../../../../scripts/selfcheckHarness.mjs'
 const MUT = process.env.FATIAO_PROACTIVE_MUT || ''
 const here = dirname(fileURLToPath(import.meta.url))
 const rendererRoot = join(here, '..')
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier) &&
-      !context.parentURL?.includes('/node_modules/')
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 let failures = 0
 const check = (name, cond, detail) => {

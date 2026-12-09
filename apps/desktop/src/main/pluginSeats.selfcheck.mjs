@@ -1,17 +1,6 @@
 #!/usr/bin/env node
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+import { installTsHooks } from '../../scripts/selfcheckHarness.mjs'
+installTsHooks()
 
 const {
   PLUGIN_SEATS,

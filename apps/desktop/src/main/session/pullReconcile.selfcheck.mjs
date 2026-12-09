@@ -10,23 +10,13 @@
  *  - 变异测试：让「缺失集合恒为空」（exists 判定反转为恒真）→ 真实实现非空的断言必须转红
  *  - 静态广播接线锁（防退化，源码级）：对账结果确实被广播给 renderer
  */
-import { registerHooks } from 'node:module'
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', import.meta.url).href
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') return { url: SHARED_INDEX, shortCircuit: true }
-    const parent = context.parentURL || ''
-    const fromSource = /\.ts$/.test(parent) && !/node_modules/.test(parent)
-    if (fromSource && (specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 // Pure function imported through the public @fatiao/shared barrel — proves the
 // export wiring main relies on (sessionIpc.ts imports it the same way).

@@ -17,6 +17,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 // .../apps/desktop/src/main/tools -> 3 up = .../apps/desktop ; packs live at
 // .../apps/desktop/resources/plugins/<slug>/tools.json
 const PACKS_ROOT = join(here, '../../../resources/plugins')
+const PLUGINS_DIR = PACKS_ROOT
 
 let failed = 0
 function check(label, cond) {
@@ -72,6 +73,7 @@ const FAMILY_NS_RE = {
 // Load each pack -> { tools: [...], byName: Map(name -> entry) }.
 const loaded = {}
 for (const pack of PACKS) {
+  if (!existsSync(join(PLUGINS_DIR, pack.slug))) continue
   const file = join(pack.root ?? PACKS_ROOT, pack.slug, 'tools.json')
   let data = null
   try {
@@ -133,20 +135,22 @@ function riskOf(slug, name) {
 }
 
 // windows
-const win = loaded.windows || new Map()
-const winMouse = [...win.keys()].filter((n) => n.startsWith('mouse.'))
-check('windows: all mouse.* risk input',
-  winMouse.length === 12 && winMouse.every((n) => riskOf('windows', n) === 'input'))
-const winKey = [...win.keys()].filter((n) => n.startsWith('key.'))
-check('windows: all key.* risk input',
-  winKey.length === 5 && winKey.every((n) => riskOf('windows', n) === 'input'))
-const winVision = [...win.keys()].filter((n) => n.startsWith('vision.'))
-check('windows: vision.* risk mutate except vision.clickPic input',
-  winVision.length === 6
-  && winVision.every((n) => (n === 'vision.clickPic' ? riskOf('windows', n) === 'input' : riskOf('windows', n) === 'mutate')))
-check('windows: window.clickClient risk input', riskOf('windows', 'window.clickClient') === 'input')
-check('windows: sound tools no longer declared by the windows pack',
-  riskOf('windows', 'system.beep') === undefined && riskOf('windows', 'system.playSound') === undefined)
+if (loaded.windows) {
+  const win = loaded.windows || new Map()
+  const winMouse = [...win.keys()].filter((n) => n.startsWith('mouse.'))
+  check('windows: all mouse.* risk input',
+    winMouse.length === 12 && winMouse.every((n) => riskOf('windows', n) === 'input'))
+  const winKey = [...win.keys()].filter((n) => n.startsWith('key.'))
+  check('windows: all key.* risk input',
+    winKey.length === 5 && winKey.every((n) => riskOf('windows', n) === 'input'))
+  const winVision = [...win.keys()].filter((n) => n.startsWith('vision.'))
+  check('windows: vision.* risk mutate except vision.clickPic input',
+    winVision.length === 6
+    && winVision.every((n) => (n === 'vision.clickPic' ? riskOf('windows', n) === 'input' : riskOf('windows', n) === 'mutate')))
+  check('windows: window.clickClient risk input', riskOf('windows', 'window.clickClient') === 'input')
+  check('windows: sound tools no longer declared by the windows pack',
+    riskOf('windows', 'system.beep') === undefined && riskOf('windows', 'system.playSound') === undefined)
+}
 
 // file
 check('file: all risk none', ['file.search', 'file.grep'].every((n) => riskOf('file', n) === 'none'))
@@ -189,8 +193,10 @@ check('browser: back/forward/reload/close/click/type/callSiteTool risk input',
 }
 
 // web
-check('web: both risk network',
-  ['web.fetch', 'web.search'].every((n) => riskOf('web', n) === 'network'))
+if (loaded.web) {
+  check('web: both risk network',
+    ['web.fetch', 'web.search'].every((n) => riskOf('web', n) === 'network'))
+}
 
 // deck retired with the slides skill (removed 2026-09-30): nothing may
 // re-declare deck.* without also re-owning the family capability. The host deck

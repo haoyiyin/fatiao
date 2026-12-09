@@ -24,19 +24,7 @@
  *   5. `riskForTool` —— 仅用于展示：instance 工具恒为 network，其余读 family 声明，
  *      不认识的工具是 none。
  */
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const {
   isDeniedTool,
@@ -57,6 +45,7 @@ const { registerSkillTools, SKILL_TOOL_NAMES } = await import('../tools/skillToo
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 let failed = 0
 

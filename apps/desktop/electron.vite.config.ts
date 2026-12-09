@@ -48,23 +48,30 @@ export default defineConfig(() => ({
         // externalizeDepsPlugin would NOT externalize the transitive ones
         // (pi-ai, pi-agent-core, pi-tui). List them explicitly.
         external: ['@silvia-odwyer/photon-node', ...piPackages],
+        // input is gated by FATIAO_BUILD_E2E below
         input: {
           index: resolve('src/main/index.ts'),
-          toolsE2e: resolve('src/main/toolsE2e.ts'),
-          pluginStressE2e: resolve('src/main/pluginStressE2e.ts'),
-          agentFaceE2e: resolve('src/main/agentFaceE2e.ts'),
-          runAgentE2e: resolve('src/main/runAgentE2e.ts'),
-          approvalAskGateE2e: resolve('src/main/approvalAskGateE2e.ts'),
-          bashEscapeE2e: resolve('src/main/agent/sandbox/bashEscapeE2e.ts'),
-          sandboxQuickE2e: resolve('src/main/sandboxQuickE2e.ts'),
-          browserFetchE2e: resolve('src/main/browserFetchE2e.ts'),
-          reproEconnE2e: resolve('src/main/reproEconnE2e.ts'),
-          rendererClicksE2e: resolve('src/main/rendererClicksE2e.ts'),
-          packagedExportE2e: resolve('src/main/packagedExportE2e.ts'),
-          noticeE2e: resolve('src/main/noticeE2e.ts'),
-          stopQueueE2e: resolve('src/main/stopQueueE2e.ts'),
-          guiToolsE2e: resolve('src/main/guiToolsE2e.ts'),
           steamHelper: resolve('src/main/workshop/steamHelper/steamHelperEntry.ts'),
+          packagedExportE2e: resolve('src/main/packagedExportE2e.ts'),
+          rendererClicksE2e: resolve('src/main/rendererClicksE2e.ts'),
+          noticeE2e: resolve('src/main/noticeE2e.ts'),
+          ...(process.env.FATIAO_BUILD_E2E === '1'
+            ? {
+                toolsE2e: resolve('e2e/toolsE2e.ts'),
+                pluginStressE2e: resolve('e2e/pluginStressE2e.ts'),
+                agentFaceE2e: resolve('e2e/agentFaceE2e.ts'),
+                runAgentE2e: resolve('e2e/runAgentE2e.ts'),
+                approvalAskGateE2e: resolve('e2e/approvalAskGateE2e.ts'),
+                bashEscapeE2e: resolve('e2e/bashEscapeE2e.ts'),
+                sandboxQuickE2e: resolve('e2e/sandboxQuickE2e.ts'),
+                browserFetchE2e: resolve('e2e/browserFetchE2e.ts'),
+                reproEconnE2e: resolve('e2e/reproEconnE2e.ts'),
+                stopQueueE2e: resolve('e2e/stopQueueE2e.ts'),
+                guiToolsE2e: resolve('e2e/guiToolsE2e.ts'),
+                idleCompactionE2e: resolve('e2e/idleCompactionE2e.ts'),
+                agentTransportE2e: resolve('e2e/agentTransportE2e.ts'),
+              }
+            : {}),
         },
         output: {
           entryFileNames: '[name].js',

@@ -14,25 +14,13 @@
  * The negative controls mutate the real source string and assert the SAME guard goes red, so a
  * future edit that weakens either rule turns this file red.
  */
-import { registerHooks } from 'node:module'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const fromNodeModules = (context.parentURL ?? '').includes('/node_modules/')
-    if (
-      !fromNodeModules &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const here = dirname(fileURLToPath(import.meta.url))
 const {

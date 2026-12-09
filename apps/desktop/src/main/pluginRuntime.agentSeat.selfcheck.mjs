@@ -16,23 +16,13 @@
  * Imports real .ts sources (Node typeless ESM + resolve hook for extensionless
  * relative specifiers), same idiom as the sibling selfchecks.
  */
-import { registerHooks } from 'node:module'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
+import { installTsHooks } from '../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { validatePluginToolSpec, validParamSchema, validAgentParamSchema } = await import(
   './pluginToolSpec.ts'

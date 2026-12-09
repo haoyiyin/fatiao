@@ -15,17 +15,10 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { registerHooks } from 'node:module'
 import { mapNativeLoadError, normalizePackLocale, packCopyText, resolvePackLocale } from './backend.js'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if ((specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) {
-      return nextResolve(`${specifier}.ts`, context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const here = dirname(fileURLToPath(import.meta.url))
 const locales = JSON.parse(readFileSync(join(here, 'locales.json'), 'utf-8'))

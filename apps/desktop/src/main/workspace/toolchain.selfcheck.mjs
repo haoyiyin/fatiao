@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 /**
  * toolchain selfcheck — run:
  *   node apps/desktop/src/main/workspace/toolchain.selfcheck.mjs
@@ -14,19 +15,7 @@
  * additionally mutation-proven in the lane report: deleting the tooOld branch
  * from toolchain.ts makes this selfcheck exit 1.
  */
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { probeToolchain } = await import('./toolchain.ts')
 const protocol = await import('./protocol.ts')

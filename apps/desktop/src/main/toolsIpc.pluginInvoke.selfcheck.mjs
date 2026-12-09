@@ -10,13 +10,8 @@
  * - host services are slug-bound (provider reads source)
  */
 import { readFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if ((specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) return nextResolve(specifier + '.ts', context)
-    return nextResolve(specifier, context)
-  },
-})
+import { installTsHooks } from '../../scripts/selfcheckHarness.mjs'
+installTsHooks()
 
 let failed = 0
 function check(cond, label) {

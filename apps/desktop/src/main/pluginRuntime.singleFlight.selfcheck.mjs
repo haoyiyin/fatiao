@@ -47,7 +47,6 @@
  *   B keep the lock but drop the `finally` delete    → case 2/3 red (11 checks).
  *   C keep the lock but drop the has(slug) fast path → case 1 no-op check red.
  */
-import { registerHooks } from 'node:module'
 import {
   appendFileSync,
   existsSync,
@@ -59,18 +58,9 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { installTsHooks } from '../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { loadPackBackend, activePackBackends, disposePackBackend } = await import(
   './pluginRuntime.ts'

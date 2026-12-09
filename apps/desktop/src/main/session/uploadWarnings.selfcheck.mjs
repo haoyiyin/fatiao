@@ -14,30 +14,14 @@
  * Drives the REAL ingestSessionFiles (node-pure) with an in-memory dataRoot,
  * mirroring ingest.selfcheck.mjs wiring.
  */
-import { registerHooks } from 'node:module'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', import.meta.url).href
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') {
-      return { url: SHARED_INDEX, shortCircuit: true }
-    }
-    const parent = context.parentURL || ''
-    const fromSource = /\.ts$/.test(parent) && !/node_modules/.test(parent)
-    if (
-      fromSource &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { ingestSessionFiles, emptyFileWarning, skippedNamesWarning, duplicateFileWarning } = await import('./ingest.ts')
 const {

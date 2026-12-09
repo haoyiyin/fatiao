@@ -308,8 +308,8 @@ for (const [label, text] of [
     JSON.stringify(bundled) === JSON.stringify(EXPECTED_BUNDLED),
     `installer bundle is exactly the locale packs + remaining payload/offline packs (${EXPECTED_BUNDLED.length} pack(s)) — got ${JSON.stringify(bundled)}`,
   )
-  const stale = NOT_BUNDLED.filter((s) => !onDisk.includes(s))
-  check(stale.length === 0, `every excluded slug still exists in resources/plugins (stale: ${stale.join(', ') || 'none'})`)
+  const lingering = NOT_BUNDLED.filter((s) => onDisk.includes(s))
+  check(lingering.length === 0, `no workshop-only plugin remains in resources/plugins (lingering: ${lingering.join(', ') || 'none'})`)
 
   // (e1b) every excluded pack is reachable for a new user: it needs its catalog itemId
   //       (that IS its delivery channel — without it a fresh install has no way to ever
@@ -348,7 +348,7 @@ for (const [label, text] of [
     ['skills', 'skills'],
   ]) {
     const dirs = packDirs(kind)
-    const missing = Object.keys(catalog[key] ?? {}).filter((slug) => !dirs.has(slug))
+    const missing = Object.keys(catalog[key] ?? {}).filter((slug) => !dirs.has(slug) && !(key === 'plugins' && WORKSHOP_ONLY.includes(slug)))
     check(
       missing.length === 0,
       `catalog.json ${key}: every entry has a bundled ${kind}/<slug> dir (missing: ${missing.join(', ') || 'none'})`,

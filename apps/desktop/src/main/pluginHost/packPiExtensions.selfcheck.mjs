@@ -38,27 +38,17 @@
  *   - the generic 'agentHooks' capability key is accepted, keyed and merged
  *     (length 1); missing it yields no agentHooks; unknown keys stay ignored
  */
-import { registerHooks } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 // Resolve extensionless relative specifiers (packPiExtensions imports
 // '../pluginsStore') to their TS source, exactly like the sibling selfchecks.
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const {

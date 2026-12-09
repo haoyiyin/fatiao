@@ -459,8 +459,7 @@ const api = {
     ipcRenderer.invoke('plugins:setPin', args),
   pluginSubscribe: (args: { sessionId: string; events: string[]; excludeSubagent?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('plugin:subscribe', args),
-  pluginUnsubscribe: (args: { sessionId: string; events: string[] }): Promise<unknown> =>
-    ipcRenderer.invoke('plugin:unsubscribe', args),
+
   onPluginEvent: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('plugin:event', handler)
@@ -593,8 +592,7 @@ const api = {
     ipcRenderer.invoke('artifact:saveFile', params),
   artifactGetFilePreview: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:getFilePreview', params),
-  artifactGetMedia: (params: { artifactId: string; ref: string }): Promise<unknown> =>
-    ipcRenderer.invoke('artifact:getMedia', params),
+
   artifactReingest: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:reingest', params),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),

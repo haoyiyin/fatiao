@@ -6,28 +6,12 @@
 // fallback) and the source-level wiring of the plugin annotation pipeline:
 // pack → host service → main broadcast → renderer merge → durable ui-event.
 import assert from 'node:assert/strict'
-import { registerHooks } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
+import { installTsHooks } from '../../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') {
-      return nextResolve(
-        pathToFileURL(join(process.cwd(), 'packages/shared/src/index.ts')).href,
-        context,
-      )
-    }
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const here = dirname(fileURLToPath(import.meta.url))
 const { annotationItems, kbAnnotationFrom, knowledgeAnnotationIds } = await import('./messageAnnotations.ts')

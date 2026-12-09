@@ -18,25 +18,14 @@
  * (or the `migrateDirIfNeeded` call in `ensureTranscriptDir`) and this file must
  * go red — a pure-source selfcheck would stay green.
  */
-import { registerHooks } from 'node:module'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 // Only rewrite OUR extensionless relative imports (a global rewrite also hits
 // the vendored runtime's own .js dist files and breaks them).
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      /[\\/]src[\\/]main[\\/]/.test(context.parentURL ?? '') &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const {
   ARTIFACT_ROOT_FILE,

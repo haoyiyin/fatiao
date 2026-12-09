@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 /**
  * stepsGate selfcheck — run:
  *   node apps/desktop/src/main/agent/stepsGate.selfcheck.mjs
@@ -9,19 +10,7 @@
  * resolve — a tiny resolve hook maps those to `.ts` (same mechanism as
  * refineLoop.selfcheck.mjs). bridgePolicy pulls path+fs, so no electron is loaded.
  */
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { run } = await import('./host.ts')
 const { register } = await import('../tools/registry.ts')

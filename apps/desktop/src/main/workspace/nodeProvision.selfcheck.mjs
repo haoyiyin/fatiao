@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 /**
  * nodeProvision selfcheck — run:
  *   node apps/desktop/src/main/workspace/nodeProvision.selfcheck.mjs
@@ -7,19 +8,7 @@
  * Pattern mirrors toolchain.selfcheck.mjs (PASS + NEG pairs); every fix has a
  * mutation control (revert it → this file exits 1).
  */
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const mod = await import('./nodeProvision.ts')
 const {

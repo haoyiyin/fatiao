@@ -19,24 +19,12 @@
  *   6 listSlideIdsFromFs() reads real `slides/<id>/index.tsx` sets
  *   7 watch unavailable (inotify ENOSPC) → polling fallback still detects the set change
  */
-import { registerHooks } from 'node:module'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const fromNodeModules = (context.parentURL ?? '').includes('/node_modules/')
-    if (
-      !fromNodeModules &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { SlideIndexWatcher, listSlideIdsFromFs, DEFAULT_SLIDE_WATCH_DEBOUNCE_MS } = await import('./slideWatch.ts')
 

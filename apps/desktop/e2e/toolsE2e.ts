@@ -1,0 +1,569 @@
+/**
+ * Headless-ish Electron main: register all tools, invoke each once.
+ * Run: node apps/desktop/scripts/run-tools-e2e.mjs
+ * Does NOT create BrowserWindow. Uses temp dataRoot under os.tmpdir().
+ */
+import { app, clipboard, BrowserWindow } from 'electron'
+import { spawn } from 'node:child_process'
+import { join } from 'node:path'
+import { mkdtempSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { setSessionsDataRoot } from '../src/main/session/store'
+import { setArtifactDataRoot } from '../src/main/artifact/store'
+import { importSessionCwdFile } from '../src/main/artifact/tools'
+import { registerCoreTools, listTools, invokeTool } from '../src/main/tools'
+import { registerFamilyToolsForTest } from '../src/main/tools/familyTools'
+import { setCurrentAgentSessionId } from '../src/main/agent/runContext'
+import type { Observation } from '../src/main/tools'
+
+type CaseResult = {
+  name: string
+  pass: boolean
+  expect: string
+  observation: Observation
+  ms: number
+}
+
+const results: CaseResult[] = []
+
+function isObs(o: unknown): o is Observation {
+  return !!o && typeof o === 'object' && 'ok' in (o as object)
+}
+
+async function runCase(
+  name: string,
+  args: unknown,
+  check: (o: Observation) => boolean,
+  expect: string,
+): Promise<Observation> {
+  const t0 = Date.now()
+  let observation: Observation
+  try {
+    observation = await invokeTool(name, args)
+  } catch (e) {
+    observation = { ok: false, message: e instanceof Error ? e.message : String(e) }
+  }
+  if (!isObs(observation)) {
+    observation = { ok: false, message: 'non-observation return' }
+  }
+  const pass = check(observation)
+  results.push({ name, pass, expect, observation, ms: Date.now() - t0 })
+  const tag = pass ? 'PASS' : 'FAIL'
+  const msg = observation.ok
+    ? `ok value=${JSON.stringify(observation.value ?? null).slice(0, 120)}`
+    : `fail ${observation.message ?? ''}${observation.fatiaoCode ? ` [${observation.fatiaoCode}]` : ''}`
+  console.log(`${tag} ${name} (${Date.now() - t0}ms) expect=${expect} | ${msg}`)
+  return observation
+}
+
+function okTrue(o: Observation): boolean {
+  return o.ok === true
+}
+
+function okFalse(o: Observation): boolean {
+  return o.ok === false
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms))
+}
+
+
+/**
+ * Platform gate for the koffi/Win32 E2E suites.
+ *
+ * These entries exercise the Win32 tool family (mouse.* / key.* / vision.* /
+ * window.*), which is fail-closed and NOT registered at all off win32 — so on
+ * macOS/Linux there is no tool surface to test rather than a failing one.
+ *
+ * Return value contract (kept stable for the runner scripts):
+ *   0  run the suite
+ *   2  explicit SKIP — nothing was asserted, nothing failed. NOT a pass.
+ *
+ * Exit code 2 is the documented "skipped" code; a runner must not report it as a
+ * failure and must not report it as a pass either. Returning 0 here would be the
+ * silent-pass bug this guard exists to prevent.
+ *
+ * FATIAO_E2E_ALLOW_POSIX=1 opts in on non-win32. It exists for the day the suite
+ * grows a portable subset; today the Win32 cases will fail loudly under it, which
+ * is the honest outcome.
+ */
+function platformGateSkipReason(suite: string): string | null {
+  if (process.platform === 'win32') return null
+  if (process.env.FATIAO_E2E_ALLOW_POSIX === '1') {
+    console.error(
+      `[${suite}] FATIAO_E2E_ALLOW_POSIX=1 on ${process.platform}: running anyway. ` +
+        'The Win32 koffi cases are expected to FAIL here — that is not a regression.',
+    )
+    return null
+  }
+  return (
+    `[${suite}] SKIP: this suite exercises the Win32 koffi tool family ` +
+    `(mouse.*/key.*/vision.*/window.*), which is fail-closed and unregistered on ` +
+    `${process.platform}. Nothing was asserted. Exit code 2 = skipped (not a failure, not a pass). ` +
+    'Set FATIAO_E2E_ALLOW_POSIX=1 to run it anyway.'
+  )
+}
+
+async function main(): Promise<number> {
+  const skip = platformGateSkipReason('tools-e2e')
+  if (skip) {
+    console.error(skip)
+    return 2
+  }
+
+  const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-tools-e2e-'))
+  process.env['FATIAO_DATA_ROOT'] = dataRoot
+  // pack backend reads FATIAO_DATA_ROOT lazily; best-effort propagate via service.
+  const { invokePluginService } = await import('../src/main/plugins/hostBridge')
+  await invokePluginService('windows', 'setDataRoot', { root: dataRoot }).catch(() => {})
+  setSessionsDataRoot(dataRoot)
+  setArtifactDataRoot(dataRoot)
+  mkdirSync(join(dataRoot, 'Generate'), { recursive: true })
+  mkdirSync(join(dataRoot, 'sessions'), { recursive: true })
+
+  registerCoreTools(() => null)
+  // process.kill only lives in CORE_TOOLS (adapters), so registerCoreTools stays.
+  // file/browser come from the family packs → register the full
+  // family surface (reads bundled packs; idempotent, skips the adapters' windows/web).
+  await registerFamilyToolsForTest()
+
+  // Headless Electron has no HWND: clipboard.writeText + SendInput both flake.
+  const hostWin = new BrowserWindow({
+    show: false,
+    width: 8,
+    height: 8,
+    skipTaskbar: true,
+    webPreferences: { sandbox: true },
+  })
+  try {
+    hostWin.setSkipTaskbar(true)
+  } catch {
+    /* ignore */
+  }
+
+  const listed = listTools().map((t) => t.name).sort()
+  console.log(`dataRoot=${dataRoot}`)
+  console.log(`tools.list count=${listed.length}`)
+  console.log(listed.join('\n'))
+
+  const EXPECTED = [
+    'mouse.moveTo', 'mouse.moveR', 'mouse.leftClick', 'mouse.rightClick', 'mouse.middleClick',
+    'mouse.leftDown', 'mouse.leftUp', 'mouse.rightDown', 'mouse.rightUp', 'mouse.wheelUp', 'mouse.wheelDown',
+    'mouse.doubleClick',
+    'key.press', 'key.down', 'key.up', 'key.getState', 'key.sendText',
+    'vision.capture', 'vision.getColor', 'vision.findPic', 'vision.findColor', 'vision.cmpColor', 'vision.clickPic',
+    'window.find', 'window.bind', 'window.unbind', 'window.isBind', 'window.getTitle', 'window.getClientRect',
+    'window.getMousePointWindow', 'window.getState', 'window.setState', 'window.setPos', 'window.setSize',
+    'window.setClientSize', 'window.setTitle', 'window.setTransparent', 'window.clickClient',
+    'web.fetch', 'web.search',
+    'process.kill',
+  ].sort()
+
+  const missing = EXPECTED.filter((n) => !listed.includes(n))
+  const extra = listed.filter((n) => !EXPECTED.includes(n))
+  results.push({
+    name: 'registry.coverage',
+    pass: missing.length === 0,
+    expect: `all ${EXPECTED.length} tools registered`,
+    observation: missing.length === 0
+      ? { ok: true, value: { count: listed.length, extra, missing } }
+      : { ok: false, message: `missing: ${missing.join(',')}` },
+    ms: 0,
+  })
+  console.log(
+    missing.length === 0
+      ? `PASS registry.coverage count=${listed.length}`
+      : `FAIL registry.coverage missing=${missing.join(',')}`,
+  )
+  if (extra.length) console.log(`NOTE extra tools: ${extra.join(',')}`)
+
+  // schema reject samples
+  await runCase('mouse.moveTo', {}, okFalse, 'missing x/y → ok:false')
+  await runCase('key.press', { vk: 'a' }, okFalse, 'vk not number → ok:false')
+  await runCase('process.kill', { pid: process.pid }, (o) => !o.ok && o.fatiaoCode === 'E_ACCESS_DENIED', 'deny self')
+  await runCase('process.kill', { pid: 999_999_991 }, (o) => !o.ok && (o.fatiaoCode === 'ESRCH' || /not found/i.test(o.message ?? '')), 'ESRCH fake pid')
+
+  // web (network) — http/private no longer SSRF (Slice 2); file: still denied elsewhere
+  const notSsrfEarly = (o: Observation) => !(o.ok === false && o.fatiaoCode === 'E_FETCH_SSRF')
+  await runCase('web.fetch', { url: 'http://example.com/' }, notSsrfEarly, 'http not SSRF')
+  await runCase('web.fetch', { url: 'https://127.0.0.1/' }, notSsrfEarly, 'loopback not SSRF')
+  await runCase(
+    'web.search',
+    { query: 'fatiao' },
+    (o) => o.ok === true || (o.ok === false && /E_SEARCH|E_FETCH/.test(o.fatiaoCode ?? '')),
+    'search returns results or classified failure',
+  )
+
+
+  // mouse park far corner then relative/absolute (minimal disruption)
+  await runCase('mouse.moveTo', { x: 2, y: 2 }, okTrue, 'move absolute')
+  await runCase('mouse.moveR', { rx: 1, ry: 1 }, okTrue, 'move relative')
+  await runCase('mouse.leftDown', {}, okTrue, 'leftDown')
+  await runCase('mouse.leftUp', {}, okTrue, 'leftUp')
+  await runCase('mouse.rightDown', {}, okTrue, 'rightDown')
+  await runCase('mouse.rightUp', {}, okTrue, 'rightUp')
+  await runCase('mouse.leftClick', {}, okTrue, 'leftClick')
+  await runCase('mouse.rightClick', {}, okTrue, 'rightClick')
+  await runCase('mouse.middleClick', {}, okTrue, 'middleClick')
+  await runCase('mouse.wheelUp', {}, okTrue, 'wheelUp')
+  await runCase('mouse.wheelDown', {}, okTrue, 'wheelDown')
+  await runCase('mouse.doubleClick', {}, okTrue, 'doubleClick')
+
+  // keys: Shift (0x10) getState + press VK_SHIFT then release path
+  await runCase('key.getState', { vk: 0x10 }, okTrue, 'getState shift')
+  await runCase('key.down', { vk: 0x10 }, okTrue, 'key down shift')
+  await runCase('key.up', { vk: 0x10 }, okTrue, 'key up shift')
+  await runCase('key.press', { vk: 0x10 }, okTrue, 'key press shift')
+
+  // vision without bind
+  await runCase('vision.getColor', { x: 10, y: 10 }, (o) => o.ok === true && typeof o.value === 'string', 'getColor hex')
+  await runCase(
+    'vision.cmpColor',
+    { x: 10, y: 10, color: '000000', sim: 0.1 },
+    okTrue,
+    'cmpColor returns bool',
+  )
+  await runCase(
+    'vision.findColor',
+    { x1: 0, y1: 0, x2: 20, y2: 20, color: 'ff00ff', sim: 1 },
+    (o) => o.ok === false && o.fatiaoCode === 'FIND_FAIL',
+    'findColor miss → FIND_FAIL',
+  )
+
+  const capRel = join('Generate', `e2e-cap-${Date.now()}.bmp`)
+  const capObs = await runCase(
+    'vision.capture',
+    { x1: 0, y1: 0, x2: 40, y2: 40, file: capRel },
+    okTrue,
+    'capture 40x40 under dataRoot',
+  )
+  if (capObs.ok) {
+    const absCap = join(dataRoot, capRel)
+    results.push({
+      name: 'vision.capture.fileExists',
+      pass: existsSync(absCap),
+      expect: 'bmp on disk',
+      observation: existsSync(absCap)
+        ? { ok: true, value: absCap }
+        : { ok: false, message: 'bmp not on disk' },
+      ms: 0,
+    })
+    console.log(existsSync(absCap) ? `PASS vision.capture.fileExists ${absCap}` : `FAIL vision.capture.fileExists`)
+  }
+
+  // findPic miss (no template)
+  await runCase(
+    'vision.findPic',
+    { x1: 0, y1: 0, x2: 50, y2: 50, picName: 'no-such-template.bmp', sim: 0.99 },
+    okFalse,
+    'findPic missing template → fail',
+  )
+  await runCase(
+    'vision.clickPic',
+    { x1: 0, y1: 0, x2: 50, y2: 50, picName: 'no-such-template.bmp', sim: 0.99 },
+    okFalse,
+    'clickPic miss → fail',
+  )
+
+  // if capture exists, findPic on itself in same region (best-effort)
+  if (capObs.ok) {
+    await runCase(
+      'vision.findPic',
+      { x1: 0, y1: 0, x2: 80, y2: 80, picName: capRel, sim: 0.7 },
+      (o) => o.ok === true || o.fatiaoCode === 'FIND_FAIL',
+      'findPic self-template (ok or FIND_FAIL acceptable)',
+    )
+  }
+
+  // window chain via notepad (app.start removed with app family — spawn directly)
+  let hwnd = 0
+  spawn('notepad.exe', [], { detached: true, stdio: 'ignore' }).unref()
+  const startObs: Observation = { ok: true, value: 'spawned notepad' }
+  if (startObs.ok) {
+    for (let i = 0; i < 20; i++) {
+      const f = await invokeTool('window.find', { title: '无标题' })
+      if (f.ok && typeof f.value === 'number' && f.value > 0) {
+        hwnd = f.value
+        break
+      }
+      const f2 = await invokeTool('window.find', { className: 'Notepad' })
+      if (f2.ok && typeof f2.value === 'number' && f2.value > 0) {
+        hwnd = f2.value
+        break
+      }
+      // English Notepad title
+      const f3 = await invokeTool('window.find', { title: 'Untitled' })
+      if (f3.ok && typeof f3.value === 'number' && f3.value > 0) {
+        hwnd = f3.value
+        break
+      }
+      await sleep(200)
+    }
+  }
+
+  results.push({
+    name: 'window.find.notepad',
+    pass: hwnd > 0,
+    expect: 'hwnd > 0',
+    observation: hwnd > 0
+      ? { ok: true, value: hwnd }
+      : { ok: false, message: 'notepad hwnd not found' },
+    ms: 0,
+  })
+  console.log(hwnd > 0 ? `PASS window.find.notepad hwnd=${hwnd}` : 'FAIL window.find.notepad')
+
+  if (hwnd > 0) {
+    await runCase('window.getTitle', { hwnd }, (o) => o.ok === true && typeof o.value === 'string', 'getTitle')
+    await runCase('window.getState', { hwnd }, (o) => o.ok === true && !!o.value && typeof o.value === 'object', 'getState object')
+    await runCase('window.getClientRect', { hwnd }, (o) => o.ok === true && !!o.value, 'getClientRect')
+    await runCase('window.isBind', { hwnd }, (o) => o.ok === true && o.value === false, 'isBind false before bind')
+    await runCase('window.bind', { hwnd, display: 'normal', mouse: 'normal', keypad: 'normal' }, okTrue, 'bind normal')
+    await runCase('window.isBind', { hwnd }, (o) => o.ok === true && o.value === true, 'isBind true')
+    await runCase('window.setTitle', { hwnd, title: 'fatiao-e2e-notepad' }, okTrue, 'setTitle')
+    await runCase(
+      'window.getTitle',
+      { hwnd },
+      (o) => o.ok === true && String(o.value).includes('fatiao-e2e-notepad'),
+      'title updated',
+    )
+    await runCase('window.setPos', { hwnd, x: 80, y: 80 }, okTrue, 'setPos')
+    await runCase('window.setSize', { hwnd, width: 500, height: 400 }, okTrue, 'setSize')
+    await runCase('window.setClientSize', { hwnd, width: 480, height: 360 }, okTrue, 'setClientSize')
+    await runCase('window.setTransparent', { hwnd, alpha: 255 }, okTrue, 'setTransparent opaque')
+    await runCase('window.setState', { hwnd, state: 'show' }, okTrue, 'setState show')
+    await runCase('window.getMousePointWindow', {}, (o) => o.ok === true && typeof o.value === 'number', 'mouse point hwnd')
+    await runCase('key.sendText', { text: 'e2e', hwnd }, okTrue, 'sendText to notepad')
+    {
+      let clickObs: Observation = { ok: false, message: 'clickClient not run' }
+      for (let i = 0; i < 3; i++) {
+        if (i > 0) await sleep(50)
+        clickObs = await invokeTool('window.clickClient', {
+          hwnd,
+          percentX: 50,
+          percentY: 50,
+          button: 'left',
+        })
+        if (clickObs.ok) break
+      }
+      const pass = clickObs.ok === true
+      results.push({
+        name: 'window.clickClient',
+        pass,
+        expect: 'clickClient center',
+        observation: clickObs,
+        ms: 0,
+      })
+      console.log(
+        `${pass ? 'PASS' : 'FAIL'} window.clickClient (retry) expect=clickClient center | ${clickObs.ok ? 'ok' : `fail ${clickObs.message ?? ''}`}`,
+      )
+    }
+    await runCase('window.unbind', {}, okTrue, 'unbind')
+    await runCase('window.isBind', { hwnd }, (o) => o.ok === true && o.value === false, 'isBind false after unbind')
+    // close notepad via setState close
+    await runCase('window.setState', { hwnd, state: 'close' }, okTrue, 'close notepad')
+  } else {
+    // still exercise find / mouse-point without hwnd-dependent tools as soft skips
+    await runCase('window.find', {}, (o) => o.ok === true, 'find empty returns ok+hwnd')
+    await runCase('window.getMousePointWindow', {}, okTrue, 'mouse point')
+    await runCase('window.unbind', {}, (o) => o.ok === true || o.ok === false, 'unbind no bind')
+    for (const n of [
+      'window.getTitle',
+      'window.getState',
+      'window.getClientRect',
+      'window.isBind',
+      'window.bind',
+      'window.setTitle',
+      'window.setPos',
+      'window.setSize',
+      'window.setClientSize',
+      'window.setTransparent',
+      'window.setState',
+      'window.clickClient',
+      'key.sendText',
+    ]) {
+      results.push({
+        name: n,
+        pass: false,
+        expect: 'skipped — notepad hwnd missing',
+        observation: { ok: false, message: 'notepad not found' },
+        ms: 0,
+      })
+      console.log(`FAIL ${n} skipped — notepad hwnd missing`)
+    }
+  }
+
+  // ── web.fetch ──
+  // Schema reject
+  await runCase('web.fetch', {}, okFalse, 'missing url → ok:false')
+  await runCase('web.fetch', { url: '' }, okFalse, 'empty url → ok:false')
+  // http + private 10.x no longer SSRF (Slice 2); file: remains denied
+  const notSsrf = (o: Observation) => !(o.ok === false && o.fatiaoCode === 'E_FETCH_SSRF')
+  await runCase('web.fetch', { url: 'file:///etc/passwd' }, o => !o.ok, 'file:// → deny')
+  await runCase('web.fetch', { url: 'http://example.com' }, notSsrf, 'http:// not SSRF')
+  await runCase('web.fetch', { url: 'https://10.0.0.1/' }, notSsrf, '10.0.0.1 not SSRF')
+  // Valid HTTPS page (example.com — stable, public)
+  await runCase(
+    'web.fetch',
+    { url: 'https://example.com/', timeoutMs: 15_000 },
+    (o) => o.ok === true && typeof o.value === 'object' && (o.value as { title?: string })?.title !== undefined,
+    'https://example.com → ok',
+  )
+
+  // ── web.search ──
+  // Schema reject
+  await runCase('web.search', {}, okFalse, 'missing query → ok:false')
+  await runCase('web.search', { query: '' }, okFalse, 'empty query → ok:false')
+  // Real search: retry once if rate-limited
+  let searchObs: Observation | undefined
+  for (let attempt = 0; attempt < 2; attempt++) {
+    searchObs = await runCase(
+      'web.search',
+      { query: 'example domain', numResults: 3 },
+      (o) => {
+        if (o.ok === true) {
+          const v = o.value as { results?: unknown[] }
+          return Array.isArray(v?.results) && v.results.length > 0
+        }
+        // Accept classified failures for network flakiness
+        return o.fatiaoCode === 'E_SEARCH_PROVIDER' || o.fatiaoCode === 'E_SEARCH_RATE_LIMIT'
+      },
+      'search "example domain" → results OR classified failure',
+    )
+    if (searchObs?.ok === true) break
+    if (attempt === 0) await sleep(2000) // backoff before retry
+  }
+
+  // ── artifact auto-card (model tools removed; import is code-only) ──
+  const artifactSessionId = `e2e-artifact-${Date.now()}`
+  setCurrentAgentSessionId(artifactSessionId)
+  const seedCwd = join(dataRoot, 'sessions', 'e2e-seed')
+  mkdirSync(seedCwd, { recursive: true })
+  const seedMd = join(seedCwd, 'e2e-doc.md')
+  writeFileSync(seedMd, '# Hello', 'utf8')
+  const seeded = await importSessionCwdFile({
+    absPath: seedMd,
+    sessionCwd: seedCwd,
+    sessionId: artifactSessionId,
+  })
+  const artifactId = seeded?.id ?? ''
+  results.push({
+    name: 'artifact.seedDocument',
+    pass: !!artifactId && seeded?.format === 'document',
+    expect: 'importSessionCwdFile .md → document card',
+    observation: artifactId
+      ? { ok: true, value: { id: artifactId, format: seeded?.format } }
+      : { ok: false, message: 'seed failed' },
+    ms: 0,
+  })
+
+  // same path re-import = same card id (dedupe)
+  if (artifactId) {
+    writeFileSync(seedMd, '# Hello v2', 'utf8')
+    const reseeded = await importSessionCwdFile({
+      absPath: seedMd,
+      sessionCwd: seedCwd,
+      sessionId: artifactSessionId,
+    })
+    results.push({
+      name: 'artifact.seedDedupe',
+      pass: reseeded?.id === artifactId,
+      expect: 're-import same path → same id',
+      observation: reseeded
+        ? { ok: true, value: { id: reseeded.id } }
+        : { ok: false, message: 'reseed failed' },
+      ms: 0,
+    })
+  }
+
+  setCurrentAgentSessionId(null)
+
+  // coverage: every expected tool name appears at least once in results (prefix match)
+  const covered = new Set(results.map((r) => r.name.split('.').slice(0, 2).join('.')))
+  // better: any result name starts with tool id
+  const toolsCovered = EXPECTED.filter((id) =>
+    results.some((r) => r.name === id || r.name.startsWith(id + '.') || r.name === id),
+  )
+  // map: for each expected tool, any result whose name === tool or starts with tool
+  const uncovered = EXPECTED.filter(
+    (id) => !results.some((r) => r.name === id || r.name.startsWith(`${id}.`)),
+  )
+  results.push({
+    name: 'coverage.allToolsInvoked',
+    pass: uncovered.length === 0,
+    expect: 'every tool invoked ≥1',
+    observation: uncovered.length === 0
+      ? { ok: true, value: { covered: toolsCovered.length, uncovered } }
+      : { ok: false, message: uncovered.join(',') },
+    ms: 0,
+  })
+  console.log(
+    uncovered.length === 0
+      ? `PASS coverage.allToolsInvoked ${toolsCovered.length}/${EXPECTED.length}`
+      : `FAIL coverage.allToolsInvoked missing=${uncovered.join(',')}`,
+  )
+
+  // restore clipboard noise
+  try {
+    clipboard.writeText('')
+  } catch {
+    /* ignore */
+  }
+  try {
+    hostWin.destroy()
+  } catch {
+    /* ignore */
+  }
+
+  const failed = results.filter((r) => !r.pass)
+  const report = {
+    dataRoot,
+    total: results.length,
+    pass: results.length - failed.length,
+    fail: failed.length,
+    failed: failed.map((f) => ({
+      name: f.name,
+      expect: f.expect,
+      observation: f.observation,
+    })),
+    results,
+  }
+  const reportPath = join(dataRoot, 'tools-e2e-report.json')
+  writeFileSync(reportPath, JSON.stringify(report, null, 2), 'utf8')
+  // also copy-friendly path under cwd temp
+  const outReport = join(tmpdir(), 'fatiao-tools-e2e-report.json')
+  writeFileSync(outReport, JSON.stringify(report, null, 2), 'utf8')
+  console.log(`\n=== SUMMARY pass=${report.pass} fail=${report.fail} total=${report.total}`)
+  console.log(`report: ${outReport}`)
+  if (failed.length) {
+    console.log('FAILED:')
+    for (const f of failed) {
+      console.log(` - ${f.name}: ${f.expect} | ${JSON.stringify(f.observation).slice(0, 200)}`)
+    }
+  }
+
+  // keep dataRoot for inspection; optional cleanup of empty
+  void covered
+  return failed.length === 0 ? 0 : 1
+}
+
+// Avoid clobbering running Fatiao single-instance; this entry never calls requestSingleInstanceLock.
+// Harness entry is its own electron-vite input and does NOT load index.ts's crash hooks — a stray
+// network reset would otherwise pop Electron's "A JavaScript error occurred" modal. Log + fail instead.
+process.on('uncaughtException', (err) => console.error('[uncaughtException]', err))
+process.on('unhandledRejection', (reason) => console.error('[unhandledRejection]', reason))
+app.whenReady().then(async () => {
+  let code = 1
+  try {
+    code = await main()
+  } catch (e) {
+    console.error('toolsE2e crashed', e)
+    code = 1
+  } finally {
+    app.exit(code)
+  }
+})
+
+app.on('window-all-closed', () => {
+  /* keep alive; app.exit(code) in finally */
+})

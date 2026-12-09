@@ -32,26 +32,15 @@
  *   ⑥ withHiddenTurn — only `user_message` of a registered hidden run is stamped,
  *     input is never mutated, Clear unregisters.
  */
-import { registerHooks } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(here, '..', '..', '..', '..', '..')
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier) &&
-      !context.parentURL?.includes('/node_modules/')
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { announceUserTurn } = await import('./runAgentGoal.ts')
 const { runRegistry } = await import('./runRegistry.ts')

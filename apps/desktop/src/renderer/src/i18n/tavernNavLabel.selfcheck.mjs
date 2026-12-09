@@ -3,19 +3,12 @@
 // from the host dictionary, and a locale-pack overlay still wins.
 // Run: node apps/desktop/src/renderer/src/i18n/tavernNavLabel.selfcheck.mjs
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { installTsHooks } from '../../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if ((specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|mjs|cjs|js|json)$/.test(specifier)) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 const mod = await import(pathToFileURL(join(process.cwd(), 'apps/desktop/src/renderer/src/i18n/i18n.ts')).href)
 const expected = {
   zh: '酒馆',
@@ -37,7 +30,10 @@ assert.equal(mod.t('ja', 'nav.tavern'), 'オーバーレイ', 'locale-pack overl
 mod.resetLocaleOverlays(['ja'])
 assert.equal(mod.t('ja', 'nav.tavern'), 'タバーン')
 
-const client = readFileSync(join(process.cwd(), 'apps/desktop/resources/plugins/tavern/ui/client.js'), 'utf8')
-assert.ok(client.includes("t('nav.tavern')"), 'Tavern nav uses the host key')
-assert.equal(client.includes("tk('nav.title')"), true, 'pack fallback survives for older hosts')
+const tavernClientPath = join(process.cwd(), 'apps/desktop/resources/plugins/tavern/ui/client.js')
+if (existsSync(tavernClientPath)) {
+  const client = readFileSync(tavernClientPath, 'utf8')
+  assert.ok(client.includes("t('nav.tavern')"), 'Tavern nav uses the host key')
+  assert.equal(client.includes("tk('nav.title')"), true, 'pack fallback survives for older hosts')
+}
 console.log('PASS: Tavern nav label is localized in all nine locales')

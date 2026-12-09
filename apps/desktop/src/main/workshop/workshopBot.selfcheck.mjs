@@ -6,8 +6,6 @@
  * Tests bot package staging, validation, import, sync, and unsubscribe.
  * Pure filesystem + store operations; no Steam required.
  */
-import { registerHooks } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 import { join as joinPath, dirname as dirnamePath, join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,27 +22,12 @@ import {
   symlinkSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const __dirname = dirnamePath(fileURLToPath(import.meta.url))
 const repoRoot = joinPath(__dirname, '..', '..', '..', '..', '..')
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') {
-      return nextResolve(
-        pathToFileURL(joinPath(repoRoot, 'packages/shared/src/index.ts')).href,
-        context,
-      )
-    }
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const TMPDIR = tmpdir
 

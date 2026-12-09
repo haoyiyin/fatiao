@@ -9,33 +9,14 @@
  * dataRoot (setSessionsDataRoot / setArtifactDataRoot + FATIAO_DATA_ROOT) the
  * same way the real IPC bootstrap does.
  */
-import { registerHooks } from 'node:module'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', import.meta.url).href
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') {
-      return { url: SHARED_INDEX, shortCircuit: true }
-    }
-    // Only rewrite *.ts-less relative imports that originate from OUR .ts
-    // sources. Bare deps (exceljs/jszip/linkedom) are CJS and must resolve
-    // with their own extensions, not get a bogus `.ts` suffix.
-    const parent = context.parentURL || ''
-    const fromSource = /\.ts$/.test(parent) && !/node_modules/.test(parent)
-    if (
-      fromSource &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { ingestSessionFiles, MAX_UPLOAD_BYTES, resolveUploadName, isReservedUploadName, ingestExistingSessionFiles } = await import('./ingest.ts')
 const { setSessionsDataRoot } = await import('./store.ts')

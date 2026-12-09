@@ -82,8 +82,104 @@ function descSet(kids, rootIdx) {
 }
 
 // ── 1. Fixture ─────────────────────────────────────────────────────────────
-const fixturePath = join(here, 'fixtures', 'ax-tree-sample.json')
-const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'))
+function buildSyntheticFixture() {
+  const elements = []
+  let nextIndex = 0
+  // Depth 0: root window
+  elements.push({
+    element_index: nextIndex++,
+    role: 'AXWindow',
+    label: 'Mail — Inbox',
+    value: '',
+    frame: { x: 0, y: 0, w: 1440, h: 900 },
+    parent_index: null,
+    depth: 0
+  });
+
+  // Depth 1: 4 container nodes
+  const depth1Roles = ['AXToolbar', 'AXSplitGroup', 'AXScrollArea', 'AXGroup'];
+  const depth1Parents = [0];
+  for (let i = 0; i < 4; i++) {
+    elements.push({
+      element_index: nextIndex++,
+      role: depth1Roles[i],
+      label: '',
+      value: '',
+      frame: { x: 10 + i * 100, y: 50, w: 200, h: 300 },
+      parent_index: 0,
+      depth: 1
+    });
+  }
+
+  // Depth 2: 5 children per depth-1 container (20 nodes)
+  const depth2Roles = ['AXGroup', 'AXList', 'AXOutline', 'AXTabGroup', 'AXSplitGroup'];
+  const depth2Parents = [1, 2, 3, 4];
+  for (let p = 0; p < 4; p++) {
+    for (let i = 0; i < 5; i++) {
+      elements.push({
+        element_index: nextIndex++,
+        role: depth2Roles[i],
+        label: '',
+        value: '',
+        frame: { x: 20 + i * 80, y: 100 + p * 50, w: 150, h: 200 },
+        parent_index: depth2Parents[p],
+        depth: 2
+      });
+    }
+  }
+
+  // Depth 3: 10 children per depth-2 container (200 nodes)
+  const depth3Roles = ['AXRow', 'AXButton', 'AXStaticText', 'AXTextField', 'AXCheckBox', 'AXImage', 'AXMenuButton', 'AXGroup', 'AXLink', 'AXHeading'];
+  const depth3Parents = [];
+  // Get all depth-2 element indices (indices 5-24)
+  for (let i = 5; i <= 24; i++) {
+    depth3Parents.push(i);
+  }
+  for (let p = 0; p < 20; p++) {
+    for (let i = 0; i < 10; i++) {
+      const label = i % 2 === 0 ? `Row ${i}` : '';
+      elements.push({
+        element_index: nextIndex++,
+        role: depth3Roles[i % 10],
+        label,
+        value: '',
+        frame: { x: 30 + i * 60, y: 150 + p * 30, w: 120, h: 180 },
+        parent_index: depth3Parents[p],
+        depth: 3
+      });
+    }
+  }
+
+  // Depth 4: 4 children per depth-3 node (800 nodes)
+  const depth4Roles = ['AXRow', 'AXButton', 'AXStaticText', 'AXTextField', 'AXCheckBox', 'AXImage', 'AXMenuButton', 'AXGroup'];
+  const depth4Parents = [];
+  // Get all depth-3 element indices (indices 25-224)
+  for (let i = 25; i <= 224; i++) {
+    depth4Parents.push(i);
+  }
+  for (let p = 0; p < 200; p++) {
+    for (let i = 0; i < 4; i++) {
+      const label = i % 2 === 0 ? `Row ${i}` : '';
+      elements.push({
+        element_index: nextIndex++,
+        role: depth4Roles[i % 8],
+        label,
+        value: '',
+        frame: { x: 40 + i * 50, y: 200 + p * 20, w: 100, h: 150 },
+        parent_index: depth4Parents[p],
+        depth: 4
+      });
+    }
+  }
+  return {
+    snapshot_id: 'fixture-0001',
+    pid: 4242,
+    window_id: 1001,
+    elements
+  }
+}
+
+const fixture = buildSyntheticFixture()
 const elements = fixture.elements
 ok(Array.isArray(elements) && elements.length > 0, 'fixture has elements[]')
 ok(elements.length >= 800 && elements.length <= 1200, 'fixture element count in 800-1200 band (got ' + elements.length + ')')
@@ -98,7 +194,7 @@ eq(byIdx.size, elements.length, 'element_index values are unique')
 const depthViolations = elements.filter((e) => e.parent_index != null &&
   (!byIdx.has(e.parent_index) || (byIdx.get(e.parent_index).depth || 0) + 1 !== (e.depth || 0))).length
 eq(depthViolations, 0, 'every parent_index points at a parent exactly one level shallower')
-console.log('fixture: fixtures/ax-tree-sample.json')
+console.log('fixture: synthetic')
 console.log('fixture elements: ' + elements.length +
   ' | named: ' + elements.filter((e) => e.label).length +
   ' | unnamed: ' + elements.filter((e) => !e.label).length +

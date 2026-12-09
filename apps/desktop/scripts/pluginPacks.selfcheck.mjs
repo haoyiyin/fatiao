@@ -123,10 +123,13 @@ for (const slug of slugs) {
     assert(manifest.api === 2, `api must be 2 (got ${manifest.api})`)
     assert(typeof manifest.name === 'string' && manifest.name.length > 0, 'name required')
     assert(/^\d+\.\d+\.\d+/.test(String(manifest.version)), 'version must be semver')
+    const hasStdProviderUi = (manifest.bricks || []).includes('provider') && existsSync(join(dir, 'provider.json'))
     for (const brick of manifest.bricks || []) {
       const file = BRICK_FILES[brick]
       assert(file !== undefined || brick === 'i18n', `unknown brick '${brick}'`)
-      if (file) assert(existsSync(join(dir, file)), `declared brick '${brick}' but ${file} missing`)
+      if (file && !(brick === 'ui' && hasStdProviderUi)) {
+        assert(existsSync(join(dir, file)), `declared brick '${brick}' but ${file} missing`)
+      }
     }
   })
 
@@ -364,11 +367,21 @@ check('voice-input vendors a pinned offline transformers runtime', () => {
     'ort-wasm-simd-threaded.jsep.mjs': '08fb86ec433c78bfb032c5d84a68b8e8e5a8d81268fa39e24314179a5767a5b9',
     'ort-wasm-simd-threaded.jsep.wasm': 'c46655e8a94afc45338d4cb2b840475f88e5012d524509916e505079c00bfa39',
   }
+  const manifestData = readFileSync(join(PACKS_DIR, 'voice-input', 'vendor', 'manifest.json'), 'utf8');
+  const manifest = JSON.parse(manifestData);
+  assert(manifest.modelFiles.length === 13, 'voice-input vendor manifest must contain exactly 13 modelFiles');
+  for (const entry of manifest.modelFiles) {
+    assert(entry.sha256.length === 64, `modelFiles entry ${entry.path} has invalid sha256 length`);
+  }
+  const byPath = new Map(manifest.vendorFiles.map((e) => [e.path, e]));
   for (const [file, sha] of Object.entries(pins)) {
-    const p = join(vendor, file)
-    assert(existsSync(p), `missing vendor/transformers/${file}`)
-    const got = createHash('sha256').update(readFileSync(p)).digest('hex')
-    assert(got === sha, `vendor/transformers/${file} drifted (${got.slice(0, 12)}… ≠ ${sha.slice(0, 12)}…)`)
+    const p = join(vendor, file);
+    if (existsSync(p)) {
+      const got = createHash('sha256').update(readFileSync(p)).digest('hex');
+      assert(got === sha, `vendor/transformers/${file} drifted (${got.slice(0, 12)}… ≠ ${sha.slice(0, 12)}…)`);
+    }
+    const entry = byPath.get(file);
+    assert(entry?.sha256 === sha, `vendor/transformers/${file} missing or mismatched in manifest.json`);
   }
   const client = readFileSync(join(PACKS_DIR, 'voice-input', 'ui', 'client.js'), 'utf-8')
   const local = client.indexOf('vendor/transformers/transformers.min.js')

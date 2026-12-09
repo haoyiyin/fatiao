@@ -1378,36 +1378,6 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  // ── artifact:getMedia ──
-  const GetMediaParams = z.object({
-    artifactId: z.string().min(1),
-    ref: z.string().min(1),
-  })
-  const MEDIA_REF_RE = /^[0-9a-f]{40}\.[A-Za-z0-9]+$/
-  ipcMain.handle('artifact:getMedia', async (e, params: unknown): Promise<Result<Uint8Array>> => {
-    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow?.()?.webContents)) {
-      return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
-    }
-    try {
-      const parsed = GetMediaParams.safeParse(params)
-      if (!parsed.success) return failure(formatZodError(parsed.error))
-      const { artifactId, ref } = parsed.data
-      assertSafeArtifactId(artifactId)
-      if (!MEDIA_REF_RE.test(ref)) return failure('Invalid media ref')
-      // media sidecars 跟字节一起住在产物所属会话的 `.artifacts/<id>.media/`（#214），
-      // 所以要先把这个 id 的 owner session 解出来。不知道 owner = 没有字节可读。
-      const doc = await loadArtifact(artifactId)
-      if (!doc) return failure('Media not found', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
-      const bytes = await readMediaFile(artifactId, ref, doc.sessionId)
-      if (!bytes) return failure('Media not found', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
-      return success(bytes as unknown as Uint8Array)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (msg === 'Invalid media ref') return failure(msg)
-      if (msg === 'Media file too large') return failure(msg, FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
-      return failure(msg)
-    }
-  })
 
   // Lazy spill fetch for large file previews (`<session>/.artifacts/<id>.preview.html`).
   // ── artifact:reingest ──

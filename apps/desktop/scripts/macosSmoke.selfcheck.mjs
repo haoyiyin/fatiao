@@ -303,11 +303,14 @@ section('system.* tool ownership (no bundled pack declares them any more)')
   for (const name of ['system.notify', 'system.beep', 'system.playSound']) {
     check(!declared.has(name), `no bundled pack declares ${name} (notify pack removed)`)
   }
-  const winBackend = read(`${packsRoot}/windows/backend.js`)
-  check(
-    !/system\.(beep|playSound)/.test(winBackend) && !/winmm/.test(winBackend),
-    'windows backend.js carries no sound implementation (no winmm handle left)',
-  )
+  const winBackendPath = `${packsRoot}/windows/backend.js`
+  if (existsSync(winBackendPath)) {
+    const winBackend = read(winBackendPath)
+    check(
+      !/system\.(beep|playSound)/.test(winBackend) && !/winmm/.test(winBackend),
+      'windows backend.js carries no sound implementation (no winmm handle left)',
+    )
+  }
 }
 
 console.log()

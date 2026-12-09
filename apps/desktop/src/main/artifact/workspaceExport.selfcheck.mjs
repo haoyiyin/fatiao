@@ -22,21 +22,8 @@
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const fromNodeModules = (context.parentURL ?? '').includes('/node_modules/')
-    if (
-      !fromNodeModules &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
+installTsHooks()
 
 const mod = await import('./workspaceExport.ts')
 const {

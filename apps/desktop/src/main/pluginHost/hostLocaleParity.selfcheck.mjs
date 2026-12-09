@@ -21,28 +21,12 @@
  *   (f) BIDIRECTIONAL parity: every zh key (MESSAGE_KEYS ∩ zh dict) exists in
  *       the pack with a non-empty value and placeholder tokens matching zh.
  */
-import { registerHooks } from 'node:module'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { join as joinPath } from 'node:path'
 import { readFileSync } from 'node:fs'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') {
-      return nextResolve(
-        pathToFileURL(joinPath(process.cwd(), 'packages/shared/src/index.ts')).href,
-        context,
-      )
-    }
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const resourcesDir = joinPath(HERE, '..', '..', '..', 'resources', 'plugins')

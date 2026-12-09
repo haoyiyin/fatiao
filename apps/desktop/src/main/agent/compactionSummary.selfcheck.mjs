@@ -38,23 +38,8 @@ import { readFileSync, writeFileSync, mkdtempSync, copyFileSync, rmSync } from '
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    try {
-      return nextResolve(specifier, context)
-    } catch (err) {
-      if (
-        (specifier.startsWith('./') || specifier.startsWith('../')) &&
-        !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-      ) {
-        return nextResolve(specifier + '.ts', context)
-      }
-      throw err
-    }
-  },
-})
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
+installTsHooks()
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PI = '../../../../../node_modules/@earendil-works/pi-coding-agent/dist'

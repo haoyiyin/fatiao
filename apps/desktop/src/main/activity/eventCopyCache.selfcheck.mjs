@@ -43,27 +43,12 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { registerHooks } from 'node:module'
-
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 // `eventCopyCache.ts` → `settings/store.ts` 这条链会 import `@fatiao/shared`
 // （workspace 包，普通 node 解析不到包名），并且源码用无扩展名相对 import，
 // 所以这里同时补包名与 `.ts` 后缀（与 events.selfcheck 同一手法）。
 const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', import.meta.url).href
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@fatiao/shared') return { url: SHARED_INDEX, shortCircuit: true }
-    const parent = context.parentURL || ''
-    const fromSource = /\.(ts|mts)$/.test(parent) && !/node_modules/.test(parent)
-    if (
-      fromSource &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 let passed = 0
 let failed = 0

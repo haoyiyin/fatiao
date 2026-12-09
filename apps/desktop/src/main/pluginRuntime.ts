@@ -46,6 +46,7 @@ import { capabilityEnabled } from './pluginHost/capabilityRegistry'
 import { getTool, invokeTool } from './tools/registry'
 import { isDeniedToolName } from './tools/denyList'
 import { toolCapability } from './agent/bridgePolicy'
+import { readStandardProviderMeta, registerStandardProviderBackend } from './pluginHost/standardProviderTemplate'
 
 
 // ── Types ──
@@ -267,7 +268,26 @@ async function doLoadPackBackend(
   const manifest = readPluginManifestFile(packRoot)
   const backendFile = manifest?.backend ?? 'backend.js'
   const backendPath = join(packRoot, backendFile)
-  if (!existsSync(backendPath)) return // backends optional; silent
+  if (!existsSync(backendPath)) {
+    // Fallback to standard provider template if manifest declares provider brick and meta is readable.
+    if (manifest?.bricks && manifest.bricks.includes('provider')) {
+      const meta = readStandardProviderMeta(packRoot, slug)
+      if (meta) {
+        const bridge = createHostBridge(slug, manifest)
+        try {
+          registerStandardProviderBackend(bridge as any, packRoot, slug)
+        } catch (err) {
+          // Roll back any partial registration before rethrowing.
+          await disposePackBackend(slug).catch(() => {})
+          throw new Error(
+            `[pluginRuntime] standard provider backend registration failed for pack '${slug}': ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
+        return
+      }
+    }
+    return // backends optional; silent
+  }
 
   let mod: { register?: unknown; default?: unknown }
   try {

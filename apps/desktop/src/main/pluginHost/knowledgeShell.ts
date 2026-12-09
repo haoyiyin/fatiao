@@ -56,7 +56,7 @@ export function registerKnowledgeIpc(dataRoot: string): void {
   ipcMain.handle('knowledge:create', dispatch('create'))
   ipcMain.handle('knowledge:rename', dispatch('rename'))
   ipcMain.handle('knowledge:remove', dispatch('remove'))
-  ipcMain.handle('knowledge:removeFile', dispatch('removeFile'))
+
   ipcMain.handle('knowledge:pickFiles', dispatch('pickFiles'))
   ipcMain.handle('knowledge:commitFiles', dispatch('commitFiles'))
   ipcMain.handle('knowledge:dropPicks', dispatch('dropPicks'))

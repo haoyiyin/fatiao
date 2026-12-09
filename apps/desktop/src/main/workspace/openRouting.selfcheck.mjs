@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 /**
  * openRouting.selfcheck.mjs — Lane L3 gate (pure routing table).
  *
@@ -16,21 +17,7 @@
  * (make `decideOpen` return `file` for deck) makes this selfcheck exit 1 — see
  * the lane report §2 for the raw failing output.
  */
-import { registerHooks } from 'node:module'
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const fromNodeModules = (context.parentURL ?? '').includes('/node_modules/')
-    if (
-      !fromNodeModules &&
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const { decideOpen, slideRouteUrl } = await import('./openRouting.ts')
 const { PROJECT_ANCHOR_MAX_DEPTH, PROJECT_CONFIG_FILE, PROJECT_SLIDES_DIR, WorkspaceErrorCode } =

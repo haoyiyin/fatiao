@@ -18,22 +18,12 @@
  * Style mirrors piSession.gating.selfcheck.mjs: import the real module via a
  * resolve hook, and read piSession.ts as plain source text.
  */
-import { registerHooks } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
-    ) {
-      return nextResolve(specifier + '.ts', context)
-    }
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const { computePromptInputsFingerprint } = await import('./residentSessions.ts')

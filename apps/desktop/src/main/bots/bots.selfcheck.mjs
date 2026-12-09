@@ -22,26 +22,18 @@
  *   - remove `deleting.add(botId)`                            -> blocking RED
  *   - make listBots() not persist the declared record        -> bootstrap RED
  */
-
-import { registerHooks } from 'node:module'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
 // The modules use extensionless relative ESM specifiers ('./store'), like the
 // rest of src/main. Extend Node's default resolver to the sibling `.ts` file so
 // this selfcheck loads the REAL sources (never a copy).
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const relative = specifier.startsWith('./') || specifier.startsWith('../')
-    const noExtension = !/\.[a-z0-9]+$/i.test(specifier)
-    if (relative && noExtension) return nextResolve(`${specifier}.ts`, context)
-    return nextResolve(specifier, context)
-  },
-})
+installTsHooks()
 
 const types = await import(pathToFileURL(join(here, 'types.ts')).href)
 const store = await import(pathToFileURL(join(here, 'store.ts')).href)
