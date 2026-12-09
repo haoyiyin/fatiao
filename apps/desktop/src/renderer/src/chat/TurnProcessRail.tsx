@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, useMemo } from 'react'
+import { memo, useRef, useState, useEffect, useMemo } from 'react'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { TurnProcessGroup } from './turnProcessRailModel'
@@ -9,7 +9,7 @@ interface TurnProcessRailProps {
   group: TurnProcessGroup
 }
 
-export function TurnProcessRail({ group }: TurnProcessRailProps): JSX.Element {
+function TurnProcessRailInner({ group }: TurnProcessRailProps): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
   const [expanded, setExpanded] = useState(group.isActive)
@@ -143,3 +143,5 @@ function ThinkingStep({ step, locale }: { step: NonNullable<TurnProcessGroup['st
     </div>
   )
 }
+
+export const TurnProcessRail = memo(TurnProcessRailInner)

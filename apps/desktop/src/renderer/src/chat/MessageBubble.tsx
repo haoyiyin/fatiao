@@ -1,4 +1,5 @@
 import {
+  memo,
   Component,
   useEffect,
   useRef,
@@ -476,7 +477,7 @@ export function editWidthAtLeastBody(bodyWidth: number): number {
   return Math.max(320, bodyWidth)
 }
 
-export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, suppressOwnThinking, retry, processRail }: MessageBubbleProps): JSX.Element {
+function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, suppressOwnThinking, retry, processRail }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
@@ -886,3 +887,5 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
 
   return <div className={roleClass(message.role)}>{message.content}</div>
 }
+
+export default memo(MessageBubble)

@@ -15,7 +15,7 @@
  * Plain-node safe on purpose (no electron): `exportDialogMessage` is driven directly by
  * `ipcExportDialog.selfcheck.mjs` and `exportCancel.selfcheck.mjs`.
  */
-import { readUiLocale } from '../agent/bashGuard'
+import { readUiLocale } from '../agent/uiLocale'
 
 /** `busy` = rule 2 refusal (another dialog open); `windowClosed` = the owning window died. */
 export type ExportDialogMessageKind = 'busy' | 'windowClosed'

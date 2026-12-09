@@ -1,6 +1,9 @@
+import { memo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Components } from 'react-markdown'
+
+const REMARK_PLUGINS = [remarkGfm]
 
 function safeHref(href: string | undefined): string | null {
   if (!href) return null
@@ -27,13 +30,15 @@ const components: Components = {
   },
 }
 
-export function Markdown({ children }: { children: string }): JSX.Element {
+function MarkdownInner({ children }: { children: string }): JSX.Element {
   const text = children ?? ''
   return (
     <div className="ft-md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
         {text}
       </ReactMarkdown>
     </div>
   )
 }
+
+export const Markdown = memo(MarkdownInner)

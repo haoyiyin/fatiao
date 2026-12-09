@@ -936,9 +936,16 @@ export function importSkillDir(
 export type SeedDefaultSkillsOpts = {
   /** Test seam: use this bundle dir instead of walking for `resources/skills`. */
   sourceDir?: string
+  /** Run once per process. */
+  oncePerProcess?: boolean
 }
 
+const seededDefaultSkillsInProcess = new Set<string>()
+
 export function seedDefaultSkills(dataRoot: string, opts: SeedDefaultSkillsOpts = {}): void {
+  const onceKey = `${resolve(dataRoot)}::${opts.sourceDir ? resolve(opts.sourceDir) : ''}`
+  if (opts.oncePerProcess && seededDefaultSkillsInProcess.has(onceKey)) return
+
   const botId = DEFAULT_BOT_ID
   const root = skillsRoot(dataRoot, botId)
   mkdirSync(root, { recursive: true })
@@ -1010,5 +1017,9 @@ export function seedDefaultSkills(dataRoot: string, opts: SeedDefaultSkillsOpts 
   }
 
   if (recordDirty) writeFactoryRecord(dataRoot, botId, record)
+
+  if (opts.oncePerProcess) {
+    seededDefaultSkillsInProcess.add(onceKey)
+  }
 }
 

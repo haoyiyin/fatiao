@@ -41,6 +41,17 @@ import {
   type TraceCategory,
   type SessionPermissionMode,
 } from '../types/session'
+/** Coalesce back-to-back live assistant_text deltas within the same animation frame. */
+export function coalesceAssistantDelta(prev: AgentEvent | undefined, next: AgentEvent): AgentEvent {
+  if (!prev) return next
+  return {
+    ...prev,
+    ...next,
+    text: (prev.text ?? '') + (next.text ?? ''),
+    ts: next.ts ?? prev.ts,
+  }
+}
+
 /** Snapshot of a session's todo list. */
 export type TodoSnapshot = {
   tasks: Array<{
@@ -1564,9 +1575,33 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
   // Sole onAgentLog subscriber (AGENTS.md)
   useEffect(() => {
     if (unsubRef.current) return
+    const pendingDeltas = new Map<string, { event: AgentEvent; suppressEmptyBubble: boolean }>()
+    let rafId: number | null = null
+    let timerId: ReturnType<typeof setTimeout> | null = null
+    const flushPendingDeltas = (): void => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      }
+      if (timerId !== null) {
+        clearTimeout(timerId)
+        timerId = null
+      }
+      if (pendingDeltas.size === 0) return
+      const items = Array.from(pendingDeltas.values())
+      pendingDeltas.clear()
+      for (const item of items) {
+        applyAgentEvent(item.event, dispatch, streamMsgRef.current, localeRef.current, {
+          suppressEmptyBubble: item.suppressEmptyBubble,
+          promptSeen: promptSeenRef.current,
+          existingMessages: livePromptScanRef.current,
+        })
+      }
+    }
     unsubRef.current = window.api.onAgentLog((payload) => {
       const event = payload as AgentEvent
       if (!event.sessionId) return
+      if (event.kind !== 'assistant_text') flushPendingDeltas()
       // Three kinds are SESSION-scoped rather than run-scoped, so they may arrive
       // with runId '':
       //  - queue_update / user_message: the host resident-forwarder emits them
@@ -1956,6 +1991,28 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         ((!!lastRow && lastRow.role === 'user' && lastRow.runId === event.runId) ||
           hiddenRunRef.current.has(hiddenRunKey))
       if (isTerminal) hiddenRunRef.current.delete(hiddenRunKey)
+      if (
+        mapped.kind === 'assistant_text' &&
+        typeof mapped.text === 'string' &&
+        mapped.text.length > 0 &&
+        !(mapped as { replace?: boolean }).replace
+      ) {
+        const deltaKey = `${mapped.sessionId}:${mapped.runId}:${mapped.turnId ?? ''}`
+        const prev = pendingDeltas.get(deltaKey)
+        pendingDeltas.set(deltaKey, {
+          event: coalesceAssistantDelta(prev?.event, mapped),
+          suppressEmptyBubble,
+        })
+        if (rafId === null && timerId === null) {
+          if (typeof requestAnimationFrame === 'function') {
+            rafId = requestAnimationFrame(flushPendingDeltas)
+          } else {
+            timerId = setTimeout(flushPendingDeltas, 16)
+          }
+        }
+        return
+      }
+      flushPendingDeltas()
       applyAgentEvent(mapped, dispatch, streamMsgRef.current, localeRef.current, {
         suppressEmptyBubble,
         // Slice 2B: live + replay share ONE prompt dedupe set. The persisted
@@ -1991,6 +2048,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       }
     })
     return () => {
+      flushPendingDeltas()
       unsubRef.current?.()
       unsubRef.current = null
     }

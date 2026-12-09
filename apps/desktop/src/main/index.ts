@@ -1,5 +1,6 @@
 import { app, BrowserWindow, Menu, shell, ipcMain, screen, session, nativeTheme, powerSaveBlocker, powerMonitor } from 'electron'
-import { createRequire } from 'node:module'
+import * as nodeModule from 'node:module'
+const { createRequire } = nodeModule
 import { z } from 'zod'
 import { join, resolve } from 'path'
 import { homedir } from 'os'
@@ -62,7 +63,7 @@ import { registerMessageIpc } from './pluginHost/messageIpc'
 import { registerPluginAskIpc } from './pluginHost/pluginAskIpc'
 import { registerPluginCallIpc } from './pluginHost/pluginCallIpc'
 import { mediaGateAllows } from './pluginHost/mediaGate'
-import { seedBundledPlugins, migratePackDataDirs } from './seedPlugins'
+import { seedBundledPlugins, seedBundledPluginsBoot, migratePackDataDirs } from './seedPlugins'
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerSteamProfileIpc } from './steamProfileIpc'
@@ -887,6 +888,21 @@ function bootstrap(): void {
 
     const dataRoot = resolveDataRoot(process.env, process.platform, homedir(), electronAppDataPath())
     process.env['FATIAO_DATA_ROOT'] = dataRoot
+    // Node 24 compile cache fail-open
+    if (process.env['FATIAO_DISABLE_COMPILE_CACHE'] !== '1') {
+      try {
+        const cacheDir = process.env['NODE_COMPILE_CACHE'] || join(dataRoot, 'cache', 'v8-compile-cache')
+        const enableCache = (nodeModule as unknown as { enableCompileCache?: (dir?: string) => unknown }).enableCompileCache
+        if (typeof enableCache === 'function') enableCache(cacheDir)
+        const flushCache = (nodeModule as unknown as { flushCompileCache?: () => void }).flushCompileCache
+        if (typeof flushCache === 'function') {
+          const t = setTimeout(() => { try { flushCache() } catch { /* ignore */ } }, 5000)
+          if (typeof t.unref === 'function') t.unref()
+        }
+      } catch {
+        /* fail-open on read-only paths */
+      }
+    }
     migrateAgentLayoutIfNeeded(dataRoot)
     // #166 凭据隔离：把 agent/auth.json 里的明文 provider key 封进 OS 级存储
     // （Win=DPAPI / mac=Keychain），并校验读回成功后才抹掉明文。幂等；失败只
@@ -962,16 +978,18 @@ function bootstrap(): void {
     const isFreshFatiaoInstall = isFreshInstall(dataRoot, existsSync)
     // Seed bundled factory plugins to disk FIRST so knowledgeWanted() can read
     // the knowledge pack off disk before the knowledge gate below.
-    seedBundledPlugins(dataRoot)
+    const { heavyPromise: heavyPluginSeedPromise } = seedBundledPluginsBoot(dataRoot)
     // Seed bundled skills too: the skill-declared deck family's gate reads the
     // skill's enabled state off disk, so it must exist before the family sync
     // below (registerSkillsIpc seeds again later; idempotent).
     try {
-      seedDefaultSkills(dataRoot)
+      seedDefaultSkills(dataRoot, { oncePerProcess: true })
     } catch (err) {
       console.error('[skills] seedDefaultSkills failed', err)
     }
+    let knowledgeRegistered = false
     if (knowledgeWanted(dataRoot)) {
+      knowledgeRegistered = true
       registerKnowledgeTools()
       registerKnowledgeIpc(dataRoot)
     }
@@ -1002,21 +1020,25 @@ function bootstrap(): void {
     // Desktop family tools register from the enabled owner packs (idempotent
     // diff, async). Fail-fast AFTER the sync resolves so the assert never races
     // the family registration.
-    void syncFamilyRegistrations(dataRoot)
-      .then(() => assertBridgedRegistryComplete(dataRoot))
-      .then(() => invokePluginService('windows', 'setDataRoot', { root: dataRoot }).catch(() => {}))
-      .then(async () => {
-        // S8: load every enabled pack's backend (incl. automation), set
-        // its data root, then emit 'app-ready' — this starts the pack-owned 15s
-        // tick (automation pack). Idempotent per-slug (family packs already
-        // loaded above). Failures are logged, never fatal to the rest of boot.
+    let postPaintBootStarted = false
+    const startPostPaintBoot = (): void => {
+      if (postPaintBootStarted) return
+      postPaintBootStarted = true
+      void (async () => {
+        await heavyPluginSeedPromise
+        if (!knowledgeRegistered && knowledgeWanted(dataRoot)) {
+          knowledgeRegistered = true
+          registerKnowledgeTools()
+          registerKnowledgeIpc(dataRoot)
+        }
+        await syncFamilyRegistrations(dataRoot)
+        assertBridgedRegistryComplete(dataRoot)
+        await invokePluginService('windows', 'setDataRoot', { root: dataRoot }).catch(() => {})
         try {
           await loadEnabledPackBackends(dataRoot)
           await invokePluginService('automation', 'setDataRoot', { root: dataRoot }).catch(
             (err) => console.error('[boot] automation setDataRoot failed:', err),
           )
-          // S11: point the knowledge pack at the data root BEFORE app-ready
-          // emits — its app-ready lifecycle inits the store + sidecar and needs it.
           await invokePluginService('knowledge', 'setDataRoot', { root: dataRoot }).catch(
             (err) => console.error('[boot] knowledge setDataRoot failed:', err),
           )
@@ -1024,11 +1046,12 @@ function bootstrap(): void {
         } catch (err) {
           console.error('[boot] pack backend load / lifecycle failed:', err)
         }
-      })
-      .catch((err) => {
+      })().catch((err) => {
         console.error('[boot] bridged tool registry incomplete:', err)
         app.exit(1)
       })
+    }
+
     // Startup wiring: bridgePolicy's toolCapability/riskForTool read the
     // module-level dataRoot. app has a single global dataRoot, so set once.
     setBridgeDataRoot(dataRoot)
@@ -1127,6 +1150,15 @@ function bootstrap(): void {
       min: { width: 800, height: 560 },
     })
     createWindow({ ...initialWindow, dataRoot })
+    const schedulePostPaintBoot = (): void => {
+      const t = setTimeout(startPostPaintBoot, 150)
+      if (typeof t.unref === 'function') t.unref()
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.once('ready-to-show', schedulePostPaintBoot)
+    }
+    const postPaintFallback = setTimeout(startPostPaintBoot, 3500)
+    if (typeof postPaintFallback.unref === 'function') postPaintFallback.unref()
     // F (round11): broadcast the startup-reconcile ghost drops to the renderer so
     // its localStorage session list stops showing deleted-then-reappeared sessions.
     // The renderer subscribes via onSessionsChanged on mount, so this must fire

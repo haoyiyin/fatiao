@@ -1,3 +1,4 @@
+import { loadPiSessionManager } from './piSessionLoader'
 import { mkdirSync, readdirSync, renameSync } from 'fs'
 import { join, basename } from 'path'
 import type { SessionManager } from '@earendil-works/pi-coding-agent'
@@ -87,7 +88,7 @@ export function findLastUserEntryParentId(manager: SessionManager): LastUserEntr
  */
 export async function openPiSessionManager(sessionCwd: string, transcriptDir?: string): Promise<SessionManager> {
   // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
-  const { SessionManager } = await import('@earendil-works/pi-coding-agent')
+  const { SessionManager } = await loadPiSessionManager()
   const dir = transcriptDir ?? ensureTranscriptDir(sessionCwd)
 
   mkdirSync(dir, { recursive: true })

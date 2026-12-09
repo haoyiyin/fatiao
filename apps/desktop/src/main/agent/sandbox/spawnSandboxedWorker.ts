@@ -244,6 +244,7 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     // and a lane could not exercise the real pass in sandbox mode at all.
     'FATIAO_IDLE_COMPACT_MS',
     'FATIAO_IDLE_COMPACT_THRESHOLD',
+    'NODE_COMPILE_CACHE',
   ]
   const env: NodeJS.ProcessEnv = {}
   for (const k of pass) {
@@ -266,6 +267,16 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
         }
       }
     }
+  }
+  // NODE_COMPILE_CACHE: set to dataRoot/cache/v8-compile-cache when FATIAO_DATA_ROOT is set
+  // and FATIAO_DISABLE_COMPILE_CACHE is not '1'
+  if (
+    !env['NODE_COMPILE_CACHE'] &&
+    typeof env['FATIAO_DATA_ROOT'] === 'string' &&
+    env['FATIAO_DATA_ROOT'].trim() !== '' &&
+    process.env['FATIAO_DISABLE_COMPILE_CACHE'] !== '1'
+  ) {
+    env['NODE_COMPILE_CACHE'] = join(env['FATIAO_DATA_ROOT'], 'cache', 'v8-compile-cache')
   }
   return env
 }

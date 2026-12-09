@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useReducer, useEffect, useRef, useState, type Dispatch, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useMemo, useReducer, useEffect, useRef, useState, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ArtifactTab, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode, carryDrafts, type LoadedSessions } from './storage'
 import { isBackgroundSessionId } from './sessionCap'
@@ -1804,13 +1804,13 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     }
   }
   const locatorForId = (sessionId: string, messageId: string): Record<string, unknown> | undefined => {
-    const m = store.sessions.find((s) => s.id === sessionId)?.messages.find((x) => x.id === messageId)
+    const m = storeRef.current.sessions.find((s) => s.id === sessionId)?.messages.find((x) => x.id === messageId)
     return locatorForMessage(m)
   }
 
-  const dispatch: Dispatch<SessionAction> = (action) => {
+  const dispatch: Dispatch<SessionAction> = useCallback((action) => {
     if (action.type === 'session/delete') {
-      const sess = store.sessions.find((s) => s.id === action.sessionId)
+      const sess = storeRef.current.sessions.find((s) => s.id === action.sessionId)
       for (const tab of sess?.openedBrowserTabs ?? []) {
         void window.api.browser.close({ tabId: tab.id })
       }
@@ -1866,7 +1866,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         // ui-events folds later patches OVER earlier ones per key, so this patch
         // must carry the whole merged array: a bare [artifactId] would drop the
         // ids already on this message once the projection replaces the row.
-        const prevIds = store.sessions
+        const prevIds = storeRef.current.sessions
           .find((s) => s.id === artifactSessionId)
           ?.messages.find((m) => m.id === mid)?.artifactIds
         queueUiEvent(artifactSessionId, 'msg', mid, {
@@ -1876,7 +1876,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       }
     }
     rawDispatch(action)
-  }
+  }, [])
 
   // Debounce persist — stream tokens would otherwise JSON.stringify+localStorage every delta (jank).
   // §1: trailing-edge WITH a max wait (SAVE_MAX_INTERVAL_MS) — a bare 400ms debounce was
@@ -2414,8 +2414,13 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     })()
   }, [])
 
+  const contextValue = useMemo(
+    () => ({ store, dispatch, proactiveUnread, markProactiveRead }),
+    [store, dispatch, proactiveUnread, markProactiveRead],
+  )
+
   return (
-    <SessionContext.Provider value={{ store, dispatch, proactiveUnread, markProactiveRead }}>
+    <SessionContext.Provider value={contextValue}>
       {children}
     </SessionContext.Provider>
   )

@@ -1,3 +1,4 @@
+import { loadPiSessionManager } from './agent/piSessionLoader'
 import { ipcMain, dialog, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { basename, join, resolve } from 'node:path'
@@ -814,7 +815,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       if (!abs) return success({ messages: [], hasMore: false, nextBeforeOffset: null })
       const transcriptDir = resolveTranscriptDir(abs)
       const { SessionManager, buildContextEntries, sessionEntryToContextMessages } =
-        await import('@earendil-works/pi-coding-agent')
+        await loadPiSessionManager()
       const infos = await SessionManager.list(abs, transcriptDir)
       if (!infos.length) return success({ messages: [], hasMore: false, nextBeforeOffset: null })
       infos.sort((a, b) => b.modified.getTime() - a.modified.getTime())

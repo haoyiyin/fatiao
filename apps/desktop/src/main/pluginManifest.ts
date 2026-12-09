@@ -176,6 +176,21 @@ export function formatZodIssues(e: z.ZodError): string {
     .join('; ')
 }
 
+// Exact-content parse cache: keyed on raw UTF-8 text to guarantee zero staleness.
+// Max 256 entries, evicting oldest on overflow.
+const pluginManifestCache = new Map<string, { ok: true; value: PluginManifest } | { ok: false; err: string }>()
+const PLUGIN_MANIFEST_CACHE_MAX_SIZE = 256
+
+function addToPluginManifestCache(key: string, entry: { ok: true; value: PluginManifest } | { ok: false; err: string }): void {
+  if (pluginManifestCache.size >= PLUGIN_MANIFEST_CACHE_MAX_SIZE) {
+    const firstKey = pluginManifestCache.keys().next().value
+    if (firstKey !== undefined) {
+      pluginManifestCache.delete(firstKey)
+    }
+  }
+  pluginManifestCache.set(key, entry)
+}
+
 /**
  * Reads + parses plugin.json from a plugin dir. Returns the failure TEXT
  * instead of swallowing it: 'plugin.json missing' when absent, a formatted
@@ -185,13 +200,21 @@ export function formatZodIssues(e: z.ZodError): string {
 export function readPluginManifestFailure(pluginDir: string): string | null {
   const p = join(pluginDir, 'plugin.json')
   if (!existsSync(p)) return 'plugin.json missing'
+  let raw: string | null = null
   try {
-    const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
-    PluginManifestSchema.parse(raw)
+    raw = readFileSync(p, 'utf-8')
+    const cached = pluginManifestCache.get(raw)
+    if (cached) {
+      return cached.ok ? null : cached.err
+    }
+    const parsedRaw = JSON.parse(raw) as unknown
+    const value = PluginManifestSchema.parse(parsedRaw)
+    addToPluginManifestCache(raw, { ok: true, value })
     return null
   } catch (e) {
-    if (e instanceof z.ZodError) return formatZodIssues(e)
-    return e instanceof Error ? e.message : String(e)
+    const err = e instanceof z.ZodError ? formatZodIssues(e) : e instanceof Error ? e.message : String(e)
+    if (raw !== null) addToPluginManifestCache(raw, { ok: false, err })
+    return err
   }
 }
 
@@ -204,8 +227,16 @@ export function readPluginManifestFile(pluginDir: string): PluginManifest | null
   const p = join(pluginDir, 'plugin.json')
   if (!existsSync(p)) return null
   try {
-    const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
-    return PluginManifestSchema.parse(raw)
+    const raw = readFileSync(p, 'utf-8')
+    const cached = pluginManifestCache.get(raw)
+    if (cached) {
+      if (cached.ok) return structuredClone(cached.value)
+      return null
+    }
+    const parsedRaw = JSON.parse(raw) as unknown
+    const result = PluginManifestSchema.parse(parsedRaw)
+    addToPluginManifestCache(raw, { ok: true, value: result })
+    return structuredClone(result)
   } catch {
     return null
   }

@@ -639,6 +639,24 @@ export function getCredentialStore(root: string): FatiaoCredentialStore {
   return store
 }
 
+let cachedModelRuntimeCtor: typeof ModelRuntime | null = null
+async function loadModelRuntimeCtor(): Promise<typeof ModelRuntime> {
+  if (cachedModelRuntimeCtor) return cachedModelRuntimeCtor
+  // Fast path: flat esbuild-bundled modelRuntime.mjs beside out/main/index.js
+  // (~580ms warm vs ~4360ms unbundled @earendil-works/pi-coding-agent ESM graph).
+  const bundledPath = join(__dirname, 'modelRuntime.mjs')
+  if (existsSync(bundledPath)) {
+    const mod = (await import(pathToFileURL(bundledPath).href)) as { ModelRuntime?: typeof ModelRuntime }
+    if (mod.ModelRuntime) {
+      cachedModelRuntimeCtor = mod.ModelRuntime
+      return mod.ModelRuntime
+    }
+  }
+  const { ModelRuntime: Ctor } = await import('@earendil-works/pi-coding-agent')
+  cachedModelRuntimeCtor = Ctor
+  return Ctor
+}
+
 export function getModelAuthRuntime(): Promise<ModelRuntime> {
   if (runtimePromise) return runtimePromise
   const root = getModelAuthDataRoot()
@@ -656,7 +674,7 @@ export function getModelAuthRuntime(): Promise<ModelRuntime> {
     // runtime can read it. Idempotent + non-throwing (verified by
     // credentials/migrate.selfcheck.mjs).
     migrateAuthJsonToEncryptedSafe(root)
-    const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
+    const ModelRuntime = await loadModelRuntimeCtor()
     // allowModelNetwork:false — pi otherwise AWAITS a remote catalog refresh (15s
     // timeout) on every create, measured 11.2s here; our catalog is the overlay.
     const rt = await ModelRuntime.create({
@@ -685,7 +703,7 @@ export async function createRunModelRuntime(root: string): Promise<ModelRuntime>
   // reader of a half-migrated profile.
   migrateAuthJsonToEncryptedSafe(root)
   // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
-  const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
+  const ModelRuntime = await loadModelRuntimeCtor()
   const rt = await ModelRuntime.create({
     credentials: getCredentialStore(root),
     authPath: authPath(root),

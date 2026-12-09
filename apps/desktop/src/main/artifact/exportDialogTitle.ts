@@ -10,7 +10,7 @@
  * over the spawn-time `FATIAO_UI_LOCALE` env, default `zh`). That module is plain-node safe (no
  * electron), so this one is too — which is exactly how `exportDialogTitle.selfcheck.mjs` drives it.
  */
-import { readUiLocale } from '../agent/bashGuard'
+import { readUiLocale } from '../agent/uiLocale'
 
 export type ExportDialogKind = 'export' | 'saveAs'
 

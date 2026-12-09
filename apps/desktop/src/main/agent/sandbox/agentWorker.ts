@@ -1,3 +1,4 @@
+import * as nodeModule from 'node:module'
 import * as readline from 'readline'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
@@ -1604,6 +1605,23 @@ function main(): void {
 
   sandboxDebug('main:self-test:after')
 
+  if (process.env['FATIAO_DISABLE_COMPILE_CACHE'] !== '1') {
+    try {
+      const cacheDir =
+        process.env['NODE_COMPILE_CACHE'] ||
+        (process.env['FATIAO_DATA_ROOT'] ? join(process.env['FATIAO_DATA_ROOT'], 'cache', 'v8-compile-cache') : undefined)
+      const enableCache = (nodeModule as unknown as { enableCompileCache?: (dir?: string) => unknown }).enableCompileCache
+      if (typeof enableCache === 'function' && cacheDir) enableCache(cacheDir)
+      const flushCache = (nodeModule as unknown as { flushCompileCache?: () => void }).flushCompileCache
+      if (typeof flushCache === 'function') {
+        const t = setTimeout(() => { try { flushCache() } catch { /* ignore */ } }, 3000)
+        if (typeof t.unref === 'function') t.unref()
+      }
+    } catch {
+      /* fail-open on read-only/sandboxed paths */
+    }
+  }
+
   // ── P2 preload: start the heavy pi import NOW, before ready ──
   // Tradeoff: we start the runtime import eagerly here and send 'ready' immediately
   // after (NOT awaiting the import). This lets the host send 'start' as soon as
@@ -1614,8 +1632,6 @@ function main(): void {
   // is the faster choice for first-start latency. (FS jail roots stay per-start
   // because they depend on the 'start' message, so they are intentionally NOT
   // moved to boot.)
-  startRuntimeImport()
-
   // PORT B: install the worker→host frame sender + reply router for pack
   // pack-extension hostCall frames. The host answers with host_call_result.
   setWorkerHostCallSender(send as (msg: unknown) => void)
@@ -1627,6 +1643,11 @@ function main(): void {
   const rl = readline.createInterface({
     input: process.stdin,
     crlfDelay: Infinity,
+  })
+
+  // Overlap pi runtime preload on next tick after ready is flushed.
+  setImmediate(() => {
+    startRuntimeImport()
   })
 
   let busy = false

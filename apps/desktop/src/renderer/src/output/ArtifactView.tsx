@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, lazy, Suspense } from 'react'
 import { App, Button, Empty, Popconfirm, Spin, Typography } from 'antd'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -6,11 +6,12 @@ import { Markdown } from '../chat/Markdown'
 import type { ArtifactFormat } from '../types/session'
 import { toEditorContent, type EditorContent } from './artifactContent'
 import { previewTabs, SHEET_PREVIEW_COLS, SHEET_PREVIEW_ROWS } from './editors/sheetModelView'
-import { PdfViewer } from './pdf/PdfViewer'
 // #162: the panel subscribes through the ONE per-window fan-out, not one IPC listener each.
 import { subscribeArtifactChanged } from '../state/artifactEvents'
 // #157: the ONE deleted-payload predicate — a deleted id must not be re-fetched/re-rendered.
 import { isArtifactGone } from '../state/SessionContext'
+
+const PdfViewer = lazy(() => import('./pdf/PdfViewer').then((m) => ({ default: m.PdfViewer })))
 
 const { Text } = Typography
 
@@ -294,7 +295,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
         )
       }
       case 'pdf': {
-        return <PdfViewer artifactId={artifactId} />
+        return <Suspense fallback={<Spin />}><PdfViewer artifactId={artifactId} /></Suspense>
       }
       case 'office': {
         const name = c.name || c.path.split(/[/\\]/).pop() || data.title
@@ -456,7 +457,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
             : 'Original kept for fidelity PDF export (export re-renders the original layout)'}
         </div>
       ) : null}
-      {showFidelity ? <PdfViewer artifactId={artifactId} /> : renderContent()}
+      {showFidelity ? <Suspense fallback={<Spin />}><PdfViewer artifactId={artifactId} /></Suspense> : renderContent()}
     </div>
   )
 }

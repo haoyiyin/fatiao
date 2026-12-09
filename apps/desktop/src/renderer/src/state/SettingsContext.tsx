@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react'
+import { createContext, useContext, useState, useEffect, useCallback, useMemo, type ReactNode } from 'react'
 import type { AppSettings, ThemeMode, LastChatModel } from '../types/settings'
 import type { SessionPermissionMode } from '../types/session'
 import type { AppLocale } from '../i18n/i18n'
@@ -177,7 +177,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   return (
     <SettingsContext.Provider
-      value={{
+      value={useMemo(() => ({
         settings,
         theme: effectiveTheme,
         sandboxAvailable,
@@ -186,7 +186,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         setAgentSandbox,
         setLastChatModel,
         setLastPermissionMode,
-      }}
+      }), [settings, effectiveTheme, sandboxAvailable, setTheme, setLocale, setAgentSandbox, setLastChatModel, setLastPermissionMode])}
     >
       {children}
     </SettingsContext.Provider>

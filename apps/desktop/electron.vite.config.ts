@@ -40,6 +40,7 @@ export default defineConfig(() => ({
     build: {
       outDir: resolve(outDir, 'main'),
       emptyOutDir: false,
+      minify: 'esbuild' as const,
       rollupOptions: {
         // photon-node ships a .wasm asset next to its CJS entry; bundling it into
         // out/main breaks the wasm read (bundle __dirname ≠ package dir) and read

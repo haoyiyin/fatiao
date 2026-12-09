@@ -1,22 +1,14 @@
-import { useRef, useState, useCallback, useEffect, type PointerEvent as ReactPointerEvent } from 'react'
+import { useRef, useState, useCallback, useEffect, type PointerEvent as ReactPointerEvent, lazy, Suspense } from 'react'
 import { Layout, Button, Empty, message as antdMessage } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
 import LeftSidebar from './LeftSidebar'
 import BotRail from './BotRail'
 import ChatPanel from '../chat/ChatPanel'
-import ActivityPage from '../activity/ActivityPage'
-import MarketplacePage from '../marketplace/MarketplacePage'
-import MarketPage from '../marketplace/MarketPage'
-import LibraryPage from '../library/LibraryPage'
-import SettingsPanel from './SettingsPanel'
 import TitleBar from './TitleBar'
-import BotConfigView from '../bots/BotConfigView'
-import CreateBotModal from '../bots/CreateBotModal'
 import { useBots } from '../bots/useBots'
 import { sortBotsForRail } from '../bots/botConfigModel'
 import { useChatModelOptions } from '../hooks/useChatModelOptions'
 import { OPEN_PLUGIN_CONFIG_EVENT, OPEN_PLUGIN_PAGE_EVENT, OPEN_SETTINGS_MODEL_EVENT, type SettingsTabKey } from './settingsNav'
-import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { MAIN_CHAT_ID, DEFAULT_BOT_ID, mainChatId } from '../state/mainChat'
@@ -29,6 +21,15 @@ import type { LayoutState } from '../types/session'
 import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
+
+const ActivityPage = lazy(() => import('../activity/ActivityPage'))
+const MarketplacePage = lazy(() => import('../marketplace/MarketplacePage'))
+const MarketPage = lazy(() => import('../marketplace/MarketPage'))
+const LibraryPage = lazy(() => import('../library/LibraryPage'))
+const SettingsPanel = lazy(() => import('./SettingsPanel'))
+const BotConfigView = lazy(() => import('../bots/BotConfigView'))
+const CreateBotModal = lazy(() => import('../bots/CreateBotModal'))
+const OutputPanel = lazy(() => import('../output/OutputPanel'))
 
 // 'activity' = 活动页；'botconfig' = #252 的多 Bot 面（#276 删了群聊视图）。
 import type { MainView } from './mainView'
@@ -554,6 +555,7 @@ export default function AppShell(): JSX.Element {
       )}
       <Layout className="ft-main">
         <TitleBar />
+        <Suspense fallback={null}>
         {mainView === 'activity' ? (
           <ActivityPage onOpenArtifact={handleOpenActivityArtifact} />
         ) : mainView === 'botconfig' ? (
@@ -645,20 +647,10 @@ export default function AppShell(): JSX.Element {
             ) : null}
           </div>
         )}
+        </Suspense>
       </Layout>
       </Layout>
-      <CreateBotModal
-        open={createBotOpen}
-        locale={settings.locale}
-        modelOptions={modelOptions}
-        onCancel={() => setCreateBotOpen(false)}
-        onCreated={(bot) => {
-          setCreateBotOpen(false)
-          refreshBots()
-          dispatch({ type: 'session/setActiveBot', botId: bot.id })
-          setMainView('chat')
-        }}
-      />
+      {createBotOpen ? (<Suspense fallback={null}><CreateBotModal open={createBotOpen} locale={settings.locale} modelOptions={modelOptions} onCancel={() => setCreateBotOpen(false)} onCreated={(bot) => { setCreateBotOpen(false); refreshBots(); dispatch({ type: 'session/setActiveBot', botId: bot.id }); setMainView('chat'); }} /></Suspense>) : null}
     </div>
   )
 }

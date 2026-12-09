@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, lazy, Suspense } from 'react'
 import type { CSSProperties, KeyboardEvent } from 'react'
 import type { Artifact } from '../types/session'
 import { FileTextOutlined, TableOutlined, FundProjectionScreenOutlined, AppstoreOutlined, PictureOutlined, FilePdfOutlined } from '@ant-design/icons'
 import { displayArtifactTitle, formatOf } from '../output/formats'
 import { toEditorContent } from '../output/artifactContent'
-import { PdfThumb } from '../output/pdf/PdfViewer'
+const PdfThumb = lazy(() => import('../output/pdf/PdfViewer').then((m) => ({ default: m.PdfThumb })))
 import { buildHtmlCardThumbSrcDoc } from '../output/editors/deckHtml'
 import { docCardThumbHtml, deckCardThumbHtml, buildDocCardThumbSrcDoc } from './docCardThumb'
 // #162: cards subscribe through the ONE per-window fan-out, not one IPC listener each.
@@ -287,7 +287,7 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
     >
       {pdfSrc ? (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">
-          <PdfThumb dataUrl={pdfSrc} title={displayTitle} />
+          <Suspense fallback={null}><PdfThumb dataUrl={pdfSrc} title={displayTitle} /></Suspense>
         </span>
       ) : imageSrc ? (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">

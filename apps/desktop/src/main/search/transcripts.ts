@@ -1,3 +1,4 @@
+import { loadPiSessionManager } from '../agent/piSessionLoader'
 /**
  * search/transcripts.ts — discovery + read of pi transcripts for the host search
  * index (issue #233 §2). Discovery reuses session identity (`store.ts`) and the
@@ -93,9 +94,7 @@ export function discoverTranscriptFiles(): TranscriptFile[] {
 export async function readTranscriptMessages(file: TranscriptFile): Promise<IndexedMessage[]> {
   const transcriptDir = dirname(file.filePath)
   try {
-    const { SessionManager, buildContextEntries, sessionEntryToContextMessages } = await import(
-      '@earendil-works/pi-coding-agent'
-    )
+    const { SessionManager, buildContextEntries, sessionEntryToContextMessages } = await loadPiSessionManager()
     const infos = await SessionManager.list(file.sessionDir, transcriptDir)
     if (!infos.length) return []
     infos.sort((a, b) => b.modified.getTime() - a.modified.getTime())

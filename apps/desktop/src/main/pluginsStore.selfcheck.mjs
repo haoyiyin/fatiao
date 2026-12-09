@@ -270,7 +270,8 @@ setPluginEnabled(dataRoot, rt.slug, true)
 
 // ── P4: API-name map ──
 const piToolsSrc = fs.readFileSync('./apps/desktop/src/main/agent/piTools.ts', 'utf-8')
-check(piToolsSrc.includes('apiName.startsWith("plugin_")') || piToolsSrc.includes("apiName.startsWith('plugin_')"), 'P4 piTools fromApiToolName has plugin_ special case')
+const piToolNamesSrc = fs.readFileSync('./apps/desktop/src/main/agent/piToolNames.ts', 'utf-8')
+check(piToolsSrc.includes('fromApiToolName') && (piToolNamesSrc.includes('apiName.startsWith("plugin_")') || piToolNamesSrc.includes("apiName.startsWith('plugin_')")), 'P4 piTools fromApiToolName has plugin_ special case')
 check(piToolsSrc.includes('listEnabledPluginToolDefs'), 'P4 piTools merges listEnabledPluginToolDefs')
 check(piToolsSrc.includes('invokePluginTool'), 'P4 piTools execute uses invokePluginTool')
 const hostSrc = fs.readFileSync('./apps/desktop/src/main/agent/sandbox/hostRunner.ts', 'utf-8')

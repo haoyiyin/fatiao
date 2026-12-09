@@ -82,7 +82,7 @@ function wantsCatalog(params: unknown): boolean {
 
 export function registerSkillsIpc(dataRoot: string): void {
   try {
-    seedDefaultSkills(dataRoot)
+    seedDefaultSkills(dataRoot, { oncePerProcess: true })
   } catch (err) {
     console.error('[skills] seedDefaultSkills failed', err)
   }

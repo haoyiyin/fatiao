@@ -1,4 +1,6 @@
 import {
+  constants as fsConstants,
+  promises as fsPromises,
   existsSync,
   mkdirSync,
   copyFileSync,
@@ -22,6 +24,73 @@ import {
   PACK_AGENT_EXTENSION_FILE,
   PACK_LEGACY_PI_EXTENSION_FILE,
 } from './pluginHost/packPiExtensions'
+
+const STAMP_SIZE_THRESHOLD = 65536 // 64 KiB
+
+type SeedFileStamp = {
+  ss: number // src.size
+  sm: number // Math.trunc(src.mtimeMs)
+  ds: number // dest.size
+  dm: number // Math.trunc(dest.mtimeMs)
+  di: number // dest.ino
+}
+
+type SeedStampsFile = {
+  version: 1
+  files: Record<string, SeedFileStamp>
+}
+
+function readSeedStamps(dataRoot: string): SeedStampsFile | null {
+  try {
+    const path = join(dataRoot, 'agent', 'plugins', '.seed-stamps.json')
+    const raw = readFileSync(path, 'utf-8')
+    const obj = JSON.parse(raw) as unknown
+    if (obj && typeof obj === 'object' && !Array.isArray(obj) && (obj as { version?: unknown }).version === 1) {
+      return obj as SeedStampsFile
+    }
+  } catch {
+    // fail-open
+  }
+  return null
+}
+
+function writeSeedStamps(dataRoot: string, stamps: SeedStampsFile): void {
+  try {
+    const path = join(dataRoot, 'agent', 'plugins', '.seed-stamps.json')
+    const dir = dirname(path)
+    mkdirSync(dir, { recursive: true })
+    writeAtomic(path, JSON.stringify(stamps, null, 2))
+  } catch {
+    // fail-open
+  }
+}
+
+function recordPackStamps(srcDir: string, destDir: string, slug: string, stamps: SeedStampsFile, dirty: { value: boolean }): void {
+  const files = listPackBodyFiles(srcDir)
+  if (!files) return
+  for (const rel of files) {
+    const srcPath = join(srcDir, rel)
+    const destPath = join(destDir, rel)
+    try {
+      const srcStat = statSync(srcPath)
+      const destStat = statSync(destPath)
+      if (srcStat.size >= STAMP_SIZE_THRESHOLD) {
+        const key = `${slug}/${rel}`
+        const stamp: SeedFileStamp = {
+          ss: srcStat.size,
+          sm: Math.trunc(srcStat.mtimeMs),
+          ds: destStat.size,
+          dm: Math.trunc(destStat.mtimeMs),
+          di: destStat.ino,
+        }
+        stamps.files[key] = stamp
+        dirty.value = true
+      }
+    } catch {
+      // skip files that can't be stat'd
+    }
+  }
+}
 
 function isPluginBundleRoot(p: string): boolean {
   try {
@@ -185,22 +254,22 @@ function listPackBodyFiles(root: string): string[] | null {
  * CRC32 of both sides. CRC32 is mtime-independent (a re-copied identical file
  * still matches) and one pass per file. `null` = could not tell.
  */
-function packBodyMatches(srcDir: string, destDir: string): boolean | null {
+function packBodyMatches(srcDir: string, destDir: string, slug?: string, stamps?: SeedStampsFile, dirty?: { value: boolean }): boolean | null {
   const files = listPackBodyFiles(srcDir)
   if (!files) return null
   for (const rel of files) {
     const srcPath = join(srcDir, rel)
     const destPath = join(destDir, rel)
-    let srcSize: number
+    let srcStat: import('fs').Stats
     try {
-      srcSize = statSync(srcPath).size
+      srcStat = statSync(srcPath)
     } catch {
       // The BUNDLE side is unreadable — we genuinely cannot tell.
       return null
     }
-    let destSize: number
+    let destStat: import('fs').Stats | false
     try {
-      destSize = statSync(destPath).size
+      destStat = statSync(destPath)
     } catch {
       // QA-1029c: the installed copy is MISSING a file the bundle has. That is a
       // definite difference, not "cannot tell": returning null here made
@@ -209,11 +278,37 @@ function packBodyMatches(srcDir: string, destDir: string): boolean | null {
       // any existing install while a fresh one got it — the fix shipped dead.
       return false
     }
-    if (srcSize !== destSize) return false
-    const a = fileDigest(srcPath, srcSize)
-    const b = fileDigest(destPath, destSize)
+    if (srcStat.size !== destStat.size) return false
+    if (srcStat.size >= STAMP_SIZE_THRESHOLD && slug && stamps) {
+      const key = `${slug}/${rel}`
+      const stamp = stamps.files[key]
+      if (
+        stamp &&
+        stamp.ss === srcStat.size &&
+        stamp.sm === Math.trunc(srcStat.mtimeMs) &&
+        stamp.ds === destStat.size &&
+        stamp.dm === Math.trunc(destStat.mtimeMs) &&
+        stamp.di === destStat.ino
+      ) {
+        continue
+      }
+    }
+    const a = fileDigest(srcPath, srcStat.size)
+    const b = fileDigest(destPath, destStat.size)
     if (a === null || b === null) return null
     if (a !== b) return false
+    if (srcStat.size >= STAMP_SIZE_THRESHOLD && slug && stamps && dirty) {
+      const key = `${slug}/${rel}`
+      const stamp: SeedFileStamp = {
+        ss: srcStat.size,
+        sm: Math.trunc(srcStat.mtimeMs),
+        ds: destStat.size,
+        dm: Math.trunc(destStat.mtimeMs),
+        di: destStat.ino,
+      }
+      stamps.files[key] = stamp
+      dirty.value = true
+    }
   }
   return true
 }
@@ -229,11 +324,11 @@ function packBodyMatches(srcDir: string, destDir: string): boolean | null {
  * bytes ⇒ not one file is touched, no per-boot churn); older bundled version ⇒
  * never (a workshop install can be newer); unreadable on either side ⇒ never.
  */
-function bundledShouldRefresh(srcDir: string, destDir: string): boolean {
+function bundledShouldRefresh(srcDir: string, destDir: string, slug?: string, stamps?: SeedStampsFile, dirty?: { value: boolean }): boolean {
   const cmp = comparePackVersions(srcDir, destDir)
   if (cmp === null || cmp < 0) return false
   if (cmp > 0) return true
-  return packBodyMatches(srcDir, destDir) === false
+  return packBodyMatches(srcDir, destDir, slug, stamps, dirty) === false
 }
 
 function listBundledSlugsAt(seedRoot: string): string[] {
@@ -255,6 +350,14 @@ export function listBundledSlugs(): string[] {
   const seedRoot = findPluginSeedRoot()
   if (!seedRoot) return []
   return listBundledSlugsAt(seedRoot)
+}
+
+function copyFileFast(src: string, dest: string): void {
+  try {
+    copyFileSync(src, dest, fsConstants.COPYFILE_FICLONE)
+  } catch {
+    copyFileSync(src, dest)
+  }
 }
 
 /**
@@ -307,7 +410,7 @@ export function copyTreeFiltered(srcRoot: string, destRoot: string): void {
           }
         }
         mkdirSync(dirname(destPath), { recursive: true })
-        copyFileSync(srcPath, destPath)
+        copyFileFast(srcPath, destPath)
       }
     }
   }
@@ -690,35 +793,34 @@ export function migrateRenamedPluginSlugs(dataRoot: string): Set<string> {
 export function retireBundledSlugs(dataRoot: string): number {
   const root = pluginsRoot(dataRoot)
   let parked = 0
+  // 1) Tombstone first: gates the seed loop below AND the workshop sync, so a
+  //    lingering Steam subscription cannot re-import the pack either.
+  const tombPath = join(root, 'uninstalled.json')
+  let uninstalledSlugs: string[] = []
+  try {
+    const raw = JSON.parse(readFileSync(tombPath, 'utf-8')) as unknown
+    if (Array.isArray(raw)) uninstalledSlugs = raw.filter((x): x is string => typeof x === 'string')
+  } catch {
+    uninstalledSlugs = []
+  }
+  const uninstalledToAdd = new Set<string>()
+  // 2) A retired pack must not keep a disabled row either — it is gone, not
+  //    switched off. (Its tombstone is what keeps it gone.)
+  const disPath = join(root, 'disabled.json')
+  let disabledSlugs: string[] = []
+  try {
+    const raw = JSON.parse(readFileSync(disPath, 'utf-8')) as unknown
+    if (Array.isArray(raw)) disabledSlugs = raw.filter((x): x is string => typeof x === 'string')
+  } catch {
+    disabledSlugs = []
+  }
+  const disabledToRemove = new Set<string>()
   for (const slug of RETIRED_BUNDLED_SLUGS) {
-    // 1) Tombstone first: gates the seed loop below AND the workshop sync, so a
-    //    lingering Steam subscription cannot re-import the pack either.
-    try {
-      const tombPath = join(root, 'uninstalled.json')
-      let slugs: string[] = []
-      try {
-        const raw = JSON.parse(readFileSync(tombPath, 'utf-8')) as unknown
-        if (Array.isArray(raw)) slugs = raw.filter((x): x is string => typeof x === 'string')
-      } catch {
-        slugs = []
-      }
-      if (!slugs.includes(slug)) {
-        mkdirSync(root, { recursive: true })
-        writeFileSync(tombPath, JSON.stringify([...slugs, slug], null, 2), 'utf-8')
-      }
-    } catch {
-      /* best-effort: a locked tombstone is retried next boot */
+    if (!uninstalledSlugs.includes(slug)) {
+      uninstalledToAdd.add(slug)
     }
-    // 2) A retired pack must not keep a disabled row either — it is gone, not
-    //    switched off. (Its tombstone is what keeps it gone.)
-    try {
-      const disPath = join(root, 'disabled.json')
-      const raw = JSON.parse(readFileSync(disPath, 'utf-8')) as unknown
-      if (Array.isArray(raw) && raw.includes(slug)) {
-        writeFileSync(disPath, JSON.stringify(raw.filter((x) => x !== slug), null, 2), 'utf-8')
-      }
-    } catch {
-      /* no disabled.json or unreadable — nothing to clear */
+    if (disabledSlugs.includes(slug)) {
+      disabledToRemove.add(slug)
     }
     // 3) Park the installed dir aside so it stops loading this boot.
     const dir = join(root, slug)
@@ -729,6 +831,20 @@ export function retireBundledSlugs(dataRoot: string): number {
     } catch {
       /* Locked (Windows EBUSY): the tombstone already gates re-seed; retry next boot. */
     }
+  }
+  // Write uninstalled.json once if needed
+  if (uninstalledToAdd.size > 0) {
+    mkdirSync(root, { recursive: true })
+    writeFileSync(
+      tombPath,
+      JSON.stringify([...uninstalledSlugs, ...uninstalledToAdd], null, 2),
+      'utf-8',
+    )
+  }
+  // Write disabled.json once if needed
+  if (disabledToRemove.size > 0) {
+    const filtered = disabledSlugs.filter((s) => !disabledToRemove.has(s))
+    writeFileSync(disPath, JSON.stringify(filtered, null, 2), 'utf-8')
   }
   return parked
 }
@@ -747,6 +863,9 @@ export function seedBundledPlugins(dataRoot: string): void {
   const seedRoot = findPluginSeedRoot()
   if (!seedRoot) return
   const slugs = listBundledSlugsAt(seedRoot)
+  // Read stamps
+  const stamps = readSeedStamps(dataRoot) ?? { version: 1, files: {} }
+  const dirty = { value: false }
   // Tombstoned slugs (user-uninstalled factory packs → uninstalled.json) are
   // never re-seeded, so an uninstall survives re-runs.
   const tombPath = join(pluginsRoot(dataRoot), 'uninstalled.json')
@@ -783,11 +902,13 @@ export function seedBundledPlugins(dataRoot: string): void {
       // already had the pack on disk. Refresh when the bundle is newer OR when
       // the version is equal and the body changed (a fix shipped without a
       // version bump); a newer local build is never rolled back.
-      if (!bundledShouldRefresh(src, dest)) continue
+      if (!bundledShouldRefresh(src, dest, slug, stamps, dirty)) continue
     }
     mkdirSync(dest, { recursive: true })
     try {
       copyTreeFiltered(src, dest)
+      // Record stamps for this pack
+      recordPackStamps(src, dest, slug, stamps, dirty)
     } finally {
       // A copy that produced no files (unreadable/short package) used to leave
       // an empty `<slug>/` behind, which then listed forever as 「清单无效」.
@@ -799,9 +920,189 @@ export function seedBundledPlugins(dataRoot: string): void {
       }
     }
   }
+  // Flush stamps if dirty
+  if (dirty.value) {
+    writeSeedStamps(dataRoot, stamps)
+  }
 }
 
 /** Back-compat alias — previously only slot-demo. Now seeds all bundled plugins. */
 export function seedSlotDemoPlugin(dataRoot: string): void {
   seedBundledPlugins(dataRoot)
+}
+
+async function copyTreeFilteredAsync(srcRoot: string, destRoot: string): Promise<void> {
+  // Walk srcRoot with same skip rules as copyTreeFiltered
+  const files: Array<{ src: string; dest: string }> = []
+  const pluginJsonPath = join(srcRoot, 'plugin.json')
+  const pluginJsonDest = join(destRoot, 'plugin.json')
+
+  const walk = (dir: string, relDir: string): void => {
+    try {
+      const ents = readdirSync(dir, { withFileTypes: true })
+      for (const ent of ents) {
+        const srcPath = join(dir, ent.name)
+        const relPath = relDir ? join(relDir, ent.name) : ent.name
+        const destPath = join(destRoot, relPath)
+
+        // Skip root config.json
+        if (relDir === '' && ent.name === 'config.json') continue
+
+        // Skip symlinks
+        if (ent.isSymbolicLink()) continue
+
+        // Skip __pycache__ and .pyc files
+        if (ent.name === '__pycache__' || ent.name.endsWith('.pyc')) continue
+
+        // Skip plugin.json for now (copy last)
+        if (relPath === 'plugin.json') continue
+
+        if (ent.isDirectory()) {
+          walk(srcPath, relPath)
+        } else {
+          files.push({ src: srcPath, dest: destPath })
+        }
+      }
+    } catch {
+      // skip unreadable dirs
+    }
+  }
+
+  walk(srcRoot, '')
+
+  // Copy all files except plugin.json (validate ui/client.js before copying, matching copyTreeFiltered)
+  for (const { src, dest } of files) {
+    const rel = dest.slice(destRoot.length + 1).replace(/\\/g, '/')
+    if (rel === 'ui/client.js' || rel.endsWith('/ui/client.js')) {
+      try {
+        validateClientJs(readFileSync(src, 'utf-8'))
+      } catch (e) {
+        console.warn('[seedPlugins] skip invalid client.js for', srcRoot, e)
+        continue
+      }
+    }
+    await fsPromises.mkdir(dirname(dest), { recursive: true })
+    await fsPromises.copyFile(src, dest, fsConstants.COPYFILE_FICLONE).catch(() => {
+      return fsPromises.copyFile(src, dest)
+    })
+  }
+
+  // Copy plugin.json last so no partial pack looks installed mid-copy
+  if (existsSync(pluginJsonPath)) {
+    await fsPromises.mkdir(dirname(pluginJsonDest), { recursive: true })
+    await fsPromises.copyFile(pluginJsonPath, pluginJsonDest, fsConstants.COPYFILE_FICLONE).catch(() => {
+      return fsPromises.copyFile(pluginJsonPath, pluginJsonDest)
+    })
+  }
+}
+
+const HEAVY_PACK_SLUGS: ReadonlySet<string> = new Set(['knowledge', 'freeai', 'computer-use'])
+
+export function seedBundledPluginsBoot(dataRoot: string): { heavyPromise: Promise<void> } {
+  // Retired packs are parked + tombstoned before ANY other seed step, so the
+  // pack that lost its feature to the host cannot load on this boot either.
+  try {
+    retireBundledSlugs(dataRoot)
+  } catch {
+    /* best-effort; the tombstone write inside is already guarded */
+  }
+  // Old-install slug renames run NEXT, before tombstones are read, so the
+  // still-under-the-old-slug rows are mapped and gate the new slug this pass.
+  const migrated = migrateRenamedPluginSlugs(dataRoot)
+  const seedRoot = findPluginSeedRoot()
+  if (!seedRoot) {
+    return { heavyPromise: Promise.resolve() }
+  }
+  const slugs = listBundledSlugsAt(seedRoot)
+  // Tombstoned slugs (user-uninstalled factory packs → uninstalled.json) are
+  // never re-seeded, so an uninstall survives re-runs.
+  const tombPath = join(pluginsRoot(dataRoot), 'uninstalled.json')
+  let tombstoned: string[] = []
+  try {
+    tombstoned = JSON.parse(readFileSync(tombPath, 'utf-8')) as unknown as string[]
+    if (!Array.isArray(tombstoned)) tombstoned = []
+  } catch {
+    tombstoned = []
+  }
+  const tombstoneSet = new Set(tombstoned)
+  // Read stamps
+  const stamps = readSeedStamps(dataRoot) ?? { version: 1, files: {} }
+  const dirty = { value: false }
+  const deferredHeavy: Array<{ slug: string; src: string; dest: string }> = []
+  for (const slug of slugs) {
+    // Not bundled: shipped as workshop-only packs (see AGENTS.md rule 24).
+    //   windows      — Win32 koffi family, platform-specific
+    //   desktop-pet  — cosmetic; install it from the workshop when wanted
+    //   tavern       — roleplay web page; workshop-only, first-run auto-subscribe delivers it
+    // deepseek-web / doubao-web still ship WITH the app.
+    if (slug === 'windows' || slug === 'desktop-pet' || slug === 'tavern') continue
+    if (tombstoneSet.has(slug)) continue
+    const src = join(seedRoot, slug)
+    // Never create a dest dir for a bundled entry that has no manifest: a
+    // partial/unreadable package used to leave an empty `<slug>/` that then
+    // listed forever as 「清单无效」.
+    if (!existsSync(join(src, 'plugin.json'))) continue
+    const dest = join(pluginsRoot(dataRoot), slug)
+    // A dir taken over from a renamed legacy slug still needs its body
+    // refreshed from the bundled copy (copyTreeFiltered keeps the user's
+    // root config.json). Every OTHER already-installed pack keeps the
+    // first-install-only rule — except when the bundled copy is NEWER, see below.
+    const isHeavy = HEAVY_PACK_SLUGS.has(slug)
+    if (existsSync(join(dest, 'plugin.json')) && !migrated.has(slug)) {
+      if (!bundledShouldRefresh(src, dest, slug, stamps, dirty)) continue
+      if (isHeavy) {
+        deferredHeavy.push({ slug, src, dest })
+        continue
+      }
+    } else if (isHeavy) {
+      deferredHeavy.push({ slug, src, dest })
+      continue
+    }
+    mkdirSync(dest, { recursive: true })
+    try {
+      copyTreeFiltered(src, dest)
+      recordPackStamps(src, dest, slug, stamps, dirty)
+    } finally {
+      // A copy that produced no files (unreadable/short package) used to leave
+      // an empty `<slug>/` behind, which then listed forever as 「清单无效」.
+      // Remove only a truly empty destination; a partial copy stays visible.
+      try {
+        if (!existsSync(join(dest, 'plugin.json')) && readdirSync(dest).length === 0) rmdirSync(dest)
+      } catch {
+        /* best-effort */
+      }
+    }
+  }
+  // Flush light-pack stamps if dirty
+  if (dirty.value) {
+    writeSeedStamps(dataRoot, stamps)
+  }
+  // Handle heavy packs
+  if (deferredHeavy.length === 0) {
+    return { heavyPromise: Promise.resolve() }
+  }
+  const heavyPromise = (async () => {
+    for (const { slug, src, dest } of deferredHeavy) {
+      try {
+        await copyTreeFilteredAsync(src, dest)
+        // Record stamps
+        recordPackStamps(src, dest, slug, stamps, dirty)
+      } catch (err) {
+        // Clean up empty dir on failure
+        try {
+          if (readdirSync(dest).length === 0) {
+            rmdirSync(dest)
+          }
+        } catch {
+          // best-effort
+        }
+        console.warn(`[seed] heavy pack ${slug} failed to seed:`, err)
+      }
+    }
+    // Flush stamps
+    if (dirty.value) {
+      writeSeedStamps(dataRoot, stamps)
+    }
+  })()
+  return { heavyPromise }
 }

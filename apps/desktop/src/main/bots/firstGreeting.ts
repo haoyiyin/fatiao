@@ -1,3 +1,4 @@
+import { loadPiSessionManager } from '../agent/piSessionLoader'
 // bots/firstGreeting.ts — #275: a NEWLY CREATED bot greets its user once.
 //
 // Why this exists at all: #183 gave every install a "Getting started" cron row that
@@ -226,7 +227,7 @@ async function writeGreeting(
     const cwd = resolveSessionCwd(sessionId, dataRoot)
     const transcriptDir = ensureTranscriptDir(abs ?? cwd)
     // Lazy: keeps this module loadable in plain node; pi is only needed here.
-    const pi = await import('@earendil-works/pi-coding-agent')
+    const pi = await loadPiSessionManager()
     const mgr = pi.SessionManager.create(cwd, transcriptDir)
     mgr.appendMessage({
       role: 'assistant',

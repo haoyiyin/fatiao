@@ -1,6 +1,52 @@
 import { createRequire } from 'node:module'
-import { resolve } from 'path'
+import { existsSync } from 'node:fs'
+import { dirname, join, resolve } from 'path'
 import { defineConfig } from 'vite'
+
+function resolvePiCoreEntry(file: string): string {
+  const candidates = [
+    resolve(`node_modules/@earendil-works/pi-coding-agent/dist/core/${file}`),
+    resolve(`../../node_modules/@earendil-works/pi-coding-agent/dist/core/${file}`),
+  ]
+  for (const c of candidates) {
+    if (existsSync(c)) return c
+  }
+  const req = createRequire(resolve('package.json'))
+  return join(dirname(req.resolve('@earendil-works/pi-coding-agent')), 'core', file)
+}
+
+const modelRuntimeBundlePlugin = () => ({
+  name: 'bundle-model-runtime',
+  async closeBundle() {
+    const req = createRequire(resolve('package.json'))
+    const esbuild = req('esbuild') as typeof import('esbuild')
+    const common = {
+      bundle: true,
+      platform: 'node' as const,
+      target: 'node20',
+      format: 'esm' as const,
+      minify: true,
+      external: ['electron'],
+      banner: {
+        js: 'import { createRequire as __mrCreateRequire } from "node:module"; const require = __mrCreateRequire(import.meta.url);',
+      },
+    }
+    const mrPath = resolvePiCoreEntry('model-runtime.js').replace(/\\/g, '/')
+    const smPath = resolvePiCoreEntry('session-manager.js').replace(/\\/g, '/')
+    await esbuild.build({
+      ...common,
+      stdin: {
+        contents: [
+          `export { ModelRuntime } from "${mrPath}";`,
+          `export { SessionManager, buildContextEntries, sessionEntryToContextMessages } from "${smPath}";`,
+        ].join("\n"),
+        resolveDir: resolve('.'),
+        loader: 'js',
+      },
+      outfile: resolve('out/main/modelRuntime.mjs'),
+    })
+  },
+})
 
 const dominoEntry = createRequire(import.meta.url).resolve('@mixmark-io/domino')
 const dominoPlugin = () => ({
@@ -103,7 +149,7 @@ function isWorkerExternal(id: string): boolean {
 
 export default defineConfig({
   resolve: { alias: { electron: electronStub, '@mixmark-io/domino': dominoEntry } },
-  plugins: [dominoPlugin() as any, electronStubPlugin() as any, electronRequireStubPlugin() as any],
+  plugins: [dominoPlugin() as any, electronStubPlugin() as any, electronRequireStubPlugin() as any, modelRuntimeBundlePlugin() as any],
   ssr: { noExternal: true },
   build: {
     target: 'node20',
@@ -111,7 +157,7 @@ export default defineConfig({
     ssrEmitAssets: true,
     outDir: resolve('out/main'),
     emptyOutDir: false,
-    minify: false,
+    minify: "esbuild",
     sourcemap: false,
     rollupOptions: {
       input: resolve('src/main/agent/sandbox/agentWorker.ts'),
