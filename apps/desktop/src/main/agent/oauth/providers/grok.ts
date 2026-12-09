@@ -1,7 +1,7 @@
 import { OAuthCredentialExpiredError } from '../types.js'
 import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext, OAuthLoginContext, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
-import { sanitizeOAuthError } from './shared.js'
+import { sanitizeOAuthError, fetchWithTimeout } from './shared.js'
 import type { FatiaoCredentialStore } from '../types.js'
 import { parseGrokBillingUsage, parseGrok429Reset, classifyGrok401 } from './grokUsage.js'
 
@@ -82,12 +82,15 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
 
     async function listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
         try {
-            const res = await fetch(`${apiBaseUrl}/models`, {
-                headers: { Authorization: `Bearer ${cred.access}` },
-            });
+            const res = await fetchWithTimeout(`${apiBaseUrl}/models`, { headers: { Authorization: `Bearer ${cred.access}` } }, ctx.signal);
             if (!res.ok) throw new Error(`Model list failed: ${res.status}`);
             const data = await res.json();
-            if (Array.isArray(data?.data)) return data.data.map((m: any) => ({ id: m.id, name: m.name || m.id, api: 'openai-responses' })) as OAuthModelDef[];
+            if (Array.isArray(data?.data)) {
+              const mapped = data.data
+                .filter((m: any) => typeof m?.id === 'string' && m.id.trim().length > 0)
+                .map((m: any) => ({ id: m.id, name: m.name || m.id, api: 'openai-responses' })) as OAuthModelDef[];
+              if (mapped.length > 0) return mapped;
+            }
             return [{ id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses' }, { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses' }, { id: 'grok-build-0.1', name: 'Grok Build 0.1', api: 'openai-responses' }] as OAuthModelDef[];
         } catch {
             return [{ id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses' }, { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses' }, { id: 'grok-build-0.1', name: 'Grok Build 0.1', api: 'openai-responses' }] as OAuthModelDef[];
@@ -186,7 +189,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             const credentialStore = getStore();
             if (!credentialStore) throw new Error('No credential store available');
 
-            const resp = await fetch(`${opts?.authOrigin ?? 'https://auth.x.ai'}/oauth2/token`, {
+            const resp = await fetchWithTimeout(`${opts?.authOrigin ?? 'https://auth.x.ai'}/oauth2/token`, {
                 method: 'POST',
                 headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
                 body: new URLSearchParams({
@@ -194,7 +197,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
                     client_id: XAI_CLIENT_ID,
                     refresh_token: cred.refresh,
                 }).toString(),
-            });
+            }, ctx.signal);
 
             if (resp.status === 401 || resp.status === 400) {
                 const text = await resp.text().catch(() => '');

@@ -17,9 +17,11 @@ import type { QuotaSnapshot } from './types'
 import type {
   OAuthLoginContext,
   OAuthProviderStatus,
+  OAuthSubscriptionAdapter,
   WorkerOAuthBridge,
   WorkerOAuthProviderConfig,
 } from './types'
+import { OAUTH_LIST_MODELS_TIMEOUT_MS } from './providers/shared'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
 
 let _dataRoot: string | undefined
@@ -29,6 +31,9 @@ let _quotaService: ReturnType<typeof createOAuthQuotaService> | null = null
 let _sendEvent: ((payload: unknown) => void) | undefined
 let _pollingActive = false
 let _initPromise: Promise<void> | null = null
+let _onBeforeProvidersChanged: (() => void) | undefined
+/** Single-flight per-provider refresh so concurrent listModels calls refresh once. */
+const _refreshInFlight = new Map<string, Promise<OAuthStoredCredential>>()
 
 export function configureOAuthHost(
   dataRoot: string,
@@ -39,6 +44,22 @@ export function configureOAuthHost(
   _credStore = opts?.credentialStore ?? createCredentialStore(dataRoot)
   setOAuthCredentialStore(_credStore)
   ensureBuiltinOAuthAdaptersRegistered()
+}
+
+export function isOAuthGatewayBaseUrl(providerId: string, baseUrl: string | undefined): boolean {
+  const info = getOAuthGatewayInfo()
+  if (!info || !baseUrl) return false
+  return baseUrl === `${info.baseUrl.replace(/\/+$/, '')}/${encodeURIComponent(providerId)}`
+}
+
+export function setOAuthRuntimeInvalidator(fn: (() => void) | undefined): void {
+  _onBeforeProvidersChanged = fn
+}
+
+export function notifyOAuthProvidersChanged(beforeNotify?: () => void): void {
+  beforeNotify?.()
+  _onBeforeProvidersChanged?.()
+  _sendEvent?.({ type: 'oauth_providers_changed' })
 }
 
 export async function initOAuthHost(): Promise<void> {
@@ -140,15 +161,15 @@ export async function listOAuthProviderStatuses(): Promise<readonly OAuthProvide
   return result
 }
 
-export async function loginOAuthProvider(providerId: string, loginCtx: OAuthLoginContext): Promise<void> {
+export async function loginOAuthProvider(providerId: string, loginCtx: OAuthLoginContext, opts?: { beforeNotify?: () => void }): Promise<void> {
   const adapter = getOAuthAdapter(providerId)
   if (!adapter) throw new Error(`Unknown provider: ${providerId}`)
   await adapter.login(loginCtx)
   void _quotaService?.refreshProvider(providerId, { force: true }).catch(() => {})
-  _sendEvent?.({ type: 'oauth_providers_changed' })
+  notifyOAuthProvidersChanged(opts?.beforeNotify)
 }
 
-export async function logoutOAuthProvider(providerId: string): Promise<void> {
+export async function logoutOAuthProvider(providerId: string, opts?: { beforeNotify?: () => void }): Promise<void> {
   const adapter = getOAuthAdapter(providerId)
   if (adapter?.logout) {
     try {
@@ -161,7 +182,7 @@ export async function logoutOAuthProvider(providerId: string): Promise<void> {
     await _credStore.delete(providerId)
   }
   _quotaService?.clearProvider(providerId)
-  _sendEvent?.({ type: 'oauth_providers_changed' })
+  notifyOAuthProvidersChanged(opts?.beforeNotify)
 }
 
 export function getOAuthQuotas(opts?: { subscribe?: boolean }): Record<string, QuotaSnapshot> {
@@ -191,26 +212,52 @@ export function setOAuthQuotaPolling(active: boolean): void {
 
 export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | undefined> {
   if (!_gateway || !_credStore) return undefined
-  const providers: WorkerOAuthProviderConfig[] = []
-  for (const adapter of listOAuthAdapters()) {
-    const cred = await _credStore.read(adapter.id)
-    if (!cred || cred.type !== 'oauth') continue
-    const oauthCred = cred as OAuthStoredCredential
-    let models: import('./types').OAuthModelDef[] = []
-    try {
-      models = await adapter.listModels?.({ dataRoot: _dataRoot! }, oauthCred) ?? []
-    } catch {
-      // fail-soft: skip this provider if listModels fails
-      continue
-    }
-    if (models.length === 0) continue
-    providers.push({
-      id: adapter.id,
-      displayName: adapter.displayName,
-      api: adapter.defaultApi,
-      models,
-    })
-  }
+  // Signed-in adapters run concurrently, but the output array keeps adapter
+  // registration order (the composer's fallback order depends on it).
+  const signedIn = listOAuthAdapters()
+  const results = await Promise.all(
+    signedIn.map(async (adapter): Promise<WorkerOAuthProviderConfig | null> => {
+      const cred = await _credStore!.read(adapter.id)
+      if (!cred || cred.type !== 'oauth') return null
+      let oauthCred = cred as OAuthStoredCredential
+
+      // Expired token must be refreshed BEFORE listModels: an expired GitHub
+      // Copilot/Claude token makes /models answer 401, so the provider would be
+      // dropped instead of listed. Fail-soft: an offline refresh falls back to
+      // the stale credential so listModels can still return its static default.
+      const needsRefresh =
+        adapter.needsRefresh?.(oauthCred, Date.now()) ??
+        (oauthCred.expires ? oauthCred.expires - Date.now() <= 60_000 : false)
+      const ctrl = new AbortController()
+      const timer = setTimeout(() => ctrl.abort(), OAUTH_LIST_MODELS_TIMEOUT_MS)
+      try {
+        if (needsRefresh && adapter.refresh) {
+          const ctx = { dataRoot: _dataRoot!, signal: ctrl.signal }
+          try {
+            oauthCred = await refreshInFlight(adapter, ctx, oauthCred)
+          } catch {
+            // keep the stale credential — listModels still has a static fallback
+          }
+        }
+        let models: import('./types').OAuthModelDef[] = []
+        try {
+          models = await adapter.listModels?.({ dataRoot: _dataRoot!, signal: ctrl.signal }, oauthCred) ?? []
+        } catch {
+          return null
+        }
+        if (models.length === 0) return null
+        return {
+          id: adapter.id,
+          displayName: adapter.displayName,
+          api: adapter.defaultApi,
+          models,
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+    }),
+  )
+  const providers = results.filter((p): p is WorkerOAuthProviderConfig => p !== null)
   if (providers.length === 0) return undefined
   return {
     gatewayBaseUrl: _gateway.baseUrl,
@@ -219,9 +266,32 @@ export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | unde
   }
 }
 
+/**
+ * Single-flight refresh per provider id.
+ *
+ * MUST NOT wrap `adapter.refresh()` in `_credStore.modify(...)`: the store's
+ * modify uses a non-reentrant per-provider promise chain, and the adapters call
+ * `store.modify(providerId, ...)` themselves inside `refresh()` — wrapping would
+ * deadlock.
+ */
+function refreshInFlight(
+  adapter: OAuthSubscriptionAdapter,
+  ctx: { dataRoot: string; signal: AbortSignal },
+  cred: OAuthStoredCredential,
+): Promise<OAuthStoredCredential> {
+  const existing = _refreshInFlight.get(adapter.id)
+  if (existing) return existing
+  const p = Promise.resolve(adapter.refresh!(ctx, cred)).finally(() => {
+    _refreshInFlight.delete(adapter.id)
+  })
+  _refreshInFlight.set(adapter.id, p)
+  return p
+}
+
 export async function registerOAuthProvidersInRuntime(runtime: { registerProvider: (id: string, cfg: any) => void; setRuntimeApiKey: (id: string, key: string) => Promise<void> }, bridge: WorkerOAuthBridge): Promise<void> {
   for (const p of bridge.providers) {
     const cfg = {
+      name: p.displayName,
       authHeader: true,
       baseUrl: `${bridge.gatewayBaseUrl.replace(/\/+$/, '')}/${encodeURIComponent(p.id)}`,
       apiKey: bridge.gatewayBearer,
@@ -255,6 +325,7 @@ export function disposeOAuthHost(): void {
   _quotaService = null
   _pollingActive = false
   clearOAuthAdapters()
+  _refreshInFlight.clear()
   _dataRoot = undefined
   setOAuthCredentialStore(undefined)
   _credStore = undefined

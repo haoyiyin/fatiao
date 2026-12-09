@@ -2,7 +2,7 @@ import { OAuthCredentialExpiredError } from '../types.js'
 import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { parseCopilotUsage } from './githubCopilotUsage.js'
-import { sanitizeOAuthError } from './shared.js'
+import { sanitizeOAuthError, fetchWithTimeout } from './shared.js'
 
 const GITHUB_CLIENT_ID = 'Iv1.b507a08c87ecfe98' as const
 
@@ -199,9 +199,9 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 throw new OAuthCredentialExpiredError('No GitHub OAuth token available for refresh')
             }
 
-            const tokenRes = await fetch(`${hosts.apiHost}/copilot_internal/v2/token`, {
+            const tokenRes = await fetchWithTimeout(`${hosts.apiHost}/copilot_internal/v2/token`, {
                 headers: { Authorization: `Bearer ${ghToken}`, 'Accept': 'application/json', 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
-            })
+            }, ctx.signal);
             if (!tokenRes.ok) {
                 if (tokenRes.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot token refresh failed')
                 throw new Error(`Refresh failed: ${tokenRes.status}`)
@@ -238,9 +238,9 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 throw new OAuthCredentialExpiredError('No GitHub OAuth token available for quota check')
             }
 
-            const res = await fetch(`${hosts.apiHost}/copilot_internal/user`, {
+            const res = await fetchWithTimeout(`${hosts.apiHost}/copilot_internal/user`, {
                 headers: { Authorization: `Bearer ${ghToken}`, 'Accept': 'application/json', 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
-            })
+            }, ctx.signal);
             if (!res.ok) throw new Error(`Quota fetch failed: ${res.status}`)
             const data = await res.json()
             const result = parseCopilotUsage(data)
@@ -316,7 +316,7 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
             const proxyEp = (typeof cred.extra?.proxyEp === 'string' && cred.extra.proxyEp) || deriveProxyEp({ token: cred.access }) || 'https://api.individual.githubcopilot.com'
 
             try {
-                const res = await fetch(`${proxyEp}/models`, {
+                const res = await fetchWithTimeout(`${proxyEp}/models`, {
                     headers: {
                         Authorization: `Bearer ${cred.access}`,
                         'User-Agent': 'GitHubCopilotChat/0.35.0',
@@ -325,17 +325,28 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                         'Copilot-Integration-Id': 'vscode-chat',
                         'X-GitHub-Api-Version': '2026-06-01'
                     }
-                })
+                }, ctx.signal)
                 if (!res.ok) throw new Error(`listModels failed: ${res.status}`)
                 const data = await res.json()
                 const models = Array.isArray(data.data) ? data.data : []
-                return models.map((m: any) => ({
+                const mapped = models
+                  .filter((m: any) => {
+                    const id = typeof m?.id === 'string' ? m.id.trim() : typeof m?.model === 'string' ? m.model.trim() : '';
+                    return id.length > 0;
+                  })
+                  .map((m: any) => ({
                     id: m.id || m.model || 'unknown',
                     name: m.name || m.display_name || m.id || 'Unknown Model',
                     api: 'openai-completions',
                     contextWindow: m.context_window || m.max_input_tokens || 200000,
                     maxTokens: m.max_output_tokens || 8192
-                }))
+                  }))
+                return mapped.length > 0 ? mapped : [
+                    { id: 'gpt-4o', name: 'GPT-4o', api: 'openai-completions', contextWindow: 128000 },
+                    { id: 'gpt-5.2', name: 'GPT-5.2', api: 'openai-completions', contextWindow: 200000 },
+                    { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', contextWindow: 200000 },
+                    { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', contextWindow: 200000 }
+                ]
             } catch {
                 return [
                     { id: 'gpt-4o', name: 'GPT-4o', api: 'openai-completions', contextWindow: 128000 },

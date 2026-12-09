@@ -32,6 +32,16 @@ export function stripCustomName(name: unknown): string {
   return (s.startsWith('Custom Models / ') ? s.slice(15) : s).trim()
 }
 
+export function formatProviderModelLabel(
+  providerId: string,
+  modelId: string,
+  modelName: string | undefined,
+  providerNames: ReadonlyMap<string, string>,
+): string {
+  const providerLabel = providerNames.get(providerId)?.trim() || providerId
+  return `${providerLabel} / ${modelName ?? modelId}`
+}
+
 export function parseModelValue(v: string): ModelOverride | null {
   const idx = v.indexOf('::')
   if (idx === -1) return null
@@ -197,7 +207,7 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
       opts.push({
         label: m.providerId.startsWith('plugin_')
           ? (m.name ?? m.id ?? providerNames.get(m.providerId))
-          : `${m.providerId} / ${m.name ?? m.id}`,
+          : formatProviderModelLabel(m.providerId, m.id, m.name, providerNames),
         value,
         providerId: m.providerId,
         modelId: m.id,

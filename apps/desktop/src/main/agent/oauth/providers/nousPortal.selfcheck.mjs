@@ -697,8 +697,59 @@ await test('nousPortal selfcheck: disallowed origins are rejected', async () => 
   }
 })
 
+// === listModels: empty / malformed payload and already-aborted signal fall back to the static list ===
+// Regression: model discovery must never hang or return an empty list when the
+// upstream answers 200 with no usable rows, or when the caller aborts first.
+await test('nousPortal selfcheck: listModels falls back on empty data, malformed data, and aborted signal', async () => {
+  const adapter = createNousPortalAdapter()
+  const cred = {
+    type: 'oauth',
+    access: 'test-token',
+    refresh: '',
+    expires: Date.now() + 3600_000,
+    plan: 'Nous Portal',
+    extra: { inferenceBaseUrl: 'http://127.0.0.1:9/v1' },
+  }
+  const realFetch = globalThis.fetch
+  const fallbacks = ['Hermes-3-Llama-3.1-70B', 'Hermes-3-Llama-3.1-405B']
+  const stub = (payload) => async (input, init) => {
+    assert.ok(init?.signal, 'listModels must pass an AbortSignal to fetch')
+    if (init.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError')
+    return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    globalThis.fetch = stub({ data: [] })
+    let models = await withDeadline(adapter.listModels({}, cred), 2000, 'listModels empty data')
+    for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `empty data must fall back to ${id}, got ${models.map(m => m.id).join(',')}`)
+
+    globalThis.fetch = stub({ data: [{}] })
+    models = await withDeadline(adapter.listModels({}, cred), 2000, 'listModels malformed data')
+    for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `malformed data must fall back to ${id}, got ${models.map(m => m.id).join(',')}`)
+
+    const ctrl = new AbortController()
+    ctrl.abort()
+    models = await withDeadline(adapter.listModels({ signal: ctrl.signal }, cred), 2000, 'listModels aborted signal')
+    for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `aborted signal must fall back to ${id}, got ${models.map(m => m.id).join(',')}`)
+  } finally {
+    globalThis.fetch = realFetch
+    setOAuthCredentialStore(undefined)
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
+
+async function withDeadline(promise, ms, label) {
+  let timer
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} did not settle within ${ms}ms`)), ms)
+  })
+  try {
+    return await Promise.race([promise, guard])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 function startMockServer(port, handler) {
   return new Promise((resolve) => {

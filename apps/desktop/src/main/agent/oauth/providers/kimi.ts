@@ -16,6 +16,7 @@ import type {
   FatiaoCredentialStore,
 } from '../types.js'
 import { sanitizeOAuthError, OAuthCredentialExpiredError } from '../types.js'
+import { fetchWithTimeout } from './shared.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import os from 'node:os'
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
@@ -240,11 +241,11 @@ export function createKimiOAuthAdapter(opts?: {
 
       const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
       const authHost = opts?.host ?? AUTH_HOSTS[region]
-      const resp = await fetch(`${authHost}${ENDPOINTS.token}`, {
+      const resp = await fetchWithTimeout(`${authHost}${ENDPOINTS.token}`, {
         method: 'POST',
         headers: { ...kimiCommonHeaders(ctx.dataRoot), 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ grant_type: 'refresh_token', client_id: clientId, refresh_token: cred.refresh }).toString(),
-      })
+      }, ctx.signal)
 
       if (resp.status === 401 || resp.status === 400) {
         const text = await resp.text().catch(() => '')
@@ -280,22 +281,32 @@ export function createKimiOAuthAdapter(opts?: {
       const baseUrl = BASE_URLS[region]
 
       try {
-        const resp = await fetch(`${baseUrl}/models`, {
+        const resp = await fetchWithTimeout(`${baseUrl}/models`, {
           headers: { ...kimiCommonHeaders(ctx.dataRoot), Authorization: `Bearer ${cred.access}` },
-        })
+        }, ctx.signal)
 
         if (!resp.ok) throw new Error(`listModels failed: ${resp.status}`)
 
         const data = await resp.json().catch(() => ({}))
         const models = Array.isArray(data.data) ? data.data : []
 
-        return models.map((m: any) => ({
-          id: m.id || m.model || 'unknown',
-          name: m.name || m.display_name || m.id || 'Unknown Model',
-          api: 'openai-completions',
-          contextWindow: m.context_window || m.max_input_tokens || 200000,
-          maxTokens: m.max_output_tokens || 8192,
-        }))
+        const mapped = models
+          .filter((m: any) => {
+            const id = typeof m?.id === 'string' ? m.id.trim() : typeof m?.model === 'string' ? m.model.trim() : '';
+            return id.length > 0;
+          })
+          .map((m: any) => ({
+            id: m.id || m.model || 'unknown',
+            name: m.name || m.display_name || m.id || 'Unknown Model',
+            api: 'openai-completions',
+            contextWindow: m.context_window || m.max_input_tokens || 200000,
+            maxTokens: m.max_output_tokens || 8192,
+          }))
+
+        return mapped.length > 0 ? mapped : [
+          { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', contextWindow: 256000 },
+          { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', contextWindow: 256000 },
+        ]
       } catch {
         return [
           { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', contextWindow: 256000 },

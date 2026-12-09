@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
-import { ensureOAuthHostReady } from './oauth/index'
+import { ensureOAuthHostReady, isOAuthGatewayBaseUrl } from './oauth/index'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
@@ -45,7 +45,18 @@ import {
   normalizeAzureEndpoint,
   type AzureEndpointSettings,
 } from './modelCatalog/azureEndpoint'
-import { buildWorkerOAuthBridge, getOAuthGatewayInfo, registerOAuthProvidersInRuntime } from './oauth/index'
+import {
+  buildWorkerOAuthBridge,
+  getOAuthGatewayInfo,
+  registerOAuthProvidersInRuntime,
+  setOAuthRuntimeInvalidator,
+} from './oauth/index'
+
+// The OAuth host emits `oauth_providers_changed` on login/logout; the cached
+// runtime must die BEFORE that event, or a renderer reload races the stale
+// singleton. Registered here (modelAuth → oauth is the only import direction)
+// and deliberately NOT cleared by disposeOAuthHost().
+setOAuthRuntimeInvalidator(invalidateModelAuthRuntime)
 
 // ─── custom model helpers ────────────────────────────────────────────────────
 
@@ -868,6 +879,12 @@ function withEndpointInfo(row: ProviderAuthRow): ProviderAuthRow {
   return info ? { ...row, ...info } : row
 }
 
+export function isActiveOAuthRuntimeProvider(runtime: Pick<ModelRuntime, 'getRegisteredProviderConfig'>, providerId: string): boolean {
+  if (typeof runtime.getRegisteredProviderConfig !== 'function') return false
+  const cfg = runtime.getRegisteredProviderConfig(providerId)
+  return isOAuthGatewayBaseUrl(providerId, cfg?.baseUrl)
+}
+
 export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
   const root = getModelAuthDataRoot()
   const llm = resolveLlmConfig({ dataRoot: root })
@@ -950,7 +967,9 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
     credentials: rows,
     envLocked: envHasKey,
     modelCatalogOverlay: modelCatalogOverlayEnabled(),
-    modelCatalogRetired: modelCatalogOverlayEnabled() ? MODEL_CATALOG_RETIRED.retired : {},
+    modelCatalogRetired: modelCatalogOverlayEnabled() ? Object.fromEntries(
+      Object.entries(MODEL_CATALOG_RETIRED.retired).filter(([id]) => !isActiveOAuthRuntimeProvider(runtime, id))
+    ) : {},
   }
 }
 
@@ -1036,11 +1055,20 @@ export async function listRunnableChatOptions(): Promise<Array<{ providerId: str
   for (const provider of runtime.getProviders()) {
     if (provider.id.startsWith('custom_')) continue
     if (!runtime.hasConfiguredAuth(provider.id)) continue
-    for (const model of filterRetiredModels(provider.id, runtime.getModels(provider.id), keep)) {
-      const key = `${provider.id}::${model.id}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      result.push({ providerId: provider.id, modelId: model.id })
+    if (isActiveOAuthRuntimeProvider(runtime, provider.id)) {
+      for (const model of runtime.getModels(provider.id)) {
+        const key = `${provider.id}::${model.id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        result.push({ providerId: provider.id, modelId: model.id })
+      }
+    } else {
+      for (const model of filterRetiredModels(provider.id, runtime.getModels(provider.id), keep)) {
+        const key = `${provider.id}::${model.id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        result.push({ providerId: provider.id, modelId: model.id })
+      }
     }
   }
 

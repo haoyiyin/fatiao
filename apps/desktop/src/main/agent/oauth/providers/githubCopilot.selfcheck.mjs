@@ -371,6 +371,40 @@ await test('githubCopilot selfcheck: needsRefresh uses cred.access and cred.expi
     assert.equal(adapter.needsRefresh(expiredCred, Date.now()), true);
 });
 
+await test('githubCopilot selfcheck: listModels falls back on empty data, malformed data, and aborted signal', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const cred = { access: 'tid=test;exp=1700000000;proxy-ep=proxy.individual.githubcopilot.com', refresh: 'ghu_test', extra: { proxyEp: 'https://api.individual.githubcopilot.com' } };
+    const realFetch = globalThis.fetch;
+    const fallbacks = ['gpt-4o', 'gpt-5.2', 'claude-sonnet-4.6', 'claude-opus-4.6'];
+    const stub = (payload) => async (input, init) => {
+        assert.ok(init?.signal, 'listModels must pass an AbortSignal to fetch');
+        if (init.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+        return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    const withDeadline = async (promise, ms, label) => {
+        let timer;
+        const guard = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} did not settle within ${ms}ms`)), ms); });
+        try { return await Promise.race([promise, guard]); } finally { clearTimeout(timer); }
+    };
+    try {
+        globalThis.fetch = stub({ data: [] });
+        let models = await withDeadline(adapter.listModels({ getCredential: async () => cred }, cred), 2000, 'listModels empty data');
+        for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `empty data must fall back to ${id}, got ${models.map(m => m.id).join(',')}`);
+
+        globalThis.fetch = stub({ data: [{}] });
+        models = await withDeadline(adapter.listModels({ getCredential: async () => cred }, cred), 2000, 'listModels malformed data');
+        for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `malformed data must fall back to ${id}, got ${models.map(m => m.id).join(',')}`);
+
+        const ctrl = new AbortController();
+        ctrl.abort();
+        models = await withDeadline(adapter.listModels({ getCredential: async () => cred, signal: ctrl.signal }, cred), 2000, 'listModels aborted signal');
+        for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `aborted signal must fall back to ${id}, got ${models.map(m => m.id).join(',')}`);
+    } finally {
+        globalThis.fetch = realFetch;
+        setOAuthCredentialStore(undefined);
+    }
+});
+
 await test('githubCopilot selfcheck: gateway forwarding without exposing GitHub OAuth token', async () => {
     const adapter = createGitHubCopilotAdapter();
     const mockCred = { access: 'ghu_test|https://api.test', refresh: undefined, expires: Date.now() + 300_000 };

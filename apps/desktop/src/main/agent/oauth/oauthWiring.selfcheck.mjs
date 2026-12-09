@@ -41,7 +41,7 @@ const oauthIndexPath = join(__dirname, './index.ts')
 const typesPath = join(repoRoot, 'src/main/agent/oauth/types.ts')
 
 // Dynamic imports for TypeScript support via tsx
-let configureOAuthHost, initOAuthHost, disposeOAuthHost, listOAuthProviderStatuses, loginOAuthProvider, logoutOAuthProvider, buildWorkerOAuthBridge, registerOAuthProvidersInRuntime, getOAuthGatewayInfo, registerOAuthAdapter
+let configureOAuthHost, initOAuthHost, disposeOAuthHost, listOAuthProviderStatuses, loginOAuthProvider, logoutOAuthProvider, buildWorkerOAuthBridge, registerOAuthProvidersInRuntime, getOAuthGatewayInfo, registerOAuthAdapter, setOAuthRuntimeInvalidator
 let getCredentialStore, startOAuthGateway, createCredentialStore, ensureBuiltinOAuthAdaptersRegistered, clearOAuthAdapters, getOAuthAdapter, listOAuthAdapters
 
 try {
@@ -55,6 +55,7 @@ try {
   buildWorkerOAuthBridge = oauthIndex.buildWorkerOAuthBridge
   registerOAuthProvidersInRuntime = oauthIndex.registerOAuthProvidersInRuntime
   getOAuthGatewayInfo = oauthIndex.getOAuthGatewayInfo
+  setOAuthRuntimeInvalidator = oauthIndex.setOAuthRuntimeInvalidator
 } catch (err) {
   console.error('[selfcheck] oauth index import failed:', err instanceof Error ? err.message : String(err))
   process.exit(1)
@@ -426,9 +427,10 @@ try {
   assert(typeof firstModel.cost === 'object', 'cost should be defined')
   assert(typeof firstModel.contextWindow === 'number', 'contextWindow should be defined')
   assert(typeof firstModel.maxTokens === 'number', 'maxTokens should be defined')
+  assert(registered.cfg.name === 'Mock OAuth Provider', `registered.cfg.name should be 'Mock OAuth Provider', got ${registered.cfg.name}`)
 
   passed++
-  console.log(`✓ registerOAuthProvidersInRuntime() registers correct baseUrl + apiKey`)
+  console.log(`✓ registerOAuthProvidersInRuntime() registers correct baseUrl + apiKey + name`)
 
   // Step 8: Send real HTTP fetch and verify upstream received REAL token while worker never had it
   const registeredCfg = fakeRuntime.registeredProviders[0].cfg
@@ -563,6 +565,194 @@ try {
   assert(eventSnapshot !== null, 'event should carry snapshot object')
   assert(eventSnapshot.providerId === 'mock-quota-provider', 'snapshot should have providerId matching event providerId')
   pass('oauth_quota_updated events carry top-level providerId alongside snapshot')
+
+  // Test A1: Pre-listModels single-flight refresh with real `createCredentialStore` (no deadlock)
+  {
+    const registryModule = await import('./registry.ts')
+    const modelAuthPath = join(__dirname, '../modelAuth.ts')
+    const modelAuthMod = await import(modelAuthPath)
+
+    let refreshCount = 0
+    const mockRefreshAdapter = {
+      id: 'mock-refresh-provider',
+      displayName: 'Mock Refresh Provider',
+      authKinds: ['pkce'],
+      quotaSupport: 'active',
+      defaultApi: 'openai-completions',
+      needsRefresh: () => true,
+      async refresh(ctx, cred) {
+        refreshCount++
+        return await store.modify('mock-refresh-provider', async (cur) => ({
+          ...cur,
+          access: 'REFRESHED_TOK',
+          expires: Date.now() + 3600_000
+        }))
+      },
+      async listModels(ctx, cred) {
+        assert(ctx.signal instanceof AbortSignal, 'ctx.signal should be AbortSignal')
+        return [{ id: `m-${cred.access}`, name: 'Refreshed Model', api: 'openai-completions' }]
+      }
+    }
+
+    // Seed expired credential
+    await store.modify('mock-refresh-provider', async () => ({
+      type: 'oauth',
+      access: 'STALE_TOK',
+      refresh: 'STALE_REFRESH',
+      expires: Date.now() - 10_000,
+      accountLabel: 'stale@example.com',
+      plan: 'free'
+    }))
+
+    // Register adapter
+    registryModule.registerOAuthAdapter(mockRefreshAdapter)
+
+    // Run parallel builds
+    const [b1, b2] = await Promise.all([
+      buildWorkerOAuthBridge(),
+      buildWorkerOAuthBridge()
+    ])
+
+    assert(refreshCount === 1, `refreshCount should be 1, got ${refreshCount}`)
+    assert(b1 !== undefined && b2 !== undefined, 'both bridges should be defined')
+    assert(b1.providers.length > 0 && b2.providers.length > 0, 'both bridges should have providers')
+    const b1Provider = b1.providers.find(p => p.id === 'mock-refresh-provider')
+    const b2Provider = b2.providers.find(p => p.id === 'mock-refresh-provider')
+    assert(b1Provider !== undefined && b2Provider !== undefined, 'both bridges should have mock-refresh-provider')
+    assert(b1Provider.models[0].id === 'm-REFRESHED_TOK', 'b1 should list m-REFRESHED_TOK')
+    assert(b2Provider.models[0].id === 'm-REFRESHED_TOK', 'b2 should list m-REFRESHED_TOK')
+
+    // Check no raw tokens leaked in credential fields (not model IDs)
+    const b1Json = JSON.stringify(b1)
+    const b2Json = JSON.stringify(b2)
+    // Check for credential-related fields containing the raw token
+    assert(!b1Json.includes('\"access\":\"REFRESHED_TOK\"'), 'b1 should not leak REFRESHED_TOK in access field')
+    assert(!b2Json.includes('\"access\":\"REFRESHED_TOK\"'), 'b2 should not leak REFRESHED_TOK in access field')
+    assert(!b1Json.includes('\"refresh\":\"'), 'b1 should not have refresh field')
+    assert(!b2Json.includes('\"refresh\":\"'), 'b2 should not have refresh field')
+
+    // Cleanup
+    await store.delete('mock-refresh-provider')
+    registryModule.unregisterOAuthAdapter('mock-refresh-provider')
+
+    pass('Pre-listModels single-flight refresh with real createCredentialStore (no deadlock)')
+  }
+
+  // Test A2: Invalidate-before-emit order on loginOAuthProvider and logoutOAuthProvider
+  {
+    const registryModule = await import('./registry.ts')
+    const order = []
+    configureOAuthHost(dataRoot, {
+      sendEvent: (payload) => {
+        if (payload?.type === 'oauth_providers_changed') {
+          order.push('emit')
+        }
+      },
+      credentialStore: store
+    })
+
+    // Re-register OAuth adapters to pick up new sendEvent config
+    ensureBuiltinOAuthAdaptersRegistered()
+
+    const mockOrderAdapter = {
+      id: 'mock-order-provider',
+      displayName: 'Mock Order Provider',
+      authKinds: ['pkce'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'v1',
+      async login(ctx) {},
+      logout() {}
+    }
+    registryModule.registerOAuthAdapter(mockOrderAdapter)
+
+    // Test login
+    try {
+      // Set invalidator
+      setOAuthRuntimeInvalidator(() => order.push('invalidate'))
+      await loginOAuthProvider('mock-order-provider', {})
+      assert(order.length === 2, `login order should be 2 items, got ${order.length}`)
+      assert(order[0] === 'invalidate', `login first item should be 'invalidate', got ${order[0]}`)
+      assert(order[1] === 'emit', `login second item should be 'emit', got ${order[1]}`)
+    } finally {
+      setOAuthRuntimeInvalidator(undefined)
+      registryModule.unregisterOAuthAdapter('mock-order-provider')
+    }
+
+    // Test logout
+    order.length = 0
+    try {
+      // Set invalidator again for logout test
+      setOAuthRuntimeInvalidator(() => order.push('invalidate'))
+      await logoutOAuthProvider('mock-order-provider')
+      assert(order.length === 2, `logout order should be 2 items, got ${order.length}`)
+      assert(order[0] === 'invalidate', `logout first item should be 'invalidate', got ${order[0]}`)
+      assert(order[1] === 'emit', `logout second item should be 'emit', got ${order[1]}`)
+    } finally {
+      setOAuthRuntimeInvalidator(undefined)
+      registryModule.unregisterOAuthAdapter('mock-order-provider')
+    }
+
+    pass('Invalidate-before-emit order on loginOAuthProvider and logoutOAuthProvider')
+  }
+
+  // Test A3: github-copilot OAuth bypasses MODEL_CATALOG_RETIRED in real ModelRuntime
+  {
+    const modelAuthPath = join(__dirname, '../modelAuth.ts')
+    const modelAuthMod = await import(modelAuthPath)
+
+    // Import required functions
+    const { setModelAuthDataRoot, getCredentialStore: getModelAuthCredentialStore, invalidateModelAuthRuntime, listRunnableChatOptions, buildModelAuthStatus } = modelAuthMod
+
+    // Initialize modelAuth module
+    if (typeof modelAuthMod.initModelAuth === 'function') {
+      await modelAuthMod.initModelAuth()
+    }
+
+    // Set data root
+    const { setSettingsDataRoot } = await import('../../settings/store.ts')
+    setSettingsDataRoot(dataRoot)
+    setModelAuthDataRoot(dataRoot)
+    const runtimeStore = getModelAuthCredentialStore(dataRoot)
+    configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: runtimeStore })
+    ensureBuiltinOAuthAdaptersRegistered()
+    await runtimeStore.modify('github-copilot', async () => ({
+      type: 'oauth',
+      access: 'tid=test;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com',
+      refresh: 'ghu_test',
+      expires: Date.now() + 3600_000,
+      extra: { proxyEp: 'https://api.individual.githubcopilot.com' },
+    }))
+
+    // Stub fetch to reject immediately
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () => {
+      throw new Error('Simulated network failure')
+    }
+
+    try {
+      // Force refresh
+      invalidateModelAuthRuntime()
+      const opts = await listRunnableChatOptions()
+      const status = await buildModelAuthStatus()
+
+      // Check expected models
+      for (const modelId of ['gpt-5.2', 'claude-opus-4.6', 'gpt-4o', 'claude-sonnet-4.6']) {
+        assert(
+          opts.some((opt) => opt.providerId === 'github-copilot' && opt.modelId === modelId),
+          `opts should include github-copilot::${modelId}`,
+        )
+      }
+      assert(!('github-copilot' in status.modelCatalogRetired), 'github-copilot should not be in modelCatalogRetired')
+
+      pass('github-copilot OAuth bypasses MODEL_CATALOG_RETIRED in real ModelRuntime')
+    } finally {
+      // Restore fetch
+      globalThis.fetch = originalFetch
+      await runtimeStore.delete('github-copilot')
+      invalidateModelAuthRuntime()
+      configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+    }
+  }
 
   // Step 10: Dispose and close server
   disposeOAuthHost()

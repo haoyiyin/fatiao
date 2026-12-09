@@ -7,6 +7,7 @@ import {
   tryModelAuthDataRoot,
   currentModelSelections,
   endpointProviderInfo,
+  isActiveOAuthRuntimeProvider,
   type ProviderAuthRow,
   type ModelRow,
   type ModelAuthStatus,
@@ -263,15 +264,23 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
         ...(callerKeep ? [callerKeep] : []),
       ]
       if (providerId) {
-        models = filterRetiredModelRows(
-          runtime.getModels(providerId).map((m) => withMeta(providerId, m)),
-          keep,
-        )
+        if (isActiveOAuthRuntimeProvider(runtime, providerId)) {
+          models = runtime.getModels(providerId).map((m) => withMeta(providerId, m))
+        } else {
+          models = filterRetiredModelRows(
+            runtime.getModels(providerId).map((m) => withMeta(providerId, m)),
+            keep,
+          )
+        }
       } else {
-        models = filterRetiredModelRows(
-          runtime.getAvailableSnapshot().map((m) => withMeta(m.provider, m)),
-          keep,
-        )
+        const rawRows = runtime.getAvailableSnapshot().map((m) => withMeta(m.provider, m))
+        const keepWithOAuth: ModelSelection[] = [
+          ...keep,
+          ...rawRows
+            .filter((r) => isActiveOAuthRuntimeProvider(runtime, r.providerId))
+            .map((r) => ({ providerId: r.providerId, modelId: r.id })),
+        ]
+        models = filterRetiredModelRows(rawRows, keepWithOAuth)
         // Fresh install: no renderer lastChatModel and no session override yet,
         // so the composer falls back to the FIRST option. A pack may declare one
         // preferred model (capabilities.defaultModel) — hoist it so the picker

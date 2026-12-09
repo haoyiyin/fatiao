@@ -17,6 +17,7 @@ import {
   setOAuthQuotaPolling,
   getOAuthDataRoot,
   getOAuthCredentialStore,
+  notifyOAuthProvidersChanged,
 } from './index'
 import { invalidateModelAuthRuntime } from '../modelAuth'
 import { createAuthInteraction } from '../modelAuthInteraction'
@@ -120,7 +121,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
           openExternal: openOnce,
         }
 
-        await loginOAuthProvider(providerId, loginCtx)
+        await loginOAuthProvider(providerId, loginCtx, { beforeNotify: invalidateModelAuthRuntime })
 
         if (loginControllers.get(providerId) === abortController) {
           loginControllers.delete(providerId)
@@ -164,7 +165,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
       const { providerId } = parsed.data
 
-      await logoutOAuthProvider(providerId)
+      await logoutOAuthProvider(providerId, { beforeNotify: invalidateModelAuthRuntime })
       invalidateModelAuthRuntime()
       return success({ providerId })
     } catch (err) {
@@ -200,6 +201,8 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       const { providerId, force } = parsed.data
 
       await refreshOAuthQuota({ providerId, force })
+      invalidateModelAuthRuntime()
+      notifyOAuthProvidersChanged()
       const quotas = getOAuthQuotas()
       return success({ quotas })
     } catch (err) {

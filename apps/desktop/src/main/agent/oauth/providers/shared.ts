@@ -1,3 +1,27 @@
+export const OAUTH_LIST_MODELS_TIMEOUT_MS = 8_000;
+
+export async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  parentSignal?: AbortSignal,
+  timeoutMs = OAUTH_LIST_MODELS_TIMEOUT_MS,
+): Promise<Response> {
+  const ctrl = new AbortController();
+  if (parentSignal?.aborted) {
+    ctrl.abort();
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  }
+  const onAbort = () => ctrl.abort();
+  parentSignal?.addEventListener('abort', onAbort, { once: true });
+  const timeoutId = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timeoutId);
+    parentSignal?.removeEventListener('abort', onAbort);
+  }
+}
+
 export function sanitizeOAuthError(message: string): string {
     const sensitivePatterns = [
         /"access_token":"[^"]*"/gi,

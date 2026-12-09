@@ -1,7 +1,7 @@
 import { OAuthCredentialExpiredError } from '../types.js'
 import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, OAuthAdapterContext, QuotaSnapshot, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
-import { sanitizeOAuthError } from './shared.js'
+import { sanitizeOAuthError, fetchWithTimeout } from './shared.js'
 
 const DEFAULT_ORIGIN = 'https://portal.nousresearch.com';
 const CLIENT_ID = 'hermes-cli';
@@ -131,11 +131,11 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
             try {
                 await cs.modify('nous-portal', async (state: any) => {
                     if (!state?.refresh) throw new OAuthCredentialExpiredError('No refresh token available');
-                    const res = await fetch(`${portalOrigin}/api/oauth/token`, {
+                    const res = await fetchWithTimeout(`${portalOrigin}/api/oauth/token`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
                         body: JSON.stringify({ client_id: CLIENT_ID, grant_type: 'refresh_token', refresh_token: state.refresh }),
-                    });
+                    }, ctx.signal);
                     if (res.status === 400) {
                         const text = await res.text().catch(() => '');
                         let err: any;
@@ -189,12 +189,15 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
             const base = cred.extra?.inferenceBaseUrl ?? 'https://inference-api.nousresearch.com/v1';
             const narrowed = typeof base === 'string' && base ? base.replace(/\/+$/, '') : 'https://inference-api.nousresearch.com/v1';
             try {
-                const res = await fetch(`${narrowed}/models`, {
-                    headers: { Authorization: `Bearer ${cred.access}` },
-                });
+                const res = await fetchWithTimeout(`${narrowed}/models`, { headers: { Authorization: `Bearer ${cred.access}` } }, ctx.signal);
                 if (!res.ok) throw new Error(`Model list failed: ${res.status}`);
                 const data = await res.json();
-                if (Array.isArray(data?.data)) return data.data.map((m: any) => ({ id: m.id, name: m.name || m.id, api: 'openai-completions', contextWindow: m.context_window || 131072, maxTokens: m.max_tokens || 8192 })) as OAuthModelDef[];
+                if (Array.isArray(data?.data)) {
+                  const mapped = data.data
+                    .filter((m: any) => typeof m?.id === 'string' && m.id.trim().length > 0)
+                    .map((m: any) => ({ id: m.id, name: m.name || m.id, api: 'openai-completions', contextWindow: m.context_window || 131072, maxTokens: m.max_tokens || 8192 })) as OAuthModelDef[];
+                  if (mapped.length > 0) return mapped;
+                }
                 return [{ id: 'Hermes-3-Llama-3.1-70B', name: 'Hermes 3 Llama 3.1 70B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }, { id: 'Hermes-3-Llama-3.1-405B', name: 'Hermes 3 Llama 3.1 405B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }] as OAuthModelDef[];
             } catch {
                 return [{ id: 'Hermes-3-Llama-3.1-70B', name: 'Hermes 3 Llama 3.1 70B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }, { id: 'Hermes-3-Llama-3.1-405B', name: 'Hermes 3 Llama 3.1 405B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }] as OAuthModelDef[];

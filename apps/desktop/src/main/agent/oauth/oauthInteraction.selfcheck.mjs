@@ -507,6 +507,87 @@ export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrl
     fail();
   }
 
+  // Test 15: black-box runtime invalidation race test (NO undefined configureOAuthHost / getCredentialStore / modelAuthMod.setOAuthRuntimeInvalidator!)
+  {
+    const t15Root = mkdtempSync(join(tmpdir(), 'fatiao-oauth-t15-'))
+    const indexMod = await import('./index.ts')
+    const ipcMod = await import('./ipc.ts')
+    const registryMod = await import('./registry.ts')
+    const modelAuthMod = await import(join(__dirname, '../modelAuth.ts'))
+    try {
+      const { setSettingsDataRoot } = await import('../../settings/store.ts')
+
+      modelAuthMod.setModelAuthDataRoot(t15Root)
+      setSettingsDataRoot(t15Root)
+      const t15Store = modelAuthMod.getCredentialStore(t15Root)
+
+      const mockAdapter = {
+        id: 'test-invalidate-order',
+        displayName: 'Test Invalidate Order',
+        authKinds: ['pkce'],
+        quotaSupport: 'active',
+        defaultApi: 'v1',
+        async login(ctx) {},
+        logout() {},
+        async refreshQuota(ctx) { return { status: 'ok', windows: [] } }
+      }
+      registryMod.registerOAuthAdapter(mockAdapter)
+
+      let emitted = false
+      let rtPromiseDuringEmit = null
+      indexMod.configureOAuthHost(t15Root, {
+        sendEvent: (payload) => {
+          if (payload?.type === 'oauth_providers_changed') {
+            emitted = true
+            // Synchronous call during event delivery: if invalidateModelAuthRuntime()
+            // ran BEFORE emit, this creates a NEW runtime; if after, it returns the stale cached one!
+            rtPromiseDuringEmit = modelAuthMod.getModelAuthRuntime()
+          }
+        },
+        credentialStore: t15Store,
+      })
+      await indexMod.initOAuthHost()
+      ipcMod.registerOAuthIpc(() => mockWin)
+
+      async function assertInvalidatedBeforeEmit(label, invoke) {
+        modelAuthMod.invalidateModelAuthRuntime()
+        const rtBefore = await modelAuthMod.getModelAuthRuntime()
+        emitted = false
+        rtPromiseDuringEmit = null
+        const res = await invoke()
+        assert(res.ok === true, `${label} should succeed`)
+        assert(emitted === true, `${label} should emit oauth_providers_changed`)
+        assert(rtPromiseDuringEmit !== null, `${label} should capture runtime lookup during emit`)
+        const rtDuring = await rtPromiseDuringEmit
+        assert(rtDuring !== rtBefore, `${label} must invalidate cached ModelRuntime BEFORE emitting oauth_providers_changed`)
+      }
+
+      // Test modelAuth:oauthLogin
+      await assertInvalidatedBeforeEmit(
+        'modelAuth:oauthLogin',
+        () => globalThis.__oauthTestIpcMap.get('modelAuth:oauthLogin')(null, { providerId: 'test-invalidate-order' })
+      )
+
+      // Test modelAuth:oauthRefreshQuota
+      await assertInvalidatedBeforeEmit(
+        'modelAuth:oauthRefreshQuota',
+        () => globalThis.__oauthTestIpcMap.get('modelAuth:oauthRefreshQuota')(null, { providerId: undefined, force: false })
+      )
+
+      // Test modelAuth:oauthLogout
+      await assertInvalidatedBeforeEmit(
+        'modelAuth:oauthLogout',
+        () => globalThis.__oauthTestIpcMap.get('modelAuth:oauthLogout')(null, { providerId: 'test-invalidate-order' })
+      )
+
+      pass()
+    } finally {
+      registryMod.unregisterOAuthAdapter('test-invalidate-order')
+      modelAuthMod.invalidateModelAuthRuntime()
+      rmSync(t15Root, { recursive: true, force: true })
+    }
+  }
+
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(0);
 

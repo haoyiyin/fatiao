@@ -140,10 +140,12 @@ check('4 negative control — reverted label expression is rejected', () => {
 // `createSharedLoader` is the real module-level coalescer; the test drives it with a
 // controllable fetch, so "event lands while a fetch is running" is deterministic.
 let shared = null
+let formatProviderModelLabel = null
 let sharedErr = null
 try {
   const mod = await import(pathToFileURL(join(here, 'useChatModelOptions.ts')).href)
   shared = mod.createSharedLoader
+  formatProviderModelLabel = mod.formatProviderModelLabel
 } catch (e) {
   sharedErr = e
 }
@@ -247,10 +249,43 @@ await (async () => {
 // ── 6. the event path and the exposed reload must actually FORCE ──
 check('6 mutation events + reload() force the load', () => {
   need()
-  assert.match(src, /t === 'custom_models_changed' \|\| t === 'login_done'\) void load\(true\)/,
+  assert.match(src, /t === 'custom_models_changed' \|\| t === 'login_done' \|\| t === 'oauth_providers_changed'\) void load\(true\)/,
     'the model-auth event handler must call load(true) — load() would coalesce onto the stale fetch')
   assert.match(src, /const reload = useCallback\(\(\) => load\(true\), \[load\]\)/,
     'reload() is an explicit refresh: it must force too')
+})
+
+// ── 7. formatProviderModelLabel is imported and used correctly ───────────────
+check('7 formatProviderModelLabel is imported and used', () => {
+  need()
+  assert.ok(typeof formatProviderModelLabel === 'function', 'formatProviderModelLabel must be a function')
+
+  // Test the helper logic with real function
+  const providerNames = new Map([
+    ['chatgpt-api', 'ChatGPT'],
+    ['claude-oauth', 'Claude'],
+    ['kimi-oauth', 'Kimi'],
+    ['nous-portal', 'Nous'],
+    ['grok-oauth', 'Grok'],
+    ['github-copilot', 'GitHub Copilot'],
+    ['blank-provider', ''],
+    ['whitespace-provider', '   '],
+  ])
+
+  assert.equal(formatProviderModelLabel('chatgpt-api', 'gpt-5.4', 'GPT-5.4', providerNames), 'ChatGPT / GPT-5.4')
+  assert.equal(formatProviderModelLabel('kimi-oauth', 'k2.5', 'Kimi k2.5', providerNames), 'Kimi / Kimi k2.5')
+  assert.equal(formatProviderModelLabel('github-copilot', 'gpt-5.2', 'GPT-5.2', providerNames), 'GitHub Copilot / GPT-5.2')
+  assert.equal(formatProviderModelLabel('unknown-provider', 'gpt-5.2', 'GPT-5.2', providerNames), 'unknown-provider / GPT-5.2')
+  assert.equal(formatProviderModelLabel('blank-provider', 'gpt-5.2', 'GPT-5.2', providerNames), 'blank-provider / GPT-5.2')
+  assert.equal(formatProviderModelLabel('whitespace-provider', 'gpt-5.2', 'GPT-5.2', providerNames), 'whitespace-provider / GPT-5.2')
+  assert.equal(formatProviderModelLabel('chatgpt-api', 'gpt-5.4', undefined, providerNames), 'ChatGPT / gpt-5.4')
+})
+
+// ── 8. negative control: mutation breaks the call site ──────────────────────
+check('8 mutation breaks the call site', () => {
+  const mutated = src.replace(/formatProviderModelLabel\(m\.providerId, m\.id, m\.name, providerNames\)/, '${m.providerId} / ${m.name ?? m.id}')
+  assert.notEqual(mutated, src, 'mutation must change the source')
+  assert.doesNotMatch(mutated, /formatProviderModelLabel\(m\.providerId, m\.id, m\.name, providerNames\)/, 'mutated source must not contain the original call')
 })
 
 console.log(`\n${pass} passed, ${fail} failed`)
