@@ -62,6 +62,54 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
   const dataRoot = opts.dataRoot
   const credentialStore = opts.credentialStore
 
+  /**
+   * Per-provider single-flight refresh map. Two concurrent requests whose token
+   * is expiring must share ONE refresh call; without this the second request
+   * could refresh again with an already-rotated refresh token.
+   *
+   * CRITICAL: never wrap `adapter.refresh()` in `credentialStore.modify(...)` —
+   * the store's modify is a non-reentrant per-provider promise chain and every
+   * adapter persists through `modify()` itself, so wrapping deadlocks.
+   */
+  const refreshInFlight = new Map<string, Promise<OAuthStoredCredential | undefined>>()
+
+  function singleFlightRefresh(
+    providerId: string,
+    run: () => Promise<OAuthStoredCredential | undefined>,
+  ): Promise<OAuthStoredCredential | undefined> {
+    const existing = refreshInFlight.get(providerId)
+    if (existing) return existing
+    const p = Promise.resolve()
+      .then(run)
+      .finally(() => {
+        refreshInFlight.delete(providerId)
+      })
+    refreshInFlight.set(providerId, p)
+    return p
+  }
+
+  /**
+   * Persist a refreshed credential when the adapter did not already do so.
+   * Runs AFTER `adapter.refresh()` has returned, so it never nests inside the
+   * adapter's own `modify()` (that would deadlock the per-provider chain).
+   */
+  async function persistRefreshed(
+    providerId: string,
+    fromAccess: string,
+    refreshed: OAuthStoredCredential,
+  ): Promise<void> {
+    try {
+      await credentialStore.modify(providerId, async (cur: Credential | undefined) => {
+        if (!cur || cur.type !== 'oauth') return cur
+        const current = cur as unknown as OAuthStoredCredential
+        if (current.access !== fromAccess) return cur
+        return { ...current, ...refreshed, type: 'oauth' } as Credential
+      })
+    } catch {
+      // Persistence is best-effort; the in-memory refreshed credential is still usable.
+    }
+  }
+
   const server: Server = createServer(async (req, res) => {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -132,35 +180,73 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
       res.once('close', onClose)
       req.once('aborted', () => controller.abort())
 
-      async function getFreshCredential(): Promise<OAuthStoredCredential> {
-        return (await credentialStore.modify(providerId, async (cur: Credential | undefined): Promise<Credential | undefined> => {
-          if (!cur || cur.type !== 'oauth') return cur
-          const now = Date.now()
-          const needsRefresh =
-            activeAdapter.needsRefresh?.(cur, now) ?? (cur.expires ? cur.expires - now <= 60_000 : false)
-          if (!needsRefresh) return cur
-          if (!activeAdapter.refresh) return cur
-          try {
-            const refreshed = await activeAdapter.refresh({ dataRoot, signal: controller.signal }, cur)
-            return { ...cur, ...refreshed, type: 'oauth' } as Credential
-          } catch (err) {
-            throw err
-          }
-        })) as OAuthStoredCredential
+      function needsRefreshNow(cred: Credential): boolean {
+        const oauth = cred as unknown as OAuthStoredCredential
+        const now = Date.now()
+        const expires = 'expires' in cred && typeof cred.expires === 'number' ? cred.expires : undefined
+        return (
+          activeAdapter.needsRefresh?.(oauth, now) ??
+          (expires ? expires - now <= 60_000 : false)
+        )
       }
 
-      async function forceRefreshCredential(usedAccess: string): Promise<OAuthStoredCredential> {
-        return (await credentialStore.modify(providerId, async (cur: Credential | undefined): Promise<Credential | undefined> => {
-          if (!cur || cur.type !== 'oauth') return cur
-          if (cur.access !== usedAccess) return cur
-          if (!activeAdapter.refresh) return cur
-          try {
-            const refreshed = await activeAdapter.refresh({ dataRoot, signal: controller.signal }, cur)
-            return { ...cur, ...refreshed, type: 'oauth' } as Credential
-          } catch (err) {
-            throw err
-          }
-        })) as OAuthStoredCredential
+      /**
+       * Returns a usable credential, refreshing it first if it is close to
+       * expiry. Reads through `credentialStore.read()` (NOT `modify()`): the
+       * adapter's refresh persists on its own, and nesting refresh inside
+       * modify() would deadlock against that same per-provider chain.
+       *
+       * Returns undefined when no OAuth credential exists (caller → 401).
+       */
+      async function getFreshCredential(): Promise<OAuthStoredCredential | undefined> {
+        const cur = (await credentialStore.read(providerId)) as Credential | undefined
+        if (!cur || cur.type !== 'oauth') return undefined
+        const current = cur as unknown as OAuthStoredCredential
+        if (!needsRefreshNow(cur) || !activeAdapter.refresh) return current
+        return await singleFlightRefresh(providerId, async () => {
+          // Re-read inside the single-flight slot: another request may have
+          // refreshed already while we were queued.
+          const latest = (await credentialStore.read(providerId)) as Credential | undefined
+          if (!latest || latest.type !== 'oauth') return undefined
+          const latestOauth = latest as unknown as OAuthStoredCredential
+          if (!needsRefreshNow(latest) || !activeAdapter.refresh) return latestOauth
+          const refreshed = await activeAdapter.refresh(
+            { dataRoot, signal: controller.signal },
+            latestOauth,
+          )
+          const merged = { ...latestOauth, ...refreshed, type: 'oauth' } as OAuthStoredCredential
+          await persistRefreshed(providerId, latestOauth.access, merged)
+          return merged
+        })
+      }
+
+      /**
+       * Force a refresh after an upstream 401. Returns:
+       *  - the newer credential untouched when it already changed (`cur.access !== usedAccess`),
+       *  - undefined when the credential was deleted (logout) mid-flight,
+       *  - the refreshed credential otherwise.
+       * Never throws a TypeError for adapters without a refresh path.
+       */
+      async function forceRefreshCredential(usedAccess: string): Promise<OAuthStoredCredential | undefined> {
+        const cur = (await credentialStore.read(providerId)) as Credential | undefined
+        if (!cur || cur.type !== 'oauth') return undefined
+        const current = cur as unknown as OAuthStoredCredential
+        if (current.access !== usedAccess) return current
+        if (!activeAdapter.refresh) return current
+        return await singleFlightRefresh(providerId, async () => {
+          const latest = (await credentialStore.read(providerId)) as Credential | undefined
+          if (!latest || latest.type !== 'oauth') return undefined
+          const latestOauth = latest as unknown as OAuthStoredCredential
+          if (latestOauth.access !== usedAccess) return latestOauth
+          if (!activeAdapter.refresh) return latestOauth
+          const refreshed = await activeAdapter.refresh(
+            { dataRoot, signal: controller.signal },
+            latestOauth,
+          )
+          const merged = { ...latestOauth, ...refreshed, type: 'oauth' } as OAuthStoredCredential
+          await persistRefreshed(providerId, latestOauth.access, merged)
+          return merged
+        })
       }
 
       let body: Uint8Array = new Uint8Array(0)
@@ -205,31 +291,47 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
             dataRoot,
             signal: controller.signal,
             getCredential: () => Promise.resolve(activeCred),
-            forceRefresh: forceRefreshCredential,
+            forceRefresh: forceRefreshCredential as (token: string) => Promise<OAuthStoredCredential>,
             onResponse: async (res) => {
               if (opts.onPassiveQuota && adapter.onPassiveResponse) {
-                const snap = await adapter.onPassiveResponse({ dataRoot, signal: controller.signal }, res)
-                if (snap) opts.onPassiveQuota(snap)
+                try {
+                  const snap = await adapter.onPassiveResponse({ dataRoot, signal: controller.signal }, res)
+                  if (snap) opts.onPassiveQuota(snap)
+                } catch {
+                  // A passive quota parse failure must never turn an otherwise
+                  // good upstream response into a 502.
+                }
               }
             },
           },
           forwardReq,
         )
-        if (upstream.status === 401) {
+        // Adapters without a refresh path cannot get a new token, so retrying
+        // would just make a second identical upstream call with the same dead
+        // token — forward the upstream 401 as-is instead.
+        if (upstream.status === 401 && activeAdapter.refresh) {
           await upstream.body?.cancel().catch(() => {})
           try {
             const refreshedCred = await forceRefreshCredential(accessToken)
+            if (!refreshedCred || refreshedCred.type !== 'oauth') {
+              json(res, 401, { error: { message: 'E_OAUTH_SIGNED_OUT', type: 'invalid_request_error' } })
+              return
+            }
             accessToken = refreshedCred.access
             upstream = await adapter.forwardRequest(
               {
                 dataRoot,
                 signal: controller.signal,
                 getCredential: () => Promise.resolve(refreshedCred),
-                forceRefresh: forceRefreshCredential,
+                forceRefresh: forceRefreshCredential as (token: string) => Promise<OAuthStoredCredential>,
                 onResponse: async (res) => {
                   if (opts.onPassiveQuota && adapter.onPassiveResponse) {
-                    const snap = await adapter.onPassiveResponse({ dataRoot, signal: controller.signal }, res)
-                    if (snap) opts.onPassiveQuota(snap)
+                    try {
+                      const snap = await adapter.onPassiveResponse({ dataRoot, signal: controller.signal }, res)
+                      if (snap) opts.onPassiveQuota(snap)
+                    } catch {
+                      // See above: passive quota must not poison the response.
+                    }
                   }
                 },
               },

@@ -600,6 +600,49 @@ await test('grok selfcheck: listModels falls back on empty data, malformed data,
   }
 })
 
+
+// === onPassiveResponse: healthy 2xx must not clobber active quota ===
+await test('grok selfcheck: onPassiveResponse returns null on 2xx and a window on 429', async () => {
+  const adapter = createGrokOAuthAdapter({ apiBaseUrl: 'https://api.x.ai/v1' })
+  const ok = await adapter.onPassiveResponse({ dataRoot: '/tmp' }, new Response('{}', { status: 200 }))
+  assert.strictEqual(ok, null, '2xx passive response must be null')
+  const limited = await adapter.onPassiveResponse({ dataRoot: '/tmp' }, new Response('{}', { status: 429, headers: { 'retry-after': '30' } }))
+  assert.ok(limited && limited.windows.length === 1, '429 still produces a rate-limit window')
+})
+
+// === grokUsage rate-limit reset header lookup ===
+await test('grok selfcheck: parseGrok429Reset reads real ratelimit reset headers', async () => {
+  const { parseGrok429Reset } = await import('./grokUsage.ts')
+  const fromX = parseGrok429Reset({ 'x-ratelimit-reset': '1700000000' })
+  assert.strictEqual(fromX, new Date(1700000000 * 1000).toISOString(), 'x-ratelimit-reset parsed as epoch seconds')
+  const fromGeneric = parseGrok429Reset({ 'X-RateLimit-Reset-Requests': '1700000100' })
+  assert.strictEqual(fromGeneric, new Date(1700000100 * 1000).toISOString(), 'case-insensitive /ratelimit.*reset/ header parsed')
+  const fallback = parseGrok429Reset({}, 1_000_000)
+  assert.strictEqual(fallback, new Date(1_000_000 + 5 * 60_000).toISOString(), 'missing headers fall back to now+5m')
+})
+
+// === forwardRequest propagates ctx.signal ===
+await test('grok selfcheck: forwardRequest passes ctx.signal to upstream fetch', async () => {
+  const realFetch = globalThis.fetch
+  let capturedSignal
+  globalThis.fetch = async (_url, init) => {
+    capturedSignal = init?.signal
+    return new Response('{}', { status: 200 })
+  }
+  try {
+    const adapter = createGrokOAuthAdapter({ apiBaseUrl: 'https://api.x.ai/v1' })
+    const ctrl = new AbortController()
+    const cred = { type: 'oauth', access: 'tok', expires: Date.now() + 3600_000 }
+    await adapter.forwardRequest(
+      { dataRoot: '/tmp', signal: ctrl.signal, getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} },
+      { method: 'POST', path: '/v1/responses', search: '', headers: {}, body: new Uint8Array() },
+    )
+    assert.strictEqual(capturedSignal, ctrl.signal, 'ctx.signal must be forwarded to upstream fetch')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
 

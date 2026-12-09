@@ -84,8 +84,9 @@ for (let i = attachSrc.indexOf('{', stripStart); i < attachSrc.length; i++) {
 }
 const stripFn = attachSrc.slice(stripStart, stripEnd).replace('export ', '')
 // The suffix stripper reads a handful of module-level regex literals; carry them
-// over verbatim so the imported helper keeps its real behaviour.
-const stripConsts = [...attachSrc.matchAll(/^const [A-Z_]+_RE =\n?\s*\/.*?\/[a-z]*$/gm)].map((m) => m[0]).join('\n')
+// over verbatim so the imported helper keeps its real behaviour. Names include
+// digits (`A2A_HOST_NOTE_SUFFIX_RE`), so the character class must allow them.
+const stripConsts = [...attachSrc.matchAll(/^const [A-Z][A-Z0-9_]*_RE =\n?\s*\/.*?\/[a-z]*$/gm)].map((m) => m[0]).join('\n')
 const js = transformSync(`${helpers}\n${stripConsts}\n${stripFn}\n${fnSrc}\nmodule.exports = { mapAgentMessages }`, {
   loader: 'ts',
   format: 'cjs',

@@ -20,6 +20,11 @@ export type TurnProcessStep = TurnProcessStepThinking | TurnProcessStepTool
 /** One logical turn segment with multiple steps. */
 export interface TurnProcessGroup {
   key: string
+  /** #318 — stable identity for UI state across the trailing→attached handoff.
+   * `key` is built from the segment's CURRENT message ids, so it changes when the
+   * first assistant token lands; this one is derived from the turn identity of
+   * the segment's first row (or that row's id for legacy id-less rows). */
+  turnKey: string
   steps: TurnProcessStep[]
   stepCount: number
   failedCount: number
@@ -166,8 +171,14 @@ export function buildTurnProcessLayout(
     const finalHasContent = finalAssistant && typeof finalAssistant.content === 'string' && finalAssistant.content.trim().length > 0
     const postToolWaiting = isActive && !hasRunningTool && lastStepIsFinishedTool && !finalHasContent
 
+    const firstMsg = segment[0]
+    const turnKey =
+      firstMsg && firstMsg.turnId
+        ? `${firstMsg.runId ?? ''}:${firstMsg.turnId}`
+        : firstMsg?.id ?? segment.map((m) => m.id).join('|')
     const group: TurnProcessGroup = {
       key: segment.map((m) => m.id).join('|'),
+      turnKey,
       steps,
       stepCount,
       failedCount,
@@ -244,6 +255,9 @@ export function shouldShowPreFirstTokenPending(
 /** Format duration compactly: 1.2s / 450ms / 1m 12s. Clamps negative/NaN, rounds total seconds before split to prevent "1m 60s". */
 export function formatRailDuration(ms: number | undefined): string {
   if (ms == null || !Number.isFinite(ms)) return ''
+  // #318 — clock skew (a start timestamp captured on another monotonic base)
+  // renders "-1.2s" without this. 0 stays a clean "0ms".
+  ms = Math.max(0, ms)
   const totalSec = Math.round(ms / 1000)
   if (totalSec < 60) {
     const rounded = Math.round((ms / 1000) * 10) / 10

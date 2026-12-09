@@ -637,12 +637,14 @@ export default function AppShell(): JSX.Element {
                     aria-orientation="vertical"
                   />
                 )}
-                <OutputPanel
-                  expanded={isExpanded}
-                  onToggleExpand={handleToggleExpand}
-                  onCollapse={handleCollapseOutput}
-                  onEnsureOpen={handleShowOutput}
-                />
+                <Suspense fallback={null}>
+                  <OutputPanel
+                    expanded={isExpanded}
+                    onToggleExpand={handleToggleExpand}
+                    onCollapse={handleCollapseOutput}
+                    onEnsureOpen={handleShowOutput}
+                  />
+                </Suspense>
               </div>
             ) : null}
           </div>

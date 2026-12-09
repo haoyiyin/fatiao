@@ -245,6 +245,10 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     'FATIAO_IDLE_COMPACT_MS',
     'FATIAO_IDLE_COMPACT_THRESHOLD',
     'NODE_COMPILE_CACHE',
+    // Kill switch for the worker's V8 bytecode cache (agentWorker.ts). It must
+    // reach the worker, or FATIAO_DISABLE_COMPILE_CACHE=1 would silently keep
+    // the cache on in the DEFAULT (sandboxed) seat and only work in-process.
+    'FATIAO_DISABLE_COMPILE_CACHE',
   ]
   const env: NodeJS.ProcessEnv = {}
   for (const k of pass) {

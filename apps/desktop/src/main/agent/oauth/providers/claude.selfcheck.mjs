@@ -385,6 +385,61 @@ async function testCallbackServerEaddrinuse() {
   }
 }
 
+
+async function testDefaultExecCliWired() {
+  try {
+    const fs = await import('node:fs')
+    const src = fs.readFileSync(new URL('./claude.ts', import.meta.url), 'utf8')
+    assert.ok(/function defaultExecCli\(/.test(src), 'claude.ts must define a default execCli')
+    assert.ok(/execFile\(/.test(src), 'default execCli must use node:child_process execFile')
+    // No-arg adapter must not blow up; readQuota either reads the real CLI or degrades.
+    const adapter = createClaudeOAuthAdapter()
+    const snap = await adapter.readQuota?.({ dataRoot: '/tmp/fatiao-noop' }, { type: 'oauth', access: 't' })
+    assert.ok(snap && typeof snap.status === 'string', 'no-arg adapter readQuota returns a snapshot')
+    pass()
+  } catch (err) {
+    fail(`Default execCli wired: ${err.message}`)
+  }
+}
+
+async function testRefresh401Expired() {
+  try {
+    const { OAuthCredentialExpiredError } = await import('../types')
+    const localStore = { read: async () => ({ type: 'oauth', access: 'a', refresh: 'r', expires: Date.now() + 3600_000 }), modify: async (_id, fn) => fn(await localStore.read()), delete: async () => {} }
+    const fetchFn = async () => new Response('{"error":"invalid_grant"}', { status: 401 })
+    const adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: localStore })
+    let threw = null
+    try {
+      await adapter.refresh({ dataRoot: '/tmp' }, { type: 'oauth', access: 'a', refresh: 'r' })
+    } catch (err) {
+      threw = err
+    }
+    assert.ok(threw instanceof OAuthCredentialExpiredError, 'HTTP 401 refresh must throw OAuthCredentialExpiredError')
+    pass()
+  } catch (err) {
+    fail(`Refresh 401 classification: ${err.message}`)
+  }
+}
+
+async function testForwardRequestSignal() {
+  try {
+    let capturedSignal
+    const fetchFn = async (_url, init) => { capturedSignal = init?.signal; return new Response('{}', { status: 200 }) }
+    const localStore = { read: async () => ({ type: 'oauth', access: 'a' }), modify: async (_id, fn) => fn(await localStore.read()), delete: async () => {} }
+    const adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: localStore })
+    const ctrl = new AbortController()
+    const cred = { type: 'oauth', access: 'a' }
+    await adapter.forwardRequest(
+      { dataRoot: '/tmp', signal: ctrl.signal, getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} },
+      { method: 'POST', path: '/v1/messages', search: '', headers: {}, body: new Uint8Array() },
+    )
+    assert.strictEqual(capturedSignal, ctrl.signal, 'ctx.signal must reach upstream fetch')
+    pass()
+  } catch (err) {
+    fail(`Forward signal: ${err.message}`)
+  }
+}
+
 try {
   await testParseRateLimitHeadersAllKinds()
   await testParseRateLimitHeadersNoFiveHourGuard()
@@ -399,6 +454,9 @@ try {
   await testLoopbackRedirectWithCodeAndState()
   await testClaudeLoginPersistenceStatus()
   await testCallbackServerEaddrinuse()
+  await testDefaultExecCliWired()
+  await testRefresh401Expired()
+  await testForwardRequestSignal()
   console.log(`${passCount} passed, ${failCount} failed`)
   process.exit(failCount > 0 ? 1 : 0)
 } catch (err) {

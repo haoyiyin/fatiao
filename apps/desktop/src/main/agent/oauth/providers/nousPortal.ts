@@ -71,7 +71,10 @@ async function pollForToken(portalOrigin: string, deviceCode: string, nowMs: num
 function abortAwareSleep(signal: AbortSignal | undefined, ms: number): Promise<void> {
     if (!signal) return new Promise(r => setTimeout(r, ms));
     return new Promise((resolve, reject) => {
-        const timeout = setTimeout(resolve, ms);
+        const timeout = setTimeout(() => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
         const onAbort = () => { clearTimeout(timeout); reject(new Error('Aborted')) };
         signal.addEventListener('abort', onAbort, { once: true });
     });
@@ -136,11 +139,11 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
                         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
                         body: JSON.stringify({ client_id: CLIENT_ID, grant_type: 'refresh_token', refresh_token: state.refresh }),
                     }, ctx.signal);
-                    if (res.status === 400) {
+                    if (res.status === 400 || res.status === 401) {
                         const text = await res.text().catch(() => '');
                         let err: any;
                         try { err = JSON.parse(text); } catch { err = { error: text }; }
-                        if (err.error === 'invalid_grant' || err.error === 'invalid_token' || err.error === 'refresh_token_reused') {
+                        if (res.status === 401 || err.error === 'invalid_grant' || err.error === 'invalid_token' || err.error === 'refresh_token_reused') {
                             throw new OAuthCredentialExpiredError(sanitizeOAuthError(`${res.status}: ${JSON.stringify(err)}`));
                         }
                         throw new Error(sanitizeOAuthError(`${res.status}: ${JSON.stringify(err)}`));
@@ -248,7 +251,8 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
                 method: req.method,
                 headers: { ...filteredHeaders, Authorization: `Bearer ${cred.access}` },
                 body: bodyBytes,
-                redirect: 'error'
+                redirect: 'error',
+                signal: ctx.signal,
             });
             await ctx.onResponse(res);
             return res;

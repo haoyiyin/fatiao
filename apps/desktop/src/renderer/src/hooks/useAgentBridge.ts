@@ -41,15 +41,42 @@ import {
   type TraceCategory,
   type SessionPermissionMode,
 } from '../types/session'
+/** #318 — a coalesced delta must carry EVERY seq it swallowed, not only the
+ * last one. `applyAssistantDelta` advances a CONTIGUOUS watermark
+ * (`deltaBase`), so a merged event that reports only `deltaSeq: 3` leaves
+ * `deltaBase` at 0 (seqs 1/2 were never marked) and a later reattach/rehydrate
+ * replays 1..3 into text that is already on screen. The span list is the only
+ * place the merged seqs survive; it is consumed (and dropped) by the stream
+ * applier, never dispatched or persisted. */
+export type CoalescedDeltaEvent = AgentEvent & { deltaSeqSpans?: number[] }
+
 /** Coalesce back-to-back live assistant_text deltas within the same animation frame. */
 export function coalesceAssistantDelta(prev: AgentEvent | undefined, next: AgentEvent): AgentEvent {
   if (!prev) return next
-  return {
+  const prevSpans =
+    (prev as CoalescedDeltaEvent).deltaSeqSpans ??
+    (typeof prev.deltaSeq === 'number' ? [prev.deltaSeq] : [])
+  const nextSpans = typeof next.deltaSeq === 'number' ? [next.deltaSeq] : []
+  const spans = Array.from(new Set([...prevSpans, ...nextSpans]))
+  const merged: CoalescedDeltaEvent = {
     ...prev,
     ...next,
     text: (prev.text ?? '') + (next.text ?? ''),
     ts: next.ts ?? prev.ts,
   }
+  if (spans.length > 0) merged.deltaSeqSpans = spans
+  return merged
+}
+
+/** Mark every seq a coalesced delta carried, in arrival order, so the persisted
+ * contiguous watermark reaches the merged event's latest seq. The plain event
+ * path (no spans) keeps its single-seq behavior. */
+function markDeltaSpans(entry: StreamEntry, seq: number | undefined, spans: number[] | undefined): void {
+  if (spans && spans.length > 0) {
+    for (const s of spans) markDelta(entry, s)
+    return
+  }
+  if (seq != null) markDelta(entry, seq)
 }
 
 /** Snapshot of a session's todo list. */
@@ -797,6 +824,7 @@ function applyAssistantDelta(
   const key = streamKeyFor(event)
   const nowTs = event.ts || Date.now()
   const seq = event.deltaSeq
+  const spans = (event as CoalescedDeltaEvent).deltaSeqSpans
   const current = streamMsg.get(key)
   // #196 — this delta restarts the producer's counter (post-tool sub-stream): close
   // the finished row with its captured text/thinking (never fabricate — the same
@@ -846,7 +874,7 @@ function applyAssistantDelta(
       runId: event.runId,
       ...(seq != null ? { deltaSeqs: new Set<number>([seq]) } : {}),
     }
-    if (seq != null) markDelta(entry, seq)
+    markDeltaSpans(entry, seq, spans)
     streamMsg.set(key, entry)
     finalizedSet(streamMsg, key, messageId)
     const newMsg: Message = {
@@ -875,6 +903,12 @@ function applyAssistantDelta(
   // Exact path: advance the contiguous watermark on the new entry and persist it
   // (deltaSeq = contiguous base), never the raw seq. Repeated chunks stay intact.
   const entry: StreamEntry = { ...prev, [kind === 'thinking' ? 'thinking' : 'text']: next }
+  // #318 — a coalesced event carries every swallowed seq; mark them all so the
+  // contiguous watermark advances. The plain single-seq line stays as the
+  // fallback (and keeps the published source shape).
+  if (spans && spans.length > 0) {
+    for (const s of spans) markDelta(entry, s)
+  }
   if (seq != null) markDelta(entry, seq)
   streamMsg.set(key, entry)
   finalizedSet(streamMsg, key, entry.messageId)
@@ -2006,6 +2040,12 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         if (rafId === null && timerId === null) {
           if (typeof requestAnimationFrame === 'function') {
             rafId = requestAnimationFrame(flushPendingDeltas)
+            // #318 — Chromium stops firing rAF entirely while the window is
+            // occluded/minimized. A background run then queued deltas forever
+            // (nothing painted, nothing flushed) and the map grew unbounded.
+            // The timer is a backup ONLY: it is cleared by the same flush (and
+            // by unmount cleanup) so a visible window never double-applies.
+            timerId = setTimeout(flushPendingDeltas, 50)
           } else {
             timerId = setTimeout(flushPendingDeltas, 16)
           }

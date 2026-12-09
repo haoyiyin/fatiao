@@ -135,7 +135,7 @@ export const QUIET_HOURS_PRESET = '22:00-08:00'
 
 const TIME_FIELD_STYLE: CSSProperties = {
   background: 'transparent',
-  border: '1px solid var(--ft-border, #d9d9d9)',
+  border: 'var(--ft-border)',
   borderRadius: 8,
   padding: '2px 6px',
   color: 'inherit',

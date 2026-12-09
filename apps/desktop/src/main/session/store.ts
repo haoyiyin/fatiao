@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from 'crypto'
 import { join, resolve, relative, isAbsolute, basename, sep } from 'path'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync, readdirSync, statSync, copyFileSync, unlinkSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync, readdirSync, statSync, copyFileSync, unlinkSync, lstatSync } from 'fs'
 import {
   dateStampLocal,
   sessionFolderName,
@@ -1550,6 +1550,14 @@ function projectPathKey(p: string): string {
 }
 
 /**
+ * Exported comparison key for project paths. Case-folded on win32 (a lowercased
+ * or slash-variant path is the SAME project there), trailing-slash-insensitive
+ * everywhere. Callers that gate on "is this project running" must use this,
+ * never `resolve(a) === resolve(b)`.
+ */
+export { projectPathKey }
+
+/**
  * Rename a project folder's final path component and update all bound sessions.
  *
  * Supports case-only rename on case-insensitive filesystems (macOS/Windows):
@@ -1604,6 +1612,20 @@ export function renameProject(projectPath: string, newName: string): { path: str
     if (existsSync(targetAbs)) {
       throw new Error(E_PROJECT_CONFLICT)
     }
+  } else if (existsSync(targetAbs)) {
+    // Case-only rename is only safe on a case-INSENSITIVE filesystem, where
+    // `targetAbs` is the same directory as `sourceAbs`. On a case-sensitive one
+    // (Linux) it is a DIFFERENT directory and the rename would silently replace
+    // it — refuse instead. Same dev+ino means the OS already folds case.
+    let sameDir = false
+    try {
+      const from = lstatSync(sourceAbs)
+      const to = lstatSync(targetAbs)
+      sameDir = from.dev === to.dev && from.ino === to.ino
+    } catch {
+      sameDir = false
+    }
+    if (!sameDir) throw new Error(E_PROJECT_CONFLICT)
   }
 
   // Validate bound sessions exist BEFORE any filesystem rename
@@ -1641,9 +1663,30 @@ export function renameProject(projectPath: string, newName: string): { path: str
     updated.push(it)
   }
 
-  saveIndex({ ...idx, items: updated })
+  saveIndexSafely()
 
   return { path: targetAbs, sessionIds }
+
+  /** Index write is the last fallible step: roll the directory rename back first. */
+  function saveIndexSafely(): void {
+    try {
+      saveIndex({ ...idx, items: updated })
+    } catch (err) {
+      try {
+        if (isCaseOnly) {
+          const backName = `${basename(sourceAbs)}.tmp.rollback.${process.pid}.${Date.now()}`
+          const backAbs = join(parentDir, backName)
+          renameSync(targetAbs, backAbs)
+          renameSync(backAbs, sourceAbs)
+        } else {
+          renameSync(targetAbs, sourceAbs)
+        }
+      } catch {
+        // best-effort: the original index error is the one worth reporting
+      }
+      throw err
+    }
+  }
 }
 
 /**

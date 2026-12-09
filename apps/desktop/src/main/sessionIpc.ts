@@ -2,7 +2,7 @@ import { loadPiSessionManager } from './agent/piSessionLoader'
 import { ipcMain, dialog, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { basename, join, resolve } from 'node:path'
-import { existsSync, statSync, copyFileSync, realpathSync } from 'node:fs'
+import { existsSync, statSync, copyFileSync, realpathSync, rmSync } from 'node:fs'
 import { computeSessionPrune } from '@fatiao/shared'
 import { isTrustedSender } from './ipcSender'
 import { deleteArtifact, deleteSessionAssets } from './artifact/store'
@@ -23,6 +23,7 @@ import {
   setSessionTitle,
   renameProject,
   removeProject,
+  projectPathKey,
 
 } from './session/store'
 import { resolveUploadsTarget } from './session/uploadTarget'
@@ -601,6 +602,8 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
   })
 
   ipcMain.handle('session:uploadFiles', async (_e, params: unknown): Promise<Result<UploadValue[]>> => {
+    // Assigned once the batch state exists; the outer catch needs it too.
+    let rollbackUploads: () => void = () => {}
     try {
       const parsed = UploadFilesSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -644,6 +647,24 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       let skipped = 0
       const sourceMap = uploadedSources.get(sessionId) ?? new Map<string, UploadValue>()
       uploadedSources.set(sessionId, sourceMap)
+      // Atomic batch (matches session/ingest.ts): a refusal on file N must not
+      // leave files 1..N-1 on disk or their chips resolvable. Record every copy
+      // and every sourceMap mutation we make so a rollback can undo exactly ours.
+      const copiedFiles: string[] = []
+      const sourceMapBefore = new Map<string, UploadValue | undefined>()
+      rollbackUploads = (): void => {
+        for (const file of copiedFiles) {
+          try {
+            rmSync(file, { force: true })
+          } catch {
+            // best-effort: the refusal is the error worth reporting
+          }
+        }
+        for (const [key, prev] of sourceMapBefore) {
+          if (prev === undefined) sourceMap.delete(key)
+          else sourceMap.set(key, prev)
+        }
+      }
       for (const p of r.filePaths) {
         let sourcePath: string
         try { sourcePath = realpathSync(p) } catch { sourcePath = p }
@@ -663,6 +684,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
           continue
         }
         if (verdict.kind === 'refuse') {
+          rollbackUploads()
           const env = verdict.envelope
           return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
         }
@@ -674,6 +696,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         const size = statSync(p).size
         if (size === 0) warnings.push(emptyFileWarning(name))
         if (size > MAX_UPLOAD_BYTES) {
+          rollbackUploads()
           const env = uploadFailure(UPLOAD_ERR_OVERSIZE, { name, limit: formatUploadLimit(MAX_UPLOAD_BYTES) })
           return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
         }
@@ -689,6 +712,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         try {
           copyFileSync(p, dest)
         } catch (err) {
+          rollbackUploads()
           // #161: never let a raw errno (with the absolute data-root path in it) reach
           // the user. A name/path problem is the name's fault → rename + retry.
           const nameProblem = isUploadPathError(err)
@@ -700,12 +724,14 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
           )
           return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
         }
+        copiedFiles.push(dest)
         // Selection phase: stage bytes ONLY, NO artifact import. Artifact import happens at send-time.
         const uploaded = {
           name: finalName,
           relPath: `uploads/${finalName}`,
           size,
         }
+        sourceMapBefore.set(sourceKey, sourceMap.get(sourceKey))
         sourceMap.set(sourceKey, uploaded)
         out.push(uploaded)
       }
@@ -714,6 +740,12 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
     } catch (err) {
       // #161: same rule as the per-file catch above — a path-shaped errno maps to the
       // name-unusable code, anything else keeps the generic code with a path-free reason.
+      // The batch is all-or-nothing: an unexpected throw rolls back this loop's copies.
+      try {
+        rollbackUploads()
+      } catch {
+        // rollbackUploads already swallows per-entry failures
+      }
       if (isUploadPathError(err)) {
         const env = uploadFailure(UPLOAD_ERR_NAME_UNUSABLE, { name: '', reason: UPLOAD_NAME_REASON_WRITE_FAILED })
         return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
@@ -962,7 +994,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID_PARAMS')
       const normalizedPath = resolve(parsed.data.projectPath)
       for (const entry of listIndexEntries()) {
-        if (entry.projectPath && resolve(entry.projectPath) === normalizedPath) {
+        if (entry.projectPath && projectPathKey(entry.projectPath) === projectPathKey(normalizedPath)) {
           if (runRegistry.isRunning(entry.sessionId) || runRegistry.queueLength(entry.sessionId) > 0) {
             return failure('项目操作失败', 'E_PROJECT_RUNNING')
           }
@@ -993,16 +1025,17 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID_PARAMS')
       const normalizedPath = resolve(parsed.data.projectPath)
       for (const entry of listIndexEntries()) {
-        if (entry.projectPath && resolve(entry.projectPath) === normalizedPath) {
+        if (entry.projectPath && projectPathKey(entry.projectPath) === projectPathKey(normalizedPath)) {
           if (runRegistry.isRunning(entry.sessionId) || runRegistry.queueLength(entry.sessionId) > 0) {
             return failure('项目操作失败', 'E_PROJECT_RUNNING')
           }
         }
       }
       const result = removeProject(parsed.data.projectPath)
-      // Broadcast project removal to all affected sessions
+      // Removing a project only UNBINDS its sessions — they stay in the list.
+      // Broadcasting `deleted=true` here made the renderer drop every one of them.
       for (const sid of result.sessionIds) {
-        broadcastSessionChanged(sid, true)
+        broadcastSessionChanged(sid)
       }
       return success(result)
     } catch (err) {

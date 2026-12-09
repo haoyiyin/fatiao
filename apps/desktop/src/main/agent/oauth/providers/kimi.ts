@@ -305,12 +305,12 @@ export function createKimiOAuthAdapter(opts?: {
 
         return mapped.length > 0 ? mapped : [
           { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', contextWindow: 256000 },
-          { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', contextWindow: 256000 },
+          { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', reasoning: true, contextWindow: 256000 },
         ]
       } catch {
         return [
           { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', contextWindow: 256000 },
-          { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', contextWindow: 256000 },
+          { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', reasoning: true, contextWindow: 256000 },
         ]
       }
     },
@@ -338,6 +338,7 @@ export function createKimiOAuthAdapter(opts?: {
         method: req.method,
         headers: { ...kimiCommonHeaders(ctx.dataRoot), ...headers },
         body: req.body && req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined,
+        signal: ctx.signal,
       })
 
       await ctx.onResponse(resp)
@@ -398,7 +399,10 @@ async function fetchJsonSafe(url: string, init: RequestInit): Promise<unknown> {
 
 function abortAwareSleep(signal: AbortSignal, ms: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(resolve, ms)
+    const timeout = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
     const onAbort = () => { clearTimeout(timeout); reject(new Error('Aborted')) }
     signal.addEventListener('abort', onAbort, { once: true })
   })

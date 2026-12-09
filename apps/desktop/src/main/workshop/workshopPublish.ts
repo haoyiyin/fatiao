@@ -216,23 +216,36 @@ export function stageWorkshopPackage(
     throw new WorkshopError('E_WORKSHOP_INVALID', `workshop source is a symlink: ${sourceDir}`)
   }
   const staging = mkdtempSync(join(tmpdir(), 'fatiao-workshop-'))
-  cpSync(sourceDir, join(staging, slug), { recursive: true, dereference: false })
-  if (kind === 'plugin') {
-    // config.json = user secrets, data/ = the pack's runtime store (memory
-    // entries, harness history, ...). Neither is package content: never upload them.
-    rmSync(join(staging, slug, 'config.json'), { force: true })
-    rmSync(join(staging, slug, 'data'), { recursive: true, force: true })
-  }
-  const packed = join(staging, slug)
-  const bytes = stagedContentBytes(packed)
-  if (bytes > WORKSHOP_MAX_CONTENT_BYTES) {
+  try {
+    cpSync(sourceDir, join(staging, slug), { recursive: true, dereference: false })
+    const packed = join(staging, slug)
+    // A registry symlink at any depth is either an escape or an aliased copy of
+    // user data; publishing it would upload whatever it points at.
+    assertNoSymlinks(packed)
+    // Secrets never ship: `.env`/`.env.*`/`*.pem`/`*.key` at ANY depth.
+    stripSensitiveFiles(packed)
+    if (kind === 'plugin') {
+      // config.json = user secrets, data/ = the pack's runtime store (memory
+      // entries, harness history, ...). Neither is package content: never upload
+      // them. Root only — nested `models/*/config.json` / `assets/data/` are
+      // legitimate package assets.
+      rmSync(join(packed, 'config.json'), { force: true })
+      rmSync(join(packed, 'data'), { recursive: true, force: true })
+    }
+    const bytes = stagedContentBytes(packed)
+    if (bytes > WORKSHOP_MAX_CONTENT_BYTES) {
+      throw new WorkshopError(
+        'E_WORKSHOP_INVALID',
+        '内容超过 1 GB，无法上传到创意工坊',
+      )
+    }
+    return staging
+  } catch (err) {
     rmSync(staging, { recursive: true, force: true })
-    throw new WorkshopError(
-      'E_WORKSHOP_INVALID',
-      '内容超过 1 GB，无法上传到创意工坊',
-    )
+    throw err instanceof WorkshopError
+      ? err
+      : new WorkshopError('E_WORKSHOP_INVALID', err instanceof Error ? err.message : String(err))
   }
-  return staging
 }
 
 // ── Bot package (#289) ──
@@ -251,24 +264,51 @@ export const BOT_PACKAGE_MARKER = 'bot.json'
 /** Schema version of `bot.json`. Bump only with a real migration. */
 export const BOT_PACKAGE_VERSION = 1
 
-/** Package-side junk that is never package content (user state / secrets). */
+/** Package-side junk that is never package content (user state). */
 const NEVER_SHIP_NAMES = new Set([
   'disabled.json',
   'uninstalled.json',
   'installed.json',
   '.factory.json',
-  'config.json',
-  'data',
   'pluginJobs.json',
 ])
+/**
+ * User state that is only package-side junk at a plugin's ROOT. A nested
+ * `config.json` or `data` directory (say under a models folder or assets) is a
+ * legitimate asset and must ship.
+ */
+const ROOT_ONLY_NEVER_SHIP_NAMES = new Set(['config.json', 'data'])
 const NEVER_SHIP_SUFFIXES = ['.pem', '.key']
 /** Anything named `.env` or `.env.*` is a dotenv file, whatever the extension. */
-function isNeverShip(rel: string): boolean {
+function isSecretFileName(name: string): boolean {
+  const lower = name.toLowerCase()
+  if (lower === '.env' || lower.startsWith('.env.')) return true
+  return NEVER_SHIP_SUFFIXES.some((s) => lower.endsWith(s))
+}
+function isNeverShip(rel: string, atRoot = false): boolean {
   const name = rel.split(/[/\\]/).pop() ?? rel
   const lower = name.toLowerCase()
   if (NEVER_SHIP_NAMES.has(lower)) return true
-  if (lower === '.env' || lower.startsWith('.env.')) return true
-  return NEVER_SHIP_SUFFIXES.some((s) => lower.endsWith(s))
+  if (atRoot && ROOT_ONLY_NEVER_SHIP_NAMES.has(lower)) return true
+  return isSecretFileName(lower)
+}
+
+/** Remove dotenv/private-key material anywhere below `root` (in place). */
+function stripSensitiveFiles(root: string): void {
+  const stack: string[] = ['']
+  while (stack.length > 0) {
+    const rel = stack.pop()!
+    const dir = rel ? join(root, rel) : root
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const entRel = rel ? join(rel, ent.name) : ent.name
+      const abs = join(root, entRel)
+      if (isSecretFileName(ent.name)) {
+        rmSync(abs, { recursive: true, force: true })
+        continue
+      }
+      if (ent.isDirectory()) stack.push(entRel)
+    }
+  }
 }
 
 /**
@@ -308,7 +348,7 @@ function copyFiltered(src: string, dest: string): void {
       if (lstatSync(abs).isSymbolicLink()) {
         throw new WorkshopError('E_WORKSHOP_INVALID', `bot package contains a symlink: ${entRel}`)
       }
-      if (isNeverShip(ent.name)) continue
+      if (isNeverShip(ent.name, rel === '')) continue
       if (ent.isDirectory()) walk(abs, join(to, ent.name), entRel)
       else if (ent.isFile()) copyFileSync(abs, join(to, ent.name))
     }
@@ -349,7 +389,12 @@ export function sanitizeBotDefaultModel(
   const modelId = rec.modelId.trim()
   if (providerId === '' || modelId === '' || modelId.length > 200) return null
   if (providerId.startsWith('custom_')) return null
-  if (/[:/\\]/.test(providerId) || /^sk-|^Bearer|^eyJ/.test(providerId)) return null
+  if (/[:/\\]/.test(providerId) || /^sk-|^Bearer|^eyJ/i.test(providerId)) return null
+  // A modelId is pasted from a provider config often enough that it must be
+  // treated as free text: secret-shaped values, or anything a redactor rewrites,
+  // are dropped instead of published.
+  if (/^sk-|^Bearer|^eyJ/i.test(modelId)) return null
+  if (redactBotText(modelId) !== modelId) return null
   return { providerId, modelId }
 }
 
@@ -677,14 +722,10 @@ export async function publishWorkshopItem(
     }
   }
 
-  if (isAgreementPending(dataRoot)) {
-    throw new WorkshopError(
-      WORKSHOP_NEEDS_AGREEMENT_CODE,
-      '请先在 Steam 接受工坊法律协议',
-      WORKSHOP_AGREEMENT_URL,
-    )
-  }
-
+  // NOTE: an agreement-pending marker never blocks a retry. It is a hint that a
+  // PREVIOUS attempt hit the gate, not a lock — the user may have accepted the
+  // Steam Workshop Legal Agreement since. The retry proceeds to create/update
+  // and the marker is only re-armed if Steam still reports the agreement.
   const staging = stageWorkshopPackage(kind, slug, contentPath)
   let created = false
   let needsAgree = false
@@ -750,6 +791,14 @@ export async function publishWorkshopItem(
       throw e
     }
     needsAgree = needsAgree || Boolean(updated.needsToAcceptAgreement)
+    if (updated.needsToAcceptAgreement === true) {
+      setAgreementPending(dataRoot)
+      throw new WorkshopError(
+        WORKSHOP_NEEDS_AGREEMENT_CODE,
+        '请先在 Steam 接受工坊法律协议',
+        WORKSHOP_AGREEMENT_URL,
+      )
+    }
     clearAgreementPending(dataRoot)
   } finally {
     rmSync(staging, { recursive: true, force: true })
@@ -820,13 +869,6 @@ async function publishBotWorkshopItem(
         throw new WorkshopError(WORKSHOP_NOT_OWNER_CODE, '只能更新自己发布的市场内容')
       }
     }
-    if (isAgreementPending(dataRoot)) {
-      throw new WorkshopError(
-        WORKSHOP_NEEDS_AGREEMENT_CODE,
-        '请先在 Steam 接受工坊法律协议',
-        WORKSHOP_AGREEMENT_URL,
-      )
-    }
     if (itemId === null) {
       const createdItem = await steam.workshop.createItem(STEAM_APP_ID)
       itemId = createdItem.itemId
@@ -857,6 +899,14 @@ async function publishBotWorkshopItem(
       STEAM_APP_ID,
     )
     needsAgree = needsAgree || Boolean(updated.needsToAcceptAgreement)
+    if (updated.needsToAcceptAgreement === true) {
+      setAgreementPending(dataRoot)
+      throw new WorkshopError(
+        WORKSHOP_NEEDS_AGREEMENT_CODE,
+        '请先在 Steam 接受工坊法律协议',
+        WORKSHOP_AGREEMENT_URL,
+      )
+    }
     clearAgreementPending(dataRoot)
   } catch (err) {
     if (isWorkshopAgreementError(err)) {

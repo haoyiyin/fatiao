@@ -54,10 +54,13 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           const { agentSandbox, sandboxAvailable: avail } = result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           const agentSandboxOn = typeof agentSandbox === 'boolean' ? agentSandbox : false
-          // Compute the next value outside the updater so the updater stays pure
-          // (saveSettings is a side effect and must not run inside setState).
-          setSettings((prev) => ({ ...prev, agentSandbox: agentSandboxOn }))
-          saveSettings({ ...settings, agentSandbox: agentSandboxOn })
+          // Use the functional updater so a concurrent locale/theme change made
+          // before hydration resolves is not overwritten by the stale mount closure.
+          setSettings((prev) => {
+            const next = { ...prev, agentSandbox: agentSandboxOn }
+            saveSettings(next)
+            return next
+          })
         }
       } catch (err) {
         console.warn('Failed to hydrate settings from main', err)

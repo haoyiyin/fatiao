@@ -382,6 +382,60 @@ async function testForwardRequestPathFix() {
   }
 }
 
+
+async function testRetryAfterGuardAndSeconds() {
+  try {
+    const { parseRetryAfterSeconds, createChatgptSiwcAdapter } = await import('./chatgptSiwc')
+    assert.equal(parseRetryAfterSeconds('not-a-date'), undefined, 'garbage Retry-After must not parse')
+    assert.equal(parseRetryAfterSeconds('-5'), undefined, 'negative Retry-After must not parse')
+    assert.equal(parseRetryAfterSeconds('NaN'), undefined, 'NaN Retry-After must not parse')
+    assert.equal(parseRetryAfterSeconds('120'), 120, 'delta-seconds are preserved')
+    const date = new Date(Date.now() + 60_000).toUTCString()
+    const fromDate = parseRetryAfterSeconds(date)
+    assert.ok(fromDate >= 55 && fromDate <= 61, `HTTP-date Retry-After parsed in seconds, got ${fromDate}`)
+    pass()
+
+    const adapter = createChatgptSiwcAdapter({ fetchFn: async () => new Response('{}'), callbackPort: 0 })
+    for (const header of ['not-a-date', '-1', 'NaN', '99999999999999999999999999']) {
+      const res = new Response('{}', { status: 429, headers: { 'Retry-After': header } })
+      const snap = await adapter.onPassiveResponse({ dataRoot: TEST_DATA_ROOT }, res)
+      assert.ok(snap, `must still produce a snapshot for ${header}`)
+      const win = snap.windows[0]
+      assert.ok(typeof win.resetsAt === 'string', 'resetsAt must be a string')
+      assert.ok(!Number.isNaN(Date.parse(win.resetsAt)), `resetsAt must be a valid ISO date, got ${win.resetsAt}`)
+      assert.ok(win.spanSeconds > 0 && win.spanSeconds <= 86_400, `spanSeconds must be seconds, got ${win.spanSeconds}`)
+    }
+    pass()
+  } catch (err) {
+    fail(`Retry-After guard: ${err.message}`)
+  }
+}
+
+async function testRefresh401Expired() {
+  try {
+    const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
+    const { OAuthCredentialExpiredError } = await import('../types')
+    const entries = new Map([['chatgpt-api', { type: 'oauth', access: 'a', refresh: 'r', clientId: 'c', expires: Date.now() + 3600_000 }]])
+    const store = {
+      read: async (k) => entries.get(k),
+      modify: async (k, fn) => { const v = await fn(entries.get(k)); entries.set(k, v); return v },
+      delete: async (k) => { entries.delete(k) },
+    }
+    const fetchFn = async () => new Response('{"error":"invalid_grant"}', { status: 401 })
+    const adapter = createChatgptSiwcAdapter({ fetchFn, authBaseUrl: 'https://auth.example', credentialStore: store })
+    let threw = null
+    try {
+      await adapter.refresh({ dataRoot: TEST_DATA_ROOT }, entries.get('chatgpt-api'))
+    } catch (err) {
+      threw = err
+    }
+    assert.ok(threw instanceof OAuthCredentialExpiredError, 'HTTP 401 refresh must throw OAuthCredentialExpiredError')
+    pass()
+  } catch (err) {
+    fail(`Refresh 401 classification: ${err.message}`)
+  }
+}
+
 async function runAllTests() {
   try {
     await testDynamicRegistrationAndPkce()
@@ -392,6 +446,8 @@ async function runAllTests() {
     await testChatgptLoginPersistenceStatus()
     await testReauthFlow()
     await testForwardRequestPathFix()
+    await testRetryAfterGuardAndSeconds()
+    await testRefresh401Expired()
     console.log(`${passCount} passed, ${failCount} failed`)
     process.exit(failCount > 0 ? 1 : 0)
   } catch (err) {

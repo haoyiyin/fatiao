@@ -11,6 +11,7 @@ import { OAuthCredentialExpiredError } from '../types'
 import type { Server } from 'node:http'
 import type { Credential } from '@earendil-works/pi-ai'
 import * as http from 'node:http'
+import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -36,7 +37,9 @@ export function createClaudeOAuthAdapter(opts?: {
 }): import('../types').OAuthSubscriptionAdapter {
   const fetchFn = opts?.fetchFn ?? globalThis.fetch
   const apiBaseUrl = opts?.apiBaseUrl ?? API_BASE_URL
-  const execCli = opts?.execCli
+  // Distinguish "no execCli option supplied" (→ real CLI bridge) from an
+  // explicit `execCli: undefined` (tests that exercise the degrade path).
+  const execCli = opts && 'execCli' in opts ? opts.execCli : defaultExecCli
   const callbackPort = opts?.callbackPort ?? CALLBACK_PORT
   const credentialStore = opts?.credentialStore
   const tokenUrl = opts?.tokenUrl ?? TOKEN_URL
@@ -232,8 +235,11 @@ export function createClaudeOAuthAdapter(opts?: {
       } else {
         const { verifier, challenge } = await generatePkce()
         const state = randomUUID()
-        const cbPromise = waitForCallback()
         const { server, boundPort } = await createCallbackServer(state, signal)
+        const cbPromise = waitForCallback()
+        // Swallow an abort rejection that never gets awaited (early error path).
+        cbPromise.catch(() => {})
+        try {
         const authorizeUrl = new URL(AUTH_BASE_URL)
         authorizeUrl.searchParams.set('response_type', 'code')
         authorizeUrl.searchParams.set('client_id', CLIENT_ID)
@@ -248,7 +254,6 @@ export function createClaudeOAuthAdapter(opts?: {
         if (opened === false) {
           ctx.notify({ type: 'info', message: 'Opening browser failed. Please visit the URL manually.' })
         }
-        try {
           const { code } = await cbPromise
           tokens = await exchangeCode(code, CLIENT_ID, verifier, boundPort, state, signal)
         } finally {
@@ -299,7 +304,7 @@ export function createClaudeOAuthAdapter(opts?: {
         if (!res.ok) {
           const text = await res.text().catch(() => '')
           const msg = sanitizeOAuthError(text)
-          if (/invalid_grant|invalid_token|401/.test(msg)) throw new OAuthCredentialExpiredError(msg)
+          if (res.status === 401 || /invalid_grant|invalid_token|401/.test(msg)) throw new OAuthCredentialExpiredError(msg)
           throw new Error(`Claude token refresh failed (${res.status}): ${msg}`)
         }
         const data = await res.json()
@@ -325,8 +330,8 @@ export function createClaudeOAuthAdapter(opts?: {
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
       return [
-        { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', api: 'anthropic-messages' },
-        { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', api: 'anthropic-messages' },
+        { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', api: 'anthropic-messages', reasoning: true },
+        { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', api: 'anthropic-messages', reasoning: true },
         { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', api: 'anthropic-messages' },
       ]
     },
@@ -359,6 +364,7 @@ export function createClaudeOAuthAdapter(opts?: {
         method: req.method,
         headers: Object.fromEntries(headers.entries()),
         body: req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined,
+        signal: ctx.signal,
       })
       await ctx.onResponse(res)
       return res
@@ -433,6 +439,29 @@ function cleanEnv(): NodeJS.ProcessEnv {
     if (!/^CLAUDECODE$/i.test(k) && !/^HTTPS?_PROXY$/i.test(k)) env[k] = process.env[k]!
   }
   return env
+}
+
+/** Real CLI bridge used when the adapter is constructed with no options. */
+function defaultExecCli(
+  cmd: string,
+  args: string[],
+  opts?: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number },
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      cmd,
+      args,
+      { cwd: opts?.cwd, env: opts?.env, timeout: opts?.timeout, maxBuffer: 10 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) {
+          // Preserve ENOENT so readQuota's "CLI missing" branch still degrades.
+          reject(err)
+          return
+        }
+        resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), exitCode: 0 })
+      },
+    )
+  })
 }
 
 let _singleton: import('../types').OAuthSubscriptionAdapter | undefined

@@ -183,7 +183,7 @@ export function registerAuthPromptAnswerIpc(): void {
   })
 }
 
-function rejectAllPending(reason: string, providerId?: string): void {
+export function rejectAllPending(reason: string, providerId?: string): void {
   for (const [id, p] of pendingPrompts) {
     if (providerId !== undefined && p.providerId !== providerId) continue
     clearTimeout(p.timer)
@@ -268,6 +268,7 @@ export function createAuthInteraction(
 
 let loginInProgress = false
 let activeAbortController: AbortController | null = null
+let activeProviderId: string | null = null
 
 // ── binding ──
 
@@ -319,6 +320,7 @@ export async function providerOAuthLogin(
   loginInProgress = true
   const abortController = new AbortController()
   activeAbortController = abortController
+  activeProviderId = providerId
   try {
     const runtime = await getModelAuthRuntime()
     await runtime.login(providerId, 'oauth', createAuthInteraction(abortController.signal, providerId))
@@ -332,7 +334,9 @@ export async function providerOAuthLogin(
   } finally {
     loginInProgress = false
     activeAbortController = null
-    rejectAllPending('Login completed')
+    activeProviderId = null
+    // Only this login's prompts; another provider's prompt must survive.
+    rejectAllPending('Login completed', providerId)
   }
 }
 
@@ -372,10 +376,12 @@ export async function providerOAuthLogout(
 export async function providerOAuthCancel(): Promise<Result<{ cancelled: boolean }>> {
   try {
     if (!activeAbortController) return success({ cancelled: false })
+    const providerId = activeProviderId ?? undefined
     activeAbortController.abort()
     activeAbortController = null
+    activeProviderId = null
     loginInProgress = false
-    rejectAllPending('Login cancelled')
+    rejectAllPending('Login cancelled', providerId)
     return success({ cancelled: true })
   } catch (err) {
     return failure(err instanceof Error ? err.message : String(err))

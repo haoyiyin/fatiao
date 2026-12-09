@@ -77,12 +77,15 @@ export function parseGrok429Reset(headers: Headers | Record<string, string>, now
             return new Date(Date.now() + secs * 1000).toISOString();
         }
     }
-    const ratelimitReset = lowerKeys['anthropic-ratelimit-reset'] || lowerKeys['*ratelimit*reset*'];
+    const ratelimitResetKey = Object.keys(lowerKeys).find(k => k === 'x-ratelimit-reset' || /ratelimit.*reset/.test(k));
+    const ratelimitReset = ratelimitResetKey ? lowerKeys[ratelimitResetKey] : undefined;
     if (ratelimitReset) {
         const ts = Number(ratelimitReset);
-        if (Number.isFinite(ts)) {
+        if (Number.isFinite(ts) && ts > 0) {
             return new Date(ts * 1000).toISOString();
         }
+        const parsedDate = Date.parse(ratelimitReset);
+        if (!Number.isNaN(parsedDate)) return new Date(parsedDate).toISOString();
     }
     const fallback = nowMs ?? Date.now();
     return new Date(fallback + 5 * 60_000).toISOString();

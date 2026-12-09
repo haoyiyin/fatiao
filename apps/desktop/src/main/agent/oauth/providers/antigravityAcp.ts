@@ -16,6 +16,7 @@ import type {
   OAuthForwardRequest,
   OAuthForwardContext,
   OAuthSubscriptionAdapter,
+  OAuthModelDef,
   QuotaSnapshot,
   FatiaoCredentialStore,
 } from '../types.js'
@@ -142,7 +143,7 @@ export function createAntigravityAcpAdapter(opts?: {
           abortCtrl.abort(new Error(sanitizeOAuthError('Timeout waiting for agy acp login URL (30s)')))
         }, 30_000)
 
-        const [urlLine] = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--login'], ctx.signal, customSpawn)
+        const [urlLine] = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--login'], abortCtrl.signal, customSpawn)
 
         if (!timeoutLink) throw new Error('Timeout cleared unexpectedly')
         clearTimeout(timeoutLink)
@@ -173,7 +174,7 @@ export function createAntigravityAcpAdapter(opts?: {
           abortCtrl.abort(new Error(sanitizeOAuthError('Timeout exchanging auth code (60s)')))
         }, 60_000)
 
-        const exchangeLines = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--code', codeOrCallback], ctx.signal, customSpawn)
+        const exchangeLines = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--code', codeOrCallback], abortCtrl.signal, customSpawn)
         clearTimeout(exchangeTimeout)
 
         const successLine = exchangeLines.find((l) => /success|token received/i.test(l))
@@ -192,7 +193,7 @@ export function createAntigravityAcpAdapter(opts?: {
         if (timeoutLink) clearTimeout(timeoutLink)
         if (exchangeTimeout) clearTimeout(exchangeTimeout)
         ctx.signal.removeEventListener('abort', onCtxAbort)
-        if (pendingLoginAbort && pendingLoginAbort !== abortCtrl) pendingLoginAbort = null
+        if (pendingLoginAbort === abortCtrl) pendingLoginAbort = null
       }
     },
 
@@ -242,16 +243,27 @@ export function createAntigravityAcpAdapter(opts?: {
     },
 
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
-      const spawnFn = customSpawn ?? spawn
-      const proc = spawnFn(cachedAgy!.resolvedPath, ['acp'], { stdio: ['pipe', 'pipe', 'pipe'] })
-      return new Promise((resolve, reject) => {
-        proc.on('error', reject)
-        proc.on('exit', (code: number | null) => {
-          if (code !== 0) reject(new Error(`agy acp exited with code ${code}`))
-          else resolve(new Response(null, { status: 200 }))
-        })
-        ctx.onResponse(new Response(null, { status: 200 }))
-      })
+      try {
+        await ensureAgyBinaryInternal()
+      } catch (err) {
+        return jsonError(502, 'E_OAUTH_GATEWAY_UNAVAILABLE', sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+      }
+      if (!cachedAgy) {
+        return jsonError(502, 'E_OAUTH_GATEWAY_UNAVAILABLE', 'agy binary required but not found')
+      }
+      // The ACP bridge has no HTTP forward path. Answer honestly instead of a
+      // fake empty 200 — a fake success silently loses the model's response.
+      return jsonError(501, 'E_OAUTH_FORWARD_UNSUPPORTED', 'Antigravity ACP forwarding is not available')
+    },
+
+    async listModels(): Promise<OAuthModelDef[]> {
+      return [
+        { id: 'gemini-3-pro-preview', name: 'Gemini 3 Pro (Preview)', api: 'openai-completions', reasoning: true, contextWindow: 1_000_000, maxTokens: 65_536 },
+        { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', api: 'openai-completions', reasoning: true, contextWindow: 1_000_000, maxTokens: 65_536 },
+        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', api: 'openai-completions', reasoning: true, contextWindow: 1_000_000, maxTokens: 65_536 },
+        { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', api: 'openai-completions', reasoning: true, contextWindow: 200_000, maxTokens: 64_000 },
+        { id: 'gpt-oss-120b', name: 'GPT-OSS 120B', api: 'openai-completions', reasoning: true, contextWindow: 131_072, maxTokens: 32_768 },
+      ]
     },
 
     dispose(): void {
@@ -259,6 +271,13 @@ export function createAntigravityAcpAdapter(opts?: {
       teardownAcpBridge(customKillTree)
     },
   }
+}
+
+function jsonError(status: number, code: string, message: string): Response {
+  return new Response(JSON.stringify({ error: { message: `${code}: ${message}`, code, type: 'upstream_error' } }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
 }
 
 async function runAgyCommand(
@@ -272,6 +291,8 @@ async function runAgyCommand(
   const proc = spawnFn(binaryPath, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
   let stdoutChunks: Buffer[] = []
   let stderrChunks: Buffer[] = []
+  let stdoutBytes = 0
+  let stderrBytes = 0
   let timedOut = false
   let cleanupDone = false
 
@@ -281,11 +302,19 @@ async function runAgyCommand(
   }, timeoutMs)
 
   proc.stdout.on('data', (chunk: Buffer) => {
-    if (stdoutChunks.length * chunk.length < maxBytes) stdoutChunks.push(chunk)
+    if (stdoutBytes >= maxBytes) return
+    const room = maxBytes - stdoutBytes
+    const piece = chunk.length > room ? chunk.subarray(0, room) : chunk
+    stdoutChunks.push(piece)
+    stdoutBytes += piece.length
   })
 
   proc.stderr.on('data', (chunk: Buffer) => {
-    stderrChunks.push(chunk)
+    if (stderrBytes >= maxBytes) return
+    const room = maxBytes - stderrBytes
+    const piece = chunk.length > room ? chunk.subarray(0, room) : chunk
+    stderrChunks.push(piece)
+    stderrBytes += piece.length
   })
 
   await new Promise<void>((resolve, reject) => {

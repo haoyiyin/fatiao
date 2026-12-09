@@ -5,10 +5,15 @@
   --ft-bg-canvas: #0d0d0d;
   --ft-bg-elevated: #171717;
   --ft-bg-surface: #1a1a1a;
+  --ft-bg: #1a1a1a;
   --ft-bg-hover: #262626;
   --ft-bg-active: rgba(255, 255, 255, 0.06);
+  --ft-bg-code: #141414;
+  --ft-bg-muted: rgba(255, 255, 255, 0.04);
   --ft-border: 1px solid rgba(255, 255, 255, 0.08);
   --ft-border-strong: 1px solid rgba(255, 255, 255, 0.12);
+  --ft-border-color: rgba(255, 255, 255, 0.08);
+  --ft-border-strong-color: rgba(255, 255, 255, 0.14);
   --ft-divider: rgba(255, 255, 255, 0.08);
   /* Flat sweep: the shadow ladder is all-`none` (spec §3). `--ft-focus-ring` used to be
      the one non-none shadow value in the file; its only consumer (the spreadsheet cell
@@ -21,6 +26,8 @@
   --ft-accent-hover: #f5f5f5;
   --ft-accent-muted: rgba(255, 255, 255, 0.08);
   --ft-accent-text: #0a0a0a;
+  --ft-accent-soft: rgba(255, 255, 255, 0.08);
+  --ft-primary: #60a5fa;
   --ft-focus: #60a5fa;
   --ft-focus-ring: none;
   --ft-user-bubble-bg: #262626;
@@ -29,6 +36,11 @@
   --ft-text-secondary: rgba(255, 255, 255, 0.55);
   --ft-text-muted: rgba(255, 255, 255, 0.35);
   --ft-text-title: #ffffff;
+  --ft-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --ft-fill-quaternary: rgba(255, 255, 255, 0.04);
+  --ft-desktop-view-edge: rgba(255, 255, 255, 0.12);
+  --ft-overlay-w: 0px;
+  --ft-card-thumb-w: 1920px;
   /* Flat sweep (§3): radii converge — the ladder now tops out at the LG token (10px),
      matching `borderRadiusLG` in main.tsx. The old 16px LG and the unused 20px XL rung
      are gone: nothing in this file rounds past 10px any more except pills (999px).
@@ -53,10 +65,15 @@
   --ft-bg-canvas: #fafafa;
   --ft-bg-elevated: #ffffff;
   --ft-bg-surface: #ffffff;
+  --ft-bg: #ffffff;
   --ft-bg-hover: #f0f0f0;
   --ft-bg-active: rgba(0, 0, 0, 0.05);
+  --ft-bg-code: #f5f5f5;
+  --ft-bg-muted: rgba(0, 0, 0, 0.03);
   --ft-border: 1px solid rgba(0, 0, 0, 0.08);
   --ft-border-strong: 1px solid rgba(0, 0, 0, 0.12);
+  --ft-border-color: rgba(0, 0, 0, 0.08);
+  --ft-border-strong-color: rgba(0, 0, 0, 0.14);
   --ft-divider: rgba(0, 0, 0, 0.08);
   --ft-shadow-sm: none;
   --ft-shadow-md: none;
@@ -65,6 +82,8 @@
   --ft-accent-hover: #0a0a0a;
   --ft-accent-muted: rgba(0, 0, 0, 0.06);
   --ft-accent-text: #fafafa;
+  --ft-accent-soft: rgba(0, 0, 0, 0.06);
+  --ft-primary: #2563eb;
   --ft-focus: #3b82f6;
   --ft-focus-ring: none;
   --ft-user-bubble-bg: #f0f0f0;
@@ -73,6 +92,11 @@
   --ft-text-secondary: rgba(0, 0, 0, 0.55);
   --ft-text-muted: rgba(0, 0, 0, 0.35);
   --ft-text-title: #0a0a0a;
+  --ft-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --ft-fill-quaternary: #fafafa;
+  --ft-desktop-view-edge: rgba(0, 0, 0, 0.08);
+  --ft-overlay-w: 0px;
+  --ft-card-thumb-w: 1920px;
   --ft-flow-node-bg: #ffffff;
   --ft-flow-node-border: rgba(0, 0, 0, 0.15);
   --ft-flow-grid: rgba(0, 0, 0, 0.08);
@@ -1910,7 +1934,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   cursor: pointer;
 }
 .ft-thinking-level-btn:hover {
-  border-color: var(--ft-border);
+  border-color: var(--ft-border-color);
   color: var(--ft-text);
 }
 .ft-thinking-level-btn:focus-visible {
@@ -1918,7 +1942,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   outline-offset: 1px;
 }
 .ft-thinking-level-btn[aria-expanded='true'] {
-  border-color: var(--ft-border);
+  border-color: var(--ft-border-color);
   color: var(--ft-text);
 }
 .ft-thinking-level-static {
@@ -2491,7 +2515,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   align-items: center;
   gap: 4px;
   padding: 4px 8px;
-  border-bottom: 1px solid var(--ft-border);
+  border-bottom: var(--ft-border);
   flex-shrink: 0;
   height: 32px;
 }
@@ -2522,7 +2546,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   min-width: 0;
   height: 24px;
   margin: 0;
-  border: 1px solid var(--ft-border);
+  border: var(--ft-border);
   border-radius: 4px;
   padding: 0 8px;
   font-size: 12px;
@@ -2561,7 +2585,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   gap: 0;
   padding: 0 8px;
   flex-shrink: 0;
-  border-bottom: 1px solid var(--ft-border, #e8e8e8);
+  border-bottom: var(--ft-border);
   background: var(--ft-bg-surface, #fafafa);
   overflow-x: auto;
   overflow-y: hidden;
@@ -2666,7 +2690,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-artifact-table th,
 .ft-artifact-table td {
   padding: 6px 10px;
-  border: 1px solid var(--ft-border, #e8e8e8);
+  border: var(--ft-border);
   text-align: left;
 }
 .ft-artifact-table th {
@@ -2872,7 +2896,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   cursor: pointer;
 }
 .ft-attachment-card-clickable:hover {
-  border-color: var(--ft-border-strong, #d0d7de);
+  border-color: var(--ft-border-strong-color);
   background: var(--ft-bg-hover, rgba(0,0,0,0.03));
 }
 .ft-attachment-card-clickable:focus-visible {
@@ -3173,7 +3197,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   width: 26px;
   height: 22px;
   padding: 0;
-  border: 1px solid var(--ft-border);
+  border: var(--ft-border);
   border-radius: 4px;
   background: transparent;
   cursor: pointer;
@@ -3657,7 +3681,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-ask-user-card {
   margin: 0 12px 8px;
   padding: 10px 12px;
-  border: 1px solid var(--ft-border, rgba(0, 0, 0, 0.12));
+  border: var(--ft-border);
   border-radius: var(--ft-radius-sm, 6px);
   background: var(--ft-bg-elevated, var(--ft-bg, #fff));
   display: flex;
@@ -3696,7 +3720,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   width: 100%;
   text-align: left;
   padding: 8px 10px;
-  border: 1px solid var(--ft-border, rgba(0, 0, 0, 0.12));
+  border: var(--ft-border);
   border-radius: var(--ft-radius-sm, 6px);
   background: var(--ft-bg-muted, rgba(0, 0, 0, 0.03));
   color: var(--ft-text);
@@ -3721,7 +3745,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-ask-user-btn {
   padding: 4px 12px;
   border-radius: var(--ft-radius-sm, 6px);
-  border: 1px solid var(--ft-border, rgba(0, 0, 0, 0.12));
+  border: var(--ft-border);
   background: var(--ft-bg-muted, rgba(0, 0, 0, 0.03));
   color: var(--ft-text);
   font-size: 12px;
@@ -3986,7 +4010,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   min-width: min(100%, 320px);
 }
 .ft-bubble-edit .ft-composer-chip-input {
-  border: 1px solid var(--ft-border, rgba(0,0,0,0.15));
+  border: var(--ft-border);
   border-radius: 6px;
   padding: 6px 8px;
   margin-bottom: 8px;
@@ -4270,7 +4294,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   max-width: 76%;
   margin-bottom: 6px;
   font-size: 12px;
-  border: 1px dashed var(--ft-border, rgba(0, 0, 0, 0.12));
+  border: 1px dashed var(--ft-border-color);
   border-radius: var(--ft-radius-sm);
   overflow: hidden;
 }
@@ -4316,7 +4340,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-reason-row-body {
   margin: 0;
   padding: 6px 10px 8px;
-  border-top: 1px dashed var(--ft-border, rgba(0, 0, 0, 0.1));
+  border-top: 1px dashed var(--ft-border-color);
   font-size: 12px;
   color: var(--ft-text-muted, #666);
   white-space: pre-wrap;
@@ -5778,7 +5802,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  margin-left: auto;
+  margin-inline-start: auto;
   margin-top: 0;
 }
 .ft-oauth-form-meta {
@@ -5850,7 +5874,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-oauth-pending-url-row a {
   font-size: 12px;
-  color: var(--ft-accent);
+  color: var(--ft-focus);
   text-decoration: none;
   flex: 1 1 0;
   min-width: 0;
@@ -5940,6 +5964,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-oauth-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 14px;
   padding: 14px 16px;
   min-height: 76px;
@@ -6007,12 +6032,14 @@ html[data-platform="darwin"] .ft-bot-rail {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   flex-shrink: 0;
 }
 .ft-oauth-row-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 6px;
   flex-shrink: 0;
   min-width: 112px;
@@ -6300,7 +6327,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   color: var(--ft-danger);
 }
 .ft-turn-rail-meta {
-  margin-left: auto;
+  margin-inline-start: auto;
   flex: none;
   font-size: 11px;
   color: var(--ft-text-muted);
@@ -6308,7 +6335,8 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-turn-rail-body {
   position: relative;
-  padding: 6px 10px 10px 14px;
+  padding-block: 6px 10px;
+  padding-inline: 14px 10px;
   border-top: var(--ft-border);
   display: flex;
   flex-direction: column;
@@ -6316,7 +6344,8 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-turn-rail-step {
   position: relative;
-  padding: 2px 0 2px 16px;
+  padding-block: 2px;
+  padding-inline: 16px 0;
   min-width: 0;
   font-size: 12px;
   color: var(--ft-text);
@@ -6326,7 +6355,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-turn-rail-step::before {
   content: "";
   position: absolute;
-  left: 0;
+  inset-inline-start: 0;
   top: 10px;
   width: 6px;
   height: 6px;
@@ -6345,7 +6374,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-turn-rail-step::after {
   content: "";
   position: absolute;
-  left: 2.5px;
+  inset-inline-start: 2.5px;
   top: 18px;
   bottom: -8px;
   width: 1px;
@@ -6363,7 +6392,8 @@ html[data-platform="darwin"] .ft-bot-rail {
   padding: 3px 6px;
 }
 .ft-turn-rail .ft-tool-row-detail {
-  margin: 2px 0 4px 18px;
+  margin-block: 2px 4px;
+  margin-inline: 18px 0;
   background: var(--ft-bg-canvas);
 }
 .ft-phase-hint {

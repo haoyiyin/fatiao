@@ -489,7 +489,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
       setPendingAttachments((prev) => [...prev, ...files])
       for (const a of files) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
     }
-  }, [store.activeSessionId, dispatch, locale, msg, pendingAttachments])
+  }, [store.activeSessionId, dispatch, locale, msg, pendingAttachments, projectPath])
 
   // #21: one picker at a time on this page — the draft's session id is created
   // inside the inner body, so the page is the lock key. Main survives the race
@@ -554,6 +554,10 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
         for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
         setPendingMentions(curMentions)
         mentionsRef.current = curMentions
+        // #318 — mention chips are DOM state just like attachments: `clear()`
+        // wiped them above, so restoring only the React list left `@bot`
+        // silently missing from the retry-able draft.
+        for (const m of curMentions) { try { chipInputRef.current?.insertMention(m) } catch {} }
         msg.error(t(locale, 'composer.sendRejected'))
       }
     } catch (err) {
@@ -563,6 +567,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
       for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
       setPendingMentions(curMentions)
       mentionsRef.current = curMentions
+      for (const m of curMentions) { try { chipInputRef.current?.insertMention(m) } catch {} }
       msg.error(t(locale, 'composer.sendRejected'))
     } finally {
       queueMicrotask(() => {
@@ -570,7 +575,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, pendingMentions, locale, msg, clearHeroDraft])
+  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, pendingMentions, locale, msg, clearHeroDraft, permissionMode])
 
   // Send disabled: empty text + no attachments + no mentions, submitting, or no model options.
   const sendDisabled = (!hasText && pendingAttachments.length === 0 && pendingMentions.length === 0) || submitting || options.length === 0

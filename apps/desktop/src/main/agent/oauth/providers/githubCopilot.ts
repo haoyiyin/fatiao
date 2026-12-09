@@ -106,10 +106,18 @@ function deriveProxyEp(tokenData: any): string {
   return 'https://api.individual.githubcopilot.com'
 }
 
+function isReasoningModelId(id: string): boolean {
+    const lower = id.toLowerCase()
+    return /^(o3|o4|gpt-5)/.test(lower) || /^claude-(opus|sonnet)-4/.test(lower)
+}
+
 function abortAwareSleep(signal: AbortSignal | undefined, ms: number): Promise<void> {
     if (!signal) return new Promise(r => setTimeout(r, ms));
     return new Promise((resolve, reject) => {
-        const timeout = setTimeout(resolve, ms);
+        const timeout = setTimeout(() => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
         const onAbort = () => { clearTimeout(timeout); reject(new Error('Aborted')) };
         signal.addEventListener('abort', onAbort, { once: true });
     });
@@ -241,7 +249,10 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
             const res = await fetchWithTimeout(`${hosts.apiHost}/copilot_internal/user`, {
                 headers: { Authorization: `Bearer ${ghToken}`, 'Accept': 'application/json', 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
             }, ctx.signal);
-            if (!res.ok) throw new Error(`Quota fetch failed: ${res.status}`)
+            if (!res.ok) {
+                if (res.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot quota fetch unauthorized')
+                throw new Error(`Quota fetch failed: ${res.status}`)
+            }
             const data = await res.json()
             const result = parseCopilotUsage(data)
             if (data.login) result.accountLabel = data.login
@@ -250,8 +261,10 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
         },
 
         async onPassiveResponse(ctx: OAuthAdapterContext, res: Response): Promise<QuotaSnapshot | null> {
+            // Only a 429 is evidence of throttling. A healthy 2xx carries no
+            // quota data, so returning an empty snapshot would clobber the
+            // active readQuota snapshot in the quota service.
             if (res.status === 429) return { providerId: 'github-copilot', status: 'ok', windows: [], source: 'passive' };
-            if (res.status >= 200 && res.status < 300) return { providerId: 'github-copilot', status: 'ok', windows: [], source: 'passive' };
             return null;
         },
 
@@ -295,7 +308,7 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 'Editor-Plugin-Version': 'copilot-chat/0.35.0',
                 'Copilot-Integration-Id': 'vscode-chat'
             };
-            const res = await fetch(path, { method: req.method, headers, body: bodyBytes });
+            const res = await fetch(path, { method: req.method, headers, body: bodyBytes, signal: ctx.signal });
             await ctx.onResponse(res);
             return res;
         },
@@ -338,21 +351,22 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                     id: m.id || m.model || 'unknown',
                     name: m.name || m.display_name || m.id || 'Unknown Model',
                     api: 'openai-completions',
+                    reasoning: isReasoningModelId(String(m.id || m.model || '')),
                     contextWindow: m.context_window || m.max_input_tokens || 200000,
                     maxTokens: m.max_output_tokens || 8192
                   }))
                 return mapped.length > 0 ? mapped : [
                     { id: 'gpt-4o', name: 'GPT-4o', api: 'openai-completions', contextWindow: 128000 },
-                    { id: 'gpt-5.2', name: 'GPT-5.2', api: 'openai-completions', contextWindow: 200000 },
-                    { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', contextWindow: 200000 },
-                    { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', contextWindow: 200000 }
+                    { id: 'gpt-5.2', name: 'GPT-5.2', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
+                    { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
+                    { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 }
                 ]
             } catch {
                 return [
                     { id: 'gpt-4o', name: 'GPT-4o', api: 'openai-completions', contextWindow: 128000 },
-                    { id: 'gpt-5.2', name: 'GPT-5.2', api: 'openai-completions', contextWindow: 200000 },
-                    { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', contextWindow: 200000 },
-                    { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', contextWindow: 200000 }
+                    { id: 'gpt-5.2', name: 'GPT-5.2', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
+                    { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
+                    { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 }
                 ]
             }
         }

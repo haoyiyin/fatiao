@@ -29,7 +29,14 @@ const autoOpenedAgreementUrls = new Set<string>()
 // Optimistic overrides that survive WorkshopList remount (Segmented tab switch / sidebar nav).
 // WorkshopList is conditionally mounted, so per-instance state is lost on switch.
 // Track concurrent busy operations with Set instead of single busyId.
+// The Set itself is not reactive; a tiny pub-sub makes every mounted list (and a
+// remounted list on tab switch) re-render when an in-flight op starts/finishes.
 const busyIds = new Set<string>()
+const busySubscribers = new Set<(ids: Set<string>) => void>()
+function notifyBusyChange(): void {
+  const snapshot = new Set(busyIds)
+  for (const subscriber of busySubscribers) subscriber(snapshot)
+}
 const persistedUnsubscribed: Record<string, boolean> = Object.create(null)
 const persistedInstalled: Record<string, boolean> = Object.create(null)
 
@@ -81,6 +88,16 @@ export default function WorkshopList(props: {
   const didSyncRef = useRef(false)
   const autoOpenedRef = useRef(false)
   const [entitled, setEntitled] = useState<boolean | null>(() => entitledCache)
+  const [, setBusyTick] = useState(0)
+
+  useEffect(() => {
+    const subscriber = (): void => setBusyTick((n) => n + 1)
+    busySubscribers.add(subscriber)
+    subscriber()
+    return () => {
+      busySubscribers.delete(subscriber)
+    }
+  }, [])
 
   const showAgreement = Boolean(agreementNeeded || localAgreement)
   const activeAgreementUrl = agreementUrl || localAgreementUrl || AGREEMENT_URL
@@ -288,6 +305,7 @@ export default function WorkshopList(props: {
   const handleSubscribe = useCallback(
     async (item: WorkshopItem) => {
       busyIds.add(item.itemId)
+      notifyBusyChange()
       try {
         const res = (await api().workshopInstall({
           itemId: item.itemId,
@@ -333,6 +351,7 @@ export default function WorkshopList(props: {
         msg.error(t(locale, 'workshop.error'))
       } finally {
         busyIds.delete(item.itemId)
+        notifyBusyChange()
       }
     },
     [kind, locale, msg, onInstalled, refresh],
@@ -341,6 +360,7 @@ export default function WorkshopList(props: {
   const handleUnsubscribe = useCallback(
     async (item: WorkshopItem) => {
       busyIds.add(item.itemId)
+      notifyBusyChange()
       try {
         const res = (await api().workshopUnsubscribe({
           itemId: item.itemId,
@@ -380,6 +400,7 @@ export default function WorkshopList(props: {
         msg.error((e as { message?: string })?.message || t(locale, 'workshop.unsubscribeError'))
       } finally {
         busyIds.delete(item.itemId)
+        notifyBusyChange()
       }
     },
     [kind, locale, msg, onInstalled, refresh],

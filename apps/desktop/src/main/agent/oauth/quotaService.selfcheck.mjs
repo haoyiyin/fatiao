@@ -118,6 +118,134 @@ async function main() {
     assert.strictEqual(readQuotaCount, afterFirstPoll, 'polling stops after disable')
     pass()
 
+
+    // Test: empty passive snapshot must not clobber active windows
+    throwErr = null
+    emittedSnapshots = []
+    await svc.refreshProvider('qa-test', { force: true })
+    const beforePassive = svc.snapshots.get('qa-test')
+    assert.ok(beforePassive.windows.length > 0, 'active snapshot has windows before passive')
+    svc.recordPassiveSnapshot({ providerId: 'qa-test', status: 'ok', windows: [], source: 'passive' })
+    const afterPassive = svc.snapshots.get('qa-test')
+    assert.deepStrictEqual(afterPassive.windows, beforePassive.windows, 'empty passive snapshot must not clobber active windows')
+    assert.strictEqual(afterPassive.source, beforePassive.source, 'active snapshot source preserved')
+    pass()
+
+    // Test: empty passive snapshot DOES record when there is nothing to protect
+    svc.recordPassiveSnapshot({ providerId: 'qa-empty', status: 'ok', windows: [], source: 'passive', readAt: 'first' })
+    svc.recordPassiveSnapshot({ providerId: 'qa-empty', status: 'ok', windows: [], source: 'passive', readAt: 'new' })
+    assert.strictEqual(svc.snapshots.get('qa-empty').readAt, 'new', 'empty passive snapshot still records when nothing to protect')
+    pass()
+
+    // Test: clearProvider epoch prevents an in-flight read from writing back after logout
+    let releaseRead
+    class SlowAdapter {
+      constructor(id) { this.id = id; this.displayName = id; this.authKinds = ['pkce']; this.quotaSupport = 'active'; this.defaultApi = 'https://api.slow' }
+      async login() {}
+      async logout() {}
+      async forwardRequest() { return new Response('{}') }
+      async readQuota() {
+        await new Promise((resolve) => { releaseRead = resolve })
+        return { providerId: this.id, status: 'ok', windows: [{ id: 'w', name: 'stale', used: 1 }], source: 'active' }
+      }
+    }
+    const slow = new SlowAdapter('qa-slow')
+    registerOAuthAdapter(slow)
+    const emittedSlow = []
+    const svcSlow = createOAuthQuotaService({
+      dataRoot: tmpDir,
+      getCredential: async () => ({ type: 'oauth', access: 'tok' }),
+      onSnapshotUpdated: (snap) => emittedSlow.push(snap),
+    })
+    const pending = svcSlow.refreshProvider('qa-slow', { force: true })
+    await new Promise((r) => setTimeout(r, 20))
+    svcSlow.clearProvider('qa-slow')
+    releaseRead()
+    await pending.catch(() => {})
+    assert.strictEqual(svcSlow.snapshots.has('qa-slow'), false, 'in-flight read after clearProvider must not write back')
+    assert.strictEqual(emittedSlow.length, 0, 'no snapshot emitted after clearProvider')
+    svcSlow.dispose()
+    unregisterOAuthAdapter('qa-slow')
+    pass()
+
+    // Test: dispose() epoch stops an in-flight read from writing back even when
+    // the provider's generation was still 0 (dispose clears the map, so a plain
+    // generation comparison would see 0 === 0 and resurrect the snapshot).
+    let releaseDisposeRead
+    class DisposeSlowAdapter {
+      constructor(id) { this.id = id; this.displayName = id; this.authKinds = ['pkce']; this.quotaSupport = 'active'; this.defaultApi = 'https://api.slow' }
+      async login() {}
+      async logout() {}
+      async forwardRequest() { return new Response('{}') }
+      async readQuota() {
+        await new Promise((resolve) => { releaseDisposeRead = resolve })
+        return { providerId: this.id, status: 'ok', windows: [{ id: 'w', name: 'stale', used: 1 }], source: 'active' }
+      }
+    }
+    const disposeSlow = new DisposeSlowAdapter('qa-dispose-slow')
+    registerOAuthAdapter(disposeSlow)
+    const emittedDispose = []
+    const svcDispose = createOAuthQuotaService({
+      dataRoot: tmpDir,
+      getCredential: async () => ({ type: 'oauth', access: 'tok' }),
+      onSnapshotUpdated: (snap) => emittedDispose.push(snap),
+    })
+    const pendingDispose = svcDispose.refreshProvider('qa-dispose-slow', { force: true })
+    await new Promise((r) => setTimeout(r, 20))
+    svcDispose.dispose()
+    releaseDisposeRead()
+    await pendingDispose.catch(() => {})
+    assert.strictEqual(svcDispose.snapshots.has('qa-dispose-slow'), false, 'in-flight read after dispose must not write back even with untouched generation')
+    assert.strictEqual(emittedDispose.length, 0, 'no snapshot emitted after dispose')
+    unregisterOAuthAdapter('qa-dispose-slow')
+    pass()
+
+    // Test: background polling only refreshes signed-in providers (doReadQuota
+    // fabricates an `expired` snapshot when there is no credential, so polling
+    // every adapter would pollute signed-out providers).
+    const realSetInterval = globalThis.setInterval
+    const realClearInterval = globalThis.clearInterval
+    let pollTick = null
+    globalThis.setInterval = (fn) => { pollTick = fn; return { unref() {}, __fakeTimer: true } }
+    globalThis.clearInterval = () => {}
+    try {
+      registerOAuthAdapter(new QuotaAdapter('qa-poll-signed-in'))
+      registerOAuthAdapter(new QuotaAdapter('qa-poll-signed-out'))
+      const svcPoll = createOAuthQuotaService({
+        dataRoot: tmpDir,
+        getCredential: async (providerId) =>
+          providerId === 'qa-poll-signed-in' ? { type: 'oauth', access: 'tok' } : undefined,
+        onSnapshotUpdated: () => {},
+      })
+      svcPoll.setPollingActive(true)
+      await new Promise((r) => setTimeout(r, 60))
+      assert.ok(svcPoll.snapshots.has('qa-poll-signed-in'), 'signed-in provider gets a snapshot')
+      assert.strictEqual(svcPoll.snapshots.has('qa-poll-signed-out'), false, 'signed-out provider is never polled into an expired snapshot')
+      assert.strictEqual(typeof pollTick, 'function', 'polling timer installed')
+      readQuotaCount = 0
+      pollTick()
+      await new Promise((r) => setTimeout(r, 60))
+      assert.strictEqual(readQuotaCount, 1, 'poll tick refreshes only the signed-in provider')
+      svcPoll.dispose()
+      unregisterOAuthAdapter('qa-poll-signed-in')
+      unregisterOAuthAdapter('qa-poll-signed-out')
+    } finally {
+      globalThis.setInterval = realSetInterval
+      globalThis.clearInterval = realClearInterval
+    }
+    pass()
+
+    // Test: error text is sanitized before it reaches the snapshot
+    const secretErr = new Error('Authorization: Bearer SUPERSECRET12345 failed')
+    throwErr = secretErr
+    emittedSnapshots = []
+    await svc.refreshProvider('qa-test', { force: true }).catch(() => {})
+    const errSnap = emittedSnapshots[0]
+    assert.ok(errSnap && errSnap.error, 'error snapshot emitted')
+    assert.ok(!errSnap.error.includes('SUPERSECRET12345'), 'error text must not leak bearer token')
+    pass()
+    throwErr = null
+
     svc.dispose()
     clearOAuthAdapters()
 

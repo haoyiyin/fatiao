@@ -34,7 +34,7 @@
 // (`setBotToolPorts`) whose defaults resolve them lazily, so neither the module
 // graph nor the selfcheck pays for them.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
@@ -43,7 +43,8 @@ import type { Observation, ToolDef } from '../tools/types'
 import { register } from '../tools/registry'
 import { getCurrentAgentRunId, getCurrentAgentSessionId } from '../agent/runContext'
 import { isRunAttended } from '../agent/toolApproval'
-import { deleteSessionDir, ensureSessionDir, listIndexEntries, sessionBotId } from '../session/store'
+import { deleteSessionDir, ensureSessionDir, listIndexEntries, resolveSessionAbsolutePath, sessionBotId } from '../session/store'
+import { resolveTranscriptDir } from '../session/sessionLayout'
 import { deleteSessionAssets } from '../artifact/store'
 import { isMainChatId } from '../session/paths'
 import { isSafeSlug, listSkills, removeSkill, setSkillEnabled, skillsRoot } from '../skillsStore'
@@ -918,8 +919,44 @@ function newSessionId(): string {
   return `s-${Date.now().toString(36)}-${randomUUID().replace(/-/g, '').slice(0, 8)}`
 }
 
-/** Last activity we can prove for a row: first message, else creation. */
-function lastActivityOf(entry: { firstMessageAt?: number; createdAt?: number }): number {
+/**
+ * Last activity we can prove for a row, newest first: an explicit `updatedAt`,
+ * the transcript file's mtime (the real "someone used this session" signal),
+ * then the first message, then creation. `firstMessageAt ?? createdAt` alone
+ * treats a chat used yesterday as old as the day it was opened.
+ */
+function transcriptMtimeOf(sessionId: string): number | null {
+  try {
+    const abs = resolveSessionAbsolutePath(sessionId)
+    if (!abs) return null
+    const dir = resolveTranscriptDir(abs)
+    let newest = -Infinity
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith('.jsonl')) continue
+      try {
+        const mtime = statSync(join(dir, name)).mtimeMs
+        if (mtime > newest) newest = mtime
+      } catch {
+        // unreadable entry: ignore, another transcript may still answer
+      }
+    }
+    return Number.isFinite(newest) ? newest : null
+  } catch {
+    return null
+  }
+}
+
+function lastActivityOf(entry: {
+  sessionId?: string
+  firstMessageAt?: number
+  createdAt?: number
+  updatedAt?: number
+}): number {
+  if (typeof entry.updatedAt === 'number') return entry.updatedAt
+  if (entry.sessionId) {
+    const mtime = transcriptMtimeOf(entry.sessionId)
+    if (mtime !== null) return mtime
+  }
   return entry.firstMessageAt ?? entry.createdAt ?? 0
 }
 
@@ -1158,7 +1195,7 @@ async function opSkills(ctx: BotToolCtx, args: z.infer<typeof SkillsArgsSchema>)
   }
   if (action === 'set_enabled') {
     const enabled = requireArg(args.enabled, 'enabled')
-    const result = await mutate(
+    await mutate(
       ctx,
       {
         toolName: 'bot.skills',
@@ -1167,13 +1204,16 @@ async function opSkills(ctx: BotToolCtx, args: z.infer<typeof SkillsArgsSchema>)
         summary: `${enabled ? 'enable' : 'disable'} skill "${slug}" of bot "${bot.name}"`,
         kind: 'skills',
       },
-      () => setSkillEnabled(ctx.dataRoot, slug, enabled, bot.id),
+      () => {
+        const result = setSkillEnabled(ctx.dataRoot, slug, enabled, bot.id)
+        if (!result.ok) throw new BotToolError(E_BOT_NOT_FOUND, result.message ?? `skill "${slug}" not found`)
+        return result
+      },
     )
-    if (!result.ok) throw new BotToolError(E_BOT_NOT_FOUND, result.message ?? `skill "${slug}" not found`)
     return { botId: bot.id, slug, enabled, skills: skillRows(ctx.dataRoot, bot.id) }
   }
   if (action === 'remove') {
-    const result = await mutate(
+    await mutate(
       ctx,
       {
         toolName: 'bot.skills',
@@ -1185,10 +1225,11 @@ async function opSkills(ctx: BotToolCtx, args: z.infer<typeof SkillsArgsSchema>)
       () => {
         // #265 — a Marketplace skill belongs to the shared catalog; removing it
         // here is removing it from the catalog. `removeSkill` drops the entry too.
-        return removeSkill(ctx.dataRoot, slug, bot.id)
+        const removed = removeSkill(ctx.dataRoot, slug, bot.id)
+        if (!removed.removed) throw new BotToolError(E_BOT_NOT_FOUND, removed.message ?? `skill "${slug}" not found`)
+        return removed
       },
     )
-    if (!result.removed) throw new BotToolError(E_BOT_NOT_FOUND, result.message ?? `skill "${slug}" not found`)
     return { botId: bot.id, slug, removed: true, skills: skillRows(ctx.dataRoot, bot.id) }
   }
   return unknownAction('bot.skills', action)
@@ -1214,7 +1255,7 @@ async function opMemory(ctx: BotToolCtx, args: z.infer<typeof MemoryArgsSchema>)
   }
   if (action === 'add') {
     const content = assertMemoryContent(pack, args.content, 'content')
-    const result = await mutate(
+    await mutate(
       ctx,
       {
         toolName: 'bot.memory',
@@ -1223,9 +1264,12 @@ async function opMemory(ctx: BotToolCtx, args: z.infer<typeof MemoryArgsSchema>)
         summary: `add a ${target} memory entry to bot "${bot.name}"`,
         kind: 'memory',
       },
-      () => pack.addMemoryEntry(dir, target, content, { metadata: { created: new Date().toISOString() } }),
+      () => {
+        const result = pack.addMemoryEntry(dir, target, content, { metadata: { created: new Date().toISOString() } })
+        if (!result.ok) throw new BotToolError(E_BOT_MEMORY_REJECTED, result.message ?? 'memory entry refused')
+        return result
+      },
     )
-    if (!result.ok) throw new BotToolError(E_BOT_MEMORY_REJECTED, result.message ?? 'memory entry refused')
     return { botId: bot.id, target, added: true, counts: pack.listMemoryEntries(dir).counts }
   }
   if (action === 'update') {
@@ -1240,7 +1284,14 @@ async function opMemory(ctx: BotToolCtx, args: z.infer<typeof MemoryArgsSchema>)
         summary: `update a ${target} memory entry of bot "${bot.name}"`,
         kind: 'memory',
       },
-      () => pack.replaceMemoryEntry(dir, target, oldText, newText),
+      () => {
+        // A missing entry must fail BEFORE the audit line says outcome:'ok'.
+        const result = pack.replaceMemoryEntry(dir, target, oldText, newText)
+        if (result && typeof result === 'object' && (result as { ok?: boolean }).ok === false) {
+          throw new BotToolError(E_BOT_MEMORY_REJECTED, (result as { message?: string }).message ?? 'memory entry refused')
+        }
+        return result
+      },
     )
     return { botId: bot.id, target, updated: true, counts: pack.listMemoryEntries(dir).counts }
   }
@@ -1255,7 +1306,11 @@ async function opMemory(ctx: BotToolCtx, args: z.infer<typeof MemoryArgsSchema>)
         summary: `delete a ${target} memory entry of bot "${bot.name}"`,
         kind: 'memory',
       },
-      () => pack.removeMemoryEntry(dir, target, content),
+      () => {
+        const result = pack.removeMemoryEntry(dir, target, content)
+        if (!result.removed) throw new BotToolError(E_BOT_NOT_FOUND, 'memory entry not found')
+        return result
+      },
     )
     return { botId: bot.id, target, removed: true, counts: pack.listMemoryEntries(dir).counts }
   }
@@ -1333,8 +1388,8 @@ export async function removeBotMemoryForUi(
   const id = assertSafeBotId(botId)
   const pack = await memoryPack(dataRoot)
   const dir = botMemoryStoreDir(dataRoot, id)
-  pack.removeMemoryEntry(dir, memoryTarget(target), content)
-  return { removed: true, counts: pack.listMemoryEntries(dir).counts }
+  const removed = pack.removeMemoryEntry(dir, memoryTarget(target), content)
+  return { removed: removed.removed === true, counts: pack.listMemoryEntries(dir).counts }
 }
 
 // ── Cron ────────────────────────────────────────────────────────────────────
@@ -1435,7 +1490,7 @@ async function opCron(ctx: BotToolCtx, args: z.infer<typeof CronArgsSchema>): Pr
     return { botId: bot.id, job: job.id, triggered: true, result: started }
   }
   if (action === 'delete') {
-    const removed = await mutate(
+    await mutate(
       ctx,
       {
         toolName: 'bot.cron',
@@ -1444,9 +1499,12 @@ async function opCron(ctx: BotToolCtx, args: z.infer<typeof CronArgsSchema>): Pr
         summary: `delete cron job "${job.id}" of bot "${bot.name}"`,
         kind: 'cron',
       },
-      () => port.remove(job.id),
+      () => {
+        const removed = port.remove(job.id)
+        if (!removed) throw new BotToolError(E_BOT_NOT_FOUND, `cron job "${job.id}" does not exist`)
+        return removed
+      },
     )
-    if (!removed) throw new BotToolError(E_BOT_NOT_FOUND, `cron job "${job.id}" does not exist`)
     return { botId: bot.id, id: job.id, removed: true }
   }
   return unknownAction('bot.cron', action)

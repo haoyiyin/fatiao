@@ -437,6 +437,26 @@ await test('kimi selfcheck: listModels falls back on empty data, malformed data,
   }
 })
 
+
+// === forwardRequest propagates ctx.signal ===
+await test('kimi selfcheck: forwardRequest passes ctx.signal to upstream fetch', async () => {
+  const realFetch = globalThis.fetch
+  let capturedSignal
+  globalThis.fetch = async (_url, init) => { capturedSignal = init?.signal; return new Response('{}', { status: 200 }) }
+  try {
+    const adapter = createKimiOAuthAdapter({ dataRoot: tempDir })
+    const ctrl = new AbortController()
+    const cred = { type: 'oauth', access: 'tok', region: 'mainland-cn' }
+    await adapter.forwardRequest(
+      { dataRoot: tempDir, signal: ctrl.signal, getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} },
+      { method: 'POST', path: '/v1/chat/completions', search: '', headers: {}, body: new Uint8Array() },
+    )
+    assert.strictEqual(capturedSignal, ctrl.signal, 'ctx.signal must be forwarded to upstream fetch')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
 

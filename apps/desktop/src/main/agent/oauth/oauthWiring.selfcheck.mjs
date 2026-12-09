@@ -41,7 +41,7 @@ const oauthIndexPath = join(__dirname, './index.ts')
 const typesPath = join(repoRoot, 'src/main/agent/oauth/types.ts')
 
 // Dynamic imports for TypeScript support via tsx
-let configureOAuthHost, initOAuthHost, disposeOAuthHost, listOAuthProviderStatuses, loginOAuthProvider, logoutOAuthProvider, buildWorkerOAuthBridge, registerOAuthProvidersInRuntime, getOAuthGatewayInfo, registerOAuthAdapter, setOAuthRuntimeInvalidator
+let configureOAuthHost, initOAuthHost, disposeOAuthHost, listOAuthProviderStatuses, loginOAuthProvider, logoutOAuthProvider, buildWorkerOAuthBridge, registerOAuthProvidersInRuntime, getOAuthGatewayInfo, registerOAuthAdapter, unregisterOAuthAdapter, setOAuthRuntimeInvalidator
 let getCredentialStore, startOAuthGateway, createCredentialStore, ensureBuiltinOAuthAdaptersRegistered, clearOAuthAdapters, getOAuthAdapter, listOAuthAdapters
 
 try {
@@ -79,6 +79,7 @@ try {
   getOAuthAdapter = registryMod.getOAuthAdapter
   listOAuthAdapters = registryMod.listOAuthAdapters
   registerOAuthAdapter = registryMod.registerOAuthAdapter ?? (() => {})
+  unregisterOAuthAdapter = registryMod.unregisterOAuthAdapter ?? (() => false)
 } catch (err) {
   console.error('[selfcheck] registry import failed:', err instanceof Error ? err.message : String(err))
   process.exit(1)
@@ -751,6 +752,44 @@ try {
       await runtimeStore.delete('github-copilot')
       invalidateModelAuthRuntime()
       configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+    }
+  }
+
+
+  // Test A4: listOAuthProviderStatuses() preserves actionUrl / actionLabel
+  {
+    configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+    ensureBuiltinOAuthAdaptersRegistered()
+    const actionAdapter = {
+      id: 'mock-action-provider',
+      displayName: 'Mock Action Provider',
+      authKinds: ['cli_bridge'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'v1',
+      async login() {},
+      async logout() {},
+      async status() {
+        return {
+          signedIn: false,
+          status: 'action_required',
+          actionUrl: 'https://example.com/verify',
+          actionLabel: 'Verify account',
+          error: 'validation required',
+        }
+      },
+    }
+    registerOAuthAdapter(actionAdapter)
+    try {
+      await store.modify('mock-action-provider', async () => ({ type: 'oauth', access: 'x', expires: Date.now() + 3600_000 }))
+      const statuses = await listOAuthProviderStatuses()
+      const row = statuses.find((r) => r.providerId === 'mock-action-provider')
+      assert.ok(row, 'action provider row present')
+      assert.equal(row.actionUrl, 'https://example.com/verify', 'actionUrl must be preserved')
+      assert.equal(row.actionLabel, 'Verify account', 'actionLabel must be preserved')
+      pass('listOAuthProviderStatuses() preserves actionUrl/actionLabel')
+    } finally {
+      await store.delete('mock-action-provider')
+      unregisterOAuthAdapter('mock-action-provider')
     }
   }
 

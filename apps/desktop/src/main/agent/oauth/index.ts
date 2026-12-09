@@ -21,7 +21,7 @@ import type {
   WorkerOAuthBridge,
   WorkerOAuthProviderConfig,
 } from './types'
-import { OAUTH_LIST_MODELS_TIMEOUT_MS } from './providers/shared'
+import { OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './providers/shared'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
 
 let _dataRoot: string | undefined
@@ -120,6 +120,8 @@ export async function listOAuthProviderStatuses(): Promise<readonly OAuthProvide
     let region: string | undefined
     let enterpriseDomain: string | undefined
     let error: string | undefined
+    let actionUrl: string | undefined
+    let actionLabel: string | undefined
     try {
       const cred = await _credStore?.read(adapter.id)
       if (cred && cred.type === 'oauth') {
@@ -135,13 +137,15 @@ export async function listOAuthProviderStatuses(): Promise<readonly OAuthProvide
           accountLabel = st.accountLabel ?? oauthCred.accountLabel
           plan = st.plan ?? oauthCred.plan
           error = st.error
+          actionUrl = st.actionUrl
+          actionLabel = st.actionLabel
         } else {
           signedIn = true
           status = 'connected'
         }
       }
     } catch (err) {
-      error = err instanceof Error ? err.message.slice(0, 200) : 'unknown'
+      error = sanitizeOAuthError(err instanceof Error ? err.message : 'unknown')
     }
     result.push({
       providerId: adapter.id,
@@ -156,6 +160,8 @@ export async function listOAuthProviderStatuses(): Promise<readonly OAuthProvide
       region,
       enterpriseDomain,
       error,
+      actionUrl,
+      actionLabel,
     })
   }
   return result

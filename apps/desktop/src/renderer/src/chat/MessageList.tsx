@@ -111,7 +111,20 @@ export default function MessageList({
   const stickRef = useRef(true)
   const prevScrollTopRef = useRef(0)
   const programmaticRef = useRef(false)
+  // #318 — generation tag for "clear the programmatic flag". A scheduled
+  // clear from an older scroll must never disarm a newer one (and a flag set
+  // right before a fast user scroll is consumed by the FIRST scroll event).
+  const programmaticGenRef = useRef(0)
   const rAFScrollRef = useRef<number | null>(null)
+  // #318 — clear the programmatic flag after the scroll event has been
+  // dispatched (two frames), but only for the generation that armed it: a newer
+  // programmatic scroll re-arms the flag, and a stale clear must not disarm it.
+  const clearProgrammaticSoon = (gen: number): void => {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => { programmaticRef.current = false })
+      if (programmaticGenRef.current !== gen) programmaticRef.current = true
+    })
+  }
   const [detached, setDetached] = useState(false)
 
   // issue #233 §3 — reveal a search-hit message. The request lives in a module
@@ -425,11 +438,16 @@ export default function MessageList({
 
     const onScroll = async (): Promise<void> => {
       const { scrollTop, scrollHeight, clientHeight } = el
+      // #318 — a programmatic scroll produces exactly ONE scroll event. Consume
+      // the flag here so a user scroll immediately after it is classified as
+      // user-driven instead of being swallowed by a still-set flag.
+      const programmatic = programmaticRef.current
+      if (programmatic) programmaticRef.current = false
       const result = nextStickStateOnScroll({
         currentStick: stickRef.current,
         prevScrollTop: prevScrollTopRef.current,
         metrics: el,
-        programmatic: programmaticRef.current
+        programmatic
       })
       stickRef.current = result.stick
       setDetached(result.detached)
@@ -477,7 +495,11 @@ export default function MessageList({
   // reset hint on session switch
   useEffect(() => { atTopHintRef.current = false; setAtTopReached(false) }, [active?.id])
 
-  // ResizeObserver to preserve pin-to-bottom when content size changes
+  // ResizeObserver to preserve pin-to-bottom when content size changes.
+  // #318 — observing the scroll CONTAINER alone misses the common streaming case:
+  // the container height is fixed by flex, while the inner rows grow. Observe
+  // every child (re-observed on mutation) as well, so a token that makes a row
+  // taller still reattaches to the bottom.
   useEffect(() => {
     const el = listRef.current
     if (!el) return
@@ -494,9 +516,24 @@ export default function MessageList({
       }
     }
     const resizeObserver = new ResizeObserver(() => scheduleReattach())
+    const observed = new Set<Element>()
+    const observeChildren = (): void => {
+      for (const child of Array.from(el.children)) {
+        if (observed.has(child)) continue
+        observed.add(child)
+        resizeObserver.observe(child)
+      }
+    }
     resizeObserver.observe(el)
+    observeChildren()
+    const mutationObserver = new MutationObserver(() => {
+      observeChildren()
+      scheduleReattach()
+    })
+    mutationObserver.observe(el, { childList: true })
     return () => {
       cancelled = true
+      mutationObserver.disconnect()
       resizeObserver.disconnect()
     }
   }, [])
@@ -527,10 +564,15 @@ export default function MessageList({
       if (rAFScrollRef.current) cancelAnimationFrame(rAFScrollRef.current)
       rAFScrollRef.current = window.requestAnimationFrame(() => {
         if (!stickRef.current || !listRef.current) return
+        const gen = ++programmaticGenRef.current
         programmaticRef.current = true
-        el.scrollTop = el.scrollHeight
-        prevScrollTopRef.current = el.scrollTop
-        window.requestAnimationFrame(() => { programmaticRef.current = false })
+        try {
+          el.scrollTop = el.scrollHeight
+          prevScrollTopRef.current = el.scrollTop
+        } finally {
+          // Generation-matched: an older clear cannot disarm a newer scroll.
+          clearProgrammaticSoon(gen)
+        }
         rAFScrollRef.current = null
       })
     }
@@ -630,7 +672,7 @@ export default function MessageList({
                 nestedTools={m.role === 'assistant' ? toolsByAssistantId.get(m.id) : undefined}
                 suppressOwnThinking={suppressOwnThinkingIds.has(m.id)}
                 retry={buildRetry(m)}
-                processRail={railByAssistantId.has(m.id) ? <TurnProcessRail group={railByAssistantId.get(m.id)!} /> : undefined}
+                processRail={railByAssistantId.has(m.id) ? <TurnProcessRail key={railByAssistantId.get(m.id)!.turnKey} group={railByAssistantId.get(m.id)!} /> : undefined}
                 onEditSave={
                   onEditSave && active
                     ? (messageId, content, kbIds, kbSegments, knowledgeBases) =>
@@ -680,7 +722,7 @@ export default function MessageList({
         <div className="ft-bubble-wrap ft-bubble-wrap-assistant">
           <div className="ft-assistant-row">
             <div className="ft-assistant-col">
-              <TurnProcessRail group={trailingActiveRail} />
+              <TurnProcessRail key={trailingActiveRail.turnKey} group={trailingActiveRail} />
             </div>
           </div>
         </div>
@@ -728,14 +770,16 @@ export default function MessageList({
           onClick={() => {
             stickRef.current = true
             setDetached(false)
+            const gen = ++programmaticGenRef.current
             programmaticRef.current = true
-            if (listRef.current) {
-              listRef.current.scrollTop = listRef.current.scrollHeight
-              prevScrollTopRef.current = listRef.current.scrollTop
+            try {
+              if (listRef.current) {
+                listRef.current.scrollTop = listRef.current.scrollHeight
+                prevScrollTopRef.current = listRef.current.scrollTop
+              }
+            } finally {
+              clearProgrammaticSoon(gen)
             }
-            window.requestAnimationFrame(() => {
-              window.requestAnimationFrame(() => { programmaticRef.current = false })
-            })
           }}
           aria-label={t(locale, 'chat.jumpToBottom')}
           title={t(locale, 'chat.jumpToBottom')}

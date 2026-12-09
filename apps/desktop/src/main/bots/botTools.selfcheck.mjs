@@ -25,7 +25,7 @@
 // pack, automation pack job store, channel manager, session store). Only the two
 // process boundaries are stubbed: the human approval gate and the Electron
 // broadcaster.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -649,6 +649,83 @@ await check('E10 no group action survives in the sessions tool schema', async ()
     assert.ok(!schema.includes(dead), `group argument "${dead}" is still in the schema`)
   }
   assert.ok(schema.includes('create_session') && schema.includes('clear_inactive_sessions'), 'the two session actions must stay')
+})
+
+await check('E11 a refused write is audited as error, never as ok (validation runs inside mutate)', async () => {
+  const bot = botStore.createBot(dataRoot, { name: 'RefusedWrites' })
+
+  // Previously the store returned a result, `mutate()` wrote outcome:'ok', and
+  // only THEN did the caller throw — the trail claimed a write that never happened.
+  err(await call('bot.skills', { botId: bot.id, action: 'set_enabled', slug: 'missing-skill', enabled: false }), 'E_BOT_NOT_FOUND')
+  const skillRows = auditRows({ botId: bot.id, action: 'bot.skills.set_enabled' })
+  assert.equal(skillRows.length, 1, 'the refused skill toggle did not produce exactly one audit row')
+  assert.equal(skillRows.at(-1).outcome, 'error', 'a refused skill toggle was audited as ok')
+
+  // The memory pack throws on a missing entry (it does not return {removed:false}),
+  // so the refusal surfaces as a generic tool failure — the OUTCOME is what
+  // matters: it must be audited `error`, never `ok`.
+  err(await call('bot.memory', { botId: bot.id, action: 'delete', target: 'user', content: 'never stored' }), 'E_BOT_TOOL_FAILED')
+  const memRows = auditRows({ botId: bot.id, action: 'bot.memory.delete' })
+  assert.equal(memRows.length, 1)
+  assert.equal(memRows.at(-1).outcome, 'error', 'a refused memory delete was audited as ok')
+
+  // The UI-side deletion path must report the truth too (no hardcoded `removed: true`).
+  ok(await call('bot.memory', { botId: bot.id, action: 'add', target: 'user', content: 'remove me' }))
+  const uiRemoved = await botTools.removeBotMemoryForUi(dataRoot, bot.id, 'user', 'remove me')
+  assert.equal(uiRemoved.removed, true, 'removing a real memory entry from the UI reported failure')
+  let uiMissingThrew = false
+  try {
+    await botTools.removeBotMemoryForUi(dataRoot, bot.id, 'user', 'never stored')
+  } catch {
+    uiMissingThrew = true
+  }
+  assert.equal(uiMissingThrew, true, 'removing a missing memory entry from the UI claimed success')
+})
+
+await check('E12 clear_inactive_sessions measures updatedAt and transcript mtime, not just createdAt', async () => {
+  const bot = botStore.createBot(dataRoot, { name: 'SessClock' })
+  const byUpdatedAt = ok(await call('bot.sessions', { botId: bot.id, action: 'create_session', title: 'old updatedAt' }))
+  const byMtime = ok(await call('bot.sessions', { botId: bot.id, action: 'create_session', title: 'old transcript' }))
+  const keptByUpdatedAt = ok(await call('bot.sessions', { botId: bot.id, action: 'create_session', title: 'recent activity' }))
+
+  const old = Date.now() - 40 * 86_400_000
+  const indexFile = join(dataRoot, 'sessions', 'index.json')
+  const index = JSON.parse(readFileSync(indexFile, 'utf8'))
+  for (const item of index.items) {
+    delete item.firstMessageAt
+    if (item.sessionId === byUpdatedAt.sessionId) {
+      item.createdAt = Date.now()
+      item.updatedAt = old
+    } else if (item.sessionId === byMtime.sessionId) {
+      item.createdAt = Date.now()
+      delete item.updatedAt
+    } else if (item.sessionId === keptByUpdatedAt.sessionId) {
+      item.createdAt = old
+      item.updatedAt = Date.now()
+    }
+  }
+  writeFileSync(indexFile, JSON.stringify(index), 'utf8')
+
+  // A recent createdAt must not rescue a session whose transcript was last used
+  // 40 days ago: the file mtime is the real activity signal.
+  const writeOldTranscript = (abs) => {
+    const dir = join(abs, 'transcripts')
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'session.jsonl')
+    writeFileSync(file, '{"type":"message"}\n')
+    utimesSync(file, old / 1000, old / 1000)
+  }
+  writeOldTranscript(byMtime.absolutePath)
+  writeOldTranscript(keptByUpdatedAt.absolutePath)
+
+  gateVerdict = 'allow'
+  const swept = ok(
+    await call('bot.sessions', { botId: bot.id, action: 'clear_inactive_sessions', olderThanDays: 30 }, { attended: true }),
+  )
+  assert.ok(swept.removed.includes(byUpdatedAt.sessionId), 'a session with an old updatedAt survived')
+  assert.ok(swept.removed.includes(byMtime.sessionId), 'a session with an old transcript mtime survived')
+  assert.equal(swept.removed.includes(keptByUpdatedAt.sessionId), false, 'a recently updated session was swept')
+  assert.ok(existsSync(keptByUpdatedAt.absolutePath), 'the recently active session dir was deleted')
 })
 
 await check('F1 audit is one JSONL row per mutation with the caller, the target and the outcome', async () => {

@@ -15,16 +15,32 @@ export function parseCopilotUsage(data: unknown): QuotaSnapshot {
         if (!allowedKeys.includes(key)) continue;
         const v = val as Record<string, unknown>;
         if ((v.entitlement as number | undefined) === 0) continue;
-        const remaining = (v.quota_remaining as number | undefined) ?? (v.unlimited === true ? 0 : 100 - ((v.percent_remaining as number | undefined) ?? 0));
-        const used = (v.credits_used as number) ?? 0;
-        const limit = (v.total_quota as number) ?? 100;
-        const status = (v.unlimited === true && v.has_quota !== true) ? 'rejected' : (remaining <= 0 ? 'rejected' : 'ok');
+        const unlimited = v.unlimited === true && v.has_quota !== false;
+        const managed = v.unlimited === true && v.has_quota === false;
+        const percent = typeof v.percent_remaining === 'number' ? v.percent_remaining : undefined;
+        const quotaRemaining = typeof v.quota_remaining === 'number' ? v.quota_remaining : undefined;
+        const creditsUsed = typeof v.credits_used === 'number' ? v.credits_used : undefined;
+        let remaining: number;
+        if (unlimited) remaining = 100;
+        else if (managed) remaining = 0;
+        else if (quotaRemaining !== undefined) remaining = quotaRemaining;
+        else if (percent !== undefined) remaining = percent;
+        else remaining = 100;
+        const used = unlimited
+            ? 0
+            : creditsUsed !== undefined
+                ? creditsUsed
+                : quotaRemaining === undefined && percent !== undefined
+                    ? Math.max(0, 100 - percent)
+                    : 0;
+        const limit = unlimited ? 0 : (typeof v.total_quota === 'number' ? v.total_quota : 100);
+        const status = unlimited ? 'ok' : (managed || remaining <= 0 ? 'rejected' : 'ok');
         const displayKey = key === 'premium_interactions' ? ((v.token_based_billing as boolean) ? 'Premium credits' : 'Premium requests') : key.charAt(0).toUpperCase() + key.slice(1);
         const ring: QuotaWindow = {
             id: key,
             name: displayKey,
             used: Math.round(used * 100) / 100,
-            limit: v.unlimited === true ? 0 : limit,
+            limit,
             status,
             resetsAt: resetDate
         };

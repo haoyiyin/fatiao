@@ -9,12 +9,36 @@ interface TurnProcessRailProps {
   group: TurnProcessGroup
 }
 
+/** #318 — the rail moves from `trailingActiveRail` (a sibling of the message
+ * list) to `railByAssistantId` (inside the final bubble) on the first assistant
+ * token. That is a different React position, so the component REMOUNTS and its
+ * local `expanded`/`userInteractedRef` reset — a user who had collapsed the rail
+ * saw it pop open again. The memory is keyed by the model's stable `turnKey`
+ * (not the id-derived `key`), bounded so long sessions don't grow forever. */
+type RailUiMemory = { expanded: boolean | null; userInteracted: boolean }
+const railUiMemory = new Map<string, RailUiMemory>()
+const RAIL_UI_MEMORY_MAX = 100
+function memoryKeyOf(group: TurnProcessGroup): string {
+  return group.turnKey || group.key
+}
+function rememberRailUi(key: string, next: RailUiMemory): void {
+  railUiMemory.delete(key)
+  railUiMemory.set(key, next)
+  while (railUiMemory.size > RAIL_UI_MEMORY_MAX) {
+    const oldest = railUiMemory.keys().next()
+    if (oldest.done) break
+    railUiMemory.delete(oldest.value)
+  }
+}
+
 function TurnProcessRailInner({ group }: TurnProcessRailProps): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
-  const [expanded, setExpanded] = useState(group.isActive)
+  const memoryKey = memoryKeyOf(group)
+  const saved = railUiMemory.get(memoryKey)
+  const [expanded, setExpanded] = useState(saved?.expanded ?? group.isActive)
   const wasActiveRef = useRef(group.isActive)
-  const userInteractedRef = useRef(false)
+  const userInteractedRef = useRef(saved?.userInteracted ?? false)
   const [liveMs, setLiveMs] = useState<number | null>(null)
   const activeStartRef = useRef<number | null>(null)
   // Derive live elapsed base time from first step's createdAt (fallback to activeStartRef)
@@ -48,17 +72,23 @@ function TurnProcessRailInner({ group }: TurnProcessRailProps): JSX.Element {
 
   // Auto-collapse when active -> inactive transition and user didn't interact
   useEffect(() => {
-    shouldCollapseRailOnFinish(wasActiveRef.current, group.isActive, userInteractedRef.current) && setExpanded(false)
+    if (shouldCollapseRailOnFinish(wasActiveRef.current, group.isActive, userInteractedRef.current)) {
+      setExpanded(false)
+      rememberRailUi(memoryKey, { expanded: false, userInteracted: userInteractedRef.current })
+    }
     wasActiveRef.current = group.isActive
-  }, [group.isActive])
+  }, [group.isActive, memoryKey])
 
   const toggleExpand = (): void => {
     userInteractedRef.current = true
-    setExpanded((v) => !v)
+    const next = !expanded
+    setExpanded(next)
+    rememberRailUi(memoryKey, { expanded: next, userInteracted: true })
   }
 
   const handleStepClick = (): void => {
     userInteractedRef.current = true
+    rememberRailUi(memoryKey, { expanded, userInteracted: true })
   }
 
   const summaryText = t(locale, 'chat.rail.summaryNoDuration', { count: group.stepCount })

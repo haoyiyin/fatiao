@@ -387,8 +387,12 @@ export function updateBot(dataRoot: string, botId: string, patch: UpdateBotInput
   }
   if (patch.soul !== undefined) {
     const soul = cleanOptional(patch.soul, 'soul', BOT_SOUL_MAX_CHARS)
-    if (soul === undefined) delete next.soul
-    else {
+    if (soul === undefined) {
+      delete next.soul
+      // Clearing a soul is a real mutation; without this bump `updatedAt` kept
+      // claiming the bot was untouched, so ordering never reflected it.
+      next.updatedAt = Date.now()
+    } else {
       next.soul = soul
       next.updatedAt = Date.now()
     }

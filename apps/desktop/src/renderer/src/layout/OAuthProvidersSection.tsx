@@ -48,6 +48,12 @@ interface PromptState {
 }
 
 const PROVIDER_COOLDOWN_MS = 30000
+const BUILTIN_OAUTH_PROVIDER_IDS = new Set(DEFAULT_OAUTH_PROVIDER_CATALOG.map(p => p.id))
+
+/** Only the built-in subscription providers own this panel — plugin-pack OAuth flows must not hijack it. */
+export function isBuiltinOAuthProviderId(id: unknown): id is string {
+  return typeof id === 'string' && BUILTIN_OAUTH_PROVIDER_IDS.has(id)
+}
 
 export function OAuthProvidersSection() {
   const { settings } = useSettings()
@@ -112,10 +118,10 @@ export function OAuthProvidersSection() {
       } else if (ev.type === 'oauth_quota_updated') {
         const pid = ev.providerId ?? ev.snapshot?.providerId
         const snap = ev.snapshot
-        if (snap && pid) {
+        if (snap && isBuiltinOAuthProviderId(pid)) {
           setQuotas(prev => ({ ...prev, [pid]: snap }))
         }
-      } else if (ev.type === 'device_code' && ev.providerId) {
+      } else if (ev.type === 'device_code' && isBuiltinOAuthProviderId(ev.providerId)) {
         activeLoginProviderRef.current = ev.providerId
         setPending({
           kind: 'device_code',
@@ -125,7 +131,7 @@ export function OAuthProvidersSection() {
         })
         setLoginOpen(true)
         setSelectedProviderId(ev.providerId)
-      } else if (ev.type === 'auth_url' && ev.providerId) {
+      } else if (ev.type === 'auth_url' && isBuiltinOAuthProviderId(ev.providerId)) {
         setPending({
           kind: 'auth_url',
           providerId: ev.providerId,
@@ -133,7 +139,7 @@ export function OAuthProvidersSection() {
         })
         setLoginOpen(true)
         setSelectedProviderId(ev.providerId)
-      } else if (ev.type === 'info' && ev.providerId) {
+      } else if (ev.type === 'info' && isBuiltinOAuthProviderId(ev.providerId)) {
         activeLoginProviderRef.current = ev.providerId
         setPending({
           kind: 'info',
@@ -146,6 +152,7 @@ export function OAuthProvidersSection() {
 
     const unsubPrompt = window.api.onModelAuthPrompt((payload) => {
       const p = payload as { requestId: string; providerId?: string; type?: string; message?: string; placeholder?: string; options?: { id: string; label: string }[] }
+      if (p.providerId != null && !isBuiltinOAuthProviderId(p.providerId)) return
       const pid = p.providerId ?? selectedProviderIdRef.current
       setPrompt({
         requestId: p.requestId,
@@ -259,6 +266,27 @@ export function OAuthProvidersSection() {
     await fetchProviders()
   }
 
+  const handleToggleLogin = () => {
+    if (!loginOpen) {
+      setLoginOpen(true)
+      return
+    }
+    // Closing the card must also cancel an in-flight login, otherwise the next
+    // click lands on a stale "Login already in progress" error.
+    const providerIdToCancel = activeLoginProviderRef.current ?? pending?.providerId ?? prompt?.providerId ?? selectedProviderId
+    if (loginInFlight || pending || prompt || activeLoginProviderRef.current) {
+      void window.api.modelAuthOAuthCancel(providerIdToCancel).catch(() => {})
+    }
+    loginSeqRef.current++
+    activeLoginProviderRef.current = null
+    setLoginInFlight(false)
+    setPending(null)
+    setPrompt(null)
+    setPromptInput('')
+    setLoginError(null)
+    setLoginOpen(false)
+  }
+
   useEffect(() => () => {
     if (activeLoginProviderRef.current) void window.api.modelAuthOAuthCancel(activeLoginProviderRef.current).catch(() => {})
   }, [])
@@ -295,6 +323,8 @@ export function OAuthProvidersSection() {
         snapshot: quotaSnap ?? status.snapshot,
         planBadge: status.planBadge ?? status.plan ?? quotaSnap?.plan,
         accountLabel: status.accountLabel ?? quotaSnap?.accountLabel,
+        actionUrl: status.actionUrl ?? quotaSnap?.actionUrl,
+        actionLabel: status.actionLabel ?? quotaSnap?.actionLabel,
       } : undefined
       return { ...cat, statusInfo: mergedStatus }
     })
@@ -323,7 +353,7 @@ export function OAuthProvidersSection() {
           <button type="button" className="ft-oauth-btn" data-ft-oauth-refresh-all="1" onClick={handleRefreshAll}>
             {t(locale, 'oauth.refresh')}
           </button>
-          <button type="button" className="ft-oauth-btn ft-oauth-btn-primary" data-ft-oauth-add="1" onClick={() => setLoginOpen(!loginOpen)}>
+          <button type="button" className="ft-oauth-btn ft-oauth-btn-primary" data-ft-oauth-add="1" onClick={handleToggleLogin}>
             {t(locale, 'oauth.addLogin')}
           </button>
         </div>

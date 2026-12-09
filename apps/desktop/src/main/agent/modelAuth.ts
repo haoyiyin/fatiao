@@ -689,7 +689,44 @@ export function getModelAuthRuntime(): Promise<ModelRuntime> {
   return runtimePromise
 }
 
-export function invalidateModelAuthRuntime(): void { runtimePromise = null }
+// ── auth runtime generation + invalidation listeners (#316 / #318) ─────────
+// Killing the cached singleton is NOT enough: every long-lived consumer that
+// snapshotted a runtime keeps its own `_modelRuntime` and therefore keeps
+// answering `No API key for <provider>/<model>` after the user signs in to a new
+// OAuth provider. The generation is a monotonic number those consumers can
+// cheaply compare against the value they built with, and the listener set lets
+// them invalidate eagerly (idle resident sessions, pooled sandbox workers).
+let authGeneration = 0
+const authInvalidationListeners = new Set<() => void>()
+
+/** Monotonic counter: bumps on EVERY `invalidateModelAuthRuntime()` call. */
+export function getModelAuthGeneration(): number {
+  return authGeneration
+}
+
+/**
+ * Register a callback fired after the singleton runtime is dropped (OAuth
+ * login/logout, custom-model CRUD, plugin provider sync). Returns an
+ * unsubscribe. A throwing listener can never break credential rotation.
+ */
+export function onModelAuthRuntimeInvalidated(cb: () => void): () => void {
+  authInvalidationListeners.add(cb)
+  return () => {
+    authInvalidationListeners.delete(cb)
+  }
+}
+
+export function invalidateModelAuthRuntime(): void {
+  runtimePromise = null
+  authGeneration += 1
+  for (const cb of [...authInvalidationListeners]) {
+    try {
+      cb()
+    } catch {
+      /* a listener must never break the invalidation itself */
+    }
+  }
+}
 
 /** Per-run isolated runtime: fresh credentials/models from disk; no shared mutation. */
 export async function createRunModelRuntime(root: string): Promise<ModelRuntime> {

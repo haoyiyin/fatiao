@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -72,7 +73,8 @@ try {
   assert.ok(existsSync(bigDest), 'missing file must be restored on refresh')
 
   // 4. seedBundledPluginsBoot installs light packs sync & defers heavy knowledge to heavyPromise
-  const { heavyPromise } = seedBundledPluginsBoot(freshDataRoot)
+  const boot1 = seedBundledPluginsBoot(freshDataRoot)
+  const { heavyPromise } = boot1
   assert.ok(
     existsSync(join(freshDataRoot, 'agent', 'plugins', 'small-pack', 'plugin.json')),
     'light pack must be seeded synchronously',
@@ -93,6 +95,40 @@ try {
   )
   const freshStamps = JSON.parse(readFileSync(join(freshDataRoot, 'agent', 'plugins', '.seed-stamps.json'), 'utf-8'))
   assert.ok(freshStamps.files['knowledge/knowledge.bin'], 'heavyPromise must record stamps')
+  // #318: the boot path must report what it seeded (index.ts refreshes the
+  // renderer plugin list + plugin providers from this) and left no staging dir.
+  assert.deepEqual(boot1.heavySeeded, ['knowledge'], `heavySeeded must report the seeded pack, got ${JSON.stringify(boot1.heavySeeded)}`)
+  const freshPlugins = join(freshDataRoot, 'agent', 'plugins')
+  assert.ok(
+    !readdirSync(freshPlugins).some((n) => n.startsWith('.seed-tmp-') || n.includes('.seed-old')),
+    'heavy seed must leave no staging/scratch dir behind',
+  )
+
+  // 4b. #318 atomic refresh: the pack is re-staged and swapped whole — the user's
+  // config.json + data/ survive, and the pack is never observable half-copied.
+  writeFileSync(join(freshPlugins, 'knowledge', 'config.json'), '{"user":"keep-me"}\n')
+  mkdirSync(join(freshPlugins, 'knowledge', 'data'), { recursive: true })
+  writeFileSync(join(freshPlugins, 'knowledge', 'data', 'notes.json'), '{"mine":true}\n')
+  writeFileSync(
+    join(knowledgePack, 'plugin.json'),
+    JSON.stringify({ id: 'knowledge', name: 'Knowledge', version: '1.1.0', api: 2, bricks: ['tools'] }),
+  )
+  writeFileSync(join(knowledgePack, 'knowledge.bin'), 'B'.repeat(131072))
+  const boot2 = seedBundledPluginsBoot(freshDataRoot)
+  await boot2.heavyPromise
+  assert.deepEqual(boot2.heavySeeded, ['knowledge'], 'refresh must be reported as seeded')
+  assert.equal(
+    JSON.parse(readFileSync(join(freshPlugins, 'knowledge', 'plugin.json'), 'utf-8')).version,
+    '1.1.0',
+    'heavy refresh must swap in the new manifest',
+  )
+  assert.equal(readFileSync(join(freshPlugins, 'knowledge', 'knowledge.bin'), 'utf-8'), 'B'.repeat(131072))
+  assert.equal(readFileSync(join(freshPlugins, 'knowledge', 'config.json'), 'utf-8'), '{"user":"keep-me"}\n')
+  assert.equal(readFileSync(join(freshPlugins, 'knowledge', 'data', 'notes.json'), 'utf-8'), '{"mine":true}\n')
+  assert.ok(
+    !readdirSync(freshPlugins).some((n) => n.startsWith('.seed-tmp-') || n.includes('.seed-old')),
+    'refresh must leave no staging/scratch dir behind',
+  )
 
   // 5. seedDefaultSkills oncePerProcess dedupe vs normal re-run
   const sampleSkill = FACTORY_SKILLS[0]

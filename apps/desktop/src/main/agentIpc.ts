@@ -1372,7 +1372,22 @@ export function registerAgentIpc(
         appendDiag(resolveLlmDataRoot(), { phase: 'queuePromote.sandbox', ok: sb.ok, reason: sb.reason })
         if (sb.ok) return { ok: true }
         if (sb.reason === 'idle') {
-          return submitGoal(sessionId, text, undefined, undefined)
+          // The raise gesture is the user acting in the composer's queue strip,
+          // exactly like a normal send: the promoted turn is ATTENDED (its user
+          // bubble is shown, approval context marks it composer-started). Passing
+          // `undefined` here made an idle promote behave like a scheduler run.
+          return submitGoal(
+            sessionId,
+            text,
+            undefined,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+          )
         }
         if (sb.reason === 'not-found') return { ok: false, message: '队列中无此条' }
         // 以下分支之前会落到 resident 的 r（no-resident 失败），消息误导 —— 改回具体原因。

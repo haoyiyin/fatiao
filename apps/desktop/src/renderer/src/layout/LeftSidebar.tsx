@@ -20,6 +20,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -38,6 +39,7 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { DEFAULT_BOT_ID, mainChatId, newSessionId } from '../state/mainChat'
 import { groupByProject } from '../state/sidebarRows'
+import { expandGroupsForSearch, normalizeProjectPathKey } from '../state/sidebarRows'
 import type { ProjectGroup } from '../state/sidebarRows'
 import type { SidebarSession } from '../state/sidebarRows'
 import { subscribeLocales, t } from '../i18n/i18n'
@@ -291,14 +293,14 @@ export default function LeftSidebar({
 
   // #281 — group sessions by project folder. The grouped result includes mainChat,
   // project groups sorted by label+path, and a Default group last.
-  const groupedResult = groupByProject(store.sessions.map(s => ({
+  const groupedResult = useMemo(() => groupByProject(store.sessions.map(s => ({
     ...s,
     title: resolveSessionTitle(s.title, locale),
   })), {
     activeSessionId: store.activeSessionId,
     botId,
     locale,
-  })
+  }), [store.sessions, store.activeSessionId, botId, locale])
   const { groups, defaultGroup } = groupedResult
   const [searchQuery, setSearchQuery] = useState('')
   // #281 — persist expandedGroups in localStorage so collapsing/re-opening sidebar preserves state.
@@ -348,11 +350,7 @@ export default function LeftSidebar({
     if (defaultGroup.sessions.some((s) => sessionTitleMatches(s.title, searchQuery))) {
       matchedGroups.add('')
     }
-    setExpandedGroups(prev => {
-      const next = new Set(prev)
-      for (const p of matchedGroups) next.add(p)
-      return next
-    })
+    setExpandedGroups(prev => expandGroupsForSearch(prev, matchedGroups))
   }, [searchActive, searchQuery, groups, defaultGroup])
   // Flatten for search: all sessions from groups + defaultGroup
   const allSessions = [...(groups as ProjectGroup[]).flatMap((g: ProjectGroup) => g.sessions), ...defaultGroup.sessions]
@@ -556,24 +554,25 @@ export default function LeftSidebar({
       }
       const newPath = res.value?.path ?? null
       const sessionIds = res.value?.sessionIds ?? []
-      // Migrate expandedGroups key from old path to new path
-      if (newPath && projectRenamePath === projectPath && expandedGroups.has(projectPath)) {
+      const oldKey = normalizeProjectPathKey(projectPath)
+      // Migrate the normalized expandedGroups key from old path to new path.
+      if (newPath && projectRenamePath === projectPath && expandedGroups.has(oldKey)) {
+        const newKey = normalizeProjectPathKey(newPath)
         setExpandedGroups(prev => {
           const next = new Set(prev)
-          next.delete(projectPath)
-          next.add(newPath)
+          next.delete(oldKey)
+          next.add(newKey)
           return next
         })
       }
-      for (const sid of sessionIds) {
-        dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: newPath })
+      // The backend returns disk-backed ids; also include in-memory draft sessions
+      // whose normalized project path matches, so no ghost group survives a rename.
+      const affected = new Set(sessionIds)
+      for (const s of store.sessions) {
+        if (s.projectPath && normalizeProjectPathKey(s.projectPath) === oldKey) affected.add(s.id)
       }
-      // Update in-memory draft sessions matching the normalized projectPath to prevent ghost old groups
-      for (const sid of sessionIds) {
-        const s = store.sessions.find(x => x.id === sid)
-        if (s?.projectPath === projectPath) {
-          dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: newPath })
-        }
+      for (const sid of affected) {
+        dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: newPath })
       }
     } catch {
       message.error(t(locale, 'nav.projectOperationFailed'))
@@ -598,10 +597,12 @@ export default function LeftSidebar({
           for (const sid of sessionIds) {
             dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: null })
           }
-          // Remove from expandedGroups
+          // Remove from expandedGroups (keys are normalized).
+          const key = normalizeProjectPathKey(projectPath)
           setExpandedGroups(prev => {
+            if (!prev.has(key)) return prev
             const next = new Set(prev)
-            next.delete(projectPath)
+            next.delete(key)
             return next
           })
         } catch {
@@ -856,6 +857,7 @@ export default function LeftSidebar({
           <>
             {/* Project groups */}
             {(filteredGroups as ProjectGroup[]).map((group: ProjectGroup) => {
+              const groupPath = group.rawProjectPath ?? group.projectPath
               const isExpanded = expandedGroups.has(group.projectPath)
               return (
                 <div key={group.projectPath} className="ft-project-group">
@@ -880,7 +882,7 @@ export default function LeftSidebar({
                     }}
                   >
                     <span style={{ transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform var(--ft-ease)', display: 'inline-block', fontSize: 10 }}>▶</span>
-                    {projectRenamePath === group.projectPath ? (
+                    {projectRenamePath === groupPath ? (
                       <Input
                         size="small"
                         autoFocus
@@ -889,12 +891,12 @@ export default function LeftSidebar({
                         onPressEnter={() => {
                           if (!projectRenameSubmitted.current) {
                             projectRenameSubmitted.current = true
-                            commitProjectRename(group.projectPath, renameDraft)
+                            commitProjectRename(groupPath, renameDraft)
                           }
                         }}
                         onBlur={() => {
                           if (!projectRenameSubmitted.current && !projectRenameCancelled.current) {
-                            commitProjectRename(group.projectPath, renameDraft)
+                            commitProjectRename(groupPath, renameDraft)
                           }
                         }}
                         onKeyDown={(e) => {
@@ -924,12 +926,12 @@ export default function LeftSidebar({
                             onMainViewChange('chat')
                             const sid = newSessionId()
                             dispatch({ type: 'session/create', sessionId: sid, botId })
-                            dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: group.projectPath })
+                            dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: group.rawProjectPath ?? group.projectPath })
                             focusComposerSoon()
                             return
                           }
-                          if (key === 'edit') startProjectRename(group.projectPath, group.label)
-                          else if (key === 'remove') requestProjectRemove(group.projectPath)
+                          if (key === 'edit') startProjectRename(group.rawProjectPath ?? group.projectPath, group.label)
+                          else if (key === 'remove') requestProjectRemove(group.rawProjectPath ?? group.projectPath)
                         },
                       }}
                     >
@@ -968,7 +970,7 @@ export default function LeftSidebar({
                               dispatch({ type: 'session/select', sessionId: s.id })
                               onMainViewChange('chat')
                               setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'select', sessionId: s.id }))
-                              if (projectRenamePath === group.projectPath) return
+                              if (projectRenamePath === groupPath) return
                               if (!isComposerFocusSuppressed()) requestComposerFocus()
                             }}
                             onDoubleClick={() => startRename(s.id, resolveSessionTitle(s.title, locale))}

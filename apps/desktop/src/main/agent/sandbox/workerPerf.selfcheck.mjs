@@ -1,5 +1,5 @@
 import { join, resolve, dirname } from 'path'
-import { readFileSync, existsSync, mkdirSync, rmSync } from 'fs'
+import { readFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { spawn } from 'child_process'
 import { fileURLToPath } from 'url'
@@ -141,4 +141,47 @@ const spawnPath = join(desktopDir, 'src', 'main', 'agent', 'sandbox', 'spawnSand
 const spawnContent = readFileSync(spawnPath, 'utf8')
 if (!spawnContent.includes('NODE_COMPILE_CACHE')) {
   throw new Error(`spawnSandboxedWorker.ts must reference NODE_COMPILE_CACHE`)
+}
+// #318: FATIAO_DISABLE_COMPILE_CACHE must be ON THE PASS LIST, otherwise the
+// documented kill switch only works for the inproc seat: the sandboxed worker is
+// the default seat and never sees the host's env var.
+if (!/\n\s*'FATIAO_DISABLE_COMPILE_CACHE',/.test(spawnContent)) {
+  throw new Error(`spawnSandboxedWorker.ts must pass FATIAO_DISABLE_COMPILE_CACHE to the worker`)
+}
+if (!spawnContent.includes('\r\n')) {
+  throw new Error(`spawnSandboxedWorker.ts must keep CRLF line endings`)
+}
+
+// Behavioral: with the kill switch set, the REAL worker must not create a V8
+// compile cache under its dataRoot (agentWorker.ts:1608 gates the enable call).
+{
+  const disabledRoot = join(tmpdir(), `fatiao-worker-nocache-${process.pid}-${Date.now()}`)
+  mkdirSync(disabledRoot, { recursive: true })
+  try {
+    const env = { ...process.env, FATIAO_DATA_ROOT: disabledRoot, FATIAO_DISABLE_COMPILE_CACHE: '1' }
+    delete env.NODE_COMPILE_CACHE
+    const run = await runWorker(env, { closeStdinOnReady: true })
+    assertReady(run.out, 'nocache')
+    const cacheDir = join(disabledRoot, 'cache', 'v8-compile-cache')
+    const files = existsSync(cacheDir) ? readdirSync(cacheDir) : []
+    if (files.length > 0) {
+      throw new Error(`FATIAO_DISABLE_COMPILE_CACHE=1 still produced cache files: ${files.join(',')}`)
+    }
+  } finally {
+    rmSync(disabledRoot, { recursive: true, force: true })
+  }
+}
+
+// #318: Low-IL workers need write permission on the compile-cache dir, so it
+// must be part of the win32 global icacls stamp (workerHost.ts spawnFreshWorker).
+const workerHostPath = join(desktopDir, 'src', 'main', 'agent', 'sandbox', 'workerHost.ts')
+const workerHostContent = readFileSync(workerHostPath, 'utf8')
+const stampStart = workerHostContent.indexOf('const globalStampDirs = [')
+const stampEnd = stampStart >= 0 ? workerHostContent.indexOf(']', stampStart) : -1
+const stampBlock = stampStart >= 0 && stampEnd > stampStart ? workerHostContent.slice(stampStart, stampEnd) : ''
+if (!stampBlock.includes("join(dr, 'cache', 'v8-compile-cache')")) {
+  throw new Error(`workerHost.ts win32 globalStampDirs must include the V8 compile cache dir (got: ${stampBlock.slice(0, 200)})`)
+}
+if (!/process\.platform === 'win32'[\s\S]{0,6000}?const globalStampDirs = \[/.test(workerHostContent)) {
+  throw new Error(`globalStampDirs must live inside the win32 branch`)
 }

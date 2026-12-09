@@ -278,7 +278,12 @@ export function buildRingTooltip(w: QuotaWindowView, mode: QuotaDisplayMode, loc
     parts.push(t(locale, 'oauth.quota.tooltipUnavailable'))
     return parts.join(' ')
   }
-  const clampedUsed = Math.max(0, Math.min(100, w.used ?? 0))
+  // Normalize against `limit` exactly like `computeRingMetrics` does: a window
+  // reported as `{ used: 500, limit: 1000 }` is 50% used, not 100%.
+  const normalizedUsed = typeof w.limit === 'number' && Number.isFinite(w.limit) && w.limit > 0 && w.limit !== 100
+    ? ((w.used ?? 0) / w.limit) * 100
+    : (w.used ?? 0)
+  const clampedUsed = Math.max(0, Math.min(100, normalizedUsed))
   const clampedLeft = Math.max(0, 100 - clampedUsed)
   parts.push(t(locale, 'oauth.quota.tooltipUsed', { pct: `${Math.round(clampedUsed)}%` }))
   parts.push(t(locale, 'oauth.quota.tooltipLeft', { pct: `${Math.round(clampedLeft)}%` }))

@@ -9,6 +9,7 @@
  */
 import type { QuotaSnapshot, OAuthSubscriptionAdapter } from './types'
 import { getOAuthAdapter, listOAuthAdapters } from './registry'
+import { sanitizeOAuthError } from './providers/shared'
 import type { Credential } from '@earendil-works/pi-ai'
 
 export type OAuthQuotaServiceOptions = {
@@ -31,8 +32,28 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
   const snapshots = new Map<string, QuotaSnapshot>()
   const inFlight = new Map<string, Promise<QuotaSnapshot>>()
   const cooldown = new Map<string, number>()
+  /**
+   * Per-provider epoch. Bumped by clearProvider() (logout) and dispose() so an
+   * in-flight doReadQuota that resolves AFTER logout cannot write a snapshot
+   * back into the cache and resurrect a signed-out provider.
+   */
+  const generation = new Map<string, number>()
+  /**
+   * Module-local dispose epoch. dispose() clears the generation map, so
+   * generationOf() falls back to 0 for every provider afterwards — a read that
+   * captured `startedAt = 0` would then look current again. The epoch makes a
+   * dispose that happened mid-read observable regardless of generation values.
+   */
+  let disposeEpoch = 0
   let pollInterval: ReturnType<typeof setInterval> | null = null
   let pollingActive = false
+
+  function generationOf(providerId: string): number {
+    return generation.get(providerId) ?? 0
+  }
+  function bumpGeneration(providerId: string): void {
+    generation.set(providerId, generationOf(providerId) + 1)
+  }
 
   async function doReadQuota(providerId: string): Promise<QuotaSnapshot> {
     const adapter = getOAuthAdapter(providerId)
@@ -76,7 +97,7 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
           ...prev,
           status: 'error',
           stale: true,
-          error: String(err),
+          error: sanitizeOAuthError(String(err)),
           readAt: new Date().toISOString(),
         }
       }
@@ -105,13 +126,17 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
       }
       return
     }
+    const startedAt = generationOf(providerId)
+    const startedDispose = disposeEpoch
     const p = (async () => {
       try {
         const snap = await doReadQuota(providerId)
+        if (disposeEpoch !== startedDispose || generationOf(providerId) !== startedAt) return snap
         snapshots.set(providerId, snap)
         opts.onSnapshotUpdated(snap)
         return snap
       } catch (err) {
+        if (disposeEpoch !== startedDispose || generationOf(providerId) !== startedAt) throw err
         const code = (err as { code?: unknown } | null)?.code
         const prev = snapshots.get(providerId)
         if (code === 'E_OAUTH_EXPIRED') {
@@ -132,7 +157,7 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
             ...prev,
             status: 'error',
             stale: true,
-            error: String(err),
+            error: sanitizeOAuthError(String(err)),
             readAt: new Date().toISOString(),
           }
           snapshots.set(providerId, staleSnap)
@@ -154,11 +179,23 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
     refreshProvider: refreshProviderInternal,
 
     recordPassiveSnapshot: (snapshot: QuotaSnapshot) => {
+      const prev = snapshots.get(snapshot.providerId)
+      // A passive 2xx often carries no quota data. Never let an empty passive
+      // snapshot clobber an active read that already produced real windows.
+      if (
+        prev &&
+        prev.windows.length > 0 &&
+        snapshot.windows.length === 0 &&
+        ((snapshot.status as string) === 'ok' || (snapshot.status as string) === 'unknown')
+      ) {
+        return
+      }
       snapshots.set(snapshot.providerId, snapshot)
       opts.onSnapshotUpdated(snapshot)
     },
 
     clearProvider: (providerId: string) => {
+      bumpGeneration(providerId)
       snapshots.delete(providerId)
       cooldown.delete(providerId)
       inFlight.delete(providerId)
@@ -173,7 +210,7 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
             if (cred && !snapshots.has(adapter.id)) {
               void refreshProviderInternal(adapter.id, { force: true }).catch(() => {})
             }
-          })
+          }).catch(() => {})
         }
         pollInterval = setInterval(() => {
           if (!pollingActive) {
@@ -182,8 +219,18 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
             return
           }
           for (const adapter of listOAuthAdapters()) {
-            if (adapter.readQuota && snapshots.has(adapter.id)) {
-              void refreshProviderInternal(adapter.id, { force: true }).catch(() => {})
+            // Retry every signed-in provider with a real readQuota, including
+            // ones whose first read errored (they hold an error snapshot, so
+            // has() alone would stop them from ever recovering). The credential
+            // gate matters: doReadQuota() returns a fake `expired` snapshot when
+            // there is no credential, so polling every adapter blindly would
+            // pollute signed-out providers with bogus expired state.
+            if (adapter.readQuota) {
+              void opts.getCredential(adapter.id).then((cred) => {
+                if (cred && cred.type === 'oauth') {
+                  void refreshProviderInternal(adapter.id, { force: true }).catch(() => {})
+                }
+              }).catch(() => {})
             }
           }
         }, 60_000).unref()
@@ -197,6 +244,7 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
     },
 
     dispose: () => {
+      disposeEpoch += 1
       pollingActive = false
       if (pollInterval) {
         clearInterval(pollInterval)
@@ -205,6 +253,8 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
       snapshots.clear()
       inFlight.clear()
       cooldown.clear()
+      for (const id of [...generation.keys()]) bumpGeneration(id)
+      generation.clear()
     },
 
     snapshots,

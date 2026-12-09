@@ -310,6 +310,16 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     /** #186-4: a write requested while a composition is open — applied in onCompositionEnd.
      *  One slot: the LAST request wins (a stale draft must not outrank a newer one). */
     const pendingWriteRef = useRef<{ text: string } | { clear: true } | null>(null)
+    /** #318 — last text this input REPORTED. `onInput`, the next-tick
+     *  `onCompositionEnd` and the DOM observer can all run for the same edit;
+     *  emitting the identical string again makes the host persist/echo a draft
+     *  that did not change. Dedupe is by value (text is the whole payload). */
+    const lastReportedTextRef = useRef<string | null>(null)
+    const emitTextChange = useCallback((text: string) => {
+      if (lastReportedTextRef.current === text) return
+      lastReportedTextRef.current = text
+      onTextChangeRef.current?.(text)
+    }, [])
     const onComposingChangeRef = useRef(onComposingChange)
     const isComposing = (e?: { nativeEvent?: { isComposing?: boolean }; isComposing?: boolean; keyCode?: number }) =>
       composingRef.current || e?.nativeEvent?.isComposing === true || e?.isComposing === true || e?.keyCode === 229
@@ -632,10 +642,10 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       }
       if (keepRange) restoreCharRange(root, keepRange)
       knownIdsRef.current = getKbIds(root)
-      onTextChangeRef.current?.(text)
+      emitTextChange(text)
       builtRef.current = true
       syncEmptyAttr(root, composingRef.current)
-    }, [kbIds, showKbChips, rebuildDom, rebuildFromSegments, initialSegments])
+    }, [kbIds, showKbChips, rebuildDom, rebuildFromSegments, initialSegments, emitTextChange])
 
     // Sync chip labels once kbOptions finish loading.
     useEffect(() => {
@@ -794,9 +804,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         }
         rebuildDom(root, getKbIds(root), text, getAttachments(root), getMentions(root))
         knownIdsRef.current = getKbIds(root)
-        onTextChangeRef.current?.(text)
+        emitTextChange(text)
       },
-      [rebuildDom],
+      [rebuildDom, emitTextChange],
     )
 
     const clear = useCallback(() => {
@@ -812,11 +822,11 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       knownIdsRef.current = []
       knownMentionIdsRef.current = []
       knownAttachmentIdsRef.current = []
-      onTextChangeRef.current?.('')
+      emitTextChange('')
       onKbIdsChangeRef.current?.([])
       onAttachmentsChangeRef.current?.([])
       onMentionsChangeRef.current?.([])
-    }, [rebuildDom])
+    }, [rebuildDom, emitTextChange])
 
     /** Apply a write that was requested while a composition was open. Returns true
      *  when something was applied (the caller then skips its own text report). */
@@ -831,7 +841,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         knownIdsRef.current = []
         knownMentionIdsRef.current = []
         knownAttachmentIdsRef.current = []
-        onTextChangeRef.current?.('')
+        emitTextChange('')
         onKbIdsChangeRef.current?.([])
         onAttachmentsChangeRef.current?.([])
         onMentionsChangeRef.current?.([])
@@ -840,9 +850,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       rebuildDom(root, getKbIds(root), pending.text, getAttachments(root), getMentions(root))
       knownIdsRef.current = getKbIds(root)
       knownMentionIdsRef.current = getMentionIds(root)
-      onTextChangeRef.current?.(pending.text)
+      emitTextChange(pending.text)
       return true
-    }, [rebuildDom])
+    }, [rebuildDom, emitTextChange])
 
     // #186-4 M1 — React attaches `compositionstart`/`compositionend` to the ROOT
     // CONTAINER in the bubble phase, so a caller that runs in the same native
@@ -863,7 +873,13 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       // empty-block residue an emptied editor does — drop it before reporting.
       if (!flushPendingWrite()) {
         dropEmptyResidue(root)
-        onTextChangeRef.current?.(readText(root))
+        // Inline (not emitTextChange) so the ORDER stays visible to the pinned
+        // IME selfcheck: flush the stashed write, then report the composed text.
+        const nextText = readText(root)
+        if (lastReportedTextRef.current !== nextText) {
+          lastReportedTextRef.current = nextText
+          onTextChangeRef.current?.(nextText)
+        }
       }
       syncEmptyAttr(root, false)
     }, [flushPendingWrite, setComposing])
@@ -965,9 +981,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       // QA-1028 #1: deleting the last character leaves a `<br>` behind, which readText
       // trims away — normalize on the deletions that empty the box.
       if (ne.inputType?.startsWith('delete')) dropEmptyResidue(root)
-      onTextChangeRef.current?.(readText(root))
+      emitTextChange(readText(root))
       syncEmptyAttr(root, false)
-    }, [])
+    }, [emitTextChange])
 
     const handleKeyDown = useCallback(
       (e: KeyboardEvent<HTMLDivElement>) => {
@@ -1029,8 +1045,11 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       sel?.removeAllRanges()
       sel?.addRange(after)
       savedRangeRef.current = after
-      onTextChangeRef.current?.(readText(root))
-    }, [])
+      // #318 — plain-text paste inserts nodes imperatively, so no `input` event
+      // follows: report once here and flip the placeholder immediately.
+      syncEmptyAttr(root, composingRef.current)
+      emitTextChange(readText(root))
+    }, [emitTextChange])
 
     return (
       <div className="ft-composer-chip-wrap">

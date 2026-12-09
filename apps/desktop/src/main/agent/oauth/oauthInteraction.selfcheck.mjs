@@ -266,6 +266,35 @@ export default { ipcMain, shell, safeStorage, app, getOpenedUrls, resetOpenedUrl
     pass();
   }
 
+
+  // Test 6b: rejectAllPending(reason, providerId) only rejects matching provider prompts
+  {
+    capturedEvents = [];
+    const interactionMod = await import('../modelAuthInteraction.ts');
+    const ctrl = new AbortController();
+    const a = interactionMod.createAuthInteraction(ctrl.signal, 'scope-prov-a');
+    const b = interactionMod.createAuthInteraction(ctrl.signal, 'scope-prov-b');
+    const pA = a.prompt({ type: 'text', message: 'A wait' });
+    const pB = b.prompt({ type: 'text', message: 'B wait' });
+
+    const evtA = capturedEvents.find(e => e.channel === 'modelAuth:prompt' && e.payload.providerId === 'scope-prov-a');
+    const evtB = capturedEvents.find(e => e.channel === 'modelAuth:prompt' && e.payload.providerId === 'scope-prov-b');
+    assert(evtA && evtB, 'both provider prompts should be emitted');
+
+    let rejectedA = false;
+    pA.catch(() => { rejectedA = true });
+    interactionMod.rejectAllPending('Login cancelled', 'scope-prov-a');
+    await new Promise(r => setImmediate(r));
+    assert(rejectedA === true, 'matching provider prompt must be rejected');
+    assert(interactionMod.resolveAuthPrompt(evtB.payload.requestId, 'keep') === true, 'other provider prompt must survive');
+    const kept = await pB;
+    assert(kept === 'keep', 'other provider prompt resolves with its own answer');
+    // Drain A rejection so it is not unhandled.
+    await pA.catch(() => {});
+
+    pass();
+  }
+
   // Test 7: preload forwards options
   {
     const preloadPath = join(__dirname, '../../../preload/index.ts');

@@ -581,27 +581,27 @@ function Root(): JSX.Element {
   return (
     <SettingsProvider>
       <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', overflowY: 'auto' }}>
-        <div id="markdown-pane" style={{ height: 260, border: '1px solid var(--ft-border-strong)' }}>
+        <div id="markdown-pane" style={{ height: 260, border: 'var(--ft-border-strong)' }}>
           <MarkdownPane />
         </div>
-        <div id="csv-pane" style={{ height: 260, border: '1px solid var(--ft-border-strong)' }}>
+        <div id="csv-pane" style={{ height: 260, border: 'var(--ft-border-strong)' }}>
           <CsvPane />
         </div>
-        <div id="webdeck-pane" style={{ height: 340, border: '1px solid var(--ft-border-strong)' }}>
+        <div id="webdeck-pane" style={{ height: 340, border: 'var(--ft-border-strong)' }}>
           <WebDeckPane />
         </div>
-        <div id="pdf-pane" style={{ flex: 1, minHeight: 200, border: '1px solid var(--ft-border-strong)' }}>
+        <div id="pdf-pane" style={{ flex: 1, minHeight: 200, border: 'var(--ft-border-strong)' }}>
           <PdfPane />
         </div>
         <div
           id="composer-pane"
-          style={{ height: 220, flex: '0 0 220px', display: 'flex', flexDirection: 'column', border: '1px solid var(--ft-border-strong)' }}
+          style={{ height: 220, flex: '0 0 220px', display: 'flex', flexDirection: 'column', border: 'var(--ft-border-strong)' }}
         >
           <ComposerPane />
         </div>
         <div
           id="messages-pane"
-          style={{ height: 320, flex: '0 0 320px', display: 'flex', flexDirection: 'column', border: '1px solid var(--ft-border-strong)' }}
+          style={{ height: 320, flex: '0 0 320px', display: 'flex', flexDirection: 'column', border: 'var(--ft-border-strong)' }}
         >
           <MessagesPane />
         </div>

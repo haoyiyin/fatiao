@@ -736,6 +736,50 @@ await test('nousPortal selfcheck: listModels falls back on empty data, malformed
   }
 })
 
+
+// === refresh classifies HTTP 401 as OAuthCredentialExpiredError ===
+await test('nousPortal selfcheck: refresh 401 throws OAuthCredentialExpiredError', async () => {
+  const { OAuthCredentialExpiredError } = await import('../types.ts')
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('{"error":"invalid_grant"}', { status: 401 })
+  try {
+    const store = {
+      read: async () => ({ type: 'oauth', access: 'a', refresh: 'r', expires: Date.now() + 3600_000 }),
+      modify: async (_id, fn) => fn({ type: 'oauth', access: 'a', refresh: 'r', expires: Date.now() + 3600_000 }),
+      delete: async () => {},
+    }
+    const adapter = createNousPortalAdapter({ credentialStore: store })
+    let threw = null
+    try {
+      await adapter.refresh({ dataRoot: '/tmp' }, { type: 'oauth', access: 'a', refresh: 'r' })
+    } catch (err) {
+      threw = err
+    }
+    assert.ok(threw instanceof OAuthCredentialExpiredError, 'HTTP 401 refresh must throw OAuthCredentialExpiredError')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// === forwardRequest propagates ctx.signal ===
+await test('nousPortal selfcheck: forwardRequest passes ctx.signal to upstream fetch', async () => {
+  const realFetch = globalThis.fetch
+  let capturedSignal
+  globalThis.fetch = async (_url, init) => { capturedSignal = init?.signal; return new Response('{}', { status: 200 }) }
+  try {
+    const adapter = createNousPortalAdapter()
+    const ctrl = new AbortController()
+    const cred = { type: 'oauth', access: 'tok', extra: { inferenceBaseUrl: 'https://inference-api.nousresearch.com/v1' } }
+    await adapter.forwardRequest(
+      { dataRoot: '/tmp', signal: ctrl.signal, getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} },
+      { method: 'POST', path: '/v1/chat/completions', search: '', headers: {}, body: new Uint8Array() },
+    )
+    assert.strictEqual(capturedSignal, ctrl.signal, 'ctx.signal must be forwarded to upstream fetch')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
 

@@ -308,5 +308,33 @@ test('.ft-chat-jump-bottom uses absolute positioning with centered layout', () =
   assert.ok(!styleBlock.includes('align-self: center'), '.ft-chat-jump-bottom must NOT have align-self: center')
 })
 
+// #318 — negative durations (clock skew) must clamp instead of rendering "-1.2s".
+test('formatRailDuration clamps negative values', () => {
+  assert.strictEqual(formatRailDuration(-1200), '0ms')
+  assert.strictEqual(formatRailDuration(-1), '0ms')
+  assert.strictEqual(formatRailDuration(0), '0ms')
+})
+
+// #318 — the trailing -> attached rail handoff must keep a stable turnKey even
+// though the segment id list (and therefore `key`) grows by the assistant row.
+test('turnKey is stable across the trailing-active to attached rail handoff', () => {
+  const base = { runId: 'r1', turnId: 't1', createdAt: 1000 }
+  const before = buildTurnProcessLayout([
+    { id: 'u1', role: 'user', content: 'hi' },
+    { id: 'tool1', role: 'tool-call', toolName: 'read', toolRunning: true, ...base },
+  ], true)
+  assert.ok(before.trailingActiveRail, 'tool-only active segment has a trailing rail')
+
+  const after = buildTurnProcessLayout([
+    { id: 'u1', role: 'user', content: 'hi' },
+    { id: 'tool1', role: 'tool-call', toolName: 'read', toolRunning: false, toolOk: true, durationMs: 200, ...base },
+    { id: 'a1', role: 'assistant', content: 'done', createdAt: 1400, ...base },
+  ], false)
+  const attached = Array.from(after.railByAssistantId.values())[0]
+  assert.ok(attached, 'final assistant owns the attached rail')
+  assert.notStrictEqual(before.trailingActiveRail.key, attached.key, 'id-derived key changes (why memory must not use it)')
+  assert.strictEqual(before.trailingActiveRail.turnKey, attached.turnKey, 'turnKey stays stable across the handoff')
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

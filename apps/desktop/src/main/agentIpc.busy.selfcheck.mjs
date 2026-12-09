@@ -255,7 +255,7 @@ check('skipDrain.delete(sessionId) is still submitGoal FIRST statement', () => {
 
 check('pinned executeGoal(...) direct call line is VERBATIM', () => {
   assert(
-    src.includes('executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId)'),
+    src.includes('executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions)'),
     'pinned executeGoal(...) call line changed',
   )
 })

@@ -603,6 +603,89 @@ try {
       assert.deepEqual(hopChainLog[i], expectedChain, `hop chain ${i} was clobbered`)
     }
   })
+
+  // ── 13. A caller that cancels WHILE QUEUED must never start a target run ────
+  await checkAsync('[13] a caller aborted behind prevTail never starts the target run', async () => {
+    const ac = new AbortController()
+    let firstStarted = false
+    let releaseFirst
+    let secondRan = 0
+    const first = a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-a',
+      targetBotId: 'bot-b',
+      message: 'holds the queue',
+      runTargetFn: async () => {
+        firstStarted = true
+        await new Promise((resolve) => { releaseFirst = resolve })
+        return { ok: true, text: 'first done' }
+      },
+    })
+    for (let i = 0; i < 100 && !firstStarted; i++) await new Promise((r) => setTimeout(r, 2))
+    assert.equal(firstStarted, true, 'the first target never started')
+
+    const second = a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-a',
+      targetBotId: 'bot-b',
+      message: 'cancelled while queued',
+      signal: ac.signal,
+      runTargetFn: async () => {
+        secondRan += 1
+        return { ok: true, text: 'must not run' }
+      },
+    })
+    // The second call is now waiting on the first call's tail.
+    await new Promise((r) => setTimeout(r, 30))
+    ac.abort()
+    const secondRes = await second
+    releaseFirst()
+    const firstRes = await first
+    assert.equal(secondRes.code, a2a.E_A2A_CANCELLED, `got ${secondRes.code}`)
+    assert.equal(secondRan, 0, 'a cancelled queued caller started a run nobody could observe')
+    assert.equal(firstRes.ok, true, 'cancelling the waiter must not disturb the in-flight turn: ' + JSON.stringify(firstRes))
+  })
+
+  // ── 13b. An aborted runner is cooperative: the queue slot waits for it ─────
+  await checkAsync('[13b] an aborted run holds the target queue until it settles, with no overlap', async () => {
+    const ac = new AbortController()
+    const events = []
+    const pending = a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-a',
+      targetBotId: 'bot-c',
+      message: 'ignores abort for a while',
+      signal: ac.signal,
+      runTargetFn: async () => {
+        events.push('start')
+        await new Promise((r) => setTimeout(r, 120))
+        events.push('end')
+        return { ok: true, text: 'late reply' }
+      },
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    ac.abort()
+    const abortedAt = Date.now()
+    const res = await pending
+    const elapsed = Date.now() - abortedAt
+    assert.equal(res.code, a2a.E_A2A_CANCELLED, `got ${res.code}`)
+    assert.deepEqual(events, ['start', 'end'], 'invokeA2a returned before the aborted run settled')
+    assert.ok(elapsed >= 60, `settle wait too short (${elapsed}ms); the next caller could overlap`)
+
+    events.length = 0
+    const next = await a2a.invokeA2a({
+      dataRoot: root,
+      callerBotId: 'bot-a',
+      targetBotId: 'bot-c',
+      message: 'next turn',
+      runTargetFn: async () => {
+        events.push('start2')
+        return { ok: true, text: 'next' }
+      },
+    })
+    assert.equal(next.ok, true)
+    assert.deepEqual(events, ['start2'], 'the next turn started before the aborted one released the queue')
+  })
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

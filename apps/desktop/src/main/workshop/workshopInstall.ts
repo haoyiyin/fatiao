@@ -67,6 +67,25 @@ import {
 import { createBot, getBot, updateBot, isReservedBotId, botSkillsDir } from '../bots/store'
 import { sanitizeBotAvatar, sanitizeBotDefaultModel, BOT_PACKAGE_MARKER, BOT_PACKAGE_VERSION, redactBotText, type BotWorkshopManifest } from './workshopPublish'
 
+/**
+ * Provider ids that can actually be resolved on THIS machine: pi's runtime
+ * providers (builtins + custom_* + plugin_*) at the moment of import. A bot's
+ * published `defaultModel` is only adopted when its provider exists here;
+ * `undefined` means "could not ask" and disables the filter (never silently
+ * drops a model just because the runtime was not ready).
+ */
+async function collectAvailableProviderIds(dataRoot: string): Promise<Set<string> | undefined> {
+  try {
+    const { getModelAuthRuntime } = await import('../agent/modelAuth')
+    const runtime = await getModelAuthRuntime()
+    const ids = new Set<string>()
+    for (const provider of runtime.getProviders()) ids.add(provider.id)
+    return ids
+  } catch {
+    return undefined
+  }
+}
+
 export type InstallResult = {
   status: 'installed' | 'already_installed' | 'downloading'
   /** Absent for 'downloading' — Steam has not resolved the package yet. */
@@ -216,7 +235,7 @@ export function readSubscriptions(dataRoot: string): Record<string, SubEntry> {
     return {}
   }
 }
-function writeSubscription(dataRoot: string, itemId: string, entry: SubEntry): void {
+export function writeSubscription(dataRoot: string, itemId: string, entry: SubEntry): void {
   const map = readSubscriptions(dataRoot)
   map[itemId] = entry
   const target = subscriptionsPath(dataRoot)
@@ -234,6 +253,43 @@ function removeSubscription(dataRoot: string, itemId: string): void {
   const tmp = `${target}.tmp-${process.pid}`
   writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf-8')
   renameSync(tmp, target)
+}
+
+// ── Locally unsubscribed bot items ──
+// Steam is the other half of the subscription: unsubscribing while offline (or
+// with the helper down) removes the local map entry, but Steam still hands the
+// item back on the next `getSubscribedItems()`. Without this memory the next
+// sync would treat it as a brand-new bot and clone a duplicate. Persisted, so
+// the guarantee survives a restart between "offline unsubscribe" and "online sync".
+function unsubscribedBotsPath(dataRoot: string): string {
+  return join(dataRoot, 'agent', 'workshop-unsubscribed-bots.json')
+}
+export function readUnsubscribedBotItems(dataRoot: string): Set<string> {
+  try {
+    const raw = JSON.parse(readFileSync(unsubscribedBotsPath(dataRoot), 'utf-8')) as unknown
+    if (!Array.isArray(raw)) return new Set()
+    return new Set(raw.filter((id): id is string => typeof id === 'string' && /^\d+$/.test(id)))
+  } catch {
+    return new Set()
+  }
+}
+function writeUnsubscribedBotItems(dataRoot: string, ids: Set<string>): void {
+  const target = unsubscribedBotsPath(dataRoot)
+  mkdirSync(dirname(target), { recursive: true })
+  const tmp = `${target}.tmp-${process.pid}`
+  writeFileSync(tmp, JSON.stringify([...ids].sort(), null, 2), 'utf-8')
+  renameSync(tmp, target)
+}
+function markBotUnsubscribed(dataRoot: string, itemId: string): void {
+  const ids = readUnsubscribedBotItems(dataRoot)
+  if (ids.has(itemId)) return
+  ids.add(itemId)
+  writeUnsubscribedBotItems(dataRoot, ids)
+}
+function clearBotUnsubscribed(dataRoot: string, itemId: string): void {
+  const ids = readUnsubscribedBotItems(dataRoot)
+  if (!ids.delete(itemId)) return
+  writeUnsubscribedBotItems(dataRoot, ids)
 }
 
 
@@ -740,12 +796,17 @@ async function installWorkshopItemInner(
       throw new WorkshopError('E_WORKSHOP_INVALID', 'workshop item is not a valid bot package')
     }
 
-    // Read manifest to get bot id
+    // Read manifest to get bot id — validateBotPackage guards the raw parse
+    // (a malformed or `null` bot.json is E_WORKSHOP_INVALID, never a TypeError).
+    validateBotPackage(botPackageRoot)
     const botJsonPath = join(botPackageRoot, botMarker)
     const manifest = JSON.parse(readFileSync(botJsonPath, 'utf-8')) as { version?: unknown; name?: unknown }
     if (manifest.version !== BOT_PACKAGE_VERSION || typeof manifest.name !== 'string') {
       throw new WorkshopError('E_WORKSHOP_INVALID', 'invalid bot package manifest')
     }
+
+    // Explicit install is the user overriding any earlier local unsubscribe.
+    clearBotUnsubscribed(dataRoot, args.itemId)
 
     // Check subscription state BEFORE importing
     const subMap = readSubscriptions(dataRoot)
@@ -761,9 +822,14 @@ async function installWorkshopItemInner(
       }
     }
 
-    // Import bot package - pass existingBotId for updates
+    // Import bot package - pass existingBotId for updates and the set of
+    // providers this machine can resolve (custom_* / missing packs dropped).
     let pluginsChanged = false
-    const importOpts = existingSub?.kind === 'bot' && getBot(dataRoot, existingSub.slug) ? { existingBotId: existingSub.slug } : undefined
+    const availableProviderIds = await collectAvailableProviderIds(dataRoot)
+    const importOpts = {
+      ...(existingSub?.kind === 'bot' && getBot(dataRoot, existingSub.slug) ? { existingBotId: existingSub.slug } : {}),
+      ...(availableProviderIds ? { availableProviderIds } : {}),
+    }
     const res = await importBotWorkshopPackage(dataRoot, botPackageRoot, importOpts)
     pluginsChanged = res.pluginsChanged
     const sig = tryDirSignature(botPackageRoot, botMarker)
@@ -954,8 +1020,11 @@ export async function unsubscribeWorkshopItem(
   removeSubscription(dataRoot, args.itemId)
 
   // Bot unsubscribe: NEVER delete local bot, sessions, memory, skills, or plugins!
-  // Only remove subscription entry from map.
+  // Only remove subscription entry from map. Remember the item id locally: if
+  // Steam was offline, the still-active subscription would otherwise be
+  // re-imported as a NEW bot on the next sync.
   if (args.kind === 'bot') {
+    markBotUnsubscribed(dataRoot, args.itemId)
     return { status: 'unsubscribed', itemId: args.itemId }
   }
 
@@ -1042,6 +1111,11 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
   let synced = 0
   const botsSynced: string[] = []
   let pluginsChanged = false
+  // Bots the user unsubscribed locally (possibly while Steam was offline) must
+  // never be re-imported from a lingering Steam subscription.
+  const unsubscribedBots = readUnsubscribedBotItems(dataRoot)
+  const availableProviderIds = await collectAvailableProviderIds(dataRoot)
+  const providerOpts = availableProviderIds ? { availableProviderIds } : {}
   // Read once per sync: tombstoned slugs are skipped for BOTH import and the
   // map-write (a tombstoned slug must not silently re-enter the subscriptions
   // map either — that would make uninstall look subscribed again in the UI).
@@ -1061,6 +1135,7 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
     // Handle bot subscriptions first (different marker/path)
     const botSub = subMap[idStr]
     if (botSub?.kind === 'bot') {
+      if (unsubscribedBots.has(idStr)) continue
       let state: number
       try {
         state = await steam.workshop.state(id)
@@ -1088,7 +1163,7 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
 
       // Import updated bot package using existingBotId from subscription
       try {
-        const res = await importBotWorkshopPackage(dataRoot, botPackageRoot, { existingBotId: botSub.slug })
+        const res = await importBotWorkshopPackage(dataRoot, botPackageRoot, { existingBotId: botSub.slug, ...providerOpts })
         writeSubscription(dataRoot, idStr, { kind: 'bot', slug: botSub.slug, ...(sig ? { sig } : {}) })
         botsSynced.push(botSub.slug)
         if (res.pluginsChanged) pluginsChanged = true
@@ -1103,6 +1178,7 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
     // Before skill/plugin loop, check if this is a bot package we need to import fresh
     const remembered = subMap[idStr]
     if (!remembered) {
+      if (unsubscribedBots.has(idStr)) continue
       let state: number
       try {
         state = await steam.workshop.state(id)
@@ -1122,7 +1198,7 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
         if (botPackageRoot) {
           // Fresh import for unknown bot subscription
           try {
-            const res = await importBotWorkshopPackage(dataRoot, botPackageRoot)
+            const res = await importBotWorkshopPackage(dataRoot, botPackageRoot, providerOpts)
             const sig = tryDirSignature(botPackageRoot, botMarker)
             writeSubscription(dataRoot, idStr, { kind: 'bot', slug: res.botId, ...(sig ? { sig } : {}) })
             botsSynced.push(res.botId)
@@ -1255,6 +1331,9 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
           else importPluginDir(dataRoot, packageRoot, { preferredSlug: slug })
         }
         writeSubscription(dataRoot, idStr, { kind, slug, sig })
+        // A regular pack import changes what the host can load: the IPC layer
+        // must broadcast plugins-changed and refresh providers.
+        if (!isSkill) pluginsChanged = true
         // FIX 11: make the freshly synced backend live in this process now.
         await activateImportedPlugin(dataRoot, kind, slug)
         synced++
@@ -1275,16 +1354,32 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
 }
 
 /**
- * Serialized per computed slug-key: if two installs resolve to the same
- * slug we queue on the in-flight import so the second waits rather than
- * racing copyPluginTree/copySkillTree on the same dest.
- * Pre-slug awaits (subscribe/download) stay concurrent.
+ * Serialized per `${kind}:${itemId}`: a double-click must not start two imports
+ * of the same item (two Bots cloned, two writers racing the same dest dir).
+ * Pre-slug awaits (subscribe/download) stay inside the lock on purpose — the
+ * second caller then observes the first install and reports already_installed.
  */
+const installLocks = new Map<string, Promise<void>>()
+
 export async function installWorkshopItem(
   dataRoot: string,
   args: { itemId: string; kind: 'skill' | 'plugin' | 'bot'; reinstall?: boolean },
 ): Promise<InstallResult> {
-  return installWorkshopItemInner(dataRoot, args)
+  const key = `${args.kind}:${args.itemId}`
+  const prev = installLocks.get(key)
+  let release!: () => void
+  const mine = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  installLocks.set(key, mine)
+  try {
+    if (prev) await prev
+    return await installWorkshopItemInner(dataRoot, args)
+  } finally {
+    release()
+    // Identity check: only the tail removes the entry, never a predecessor.
+    if (installLocks.get(key) === mine) installLocks.delete(key)
+  }
 }
 
 

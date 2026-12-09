@@ -260,6 +260,207 @@ async function main() {
     pass()
     await gwLogout.close()
     unregisterOAuthAdapter('mock-logout')
+
+    // Test 7b: a throwing passive quota parser must not turn a 200 into a 502
+    class PassiveThrowAdapter {
+      id = 'passive-throw'
+      displayName = 'Passive Throw'
+      authKinds = ['pkce']
+      quotaSupport = 'passive'
+      defaultApi = 'https://api.passive'
+      async login() {
+        await credStore.modify(this.id, async () => ({ type: 'oauth', access: 'tok-passive', refresh: 'ref-passive', expires: Date.now() + 300_000 }))
+      }
+      async logout() { await credStore.delete(this.id) }
+      async forwardRequest(ctx) {
+        await ctx.onResponse(new Response('{}', { status: 200 }))
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      async onPassiveResponse() { throw new Error('boom in passive quota parse') }
+    }
+    const passiveThrowAdapter = new PassiveThrowAdapter()
+    registerOAuthAdapter(passiveThrowAdapter)
+    await passiveThrowAdapter.login()
+    const gwPassive = await startOAuthGateway({ dataRoot, credentialStore: credStore, onPassiveQuota: () => {} })
+    const passiveRes = await fetch(`${gwPassive.baseUrl}/passive-throw/v1/chat/completions`, { headers: { Authorization: `Bearer ${gwPassive.bearer}` } })
+    assert.strictEqual(passiveRes.status, 200, 'passive quota parse error must not become a 502')
+    pass()
+    await gwPassive.close()
+    unregisterOAuthAdapter('passive-throw')
+
+    // Test 7c: credential deleted between the 401 and the force-refresh read → 401 E_OAUTH_SIGNED_OUT (no TypeError)
+    class LogoutRaceAdapter {
+      id = 'logout-race'
+      displayName = 'Logout Race'
+      authKinds = ['pkce']
+      quotaSupport = 'active'
+      defaultApi = 'https://api.race'
+      async login() {
+        await credStore.modify(this.id, async () => ({ type: 'oauth', access: 'tok-race', refresh: 'ref-race', expires: Date.now() + 300_000 }))
+      }
+      async logout() { await credStore.delete(this.id) }
+      async refresh() { throw new Error('refresh must not run when credential is gone') }
+      async forwardRequest() {
+        await credStore.delete(this.id)
+        return new Response(JSON.stringify({ error: { message: 'unauthorized' } }), { status: 401 })
+      }
+    }
+    const logoutRaceAdapter = new LogoutRaceAdapter()
+    registerOAuthAdapter(logoutRaceAdapter)
+    await logoutRaceAdapter.login()
+    const gwRace = await startOAuthGateway({ dataRoot, credentialStore: credStore })
+    const raceRes = await fetch(`${gwRace.baseUrl}/logout-race/v1/chat/completions`, { headers: { Authorization: `Bearer ${gwRace.bearer}` } })
+    assert.strictEqual(raceRes.status, 401, 'deleted credential returns 401, not 502 TypeError')
+    const raceBody = await raceRes.json()
+    assert.strictEqual(raceBody.error.message, 'E_OAUTH_SIGNED_OUT', 'deleted credential reports E_OAUTH_SIGNED_OUT')
+    pass()
+    await gwRace.close()
+    unregisterOAuthAdapter('logout-race')
+
+    // Test 7d: credential already rotated by another request → retry uses the newer access, no refresh
+    let alreadyRefreshedCount = 0
+    class AlreadyRefreshedAdapter {
+      id = 'already-refreshed'
+      displayName = 'Already Refreshed'
+      authKinds = ['pkce']
+      quotaSupport = 'active'
+      defaultApi = 'https://api.refreshed'
+      callCount = 0
+      lastAccess = null
+      async login() {
+        await credStore.modify(this.id, async () => ({ type: 'oauth', access: 'tok-old', refresh: 'ref-old', expires: Date.now() + 300_000 }))
+      }
+      async logout() { await credStore.delete(this.id) }
+      async refresh() { alreadyRefreshedCount++; return { type: 'oauth', access: 'tok-should-not-happen', expires: Date.now() + 300_000 } }
+      async forwardRequest(ctx) {
+        this.callCount++
+        if (this.callCount === 1) {
+          await credStore.modify(this.id, async (cur) => ({ ...cur, access: 'tok-newer' }))
+          return new Response('{}', { status: 401 })
+        }
+        const cred = await ctx.getCredential()
+        this.lastAccess = cred.access
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+    }
+    const alreadyRefreshedAdapter = new AlreadyRefreshedAdapter()
+    registerOAuthAdapter(alreadyRefreshedAdapter)
+    await alreadyRefreshedAdapter.login()
+    const gwRefreshed = await startOAuthGateway({ dataRoot, credentialStore: credStore })
+    const refreshedRes = await fetch(`${gwRefreshed.baseUrl}/already-refreshed/v1/chat/completions`, { headers: { Authorization: `Bearer ${gwRefreshed.bearer}` } })
+    assert.strictEqual(refreshedRes.status, 200, 'retry succeeds with concurrently refreshed credential')
+    assert.strictEqual(alreadyRefreshedAdapter.lastAccess, 'tok-newer', 'retry uses the newer credential')
+    assert.strictEqual(alreadyRefreshedCount, 0, 'no refresh when access already changed')
+    pass()
+    await gwRefreshed.close()
+    unregisterOAuthAdapter('already-refreshed')
+
+
+    // Test 7e: getFreshCredential must not deadlock a non-reentrant store whose
+    // adapter.refresh() persists through modify() itself.
+    class ReentrantStore {
+      constructor() {
+        this.data = new Map()
+        this.chain = new Map()
+      }
+      async read(id) { return this.data.get(id) }
+      async modify(id, fn) {
+        const prev = this.chain.get(id) ?? Promise.resolve()
+        let release
+        const current = new Promise((r) => { release = r })
+        this.chain.set(id, current)
+        await prev
+        try {
+          const cur = this.data.get(id)
+          const next = await fn(cur)
+          if (next !== undefined) this.data.set(id, next)
+          return next
+        } finally {
+          release()
+        }
+      }
+      async delete(id) { this.data.delete(id) }
+    }
+    const reentrantStore = new ReentrantStore()
+    await reentrantStore.modify('reentrant', async () => ({ type: 'oauth', access: 'old', refresh: 'r', expires: Date.now() + 1_000 }))
+    let reentrantRefreshes = 0
+    class ReentrantAdapter {
+      id = 'reentrant'
+      displayName = 'Reentrant'
+      authKinds = ['pkce']
+      quotaSupport = 'active'
+      defaultApi = 'https://api.reentrant'
+      needsRefresh() { return true }
+      async login() {}
+      async logout() { await reentrantStore.delete(this.id) }
+      async refresh(ctx, cred) {
+        reentrantRefreshes++
+        // Persist inside refresh via the SAME non-reentrant modify chain, like every real adapter.
+        const saved = await reentrantStore.modify(this.id, async (cur) => ({ ...cur, access: 'new', expires: Date.now() + 300_000 }))
+        return saved
+      }
+      async forwardRequest(ctx) {
+        const cred = await ctx.getCredential()
+        this.seenAccess = cred.access
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+    }
+    const reentrantAdapter = new ReentrantAdapter()
+    registerOAuthAdapter(reentrantAdapter)
+    const gwReentrant = await startOAuthGateway({ dataRoot, credentialStore: reentrantStore })
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('gateway refresh deadlocked')), 5000))
+    try {
+      const res = await Promise.race([
+        fetch(`${gwReentrant.baseUrl}/reentrant/v1/chat/completions`, { headers: { Authorization: `Bearer ${gwReentrant.bearer}` } }),
+        timeout,
+      ])
+      assert.strictEqual(res.status, 200, 'refresh through non-reentrant store completes')
+      assert.strictEqual(reentrantAdapter.seenAccess, 'new', 'request uses the refreshed access token')
+      assert.strictEqual(reentrantRefreshes, 1, 'refresh ran exactly once')
+    } finally {
+      await gwReentrant.close()
+      unregisterOAuthAdapter('reentrant')
+    }
+    pass()
+
+    // Test 7f: an adapter without a refresh path must not retry a 401 — it
+    // cannot mint a new token, so a retry is a second identical upstream call
+    // with the same dead token. The upstream 401 must be forwarded as-is.
+    class NoRefreshAdapter {
+      id = 'no-refresh'
+      displayName = 'No Refresh'
+      authKinds = ['pkce']
+      quotaSupport = 'active'
+      defaultApi = 'https://api.no-refresh'
+      callCount = 0
+      async login() {}
+      async logout() {}
+      async forwardRequest() {
+        this.callCount++
+        return new Response(JSON.stringify({ error: 'upstream-401' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+    }
+    await credStore.modify('no-refresh', async () => ({ type: 'oauth', access: 'tok-dead', expires: Date.now() + 300_000 }))
+    const noRefreshAdapter = new NoRefreshAdapter()
+    registerOAuthAdapter(noRefreshAdapter)
+    const gwNoRefresh = await startOAuthGateway({ dataRoot, credentialStore: credStore })
+    try {
+      const res = await fetch(`${gwNoRefresh.baseUrl}/no-refresh/v1/chat/completions`, {
+        headers: { Authorization: `Bearer ${gwNoRefresh.bearer}` },
+      })
+      assert.strictEqual(res.status, 401, 'upstream 401 forwarded when adapter cannot refresh')
+      assert.strictEqual(noRefreshAdapter.callCount, 1, 'no duplicate upstream retry without a refresh path')
+      const body = await res.json()
+      assert.strictEqual(body.error, 'upstream-401', 'upstream 401 body forwarded untouched')
+    } finally {
+      await gwNoRefresh.close()
+      unregisterOAuthAdapter('no-refresh')
+    }
+    pass()
+
     // Test 8: list/build have zero secrets
     const statuses = [{ providerId: 'mock-test', displayName: 'Mock test', authKinds: ['pkce'], quotaSupport: 'active', signedIn: false, status: 'signed_out' }]
     const bridge = { gatewayBaseUrl: 'http://127.0.0.1:12345/oauth', gatewayBearer: 'fake-bearer', providers: [] }

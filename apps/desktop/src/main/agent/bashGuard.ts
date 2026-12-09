@@ -234,9 +234,16 @@ function tryRequirePi(): typeof import('@earendil-works/pi-coding-agent') | null
     return null
   }
 }
-void import('@earendil-works/pi-coding-agent').then((m) => {
-  piBashTools = m
-})
+// Best-effort eager load (the first bash tool call awaits ensurePiBashTools).
+// `.catch` is load-bearing: on a broken/partial install this import rejects and
+// an unhandled rejection takes the whole main process down before any run.
+void import('@earendil-works/pi-coding-agent')
+  .then((m) => {
+    piBashTools = m
+  })
+  .catch(() => {
+    /* keep the lazy path in ensurePiBashTools as the real loader */
+  })
 
 /** Explicit await for callers that must guarantee pi is loaded before first use. */
 export async function ensurePiBashTools(): Promise<void> {

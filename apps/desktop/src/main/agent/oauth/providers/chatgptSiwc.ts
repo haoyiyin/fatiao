@@ -22,6 +22,31 @@ const LOGIN_HINT_KEY = 'login_hint'
 const PLAN_KEY = 'plan'
 const ACCOUNT_LABEL_KEY = 'accountLabel'
 
+/**
+ * Parse an HTTP Retry-After header into a positive span in SECONDS.
+ * Accepts delta-seconds (`120`) and an HTTP-date. Anything else (garbage,
+ * negative, `NaN`) returns undefined so callers can fall back safely —
+ * `new Date(NaN).toISOString()` throws RangeError and must never be reached.
+ */
+export function parseRetryAfterSeconds(value: string | null | undefined, nowMs = Date.now()): number | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '') return undefined
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed)
+    // Reject absurd values that would overflow `new Date()` (Invalid time value).
+    return Number.isFinite(seconds) && seconds > 0 && seconds <= 31_536_000 ? Math.ceil(seconds) : undefined
+  }
+  // Only attempt an HTTP-date parse when the value actually looks like a date
+  // (Bare numerics were handled above; `Date.parse('-5')`/`Date.parse('12-3')`
+  // quietly resolve to a year, which would fabricate a reset time.)
+  if (!/[a-z]/i.test(trimmed)) return undefined
+  const parsedDate = Date.parse(trimmed)
+  if (!Number.isFinite(parsedDate) || parsedDate <= 0) return undefined
+  const seconds = Math.ceil((parsedDate - nowMs) / 1000)
+  return seconds > 0 ? seconds : 1
+}
+
 export function createChatgptSiwcAdapter(opts?: {
   fetchFn?: typeof globalThis.fetch
   authBaseUrl?: string
@@ -246,10 +271,14 @@ export function createChatgptSiwcAdapter(opts?: {
       const { verifier, challenge } = await generatePkce()
       const state = randomUUID()
       const nonce = randomUUID()
-      const { server, boundPort } = await createCallbackServer(state, ctx.signal)
-      const cbPromise = waitForCallback()
       const credStore = credentialStore ?? getOAuthCredentialStore()
       if (!credStore) throw new Error('Credential store not configured')
+      const { server, boundPort } = await createCallbackServer(state, ctx.signal)
+      const cbPromise = waitForCallback()
+      // If we bail out before awaiting the callback, an abort still rejects it;
+      // swallow that so it never surfaces as an unhandled rejection.
+      cbPromise.catch(() => {})
+      try {
       const existingCred = await credStore.read('chatgpt-api') as OAuthStoredCredential | undefined
       let requestedClientId: string
       let authorizeUrl: URL
@@ -297,7 +326,6 @@ export function createChatgptSiwcAdapter(opts?: {
       if (opened === false) {
         ctx.notify({ type: 'info', message: 'Opening browser failed. Please visit the URL manually.' })
       }
-      try {
         const { code, clientId: returnedClientId } = await cbPromise
         const finalClientId = returnedClientId ?? requestedClientId
 
@@ -391,7 +419,7 @@ export function createChatgptSiwcAdapter(opts?: {
         if (!res.ok) {
           const text = await res.text().catch(() => '')
           const msg = sanitizeOAuthError(text)
-          if (/invalid_grant|invalid_token|401/.test(msg)) throw new OAuthCredentialExpiredError(msg)
+          if (res.status === 401 || /invalid_grant|invalid_token|401/.test(msg)) throw new OAuthCredentialExpiredError(msg)
           throw new Error(`ChatGPT token refresh failed (${res.status}): ${msg}`)
         }
         const data = await res.json()
@@ -419,10 +447,10 @@ export function createChatgptSiwcAdapter(opts?: {
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
       return [
-        { id: 'gpt-5.4', name: 'GPT-5.4', api: 'openai-responses' },
-        { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', api: 'openai-responses' },
-        { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', api: 'openai-responses' },
-        { id: 'o3', name: 'o3', api: 'openai-responses' },
+        { id: 'gpt-5.4', name: 'GPT-5.4', api: 'openai-responses', reasoning: true },
+        { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', api: 'openai-responses', reasoning: true },
+        { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', api: 'openai-responses', reasoning: true },
+        { id: 'o3', name: 'o3', api: 'openai-responses', reasoning: true },
         { id: 'gpt-4.1', name: 'GPT-4.1', api: 'openai-responses' },
       ]
     },
@@ -443,6 +471,7 @@ export function createChatgptSiwcAdapter(opts?: {
         method: req.method,
         headers: Object.fromEntries(headers.entries()),
         body: req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined,
+        signal: ctx.signal,
       })
       await ctx.onResponse(res)
       return res
@@ -482,26 +511,14 @@ export function createChatgptSiwcAdapter(opts?: {
     async onPassiveResponse(ctx: OAuthAdapterContext, res: Response): Promise<import('../types').QuotaSnapshot | null> {
       if (res.status !== 429) return null
       const retryAfter = res.headers.get('Retry-After')
-      let resetMs: number | undefined
-      if (retryAfter) {
-        const parsedDate = Date.parse(retryAfter)
-        if (!Number.isNaN(parsedDate)) {
-          resetMs = parsedDate - Date.now()
-        } else {
-          const seconds = Number(retryAfter)
-          if (Number.isFinite(seconds) && seconds > 0) {
-            resetMs = seconds * 1000
-          }
-        }
-      }
-      const fallbackMs = retryAfter ? Number(retryAfter) * 1000 : 60_000
-      const resetsAt = (resetMs && resetMs > 0) ? new Date(Date.now() + resetMs).toISOString() : new Date(Date.now() + fallbackMs).toISOString()
+      const spanSeconds = parseRetryAfterSeconds(retryAfter) ?? 60
+      const resetsAt = new Date(Date.now() + spanSeconds * 1000).toISOString()
       return {
         providerId: 'chatgpt-api',
         status: 'ok',
         plan: ctx.dataRoot ? undefined : undefined,
         accountLabel: undefined,
-        windows: [{ id: 'rate_limit', name: 'Rate limit', used: 100, resetsAt, spanSeconds: (resetMs && resetMs > 0) ? resetMs : fallbackMs, status: 'rejected' }],
+        windows: [{ id: 'rate_limit', name: 'Rate limit', used: 100, resetsAt, spanSeconds, status: 'rejected' }],
         source: 'passive',
         readAt: new Date().toISOString(),
         usageUrl: 'https://chatgpt.com/settings/usage',

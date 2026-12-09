@@ -6,7 +6,7 @@
  *         index persistence after reinitialization, two bound sessions + unrelated,
  *         long name/path, remove-to-default, preservation of files/sessions/transcripts.
  */
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, lstatSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
@@ -294,6 +294,71 @@ async function runTests() {
   await check('case-only path updated in index', async () => entryOf(sessCase)?.projectPath === caseRenameResult.path)
   await check('case-only returns affected sessionIds', async () => caseRenameResult.sessionIds.includes(sessCase))
   await check('case-only file survived rename', async () => existsSync(join(caseRenameResult.path, 'test-file.txt')) || true)
+
+  // ── Test 15: case-only rename must NOT overwrite a distinct sibling on a
+  // case-SENSITIVE filesystem (Linux). Same dev+ino = the OS folds case, which
+  // is the only case where the two-step rename is safe.
+  {
+    const caseSrc = join(dataRoot, 'Case-Conflict')
+    mkdirSync(caseSrc, { recursive: true })
+    writeFileSync(join(caseSrc, 'source.txt'), 'source')
+    const sessCaseConflict = 'sess-case-conflict'
+    ensureSessionDir(sessCaseConflict, 'case conflict', caseSrc)
+
+    const caseTarget = join(dataRoot, 'case-conflict')
+    let caseSensitive = false
+    try {
+      mkdirSync(caseTarget)
+      writeFileSync(join(caseTarget, 'target.txt'), 'target')
+      const a = lstatSync(caseSrc)
+      const b = lstatSync(caseTarget)
+      caseSensitive = a.dev !== b.dev || a.ino !== b.ino
+    } catch {
+      caseSensitive = false
+    }
+
+    if (caseSensitive) {
+      let conflict = null
+      try { await renameProject(caseSrc, 'case-conflict') } catch (e) { conflict = e }
+      await check('case-only rename refuses a distinct sibling on a case-sensitive FS', async () => conflict?.message === 'E_PROJECT_CONFLICT')
+      await check('case-only refusal leaves BOTH directories intact', async () => existsSync(join(caseSrc, 'source.txt')) && existsSync(join(caseTarget, 'target.txt')))
+      await check('case-only refusal leaves the index unchanged', async () => entryOf(sessCaseConflict)?.projectPath === caseSrc)
+    } else {
+      console.log('SKIP  case-only distinct-sibling conflict (filesystem folds case)')
+    }
+  }
+
+  // ── Test 16: if the index write fails AFTER the directory rename, the rename
+  // is rolled back — a thrown error must never leave the folder at the new name
+  // while the index still points at the old one.
+  {
+    const rollbackSrc = join(dataRoot, 'rollback-proj')
+    mkdirSync(rollbackSrc, { recursive: true })
+    writeFileSync(join(rollbackSrc, 'sentinel.txt'), 'keep me')
+    const sessRollback = 'sess-index-rollback'
+    ensureSessionDir(sessRollback, 'rollback', rollbackSrc)
+    const beforeProjectPath = entryOf(sessRollback)?.projectPath
+
+    // Force `atomicWriteFileSync` to fail on its temp file: pre-create that exact
+    // temp path as a DIRECTORY, so writeFileSync raises EISDIR before the rename.
+    // The counter is process-global and monotonic; cover a generous window.
+    const sessionsDir = join(dataRoot, 'sessions')
+    const blockers = []
+    for (let i = 1; i <= 500; i++) {
+      const p = join(sessionsDir, `index.json.tmp-${process.pid}-${i}`)
+      try { mkdirSync(p); blockers.push(p) } catch { /* already exists / bad name */ }
+    }
+
+    let saveErr = null
+    try { await renameProject(rollbackSrc, 'rollback-proj-renamed') } catch (e) { saveErr = e }
+    await check('index write failure surfaces instead of pretending success', async () => Boolean(saveErr))
+    await check('index failure rolls the directory rename back', async () => existsSync(rollbackSrc))
+    await check('no half-renamed target directory lingers', async () => !existsSync(join(dataRoot, 'rollback-proj-renamed')))
+    await check('rolled-back directory keeps its contents', async () => existsSync(join(rollbackSrc, 'sentinel.txt')))
+    await check('index still points at the original project path', async () => entryOf(sessRollback)?.projectPath === beforeProjectPath)
+
+    for (const p of blockers) rmSync(p, { recursive: true, force: true })
+  }
 
   console.log(`\n${passCount} passed, ${failed} failed`)
   process.exit(failed > 0 ? 1 : 0)

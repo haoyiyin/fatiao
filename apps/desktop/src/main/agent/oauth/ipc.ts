@@ -52,7 +52,7 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       const providers = await listOAuthProviderStatuses()
       return success({ providers: [...providers] })
     } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }
   })
 

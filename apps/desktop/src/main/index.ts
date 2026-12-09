@@ -878,7 +878,7 @@ function bootstrap(): void {
     const isFreshFatiaoInstall = isFreshInstall(dataRoot, existsSync)
     // Seed bundled factory plugins to disk FIRST so knowledgeWanted() can read
     // the knowledge pack off disk before the knowledge gate below.
-    const { heavyPromise: heavyPluginSeedPromise } = seedBundledPluginsBoot(dataRoot)
+    const { heavyPromise: heavyPluginSeedPromise, heavySeeded: heavyPluginSeeded } = seedBundledPluginsBoot(dataRoot)
     // Seed bundled skills too: the skill-declared deck family's gate reads the
     // skill's enabled state off disk, so it must exist before the family sync
     // below (registerSkillsIpc seeds again later; idempotent).
@@ -926,6 +926,27 @@ function bootstrap(): void {
       postPaintBootStarted = true
       void (async () => {
         await heavyPluginSeedPromise
+        // #318: heavy packs (knowledge / freeai / computer-use) are staged AFTER
+        // the window was already showing the pre-seed plugin list. Without this
+        // refresh the knowledge UI slots and freeai models only appear on the
+        // NEXT launch. Re-broadcast the plugin list and re-register plugin
+        // providers against a fresh auth runtime.
+        if (heavyPluginSeeded.length > 0) {
+          try {
+            const [{ notifyPluginsChanged }, { invalidateModelAuthRuntime, syncPluginProviders }, { notifyProvidersChanged }] =
+              await Promise.all([
+                import('./pluginsIpc'),
+                import('./agent/modelAuth'),
+                import('./agent/modelAuthIpc'),
+              ])
+            notifyPluginsChanged()
+            invalidateModelAuthRuntime()
+            await syncPluginProviders(dataRoot)
+            notifyProvidersChanged()
+          } catch (err) {
+            console.error('[boot] post-heavy plugin refresh failed:', err)
+          }
+        }
         if (!knowledgeRegistered && knowledgeWanted(dataRoot)) {
           knowledgeRegistered = true
           registerKnowledgeTools()

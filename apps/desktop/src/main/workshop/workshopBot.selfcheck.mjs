@@ -49,6 +49,7 @@ const {
   WorkshopError,
   importBotWorkshopPackage,
   readSubscriptions,
+  readUnsubscribedBotItems,
   writeSubscription,
   removeSubscription,
   unsubscribeWorkshopItem,
@@ -56,6 +57,7 @@ const {
 
 const {
   stageBotWorkshopPackage,
+  stageWorkshopPackage,
   sanitizeBotAvatar,
   sanitizeBotDefaultModel,
   redactBotText,
@@ -114,6 +116,12 @@ try {
     check(sanitizeBotDefaultModel({ providerId: 'anthropic', modelId: 'claude-3' }) !== null, 'model keeps public anthropic')
     check(sanitizeBotDefaultModel({ providerId: '', modelId: 'xxx' }) === null, 'model strips empty providerId')
     check(sanitizeBotDefaultModel({ providerId: 'openai', modelId: '' }) === null, 'model strips empty modelId')
+    // Secret-shaped modelIds are pasted credentials, not model names.
+    check(sanitizeBotDefaultModel({ providerId: 'openai', modelId: 'sk-1234567890abcdef' }) === null, 'model strips sk- modelId')
+    check(sanitizeBotDefaultModel({ providerId: 'openai', modelId: 'Bearer abcdef' }) === null, 'model strips Bearer modelId')
+    check(sanitizeBotDefaultModel({ providerId: 'openai', modelId: 'eyJhbGciOiJIUzI1NiJ9' }) === null, 'model strips JWT-shaped modelId')
+    check(sanitizeBotDefaultModel({ providerId: 'openai', modelId: 'gpt-4o' }) !== null, 'model keeps a normal modelId')
+    check(sanitizeBotDefaultModel({ providerId: 'sk-live', modelId: 'gpt-4o' }) === null, 'model strips secret-shaped providerId')
   }
 
   // ── Test 4: redactBotText ──
@@ -165,6 +173,11 @@ try {
     writeFileSync(join(pluginSrc, 'PLUGIN.md'), '---\nname: third-party-plugin\ndescription: Third party plugin\n---\n')
     writeFileSync(join(pluginSrc, 'config.json'), JSON.stringify({ apiKey: 'secret-config-value' }))
     writeFileSync(join(pluginSrc, 'data', 'secret.txt'), 'plugin-secret-data')
+    // Nested user-state names are legitimate assets and MUST ship.
+    mkdirSync(join(pluginSrc, 'models', 'base'), { recursive: true })
+    writeFileSync(join(pluginSrc, 'models', 'base', 'config.json'), JSON.stringify({ vocab: 32000 }))
+    mkdirSync(join(pluginSrc, 'assets', 'data'), { recursive: true })
+    writeFileSync(join(pluginSrc, 'assets', 'data', 'keep.txt'), 'legit asset')
 
     // Actually create plugin dir properly
     const pluginDir = join(pluginsRoot(dataRoot), 'third-party-plugin')
@@ -297,6 +310,10 @@ try {
 
     // Assert staged tree EXCLUDES plugins/<slug>/data/
     check(!existsSync(join(staged.stagedBotDir, 'plugins', 'third-party-plugin', 'data')), 'staged tree excludes plugins/*/data/')
+
+    // Nested config.json / assets/data are NOT user state: they ship.
+    check(existsSync(join(staged.stagedBotDir, 'plugins', 'third-party-plugin', 'models', 'base', 'config.json')), 'staged tree keeps nested models/*/config.json')
+    check(existsSync(join(staged.stagedBotDir, 'plugins', 'third-party-plugin', 'assets', 'data', 'keep.txt')), 'staged tree keeps nested assets/data/')
 
     // Cleanup
     rmSync(staged.staging, { recursive: true, force: true })
@@ -620,6 +637,127 @@ try {
     check(wsListCode.includes('busyIds.delete(item.itemId)'), 'WorkshopList deletes from busyIds set')
     check(wsListCode.includes('busyIds.has(item.itemId)'), 'WorkshopList checks busyIds.has()')
     check(!wsListCode.includes('setBusyId'), 'WorkshopList does NOT use setBusyId state')
+  }
+
+  // ── Test 15: stageWorkshopPackage strips secrets anywhere, keeps nested assets ──
+  {
+    const src = mkdtempSync(join(TEMP_BASE, 'stage-secret-src-'))
+    mkdirSync(join(src, 'models', 'm'), { recursive: true })
+    mkdirSync(join(src, 'assets', 'data'), { recursive: true })
+    writeFileSync(join(src, 'plugin.json'), JSON.stringify({ id: 'secret-test', name: 'S', version: '1.0.0', api: 2 }))
+    writeFileSync(join(src, 'config.json'), '{"token":"user-secret"}')
+    mkdirSync(join(src, 'data'), { recursive: true })
+    writeFileSync(join(src, 'data', 'user.txt'), 'runtime state')
+    writeFileSync(join(src, '.env'), 'OPENAI_API_KEY=sk-aaaaaaaaaaaaaaaaaaaa')
+    writeFileSync(join(src, '.env.production'), 'X=1')
+    writeFileSync(join(src, 'tls.pem'), 'PRIVATE')
+    writeFileSync(join(src, 'id.key'), 'PRIVATE')
+    writeFileSync(join(src, 'models', 'm', 'config.json'), '{"vocab":1}')
+    writeFileSync(join(src, 'assets', 'data', 'keep.txt'), 'keep')
+    const staging = stageWorkshopPackage('plugin', 'secret-test', src)
+    try {
+      const packed = join(staging, 'secret-test')
+      check(!existsSync(join(packed, '.env')), 'workshop stage strips .env')
+      check(!existsSync(join(packed, '.env.production')), 'workshop stage strips .env.*')
+      check(!existsSync(join(packed, 'tls.pem')), 'workshop stage strips *.pem')
+      check(!existsSync(join(packed, 'id.key')), 'workshop stage strips *.key')
+      check(!existsSync(join(packed, 'config.json')), 'workshop stage strips root config.json')
+      check(!existsSync(join(packed, 'data')), 'workshop stage strips root data/')
+      check(existsSync(join(packed, 'models', 'm', 'config.json')), 'workshop stage keeps nested models/*/config.json')
+      check(existsSync(join(packed, 'assets', 'data', 'keep.txt')), 'workshop stage keeps nested assets/data/')
+    } finally {
+      rmSync(staging, { recursive: true, force: true })
+    }
+    // Nested symlinks are refused rather than followed.
+    const linkSrc = mkdtempSync(join(TEMP_BASE, 'stage-link-src-'))
+    mkdirSync(join(linkSrc, 'nested'), { recursive: true })
+    writeFileSync(join(linkSrc, 'real.txt'), 'real')
+    symlinkSync(join(linkSrc, 'real.txt'), join(linkSrc, 'nested', 'escape.txt'))
+    let linkThrew = false
+    try {
+      const bad = stageWorkshopPackage('plugin', 'link-test', linkSrc)
+      rmSync(bad, { recursive: true, force: true })
+    } catch (e) {
+      linkThrew = e instanceof WorkshopError && e.fatiaoCode === 'E_WORKSHOP_INVALID'
+    }
+    check(linkThrew, 'workshop stage refuses a nested symlink')
+  }
+
+  // ── Test 16: agreement-pending is a hint, not a lock ──
+  {
+    const publishPath = join(__dirname, '..', '..', '..', 'src', 'main', 'workshop', 'workshopPublish.ts')
+    const publishCode = readFileSync(publishPath, 'utf-8')
+    check(!publishCode.includes('if (isAgreementPending(dataRoot)) {'), 'agreement marker never blocks a retry before Steam')
+    check((publishCode.match(/clearAgreementPending\(dataRoot\)/g) ?? []).length >= 2, 'both publish paths clear the marker after a successful update')
+    check((publishCode.match(/if \(updated\.needsToAcceptAgreement === true\)/g) ?? []).length === 2, 'both publish paths re-arm the marker when Steam still needs it')
+  }
+
+  // ── Test 17: install lock + plugin sync broadcast + bot unsubscribe memory ──
+  {
+    const installPath = join(__dirname, '..', '..', '..', 'src', 'main', 'workshop', 'workshopInstall.ts')
+    const installCode = readFileSync(installPath, 'utf-8')
+    check(installCode.includes('const installLocks = new Map<string, Promise<void>>()'), 'installWorkshopItem has a per-key lock map')
+    check(installCode.includes('if (prev) await prev'), 'a second install waits for the in-flight one')
+    check(installCode.includes('if (installLocks.get(key) === mine) installLocks.delete(key)'), 'only the tail releases the lock entry')
+    check(installCode.includes('if (!isSkill) pluginsChanged = true'), 'a synced plugin marks pluginsChanged')
+    check(installCode.includes('unsubscribedBots.has(idStr)'), 'sync skips locally unsubscribed bots')
+    check((installCode.match(/availableProviderIds/g) ?? []).length >= 4, 'availableProviderIds reaches all import call sites')
+
+    // Real: unsubscribe records the item so the next sync cannot clone the bot.
+    const dataRoot = mkdtempSync(join(TEMP_BASE, 'data-unsub-memory-'))
+    const botId = 'unsub-memory-bot'
+    createBot(dataRoot, { id: botId, name: 'Unsub Memory Bot' })
+    writeSubscription(dataRoot, '424242', { kind: 'bot', slug: botId })
+    await unsubscribeWorkshopItem(dataRoot, { itemId: '424242', kind: 'bot' })
+    const remembered = readUnsubscribedBotItems(dataRoot)
+    check(remembered.has('424242'), 'bot unsubscribe remembers the Steam item id locally')
+    check(!readSubscriptions(dataRoot)['424242'], 'bot unsubscribe still removes the local subscription')
+  }
+
+  // ── Test 18: malformed / null bot.json is E_WORKSHOP_INVALID, not a TypeError ──
+  {
+    const dataRoot = mkdtempSync(join(TEMP_BASE, 'data-bad-bot-'))
+    for (const body of ['null', '{not json']) {
+      const staged = mkdtempSync(join(TEMP_BASE, 'bad-bot-'))
+      const root = join(staged, 'bad-bot')
+      mkdirSync(root, { recursive: true })
+      writeFileSync(join(root, BOT_PACKAGE_MARKER), body)
+      let code = null
+      try {
+        await importBotWorkshopPackage(dataRoot, root)
+      } catch (e) {
+        code = e instanceof WorkshopError ? e.fatiaoCode : (e && e.fatiaoCode) || 'OTHER'
+      }
+      check(code === 'E_WORKSHOP_INVALID', `bot.json ${JSON.stringify(body)} is E_WORKSHOP_INVALID`)
+      rmSync(staged, { recursive: true, force: true })
+    }
+  }
+
+  // ── Test 19: availableProviderIds filters an unresolvable defaultModel ──
+  {
+    const dataRoot = mkdtempSync(join(TEMP_BASE, 'data-provider-'))
+    const makePackage = (slug) => {
+      const staged = mkdtempSync(join(TEMP_BASE, 'provider-bot-'))
+      const root = join(staged, slug)
+      mkdirSync(root, { recursive: true })
+      writeFileSync(join(root, BOT_PACKAGE_MARKER), JSON.stringify({
+        version: BOT_PACKAGE_VERSION,
+        name: `Provider ${slug}`,
+        enabledSkills: [],
+        enabledPlugins: [],
+        defaultModel: { providerId: 'plugin_someone', modelId: 'm1' },
+      }))
+      return { staged, root }
+    }
+    const a = makePackage('provider-a')
+    const resA = await importBotWorkshopPackage(dataRoot, a.root, { availableProviderIds: new Set(['openai']) })
+    check(getBot(dataRoot, resA.botId)?.defaultModel === null, 'a model whose provider is not installed is dropped')
+    const b = makePackage('provider-b')
+    const resB = await importBotWorkshopPackage(dataRoot, b.root, { availableProviderIds: new Set(['plugin_someone']) })
+    const modelB = getBot(dataRoot, resB.botId)?.defaultModel
+    check(modelB?.providerId === 'plugin_someone' && modelB?.modelId === 'm1', 'an installed provider keeps its published model')
+    rmSync(a.staged, { recursive: true, force: true })
+    rmSync(b.staged, { recursive: true, force: true })
   }
 
   console.log(`\n${passed} passed, ${failed} failed`)

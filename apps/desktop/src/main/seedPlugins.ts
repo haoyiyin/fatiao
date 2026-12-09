@@ -9,6 +9,7 @@ import {
   lstatSync,
   renameSync,
   rmdirSync,
+  rmSync,
   writeFileSync,
   openSync,
   readSync,
@@ -850,16 +851,27 @@ export function retireBundledSlugs(dataRoot: string): number {
 }
 
 export function seedBundledPlugins(dataRoot: string): void {
-  // Retired packs are parked + tombstoned before ANY other seed step, so the
-  // pack that lost its feature to the host cannot load on this boot either.
+  // #318: a crash/kill mid-heavy-seed leaves `.seed-tmp-*` staging dirs (and the
+  // parked `.seed-old-*` of an interrupted swap) behind. Sweep them BEFORE any
+  // seeding so a stale staging dir can never be mistaken for an installed pack
+  // and a parked old tree is either restored to its slug or removed.
+  try {
+    cleanupStaleSeedScratchDirs(pluginsRoot(dataRoot))
+  } catch {
+    /* best-effort */
+  }
+  // #318 upgrade order: RENAME FIRST, then retire. `agents` is a retired slug,
+  // so a legacy `agent-bot/` dir must become `agents/` before retirement runs;
+  // the old order left the just-renamed pack alive until the NEXT boot (and
+  // tombstoned it a boot late).
+  const migrated = migrateRenamedPluginSlugs(dataRoot)
+  // Retired packs are parked + tombstoned before the seed loop, so the pack that
+  // lost its feature to the host cannot load on this boot either.
   try {
     retireBundledSlugs(dataRoot)
   } catch {
     /* best-effort; the tombstone write inside is already guarded */
   }
-  // Old-install slug renames run NEXT, before tombstones are read, so the
-  // still-under-the-old-slug rows are mapped and gate the new slug this pass.
-  const migrated = migrateRenamedPluginSlugs(dataRoot)
   const seedRoot = findPluginSeedRoot()
   if (!seedRoot) return
   const slugs = listBundledSlugsAt(seedRoot)
@@ -903,6 +915,19 @@ export function seedBundledPlugins(dataRoot: string): void {
       // the version is equal and the body changed (a fix shipped without a
       // version bump); a newer local build is never rolled back.
       if (!bundledShouldRefresh(src, dest, slug, stamps, dirty)) continue
+    }
+    if (HEAVY_PACK_SLUGS.has(slug)) {
+      // #318: heavy packs are staged in a hidden sibling and swapped in whole, so
+      // a cold boot can never observe `<pluginsRoot>/<slug>` without plugin.json
+      // (which made pluginsStore log "skip empty pack dir" AND let
+      // migrateLegacyPlugin rewrite a half-copied PLUGIN.md into plugin.json).
+      try {
+        seedHeavyPackAtomicallySync({ slug, src, dest, root: pluginsRoot(dataRoot) })
+        recordPackStamps(src, dest, slug, stamps, dirty)
+      } catch (err) {
+        console.warn(`[seed] heavy pack ${slug} failed to seed:`, err)
+      }
+      continue
     }
     mkdirSync(dest, { recursive: true })
     try {
@@ -996,9 +1021,208 @@ async function copyTreeFilteredAsync(srcRoot: string, destRoot: string): Promise
   }
 }
 
+// ── #318: atomic staging for heavy packs ────────────────────────────────────
+// A heavy pack (knowledge / freeai / computer-use) is hundreds of MB and used to
+// be copied STRAIGHT into `<pluginsRoot>/<slug>`. Three readers race that copy:
+//   • pluginsStore.listPlugins sees a dir without plugin.json and logs
+//     "skip empty pack dir without plugin.json: computer-use" on cold boot;
+//   • pluginsStore.migrateLegacyPlugin sees the half-copied `PLUGIN.md` (arrives
+//     before plugin.json) and synthesizes a plugin.json — corrupting freeai.
+// Fix: copy into a hidden sibling `.seed-tmp-<slug>-<pid>-<n>` (rejected by
+// isSafeSlug, so listPlugins never sees it) and rename it into place only once
+// plugin.json exists. A refresh preserves the user's root config.json + data/.
 const HEAVY_PACK_SLUGS: ReadonlySet<string> = new Set(['knowledge', 'freeai', 'computer-use'])
+const SEED_TMP_PREFIX = '.seed-tmp-'
+const SEED_OLD_SUFFIX = '.seed-old'
 
-export function seedBundledPluginsBoot(dataRoot: string): { heavyPromise: Promise<void> } {
+function removeDirBestEffort(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true })
+  } catch {
+    /* locked (Windows EBUSY) — retried by the next boot's sweep */
+  }
+}
+
+function nextSeedTmpDir(root: string, slug: string): string {
+  for (let n = 0; n < 1000; n++) {
+    const p = join(root, `${SEED_TMP_PREFIX}${slug}-${process.pid}-${n}`)
+    if (!existsSync(p)) return p
+  }
+  throw new Error(`could not allocate a staging dir for ${slug}`)
+}
+
+/**
+ * Sweep leftovers of an interrupted heavy seed: `.seed-tmp-*` staging dirs are
+ * deleted; a parked `<slug>.seed-old-*` is restored to `<slug>` when the swap
+ * died before the rename-in (the old tree is the user's only copy) and deleted
+ * when the new tree did make it. Current-process dirs are skipped, so a sweep
+ * can never race this process' own staging. Returns the number of dirs handled.
+ */
+export function cleanupStaleSeedScratchDirs(root: string, keepPid = process.pid): number {
+  let handled = 0
+  let ents: import('fs').Dirent[]
+  try {
+    ents = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  for (const ent of ents) {
+    if (!ent.isDirectory()) continue
+    const full = join(root, ent.name)
+    if (ent.name.startsWith(SEED_TMP_PREFIX)) {
+      if (ent.name.includes(`-${keepPid}-`)) continue
+      removeDirBestEffort(full)
+      handled++
+      continue
+    }
+    const idx = ent.name.indexOf(SEED_OLD_SUFFIX)
+    if (idx <= 0) continue
+    const pidPart = ent.name.slice(idx + SEED_OLD_SUFFIX.length).replace(/^-/, '')
+    if (pidPart === String(keepPid)) continue
+    const slug = ent.name.slice(0, idx)
+    const dest = join(root, slug)
+    if (!existsSync(dest)) {
+      try {
+        renameSync(full, dest)
+        handled++
+        continue
+      } catch {
+        /* fall through: leave it for the user rather than deleting their data */
+        continue
+      }
+    }
+    removeDirBestEffort(full)
+    handled++
+  }
+  return handled
+}
+
+/** Keep the user's pack-root config.json and pack-owned data/ across a refresh. */
+function preservePackUserState(dest: string, staged: string): void {
+  if (!existsSync(dest)) return
+  const cfg = join(dest, 'config.json')
+  if (existsSync(cfg)) {
+    try {
+      copyFileFast(cfg, join(staged, 'config.json'))
+    } catch {
+      /* best-effort: a locked config stays where it is */
+    }
+  }
+  const data = join(dest, 'data')
+  if (existsSync(data)) {
+    try {
+      copyTreeFiltered(data, join(staged, 'data'))
+    } catch {
+      /* best-effort: never block the pack update on user store quirks */
+    }
+  }
+}
+
+/** Rename `staged` over `dest`, parking the old tree only for the swap window. */
+function swapStagedPackIntoPlace(staged: string, dest: string): void {
+  if (!existsSync(dest)) {
+    mkdirSync(dirname(dest), { recursive: true })
+    renameSync(staged, dest)
+    return
+  }
+  const aside = uniqueAsidePathWithSuffix(dest, `${SEED_OLD_SUFFIX}-${process.pid}`)
+  renameSync(dest, aside)
+  try {
+    renameSync(staged, dest)
+  } catch (err) {
+    try {
+      renameSync(aside, dest)
+    } catch {
+      /* the next boot's cleanupStaleSeedScratchDirs restores it */
+    }
+    throw err
+  }
+  removeDirBestEffort(aside)
+}
+
+async function stageHeavyPack(opts: {
+  slug: string
+  src: string
+  dest: string
+  root: string
+  copy: (src: string, staged: string) => void | Promise<void>
+  /** Test seam: runs once staging is complete and BEFORE the atomic swap. */
+  onStaged?: (stagedDir: string) => void
+}): Promise<void> {
+  const { slug, src, dest, root } = opts
+  const staged = nextSeedTmpDir(root, slug)
+  removeDirBestEffort(staged)
+  mkdirSync(staged, { recursive: true })
+  try {
+    await opts.copy(src, staged)
+    if (!existsSync(join(staged, 'plugin.json'))) {
+      throw new Error(`staged pack ${slug} has no plugin.json`)
+    }
+    preservePackUserState(dest, staged)
+    opts.onStaged?.(staged)
+    swapStagedPackIntoPlace(staged, dest)
+  } catch (err) {
+    removeDirBestEffort(staged)
+    throw err
+  }
+}
+
+/** Atomic heavy seed for the boot path (async copy). */
+export async function seedHeavyPackAtomically(opts: {
+  slug: string
+  src: string
+  dest: string
+  root: string
+  onStaged?: (stagedDir: string) => void
+}): Promise<void> {
+  await stageHeavyPack({ ...opts, copy: (src, staged) => copyTreeFilteredAsync(src, staged) })
+}
+
+/** Atomic heavy seed for the synchronous path (seedBundledPlugins / tests). */
+export function seedHeavyPackAtomicallySync(opts: {
+  slug: string
+  src: string
+  dest: string
+  root: string
+  onStaged?: (stagedDir: string) => void
+}): void {
+  const { slug, src, dest, root } = opts
+  const staged = nextSeedTmpDir(root, slug)
+  removeDirBestEffort(staged)
+  mkdirSync(staged, { recursive: true })
+  try {
+    copyTreeFiltered(src, staged)
+    if (!existsSync(join(staged, 'plugin.json'))) {
+      throw new Error(`staged pack ${slug} has no plugin.json`)
+    }
+    preservePackUserState(dest, staged)
+    opts.onStaged?.(staged)
+    swapStagedPackIntoPlace(staged, dest)
+  } catch (err) {
+    removeDirBestEffort(staged)
+    throw err
+  }
+}
+
+export function seedBundledPluginsBoot(dataRoot: string): {
+  heavyPromise: Promise<void>
+  /**
+   * Slugs the heavy seed actually wrote (installed or refreshed). The boot path
+   * reads this AFTER awaiting `heavyPromise` to notify the renderer and refresh
+   * plugin providers — otherwise `knowledge` UI slots / `freeai` models stay
+   * invisible until the next launch (#318).
+   */
+  heavySeeded: string[]
+} {
+  // #318: sweep interrupted staging dirs before seeding (see seedBundledPlugins).
+  try {
+    cleanupStaleSeedScratchDirs(pluginsRoot(dataRoot))
+  } catch {
+    /* best-effort */
+  }
+  // #318 upgrade order: rename BEFORE retire (a legacy `agent-bot/` renamed to
+  // the retired `agents/` must be parked on THIS boot, not the next one).
+  const migrated = migrateRenamedPluginSlugs(dataRoot)
   // Retired packs are parked + tombstoned before ANY other seed step, so the
   // pack that lost its feature to the host cannot load on this boot either.
   try {
@@ -1006,12 +1230,10 @@ export function seedBundledPluginsBoot(dataRoot: string): { heavyPromise: Promis
   } catch {
     /* best-effort; the tombstone write inside is already guarded */
   }
-  // Old-install slug renames run NEXT, before tombstones are read, so the
-  // still-under-the-old-slug rows are mapped and gate the new slug this pass.
-  const migrated = migrateRenamedPluginSlugs(dataRoot)
   const seedRoot = findPluginSeedRoot()
+  const heavySeeded: string[] = []
   if (!seedRoot) {
-    return { heavyPromise: Promise.resolve() }
+    return { heavyPromise: Promise.resolve(), heavySeeded }
   }
   const slugs = listBundledSlugsAt(seedRoot)
   // Tombstoned slugs (user-uninstalled factory packs → uninstalled.json) are
@@ -1079,23 +1301,18 @@ export function seedBundledPluginsBoot(dataRoot: string): { heavyPromise: Promis
   }
   // Handle heavy packs
   if (deferredHeavy.length === 0) {
-    return { heavyPromise: Promise.resolve() }
+    return { heavyPromise: Promise.resolve(), heavySeeded }
   }
   const heavyPromise = (async () => {
     for (const { slug, src, dest } of deferredHeavy) {
       try {
-        await copyTreeFilteredAsync(src, dest)
+        await seedHeavyPackAtomically({ slug, src, dest, root: pluginsRoot(dataRoot) })
         // Record stamps
         recordPackStamps(src, dest, slug, stamps, dirty)
+        heavySeeded.push(slug)
       } catch (err) {
-        // Clean up empty dir on failure
-        try {
-          if (readdirSync(dest).length === 0) {
-            rmdirSync(dest)
-          }
-        } catch {
-          // best-effort
-        }
+        // `seedHeavyPackAtomically` cleans its own staging dir; the destination
+        // is either the previous complete pack or absent — never a partial one.
         console.warn(`[seed] heavy pack ${slug} failed to seed:`, err)
       }
     }
@@ -1104,5 +1321,5 @@ export function seedBundledPluginsBoot(dataRoot: string): { heavyPromise: Promis
       writeSeedStamps(dataRoot, stamps)
     }
   })()
-  return { heavyPromise }
+  return { heavyPromise, heavySeeded }
 }

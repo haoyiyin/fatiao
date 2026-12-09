@@ -352,6 +352,10 @@ export type SessionAction =
       toolName: string
       toolOk: boolean
       toolValue?: unknown
+      /** #318 — measured elapsed time for this tool call (producer-computed on
+       * tool_end). Persisted on the finalized row so the turn rail can show it
+       * after completion/reload. Optional: legacy events omit it. */
+      durationMs?: number
       /** N2: error text for a failed row (pi wraps it as {content:[{text}]} — the
        * host flattens it). Without it the collapsed row can only say "failed". */
       content?: string

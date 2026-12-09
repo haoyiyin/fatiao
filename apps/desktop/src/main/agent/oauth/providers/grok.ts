@@ -68,7 +68,10 @@ async function pollForToken(authOrigin: string, deviceCode: string, clientId: st
 function abortAwareSleep(signal: AbortSignal | undefined, ms: number): Promise<void> {
     if (!signal) return new Promise(r => setTimeout(r, ms));
     return new Promise((resolve, reject) => {
-        const timeout = setTimeout(resolve, ms);
+        const timeout = setTimeout(() => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
         const onAbort = () => { clearTimeout(timeout); reject(new Error('Aborted')) };
         signal.addEventListener('abort', onAbort, { once: true });
     });
@@ -88,12 +91,12 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             if (Array.isArray(data?.data)) {
               const mapped = data.data
                 .filter((m: any) => typeof m?.id === 'string' && m.id.trim().length > 0)
-                .map((m: any) => ({ id: m.id, name: m.name || m.id, api: 'openai-responses' })) as OAuthModelDef[];
+                .map((m: any) => ({ id: m.id, name: m.name || m.id, api: 'openai-responses', reasoning: true })) as OAuthModelDef[];
               if (mapped.length > 0) return mapped;
             }
-            return [{ id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses' }, { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses' }, { id: 'grok-build-0.1', name: 'Grok Build 0.1', api: 'openai-responses' }] as OAuthModelDef[];
+            return [{ id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses', reasoning: true }, { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses', reasoning: true }, { id: 'grok-build-0.1', name: 'Grok Build 0.1', api: 'openai-responses', reasoning: true }] as OAuthModelDef[];
         } catch {
-            return [{ id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses' }, { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses' }, { id: 'grok-build-0.1', name: 'Grok Build 0.1', api: 'openai-responses' }] as OAuthModelDef[];
+            return [{ id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses', reasoning: true }, { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses', reasoning: true }, { id: 'grok-build-0.1', name: 'Grok Build 0.1', api: 'openai-responses', reasoning: true }] as OAuthModelDef[];
         }
     }
 
@@ -257,7 +260,8 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
 
         async onPassiveResponse(ctx: OAuthAdapterContext, res: Response): Promise<QuotaSnapshot | null> {
             if (res.status === 429) return { providerId: 'grok-oauth', status: 'ok', windows: [{ id: 'rate_limit', name: 'Rate limit', used: 100, status: 'rejected', resetsAt: parseGrok429Reset(res.headers) }], source: 'passive' };
-            if (res.status >= 200 && res.status < 300) return { providerId: 'grok-oauth', status: 'ok', windows: [], source: 'passive' };
+            // A healthy 2xx says nothing about quota; returning an empty
+            // snapshot here would overwrite the active billing snapshot.
             return null;
         },
 
@@ -314,7 +318,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             };
             delete headers.authorization;
 
-            const res = await fetch(targetUrl, { method: req.method, headers, body: bodyBytes });
+            const res = await fetch(targetUrl, { method: req.method, headers, body: bodyBytes, signal: ctx.signal });
             await ctx.onResponse(res);
             return res;
         },

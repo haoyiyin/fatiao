@@ -56,15 +56,39 @@ function resolveDataRoot(): string {
   return join(homedir(), '.fatiao')
 }
 
-async function createChildModelRuntime(opts: {
+/**
+ * Child model runtime factory. Exported for the regression selfcheck
+ * (`modelAuthRuntime.selfcheck.mjs`) — the reuse-vs-build decision is the
+ * contract, not an implementation detail.
+ */
+export async function createChildModelRuntime(opts: {
   dataRoot?: string
   modelOverride?: { providerId: string; modelId: string }
   model?: Model<any>
+  /** Parent run's runtime — reused so OAuth providers are already registered. */
+  modelRuntime?: ModelRuntime
 }): Promise<{
   runtime: ModelRuntime
   model: Model<any>
 }> {
   const dataRoot = opts.dataRoot ?? resolveDataRoot()
+  // #316: reuse the caller's runtime when it has one. The parent (inproc seat or
+  // sandbox worker) already registered the OAuth bridge providers on it, so a
+  // child created from it can run an OAuth model. Building a fresh runtime here
+  // dropped those providers and produced `No API key for <provider>/<model>`
+  // for every subagent/pack child on an OAuth model.
+  if (opts.modelRuntime) {
+    const rt = opts.modelRuntime
+    const { provider, modelId } = resolveChildModelIds(opts, dataRoot)
+    const apiKey = resolveChildApiKey(opts, dataRoot)
+    // Never overwrite a credential the parent runtime already holds; only seed
+    // the legacy llm.json key when the shared runtime has no auth for it.
+    if (apiKey && !rt.hasConfiguredAuth(provider)) await rt.setRuntimeApiKey(provider, apiKey)
+    if (!rt.hasConfiguredAuth(provider)) {
+      throw new Error(`No credentials for ${provider}. Configure in Settings → Model.`)
+    }
+    return { runtime: rt, model: resolveModel(rt, provider, modelId) }
+  }
   // Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM) — load
   // lazily inside the async fn.
   const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
@@ -78,26 +102,19 @@ async function createChildModelRuntime(opts: {
     allowModelNetwork: false, // pi otherwise awaits a 15s remote catalog refresh
   })
   await ensureCustomProvidersRegistered(rt, dataRoot)
-
-  let provider: string
-  let modelId: string
-  let apiKey: string | undefined
-
-  if (opts.model) {
-    // Explicit model from the caller (e2e / worker): keep prior behavior.
-    provider = opts.model.provider
-    modelId = opts.model.id
-    apiKey = resolveLlmConfig({ dataRoot }).apiKey
-  } else {
-    // Product path: resolve model ids from llm config / modelOverride.
-    const llm = resolveLlmConfig({ dataRoot, override: opts.modelOverride })
-    provider = llm.provider
-    modelId = llm.model
-    if (!provider || !modelId) {
-      throw new Error('runChildSession requires model or modelOverride/llm config')
-    }
-    apiKey = llm.apiKey
+  // Fallback child runtime: register the same OAuth gateway bridge the sandbox
+  // worker uses, otherwise this runtime only knows api-key providers. Fail-open
+  // — no OAuth host configured simply means api-key providers as before.
+  try {
+    const { buildWorkerOAuthBridge, registerOAuthProvidersInRuntime } = await import('./oauth/index')
+    const bridge = await buildWorkerOAuthBridge()
+    if (bridge) await registerOAuthProvidersInRuntime(rt, bridge)
+  } catch {
+    /* fail-open: the child still works for non-OAuth providers */
   }
+
+  const { provider, modelId } = resolveChildModelIds(opts, dataRoot)
+  const apiKey = resolveChildApiKey(opts, dataRoot)
 
   if (apiKey) {
     await rt.setRuntimeApiKey(provider, apiKey)
@@ -108,6 +125,34 @@ async function createChildModelRuntime(opts: {
   const childModel = resolveModel(rt, provider, modelId)
   return { runtime: rt, model: childModel }
 }
+
+/** Model ids a child run targets: explicit model, else llm config / override. */
+function resolveChildModelIds(
+  opts: { dataRoot?: string; modelOverride?: { providerId: string; modelId: string }; model?: Model<any> },
+  dataRoot: string,
+): { provider: string; modelId: string } {
+  if (opts.model) {
+    // Explicit model from the caller (e2e / worker): keep prior behavior.
+    return { provider: opts.model.provider, modelId: opts.model.id }
+  }
+  // Product path: resolve model ids from llm config / modelOverride.
+  const llm = resolveLlmConfig({ dataRoot, override: opts.modelOverride })
+  if (!llm.provider || !llm.model) {
+    throw new Error('runChildSession requires model or modelOverride/llm config')
+  }
+  return { provider: llm.provider, modelId: llm.model }
+}
+
+/** Legacy llm.json apiKey for the child's provider (undefined = use stored auth). */
+function resolveChildApiKey(
+  opts: { dataRoot?: string; modelOverride?: { providerId: string; modelId: string }; model?: Model<any> },
+  dataRoot: string,
+): string | undefined {
+  return opts.model
+    ? resolveLlmConfig({ dataRoot }).apiKey
+    : resolveLlmConfig({ dataRoot, override: opts.modelOverride }).apiKey
+}
+
 
 export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSessionHandle> {
   // Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM). Prime the

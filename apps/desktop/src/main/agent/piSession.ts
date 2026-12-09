@@ -4,7 +4,13 @@ import { resolveModel } from './resolveModel'
 import { resolveLlmConfig } from './llmConfig'
 import { resolveThinkingRequest } from './thinkingLevel'
 import { getThinkingLevel } from '../settings/store'
-import { createRunModelRuntime, resolveLegacyRunOverride, syncCustomModelsToModelsJson } from './modelAuth'
+import {
+  createRunModelRuntime,
+  getModelAuthGeneration,
+  onModelAuthRuntimeInvalidated,
+  resolveLegacyRunOverride,
+  syncCustomModelsToModelsJson,
+} from './modelAuth'
 import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
 import { traceCategoryField, safeSystemPromptPreview } from './traceEvents'
@@ -153,6 +159,45 @@ const contextStuckWarnedBucket = new Map<string, number>()
 // same-name schema change must rebuild it on the NEXT run (never mid-run).
 const residentMcpToolset = new WeakMap<AgentSession, string>()
 
+// ── #316: auth-runtime generation of a resident session ─────────────────────
+// A resident AgentSession closes over the `modelRuntime` it was created with.
+// OAuth login/logout bumps `getModelAuthGeneration()` and drops the singleton,
+// but a reused resident session would keep the PRE-login runtime — the user
+// signs in to a new provider and the already-open chat still answers
+// `No API key for <provider>/<model>`. Recording the generation beside the
+// session turns that into a rebuild on the next turn (the rebuilt path creates
+// a fresh run runtime from disk credentials).
+const residentAuthGeneration = new WeakMap<AgentSession, number>()
+
+/** Diag phase: a cached resident session was rebuilt for a rotated auth runtime. */
+const AUTH_RUNTIME_REBUILD_PHASE = 'auth.runtime.rebuild'
+
+/**
+ * Idle resident sessions are disposed eagerly when the auth runtime rotates, so
+ * a signed-out provider's runtime does not linger. BUSY sessions are left alone
+ * (dispose would kill an in-flight prompt); their next turn rebuilds through
+ * the generation check in runPiGoal. Best-effort: never throws.
+ */
+const authTrackedResidentIds = new Set<string>()
+onModelAuthRuntimeInvalidated(() => {
+  for (const trackedId of [...authTrackedResidentIds]) {
+    const resident = getResident(trackedId)
+    if (!resident) {
+      authTrackedResidentIds.delete(trackedId)
+      continue
+    }
+    if (resident.session.isStreaming || resident.session.pendingMessageCount > 0 || resident.session.isCompacting) {
+      continue
+    }
+    try {
+      disposeResidentSession(trackedId)
+      authTrackedResidentIds.delete(trackedId)
+    } catch {
+      /* dispose should not throw; keep the id so the next turn rebuilds */
+    }
+  }
+})
+
 /** Diag phase: a cached resident session was rebuilt for a changed MCP toolset. */
 const MCP_TOOLSET_REBUILD_PHASE = 'mcp.toolset.rebuild'
 
@@ -246,6 +291,11 @@ export async function runPiGoal(
   // the MCP host's background sync before either seat snapshots its tools.
   const bridgedToolNames = listBridgedToolNames()
 
+  // #316: snapshot the auth generation BEFORE composing this run's runtime. A
+  // rotation that lands later (between this line and the resident-session build)
+  // then leaves the recorded generation stale, so the next turn rebuilds instead
+  // of silently reusing a runtime composed mid-login.
+  const runAuthGeneration = getModelAuthGeneration()
   const modelRuntime = await createRunModelRuntime(dataRoot)
 
   // ── diag: compute pre-flight fields ───────────────────────────
@@ -749,6 +799,21 @@ export async function runPiGoal(
   const mcpToolset = mcpToolsetSignature(bridgedToolNames)
   const mcpToolsChanged =
     cached !== undefined && mcpToolsetNeedsRebuild(residentMcpToolset.get(cached.session), mcpToolset)
+  // Third cache input (#316): the auth-runtime generation snapshotted before
+  // `modelRuntime` was composed. A mismatch means the resident session predates
+  // an OAuth login/logout and must be rebuilt.
+  const authRuntimeChanged =
+    cached !== undefined && residentAuthGeneration.get(cached.session) !== runAuthGeneration
+  if (authRuntimeChanged) {
+    appendDiag(dataRoot, {
+      phase: AUTH_RUNTIME_REBUILD_PHASE,
+      sessionId,
+      runId,
+      ts: Date.now(),
+      message: 'resident session rebuilt: model auth runtime changed',
+      authGeneration: runAuthGeneration,
+    })
+  }
   if (mcpToolsChanged) {
     appendDiag(dataRoot, {
       phase: MCP_TOOLSET_REBUILD_PHASE,
@@ -798,7 +863,7 @@ export async function runPiGoal(
     }
   }
 
-  if (cached && cached.promptInputsFingerprint === promptInputsFingerprint && !mcpToolsChanged) {
+  if (cached && cached.promptInputsFingerprint === promptInputsFingerprint && !mcpToolsChanged && !authRuntimeChanged) {
     // Defense-in-depth: runRegistry.beginRun already gates concurrent runs on
     // the same sessionId, so a streaming resident session should never be
     // re-entered. If it somehow is (registry race), refuse rather than prompt
@@ -896,6 +961,8 @@ export async function runPiGoal(
       promptInputsFingerprint,
     })
     residentMcpToolset.set(session, mcpToolset)
+    residentAuthGeneration.set(session, runAuthGeneration)
+    authTrackedResidentIds.add(sessionId)
     // Cold start still loads the existing transcript from disk: a context that no
     // longer fits the requested model's window must be compacted while a model
     // that CAN hold it (the one recorded in the transcript) is selected.

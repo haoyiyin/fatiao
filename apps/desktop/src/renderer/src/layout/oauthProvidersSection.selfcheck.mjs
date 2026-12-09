@@ -125,6 +125,7 @@ const {
   formatResetCountdown,
   buildRingTooltip,
 } = await import('./quotaRingModel.ts')
+const { isBuiltinOAuthProviderId } = await import('./OAuthProvidersSection.tsx')
 
 const Runtime = globalThis.__ftReactRuntime
 const setLocale = globalThis.__ftSetLocale
@@ -698,9 +699,98 @@ window.api.modelAuthOAuthLogin = async (providerId, opts) => {
   return { ok: true }
 }
 
+console.log('\n=== Lane 1D OAuth/quota fixes ===\n')
+
+// A. Tooltip percentage is normalized against `limit` like computeRingMetrics.
+const tooltipLimit = buildRingTooltip({ name: 'Test', used: 500, limit: 1000 }, 'used', 'en')
+check('buildRingTooltip normalizes used=500/limit=1000 to 50% used / 50% left',
+  tooltipLimit.includes('Used 50%') && tooltipLimit.includes('Left 50%'), tooltipLimit)
+const tooltipLimitLeft = buildRingTooltip({ name: 'Test', used: 500, limit: 1000 }, 'left', 'en')
+check('buildRingTooltip left mode is still normalized', tooltipLimitLeft.includes('Used 50%') && tooltipLimitLeft.includes('Left 50%'), tooltipLimitLeft)
+
+// B. Catalog filter helper.
+check('isBuiltinOAuthProviderId accepts a catalog id', isBuiltinOAuthProviderId('claude-oauth') === true)
+check('isBuiltinOAuthProviderId rejects a plugin-pack id', isBuiltinOAuthProviderId('plugin-acme') === false)
+check('isBuiltinOAuthProviderId rejects non-strings', isBuiltinOAuthProviderId(undefined) === false && isBuiltinOAuthProviderId(42) === false)
+
+// C. Non-builtin device_code / prompt events never hijack the subscription UI.
+console.log('[C] plugin-pack OAuth events are filtered out')
+providersList = []
+quotasMap = {}
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+tree = await mount()
+const lastEventListener = eventListeners[eventListeners.length - 1]
+lastEventListener({ type: 'device_code', providerId: 'plugin-acme', userCode: 'EVIL', verificationUrl: 'https://evil.example' })
+await new Promise(r => setTimeout(r, 10))
+tree = render()
+check('non-builtin device_code does not render a device code', byProp(tree, 'data-ft-oauth-device-code', '1').length === 0)
+lastEventListener({ type: 'device_code', providerId: 'claude-oauth', userCode: 'OK123', verificationUrl: 'https://example.com' })
+await new Promise(r => setTimeout(r, 10))
+tree = render()
+check('builtin device_code still renders', byProp(tree, 'data-ft-oauth-device-code', '1').length === 1)
+
+providersList = []
+calls.length = 0
+Runtime.reset()
+tree = await mount()
+const lastPromptListener = promptListeners[promptListeners.length - 1]
+lastPromptListener({ requestId: 'req-plugin', providerId: 'plugin-acme', type: 'select', message: 'Pick', options: [{ id: 'x', label: 'X' }] })
+await new Promise(r => setTimeout(r, 10))
+tree = render()
+check('non-builtin prompt does not render prompt options', elements(tree).filter(n => n.props?.['data-ft-oauth-prompt-option'] != null).length === 0)
+lastPromptListener({ requestId: 'req-builtin', providerId: 'claude-oauth', type: 'select', message: 'Pick', options: [{ id: 'x', label: 'X' }] })
+await new Promise(r => setTimeout(r, 10))
+tree = render()
+check('builtin prompt still renders prompt options', elements(tree).filter(n => n.props?.['data-ft-oauth-prompt-option'] != null).length > 0)
+
+// D. actionUrl/actionLabel from the quota snapshot are merged into the row status.
+console.log('[D] quota snapshot action link merge')
+providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' }]
+quotasMap = {
+  'claude-oauth': { providerId: 'claude-oauth', source: 'passive', actionUrl: 'https://example.com/fix', actionLabel: 'Fix quota now' },
+}
+calls.length = 0
+Runtime.reset()
+tree = await mount()
+const actionAnchors = elements(tree).filter(n => n.type === 'a')
+check('quota snapshot actionUrl renders an action link', actionAnchors.some(a => texts(walk(a)).join('').includes('Fix quota now')), JSON.stringify(actionAnchors.map(a => texts(walk(a)).join(''))))
+
+// E. Top "Login" button closes an open card and cancels an in-flight login.
+console.log('[E] top login toggle cancels in-flight login')
+providersList = []
+quotasMap = {}
+calls.length = 0
+Runtime.reset()
+let delayedResolve = null
+window.api.modelAuthOAuthLogin = async (providerId, opts) => {
+  calls.push({ method: 'modelAuthOAuthLogin', providerId, options: opts })
+  return new Promise((resolve) => { delayedResolve = resolve })
+}
+tree = await mount()
+const addOpen = byProp(tree, 'data-ft-oauth-add', '1')[0]
+addOpen.props.onClick()
+tree = render()
+const startToggle = byProp(tree, 'data-ft-oauth-start-login', '1')[0]
+void startToggle.props.onClick()
+tree = render()
+const addClose = byProp(tree, 'data-ft-oauth-add', '1')[0]
+addClose.props.onClick()
+await new Promise(r => setTimeout(r, 10))
+tree = render()
+check('top login toggle closes the open login card', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 0)
+check('top login toggle calls modelAuthOAuthCancel for the active login', calls.some(c => c.method === 'modelAuthOAuthCancel'), JSON.stringify(calls.slice(-4)))
+if (typeof delayedResolve === 'function') delayedResolve({ ok: true })
+await new Promise(r => setTimeout(r, 10))
+window.api.modelAuthOAuthLogin = async (providerId, opts) => {
+  calls.push({ method: 'modelAuthOAuthLogin', providerId, options: opts })
+  return { ok: true }
+}
+
 console.log('\n=== SUMMARY ===')
 console.log(`${passed} passed, ${failed} failed`)
-console.log(`Total: ${107 + 6} checks (original + additional assertions + stale error guard)`)
+console.log(`Total: ${passed + failed} checks (original + additional assertions + stale error guard + lane 1D)`)
 globalThis.__ftReactRuntime?.reset()
 process.on('exit', () => {
   if (STUB_DIR) rmSync(STUB_DIR, { recursive: true, force: true })

@@ -105,8 +105,11 @@ export function buildSidebarRows<T extends SidebarSession>(
 
 /** #281 — 按 projectPath 分组会话：返回 `{ groups, default }`。*/
 export interface ProjectGroup {
+  /** Normalized grouping key (slashes folded, trailing separators stripped, Windows case folded). */
   projectPath: string
-  label: string // basename of projectPath
+  /** First raw OS path seen for this key — use this for IPC / new-session dispatch so casing survives. */
+  rawProjectPath?: string
+  label: string // basename of rawProjectPath
   sessions: SidebarSession[]
 }
 
@@ -118,10 +121,42 @@ export interface GroupedSidebarRows<T extends SidebarSession> {
 
 /** 从绝对路径计算显示标签：strip trailing slashes/backslashes before splitting so `/foo/bar/` -> `bar` and `C:\proj\` -> `proj`. */
 export function projectPathLabel(absolutePath: string): string {
-  // Strip trailing non-root slashes (preserve / and C:\)
-  let path = absolutePath.replace(/\/+$/, '')
+  // Strip trailing separators while preserving POSIX root (`/`) and drive root (`C:\`).
+  const path = absolutePath.replace(/[/\\]+$/, '')
+  if (path === '') return absolutePath
+  if (/^[A-Za-z]:$/.test(path)) return `${path}\\`
   const parts = path.split(/[/\\]/)
   return parts[parts.length - 1] || absolutePath
+}
+
+/**
+ * The single project-path key rule used by grouping, search auto-expand and rename.
+ * `C:\proj\` and `C:/proj` both become `c:/proj`; drive roots keep their slash
+ * (`C:\` -> `c:/`).
+ */
+export function normalizeProjectPathKey(path: string): string {
+  let key = path.replace(/[/\\]+$/, '')
+  if (key === '') return ''
+  if (/^[A-Za-z]:$/.test(key)) return `${key.toLowerCase()}/`
+  key = key.replace(/\\/g, '/')
+  if (/^[A-Za-z]:/.test(key)) key = key.toLowerCase()
+  return key
+}
+
+/**
+ * Auto-expand groups that matched the current search. Returns `prev` by reference
+ * when every match is already expanded, so React skips the render and the
+ * localStorage effect does not re-fire (sidebar search used to write thousands of
+ * times per second).
+ */
+export function expandGroupsForSearch(prev: Set<string>, matched: Iterable<string>): Set<string> {
+  let next: Set<string> | null = null
+  for (const key of matched) {
+    if (prev.has(key)) continue
+    if (!next) next = new Set(prev)
+    next.add(key)
+  }
+  return next ?? prev
 }
 
 /**
@@ -161,33 +196,31 @@ export function groupByProject<T extends SidebarSession>(
   const activeSession = opts.activeSessionId ? allRows.find((s) => s.id === opts.activeSessionId) ?? null : null
 
   // 分组：空/纯空白 projectPath 归入 Default，其他按 path 分组
-  // Normalize path keys: strip trailing slashes, normalize separators, fold case on Windows-style paths `^[A-Za-z]:`
-  function normalizeProjectKey(path: string): string {
-    let key = path.replace(/\/+$/, '') // strip trailing slashes
-    if (/^[A-Za-z]:/.test(key)) {
-      key = key.toLowerCase() // fold case on Windows
-    }
-    return key.replace(/[\\]/g, '/') // normalize separators
-  }
   const groupsMap = new Map<string, T[]>()
+  const rawPathByKey = new Map<string, string>()
   const defaultSessions: T[] = []
   for (const s of allRows) {
     if (!s.projectPath || s.projectPath.trim().length === 0) {
       defaultSessions.push(s)
     } else {
-      const key = normalizeProjectKey(s.projectPath)
+      const key = normalizeProjectPathKey(s.projectPath)
+      if (!rawPathByKey.has(key)) rawPathByKey.set(key, s.projectPath)
       const existing = groupsMap.get(key) ?? []
       existing.push(s)
       groupsMap.set(key, existing)
     }
   }
 
-  // 构建组对象：label = basename(path)，排序键 = [label, path]
-  const groups: ProjectGroup[] = Array.from(groupsMap.entries()).map(([path, sessions]) => ({
-    projectPath: path,
-    label: projectPathLabel(path),
-    sessions,
-  }))
+  // 构建组对象：label = basename(raw path)，排序键 = [label, path]
+  const groups: ProjectGroup[] = Array.from(groupsMap.entries()).map(([path, sessions]) => {
+    const rawProjectPath = rawPathByKey.get(path) ?? path
+    return {
+      projectPath: path,
+      rawProjectPath,
+      label: projectPathLabel(rawProjectPath),
+      sessions,
+    }
+  })
 
   // 排序：先按 label 升序，再按 path 升序
   groups.sort((a, b) => {

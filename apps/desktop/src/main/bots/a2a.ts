@@ -50,6 +50,8 @@ export const MAX_A2A_HOPS = 4
 /** Hard ceiling for a caller-supplied `maxHops` (a bigger number is a bug). */
 export const A2A_MAX_HOPS_CAP = 8
 export const A2A_DEFAULT_TIMEOUT_MS = 120_000
+/** How long an aborted target run may still occupy its bot's queue slot. */
+export const A2A_ABORT_SETTLE_MS = 5_000
 export const A2A_MIN_TIMEOUT_MS = 1_000
 export const A2A_MAX_TIMEOUT_MS = 600_000
 export const A2A_MESSAGE_MAX_CHARS = 32_768
@@ -538,29 +540,60 @@ export async function invokeA2a(opts: InvokeA2aOpts): Promise<A2aInvokeResult> {
     const prevTail = targetQueues.get(targetBotId)
     myTail = new Promise<void>((r) => { releaseTail = r })
     targetQueues.set(targetBotId, myTail)
-    if (prevTail) await prevTail
+    // Wait for the previous turn, but do not stay asleep past a cancellation:
+    // abortRace() wakes the waiter so the re-check below can return promptly
+    // instead of holding the caller until an unrelated run finishes.
+    if (prevTail) await Promise.race([prevTail, abortRace(ac.signal)])
+    // Queued behind another turn: the caller may have cancelled / the budget may
+    // have expired while we waited. Re-check BEFORE touching hopChains or
+    // starting a run nobody can observe (that run would cost tokens and write a
+    // trace for work that should never have begun).
+    let runPromise: Promise<unknown> | null = null
     try {
-      hopChains.set(sessionId, childChain)
-      const raced = await Promise.race([
-        runTarget({
-          dataRoot: opts.dataRoot,
-          callerBotId,
-          botId: targetBotId,
-          sessionId,
-          message,
-          hopChain: childChain,
-          ...(opts.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
-          signal: ac.signal,
-        }),
-        abortRace(ac.signal),
-      ])
-      reply = raced === null ? {} : typeof raced === 'string' ? { ok: true, text: raced } : (raced ?? {})
+      if (!ac.signal.aborted) {
+        hopChains.set(sessionId, childChain)
+        runPromise = Promise.resolve().then(() =>
+          runTarget({
+            dataRoot: opts.dataRoot,
+            callerBotId,
+            botId: targetBotId,
+            sessionId,
+            message,
+            hopChain: childChain,
+            ...(opts.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
+            signal: ac.signal,
+          }),
+        )
+        const raced = await Promise.race([runPromise, abortRace(ac.signal)])
+        reply = raced === null ? {} : typeof raced === 'string' ? { ok: true, text: raced } : ((raced ?? {}) as A2aRunReply)
+      }
     } catch (error) {
       reply = { ok: false, message: error instanceof Error ? error.message : String(error) }
     } finally {
       clearTimeout(timer)
       opts.signal?.removeEventListener('abort', onCallerAbort)
       if (hopChains.get(sessionId) === childChain) hopChains.delete(sessionId)
+      // An aborted run may still be executing (runners are cooperative). Do not
+      // hand the target's queue slot to the next caller until it has settled, or
+      // two target turns would overlap. Bounded: an uncooperative runner cannot
+      // wedge the queue forever.
+      if (runPromise && ac.signal.aborted) {
+        let settleTimer: ReturnType<typeof setTimeout> | undefined
+        const boundedSettle = new Promise<void>((resolve) => {
+          settleTimer = setTimeout(resolve, A2A_ABORT_SETTLE_MS)
+        })
+        try {
+          await Promise.race([
+            runPromise.then(
+              () => undefined,
+              () => undefined,
+            ),
+            boundedSettle,
+          ])
+        } finally {
+          if (settleTimer) clearTimeout(settleTimer)
+        }
+      }
     }
   } finally {
     releaseTail()

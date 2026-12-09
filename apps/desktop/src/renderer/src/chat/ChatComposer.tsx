@@ -300,6 +300,12 @@ export default function ChatComposer({
   const { setLastPermissionMode } = useSettings()
   const { message: msg } = App.useApp()
   const textRef = useRef('')
+  // #318 — the session a send/rollback belongs to. React state (`store`) is a
+  // render snapshot; a failing send resolves later, after the user may have
+  // switched sessions, so the rollback must compare against the LIVE id (and
+  // stash back to the sent one) instead of writing into the newly selected row.
+  const activeSessionIdRef = useRef<string | null>(store.activeSessionId)
+  activeSessionIdRef.current = store.activeSessionId
   // Read by `handleTextChange` (a stable useCallback); a ref keeps the identity
   // stable while the bot list refreshes from `bots:changed`.
   const peerBotsRef = useRef<readonly BotRecord[]>(peerBots ?? [])
@@ -444,6 +450,19 @@ export default function ChatComposer({
     // persisted mirror, so a kill immediately after typing still persists.
     persistDraft(text, undefined, sid)
   }, [persistDraft])
+
+  /** #318 — a failed send whose session is no longer active: keep the draft on
+   * the session that sent it (memory stash + persisted mirror), never on the
+   * newly selected composer. Extracted so `send()` keeps one rollback shape. */
+  const stashFailedSendDraft = useCallback(
+    (sid: string, text: string, atts: Attachment[], mentions: BotMentionToken[]) => {
+      if (isSendableText(text) || atts.length || mentions.length) {
+        composerStash.set(sid, { text, attachments: atts, mentions })
+      }
+      persistDraft(text, atts, sid, mentions)
+    },
+    [persistDraft],
+  )
 
   const handleTextChange = useCallback((v: string) => {
     editRevisionRef.current += 1
@@ -904,6 +923,7 @@ export default function ChatComposer({
   }, [store.activeSessionId, handleUploadUnlocked])
 
   const send = useCallback(() => {
+    const sentSid = store.activeSessionId
     const originalDraft = textRef.current
     const trimmed = originalDraft.trim()
     // single source of truth: DOM chips — user × on chip must exclude it even if state still holds it
@@ -996,6 +1016,12 @@ export default function ChatComposer({
       sentDraftRef.current = null
       // QA-1029b wave3 F: same for the send-clear record — the clear is being undone.
       clearedDraftRef.current = null
+      // #318 — never write a failed send into a DIFFERENT session's composer.
+      // Stash it back to the session that sent it; that row rehydrates on return.
+      if (activeSessionIdRef.current !== sentSid) {
+        if (sentSid) stashFailedSendDraft(sentSid, originalDraft, atts, mentions)
+        return
+      }
       // Restore only if user has not started a newer draft since submit.
       if (textRef.current || editRevisionRef.current !== submittedRevision) return
       chipInputRef.current?.setText(originalDraft)
@@ -1010,6 +1036,11 @@ export default function ChatComposer({
       sentDraftRef.current = null
       // QA-1029b wave3 F: same for the send-clear record — the clear is being undone.
       clearedDraftRef.current = null
+      // #318 — same cross-session guard as the rejected branch.
+      if (activeSessionIdRef.current !== sentSid) {
+        if (sentSid) stashFailedSendDraft(sentSid, originalDraft, atts, mentions)
+        return
+      }
       if (textRef.current || editRevisionRef.current !== submittedRevision) return
       chipInputRef.current?.setText(originalDraft)
       persistDraft(originalDraft, atts, undefined, mentions)
@@ -1020,7 +1051,7 @@ export default function ChatComposer({
       for (const m of mentions) { try { chipInputRef.current?.insertMention(m) } catch {} }
       msg.error(t(locale, 'composer.sendRejected'))
     })
-  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, activeSession, persistDraft])
+  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, activeSession, persistDraft, stashFailedSendDraft])
 
   useEffect(() => {
     if (!running) submittedRef.current = null

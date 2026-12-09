@@ -40,6 +40,8 @@ const {
   copyTreeFiltered,
   migrateRenamedPluginSlugs,
   seedBundledPlugins,
+  seedHeavyPackAtomicallySync,
+  cleanupStaleSeedScratchDirs,
   LEGACY_SLUG_RENAMES,
   RETIRED_BUNDLED_SLUGS,
   retireBundledSlugs,
@@ -720,6 +722,143 @@ async function main() {
     try {
       check('C(v) no dir -> still tombstoned, nothing parked', retireBundledSlugs(dr) === 0
         && JSON.parse(read(join(dr, 'agent', 'plugins', 'uninstalled.json')) ?? '[]').includes('models'))
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── D. #318 upgrade order: rename legacy `agent-bot/` BEFORE retirement ───
+  // `agents` is a RETIRED slug. The old order ran retireBundledSlugs first, so a
+  // legacy `agent-bot/` dir was renamed to `agents/` after retirement had already
+  // run — the retired pack stayed alive (and loadable) until the NEXT boot.
+  {
+    const dr = makeRoot()
+    try {
+      const legacy = join(dr, 'agent', 'plugins', 'agent-bot')
+      write(join(legacy, 'plugin.json'), JSON.stringify({ id: 'agent-bot', api: 2 }, null, 2))
+      write(join(legacy, 'config.json'), '{"agentName":"LEGACY"}\n')
+      write(join(legacy, 'data', 'agents.json'), '{"agents":[{"id":"a1"}]}\n')
+
+      seedBundledPlugins(dr)
+
+      const plugins = join(dr, 'agent', 'plugins')
+      check('D(i) first boot renames agent-bot → agents', !existsSync(join(plugins, 'agent-bot')))
+      check('D(ii) first boot parks the retired agents dir', !existsSync(join(plugins, 'agents')) && existsSync(join(plugins, 'agents.retired')))
+      check('D(iii) parked agents keeps the user config + data', read(join(plugins, 'agents.retired', 'config.json')) === '{"agentName":"LEGACY"}\n'
+        && read(join(plugins, 'agents.retired', 'data', 'agents.json')) === '{"agents":[{"id":"a1"}]}\n')
+      const tomb = JSON.parse(read(join(plugins, 'uninstalled.json')) ?? '[]')
+      check('D(iv) agents is tombstoned on the same boot', Array.isArray(tomb) && tomb.includes('agents'))
+      // Idempotent second boot: nothing renamed, nothing piled up.
+      seedBundledPlugins(dr)
+      check('D(v) second boot parks nothing new', !existsSync(join(plugins, 'agents')) && !existsSync(join(plugins, 'agents.retired-2')))
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── E. #318 atomic heavy-pack staging ─────────────────────────────────────
+  // Heavy packs must never be observable at `<pluginsRoot>/<slug>` while they
+  // are missing plugin.json (pluginsStore logged "skip empty pack dir" and
+  // migrateLegacyPlugin rewrote a half-copied PLUGIN.md into plugin.json).
+  {
+    const dr = makeRoot()
+    try {
+      const plugins = join(dr, 'agent', 'plugins')
+      mkdirSync(plugins, { recursive: true })
+
+      const writeSrcPack = (dir, version, marker) => {
+        write(join(dir, 'plugin.json'), JSON.stringify({ id: 'knowledge', name: 'Knowledge', version, api: 2 }, null, 2))
+        write(join(dir, 'PLUGIN.md'), `name: knowledge\nversion: ${version}\n`)
+        write(join(dir, 'body.bin'), marker)
+      }
+
+      // (E1) cold install: nothing appears at dest until the whole pack is staged.
+      const srcV1 = join(dr, 'seed', 'knowledge')
+      writeSrcPack(srcV1, '1.0.0', 'v1-body')
+      const dest = join(plugins, 'knowledge')
+      let sawPartialOnCold = false
+      let stagedHadManifest = false
+      seedHeavyPackAtomicallySync({
+        slug: 'knowledge',
+        src: srcV1,
+        dest,
+        root: plugins,
+        onStaged: (staged) => {
+          if (existsSync(dest)) sawPartialOnCold = true
+          stagedHadManifest = existsSync(join(staged, 'plugin.json'))
+        },
+      })
+      check('E(i) staging never exposes a half-copied dest dir', !sawPartialOnCold)
+      check('E(ii) staged tree is only swapped in once plugin.json exists', stagedHadManifest)
+      check('E(iii) pack lands complete + no scratch dirs left',
+        JSON.parse(read(join(dest, 'plugin.json'))).version === '1.0.0'
+          && read(join(dest, 'body.bin')) === 'v1-body'
+          && !readdirSync(plugins).some((n) => n.startsWith('.seed-tmp-') || n.includes('.seed-old')))
+
+      // (E4) refresh: user config.json + data/ survive, old tree stays complete
+      // at dest for the whole staging window (never a partial new pack).
+      write(join(dest, 'config.json'), '{"user":"keep-me"}\n')
+      write(join(dest, 'data', 'notes.json'), '{"mine":true}\n')
+      const srcV2 = join(dr, 'seed', 'knowledge-v2')
+      writeSrcPack(srcV2, '2.0.0', 'v2-body')
+      let oldStillComplete = false
+      seedHeavyPackAtomicallySync({
+        slug: 'knowledge',
+        src: srcV2,
+        dest,
+        root: plugins,
+        onStaged: () => {
+          oldStillComplete = JSON.parse(read(join(dest, 'plugin.json'))).version === '1.0.0'
+        },
+      })
+      check('E(iv) refresh never exposes a partial new pack at dest', oldStillComplete)
+      check('E(v) refresh swaps in the new body', JSON.parse(read(join(dest, 'plugin.json'))).version === '2.0.0'
+        && read(join(dest, 'body.bin')) === 'v2-body')
+      check('E(vi) user config.json + data/ survive the refresh', read(join(dest, 'config.json')) === '{"user":"keep-me"}\n'
+        && read(join(dest, 'data', 'notes.json')) === '{"mine":true}\n')
+
+      // (E7) failure during staging: no scratch dir, previous pack untouched.
+      const srcBroken = join(dr, 'seed', 'knowledge-broken')
+      write(join(srcBroken, 'PLUGIN.md'), 'name: knowledge\nversion: 9.9.9\n')
+      write(join(srcBroken, 'body.bin'), 'broken-body')
+      let threw = false
+      try {
+        seedHeavyPackAtomicallySync({ slug: 'knowledge', src: srcBroken, dest, root: plugins })
+      } catch {
+        threw = true
+      }
+      check('E(vii) a pack without plugin.json is rejected', threw)
+      check('E(viii) failed staging cleans up + leaves the old pack intact',
+        JSON.parse(read(join(dest, 'plugin.json'))).version === '2.0.0'
+          && read(join(dest, 'body.bin')) === 'v2-body'
+          && !readdirSync(plugins).some((n) => n.startsWith('.seed-tmp-')))
+      // (E9) a throwing test seam (crash between staging and swap) also cleans up.
+      let threw2 = false
+      try {
+        seedHeavyPackAtomicallySync({
+          slug: 'knowledge',
+          src: srcV2,
+          dest,
+          root: plugins,
+          onStaged: () => {
+            throw new Error('injected crash before swap')
+          },
+        })
+      } catch {
+        threw2 = true
+      }
+      check('E(ix) injected pre-swap failure leaves old pack + no scratch dir', threw2
+        && JSON.parse(read(join(dest, 'plugin.json'))).version === '2.0.0'
+        && !readdirSync(plugins).some((n) => n.startsWith('.seed-tmp-')))
+
+      // (E10) stale scratch from a crashed boot: tmp removed, parked old tree
+      // restored when its slug is missing (it is the user's only copy).
+      write(join(plugins, '.seed-tmp-knowledge-999999-0', 'partial.bin'), 'x')
+      write(join(plugins, 'freeai.seed-old-999999', 'plugin.json'), '{"id":"freeai","version":"1.0.0"}\n')
+      const handled = cleanupStaleSeedScratchDirs(plugins)
+      check('E(x) stale .seed-tmp is swept', !existsSync(join(plugins, '.seed-tmp-knowledge-999999-0')) && handled >= 1)
+      check('E(xi) orphaned .seed-old is restored to its slug', existsSync(join(plugins, 'freeai', 'plugin.json'))
+        && !existsSync(join(plugins, 'freeai.seed-old-999999')))
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }

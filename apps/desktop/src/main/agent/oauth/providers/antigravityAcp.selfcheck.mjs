@@ -310,5 +310,40 @@ await test('antigravityAcp selfcheck: ensureAgyBinaryInternal checks PATH entrie
   }
 })
 
+
+await test('antigravityAcp selfcheck: listModels returns reasoning-capable Antigravity models', async () => {
+  const adapter = createAntigravityAcpAdapter({ agyPath })
+  const models = await adapter.listModels({ dataRoot: TEST_TMPDIR }, { type: 'oauth', access: 'token' })
+  assert.ok(Array.isArray(models) && models.length > 0, 'listModels must return models')
+  assert.ok(models.some(m => m.id === 'gemini-3-pro-preview'), 'must include a Gemini 3 model')
+  assert.ok(models.every(m => m.api === 'openai-completions'), 'all models use openai-completions')
+  assert.ok(models.every(m => m.reasoning === true), 'all listed models are reasoning-capable')
+})
+
+await test('antigravityAcp selfcheck: forwardRequest returns explicit 502 JSON when agy is missing', async () => {
+  const originalPath = process.env.PATH
+  process.env.PATH = ''
+  const fakeSpawn = () => {
+    const proc = new EventEmitter()
+    proc.stdout = new EventEmitter()
+    proc.stderr = new EventEmitter()
+    proc.kill = () => {}
+    return proc
+  }
+  try {
+    const adapter = createAntigravityAcpAdapter({ agyPath: path.join(TEST_TMPDIR, 'does-not-exist'), spawn: fakeSpawn, killTree: async () => {} })
+    const res = await adapter.forwardRequest(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal, getCredential: async () => ({ type: 'oauth', access: 't' }), forceRefresh: async () => ({ type: 'oauth', access: 't' }), onResponse: async () => {} },
+      { method: 'POST', path: '/v1/chat', search: '', headers: {}, body: new Uint8Array() },
+    )
+    assert.strictEqual(res.status, 502, 'missing agy binary must answer 502')
+    assert.ok((res.headers.get('content-type') || '').includes('application/json'), 'error body is JSON')
+    const body = await res.json()
+    assert.strictEqual(body.error.code, 'E_OAUTH_GATEWAY_UNAVAILABLE')
+  } finally {
+    process.env.PATH = originalPath
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

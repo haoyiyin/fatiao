@@ -6,7 +6,12 @@ import { randomUUID } from 'crypto'
 import * as readline from 'readline'
 import { app } from 'electron'
 import { resolveLlmConfig } from '../llmConfig'
-import { ensureCustomProvidersRegistered, getCredentialStore, getModelAuthRuntime } from '../modelAuth'
+import {
+  ensureCustomProvidersRegistered,
+  getCredentialStore,
+  getModelAuthGeneration,
+  getModelAuthRuntime,
+} from '../modelAuth'
 import { buildWorkerOAuthBridge } from '../oauth/index'
 import { workerCredentialFor } from '../credentials/workerCredential'
 import { azureRequestEnv, azureRuntimeSettings } from '../modelCatalog/azureEndpoint'
@@ -414,12 +419,22 @@ export async function computeWorkerIdentity(
   } catch {
     // settings not initialized — defaults
   }
+  // #316: a pooled worker's AgentSession closes over the `_modelRuntime` it was
+  // created with. Signing in/out of an OAuth provider rotates the host runtime
+  // and the gateway bearer token (oauth/ipc.ts invalidates BEFORE broadcasting),
+  // so an identity match must ALSO require the same auth generation — otherwise
+  // the next run reuses a worker that answers `No API key for <provider>/<model>`.
+  // Deliberately a SYNCHRONOUS read: adding an await inside the identity hash
+  // would widen the pre-spawn window and race the warmup pool (locked by
+  // agent/sandbox/workerPoolBehaviour.selfcheck.mjs §4).
+  const authGeneration = getModelAuthGeneration()
   return JSON.stringify({
     kbs: opts.kbs ?? [],
     enabledSkillPaths: enabledSkillPaths.join('\n'),
     agentMemory,
     agentSelfImprove,
     botId: opts.botId ?? DEFAULT_BOT_ID,
+    authGeneration,
     agentTools: collectAgentSeatTools(dr).map((tool) => {
       const backendPath = join(pluginsRoot(dr), tool.slug, 'backend.js')
       let backendHash = ''
@@ -1808,6 +1823,11 @@ async function spawnFreshWorker(args: {
       agentDirPath,
       customSkillsDir,
       agentSessionsDir,
+      // V8 bytecode cache (agentWorker.ts enableCompileCache). Low-IL children
+      // cannot create/write it if only the host ever labeled it — a cold worker
+      // then silently falls back to compiling on every boot. Labeling the dir
+      // here is what makes the cache actually persist for the sandboxed seat.
+      join(dr, 'cache', 'v8-compile-cache'),
       ...packDataDirs,
     ]
     for (const dir of [...globalStampDirs, sessionCwd, transcriptDir]) mkdirSync(dir, { recursive: true })

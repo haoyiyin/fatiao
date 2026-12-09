@@ -92,5 +92,69 @@ const noInlineMargin = !file.match(/ft-session-delete[\s\S]{0,200}?style=\{\s*ma
 if (noInlineMargin) pass('CSS no inline marginLeft on delete button')
 else fail('delete button CSS', 'inline marginLeft style found')
 
+// ── Lane 1D — sidebar search render storm + Windows project path keys ───────
+const {
+  projectPathLabel,
+  normalizeProjectPathKey,
+  expandGroupsForSearch,
+  groupByProject,
+} = await import('../state/sidebarRows.ts')
+
+const labelWin = projectPathLabel('C:\\proj\\')
+if (labelWin === 'proj') pass('projectPathLabel strips trailing Windows separator (C:\\proj\\ -> proj)')
+else fail('projectPathLabel Windows', `got ${JSON.stringify(labelWin)}`)
+const labelPosix = projectPathLabel('/foo/bar/')
+if (labelPosix === 'bar') pass('projectPathLabel strips trailing POSIX separator (/foo/bar/ -> bar)')
+else fail('projectPathLabel POSIX', `got ${JSON.stringify(labelPosix)}`)
+if (projectPathLabel('/') === '/') pass('projectPathLabel preserves POSIX root')
+else fail('projectPathLabel root', `got ${JSON.stringify(projectPathLabel('/'))}`)
+
+if (normalizeProjectPathKey('C:\\proj\\') === normalizeProjectPathKey('C:/proj')) {
+  pass('normalizeProjectPathKey merges C:\\proj\\ and C:/proj')
+} else {
+  fail('normalizeProjectPathKey merge', `${normalizeProjectPathKey('C:\\proj\\')} vs ${normalizeProjectPathKey('C:/proj')}`)
+}
+if (normalizeProjectPathKey('C:\\') === 'c:/') pass('normalizeProjectPathKey preserves drive root (C:\\ -> c:/)')
+else fail('normalizeProjectPathKey drive root', `got ${JSON.stringify(normalizeProjectPathKey('C:\\'))}`)
+
+const unchanged = new Set(['c:/proj', ''])
+if (expandGroupsForSearch(unchanged, ['c:/proj']) === unchanged) {
+  pass('search auto-expand returns the same prev reference when nothing changed')
+} else {
+  fail('search auto-expand reference', 'returned a fresh Set for unchanged matches')
+}
+const grown = expandGroupsForSearch(unchanged, ['c:/proj', 'c:/other'])
+if (grown !== unchanged && grown.has('c:/other') && grown.has('c:/proj')) {
+  pass('search auto-expand adds new keys into a fresh Set')
+} else {
+  fail('search auto-expand growth', JSON.stringify([...grown]))
+}
+
+const sent = (id, updatedAt, extra = {}) => ({ id, updatedAt, messages: [], sessionDir: `sessions/2026/${id}`, folderName: id, ...extra })
+const grouped = groupByProject([
+  sent('s1', 2_000, { projectPath: 'C:\\Proj\\' }),
+  sent('s2', 1_000, { projectPath: 'C:/proj' }),
+], {})
+if (grouped.groups.length === 1 && grouped.groups[0].sessions.length === 2) {
+  pass('groupByProject merges C:\\Proj\\ and C:/proj into one group')
+} else {
+  fail('groupByProject merge', `groups=${grouped.groups.length}`)
+}
+if (grouped.groups[0]?.projectPath === 'c:/proj' && grouped.groups[0]?.rawProjectPath === 'C:\\Proj\\') {
+  pass('groupByProject keeps normalized key and representative raw OS path')
+} else {
+  fail('groupByProject raw path', JSON.stringify({ key: grouped.groups[0]?.projectPath, raw: grouped.groups[0]?.rawProjectPath }))
+}
+
+const hasGroupedMemo = /const groupedResult = useMemo\(\(\) => groupByProject\(/.test(file)
+if (hasGroupedMemo) pass('LeftSidebar memoizes groupByProject')
+else fail('LeftSidebar groupByProject memo', 'not wrapped in useMemo')
+const usesStableExpand = /setExpandedGroups\(prev => expandGroupsForSearch\(prev, matchedGroups\)\)/.test(file)
+if (usesStableExpand) pass('LeftSidebar search auto-expand uses reference-stable helper')
+else fail('LeftSidebar search auto-expand', 'still builds a fresh Set unconditionally')
+const normalizesRenameKeys = /normalizeProjectPathKey\(projectPath\)/.test(file) && /normalizeProjectPathKey\(newPath\)/.test(file)
+if (normalizesRenameKeys) pass('LeftSidebar normalizes rename keys before touching expandedGroups')
+else fail('LeftSidebar rename key normalization', 'missing normalized old/new keys')
+
 console.log(`\n#283 selfcheck: ${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

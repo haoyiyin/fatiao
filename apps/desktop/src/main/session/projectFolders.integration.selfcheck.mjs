@@ -90,7 +90,7 @@ if (ipcContent.includes('for (const entry of listIndexEntries())')) {
 }
 
 // 10. normalize absolute path comparison
-if (ipcContent.includes('resolve(entry.projectPath) === normalizedPath')) {
+if (ipcContent.includes('projectPathKey(entry.projectPath) === projectPathKey(normalizedPath)')) {
   pass('Normalized path comparison')
 } else {
   fail('Normalized path comparison missing')

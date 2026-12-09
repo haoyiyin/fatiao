@@ -947,6 +947,10 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
               toolRunning: false,
               toolOk: action.toolOk,
               toolValue: action.toolValue,
+              // #318 — keep the measured tool duration on the finalized row.
+              // Dropping it here meant the rail showed no elapsed time after a
+              // reload/completion, even though tool_start captured `toolStartedAt`.
+              durationMs: action.durationMs ?? m.durationMs,
               // N2: failed rows carry the reason so the collapsed line shows it.
               ...(action.content ? { content: action.content } : {})
             }
@@ -2287,6 +2291,11 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     if (!sid) return
     if (_rehydrateIds.current.has(sid)) return
     _rehydrateIds.current.add(sid)
+    // #318 — a session can be DELETED while `sessionLoadTranscript` is in
+    // flight. Re-checking existence (not just active id) before every dispatch
+    // prevents a stale response from re-creating the row via `session/open`.
+    const sessionStillExists = (): boolean =>
+      storeRef.current.sessions.some((x) => x.id === sid)
     void (async () => {
       try {
         // #275: guard against stale responses during session switch — only hydrate if this session is still active
@@ -2300,6 +2309,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         ])
         const transcript: unknown[] = Array.isArray(tRes) ? (tRes as unknown[]) : ((tRes as { ok?: boolean; value?: { messages?: unknown[] } })?.value?.messages ?? (tRes as { messages?: unknown[] })?.messages ?? (tRes as { value?: unknown[] })?.value ?? [])
         const uiEvents: unknown[] = Array.isArray(uRes) ? (uRes as unknown[]) : ((uRes as { ok?: boolean; value?: { events?: unknown[] } })?.value?.events ?? (uRes as { events?: unknown[] })?.events ?? [])
+        // #318 — deleted while the two reads were in flight ⇒ drop the response.
+        if (!sessionStillExists()) return
         // pagination meta from tail fetch
         const tVal = (tRes as { ok?: boolean; value?: { hasMore?: boolean; nextBeforeOffset?: number | null } })?.value
         if (tVal) paginationRef.current.set(sid, { hasMore: !!tVal.hasMore, nextBeforeOffset: tVal.nextBeforeOffset ?? null, loading: false })
@@ -2323,6 +2334,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
               .messages as unknown as Message[]
             if (patched.length) {
               const { rehydrateAction } = await import('./sessionAdopt')
+              if (!sessionStillExists()) return
               const act = rehydrateAction(curMsgs0.map((m) => String(m.id)), patched.map((m) => String(m.id)))
               if (act === 'replace')
                 rawDispatch({ type: 'session/open', sessionId: sid, messages: patched, activate: false })
@@ -2344,6 +2356,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         // 仅当投影与当前不同、且不会让已加载窗口缩水时覆盖（避免抖动与丢内容）
         const curMsgs = storeRef.current.sessions.find((x) => x.id === sid)?.messages ?? []
         const { rehydrateAction } = await import('./sessionAdopt')
+        if (!sessionStillExists()) return
         const action = rehydrateAction(curMsgs.map((m) => String(m.id)), msgs.map((m) => String((m as Message).id)), {
           superseded: Array.isArray(tSuperseded) && tSuperseded.length > 0,
         })
@@ -2367,6 +2380,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         ])
         const transcript: unknown[] = Array.isArray(tRes) ? (tRes as unknown[]) : ((tRes as { ok?: boolean; value?: { messages?: unknown[] } })?.value?.messages ?? [])
         const uiEvents: unknown[] = Array.isArray(uRes) ? (uRes as unknown[]) : ((uRes as { ok?: boolean; value?: { events?: unknown[] } })?.value?.events ?? [])
+        // #318 — the session may have been deleted while the page was loading.
+        if (!storeRef.current.sessions.some((x) => x.id === sid)) return false
         const tVal = (tRes as { ok?: boolean; value?: { hasMore?: boolean; nextBeforeOffset?: number | null } })?.value
         if (tVal) paginationRef.current.set(sid, { hasMore: !!tVal.hasMore, nextBeforeOffset: tVal.nextBeforeOffset ?? null, loading: false })
         else paginationRef.current.set(sid, { ...cur, loading: false })

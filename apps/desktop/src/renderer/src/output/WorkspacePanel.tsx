@@ -143,7 +143,7 @@ const pillStyle: CSSProperties = {
   padding: '0 8px',
   lineHeight: '18px',
   fontSize: 11,
-  border: '1px solid var(--ft-border, #d9d9d9)',
+  border: 'var(--ft-border)',
   flexShrink: 0,
 }
 
@@ -153,7 +153,7 @@ const containerStyle: CSSProperties = {
   minWidth: 0,
   minHeight: 0,
   overflow: 'hidden',
-  background: '#fff',
+  background: 'var(--ft-bg-surface)',
   // The native WebContentsView sits in this rect; clicks must fall through.
   pointerEvents: 'none',
 }
@@ -163,7 +163,7 @@ const containerStyle: CSSProperties = {
 const crashReasonStyle: CSSProperties = {
   whiteSpace: 'pre-wrap',
   wordBreak: 'break-word',
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  fontFamily: 'var(--ft-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace)',
   fontSize: 12,
   lineHeight: 1.5,
   margin: 0,
@@ -171,9 +171,9 @@ const crashReasonStyle: CSSProperties = {
   maxHeight: 240,
   overflow: 'auto',
   userSelect: 'text',
-  border: '1px solid var(--ft-border, #d9d9d9)',
+  border: 'var(--ft-border)',
   borderRadius: 6,
-  background: 'var(--ft-fill-quaternary, #fafafa)',
+  background: 'var(--ft-fill-quaternary)',
 }
 
 const surfaceStyle: CSSProperties = {
@@ -181,7 +181,7 @@ const surfaceStyle: CSSProperties = {
   inset: 0,
   padding: 20,
   overflow: 'auto',
-  background: 'var(--ft-bg, #fff)',
+  background: 'var(--ft-bg)',
   color: 'inherit',
   display: 'flex',
   flexDirection: 'column',

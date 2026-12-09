@@ -78,6 +78,78 @@ await test('githubCopilotUsage selfcheck: reset date fallback chain', async () =
     assert.equal(result.windows[0].resetsAt, '2025-01-01T00:00:00Z');
 });
 
+
+await test('githubCopilotUsage selfcheck: unlimited without has_quota:false is healthy (ok, used 0, limit 0)', async () => {
+    const data = { quota_snapshots: { premium_interactions: { unlimited: true, credits_used: 42 } } };
+    const result = parseCopilotUsage(data);
+    assert.equal(result.windows[0].status, 'ok');
+    assert.equal(result.windows[0].used, 0);
+    assert.equal(result.windows[0].limit, 0);
+    assert.equal(result.status, 'ok');
+});
+
+await test('githubCopilotUsage selfcheck: percent_remaining derives used when quota_remaining is absent', async () => {
+    const data = { quota_snapshots: { premium_interactions: { percent_remaining: 40, total_quota: 200 } } };
+    const result = parseCopilotUsage(data);
+    assert.equal(result.windows[0].used, 60);
+    assert.equal(result.windows[0].limit, 200);
+    assert.equal(result.windows[0].status, 'ok');
+    const full = parseCopilotUsage({ quota_snapshots: { premium_interactions: { percent_remaining: 0 } } });
+    assert.equal(full.windows[0].used, 100, 'percent_remaining 0 → used 100');
+    assert.equal(full.windows[0].limit, 100, 'limit defaults to 100');
+    assert.equal(full.windows[0].status, 'rejected');
+});
+
+await test('githubCopilot selfcheck: onPassiveResponse only reports 429, never an empty healthy snapshot', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const passiveOk = await adapter.onPassiveResponse({ dataRoot: '/tmp' }, new Response('{}', { status: 200 }));
+    assert.equal(passiveOk, null, '2xx passive response must be null (do not clobber active quota)');
+    const passive429 = await adapter.onPassiveResponse({ dataRoot: '/tmp' }, new Response('{}', { status: 429 }));
+    assert.ok(passive429, '429 still produces a passive snapshot');
+});
+
+await test('githubCopilot selfcheck: readQuota classifies HTTP 401 as OAuthCredentialExpiredError', async () => {
+    const { OAuthCredentialExpiredError } = await import('../types.js');
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response('unauthorized', { status: 401 });
+    try {
+        const store = {
+            read: async () => ({ type: 'oauth', access: 'tid=x', refresh: 'gho_token', expires: Date.now() + 3600_000 }),
+            modify: async (_k, fn) => fn(store.read ? await store.read() : undefined),
+            delete: async () => {},
+        };
+        const adapter = createGitHubCopilotAdapter({ credentialStore: store });
+        let threw = null;
+        try {
+            await adapter.readQuota({ dataRoot: '/tmp' }, { type: 'oauth', access: 'tid=x', refresh: 'gho_token', expires: Date.now() + 3600_000 });
+        } catch (err) {
+            threw = err;
+        }
+        assert.ok(threw instanceof OAuthCredentialExpiredError, 'readQuota HTTP 401 must throw OAuthCredentialExpiredError');
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
+
+await test('githubCopilot selfcheck: forwardRequest passes ctx.signal to upstream fetch', async () => {
+    const realFetch = globalThis.fetch;
+    let capturedSignal;
+    globalThis.fetch = async (_url, init) => { capturedSignal = init?.signal; return new Response('{}', { status: 200 }); };
+    try {
+        const adapter = createGitHubCopilotAdapter();
+        const ctrl = new AbortController();
+        const cred = { type: 'oauth', access: 'tid=x', expires: Date.now() + 3600_000, extra: { proxyEp: 'https://api.individual.githubcopilot.com' } };
+        await adapter.forwardRequest(
+            { dataRoot: '/tmp', signal: ctrl.signal, getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} },
+            { method: 'POST', path: '/v1/chat/completions', search: '', headers: {}, body: new Uint8Array() },
+        );
+        assert.strictEqual(capturedSignal, ctrl.signal, 'ctx.signal must reach upstream fetch');
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
 const originalFetch = globalThis.fetch
 let capturedUrls = []
 
