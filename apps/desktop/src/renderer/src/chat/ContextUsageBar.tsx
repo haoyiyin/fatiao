@@ -10,7 +10,7 @@ import { contextRingView, ringVisible, compactTokenCount } from './contextRingMo
  *
  * Shows how much of the *selected* model's context window the conversation already
  * occupies. The window comes from the selected model's metadata (aggregated providers
- * such as freeai declare the lower bound of their pool), falling back to the window
+ * declare the lower bound of their pool), falling back to the window
  * recorded when the usage was measured. Switching to a smaller-window model therefore
  * re-scales the bar immediately, before the run starts.
  *

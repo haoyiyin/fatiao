@@ -17,12 +17,20 @@
  * The DLLs come from the python-build-standalone distribution already vendored
  * for the knowledge pack (Microsoft permits app-local redistribution of the
  * VC++ runtime). Source of record: resources/steam/vcruntime140*.dll.
+ *
+ * Proprietary Steam SDK binaries are NOT committed to this repository, so a
+ * public checkout has neither `steam_api64.dll` nor (possibly) the MSVC
+ * runtimes under `resources/steam/`. Both copies are therefore best-effort:
+ * present ⇒ copied, absent ⇒ a clean notice and the build continues (the
+ * packaging step must succeed without them).
  */
 const { copyFileSync, existsSync } = require('node:fs')
 const { join } = require('node:path')
 const { spawnSync } = require('node:child_process')
 
 const RUNTIME_DLLS = ['vcruntime140.dll', 'vcruntime140_1.dll']
+/** Owned by the Steamworks SDK, not redistributable in this repository. */
+const STEAM_API_DLL = 'steam_api64.dll'
 
 /**
  * macOS (QA-1028 §6 / #186-6): the packaged app was **ad-hoc signed by Electron's
@@ -119,6 +127,19 @@ module.exports = async function afterPack(context) {
   }
   if (context.electronPlatformName !== 'win32') return
   const sourceDir = join(context.packager.projectDir, 'resources', 'steam')
+  // steam_api64.dll must sit NEXT TO the executable (electron-builder used to
+  // copy it via `win.extraFiles`, but the file is not committed any more and an
+  // extraFiles entry with a missing source fails the build). Public builds
+  // simply do not ship it.
+  const steamApi = join(sourceDir, STEAM_API_DLL)
+  if (existsSync(steamApi)) {
+    copyFileSync(steamApi, join(context.appOutDir, STEAM_API_DLL))
+  } else {
+    console.log(
+      `[after-pack] win32: resources/steam/${STEAM_API_DLL} not present — skipping (Steam SDK binaries are not ` +
+        'committed; set STEAM_API_DLL_PATH and re-run scripts/stage-helper-x64.mjs to ship them)',
+    )
+  }
   const bindingDir = join(
     context.appOutDir,
     'resources',

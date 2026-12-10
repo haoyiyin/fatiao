@@ -71,8 +71,8 @@ extraResources:
     filter: ['**/*', '!**/__pycache__{,/**}', '!**/*.pyc']
   - from: resources/plugins
     to: plugins
-    # 随包白名单 + 排除（2026-10-04）：随包「7 个 locale-* + 4 个需要离线载荷/开箱即用的
-    # 能力包」（voice-input / computer-use / freeai / knowledge）
+    # 随包白名单 + 排除（2026-10-04）：随包「7 个 locale-* + 需要离线载荷/开箱即用的
+    # 能力包」（voice-input / computer-use / knowledge）
     # 之外的都显式排除。排除项分两类：
     #   workshop-only   windows / desktop-pet / tavern / crawl4ai / cf-publish / ddgs / web
     #                   —— 不随包、不自动订阅（用户从工坊面板手动装）。其中 crawl4ai / ddgs / web 的
@@ -80,8 +80,8 @@ extraResources:
     #                   cf-publish 的工坊条目仅保留可装。
     #                   （knowledge 于 2026-10-04 由 workshop-only 改回随包：用户定版 —— 纯 Node 化后
     #                   载荷（onnxruntime-node + tokenizers + 嵌入模型）随包，开箱即用、离线可用。）
-    #                   （fatiao-ai 于 2026-10-05 由 subscribe-only 改为随包：用户定版 —— 共享凭证 +
-    #                   默认模型开箱即用，随包 seed 为离线兜底，工坊条目继续自动订阅保持同步。）
+    # AGPL-3.0 公开发布（2026-10）：工坊托管的反代线路包不再随包、也不再存在于本仓库；
+    # 随包只剩 provider-* 与内置能力包。
     # 将来新增包若忘了分类会被 check-crossplatform-config.selfcheck 挡下（磁盘包集合必须闭合）。
     filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!web{,/**}']
   # Sound alerts (system.beep / system.playSound, owned by the notify pack).
@@ -125,9 +125,9 @@ win:
       arch:
         - x64
   requestedExecutionLevel: asInvoker
-  extraFiles:
-    - from: resources/steam/steam_api64.dll
-      to: steam_api64.dll
+  # steam_api64.dll is NOT committed (proprietary Steam SDK binary). It is copied
+  # next to the exe by scripts/after-pack.cjs when it has been staged locally;
+  # a public checkout builds without it.
   # DeepSeek LibreOffice engine, staged by scripts/stage-office-engine.mjs
   # (`stage-office-engine.mjs --platform win32-x64`). It ships as extraResources →
   # <install>/resources/office/<platform>/ so verify-bundled-payloads.mjs --dir <resources>
@@ -186,7 +186,7 @@ mac:
 linux:
   icon: build/icon.png
   category: Utility
-  maintainer: fatiao <fatiao@example.com>
+  maintainer: haoyiyin <14534836+haoyiyin@users.noreply.github.com>
   target:
     - AppImage
     - deb

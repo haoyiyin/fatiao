@@ -14,8 +14,8 @@ export interface RingView {
 /**
  * Pure gauge math — kept out of the component so it can be self-checked.
  *
- * The denominator is the *selected* model's window (aggregated providers like
- * freeai declare the lower bound of their pool), so switching to a smaller model
+ * The denominator is the *selected* model's window (aggregated providers declare
+ * the lower bound of their pool), so switching to a smaller model
  * re-scales the ring immediately, before the run starts.
  */
 export function contextRingView(

@@ -98,7 +98,7 @@ setSecretBackendForTest({
 const roots = []
 /**
  * 一个真的 data root：真的 pack 目录（plugin.json + provider.json，与随包发布的
- * `resources/plugins/fatiao-ai` 同形）、真的 settings.json，且**没有**任何凭据。
+ * `resources/plugins/provider-*` 同形）、真的 settings.json，且**没有**任何凭据。
  */
 function fixture({ provider }) {
   const slug = 'probe-pack'
@@ -226,7 +226,7 @@ try {
     )
   }
 
-  // ── ② public 是缺省值：不写 auth 字段的 pack 也一样（fatiao-ai 上游即此形状）──
+  // ── ② public 是缺省值：不写 auth 字段的 pack 也一样（多数公共线路即此形状）──
   {
     const r = await walk({ provider: {} })
     check(

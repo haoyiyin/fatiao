@@ -19,11 +19,6 @@ const MAX_FILES = 200
 const MAX_BYTES = 5 * 1024 * 1024
 
 const SOURCES = [
-  // work — office docs
-  { repo: 'anthropics/skills', path: 'skills/docx', slug: 'docx' },
-  { repo: 'anthropics/skills', path: 'skills/pdf', slug: 'pdf' },
-  { repo: 'anthropics/skills', path: 'skills/pptx', slug: 'pptx' },
-  { repo: 'anthropics/skills', path: 'skills/xlsx', slug: 'xlsx' },
   // work — browser / site
   {
     repo: 'vercel-labs/agent-browser',

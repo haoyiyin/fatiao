@@ -147,12 +147,10 @@ apps/desktop/resources/approval-model/node_modules/
 # regenerated on every staging run and is redundant with the committed payload.json for the
 # packaging gate, so it is not committed (same call the office engine's receipt makes).
 apps/desktop/resources/approval-model/receipt.json
-# freeai's Bun runtime (the zen free tier only answers Bun's TLS fingerprint) is staged
-# per platform by scripts/stage-bun.mjs: ~85–110 MB of binary + a receipt.json that
-# verify-bundled-payloads.mjs re-hashes. Never committed; a packaging run that forgot to
-# stage it fails the payload gate instead of shipping a pack that cannot chat.
-apps/desktop/resources/plugins/freeai/vendor/bun/
-apps/desktop/resources/plugins/freeai/.pool.json
+# Proprietary Steam SDK binaries (steam_api64.dll) and MSVC runtimes are not committed:
+# they are staged locally at packaging time and copied by scripts/after-pack.cjs only
+# when present. The public repository ships without them.
+apps/desktop/resources/steam/*.dll
 
 # tsc incremental build info (build artifact)
 *.tsbuildinfo

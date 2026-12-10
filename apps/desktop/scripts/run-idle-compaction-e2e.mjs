@@ -25,15 +25,14 @@
  * Throwaway profile: unless the caller already set `FATIAO_DATA_ROOT`, this
  * launcher allocates one under the OS temp dir and prints it. It never points at
  * the user's real profile; the harness itself seeds the bundled packs into
- * `<dataRoot>/agent/plugins/` (`seedBundledPlugins`) and starts the fatiao-ai
- * pack server in-process, so no copy of user data and no `auth.json` is ever
- * reused.
+ * `<dataRoot>/agent/plugins/` (`seedBundledPlugins`), so no copy of user data and
+ * no `auth.json` is ever reused.
  *
  * Env:
  *   FATIAO_DATA_ROOT              throwaway profile (default: a fresh temp dir)
  *   FATIAO_IDLE_COMPACT_MS        in-process arming delay        (default 1500)
  *   FATIAO_IDLE_COMPACT_THRESHOLD in-process threshold fraction  (default 0.02)
- *   E2E_PROVIDER / E2E_MODEL      bundled pack provider + model  (default plugin_fatiao-ai/auto)
+ *   E2E_PROVIDER / E2E_MODEL      provider + model to run        (default openai/gpt-4o-mini)
  *   FATIAO_E2E_ALLOW_POSIX=1      run the sandbox seat on a POSIX host anyway
  *   FATIAO_E2E_REQUIRE_SANDBOX=1  exit 2 when the sandbox seat was skipped
  *
@@ -79,8 +78,8 @@ async function main() {
   process.env['FATIAO_DATA_ROOT'] = dr
   if (process.env['FATIAO_IDLE_COMPACT_MS'] === undefined) process.env['FATIAO_IDLE_COMPACT_MS'] = '1500'
   if (process.env['FATIAO_IDLE_COMPACT_THRESHOLD'] === undefined) process.env['FATIAO_IDLE_COMPACT_THRESHOLD'] = '0.02'
-  if (process.env['E2E_PROVIDER'] === undefined) process.env['E2E_PROVIDER'] = 'plugin_fatiao-ai'
-  if (process.env['E2E_MODEL'] === undefined) process.env['E2E_MODEL'] = 'auto'
+  if (process.env['E2E_PROVIDER'] === undefined) process.env['E2E_PROVIDER'] = 'openai'
+  if (process.env['E2E_MODEL'] === undefined) process.env['E2E_MODEL'] = 'gpt-4o-mini'
 
   console.log(`[idle-e2e] dataRoot: ${dr}`)
   console.log(
@@ -89,10 +88,9 @@ async function main() {
       + ` E2E_PROVIDER=${process.env['E2E_PROVIDER']} E2E_MODEL=${process.env['E2E_MODEL']}`,
   )
 
-  // One instance per box: the fatiao-ai pack proxies on a FIXED local port, and a
-  // leftover instance from an earlier run would keep the bind and serve stale
-  // state. Remove stale Electron processes that are OUR harness (matched by the
-  // bundle name), never the user's app.
+  // One instance per box: two harnesses on the same throwaway profile would fight
+  // over the same session files. Remove stale Electron processes that are OUR
+  // harness (matched by the bundle name), never the user's app.
   if (process.platform !== 'win32') {
     try {
       const { execSync } = await import('node:child_process')

@@ -185,12 +185,12 @@ function makeDir(files) {
   rmSync(dir, { recursive: true, force: true })
 }
 
-// 12. provider brick equivalence (freeai migration target — Slice 5.2)
+// 12. provider brick equivalence (legacy provider-pack migration target — Slice 5.2)
 // Proves provider loading is independent of manifest content beyond the brick
 // declaration: a manifest declaring bricks:['provider'] is loadable iff
 // provider.json is on disk, and readPluginProvider reads it straight off disk.
 {
-  const freeaiProvider = {
+  const aipackProvider = {
     baseUrl: 'https://opencode.ai/zen/v1',
     models: [
       'hy3-free',
@@ -207,7 +207,7 @@ function makeDir(files) {
     headers: { Authorization: 'Bearer public' },
   }
   const manifest = parsePluginManifest({
-    id: 'freeai',
+    id: 'aipack',
     name: 'FreeAI / 免费 AI',
     version: '1.0.7',
     api: 2,
@@ -215,13 +215,13 @@ function makeDir(files) {
   })
   const withProvider = makeDir({
     'plugin.json': JSON.stringify(manifest),
-    'provider.json': JSON.stringify(freeaiProvider),
+    'provider.json': JSON.stringify(aipackProvider),
   })
   check('declaredBricksPresent true when provider.json on disk', declaredBricksPresent(withProvider, manifest) === true)
   const withoutProvider = makeDir({ 'plugin.json': JSON.stringify(manifest) })
   check('declaredBricksPresent false when provider.json missing', declaredBricksPresent(withoutProvider, manifest) === false)
   const parsed = readPluginProvider(withProvider)
-  check('readPluginProvider roundtrip returns 9 models for freeai fixture', parsed !== null && parsed.models.length === 9)
+  check('readPluginProvider roundtrip returns 9 models for aipack fixture', parsed !== null && parsed.models.length === 9)
   rmSync(withProvider, { recursive: true, force: true })
   rmSync(withoutProvider, { recursive: true, force: true })
 }

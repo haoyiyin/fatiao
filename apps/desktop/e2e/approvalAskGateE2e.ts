@@ -180,7 +180,7 @@ async function main(): Promise<number> {
   seedBundledPlugins(dr)
   await syncFamilyRegistrations(dr)
 
-  const providerId = process.env['E2E_PROVIDER'] || 'plugin_fatiao-ai'
+  const providerId = process.env['E2E_PROVIDER'] || 'openai'
   const override = { providerId, modelId: process.env['E2E_MODEL'] || readPack(providerId).models?.[0]?.id || '' }
   console.log(`model override: ${override.providerId} / ${override.modelId}`)
   if (!override.modelId) {

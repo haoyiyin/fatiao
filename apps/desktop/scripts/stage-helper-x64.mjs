@@ -60,15 +60,29 @@ writeFileSync(stageVer, `${version}\n`)
 // path), and steam_appid.txt covers anything running before init() sets
 // SteamAppId. dev.mjs happens to write both; packaging must not depend on a
 // prior dev run.
-const steamDll = join(desktopRoot, 'resources', 'steam', 'steam_api64.dll')
-if (!existsSync(steamDll)) {
-  console.error('stage-helper-x64: missing source dll:', steamDll)
-  process.exit(1)
+//
+// The Steam SDK binary is NOT committed (proprietary). Resolution order:
+//   1. $STEAM_API_DLL_PATH (explicit override)
+//   2. apps/desktop/resources/steam/steam_api64.dll (local staging dir)
+// Not found ⇒ warn and keep going: a public checkout can still package the
+// arm64 helper, it just cannot start Steamworks (dev/Steam builds stage it).
+const steamDll = [
+  process.env.STEAM_API_DLL_PATH,
+  join(desktopRoot, 'resources', 'steam', 'steam_api64.dll'),
+].filter((p) => typeof p === 'string' && p.length > 0).find((p) => existsSync(p))
+if (steamDll) {
+  copyFileSync(steamDll, join(stageDir, 'steam_api64.dll'))
+} else {
+  console.warn(
+    'stage-helper-x64: no steam_api64.dll found (set STEAM_API_DLL_PATH or drop it in ' +
+      'apps/desktop/resources/steam/) — staging WITHOUT it; the helper will not initialise Steamworks',
+  )
 }
-copyFileSync(steamDll, join(stageDir, 'steam_api64.dll'))
 writeFileSync(join(stageDir, 'steam_appid.txt'), '1416190\n')
 
-for (const f of ['electron.exe', 'steam_api64.dll', 'steam_appid.txt']) {
+const required = ['electron.exe', 'steam_appid.txt']
+if (steamDll) required.push('steam_api64.dll')
+for (const f of required) {
   if (!existsSync(join(stageDir, f))) {
     console.error('stage-helper-x64: missing required file:', f)
     process.exit(1)

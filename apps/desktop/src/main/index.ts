@@ -926,10 +926,10 @@ function bootstrap(): void {
       postPaintBootStarted = true
       void (async () => {
         await heavyPluginSeedPromise
-        // #318: heavy packs (knowledge / freeai / computer-use) are staged AFTER
-        // the window was already showing the pre-seed plugin list. Without this
-        // refresh the knowledge UI slots and freeai models only appear on the
-        // NEXT launch. Re-broadcast the plugin list and re-register plugin
+        // #318: heavy packs (knowledge / computer-use) are staged AFTER the
+        // window was already showing the pre-seed plugin list. Without this
+        // refresh the knowledge UI slots and heavy-pack models only appear on
+        // the NEXT launch. Re-broadcast the plugin list and re-register plugin
         // providers against a fresh auth runtime.
         if (heavyPluginSeeded.length > 0) {
           try {

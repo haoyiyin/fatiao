@@ -327,37 +327,10 @@ check(
 check(isSandboxWriteDenied({ code: 'EPERM', syscall: 'chmod' }) === false, '(d) isSandboxWriteDenied: chmod excluded')
 check(classifyAgentError('模型调用失败').code === 'E_MODEL_ERROR', '(d) catch-all fallback E_MODEL_ERROR preserved')
 
-// ── QA-1027 L3: freeai transport failure must not be read as rate limiting ──
-// The freeai pack answers chat with 503
-//   {error:{type:'transport_unavailable', code:'E_FREEAI_TRANSPORT', message:'…
-//    （Node 的 TLS 指纹必被上游 429）。原因：…'}}
-// when its Bun runtime is missing. The parenthetical mention of 429 is an
-// EXPLANATION, not a status, and it used to drag the whole error into the
-// rate-limit rule ⇒ the user read 「Rate limited by the model provider」.
-check(/\|\s*'E_FREEAI_TRANSPORT'/.test(src), 'AgentErrorCode union declares E_FREEAI_TRANSPORT')
-check(fnBody.includes("code: 'E_FREEAI_TRANSPORT'"), 'classifyAgentError returns E_FREEAI_TRANSPORT')
-const freeaiRuleIdx = fnBody.indexOf("if (/E_FREEAI_TRANSPORT|transport_unavailable/i.test(msg))")
-check(freeaiRuleIdx > -1, 'freeai-transport rule present (regex on the machine markers)')
-check(
-  freeaiRuleIdx > -1 && freeaiRuleIdx < fnBody.indexOf("code: 'E_MODEL_RATE'"),
-  'freeai-transport rule precedes the rate-limit rule',
-)
-// The real 503 body, verbatim from resources/plugins/freeai/backend.js:647.
-const freeaiFallback =
-  'freeai 的传输层不可用（E_FREEAI_TRANSPORT）：本机 Bun 运行时未能启动，聊天代理不会回退到 Node（Node 的 TLS 指纹必被上游 429）。原因：no Bun for win32-x64'
-check(
-  classifyAgentError(freeaiFallback).code === 'E_FREEAI_TRANSPORT',
-  'full freeai fallback text (contains “429”) → E_FREEAI_TRANSPORT (was E_MODEL_RATE)',
-)
-check(
-  classifyAgentError('{"error":{"type":"transport_unavailable","code":"E_FREEAI_TRANSPORT"}}').code ===
-    'E_FREEAI_TRANSPORT',
-  'JSON body with type transport_unavailable (no prose) → E_FREEAI_TRANSPORT',
-)
-check(
-  classifyAgentError('freeai 的传输层不可用：本机 Bun 运行时未能启动').code === 'E_MODEL_ERROR',
-  'freeai wording WITHOUT the machine markers stays unclassified (rule keys on the markers, not the prose)',
-)
+// ── a genuine 429/usage-limit still classifies as rate limiting ──
+// (The old QA-1027 L3 rule promoted a bundled proxy pack's machine markers
+//  above the rate-limit rule; that pack is no longer shipped, so only the
+//  genuine rate-limit path is pinned here.)
 check(
   classifyAgentError('429 too many requests').code === 'E_MODEL_RATE',
   'a genuine 429 still → E_MODEL_RATE',
@@ -366,12 +339,6 @@ check(
   classifyAgentError('429: usage limit reached, retry later').code === 'E_MODEL_RATE',
   'a genuine rate-limit with usage-limit wording still → E_MODEL_RATE',
 )
-const i18nFreeai = [...i18nSrc.matchAll(/'chat\.err\.E_FREEAI_TRANSPORT':\s*\n?\s*'([^']*)'/g)].map((m) => m[1])
-check(i18nFreeai.length === 2, 'i18n has zh + en copies of chat.err.E_FREEAI_TRANSPORT')
-const friendlyZhFreeai = (src.match(/E_FREEAI_TRANSPORT:\s*\n?\s*'([^']*)'/) || [])[1] ?? ''
-check(friendlyZhFreeai.length > 0, 'FRIENDLY_ZH.E_FREEAI_TRANSPORT is non-empty')
-check(i18nFreeai[0] === friendlyZhFreeai, 'zh UI copy === FRIENDLY_ZH.E_FREEAI_TRANSPORT (no drift)')
-check(!/限流.*好转|重试也不再试/.test(i18nFreeai[1] ?? '') && /not rate limiting/i.test(i18nFreeai[1] ?? ''), 'en UI copy says this is not rate limiting')
 
 console.log(
   failures === 0

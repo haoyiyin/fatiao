@@ -207,24 +207,24 @@ try {
     cpSync(cfPublishSrc, cfPublishDir, { recursive: true, force: true })
     setPluginDisabledKey(dataRoot, 'cf-publish', false, botId)
 
-    // Create bundled factory plugin (freeai) — must be EXCLUDED from bot package
-    const freeaiSrc = mkdtempSync(join(TEMP_BASE, 'freeai-src-'))
-    mkdirSync(join(freeaiSrc, 'locales'), { recursive: true })
-    writeFileSync(join(freeaiSrc, 'plugin.json'), JSON.stringify({
-      id: 'freeai',
-      name: 'FreeAI',
+    // Create bundled factory plugin (knowledge) — must be EXCLUDED from bot package
+    const knowledgeSrc = mkdtempSync(join(TEMP_BASE, 'knowledge-src-'))
+    mkdirSync(join(knowledgeSrc, 'locales'), { recursive: true })
+    writeFileSync(join(knowledgeSrc, 'plugin.json'), JSON.stringify({
+      id: 'knowledge',
+      name: 'Knowledge',
       description: 'Bundled factory plugin',
       version: '1.0.0',
       api: 2,
       bricks: ['i18n'],
     }))
-    writeFileSync(join(freeaiSrc, 'backend.js'), 'export function register(ctx) {}')
-    writeFileSync(join(freeaiSrc, 'PLUGIN.md'), '---\nname: freeai\ndescription: FreeAI\n---\n')
-    writeFileSync(join(freeaiSrc, 'locales', 'hostLocales.json'), JSON.stringify({ 'test.key': 'test value' }))
-    const freeaiDir = join(pluginsRoot(dataRoot), 'freeai')
-    mkdirSync(freeaiDir, { recursive: true })
-    cpSync(freeaiSrc, freeaiDir, { recursive: true, force: true })
-    setPluginDisabledKey(dataRoot, 'freeai', false, botId)
+    writeFileSync(join(knowledgeSrc, 'backend.js'), 'export function register(ctx) {}')
+    writeFileSync(join(knowledgeSrc, 'PLUGIN.md'), '---\nname: knowledge\ndescription: Knowledge\n---\n')
+    writeFileSync(join(knowledgeSrc, 'locales', 'hostLocales.json'), JSON.stringify({ 'test.key': 'test value' }))
+    const knowledgeDir = join(pluginsRoot(dataRoot), 'knowledge')
+    mkdirSync(knowledgeDir, { recursive: true })
+    cpSync(knowledgeSrc, knowledgeDir, { recursive: true, force: true })
+    setPluginDisabledKey(dataRoot, 'knowledge', false, botId)
 
     // Simulated legacy `decisions` pack (retired in 3.6.1) — enabled on the bot,
     // so only the RETIRED_BUNDLED_SLUGS filter keeps it out of the package. A
@@ -247,10 +247,10 @@ try {
     cpSync(decisionsSrc, decisionsDir, { recursive: true, force: true })
     setPluginDisabledKey(dataRoot, 'decisions', false, botId)
 
-    // Assert BEFORE staging that listPlugins contains BOTH cf-publish and freeai
+    // Assert BEFORE staging that listPlugins contains BOTH cf-publish and knowledge
     const preList = listPlugins(dataRoot, botId)
     assert(preList.some(p => p.slug === 'cf-publish'), 'Test 5: listPlugins must contain cf-publish before staging')
-    assert(preList.some(p => p.slug === 'freeai'), 'Test 5: listPlugins must contain freeai before staging')
+    assert(preList.some(p => p.slug === 'knowledge'), 'Test 5: listPlugins must contain knowledge before staging')
 
     // Create dummy sessions/memory dirs under bot dir
     const botSessionsDir = join(dataRoot, 'sessions', `${botId}-sess`)
@@ -280,10 +280,10 @@ try {
     check(!manifest.enabledPlugins.includes('automation'), 'enabledPlugins excludes automation')
     // Third-party plugin should be included
     check(manifest.enabledPlugins.includes('third-party-plugin'), 'enabledPlugins includes third-party-plugin')
-    // Workshop-only plugin (cf-publish) MUST be excluded from bot packages like freeai
+    // Workshop-only plugin (cf-publish) MUST be excluded from bot packages like knowledge
     check(!manifest.enabledPlugins.includes('cf-publish'), 'enabledPlugins excludes official catalog plugin cf-publish')
-    // Bundled factory plugin (freeai) MUST be excluded
-    check(!manifest.enabledPlugins.includes('freeai'), 'enabledPlugins excludes bundled factory plugin freeai')
+    // Bundled factory plugin (knowledge) MUST be excluded
+    check(!manifest.enabledPlugins.includes('knowledge'), 'enabledPlugins excludes bundled factory plugin knowledge')
     // Retired legacy pack (decisions) MUST be excluded even when enabled on the bot
     check(!manifest.enabledPlugins.includes('decisions'), 'enabledPlugins excludes retired legacy plugin decisions')
 
@@ -294,8 +294,8 @@ try {
     check(existsSync(join(staged.stagedBotDir, 'plugins', 'third-party-plugin', 'plugin.json')), 'staged tree has plugins/third-party-plugin/plugin.json')
     // Workshop-only plugin cf-publish MUST NOT be in staged tree (official catalog)
     check(!existsSync(join(staged.stagedBotDir, 'plugins', 'cf-publish')), 'staged tree excludes plugins/cf-publish')
-    // Bundled factory plugin freeai MUST NOT be in staged tree
-    check(!existsSync(join(staged.stagedBotDir, 'plugins', 'freeai')), 'staged tree excludes plugins/freeai')
+    // Bundled factory plugin knowledge MUST NOT be in staged tree
+    check(!existsSync(join(staged.stagedBotDir, 'plugins', 'knowledge')), 'staged tree excludes plugins/knowledge')
     // Retired legacy plugin decisions MUST NOT be in staged tree
     check(!existsSync(join(staged.stagedBotDir, 'plugins', 'decisions')), 'staged tree excludes plugins/decisions')
 

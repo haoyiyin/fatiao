@@ -4,7 +4,7 @@
  *   node apps/desktop/src/main/toolsIpc.pluginInvoke.selfcheck.mjs
  *
  * Verifies:
- * - isPluginInstanceTool shapes for deepseek-web/doubao-web
+ * - isPluginInstanceTool shapes for demo-web/demo-mail
  * - HOST_SERVICE_ALLOWLIST includes setPluginConfig/getPluginConfig
  * - toolsIpc branches plugin instance tools (source grep)
  * - host services are slug-bound (provider reads source)
@@ -20,8 +20,8 @@ function check(cond, label) {
 }
 
 const { isPluginInstanceTool } = await import('./agent/bridgePolicy.ts')
-check(isPluginInstanceTool('plugin.deepseek-web.login') === true, 'isPluginInstanceTool deepseek-web.login → true')
-check(isPluginInstanceTool('plugin.doubao-web.qr-start') === true, 'isPluginInstanceTool doubao-web.qr-start → true')
+check(isPluginInstanceTool('plugin.demo-web.login') === true, 'isPluginInstanceTool demo-web.login → true')
+check(isPluginInstanceTool('plugin.demo-mail.qr-start') === true, 'isPluginInstanceTool demo-mail.qr-start → true')
 check(isPluginInstanceTool('plugin.list') === false, 'isPluginInstanceTool plugin.list → false')
 check(isPluginInstanceTool('plugin.nope.x') === true, 'isPluginInstanceTool plugin.nope.x → true (shape-only)')
 check(isPluginInstanceTool('plugin.author') === false, 'isPluginInstanceTool plugin.author → false')

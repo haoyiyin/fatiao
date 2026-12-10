@@ -56,24 +56,24 @@ const check = (name, cond) => {
 }
 
 const pair = (providerId, modelId) => ({ providerId, modelId })
-// The fatiao-ai catalog, verbatim order: `auto` is the head.
+// A provider-pack catalog, verbatim order: `auto` is the head.
 const RUNNABLE = [
-  pair('plugin_fatiao-ai', 'auto'),
-  pair('plugin_fatiao-ai', 'muse-spark-1.3-contributor'),
-  pair('plugin_fatiao-ai', 'mimo-v2.6-flash'),
+  pair('plugin_demo', 'auto'),
+  pair('plugin_demo', 'muse-spark-1.3-contributor'),
+  pair('plugin_demo', 'mimo-v2.6-flash'),
 ]
 const HEAD = RUNNABLE[0]
-const CONFIGURED = pair('plugin_fatiao-ai', 'mimo-v2.6-flash')
+const CONFIGURED = pair('plugin_demo', 'mimo-v2.6-flash')
 
 // ════════════════════════════════════════════════════════════════════════════
 // ① ORDER
 // ════════════════════════════════════════════════════════════════════════════
 console.log('\n── ① order ──')
 
-check('lastModel wins over the configured default', pickRunModel([pair('plugin_fatiao-ai', 'muse-spark-1.3-contributor'), CONFIGURED], RUNNABLE)?.modelId === 'muse-spark-1.3-contributor')
+check('lastModel wins over the configured default', pickRunModel([pair('plugin_demo', 'muse-spark-1.3-contributor'), CONFIGURED], RUNNABLE)?.modelId === 'muse-spark-1.3-contributor')
 check('the configured default is used when lastModel is null', pickRunModel([null, CONFIGURED], RUNNABLE)?.modelId === 'mimo-v2.6-flash')
 check('no candidate → null (the caller applies its own head fallback)', pickRunModel([null, null], RUNNABLE) === null)
-check('a stale lastModel falls through to the configured default', pickRunModel([pair('plugin_fatiao-ai', 'gone'), CONFIGURED], RUNNABLE)?.modelId === 'mimo-v2.6-flash')
+check('a stale lastModel falls through to the configured default', pickRunModel([pair('plugin_demo', 'gone'), CONFIGURED], RUNNABLE)?.modelId === 'mimo-v2.6-flash')
 check('the answer does not depend on the runnable order', pickRunModel([null, CONFIGURED], [...RUNNABLE].reverse())?.modelId === 'mimo-v2.6-flash')
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -107,12 +107,12 @@ check(
 // ════════════════════════════════════════════════════════════════════════════
 console.log('\n── ③ guards ──')
 
-check('null half → skipped', settingsPair({ llmProvider: 'plugin_fatiao-ai', llmModel: null }) === null)
+check('null half → skipped', settingsPair({ llmProvider: 'plugin_demo', llmModel: null }) === null)
 check('blank half → skipped', settingsPair({ llmProvider: '', llmModel: 'mimo-v2.6-flash' }) === null)
 check('whitespace-only half → skipped', settingsPair({ llmProvider: '  ', llmModel: 'x' }) === null)
-check('both halves → the pair', JSON.stringify(settingsPair({ llmProvider: 'plugin_fatiao-ai', llmModel: 'mimo-v2.6-flash' })) === JSON.stringify(CONFIGURED))
+check('both halves → the pair', JSON.stringify(settingsPair({ llmProvider: 'plugin_demo', llmModel: 'mimo-v2.6-flash' })) === JSON.stringify(CONFIGURED))
 check('settings missing entirely → null', settingsPair(undefined) === null && settingsPair({}) === null)
-check('a non-runnable candidate is never returned', pickRunModel([pair('plugin_fatiao-ai', 'nope')], RUNNABLE) === null)
+check('a non-runnable candidate is never returned', pickRunModel([pair('plugin_demo', 'nope')], RUNNABLE) === null)
 check('a candidate with a non-string id is skipped', pickRunModel([{ providerId: 1, modelId: 'auto' }, CONFIGURED], RUNNABLE)?.modelId === 'mimo-v2.6-flash')
 check('candidates = null → null', pickRunModel(null, RUNNABLE) === null)
 check('runnable = null → null', pickRunModel([CONFIGURED], null) === null)

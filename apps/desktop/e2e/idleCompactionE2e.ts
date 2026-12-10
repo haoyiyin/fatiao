@@ -37,7 +37,7 @@
  *   FATIAO_DATA_ROOT             throwaway profile (bundled packs are seeded into it)
  *   FATIAO_IDLE_COMPACT_MS       in-process seat's arming delay (lane hook)
  *   FATIAO_IDLE_COMPACT_THRESHOLD in-process seat's threshold fraction (lane hook)
- *   E2E_PROVIDER / E2E_MODEL     bundled pack provider + model (default plugin_fatiao-ai/auto)
+ *   E2E_PROVIDER / E2E_MODEL     provider + model to run       (default openai/gpt-4o-mini)
  *
  * NOTE on the knobs: `spawnSandboxedWorker`'s `buildWorkerEnv` allowlist DOES
  * forward `FATIAO_IDLE_COMPACT_MS` / `FATIAO_IDLE_COMPACT_THRESHOLD` to the worker
@@ -51,7 +51,6 @@ import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'fs'
 import { join } from 'path'
 import { homedir, tmpdir } from 'os'
-import { pathToFileURL } from 'url'
 import { setModelAuthDataRoot, syncPluginProviders, invalidateModelAuthRuntime } from '../src/main/agent/modelAuth'
 import { setSettingsDataRoot } from '../src/main/settings/store'
 import { ensureSessionDir, resolveSessionAbsolutePath, resolveSessionCwd, setSessionsDataRoot } from '../src/main/session/store'
@@ -254,8 +253,8 @@ async function seedSession(dr: string, sessionId: string, targetTokens: number):
   const transcriptDir = ensureTranscriptDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
   const pi = (await import('@earendil-works/pi-coding-agent')) as unknown as PiModule
   const mgr = pi.SessionManager.create(sessionCwd, transcriptDir)
-  const providerId = process.env['E2E_PROVIDER'] || 'plugin_fatiao-ai'
-  const modelId = process.env['E2E_MODEL'] || 'auto'
+  const providerId = process.env['E2E_PROVIDER'] || 'openai'
+  const modelId = process.env['E2E_MODEL'] || 'gpt-4o-mini'
   let chars = 0
   let tokens = 0
   let pairs = 0
@@ -573,23 +572,6 @@ function readPackModel(providerId: string): string {
   }
 }
 
-async function startFatiaoAiPack(dr: string): Promise<string> {
-  const backend = join(dr, 'agent', 'plugins', 'fatiao-ai', 'backend.js')
-  if (!existsSync(backend)) return `pack backend.js not seeded at ${backend}`
-  try {
-    const mod = (await import(pathToFileURL(backend).href)) as {
-      startServer?: () => Promise<void>
-      serverStatus?: () => { bound: boolean; port: number; keyReady: boolean; bindError: string | null }
-    }
-    if (typeof mod.startServer !== 'function') return `pack backend.js exports no startServer`
-    await mod.startServer()
-    const status = mod.serverStatus?.()
-    return `fatiao-ai pack: ${JSON.stringify(status)} (fixed loopback port 17893)`
-  } catch (e) {
-    return `pack start failed: ${e instanceof Error ? e.message : String(e)}`
-  }
-}
-
 async function main(): Promise<number> {
   const dr = realDataRoot()
   process.env['FATIAO_DATA_ROOT'] = dr
@@ -622,14 +604,14 @@ async function main(): Promise<number> {
   // the sandbox seat's diag rows are invisible to every assertion below.
   hookWorkerStderr()
 
-  console.log(await startFatiaoAiPack(dr))
+  console.log(`[idle-e2e] provider: ${process.env['E2E_PROVIDER'] ?? 'openai'} (credentials must already be configured for this profile)`)
   invalidateModelAuthRuntime()
   console.log('[idle-e2e] registering plugin providers…')
   await syncPluginProviders(dr).catch((e) => console.warn('syncPluginProviders failed:', e))
   console.log('[idle-e2e] plugin providers registered')
 
-  const providerId = process.env['E2E_PROVIDER'] || 'plugin_fatiao-ai'
-  const override = { providerId, modelId: process.env['E2E_MODEL'] || readPackModel(providerId) || 'auto' }
+  const providerId = process.env['E2E_PROVIDER'] || 'openai'
+  const override = { providerId, modelId: process.env['E2E_MODEL'] || readPackModel(providerId) || 'gpt-4o-mini' }
   console.log(`model override: ${override.providerId} / ${override.modelId}`)
   if (process.env['FATIAO_TOOL_APPROVAL'] === undefined) process.env['FATIAO_TOOL_APPROVAL'] = '0'
 

@@ -1,6 +1,13 @@
 {
   "name": "fatiao-monorepo",
   "private": true,
+  "license": "AGPL-3.0-only",
+  "author": "haoyiyin",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haoyiyin/fatiao.git"
+  },
+  "homepage": "https://github.com/haoyiyin/fatiao#readme",
   "packageManager": "pnpm@9.15.0",
   "scripts": {
     "dev:desktop": "pnpm --filter fatiao-desktop dev",

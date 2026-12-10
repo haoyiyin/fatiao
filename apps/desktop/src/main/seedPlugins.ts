@@ -318,7 +318,7 @@ function packBodyMatches(srcDir: string, destDir: string, slug?: string, stamps?
  * True when the bundled copy must overwrite the installed one.
  *
  * `bb47440f` refreshed only on a strictly newer bundled VERSION, so the very
- * next fix (`ad25b683`, fatiao-ai's loopback bind) shipped under an unchanged
+ * next fix (`ad25b683`, a provider pack's loopback bind) shipped under an unchanged
  * `version: "1.2.0"` and never reached a machine that already had the pack on
  * disk — the exact defect class that commit exists to close. So: newer version
  * ⇒ refresh; EQUAL version ⇒ refresh only when the body actually differs (same
@@ -894,7 +894,6 @@ export function seedBundledPlugins(dataRoot: string): void {
     //   windows      — Win32 koffi family, platform-specific
     //   desktop-pet  — cosmetic; install it from the workshop when wanted
     //   tavern       — roleplay web page; workshop-only, first-run auto-subscribe delivers it
-    // deepseek-web / doubao-web still ship WITH the app.
     if (slug === 'windows' || slug === 'desktop-pet' || slug === 'tavern') continue
     if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)
@@ -909,8 +908,8 @@ export function seedBundledPlugins(dataRoot: string): void {
     // first-install-only rule — except when the bundled copy is NEWER, see below.
     if (existsSync(join(dest, 'plugin.json')) && !migrated.has(slug)) {
       // First-install-only is wrong for packs the app itself ships: a fix that
-      // lands in the bundle (e.g. fatiao-ai 1.1.3 → 1.2.0 moving off a
-      // plaintext key to the loopback proxy) would never reach anyone who
+      // lands in the bundle (e.g. a pack whose 1.1.3 → 1.2.0 rewrite moved off a
+      // plaintext key to a loopback proxy) would never reach anyone who
       // already had the pack on disk. Refresh when the bundle is newer OR when
       // the version is equal and the body changed (a fix shipped without a
       // version bump); a newer local build is never rolled back.
@@ -1022,16 +1021,16 @@ async function copyTreeFilteredAsync(srcRoot: string, destRoot: string): Promise
 }
 
 // ── #318: atomic staging for heavy packs ────────────────────────────────────
-// A heavy pack (knowledge / freeai / computer-use) is hundreds of MB and used to
+// A heavy pack (knowledge / computer-use) is hundreds of MB and used to
 // be copied STRAIGHT into `<pluginsRoot>/<slug>`. Three readers race that copy:
 //   • pluginsStore.listPlugins sees a dir without plugin.json and logs
 //     "skip empty pack dir without plugin.json: computer-use" on cold boot;
 //   • pluginsStore.migrateLegacyPlugin sees the half-copied `PLUGIN.md` (arrives
-//     before plugin.json) and synthesizes a plugin.json — corrupting freeai.
+//     before plugin.json) and synthesizes a plugin.json — corrupting the pack.
 // Fix: copy into a hidden sibling `.seed-tmp-<slug>-<pid>-<n>` (rejected by
 // isSafeSlug, so listPlugins never sees it) and rename it into place only once
 // plugin.json exists. A refresh preserves the user's root config.json + data/.
-const HEAVY_PACK_SLUGS: ReadonlySet<string> = new Set(['knowledge', 'freeai', 'computer-use'])
+const HEAVY_PACK_SLUGS: ReadonlySet<string> = new Set(['knowledge', 'computer-use'])
 const SEED_TMP_PREFIX = '.seed-tmp-'
 const SEED_OLD_SUFFIX = '.seed-old'
 
@@ -1209,7 +1208,7 @@ export function seedBundledPluginsBoot(dataRoot: string): {
   /**
    * Slugs the heavy seed actually wrote (installed or refreshed). The boot path
    * reads this AFTER awaiting `heavyPromise` to notify the renderer and refresh
-   * plugin providers — otherwise `knowledge` UI slots / `freeai` models stay
+   * plugin providers — otherwise `knowledge` UI slots / provider-pack models stay
    * invisible until the next launch (#318).
    */
   heavySeeded: string[]
@@ -1256,7 +1255,6 @@ export function seedBundledPluginsBoot(dataRoot: string): {
     //   windows      — Win32 koffi family, platform-specific
     //   desktop-pet  — cosmetic; install it from the workshop when wanted
     //   tavern       — roleplay web page; workshop-only, first-run auto-subscribe delivers it
-    // deepseek-web / doubao-web still ship WITH the app.
     if (slug === 'windows' || slug === 'desktop-pet' || slug === 'tavern') continue
     if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)

@@ -62,7 +62,7 @@ export const PluginCapabilitiesSchema = z
     prompt: z.boolean().optional(),
     /**
      * Preferred chat model for a fresh install. Declared by a first-party
-     * provider pack (e.g. fatiao-ai) so the composer lands on it when the user
+     * provider pack so the composer lands on it when the user
      * has never picked a model. The host only PREFERS it (lists it first); a
      * user choice (renderer lastChatModel / session override) always wins.
      */

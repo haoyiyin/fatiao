@@ -153,9 +153,6 @@ export function isFreshInstall(dataRoot: string, existsAt: (p: string) => boolea
 }
 
 // Only windows is excluded: it is workshop-only (ships without the app).
-// deepseek-web / doubao-web ship AND auto-subscribe like freeai — seed gives
-// the offline baseline, the workshop subscription keeps the Steam copy in
-// sync for updates/reinstall.
 // The payload packs (knowledge, computer-use) ship their models/runtime
 // inside the app package *and* stay subscribed: the app copy makes the plugin usable
 // the moment Steam finishes installing, the subscription carries updates. The two must

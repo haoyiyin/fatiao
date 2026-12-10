@@ -571,7 +571,7 @@ export type ModelRow = {
   id: string
   name?: string
   /** Model context window in tokens (composer gauge). Aggregated models declare
-   *  the lower bound of their pool (e.g. freeai/auto = 65536). */
+   *  the lower bound of their pool. */
   contextWindow?: number
   maxTokens?: number
 }

@@ -67,29 +67,14 @@ const NAMES = {
     "zh": "多引擎搜索",
     "kind": "plugins"
   },
-  "deepseek-web": {
-    "en": "DeepSeek Web",
-    "zh": "DeepSeek 网页",
-    "kind": "plugins"
-  },
   "desktop-pet": {
     "en": "Desktop Pet",
     "zh": "桌宠",
     "kind": "plugins"
   },
-  "doubao-web": {
-    "en": "Doubao Web",
-    "zh": "豆包网页",
-    "kind": "plugins"
-  },
   "evolution": {
     "en": "Evolution",
     "zh": "进化",
-    "kind": "plugins"
-  },
-  "fatiao-ai": {
-    "en": "Fatiao-AI",
-    "zh": "Fatiao-AI",
     "kind": "plugins"
   },
   "file": {
@@ -353,7 +338,6 @@ export const ITEMS = {
   'crawl4ai':       { kicker: 'Web Crawler', big: '网页爬虫', hero: '🕷️', orbs: ['🕸️', '📄', '🧹', '⛓️'], accent: '#56c8a8', accent2: '#a5e8d5', brand: 'Fatiao plugin' },
   'ddgs':           { kicker: 'Multi-Engine Search', big: '多引擎搜索', hero: '🔎', orbs: ['🦆', '📰', '🖼️', '🧭'], accent: '#4f8cff', accent2: '#a9c6ff', brand: 'Fatiao plugin' },
   'evolution':      { kicker: 'Evolution', big: '进化', hero: '🧬', orbs: ['🔁', '📈', '🧪', '🌱'], accent: '#43d17a', accent2: '#a5ecbd', brand: 'Fatiao plugin' },
-  'fatiao-ai':      { kicker: 'Fatiao-AI', big: 'Fatiao-AI', hero: '🤖', orbs: ['⚡', '🔑', '💸', '🧩'], accent: '#ff7a45', accent2: '#ffb694', brand: 'Fatiao plugin' },
   'file':           { kicker: 'File Search', big: '文件搜索', hero: '📁', orbs: ['🔍', '📄', '🗂️', '⚡'], accent: '#f2b544', accent2: '#ffd894', brand: 'Fatiao plugin' },
   'knowledge':      { kicker: 'Knowledge Base', big: '知识库', hero: '📚', orbs: ['🔍', '🧠', '🗃️', '💡'], accent: '#2fb1d6', accent2: '#9fe0f2', brand: 'Fatiao plugin' },
   'memory':         { kicker: 'Memory', big: '记忆', hero: '🧠', orbs: ['💾', '🔁', '💡', '🕰️'], accent: '#ff6fa5', accent2: '#ffb3cd', brand: 'Fatiao plugin' },
@@ -413,8 +397,6 @@ const SKILLS = {
   'weekly-review-planning': ['Weekly Review & Planning', '周度复盘', '🗓️', ['✅', '🎯', '📈', '📌'], '#4ad6a0'],
   'youtube-content': ['YouTube Content', 'YouTube 内容', '📺', ['🎬', '📝', '🔗', '▶️'], '#ff5a5a'],
   // plugins still without a cover
-  'deepseek-web':  ['DeepSeek Web', 'DeepSeek 网页', '🐋', ['💬', '🔑', '🌐', '⚡'], '#4f8cff'],
-  'doubao-web':    ['Doubao Web', '豆包网页', '🫘', ['💬', '🔑', '🌐', '⚡'], '#3fa9ff'],
 }
 for (const [slug, [kicker, big, hero, orbs, accent]] of Object.entries(SKILLS)) {
   if (!ITEMS[slug]) ITEMS[slug] = { kicker, big, hero, orbs, accent, accent2: accent, brand: 'Fatiao skill' }

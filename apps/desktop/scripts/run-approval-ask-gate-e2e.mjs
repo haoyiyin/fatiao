@@ -9,7 +9,7 @@
  * platform-specific part.
  *
  * Usage (FATIAO_DATA_ROOT must point at a throwaway profile):
- *   FATIAO_DATA_ROOT=/tmp/fatiao-askgate E2E_PROVIDER=fatiao-ai E2E_MODEL=<id> \
+ *   FATIAO_DATA_ROOT=/tmp/fatiao-askgate E2E_PROVIDER=openai E2E_MODEL=<id> \
  *     node apps/desktop/scripts/run-approval-ask-gate-e2e.mjs
  */
 import { spawn } from 'node:child_process'

@@ -1591,7 +1591,7 @@ rmSync(importRoot, { recursive: true, force: true })
     const seedData = join(tmpdir(), 'fatiao-slot-demo-seed-' + process.pid)
     rmSync(seedData, { recursive: true, force: true })
     seedBundledPlugins(seedData)
-    // deepseek-web / doubao-web ship with the app. Workshop-only packs
+    // Every pack on disk is bundled and seeded. Workshop-only packs
     // (windows = platform-specific koffi family, desktop-pet = cosmetic,
     // tavern = roleplay web page) are never seeded — they arrive from the
     // workshop (tavern via first-run auto-subscribe).
@@ -1959,9 +1959,9 @@ rmSync(importRoot, { recursive: true, force: true })
   }
   const readText = (p) => fs.readFileSync(p, 'utf-8')
 
-  // freeai-style: provider.json + tools.json + PLUGIN.md (no ui/, no plugin.json)
-  const freeaiDir = mkLegacy('freeai', {
-    'PLUGIN.md': 'name: FreeAI / 免费 AI\nversion: 1.0.7\n',
+  // aipack-style: provider.json + tools.json + PLUGIN.md (no ui/, no plugin.json)
+  const aipackDir = mkLegacy('aipack', {
+    'PLUGIN.md': 'name: AIPack / 免费 AI\nversion: 1.0.7\n',
     'provider.json': JSON.stringify({ baseUrl: 'https://x', models: [{ id: 'a' }] }),
     'tools.json': JSON.stringify({ tools: [] }),
     'options.json': JSON.stringify({ options: [{ key: 'model', label: 'Model', type: 'select', choices: ['a'] }] }),
@@ -1969,41 +1969,41 @@ rmSync(importRoot, { recursive: true, force: true })
   })
   // Snapshot legacy files before migration (must stay untouched).
   const before = {
-    md: readText(join(freeaiDir, 'PLUGIN.md')),
-    provider: readText(join(freeaiDir, 'provider.json')),
-    tools: readText(join(freeaiDir, 'tools.json')),
-    options: readText(join(freeaiDir, 'options.json')),
-    config: readText(join(freeaiDir, 'config.json')),
+    md: readText(join(aipackDir, 'PLUGIN.md')),
+    provider: readText(join(aipackDir, 'provider.json')),
+    tools: readText(join(aipackDir, 'tools.json')),
+    options: readText(join(aipackDir, 'options.json')),
+    config: readText(join(aipackDir, 'config.json')),
   }
-  const directFirst = migrateLegacyPlugin(freeaiDir, 'freeai')
+  const directFirst = migrateLegacyPlugin(aipackDir, 'aipack')
   check(directFirst === true, '5.1 migrateLegacyPlugin returns true on first run')
-  const directSecond = migrateLegacyPlugin(freeaiDir, 'freeai')
+  const directSecond = migrateLegacyPlugin(aipackDir, 'aipack')
   check(directSecond === false, '5.1 migrateLegacyPlugin idempotent (false on 2nd call)')
 
-  const freeaiManifest = JSON.parse(readText(join(freeaiDir, 'plugin.json')))
-  check(freeaiManifest.id === 'freeai', '5.1 migrated id === slug')
-  check(freeaiManifest.api === 2, '5.1 migrated api === 2')
-  check(freeaiManifest.name === 'FreeAI / 免费 AI', '5.1 migrated name from PLUGIN.md')
-  check(freeaiManifest.version === '1.0.7', '5.1 migrated version from PLUGIN.md')
+  const aipackManifest = JSON.parse(readText(join(aipackDir, 'plugin.json')))
+  check(aipackManifest.id === 'aipack', '5.1 migrated id === slug')
+  check(aipackManifest.api === 2, '5.1 migrated api === 2')
+  check(aipackManifest.name === 'AIPack / 免费 AI', '5.1 migrated name from PLUGIN.md')
+  check(aipackManifest.version === '1.0.7', '5.1 migrated version from PLUGIN.md')
   check(
-    JSON.stringify(freeaiManifest.bricks) === JSON.stringify(['provider', 'tools']),
-    '5.1 freeai bricks inferred [provider, tools]',
+    JSON.stringify(aipackManifest.bricks) === JSON.stringify(['provider', 'tools']),
+    '5.1 aipack bricks inferred [provider, tools]',
   )
   // Legacy files untouched.
-  check(readText(join(freeaiDir, 'PLUGIN.md')) === before.md, '5.1 PLUGIN.md unmodified')
-  check(readText(join(freeaiDir, 'provider.json')) === before.provider, '5.1 provider.json unmodified')
-  check(readText(join(freeaiDir, 'tools.json')) === before.tools, '5.1 tools.json unmodified')
-  check(readText(join(freeaiDir, 'options.json')) === before.options, '5.1 options.json unmodified')
-  check(readText(join(freeaiDir, 'config.json')) === before.config, '5.1 config.json unmodified')
+  check(readText(join(aipackDir, 'PLUGIN.md')) === before.md, '5.1 PLUGIN.md unmodified')
+  check(readText(join(aipackDir, 'provider.json')) === before.provider, '5.1 provider.json unmodified')
+  check(readText(join(aipackDir, 'tools.json')) === before.tools, '5.1 tools.json unmodified')
+  check(readText(join(aipackDir, 'options.json')) === before.options, '5.1 options.json unmodified')
+  check(readText(join(aipackDir, 'config.json')) === before.config, '5.1 config.json unmodified')
 
-  // Loads via list (fallback path): freeai must be present.
+  // Loads via list (fallback path): aipack must be present.
   const legacyRows = listPlugins(legacyRoot)
-  const freeaiRow = legacyRows.find((r) => r.slug === 'freeai')
-  check(!!freeaiRow && freeaiRow.name === 'FreeAI / 免费 AI', '5.1 legacy pack loads via listPlugins')
+  const aipackRow = legacyRows.find((r) => r.slug === 'aipack')
+  check(!!aipackRow && aipackRow.name === 'AIPack / 免费 AI', '5.1 legacy pack loads via listPlugins')
   // Second list must NOT rewrite plugin.json (idempotent on the load path too).
-  const manifestAfter = readText(join(freeaiDir, 'plugin.json'))
+  const manifestAfter = readText(join(aipackDir, 'plugin.json'))
   listPlugins(legacyRoot)
-  check(readText(join(freeaiDir, 'plugin.json')) === manifestAfter, '5.1 listPlugins does not rewrite plugin.json')
+  check(readText(join(aipackDir, 'plugin.json')) === manifestAfter, '5.1 listPlugins does not rewrite plugin.json')
 
   // three-tone-chime-style: tools.json + ui/client.js + PLUGIN.md (no provider.json)
   const chimeDir = mkLegacy('three-tone-chime', {
@@ -2045,8 +2045,8 @@ rmSync(importRoot, { recursive: true, force: true })
   rmSync(legacyRoot, { recursive: true, force: true })
 }
 
-// ── Slice 5.2: freeai provider-brick equivalence proof (post-migration) ──
-// A migrated freeai-style fixture (provider + tools bricks, no ui) must list
+// ── Slice 5.2: aipack provider-brick equivalence proof (post-migration) ──
+// A migrated aipack-style fixture (provider + tools bricks, no ui) must list
 // with the provider brick set and readPluginProvider(file) must parse it off
 // disk, independent of any manifest content beyond the brick declaration.
 {
@@ -2061,7 +2061,7 @@ rmSync(importRoot, { recursive: true, force: true })
     }
     return dir
   }
-  const freeaiModels = [
+  const aipackModels = [
     'hy3-free',
     'deepseek-v4-flash-free',
     'big-pickle',
@@ -2072,33 +2072,33 @@ rmSync(importRoot, { recursive: true, force: true })
     'nemotron-3.5-lightning-free',
     'laguna-s-2.1-free',
   ]
-  const freeaiDir = mkEq('freeai', {
-    'PLUGIN.md': 'name: FreeAI / 免费 AI\nversion: 1.0.7\n',
+  const aipackDir = mkEq('aipack', {
+    'PLUGIN.md': 'name: AIPack / 免费 AI\nversion: 1.0.7\n',
     'provider.json': JSON.stringify({
       baseUrl: 'https://opencode.ai/zen/v1',
-      models: freeaiModels.map((id) => ({ id, name: 'FreeAI / 免费 AI' })),
+      models: aipackModels.map((id) => ({ id, name: 'AIPack / 免费 AI' })),
       modelConfigKey: 'model',
       headers: { Authorization: 'Bearer public' },
     }),
     'tools.json': JSON.stringify({ tools: [] }),
     'options.json': JSON.stringify({
-      options: [{ key: 'model', label: 'Model', type: 'select', required: true, default: 'hy3-free', choices: freeaiModels }],
+      options: [{ key: 'model', label: 'Model', type: 'select', required: true, default: 'hy3-free', choices: aipackModels }],
     }),
     'config.json': JSON.stringify({ model: 'hy3-free' }),
   })
-  const migrated = migrateLegacyPlugin(freeaiDir, 'freeai')
-  check(migrated === true, '5.2 migrateLegacyPlugin freeai returns true')
-  const manifest = JSON.parse(fs.readFileSync(join(freeaiDir, 'plugin.json'), 'utf-8'))
+  const migrated = migrateLegacyPlugin(aipackDir, 'aipack')
+  check(migrated === true, '5.2 migrateLegacyPlugin aipack returns true')
+  const manifest = JSON.parse(fs.readFileSync(join(aipackDir, 'plugin.json'), 'utf-8'))
   check(
     JSON.stringify(manifest.bricks) === JSON.stringify(['provider', 'tools']),
-    '5.2 migrated freeai bricks [provider, tools] (no ui)',
+    '5.2 migrated aipack bricks [provider, tools] (no ui)',
   )
   check(
-    !!listPlugins(eqRoot).find((r) => r.slug === 'freeai'),
-    '5.2 migrated freeai lists via listPlugins',
+    !!listPlugins(eqRoot).find((r) => r.slug === 'aipack'),
+    '5.2 migrated aipack lists via listPlugins',
   )
-  const prov = readPluginProvider(freeaiDir)
-  check(prov !== null && prov.models.length === 9, '5.2 readPluginProvider parses freeai (9 models)')
+  const prov = readPluginProvider(aipackDir)
+  check(prov !== null && prov.models.length === 9, '5.2 readPluginProvider parses aipack (9 models)')
   rmSync(eqRoot, { recursive: true, force: true })
 }
 

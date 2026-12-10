@@ -476,8 +476,8 @@ async function main() {
 
   // ── (e) a bundled pack refresh reaches an EXISTING install (version-aware) ──
   // First-install-only seeding meant a fix shipped inside the app's own bundled
-  // pack never reached a machine that already had that pack on disk: fatiao-ai
-  // 1.1.3 wrote a plaintext apiKey into provider.json, 1.2.0 moved to the
+  // pack never reached a machine that already had that pack on disk: a provider
+  // pack at 1.1.3 wrote a plaintext apiKey into provider.json, 1.2.0 moved to the
   // loopback proxy, and upgraders kept 1.1.3 with the key.
   {
     const dr = makeRoot()
@@ -519,8 +519,8 @@ async function main() {
       withSeedRoot(seed, () => seedBundledPlugins(dr))
       check('E(e8) an unreadable installed manifest is left alone', read(join(inst, 'backend.js')) === 'unparsable stays\n')
 
-      // ad25b683 (fatiao-ai loopback bind) landed in backend.js while
-      // plugin.json stayed at 1.2.0 → version-only refresh never shipped it.
+      // a loopback-bind fix landed in backend.js while plugin.json stayed at
+      // 1.2.0 → version-only refresh never shipped it.
       // EQUAL version + different body must refresh.
       write(join(inst, 'plugin.json'), JSON.stringify({ id: 'pack', api: 2, version: '1.2.0' }, null, 2))
       write(join(inst, 'backend.js'), 'pre-fix backend\n')
@@ -854,11 +854,11 @@ async function main() {
       // (E10) stale scratch from a crashed boot: tmp removed, parked old tree
       // restored when its slug is missing (it is the user's only copy).
       write(join(plugins, '.seed-tmp-knowledge-999999-0', 'partial.bin'), 'x')
-      write(join(plugins, 'freeai.seed-old-999999', 'plugin.json'), '{"id":"freeai","version":"1.0.0"}\n')
+      write(join(plugins, 'proactive.seed-old-999999', 'plugin.json'), '{"id":"proactive","version":"1.0.0"}\n')
       const handled = cleanupStaleSeedScratchDirs(plugins)
       check('E(x) stale .seed-tmp is swept', !existsSync(join(plugins, '.seed-tmp-knowledge-999999-0')) && handled >= 1)
-      check('E(xi) orphaned .seed-old is restored to its slug', existsSync(join(plugins, 'freeai', 'plugin.json'))
-        && !existsSync(join(plugins, 'freeai.seed-old-999999')))
+      check('E(xi) orphaned .seed-old is restored to its slug', existsSync(join(plugins, 'proactive', 'plugin.json'))
+        && !existsSync(join(plugins, 'proactive.seed-old-999999')))
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }

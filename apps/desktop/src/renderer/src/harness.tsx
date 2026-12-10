@@ -202,7 +202,7 @@ const apiStub = {
           value: {
             models: [
               {
-                providerId: 'plugin_fatiao-ai',
+                providerId: 'plugin_demo',
                 id: 'mimo-v2.6-flash',
                 name: 'mimo-v2.6-flash',
                 contextWindow: 131072,
@@ -217,13 +217,13 @@ const apiStub = {
       : {
           ok: true,
           value: {
-            credentials: [{ providerId: 'plugin_fatiao-ai', configured: true }],
+            credentials: [{ providerId: 'plugin_demo', configured: true }],
             modelCatalogOverlay: false,
           },
         },
   modelAuthListProviders: async () => ({
     ok: true,
-    value: { providers: [{ providerId: 'plugin_fatiao-ai', name: 'Fatiao-AI' }] },
+    value: { providers: [{ providerId: 'plugin_demo', name: 'Demo provider' }] },
   }),
   onModelAuthEvent: () => () => {},
   // ── session provider effects ──

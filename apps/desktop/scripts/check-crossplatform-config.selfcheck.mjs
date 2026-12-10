@@ -203,10 +203,9 @@ check(
 //     ride along in the installer, so the two blocks below make the classification
 //     closed — every pack on disk is either bundled or explicitly excluded.
 //       WORKSHOP_ONLY  — never bundled, never auto-subscribed (user installs from the panel)
-//     (fatiao-ai moved from subscribe-only to bundled 2026-10-05: user decision — the provider
-//     pack ships its shared credentials + default model in the installer, so a fresh install is
-//     usable offline; its workshop item stays as the auto-subscribed update channel, exactly like
-//     knowledge / freeai / deepseek-web — so the item must stay byte-identical to the repo copy.)
+//     (AGPL-3.0 public release 2026-10: the workshop-hosted proxy/provider packs were removed
+//     from the repository entirely, so the bundled set is the locale packs + the remaining
+//     on-disk capability/provider packs.)
 //     (crawl4ai / cf-publish / ddgs moved from bundled to workshop-only 2026-10-02, user
 //     decision: bundle shrink. Their catalog itemIds stay only as the manual-install registry;
 //     the bundled `crawl4ai` / `web-search` skills — not the 1.04 GB/135 MB plugins — carry
@@ -221,12 +220,8 @@ const EXPECTED_BUNDLED = [
   'automation',
   'browser',
   'computer-use',
-  'deepseek-web',
-  'doubao-web',
   'evolution',
-  'fatiao-ai',
   'file',
-  'freeai',
   'knowledge',
   'locale-ar',
   'locale-es',
@@ -354,17 +349,11 @@ for (const [label, text] of [
       `catalog.json ${key}: every entry has a bundled ${kind}/<slug> dir (missing: ${missing.join(', ') || 'none'})`,
     )
   }
-  check(
-    typeof catalog.plugins?.['fatiao-ai'] === 'string',
-    'catalog.json plugins carries the fatiao-ai provider pack (bundled again 2026-10-05, so its workshop itemId is the update channel — and the item must stay byte-identical to the repo copy)',
-  )
-  // (e3) the out-of-the-box chat model. capabilityRegistry.declaredDefaultModel takes the
-  // first declarer in slug order and the composer hoists it, so a second declaration or a
-  // rename here silently changes what a fresh install starts on. User decision 2026-10-07:
-  // fatiao-ai / auto is THE app default (was muse-spark-1.3-contributor through 2026-10-06,
-  // mimo-v2.6-flash through 2026-10-05). freeai also declares one — slug 'freeai' sorts
-  // AFTER 'fatiao-ai', so the app default is unaffected; its own declaration is the FreeAI
-  // pack default (mimo-v2.6-flash) and is pinned here too.
+  // (e3) no bundled pack declares a default model. capabilityRegistry.declaredDefaultModel
+  // takes the first declarer in slug order and the composer hoists it, so a new declaration
+  // silently changes what a fresh install starts on. The public AGPL build ships provider
+  // packs + custom models only: the user picks (or logs in) on first run, and
+  // declaredDefaultModel() returning null is the expected, handled state.
   const declarers = [...packDirs('plugins')].filter((slug) => {
     try {
       const manifest = JSON.parse(
@@ -375,19 +364,9 @@ for (const [label, text] of [
       return false
     }
   }).sort()
-  const declarationOf = (slug) =>
-    JSON.parse(
-      readFileSync(join(repoRoot, 'apps', 'desktop', 'resources', 'plugins', slug, 'plugin.json'), 'utf-8'),
-    ).capabilities.defaultModel
-  const fatiaoDecl = declarers.includes('fatiao-ai') ? declarationOf('fatiao-ai') : {}
-  const freeaiDecl = declarers.includes('freeai') ? declarationOf('freeai') : {}
   check(
-    JSON.stringify(declarers) === JSON.stringify(['fatiao-ai', 'freeai']) &&
-      fatiaoDecl.providerId === 'plugin_fatiao-ai' &&
-      fatiaoDecl.modelId === 'auto' &&
-      freeaiDecl.providerId === 'plugin_freeai' &&
-      freeaiDecl.modelId === 'oc/mimo-v2.6-flash-free',
-    `fatiao-ai (app default, slug-first) + freeai (pack default) — got ${JSON.stringify(declarers)} fatiao=${JSON.stringify(fatiaoDecl)} freeai=${JSON.stringify(freeaiDecl)}`,
+    declarers.length === 0,
+    `no bundled pack declares capabilities.defaultModel — got ${JSON.stringify(declarers)}`,
   )
 }
 

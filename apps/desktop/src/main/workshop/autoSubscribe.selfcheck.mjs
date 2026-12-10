@@ -93,9 +93,9 @@ try {
   const good = parseCatalog(JSON.stringify({
     version: 1,
     skills: { 'agent-browser': '3785631586', 'Bad Slug': '111', 'ok-slug': 'not-a-number' },
-    plugins: { freeai: '3794954617' },
+    plugins: { knowledge: '3794954617' },
   }))
-  check('parseCatalog: good entries survive', good !== null && good.skills['agent-browser'] === '3785631586' && good.plugins.freeai === '3794954617')
+  check('parseCatalog: good entries survive', good !== null && good.skills['agent-browser'] === '3785631586' && good.plugins.knowledge === '3794954617')
   check('parseCatalog: bad slug dropped', good !== null && good.skills['Bad Slug'] === undefined)
   check('parseCatalog: bad itemId dropped', good !== null && good.skills['ok-slug'] === undefined)
 
@@ -128,23 +128,23 @@ try {
   // 2026-10-02 (user decision): the heavy payload packs left the bundle AND the auto-subscribe
   // plan — workshop panel manual install only. They must NOT sit in the real catalog plan either.
   // 2026-10-04: knowledge moved back to bundled (pure-Node rewrite ships its payload in-pack), so
-  // it joins freeai/deepseek-web: bundled AND auto-subscribed — hence asserted absent below.
+  // it joins the other bundled packs: bundled AND auto-subscribed — hence asserted absent below.
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has crawl4ai (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('crawl4ai'))
-  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits knowledge (bundled again 2026-10-04: in-pack payload, auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('knowledge'))
-  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits fatiao-ai (bundled again 2026-10-05: ships credentials + default model, auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('fatiao-ai'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits knowledge (bundled again 2026-10-04: in-pack payload, auto-subscribes like knowledge)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('knowledge'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits automation (bundled, auto-subscribes)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('automation'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has cf-publish (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('cf-publish'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has ddgs (workshop-only: search payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('ddgs'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has web (workshop-only: replaced by the web-search skill)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('web'))
-  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits deepseek-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('deepseek-web'))
-  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits doubao-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('doubao-web'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits browser (ships + auto-subscribes)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('browser'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits file (ships + auto-subscribes)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('file'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits agent-phone (ships + auto-subscribes)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('agent-phone'))
-  const winCatalog = { version: 1, skills: {}, plugins: { windows: '3790848624', freeai: '3794954617' } }
+  const winCatalog = { version: 1, skills: {}, plugins: { windows: '3790848624', knowledge: '3794954617' } }
   const winPlan = computeAutoSubPlan(winCatalog, new Set(), new Set(), {})
-  check('plan: windows skipped (随包不带，工坊可装)', winPlan.every((p) => p.slug !== 'windows') && winPlan.some((p) => p.slug === 'freeai'))
-  const webCatalog = { version: 1, skills: {}, plugins: { 'deepseek-web': '3797420598', 'doubao-web': '3797420928', freeai: '3794954617' } }
+  check('plan: windows skipped (随包不带，工坊可装)', winPlan.every((p) => p.slug !== 'windows') && winPlan.some((p) => p.slug === 'knowledge'))
+  const webCatalog = { version: 1, skills: {}, plugins: { browser: '3797420598', file: '3797420928', knowledge: '3794954617' } }
   const webPlan = computeAutoSubPlan(webCatalog, new Set(), new Set(), {})
-  check('plan: deepseek-web planned (随包 + 工坊订阅，同 freeai)', webPlan.some((p) => p.slug === 'deepseek-web' && p.itemId === '3797420598'))
-  check('plan: doubao-web planned (随包 + 工坊订阅，同 freeai)', webPlan.some((p) => p.slug === 'doubao-web' && p.itemId === '3797420928'))
+  check('plan: browser planned (随包 + 工坊订阅)', webPlan.some((p) => p.slug === 'browser' && p.itemId === '3797420598'))
+  check('plan: file planned (随包 + 工坊订阅)', webPlan.some((p) => p.slug === 'file' && p.itemId === '3797420928'))
   // Real catalog still ships windows — plan must not auto-subscribe it
   try {
     const realRaw = readFileSync(joinPath(process.cwd(), 'apps/desktop/resources/workshop/catalog.json'), 'utf-8')
