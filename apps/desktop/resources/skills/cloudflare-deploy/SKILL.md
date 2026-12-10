@@ -63,7 +63,7 @@ Temporary account ready:
 	Claim within: 60 minutes
 	Claim URL: https://dash.cloudflare.com/claim-preview?claimToken=...
 Deployed cf-temp-site triggers (0.46 sec)
-  https://cf-temp-site.tidal-party.workers.dev
+  https://my-site.example.workers.dev
 ```
 
 Then: hand the user the **deployed URL** and the **claim URL**, and say in plain words that the link
