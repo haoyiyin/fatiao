@@ -2065,7 +2065,7 @@ function looksLikePath(token: string): boolean {
  * The path tokens of a read-only shell line, or null when the line is not a pure
  * read. Wave 4 高-1: the caller resolves each token and trusts only the app's own
  * read roots — a read bin does NOT make an arbitrary path (`cat .npmrc`,
- * `grep -r secret /Users/yi`) workspace-contained.
+ * `grep -r secret /Users/example`) workspace-contained.
  *
  * 2026-10-02 — EVERY segment must qualify, and that is the point: the relaxation
  * that lets a pure read run outside the workspace was DEAD in practice, because
@@ -2255,7 +2255,7 @@ function isStrictReadCall(call: ShapeCall, cwd?: string): boolean {
  *      the routine allowlist is the layer that later permits a CWD read;
  *   3. a read-only shell command is trusted only when EVERY path argument lands
  *      inside `readRoots` (a bare `ls`/`pwd` has none and stays contained);
- *      `cat .npmrc` / `grep -r secret /Users/yi` therefore stop being an allow;
+ *      `cat .npmrc` / `grep -r secret /Users/example` therefore stop being an allow;
  *      a command carrying a shell operator or a `$`/backtick expansion is NEVER
  *      contained (Wave 5 高-3: `$VAR` expansion and a second command are
  *      statically unjudgeable, so the token fallback must fail closed instead of

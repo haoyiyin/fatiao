@@ -93,7 +93,7 @@ function stringArg(args: unknown, keys: string[]): string | null {
 //
 // The old Tier-1 rule allowed EVERY name in SAFE_READ_TOOLS regardless of its
 // arguments, so `read /Users/example/.npmrc`, `read ~/Documents/passwords.txt` and
-// `file_grep {path:'/Users/yi'}` were decided by code as source=safe — and the
+// `file_grep {path:'/Users/example'}` were decided by code as source=safe — and the
 // loop never reached Layer 0's read boundary, which Wave 4 had already fixed.
 // This masked the L0 fix end-to-end. The rule now shares the SAME boundary as
 // Layer 0: a read-only tool is exempt by shape alone only when it carries no
