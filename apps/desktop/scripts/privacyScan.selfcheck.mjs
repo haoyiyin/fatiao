@@ -45,17 +45,22 @@ try {
   writeFileSync(join(leaks, 'home.js'), `const p = '/home/${process.env.USER || 'box'}/work/fatiao/src/a.ts'\n`)
   writeFileSync(join(leaks, 'win.js'), "const p = 'C:\\\\Users\\\\" + (process.env.USER || 'box') + "\\\\AppData\\\\Local'\n")
   writeFileSync(join(leaks, 'nested', 'internal.md'), 'see /fatiao-office/apps/desktop/src/a.ts for the hook\n')
-  writeFileSync(join(leaks, 'who.md'), 'authored by haoyiyin\n')
+  // Internal machine names / private domains (haoyiyin is the public AGPL copyright holder now).
+  writeFileSync(join(leaks, 'who.md'), 'deployed on macos-arm64 / win-x64\n')
+  // `/Users/example/` is a real build-machine home, never a fixture home.
+  writeFileSync(join(leaks, 'nested', 'yi.md'), 'cp /Users/example/secret.txt /tmp/x\n')
   const r1 = scan(['--dir', leaks])
   ok(r1.code === 1, `leak tree exits non-zero (got ${r1.code})`)
   ok(/home\.js:\d+\s+\[ci-home-path\]/.test(r1.out), 'reports the build-machine home path (ci-home-path)')
   ok(/win\.js:\d+\s+\[ci-windows-path\]/.test(r1.out), 'reports the Windows user directory')
   ok(/internal\.md:\d+\s+\[internal-path\]/.test(r1.out), 'reports the internal worktree path')
-  ok(/who\.md:\d+\s+\[internal-identity\]/.test(r1.out), 'reports the maintainer account')
+  ok(/who\.md:\d+\s+\[internal-identity\]/.test(r1.out), 'reports the internal machine name / private domain')
+  ok(/yi\.md:\d+\s+\[ci-home-path\]/.test(r1.out), 'reports /Users/example/ as a real home path')
 
   console.log('\n[2] attribution + fixtures + binaries must NOT fire')
   const clean = join(root, 'clean')
   mkdirSync(join(clean, 'sub'), { recursive: true })
+  // haoyiyin is the public AGPL-3.0 copyright holder / repo owner: attribution, not a leak.
   writeFileSync(join(clean, 'LICENSE'), 'Copyright (c) 2026 haoyiyin <someone@example.com>\n')
   writeFileSync(join(clean, 'README.md'), 'Upstream: https://github.com/haoyiyin/easy-subtitle\n')
   writeFileSync(join(clean, 'fixture.js'), "ok(macCands.includes('/Users/example/.local/bin/x'))\n")

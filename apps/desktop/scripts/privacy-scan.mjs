@@ -62,7 +62,7 @@ const ATTRIBUTION_RE = /^(LICENSE|LICENCE|NOTICE|COPYING|COPYRIGHT|THIRD_PARTY|A
  * （`/Users/example/.local/bin`、`/Users/me/docs/report.docx`），它们不是构建机信息。
  * 用 allowlist 而不是放宽整条规则：真正的构建机用户名**不在**这里。
  */
-const FIXTURE_HOME_NAMES = new Set(['example', 'me', 'user', 'you', 'test', 'username', 'name', 'foo', 'bar', 'yi', 'alice', 'bob', 'x', 'u', 'p', 'a'])
+const FIXTURE_HOME_NAMES = new Set(['example', 'me', 'user', 'you', 'test', 'username', 'name', 'foo', 'bar', 'alice', 'bob', 'x', 'u', 'p', 'a'])
 
 const SELF_USER = (() => {
   const fromEnv = process.env.PRIVACY_BUILD_USER
@@ -74,8 +74,12 @@ const SELF_USER = (() => {
   }
 })()
 
-/** 维护者/内部标识：随包内容里出现即视为泄露（归属文件除外）。 */
-const INTERNAL_MARKERS = ['haoyiyin']
+/**
+ * 内部标识：内部测试机名 / 私有域名。注意**不含** `haoyiyin` —— 它现在是公开的
+ * AGPL-3.0 版权持有者与 GitHub 仓库 owner，出现在 LICENSE/README 里是正当署名。
+ * 随包内容里出现内部机名或私有域名即视为泄露（归属文件除外）。
+ */
+const INTERNAL_MARKERS = ['macos-arm64', 'win-x64', 'win-arm64', 'build-host', 'internal-net', 'example.com']
 /**
  * 内部路径片段：任何用户机器上都不该看到。
  * 注意**不含** `/.hermes/` —— 那是本产品自己的数据目录，技能文档里写 `~/.hermes/...` 是正当的；
@@ -109,7 +113,7 @@ const RULES = [
   },
   {
     id: 'internal-identity',
-    why: '维护者账号/内部标识',
+    why: '内部测试机名/私有域名',
     re: new RegExp(`\\b(${INTERNAL_MARKERS.join('|')})\\b`, 'gi'),
     keep: () => true,
     attributionOk: true,

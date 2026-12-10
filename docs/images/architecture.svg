@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-label="Fatiao Desktop Architecture">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#131922"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#38bdf8"/>
+    </marker>
+    <style>
+      .title { font: 700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #f8fafc; }
+      .sub { font: 400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #94a3b8; }
+      .boxTitle { font: 700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #f1f5f9; }
+      .boxSub { font: 400 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #94a3b8; }
+      .pill { font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #bae6fd; }
+      .pillGreen { font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #bbf7d0; }
+      .pillAmber { font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #fde68a; }
+      .edgeLabel { font: 500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #94a3b8; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1120" height="560" rx="16" fill="url(#bg)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <rect x="36" y="28" width="6" height="36" rx="3" fill="url(#accent)"/>
+  <text x="54" y="47" class="title">Fatiao Desktop Architecture</text>
+  <text x="54" y="65" class="sub">Electron + React + TypeScript · OS-Sandboxed Agent Worker · Sealed Credentials · Local Engines</text>
+
+  <!-- Layer 1: Renderer Process -->
+  <rect x="36" y="92" width="1048" height="96" rx="12" fill="#161d27" stroke="#263244" stroke-width="1.2"/>
+  <text x="56" y="117" class="boxTitle">Renderer Process (React 18 + Ant Design 5 · contextIsolation + sandbox)</text>
+  <text x="56" y="135" class="boxSub">Zero direct OS access, zero secret exposure — talks to main solely through a typed preload IPC allowlist</text>
+
+  <rect x="56" y="148" width="215" height="28" rx="6" fill="#0f172a" stroke="#1e3a5f"/>
+  <text x="163" y="166" text-anchor="middle" class="pill">Chat &amp; Multi-Bot Workspace</text>
+
+  <rect x="285" y="148" width="235" height="28" rx="6" fill="#0f172a" stroke="#1e3a5f"/>
+  <text x="402" y="166" text-anchor="middle" class="pill">Artifact Editors (Doc/Sheet/Deck)</text>
+
+  <rect x="534" y="148" width="215" height="28" rx="6" fill="#0f172a" stroke="#1e3a5f"/>
+  <text x="641" y="166" text-anchor="middle" class="pill">Plugin UI Slots &amp; Skills</text>
+
+  <rect x="763" y="148" width="301" height="28" rx="6" fill="#0f172a" stroke="#1e3a5f"/>
+  <text x="913" y="166" text-anchor="middle" class="pill">9 Built-in Locales &amp; Dark / Light Themes</text>
+
+  <!-- Arrow Renderer -> Main -->
+  <line x1="560" y1="188" x2="560" y2="222" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+  <text x="572" y="210" class="edgeLabel">Typed Preload IPC (secret-free status only)</text>
+
+  <!-- Layer 2 Left: Main Process -->
+  <rect x="36" y="226" width="620" height="156" rx="12" fill="#161d27" stroke="#2d4a6e" stroke-width="1.3"/>
+  <text x="56" y="252" class="boxTitle">Electron Main Process (Host Authority &amp; Policy Boundary)</text>
+  <text x="56" y="270" class="boxSub">Session JSONL store · Tool approval rules · FS jail · Plugin host bridge · OAuth loopback gateway</text>
+
+  <rect x="56" y="286" width="280" height="36" rx="7" fill="#0f1d17" stroke="#1f513b"/>
+  <text x="196" y="302" text-anchor="middle" class="pillGreen">Sealed Credential Store (credentials.enc)</text>
+  <text x="196" y="316" text-anchor="middle" class="boxSub">API keys &amp; OAuth tokens never leave main</text>
+
+  <rect x="352" y="286" width="284" height="36" rx="7" fill="#0f1d17" stroke="#1f513b"/>
+  <text x="494" y="302" text-anchor="middle" class="pillGreen">127.0.0.1 OAuth Loopback Gateway</text>
+  <text x="494" y="316" text-anchor="middle" class="boxSub">Per-process bearer · strips sensitive headers</text>
+
+  <rect x="56" y="332" width="182" height="36" rx="7" fill="#131c2b" stroke="#2b3d57"/>
+  <text x="147" y="348" text-anchor="middle" class="pill">Plugin Host Bridge</text>
+  <text x="147" y="362" text-anchor="middle" class="boxSub">Allowlisted services</text>
+
+  <rect x="250" y="332" width="188" height="36" rx="7" fill="#131c2b" stroke="#2b3d57"/>
+  <text x="344" y="348" text-anchor="middle" class="pill">Approval &amp; FS Jail</text>
+  <text x="344" y="362" text-anchor="middle" class="boxSub">Scoped workspace writes</text>
+
+  <rect x="450" y="332" width="186" height="36" rx="7" fill="#131c2b" stroke="#2b3d57"/>
+  <text x="543" y="348" text-anchor="middle" class="pill">Artifact &amp; OOXML</text>
+  <text x="543" y="362" text-anchor="middle" class="boxSub">docx · xlsx · pptx · pdf</text>
+
+  <!-- Arrow Main <-> Sandboxed Worker -->
+  <line x1="656" y1="304" x2="700" y2="304" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowBlue)" marker-start="url(#arrowBlue)"/>
+
+  <!-- Layer 2 Right: Sandboxed Agent Worker -->
+  <rect x="704" y="226" width="380" height="156" rx="12" fill="#191825" stroke="#4c3b73" stroke-width="1.3"/>
+  <text x="724" y="252" class="boxTitle">OS-Sandboxed Agent Worker</text>
+  <text x="724" y="270" class="boxSub">Runs pi-coding-agent in an isolated Node process</text>
+
+  <rect x="724" y="286" width="340" height="36" rx="7" fill="#1f1b2e" stroke="#4c3b73"/>
+  <text x="894" y="302" text-anchor="middle" class="pillAmber">Windows Restricted Token + Job Object</text>
+  <text x="894" y="316" text-anchor="middle" class="boxSub">macOS Seatbelt profile · fail-closed sandbox</text>
+
+  <rect x="724" y="332" width="340" height="36" rx="7" fill="#1f1b2e" stroke="#4c3b73"/>
+  <text x="894" y="348" text-anchor="middle" class="pillAmber">JSONL Tool Protocol &amp; Bridge Token</text>
+  <text x="894" y="362" text-anchor="middle" class="boxSub">Receives ephemeral descriptor, never raw keys</text>
+
+  <!-- Arrows to Layer 3 -->
+  <line x1="175" y1="382" x2="175" y2="418" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="435" y1="382" x2="435" y2="418" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="700" y1="382" x2="700" y2="418" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="955" y1="382" x2="955" y2="418" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- Layer 3: 4 Capability Pillars -->
+  <rect x="36" y="422" width="248" height="106" rx="12" fill="#161d27" stroke="#263244" stroke-width="1.2"/>
+  <text x="54" y="448" class="boxTitle">Model Providers</text>
+  <text x="54" y="468" class="boxSub">Official API Keys + Custom</text>
+  <text x="54" y="486" class="boxSub">OpenAI · Anthropic · Google</text>
+  <text x="54" y="504" class="boxSub">DeepSeek · Kimi · OAuth Subs</text>
+
+  <rect x="302" y="422" width="248" height="106" rx="12" fill="#161d27" stroke="#263244" stroke-width="1.2"/>
+  <text x="320" y="448" class="boxTitle">Bundled Plugin Packs</text>
+  <text x="320" y="468" class="boxSub">Browser · Computer Use</text>
+  <text x="320" y="486" class="boxSub">Memory · Automation · Todo</text>
+  <text x="320" y="504" class="boxSub">Knowledge Base · Voice · Channels</text>
+
+  <rect x="568" y="422" width="248" height="106" rx="12" fill="#161d27" stroke="#263244" stroke-width="1.2"/>
+  <text x="586" y="448" class="boxTitle">35 Agent Skills</text>
+  <text x="586" y="468" class="boxSub">Docs · Sheets · Slides · PDF</text>
+  <text x="586" y="486" class="boxSub">OCR · Web Search · Crawl4AI</text>
+  <text x="586" y="504" class="boxSub">Diagrams · Design · Authoring</text>
+
+  <rect x="834" y="422" width="250" height="106" rx="12" fill="#161d27" stroke="#263244" stroke-width="1.2"/>
+  <text x="852" y="448" class="boxTitle">Local Offline Engines</text>
+  <text x="852" y="468" class="boxSub">LibreOffice Kit (MPL-2.0)</text>
+  <text x="852" y="486" class="boxSub">ONNX Runtime + Whisper ASR</text>
+  <text x="852" y="504" class="boxSub">Managed Node.js Toolchain</text>
+</svg>

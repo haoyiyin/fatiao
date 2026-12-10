@@ -61,21 +61,19 @@ jobs:
           node ./scripts/stage-office-engine.mjs --platform win32-x64
           node ./scripts/stage-kb-node.mjs --platform win32-x64
           node ./scripts/stage-node.mjs --platform win32-x64
-          # freeai's Bun runtime: verify-bundled-payloads.mjs is fail-closed on it
-          # (same order as the package script in package.json).
-          node ./scripts/stage-bun.mjs --platform win32-x64
           node ./scripts/stage-voice-input.mjs
 
+      # backend.js `bundledDriverArchive()` looks for the raw archive inside
+      # vendor/win32-x64/ — ship it as-is, never extracted.
       - name: Fetch cua-driver payload
         shell: pwsh
         run: |
           $version = "${{ env.CUA_DRIVER_VERSION }}"
-          $url = "https://github.com/trycua/cua/releases/download/cua-driver-rs-v$version/cua-driver-rs-$version-windows-x86_64-binary.zip"
+          $name = "cua-driver-rs-$version-windows-x86_64-binary.zip"
+          $url = "https://github.com/trycua/cua/releases/download/cua-driver-rs-v$version/$name"
           $dest = "apps/desktop/resources/plugins/computer-use/vendor/win32-x64"
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          $archive = Join-Path $env:RUNNER_TEMP "cua-driver.zip"
-          Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
-          Expand-Archive -Path $archive -DestinationPath $dest -Force
+          Invoke-WebRequest -Uri $url -OutFile (Join-Path $dest $name) -UseBasicParsing
           Get-ChildItem -Recurse $dest | Select-Object FullName
 
       - name: Verify bundled payloads
@@ -129,21 +127,19 @@ jobs:
           node ./scripts/stage-office-engine.mjs --platform darwin-arm64
           node ./scripts/stage-kb-node.mjs --platform darwin-arm64
           node ./scripts/stage-node.mjs --platform darwin-arm64
-          # freeai's Bun runtime: verify-bundled-payloads.mjs is fail-closed on it
-          # (same order as the package script in package.json).
-          node ./scripts/stage-bun.mjs --platform darwin-arm64
           node ./scripts/stage-voice-input.mjs
 
+      # backend.js `bundledDriverArchive()` looks for the raw archive inside
+      # vendor/darwin/ — ship it as-is, never extracted.
       - name: Fetch cua-driver payload
         run: |
           set -euo pipefail
           version="${{ env.CUA_DRIVER_VERSION }}"
-          url="https://github.com/trycua/cua/releases/download/cua-driver-rs-v${version}/cua-driver-rs-${version}-darwin-universal.tar.gz"
+          name="cua-driver-rs-${version}-darwin-universal.tar.gz"
+          url="https://github.com/trycua/cua/releases/download/cua-driver-rs-v${version}/${name}"
           dest="apps/desktop/resources/plugins/computer-use/vendor/darwin"
           mkdir -p "$dest"
-          archive="$RUNNER_TEMP/cua-driver.tar.gz"
-          curl -fsSL "$url" -o "$archive"
-          tar -xzf "$archive" -C "$dest"
+          curl -fsSL "$url" -o "$dest/$name"
           ls -laR "$dest"
 
       - name: Verify bundled payloads
@@ -197,10 +193,11 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           # Keep platform in the file name so the two zips can never collide.
-          for f in $(find artifacts -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.dmg' \) | sort); do
+          while IFS= read -r f; do
             platform="$(echo "$f" | cut -d/ -f2)"
-            cp "$f" "release-assets/${platform}-$(basename "$f")"
-          done
+            base="$(basename "$f" | tr ' ' '-')"
+            cp "$f" "release-assets/${platform}-${base}"
+          done < <(find artifacts -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.dmg' \) | sort)
           cd release-assets
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
@@ -211,14 +208,14 @@ jobs:
           TAG: ${{ steps.ref.outputs.tag }}
         run: |
           set -euo pipefail
-          cat > release-notes.md <<EOF
-          Fatiao desktop $TAG.
-
-          Automated build. Windows: NSIS installer (.exe) and portable .zip.
-          macOS (Apple Silicon): .dmg and .zip. Verify downloads against SHA256SUMS.txt.
-
-          Licensed under AGPL-3.0-only. Third-party notices: THIRD_PARTY_NOTICES.
-          EOF
+          printf '%s\n' \
+            "Fatiao desktop $TAG." \
+            "" \
+            "Automated build. Windows: NSIS installer (.exe) and portable .zip." \
+            "macOS (Apple Silicon): .dmg and .zip. Verify downloads against SHA256SUMS.txt." \
+            "" \
+            "Licensed under AGPL-3.0-only. Third-party notices: THIRD_PARTY_NOTICES." \
+            > release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG exists — uploading with --clobber"
           else
