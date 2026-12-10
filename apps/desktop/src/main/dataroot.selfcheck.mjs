@@ -64,7 +64,7 @@ const dataUrl =
 const { resolveDataRoot } = await import(dataUrl)
 check('resolveDataRoot is exported by the extracted helper', typeof resolveDataRoot === 'function')
 
-const HOME = '/Users/yi'
+const HOME = '/Users/example'
 const WIN_APPDATA = 'C:\\Users\\example\\AppData\\Roaming'
 const EXPLICIT = '/tmp/fatiao-isolated'
 

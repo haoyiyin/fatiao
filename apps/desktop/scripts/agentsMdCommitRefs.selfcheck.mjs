@@ -2,12 +2,13 @@
 // agentsMdCommitRefs.selfcheck.mjs — phantom-commit-SHA guard for AGENTS.md (issue #16)
 //
 // WHY
-//   AGENTS.md is the project's authoritative "anti-rot" record: it cites the exact
-//   commit that landed each change so a later reader (or model) can go look it up.
-//   After a rebase/amend those short SHAs keep pointing at objects that no longer
-//   exist, so the record silently becomes un-traceable (`git cat-file -e <sha>` =
-//   "Not a valid object name"). This gate fails the moment such a "phantom SHA"
-//   is present, instead of discovering it the next time somebody tries to trace.
+//   AGENTS.md is the project's authoritative engineering guide. When it cites the
+//   commit that landed a change (allowed, but not required — the guide prefers
+//   present-tense facts), the citation has to be traceable. After a rebase/amend a
+//   short SHA keeps pointing at an object that no longer exists, so the record
+//   silently rots (`git cat-file -e <sha>` = "Not a valid object name"). This gate
+//   fails the moment such a "phantom SHA" is present, and prints PASS with the
+//   number of citations it checked when the document is clean (including zero).
 //
 // WHAT COUNTS AS A COMMIT CITATION (the context criterion)
 //   We do NOT flag every backticked hex string — AGENTS.md backticks three
@@ -101,7 +102,7 @@ function main() {
 
   if (failures.length === 0) {
     console.log(
-      `agentsMdCommitRefs: OK — ${checked} commit citation(s) in AGENTS.md resolve via git cat-file.`,
+      `agentsMdCommitRefs: PASS — ${checked} commit citation(s) in AGENTS.md resolve via git cat-file.`,
     );
     return;
   }

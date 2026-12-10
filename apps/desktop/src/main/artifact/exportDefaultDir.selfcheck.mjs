@@ -87,7 +87,7 @@ assert(exportFileName(undefined, 'md') === 'artifact.md',
 // the finding, so the assertions below read like the AX/tmp-path evidence.
 const DL = '/Users/example/Downloads'
 const DOC = '/Users/example/Documents'
-const HOME = '/Users/yi'
+const HOME = '/Users/example'
 const ALL_OK = (name) => ({ downloads: DL, documents: DOC, home: HOME })[name]
 
 // ── 1. base-dir resolution + fallback chain ──

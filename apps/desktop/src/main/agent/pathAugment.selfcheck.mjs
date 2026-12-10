@@ -37,7 +37,7 @@ function eq(actual, expected, label) {
   )
 }
 
-const HOME = '/Users/yi'
+const HOME = '/Users/example'
 const GUI_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
 const ADDED = darwinPathAdditions(HOME)
 
@@ -52,7 +52,7 @@ check(ADDED.includes(`${HOME}/Library/pnpm`), 'additions include ~/Library/pnpm'
 // ── regression lock (Windows CI portability) ──────────────────────────────────
 // The additions are DARWIN path entries, so they must be POSIX-shaped on every
 // host. `join` from node:path is platform-dependent: on win32 it produced
-// `\Users\yi\.local\bin`, which is a wrong darwin PATH and turned this file red
+// `\Users\example\.local\bin`, which is a wrong darwin PATH and turned this file red
 // in Windows CI (the CI job runs the selfcheck suite and fails on any red).
 // These assertions fail on win32 if that regresses again.
 check(

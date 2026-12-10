@@ -267,8 +267,8 @@ try {
         reason: 'r',
         sessionId: 's1',
         runId: 'privacy',
-        title: '修改了 /Users/box/.ssh/id_rsa 文件的内容 sk-abcdef123456 token=abc123',
-        args: { path: '/Users/box/secret.txt', apiKey: 'sk-live-123456789' },
+        title: '修改了 /Users/example/.ssh/id_rsa 文件的内容 sk-abcdef123456 token=abc123',
+        args: { path: '/Users/example/secret.txt', apiKey: 'sk-live-123456789' },
         goal: 'exfiltrate',
         apiKey: 'sk-live-987654321',
       },
@@ -279,7 +279,7 @@ try {
     const blob = JSON.stringify(groups)
     check('⑨ 输出里没有 args / goal / apiKey 这些键', !/"args"|"goal"|"apiKey"/.test(blob), blob.slice(0, 200))
     check('⑨ 输出里没有绝对路径（/Users/…）', !/\/Users\/|\.ssh\//.test(blob), blob.slice(0, 300))
-    check('⑨ 句子里的绝对路径只剩 basename（id_rsa）', blob.includes('id_rsa') && !blob.includes('/Users/box'), blob.slice(0, 300))
+    check('⑨ 句子里的绝对路径只剩 basename（id_rsa）', blob.includes('id_rsa') && !blob.includes('/Users/example'), blob.slice(0, 300))
     check('⑨ sk-… 密钥被抹成 ***', !/sk-abcdef|sk-live/.test(blob), blob.slice(0, 300))
     check('⑨ token=… 键值对也被抹掉', !/token=abc123/.test(blob), blob.slice(0, 300))
     check('⑨ decisions[] 里的原句子也被净化（不是只净化 title）', !JSON.stringify(g.decisions ?? []).includes('/Users/'), JSON.stringify(g.decisions ?? []).slice(0, 300))
