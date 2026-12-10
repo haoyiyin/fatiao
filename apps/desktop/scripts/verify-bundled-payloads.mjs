@@ -455,6 +455,107 @@ const toolchainRows = []
   }
 }
 
+/**
+ * Each entry lists what a pack needs before it can work with no network at all.
+ * `anyOf` = at least one of these must exist (platform variants), `allOf` = all must.
+ */
+const REQUIRED = {
+  'voice-input': {
+    why: 'offline speech-to-text: whisper weights + the bundled transformers.js / onnxruntime-web runtime',
+    allOf: [
+      'models/base',
+      'vendor/transformers/transformers.min.js',
+      'vendor/transformers/ort-wasm-simd-threaded.jsep.mjs',
+      'vendor/transformers/ort-wasm-simd-threaded.jsep.wasm',
+    ],
+  },
+  'computer-use': {
+    why: 'the desktop driver binary (otherwise it is fetched from the internet on first use)',
+    minFiles: { vendor: 1 },
+  },
+  // knowledge moved BACK into the installer on 2026-10-04 (pure-Node rewrite, user decision):
+  // its local inference payload (onnxruntime-node + tokenizers + the embedding model) rides in
+  // the pack so it works offline with no Python/venv. A missing payload means a silently broken
+  // knowledge pack, so it must fail packaging here.
+  knowledge: {
+    why: 'offline local inference: onnxruntime-node + tokenizers + the embedding model + OCR/ASR payloads + the permissive wasm audio codecs, all in-pack (no Python/venv)',
+    allOf: [
+      'vendor/onnxruntime-node',
+      'vendor/onnxruntime-common',
+      'vendor/tokenizers',
+      'vendor/ocr',
+      'vendor/whisper',
+      // brief #6: permissive-only codecs (mp3/flac/ogg). A missing set silently breaks audio
+      // ingest, so it must fail packaging here rather than at runtime.
+      'vendor/node_modules/@audio/decode-wav',
+      'vendor/node_modules/libflacjs',
+      'vendor/node_modules/minimp3-wasm',
+      'vendor/node_modules/stb-vorbis',
+    ],
+    anyOf: ['vendor/embeddinggemma-300m'],
+    minFiles: { vendor: 1 },
+  },
+}
+
+// ddgs also left the bundle on 2026-10-02 (see crawl4ai / cf-publish above): the
+// multi-engine search it used to provide now ships as the `web-search` skill, and the pack stays
+// reachable through its workshop item for anyone who wants the offline Python runtime.
+
+// crawl4ai / cf-publish were REMOVED from REQUIRED on 2026-10-02 (user decision):
+// they no longer ship in the installer, so their payloads are no longer a packaging prerequisite.
+// They live in the working tree and are delivered through their workshop items instead.
+// (knowledge was removed then too, but moved BACK on 2026-10-04 — see its entry above.)
+
+let failed = 0
+let workerMissing = false
+const rows = []
+for (const [slug, spec] of Object.entries(REQUIRED)) {
+  const dir = join(root, slug)
+  const problems = []
+  if (!existsSync(dir)) {
+    problems.push('pack directory missing')
+  } else {
+    for (const rel of spec.allOf ?? []) if (!existsSync(join(dir, rel))) problems.push(`missing ${rel}`)
+    if (spec.anyOf && !spec.anyOf.some((rel) => existsSync(join(dir, rel)))) {
+      problems.push(`none of ${spec.anyOf.join(' | ')}`)
+    }
+    for (const [sub, min] of Object.entries(spec.minFiles ?? {})) {
+      const p = join(dir, sub)
+      const n = existsSync(p) ? readdirSync(p).length : 0
+      if (n < min) problems.push(`${sub}/ has ${n} entries, needs >= ${min}`)
+    }
+    // a payload directory that exists but is empty is the failure mode this guards
+    for (const sub of Object.keys(spec.minFiles ?? {})) {
+      const p = join(dir, sub)
+      if (existsSync(p) && statSync(p).isDirectory()) {
+        // recursive: vendor/ nests one level per platform
+        const bytes = (function walk(dir) {
+          return readdirSync(dir).reduce((sum, f) => {
+            const child = join(dir, f)
+            return sum + (statSync(child).isDirectory() ? walk(child) : statSync(child).size)
+          }, 0)
+        })(p)
+        if (bytes < 1024) problems.push(`${sub}/ holds ${bytes} bytes`)
+      }
+    }
+  }
+  rows.push({ slug, problems })
+  if (problems.length) failed++
+}
+
+const width = Math.max(...rows.map((r) => r.slug.length))
+for (const { slug, problems } of rows) {
+  console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${slug.padEnd(width)}  ${problems.join('; ') || REQUIRED[slug].why}`)
+}
+
+// Office engine (per-platform payload tree, not a plugin pack).
+const officeFailed = officeRows.filter((r) => r.problems.length).length
+failed += officeFailed
+const officeWidth = Math.max(6, ...officeRows.map((r) => r.platform.length))
+for (const { platform, problems, facts } of officeRows) {
+  console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${`office/${platform}`.padEnd(officeWidth + 7)}  ${problems.join('; ') || facts.join('; ')}`)
+}
+
 // Managed-Node toolchain (per-platform payload tree, not a plugin pack).
 const toolchainFailed = toolchainRows.filter((r) => r.problems.length).length
 failed += toolchainFailed
