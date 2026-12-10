@@ -37,6 +37,8 @@ export function sanitizeOAuthError(message: string): string {
         /cookie:\s*[^\n\r]*/gi,
         /access_token=[^&\s]*/gi,
         /refresh_token=[^&\s]*/gi,
+        /x-dsh-auth-token:\s*[^\n\r]*/gi,
+        /"token"\s*:\s*"[^"]*"/gi,
         /"(?:access_token|refresh_token|id_token)"\s*:\s*"[^"]*"/gi
     ];
     let sanitized = message;

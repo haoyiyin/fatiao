@@ -703,6 +703,8 @@
     "oauth.quota.tooltipPool": "額度池：{pool}",
     "oauth.quota.tooltipModels": "適用模型：{models}",
     "oauth.error.antigravityCliMissing": "未找到 Antigravity CLI（agy >= {version}），請先安裝並加入 PATH 後重試。",
-    "common.more": "更多"
+    "common.more": "更多",
+    "oauth.region.minimaxCn": "中國區 (CN)",
+    "oauth.region.minimaxGlobal": "國際區 (Global)"
   }
 }

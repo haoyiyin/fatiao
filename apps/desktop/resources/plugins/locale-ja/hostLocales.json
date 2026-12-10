@@ -703,6 +703,8 @@
     "oauth.quota.tooltipPool": "プール：{pool}",
     "oauth.quota.tooltipModels": "モデル：{models}",
     "oauth.error.antigravityCliMissing": "Antigravity CLI（agy >= {version}）が PATH または既定の場所に見つかりません。インストールして再試行してください。",
-    "common.more": "もっと見る"
+    "common.more": "もっと見る",
+    "oauth.region.minimaxCn": "中国本土 (CN)",
+    "oauth.region.minimaxGlobal": "グローバル"
   }
 }

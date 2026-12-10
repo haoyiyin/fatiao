@@ -147,6 +147,27 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
     quotaSupport: 'active',
     usageUrl: 'https://github.com/settings/copilot',
     endpoints: ['github.com', 'api.github.com']
+  },
+  {
+    id: 'deepseek-oauth',
+    displayName: 'DeepSeek',
+    authKinds: ['pkce'],
+    quotaSupport: 'unavailable',
+    usageUrl: 'https://platform.deepseek.com/usage',
+    endpoints: ['platform.deepseek.com', 'api.deepseek.com']
+  },
+  {
+    id: 'minimax-oauth',
+    displayName: 'MiniMax',
+    authKinds: ['device_code'],
+    quotaSupport: 'active',
+    usageUrl: 'https://platform.minimax.io/user-center/payment/token-plan',
+    endpoints: ['api.minimaxi.com', 'api.minimax.io'],
+    regionFieldLabelKey: 'oauth.form.region',
+    regions: [
+      { id: 'cn', labelKey: 'oauth.region.minimaxCn', endpoint: 'api.minimaxi.com' },
+      { id: 'global', labelKey: 'oauth.region.minimaxGlobal', endpoint: 'api.minimax.io' }
+    ]
   }
 ]
 
@@ -189,7 +210,7 @@ export function getProviderRegionConfig(providerId: string): { labelKey: string;
 }
 
 export function buildLoginOptions(providerId: string, region?: string, enterpriseDomain?: string): { region?: string; enterpriseDomain?: string } | undefined {
-  if (providerId === 'kimi-oauth' && region) {
+  if (getProviderRegionConfig(providerId) && region) {
     return { region }
   }
   return undefined
