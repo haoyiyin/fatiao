@@ -375,14 +375,14 @@ try {
   registryModule.unregisterOAuthAdapter('mock-extra-provider')
 
   // Verify builtin adapters registered by ensureBuiltinOAuthAdaptersRegistered()
-  const expectedBuiltinIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot']
+  const expectedBuiltinIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth']
   const builtinStatuses = statuses.filter(s => expectedBuiltinIds.includes(s.providerId))
-  assert(builtinStatuses.length === 7, `Should have exactly 7 builtin providers, got ${builtinStatuses.length}`)
+  assert(builtinStatuses.length === 9, `Should have exactly 9 builtin providers, got ${builtinStatuses.length}`)
   for (const id of expectedBuiltinIds) {
     const found = builtinStatuses.find(s => s.providerId === id)
     assert(found !== undefined, `Expected builtin provider ${id} to be registered`)
   }
-  pass('ensureBuiltinOAuthAdaptersRegistered() registers all 7 builtin providers')
+  pass('ensureBuiltinOAuthAdaptersRegistered() registers all 9 builtin providers')
 
   // Step 6: Assert buildWorkerOAuthBridge() is defined and safe — ONLY signed-in providers appear
   const bridge = await buildWorkerOAuthBridge()
@@ -462,6 +462,106 @@ try {
   assert(bridge.gatewayBearer !== 'SECRET_REAL_OAUTH_TOKEN', 'worker bridge should NOT know SECRET_REAL_OAUTH_TOKEN')
   passed++
   console.log(`✓ HTTP fetch sends gatewayBearer; upstream receives SECRET_REAL_OAUTH_TOKEN from adapter`)
+
+  // Step 8b: DeepSeek + MiniMax builtin adapters reach the worker bridge — fully offline
+  {
+    const syntheticTokens = [
+      'SYNTHETIC_DEEPSEEK_ACCESS_TOKEN',
+      'SYNTHETIC_MINIMAX_ACCESS_TOKEN',
+      'SYNTHETIC_MINIMAX_REFRESH_TOKEN',
+    ]
+    const originalFetch = globalThis.fetch
+    let originalDeepSeek = null
+    try {
+      // Synthetic credentials only — the user's real `deepseek` / `minimax` API keys are untouched.
+      await store.modify('deepseek-oauth', async () => ({
+        type: 'oauth',
+        access: 'SYNTHETIC_DEEPSEEK_ACCESS_TOKEN',
+        expires: Date.now() + 3600_000,
+        accountLabel: 'deepseek@example.com',
+        plan: 'DeepSeek Account',
+      }))
+      await store.modify('minimax-oauth', async () => ({
+        type: 'oauth',
+        access: 'SYNTHETIC_MINIMAX_ACCESS_TOKEN',
+        refresh: 'SYNTHETIC_MINIMAX_REFRESH_TOKEN',
+        expires: Date.now() + 3600_000,
+        accountLabel: 'minimax@example.com',
+        plan: 'pro',
+        extra: { region: 'global' },
+      }))
+
+      // Offline: every outbound fetch rejects, so models come from static fallbacks.
+      globalThis.fetch = async () => {
+        throw new Error('Simulated network failure (offline selfcheck)')
+      }
+      // `deepseekOAuthAdapter` captures `globalThis.fetch` at module load, so the
+      // singleton would still reach the network. Re-register a factory instance
+      // wired to the rejecting stub for this block; restored in `finally`.
+      originalDeepSeek = getOAuthAdapter('deepseek-oauth') ?? null
+      const { createDeepSeekOAuthAdapter } = await import('./providers/deepseek.ts')
+      registerOAuthAdapter(createDeepSeekOAuthAdapter({ fetchFn: globalThis.fetch }))
+
+      const offlineBridge = await buildWorkerOAuthBridge()
+      assert(offlineBridge !== undefined, 'offline bridge should be defined when deepseek + minimax are signed in')
+      const deepseekProvider = offlineBridge.providers.find((p) => p.id === 'deepseek-oauth')
+      const minimaxProvider = offlineBridge.providers.find((p) => p.id === 'minimax-oauth')
+      assert(deepseekProvider !== undefined, 'bridge should expose deepseek-oauth')
+      assert(minimaxProvider !== undefined, 'bridge should expose minimax-oauth')
+      assert(deepseekProvider.displayName === 'DeepSeek', `deepseek displayName should be 'DeepSeek', got ${deepseekProvider.displayName}`)
+      assert(minimaxProvider.displayName === 'MiniMax', `minimax displayName should be 'MiniMax', got ${minimaxProvider.displayName}`)
+      assert(deepseekProvider.api === 'anthropic-messages', `deepseek api should be anthropic-messages, got ${deepseekProvider.api}`)
+      assert(minimaxProvider.api === 'anthropic-messages', `minimax api should be anthropic-messages, got ${minimaxProvider.api}`)
+      assert(deepseekProvider.models.length > 0, 'deepseek should expose at least one model')
+      assert(minimaxProvider.models.length > 0, 'minimax should expose at least one model')
+      assert(deepseekProvider.models.every((m) => m.api === 'anthropic-messages'), 'deepseek models should all be anthropic-messages')
+      assert(minimaxProvider.models.every((m) => m.api === 'anthropic-messages'), 'minimax models should all be anthropic-messages')
+
+      const offlineBridgeJson = JSON.stringify(offlineBridge)
+      for (const token of syntheticTokens) {
+        assert(!offlineBridgeJson.includes(token), `bridge should NOT contain ${token}`)
+      }
+
+      const syntheticStatuses = await listOAuthProviderStatuses()
+      assert(syntheticStatuses.some((s) => s.providerId === 'deepseek-oauth' && s.signedIn === true), 'deepseek status should be signed in')
+      assert(syntheticStatuses.some((s) => s.providerId === 'minimax-oauth' && s.signedIn === true), 'minimax status should be signed in')
+      const syntheticStatusesJson = JSON.stringify(syntheticStatuses)
+      for (const token of syntheticTokens) {
+        assert(!syntheticStatusesJson.includes(token), `statuses should NOT contain ${token}`)
+      }
+
+      const offlineRuntime = {
+        registeredProviders: [],
+        registeredKeys: new Map(),
+        registerProvider(id, cfg) {
+          this.registeredProviders.push({ id, cfg })
+        },
+        async setRuntimeApiKey(id, key) {
+          this.registeredKeys.set(id, key)
+        },
+      }
+      await registerOAuthProvidersInRuntime(offlineRuntime, offlineBridge)
+      const gatewayBaseUrl = getOAuthGatewayInfo().baseUrl.replace(/\/+$/, '')
+      assert(gatewayBaseUrl.startsWith('http://127.0.0.1:'), `gateway baseUrl should bind loopback, got ${gatewayBaseUrl}`)
+      for (const id of ['deepseek-oauth', 'minimax-oauth']) {
+        const reg = offlineRuntime.registeredProviders.find((r) => r.id === id)
+        assert(reg !== undefined, `runtime should register ${id}`)
+        assert(
+          reg.cfg.baseUrl === `${gatewayBaseUrl}/${encodeURIComponent(id)}`,
+          `${id} baseUrl should be ${gatewayBaseUrl}/${encodeURIComponent(id)}, got ${reg.cfg.baseUrl}`,
+        )
+        assert(reg.cfg.baseUrl.startsWith('http://127.0.0.1:'), `${id} baseUrl should bind 127.0.0.1, got ${reg.cfg.baseUrl}`)
+        assert(reg.cfg.baseUrl.endsWith(`/oauth/${id}`), `${id} baseUrl should point at /oauth/${id}, got ${reg.cfg.baseUrl}`)
+        assert(reg.cfg.apiKey === offlineBridge.gatewayBearer, `${id} apiKey should equal the gateway bearer`)
+      }
+      pass('deepseek-oauth + minimax-oauth expose offline bridge providers pointing at the loopback /oauth gateway')
+    } finally {
+      globalThis.fetch = originalFetch
+      if (originalDeepSeek) registerOAuthAdapter(originalDeepSeek)
+      await store.delete('deepseek-oauth')
+      await store.delete('minimax-oauth')
+    }
+  }
 
   // Step 9: Logout and verify signed-out state
   await logoutOAuthProvider(mockProviderId)

@@ -87,6 +87,8 @@ export type MessageKey =
   | 'oauth.form.enterpriseDomainRequired'
   | 'oauth.region.kimiCn'
   | 'oauth.region.kimiGlobal'
+  | 'oauth.region.minimaxCn'
+  | 'oauth.region.minimaxGlobal'
   | 'oauth.region.githubCom'
   | 'oauth.region.githubGhe'
   | 'oauth.authKind.pkce'
@@ -826,6 +828,8 @@ const zh: Record<MessageKey, string> = {
   'oauth.form.enterpriseDomainRequired': '请输入 GitHub Enterprise 域名',
   'oauth.region.kimiCn': '中国区 (CN)',
   'oauth.region.kimiGlobal': '国际区 (Global)',
+  'oauth.region.minimaxCn': '中国区 (CN)',
+  'oauth.region.minimaxGlobal': '国际区 (Global)',
   'oauth.region.githubCom': 'GitHub.com',
   'oauth.region.githubGhe': 'GitHub Enterprise',
   'oauth.authKind.pkce': '浏览器 OAuth (PKCE)',
@@ -1574,6 +1578,8 @@ const en: Record<MessageKey, string> = {
   'oauth.form.enterpriseDomainRequired': 'Please enter your GitHub Enterprise domain',
   'oauth.region.kimiCn': 'Mainland China (CN)',
   'oauth.region.kimiGlobal': 'Global',
+  'oauth.region.minimaxCn': 'Mainland China (CN)',
+  'oauth.region.minimaxGlobal': 'Global',
   'oauth.region.githubCom': 'GitHub.com',
   'oauth.region.githubGhe': 'GitHub Enterprise',
   'oauth.authKind.pkce': 'Browser OAuth (PKCE)',

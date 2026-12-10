@@ -179,10 +179,10 @@ check('parseAntigravityCliMissingVersion returns null for unrelated errors', par
 
 console.log('\n=== quotaRingModel runtime checks ===\n')
 
-// 2. DEFAULT_OAUTH_PROVIDER_CATALOG has all 7 IDs and zero emoji
+// 2. DEFAULT_OAUTH_PROVIDER_CATALOG has all 9 IDs and zero emoji
 console.log('[1] DEFAULT_OAUTH_PROVIDER_CATALOG')
-const expectedIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot']
-check('has 7 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 7, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
+const expectedIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth']
+check('has 9 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 9, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
 for (const id of expectedIds) {
   const found = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === id)
   check(`has ID "${id}"`, !!found, 'not found')
@@ -192,9 +192,9 @@ for (const p of DEFAULT_OAUTH_PROVIDER_CATALOG) {
   check(`no emoji in displayName for "${p.id}"`, !hasEmoji, `displayName="${p.displayName}"`)
 }
 
-// 2. getProviderRegionConfig non-null ONLY for kimi-oauth and github-copilot
+// 2. getProviderRegionConfig non-null ONLY for kimi-oauth and minimax-oauth
 console.log('\n[2] getProviderRegionConfig')
-for (const id of ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'nous-portal', 'grok-oauth']) {
+for (const id of ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'nous-portal', 'grok-oauth', 'deepseek-oauth']) {
   const cfg = getProviderRegionConfig(id)
   check(`${id} region config is null`, cfg === null, `got ${JSON.stringify(cfg)}`)
 }
@@ -204,6 +204,18 @@ if (kimiCfg) {
   const ids = kimiCfg.options.map(o => o.id)
   check('kimi-oauth options include mainland-cn and global', ids.includes('mainland-cn') && ids.includes('global'), JSON.stringify(ids))
 }
+const minimaxCfg = getProviderRegionConfig('minimax-oauth')
+check('minimax-oauth has region config', minimaxCfg !== null, 'got null')
+if (minimaxCfg) {
+  const ids = minimaxCfg.options.map(o => o.id)
+  check('minimax-oauth options are [cn, global]', JSON.stringify(ids) === JSON.stringify(['cn', 'global']), JSON.stringify(ids))
+  const labelKeys = minimaxCfg.options.map(o => o.labelKey)
+  check(
+    'minimax-oauth labelKeys are oauth.region.minimaxCn / oauth.region.minimaxGlobal',
+    JSON.stringify(labelKeys) === JSON.stringify(['oauth.region.minimaxCn', 'oauth.region.minimaxGlobal']),
+    JSON.stringify(labelKeys),
+  )
+}
 const githubCfg = getProviderRegionConfig('github-copilot')
 check('github-copilot has no region config (github.com only)', githubCfg === null, JSON.stringify(githubCfg))
 
@@ -211,6 +223,10 @@ check('github-copilot has no region config (github.com only)', githubCfg === nul
 console.log('\n[3] buildLoginOptions')
 const kimiOpts = buildLoginOptions('kimi-oauth', 'global')
 check('kimi-oauth returns {region:"global"}', JSON.stringify(kimiOpts) === JSON.stringify({ region: 'global' }), JSON.stringify(kimiOpts))
+const minimaxOpts = buildLoginOptions('minimax-oauth', 'global')
+check('minimax-oauth returns {region:"global"}', JSON.stringify(minimaxOpts) === JSON.stringify({ region: 'global' }), JSON.stringify(minimaxOpts))
+const deepseekOpts = buildLoginOptions('deepseek-oauth', 'any')
+check('deepseek-oauth returns undefined (no region list)', deepseekOpts === undefined, JSON.stringify(deepseekOpts))
 const githubOpts = buildLoginOptions('github-copilot', 'ghe', 'github.acme.com')
 check('github-copilot returns undefined (github.com only)', githubOpts === undefined, JSON.stringify(githubOpts))
 const otherOpts = buildLoginOptions('claude-oauth', 'any')
@@ -339,7 +355,7 @@ check('login card opens [data-ft-oauth-login-form="open"]', loginCard.length ===
 const providerSelect = byProp(tree, 'data-ft-oauth-provider-select', '1')
 check('7 provider options in select', providerSelect.length === 1, `count=${providerSelect.length}`)
 const selectOpts = elements(walk(providerSelect[0])).filter(e => e.type === 'option')
-check('select has 7 options', Array.isArray(selectOpts) && selectOpts.length === 7, `count=${selectOpts.length}`)
+check('select has 9 options', Array.isArray(selectOpts) && selectOpts.length === 9, `count=${selectOpts.length}`)
 
 console.log('\n[8d] Region select for kimi-oauth and github-copilot')
 // Change provider to kimi-oauth via select onChange
@@ -409,6 +425,46 @@ if (providerSelect6.length > 0) {
 tree = render()
 const googleRegionSelect2 = byProp(tree, 'data-ft-oauth-region-select', '1')
 check('google-antigravity-acp NO [data-ft-oauth-region-select="1"]', googleRegionSelect2.length === 0, `count=${googleRegionSelect2.length}`)
+
+console.log('\n[8d2] Region select for minimax-oauth and deepseek-oauth')
+providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+tree = await mount()
+byProp(tree, 'data-ft-oauth-add', '1')[0].props.onClick()
+tree = render()
+const providerSelectMinimax = byProp(tree, 'data-ft-oauth-provider-select', '1')
+check('provider select present for minimax-oauth switch', providerSelectMinimax.length === 1, `count=${providerSelectMinimax.length}`)
+providerSelectMinimax[0].props.onChange({ target: { value: 'minimax-oauth' } })
+tree = render()
+const minimaxRegionSelect = byProp(tree, 'data-ft-oauth-region-select', '1')
+check('minimax-oauth has [data-ft-oauth-region-select="1"]', minimaxRegionSelect.length === 1, `count=${minimaxRegionSelect.length}`)
+if (minimaxRegionSelect.length > 0) {
+  minimaxRegionSelect[0].props.onChange({ target: { value: 'global' } })
+  tree = render()
+  const minimaxStartBtn = byProp(tree, 'data-ft-oauth-start-login', '1')
+  check('[data-ft-oauth-start-login="1"] present for minimax-oauth', minimaxStartBtn.length === 1, `count=${minimaxStartBtn.length}`)
+  if (minimaxStartBtn.length > 0) {
+    minimaxStartBtn[0].props.onClick()
+    await new Promise(r => setTimeout(r, 5))
+    check('modelAuthOAuthLogin called with minimax-oauth region global', calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === 'minimax-oauth' && c.options?.region === 'global'), JSON.stringify(calls.slice(-3)))
+  }
+}
+// Switch to deepseek-oauth: it has no region list.
+tree = render()
+if (byProp(tree, 'data-ft-oauth-login-form', 'open').length === 0) {
+  byProp(tree, 'data-ft-oauth-add', '1')[0].props.onClick()
+  tree = render()
+}
+const providerSelectDeepseek = byProp(tree, 'data-ft-oauth-provider-select', '1')
+check('provider select present for deepseek-oauth switch', providerSelectDeepseek.length === 1, `count=${providerSelectDeepseek.length}`)
+if (providerSelectDeepseek.length > 0) {
+  providerSelectDeepseek[0].props.onChange({ target: { value: 'deepseek-oauth' } })
+}
+tree = render()
+const deepseekRegionSelect = byProp(tree, 'data-ft-oauth-region-select', '1')
+check('deepseek-oauth NO [data-ft-oauth-region-select="1"]', deepseekRegionSelect.length === 0, `count=${deepseekRegionSelect.length}`)
 
 console.log('\n[8f] device_code push event')
 providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
@@ -564,13 +620,21 @@ check('OAuthProvidersSection.tsx zero workshopOpenExternal', !oauthSectionSrc.in
 
 console.log('\n[9b] Every oauth.* key exists in i18n.ts and all 7 locale packs')
 const oauthKeys = [...oauthSectionSrc.matchAll(/t\(locale,\s*'([^']+)'/g)].map(m => m[1]).filter(k => k.startsWith('oauth.'))
-const missingInI18n = oauthKeys.filter(k => !i18nSrc.includes(`'${k}'`))
+// Region option labelKeys live in quotaRingModel.ts, not in JSX `t()` calls.
+const regionLabelKeys = [...quotaRingModelSrc.matchAll(/labelKey:\s*'([^']+)'/g)].map(m => m[1]).filter(k => k.startsWith('oauth.'))
+check(
+  'quotaRingModel.ts region labelKeys include oauth.region.minimaxCn and oauth.region.minimaxGlobal',
+  regionLabelKeys.includes('oauth.region.minimaxCn') && regionLabelKeys.includes('oauth.region.minimaxGlobal'),
+  JSON.stringify(regionLabelKeys),
+)
+const allOauthKeys = [...new Set([...oauthKeys, ...regionLabelKeys])]
+const missingInI18n = allOauthKeys.filter(k => !i18nSrc.includes(`'${k}'`))
 check('all oauth.* keys in i18n.ts', missingInI18n.length === 0, `missing: ${JSON.stringify(missingInI18n)}`)
 for (const code of localeCodes) {
   const hostLocalesPath = join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`)
   try {
     const hostLocales = JSON.parse(readFileSync(hostLocalesPath, 'utf-8'))
-    const missingInPack = oauthKeys.filter(k => !hostLocales[code]?.[k])
+    const missingInPack = allOauthKeys.filter(k => !hostLocales[code]?.[k])
     check(`all oauth.* keys in locale-${code}/hostLocales.json`, missingInPack.length === 0, `missing: ${JSON.stringify(missingInPack)}`)
   } catch (e) {
     check(`locale-${code}/hostLocales.json readable`, false, e.message)

@@ -703,6 +703,8 @@
     "oauth.quota.tooltipPool": "Пул: {pool}",
     "oauth.quota.tooltipModels": "Модели: {models}",
     "oauth.error.antigravityCliMissing": "Antigravity CLI (agy >= {version}) не найден в PATH или стандартных каталогах. Установите его и повторите попытку.",
-    "common.more": "Ещё"
+    "common.more": "Ещё",
+    "oauth.region.minimaxCn": "Китай (CN)",
+    "oauth.region.minimaxGlobal": "Глобальный"
   }
 }

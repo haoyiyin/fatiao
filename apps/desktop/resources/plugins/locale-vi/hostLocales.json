@@ -703,6 +703,8 @@
     "oauth.quota.tooltipPool": "Hồ: {pool}",
     "oauth.quota.tooltipModels": "Mô hình: {models}",
     "oauth.error.antigravityCliMissing": "Không tìm thấy Antigravity CLI (agy >= {version}) trong PATH hoặc các thư mục mặc định. Hãy cài đặt và thử lại.",
-    "common.more": "Thêm"
+    "common.more": "Thêm",
+    "oauth.region.minimaxCn": "Trung Quốc đại lục (CN)",
+    "oauth.region.minimaxGlobal": "Toàn cầu"
   }
 }

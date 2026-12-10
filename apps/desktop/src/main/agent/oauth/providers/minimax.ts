@@ -1,0 +1,636 @@
+/**
+ * MiniMax OAuth adapter — id: 'minimax-oauth'.
+ *
+ * RFC 8628 device authorization grant with PKCE (S256) against MiniMax's
+ * dual-region accounts, using MiniMax CLI's official public client_id.
+ *
+ * Invariants:
+ *  - Credentials live only under `minimax-oauth`; the user's `minimax` /
+ *    `minimax-cn` API keys are never read, written or deleted.
+ *  - Tokens never leave the main process; error messages are sanitized.
+ *  - A `resource_url` from the token endpoint is accepted only when its origin
+ *    is an allowlisted MiniMax API origin (SSRF guard), for both the stored
+ *    credential and the forwarded request base.
+ *  - A healthy 2xx passive response never replaces the active quota snapshot.
+ *  - Outbound requests carry `redirect: 'error'`: the Bearer token is never
+ *    replayed to a redirect target on another origin.
+ *  - `readQuota` is always bounded (10s timeout OR `ctx.signal`), so a stalled
+ *    quota endpoint can never pin `quotaService`'s `inFlight` map forever.
+ */
+
+import { createHash, randomBytes } from 'node:crypto'
+import type { Credential } from '@earendil-works/pi-ai'
+import { OAuthCredentialExpiredError, sanitizeOAuthError } from '../types.js'
+import type {
+  FatiaoCredentialStore,
+  OAuthAdapterContext,
+  OAuthForwardContext,
+  OAuthForwardRequest,
+  OAuthLoginContext,
+  OAuthModelDef,
+  OAuthStoredCredential,
+  OAuthSubscriptionAdapter,
+  QuotaSnapshot,
+} from '../types.js'
+import { getOAuthCredentialStore } from '../storeRef.js'
+import { parseMiniMaxQuotaResponse } from './minimaxUsage.js'
+
+export type MiniMaxRegion = 'cn' | 'global'
+
+const MINIMAX_CLIENT_ID = '659cf4c1-615c-45f6-a5f6-4bf15eb476e5'
+const MINIMAX_SCOPES = 'openid profile coding_plan'
+const MINIMAX_DEVICE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code'
+const REFRESH_BUFFER_MS = 5 * 60 * 1000
+const REFRESH_TIMEOUT_MS = 10_000
+const QUOTA_TIMEOUT_MS = 10_000
+const USER_AGENT = 'mmx-cli/1.0.0'
+
+const REGIONS: readonly MiniMaxRegion[] = ['cn', 'global']
+
+const OAUTH_HOSTS: Record<MiniMaxRegion, string> = {
+  cn: 'https://account.minimaxi.com',
+  global: 'https://account.minimax.io',
+}
+
+const API_HOSTS: Record<MiniMaxRegion, string> = {
+  cn: 'https://api.minimaxi.com',
+  global: 'https://api.minimax.io',
+}
+
+const USAGE_URLS: Record<MiniMaxRegion, string> = {
+  cn: 'https://platform.minimaxi.com/user-center/payment/token-plan',
+  global: 'https://platform.minimax.io/user-center/payment/token-plan',
+}
+
+const DEFAULT_ALLOWED_RESOURCE_ORIGINS: readonly string[] = [
+  'https://api.minimax.io',
+  'https://api.minimaxi.com',
+  'https://api.minimax.cn',
+]
+
+export interface MiniMaxOAuthOptions {
+  fetchFn?: typeof globalThis.fetch
+  credentialStore?: FatiaoCredentialStore
+  oauthHosts?: Partial<Record<MiniMaxRegion, string>>
+  apiHosts?: Partial<Record<MiniMaxRegion, string>>
+  clientId?: string
+  allowedResourceOrigins?: string[]
+  sleepFn?: (signal: AbortSignal, ms: number) => Promise<void>
+}
+
+function planForRegion(region: MiniMaxRegion): string {
+  return region === 'cn' ? 'MiniMax Token Plan · CN' : 'MiniMax Token Plan · Global'
+}
+
+function resolveCredentialRegion(cred: OAuthStoredCredential): MiniMaxRegion {
+  const raw = cred.region ?? cred.extra?.region
+  return raw === 'global' ? 'global' : 'cn'
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === '127.0.0.1' || hostname === '::1' || hostname === 'localhost'
+}
+
+/**
+ * Expiry normalization: absolute Unix ms, absolute Unix seconds or relative
+ * seconds are all accepted; anything unusable falls back to `nowMs + fallback`.
+ */
+function normalizeExpiryMs(raw: unknown, nowMs: number, fallbackMs = 3_600_000): number {
+  const value =
+    typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw.trim()) : NaN
+  if (Number.isFinite(value) && value > 0) {
+    if (value >= 1_000_000_000_000) return value
+    if (value >= 1_000_000_000) return value * 1000
+    return nowMs + value * 1000
+  }
+  return nowMs + fallbackMs
+}
+
+/** MiniMax returns the poll interval as ms (`3000`); tolerate seconds too. */
+function normalizePollIntervalMs(raw: unknown): number {
+  const value =
+    typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw.trim()) : NaN
+  if (Number.isFinite(value) && value > 0) {
+    const ms = value >= 1000 ? value : value * 1000
+    return Math.min(30_000, Math.max(1000, ms))
+  }
+  return 3000
+}
+
+function abortAwareSleep(signal: AbortSignal, ms: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error('Login cancelled'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new Error('Login cancelled'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/**
+ * Validate a device-flow verification URI: https (loopback http for local test
+ * servers only), no embedded credentials, no fragment.
+ */
+function normalizeVerificationUri(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.trim() === '') throw new Error('Missing verification URI')
+  let url: URL
+  try {
+    url = new URL(raw.trim())
+  } catch {
+    throw new Error('Invalid verification URI')
+  }
+  const httpsOk = url.protocol === 'https:'
+  const loopbackHttpOk = url.protocol === 'http:' && isLoopbackHost(url.hostname)
+  if (!httpsOk && !loopbackHttpOk) throw new Error('Invalid verification URI')
+  if (url.username !== '' || url.password !== '') throw new Error('Invalid verification URI')
+  if (url.hash !== '') throw new Error('Invalid verification URI')
+  return url.toString()
+}
+
+/** Ensure the API base has MiniMax's `/anthropic` prefix exactly once. */
+function ensureAnthropicBase(base: string): string {
+  let url: URL
+  try {
+    url = new URL(base)
+  } catch {
+    return base
+  }
+  let path = url.pathname.replace(/\/+$/, '')
+  if (path === '') path = '/anthropic'
+  return `${url.origin}${path}`
+}
+
+function joinRequestPath(base: string, path: string, search: string): string {
+  const rel = path.startsWith('/') ? path : `/${path}`
+  const startsWithV1 = rel === '/v1' || rel.startsWith('/v1/')
+  let target: string
+  if (base.endsWith('/v1')) {
+    target = startsWithV1 ? `${base}${rel.slice(3)}` : `${base}${rel}`
+  } else {
+    target = startsWithV1 ? `${base}${rel}` : `${base}/v1${rel}`
+  }
+  return `${target}${search ?? ''}`
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+function asFiniteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+async function readJsonRecord(res: Response): Promise<Record<string, unknown>> {
+  const parsed = await res.json().catch(() => undefined)
+  return asRecord(parsed)
+}
+
+export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubscriptionAdapter {
+  const fetchFn = opts?.fetchFn ?? globalThis.fetch
+  const clientId = opts?.clientId ?? MINIMAX_CLIENT_ID
+  const sleepFn = opts?.sleepFn ?? abortAwareSleep
+
+  const oauthHostFor = (region: MiniMaxRegion): string => opts?.oauthHosts?.[region] ?? OAUTH_HOSTS[region]
+  const apiHostFor = (region: MiniMaxRegion): string => opts?.apiHosts?.[region] ?? API_HOSTS[region]
+
+  const allowedResourceOrigins = (): string[] => {
+    const origins = new Set<string>(DEFAULT_ALLOWED_RESOURCE_ORIGINS)
+    for (const raw of opts?.allowedResourceOrigins ?? []) {
+      try {
+        origins.add(new URL(raw).origin)
+      } catch {
+        /* ignore malformed allowlist entries */
+      }
+    }
+    for (const region of REGIONS) {
+      try {
+        origins.add(new URL(apiHostFor(region)).origin)
+      } catch {
+        /* ignore malformed configured hosts */
+      }
+    }
+    return [...origins]
+  }
+
+  /** SSRF guard for token-endpoint `resource_url`: allowlisted origin only. */
+  const normalizeResourceUrl = (raw: unknown): string | undefined => {
+    if (typeof raw !== 'string') return undefined
+    const trimmed = raw.trim()
+    if (trimmed === '') return undefined
+    let url: URL
+    try {
+      url = new URL(trimmed)
+    } catch {
+      return undefined
+    }
+    if (url.username !== '' || url.password !== '') return undefined
+    if (url.hash !== '') return undefined
+    const httpsOk = url.protocol === 'https:'
+    const loopbackHttpOk = url.protocol === 'http:' && isLoopbackHost(url.hostname)
+    if (!httpsOk && !loopbackHttpOk) return undefined
+    if (!allowedResourceOrigins().includes(url.origin)) return undefined
+    const path = url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, '')
+    return `${url.origin}${path}`
+  }
+
+  const resolveApiBase = (cred: OAuthStoredCredential, region: MiniMaxRegion): string => {
+    const resourceUrl = normalizeResourceUrl(cred.extra?.resourceUrl)
+    return ensureAnthropicBase(resourceUrl ?? apiHostFor(region))
+  }
+
+  const resolveStore = (): FatiaoCredentialStore => {
+    const store = opts?.credentialStore ?? getOAuthCredentialStore()
+    if (!store) throw new Error('OAuth credential store not available')
+    return store
+  }
+
+  async function refreshCredential(
+    ctx: OAuthAdapterContext,
+    cred: OAuthStoredCredential,
+  ): Promise<OAuthStoredCredential> {
+    if (!cred.refresh) throw new OAuthCredentialExpiredError('No refresh token available for MiniMax')
+    const store = resolveStore()
+    const region = resolveCredentialRegion(cred)
+
+    const signals: AbortSignal[] = [AbortSignal.timeout(REFRESH_TIMEOUT_MS)]
+    if (ctx.signal) signals.push(ctx.signal)
+    const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals)
+
+    const res = await fetchFn(`${oauthHostFor(region)}/oauth2/token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: cred.refresh,
+        client_id: clientId,
+      }).toString(),
+      signal,
+    })
+
+    const body = await readJsonRecord(res)
+    const baseStatusCode = asFiniteNumber(asRecord(body.base_resp).status_code)
+    const rejected =
+      res.status === 400 ||
+      res.status === 401 ||
+      res.status === 403 ||
+      body.status === 'error' ||
+      body.error !== undefined ||
+      (baseStatusCode !== undefined && baseStatusCode !== 0)
+    if (rejected) {
+      throw new OAuthCredentialExpiredError(
+        sanitizeOAuthError(`MiniMax token refresh rejected (${res.status})`),
+      )
+    }
+    if (!res.ok) throw new Error(sanitizeOAuthError(`MiniMax token refresh failed: ${res.status}`))
+
+    const access = asString(body.access_token)
+    if (!access) throw new OAuthCredentialExpiredError('MiniMax refresh returned no access token')
+
+    const nowMs = Date.now()
+    const expires = normalizeExpiryMs(body.expired_in ?? body.expires_in, nowMs, 3_600_000)
+    const refresh = asString(body.refresh_token) ?? cred.refresh
+    const nextResourceUrl =
+      body.resource_url !== undefined
+        ? (normalizeResourceUrl(body.resource_url) ?? normalizeResourceUrl(cred.extra?.resourceUrl))
+        : normalizeResourceUrl(cred.extra?.resourceUrl)
+
+    const extra: Record<string, unknown> = { ...(cred.extra ?? {}), region }
+    if (nextResourceUrl) extra.resourceUrl = nextResourceUrl
+    else delete extra.resourceUrl
+
+    const updated: OAuthStoredCredential = {
+      ...cred,
+      access,
+      refresh,
+      expires,
+      region,
+      plan: cred.plan ?? planForRegion(region),
+      extra,
+    }
+    await store.modify('minimax-oauth', async () => updated as unknown as Credential)
+    return updated
+  }
+
+  const adapter: OAuthSubscriptionAdapter = {
+    id: 'minimax-oauth',
+    displayName: 'MiniMax',
+    authKinds: ['device_code'] as const,
+    quotaSupport: 'active' as const,
+    usageUrl: USAGE_URLS.global,
+    defaultApi: 'anthropic-messages',
+
+    async login(ctx: OAuthLoginContext): Promise<void> {
+      const store = resolveStore()
+
+      let region: MiniMaxRegion
+      if (ctx.region === 'cn' || ctx.region === 'global') {
+        region = ctx.region
+      } else {
+        const answer = await ctx.prompt({
+          type: 'select',
+          message: 'Select MiniMax region:',
+          options: [
+            { id: 'cn', label: 'Mainland China (minimaxi.com)', description: 'CN account' },
+            { id: 'global', label: 'Global (minimax.io)', description: 'International account' },
+          ],
+          signal: ctx.signal,
+        })
+        region = answer === 'global' ? 'global' : 'cn'
+      }
+
+      const oauthHost = oauthHostFor(region)
+      const codeVerifier = randomBytes(32).toString('base64url')
+      const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url')
+      const state = randomBytes(16).toString('base64url')
+
+      ctx.notify({ type: 'info', message: 'Requesting device authorization...' })
+
+      const deviceRes = await fetchFn(`${oauthHost}/oauth2/device/code`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: new URLSearchParams({
+          client_id: clientId,
+          scope: MINIMAX_SCOPES,
+          code_challenge: codeChallenge,
+          code_challenge_method: 'S256',
+          state,
+        }).toString(),
+        signal: ctx.signal,
+      })
+
+      if (!deviceRes.ok) {
+        throw new Error(sanitizeOAuthError(`MiniMax device authorization failed: ${deviceRes.status}`))
+      }
+      const device = await readJsonRecord(deviceRes)
+      if (Object.keys(device).length === 0) throw new Error('Invalid device authorization response')
+      if (device.state !== state) throw new Error('MiniMax device authorization state mismatch')
+
+      const userCode = asString(device.user_code)?.trim()
+      if (!userCode) throw new Error('Missing user code in device authorization response')
+      const verificationUri = normalizeVerificationUri(
+        device.verification_uri_complete ?? device.verification_uri,
+      )
+
+      const deadlineMs = normalizeExpiryMs(device.expired_in ?? device.expires_in, Date.now(), 600_000)
+      const expiresInSec = Math.max(1, Math.round((deadlineMs - Date.now()) / 1000))
+      let intervalMs = normalizePollIntervalMs(device.interval)
+
+      ctx.notify({ type: 'device_code', userCode, verificationUri, expiresIn: expiresInSec })
+      try {
+        await ctx.openExternal?.(verificationUri)
+      } catch {
+        /* opening the browser is best-effort; the code is already on screen */
+      }
+
+      while (Date.now() < deadlineMs) {
+        if (ctx.signal.aborted) throw new Error('Login cancelled')
+
+        let pollRes: Response
+        try {
+          pollRes = await fetchFn(`${oauthHost}/oauth2/token`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Accept: 'application/json',
+            },
+            body: new URLSearchParams({
+              grant_type: MINIMAX_DEVICE_GRANT_TYPE,
+              client_id: clientId,
+              user_code: userCode,
+              code_verifier: codeVerifier,
+            }).toString(),
+            signal: ctx.signal,
+          })
+        } catch (err) {
+          if (ctx.signal.aborted) throw new Error('Login cancelled')
+          throw err
+        }
+
+        const token = await readJsonRecord(pollRes)
+        const status = asString(token.status)
+        const error = asString(token.error)
+        const access = asString(token.access_token)
+
+        if (status === 'pending' || error === 'authorization_pending') {
+          await sleepFn(ctx.signal, intervalMs)
+          continue
+        }
+        if (status === 'slow_down' || error === 'slow_down') {
+          intervalMs = Math.min(30_000, intervalMs + 5000)
+          await sleepFn(ctx.signal, intervalMs)
+          continue
+        }
+        if (
+          status === 'error' ||
+          status === 'denied' ||
+          status === 'access_denied' ||
+          error === 'access_denied'
+        ) {
+          throw new Error(sanitizeOAuthError('MiniMax device authorization was denied'))
+        }
+        if (status === 'expired' || status === 'expired_token' || error === 'expired_token') {
+          throw new Error('Device code expired')
+        }
+        if (pollRes.ok && (status === 'success' || (!status && access)) && access) {
+          const resourceUrl = normalizeResourceUrl(token.resource_url)
+          const expires = normalizeExpiryMs(token.expired_in ?? token.expires_in, Date.now(), 3_600_000)
+          await store.modify('minimax-oauth', async () => ({
+            type: 'oauth',
+            access,
+            refresh: typeof token.refresh_token === 'string' ? token.refresh_token : '',
+            expires,
+            region,
+            plan: planForRegion(region),
+            extra: {
+              region,
+              ...(resourceUrl ? { resourceUrl } : {}),
+            },
+          }))
+          return
+        }
+        if (!pollRes.ok) {
+          throw new Error(sanitizeOAuthError(`MiniMax token poll failed: ${pollRes.status}`))
+        }
+        throw new Error('Unexpected MiniMax token response')
+      }
+
+      throw new Error('Device code expired')
+    },
+
+    needsRefresh(cred: OAuthStoredCredential, nowMs: number): boolean {
+      if (!cred.expires) return false
+      return nowMs + REFRESH_BUFFER_MS >= cred.expires
+    },
+
+    refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
+      return refreshCredential(ctx, cred)
+    },
+
+    async listModels(_ctx: OAuthAdapterContext, _cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+      return [
+        {
+          id: 'MiniMax-M3',
+          name: 'MiniMax M3',
+          api: 'anthropic-messages',
+          reasoning: true,
+          input: ['text', 'image'],
+          contextWindow: 1_000_000,
+          maxTokens: 128_000,
+        },
+        {
+          id: 'MiniMax-M3.1-Flash',
+          name: 'MiniMax M3.1 Flash',
+          api: 'anthropic-messages',
+          reasoning: true,
+          input: ['text', 'image'],
+          contextWindow: 1_000_000,
+          maxTokens: 128_000,
+        },
+        {
+          id: 'MiniMax-M2.7',
+          name: 'MiniMax M2.7',
+          api: 'anthropic-messages',
+          reasoning: true,
+          input: ['text'],
+          contextWindow: 204_800,
+          maxTokens: 128_000,
+        },
+        {
+          id: 'MiniMax-M2.7-highspeed',
+          name: 'MiniMax M2.7 Highspeed',
+          api: 'anthropic-messages',
+          reasoning: true,
+          input: ['text'],
+          contextWindow: 204_800,
+          maxTokens: 128_000,
+        },
+      ]
+    },
+
+    async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
+      const cred = await ctx.getCredential()
+      if (!cred || cred.type !== 'oauth') throw new Error('Not signed in to MiniMax')
+
+      const region = resolveCredentialRegion(cred)
+      const base = resolveApiBase(cred, region)
+      const url = joinRequestPath(base, req.path, req.search)
+
+      const headers: Record<string, string> = {}
+      for (const [key, value] of Object.entries(req.headers)) {
+        headers[key.toLowerCase()] = value
+      }
+      delete headers['authorization']
+      delete headers['x-api-key']
+      delete headers['cookie']
+      headers['authorization'] = `Bearer ${cred.access}`
+      if (!headers['anthropic-version']) headers['anthropic-version'] = '2023-06-01'
+      headers['user-agent'] = USER_AGENT
+
+      const res = await fetchFn(url, {
+        method: req.method,
+        headers,
+        body: req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined,
+        signal: ctx.signal,
+        // Never replay the bearer token to a redirect target: an upstream 3xx
+        // is a hard error, not something fetch may follow off-origin.
+        redirect: 'error',
+      })
+      await ctx.onResponse(res)
+      return res
+    },
+
+    async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
+      const region = resolveCredentialRegion(cred)
+      const usageUrl = USAGE_URLS[region]
+      const base = resolveApiBase(cred, region)
+      let apiOrigin: string
+      try {
+        apiOrigin = new URL(base).origin
+      } catch {
+        apiOrigin = base
+      }
+
+      let current = cred
+      if (
+        typeof current.expires === 'number' &&
+        current.expires > 0 &&
+        Date.now() + 60_000 >= current.expires &&
+        current.refresh
+      ) {
+        try {
+          current = await refreshCredential(ctx, current)
+        } catch (err) {
+          if (err instanceof OAuthCredentialExpiredError) throw err
+          /* transient refresh failure: fall through with the existing token */
+        }
+      }
+
+      const signals: AbortSignal[] = [AbortSignal.timeout(QUOTA_TIMEOUT_MS)]
+      if (ctx.signal) signals.push(ctx.signal)
+      const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals)
+
+      const res = await fetchFn(`${apiOrigin}/v1/token_plan/remains`, {
+        headers: {
+          Authorization: `Bearer ${current.access}`,
+          Accept: 'application/json',
+          'User-Agent': USER_AGENT,
+        },
+        signal,
+        redirect: 'error',
+      })
+
+      if (res.status === 401) throw new OAuthCredentialExpiredError('MiniMax quota unauthorized')
+      if (!res.ok) throw new Error(sanitizeOAuthError(`MiniMax quota request failed: ${res.status}`))
+
+      const json = await res.json().catch(() => undefined)
+      const baseStatusCode = asFiniteNumber(asRecord(asRecord(json).base_resp).status_code)
+      if (baseStatusCode === 1004 || baseStatusCode === 2049) {
+        throw new OAuthCredentialExpiredError('MiniMax token invalid or expired')
+      }
+
+      return parseMiniMaxQuotaResponse(json, { usageUrl })
+    },
+
+    async onPassiveResponse(_ctx: OAuthAdapterContext, res: Response): Promise<QuotaSnapshot | null> {
+      if (res.status !== 429) return null
+      return {
+        providerId: 'minimax-oauth',
+        status: 'ok',
+        windows: [{ id: 'rate_limit', name: 'Rate limit', used: 100, limit: 100, status: 'rejected' }],
+        source: 'passive',
+      }
+    },
+
+    async status(_ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
+      const region = resolveCredentialRegion(cred)
+      return {
+        signedIn: true,
+        status: 'connected',
+        accountLabel: cred.accountLabel,
+        plan: cred.plan ?? planForRegion(region),
+      }
+    },
+  }
+
+  return adapter
+}
+
+export const minimaxOAuthAdapter = createMiniMaxOAuthAdapter()
