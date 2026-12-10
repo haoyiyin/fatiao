@@ -343,7 +343,7 @@
     "settings.tabModel": "Modelo",
     "settings.tabAbout": "Acerca de",
     "settings.about.title": "Acerca de Fatiao",
-    "settings.about.copyright": "© {year} Fatiao. Todos los derechos reservados.",
+    "settings.about.copyright": "© {year} haoyiyin · AGPL-3.0",
     "settings.about.version": "Versión {version}",
     "settings.about.ossTitle": "Avisos de código abierto",
     "settings.about.ossIntro": "Este producto usa el siguiente software de código abierto. Los derechos de autor pertenecen a sus respectivos autores.",
