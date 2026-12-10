@@ -2,7 +2,7 @@
 name: plugin-authoring
 description: "Build or extend a Fatiao **plugin** — a disk pack (plugin.json + optional provider.json / tools.json / options.json / ui/client.js / backend.js / extension.js), a private stdio MCP server its tools run in. Use whenever the user asks for a plugin, an integration, a provider, custom tools, a UI seat, an agent hook, or 'make this reusable' inside the app. Covers the 23 seats, the 6 tool kinds, the pack-private MCP server shape (templates/internal-mcp), the capability keys, the two execution seats (main + sandbox worker), and the verification/publish path. NOT for skills (SKILL.md) — that is write-a-skill / skill_author."
 version: 0.2.0
-author: Fatiao
+author: haoyiyin
 license: AGPL-3.0-only
 platforms: [windows, macos, linux]
 ---
