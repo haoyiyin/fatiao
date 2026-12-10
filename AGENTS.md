@@ -1,0 +1,307 @@
+# AGENTS.md
+
+Operating guide for contributors (human or agent) working on **Fatiao / 发条**, a desktop AI agent.
+
+This document describes the repository **as it is today**: layout, commands, architecture, the
+contracts you must not break, and the gates a change has to pass. Keep it present-tense and
+traceable — every claim here should point at a file that enforces it. Do not turn it into a
+changelog; history belongs in git commits and pull requests.
+
+---
+
+## 1. What the product is
+
+Fatiao is an Electron + React + TypeScript desktop app. A user describes a task in a chat, the
+agent picks tools, runs them on the desktop, and produces **artifacts** (documents, spreadsheets,
+decks, HTML, plain files). Artifacts are editable in-app and exportable to `docx` / `xlsx` /
+`pptx` / `pdf`.
+
+```
+chat (natural language)
+  → agent selects tools (built-in tools + host bridge + plugin tools)
+  → tools execute on the desktop (missing arguments ⇒ the agent asks the user)
+  → result becomes an artifact card in the library
+  → the user edits / exports it
+```
+
+Automation is the same loop on a timer: the `automation` pack owns a goal and a schedule and calls
+the same agent entry point. The host has **no scheduler** of its own — each pack owns its timers.
+
+There is **no second product path**. No workflow graph, no visual flow editor, no event-source DSL.
+If you feel you need one, open an issue first; do not reintroduce it.
+
+## 2. Repository layout
+
+```
+apps/desktop/            Electron app (the product)
+  src/main/              main process: windows, IPC, agent, artifacts, sessions, plugins
+  src/preload/           the only IPC surface exposed to the renderer (typed allowlist)
+  src/renderer/          React 18 + antd 5 UI
+  resources/plugins/     bundled plugin packs (see §5)
+  resources/skills/      bundled skills (see §6)
+  resources/office/      Office engine launchers + per-platform payload
+  resources/workshop/    workshop catalog
+  e2e/                   Electron end-to-end harnesses
+  scripts/               build, staging, selfcheck runner, gates
+packages/shared/         @fatiao/shared: path constants, error codes, artifact models
+scripts/                 repo-level helpers (KB fixtures, desktop smoke checklist)
+agent/                   static fixture data used by agent selfchecks
+```
+
+`@fatiao/shared` is consumed as source (`packages/shared/src/index.ts`); there is no build step for
+it. Anything that both main and renderer need (error codes, session projection, office models)
+belongs there rather than being duplicated.
+
+Inside `apps/desktop/src/main/` the important directories are:
+
+| Path | Responsibility |
+|---|---|
+| `agent/` | agent session, prompts, model selection, approvals, compaction, sandboxing |
+| `agent/credentials/` | sealed credential store (see §7) |
+| `agent/oauth/` | subscription-account OAuth gateways and quota tracking |
+| `agent/sandbox/` | sandboxed worker, filesystem jail, per-OS isolation |
+| `artifact/` | artifact store, parsing, rendering, OOXML export, PDF |
+| `session/` | on-disk session store, transcripts, uploads |
+| `plugins/` | plugin host bridge (the pack API) |
+| `tools/` | built-in tool families and the tool deny list |
+| `workspace/` | slide/document dev-server workspaces |
+| `activity/`, `ideas/`, `notify/` | activity feed, suggestions, desktop notifications |
+
+## 3. Prerequisites and commands
+
+Requirements: **Node.js 22+**, **pnpm 9** (the repo pins `packageManager`), Python 3 only for the
+handful of `*.selfcheck.py` gates.
+
+```bash
+pnpm install                 # hoisted linker, both target archs (see .npmrc / package.json)
+pnpm dev:desktop             # run the app in dev mode
+pnpm build:desktop           # electron-vite build (main + preload + renderer + worker)
+pnpm typecheck:desktop       # tsc --noEmit for tsconfig.node.json and tsconfig.web.json
+```
+
+From `apps/desktop/` the same scripts are available directly (`pnpm run typecheck`, `pnpm run build`,
+`pnpm run package`).
+
+**Selfchecks** are the primary gate in this repository — small, dependency-free node scripts that
+assert one behaviour each:
+
+```bash
+# one file, from the repo root
+node --import tsx apps/desktop/src/main/artifact/store.selfcheck.mjs
+node apps/desktop/src/main/dataroot.selfcheck.mjs        # plain node when the file says so
+
+# everything
+node apps/desktop/scripts/run-selfchecks.mjs
+```
+
+The runner discovers files by directory (`apps/desktop/src/**`, `packages/shared/src/**`,
+`apps/desktop/scripts/*.selfcheck.mjs`, `apps/desktop/resources/plugins/**`,
+`apps/desktop/resources/skills/**`, plus `*.selfcheck.py`). **Placement is registration** — there is
+no per-file list to update.
+
+**End-to-end harnesses** drive a real Electron process:
+
+```bash
+node apps/desktop/scripts/run-e2e-all.mjs
+FATIAO_E2E_ONLY=browserFetchE2e node apps/desktop/scripts/run-e2e-all.mjs
+```
+
+Exit code `2` means SKIP and is never a pass. Reports land under `tmp_stubs/e2e-reports/`.
+
+**Packaging** scripts live in `apps/desktop/package.json` and are the single source of truth for the
+chain (payload staging → verification → native rebuild → build → `electron-builder` → packaged export
+smoke). Run them from `apps/desktop/`:
+
+```bash
+pnpm package:desktop:x64     # Windows x64 NSIS
+pnpm package:mac             # macOS arm64 dmg
+pnpm package:linux           # Linux
+```
+
+`node apps/desktop/scripts/privacy-scan.mjs` scans everything that ships to users for build-machine
+paths and internal identifiers. It fails closed: a missing target is an error, not a pass.
+
+## 4. Architecture
+
+**Processes.** `src/main/index.ts` owns windows (`contextIsolation: true`, `nodeIntegration: false`,
+`sandbox: true`), the tray, startup seeding and the store gate. The renderer cannot spawn processes
+and cannot read secrets.
+
+**IPC.** `src/preload/index.ts` is the only bridge: a typed allowlist of channels and methods.
+Renderer-visible model/key state is deliberately secret-free. Handlers in main validate the sender
+(`ipcSender.ts`) before doing anything privileged.
+
+**Agent seats.** `resolveRunPath()` in `agentIpc.ts` chooses exactly one of two execution paths
+based on the sandbox setting:
+
+- `inproc` — the agent session runs inside the Electron main process (sandbox off).
+- `sandboxed-worker` — the agent session runs in a separate Node process
+  (`out/main/agentWorker.js`) with a restricted token, low integrity level and a job object on
+  Windows, or a seatbelt profile on macOS. Desktop tools are still executed by main over a JSONL
+  protocol.
+
+**Tool surface.** Built-in tools live in `src/main/tools/` (registry, families, deny list). Tools
+contributed by packs are registered through the host bridge (§5). `tools/denyList.ts` is the single
+place where a capability is banned outright (for example process spawning on arbitrary pids).
+
+**Artifacts.** `artifact/store.ts` is the source of truth (`<dataRoot>/library/index.json` plus one
+JSON file per card). Bytes live next to the session that owns them, under
+`<dataRoot>/sessions/<dir>/.artifacts/`. `artifact/schema.ts` defines `content.format`
+(`document`, `spreadsheet`, `deck`, `html`, `file`, …). Parsing/rendering/export are separate modules
+(`parseDoc`, `renderSheet`, `docxOoxml`, `xlsxOoxml`, `pptxOoxml`, `pdf/`).
+
+**Sessions.** `session/store.ts` and `session/sessionLayout.ts` own the on-disk layout: one directory
+per session with `transcripts/*.jsonl`, `subagents/<id>/`, attachments and artifacts. Multi-turn
+history is persisted as JSONL on disk; in-memory-only session managers are not an option.
+
+**Office engine.** `resources/office/` ships launcher scripts plus per-platform payload;
+`artifact/officeEngine.ts` is the host-side wrapper. A missing engine surfaces as
+`E_OFFICE_BINARY_MISSING` — never silently switch to a different engine.
+
+**Workspaces.** `workspace/` manages an embedded dev server and `WebContentsView` used by the slide
+and document workbenches, including toolchain probing and node provisioning.
+
+**Knowledge base.** Parsing, embedding and retrieval run in a separate worker under
+`resources/plugins/knowledge/kb-node/` (stdio JSON-RPC). The host never runs ONNX itself, and the
+worker exits by draining stdin rather than calling `process.exit()`.
+
+## 5. Plugins
+
+A plugin pack is a directory under `apps/desktop/resources/plugins/<slug>/` (user-installed packs
+live under the data root). The folder name is the id.
+
+```
+plugin.json        required: { id, name, nameEn, description, descriptionEn, version, api: 2, bricks }
+backend.js         optional: ESM module exporting `register(ctx)`
+tools.json         optional: tool definitions contributed to the agent
+provider.json      optional: model-provider line (protocol + model list)
+ui/client.js       optional: renderer-side UI, evaluated in a sandboxed context
+locales.json       optional: pack-local strings (registered under `plugin.<slug>.`)
+hostLocales.json   optional: host-UI translations a locale pack provides
+```
+
+`register(ctx)` receives the host bridge: `registerTool`, `registerIpcChannel('<slug>:…')`,
+`registerService`, `registerRetrieval`, `onLifecycle`, `require`, and `host.call`. Two allowlists
+bound what a pack can reach — `REQUIRE_ALLOWLIST` in `src/main/plugins/hostBridge.ts` (koffi,
+linkedom, turndown, readability, electron, the fff indexer, better-sqlite3, and the `node:fs` /
+`node:path` / `node:child_process` builtins) and `HOST_SERVICE_ALLOWLIST` (agent run/cancel, tool
+invocation, session dir, plugin config, ask, memory, one-shot LLM calls, model-store change
+notification, annotations, approval, provider keys and OAuth). Unknown names throw; nothing is
+implicitly reachable. Single-shot LLM host calls are additionally rate-limited per pack, capped in
+prompt size, and time-limited.
+
+UI extension points ("seats") are declared in `src/main/pluginSeats.ts` and mirrored by
+`src/renderer/src/slots/SlotHost.tsx`. A pack renders into a seat by shipping a UI bundle for it.
+
+**Seeding and updates.** `seedPlugins.ts` copies bundled packs into the data root on first install
+and then applies the update rule: a newer bundled version wins; an equal version is copied only when
+the pack body genuinely differs (including "bundle has a file the installed copy lacks"); an older
+bundle keeps the installed copy. User-owned `config.json` and pack `data/` directories are never
+overwritten. Uninstalled slugs are tombstoned in `uninstalled.json` and are not resurrected.
+
+**Authoring.** New packs should start from an existing pack of the same shape (a provider pack for a
+model provider, `todo`/`automation` for host-integrated packs) and must pass
+`node apps/desktop/scripts/pluginPacks.selfcheck.mjs` (manifest schema, tool schema, `ui/client.js`
+parses, declared natives match `backend.js` registrations).
+
+## 6. Skills
+
+A skill is a directory under `apps/desktop/resources/skills/<slug>/` containing `SKILL.md`
+(front matter + instructions) and optionally `references/`, `scripts/`, assets and its own
+`*.selfcheck.mjs`. Skills are prompt-side knowledge: the agent reads them when a task matches.
+
+The factory set is enumerated in `src/main/skillsStore.ts` (`FACTORY_SKILLS`) and mirrored by the
+workshop catalog. Seeded skills are refreshed by content digest: if the bundled tree differs from the
+recorded digest the whole directory is replaced (old copy renamed aside, restored on failure).
+Retired slugs are tombstoned and are neither re-seeded nor resurrected.
+
+Host-visible copy for skills and packs is localised through `locales.json` / the `locale-*` packs.
+If a pack declares translations, they must actually be used.
+
+## 7. Security and credential isolation
+
+These are hard invariants. Each is enforced by a named file; do not weaken one to make a feature
+easier.
+
+1. **Sandboxing is strict.** With the sandbox on, work happens only in the sandboxed worker. If the
+   OS refuses the required restrictions, the app stops with `E_SANDBOX_UNAVAILABLE` — it never falls
+   back to running unsandboxed in the main process (`agent/sandbox/sandboxStrict.selfcheck.mjs`,
+   `agent/agentErrors.ts`). The sandbox is not a network filter: it restricts filesystem and process
+   access, not egress.
+2. **Writes stay inside the jail.** Filesystem writes are allowed only under the data root and
+   session roots (`agent/sandbox/fsJail.ts`). Uploads are containerised, reserved/invalid names are
+   rejected before touching disk, and a single upload has a size cap (`session/ingest.ts`). A failed
+   upload batch rolls back as a unit: file, artifact document, index row and import index entry.
+3. **Secrets never reach the renderer.** Credentials live in a sealed store
+   (`agent/credentials/encryptedStore.ts`, `<dataRoot>/agent/credentials.enc`) plus `models.json`.
+   The legacy plaintext `agent/auth.json` is migrated and sealed at startup
+   (`agent/credentials/migrate.ts`). Preload exposes only secret-free status. Packs that need a key
+   go through the `saveProviderKey` host service and are stored as `plugin_<slug>` — never in the
+   pack's own `config.json`.
+4. **OAuth tokens stay in main.** Subscription-account tokens are held only by the credential store.
+   The local gateway binds `127.0.0.1`, requires a per-process bearer token, strips `x-api-key` and
+   `cookie` before forwarding upstream, and aborts the upstream stream when the client disconnects
+   (`agent/oauth/gateway.ts`). The sandboxed worker receives a bridge descriptor, never a real token.
+   Refresh is single-flight per provider and must never run inside a credential-store transaction.
+5. **Local proxies bind loopback.** Any in-process HTTP proxy a pack starts listens on `127.0.0.1`
+   only, on a documented port.
+6. **Least privilege on Windows.** The app manifest requests `asInvoker`; do not switch it to
+   `requireAdministrator` (`electron-builder.yml`, `electron-builder.arm64.yml`).
+7. **No arbitrary process control.** Process signalling on arbitrary pids is not bridgeable
+   (`tools/denyList.ts`). Pack code reaches the OS only through the allowlisted `require` set.
+8. **Everything shipped is scanned.** `scripts/privacy-scan.mjs` runs over `resources/` before
+   packaging and fails closed on build-machine paths and internal identifiers.
+
+## 8. Coding conventions
+
+- **TypeScript everywhere, strict.** Main, preload, renderer and shared are `tsc --noEmit` clean
+  under both `tsconfig.node.json` and `tsconfig.web.json`.
+- **No plain JavaScript in the main bundle.** 禁止 `.js` modules in the `Electron main`
+  build: main-process code is authored in TypeScript and built by electron-vite. Pack code
+  (`resources/plugins/**/backend.js`) is the documented exception — it is ESM loaded by the host
+  bridge, not part of the main bundle.
+- **Errors carry codes.** User-visible failures use the `E_*` codes in
+  `packages/shared/src/errors.ts` and are translated at the UI edge. Do not invent ad-hoc strings in
+  the main process; do not translate a code by substring-matching a message.
+- **IPC is typed and validated.** Add channels to the preload allowlist and the type declarations
+  together; validate payloads in main. Never widen the preload surface "temporarily".
+- **UI strings are localised.** Add keys to `MESSAGE_KEYS` and the zh/en dictionaries in
+  `src/renderer/src/i18n/i18n.ts`, and to every `resources/plugins/locale-<code>/hostLocales.json`.
+  `hostLocaleParity.selfcheck.mjs` enforces the key sets in both directions.
+- **Office output follows OOXML.** Exports are real OOXML packages: `compression: 'DEFLATE'`,
+  `createFolders: false`, correct element order, no STORE fallback, no regex surgery on XML. The
+  `opcPackageConventions` and `*Ooxml` selfchecks pin this.
+- **The agent runtime is a pinned dependency.** `@earendil-works/pi-coding-agent` is an exact
+  version in `apps/desktop/package.json` and must match the lockfile specifier
+  (`scripts/piDependencyPin.selfcheck.mjs`). Ranges are forbidden: the shipped app resolves whatever
+  `node_modules` holds.
+- **Temp fixtures are disposable.** Selfchecks and tests create `mkdtempSync(join(tmpdir(), 'fatiao-…'))`
+  directories and remove them in a `finally`.
+- **Keep modules single-purpose.** One behaviour per file with a colocated
+  `<module>.selfcheck.mjs`; prefer extending an existing helper over adding a parallel one.
+
+## 9. Writing a selfcheck
+
+Selfchecks are how this repo prevents regressions. Rules:
+
+1. Put the file next to the module it covers, name it `<module>.selfcheck.mjs`, and start it with a
+   comment explaining **why** the gate exists and the exact `run:` command.
+2. Use `node:assert/strict` (or an explicit `check()` counter), print your own assertion count, and
+   exit non-zero on failure. Pure node only — no Electron imports (those belong in `e2e/`).
+3. **Every gate needs a negative control.** Flip the implementation back to the old behaviour and
+   confirm the gate goes red; otherwise it is decoration.
+4. Document plain-`node` requirements in the header when the file uses `registerHooks` or `data:`
+   URL stubs; the runner retries failures once with plain node.
+
+## 10. Gates a change must pass
+
+| Gate | Command | Expectation |
+|---|---|---|
+| Typecheck | `pnpm typecheck:desktop` | both tsconfigs exit 0 |
+| Selfchecks | `node apps/desktop/scripts/run-selfchecks.mjs` | no new failures; never delete coverage |
+| Privacy | `node apps/desktop/scripts/privacy-scan.mjs` | exit 0, no findings |
+| Docs | `node apps/desktop/scripts/agentsMdCommitRefs.selfcheck.mjs` | every commit citation in this file resolves |
+| E2E (when touching the shell) | `node apps/desktop/scripts/run-e2e-all.mjs` | no regressions; SKIP ≠ pass |
+
+When you move or delete a module, move its assertions with it. A shrinking selfcheck count is a
+regression even when everything is green.

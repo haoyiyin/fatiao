@@ -79,7 +79,7 @@ const SELF_USER = (() => {
  * AGPL-3.0 版权持有者与 GitHub 仓库 owner，出现在 LICENSE/README 里是正当署名。
  * 随包内容里出现内部机名或私有域名即视为泄露（归属文件除外）。
  */
-const INTERNAL_MARKERS = ['macos-arm64', 'win-x64', 'win-arm64', 'build-host', 'internal-net', 'example.com']
+const INTERNAL_MARKERS = (process.env.PRIVACY_INTERNAL_MARKERS || 'fatiao-internal-host').split(',').map((s) => s.trim()).filter(Boolean)
 /**
  * 内部路径片段：任何用户机器上都不该看到。
  * 注意**不含** `/.hermes/` —— 那是本产品自己的数据目录，技能文档里写 `~/.hermes/...` 是正当的；

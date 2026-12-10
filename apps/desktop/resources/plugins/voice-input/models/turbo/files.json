@@ -1,0 +1,59 @@
+{
+  "repo": "onnx-community/whisper-large-v3-turbo",
+  "dtype": "q4",
+  "revision": "main",
+  "files": [
+    {
+      "path": "added_tokens.json",
+      "size": 34648
+    },
+    {
+      "path": "config.json",
+      "size": 1332
+    },
+    {
+      "path": "generation_config.json",
+      "size": 3897
+    },
+    {
+      "path": "merges.txt",
+      "size": 493869
+    },
+    {
+      "path": "normalizer.json",
+      "size": 52666
+    },
+    {
+      "path": "preprocessor_config.json",
+      "size": 340
+    },
+    {
+      "path": "quantize_config.json",
+      "size": 285
+    },
+    {
+      "path": "special_tokens_map.json",
+      "size": 2186
+    },
+    {
+      "path": "tokenizer.json",
+      "size": 2480617
+    },
+    {
+      "path": "tokenizer_config.json",
+      "size": 282843
+    },
+    {
+      "path": "vocab.json",
+      "size": 1036558
+    },
+    {
+      "path": "onnx/encoder_model_q4.onnx",
+      "size": 424942775
+    },
+    {
+      "path": "onnx/decoder_model_merged_q4.onnx",
+      "size": 334147222
+    }
+  ]
+}

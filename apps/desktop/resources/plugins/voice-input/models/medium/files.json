@@ -1,0 +1,63 @@
+{
+  "repo": "Xenova/whisper-medium",
+  "dtype": "q8",
+  "revision": "main",
+  "files": [
+    {
+      "path": "added_tokens.json",
+      "size": 2082
+    },
+    {
+      "path": "config.json",
+      "size": 2256
+    },
+    {
+      "path": "generation_config.json",
+      "size": 3694
+    },
+    {
+      "path": "merges.txt",
+      "size": 493869
+    },
+    {
+      "path": "normalizer.json",
+      "size": 52666
+    },
+    {
+      "path": "preprocessor_config.json",
+      "size": 339
+    },
+    {
+      "path": "quant_config.json",
+      "size": 2840
+    },
+    {
+      "path": "quantize_config.json",
+      "size": 2840
+    },
+    {
+      "path": "special_tokens_map.json",
+      "size": 2194
+    },
+    {
+      "path": "tokenizer.json",
+      "size": 2480466
+    },
+    {
+      "path": "tokenizer_config.json",
+      "size": 282683
+    },
+    {
+      "path": "vocab.json",
+      "size": 1036584
+    },
+    {
+      "path": "onnx/encoder_model_quantized.onnx",
+      "size": 313468028
+    },
+    {
+      "path": "onnx/decoder_model_merged_quantized.onnx",
+      "size": 462661606
+    }
+  ]
+}
