@@ -3,7 +3,14 @@ export const APP_VERSION = '3.6.2'
 export const APP_COPYRIGHT_YEAR = 2026
 export const APP_PRODUCT_NAME = 'Fatiao'
 
-export type OssLicense = 'MIT' | 'Apache-2.0' | 'ISC' | 'BSD-3-Clause' | 'MPL-2.0' | '0BSD'
+export type OssLicense =
+  | 'MIT'
+  | 'Apache-2.0'
+  | 'ISC'
+  | 'BSD-3-Clause'
+  | 'MPL-2.0'
+  | '0BSD'
+  | 'OFL-1.1'
 
 export interface OssNotice {
   name: string
@@ -78,5 +85,31 @@ export const OPEN_SOURCE_NOTICES: readonly OssNotice[] = [
     license: 'MIT',
     note:
       '@open-slide/cli + @open-slide/core power the Slides workspace (installed per project by npm, never bundled); Copyright (c) 2026 Yiwei Ho; full licence text in THIRD_PARTY_NOTICES',
+  },
+  // --- bundled third-party source that is *not* an npm dependency -------------------------
+  // Ported verbatim into the host; the copyright line rides in THIRD_PARTY_NOTICES.
+  {
+    name: 'Project Nayuki QR Code Generator',
+    license: 'MIT',
+    note: 'Copyright (c) Project Nayuki — qr.js is a plain-ESM port of the reference encoder (bot login QR codes)',
+  },
+  {
+    name: '@juicesharp/rpiv-todo',
+    license: 'MIT',
+    note: 'Copyright (c) juicesharp — todo plugin response envelope + state reducer are ports of 2.4.0',
+  },
+  { name: 'Vercel Geist Font', license: 'OFL-1.1', note: 'SIL Open Font License 1.1 — Copyright 2023 Vercel Inc.; open-slide export fixtures' },
+  {
+    name: 'trycua/cua (cua-driver)',
+    license: 'MIT',
+    note: 'Copyright (c) 2025 Cua AI, Inc. — computer-use driver, pinned archive fetched/verified per platform (never vendored in git)',
+  },
+  // The skill library ships skills authored elsewhere (MIT and Apache-2.0). One row keeps the
+  // About page readable; the per-skill credits live in THIRD_PARTY_NOTICES.
+  {
+    name: 'Bundled third-party skills',
+    license: 'MIT',
+    note:
+      'agent-browser + frontend-design under Apache-2.0, the hermes-agent skills and caveman/ponytail under MIT; per-skill credits and licence texts in THIRD_PARTY_NOTICES',
   },
 ]

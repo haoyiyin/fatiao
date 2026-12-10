@@ -343,7 +343,7 @@
     "settings.tabModel": "النموذج",
     "settings.tabAbout": "حول",
     "settings.about.title": "حول Fatiao",
-    "settings.about.copyright": "© {year} Fatiao. جميع الحقوق محفوظة.",
+    "settings.about.copyright": "© {year} haoyiyin · AGPL-3.0",
     "settings.about.version": "الإصدار {version}",
     "settings.about.ossTitle": "بيان البرمجيات مفتوحة المصدر",
     "settings.about.ossIntro": "يستخدم هذا المنتج البرمجيات مفتوحة المصدر التالية. حقوقها محفوظة لأصحابها.",

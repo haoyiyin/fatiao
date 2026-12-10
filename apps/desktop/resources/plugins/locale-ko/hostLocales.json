@@ -343,7 +343,7 @@
     "settings.tabModel": "모델",
     "settings.tabAbout": "정보",
     "settings.about.title": "Fatiao 정보",
-    "settings.about.copyright": "© {year} Fatiao. All Rights Reserved.",
+    "settings.about.copyright": "© {year} haoyiyin · AGPL-3.0",
     "settings.about.version": "버전 {version}",
     "settings.about.ossTitle": "오픈소스 소프트웨어 고지",
     "settings.about.ossIntro": "이 제품은 다음 오픈소스 소프트웨어를 사용합니다. 저작권은 각 저자에게 있습니다.",

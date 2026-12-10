@@ -4,7 +4,7 @@
   "nameEn": "Korean Pack",
   "description": "安装后Fatiao界面可切换为韩语",
   "descriptionEn": "Adds Korean UI language to Fatiao.",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "api": 2,
   "bricks": [
     "i18n"

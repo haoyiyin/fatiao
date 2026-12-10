@@ -343,7 +343,7 @@
     "settings.tabModel": "モデル",
     "settings.tabAbout": "情報",
     "settings.about.title": "Fatiaoについて",
-    "settings.about.copyright": "© {year} Fatiao. All Rights Reserved.",
+    "settings.about.copyright": "© {year} haoyiyin · AGPL-3.0",
     "settings.about.version": "バージョン {version}",
     "settings.about.ossTitle": "オープンソース宣言",
     "settings.about.ossIntro": "本製品は以下のオープンソースソフトウェアを使用しています。著作権は各作者に帰属します。",

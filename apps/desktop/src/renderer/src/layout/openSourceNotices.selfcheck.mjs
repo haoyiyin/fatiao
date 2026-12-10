@@ -19,7 +19,7 @@ function ok(cond, label) {
   n++; console.log('PASS:', label)
 }
 
-const ALLOWED = new Set(['MIT', 'Apache-2.0', 'ISC', 'BSD-3-Clause', 'MPL-2.0', '0BSD'])
+const ALLOWED = new Set(['MIT', 'Apache-2.0', 'ISC', 'BSD-3-Clause', 'MPL-2.0', '0BSD', 'OFL-1.1'])
 
 // 每条都必须有非空 name/license，且 license 在闭集内（渲染层的 Tag 直接显示，拼错就是用户可见的错字）
 for (const item of OPEN_SOURCE_NOTICES) {
@@ -117,6 +117,11 @@ ok(notices.includes('licenses/'), 'THIRD_PARTY_NOTICES documents the bundled not
     ['tslib', 'THIRD_PARTY_NOTICES', 'tslib'],
     ['LibreOffice engine kit runtime closure', 'apps/desktop/scripts/stage-office-engine.mjs', 'collectRuntimeClosure'],
     ['open-slide', 'apps/desktop/src/main/artifact/tools.ts', '@open-slide/core'],
+    ['Project Nayuki QR Code Generator', 'apps/desktop/src/main/bots/channels/qr.js', 'nayuki'],
+    ['@juicesharp/rpiv-todo', 'apps/desktop/resources/plugins/todo/response-envelope.js', '@juicesharp/rpiv-todo'],
+    ['Vercel Geist Font', 'THIRD_PARTY_NOTICES', 'geist-latin-wght-normal.woff2'],
+    ['trycua/cua (cua-driver)', 'apps/desktop/resources/plugins/computer-use/backend.js', 'trycua/cua'],
+    ['Bundled third-party skills', 'THIRD_PARTY_NOTICES', 'nousresearch/hermes-agent'],
   ]
   const evidenceNames = new Set(HOST_EVIDENCE.map(([name]) => name))
   for (const name of names) {
@@ -129,6 +134,53 @@ ok(notices.includes('licenses/'), 'THIRD_PARTY_NOTICES documents the bundled not
     const content = readFileSync(join(repoRoot, file), 'utf8')
     ok(content.includes(needle), `host references ${name} (${file} contains ${JSON.stringify(needle)})`)
   }
+}
+
+// 非 npm 依赖的随包第三方源码（QR 编码器、todo 移植、Geist 字体、cua-driver、第三方技能包）。
+// 关于页必须**如实**列出它们，且与根 THIRD_PARTY_NOTICES 双向对齐；这里有意的边界是：
+// 这些条目没有 package.json 可查，唯一证据就是随包文件本身 + 根声明。
+{
+  const byName = new Map(OPEN_SOURCE_NOTICES.map((i) => [i.name, i]))
+
+  const qr = byName.get('Project Nayuki QR Code Generator')
+  ok(!!qr, 'the QR encoder is listed on the About page')
+  ok(qr.license === 'MIT', `the QR encoder carries the MIT licence (got ${qr && qr.license})`)
+  ok(/nayuki/i.test(notices), 'THIRD_PARTY_NOTICES names the Nayuki QR generator')
+  ok(/Copyright \(c\) Project Nayuki/.test(notices), 'THIRD_PARTY_NOTICES keeps the Nayuki copyright line')
+
+  const rpiv = byName.get('@juicesharp/rpiv-todo')
+  ok(!!rpiv, 'rpiv-todo is listed on the About page')
+  ok(rpiv.license === 'MIT', `rpiv-todo carries the MIT licence (got ${rpiv && rpiv.license})`)
+  ok(/rpiv-todo/.test(notices), 'THIRD_PARTY_NOTICES names rpiv-todo')
+  ok(/Copyright \(c\) juicesharp/.test(notices), 'THIRD_PARTY_NOTICES keeps the juicesharp copyright line')
+
+  const geist = byName.get('Vercel Geist Font')
+  ok(!!geist, 'the Geist font is listed on the About page')
+  ok(geist.license === 'OFL-1.1', `the Geist font is listed under OFL-1.1, not MIT (got ${geist && geist.license})`)
+  ok(/SIL OPEN FONT LICENSE/.test(notices), 'THIRD_PARTY_NOTICES carries the OFL text for the font')
+  ok(/Copyright 2023 Vercel Inc\./.test(notices), 'THIRD_PARTY_NOTICES keeps the Geist copyright line')
+  ok(/geist-latin-wght-normal\.woff2/.test(notices), 'THIRD_PARTY_NOTICES names the shipped woff2 files')
+
+  const cua = byName.get('trycua/cua (cua-driver)')
+  ok(!!cua, 'the computer-use driver is listed on the About page')
+  ok(cua.license === 'MIT', `the cua driver carries the MIT licence (got ${cua && cua.license})`)
+  ok(/trycua\/cua/.test(notices), 'THIRD_PARTY_NOTICES names trycua/cua')
+  ok(/Copyright \(c\) 2025 Cua AI, Inc\./.test(notices), 'THIRD_PARTY_NOTICES keeps the cua copyright line')
+
+  const skills = byName.get('Bundled third-party skills')
+  ok(!!skills, 'the bundled third-party skills are listed on the About page')
+  ok(
+    /Apache-2\.0/.test(skills.note) && /MIT/.test(skills.note) && /THIRD_PARTY_NOTICES/.test(skills.note),
+    'the skills entry names both licences and points at THIRD_PARTY_NOTICES'
+  )
+  ok(/nousresearch\/hermes-agent/.test(notices), 'THIRD_PARTY_NOTICES credits the hermes-agent skills')
+  ok(/anthropics\/skills/.test(notices) && /vercel-labs\/agent-browser/.test(notices), 'THIRD_PARTY_NOTICES credits agent-browser and frontend-design')
+
+  // The first-party recording is AGPL-3.0-only like the repo itself, never a third-party asset.
+  ok(/done\.wav/.test(notices) && /AGPL-3\.0/.test(notices), 'THIRD_PARTY_NOTICES records the first-party audio asset under AGPL-3.0')
+
+  // A transport runtime that is no longer redistributed must not keep a stale notice.
+  ok(!/Bun \(freeai transport\)/.test(notices), 'THIRD_PARTY_NOTICES no longer carries the removed Bun notice')
 }
 
 // 上限守卫：关于页是一屏清单，条目失控增长会挤掉其他设置项

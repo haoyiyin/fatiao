@@ -347,7 +347,7 @@
     "settings.tabModel": "模型",
     "settings.tabAbout": "關於",
     "settings.about.title": "關於Fatiao",
-    "settings.about.copyright": "© {year} Fatiao. 保留所有權利。",
+    "settings.about.copyright": "© {year} haoyiyin · AGPL-3.0",
     "settings.about.version": "版本 {version}",
     "settings.about.ossTitle": "開源軟件聲明",
     "settings.about.ossIntro": "本產品使用了下列開源軟件。相關版權歸其各自作者所有。",

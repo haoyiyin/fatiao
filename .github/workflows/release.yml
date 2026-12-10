@@ -1,0 +1,227 @@
+# Release builds — Windows (x64 NSIS + zip) and macOS (arm64 dmg + zip).
+#
+# Triggered by pushing a `v*` tag, or manually (workflow_dispatch) with an
+# optional `tag` input so a tag can be (re)built without touching it.
+#
+# This workflow only packages and uploads; it never signs/notarizes with a real
+# Apple/Windows certificate (electron-builder.yml pins `identity: null` and
+# `requestedExecutionLevel: asInvoker`). The macOS bundle is ad-hoc signed by
+# scripts/after-pack.cjs so notifications/TCC have a stable bundle identity.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build and publish (defaults to the selected ref)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: '22'
+  PNPM_VERSION: '9.15.0'
+  # Pinned upstream computer-use driver (keep in sync with
+  # apps/desktop/resources/plugins/computer-use/backend.js DESKTOP_PLATFORMS).
+  CUA_DRIVER_VERSION: '0.23.2'
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Stage payloads
+        working-directory: apps/desktop
+        run: |
+          node ./scripts/stage-office-engine.mjs --platform win32-x64
+          node ./scripts/stage-kb-node.mjs --platform win32-x64
+          node ./scripts/stage-node.mjs --platform win32-x64
+          # freeai's Bun runtime: verify-bundled-payloads.mjs is fail-closed on it
+          # (same order as the package script in package.json).
+          node ./scripts/stage-bun.mjs --platform win32-x64
+          node ./scripts/stage-voice-input.mjs
+
+      - name: Fetch cua-driver payload
+        shell: pwsh
+        run: |
+          $version = "${{ env.CUA_DRIVER_VERSION }}"
+          $url = "https://github.com/trycua/cua/releases/download/cua-driver-rs-v$version/cua-driver-rs-$version-windows-x86_64-binary.zip"
+          $dest = "apps/desktop/resources/plugins/computer-use/vendor/win32-x64"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          $archive = Join-Path $env:RUNNER_TEMP "cua-driver.zip"
+          Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+          Expand-Archive -Path $archive -DestinationPath $dest -Force
+          Get-ChildItem -Recurse $dest | Select-Object FullName
+
+      - name: Verify bundled payloads
+        working-directory: apps/desktop
+        run: node ./scripts/verify-bundled-payloads.mjs --platform win32-x64
+
+      - name: Assert native modules match the target arch
+        working-directory: apps/desktop
+        run: node ./scripts/rebuild-native.mjs --arch x64 --assert-platform win32-x64
+
+      - name: Build
+        working-directory: apps/desktop
+        run: pnpm run build
+
+      - name: Package (NSIS installer + zip)
+        working-directory: apps/desktop
+        run: node ../../node_modules/electron-builder/cli.js --config electron-builder.yml --win nsis zip --x64 --publish never
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          if-no-files-found: error
+          path: |
+            apps/desktop/dist-electron/*.exe
+            apps/desktop/dist-electron/*.zip
+
+  build-macos:
+    name: macOS arm64
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Stage payloads
+        working-directory: apps/desktop
+        run: |
+          node ./scripts/stage-office-engine.mjs --platform darwin-arm64
+          node ./scripts/stage-kb-node.mjs --platform darwin-arm64
+          node ./scripts/stage-node.mjs --platform darwin-arm64
+          # freeai's Bun runtime: verify-bundled-payloads.mjs is fail-closed on it
+          # (same order as the package script in package.json).
+          node ./scripts/stage-bun.mjs --platform darwin-arm64
+          node ./scripts/stage-voice-input.mjs
+
+      - name: Fetch cua-driver payload
+        run: |
+          set -euo pipefail
+          version="${{ env.CUA_DRIVER_VERSION }}"
+          url="https://github.com/trycua/cua/releases/download/cua-driver-rs-v${version}/cua-driver-rs-${version}-darwin-universal.tar.gz"
+          dest="apps/desktop/resources/plugins/computer-use/vendor/darwin"
+          mkdir -p "$dest"
+          archive="$RUNNER_TEMP/cua-driver.tar.gz"
+          curl -fsSL "$url" -o "$archive"
+          tar -xzf "$archive" -C "$dest"
+          ls -laR "$dest"
+
+      - name: Verify bundled payloads
+        working-directory: apps/desktop
+        run: node ./scripts/verify-bundled-payloads.mjs --platform darwin-arm64
+
+      - name: Assert native modules match the target platform
+        working-directory: apps/desktop
+        run: node ./scripts/rebuild-native.mjs --assert-platform darwin-arm64
+
+      - name: Build
+        working-directory: apps/desktop
+        run: pnpm run build
+
+      - name: Package (dmg + zip)
+        working-directory: apps/desktop
+        run: node ../../node_modules/electron-builder/cli.js --config electron-builder.yml --mac dmg zip --arm64 --publish never
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          if-no-files-found: error
+          path: |
+            apps/desktop/dist-electron/*.dmg
+            apps/desktop/dist-electron/*.zip
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: ref
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$REF_NAME}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect assets + checksums
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          # Keep platform in the file name so the two zips can never collide.
+          for f in $(find artifacts -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.dmg' \) | sort); do
+            platform="$(echo "$f" | cut -d/ -f2)"
+            cp "$f" "release-assets/${platform}-$(basename "$f")"
+          done
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ref.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          Fatiao desktop $TAG.
+
+          Automated build. Windows: NSIS installer (.exe) and portable .zip.
+          macOS (Apple Silicon): .dmg and .zip. Verify downloads against SHA256SUMS.txt.
+
+          Licensed under AGPL-3.0-only. Third-party notices: THIRD_PARTY_NOTICES.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists — uploading with --clobber"
+          else
+            gh release create "$TAG" --title "Fatiao $TAG" --notes-file release-notes.md
+          fi
+          gh release upload "$TAG" release-assets/* --clobber
