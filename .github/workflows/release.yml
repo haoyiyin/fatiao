@@ -205,20 +205,28 @@ jobs:
       - name: Create or update the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           TAG: ${{ steps.ref.outputs.tag }}
         run: |
           set -euo pipefail
           printf '%s\n' \
-            "Fatiao desktop $TAG." \
+            "## Fatiao $TAG" \
             "" \
-            "Automated build. Windows: NSIS installer (.exe) and portable .zip." \
-            "macOS (Apple Silicon): .dmg and .zip. Verify downloads against SHA256SUMS.txt." \
+            "Desktop AI agent for Windows and macOS." \
             "" \
-            "Licensed under AGPL-3.0-only. Third-party notices: THIRD_PARTY_NOTICES." \
+            "### Downloads" \
+            "" \
+            "- **Windows (x64)**: NSIS installer (`.exe`) and portable `.zip`" \
+            "- **macOS (Apple Silicon)**: `.dmg` and `.zip`" \
+            "- **Checksums**: `SHA256SUMS.txt`" \
+            "" \
+            "Verify downloads against `SHA256SUMS.txt`. macOS builds are ad-hoc signed; if Gatekeeper blocks first launch, run `xattr -cr /Applications/Fatiao.app`." \
+            "" \
+            "Licensed under AGPL-3.0-only. Third-party notices: `THIRD_PARTY_NOTICES`." \
             > release-notes.md
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             echo "Release $TAG exists — uploading with --clobber"
           else
-            gh release create "$TAG" --title "Fatiao $TAG" --notes-file release-notes.md
+            gh release create "$TAG" -R "$REPO" --title "Fatiao $TAG" --notes-file release-notes.md
           fi
-          gh release upload "$TAG" release-assets/* --clobber
+          gh release upload "$TAG" release-assets/* -R "$REPO" --clobber
