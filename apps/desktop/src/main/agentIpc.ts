@@ -2,7 +2,7 @@ import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { readFileSync } from 'fs'
 import { dirname, join } from 'path'
-import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema, heldReplyIsSilent, isSilentReplyText } from '@fatiao/shared'
+import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema, buildReactionUiPatch, formatUserReactionPrompt, heldReplyIsSilent, isSilentReplyText, normalizeReactionEmoji } from '@fatiao/shared'
 import type { PermissionConfig } from '@fatiao/shared'
 import { MountsSchema, normalizeMounts } from './agent/mounts'
 import { run } from './agent/host'
@@ -250,6 +250,12 @@ function runNoticeTitle(sessionId: string, fallbackGoal: string): string {
  * bridge), so it hardcodes the same literal and both selfchecks compare them.
  */
 const PROACTIVE_CALLER_SLUG = 'proactive'
+/**
+ * #8 — the user tapped a reaction on an agent message. The trigger turn is
+ * hidden, the run is unattended, and a conversation-closing tapback is allowed
+ * to answer `SILENT` without painting either the sentinel or its thinking.
+ */
+const REACTION_CALLER_SLUG = 'chat-reaction'
 
 /** True when this run produced nothing worth painting or notifying about. */
 function isSilentRunReply(text: string | undefined): boolean {
@@ -556,15 +562,27 @@ export function registerAgentIpc(
      * Scoped to the proactive caller: an ordinary run that ends with no assistant
      * text keeps its behaviour (the notice below still fires).
      */
-    const holdSilentReply = callerSlug === PROACTIVE_CALLER_SLUG
+    const holdSilentReply = callerSlug === PROACTIVE_CALLER_SLUG || callerSlug === REACTION_CALLER_SLUG
     const heldReply: AgentEvent[] = []
+    // A reaction run may still produce thinking before it decides to stay
+    // silent. Hold it next to the text so a `SILENT` answer emits NEITHER.
+    const heldThinking: AgentEvent[] = []
     const flushHeldReply = () => {
-      if (heldReply.length === 0) return
+      if (heldReply.length === 0) {
+        // Zero assistant text: a reaction run has nothing to show, and its
+        // thinking must not leak as a standalone bubble either.
+        if (heldThinking.length > 0) heldThinking.length = 0
+        return
+      }
       const events = heldReply.splice(0, heldReply.length)
       // The decision itself lives in @fatiao/shared (`heldReplyIsSilent`) so this
       // path and the reload projection cannot disagree about what "said nothing"
       // means — and so a plain-node gate can drive it.
-      if (heldReplyIsSilent(events)) return
+      if (heldReplyIsSilent(events)) {
+        heldThinking.length = 0
+        return
+      }
+      for (const e of heldThinking.splice(0, heldThinking.length)) pushEvent(e)
       for (const e of events) pushEvent(e)
     }
     // Only buffer + push live events for this runId (stale async no-ops)
@@ -668,29 +686,35 @@ export function registerAgentIpc(
         }
         if (isBackgroundRun({ callerSlug, windowFocused })) {
           const ok = event.kind === 'done' && event.ok !== false
-          void runNotifier
-            .notifyRunDone({
-              sessionId,
-              title: runNoticeTitle(sessionId, displayGoal),
-              ok,
-              turnId: handle.runId,
-              // #183: proactive answers `SILENT` (or nothing) when it decided not
-              // to bother the user — no notice for a message that was never sent.
-              // SCOPED TO proactive: every other background run (automation jobs,
-              // channel packs) keeps its notice exactly as before, so a job that
-              // legitimately ends with no assistant text still tells the user.
-              // Only on a SUCCESSFUL run: a failed run with no assistant text is
-              // still the user's only signal that the job died.
-              silent: ok && callerSlug === PROACTIVE_CALLER_SLUG && isSilentRunReply(lastAssistantText(sessionId, handle.runId)),
-            })
-            .then((r) => {
-              // QA-1028 #6: surface the notifier's verdict — `delivered:false` /
-              // `degraded:true` is exactly what "后台跑完没通知" looks like in a log.
-              if (r && (r.notified === false || r.degraded === true || r.delivered === false)) {
-                console.warn('[notice] run done notice', JSON.stringify(r))
-              }
-            })
-            .catch(() => {})
+          // #8 — a reaction run that stays silent (conversation-closing tapback)
+          // has nothing to announce. Every other background run keeps its notice.
+          const reactionStayedSilent =
+            callerSlug === REACTION_CALLER_SLUG && isSilentRunReply(lastAssistantText(sessionId, handle.runId))
+          if (!reactionStayedSilent) {
+            void runNotifier
+              .notifyRunDone({
+                sessionId,
+                title: runNoticeTitle(sessionId, displayGoal),
+                ok,
+                turnId: handle.runId,
+                // #183: proactive answers `SILENT` (or nothing) when it decided not
+                // to bother the user — no notice for a message that was never sent.
+                // SCOPED TO proactive: every other background run (automation jobs,
+                // channel packs) keeps its notice exactly as before, so a job that
+                // legitimately ends with no assistant text still tells the user.
+                // Only on a SUCCESSFUL run: a failed run with no assistant text is
+                // still the user's only signal that the job died.
+                silent: ok && callerSlug === PROACTIVE_CALLER_SLUG && isSilentRunReply(lastAssistantText(sessionId, handle.runId)),
+              })
+              .then((r) => {
+                // QA-1028 #6: surface the notifier's verdict — `delivered:false` /
+                // `degraded:true` is exactly what "后台跑完没通知" looks like in a log.
+                if (r && (r.notified === false || r.degraded === true || r.delivered === false)) {
+                  console.warn('[notice] run done notice', JSON.stringify(r))
+                }
+              })
+              .catch(() => {})
+          }
         }
       }
     }
@@ -706,7 +730,14 @@ export function registerAgentIpc(
           heldReply.push(event)
           return
         }
-        if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') flushHeldReply()
+        if (callerSlug === REACTION_CALLER_SLUG && event.kind === 'assistant_thinking') {
+          heldThinking.push(event)
+          return
+        }
+        if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
+          if (heldReply.length === 0 && heldThinking.length > 0) heldThinking.length = 0
+          flushHeldReply()
+        }
       }
       pushEvent(event)
     }
@@ -1497,6 +1528,94 @@ export function registerAgentIpc(
     }
     const { resolveMessageAnnotationAck } = await import('./agent/messageAnnotations')
     return { ok: resolveMessageAnnotationAck(p.id, p) }
+  })
+
+  // Renderer ack for the agent → user reaction service. The host waits for this
+  // before answering `chat.react`, so "no live window" / "unknown target" is
+  // reported as applied:false instead of a fake success. Cosmetic data only;
+  // the channel is still sender-gated.
+  ipcMain.handle('message:reaction:ack', async (e, payload: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const p = (payload && typeof payload === 'object' ? payload : {}) as {
+      id?: unknown
+      applied?: unknown
+      messageId?: unknown
+      reason?: unknown
+    }
+    const { resolveMessageReactionAck } = await import('./agent/messageReactions')
+    return { ok: resolveMessageReactionAck(p.id, p) }
+  })
+
+  // #8 — the user tapped a reaction on an agent message. A non-empty reaction
+  // starts an unattended, hidden-trigger run carrying the `chat-reaction` caller
+  // slug, so a closing tapback can answer SILENT and emit nothing. A retraction
+  // (`emoji: ''`) is persisted and stops there: it never starts a run.
+  ipcMain.handle('agent:reactToMessage', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const Schema = z.object({
+      sessionId: z.string().min(1).max(128),
+      messageId: z.string().min(1).max(256),
+      entryId: z.string().min(1).max(256).optional(),
+      emoji: z.string().max(32),
+      messagePreview: z.string().max(2000).optional(),
+      modelOverride: z
+        .object({ providerId: z.string().min(1), modelId: z.string().min(1) })
+        .optional(),
+      permissionMode: PermissionConfigSchema.optional(),
+      botId: z.string().min(1).max(128).optional(),
+    })
+    const parsed = Schema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+    const { sessionId, messageId, entryId, emoji, messagePreview, modelOverride, permissionMode, botId } =
+      parsed.data
+    const normalized = normalizeReactionEmoji(emoji)
+    if (normalized === null) {
+      return { ok: false, message: 'Invalid reaction emoji' }
+    }
+    // Best-effort durable half: the renderer already showed the tapback, so a
+    // failed transcript write must not fail the gesture. Retraction is an
+    // explicit per-actor null so the sibling (agent) slot survives.
+    if (entryId) {
+      try {
+        const { appendUiEvent } = await import('./session/uiEvents')
+        appendUiEvent(sessionId, 'msg', entryId, {
+          __entryId: entryId,
+          reactions: buildReactionUiPatch(
+            normalized
+              ? { user: { actor: 'user', emoji: normalized, ts: Date.now() } }
+              : undefined,
+            'user',
+          ),
+        })
+      } catch {
+        /* cosmetic persistence is best-effort */
+      }
+    }
+    if (normalized === '') {
+      return { ok: true, triggered: false, retracted: true }
+    }
+    const reactionGoal = formatUserReactionPrompt({ emoji: normalized, messagePreview, messageId })
+    const res = await submitGoal(
+      sessionId,
+      reactionGoal,
+      undefined,
+      modelOverride,
+      permissionMode ?? { approvals: 'auto' },
+      false,
+      undefined,
+      undefined,
+      REACTION_CALLER_SLUG,
+      true,
+      true,
+      botId,
+    )
+    return { ...res, triggered: res.ok === true }
   })
 
   // ── Warmup pool (P0): pre-spawn an idle worker so the next Send reuses it ──

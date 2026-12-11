@@ -164,6 +164,9 @@ export const SAFE_READ_TOOLS: ReadonlySet<string> = new Set([
   'plugin_knowledge_ask',
   'plugin_todo_todo',
   'plugin_ask_question',
+  // #8 — a chat reaction is UI-only cosmetic data: it never reads the
+  // filesystem, never reaches the outside world and has no destructive sibling.
+  'chat_react',
   // Measured on the real machine (issue #7 P0-5): these READS were missing here, so each
   // one bought a verdict — and ~half of the verdicts came back source=timeout at ms~8000,
   // which denied the read and sent the model into a workaround loop. They read the app's

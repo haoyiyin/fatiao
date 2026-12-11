@@ -249,7 +249,12 @@ function ok(v, msg) { assert.ok(v, msg) }
 
 // ── 7. formatUserReactionPrompt: preview collapse / truncation / empty ─────
 {
-  const suffix = "Respond naturally to the user's reaction in the conversation's language."
+  const suffix =
+    'If this reaction is simply a light acknowledgement or conversation-closing gesture (such as 👍, 👌, 👏, ✅, or ❤️ when nothing further is needed), reply with exact text "SILENT" and nothing else so no unnecessary follow-up message is sent. Otherwise, respond naturally and concisely in the conversation\'s language.'
+  // Conversation-closing tapbacks must not buy a reply (issue #8): the prompt
+  // owns the exact sentinel the host's silent hold understands.
+  ok(suffix.includes('"SILENT"'), 'the prompt tells the agent to answer a closing reaction with exact "SILENT"')
+  ok(suffix.includes('👍') && suffix.includes('❤️'), 'the prompt names the acknowledgement emoji examples')
   eq(
     formatUserReactionPrompt({ emoji: '👍', messagePreview: 'hello there' }),
     `[User reacted with 👍 to your message: "hello there"]\n${suffix}`,

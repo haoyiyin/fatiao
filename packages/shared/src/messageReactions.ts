@@ -234,7 +234,8 @@ export function formatUserReactionPrompt(input: {
       ? `${collapsed.slice(0, REACTION_PREVIEW_MAX_CHARS)}…`
       : collapsed
 
-  const suffix = "Respond naturally to the user's reaction in the conversation's language."
+  const suffix =
+    'If this reaction is simply a light acknowledgement or conversation-closing gesture (such as 👍, 👌, 👏, ✅, or ❤️ when nothing further is needed), reply with exact text "SILENT" and nothing else so no unnecessary follow-up message is sent. Otherwise, respond naturally and concisely in the conversation\'s language.'
   if (preview) {
     return `[User reacted with ${emoji} to your message: "${preview}"]\n${suffix}`
   }

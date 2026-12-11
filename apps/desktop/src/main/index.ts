@@ -77,7 +77,7 @@ import { registerBotsIpc } from './bots/ipc'
 // approval gate / quota caps / audit trail in `bots/botTools.ts`.
 import { registerBotTools } from './bots/botTools'
 // #256 — virtual desktop host tool (desktop.use): controls X11 inside an isolated container.
-import { registerDesktopTools } from './tools'
+import { registerDesktopTools, registerChatReactionTools } from './tools'
 // #253 — bot-to-bot A2A bus (`bots/a2a.ts`): the `a2a:*` channels
 // (`bots/a2aIpc.ts`) plus the two agent tools.
 import { registerA2aTools } from './bots/a2a'
@@ -914,6 +914,9 @@ function bootstrap(): void {
     registerBotTools()
     // #256 — virtual desktop host tool registration (idempotent)
     registerDesktopTools()
+    // #8 — `chat.react`: agent → user tapbacks (registry tool, so both the
+    // in-proc seat and the sandboxed-worker allowlist see it).
+    registerChatReactionTools()
     // #183: 主动消息（proactive）是纯插件包（resources/plugins/proactive）自带的
     // 每小时 tick —— boot 不注册它的工具，宿主也不调度它；`src/main/agent/proactive/**`
     // 已整目录删除，主进程没有任何 proactive 调度器。
