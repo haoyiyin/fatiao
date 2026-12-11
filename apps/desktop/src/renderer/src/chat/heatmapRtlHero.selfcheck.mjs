@@ -130,6 +130,32 @@ check(
   String(prop('.ft-heatmap-gutter .ft-heatmap-weekdays', 'margin-right')),
 )
 
+// QA LANE4 §1: the KPI stat divider is directional. With a physical
+// `border-left`, Arabic RTL drew the separator on the wrong side: stat 1 lost its
+// divider and stat 4 gained a stray line on the panel's far-left edge. Logical
+// properties follow `direction` instead.
+check(
+  '.ft-heatmap-stat draws its divider with the logical border-inline-start',
+  prop('.ft-heatmap-stat', 'border-inline-start') === '1px solid var(--ft-divider)',
+  String(prop('.ft-heatmap-stat', 'border-inline-start')),
+)
+check(
+  '.ft-heatmap-stat does not use the physical border-left',
+  prop('.ft-heatmap-stat', 'border-left') === undefined,
+  String(prop('.ft-heatmap-stat', 'border-left')),
+)
+check(
+  '.ft-heatmap-stat:first-child clears the logical border-inline-start',
+  prop('.ft-heatmap-stat:first-child', 'border-inline-start') === 'none',
+  String(prop('.ft-heatmap-stat:first-child', 'border-inline-start')),
+)
+check(
+  '.ft-heatmap-stat:first-child drops padding with padding-inline-start (not padding-left)',
+  prop('.ft-heatmap-stat:first-child', 'padding-inline-start') === '0' &&
+    prop('.ft-heatmap-stat:first-child', 'padding-left') === undefined,
+  `${String(prop('.ft-heatmap-stat:first-child', 'padding-inline-start'))} / ${String(prop('.ft-heatmap-stat:first-child', 'padding-left'))}`,
+)
+
 // ── (2) the hero centres without clipping its top edge ───────────────────────
 check(
   '.ft-new-task .ft-hero does not centre a scroll container with justify-content',

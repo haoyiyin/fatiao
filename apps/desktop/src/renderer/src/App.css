@@ -4619,11 +4619,11 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   flex: 1 1 0;
   min-width: 0;
   padding: 0 16px;
-  border-left: 1px solid var(--ft-divider);
+  border-inline-start: 1px solid var(--ft-divider);
 }
 .ft-heatmap-stat:first-child {
-  padding-left: 0;
-  border-left: none;
+  padding-inline-start: 0;
+  border-inline-start: none;
 }
 .ft-heatmap-stat-label {
   display: block;
@@ -6360,7 +6360,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-legend-dot--unlimited {
   background: transparent;
-  border: 1.5px dashed var(--ft-text-muted);
+  border: 1.5px dashed var(--ft-text-secondary);
   box-sizing: border-box;
 }
 
