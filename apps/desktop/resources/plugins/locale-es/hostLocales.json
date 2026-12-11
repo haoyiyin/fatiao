@@ -730,6 +730,11 @@
     "oauth.models.empty": "No hay modelos coincidentes",
     "oauth.models.summary": "{active} activos · {hidden} ocultos",
     "oauth.models.clickHint": "Haz clic para gestionar los modelos",
-    "oauth.models.invalidId": "ID de modelo no válido: no puede estar vacío ni contener \"::\" o caracteres de control"
+    "oauth.models.invalidId": "ID de modelo no válido: no puede estar vacío ni contener \"::\" o caracteres de control",
+    "chat.reaction.add": "Añadir reacción",
+    "chat.reaction.remove": "Haz clic para quitar la reacción {emoji}",
+    "chat.reaction.agentReacted": "El asistente reaccionó con {emoji}",
+    "chat.reaction.userReacted": "Reaccionaste con {emoji}",
+    "chat.reaction.pickerLabel": "Elegir una reacción"
   }
 }

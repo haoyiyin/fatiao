@@ -730,6 +730,11 @@
     "oauth.models.empty": "一致するモデルはありません",
     "oauth.models.summary": "有効 {active} 件 · 非表示 {hidden} 件",
     "oauth.models.clickHint": "クリックしてモデルを管理",
-    "oauth.models.invalidId": "モデル ID が無効です。空、または「::」や制御文字を含むことはできません"
+    "oauth.models.invalidId": "モデル ID が無効です。空、または「::」や制御文字を含むことはできません",
+    "chat.reaction.add": "リアクションを追加",
+    "chat.reaction.remove": "クリックして {emoji} リアクションを取り消す",
+    "chat.reaction.agentReacted": "アシスタントが {emoji} でリアクションしました",
+    "chat.reaction.userReacted": "あなたが {emoji} でリアクションしました",
+    "chat.reaction.pickerLabel": "リアクションを選択"
   }
 }
