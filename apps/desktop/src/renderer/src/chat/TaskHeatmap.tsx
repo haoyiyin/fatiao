@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react'
 import { t } from '../i18n/i18n'
 import { buildHeatmap, monthLabelColumns } from './heatmapModel'
 import { heatmapWeekdayTicks } from './heatmapWeekdays'
-import { isAtNewest, maxScrollWidth, newestScrollLeft } from './heatmapPin'
+import { isAtNewest, maxScrollWidth, newestScrollLeft, scrollFades } from './heatmapPin'
 import type { HeatmapEntry } from './heatmapModel'
 
 /** Module-scope cache: remounting the hero renders immediately, no refetch. */
@@ -150,6 +150,9 @@ interface Hovered {
 export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
   const [entries, setEntries] = useState<HeatmapEntry[]>(() => cachedEntries ?? [])
   const [hovered, setHovered] = useState<Hovered | null>(null)
+  // Which physical edges currently hide content. Drives the soft mask in App.css:
+  // a hard-clipped month label read as `ay` and a sliced cell column looked broken.
+  const [fades, setFades] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
   const rootRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -176,11 +179,11 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
   const grid = useMemo(() => buildHeatmap(entries, Date.now()), [entries])
 
   // The newest week is what the page is opened for. Wide windows show all 53
-  // columns, but below ~1415px the grid overflows and the scroller's default
-  // scrollLeft of 0 parked the viewport on the OLDEST week — the current month
-  // sat off-screen with nothing pointing at it. Pin to the right end on mount
-  // and keep following it through resizes; a deliberate scroll left opts out so
-  // a later resize cannot yank the user back.
+  // columns, but below ~1415px the grid overflows. LTR: the default scrollLeft
+  // of 0 parks the viewport on the OLDEST week, so pin to `max`. RTL: Chromium's
+  // scroller starts at 0, which IS the newest week (`-max` is the oldest one).
+  // `newestScrollLeft` owns both targets. Keep following it through resizes; a
+  // deliberate scroll away opts out so a later resize cannot yank the user back.
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
   useLayoutEffect(() => {
@@ -190,13 +193,22 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
     const pin = (): void => {
       el.scrollLeft = newestScrollLeft(maxScrollWidth(el.scrollWidth, el.clientWidth), rtl())
     }
+    // The mask state is derived, never latched: it must reflect the real
+    // scrollLeft in BOTH coordinate ranges (`[0..max]` LTR, `[-max..0]` RTL).
+    const syncFades = (): void => {
+      const next = scrollFades(el.scrollLeft, maxScrollWidth(el.scrollWidth, el.clientWidth), rtl())
+      setFades((prev) => (prev.left === next.left && prev.right === next.right ? prev : next))
+    }
     let pinned = true
     pin()
+    syncFades()
     const onScroll = (): void => {
       pinned = isAtNewest(el.scrollLeft, maxScrollWidth(el.scrollWidth, el.clientWidth), rtl())
+      syncFades()
     }
     const onResize = (): void => {
       if (pinned) pin()
+      syncFades()
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize)
@@ -285,7 +297,15 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
             ))}
           </div>
         </div>
-        <div className="ft-heatmap-scroll" ref={scrollRef} role="img" aria-label={summary} onMouseLeave={() => setHovered(null)}>
+        <div
+          className="ft-heatmap-scroll"
+          ref={scrollRef}
+          role="img"
+          aria-label={summary}
+          data-fade-left={fades.left ? '1' : undefined}
+          data-fade-right={fades.right ? '1' : undefined}
+          onMouseLeave={() => setHovered(null)}
+        >
           <div
             className="ft-heatmap-months"
             aria-hidden="true"

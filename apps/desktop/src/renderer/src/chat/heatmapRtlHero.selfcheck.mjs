@@ -11,7 +11,10 @@
  *      the column grid started at x=810 while the month labels stayed at x=-200 —
  *      every label ~1000px from its own column, 6 of 13 labels inside the panel.
  *      The fix pins the INNER boxes to ltr; the scroller must keep the document
- *      direction because heatmapPin.ts pins the newest week at -max under rtl.
+ *      direction because in Chromium's standard RTL model the newest week is at
+ *      `scrollLeft === 0` (rightmost edge) and the oldest at `-max` — heatmapPin.ts
+ *      pins to 0 under rtl. Part (1b) below executes that geometry so a future
+ *      "RTL newest = -max" regression cannot pass as a CSS-only change.
  *
  *  (2) Hero clipping. `.ft-new-task .ft-hero` is a scroll container with
  *      `justify-content: center`. When the content is taller than the box, centring
@@ -21,7 +24,9 @@
  *      The fix centres with `margin:auto` on the first/last child instead, which
  *      falls back to top-aligned scrolling once the content overflows.
  *
- * Run: node apps/desktop/src/renderer/src/chat/heatmapRtlHero.selfcheck.mjs
+ * Run: node --import tsx apps/desktop/src/renderer/src/chat/heatmapRtlHero.selfcheck.mjs
+ *      (the tsx loader is required for the heatmapPin.ts import in (1b); the CSS
+ *      assertions themselves are plain text and need no loader.)
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -30,6 +35,7 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CSS = readFileSync(join(HERE, '..', 'App.css'), 'utf-8')
+const { newestScrollLeft, isAtNewest, scrollFades } = await import('./heatmapPin.ts')
 
 /** Every declaration block whose selector list contains the given selector. */
 function rulesFor(selector) {
@@ -71,11 +77,38 @@ check(
   prop("[dir='rtl'] .ft-heatmap-month", 'direction') === 'rtl',
   String(prop("[dir='rtl'] .ft-heatmap-month", 'direction')),
 )
-// the SCROLLER must NOT be pinned: heatmapPin.ts pins the newest week at -max under rtl
+// the SCROLLER must NOT be pinned: in Chromium's RTL model the newest week sits at
+// scrollLeft 0 (rightmost) and the oldest at -max, which is what heatmapPin.ts encodes.
 check(
   "[dir=rtl] .ft-heatmap-scroll is left on the document direction (heatmapPin relies on rtl)",
   prop("[dir='rtl'] .ft-heatmap-scroll", 'direction') === undefined,
   String(prop("[dir='rtl'] .ft-heatmap-scroll", 'direction')),
+)
+
+// ── (1b) the executed scroll geometry (live-Chromium measurement) ─────────────
+// 900px window ⇒ 1086px content / 564px view ⇒ max = 522.
+const MAX = 522
+check('LTR newest is the positive extreme (+max)', newestScrollLeft(MAX, false) === MAX, String(newestScrollLeft(MAX, false)))
+check('RTL newest is 0 — the RIGHTMOST edge, not -max', newestScrollLeft(MAX, true) === 0, String(newestScrollLeft(MAX, true)))
+check('RTL 0 is at-newest; RTL -max is the oldest months', isAtNewest(0, MAX, true) === true && isAtNewest(-MAX, MAX, true) === false)
+check('RTL scrolling toward the oldest unpins once scrollLeft leaves 0 (beyond sub-pixel tolerance)',
+  isAtNewest(-0.5, MAX, true) === true && isAtNewest(-5, MAX, true) === false)
+check(
+  'both directions fade on the left edge at mount (content hidden left of the viewport)',
+  scrollFades(MAX, MAX, false).left === true && scrollFades(MAX, MAX, false).right === false &&
+    scrollFades(0, MAX, true).left === true && scrollFades(0, MAX, true).right === false,
+)
+check(
+  'RTL at the oldest hides content on the right (right fade)',
+  scrollFades(-MAX, MAX, true).left === false && scrollFades(-MAX, MAX, true).right === true,
+)
+// negative control: the shipped `rtl ? -max : max` target must read as NOT newest.
+check(
+  'NEG: the shipped `rtl ? -max : max` target is not the newest position',
+  (() => {
+    const shipped = (max, rtl) => (rtl ? -max : max)
+    return shipped(MAX, true) !== newestScrollLeft(MAX, true) && isAtNewest(shipped(MAX, true), MAX, true) === false
+  })(),
 )
 // QA-1026 §2: the weekday gutter is now a SIBLING of the scroller
 // (.ft-heatmap-gutter), so the label strip must NOT reserve its width again —
