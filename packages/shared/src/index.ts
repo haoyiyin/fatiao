@@ -27,6 +27,25 @@ export type {
   FlatAnnotationItem,
   AnnotationTargetMessage,
 } from './messageAnnotations'
+export {
+  TAPBACK_EMOJIS,
+  REACTION_MAX_EMOJI_LEN,
+  REACTION_PREVIEW_MAX_CHARS,
+  normalizeReactionEmoji,
+  normalizeMessageReactions,
+  applyReactionChange,
+  mergeReactionPatch,
+  buildReactionUiPatch,
+  pickReactionTarget,
+  formatUserReactionPrompt,
+} from './messageReactions'
+export type {
+  ReactionActor,
+  MessageReaction,
+  MessageReactions,
+  MessageReactionsPatch,
+  ReactionTargetMessage,
+} from './messageReactions'
 export type { CellValue, SheetCell, SheetMerge, SheetTab, SheetModel, DocRun, DocBlock, DocTableCell, DocModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from './office/model'
 export type { SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from './office/model'
 export { CURRENT_PIPELINE_VERSION, normalizeDeck, deckBlockLines, pickFg } from './office/model'

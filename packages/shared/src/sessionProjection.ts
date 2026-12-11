@@ -4,6 +4,14 @@
  * Contract B: projectSessionView({ transcript, uiEvents }) → { messages, diagnostics }
  */
 
+import {
+  mergeReactionPatch,
+  normalizeMessageReactions,
+  type MessageReaction,
+  type MessageReactions,
+  type MessageReactionsPatch,
+} from './messageReactions'
+
 /**
  * #183: a proactive agent run that decides the user must NOT be disturbed
  * answers with exactly this string and nothing else. Projection (reload) and
@@ -94,6 +102,8 @@ export interface ProjectionMessage {
   toolRequestId?: string
   artifactIds?: string[]
   attachments?: ProjectionAttachment[]
+  /** Bidirectional emoji reactions: at most one per actor (`user` / `agent`). */
+  reactions?: MessageReactions
   // pass-through unknowns kept verbatim
   [k: string]: unknown
 }
@@ -152,6 +162,38 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 function cloneMessage(m: Record<string, unknown>): ProjectionMessage {
   // shallow clone, preserve unknown pass-throughs
   return { ...(m as ProjectionMessage) }
+}
+
+/**
+ * Fold one reaction patch record onto another while folding ui-events.
+ * Unlike a plain object spread, an EXPLICIT `null` actor slot is preserved: it
+ * means "retract this actor", and dropping it would let an earlier reaction
+ * from another source patch resurrect on reload. `null` at the top level is a
+ * full clear and stays `null`.
+ */
+function foldReactionPatchRecord(
+  prevPatch: unknown,
+  incomingPatch: unknown,
+): MessageReactionsPatch | undefined {
+  if (incomingPatch === null) return null
+  if (!isRecord(incomingPatch)) return isRecord(prevPatch) ? (prevPatch as MessageReactionsPatch) : undefined
+
+  const out: { user?: MessageReaction | null; agent?: MessageReaction | null } = {}
+  if (isRecord(prevPatch)) {
+    for (const actor of ['user', 'agent'] as const) {
+      if (!(actor in prevPatch)) continue
+      out[actor] = isRecord(prevPatch[actor])
+        ? (prevPatch[actor] as unknown as MessageReaction)
+        : null
+    }
+  }
+  for (const actor of ['user', 'agent'] as const) {
+    if (!(actor in incomingPatch)) continue
+    const value = incomingPatch[actor]
+    if (value === null) out[actor] = null
+    else if (isRecord(value)) out[actor] = value as unknown as MessageReaction
+  }
+  return out
 }
 
 export function projectSessionView(input: ProjectInput): ProjectResult {
@@ -256,11 +298,24 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
         }
         continue
       }
-      next[kk] = vv
+      if (kk === 'reactions') {
+        // Sequential per-actor fold: an earlier actor slot must survive a
+        // later single-actor patch, and an explicit `null` retraction must
+        // survive as `null` (a blind spread would drop it).
+        next[kk] = foldReactionPatchRecord(prev[kk], vv)
+      } else {
+        next[kk] = vv
+      }
     }
     patchesById.set(ev.id, next)
     if (entryKey) {
-      byEntryId.set(entryKey, { ...(byEntryId.get(entryKey) ?? {}), ...next })
+      const prevEntry = byEntryId.get(entryKey) ?? {}
+      const entryNext: Record<string, unknown> = { ...prevEntry }
+      for (const [kk, vv] of Object.entries(next)) {
+        if (kk === 'reactions') entryNext[kk] = foldReactionPatchRecord(prevEntry[kk], vv)
+        else entryNext[kk] = vv
+      }
+      byEntryId.set(entryKey, entryNext)
     }
   }
 
@@ -310,14 +365,40 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
     // #183: exact entryId join first; the legacy `__loc` locator stays as the
     // last fallback for callers that still write locators (unrelated to #183).
     const rowEntryId = typeof raw.entryId === 'string' && raw.entryId.length > 0 ? raw.entryId : undefined
-    const patch =
-      patchesById.get(id) ?? (rowEntryId ? byEntryId.get(rowEntryId) : undefined) ?? locatorAssignment.get(id)
-    if (patch) {
+    // Every applicable source patch, in precedence order (a later source wins
+    // for ordinary keys): locator < __entryId < per-id.
+    const applicable: Record<string, unknown>[] = []
+    const locatorPatch = locatorAssignment.get(id)
+    if (locatorPatch) applicable.push(locatorPatch)
+    if (rowEntryId) {
+      const entryPatch = byEntryId.get(rowEntryId)
+      if (entryPatch) applicable.push(entryPatch)
+    }
+    const idPatch = patchesById.get(id)
+    if (idPatch) applicable.push(idPatch)
+
+    for (const patch of applicable) {
       for (const [kk, vv] of Object.entries(patch)) {
+        // reactions are accumulated per actor below, never blindly overwritten
+        if (kk === 'reactions') continue
         // undefined patch value deletes? No — treat undefined as explicit clear (set to undefined)
         // but keep key for diagnostics; assign directly
         ;(base as Record<string, unknown>)[kk] = vv
       }
+    }
+
+    // Reactions: fold every matched patch through `mergeReactionPatch` so a
+    // user tapback (often joined by locator) and an agent tapback (joined by
+    // entry id) coexist instead of clobbering each other.
+    const hasReactionPatch = applicable.some((p) => 'reactions' in p)
+    if (hasReactionPatch || 'reactions' in base) {
+      let reactions = normalizeMessageReactions((base as Record<string, unknown>).reactions)
+      for (const patch of applicable) {
+        if (!('reactions' in patch)) continue
+        reactions = mergeReactionPatch(reactions, patch.reactions)
+      }
+      if (reactions === undefined) delete (base as Record<string, unknown>).reactions
+      else base.reactions = reactions
     }
     // ensure required fields have sane defaults (pure, no Date.now())
     if (typeof base.content !== 'string') base.content = String((base as Record<string, unknown>).content ?? '')
@@ -372,13 +453,19 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
       diagnostics.supersededSuppressed++
       continue
     }
-    synthesized.push({
+    const synthMessage = {
       ...(patch as Record<string, unknown>),
       id,
       role: role as ProjectionRole,
       content,
       createdAt: typeof patch.createdAt === 'number' ? patch.createdAt : (firstTsById.get(id) ?? 0),
-    } as ProjectionMessage)
+    } as ProjectionMessage
+    // Folded patch records may carry explicit `null` actor slots (retractions);
+    // normalize them onto the synthesized row and never leak `reactions: null`.
+    const synthReactions = normalizeMessageReactions((patch as Record<string, unknown>).reactions)
+    if (synthReactions === undefined) delete (synthMessage as Record<string, unknown>).reactions
+    else synthMessage.reactions = synthReactions
+    synthesized.push(synthMessage)
   }
   if (synthesized.length) {
     synthesized.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))

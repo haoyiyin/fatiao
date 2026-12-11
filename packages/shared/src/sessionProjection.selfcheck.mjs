@@ -586,4 +586,122 @@ function ok(v, msg) { assert.ok(v, msg) }
   console.log('PASS live silent drop is wired to the one shared predicate (#4)')
 }
 
+// 22. Issue #8 — a user tapback persisted through the `__loc` locator survives a
+// reload, replaces cleanly, and retracts cleanly WITHOUT resurrecting the earlier
+// reaction. This is the reload half of the bidirectional reaction contract; the
+// live renderer writes `{ reactions: buildReactionUiPatch(...) }` per event.
+{
+  const transcript = [
+    { id: 'hist-u1', role: 'user', content: 'hello world', createdAt: 100 },
+    { id: 'hist-a1', role: 'assistant', content: 'hi', createdAt: 101 },
+  ]
+  const loc = { role: 'user', prefix: 'hello world', createdAt: 100 }
+  const add = { v: 1, seq: 1, ts: 200, k: 'msg', id: 'live-1', d: { reactions: { user: { emoji: '👍', ts: 10 } }, __loc: loc } }
+  const replace = { v: 1, seq: 2, ts: 201, k: 'msg', id: 'live-1', d: { reactions: { user: { emoji: '🎉', ts: 20 } }, __loc: loc } }
+  const retract = { v: 1, seq: 3, ts: 202, k: 'msg', id: 'live-1', d: { reactions: { user: null }, __loc: loc } }
+
+  const reloaded = projectSessionView({ transcript, uiEvents: [add] })
+  eq(reloaded.messages[0].reactions, { user: { actor: 'user', emoji: '👍', ts: 10 } }, 'user reaction survives reload via __loc')
+  eq(reloaded.messages[1].reactions, undefined, 'sibling row untouched')
+  eq(reloaded.diagnostics.synthesized, 0, 'locator join, not synthesis')
+
+  eq(
+    projectSessionView({ transcript, uiEvents: [add, replace] }).messages[0].reactions,
+    { user: { actor: 'user', emoji: '🎉', ts: 20 } },
+    'later reaction replaces the earlier one',
+  )
+
+  const retracted = projectSessionView({ transcript, uiEvents: [add, replace, retract] })
+  eq(retracted.messages[0].reactions, undefined, 'retraction clears the reaction')
+  ok(!('reactions' in retracted.messages[0]), 'no `reactions: null` key leaks onto ProjectionMessage')
+  // round-trip through a fresh projection (true reload) still yields nothing
+  const again = projectSessionView({ transcript: JSON.parse(JSON.stringify(transcript)), uiEvents: JSON.parse(JSON.stringify([add, replace, retract])) })
+  eq(again.messages[0].reactions, undefined, 'retraction is durable across reload (no resurrection)')
+  console.log('PASS reactions: __loc add/replace/retract (#8)')
+}
+
+// 23. Issue #8 — an agent tapback joined by `__entryId` and a user tapback
+// joined by `__loc` land on the SAME transcript row and must merge, not
+// clobber each other; an ordinary field (`artifactIds`) from either source must
+// still apply.
+{
+  const transcript = [
+    { id: 'hist-a1', entryId: 'e-a1', role: 'assistant', content: 'hello world', createdAt: 101 },
+  ]
+  const uiEvents = [
+    {
+      v: 1, seq: 1, ts: 200, k: 'msg', id: 'live-user',
+      d: { reactions: { user: { emoji: '👍', ts: 10 } }, __loc: { role: 'assistant', prefix: 'hello world', createdAt: 101 } },
+    },
+    {
+      v: 1, seq: 2, ts: 201, k: 'msg', id: 'evt-agent',
+      d: { __entryId: 'e-a1', reactions: { agent: { emoji: '❤️', ts: 11 } } },
+    },
+    {
+      v: 1, seq: 3, ts: 202, k: 'msg', id: 'evt-art',
+      d: { __entryId: 'e-a1', artifactIds: ['art1'] },
+    },
+  ]
+  const r = projectSessionView({ transcript, uiEvents })
+  eq(r.messages.length, 1, 'one row joined by both keys')
+  eq(r.messages[0].reactions, {
+    user: { actor: 'user', emoji: '👍', ts: 10 },
+    agent: { actor: 'agent', emoji: '❤️', ts: 11 },
+  }, 'user (__loc) + agent (__entryId) reactions coexist')
+  eq(r.messages[0].artifactIds, ['art1'], 'artifactIds from the entry-id patch still apply')
+  eq('__entryId' in r.messages[0], false, 'routing key never leaks')
+
+  // a later retraction from the OTHER join key must win over the earlier reaction
+  const crossRetract = projectSessionView({
+    transcript,
+    uiEvents: [
+      uiEvents[0],
+      { v: 1, seq: 2, ts: 201, k: 'msg', id: 'evt-agent', d: { __entryId: 'e-a1', reactions: { user: null } } },
+    ],
+  })
+  eq(crossRetract.messages[0].reactions, undefined, 'retraction through __entryId overrides a __loc reaction')
+  ok(!('reactions' in crossRetract.messages[0]), 'no null key after cross-key retraction')
+  console.log('PASS reactions: __entryId + __loc merge (#8)')
+}
+
+// 24. Issue #8 — sequential add → retract patches built by `buildReactionUiPatch`
+// (exactly what the renderer persists) fold to no reaction at all. This is the
+// negative control for the zombie-tapback bug: a blind object spread would let
+// the earlier `{ user: {...} }` patch win and resurrect the retracted emoji.
+{
+  const { buildReactionUiPatch, applyReactionChange } = await import('./messageReactions.ts')
+  const transcript = [{ id: 'row-1', entryId: 'e-1', role: 'user', content: 'react to me', createdAt: 100 }]
+  const afterAdd = applyReactionChange(undefined, 'user', '👍', 10)
+  const addPatch = buildReactionUiPatch(afterAdd, 'user')
+  const retractPatch = buildReactionUiPatch(undefined, 'user')
+  eq(addPatch, { user: { actor: 'user', emoji: '👍', ts: 10 } }, 'add patch carries only the actor')
+  eq(retractPatch, { user: null }, 'retract patch is an explicit null')
+
+  const added = projectSessionView({
+    transcript,
+    uiEvents: [{ v: 1, seq: 1, ts: 200, k: 'msg', id: 'row-1', d: { __entryId: 'e-1', reactions: addPatch } }],
+  })
+  eq(added.messages[0].reactions, { user: { actor: 'user', emoji: '👍', ts: 10 } }, 'add patch paints the tapback')
+
+  const both = projectSessionView({
+    transcript,
+    uiEvents: [
+      { v: 1, seq: 1, ts: 200, k: 'msg', id: 'row-1', d: { __entryId: 'e-1', reactions: addPatch } },
+      { v: 1, seq: 2, ts: 201, k: 'msg', id: 'row-1', d: { __entryId: 'e-1', reactions: retractPatch } },
+    ],
+  })
+  eq(both.messages[0].reactions, undefined, 'add → retract folds to no reaction')
+  ok(!('reactions' in both.messages[0]), 'the retract does not leave a null key behind')
+  eq(both.diagnostics.synthesized, 0, 'reaction patches never synthesize a message')
+
+  // mutation guard: folding the patches with a blind spread (the bug) would
+  // leave the stale add patch in the folded record.
+  const blind = { ...addPatch, ...retractPatch }
+  eq(blind.user, null, 'sanity: spread keeps the retract...')
+  const buggyFold = { ...retractPatch, ...addPatch }
+  eq(buggyFold.user?.emoji, '👍', 'control: reverse-order spread resurrects the reaction the projection must drop')
+  eq(both.messages[0].reactions, undefined, 'projection does NOT resurrect it')
+  console.log('PASS reactions: sequential add → retract (#8)')
+}
+
 console.log('sessionProjection.selfcheck: all passed')
