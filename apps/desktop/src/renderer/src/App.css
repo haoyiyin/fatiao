@@ -6836,6 +6836,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-size: 13px;
   line-height: 1;
   cursor: default;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
 }
 .ft-reaction-badge--user {
   border: var(--ft-border-strong);
@@ -6851,6 +6852,7 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-reaction-badge--agent {
   background: var(--ft-bg-elevated);
+  border: var(--ft-border-strong);
 }
 .ft-reaction-trigger {
   color: var(--ft-text-secondary);
@@ -6881,6 +6883,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-size: 17px;
   line-height: 1;
   cursor: pointer;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
 }
 .ft-reaction-picker-item:hover,
 .ft-reaction-picker-item:focus-visible {

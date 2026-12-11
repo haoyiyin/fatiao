@@ -45,25 +45,25 @@ function check(name, fn) {
 }
 
 // ── 1. picker geometry (pure helper imported from the shipped component) ───
-check('picker sits 6px above a normal anchor', () => {
+check('picker sits 6px below a normal anchor by default', () => {
   assert.deepEqual(
     computeReactionPickerPosition(
       { left: 100, top: 500, right: 140, bottom: 528 },
       { width: 280, height: 36 },
       { width: 1000, height: 800 },
     ),
-    { left: 100, top: 458 },
+    { left: 100, top: 534 },
   )
 })
 
-check('picker flips below when there is less than 8px of headroom', () => {
+check('picker flips 6px above when below would exceed the viewport bottom', () => {
   assert.deepEqual(
     computeReactionPickerPosition(
-      { left: 100, top: 20, right: 140, bottom: 48 },
+      { left: 100, top: 752, right: 140, bottom: 780 },
       { width: 280, height: 36 },
       { width: 1000, height: 800 },
     ),
-    { left: 100, top: 54 },
+    { left: 100, top: 710 },
   )
 })
 
@@ -74,7 +74,7 @@ check('picker clamps inside a narrow viewport (both edges)', () => {
       { width: 280, height: 36 },
       { width: 100, height: 800 },
     ),
-    { left: 8, top: 458 },
+    { left: 8, top: 534 },
   )
   assert.deepEqual(
     computeReactionPickerPosition(
@@ -82,7 +82,7 @@ check('picker clamps inside a narrow viewport (both edges)', () => {
       { width: 280, height: 36 },
       { width: 400, height: 800 },
     ),
-    { left: 112, top: 458 },
+    { left: 112, top: 534 },
   )
 })
 
@@ -334,6 +334,10 @@ check('every token used by reaction CSS is theme-safe (:root + light parity)', (
   )
   assert.deepEqual(missing, [], `theme-parity tokens missing: ${missing.join(' ')}`)
 })
+check('agent badge uses the strong border token for light-theme contrast', () => {
+  assert.match(reactionCss, /\.ft-reaction-badge--agent\s*\{[^}]*border:\s*var\(--ft-border-strong\);/)
+})
+
 check('badges are compact + right-aligned; the picker is fixed and crisp', () => {
   assert.match(reactionCss, /\.ft-reaction-badge\s*\{[^}]*height:\s*24px;/)
   assert.match(reactionCss, /\.ft-reaction-badge\s*\{[^}]*padding:\s*0 8px;/)

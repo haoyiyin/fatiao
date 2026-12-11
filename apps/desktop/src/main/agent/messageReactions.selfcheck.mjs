@@ -247,6 +247,31 @@ try {
     )
     check('non-empty reactions start a hidden, unattended reaction run', /REACTION_CALLER_SLUG,\s*true,\s*true,\s*botId/s.test(reactBlock))
 
+    const unconfiguredGuardBeforeSubmit = (block) => {
+      const guard = block.indexOf('const hasAuth =')
+      const submit = block.indexOf('const res = await submitGoal(')
+      if (guard === -1 || submit === -1 || submit < guard) return false
+      const slice = block.slice(guard, submit)
+      return (
+        slice.includes('providerHasPiAuth(modelOverride.providerId)') &&
+        slice.includes('hasConfiguredPiAuth()') &&
+        slice.includes('triggered: false') &&
+        slice.includes("reason: 'no-credentials'")
+      )
+    }
+    check(
+      'agent:reactToMessage guards unconfigured models before submitGoal',
+      unconfiguredGuardBeforeSubmit(reactBlock),
+    )
+    check(
+      'negative control: removing the unconfigured-model guard reds the reader',
+      unconfiguredGuardBeforeSubmit(reactBlock.replace('const hasAuth =', 'const mutatedAuth =')) === false,
+    )
+    check(
+      'negative control: dropping the no-credentials reason reds the reader',
+      unconfiguredGuardBeforeSubmit(reactBlock.replace("reason: 'no-credentials'", '')) === false,
+    )
+
     check('src/main/index.ts calls registerChatReactionTools()', /registerChatReactionTools\s*\(\s*\)/.test(indexSrc))
   }
 } finally {

@@ -41,8 +41,9 @@ export interface ReactionPickerPosition {
 }
 
 /**
- * Place the reaction picker above its anchor when there is room, otherwise flip
- * it below. Horizontally it stays inside the viewport with an 8px gutter.
+ * Place the reaction picker below its anchor by default so the assistant text
+ * above stays readable, flipping above only when below would overflow the
+ * viewport. Horizontally it stays inside the viewport with an 8px gutter.
  *
  * Pure and exported so `messageReactions.selfcheck.mjs` can pin the geometry
  * without a DOM.
@@ -57,9 +58,14 @@ export function computeReactionPickerPosition(
     viewport.width - pickerSize.width - VIEWPORT_MARGIN_PX,
   )
   const left = Math.min(Math.max(anchorRect.left, VIEWPORT_MARGIN_PX), leftMax)
+  const below = anchorRect.bottom + PICKER_GAP_PX
   const above = anchorRect.top - pickerSize.height - PICKER_GAP_PX
-  const top =
-    above >= VIEWPORT_MARGIN_PX ? above : anchorRect.bottom + PICKER_GAP_PX
+  const fitsBelow = below + pickerSize.height <= viewport.height - VIEWPORT_MARGIN_PX
+  const top = fitsBelow
+    ? below
+    : above >= VIEWPORT_MARGIN_PX
+      ? above
+      : Math.max(VIEWPORT_MARGIN_PX, viewport.height - pickerSize.height - VIEWPORT_MARGIN_PX)
   return { left, top }
 }
 

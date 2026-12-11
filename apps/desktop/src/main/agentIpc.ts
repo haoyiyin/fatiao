@@ -1593,6 +1593,12 @@ export function registerAgentIpc(
     if (normalized === '') {
       return { ok: true, triggered: false, retracted: true }
     }
+    const hasAuth =
+      (modelOverride ? await providerHasPiAuth(modelOverride.providerId) : false) ||
+      hasConfiguredPiAuth()
+    if (!hasAuth) {
+      return { ok: true, triggered: false, reason: 'no-credentials' }
+    }
     const reactionGoal = formatUserReactionPrompt({ emoji: normalized, messagePreview, messageId })
     const res = await submitGoal(
       sessionId,
