@@ -1899,6 +1899,15 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
             patch.__entryId = target.entryId
           }
           queueUiEvent(action.sessionId, 'msg', action.messageId, patch)
+          // A tapback must survive an immediate reload: flush the debounced
+          // ui-event queue right away instead of waiting out the 200ms window.
+          if (action.reactionsPatch !== undefined) {
+            if (uiTimerRef.current != null) {
+              window.clearTimeout(uiTimerRef.current)
+              uiTimerRef.current = null
+            }
+            flushUiQueue()
+          }
         }
       }
     } else if (action.type === 'artifact/append' && action.artifact) {

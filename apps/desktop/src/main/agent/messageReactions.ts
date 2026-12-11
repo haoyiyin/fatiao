@@ -277,7 +277,6 @@ export async function applyAgentReaction(raw: {
 
   let persisted = false
   let resolvedEntryId: string | undefined
-  let targetId: string | undefined
   let target: ReturnType<typeof pickReactionTarget> = null
   try {
     const entries = await (transcriptUserEntriesResolver ?? defaultTranscriptUserEntries)(sessionId)
@@ -286,7 +285,6 @@ export async function applyAgentReaction(raw: {
       ...(messagesBack !== undefined ? { messagesBack } : {}),
       role: 'user',
     })
-    targetId = target?.id
     if (target && typeof target.entryId === 'string' && target.entryId.length > 0) {
       resolvedEntryId = target.entryId
       const reaction: { agent: MessageReaction } | undefined = retracted
@@ -309,9 +307,9 @@ export async function applyAgentReaction(raw: {
     actor: 'agent',
     emoji,
     ts,
-    ...(messageId ?? targetId ? { messageId: messageId ?? targetId } : {}),
+    ...(messageId !== undefined ? { messageId } : {}),
     ...(resolvedEntryId ? { entryId: resolvedEntryId } : {}),
-    ...(messagesBack !== undefined ? { messagesBack } : {}),
+    ...(messageId === undefined ? { messagesBack: messagesBack ?? 0 } : {}),
     persisted,
     ackId,
   }

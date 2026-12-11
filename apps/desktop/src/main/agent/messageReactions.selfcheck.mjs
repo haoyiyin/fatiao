@@ -92,6 +92,37 @@ try {
     check('projection restores reactions.agent.emoji', projected.messages[0]?.reactions?.agent?.emoji === '👍', JSON.stringify(projected.messages[0]))
     check('projection never resurrects a user slot', projected.messages[0]?.reactions?.user === undefined)
     check('the broadcast names the target entry', broadcasts.at(-1)?.entryId === ENTRY_ID, JSON.stringify(broadcasts.at(-1)))
+    const payload = broadcasts.at(-1)
+    check(
+      'an implicit target omits messageId (renderer joins by entryId/messagesBack)',
+      payload?.messageId === undefined,
+      JSON.stringify(payload),
+    )
+    check('an implicit target carries the resolved transcript entryId', payload?.entryId === ENTRY_ID, JSON.stringify(payload))
+    check('an implicit target carries messagesBack 0', payload?.messagesBack === 0, JSON.stringify(payload))
+  }
+
+  // ── 1b. explicit messageId is exact; implicit offsets are forwarded ─────
+  {
+    const offset = await reactions.applyAgentReaction({ sessionId: SESSION_ID, emoji: '🌟', messagesBack: 1 })
+    check('an offset call returns ok', offset.ok === true, JSON.stringify(offset))
+    check(
+      'an implicit target forwards the passed messagesBack offset',
+      broadcasts.at(-1)?.messagesBack === 1,
+      JSON.stringify(broadcasts.at(-1)),
+    )
+    check(
+      'an offset with no matching user turn still omits entryId',
+      broadcasts.at(-1)?.entryId === undefined,
+      JSON.stringify(broadcasts.at(-1)),
+    )
+
+    const explicit = await reactions.applyAgentReaction({ sessionId: SESSION_ID, emoji: '🌟', messageId: ENTRY_ID })
+    check('explicit messageId returns ok', explicit.ok === true, JSON.stringify(explicit))
+    const payload = broadcasts.at(-1)
+    check('explicit messageId is preserved on the broadcast', payload?.messageId === ENTRY_ID, JSON.stringify(payload))
+    check('explicit messageId omits messagesBack', payload?.messagesBack === undefined, JSON.stringify(payload))
+    check('explicit messageId still carries the resolved entryId', payload?.entryId === ENTRY_ID, JSON.stringify(payload))
   }
 
   // ── 2. replace + retract ────────────────────────────────────────────────

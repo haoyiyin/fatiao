@@ -2240,12 +2240,16 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         ack(ackId, false, 'unknown-session')
         return
       }
-      const picked = pickReactionTarget(session.messages, {
-        messageId: typeof p.messageId === 'string' ? p.messageId : undefined,
-        entryId: typeof p.entryId === 'string' ? p.entryId : undefined,
-        messagesBack: typeof p.messagesBack === 'number' ? p.messagesBack : undefined,
-        role: 'user',
-      })
+      const explicitMessageId =
+        typeof p.messageId === 'string' && p.messageId ? p.messageId : undefined
+      const entryId = typeof p.entryId === 'string' && p.entryId ? p.entryId : undefined
+      const messagesBack = typeof p.messagesBack === 'number' ? p.messagesBack : undefined
+      const picked = explicitMessageId
+        ? pickReactionTarget(session.messages, { messageId: explicitMessageId, role: 'user' })
+        : (entryId
+            ? pickReactionTarget(session.messages, { entryId, role: 'user' })
+            : null) ??
+          pickReactionTarget(session.messages, { messagesBack: messagesBack ?? 0, role: 'user' })
       if (!picked) {
         ack(ackId, false, 'no-target')
         return

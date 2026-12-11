@@ -162,6 +162,69 @@ check('the bridge does not gain a second reply/prompt path for reactions', () =>
   assert.doesNotMatch(bridgeSrc, /formatUserReactionPrompt/)
 })
 
+// ── 4b. live target resolution: entryId first, then messagesBack ────────────
+function hasLiveReactionFallback(source) {
+  const start = source.indexOf('const explicitMessageId')
+  const end = source.indexOf('const target = picked', start)
+  if (start === -1 || end === -1 || end <= start) return false
+  const block = source.slice(start, end)
+  const explicitAt = block.indexOf("pickReactionTarget(session.messages, { messageId: explicitMessageId, role: 'user' })")
+  const entryAt = block.indexOf("pickReactionTarget(session.messages, { entryId, role: 'user' })")
+  const fallbackAt = block.indexOf(') ??')
+  const backAt = block.indexOf("pickReactionTarget(session.messages, { messagesBack: messagesBack ?? 0, role: 'user' })")
+  if (explicitAt === -1 || entryAt === -1 || fallbackAt === -1 || backAt === -1) return false
+  if (!(explicitAt < entryAt && entryAt < fallbackAt && fallbackAt < backAt)) return false
+  // An explicit messageId miss must never be retargeted positionally.
+  return !block.slice(explicitAt, entryAt).includes('messagesBack')
+}
+
+check('useAgentBridge falls back entryId -> messagesBack only when messageId is absent', () => {
+  assert.equal(hasLiveReactionFallback(bridgeSrc), true)
+})
+check('negative control — dropping the messagesBack fallback reds the bridge reader', () => {
+  assert.equal(
+    hasLiveReactionFallback(
+      bridgeSrc.replace(
+        "pickReactionTarget(session.messages, { messagesBack: messagesBack ?? 0, role: 'user' })",
+        'null',
+      ),
+    ),
+    false,
+  )
+})
+check('negative control — an explicit messageId joining the positional fallback fails', () => {
+  const mutated = bridgeSrc.replace(
+    "? pickReactionTarget(session.messages, { messageId: explicitMessageId, role: 'user' })",
+    "? pickReactionTarget(session.messages, { messageId: explicitMessageId, role: 'user' }) ?? pickReactionTarget(session.messages, { messagesBack: messagesBack ?? 0, role: 'user' })",
+  )
+  assert.equal(hasLiveReactionFallback(mutated), false)
+})
+
+// ── 4c. reaction ui-events are flushed immediately, not after the debounce ──
+function hasImmediateReactionFlush(source) {
+  const start = source.indexOf("} else if (action.type === 'message/update') {")
+  const end = source.indexOf("} else if (action.type === 'artifact/append'", start)
+  if (start === -1 || end === -1 || end <= start) return false
+  const branch = source.slice(start, end)
+  const queueAt = branch.indexOf("queueUiEvent(action.sessionId, 'msg', action.messageId, patch)")
+  const guardAt = branch.indexOf('action.reactionsPatch !== undefined', queueAt)
+  const flushAt = branch.lastIndexOf('flushUiQueue()')
+  return queueAt !== -1 && guardAt > queueAt && flushAt > guardAt
+}
+
+check('SessionContext flushes the ui-event queue immediately for reaction patches', () => {
+  assert.equal(hasImmediateReactionFlush(sessionContextSrc), true)
+  assert.match(sessionContextSrc, /if \(action\.reactionsPatch !== undefined\) \{[\s\S]{0,220}flushUiQueue\(\)/)
+})
+check('negative control — removing the immediate reaction flush reds the context reader', () => {
+  const mutated = sessionContextSrc.replace(
+    'if (action.reactionsPatch !== undefined) {\n            if (uiTimerRef.current != null) {',
+    'if (false) {\n            if (uiTimerRef.current != null) {',
+  )
+  assert.notEqual(mutated, sessionContextSrc, 'the negative control must mutate the reaction flush guard')
+  assert.equal(hasImmediateReactionFlush(mutated), false)
+})
+
 // ── 5. bubble wiring ────────────────────────────────────────────────────────
 check('MessageBubble renders badges and the picker trigger', () => {
   assert.match(bubbleSrc, /import \{ ReactionBadges, ReactionPickerButton \} from '\.\/ReactionBar'/)
