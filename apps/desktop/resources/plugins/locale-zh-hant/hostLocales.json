@@ -128,6 +128,8 @@
     "chat.failed": "執行失敗",
     "chat.unknownError": "未知錯誤",
     "chat.sessionStartedAt": "{date} {time}",
+    "chat.loadOlder": "載入更早訊息",
+    "chat.loadingOlder": "載入中…",
     "chat.gapDivider.today": "{time}",
     "chat.gapDivider.yesterday": "昨天 {time}",
     "chat.gapDivider.older": "{date} {time}",

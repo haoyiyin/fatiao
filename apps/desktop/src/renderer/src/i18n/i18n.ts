@@ -430,6 +430,8 @@ export type MessageKey =
   | 'chat.failed'
   | 'chat.unknownError'
   | 'chat.sessionStartedAt'
+  | 'chat.loadOlder'
+  | 'chat.loadingOlder'
   | 'chat.jumpToBottom'
   | 'chat.jumpToLatest'
   | 'chat.gapDivider.today'
@@ -1194,6 +1196,10 @@ const zh: Record<MessageKey, string> = {
   // 会话首行的时间戳（侧栏行不再显示时间）。{date} 是本地化的短日期，{time} 是 24/12
   // 小时制的本地化时间；中文里两者直接相邻，英文用 `at` 连起来（Oct 16 at 20:04）。
   'chat.sessionStartedAt': '{date} {time}',
+  // F4 分页：最后一批 50 条可能折叠成 1 条过程轨道 + 1 段短总结，容器没有滚动条，
+  // 滚到顶的分页监听永远不会触发 —— 所以要有这个始终可见的按钮。
+  'chat.loadOlder': '加载更早消息',
+  'chat.loadingOlder': '正在加载…',
   'chat.jumpToBottom': '↓ 回到底部',
   'chat.jumpToLatest': '↓ 回到最新',
   // 消息之间的时间分隔线（间隔 ≥ 15 分钟才出现）。今天只显示时间，昨天加「昨天」，
@@ -1964,6 +1970,11 @@ const en: Record<MessageKey, string> = {
   'chat.failed': 'Failed',
   'chat.unknownError': 'Unknown error',
   'chat.sessionStartedAt': '{date} at {time}',
+  // F4 pagination: the last page of 50 raw entries can fold into one process rail
+  // plus one short summary — no scrollbar, so the scroll-top listener never fires.
+  // This button is the trigger that does not depend on overflow.
+  'chat.loadOlder': 'Load older messages',
+  'chat.loadingOlder': 'Loading…',
   'chat.jumpToBottom': '↓ Back to bottom',
   'chat.jumpToLatest': '↓ Latest',
   // Divider between messages when a significant gap passed (≥ 15 min). Today

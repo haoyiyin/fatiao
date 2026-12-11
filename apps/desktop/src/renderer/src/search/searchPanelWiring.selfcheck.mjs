@@ -122,8 +122,8 @@ check('sidebar filters visible sessions using the title matcher', () =>
   assert.ok(has(left, 'sessionTitleMatches(s.title, searchQuery)')))
 check('sidebar message click sets a jump', () =>
   assert.ok(has(left, 'requestMessageJump(sessionId, messageId)')))
-check('sidebar uses the filtered list for rendering', () =>
-  assert.ok(has(left, 'filteredSessions.map')))
+check('sidebar uses the filtered lists for rendering', () =>
+  assert.ok((has(left, 'filteredGroups.map') || has(left, '(filteredGroups as ProjectGroup[]).map')) && has(left, 'filteredDefaultGroup.sessions.map')))
 
 // ── AppShell: library seeding ────────────────────────────────────────────────
 check('shell seeds the library query on artifact hit', () => {

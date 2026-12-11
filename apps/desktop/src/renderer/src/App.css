@@ -790,6 +790,37 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   flex-direction: column;
 }
 .ft-chat-messages-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* F4 — 「加载更早消息」. A centred ghost pill at the top of the transcript. Token
+   names are the ones declared in BOTH theme blocks: `--ft-border` is the border
+   SHORTHAND (never `1px solid var(...)`), the hover foreground is
+   `--ft-text-title` (there is no `--ft-text-primary` in this stylesheet), and the
+   surface stays flat — no shadow, no fill beyond `--ft-bg-elevated`. */
+.ft-load-older-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 8px;
+}
+.ft-load-older-btn {
+  appearance: none;
+  border: var(--ft-border);
+  border-radius: 999px;
+  background: var(--ft-bg-elevated);
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 4px 12px;
+  cursor: pointer;
+  box-shadow: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ft-load-older-btn:hover:not(:disabled) {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
+}
+.ft-load-older-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 .ft-hero {
   flex: 1;
   display: flex;

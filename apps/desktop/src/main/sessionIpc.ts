@@ -865,7 +865,15 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const transcriptDir = resolveTranscriptDir(abs)
       const { SessionManager, buildContextEntries, sessionEntryToContextMessages } =
         await loadPiSessionManager()
-      const infos = await SessionManager.list(abs, transcriptDir)
+      let infos = await SessionManager.list(abs, transcriptDir)
+      // Moved/copied data root (or macOS /tmp vs /private/tmp): `list` filters the
+      // jsonl headers by `header.cwd === abs`, so a transcript that still records
+      // its ORIGINAL cwd never matches and the session silently looks empty.
+      // `transcriptDir` belongs to exactly one session, so its contents are ours
+      // regardless of the cwd recorded inside them — fall back to it.
+      if (infos.length === 0 && typeof SessionManager.listAll === 'function') {
+        infos = await SessionManager.listAll(transcriptDir)
+      }
       if (!infos.length) return success({ messages: [], hasMore: false, nextBeforeOffset: null })
       infos.sort((a, b) => b.modified.getTime() - a.modified.getTime())
       const sm = SessionManager.open(infos[0].path, transcriptDir, abs)
