@@ -91,7 +91,21 @@ for (const slug of readdirSync(PACKS).sort()) {
   if (existsSync(localePath)) tables[slug] = readJson(localePath)
 }
 
-check(rows.length > 40, `fixture: read ${rows.length} shipped plugin manifests from resources/plugins`)
+// The fixture is whatever ships in `resources/plugins` TODAY — a hardcoded
+// count (this used to assert > 40, then 36) turns red every time a bundled pack
+// is retired, which is what PR #4's `soul` removal did. Pin the shape instead:
+// at least 30 packs (so a broken/renamed resources dir cannot pass with a
+// near-empty fixture) and exact agreement between the rows built here and the
+// `<slug>/plugin.json` directories actually present on disk.
+const shippedManifestDirs = readdirSync(PACKS).filter((slug) =>
+  existsSync(join(PACKS, slug, 'plugin.json')),
+)
+check(rows.length >= 30, `fixture: at least 30 shipped plugin manifests (read ${rows.length})`)
+eq(
+  rows.length,
+  shippedManifestDirs.length,
+  `fixture: every shipped plugin.json on disk produced exactly one row (${rows.length} rows / ${shippedManifestDirs.length} manifests)`,
+)
 
 const autoRow = rows.find((r) => r.slug === 'automation')
 check(!!autoRow, 'fixture: the automation pack is among them')
