@@ -659,6 +659,7 @@ function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionI
         ...(message.entryId ? { entryId: message.entryId } : {}),
         emoji: nextEmoji,
         messagePreview: body.slice(0, 300),
+        alreadyPersisted: true,
         ...(active?.modelOverride ? { modelOverride: active.modelOverride } : {}),
         ...(active?.permissionMode && typeof active.permissionMode === 'object'
           ? { permissionMode: active.permissionMode }

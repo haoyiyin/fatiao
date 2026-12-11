@@ -241,6 +241,9 @@ check('MessageBubble user reaction toggles, patches one actor, and fires the hos
   assert.match(bubbleSrc, /reactionsPatch: uiPatch/)
   assert.match(bubbleSrc, /window\.api\.agentReactToMessage\?\.\(\{/)
   assert.match(bubbleSrc, /messagePreview: body\.slice\(0, 300\)/)
+  // The renderer already dispatched `reactionsPatch` and flushed
+  // ui-events.jsonl, so the host call must not append the ui-event twice.
+  assert.match(bubbleSrc, /window\.api\.agentReactToMessage\?\.\(\{[\s\S]{0,500}?alreadyPersisted: true,/)
   assert.match(bubbleSrc, /hovered \|\| focused \|\| reactionPickerOpen/)
 })
 check('assistant action strip is kept visible while the picker is open', () => {
