@@ -32,7 +32,7 @@ export function createSendFileTool(deps) {
     const cfg = readConfig()
     if (!cfg.enabled) throw new Error('Telegram 渠道未开启，先在渠道页面打开总开关')
     const bots = listBots()
-    if (bots.length === 0) throw new Error('还没有添加机器人，先在渠道页面添加一个')
+    if (bots.length === 0) throw new Error('还没有添加 Bot，先在渠道页面添加一个')
 
     const filePath = typeof args?.path === 'string' ? args.path.trim() : ''
     if (!filePath) throw new Error('path is required')
@@ -46,7 +46,7 @@ export function createSendFileTool(deps) {
     const botId = typeof session.botId === 'string' ? session.botId : ''
     const bot = bots.find((b) => b.id === botId)
     if (!bot || !bot.enabled || !bot.secret.token) {
-      throw new Error('这个会话所属的机器人已停用，无法发送文件')
+      throw new Error('这个会话所属的 Bot 已停用，无法发送文件')
     }
     const maxMB = Math.max(1, Math.min(bot.maxFileMB, UPLOAD_MAX_MB))
     if (st.size > maxMB * 1024 * 1024) {

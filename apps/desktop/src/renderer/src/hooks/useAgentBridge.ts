@@ -1038,6 +1038,34 @@ export function applyAgentEvent(
     // replay. Recorded BEFORE the row is dispatched — ordering is what makes
     // this distinguishable from a replayed duplicate.
     latchSegmentBoundary(streamMsg, event)
+    // U5 — thinking that runs DIRECTLY into a tool call (no text delta in
+    // between) never closed its thinking clock: the only close site is the first
+    // TEXT delta of the row. Close it here, so the rail's thinking step and the
+    // persisted ui-event carry the real thinking time for thinking-before-tool
+    // steps. Same helper/state conventions as `latchSegmentBoundary`: the active
+    // entry for this turn, else the active entry for this run.
+    const thinkingEntry =
+      streamMsg.get(streamKeyFor(event)) ??
+      (() => {
+        const alt = activeStreamKey(streamMsg, event.sessionId, event.runId)
+        return alt !== undefined ? streamMsg.get(alt) : undefined
+      })()
+    if (
+      thinkingEntry &&
+      thinkingEntry.thinking.length > 0 &&
+      thinkingEntry.thinkingStartedAt &&
+      !thinkingEntry.thinkingEndedAt
+    ) {
+      const thinkEndTs = event.ts || Date.now()
+      thinkingEntry.thinkingEndedAt = thinkEndTs
+      dispatch({
+        type: 'message/update',
+        sessionId: sid,
+        messageId: thinkingEntry.messageId,
+        silent: true,
+        thinkingDurationMs: Math.max(0, thinkEndTs - thinkingEntry.thinkingStartedAt),
+      } as SessionAction)
+    }
     // Slice 1B: persist the producer's exact tool-call id (conditional spread —
     // id-less events keep the byte-identical legacy payload).
     const startCallId = toolCallIdOf(event.call)

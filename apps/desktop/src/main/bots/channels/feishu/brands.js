@@ -27,7 +27,7 @@ export const BRANDS = Object.freeze({
       'https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/events/receive',
     label: '飞书',
     labelEn: 'Feishu',
-    botLabel: '飞书机器人',
+    botLabel: '飞书 Bot',
   }),
   lark: Object.freeze({
     id: 'lark',
@@ -38,7 +38,7 @@ export const BRANDS = Object.freeze({
       'https://open.larksuite.com/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/events/receive',
     label: 'Lark',
     labelEn: 'Lark',
-    botLabel: 'Lark 机器人',
+    botLabel: 'Lark Bot',
   }),
 })
 

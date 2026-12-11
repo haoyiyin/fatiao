@@ -174,7 +174,7 @@ export function updateBot(dataDir, id, patch) {
   const bots = readBots(dataDir)
   const prev = findBot(bots, id)
   if (!prev) {
-    const err = new Error(`找不到机器人：${id}`)
+    const err = new Error(`找不到 Bot：${id}`)
     err.code = 'E_BOT_NOT_FOUND'
     throw err
   }
@@ -205,7 +205,7 @@ export function removeBot(dataDir, id) {
   const bots = readBots(dataDir)
   const next = bots.filter((b) => b.id !== String(id || ''))
   if (next.length === bots.length) {
-    const err = new Error(`找不到机器人：${id}`)
+    const err = new Error(`找不到 Bot：${id}`)
     err.code = 'E_BOT_NOT_FOUND'
     throw err
   }
@@ -255,7 +255,7 @@ export function botReady(bot) {
 export function allowPeer(dataDir, id, peerId) {
   const bot = findBot(readBots(dataDir), id)
   if (!bot) {
-    const err = new Error(`找不到机器人：${id}`)
+    const err = new Error(`找不到 Bot：${id}`)
     err.code = 'E_BOT_NOT_FOUND'
     throw err
   }

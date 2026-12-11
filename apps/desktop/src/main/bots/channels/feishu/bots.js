@@ -290,8 +290,8 @@ export function addBot(dataDir, input, opts = {}) {
   // (callers that already have an idempotent bot id — tests, hand-built stores).
   const requested = typeof input?.id === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.id) ? input.id : ''
   const bot = normalizeBot(input, null, { ...opts, id: requested || opts.id || newBotId(bots.map((b) => b.id), opts.rand) })
-  if (!bot.id) throw new Error('无法分配机器人 id')
-  if (bots.some((b) => b.id === bot.id)) throw new Error(`机器人 id 重复：${bot.id}`)
+  if (!bot.id) throw new Error('无法分配 Bot id')
+  if (bots.some((b) => b.id === bot.id)) throw new Error(`Bot id 重复：${bot.id}`)
   writeStore(dataDir, [...bots, bot])
   return bot
 }
@@ -299,7 +299,7 @@ export function addBot(dataDir, input, opts = {}) {
 export function updateBot(dataDir, id, patch) {
   const bots = listBots(dataDir)
   const index = bots.findIndex((b) => b.id === str(id))
-  if (index < 0) throw new Error(`找不到机器人：${id}`)
+  if (index < 0) throw new Error(`找不到 Bot：${id}`)
   // Partial patch: normalizeBot keeps every field the patch does not mention
   // (including the appSecret when the UI hands the mask back).
   const next = normalizeBot(patch, bots[index])
@@ -320,7 +320,7 @@ export function removeBot(dataDir, id) {
 export function setBotEnabled(dataDir, id, enabled) {
   const bots = listBots(dataDir)
   const index = bots.findIndex((b) => b.id === str(id))
-  if (index < 0) throw new Error(`找不到机器人：${id}`)
+  if (index < 0) throw new Error(`找不到 Bot：${id}`)
   const merged = [...bots]
   merged[index] = { ...bots[index], enabled: enabled !== false }
   writeStore(dataDir, merged)

@@ -322,13 +322,17 @@ async function main() {
     }
   }
 
-  // ── Lane C: pack slug rename migration (prompt → soul) ──────────────────
-  // The migration must move an old-install pack dir to its new slug, refresh
-  // the pack body from the shipped copy, keep the user's edited config.json
-  // byte-identical, and follow the slug through every key map.
+  // ── Lane C: pack slug rename migration (prompt → soul) + soul retirement ─
+  // Historically the migration moved an old-install pack dir to its new slug and
+  // refreshed its body. `soul` is now a RETIRED bundled slug (per-bot persona owns
+  // identity/style), so the contract is: renames still happen first, but the
+  // renamed dir is parked (`soul.retired*`) + tombstoned on the SAME boot, its
+  // user config.json survives byte-identical, and fresh seeding never creates
+  // `soul/`. The rename itself (prompt → soul) must stay intact.
   check('C LEGACY_SLUG_RENAMES maps prompt → soul', LEGACY_SLUG_RENAMES.prompt === 'soul')
+  check("C(0) RETIRED_BUNDLED_SLUGS includes 'soul' (persona replaced the pack)", RETIRED_BUNDLED_SLUGS.has('soul'))
 
-  // ── (a) rename takeover: dir moved, user config kept, body refreshed ─────
+  // ── (a) ancient prompt/ install: renamed, parked + tombstoned same boot ────
   {
     const dr = makeRoot()
     try {
@@ -347,12 +351,41 @@ async function main() {
         },
         () => seedBundledPlugins(dr),
       )
-      const soulDir = join(dr, 'agent', 'plugins', 'soul')
-      check('C(a) renamed dir exists', existsSync(join(soulDir, 'plugin.json')))
-      check('C(a) legacy dir is gone', !existsSync(promptDir))
-      check('C(a) user config.json survives byte-identical', read(join(soulDir, 'config.json')) === '{"prompt":"MY PROMPT"}\n')
-      check('C(a) manifest id follows the dir', JSON.parse(read(join(soulDir, 'plugin.json'))).id === 'soul')
-      check('C(a) bundled body refreshed', read(join(soulDir, 'stale.js')) === 'bundled body\n')
+      const plugins = join(dr, 'agent', 'plugins')
+      const soulDir = join(plugins, 'soul')
+      const parked = join(plugins, 'soul.retired')
+      check('C(a) legacy prompt dir is gone', !existsSync(promptDir))
+      check('C(a) live soul dir never exists (retired)', !existsSync(soulDir))
+      check('C(a) renamed install is parked as soul.retired on the same boot', existsSync(join(parked, 'plugin.json')))
+      check('C(a) user config.json survives byte-identical', read(join(parked, 'config.json')) === '{"prompt":"MY PROMPT"}\n')
+      check('C(a) manifest id follows the rename before retirement', JSON.parse(read(join(parked, 'plugin.json'))).id === 'soul')
+      // The pack is retired before the seed loop: its body must NOT be refreshed.
+      check('C(a) retired pack body is not refreshed from the bundle', read(join(parked, 'stale.js')) === 'old body\n')
+      const uninstalled = JSON.parse(read(join(plugins, 'uninstalled.json')) ?? '[]')
+      check('C(a) soul is tombstoned on the same boot', Array.isArray(uninstalled) && uninstalled.includes('soul'))
+      // Idempotent second boot: nothing new is parked.
+      withSeedRoot(
+        { soul: { 'plugin.json': JSON.stringify({ id: 'soul', name: 'soul', api: 2 }, null, 2) } },
+        () => seedBundledPlugins(dr),
+      )
+      check('C(a) second boot parks nothing new', !existsSync(soulDir) && !existsSync(join(plugins, 'soul.retired-2')))
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── (a2) fresh seeding never ships soul/ even with no tombstone ────────────
+  {
+    const dr = makeRoot()
+    try {
+      withSeedRoot(
+        { soul: { 'plugin.json': JSON.stringify({ id: 'soul', api: 2 }, null, 2) } },
+        () => seedBundledPlugins(dr),
+      )
+      const plugins = join(dr, 'agent', 'plugins')
+      check('C(a2) fresh seeding never seeds soul/', !existsSync(join(plugins, 'soul')))
+      const uninstalled = JSON.parse(read(join(plugins, 'uninstalled.json')) ?? '[]')
+      check('C(a2) fresh seeding tombstones soul', Array.isArray(uninstalled) && uninstalled.includes('soul'))
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }

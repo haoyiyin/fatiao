@@ -247,7 +247,6 @@ const EXPECTED_BUNDLED = [
   'provider-qwen',
   'provider-xai',
   'provider-zai',
-  'soul',
   'subagent',
   'three-tone-chime',
   'todo',

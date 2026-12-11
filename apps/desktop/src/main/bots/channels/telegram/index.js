@@ -642,7 +642,7 @@ export function createRuntime(deps) {
     botsVerify: async (args) => {
       const a = args && typeof args === 'object' ? args : {}
       const bot = currentBot(str(a.botId))
-      if (!bot || !bot.secret.token) throw new Error('这个机器人还没有令牌')
+      if (!bot || !bot.secret.token) throw new Error('这个 Bot 还没有令牌')
       const cfg = readConfig()
       const me = await getMe({ baseUrl: cfg.baseUrl, token: bot.secret.token })
       const patch = {

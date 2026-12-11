@@ -262,7 +262,7 @@ export function createInbound(spec) {
     } else if (cmd === '/status') {
       const live = readSession(dir(), core.sessionIdFor(roomKey, channel))
       reply = [
-        `机器人：${bot.label}`,
+        `Bot：${bot.label}`,
         `智能体：${agent?.name || agent?.id || '未绑定'}`,
         `白名单：${bot.dmPolicy === 'open' ? '所有人' : `${(bot.allowedUserIds || []).length} 个用户`}`,
         `群聊：${bot.groupPolicy === 'mention' ? '仅 @ 时响应' : bot.groupPolicy === 'all' ? '全部消息' : '不响应'}`,

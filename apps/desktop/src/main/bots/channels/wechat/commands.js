@@ -87,7 +87,7 @@ export function createCommands(deps) {
     let replyText = ''
     if (cmd === '/new' || cmd === '/reset') {
       if (!roomKey) {
-        replyText = '这个机器人还没绑定智能体，先在发条里完成绑定，再开新会话。'
+        replyText = '这个 Bot 还没绑定智能体，先在发条里完成绑定，再开新会话。'
       } else {
         rotateRoom(roomKey, channel)
         replyText = '已开启新会话，之前的内容还在左侧任务列表里。直接说你要做什么就行。'
@@ -95,7 +95,7 @@ export function createCommands(deps) {
     } else if (cmd === '/status') {
       const st = cfg.enabled ? '' : '（渠道当前已关闭）'
       replyText = [
-        `机器人：微信（单聊）`,
+        `Bot：微信（单聊）`,
         `智能体：${agent ? agent.name || agent.id : '未绑定'}`,
         `状态：${stateLabel()}${st}`,
         `过程消息：${progressLabel(progressLevelFor(agent))}`,
@@ -105,7 +105,7 @@ export function createCommands(deps) {
         .join('\n')
     } else if (cmd === '/stop') {
       if (!sessionId) {
-        replyText = '这个机器人还没绑定智能体，当前没有在跑的任务。'
+        replyText = '这个 Bot 还没绑定智能体，当前没有在跑的任务。'
       } else {
         let stopped = false
         try {
