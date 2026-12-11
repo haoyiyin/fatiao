@@ -130,6 +130,36 @@ check("listLocales includes new overlay locale 'ja'", listLocales().includes('ja
 check("t('ja','nav.settings') = registered host overlay", t('ja', 'nav.settings') === '設定')
 resetLocaleOverlays(['ja'])
 
+// ── case-insensitive overlay lookup: overlays are registered under a lowercase
+// id (the shipped pack is `locale-zh-hant`, so its overlay id is `zh-hant`), but
+// callers legitimately pass BCP-47 casing (`zh-Hant`). The old t() did only
+// overlay.get(locale), so `zh-Hant` missed the overlay and silently rendered the
+// en base dict — a Traditional UI showing English. ──
+resetLocaleOverlays()
+registerLocaleStrings('zh-hant', { 'nav.settings': '設定（繁體）', 'nav.tavern': 'TAVERN_OVERLAY_MARKER' })
+check(
+  "t('zh-Hant','nav.settings') resolves the lowercase 'zh-hant' overlay",
+  t('zh-Hant', 'nav.settings') === '設定（繁體）',
+)
+check(
+  "t('zh-hant','nav.settings') still resolves (exact id unchanged)",
+  t('zh-hant', 'nav.settings') === '設定（繁體）',
+)
+check(
+  "NEG: t('zh-Hant','nav.settings') is NOT the en base-dict fallback",
+  t('zh-Hant', 'nav.settings') !== t('en', 'nav.settings'),
+)
+// the nav.tavern branch reads the overlay too, so the same casing rule applies
+check(
+  "t('zh-Hant','nav.tavern') prefers the 'zh-hant' overlay over the built-in label",
+  t('zh-Hant', 'nav.tavern') === 'TAVERN_OVERLAY_MARKER',
+)
+resetLocaleOverlays(['zh-hant'])
+check(
+  "after reset, t('zh-Hant','nav.tavern') is the built-in zh-hant label, not the overlay",
+  t('zh-Hant', 'nav.tavern') === '酒館' && t('zh-Hant', 'nav.tavern') !== 'TAVERN_OVERLAY_MARKER',
+)
+
 // ── localeDisplayName: self-name for unknown locale codes ──
 resetLocaleOverlays()
 check("localeDisplayName('zh') = '中文'", localeDisplayName('zh') === '中文')

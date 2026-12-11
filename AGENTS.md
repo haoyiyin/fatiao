@@ -279,6 +279,24 @@ easier.
   directories and remove them in a `finally`.
 - **Keep modules single-purpose.** One behaviour per file with a colocated
   `<module>.selfcheck.mjs`; prefer extending an existing helper over adding a parallel one.
+- **Horizontal rows stay logical.** In the RTL scroller/label split (`.ft-heatmap-scroll` plus
+  `[dir='rtl'] .ft-heatmap-body` in `App.css`) the inner timelines are pinned to LTR while the
+  scroller keeps the document direction, because Chromium's RTL model puts the newest week at
+  `scrollLeft === 0` and the oldest at `-max` (`chat/heatmapPin.ts`). KPI rows therefore separate
+  their cells with logical `border-inline-start` / `padding-inline-start`, never physical
+  `border-left` / `padding-left`, or the divider lands on the wrong cell under `[dir=rtl]`.
+- **Device-flow OAuth stays origin-pinned.** Adapters in `agent/oauth/providers/` (`grok.ts`,
+  `minimax.ts`, …) resolve `verification_uri` against their configured OAuth origin, allowing
+  loopback HTTP only for local test servers and trusted HTTPS vendor domains otherwise. A provider
+  that echoes an arbitrary URI from the token response hands the user to an attacker-controlled page.
+- **Locale overlays resolve case-insensitively.** `i18n.ts#t()` lowercases the locale code before
+  looking up an overlay, so BCP-47 callers (`zh-Hant`) hit the `zh-hant` pack instead of silently
+  falling back to English.
+- **Host-registered agent tools need approval copy and scoped broadcasts.** A tool such as
+  `chat.react` requires a localized entry in `src/main/activity/approvalCopy.ts`; reaction
+  broadcasts filter `BrowserWindow.getAllWindows()` down to app renderer URLs, and
+  renderer-originated `agent:reactToMessage` calls pass `alreadyPersisted: true` so the event is
+  not written to `ui-events.jsonl` twice.
 
 ## 9. Writing a selfcheck
 

@@ -474,10 +474,14 @@ export function CustomModelsSection(): JSX.Element {
         }}
       >
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 26, fontWeight: 700, lineHeight: '34px', color: 'var(--ft-text-title)' }}>
+          {/* Lane 2: 订阅账号 and 模型 are sibling sections on Settings ▸ 模型, so
+              they share one heading scale: 16/600 title + 12px secondary subtitle
+              (`.ft-oauth-title-wrap h2` / `.ft-oauth-subtitle`). The old 26/700
+              page-title treatment made the second section read as a different page. */}
+          <div style={{ fontSize: 16, fontWeight: 600, lineHeight: '22px', color: 'var(--ft-text-title)' }}>
             {t(locale, 'settings.model.title')}
           </div>
-          <div style={{ marginTop: 6, fontSize: 13.5, color: 'var(--ft-text-secondary)' }}>
+          <div style={{ marginTop: 4, fontSize: 12, color: 'var(--ft-text-secondary)' }}>
             {t(locale, 'settings.model.subtitle')}
           </div>
         </div>
@@ -658,7 +662,7 @@ export function CustomModelsSection(): JSX.Element {
         </div>
       ) : null}
       {rows.length === 0 ? (
-        <div style={{ padding: '18px 2px', fontSize: 13, color: 'var(--ft-text-muted)' }}>
+        <div style={{ padding: '18px 2px', fontSize: 13, color: 'var(--ft-text-secondary)' }}>
           {t(locale, 'settings.model.empty')}
         </div>
       ) : (

@@ -167,6 +167,17 @@ try {
     delivered = 1
   }
 
+  // ── 4b. defaultDelivery only broadcasts to this app's own windows ────────
+  {
+    check('app-window filter accepts file: renderers', reactions.isAppWindowUrl('file:///app/renderer/index.html'))
+    check('app-window filter accepts app: renderers', reactions.isAppWindowUrl('app://fatiao/index.html'))
+    check('app-window filter accepts the dev server on localhost', reactions.isAppWindowUrl('http://localhost:5173/'))
+    check('app-window filter accepts the dev server on 127.0.0.1', reactions.isAppWindowUrl('http://127.0.0.1:5173/'))
+    check('app-window filter skips an external browser probe', !reactions.isAppWindowUrl('https://example.com/probe'))
+    check('app-window filter skips a lookalike http host', !reactions.isAppWindowUrl('http://localhost.evil.example/probe'))
+    check('app-window filter skips a blank / non-string URL', !reactions.isAppWindowUrl('') && !reactions.isAppWindowUrl(undefined))
+  }
+
   // ── 5. chat.react tool registration / mapping / approval ────────────────
   {
     toolModule.registerChatReactionTools()
@@ -246,6 +257,18 @@ try {
       retractionBeforeSubmit(reactBlock.replace("if (normalized === '')", 'if (false)')) === false,
     )
     check('non-empty reactions start a hidden, unattended reaction run', /REACTION_CALLER_SLUG,\s*true,\s*true,\s*botId/s.test(reactBlock))
+
+    check(
+      'agent:reactToMessage rejects path-like session ids',
+      reactBlock.includes("parsed.data.sessionId.includes('..')") &&
+        reactBlock.includes('/[/\\\\]/.test(parsed.data.sessionId)') &&
+        reactBlock.includes("message: 'Invalid session id'"),
+    )
+    check(
+      'agent:reactToMessage skips the duplicate host append when alreadyPersisted',
+      reactBlock.includes('alreadyPersisted: z.boolean().optional()') &&
+        reactBlock.includes('entryId && alreadyPersisted !== true'),
+    )
 
     const unconfiguredGuardBeforeSubmit = (block) => {
       const guard = block.indexOf('const hasAuth =')

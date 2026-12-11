@@ -1761,7 +1761,7 @@ const en: Record<MessageKey, string> = {
   'bot.cron.save': 'Save',
   'bot.cron.saveFailed': 'Could not save',
   'bot.cron.target': 'Runs in',
-  'bot.cron.target.main': 'Main chat',
+  'bot.cron.target.main': 'Main conversation',
   'bot.cron.target.new': 'New chat',
   'bot.cron.empty': 'No scheduled jobs',
   'bot.channels.empty': 'No channels available',
@@ -2603,7 +2603,12 @@ export function t(
   key: string,
   vars?: Record<string, string | number>,
 ): string {
-  let str: string | undefined = overlay.get(locale)?.get(key)
+  // Overlay ids are registered lowercase (a pack ships `zh-hant`), but callers
+  // legitimately pass BCP-47 casing (`zh-Hant`). An exact-only lookup silently
+  // fell through to the en base dict, so a Traditional UI rendered English.
+  let str: string | undefined =
+    overlay.get(locale)?.get(key) ??
+    (typeof locale === 'string' ? overlay.get(locale.toLowerCase())?.get(key) : undefined)
   // Locale-matched base-dict lookup: consult the requested locale's BASE dict
   // (zh for zh users, en for everyone else) BEFORE any cross-locale overlay, so
   // (a) an en-only overlay can never beat the built-in zh base dict for zh users
@@ -2616,7 +2621,10 @@ export function t(
   if (str === undefined) str = overlay.get('en')?.get(key)
   // The en base dict is the fallback for every non-zh locale, so resolve the
   // Tavern label from its per-locale map unless a pack overlay supplied it.
-  if (key === 'nav.tavern' && !overlay.get(locale)?.has(key)) {
+  const tavernOverlayHasKey =
+    overlay.get(locale)?.has(key) ??
+    (typeof locale === 'string' ? overlay.get(locale.toLowerCase())?.has(key) : undefined)
+  if (key === 'nav.tavern' && !tavernOverlayHasKey) {
     const code = String(locale || '').toLowerCase()
     const localized = TAVERN_NAV_LABELS[code] ?? TAVERN_NAV_LABELS[code.split('-')[0]]
     if (localized) str = localized

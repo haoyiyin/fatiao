@@ -135,11 +135,44 @@ function abortAwareSleep(signal: AbortSignal, ms: number): Promise<void> {
   })
 }
 
+/** MiniMax registrable domains that are allowed to host the device-flow page. */
+const MINIMAX_TRUSTED_DOMAINS: readonly string[] = ['minimaxi.com', 'minimax.io']
+
 /**
- * Validate a device-flow verification URI: https (loopback http for local test
- * servers only), no embedded credentials, no fragment.
+ * True only for `minimaxi.com` / `minimax.io` and their subdomains.
+ * `evil-minimax.io` and `minimax.io.evil.com` are therefore rejected: the suffix
+ * check is label-bound (leading dot) and the bare label must match exactly.
  */
-function normalizeVerificationUri(raw: unknown): string {
+function isTrustedMiniMaxHost(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  for (const domain of MINIMAX_TRUSTED_DOMAINS) {
+    if (host === domain || host.endsWith(`.${domain}`)) return true
+  }
+  return false
+}
+
+/** Parse a configured OAuth origin; malformed config yields `undefined`. */
+function safeOrigin(raw?: string): string | undefined {
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined
+  try {
+    return new URL(raw.trim()).origin
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Validate a device-flow verification URI (origin-pinning, same standard as
+ * `grok.ts#isTrustedGrokVerificationUri`):
+ *  - the exact configured OAuth origin is always trusted, which keeps local
+ *    `http://127.0.0.1:<port>` / `http://localhost:<port>` test servers working;
+ *  - otherwise — when the configured origin is an https MiniMax host, or when
+ *    no origin is configured — ONLY `https:` on `minimaxi.com` / `*.minimaxi.com`
+ *    / `minimax.io` / `*.minimax.io` is accepted;
+ *  - http downgrade on a non-loopback host, lookalike domains, third-party
+ *    hosts, embedded credentials and fragments are rejected.
+ */
+function normalizeVerificationUri(raw: unknown, oauthOrigin?: string): string {
   if (typeof raw !== 'string' || raw.trim() === '') throw new Error('Missing verification URI')
   let url: URL
   try {
@@ -147,11 +180,30 @@ function normalizeVerificationUri(raw: unknown): string {
   } catch {
     throw new Error('Invalid verification URI')
   }
+  if (url.username !== '' || url.password !== '') throw new Error('Invalid verification URI')
+  if (url.hash !== '') throw new Error('Invalid verification URI')
   const httpsOk = url.protocol === 'https:'
   const loopbackHttpOk = url.protocol === 'http:' && isLoopbackHost(url.hostname)
   if (!httpsOk && !loopbackHttpOk) throw new Error('Invalid verification URI')
-  if (url.username !== '' || url.password !== '') throw new Error('Invalid verification URI')
-  if (url.hash !== '') throw new Error('Invalid verification URI')
+
+  const configuredOrigin = safeOrigin(oauthOrigin)
+  if (configuredOrigin !== undefined && url.origin === configuredOrigin) return url.toString()
+
+  // The MiniMax-host branch is only reachable when the configured origin itself
+  // is an https MiniMax host (or when no origin is configured at all).
+  const configuredHostTrusted =
+    configuredOrigin === undefined ||
+    (() => {
+      try {
+        const originUrl = new URL(configuredOrigin)
+        return originUrl.protocol === 'https:' && isTrustedMiniMaxHost(originUrl.hostname)
+      } catch {
+        return false
+      }
+    })()
+  if (!configuredHostTrusted) throw new Error('Invalid verification URI')
+  if (!httpsOk) throw new Error('Invalid verification URI')
+  if (!isTrustedMiniMaxHost(url.hostname)) throw new Error('Invalid verification URI')
   return url.toString()
 }
 
@@ -387,6 +439,7 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
       if (!userCode) throw new Error('Missing user code in device authorization response')
       const verificationUri = normalizeVerificationUri(
         device.verification_uri_complete ?? device.verification_uri,
+        safeOrigin(oauthHost),
       )
 
       const deadlineMs = normalizeExpiryMs(device.expired_in ?? device.expires_in, Date.now(), 600_000)

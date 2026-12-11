@@ -111,12 +111,38 @@ export function setMessageReactionDelivery(fn: Delivery | null): void {
   delivery = fn
 }
 
+/** Renderer URLs that belong to THIS app (never an external browser probe). */
+const APP_WINDOW_URL_SCHEMES = ['file:', 'app:']
+const APP_WINDOW_URL_HTTP_PREFIXES = ['http://localhost', 'http://127.0.0.1']
+
+/**
+ * Whether a window URL is one of our own renderers.
+ *
+ * An external DesktopView browser probe window (`https://…`) must not receive a
+ * reaction broadcast: it never acks, so it would inflate `delivered` and stall
+ * `pendingAcks` for the full ack timeout.
+ */
+export function isAppWindowUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string' || raw === '') return false
+  if (APP_WINDOW_URL_SCHEMES.some((scheme) => raw.startsWith(scheme))) return true
+  if (!APP_WINDOW_URL_HTTP_PREFIXES.some((prefix) => raw.startsWith(prefix))) return false
+  try {
+    const { hostname } = new URL(raw)
+    return hostname === 'localhost' || hostname === '127.0.0.1'
+  } catch {
+    return false
+  }
+}
+
 function defaultDelivery(payload: MessageReactionBroadcastPayload): number {
   try {
     const { BrowserWindow } = _require('electron') as typeof import('electron')
     let n = 0
     for (const w of BrowserWindow.getAllWindows()) {
       try {
+        if (w.isDestroyed()) continue
+        // Only our own renderers can ack; skip off-screen probe windows.
+        if (!isAppWindowUrl(w.webContents.getURL())) continue
         w.webContents.send(MESSAGE_REACTION_CHANNEL, payload)
         n++
       } catch {

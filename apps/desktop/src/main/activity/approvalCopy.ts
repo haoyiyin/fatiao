@@ -71,6 +71,9 @@ const DANGER_SECRET = /credential|secret|key/i
 const TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   bash: { zh: '执行命令', en: 'Run a command' },
   'mouse.click': { zh: '鼠标点击', en: 'Mouse click' },
+  // #8 — agent tapbacks: without this the audit row fell back to the raw tool id
+  // (`允许了 chat.react` / `Allowed chat.react`).
+  'chat.react': { zh: '消息表情回应', en: 'Emoji reaction' },
   read: { zh: '文件读写', en: 'File access' },
   write: { zh: '文件读写', en: 'File access' },
   edit: { zh: '文件读写', en: 'File access' },

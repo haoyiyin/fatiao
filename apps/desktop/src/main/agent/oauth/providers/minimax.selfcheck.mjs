@@ -136,6 +136,41 @@ async function startDeviceServer(options) {
   return { server, origin, state }
 }
 
+/**
+ * Fake MiniMax fetch: answers the device-code + token endpoints of the REAL
+ * default hosts in-process, so origin pinning can be exercised without any
+ * network. `verificationUri` is what the device endpoint hands back.
+ */
+function fakeDeviceFetch(verificationUri) {
+  const calls = []
+  const fetchFn = async (input, init) => {
+    const url = typeof input === 'string' ? input : String(input?.url ?? input)
+    const form = new URLSearchParams(typeof init?.body === 'string' ? init.body : '')
+    calls.push({ url, form })
+    if (url.endsWith('/oauth2/device/code')) {
+      return new Response(
+        JSON.stringify({
+          user_code: 'MINI-CODE',
+          device_code: 'mm-device-code',
+          verification_uri: verificationUri,
+          expires_in: 600,
+          interval: 3000,
+          state: form.get('state'),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    if (url.endsWith('/oauth2/token')) {
+      return new Response(
+        JSON.stringify({ status: 'success', access_token: 'tok', refresh_token: 'ref', expired_in: 3600 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    throw new Error(`unexpected fetch: ${url}`)
+  }
+  return { fetchFn, calls }
+}
+
 function loginContext({ region, signal, promptAnswer, events, opened }) {
   const controller = new AbortController()
   const ctx = {
@@ -675,6 +710,60 @@ try {
     assert.strictEqual(cred.extra.region, 'global')
     assert.strictEqual(cred.extra.resourceUrl, undefined)
     assert.ok(cred.expires >= Date.now() + 1_790_000 && cred.expires <= Date.now() + 1_810_000)
+  })
+
+  await test('login: verification URI on a trusted MiniMax host is accepted (origin pinning)', async () => {
+    const trusted = [
+      ['cn', 'https://account.minimaxi.com/device?user_code=MINI-CODE'],
+      ['cn', 'https://platform.minimaxi.com/user-center/payment/device'],
+      ['global', 'https://account.minimax.io/device?user_code=MINI-CODE'],
+      ['global', 'https://www.minimax.io/device?user_code=MINI-CODE'],
+    ]
+    for (const [region, verificationUri] of trusted) {
+      const store = makeStore()
+      const fake = fakeDeviceFetch(verificationUri)
+      const adapter = createMiniMaxOAuthAdapter({
+        credentialStore: store,
+        fetchFn: fake.fetchFn,
+        sleepFn: async () => {},
+      })
+      const events = []
+      const opened = []
+      const { ctx } = loginContext({ region, events, opened })
+      await adapter.login(ctx)
+      assert.strictEqual(events.at(-1).type, 'device_code', verificationUri)
+      assert.strictEqual(events.at(-1).verificationUri, verificationUri, verificationUri)
+      assert.deepEqual(opened, [verificationUri], verificationUri)
+      assert.strictEqual(store.data.get('minimax-oauth').access, 'tok', verificationUri)
+    }
+  })
+
+  await test('login: untrusted verification URIs are rejected before any browser hand-off', async () => {
+    const untrusted = [
+      ['http downgrade', 'http://account.minimaxi.com/device'],
+      ['lookalike prefix host', 'https://evil-minimax.io/device'],
+      ['lookalike suffix host', 'https://minimax.io.evil.com/device'],
+      ['third-party https host', 'https://evil.example/device'],
+      ['embedded credentials', 'https://user:pass@account.minimaxi.com/device'],
+      ['fragment', 'https://account.minimaxi.com/device#user_code=1'],
+    ]
+    for (const [label, verificationUri] of untrusted) {
+      const store = makeStore()
+      const fake = fakeDeviceFetch(verificationUri)
+      const adapter = createMiniMaxOAuthAdapter({
+        credentialStore: store,
+        fetchFn: fake.fetchFn,
+        sleepFn: async () => {},
+      })
+      const events = []
+      const opened = []
+      const { ctx } = loginContext({ region: 'cn', events, opened })
+      await assert.rejects(() => adapter.login(ctx), /verification URI/i, label)
+      assert.strictEqual(store.data.has('minimax-oauth'), false, label)
+      assert.deepEqual(opened, [], label)
+      assert.strictEqual(events.some((event) => event.type === 'device_code'), false, label)
+      assert.strictEqual(fake.calls.some((call) => call.url.endsWith('/oauth2/token')), false, label)
+    }
   })
 
   await test('login: expired_in is normalized from Unix ms, Unix seconds and relative seconds', async () => {

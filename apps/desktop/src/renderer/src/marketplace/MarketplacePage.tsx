@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Segmented } from 'antd'
+import { Button, Segmented } from 'antd'
+import { PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import SkillsPanel from '../skills/SkillsPanel'
@@ -68,6 +69,17 @@ export default function MarketplacePage({
             { label: t(locale, 'marketplace.tab.plugins'), value: 'plugins' },
           ]}
         />
+        {/* Lane 2: ONE create button for the whole page, in the same row as the
+            kind switch. The inner panels stand their own header down
+            (`hideInstalledHeader`) so the `+` never paints a second bar. */}
+        <Button
+          type="text"
+          size="small"
+          icon={<PlusOutlined />}
+          onClick={kind === 'skills' ? onCreateSkill : onCreatePlugin}
+          title={t(locale, kind === 'skills' ? 'skills.create' : 'plugins.create')}
+          aria-label={t(locale, kind === 'skills' ? 'skills.create' : 'plugins.create')}
+        />
       </div>
       <div className="ft-marketplace-body">
         {kind === 'skills' ? (
@@ -75,6 +87,7 @@ export default function MarketplacePage({
             catalog
             key="skills-manage"
             view="skills"
+            hideInstalledHeader
             onCreate={onCreateSkill}
           />
         ) : (
@@ -82,6 +95,7 @@ export default function MarketplacePage({
             catalog
             key="plugins-manage"
             view="installed"
+            hideInstalledHeader
             initialSelectedId={jumpId}
             onCreate={onCreatePlugin}
           />
