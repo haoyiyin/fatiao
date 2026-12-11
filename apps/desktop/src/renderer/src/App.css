@@ -198,6 +198,35 @@ body,
   box-shadow: none !important;
 }
 
+/* #7: the Upload to Steam Workshop modal has seven fields — taller than a compact
+   desktop viewport (1280x720 leaves ~672px of content height). Constrain it to a
+   column flex box: the header and the Cancel/Confirm footer stay pinned while
+   `.ant-modal-body` takes the remaining space and scrolls internally, so the
+   backdrop never scrolls and every field stays reachable. */
+.ft-workshop-upload-modal {
+  padding-bottom: 0;
+  margin-block: 0;
+}
+.ft-workshop-upload-modal .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
+}
+.ft-workshop-upload-modal .ant-modal-header {
+  flex: 0 0 auto;
+}
+.ft-workshop-upload-modal .ant-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+}
+.ft-workshop-upload-modal .ant-modal-footer {
+  flex: 0 0 auto;
+}
+
 /* ── Flat surfaces: Empty / Alert / Switch / primary Button ──────────────────
    Round 2 (#8, #9, #10, #7, #13). These four are the whole "no box, no fill"
    sweep: an antd component dropped inside a plugin pack gets the same treatment
@@ -6773,4 +6802,94 @@ html[data-platform="darwin"] .ft-bot-rail {
   color: var(--ft-text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════════
+   #8 — bidirectional message reactions (Tapback-style emoji bar).
+
+   Flat by construction: no shadows, pill radii from the token layer, and only
+   colours that exist in BOTH `:root` and `[data-theme="light"]`. The picker is
+   portalled outside `.ft-slot-scroll-x` so its `overflow-y: hidden` cannot clip
+   it; positioning lives in ReactionBar.tsx.
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+.ft-reaction-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+.ft-bubble-wrap-user .ft-reaction-badges {
+  justify-content: flex-end;
+}
+.ft-reaction-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text);
+  font-size: 13px;
+  line-height: 1;
+  cursor: default;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
+.ft-reaction-badge--user {
+  border: var(--ft-border-strong);
+  background: var(--ft-accent-muted);
+  cursor: pointer;
+}
+.ft-reaction-badge--user:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-reaction-badge--user:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 1px;
+}
+.ft-reaction-badge--agent {
+  background: var(--ft-bg-elevated);
+  border: var(--ft-border-strong);
+}
+.ft-reaction-trigger {
+  color: var(--ft-text-secondary);
+}
+.ft-reaction-picker {
+  position: fixed;
+  z-index: 1200;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--ft-bg-elevated);
+  border: var(--ft-border-strong);
+  border-radius: var(--ft-radius-pill);
+  box-shadow: none;
+}
+.ft-reaction-picker-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: var(--ft-radius-pill);
+  background: transparent;
+  color: var(--ft-text);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
+.ft-reaction-picker-item:hover,
+.ft-reaction-picker-item:focus-visible {
+  background: var(--ft-bg-hover);
+  outline: none;
+}
+.ft-reaction-picker-item--selected {
+  background: var(--ft-accent-muted);
 }

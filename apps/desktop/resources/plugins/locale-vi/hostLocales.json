@@ -730,6 +730,11 @@
     "oauth.models.empty": "Không có mô hình phù hợp",
     "oauth.models.summary": "{active} đang bật · {hidden} đã ẩn",
     "oauth.models.clickHint": "Nhấp để quản lý mô hình",
-    "oauth.models.invalidId": "ID mô hình không hợp lệ: không được để trống, chứa \"::\" hoặc ký tự điều khiển"
+    "oauth.models.invalidId": "ID mô hình không hợp lệ: không được để trống, chứa \"::\" hoặc ký tự điều khiển",
+    "chat.reaction.add": "Thêm biểu cảm",
+    "chat.reaction.remove": "Nhấp để gỡ biểu cảm {emoji}",
+    "chat.reaction.agentReacted": "Trợ lý đã thả cảm xúc {emoji}",
+    "chat.reaction.userReacted": "Bạn đã thả cảm xúc {emoji}",
+    "chat.reaction.pickerLabel": "Chọn biểu cảm"
   }
 }

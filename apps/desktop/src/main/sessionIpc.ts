@@ -941,9 +941,24 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
   // ── ui-events (F1) ──
   const UI_EVENT_KINDS = ['msg', 'ask', 'title', 'meta'] as const
   // Small, strict patch schema — each field optional; whole patch capped 64KB json.
-  // msg: attachments/artifactIds/thinkingCollapsed; ask: question/answer; title/meta: generic.
+  // msg: attachments/artifactIds/thinkingCollapsed/reactions; ask: question/answer;
+  // title/meta: generic.
+  const ReactionEntrySchema = z.object({
+    actor: z.enum(['user', 'agent']).optional(),
+    emoji: z.string().max(32),
+    ts: z.number().finite().min(0).optional(),
+  })
   const UiEventPatchSchema = z
     .object({
+      reactions: z
+        .union([
+          z.null(),
+          z.object({
+            user: z.union([ReactionEntrySchema, z.null()]).optional(),
+            agent: z.union([ReactionEntrySchema, z.null()]).optional(),
+          }),
+        ])
+        .optional(),
       attachments: z
         .array(
           z.object({

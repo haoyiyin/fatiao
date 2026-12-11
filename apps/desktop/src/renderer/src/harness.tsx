@@ -226,6 +226,9 @@ const apiStub = {
     value: { providers: [{ providerId: 'plugin_demo', name: 'Demo provider' }] },
   }),
   onModelAuthEvent: () => () => {},
+  onMessageReaction: () => () => {},
+  messageReactionAck: async () => ({ ok: true }),
+  agentReactToMessage: async () => ({ ok: true }),
   // ── session provider effects ──
   onArtifactChanged: () => () => {},
   onSessionsChanged: () => () => {},

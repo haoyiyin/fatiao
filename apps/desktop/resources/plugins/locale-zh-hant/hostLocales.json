@@ -730,6 +730,11 @@
     "oauth.models.empty": "沒有符合的模型",
     "oauth.models.summary": "已啟用 {active} 個 · 已隱藏 {hidden} 個",
     "oauth.models.clickHint": "點擊管理模型",
-    "oauth.models.invalidId": "模型 ID 無效：不能為空，且不能包含「::」或控制字元"
+    "oauth.models.invalidId": "模型 ID 無效：不能為空，且不能包含「::」或控制字元",
+    "chat.reaction.add": "新增表情回應",
+    "chat.reaction.remove": "點擊收回表情 {emoji}",
+    "chat.reaction.agentReacted": "助手回應了 {emoji}",
+    "chat.reaction.userReacted": "你回應了 {emoji}",
+    "chat.reaction.pickerLabel": "選擇回應表情"
   }
 }

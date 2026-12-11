@@ -11,6 +11,7 @@ import {
   type ReactNode
 } from 'react'
 import { App, Button } from 'antd'
+import { applyReactionChange, buildReactionUiPatch } from '@fatiao/shared'
 import { CopyOutlined, EditOutlined, PaperClipOutlined } from '@ant-design/icons'
 import ArtifactChatCard from './ArtifactChatCard'
 import type { Artifact, Message, Session, KBTextSegment, RefSegment } from '../types/session'
@@ -27,6 +28,7 @@ import { UPLOAD_TOAST_DURATION_S } from './toast'
 import { Markdown } from './Markdown'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet } from '../slots/SlotHost'
+import { ReactionBadges, ReactionPickerButton } from './ReactionBar'
 import { ToolCallRow } from './StreamRows'
 import { formatThinkingDurationSeconds, isThinkingActiveReader, setThinkingActiveReader, clearThinkingActiveReader } from './thinkingDisplay'
 
@@ -488,6 +490,7 @@ function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionI
   const [draft, setDraft] = useState('')
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
+  const [reactionPickerOpen, setReactionPickerOpen] = useState(false)
   const actionsRef = useRef<HTMLDivElement>(null)
   const editChipRef = useRef<RefChipInputHandle>(null)
   const editContainerRef = useRef<HTMLDivElement>(null)
@@ -636,6 +639,42 @@ function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionI
     })
   }
 
+  const handleUserReaction = (emoji: string): void => {
+    if (!targetSessionId) return
+    const next = applyReactionChange(message.reactions, 'user', emoji, Date.now(), { toggle: true })
+    const uiPatch = buildReactionUiPatch(next, 'user')
+    const nextEmoji = next?.user?.emoji ?? ''
+    dispatch({
+      type: 'message/update',
+      sessionId: targetSessionId,
+      messageId: message.id,
+      reactions: next ?? null,
+      reactionsPatch: uiPatch,
+      silent: true,
+    })
+    try {
+      const request = window.api.agentReactToMessage?.({
+        sessionId: targetSessionId,
+        messageId: message.id,
+        ...(message.entryId ? { entryId: message.entryId } : {}),
+        emoji: nextEmoji,
+        messagePreview: body.slice(0, 300),
+        ...(active?.modelOverride ? { modelOverride: active.modelOverride } : {}),
+        ...(active?.permissionMode && typeof active.permissionMode === 'object'
+          ? { permissionMode: active.permissionMode }
+          : {}),
+        ...(active?.botId ? { botId: active.botId } : {}),
+      })
+      if (request && typeof request.catch === 'function') {
+        void request.catch(() => {
+          /* UI reaction state is already applied; a failed agent turn is silent */
+        })
+      }
+    } catch {
+      /* never let the IPC bridge break the bubble */
+    }
+  }
+
   // Cleanup active reader only on unmount (useAgentBridge clears it after turn finalization)
   useEffect(() => () => {
     clearThinkingActiveReader(message.id)
@@ -744,6 +783,11 @@ function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionI
               )}
               {bodyBlock}
               <AnnotationMentionRow items={annotationMentions} />
+              <ReactionBadges
+                reactions={message.reactions}
+                locale={locale}
+                onToggleUserReaction={handleUserReaction}
+              />
               {metaBlock}
               {/* Horizontal cap: one line of pack actions per message. */}
               <div className="ft-slot-scroll-x" style={{ marginTop: 4, gap: 4 }}>
@@ -752,8 +796,8 @@ function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionI
                   ref={actionsRef}
                   className="ft-bubble-actions"
                   style={{
-                    opacity: hovered || focused ? 1 : 0,
-                    pointerEvents: hovered || focused ? 'auto' : 'none',
+                    opacity: hovered || focused || reactionPickerOpen ? 1 : 0,
+                    pointerEvents: hovered || focused || reactionPickerOpen ? 'auto' : 'none',
                     transition: 'opacity 0.12s ease',
                   }}
                 >
@@ -768,6 +812,16 @@ function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionI
                   >
                     <CopyOutlined />
                   </button>
+                  {hasContent && (
+                    <ReactionPickerButton
+                      activeEmoji={message.reactions?.user?.emoji}
+                      locale={locale}
+                      onSelect={handleUserReaction}
+                      onOpenChange={setReactionPickerOpen}
+                      onFocus={onActionFocus}
+                      onBlur={onActionBlur}
+                    />
+                  )}
                 </div>
               </div>
             </div>
@@ -795,7 +849,12 @@ function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionI
           }
           const label = t(locale, 'attachment.label')
           if (attachmentsOnly) {
-            return <AttachmentPlanGroup plan={attachPlan} label={label} onOpenCard={openCard} />
+            return (
+              <>
+                <AttachmentPlanGroup plan={attachPlan} label={label} onOpenCard={openCard} />
+                <ReactionBadges reactions={message.reactions} locale={locale} />
+              </>
+            )
           }
           return (
             <>
@@ -821,6 +880,7 @@ function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionI
                   {bodyBlock}
                   <AttachmentPlanGroup plan={attachPlan} label={label} onOpenCard={openCard} />
             <AnnotationMentionRow items={annotationMentions} />
+            <ReactionBadges reactions={message.reactions} locale={locale} />
             <div
               ref={actionsRef}
               className="ft-bubble-actions"

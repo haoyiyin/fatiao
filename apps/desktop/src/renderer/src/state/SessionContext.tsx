@@ -27,6 +27,7 @@ const DURABLE_MESSAGE_FIELDS = [
   'knowledgeBases',
   'kbSegments',
   'annotations',
+  'reactions',
   'durationMs',
 ] as const
 // --- workspaceTabOrder helpers (display + activation order only) ---
@@ -831,6 +832,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       if (action.knowledgeBases !== undefined) patch.knowledgeBases = action.knowledgeBases ?? undefined
       if (action.kbSegments !== undefined) patch.kbSegments = action.kbSegments ?? undefined
       if (action.annotations !== undefined) patch.annotations = action.annotations ?? undefined
+      if (action.reactions !== undefined) patch.reactions = action.reactions ?? undefined
       if (action.toolOk !== undefined) patch.toolOk = action.toolOk
       if (action.toolRunning !== undefined) patch.toolRunning = action.toolRunning
       if (action.toolValue !== undefined) patch.toolValue = action.toolValue
@@ -1867,20 +1869,46 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       // explicit null / empty array = a clear, persisted as null so the
       // projection does not resurrect the previous value after a restart (e.g.
       // an edit that removed every @KB reference from a message).
-      const patch: Record<string, unknown> = {}
-      for (const key of DURABLE_MESSAGE_FIELDS) {
-        const value = (action as unknown as Record<string, unknown>)[key]
-        if (value === undefined) continue
-        if (value === null || (Array.isArray(value) && value.length === 0)) {
-          patch[key] = null
-          continue
+      // `skipUiEvent` means the host already persisted this update (e.g. an
+      // agent->user reaction broadcast that main wrote to ui-events.jsonl), so
+      // writing it again would duplicate the row.
+      if (action.skipUiEvent !== true) {
+        const patch: Record<string, unknown> = {}
+        for (const key of DURABLE_MESSAGE_FIELDS) {
+          const value = (action as unknown as Record<string, unknown>)[key]
+          if (value === undefined) continue
+          if (value === null || (Array.isArray(value) && value.length === 0)) {
+            patch[key] = null
+            continue
+          }
+          patch[key] = value
         }
-        patch[key] = value
-      }
-      if (Object.keys(patch).length) {
-        const loc = locatorForId(action.sessionId, action.messageId)
-        if (loc) patch.__loc = loc
-        queueUiEvent(action.sessionId, 'msg', action.messageId, patch)
+        // Reactions persist as a PER-ACTOR patch, never as the whole merged
+        // record: `buildReactionUiPatch` only names the actor that changed, so
+        // a user retraction cannot erase the agent's sibling reaction.
+        if (action.reactionsPatch !== undefined) {
+          patch.reactions = action.reactionsPatch
+        }
+        if (Object.keys(patch).length) {
+          const target = storeRef.current.sessions
+            .find((s) => s.id === action.sessionId)
+            ?.messages.find((m) => m.id === action.messageId)
+          const loc = locatorForMessage(target)
+          if (loc) patch.__loc = loc
+          if (typeof target?.entryId === 'string' && target.entryId) {
+            patch.__entryId = target.entryId
+          }
+          queueUiEvent(action.sessionId, 'msg', action.messageId, patch)
+          // A tapback must survive an immediate reload: flush the debounced
+          // ui-event queue right away instead of waiting out the 200ms window.
+          if (action.reactionsPatch !== undefined) {
+            if (uiTimerRef.current != null) {
+              window.clearTimeout(uiTimerRef.current)
+              uiTimerRef.current = null
+            }
+            flushUiQueue()
+          }
+        }
       }
     } else if (action.type === 'artifact/append' && action.artifact) {
       const mid = (action as unknown as { messageId?: string }).messageId

@@ -730,6 +730,11 @@
     "oauth.models.empty": "일치하는 모델이 없습니다",
     "oauth.models.summary": "사용 중 {active}개 · 숨김 {hidden}개",
     "oauth.models.clickHint": "클릭하여 모델 관리",
-    "oauth.models.invalidId": "모델 ID가 올바르지 않습니다. 비어 있거나 \"::\" 또는 제어 문자를 포함할 수 없습니다"
+    "oauth.models.invalidId": "모델 ID가 올바르지 않습니다. 비어 있거나 \"::\" 또는 제어 문자를 포함할 수 없습니다",
+    "chat.reaction.add": "반응 추가",
+    "chat.reaction.remove": "클릭하여 {emoji} 반응 취소",
+    "chat.reaction.agentReacted": "어시스턴트가 {emoji}로 반응했습니다",
+    "chat.reaction.userReacted": "내가 {emoji}로 반응했습니다",
+    "chat.reaction.pickerLabel": "반응 선택"
   }
 }

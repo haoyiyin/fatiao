@@ -730,6 +730,11 @@
     "oauth.models.empty": "لا توجد نماذج مطابقة",
     "oauth.models.summary": "{active} مفعّلة · {hidden} مخفية",
     "oauth.models.clickHint": "انقر لإدارة النماذج",
-    "oauth.models.invalidId": "معرّف النموذج غير صالح: لا يمكن أن يكون فارغًا أو يحتوي على \"::\" أو أحرف تحكّم"
+    "oauth.models.invalidId": "معرّف النموذج غير صالح: لا يمكن أن يكون فارغًا أو يحتوي على \"::\" أو أحرف تحكّم",
+    "chat.reaction.add": "إضافة تفاعل",
+    "chat.reaction.remove": "انقر لإزالة التفاعل {emoji}",
+    "chat.reaction.agentReacted": "تفاعل المساعد بـ {emoji}",
+    "chat.reaction.userReacted": "تفاعلتَ بـ {emoji}",
+    "chat.reaction.pickerLabel": "اختر تفاعلاً"
   }
 }

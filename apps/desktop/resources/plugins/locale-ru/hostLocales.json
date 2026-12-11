@@ -730,6 +730,11 @@
     "oauth.models.empty": "Нет подходящих моделей",
     "oauth.models.summary": "Активных: {active} · скрытых: {hidden}",
     "oauth.models.clickHint": "Нажмите, чтобы управлять моделями",
-    "oauth.models.invalidId": "Недопустимый ID модели: он не может быть пустым, содержать «::» или управляющие символы"
+    "oauth.models.invalidId": "Недопустимый ID модели: он не может быть пустым, содержать «::» или управляющие символы",
+    "chat.reaction.add": "Добавить реакцию",
+    "chat.reaction.remove": "Нажмите, чтобы убрать реакцию {emoji}",
+    "chat.reaction.agentReacted": "Ассистент отреагировал: {emoji}",
+    "chat.reaction.userReacted": "Вы отреагировали: {emoji}",
+    "chat.reaction.pickerLabel": "Выбрать реакцию"
   }
 }

@@ -524,6 +524,11 @@ export type MessageKey =
   | 'chat.edit'
   | 'chat.editAndRerun'
   | 'chat.editEmpty'
+  | 'chat.reaction.add'
+  | 'chat.reaction.remove'
+  | 'chat.reaction.agentReacted'
+  | 'chat.reaction.userReacted'
+  | 'chat.reaction.pickerLabel'
   | 'chat.copied'
   | 'queue.label'
   | 'queue.edit'
@@ -1310,6 +1315,11 @@ const zh: Record<MessageKey, string> = {
   'chat.edit': '编辑',
   'chat.editAndRerun': '发送',
   'chat.editEmpty': '内容不能为空',
+  'chat.reaction.add': '添加表情回应',
+  'chat.reaction.remove': '点击撤回表情 {emoji}',
+  'chat.reaction.agentReacted': '助手回应了 {emoji}',
+  'chat.reaction.userReacted': '你回应了 {emoji}',
+  'chat.reaction.pickerLabel': '选择回应表情',
   'chat.copied': '已复制',
   'queue.label': '消息队列',
   'queue.edit': '编辑',
@@ -2080,6 +2090,11 @@ const en: Record<MessageKey, string> = {
   'chat.edit': 'Edit',
   'chat.editAndRerun': 'Send',
   'chat.editEmpty': 'Content cannot be empty',
+  'chat.reaction.add': 'Add reaction',
+  'chat.reaction.remove': 'Click to remove {emoji} reaction',
+  'chat.reaction.agentReacted': 'Assistant reacted with {emoji}',
+  'chat.reaction.userReacted': 'You reacted with {emoji}',
+  'chat.reaction.pickerLabel': 'Choose a reaction',
   'chat.copied': 'Copied',
   'queue.label': 'Message Queue',
   'queue.edit': 'Edit',
