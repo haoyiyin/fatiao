@@ -1555,6 +1555,9 @@ export function registerAgentIpc(
       entryId: z.string().min(1).max(256).optional(),
       emoji: z.string().max(32),
       messagePreview: z.string().max(2000).optional(),
+      // The renderer already wrote the durable user slot itself (it shows the
+      // tapback optimistically); `true` skips the host-side duplicate append.
+      alreadyPersisted: z.boolean().optional(),
       modelOverride: z
         .object({ providerId: z.string().min(1), modelId: z.string().min(1) })
         .optional(),
@@ -1565,8 +1568,22 @@ export function registerAgentIpc(
     if (!parsed.success) {
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
-    const { sessionId, messageId, entryId, emoji, messagePreview, modelOverride, permissionMode, botId } =
-      parsed.data
+    // Same rule as `messageReactions.ts#isSafeSessionId`: a session id is a single
+    // directory name, never a path.
+    if (parsed.data.sessionId.includes('..') || /[/\\]/.test(parsed.data.sessionId)) {
+      return { ok: false, message: 'Invalid session id' }
+    }
+    const {
+      sessionId,
+      messageId,
+      entryId,
+      emoji,
+      messagePreview,
+      alreadyPersisted,
+      modelOverride,
+      permissionMode,
+      botId,
+    } = parsed.data
     const normalized = normalizeReactionEmoji(emoji)
     if (normalized === null) {
       return { ok: false, message: 'Invalid reaction emoji' }
@@ -1574,7 +1591,7 @@ export function registerAgentIpc(
     // Best-effort durable half: the renderer already showed the tapback, so a
     // failed transcript write must not fail the gesture. Retraction is an
     // explicit per-actor null so the sibling (agent) slot survives.
-    if (entryId) {
+    if (entryId && alreadyPersisted !== true) {
       try {
         const { appendUiEvent } = await import('./session/uiEvents')
         appendUiEvent(sessionId, 'msg', entryId, {
