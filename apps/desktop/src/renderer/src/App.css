@@ -1882,7 +1882,9 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-composer-card .ft-composer-model {
   flex: 0 0 auto;
   width: fit-content;
-  max-width: 10em;
+  /* Wide enough for `Add a model in Settings` and a real model name; the
+     ellipsis still applies beyond that. 10em clipped both (lane 2 QA). */
+  max-width: 16em;
   min-width: 4.5em;
   position: relative;
 }
@@ -1890,7 +1892,9 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 10em;
+  /* Matches .ft-composer-model above: the trigger must be free to use the
+     widened box, otherwise the label still ellipsises at the old 10em. */
+  max-width: 16em;
   min-width: 0;
   margin: 0;
   padding: 2px 4px;
@@ -2472,7 +2476,10 @@ html[data-platform="darwin"] .ft-sidebar-brand {
    The nested panel keeps the shared `.ft-auto-panel` behaviour but drops its own
    padding/height, so the outer page owns the frame and the inner list owns the scroll. */
 .ft-marketplace-kinds {
-  justify-content: flex-start;
+  /* Segmented left, the hoisted `+` create button flush right — same two-slot
+     contract as `.ft-market-tabs`, but MarketplacePage paints the create button
+     so the inner panel can stand its own header down. */
+  justify-content: space-between;
   gap: 8px 16px;
   margin-bottom: 0;
 }
@@ -4520,8 +4527,10 @@ html[data-platform="darwin"] .ft-sidebar-brand {
    rtl. Measured before this rule: under [dir=rtl] the column grid started at x=810 while the month
    labels stayed at x=-200 — every label ~1000px away from its own column, 6 of 13 labels visible.
    Pin the INNER boxes to ltr so labels and columns share one coordinate system. The scroller keeps
-   the document direction on purpose: heatmapPin.ts pins the newest week at `-max` under rtl and its
-   selfcheck asserts that, so forcing ltr here would break "open on the newest week". */
+   the document direction on purpose: in Chromium's standard RTL model `scrollLeft === 0` is the
+   RIGHTMOST (newest) edge and `-max` is the leftmost, so heatmapPin.ts pins the newest week at `0`
+   under rtl and its selfcheck asserts that — forcing ltr here would break "open on the newest
+   week" in the other direction (the newest week would sit at `max`, not at `0`). */
 [dir='rtl'] .ft-heatmap-body,
 [dir='rtl'] .ft-heatmap-months,
 [dir='rtl'] .ft-heatmap-weekdays,
@@ -4676,6 +4685,36 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
+}
+/* QA lane 2 — edge fades. A hard-clipped overflow edge shredded the first month label
+   (`May` painted as `ay`) and sliced the first cell column in half. TaskHeatmap tracks
+   real scrollLeft in BOTH coordinate ranges (`[0..max]` LTR, `[-max..0]` RTL) and sets
+   `data-fade-left` / `data-fade-right` only for the edges that are actually hiding
+   content, so a flush edge never gets a gradient of its own. 24px is one cell column +
+   its gap, i.e. exactly the partially visible column, faded out instead of chopped. */
+.ft-heatmap-scroll[data-fade-left="1"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 24px);
+  mask-image: linear-gradient(to right, transparent, black 24px);
+}
+.ft-heatmap-scroll[data-fade-right="1"] {
+  -webkit-mask-image: linear-gradient(to left, transparent, black 24px);
+  mask-image: linear-gradient(to left, transparent, black 24px);
+}
+.ft-heatmap-scroll[data-fade-left="1"][data-fade-right="1"] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 24px,
+    black calc(100% - 24px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 24px,
+    black calc(100% - 24px),
+    transparent
+  );
 }
 .ft-heatmap-months {
   position: relative;
@@ -6098,7 +6137,9 @@ html[data-platform="darwin"] .ft-bot-rail {
   border: 1px dashed var(--ft-divider);
   border-radius: var(--ft-radius-md);
   text-align: center;
-  color: var(--ft-text-muted);
+  /* Lane 2: an empty state is copy, not a disabled control — `--ft-text-muted`
+     on the section surface was unreadable. Secondaries match the subtitle. */
+  color: var(--ft-text-secondary);
   font-size: 12px;
 }
 .ft-oauth-login-error {
@@ -6297,7 +6338,9 @@ html[data-platform="darwin"] .ft-bot-rail {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  /* 11px on the section surface read as fine print; the legend explains the ring
+     colours (including the "unlimited (∞)" state), so it matches the subtitle. */
+  font-size: 12px;
   color: var(--ft-text-secondary);
 }
 .ft-legend-dot {

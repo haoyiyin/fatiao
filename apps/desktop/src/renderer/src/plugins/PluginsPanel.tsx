@@ -48,6 +48,7 @@ export default function PluginsPanel({
   catalog = false,
   view: viewProp,
   hideWorkshopHeader = false,
+  hideInstalledHeader = false,
   externalWorkshopRefreshKey,
   externalAgreement,
   onExternalAgreementHandled,
@@ -80,6 +81,15 @@ export default function PluginsPanel({
    * Omitted (every other caller) keeps the pre-#U3 header exactly.
    */
   hideWorkshopHeader?: boolean
+  /**
+   * #lane2 — the Connectors page hoists ONE `+` create button into its own
+   * `.ft-skills-header.ft-marketplace-kinds` row, so on the pinned installed
+   * list (`activeTab === 'installed'`) this panel must not paint a second
+   * header bar whose only child is a duplicate `+`. Same suppression as
+   * `hideWorkshopHeader`, different pinned view.
+   * Omitted (every other caller) keeps the installed header exactly.
+   */
+  hideInstalledHeader?: boolean
   /** #U3 — the hoisting caller owns the refresh trigger; it adds to the local one. */
   externalWorkshopRefreshKey?: number
   /** #U3 — the hoisting caller owns the agreement banner (one banner per page). */
@@ -246,6 +256,9 @@ export default function PluginsPanel({
   // #U3 — only the pinned workshop view can be hoisted: the installed list still
   // owns its own header (that is where the create button lives).
   const suppressWorkshopHeader = hideWorkshopHeader === true && activeTab === 'workshop'
+  // #lane2 — and the Marketplace page hoists the `+` create button for the pinned
+  // installed view, so that view's own header stands down there too.
+  const suppressInstalledHeader = hideInstalledHeader === true && activeTab === 'installed'
   // #U3 — the hoisting caller's banner wins; otherwise this panel's own state does.
   const agreement = externalAgreement?.needed ? externalAgreement : workshopAgreement
   const handleAgreementHandled = (): void => {
@@ -257,39 +270,43 @@ export default function PluginsPanel({
 
   return (
     <div className="ft-auto-panel ft-skills-panel">
-      {suppressWorkshopHeader ? null : (
-        <div className="ft-skills-header">
-          {catalog && viewProp === undefined ? (
-            <Segmented
-              size="small"
-              value={activeTab}
-              onChange={(v) => setActiveTab(v as PluginsTab)}
-              options={[
-                { label: t(locale, 'marketplace.tab.plugins'), value: 'installed' },
-                { label: t(locale, 'workshop.tab'), value: 'workshop' },
-              ]}
-            />
-          ) : null}
-          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {catalog && activeTab === 'workshop' ? (
-              <WorkshopUploadButton
-                kind="plugin"
-                items={plugins}
-                onUploaded={() => setWorkshopRefreshKey((k) => k + 1)}
-                onNeedAgreement={(url) => setWorkshopAgreement({ needed: true, url })}
-              />
-            ) : catalog ? (
-              <Button
-                type="text"
-                size="small"
-                icon={<PlusOutlined />}
-                onClick={onCreate}
-                title={t(locale, 'plugins.create')}
-                aria-label={t(locale, 'plugins.create')}
-              />
-            ) : null}
-          </span>
-        </div>
+      {suppressInstalledHeader ? null : (
+        <>
+          {suppressWorkshopHeader ? null : (
+            <div className="ft-skills-header">
+              {catalog && viewProp === undefined ? (
+                <Segmented
+                  size="small"
+                  value={activeTab}
+                  onChange={(v) => setActiveTab(v as PluginsTab)}
+                  options={[
+                    { label: t(locale, 'marketplace.tab.plugins'), value: 'installed' },
+                    { label: t(locale, 'workshop.tab'), value: 'workshop' },
+                  ]}
+                />
+              ) : null}
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {catalog && activeTab === 'workshop' ? (
+                  <WorkshopUploadButton
+                    kind="plugin"
+                    items={plugins}
+                    onUploaded={() => setWorkshopRefreshKey((k) => k + 1)}
+                    onNeedAgreement={(url) => setWorkshopAgreement({ needed: true, url })}
+                  />
+                ) : catalog ? (
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<PlusOutlined />}
+                    onClick={onCreate}
+                    title={t(locale, 'plugins.create')}
+                    aria-label={t(locale, 'plugins.create')}
+                  />
+                ) : null}
+              </span>
+            </div>
+          )}
+        </>
       )}
 
       <div className="ft-skills-body">
