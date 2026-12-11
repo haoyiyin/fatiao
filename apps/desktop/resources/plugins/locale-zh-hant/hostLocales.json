@@ -707,6 +707,27 @@
     "oauth.error.antigravityCliMissing": "未找到 Antigravity CLI（agy >= {version}），請先安裝並加入 PATH 後重試。",
     "common.more": "更多",
     "oauth.region.minimaxCn": "中國區 (CN)",
-    "oauth.region.minimaxGlobal": "國際區 (Global)"
+    "oauth.region.minimaxGlobal": "國際區 (Global)",
+    "oauth.actions.manageModels": "模型",
+    "oauth.models.title": "模型管理",
+    "oauth.models.refresh": "重新整理清單",
+    "oauth.models.refreshing": "重新整理中…",
+    "oauth.models.add": "新增模型",
+    "oauth.models.idPlaceholder": "模型 ID（例如 grok-4.7）",
+    "oauth.models.namePlaceholder": "顯示名稱（選填）",
+    "oauth.models.searchPlaceholder": "搜尋此供應商的模型…",
+    "oauth.models.filterAll": "全部",
+    "oauth.models.filterActive": "已啟用",
+    "oauth.models.filterHidden": "已隱藏",
+    "oauth.models.restoreAll": "全部還原",
+    "oauth.models.sourceCustom": "自訂",
+    "oauth.models.sourceDiscovered": "自動探索",
+    "oauth.models.delete": "刪除",
+    "oauth.models.hide": "移除",
+    "oauth.models.restore": "還原",
+    "oauth.models.empty": "沒有符合的模型",
+    "oauth.models.summary": "已啟用 {active} 個 · 已隱藏 {hidden} 個",
+    "oauth.models.clickHint": "點擊管理模型",
+    "oauth.models.invalidId": "模型 ID 無效：不能為空，且不能包含「::」或控制字元"
   }
 }

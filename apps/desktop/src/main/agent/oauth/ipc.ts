@@ -1,7 +1,9 @@
 /**
  * OAuth IPC handlers — modelAuthIpc.ts registers these channels.
  *
- * Six zod-validated handlers: listProviders, login, cancel, logout, quotas, refreshQuota.
+ * Sender-checked, zod-validated handlers: listProviders, login, cancel, logout,
+ * quotas, refreshQuota, openExternal, plus the four model-management channels
+ * (listModels / addModel / removeModel / restoreModel).
  * All return `{ ok: true, value }` or `{ ok: false, message }`.
  */
 import { ipcMain, type BrowserWindow } from 'electron'
@@ -18,6 +20,11 @@ import {
   getOAuthDataRoot,
   getOAuthCredentialStore,
   notifyOAuthProvidersChanged,
+  invalidateOAuthModelsCache,
+  listOAuthManagedModels,
+  addOAuthCustomModel,
+  removeOAuthModel,
+  restoreOAuthModel,
 } from './index'
 import { invalidateModelAuthRuntime } from '../modelAuth'
 import { createAuthInteraction } from '../modelAuthInteraction'
@@ -225,6 +232,96 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
         return success({ opened: true })
       }
       return failure('Blocked unsafe URL')
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+    }
+  })
+
+  // ── modelAuth:oauthListModels ──
+  // A forced refresh also drops the discovered-model cache and re-emits
+  // `oauth_providers_changed`, so the chat picker sees newly discovered models
+  // without waiting for the next turn.
+  ipcMain.handle('modelAuth:oauthListModels', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        providerId: z.string().min(1),
+        refresh: z.boolean().optional(),
+      }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const { providerId, refresh } = parsed.data
+
+      if (refresh === true) invalidateOAuthModelsCache(providerId)
+      const snapshot = await listOAuthManagedModels(providerId, { refresh })
+      if (refresh === true) {
+        invalidateModelAuthRuntime()
+        notifyOAuthProvidersChanged()
+      }
+      return success(snapshot)
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+    }
+  })
+
+  // ── modelAuth:oauthAddModel ──
+  ipcMain.handle('modelAuth:oauthAddModel', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        providerId: z.string().min(1),
+        id: z.string().min(1).max(200),
+        name: z.string().max(200).optional(),
+        api: z.enum(['openai-completions', 'openai-responses', 'anthropic-messages']).optional(),
+        reasoning: z.boolean().optional(),
+        contextWindow: z.number().int().positive().optional(),
+        maxTokens: z.number().int().positive().optional(),
+      }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const { providerId, ...model } = parsed.data
+
+      addOAuthCustomModel(providerId, model, { beforeNotify: invalidateModelAuthRuntime })
+      invalidateModelAuthRuntime()
+      return success(await listOAuthManagedModels(providerId))
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+    }
+  })
+
+  // ── modelAuth:oauthRemoveModel ──
+  // Custom → deleted; discovered → hidden (the next discovery would resurrect a
+  // deleted discovered row, so hiding is the only persistent option).
+  ipcMain.handle('modelAuth:oauthRemoveModel', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        providerId: z.string().min(1),
+        modelId: z.string().min(1).max(200),
+      }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const { providerId, modelId } = parsed.data
+
+      removeOAuthModel(providerId, modelId, { beforeNotify: invalidateModelAuthRuntime })
+      invalidateModelAuthRuntime()
+      return success(await listOAuthManagedModels(providerId))
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+    }
+  })
+
+  // ── modelAuth:oauthRestoreModel ──
+  ipcMain.handle('modelAuth:oauthRestoreModel', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        providerId: z.string().min(1),
+        modelId: z.string().min(1).max(200).optional(),
+      }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      const { providerId, modelId } = parsed.data
+
+      restoreOAuthModel(providerId, modelId, { beforeNotify: invalidateModelAuthRuntime })
+      invalidateModelAuthRuntime()
+      return success(await listOAuthManagedModels(providerId))
     } catch (err) {
       return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }

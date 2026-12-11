@@ -90,6 +90,21 @@ function resolveSandboxWorkerPath(): string {
   return resolveWorkerScriptPath('agentWorker.js')
 }
 
+/**
+ * Test seam (same style as FATIAO_SANDBOX_WORKER_SCRIPT): the pool selfcheck
+ * needs the window between `spawnFreshWorker()` and `runOnEntry()` to be LONGER
+ * than the worker's boot so the 'ready' frame provably lands first — the exact
+ * lost-wakeup race that hung every signed-in OAuth provider at
+ * `chat.phase.preparing`. Only a positive finite number enables it; unset /
+ * '0' / junk is disabled, so production never sleeps here.
+ */
+function testOAuthBridgeDelayMs(): number {
+  const raw = process.env['FATIAO_TEST_OAUTH_BRIDGE_DELAY_MS']
+  if (!raw) return 0
+  const ms = Number(raw)
+  return Number.isFinite(ms) && ms > 0 ? ms : 0
+}
+
 // ── Worker pool (15a): one live agentWorker per sessionId ────────────────────
 // Sequential agent:run on the same sessionId reuses the OS process when the
 // identity below matches; every start still creates a fresh AgentSession inside
@@ -160,6 +175,14 @@ interface PoolEntry {
   lastStderrBytes: number
   /** Resolves once the worker emits its boot 'ready' (consumed by warmup pool). */
   ready: Promise<void>
+  /**
+   * The worker's one-shot boot 'ready' frame has been received. 'ready' is
+   * emitted exactly once per process, so a cold spawn whose frame lands while
+   * the host is still awaiting async pre-run setup (buildWorkerOAuthBridge())
+   * must start the run immediately instead of waiting for a second 'ready'
+   * that will never come (the OAuth cold-spawn lost-wakeup deadlock).
+   */
+  readyReceived: boolean
   resolveReady: (() => void) | null
   /** Rejects ready if the worker dies/closes before emitting 'ready'. */
   rejectReady: ((err: Error) => void) | null
@@ -562,6 +585,7 @@ function makeEntry(
     lastStderr: [],
     lastStderrBytes: 0,
     ready,
+    readyReceived: false,
     resolveReady,
     rejectReady,
     pending: new Map(),
@@ -759,6 +783,11 @@ function makeEntry(
     }
 
     if (msg.type === 'ready') {
+      // Record the frame BEFORE unblocking anything: a run that is wired up
+      // right after this point (cold spawn still awaiting the OAuth bridge)
+      // reads this flag and writes its start frame instead of deadlocking on a
+      // 'ready' that has already been and gone.
+      entry.readyReceived = true
       // warmup waiters unblock the moment the worker is booted (no run yet).
       if (entry.resolveReady) {
         entry.resolveReady()
@@ -1390,11 +1419,32 @@ function runOnEntry(
       finalize(false, 'cancelled')
       return
     }
+    // The child can already be gone here: a cold spawn crashed while the host
+    // was still awaiting async pre-run setup (buildWorkerOAuthBridge()). The
+    // exit handler ran with entry.run === null, so nothing settled THIS run and
+    // `sendStart()` would write into a dead pipe. Settle it now.
+    if (entry.child.exited()) {
+      const zh = mapSandboxError('agentWorker exited before start')
+      appendDiag(dr, {
+        phase: 'sandbox.exited-before-start',
+        sessionId,
+        runId,
+        pid: entry.child.pid,
+        reuse,
+        readyReceived: entry.readyReceived,
+      })
+      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh } as AgentEvent)
+      finalize(false, zh)
+      return
+    }
+
     signal.addEventListener('abort', onAbort, { once: true })
 
-    // Reused worker already booted ('ready' was sent once at process start) —
-    // send the new run immediately. Fresh worker starts on 'ready'.
-    if (reuse) ctx.sendStart()
+    // Reused worker — OR a freshly spawned worker whose boot 'ready' frame
+    // already landed while the host awaited async pre-run setup (such as
+    // buildWorkerOAuthBridge()) — starts immediately instead of deadlocking
+    // on a one-shot 'ready' that will never fire again.
+    if (reuse || entry.readyReceived) ctx.sendStart()
   })
 }
 
@@ -1571,6 +1621,8 @@ export async function runSandboxedWorker(
   // 3. Fresh spawn via the shared path (also used by the warmup pool). The
   // entry is reserved for this run immediately, so nothing (a concurrent warmup,
   // the LRU) can dispose it while it is still booting.
+  // The OAuth bridge is built CONCURRENTLY with the spawn (see below).
+  const oauthBridgePromise = buildWorkerOAuthBridge().catch(() => undefined)
   const entry = await spawnFreshWorker({
     workerPath,
     dr,
@@ -1583,7 +1635,29 @@ export async function runSandboxedWorker(
     inUse: true,
   })
   entry.inUse = true
-  const oauthBridge = await buildWorkerOAuthBridge().catch(() => undefined)
+  // WHY concurrent: the OAuth bridge performs network /models fetches (hundreds
+  // of ms to seconds). Awaiting it BEFORE the spawn widened the window in which
+  // the worker's one-shot boot 'ready' landed while `entry.run` was still null,
+  // so the start frame was never written — every signed-in provider hung at
+  // "正在连接模型…". Even with the spawn running first the frame can still beat
+  // us; `entry.readyReceived` (set before resolveReady) makes runOnEntry write
+  // the start frame instead of waiting for a 'ready' that will never repeat.
+  const oauthBridge = await oauthBridgePromise
+  // Test-only seam: makes the pre-run window deterministic for the selfcheck.
+  // Disabled (0) unless FATIAO_TEST_OAUTH_BRIDGE_DELAY_MS is a positive number.
+  const bridgeDelayMs = testOAuthBridgeDelayMs()
+  if (bridgeDelayMs > 0) {
+    appendDiag(dr, { phase: 'sandbox.oauthBridge.delay', sessionId, runId, ms: bridgeDelayMs })
+    await new Promise<void>((resolve) => setTimeout(resolve, bridgeDelayMs))
+  }
+  if (signal.aborted) {
+    // Cancelled while pre-run setup ran: this cold-spawned entry belongs to a
+    // run that will never start — retire OUR entry instead of leaving an orphan
+    // in the pool (entry-scoped, so a newer slot owner is never touched).
+    disposeEntry(sessionId, true, 'prerun-aborted', entry)
+    onEvent({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
+    return { ok: false, message: 'cancelled' }
+  }
   return runOnEntry(entry, {
     goal,
     opts,

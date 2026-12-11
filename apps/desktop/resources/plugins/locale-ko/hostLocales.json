@@ -707,6 +707,27 @@
     "oauth.error.antigravityCliMissing": "PATH 또는 기본 위치에서 Antigravity CLI(agy >= {version}) 를 찾을 수 없습니다. 설치 후 다시 시도하세요.",
     "common.more": "더 보기",
     "oauth.region.minimaxCn": "중국 본토 (CN)",
-    "oauth.region.minimaxGlobal": "글로벌"
+    "oauth.region.minimaxGlobal": "글로벌",
+    "oauth.actions.manageModels": "모델",
+    "oauth.models.title": "모델 관리",
+    "oauth.models.refresh": "목록 새로고침",
+    "oauth.models.refreshing": "새로고치는 중…",
+    "oauth.models.add": "모델 추가",
+    "oauth.models.idPlaceholder": "모델 ID(예: grok-4.7)",
+    "oauth.models.namePlaceholder": "표시 이름(선택)",
+    "oauth.models.searchPlaceholder": "이 제공자의 모델 검색…",
+    "oauth.models.filterAll": "전체",
+    "oauth.models.filterActive": "사용 중",
+    "oauth.models.filterHidden": "숨김",
+    "oauth.models.restoreAll": "모두 복원",
+    "oauth.models.sourceCustom": "사용자 지정",
+    "oauth.models.sourceDiscovered": "자동 발견",
+    "oauth.models.delete": "삭제",
+    "oauth.models.hide": "제거",
+    "oauth.models.restore": "복원",
+    "oauth.models.empty": "일치하는 모델이 없습니다",
+    "oauth.models.summary": "사용 중 {active}개 · 숨김 {hidden}개",
+    "oauth.models.clickHint": "클릭하여 모델 관리",
+    "oauth.models.invalidId": "모델 ID가 올바르지 않습니다. 비어 있거나 \"::\" 또는 제어 문자를 포함할 수 없습니다"
   }
 }

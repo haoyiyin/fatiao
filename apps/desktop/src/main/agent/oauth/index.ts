@@ -12,7 +12,7 @@ import { startOAuthGateway } from './gateway'
 import { createOAuthQuotaService } from './quotaService'
 import { clearOAuthAdapters, ensureBuiltinOAuthAdaptersRegistered, getOAuthAdapter, listOAuthAdapters } from './registry'
 import type { FatiaoCredentialStore as FCS } from '../credentials/credentialStore'
-import type { OAuthForwardRequest, OAuthStoredCredential } from './types'
+import type { OAuthForwardRequest, OAuthModelDef, OAuthStoredCredential } from './types'
 import type { QuotaSnapshot } from './types'
 import type {
   OAuthLoginContext,
@@ -23,6 +23,20 @@ import type {
 } from './types'
 import { OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './providers/shared'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
+import { getOAuthModelOverrides, setOAuthModelOverrides } from '../../settings/store'
+import {
+  applyAddOAuthCustomModel,
+  applyRemoveOAuthModel,
+  applyRestoreOAuthModel,
+  isValidOAuthModelId,
+  mergeOAuthProviderModels,
+} from './modelOverrides'
+import type {
+  OAuthApiType,
+  OAuthCustomModelEntry,
+  OAuthManagedModelItem,
+  OAuthProviderModelOverrides,
+} from './modelOverrides'
 
 let _dataRoot: string | undefined
 let _credStore: FatiaoCredentialStore | undefined
@@ -34,6 +48,45 @@ let _initPromise: Promise<void> | null = null
 let _onBeforeProvidersChanged: (() => void) | undefined
 /** Single-flight per-provider refresh so concurrent listModels calls refresh once. */
 const _refreshInFlight = new Map<string, Promise<OAuthStoredCredential>>()
+
+/** How long a discovered model list stays usable before `/models` is asked again. */
+export const OAUTH_MODELS_CACHE_TTL_MS = 5 * 60 * 1000
+
+/**
+ * Per-provider cache of discovered models.
+ *
+ * Why: the worker bridge is rebuilt on every turn, and each rebuild used to pay a
+ * full `/models` round-trip per signed-in provider (1–10 s) before the composer
+ * could show a model list. Discovery is user-invisible state, so a short-lived
+ * cache is enough — login/logout, an explicit refresh from the model-management
+ * UI (`invalidateOAuthModelsCache`) and host dispose clear it eagerly.
+ */
+const _discoveredModelsCache = new Map<string, { models: OAuthModelDef[]; fetchedAt: number }>()
+
+/**
+ * Drop one provider's discovered-model cache entry, or the whole cache.
+ *
+ * Called by login/logout/dispose (state changed under us) and by the IPC refresh
+ * path (the user asked for a fresh `/models` answer).
+ */
+export function invalidateOAuthModelsCache(providerId?: string): void {
+  if (typeof providerId === 'string' && providerId.trim().length > 0) {
+    _discoveredModelsCache.delete(providerId.trim())
+    return
+  }
+  _discoveredModelsCache.clear()
+}
+
+/**
+ * Coerce an adapter's `defaultApi` (a plain string on the adapter type) into one
+ * of the three wire API families the merge layer understands. An unrecognized
+ * value falls back to chat-completions, the same default the bridge uses.
+ */
+function toApiType(api: unknown): OAuthApiType {
+  return api === 'openai-completions' || api === 'openai-responses' || api === 'anthropic-messages'
+    ? api
+    : 'openai-completions'
+}
 
 export function configureOAuthHost(
   dataRoot: string,
@@ -171,6 +224,7 @@ export async function loginOAuthProvider(providerId: string, loginCtx: OAuthLogi
   const adapter = getOAuthAdapter(providerId)
   if (!adapter) throw new Error(`Unknown provider: ${providerId}`)
   await adapter.login(loginCtx)
+  invalidateOAuthModelsCache(providerId)
   void _quotaService?.refreshProvider(providerId, { force: true }).catch(() => {})
   notifyOAuthProvidersChanged(opts?.beforeNotify)
 }
@@ -187,6 +241,7 @@ export async function logoutOAuthProvider(providerId: string, opts?: { beforeNot
   if (_credStore) {
     await _credStore.delete(providerId)
   }
+  invalidateOAuthModelsCache(providerId)
   _quotaService?.clearProvider(providerId)
   notifyOAuthProvidersChanged(opts?.beforeNotify)
 }
@@ -225,41 +280,28 @@ export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | unde
     signedIn.map(async (adapter): Promise<WorkerOAuthProviderConfig | null> => {
       const cred = await _credStore!.read(adapter.id)
       if (!cred || cred.type !== 'oauth') return null
-      let oauthCred = cred as OAuthStoredCredential
+      const oauthCred = cred as OAuthStoredCredential
 
-      // Expired token must be refreshed BEFORE listModels: an expired GitHub
-      // Copilot/Claude token makes /models answer 401, so the provider would be
-      // dropped instead of listed. Fail-soft: an offline refresh falls back to
-      // the stale credential so listModels can still return its static default.
-      const needsRefresh =
-        adapter.needsRefresh?.(oauthCred, Date.now()) ??
-        (oauthCred.expires ? oauthCred.expires - Date.now() <= 60_000 : false)
-      const ctrl = new AbortController()
-      const timer = setTimeout(() => ctrl.abort(), OAUTH_LIST_MODELS_TIMEOUT_MS)
-      try {
-        if (needsRefresh && adapter.refresh) {
-          const ctx = { dataRoot: _dataRoot!, signal: ctrl.signal }
-          try {
-            oauthCred = await refreshInFlight(adapter, ctx, oauthCred)
-          } catch {
-            // keep the stale credential — listModels still has a static fallback
-          }
-        }
-        let models: import('./types').OAuthModelDef[] = []
-        try {
-          models = await adapter.listModels?.({ dataRoot: _dataRoot!, signal: ctrl.signal }, oauthCred) ?? []
-        } catch {
-          return null
-        }
-        if (models.length === 0) return null
-        return {
-          id: adapter.id,
-          displayName: adapter.displayName,
-          api: adapter.defaultApi,
-          models,
-        }
-      } finally {
-        clearTimeout(timer)
+      // Discovery is cached (5 min) so a chat turn does NOT pay `/models` again;
+      // the cache is cleared on login/logout/refresh/dispose.
+      const discovered = await discoverProviderModels(adapter, oauthCred)
+
+      // User overrides (hidden discovered models, custom additions) are applied
+      // here, not only in the management UI: the picker and the worker must see
+      // exactly what the user chose.
+      const merged = mergeOAuthProviderModels(
+        discovered.models,
+        getOAuthModelOverrides(adapter.id),
+        toApiType(adapter.defaultApi),
+      )
+      // Nothing left to offer (all discovered models hidden, no custom model):
+      // omit the provider instead of registering an empty model list.
+      if (merged.effectiveModels.length === 0) return null
+      return {
+        id: adapter.id,
+        displayName: adapter.displayName,
+        api: adapter.defaultApi,
+        models: merged.effectiveModels,
       }
     }),
   )
@@ -270,6 +312,174 @@ export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | unde
     gatewayBearer: _gateway.bearer,
     providers,
   }
+}
+
+/**
+ * Discover one provider's models, reusing the 5-minute cache unless forced.
+ *
+ * The expired-token refresh happens BEFORE listModels: an expired GitHub
+ * Copilot/Claude token makes `/models` answer 401, so the provider would be
+ * dropped instead of listed. Fail-soft: an offline refresh falls back to the
+ * stale credential so listModels can still return its static default.
+ *
+ * A failed/empty discovery is NEVER cached (returned with `models: []`), so the
+ * next turn retries instead of pinning an empty catalog for five minutes.
+ */
+export async function discoverProviderModels(
+  adapter: OAuthSubscriptionAdapter,
+  oauthCred: OAuthStoredCredential,
+  opts?: { forceRefresh?: boolean; signal?: AbortSignal },
+): Promise<{ models: OAuthModelDef[]; fetchedAt: number }> {
+  const cached = _discoveredModelsCache.get(adapter.id)
+  if (!opts?.forceRefresh && cached && Date.now() - cached.fetchedAt < OAUTH_MODELS_CACHE_TTL_MS) {
+    return { models: cached.models, fetchedAt: cached.fetchedAt }
+  }
+
+  const ctrl = new AbortController()
+  const parent = opts?.signal
+  const onAbort = (): void => ctrl.abort()
+  if (parent) {
+    if (parent.aborted) ctrl.abort()
+    else parent.addEventListener('abort', onAbort, { once: true })
+  }
+  const timer = setTimeout(() => ctrl.abort(), OAUTH_LIST_MODELS_TIMEOUT_MS)
+  const ctx = { dataRoot: _dataRoot ?? '', signal: ctrl.signal }
+  try {
+    let cred = oauthCred
+    const needsRefresh =
+      adapter.needsRefresh?.(cred, Date.now()) ??
+      (cred.expires ? cred.expires - Date.now() <= 60_000 : false)
+    if (needsRefresh && adapter.refresh) {
+      try {
+        cred = await refreshInFlight(adapter, ctx, cred)
+      } catch {
+        // keep the stale credential — listModels still has a static fallback
+      }
+    }
+    let models: OAuthModelDef[] = []
+    try {
+      models = (await adapter.listModels?.(ctx, cred)) ?? []
+    } catch {
+      models = []
+    }
+    if (models.length === 0) {
+      _discoveredModelsCache.delete(adapter.id)
+      return { models: [], fetchedAt: Date.now() }
+    }
+    const fetchedAt = Date.now()
+    _discoveredModelsCache.set(adapter.id, { models, fetchedAt })
+    return { models, fetchedAt }
+  } finally {
+    clearTimeout(timer)
+    parent?.removeEventListener('abort', onAbort)
+  }
+}
+
+/** What the model-management modal renders for one provider. */
+export interface OAuthManagedModelsSnapshot {
+  providerId: string
+  displayName: string
+  defaultApi: OAuthApiType
+  models: OAuthManagedModelItem[]
+  discoveredCount: number
+  customCount: number
+  hiddenCount: number
+  refreshedAt: number
+}
+
+function requireOAuthAdapter(providerId: string): OAuthSubscriptionAdapter {
+  if (!isValidOAuthModelId(providerId)) throw new Error(`Invalid OAuth provider id: ${JSON.stringify(providerId)}`)
+  const adapter = getOAuthAdapter(providerId)
+  if (!adapter) throw new Error(`Unknown OAuth provider: ${providerId}`)
+  return adapter
+}
+
+async function requireSignedInCredential(adapter: OAuthSubscriptionAdapter): Promise<OAuthStoredCredential> {
+  const cred = await _credStore?.read(adapter.id)
+  if (!cred || cred.type !== 'oauth') {
+    throw new Error(`Not signed in to ${adapter.displayName}`)
+  }
+  return cred as OAuthStoredCredential
+}
+
+/**
+ * Read side of the model-management modal: discovered models merged with the
+ * user's overrides, plus the counts the header/table need.
+ *
+ * Throws for an unknown provider or a signed-out one — the modal only opens for a
+ * connected row, so an error here is a real drift, not a UI state.
+ */
+export async function listOAuthManagedModels(
+  providerId: string,
+  opts?: { refresh?: boolean },
+): Promise<OAuthManagedModelsSnapshot> {
+  const adapter = requireOAuthAdapter(providerId)
+  const oauthCred = await requireSignedInCredential(adapter)
+  const discovered = await discoverProviderModels(adapter, oauthCred, { forceRefresh: opts?.refresh === true })
+  const defaultApi = toApiType(adapter.defaultApi)
+  const merged = mergeOAuthProviderModels(discovered.models, getOAuthModelOverrides(adapter.id), defaultApi)
+  return {
+    providerId: adapter.id,
+    displayName: adapter.displayName,
+    defaultApi,
+    models: merged.managedItems,
+    discoveredCount: merged.discoveredCount,
+    customCount: merged.customCount,
+    hiddenCount: merged.hiddenCount,
+    refreshedAt: discovered.fetchedAt,
+  }
+}
+
+/** Add (or update) a user-defined model and un-hide its id. */
+export function addOAuthCustomModel(
+  providerId: string,
+  input: OAuthCustomModelEntry,
+  hooks?: { beforeNotify?: () => void },
+): OAuthProviderModelOverrides {
+  const adapter = requireOAuthAdapter(providerId)
+  if (!input || typeof input !== 'object' || !isValidOAuthModelId(input.id)) {
+    throw new Error(`Invalid OAuth model id: ${JSON.stringify((input as { id?: unknown } | undefined)?.id)}`)
+  }
+  const next = applyAddOAuthCustomModel(getOAuthModelOverrides(adapter.id), input)
+  setOAuthModelOverrides(adapter.id, next)
+  hooks?.beforeNotify?.()
+  notifyOAuthProvidersChanged()
+  return next
+}
+
+/**
+ * Remove a model: a custom entry is deleted, a discovered one is hidden (the next
+ * discovery would resurrect it, so deleting is not an option there).
+ */
+export function removeOAuthModel(
+  providerId: string,
+  modelId: string,
+  hooks?: { beforeNotify?: () => void },
+): { action: 'deleted_custom' | 'hidden_discovered'; overrides: OAuthProviderModelOverrides } {
+  const adapter = requireOAuthAdapter(providerId)
+  if (!isValidOAuthModelId(modelId)) throw new Error(`Invalid OAuth model id: ${JSON.stringify(modelId)}`)
+  const { next, action } = applyRemoveOAuthModel(getOAuthModelOverrides(adapter.id), modelId)
+  setOAuthModelOverrides(adapter.id, next)
+  hooks?.beforeNotify?.()
+  notifyOAuthProvidersChanged()
+  return { action, overrides: next }
+}
+
+/** Restore one hidden model, or every hidden model of the provider. */
+export function restoreOAuthModel(
+  providerId: string,
+  modelId?: string,
+  hooks?: { beforeNotify?: () => void },
+): OAuthProviderModelOverrides {
+  const adapter = requireOAuthAdapter(providerId)
+  if (modelId !== undefined && !isValidOAuthModelId(modelId)) {
+    throw new Error(`Invalid OAuth model id: ${JSON.stringify(modelId)}`)
+  }
+  const next = applyRestoreOAuthModel(getOAuthModelOverrides(adapter.id), modelId)
+  setOAuthModelOverrides(adapter.id, next)
+  hooks?.beforeNotify?.()
+  notifyOAuthProvidersChanged()
+  return next
 }
 
 /**
@@ -330,6 +540,7 @@ export function disposeOAuthHost(): void {
   _quotaService?.dispose()
   _quotaService = null
   _pollingActive = false
+  invalidateOAuthModelsCache()
   clearOAuthAdapters()
   _refreshInFlight.clear()
   _dataRoot = undefined

@@ -5,7 +5,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { createGrokOAuthAdapter, isTrustedGrokVerificationUri } from './grok.ts'
+import { createGrokOAuthAdapter, isTrustedGrokVerificationUri, GROK_CLI_PROXY_BASE_URL, GROK_CLI_VERSION, GROK_FALLBACK_MODELS, grokCliHeaders } from './grok.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
 import http from 'node:http'
 
@@ -780,7 +780,7 @@ await test('grok selfcheck: listModels falls back on empty data, malformed data,
     authMode: 'device_code'
   }
   const realFetch = globalThis.fetch
-  const fallbacks = ['grok-4.5', 'grok-4.3', 'grok-build-0.1']
+  const fallbacks = GROK_FALLBACK_MODELS.map(m => m.id)
   const stub = (payload) => async (input, init) => {
     assert.ok(init?.signal, 'listModels must pass an AbortSignal to fetch')
     if (init.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError')
@@ -848,6 +848,194 @@ await test('grok selfcheck: forwardRequest passes ctx.signal to upstream fetch',
   }
 })
 
+// === default endpoint + Grok CLI identity headers (OAuth proxy fix) ===
+// Regression: OAuth Grok sessions are served by cli-chat-proxy.grok.com, not
+// api.x.ai. Discovery without the CLI identity headers 401s upstream and the app
+// silently showed a stale catalog that lacked grok-4.7. These tests pin the base
+// URL and every header on BOTH calls, offline.
+await test('grok selfcheck: default apiBaseUrl is the CLI proxy and listModels sends CLI headers', async () => {
+  assert.strictEqual(GROK_CLI_PROXY_BASE_URL, 'https://cli-chat-proxy.grok.com/v1')
+  assert.strictEqual(GROK_CLI_VERSION, '1.0.44')
+  assert.deepStrictEqual(grokCliHeaders(), {
+    'User-Agent': 'grok-cli/1.0.44',
+    'X-XAI-Token-Auth': 'xai-grok-cli',
+    'x-grok-client-version': '1.0.44',
+    'x-grok-client-identifier': 'grok-shell',
+    'x-grok-client-surface': 'cli',
+  })
+
+  const realFetch = globalThis.fetch
+  const calls = []
+  const cred = { type: 'oauth', access: 'proxy-token', refresh: '', expires: Date.now() + 3600_000 }
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init })
+    return new Response(JSON.stringify({ data: [{ id: 'grok-4.7' }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    const adapter = createGrokOAuthAdapter()
+    const models = await adapter.listModels({ dataRoot: '/tmp', getCredential: async () => cred }, cred)
+
+    assert.strictEqual(calls.length, 1, 'exactly one discovery request')
+    assert.strictEqual(calls[0].url, 'https://cli-chat-proxy.grok.com/v1/models', 'default base must be the CLI proxy')
+    assert.strictEqual(calls[0].init.redirect, 'error', 'model discovery must reject redirects')
+    const h = normalizeHeaders(calls[0].init.headers)
+    for (const [k, v] of Object.entries(grokCliHeaders())) {
+      assert.strictEqual(h[k.toLowerCase()], v, `listModels must send ${k}`)
+    }
+    assert.strictEqual(h['authorization'], 'Bearer proxy-token', 'listModels must use the OAuth access token')
+    assert.strictEqual(h['accept'], 'application/json')
+    assert.deepStrictEqual(models.map(m => m.id), ['grok-4.7'])
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// === listModels: dynamic metadata parsing from the proxy's `models` shape ===
+await test('grok selfcheck: listModels parses models[] metadata (display_name, modalities, context_window)', async () => {
+  const realFetch = globalThis.fetch
+  const cred = { type: 'oauth', access: 'tok', refresh: '', expires: Date.now() + 3600_000 }
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    models: [
+      {
+        id: ' grok-4.7 ',
+        display_name: 'Grok 4.7 Display',
+        name: '',
+        reasoning: false,
+        input_modalities: ['text', 'image', 'audio'],
+        context_window: 400000,
+        max_output_tokens: 16384,
+      },
+      {
+        id: 'grok-4.7-build-fast',
+        supports_vision: true,
+        context_length: 300000,
+        max_tokens: 9000,
+      },
+      { id: 'grok-4.7' },
+      { id: '   ' },
+      null,
+    ],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  try {
+    const adapter = createGrokOAuthAdapter()
+    const models = await adapter.listModels({ dataRoot: '/tmp', getCredential: async () => cred }, cred)
+    assert.deepStrictEqual(models.map(m => m.id), ['grok-4.7', 'grok-4.7-build-fast'], 'ids are trimmed and deduplicated')
+    const first = models[0]
+    assert.strictEqual(first.name, 'Grok 4.7 Display')
+    assert.strictEqual(first.api, 'openai-responses')
+    assert.strictEqual(first.reasoning, false)
+    assert.deepStrictEqual(first.input, ['text', 'image'], 'unknown modalities are dropped, not passed through')
+    assert.strictEqual(first.contextWindow, 400000)
+    assert.strictEqual(first.maxTokens, 16384)
+    const second = models[1]
+    assert.strictEqual(second.name, 'grok-4.7-build-fast', 'name falls back to the id')
+    assert.strictEqual(second.reasoning, true, 'reasoning defaults to true')
+    assert.deepStrictEqual(second.input, ['text', 'image'], 'supports_vision maps to text+image')
+    assert.strictEqual(second.contextWindow, 300000)
+    assert.strictEqual(second.maxTokens, 9000)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// === listModels: every failure mode yields the CURRENT fallback catalog ===
+await test('grok selfcheck: listModels falls back to GROK_FALLBACK_MODELS (incl. grok-4.7) on HTTP error and network failure', async () => {
+  const realFetch = globalThis.fetch
+  const cred = { type: 'oauth', access: 'tok', refresh: '', expires: Date.now() + 3600_000 }
+  const expectedIds = GROK_FALLBACK_MODELS.map(m => m.id)
+  assert.ok(expectedIds.includes('grok-4.7'), 'the fallback catalog must include grok-4.7')
+  try {
+    const adapter = createGrokOAuthAdapter()
+
+    globalThis.fetch = async () => new Response('upstream down', { status: 502 })
+    let models = await adapter.listModels({ dataRoot: '/tmp', getCredential: async () => cred }, cred)
+    assert.deepStrictEqual(models.map(m => m.id), expectedIds, 'non-2xx must return the fallback catalog')
+
+    globalThis.fetch = async () => { throw new Error('offline') }
+    models = await adapter.listModels({ dataRoot: '/tmp', getCredential: async () => cred }, cred)
+    assert.deepStrictEqual(models.map(m => m.id), expectedIds, 'network failure must return the fallback catalog')
+
+    // Callers own their copy; a UI edit must not mutate the exported constant.
+    models[0].name = 'mutated by caller'
+    assert.strictEqual(GROK_FALLBACK_MODELS[0].name, 'Grok 4.7', 'fallback rows are cloned per call')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// === forwardRequest: default base, CLI identity, secret stripping, redirect policy ===
+await test('grok selfcheck: forwardRequest targets the CLI proxy with CLI headers, strips inbound secrets, rejects redirects', async () => {
+  const realFetch = globalThis.fetch
+  let captured
+  globalThis.fetch = async (url, init) => {
+    captured = { url: String(url), init }
+    return new Response(JSON.stringify({ output: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    const adapter = createGrokOAuthAdapter()
+    const cred = { type: 'oauth', access: 'oauth-access-token', refresh: '', expires: Date.now() + 3600_000 }
+    const res = await adapter.forwardRequest(
+      { dataRoot: '/tmp', signal: new AbortController().signal, getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} },
+      {
+        method: 'POST',
+        path: '/v1/responses',
+        search: '',
+        headers: {
+          authorization: 'Bearer inbound-should-not-leak',
+          cookie: 'session=secret',
+          host: 'evil.example',
+          connection: 'keep-alive',
+          'transfer-encoding': 'chunked',
+          'x-api-key': 'sk-inbound',
+          'user-agent': 'inbound-agent',
+          'x-kept': 'kept',
+        },
+        body: Buffer.from('{}'),
+      },
+    )
+
+    assert.strictEqual(res.status, 200)
+    assert.strictEqual(captured.url, 'https://cli-chat-proxy.grok.com/v1/responses', 'default forward base must be the CLI proxy')
+    assert.strictEqual(captured.init.redirect, 'error', 'forwardRequest must reject redirects')
+    const h = normalizeHeaders(captured.init.headers)
+    for (const [k, v] of Object.entries(grokCliHeaders())) {
+      assert.strictEqual(h[k.toLowerCase()], v, `forwardRequest must send ${k}`)
+    }
+    assert.strictEqual(h['authorization'], 'Bearer oauth-access-token', 'the OAuth token replaces the inbound authorization')
+    assert.strictEqual(h['x-kept'], 'kept', 'benign inbound headers are preserved')
+    for (const stripped of ['cookie', 'host', 'connection', 'transfer-encoding', 'x-api-key']) {
+      assert.ok(!(stripped in h), `forwardRequest must strip inbound ${stripped}`)
+    }
+    assert.strictEqual(h['user-agent'], 'grok-cli/1.0.44', 'Grok CLI identity overrides an inbound UA')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// === readQuota: legacy proxy mode also speaks the CLI identity ===
+await test('grok selfcheck: readQuota with proxyUrl sends CLI headers and rejects redirects', async () => {
+  const realFetch = globalThis.fetch
+  let captured
+  globalThis.fetch = async (url, init) => {
+    captured = { url: String(url), init }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    const adapter = createGrokOAuthAdapter({ proxyUrl: 'https://cli-chat-proxy.grok.com/v1' })
+    const cred = { type: 'oauth', access: 'quota-token', refresh: '', expires: Date.now() + 300_000 }
+    await adapter.readQuota({ dataRoot: '/tmp' }, cred)
+    assert.strictEqual(captured.url, 'https://cli-chat-proxy.grok.com/v1/billing?format=credits')
+    assert.strictEqual(captured.init.redirect, 'error')
+    const h = normalizeHeaders(captured.init.headers)
+    for (const [k, v] of Object.entries(grokCliHeaders())) {
+      assert.strictEqual(h[k.toLowerCase()], v, `readQuota must send ${k}`)
+    }
+    assert.strictEqual(h['authorization'], 'Bearer quota-token')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
 
@@ -861,6 +1049,17 @@ async function withDeadline(promise, ms, label) {
   } finally {
     clearTimeout(timer)
   }
+}
+
+function normalizeHeaders(headers) {
+  const out = {}
+  if (!headers) return out
+  if (typeof headers.entries === 'function') {
+    for (const [k, v] of headers.entries()) out[k.toLowerCase()] = v
+    return out
+  }
+  for (const [k, v] of Object.entries(headers)) out[k.toLowerCase()] = v
+  return out
 }
 
 function startMockServer(port, handler) {

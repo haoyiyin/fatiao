@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { QuotaRing } from './QuotaRing'
+import { OAuthModelsModal } from './OAuthModelsModal'
 import {
   DEFAULT_OAUTH_PROVIDER_CATALOG,
   type QuotaSnapshotView,
@@ -75,6 +76,8 @@ export function OAuthProvidersSection() {
   const [loginError, setLoginError] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const loginSeqRef = useRef(0)
+  /** Provider whose models the management modal is open for (null = closed). */
+  const [managingProvider, setManagingProvider] = useState<{ id: string; displayName: string } | null>(null)
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000)
@@ -579,7 +582,29 @@ export function OAuthProvidersSection() {
 
             return (
               <div key={row.id} className="ft-oauth-row" data-ft-oauth-row={row.id!}>
-                <div className="ft-oauth-row-left">
+                {/*
+                  The info block doubles as the "manage models" door: clicking the
+                  provider row opens the model modal. A nested link (the quota action
+                  anchor) keeps its own meaning — those clicks must not open it.
+                */}
+                <div
+                  className="ft-oauth-row-left ft-oauth-row-left--clickable"
+                  role="button"
+                  tabIndex={0}
+                  data-ft-oauth-row-manage={row.id!}
+                  aria-label={`${row.displayName} · ${t(locale, 'oauth.models.clickHint')}`}
+                  title={t(locale, 'oauth.models.clickHint')}
+                  onClick={(e) => {
+                    const target = e.target as HTMLElement | null
+                    if (target && typeof target.closest === 'function' && target.closest('a')) return
+                    setManagingProvider({ id: row.id!, displayName: row.displayName })
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return
+                    e.preventDefault()
+                    setManagingProvider({ id: row.id!, displayName: row.displayName })
+                  }}
+                >
                   <span className={`ft-oauth-dot ${statusInfo.status === 'expired' ? 'ft-oauth-dot--danger' : statusInfo.status === 'action_required' || snapshot?.stale ? 'ft-oauth-dot--warn' : 'ft-oauth-dot--ok'}`} />
                   <div className="ft-oauth-row-content">
                     <div className="ft-oauth-row-name">
@@ -635,6 +660,14 @@ export function OAuthProvidersSection() {
                   )}
                 </div>
                 <div className="ft-oauth-row-actions">
+                  <button
+                    type="button"
+                    className="ft-oauth-btn ft-oauth-btn-ghost"
+                    data-ft-oauth-manage-models={row.id!}
+                    onClick={() => setManagingProvider({ id: row.id!, displayName: row.displayName })}
+                  >
+                    {t(locale, 'oauth.actions.manageModels')}
+                  </button>
                   {supportsActiveQuotaRefresh(quotaSupport) && (
                     <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={() => {
                       const cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS
@@ -667,6 +700,15 @@ export function OAuthProvidersSection() {
         <div className="ft-oauth-legend-item"><span className="ft-legend-dot ft-legend-dot--exhausted" />{t(locale, 'oauth.legend.exhausted')} ({mode === 'used' ? '100%' : '0%'})</div>
         <div className="ft-oauth-legend-item"><span className="ft-legend-dot ft-legend-dot--unlimited" />{t(locale, 'oauth.legend.unlimited')} (∞)</div>
       </div>
+
+      {managingProvider && (
+        <OAuthModelsModal
+          providerId={managingProvider.id}
+          displayName={managingProvider.displayName}
+          locale={locale}
+          onClose={() => setManagingProvider(null)}
+        />
+      )}
     </div>
   )
 }

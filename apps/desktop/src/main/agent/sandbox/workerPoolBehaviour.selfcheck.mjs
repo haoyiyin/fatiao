@@ -17,6 +17,10 @@
  *   5. idle timers retire the slot owner; the slot-ownership guard (defence in
  *      depth — every replacement clears the timer) is locked at source level.
  *   6. disposeAll defers an in-use entry; it is retired right after that run.
+ *  10. cold-spawn lost wakeup: the worker's one-shot boot 'ready' can land
+ *      while the host still awaits async pre-run setup (buildWorkerOAuthBridge,
+ *      the OAuth /models fetches). runOnEntry must start the run off the
+ *      recorded flag instead of deadlocking — the exact "正在连接模型…" hang.
  *
  * Run: node --import tsx apps/desktop/src/main/agent/sandbox/workerPoolBehaviour.selfcheck.mjs
  * (the runner's plain-node retry also works; production never sets the seams)
@@ -546,6 +550,70 @@ try {
         assert.equal(slice.some((r) => r.phase === 'sandbox.ready.late'), false)
       })
     }
+  }
+
+  // ── 10. cold-spawn lost-wakeup guard (Case 7 of the OAuth deadlock brief) ──
+  // Production trace: every signed-in OAuth provider hung forever at
+  //   chat.phase.preparing. runSandboxedWorker() spawned the worker, then
+  //   awaited buildWorkerOAuthBridge() (network /models), and the worker's
+  //   ONE-SHOT boot 'ready' frame arrived in that window with entry.run still
+  //   null — the handler only resolved `entry.ready` and returned. Because the
+  //   start was then issued with reuse:false, nothing ever wrote the start
+  //   frame: both sides waited on an event that had already fired.
+  // This exercises the exact race with a real child process: the test seam
+  // holds the pre-run window open for 250ms (the stand-in worker sends 'ready'
+  // immediately on boot, ~30-60ms), so the run MUST start off
+  // `entry.readyReceived` and complete. Negative control: dropping
+  // `|| entry.readyReceived` makes this promise never settle and the check
+  // fails on its 3s timeout.
+  {
+    const d0 = diag().length
+    const TIMEOUT_MS = 3000
+    const DELAY_MS = 250
+    process.env['FATIAO_TEST_OAUTH_BRIDGE_DELAY_MS'] = String(DELAY_MS)
+    const t0 = Date.now()
+    const run = startRun('pool_wakeup', 'done:30', [SKILL_A])
+    let raced
+    try {
+      raced = await Promise.race([
+        run.p.then((r) => ({ kind: 'settled', r })),
+        delay(TIMEOUT_MS).then(() => ({ kind: 'timeout' })),
+      ])
+    } finally {
+      delete process.env['FATIAO_TEST_OAUTH_BRIDGE_DELAY_MS']
+    }
+    if (raced.kind === 'timeout') run.ac.abort() // never leave a deadlocked child running
+    const elapsed = Date.now() - t0
+    const slice = diag().slice(d0)
+    check('lost wakeup: a cold spawn whose boot ready lands BEFORE runOnEntry still starts and completes', () => {
+      assert.equal(raced.kind, 'settled', `run deadlocked: no settle within ${TIMEOUT_MS}ms`)
+      assert.equal(raced.r.ok, true, `run settled ${JSON.stringify(raced.r)}`)
+      assert.ok(elapsed < TIMEOUT_MS, `run took ${elapsed}ms`)
+    })
+    check('lost wakeup: the pre-run window really was longer than the worker boot (seam bit)', () => {
+      const stamp = slice.find((r) => r.phase === 'sandbox.oauthBridge.delay')
+      assert.ok(stamp, 'FATIAO_TEST_OAUTH_BRIDGE_DELAY_MS was not honoured')
+      assert.equal(stamp.ms, DELAY_MS)
+      assert.ok(elapsed >= DELAY_MS, `run settled in ${elapsed}ms — the delay never happened`)
+    })
+    check('lost wakeup: the run was a cold spawn (no reuse short-circuit)', () => {
+      assert.equal(slice.some((r) => r.phase === 'sandbox.reuse'), false)
+      assert.ok(slice.some((r) => r.phase === 'sandbox.spawn' && r.ok === true))
+    })
+    check('lost wakeup: guard is wired at source (ready flag set before resolve + start on either)', () => {
+      const src = readFileSync(join(HERE, 'workerHost.ts'), 'utf8')
+      assert.ok(/readyReceived: boolean/.test(src), 'PoolEntry.readyReceived missing')
+      assert.ok(/readyReceived: false,/.test(src), 'makeEntry must initialise readyReceived to false')
+      const readyHandler = src.slice(src.indexOf("if (msg.type === 'ready') {"))
+      const flagAt = readyHandler.indexOf('entry.readyReceived = true')
+      const resolveAt = readyHandler.indexOf('entry.resolveReady()')
+      assert.ok(flagAt !== -1, "the 'ready' handler never sets entry.readyReceived")
+      assert.ok(resolveAt !== -1 && flagAt < resolveAt, 'readyReceived must be set BEFORE resolveReady()')
+      assert.ok(
+        /if \(reuse \|\| entry\.readyReceived\) ctx\.sendStart\(\)/.test(src),
+        'runOnEntry must start on reuse OR an already-received ready',
+      )
+    })
   }
 } finally {
   try {

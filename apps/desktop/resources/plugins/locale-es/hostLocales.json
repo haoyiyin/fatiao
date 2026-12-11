@@ -707,6 +707,27 @@
     "oauth.error.antigravityCliMissing": "No se encontró Antigravity CLI (agy >= {version}) en PATH ni en ubicaciones comunes. Instálalo e inténtalo de nuevo.",
     "common.more": "Más",
     "oauth.region.minimaxCn": "China continental (CN)",
-    "oauth.region.minimaxGlobal": "Global"
+    "oauth.region.minimaxGlobal": "Global",
+    "oauth.actions.manageModels": "Modelos",
+    "oauth.models.title": "Gestionar modelos",
+    "oauth.models.refresh": "Actualizar lista",
+    "oauth.models.refreshing": "Actualizando…",
+    "oauth.models.add": "Añadir modelo",
+    "oauth.models.idPlaceholder": "ID del modelo (p. ej. grok-4.7)",
+    "oauth.models.namePlaceholder": "Nombre visible (opcional)",
+    "oauth.models.searchPlaceholder": "Buscar modelos de este proveedor…",
+    "oauth.models.filterAll": "Todos",
+    "oauth.models.filterActive": "Activos",
+    "oauth.models.filterHidden": "Ocultos",
+    "oauth.models.restoreAll": "Restaurar todo",
+    "oauth.models.sourceCustom": "Personalizado",
+    "oauth.models.sourceDiscovered": "Detectado",
+    "oauth.models.delete": "Eliminar",
+    "oauth.models.hide": "Quitar",
+    "oauth.models.restore": "Restaurar",
+    "oauth.models.empty": "No hay modelos coincidentes",
+    "oauth.models.summary": "{active} activos · {hidden} ocultos",
+    "oauth.models.clickHint": "Haz clic para gestionar los modelos",
+    "oauth.models.invalidId": "ID de modelo no válido: no puede estar vacío ni contener \"::\" o caracteres de control"
   }
 }

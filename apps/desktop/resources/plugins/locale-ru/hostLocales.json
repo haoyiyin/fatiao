@@ -707,6 +707,27 @@
     "oauth.error.antigravityCliMissing": "Antigravity CLI (agy >= {version}) не найден в PATH или стандартных каталогах. Установите его и повторите попытку.",
     "common.more": "Ещё",
     "oauth.region.minimaxCn": "Китай (CN)",
-    "oauth.region.minimaxGlobal": "Глобальный"
+    "oauth.region.minimaxGlobal": "Глобальный",
+    "oauth.actions.manageModels": "Модели",
+    "oauth.models.title": "Управление моделями",
+    "oauth.models.refresh": "Обновить список",
+    "oauth.models.refreshing": "Обновление…",
+    "oauth.models.add": "Добавить модель",
+    "oauth.models.idPlaceholder": "ID модели (например, grok-4.7)",
+    "oauth.models.namePlaceholder": "Отображаемое имя (необязательно)",
+    "oauth.models.searchPlaceholder": "Поиск моделей этого провайдера…",
+    "oauth.models.filterAll": "Все",
+    "oauth.models.filterActive": "Активные",
+    "oauth.models.filterHidden": "Скрытые",
+    "oauth.models.restoreAll": "Восстановить все",
+    "oauth.models.sourceCustom": "Пользовательская",
+    "oauth.models.sourceDiscovered": "Обнаруженная",
+    "oauth.models.delete": "Удалить",
+    "oauth.models.hide": "Убрать",
+    "oauth.models.restore": "Восстановить",
+    "oauth.models.empty": "Нет подходящих моделей",
+    "oauth.models.summary": "Активных: {active} · скрытых: {hidden}",
+    "oauth.models.clickHint": "Нажмите, чтобы управлять моделями",
+    "oauth.models.invalidId": "Недопустимый ID модели: он не может быть пустым, содержать «::» или управляющие символы"
   }
 }
