@@ -4,7 +4,7 @@
   "nameEn": "Japanese Pack",
   "description": "安装后Fatiao界面可切换为日语",
   "descriptionEn": "Adds Japanese UI language to Fatiao.",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "api": 2,
   "bricks": [
     "i18n"
