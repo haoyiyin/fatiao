@@ -16,6 +16,41 @@ interface GrokOptions {
     apiBaseUrl?: string;
 }
 
+/**
+ * Decide whether a device-flow verification URI is safe to open / show to the user.
+ *
+ * xAI hands out `https://accounts.x.ai/oauth2/device` even though device-code and
+ * token endpoints live on `https://auth.x.ai`, so strict origin equality rejects a
+ * legitimate flow. We therefore accept either the exact auth origin (which keeps
+ * local `http://localhost:<port>` test servers working) or an https x.ai host when
+ * the auth origin itself is an https x.ai host. Everything else — downgraded http,
+ * lookalike domains, embedded credentials, fragments — is rejected.
+ */
+export function isTrustedGrokVerificationUri(uri: string, authOrigin: string): boolean {
+    let verificationUriObj: URL;
+    let authOriginObj: URL;
+    try {
+        verificationUriObj = new URL(uri);
+        authOriginObj = new URL(authOrigin);
+    } catch {
+        return false;
+    }
+
+    if (verificationUriObj.username || verificationUriObj.password || verificationUriObj.hash) return false;
+    if (verificationUriObj.protocol !== 'https:' && verificationUriObj.protocol !== 'http:') return false;
+
+    if (verificationUriObj.origin === authOriginObj.origin) return true;
+
+    if (authOriginObj.protocol === 'https:' && (authOriginObj.hostname === 'x.ai' || authOriginObj.hostname.endsWith('.x.ai'))) {
+        const trustedHost = verificationUriObj.hostname === 'accounts.x.ai'
+            || verificationUriObj.hostname === 'auth.x.ai'
+            || verificationUriObj.hostname.endsWith('.x.ai');
+        return verificationUriObj.protocol === 'https:' && trustedHost;
+    }
+
+    return false;
+}
+
 async function pollForToken(authOrigin: string, deviceCode: string, clientId: string, nowMs: number, signal?: AbortSignal, initialInterval?: number, expiresIn?: number): Promise<{ access_token: string; refresh_token?: string; expires_in: number }> {
     let attempts = 0;
     const maxAttempts = 60;
@@ -29,6 +64,7 @@ async function pollForToken(authOrigin: string, deviceCode: string, clientId: st
             headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
             body: params,
             signal,
+            redirect: 'error',
         });
         const text = await res.text().catch(() => '');
         let data: any;
@@ -124,6 +160,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
                     referrer: 'pi',
                 }).toString(),
                 signal: ctx.signal,
+                redirect: 'error',
             });
 
             if (!authResp.ok) {
@@ -137,17 +174,11 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
                 throw new Error('Invalid device authorization response');
             }
 
-            try {
-                const verificationUriObj = new URL(data.verification_uri_complete ?? data.verification_uri);
-                const authOriginObj = new URL(authOrigin);
-                if (verificationUriObj.origin !== authOriginObj.origin) {
-                    throw new Error('Verification URI origin mismatch');
-                }
-            } catch {
+            const verificationUri = data.verification_uri_complete ?? data.verification_uri;
+            if (!isTrustedGrokVerificationUri(verificationUri, authOrigin)) {
                 throw new Error('Invalid verification URI');
             }
 
-            const verificationUri = data.verification_uri_complete ?? data.verification_uri;
             const expiresIn = data.expires_in;
 
             ctx.notify({

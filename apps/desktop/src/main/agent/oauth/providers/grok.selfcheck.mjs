@@ -5,7 +5,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { createGrokOAuthAdapter } from './grok.ts'
+import { createGrokOAuthAdapter, isTrustedGrokVerificationUri } from './grok.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
 import http from 'node:http'
 
@@ -22,6 +22,211 @@ async function test(name, fn) {
     failed++
   }
 }
+
+// === isTrustedGrokVerificationUri: pure origin policy ===
+// Regression: xAI returns https://accounts.x.ai/... while token polling stays on
+// https://auth.x.ai. Strict origin equality broke every Grok login with
+// "Invalid verification URI". These cases pin the relaxed-but-still-strict policy.
+await test('grok selfcheck: isTrustedGrokVerificationUri accepts accounts.x.ai for auth.x.ai origin', () => {
+  assert.strictEqual(
+    isTrustedGrokVerificationUri('https://accounts.x.ai/oauth2/device?user_code=ABC', 'https://auth.x.ai'),
+    true,
+    'accounts.x.ai must be trusted when auth origin is auth.x.ai',
+  )
+})
+
+await test('grok selfcheck: isTrustedGrokVerificationUri accepts auth.x.ai for auth.x.ai origin', () => {
+  assert.strictEqual(
+    isTrustedGrokVerificationUri('https://auth.x.ai/oauth2/device', 'https://auth.x.ai'),
+    true,
+    'exact origin match must be trusted',
+  )
+})
+
+await test('grok selfcheck: isTrustedGrokVerificationUri accepts same-origin localhost server', () => {
+  assert.strictEqual(
+    isTrustedGrokVerificationUri('http://localhost:9991/verify', 'http://localhost:9991'),
+    true,
+    'same-origin http localhost must be trusted (offline test servers)',
+  )
+})
+
+await test('grok selfcheck: isTrustedGrokVerificationUri rejects downgraded http for https x.ai origin', () => {
+  assert.strictEqual(
+    isTrustedGrokVerificationUri('http://accounts.x.ai/oauth2/device', 'https://auth.x.ai'),
+    false,
+    'http must never be trusted when the auth origin is https',
+  )
+})
+
+await test('grok selfcheck: isTrustedGrokVerificationUri rejects lookalike x.ai suffix', () => {
+  assert.strictEqual(
+    isTrustedGrokVerificationUri('https://evil-x.ai/oauth2/device', 'https://auth.x.ai'),
+    false,
+    'evil-x.ai is not an x.ai subdomain',
+  )
+})
+
+await test('grok selfcheck: isTrustedGrokVerificationUri rejects unrelated domain', () => {
+  assert.strictEqual(
+    isTrustedGrokVerificationUri('https://evil.example.com/oauth2/device', 'https://auth.x.ai'),
+    false,
+    'unrelated domains must be rejected',
+  )
+})
+
+await test('grok selfcheck: isTrustedGrokVerificationUri rejects embedded credentials and fragments', () => {
+  assert.strictEqual(
+    isTrustedGrokVerificationUri('https://user:pass@accounts.x.ai/oauth2/device', 'https://auth.x.ai'),
+    false,
+    'embedded credentials must be rejected',
+  )
+  assert.strictEqual(
+    isTrustedGrokVerificationUri('https://accounts.x.ai/oauth2/device#frag', 'https://auth.x.ai'),
+    false,
+    'fragment must be rejected',
+  )
+})
+
+await test('grok selfcheck: isTrustedGrokVerificationUri rejects x.ai widening from a non-x.ai origin', () => {
+  assert.strictEqual(
+    isTrustedGrokVerificationUri('https://accounts.x.ai/oauth2/device', 'http://localhost:9991'),
+    false,
+    'a local origin must not widen to x.ai hosts',
+  )
+})
+
+await test('grok selfcheck: isTrustedGrokVerificationUri rejects unparsable inputs', () => {
+  assert.strictEqual(isTrustedGrokVerificationUri('not a url', 'https://auth.x.ai'), false)
+  assert.strictEqual(isTrustedGrokVerificationUri('https://accounts.x.ai/oauth2/device', 'not a url'), false)
+  assert.strictEqual(isTrustedGrokVerificationUri('javascript:alert(1)', 'https://auth.x.ai'), false)
+})
+
+// === Login accepts the live xAI accounts.x.ai verification URI (offline) ===
+await test('grok selfcheck: login accepts accounts.x.ai verification URI while polling auth.x.ai', async () => {
+  const entries = new Map()
+  const store = {
+    read: async (key) => entries.get(key) || null,
+    modify: async (key, fn) => {
+      const existing = entries.get(key) || {}
+      const updated = await fn(existing)
+      entries.set(key, updated)
+      return updated
+    }
+  }
+  setOAuthCredentialStore(store)
+
+  const realFetch = globalThis.fetch
+  const fetched = []
+  const notifications = []
+  const opened = []
+  globalThis.fetch = async (url, init) => {
+    const href = String(url)
+    fetched.push({ href, redirect: init?.redirect })
+    const json = (payload) => new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    if (href === 'https://auth.x.ai/oauth2/device/code') {
+      return json({
+        device_code: 'xai-device-abc',
+        user_code: 'TEST-1234',
+        verification_uri: 'https://accounts.x.ai/oauth2/device',
+        verification_uri_complete: 'https://accounts.x.ai/oauth2/device?user_code=TEST-1234',
+        expires_in: 1800,
+        interval: 5,
+      })
+    }
+    if (href === 'https://auth.x.ai/oauth2/token') {
+      return json({ access_token: 'xai-access-token', refresh_token: 'xai-refresh-token', expires_in: 3600 })
+    }
+    throw new Error(`unexpected fetch: ${href}`)
+  }
+
+  try {
+    const adapter = createGrokOAuthAdapter({ authOrigin: 'https://auth.x.ai' })
+    await adapter.login({
+      notify: (event) => notifications.push(event),
+      prompt: async () => { throw new Error('prompt should not be called') },
+      signal: new AbortController().signal,
+      openExternal: async (uri) => { opened.push(uri) },
+    })
+
+    const deviceCodeNote = notifications.find(n => n.type === 'device_code')
+    assert.ok(deviceCodeNote, 'device_code notification must be sent')
+    assert.strictEqual(deviceCodeNote.userCode, 'TEST-1234')
+    assert.strictEqual(
+      deviceCodeNote.verificationUri,
+      'https://accounts.x.ai/oauth2/device?user_code=TEST-1234',
+      'device_code notification must carry the accounts.x.ai verification URI',
+    )
+    assert.ok(deviceCodeNote.verificationUri.startsWith('https://accounts.x.ai/'), 'must not be rewritten to auth.x.ai')
+    assert.deepStrictEqual(opened, ['https://accounts.x.ai/oauth2/device?user_code=TEST-1234'], 'browser opens the accounts.x.ai URI')
+
+    assert.ok(fetched.some(f => f.href === 'https://auth.x.ai/oauth2/device/code'), 'device code request stays on auth.x.ai')
+    assert.ok(fetched.some(f => f.href === 'https://auth.x.ai/oauth2/token'), 'token poll stays on auth.x.ai')
+    for (const entry of fetched) {
+      assert.strictEqual(entry.redirect, 'error', `fetch to ${entry.href} must set redirect: 'error'`)
+    }
+
+    const cred = entries.get('grok-oauth')
+    assert.ok(cred, 'credential must be persisted after a successful login')
+    assert.strictEqual(cred.access, 'xai-access-token')
+    assert.strictEqual(cred.refresh, 'xai-refresh-token')
+    assert.strictEqual(cred.authMode, 'device_code')
+  } finally {
+    globalThis.fetch = realFetch
+    setOAuthCredentialStore(undefined)
+  }
+})
+
+await test('grok selfcheck: login rejects untrusted lookalike verification URI', async () => {
+  const entries = new Map()
+  const store = {
+    read: async (key) => entries.get(key) || null,
+    modify: async (key, fn) => {
+      const existing = entries.get(key) || {}
+      const updated = await fn(existing)
+      entries.set(key, updated)
+      return updated
+    }
+  }
+  setOAuthCredentialStore(store)
+
+  const realFetch = globalThis.fetch
+  const notifications = []
+  const opened = []
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    if (href === 'https://auth.x.ai/oauth2/device/code') {
+      return new Response(JSON.stringify({
+        device_code: 'xai-device-abc',
+        user_code: 'TEST-1234',
+        verification_uri: 'https://evil-x.ai/oauth2/device',
+        expires_in: 1800,
+        interval: 5,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    throw new Error(`unexpected fetch: ${href}`)
+  }
+
+  try {
+    const adapter = createGrokOAuthAdapter({ authOrigin: 'https://auth.x.ai' })
+    await assert.rejects(
+      () => adapter.login({
+        notify: (event) => notifications.push(event),
+        prompt: async () => { throw new Error('prompt should not be called') },
+        signal: new AbortController().signal,
+        openExternal: async (uri) => { opened.push(uri) },
+      }),
+      /Invalid verification URI/,
+      'lookalike verification URI must throw Invalid verification URI',
+    )
+    assert.strictEqual(notifications.filter(n => n.type === 'device_code').length, 0, 'no device_code notification for a rejected URI')
+    assert.deepStrictEqual(opened, [], 'browser must not open a rejected URI')
+    assert.strictEqual(entries.size, 0, 'no credential persisted for a rejected URI')
+  } finally {
+    globalThis.fetch = realFetch
+    setOAuthCredentialStore(undefined)
+  }
+})
 
 // === Test native xAI device code login ===
 await test('grok selfcheck: login uses /oauth2/device/code endpoint with form-urlencoded body', async () => {

@@ -138,7 +138,7 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
     displayName: 'Grok',
     authKinds: ['device_code'],
     quotaSupport: 'hybrid',
-    endpoints: ['api.x.ai']
+    endpoints: ['api.x.ai', 'auth.x.ai', 'accounts.x.ai']
   },
   {
     id: 'github-copilot',

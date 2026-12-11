@@ -34,12 +34,28 @@
 //     Tab stop) reaches the level button; arrows/Home/End move between rows;
 //     Escape closes the list and returns focus to the trigger; Tab out closes it
 //     without stealing the Tab back (no focus trap).
+//
+// SEARCH FIELD (the pinned filter at the top of the dropdown)
+// ──────────────────────────────────────────────────────────
+// Signing into several OAuth providers turns this list into dozens of rows, so a
+// search field is pinned above the scrollable option area:
+//   · opening the list focuses the field, so typing filters immediately;
+//   · ↑/↓/Enter/Escape/Tab are handled ON the field and drive the same roving
+//     `active` row the rows themselves use, so the keyboard path never needs the
+//     mouse and focus never has to leave the field to navigate;
+//   · the field's trailing button slot is stateful: a muted magnifier while the
+//     query is empty (a click puts the caret back in the field), the clear button
+//     while it is not (`mousedown` is prevented so the popup is not dismissed, and
+//     clearing puts focus back in the field);
+//   · the add-model row always survives filtering (`filterModelPickerOptions`), so
+//     "no matching models" never also hides the way to Settings → Model.
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { PlusOutlined } from '@ant-design/icons'
+import { CloseOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
 import { BrainIcon } from './BrainIcon'
 import { isAddModelValue } from './composerModelOptions'
+import { filterModelPickerOptions } from './modelPickerSearch'
 import { placePopupHorizontally } from './popupGeometry'
 import { isLevelMenuNode } from './thinkingLevelPickerModel'
 
@@ -68,6 +84,12 @@ export type ModelPickerProps = {
   renderRowTrailing?: (modelValue: string) => JSX.Element | null
   /** Accessible name of the listbox ("模型" / "Model"). */
   listLabel: string
+  /** Placeholder + accessible name of the search field. */
+  searchPlaceholder?: string
+  /** Copy painted when a query matched no model row. */
+  noMatchText?: string
+  /** Accessible name (and title) of the field's clear button. */
+  clearSearchLabel?: string
   /** Extra class on the control box — the composer sticks `.ft-composer-model` on it. */
   className?: string
 }
@@ -86,14 +108,25 @@ export function ModelPicker({
   onChange,
   renderRowTrailing,
   listLabel,
+  searchPlaceholder = 'Search models…',
+  noMatchText = 'No matching models',
+  clearSearchLabel = 'Clear search',
   className,
 }: ModelPickerProps): JSX.Element {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(NONE)
+  const [query, setQuery] = useState('')
   const rootRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const rowRefs = useRef<Array<HTMLDivElement | null>>([])
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  /**
+   * Which element owns the keyboard: the search field (typing filters) or a row
+   * (arrows/Home/End/Tab walk the rows). The roving-tabindex effect reads this so a
+   * keystroke in the field can move `active` WITHOUT pulling focus out of the field.
+   */
+  const focusModeRef = useRef<'search' | 'row'>('search')
   const listboxId = useId()
   /** Viewport-anchored geometry for the portaled listbox (see the effect below). */
   const [listStyle, setListStyle] = useState<React.CSSProperties>({})
@@ -104,12 +137,23 @@ export function ModelPicker({
   )
   const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
 
+  // The rows actually painted: the query filters model rows, the add-model row stays
+  // last (and `matchCount` counts models only, so the empty state is honest).
+  const {
+    options: visibleOptions,
+    matchCount,
+    hasQuery,
+  } = useMemo(() => filterModelPickerOptions(options, query), [options, query])
+
   const openList = useCallback(() => {
+    setQuery('')
+    focusModeRef.current = 'search'
     setOpen(true)
     setActive(selectedIndex >= 0 ? selectedIndex : options.length > 0 ? 0 : NONE)
   }, [options.length, selectedIndex])
 
   const closeList = useCallback((returnFocus: boolean) => {
+    setQuery('')
     setOpen(false)
     setActive(NONE)
     if (returnFocus) triggerRef.current?.focus()
@@ -159,7 +203,10 @@ export function ModelPicker({
       })
       const below = window.innerHeight - r.bottom - 8
       const above = r.top - 8
-      const flip = wanted > below && above > below
+      // Filtering shrinks the list, and a shrinking list used to make the popup jump
+      // from above the trigger to below it (the flip test flipped back). Measure the
+      // box against a floor so the side it opened on is the side it stays on.
+      const flip = Math.max(wanted, 220) > below && above > below
       const room = Math.max(120, flip ? above - 4 : below - 4)
       // Both `top` and `bottom` are always written: leaving one undefined would let
       // the class's `top: calc(100% + 4px)` win inside a `position: fixed` box.
@@ -174,7 +221,7 @@ export function ModelPicker({
         maxWidth: `${width}px`,
         top: flip ? 'auto' : `${Math.round(r.bottom + 4)}px`,
         bottom: flip ? `${Math.round(window.innerHeight - r.top + 4)}px` : 'auto',
-        maxHeight: Math.min(320, Math.max(140, room)),
+        maxHeight: Math.min(360, Math.max(160, room)),
       })
     }
     place()
@@ -186,29 +233,50 @@ export function ModelPicker({
     }
   }, [open])
 
-  // The active row is the only Tab stop in the list, so it must also be the
-  // element that actually holds DOM focus while the list is open.
+  // Opening the list puts the caret in the search field: typing filters the models
+  // immediately, without a second click.
+  useEffect(() => {
+    if (!open) return
+    searchInputRef.current?.focus()
+  }, [open])
+
+  // A new query resets the highlight to the first surviving row, but it must NEVER
+  // steal focus from the field the user is typing in: only the row mode (set by ↑/↓
+  // and by Tab from the field) is allowed to move DOM focus to a row.
+  useEffect(() => {
+    if (!open) return
+    focusModeRef.current = 'search'
+    setActive(matchCount > 0 ? 0 : visibleOptions.length > 0 ? 0 : NONE)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query])
+
+  // The active row is the only Tab stop in the list, so it must also be the element
+  // that actually holds DOM focus while the list is open — but only when the row mode
+  // owns the keyboard. The active row is ALWAYS scrolled into view, so ↑/↓ in the
+  // search field visibly walks the list while the caret stays in the field.
   useEffect(() => {
     if (!open || active === NONE) return
+    rowRefs.current[active]?.scrollIntoView?.({ block: 'nearest' })
+    if (focusModeRef.current !== 'row') return
     rowRefs.current[active]?.focus()
   }, [active, open])
 
   const moveActive = useCallback(
     (next: number) => {
-      if (options.length === 0) return
-      setActive(((next % options.length) + options.length) % options.length)
+      if (visibleOptions.length === 0) return
+      setActive(((next % visibleOptions.length) + visibleOptions.length) % visibleOptions.length)
     },
-    [options.length],
+    [visibleOptions.length],
   )
 
   const selectAt = useCallback(
     (index: number) => {
-      const option = options[index]
+      const option = visibleOptions[index]
       if (option === undefined) return
       onChange(option.value)
       closeList(true)
     },
-    [closeList, onChange, options],
+    [closeList, onChange, visibleOptions],
   )
 
   const onTriggerKeyDown = useCallback(
@@ -238,24 +306,72 @@ export function ModelPicker({
     [closeList, open, openList],
   )
 
+  /**
+   * Keys typed in the search field drive the SAME highlight the rows use. Focus stays
+   * in the field for ↑/↓/Enter/Escape; only forward Tab hands it to the active row, so
+   * one more Tab reaches that row's thinking-level button (#238).
+   */
+  const onSearchKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLInputElement>) => {
+      // macOS Chinese IME commits a composition with Enter: that Enter is not a
+      // selection, so let the IME consume it instead of picking a model and closing.
+      if (event.nativeEvent?.isComposing || event.keyCode === 229) return
+      switch (event.key) {
+        case 'ArrowDown':
+          event.preventDefault()
+          focusModeRef.current = 'search'
+          moveActive(active === NONE ? 0 : active + 1)
+          return
+        case 'ArrowUp':
+          event.preventDefault()
+          focusModeRef.current = 'search'
+          moveActive(active === NONE ? visibleOptions.length - 1 : active - 1)
+          return
+        case 'Enter':
+          event.preventDefault()
+          selectAt(active >= 0 ? active : 0)
+          return
+        case 'Escape':
+          event.preventDefault()
+          closeList(true)
+          return
+        case 'Tab': {
+          if (!event.shiftKey && active !== NONE && rowRefs.current[active]) {
+            event.preventDefault()
+            focusModeRef.current = 'row'
+            rowRefs.current[active]?.focus()
+          }
+          return
+        }
+        default:
+          return
+      }
+    },
+    [active, closeList, moveActive, selectAt, visibleOptions.length],
+  )
+
   const onRowKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>, index: number) => {
       switch (event.key) {
         case 'ArrowDown':
           event.preventDefault()
+          focusModeRef.current = 'row'
           moveActive(index + 1)
           return
         case 'ArrowUp':
           event.preventDefault()
+          focusModeRef.current = 'row'
           moveActive(index - 1)
           return
         case 'Home':
           event.preventDefault()
+          focusModeRef.current = 'row'
           moveActive(0)
           return
         case 'End':
           event.preventDefault()
-          moveActive(options.length - 1)
+          focusModeRef.current = 'row'
+          moveActive(visibleOptions.length - 1)
           return
         case 'Enter':
         case ' ':
@@ -284,12 +400,25 @@ export function ModelPicker({
           closeList(false)
           return
         }
-        default:
+        default: {
+          // Typing while a row holds focus hands the keystroke to the search field
+          // instead of dropping it: Backspace or a printable character filters.
+          if (
+            event.key === 'Backspace' ||
+            (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.length === 1 && event.key !== ' ')
+          ) {
+            focusModeRef.current = 'search'
+            searchInputRef.current?.focus()
+          }
           return
+        }
       }
     },
-    [closeList, moveActive, options.length, selectAt],
+    [closeList, moveActive, selectAt, visibleOptions.length],
   )
+
+  // Stale refs would point at rows of a previous query: resize before painting.
+  rowRefs.current.length = visibleOptions.length
 
   return (
     <div
@@ -334,44 +463,97 @@ export function ModelPicker({
               aria-label={listLabel}
               className="ft-model-picker-list ft-composer-model-dropdown"
             >
-              {options.map((option, index) => {
-                const addRow = isAddModelValue(option.value)
-                const trailing = addRow ? null : (renderRowTrailing?.(option.value) ?? null)
-                return (
-                  <div
-                    key={option.value}
-                    ref={(node) => {
-                      rowRefs.current[index] = node
-                    }}
-                    role="option"
-                    aria-selected={option.value === value}
-                    // Roving tabindex: one row in the Tab order at a time. That is also
-                    // what makes the level control one Tab (or one ArrowDown + Tab)
-                    // away instead of unreachable inside a virtualized list.
-                    tabIndex={index === active ? 0 : -1}
-                    className="ft-model-picker-row ft-composer-option"
-                    onKeyDown={(event) => onRowKeyDown(event, index)}
-                    onClick={(event) => {
-                      // Second isolation layer: even if a level control ever forgets to
-                      // stop propagation, a press that started inside the level UI is
-                      // never a model selection.
-                      if (isLevelMenuNode(event.target)) return
-                      selectAt(index)
-                    }}
-                    onFocus={() => setActive(index)}
-                  >
-                    <span className="ft-composer-option-icon" aria-hidden="true">
-                      {addRow ? <PlusOutlined /> : <BrainIcon />}
-                    </span>
-                    <span className="ft-composer-option-text">
-                      <span className="ft-composer-option-label">{option.label}</span>
-                    </span>
-                    {/* Sibling of the row's activation target, never a child: a level
-                        click cannot bubble into model selection. */}
-                    {trailing === null ? null : <span className="ft-composer-level-slot">{trailing}</span>}
+              {/* Pinned search bar: the list itself no longer scrolls, so this row
+                  stays put while `.ft-model-picker-options` scrolls under it. Both
+                  handlers stop the press from reaching the row/outside-click logic. */}
+              <div
+                className="ft-model-picker-search"
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  className="ft-model-picker-search-input"
+                  data-ft-model-picker-search="1"
+                  value={query}
+                  placeholder={searchPlaceholder}
+                  aria-label={searchPlaceholder}
+                  onChange={(event) => {
+                    focusModeRef.current = 'search'
+                    setQuery(event.target.value)
+                  }}
+                  onKeyDown={onSearchKeyDown}
+                />
+                {/* ONE trailing button slot, two states: a muted magnifier while the
+                    query is empty, the clear button while it is not. `mousedown` is
+                    prevented in both states so pressing it never blurs the field (and
+                    never reads as an outside press). */}
+                <button
+                  type="button"
+                  className="ft-model-picker-search-btn"
+                  data-ft-model-picker-clear={query.length > 0 ? '1' : undefined}
+                  tabIndex={query.length === 0 ? -1 : 0}
+                  aria-hidden={query.length === 0 ? 'true' : undefined}
+                  aria-label={query.length > 0 ? clearSearchLabel : undefined}
+                  title={query.length > 0 ? clearSearchLabel : undefined}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    focusModeRef.current = 'search'
+                    if (query.length > 0) setQuery('')
+                    searchInputRef.current?.focus()
+                  }}
+                >
+                  {query.length === 0 ? <SearchOutlined /> : <CloseOutlined />}
+                </button>
+              </div>
+              <div className="ft-model-picker-options">
+                {hasQuery && matchCount === 0 ? (
+                  <div className="ft-model-picker-empty" data-ft-model-picker-empty="1">
+                    {noMatchText}
                   </div>
-                )
-              })}
+                ) : null}
+                {visibleOptions.map((option, index) => {
+                  const addRow = isAddModelValue(option.value)
+                  const trailing = addRow ? null : (renderRowTrailing?.(option.value) ?? null)
+                  return (
+                    <div
+                      key={option.value}
+                      ref={(node) => {
+                        rowRefs.current[index] = node
+                      }}
+                      role="option"
+                      aria-selected={option.value === value}
+                      // Roving tabindex: one row in the Tab order at a time. That is also
+                      // what makes the level control one Tab (or one ArrowDown + Tab)
+                      // away instead of unreachable inside a virtualized list.
+                      tabIndex={index === active ? 0 : -1}
+                      className={`ft-model-picker-row ft-composer-option${
+                        index === active ? ' ft-model-picker-row-active' : ''
+                      }`}
+                      onKeyDown={(event) => onRowKeyDown(event, index)}
+                      onClick={(event) => {
+                        // Second isolation layer: even if a level control ever forgets to
+                        // stop propagation, a press that started inside the level UI is
+                        // never a model selection.
+                        if (isLevelMenuNode(event.target)) return
+                        selectAt(index)
+                      }}
+                      onFocus={() => setActive(index)}
+                    >
+                      <span className="ft-composer-option-icon" aria-hidden="true">
+                        {addRow ? <PlusOutlined /> : <BrainIcon />}
+                      </span>
+                      <span className="ft-composer-option-text">
+                        <span className="ft-composer-option-label">{option.label}</span>
+                      </span>
+                      {/* Sibling of the row's activation target, never a child: a level
+                          click cannot bubble into model selection. */}
+                      {trailing === null ? null : <span className="ft-composer-level-slot">{trailing}</span>}
+                    </div>
+                  )
+                })}
+              </div>
             </div>,
             document.body,
           )

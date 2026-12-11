@@ -39,6 +39,8 @@
     "composer.model.required": "Выберите модель",
     "composer.model.noneConfigured": "Сначала добавьте модель в Настройках",
     "composer.model.placeholder": "Выберите модель",
+    "composer.model.searchPlaceholder": "Поиск моделей…",
+    "composer.model.noMatch": "Подходящие модели не найдены",
     "composer.model.deleted": "удалено",
     "composer.thinking.label": "Уровень обдумывания",
     "composer.thinking.low": "Низкий",

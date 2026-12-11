@@ -221,6 +221,8 @@ export type MessageKey =
   | 'composer.model.required'
   | 'composer.model.noneConfigured'
   | 'composer.model.placeholder'
+  | 'composer.model.searchPlaceholder'
+  | 'composer.model.noMatch'
   | 'composer.model.deleted'
   // 每模型思考档位（#238）：控件名 + 四档标签（低/中/高/极致）。
   // 故意不用 `chat.thinking.*` —— 那一组是助手“思考过程”折叠面板的文案。
@@ -959,6 +961,9 @@ const zh: Record<MessageKey, string> = {
   'composer.model.required': '请选择模型',
   'composer.model.noneConfigured': '请先在设置中添加模型',
   'composer.model.placeholder': '选择模型',
+  // 模型下拉顶部的搜索框（模型多到需要过滤时）：占位符 + 无匹配提示。
+  'composer.model.searchPlaceholder': '搜索模型…',
+  'composer.model.noMatch': '没有匹配的模型',
   'composer.model.addCustom': '添加自定义模型',
   'composer.model.deleted': '已删除',
   'composer.thinking.label': '思考档位',
@@ -1709,6 +1714,8 @@ const en: Record<MessageKey, string> = {
   'composer.model.required': 'Select a model',
   'composer.model.noneConfigured': 'Add a model in Settings first',
   'composer.model.placeholder': 'Select model',
+  'composer.model.searchPlaceholder': 'Search models…',
+  'composer.model.noMatch': 'No matching models',
   'composer.model.addCustom': 'Add custom model',
   'composer.model.deleted': 'deleted',
   'composer.thinking.label': 'Thinking level',

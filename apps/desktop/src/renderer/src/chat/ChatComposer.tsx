@@ -1276,6 +1276,12 @@ export default function ChatComposer({
                   : t(locale, 'composer.model.placeholder')
               }
               listLabel={t(locale, 'composer.model.placeholder')}
+              // Pinned search field at the top of the dropdown: with several OAuth
+              // providers signed in the list is dozens of rows long, so it filters by
+              // model name, provider or model id as the user types.
+              searchPlaceholder={t(locale, 'composer.model.searchPlaceholder')}
+              noMatchText={t(locale, 'composer.model.noMatch')}
+              clearSearchLabel={t(locale, 'common.close')}
             />
           )}
           <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>
