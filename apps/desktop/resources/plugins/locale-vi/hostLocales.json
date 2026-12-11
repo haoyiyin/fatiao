@@ -39,6 +39,8 @@
     "composer.model.required": "Vui lòng chọn mô hình",
     "composer.model.noneConfigured": "Hãy thêm mô hình trong Cài đặt trước",
     "composer.model.placeholder": "Chọn mô hình",
+    "composer.model.searchPlaceholder": "Tìm kiếm mô hình…",
+    "composer.model.noMatch": "Không có mô hình phù hợp",
     "composer.model.deleted": "đã xóa",
     "composer.thinking.label": "Mức suy luận",
     "composer.thinking.low": "Thấp",

@@ -39,6 +39,8 @@
     "composer.model.required": "Selecciona un modelo",
     "composer.model.noneConfigured": "Añade un modelo en Ajustes primero",
     "composer.model.placeholder": "Seleccionar modelo",
+    "composer.model.searchPlaceholder": "Buscar modelos…",
+    "composer.model.noMatch": "No hay modelos coincidentes",
     "composer.model.deleted": "eliminado",
     "composer.thinking.label": "Nivel de pensamiento",
     "composer.thinking.low": "Bajo",

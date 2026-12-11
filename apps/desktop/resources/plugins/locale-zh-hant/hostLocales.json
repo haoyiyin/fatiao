@@ -39,6 +39,8 @@
     "composer.model.required": "請選擇模型",
     "composer.model.noneConfigured": "請先在設置中添加模型",
     "composer.model.placeholder": "選擇模型",
+    "composer.model.searchPlaceholder": "搜尋模型…",
+    "composer.model.noMatch": "沒有相符的模型",
     "composer.model.deleted": "已刪除",
     "composer.thinking.label": "思考檔位",
     "composer.thinking.low": "低",

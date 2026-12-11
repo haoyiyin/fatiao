@@ -671,6 +671,11 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
                   : t(locale, 'composer.model.placeholder')
               }
               listLabel={t(locale, 'composer.model.placeholder')}
+              // Same pinned search field as ChatComposer: filter the model list by
+              // name, provider or model id while typing.
+              searchPlaceholder={t(locale, 'composer.model.searchPlaceholder')}
+              noMatchText={t(locale, 'composer.model.noMatch')}
+              clearSearchLabel={t(locale, 'common.close')}
             />
           )}
           <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>

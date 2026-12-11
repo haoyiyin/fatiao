@@ -39,6 +39,8 @@
     "composer.model.required": "モデルを選択してください",
     "composer.model.noneConfigured": "先に設定でモデルを追加してください",
     "composer.model.placeholder": "モデルを選択",
+    "composer.model.searchPlaceholder": "モデルを検索…",
+    "composer.model.noMatch": "一致するモデルがありません",
     "composer.model.deleted": "削除済み",
     "composer.thinking.label": "思考レベル",
     "composer.thinking.low": "低",

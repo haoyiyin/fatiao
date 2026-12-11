@@ -1871,7 +1871,10 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   min-width: 14em;
   max-width: 24em;
   max-height: 320px;
-  overflow-y: auto;
+  /* The pinned search bar sits at the top of this column, so the LIST never
+     scrolls: `.ft-model-picker-options` owns the scroll and the field stays
+     put above it. */
+  overflow: hidden;
   padding: 4px;
   border: var(--ft-border);
   border-radius: 8px;
@@ -1880,6 +1883,86 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+/* Search filter pinned at the top of the model dropdown (dozens of models once
+   several OAuth providers are signed in). Flat and token-only: no shadow, no raw
+   colour, and the same light/dark tokens as the rows under it. */
+.ft-model-picker-search {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  padding: 2px 2px 4px;
+  border-bottom: 1px solid var(--ft-border-color);
+}
+.ft-model-picker-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ft-text);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  outline: none;
+}
+.ft-model-picker-search-input::placeholder {
+  color: var(--ft-text-muted);
+}
+.ft-model-picker-search-input:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+.ft-model-picker-search-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ft-model-picker-search-btn:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-model-picker-search-btn:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+/* The scrollable half: the rows scroll UNDER the pinned field. */
+.ft-model-picker-options {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow-y: auto;
+}
+/* "No matching models": the add-model row stays under it (that is the way to
+   Settings → Model), so this is a one-line note, not a replacement. */
+.ft-model-picker-empty {
+  padding: 10px 8px;
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+}
+/* The row the keyboard highlight sits on, while focus may still be in the field. */
+.ft-model-picker-row-active {
+  background: var(--ft-bg-hover);
 }
 .ft-model-picker-row {
   display: flex;

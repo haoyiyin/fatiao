@@ -39,6 +39,8 @@
     "composer.model.required": "يرجى اختيار نموذج",
     "composer.model.noneConfigured": "أضف نموذجاً في الإعدادات أولاً",
     "composer.model.placeholder": "اختر نموذجاً",
+    "composer.model.searchPlaceholder": "البحث عن نموذج…",
+    "composer.model.noMatch": "لا توجد نماذج مطابقة",
     "composer.model.deleted": "محذوف",
     "composer.thinking.label": "مستوى التفكير",
     "composer.thinking.low": "منخفض",
