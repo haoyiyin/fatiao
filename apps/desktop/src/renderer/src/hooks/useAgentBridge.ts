@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { mergeMessageAnnotation, pickAnnotationTarget, sanitizeAnnotationList, type MessageAnnotation } from '@fatiao/shared'
+import { applyReactionChange, buildReactionUiPatch, pickReactionTarget, type MessageReactions } from '@fatiao/shared'
 import { kbAnnotationFrom, mentionAnnotationFrom } from '../chat/messageAnnotations'
 import type { BotMentionToken } from '../bots/mentions'
 import {
@@ -2189,6 +2190,82 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const merged = mergeMessageAnnotation(target?.annotations, incoming)
       dispatch({ type: 'message/update', sessionId: sid, messageId: targetId, annotations: merged, silent: true })
       ack(p.ackId, true)
+    })
+    return off
+  }, [])
+
+  // Bidirectional reactions: main broadcasts an agent->user tapback over
+  // `message:reaction`. The renderer resolves the user row, applies the agent's
+  // actor slot, persists ONLY that actor's patch (`buildReactionUiPatch`) and
+  // acks so the host knows the reaction landed. `persisted:true` means main has
+  // already written the ui-event itself, so the mirror is skipped. A failed ack
+  // or an unknown target must never disturb the stream.
+  useEffect(() => {
+    const subscribe = window.api.onMessageReaction
+    if (typeof subscribe !== 'function') return
+    const ack = (ackId: unknown, applied: boolean, reason?: string, messageId?: string): void => {
+      if (typeof ackId !== 'string' || !ackId) return
+      try {
+        void window.api.messageReactionAck({
+          id: ackId,
+          applied,
+          ...(messageId ? { messageId } : {}),
+          ...(reason ? { reason } : {}),
+        })
+      } catch {
+        /* ack is best-effort */
+      }
+    }
+    const off = subscribe((payload: unknown) => {
+      const p = payload as {
+        ackId?: unknown
+        id?: unknown
+        sessionId?: unknown
+        messageId?: unknown
+        entryId?: unknown
+        messagesBack?: unknown
+        actor?: unknown
+        emoji?: unknown
+        ts?: unknown
+        persisted?: unknown
+      }
+      const ackId = typeof p?.ackId === 'string' ? p.ackId : p?.id
+      const sid = typeof p?.sessionId === 'string' ? p.sessionId : ''
+      if (!sid || p?.actor !== 'agent' || typeof p?.emoji !== 'string') {
+        ack(ackId, false, 'invalid-payload')
+        return
+      }
+      const session = storeRef.current.sessions.find((s) => s.id === sid)
+      if (!session) {
+        ack(ackId, false, 'unknown-session')
+        return
+      }
+      const picked = pickReactionTarget(session.messages, {
+        messageId: typeof p.messageId === 'string' ? p.messageId : undefined,
+        entryId: typeof p.entryId === 'string' ? p.entryId : undefined,
+        messagesBack: typeof p.messagesBack === 'number' ? p.messagesBack : undefined,
+        role: 'user',
+      })
+      if (!picked) {
+        ack(ackId, false, 'no-target')
+        return
+      }
+      // `pickReactionTarget` projects only the join fields; the live Session row
+      // is the authoritative reaction record.
+      const target = picked as typeof picked & { reactions?: MessageReactions }
+      const ts = typeof p.ts === 'number' && Number.isFinite(p.ts) ? p.ts : Date.now()
+      const next = applyReactionChange(target.reactions, 'agent', p.emoji, ts)
+      const uiPatch = buildReactionUiPatch(next, 'agent')
+      dispatch({
+        type: 'message/update',
+        sessionId: sid,
+        messageId: target.id,
+        reactions: next ?? null,
+        reactionsPatch: uiPatch,
+        skipUiEvent: p.persisted === true,
+        silent: true,
+      })
+      ack(ackId, true, undefined, target.id)
     })
     return off
   }, [])

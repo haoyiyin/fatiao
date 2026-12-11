@@ -1,4 +1,4 @@
-import type { PermissionConfig, MessageAnnotation } from '@fatiao/shared'
+import type { PermissionConfig, MessageAnnotation, MessageReactions, MessageReactionsPatch } from '@fatiao/shared'
 
 export type ModelOverride = { providerId: string; modelId: string }
 
@@ -78,6 +78,11 @@ export interface Message {
    * through host.call('annotateMessage') or by the host composer; rendered by
    * the generic chat tail row. */
   annotations?: MessageAnnotation[]
+  /** Bidirectional emoji reactions: at most one per actor (`user` / `agent`).
+   * Persisted as per-actor `__loc` / `__entryId` ui-event patches, so a single
+   * actor's update never clobbers the sibling actor. Optional — pre-#8 rows
+   * and transcript-only rows may omit it. */
+  reactions?: MessageReactions
   /** #183: trigger turn that must not render as a bubble (automation / proactive
    * `hiddenUserTurn` runs). The row still exists for turn bookkeeping; the chat
    * surface filters it out. Optional — persisted rows predate it. */
@@ -340,7 +345,7 @@ export type SessionAction =
       traceTruncated?: boolean
       promptType?: string
     }
-  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; turnId?: string; followUps?: string[] | null; knowledgeBases?: { id: string; name: string }[] | null; kbSegments?: KBTextSegment[] | null; annotations?: MessageAnnotation[] | null; toolOk?: boolean; toolRunning?: boolean; toolValue?: unknown; toolRequestId?: string; deltaSeq?: number; /** Slice 4 trace metadata: omitted ⇒ untouched, so every pre-Slice-4 caller
+  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; turnId?: string; followUps?: string[] | null; knowledgeBases?: { id: string; name: string }[] | null; kbSegments?: KBTextSegment[] | null; annotations?: MessageAnnotation[] | null; /** Bidirectional reactions (Issue #8). `reactions` is the merged record; `reactionsPatch` is the single-actor ui-event patch (null retracts that actor). `skipUiEvent` means the host already wrote ui-events.jsonl. */ reactions?: MessageReactions | null; reactionsPatch?: MessageReactionsPatch; skipUiEvent?: boolean; toolOk?: boolean; toolRunning?: boolean; toolValue?: unknown; toolRequestId?: string; deltaSeq?: number; /** Slice 4 trace metadata: omitted ⇒ untouched, so every pre-Slice-4 caller
    * (streaming, tool finalize, follow-ups, …) stays valid. */
       traceCategory?: TraceCategory | null; traceLabel?: string | null; traceText?: string | null; traceTruncated?: boolean | null; promptType?: string | null; /** Slice 3: clear the ephemeral optimistic-promote marker on a row the real
    * `user_message` event just upgraded. Omitted ⇒ untouched, so every pre-Slice-3

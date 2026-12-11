@@ -418,6 +418,9 @@ interface Window {
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
     onMessageAnnotation: (cb: (payload: unknown) => void) => (() => void)
     messageAnnotationAck: (payload: { id: string; applied: boolean; reason?: string }) => Promise<unknown>
+    onMessageReaction: (cb: (payload: unknown) => void) => (() => void)
+    messageReactionAck: (payload: { id: string; applied: boolean; messageId?: string; reason?: string }) => Promise<unknown>
+    agentReactToMessage: (payload: { sessionId: string; messageId: string; entryId?: string; emoji: string; messagePreview?: string; modelOverride?: { providerId: string; modelId: string }; permissionMode?: { approvals: 'auto' | 'skip' }; botId?: string }) => Promise<unknown>
     // Knowledge Base
     kbList: () => Promise<unknown>
     kbCreate: (name: string) => Promise<unknown>

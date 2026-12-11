@@ -6803,3 +6803,90 @@ html[data-platform="darwin"] .ft-bot-rail {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* ══════════════════════════════════════════════════════════════════════════════
+   #8 — bidirectional message reactions (Tapback-style emoji bar).
+
+   Flat by construction: no shadows, pill radii from the token layer, and only
+   colours that exist in BOTH `:root` and `[data-theme="light"]`. The picker is
+   portalled outside `.ft-slot-scroll-x` so its `overflow-y: hidden` cannot clip
+   it; positioning lives in ReactionBar.tsx.
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+.ft-reaction-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+.ft-bubble-wrap-user .ft-reaction-badges {
+  justify-content: flex-end;
+}
+.ft-reaction-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text);
+  font-size: 13px;
+  line-height: 1;
+  cursor: default;
+}
+.ft-reaction-badge--user {
+  border: var(--ft-border-strong);
+  background: var(--ft-accent-muted);
+  cursor: pointer;
+}
+.ft-reaction-badge--user:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-reaction-badge--user:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 1px;
+}
+.ft-reaction-badge--agent {
+  background: var(--ft-bg-elevated);
+}
+.ft-reaction-trigger {
+  color: var(--ft-text-secondary);
+}
+.ft-reaction-picker {
+  position: fixed;
+  z-index: 1200;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--ft-bg-elevated);
+  border: var(--ft-border-strong);
+  border-radius: var(--ft-radius-pill);
+  box-shadow: none;
+}
+.ft-reaction-picker-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: var(--ft-radius-pill);
+  background: transparent;
+  color: var(--ft-text);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ft-reaction-picker-item:hover,
+.ft-reaction-picker-item:focus-visible {
+  background: var(--ft-bg-hover);
+  outline: none;
+}
+.ft-reaction-picker-item--selected {
+  background: var(--ft-accent-muted);
+}

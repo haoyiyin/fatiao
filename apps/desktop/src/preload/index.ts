@@ -130,6 +130,15 @@ const api = {
   },
   messageAnnotationAck: (payload: { id: string; applied: boolean; reason?: string }): Promise<unknown> =>
     ipcRenderer.invoke('message:annotation:ack', payload),
+  onMessageReaction: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown): void => cb(payload)
+    ipcRenderer.on('message:reaction', handler)
+    return () => { ipcRenderer.removeListener('message:reaction', handler) }
+  },
+  messageReactionAck: (payload: { id: string; applied: boolean; messageId?: string; reason?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('message:reaction:ack', payload),
+  agentReactToMessage: (payload: { sessionId: string; messageId: string; entryId?: string; emoji: string; messagePreview?: string; modelOverride?: { providerId: string; modelId: string }; permissionMode?: { approvals: 'auto' | 'skip' }; botId?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('agent:reactToMessage', payload),
 
   // ── Knowledge Base ──
   kbList: (): Promise<unknown> => ipcRenderer.invoke('knowledge:list'),
