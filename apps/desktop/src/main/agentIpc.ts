@@ -1595,7 +1595,7 @@ export function registerAgentIpc(
     }
     const hasAuth =
       (modelOverride ? await providerHasPiAuth(modelOverride.providerId) : false) ||
-      hasConfiguredPiAuth()
+      (await hasConfiguredPiAuth())
     if (!hasAuth) {
       return { ok: true, triggered: false, reason: 'no-credentials' }
     }

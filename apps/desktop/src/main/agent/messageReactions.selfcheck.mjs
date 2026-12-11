@@ -254,7 +254,7 @@ try {
       const slice = block.slice(guard, submit)
       return (
         slice.includes('providerHasPiAuth(modelOverride.providerId)') &&
-        slice.includes('hasConfiguredPiAuth()') &&
+        slice.includes('await hasConfiguredPiAuth()') &&
         slice.includes('triggered: false') &&
         slice.includes("reason: 'no-credentials'")
       )
@@ -270,6 +270,11 @@ try {
     check(
       'negative control: dropping the no-credentials reason reds the reader',
       unconfiguredGuardBeforeSubmit(reactBlock.replace("reason: 'no-credentials'", '')) === false,
+    )
+    check(
+      'negative control: removing await from hasConfiguredPiAuth() reds the reader',
+      unconfiguredGuardBeforeSubmit(reactBlock.replace('await hasConfiguredPiAuth()', 'hasConfiguredPiAuth()')) ===
+        false,
     )
 
     check('src/main/index.ts calls registerChatReactionTools()', /registerChatReactionTools\s*\(\s*\)/.test(indexSrc))
