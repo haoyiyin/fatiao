@@ -707,6 +707,27 @@
     "oauth.error.antigravityCliMissing": "Antigravity CLI（agy >= {version}）が PATH または既定の場所に見つかりません。インストールして再試行してください。",
     "common.more": "もっと見る",
     "oauth.region.minimaxCn": "中国本土 (CN)",
-    "oauth.region.minimaxGlobal": "グローバル"
+    "oauth.region.minimaxGlobal": "グローバル",
+    "oauth.actions.manageModels": "モデル",
+    "oauth.models.title": "モデル管理",
+    "oauth.models.refresh": "一覧を更新",
+    "oauth.models.refreshing": "更新中…",
+    "oauth.models.add": "モデルを追加",
+    "oauth.models.idPlaceholder": "モデル ID（例: grok-4.7）",
+    "oauth.models.namePlaceholder": "表示名（任意）",
+    "oauth.models.searchPlaceholder": "このプロバイダーのモデルを検索…",
+    "oauth.models.filterAll": "すべて",
+    "oauth.models.filterActive": "有効",
+    "oauth.models.filterHidden": "非表示",
+    "oauth.models.restoreAll": "すべて復元",
+    "oauth.models.sourceCustom": "カスタム",
+    "oauth.models.sourceDiscovered": "自動検出",
+    "oauth.models.delete": "削除",
+    "oauth.models.hide": "除外",
+    "oauth.models.restore": "復元",
+    "oauth.models.empty": "一致するモデルはありません",
+    "oauth.models.summary": "有効 {active} 件 · 非表示 {hidden} 件",
+    "oauth.models.clickHint": "クリックしてモデルを管理",
+    "oauth.models.invalidId": "モデル ID が無効です。空、または「::」や制御文字を含むことはできません"
   }
 }

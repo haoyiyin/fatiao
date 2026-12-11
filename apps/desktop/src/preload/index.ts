@@ -205,6 +205,18 @@ const api = {
     ipcRenderer.invoke('modelAuth:oauthRefreshQuota', { providerId, force }),
   modelAuthOAuthOpenExternal: (url: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:oauthOpenExternal', { url }),
+  // OAuth model management (per-provider discovery + user overrides).
+  modelAuthOAuthListModels: (providerId: string, refresh?: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:oauthListModels', { providerId, refresh }),
+  modelAuthOAuthAddModel: (
+    providerId: string,
+    model: { id: string; name?: string; api?: string; reasoning?: boolean; contextWindow?: number; maxTokens?: number },
+  ): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:oauthAddModel', { providerId, ...model }),
+  modelAuthOAuthRemoveModel: (providerId: string, modelId: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:oauthRemoveModel', { providerId, modelId }),
+  modelAuthOAuthRestoreModel: (providerId: string, modelId?: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:oauthRestoreModel', { providerId, modelId }),
   modelAuthListModels: (
     providerId?: string,
     keep?: { providerId: string; modelId: string },

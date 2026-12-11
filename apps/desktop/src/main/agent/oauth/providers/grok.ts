@@ -9,6 +9,85 @@ import { parseGrokBillingUsage, parseGrok429Reset, classifyGrok401 } from './gro
 const XAI_CLIENT_ID = 'b1a00492-073a-47ea-816f-4c329264a828' as const
 const XAI_SCOPE = 'openid profile email offline_access grok-cli:access api:access' as const
 
+/**
+ * Official inference + model-list endpoint for SuperGrok / Grok Build CLI sessions.
+ *
+ * The OAuth client above authenticates Grok CLI accounts, which are served by the
+ * CLI proxy rather than the legacy public `api.x.ai` surface. Calling `api.x.ai/v1/models`
+ * with an OAuth access token fails there, which is why model discovery used to fall
+ * back to a stale hard-coded list. `xai-org/grok-build` uses this base and the CLI
+ * identity headers below; both are required for the proxy to answer.
+ */
+export const GROK_CLI_PROXY_BASE_URL = 'https://cli-chat-proxy.grok.com/v1' as const
+
+/** Grok Build CLI release whose identity headers the proxy expects. */
+export const GROK_CLI_VERSION = '1.0.44' as const
+
+/**
+ * Offline-safe model list. Used when discovery fails (network, non-2xx, empty or
+ * malformed payload) and by the UI before the first successful discovery. Order is
+ * newest-first so a degraded catalog still offers the current flagship.
+ */
+export const GROK_FALLBACK_MODELS: OAuthModelDef[] = [
+    { id: 'grok-4.7', name: 'Grok 4.7', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 500_000, maxTokens: 30_000 },
+    { id: 'grok-4.7-build-fast', name: 'Grok 4.7 Fast', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 500_000, maxTokens: 30_000 },
+    { id: 'grok-4.6', name: 'Grok 4.6', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 500_000, maxTokens: 30_000 },
+    { id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses', reasoning: true, input: ['text'], contextWindow: 500_000, maxTokens: 30_000 },
+    { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses', reasoning: true, input: ['text'], contextWindow: 256_000, maxTokens: 30_000 },
+]
+
+/** Identity headers the Grok CLI proxy requires on inference and listing calls. */
+export function grokCliHeaders(): Record<string, string> {
+    return {
+        'User-Agent': `grok-cli/${GROK_CLI_VERSION}`,
+        'X-XAI-Token-Auth': 'xai-grok-cli',
+        'x-grok-client-version': GROK_CLI_VERSION,
+        'x-grok-client-identifier': 'grok-shell',
+        'x-grok-client-surface': 'cli',
+    }
+}
+
+function isPositiveInt(v: unknown): v is number {
+    return typeof v === 'number' && Number.isFinite(v) && Number.isInteger(v) && v > 0
+}
+
+/** First positive integer among the candidate metadata fields, else `fallback`. */
+function pickPositiveInt(fallback: number, ...candidates: unknown[]): number {
+    for (const c of candidates) {
+        if (isPositiveInt(c)) return c
+    }
+    return fallback
+}
+
+/** Normalize `input_modalities` / `supports_vision` into the pi-ai input shape. */
+function parseGrokInput(m: any): ('text' | 'image')[] {
+    if (Array.isArray(m?.input_modalities)) {
+        const out: ('text' | 'image')[] = []
+        for (const v of m.input_modalities) {
+            if ((v === 'text' || v === 'image') && !out.includes(v)) out.push(v)
+        }
+        return out.length > 0 ? out : ['text']
+    }
+    if (m?.supports_vision === true) return ['text', 'image']
+    return ['text']
+}
+
+/** Map one proxy model row to an `OAuthModelDef`, defensively filling defaults. */
+function mapGrokModel(m: any, id: string): OAuthModelDef {
+    const name = typeof m?.name === 'string' && m.name.trim()
+        ? m.name.trim()
+        : (typeof m?.display_name === 'string' && m.display_name.trim() ? m.display_name.trim() : id)
+    return {
+        id,
+        name,
+        api: 'openai-responses',
+        reasoning: typeof m?.reasoning === 'boolean' ? m.reasoning : true,
+        input: parseGrokInput(m),
+        contextWindow: pickPositiveInt(500_000, m?.context_window, m?.context_length, m?.max_input_tokens),
+        maxTokens: pickPositiveInt(30_000, m?.max_output_tokens, m?.max_tokens),
+    }
+}
+
 interface GrokOptions {
     proxyUrl?: string;
     credentialStore?: FatiaoCredentialStore;
@@ -116,24 +195,36 @@ function abortAwareSleep(signal: AbortSignal | undefined, ms: number): Promise<v
 export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAdapter {
     const proxyUrl = opts?.proxyUrl;
     const authOrigin = opts?.authOrigin ?? 'https://auth.x.ai';
-    const apiBaseUrl = opts?.apiBaseUrl ?? proxyUrl ?? 'https://api.x.ai/v1';
-    const clientId = opts?.credentialStore ? XAI_CLIENT_ID : XAI_CLIENT_ID;
+    const apiBaseUrl = opts?.apiBaseUrl ?? proxyUrl ?? GROK_CLI_PROXY_BASE_URL;
 
     async function listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
         try {
-            const res = await fetchWithTimeout(`${apiBaseUrl}/models`, { headers: { Authorization: `Bearer ${cred.access}` } }, ctx.signal);
+            const base = apiBaseUrl.replace(/\/+$/, '');
+            const res = await fetchWithTimeout(`${base}/models`, {
+                headers: {
+                    Accept: 'application/json',
+                    Authorization: `Bearer ${cred.access}`,
+                    ...grokCliHeaders(),
+                },
+                redirect: 'error',
+            }, ctx.signal);
             if (!res.ok) throw new Error(`Model list failed: ${res.status}`);
-            const data = await res.json();
-            if (Array.isArray(data?.data)) {
-              const mapped = data.data
-                .filter((m: any) => typeof m?.id === 'string' && m.id.trim().length > 0)
-                .map((m: any) => ({ id: m.id, name: m.name || m.id, api: 'openai-responses', reasoning: true })) as OAuthModelDef[];
-              if (mapped.length > 0) return mapped;
+            const data: any = await res.json();
+            const rows = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : []);
+            const seen = new Set<string>();
+            const mapped: OAuthModelDef[] = [];
+            for (const m of rows) {
+                if (!m || typeof m !== 'object') continue;
+                const id = typeof m.id === 'string' ? m.id.trim() : '';
+                if (!id || seen.has(id)) continue;
+                seen.add(id);
+                mapped.push(mapGrokModel(m, id));
             }
-            return [{ id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses', reasoning: true }, { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses', reasoning: true }, { id: 'grok-build-0.1', name: 'Grok Build 0.1', api: 'openai-responses', reasoning: true }] as OAuthModelDef[];
+            if (mapped.length > 0) return mapped;
         } catch {
-            return [{ id: 'grok-4.5', name: 'Grok 4.5', api: 'openai-responses', reasoning: true }, { id: 'grok-4.3', name: 'Grok 4.3', api: 'openai-responses', reasoning: true }, { id: 'grok-build-0.1', name: 'Grok Build 0.1', api: 'openai-responses', reasoning: true }] as OAuthModelDef[];
+            // fall through to the offline catalog
         }
+        return GROK_FALLBACK_MODELS.map(m => ({ ...m }));
     }
 
     return {
@@ -263,15 +354,18 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
         },
 
         async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
-            // Standard OAuth device_code mode: no billing endpoint available
-            // Only fetch when proxyUrl is explicitly provided (legacy CLI proxy mode)
+            // Standard OAuth device_code mode has no billing endpoint the host may
+            // poll. Only fetch when proxyUrl is explicitly provided (legacy CLI
+            // proxy mode); without it the snapshot stays unavailable rather than
+            // guessing at an upstream that was never configured.
             if (!opts?.proxyUrl) {
                 return { providerId: 'grok-oauth', status: 'unavailable', windows: [], source: 'unavailable' };
             }
 
             try {
                 const res = await fetch(`${opts.proxyUrl}/billing?format=credits`, {
-                    headers: { 'Authorization': `Bearer ${cred.access}` },
+                    headers: { 'Authorization': `Bearer ${cred.access}`, ...grokCliHeaders() },
+                    redirect: 'error',
                 });
                 if (res.status === 401) {
                     const bodyText = await res.text();
@@ -337,19 +431,24 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
                 targetUrl = fullUrl;
             }
 
-            const stripHeaders = ['authorization', 'cookie', 'host', 'connection', 'transfer-encoding'];
+            const cliHeaders = grokCliHeaders();
+            const cliHeaderNames = new Set(Object.keys(cliHeaders).map(k => k.toLowerCase()));
+            const stripHeaders = new Set([
+                'authorization', 'cookie', 'host', 'connection', 'transfer-encoding', 'x-api-key',
+                ...cliHeaderNames,
+            ]);
             const filteredHeaders: Record<string, string> = {};
             for (const [k, v] of Object.entries(req.headers)) {
-                if (!stripHeaders.includes(k.toLowerCase())) filteredHeaders[k] = v;
+                if (!stripHeaders.has(k.toLowerCase())) filteredHeaders[k] = v;
             }
             const bodyBytes = req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined;
             const headers: Record<string, string> = {
                 ...filteredHeaders,
+                ...cliHeaders,
                 Authorization: `Bearer ${cred.access}`,
             };
-            delete headers.authorization;
 
-            const res = await fetch(targetUrl, { method: req.method, headers, body: bodyBytes, signal: ctx.signal });
+            const res = await fetch(targetUrl, { method: req.method, headers, body: bodyBytes, signal: ctx.signal, redirect: 'error' });
             await ctx.onResponse(res);
             return res;
         },

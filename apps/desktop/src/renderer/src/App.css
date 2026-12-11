@@ -57,6 +57,9 @@
   --ft-flow-node-border: rgba(255, 255, 255, 0.18);
   --ft-flow-grid: rgba(255, 255, 255, 0.08);
   --ft-flow-minimap-mask: rgba(0, 0, 0, 0.55);
+  /* Modal backdrop (OAuth model management). Declared in both theme blocks so a
+     missing declaration cannot leave the dialog floating on a transparent page. */
+  --ft-scrim: rgba(0, 0, 0, 0.62);
 }
 
 [data-theme="light"] {
@@ -101,6 +104,7 @@
   --ft-flow-node-border: rgba(0, 0, 0, 0.15);
   --ft-flow-grid: rgba(0, 0, 0, 0.08);
   --ft-flow-minimap-mask: rgba(240, 240, 240, 0.7);
+  --ft-scrim: rgba(0, 0, 0, 0.32);
 }
 
 html,
@@ -6247,6 +6251,193 @@ html[data-platform="darwin"] .ft-bot-rail {
   background: transparent;
   border: 1.5px dashed var(--ft-text-muted);
   box-sizing: border-box;
+}
+
+/* OAuth model management modal — flat surfaces only: no shadow, no fill colour
+   beyond the declared tokens (the OAuth/quota CSS gate forbids both). */
+.ft-oauth-models-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--ft-scrim);
+}
+.ft-oauth-models-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(640px, 100%);
+  max-height: min(78vh, 720px);
+  box-sizing: border-box;
+  padding: 18px 20px 20px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-lg);
+  background: var(--ft-bg-elevated);
+  color: var(--ft-text);
+  outline: none;
+}
+.ft-oauth-models-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ft-oauth-models-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ft-oauth-models-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ft-text-title);
+  overflow-wrap: anywhere;
+}
+.ft-oauth-models-title-sep {
+  color: var(--ft-text-muted);
+}
+.ft-oauth-models-summary {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ft-oauth-models-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ft-oauth-models-add {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ft-oauth-models-add .ft-oauth-prompt-input {
+  flex: 1 1 160px;
+}
+.ft-oauth-models-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: var(--ft-border);
+}
+.ft-oauth-models-search {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  position: relative;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.ft-oauth-models-search .ft-oauth-prompt-input {
+  padding-inline-end: 32px;
+}
+.ft-oauth-models-search-btn {
+  position: absolute;
+  inset-inline-end: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ft-oauth-models-search-btn--clear {
+  color: var(--ft-text);
+}
+.ft-oauth-models-search-btn:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-oauth-models-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ft-oauth-models-filter {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--ft-radius-pill);
+  border: var(--ft-border);
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+}
+.ft-oauth-models-filter.active {
+  background: var(--ft-accent);
+  color: var(--ft-accent-text);
+  border-color: var(--ft-accent);
+}
+.ft-oauth-models-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 96px;
+  overflow-y: auto;
+  padding-inline-end: 2px;
+}
+.ft-oauth-models-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+}
+.ft-oauth-models-row--hidden {
+  opacity: 0.55;
+}
+.ft-oauth-models-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ft-oauth-models-row-name {
+  font-size: 13px;
+  color: var(--ft-text-title);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-oauth-models-row-id {
+  font-family: var(--ft-mono);
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-oauth-row-left--clickable {
+  cursor: pointer;
+  border-radius: var(--ft-radius-md);
+}
+.ft-oauth-row-left--clickable:hover .ft-oauth-row-name {
+  color: var(--ft-accent);
+}
+.ft-oauth-row-left--clickable:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 2px;
 }
 
 /* B1: Jump-to-latest button for thinking scroll (compact flat pill) */

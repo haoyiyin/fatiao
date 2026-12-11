@@ -455,6 +455,13 @@ interface Window {
     modelAuthOAuthQuotas: (subscribe?: boolean) => Promise<unknown>
     modelAuthOAuthRefreshQuota: (providerId?: string, force?: boolean) => Promise<unknown>
     modelAuthOAuthOpenExternal: (url: string) => Promise<unknown>
+    modelAuthOAuthListModels: (providerId: string, refresh?: boolean) => Promise<unknown>
+    modelAuthOAuthAddModel: (
+      providerId: string,
+      model: { id: string; name?: string; api?: string; reasoning?: boolean; contextWindow?: number; maxTokens?: number },
+    ) => Promise<unknown>
+    modelAuthOAuthRemoveModel: (providerId: string, modelId: string) => Promise<unknown>
+    modelAuthOAuthRestoreModel: (providerId: string, modelId?: string) => Promise<unknown>
     modelAuthListModels: (
       providerId?: string,
       keep?: { providerId: string; modelId: string },

@@ -893,6 +893,226 @@ try {
     }
   }
 
+  // Test B1–B9 (Wave 2): discovered-model cache + the model-management API.
+  //
+  // Why: the picker used to pay a `/models` round-trip on EVERY turn, and the
+  // user could not add/hide/restore a subscription model at all. These assertions
+  // pin (a) the 5-minute cache and its explicit invalidation, (b) that the four
+  // host CRUD functions persist through `settings.json`, and (c) that
+  // buildWorkerOAuthBridge() honours those overrides — a hidden model must leave
+  // the bridge, an added one must appear in it, and a provider with nothing left
+  // to offer must be omitted instead of registering an empty model list.
+  {
+    const indexMod = await import('./index.ts')
+    const settingsStore = await import('../../settings/store.ts')
+    const registryMod2 = await import('./registry.ts')
+    settingsStore.setSettingsDataRoot(dataRoot)
+
+    const mgmtProviderId = 'mock-models-provider'
+    const mgmtTokens = ['SECRET_MODELS_TOKEN', 'SECRET_MODELS_REFRESH']
+    const notifyOrder = []
+    configureOAuthHost(dataRoot, {
+      sendEvent: (payload) => {
+        if (payload && typeof payload === 'object' && payload.type === 'oauth_providers_changed') notifyOrder.push('emit')
+      },
+      credentialStore: store,
+    })
+    ensureBuiltinOAuthAdaptersRegistered()
+
+    let listModelsCalls = 0
+    const mgmtAdapter = {
+      id: mgmtProviderId,
+      displayName: 'Mock Models Provider',
+      authKinds: ['pkce'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'openai-completions',
+      async login() {},
+      async status() {
+        return { signedIn: true, status: 'connected' }
+      },
+      async listModels() {
+        listModelsCalls++
+        return [
+          { id: 'model-a', name: 'Model A', api: 'openai-completions', reasoning: true, input: ['text'], contextWindow: 200000, maxTokens: 8192 },
+          { id: 'model-b', name: 'Model B', api: 'openai-completions' },
+          { id: 'model-c', name: 'Model C', api: 'openai-completions' },
+        ]
+      },
+      async forwardRequest() {
+        throw new Error('forwardRequest is not used by this block')
+      },
+    }
+    const seedMgmtCredential = async () => {
+      await store.modify(mgmtProviderId, async () => ({
+        type: 'oauth',
+        access: 'SECRET_MODELS_TOKEN',
+        refresh: 'SECRET_MODELS_REFRESH',
+        expires: Date.now() + 3600_000,
+        accountLabel: 'models@example.com',
+        plan: 'pro',
+      }))
+    }
+
+    registryMod2.registerOAuthAdapter(mgmtAdapter)
+    await seedMgmtCredential()
+
+    try {
+      // ── B1: TTL constant + cache reuse ──
+      assert.equal(indexMod.OAUTH_MODELS_CACHE_TTL_MS, 5 * 60 * 1000, 'discovery cache TTL must be 5 minutes')
+      indexMod.invalidateOAuthModelsCache(mgmtProviderId)
+      listModelsCalls = 0
+      const snap1 = await indexMod.listOAuthManagedModels(mgmtProviderId)
+      const snap2 = await indexMod.listOAuthManagedModels(mgmtProviderId)
+      assert.equal(listModelsCalls, 1, `two listings inside the TTL must share one /models call, got ${listModelsCalls}`)
+      assert.equal(snap1.models.length, 3, 'the snapshot must list all discovered models')
+      assert.equal(snap2.refreshedAt, snap1.refreshedAt, 'the cached snapshot must keep the original fetchedAt')
+      assert.equal(snap1.discoveredCount, 3, 'discoveredCount must be 3')
+      assert.equal(snap1.hiddenCount, 0, 'nothing is hidden yet')
+      assert.equal(snap1.customCount, 0, 'nothing is custom yet')
+      assert.equal(snap1.displayName, 'Mock Models Provider', 'snapshot carries the adapter displayName')
+      assert.equal(snap1.defaultApi, 'openai-completions', 'snapshot carries the adapter defaultApi')
+
+      // The bridge reuses the same cache: building it must not hit /models again.
+      const bridgeWarm = await buildWorkerOAuthBridge()
+      assert.ok(bridgeWarm, 'bridge must be defined while the provider is signed in')
+      const warmProvider = bridgeWarm.providers.find((p) => p.id === mgmtProviderId)
+      assert.ok(warmProvider, 'bridge must list the mock models provider')
+      assert.equal(warmProvider.models.length, 3, 'bridge lists the discovered models')
+      assert.equal(listModelsCalls, 1, `buildWorkerOAuthBridge() must reuse the cache, got ${listModelsCalls} /models calls`)
+      pass('discoverProviderModels() caches discovered models for 5 minutes and buildWorkerOAuthBridge() reuses it')
+
+      // ── B2: invalidateOAuthModelsCache(providerId) ──
+      indexMod.invalidateOAuthModelsCache(mgmtProviderId)
+      await indexMod.listOAuthManagedModels(mgmtProviderId)
+      assert.equal(listModelsCalls, 2, `invalidateOAuthModelsCache(providerId) must force a new /models call, got ${listModelsCalls}`)
+
+      // invalidateOAuthModelsCache() with no argument clears everything.
+      indexMod.invalidateOAuthModelsCache()
+      await indexMod.listOAuthManagedModels(mgmtProviderId)
+      assert.equal(listModelsCalls, 3, `invalidateOAuthModelsCache() must clear the whole cache, got ${listModelsCalls}`)
+
+      // An explicit refresh bypasses the cache without touching it first.
+      await indexMod.listOAuthManagedModels(mgmtProviderId, { refresh: true })
+      assert.equal(listModelsCalls, 4, `{ refresh: true } must bypass the cache, got ${listModelsCalls}`)
+      pass('invalidateOAuthModelsCache() (one provider / all) and {refresh:true} each force one /models call')
+
+      // ── B3: addOAuthCustomModel() persists + notifies in order ──
+      notifyOrder.length = 0
+      const overridesAfterAdd = indexMod.addOAuthCustomModel(
+        mgmtProviderId,
+        { id: 'custom-model', name: 'Custom Model', api: 'openai-responses', reasoning: true, contextWindow: 64000, maxTokens: 4096 },
+        { beforeNotify: () => notifyOrder.push('invalidate') },
+      )
+      assert.deepEqual(notifyOrder, ['invalidate', 'emit'], `beforeNotify must run before the event, got ${JSON.stringify(notifyOrder)}`)
+      assert.deepEqual(overridesAfterAdd.customModels.map((m) => m.id), ['custom-model'], 'custom model must be persisted')
+      const persisted = settingsStore.getOAuthModelOverrides(mgmtProviderId)
+      assert.ok(persisted && persisted.customModels && persisted.customModels.length === 1, 'overrides must land in settings.json')
+
+      const snapAdd = await indexMod.listOAuthManagedModels(mgmtProviderId)
+      const customRow = snapAdd.models.find((m) => m.id === 'custom-model')
+      assert.ok(customRow, 'custom model must appear in the managed list')
+      assert.equal(customRow.source, 'custom', 'custom model must be tagged as custom')
+      assert.equal(customRow.hidden, false, 'custom model is visible')
+      assert.equal(customRow.name, 'Custom Model', 'custom model keeps its display name')
+      assert.equal(customRow.api, 'openai-responses', 'custom model keeps its api')
+      assert.equal(snapAdd.customCount, 1, 'customCount must be 1')
+
+      const bridgeCustom = await buildWorkerOAuthBridge()
+      const customBridge = bridgeCustom.providers.find((p) => p.id === mgmtProviderId)
+      assert.ok(customBridge.models.some((m) => m.id === 'custom-model'), 'the bridge must carry the custom model')
+      assert.equal(customBridge.models.find((m) => m.id === 'custom-model').api, 'openai-responses', 'the bridge must keep the custom api')
+      pass('addOAuthCustomModel() persists the model and buildWorkerOAuthBridge() exposes it')
+
+      // ── B4: removeOAuthModel() hides a discovered model ──
+      notifyOrder.length = 0
+      const hideResult = indexMod.removeOAuthModel(mgmtProviderId, 'model-a', { beforeNotify: () => notifyOrder.push('invalidate') })
+      assert.equal(hideResult.action, 'hidden_discovered', `removing a discovered model must hide it, got ${hideResult.action}`)
+      assert.deepEqual(hideResult.overrides.hiddenModelIds, ['model-a'], 'hiddenModelIds must name the removed model')
+      assert.deepEqual(notifyOrder, ['invalidate', 'emit'], 'remove must invalidate before emitting')
+
+      const snapHidden = await indexMod.listOAuthManagedModels(mgmtProviderId)
+      assert.equal(snapHidden.hiddenCount, 1, 'hiddenCount must be 1')
+      const hiddenRow = snapHidden.models.find((m) => m.id === 'model-a')
+      assert.ok(hiddenRow, 'a hidden discovered model stays in the managed list')
+      assert.equal(hiddenRow.hidden, true, 'the row must be flagged hidden')
+      assert.equal(hiddenRow.source, 'discovered', 'the hidden row keeps its discovered source')
+      assert.equal(snapHidden.discoveredCount, 3, 'hiding does not change the discovered count')
+
+      const bridgeHidden = await buildWorkerOAuthBridge()
+      const hiddenBridge = bridgeHidden.providers.find((p) => p.id === mgmtProviderId)
+      assert.ok(!hiddenBridge.models.some((m) => m.id === 'model-a'), 'a hidden model must NOT reach the worker bridge')
+      assert.ok(hiddenBridge.models.some((m) => m.id === 'model-b'), 'the other discovered models stay in the bridge')
+      pass('removeOAuthModel() hides a discovered model and drops it from the worker bridge')
+
+      // ── B5: hide everything + drop the custom model ⇒ provider omitted ──
+      indexMod.removeOAuthModel(mgmtProviderId, 'model-b')
+      indexMod.removeOAuthModel(mgmtProviderId, 'model-c')
+      const deleteResult = indexMod.removeOAuthModel(mgmtProviderId, 'custom-model')
+      assert.equal(deleteResult.action, 'deleted_custom', `removing a custom model must delete it, got ${deleteResult.action}`)
+      const snapEmpty = await indexMod.listOAuthManagedModels(mgmtProviderId)
+      assert.equal(snapEmpty.hiddenCount, 3, 'all three discovered models are hidden')
+      assert.equal(snapEmpty.customCount, 0, 'the custom model is gone')
+
+      const bridgeEmpty = await buildWorkerOAuthBridge()
+      assert.ok(bridgeEmpty, 'other signed-in providers keep the bridge alive')
+      assert.ok(!bridgeEmpty.providers.some((p) => p.id === mgmtProviderId), 'a provider with no visible model must be omitted from the bridge')
+      pass('removeOAuthModel() deletes a custom model and the emptied provider leaves the bridge')
+
+      // ── B6: restoreOAuthModel() single + all ──
+      const restoredOne = indexMod.restoreOAuthModel(mgmtProviderId, 'model-a')
+      assert.deepEqual(restoredOne.hiddenModelIds, ['model-b', 'model-c'], 'restoring one id keeps the others hidden')
+      const restoredAll = indexMod.restoreOAuthModel(mgmtProviderId)
+      assert.equal(restoredAll.hiddenModelIds, undefined, 'restoring everything leaves no hidden list behind')
+      const snapRestored = await indexMod.listOAuthManagedModels(mgmtProviderId)
+      assert.equal(snapRestored.hiddenCount, 0, 'nothing is hidden after a full restore')
+      const bridgeRestored = await buildWorkerOAuthBridge()
+      const restoredBridge = bridgeRestored.providers.find((p) => p.id === mgmtProviderId)
+      assert.ok(restoredBridge, 'the provider returns to the bridge after a full restore')
+      assert.equal(restoredBridge.models.length, 3, 'all three discovered models are back')
+      pass('restoreOAuthModel() restores one id and then the whole hidden set')
+
+      // ── B7: validation is fail-closed, errors carry the offending id ──
+      assert.throws(() => indexMod.addOAuthCustomModel(mgmtProviderId, { id: 'bad::id' }), /Invalid OAuth model id/, 'a "::" id must be rejected')
+      assert.throws(() => indexMod.addOAuthCustomModel(mgmtProviderId, { id: '   ' }), /Invalid OAuth model id/, 'a blank id must be rejected')
+      assert.throws(() => indexMod.removeOAuthModel(mgmtProviderId, 'a::b'), /Invalid OAuth model id/, 'a "::" model id must be rejected')
+      assert.throws(() => indexMod.restoreOAuthModel(mgmtProviderId, 'a::b'), /Invalid OAuth model id/, 'restore validates its id too')
+      assert.throws(() => indexMod.addOAuthCustomModel('no-such-provider', { id: 'x' }), /Unknown OAuth provider/, 'an unknown provider must be rejected')
+
+      const signedOutId = 'mock-signed-out-provider'
+      registryMod2.registerOAuthAdapter({ ...mgmtAdapter, id: signedOutId, displayName: 'Mock Signed Out' })
+      await store.delete(signedOutId)
+      await assert.rejects(() => indexMod.listOAuthManagedModels(signedOutId), /Not signed in to Mock Signed Out/, 'listing a signed-out provider must reject')
+      await assert.rejects(() => indexMod.listOAuthManagedModels('no-such-provider'), /Unknown OAuth provider/, 'listing an unknown provider must reject')
+      registryMod2.unregisterOAuthAdapter(signedOutId)
+      pass('model management validates ids/providers and rejects signed-out providers')
+
+      // ── B8: no token ever reaches the snapshot ──
+      const snapshotJson = JSON.stringify(await indexMod.listOAuthManagedModels(mgmtProviderId, { refresh: true }))
+      for (const token of mgmtTokens) {
+        assert(!snapshotJson.includes(token), `managed-model snapshot must NOT contain ${token}`)
+      }
+      const bridgeJson2 = JSON.stringify(await buildWorkerOAuthBridge())
+      for (const token of mgmtTokens) {
+        assert(!bridgeJson2.includes(token), `bridge must NOT contain ${token}`)
+      }
+      pass('listOAuthManagedModels() + buildWorkerOAuthBridge() stay token-free')
+
+      // ── B9: logout drops the cache entry (next discovery asks again) ──
+      await logoutOAuthProvider(mgmtProviderId)
+      await seedMgmtCredential()
+      const callsBeforeLogoutProbe = listModelsCalls
+      await indexMod.listOAuthManagedModels(mgmtProviderId)
+      assert.equal(listModelsCalls, callsBeforeLogoutProbe + 1, 'logoutOAuthProvider() must invalidate the discovered-model cache')
+      pass('logoutOAuthProvider() invalidates the discovered-model cache')
+    } finally {
+      settingsStore.setOAuthModelOverrides(mgmtProviderId, undefined)
+      await store.delete(mgmtProviderId)
+      registryMod2.unregisterOAuthAdapter(mgmtProviderId)
+      configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+      ensureBuiltinOAuthAdaptersRegistered()
+    }
+  }
+
   // Step 10: Dispose and close server
   disposeOAuthHost()
   passed++

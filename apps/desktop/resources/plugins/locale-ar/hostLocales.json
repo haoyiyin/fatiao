@@ -707,6 +707,27 @@
     "oauth.error.antigravityCliMissing": "لم يتم العثور على Antigravity CLI (agy >= {version}) في PATH أو المواقع الشائعة. يرجى تثبيته والمحاولة مرة أخرى.",
     "common.more": "المزيد",
     "oauth.region.minimaxCn": "الصين البرية (CN)",
-    "oauth.region.minimaxGlobal": "عالمي"
+    "oauth.region.minimaxGlobal": "عالمي",
+    "oauth.actions.manageModels": "النماذج",
+    "oauth.models.title": "إدارة النماذج",
+    "oauth.models.refresh": "تحديث القائمة",
+    "oauth.models.refreshing": "جارٍ التحديث…",
+    "oauth.models.add": "إضافة نموذج",
+    "oauth.models.idPlaceholder": "معرّف النموذج (مثل grok-4.7)",
+    "oauth.models.namePlaceholder": "اسم العرض (اختياري)",
+    "oauth.models.searchPlaceholder": "ابحث في نماذج هذا المزوّد…",
+    "oauth.models.filterAll": "الكل",
+    "oauth.models.filterActive": "مفعّلة",
+    "oauth.models.filterHidden": "مخفية",
+    "oauth.models.restoreAll": "استعادة الكل",
+    "oauth.models.sourceCustom": "مخصّصة",
+    "oauth.models.sourceDiscovered": "مكتشَفة تلقائيًا",
+    "oauth.models.delete": "حذف",
+    "oauth.models.hide": "إزالة",
+    "oauth.models.restore": "استعادة",
+    "oauth.models.empty": "لا توجد نماذج مطابقة",
+    "oauth.models.summary": "{active} مفعّلة · {hidden} مخفية",
+    "oauth.models.clickHint": "انقر لإدارة النماذج",
+    "oauth.models.invalidId": "معرّف النموذج غير صالح: لا يمكن أن يكون فارغًا أو يحتوي على \"::\" أو أحرف تحكّم"
   }
 }

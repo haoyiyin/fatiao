@@ -1,6 +1,11 @@
 import { join } from 'path'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, renameSync, unlinkSync, statSync } from 'fs'
 import { z } from 'zod'
+import {
+  sanitizeOAuthModelOverrides,
+  type OAuthModelOverridesMap,
+  type OAuthProviderModelOverrides,
+} from '../agent/oauth/modelOverrides'
 
 // ── Schema ──
 
@@ -151,6 +156,19 @@ const ThinkingLevelsField = z.unknown().transform((v): Record<string, ThinkingLe
   return out
 })
 
+/**
+ * Per-provider OAuth model overrides (custom models + hidden discovered ids).
+ *
+ * Like `ThinkingLevelsField`, malformed data is sanitized field-by-field instead
+ * of failing `MainSettingsSchema.parse` and resetting every unrelated setting. The
+ * transform is the ONE boundary; the host CRUD layer and the merge function share
+ * the same `sanitizeOAuthModelOverrides` helper so a value can never be accepted
+ * here but rejected at read time.
+ */
+const OAuthModelOverridesField = z.unknown().transform(
+  (v): OAuthModelOverridesMap => sanitizeOAuthModelOverrides(v),
+)
+
 const MainSettingsSchema = z.object({
   version: z.number().default(2),
   agentSandbox: z.boolean().default(true),
@@ -202,6 +220,12 @@ const MainSettingsSchema = z.object({
    * the same to a reader but only the latter is written to disk.
    */
   thinkingLevels: ThinkingLevelsField.default({}),
+  /**
+   * OAuth subscription providers' user overrides. Keyed by provider id
+   * (`grok-oauth`, `claude-oauth`, …) and never contains secrets. An absent or
+   * empty provider entry is equivalent to "no overrides".
+   */
+  oauthModelOverrides: OAuthModelOverridesField.default({}),
 })
 
 export type MainSettings = z.infer<typeof MainSettingsSchema>
@@ -211,7 +235,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 /** #165 defaults, exported so the agent tool's gate can assert against them. */
 export const DEFAULT_PROACTIVE_ENABLED = true
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: true, agentSelfImprove: true, sandboxHardening: true, customModels: [], lastModel: null, proactiveEnabled: DEFAULT_PROACTIVE_ENABLED, proactiveGuidance: '', thinkingLevels: {} })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: true, agentSelfImprove: true, sandboxHardening: true, customModels: [], lastModel: null, proactiveEnabled: DEFAULT_PROACTIVE_ENABLED, proactiveGuidance: '', thinkingLevels: {}, oauthModelOverrides: {} })
 
 // ── Internal state ──
 
@@ -346,6 +370,12 @@ export function setMainSettings(partial: {
    * ever clobber the key it names, and the writer (modelAuthIpc) is the only one.
    */
   thinkingLevels?: Record<string, ThinkingLevel>
+  /**
+   * OAuth model overrides — FULL map, same rule as `thinkingLevels`: the caller
+   * reads `getMainSettings().oauthModelOverrides`, applies its change and passes
+   * the whole map back, so a stale snapshot can only clobber the provider it names.
+   */
+  oauthModelOverrides?: OAuthModelOverridesMap
 }): MainSettings {
   const current = getMainSettings()
   // Zod strips unknown keys on load; spreading a partial update is enough.
@@ -403,4 +433,45 @@ export function setThinkingLevel(
   const current = getMainSettings().thinkingLevels ?? {}
   setMainSettings({ thinkingLevels: { ...current, [key]: parsed } })
   return { key, level: parsed }
+}
+
+/**
+ * Read one provider's OAuth model overrides. Never throws when the settings root
+ * is not initialised (headless import / selfcheck): a missing override must not be
+ * able to break model listing.
+ */
+export function getOAuthModelOverrides(providerId: string): OAuthProviderModelOverrides | undefined {
+  if (typeof providerId !== 'string' || providerId.length === 0) return undefined
+  try {
+    return getMainSettings().oauthModelOverrides?.[providerId]
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Write one provider's overrides through the single settings writer.
+ *
+ * `undefined` / an empty override deletes the provider entry, so a user who removed
+ * the last custom model and restored every hidden one leaves no empty husk behind
+ * in `settings.json`. The value is re-sanitized here (not only by the schema) so a
+ * hand-written caller can never persist a `::` id or an out-of-range limit.
+ */
+export function setOAuthModelOverrides(
+  providerId: string,
+  overrides: OAuthProviderModelOverrides | undefined,
+): void {
+  if (typeof providerId !== 'string' || providerId.trim().length === 0) {
+    throw new Error('providerId must be a non-empty string')
+  }
+  const current = { ...(getMainSettings().oauthModelOverrides ?? {}) }
+  const normalized = sanitizeOAuthModelOverrides({ [providerId]: overrides })[providerId]
+  const isEmpty = !normalized
+    || ((normalized.customModels?.length ?? 0) === 0 && (normalized.hiddenModelIds?.length ?? 0) === 0)
+  if (isEmpty) {
+    delete current[providerId]
+  } else {
+    current[providerId] = normalized
+  }
+  setMainSettings({ oauthModelOverrides: current })
 }

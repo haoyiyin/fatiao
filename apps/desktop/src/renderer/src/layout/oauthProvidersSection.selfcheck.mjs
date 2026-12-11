@@ -109,6 +109,78 @@ globalThis.window = {
       calls.push({ method: 'modelAuthOAuthCancel', providerId })
       return { ok: true }
     },
+    // Wave 2 — model management channels used by <OAuthModelsModal>.
+    modelAuthOAuthListModels: async (providerId, refresh) => {
+      calls.push({ method: 'oauthListModels', providerId, refresh })
+      return {
+        ok: true,
+        value: {
+          providerId,
+          displayName: 'Claude',
+          defaultApi: 'openai-completions',
+          models: [
+            { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', api: 'openai-completions', source: 'discovered', hidden: false },
+            { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', api: 'openai-completions', source: 'discovered', hidden: false },
+          ],
+          discoveredCount: 2,
+          customCount: 0,
+          hiddenCount: 0,
+          refreshedAt: Date.now(),
+        },
+      }
+    },
+    modelAuthOAuthAddModel: async (providerId, model) => {
+      calls.push({ method: 'oauthAddModel', providerId, model })
+      return {
+        ok: true,
+        value: {
+          providerId,
+          displayName: 'Claude',
+          defaultApi: 'openai-completions',
+          models: [
+            { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', source: 'discovered', hidden: false },
+            { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', source: 'discovered', hidden: false },
+            { id: model.id, name: model.name || model.id, source: 'custom', hidden: false },
+          ],
+          discoveredCount: 2,
+          customCount: 1,
+          hiddenCount: 0,
+          refreshedAt: Date.now(),
+        },
+      }
+    },
+    modelAuthOAuthRemoveModel: async (providerId, modelId) => {
+      calls.push({ method: 'oauthRemoveModel', providerId, modelId })
+      return {
+        ok: true,
+        value: {
+          providerId,
+          displayName: 'Claude',
+          defaultApi: 'openai-completions',
+          models: [{ id: modelId, name: modelId, source: 'discovered', hidden: true }],
+          discoveredCount: 2,
+          customCount: 0,
+          hiddenCount: 1,
+          refreshedAt: Date.now(),
+        },
+      }
+    },
+    modelAuthOAuthRestoreModel: async (providerId, modelId) => {
+      calls.push({ method: 'oauthRestoreModel', providerId, modelId })
+      return {
+        ok: true,
+        value: {
+          providerId,
+          displayName: 'Claude',
+          defaultApi: 'openai-completions',
+          models: [{ id: modelId || 'claude-opus-4-6', name: 'Claude Opus 4.6', source: 'discovered', hidden: false }],
+          discoveredCount: 2,
+          customCount: 0,
+          hiddenCount: 0,
+          refreshedAt: Date.now(),
+        },
+      }
+    },
   },
 }
 
@@ -852,6 +924,126 @@ window.api.modelAuthOAuthLogin = async (providerId, opts) => {
   return { ok: true }
 }
 
+console.log('\n=== Wave 2: model management modal wiring ===\n')
+// The harness renders the section's own tree; a child component (<OAuthModelsModal>)
+// appears as a node whose `type` IS the component. That is what these checks assert:
+// the modal is mounted with the right provider and disappears again on close.
+// The modal's own DOM is covered by `oauthModelsModal.selfcheck.mjs`, which mounts it
+// directly (the same way QuotaRing is mounted directly above).
+const { OAuthModelsModal } = await import('./OAuthModelsModal.tsx')
+const modalNodes = (tree) => elements(tree).filter((n) => n.type === OAuthModelsModal)
+
+providersList = [
+  { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+  { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
+]
+quotasMap = {}
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+tree = await mount()
+
+const manageButtons = elements(tree).filter((n) => n.props?.['data-ft-oauth-manage-models'] != null)
+check('every connected row renders [data-ft-oauth-manage-models]', manageButtons.length === 2, `count=${manageButtons.length}`)
+check(
+  'manage button is labelled "Models" (en)',
+  manageButtons.length > 0 && texts(walk(manageButtons[0])).join('').trim() === 'Models',
+  JSON.stringify(manageButtons.length > 0 ? texts(walk(manageButtons[0])).join('') : null),
+)
+check(
+  'manage button sits inside .ft-oauth-row-actions before Sign out',
+  (() => {
+    const actions = elements(tree).filter((n) => n.props?.className === 'ft-oauth-row-actions')
+    if (actions.length === 0) return false
+    const kids = elements(walk(actions[0]))
+    const manageIdx = kids.findIndex((n) => n.props?.['data-ft-oauth-manage-models'] != null)
+    const signOutIdx = kids.findIndex((n) => texts(walk(n)).join('').trim() === 'Sign out')
+    return manageIdx >= 0 && signOutIdx >= 0 && manageIdx < signOutIdx
+  })(),
+  'missing manage-before-signout order',
+)
+check('modal is closed until asked for', modalNodes(tree).length === 0, 'modal rendered eagerly')
+
+manageButtons[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('clicking [data-ft-oauth-manage-models] opens <OAuthModelsModal>', modalNodes(tree).length === 1, `count=${modalNodes(tree).length}`)
+check(
+  'the opened modal targets the clicked provider',
+  modalNodes(tree).length === 1 && modalNodes(tree)[0].props.providerId === 'claude-oauth'
+    && modalNodes(tree)[0].props.displayName === 'Claude',
+  JSON.stringify(modalNodes(tree).map((n) => n.props)),
+)
+check('the modal is handed the active locale', modalNodes(tree).length === 1 && modalNodes(tree)[0].props.locale === 'en', JSON.stringify(modalNodes(tree).map((n) => n.props?.locale)))
+check('the modal receives an onClose callback', modalNodes(tree).length === 1 && typeof modalNodes(tree)[0].props.onClose === 'function', 'onClose missing')
+
+modalNodes(tree)[0].props.onClose()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('onClose hides the modal again', modalNodes(tree).length === 0, 'modal still rendered')
+
+// ── the provider row itself is the second door ──
+const rowBlocks = elements(tree).filter((n) => n.props?.['data-ft-oauth-row-manage'] != null)
+check('every connected row exposes a clickable info block', rowBlocks.length === 2, `count=${rowBlocks.length}`)
+rowBlocks[0].props.onClick({ target: { closest: () => null } })
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('clicking the provider info block opens <OAuthModelsModal>', modalNodes(tree).length === 1, 'modal did not open')
+check(
+  'the info-block door targets its own provider',
+  modalNodes(tree).length === 1 && modalNodes(tree)[0].props.providerId === 'claude-oauth',
+  JSON.stringify(modalNodes(tree).map((n) => n.props?.providerId)),
+)
+modalNodes(tree)[0].props.onClose()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+
+// a nested <a> keeps its own meaning: it must not open the modal
+const rowBlocks2 = elements(tree).filter((n) => n.props?.['data-ft-oauth-row-manage'] != null)
+rowBlocks2[0].props.onClick({ target: { closest: (sel) => (sel === 'a' ? { id: 'link' } : null) } })
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('a click on a nested <a> does NOT open the modal', modalNodes(tree).length === 0, 'link click opened the modal')
+
+// keyboard access: Enter and Space
+const rowBlocks3 = elements(tree).filter((n) => n.props?.['data-ft-oauth-row-manage'] != null)
+rowBlocks3[0].props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('Enter on the provider info block opens the modal', modalNodes(tree).length === 1, 'Enter did not open the modal')
+modalNodes(tree)[0].props.onClose()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+const rowBlocks4 = elements(tree).filter((n) => n.props?.['data-ft-oauth-row-manage'] != null)
+rowBlocks4[0].props.onKeyDown({ key: ' ', preventDefault: () => {} })
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('Space on the provider info block opens the modal', modalNodes(tree).length === 1, 'Space did not open the modal')
+modalNodes(tree)[0].props.onClose()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+const rowBlocks5 = elements(tree).filter((n) => n.props?.['data-ft-oauth-row-manage'] != null)
+rowBlocks5[0].props.onKeyDown({ key: 'a', preventDefault: () => {} })
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('a plain letter key does not open the modal', modalNodes(tree).length === 0, 'a letter key opened the modal')
+
+// the second row opens ITS own provider, not the first
+const manageButtons2 = elements(tree).filter((n) => n.props?.['data-ft-oauth-manage-models'] != null)
+manageButtons2[1].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check(
+  'the second row opens the second provider',
+  modalNodes(tree).length === 1 && modalNodes(tree)[0].props.providerId === 'kimi-oauth',
+  JSON.stringify(modalNodes(tree).map((n) => n.props?.providerId)),
+)
+modalNodes(tree)[0].props.onClose()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+
+providersList = []
+calls.length = 0
 console.log('\n=== SUMMARY ===')
 console.log(`${passed} passed, ${failed} failed`)
 console.log(`Total: ${passed + failed} checks (original + additional assertions + stale error guard + lane 1D)`)

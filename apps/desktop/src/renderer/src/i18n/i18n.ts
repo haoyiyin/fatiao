@@ -80,6 +80,27 @@ export type MessageKey =
   | 'oauth.actions.submit'
   | 'oauth.actions.openUrl'
   | 'oauth.actions.copyCode'
+  | 'oauth.actions.manageModels'
+  | 'oauth.models.title'
+  | 'oauth.models.refresh'
+  | 'oauth.models.refreshing'
+  | 'oauth.models.add'
+  | 'oauth.models.idPlaceholder'
+  | 'oauth.models.invalidId'
+  | 'oauth.models.namePlaceholder'
+  | 'oauth.models.searchPlaceholder'
+  | 'oauth.models.filterAll'
+  | 'oauth.models.filterActive'
+  | 'oauth.models.filterHidden'
+  | 'oauth.models.restoreAll'
+  | 'oauth.models.sourceCustom'
+  | 'oauth.models.sourceDiscovered'
+  | 'oauth.models.delete'
+  | 'oauth.models.hide'
+  | 'oauth.models.restore'
+  | 'oauth.models.empty'
+  | 'oauth.models.summary'
+  | 'oauth.models.clickHint'
   | 'oauth.form.provider'
   | 'oauth.form.region'
   | 'oauth.form.githubHost'
@@ -823,6 +844,27 @@ const zh: Record<MessageKey, string> = {
   'oauth.actions.submit': '提交',
   'oauth.actions.openUrl': '打开链接',
   'oauth.actions.copyCode': '复制授权码',
+  'oauth.actions.manageModels': '模型',
+  'oauth.models.title': '模型管理',
+  'oauth.models.refresh': '刷新列表',
+  'oauth.models.refreshing': '刷新中…',
+  'oauth.models.add': '添加模型',
+  'oauth.models.idPlaceholder': '模型 ID（如 grok-4.7）',
+  'oauth.models.invalidId': '模型 ID 无效：不能为空，且不能包含「::」或控制字符',
+  'oauth.models.namePlaceholder': '显示名称（可选）',
+  'oauth.models.searchPlaceholder': '搜索此提供商的模型…',
+  'oauth.models.filterAll': '全部',
+  'oauth.models.filterActive': '已启用',
+  'oauth.models.filterHidden': '已隐藏',
+  'oauth.models.restoreAll': '全部恢复',
+  'oauth.models.sourceCustom': '自定义',
+  'oauth.models.sourceDiscovered': '自动发现',
+  'oauth.models.delete': '删除',
+  'oauth.models.hide': '移除',
+  'oauth.models.restore': '恢复',
+  'oauth.models.empty': '暂无匹配的模型',
+  'oauth.models.summary': '已启用 {active} 个 · 已隐藏 {hidden} 个',
+  'oauth.models.clickHint': '点击管理模型',
   'oauth.form.provider': '订阅服务',
   'oauth.form.region': '服务地区',
   'oauth.form.githubHost': 'GitHub 站点',
@@ -1576,6 +1618,27 @@ const en: Record<MessageKey, string> = {
   'oauth.actions.submit': 'Submit',
   'oauth.actions.openUrl': 'Open link',
   'oauth.actions.copyCode': 'Copy code',
+  'oauth.actions.manageModels': 'Models',
+  'oauth.models.title': 'Manage Models',
+  'oauth.models.refresh': 'Refresh list',
+  'oauth.models.refreshing': 'Refreshing…',
+  'oauth.models.add': 'Add model',
+  'oauth.models.idPlaceholder': 'Model ID (e.g. grok-4.7)',
+  'oauth.models.invalidId': 'Invalid model ID: it must not be empty, contain "::" or control characters',
+  'oauth.models.namePlaceholder': 'Display name (optional)',
+  'oauth.models.searchPlaceholder': 'Search models for this provider…',
+  'oauth.models.filterAll': 'All',
+  'oauth.models.filterActive': 'Active',
+  'oauth.models.filterHidden': 'Hidden',
+  'oauth.models.restoreAll': 'Restore all',
+  'oauth.models.sourceCustom': 'Custom',
+  'oauth.models.sourceDiscovered': 'Discovered',
+  'oauth.models.delete': 'Delete',
+  'oauth.models.hide': 'Remove',
+  'oauth.models.restore': 'Restore',
+  'oauth.models.empty': 'No matching models',
+  'oauth.models.summary': '{active} active · {hidden} hidden',
+  'oauth.models.clickHint': 'Click to manage models',
   'oauth.form.provider': 'Provider',
   'oauth.form.region': 'Region',
   'oauth.form.githubHost': 'GitHub Host',
