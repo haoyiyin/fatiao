@@ -198,6 +198,35 @@ body,
   box-shadow: none !important;
 }
 
+/* #7: the Upload to Steam Workshop modal has seven fields — taller than a compact
+   desktop viewport (1280x720 leaves ~672px of content height). Constrain it to a
+   column flex box: the header and the Cancel/Confirm footer stay pinned while
+   `.ant-modal-body` takes the remaining space and scrolls internally, so the
+   backdrop never scrolls and every field stays reachable. */
+.ft-workshop-upload-modal {
+  padding-bottom: 0;
+  margin-block: 0;
+}
+.ft-workshop-upload-modal .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
+}
+.ft-workshop-upload-modal .ant-modal-header {
+  flex: 0 0 auto;
+}
+.ft-workshop-upload-modal .ant-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+}
+.ft-workshop-upload-modal .ant-modal-footer {
+  flex: 0 0 auto;
+}
+
 /* ── Flat surfaces: Empty / Alert / Switch / primary Button ──────────────────
    Round 2 (#8, #9, #10, #7, #13). These four are the whole "no box, no fill"
    sweep: an antd component dropped inside a plugin pack gets the same treatment

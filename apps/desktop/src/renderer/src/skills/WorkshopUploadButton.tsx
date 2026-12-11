@@ -212,6 +212,8 @@ export default function WorkshopUploadButton(props: WorkshopUploadButtonProps): 
       )}
       <Modal
         open={open}
+        centered
+        className="ft-workshop-upload-modal"
         title={t(locale, 'workshop.uploadTitle')}
         okText={uploading ? t(locale, 'workshop.uploading') : t(locale, 'common.confirm')}
         cancelText={t(locale, 'common.cancel')}
