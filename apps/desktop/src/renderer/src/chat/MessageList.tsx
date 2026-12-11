@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import React from 'react'
 import { Alert } from 'antd'
@@ -98,7 +98,7 @@ export default function MessageList({
   ) => void
   running?: boolean
 }): JSX.Element {
-  const { store, dispatch } = useSession()
+  const { store, dispatch, hasOlderMessages, loadingOlderMessages, loadOlderMessages } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
   // #203：一次 render 只读一次钟 —— 同一屏里所有分隔条对「今天 / 昨天」的判断一致。
@@ -106,6 +106,13 @@ export default function MessageList({
   const active =
     session ?? store.sessions.find((s) => s.id === store.activeSessionId) ?? null
   const isPreview = session != null
+  // F4 — is there an older page for the ACTIVE session, and is a page in flight?
+  // Read through the context helpers (backed by SessionProvider's mirrored
+  // pagination state) so the button appears without any scroll event firing: a
+  // last page that folds into one rail + one short summary has no scrollbar at
+  // all, and the scroll-top listener below can never run for it.
+  const hasOlder = !isPreview && !!active?.id && (hasOlderMessages?.(active.id) ?? false)
+  const loadingOlder = !!active?.id && (loadingOlderMessages?.(active.id) ?? false)
   const listRef = useRef<HTMLDivElement>(null)
   // Follow-the-bottom flag: updated on every scroll, read by the bottom-pin effect.
   const stickRef = useRef(true)
@@ -382,10 +389,46 @@ export default function MessageList({
     }
   }
 
-  // F4 pagination: scroll-top → load older page via window.__fatiaoLoadOlder, keep scroll position
+  // F4 pagination: scroll-top OR the visible「加载更早消息」button → load the
+  // older page. Shared by both entry points, and the viewport is re-anchored ONE
+  // FRAME AFTER React commits the prepended rows.
   const loadingOlderRef = useRef(false)
   const atTopHintRef = useRef(false)
   const [atTopReached, setAtTopReached] = useState(false)
+  const triggerLoadOlder = useCallback(async (): Promise<void> => {
+    // Preview (history) never paginates; the ref guard keeps a second click /
+    // scroll event from firing a duplicate fetch before React commits.
+    if (isPreview || !active?.id || loadingOlderRef.current) return
+    const sid = active.id
+    const loader =
+      loadOlderMessages ??
+      (window as unknown as { __fatiaoLoadOlder?: (sid: string) => Promise<boolean> }).__fatiaoLoadOlder
+    if (typeof loader !== 'function') return
+    loadingOlderRef.current = true
+    const el = listRef.current
+    const prevH = el?.scrollHeight ?? 0
+    const prevTop = el?.scrollTop ?? 0
+    const ok = await loader(sid).catch(() => false)
+    loadingOlderRef.current = false
+    if (ok && el) {
+      // #318/F4 — measuring scrollHeight synchronously here still reads the
+      // PRE-prepend DOM, so the old `nextH - prevH + scrollTop` move landed at the
+      // wrong offset. A rAF runs after the commit, when the prepended page is
+      // actually in the DOM and the viewport can stay on the same message.
+      window.requestAnimationFrame(() => {
+        const nextH = el.scrollHeight
+        if (nextH > prevH) el.scrollTop = prevTop + (nextH - prevH)
+      })
+      return
+    }
+    // No older page left (or the load failed): the light「已到顶部」hint, once
+    // per approach — same affordance the scroll-top path always had.
+    if (!atTopHintRef.current) {
+      atTopHintRef.current = true
+      setAtTopReached(true)
+      window.setTimeout(() => setAtTopReached(false), 2500)
+    }
+  }, [active?.id, isPreview, loadOlderMessages])
   useEffect(() => {
     const el = listRef.current
     if (!el) return
@@ -458,26 +501,10 @@ export default function MessageList({
       if (isPreview) return
       if (el.scrollTop > 40) return
       if (loadingOlderRef.current) return
-      const sid = active?.id
-      if (!sid) return
-      const loader = (window as unknown as { __fatiaoLoadOlder?: (sid: string) => Promise<boolean> }).__fatiaoLoadOlder
-      if (!loader) return
-      loadingOlderRef.current = true
-      const prevH = el.scrollHeight
-      const ok = await loader(sid).catch(() => false)
-      loadingOlderRef.current = false
-      if (ok) {
-        // keep viewport anchored: new content prepended grows scrollHeight
-        const nextH = el.scrollHeight
-        el.scrollTop = nextH - prevH + el.scrollTop
-      } else {
-        // no more → light hint once
-        if (!atTopHintRef.current) {
-          atTopHintRef.current = true
-          setAtTopReached(true)
-          window.setTimeout(() => setAtTopReached(false), 2500)
-        }
-      }
+      if (!active?.id) return
+      // Same entry point as the button: keeps the re-entrancy guard and the
+      // post-commit scroll anchoring in one place.
+      await triggerLoadOlder()
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => {
@@ -491,7 +518,7 @@ export default function MessageList({
         rAFScrollRef.current = null
       }
     }
-  }, [active?.id, isPreview, active?.messages.length])
+  }, [active?.id, isPreview, active?.messages.length, triggerLoadOlder])
   // reset hint on session switch
   useEffect(() => { atTopHintRef.current = false; setAtTopReached(false) }, [active?.id])
 
@@ -627,6 +654,22 @@ export default function MessageList({
           sessionStartedAtParts(sessionStartedAtTs(active), locale),
         )}
       </div>
+      {/* F4 — 「加载更早消息」. Read more history WITHOUT a scrollbar: the last page
+          of a long session can fold into one rail + one short summary, so this
+          button is the only reachable trigger. Clicking it never depends on
+          scrollHeight > clientHeight. */}
+      {hasOlder && (
+        <div className="ft-load-older-wrap">
+          <button
+            type="button"
+            className="ft-load-older-btn"
+            disabled={loadingOlder}
+            onClick={() => void triggerLoadOlder()}
+          >
+            {loadingOlder ? t(locale, 'chat.loadingOlder') : t(locale, 'chat.loadOlder')}
+          </button>
+        </div>
+      )}
       {atTopReached && <div className="ft-load-hint" role="status" aria-live="polite">{locale.startsWith('zh') ? '已到顶部' : 'Top reached'}</div>}
       {pluginCards.map((c) => (
         <Alert

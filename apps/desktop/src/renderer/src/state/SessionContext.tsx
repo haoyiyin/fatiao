@@ -1632,8 +1632,18 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         ...state,
         sessions: state.sessions.map((s) => {
           if (s.id !== sid) return s
+          // F4 — dedupe by id against BOTH what the transcript already shows and
+          // the page being prepended (a replayed/overlapping page must never
+          // paint a row twice). Order stays oldest → newest: the older page is
+          // prepended in its own ascending order, ahead of the current window.
           const seen = new Set(s.messages.map((m) => String(m.id)))
-          const older = action.messages.filter((m) => !seen.has(String(m.id)))
+          const older: typeof s.messages = []
+          for (const m of action.messages) {
+            const key = String(m.id)
+            if (seen.has(key)) continue
+            seen.add(key)
+            older.push(m)
+          }
           if (!older.length) return s
           return { ...s, messages: [...older, ...s.messages] }
         }),
@@ -1661,6 +1671,16 @@ interface SessionContextValue {
   proactiveUnread: boolean
   /** 用户已经看到主 chat 了（切过去 / 点侧栏那一项）⇒ 清掉未读点。 */
   markProactiveRead: () => void
+  // ── F4 pagination, reactive surface (「加载更早消息」) ─────────────────────
+  // `paginationRef` stays the synchronous source of truth for the re-entrancy
+  // guard (a scroll handler can fire twice before React commits); these three
+  // read a mirrored React state so MessageList can RENDER the older-page button
+  // and its loading label. Without the mirror a session whose last page folds
+  // into one rail + one short summary has no scrollbar, so the scroll-top
+  // listener can never fire and older history is unreachable from the UI.
+  hasOlderMessages: (sessionId: string) => boolean
+  loadingOlderMessages: (sessionId: string) => boolean
+  loadOlderMessages: (sessionId: string) => Promise<boolean>
 }
 
 // ── §1 P1: display-cache write cadence ─────────────────────────────────────────
@@ -2284,6 +2304,26 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
   // effect below re-runs for the ACTIVE chat without touching the id mark logic.
   const [rehydrateTick, setRehydrateTick] = useState(0)
   const paginationRef = useRef<Map<string, { hasMore: boolean; nextBeforeOffset: number | null; loading: boolean }>>(new Map())
+  // Mirror of the (hasMore, loading) half of `paginationRef` as React state: the
+  // ref is the re-entrancy guard, this is what the transcript renders from.
+  const [paginationState, setPaginationState] = useState<Record<string, { hasMore: boolean; loading: boolean }>>({})
+  /** Keep BOTH pagination stores in step; skip the state write when nothing the
+   *  UI reads actually changed (the cursor `nextBeforeOffset` lives only in the
+   *  ref — no consumer renders it, so it must not cause a re-render). */
+  const setSessionPagination = useCallback(
+    (
+      sid: string,
+      next: { hasMore: boolean; nextBeforeOffset: number | null; loading: boolean },
+    ): void => {
+      paginationRef.current.set(sid, next)
+      setPaginationState((prev) => {
+        const cur = prev[sid]
+        if (cur && cur.hasMore === next.hasMore && cur.loading === next.loading) return prev
+        return { ...prev, [sid]: { hasMore: next.hasMore, loading: next.loading } }
+      })
+    },
+    [],
+  )
   // expose loader for MessageList scroll-top pagination
   const loadOlderRef = useRef<((sid: string) => Promise<boolean>) | null>(null)
   useEffect(() => {
@@ -2313,7 +2353,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         if (!sessionStillExists()) return
         // pagination meta from tail fetch
         const tVal = (tRes as { ok?: boolean; value?: { hasMore?: boolean; nextBeforeOffset?: number | null } })?.value
-        if (tVal) paginationRef.current.set(sid, { hasMore: !!tVal.hasMore, nextBeforeOffset: tVal.nextBeforeOffset ?? null, loading: false })
+        if (tVal) setSessionPagination(sid, { hasMore: !!tVal.hasMore, nextBeforeOffset: tVal.nextBeforeOffset ?? null, loading: false })
         // Context gauge backfill (restart / history open): only fills a session
         // that has no live value yet — a run's own context_usage events win.
         const tUsage = (tRes as { ok?: boolean; value?: { contextUsage?: SessionContextUsage } })?.value
@@ -2372,7 +2412,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       if (!cur || !cur.hasMore || cur.loading || cur.nextBeforeOffset == null) return false
       // #275: guard against stale responses during session switch
       if (storeRef.current.activeSessionId !== sid) return false
-      paginationRef.current.set(sid, { ...cur, loading: true })
+      setSessionPagination(sid, { ...cur, loading: true })
       try {
         const [tRes, uRes] = await Promise.all([
           (window.api as unknown as { sessionLoadTranscript?: (a: unknown) => Promise<unknown> }).sessionLoadTranscript?.({ sessionId: sid, limit: 50, beforeOffset: cur.nextBeforeOffset }) as Promise<unknown>,
@@ -2383,8 +2423,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         // #318 — the session may have been deleted while the page was loading.
         if (!storeRef.current.sessions.some((x) => x.id === sid)) return false
         const tVal = (tRes as { ok?: boolean; value?: { hasMore?: boolean; nextBeforeOffset?: number | null } })?.value
-        if (tVal) paginationRef.current.set(sid, { hasMore: !!tVal.hasMore, nextBeforeOffset: tVal.nextBeforeOffset ?? null, loading: false })
-        else paginationRef.current.set(sid, { ...cur, loading: false })
+        if (tVal) setSessionPagination(sid, { hasMore: !!tVal.hasMore, nextBeforeOffset: tVal.nextBeforeOffset ?? null, loading: false })
+        else setSessionPagination(sid, { ...cur, loading: false })
         const arr = Array.isArray(transcript) ? transcript : []
         if (!arr.length) return false
         // project only the page slice vs full ui-events — old pages need same ui patch
@@ -2396,7 +2436,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         rawDispatch({ type: 'message/prependOlder', sessionId: sid, messages: older })
         return true
       } catch {
-        paginationRef.current.set(sid, { ...cur, loading: false })
+        setSessionPagination(sid, { ...cur, loading: false })
         return false
       }
     }
@@ -2429,9 +2469,39 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     })()
   }, [])
 
+  const hasOlderMessages = useCallback(
+    (sessionId: string): boolean => paginationState[sessionId]?.hasMore === true,
+    [paginationState],
+  )
+  const loadingOlderMessages = useCallback(
+    (sessionId: string): boolean => paginationState[sessionId]?.loading === true,
+    [paginationState],
+  )
+  const loadOlderMessages = useCallback(
+    (sessionId: string): Promise<boolean> =>
+      loadOlderRef.current ? loadOlderRef.current(sessionId) : Promise.resolve(false),
+    [],
+  )
+
   const contextValue = useMemo(
-    () => ({ store, dispatch, proactiveUnread, markProactiveRead }),
-    [store, dispatch, proactiveUnread, markProactiveRead],
+    () => ({
+      store,
+      dispatch,
+      proactiveUnread,
+      markProactiveRead,
+      hasOlderMessages,
+      loadingOlderMessages,
+      loadOlderMessages,
+    }),
+    [
+      store,
+      dispatch,
+      proactiveUnread,
+      markProactiveRead,
+      hasOlderMessages,
+      loadingOlderMessages,
+      loadOlderMessages,
+    ],
   )
 
   return (

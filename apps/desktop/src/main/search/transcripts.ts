@@ -95,7 +95,14 @@ export async function readTranscriptMessages(file: TranscriptFile): Promise<Inde
   const transcriptDir = dirname(file.filePath)
   try {
     const { SessionManager, buildContextEntries, sessionEntryToContextMessages } = await loadPiSessionManager()
-    const infos = await SessionManager.list(file.sessionDir, transcriptDir)
+    let infos = await SessionManager.list(file.sessionDir, transcriptDir)
+    // Moved/copied data root (or macOS /tmp vs /private/tmp): a transcript whose
+    // header still records its ORIGINAL cwd is filtered out by `list`. The
+    // transcript dir is dedicated to this one session, so listAll over it is the
+    // right answer when the cwd match came back empty.
+    if (infos.length === 0 && typeof SessionManager.listAll === 'function') {
+      infos = await SessionManager.listAll(transcriptDir)
+    }
     if (!infos.length) return []
     infos.sort((a, b) => b.modified.getTime() - a.modified.getTime())
     const sm = SessionManager.open(infos[0].path, transcriptDir, file.sessionDir)

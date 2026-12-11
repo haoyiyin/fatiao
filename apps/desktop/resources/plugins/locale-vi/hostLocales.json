@@ -124,6 +124,8 @@
     "chat.failed": "Thất bại",
     "chat.unknownError": "Lỗi không xác định",
     "chat.sessionStartedAt": "{date} lúc {time}",
+    "chat.loadOlder": "Tải tin nhắn cũ hơn",
+    "chat.loadingOlder": "Đang tải…",
     "chat.gapDivider.today": "{time}",
     "chat.gapDivider.yesterday": "Hôm qua {time}",
     "chat.gapDivider.older": "{date} lúc {time}",

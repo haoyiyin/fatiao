@@ -124,6 +124,8 @@
     "chat.failed": "実行失敗",
     "chat.unknownError": "不明なエラー",
     "chat.sessionStartedAt": "{date} {time}",
+    "chat.loadOlder": "以前のメッセージを読み込む",
+    "chat.loadingOlder": "読み込み中…",
     "chat.gapDivider.today": "{time}",
     "chat.gapDivider.yesterday": "昨日 {time}",
     "chat.gapDivider.older": "{date} {time}",

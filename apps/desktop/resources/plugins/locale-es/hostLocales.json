@@ -124,6 +124,8 @@
     "chat.failed": "Error",
     "chat.unknownError": "Error desconocido",
     "chat.sessionStartedAt": "{date} a las {time}",
+    "chat.loadOlder": "Cargar mensajes anteriores",
+    "chat.loadingOlder": "Cargando…",
     "chat.gapDivider.today": "{time}",
     "chat.gapDivider.yesterday": "Ayer {time}",
     "chat.gapDivider.older": "{date} a las {time}",

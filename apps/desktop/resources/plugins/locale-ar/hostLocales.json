@@ -124,6 +124,8 @@
     "chat.failed": "فشل التنفيذ",
     "chat.unknownError": "خطأ غير معروف",
     "chat.sessionStartedAt": "{date} في {time}",
+    "chat.loadOlder": "تحميل رسائل أقدم",
+    "chat.loadingOlder": "جارٍ التحميل…",
     "chat.gapDivider.today": "{time}",
     "chat.gapDivider.yesterday": "أمس {time}",
     "chat.gapDivider.older": "{date} في {time}",
