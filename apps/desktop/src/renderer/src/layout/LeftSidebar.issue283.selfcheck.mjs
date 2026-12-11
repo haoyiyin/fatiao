@@ -1,5 +1,12 @@
 // #283 selfcheck — Default group cleanup, CSS alignment, collapse guards
 // run: node --import tsx apps/desktop/src/renderer/src/layout/LeftSidebar.issue283.selfcheck.mjs
+//
+// Lane U1 tightened checks 1/3: the Default ("默认") group header is a STATIC
+// section label — always expanded, no ▶ chevron, no role="button"/aria-expanded/
+// tabIndex/onClick/onKeyDown, no 3-dot menu — and its session children render
+// unconditionally (no `isExpanded` gate). Named project folders stay collapsible.
+// Negative control: put `expandedGroups.has('')` + the chevron/toggle row back and
+// checks 1 and 3 go red (observed: 3 failures, exit 1).
 
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
@@ -22,24 +29,69 @@ function fail(name, reason) {
   failed++
 }
 
+// Lane U1 — the Default group header is a STATIC, always-expanded section label.
+// Two slices, both anchored on the header marker:
+//   · headerRegion  — the group guard + the header row only (no session children),
+//     so `role="button"` / `onClick` on a session row cannot leak into the check;
+//   · defaultGroupSlice — the whole group, used to prove the children are rendered
+//     unconditionally. Both stop at the sidebar footer.
+const defaultHeaderIdx = file.indexOf('data-ft-default-group-header')
+const footerIdx = file.indexOf('ft-sidebar-footer')
+const defaultGroupStart = defaultHeaderIdx >= 0
+  ? file.lastIndexOf('{filteredDefaultGroup.sessions.length > 0 && (', defaultHeaderIdx)
+  : -1
+const childrenIdx = defaultHeaderIdx >= 0 ? file.indexOf('ft-group-children', defaultHeaderIdx) : -1
+const headerRegion = defaultGroupStart >= 0 && childrenIdx > defaultGroupStart
+  ? file.slice(defaultGroupStart, childrenIdx)
+  : ''
+const defaultGroupSlice = defaultGroupStart >= 0 && footerIdx > defaultGroupStart
+  ? file.slice(defaultGroupStart, footerIdx)
+  : ''
+
 // 1. Default group has NO Dropdown/3-dot button
-const noDefaultDropdown = !file.match(/expandedGroups\.has\(['"]['"]\)[\s\S]{0,500}?<Dropdown/s)
+const noDefaultDropdown = headerRegion.length > 0 && !headerRegion.includes('<Dropdown')
 if (noDefaultDropdown) pass('Default group has no Dropdown/3-dot button')
-else fail('Default group', 'still has <Dropdown> wrapper')
+else fail('Default group', headerRegion.length === 0 ? 'default group header not found' : 'still has <Dropdown> wrapper')
 
 // 2. Default group label uses type="secondary" + ft-group-label--default class
 const defaultLabelClass = file.match(/className=["']ft-group-label ft-group-label--default["'][^>]*type=["']secondary["']/)
 if (defaultLabelClass) pass('Default group label uses type="secondary" + ft-group-label--default class')
 else fail('Default group label', 'missing type="secondary" + ft-group-label--default class')
 
-// 3. Default group toggles via mouse & keyboard without changing active session
-const m = file.match(/expandedGroups\.has\(['"]['"]\)[\s\S]{0,1400}?nav\.projectDefault/)
-const defaultBlock = m ? m[0] : ''
-const hasOnMouseDown = defaultBlock.includes('onMouseDown={preventSidebarFocus}')
-const hasKeyGuard = defaultBlock.includes('e.target !== e.currentTarget')
-const hasToggle = defaultBlock.includes("toggleGroupExpand('')")
-if (hasOnMouseDown && hasKeyGuard && hasToggle) pass('Default group toggles via mouse & keyboard without changing active session')
-else fail('Default group toggle', `onMouseDown=${hasOnMouseDown}, keyGuard=${hasKeyGuard}, toggle=${hasToggle}`)
+// 3. Default group header is a static, non-interactive label row (Lane U1)
+//    It must carry ft-group-row--static + data-ft-default-group-header="1" and
+//    offer no chevron / toggle / button semantics whatsoever.
+const staticClass = /className=["']ft-group-row ft-group-row--static["']/.test(headerRegion)
+const staticMarker = /data-ft-default-group-header=["']1["']/.test(headerRegion)
+const noChevron = !headerRegion.includes('▶')
+const noDefaultToggle = !headerRegion.includes("toggleGroupExpand('')")
+const noExpandedLookup = !/expandedGroups\.has\(['"]['"]\)/.test(headerRegion)
+const noRoleButton = !headerRegion.includes('role="button"')
+const noAriaExpanded = !headerRegion.includes('aria-expanded')
+const noTabIndex = !headerRegion.includes('tabIndex')
+const noClickHandlers = !headerRegion.includes('onClick') && !headerRegion.includes('onKeyDown') && !headerRegion.includes('onMouseDown')
+if (staticClass && staticMarker && noChevron && noDefaultToggle && noExpandedLookup && noRoleButton && noAriaExpanded && noTabIndex && noClickHandlers) {
+  pass('Default group header is static: ft-group-row--static marker, no chevron/toggle/button semantics')
+} else {
+  fail('Default group static header', `staticClass=${staticClass}, marker=${staticMarker}, noChevron=${noChevron}, noToggle=${noDefaultToggle}, noExpandedLookup=${noExpandedLookup}, noRole=${noRoleButton}, noAriaExpanded=${noAriaExpanded}, noTabIndex=${noTabIndex}, noHandlers=${noClickHandlers}`)
+}
+
+// 3b. Default group children always render when the group has sessions — no
+//     `isExpanded` gate and no `expandedGroups.has('')` anywhere in the file.
+const childrenAlways = /<div className="ft-group-children">/.test(defaultGroupSlice)
+const noExpandedGate = !/isExpanded/.test(defaultGroupSlice) && !/expandedGroups\.has\(['"]['"]\)/.test(file)
+const outerSessionGuard = /filteredDefaultGroup\.sessions\.length > 0 && \(/.test(defaultGroupSlice)
+if (childrenAlways && noExpandedGate && outerSessionGuard) {
+  pass('Default group children always render (no isExpanded gate, no expandedGroups.has(\'\'))')
+} else {
+  fail('Default group children', `children=${childrenAlways}, noExpandedGate=${noExpandedGate}, sessionGuard=${outerSessionGuard}`)
+}
+
+// 3c. CSS: the static header row reads as a label, not a button
+const staticCursor = css.match(/\.ft-group-row--static\s*\{[^}]*cursor:\s*default/s)
+const staticHover = css.match(/\.ft-group-row--static:hover\s*\{[^}]*background:\s*transparent/s)
+if (staticCursor && staticHover) pass('CSS .ft-group-row--static uses cursor: default + transparent hover')
+else fail('CSS .ft-group-row--static', `cursor=${!!staticCursor}, hover=${!!staticHover}`)
 
 // 4. Project group onKeyDown guard prevents Input typing from toggling collapse
 const groupHasKeyGuard = file.match(/ft-group-row[\s\S]{0,500}?if \(e\.target !== e\.currentTarget\) return[\s\S]{0,200}?toggleGroupExpand\(group\.projectPath\)/)

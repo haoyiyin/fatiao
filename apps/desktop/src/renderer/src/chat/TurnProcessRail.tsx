@@ -41,14 +41,16 @@ function TurnProcessRailInner({ group }: TurnProcessRailProps): JSX.Element {
   const userInteractedRef = useRef(saved?.userInteracted ?? false)
   const [liveMs, setLiveMs] = useState<number | null>(null)
   const activeStartRef = useRef<number | null>(null)
-  // Derive live elapsed base time from first step's createdAt (fallback to activeStartRef)
+  // U5 — derive the live elapsed base from the FIRST step's real wall-clock
+  // start. A thinking step used to hard-code `undefined` here, so the timer fell
+  // back to `Date.now()` on every mount/handoff and reset the run to 0ms.
   const elapsedBaseTime = useMemo(() => {
     if (!group.isActive) return null
     const firstStep = group.steps[0]
     let createdAt: number | undefined
-    if (firstStep.kind === 'thinking') {
-      createdAt = undefined // thinking steps don't have createdAt
-    } else if (firstStep.kind === 'tool') {
+    if (firstStep?.kind === 'thinking') {
+      createdAt = firstStep.startedAt
+    } else if (firstStep?.kind === 'tool') {
       createdAt = firstStep.message.createdAt ?? undefined
     }
     return createdAt ?? (activeStartRef.current ?? Date.now())
@@ -66,6 +68,9 @@ function TurnProcessRailInner({ group }: TurnProcessRailProps): JSX.Element {
     } else if (activeStartRef.current == null) {
       activeStartRef.current = Date.now()
     }
+    // U5 — seed the elapsed value immediately: the rail used to render no
+    // duration for the first 200ms tick (blank flash on mount/handoff).
+    setLiveMs(Math.max(0, Date.now() - (activeStartRef.current ?? Date.now())))
     const interval = setInterval(() => setLiveMs(Date.now() - (activeStartRef.current ?? Date.now())), 200)
     return () => clearInterval(interval)
   }, [group.isActive, elapsedBaseTime])

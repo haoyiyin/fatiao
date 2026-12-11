@@ -97,7 +97,7 @@ export function createCommands(deps) {
       const queue = readOutbox(deps.dataDir()).filter((e) => e.botId === bot.id).length
       await send(
         [
-          `机器人：${bot.label || bot.id}${bot.appIdHint ? `（${bot.appIdHint}）` : ''}`,
+          `Bot：${bot.label || bot.id}${bot.appIdHint ? `（${bot.appIdHint}）` : ''}`,
           `智能体：${agent?.name || agent?.id || '未绑定'}`,
           `连接：${stateLabel(st.status || (bot.enabled === false ? 'stopped' : 'idle'))}`,
           `过程消息：${progressLabel(progressLevelFor(agent))}`,

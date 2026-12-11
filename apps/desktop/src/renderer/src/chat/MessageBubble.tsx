@@ -711,8 +711,13 @@ function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionI
         </div>
       ) : null
 
+    // U5 — the bottom duration badge must never contradict the rail above it.
+    // `processRail` already shows the turn/stage duration, so a `4.0s` (the final
+    // text-streaming tail) or a `0.0s` (14ms cached reply) directly beneath the
+    // answer is wrong. Plain assistant replies without a rail also suppress
+    // sub-50ms values, which render as a meaningless `0.0s`.
     const metaBlock =
-      isAssistant && message.durationMs != null ? (
+      isAssistant && message.durationMs != null && !processRail && message.durationMs >= 50 ? (
         <div className="ft-bubble-meta">{formatDuration(message.durationMs)}</div>
       ) : null
 

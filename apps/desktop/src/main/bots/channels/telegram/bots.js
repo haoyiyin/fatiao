@@ -227,14 +227,14 @@ export function mergeSecret(incoming, existing) {
 export function addBot(dataDir, input) {
   const doc = readBots(dataDir)
   const label = str(input?.label).trim()
-  if (!label) fail('请先给这个机器人起个名字', 'E_BOT_LABEL')
+  if (!label) fail('请先给这个 Bot 起个名字', 'E_BOT_LABEL')
   const bot = normalizeBot({ ...input, id: '', enabled: input?.enabled !== false, createdAt: Date.now() }, '')
   if (duplicateToken(doc.bots, bot.secret.token, '')) {
-    fail('这个令牌已经在列表里了：同一个机器人只能挂一个连接', 'E_BOT_TOKEN_DUPLICATE')
+    fail('这个令牌已经在列表里了：同一个 Bot 只能挂一个连接', 'E_BOT_TOKEN_DUPLICATE')
   }
   bot.id = nextBotId(doc.bots, doc.nextNum)
   if (!isTelegramToken(bot.secret.token)) {
-    fail('机器人令牌格式不对，应该像 123456789:AA… （在 @BotFather 里复制）', 'E_BOT_TOKEN')
+    fail('Bot 令牌格式不对，应该像 123456789:AA… （在 @BotFather 里复制）', 'E_BOT_TOKEN')
   }
   writeBots(dataDir, { bots: [...doc.bots, bot], nextNum: botNum(bot.id) + 1 })
   return bot
@@ -244,7 +244,7 @@ export function addBot(dataDir, input) {
 /** Appends one sender to the allowlist (dedupe) and clears the denied mark. */
 export function allowPeer(dataDir, botId, peerId) {
   const bot = getBot(dataDir, botId)
-  if (!bot) fail(`机器人不存在：${botId}`, 'E_BOT_NOT_FOUND', botId)
+  if (!bot) fail(`Bot 不存在：${botId}`, 'E_BOT_NOT_FOUND', botId)
   const peer = str(peerId).trim()
   if (!peer) return bot
   const list = bot.allowedUserIds.includes(peer) ? bot.allowedUserIds : [...bot.allowedUserIds, peer]
@@ -254,11 +254,11 @@ export function allowPeer(dataDir, botId, peerId) {
 export function updateBot(dataDir, botId, patch) {
   const doc = readBots(dataDir)
   const idx = doc.bots.findIndex((b) => b.id === str(botId))
-  if (idx < 0) fail(`机器人不存在：${botId}`, 'E_BOT_NOT_FOUND', botId)
+  if (idx < 0) fail(`Bot 不存在：${botId}`, 'E_BOT_NOT_FOUND', botId)
   const prev = doc.bots[idx]
   const incoming = patch && typeof patch === 'object' ? patch : {}
   const label = incoming.label === undefined ? prev.label : str(incoming.label).trim()
-  if (!label) fail('请先给这个机器人起个名字', 'E_BOT_LABEL')
+  if (!label) fail('请先给这个 Bot 起个名字', 'E_BOT_LABEL')
   const merged = normalizeBot(
     {
       ...prev,
@@ -275,10 +275,10 @@ export function updateBot(dataDir, botId, patch) {
   // An empty token is allowed while editing (the UI keeps the old one via MASK);
   // a non-empty one must look like a token and must not duplicate another row.
   if (merged.secret.token && !isTelegramToken(merged.secret.token)) {
-    fail('机器人令牌格式不对，应该像 123456789:AA… （在 @BotFather 里复制）', 'E_BOT_TOKEN')
+    fail('Bot 令牌格式不对，应该像 123456789:AA… （在 @BotFather 里复制）', 'E_BOT_TOKEN')
   }
   if (duplicateToken(doc.bots, merged.secret.token, prev.id)) {
-    fail('这个令牌已经在列表里了：同一个机器人只能挂一个连接', 'E_BOT_TOKEN_DUPLICATE')
+    fail('这个令牌已经在列表里了：同一个 Bot 只能挂一个连接', 'E_BOT_TOKEN_DUPLICATE')
   }
   const bots = doc.bots.slice()
   bots[idx] = merged
@@ -289,7 +289,7 @@ export function updateBot(dataDir, botId, patch) {
 export function removeBot(dataDir, botId) {
   const doc = readBots(dataDir)
   const idx = doc.bots.findIndex((b) => b.id === str(botId))
-  if (idx < 0) fail(`机器人不存在：${botId}`, 'E_BOT_NOT_FOUND', botId)
+  if (idx < 0) fail(`Bot 不存在：${botId}`, 'E_BOT_NOT_FOUND', botId)
   const [removed] = doc.bots.splice(idx, 1)
   writeBots(dataDir, { bots: doc.bots })
   return removed

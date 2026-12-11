@@ -49,7 +49,7 @@ export function createSendFileTool(deps) {
       throw new Error('当前会话不是 QQ 会话，无法确定发送对象')
     }
     const bot = findBot(readBots(deps.dataDir()), session.botId)
-    if (!bot || !botReady(bot)) throw new Error('该机器人已被删除或未启用，无法发送文件')
+    if (!bot || !botReady(bot)) throw new Error('该 Bot 已被删除或未启用，无法发送文件')
 
     const res = await sendMediaFile({
       creds: deps.botCreds(bot, cfg.baseUrl),

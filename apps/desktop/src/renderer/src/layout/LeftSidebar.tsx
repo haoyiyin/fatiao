@@ -347,11 +347,11 @@ export default function LeftSidebar({
         matchedGroups.add(g.projectPath)
       }
     }
-    if (defaultGroup.sessions.some((s) => sessionTitleMatches(s.title, searchQuery))) {
-      matchedGroups.add('')
-    }
+    // Lane U1 — the Default group is a static, always-expanded section label, so
+    // there is no `''` key to auto-expand any more; only named project folders are
+    // collapsible state.
     setExpandedGroups(prev => expandGroupsForSearch(prev, matchedGroups))
-  }, [searchActive, searchQuery, groups, defaultGroup])
+  }, [searchActive, searchQuery, groups])
   // Flatten for search: all sessions from groups + defaultGroup
   const allSessions = [...(groups as ProjectGroup[]).flatMap((g: ProjectGroup) => g.sessions), ...defaultGroup.sessions]
   const filteredSessions = searchActive
@@ -1040,126 +1040,100 @@ export default function LeftSidebar({
                 </div>
               )
             })}
-            {/* Default group always last; hide if empty after search */}
+            {/* Default group always last; hide if empty after search.
+                Lane U1 — the Default header is a STATIC section label: it is always
+                expanded, carries no chevron, and is not a button (nothing to toggle). */}
             {filteredDefaultGroup.sessions.length > 0 && (
               <div className="ft-project-group">
-                {(() => {
-                  const isExpanded = expandedGroups.has('')
-                  return (
-                    <>
-                    <div
-                      className="ft-group-row"
-                      role="button"
-                      tabIndex={0}
-                      aria-expanded={isExpanded}
-                      onMouseDown={preventSidebarFocus}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        toggleGroupExpand('')
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.target !== e.currentTarget) return
-                        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
-                          e.preventDefault()
+                <div className="ft-group-row ft-group-row--static" data-ft-default-group-header="1">
+                  <Text ellipsis className="ft-group-label ft-group-label--default" type="secondary">{t(locale, 'nav.projectDefault')}</Text>
+                </div>
+                <div className="ft-group-children">
+                  {filteredDefaultGroup.sessions.map((s: SidebarSession) => {
+                    const isActive = s.id === store.activeSessionId
+                    const isRunning = !!s.running
+                    return (
+                      <div
+                        key={s.id}
+                        className={`ft-session-item${isActive ? ' active' : ''}${isRunning ? ' running' : ''}`}
+                        data-session-id={s.id}
+                        role="button"
+                        tabIndex={sidebarRowTabIndex(rovingId === s.id)}
+                        aria-current={sidebarAriaCurrent(isActive)}
+                        onMouseDown={preventSidebarFocus}
+                        onFocus={() => { setKeyboardRowId(s.id); setRovingRowId(s.id) }}
+                        onBlur={(e) => handleRowBlur(s.id, e)}
+                        onKeyDown={(e) => onSessionRowKeyDown(e, s.id)}
+                        onClick={(e) => {
                           e.stopPropagation()
-                          toggleGroupExpand('')
-                        }
-                      }}
-                    >
-                      <span style={{ transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform var(--ft-ease)', display: 'inline-block', fontSize: 10 }}>▶</span>
-                      <Text ellipsis className="ft-group-label ft-group-label--default" type="secondary">{t(locale, 'nav.projectDefault')}</Text>
-                    </div>
-                    {isExpanded && filteredDefaultGroup.sessions.length > 0 && (
-                      <div className="ft-group-children">
-                        {filteredDefaultGroup.sessions.map((s: SidebarSession) => {
-                          const isActive = s.id === store.activeSessionId
-                          const isRunning = !!s.running
-                          return (
-                            <div
-                              key={s.id}
-                              className={`ft-session-item${isActive ? ' active' : ''}${isRunning ? ' running' : ''}`}
-                              data-session-id={s.id}
-                              role="button"
-                              tabIndex={sidebarRowTabIndex(rovingId === s.id)}
-                              aria-current={sidebarAriaCurrent(isActive)}
-                              onMouseDown={preventSidebarFocus}
-                              onFocus={() => { setKeyboardRowId(s.id); setRovingRowId(s.id) }}
-                              onBlur={(e) => handleRowBlur(s.id, e)}
-                              onKeyDown={(e) => onSessionRowKeyDown(e, s.id)}
+                          dispatch({ type: 'session/select', sessionId: s.id })
+                          onMainViewChange('chat')
+                          setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'select', sessionId: s.id }))
+                          if (!isComposerFocusSuppressed()) requestComposerFocus()
+                        }}
+                        onDoubleClick={() => startRename(s.id, resolveSessionTitle(s.title, locale))}
+                      >
+                        {renamingId === s.id ? (
+                          <Input
+                            size="small"
+                            autoFocus
+                            value={renameDraft}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            aria-label={t(locale, 'nav.session.rename')}
+                            onPressEnter={() => commitRename(s.id, renameDraft)}
+                            onBlur={() => commitRename(s.id, renameDraft)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault()
+                                cancelRename()
+                              }
+                              e.stopPropagation()
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        ) : (
+                          <Text ellipsis className="ft-session-title" title={resolveSessionTitle(s.title, locale)}>
+                            {resolveSessionTitle(s.title, locale)}
+                          </Text>
+                        )}
+                        {isRunning ? (
+                          <Spin size="small" className="ft-session-spinner" />
+                        ) : (
+                          <Popconfirm
+                            open={deleteConfirmId === s.id}
+                            onOpenChange={(open) => {
+                              setDeleteConfirmId((current) =>
+                                nextDeleteConfirmId(current, { type: open ? 'open' : 'close', sessionId: s.id }),
+                              )
+                            }}
+                            title={t(locale, 'common.deleteConfirm')}
+                            okText={t(locale, 'common.delete')}
+                            cancelText={t(locale, 'common.cancel')}
+                            okButtonProps={{ danger: true }}
+                            onConfirm={() => void handleDeleteSession(s.id)}
+                          >
+                            <Button
+                              type="text"
+                              size="small"
+                              className="ft-session-delete"
+                              icon={<DeleteOutlined />}
+                              aria-label={t(locale, 'common.delete')}
+                              title={t(locale, 'common.delete')}
+                              tabIndex={sidebarDeleteTabIndex(keyboardRowId === s.id)}
+                              onMouseDown={(e) => {
+                                e.stopPropagation()
+                                preventSidebarFocus(e)
+                              }}
                               onClick={(e) => {
                                 e.stopPropagation()
-                                dispatch({ type: 'session/select', sessionId: s.id })
-                                onMainViewChange('chat')
-                                setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'select', sessionId: s.id }))
-                                if (!isComposerFocusSuppressed()) requestComposerFocus()
                               }}
-                              onDoubleClick={() => startRename(s.id, resolveSessionTitle(s.title, locale))}
-                            >
-                              {renamingId === s.id ? (
-                                <Input
-                                  size="small"
-                                  autoFocus
-                                  value={renameDraft}
-                                  onChange={(e) => setRenameDraft(e.target.value)}
-                                  aria-label={t(locale, 'nav.session.rename')}
-                                  onPressEnter={() => commitRename(s.id, renameDraft)}
-                                  onBlur={() => commitRename(s.id, renameDraft)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Escape') {
-                                      e.preventDefault()
-                                      cancelRename()
-                                    }
-                                    e.stopPropagation()
-                                  }}
-                                  onClick={(e) => e.stopPropagation()}
-                                />
-                              ) : (
-                                <Text ellipsis className="ft-session-title" title={resolveSessionTitle(s.title, locale)}>
-                                  {resolveSessionTitle(s.title, locale)}
-                                </Text>
-                              )}
-                              {isRunning ? (
-                                <Spin size="small" className="ft-session-spinner" />
-                              ) : (
-                                <Popconfirm
-                                  open={deleteConfirmId === s.id}
-                                  onOpenChange={(open) => {
-                                    setDeleteConfirmId((current) =>
-                                      nextDeleteConfirmId(current, { type: open ? 'open' : 'close', sessionId: s.id }),
-                                    )
-                                  }}
-                                  title={t(locale, 'common.deleteConfirm')}
-                                  okText={t(locale, 'common.delete')}
-                                  cancelText={t(locale, 'common.cancel')}
-                                  okButtonProps={{ danger: true }}
-                                  onConfirm={() => void handleDeleteSession(s.id)}
-                                >
-                                  <Button
-                                    type="text"
-                                    size="small"
-                                    className="ft-session-delete"
-                                    icon={<DeleteOutlined />}
-                                    aria-label={t(locale, 'common.delete')}
-                                    title={t(locale, 'common.delete')}
-                                    tabIndex={sidebarDeleteTabIndex(keyboardRowId === s.id)}
-                                    onMouseDown={(e) => {
-                                      e.stopPropagation()
-                                      preventSidebarFocus(e)
-                                    }}
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                    }}
-                                  />
-                                </Popconfirm>
-                              )}
-                            </div>
-                          )
-                        })}
+                            />
+                          </Popconfirm>
+                        )}
                       </div>
-                    )}
-                  </>
-                )
-              })()}
+                    )
+                  })}
+                </div>
               </div>
             )}
           </>

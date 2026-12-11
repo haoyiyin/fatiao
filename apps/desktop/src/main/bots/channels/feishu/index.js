@@ -155,7 +155,7 @@ export function createRuntime(deps) {
   async function ensureIdentity(rt, { force = false } = {}) {
     if (!force && rt.identity && Date.now() - rt.identityAt < IDENTITY_TTL_MS) return rt.identity
     const bot = getBot(dataDir(), rt.botId)
-    if (!bot) throw new Error(`找不到机器人：${rt.botId}`)
+    if (!bot) throw new Error(`找不到 Bot：${rt.botId}`)
     const info = await verifyBot({
       baseUrl: brandHosts(bot.brand).apiBase,
       appId: bot.secret.appId,
@@ -531,14 +531,14 @@ export function createRuntime(deps) {
   async function diagnose(botId) {
     const id = str(botId)
     const bot = getBot(dataDir(), id)
-    if (!bot) throw new Error(`找不到机器人：${id}`)
+    if (!bot) throw new Error(`找不到 Bot：${id}`)
     const baseUrl = brandHosts(bot.brand).apiBase
     const steps = []
     try {
       await verifyBot({ baseUrl, appId: bot.secret.appId, appSecret: bot.secret.appSecret })
       const info = await verifyBot({ baseUrl, appId: bot.secret.appId, appSecret: bot.secret.appSecret })
       const who = str(info.appName) || str(info.openId) || 'bot'
-      steps.push({ step: 'credentials', ok: true, detail: `机器人「${who}」已就绪（tenant_access_token + bot/v3/info 正常）` })
+      steps.push({ step: 'credentials', ok: true, detail: `Bot「${who}」已就绪（tenant_access_token + bot/v3/info 正常）` })
     } catch (e) {
       steps.push({ step: 'credentials', ok: false, detail: describeError(e) })
     }
@@ -559,7 +559,7 @@ export function createRuntime(deps) {
       steps,
       error: failed ? failed.detail : '',
       hint:
-        '开放平台 → 事件与回调：订阅方式必须选「使用长连接接收事件」，事件必须包含 im.message.receive_v1（权限还要有 im:message.p2p_msg:readonly / im:message.group_at_msg:readonly）；改完到「版本管理」发布一个新版本，权限与事件才会生效——不然机器人连上了也收不到消息。',
+        '开放平台 → 事件与回调：订阅方式必须选「使用长连接接收事件」，事件必须包含 im.message.receive_v1（权限还要有 im:message.p2p_msg:readonly / im:message.group_at_msg:readonly）；改完到「版本管理」发布一个新版本，权限与事件才会生效——不然 Bot 连上了也收不到消息。',
     }
     try {
       touchBot(dataDir(), bot.id, {
@@ -605,7 +605,7 @@ export function createRuntime(deps) {
       ws,
       hint: str(info.openId)
         ? `群聊里 @ 判定用这个 open_id：${info.openId}`
-        : '服务没有返回 open_id（应用可能还没启用机器人能力）',
+        : '服务没有返回 open_id（应用可能还没启用 Bot 能力）',
       setupHint:
         '收不到消息时检查：开放平台 → 事件与回调，订阅方式 = 长连接，事件 = im.message.receive_v1。',
     }
@@ -638,7 +638,7 @@ export function createRuntime(deps) {
   }
 
   async function botsUpdate(input) {
-    if (!input || typeof input !== 'object' || !(input.id || input.botId)) throw new Error('缺少机器人 id')
+    if (!input || typeof input !== 'object' || !(input.id || input.botId)) throw new Error('缺少 Bot id')
     const botId = str(input.id || input.botId)
     // Two call shapes are accepted: the ported flat input `{id, appId, …}` and
     // the merged pack UI's envelope `{botId, patch:{…}}`.
@@ -654,7 +654,7 @@ export function createRuntime(deps) {
     const botId = str(args?.id || args?.botId)
     await stopBot(botId)
     const removed = removeBot(dataDir(), botId)
-    if (!removed) throw new Error(`找不到机器人：${botId}`)
+    if (!removed) throw new Error(`找不到 Bot：${botId}`)
     // The peer map belonged to a credential that no longer exists.
     try {
       deps.clearSessionContexts({ channel, botId })
@@ -682,7 +682,7 @@ export function createRuntime(deps) {
   async function botsAllowPeer(args) {
     const botId = str(args?.id || args?.botId)
     const bot = getBot(dataDir(), botId)
-    if (!bot) throw new Error(`找不到机器人：${botId}`)
+    if (!bot) throw new Error(`找不到 Bot：${botId}`)
     const peer = str(args?.peer).trim() || str(bot.lastDenied?.id)
     if (!peer) throw new Error('没有可添加的发送者')
     const updated = updateBot(dataDir(), bot.id, {
@@ -701,7 +701,7 @@ export function createRuntime(deps) {
   async function botsReconnect(args) {
     const botId = str(args?.id || args?.botId)
     const bot = getBot(dataDir(), botId)
-    if (!bot) throw new Error(`找不到机器人：${botId}`)
+    if (!bot) throw new Error(`找不到 Bot：${botId}`)
     const rt = getRuntime(botId)
     if (rt) {
       await rt.conn?.reconnect()

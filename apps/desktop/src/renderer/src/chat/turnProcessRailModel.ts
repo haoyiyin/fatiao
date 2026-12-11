@@ -6,6 +6,10 @@ export interface TurnProcessStepThinking {
   id: string
   text: string
   durationMs?: number
+  /** U5 — wall-clock start of this thinking block (`thinkingStartedAt ?? createdAt`),
+   * so the live rail timer can date itself from the actual first step instead of
+   * resetting to 0 on every mount/handoff. */
+  startedAt?: number
   streaming?: boolean
 }
 
@@ -50,26 +54,61 @@ export function buildTurnProcessLayout(
   const consumedMessageIds = new Set<string>()
   let trailingActiveRail: TurnProcessGroup | null = null
 
-  // Partition into segments between user/system boundaries
-  const segments: ChatMessage[][] = []
-  let currentSegment: ChatMessage[] = []
+  // Partition into chunks between user/system boundaries. `trailingBoundary`
+  // records that the list ENDS on such a boundary — a trailing user/system row
+  // means the last chunk is not the live turn any more.
+  const chunks: ChatMessage[][] = []
+  let currentChunk: ChatMessage[] = []
+  let trailingBoundary = false
 
   for (const msg of displayMessages) {
     if (msg.role === 'user' || msg.role === 'system') {
-      if (currentSegment.length > 0) {
-        segments.push(currentSegment)
-        currentSegment = []
+      if (currentChunk.length > 0) {
+        chunks.push(currentChunk)
+        currentChunk = []
       }
+      trailingBoundary = true
     } else {
-      currentSegment.push(msg)
+      currentChunk.push(msg)
+      trailingBoundary = false
     }
   }
-  if (currentSegment.length > 0) {
-    segments.push(currentSegment)
+  if (currentChunk.length > 0) {
+    chunks.push(currentChunk)
   }
 
-  for (const segment of segments) {
+  // U5 — chronological sub-segmentation. Within a chunk, a non-empty assistant
+  // message is a MILESTONE: it closes the current sub-segment (it is that
+  // sub-segment's last row, so the rail holding the work that led to it renders
+  // directly ABOVE that bubble) and everything after it starts a fresh
+  // sub-segment. The previous model kept ONE rail per user turn and therefore
+  // floated every intermediate narration above every tool step, inverting the
+  // chronology of a multi-stage turn. A single-answer turn is unaffected: its
+  // only non-empty assistant is the last row, so it stays one sub-segment.
+  const segments: ChatMessage[][] = []
+  for (const chunk of chunks) {
+    let sub: ChatMessage[] = []
+    for (const msg of chunk) {
+      sub.push(msg)
+      const isMilestone =
+        msg.role === 'assistant' &&
+        typeof msg.content === 'string' &&
+        msg.content.trim().length > 0
+      if (isMilestone) {
+        segments.push(sub)
+        sub = []
+      }
+    }
+    if (sub.length > 0) segments.push(sub)
+  }
+
+  for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+    const segment = segments[segIdx]
     if (segment.length === 0) continue
+
+    // U5 — only the LAST sub-segment of the LAST chunk (with nothing — least of
+    // all a user turn — following it) may be the live/active one.
+    const isLastSegment = segIdx === segments.length - 1 && !trailingBoundary
 
     // Check if this segment has any tool-call rows
     const hasToolCall = segment.some((m) => m.role === 'tool-call')
@@ -93,7 +132,6 @@ export function buildTurnProcessLayout(
     }
 
     // Compute before building steps
-    const isLastSegment = segment === segments[segments.length - 1]
     const lastAssistant = assistantRows.length > 0 ? assistantRows[assistantRows.length - 1] : null
 
     // Build steps chronologically: single pass over segment
@@ -108,6 +146,7 @@ export function buildTurnProcessLayout(
             id: msg.id,
             text: msg.thinking,
             durationMs: msg.thinkingDurationMs,
+            startedAt: msg.thinkingStartedAt ?? msg.createdAt,
             streaming,
           })
           // Track IDs to suppress own thinking on final assistant (and non-empty intermediate assistants with thinking)
@@ -137,28 +176,54 @@ export function buildTurnProcessLayout(
     const stepCount = steps.length
     const failedCount = steps.filter((s) => s.kind === 'tool' && s.message.toolOk === false).length
 
-    // Duration: sum of available thinking/tool durationMs, or elapsed span
-    let totalDurationMs: number | undefined
+    // U5 — duration must reflect the real elapsed wall clock, not just the few
+    // steps that carry an explicit durationMs. The old model summed durations
+    // whenever ANY step had one, so a 4m 38s multi-minute run whose rehydrated
+    // tool rows had no duration rendered as 8.8s. Compute both measures and keep
+    // the larger: `stepSumMs` (sum of measured step durations) and `spanMs`
+    // (earliest start → latest end across every row in the sub-segment).
     const durations: number[] = []
     for (const step of steps) {
-      if (step.kind === 'thinking' && step.durationMs != null) {
-        durations.push(step.durationMs)
-      } else if (step.kind === 'tool' && step.message.durationMs != null) {
-        durations.push(step.message.durationMs)
+      const d = step.kind === 'thinking' ? step.durationMs : step.message.durationMs
+      if (d != null && Number.isFinite(d) && d > 0) durations.push(d)
+    }
+    const stepSumMs: number | undefined =
+      durations.length > 0 ? durations.reduce((a, b) => a + b, 0) : undefined
+
+    const starts: number[] = []
+    const ends: number[] = []
+    const isFiniteTs = (v: unknown): v is number =>
+      typeof v === 'number' && Number.isFinite(v) && v > 0
+    for (const m of segment) {
+      if (isFiniteTs(m.createdAt)) {
+        starts.push(m.createdAt)
+        // Rehydrated assistant rows are stamped when the message COMPLETED, a
+        // live assistant row when its bubble started streaming — either way it
+        // is a legitimate end of the work that precedes it.
+        ends.push(m.createdAt)
+      }
+      if (isFiniteTs(m.thinkingStartedAt)) {
+        starts.push(m.thinkingStartedAt)
+        if (isFiniteTs(m.thinkingDurationMs)) {
+          ends.push(m.thinkingStartedAt + m.thinkingDurationMs)
+        }
+      }
+      if (m.role === 'tool-call' && isFiniteTs(m.createdAt)) {
+        const toolMs = isFiniteTs(m.durationMs) ? m.durationMs : 0
+        ends.push(m.createdAt + toolMs)
       }
     }
-    if (durations.length > 0) {
-      totalDurationMs = durations.reduce((a, b) => a + b, 0)
-    } else if (steps.length > 0 && assistantRows.length > 0) {
-      const firstCreatedAt =
-        steps[0].kind === 'thinking'
-          ? assistantRows[0]?.createdAt ?? 0
-          : steps[0].message.createdAt ?? 0
-      const lastCreatedAt = assistantRows[assistantRows.length - 1].createdAt ?? 0
-      if (lastCreatedAt > firstCreatedAt) {
-        totalDurationMs = lastCreatedAt - firstCreatedAt
-      }
+    const minStart = starts.length > 0 ? Math.min(...starts) : undefined
+    const maxEnd = ends.length > 0 ? Math.max(...ends) : undefined
+    const spanMs = minStart != null && maxEnd != null && maxEnd > minStart ? maxEnd - minStart : undefined
+
+    let totalDurationMs: number | undefined
+    if (spanMs != null && stepSumMs != null) {
+      totalDurationMs = Math.max(spanMs, stepSumMs)
+    } else {
+      totalDurationMs = spanMs ?? stepSumMs
     }
+    if (totalDurationMs != null) totalDurationMs = Math.max(0, totalDurationMs)
 
     // Determine isActive: isRunning AND last segment AND (any tool running OR final assistant no duration OR tool-only awaiting synthesis)
     const hasRunningTool = toolRows.some((t) => t.toolRunning === true)
@@ -172,10 +237,18 @@ export function buildTurnProcessLayout(
     const postToolWaiting = isActive && !hasRunningTool && lastStepIsFinishedTool && !finalHasContent
 
     const firstMsg = segment[0]
-    const turnKey =
-      firstMsg && firstMsg.turnId
-        ? `${firstMsg.runId ?? ''}:${firstMsg.turnId}`
-        : firstMsg?.id ?? segment.map((m) => m.id).join('|')
+    // U5 — `turnKey` must be BOTH stable across the trailing-active → attached
+    // handoff (the first row of the sub-segment does not change when the answer
+    // lands at its end) AND unique per sub-segment of the same producer turn
+    // (several sub-segments share one `runId:turnId`). Adding the first row's id
+    // to the turn identity satisfies both: the trailing rail for `[tool1]` and
+    // the attached rail for `[tool1, a1]` share it, while two sub-segments that
+    // start on different rows never collide in `railUiMemory`.
+    const turnKey = firstMsg
+      ? firstMsg.turnId
+        ? `${firstMsg.runId ?? ''}:${firstMsg.turnId}:${firstMsg.id}`
+        : firstMsg.id ?? segment.map((m) => m.id).join('|')
+      : segment.map((m) => m.id).join('|')
     const group: TurnProcessGroup = {
       key: segment.map((m) => m.id).join('|'),
       turnKey,

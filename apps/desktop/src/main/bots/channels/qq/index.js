@@ -402,7 +402,7 @@ export function createRuntime(deps) {
       const allowedUserIds = parseAllowedIds(shell?.allowedUserIds)
       if (scanner && !allowedUserIds.includes(scanner)) allowedUserIds.push(scanner)
       const creds = {
-        label: 'QQ 机器人',
+        label: 'QQ Bot',
         enabled: true,
         appId: outcome.appId,
         appSecret: outcome.appSecret,

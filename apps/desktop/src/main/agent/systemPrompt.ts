@@ -1,5 +1,5 @@
 /**
- * Fatiao Agent Prompt — version: template-owns-everything (kernel retired).
+ * Fatiao Agent Prompt — version: per-bot persona owns identity/style.
  *
  * Product: task chat → tools do work → ask_user when unclear → artifacts for deliverables.
  *
@@ -17,11 +17,16 @@
  *
  * 2026-09 (second cut): runtime env facts and shell probe rules are RETIRED
  * too — OS/shell guidance duplicated what the bash tool description already
- * carries, and per-session facts belonged to code, not prompt. The composed
- * prompt is now: prompt pack template (the ONLY product copy) + per-plugin
- * promptAppendix templates.
- * fail-open: if no pack template resolves, callers get appendixes only
- * (template-owns-everything per product decision B).
+ * carries, and per-session facts belonged to code, not prompt.
+ *
+ * 2026-12 (retire-soul): the bundled `soul` prompt pack is RETIRED. Identity and
+ * speaking style now come ONLY from the target Bot's own `name` + `soul`
+ * (persona), rendered by `resolveBotContext`. What remains in the host is
+ * `DEFAULT_RUNTIME_PROMPT`: pure operational protocol (language default, intent
+ * routing, deliverable/artifact.import, skills) with ZERO identity or tone.
+ * A third-party pack may still declare `capabilities.prompt === true`; when one
+ * is enabled it overrides the default (including overriding to ''), keeping the
+ * `cloneParity` / `capabilityRegistry` contracts intact.
  */
 import { listPluginCapabilities } from '../pluginHost/capabilityRegistry'
 import { getPluginDetail } from '../pluginsStore'
@@ -116,22 +121,61 @@ function renderTemplate(
 }
 
 /**
- * Resolve the editable prompt pack template — the sole product copy
- * of the system prompt. Returns '' when the pack is missing/disabled or no
- * template resolves, so callers get a template-only prompt on any failure
- * (fail-open; never throws at spawn).
+ * Host-owned operational protocol for every run.
+ *
+ * This is deliberately STYLE-FREE and IDENTITY-FREE: no “You are Fatiao…”, no
+ * tone, no personality. A Bot's `name` + `soul` (see `resolveBotContext`) is the
+ * one and only source of identity and speaking style. What lives here are the
+ * four mechanics every run needs regardless of persona:
+ *   1. Language default (bot persona may override it)
+ *   2. Intent routing (desktop task / Q&A / ask when unclear / real tools)
+ *   3. Deliverables (write files, then artifact.import)
+ *   4. Skills (read the matching SKILL.md before hand-rolling a format)
+ */
+export const DEFAULT_RUNTIME_PROMPT = [
+  '## Language',
+  'Unless your bot persona specifies otherwise, user-visible output must match the dominant language of the latest user message. Do not answer in English just because these operational instructions are in English. Keep toolIds and JSON field names in English.',
+  '',
+  '## Intent',
+  '- Desktop task → do it with the available tools; report when done',
+  '- Q&A only → no tools',
+  '- Unclear or missing params → ask the user first (multiple questions ok); never guess; if they cancel, wrap up in natural language',
+  '- Every tool exposed in the API is real: when a name is rejected as unknown, pick another listed tool — never conclude the tools are placeholders or fake',
+  '',
+  '## Deliverables',
+  'When the user wants a file (doc, table, report, image, page, Office, audio/video): write it in the session directory, then call artifact.import {path} on only that file. Put scratch in work/ or tmp/; do not import it. HTML may use inline CSS, no scripts. Tables get precomputed values, not formulas.',
+  '',
+  '## Skills',
+  'When <available_skills> lists a skill whose description covers the requested',
+  'deliverable, READ that SKILL.md and follow it before writing files yourself —',
+  'the skill owns the format, its scripts and its delivery step. Only fall back',
+  'to the generic file rule below when no skill covers the request.',
+].join('\n')
+
+/**
+ * Resolve the base system prompt.
+ *
+ * - No `dataRoot`, no enabled `capabilities.prompt === true` pack, or a failed
+ *   lookup ⇒ `DEFAULT_RUNTIME_PROMPT` (the normal shipped state; identity/style
+ *   come from the Bot's persona).
+ * - An enabled third-party prompt pack wins (slug-sorted first declarer): its
+ *   `config.prompt` (or the option default, with stale `{{TOKEN}}` placeholders
+ *   stripped). An EXPLICIT `config.prompt === ''` resolves to `''` — the pack
+ *   opted out of a base prompt, and that explicit override is preserved.
+ *
+ * Never throws at spawn.
  */
 export function resolvePromptTemplate(dataRoot: string | undefined): string {
+  if (!dataRoot) return DEFAULT_RUNTIME_PROMPT
   try {
-    if (!dataRoot) return ''
     const declarers = listPluginCapabilities(dataRoot)
       .filter((r) => r.capabilities && r.capabilities.prompt === true)
       .map((r) => r.slug)
       .sort()
     const winner = declarers[0]
-    if (!winner) return ''
+    if (!winner) return DEFAULT_RUNTIME_PROMPT
     const d = getPluginDetail(dataRoot, winner)
-    if (!d || d.enabled !== true) return ''
+    if (!d || d.enabled !== true) return DEFAULT_RUNTIME_PROMPT
     const cfgPrompt =
       d.config && typeof d.config.prompt === 'string' ? d.config.prompt : undefined
     const template =
@@ -146,18 +190,18 @@ export function resolvePromptTemplate(dataRoot: string | undefined): string {
     // stale {{TOKEN}} from old saved configs must not leak into the prompt
     return out.replace(/\{\{[A-Z0-9_]+\}\}/g, '')
   } catch {
-    return ''
+    return DEFAULT_RUNTIME_PROMPT
   }
 }
 
 /**
- * Production system prompt: pack template + appendix + bot context.
+ * Production system prompt: base prompt + appendix + bot context.
  *
- * Template-owns-everything (decision B): the prompt pack template is
- * the sole product copy. When no template resolves (pack missing/disabled/
- * config.prompt='' / no declarer), the base is '' — callers get appendixes
- * only. Enforcement (sandbox, deny list, enablement) lives in code and
- * never depended on this prompt.
+ * The base is `DEFAULT_RUNTIME_PROMPT` unless an enabled third-party prompt pack
+ * overrides it (an explicit `config.prompt = ''` still yields no base). Identity
+ * and speaking style are 100% the Bot's persona (`# Bot Identity` + `# Soul`),
+ * appended last by `resolveBotContext`. Enforcement (sandbox, deny list,
+ * enablement) lives in code and never depended on this prompt.
  */
 export function buildSystemPrompt(
   runtime?: unknown,

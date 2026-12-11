@@ -12,12 +12,11 @@
  *
  * Plus the #149 recovery surface: a rejected tool name must name the closest
  * real candidates (word-wise edit distance over registered names + the four pi
- * builtins) and tell the model to pick one, and the soul default prompt must
- * carry that same rule — the model confabulated "tools are placeholders" after
- * a bare not-found and burned the run.
+ * builtins) and tell the model to pick one, and the host's style-free
+ * DEFAULT_RUNTIME_PROMPT (agent/systemPrompt.ts) must carry that same rule — the
+ * model confabulated "tools are placeholders" after a bare not-found and burned
+ * the run.
  */
-import { join as joinPath } from 'node:path'
-import { readFileSync } from 'node:fs'
 import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 installTsHooks()
@@ -25,11 +24,10 @@ installTsHooks()
 const { register, unregister, isRegistered, getTool, listTools, invokeTool, suggestToolNames } =
   await import('./registry.ts')
 
-const SOUL_DIR = new URL('../../../resources/plugins/soul/', import.meta.url)
-const soulPrompt = JSON.parse(readFileSync(new URL('options.json', SOUL_DIR), 'utf8')).options.find(
-  (o) => o.key === 'prompt',
-).default
-const soulVersion = JSON.parse(readFileSync(new URL('plugin.json', SOUL_DIR), 'utf8')).version
+// The operational rules now live in the host prompt (the bundled `soul` pack is
+// retired). Read the exported constant straight from the source module.
+const { DEFAULT_RUNTIME_PROMPT } = await import('../agent/systemPrompt.ts')
+const runtimePrompt = DEFAULT_RUNTIME_PROMPT
 
 let failed = 0
 function check(name, cond) {
@@ -125,15 +123,13 @@ check(
   /does not exist/.test(farNotFound.message) && /provided tool list/i.test(farNotFound.message),
 )
 
-// ── soul default prompt carries the same recovery rule ───────────────────────
+// ── DEFAULT_RUNTIME_PROMPT carries the same recovery rule ────────────────────
 check(
-  'soul prompt: every exposed tool is real',
-  /every tool exposed in the API is real/i.test(soulPrompt),
+  'runtime prompt: every exposed tool is real',
+  /every tool exposed in the API is real/i.test(runtimePrompt),
 )
-check('soul prompt: rejected name → pick another listed tool', /pick another listed tool/i.test(soulPrompt))
-check('soul prompt: never "tools are placeholders"', /never conclude the tools are placeholders/i.test(soulPrompt))
-const [maj, min, pat] = soulVersion.split('.').map(Number)
-check('soul plugin.json version bumped to ≥1.1.2 (bundle content refresh)', maj > 1 || (maj === 1 && (min > 1 || (min === 1 && pat >= 2))))
+check('runtime prompt: rejected name → pick another listed tool', /pick another listed tool/i.test(runtimePrompt))
+check('runtime prompt: never "tools are placeholders"', /never conclude the tools are placeholders/i.test(runtimePrompt))
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

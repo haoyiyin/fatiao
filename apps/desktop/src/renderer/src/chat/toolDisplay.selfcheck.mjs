@@ -28,7 +28,7 @@ function makeT(locale) {
     'toolRow.action.searchCode': '搜索代码',
     'toolRow.action.webSearch': '网页搜索',
     'toolRow.action.fetchWeb': '抓取网页',
-    'toolRow.action.delegateBot': '委派机器人',
+    'toolRow.action.delegateBot': '委派 Bot',
     'toolRow.action.memory': '查询记忆'
   }
   return (key) => map[key] || key
@@ -86,7 +86,7 @@ test('humanizeToolCall: web_fetch', () => {
 
 test('humanizeToolCall: a2a.send', () => {
   const result = humanizeToolCall('a2a.send', { botId: '@data-bot', targetBot: '@assistant' }, 'zh', makeT('zh'))
-  assert.strictEqual(result.verb, '委派机器人')
+  assert.strictEqual(result.verb, '委派 Bot')
   assert.ok(result.target.includes('@data-bot'))
   assert.strictEqual(result.mapped, true)
 })

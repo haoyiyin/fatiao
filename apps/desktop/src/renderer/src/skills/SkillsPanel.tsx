@@ -47,6 +47,10 @@ export default function SkillsPanel({
   botId,
   catalog = false,
   view: viewProp,
+  hideWorkshopHeader = false,
+  externalWorkshopRefreshKey,
+  externalAgreement,
+  onExternalAgreementHandled,
 }: {
   onCreate: () => void
   botId?: string
@@ -67,6 +71,21 @@ export default function SkillsPanel({
    * the pre-#271 behaviour exactly.
    */
   view?: SkillsView
+  /**
+   * #U3 — the Market page hoists ONE upload button into its own top row (the
+   * `.ft-skills-header.ft-market-tabs` strip shared with the Bots tab). A caller
+   * that did that must not get a SECOND header bar here, so on the pinned
+   * workshop view this panel paints no `.ft-skills-header` at all: no redundant
+   * row, and no duplicate upload button on the left of it.
+   * Omitted (every other caller) keeps the pre-#U3 header exactly.
+   */
+  hideWorkshopHeader?: boolean
+  /** #U3 — the hoisting caller owns the refresh trigger; it adds to the local one. */
+  externalWorkshopRefreshKey?: number
+  /** #U3 — the hoisting caller owns the agreement banner (one banner per page). */
+  externalAgreement?: { needed: boolean; url?: string }
+  /** #U3 — tell the hoisting caller its banner was dismissed. */
+  onExternalAgreementHandled?: () => void
 }): JSX.Element {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
@@ -211,49 +230,63 @@ export default function SkillsPanel({
     [locale, refresh, msg],
   )
 
+  // #U3 — only the pinned workshop view can be hoisted: the installed list still
+  // owns its own header (that is where the create button lives).
+  const suppressWorkshopHeader = hideWorkshopHeader === true && view === 'workshop'
+  // #U3 — the hoisting caller's banner wins; otherwise this panel's own state does.
+  const agreement = externalAgreement?.needed ? externalAgreement : workshopAgreement
+  const handleAgreementHandled = useCallback(() => {
+    setWorkshopAgreement({ needed: false })
+    onExternalAgreementHandled?.()
+  }, [onExternalAgreementHandled])
+  // #U3 — an upload that goes through the hoisted button must still refresh the shelf.
+  const shelfRefreshKey = workshopRefreshKey + (externalWorkshopRefreshKey ?? 0)
+
   return (
     <div className="ft-auto-panel ft-skills-panel">
-      <div className="ft-skills-header">
-        {catalog && viewProp === undefined ? (
-          <Segmented
-            size="small"
-            value={view}
-            onChange={(v) => setView(v as SkillsView)}
-            options={[
-              { label: t(locale, 'marketplace.tab.skills'), value: 'skills' },
-              { label: t(locale, 'workshop.tab'), value: 'workshop' },
-            ]}
-          />
-        ) : null}
-        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {catalog && view === 'skills' ? (
-            <Button
-              type="text"
+      {suppressWorkshopHeader ? null : (
+        <div className="ft-skills-header">
+          {catalog && viewProp === undefined ? (
+            <Segmented
               size="small"
-              icon={<PlusOutlined />}
-              onClick={onCreate}
-              title={t(locale, 'skills.create')}
-              aria-label={t(locale, 'skills.create')}
-            />
-          ) : catalog ? (
-            <WorkshopUploadButton
-              kind="skill"
-              items={skills}
-              onUploaded={() => setWorkshopRefreshKey((k) => k + 1)}
-              onNeedAgreement={(url) => setWorkshopAgreement({ needed: true, url })}
+              value={view}
+              onChange={(v) => setView(v as SkillsView)}
+              options={[
+                { label: t(locale, 'marketplace.tab.skills'), value: 'skills' },
+                { label: t(locale, 'workshop.tab'), value: 'workshop' },
+              ]}
             />
           ) : null}
-        </span>
-      </div>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {catalog && view === 'skills' ? (
+              <Button
+                type="text"
+                size="small"
+                icon={<PlusOutlined />}
+                onClick={onCreate}
+                title={t(locale, 'skills.create')}
+                aria-label={t(locale, 'skills.create')}
+              />
+            ) : catalog ? (
+              <WorkshopUploadButton
+                kind="skill"
+                items={skills}
+                onUploaded={() => setWorkshopRefreshKey((k) => k + 1)}
+                onNeedAgreement={(url) => setWorkshopAgreement({ needed: true, url })}
+              />
+            ) : null}
+          </span>
+        </div>
+      )}
 
       <div className="ft-skills-body">
         {catalog && view === 'workshop' ? (
           <WorkshopList
             kind="skill"
-            refreshKey={workshopRefreshKey}
-            agreementNeeded={workshopAgreement.needed}
-            agreementUrl={workshopAgreement.url}
-            onAgreementHandled={() => setWorkshopAgreement({ needed: false })}
+            refreshKey={shelfRefreshKey}
+            agreementNeeded={agreement.needed}
+            agreementUrl={agreement.url}
+            onAgreementHandled={handleAgreementHandled}
             onInstalled={refresh}
           />
         ) : loadFailed && skills.length === 0 && !loading ? (

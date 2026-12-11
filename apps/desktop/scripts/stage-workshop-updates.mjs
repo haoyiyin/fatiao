@@ -131,7 +131,6 @@ const TARGETS = [
   { slug: 'ponytail', itemId: '3790846984', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/ponytail/preview.png' },
   { slug: 'popular-web-designs', itemId: '3790847027', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/popular-web-designs/preview.png' },
   { slug: 'pretext', itemId: '3790847169', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/pretext/preview.png' },
-  { slug: 'soul', itemId: '3790848323', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/soul/preview.png' },
   { slug: 'sketch', itemId: '3790847392', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/sketch/preview.png' },
   { slug: 'three-tone-chime', itemId: '3787333944', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/three-tone-chime/preview.png' },
   { slug: 'web', itemId: '3790848555', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/web/preview.png' },

@@ -89,6 +89,11 @@ interface TranscriptMessage {
   entryId?: string
   thinking?: string
   thinkingCollapsed?: boolean
+  /** U5 — measured wall-clock duration of this row. For rehydrated tool rows the
+   * transcript merger stamps `toolResult.ts - toolCall.ts` here, so the turn
+   * process rail can show real elapsed time instead of only the few steps a
+   * live producer happened to measure. */
+  durationMs?: number
   toolName?: string
   toolArgs?: unknown
   toolOk?: boolean
@@ -233,6 +238,18 @@ export function mapAgentMessages(
         // preserve original toolName/args; ensure toolCallId present
         if (!row.toolName) row.toolName = toolName
         if (!row.toolCallId) row.toolCallId = toolCallId
+        // U5 — a rehydrated tool row has no measured duration, so the rail's step
+        // sum only covered the handful of steps the live producer reported and a
+        // 4m 38s run rendered as 8.8s. Stamp the toolResult→toolCall delta here
+        // (never overwriting a duration the row already carries).
+        if (
+          row.durationMs == null &&
+          typeof row.createdAt === 'number' &&
+          typeof ts === 'number' &&
+          ts >= row.createdAt
+        ) {
+          row.durationMs = Math.max(0, ts - row.createdAt)
+        }
         // ask answer passthrough: store answer in toolValue already, also keep toolQuestion if present
         continue
       }

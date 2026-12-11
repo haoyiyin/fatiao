@@ -260,8 +260,8 @@ export function createGateway(deps) {
         status: 'error',
         lastError:
           code === GatewayCloseCode.INSUFFICIENT_INTENTS
-            ? '机器人未上线或仅沙箱可用（网关拒绝 intents，4914）— 请在 QQ 开放平台完成上线/配置'
-            : '机器人被平台限制（4915）— 请在 QQ 开放平台检查机器人状态',
+            ? 'Bot 未上线或仅沙箱可用（网关拒绝 intents，4914）— 请在 QQ 开放平台完成上线/配置'
+            : 'Bot 被平台限制（4915）— 请在 QQ 开放平台检查 Bot 状态',
         lastErrorAt: Date.now(),
       })
       return

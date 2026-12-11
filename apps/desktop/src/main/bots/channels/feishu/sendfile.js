@@ -44,7 +44,7 @@ export function createSendFileTool(deps) {
       throw new Error('当前会话不是本渠道的会话，无法确定发送对象')
     }
     const bot = listBots().find((b) => b.id === session.botId)
-    if (!bot || bot.enabled === false) throw new Error('该会话所属的机器人已停用')
+    if (!bot || bot.enabled === false) throw new Error('该会话所属的 Bot 已停用')
     if (isDeniedSendPath(filePath, dataRoot())) {
       throw new Error('拒绝发送 dataRoot/agent 下的文件（可能包含密钥）')
     }

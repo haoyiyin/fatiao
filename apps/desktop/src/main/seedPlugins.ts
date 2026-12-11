@@ -591,6 +591,14 @@ export const LEGACY_SLUG_RENAMES: Readonly<Record<string, string>> = {
  * that retired before the app shipped. Retiring them prevents stale binaries from
  * lingering on upgrades and stops users from accidentally uploading them to Bot
  * Workshop. Deleting the pack from `resources/plugins/` only stops NEW installs.
+ *
+ * `soul` (2026-12) is retired for a different reason: its prompt owned identity
+ * and speaking style, competing with each Bot's own `name` + `soul` (persona).
+ * The host keeps only the style-free `DEFAULT_RUNTIME_PROMPT`; persona lives in
+ * the bot registry. An ancient `prompt/` install is renamed to `soul/` by
+ * `migrateRenamedPluginSlugs` (see `LEGACY_SLUG_RENAMES`) and parked here on the
+ * SAME boot, because renames run before retirements.
+ *
  * A user who already ran a build with the pack on disk keeps a seeded copy under
  * `<dataRoot>/agent/plugins/<slug>`, which then (a) registers the same tool names
  * the host now owns, and (b) keeps an enabled row in the plugin list for a feature
@@ -614,6 +622,7 @@ export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set([
   'clipboard',
   'notify',
   'jev',
+  'soul',
 ])
 
 /**

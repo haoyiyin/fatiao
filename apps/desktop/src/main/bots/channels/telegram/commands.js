@@ -23,7 +23,7 @@ export function stateLabel(state) {
   return (
     {
       'channel-off': '渠道已关闭',
-      'no-token': '未填写机器人令牌',
+      'no-token': '未填写 Bot 令牌',
       disabled: '已停用',
       connected: '已连接',
       connecting: '连接中',
@@ -83,7 +83,7 @@ export function createCommands(deps) {
       const fromId = msg?.from?.id === undefined || msg?.from?.id === null ? '' : String(msg.from.id)
       const fromName = msg?.from?.username ? ` (@${msg.from.username})` : ''
       reply = [
-        `机器人：${bot.label || bot.id}${bot.botUsername ? ` (@${bot.botUsername})` : ''}`,
+        `Bot：${bot.label || bot.id}${bot.botUsername ? ` (@${bot.botUsername})` : ''}`,
         `智能体：${agent?.name || agent?.id || '未绑定'}`,
         `状态：${stateLabel(botState(bot))}`,
         `过程消息：${progressLabel(progressLevelFor(agent))}`,

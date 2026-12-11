@@ -657,6 +657,14 @@ body,
 .ft-group-row:hover {
   background: var(--ft-bg-hover);
 }
+/* Lane U1 — the Default group header is a static section label, not a control:
+   it never collapses, so it must not answer the pointer like a button. */
+.ft-group-row--static {
+  cursor: default;
+}
+.ft-group-row--static:hover {
+  background: transparent;
+}
 .ft-group-row .ft-group-label {
   color: var(--ft-text);
 }
@@ -6556,6 +6564,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex-direction: column;
   width: 100%;
   min-width: min(360px, 100%);
+  margin-bottom: 4px;
   border: var(--ft-border);
   border-radius: var(--ft-radius-sm);
   background: var(--ft-bg-elevated);

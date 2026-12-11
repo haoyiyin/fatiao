@@ -336,5 +336,158 @@ test('turnKey is stable across the trailing-active to attached rail handoff', ()
   assert.strictEqual(before.trailingActiveRail.turnKey, attached.turnKey, 'turnKey stays stable across the handoff')
 })
 
+// ── U5 — chronological placement, real elapsed duration, bubble meta ──
+// Run 1: a multi-stage turn must produce ONE rail per non-empty assistant
+// milestone, each attached directly above ITS bubble, never one giant rail
+// below every narration line.
+test('U5 multi-stage narration splits into chronological per-reply rails', () => {
+  const T = 1_700_000_000_000
+  const messages = [
+    { id: 'u1', role: 'user', content: '换个头像', createdAt: T - 5000 },
+    { id: 'a1', role: 'assistant', content: 'Chrome 可用，我先打开浏览器。', thinking: '准备浏览器', thinkingStartedAt: T, thinkingDurationMs: 2000, createdAt: T + 2000 },
+    { id: 'tool1', role: 'tool-call', toolName: 'browser.open', toolRunning: false, toolOk: true, durationMs: 3000, createdAt: T + 2200 },
+    { id: 'a2', role: 'assistant', content: '', thinking: '渲染中', thinkingStartedAt: T + 5000, thinkingDurationMs: 4000, createdAt: T + 5000 },
+    { id: 'tool2', role: 'tool-call', toolName: 'browser.render', toolRunning: false, toolOk: true, durationMs: 1000, createdAt: T + 9000 },
+    { id: 'a3', role: 'assistant', content: '渲染成功了，现在把头像应用到「Fatiao」。', thinking: '应用头像', thinkingStartedAt: T + 10000, thinkingDurationMs: 1500, createdAt: T + 11500 },
+    { id: 'tool3', role: 'tool-call', toolName: 'fs.write', toolRunning: false, toolOk: true, durationMs: 500, createdAt: T + 11600 },
+    { id: 'a4', role: 'assistant', content: '搞定了 🐕', createdAt: T + 12200 },
+  ]
+
+  const result = buildTurnProcessLayout(messages, false)
+
+  // Segment 1 is [a1] (no tool rows) → its thinking is shown by the bubble itself.
+  assert.strictEqual(result.railByAssistantId.has('a1'), false, 'thinking-only milestone owns no rail')
+  // Segment 2 is [tool1, a2, tool2, a3] → rail above the narration a3.
+  const railA3 = result.railByAssistantId.get('a3')
+  assert.ok(railA3, 'intermediate narration that has preceding work owns a rail')
+  assert.deepStrictEqual(
+    railA3.steps.map((s) => (s.kind === 'tool' ? `tool:${s.message.id}` : `thinking:${s.id}`)),
+    ['tool:tool1', 'thinking:a2', 'tool:tool2', 'thinking:a3'],
+    'rail above a3 holds exactly the work that led to a3, in order',
+  )
+  // Segment 3 is [tool3, a4] → rail above the final answer, containing ONLY tool3.
+  const railA4 = result.railByAssistantId.get('a4')
+  assert.ok(railA4, 'final answer keeps its own rail')
+  assert.deepStrictEqual(
+    railA4.steps.map((s) => (s.kind === 'tool' ? `tool:${s.message.id}` : `thinking:${s.id}`)),
+    ['tool:tool3'],
+    'later steps never get dragged into an earlier narration rail',
+  )
+  assert.ok(railA4.steps[0].message.createdAt >= T + 11500, 'rails are chronological (a4 rail starts after a3 narrated)')
+  // Distinct sub-segments of the same runId:turnId must not collide in railUiMemory.
+  assert.notStrictEqual(railA3.turnKey, railA4.turnKey, 'sibling sub-segments have distinct turnKeys')
+  // The milestone assistant's own thinking is rendered by the rail (suppressed in the bubble).
+  assert.ok(result.suppressOwnThinkingIds.has('a3'), 'the rail-owning milestone suppresses its own thinking block')
+  assert.ok(!result.suppressOwnThinkingIds.has('a2'), 'intermediate empty assistant keeps its own thinking block')
+  assert.strictEqual(result.trailingActiveRail, null, 'a finished turn has no trailing rail')
+})
+
+// Run 2: live mid-turn — the narration gets the first rail, the still-running
+// tool must land in `trailingActiveRail` BELOW it, not above.
+test('U5 live mid-turn attaches first rail to narration and trails the new running tool', () => {
+  const T = 1_700_000_000_000
+  const messages = [
+    { id: 'u1', role: 'user', content: '换个头像', createdAt: T - 100 },
+    { id: 'a1', role: 'assistant', content: 'Chrome 可用，我先打开浏览器。', thinking: '准备浏览器', thinkingStartedAt: T, thinkingDurationMs: 900, createdAt: T + 900, runId: 'r1', turnId: 't1' },
+    { id: 'tool1', role: 'tool-call', toolName: 'browser.open', toolRunning: true, createdAt: T + 1000, runId: 'r1', turnId: 't1' },
+  ]
+
+  const result = buildTurnProcessLayout(messages, true)
+
+  assert.strictEqual(result.railByAssistantId.size, 0, 'no rail is attached to a narration whose only step is its own thinking')
+  assert.ok(result.trailingActiveRail, 'the running tool trails the narration as its own rail')
+  assert.deepStrictEqual(
+    result.trailingActiveRail.steps.map((s) => (s.kind === 'tool' ? `tool:${s.message.id}` : `thinking:${s.id}`)),
+    ['tool:tool1'],
+    'the trailing rail holds ONLY the post-narration running tool',
+  )
+  assert.strictEqual(result.trailingActiveRail.isActive, true, 'the trailing rail is the active one')
+  assert.ok(result.consumedMessageIds.has('tool1'), 'the running tool row is consumed by the trailing rail')
+})
+
+// Run 3: the 4m 38s vs 8.8s bug — 20 steps, ONE with an explicit durationMs, a
+// multi-minute wall-clock span in between.
+test('U5 totalDurationMs reflects the real wall-clock span when only 1 of 20 steps is measured', () => {
+  const T = 1_700_000_000_000
+  const messages = [
+    { id: 'u1', role: 'user', content: '换个头像', createdAt: T - 4000 },
+    ...Array.from({ length: 20 }, (_, i) => ({
+      id: `tool${i}`,
+      role: 'tool-call',
+      toolName: 'browser.step',
+      toolRunning: false,
+      toolOk: true,
+      createdAt: T + i * 13_000,
+      ...(i === 0 ? { durationMs: 1000 } : {}),
+    })),
+    { id: 'a1', role: 'assistant', content: '搞定了 🐕', createdAt: T + 278_000 },
+  ]
+
+  const group = Array.from(buildTurnProcessLayout(messages, false).railByAssistantId.values())[0]
+  assert.ok(group, 'the turn owns a rail')
+  assert.strictEqual(group.stepCount, 20, 'all 20 tool steps are in the rail')
+  assert.ok(group.totalDurationMs >= 278_000, `span wins over the 1s step sum (got ${group.totalDurationMs})`)
+  assert.strictEqual(group.totalDurationMs, 278_000, 'span = last end - first start')
+  assert.strictEqual(formatRailDuration(group.totalDurationMs), '4m 38s', 'renders the real 4m 38s, not 8.8s')
+  // The concrete real-session stage: a 06:52:38 write → 06:54:53 narration.
+  const stage = Array.from(buildTurnProcessLayout([
+    { id: 'u9', role: 'user', content: '换个头像', createdAt: T - 1000 },
+    { id: 'w1', role: 'tool-call', toolName: 'fs.write', toolRunning: false, toolOk: true, createdAt: T },
+    { id: 'a9', role: 'assistant', content: '渲染成功了', createdAt: T + 135_700 },
+  ], false).railByAssistantId.values())[0]
+  assert.strictEqual(formatRailDuration(stage.totalDurationMs), '2m 16s', 'the 06:52:38→06:54:53 stage renders 2m 16s, not 8.8s')
+  // Never negative, even with reversed/zero timestamps.
+  const weird = Array.from(buildTurnProcessLayout([
+    { id: 'w1', role: 'tool-call', toolName: 'x', toolRunning: false, createdAt: 0, durationMs: 0 },
+    { id: 'w2', role: 'assistant', content: 'ok', createdAt: 0 },
+  ], false).railByAssistantId.values())[0]
+  assert.strictEqual(weird.totalDurationMs, undefined, 'no measurable span yields no duration')
+})
+
+// Run 4: the thinking step must carry a real start timestamp, and the rail must
+// use it for live elapsed time (it used to hard-code `undefined` → timer reset).
+test('U5 ThinkingStep.startedAt is populated from thinkingStartedAt ?? createdAt', () => {
+  const T = 1_700_000_000_000
+  const withStart = Array.from(buildTurnProcessLayout([
+    { id: 'u1', role: 'user', content: 'hi', createdAt: T - 10 },
+    { id: 'a1', role: 'assistant', content: '', thinking: 'hmm', thinkingStartedAt: T, thinkingDurationMs: 5500, createdAt: T + 10 },
+    { id: 'tool1', role: 'tool-call', toolName: 'read', toolRunning: true, createdAt: T + 20 },
+  ], true).railByAssistantId.values())[0]
+  assert.ok(withStart, 'the thinking-before-tool turn owns a rail')
+  const thinkingStep = withStart.steps.find((s) => s.kind === 'thinking')
+  assert.ok(thinkingStep, 'thinking step present')
+  assert.strictEqual(thinkingStep.startedAt, T, 'startedAt comes from thinkingStartedAt')
+  assert.strictEqual(withStart.totalDurationMs, 5500, 'span covers thinking start → thinking end')
+
+  const noStart = Array.from(buildTurnProcessLayout([
+    { id: 'u2', role: 'user', content: 'hi', createdAt: T - 10 },
+    { id: 'a2', role: 'assistant', content: '', thinking: 'hmm', createdAt: T + 500 },
+    { id: 'tool2', role: 'tool-call', toolName: 'read', toolRunning: true, createdAt: T + 600 },
+  ], true).railByAssistantId.values())[0]
+  const fallbackStep = noStart.steps.find((s) => s.kind === 'thinking')
+  assert.strictEqual(fallbackStep.startedAt, T + 500, 'startedAt falls back to createdAt')
+})
+
+test('U5 TurnProcessRail.tsx dates the live timer from firstStep.startedAt', () => {
+  const railContent = fs.readFileSync(path.join(srcDir, 'chat', 'TurnProcessRail.tsx'), 'utf8')
+  assert.ok(/createdAt = firstStep\.startedAt/.test(railContent), 'thinking steps use firstStep.startedAt')
+  assert.ok(/firstStep\.message\.createdAt/.test(railContent), 'tool steps still use message.createdAt')
+  assert.ok(!/thinking steps don't have createdAt/.test(railContent), 'the hard-coded undefined is gone')
+  assert.ok(/setLiveMs\(Math\.max\(0, Date\.now\(\) - \(activeStartRef\.current \?\? Date\.now\(\)\)\)\)/.test(railContent), 'liveMs is seeded before the first 200ms tick')
+})
+
+// Run 5: the bottom badge must not contradict the rail, and a sub-50ms reply
+// must not render a meaningless `0.0s`.
+test('U5 MessageBubble suppresses ft-bubble-meta with a processRail and below 50ms', () => {
+  const bubbleContent = fs.readFileSync(path.join(srcDir, 'chat', 'MessageBubble.tsx'), 'utf8')
+  assert.ok(/function formatDuration\(ms: number\): string/.test(bubbleContent), 'formatDuration must stay (typewriterSeed depends on it)')
+  const metaBlock = bubbleContent.match(/const metaBlock =[\s\S]{0,400}?\) : null/)
+  assert.ok(metaBlock, 'metaBlock assignment found')
+  const block = metaBlock[0]
+  assert.ok(block.includes('!processRail'), 'no ft-bubble-meta when a processRail is already rendered')
+  assert.ok(block.includes('message.durationMs >= 50'), 'sub-50ms durations are suppressed')
+  assert.ok(block.includes("className=\"ft-bubble-meta\""), 'the badge itself is preserved')
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
