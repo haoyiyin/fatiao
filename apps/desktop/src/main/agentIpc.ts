@@ -568,21 +568,14 @@ export function registerAgentIpc(
     // silent. Hold it next to the text so a `SILENT` answer emits NEITHER.
     const heldThinking: AgentEvent[] = []
     const flushHeldReply = () => {
-      if (heldReply.length === 0) {
-        // Zero assistant text: a reaction run has nothing to show, and its
-        // thinking must not leak as a standalone bubble either.
-        if (heldThinking.length > 0) heldThinking.length = 0
-        return
-      }
+      const thinking = heldThinking.splice(0, heldThinking.length)
+      if (heldReply.length === 0) return
       const events = heldReply.splice(0, heldReply.length)
       // The decision itself lives in @fatiao/shared (`heldReplyIsSilent`) so this
       // path and the reload projection cannot disagree about what "said nothing"
       // means — and so a plain-node gate can drive it.
-      if (heldReplyIsSilent(events)) {
-        heldThinking.length = 0
-        return
-      }
-      for (const e of heldThinking.splice(0, heldThinking.length)) pushEvent(e)
+      if (heldReplyIsSilent(events)) return
+      for (const e of thinking) pushEvent(e)
       for (const e of events) pushEvent(e)
     }
     // Only buffer + push live events for this runId (stale async no-ops)
