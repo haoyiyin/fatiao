@@ -6,8 +6,9 @@
  *      regressions must stay impossible:
  *      (1) a static `Modal.confirm` / `document` keydown listener (the controlled
  *          antd modal inherits the ConfigProvider theme and owns Escape);
- *      (2) a pack grid that hides the Steam Wallet charge or the derived fee, or
- *          keeps pack buttons live while the server says top-up is disabled;
+ *      (2) a pack grid that hides the Steam Wallet charge/fee on a grossed-up
+ *          pack, repeats the price or fee note on a 1:1 face-value pack, or keeps
+ *          pack buttons live while the server says top-up is disabled;
  *      (3) a phase that never settles: `succeeded` must credit + refresh the row,
  *          `cancelled` must stay neutral and allow another pack.
  *      It also pins the i18n surface: every `oauth.fatiao.topup.*` key used by the
@@ -17,7 +18,10 @@
  * run: node --import tsx apps/desktop/src/renderer/src/layout/fatiaoTopupModal.selfcheck.mjs
  *      (react + antd are stubbed; the runtime is reset and the stub dir removed on
  *       exit, so the script exits immediately with 0 open handles)
+ *      Plain `node <file>` re-executes itself with `--import tsx`: Node's built-in
+ *      type stripping loads `.ts` but not the JSX in `FatiaoTopupModal.tsx`.
  */
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -25,6 +29,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { registerHooks } from 'node:module'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
+
+// `node` alone cannot parse `.tsx`; re-exec with the documented tsx loader so the
+// plain-node acceptance command and the selfcheck runner agree on one result.
+const TSX_LOADED =
+  process.execArgv.some((arg) => arg.includes('tsx')) || String(process.env.NODE_OPTIONS ?? '').includes('tsx')
+if (!TSX_LOADED) {
+  console.log('re-executing with --import tsx (Node cannot load .tsx directly)')
+  const child = spawnSync(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url), ...process.argv.slice(2)], {
+    stdio: 'inherit',
+  })
+  process.exit(child.status ?? 1)
+}
 
 let passed = 0
 let failed = 0
@@ -145,6 +161,7 @@ function defaultCatalog(overrides = {}) {
 
 const {
   formatFeePercent,
+  hasPackFeeMarkup,
   normalizePacksCatalog,
   parseSteamTopupErrorCode,
   steamLanguageFromLocale,
@@ -218,6 +235,10 @@ check('formatFeePercent(3000) = 30%', formatFeePercent(3000) === '30%', formatFe
 check('formatFeePercent(2550) = 25.5%', formatFeePercent(2550) === '25.5%', formatFeePercent(2550))
 check('formatFeePercent(0) = 0%', formatFeePercent(0) === '0%', formatFeePercent(0))
 check('formatFeePercent(NaN) degrades to 0%', formatFeePercent(NaN) === '0%', formatFeePercent(NaN))
+check('hasPackFeeMarkup is false for a 1:1 face-value pack', hasPackFeeMarkup({ creditCents: 500, chargeCents: 500 }) === false, String(hasPackFeeMarkup({ creditCents: 500, chargeCents: 500 })))
+check('hasPackFeeMarkup is true for a grossed-up pack', hasPackFeeMarkup({ creditCents: 500, chargeCents: 715 }) === true, String(hasPackFeeMarkup({ creditCents: 500, chargeCents: 715 })))
+check('hasPackFeeMarkup never reports a discount as a markup', hasPackFeeMarkup({ creditCents: 500, chargeCents: 499 }) === false)
+check('hasPackFeeMarkup tolerates a missing pack', hasPackFeeMarkup(null) === false && hasPackFeeMarkup(undefined) === false)
 
 const bareCatalog = normalizePacksCatalog({
   enabled: true,
@@ -325,10 +346,31 @@ check('pack_5 shows the calling credit $5.00', texts(walk(card5)).join('').inclu
 check('pack_5 shows the Steam Wallet charge $7.15', texts(walk(card5)).join('').includes('$7.15'), JSON.stringify(texts(walk(card5)).join('')))
 check('pack_5 shows the fee derived from platformFeeBps (30%)', texts(walk(card5)).join('').includes('30%'), JSON.stringify(texts(walk(card5)).join('')))
 check('pack_50 shows $50.00 credit / $71.50 charge', texts(walk(byProp(tree, 'data-ft-topup-pack', 'pack_50')[0])).join('').includes('$50.00') && texts(walk(byProp(tree, 'data-ft-topup-pack', 'pack_50')[0])).join('').includes('$71.50'))
+check('a grossed-up pack keeps the charge + fee markers', byProp(walk(card5), 'data-ft-topup-pack-charge', 'pack_5').length === 1 && byProp(walk(card5), 'data-ft-topup-pack-fee', 'pack_5').length === 1)
 const balanceAmount = byProp(tree, 'data-ft-topup-balance-amount', '1')[0]
 check('the modal shows the current calling balance ($1.00)', texts(walk(balanceAmount)).join('') === '$1.00', JSON.stringify(texts(walk(balanceAmount)).join('')))
 check('no sandbox badge on a live catalog', byProp(tree, 'data-ft-topup-sandbox', '1').length === 0)
 check('no schema/raw i18n keys leak into the modal', !/oauth\.fatiao\.topup\./.test(texts(tree).join('')), JSON.stringify(texts(tree).join('')))
+
+console.log('\n[4b] 1:1 face-value pricing (no fee markup)')
+packsPayload = defaultCatalog({
+  platformFeeBps: 0,
+  packs: [
+    pack('pack_5', 500, 500),
+    pack('pack_10', 1000, 1000),
+    pack('pack_20', 2000, 2000),
+    pack('pack_50', 5000, 5000),
+  ],
+})
+tree = await mount()
+const faceCard5 = byProp(tree, 'data-ft-topup-pack', 'pack_5')[0]
+const faceText5 = texts(walk(faceCard5)).join('')
+const faceCard50 = byProp(tree, 'data-ft-topup-pack', 'pack_50')[0]
+const faceText50 = texts(walk(faceCard50)).join('')
+check('1:1 pack_5 shows the $5.00 face value exactly once', (faceText5.match(/\$5\.00/g) ?? []).length === 1, JSON.stringify(faceText5))
+check('1:1 pack_5 renders no duplicate charge label', byProp(walk(faceCard5), 'data-ft-topup-pack-charge', 'pack_5').length === 0, JSON.stringify(texts(walk(faceCard5))))
+check('1:1 pack_5 omits the platform-fee subtitle', byProp(walk(faceCard5), 'data-ft-topup-pack-fee', 'pack_5').length === 0 && !faceText5.includes(t('en', 'oauth.fatiao.topup.feeNote', { percent: formatFeePercent(0) })) && !/Steam platform fee/.test(faceText5), JSON.stringify(faceText5))
+check('1:1 pack_50 also shows a single $50.00 price and no fee', (faceText50.match(/\$50\.00/g) ?? []).length === 1 && byProp(walk(faceCard50), 'data-ft-topup-pack-charge', 'pack_50').length === 0 && byProp(walk(faceCard50), 'data-ft-topup-pack-fee', 'pack_50').length === 0, JSON.stringify(faceText50))
 
 console.log('\n[5] server-disabled + sandbox + stage-1 hint')
 packsPayload = defaultCatalog({ enabled: false })

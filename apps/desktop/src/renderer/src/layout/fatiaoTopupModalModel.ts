@@ -198,6 +198,21 @@ export function normalizePacksCatalog(raw: unknown): SteamTopupPacksCatalog | nu
   }
 }
 
+/**
+ * True only when a pack is grossed up (`chargeCents > creditCents`), i.e. the
+ * legacy backend that charges a fee on top of the face value. A 1:1 pack
+ * (`chargeCents === creditCents`) must render a single face-value price and no
+ * fee subtitle, otherwise the card shows the same amount twice.
+ */
+export function hasPackFeeMarkup(
+  pack: Pick<SteamTopupPackView, 'creditCents' | 'chargeCents'> | null | undefined,
+): boolean {
+  if (!pack) return false
+  const credit = Number.isFinite(pack.creditCents) ? pack.creditCents : 0
+  const charge = Number.isFinite(pack.chargeCents) ? pack.chargeCents : 0
+  return charge > credit
+}
+
 /** First canonical code found in a (possibly wrapped) host message, else `null`. */
 export function parseSteamTopupErrorCode(raw: string): string | null {
   if (typeof raw !== 'string' || !raw) return null
