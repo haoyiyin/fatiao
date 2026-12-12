@@ -280,5 +280,18 @@ class SteamHelperHost {
 
 export const steamHelperHost = new SteamHelperHost()
 
-// Tear the child down cleanly on app quit.
-app.on('before-quit', () => steamHelperHost.dispose())
+// Tear the child down cleanly on app quit — but only where there IS an app.
+//
+// This module is ALSO reachable from the sandboxed worker bundle: steamProfile.ts
+// imports it, and fatiaoai-oauth imports steamProfile.ts, so the single-file
+// out/main/agentWorker.js inlines this module and evaluates it at worker
+// startup under ELECTRON_RUN_AS_NODE=1. There `electron` resolves to
+// agent/sandbox/electronStub.ts (electron.vite.worker.config.ts aliases it), so
+// `app` is `undefined`. An unguarded `app.on(...)` threw
+// "TypeError: Cannot read properties of undefined (reading 'on')" at module
+// evaluation and every chat turn stayed on "Preparing response...".
+// The optional chain keeps the access safe in both seats; in the real Electron
+// main process `app.on` is a function and the quit hook still registers.
+if (typeof app?.on === 'function') {
+  app.on('before-quit', () => steamHelperHost.dispose())
+}
