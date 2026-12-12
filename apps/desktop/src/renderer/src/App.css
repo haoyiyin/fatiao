@@ -6665,6 +6665,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  padding-top: 12px;
 }
 .ft-topup-head {
   display: flex;
