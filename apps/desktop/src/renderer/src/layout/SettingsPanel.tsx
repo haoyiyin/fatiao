@@ -23,9 +23,19 @@ interface SettingsPanelProps {
   tab: SettingsTabKey
   onTabChange: (tab: SettingsTabKey) => void
   onClose: () => void
+  /** "open the Login card on this provider" jump (Steam bonus banner). */
+  oauthLoginIntent?: { providerId: string; nonce: number } | null
+  /** Clears the intent once the OAuth section has consumed it. */
+  onConsumeOAuthLoginIntent?: () => void
 }
 
-export default function SettingsPanel({ tab, onTabChange, onClose }: SettingsPanelProps): JSX.Element {
+export default function SettingsPanel({
+  tab,
+  onTabChange,
+  onClose,
+  oauthLoginIntent = null,
+  onConsumeOAuthLoginIntent,
+}: SettingsPanelProps): JSX.Element {
   const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox } = useSettings()
   const { locale } = settings
   const [localeVersion, setLocaleVersion] = useState(0)
@@ -215,7 +225,10 @@ export default function SettingsPanel({ tab, onTabChange, onClose }: SettingsPan
           </>
         ) : tab === 'model' ? (
           <>
-            <OAuthProvidersSection />
+            <OAuthProvidersSection
+              initialLoginIntent={oauthLoginIntent}
+              onConsumeLoginIntent={onConsumeOAuthLoginIntent}
+            />
             <CustomModelsSection />
           </>
         ) : tab === 'evolution' ? (

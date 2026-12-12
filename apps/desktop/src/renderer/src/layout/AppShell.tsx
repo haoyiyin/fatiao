@@ -8,7 +8,14 @@ import TitleBar from './TitleBar'
 import { useBots } from '../bots/useBots'
 import { sortBotsForRail } from '../bots/botConfigModel'
 import { useChatModelOptions } from '../hooks/useChatModelOptions'
-import { OPEN_PLUGIN_CONFIG_EVENT, OPEN_PLUGIN_PAGE_EVENT, OPEN_SETTINGS_MODEL_EVENT, type SettingsTabKey } from './settingsNav'
+import {
+  OPEN_PLUGIN_CONFIG_EVENT,
+  OPEN_PLUGIN_PAGE_EVENT,
+  OPEN_SETTINGS_MODEL_EVENT,
+  type OpenSettingsModelDetail,
+  type SettingsTabKey,
+} from './settingsNav'
+import SteamBonusBanner from './SteamBonusBanner'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { MAIN_CHAT_ID, DEFAULT_BOT_ID, mainChatId } from '../state/mainChat'
@@ -90,6 +97,13 @@ export default function AppShell(): JSX.Element {
   const settingsReturnViewRef = useRef<MainView>('chat')
   /** Controlled settings sub-tab — composer jump sets 'model' before mainView=settings. */
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('general')
+  /**
+   * Pending "open the Login card on this provider" request (Steam bonus banner).
+   * The nonce makes a second click on the same provider re-open the card, and
+   * `<OAuthProvidersSection>` clears it through the consume callback so a
+   * re-mount (tab switch) does not re-open a stale form.
+   */
+  const [oauthLoginIntent, setOauthLoginIntent] = useState<{ providerId: string; nonce: number } | null>(null)
   /** Plugin config jump target + remount key so PluginsPanel applies initialSelectedId per event. */
   const [pluginConfigTarget, setPluginConfigTarget] = useState<string | null>(null)
   const [marketplacePanelKey, setMarketplacePanelKey] = useState(0)
@@ -328,10 +342,20 @@ export default function AppShell(): JSX.Element {
   // Composer "add model" row → Settings ▸ Model tab. The tab is chosen here, not by
   // handleMainViewChange (which resets it to 'general' on the way in).
   useEffect(() => {
-    const onOpenSettingsModel = () => enterSettings('model')
+    const onOpenSettingsModel = (event: Event) => {
+      // The Steam bonus banner carries the provider it wants pre-selected; the
+      // composer's "add model" jump carries nothing and must behave as before.
+      const providerId = (event as CustomEvent<OpenSettingsModelDetail>).detail?.oauthProviderId
+      if (typeof providerId === 'string' && providerId) {
+        setOauthLoginIntent((prev) => ({ providerId, nonce: (prev?.nonce ?? 0) + 1 }))
+      }
+      enterSettings('model')
+    }
     window.addEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenSettingsModel)
     return () => window.removeEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenSettingsModel)
   }, [enterSettings])
+
+  const consumeOAuthLoginIntent = useCallback(() => setOauthLoginIntent(null), [])
 
   // Any plugin's own UI can jump to the generic plugin page (shell.main.plugin)
   // without owning the sidebar's onMainViewChange prop.
@@ -616,13 +640,23 @@ export default function AppShell(): JSX.Element {
         ) : mainView === 'knowledge' && knowledgeTaken ? (
           <HostSlotOutlet name="shell.main.knowledge" />
         ) : mainView === 'settings' ? (
-          <SettingsPanel tab={settingsTab} onTabChange={setSettingsTab} onClose={closeSettings} />
+          <SettingsPanel
+            tab={settingsTab}
+            onTabChange={setSettingsTab}
+            onClose={closeSettings}
+            oauthLoginIntent={oauthLoginIntent}
+            onConsumeOAuthLoginIntent={consumeOAuthLoginIntent}
+          />
         ) : (
           <div
             className="ft-chat-host"
             ref={overlayHostRef}
             style={{ ['--ft-overlay-w' as string]: showOverlay && !isExpanded ? `${overlayPct}%` : '0px' }}
           >
+            {/* Steam owners who have not bound FatiaoAI yet get the $5 prompt. It sits
+                ABOVE the chat column inside the same host, so the overlay width var and
+                the 420px chat floor keep applying to it. */}
+            <SteamBonusBanner />
             {chatPanel}
             {showOverlay ? (
               <div
