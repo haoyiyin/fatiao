@@ -39,7 +39,13 @@ export function sanitizeOAuthError(message: string): string {
         /refresh_token=[^&\s]*/gi,
         /x-dsh-auth-token:\s*[^\n\r]*/gi,
         /"token"\s*:\s*"[^"]*"/gi,
-        /"(?:access_token|refresh_token|id_token)"\s*:\s*"[^"]*"/gi
+        /"(?:access_token|refresh_token|id_token)"\s*:\s*"[^"]*"/gi,
+        /"password"\s*:\s*"[^"]*"/gi,
+        /"consumerApiKey"\s*:\s*"[^"]*"/gi,
+        /"secret"\s*:\s*"[^"]*"/gi,
+        /sk-fa-[A-Za-z0-9_-]+/g,
+        /"accessToken"\s*:\s*"[^"]*"/gi,
+        /"refreshToken"\s*:\s*"[^"]*"/gi
     ];
     let sanitized = message;
     for (const pattern of sensitivePatterns) {

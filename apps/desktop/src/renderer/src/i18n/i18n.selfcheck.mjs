@@ -307,12 +307,22 @@ check(
 )
 // 2026-10-09 product directive: the toolchain-missing notice says "ask fatiao"
 // (lowercase) on purpose; that key is the ONLY sanctioned lowercase site.
+// Only dict VALUES are copy: `oauth.fatiao.*` / `steamBonus.*` are key names — code
+// identifiers, never rendered — so they are stripped before the brand check.
 const lowercaseFatiao = i18nSrc
   .split('\n')
-  .filter((l) => /fatiao/.test(l) && !l.includes("'output.workspace.missingToolchainBody'"))
+  .filter((l) => /^\s*'[^']+':/.test(l) && !l.includes("'output.workspace.missingToolchainBody'"))
+  .map((l) => l.slice(l.indexOf(':') + 1))
+  .filter((v) => /fatiao/.test(v))
 check(
   'i18n.ts lowercase "fatiao" only in the toolchain-missing notice (brand is Fatiao)',
   lowercaseFatiao.length === 0,
+  lowercaseFatiao.join(' | '),
+)
+// negative control: the value-level predicate still catches lowercase copy
+check(
+  'NEG: a lowercase "fatiao" value is rejected',
+  /fatiao/.test("'oauth.fatiao.email': 'ask fatiao for help',".slice("'oauth.fatiao.email': ".length)),
 )
 
 check("isRtlLocale('ar') true", isRtlLocale('ar') === true)

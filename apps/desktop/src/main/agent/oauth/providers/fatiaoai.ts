@@ -1,0 +1,939 @@
+/**
+ * FatiaoAI OAuth adapter — id: 'fatiaoai-oauth'.
+ *
+ * FatiaoAI accounts are email + password accounts that may be linked to Steam.
+ * Two sign-in methods share the same console session contract:
+ *   - `steam_bind`:    POST /api/auth/steam/bind-email   (Steam ticket + email + password)
+ *   - `email_login`:   POST /api/auth/email/login        (email + password)
+ *
+ * After login the adapter mints a durable v2 consumer API key
+ * (`POST /v2/account/keys`) so the local OAuth gateway can forward `/v1/*`
+ * model calls with `Authorization: Bearer <consumerApiKey>` while the console
+ * JWT (`accessToken`) never leaves the main process.
+ *
+ * Invariants (see AGENTS.md §7):
+ *  - Tokens/keys stay in the credential store; errors are sanitized and never
+ *    echo the password, Steam ticket or a minted key.
+ *  - EVERY outbound request uses `redirect: 'error'`: a bearer token is never
+ *    replayed to a 3xx target on another origin.
+ *  - The origin is pinned and validated (`resolveFatiaoAiOrigin`): https only,
+ *    except loopback http for local tests; credentials and fragments rejected.
+ *  - No top-level `electron` import: the module stays importable by plain-node
+ *    selfchecks. The Steam ticket helper is loaded lazily.
+ *  - `globalThis.fetch` is resolved per request (not captured at module load),
+ *    so offline selfchecks can stub it.
+ */
+
+import type { Credential } from '@earendil-works/pi-ai'
+import { OAuthCredentialExpiredError } from '../types.js'
+import type {
+  FatiaoCredentialStore,
+  OAuthAdapterContext,
+  OAuthForwardContext,
+  OAuthForwardRequest,
+  OAuthLoginContext,
+  OAuthModelDef,
+  OAuthStoredCredential,
+  OAuthSubscriptionAdapter,
+  QuotaSnapshot,
+  QuotaWindow,
+} from '../types.js'
+import { getOAuthCredentialStore } from '../storeRef.js'
+import { OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './shared.js'
+
+export const DEFAULT_FATIAOAI_ORIGIN = 'https://fatiaoai.com'
+export const FATIAOAI_ORIGIN_ENV = 'FATIAO_AI_BASE_URL'
+
+const API_TIMEOUT_MS = 15_000
+const QUOTA_TIMEOUT_MS = 10_000
+const LOGOUT_TIMEOUT_MS = 5_000
+const REFRESH_BUFFER_MS = 120_000
+const DEFAULT_EXPIRES_IN_SECONDS = 1800
+const CONSUMER_KEY_NAME = 'Fatiao Desktop'
+
+/** Structural view of `workshop/steamProfile.ts#SteamTicketResult`. */
+export type FatiaoSteamTicketResult = {
+  ok: boolean
+  ticketHex?: string
+  reason?: string
+}
+
+export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
+  {
+    id: 'gpt-4o-mini',
+    name: 'GPT-4o mini',
+    api: 'openai-completions',
+    input: ['text', 'image'],
+    contextWindow: 128_000,
+    maxTokens: 16_384,
+  },
+  {
+    id: 'claude-sonnet-4-5',
+    name: 'Claude Sonnet 4.5',
+    api: 'openai-completions',
+    input: ['text', 'image'],
+    contextWindow: 200_000,
+    maxTokens: 8_192,
+  },
+  {
+    id: 'deepseek-chat',
+    name: 'DeepSeek Chat',
+    api: 'openai-completions',
+    input: ['text'],
+    contextWindow: 128_000,
+    maxTokens: 8_192,
+  },
+]
+
+export interface CreateFatiaoAiAdapterOptions {
+  /** Explicit origin override (throws when invalid). Falls back to env/default. */
+  origin?: string
+  /** Environment source for FATIAOAI_ORIGIN_ENV (defaults to process.env). */
+  env?: NodeJS.ProcessEnv
+  fetchFn?: typeof globalThis.fetch
+  credentialStore?: FatiaoCredentialStore
+  /** Injectable Steam ticket reader; defaults to the lazily loaded workshop helper. */
+  getSteamAuthTicket?: () => Promise<FatiaoSteamTicketResult>
+}
+
+type MintConsumerKeyResult = {
+  status: number
+  unauthorized: boolean
+  secret?: string
+  keyId?: string
+}
+
+type FatiaoBalances = {
+  availableUsd?: number | string
+  heldUsd?: number | string
+  depositedUsd?: number | string
+  spentUsd?: number | string
+}
+
+type FatiaoBonusProgress = {
+  ownershipDaysElapsed?: number
+  ownershipDaysRequired?: number
+  ownershipDaysRemaining?: number
+  hasPaidTopup?: boolean
+}
+
+type FatiaoBonus = {
+  eligible?: boolean
+  status?: string
+  stage1Usd?: number | string
+  stage2Usd?: number | string
+  totalUsd?: number | string
+  grantedUsd?: number | string
+  pendingUsd?: number | string
+  frozenUsd?: number | string
+  unlockReason?: string | null
+  unlockProgress?: FatiaoBonusProgress
+}
+
+type FatiaoBalanceResponse = {
+  user?: { email?: string }
+  steam?: { linked?: boolean; permanent?: boolean; steamid64?: string | number }
+  balances?: FatiaoBalances
+  bonus?: FatiaoBonus
+}
+
+type FatiaoSessionResponse = {
+  accessToken?: string
+  refreshToken?: string
+  expiresIn?: number
+  user?: { email?: string }
+  steam?: { steamid64?: string | number; steamId64?: string | number; permanent?: boolean; linked?: boolean }
+  steamid?: string | number
+  balances?: FatiaoBalances
+  bonus?: FatiaoBonus
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1'
+}
+
+/**
+ * Resolve and validate the FatiaoAI origin.
+ *
+ * - explicit override wins, but is validated (an invalid override throws);
+ * - otherwise FATIAOAI_ORIGIN_ENV is validated (an invalid env throws);
+ * - otherwise the production origin is used.
+ *
+ * https is always accepted (without credentials/fragment). http is accepted
+ * only for exact loopback hosts so local mock servers can be exercised.
+ */
+export function resolveFatiaoAiOrigin(override?: string, env?: NodeJS.ProcessEnv): string {
+  const environment = env ?? process.env
+  const rawOverride = typeof override === 'string' ? override.trim() : ''
+  if (rawOverride.length > 0) return normalizeOrigin(rawOverride, 'FatiaoAI origin override')
+  const rawEnv = typeof environment[FATIAOAI_ORIGIN_ENV] === 'string' ? environment[FATIAOAI_ORIGIN_ENV]!.trim() : ''
+  if (rawEnv.length > 0) return normalizeOrigin(rawEnv, `FatiaoAI origin env (${FATIAOAI_ORIGIN_ENV})`)
+  return DEFAULT_FATIAOAI_ORIGIN
+}
+
+function normalizeOrigin(raw: string, source: string): string {
+  if (raw.includes('@')) throw new Error(`${source} must not contain credentials`)
+  if (raw.includes('#')) throw new Error(`${source} must not contain a fragment`)
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new Error(`${source} is not a valid URL`)
+  }
+  if (url.username !== '' || url.password !== '') throw new Error(`${source} must not contain credentials`)
+  if (url.hash !== '') throw new Error(`${source} must not contain a fragment`)
+  const httpsOk = url.protocol === 'https:'
+  const loopbackHttpOk = url.protocol === 'http:' && isLoopbackHost(url.hostname)
+  if (!httpsOk && !loopbackHttpOk) {
+    throw new Error(`${source} must use https (http is allowed only for loopback hosts)`)
+  }
+  return url.origin
+}
+
+function redactMessage(message: string, secrets: readonly (string | undefined)[]): string {
+  let out = message
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length > 0) out = out.split(secret).join('***')
+  }
+  return sanitizeOAuthError(out)
+}
+
+/** Preserve canonical wire codes; anything malformed becomes a generic code. */
+function safeErrorCode(raw: unknown): string {
+  const code = typeof raw === 'string' ? raw.trim() : ''
+  return /^E_[A-Z0-9_]+$/.test(code) ? code : ''
+}
+
+async function readApiError(
+  res: Response,
+  secrets: readonly (string | undefined)[],
+): Promise<{ code: string; message: string }> {
+  const payload = await res.json().catch(() => undefined)
+  const root = asRecord(payload)
+  const errorValue = root.error
+  const errorObj = asRecord(errorValue)
+  const rawCode = errorObj.code ?? root.code
+  const rawMessage =
+    errorObj.message ??
+    (typeof errorValue === 'string' ? errorValue : undefined) ??
+    root.message
+  const code = safeErrorCode(rawCode) || `E_FATIAOAI_HTTP_${res.status}`
+  const message =
+    typeof rawMessage === 'string' && rawMessage.trim().length > 0
+      ? rawMessage.trim()
+      : `FatiaoAI request failed (HTTP ${res.status})`
+  return { code, message: redactMessage(message, secrets) }
+}
+
+async function fetchWithDeadline(
+  fetchFn: typeof globalThis.fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): Promise<Response> {
+  const controller = new AbortController()
+  if (parentSignal?.aborted) {
+    controller.abort()
+    return await fetchFn(url, { ...init, signal: controller.signal })
+  }
+  const onAbort = (): void => controller.abort()
+  parentSignal?.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs))
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+    parentSignal?.removeEventListener('abort', onAbort)
+  }
+}
+
+function needsRefreshForCred(cred: OAuthStoredCredential, nowMs: number): boolean {
+  return typeof cred.expires === 'number' && cred.expires - nowMs <= REFRESH_BUFFER_MS
+}
+
+export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions): OAuthSubscriptionAdapter {
+  const origin = resolveFatiaoAiOrigin(opts?.origin, opts?.env)
+  const doFetch: typeof globalThis.fetch =
+    opts?.fetchFn ?? ((input, init) => globalThis.fetch(input, init))
+
+  function resolveStore(): FatiaoCredentialStore {
+    const store = opts?.credentialStore ?? getOAuthCredentialStore()
+    if (!store) throw new Error('OAuth credential store not available')
+    return store
+  }
+
+  function postJson(
+    path: string,
+    body: unknown,
+    accessToken: string | undefined,
+    signal: AbortSignal | undefined,
+    timeoutMs = API_TIMEOUT_MS,
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    }
+    if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+    return fetchWithDeadline(
+      doFetch,
+      `${origin}${path}`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        redirect: 'error',
+      },
+      timeoutMs,
+      signal,
+    )
+  }
+
+  async function mintConsumerApiKey(
+    accessToken: string,
+    signal: AbortSignal | undefined,
+  ): Promise<MintConsumerKeyResult> {
+    const res = await fetchWithDeadline(
+      doFetch,
+      `${origin}/v2/account/keys`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ name: CONSUMER_KEY_NAME }),
+        redirect: 'error',
+      },
+      API_TIMEOUT_MS,
+      signal,
+    )
+    if (!res.ok) {
+      return { status: res.status, unauthorized: res.status === 401 }
+    }
+    const payload = asRecord(await res.json().catch(() => undefined))
+    const key = asRecord(payload.key)
+    return {
+      status: res.status,
+      unauthorized: false,
+      secret: asString(payload.secret),
+      keyId: asString(key.id),
+    }
+  }
+
+  async function refreshCredential(
+    ctx: OAuthAdapterContext,
+    cred: OAuthStoredCredential,
+  ): Promise<OAuthStoredCredential> {
+    const store = resolveStore()
+    try {
+      await store.modify('fatiaoai-oauth', async (current) => {
+        const base =
+          current && current.type === 'oauth' ? (current as OAuthStoredCredential) : cred
+        const currentRefresh = typeof base.refresh === 'string' ? base.refresh : undefined
+        const refreshToken = currentRefresh ?? cred.refresh
+        if (typeof refreshToken !== 'string' || refreshToken.length === 0) {
+          throw new OAuthCredentialExpiredError('No refresh token available')
+        }
+        const res = await postJson('/api/auth/refresh', { refreshToken }, undefined, ctx.signal)
+        if (res.status === 401) {
+          throw new OAuthCredentialExpiredError('FatiaoAI session expired')
+        }
+        if (!res.ok) {
+          throw new Error(sanitizeOAuthError(`FatiaoAI refresh failed: ${res.status}`))
+        }
+        const data = asRecord(await res.json().catch(() => undefined))
+        const accessToken = asString(data.accessToken)
+        const nextRefresh = asString(data.refreshToken)
+        if (!accessToken || !nextRefresh) {
+          throw new OAuthCredentialExpiredError('Invalid refresh response')
+        }
+        const expiresIn =
+          typeof data.expiresIn === 'number' && data.expiresIn > 0
+            ? data.expiresIn
+            : DEFAULT_EXPIRES_IN_SECONDS
+        const user = asRecord(data.user)
+        const email = asString(user.email) ?? base.email
+        const extra: Record<string, unknown> = { ...(base.extra ?? {}) }
+        if (typeof extra.origin !== 'string' || extra.origin.length === 0) extra.origin = origin
+        return {
+          ...base,
+          type: 'oauth',
+          access: accessToken,
+          refresh: nextRefresh,
+          expires: Date.now() + expiresIn * 1000,
+          email,
+          accountLabel: email ?? base.accountLabel,
+          extra,
+        } as unknown as Credential
+      })
+    } catch (err) {
+      if (err instanceof OAuthCredentialExpiredError) throw err
+      if (err instanceof Error) throw err
+      throw new Error(sanitizeOAuthError(errorText(err)))
+    }
+    const updated = await store.read('fatiaoai-oauth')
+    return (updated && updated.type === 'oauth' ? updated : cred) as OAuthStoredCredential
+  }
+
+  async function readBalanceWithTimeout(
+    token: string,
+    signal: AbortSignal | undefined,
+  ): Promise<Response> {
+    const init: RequestInit = {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      redirect: 'error',
+    }
+    if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') {
+      const bounded = signal
+        ? AbortSignal.any([AbortSignal.timeout(QUOTA_TIMEOUT_MS), signal])
+        : AbortSignal.timeout(QUOTA_TIMEOUT_MS)
+      return await doFetch(`${origin}/api/me/balance`, { ...init, signal: bounded })
+    }
+    // Safe fallback for runtimes without AbortSignal.any/timeout.
+    return await fetchWithDeadline(
+      doFetch,
+      `${origin}/api/me/balance`,
+      init,
+      QUOTA_TIMEOUT_MS,
+      signal,
+    )
+  }
+
+  function emptySnapshot(status: 'expired' | 'error', error?: string): QuotaSnapshot {
+    return {
+      providerId: 'fatiaoai-oauth',
+      status,
+      windows: [],
+      source: 'active',
+      readAt: new Date().toISOString(),
+      usageUrl: `${origin}/console`,
+      ...(error ? { error } : {}),
+    }
+  }
+
+  const adapter: OAuthSubscriptionAdapter = {
+    id: 'fatiaoai-oauth',
+    displayName: 'FatiaoAI',
+    authKinds: ['email_password'] as const,
+    quotaSupport: 'active' as const,
+    usageUrl: `${origin}/console`,
+    defaultApi: 'openai-completions',
+
+    async login(ctx: OAuthLoginContext): Promise<void> {
+      const method = ctx.method === 'email_login' ? 'email_login' : 'steam_bind'
+      const email = typeof ctx.email === 'string' ? ctx.email.trim() : ''
+      if (email.length === 0 || !email.includes('@')) {
+        throw new Error('E_INVALID_BODY: Valid email is required')
+      }
+      const password = typeof ctx.password === 'string' ? ctx.password : ''
+      if (password.length === 0 || (method === 'steam_bind' && password.length < 8)) {
+        throw new Error('E_INVALID_BODY: Password must be at least 8 characters')
+      }
+
+      const store = resolveStore()
+      const secrets: (string | undefined)[] = [password]
+
+      let payload: Record<string, unknown>
+      if (method === 'steam_bind') {
+        let ticketResult: FatiaoSteamTicketResult
+        try {
+          if (opts?.getSteamAuthTicket) {
+            ticketResult = await opts.getSteamAuthTicket()
+          } else {
+            const { getSteamAuthTicketAsync } = await import('../../../workshop/steamProfile')
+            ticketResult = await getSteamAuthTicketAsync()
+          }
+        } catch (err) {
+          const reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
+          throw new Error(
+            `E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`,
+          )
+        }
+        if (
+          !ticketResult?.ok ||
+          typeof ticketResult.ticketHex !== 'string' ||
+          ticketResult.ticketHex.length === 0
+        ) {
+          const reason = ticketResult?.reason ?? 'no-steam'
+          throw new Error(`E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable (${reason})`)
+        }
+        secrets.push(ticketResult.ticketHex)
+        const res = await postJson(
+          '/api/auth/steam/bind-email',
+          { ticket: ticketResult.ticketHex, email, password },
+          undefined,
+          ctx.signal,
+          API_TIMEOUT_MS,
+        )
+        if (!res.ok) {
+          const mapped = await readApiError(res, secrets)
+          throw new Error(`${mapped.code}: ${mapped.message}`)
+        }
+        payload = asRecord(await res.json().catch(() => undefined))
+      } else {
+        const res = await postJson(
+          '/api/auth/email/login',
+          { email, password },
+          undefined,
+          ctx.signal,
+          API_TIMEOUT_MS,
+        )
+        if (!res.ok) {
+          const mapped = await readApiError(res, secrets)
+          throw new Error(`${mapped.code}: ${mapped.message}`)
+        }
+        payload = asRecord(await res.json().catch(() => undefined))
+      }
+
+      const session = payload as FatiaoSessionResponse
+      const access = asString(session.accessToken)
+      const refresh = typeof session.refreshToken === 'string' ? session.refreshToken : ''
+      if (!access) {
+        throw new Error(
+          'E_FATIAOAI_INVALID_RESPONSE: FatiaoAI sign-in response did not include an access token',
+        )
+      }
+      secrets.push(access, refresh)
+
+      const user = asRecord(session.user)
+      const steam = asRecord(session.steam)
+      const expiresIn =
+        typeof session.expiresIn === 'number' && session.expiresIn > 0
+          ? session.expiresIn
+          : DEFAULT_EXPIRES_IN_SECONDS
+      const accountEmail = asString(user.email) ?? email
+      const rawSteamId = steam.steamid64 ?? steam.steamId64 ?? session.steamid
+      const steamId64 = asString(rawSteamId !== undefined && rawSteamId !== null ? String(rawSteamId) : undefined)
+
+      let minted: MintConsumerKeyResult | undefined
+      try {
+        minted = await mintConsumerApiKey(access, ctx.signal)
+      } catch (err) {
+        // Transient key-minting failure must not discard a valid console session:
+        // forwardRequest lazily mints a key on the first model call instead.
+        if (err instanceof OAuthCredentialExpiredError) throw err
+        minted = undefined
+      }
+      if (minted?.unauthorized) {
+        throw new OAuthCredentialExpiredError('FatiaoAI session rejected while minting a consumer key')
+      }
+
+      const plan =
+        method === 'steam_bind' || steam.permanent === true ? 'Steam' : 'FatiaoAI'
+      const extra: Record<string, unknown> = { origin }
+      if (minted?.secret) extra.consumerApiKey = minted.secret
+      if (minted?.keyId) extra.consumerKeyId = minted.keyId
+      if (steamId64) extra.steamId64 = steamId64
+
+      await store.modify('fatiaoai-oauth', async () => ({
+        type: 'oauth',
+        access,
+        refresh,
+        expires: Date.now() + expiresIn * 1000,
+        email: accountEmail,
+        accountLabel: accountEmail,
+        plan,
+        extra,
+      } as unknown as Credential))
+    },
+
+    async logout(ctx: OAuthAdapterContext): Promise<void> {
+      const store = opts?.credentialStore ?? getOAuthCredentialStore()
+      if (!store) return
+      let cred: Credential | undefined
+      try {
+        cred = await store.read('fatiaoai-oauth')
+      } catch {
+        return
+      }
+      if (!cred || cred.type !== 'oauth') return
+      const stored = cred as OAuthStoredCredential
+      const access = typeof stored.access === 'string' ? stored.access : ''
+      const keyId = asString(stored.extra?.consumerKeyId)
+
+      if (access.length > 0 && keyId) {
+        try {
+          await fetchWithDeadline(
+            doFetch,
+            `${origin}/v2/account/keys/${encodeURIComponent(keyId)}/revoke`,
+            {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${access}`, Accept: 'application/json' },
+              redirect: 'error',
+            },
+            LOGOUT_TIMEOUT_MS,
+            ctx.signal,
+          )
+        } catch {
+          // Remote revocation is best-effort; local logout always proceeds.
+        }
+      }
+
+      if (typeof stored.refresh === 'string' && stored.refresh.length > 0) {
+        try {
+          await fetchWithDeadline(
+            doFetch,
+            `${origin}/api/auth/logout`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                ...(access.length > 0 ? { Authorization: `Bearer ${access}` } : {}),
+              },
+              body: JSON.stringify({ refreshToken: stored.refresh }),
+              redirect: 'error',
+            },
+            LOGOUT_TIMEOUT_MS,
+            ctx.signal,
+          )
+        } catch {
+          // Best-effort only.
+        }
+      }
+    },
+
+    needsRefresh(cred: OAuthStoredCredential, nowMs: number): boolean {
+      return needsRefreshForCred(cred, nowMs)
+    },
+
+    refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
+      return refreshCredential(ctx, cred)
+    },
+
+    async status(_ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
+      return {
+        signedIn: true,
+        status: 'connected' as const,
+        accountLabel: cred.accountLabel ?? cred.email,
+        plan: cred.plan ?? 'FatiaoAI',
+      }
+    },
+
+    async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+      const fallback = [...FATIAOAI_FALLBACK_MODELS]
+      const token =
+        asString(cred.extra?.consumerApiKey) ?? asString(cred.access)
+      try {
+        const res = await fetchWithDeadline(
+          doFetch,
+          `${origin}/api/catalog/models`,
+          {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            redirect: 'error',
+          },
+          OAUTH_LIST_MODELS_TIMEOUT_MS,
+          ctx.signal,
+        )
+        if (!res.ok) return fallback
+        const payload = asRecord(await res.json().catch(() => undefined))
+        const rows = payload.data
+        if (!Array.isArray(rows)) return fallback
+
+        const models: OAuthModelDef[] = []
+        const seen = new Set<string>()
+        for (const row of rows) {
+          if (!row || typeof row !== 'object') continue
+          const item = row as Record<string, unknown>
+          const id = asString(item.id)?.trim() ?? ''
+          if (id.length === 0 || seen.has(id)) continue
+          if (item.active === false) continue
+          seen.add(id)
+          const rawName = typeof item.name === 'string' ? item.name.trim() : ''
+          const name = rawName.length > 0 ? rawName : id
+          const modalities = Array.isArray(item.modalities) ? item.modalities : []
+          models.push({
+            id,
+            name,
+            api: 'openai-completions',
+            input: modalities.includes('image') ? ['text', 'image'] : ['text'],
+            contextWindow:
+              typeof item.contextWindow === 'number' && item.contextWindow > 0
+                ? item.contextWindow
+                : 128000,
+            maxTokens:
+              typeof item.maxOutputTokens === 'number' && item.maxOutputTokens > 0
+                ? item.maxOutputTokens
+                : 8192,
+          })
+        }
+        return models.length > 0 ? models : fallback
+      } catch {
+        return fallback
+      }
+    },
+
+    async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
+      const cred = await ctx.getCredential()
+      if (!cred || cred.type !== 'oauth') throw new Error('FatiaoAI sign-in required')
+
+      let consumerApiKey = asString(cred.extra?.consumerApiKey) ?? ''
+      if (consumerApiKey.length === 0) {
+        let minted = await mintConsumerApiKey(cred.access, ctx.signal)
+        if (minted.unauthorized) {
+          const refreshed = await ctx.forceRefresh(cred.access)
+          minted = await mintConsumerApiKey(refreshed.access, ctx.signal)
+        }
+        if (!minted.secret) throw new Error('FatiaoAI consumer API key unavailable')
+        consumerApiKey = minted.secret
+        const store = resolveStore()
+        await store.modify('fatiaoai-oauth', async (current) => {
+          const base =
+            current && current.type === 'oauth' ? (current as OAuthStoredCredential) : cred
+          const extra: Record<string, unknown> = {
+            ...(base.extra ?? {}),
+            consumerApiKey,
+            origin,
+          }
+          if (minted.keyId) extra.consumerKeyId = minted.keyId
+          return { ...base, type: 'oauth', extra } as unknown as Credential
+        })
+      }
+
+      const rawPath = typeof req.path === 'string' && req.path.length > 0 ? req.path : '/'
+      const normalizedPath =
+        rawPath.startsWith('/v1/') || rawPath === '/v1'
+          ? rawPath
+          : '/v1/' + rawPath.replace(/^\/+/, '')
+      const targetUrl = `${origin}${normalizedPath}${req.search || ''}`
+
+      const dropHeaders = new Set([
+        'host',
+        'authorization',
+        'content-length',
+        'connection',
+        'cookie',
+        'x-api-key',
+      ])
+      const headers: Record<string, string> = {}
+      for (const [key, value] of Object.entries(req.headers)) {
+        const lower = key.toLowerCase()
+        if (dropHeaders.has(lower)) continue
+        headers[lower] = value
+      }
+      headers.authorization = `Bearer ${consumerApiKey}`
+
+      const body =
+        req.method === 'GET' || req.method === 'HEAD'
+          ? undefined
+          : req.body.byteLength > 0
+            ? (Buffer.from(req.body) as unknown as BodyInit)
+            : undefined
+
+      const res = await doFetch(targetUrl, {
+        method: req.method,
+        headers,
+        body,
+        signal: ctx.signal,
+        redirect: 'error',
+      })
+      await ctx.onResponse(res)
+      return res
+    },
+
+    async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
+      let current = cred
+      if (needsRefreshForCred(current, Date.now()) && typeof current.refresh === 'string' && current.refresh.length > 0) {
+        try {
+          current = await refreshCredential(ctx, current)
+        } catch (err) {
+          if (err instanceof OAuthCredentialExpiredError) return emptySnapshot('expired')
+          // Transient refresh failure: fall through with the existing token.
+        }
+      }
+
+      const consumerApiKey = asString(current.extra?.consumerApiKey) ?? ''
+      let token = asString(current.access) ?? consumerApiKey
+      if (!token) return emptySnapshot('expired', 'FatiaoAI credential expired')
+
+      let res: Response
+      try {
+        res = await readBalanceWithTimeout(token, ctx.signal)
+      } catch (err) {
+        return emptySnapshot('error', sanitizeOAuthError(errorText(err)))
+      }
+
+      if (res.status === 401 && typeof current.refresh === 'string' && current.refresh.length > 0) {
+        try {
+          current = await refreshCredential(ctx, current)
+          token = asString(current.access) ?? consumerApiKey
+          res = await readBalanceWithTimeout(token, ctx.signal)
+        } catch {
+          return emptySnapshot('expired', 'FatiaoAI session expired')
+        }
+      }
+      if (res.status === 401) return emptySnapshot('expired', 'FatiaoAI session expired')
+      if (!res.ok) {
+        return emptySnapshot('error', sanitizeOAuthError(`FatiaoAI balance request failed: ${res.status}`))
+      }
+
+      const data = (await res.json().catch(() => undefined)) as FatiaoBalanceResponse | undefined
+      if (!data || typeof data !== 'object') {
+        return emptySnapshot('error', 'Invalid FatiaoAI balance response')
+      }
+
+      const availNum = Number(data.balances?.availableUsd ?? 0)
+      const safeAvail = Number.isFinite(availNum) ? availNum : 0
+      const balanceWindow: QuotaWindow = {
+        id: 'fatiaoai_balance',
+        name: 'Balance',
+        display: `$${safeAvail.toFixed(2)}`,
+        amount: safeAvail,
+        unit: 'USD',
+        status: safeAvail > 0 ? 'ok' : 'warn',
+      }
+      const windows: QuotaWindow[] = [balanceWindow]
+      if (data.bonus && typeof data.bonus === 'object') {
+        const b = data.bonus
+        const progress = b.unlockProgress ?? {
+          ownershipDaysElapsed: 0,
+          ownershipDaysRequired: 14,
+          ownershipDaysRemaining: 14,
+          hasPaidTopup: false,
+        }
+        windows.push({
+          id: 'fatiaoai_bonus',
+          name: 'Bonus',
+          pool: String(b.status ?? 'ineligible'),
+          amount: Number(b.grantedUsd ?? 0) || 0,
+          limit: Number(b.totalUsd ?? 5) || 5,
+          used: Number(progress.ownershipDaysElapsed ?? 0) || 0,
+          display:
+            b.status === 'frozen'
+              ? String(b.frozenUsd ?? '0.00000000')
+              : String(b.pendingUsd ?? '0.00000000'),
+          status: b.status === 'frozen' ? 'warn' : 'ok',
+          note: JSON.stringify({
+            status: b.status ?? 'ineligible',
+            availableUsd: String(data.balances?.availableUsd ?? '0.00000000'),
+            heldUsd: String(data.balances?.heldUsd ?? '0.00000000'),
+            grantedUsd: String(b.grantedUsd ?? '0.00000000'),
+            pendingUsd: String(b.pendingUsd ?? '0.00000000'),
+            frozenUsd: String(b.frozenUsd ?? '0.00000000'),
+            totalUsd: String(b.totalUsd ?? '5.00000000'),
+            unlockReason: b.unlockReason ?? null,
+            ownershipDaysElapsed: Number(progress.ownershipDaysElapsed ?? 0) || 0,
+            ownershipDaysRequired: Number(progress.ownershipDaysRequired ?? 14) || 14,
+            ownershipDaysRemaining: Number(progress.ownershipDaysRemaining ?? 14) || 14,
+            hasPaidTopup: Boolean(progress.hasPaidTopup),
+            steamLinked: Boolean(data.steam?.linked),
+            steamPermanent: Boolean(data.steam?.permanent),
+          }),
+        })
+      }
+
+      return {
+        providerId: 'fatiaoai-oauth',
+        status: 'ok',
+        accountLabel: data.user?.email ?? cred.email ?? cred.accountLabel,
+        plan: data.steam?.permanent ? 'Steam' : 'FatiaoAI',
+        windows,
+        source: 'active',
+        readAt: new Date().toISOString(),
+        usageUrl: `${origin}/console`,
+      }
+    },
+  }
+
+  return adapter
+}
+
+export const fatiaoAiOAuthAdapter = createFatiaoAiOAuthAdapter()
+
+type FreshAccessTokenResult = {
+  accessToken: string
+  origin: string
+  steamId64?: string
+}
+
+const freshTokenFlights = new WeakMap<
+  FatiaoCredentialStore,
+  Map<string, Promise<FreshAccessTokenResult>>
+>()
+
+/**
+ * Reusable console-access-token reader for future Steam MicroTxn work (#12).
+ *
+ * Reads `fatiaoai-oauth`, refreshes a near-expiry session once (single-flight
+ * per store + origin), and returns the fresh token plus the pinned origin.
+ * Never exposes the token to the renderer or the sandboxed worker.
+ */
+export async function getFreshFatiaoAiAccessToken(
+  credStore: FatiaoCredentialStore,
+  opts?: {
+    dataRoot?: string
+    signal?: AbortSignal
+    origin?: string
+    fetchFn?: typeof globalThis.fetch
+  },
+): Promise<FreshAccessTokenResult> {
+  const credential = await credStore.read('fatiaoai-oauth')
+  if (!credential || credential.type !== 'oauth') {
+    throw new OAuthCredentialExpiredError('FatiaoAI account not signed in')
+  }
+  const stored = credential as OAuthStoredCredential
+  const storedOrigin = asString(stored.extra?.origin)
+  const resolvedOrigin = resolveFatiaoAiOrigin(opts?.origin ?? storedOrigin)
+
+  const resultFor = (cred: OAuthStoredCredential): FreshAccessTokenResult => {
+    const steamId = asString(cred.extra?.steamId64)
+    return {
+      accessToken: cred.access,
+      origin: resolvedOrigin,
+      ...(steamId ? { steamId64: steamId } : {}),
+    }
+  }
+
+  if (!needsRefreshForCred(stored, Date.now())) {
+    return resultFor(stored)
+  }
+
+  let flights = freshTokenFlights.get(credStore)
+  if (!flights) {
+    flights = new Map()
+    freshTokenFlights.set(credStore, flights)
+  }
+  const existing = flights.get(resolvedOrigin)
+  if (existing) return existing
+
+  const flight = (async (): Promise<FreshAccessTokenResult> => {
+    const adapter = createFatiaoAiOAuthAdapter({
+      origin: resolvedOrigin,
+      fetchFn: opts?.fetchFn,
+      credentialStore: credStore,
+    })
+    const refreshed = await adapter.refresh?.(
+      { dataRoot: opts?.dataRoot ?? '', signal: opts?.signal },
+      stored,
+    )
+    const latest = refreshed ?? ((await credStore.read('fatiaoai-oauth')) as OAuthStoredCredential | undefined) ?? stored
+    return resultFor(latest)
+  })()
+
+  flights.set(resolvedOrigin, flight)
+  try {
+    return await flight
+  } finally {
+    flights.delete(resolvedOrigin)
+  }
+}

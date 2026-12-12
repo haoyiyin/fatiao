@@ -115,6 +115,38 @@ export type MessageKey =
   | 'oauth.authKind.pkce'
   | 'oauth.authKind.deviceCode'
   | 'oauth.authKind.cliBridge'
+  | 'oauth.authKind.emailPassword'
+  // FatiaoAI first-party account: an email + password form instead of a redirect,
+  // plus a USD wallet readout (and the Steam-owner $5 credit stages).
+  | 'oauth.fatiao.mode.bind'
+  | 'oauth.fatiao.mode.login'
+  | 'oauth.fatiao.email'
+  | 'oauth.fatiao.confirmEmail'
+  | 'oauth.fatiao.password'
+  | 'oauth.fatiao.confirmPassword'
+  | 'oauth.fatiao.bindHint'
+  | 'oauth.fatiao.loginHint'
+  | 'oauth.fatiao.bindSubmit'
+  | 'oauth.fatiao.loginSubmit'
+  | 'oauth.fatiao.balance'
+  | 'oauth.fatiao.balanceLoading'
+  | 'oauth.fatiao.bonus.claimable'
+  | 'oauth.fatiao.bonus.stage1_granted'
+  | 'oauth.fatiao.bonus.unlocked'
+  | 'oauth.fatiao.bonus.frozen'
+  | 'oauth.fatiao.bonus.ineligible'
+  | 'oauth.fatiao.error.emailInvalid'
+  | 'oauth.fatiao.error.emailMismatch'
+  | 'oauth.fatiao.error.passwordTooShort'
+  | 'oauth.fatiao.error.passwordMismatch'
+  | 'oauth.fatiao.error.passwordRequired'
+  | 'oauth.fatiao.error.E_EMAIL_TAKEN'
+  | 'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND'
+  | 'oauth.fatiao.error.E_STEAM_OWNERSHIP_REQUIRED'
+  | 'oauth.fatiao.error.E_STEAM_TICKET_UNAVAILABLE'
+  | 'oauth.fatiao.error.E_INVALID_CREDENTIALS'
+  | 'oauth.fatiao.error.E_REGISTRATION_CLOSED'
+  | 'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS'
   | 'oauth.empty'
   | 'oauth.pending.deviceCodeHint'
   | 'oauth.pending.authUrlHint'
@@ -137,6 +169,11 @@ export type MessageKey =
   | 'oauth.quota.tooltipUnavailable'
   | 'oauth.quota.tooltipPool'
   | 'oauth.quota.tooltipModels'
+  // Steam-owner prompt for the FatiaoAI $5 credit (mounted in the chat view).
+  | 'steamBonus.banner.title'
+  | 'steamBonus.banner.subtitle'
+  | 'steamBonus.banner.claim'
+  | 'steamBonus.banner.dismiss'
   | 'nav.projectDefault'
   | 'nav.projectEdit'
   | 'nav.projectRemove'
@@ -886,6 +923,36 @@ const zh: Record<MessageKey, string> = {
   'oauth.authKind.pkce': '浏览器 OAuth (PKCE)',
   'oauth.authKind.deviceCode': '设备码授权',
   'oauth.authKind.cliBridge': '本地 CLI 授权',
+  'oauth.authKind.emailPassword': '邮箱密码登录',
+  'oauth.fatiao.mode.bind': '绑定 Steam 账号',
+  'oauth.fatiao.mode.login': '邮箱登录',
+  'oauth.fatiao.email': '邮箱',
+  'oauth.fatiao.confirmEmail': '确认邮箱',
+  'oauth.fatiao.password': '密码',
+  'oauth.fatiao.confirmPassword': '确认密码',
+  'oauth.fatiao.bindHint': '把 FatiaoAI 账号绑定到你的 Steam 所有权，即可领取 $5 体验金。',
+  'oauth.fatiao.loginHint': '使用 FatiaoAI 邮箱和密码登录。',
+  'oauth.fatiao.bindSubmit': '绑定并登录',
+  'oauth.fatiao.loginSubmit': '登录',
+  'oauth.fatiao.balance': '余额',
+  'oauth.fatiao.balanceLoading': '正在读取余额…',
+  'oauth.fatiao.bonus.claimable': '体验金待领取',
+  'oauth.fatiao.bonus.stage1_granted': '待解锁 {pending} · 剩余 {days} 天或首充解锁',
+  'oauth.fatiao.bonus.unlocked': '体验金已全部解锁',
+  'oauth.fatiao.bonus.frozen': '已冻结 {amount}（Steam 退款）',
+  'oauth.fatiao.bonus.ineligible': '当前账号没有体验金',
+  'oauth.fatiao.error.emailInvalid': '请输入有效的邮箱地址',
+  'oauth.fatiao.error.emailMismatch': '两次输入的邮箱不一致',
+  'oauth.fatiao.error.passwordTooShort': '密码至少需要 8 位',
+  'oauth.fatiao.error.passwordMismatch': '两次输入的密码不一致',
+  'oauth.fatiao.error.passwordRequired': '请输入密码',
+  'oauth.fatiao.error.E_EMAIL_TAKEN': '该邮箱已被注册',
+  'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND': '该邮箱已绑定其他 Steam 账号',
+  'oauth.fatiao.error.E_STEAM_OWNERSHIP_REQUIRED': '需要 Steam 所有权才能绑定',
+  'oauth.fatiao.error.E_STEAM_TICKET_UNAVAILABLE': '暂时读不到 Steam 凭证，请稍后再试',
+  'oauth.fatiao.error.E_INVALID_CREDENTIALS': '邮箱或密码不正确',
+  'oauth.fatiao.error.E_REGISTRATION_CLOSED': '当前未开放注册',
+  'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS': '尝试次数过多，请稍后再试',
   'oauth.empty': '尚未登录任何订阅账号，点击右上角「登录」添加账号',
   'oauth.pending.deviceCodeHint': '请在打开的页面输入此授权码完成登录',
   'oauth.pending.authUrlHint': '请在浏览器中完成授权',
@@ -908,6 +975,10 @@ const zh: Record<MessageKey, string> = {
   'oauth.quota.tooltipUnavailable': '暂无额度数据',
   'oauth.quota.tooltipPool': '额度池：{pool}',
   'oauth.quota.tooltipModels': '适用模型：{models}',
+  'steamBonus.banner.title': '免费领取 $5 体验金',
+  'steamBonus.banner.subtitle': '检测到你的 Steam 所有权，绑定 FatiaoAI 账号即可领取。',
+  'steamBonus.banner.claim': '立即领取',
+  'steamBonus.banner.dismiss': '暂不领取',
   'nav.sessions': '历史会话',
   'nav.projectDefault': '默认',
   'nav.projectEdit': '编辑文件夹名称',
@@ -1669,6 +1740,36 @@ const en: Record<MessageKey, string> = {
   'oauth.authKind.pkce': 'Browser OAuth (PKCE)',
   'oauth.authKind.deviceCode': 'Device code',
   'oauth.authKind.cliBridge': 'Local CLI',
+  'oauth.authKind.emailPassword': 'Email & password',
+  'oauth.fatiao.mode.bind': 'Bind Steam account',
+  'oauth.fatiao.mode.login': 'Email sign-in',
+  'oauth.fatiao.email': 'Email',
+  'oauth.fatiao.confirmEmail': 'Confirm email',
+  'oauth.fatiao.password': 'Password',
+  'oauth.fatiao.confirmPassword': 'Confirm password',
+  'oauth.fatiao.bindHint': 'Bind a FatiaoAI account to your Steam ownership to claim the $5 credit.',
+  'oauth.fatiao.loginHint': 'Sign in with your FatiaoAI email and password.',
+  'oauth.fatiao.bindSubmit': 'Bind and sign in',
+  'oauth.fatiao.loginSubmit': 'Sign in',
+  'oauth.fatiao.balance': 'Balance',
+  'oauth.fatiao.balanceLoading': 'Reading balance…',
+  'oauth.fatiao.bonus.claimable': 'Credit available to claim',
+  'oauth.fatiao.bonus.stage1_granted': '+{pending} pending · {days}d left or first top-up',
+  'oauth.fatiao.bonus.unlocked': 'Credit fully unlocked',
+  'oauth.fatiao.bonus.frozen': '{amount} frozen (Steam refund)',
+  'oauth.fatiao.bonus.ineligible': 'No credit on this account',
+  'oauth.fatiao.error.emailInvalid': 'Enter a valid email address',
+  'oauth.fatiao.error.emailMismatch': 'The two email addresses do not match',
+  'oauth.fatiao.error.passwordTooShort': 'Password must be at least 8 characters',
+  'oauth.fatiao.error.passwordMismatch': 'The two passwords do not match',
+  'oauth.fatiao.error.passwordRequired': 'Enter your password',
+  'oauth.fatiao.error.E_EMAIL_TAKEN': 'That email is already registered',
+  'oauth.fatiao.error.E_EMAIL_ALREADY_BOUND': 'That email is already bound to another Steam account',
+  'oauth.fatiao.error.E_STEAM_OWNERSHIP_REQUIRED': 'Steam ownership is required to bind',
+  'oauth.fatiao.error.E_STEAM_TICKET_UNAVAILABLE': 'Could not read your Steam ticket. Try again later.',
+  'oauth.fatiao.error.E_INVALID_CREDENTIALS': 'Wrong email or password',
+  'oauth.fatiao.error.E_REGISTRATION_CLOSED': 'Registration is closed right now',
+  'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS': 'Too many attempts. Try again later.',
   'oauth.empty': 'No connected subscription accounts yet. Click "Sign in" above to add one.',
   'oauth.pending.deviceCodeHint': 'Enter this code on the verification page to finish signing in',
   'oauth.pending.authUrlHint': 'Complete authorization in your browser',
@@ -1691,6 +1792,10 @@ const en: Record<MessageKey, string> = {
   'oauth.quota.tooltipUnavailable': 'Quota unavailable',
   'oauth.quota.tooltipPool': 'Pool: {pool}',
   'oauth.quota.tooltipModels': 'Models: {models}',
+  'steamBonus.banner.title': 'Claim $5 in free credit',
+  'steamBonus.banner.subtitle': 'We found your Steam ownership. Bind a FatiaoAI account to claim it.',
+  'steamBonus.banner.claim': 'Claim now',
+  'steamBonus.banner.dismiss': 'Not now',
   'nav.sessions': 'History sessions',
   'nav.projectDefault': 'Default',
   'nav.projectEdit': 'Edit folder name',

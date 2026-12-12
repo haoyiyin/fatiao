@@ -66,15 +66,19 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   // ── modelAuth:oauthLogin ──
   ipcMain.handle('modelAuth:oauthLogin', async (e, params: unknown): Promise<Result<{ providerId: string }>> => {
     if (!checkSender(e)) return failure('Untrusted sender')
+    const sensitive: string[] = []
     try {
       const parsed = z.object({
         providerId: z.string().min(1),
         region: z.string().min(1).max(64).optional(),
         enterpriseDomain: z.string().max(255).optional(),
         method: z.string().min(1).max(64).optional(),
+        email: z.string().trim().min(1).max(320).optional(),
+        password: z.string().min(1).max(256).optional(),
       }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
-      const { providerId, region, enterpriseDomain, method } = parsed.data
+      const { providerId, region, enterpriseDomain, method, email, password } = parsed.data
+      if (typeof password === 'string' && password.length > 0) sensitive.push(password)
 
       const existing = loginControllers.get(providerId)
       if (existing) {
@@ -111,6 +115,8 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
           method,
           region,
           enterpriseDomain,
+          email,
+          password,
           prompt: interaction.prompt as any,
           notify: (event) => {
             interaction.notify(event)
@@ -142,7 +148,11 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
         throw err
       }
     } catch (err) {
-      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+      let message = err instanceof Error ? err.message : String(err)
+      for (const secret of sensitive) {
+        if (secret.length > 0) message = message.split(secret).join('***')
+      }
+      return failure(sanitizeOAuthError(message))
     }
   })
 

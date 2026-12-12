@@ -202,7 +202,7 @@ const api = {
     ipcRenderer.invoke('modelAuth:listProviders', { query }),
   modelAuthListOAuthProviders: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:listOAuthProviders'),
-  modelAuthOAuthLogin: (providerId: string, options?: { region?: string; enterpriseDomain?: string; method?: string }): Promise<unknown> =>
+  modelAuthOAuthLogin: (providerId: string, options?: { region?: string; enterpriseDomain?: string; method?: string; email?: string; password?: string }): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:oauthLogin', { providerId, ...(options ?? {}) }),
   modelAuthOAuthCancel: (providerId: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:oauthCancel', { providerId }),

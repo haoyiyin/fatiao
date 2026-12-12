@@ -13,6 +13,7 @@ import { grokOAuthAdapter } from './providers/grok'
 import { githubCopilotAdapter } from './providers/githubCopilot'
 import { deepseekOAuthAdapter } from './providers/deepseek'
 import { minimaxOAuthAdapter } from './providers/minimax'
+import { fatiaoAiOAuthAdapter } from './providers/fatiaoai'
 
 const ADAPTERS = new Map<string, OAuthSubscriptionAdapter>()
 
@@ -36,7 +37,7 @@ export function clearOAuthAdapters(): void {
   ADAPTERS.clear()
 }
 
-/** Register all 9 builtin OAuth adapters if not already present. Idempotent. */
+/** Register all 10 builtin OAuth adapters if not already present. Idempotent. */
 export function ensureBuiltinOAuthAdaptersRegistered(): void {
   const adapters = [
     chatgptSiwcAdapter,
@@ -48,6 +49,7 @@ export function ensureBuiltinOAuthAdaptersRegistered(): void {
     githubCopilotAdapter,
     deepseekOAuthAdapter,
     minimaxOAuthAdapter,
+    fatiaoAiOAuthAdapter,
   ]
   for (const adapter of adapters) {
     if (!ADAPTERS.has(adapter.id)) {
