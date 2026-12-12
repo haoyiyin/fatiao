@@ -3,6 +3,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { QuotaRing } from './QuotaRing'
 import { OAuthModelsModal } from './OAuthModelsModal'
+import { FatiaoTopupModal } from './FatiaoTopupModal'
 import {
   DEFAULT_OAUTH_PROVIDER_CATALOG,
   type QuotaSnapshotView,
@@ -103,6 +104,8 @@ export function OAuthProvidersSection(
   }, [])
   /** Provider whose models the management modal is open for (null = closed). */
   const [managingProvider, setManagingProvider] = useState<{ id: string; displayName: string } | null>(null)
+  /** FatiaoAI Steam top-up modal (only the connected FatiaoAI row opens it). */
+  const [topupOpen, setTopupOpen] = useState(false)
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000)
@@ -401,6 +404,17 @@ export function OAuthProvidersSection(
     await fetchProviders()
   }, [fetchProviders])
 
+  // A completed top-up changes the wallet immediately: pull the fresh FatiaoAI
+  // quota snapshot (force) so the row's balance does not wait for the next tick.
+  const handleTopupCompleted = useCallback(async () => {
+    try {
+      const res = await window.api.modelAuthOAuthRefreshQuota(FATIAOAI_OAUTH_PROVIDER_ID, true)
+      const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
+      if (data) setQuotas(data)
+    } catch {}
+    await fetchProviders()
+  }, [fetchProviders])
+
   const handleCancel = async () => {
     const providerId = pending?.providerId ?? prompt?.providerId ?? selectedProviderId
     try {
@@ -483,6 +497,12 @@ export function OAuthProvidersSection(
   })()
 
   const isFatiaoSelected = selectedProviderId === FATIAOAI_OAUTH_PROVIDER_ID
+
+  // The top-up modal reads the wallet from the same snapshot the row renders.
+  const fatiaoBalanceView = (() => {
+    const fatiaoRow = mergedRows.find((row) => row.id === FATIAOAI_OAUTH_PROVIDER_ID)
+    return extractFatiaoBalanceView(fatiaoRow?.statusInfo?.snapshot)
+  })()
 
   return (
     <div className="ft-oauth-section">
@@ -955,6 +975,16 @@ export function OAuthProvidersSection(
                   )}
                 </div>
                 <div className="ft-oauth-row-actions">
+                  {row.id === FATIAOAI_OAUTH_PROVIDER_ID && (
+                    <button
+                      type="button"
+                      className="ft-oauth-btn ft-oauth-btn-primary"
+                      data-ft-oauth-fatiao-topup="1"
+                      onClick={() => setTopupOpen(true)}
+                    >
+                      {t(locale, 'oauth.fatiao.topup.button')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="ft-oauth-btn ft-oauth-btn-ghost"
@@ -1002,6 +1032,16 @@ export function OAuthProvidersSection(
           displayName={managingProvider.displayName}
           locale={locale}
           onClose={() => setManagingProvider(null)}
+        />
+      )}
+
+      {topupOpen && (
+        <FatiaoTopupModal
+          open={topupOpen}
+          locale={locale}
+          balanceView={fatiaoBalanceView}
+          onClose={() => setTopupOpen(false)}
+          onCompleted={handleTopupCompleted}
         />
       )}
     </div>

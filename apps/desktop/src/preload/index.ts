@@ -546,6 +546,23 @@ const api = {
   steamProfile: (): Promise<unknown> => ipcRenderer.invoke('steam:profile'),
   // Steam Web API session ticket (hex) for the paid-quota backend handshake.
   steamAuthTicket: (): Promise<unknown> => ipcRenderer.invoke('steam:authTicket'),
+  // Steam Wallet MicroTxn top-ups (fixed packs, in-app Overlay purchase).
+  steamMicrotxnPacks: (): Promise<unknown> => ipcRenderer.invoke('steam:microtxnPacks'),
+  steamMicrotxnStart: (params: {
+    packId: 'pack_5' | 'pack_10' | 'pack_20' | 'pack_50'
+    language?: string
+  }): Promise<unknown> => ipcRenderer.invoke('steam:microtxnStart', params),
+  steamMicrotxnFinalize: (orderId: string): Promise<unknown> =>
+    ipcRenderer.invoke('steam:microtxnFinalize', { orderId }),
+  steamMicrotxnCancel: (orderId?: string): Promise<unknown> =>
+    ipcRenderer.invoke('steam:microtxnCancel', { orderId }),
+  onSteamMicrotxnStatus: (cb: (ev: unknown) => void): (() => void) => {
+    const handler = (_event: unknown, payload: unknown): void => cb(payload)
+    ipcRenderer.on('steam:microtxnStatus', handler)
+    return () => {
+      ipcRenderer.removeListener('steam:microtxnStatus', handler)
+    }
+  },
   workshopStatus: (): Promise<unknown> => ipcRenderer.invoke('workshop:status'),
   workshopList: (args: { tag: 'skill' | 'plugin' | 'bot'; page?: number }): Promise<unknown> =>
     ipcRenderer.invoke('workshop:list', args),

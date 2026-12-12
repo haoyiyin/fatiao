@@ -63,6 +63,7 @@ import { seedBundledPlugins, seedBundledPluginsBoot, migratePackDataDirs } from 
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerSteamProfileIpc } from './steamProfileIpc'
+import { registerSteamMicrotxnIpc } from './steamMicrotxnIpc'
 import { isFreshInstall } from './workshop/autoSubscribe'
 import { setAutomationsDataRoot } from './pluginHost/purgeJobs'
 import { loadEnabledPackBackends, setHostRuntimeHooks } from './pluginRuntime'
@@ -1020,6 +1021,7 @@ function bootstrap(): void {
     registerPluginCallIpc(() => dataRoot, () => mainWindow)
     registerWorkshopIpc(dataRoot)
     registerSteamProfileIpc(() => mainWindow)
+    registerSteamMicrotxnIpc(() => mainWindow)
     registerBrowserIpc(() => mainWindow)
     // #248 多 Bot：Bot 是一等宿主实体。老数据根读出来就是 `default` 一个 bot
     // （`ensureDefaultBot` 幂等，零搬移），新 bot 才有自己的 bots/<id>/。

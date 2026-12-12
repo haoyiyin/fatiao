@@ -1,0 +1,519 @@
+#!/usr/bin/env node
+/**
+ * steamMicrotxn selfcheck — run from the worktree root:
+ *   node --import tsx apps/desktop/src/main/workshop/steamMicrotxn.selfcheck.mjs
+ *
+ * Why this gate exists: a top-up moves real money. The controller must never
+ * lose a fast Overlay callback, must never finalise a cancelled purchase, must
+ * preserve canonical backend error codes, and must unsubscribe the Steam
+ * callback on every path (success, cancel, timeout, HTTP error). Everything
+ * runs offline against a 127.0.0.1 loopback mock of the FatiaoAI console.
+ *
+ * Negative controls exercised here: reordering the subscription after /init
+ * breaks the early-callback test; removing `redirect: 'error'` makes the 302
+ * trap pass; skipping unsubscribe leaves the handle count non-zero.
+ */
+import assert from 'node:assert/strict'
+import http from 'node:http'
+
+import { isEvent } from './steamHelper/protocol.ts'
+import {
+  createSteamMicrotxnController,
+  STEAM_CALLBACK_MICROTXN_AUTH_RESPONSE,
+} from './steamMicrotxn.ts'
+
+let passed = 0
+let failed = 0
+
+async function test(name, fn) {
+  try {
+    await fn()
+    passed++
+    console.log(`✓ ${name}`)
+  } catch (err) {
+    failed++
+    console.error(`✗ ${name}`)
+    console.error(err)
+  }
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function waitFor(predicate, label, timeoutMs = 3000) {
+  const started = Date.now()
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${label}`)
+    await delay(5)
+  }
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let text = ''
+    req.on('data', (chunk) => {
+      text += chunk
+    })
+    req.on('end', () => resolve(text))
+  })
+}
+
+function sendJson(res, status, payload) {
+  res.writeHead(status, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify(payload))
+}
+
+function packsPayload() {
+  return {
+    enabled: true,
+    sandbox: false,
+    platformFeeBps: 3000,
+    dailyCapUsd: '100.00000000',
+    monthlyCapUsd: '500.00000000',
+    packs: [5, 10, 20, 50].map((usd) => ({
+      packId: `pack_${usd}`,
+      itemId: 1000 + usd,
+      creditUsd: `${usd}.00000000`,
+      creditCents: usd * 100,
+      chargeCents: usd * 143,
+      chargeUsd: ((usd * 143) / 100).toFixed(2),
+      description: `Fatiao calling credit — $${usd}.00`,
+    })),
+  }
+}
+
+function initPayload(packId, orderId = '1234567890', sandbox = false) {
+  return {
+    order: {
+      orderId,
+      steamId: '76561198000000000',
+      appId: '1416190',
+      sandbox,
+      packId,
+      itemId: 1005,
+      creditUsd: '5.00000000',
+      chargeCurrency: 'USD',
+      chargeAmountCents: 715,
+      status: 'init',
+    },
+    replayed: false,
+  }
+}
+
+function finalizePayload(orderId, replayed = false) {
+  return {
+    order: { orderId, creditUsd: '5.00000000', status: 'succeeded', sandbox: false },
+    replayed,
+    credited: true,
+  }
+}
+
+async function createApi() {
+  const api = {
+    origin: '',
+    packs: packsPayload(),
+    redirectPacks: false,
+    packsRequests: 0,
+    initRequests: [],
+    finalizeRequests: [],
+    initOverride: null,
+    finalizeOverride: null,
+    authHandler: null,
+    server: null,
+  }
+
+  api.emitAuth = (ev) => {
+    if (typeof api.authHandler !== 'function') throw new Error('no auth handler registered')
+    api.authHandler(ev)
+  }
+
+  api.server = http.createServer((req, res) => {
+    ;(async () => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (req.method === 'GET' && url.pathname === '/api/steam/microtxn/packs') {
+        api.packsRequests++
+        if (api.redirectPacks) {
+          res.writeHead(302, { Location: 'https://evil.example/steal' })
+          res.end()
+          return
+        }
+        sendJson(res, 200, api.packs)
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/api/steam/microtxn/init') {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const record = { body, authorization: req.headers.authorization ?? '' }
+        api.initRequests.push(record)
+        if (api.initOverride) {
+          const handled = await api.initOverride(req, res, body, api, record)
+          if (handled !== false) return
+        }
+        sendJson(res, 201, initPayload(body.pack_id))
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/api/steam/microtxn/finalize') {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const record = { body, authorization: req.headers.authorization ?? '' }
+        api.finalizeRequests.push(record)
+        if (api.finalizeOverride) {
+          const handled = await api.finalizeOverride(req, res, body, api, record)
+          if (handled !== false) return
+        }
+        sendJson(res, 200, finalizePayload(body.order_id, api.finalizeRequests.length > 1))
+        return
+      }
+      sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: 'not found' } })
+    })().catch((err) => {
+      try {
+        sendJson(res, 500, { error: { code: 'E_SELFCHECK', message: String(err) } })
+      } catch {
+        /* connection already gone */
+      }
+    })
+  })
+
+  await new Promise((resolve) => api.server.listen(0, '127.0.0.1', resolve))
+  api.origin = `http://127.0.0.1:${api.server.address().port}`
+  api.close = () => new Promise((resolve) => api.server.close(() => resolve()))
+  return api
+}
+
+function makeController(api, overrides = {}) {
+  const calls = {
+    tokens: [],
+    balances: 0,
+    statuses: [],
+    subscribeCalls: 0,
+    unsubscribed: 0,
+    handler: null,
+  }
+  const controller = createSteamMicrotxnController({
+    origin: api.origin,
+    getAccessToken: async (opts) => {
+      calls.tokens.push(Boolean(opts?.forceRefresh))
+      return {
+        accessToken: opts?.forceRefresh ? 'fresh-token' : 'console-token',
+        origin: api.origin,
+      }
+    },
+    subscribeAuthResponse: async (handler) => {
+      calls.subscribeCalls++
+      calls.handler = handler
+      api.authHandler = handler
+      return () => {
+        calls.unsubscribed++
+        if (api.authHandler === handler) api.authHandler = null
+      }
+    },
+    onBalanceUpdated: () => {
+      calls.balances++
+    },
+    overlayTimeoutMs: 2000,
+    onStatus: (ev) => calls.statuses.push(ev),
+    ...overrides,
+  })
+  return { controller, calls }
+}
+
+function phases(calls) {
+  return calls.statuses.map((ev) => ev.phase)
+}
+
+async function main() {
+  // ── 11. protocol event framing round-trip ──
+  await test('protocol: SteamHelperEvent isEvent round-trip', () => {
+    const frame = {
+      type: 'event',
+      event: 'microtxn_auth_response',
+      payload: { appId: 1416190, orderId: '999', authorized: true },
+    }
+    const wire = JSON.parse(JSON.stringify(frame))
+    assert.equal(isEvent(wire), true)
+    assert.equal(isEvent({ type: 'ready' }), false)
+    assert.equal(isEvent({ id: 1, method: 'init' }), false)
+    assert.equal(STEAM_CALLBACK_MICROTXN_AUTH_RESPONSE, 9)
+  })
+
+  const api = await createApi()
+  try {
+    // ── 1. packs + redirect trap ──
+    await test('fetchSteamTopupPacks parses the four fixed packs', async () => {
+      const { controller } = makeController(api)
+      const result = await controller.fetchPacks()
+      assert.equal(result.enabled, true)
+      assert.equal(result.sandbox, false)
+      assert.equal(result.platformFeeBps, 3000)
+      assert.equal(result.dailyCapUsd, '100.00000000')
+      assert.equal(result.packs.length, 4)
+      assert.deepEqual(
+        result.packs.map((p) => p.packId),
+        ['pack_5', 'pack_10', 'pack_20', 'pack_50'],
+      )
+      assert.equal(result.packs[0].chargeCents, 715)
+      assert.equal(result.packs[0].creditCents, 500)
+      assert.equal(api.packsRequests, 1)
+    })
+
+    await test('fetchSteamTopupPacks rejects a 302 redirect (redirect: error)', async () => {
+      api.redirectPacks = true
+      try {
+        const { controller } = makeController(api)
+        await assert.rejects(() => controller.fetchPacks())
+      } finally {
+        api.redirectPacks = false
+      }
+    })
+
+    // ── 2. happy path ──
+    await test('start: subscribes before init, waits for auth, finalizes, unsubscribes', async () => {
+      api.initRequests.length = 0
+      api.finalizeRequests.length = 0
+      const { controller, calls } = makeController(api)
+      const promise = controller.start({ packId: 'pack_5', language: 'en' })
+      await waitFor(() => api.initRequests.length === 1, 'init request')
+      assert.equal(calls.subscribeCalls, 1, 'callback subscribed before /init')
+
+      const init = api.initRequests[0]
+      assert.equal(init.body.pack_id, 'pack_5')
+      assert.equal(init.body.user_session, 'client')
+      assert.equal(init.body.language, 'en')
+      assert.equal(typeof init.body.idempotency_key, 'string')
+      assert.ok(init.body.idempotency_key.length > 0)
+      assert.equal(init.authorization, 'Bearer console-token')
+
+      calls.handler({ appId: 1416190, orderId: '1234567890', authorized: true })
+      const result = await promise
+
+      assert.deepEqual(result, {
+        status: 'succeeded',
+        orderId: '1234567890',
+        sandbox: false,
+        creditUsd: '5.00000000',
+        creditedUsd: '5.00000000',
+        replayed: false,
+      })
+      assert.equal(api.finalizeRequests.length, 1)
+      assert.equal(api.finalizeRequests[0].body.order_id, '1234567890')
+      assert.equal(api.finalizeRequests[0].authorization, 'Bearer console-token')
+      assert.equal(calls.balances, 1)
+      assert.deepEqual(phases(calls), ['initiating', 'awaiting_overlay', 'finalizing', 'succeeded'])
+      assert.equal(calls.unsubscribed, 1)
+      assert.equal(controller.isActive(), false)
+    })
+
+    // ── 3. early callback race ──
+    await test('start: callback arriving before /init resolves is buffered and matched', async () => {
+      api.initRequests.length = 0
+      api.finalizeRequests.length = 0
+      api.initOverride = async (_req, res, body, theApi) => {
+        // Valve answers before the console's HTTP response reaches us.
+        theApi.emitAuth({ appId: 1416190, orderId: '1234567891', authorized: true })
+        await delay(30)
+        sendJson(res, 201, initPayload(body.pack_id, '1234567891'))
+        return true
+      }
+      try {
+        const { controller, calls } = makeController(api)
+        const result = await Promise.race([
+          controller.start({ packId: 'pack_10' }),
+          delay(3000).then(() => {
+            throw new Error('start hung on the early callback')
+          }),
+        ])
+        assert.equal(result.status, 'succeeded')
+        assert.equal(result.orderId, '1234567891')
+        assert.equal(api.finalizeRequests.length, 1)
+        assert.equal(api.finalizeRequests[0].body.order_id, '1234567891')
+        assert.equal(calls.balances, 1)
+        assert.equal(calls.unsubscribed, 1)
+        assert.deepEqual(phases(calls), ['initiating', 'awaiting_overlay', 'finalizing', 'succeeded'])
+      } finally {
+        api.initOverride = null
+      }
+    })
+
+    // ── 4. user cancels in the Overlay ──
+    await test('start: authorized:false returns cancelled and never finalizes', async () => {
+      api.initRequests.length = 0
+      api.finalizeRequests.length = 0
+      const { controller, calls } = makeController(api)
+      const promise = controller.start({ packId: 'pack_20' })
+      await waitFor(() => api.initRequests.length === 1, 'init request')
+      calls.handler({ appId: 1416190, orderId: '1234567890', authorized: false })
+      const result = await promise
+      assert.equal(result.status, 'cancelled')
+      assert.equal(result.orderId, '1234567890')
+      assert.equal(api.finalizeRequests.length, 0)
+      assert.equal(calls.balances, 0)
+      assert.equal(calls.unsubscribed, 1)
+      assert.ok(phases(calls).includes('cancelled'))
+    })
+
+    // ── 5. explicit cancel mid-Overlay ──
+    await test('cancelSteamTopup cancels mid-awaiting_overlay and resolves start as cancelled', async () => {
+      api.initRequests.length = 0
+      api.finalizeRequests.length = 0
+      const { controller, calls } = makeController(api)
+      const promise = controller.start({ packId: 'pack_50' })
+      await waitFor(() => phases(calls).includes('awaiting_overlay'), 'awaiting_overlay')
+      const cancel = await controller.cancel()
+      assert.deepEqual(cancel, { cancelled: true })
+      const result = await promise
+      assert.equal(result.status, 'cancelled')
+      assert.equal(result.orderId, '1234567890')
+      assert.equal(api.finalizeRequests.length, 0)
+      assert.equal(calls.unsubscribed, 1)
+      assert.ok(phases(calls).includes('cancelled'))
+      assert.deepEqual(await controller.cancel(), { cancelled: false })
+    })
+
+    // ── 6. disabled channel ──
+    await test('start: 503 E_STEAM_MICROTXN_DISABLED propagates and unsubscribes', async () => {
+      api.initRequests.length = 0
+      api.initOverride = async (_req, res) => {
+        sendJson(res, 503, {
+          error: { code: 'E_STEAM_MICROTXN_DISABLED', message: 'Steam top-ups are disabled' },
+        })
+        return true
+      }
+      try {
+        const { controller, calls } = makeController(api)
+        await assert.rejects(
+          () => controller.start({ packId: 'pack_5' }),
+          (err) => {
+            assert.match(err.message, /E_STEAM_MICROTXN_DISABLED/)
+            return true
+          },
+        )
+        assert.equal(api.finalizeRequests.length, 0)
+        assert.equal(calls.unsubscribed, 1)
+        assert.ok(phases(calls).includes('error'))
+      } finally {
+        api.initOverride = null
+      }
+    })
+
+    // ── 7. Steam unavailable ──
+    await test('start: subscription failure fails with E_STEAM_UNAVAILABLE before /init', async () => {
+      api.initRequests.length = 0
+      const { controller } = makeController(api, {
+        subscribeAuthResponse: async () => {
+          throw new Error('no-steam')
+        },
+      })
+      await assert.rejects(
+        () => controller.start({ packId: 'pack_5' }),
+        (err) => {
+          assert.match(err.message, /E_STEAM_UNAVAILABLE/)
+          return true
+        },
+      )
+      assert.equal(api.initRequests.length, 0)
+    })
+
+    // ── 8. standalone finalize (idempotent) ──
+    await test('finalizeSteamTopup succeeds, reports replayed, refreshes balance', async () => {
+      api.finalizeRequests.length = 0
+      const { controller, calls } = makeController(api)
+      const first = await controller.finalize('1234567890')
+      const second = await controller.finalize('1234567890')
+      assert.deepEqual(first, {
+        status: 'succeeded',
+        orderId: '1234567890',
+        creditedUsd: '5.00000000',
+        replayed: false,
+        sandbox: false,
+      })
+      assert.equal(second.replayed, true)
+      assert.equal(api.finalizeRequests.length, 2)
+      assert.equal(calls.balances, 2)
+    })
+
+    // ── 9. transient 500 on /finalize ──
+    await test('finalize retries once after a transient 500', async () => {
+      api.finalizeRequests.length = 0
+      let attempts = 0
+      api.finalizeOverride = async (_req, res, body) => {
+        attempts++
+        if (attempts === 1) {
+          sendJson(res, 500, { error: { code: 'E_INTERNAL', message: 'boom' } })
+          return true
+        }
+        sendJson(res, 200, finalizePayload(body.order_id))
+        return true
+      }
+      try {
+        const { controller, calls } = makeController(api)
+        const result = await controller.finalize('1234567890')
+        assert.equal(result.status, 'succeeded')
+        assert.equal(attempts, 2)
+        assert.equal(api.finalizeRequests.length, 2)
+        assert.equal(calls.balances, 1)
+      } finally {
+        api.finalizeOverride = null
+      }
+    })
+
+    // ── 10. 401 on /init refreshes once ──
+    await test('init 401 refreshes the access token once and retries', async () => {
+      api.initRequests.length = 0
+      api.finalizeRequests.length = 0
+      api.initOverride = async (_req, res, body, _api, record) => {
+        if (record.authorization !== 'Bearer fresh-token') {
+          sendJson(res, 401, { error: { code: 'E_UNAUTHORIZED', message: 'expired' } })
+          return true
+        }
+        sendJson(res, 201, initPayload(body.pack_id))
+        return true
+      }
+      try {
+        const { controller, calls } = makeController(api)
+        const promise = controller.start({ packId: 'pack_5' })
+        await waitFor(() => api.initRequests.length === 2, 'init retry')
+        assert.deepEqual(calls.tokens, [false, true])
+        calls.handler({ appId: 1416190, orderId: '1234567890', authorized: true })
+        const result = await promise
+        assert.equal(result.status, 'succeeded')
+        assert.equal(api.initRequests[1].authorization, 'Bearer fresh-token')
+        assert.equal(calls.unsubscribed, 1)
+      } finally {
+        api.initOverride = null
+      }
+    })
+
+    await test('persistent 401 fails as E_OAUTH_EXPIRED without leaking the token', async () => {
+      api.initRequests.length = 0
+      api.initOverride = async (_req, res) => {
+        sendJson(res, 401, { error: { code: 'E_UNAUTHORIZED', message: 'nope' } })
+        return true
+      }
+      try {
+        const secret = 'super-secret-console-token'
+        const { controller } = makeController(api, {
+          getAccessToken: async () => ({ accessToken: secret, origin: api.origin }),
+        })
+        await assert.rejects(
+          () => controller.start({ packId: 'pack_5' }),
+          (err) => {
+            assert.match(err.message, /E_OAUTH_EXPIRED/)
+            assert.equal(err.message.includes(secret), false)
+            return true
+          },
+        )
+      } finally {
+        api.initOverride = null
+      }
+    })
+  } finally {
+    await api.close()
+  }
+
+  console.log(`\n${passed} passed, ${failed} failed`)
+  if (failed > 0) process.exit(1)
+}
+
+main().catch((err) => {
+  console.error(err)
+  process.exit(1)
+})

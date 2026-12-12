@@ -1,0 +1,216 @@
+/**
+ * Pure projection helpers for the FatiaoAI Steam top-up modal.
+ *
+ * The host owns the truth (`steamMicrotxn*` IPC). This module only (a) validates the
+ * pack catalog envelope, (b) turns platform-fee basis points into copy, (c) maps a
+ * canonical `E_*` code out of a wrapped error message, and (d) maps a UI locale to
+ * the language token Steam's in-app purchase overlay expects. No react, no DOM.
+ */
+
+export type SteamTopupPackId = 'pack_5' | 'pack_10' | 'pack_20' | 'pack_50'
+
+export interface SteamTopupPackView {
+  packId: SteamTopupPackId
+  itemId: number
+  creditUsd: string
+  creditCents: number
+  chargeCents: number
+  chargeUsd: string
+  description: string
+}
+
+export interface SteamTopupPacksCatalog {
+  enabled: boolean
+  sandbox: boolean
+  platformFeeBps: number
+  dailyCapUsd: string
+  monthlyCapUsd: string
+  packs: SteamTopupPackView[]
+}
+
+export type SteamTopupPhase =
+  | 'idle'
+  | 'loading'
+  | 'initiating'
+  | 'awaiting_overlay'
+  | 'finalizing'
+  | 'succeeded'
+  | 'cancelled'
+  | 'error'
+
+export const STEAM_TOPUP_PACK_IDS: readonly SteamTopupPackId[] = [
+  'pack_5',
+  'pack_10',
+  'pack_20',
+  'pack_50',
+]
+
+export const STEAM_TOPUP_PHASES: readonly SteamTopupPhase[] = [
+  'idle',
+  'loading',
+  'initiating',
+  'awaiting_overlay',
+  'finalizing',
+  'succeeded',
+  'cancelled',
+  'error',
+]
+
+/** Canonical error codes the host can answer with (wrapped or bare). */
+export const STEAM_TOPUP_ERROR_CODES: readonly string[] = [
+  'E_STEAM_MICROTXN_DISABLED',
+  'E_NO_STEAM',
+  'E_STEAM_UNAVAILABLE',
+  'E_DAILY_CAP_EXCEEDED',
+  'E_MONTHLY_CAP_EXCEEDED',
+  'E_ACCOUNT_SUSPENDED',
+  'E_OAUTH_EXPIRED',
+  'E_TOPUP_TIMEOUT',
+  'E_TOPUP_IN_PROGRESS',
+  'E_ORDER_NOT_FINALIZABLE',
+]
+
+const STEAM_LANGUAGE_BY_LOCALE: Record<string, string> = {
+  zh: 'schinese',
+  'zh-hant': 'tchinese',
+  ja: 'japanese',
+  ko: 'korean',
+  ru: 'russian',
+  es: 'spanish',
+  vi: 'vietnamese',
+  ar: 'arabic',
+}
+
+/**
+ * `3000 -> '30%'`, `2550 -> '25.5%'`. Basis points are the wire unit; the copy is
+ * the percentage users can check against the Steam Wallet charge.
+ */
+export function formatFeePercent(platformFeeBps: number): string {
+  const bps = typeof platformFeeBps === 'number' && Number.isFinite(platformFeeBps) ? platformFeeBps : 0
+  const percent = Math.round((bps / 100) * 100) / 100
+  let text: string
+  if (Number.isInteger(percent)) {
+    text = String(percent)
+  } else {
+    text = percent.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
+  }
+  return `${text}%`
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function toFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim()) {
+    const n = Number(value.trim().replace(/[^0-9.+-]/g, ''))
+    if (Number.isFinite(n)) return n
+  }
+  return null
+}
+
+function toInt(value: unknown): number {
+  const n = toFiniteNumber(value)
+  return n === null ? 0 : Math.round(n)
+}
+
+function toBool(value: unknown, fallback: boolean): boolean {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'number') return value !== 0
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase()
+    if (normalized === 'true' || normalized === '1') return true
+    if (normalized === 'false' || normalized === '0') return false
+  }
+  return fallback
+}
+
+function toText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function formatCents(cents: number): string {
+  return `$${(Number.isFinite(cents) ? cents / 100 : 0).toFixed(2)}`
+}
+
+function toUsd(value: unknown, cents: number): string {
+  const text = toText(value)
+  if (text) {
+    if (/^\$/.test(text)) return text
+    const n = toFiniteNumber(text)
+    if (n !== null) return formatCents(Math.round(n * 100))
+  }
+  return formatCents(cents)
+}
+
+function isPackId(value: unknown): value is SteamTopupPackId {
+  return typeof value === 'string' && (STEAM_TOPUP_PACK_IDS as readonly string[]).includes(value)
+}
+
+function normalizePack(raw: unknown): SteamTopupPackView | null {
+  const record = asRecord(raw)
+  if (!record) return null
+  const packId = record.packId ?? record.pack_id ?? record.id
+  if (!isPackId(packId)) return null
+  const creditCents = toInt(record.creditCents ?? record.credit_cents)
+  const chargeCents = toInt(record.chargeCents ?? record.charge_cents)
+  return {
+    packId,
+    itemId: toInt(record.itemId ?? record.item_id),
+    creditUsd: toUsd(record.creditUsd ?? record.credit_usd, creditCents),
+    creditCents,
+    chargeCents,
+    chargeUsd: toUsd(record.chargeUsd ?? record.charge_usd, chargeCents),
+    description: toText(record.description),
+  }
+}
+
+/**
+ * Accept either a bare catalog or the IPC envelope `{ ok: true, value }`.
+ * Returns `null` when the shape is unusable (no `packs` array); individual
+ * malformed pack rows are dropped rather than breaking the whole grid.
+ */
+export function normalizePacksCatalog(raw: unknown): SteamTopupPacksCatalog | null {
+  const outer = asRecord(raw)
+  if (!outer) return null
+  const payload = asRecord(outer.value) ?? outer
+  const rawPacks = payload.packs
+  if (!Array.isArray(rawPacks)) return null
+  const packs = rawPacks
+    .map(normalizePack)
+    .filter((pack): pack is SteamTopupPackView => pack !== null)
+    .sort((a, b) => STEAM_TOPUP_PACK_IDS.indexOf(a.packId) - STEAM_TOPUP_PACK_IDS.indexOf(b.packId))
+  return {
+    enabled: toBool(payload.enabled, false),
+    sandbox: toBool(payload.sandbox, false),
+    platformFeeBps: toInt(payload.platformFeeBps ?? payload.platform_fee_bps),
+    dailyCapUsd: toText(payload.dailyCapUsd ?? payload.daily_cap_usd),
+    monthlyCapUsd: toText(payload.monthlyCapUsd ?? payload.monthly_cap_usd),
+    packs,
+  }
+}
+
+/** First canonical code found in a (possibly wrapped) host message, else `null`. */
+export function parseSteamTopupErrorCode(raw: string): string | null {
+  if (typeof raw !== 'string' || !raw) return null
+  for (const code of STEAM_TOPUP_ERROR_CODES) {
+    if (raw.includes(code)) return code
+  }
+  return null
+}
+
+/** UI locale -> Steam overlay language token (default `english`). */
+export function steamLanguageFromLocale(locale: string): string {
+  const code = String(locale || '').trim().toLowerCase()
+  if (!code) return 'english'
+  if (code === 'zh-hant' || code.startsWith('zh-hant') || code.startsWith('zh-tw') || code.startsWith('zh-hk')) {
+    return 'tchinese'
+  }
+  if (STEAM_LANGUAGE_BY_LOCALE[code]) return STEAM_LANGUAGE_BY_LOCALE[code]
+  const base = code.split('-')[0]
+  if (base === 'zh') return 'schinese'
+  return STEAM_LANGUAGE_BY_LOCALE[base] ?? 'english'
+}
