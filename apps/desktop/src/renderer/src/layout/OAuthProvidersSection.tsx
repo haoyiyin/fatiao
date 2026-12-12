@@ -850,7 +850,7 @@ export function OAuthProvidersSection(
                   <div className="ft-oauth-row-content">
                     <div className="ft-oauth-row-name">
                       {row.displayName}
-                      {statusInfo.planBadge && <span className="ft-oauth-pill">{statusInfo.planBadge}</span>}
+                      {statusInfo.planBadge && statusInfo.planBadge.trim().toLowerCase() !== row.displayName.trim().toLowerCase() && <span className="ft-oauth-pill">{statusInfo.planBadge}</span>}
                       {(() => {
                         const cfg = getProviderRegionConfig(row.id!)
                         const region = statusInfo.region
@@ -909,6 +909,21 @@ export function OAuthProvidersSection(
                           </div>
                         )
                       }
+                      // The staged-unlock line is the only place the user can
+                      // see HOW MUCH is still pending and how long is left, so
+                      // the copy carries the real `$` amount and day count
+                      // instead of a static "stage 1 granted" label.
+                      const bonusStatusText =
+                        fatiaoBalance.bonusStatus === 'stage1_granted'
+                          ? t(locale, 'oauth.fatiao.bonus.stage1_granted', {
+                              pending: formatUsdAmount(fatiaoBalance.pendingUsd),
+                              days: String(fatiaoBalance.ownershipDaysRemaining),
+                            })
+                          : fatiaoBalance.bonusStatus === 'frozen'
+                            ? t(locale, 'oauth.fatiao.bonus.frozen', {
+                                amount: formatUsdAmount(fatiaoBalance.frozenUsd),
+                              })
+                            : t(locale, `oauth.fatiao.bonus.${fatiaoBalance.bonusStatus}`)
                       return (
                         <div className="ft-oauth-balance-block" data-ft-oauth-fatiao-balance="1">
                           <div className="ft-oauth-balance-label">{t(locale, 'oauth.fatiao.balance')}</div>
@@ -919,7 +934,7 @@ export function OAuthProvidersSection(
                             className={`ft-oauth-bonus-status ft-oauth-bonus-status--${fatiaoBalance.bonusStatus}`}
                             data-ft-oauth-fatiao-bonus-status={fatiaoBalance.bonusStatus}
                           >
-                            {t(locale, `oauth.fatiao.bonus.${fatiaoBalance.bonusStatus}`)}
+                            {bonusStatusText}
                           </div>
                         </div>
                       )

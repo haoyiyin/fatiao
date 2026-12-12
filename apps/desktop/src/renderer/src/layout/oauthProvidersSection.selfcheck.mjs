@@ -1108,7 +1108,7 @@ check('returns null for an unknown message', parseFatiaoAuthErrorCode('boom') ==
 
 console.log('[F4] FatiaoAI row renders the wallet block and NO quota ring')
 providersList = [
-  { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+  { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected', planBadge: 'FatiaoAI' },
   { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
 ]
 quotasMap = {
@@ -1119,7 +1119,16 @@ quotasMap = {
     quotaSupport: 'active',
     windows: [
       FATIAO_BALANCE_WINDOW(1, '$1.00'),
-      FATIAO_BONUS_WINDOW({ bonusStatus: 'stage1_granted', availableUsd: 1, grantedUsd: 2, pendingUsd: 3, totalUsd: 5, steamLinked: true }),
+      FATIAO_BONUS_WINDOW({
+        bonusStatus: 'stage1_granted',
+        availableUsd: 1,
+        grantedUsd: 1,
+        pendingUsd: 4,
+        totalUsd: 5,
+        steamLinked: true,
+        ownershipDaysRequired: 14,
+        ownershipDaysElapsed: 2,
+      }),
     ],
   },
   'claude-oauth': {
@@ -1145,14 +1154,74 @@ check('balance amount is the formatted USD value ($1.00)', amountEl && texts(wal
 const bonusEl = elements(fatiaoRowTree).find(n => n.props?.['data-ft-oauth-fatiao-bonus-status'] === 'stage1_granted')
 check('bonus status line carries data-ft-oauth-fatiao-bonus-status="stage1_granted"', !!bonusEl, 'missing')
 check(
-  'bonus status copy is the localized stage-1 sentence',
-  bonusEl && texts(walk(bonusEl)).join('') === t('en', 'oauth.fatiao.bonus.stage1_granted'),
+  'bonus status copy is the localized stage-1 sentence with the real pending amount and remaining days',
+  bonusEl && texts(walk(bonusEl)).join('') === t('en', 'oauth.fatiao.bonus.stage1_granted', { pending: '$4.00', days: '12' }),
   JSON.stringify(bonusEl ? texts(walk(bonusEl)).join('') : null),
+)
+check(
+  'stage-1 line renders $4.00 pending + 12 days left (not a static label)',
+  bonusEl && texts(walk(bonusEl)).join('').includes('$4.00') && texts(walk(bonusEl)).join('').includes('12d left'),
+  JSON.stringify(bonusEl ? texts(walk(bonusEl)).join('') : null),
+)
+const fatiaoPillTexts = elements(fatiaoRowTree)
+  .filter(n => n.props?.className === 'ft-oauth-pill')
+  .map(n => texts(walk(n)).join(''))
+check(
+  'a planBadge equal to the row displayName is NOT rendered as a redundant pill',
+  !fatiaoPillTexts.some(txt => txt.trim().toLowerCase() === 'fatiaoai'),
+  JSON.stringify(fatiaoPillTexts),
 )
 check('FatiaoAI row renders NO QuotaRing', byType(fatiaoRowTree, QuotaRing).length === 0, `count=${byType(fatiaoRowTree, QuotaRing).length}`)
 check('the other connected provider still renders its QuotaRing', !!claudeRow && byType(walk(claudeRow), QuotaRing).length === 1, `count=${claudeRow ? byType(walk(claudeRow), QuotaRing).length : 'no row'}`)
 check('no balance block leaks into a non-FatiaoAI row', !!claudeRow && elements(walk(claudeRow)).every(n => n.props?.['data-ft-oauth-fatiao-balance'] === undefined))
 check('FatiaoAI readout has zero raw i18n keys', !/oauth\./.test(texts(walk(balanceBlock[0] ?? [])).join('')), JSON.stringify(texts(walk(balanceBlock[0] ?? [])).join('')))
+
+console.log('[F4b] a distinct planBadge (Steam) IS still rendered as a pill')
+providersList = [
+  { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected', planBadge: 'Steam' },
+]
+quotasMap = {}
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+tree = await mount()
+const steamRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
+const steamPillTexts = (steamRow ? elements(walk(steamRow)) : [])
+  .filter(n => n.props?.className === 'ft-oauth-pill')
+  .map(n => texts(walk(n)).join(''))
+check('planBadge === "Steam" renders a "Steam" pill next to FatiaoAI', steamPillTexts.includes('Steam'), JSON.stringify(steamPillTexts))
+
+console.log('[F4c] frozen bonus renders the frozen USD amount')
+providersList = [
+  { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+]
+quotasMap = {
+  [FATIAOAI_OAUTH_PROVIDER_ID]: {
+    providerId: FATIAOAI_OAUTH_PROVIDER_ID,
+    status: 'ok',
+    source: 'active',
+    quotaSupport: 'active',
+    windows: [
+      FATIAO_BALANCE_WINDOW(0, '$0.00'),
+      FATIAO_BONUS_WINDOW({ bonusStatus: 'frozen', frozenUsd: 0.6, totalUsd: 5, steamLinked: true }),
+    ],
+  },
+}
+calls.length = 0
+Runtime.reset()
+tree = await mount()
+const frozenBonusEl = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-bonus-status'] === 'frozen')
+check('frozen row renders data-ft-oauth-fatiao-bonus-status="frozen"', !!frozenBonusEl, 'missing')
+check(
+  'frozen bonus copy is localized and carries the frozen amount ($0.60)',
+  frozenBonusEl && texts(walk(frozenBonusEl)).join('') === t('en', 'oauth.fatiao.bonus.frozen', { amount: '$0.60' }),
+  JSON.stringify(frozenBonusEl ? texts(walk(frozenBonusEl)).join('') : null),
+)
+check(
+  'frozen line is not a static label (renders $0.60)',
+  frozenBonusEl && texts(walk(frozenBonusEl)).join('').includes('$0.60'),
+  JSON.stringify(frozenBonusEl ? texts(walk(frozenBonusEl)).join('') : null),
+)
 
 console.log('[F5] FatiaoAI row states: loading vs unavailable')
 providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
