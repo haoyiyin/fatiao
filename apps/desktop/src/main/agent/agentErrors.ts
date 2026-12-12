@@ -7,6 +7,7 @@ export type AgentErrorCode =
   | 'E_MODEL_AUTH'
   | 'E_MODEL_RATE'
   | 'E_MODEL_BALANCE'
+  | 'E_MODEL_UNAVAILABLE'
   | 'E_MODEL_NETWORK'
   | 'E_MODEL_ERROR'
   | 'E_CONTEXT_OVERFLOW'
@@ -25,6 +26,11 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   // 或换模型。以前这类错误落到 E_MODEL_ERROR（「模型响应超时或调用失败」），把人
   // 引向网络/模型方向（QA15 R2：`400 You have insufficient credits`）。
   E_MODEL_BALANCE: '模型额度不足（上游返回余额不足）。请充值或更换模型。',
+  // 上游暂时没有可用供给（`503 E_CAPACITY_UNAVAILABLE` / `E_PRICING_UNAVAILABLE` /
+  // `provider_temporarily_unavailable` / `no eligible provider capacity`）：既不是额度
+  // 用尽（充值无用），也不是限流，更不是超时。以前这类 503 落到 E_MODEL_ERROR
+  // （「模型响应超时或调用失败」），把人引向网络/密钥方向。
+  E_MODEL_UNAVAILABLE: '当前模型暂无可用供给。请切换到其他模型，或稍后重试。',
   E_MODEL_NETWORK: '无法连接模型服务。请检查网络后重试。',
   E_MODEL_ERROR: '模型响应超时或调用失败。请稍后重试；若持续失败，可在「设置 → 模型」更换模型。',
   // Sandboxed worker died before it produced a single frame for this run (see
@@ -233,13 +239,31 @@ export function classifyAgentError(
     // `insufficient credits` (the bundled key's `400 … Please purchase more
     // credits`) and `credits exhausted` / `out of credits` are the same account
     // quota failure as 402 / 余额不足 — they must NOT borrow the timeout copy.
-    if (/insufficient.{0,20}balance|insufficient.{0,20}credit|\b402\b|余额不足|credits? (have )?(been )?exhausted|out of credits/i.test(msg)) {
+    if (
+      /insufficient.{0,20}balance|insufficient.{0,20}credit|E_INSUFFICIENT_CREDITS|\b402\b|余额不足|credits? (have )?(been )?exhausted|out of credits/i.test(
+        msg,
+      )
+    ) {
       return {
         code: 'E_MODEL_BALANCE',
         message: FRIENDLY_ZH.E_MODEL_BALANCE,
       }
     }
     return { code: 'E_MODEL_RATE', message: FRIENDLY_ZH.E_MODEL_RATE }
+  }
+  // Upstream has no supply for this model right now (`503 E_CAPACITY_UNAVAILABLE`,
+  // `503 E_PRICING_UNAVAILABLE`, `provider_temporarily_unavailable`,
+  // `no eligible provider capacity`, `no active price for this model`). Matched
+  // after the balance/rate rules (a wrapped 402/429 keeps its own copy) and
+  // BEFORE auth/network/timeout: none of these words carry 401/403, but the
+  // envelope can, and the fall-through copy (「模型响应超时或调用失败」) sends the
+  // user after their network for what is really a temporary supply shortage.
+  if (
+    /E_CAPACITY_UNAVAILABLE|E_PRICING_UNAVAILABLE|provider_temporarily_unavailable|no eligible provider capacity|no active price for this model|当前模型暂无可用供给/i.test(
+      msg,
+    )
+  ) {
+    return { code: 'E_MODEL_UNAVAILABLE', message: FRIENDLY_ZH.E_MODEL_UNAVAILABLE }
   }
   if (
     /\b401\b|\b403\b|Unauthorized|invalid.?api.?key|Incorrect API key|authentication|鉴权失败/i.test(

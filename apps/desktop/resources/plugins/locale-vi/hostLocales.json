@@ -135,6 +135,7 @@
     "chat.err.E_MODEL_AUTH": "Xác thực mô hình thất bại. Kiểm tra API key hoặc đăng nhập lại.",
     "chat.err.E_MODEL_RATE": "Bị giới hạn tốc độ từ nhà cung cấp mô hình. Vui lòng thử lại sau.",
     "chat.err.E_MODEL_BALANCE": "Mô hình đã hết hạn mức (nhà cung cấp báo không đủ số dư). Hãy nạp thêm hoặc chuyển sang mô hình khác.",
+    "chat.err.E_MODEL_UNAVAILABLE": "Mô hình đã chọn hiện không có nguồn cung khả dụng. Hãy chuyển sang mô hình khác hoặc thử lại sau.",
     "chat.err.E_MODEL_NETWORK": "Không thể kết nối dịch vụ mô hình. Kiểm tra mạng rồi thử lại.",
     "chat.err.E_MODEL_ERROR": "Phản hồi mô hình quá hạn hoặc gọi mô hình thất bại. Thử lại sau ít phút; nếu vẫn lỗi, hãy thử một mô hình khác trong Cài đặt → Mô hình.",
     "chat.err.E_SANDBOX_UNAVAILABLE": "Chế độ hộp cát đang bật nhưng lượt chạy này không thể chạy trong hộp cát nên đã dừng (không chạy thay bằng chế độ thường). Hãy tắt hộp cát trong 「Cài đặt → Chung」 rồi thử lại.",
