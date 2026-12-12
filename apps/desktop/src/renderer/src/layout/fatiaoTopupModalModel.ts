@@ -4,7 +4,7 @@
  * The host owns the truth (`steamMicrotxn*` IPC). This module only (a) validates the
  * pack catalog envelope, (b) turns platform-fee basis points into copy, (c) maps a
  * canonical `E_*` code out of a wrapped error message, and (d) maps a UI locale to
- * the language token Steam's in-app purchase overlay expects. No react, no DOM.
+ * the ISO 639-1 code `ISteamMicroTxn/InitTxn` expects. No react, no DOM.
  */
 
 export type SteamTopupPackId = 'pack_5' | 'pack_10' | 'pack_20' | 'pack_50'
@@ -70,15 +70,20 @@ export const STEAM_TOPUP_ERROR_CODES: readonly string[] = [
   'E_ORDER_NOT_FINALIZABLE',
 ]
 
+/**
+ * Steam's `language` argument is an ISO 639-1 code, not the overlay's own token.
+ * `english` / `schinese` / `tchinese` answer `errorcode 3 (Invalid language for
+ * app)` from `ISteamMicroTxn/InitTxn/v3`; `en` / `zh` / `ja` succeed.
+ */
 const STEAM_LANGUAGE_BY_LOCALE: Record<string, string> = {
-  zh: 'schinese',
-  'zh-hant': 'tchinese',
-  ja: 'japanese',
-  ko: 'korean',
-  ru: 'russian',
-  es: 'spanish',
-  vi: 'vietnamese',
-  ar: 'arabic',
+  en: 'en',
+  zh: 'zh',
+  ja: 'ja',
+  ko: 'ko',
+  es: 'es',
+  ru: 'ru',
+  vi: 'vi',
+  ar: 'ar',
 }
 
 /**
@@ -202,15 +207,19 @@ export function parseSteamTopupErrorCode(raw: string): string | null {
   return null
 }
 
-/** UI locale -> Steam overlay language token (default `english`). */
+/**
+ * UI locale -> ISO 639-1 `language` code for `ISteamMicroTxn/InitTxn/v3`
+ * (default `en`). Every Chinese variant collapses to `zh` first, so `zh-Hant`
+ * does not accidentally fall through to the English default.
+ */
 export function steamLanguageFromLocale(locale: string): string {
-  const code = String(locale || '').trim().toLowerCase()
-  if (!code) return 'english'
-  if (code === 'zh-hant' || code.startsWith('zh-hant') || code.startsWith('zh-tw') || code.startsWith('zh-hk')) {
-    return 'tchinese'
-  }
-  if (STEAM_LANGUAGE_BY_LOCALE[code]) return STEAM_LANGUAGE_BY_LOCALE[code]
+  const code = String(locale ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, '-')
+  if (!code) return 'en'
+  const exact = STEAM_LANGUAGE_BY_LOCALE[code]
+  if (exact) return exact
   const base = code.split('-')[0]
-  if (base === 'zh') return 'schinese'
-  return STEAM_LANGUAGE_BY_LOCALE[base] ?? 'english'
+  return STEAM_LANGUAGE_BY_LOCALE[base] ?? 'en'
 }
