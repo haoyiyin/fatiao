@@ -2,20 +2,29 @@
  * Steam Wallet MicroTxn (ISteamMicroTxn) top-up bridge — pure, Electron-free.
  *
  * Fixed top-up packs are fetched from the FatiaoAI console, a purchase is
- * initiated there with the console access token, the user authorises it in the
- * Steam Overlay, and Valve's `MicroTxnAuthorizationResponse_t` callback carries
- * the order id back to us. Finalisation happens on the console, which credits
- * the wallet; we then refresh the local `fatiaoai-oauth` quota snapshot so the
- * UI shows the new balance (and the Stage 2 unlock) without delay.
+ * initiated there with the console access token, and the user authorises it.
+ * Two checkout modes exist:
+ *  - `client` (`user_session: 'client'`) — the Steam Overlay; Valve's
+ *    `MicroTxnAuthorizationResponse_t` callback carries the order id back to us.
+ *    Only works when GameOverlayRenderer is injected (Steam-launched x64 build).
+ *  - `web` (`user_session: 'web'`, the default for the app) — the console answers
+ *    with an https `steamUrl` on Valve's own checkout origins; the host opens it
+ *    in the system browser and polls `/finalize` until Steam has approved it.
+ * Finalisation happens on the console, which credits the wallet; we then refresh
+ * the local `fatiaoai-oauth` quota snapshot so the UI shows the new balance (and
+ * the Stage 2 unlock) without delay.
  *
  * Invariants:
  *  - Never import `electron` at module top level: the selfcheck imports this
  *    file directly with `node --import tsx`.
  *  - Every request uses `redirect: 'error'` and a deadline: a bearer token is
  *    never replayed to a 3xx target.
- *  - The callback is subscribed BEFORE `/init` so a fast Overlay response can
- *    never be missed; events that arrive before we know the order id are
- *    buffered and matched as soon as `/init` returns.
+ *  - In `client` mode the callback is subscribed BEFORE `/init` so a fast Overlay
+ *    response can never be missed; events that arrive before we know the order id
+ *    are buffered and matched as soon as `/init` returns.
+ *  - A checkout URL is only ever opened after `validateSteamCheckoutUrl`: https,
+ *    no credentials, and one of Valve's checkout origins. Anything else is a
+ *    compromised console response, not something to hand to a browser.
  *  - Canonical backend codes (`E_STEAM_MICROTXN_DISABLED`, …) are preserved and
  *    every message passes through `sanitizeOAuthError` so tokens never leak.
  */
@@ -105,6 +114,9 @@ export interface SteamMicrotxnTokenResult {
   origin: string
 }
 
+/** Which MicroTxn checkout surface the console should hand back to us. */
+export type SteamCheckoutSession = 'web' | 'client'
+
 export interface SteamMicrotxnDeps {
   fetchFn?: typeof fetch
   origin?: string
@@ -115,6 +127,14 @@ export interface SteamMicrotxnDeps {
   subscribeAuthResponse?: (
     handler: (ev: SteamMicrotxnAuthEvent) => void,
   ) => Promise<() => void>
+  /**
+   * Overlay-free checkout. Providing it (without an explicit `userSession`)
+   * selects `web` mode: `/init` returns a `steamUrl` which the host opens in the
+   * user's browser and then polls `/finalize` for the Steam approval.
+   */
+  userSession?: SteamCheckoutSession
+  openCheckoutUrl?: (url: string) => Promise<void> | void
+  webPollIntervalMs?: number
   onBalanceUpdated?: () => Promise<void> | void
   overlayTimeoutMs?: number
   onStatus?: (ev: SteamMicrotxnStatusEvent) => void
@@ -133,18 +153,64 @@ const INIT_TIMEOUT_MS = 20_000
 const FINALIZE_TIMEOUT_MS = 20_000
 const FINALIZE_RETRY_DELAY_MS = 600
 const DEFAULT_OVERLAY_TIMEOUT_MS = 5 * 60 * 1000
+const DEFAULT_WEB_POLL_INTERVAL_MS = 3_000
+
+/** `user_session: 'web'` checkout may only be opened on Valve's own origins. */
+const STEAM_CHECKOUT_HOSTS: readonly string[] = [
+  'checkout.steampowered.com',
+  'store.steampowered.com',
+]
+
+/** `/finalize` answers that mean "the user has not approved it yet" — keep polling. */
+const FINALIZE_PENDING_CODE = 'E_STEAM_MICROTXN_FINALIZE_FAILED'
+/** `/finalize` answers that can never become a credit — stop polling. */
+const FINALIZE_TERMINAL_CODES: readonly string[] = [
+  'E_ORDER_NOT_FINALIZABLE',
+  'E_OAUTH_EXPIRED',
+]
 
 export class SteamMicrotxnError extends Error {
   readonly code: string
   readonly transient: boolean
+  /** HTTP status when the error came from a non-2xx response. */
+  readonly status?: number
 
-  constructor(code: string, message: string, opts?: { transient?: boolean }) {
+  constructor(code: string, message: string, opts?: { transient?: boolean; status?: number }) {
     const safe = sanitizeOAuthError(message) || code
     super(`${code}: ${safe}`)
     this.name = 'SteamMicrotxnError'
     this.code = code
     this.transient = Boolean(opts?.transient)
+    if (typeof opts?.status === 'number') this.status = opts.status
   }
+}
+
+/**
+ * Reject anything that is not an https URL on Valve's checkout origins.
+ *
+ * The `steamUrl` in the `/init` response is opened in the user's browser, so a
+ * compromised or misconfigured console must not be able to hand us
+ * `javascript:`, `http:` (downgrade) or `https://evil.example/` — or smuggle
+ * credentials into the authority. Returns the normalised URL to open.
+ */
+export function validateSteamCheckoutUrl(raw: unknown): string {
+  const invalid = (): never => {
+    throw new SteamMicrotxnError(
+      'E_STEAM_MICROTXN_INVALID_RESPONSE',
+      'Invalid Steam checkout URL',
+    )
+  }
+  if (typeof raw !== 'string' || raw.trim().length === 0) return invalid()
+  let parsed: URL
+  try {
+    parsed = new URL(raw.trim())
+  } catch {
+    return invalid()
+  }
+  if (parsed.protocol !== 'https:') return invalid()
+  if (parsed.username !== '' || parsed.password !== '') return invalid()
+  if (!STEAM_CHECKOUT_HOSTS.includes(parsed.hostname.toLowerCase())) return invalid()
+  return parsed.toString()
 }
 
 interface StoredOrder {
@@ -152,6 +218,8 @@ interface StoredOrder {
   sandbox: boolean
   creditUsd: string
   replayed: boolean
+  /** Presence of this is what `web` mode needs; `client` mode ignores it. */
+  steamUrl: string | null
 }
 
 interface ActiveAttempt {
@@ -164,6 +232,9 @@ interface ActiveAttempt {
   authHandled: boolean
   cancelRequested: boolean
   timer: ReturnType<typeof setTimeout> | null
+  /** `web` mode: the cancellable `/finalize` poll loop. */
+  pollTimer: ReturnType<typeof setTimeout> | null
+  pollStopped: boolean
   deferred: ReturnType<typeof createDeferred<SteamMicrotxnStartResult>>
 }
 
@@ -269,6 +340,12 @@ function parseOrder(payload: unknown): StoredOrder {
     sandbox: order.sandbox === true,
     creditUsd: asString(order.creditUsd) ?? '0',
     replayed: root.replayed === true,
+    steamUrl:
+      asString(order.steamUrl) ??
+      asString(order.steam_url) ??
+      asString(root.steamUrl) ??
+      asString(root.steam_url) ??
+      null,
   }
 }
 
@@ -386,6 +463,17 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
   const getAccessToken = deps.getAccessToken ?? ((opts) => defaultGetAccessToken(origin, opts))
   const subscribeAuthResponse = deps.subscribeAuthResponse ?? defaultSubscribeAuthResponse
   const overlayTimeoutMs = deps.overlayTimeoutMs ?? DEFAULT_OVERLAY_TIMEOUT_MS
+  const webPollIntervalMs = Math.max(10, deps.webPollIntervalMs ?? DEFAULT_WEB_POLL_INTERVAL_MS)
+  /**
+   * `web` mode is selected by an explicit `userSession: 'web'`, or implicitly by
+   * a host that provides `openCheckoutUrl` without pinning a session. Everything
+   * else — including every existing caller and test that injects
+   * `subscribeAuthResponse` — keeps the Overlay (`client`) behaviour.
+   */
+  const checkoutSession: SteamCheckoutSession =
+    deps.userSession === 'web' || (deps.userSession === undefined && deps.openCheckoutUrl !== undefined)
+      ? 'web'
+      : 'client'
   const emit = (ev: SteamMicrotxnStatusEvent): void => {
     try {
       deps.onStatus?.(ev)
@@ -507,10 +595,11 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
   async function initOrder(
     packId: SteamTopupPackId,
     language?: string,
+    userSession: SteamCheckoutSession = 'client',
   ): Promise<StoredOrder> {
     const body: Record<string, unknown> = {
       pack_id: packId,
-      user_session: 'client',
+      user_session: userSession,
       idempotency_key: randomUUID(),
     }
     if (typeof language === 'string' && language.trim().length > 0) {
@@ -527,7 +616,16 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
     return order
   }
 
-  async function finalizeOrder(orderId: string): Promise<SteamMicrotxnFinalizeResult> {
+  /**
+   * One `/finalize` call. `retry: false` makes it single-shot apart from the
+   * single 401 token refresh: the `web` poll loop owns retry cadence, so an
+   * internal 5xx retry would double every tick's latency and request count.
+   */
+  async function finalizeOrder(
+    orderId: string,
+    opts?: { retry?: boolean },
+  ): Promise<SteamMicrotxnFinalizeResult> {
+    const retry = opts?.retry !== false
     let token = await resolveToken()
     let refreshed = false
     let retried = false
@@ -545,7 +643,7 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
           token.accessToken,
         )
       } catch (err) {
-        if (!retried) {
+        if (retry && !retried) {
           retried = true
           await delay(FINALIZE_RETRY_DELAY_MS)
           continue
@@ -557,15 +655,17 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
         token = await resolveToken({ forceRefresh: true })
         continue
       }
-      if (res.status >= 500 && !retried) {
+      if (retry && res.status >= 500 && !retried) {
         retried = true
         await delay(FINALIZE_RETRY_DELAY_MS)
         continue
       }
       if (!res.ok) {
         const mapped = await readApiError(res)
-        if (res.status === 401) throw new SteamMicrotxnError('E_OAUTH_EXPIRED', mapped.message)
-        throw new SteamMicrotxnError(mapped.code, mapped.message)
+        if (res.status === 401) {
+          throw new SteamMicrotxnError('E_OAUTH_EXPIRED', mapped.message, { status: 401 })
+        }
+        throw new SteamMicrotxnError(mapped.code, mapped.message, { status: res.status })
       }
       const payload = await res.json().catch(() => undefined)
       const order = parseOrder(payload)
@@ -584,6 +684,64 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
       clearTimeout(attempt.timer)
       attempt.timer = null
     }
+    attempt.pollStopped = true
+    if (attempt.pollTimer) {
+      clearTimeout(attempt.pollTimer)
+      attempt.pollTimer = null
+    }
+  }
+
+  /**
+   * "Not approved yet" vs "never going to be credited". Only the latter stops the
+   * poll loop early; everything unknown keeps waiting for the overall timeout,
+   * because a flaky console answer must not throw away a paid order.
+   */
+  function isRetryablePollError(err: unknown): boolean {
+    const error = preserveError(err)
+    if (error.code === FINALIZE_PENDING_CODE) return true
+    if (FINALIZE_TERMINAL_CODES.includes(error.code)) return false
+    const httpStatus =
+      error.status ??
+      (/^E_STEAM_MICROTXN_HTTP_(\d{3})$/.test(error.code)
+        ? Number(error.code.slice('E_STEAM_MICROTXN_HTTP_'.length))
+        : 0)
+    if (httpStatus === 404 || httpStatus === 409) return false
+    return true
+  }
+
+  /** `web` mode: poll `/finalize` until Steam reports the checkout as approved. */
+  function startWebPolling(attempt: ActiveAttempt, orderId: string): void {
+    attempt.pollStopped = false
+    const tick = async (): Promise<void> => {
+      attempt.pollTimer = null
+      if (attempt.pollStopped || attempt.settled) return
+      try {
+        // Single-shot: the loop itself is the retry mechanism.
+        const result = await finalizeOrder(orderId, { retry: false })
+        if (attempt.pollStopped || attempt.settled) return
+        await settleSucceeded(attempt, {
+          orderId: result.orderId,
+          sandbox: result.sandbox,
+          creditUsd: result.creditedUsd,
+          replayed: result.replayed,
+          steamUrl: null,
+        })
+        return
+      } catch (err) {
+        if (attempt.pollStopped || attempt.settled) return
+        if (!isRetryablePollError(err)) {
+          settleError(attempt, err)
+          return
+        }
+      }
+      if (attempt.pollStopped || attempt.settled) return
+      attempt.pollTimer = setTimeout(() => {
+        void tick()
+      }, webPollIntervalMs)
+    }
+    attempt.pollTimer = setTimeout(() => {
+      void tick()
+    }, webPollIntervalMs)
   }
 
   function settleCancelled(attempt: ActiveAttempt): void {
@@ -668,6 +826,7 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
         sandbox: result.sandbox,
         creditUsd: result.creditedUsd,
         replayed: result.replayed,
+        steamUrl: null,
       })
     } catch (err) {
       settleError(attempt, err)
@@ -694,6 +853,8 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
         authHandled: false,
         cancelRequested: false,
         timer: null,
+        pollTimer: null,
+        pollStopped: false,
         deferred: createDeferred<SteamMicrotxnStartResult>(),
       }
       active = attempt
@@ -701,6 +862,64 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
       let unsubscribe: (() => void) | null = null
       try {
         emit({ phase: 'initiating', packId })
+
+        // ── `web` checkout: no Overlay SDK, no callback subscription ──
+        if (checkoutSession === 'web') {
+          const order = await initOrder(packId, language, 'web')
+          attempt.orderId = order.orderId
+          attempt.sandbox = order.sandbox
+          attempt.creditUsd = order.creditUsd
+
+          // Validate before handing the URL to the browser: only Valve's https
+          // checkout origins may be opened.
+          let checkoutUrl: string
+          try {
+            checkoutUrl = validateSteamCheckoutUrl(order.steamUrl)
+          } catch (err) {
+            throw preserveError(err)
+          }
+          const openCheckoutUrl = deps.openCheckoutUrl
+          if (typeof openCheckoutUrl !== 'function') {
+            throw new SteamMicrotxnError(
+              'E_STEAM_UNAVAILABLE',
+              'Steam Checkout is not available on this platform',
+            )
+          }
+          try {
+            await openCheckoutUrl(checkoutUrl)
+          } catch (err) {
+            throw new SteamMicrotxnError(
+              'E_STEAM_UNAVAILABLE',
+              `Could not open Steam Checkout: ${errorText(err)}`,
+            )
+          }
+
+          if (attempt.cancelRequested || attempt.settled) {
+            settleCancelled(attempt)
+            return await attempt.deferred.promise
+          }
+
+          // Reuse the Overlay phase name: preload, renderer and i18n stay unchanged.
+          emit({
+            phase: 'awaiting_overlay',
+            packId,
+            orderId: attempt.orderId,
+            sandbox: attempt.sandbox,
+          })
+
+          attempt.timer = setTimeout(() => {
+            settleError(
+              attempt,
+              new SteamMicrotxnError(
+                'E_TOPUP_TIMEOUT',
+                'Steam Checkout purchase timed out',
+              ),
+            )
+          }, overlayTimeoutMs)
+          startWebPolling(attempt, attempt.orderId)
+
+          return await attempt.deferred.promise
+        }
 
         // Subscribe BEFORE /init: a fast Overlay confirmation must not be lost.
         try {
@@ -724,7 +943,7 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
           )
         }
 
-        const order = await initOrder(packId, language)
+        const order = await initOrder(packId, language, checkoutSession)
         attempt.orderId = order.orderId
         attempt.sandbox = order.sandbox
         attempt.creditUsd = order.creditUsd
@@ -780,6 +999,25 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
 
     async finalize(orderId: string): Promise<SteamMicrotxnFinalizeResult> {
       const result = await finalizeOrder(orderId)
+      const attempt = active
+      if (
+        attempt &&
+        !attempt.settled &&
+        attempt.orderId &&
+        String(attempt.orderId) === String(orderId)
+      ) {
+        // The manual "Already paid? Verify and credit" click also completes the
+        // pending start() promise and stops the `web` poll loop, so the modal
+        // settles once instead of waiting for (or racing) the next poll tick.
+        await settleSucceeded(attempt, {
+          orderId: result.orderId,
+          sandbox: result.sandbox,
+          creditUsd: result.creditedUsd,
+          replayed: result.replayed,
+          steamUrl: null,
+        })
+        return result
+      }
       try {
         await deps.onBalanceUpdated?.()
       } catch {

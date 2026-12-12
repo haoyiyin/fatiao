@@ -243,10 +243,12 @@ for (const code of STEAM_TOPUP_ERROR_CODES) {
   check(`parseSteamTopupErrorCode knows ${code}`, parseSteamTopupErrorCode(`x ${code} y`) === code)
 }
 
-check('steamLanguageFromLocale zh -> schinese', steamLanguageFromLocale('zh') === 'schinese')
-check('steamLanguageFromLocale zh-hant -> tchinese', steamLanguageFromLocale('zh-hant') === 'tchinese' && steamLanguageFromLocale('zh-Hant') === 'tchinese')
-check('steamLanguageFromLocale ja/ko/ru/es/vi/ar map to Steam tokens', steamLanguageFromLocale('ja') === 'japanese' && steamLanguageFromLocale('ko') === 'korean' && steamLanguageFromLocale('ru') === 'russian' && steamLanguageFromLocale('es') === 'spanish' && steamLanguageFromLocale('vi') === 'vietnamese' && steamLanguageFromLocale('ar') === 'arabic')
-check('steamLanguageFromLocale unknown -> english', steamLanguageFromLocale('fr') === 'english' && steamLanguageFromLocale('') === 'english')
+check('steamLanguageFromLocale en -> en (ISO 639-1)', steamLanguageFromLocale('en') === 'en' && steamLanguageFromLocale('en-US') === 'en')
+check('steamLanguageFromLocale every zh variant -> zh', ['zh', 'zh-CN', 'zh-Hans', 'zh-Hant', 'zh-TW', 'zh-HK', 'zh-hans', 'zh_cn'].every((l) => steamLanguageFromLocale(l) === 'zh'), ['zh', 'zh-CN', 'zh-Hans', 'zh-Hant', 'zh-TW', 'zh-HK', 'zh-hans', 'zh_cn'].map((l) => `${l}=${steamLanguageFromLocale(l)}`).join(','))
+check('steamLanguageFromLocale ja/ko/ru/es/vi/ar map to ISO 639-1', steamLanguageFromLocale('ja') === 'ja' && steamLanguageFromLocale('ko') === 'ko' && steamLanguageFromLocale('ru') === 'ru' && steamLanguageFromLocale('es') === 'es' && steamLanguageFromLocale('vi') === 'vi' && steamLanguageFromLocale('ar') === 'ar')
+check('steamLanguageFromLocale drops BCP-47 region suffixes', steamLanguageFromLocale('ja-JP') === 'ja' && steamLanguageFromLocale('es-MX') === 'es' && steamLanguageFromLocale('ko-KR') === 'ko' && steamLanguageFromLocale('ru-RU') === 'ru' && steamLanguageFromLocale('vi-VN') === 'vi' && steamLanguageFromLocale('ar-SA') === 'ar')
+check('steamLanguageFromLocale unknown/empty -> en', steamLanguageFromLocale('fr') === 'en' && steamLanguageFromLocale('') === 'en' && steamLanguageFromLocale(undefined) === 'en')
+check('steamLanguageFromLocale never emits a Steam overlay token', ['zh', 'zh-Hant', 'ja', 'ko', 'ru', 'es', 'vi', 'ar', 'en'].every((l) => /^[a-z]{2}$/.test(steamLanguageFromLocale(l))), ['zh', 'zh-Hant', 'ja', 'ko', 'ru', 'es', 'vi', 'ar', 'en'].map((l) => `${l}=${steamLanguageFromLocale(l)}`).join(','))
 
 // ── 2. source guards ────────────────────────────────────────────────────────
 console.log('\n[2] source guards')
@@ -360,7 +362,7 @@ await new Promise((r) => setTimeout(r, 10))
 tree = render()
 const startCall = calls.find((c) => c.method === 'steamMicrotxnStart')
 check('clicking pack_5 calls steamMicrotxnStart', !!startCall, JSON.stringify(calls))
-check('steamMicrotxnStart gets packId + Steam language', startCall?.params?.packId === 'pack_5' && startCall?.params?.language === 'english', JSON.stringify(startCall?.params))
+check('steamMicrotxnStart gets packId + ISO 639-1 language', startCall?.params?.packId === 'pack_5' && startCall?.params?.language === 'en', JSON.stringify(startCall?.params))
 check('succeeded phase renders [data-ft-topup-status="succeeded"]', byProp(tree, 'data-ft-topup-status', 'succeeded').length === 1)
 const credited = byProp(tree, 'data-ft-topup-credited', '1')[0]
 check('succeeded shows the credited amount (+$5.00 credited!)', texts(walk(credited)).join('') === t('en', 'oauth.fatiao.topup.succeeded', { amount: '$5.00' }), JSON.stringify(texts(walk(credited)).join('')))

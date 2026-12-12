@@ -6,12 +6,13 @@
  * push channel for Overlay phases so the renderer can show progress. All error
  * messages pass through `sanitizeOAuthError` before crossing the bridge.
  */
-import { ipcMain, type BrowserWindow } from 'electron'
+import { ipcMain, shell, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { isTrustedSender } from './ipcSender'
 import { sanitizeOAuthError } from './agent/oauth/providers/shared'
 import {
   createSteamMicrotxnController,
+  validateSteamCheckoutUrl,
   type SteamMicrotxnStatusEvent,
   type SteamTopupPackId,
 } from './workshop/steamMicrotxn'
@@ -42,6 +43,15 @@ export function registerSteamMicrotxnIpc(
   }
 
   const controller = createSteamMicrotxnController({
+    // Valve's official `user_session: 'web'` checkout: the console answers /init
+    // with an https `steamUrl` on checkout.steampowered.com, we open it in the
+    // user's browser and poll /finalize. This works on every seat (Win x64 /
+    // ARM64, macOS, software GPU, non-Steam launches) because it needs no
+    // GameOverlayRenderer injection.
+    userSession: 'web',
+    openCheckoutUrl: async (url) => {
+      await shell.openExternal(validateSteamCheckoutUrl(url))
+    },
     onStatus: (ev: SteamMicrotxnStatusEvent) => {
       const win = getMainWindow()
       if (!win || win.isDestroyed()) return

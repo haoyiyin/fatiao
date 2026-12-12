@@ -6,12 +6,19 @@
  * Why this gate exists: a top-up moves real money. The controller must never
  * lose a fast Overlay callback, must never finalise a cancelled purchase, must
  * preserve canonical backend error codes, and must unsubscribe the Steam
- * callback on every path (success, cancel, timeout, HTTP error). Everything
- * runs offline against a 127.0.0.1 loopback mock of the FatiaoAI console.
+ * callback on every path (success, cancel, timeout, HTTP error). The Overlay-free
+ * `web` checkout adds its own rules: the console-supplied `steamUrl` may only be
+ * opened on Valve's https checkout origins, "not approved yet" answers must keep
+ * the poll loop alive, a terminal answer must stop it, and cancel/manual-finalize
+ * must leave exactly one settled start() promise. Everything runs offline
+ * against a 127.0.0.1 loopback mock of the FatiaoAI console.
  *
  * Negative controls exercised here: reordering the subscription after /init
  * breaks the early-callback test; removing `redirect: 'error'` makes the 302
- * trap pass; skipping unsubscribe leaves the handle count non-zero.
+ * trap pass; skipping unsubscribe leaves the handle count non-zero; dropping the
+ * `user_session` field or opening an unvalidated `steamUrl` fails the web-mode
+ * tests; settling a manual finalize without touching the active attempt makes the
+ * web `finalize` test hang.
  */
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -22,6 +29,7 @@ import { isEvent } from './steamHelper/protocol.ts'
 import {
   createSteamMicrotxnController,
   STEAM_CALLBACK_MICROTXN_AUTH_RESPONSE,
+  validateSteamCheckoutUrl,
 } from './steamMicrotxn.ts'
 
 let passed = 0
@@ -111,7 +119,7 @@ function packsPayload() {
   }
 }
 
-function initPayload(packId, orderId = '1234567890', sandbox = false) {
+function initPayload(packId, orderId = '1234567890', sandbox = false, steamUrl = null) {
   return {
     order: {
       orderId,
@@ -124,6 +132,7 @@ function initPayload(packId, orderId = '1234567890', sandbox = false) {
       chargeCurrency: 'USD',
       chargeAmountCents: 715,
       status: 'init',
+      ...(steamUrl ? { steamUrl } : {}),
     },
     replayed: false,
   }
@@ -148,6 +157,8 @@ async function createApi() {
     initOverride: null,
     finalizeOverride: null,
     authHandler: null,
+    /** `steamUrl` the default /init answer carries (web checkout mode). */
+    steamUrl: null,
     server: null,
   }
 
@@ -177,7 +188,7 @@ async function createApi() {
           const handled = await api.initOverride(req, res, body, api, record)
           if (handled !== false) return
         }
-        sendJson(res, 201, initPayload(body.pack_id))
+        sendJson(res, 201, initPayload(body.pack_id, '1234567890', false, api.steamUrl))
         return
       }
       if (req.method === 'POST' && url.pathname === '/api/steam/microtxn/finalize') {
@@ -557,6 +568,272 @@ async function main() {
         )
       } finally {
         api.initOverride = null
+      }
+    })
+    // ── 13. `web` checkout URL validation (no Overlay needed) ──
+    await test('validateSteamCheckoutUrl accepts only Valve https checkout origins', () => {
+      assert.equal(
+        validateSteamCheckoutUrl('https://checkout.steampowered.com/checkout/approvetxn/123/'),
+        'https://checkout.steampowered.com/checkout/approvetxn/123/',
+      )
+      assert.match(
+        validateSteamCheckoutUrl('https://store.steampowered.com/checkout/approvetxn/9/'),
+        /^https:\/\/store\.steampowered\.com\//,
+      )
+      // Host comparison is case-insensitive; the returned URL is normalised.
+      assert.equal(
+        validateSteamCheckoutUrl('https://CHECKOUT.SteamPowered.com/checkout/approvetxn/1/'),
+        'https://checkout.steampowered.com/checkout/approvetxn/1/',
+      )
+      const rejected = [
+        'http://checkout.steampowered.com/checkout/approvetxn/123/',
+        'https://evil.example/checkout/approvetxn/123/',
+        'https://checkout.steampowered.com.evil.example/checkout/approvetxn/123/',
+        'https://user:pass@checkout.steampowered.com/checkout/approvetxn/123/',
+        'https://user@checkout.steampowered.com/checkout/approvetxn/123/',
+        'javascript:alert(1)',
+        'not a url',
+        '',
+        '   ',
+        null,
+        undefined,
+        42,
+        {},
+      ]
+      for (const bad of rejected) {
+        assert.throws(
+          () => validateSteamCheckoutUrl(bad),
+          (err) => {
+            assert.equal(err.code, 'E_STEAM_MICROTXN_INVALID_RESPONSE')
+            return true
+          },
+          `expected ${String(bad)} to be rejected`,
+        )
+      }
+    })
+
+    // ── 14. `web` mode: /init → open browser → poll /finalize ──
+    await test('web mode: opens the validated steamUrl and polls until finalize credits', async () => {
+      api.initRequests.length = 0
+      api.finalizeRequests.length = 0
+      api.steamUrl = 'https://checkout.steampowered.com/checkout/approvetxn/123/'
+      let polls = 0
+      api.finalizeOverride = async (_req, res, body) => {
+        polls++
+        if (polls <= 2) {
+          // Steam's checkout page has not been confirmed yet — keep polling.
+          sendJson(res, 502, {
+            error: {
+              code: 'E_STEAM_MICROTXN_FINALIZE_FAILED',
+              message: 'Steam has not approved this transaction yet',
+            },
+          })
+          return true
+        }
+        sendJson(res, 200, finalizePayload(body.order_id))
+        return true
+      }
+      const opened = []
+      try {
+        // `openCheckoutUrl` without an explicit userSession selects web mode.
+        const { controller, calls } = makeController(api, {
+          openCheckoutUrl: (url) => {
+            opened.push(url)
+          },
+          webPollIntervalMs: 25,
+        })
+        const result = await controller.start({ packId: 'pack_5', language: 'en' })
+
+        assert.deepEqual(opened, ['https://checkout.steampowered.com/checkout/approvetxn/123/'])
+        assert.equal(api.initRequests.length, 1)
+        assert.equal(api.initRequests[0].body.user_session, 'web')
+        assert.equal(api.initRequests[0].body.pack_id, 'pack_5')
+        assert.equal(api.initRequests[0].body.language, 'en')
+        assert.equal(calls.subscribeCalls, 0, 'web checkout must not hook the Overlay callback')
+
+        assert.equal(result.status, 'succeeded')
+        assert.equal(result.orderId, '1234567890')
+        assert.equal(result.creditedUsd, '5.00000000')
+        assert.equal(polls, 3, 'two pending ticks then a success')
+        assert.equal(calls.balances, 1, 'balance refreshed exactly once on success')
+        assert.deepEqual(phases(calls), ['initiating', 'awaiting_overlay', 'succeeded'])
+        assert.equal(controller.isActive(), false)
+      } finally {
+        api.finalizeOverride = null
+        api.steamUrl = null
+      }
+    })
+
+    await test('web mode: an off-origin steamUrl is rejected and never opened', async () => {
+      api.initRequests.length = 0
+      api.finalizeRequests.length = 0
+      api.steamUrl = 'https://evil.example/checkout/approvetxn/123/'
+      const opened = []
+      try {
+        const { controller, calls } = makeController(api, {
+          openCheckoutUrl: (url) => {
+            opened.push(url)
+          },
+          webPollIntervalMs: 20,
+        })
+        await assert.rejects(
+          () => controller.start({ packId: 'pack_5' }),
+          (err) => {
+            assert.match(err.message, /E_STEAM_MICROTXN_INVALID_RESPONSE/)
+            return true
+          },
+        )
+        assert.deepEqual(opened, [], 'an unvalidated URL must never reach the browser')
+        assert.equal(api.finalizeRequests.length, 0)
+        assert.ok(phases(calls).includes('error'))
+      } finally {
+        api.steamUrl = null
+      }
+    })
+
+    await test('web mode: no openCheckoutUrl fails as E_STEAM_UNAVAILABLE', async () => {
+      api.initRequests.length = 0
+      api.steamUrl = 'https://checkout.steampowered.com/checkout/approvetxn/123/'
+      try {
+        const { controller } = makeController(api, { userSession: 'web' })
+        await assert.rejects(
+          () => controller.start({ packId: 'pack_5' }),
+          (err) => {
+            assert.match(err.message, /E_STEAM_UNAVAILABLE/)
+            return true
+          },
+        )
+      } finally {
+        api.steamUrl = null
+      }
+    })
+
+    // ── 15. `web` mode cancel: the poll loop must stop ──
+    await test('web mode: cancel stops polling and settles the start promise as cancelled', async () => {
+      api.initRequests.length = 0
+      api.finalizeRequests.length = 0
+      api.steamUrl = 'https://checkout.steampowered.com/checkout/approvetxn/456/'
+      api.finalizeOverride = async (_req, res) => {
+        sendJson(res, 502, {
+          error: { code: 'E_STEAM_MICROTXN_FINALIZE_FAILED', message: 'pending' },
+        })
+        return true
+      }
+      try {
+        const { controller, calls } = makeController(api, {
+          userSession: 'web',
+          openCheckoutUrl: () => {},
+          webPollIntervalMs: 20,
+        })
+        const promise = controller.start({ packId: 'pack_10' })
+        await waitFor(() => phases(calls).includes('awaiting_overlay'), 'awaiting_overlay')
+        await waitFor(() => api.finalizeRequests.length >= 1, 'first poll tick')
+
+        assert.deepEqual(await controller.cancel(), { cancelled: true })
+        const result = await promise
+        assert.equal(result.status, 'cancelled')
+        assert.equal(result.orderId, '1234567890')
+        assert.equal(controller.isActive(), false)
+        assert.ok(phases(calls).includes('cancelled'))
+        assert.equal(phases(calls).includes('succeeded'), false)
+        assert.equal(calls.balances, 0)
+
+        // Give any in-flight tick time to land, then prove the loop is dead.
+        await delay(80)
+        const seen = api.finalizeRequests.length
+        await delay(150)
+        assert.equal(api.finalizeRequests.length, seen, 'polling continued after cancel()')
+        assert.deepEqual(await controller.cancel(), { cancelled: false })
+      } finally {
+        api.finalizeOverride = null
+        api.steamUrl = null
+      }
+    })
+
+    // ── 16. `web` mode: manual "Already paid? Verify and credit" ──
+    await test('web mode: manual finalize settles the pending start() and stops polling', async () => {
+      api.initRequests.length = 0
+      api.finalizeRequests.length = 0
+      api.steamUrl = 'https://checkout.steampowered.com/checkout/approvetxn/789/'
+      let manual = false
+      api.finalizeOverride = async (_req, res, body) => {
+        if (!manual) {
+          sendJson(res, 502, {
+            error: { code: 'E_STEAM_MICROTXN_FINALIZE_FAILED', message: 'pending' },
+          })
+          return true
+        }
+        sendJson(res, 200, finalizePayload(body.order_id, true))
+        return true
+      }
+      try {
+        const { controller, calls } = makeController(api, {
+          userSession: 'web',
+          openCheckoutUrl: () => {},
+          webPollIntervalMs: 250,
+        })
+        const promise = controller.start({ packId: 'pack_50' })
+        await waitFor(() => phases(calls).includes('awaiting_overlay'), 'awaiting_overlay')
+        await waitFor(() => api.finalizeRequests.length >= 1, 'first poll tick')
+
+        manual = true
+        const result = await controller.finalize('1234567890')
+        assert.equal(result.status, 'succeeded')
+        assert.equal(result.replayed, true)
+
+        const settled = await promise
+        assert.equal(settled.status, 'succeeded')
+        assert.equal(settled.orderId, '1234567890')
+        assert.equal(settled.creditedUsd, '5.00000000')
+        assert.equal(settled.replayed, true)
+        assert.equal(calls.balances, 1, 'the settled attempt must not refresh the balance twice')
+        assert.deepEqual(phases(calls), ['initiating', 'awaiting_overlay', 'succeeded'])
+        assert.equal(controller.isActive(), false)
+
+        // The armed poll tick (250ms) must be gone after the manual settle.
+        await delay(120)
+        const seen = api.finalizeRequests.length
+        await delay(300)
+        assert.equal(api.finalizeRequests.length, seen, 'polling survived the manual finalize')
+      } finally {
+        api.finalizeOverride = null
+        api.steamUrl = null
+      }
+    })
+
+    // ── 17. `web` mode: terminal finalize answers stop the loop ──
+    await test('web mode: a terminal finalize answer stops polling and settles error', async () => {
+      api.initRequests.length = 0
+      api.finalizeRequests.length = 0
+      api.steamUrl = 'https://checkout.steampowered.com/checkout/approvetxn/321/'
+      api.finalizeOverride = async (_req, res) => {
+        sendJson(res, 409, {
+          error: { code: 'E_ORDER_NOT_FINALIZABLE', message: 'order is not finalizable' },
+        })
+        return true
+      }
+      try {
+        const { controller, calls } = makeController(api, {
+          userSession: 'web',
+          openCheckoutUrl: () => {},
+          webPollIntervalMs: 20,
+        })
+        await assert.rejects(
+          () => controller.start({ packId: 'pack_20' }),
+          (err) => {
+            assert.match(err.message, /E_ORDER_NOT_FINALIZABLE/)
+            return true
+          },
+        )
+        assert.ok(phases(calls).includes('error'))
+        const seen = api.finalizeRequests.length
+        assert.ok(seen >= 1, 'the loop polled at least once')
+        await delay(120)
+        assert.equal(api.finalizeRequests.length, seen, 'polling continued after a terminal error')
+        assert.equal(calls.balances, 0)
+      } finally {
+        api.finalizeOverride = null
+        api.steamUrl = null
       }
     })
   } finally {
