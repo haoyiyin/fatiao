@@ -80,12 +80,26 @@ type SteamClient = {
       timeoutSeconds?: number,
     ) => Promise<{ getBytes: () => Buffer | Uint8Array } | null | undefined>
   }
+  callback?: {
+    register?: (
+      steamCallback: number,
+      handler: (value: {
+        app_id?: number
+        order_id?: number | bigint | string
+        authorized?: boolean
+      }) => void,
+    ) => { disconnect: () => void }
+  }
 }
 
 type HandlerResult = unknown
 
 let client: SteamClient | null = null
 let initError: string | null = null
+let microTxnHandle: { disconnect: () => void } | null = null
+
+/** Steamworks callback id for MicroTxnAuthorizationResponse_t. */
+const STEAM_CALLBACK_MICROTXN_AUTH_RESPONSE = 9
 
 function getSteamworks(): SteamworksJs | null {
   try {
@@ -218,6 +232,41 @@ const handlers: Record<string, Handler> = {
   getTicket(): HandlerResult {
     if (!client) return { ok: false, reason: 'no-steam' }
     return readSteamAuthTicket(client as unknown as SteamProfileClient)
+  },
+
+  // In-app top-up: the backend opens the Steam Overlay; Valve posts this
+  // callback when the user authorises (or cancels) the purchase. The event
+  // frame (protocol.ts#SteamHelperEvent) is the only way it can leave the x64
+  // child, so register once and stream it to the host.
+  subscribeMicroTxn(): HandlerResult {
+    const register = client?.callback?.register
+    if (typeof register !== 'function') return { ok: false, reason: 'no-steam-callback' }
+    if (microTxnHandle) return { ok: true }
+    microTxnHandle = register.call(client!.callback!, STEAM_CALLBACK_MICROTXN_AUTH_RESPONSE, (ev) => {
+      writeFrame(process.stdout, {
+        type: 'event',
+        event: 'microtxn_auth_response',
+        payload: {
+          appId: Number(ev?.app_id ?? 0),
+          orderId: String(ev?.order_id ?? ''),
+          authorized: Boolean(ev?.authorized),
+        },
+      })
+    })
+    return { ok: true }
+  },
+
+  unsubscribeMicroTxn(): HandlerResult {
+    const handle = microTxnHandle
+    microTxnHandle = null
+    if (handle) {
+      try {
+        handle.disconnect()
+      } catch {
+        /* already disconnected */
+      }
+    }
+    return { ok: true }
   },
 
   createItem(req): HandlerResult {

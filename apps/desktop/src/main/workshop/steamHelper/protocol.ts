@@ -36,12 +36,24 @@ export interface SteamHelperFatal {
   message: string
 }
 
+/**
+ * Unsolicited helper → host event (never tied to a request id). MicroTxn
+ * authorization responses arrive this way because Steam delivers the callback
+ * asynchronously, long after the `subscribeMicroTxn` RPC returned.
+ */
+export interface SteamHelperEvent {
+  type: 'event'
+  event: string
+  payload: unknown
+}
+
 export type SteamHelperFrame =
   | SteamHelperRequest
   | SteamHelperResponseOk
   | SteamHelperResponseErr
   | SteamHelperReady
   | SteamHelperFatal
+  | SteamHelperEvent
 
 /**
  * Steamworks.js returns BigInt ids (publishedFileId, itemId). JSON has no
@@ -80,6 +92,13 @@ export function isReady(frame: SteamHelperFrame): frame is SteamHelperReady {
 
 export function isFatal(frame: SteamHelperFrame): frame is SteamHelperFatal {
   return (frame as SteamHelperFatal).type === 'fatal'
+}
+
+export function isEvent(frame: SteamHelperFrame): frame is SteamHelperEvent {
+  return (
+    (frame as SteamHelperEvent).type === 'event' &&
+    typeof (frame as SteamHelperEvent).event === 'string'
+  )
 }
 
 /**

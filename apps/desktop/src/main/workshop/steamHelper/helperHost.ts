@@ -16,6 +16,7 @@ import {
   writeFrame,
   isReady,
   isFatal,
+  isEvent,
   type SteamHelperFrame,
   type SteamHelperResponseOk,
   type SteamHelperResponseErr
@@ -55,6 +56,7 @@ class SteamHelperHost {
   private spawnResolve: (() => void) | null = null
   private spawnReject: ((err: SteamHelperError) => void) | null = null
   private readonly pending = new Map<number, Pending>()
+  private readonly eventListeners = new Set<(event: string, payload: unknown) => void>()
   private nextId = 1
   private crashed = false
   private autoRespawnUsed = false
@@ -148,6 +150,18 @@ class SteamHelperHost {
       this.handleCrash(`${frame.code}: ${frame.message}`)
       return
     }
+    if (isEvent(frame)) {
+      for (const listener of this.eventListeners) {
+        try {
+          listener(frame.event, frame.payload)
+        } catch (err) {
+          logSteamDiagnostic(
+            `event listener failed (${frame.event}): ${err instanceof Error ? err.message : String(err)}`
+          )
+        }
+      }
+      return
+    }
     if (isReady(frame)) {
       this.ready = true
       this.crashed = false
@@ -228,9 +242,18 @@ class SteamHelperHost {
     })
   }
 
+  /** Register an unsolicited-event listener. Returns an unsubscribe function. */
+  onEvent(listener: (event: string, payload: unknown) => void): () => void {
+    this.eventListeners.add(listener)
+    return () => {
+      this.eventListeners.delete(listener)
+    }
+  }
+
   /** Close stdin, kill child, reject all pending. Wired to app 'before-quit'. */
   dispose(): void {
     this.disposed = true
+    this.eventListeners.clear()
     const err = makeErr(E_STEAM_HELPER_CRASHED, 'host disposed')
     for (const [, p] of this.pending) {
       clearTimeout(p.timer)
