@@ -15,6 +15,8 @@
  */
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 import { isEvent } from './steamHelper/protocol.ts'
 import {
@@ -39,6 +41,32 @@ async function test(name, fn) {
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+const HELPER_HOST_SRC = fileURLToPath(new URL('./steamHelper/helperHost.ts', import.meta.url))
+
+/**
+ * Split `app.on(` call sites of helperHost.ts into guarded / unguarded.
+ *
+ * Why: out/main/agentWorker.js inlines helperHost.ts (steamProfile.ts →
+ * fatiaoai-oauth reach it) and evaluates it under ELECTRON_RUN_AS_NODE=1, where
+ * the worker bundle's `electron` alias is electronStub.ts and `app` is
+ * `undefined`. A bare top-level `app.on('before-quit', …)` therefore threw
+ * "Cannot read properties of undefined (reading 'on')" and every chat turn hung
+ * on "Preparing response…". The registration must sit under a
+ * `typeof app?.on === 'function'` guard. Comments are stripped first so the
+ * explanatory comment may name `app.on(` freely.
+ */
+function appOnCallSites(source) {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+  const guardRe = /if\s*\(\s*typeof\s+app\s*\?\.\s*on\s*===\s*['"]function['"]\s*\)\s*\{([^{}]*)\}/g
+  let guarded = 0
+  const withoutGuards = code.replace(guardRe, (_m, body) => {
+    guarded += (body.match(/\bapp\s*\.\s*on\s*\(/g) || []).length
+    return ''
+  })
+  const unguarded = (withoutGuards.match(/\bapp\s*\.\s*on\s*\(/g) || []).length
+  return { guarded, unguarded }
 }
 
 async function waitFor(predicate, label, timeoutMs = 3000) {
@@ -233,6 +261,32 @@ async function main() {
     assert.equal(isEvent({ type: 'ready' }), false)
     assert.equal(isEvent({ id: 1, method: 'init' }), false)
     assert.equal(STEAM_CALLBACK_MICROTXN_AUTH_RESPONSE, 9)
+  })
+
+  // ── 12. worker-startup safety: no unguarded Electron main API at import ──
+  await test('helperHost: app.on(before-quit) is guarded for ELECTRON_RUN_AS_NODE=1', () => {
+    const source = readFileSync(HELPER_HOST_SRC, 'utf-8')
+    const { guarded, unguarded } = appOnCallSites(source)
+    assert.equal(
+      unguarded,
+      0,
+      'helperHost.ts registers an app.on() call outside a `typeof app?.on === function` guard; ' +
+        'agentWorker.js evaluates this module with app === undefined',
+    )
+    assert.equal(guarded, 1, 'the before-quit teardown hook must still register in the main process')
+
+    // Negative controls: the pre-fix shape and a de-guarded copy must both fail.
+    assert.equal(
+      appOnCallSites("app.on('before-quit', () => steamHelperHost.dispose())\n").unguarded,
+      1,
+      'the bare top-level registration (pre-fix shape) must be detected',
+    )
+    const deGuarded = source.replace(
+      /if\s*\(\s*typeof app\s*\?\.\s*on\s*===\s*['"]function['"]\s*\)\s*\{\s*\n?\s*app\.on/,
+      'app.on',
+    )
+    assert.notEqual(deGuarded, source, 'mutation must actually remove the guard')
+    assert.equal(appOnCallSites(deGuarded).unguarded, 1, 'removing the guard must fail this gate')
   })
 
   const api = await createApi()

@@ -6592,10 +6592,12 @@ html[data-platform="darwin"] .ft-bot-rail {
   color: var(--ft-accent-text);
   font-weight: 500;
 }
+/* Balanced 2x2 for the four bind inputs (email / confirm email / password /
+   confirm password) and a clean 1x2 row in sign-in mode. A wrapping flex row
+   produced 3 columns on row 1 plus one stretched full-width cell on row 2. */
 .ft-oauth-fatiao-fields {
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 .ft-oauth-fatiao-input {
