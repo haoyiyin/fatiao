@@ -4,7 +4,7 @@
   "nameEn": "Traditional Chinese Pack",
   "description": "安裝後即可將 Fatiao 介面切換為繁體中文",
   "descriptionEn": "Adds Traditional Chinese UI language to Fatiao.",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "api": 2,
   "bricks": [
     "i18n"

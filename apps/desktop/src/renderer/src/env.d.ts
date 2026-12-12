@@ -596,6 +596,15 @@ interface Window {
     // Workshop (Steam)
     steamProfile: () => Promise<unknown>
     steamAuthTicket: () => Promise<unknown>
+    // Steam in-app top-up (FatiaoAI calling credit)
+    steamMicrotxnPacks: () => Promise<unknown>
+    steamMicrotxnStart: (params: {
+      packId: 'pack_5' | 'pack_10' | 'pack_20' | 'pack_50'
+      language?: string
+    }) => Promise<unknown>
+    steamMicrotxnFinalize: (orderId: string) => Promise<unknown>
+    steamMicrotxnCancel: (orderId?: string) => Promise<unknown>
+    onSteamMicrotxnStatus: (cb: (ev: unknown) => void) => () => void
     workshopStatus: () => Promise<unknown>
     workshopList: (args: { tag: 'skill' | 'plugin' | 'bot'; page?: number }) => Promise<unknown>
     workshopInstall: (args: { itemId: string; kind: 'skill' | 'plugin' | 'bot'; reinstall?: boolean }) => Promise<unknown>

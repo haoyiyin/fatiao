@@ -147,6 +147,34 @@ export type MessageKey =
   | 'oauth.fatiao.error.E_INVALID_CREDENTIALS'
   | 'oauth.fatiao.error.E_REGISTRATION_CLOSED'
   | 'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS'
+  | 'oauth.fatiao.topup.button'
+  | 'oauth.fatiao.topup.title'
+  | 'oauth.fatiao.topup.balance'
+  | 'oauth.fatiao.topup.stage1Hint'
+  | 'oauth.fatiao.topup.sandbox'
+  | 'oauth.fatiao.topup.disabled'
+  | 'oauth.fatiao.topup.feeNote'
+  | 'oauth.fatiao.topup.loading'
+  | 'oauth.fatiao.topup.loadError'
+  | 'oauth.fatiao.topup.initiating'
+  | 'oauth.fatiao.topup.awaitingOverlay'
+  | 'oauth.fatiao.topup.finalizing'
+  | 'oauth.fatiao.topup.succeeded'
+  | 'oauth.fatiao.topup.cancelled'
+  | 'oauth.fatiao.topup.cancel'
+  | 'oauth.fatiao.topup.finalize'
+  | 'oauth.fatiao.topup.close'
+  | 'oauth.fatiao.topup.error.generic'
+  | 'oauth.fatiao.topup.error.E_STEAM_MICROTXN_DISABLED'
+  | 'oauth.fatiao.topup.error.E_NO_STEAM'
+  | 'oauth.fatiao.topup.error.E_STEAM_UNAVAILABLE'
+  | 'oauth.fatiao.topup.error.E_DAILY_CAP_EXCEEDED'
+  | 'oauth.fatiao.topup.error.E_MONTHLY_CAP_EXCEEDED'
+  | 'oauth.fatiao.topup.error.E_ACCOUNT_SUSPENDED'
+  | 'oauth.fatiao.topup.error.E_OAUTH_EXPIRED'
+  | 'oauth.fatiao.topup.error.E_TOPUP_TIMEOUT'
+  | 'oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS'
+  | 'oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE'
   | 'oauth.empty'
   | 'oauth.pending.deviceCodeHint'
   | 'oauth.pending.authUrlHint'
@@ -953,6 +981,34 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.error.E_INVALID_CREDENTIALS': '邮箱或密码不正确',
   'oauth.fatiao.error.E_REGISTRATION_CLOSED': '当前未开放注册',
   'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS': '尝试次数过多，请稍后再试',
+  'oauth.fatiao.topup.button': '充值',
+  'oauth.fatiao.topup.title': '充值 FatiaoAI 调用余额',
+  'oauth.fatiao.topup.balance': '当前调用余额',
+  'oauth.fatiao.topup.stage1Hint': '完成首次真实充值即可立即解锁剩余 {amount} 体验金！',
+  'oauth.fatiao.topup.sandbox': '沙盒环境',
+  'oauth.fatiao.topup.disabled': '服务端暂未开放 Steam 应用内充值。',
+  'oauth.fatiao.topup.feeNote': '含 {percent} Steam 平台费',
+  'oauth.fatiao.topup.loading': '正在加载充值档位…',
+  'oauth.fatiao.topup.loadError': '无法加载充值档位，请稍后再试。',
+  'oauth.fatiao.topup.initiating': '正在创建 Steam 订单…',
+  'oauth.fatiao.topup.awaitingOverlay': '请在 Steam 浮层中完成购买…',
+  'oauth.fatiao.topup.finalizing': '正在向 Steam 确认支付…',
+  'oauth.fatiao.topup.succeeded': '+{amount} 已到账！',
+  'oauth.fatiao.topup.cancelled': '已取消购买',
+  'oauth.fatiao.topup.cancel': '取消',
+  'oauth.fatiao.topup.finalize': '已付款？验证并入账',
+  'oauth.fatiao.topup.close': '关闭',
+  'oauth.fatiao.topup.error.generic': '充值失败，请稍后再试。',
+  'oauth.fatiao.topup.error.E_STEAM_MICROTXN_DISABLED': 'Steam 应用内充值暂未开放。',
+  'oauth.fatiao.topup.error.E_NO_STEAM': '未检测到 Steam，请先启动 Steam 客户端。',
+  'oauth.fatiao.topup.error.E_STEAM_UNAVAILABLE': 'Steam 暂时不可用，请稍后再试。',
+  'oauth.fatiao.topup.error.E_DAILY_CAP_EXCEEDED': '已达到今日充值上限。',
+  'oauth.fatiao.topup.error.E_MONTHLY_CAP_EXCEEDED': '已达到本月充值上限。',
+  'oauth.fatiao.topup.error.E_ACCOUNT_SUSPENDED': '账号已被暂停，暂时无法充值。',
+  'oauth.fatiao.topup.error.E_OAUTH_EXPIRED': '登录已过期，请重新登录 FatiaoAI。',
+  'oauth.fatiao.topup.error.E_TOPUP_TIMEOUT': '充值超时，请再试一次。',
+  'oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS': '已有一笔充值正在进行中。',
+  'oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE': '该订单当前无法确认入账。',
   'oauth.empty': '尚未登录任何订阅账号，点击右上角「登录」添加账号',
   'oauth.pending.deviceCodeHint': '请在打开的页面输入此授权码完成登录',
   'oauth.pending.authUrlHint': '请在浏览器中完成授权',
@@ -1770,6 +1826,34 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.error.E_INVALID_CREDENTIALS': 'Wrong email or password',
   'oauth.fatiao.error.E_REGISTRATION_CLOSED': 'Registration is closed right now',
   'oauth.fatiao.error.E_TOO_MANY_ATTEMPTS': 'Too many attempts. Try again later.',
+  'oauth.fatiao.topup.button': 'Top Up',
+  'oauth.fatiao.topup.title': 'Top up FatiaoAI calling credit',
+  'oauth.fatiao.topup.balance': 'Current calling balance',
+  'oauth.fatiao.topup.stage1Hint': 'Complete your first real paid top-up to unlock the remaining {amount} bonus immediately!',
+  'oauth.fatiao.topup.sandbox': 'Sandbox',
+  'oauth.fatiao.topup.disabled': 'Steam in-app top-up is not enabled on the server yet.',
+  'oauth.fatiao.topup.feeNote': 'Includes {percent} Steam platform fee',
+  'oauth.fatiao.topup.loading': 'Loading top-up packs…',
+  'oauth.fatiao.topup.loadError': 'Could not load top-up packs. Try again later.',
+  'oauth.fatiao.topup.initiating': 'Creating Steam order...',
+  'oauth.fatiao.topup.awaitingOverlay': 'Complete the purchase in the Steam Overlay...',
+  'oauth.fatiao.topup.finalizing': 'Confirming payment with Steam...',
+  'oauth.fatiao.topup.succeeded': '+{amount} credited!',
+  'oauth.fatiao.topup.cancelled': 'Purchase cancelled',
+  'oauth.fatiao.topup.cancel': 'Cancel',
+  'oauth.fatiao.topup.finalize': 'Already paid? Verify and credit',
+  'oauth.fatiao.topup.close': 'Close',
+  'oauth.fatiao.topup.error.generic': 'Top-up failed. Try again later.',
+  'oauth.fatiao.topup.error.E_STEAM_MICROTXN_DISABLED': 'Steam in-app top-up is not available yet.',
+  'oauth.fatiao.topup.error.E_NO_STEAM': 'Steam was not detected. Start the Steam client first.',
+  'oauth.fatiao.topup.error.E_STEAM_UNAVAILABLE': 'Steam is temporarily unavailable. Try again later.',
+  'oauth.fatiao.topup.error.E_DAILY_CAP_EXCEEDED': 'You have reached the daily top-up limit.',
+  'oauth.fatiao.topup.error.E_MONTHLY_CAP_EXCEEDED': 'You have reached the monthly top-up limit.',
+  'oauth.fatiao.topup.error.E_ACCOUNT_SUSPENDED': 'This account is suspended and cannot top up right now.',
+  'oauth.fatiao.topup.error.E_OAUTH_EXPIRED': 'Your session expired. Sign in to FatiaoAI again.',
+  'oauth.fatiao.topup.error.E_TOPUP_TIMEOUT': 'The top-up timed out. Please try again.',
+  'oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS': 'Another top-up is already in progress.',
+  'oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE': 'This order cannot be credited right now.',
   'oauth.empty': 'No connected subscription accounts yet. Click "Sign in" above to add one.',
   'oauth.pending.deviceCodeHint': 'Enter this code on the verification page to finish signing in',
   'oauth.pending.authUrlHint': 'Complete authorization in your browser',
