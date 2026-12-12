@@ -177,7 +177,10 @@ check('the helper does not walk up to a segmented ancestor', () => {
 // ── (b) SettingsPanel wiring ──────────────────────────────────────────────
 check('panel takes onClose (Escape is the only in-panel exit)', () => {
   assert.match(panel, /onClose: \(\) => void/)
-  assert.match(panel, /SettingsPanel\(\{ tab, onTabChange, onClose \}/)
+  // The panel keeps a small, explicit prop surface: the three shell-owned props plus
+  // the Steam-bonus OAuth-login intent. `onClose` must stay one of them — but extra
+  // props are allowed, so anchor on the leading three and stop before the closing brace.
+  assert.match(panel, /SettingsPanel\(\{\s*tab,\s*onTabChange,\s*onClose\b[\s\S]{0,400}?\}: SettingsPanelProps\)/)
 })
 check('panel has NO close button — leaving is the sidebar\'s job', () => {
   // User decision (2026-10-30): settings is a main view, not a modal. Every sidebar
@@ -206,8 +209,23 @@ check('shell closeSettings restores the remembered view', () => {
 })
 check('shell routes the sidebar entry through enterSettings', () =>
   assert.match(shell, /if \(v === 'settings'\) \{\s*enterSettings\('general'\)/))
-check('shell routes the composer entry through enterSettings', () =>
-  assert.match(shell, /const onOpenSettingsModel = \(\) => enterSettings\('model'\)/))
+check('shell routes the composer entry through enterSettings', () => {
+  // The handler grew a body (it reads `CustomEvent<OpenSettingsModelDetail>.detail`
+  // to pre-select the OAuth provider carried by the Steam bonus banner), so a
+  // single-line `() => enterSettings('model')` regex would stop matching for a
+  // reason that has nothing to do with the route. Pin the route itself: whatever
+  // the body does first, the jump must still end in `enterSettings('model')` and
+  // must never reach for `setMainView` (that would skip the remembered-view ref
+  // and the tab reset `enterSettings` owns).
+  const at = shell.indexOf('const onOpenSettingsModel =')
+  assert.notEqual(at, -1, 'the composer entry handler disappeared')
+  const rest = shell.slice(at)
+  const end = rest.indexOf('window.addEventListener(OPEN_SETTINGS_MODEL_EVENT')
+  assert.notEqual(end, -1, 'the composer entry handler is no longer registered')
+  const handler = rest.slice(0, end)
+  assert.ok(handler.includes("enterSettings('model')"), 'the composer entry no longer routes through enterSettings(\'model\')')
+  assert.equal(/\bsetMainView\s*\(/.test(handler), false, 'the composer entry bypasses enterSettings via setMainView')
+})
 check('shell passes onClose', () => assert.match(shell, /onClose=\{closeSettings\}/))
 
 // ── (d) #263: the sidebar no longer owns the Settings gear ──────────────────

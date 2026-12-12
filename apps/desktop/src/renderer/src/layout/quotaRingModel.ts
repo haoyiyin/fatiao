@@ -72,7 +72,7 @@ export interface OAuthRegionOption {
 export interface OAuthProviderCatalogEntry {
   id: string
   displayName: string
-  authKinds: readonly ('pkce' | 'device_code' | 'cli_bridge')[]
+  authKinds: readonly ('pkce' | 'device_code' | 'cli_bridge' | 'email_password')[]
   quotaSupport: 'active' | 'passive' | 'hybrid' | 'unavailable'
   usageUrl?: string
   endpoints: readonly string[]
@@ -168,8 +168,278 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
       { id: 'cn', labelKey: 'oauth.region.minimaxCn', endpoint: 'api.minimaxi.com' },
       { id: 'global', labelKey: 'oauth.region.minimaxGlobal', endpoint: 'api.minimax.io' }
     ]
+  },
+  // Appended (never prepended): `DEFAULT_OAUTH_PROVIDER_CATALOG[0]` is the
+  // default Login-card provider and several gates pin that id to `chatgpt-api`.
+  // FatiaoAI is the first-party unified-calling account: no OAuth redirect and
+  // no device code, just an email + password form (`email_password`).
+  {
+    id: 'fatiaoai-oauth',
+    displayName: 'FatiaoAI',
+    authKinds: ['email_password'],
+    quotaSupport: 'active',
+    usageUrl: 'https://fatiaoai.com/console',
+    endpoints: ['fatiaoai.com']
   }
 ]
+
+export const FATIAOAI_OAUTH_PROVIDER_ID = 'fatiaoai-oauth'
+
+/** Local process names for the two FatiaoAI quota windows (see `readQuota`). */
+export const FATIAO_BALANCE_WINDOW_ID = 'fatiaoai_balance'
+export const FATIAO_BONUS_WINDOW_ID = 'fatiaoai_bonus'
+
+export type FatiaoBonusStatus = 'claimable' | 'stage1_granted' | 'unlocked' | 'frozen' | 'ineligible'
+
+export interface FatiaoBalanceView {
+  availableUsd: number
+  availableDisplay: string
+  heldUsd: number
+  bonusStatus: FatiaoBonusStatus
+  grantedUsd: number
+  pendingUsd: number
+  frozenUsd: number
+  totalUsd: number
+  unlockReason: string | null
+  ownershipDaysElapsed: number
+  ownershipDaysRequired: number
+  ownershipDaysRemaining: number
+  hasPaidTopup: boolean
+  steamLinked: boolean
+  steamPermanent: boolean
+}
+
+const FATIAO_BONUS_STATUSES: readonly FatiaoBonusStatus[] = [
+  'claimable',
+  'stage1_granted',
+  'unlocked',
+  'frozen',
+  'ineligible',
+]
+
+const FATIAO_DEFAULT_TOTAL_USD = 5
+const FATIAO_DEFAULT_OWNERSHIP_DAYS = 14
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function firstNumber(source: Record<string, unknown> | null, keys: readonly string[]): number | null {
+  if (!source) return null
+  for (const key of keys) {
+    const value = source[key]
+    if (value === null || value === undefined || value === '') continue
+    const n = typeof value === 'number' ? value : Number(String(value).replace(/[^0-9.+-]/g, ''))
+    if (Number.isFinite(n)) return n
+  }
+  return null
+}
+
+function firstBoolean(source: Record<string, unknown> | null, keys: readonly string[]): boolean | null {
+  if (!source) return null
+  for (const key of keys) {
+    const value = source[key]
+    if (value === null || value === undefined) continue
+    if (typeof value === 'boolean') return value
+    if (typeof value === 'number') return value !== 0
+    if (typeof value === 'string') return value === 'true' || value === '1'
+  }
+  return null
+}
+
+function firstString(source: Record<string, unknown> | null, keys: readonly string[]): string | null {
+  if (!source) return null
+  for (const key of keys) {
+    const value = source[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return null
+}
+
+function windowById(windows: readonly QuotaWindowView[] | undefined, id: string): QuotaWindowView | undefined {
+  return windows?.find((w) => w.id === id)
+}
+
+function parseBonusNote(note: string | undefined): Record<string, unknown> | null {
+  if (typeof note !== 'string' || !note.trim()) return null
+  try {
+    const parsed = JSON.parse(note) as unknown
+    const record = asRecord(parsed)
+    if (!record) return null
+    // Some backends wrap the payload one level deep.
+    const nested =
+      asRecord(record.bonus) ??
+      asRecord(record.fatiaoai_bonus) ??
+      asRecord(record.fatiaoaiBonus)
+    return nested ?? record
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Project the `readQuota` wire payload into the FatiaoAI balance/bonus view.
+ *
+ * The wire contract is deliberately read defensively: the two windows are
+ * `fatiaoai_balance` (USD amount + display) and `fatiaoai_bonus` (a JSON
+ * `note` plus fallback numeric fields). Anything missing degrades to a safe
+ * zero instead of a broken row.
+ */
+export function extractFatiaoBalanceView(snapshot?: QuotaSnapshotView): FatiaoBalanceView | null {
+  const windows = snapshot?.windows
+  const balanceWin = windowById(windows, FATIAO_BALANCE_WINDOW_ID)
+  if (!balanceWin) return null
+  const bonusWin = windowById(windows, FATIAO_BONUS_WINDOW_ID)
+  const note = parseBonusNote(bonusWin?.note)
+
+  const fromBalanceDisplay = (balanceWin.display ?? '').replace(/[^0-9.+-]/g, '')
+  const availableUsd =
+    firstNumber(note, ['availableUsd', 'available_usd', 'available', 'balance']) ??
+    (typeof balanceWin.amount === 'number' && Number.isFinite(balanceWin.amount) ? balanceWin.amount : null) ??
+    (fromBalanceDisplay ? Number(fromBalanceDisplay) : 0)
+
+  const heldUsd =
+    firstNumber(note, ['heldUsd', 'held_usd', 'held']) ??
+    (typeof balanceWin.used === 'number' && Number.isFinite(balanceWin.used) ? balanceWin.used : 0)
+
+  const grantedUsd =
+    firstNumber(note, ['grantedUsd', 'granted_usd', 'granted', 'stage1Usd', 'stage1_usd']) ??
+    firstNumber(bonusWin as unknown as Record<string, unknown>, ['amount']) ??
+    0
+  const frozenUsd =
+    firstNumber(note, ['frozenUsd', 'frozen_usd', 'frozen']) ??
+    firstNumber(bonusWin as unknown as Record<string, unknown>, ['used']) ??
+    0
+  let pendingUsd =
+    firstNumber(note, ['pendingUsd', 'pending_usd', 'pending']) ??
+    firstNumber(bonusWin as unknown as Record<string, unknown>, ['pool']) ??
+    0
+  let totalUsd =
+    firstNumber(note, ['totalUsd', 'total_usd', 'total', 'fullUsd', 'full_usd']) ??
+    firstNumber(bonusWin as unknown as Record<string, unknown>, ['limit']) ??
+    0
+  if (!Number.isFinite(totalUsd) || totalUsd <= 0) {
+    totalUsd = grantedUsd + pendingUsd + frozenUsd
+  }
+  if (totalUsd > 0 && pendingUsd === 0 && grantedUsd + frozenUsd < totalUsd) {
+    pendingUsd = Math.max(0, totalUsd - grantedUsd - frozenUsd)
+  }
+
+  const ownershipDaysRequired =
+    firstNumber(note, ['ownershipDaysRequired', 'ownership_days_required', 'requiredDays', 'required_days']) ??
+    FATIAO_DEFAULT_OWNERSHIP_DAYS
+  const ownershipDaysElapsed =
+    firstNumber(note, ['ownershipDaysElapsed', 'ownership_days_elapsed', 'elapsedDays', 'elapsed_days']) ?? 0
+  const ownershipDaysRemaining =
+    firstNumber(note, [
+      'ownershipDaysRemaining',
+      'ownership_days_remaining',
+      'remainingDays',
+      'remaining_days',
+    ]) ?? Math.max(0, ownershipDaysRequired - ownershipDaysElapsed)
+
+  const hasPaidTopup =
+    firstBoolean(note, ['hasPaidTopup', 'has_paid_topup', 'paidTopup', 'paid_topup']) ?? false
+  const steamLinked =
+    firstBoolean(note, ['steamLinked', 'steam_linked', 'linked']) ?? false
+  const steamPermanent =
+    firstBoolean(note, ['steamPermanent', 'steam_permanent', 'permanent']) ?? false
+
+  const rawStatus = firstString(note, ['bonusStatus', 'bonus_status', 'status', 'stage'])
+  let bonusStatus: FatiaoBonusStatus = 'claimable'
+  if (rawStatus && (FATIAO_BONUS_STATUSES as readonly string[]).includes(rawStatus)) {
+    bonusStatus = rawStatus as FatiaoBonusStatus
+  } else if (!steamLinked && !steamPermanent) {
+    bonusStatus = 'ineligible'
+  } else if (frozenUsd > 0) {
+    bonusStatus = 'frozen'
+  } else if (pendingUsd > 0 && grantedUsd < totalUsd) {
+    bonusStatus = 'stage1_granted'
+  } else if (totalUsd > 0 && grantedUsd >= totalUsd) {
+    bonusStatus = 'unlocked'
+  } else {
+    bonusStatus = 'claimable'
+  }
+
+  const display = typeof balanceWin.display === 'string' && balanceWin.display.trim()
+    ? balanceWin.display.trim()
+    : typeof bonusWin?.display === 'string' && bonusWin.display.trim()
+      ? bonusWin.display.trim()
+      : formatUsdAmount(availableUsd)
+
+  return {
+    availableUsd,
+    availableDisplay: display,
+    heldUsd,
+    bonusStatus,
+    grantedUsd,
+    pendingUsd,
+    frozenUsd,
+    totalUsd,
+    unlockReason: firstString(note, ['unlockReason', 'unlock_reason', 'reason']),
+    ownershipDaysElapsed,
+    ownershipDaysRequired,
+    ownershipDaysRemaining: Math.max(0, ownershipDaysRemaining),
+    hasPaidTopup,
+    steamLinked,
+    steamPermanent,
+  }
+}
+
+export function formatUsdAmount(value: number | string | null | undefined): string {
+  const n = typeof value === 'number' ? value : Number(value ?? 0)
+  const safe = Number.isFinite(n) ? n : 0
+  return `$${safe.toFixed(2)}`
+}
+
+export type FatiaoCredValidationError =
+  | 'emailInvalid'
+  | 'emailMismatch'
+  | 'passwordTooShort'
+  | 'passwordMismatch'
+  | 'passwordRequired'
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+export function validateFatiaoCredentialForm(input: {
+  mode: 'steam_bind' | 'email_login'
+  email: string
+  confirmEmail?: string
+  password: string
+  confirmPassword?: string
+}): FatiaoCredValidationError | null {
+  const email = String(input.email ?? '').trim()
+  if (!EMAIL_PATTERN.test(email)) return 'emailInvalid'
+  if (input.mode === 'steam_bind') {
+    if (email.toLowerCase() !== String(input.confirmEmail ?? '').trim().toLowerCase()) return 'emailMismatch'
+    if (String(input.password ?? '').length < 8) return 'passwordTooShort'
+    if (input.password !== input.confirmPassword) return 'passwordMismatch'
+    return null
+  }
+  if (String(input.password ?? '').length === 0) return 'passwordRequired'
+  return null
+}
+
+/** Error codes the FatiaoAI bind/login endpoint can return (wire spelling). */
+export const FATIAO_AUTH_ERROR_CODES = [
+  'E_EMAIL_TAKEN',
+  'E_EMAIL_ALREADY_BOUND',
+  'E_STEAM_OWNERSHIP_REQUIRED',
+  'E_STEAM_TICKET_UNAVAILABLE',
+  'E_INVALID_CREDENTIALS',
+  'E_REGISTRATION_CLOSED',
+  'E_TOO_MANY_ATTEMPTS',
+] as const
+
+export function parseFatiaoAuthErrorCode(raw: string): string | null {
+  if (typeof raw !== 'string') return null
+  for (const code of FATIAO_AUTH_ERROR_CODES) {
+    if (raw.includes(code)) return code
+  }
+  return null
+}
 
 export function loadQuotaDisplayMode(): QuotaDisplayMode {
   try {

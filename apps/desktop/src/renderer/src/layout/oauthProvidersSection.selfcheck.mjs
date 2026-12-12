@@ -196,6 +196,11 @@ const {
   computeRingMetrics,
   formatResetCountdown,
   buildRingTooltip,
+  extractFatiaoBalanceView,
+  validateFatiaoCredentialForm,
+  parseFatiaoAuthErrorCode,
+  formatUsdAmount,
+  FATIAOAI_OAUTH_PROVIDER_ID,
 } = await import('./quotaRingModel.ts')
 const { isBuiltinOAuthProviderId } = await import('./OAuthProvidersSection.tsx')
 
@@ -251,10 +256,10 @@ check('parseAntigravityCliMissingVersion returns null for unrelated errors', par
 
 console.log('\n=== quotaRingModel runtime checks ===\n')
 
-// 2. DEFAULT_OAUTH_PROVIDER_CATALOG has all 9 IDs and zero emoji
+// 2. DEFAULT_OAUTH_PROVIDER_CATALOG has all 10 IDs and zero emoji
 console.log('[1] DEFAULT_OAUTH_PROVIDER_CATALOG')
-const expectedIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth']
-check('has 9 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 9, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
+const expectedIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth']
+check('has 10 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 10, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
 for (const id of expectedIds) {
   const found = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === id)
   check(`has ID "${id}"`, !!found, 'not found')
@@ -427,7 +432,7 @@ check('login card opens [data-ft-oauth-login-form="open"]', loginCard.length ===
 const providerSelect = byProp(tree, 'data-ft-oauth-provider-select', '1')
 check('7 provider options in select', providerSelect.length === 1, `count=${providerSelect.length}`)
 const selectOpts = elements(walk(providerSelect[0])).filter(e => e.type === 'option')
-check('select has 9 options', Array.isArray(selectOpts) && selectOpts.length === 9, `count=${selectOpts.length}`)
+check('select has 10 options', Array.isArray(selectOpts) && selectOpts.length === 10, `count=${selectOpts.length}`)
 
 console.log('\n[8d] Region select for kimi-oauth and github-copilot')
 // Change provider to kimi-oauth via select onChange
@@ -1041,6 +1046,229 @@ check(
 modalNodes(tree)[0].props.onClose()
 await new Promise((r) => setTimeout(r, 10))
 tree = render()
+
+providersList = []
+calls.length = 0
+
+// ── FatiaoAI: USD wallet + Steam-owner credit, not a quota window ─────────────
+console.log('\n=== FatiaoAI balance/bonus + email/password form ===\n')
+
+const FATIAO_BALANCE_WINDOW = (amount, display) => ({ id: 'fatiaoai_balance', name: 'Balance', amount, used: 0, display })
+const FATIAO_BONUS_WINDOW = (note) => ({ id: 'fatiaoai_bonus', name: 'Bonus', note: JSON.stringify(note) })
+
+console.log('[F1] extractFatiaoBalanceView wire projection')
+const stage1View = extractFatiaoBalanceView({
+  providerId: FATIAOAI_OAUTH_PROVIDER_ID,
+  status: 'ok',
+  windows: [
+    FATIAO_BALANCE_WINDOW(1, '$1.00'),
+    FATIAO_BONUS_WINDOW({
+      bonusStatus: 'stage1_granted',
+      availableUsd: 1,
+      heldUsd: 0,
+      grantedUsd: 2,
+      pendingUsd: 3,
+      frozenUsd: 0,
+      totalUsd: 5,
+      steamLinked: true,
+      ownershipDaysRequired: 14,
+      ownershipDaysElapsed: 3,
+    }),
+  ],
+})
+check('extractFatiaoBalanceView returns null without a fatiaoai_balance window', extractFatiaoBalanceView({ windows: [] }) === null && extractFatiaoBalanceView(undefined) === null)
+check('availableUsd comes from the bonus note', stage1View?.availableUsd === 1, JSON.stringify(stage1View?.availableUsd))
+check('bonusStatus is stage1_granted', stage1View?.bonusStatus === 'stage1_granted', JSON.stringify(stage1View?.bonusStatus))
+check('totalUsd/grantedUsd/pendingUsd project the $5 credit', stage1View?.totalUsd === 5 && stage1View?.grantedUsd === 2 && stage1View?.pendingUsd === 3, JSON.stringify([stage1View?.totalUsd, stage1View?.grantedUsd, stage1View?.pendingUsd]))
+check('ownershipDaysRemaining = required - elapsed', stage1View?.ownershipDaysRemaining === 11, JSON.stringify(stage1View?.ownershipDaysRemaining))
+check('availableDisplay falls back to a formatted USD amount', stage1View?.availableDisplay === '$1.00', JSON.stringify(stage1View?.availableDisplay))
+check('formatUsdAmount always renders two decimals', formatUsdAmount(1) === '$1.00' && formatUsdAmount('0.5') === '$0.50' && formatUsdAmount(undefined) === '$0.00', formatUsdAmount(1))
+const frozenView = extractFatiaoBalanceView({ windows: [FATIAO_BALANCE_WINDOW(0, '$0.00'), FATIAO_BONUS_WINDOW({ frozenUsd: 5, totalUsd: 5, steamLinked: true })] })
+check('an inferred frozen bonus reports bonusStatus=frozen', frozenView?.bonusStatus === 'frozen', JSON.stringify(frozenView?.bonusStatus))
+const unlockedView = extractFatiaoBalanceView({ windows: [FATIAO_BALANCE_WINDOW(5, '$5.00'), FATIAO_BONUS_WINDOW({ grantedUsd: 5, totalUsd: 5, steamLinked: true })] })
+check('a fully granted bonus reports bonusStatus=unlocked', unlockedView?.bonusStatus === 'unlocked', JSON.stringify(unlockedView?.bonusStatus))
+const claimableView = extractFatiaoBalanceView({ windows: [FATIAO_BALANCE_WINDOW(0, '$0.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'claimable', totalUsd: 5, grantedUsd: 0, frozenUsd: 0, steamLinked: true })] })
+check('an untouched Steam credit reports bonusStatus=claimable', claimableView?.bonusStatus === 'claimable', JSON.stringify(claimableView?.bonusStatus))
+const ineligibleView = extractFatiaoBalanceView({ windows: [FATIAO_BALANCE_WINDOW(0, '$0.00'), FATIAO_BONUS_WINDOW({ totalUsd: 0, steamLinked: false })] })
+check('a non-Steam account reports bonusStatus=ineligible', ineligibleView?.bonusStatus === 'ineligible', JSON.stringify(ineligibleView?.bonusStatus))
+
+console.log('[F2] validateFatiaoCredentialForm')
+check('email_login accepts a valid email + any non-empty password', validateFatiaoCredentialForm({ mode: 'email_login', email: 'user@example.com', password: 'x' }) === null)
+check('email_login requires a password', validateFatiaoCredentialForm({ mode: 'email_login', email: 'user@example.com', password: '' }) === 'passwordRequired')
+check('an invalid email is rejected in both modes', validateFatiaoCredentialForm({ mode: 'email_login', email: 'nope', password: 'x' }) === 'emailInvalid' && validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'nope', confirmEmail: 'nope', password: '12345678', confirmPassword: '12345678' }) === 'emailInvalid')
+check('steam_bind double-entry email must match (case-insensitively trimmed)', validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'User@Example.com', confirmEmail: ' user@example.com ', password: '12345678', confirmPassword: '12345678' }) === null && validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'c@d.co', password: '12345678', confirmPassword: '12345678' }) === 'emailMismatch')
+check('steam_bind requires >= 8 password characters', validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'a@b.co', password: 'short', confirmPassword: 'short' }) === 'passwordTooShort')
+check('steam_bind double-entry password must match', validateFatiaoCredentialForm({ mode: 'steam_bind', email: 'a@b.co', confirmEmail: 'a@b.co', password: '12345678', confirmPassword: '87654321' }) === 'passwordMismatch')
+check('email_login does not require a confirm password', validateFatiaoCredentialForm({ mode: 'email_login', email: 'a@b.co', password: 'x', confirmPassword: 'y' }) === null)
+
+console.log('[F3] parseFatiaoAuthErrorCode')
+check('finds E_EMAIL_TAKEN inside a wrapped message', parseFatiaoAuthErrorCode('bind failed: E_EMAIL_TAKEN (409)') === 'E_EMAIL_TAKEN')
+check('finds E_STEAM_OWNERSHIP_REQUIRED', parseFatiaoAuthErrorCode('E_STEAM_OWNERSHIP_REQUIRED') === 'E_STEAM_OWNERSHIP_REQUIRED')
+check('returns null for an unknown message', parseFatiaoAuthErrorCode('boom') === null && parseFatiaoAuthErrorCode(undefined) === null)
+
+console.log('[F4] FatiaoAI row renders the wallet block and NO quota ring')
+providersList = [
+  { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+  { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+]
+quotasMap = {
+  [FATIAOAI_OAUTH_PROVIDER_ID]: {
+    providerId: FATIAOAI_OAUTH_PROVIDER_ID,
+    status: 'ok',
+    source: 'active',
+    quotaSupport: 'active',
+    windows: [
+      FATIAO_BALANCE_WINDOW(1, '$1.00'),
+      FATIAO_BONUS_WINDOW({ bonusStatus: 'stage1_granted', availableUsd: 1, grantedUsd: 2, pendingUsd: 3, totalUsd: 5, steamLinked: true }),
+    ],
+  },
+  'claude-oauth': {
+    providerId: 'claude-oauth',
+    status: 'ok',
+    source: 'active',
+    windows: [{ id: 'w1', name: '5h', used: 20, resetsAt: new Date(Date.now() + 3600000).toISOString() }],
+  },
+}
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+tree = await mount()
+const fatiaoRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
+const claudeRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'claude-oauth')
+check('FatiaoAI connected row renders', !!fatiaoRow, 'row missing')
+const fatiaoRowTree = fatiaoRow ? walk(fatiaoRow) : []
+const balanceBlock = elements(fatiaoRowTree).filter(n => n.props?.['data-ft-oauth-fatiao-balance'] === '1')
+check('row renders .ft-oauth-balance-block[data-ft-oauth-fatiao-balance="1"]', balanceBlock.length === 1, `count=${balanceBlock.length}`)
+check('the balance block sits inside .ft-oauth-row-right', elements(fatiaoRowTree).some(n => n.props?.className === 'ft-oauth-row-right' && walk(n).includes(balanceBlock[0])))
+const amountEl = elements(fatiaoRowTree).find(n => n.props?.['data-ft-oauth-fatiao-balance-amount'] === '1')
+check('balance amount is the formatted USD value ($1.00)', amountEl && texts(walk(amountEl)).join('') === '$1.00', JSON.stringify(amountEl ? texts(walk(amountEl)).join('') : null))
+const bonusEl = elements(fatiaoRowTree).find(n => n.props?.['data-ft-oauth-fatiao-bonus-status'] === 'stage1_granted')
+check('bonus status line carries data-ft-oauth-fatiao-bonus-status="stage1_granted"', !!bonusEl, 'missing')
+check(
+  'bonus status copy is the localized stage-1 sentence',
+  bonusEl && texts(walk(bonusEl)).join('') === t('en', 'oauth.fatiao.bonus.stage1_granted'),
+  JSON.stringify(bonusEl ? texts(walk(bonusEl)).join('') : null),
+)
+check('FatiaoAI row renders NO QuotaRing', byType(fatiaoRowTree, QuotaRing).length === 0, `count=${byType(fatiaoRowTree, QuotaRing).length}`)
+check('the other connected provider still renders its QuotaRing', !!claudeRow && byType(walk(claudeRow), QuotaRing).length === 1, `count=${claudeRow ? byType(walk(claudeRow), QuotaRing).length : 'no row'}`)
+check('no balance block leaks into a non-FatiaoAI row', !!claudeRow && elements(walk(claudeRow)).every(n => n.props?.['data-ft-oauth-fatiao-balance'] === undefined))
+check('FatiaoAI readout has zero raw i18n keys', !/oauth\./.test(texts(walk(balanceBlock[0] ?? [])).join('')), JSON.stringify(texts(walk(balanceBlock[0] ?? [])).join('')))
+
+console.log('[F5] FatiaoAI row states: loading vs unavailable')
+providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+quotasMap = {}
+Runtime.reset()
+tree = await mount()
+const loadingAmount = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-balance-state'] === 'loading')
+check('no snapshot yet → localized loading copy', loadingAmount && texts(walk(loadingAmount)).join('') === t('en', 'oauth.fatiao.balanceLoading'), JSON.stringify(loadingAmount ? texts(walk(loadingAmount)).join('') : null))
+quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'unavailable', quotaSupport: 'active', windows: [] } }
+Runtime.reset()
+tree = await mount()
+const unavailableAmount = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-balance-state'] === 'unavailable')
+check('unavailable snapshot → oauth.quota.unavailable copy', unavailableAmount && texts(walk(unavailableAmount)).join('') === t('en', 'oauth.quota.unavailable'), JSON.stringify(unavailableAmount ? texts(walk(unavailableAmount)).join('') : null))
+
+console.log('[F6] FatiaoAI email/password form in the login card')
+providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+quotasMap = {}
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+tree = await mount()
+byProp(tree, 'data-ft-oauth-add', '1')[0].props.onClick()
+tree = render()
+byProp(tree, 'data-ft-oauth-provider-select', '1')[0].props.onChange({ target: { value: FATIAOAI_OAUTH_PROVIDER_ID } })
+tree = render()
+check('[data-ft-oauth-fatiao-form="1"] renders for FatiaoAI', byProp(tree, 'data-ft-oauth-fatiao-form', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-form', '1').length}`)
+check('email + password inputs render', byProp(tree, 'data-ft-oauth-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-password', '1').length === 1)
+check('no Steam entitlement probe → email_login mode is preselected', (byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login')[0]?.props.className ?? '').includes('active'), JSON.stringify(byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').map(n => n.props.className)))
+check('email_login mode hides both confirm fields', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0)
+check('the submit button is the FatiaoAI one', byProp(tree, 'data-ft-oauth-fatiao-submit', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-submit', '1').length}`)
+check('submit label is localized (Sign in)', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.loginSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
+check('no region select for FatiaoAI', byProp(tree, 'data-ft-oauth-region-select', '1').length === 0)
+
+// switching to the Steam-bind mode reveals both confirm fields
+byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind')[0].props.onClick()
+tree = render()
+check('bind mode reveals confirm email + confirm password', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 1)
+check('bind submit label is localized', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.bindSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
+
+// double-entry mismatch must block the call and show localized copy
+byProp(tree, 'data-ft-oauth-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } })
+tree = render()
+byProp(tree, 'data-ft-oauth-confirm-email', '1')[0].props.onChange({ target: { value: 'other@example.com' } })
+tree = render()
+byProp(tree, 'data-ft-oauth-password', '1')[0].props.onChange({ target: { value: 'secret123' } })
+tree = render()
+byProp(tree, 'data-ft-oauth-confirm-password', '1')[0].props.onChange({ target: { value: 'secret123' } })
+tree = render()
+await byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0].props.onClick()
+tree = render()
+const mismatchErr = byProp(tree, 'data-ft-oauth-login-error', '1')
+check('mismatched confirm email blocks the submit', mismatchErr.length === 1, `count=${mismatchErr.length}`)
+check('the block reason is localized emailMismatch copy', mismatchErr.length === 1 && texts(walk(mismatchErr[0])).join('') === t('en', 'oauth.fatiao.error.emailMismatch'), JSON.stringify(mismatchErr.length === 1 ? texts(walk(mismatchErr[0])).join('') : null))
+check('validation failure never calls modelAuthOAuthLogin', !calls.some(c => c.method === 'modelAuthOAuthLogin'), JSON.stringify(calls.slice(-3)))
+
+// short password in bind mode
+byProp(tree, 'data-ft-oauth-confirm-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } })
+tree = render()
+byProp(tree, 'data-ft-oauth-password', '1')[0].props.onChange({ target: { value: 'short' } })
+tree = render()
+byProp(tree, 'data-ft-oauth-confirm-password', '1')[0].props.onChange({ target: { value: 'short' } })
+tree = render()
+await byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0].props.onClick()
+tree = render()
+check('a short bind password is rejected with passwordTooShort copy', texts(walk(byProp(tree, 'data-ft-oauth-login-error', '1')[0])).join('') === t('en', 'oauth.fatiao.error.passwordTooShort'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-login-error', '1')[0])).join('')))
+
+// happy path in email_login mode
+byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login')[0].props.onClick()
+tree = render()
+check(
+  'switching the FatiaoAI mode wipes the password fields',
+  byProp(tree, 'data-ft-oauth-password', '1')[0]?.props.value === '' && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0,
+  JSON.stringify(byProp(tree, 'data-ft-oauth-password', '1')[0]?.props.value),
+)
+byProp(tree, 'data-ft-oauth-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } })
+tree = render()
+byProp(tree, 'data-ft-oauth-password', '1')[0].props.onChange({ target: { value: 'secret123' } })
+tree = render()
+await byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0].props.onClick()
+await new Promise(r => setTimeout(r, 10))
+tree = render()
+check(
+  'email_login submit calls modelAuthOAuthLogin with method+email+password',
+  calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID && c.options?.method === 'email_login' && c.options?.email === 'user@example.com' && c.options?.password === 'secret123'),
+  JSON.stringify(calls.filter(c => c.method === 'modelAuthOAuthLogin').slice(-2)),
+)
+// NB: the fake runtime runs each effect once and never re-syncs `selectedProviderIdRef`,
+// so the component's post-await "did the user switch provider" guard bails out here and
+// the card cannot visibly close. What stays assertable is that a success sets no error
+// (the failure branch is the only writer of `loginError`).
+check('a successful FatiaoAI sign-in leaves no login error behind', byProp(tree, 'data-ft-oauth-login-error', '1').length === 0, `count=${byProp(tree, 'data-ft-oauth-login-error', '1').length}`)
+
+console.log('[F7] initialLoginIntent auto-opens the Login card on the requested provider')
+providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+quotasMap = {}
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+let consumed = 0
+Runtime.begin()
+walk(OAuthProvidersSection({ initialLoginIntent: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, nonce: 5 }, onConsumeLoginIntent: () => { consumed++ } }))
+await Runtime.flush()
+tree = render()
+check('intent opens [data-ft-oauth-login-form="open"]', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 1, `count=${byProp(tree, 'data-ft-oauth-login-form', 'open').length}`)
+check('intent pre-selects FatiaoAI in the provider select', byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value === FATIAOAI_OAUTH_PROVIDER_ID, JSON.stringify(byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value))
+check('intent renders the FatiaoAI credential form', byProp(tree, 'data-ft-oauth-fatiao-form', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-form', '1').length}`)
+check('intent is consumed exactly once', consumed === 1, `consumed=${consumed}`)
+
+// a plugin-pack id must not hijack the panel
+Runtime.reset()
+let consumedPlugin = 0
+Runtime.begin()
+walk(OAuthProvidersSection({ initialLoginIntent: { providerId: 'plugin-acme', nonce: 6 }, onConsumeLoginIntent: () => { consumedPlugin++ } }))
+await Runtime.flush()
+tree = render()
+check('a non-builtin intent neither opens the card nor gets consumed', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 0 && consumedPlugin === 0, `open=${byProp(tree, 'data-ft-oauth-login-form', 'open').length} consumed=${consumedPlugin}`)
 
 providersList = []
 calls.length = 0

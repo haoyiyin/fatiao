@@ -6551,6 +6551,187 @@ html[data-platform="darwin"] .ft-bot-rail {
   outline-offset: 2px;
 }
 
+/* ── FatiaoAI first-party account ─────────────────────────────────────────────
+   FatiaoAI is a USD wallet plus a Steam-owner credit, not a percentage quota: the
+   connected row shows the balance/bonus readout instead of quota rings, and the
+   login card swaps the region fields for an email + password form. Flat surfaces
+   only — no shadow, no literal colour, token radii (the OAuth CSS gate pins both). */
+.ft-oauth-fatiao-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 100%;
+  min-width: 0;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: var(--ft-border);
+}
+.ft-oauth-fatiao-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-surface);
+  align-self: flex-start;
+}
+.ft-oauth-fatiao-mode {
+  height: 24px;
+  padding: 0 12px;
+  border: none;
+  background: transparent;
+  color: var(--ft-text);
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: var(--ft-radius-pill);
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+}
+.ft-oauth-fatiao-mode.active {
+  background: var(--ft-accent);
+  color: var(--ft-accent-text);
+  font-weight: 500;
+}
+.ft-oauth-fatiao-fields {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.ft-oauth-fatiao-input {
+  height: 32px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-radius: var(--ft-radius-sm);
+  border: var(--ft-border);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text);
+  font-size: 12px;
+}
+.ft-oauth-fatiao-input:focus {
+  border-color: var(--ft-focus);
+  outline: none;
+}
+.ft-oauth-fatiao-hint {
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+}
+.ft-oauth-balance-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 12px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+}
+.ft-oauth-balance-label {
+  font-size: 10px;
+  color: var(--ft-text-secondary);
+}
+.ft-oauth-balance-amount {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-text-title);
+}
+.ft-oauth-balance-amount--muted {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ft-text-secondary);
+}
+.ft-oauth-bonus-status {
+  font-size: 10px;
+  color: var(--ft-text-secondary);
+}
+.ft-oauth-bonus-status--claimable {
+  color: var(--ft-warn);
+}
+.ft-oauth-bonus-status--unlocked {
+  color: var(--ft-ok);
+}
+.ft-oauth-bonus-status--frozen {
+  color: var(--ft-danger);
+}
+
+/* Steam-owner prompt for the $5 FatiaoAI credit. It is the first child of
+   .ft-chat-host (flex column), so it stacks above the chat column and inherits the
+   overlay padding — the 420px chat floor keeps applying to everything under it. */
+.ft-steam-bonus-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex-shrink: 0;
+  padding: 10px 14px;
+  border-bottom: var(--ft-border);
+  background: var(--ft-bg-elevated);
+}
+.ft-steam-bonus-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.ft-steam-bonus-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ft-text-title);
+}
+.ft-steam-bonus-subtitle {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-steam-bonus-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ft-steam-bonus-claim {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--ft-radius-md);
+  border: var(--ft-border-strong);
+  background: var(--ft-accent);
+  color: var(--ft-accent-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--ft-ease);
+}
+.ft-steam-bonus-claim:hover {
+  background: var(--ft-accent-hover);
+}
+.ft-steam-bonus-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ft-steam-bonus-dismiss:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+
 /* B1: Jump-to-latest button for thinking scroll (compact flat pill) */
 .ft-assistant-thinking-scroll-wrap {
   position: relative;

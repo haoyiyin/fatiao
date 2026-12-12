@@ -3,9 +3,26 @@ export const OPEN_SETTINGS_MODEL_EVENT = 'fatiao:open-settings-model'
 
 export type SettingsTabKey = 'general' | 'model' | 'memory' | 'evolution' | 'about'
 
+/** Detail carried on the model-page jump: which OAuth provider to pre-select. */
+export interface OpenSettingsModelDetail {
+  oauthProviderId?: string
+}
+
 /** Fire event; AppShell owns settings tab state (no pending consume race). */
 export function openSettingsModelPage(): void {
   window.dispatchEvent(new Event(OPEN_SETTINGS_MODEL_EVENT))
+}
+
+/**
+ * Open Settings ▸ Model and pre-open the Login card on a provider. The Steam
+ * bonus banner uses this to land directly on FatiaoAI's bind form.
+ */
+export function openSettingsModelForOAuthLogin(providerId = 'fatiaoai-oauth'): void {
+  window.dispatchEvent(
+    new CustomEvent<OpenSettingsModelDetail>(OPEN_SETTINGS_MODEL_EVENT, {
+      detail: { oauthProviderId: providerId },
+    }),
+  )
 }
 
 /** Open Plugins panel with a plugin config page selected (composer “add custom model” jump). */
