@@ -340,6 +340,90 @@ check(
   'a genuine rate-limit with usage-limit wording still → E_MODEL_RATE',
 )
 
+// ── Temporary supply shortage (503) → E_MODEL_UNAVAILABLE ──
+// A model that is momentarily sold out / unpriced upstream answers 503 with
+// `E_CAPACITY_UNAVAILABLE`, `E_PRICING_UNAVAILABLE`, `provider_temporarily_unavailable`
+// or `no eligible provider capacity`. None of those words name a network, key or
+// deadline problem, so before this rule they fell through to the E_MODEL_ERROR
+// catch-all (「模型响应超时或调用失败」) and sent the user chasing their network.
+// The user's real options are: switch model, or retry later.
+const unavailableCopy = (src.match(/E_MODEL_UNAVAILABLE:\s*\n?\s*'([^']*)'/) || [])[1] ?? ''
+check(/\|\s*'E_MODEL_UNAVAILABLE'/.test(src), 'AgentErrorCode union declares E_MODEL_UNAVAILABLE')
+check(unavailableCopy.includes('暂无可用供给'), 'FRIENDLY_ZH.E_MODEL_UNAVAILABLE copy names 暂无可用供给')
+check(
+  unavailableCopy.includes('切换') && !/超时|网络|密钥/.test(unavailableCopy),
+  'E_MODEL_UNAVAILABLE copy tells the user to switch model / retry, never 超时/网络/密钥',
+)
+check(unavailableCopy !== friendlyZhErr, 'E_MODEL_UNAVAILABLE copy is NOT the E_MODEL_ERROR copy')
+check(fnBody.includes("code: 'E_MODEL_UNAVAILABLE'"), 'classifyAgentError returns E_MODEL_UNAVAILABLE')
+check(
+  fnBody.indexOf("code: 'E_MODEL_UNAVAILABLE'") > fnBody.indexOf("code: 'E_MODEL_BALANCE'") &&
+    fnBody.indexOf("code: 'E_MODEL_UNAVAILABLE'") < fnBody.indexOf('body timeout'),
+  'capacity rule sits AFTER balance/rate and BEFORE the timeout family (503 never borrows the timeout copy)',
+)
+check(
+  fnBody.indexOf("code: 'E_MODEL_UNAVAILABLE'") < fnBody.indexOf("code: 'E_MODEL_AUTH'") &&
+    fnBody.indexOf("code: 'E_MODEL_UNAVAILABLE'") < fnBody.indexOf('body timeout'),
+  'capacity rule fires BEFORE auth/network/timeout (a 503 envelope can carry 401-looking text)',
+)
+
+// Behaviour — the real classifier, real upstream envelopes.
+const capacitySamples = [
+  [
+    '503 {"error":{"code":"E_CAPACITY_UNAVAILABLE","message":"no eligible provider capacity for this model"}}',
+    'wrapped 503 E_CAPACITY_UNAVAILABLE + no eligible provider capacity',
+  ],
+  [
+    '503 {"error":{"code":"E_PRICING_UNAVAILABLE","message":"no active price for this model"}}',
+    'wrapped 503 E_PRICING_UNAVAILABLE + no active price for this model',
+  ],
+  ['provider_temporarily_unavailable', 'bare provider_temporarily_unavailable'],
+  ['当前模型暂无可用供给', 'raw 当前模型暂无可用供给'],
+  ['no eligible provider capacity', 'bare no eligible provider capacity'],
+]
+for (const [sample, label] of capacitySamples) {
+  const verdict = classifyAgentError(sample)
+  check(verdict.code === 'E_MODEL_UNAVAILABLE', `${label} → E_MODEL_UNAVAILABLE (got ${verdict.code})`)
+  check(verdict.code !== 'E_MODEL_ERROR', `${label} is never the generic E_MODEL_ERROR timeout copy`)
+  check(verdict.code !== 'E_MODEL_AUTH', `${label} is never E_MODEL_AUTH`)
+  check(verdict.message === unavailableCopy, `${label} surfaces the E_MODEL_UNAVAILABLE copy`)
+}
+
+// Negative controls: the neighbours keep their own codes.
+check(
+  classifyAgentError(
+    '402 {"error":{"code":"E_INSUFFICIENT_CREDITS","message":"insufficient balance to reserve this request"}}',
+  ).code === 'E_MODEL_BALANCE',
+  'wrapped 402 E_INSUFFICIENT_CREDITS (underscore-only code + explicit "insufficient balance") → E_MODEL_BALANCE',
+)
+check(
+  classifyAgentError('{"error":{"code":"E_INSUFFICIENT_CREDITS","message":"no funds"}}').code ===
+    'E_MODEL_BALANCE',
+  'bare E_INSUFFICIENT_CREDITS (no 402, no "insufficient balance") → E_MODEL_BALANCE (the `_` matches `.` in insufficient.{0,20}credit)',
+)
+check(
+  classifyAgentError(
+    '429 {"error":{"code":"E_PROVIDER_BUSY","message":"provider is temporarily rate-limited"}}',
+  ).code === 'E_MODEL_RATE',
+  'wrapped 429 E_PROVIDER_BUSY → E_MODEL_RATE (not UNAVAILABLE)',
+)
+check(
+  classifyAgentError('provider_temporarily_unavailable').code !== 'E_MODEL_RATE',
+  'temporary supply shortage is not reported as rate limiting',
+)
+// Renderer surface: the new code must reach localized copy, never the raw string.
+check(
+  /\|\s*'chat\.err\.E_MODEL_UNAVAILABLE'/.test(i18nSrc) &&
+    /'chat\.err\.E_MODEL_UNAVAILABLE':/.test(i18nSrc),
+  'renderer i18n ships chat.err.E_MODEL_UNAVAILABLE (union + dicts)',
+)
+check(
+  /'E_MODEL_UNAVAILABLE'/.test(
+    readFileSync(join(here, '..', '..', 'renderer', 'src', 'hooks', 'useAgentBridge.ts'), 'utf8'),
+  ),
+  'useAgentBridge ERR_KEYS whitelists E_MODEL_UNAVAILABLE',
+)
+
 console.log(
   failures === 0
     ? '\nPASS: agentErrors wrapped rate-limit/402 classify before auth; true auth unchanged.'
