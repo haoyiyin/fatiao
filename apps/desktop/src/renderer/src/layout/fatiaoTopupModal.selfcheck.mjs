@@ -1,0 +1,453 @@
+#!/usr/bin/env node
+/**
+ * fatiaoTopupModal selfcheck — the FatiaoAI Steam top-up modal.
+ *
+ * why: the modal is the only place a user can spend real money in-app, so three
+ *      regressions must stay impossible:
+ *      (1) a static `Modal.confirm` / `document` keydown listener (the controlled
+ *          antd modal inherits the ConfigProvider theme and owns Escape);
+ *      (2) a pack grid that hides the Steam Wallet charge or the derived fee, or
+ *          keeps pack buttons live while the server says top-up is disabled;
+ *      (3) a phase that never settles: `succeeded` must credit + refresh the row,
+ *          `cancelled` must stay neutral and allow another pack.
+ *      It also pins the i18n surface: every `oauth.fatiao.topup.*` key used by the
+ *      modal or the OAuth row must exist in the zh/en dicts AND in all 7 shipped
+ *      locale packs with matching placeholders and non-English copy.
+ *
+ * run: node --import tsx apps/desktop/src/renderer/src/layout/fatiaoTopupModal.selfcheck.mjs
+ *      (react + antd are stubbed; the runtime is reset and the stub dir removed on
+ *       exit, so the script exits immediately with 0 open handles)
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { registerHooks } from 'node:module'
+
+const HERE = fileURLToPath(new URL('.', import.meta.url))
+
+let passed = 0
+let failed = 0
+function check(name, ok, detail) {
+  if (ok) {
+    passed++
+    console.log(`  PASS ${name}`)
+  } else {
+    failed++
+    console.log(`  FAIL ${name}${detail !== undefined ? ` — ${detail}` : ''}`)
+  }
+}
+
+const REACT_SRC = `let state={slots:[],effects:[],cleanups:[],effectsRan:false},cursor=0;function flatten(l){const o=[];const p=v=>{if(v===null||v===undefined||v===false||v===true)return;if(Array.isArray(v)){for(const x of v)p(x);return}o.push(v)};for(const v of l)p(v);return o}function node(t,p,c){const tag=t&&typeof t==='object'&&t.__tag?t.__tag:t;return{type:tag,props:p||{},children:flatten(c)}}export const Fragment=Symbol.for('react.fragment');export function createElement(t,p,...c){return node(t,p,c)};export function jsx(t,p){return node(t,p,p&&p.children!=null?[p.children]:[])};export const jsxs=jsx;export const jsxDEV=jsx;export function useState(i){const c=cursor++;if(!(c in state.slots))state.slots[c]=typeof i==='function'?i():i;const s=v=>{state.slots[c]=typeof v==='function'?v(state.slots[c]):v};return[state.slots[c],s]};export function useRef(i){const c=cursor++;if(!(c in state.slots))state.slots[c]={current:i};return state.slots[c]};export function useEffect(f){if(state.effectsRan)return;state.effects.push(f)};export function useCallback(f){return f};export function useMemo(f){return f()};export const __rt={begin(){cursor=0},async flush(){const fs=state.effects.splice(0,state.effects.length);for(const fn of fs){const cl=fn();if(typeof cl==='function')state.cleanups.push(cl)}state.effectsRan=true;await new Promise(r=>setTimeout(r,5))},reset(){for(const c of state.cleanups.splice(0,state.cleanups.length))c();state.slots.length=0;state.effects.length=0;state.effectsRan=false;cursor=0}};globalThis.__ftReactRuntime=__rt;globalThis.React={createElement,Fragment};export default{createElement,Fragment,useState,useEffect,useRef,useCallback,useMemo}`
+
+// antd is stubbed down to the one component this modal imports. A static
+// Modal.confirm/info/... call would therefore be undefined at runtime; the source
+// guard below also rejects it outright.
+const ANTD_SRC = `const tag=n=>({__tag:n});export const Modal=tag('modal');export default{Modal}`
+
+const STUB_DIR = mkdtempSync(join(tmpdir(), 'fatiao-fatiaoTopupModal-'))
+const stubFile = (name, code) => {
+  const path = join(STUB_DIR, name)
+  writeFileSync(path, code)
+  return pathToFileURL(path).href
+}
+const URL_REACT = stubFile('react.mjs', REACT_SRC)
+const URL_ANTD = stubFile('antd.mjs', ANTD_SRC)
+const STUBS = {
+  react: URL_REACT,
+  'react/jsx-runtime': URL_REACT,
+  'react/jsx-dev-runtime': URL_REACT,
+  antd: URL_ANTD,
+}
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const stub = STUBS[specifier]
+    if (stub) return { url: stub, shortCircuit: true }
+    const parent = context.parentURL || ''
+    const fromSource = /\.(ts|tsx)$/.test(parent) && !/node_modules/.test(parent)
+    if (fromSource && (specifier.startsWith('./') || specifier.startsWith('../')) && !/\.(ts|tsx|mjs|cjs|js|json)$/.test(specifier)) {
+      for (const ext of ['.ts', '.tsx']) {
+        try {
+          return nextResolve(specifier + ext, context)
+        } catch {
+          /* try the next extension */
+        }
+      }
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+// ── window.api stub ─────────────────────────────────────────────────────────
+const calls = []
+let packsPayload = null
+let startHandler = async () => ({ ok: true, value: { status: 'awaiting_overlay', orderId: 'ord-1' } })
+let finalizeHandler = async () => ({ ok: true, value: { status: 'succeeded', creditedUsd: '$5.00', orderId: 'ord-1' } })
+let statusListeners = []
+
+globalThis.window = {
+  api: {
+    steamMicrotxnPacks: async () => {
+      calls.push({ method: 'steamMicrotxnPacks' })
+      return packsPayload
+    },
+    steamMicrotxnStart: async (params) => {
+      calls.push({ method: 'steamMicrotxnStart', params })
+      return startHandler(params)
+    },
+    steamMicrotxnFinalize: async (orderId) => {
+      calls.push({ method: 'steamMicrotxnFinalize', orderId })
+      return finalizeHandler(orderId)
+    },
+    steamMicrotxnCancel: async (orderId) => {
+      calls.push({ method: 'steamMicrotxnCancel', orderId })
+      return { ok: true }
+    },
+    onSteamMicrotxnStatus: (cb) => {
+      statusListeners.push(cb)
+      return () => {
+        const i = statusListeners.indexOf(cb)
+        if (i >= 0) statusListeners.splice(i, 1)
+      }
+    },
+  },
+}
+
+function pack(packId, creditCents, chargeCents) {
+  return {
+    packId,
+    itemId: creditCents,
+    creditCents,
+    chargeCents,
+    description: '',
+  }
+}
+function defaultCatalog(overrides = {}) {
+  return {
+    ok: true,
+    value: {
+      enabled: true,
+      sandbox: false,
+      platformFeeBps: 3000,
+      dailyCapUsd: '$100.00',
+      monthlyCapUsd: '$300.00',
+      packs: [
+        pack('pack_5', 500, 715),
+        pack('pack_10', 1000, 1430),
+        pack('pack_20', 2000, 2860),
+        pack('pack_50', 5000, 7150),
+      ],
+      ...overrides,
+    },
+  }
+}
+
+const {
+  formatFeePercent,
+  normalizePacksCatalog,
+  parseSteamTopupErrorCode,
+  steamLanguageFromLocale,
+  STEAM_TOPUP_ERROR_CODES,
+} = await import('./fatiaoTopupModalModel.ts')
+const { t, MESSAGE_KEYS } = await import('../i18n/i18n.ts')
+const { FatiaoTopupModal } = await import('./FatiaoTopupModal.tsx')
+const Runtime = globalThis.__ftReactRuntime
+
+function walk(node, out = []) {
+  if (node === null || node === undefined || node === true || node === false) return out
+  if (typeof node === 'string' || typeof node === 'number') {
+    out.push(String(node))
+    return out
+  }
+  if (typeof node !== 'object') return out
+  out.push(node)
+  for (const child of node.children || []) walk(child, out)
+  return out
+}
+const elements = (tree) => tree.filter((n) => n && typeof n === 'object')
+const texts = (tree) => tree.filter((n) => typeof n === 'string')
+const byProp = (tree, prop, val) => elements(tree).filter((n) => n.props?.[prop] === val)
+const byType = (tree, type) => elements(tree).filter((n) => n.type === type)
+
+const baseBalance = {
+  availableUsd: 1,
+  availableDisplay: '$1.00',
+  heldUsd: 0,
+  bonusStatus: 'claimable',
+  grantedUsd: 2,
+  pendingUsd: 3,
+  frozenUsd: 0,
+  totalUsd: 5,
+  unlockReason: null,
+  ownershipDaysElapsed: 3,
+  ownershipDaysRequired: 14,
+  ownershipDaysRemaining: 11,
+  hasPaidTopup: false,
+  steamLinked: true,
+  steamPermanent: false,
+}
+
+let completed = 0
+let closed = 0
+function props(overrides = {}) {
+  return {
+    open: true,
+    locale: 'en',
+    balanceView: baseBalance,
+    onClose: () => { closed++ },
+    onCompleted: () => { completed++ },
+    ...overrides,
+  }
+}
+function render(p = props()) {
+  Runtime.begin()
+  return walk(FatiaoTopupModal(p))
+}
+async function mount(p = props()) {
+  Runtime.reset()
+  render(p)
+  await Runtime.flush()
+  await new Promise((r) => setTimeout(r, 10))
+  return render(p)
+}
+
+// ── 1. pure helpers ─────────────────────────────────────────────────────────
+console.log('\n[1] pure helpers')
+check('formatFeePercent(3000) = 30%', formatFeePercent(3000) === '30%', formatFeePercent(3000))
+check('formatFeePercent(2550) = 25.5%', formatFeePercent(2550) === '25.5%', formatFeePercent(2550))
+check('formatFeePercent(0) = 0%', formatFeePercent(0) === '0%', formatFeePercent(0))
+check('formatFeePercent(NaN) degrades to 0%', formatFeePercent(NaN) === '0%', formatFeePercent(NaN))
+
+const bareCatalog = normalizePacksCatalog({
+  enabled: true,
+  sandbox: true,
+  platformFeeBps: 3000,
+  dailyCapUsd: '$10.00',
+  monthlyCapUsd: '$20.00',
+  packs: [pack('pack_5', 500, 715), pack('pack_10', 1000, 1430)],
+})
+check('normalizePacksCatalog accepts a bare catalog', bareCatalog !== null && bareCatalog.sandbox === true && bareCatalog.packs.length === 2, JSON.stringify(bareCatalog))
+check('normalizePacksCatalog derives $ USD strings from cents', bareCatalog?.packs[0].creditUsd === '$5.00' && bareCatalog?.packs[0].chargeUsd === '$7.15', JSON.stringify(bareCatalog?.packs[0]))
+const wrapped = normalizePacksCatalog(defaultCatalog())
+check('normalizePacksCatalog unwraps { ok, value }', wrapped !== null && wrapped.enabled === true && wrapped.packs.length === 4, JSON.stringify(wrapped?.packs?.length))
+check('normalizePacksCatalog keeps the pack order', wrapped?.packs.map((p) => p.packId).join(',') === 'pack_5,pack_10,pack_20,pack_50', wrapped?.packs.map((p) => p.packId).join(','))
+check('normalizePacksCatalog drops malformed rows', normalizePacksCatalog({ packs: [{ packId: 'pack_5', creditCents: 500, chargeCents: 715 }, { packId: 'nope' }, null] })?.packs.length === 1)
+check('normalizePacksCatalog rejects a missing packs array', normalizePacksCatalog({ enabled: true }) === null && normalizePacksCatalog(null) === null && normalizePacksCatalog('x') === null)
+check('normalizePacksCatalog defaults enabled=false (buttons are dead unless the server says live)', normalizePacksCatalog({ packs: [] })?.enabled === false)
+
+check('parseSteamTopupErrorCode finds E_STEAM_MICROTXN_DISABLED in a wrapped message', parseSteamTopupErrorCode('start failed: E_STEAM_MICROTXN_DISABLED (503)') === 'E_STEAM_MICROTXN_DISABLED')
+check('parseSteamTopupErrorCode finds E_DAILY_CAP_EXCEEDED', parseSteamTopupErrorCode('E_DAILY_CAP_EXCEEDED') === 'E_DAILY_CAP_EXCEEDED')
+check('parseSteamTopupErrorCode returns null for prose', parseSteamTopupErrorCode('boom') === null && parseSteamTopupErrorCode('') === null && parseSteamTopupErrorCode(undefined) === null)
+for (const code of STEAM_TOPUP_ERROR_CODES) {
+  check(`parseSteamTopupErrorCode knows ${code}`, parseSteamTopupErrorCode(`x ${code} y`) === code)
+}
+
+check('steamLanguageFromLocale zh -> schinese', steamLanguageFromLocale('zh') === 'schinese')
+check('steamLanguageFromLocale zh-hant -> tchinese', steamLanguageFromLocale('zh-hant') === 'tchinese' && steamLanguageFromLocale('zh-Hant') === 'tchinese')
+check('steamLanguageFromLocale ja/ko/ru/es/vi/ar map to Steam tokens', steamLanguageFromLocale('ja') === 'japanese' && steamLanguageFromLocale('ko') === 'korean' && steamLanguageFromLocale('ru') === 'russian' && steamLanguageFromLocale('es') === 'spanish' && steamLanguageFromLocale('vi') === 'vietnamese' && steamLanguageFromLocale('ar') === 'arabic')
+check('steamLanguageFromLocale unknown -> english', steamLanguageFromLocale('fr') === 'english' && steamLanguageFromLocale('') === 'english')
+
+// ── 2. source guards ────────────────────────────────────────────────────────
+console.log('\n[2] source guards')
+const modalSrc = readFileSync(join(HERE, 'FatiaoTopupModal.tsx'), 'utf-8')
+const modelSrc = readFileSync(join(HERE, 'fatiaoTopupModalModel.ts'), 'utf-8')
+const sectionSrc = readFileSync(join(HERE, 'OAuthProvidersSection.tsx'), 'utf-8')
+check('FatiaoTopupModal.tsx zero emoji', !/\p{Extended_Pictographic}/u.test(modalSrc), 'emoji found')
+check('fatiaoTopupModalModel.ts zero emoji', !/\p{Extended_Pictographic}/u.test(modelSrc), 'emoji found')
+check('OAuthProvidersSection.tsx zero emoji', !/\p{Extended_Pictographic}/u.test(sectionSrc), 'emoji found')
+check('FatiaoTopupModal.tsx registers NO document keydown listener', !/document\.addEventListener\(\s*['"]keydown/.test(modalSrc), 'document keydown found')
+check('FatiaoTopupModal.tsx uses no static Modal.confirm/info/warning/error', !/Modal\.(confirm|info|warning|error)\s*\(/.test(modalSrc), 'static Modal call found')
+check('FatiaoTopupModal.tsx mounts a controlled <Modal open=', /<Modal[\s\S]*?open=\{open\}/.test(modalSrc), 'controlled open prop missing')
+check('FatiaoTopupModal.tsx asks antd for the modal (no hand-rolled backdrop)', /import\s*\{\s*Modal\s*\}\s*from\s*'antd'/.test(modalSrc), 'antd Modal import missing')
+check('FatiaoTopupModal.tsx never uses workshopOpenExternal', !modalSrc.includes('workshopOpenExternal'), 'workshopOpenExternal found')
+check('FatiaoTopupModal.tsx has no data-ft-account-* marker', !/data-ft-account-/.test(modalSrc), 'data-ft-account marker found')
+check('OAuthProvidersSection only renders the top-up door for FatiaoAI', /row\.id === FATIAOAI_OAUTH_PROVIDER_ID && \([\s\S]*?data-ft-oauth-fatiao-topup="1"/.test(sectionSrc), 'FatiaoAI-gated Top Up button missing')
+
+// ── 3. i18n parity: every used key in zh/en + all 7 packs ───────────────────
+console.log('\n[3] oauth.fatiao.topup.* i18n parity')
+const collectKeys = (src) =>
+  [...src.matchAll(/t\(locale,\s*'([^']+)'/g)].map((m) => m[1]).filter((k) => k.startsWith('oauth.fatiao.topup.'))
+const usedKeys = [...new Set([...collectKeys(modalSrc), ...collectKeys(sectionSrc)])].sort()
+check('the modal + row ask for oauth.fatiao.topup.* keys', usedKeys.length >= 18, JSON.stringify(usedKeys))
+const i18nSrc = readFileSync(join(HERE, '../i18n/i18n.ts'), 'utf-8')
+const dynamicErrorKeys = STEAM_TOPUP_ERROR_CODES.map((code) => `oauth.fatiao.topup.error.${code}`)
+const allKeys = [...new Set([...usedKeys, 'oauth.fatiao.topup.error.generic', ...dynamicErrorKeys])].sort()
+
+for (const key of allKeys) {
+  check(`${key} is a zh message key`, MESSAGE_KEYS.has(key))
+  const zh = t('zh', key)
+  const en = t('en', key)
+  check(`${key} has a zh translation`, typeof zh === 'string' && zh !== key && zh.length > 0, JSON.stringify(zh))
+  check(`${key} has an en translation`, typeof en === 'string' && en !== key && en.length > 0, JSON.stringify(en))
+  check(`${key} is declared in the MessageKey union + dicts`, i18nSrc.includes(`'${key}'`))
+  check(`${key} zh says FatiaoAI and never lowercase fatiao`, !/fatiao/.test(zh) && !/机器人|機器人/.test(zh), JSON.stringify(zh))
+}
+
+const LOCALE_CODES = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
+for (const code of LOCALE_CODES) {
+  const packPath = join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`)
+  let hostLocales
+  try {
+    hostLocales = JSON.parse(readFileSync(packPath, 'utf-8'))
+  } catch (error) {
+    check(`locale-${code}/hostLocales.json readable`, false, error.message)
+    continue
+  }
+  check(`locale-${code} keeps exactly one top-level locale key`, JSON.stringify(Object.keys(hostLocales)) === JSON.stringify([code]), JSON.stringify(Object.keys(hostLocales)))
+  const dict = hostLocales[code] ?? {}
+  for (const key of allKeys) {
+    const value = dict[key]
+    check(`locale-${code} translates ${key}`, typeof value === 'string' && value.length > 0, JSON.stringify(value))
+    if (typeof value !== 'string') continue
+    const packTokens = JSON.stringify([...value.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
+    const zhTokens = JSON.stringify([...t('zh', key).matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
+    check(`locale-${code} ${key} placeholders match zh`, packTokens === zhTokens, `${packTokens} vs ${zhTokens}`)
+    check(`locale-${code} ${key} is not the English fallback`, value !== t('en', key), JSON.stringify(value))
+    check(`locale-${code} ${key} keeps the FatiaoAI brand`, !/fatiao/.test(value) && !/机器人|機器人/.test(value), JSON.stringify(value))
+  }
+}
+
+// ── 4. rendered states ──────────────────────────────────────────────────────
+console.log('\n[4] rendered pack grid')
+packsPayload = defaultCatalog()
+calls.length = 0
+completed = 0
+closed = 0
+let tree = await mount()
+check('packs are fetched once on open', calls.filter((c) => c.method === 'steamMicrotxnPacks').length === 1, JSON.stringify(calls))
+check('a controlled <Modal open={true}> is rendered', byType(tree, 'modal').length === 1 && byType(tree, 'modal')[0].props.open === true, JSON.stringify(byType(tree, 'modal').map((n) => n.props?.open)))
+check('all 4 pack cards render', byProp(tree, 'data-ft-topup-pack', 'pack_5').length === 1 && byProp(tree, 'data-ft-topup-pack', 'pack_10').length === 1 && byProp(tree, 'data-ft-topup-pack', 'pack_20').length === 1 && byProp(tree, 'data-ft-topup-pack', 'pack_50').length === 1)
+const card5 = byProp(tree, 'data-ft-topup-pack', 'pack_5')[0]
+check('pack_5 shows the calling credit $5.00', texts(walk(card5)).join('').includes('$5.00'), JSON.stringify(texts(walk(card5)).join('')))
+check('pack_5 shows the Steam Wallet charge $7.15', texts(walk(card5)).join('').includes('$7.15'), JSON.stringify(texts(walk(card5)).join('')))
+check('pack_5 shows the fee derived from platformFeeBps (30%)', texts(walk(card5)).join('').includes('30%'), JSON.stringify(texts(walk(card5)).join('')))
+check('pack_50 shows $50.00 credit / $71.50 charge', texts(walk(byProp(tree, 'data-ft-topup-pack', 'pack_50')[0])).join('').includes('$50.00') && texts(walk(byProp(tree, 'data-ft-topup-pack', 'pack_50')[0])).join('').includes('$71.50'))
+const balanceAmount = byProp(tree, 'data-ft-topup-balance-amount', '1')[0]
+check('the modal shows the current calling balance ($1.00)', texts(walk(balanceAmount)).join('') === '$1.00', JSON.stringify(texts(walk(balanceAmount)).join('')))
+check('no sandbox badge on a live catalog', byProp(tree, 'data-ft-topup-sandbox', '1').length === 0)
+check('no schema/raw i18n keys leak into the modal', !/oauth\.fatiao\.topup\./.test(texts(tree).join('')), JSON.stringify(texts(tree).join('')))
+
+console.log('\n[5] server-disabled + sandbox + stage-1 hint')
+packsPayload = defaultCatalog({ enabled: false })
+tree = await mount()
+const disabledCards = byProp(tree, 'data-ft-topup-pack', 'pack_5')
+check('enabled:false shows the disabled notice', byProp(tree, 'data-ft-topup-disabled', '1').length === 1, `count=${byProp(tree, 'data-ft-topup-disabled', '1').length}`)
+check('enabled:false disables every pack button', disabledCards.length === 1 && disabledCards[0].props.disabled === true && ['pack_10', 'pack_20', 'pack_50'].every((id) => byProp(tree, 'data-ft-topup-pack', id)[0]?.props.disabled === true))
+
+packsPayload = defaultCatalog({ enabled: true, sandbox: true })
+tree = await mount()
+check('sandbox:true shows the [data-ft-topup-sandbox="1"] badge', byProp(tree, 'data-ft-topup-sandbox', '1').length === 1)
+check('sandbox badge copy is localized', texts(walk(byProp(tree, 'data-ft-topup-sandbox', '1')[0])).join('') === t('en', 'oauth.fatiao.topup.sandbox'))
+
+packsPayload = defaultCatalog()
+tree = await mount(props({ balanceView: { ...baseBalance, bonusStatus: 'stage1_granted', pendingUsd: 4 } }))
+const stage1 = byProp(tree, 'data-ft-topup-stage1', '1')
+check('stage1_granted renders the $4.00 unlock hint', stage1.length === 1 && texts(walk(stage1[0])).join('').includes('$4.00'), JSON.stringify(stage1.length ? texts(walk(stage1[0])).join('') : null))
+check('the stage-1 hint is the localized sentence', stage1.length === 1 && texts(walk(stage1[0])).join('') === t('en', 'oauth.fatiao.topup.stage1Hint', { amount: '$4.00' }))
+tree = await mount(props({ balanceView: { ...baseBalance, bonusStatus: 'unlocked' } }))
+check('no stage-1 hint once the bonus is unlocked', byProp(tree, 'data-ft-topup-stage1', '1').length === 0)
+
+// ── 6. start / success / cancel / error ─────────────────────────────────────
+console.log('\n[6] start, success, cancel, error')
+packsPayload = defaultCatalog()
+startHandler = async () => ({ ok: true, value: { status: 'succeeded', creditedUsd: '$5.00', orderId: 'ord-ok' } })
+calls.length = 0
+completed = 0
+tree = await mount()
+await byProp(tree, 'data-ft-topup-pack', 'pack_5')[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+const startCall = calls.find((c) => c.method === 'steamMicrotxnStart')
+check('clicking pack_5 calls steamMicrotxnStart', !!startCall, JSON.stringify(calls))
+check('steamMicrotxnStart gets packId + Steam language', startCall?.params?.packId === 'pack_5' && startCall?.params?.language === 'english', JSON.stringify(startCall?.params))
+check('succeeded phase renders [data-ft-topup-status="succeeded"]', byProp(tree, 'data-ft-topup-status', 'succeeded').length === 1)
+const credited = byProp(tree, 'data-ft-topup-credited', '1')[0]
+check('succeeded shows the credited amount (+$5.00 credited!)', texts(walk(credited)).join('') === t('en', 'oauth.fatiao.topup.succeeded', { amount: '$5.00' }), JSON.stringify(texts(walk(credited)).join('')))
+check('succeeded calls onCompleted once (row refresh)', completed === 1, `completed=${completed}`)
+
+startHandler = async () => ({ ok: true, value: { status: 'awaiting_overlay', orderId: 'ord-wait' } })
+calls.length = 0
+tree = await mount()
+await byProp(tree, 'data-ft-topup-pack', 'pack_10')[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('awaiting_overlay phase renders [data-ft-topup-status="awaiting_overlay"]', byProp(tree, 'data-ft-topup-status', 'awaiting_overlay').length === 1)
+check('await-overlay shows Cancel', byProp(tree, 'data-ft-topup-cancel', '1').length === 1)
+check('await-overlay shows the manual finalize check', byProp(tree, 'data-ft-topup-finalize', '1').length === 1)
+const pack10 = byProp(tree, 'data-ft-topup-pack', 'pack_10')[0]
+check('pack buttons are disabled while an order is pending', pack10?.props.disabled === true)
+
+finalizeHandler = async () => ({ ok: true, value: { status: 'succeeded', creditedUsd: '$10.00', orderId: 'ord-wait' } })
+completed = 0
+await byProp(tree, 'data-ft-topup-finalize', '1')[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('finalize calls steamMicrotxnFinalize with the order id', calls.some((c) => c.method === 'steamMicrotxnFinalize' && c.orderId === 'ord-wait'), JSON.stringify(calls.slice(-3)))
+check('a verified order credits + calls onCompleted', byProp(tree, 'data-ft-topup-status', 'succeeded').length === 1 && completed === 1 && texts(walk(byProp(tree, 'data-ft-topup-credited', '1')[0])).join('').includes('$10.00'))
+
+startHandler = async () => ({ ok: true, value: { status: 'awaiting_overlay', orderId: 'ord-cancel' } })
+calls.length = 0
+tree = await mount()
+await byProp(tree, 'data-ft-topup-pack', 'pack_20')[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+await byProp(tree, 'data-ft-topup-cancel', '1')[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+check('Cancel calls steamMicrotxnCancel with the order id', calls.some((c) => c.method === 'steamMicrotxnCancel' && c.orderId === 'ord-cancel'), JSON.stringify(calls.slice(-3)))
+check('cancelled phase is a calm neutral message', byProp(tree, 'data-ft-topup-status', 'cancelled').length === 1 && texts(walk(byProp(tree, 'data-ft-topup-status', 'cancelled')[0])).join('') === t('en', 'oauth.fatiao.topup.cancelled'))
+check('cancelled re-enables the pack buttons', byProp(tree, 'data-ft-topup-pack', 'pack_20')[0]?.props.disabled === false)
+
+startHandler = async () => ({ ok: false, message: 'start failed: E_DAILY_CAP_EXCEEDED (429)' })
+tree = await mount()
+await byProp(tree, 'data-ft-topup-pack', 'pack_50')[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+const errorEl = byProp(tree, 'data-ft-topup-error', '1')[0]
+check('a canonical error code maps to localized copy', !!errorEl && texts(walk(errorEl)).join('') === t('en', 'oauth.fatiao.topup.error.E_DAILY_CAP_EXCEEDED'), JSON.stringify(errorEl ? texts(walk(errorEl)).join('') : null))
+check('error phase renders [data-ft-topup-status="error"]', byProp(tree, 'data-ft-topup-status', 'error').length === 1)
+check('error phase re-enables the pack buttons', byProp(tree, 'data-ft-topup-pack', 'pack_5')[0]?.props.disabled === false)
+
+// ── 7. live status events + close-while-waiting ─────────────────────────────
+console.log('\n[7] live status events + close while waiting')
+packsPayload = defaultCatalog()
+startHandler = async () => ({ ok: true, value: { status: 'awaiting_overlay', orderId: 'ord-live' } })
+tree = await mount()
+check('the modal subscribes to onSteamMicrotxnStatus', statusListeners.length === 1, `listeners=${statusListeners.length}`)
+completed = 0
+for (const listener of statusListeners.slice()) listener({ status: 'finalizing', orderId: 'ord-live' })
+await new Promise((r) => setTimeout(r, 5))
+tree = render()
+check('a live "finalizing" event moves the phase', byProp(tree, 'data-ft-topup-status', 'finalizing').length === 1)
+for (const listener of statusListeners.slice()) listener({ ok: true, value: { status: 'succeeded', creditedUsd: '$5.00', orderId: 'ord-live' } })
+await new Promise((r) => setTimeout(r, 5))
+tree = render()
+check('a wrapped live "succeeded" event credits + calls onCompleted', byProp(tree, 'data-ft-topup-status', 'succeeded').length === 1 && completed === 1, `completed=${completed}`)
+for (const listener of statusListeners.slice()) listener({ status: 'cancelled' })
+await new Promise((r) => setTimeout(r, 5))
+tree = render()
+check('a live "cancelled" event is neutral', byProp(tree, 'data-ft-topup-status', 'cancelled').length === 1)
+
+startHandler = async () => ({ ok: true, value: { status: 'awaiting_overlay', orderId: 'ord-close' } })
+calls.length = 0
+closed = 0
+tree = await mount()
+await byProp(tree, 'data-ft-topup-pack', 'pack_5')[0].props.onClick()
+await new Promise((r) => setTimeout(r, 10))
+tree = render()
+const modalNode = byType(tree, 'modal')[0]
+check('the controlled modal exposes onCancel', typeof modalNode?.props?.onCancel === 'function')
+modalNode.props.onCancel()
+await new Promise((r) => setTimeout(r, 5))
+check('closing while awaiting overlay best-effort cancels the order', calls.some((c) => c.method === 'steamMicrotxnCancel' && c.orderId === 'ord-close'), JSON.stringify(calls.slice(-3)))
+check('closing still calls onClose', closed === 1, `closed=${closed}`)
+
+// ── summary ─────────────────────────────────────────────────────────────────
+console.log('\n=== SUMMARY ===')
+console.log(`${passed} passed, ${failed} failed (${passed + failed} assertions)`)
+globalThis.__ftReactRuntime?.reset()
+process.on('exit', () => {
+  rmSync(STUB_DIR, { recursive: true, force: true })
+})
+if (failed > 0) process.exit(1)

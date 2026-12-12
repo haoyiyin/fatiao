@@ -6658,6 +6658,151 @@ html[data-platform="darwin"] .ft-bot-rail {
   color: var(--ft-danger);
 }
 
+/* Steam top-up modal (FatiaoAI wallet). Flat surfaces only: no shadow, no literal
+   colour, token radii — the OAuth/quota CSS gate audits this whole block. */
+.ft-topup-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.ft-topup-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ft-topup-balance {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+}
+.ft-topup-balance-label {
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+}
+.ft-topup-balance-amount {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-text-title);
+}
+.ft-topup-sandbox {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-warn-bg);
+  color: var(--ft-warn);
+  font-size: 11px;
+}
+.ft-topup-stage1 {
+  padding: 8px 12px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-ok-bg);
+  color: var(--ft-text);
+  font-size: 12px;
+}
+.ft-topup-notice {
+  padding: 8px 12px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+}
+.ft-topup-loading {
+  padding: 16px 0;
+  text-align: center;
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+}
+.ft-topup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.ft-topup-pack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--ft-ease), border-color var(--ft-ease);
+}
+.ft-topup-pack:hover:not(:disabled) {
+  background: var(--ft-bg-hover);
+  border: var(--ft-border-strong);
+}
+.ft-topup-pack:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.ft-topup-pack--active {
+  border: var(--ft-border-strong);
+  background: var(--ft-bg-hover);
+}
+.ft-topup-pack-credit {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-text-title);
+}
+.ft-topup-pack-charge {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-text-secondary);
+}
+.ft-topup-pack-fee {
+  font-size: 11px;
+  color: var(--ft-text-muted);
+}
+.ft-topup-pack-desc {
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+}
+.ft-topup-status {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+}
+.ft-topup-status--ok {
+  background: var(--ft-ok-bg);
+}
+.ft-topup-status--error {
+  background: var(--ft-danger-bg);
+}
+.ft-topup-status-text {
+  font-size: 12px;
+  color: var(--ft-text);
+}
+.ft-topup-status-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* Steam-owner prompt for the $5 FatiaoAI credit. It is the first child of
    .ft-chat-host (flex column), so it stacks above the chat column and inherits the
    overlay padding — the 420px chat floor keeps applying to everything under it. */

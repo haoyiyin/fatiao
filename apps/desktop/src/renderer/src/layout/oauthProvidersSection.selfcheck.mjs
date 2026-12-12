@@ -15,7 +15,7 @@ const REACT_SRC = `let state={slots:[],effects:[],cleanups:[],effectsRan:false,r
 
 
 
-const ANTD_SRC = `const tag=n=>({__tag:n});const messages=[];const Input=tag('input');Input.Password=tag('input-password');export const App={useApp:()=>({message:{success:m=>messages.push(['success',m]),error:m=>messages.push(['error',m])}})};export{Input};export const InputNumber=tag('input-number');export const Segmented=tag('segmented');export const Popconfirm=tag('popconfirm');export const Button=tag('button');export const Switch=tag('switch');globalThis.__ftAntdMessages=messages`
+const ANTD_SRC = `const tag=n=>({__tag:n});const messages=[];const Input=tag('input');Input.Password=tag('input-password');export const App={useApp:()=>({message:{success:m=>messages.push(['success',m]),error:m=>messages.push(['error',m])}})};export{Input};export const InputNumber=tag('input-number');export const Segmented=tag('segmented');export const Popconfirm=tag('popconfirm');export const Button=tag('button');export const Switch=tag('switch');export const Modal=tag('modal');globalThis.__ftAntdMessages=messages`
 
 const ICONS_SRC = `const tag=n=>({__tag:n});export const EditOutlined=tag('icon-edit');export const DeleteOutlined=tag('icon-delete');export const PlusOutlined=tag('icon-plus')`
 
@@ -1338,6 +1338,58 @@ walk(OAuthProvidersSection({ initialLoginIntent: { providerId: 'plugin-acme', no
 await Runtime.flush()
 tree = render()
 check('a non-builtin intent neither opens the card nor gets consumed', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 0 && consumedPlugin === 0, `open=${byProp(tree, 'data-ft-oauth-login-form', 'open').length} consumed=${consumedPlugin}`)
+
+providersList = []
+calls.length = 0
+
+console.log('\n=== FatiaoAI top-up door ===\n')
+// The modal is mounted exactly like <OAuthModelsModal>: the section only renders
+// the component node when the button was clicked. Its own DOM is covered by
+// `fatiaoTopupModal.selfcheck.mjs`.
+const { FatiaoTopupModal } = await import('./FatiaoTopupModal.tsx')
+const topupNodes = (tree) => elements(tree).filter((n) => n.type === FatiaoTopupModal)
+providersList = [
+  { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+  { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
+  { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+]
+quotasMap = {
+  [FATIAOAI_OAUTH_PROVIDER_ID]: {
+    providerId: FATIAOAI_OAUTH_PROVIDER_ID,
+    status: 'ok',
+    source: 'active',
+    quotaSupport: 'active',
+    windows: [
+      FATIAO_BALANCE_WINDOW(1, '$1.00'),
+      FATIAO_BONUS_WINDOW({ bonusStatus: 'stage1_granted', availableUsd: 1, pendingUsd: 4, totalUsd: 5, steamLinked: true }),
+    ],
+  },
+}
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+tree = await mount()
+const topupButtons = byProp(tree, 'data-ft-oauth-fatiao-topup', '1')
+check('connected fatiaoai-oauth row renders [data-ft-oauth-fatiao-topup="1"]', topupButtons.length === 1, `count=${topupButtons.length}`)
+check('the Top Up button is localized', topupButtons.length === 1 && texts(walk(topupButtons[0])).join('') === t('en', 'oauth.fatiao.topup.button'), JSON.stringify(topupButtons.length === 1 ? texts(walk(topupButtons[0])).join('') : null))
+check('non-FatiaoAI connected rows do NOT render the top-up door', elements(tree).filter((n) => n.props?.['data-ft-oauth-fatiao-topup'] != null).length === 1, `count=${elements(tree).filter((n) => n.props?.['data-ft-oauth-fatiao-topup'] != null).length}`)
+check('the FatiaoAI Top Up button only lives on the FatiaoAI row', (() => {
+  const fatiaoRow = elements(tree).find((n) => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
+  const kimiRow = elements(tree).find((n) => n.props?.['data-ft-oauth-row'] === 'kimi-oauth')
+  return !!fatiaoRow && byProp(walk(fatiaoRow), 'data-ft-oauth-fatiao-topup', '1').length === 1 && !!kimiRow && byProp(walk(kimiRow), 'data-ft-oauth-fatiao-topup', '1').length === 0
+})(), 'top-up door leaked to a non-FatiaoAI row')
+check('the top-up modal is CLOSED until asked for', topupNodes(tree).length === 0, 'modal rendered eagerly')
+topupButtons[0].props.onClick()
+tree = render()
+check('clicking Top Up mounts <FatiaoTopupModal>', topupNodes(tree).length === 1, `count=${topupNodes(tree).length}`)
+check('the modal is controlled open', topupNodes(tree).length === 1 && topupNodes(tree)[0].props.open === true, JSON.stringify(topupNodes(tree).map((n) => n.props?.open)))
+check('the modal is handed the active locale', topupNodes(tree).length === 1 && topupNodes(tree)[0].props.locale === 'en', JSON.stringify(topupNodes(tree).map((n) => n.props?.locale)))
+check('the modal is handed the live FatiaoAI balance view', topupNodes(tree).length === 1 && topupNodes(tree)[0].props.balanceView?.availableUsd === 1 && topupNodes(tree)[0].props.balanceView?.bonusStatus === 'stage1_granted', JSON.stringify(topupNodes(tree).map((n) => n.props?.balanceView)))
+check('the modal receives an onClose callback', topupNodes(tree).length === 1 && typeof topupNodes(tree)[0].props.onClose === 'function', 'onClose missing')
+check('the modal receives an onCompleted callback', topupNodes(tree).length === 1 && typeof topupNodes(tree)[0].props.onCompleted === 'function', 'onCompleted missing')
+topupNodes(tree)[0].props.onClose()
+tree = render()
+check('onClose hides the top-up modal again', topupNodes(tree).length === 0, 'modal still rendered')
 
 providersList = []
 calls.length = 0
