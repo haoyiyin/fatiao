@@ -1,0 +1,978 @@
+/**
+ * Selfcheck for the built-in FatiaoAI OAuth adapter (`fatiaoai.ts`).
+ *
+ * Why this gate exists: FatiaoAI accounts are email + password accounts that
+ * may be Steam-linked, and the adapter holds the console JWT, a minted v2
+ * consumer API key and a Steam ticket in the same flow. The gate pins:
+ *  - origin pinning / SSRF guard (https only, loopback http for tests);
+ *  - password/ticket/key never appear in a thrown error;
+ *  - a consumer key is minted at login, and lazily on the first model call;
+ *  - gateway traffic carries the consumer key (never the console JWT) and a
+ *    3xx can never replay it (`redirect: 'error'`);
+ *  - `/api/me/balance` maps to the exact `fatiaoai_balance` + `fatiaoai_bonus`
+ *    QuotaSnapshot windows, with expired-token refresh retry;
+ *  - logout is best-effort and `getFreshFatiaoAiAccessToken` rotates once.
+ *
+ * Everything runs offline against 127.0.0.1 loopback mock servers.
+ *
+ * run: node --import tsx apps/desktop/src/main/agent/oauth/providers/fatiaoai.selfcheck.mjs
+ */
+
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  createFatiaoAiOAuthAdapter,
+  fatiaoAiOAuthAdapter,
+  getFreshFatiaoAiAccessToken,
+  resolveFatiaoAiOrigin,
+  DEFAULT_FATIAOAI_ORIGIN,
+  FATIAOAI_ORIGIN_ENV,
+} from './fatiaoai.ts'
+import { OAuthCredentialExpiredError } from '../types.ts'
+
+let passed = 0
+let failed = 0
+
+async function test(name, fn) {
+  try {
+    await fn()
+    passed++
+    console.log(`✓ ${name}`)
+  } catch (err) {
+    failed++
+    console.error(`✗ ${name}`)
+    console.error(err)
+  }
+}
+
+const tempRoot = mkdtempSync(join(tmpdir(), 'fatiao-fatiaoai-'))
+const openServers = []
+
+async function startServer(handler) {
+  const server = http.createServer((req, res) => {
+    Promise.resolve(handler(req, res)).catch((err) => {
+      try {
+        res.writeHead(500, { 'Content-Type': 'text/plain' })
+        res.end(String(err && err.stack ? err.stack : err))
+      } catch {
+        /* connection already gone */
+      }
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  openServers.push(server)
+  const port = server.address().port
+  return { server, port, origin: `http://127.0.0.1:${port}` }
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let text = ''
+    req.on('data', (chunk) => {
+      text += chunk
+    })
+    req.on('end', () => resolve(text))
+  })
+}
+
+function sendJson(res, status, payload) {
+  res.writeHead(status, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify(payload))
+}
+
+function makeStore(initialEntries) {
+  const data = new Map(Object.entries(initialEntries || {}))
+  return {
+    data,
+    async read(providerId) {
+      return data.get(providerId)
+    },
+    async list() {
+      return [...data.keys()].map((providerId) => ({ providerId, type: data.get(providerId).type }))
+    },
+    async modify(providerId, fn) {
+      const next = await fn(data.get(providerId))
+      if (next !== undefined) data.set(providerId, next)
+      return next
+    },
+    async delete(providerId) {
+      data.delete(providerId)
+    },
+  }
+}
+
+function loginContext(overrides) {
+  const controller = new AbortController()
+  return {
+    dataRoot: tempRoot,
+    signal: controller.signal,
+    notify: () => {},
+    prompt: async () => {
+      throw new Error('prompt is not expected for email_password providers')
+    },
+    ...(overrides || {}),
+  }
+}
+
+function oauthCred(overrides) {
+  return {
+    type: 'oauth',
+    access: 'console-jwt',
+    refresh: 'console-refresh',
+    expires: Date.now() + 3_600_000,
+    accountLabel: 'player@example.com',
+    email: 'player@example.com',
+    plan: 'Steam',
+    extra: { origin: DEFAULT_FATIAOAI_ORIGIN },
+    ...(overrides || {}),
+  }
+}
+
+function isExpiredError(err) {
+  return err instanceof OAuthCredentialExpiredError
+}
+
+const balancePayload = {
+  user: { email: 'player@example.com' },
+  steam: { linked: true, permanent: false },
+  balances: { availableUsd: 1, heldUsd: 0, depositedUsd: 0, spentUsd: 0 },
+  bonus: {
+    eligible: true,
+    status: 'stage1_granted',
+    stage1Usd: '1.00000000',
+    stage2Usd: '4.00000000',
+    totalUsd: '5.00000000',
+    grantedUsd: '1.00000000',
+    pendingUsd: '4.00000000',
+    frozenUsd: '0.00000000',
+    unlockReason: 'ownership_pending',
+    unlockProgress: {
+      ownershipDaysElapsed: 0,
+      ownershipDaysRequired: 14,
+      ownershipDaysRemaining: 14,
+      hasPaidTopup: false,
+    },
+  },
+}
+
+try {
+  // ───────────────────────────────────────────────────────────────────────────
+  // resolveFatiaoAiOrigin
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('resolveFatiaoAiOrigin: default, env override, loopback http, SSRF rejection', () => {
+    assert.equal(resolveFatiaoAiOrigin(undefined, {}), DEFAULT_FATIAOAI_ORIGIN)
+    assert.equal(resolveFatiaoAiOrigin('   ', {}), DEFAULT_FATIAOAI_ORIGIN)
+    assert.equal(
+      resolveFatiaoAiOrigin(undefined, { [FATIAOAI_ORIGIN_ENV]: 'https://staging.fatiaoai.com/' }),
+      'https://staging.fatiaoai.com',
+    )
+    assert.equal(resolveFatiaoAiOrigin('https://fatiaoai.com///', {}), 'https://fatiaoai.com')
+    assert.equal(resolveFatiaoAiOrigin('http://127.0.0.1:3123', {}), 'http://127.0.0.1:3123')
+    assert.equal(resolveFatiaoAiOrigin('http://localhost:3123/', {}), 'http://localhost:3123')
+    assert.equal(resolveFatiaoAiOrigin('http://[::1]:3123', {}), 'http://[::1]:3123')
+
+    assert.throws(() => resolveFatiaoAiOrigin('http://evil.example', {}), /https/i)
+    assert.throws(() => resolveFatiaoAiOrigin('ftp://fatiaoai.com', {}), /https/i)
+    assert.throws(() => resolveFatiaoAiOrigin('https://user:pass@fatiaoai.com', {}), /credentials/i)
+    assert.throws(() => resolveFatiaoAiOrigin('https://fatiaoai.com/#fragment', {}), /fragment/i)
+    assert.throws(
+      () => resolveFatiaoAiOrigin(undefined, { [FATIAOAI_ORIGIN_ENV]: 'http://evil.example' }),
+      /https/i,
+    )
+  })
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Adapter metadata
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('adapter metadata matches the contract', () => {
+    assert.equal(fatiaoAiOAuthAdapter.id, 'fatiaoai-oauth')
+    assert.equal(fatiaoAiOAuthAdapter.displayName, 'FatiaoAI')
+    assert.deepEqual([...fatiaoAiOAuthAdapter.authKinds], ['email_password'])
+    assert.equal(fatiaoAiOAuthAdapter.quotaSupport, 'active')
+    assert.equal(fatiaoAiOAuthAdapter.defaultApi, 'openai-completions')
+    assert.equal(fatiaoAiOAuthAdapter.usageUrl, 'https://fatiaoai.com/console')
+  })
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // login — steam_bind + consumer key mint
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('login steam_bind: sends ticket/email/password, mints consumer key, persists credential', async () => {
+    const state = {}
+    const mock = await startServer(async (req, res) => {
+      const body = req.method === 'POST' ? await readBody(req) : ''
+      if (req.url === '/api/auth/steam/bind-email') {
+        state.bindBody = JSON.parse(body)
+        state.bindHeaders = req.headers
+        sendJson(res, 200, {
+          accessToken: 'console-access-1',
+          refreshToken: 'console-refresh-1',
+          expiresIn: 3600,
+          user: { email: 'player@example.com' },
+          steam: { steamid64: '76561198000000000', permanent: false },
+          balances: { availableUsd: 1 },
+          bonus: balancePayload.bonus,
+        })
+        return
+      }
+      if (req.url === '/v2/account/keys') {
+        state.keyBody = JSON.parse(body)
+        state.keyAuth = req.headers.authorization
+        sendJson(res, 201, { key: { id: 'key_abc', prefix: 'sk-fa' }, secret: 'sk-fa-consumer-secret-1' })
+        return
+      }
+      sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: 'not found' } })
+    })
+
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({
+      origin: mock.origin,
+      credentialStore: store,
+      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'deadbeefcafe' }),
+    })
+    const before = Date.now()
+    await adapter.login(
+      loginContext({ method: 'steam_bind', email: ' player@example.com ', password: 'supersecret' }),
+    )
+    const after = Date.now()
+
+    assert.deepEqual(state.bindBody, {
+      ticket: 'deadbeefcafe',
+      email: 'player@example.com',
+      password: 'supersecret',
+    })
+    assert.match(state.bindHeaders['content-type'], /application\/json/)
+    assert.deepEqual(state.keyBody, { name: 'Fatiao Desktop' })
+    assert.equal(state.keyAuth, 'Bearer console-access-1')
+
+    const cred = store.data.get('fatiaoai-oauth')
+    assert.ok(cred)
+    assert.equal(cred.type, 'oauth')
+    assert.equal(cred.access, 'console-access-1')
+    assert.equal(cred.refresh, 'console-refresh-1')
+    assert.ok(cred.expires >= before + 3_600_000 && cred.expires <= after + 3_600_000)
+    assert.equal(cred.email, 'player@example.com')
+    assert.equal(cred.accountLabel, 'player@example.com')
+    assert.equal(cred.plan, 'Steam')
+    assert.equal(cred.extra.origin, mock.origin)
+    assert.equal(cred.extra.consumerApiKey, 'sk-fa-consumer-secret-1')
+    assert.equal(cred.extra.consumerKeyId, 'key_abc')
+    assert.equal(cred.extra.steamId64, '76561198000000000')
+  })
+
+  await test('login: invalid email/password are rejected before any request', async () => {
+    const store = makeStore()
+    let calls = 0
+    const mock = await startServer(async (_req, res) => {
+      calls++
+      sendJson(res, 500, {})
+    })
+    const adapter = createFatiaoAiOAuthAdapter({
+      origin: mock.origin,
+      credentialStore: store,
+      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'deadbeef' }),
+    })
+    await assert.rejects(
+      () => adapter.login(loginContext({ method: 'steam_bind', email: 'no-at-sign', password: 'supersecret' })),
+      /E_INVALID_BODY: Valid email is required/,
+    )
+    await assert.rejects(
+      () => adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'short' })),
+      /E_INVALID_BODY: Password must be at least 8 characters/,
+    )
+    await assert.rejects(
+      () => adapter.login(loginContext({ method: 'email_login', email: 'a@b.c', password: '' })),
+      /E_INVALID_BODY: Password must be at least 8 characters/,
+    )
+    assert.equal(calls, 0)
+    assert.equal(store.data.has('fatiaoai-oauth'), false)
+  })
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // login — error mapping
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('login steam_bind: canonical error codes are preserved and password never leaks', async () => {
+    const cases = [
+      [409, 'E_EMAIL_TAKEN', 'email already registered'],
+      [409, 'E_EMAIL_ALREADY_BOUND', 'email already bound'],
+      [403, 'E_STEAM_OWNERSHIP_REQUIRED', 'the Steam account must own the app'],
+    ]
+    for (const [status, code, message] of cases) {
+      const mock = await startServer(async (_req, res) => {
+        sendJson(res, status, { error: { code, message: `${message} password=supersecret` } })
+      })
+      const store = makeStore()
+      const adapter = createFatiaoAiOAuthAdapter({
+        origin: mock.origin,
+        credentialStore: store,
+        getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'deadbeef' }),
+      })
+      let thrown
+      try {
+        await adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret' }))
+      } catch (err) {
+        thrown = err
+      }
+      assert.ok(thrown, `${code} must reject`)
+      assert.match(thrown.message, new RegExp(`^${code}:`), `${code} must be preserved`)
+      assert.equal(thrown.message.includes('supersecret'), false, `${code} must not echo the password`)
+      assert.equal(store.data.has('fatiaoai-oauth'), false)
+    }
+  })
+
+  await test('login steam_bind: missing Steam ticket maps to E_STEAM_TICKET_UNAVAILABLE', async () => {
+    const store = makeStore()
+    let calls = 0
+    const mock = await startServer(async (_req, res) => {
+      calls++
+      sendJson(res, 200, {})
+    })
+    const adapter = createFatiaoAiOAuthAdapter({
+      origin: mock.origin,
+      credentialStore: store,
+      getSteamAuthTicket: async () => ({ ok: false, reason: 'no-ticket' }),
+    })
+    let thrown
+    try {
+      await adapter.login(loginContext({ method: 'steam_bind', email: 'a@b.c', password: 'supersecret' }))
+    } catch (err) {
+      thrown = err
+    }
+    assert.ok(thrown)
+    assert.match(thrown.message, /E_STEAM_TICKET_UNAVAILABLE: Steam client session ticket unavailable \(no-ticket\)/)
+    assert.equal(thrown.message.includes('supersecret'), false)
+    assert.equal(calls, 0)
+  })
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // login — email_login
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('login email_login: authenticates via /api/auth/email/login and mints a key', async () => {
+    const state = {}
+    const mock = await startServer(async (req, res) => {
+      const body = req.method === 'POST' ? await readBody(req) : ''
+      if (req.url === '/api/auth/email/login') {
+        state.loginBody = JSON.parse(body)
+        sendJson(res, 200, {
+          accessToken: 'email-access',
+          refreshToken: 'email-refresh',
+          expiresIn: 1800,
+          user: { email: 'existing@example.com' },
+        })
+        return
+      }
+      if (req.url === '/v2/account/keys') {
+        state.keyAuth = req.headers.authorization
+        sendJson(res, 200, { key: { id: 'key_email' }, secret: 'sk-fa-email-key' })
+        return
+      }
+      sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: 'not found' } })
+    })
+
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    await adapter.login(loginContext({ method: 'email_login', email: 'existing@example.com', password: 'supersecret' }))
+
+    assert.deepEqual(state.loginBody, { email: 'existing@example.com', password: 'supersecret' })
+    assert.equal(state.keyAuth, 'Bearer email-access')
+    const cred = store.data.get('fatiaoai-oauth')
+    assert.equal(cred.access, 'email-access')
+    assert.equal(cred.refresh, 'email-refresh')
+    assert.equal(cred.email, 'existing@example.com')
+    assert.equal(cred.plan, 'FatiaoAI')
+    assert.equal(cred.extra.consumerApiKey, 'sk-fa-email-key')
+    assert.equal(cred.extra.consumerKeyId, 'key_email')
+  })
+
+  await test('login email_login: invalid credentials map cleanly without echoing the password', async () => {
+    const mock = await startServer(async (_req, res) => {
+      sendJson(res, 401, { error: { code: 'E_INVALID_CREDENTIALS', message: 'wrong password supersecret' } })
+    })
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    let thrown
+    try {
+      await adapter.login(loginContext({ method: 'email_login', email: 'a@b.c', password: 'supersecret' }))
+    } catch (err) {
+      thrown = err
+    }
+    assert.ok(thrown)
+    assert.match(thrown.message, /^E_INVALID_CREDENTIALS:/)
+    assert.equal(thrown.message.includes('supersecret'), false)
+    assert.equal(store.data.has('fatiaoai-oauth'), false)
+  })
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // needsRefresh + refresh
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('needsRefresh: two minute buffer around expires', () => {
+    const now = 1_790_000_000_000
+    const adapter = createFatiaoAiOAuthAdapter({ credentialStore: makeStore() })
+    assert.equal(adapter.needsRefresh({ type: 'oauth', access: 'a' }, now), false)
+    assert.equal(adapter.needsRefresh({ type: 'oauth', access: 'a', expires: now + 120_000 }, now), true)
+    assert.equal(adapter.needsRefresh({ type: 'oauth', access: 'a', expires: now + 120_001 }, now), false)
+  })
+
+  await test('refresh: rotates access + refresh while preserving the consumer key', async () => {
+    const state = {}
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/auth/refresh') {
+        state.body = JSON.parse(await readBody(req))
+        sendJson(res, 200, {
+          accessToken: 'rotated-access',
+          refreshToken: 'rotated-refresh',
+          expiresIn: 7200,
+          user: { email: 'rotated@example.com' },
+        })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    const before = Date.now()
+    const updated = await adapter.refresh(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({
+        expires: Date.now() - 1_000,
+        extra: {
+          origin: mock.origin,
+          consumerApiKey: 'sk-fa-keep-me',
+          consumerKeyId: 'key_keep',
+          steamId64: '76561198000000000',
+        },
+      }),
+    )
+    const after = Date.now()
+
+    assert.deepEqual(state.body, { refreshToken: 'console-refresh' })
+    assert.equal(updated.access, 'rotated-access')
+    assert.equal(updated.refresh, 'rotated-refresh')
+    assert.ok(updated.expires >= before + 7_200_000 && updated.expires <= after + 7_200_000)
+    assert.equal(updated.email, 'rotated@example.com')
+    assert.equal(updated.extra.consumerApiKey, 'sk-fa-keep-me')
+    assert.equal(updated.extra.consumerKeyId, 'key_keep')
+    assert.equal(updated.extra.steamId64, '76561198000000000')
+    assert.equal(updated.extra.origin, mock.origin)
+
+    const stored = store.data.get('fatiaoai-oauth')
+    assert.equal(stored.access, 'rotated-access')
+    assert.equal(stored.refresh, 'rotated-refresh')
+    assert.equal(stored.extra.consumerApiKey, 'sk-fa-keep-me')
+  })
+
+  await test('refresh: 401 and invalid responses raise OAuthCredentialExpiredError', async () => {
+    for (const responder of [
+      () => ({ status: 401, body: { error: { code: 'E_UNAUTHENTICATED' } } }),
+      () => ({ status: 200, body: { accessToken: 'only-access' } }),
+    ]) {
+      const mock = await startServer(async (_req, res) => {
+        const { status, body } = responder()
+        sendJson(res, status, body)
+      })
+      const store = makeStore()
+      const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+      await assert.rejects(
+        () => adapter.refresh({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred()),
+        isExpiredError,
+      )
+    }
+
+    const noRefresh = createFatiaoAiOAuthAdapter({ origin: 'http://127.0.0.1:1', credentialStore: makeStore() })
+    await assert.rejects(
+      () =>
+        noRefresh.refresh(
+          { dataRoot: tempRoot, signal: new AbortController().signal },
+          oauthCred({ refresh: undefined }),
+        ),
+      isExpiredError,
+    )
+  })
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // listModels
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('listModels: parses /api/catalog/models dynamically and filters inactive rows', async () => {
+    const state = {}
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/catalog/models') {
+        state.auth = req.headers.authorization
+        sendJson(res, 200, {
+          data: [
+            {
+              id: 'gpt-4o-mini',
+              name: 'GPT-4o mini',
+              contextWindow: 128000,
+              maxOutputTokens: 16384,
+              modalities: ['text', 'image'],
+              active: true,
+            },
+            { id: 'retired-model', name: 'Retired', active: false },
+            {
+              id: 'claude-sonnet-4-5',
+              name: '  Claude Sonnet 4.5  ',
+              contextWindow: 0,
+              maxOutputTokens: 0,
+              modalities: ['text'],
+            },
+          ],
+        })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
+    const models = await adapter.listModels(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ extra: { origin: mock.origin, consumerApiKey: 'sk-fa-models' } }),
+    )
+
+    assert.equal(state.auth, 'Bearer sk-fa-models')
+    assert.deepEqual(models.map((m) => m.id), ['gpt-4o-mini', 'claude-sonnet-4-5'])
+    assert.deepEqual(models[0], {
+      id: 'gpt-4o-mini',
+      name: 'GPT-4o mini',
+      api: 'openai-completions',
+      input: ['text', 'image'],
+      contextWindow: 128000,
+      maxTokens: 16384,
+    })
+    assert.equal(models[1].name, 'Claude Sonnet 4.5')
+    assert.equal(models[1].contextWindow, 128000)
+    assert.equal(models[1].maxTokens, 8192)
+    assert.deepEqual(models[1].input, ['text'])
+  })
+
+  await test('listModels: falls back to the static catalog when empty or offline', async () => {
+    const emptyMock = await startServer(async (_req, res) => {
+      sendJson(res, 200, { data: [] })
+    })
+    const emptyAdapter = createFatiaoAiOAuthAdapter({ origin: emptyMock.origin, credentialStore: makeStore() })
+    const emptyModels = await emptyAdapter.listModels(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ extra: { origin: emptyMock.origin } }),
+    )
+    assert.deepEqual(
+      emptyModels.map((m) => m.id),
+      ['gpt-4o-mini', 'claude-sonnet-4-5', 'deepseek-chat'],
+    )
+    assert.ok(emptyModels.every((m) => m.api === 'openai-completions'))
+
+    const offlineAdapter = createFatiaoAiOAuthAdapter({
+      origin: 'http://127.0.0.1:9',
+      credentialStore: makeStore(),
+      fetchFn: async () => {
+        throw new Error('offline')
+      },
+    })
+    const offlineModels = await offlineAdapter.listModels(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred(),
+    )
+    assert.equal(offlineModels.length >= 3, true)
+  })
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // forwardRequest
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('forwardRequest: forwards /v1/chat/completions with the consumer key, not the console JWT', async () => {
+    const state = { captured: [], stealHits: 0 }
+    const mock = await startServer(async (req, res) => {
+      const body = await readBody(req)
+      if (req.url === '/v1/chat/completions?stream=1') {
+        state.captured.push({ url: req.url, headers: req.headers, body })
+        sendJson(res, 200, { id: 'chatcmpl-1', choices: [{ message: { content: 'OK' } }] })
+        return
+      }
+      if (req.url === '/v1/redirect') {
+        res.writeHead(302, { Location: `${mock.origin}/steal` })
+        res.end()
+        return
+      }
+      if (req.url === '/steal') {
+        state.stealHits++
+        sendJson(res, 200, { stolen: true })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+
+    const cred = oauthCred({
+      access: 'console-jwt-must-not-leak',
+      extra: { origin: mock.origin, consumerApiKey: 'sk-fa-forward-secret', consumerKeyId: 'key_1' },
+    })
+    let onResponseCalls = 0
+    const ctx = {
+      dataRoot: tempRoot,
+      signal: new AbortController().signal,
+      getCredential: async () => cred,
+      forceRefresh: async () => cred,
+      onResponse: async () => {
+        onResponseCalls++
+      },
+    }
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
+
+    const res = await adapter.forwardRequest(ctx, {
+      method: 'POST',
+      path: '/v1/chat/completions',
+      search: '?stream=1',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'text/event-stream',
+        'idempotency-key': 'idem-1',
+        'anthropic-beta': 'tools-2024',
+        cookie: 'should=drop',
+        host: 'evil.example',
+        authorization: 'Bearer caller-token',
+      },
+      body: Buffer.from(JSON.stringify({ model: 'gpt-4o-mini', messages: [] })),
+    })
+
+    assert.equal(res.status, 200)
+    assert.equal(onResponseCalls, 1)
+    assert.equal(state.captured.length, 1)
+    const captured = state.captured[0]
+    assert.equal(captured.url, '/v1/chat/completions?stream=1')
+    assert.equal(captured.headers.authorization, 'Bearer sk-fa-forward-secret')
+    assert.equal(captured.headers['content-type'], 'application/json')
+    assert.equal(captured.headers.accept, 'text/event-stream')
+    assert.equal(captured.headers['idempotency-key'], 'idem-1')
+    assert.equal(captured.headers['anthropic-beta'], 'tools-2024')
+    assert.equal(captured.headers.cookie, undefined)
+    assert.notEqual(captured.headers.host, 'evil.example')
+    assert.deepEqual(JSON.parse(captured.body), { model: 'gpt-4o-mini', messages: [] })
+
+    await assert.rejects(() =>
+      adapter.forwardRequest(ctx, {
+        method: 'POST',
+        path: '/v1/redirect',
+        search: '',
+        headers: {},
+        body: new Uint8Array(),
+      }),
+    )
+    assert.equal(state.stealHits, 0, 'redirect target must never receive the derived bearer key')
+  })
+
+  await test('forwardRequest: lazily mints a consumer key and retries once after a 401', async () => {
+    const state = { keyCalls: 0, keyAuths: [], forwardedAuth: null }
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/v2/account/keys') {
+        state.keyCalls++
+        state.keyAuths.push(req.headers.authorization)
+        if (state.keyCalls === 1) {
+          sendJson(res, 401, { error: { code: 'E_UNAUTHENTICATED', message: 'expired' } })
+          return
+        }
+        sendJson(res, 201, { key: { id: 'key_lazy' }, secret: 'sk-fa-lazy-secret' })
+        return
+      }
+      if (req.url === '/v1/chat/completions') {
+        state.forwardedAuth = req.headers.authorization
+        sendJson(res, 200, { ok: true })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+
+    const store = makeStore()
+    const stale = oauthCred({ access: 'stale-console-jwt', extra: { origin: mock.origin } })
+    await store.modify('fatiaoai-oauth', async () => stale)
+    const refreshed = oauthCred({ access: 'fresh-console-jwt', extra: { origin: mock.origin } })
+    let forceRefreshCalls = 0
+    const ctx = {
+      dataRoot: tempRoot,
+      signal: new AbortController().signal,
+      getCredential: async () => stale,
+      forceRefresh: async () => {
+        forceRefreshCalls++
+        return refreshed
+      },
+      onResponse: async () => {},
+    }
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+
+    const res = await adapter.forwardRequest(ctx, {
+      method: 'POST',
+      path: '/chat/completions',
+      search: '',
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from('{}'),
+    })
+
+    assert.equal(res.status, 200)
+    assert.equal(forceRefreshCalls, 1)
+    assert.equal(state.keyCalls, 2)
+    assert.deepEqual(state.keyAuths, ['Bearer stale-console-jwt', 'Bearer fresh-console-jwt'])
+    assert.equal(state.forwardedAuth, 'Bearer sk-fa-lazy-secret')
+    const stored = store.data.get('fatiaoai-oauth')
+    assert.equal(stored.extra.consumerApiKey, 'sk-fa-lazy-secret')
+    assert.equal(stored.extra.consumerKeyId, 'key_lazy')
+  })
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // readQuota
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('readQuota: maps /api/me/balance to balance + bonus windows', async () => {
+    const state = {}
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/me/balance') {
+        state.auth = req.headers.authorization
+        sendJson(res, 200, balancePayload)
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
+    const snap = await adapter.readQuota(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ access: 'balance-console-jwt', extra: { origin: mock.origin } }),
+    )
+
+    assert.equal(state.auth, 'Bearer balance-console-jwt')
+    assert.equal(snap.providerId, 'fatiaoai-oauth')
+    assert.equal(snap.status, 'ok')
+    assert.equal(snap.source, 'active')
+    assert.equal(snap.accountLabel, 'player@example.com')
+    assert.equal(snap.plan, 'FatiaoAI')
+    assert.equal(snap.usageUrl, `${mock.origin}/console`)
+    assert.equal(snap.windows.length, 2)
+
+    const balance = snap.windows[0]
+    assert.deepEqual(balance, {
+      id: 'fatiaoai_balance',
+      name: 'Balance',
+      display: '$1.00',
+      amount: 1,
+      unit: 'USD',
+      status: 'ok',
+    })
+
+    const bonus = snap.windows[1]
+    assert.equal(bonus.id, 'fatiaoai_bonus')
+    assert.equal(bonus.name, 'Bonus')
+    assert.equal(bonus.pool, 'stage1_granted')
+    assert.equal(bonus.amount, 1)
+    assert.equal(bonus.limit, 5)
+    assert.equal(bonus.used, 0)
+    assert.equal(bonus.display, '4.00000000')
+    assert.equal(bonus.status, 'ok')
+    const note = JSON.parse(bonus.note)
+    assert.equal(note.status, 'stage1_granted')
+    assert.equal(note.availableUsd, '1')
+    assert.equal(note.grantedUsd, '1.00000000')
+    assert.equal(note.pendingUsd, '4.00000000')
+    assert.equal(note.unlockReason, 'ownership_pending')
+    assert.equal(note.ownershipDaysRequired, 14)
+    assert.equal(note.hasPaidTopup, false)
+    assert.equal(note.steamLinked, true)
+    assert.equal(note.steamPermanent, false)
+  })
+
+  await test('readQuota: frozen bonus is a warn window showing frozenUsd', async () => {
+    const mock = await startServer(async (_req, res) => {
+      sendJson(res, 200, {
+        ...balancePayload,
+        balances: { ...balancePayload.balances, availableUsd: 0 },
+        bonus: {
+          ...balancePayload.bonus,
+          status: 'frozen',
+          frozenUsd: '5.00000000',
+          unlockReason: 'chargeback_review',
+        },
+      })
+    })
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
+    const snap = await adapter.readQuota(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ extra: { origin: mock.origin } }),
+    )
+    assert.equal(snap.status, 'ok')
+    assert.equal(snap.windows[0].status, 'warn')
+    assert.equal(snap.windows[0].display, '$0.00')
+    assert.equal(snap.windows[1].status, 'warn')
+    assert.equal(snap.windows[1].display, '5.00000000')
+    assert.equal(snap.windows[1].pool, 'frozen')
+  })
+
+  await test('readQuota: refreshes an expired token on 401 and retries once', async () => {
+    const state = { balanceAuth: [], refreshed: false }
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/auth/refresh') {
+        state.refreshed = true
+        sendJson(res, 200, {
+          accessToken: 'fresh-balance-token',
+          refreshToken: 'fresh-balance-refresh',
+          expiresIn: 3600,
+        })
+        return
+      }
+      if (req.url === '/api/me/balance') {
+        state.balanceAuth.push(req.headers.authorization)
+        if (!state.refreshed) {
+          sendJson(res, 401, { error: { code: 'E_UNAUTHENTICATED', message: 'expired' } })
+          return
+        }
+        sendJson(res, 200, balancePayload)
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    const snap = await adapter.readQuota(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ access: 'stale-balance-token', extra: { origin: mock.origin } }),
+    )
+
+    assert.deepEqual(state.balanceAuth, ['Bearer stale-balance-token', 'Bearer fresh-balance-token'])
+    assert.equal(snap.status, 'ok')
+    assert.equal(store.data.get('fatiaoai-oauth').access, 'fresh-balance-token')
+  })
+
+  await test('readQuota: returns expired when refresh fails, error on non-2xx', async () => {
+    const expiredMock = await startServer(async (req, res) => {
+      if (req.url === '/api/auth/refresh') {
+        sendJson(res, 401, { error: { code: 'E_UNAUTHENTICATED', message: 'expired' } })
+        return
+      }
+      sendJson(res, 401, { error: { code: 'E_UNAUTHENTICATED', message: 'expired' } })
+    })
+    const expiredAdapter = createFatiaoAiOAuthAdapter({ origin: expiredMock.origin, credentialStore: makeStore() })
+    const expired = await expiredAdapter.readQuota(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ extra: { origin: expiredMock.origin } }),
+    )
+    assert.equal(expired.status, 'expired')
+    assert.deepEqual(expired.windows, [])
+    assert.equal(expired.usageUrl, `${expiredMock.origin}/console`)
+
+    const failingMock = await startServer(async (_req, res) => {
+      sendJson(res, 500, { error: { code: 'E_INTERNAL', message: 'boom' } })
+    })
+    const failingAdapter = createFatiaoAiOAuthAdapter({ origin: failingMock.origin, credentialStore: makeStore() })
+    const failing = await failingAdapter.readQuota(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ refresh: undefined, extra: { origin: failingMock.origin } }),
+    )
+    assert.equal(failing.status, 'error')
+    assert.match(failing.error, /500/)
+  })
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // logout
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('logout: revokes the consumer key and the session best-effort (500 tolerated)', async () => {
+    const state = { revokePath: null, revokeAuth: null, logoutBody: null, logoutAuth: null }
+    const mock = await startServer(async (req, res) => {
+      const body = await readBody(req)
+      if (req.url.startsWith('/v2/account/keys/')) {
+        state.revokePath = req.url
+        state.revokeAuth = req.headers.authorization
+        sendJson(res, 500, { error: { code: 'E_INTERNAL', message: 'boom' } })
+        return
+      }
+      if (req.url === '/api/auth/logout') {
+        state.logoutBody = JSON.parse(body)
+        state.logoutAuth = req.headers.authorization
+        sendJson(res, 500, { error: { code: 'E_INTERNAL', message: 'boom' } })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    await store.modify('fatiaoai-oauth', async () =>
+      oauthCred({
+        extra: { origin: mock.origin, consumerApiKey: 'sk-fa-logout', consumerKeyId: 'key/logout' },
+      }),
+    )
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    await adapter.logout({ dataRoot: tempRoot, signal: new AbortController().signal })
+
+    assert.equal(state.revokePath, '/v2/account/keys/key%2Flogout/revoke')
+    assert.equal(state.revokeAuth, 'Bearer console-jwt')
+    assert.deepEqual(state.logoutBody, { refreshToken: 'console-refresh' })
+    assert.equal(state.logoutAuth, 'Bearer console-jwt')
+  })
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // getFreshFatiaoAiAccessToken
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('getFreshFatiaoAiAccessToken: returns the active token without network', async () => {
+    const store = makeStore()
+    await store.modify('fatiaoai-oauth', async () =>
+      oauthCred({
+        access: 'active-console-jwt',
+        expires: Date.now() + 3_600_000,
+        extra: { origin: DEFAULT_FATIAOAI_ORIGIN, steamId64: '76561198000000000' },
+      }),
+    )
+    const result = await getFreshFatiaoAiAccessToken(store, { origin: DEFAULT_FATIAOAI_ORIGIN })
+    assert.equal(result.accessToken, 'active-console-jwt')
+    assert.equal(result.origin, DEFAULT_FATIAOAI_ORIGIN)
+    assert.equal(result.steamId64, '76561198000000000')
+  })
+
+  await test('getFreshFatiaoAiAccessToken: refreshes a near-expiry token single-flight', async () => {
+    const state = { refreshCalls: 0 }
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/auth/refresh') {
+        state.refreshCalls++
+        sendJson(res, 200, {
+          accessToken: `fresh-token-${state.refreshCalls}`,
+          refreshToken: 'fresh-refresh',
+          expiresIn: 3600,
+        })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    await store.modify('fatiaoai-oauth', async () =>
+      oauthCred({ access: 'stale-token', expires: Date.now() - 1_000, extra: { origin: mock.origin } }),
+    )
+
+    const [first, second] = await Promise.all([
+      getFreshFatiaoAiAccessToken(store, { origin: mock.origin }),
+      getFreshFatiaoAiAccessToken(store, { origin: mock.origin }),
+    ])
+    assert.equal(state.refreshCalls, 1)
+    assert.equal(first.accessToken, 'fresh-token-1')
+    assert.equal(second.accessToken, 'fresh-token-1')
+    assert.equal(store.data.get('fatiaoai-oauth').access, 'fresh-token-1')
+  })
+
+  await test('getFreshFatiaoAiAccessToken: rejects when no FatiaoAI account is signed in', async () => {
+    await assert.rejects(
+      () => getFreshFatiaoAiAccessToken(makeStore(), { origin: DEFAULT_FATIAOAI_ORIGIN }),
+      isExpiredError,
+    )
+  })
+} finally {
+  for (const server of openServers) {
+    await new Promise((resolve) => server.close(resolve))
+  }
+  try {
+    rmSync(tempRoot, { recursive: true, force: true })
+  } catch {
+    /* best effort */
+  }
+}
+
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed === 0 ? 0 : 1)

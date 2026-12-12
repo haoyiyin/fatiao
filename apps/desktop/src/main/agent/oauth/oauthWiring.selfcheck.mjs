@@ -375,14 +375,14 @@ try {
   registryModule.unregisterOAuthAdapter('mock-extra-provider')
 
   // Verify builtin adapters registered by ensureBuiltinOAuthAdaptersRegistered()
-  const expectedBuiltinIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth']
+  const expectedBuiltinIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth']
   const builtinStatuses = statuses.filter(s => expectedBuiltinIds.includes(s.providerId))
-  assert(builtinStatuses.length === 9, `Should have exactly 9 builtin providers, got ${builtinStatuses.length}`)
+  assert(builtinStatuses.length === 10, `Should have exactly 10 builtin providers, got ${builtinStatuses.length}`)
   for (const id of expectedBuiltinIds) {
     const found = builtinStatuses.find(s => s.providerId === id)
     assert(found !== undefined, `Expected builtin provider ${id} to be registered`)
   }
-  pass('ensureBuiltinOAuthAdaptersRegistered() registers all 9 builtin providers')
+  pass('ensureBuiltinOAuthAdaptersRegistered() registers all 10 builtin providers')
 
   // Step 6: Assert buildWorkerOAuthBridge() is defined and safe — ONLY signed-in providers appear
   const bridge = await buildWorkerOAuthBridge()
@@ -469,6 +469,9 @@ try {
       'SYNTHETIC_DEEPSEEK_ACCESS_TOKEN',
       'SYNTHETIC_MINIMAX_ACCESS_TOKEN',
       'SYNTHETIC_MINIMAX_REFRESH_TOKEN',
+      'SYNTHETIC_FATIAOAI_ACCESS_TOKEN',
+      'SYNTHETIC_FATIAOAI_REFRESH_TOKEN',
+      'SYNTHETIC_FATIAOAI_CONSUMER_KEY',
     ]
     const originalFetch = globalThis.fetch
     let originalDeepSeek = null
@@ -490,6 +493,19 @@ try {
         plan: 'pro',
         extra: { region: 'global' },
       }))
+      await store.modify('fatiaoai-oauth', async () => ({
+        type: 'oauth',
+        access: 'SYNTHETIC_FATIAOAI_ACCESS_TOKEN',
+        refresh: 'SYNTHETIC_FATIAOAI_REFRESH_TOKEN',
+        expires: Date.now() + 3600_000,
+        accountLabel: 'fatiaoai@example.com',
+        plan: 'Steam',
+        extra: {
+          origin: 'https://fatiaoai.com',
+          consumerApiKey: 'SYNTHETIC_FATIAOAI_CONSUMER_KEY',
+          consumerKeyId: 'key_synthetic',
+        },
+      }))
 
       // Offline: every outbound fetch rejects, so models come from static fallbacks.
       globalThis.fetch = async () => {
@@ -506,16 +522,22 @@ try {
       assert(offlineBridge !== undefined, 'offline bridge should be defined when deepseek + minimax are signed in')
       const deepseekProvider = offlineBridge.providers.find((p) => p.id === 'deepseek-oauth')
       const minimaxProvider = offlineBridge.providers.find((p) => p.id === 'minimax-oauth')
+      const fatiaoaiProvider = offlineBridge.providers.find((p) => p.id === 'fatiaoai-oauth')
       assert(deepseekProvider !== undefined, 'bridge should expose deepseek-oauth')
       assert(minimaxProvider !== undefined, 'bridge should expose minimax-oauth')
+      assert(fatiaoaiProvider !== undefined, 'bridge should expose fatiaoai-oauth')
       assert(deepseekProvider.displayName === 'DeepSeek', `deepseek displayName should be 'DeepSeek', got ${deepseekProvider.displayName}`)
       assert(minimaxProvider.displayName === 'MiniMax', `minimax displayName should be 'MiniMax', got ${minimaxProvider.displayName}`)
+      assert(fatiaoaiProvider.displayName === 'FatiaoAI', `fatiaoai displayName should be 'FatiaoAI', got ${fatiaoaiProvider.displayName}`)
       assert(deepseekProvider.api === 'anthropic-messages', `deepseek api should be anthropic-messages, got ${deepseekProvider.api}`)
       assert(minimaxProvider.api === 'anthropic-messages', `minimax api should be anthropic-messages, got ${minimaxProvider.api}`)
+      assert(fatiaoaiProvider.api === 'openai-completions', `fatiaoai api should be openai-completions, got ${fatiaoaiProvider.api}`)
       assert(deepseekProvider.models.length > 0, 'deepseek should expose at least one model')
       assert(minimaxProvider.models.length > 0, 'minimax should expose at least one model')
+      assert(fatiaoaiProvider.models.length > 0, 'fatiaoai should expose at least one model')
       assert(deepseekProvider.models.every((m) => m.api === 'anthropic-messages'), 'deepseek models should all be anthropic-messages')
       assert(minimaxProvider.models.every((m) => m.api === 'anthropic-messages'), 'minimax models should all be anthropic-messages')
+      assert(fatiaoaiProvider.models.every((m) => m.api === 'openai-completions'), 'fatiaoai models should all be openai-completions')
 
       const offlineBridgeJson = JSON.stringify(offlineBridge)
       for (const token of syntheticTokens) {
@@ -525,6 +547,7 @@ try {
       const syntheticStatuses = await listOAuthProviderStatuses()
       assert(syntheticStatuses.some((s) => s.providerId === 'deepseek-oauth' && s.signedIn === true), 'deepseek status should be signed in')
       assert(syntheticStatuses.some((s) => s.providerId === 'minimax-oauth' && s.signedIn === true), 'minimax status should be signed in')
+      assert(syntheticStatuses.some((s) => s.providerId === 'fatiaoai-oauth' && s.signedIn === true), 'fatiaoai status should be signed in')
       const syntheticStatusesJson = JSON.stringify(syntheticStatuses)
       for (const token of syntheticTokens) {
         assert(!syntheticStatusesJson.includes(token), `statuses should NOT contain ${token}`)
@@ -543,7 +566,7 @@ try {
       await registerOAuthProvidersInRuntime(offlineRuntime, offlineBridge)
       const gatewayBaseUrl = getOAuthGatewayInfo().baseUrl.replace(/\/+$/, '')
       assert(gatewayBaseUrl.startsWith('http://127.0.0.1:'), `gateway baseUrl should bind loopback, got ${gatewayBaseUrl}`)
-      for (const id of ['deepseek-oauth', 'minimax-oauth']) {
+      for (const id of ['deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth']) {
         const reg = offlineRuntime.registeredProviders.find((r) => r.id === id)
         assert(reg !== undefined, `runtime should register ${id}`)
         assert(
@@ -554,12 +577,13 @@ try {
         assert(reg.cfg.baseUrl.endsWith(`/oauth/${id}`), `${id} baseUrl should point at /oauth/${id}, got ${reg.cfg.baseUrl}`)
         assert(reg.cfg.apiKey === offlineBridge.gatewayBearer, `${id} apiKey should equal the gateway bearer`)
       }
-      pass('deepseek-oauth + minimax-oauth expose offline bridge providers pointing at the loopback /oauth gateway')
+      pass('deepseek-oauth + minimax-oauth + fatiaoai-oauth expose offline bridge providers pointing at the loopback /oauth gateway')
     } finally {
       globalThis.fetch = originalFetch
       if (originalDeepSeek) registerOAuthAdapter(originalDeepSeek)
       await store.delete('deepseek-oauth')
       await store.delete('minimax-oauth')
+      await store.delete('fatiaoai-oauth')
     }
   }
 
