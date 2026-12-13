@@ -75,6 +75,28 @@ const UploadSchema = z.object({
   extraTags: z.array(z.string().min(1).max(255)).max(8).optional(),
 })
 
+// ── External-link allowlist ──
+// `workshop:openExternal` is renderer-reachable, so the URL is validated in
+// main before it ever reaches the OS shell. Only https on the two Steam hosts
+// the workshop UI legitimately opens (legal agreement + Fatiao store page) is
+// allowed; lookalike hosts, embedded credentials and any other scheme (http:,
+// steam:, file:, …) are rejected. Pure so it can be exercised directly.
+export function isAllowedWorkshopExternalUrl(rawUrl: string): boolean {
+  let u: URL
+  try {
+    u = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  if (u.protocol !== 'https:') return false
+  // `https://user:pass@store.steampowered.com/…` must not pass: URL keeps the
+  // credentials in username/password and forwards them to the browser.
+  if (u.username !== '' || u.password !== '') return false
+  // Exact hostname match — `store.steampowered.com.evil.example` is a
+  // different hostname and never becomes a suffix match.
+  return u.hostname === 'steamcommunity.com' || u.hostname === 'store.steampowered.com'
+}
+
 export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:status',
@@ -286,13 +308,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
     }
     const parsed = z.object({ url: z.string() }).safeParse(params)
     if (!parsed.success) return failure(formatZodError(parsed.error))
-    let u: URL
-    try {
-      u = new URL(parsed.data.url)
-    } catch {
-      return failure('invalid url')
-    }
-    if (u.protocol !== 'https:' || u.hostname !== 'steamcommunity.com') {
+    if (!isAllowedWorkshopExternalUrl(parsed.data.url)) {
       return failure('url not allowed')
     }
     await shell.openExternal(parsed.data.url)

@@ -260,6 +260,8 @@
     "workshop.tab": "السوق",
     "workshop.installedTab": "مثبت",
     "workshop.steamOffline": "Steam غير مشغل، لا يمكن تصفح السوق",
+    "workshop.openSteamStore": "افتح Fatiao على Steam",
+    "workshop.steamStoreOpenFailed": "تعذر فتح صفحة متجر Steam. يرجى زيارة store.steampowered.com/app/1416190 يدوياً.",
     "workshop.archUnsupported": "مكوّن الورشة غير متاح. أعد تشغيل التطبيق؛ إذا استمرت المشكلة أعد تثبيت Fatiao.",
     "workshop.uploadArchUnsupported": "مكوّن الورشة غير متاح ولا يمكن الرفع. أعد تشغيل التطبيق ثم حاول مجدداً.",
     "workshop.helperMissing": "مكوّن الورشة مفقود، يرجى إعادة تثبيت Fatiao.",

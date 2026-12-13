@@ -260,6 +260,8 @@
     "workshop.tab": "마켓",
     "workshop.installedTab": "설치됨",
     "workshop.steamOffline": "Steam이 실행되지 않아 마켓을 볼 수 없습니다",
+    "workshop.openSteamStore": "Steam에서 Fatiao 열기",
+    "workshop.steamStoreOpenFailed": "Steam 상점 페이지를 열지 못했습니다. store.steampowered.com/app/1416190 을 직접 방문하세요.",
     "workshop.archUnsupported": "워크숍 지원 구성 요소를 사용할 수 없습니다. 앱을 다시 시작하세요. 계속되면 Fatiao를 다시 설치하세요.",
     "workshop.uploadArchUnsupported": "워크숍 지원 구성 요소를 사용할 수 없어 업로드할 수 없습니다. 앱을 다시 시작한 후 다시 시도하세요.",
     "workshop.helperMissing": "워크숍 지원 구성 요소가 없습니다. Fatiao를 다시 설치하세요.",

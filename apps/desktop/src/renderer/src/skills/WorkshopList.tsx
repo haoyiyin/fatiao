@@ -24,6 +24,9 @@ type IpcResult<T> = { ok: true; value: T } | { ok: false; message?: string; fati
 const api = (): Window['api'] => (window as unknown as Window).api
 
 const AGREEMENT_URL = 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
+// External Steam Store page for Fatiao itself. Used only when Steam is not
+// running/logged in, so the offline notice offers a way to install/launch it.
+export const FATIAO_STEAM_STORE_URL = 'https://store.steampowered.com/app/1416190'
 const autoOpenedAgreementUrls = new Set<string>()
 
 // Optimistic overrides that survive WorkshopList remount (Segmented tab switch / sidebar nav).
@@ -114,6 +117,15 @@ export default function WorkshopList(props: {
       return false
     }
   }, [activeAgreementUrl, locale, msg])
+
+  const openSteamStore = useCallback(async (): Promise<void> => {
+    try {
+      const res = (await api().workshopOpenExternal({ url: FATIAO_STEAM_STORE_URL })) as IpcResult<null>
+      if (!res?.ok) msg.error(t(locale, 'workshop.steamStoreOpenFailed'))
+    } catch {
+      msg.error(t(locale, 'workshop.steamStoreOpenFailed'))
+    }
+  }, [locale, msg])
 
   useEffect(() => {
     if (!showAgreement) {
@@ -447,7 +459,20 @@ export default function WorkshopList(props: {
             )
           }
           style={{ marginTop: 12 }}
-        />
+        >
+          {/* External store link is offline-only: arch/helper-missing states
+              are host limitations that a Store page cannot fix. */}
+          {offline ? (
+            <Button
+              type="primary"
+              size="small"
+              data-ft-workshop-steam-store="1"
+              onClick={() => void openSteamStore()}
+            >
+              {t(locale, 'workshop.openSteamStore')}
+            </Button>
+          ) : null}
+        </Empty>
       </>
     )
   }

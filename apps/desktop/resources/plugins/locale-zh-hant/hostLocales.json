@@ -264,6 +264,8 @@
     "workshop.tab": "市場",
     "workshop.installedTab": "已安裝",
     "workshop.steamOffline": "Steam 未運行，無法瀏覽市場",
+    "workshop.openSteamStore": "前往 Steam 商店",
+    "workshop.steamStoreOpenFailed": "無法打開 Steam 商店頁面，請手動造訪 store.steampowered.com/app/1416190",
     "workshop.archUnsupported": "工坊支援元件不可用。請重啟應用程式；若持續出現請重新安裝Fatiao。",
     "workshop.uploadArchUnsupported": "工坊支援元件不可用，無法上傳。請重啟應用程式後重試。",
     "workshop.helperMissing": "工坊支援元件缺失，請重新安裝Fatiao。",

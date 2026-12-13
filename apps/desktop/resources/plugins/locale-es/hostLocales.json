@@ -260,6 +260,8 @@
     "workshop.tab": "Mercado",
     "workshop.installedTab": "Instalados",
     "workshop.steamOffline": "Steam no está en ejecución",
+    "workshop.openSteamStore": "Abrir Fatiao en Steam",
+    "workshop.steamStoreOpenFailed": "No se pudo abrir la página de la tienda de Steam. Visita store.steampowered.com/app/1416190 manualmente.",
     "workshop.archUnsupported": "El componente de soporte del Taller no está disponible. Reinicia la aplicación; reinstala Fatiao si persiste.",
     "workshop.uploadArchUnsupported": "El componente de soporte del Taller no está disponible y no se pudo subir. Reinicia la aplicación y vuelve a intentarlo.",
     "workshop.helperMissing": "Falta el componente de soporte del Taller; reinstala Fatiao.",
