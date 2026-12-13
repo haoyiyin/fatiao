@@ -66,12 +66,20 @@ export function isBuiltinOAuthProviderId(id: unknown): id is string {
 export interface OAuthProvidersSectionProps {
   initialLoginIntent?: { providerId: string; nonce: number } | null
   onConsumeLoginIntent?: () => void
+  /** "open the FatiaoAI top-up modal" jump (chat-area balance reminder). */
+  initialTopupIntent?: { providerId: string; nonce: number } | null
+  onConsumeTopupIntent?: () => void
 }
 
 type FatiaoLoginMode = 'steam_bind' | 'email_login'
 
 export function OAuthProvidersSection(
-  { initialLoginIntent = null, onConsumeLoginIntent }: OAuthProvidersSectionProps = {},
+  {
+    initialLoginIntent = null,
+    onConsumeLoginIntent,
+    initialTopupIntent = null,
+    onConsumeTopupIntent,
+  }: OAuthProvidersSectionProps = {},
 ) {
   const { settings } = useSettings()
   const locale = settings.locale
@@ -114,7 +122,7 @@ export function OAuthProvidersSection(
   }, [])
   const activeLoginProviderRef = useRef<string | null>(null)
 
-  const fetchProviders = useCallback(async () => {
+  const fetchProviders = useCallback(async (): Promise<OAuthProviderStatusItem[] | null> => {
     try {
       const res = await window.api.modelAuthListOAuthProviders()
       const data = (res as { ok?: boolean; value?: { providers: OAuthProviderStatusItem[] } }).value?.providers ?? (res as { providers?: OAuthProviderStatusItem[] }).providers
@@ -124,8 +132,10 @@ export function OAuthProvidersSection(
           status: p.status ?? (p.signedIn === true ? 'connected' : 'signed_out'),
         }))
         setProviders(normalized)
+        return normalized
       }
     } catch {}
+    return null
   }, [])
 
   const subscribeQuotas = useCallback(async (subscribe: boolean) => {
@@ -229,10 +239,12 @@ export function OAuthProvidersSection(
     }
   }, [])
 
-  // Banner / sidebar jump: open the Login card on the requested provider.
-  useEffect(() => {
-    const providerId = initialLoginIntent?.providerId
-    if (!providerId || !isBuiltinOAuthProviderId(providerId)) return
+  /**
+   * Put the Login card on screen, pre-selected on `providerId`, and wipe any
+   * half-finished device-code / prompt / error state from a previous attempt.
+   * Shared by the two navigation intents below so they cannot drift apart.
+   */
+  const openLoginCard = useCallback((providerId: string): void => {
     loginSeqRef.current++
     activeLoginProviderRef.current = null
     setLoginOpen(true)
@@ -244,9 +256,49 @@ export function OAuthProvidersSection(
     setPromptInput('')
     setLoginError(null)
     if (providerId === FATIAOAI_OAUTH_PROVIDER_ID) clearFatiaoSecrets()
+  }, [clearFatiaoSecrets])
+
+  // Banner / sidebar jump: open the Login card on the requested provider.
+  useEffect(() => {
+    const providerId = initialLoginIntent?.providerId
+    if (!providerId || !isBuiltinOAuthProviderId(providerId)) return
+    openLoginCard(providerId)
     onConsumeLoginIntent?.()
     // `nonce` makes a repeated jump re-open the card even if it is already open.
-  }, [initialLoginIntent?.nonce, initialLoginIntent?.providerId, onConsumeLoginIntent, clearFatiaoSecrets])
+  }, [initialLoginIntent?.nonce, initialLoginIntent?.providerId, onConsumeLoginIntent, openLoginCard])
+
+  /**
+   * Chat-area balance reminder → Steam top-up. The wallet belongs to the FatiaoAI
+   * account, so the jump opens the existing top-up modal for a connected account
+   * and the Login card when the account is somehow signed out (there is nothing
+   * to top up yet).
+   *
+   * Consumption is guarded by a `nonce` ref exactly like the login intent above:
+   * one request opens the modal once, and re-renders / tab switches before the
+   * shell clears the intent can never resurrect a stale Steam checkout.
+   */
+  const topupIntentNonceRef = useRef<number | null>(null)
+  useEffect(() => {
+    const intent = initialTopupIntent
+    if (!intent || intent.providerId !== FATIAOAI_OAUTH_PROVIDER_ID) return
+    if (topupIntentNonceRef.current === intent.nonce) return
+    topupIntentNonceRef.current = intent.nonce
+    let cancelled = false
+    void (async () => {
+      // The intent arrives before the provider list may have loaded; resolve the
+      // connection state from a fresh read so "connected" is never a guess.
+      const list = await fetchProviders()
+      if (cancelled) return
+      const fatiao = list?.find((p) => p.providerId === FATIAOAI_OAUTH_PROVIDER_ID)
+      const connected = fatiao?.signedIn === true || fatiao?.status === 'connected'
+      if (connected) setTopupOpen(true)
+      else openLoginCard(FATIAOAI_OAUTH_PROVIDER_ID)
+      onConsumeTopupIntent?.()
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [initialTopupIntent?.nonce, initialTopupIntent?.providerId, fetchProviders, onConsumeTopupIntent, openLoginCard])
 
   const fatiaoErrorText = useCallback(
     (raw: string): string => {

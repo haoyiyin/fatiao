@@ -1443,6 +1443,84 @@ topupNodes(tree)[0].props.onClose()
 tree = render()
 check('onClose hides the top-up modal again', topupNodes(tree).length === 0, 'modal still rendered')
 
+console.log('\n=== FatiaoAI top-up intent (chat balance reminder jump) ===\n')
+// The chat area only raises a reminder; the jump lands here. A connect→top-up
+// intent must open the EXISTING modal once, and a stale/foreign intent must be
+// invisible — the modal spends real money, so "never re-open" is the contract.
+providersList = [
+  { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+  { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+]
+quotasMap = {
+  [FATIAOAI_OAUTH_PROVIDER_ID]: {
+    providerId: FATIAOAI_OAUTH_PROVIDER_ID,
+    status: 'ok',
+    source: 'active',
+    quotaSupport: 'active',
+    windows: [FATIAO_BALANCE_WINDOW(0, '$0.00')],
+  },
+}
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+let topupConsumed = 0
+Runtime.begin()
+walk(OAuthProvidersSection({
+  initialTopupIntent: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, nonce: 11 },
+  onConsumeTopupIntent: () => { topupConsumed++ },
+}))
+await Runtime.flush()
+tree = render()
+check('a FatiaoAI top-up intent mounts <FatiaoTopupModal>', topupNodes(tree).length === 1, `count=${topupNodes(tree).length}`)
+check('the intent-opened modal is controlled open', topupNodes(tree).length === 1 && topupNodes(tree)[0].props.open === true, JSON.stringify(topupNodes(tree).map(n => n.props?.open)))
+check('the intent-opened modal is handed the live FatiaoAI balance view', topupNodes(tree).length === 1 && topupNodes(tree)[0].props.balanceView?.availableUsd === 0, JSON.stringify(topupNodes(tree).map(n => n.props?.balanceView)))
+check('the intent-opened modal is NOT the login card', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 0, `open=${byProp(tree, 'data-ft-oauth-login-form', 'open').length}`)
+check('the top-up intent is consumed exactly once', topupConsumed === 1, `consumed=${topupConsumed}`)
+
+// A non-FatiaoAI providerId is not the chat reminder's business.
+Runtime.reset()
+let foreignConsumed = 0
+Runtime.begin()
+walk(OAuthProvidersSection({
+  initialTopupIntent: { providerId: 'claude-oauth', nonce: 12 },
+  onConsumeTopupIntent: () => { foreignConsumed++ },
+}))
+await Runtime.flush()
+tree = render()
+check('a non-FatiaoAI top-up intent never opens the modal', topupNodes(tree).length === 0, `count=${topupNodes(tree).length}`)
+check('a non-FatiaoAI top-up intent is never consumed', foreignConsumed === 0, `consumed=${foreignConsumed}`)
+
+// Signed out (or expired) FatiaoAI: there is no wallet to top up, so the jump
+// must land on the Login card instead of a dead Steam checkout.
+providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: false, status: 'signed_out' }]
+quotasMap = {}
+calls.length = 0
+Runtime.reset()
+let signedOutConsumed = 0
+Runtime.begin()
+walk(OAuthProvidersSection({
+  initialTopupIntent: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, nonce: 13 },
+  onConsumeTopupIntent: () => { signedOutConsumed++ },
+}))
+await Runtime.flush()
+tree = render()
+check('a signed-out FatiaoAI intent opens the Login card, not the modal', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 1 && topupNodes(tree).length === 0, `open=${byProp(tree, 'data-ft-oauth-login-form', 'open').length} modal=${topupNodes(tree).length}`)
+check('the signed-out jump pre-selects FatiaoAI', byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value === FATIAOAI_OAUTH_PROVIDER_ID, JSON.stringify(byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value))
+check('the signed-out intent is still consumed exactly once', signedOutConsumed === 1, `consumed=${signedOutConsumed}`)
+
+// Once the shell clears the intent (null), remounting the tab shows nothing.
+providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+Runtime.reset()
+let staleConsumed = 0
+Runtime.begin()
+walk(OAuthProvidersSection({
+  initialTopupIntent: null,
+  onConsumeTopupIntent: () => { staleConsumed++ },
+}))
+await Runtime.flush()
+tree = render()
+check('a cleared intent never re-opens a stale top-up modal', topupNodes(tree).length === 0 && staleConsumed === 0, `modal=${topupNodes(tree).length} consumed=${staleConsumed}`)
+
 providersList = []
 calls.length = 0
 console.log('\n=== SUMMARY ===')
