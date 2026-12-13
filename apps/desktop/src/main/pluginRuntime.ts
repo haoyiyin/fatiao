@@ -5,6 +5,7 @@ import { FatiaoErrorCode } from '@fatiao/shared'
 import {
   getPlugin,
   listEnabledPluginMetas,
+  listEnabledBackendPluginMetas,
   pluginsRoot,
   readPluginConfig,
   type PluginConfig,
@@ -340,7 +341,10 @@ function resolveRegister(mod: { register?: unknown; default?: unknown }): unknow
  * tool registration, so a freshly enabled pack's backend boots.
  */
 export async function loadEnabledPackBackends(dataRoot: string): Promise<void> {
-  for (const row of listEnabledPluginMetas(dataRoot)) {
+  // #265 multi-bot: a pack enabled on a NON-default bot must still boot here,
+  // even when `default` has it switched off (there is one backend per pack, and
+  // the process keeps it while ANY bot has it on).
+  for (const row of listEnabledBackendPluginMetas(dataRoot)) {
     // Migration also runs for already-active slugs (the loop `continue` below
     // skips their load) so a boot after an install/sync still converges.
     migratePackDataForSlug(dataRoot, row.slug)
@@ -883,11 +887,17 @@ export async function provideHostServices(): Promise<void> {
     const a = (args && typeof args === 'object' ? args : {}) as { sessionId?: unknown; botId?: unknown }
     const sessionId = typeof a.sessionId === 'string' ? a.sessionId : ''
     const passed = typeof a.botId === 'string' && a.botId ? a.botId : undefined
-    const withBot = sessionId
+    args = sessionId
       ? { ...(args as object), botId: passed ?? resolveBotId(undefined, sessionBotId(sessionId), sessionId) }
       : (args as object)
-    const enriched = callerSlug ? { ...withBot, callerSlug } : withBot
-    return runAgentGoal(enriched as Parameters<typeof runAgentGoal>[0])
+    // Keep the `callerSlug ? { ...(args as object), callerSlug }` shape: the
+    // background-notice gate pins this passthrough textually, and the marker is
+    // what tells agentIpc which silent-capable pack started the run.
+    return runAgentGoal(
+      callerSlug
+        ? ({ ...(args as object), callerSlug } as Parameters<typeof runAgentGoal>[0])
+        : (args as object) as Parameters<typeof runAgentGoal>[0],
+    )
   })
   provideHostService('invokePluginTool', (args) => {
     const a = args as { name: string; args: unknown; ctx: { id: string; runId?: string } }

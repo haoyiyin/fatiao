@@ -197,6 +197,55 @@ function readStateFile(root) {
   return JSON.parse(readFileSync(stateFilePath(root), 'utf-8'))
 }
 
+function botStateFilePath(root, botId) {
+  return join(root, 'agent', 'plugins', 'proactive', 'data', 'bots', botId, 'state.json')
+}
+
+function botDecisionsFilePath(root, botId) {
+  return join(root, 'agent', 'plugins', 'proactive', 'data', 'bots', botId, 'decisions.jsonl')
+}
+
+function botProposalsFilePath(root, botId) {
+  return join(root, 'agent', 'plugins', 'proactive', 'data', 'bots', botId, 'proposals.jsonl')
+}
+
+function readJsonFile(file, fallback) {
+  try {
+    return JSON.parse(readFileSync(file, 'utf-8'))
+  } catch {
+    return fallback
+  }
+}
+
+function writeBotsFile(root, bots) {
+  mkdirSync(join(root, 'bots'), { recursive: true })
+  writeFileSync(join(root, 'bots', 'bots.json'), JSON.stringify({ version: 1, bots }))
+}
+
+function writeDisabled(root, slugs) {
+  mkdirSync(join(root, 'agent', 'plugins'), { recursive: true })
+  writeFileSync(join(root, 'agent', 'plugins', 'disabled.json'), JSON.stringify(slugs))
+}
+
+function writeDisabledBots(root, map) {
+  mkdirSync(join(root, 'agent', 'plugins'), { recursive: true })
+  writeFileSync(join(root, 'agent', 'plugins', 'disabled-bots.json'), JSON.stringify(map))
+}
+
+function writeLibrary(root, items) {
+  mkdirSync(join(root, 'library'), { recursive: true })
+  writeFileSync(join(root, 'library', 'index.json'), JSON.stringify({ version: 1, items }))
+}
+
+function makeMultiBotRoot() {
+  const root = makeRoot() // legacy sessions/artifacts/settings/ui-locale
+  writeBotsFile(root, [
+    { id: 'default', name: 'Fatiao', defaultModel: null },
+    { id: 'bot-b', name: 'Bot B', defaultModel: { providerId: 'custom-b', modelId: 'm-b' } },
+  ])
+  return root
+}
+
 function makeBridge({ seat, dataRoot, hostImpl, config } = {}) {
   const calls = []
   const hostCalls = []
@@ -585,17 +634,19 @@ async function main() {
     clock.now += 1_000
     await liveTimeouts().slice(-1)[0].fn() // baseline (writes one row)
     assert.equal(readDecisions(root).length, 1)
-    const dataDir = dirname(stateFilePath(root))
     rmSync(decisionsFilePath(root), { force: true })
-    chmodSync(dataDir, 0o500) // cannot create the file any more
+    // A directory at the log path fails every append for root and non-root alike
+    // (`chmod 0500` does not stop root, so it cannot gate this assertion in CI
+    // containers that run as uid 0).
+    mkdirSync(decisionsFilePath(root), { recursive: true })
     try {
       clock.now += 1_000
       const report = await liveIntervals().slice(-1)[0].fn()
       assert.equal(report.status, 'silent-no-delta')
-      assert.equal(existsSync(decisionsFilePath(root)), false)
+      assert.equal(statSync(decisionsFilePath(root)).isFile(), false, 'the decision log really could not be written')
       assert.equal(bridge.calls.length, 0)
     } finally {
-      chmodSync(dataDir, 0o700)
+      rmSync(decisionsFilePath(root), { recursive: true, force: true })
     }
   })
 
@@ -2017,6 +2068,226 @@ async function main() {
     for (const [key, value] of Object.entries(row)) {
       if (typeof value === 'string') assert.notEqual(value, '', `the dispatched row has an empty "${key}"`)
     }
+  })
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // S. #265 multi-bot — pure helpers, discovery/enablement, isolated facts,
+  //    state/logs/mutes, per-bot dispatch and per-bot tools.
+  // ══════════════════════════════════════════════════════════════════════════
+
+  check('multi-bot helpers: session ids and row ownership map both ways', () => {
+    assert.equal(backend.DEFAULT_BOT_ID, 'default')
+    assert.equal(backend.mainSessionIdForBot('default'), 'main')
+    assert.equal(backend.mainSessionIdForBot('bot-b'), 'main_bot-b')
+    assert.equal(backend.botIdFromSessionId('main'), 'default')
+    assert.equal(backend.botIdFromSessionId('main_bot-b'), 'bot-b')
+    assert.equal(backend.botIdFromSessionId('not-main'), '')
+    assert.equal(backend.botIdFromSessionId('main_bad.slash'), '')
+    assert.equal(backend.botIdForSessionRow({ botId: 'bot-x', sessionId: 'main' }), 'bot-x')
+    assert.equal(backend.botIdForSessionRow({ sessionId: 'main_bot-b' }), 'bot-b')
+    assert.equal(backend.botIdForSessionRow({}), 'default')
+    assert.equal(backend.botIdForSessionRow(null), 'default')
+  })
+
+  check('listBots always declares default and ignores unsafe ids / a corrupt registry', () => {
+    const root = track(makeRoot())
+    writeBotsFile(root, [
+      { id: 'bot-b', name: 'B', defaultModel: { providerId: 'p-b', modelId: 'm-b' } },
+      { id: 'bad.id', name: 'bad' },
+      { id: '../escape', name: 'bad2' },
+      { id: 'bot-b', name: 'dupe' },
+    ])
+    const bots = backend.listBots(root)
+    assert.deepEqual(bots.map((b) => b.id).sort(), ['bot-b', 'default'])
+    assert.deepEqual(bots.find((b) => b.id === 'default'), { id: 'default', name: 'Fatiao', defaultModel: null })
+    assert.deepEqual(bots.find((b) => b.id === 'bot-b').defaultModel, { providerId: 'p-b', modelId: 'm-b' })
+    assert.deepEqual(backend.listBots(track(makeRoot())).map((b) => b.id), ['default'], 'missing registry ⇒ legacy default only')
+    writeFileSync(join(root, 'bots', 'bots.json'), '{not json')
+    assert.deepEqual(backend.listBots(root).map((b) => b.id), ['default'], 'corrupt registry fails open')
+  })
+
+  check('isEnabledForBot reads disabled.json for default and disabled-bots.json for a custom bot', () => {
+    const root = track(makeRoot())
+    assert.equal(backend.isEnabledForBot(root, 'default'), true, 'no files ⇒ enabled')
+    assert.equal(backend.isEnabledForBot(root, 'bot-b'), true)
+    writeDisabled(root, ['proactive'])
+    assert.equal(backend.isEnabledForBot(root, 'default'), false)
+    assert.equal(backend.isEnabledForBot(root, 'bot-b'), true, 'disabled.json only scopes default')
+    writeDisabled(root, [])
+    writeDisabledBots(root, { proactive: ['bot-b'] })
+    assert.equal(backend.isEnabledForBot(root, 'default'), true)
+    assert.equal(backend.isEnabledForBot(root, 'bot-b'), false)
+  })
+
+  await checkAsync('two bots: facts, dispatch sessions, state/logs and mutes are strictly isolated', async () => {
+    const mod = await freshBackend()
+    const root = track(makeRoot())
+    writeBotsFile(root, [
+      { id: 'default', name: 'Fatiao', defaultModel: null },
+      { id: 'bot-b', name: 'Bot B', defaultModel: { providerId: 'custom-b', modelId: 'm-b' } },
+    ])
+    // Sessions: one per bot plus a draft that must never be watched.
+    writeFileSync(join(root, 'sessions', 'index.json'), JSON.stringify({
+      version: 1,
+      items: [
+        { sessionId: 's-default', title: 'Default chat', createdAt: clock.now - 60_000 },
+        { sessionId: 'main_bot-b', title: 'Bot B chat', botId: 'bot-b', createdAt: clock.now - 60_000 },
+        { sessionId: 's-draft', title: 'Draft chat', botId: 'bot-b', draft: true, createdAt: clock.now - 50_000 },
+      ],
+    }))
+    // Artifacts: modern library (one per bot + a draft-owned one) and a legacy
+    // artifacts/index.json entry (the default bot must still see it).
+    writeLibrary(root, [
+      { id: 'a-default', title: 'Default deck', sessionId: 's-default', updatedAt: clock.now - 60_000 },
+      { id: 'a-bot-b', title: 'Bot B deck', botId: 'bot-b', updatedAt: clock.now - 60_000 },
+      { id: 'a-draft', title: 'Draft deck', botId: 'bot-b', sessionId: 's-draft', updatedAt: clock.now - 59_000 },
+    ])
+    writeFileSync(join(root, 'artifacts', 'index.json'), JSON.stringify({
+      version: 1,
+      items: [{ id: 'a-legacy', title: 'Legacy deck', updatedAt: clock.now - 60_000 }],
+    }))
+
+    const factsDefault = mod.readFacts(root, mod.defaultPackConfig(), 'default')
+    const factsBot = mod.readFacts(root, mod.defaultPackConfig(), 'bot-b')
+    assert.deepEqual(factsDefault.sessions.map((s) => s.id), ['s-default'])
+    assert.deepEqual(factsDefault.artifacts.map((a) => a.id).sort(), ['a-default', 'a-legacy'])
+    assert.deepEqual(factsBot.sessions.map((s) => s.id), ['main_bot-b'], 'draft:true is not a fact')
+    assert.deepEqual(factsBot.artifacts.map((a) => a.id), ['a-bot-b'], 'the draft artifact is excluded with its session')
+
+    const bridge = makeBridge({ dataRoot: root })
+    mod.register(bridge)
+    bridge.services.get('setDataRoot')({ root })
+
+    // Baseline both bots. Two bots ⇒ the wrapper reports both.
+    clock.now += 1_000
+    const baseline = await mod.tick(clock.now)
+    assert.equal(baseline.status, 'baseline')
+    assert.deepEqual(Object.keys(baseline.bots).sort(), ['bot-b', 'default'])
+    assert.equal(readStateFile(root).lastVerdict, 'baseline', 'default keeps the legacy state path')
+    assert.equal(readJsonFile(botStateFilePath(root, 'bot-b'), null).lastVerdict, 'baseline', 'bot-b is isolated')
+
+    // New rows for BOTH bots: each dispatches into its OWN main conversation.
+    appendSession(root, { sessionId: 's-default-new', title: 'Default news', createdAt: clock.now + 1 })
+    appendArtifact(root, { id: 'a-default-new', title: 'Default news deck', sessionId: 's-default-new', updatedAt: clock.now + 2 })
+    const lib = readJsonFile(join(root, 'library', 'index.json'), { items: [] })
+    lib.items.push({ id: 'a-bot-b-new', title: 'Bot B news deck', botId: 'bot-b', updatedAt: clock.now + 3 })
+    writeFileSync(join(root, 'library', 'index.json'), JSON.stringify(lib))
+    const sessionIdx = readJsonFile(join(root, 'sessions', 'index.json'), { items: [] })
+    sessionIdx.items.push({ sessionId: 'main_bot-b-x', title: 'Bot B news', botId: 'bot-b', createdAt: clock.now + 4 })
+    writeFileSync(join(root, 'sessions', 'index.json'), JSON.stringify(sessionIdx))
+    clock.now += 1_000
+    const res = await mod.tick(clock.now)
+    assert.equal(res.status, 'dispatched')
+    assert.deepEqual(res.bots, { default: { status: 'dispatched' }, 'bot-b': { status: 'dispatched' } })
+
+    const runs = bridge.calls.filter((c) => c.name === 'agentRun')
+    assert.equal(runs.length, 2, `one run per bot (${runs.length})`)
+    const runDefault = runs.find((c) => c.args.botId === 'default')
+    const runBot = runs.find((c) => c.args.botId === 'bot-b')
+    assert.ok(runDefault && runBot)
+    assert.equal(runDefault.args.sessionId, 'main')
+    assert.equal(runBot.args.sessionId, 'main_bot-b')
+    assert.equal(runDefault.args.hiddenUserTurn, true)
+    assert.equal(runBot.args.hiddenUserTurn, true)
+    assert.ok(runDefault.args.goal.includes('Default news'), 'default sees its own session')
+    assert.ok(!runDefault.args.goal.includes('Bot B news'), 'default never sees bot-b rows')
+    assert.ok(runBot.args.goal.includes('Bot B news'), 'bot-b sees its own session')
+    assert.ok(!runBot.args.goal.includes('Default news'), 'bot-b never sees default rows')
+
+    // Model resolution: bot-b has its own defaultModel; default uses settings.json.
+    const defaultDispatched = readDecisions(root).filter((r) => r.verdict === 'dispatched').slice(-1)[0]
+    const botDispatched = readFileSync(botDecisionsFilePath(root, 'bot-b'), 'utf-8')
+      .split('\n').filter(Boolean).map(JSON.parse).filter((r) => r.verdict === 'dispatched').slice(-1)[0]
+    assert.equal(defaultDispatched.decidedBy, 'model:custom-x/m-9')
+    assert.equal(botDispatched.decidedBy, 'model:custom-b/m-b')
+
+    // Mutes are per-bot state, not shared.
+    bridge.tools.get('mute')({ key: 'artifact:a-default-new' }, { sessionId: 'main' })
+    assert.equal(readStateFile(root).muted.length, 1)
+    assert.equal(readJsonFile(botStateFilePath(root, 'bot-b'), null).muted.length, 0, 'default mute does not leak')
+    bridge.tools.get('mute')({ key: 'artifact:a-bot-b-new' }, { sessionId: 'main_bot-b' })
+    assert.equal(readJsonFile(botStateFilePath(root, 'bot-b'), null).muted.length, 1)
+    assert.equal(readStateFile(root).muted.length, 1, 'bot-b mute does not leak')
+
+    // Tools resolve the bot from ctx.sessionId and read that bot's state.
+    const statusBot = bridge.tools.get('status')({}, { sessionId: 'main_bot-b' })
+    assert.equal(statusBot.botId, 'bot-b')
+    assert.equal(statusBot.muted[0].key, 'artifact:a-bot-b-new')
+    const statusDefault = bridge.tools.get('status')({}, { sessionId: 'main' })
+    assert.equal(statusDefault.botId, 'default')
+    assert.equal(statusDefault.muted[0].key, 'artifact:a-default-new')
+    const unmuted = bridge.tools.get('unmute')({ key: 'artifact:a-bot-b-new' }, { sessionId: 'main_bot-b' })
+    assert.equal(unmuted.removed, true)
+    assert.equal(readStateFile(root).muted.length, 1, 'unmute on bot-b leaves default untouched')
+  })
+
+  await checkAsync('per-bot enablement: each side can silence the pack without silencing the other', async () => {
+    // default OFF, bot-b ON ⇒ only bot-b ticks.
+    const modA = await freshBackend()
+    const rootA = track(makeMultiBotRoot())
+    writeDisabled(rootA, ['proactive'])
+    writeDisabledBots(rootA, {})
+    const bridgeA = makeBridge({ dataRoot: rootA })
+    modA.register(bridgeA)
+    bridgeA.services.get('setDataRoot')({ root: rootA })
+    clock.now += 1_000
+    const a = await modA.tick(clock.now)
+    assert.equal(a.bots.default, undefined, 'a disabled default bot is not ticked')
+    assert.equal(a.bots['bot-b'].status, 'baseline')
+    assert.equal(existsSync(stateFilePath(rootA)), false, 'default state was never written')
+    assert.equal(readJsonFile(botStateFilePath(rootA, 'bot-b'), null).initialized, true)
+
+    // bot-b OFF, default ON ⇒ only default ticks.
+    const modB = await freshBackend()
+    const rootB = track(makeMultiBotRoot())
+    writeDisabled(rootB, [])
+    writeDisabledBots(rootB, { proactive: ['bot-b'] })
+    const bridgeB = makeBridge({ dataRoot: rootB })
+    modB.register(bridgeB)
+    bridgeB.services.get('setDataRoot')({ root: rootB })
+    clock.now += 1_000
+    const b = await modB.tick(clock.now)
+    assert.deepEqual(Object.keys(b.bots), ['default'])
+    assert.equal(readStateFile(rootB).initialized, true)
+    assert.equal(existsSync(botStateFilePath(rootB, 'bot-b')), false, 'bot-b state was never written')
+
+    // NO bot enabled ⇒ one silent verdict, no state files at all.
+    const modC = await freshBackend()
+    const rootC = track(makeMultiBotRoot())
+    writeDisabled(rootC, ['proactive'])
+    writeDisabledBots(rootC, { proactive: ['bot-b'] })
+    const bridgeC = makeBridge({ dataRoot: rootC })
+    modC.register(bridgeC)
+    bridgeC.services.get('setDataRoot')({ root: rootC })
+    const c = await modC.tick(clock.now)
+    assert.deepEqual(c, { status: 'silent-no-delta', bots: {} })
+    assert.equal(bridgeC.calls.length, 0)
+  })
+
+  await checkAsync('opts.botId ticks exactly ONE bot (no enumeration)', async () => {
+    const mod = await freshBackend()
+    const root = track(makeMultiBotRoot())
+    const bridge = makeBridge({ dataRoot: root })
+    mod.register(bridge)
+    bridge.services.get('setDataRoot')({ root })
+    clock.now += 1_000
+    const res = await mod.tick(clock.now, { botId: 'bot-b' })
+    assert.equal(res.status, 'baseline')
+    assert.equal(res.bots, undefined, 'a targeted tick is a single-bot result')
+    assert.equal(readJsonFile(botStateFilePath(root, 'bot-b'), null).initialized, true)
+    assert.equal(existsSync(stateFilePath(root)), false, 'default was not ticked')
+  })
+
+  check('buildGoal now demands SIX capitals and forbids the sibling sentinels', () => {
+    const goal = pure.buildGoal('LOCAL DELTA', 'en', clock.now)
+    assert.ok(goal.includes('six capital letters'), 'the sentinel length must be stated correctly')
+    assert.ok(!goal.includes('five capital letters'))
+    for (const forbidden of ['SILENCE', 'silence', 'silent', 'quotes', 'markdown wrappers']) {
+      assert.ok(goal.includes(forbidden), `the goal must explicitly warn against ${forbidden}`)
+    }
+    // The pinned #228 sentences survived the rewrite.
+    assert.ok(goal.includes('exactly SILENT'))
+    assert.ok(goal.includes(pure.SILENT))
   })
 }
 

@@ -36,6 +36,51 @@ export function isSilentReplyText(text: unknown): boolean {
 }
 
 /**
+ * QA-1028 #4 (multi-bot follow-up) — the TOLERANT sentinel predicate, used only
+ * for an assistant row that follows a HIDDEN user turn (proactive / automation).
+ * Model turns in that position sometimes echo a wrapper or the sibling noun
+ * (`silence`, `SILENCE.`, `**SILENCE**`, `"SILENT"`) instead of the bare token.
+ * Those must never leak into the chat, live or after reload.
+ *
+ * It is deliberately NOT the predicate for a normal user-asked turn: a real
+ * answer may legitimately be the word "silent", so `isSilentReplyText` stays
+ * strict and the projection only consults this one behind a hidden trigger row.
+ */
+export function isTolerantSilentReplyText(text: unknown): boolean {
+  if (typeof text !== 'string') return true
+  let t = text.trim()
+  if (t.length === 0) return true
+  // Peel lightweight wrappers and trailing punctuation until nothing changes.
+  // The loop matters for `**SILENCE**.` (wrapper → punctuation → wrapper) and
+  // for balanced nested forms such as `["SILENT"]`.
+  const PAIRS: ReadonlyArray<readonly [string, string]> = [
+    ['"', '"'],
+    ["'", "'"],
+    ['`', '`'],
+    ['*', '*'],
+    ['_', '_'],
+    ['「', '」'],
+    ['[', ']'],
+    ['(', ')'],
+  ]
+  let changed = true
+  while (changed) {
+    changed = false
+    const before = t
+    t = t.replace(/[.。!！]+$/u, '').trim()
+    for (const [open, close] of PAIRS) {
+      if (t.length >= open.length + close.length && t.startsWith(open) && t.endsWith(close)) {
+        t = t.slice(open.length, t.length - close.length).trim()
+        break
+      }
+    }
+    if (t !== before) changed = true
+  }
+  const token = t.toUpperCase()
+  return token === SILENT_REPLY_MARKER || token === 'SILENCE'
+}
+
+/**
  * QA-1028 #4 — "the held assistant events of a run said nothing": the LIVE
  * decision, made once at the terminal event. `agentIpc` buffers a proactive run's
  * `assistant_text` events (the sentinel is only knowable once the whole text
@@ -54,7 +99,7 @@ export function heldReplyIsSilent(events: unknown): boolean {
     if (typeof ev.noticeKey === 'string' && ev.noticeKey !== '') return false
     if (typeof ev.text === 'string') text += ev.text
   }
-  return isSilentReplyText(text)
+  return isTolerantSilentReplyText(text)
 }
 
 /** #183: rows a trigger turn must never paint — hidden user turns (automation /
@@ -475,7 +520,25 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
 
   // #183: drop hidden trigger turns and silent assistant rows LAST, so every
   // rule above (locator join, synthesis dedupe, supersede) sees the full set.
-  const rendered = messages.filter((m) => !isDroppedRow(m))
+  // QA-1028 multi-bot: a tolerant sentinel (`silence`, `SILENCE.`, `**SILENT**`)
+  // is dropped ONLY when the assistant row follows a hidden trigger turn. The
+  // flag is read from the MERGED row (after all Pass 1 patches such as
+  // `__entryId` / `__loc`), so a durable hidden patch hides its own turn's
+  // sentinel after reload. A tool row inside the turn never resets the flag;
+  // only a user row does.
+  const rendered: ProjectionMessage[] = []
+  let inHiddenUserTurn = false
+  for (const m of messages) {
+    if (m.role === 'user') inHiddenUserTurn = m.hidden === true
+    if (m.role !== 'assistant') {
+      if (isDroppedRow(m)) continue
+      rendered.push(m)
+      continue
+    }
+    if (m.hidden === true || isSilentReplyText(m.content)) continue
+    if (inHiddenUserTurn && isTolerantSilentReplyText(m.content)) continue
+    rendered.push(m)
+  }
 
   return { messages: rendered, diagnostics, ...(lastTitle !== undefined ? { title: lastTitle } : {}) }
 }

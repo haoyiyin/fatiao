@@ -1,7 +1,7 @@
 ---
 name: 主动消息 Proactive
 description: 按设置页的间隔（默认每小时）看一眼本地发生了什么（会话 / 产物），只有真的值得打扰时才在主会话写一条 1-3 句的消息并顺手把该做的事做掉；没有变化就完全静默、零模型调用；也可以切到「只记录不打扰」模式，照常判定但一个字都不发、一件事都不做。 / Looks at local activity on the configured interval (hourly by default) — conversations and artifacts — and, only when it genuinely deserves to interrupt, writes a 1-3 sentence message into the main conversation and carries out the action that goes with it; no change means total silence and zero model calls, and an observe gear judges as usual while sending and doing nothing at all.
-version: 1.4.0
+version: 1.5.0
 ---
 
 ## 主动消息 Proactive
@@ -17,6 +17,26 @@ A pure plugin (`api:2`, `bricks:['tools']`): **enabling / disabling the pack as 
   The sandbox worker seat (`bridge.seat === 'worker'`) **never starts** (the worker replays `app-ready`; starting there would double-schedule).
 - 时钟在包内（`backend.js`），主进程没有任何 proactive 调度器；`src/main/agent/proactive/**` 已删除。
   The clock lives in the pack (`backend.js`); the main process has no proactive scheduler — `src/main/agent/proactive/**` was deleted.
+- 多机器人安装下，一拍会依次跑**每个已启用的机器人**（顺序执行，互不阻塞）；单机器人安装的返回对象与旧版逐字段一致。某个机器人失败只记它自己的 `error`，不会拖垮其他机器人。
+  On a multi-bot install one beat visits **every enabled bot** sequentially; one bot's failure records its own `error` and never aborts the others. A single-bot install returns exactly the same object as before.
+
+### 多机器人 Multiple bots
+
+机器人清单来自 `<dataRoot>/bots/bots.json`；`default` 永远存在（读不到清单时也只有它）。不安全 / 不合法的 id（带 `/`、`.`、`..` 之类）直接忽略，损坏的清单按「只有 default」处理——**绝不**因为一份坏清单让包变哑巴。
+The bot roster comes from `<dataRoot>/bots/bots.json`; `default` always exists (and is the only one when the file is missing). Unsafe ids (containing `/`, `.`, `..`, …) are ignored and a corrupt roster is treated as "default only" — a broken roster must **never** silence the pack.
+
+- **按机器人启用 / 停用**：`default` 沿用 `<dataRoot>/agent/plugins/disabled.json`；其他机器人读同目录的 `disabled-bots.json`（`{ "<slug>": ["<botId>", …] }`）。只要还有一个机器人启用，包后端就不停；全部停用才算这个包停用（才会触发 `plugin-disabled` / `disposePackBackend`）。设置页的开关仍然作用于当前机器人。
+  **Per-bot enablement**: `default` keeps `<dataRoot>/agent/plugins/disabled.json`; other bots use `disabled-bots.json` in the same directory (`{ "<slug>": ["<botId>", …] }`). The pack backend stays loaded while **any** bot has it enabled; it is disposed only when every bot has it off (which is what emits `plugin-disabled` / `disposePackBackend`). The settings toggle still applies to the current bot.
+- **状态 / 日志 / 静音按机器人隔离**：`default` 继续用 `<dataRoot>/agent/plugins/proactive/data/`；其他机器人用 `data/bots/<botId>/`（`state.json` / `decisions.jsonl` / `proposals.jsonl`）。一个机器人的水位、判决、静音和提案不会出现在另一个机器人里。
+  **Per-bot state / logs / mutes**: `default` keeps `<dataRoot>/agent/plugins/proactive/data/`; every other bot gets `data/bots/<botId>/` (`state.json` / `decisions.jsonl` / `proposals.jsonl`). One bot's watermarks, verdicts, mutes and proposals never appear in another's.
+- **事实按机器人过滤**：会话行按 `botId`（或 `main_<botId>` 命名）归属；产物先看自己的 `botId`，没有就按所属会话归属，再没有才归 `default`；`draft:true` 的会话和它名下的产物一律不算事实。产物索引先读 `<dataRoot>/library/index.json`，再补读旧的 `<dataRoot>/artifacts/index.json`（按 id 去重）。
+  **Facts are filtered per bot**: a session row belongs to its `botId` (or its `main_<botId>` name); an artifact uses its own `botId`, else its owning session, else `default`; `draft:true` sessions and their artifacts are never facts. Artifacts are read from `<dataRoot>/library/index.json` first, then any id still missing from the legacy `<dataRoot>/artifacts/index.json` (deduped by id).
+- **投递到各自的对话**：`default` 仍是 `sessionId:'main'`；其他机器人是 `sessionId:'main_<botId>'`，并显式带上 `botId`。模型选择优先用该机器人的 `defaultModel`，没有才回落到 `settings.json`。
+  **Dispatch into each bot's own conversation**: `default` still uses `sessionId:'main'`; another bot uses `sessionId:'main_<botId>'` with an explicit `botId`. Model choice prefers that bot's `defaultModel`, falling back to `settings.json`.
+- `tick(now, {botId})` 只跑指定的一个机器人（不枚举清单），给测试和未来的按机器人手动触发用。
+  `tick(now, {botId})` ticks exactly that one bot (no roster walk), for tests and future per-bot manual triggers.
+- `status` / `mute` / `unmute` 作用于**调用方所属的机器人**：先看显式安全的 `botId`，再看 `ctx.botId`，再看会话索引里的 owner，再看 `main_<botId>` 命名，最后才回落到 `default`；返回值里的 `botId` 说明这是谁的答案。
+  `status` / `mute` / `unmute` operate on **the calling bot**: an explicit safe `botId` wins, then `ctx.botId`, then the session owner in the index, then the `main_<botId>` name, and only then `default`; the returned `botId` says whose answer it is.
 
 ### 设置页 Settings page
 
@@ -34,6 +54,9 @@ All of it lives in `options.json`, rendered by the host's generic plugin config 
 
 两个来源**一直是开着的**：设置页上没有、也不会再有按来源的开关了（QA-1028 #3b 把它们删掉了）。旧 `config.json` 里残留的 `watchSessions:false` / `watchArtifacts:false` 一律**忽略**，绝不会因为一份陈旧配置把包变成哑巴。
 Both sources are **always on**: per-source switches were removed from the settings page (QA-1028 #3b) and will not come back. A stale `watchSessions:false` / `watchArtifacts:false` left in an old `config.json` is **ignored** — a stale config must never silence the pack.
+
+`quietHours` 在每个机器人自己的 state 里生效——A 的勿扰时段不会让 B 闭嘴。
+`quietHours` applies to each bot's own state — A's quiet hours never silence B.
 
 `quietHours` 在设置页上不是裸文本框：一个开关 + 两个时间选择器（HH:mm）+ 两个快捷项「22:00-08:00」「关闭」，写入的仍是同一个 `HH:MM-HH:MM` 字符串；盘上是个解析不出来的手填值时，那一条回退成普通文本框并原样保留（绝不吞掉用户自己敲的值）。
 `quietHours` is not a bare text box on the settings page: one switch + two time pickers (HH:mm) + two presets 「22:00-08:00」/「关闭」, writing the SAME `HH:MM-HH:MM` string. When the stored value is hand-typed and unparseable, that row degrades to a plain text input that keeps the value verbatim (a user-typed value is never lost).
@@ -76,7 +99,7 @@ The judge's reply must be **strict JSON** — no prose, no code fence:
 
 ### 提案 Proposals（记录它想做什么；`auto` 真的去做）Proposals (the record of what it means to do; `auto` actually does it)
 
-一次 `would-dispatch` 的 `observe` 拍不只记下「本来会说什么」，还记下「本来会**做什么**」：同一拍往 `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl` 追加一行。`auto` 拍用**同一套推导**得到同一形状的意图，把它交给运行（见上面的 `WHAT YOU MAY DO THIS RUN`），并把运行返回的 `runId` 记在 `dispatched` 判决行上——于是 `proposals.jsonl` → `decisions.jsonl`（`runId`）→ `approvals.jsonl`（`runId` + `callerSlug`）是一条一次就能连起来的链，不需要第四个文件。
+一次 `would-dispatch` 的 `observe` 拍不只记下「本来会说什么」，还记下「本来会**做什么**」：同一拍往该机器人的 `proposals.jsonl` 追加一行（`default` 在 `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl`，其他机器人在 `data/bots/<botId>/proposals.jsonl`）。`auto` 拍用**同一套推导**得到同一形状的意图，把它交给运行（见上面的 `WHAT YOU MAY DO THIS RUN`），并把运行返回的 `runId` 记在 `dispatched` 判决行上——于是 `proposals.jsonl` → `decisions.jsonl`（`runId`）→ `approvals.jsonl`（`runId` + `callerSlug`）是一条一次就能连起来的链，不需要第四个文件。
 An `observe`-mode `would-dispatch` beat records not only what it *would have said* but what it *would have **done***: the same beat appends one row to `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl`. An `auto` beat derives the same intent from the same rows, hands it to the run (see `WHAT YOU MAY DO THIS RUN` above) and records the run id the host echoed on the `dispatched` decision row — so `proposals.jsonl` → `decisions.jsonl` (`runId`) → `approvals.jsonl` (`runId` + `callerSlug`) is one join across three files that already existed, with no fourth file.
 
 **提案依然是记录，不是授权**（#228 的三条用户决定是终局）：`action` 是**自由文本**，判定者写什么就是什么，包不拿动词表卡它；`kind` 是**封闭的分组标签**，只用来归类，**不是权限**。这一波没有加任何权限表 / 授权语法 / 审批界面，`approvals: 'skip'` 一点没变（用户选的，风险他接受）。唯一的授权值仍然是 `mode:observe`（用户打开干跑，授权的是「写这条记录」本身）。`observe` 拍**什么都不执行**：没有新宿主服务、没有权限变更、没有 `agentRun`。
@@ -130,8 +153,10 @@ Besides the settings page there are two native tools (`tools.json`) the assistan
   `unmute({key})` lifts the mute so that conversation or artifact can interrupt you again; returns `{ok:true, removed, muted:[…]}` (`removed` says whether one was actually lifted) and also succeeds for a key that was never muted (idempotent — `removed:false`, nothing changes).
 - 被静音的会话 / 产物**一行都不贡献**到增量里，所以它再变也不会触发投递；静音列表最多 **50** 条（留最新的），到期的那条在判定时直接不再生效，并在下一次成功的 state 写入时被清掉。静音只影响**以后**的判定，不撤回已经发出去的消息。
   A muted session / artifact contributes **no rows** to the delta, so its later changes cannot trigger a dispatch; the mute list is capped at **50** entries (newest kept), an expired entry simply stops applying at judgement time and is pruned by the next successful state write. Mutes affect **future** judgements only — a message already sent is not recalled.
-- `status` 报 `muted`，所以「为什么它今天这么安静」也有答案（被静音了？还是真的没变化？）。
-  `status` reports `muted`, so "why is it so quiet today" has an answer too (muted, or genuinely nothing new?).
+- 静音只写进**调用方机器人**的 state；A 静音的会话不会让 B 也闭嘴。
+  A mute is written only into the **calling bot's** state; a subject muted for A never silences B.
+- `status` 报 `muted`（该机器人自己的），所以「为什么它今天这么安静」也有答案（被静音了？还是真的没变化？）。
+  `status` reports `muted` (that bot's own), so "why is it so quiet today" has an answer too (muted, or genuinely nothing new?).
 
 ### 同一个增量至多投递一次 At most one dispatch per delta
 
@@ -145,8 +170,8 @@ Besides the settings page there are two native tools (`tools.json`) the assistan
 
 ### 静默是免费的 Silence is free
 
-每次 tick 先只读本地事实：`sessions/index.json`、`artifacts/index.json`，与 `<dataRoot>/agent/plugins/proactive/data/state.json` 里的 last-seen 水位比对。
-Each tick reads local facts only — `sessions/index.json`, `artifacts/index.json` — and compares them against the last-seen watermarks in `<dataRoot>/agent/plugins/proactive/data/state.json`.
+每次 tick 先只读本地事实：`sessions/index.json`、`library/index.json`（旧的 `artifacts/index.json` 作为补漏），与该机器人自己的 `state.json` 里的 last-seen 水位比对；`default` 的 state 仍在 `<dataRoot>/agent/plugins/proactive/data/state.json`，其他机器人在 `data/bots/<botId>/state.json`。
+Each tick reads local facts only — `sessions/index.json`, `library/index.json` (with the legacy `artifacts/index.json` filling gaps) — and compares them against that bot's own last-seen watermarks in `state.json`; `default` still lives at `<dataRoot>/agent/plugins/proactive/data/state.json`, every other bot at `data/bots/<botId>/state.json`.
 
 - **首次运行**只记基线（`lastVerdict:'baseline'`），不打扰。
   The **first run** only records a baseline (`lastVerdict:'baseline'`) and stays silent.
@@ -157,7 +182,8 @@ Each tick reads local facts only — `sessions/index.json`, `artifacts/index.jso
 
   ```js
   host.call('agentRun', {
-    sessionId: 'main',
+    sessionId: botId === 'default' ? 'main' : `main_${botId}`,
+    botId,
     goal: '<每小时主动消息判定 + 撰写指令>',
     hiddenUserTurn: true,
     permissionMode: { approvals: 'skip' },
@@ -165,11 +191,11 @@ Each tick reads local facts only — `sessions/index.json`, `artifacts/index.jso
   })
   ```
 
-  goal 里写明：这是每小时一次的主动消息判定，**只有真的值得打扰**才写一条 1-3 句、跟随 `<dataRoot>/ui-locale` 语言的消息并点名具体会话 / 产物；否则**只回 `SILENT`**（五个大写字母），别的什么都不要写。
-  The goal says: this is the hourly proactive check; **only if it genuinely deserves interrupting** write one 1-3 sentence message in the `<dataRoot>/ui-locale` language naming the concrete session / artifact; otherwise reply with **exactly `SILENT`** and nothing else.
+  goal 里写明：这是每小时一次的主动消息判定，**只有真的值得打扰**才写一条 1-3 句、跟随 `<dataRoot>/ui-locale` 语言的消息并点名具体会话 / 产物；否则**只回 `SILENT`**（**六个**大写字母，且只能是这一个词），别的什么都不要写。`SILENCE` / `silence` / `silent` / 带引号或 Markdown 包裹的 `SILENT` / 带句号感叹号的 `SILENT` / 夹带别的话的 `SILENT` 都**不是**哨兵。
+  The goal says: this is the hourly proactive check; **only if it genuinely deserves interrupting** write one 1-3 sentence message in the `<dataRoot>/ui-locale` language naming the concrete session / artifact; otherwise reply with **exactly `SILENT`** (**six** capital letters, and that word alone) and nothing else. `SILENCE` / `silence` / `silent` / `SILENT` wrapped in quotes or Markdown / `SILENT` with a trailing period or bang / `SILENT` with any extra words are **not** sentinels.
 
-`hiddenUserTurn` 让触发提示词不进聊天面。`SILENT` 的那一行**两头都丢**：重载后由投影丢（`packages/shared/src/sessionProjection.ts#isDroppedRow`），live 由 `agentIpc` 在把事件发给渲染器之前丢（proactive 的 assistant 文本先留住，到 `done` / `error` 才判一次：是哨兵就一个字节都不发，不是就整段发一次）——所以 live 与重载看到的东西一致，聊天里不会闪一行 `SILENT`。哨兵常量只有一份（`packages/shared` 的 `SILENT_REPLY_MARKER`），本包硬编码同一个字面量，`backend.selfcheck.mjs` 与 `sessionProjection.selfcheck.mjs` 两处逐字比对防漂移。
-`hiddenUserTurn` keeps the trigger prompt out of the chat. A `SILENT` reply is dropped on **both** paths: the projection drops it on reload (`packages/shared/src/sessionProjection.ts#isDroppedRow`), and the live path drops it in `agentIpc` before the event reaches the renderer (a proactive run's assistant text is held and judged once at `done` / `error`: sentinel ⇒ not one byte is sent, otherwise the whole text is sent once) — so live and reload agree and the chat never flashes a `SILENT` row. There is exactly ONE sentinel constant (`SILENT_REPLY_MARKER` in `packages/shared`); this pack hardcodes the same literal and `backend.selfcheck.mjs` plus `sessionProjection.selfcheck.mjs` compare them byte-for-byte.
+`hiddenUserTurn` 让触发提示词不进聊天面。`SILENT` 的那一行**两头都丢**：重载后由投影丢（`packages/shared/src/sessionProjection.ts#isDroppedRow`，并用 `isTolerantSilentReplyText` 认出包装 / 标点变体），live 由 `agentIpc` 在把事件发给渲染器之前丢（proactive 的 assistant 文本先留住，到 `done` / `error` 才判一次：是哨兵就一个字节都不发，不是就整段发一次）。同一套 live 过滤也丢掉**所有** `assistant_thinking`，不再只对某一个 caller——推理过程永远不进聊天。隐藏用户轮里的 assistant 文本如果只是 `silence` / `SILENT` 变体，重载时也一并丢掉；普通对话里说的 “silent” 不会被误伤。哨兵常量只有一份（`packages/shared` 的 `SILENT_REPLY_MARKER`），本包硬编码同一个字面量，`backend.selfcheck.mjs` 与 `sessionProjection.selfcheck.mjs` 两处逐字比对防漂移。
+`hiddenUserTurn` keeps the trigger prompt out of the chat. A `SILENT` reply is dropped on **both** paths: the projection drops it on reload (`packages/shared/src/sessionProjection.ts#isDroppedRow`, using `isTolerantSilentReplyText` for wrapped / punctuated variants), and the live path drops it in `agentIpc` before the event reaches the renderer (a proactive run's assistant text is held and judged once at `done` / `error`: sentinel ⇒ not one byte is sent, otherwise the whole text is sent once). The same live filter now drops **every** `assistant_thinking` event, not just one caller's — reasoning never reaches the chat. Inside a hidden user turn, assistant text that is only `silence` / a `SILENT` variant is also dropped on reload; a normal conversation saying “silent” is not affected. There is exactly ONE sentinel constant (`SILENT_REPLY_MARKER` in `packages/shared`); this pack hardcodes the same literal and `backend.selfcheck.mjs` plus `sessionProjection.selfcheck.mjs` compare them byte-for-byte.
 
 ### 判定 Verdicts
 
@@ -191,7 +217,7 @@ The `verdict` on every `decisions.jsonl` row is exactly one of these 12 values (
 
 ### 每次判决都有归因 Every verdict is attributed
 
-每次 tick 都在 `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl` 追加一行：`{at, verdict, delta, decidedBy, model?}`。`verdict` 就是 tick 返回的那个状态（见上面那张 12 值表）；`delta` 是两类增量条数串（`sessions/artifacts=1/0`）；`decidedBy` 零模型调用路径为 `rule:baseline` / `rule:no-delta` / `rule:quiet-hours` / `rule:busy` / `rule:stale`，真调了模型是 `model:<provider>/<modelId>`（拿不到就 `model:unknown`）。**只要这一拍真的判定过一个增量**，行里还会带上 `evidence: [{source, id, at}]`（最多 `MAX_ITEMS_PER_SECTION` 条，就是被判的那几行），非 `dispatched` 的模型判定再带一句 `why`；observe 模式下「本来会发什么」在 `wouldSay`。`dispatched` 行带 `runId`（宿主回的话），这就是把提案 → 判决 → 审批记录连起来的那把钥匙。文件只留最近 **200** 行，写失败只 `console.warn`，永不影响 tick。`state.json` 的 `decisions` 是累计写入条数，`status` 工具报它。
+每次 tick 都在该机器人的 `decisions.jsonl` 追加一行（`default` 在 `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl`，其他机器人在 `data/bots/<botId>/decisions.jsonl`）：`{at, verdict, delta, decidedBy, model?}`。`verdict` 就是 tick 返回的那个状态（见上面那张 12 值表）；`delta` 是两类增量条数串（`sessions/artifacts=1/0`）；`decidedBy` 零模型调用路径为 `rule:baseline` / `rule:no-delta` / `rule:quiet-hours` / `rule:busy` / `rule:stale`，真调了模型是 `model:<provider>/<modelId>`（拿不到就 `model:unknown`）。**只要这一拍真的判定过一个增量**，行里还会带上 `evidence: [{source, id, at}]`（最多 `MAX_ITEMS_PER_SECTION` 条，就是被判的那几行），非 `dispatched` 的模型判定再带一句 `why`；observe 模式下「本来会发什么」在 `wouldSay`。`dispatched` 行带 `runId`（宿主回的话），这就是把提案 → 判决 → 审批记录连起来的那把钥匙。文件只留最近 **200** 行，写失败只 `console.warn`，永不影响 tick。`state.json` 的 `decisions` 是累计写入条数，`status` 工具报它。
 Every tick appends one row to `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl`: `{at, verdict, delta, decidedBy, model?}`. `verdict` is the tick's own status (the 12-value table above); `delta` is the per-source count string (`sessions/artifacts=1/0`); `decidedBy` is `rule:baseline` / `rule:no-delta` / `rule:quiet-hours` / `rule:busy` / `rule:stale` on the zero-model paths and `model:<provider>/<modelId>` on a real model call (`model:unknown` when unresolvable). **Whenever the beat actually judged a delta**, the row also carries `evidence: [{source, id, at}]` (capped at `MAX_ITEMS_PER_SECTION` — the very rows that were judged) and every non-`dispatched` model verdict carries a one-line `why`; in observe mode "what it would have sent" is in `wouldSay`. A `dispatched` row carries `runId` (whatever the host echoed) — that is the key that joins proposal → decision → approval records. The file keeps only the newest **200** rows, a failed write is a `console.warn` and never affects the tick, and `state.json`'s `decisions` (total rows written) is reported by the `status` tool.
 
 ### 永不抛 Never throws
@@ -201,8 +227,8 @@ Any failure (host throws / `ok:false` / corrupt state / unwritable dir) is a `co
 
 ### 排障 Troubleshooting
 
-`status` 工具（`tools.json` 里三个 native 工具之一，另外两个是 `mute` / `unmute`）返回：`ticking`、`intervalMs`、`lastCheckAt`、`lastDispatchAt`、`lastRunId`（上一次被接受的投递返回的运行 id，没有就是 `''`）、`lastVerdict`（上面那 12 个值之一）、`lastDelta`（两类增量条数）、`muted`（当前静音的对象）、`proposals`（`{count, newest}`，提案日志的条数与最后一行）、`seen`（水位），以及 `config`（`{intervalMs, sources, quietHours}`）——再加上设置页上的 `mode`，够回答「为什么它这么安静」：没变化？勿扰时段？被静音了？`observe` 模式下判定不值得打扰？还是意图过期被 `stale` 拒绝了？
-The `status` tool (one of the three native tools in `tools.json`, the other two being `mute` / `unmute`) returns `ticking`, `intervalMs`, `lastCheckAt`, `lastDispatchAt`, `lastRunId` (the run id the last accepted dispatch returned, `''` when there is none), `lastVerdict` (one of the 12 values above), `lastDelta` (per-source counts), `muted` (what is currently muted), `proposals` (`{count, newest}` — how many proposal rows and the last one), `seen` (the watermarks) and `config` (`{intervalMs, sources, quietHours}`) — plus `mode` from the settings page, which is enough to answer "why is it so quiet": nothing new? quiet hours? muted? did `observe` mode judge it as not worth interrupting? or was the intent refused as `stale`?
+`status` 工具（`tools.json` 里三个 native 工具之一，另外两个是 `mute` / `unmute`）返回：`botId`（这份状态属于哪个机器人）、`ticking`、`intervalMs`、`lastCheckAt`、`lastDispatchAt`、`lastRunId`（上一次被接受的投递返回的运行 id，没有就是 `''`）、`lastVerdict`（上面那 12 个值之一）、`lastDelta`（两类增量条数）、`muted`（当前静音的对象）、`proposals`（`{count, newest}`，提案日志的条数与最后一行）、`seen`（水位），以及 `config`（`{intervalMs, sources, quietHours}`）——再加上设置页上的 `mode`，够回答「为什么它这么安静」：没变化？勿扰时段？被静音了？`observe` 模式下判定不值得打扰？还是意图过期被 `stale` 拒绝了？
+The `status` tool (one of the three native tools in `tools.json`, the other two being `mute` / `unmute`) returns `botId` (whose state this is), `ticking`, `intervalMs`, `lastCheckAt`, `lastDispatchAt`, `lastRunId` (the run id the last accepted dispatch returned, `''` when there is none), `lastVerdict` (one of the 12 values above), `lastDelta` (per-source counts), `muted` (what is currently muted), `proposals` (`{count, newest}` — how many proposal rows and the last one), `seen` (the watermarks) and `config` (`{intervalMs, sources, quietHours}`) — plus `mode` from the settings page, which is enough to answer "why is it so quiet": nothing new? quiet hours? muted? did `observe` mode judge it as not worth interrupting? or was the intent refused as `stale`?
 
 ### 门 Gates
 

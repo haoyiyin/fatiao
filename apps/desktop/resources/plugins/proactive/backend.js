@@ -79,6 +79,96 @@ import { dirname, join } from 'node:path'
 
 const SLUG = 'proactive'
 
+/**
+ * #265 multi-bot: the legacy install's one bot. `default` keeps every legacy
+ * path and the legacy `sessionId:'main'` dispatch byte-for-byte; any other bot
+ * gets its own data subdirectory and `main_<botId>` conversation.
+ */
+export const DEFAULT_BOT_ID = 'default'
+
+/** Same alphabet/bound the host uses for a bot id (`bots/types.ts`). */
+const SAFE_BOT_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+function safeBotId(value) {
+  return typeof value === 'string' && SAFE_BOT_ID.test(value) ? value : ''
+}
+
+/** `'default'` → `'main'`; a custom safe id → `'main_<id>'`. */
+export function mainSessionIdForBot(botId) {
+  const id = safeBotId(botId)
+  return !id || id === DEFAULT_BOT_ID ? 'main' : `main_${id}`
+}
+
+/** `'main'` → `'default'`, `'main_<id>'` → `<id>`, anything else → `''`. */
+export function botIdFromSessionId(sessionId) {
+  const value = str(sessionId)
+  if (value === 'main') return DEFAULT_BOT_ID
+  const m = /^main_([A-Za-z0-9_-]+)$/.exec(value)
+  return m ? m[1] : ''
+}
+
+/** A `sessions/index.json` row → the bot that owns it (safe botId first). */
+export function botIdForSessionRow(item) {
+  const row = item && typeof item === 'object' ? item : {}
+  const direct = safeBotId(row.botId)
+  if (direct) return direct
+  const fromSession = botIdFromSessionId(row.sessionId)
+  return fromSession || DEFAULT_BOT_ID
+}
+
+/**
+ * Every bot this data root knows about, newest registry content first. A
+ * missing/corrupt `bots.json` fails OPEN to the legacy single bot; an unsafe id
+ * is skipped (it could never be a path segment). `default` is always present and
+ * always named `Fatiao`, so an upgraded install reads exactly as before.
+ */
+export function listBots(root) {
+  const byId = new Map()
+  const add = (record) => {
+    if (!record || typeof record !== 'object') return
+    const id = safeBotId(record.id)
+    if (!id || byId.has(id)) return
+    const model = record.defaultModel && typeof record.defaultModel === 'object' ? record.defaultModel : null
+    const providerId = model ? str(model.providerId) : ''
+    const modelId = model ? str(model.modelId) : ''
+    byId.set(id, {
+      id,
+      name: str(record.name) || (id === DEFAULT_BOT_ID ? 'Fatiao' : id),
+      defaultModel: providerId && modelId ? { providerId, modelId } : null,
+    })
+  }
+  try {
+    const raw = readJson(join(root, 'bots', 'bots.json'))
+    const items = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw.bots : null
+    if (Array.isArray(items)) for (const item of items) add(item)
+  } catch {
+    /* fail-open: registry unreadable ⇒ legacy default only */
+  }
+  if (!byId.has(DEFAULT_BOT_ID)) {
+    byId.set(DEFAULT_BOT_ID, { id: DEFAULT_BOT_ID, name: 'Fatiao', defaultModel: null })
+  } else {
+    // `default` is the legacy bot: keep the name stable even if a hand-edited
+    // registry dropped it.
+    const current = byId.get(DEFAULT_BOT_ID)
+    byId.set(DEFAULT_BOT_ID, { ...current, name: current.name || 'Fatiao' })
+  }
+  return [...byId.values()]
+}
+
+/** The `disabled.json` / `disabled-bots.json` view for ONE bot. Fail-open ⇒ on. */
+export function isEnabledForBot(root, botId) {
+  const id = safeBotId(botId) || DEFAULT_BOT_ID
+  if (id === DEFAULT_BOT_ID) {
+    const raw = readJson(join(root, 'agent', 'plugins', 'disabled.json'))
+    const list = Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : []
+    return !list.includes(SLUG)
+  }
+  const raw = readJson(join(root, 'agent', 'plugins', 'disabled-bots.json'))
+  const map = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const ids = Array.isArray(map[SLUG]) ? map[SLUG] : []
+  return !ids.includes(id)
+}
+
 /** One tick per hour (user decision: 每小时一次, no daily cap). */
 export const TICK_INTERVAL_MS = 60 * 60 * 1000
 /** First tick after start: give the app a minute to finish booting. */
@@ -212,9 +302,9 @@ let _factsReader = null
  * hook above. Never cached: the whole point is that it is a NEW read, so a row
  * deleted while a dispatch was pending is actually gone.
  */
-export function dispatchFactsFor(root, config) {
+export function dispatchFactsFor(root, config, botId = DEFAULT_BOT_ID) {
   if (typeof _factsReader === 'function') return _factsReader(root, config)
-  return readFacts(root, config)
+  return readFacts(root, config, botId)
 }
 
 /**
@@ -351,9 +441,20 @@ function dataRoot() {
   return DATA_ROOT
 }
 
-/** `<dataRoot>/agent/plugins/proactive/data/state.json` (same layout as pluginsRoot). */
-export function statePath(root) {
-  return join(root, 'agent', 'plugins', SLUG, 'data', 'state.json')
+/**
+ * Per-bot data directory. `default` keeps the legacy layout exactly
+ * (`<dataRoot>/agent/plugins/proactive/data/...`); every other bot is isolated
+ * under `data/bots/<botId>/...` so state, decisions and proposals never mix.
+ */
+function botDataDir(root, botId = DEFAULT_BOT_ID) {
+  const id = safeBotId(botId) || DEFAULT_BOT_ID
+  const data = join(root, 'agent', 'plugins', SLUG, 'data')
+  return id === DEFAULT_BOT_ID ? data : join(data, 'bots', id)
+}
+
+/** `<dataRoot>/agent/plugins/proactive/data/state.json` (per-bot for a custom id). */
+export function statePath(root, botId = DEFAULT_BOT_ID) {
+  return join(botDataDir(root, botId), 'state.json')
 }
 
 function normalizeWatch(raw) {
@@ -507,17 +608,17 @@ export function normalizeState(raw) {
   }
 }
 
-function readState(root) {
+function readState(root, botId = DEFAULT_BOT_ID) {
   try {
-    return normalizeState(JSON.parse(readFileSync(statePath(root), 'utf-8')))
+    return normalizeState(JSON.parse(readFileSync(statePath(root, botId), 'utf-8')))
   } catch {
     return emptyState()
   }
 }
 
 /** Same-dir tmp + rename: a half-written state would be read back as "no baseline". */
-function writeState(root, state) {
-  const file = statePath(root)
+function writeState(root, state, botId = DEFAULT_BOT_ID) {
+  const file = statePath(root, botId)
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.tmp-${process.pid}`
   // #223: expired mutes are pruned here — a successful state write is the only
@@ -534,14 +635,14 @@ function writeState(root, state) {
 
 // ── decision log (attribution) ──
 
-/** `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl` (next to state.json). */
-export function decisionsPath(root) {
-  return join(root, 'agent', 'plugins', SLUG, 'data', 'decisions.jsonl')
+/** `<dataRoot>/agent/plugins/proactive/data/decisions.jsonl` (per-bot for a custom id). */
+export function decisionsPath(root, botId = DEFAULT_BOT_ID) {
+  return join(botDataDir(root, botId), 'decisions.jsonl')
 }
 
-/** `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl` (#226, next to state.json). */
-export function proposalsPath(root) {
-  return join(root, 'agent', 'plugins', SLUG, 'data', 'proposals.jsonl')
+/** `<dataRoot>/agent/plugins/proactive/data/proposals.jsonl` (#226, per-bot for a custom id). */
+export function proposalsPath(root, botId = DEFAULT_BOT_ID) {
+  return join(botDataDir(root, botId), 'proposals.jsonl')
 }
 
 /**
@@ -560,8 +661,8 @@ function warnOnce(key, line) {
  * Returns false (after a warn) on any io error — a decision log is diagnostics,
  * never a reason to fail a tick.
  */
-export function appendDecisionRow(root, entry) {
-  const file = decisionsPath(root)
+export function appendDecisionRow(root, entry, botId = DEFAULT_BOT_ID) {
+  const file = decisionsPath(root, botId)
   try {
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(file, `${JSON.stringify(entry)}\n`)
@@ -799,8 +900,8 @@ export function buildProposal(fields) {
  * retention scheme). Returns false (after a warn) on any io error: a proposal
  * log is a record, never a reason to fail a beat.
  */
-export function appendProposalRow(root, entry) {
-  const file = proposalsPath(root)
+export function appendProposalRow(root, entry, botId = DEFAULT_BOT_ID) {
+  const file = proposalsPath(root, botId)
   try {
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(file, `${JSON.stringify(entry)}\n`)
@@ -823,10 +924,10 @@ export function appendProposalRow(root, entry) {
  * caller then omits the `proposal` cross-reference from its decision row, so
  * the two logs can never point at a row that does not exist.
  */
-export function writeProposal(root, fields) {
+export function writeProposal(root, fields, botId = DEFAULT_BOT_ID) {
   const row = buildProposal(fields)
   if (row === null) return null
-  return appendProposalRow(root, row) ? row : null
+  return appendProposalRow(root, row, botId) ? row : null
 }
 
 /**
@@ -834,9 +935,9 @@ export function writeProposal(root, fields) {
  * skipped, a missing file is an empty log. The `status` tool reports
  * `{count, newest}` from this, so what it says is what is on disk.
  */
-export function readProposals(root) {
+export function readProposals(root, botId = DEFAULT_BOT_ID) {
   try {
-    return readFileSync(proposalsPath(root), 'utf-8')
+    return readFileSync(proposalsPath(root, botId), 'utf-8')
       .split('\n')
       .filter((line) => line.trim() !== '')
       .map((line) => {
@@ -853,8 +954,8 @@ export function readProposals(root) {
 }
 
 /** Append + return the new `state.decisions` counter (only successful writes count). */
-function bumpDecisions(root, state, fields) {
-  const ok = appendDecisionRow(root, decisionEntry(fields))
+function bumpDecisions(root, state, fields, botId = DEFAULT_BOT_ID) {
+  const ok = appendDecisionRow(root, decisionEntry(fields), botId)
   return Math.max(0, Math.floor(num(state && state.decisions))) + (ok ? 1 : 0)
 }
 
@@ -863,11 +964,18 @@ function bumpDecisions(root, state, fields) {
  * model, else the configured model in `<dataRoot>/settings.json`, else nothing
  * (the caller then writes `model:unknown`).
  */
-export function resolveModelRef(root, result) {
+export function resolveModelRef(root, result, botRecord) {
   const res = result && typeof result === 'object' ? result : {}
   const resultProvider = str(res.providerId) || str(res.provider)
   const resultModel = str(res.modelId) || str(res.model)
   if (resultProvider && resultModel) return `${resultProvider}/${resultModel}`
+  // #265: the bot's own default model beats the global settings.
+  const botModel = botRecord && typeof botRecord === 'object' ? botRecord.defaultModel : null
+  if (botModel && typeof botModel === 'object') {
+    const botProvider = str(botModel.providerId)
+    const botModelId = str(botModel.modelId)
+    if (botProvider && botModelId) return `${botProvider}/${botModelId}`
+  }
   const settings = readJson(join(root, 'settings.json'))
   if (!settings || typeof settings !== 'object') return ''
   const customs = Array.isArray(settings.customModels) ? settings.customModels.filter((m) => m && typeof m === 'object') : []
@@ -903,22 +1011,57 @@ function rows(value) {
  * `snapshot()` deliberately keeps its old watermark so re-enabling it cannot
  * replay the whole back catalogue.
  */
-export function readFacts(root, config) {
+export function readFacts(root, config, botId = DEFAULT_BOT_ID) {
   const sources = (config && config.sources) || defaultPackConfig().sources
   const when = (on, read) => (on ? read() : [])
+  const id = safeBotId(botId) || DEFAULT_BOT_ID
+  const sessionRows = rows(readJson(join(root, 'sessions', 'index.json'))?.items)
+  // `sessionId → botId` so an artifact that predates the `botId` field can still
+  // be attributed to the bot that owns its conversation.
+  const sessionOwner = new Map()
+  const draftSessionIds = new Set()
+  for (const it of sessionRows) {
+    const sid = str(it.sessionId)
+    if (sid === '') continue
+    sessionOwner.set(sid, botIdForSessionRow(it))
+    if (it.draft === true) draftSessionIds.add(sid)
+  }
   const sessions = when(sources.sessions, () =>
-    rows(readJson(join(root, 'sessions', 'index.json'))?.items).map((it) => ({
-      id: str(it.sessionId),
-      title: str(it.title) || str(it.firstMessage) || str(it.folderName),
-      at: num(it.firstMessageAt) || num(it.createdAt),
-    })),
+    sessionRows
+      .filter((it) => it.draft !== true && botIdForSessionRow(it) === id)
+      .map((it) => ({
+        id: str(it.sessionId),
+        title: str(it.title) || str(it.firstMessage) || str(it.folderName),
+        at: num(it.firstMessageAt) || num(it.createdAt),
+      })),
   )
+  // Modern installs keep artifacts in `<dataRoot>/library/index.json`; the old
+  // `<dataRoot>/artifacts/index.json` is still read for any id the library does
+  // not carry, so both a real install and a legacy fixture work.
+  const libraryRows = rows(readJson(join(root, 'library', 'index.json'))?.items)
+  const legacyRows = rows(readJson(join(root, 'artifacts', 'index.json'))?.items)
+  const seenArtifactIds = new Set(libraryRows.map((it) => str(it.id)).filter((v) => v !== ''))
+  const artifactRows = [...libraryRows, ...legacyRows.filter((it) => !seenArtifactIds.has(str(it.id)))]
   const artifacts = when(sources.artifacts, () =>
-    rows(readJson(join(root, 'artifacts', 'index.json'))?.items).map((it) => ({
-      id: str(it.id),
-      title: str(it.title),
-      at: num(it.updatedAt) || num(it.createdAt),
-    })),
+    artifactRows
+      .filter((it) => {
+        // An artifact that belongs to a draft conversation is not a fact yet —
+        // it would leak an unfinished chat into a proactive prompt.
+        const sid = str(it.sessionId)
+        if (sid !== '' && draftSessionIds.has(sid)) return false
+        const direct = safeBotId(it.botId)
+        if (direct) return direct === id
+        const owner =
+          sessionOwner.get(sid) ||
+          botIdFromSessionId(it.sessionId) ||
+          DEFAULT_BOT_ID
+        return owner === id
+      })
+      .map((it) => ({
+        id: str(it.id),
+        title: str(it.title),
+        at: num(it.updatedAt) || num(it.createdAt),
+      })),
   )
   // `pluginJobs.json` (automation's runs) and `logs/approvals.jsonl` are NOT
   // read any more: QA-1028 #3 dropped both sources.
@@ -1217,7 +1360,7 @@ export function buildGoal(digest, locale, now, plan) {
     `2. If you carry out the action you MUST also write the message. ${SILENT} means you did nothing at all: no message and no action.`,
     `3. If the action cannot be carried out safely or the target no longer matches what the block describes, do nothing and reply ${SILENT} - do not substitute a different action.`,
     `4. The message is ONE short message of 1-3 sentences in ${lang}, naming the concrete session / artifact (use its id or title from the delta). Be specific and concrete; no preamble, no headings, no lists.`,
-    `5. Otherwise reply with exactly ${SILENT} (five capital letters) and nothing else — no explanation, no punctuation, no code block. The check is \`reply.trim() === "${SILENT}"\`.`,
+    `5. Otherwise reply with exactly ${SILENT} (six capital letters) and nothing else — no explanation, no punctuation, no code block, no quotes, no markdown wrappers. Never answer SILENCE, silence or silent, never a wrapped or punctuated variant such as **${SILENT}** or "${SILENT}", and never ${SILENT} with extra words. The check is \`reply.trim() === "${SILENT}"\`.`,
     '6. Never invent facts. Only reference rows that appear in the delta below.',
     '',
     `UI language: ${lang}`,
@@ -1310,22 +1453,10 @@ export function parseJudgeReply(text) {
  * One hourly beat. **Never throws** — every failure is a warn, and the state is
  * only advanced after a dispatch the host accepted.
  */
-export async function tick(nowArg) {
-  const now = num(nowArg) || Date.now()
-  const busyRoot = _ticking ? dataRoot() : ''
-  if (_ticking) {
-    // A re-entrant beat is still a verdict worth attributing (when we have a root).
-    if (busyRoot) appendDecisionRow(busyRoot, decisionEntry({ at: now, verdict: 'busy', delta: '', decidedBy: 'rule:busy' }))
-    return { status: 'busy' }
-  }
-  const root = dataRoot()
-  if (!root) return { status: 'no-data-root' }
-  _ticking = true
+async function tickBot(root, config, botRecord, now) {
+  const botId = botRecord && typeof botRecord === 'object' ? safeBotId(botRecord.id) || DEFAULT_BOT_ID : DEFAULT_BOT_ID
   try {
-    const config = await readPackConfig()
-    _config = config
-    reconfigureInterval(config.intervalMs)
-    let state = readState(root)
+    let state = readState(root, botId)
     // #219: the gear this beat runs in. Needed above the delta branches because
     // #228's stale check only applies to `auto` (`observe` never carries an
     // intent forward at all — it executes nothing).
@@ -1340,17 +1471,17 @@ export async function tick(nowArg) {
         lastCheckAt: now,
         lastVerdict: 'quiet',
         checks: state.checks + 1,
-        decisions: bumpDecisions(root, state, { at: now, verdict: 'quiet', delta: '', decidedBy: 'rule:quiet-hours' }),
+        decisions: bumpDecisions(root, state, { at: now, verdict: 'quiet', delta: '', decidedBy: 'rule:quiet-hours' }, botId),
       }
       try {
-        writeState(root, state)
+        writeState(root, state, botId)
       } catch (err) {
         warn(`state write failed (quiet): ${err instanceof Error ? err.message : String(err)}`)
       }
       return { status: 'quiet' }
     }
 
-    const facts = readFacts(root, config)
+    const facts = readFacts(root, config, botId)
 
     // First ever run: take a baseline instead of dumping the whole history into
     // one "interrupt". Silence is free; the next hour only sees the new rows.
@@ -1367,10 +1498,10 @@ export async function tick(nowArg) {
         lastDelta: 'baseline',
         checks: state.checks + 1,
         seen: snapshot(facts, config, state),
-        decisions: bumpDecisions(root, state, { at: now, verdict: 'baseline', delta: baselineDelta, decidedBy: 'rule:baseline' }),
+        decisions: bumpDecisions(root, state, { at: now, verdict: 'baseline', delta: baselineDelta, decidedBy: 'rule:baseline' }, botId),
       }
       try {
-        writeState(root, state)
+        writeState(root, state, botId)
       } catch (err) {
         warn(`baseline state write failed: ${err instanceof Error ? err.message : String(err)}`)
       }
@@ -1386,7 +1517,7 @@ export async function tick(nowArg) {
     // counter `state.decisions` ("rows written") must include it.
     let decisionsBase = state.decisions
     const logVerdict = (fields) => {
-      if (appendDecisionRow(root, decisionEntry(fields))) decisionsBase += 1
+      if (appendDecisionRow(root, decisionEntry(fields), botId)) decisionsBase += 1
     }
     // The delta was fully judged ⇒ it is now "seen": watermarks + counters
     // advance and the in-flight marker is cleared.
@@ -1428,7 +1559,7 @@ export async function tick(nowArg) {
         why: queuedIntent.why,
         evidence: queuedIntent.evidence,
       })
-      const retryFacts = await dispatchFactsFor(root, config)
+      const retryFacts = await dispatchFactsFor(root, config, botId)
       if (!targetStillExists(retryPlan.target, retryFacts)) {
         logVerdict({
           at: now,
@@ -1460,10 +1591,10 @@ export async function tick(nowArg) {
         lastDelta: found.summary,
         checks: state.checks + 1,
         seen: snapshot(facts, config, state),
-        decisions: bumpDecisions(root, state, { at: now, verdict: 'silent-no-delta', delta: found.summary, decidedBy: 'rule:no-delta' }),
+        decisions: bumpDecisions(root, state, { at: now, verdict: 'silent-no-delta', delta: found.summary, decidedBy: 'rule:no-delta' }, botId),
       }
       try {
-        writeState(root, state)
+        writeState(root, state, botId)
       } catch (err) {
         warn(`state write failed (silent): ${err instanceof Error ? err.message : String(err)}`)
       }
@@ -1472,7 +1603,7 @@ export async function tick(nowArg) {
 
     if (!BRIDGE || !BRIDGE.host || typeof BRIDGE.host.call !== 'function') {
       warn('bridge host port unavailable; skipping dispatch')
-      bumpDecisions(root, state, { at: now, verdict: 'error', delta: found.summary, decidedBy: 'rule:no-host' })
+      bumpDecisions(root, state, { at: now, verdict: 'error', delta: found.summary, decidedBy: 'rule:no-host' }, botId)
       return { status: 'error', detail: 'no-host' }
     }
 
@@ -1573,7 +1704,7 @@ export async function tick(nowArg) {
       } catch (err) {
         warn(`completeOnce failed: ${err instanceof Error ? err.message : String(err)}`)
         clearPending()
-        const ref = resolveModelRef(root, null)
+        const ref = resolveModelRef(root, null, botRecord)
         logVerdict({
           at: now,
           verdict: 'dispatch-failed',
@@ -1591,7 +1722,7 @@ export async function tick(nowArg) {
         const message = reply && typeof reply.message === 'string' ? reply.message : 'completeOnce returned not-ok'
         warn(`completeOnce rejected: ${message}`)
         clearPending()
-        const ref = resolveModelRef(root, reply)
+        const ref = resolveModelRef(root, reply, botRecord)
         logVerdict({
           at: now,
           verdict: 'dispatch-failed',
@@ -1606,7 +1737,7 @@ export async function tick(nowArg) {
         return { status: 'dispatch-failed', detail: message }
       }
 
-      const ref = resolveModelRef(root, reply)
+      const ref = resolveModelRef(root, reply, botRecord)
       const judge = parseJudgeReply(reply.text)
       if (!judge.ok) {
         // An unparseable reply is not evidence of anything: record it, advance
@@ -1689,7 +1820,7 @@ export async function tick(nowArg) {
         why: judge.why || 'judge: worth interrupting',
         evidence: proposalEvidence,
         grant: PROPOSAL_GRANT,
-      })
+      }, botId)
 
       logVerdict({
         at: now,
@@ -1716,7 +1847,7 @@ export async function tick(nowArg) {
     // failed dispatch is retried next hour), and in that window the very row the
     // action is about can be deleted. Acting then would carry out an instruction
     // about something that no longer exists, so the beat refuses instead.
-    const dispatchFacts = await dispatchFactsFor(root, config)
+    const dispatchFacts = await dispatchFactsFor(root, config, botId)
     if (!targetStillExists(effectivePlan.target, dispatchFacts)) {
       logVerdict({
         at: now,
@@ -1740,7 +1871,8 @@ export async function tick(nowArg) {
     let result
     try {
       result = await BRIDGE.host.call('agentRun', {
-        sessionId: 'main',
+        sessionId: mainSessionIdForBot(botId),
+        botId,
         goal,
         hiddenUserTurn: true,
         permissionMode: { approvals: 'skip' },
@@ -1750,7 +1882,7 @@ export async function tick(nowArg) {
       // Do NOT touch the watermarks: the same delta is retried next hour.
       warn(`agentRun failed: ${err instanceof Error ? err.message : String(err)}`)
       clearPending()
-      const ref = resolveModelRef(root, null)
+      const ref = resolveModelRef(root, null, botRecord)
       logVerdict({
         at: now,
         verdict: 'dispatch-failed',
@@ -1768,7 +1900,7 @@ export async function tick(nowArg) {
       const message = result && typeof result.message === 'string' ? result.message : 'agentRun returned not-ok'
       warn(`agentRun rejected: ${message}`)
       clearPending()
-      const ref = resolveModelRef(root, result)
+      const ref = resolveModelRef(root, result, botRecord)
       logVerdict({
         at: now,
         verdict: 'dispatch-failed',
@@ -1782,7 +1914,7 @@ export async function tick(nowArg) {
       })
       return { status: 'dispatch-failed', detail: message }
     }
-    const modelRef = resolveModelRef(root, result)
+    const modelRef = resolveModelRef(root, result, botRecord)
     // #228: the host echoes the run id on a real run (`{ok:true, runId}`); the
     // queued path has none yet, so this degrades to '' and `decisionEntry` then
     // omits the key entirely (a row never carries an empty value).
@@ -1811,8 +1943,72 @@ export async function tick(nowArg) {
     // Belt-and-suspenders: readFacts/readState are individually fail-open, so
     // this only catches the truly unexpected.
     warn(`tick failed: ${err instanceof Error ? err.message : String(err)}`)
-    appendDecisionRow(root, decisionEntry({ at: now, verdict: 'error', delta: '', decidedBy: 'rule:error' }))
+    appendDecisionRow(root, decisionEntry({ at: now, verdict: 'error', delta: '', decidedBy: 'rule:error' }), botId)
     return { status: 'error' }
+  }
+}
+
+/**
+ * One beat over every enabled bot. `default` keeps the legacy behaviour exactly
+ * (one bot ⇒ `tickBot`'s result object, byte-for-byte); a multi-bot install runs
+ * each enabled bot sequentially and returns `{...primary, bots: resultsByBotId}`.
+ * One bot's failure never aborts another. A re-entrant beat is `busy`.
+ */
+export async function tick(nowArg, opts) {
+  const now = num(nowArg) || Date.now()
+  const busyRoot = _ticking ? dataRoot() : ''
+  if (_ticking) {
+    // A re-entrant beat is still a verdict worth attributing (when we have a
+    // root) — to the same bot the caller targeted, so a manual `{botId}` tick
+    // does not write its `busy` row into `default`'s log.
+    if (busyRoot) {
+      const busyBot = safeBotId(opts && opts.botId) || DEFAULT_BOT_ID
+      appendDecisionRow(
+        busyRoot,
+        decisionEntry({ at: now, verdict: 'busy', delta: '', decidedBy: 'rule:busy' }),
+        busyBot,
+      )
+    }
+    return { status: 'busy' }
+  }
+  const root = dataRoot()
+  if (!root) return { status: 'no-data-root' }
+  _ticking = true
+  try {
+    const config = await readPackConfig()
+    _config = config
+    reconfigureInterval(config.intervalMs)
+
+    if (opts && typeof opts.botId === 'string' && opts.botId) {
+      const requested = safeBotId(opts.botId)
+      const botRecord =
+        listBots(root).find((b) => b.id === requested) || {
+          id: requested || DEFAULT_BOT_ID,
+          name: requested || 'Fatiao',
+          defaultModel: null,
+        }
+      return await tickBot(root, config, botRecord, now)
+    }
+
+    const bots = listBots(root)
+    const enabled = bots.filter((b) => isEnabledForBot(root, b.id))
+    if (enabled.length === 0) return { status: 'silent-no-delta', bots: {} }
+    // 100% backward compatible: the legacy single-bot install returns the very
+    // same object `tickBot` always returned (no `bots` key).
+    if (bots.length === 1 && enabled.length === 1 && enabled[0].id === DEFAULT_BOT_ID) {
+      return await tickBot(root, config, enabled[0], now)
+    }
+    const resultsByBotId = {}
+    for (const bot of enabled) {
+      try {
+        resultsByBotId[bot.id] = await tickBot(root, config, bot, now)
+      } catch (err) {
+        warn(`tick for bot ${bot.id} failed: ${err instanceof Error ? err.message : String(err)}`)
+        resultsByBotId[bot.id] = { status: 'error' }
+      }
+    }
+    const primary = resultsByBotId[DEFAULT_BOT_ID] ?? resultsByBotId[enabled[0].id] ?? { status: 'error' }
+    return { ...primary, bots: resultsByBotId }
   } finally {
     _ticking = false
   }
@@ -1884,65 +2080,94 @@ export function parseMuteKey(key) {
 }
 
 /**
+ * The bot a tool call is for. Explicit safe `args.botId` wins, then a safe
+ * `ctx.botId`, then the owner of `ctx.sessionId` (sessions/index.json), then the
+ * `main_<id>` session-name convention, then `default`. Never guesses.
+ */
+function resolveToolBotId(args, ctx) {
+  const direct = safeBotId(args && args.botId)
+  if (direct) return direct
+  const fromCtx = safeBotId(ctx && ctx.botId)
+  if (fromCtx) return fromCtx
+  const sessionId = str(ctx && ctx.sessionId)
+  if (sessionId) {
+    const root = dataRoot()
+    if (root) {
+      const items = rows(readJson(join(root, 'sessions', 'index.json'))?.items)
+      const owner = items.find((it) => str(it.sessionId) === sessionId)
+      if (owner) return botIdForSessionRow(owner)
+    }
+    const fromSession = botIdFromSessionId(sessionId)
+    if (fromSession) return fromSession
+  }
+  return DEFAULT_BOT_ID
+}
+
+/**
  * Silence ONE subject: `session:<id>` or `artifact:<id>`. A muted row is dropped
  * out of the delta in `detectDelta`, so it can never reach a judge — the pack
  * keeps running for everything else. `permanent:true` ⇒ `until:0`; otherwise the
  * mute lasts MUTE_DEFAULT_MS (7 days). A bad key writes NOTHING.
+ *
+ * #265: mutes are per-bot — this reads and writes ONLY `botId`'s state.json.
  */
-function muteTool(args) {
+function muteTool(args, botId = DEFAULT_BOT_ID) {
   const root = dataRoot()
   if (!root) return { ok: false, message: 'no data root yet' }
   const key = str(args && args.key).trim()
   if (!parseMuteKey(key)) return { ok: false, message: 'key must be session:<id> or artifact:<id>' }
   const now = Date.now()
   const permanent = args && args.permanent === true
-  const state = readState(root)
+  const state = readState(root, botId)
   const note = oneLine(args && args.note, MAX_WHY_CHARS)
   const next = normalizeMuted([
     ...normalizeMuted(state.muted).filter((entry) => entry.key !== key),
     { key, at: now, note, until: permanent ? 0 : now + MUTE_DEFAULT_MS },
   ])
   try {
-    writeState(root, { ...state, muted: next })
+    writeState(root, { ...state, muted: next }, botId)
   } catch (err) {
     warn(`mute state write failed: ${err instanceof Error ? err.message : String(err)}`)
     return { ok: false, message: 'could not save the mute (state.json is not writable)' }
   }
-  return { ok: true, muted: normalizeMuted(readState(root).muted) }
+  return { ok: true, muted: normalizeMuted(readState(root, botId).muted) }
 }
 
 /** Un-mute one subject. A bad key writes nothing and changes nothing. */
-function unmuteTool(args) {
+function unmuteTool(args, botId = DEFAULT_BOT_ID) {
   const root = dataRoot()
   if (!root) return { ok: false, message: 'no data root yet' }
   const key = str(args && args.key).trim()
   if (!parseMuteKey(key)) return { ok: false, message: 'key must be session:<id> or artifact:<id>' }
-  const state = readState(root)
+  const state = readState(root, botId)
   const before = normalizeMuted(state.muted)
   const next = before.filter((entry) => entry.key !== key)
   if (next.length !== before.length) {
     try {
-      writeState(root, { ...state, muted: next })
+      writeState(root, { ...state, muted: next }, botId)
     } catch (err) {
       warn(`unmute state write failed: ${err instanceof Error ? err.message : String(err)}`)
       return { ok: false, message: 'could not save the unmute (state.json is not writable)' }
     }
   }
-  return { ok: true, removed: next.length !== before.length, muted: normalizeMuted(readState(root).muted) }
+  return { ok: true, removed: next.length !== before.length, muted: normalizeMuted(readState(root, botId).muted) }
 }
 
-function statusReport() {
+function statusReport(botId = DEFAULT_BOT_ID) {
   const root = dataRoot()
-  const state = root ? readState(root) : emptyState()
+  const id = safeBotId(botId) || DEFAULT_BOT_ID
+  const state = root ? readState(root, id) : emptyState()
   const config = _config || defaultPackConfig()
   // #226: what the pack WOULD have done. `count` is rows on disk (honest even
   // after the retention cap trims), `newest` is the last row or null. Every
   // pre-existing key below is kept byte-for-byte: optionsContract / copy pin
   // parts of this shape.
-  const proposals = root ? readProposals(root) : []
+  const proposals = root ? readProposals(root, id) : []
   return {
     ok: true,
     slug: SLUG,
+    // #265: which bot's isolated state/logs this report is about.
+    botId: id,
     dataRoot: root,
     seat: BRIDGE && BRIDGE.seat ? BRIDGE.seat : 'main',
     ticking: !!_timer,
@@ -1989,11 +2214,12 @@ export function register(bridge) {
     return { ok: true }
   })
 
-  // Troubleshooting surface (tools.json kind:'native', host seat).
-  bridge.registerTool('status', () => statusReport())
+  // Troubleshooting surface (tools.json kind:'native', host seat). #265: every
+  // tool resolves the caller's bot and touches ONLY that bot's isolated state.
+  bridge.registerTool('status', (args, ctx) => statusReport(resolveToolBotId(args, ctx)))
   // #223: one noisy subject can be silenced without silencing the pack.
-  bridge.registerTool('mute', (args) => muteTool(args))
-  bridge.registerTool('unmute', (args) => unmuteTool(args))
+  bridge.registerTool('mute', (args, ctx) => muteTool(args, resolveToolBotId(args, ctx)))
+  bridge.registerTool('unmute', (args, ctx) => unmuteTool(args, resolveToolBotId(args, ctx)))
 
   bridge.onLifecycle((event) => {
     const type = event && typeof event.type === 'string' ? event.type : ''
