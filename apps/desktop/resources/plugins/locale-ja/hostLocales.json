@@ -798,6 +798,11 @@
     "oauth.fatiao.topup.error.E_TOPUP_TIMEOUT": "チャージがタイムアウトしました。もう一度お試しください。",
     "oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS": "別のチャージが進行中です。",
     "oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE": "この注文は現在チャージできません。",
+    "oauth.fatiao.links.pricing": "モデル価格",
+    "oauth.fatiao.links.docs": "ヘルプドキュメント",
+    "oauth.fatiao.links.viewPricing": "モデル価格を見る",
+    "oauth.fatiao.links.billingGuide": "課金とチャージの説明",
+    "oauth.fatiao.links.livePricing": "リアルタイム価格表",
     "oauth.fatiao.topup.loadError": "チャージパックを読み込めませんでした。後でもう一度お試しください。"
   }
 }

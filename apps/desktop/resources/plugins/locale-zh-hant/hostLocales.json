@@ -798,6 +798,11 @@
     "oauth.fatiao.topup.error.E_TOPUP_TIMEOUT": "儲值逾時，請再試一次。",
     "oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS": "已有一筆儲值正在進行中。",
     "oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE": "此訂單目前無法確認入帳。",
+    "oauth.fatiao.links.pricing": "模型價格",
+    "oauth.fatiao.links.docs": "幫助文件",
+    "oauth.fatiao.links.viewPricing": "查看模型價格",
+    "oauth.fatiao.links.billingGuide": "計費與儲值說明",
+    "oauth.fatiao.links.livePricing": "即時價格表",
     "oauth.fatiao.topup.loadError": "無法載入儲值方案，請稍後再試。"
   }
 }

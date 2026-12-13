@@ -19,6 +19,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { t } from '../i18n/i18n'
+import { FATIAOAI_OAUTH_PROVIDER_ID, buildFatiaoWebUrl } from './quotaRingModel'
 
 /** One row the modal renders — discovered or user-added. */
 export interface OAuthManagedModelView {
@@ -229,6 +230,9 @@ export function OAuthModelsModal({
   }
 
   const models = snapshot?.models ?? []
+  // Only FatiaoAI has a public live pricing table; every other provider's model
+  // list is a subscription-local view and must not grow a pricing door.
+  const isFatiaoProvider = providerId === FATIAOAI_OAUTH_PROVIDER_ID || providerId === 'fatiaoai'
   const hiddenCount = snapshot?.hiddenCount ?? models.filter((model) => model.hidden).length
   const activeCount = models.length - models.filter((model) => model.hidden).length
   const visible = filterManagedModels(models, query, filter)
@@ -255,6 +259,16 @@ export function OAuthModelsModal({
               {displayName} <span className="ft-oauth-models-title-sep">·</span> {t(locale, 'oauth.models.title')}
             </div>
             <div className="ft-oauth-models-summary" data-ft-oauth-models-summary="1">{summary}</div>
+            {isFatiaoProvider && (
+              <button
+                type="button"
+                className="ft-oauth-models-pricing-link"
+                data-ft-oauth-models-pricing-link="1"
+                onClick={() => { void window.api?.modelAuthOAuthOpenExternal?.(buildFatiaoWebUrl('/models', locale)) }}
+              >
+                {t(locale, 'oauth.fatiao.links.livePricing')} →
+              </button>
+            )}
           </div>
           <div className="ft-oauth-models-header-actions">
             <button

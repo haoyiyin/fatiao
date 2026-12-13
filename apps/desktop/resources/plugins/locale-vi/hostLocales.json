@@ -798,6 +798,11 @@
     "oauth.fatiao.topup.error.E_TOPUP_TIMEOUT": "Nạp tiền đã hết thời gian. Hãy thử lại.",
     "oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS": "Đang có một lần nạp tiền khác.",
     "oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE": "Đơn này hiện không thể cộng tiền.",
+    "oauth.fatiao.links.pricing": "Giá mô hình",
+    "oauth.fatiao.links.docs": "Tài liệu trợ giúp",
+    "oauth.fatiao.links.viewPricing": "Xem giá mô hình",
+    "oauth.fatiao.links.billingGuide": "Hướng dẫn thanh toán và nạp tiền",
+    "oauth.fatiao.links.livePricing": "Bảng giá trực tiếp",
     "oauth.fatiao.topup.loadError": "Không thể tải các gói nạp tiền. Hãy thử lại sau."
   }
 }

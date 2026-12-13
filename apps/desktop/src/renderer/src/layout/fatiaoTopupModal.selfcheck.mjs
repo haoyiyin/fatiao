@@ -120,6 +120,10 @@ globalThis.window = {
       calls.push({ method: 'steamMicrotxnCancel', orderId })
       return { ok: true }
     },
+    modelAuthOAuthOpenExternal: (url) => {
+      calls.push({ method: 'modelAuthOAuthOpenExternal', url })
+      return Promise.resolve({ ok: true })
+    },
     onSteamMicrotxnStatus: (cb) => {
       statusListeners.push(cb)
       return () => {
@@ -167,6 +171,7 @@ const {
   steamLanguageFromLocale,
   STEAM_TOPUP_ERROR_CODES,
 } = await import('./fatiaoTopupModalModel.ts')
+const { buildFatiaoWebUrl } = await import('./quotaRingModel.ts')
 const { t, MESSAGE_KEYS } = await import('../i18n/i18n.ts')
 const { FatiaoTopupModal } = await import('./FatiaoTopupModal.tsx')
 const Runtime = globalThis.__ftReactRuntime
@@ -271,6 +276,15 @@ check('steamLanguageFromLocale drops BCP-47 region suffixes', steamLanguageFromL
 check('steamLanguageFromLocale unknown/empty -> en', steamLanguageFromLocale('fr') === 'en' && steamLanguageFromLocale('') === 'en' && steamLanguageFromLocale(undefined) === 'en')
 check('steamLanguageFromLocale never emits a Steam overlay token', ['zh', 'zh-Hant', 'ja', 'ko', 'ru', 'es', 'vi', 'ar', 'en'].every((l) => /^[a-z]{2}$/.test(steamLanguageFromLocale(l))), ['zh', 'zh-Hant', 'ja', 'ko', 'ru', 'es', 'vi', 'ar', 'en'].map((l) => `${l}=${steamLanguageFromLocale(l)}`).join(','))
 
+// FatiaoAI web links: the pricing/docs URL builder is shared by all three link
+// sites, so a locale mapping regression would silently send ja users to English.
+check('buildFatiaoWebUrl builds the pricing URL', buildFatiaoWebUrl('/models', 'en') === 'https://fatiaoai.com/models?lang=en', buildFatiaoWebUrl('/models', 'en'))
+check('buildFatiaoWebUrl builds the docs URL with a hash', buildFatiaoWebUrl('/docs', 'en', 'billing') === 'https://fatiaoai.com/docs?lang=en#billing', buildFatiaoWebUrl('/docs', 'en', 'billing'))
+check('buildFatiaoWebUrl maps zh variants to zh', ['zh', 'zh-CN', 'zh-Hans', 'zh_cn'].every((l) => buildFatiaoWebUrl('/models', l) === 'https://fatiaoai.com/models?lang=zh'), ['zh', 'zh-CN', 'zh-Hans', 'zh_cn'].map((l) => `${l}=${buildFatiaoWebUrl('/models', l)}`).join(','))
+check('buildFatiaoWebUrl maps zh-TW / zh-HK / zh-Hant to zh-TW', ['zh-TW', 'zh-HK', 'zh-Hant', 'zh_hant'].every((l) => buildFatiaoWebUrl('/models', l) === 'https://fatiaoai.com/models?lang=zh-TW'), ['zh-TW', 'zh-HK', 'zh-Hant', 'zh_hant'].map((l) => `${l}=${buildFatiaoWebUrl('/models', l)}`).join(','))
+check('buildFatiaoWebUrl maps ja/ko/es/fr/de and drops region suffixes', buildFatiaoWebUrl('/models', 'ja-JP') === 'https://fatiaoai.com/models?lang=ja' && buildFatiaoWebUrl('/models', 'ko-KR') === 'https://fatiaoai.com/models?lang=ko' && buildFatiaoWebUrl('/models', 'es-MX') === 'https://fatiaoai.com/models?lang=es' && buildFatiaoWebUrl('/models', 'fr-FR') === 'https://fatiaoai.com/models?lang=fr' && buildFatiaoWebUrl('/models', 'de-DE') === 'https://fatiaoai.com/models?lang=de', ['ja-JP', 'ko-KR', 'es-MX', 'fr-FR', 'de-DE'].map((l) => `${l}=${buildFatiaoWebUrl('/models', l)}`).join(','))
+check('buildFatiaoWebUrl falls back to en for unsupported/empty locales', ['ru', 'vi', 'ar', '', undefined, 'xx'].every((l) => buildFatiaoWebUrl('/models', l) === 'https://fatiaoai.com/models?lang=en'), ['ru', 'vi', 'ar', '', 'xx'].map((l) => `${l}=${buildFatiaoWebUrl('/models', l)}`).join(','))
+
 // ── 2. source guards ────────────────────────────────────────────────────────
 console.log('\n[2] source guards')
 const modalSrc = readFileSync(join(HERE, 'FatiaoTopupModal.tsx'), 'utf-8')
@@ -284,6 +298,9 @@ check('FatiaoTopupModal.tsx uses no static Modal.confirm/info/warning/error', !/
 check('FatiaoTopupModal.tsx mounts a controlled <Modal open=', /<Modal[\s\S]*?open=\{open\}/.test(modalSrc), 'controlled open prop missing')
 check('FatiaoTopupModal.tsx asks antd for the modal (no hand-rolled backdrop)', /import\s*\{\s*Modal\s*\}\s*from\s*'antd'/.test(modalSrc), 'antd Modal import missing')
 check('FatiaoTopupModal.tsx never uses workshopOpenExternal', !modalSrc.includes('workshopOpenExternal'), 'workshopOpenExternal found')
+check('fatiaoTopupModalModel.ts never uses workshopOpenExternal', !modelSrc.includes('workshopOpenExternal'), 'workshopOpenExternal found')
+const quotaModelSrc = readFileSync(join(HERE, 'quotaRingModel.ts'), 'utf-8')
+check('quotaRingModel.ts zero emoji', !/\p{Extended_Pictographic}/u.test(quotaModelSrc), 'emoji found')
 check('FatiaoTopupModal.tsx has no data-ft-account-* marker', !/data-ft-account-/.test(modalSrc), 'data-ft-account marker found')
 check('OAuthProvidersSection only renders the top-up door for FatiaoAI', /row\.id === FATIAOAI_OAUTH_PROVIDER_ID && \([\s\S]*?data-ft-oauth-fatiao-topup="1"/.test(sectionSrc), 'FatiaoAI-gated Top Up button missing')
 
@@ -351,6 +368,24 @@ const balanceAmount = byProp(tree, 'data-ft-topup-balance-amount', '1')[0]
 check('the modal shows the current calling balance ($1.00)', texts(walk(balanceAmount)).join('') === '$1.00', JSON.stringify(texts(walk(balanceAmount)).join('')))
 check('no sandbox badge on a live catalog', byProp(tree, 'data-ft-topup-sandbox', '1').length === 0)
 check('no schema/raw i18n keys leak into the modal', !/oauth\.fatiao\.topup\./.test(texts(tree).join('')), JSON.stringify(texts(tree).join('')))
+
+console.log('\n[4a] FatiaoAI web links under the pack grid')
+const webLinks = byProp(tree, 'data-ft-topup-web-links', '1')
+check('the idle pack grid shows [data-ft-topup-web-links="1"]', webLinks.length === 1, `count=${webLinks.length}`)
+check('the pricing link is localized and points at /models', texts(walk(byProp(tree, 'data-ft-topup-pricing-link', '1')[0] ?? {children: []})).join('') === `${t('en', 'oauth.fatiao.links.viewPricing')} →`, JSON.stringify(texts(walk(byProp(tree, 'data-ft-topup-pricing-link', '1')[0] ?? {children: []})).join('')))
+check('the billing link is localized', texts(walk(byProp(tree, 'data-ft-topup-billing-link', '1')[0] ?? {children: []})).join('') === `${t('en', 'oauth.fatiao.links.billingGuide')} →`, JSON.stringify(texts(walk(byProp(tree, 'data-ft-topup-billing-link', '1')[0] ?? {children: []})).join('')))
+calls.length = 0
+byProp(tree, 'data-ft-topup-pricing-link', '1')[0].props.onClick()
+check('clicking the pricing link opens the localized models URL', calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=en'), JSON.stringify(calls))
+calls.length = 0
+byProp(tree, 'data-ft-topup-billing-link', '1')[0].props.onClick()
+check('clicking the billing link opens the docs#billing URL', calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/docs?lang=en#billing'), JSON.stringify(calls))
+calls.length = 0
+tree = await mount(props({ locale: 'zh' }))
+byProp(tree, 'data-ft-topup-pricing-link', '1')[0].props.onClick()
+check('a zh modal opens the zh pricing URL', calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=zh'), JSON.stringify(calls))
+calls.length = 0
+tree = await mount()
 
 console.log('\n[4b] 1:1 face-value pricing (no fee markup)')
 packsPayload = defaultCatalog({

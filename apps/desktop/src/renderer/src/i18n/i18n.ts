@@ -175,6 +175,13 @@ export type MessageKey =
   | 'oauth.fatiao.topup.error.E_TOPUP_TIMEOUT'
   | 'oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS'
   | 'oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE'
+  // FatiaoAI web entry points (pricing + billing docs) at the three decision
+  // points: the signed-in wallet, the top-up modal and the model modal.
+  | 'oauth.fatiao.links.pricing'
+  | 'oauth.fatiao.links.docs'
+  | 'oauth.fatiao.links.viewPricing'
+  | 'oauth.fatiao.links.billingGuide'
+  | 'oauth.fatiao.links.livePricing'
   | 'oauth.empty'
   | 'oauth.pending.deviceCodeHint'
   | 'oauth.pending.authUrlHint'
@@ -1010,6 +1017,11 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.topup.error.E_TOPUP_TIMEOUT': '充值超时，请再试一次。',
   'oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS': '已有一笔充值正在进行中。',
   'oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE': '该订单当前无法确认入账。',
+  'oauth.fatiao.links.pricing': '模型价格',
+  'oauth.fatiao.links.docs': '帮助文档',
+  'oauth.fatiao.links.viewPricing': '查看模型价格',
+  'oauth.fatiao.links.billingGuide': '计费与充值说明',
+  'oauth.fatiao.links.livePricing': '实时价格表',
   'oauth.empty': '尚未登录任何订阅账号，点击右上角「登录」添加账号',
   'oauth.pending.deviceCodeHint': '请在打开的页面输入此授权码完成登录',
   'oauth.pending.authUrlHint': '请在浏览器中完成授权',
@@ -1857,6 +1869,11 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.topup.error.E_TOPUP_TIMEOUT': 'The top-up timed out. Please try again.',
   'oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS': 'Another top-up is already in progress.',
   'oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE': 'This order cannot be credited right now.',
+  'oauth.fatiao.links.pricing': 'Model Pricing',
+  'oauth.fatiao.links.docs': 'Help Docs',
+  'oauth.fatiao.links.viewPricing': 'View Model Pricing',
+  'oauth.fatiao.links.billingGuide': 'Billing & Top-Up Guide',
+  'oauth.fatiao.links.livePricing': 'Live Pricing',
   'oauth.empty': 'No connected subscription accounts yet. Click "Sign in" above to add one.',
   'oauth.pending.deviceCodeHint': 'Enter this code on the verification page to finish signing in',
   'oauth.pending.authUrlHint': 'Complete authorization in your browser',

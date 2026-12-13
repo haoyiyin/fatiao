@@ -155,11 +155,16 @@ globalThis.window = {
       )
       return { ok: true, value: snapshot() }
     },
+    modelAuthOAuthOpenExternal: (url) => {
+      calls.push({ method: 'modelAuthOAuthOpenExternal', url })
+      return Promise.resolve({ ok: true })
+    },
   },
 }
 
 const { t, MESSAGE_KEYS } = await import('../i18n/i18n.ts')
 const { OAuthModelsModal, filterManagedModels, isManageableModelId, normalizeManagedModel } = await import('./OAuthModelsModal.tsx')
+const { buildFatiaoWebUrl } = await import('./quotaRingModel.ts')
 
 const Runtime = globalThis.__ftReactRuntime
 
@@ -340,6 +345,29 @@ check('the search input renders with its placeholder', byProp(tree, 'data-ft-oau
 check('English render has no raw oauth.* key text', !/oauth\./.test(textOf(tree)), JSON.stringify(textOf(tree).slice(0, 200)))
 check('English render has no CJK', !/[\u4e00-\u9fff]/.test(textOf(tree)), JSON.stringify(textOf(tree).slice(0, 200)))
 
+// ── (a2) FatiaoAI-only live pricing link ──
+console.log('\n=== FatiaoAI live pricing link ===\n')
+seedModels()
+tree = await mount({ providerId: 'fatiaoai-oauth', displayName: 'FatiaoAI' })
+let pricingLinks = byProp(tree, 'data-ft-oauth-models-pricing-link', '1')
+check('FatiaoAI modal renders [data-ft-oauth-models-pricing-link="1"]', pricingLinks.length === 1, `count=${pricingLinks.length}`)
+check('the pricing link is the localized Live Pricing copy', pricingLinks.length === 1 && textOf(pricingLinks[0]) === `${t('en', 'oauth.fatiao.links.livePricing')} →`, JSON.stringify(pricingLinks.map(textOf)))
+check('the pricing link sits in the header/subtitle area', pricingLinks.length === 1 && !!elements(tree).find((n) => n.props?.className === 'ft-oauth-models-heading' && walk(n).includes(pricingLinks[0])), 'link is outside the heading block')
+calls.length = 0
+pricingLinks[0].props.onClick()
+check('clicking it calls modelAuthOAuthOpenExternal with the localized /models URL', calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=en'), JSON.stringify(calls))
+check('buildFatiaoWebUrl is the shared builder (ja -> ja)', buildFatiaoWebUrl('/models', 'ja-JP') === 'https://fatiaoai.com/models?lang=ja', buildFatiaoWebUrl('/models', 'ja-JP'))
+
+tree = await mount({ providerId: 'grok-oauth', displayName: 'Grok' })
+check('a non-FatiaoAI provider renders NO pricing link', byProp(tree, 'data-ft-oauth-models-pricing-link', '1').length === 0, 'link leaked to Grok')
+tree = await mount({ providerId: 'openai-oauth', displayName: 'OpenAI' })
+check('an OpenAI provider renders NO pricing link', byProp(tree, 'data-ft-oauth-models-pricing-link', '1').length === 0, 'link leaked to OpenAI')
+tree = await mount({ providerId: 'anthropic-oauth', displayName: 'Anthropic' })
+check('an Anthropic provider renders NO pricing link', byProp(tree, 'data-ft-oauth-models-pricing-link', '1').length === 0, 'link leaked to Anthropic')
+
+// restore the section's own default provider for the closing/keyboard checks below
+tree = await mount({ providerId: 'grok-oauth', displayName: 'Grok' })
+
 // ── (b) closing: ×, backdrop, Escape ownership ──
 console.log('\n=== closing and Escape ownership ===\n')
 closed = 0
@@ -373,6 +401,10 @@ dialogNode.props.onKeyDown({ key: 'a', stopPropagation: () => { stopped += 1 }, 
 check('a non-Escape key neither closes nor stops propagation', closed === 0 && stopped === 0, `closed=${closed},stopped=${stopped}`)
 
 const modalSrc = readFileSync(join(HERE, 'OAuthModelsModal.tsx'), 'utf8')
+check('OAuthModelsModal.tsx zero emoji', !/\p{Extended_Pictographic}/u.test(modalSrc), 'emoji found')
+check('OAuthModelsModal.tsx never uses workshopOpenExternal', !modalSrc.includes('workshopOpenExternal'), 'workshopOpenExternal found')
+const quotaModelSrc = readFileSync(join(HERE, 'quotaRingModel.ts'), 'utf8')
+check('quotaRingModel.ts zero emoji', !/\p{Extended_Pictographic}/u.test(quotaModelSrc), 'emoji found')
 check('the modal registers NO document keydown listener', !/document\.addEventListener\('keydown'/.test(modalSrc), 'a document listener would double-close Settings')
 check('the modal registers NO window keydown listener', !/window\.addEventListener\('keydown'/.test(modalSrc), 'a window listener would stack a second Escape owner')
 check('Escape is handled on the dialog element', /onKeyDown=\{handleKeyDown\}/.test(modalSrc), 'missing onKeyDown wiring')

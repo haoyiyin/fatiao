@@ -798,6 +798,11 @@
     "oauth.fatiao.topup.error.E_TOPUP_TIMEOUT": "충전 시간이 초과되었습니다. 다시 시도하세요.",
     "oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS": "다른 충전이 이미 진행 중입니다.",
     "oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE": "이 주문은 지금 충전할 수 없습니다.",
+    "oauth.fatiao.links.pricing": "모델 가격",
+    "oauth.fatiao.links.docs": "도움말 문서",
+    "oauth.fatiao.links.viewPricing": "모델 가격 보기",
+    "oauth.fatiao.links.billingGuide": "결제 및 충전 안내",
+    "oauth.fatiao.links.livePricing": "실시간 가격표",
     "oauth.fatiao.topup.loadError": "충전 패키지를 불러오지 못했습니다. 나중에 다시 시도하세요."
   }
 }

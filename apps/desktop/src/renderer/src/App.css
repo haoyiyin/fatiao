@@ -6659,6 +6659,38 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-oauth-bonus-status--frozen {
   color: var(--ft-danger);
 }
+/* Public FatiaoAI web doors (pricing / docs). Text-only links: no pill, no
+   shadow, no literal colour — the OAuth/quota CSS gate audits this region. */
+.ft-fatiao-web-links,
+.ft-topup-web-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.ft-fatiao-web-link,
+.ft-oauth-models-pricing-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ft-focus);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: start;
+  cursor: pointer;
+}
+.ft-fatiao-web-link:hover,
+.ft-oauth-models-pricing-link:hover {
+  color: var(--ft-primary);
+  text-decoration: underline;
+}
+.ft-oauth-models-pricing-link {
+  align-self: flex-start;
+}
 
 /* Steam top-up modal (FatiaoAI wallet). Flat surfaces only: no shadow, no literal
    colour, token radii — the OAuth/quota CSS gate audits this whole block. */

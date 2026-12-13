@@ -185,6 +185,39 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
 
 export const FATIAOAI_OAUTH_PROVIDER_ID = 'fatiaoai-oauth'
 
+/**
+ * Web locale code `fatiaoai.com` understands. The desktop ships more locales than
+ * the marketing site, so anything without an exact web translation falls back to
+ * `en` rather than sending a code the site would ignore.
+ */
+const FATIAO_WEB_LANG_BY_LOCALE: Record<string, string> = {
+  'zh-tw': 'zh-TW',
+  'zh-hk': 'zh-TW',
+  'zh-hant': 'zh-TW',
+  zh: 'zh',
+  ja: 'ja',
+  ko: 'ko',
+  es: 'es',
+  fr: 'fr',
+  de: 'de',
+}
+
+/**
+ * Build the public FatiaoAI web URL for an in-app decision point. Pure so the
+ * three link sites in the OAuth UI share one locale mapping and one origin: a
+ * hand-written URL per component is how a stale `?lang=` ships.
+ */
+export function buildFatiaoWebUrl(path: '/models' | '/docs', locale: string, hash?: string): string {
+  const code = String(locale ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, '-')
+  const base = code.split('-')[0]
+  const lang = FATIAO_WEB_LANG_BY_LOCALE[code] ?? FATIAO_WEB_LANG_BY_LOCALE[base] ?? 'en'
+  const cleanHash = String(hash ?? '').trim().replace(/^#/, '')
+  return `https://fatiaoai.com${path}?lang=${lang}${cleanHash ? `#${cleanHash}` : ''}`
+}
+
 /** Local process names for the two FatiaoAI quota windows (see `readQuota`). */
 export const FATIAO_BALANCE_WINDOW_ID = 'fatiaoai_balance'
 export const FATIAO_BONUS_WINDOW_ID = 'fatiaoai_bonus'
