@@ -798,6 +798,11 @@
     "oauth.fatiao.topup.error.E_TOPUP_TIMEOUT": "Время пополнения истекло. Повторите попытку.",
     "oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS": "Другое пополнение уже выполняется.",
     "oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE": "Этот заказ сейчас нельзя зачислить.",
+    "oauth.fatiao.links.pricing": "Цены на модели",
+    "oauth.fatiao.links.docs": "Справка и документация",
+    "oauth.fatiao.links.viewPricing": "Посмотреть цены на модели",
+    "oauth.fatiao.links.billingGuide": "Оплата и пополнение",
+    "oauth.fatiao.links.livePricing": "Актуальные цены",
     "oauth.fatiao.topup.loadError": "Не удалось загрузить пакеты пополнения. Повторите позже."
   }
 }

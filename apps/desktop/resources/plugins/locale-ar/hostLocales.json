@@ -798,6 +798,11 @@
     "oauth.fatiao.topup.error.E_TOPUP_TIMEOUT": "انتهت مهلة الشحن. حاول مرة أخرى.",
     "oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS": "هناك عملية شحن أخرى قيد التنفيذ.",
     "oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE": "لا يمكن إضافة رصيد لهذا الطلب الآن.",
+    "oauth.fatiao.links.pricing": "أسعار النماذج",
+    "oauth.fatiao.links.docs": "المساعدة والتوثيق",
+    "oauth.fatiao.links.viewPricing": "عرض أسعار النماذج",
+    "oauth.fatiao.links.billingGuide": "دليل الفوترة والشحن",
+    "oauth.fatiao.links.livePricing": "الأسعار المباشرة",
     "oauth.fatiao.topup.loadError": "تعذّر تحميل باقات الشحن. حاول لاحقًا."
   }
 }

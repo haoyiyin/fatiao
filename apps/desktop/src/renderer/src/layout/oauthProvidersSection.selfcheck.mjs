@@ -101,9 +101,9 @@ globalThis.window = {
       calls.push({ method: 'modelAuthAnswer', requestId, value })
       return { ok: true }
     },
-    modelAuthOAuthOpenExternal: async ({ url }) => {
+    modelAuthOAuthOpenExternal: (url) => {
       calls.push({ method: 'modelAuthOAuthOpenExternal', url })
-      return { ok: true }
+      return Promise.resolve({ ok: true })
     },
     modelAuthOAuthCancel: async (providerId) => {
       calls.push({ method: 'modelAuthOAuthCancel', providerId })
@@ -201,6 +201,7 @@ const {
   parseFatiaoAuthErrorCode,
   formatUsdAmount,
   FATIAOAI_OAUTH_PROVIDER_ID,
+  buildFatiaoWebUrl,
 } = await import('./quotaRingModel.ts')
 const { isBuiltinOAuthProviderId } = await import('./OAuthProvidersSection.tsx')
 
@@ -1176,6 +1177,51 @@ check('the other connected provider still renders its QuotaRing', !!claudeRow &&
 check('no balance block leaks into a non-FatiaoAI row', !!claudeRow && elements(walk(claudeRow)).every(n => n.props?.['data-ft-oauth-fatiao-balance'] === undefined))
 check('FatiaoAI readout has zero raw i18n keys', !/oauth\./.test(texts(walk(balanceBlock[0] ?? [])).join('')), JSON.stringify(texts(walk(balanceBlock[0] ?? [])).join('')))
 
+console.log('[F4a] FatiaoAI web links on the signed-in wallet + nowhere else')
+const walletLinks = elements(fatiaoRowTree).filter(n => n.props?.['data-ft-fatiao-web-links'] === '1')
+check('the signed-in wallet renders [data-ft-fatiao-web-links="1"]', walletLinks.length === 1, `count=${walletLinks.length}`)
+check('the wallet link row lives inside .ft-oauth-balance-block', walletLinks.length === 1 && walk(balanceBlock[0]).includes(walletLinks[0]), 'link row outside the balance block')
+const pricingLink = elements(fatiaoRowTree).find(n => n.props?.['data-ft-fatiao-pricing-link'] === '1')
+const docsLink = elements(fatiaoRowTree).find(n => n.props?.['data-ft-fatiao-docs-link'] === '1')
+check('the wallet renders a pricing link', !!pricingLink, 'pricing link missing')
+check('the wallet renders a docs link', !!docsLink, 'docs link missing')
+check('the pricing link is localized', pricingLink && texts(walk(pricingLink)).join('') === `${t('en', 'oauth.fatiao.links.pricing')} →`, JSON.stringify(pricingLink ? texts(walk(pricingLink)).join('') : null))
+check('the docs link is localized', docsLink && texts(walk(docsLink)).join('') === `${t('en', 'oauth.fatiao.links.docs')} →`, JSON.stringify(docsLink ? texts(walk(docsLink)).join('') : null))
+check('a non-FatiaoAI row renders NO wallet links', !!claudeRow && elements(walk(claudeRow)).every(n => n.props?.['data-ft-fatiao-web-links'] === undefined && n.props?.['data-ft-fatiao-pricing-link'] === undefined))
+calls.length = 0
+pricingLink.props.onClick()
+check('clicking the wallet pricing link opens /models', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=en'), JSON.stringify(calls))
+calls.length = 0
+docsLink.props.onClick()
+check('clicking the wallet docs link opens /docs', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/docs?lang=en'), JSON.stringify(calls))
+check('buildFatiaoWebUrl is the shared builder (zh-Hant -> zh-TW)', buildFatiaoWebUrl('/docs', 'zh-Hant') === 'https://fatiaoai.com/docs?lang=zh-TW', buildFatiaoWebUrl('/docs', 'zh-Hant'))
+
+console.log('[F4a2] zh wallet links are localized')
+quotasMap = {
+  [FATIAOAI_OAUTH_PROVIDER_ID]: {
+    providerId: FATIAOAI_OAUTH_PROVIDER_ID,
+    status: 'ok',
+    source: 'active',
+    quotaSupport: 'active',
+    windows: [
+      FATIAO_BALANCE_WINDOW(1, '$1.00'),
+      FATIAO_BONUS_WINDOW({ bonusStatus: 'claimable', availableUsd: 1, totalUsd: 5, steamLinked: true }),
+    ],
+  },
+}
+providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+setLocale('zh')
+Runtime.reset()
+tree = await mount()
+const zhFatiaoRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
+const zhFatiaoTree = zhFatiaoRow ? walk(zhFatiaoRow) : []
+const zhPricingLink = elements(zhFatiaoTree).find(n => n.props?.['data-ft-fatiao-pricing-link'] === '1')
+check('zh wallet pricing link uses 模型价格', zhPricingLink && texts(walk(zhPricingLink)).join('') === `${t('zh', 'oauth.fatiao.links.pricing')} →`, JSON.stringify(zhPricingLink ? texts(walk(zhPricingLink)).join('') : null))
+calls.length = 0
+zhPricingLink.props.onClick()
+check('zh wallet pricing link opens ?lang=zh', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=zh'), JSON.stringify(calls))
+setLocale('en')
+
 console.log('[F4b] a distinct planBadge (Steam) IS still rendered as a pill')
 providersList = [
   { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected', planBadge: 'Steam' },
@@ -1248,6 +1294,12 @@ tree = render()
 byProp(tree, 'data-ft-oauth-provider-select', '1')[0].props.onChange({ target: { value: FATIAOAI_OAUTH_PROVIDER_ID } })
 tree = render()
 check('[data-ft-oauth-fatiao-form="1"] renders for FatiaoAI', byProp(tree, 'data-ft-oauth-fatiao-form', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-form', '1').length}`)
+check('signed-out catalog card renders [data-ft-fatiao-pricing-link="1"]', byProp(tree, 'data-ft-fatiao-pricing-link', '1').length === 1, `count=${byProp(tree, 'data-ft-fatiao-pricing-link', '1').length}`)
+check('signed-out pricing link copy is the localized View Model Pricing', texts(walk(byProp(tree, 'data-ft-fatiao-pricing-link', '1')[0])).join('') === `${t('en', 'oauth.fatiao.links.viewPricing')} →`, JSON.stringify(texts(walk(byProp(tree, 'data-ft-fatiao-pricing-link', '1')[0])).join('')))
+calls.length = 0
+byProp(tree, 'data-ft-fatiao-pricing-link', '1')[0].props.onClick()
+check('signed-out pricing link opens /models', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=en'), JSON.stringify(calls))
+check('the signed-out card has no docs link (only the one pricing door)', byProp(tree, 'data-ft-fatiao-docs-link', '1').length === 0)
 check('email + password inputs render', byProp(tree, 'data-ft-oauth-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-password', '1').length === 1)
 check('no Steam entitlement probe → email_login mode is preselected', (byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login')[0]?.props.className ?? '').includes('active'), JSON.stringify(byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').map(n => n.props.className)))
 check('email_login mode hides both confirm fields', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 0 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 0)

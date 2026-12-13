@@ -22,6 +22,7 @@ import {
   formatUsdAmount,
   validateFatiaoCredentialForm,
   parseFatiaoAuthErrorCode,
+  buildFatiaoWebUrl,
 } from './quotaRingModel'
 
 interface PendingDeviceCode {
@@ -663,6 +664,15 @@ export function OAuthProvidersSection(
                 <div className="ft-oauth-fatiao-hint">
                   {t(locale, fatiaoMode === 'steam_bind' ? 'oauth.fatiao.bindHint' : 'oauth.fatiao.loginHint')}
                 </div>
+                {/* Signed-out catalog card: one restrained pricing door. */}
+                <button
+                  type="button"
+                  className="ft-fatiao-web-link"
+                  data-ft-fatiao-pricing-link="1"
+                  onClick={() => { void openExternal(buildFatiaoWebUrl('/models', locale)) }}
+                >
+                  {t(locale, 'oauth.fatiao.links.viewPricing')} →
+                </button>
               </div>
             )}
 
@@ -955,6 +965,29 @@ export function OAuthProvidersSection(
                             data-ft-oauth-fatiao-bonus-status={fatiaoBalance.bonusStatus}
                           >
                             {bonusStatusText}
+                          </div>
+                          {/*
+                            Pricing/docs sit under the wallet because that is
+                            where a user asks "what does this buy?" — the same
+                            two pages the top-up modal links to.
+                          */}
+                          <div className="ft-fatiao-web-links" data-ft-fatiao-web-links="1">
+                            <button
+                              type="button"
+                              className="ft-fatiao-web-link"
+                              data-ft-fatiao-pricing-link="1"
+                              onClick={() => { void openExternal(buildFatiaoWebUrl('/models', locale)) }}
+                            >
+                              {t(locale, 'oauth.fatiao.links.pricing')} →
+                            </button>
+                            <button
+                              type="button"
+                              className="ft-fatiao-web-link"
+                              data-ft-fatiao-docs-link="1"
+                              onClick={() => { void openExternal(buildFatiaoWebUrl('/docs', locale)) }}
+                            >
+                              {t(locale, 'oauth.fatiao.links.docs')} →
+                            </button>
                           </div>
                         </div>
                       )

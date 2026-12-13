@@ -14,7 +14,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Modal } from 'antd'
 import { t } from '../i18n/i18n'
-import { formatUsdAmount, type FatiaoBalanceView } from './quotaRingModel'
+import { formatUsdAmount, buildFatiaoWebUrl, type FatiaoBalanceView } from './quotaRingModel'
 import {
   formatFeePercent,
   hasPackFeeMarkup,
@@ -434,6 +434,27 @@ export function FatiaoTopupModal({
                 </button>
               )
             })}
+          </div>
+        )}
+
+        {catalog && catalog.packs.length > 0 && (
+          <div className="ft-topup-web-links" data-ft-topup-web-links="1">
+            <button
+              type="button"
+              className="ft-fatiao-web-link"
+              data-ft-topup-pricing-link="1"
+              onClick={() => { void window.api?.modelAuthOAuthOpenExternal?.(buildFatiaoWebUrl('/models', locale)) }}
+            >
+              {t(locale, 'oauth.fatiao.links.viewPricing')} →
+            </button>
+            <button
+              type="button"
+              className="ft-fatiao-web-link"
+              data-ft-topup-billing-link="1"
+              onClick={() => { void window.api?.modelAuthOAuthOpenExternal?.(buildFatiaoWebUrl('/docs', locale, 'billing')) }}
+            >
+              {t(locale, 'oauth.fatiao.links.billingGuide')} →
+            </button>
           </div>
         )}
 
