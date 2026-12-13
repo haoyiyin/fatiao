@@ -260,6 +260,8 @@
     "workshop.tab": "Chợ",
     "workshop.installedTab": "Đã cài",
     "workshop.steamOffline": "Steam chưa chạy",
+    "workshop.openSteamStore": "Mở Fatiao trên Steam",
+    "workshop.steamStoreOpenFailed": "Không thể mở trang Cửa hàng Steam. Vui lòng truy cập store.steampowered.com/app/1416190 theo cách thủ công.",
     "workshop.archUnsupported": "Thành phần hỗ trợ Xưởng không khả dụng. Hãy khởi động lại ứng dụng; nếu vẫn tiếp diễn, cài lại Fatiao.",
     "workshop.uploadArchUnsupported": "Thành phần hỗ trợ Xưởng không khả dụng — tải lên thất bại. Hãy khởi động lại ứng dụng và thử lại.",
     "workshop.helperMissing": "Thành phần hỗ trợ Xưởng bị thiếu — hãy cài lại Fatiao.",

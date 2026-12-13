@@ -683,6 +683,8 @@ export type MessageKey =
   | 'workshop.tab'
   | 'workshop.installedTab'
   | 'workshop.steamOffline'
+  | 'workshop.openSteamStore'
+  | 'workshop.steamStoreOpenFailed'
   | 'workshop.archUnsupported'
   | 'workshop.uploadArchUnsupported'
   | 'workshop.helperMissing'
@@ -1546,6 +1548,8 @@ const zh: Record<MessageKey, string> = {
   'workshop.tab': '市场',
   'workshop.installedTab': '已安装',
   'workshop.steamOffline': 'Steam 未运行，无法浏览市场',
+  'workshop.openSteamStore': '前往 Steam 商店',
+  'workshop.steamStoreOpenFailed': '无法打开 Steam 商店页面，请手动访问 store.steampowered.com/app/1416190',
   'workshop.archUnsupported':
     '创意工坊组件不可用。请重启应用；若持续出现请重新安装Fatiao。',
   'workshop.uploadArchUnsupported': '创意工坊组件不可用，无法上传。请重启应用后重试。',
@@ -2392,6 +2396,9 @@ const en: Record<MessageKey, string> = {
   'workshop.tab': 'Market',
   'workshop.installedTab': 'Installed',
   'workshop.steamOffline': 'Steam is not running',
+  'workshop.openSteamStore': 'Open Fatiao on Steam',
+  'workshop.steamStoreOpenFailed':
+    'Could not open the Steam Store page. Please visit store.steampowered.com/app/1416190 manually.',
   'workshop.archUnsupported':
     'Workshop support component is unavailable. Restart the app; reinstall Fatiao if it persists.',
   'workshop.uploadArchUnsupported':

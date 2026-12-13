@@ -260,6 +260,8 @@
     "workshop.tab": "Магазин",
     "workshop.installedTab": "Установлено",
     "workshop.steamOffline": "Steam не запущен",
+    "workshop.openSteamStore": "Открыть Fatiao в Steam",
+    "workshop.steamStoreOpenFailed": "Не удалось открыть страницу магазина Steam. Перейдите на store.steampowered.com/app/1416190 вручную.",
     "workshop.archUnsupported": "Компонент поддержки Мастерской недоступен. Перезапустите приложение; если ошибка повторяется, переустановите Fatiao.",
     "workshop.uploadArchUnsupported": "Компонент поддержки Мастерской недоступен — загрузка не выполнена. Перезапустите приложение и повторите попытку.",
     "workshop.helperMissing": "Компонент поддержки Мастерской отсутствует — переустановите Fatiao.",
