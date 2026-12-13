@@ -268,6 +268,47 @@ async function isolationChecks(store, tag) {
 
     store.setPluginEnabled(root, 'market-a', true, 'bot-a')
     check('D) ' + tag + 're-enabling on bot A leaves bot B unaffected', row('bot-b', 'market-a')?.enabled === true)
+
+    // ── #265 follow-up: TWO non-default bots may switch the SAME pack off, and
+    // BOTH must stay off (the old `if (map.has(slug)) continue` kept only the
+    // first bot's id, so the second toggle silently did nothing).
+    store.setPluginEnabled(root, 'market-a', false, 'bot-a')
+    store.setPluginEnabled(root, 'market-a', false, 'bot-b')
+    check(
+      'D) ' + tag + 'bot A and bot B can BOTH disable the same pack and both stay disabled',
+      row('bot-a', 'market-a')?.enabled === false && row('bot-b', 'market-a')?.enabled === false,
+      `bot-a=${row('bot-a', 'market-a')?.enabled} bot-b=${row('bot-b', 'market-a')?.enabled}`,
+    )
+
+    // ── `isPluginEnabledForAnyBot`: the union gate the backend lifecycle uses.
+    // It must include `default` even when bots.json exists, and it is TRUE while
+    // ANY bot still has the pack on — FALSE only when every bot in bots.json has
+    // switched it off.
+    mkdirSync(join(root, 'bots'), { recursive: true })
+    writeFileSync(
+      join(root, 'bots', 'bots.json'),
+      JSON.stringify({
+        version: 1,
+        bots: [
+          { id: 'default', name: 'Fatiao' },
+          { id: 'bot-a', name: 'A' },
+          { id: 'bot-b', name: 'B' },
+        ],
+      }),
+      'utf-8',
+    )
+    check('D) ' + tag + 'isPluginEnabledForAnyBot is true while default still has the pack on', store.isPluginEnabledForAnyBot(root, 'market-a') === true)
+    store.setPluginEnabled(root, 'market-a', false, 'default')
+    check(
+      'D) ' + tag + 'isPluginEnabledForAnyBot is false only when default AND every bot have it off',
+      store.isPluginEnabledForAnyBot(root, 'market-a') === false,
+    )
+    store.setPluginEnabled(root, 'market-a', true, 'bot-a')
+    check(
+      'D) ' + tag + 'isPluginEnabledForAnyBot is true when default is off but bot A is on',
+      store.isPluginEnabledForAnyBot(root, 'market-a') === true,
+    )
+    check('D) ' + tag + 'listEnabledBackendPluginMetas keeps a pack another bot still has on', store.listEnabledBackendPluginMetas(root).some((r) => r.slug === 'market-a'))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

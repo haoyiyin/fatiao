@@ -268,6 +268,52 @@ export function botUnionDisabled(dataRoot: string): Set<string> {
   return union
 }
 
+/**
+ * Every bot id the host knows about: `default` plus whatever a readable
+ * `<dataRoot>/bots/bots.json` declares. A missing/corrupt registry or an unsafe
+ * id is ignored (fail-open to just `default`) — this is a READ, so it must never
+ * create or rewrite the registry.
+ */
+function knownBotIds(dataRoot: string): string[] {
+  const ids = new Set<string>([DEFAULT_BOT_ID])
+  try {
+    const raw = JSON.parse(readFileSync(join(dataRoot, 'bots', 'bots.json'), 'utf-8')) as unknown
+    const list =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as { bots?: unknown }).bots
+        : null
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue
+        const id = (item as { id?: unknown }).id
+        if (typeof id !== 'string') continue
+        try {
+          ids.add(assertSafeBotId(id))
+        } catch {
+          /* skip an unsafe / malformed id */
+        }
+      }
+    }
+  } catch {
+    /* missing or corrupt registry: only `default` is known */
+  }
+  return [...ids]
+}
+
+/**
+ * #265 multi-bot: is `slug` enabled on at least ONE bot? Every caller that
+ * decides whether the process should keep a pack's backend alive asks this, not
+ * "is it on for `default`" — otherwise switching it off on one bot would kill a
+ * backend another bot still uses.
+ */
+export function isPluginEnabledForAnyBot(dataRoot: string, slug: string): boolean {
+  if (!isSafeSlug(slug)) return false
+  for (const botId of knownBotIds(dataRoot)) {
+    if (!readDisabled(dataRoot, botId).has(slug)) return true
+  }
+  return false
+}
+
 function writeDisabled(dataRoot: string, set: Set<string>, botId: string = DEFAULT_BOT_ID): void {
   if (botId !== DEFAULT_BOT_ID) {
     const map = readDisabledBots(dataRoot)
@@ -277,8 +323,9 @@ function writeDisabled(dataRoot: string, set: Set<string>, botId: string = DEFAU
       else map.delete(slug)
     }
     for (const slug of set) {
-      if (map.has(slug)) continue
-      map.set(slug, [botId])
+      const existing = map.get(slug) ?? []
+      if (!existing.includes(botId)) existing.push(botId)
+      map.set(slug, existing)
     }
     writeDisabledBots(dataRoot, map)
     return
@@ -1771,20 +1818,25 @@ export function setPluginEnabled(
   // enabled. Call order wins; each transition re-checks disabled.json before
   // acting so a superseded one is a no-op.
   const transitionKey = `${dataRoot}\u0000${row.slug}`
-  const enabledNow = () => getPlugin(dataRoot, row.slug)?.enabled === true
+  // #265: the toggle belongs to ONE bot, the backend to the PROCESS. A bot's
+  // own row is the supersede signal; whether the process loads/disposes follows
+  // the union across every known bot, never `default` alone.
+  const enabledForThisBotNow = () => getPlugin(dataRoot, row.slug, id)?.enabled === true
+  const anyBotEnabledNow = () => isPluginEnabledForAnyBot(dataRoot, row.slug)
 
   if (enabled) {
     enqueuePluginTransition(row.slug, transitionKey, async () => {
-      if (!enabledNow()) return // superseded by a newer disable
-      if (botUnionDisabled(dataRoot).has(row.slug)) return // another bot still off
+      if (!enabledForThisBotNow()) return // superseded by a newer disable on this bot
+      if (!anyBotEnabledNow()) return // nothing enabled anywhere
       const rt = await import('./pluginRuntime')
       await rt.loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug, dataRoot)
-      if (!enabledNow()) return
+      if (!enabledForThisBotNow()) return
       await emitHostLifecycle({ type: 'plugin-enabled', slug: row.slug })
     })
-  } else if (isDefaultBot) {
+  } else {
     enqueuePluginTransition(row.slug, transitionKey, async () => {
-      if (enabledNow()) return // re-enabled while queued; the newer transition owns it
+      if (enabledForThisBotNow()) return // re-enabled on this bot while queued; the newer transition owns it
+      if (anyBotEnabledNow()) return // another bot still has it on — keep the backend alive
       const rt = await import('./pluginRuntime')
       await emitHostLifecycle({ type: 'plugin-disabled', slug: row.slug })
       await rt.disposePackBackend(row.slug)
@@ -1882,6 +1934,17 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
 
 export function listEnabledPluginMetas(dataRoot: string): PluginRow[] {
   return listPlugins(dataRoot).filter((r) => r.enabled)
+}
+
+/**
+ * #265 multi-bot: the packs whose backend must boot at app start. A pack turned
+ * OFF on `default` but ON for another bot still runs in this process, so this
+ * gate asks the union (`isPluginEnabledForAnyBot`) rather than the default
+ * bot's row. Kept separate from `listEnabledPluginMetas` because most callers
+ * mean "enabled in this bot's view".
+ */
+export function listEnabledBackendPluginMetas(dataRoot: string): PluginRow[] {
+  return listPlugins(dataRoot).filter((r) => isPluginEnabledForAnyBot(dataRoot, r.slug))
 }
 
 export type EnabledPluginProvider = {

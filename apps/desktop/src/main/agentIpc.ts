@@ -723,7 +723,10 @@ export function registerAgentIpc(
           heldReply.push(event)
           return
         }
-        if (callerSlug === REACTION_CALLER_SLUG && event.kind === 'assistant_thinking') {
+        if (
+          (callerSlug === PROACTIVE_CALLER_SLUG && event.kind === 'assistant_thinking') ||
+          (callerSlug === REACTION_CALLER_SLUG && event.kind === 'assistant_thinking')
+        ) {
           heldThinking.push(event)
           return
         }

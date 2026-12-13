@@ -501,6 +501,93 @@ function ok(v, msg) { assert.ok(v, msg) }
   console.log('PASS non-sentinel SILENT sentences survive (#183)')
 }
 
+// 20b. #265 — the leak was not only the bare sentinel. A silent-capable turn
+// could emit `SILENCE`, `silent`, or a wrapped/punctuated `SILENT` and the chat
+// would show it. `isTolerantSilentReplyText` is the ONE predicate for those
+// variants, and inside a hidden user turn the projection drops them all; a
+// normal conversation that says “silent” keeps its words.
+{
+  const { isTolerantSilentReplyText, heldReplyIsSilent } = await import('./sessionProjection.ts')
+  ok(typeof isTolerantSilentReplyText === 'function', 'shared exports the tolerant sentinel predicate')
+  for (const silent of [
+    'SILENT',
+    '  SILENT\n',
+    'SILENCE',
+    'silence',
+    'silent',
+    'Silent',
+    'Silence.',
+    '"SILENT"',
+    "'silence'",
+    '`SILENT`',
+    '**SILENT**',
+    '_silent_',
+    '「SILENT」',
+    '[SILENCE]',
+    '(SILENT)',
+    'SILENT.',
+    'SILENT。',
+    'SILENT!',
+    'SILENT！',
+    '  *SILENT*.  ',
+    '',
+  ]) {
+    eq(isTolerantSilentReplyText(silent), true, `wrapped/punctuated sentinel is silent: ${JSON.stringify(silent)}`)
+  }
+  for (const keep of [
+    'the SILENT marker is set',
+    'You said SILENT, so I stayed quiet.',
+    'SILENTLY',
+    'SILENT SILENT',
+    'please be silent for a moment',
+    'silence is golden',
+    'SILENT 但我发现一个问题',
+    'SILENTX',
+  ]) {
+    eq(isTolerantSilentReplyText(keep), false, `ordinary text is NOT the sentinel: ${JSON.stringify(keep)}`)
+  }
+  eq(isTolerantSilentReplyText(undefined), true, 'an absent reply is silent')
+  eq(isTolerantSilentReplyText(null), true, 'a null reply is silent')
+
+  // The LIVE path concatenates streamed chunks before deciding, so the tolerant
+  // predicate sees `sil` + `ence.` as one token.
+  eq(heldReplyIsSilent([{ kind: 'assistant_text', text: 'sil' }, { kind: 'assistant_text', text: 'ence.' }]), true, 'streamed silence is silent live')
+  eq(heldReplyIsSilent([{ kind: 'assistant_text', text: '**SILENCE**' }]), true, 'wrapped SILENCE is silent live')
+  eq(heldReplyIsSilent([{ kind: 'assistant_text', text: 'not silent at all' }]), false, 'a real sentence still flushes live')
+
+  const hiddenTurn = projectSessionView({
+    transcript: [
+      { id: 'u1', role: 'user', content: '<proactive trigger>', hidden: true, createdAt: 1 },
+      { id: 'a1', role: 'assistant', content: 'SILENCE', thinking: 'I should stay quiet', createdAt: 2 },
+      { id: 'a2', role: 'assistant', content: 'silent', createdAt: 3 },
+      { id: 'a3', role: 'assistant', content: '  **SILENT**. ', createdAt: 4 },
+      { id: 't1', role: 'tool', content: 'tool output', createdAt: 5 },
+      { id: 'a4', role: 'assistant', content: 'silence', createdAt: 6 },
+      { id: 'u2', role: 'user', content: 'normal chat', hidden: false, createdAt: 7 },
+      { id: 'a5', role: 'assistant', content: 'silent', createdAt: 8 },
+      { id: 'a6', role: 'assistant', content: 'a real answer', createdAt: 9 },
+    ],
+    uiEvents: [],
+  })
+  eq(hiddenTurn.messages.map((m) => m.id), ['t1', 'u2', 'a5', 'a6'], 'hidden-turn variants dropped across a tool row; normal chat keeps “silent”')
+  eq(hiddenTurn.messages.find((m) => m.id === 'a5').content, 'silent', 'an ordinary conversation is not censored')
+  eq(hiddenTurn.messages.some((m) => m.thinking), false, 'thinking on a dropped sentinel row is dropped with it')
+
+  // The hidden flag can also arrive as a Pass 1 ui-event patch (`__entryId`);
+  // the sentinel check must run on the MERGED row, not the transcript row.
+  const patchedHidden = projectSessionView({
+    transcript: [
+      { id: 'u9', role: 'user', content: '<automation trigger>', createdAt: 20 },
+      { id: 'a9', role: 'assistant', content: 'SILENCE.', thinking: 'quiet', createdAt: 21 },
+    ],
+    uiEvents: [
+      { v: 1, seq: 1, ts: 22, k: 'msg', id: 'u9', d: { hidden: true } },
+    ],
+  })
+  eq(patchedHidden.messages.map((m) => m.id), [], 'a hidden patch applied in Pass 1 also suppresses the variant')
+  console.log('PASS hidden-turn silent variants dropped (#265)')
+}
+
 // 21. QA-1028 #4 — the LIVE half of the silent drop, plus the one-and-only
 // sentinel. Reload drops a `SILENT` assistant row through `isDroppedRow`; the
 // live path must drop it too, otherwise the row is on screen until the session is
