@@ -36,6 +36,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { t } from '../i18n/i18n.ts'
 import {
   RETRYABLE_CODES,
+  isBalanceErrorRow,
+  isFatiaoProviderId,
   isRetryableCode,
   isRetryableErrorRow,
   isTransportNoise,
@@ -163,6 +165,43 @@ const EN_NETWORK_COPY = t('en', 'chat.err.E_MODEL_NETWORK')
   )
 }
 
+// ── A6. FatiaoAI out-of-credits rows and provider gating ──────────────────
+{
+  const zhBalance = t('zh', 'chat.err.E_MODEL_BALANCE')
+  const enBalance = t('en', 'chat.err.E_MODEL_BALANCE')
+  check(isBalanceErrorRow(zhBalance, 'zh', t), 'a persisted zh out-of-credits row is the balance row')
+  check(isBalanceErrorRow(enBalance, 'en', t), 'a persisted en out-of-credits row is the balance row')
+  check(isBalanceErrorRow(`  ${zhBalance}  `, 'zh', t), 'surrounding whitespace does not hide the balance row')
+  check(!isBalanceErrorRow(ZH_NETWORK_COPY, 'zh', t), 'a network-failure row is not the balance row')
+  check(!isBalanceErrorRow(t('zh', 'chat.err.E_MODEL_AUTH'), 'zh', t), 'an auth-failure row is not the balance row')
+  check(!isBalanceErrorRow(t('zh', 'chat.cancelled'), 'zh', t), 'a cancellation notice is not the balance row')
+  check(!isBalanceErrorRow('', 'zh', t), 'an empty row is not the balance row')
+  check(!isBalanceErrorRow('chat.err.E_MODEL_BALANCE', 'zh', t), 'an unresolved key is never treated as copy')
+  check(
+    !isBalanceErrorRow(zhBalance, 'zz', t) || t('zz', 'chat.err.E_MODEL_BALANCE') === zhBalance,
+    'another locale only matches through its own resolved copy',
+  )
+
+  check(isFatiaoProviderId('fatiaoai-oauth'), 'fatiaoai-oauth is a FatiaoAI provider')
+  check(isFatiaoProviderId('fatiaoai'), 'fatiaoai is a FatiaoAI provider')
+  for (const other of [
+    'openai',
+    'anthropic',
+    'chatgpt-api',
+    'claude-oauth',
+    'google-antigravity-acp',
+    'deepseek-oauth',
+    'custom_deepseek',
+    'fatiaoai-oauth-extra',
+    'FATIAOAI-OAUTH',
+    '',
+    null,
+    undefined,
+  ]) {
+    check(!isFatiaoProviderId(other), `non-FatiaoAI provider ${JSON.stringify(other)} never opens the top-up door`)
+  }
+}
+
 // ── B. render the shipped system branch through the REAL antd Button ───────
 /** Slice the `if (message.role === 'system' …) { … }` statement out of the .tsx. */
 function extractSystemBranch(src) {
@@ -211,8 +250,8 @@ async function renderSystemBranch(branchSrc, roleClassSrc, props) {
     `import React from 'react'
 import { Button } from 'antd'
 ${roleClassSrc}
-export default function SystemRow(props: { message: any; retry?: { label: string; onRetry: () => void } }): JSX.Element {
-  const { message, retry } = props
+export default function SystemRow(props: { message: any; retry?: { label: string; onRetry: () => void }; topupAction?: { label: string; onTopup: () => void } }): JSX.Element {
+  const { message, retry, topupAction } = props
 ${branchSrc}
   return <div className={roleClass(message.role)}>{message.content}</div>
 }
@@ -224,13 +263,33 @@ ${branchSrc}
   const { renderToStaticMarkup } = await import('react-dom/server')
   let clicked = 0
   const html = renderToStaticMarkup(
-    createElement(mod.default, { ...props, retry: props.retry ? { ...props.retry, onRetry: () => clicked++ } : undefined }),
+    createElement(mod.default, {
+      ...props,
+      retry: props.retry ? { ...props.retry, onRetry: () => clicked++ } : undefined,
+      topupAction: props.topupAction ? { ...props.topupAction, onTopup: () => clicked++ } : undefined,
+    }),
   )
   return { html, clicks: () => clicked }
 }
 
 const roleClassSrc = extractRoleClass(bubbleSource)
 const systemBranch = extractSystemBranch(bubbleSource)
+/** Slice the FatiaoAI balance branch (a second, independent system branch). */
+function extractTopupBranch(src) {
+  const at = src.indexOf("if (message.role === 'system' && topupAction")
+  assert.ok(at >= 0, 'MessageBubble.tsx must keep the system + topupAction branch')
+  const open = src.indexOf('{', at)
+  let depth = 0
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++
+    else if (src[i] === '}') {
+      depth--
+      if (depth === 0) return src.slice(at, i + 1)
+    }
+  }
+  assert.fail('the topup branch must be a balanced block')
+}
+const topupBranch = extractTopupBranch(bubbleSource)
 const SYSTEM_ROW = { role: 'system', content: ZH_NETWORK_COPY, id: 'm1', createdAt: 0 }
 
 {
@@ -269,6 +328,51 @@ const SYSTEM_ROW = { role: 'system', content: ZH_NETWORK_COPY, id: 'm1', created
   check(!/<button/.test(assistant.html), 'a non-system row never grows the retry button')
 }
 
+// ── B3. the FatiaoAI balance row renders the in-place top-up button ────────
+{
+  const zhBalance = t('zh', 'chat.err.E_MODEL_BALANCE')
+  const balanceRow = { role: 'system', content: zhBalance, id: 'm4', createdAt: 0 }
+  const withTopup = await renderSystemBranch(topupBranch, roleClassSrc, {
+    message: balanceRow,
+    topupAction: { label: t('zh', 'chat.fatiao.topupAction'), onTopup: () => {} },
+  })
+  check(
+    withTopup.html.includes('data-ft-chat-fatiao-topup="1"'),
+    'a FatiaoAI balance row with a topup action renders [data-ft-chat-fatiao-topup="1"]',
+  )
+  check(withTopup.html.includes(t('zh', 'chat.fatiao.topupAction')), 'the top-up label is the shipped zh copy')
+  check(withTopup.html.includes(zhBalance), 'the balance sentence stays the row body')
+  check(/<button/.test(withTopup.html), 'the top-up action is a real button')
+  check(withTopup.html.includes('ft-bubble-actions'), 'the top-up button reuses the shared .ft-bubble-actions row')
+  check(
+    /onClick=\{\(\) => topupAction\.onTopup\(\)\}/.test(topupBranch),
+    'the top-up button is wired to topupAction.onTopup',
+  )
+  check(
+    bubbleSource.includes('topupAction?: { label: string; onTopup: () => void }'),
+    'MessageBubble declares the topupAction prop (label + handler)',
+  )
+
+  const enTopup = await renderSystemBranch(topupBranch, roleClassSrc, {
+    message: { role: 'system', content: t('en', 'chat.err.E_MODEL_BALANCE'), id: 'm5', createdAt: 0 },
+    topupAction: { label: t('en', 'chat.fatiao.topupAction'), onTopup: () => {} },
+  })
+  check(enTopup.html.includes(t('en', 'chat.fatiao.topupAction')), 'the en balance row renders the en top-up label')
+  check(!CJK.test(enTopup.html), 'the en top-up label carries no CJK')
+
+  // No action supplied (the non-FatiaoAI / preview / running paths) → no button.
+  const withoutTopup = await renderSystemBranch(topupBranch, roleClassSrc, { message: balanceRow })
+  check(
+    !/<button/.test(withoutTopup.html) && !withoutTopup.html.includes('data-ft-chat-fatiao-topup'),
+    'without a topup action the balance row grows no Steam button (non-FatiaoAI provider)',
+  )
+  const assistant = await renderSystemBranch(topupBranch, roleClassSrc, {
+    message: { role: 'assistant', content: 'answer', id: 'm6', createdAt: 0 },
+    topupAction: { label: '充值', onTopup: () => {} },
+  })
+  check(!/<button/.test(assistant.html), 'a non-system row never grows the top-up button')
+}
+
 // ── B2. mutation: forcing the guard false must lose the button (red) ───────
 {
   const mutated = bubbleSource.replace("&& retry) {", '&& retry && false) {')
@@ -299,7 +403,7 @@ const SYSTEM_ROW = { role: 'system', content: ZH_NETWORK_COPY, id: 'm1', created
   )
   const chatPanel = readFileSync(join(here, 'ChatPanel.tsx'), 'utf8')
   check(
-    /<MessageList onSend=\{\(text\) => onSend\(text\)\}/.test(chatPanel),
+    /<MessageList[\s\S]*?onSend=\{\(text\) => onSend\(text\)\}/.test(chatPanel),
     'ChatPanel keeps the single onSend path the retry click reuses',
   )
   check(
@@ -309,6 +413,81 @@ const SYSTEM_ROW = { role: 'system', content: ZH_NETWORK_COPY, id: 'm1', created
   check(
     t('zh', 'output.workspace.retry') === '重试' && t('en', 'output.workspace.retry') === 'Retry',
     'i18n.ts still ships zh 重试 / en Retry for that key (no new key was added)',
+  )
+}
+
+// ── D. wiring: the balance reminder DELEGATES to Settings ▸ Model ▸ top-up ──
+// The owner's UX: the chat area raises a reminder, it never hosts a second Steam
+// checkout. Acting on it jumps to Settings ▸ Model ▸ FatiaoAI ▸ top-up modal.
+{
+  check(listSource.includes('topupAction={buildTopup(m)}'), 'MessageList passes the top-up action into MessageBubble')
+  const build = listSource.slice(listSource.indexOf('const buildTopup'), listSource.indexOf('const lastContentLen'))
+  check(build.length > 0, 'MessageList keeps the buildTopup helper')
+  check(/isBalanceErrorRow\(last\.content, locale, t\)/.test(listSource), 'the balance row is identified by its localized copy')
+  check(/if \(!fatiaoActive \|\| !onOpenFatiaoTopup \|\| isPreview \|\| isRunning\) return undefined/.test(build), 'no reminder without a FatiaoAI session, an opener, or while running / in preview')
+  check(/m\.role !== 'system'/.test(build), 'buildTopup arms the button for system rows only')
+  check(/m\.id !== lastBalanceErrorId/.test(build), 'buildTopup arms only the last balance error row')
+  check(/onTopup: onOpenFatiaoTopup/.test(build), 'the click delegates to the opener instead of mounting a modal')
+  check(listSource.includes("t(locale, 'chat.fatiao.topupAction')"), 'the inline label is the chat.fatiao.topupAction key')
+
+  const chatPanel = readFileSync(join(here, 'ChatPanel.tsx'), 'utf8')
+  check(chatPanel.includes('isFatiaoProviderId(sessionProviderId)'), 'ChatPanel derives fatiaoActive through the shared provider predicate')
+  check(chatPanel.includes('modelOverride?.providerId ?? lastChatModel?.providerId ?? defaultProvider'), 'ChatPanel falls back to the persisted/default provider when the session override is null')
+  check(chatPanel.includes('data-ft-chat-balance-banner="1"'), 'ChatPanel renders the dismissible balance banner')
+  check(chatPanel.includes('data-ft-chat-balance-banner-btn="1"'), 'the banner has a primary reminder button')
+  check(chatPanel.includes('data-ft-chat-balance-banner-dismiss="1"'), 'the banner has a subtle dismiss control')
+  check(chatPanel.includes('chat.fatiao.balanceBannerTitle'), 'the banner title is localized')
+  check(!chatPanel.includes('FatiaoTopupModal'), 'ChatPanel no longer mounts a duplicate <FatiaoTopupModal> (owner UX correction)')
+  check(!chatPanel.includes('modelAuthOAuthQuotas'), 'ChatPanel no longer fetches balances itself — the OAuth section owns that')
+  check(
+    /onOpenFatiaoTopup=\{onOpenFatiaoTopup \? openTopup : undefined\}/.test(chatPanel),
+    'ChatPanel hands the inline row a delegation handler only when the shell can navigate',
+  )
+  check(
+    /setDismissedBalanceId\(balanceErrorId\)[\s\S]{0,160}onOpenFatiaoTopup\?\.\(\)/.test(chatPanel),
+    'acting on the reminder spends it for that message id, then delegates navigation',
+  )
+  check(/onClick=\{openTopup\}/.test(chatPanel), 'the banner button calls the shared delegation handler')
+  check(
+    /if \(!onOpenFatiaoTopup\) return/.test(chatPanel) || /Boolean\(onOpenFatiaoTopup\)/.test(chatPanel),
+    'the banner is withheld when the shell cannot open the top-up page',
+  )
+
+  // AppShell is the only owner of the navigation, exactly like oauthLoginIntent.
+  const appShell = readFileSync(join(here, '..', 'layout', 'AppShell.tsx'), 'utf8')
+  check(appShell.includes('onOpenFatiaoTopup={openFatiaoTopupInSettings}'), 'AppShell passes the navigation handler into <ChatPanel>')
+  check(
+    /const openFatiaoTopupInSettings = useCallback\(\(\) => \{[\s\S]*?enterSettings\('model'\)[\s\S]*?setOauthTopupIntent\(\{[\s\S]*?FATIAOAI_OAUTH_PROVIDER_ID/.test(appShell),
+    'the handler selects Settings ▸ Model and raises a FatiaoAI top-up intent',
+  )
+  check(
+    /const \[oauthTopupIntent, setOauthTopupIntent\] = useState<\{ providerId: string; nonce: number \} \| null>\(null\)/.test(appShell),
+    'AppShell keeps the intent state (providerId + nonce)',
+  )
+  check(
+    /const consumeOAuthTopupIntent = useCallback\(\(\) => setOauthTopupIntent\(null\), \[\]\)/.test(appShell),
+    'AppShell exposes the one-shot consume callback',
+  )
+  check(
+    appShell.includes('oauthTopupIntent={oauthTopupIntent}') && appShell.includes('onConsumeOAuthTopupIntent={consumeOAuthTopupIntent}'),
+    'AppShell threads the intent into <SettingsPanel>',
+  )
+
+  const settingsPanel = readFileSync(join(here, '..', 'layout', 'SettingsPanel.tsx'), 'utf8')
+  check(
+    settingsPanel.includes('initialTopupIntent={oauthTopupIntent}') && settingsPanel.includes('onConsumeTopupIntent={onConsumeOAuthTopupIntent}'),
+    'SettingsPanel forwards the intent to <OAuthProvidersSection>',
+  )
+
+  // OAuthProvidersSection owns the single Steam top-up modal.
+  const oauthSection = readFileSync(join(here, '..', 'layout', 'OAuthProvidersSection.tsx'), 'utf8')
+  check(/topupIntentNonceRef\.current === intent\.nonce/.test(oauthSection), 'the top-up intent is nonce-guarded so a tab switch cannot re-open a stale modal')
+  check(/intent\.providerId !== FATIAOAI_OAUTH_PROVIDER_ID/.test(oauthSection), 'only a FatiaoAI intent is consumed')
+  check(oauthSection.includes('setTopupOpen(true)'), 'a connected FatiaoAI account opens the existing top-up modal')
+  check(/onConsumeTopupIntent\?\.\(\)/.test(oauthSection), 'the intent is consumed exactly once')
+  check(
+    /<FatiaoTopupModal[\s\S]*?open=\{topupOpen\}/.test(oauthSection),
+    'the only <FatiaoTopupModal> mount lives in the OAuth section',
   )
 }
 

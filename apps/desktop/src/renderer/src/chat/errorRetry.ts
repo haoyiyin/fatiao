@@ -37,7 +37,8 @@ const RETRYABLE = new Set(RETRYABLE_CODES)
 
 export type AgentErrorLike = { message?: string; fatiaoCode?: string }
 
-type Translate = (locale: string, key: string) => string
+export type TranslateFn = (locale: string, key: string) => string
+type Translate = TranslateFn
 
 /**
  * Runtime transport noise that reached the UI as if it were a sentence.
@@ -125,4 +126,34 @@ export function isRetryableErrorRow(
     // `t()` returns the key itself when nothing ships it — never match that.
     return copy !== `chat.err.${code}` && copy === s
   })
+}
+
+/**
+ * Is this rendered system row the FatiaoAI out-of-credits row?
+ *
+ * Same persistence constraint as `isRetryableErrorRow`: the row keeps localized
+ * text, not a code, so the only honest test is the copy itself. A row written in
+ * another language, or a raw key that never resolved, is deliberately NOT a
+ * match — the top-up affordance belongs to a row the user can actually read.
+ */
+export function isBalanceErrorRow(
+  content: string,
+  locale: string,
+  translate: TranslateFn,
+): boolean {
+  const s = String(content ?? '').trim()
+  if (!s) return false
+  const copy = translate(locale, 'chat.err.E_MODEL_BALANCE')
+  return copy !== 'chat.err.E_MODEL_BALANCE' && copy === s
+}
+
+/**
+ * Is this provider id a FatiaoAI account?
+ *
+ * Deliberately exact — no prefix match, no `custom_fatiaoai` allowance. The
+ * Steam top-up door spends real money and must never appear for an unrelated
+ * provider that merely happens to contain the brand name.
+ */
+export function isFatiaoProviderId(providerId: string | null | undefined): boolean {
+  return providerId === 'fatiaoai-oauth' || providerId === 'fatiaoai'
 }

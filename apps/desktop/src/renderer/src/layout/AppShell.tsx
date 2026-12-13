@@ -24,6 +24,7 @@ import { loadLayout, saveLayout } from '../state/storage'
 import { buildBotAvatarPrompt } from '../bots/BotAvatar'
 import { DEFAULT_OVERLAY_PCT, clampOverlayPct, hostWidthForWindow } from './overlayClamp'
 import { shouldCollapseOutputOnEscape } from './overlayEscape'
+import { FATIAOAI_OAUTH_PROVIDER_ID } from './quotaRingModel'
 import type { LayoutState } from '../types/session'
 import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
@@ -104,6 +105,15 @@ export default function AppShell(): JSX.Element {
    * re-mount (tab switch) does not re-open a stale form.
    */
   const [oauthLoginIntent, setOauthLoginIntent] = useState<{ providerId: string; nonce: number } | null>(null)
+  /**
+   * Pending "open the FatiaoAI top-up modal" request, raised by the chat-area
+   * balance reminder. Same nonce/consume contract as `oauthLoginIntent`: the
+   * nonce keeps a second click meaningful, and consuming it at the Model tab
+   * means a later tab switch can never re-open a stale Steam checkout.
+   */
+  const [oauthTopupIntent, setOauthTopupIntent] = useState<{ providerId: string; nonce: number } | null>(null)
+  /** Monotonic nonce source — a Date.now() pair inside one tick would collide. */
+  const topupIntentSeqRef = useRef(0)
   /** Plugin config jump target + remount key so PluginsPanel applies initialSelectedId per event. */
   const [pluginConfigTarget, setPluginConfigTarget] = useState<string | null>(null)
   const [marketplacePanelKey, setMarketplacePanelKey] = useState(0)
@@ -356,6 +366,21 @@ export default function AppShell(): JSX.Element {
   }, [enterSettings])
 
   const consumeOAuthLoginIntent = useCallback(() => setOauthLoginIntent(null), [])
+  const consumeOAuthTopupIntent = useCallback(() => setOauthTopupIntent(null), [])
+
+  /**
+   * Chat-area balance reminder → Settings ▸ Model ▸ FatiaoAI ▸ top-up modal.
+   * `enterSettings` keeps the return-view bookkeeping (a Settings view with no
+   * exit is a dead end), then the intent hands the actual modal to the OAuth
+   * section, which owns the only Steam top-up UI.
+   */
+  const openFatiaoTopupInSettings = useCallback(() => {
+    enterSettings('model')
+    setOauthTopupIntent({
+      providerId: FATIAOAI_OAUTH_PROVIDER_ID,
+      nonce: ++topupIntentSeqRef.current,
+    })
+  }, [enterSettings])
 
   // Any plugin's own UI can jump to the generic plugin page (shell.main.plugin)
   // without owning the sidebar's onMainViewChange prop.
@@ -531,6 +556,7 @@ export default function AppShell(): JSX.Element {
       onQueueSendNow={(id) => promoteQueuedMessage(store.activeSessionId ?? '', id)}
       queueBusy={queueBusy}
       peerBots={peerBots}
+      onOpenFatiaoTopup={openFatiaoTopupInSettings}
       onEditSave={(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases) => editAndRerun(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases)}
     />
   )
@@ -646,6 +672,8 @@ export default function AppShell(): JSX.Element {
             onClose={closeSettings}
             oauthLoginIntent={oauthLoginIntent}
             onConsumeOAuthLoginIntent={consumeOAuthLoginIntent}
+            oauthTopupIntent={oauthTopupIntent}
+            onConsumeOAuthTopupIntent={consumeOAuthTopupIntent}
           />
         ) : (
           <div

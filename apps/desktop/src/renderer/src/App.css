@@ -819,6 +819,54 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   flex-direction: column;
 }
 .ft-chat-messages-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* FatiaoAI out-of-credits prompt, rendered immediately above the composer. It is
+   a non-blocking strip (not a modal): the user can keep reading the transcript,
+   dismiss it, or jump straight to the Steam Wallet top-up. */
+.ft-chat-balance-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+  margin: 0 8px 4px;
+  padding: 8px 12px;
+  border: var(--ft-border-strong);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-warn-bg);
+  color: var(--ft-text);
+  font-size: 12.5px;
+}
+.ft-chat-balance-banner-text {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-weight: 500;
+}
+.ft-chat-balance-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ft-chat-balance-banner-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--ft-radius-sm);
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ft-chat-balance-banner-dismiss:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
 /* F4 — 「加载更早消息」. A centred ghost pill at the top of the transcript. Token
    names are the ones declared in BOTH theme blocks: `--ft-border` is the border
    SHORTHAND (never `1px solid var(...)`), the hover foreground is

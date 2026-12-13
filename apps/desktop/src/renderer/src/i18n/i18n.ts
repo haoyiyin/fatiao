@@ -509,6 +509,9 @@ export type MessageKey =
   | 'chat.gapDivider.today'
   | 'chat.gapDivider.yesterday'
   | 'chat.gapDivider.older'
+  | 'chat.fatiao.topupAction'
+  | 'chat.fatiao.balanceBannerTitle'
+  | 'chat.fatiao.balanceBannerDismiss'
   | 'chat.notice.modelSwitched'
   | 'chat.notice.outputTruncated'
   | 'chat.err.E_NO_CREDENTIALS'
@@ -1018,7 +1021,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS': '已有一笔充值正在进行中。',
   'oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE': '该订单当前无法确认入账。',
   'oauth.fatiao.links.pricing': '模型价格',
-  'oauth.fatiao.links.docs': '帮助文档',
+  'oauth.fatiao.links.docs': '文档',
   'oauth.fatiao.links.viewPricing': '查看模型价格',
   'oauth.fatiao.links.billingGuide': '计费与充值说明',
   'oauth.fatiao.links.livePricing': '实时价格表',
@@ -1352,6 +1355,9 @@ const zh: Record<MessageKey, string> = {
   'chat.gapDivider.today': '{time}',
   'chat.gapDivider.yesterday': '昨天 {time}',
   'chat.gapDivider.older': '{date} {time}',
+  'chat.fatiao.topupAction': '前往 Steam 钱包充值',
+  'chat.fatiao.balanceBannerTitle': 'Fatiao AI 余额不足',
+  'chat.fatiao.balanceBannerDismiss': '关闭',
   // One neutral line after a silent model fallback (the user's model could not
   // hold even the smallest request). No model name, no window, no jargon —
   // `MODEL_SWITCHED_NOTICE_KEY` in main emits the KEY, the renderer resolves it.
@@ -1870,7 +1876,7 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.topup.error.E_TOPUP_IN_PROGRESS': 'Another top-up is already in progress.',
   'oauth.fatiao.topup.error.E_ORDER_NOT_FINALIZABLE': 'This order cannot be credited right now.',
   'oauth.fatiao.links.pricing': 'Model Pricing',
-  'oauth.fatiao.links.docs': 'Help Docs',
+  'oauth.fatiao.links.docs': 'Docs',
   'oauth.fatiao.links.viewPricing': 'View Model Pricing',
   'oauth.fatiao.links.billingGuide': 'Billing & Top-Up Guide',
   'oauth.fatiao.links.livePricing': 'Live Pricing',
@@ -2202,6 +2208,9 @@ const en: Record<MessageKey, string> = {
   'chat.gapDivider.today': '{time}',
   'chat.gapDivider.yesterday': 'Yesterday {time}',
   'chat.gapDivider.older': '{date} at {time}',
+  'chat.fatiao.topupAction': 'Top up via Steam Wallet',
+  'chat.fatiao.balanceBannerTitle': 'Fatiao AI balance exhausted',
+  'chat.fatiao.balanceBannerDismiss': 'Dismiss',
   // One neutral line after a silent model fallback. No model name, no window,
   // no jargon (see MODEL_SWITCHED_NOTICE_KEY in main).
   'chat.notice.modelSwitched': 'This turn had a lot of content, so it was completed with a different model.',

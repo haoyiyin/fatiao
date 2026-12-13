@@ -8,7 +8,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { HeroHeatmap } from './HeroHeatmap'
 import MessageBubble from './MessageBubble'
-import { isRetryableErrorRow, retryTargetText } from './errorRetry'
+import { isBalanceErrorRow, isRetryableErrorRow, retryTargetText } from './errorRetry'
 // #203：时间间隔分隔条（纯函数，固定 now 在 selfcheck 里跑）。
 import { shouldShowGapBetween, gapDividerParts, gapDividerAbsolute } from './gapTimestamps'
 import {
@@ -84,6 +84,8 @@ export default function MessageList({
   session,
   onEditSave,
   running,
+  fatiaoActive,
+  onOpenFatiaoTopup,
 }: {
   onSend?: (text: string) => void
   /** When set, render this session instead of store.activeSessionId (history preview). */
@@ -97,6 +99,10 @@ export default function MessageList({
     knowledgeBases?: { id: string; name: string }[],
   ) => void
   running?: boolean
+  /** True only when the active session actually runs on a FatiaoAI provider. */
+  fatiaoActive?: boolean
+  /** Opens the in-place Steam top-up modal from the balance-error row. */
+  onOpenFatiaoTopup?: () => void
 }): JSX.Element {
   const { store, dispatch, hasOlderMessages, loadingOlderMessages, loadOlderMessages } = useSession()
   const { settings } = useSettings()
@@ -311,6 +317,19 @@ export default function MessageList({
     if (!onSend || !retryText || isPreview) return undefined
     if (m.role !== 'system' || m.id !== lastSystemErrorId) return undefined
     return { label: t(locale, 'output.workspace.retry'), onRetry: () => onSend(retryText) }
+  }
+  // FatiaoAI out-of-credits: same row-ownership rule as retry (the LAST system
+  // row only), but gated on the session's provider. A balance failure on
+  // OpenAI/Anthropic/Gemini/custom keys must never grow a Steam top-up button.
+  const lastBalanceErrorId = (() => {
+    const last = transcript[transcript.length - 1]
+    if (!last || last.role !== 'system') return null
+    return isBalanceErrorRow(last.content, locale, t) ? last.id : null
+  })()
+  const buildTopup = (m: { id: string; role: string }): { label: string; onTopup: () => void } | undefined => {
+    if (!fatiaoActive || !onOpenFatiaoTopup || isPreview || isRunning) return undefined
+    if (m.role !== 'system' || m.id !== lastBalanceErrorId) return undefined
+    return { label: t(locale, 'chat.fatiao.topupAction'), onTopup: onOpenFatiaoTopup }
   }
   const lastContentLen = lastMsg?.content?.length ?? 0
   // Thinking-only stream never bumps content length — pin must track thinking growth too.
@@ -715,6 +734,7 @@ export default function MessageList({
                 nestedTools={m.role === 'assistant' ? toolsByAssistantId.get(m.id) : undefined}
                 suppressOwnThinking={suppressOwnThinkingIds.has(m.id)}
                 retry={buildRetry(m)}
+                topupAction={buildTopup(m)}
                 processRail={railByAssistantId.has(m.id) ? <TurnProcessRail key={railByAssistantId.get(m.id)!.turnKey} group={railByAssistantId.get(m.id)!} /> : undefined}
                 onEditSave={
                   onEditSave && active

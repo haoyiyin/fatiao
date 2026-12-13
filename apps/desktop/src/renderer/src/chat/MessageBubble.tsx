@@ -472,6 +472,14 @@ interface MessageBubbleProps {
    */
   suppressOwnThinking?: boolean
   retry?: { label: string; onRetry: () => void }
+  /**
+   * Optional FatiaoAI balance affordance for the out-of-credits system row.
+   * MessageList only supplies it when the active session runs on a FatiaoAI
+   * provider, the last transcript row is the balance error, no run is in flight
+   * and the panel can actually open the Steam top-up modal. Keeping it separate
+   * from `retry` means the transient-failure row keeps its exact contract.
+   */
+  topupAction?: { label: string; onTopup: () => void }
   processRail?: ReactNode
 }
 
@@ -479,7 +487,7 @@ export function editWidthAtLeastBody(bodyWidth: number): number {
   return Math.max(320, bodyWidth)
 }
 
-function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, suppressOwnThinking, retry, processRail }: MessageBubbleProps): JSX.Element {
+function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, suppressOwnThinking, retry, topupAction, processRail }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
@@ -945,6 +953,30 @@ function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionI
               inherit that, or the label reads as part of the failure sentence. */}
           <Button size="small" style={{ fontStyle: 'normal' }} onClick={() => retry.onRetry()}>
             {retry.label}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  // FatiaoAI ran out of calling credit: the row that reports it is also the
+  // shortest path to fixing it. Same layout as the retry row above (a small antd
+  // Button inside .ft-bubble-actions, with the italic sentence left untouched) so
+  // the two terminal-failure rows read as one family. The caller withholds this
+  // action for every non-FatiaoAI provider.
+  if (message.role === 'system' && topupAction) {
+    return (
+      <div className={roleClass(message.role)}>
+        {message.content}
+        <div className="ft-bubble-actions" style={{ marginTop: 6 }}>
+          <Button
+            size="small"
+            type="primary"
+            data-ft-chat-fatiao-topup="1"
+            style={{ fontStyle: 'normal' }}
+            onClick={() => topupAction.onTopup()}
+          >
+            {topupAction.label}
           </Button>
         </div>
       </div>

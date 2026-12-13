@@ -27,6 +27,10 @@ interface SettingsPanelProps {
   oauthLoginIntent?: { providerId: string; nonce: number } | null
   /** Clears the intent once the OAuth section has consumed it. */
   onConsumeOAuthLoginIntent?: () => void
+  /** "open the FatiaoAI top-up modal" jump (chat-area balance reminder). */
+  oauthTopupIntent?: { providerId: string; nonce: number } | null
+  /** Clears the top-up intent once the OAuth section has consumed it. */
+  onConsumeOAuthTopupIntent?: () => void
 }
 
 export default function SettingsPanel({
@@ -35,6 +39,8 @@ export default function SettingsPanel({
   onClose,
   oauthLoginIntent = null,
   onConsumeOAuthLoginIntent,
+  oauthTopupIntent = null,
+  onConsumeOAuthTopupIntent,
 }: SettingsPanelProps): JSX.Element {
   const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox } = useSettings()
   const { locale } = settings
@@ -228,6 +234,8 @@ export default function SettingsPanel({
             <OAuthProvidersSection
               initialLoginIntent={oauthLoginIntent}
               onConsumeLoginIntent={onConsumeOAuthLoginIntent}
+              initialTopupIntent={oauthTopupIntent}
+              onConsumeTopupIntent={onConsumeOAuthTopupIntent}
             />
             <CustomModelsSection />
           </>
