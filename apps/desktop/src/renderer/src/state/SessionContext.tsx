@@ -512,10 +512,15 @@ const defaultState: SessionsStore = {
  * 默认字段与普通会话新建时一致：权限走 `makeSession` 的 skip 默认，正文/成果为空。
  * id 固定 ⇒ 它的上下文永久累积（Muse 式），是开机唯一会落上的会话。
  */
-const makeMainChatRow = (botId: string = DEFAULT_BOT_ID): Session => ({
-  ...makeSession(mainChatId(botId), null, botId),
-  title: MAIN_CHAT_TITLE,
-})
+const makeMainChatRow = (botId: string = DEFAULT_BOT_ID): Session => {
+  const base = makeSession(mainChatId(botId), null, botId)
+  const savedPerm = loadSettings().lastPermissionMode
+  return {
+    ...base,
+    title: MAIN_CHAT_TITLE,
+    ...(savedPerm ? { permissionMode: migratePermissionMode(savedPerm) } : {}),
+  }
+}
 
 /**
  * 开机状态（spec §3 A2）。两条语义换掉了旧的「开机落 hero、只清选中」：
