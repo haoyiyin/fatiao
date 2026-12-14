@@ -457,9 +457,6 @@ await test('kimi selfcheck: forwardRequest passes ctx.signal to upstream fetch',
   }
 })
 
-console.log(`\n${passed} passed, ${failed} failed`)
-process.exit(failed > 0 ? 1 : 0)
-
 async function withDeadline(promise, ms, label) {
   let timer
   const guard = new Promise((_, reject) => {
@@ -471,3 +468,101 @@ async function withDeadline(promise, ms, label) {
     clearTimeout(timer)
   }
 }
+
+
+// === New pins: dynamic reasoning/input, string/percent usage, readQuota timeout/401 ===
+test('parseKimiUsageResponse: used_percent/remaining_percent + usageUrl', () => {
+  const snap = parseKimiUsageResponse({ limits: [{ window: { duration: 1, timeUnit: 'TIME_UNIT_HOUR' }, detail: { used_percent: 25, limit: 200, resetTime: '2026-12-07T00:00:00Z' } }] }, { usageUrl: 'https://example.test/usage' })
+  assert.strictEqual(snap.windows[0].used, 50)
+  assert.strictEqual(snap.usageUrl, 'https://example.test/usage')
+  const snap2 = parseKimiUsageResponse({ usage: { remaining_percent: '60', limit: '100', resetTime: '2026-12-07T00:00:00Z' } })
+  assert.strictEqual(snap2.windows[0].used, 40)
+  const snap3 = parseKimiUsageResponse({ usage: { used: '30', limit: '200', resetTime: '2026-12-07T00:00:00Z' } })
+  assert.strictEqual(snap3.windows[0].used, 30)
+})
+
+await test('kimi selfcheck: listModels dynamic reasoning/input/context + dedupe', async () => {
+  const adapter = createKimiOAuthAdapter({ dataRoot: tempDir })
+  const cred = { type: 'oauth', access: 'tok', region: 'global' }
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({ data: [
+    { id: 'kimi-k2.5', name: 'K2.5', context_length: 131072 },
+    { id: 'custom-thinking', supports_reasoning: true, supports_vision: true, context_window: 64000 },
+    { id: 'plain', reasoning: false, thinking: true, input_modalities: ['text'], max_input_tokens: 32000 },
+    { id: 'kimi-k2.5', name: 'dup' },
+  ] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  try {
+    const models = await adapter.listModels({ dataRoot: tempDir }, cred)
+    assert.equal(models.filter(m => m.id === 'kimi-k2.5').length, 1)
+    const k25 = models.find(m => m.id === 'kimi-k2.5')
+    assert.equal(k25.reasoning, true); assert.deepEqual(k25.input, ['text', 'image']); assert.equal(k25.contextWindow, 131072)
+    const ct = models.find(m => m.id === 'custom-thinking')
+    assert.equal(ct.reasoning, true); assert.deepEqual(ct.input, ['text', 'image']); assert.equal(ct.contextWindow, 64000)
+    const plain = models.find(m => m.id === 'plain')
+    assert.equal(plain.reasoning, false, 'boolean reasoning wins over thinking flag')
+    assert.deepEqual(plain.input, ['text']); assert.equal(plain.contextWindow, 32000)
+  } finally { globalThis.fetch = realFetch }
+})
+
+await test('kimi selfcheck: readQuota uses fetchWithTimeout(signal+15s) and 401 => OAuthCredentialExpiredError', async () => {
+  const { OAuthCredentialExpiredError } = await import('../types.ts')
+  const adapter = createKimiOAuthAdapter({ dataRoot: tempDir })
+  const cred = { type: 'oauth', access: 'tok', refresh: 'r', region: 'global' }
+  const realFetch = globalThis.fetch
+  let seenSignal = null
+  globalThis.fetch = async (_u, init) => { seenSignal = init?.signal; return new Response('unauth', { status: 401 }) }
+  try {
+    const ctrl = new AbortController()
+    await assert.rejects(() => adapter.readQuota({ dataRoot: tempDir, signal: ctrl.signal }, cred), OAuthCredentialExpiredError)
+    assert.ok(seenSignal, 'readQuota fetch must receive a signal')
+    assert.notStrictEqual(seenSignal, ctrl.signal, 'signal should be combined timeout signal from fetchWithTimeout')
+    ctrl.abort()
+    await assert.rejects(() => adapter.readQuota({ dataRoot: tempDir, signal: ctrl.signal }, cred))
+  } finally { globalThis.fetch = realFetch }
+})
+
+// === listModels 401 => single refresh + single retry ===
+// Regression: a stale Kimi access token made model discovery silently fall back
+// to the static list instead of refreshing once and retrying.
+await test('kimi selfcheck: listModels refreshes once on HTTP 401 and returns discovered models from the retry', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-kimi-401-'))
+  const store = { data: new Map(), async read(id) { return this.data.get(id) }, async modify(id, fn) { const next = await fn(this.data.get(id)); this.data.set(id, next); return next }, async delete(id) { this.data.delete(id) } }
+  try {
+    const adapter = createKimiOAuthAdapter({ dataRoot: dir, credentialStore: store })
+    const realFetch = globalThis.fetch
+    let modelCalls = 0
+    let refreshCalls = 0
+    const seenAuth = []
+    globalThis.fetch = async (input, init) => {
+      const url = String(input)
+      if (url === 'https://api.kimi.ai/coding/v1/models') {
+        modelCalls++
+        seenAuth.push(init?.headers?.Authorization)
+        if (modelCalls === 1) return new Response('unauthorized', { status: 401 })
+        return new Response(JSON.stringify({ data: [{ id: 'kimi-k3', name: 'Kimi K3', context_length: 300000 }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url === 'https://auth.kimi.ai/api/oauth/token') {
+        refreshCalls++
+        return new Response(JSON.stringify({ access_token: 'fresh-token', refresh_token: 'fresh-refresh', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    }
+    try {
+      const cred = { type: 'oauth', access: 'stale-token', refresh: 'kimi-refresh', expires: Date.now() + 3600_000, region: 'global' }
+      await store.modify('kimi-oauth', async () => cred)
+      const models = await adapter.listModels({ dataRoot: dir }, cred)
+      assert.strictEqual(refreshCalls, 1, 'refresh must run exactly once on 401')
+      assert.strictEqual(modelCalls, 2, 'listModels must retry /models exactly once')
+      assert.strictEqual(seenAuth[0], 'Bearer stale-token', 'first /models call uses the stored access token')
+      assert.strictEqual(seenAuth[1], 'Bearer fresh-token', 'retry must use the renewed access token')
+      assert.ok(models.some(m => m.id === 'kimi-k3'), `discovered models must come from the retry, got ${models.map(m => m.id).join(',')}`)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed > 0 ? 1 : 0)
