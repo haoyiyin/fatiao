@@ -93,7 +93,7 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
     id: 'chatgpt-api',
     displayName: 'ChatGPT',
     authKinds: ['pkce'],
-    quotaSupport: 'unavailable',
+    quotaSupport: 'hybrid',
     usageUrl: 'https://chatgpt.com/settings/usage',
     endpoints: ['chatgpt.com']
   },
