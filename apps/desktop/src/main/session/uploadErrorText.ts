@@ -181,7 +181,7 @@ export function uploadWarning(code: UploadWarnCode, vars: UploadWarnVars = {}): 
       const from = vars.from ?? ''
       const to = vars.to ?? ''
       return {
-        message: `“${from}” 的文件名清洗后为空，已改名为“${to}”上传`,
+        message: `“${from}” 的文件名已规范化，已改名为“${to}”上传`,
         fatiaoCode: code,
         vars: { ...vars, from, to },
       }

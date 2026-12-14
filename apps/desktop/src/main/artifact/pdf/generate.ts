@@ -1,5 +1,5 @@
 import { BrowserWindow, app } from 'electron'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'fs'
 
 /** Unlink a file, ignoring ENOENT (hash cache cleanup). */
 function tryUnlinkSync(fp: string): void {
@@ -23,6 +23,14 @@ import {
   type WorkAccounting,
 } from '../export'
 import { recordDegradation } from '../exportFormats'
+import { writeFileAtomicSync } from '../writeAtomic'
+
+/** Retry-aware atomic commit for PDF bytes (Windows EPERM/EBUSY safe). */
+function writePdfAtomic(pdfFileAbs: string, buf: Buffer): void {
+  const dir = dirname(pdfFileAbs)
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  writeFileAtomicSync(pdfFileAbs, buf)
+}
 
 // ── HTML escape ──
 
@@ -381,6 +389,7 @@ function getPdfWindow(): Promise<BrowserWindow> {
     win.webContents.on('render-process-gone', () => {
       _pdfWindow = null
       _pdfWindowReady = null
+      if (!win.isDestroyed()) win.destroy()
     })
     _pdfWindow = win
     return win
@@ -405,16 +414,23 @@ async function loadHtmlIntoWindow(win: BrowserWindow, html: string): Promise<voi
     const tmp = join(dir, 'page.html')
     writeFileSync(tmp, html, 'utf-8')
     const loaded = new Promise<void>((resolve, reject) => {
-      // 加载中途窗口销毁 → reject，防 serialized 队列永久毒化
-      wc.once('destroyed', () => reject(new Error('pdf window destroyed during load')))
-      const done = (): void => {
+      // 加载中途窗口销毁/渲染进程崩溃 → reject，防 serialized 队列永久毒化
+      const onDestroyed = (): void => reject(new Error('pdf window destroyed during load'))
+      const onGone = (): void => reject(new Error('pdf render-process-gone during load'))
+      const cleanup = (): void => {
         wc.removeListener('did-finish-load', done)
         wc.removeListener('did-fail-load', fail)
+        wc.removeListener('destroyed', onDestroyed)
+        wc.removeListener('render-process-gone', onGone)
+      }
+      wc.once('destroyed', onDestroyed)
+      wc.on('render-process-gone', onGone)
+      const done = (): void => {
+        cleanup()
         resolve()
       }
       const fail = (_e: unknown, code: number, desc: string): void => {
-        wc.removeListener('did-finish-load', done)
-        wc.removeListener('did-fail-load', fail)
+        cleanup()
         // ERR_ABORTED is normal when navigating away quickly
         if (code === -3) {
           resolve()
@@ -478,11 +494,7 @@ async function tryRasterPdf(html: string, pdfFileAbs: string, format?: PdfPrintF
       preferCSSPageSize: true,
       displayHeaderFooter: false,
     })
-    const dir = dirname(pdfFileAbs)
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    const tmp2 = `${pdfFileAbs}.tmp`
-    writeFileSync(tmp2, buf)
-    renameSync(tmp2, pdfFileAbs)
+    writePdfAtomic(pdfFileAbs, buf)
     return true
   } catch (e) {
     // P0-B4: raster capture failed → vector fallback. The deck still exports; label the downgrade.
@@ -518,12 +530,8 @@ function generatePdf(html: string, pdfFileAbs: string, opts?: { preferCssPageSiz
       }),
     })
 
-    // Write via tmp + rename for crash safety
-    const dir = dirname(pdfFileAbs)
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    const tmp = `${pdfFileAbs}.tmp`
-    writeFileSync(tmp, buf)
-    renameSync(tmp, pdfFileAbs)
+    // Write via retry-aware atomic commit for crash safety
+    writePdfAtomic(pdfFileAbs, buf)
   }).then((r) => ({ queueMs: r.queueMs, runMs: r.runMs }))
 }
 

@@ -1132,6 +1132,12 @@ export async function runPiGoal(
 
     if (event.type === 'auto_retry_start') {
       appendDiag(dataRoot, modelRetryDiagRow(event, { sessionId, runId }))
+      // Mid-stream disconnect: pi discards the partial attempt and restarts it.
+      // Reset our counters and tell the renderer to drop the partial text, else
+      // the retried attempt appends a second copy (3x duplicate partial text).
+      deltaSeq = 0
+      assistantTextChars = 0
+      emit({ sessionId, runId, kind: 'retry_reset', ts: Date.now() })
     }
 
     // Capture auto-retry failure.

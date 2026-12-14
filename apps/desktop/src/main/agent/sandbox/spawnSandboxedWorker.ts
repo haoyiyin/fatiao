@@ -249,6 +249,11 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     // reach the worker, or FATIAO_DISABLE_COMPILE_CACHE=1 would silently keep
     // the cache on in the DEFAULT (sandboxed) seat and only work in-process.
     'FATIAO_DISABLE_COMPILE_CACHE',
+    // Proxy + custom CA passthrough: corporate proxies and private CA bundles must
+    // reach the DEFAULT sandboxed-worker seat, or model requests fail only there.
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+    'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+    'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
   ]
   const env: NodeJS.ProcessEnv = {}
   for (const k of pass) {

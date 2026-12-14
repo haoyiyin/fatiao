@@ -28,21 +28,34 @@ function tmpPathFor(absPath: string): string {
  * EPERM/EEXIST，必须先删目标再 rename。删除只发生在这里 —— 也就是 tmp 已经写完并 fsync 之后，
  * 所以“用户已确认覆盖”的分支不会在写失败时丢掉原文件。
  */
+/** Synchronous bounded backoff for Windows lock retries (fs APIs here are sync). */
+function sleepSyncMs(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+const TRANSIENT_LOCK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'EEXIST'])
+
 function commitTmp(tmp: string, absPath: string): void {
-  try {
-    renameSync(tmp, absPath)
-    return
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code
-    if (code !== 'EPERM' && code !== 'EEXIST') throw err
+  // Windows: an existing target (or an AV/indexer transiently locking it) makes
+  // renameSync fail with EPERM/EBUSY/EACCES. Retry the rename itself first —
+  // NEVER unlink the destination blindly: if the second rename then fails,
+  // the user's original file would be destroyed.
+  let lastErr: unknown
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      renameSync(tmp, absPath)
+      return
+    } catch (err) {
+      lastErr = err
+      const code = (err as NodeJS.ErrnoException).code
+      if (!code || !TRANSIENT_LOCK_CODES.has(code)) throw err
+      if (attempt < 5) sleepSyncMs(Math.min(20 * 2 ** attempt, 160))
+    }
   }
-  // Windows：目标存在导致 rename 失败。目标可能不存在（竞态），unlink 失败可忽略。
-  try {
-    unlinkSync(absPath)
-  } catch {
-    // swallow — 目标不存在或已被删
-  }
-  renameSync(tmp, absPath)
+  // Bounded retries exhausted: throw WITHOUT unlinking the destination. The
+  // tmp file is fully written; the caller's cleanup removes tmp and the user's
+  // original file stays intact for a later retry.
+  throw lastErr
 }
 
 function cleanupTmp(tmp: string): void {

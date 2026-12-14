@@ -24,6 +24,7 @@ import { ipcMain } from 'electron'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import { z } from 'zod'
 import { isTrustedSender } from '../ipcSender'
+import { isPluginEnabledForAnyBot } from '../pluginsStore'
 import { getAnyPlugin } from './registry'
 import { SAFE_SLUG } from '../pluginManifest'
 import { invokePluginService } from '../plugins/hostBridge'
@@ -81,7 +82,8 @@ export async function handlePluginCall(
     return failure(err instanceof Error ? err.message : String(err))
   }
   if (!row) return failure(`plugin not found: ${slug}`)
-  if (!row.enabled) return failure(`plugin disabled: ${slug}`)
+  // Enabled on ANY bot (not just default) counts: one backend serves all bots.
+  if (!row.enabled && !isPluginEnabledForAnyBot(dataRoot, slug)) return failure(`plugin disabled: ${slug}`)
 
   try {
     const value = await invokePluginService(slug, method, args)
