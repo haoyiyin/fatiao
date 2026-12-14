@@ -6,8 +6,8 @@
 
 import http from 'node:http'
 import assert from 'node:assert/strict'
-import { parseClaudeRateLimitHeaders, parseClaudeCliUsageOutput } from './claudeLimits'
-import { createClaudeOAuthAdapter } from './claude.ts'
+import { parseClaudeRateLimitHeaders, parseClaudeCliUsageOutput, parseClaudeOAuthUsageResponse } from './claudeLimits'
+import { createClaudeOAuthAdapter, CLAUDE_FALLBACK_MODELS } from './claude.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
 
 let passCount = 0
@@ -440,6 +440,133 @@ async function testForwardRequestSignal() {
   }
 }
 
+async function testDynamicListModels() {
+  try {
+    const localStore = { store: {}, read: async (id) => localStore.store[id], modify: async (id, fn) => { localStore.store[id] = await fn(localStore.store[id]); return localStore.store[id] }, delete: async () => {} }
+    let calls = []
+    const fetchFn = async (url, init) => {
+      calls.push(String(url))
+      const u = new URL(String(url))
+      if (u.pathname === '/v1/models' && !u.searchParams.get('after_id')) return { ok: true, status: 200, json: async () => ({ data: [{ id: 'claude-opus-4-6', display_name: 'Opus 4.6', capabilities: { thinking: { supported: true }, image_input: { supported: true } }, max_input_tokens: 200000, max_tokens: 64000 }, { id: 'claude-old', lifecycle: 'retired' }, { id: '  ' }, { id: 'claude-opus-4-6' }], has_more: true, last_id: 'claude-opus-4-6' }) }
+      if (u.pathname === '/v1/models' && u.searchParams.get('after_id')) return { ok: true, status: 200, json: async () => ({ data: [{ id: 'claude-haiku-4-5', name: 'Haiku', capabilities: { thinking: { supported: false }, image_input: { supported: false } } }], has_more: false }) }
+      return { ok: false, status: 404, json: async () => ({}) }
+    }
+    const adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: localStore, apiBaseUrl: 'https://api.anthropic.com/v1' })
+    const models = await adapter.listModels({ dataRoot: '/tmp/test', signal: AbortSignal.timeout(5000) }, { type: 'oauth', access: 'tok' })
+    assert.equal(models.length, 2, 'retired/empty/dup filtered, pagination included')
+    assert.equal(models[0].name, 'Opus 4.6')
+    assert.equal(models[1].reasoning, false)
+    assert.deepEqual(models[1].input, ['text'])
+    assert.ok(!calls.some((c) => c.includes('/v1/v1/')), 'no duplicated /v1')
+    assert.deepEqual(CLAUDE_FALLBACK_MODELS.map((m) => m.id), ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5'])
+    pass()
+  } catch (err) { fail(`Dynamic listModels: ${err.message}`) }
+}
+async function testListModels401RefreshAndFallback() {
+  try {
+    const localStore = { store: { 'claude-oauth': { type: 'oauth', access: 'old', refresh: 'r1', expires: Date.now() + 3600000 } }, read: async (id) => localStore.store[id], modify: async (id, fn) => { localStore.store[id] = await fn(localStore.store[id]); return localStore.store[id] }, delete: async () => {} }
+    let modelsCalls = 0
+    const fetchFn = async (url, init) => {
+      const s = String(url)
+      if (s.includes('/oauth/token') || s.includes('console.anthropic.com')) return { ok: true, status: 200, json: async () => ({ access_token: 'new-access', refresh_token: 'r2', expires_in: 3600 }) }
+      if (s.includes('/v1/models')) { modelsCalls++; if (modelsCalls === 1) return { ok: false, status: 401, json: async () => ({}) }; return { ok: true, status: 200, json: async () => ({ data: [{ id: 'claude-sonnet-4-6' }], has_more: false }) } }
+      return { ok: false, status: 404, json: async () => ({}) }
+    }
+    const adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: localStore })
+    const models = await adapter.listModels({ dataRoot: '/tmp/test', signal: AbortSignal.timeout(5000) }, localStore.store['claude-oauth'])
+    assert.equal(models[0].id, 'claude-sonnet-4-6', '401 refresh retry succeeds')
+    assert.equal(modelsCalls, 2)
+    // offline fallback
+    const adapter2 = createClaudeOAuthAdapter({ fetchFn: async () => { throw new Error('offline') }, credentialStore: localStore })
+    const fb = await adapter2.listModels({ dataRoot: '/tmp/test', signal: AbortSignal.timeout(5000) }, { type: 'oauth', access: 't' })
+    assert.deepEqual(fb.map((m) => m.id), CLAUDE_FALLBACK_MODELS.map((m) => m.id))
+    pass()
+  } catch (err) { fail(`ListModels 401/fallback: ${err.message}`) }
+}
+async function testParseOAuthUsage() {
+  try {
+    const snap = parseClaudeOAuthUsageResponse({ five_hour: { utilization: 25, resets_at: null }, seven_day: { utilization: 101, resets_at: '2030-01-08T00:00:00Z' }, seven_day_sonnet: { utilization: 85, resets_at: 1893456000 }, seven_day_fable: { utilization: 10, resets_at: 1893456000000 } }, { nowMs: 1700000000000 })
+    assert.equal(snap.windows.length, 4)
+    assert.equal(snap.windows[0].id, '5h'); assert.equal(snap.windows[0].used, 25); assert.equal(snap.windows[0].resetsAt, undefined)
+    assert.equal(snap.windows[1].used, 100); assert.equal(snap.windows[1].status, 'rejected')
+    assert.equal(snap.windows[2].status, 'warn'); assert.equal(snap.windows[2].resetsAt, new Date(1893456000000).toISOString())
+    assert.equal(snap.windows[3].id, '7d-fable')
+    const snap2 = parseClaudeOAuthUsageResponse({ limits: [{ kind: 'session', percent: 30, resets_at: null }, { kind: 'weekly_all', utilization: 40, resets_at: null }, { kind: 'weekly_scoped', percent: 55, resets_at: null, scope: { model: { display_name: 'Sonnet' } } }] })
+    assert.equal(snap2.windows.length, 3)
+    assert.equal(snap2.windows[2].name, '7d · Sonnet')
+    const empty = parseClaudeOAuthUsageResponse({})
+    assert.equal(empty.status, 'unavailable'); assert.equal(empty.source, 'unavailable')
+    pass()
+  } catch (err) { fail(`parseClaudeOAuthUsageResponse: ${err.message}`) }
+}
+async function testReadQuota401RefreshRetry() {
+  try {
+    const localStore = { store: { 'claude-oauth': { type: 'oauth', access: 'old-access', refresh: 'r1', expires: Date.now() + 3600000 } }, read: async (id) => localStore.store[id], modify: async (id, fn) => { localStore.store[id] = await fn(localStore.store[id]); return localStore.store[id] }, delete: async () => {} }
+    let usageCalls = 0
+    let cliCalled = false
+    const fetchFn = async (url) => {
+      const s = String(url)
+      if (s.includes('/oauth/token')) return new Response(JSON.stringify({ access_token: 'new-access', refresh_token: 'r2', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (s.includes('/api/oauth/usage')) {
+        usageCalls++
+        if (usageCalls === 1) return new Response('{}', { status: 401 })
+        return new Response(JSON.stringify({ five_hour: { utilization: 42, resets_at: '2030-01-01T00:00:00Z' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404 })
+    }
+    const adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: localStore, execCli: async () => { cliCalled = true; return { stdout: '', stderr: '', exitCode: 0 } } })
+    const snap = await adapter.readQuota({ dataRoot: '/tmp/test', signal: AbortSignal.timeout(5000) }, localStore.store['claude-oauth'])
+    assert.equal(usageCalls, 2, '401 must trigger exactly one retry after refresh')
+    assert.equal(snap.windows.length, 1, 'Retry must return live usage windows')
+    assert.equal(snap.windows[0].used, 42)
+    assert.equal(snap.source, 'active', 'Live usage must not degrade to passive')
+    assert.equal(cliCalled, false, 'Live usage after refresh must skip the CLI')
+    assert.equal(localStore.store['claude-oauth'].access, 'new-access', 'Refresh must persist the new access token')
+    pass()
+  } catch (err) { fail(`readQuota 401 refresh retry: ${err.message}`) }
+}
+
+async function testReadQuota401RefreshExpiredRethrows() {
+  try {
+    const { OAuthCredentialExpiredError } = await import('../types')
+    const localStore = { store: { 'claude-oauth': { type: 'oauth', access: 'old-access', refresh: 'r1', expires: Date.now() + 3600000 } }, read: async (id) => localStore.store[id], modify: async (id, fn) => { localStore.store[id] = await fn(localStore.store[id]); return localStore.store[id] }, delete: async () => {} }
+    let cliCalled = false
+    const fetchFn = async (url) => {
+      const s = String(url)
+      if (s.includes('/oauth/token')) return new Response('{"error":"invalid_grant"}', { status: 401 })
+      if (s.includes('/api/oauth/usage')) return new Response('{}', { status: 401 })
+      return new Response('{}', { status: 404 })
+    }
+    const adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: localStore, execCli: async () => { cliCalled = true; return { stdout: '', stderr: '', exitCode: 0 } } })
+    let threw = null
+    try {
+      await adapter.readQuota({ dataRoot: '/tmp/test', signal: AbortSignal.timeout(5000) }, localStore.store['claude-oauth'])
+    } catch (err) {
+      threw = err
+    }
+    assert.ok(threw instanceof OAuthCredentialExpiredError, 'Expired refresh token must reject readQuota with OAuthCredentialExpiredError')
+    assert.equal(cliCalled, false, 'Expired refresh must not degrade to the CLI')
+    pass()
+  } catch (err) { fail(`readQuota 401 refresh expired rethrow: ${err.message}`) }
+}
+
+async function testReadQuotaLiveAndCliFallback() {
+  try {
+    const localStore = { store: { 'claude-oauth': { type: 'oauth', access: 'old', refresh: 'r', expires: Date.now() + 3600000 } }, read: async (id) => localStore.store[id], modify: async (id, fn) => { localStore.store[id] = await fn(localStore.store[id]); return localStore.store[id] }, delete: async () => {} }
+    let cliCalled = false
+    const fetchFn = async (url) => { if (String(url).includes('/api/oauth/usage')) return { ok: true, status: 200, json: async () => ({ five_hour: { utilization: 42, resets_at: '2030-01-01T00:00:00Z' } }) }; return { ok: false, status: 404, json: async () => ({}) } }
+    const adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: localStore, execCli: async () => { cliCalled = true; return { stdout: '', stderr: '', exitCode: 0 } } })
+    const snap = await adapter.readQuota({ dataRoot: '/tmp/test', signal: AbortSignal.timeout(5000) }, { type: 'oauth', access: 'tok', authMode: 'pkce' })
+    assert.equal(snap.windows[0].used, 42); assert.equal(cliCalled, false, 'live usage avoids CLI')
+    // CLI mode skips live API and uses CLI
+    const adapter2 = createClaudeOAuthAdapter({ fetchFn, credentialStore: localStore, execCli: async () => { cliCalled = true; return { stdout: 'Session: 75% (reset at Mon, 1 Jan 2030 12:00:00 GMT)\n', stderr: '', exitCode: 0 } } })
+    cliCalled = false
+    const snap2 = await adapter2.readQuota({ dataRoot: '/tmp/test', signal: AbortSignal.timeout(5000) }, { type: 'oauth', access: 'tok', authMode: 'cli' })
+    assert.equal(cliCalled, true); assert.equal(snap2.windows.length, 1)
+    pass()
+  } catch (err) { fail(`readQuota live/CLI fallback: ${err.message}`) }
+}
+
 try {
   await testParseRateLimitHeadersAllKinds()
   await testParseRateLimitHeadersNoFiveHourGuard()
@@ -457,6 +584,12 @@ try {
   await testDefaultExecCliWired()
   await testRefresh401Expired()
   await testForwardRequestSignal()
+  await testDynamicListModels()
+  await testListModels401RefreshAndFallback()
+  await testParseOAuthUsage()
+  await testReadQuotaLiveAndCliFallback()
+  await testReadQuota401RefreshRetry()
+  await testReadQuota401RefreshExpiredRethrows()
   console.log(`${passCount} passed, ${failCount} failed`)
   process.exit(failCount > 0 ? 1 : 0)
 } catch (err) {

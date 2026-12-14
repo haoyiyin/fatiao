@@ -37,11 +37,13 @@ interface QuotaModelRemain {
   remains_time?: number
   current_interval_total_count?: number
   current_interval_usage_count?: number
-  current_interval_remaining_percent?: number
+  current_interval_remaining_percent?: number | string
+  current_interval_used_percent?: number | string
   current_interval_status?: number
   current_weekly_total_count?: number
   current_weekly_usage_count?: number
-  current_weekly_remaining_percent?: number
+  current_weekly_remaining_percent?: number | string
+  current_weekly_used_percent?: number | string
   current_weekly_status?: number
   weekly_start_time?: number
   weekly_end_time?: number
@@ -53,6 +55,15 @@ export interface MiniMaxQuotaCounts {
   used: number
   remaining: number
   total: number
+}
+
+export function parsePercentValue(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw.trim().replace(/%$/, '').trim())
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return undefined
 }
 
 function toFiniteNumber(raw: unknown): number | undefined {
@@ -190,7 +201,8 @@ function buildIntervalWindow(
     return { ...base, status: 'unlimited' }
   }
 
-  const remainingPct = toFiniteNumber(primary.current_interval_remaining_percent)
+  const remainingPct = parsePercentValue(primary.current_interval_remaining_percent)
+  const intervalUsedPct = parsePercentValue(primary.current_interval_used_percent)
   const total = toFiniteNumber(primary.current_interval_total_count)
   const reported = toFiniteNumber(primary.current_interval_usage_count)
   const counts =
@@ -201,6 +213,8 @@ function buildIntervalWindow(
   let usedPct: number | undefined
   if (remainingPct !== undefined) {
     usedPct = clamp(100 - remainingPct, 0, 100)
+  } else if (intervalUsedPct !== undefined) {
+    usedPct = clamp(intervalUsedPct, 0, 100)
   } else if (counts) {
     usedPct = clamp((counts.used / counts.total) * 100, 0, 100)
   }
@@ -230,11 +244,13 @@ function buildWeeklyWindow(
 ): QuotaWindow | undefined {
   const reportedStatus = toFiniteNumber(primary.current_weekly_status)
   const weeklyTotal = toFiniteNumber(primary.current_weekly_total_count)
-  const weeklyRemainingPct = toFiniteNumber(primary.current_weekly_remaining_percent)
+  const weeklyRemainingPct = parsePercentValue(primary.current_weekly_remaining_percent)
+  const weeklyUsedPct = parsePercentValue(primary.current_weekly_used_percent)
   const hasWeekly =
     primary.current_weekly_status !== undefined ||
     (weeklyTotal ?? 0) > 0 ||
-    typeof primary.current_weekly_remaining_percent === 'number'
+    weeklyRemainingPct !== undefined ||
+    weeklyUsedPct !== undefined
   if (!hasWeekly) return undefined
 
   const base: QuotaWindow = { id: 'minimax-weekly', name: 'Weekly' }
@@ -260,6 +276,8 @@ function buildWeeklyWindow(
       if (boostPermille > 1000) noteParts.push(`Weekly boost ×${formatBoostPermille(boostPermille)}`)
     }
     usedPct = 100 - clamp(remainingPct, 0, 100)
+  } else if (weeklyUsedPct !== undefined) {
+    usedPct = clamp(weeklyUsedPct, 0, 100)
   } else if (counts) {
     usedPct = clamp((counts.used / counts.total) * 100, 0, 100)
   }

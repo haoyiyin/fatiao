@@ -20,8 +20,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createMiniMaxOAuthAdapter, minimaxOAuthAdapter } from './minimax.ts'
-import { parseMiniMaxQuotaResponse, resolveMiniMaxQuotaCounts } from './minimaxUsage.ts'
+import { createMiniMaxOAuthAdapter, minimaxOAuthAdapter, MINIMAX_FALLBACK_MODELS } from './minimax.ts'
+import { parseMiniMaxQuotaResponse, resolveMiniMaxQuotaCounts, parsePercentValue } from './minimaxUsage.ts'
 import { OAuthCredentialExpiredError } from '../types.ts'
 
 const CLIENT_ID = '659cf4c1-615c-45f6-a5f6-4bf15eb476e5'
@@ -1402,7 +1402,7 @@ try {
     const models = await adapter.listModels({ dataRoot: tempRoot }, oauthCred())
     assert.deepEqual(
       models.map((m) => m.id),
-      ['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M2.7', 'MiniMax-M2.7-highspeed'],
+      ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M2.7', 'MiniMax-M2.7-highspeed'],
     )
     for (const model of models) {
       assert.strictEqual(model.api, 'anthropic-messages')
@@ -1411,8 +1411,95 @@ try {
     }
     assert.strictEqual(models[0].contextWindow, 1_000_000)
     assert.deepEqual(models[0].input, ['text', 'image'])
-    assert.strictEqual(models[2].contextWindow, 204_800)
-    assert.deepEqual(models[2].input, ['text'])
+    assert.strictEqual(models[3].contextWindow, 204_800)
+    assert.deepEqual(models[3].input, ['text'])
+  })
+
+  await test('parsePercentValue + used_percent parsing (string % + weekly unlimited)', () => {
+    assert.strictEqual(parsePercentValue('25%'), 25)
+    assert.strictEqual(parsePercentValue('12.5%'), 12.5)
+    assert.strictEqual(parsePercentValue(33), 33)
+    assert.strictEqual(parsePercentValue('junk'), undefined)
+    const nowMs = 1_790_000_000_000
+    const snap = parseMiniMaxQuotaResponse({ model_remains: [{ model_name: 'general', current_interval_used_percent: '25%', current_weekly_status: 3 }] }, { nowMs })
+    const interval = snap.windows.find((w) => w.id === 'minimax-interval')
+    assert.ok(interval); assert.strictEqual(interval.used, 25)
+    const weekly = snap.windows.find((w) => w.id === 'minimax-weekly')
+    assert.ok(weekly); assert.strictEqual(weekly.status, 'unlimited')
+  })
+
+  await test('listModels: dynamic /v1/models filters media models, fallback on error/abort', async () => {
+    const fetchFn = async () => new Response(JSON.stringify({ data: [{ id: 'MiniMax-M4', context_window: 1000000 }, { id: 'MiniMax-M2.7' }, { id: 'speech-02-hd' }, { id: 'hailuo-02' }, { id: 'MiniMax-M4' }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const adapter = createMiniMaxOAuthAdapter({ credentialStore: makeStore(), fetchFn, apiHosts: { cn: 'https://api.minimaxi.com' } })
+    const models = await adapter.listModels({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred())
+    assert.deepEqual(models.map((m) => m.id), ['MiniMax-M4', 'MiniMax-M2.7'])
+    assert.strictEqual(models[1].contextWindow, 204_800)
+    assert.deepEqual(models[1].input, ['text'])
+    // fallback on error
+    const offline = createMiniMaxOAuthAdapter({ credentialStore: makeStore(), fetchFn: async () => { throw new Error('offline') } })
+    const fb = await offline.listModels({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred())
+    assert.deepEqual(fb.map((m) => m.id), MINIMAX_FALLBACK_MODELS.map((m) => m.id))
+    // fallback on aborted signal
+    const ctrl = new AbortController(); ctrl.abort()
+    const fb2 = await offline.listModels({ dataRoot: tempRoot, signal: ctrl.signal }, oauthCred())
+    assert.deepEqual(fb2.map((m) => m.id), MINIMAX_FALLBACK_MODELS.map((m) => m.id))
+    assert.ok(MINIMAX_FALLBACK_MODELS.some((m) => m.id === 'MiniMax-M4'))
+  })
+
+  await test('listModels: HTTP 401 refreshes once and retries /v1/models', async () => {
+    let refreshCalls = 0
+    let modelsCalls = 0
+    const seenAuth = []
+    const fetchFn = async (url, init) => {
+      const s = String(url)
+      if (s.endsWith('/oauth2/token')) {
+        refreshCalls++
+        return new Response(JSON.stringify({ access_token: 'fresh-access', refresh_token: 'new-refresh', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (s.endsWith('/v1/models')) {
+        modelsCalls++
+        seenAuth.push(init?.headers?.Authorization)
+        if (modelsCalls === 1) return new Response('{}', { status: 401 })
+        return new Response(JSON.stringify({ data: [{ id: 'MiniMax-M4', context_window: 1000000 }, { id: 'MiniMax-M2.7' }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404 })
+    }
+    const store = makeStore()
+    const adapter = createMiniMaxOAuthAdapter({ credentialStore: store, fetchFn, apiHosts: { cn: 'https://api.minimaxi.com' } })
+    const models = await adapter.listModels({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred())
+    assert.strictEqual(refreshCalls, 1, '401 must trigger exactly one refresh')
+    assert.strictEqual(modelsCalls, 2, '401 must trigger exactly one retry')
+    assert.deepEqual(seenAuth, ['Bearer old-access', 'Bearer fresh-access'])
+    assert.deepEqual(models.map((m) => m.id), ['MiniMax-M4', 'MiniMax-M2.7'])
+    assert.strictEqual(store.data.get('minimax-oauth')?.access, 'fresh-access', 'refresh must persist the new access token')
+
+    // Negative control: without a refresh token there is no refresh call and
+    // the adapter falls back to the static model list.
+    let noRefreshCalls = 0
+    const unauthFetch = async () => {
+      noRefreshCalls++
+      return new Response('{}', { status: 401 })
+    }
+    const noRefresh = createMiniMaxOAuthAdapter({ credentialStore: makeStore(), fetchFn: unauthFetch, apiHosts: { cn: 'https://api.minimaxi.com' } })
+    const fb = await noRefresh.listModels({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred({ refresh: '' }))
+    assert.strictEqual(noRefreshCalls, 1, 'no refresh token means a single request only')
+    assert.deepEqual(fb.map((m) => m.id), MINIMAX_FALLBACK_MODELS.map((m) => m.id))
+  })
+
+  await test('readQuota: falls back to remains_percent on status_code 1004 and on empty windows', async () => {
+    const nowMs = 1_790_000_000_000
+    const percentPayload = { base_resp: { status_code: 0 }, model_remains: [{ model_name: 'general', current_interval_used_percent: '25%', current_weekly_used_percent: 10, current_weekly_status: 1, start_time: nowMs, end_time: nowMs + 5 * 3600000 }] }
+    for (const primaryBody of [{ base_resp: { status_code: 1004 } }, { base_resp: { status_code: 0 }, model_remains: [] }]) {
+      const mock = await startServer(async (req, res) => {
+        if (req.url === '/v1/token_plan/remains') { sendJson(res, 200, primaryBody); return }
+        if (req.url === '/backend/account/token_plan/remains_percent') { sendJson(res, 200, percentPayload); return }
+        res.writeHead(404); res.end()
+      })
+      const adapter = createMiniMaxOAuthAdapter({ credentialStore: makeStore(), apiHosts: { cn: mock.origin } })
+      const snap = await adapter.readQuota({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred({ expires: Date.now() + 3600000 }))
+      assert.strictEqual(snap.status, 'ok')
+      assert.strictEqual(snap.windows[0].used, 25)
+    }
   })
 } finally {
   for (const server of openServers) {
