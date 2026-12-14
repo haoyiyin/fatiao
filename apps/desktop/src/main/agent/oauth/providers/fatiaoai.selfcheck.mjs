@@ -543,14 +543,47 @@ try {
       id: 'gpt-4o-mini',
       name: 'GPT-4o mini',
       api: 'openai-completions',
+      reasoning: false,
       input: ['text', 'image'],
       contextWindow: 128000,
       maxTokens: 16384,
     })
+    assert.equal(models[1].reasoning, true, 'sonnet id matches reasoning heuristic')
     assert.equal(models[1].name, 'Claude Sonnet 4.5')
     assert.equal(models[1].contextWindow, 128000)
     assert.equal(models[1].maxTokens, 8192)
     assert.deepEqual(models[1].input, ['text'])
+  })
+
+  await test('listModels: reasoning from explicit fields and heuristic inference', async () => {
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/catalog/models') {
+        sendJson(res, 200, {
+          data: [
+            { id: 'explicit-true', name: 'Explicit True', reasoning: true, contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'claude-opus-4', name: 'Opus', reasoning: false, contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'custom-model', name: 'Custom', supportsReasoning: true, contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'another-model', name: 'Another', capabilities: ['reasoning'], contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'gpt-5-mini', name: 'GPT5', contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'plain-chat', name: 'Plain', contextWindow: 1000, maxOutputTokens: 100 },
+          ],
+        })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
+    const models = await adapter.listModels(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ extra: { origin: mock.origin, consumerApiKey: 'sk-fa-reason' } }),
+    )
+    const byId = Object.fromEntries(models.map((m) => [m.id, m]))
+    assert.equal(byId['explicit-true'].reasoning, true)
+    assert.equal(byId['claude-opus-4'].reasoning, false, 'explicit false wins over heuristic')
+    assert.equal(byId['custom-model'].reasoning, true, 'supportsReasoning inferred')
+    assert.equal(byId['another-model'].reasoning, true, 'capabilities reasoning inferred')
+    assert.equal(byId['gpt-5-mini'].reasoning, true, 'gpt-5 heuristic')
+    assert.equal(byId['plain-chat'].reasoning, false)
   })
 
   await test('listModels: falls back to the static catalog when empty or offline', async () => {

@@ -354,22 +354,18 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
         },
 
         async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
-            // Standard OAuth device_code mode has no billing endpoint the host may
-            // poll. Only fetch when proxyUrl is explicitly provided (legacy CLI
-            // proxy mode); without it the snapshot stays unavailable rather than
-            // guessing at an upstream that was never configured.
-            if (!opts?.proxyUrl) {
-                return { providerId: 'grok-oauth', status: 'unavailable', windows: [], source: 'unavailable' };
-            }
-
+            const billingBase = (opts?.proxyUrl ?? apiBaseUrl).replace(/\/+$/, '');
             try {
-                const res = await fetch(`${opts.proxyUrl}/billing?format=credits`, {
-                    headers: { 'Authorization': `Bearer ${cred.access}`, ...grokCliHeaders() },
+                const res = await fetchWithTimeout(`${billingBase}/billing?format=credits`, {
+                    headers: { 'Authorization': `Bearer ${cred.access}`, 'Accept': 'application/json', ...grokCliHeaders() },
                     redirect: 'error',
-                });
+                }, ctx.signal, 15_000);
+                if (res.status === 412) {
+                    return { providerId: 'grok-oauth', status: 'unavailable', windows: [], source: 'unavailable', readAt: new Date().toISOString() };
+                }
                 if (res.status === 401) {
-                    const bodyText = await res.text();
-                    if (/invalid|expired/i.test(bodyText)) {
+                    const bodyText = await res.text().catch(() => '');
+                    if (classifyGrok401(bodyText) === 'expired' || bodyText.trim() === '' || /unauthor/i.test(bodyText)) {
                         throw new OAuthCredentialExpiredError('Grok credentials expired');
                     }
                     throw new Error(`401 transient: ${sanitizeOAuthError(bodyText)}`);
@@ -379,6 +375,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
                 return parseGrokBillingUsage(data);
             } catch (e) {
                 if (e instanceof OAuthCredentialExpiredError) throw e;
+                // Preserve legacy transient-vs-expired heuristic for non-empty 401 bodies already handled above; other errors surface as error snapshot.
                 return { providerId: 'grok-oauth', status: 'error', windows: [], source: 'active', error: sanitizeOAuthError(e instanceof Error ? e.message : String(e)) };
             }
         },
