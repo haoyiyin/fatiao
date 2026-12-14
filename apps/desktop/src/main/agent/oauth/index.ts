@@ -133,6 +133,18 @@ export async function initOAuthHost(): Promise<void> {
         const c = await _credStore!.read(providerId)
         return c && c.type === 'oauth' ? (c as import('@earendil-works/pi-ai').Credential) : undefined
       },
+      // Delegate to the single-flight helper. NEVER wrap adapter.refresh() in
+      // _credStore.modify(): refresh() calls store.modify() itself and the
+      // store's per-provider chain is non-reentrant, so wrapping deadlocks.
+      refreshCredential: async (providerId, cred) => {
+        const adapter = getOAuthAdapter(providerId)
+        if (!adapter?.refresh) return cred
+        return refreshInFlight(
+          adapter,
+          { dataRoot: _dataRoot!, signal: AbortSignal.timeout(15_000) },
+          cred,
+        )
+      },
       onSnapshotUpdated: (snap) => {
         _sendEvent?.({ type: 'oauth_quota_updated', providerId: snap.providerId, snapshot: snap })
       },
@@ -346,12 +358,14 @@ export async function discoverProviderModels(
   const ctx = { dataRoot: _dataRoot ?? '', signal: ctrl.signal }
   try {
     let cred = oauthCred
+    let didRefresh = false
     const needsRefresh =
       adapter.needsRefresh?.(cred, Date.now()) ??
       (cred.expires ? cred.expires - Date.now() <= 60_000 : false)
     if (needsRefresh && adapter.refresh) {
       try {
         cred = await refreshInFlight(adapter, ctx, cred)
+        didRefresh = true
       } catch {
         // keep the stale credential — listModels still has a static fallback
       }
@@ -359,8 +373,20 @@ export async function discoverProviderModels(
     let models: OAuthModelDef[] = []
     try {
       models = (await adapter.listModels?.(ctx, cred)) ?? []
-    } catch {
-      models = []
+    } catch (err) {
+      // A token that looked fresh locally can still be rejected upstream (401).
+      // Refresh once and retry `/models`; only give up on the second failure.
+      if ((err as { code?: unknown })?.code === 'E_OAUTH_EXPIRED' && !didRefresh && adapter.refresh) {
+        try {
+          cred = await refreshInFlight(adapter, ctx, cred)
+          didRefresh = true
+          models = (await adapter.listModels?.(ctx, cred)) ?? []
+        } catch {
+          models = []
+        }
+      } else {
+        models = []
+      }
     }
     if (models.length === 0) {
       _discoveredModelsCache.delete(adapter.id)

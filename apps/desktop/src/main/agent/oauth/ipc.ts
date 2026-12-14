@@ -215,7 +215,10 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
     try {
       const parsed = z.object({ providerId: z.string().optional(), force: z.boolean().optional() }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
-      const { providerId, force } = parsed.data
+      const { providerId } = parsed.data
+      // `force` defaults to false: the UI passes force:true for an explicit
+      // refresh, background callers omit it and keep the 30s cooldown.
+      const force = parsed.data.force === true
 
       await refreshOAuthQuota({ providerId, force })
       invalidateModelAuthRuntime()
