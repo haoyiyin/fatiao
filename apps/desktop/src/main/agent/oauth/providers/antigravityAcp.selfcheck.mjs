@@ -112,6 +112,14 @@ test('classifyAgyError: AUTH_REQUIRED', () => {
   assert.strictEqual(result.kind, 'AUTH_REQUIRED')
 })
 
+test('classifyAgyError: AUTH_REQUIRED for agy 1.5.30 sign-in prompt', () => {
+  const result = classifyAgyError('Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.')
+  assert.strictEqual(result.kind, 'AUTH_REQUIRED')
+  for (const variant of ['not signed in', 'sign-in required', 'sign in required', 'please sign in', 'sign in to continue']) {
+    assert.strictEqual(classifyAgyError(variant).kind, 'AUTH_REQUIRED', `expected AUTH_REQUIRED for: ${variant}`)
+  }
+})
+
 test('classifyAgyError: UNKNOWN fallback', () => {
   const result = classifyAgyError('some random error')
   assert.strictEqual(result.kind, 'UNKNOWN')
@@ -446,6 +454,59 @@ await test('antigravityAcp selfcheck: listModels returns reasoning-capable Antig
   assert.ok(models.some(m => m.id === 'gemini-3-pro-preview'), 'must include a Gemini 3 model')
   assert.ok(models.every(m => m.api === 'openai-completions'), 'all models use openai-completions')
   assert.ok(models.every(m => m.reasoning === true), 'all listed models are reasoning-capable')
+})
+
+await test('antigravityAcp selfcheck: readQuota returns expired (not a JSON parse error) on agy sign-in prompt', async () => {
+  const signInMsg = 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.'
+  const makeAdapter = (stderrMsg) => {
+    const fakeSpawn = (_cmd, args) => {
+      const proc = new EventEmitter()
+      proc.stdout = new EventEmitter()
+      proc.stderr = new EventEmitter()
+      proc.kill = () => {}
+      setTimeout(() => {
+        if (args[0] === '--version') {
+          proc.stdout.emit('data', Buffer.from('agy 1.5.30\n'))
+          proc.emit('close', 0)
+        } else if (args[0] === 'usage' && args[1] === '--json') {
+          proc.stderr.emit('data', Buffer.from(`${stderrMsg}\n`))
+          proc.emit('close', 1)
+        } else {
+          proc.stderr.emit('data', Buffer.from(`${stderrMsg}\n`))
+          proc.emit('close', 1)
+        }
+      }, 5)
+      return proc
+    }
+    return createAntigravityAcpAdapter({ agyPath, spawn: fakeSpawn, killTree: async () => {} })
+  }
+  const adapter = makeAdapter(signInMsg)
+  try {
+    const snap = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap.status, 'expired', `expected expired, got ${snap.status}: ${snap.error}`)
+    assert.ok(snap.error?.includes('Authentication required'), `got: ${snap.error}`)
+    assert.ok(!snap.error?.includes('Failed to parse'), `must not surface a JSON parse error, got: ${snap.error}`)
+    assert.ok(snap.readAt, 'expired snapshot must carry readAt')
+    assert.strictEqual(snap.source, 'unavailable')
+    assert.deepStrictEqual(snap.windows, [])
+  } finally {
+    await adapter.dispose()
+  }
+  // Non-auth classes stay `error` (only AUTH_REQUIRED maps to expired).
+  const licenseAdapter = makeAdapter('403: #3501 license_refused')
+  try {
+    const snap = await licenseAdapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap.status, 'error', `LICENSE_REFUSED must stay error, got ${snap.status}`)
+    assert.ok(snap.readAt)
+  } finally {
+    await licenseAdapter.dispose()
+  }
 })
 
 await test('antigravityAcp selfcheck: readQuota invokes usage --json', async () => {

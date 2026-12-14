@@ -277,11 +277,12 @@ export function createAntigravityAcpAdapter(opts?: {
       if (errClass.kind !== 'UNKNOWN') {
         return {
           providerId: 'google-antigravity-acp',
-          status: 'error',
+          status: errClass.kind === 'AUTH_REQUIRED' ? 'expired' : 'error',
           windows: [],
           source: 'unavailable',
           error: errClass.message,
           actionUrl: errClass.actionUrl,
+          readAt: new Date().toISOString(),
         }
       }
 

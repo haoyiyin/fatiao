@@ -78,7 +78,7 @@ export function classifyAgyError(text: string): AgyErrorClass {
     }
   }
 
-  if (/not logged in|unauthenticated|login required/i.test(text)) {
+  if (/not logged in|unauthenticated|login required|not signed in|sign[- ]?in required|please sign in|sign in to (?:view|continue)/i.test(text)) {
     return {
       kind: 'AUTH_REQUIRED',
       message: 'Authentication required. Sign in via agy acp --login.',
