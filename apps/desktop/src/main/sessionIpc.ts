@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { basename, join, resolve } from 'node:path'
 import { existsSync, statSync, copyFileSync, realpathSync, rmSync } from 'node:fs'
 import { computeSessionPrune } from '@fatiao/shared'
-import { isTrustedSender } from './ipcSender'
+import { isTrustedSender, isTrustedSenderForEvent, setMainWindowGetter } from './ipcSender'
 import { deleteArtifact, deleteSessionAssets } from './artifact/store'
 import {
   ensureSessionDir,
@@ -20,6 +20,7 @@ import {
   historyExtraFor,
   isDraftSession,
   scheduleSessionDirCleanup,
+  isProtectedSessionRelativeDir,
   setSessionTitle,
   renameProject,
   removeProject,
@@ -288,6 +289,10 @@ function formatZodError(err: z.ZodError): string {
 }
 
 // ── Schemas ──
+/** Same safe-id rule as session/store assertSafeSessionId, as a predicate. */
+function isSafeSessionId(id: string): boolean {
+  return typeof id === 'string' && !!id && id.length <= 128 && !id.includes('..') && !/[/\\]/.test(id)
+}
 const EnsureDirSchema = z.object({
   sessionId: z.string().min(1),
   firstMessage: z.string().optional(),
@@ -412,9 +417,11 @@ export function broadcastReconciledDeletions(sessionIds: string[]): void {
 }
 
 export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): void {
+  setMainWindowGetter(getMainWindow)
   getMainWindowFn = getMainWindow
-  ipcMain.handle('session:create', async (_e, params: unknown): Promise<Result<EnsureDirValue>> => {
+  ipcMain.handle('session:create', async (e, params: unknown): Promise<Result<EnsureDirValue>> => {
     try {
+      if (!isTrustedSenderForEvent(e, getMainWindowFn)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       const parsed = EnsureDirSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
@@ -427,8 +434,9 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
     }
   })
 
-  ipcMain.handle('session:ensureDir', async (_e, params: unknown): Promise<Result<EnsureDirValue>> => {
+  ipcMain.handle('session:ensureDir', async (e, params: unknown): Promise<Result<EnsureDirValue>> => {
     try {
+      if (!isTrustedSenderForEvent(e, getMainWindowFn)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       const parsed = EnsureDirSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
@@ -440,12 +448,16 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
     }
   })
 
-  ipcMain.handle('session:deleteDir', async (_e, params: unknown): Promise<Result<{ removed: boolean; relativeDir?: string; artifactsRemoved: number }>> => {
+  ipcMain.handle('session:deleteDir', async (e, params: unknown): Promise<Result<{ removed: boolean; relativeDir?: string; artifactsRemoved: number }>> => {
     try {
+      if (!isTrustedSenderForEvent(e, getMainWindowFn)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       const parsed = DeleteDirSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
       const { sessionId, relativeDir } = parsed.data
+      if (!getSessionEntry(sessionId) && relativeDir && isProtectedSessionRelativeDir(relativeDir)) {
+        return failure('Invalid relativeDir', 'E_INVALID_RELATIVE_DIR')
+      }
       // #249 — a bot's main chat is its permanent context, not a list row: the
       // normal delete path must never remove it (only the bot cascade does).
       if (isMainChatId(sessionId)) {
@@ -490,6 +502,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       // even when the rmdir was blocked (`dirLeftBehind`), which leaves the identical ghost state.
       const result = await deleteSessionAssets(sessionId, deleteSessionDir(sessionId, relativeDir))
       if (result.removed) {
+        uploadedSources.delete(sessionId)
         broadcastSessionChanged(sessionId, true)
         if (result.dirLeftBehind) {
           console.warn('[session:deleteDir] folder survived remove (external handle?):', result.relativeDir)
@@ -524,8 +537,9 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
     }
   })
 
-  ipcMain.handle('session:getDir', async (_e, params: unknown): Promise<Result<GetDirValue | null>> => {
+  ipcMain.handle('session:getDir', async (e, params: unknown): Promise<Result<GetDirValue | null>> => {
     try {
+      if (!isTrustedSenderForEvent(e, getMainWindowFn)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       const parsed = SessionIdSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
@@ -624,7 +638,8 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
     }
   })
 
-  ipcMain.handle('session:uploadFiles', async (_e, params: unknown): Promise<Result<UploadValue[]>> => {
+  ipcMain.handle('session:uploadFiles', async (e, params: unknown): Promise<Result<UploadValue[]>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindowFn)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     // Assigned once the batch state exists; the outer catch needs it too.
     let rollbackUploads: () => void = () => {}
     try {
@@ -790,6 +805,12 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const parsed = DropStagedSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const r = dropStagedUpload(parsed.data.sessionId, parsed.data.relPath)
+      if (r.removed) {
+        const map = uploadedSources.get(parsed.data.sessionId)
+        if (map) {
+          for (const [k, v] of [...map.entries()]) if (v.relPath === parsed.data.relPath) map.delete(k)
+        }
+      }
       // Selection-only path: no preview artifact created at selection time. Artifact import happens at send-time only.
       console.log(
         `[session] dropStagedUpload ${parsed.data.relPath} -> ${r.removed ? 'removed' : 'no-op'}` +
@@ -819,8 +840,9 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
     }
   })
 
-  ipcMain.handle('session:ingestFiles', async (_e, params: unknown): Promise<Result<unknown[]>> => {
+  ipcMain.handle('session:ingestFiles', async (e, params: unknown): Promise<Result<unknown[]>> => {
     try {
+      if (!isTrustedSenderForEvent(e, getMainWindowFn)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       const parsed = IngestFilesSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
@@ -859,12 +881,14 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
     const start = upto - lim
     return { messages: all.slice(start, upto), hasMore: true, nextBeforeOffset: start }
   }
-  ipcMain.handle('session:loadTranscript', async (_e, params: unknown): Promise<Result<{ messages: TranscriptMessage[]; hasMore: boolean; nextBeforeOffset: number | null }>> => {
+  ipcMain.handle('session:loadTranscript', async (e, params: unknown): Promise<Result<{ messages: TranscriptMessage[]; hasMore: boolean; nextBeforeOffset: number | null }>> => {
     try {
+      if (!isTrustedSenderForEvent(e, getMainWindowFn)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       // Legacy callers send {sessionId}; new callers send {sessionId, limit, beforeOffset}. Single schema covers both.
       const parsed = LoadTranscriptSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const { sessionId, limit: reqLimit, beforeOffset } = parsed.data
+      if (!isSafeSessionId(sessionId)) return failure('Invalid session id')
       const limit = reqLimit ?? 50
       const abs = resolveSessionAbsolutePath(sessionId)
       if (!abs) return success({ messages: [], hasMore: false, nextBeforeOffset: null })

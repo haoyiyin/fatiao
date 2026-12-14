@@ -8,7 +8,7 @@
  */
 import { ipcMain, shell, type BrowserWindow } from 'electron'
 import { z } from 'zod'
-import { isTrustedSender } from './ipcSender'
+import { isTrustedSenderForEvent } from './ipcSender'
 import { sanitizeOAuthError } from './agent/oauth/providers/shared'
 import {
   createSteamMicrotxnController,
@@ -34,13 +34,8 @@ const PACK_IDS = ['pack_5', 'pack_10', 'pack_20', 'pack_50'] as const
 export function registerSteamMicrotxnIpc(
   getMainWindow: () => BrowserWindow | null | undefined,
 ): void {
-  const checkSender = (e: Electron.IpcMainInvokeEvent | undefined): boolean => {
-    const mainWc = getMainWindow()?.webContents
-    if (!e || !mainWc) return true
-    const wcId = (mainWc as { id?: unknown }).id
-    if (typeof wcId !== 'number') return true
-    return isTrustedSender(e.senderFrame ?? e.sender, mainWc)
-  }
+  const checkSender = (e: Electron.IpcMainInvokeEvent | undefined): boolean =>
+    isTrustedSenderForEvent(e, getMainWindow)
 
   const controller = createSteamMicrotxnController({
     // Valve's official `user_session: 'web'` checkout: the console answers /init

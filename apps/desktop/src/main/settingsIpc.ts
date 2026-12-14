@@ -1,9 +1,9 @@
-import { ipcMain, nativeTheme, BrowserWindow } from 'electron'
+import { ipcMain, nativeTheme } from 'electron'
 import { z } from 'zod'
 import { getMainSettings, setMainSettings, getDataRoot, type MainSettings } from './settings/store'
 import { capabilityEnabled } from './pluginHost/capabilityRegistry'
 import { sandboxSupported } from './agent/sandbox/darwin'
-import { isTrustedSender } from './ipcSender'
+import { isTrustedSenderForEvent, setMainWindowGetter } from './ipcSender'
 import { getMicrophoneAccessState, openMicrophoneSettings, type MediaAccessState } from './permissions'
 
 // ── Result types ──
@@ -69,8 +69,10 @@ function formatZodError(err: z.ZodError): string {
     .join('; ')
 }
 
-export function registerSettingsIpc(getMainWindow?: () => BrowserWindow | null): void {
-  ipcMain.handle('settings:get', async (): Promise<Result<SettingsValue>> => {
+export function registerSettingsIpc(getMainWindow?: () => import('electron').BrowserWindow | null): void {
+  if (getMainWindow) setMainWindowGetter(getMainWindow)
+  ipcMain.handle('settings:get', async (e): Promise<Result<SettingsValue>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
     try {
       return success(buildSettingsValue())
     } catch (err) {
@@ -78,7 +80,8 @@ export function registerSettingsIpc(getMainWindow?: () => BrowserWindow | null):
     }
   })
 
-  ipcMain.handle('settings:set', async (_e, params: unknown): Promise<Result<SettingsValue>> => {
+  ipcMain.handle('settings:set', async (e, params: unknown): Promise<Result<SettingsValue>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
     try {
       const parsed = SetSettingsSchema.safeParse(params)
       if (!parsed.success) {
@@ -113,8 +116,8 @@ export function registerSettingsIpc(getMainWindow?: () => BrowserWindow | null):
   // darwin (permissions.openMicrophoneSettings). Sender-gated + Zod-validated.
   ipcMain.handle('settings:openMicrophoneSettings', async (e, params: unknown): Promise<Result<boolean>> => {
     try {
-      if (!isTrustedSender(e.senderFrame ?? e.sender, (getMainWindow?.() ?? BrowserWindow.getAllWindows()[0])?.webContents ?? null)) {
-        return failure('拒绝：IPC 发送方不是主窗口')
+      if (!isTrustedSenderForEvent(e, getMainWindow)) {
+        return failure('Untrusted sender')
       }
       const parsed = z.object({}).strict().safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))

@@ -16,11 +16,23 @@ function pathnameOf(raw: string): string {
   }
 }
 
-/** True when `url` is the vendor presenter route (`/s/<id>/presenter`). */
+function isLoopbackHttpOrigin(raw: string): boolean {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return true // relative path — origin-less, the presenter route itself is the gate
+  }
+  if (u.protocol !== 'http:') return false
+  const h = u.hostname.toLowerCase()
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]'
+}
+
+/** True when `url` is the vendor presenter route (`/s/<id>/presenter`) on a loopback HTTP origin. */
 export function isWorkspacePresenterUrl(raw: string): boolean {
   const path = pathnameOf(raw)
-  if (PRESENTER_PATH.test(path)) return true
-  return false
+  if (!PRESENTER_PATH.test(path)) return false
+  return isLoopbackHttpOrigin(raw)
 }
 
 export type WorkspaceWindowOpenAction = 'allow' | 'deny'

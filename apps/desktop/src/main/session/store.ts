@@ -213,19 +213,36 @@ function indexPath(): string {
 
 // ── Index helpers ──
 
+const LOAD_INDEX_RETRY_MS = [5, 15, 30]
+
 function loadIndex(): SessionIndex {
-  const fp = indexPath()
-  try {
-    if (!existsSync(fp)) return { version: INDEX_VERSION, items: [], deleted: [] }
-    const raw = readFileSync(fp, 'utf-8')
-    const json = JSON.parse(raw)
-    return {
-      version: json.version ?? INDEX_VERSION,
-      items: Array.isArray(json.items) ? json.items : [],
-      deleted: Array.isArray(json.deleted) ? json.deleted : [],
+  // Transient Windows locks (Defender / AV scanning index.json) get a brief
+  // bounded retry. Only ENOENT means "fresh empty index": any other persistent
+  // read/parse failure THROWS so a later saveIndex() can never wipe a readable
+  // sessions index down to {items:[],deleted:[]} (silent session loss).
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const fp = indexPath()
+      const raw = readFileSync(fp, 'utf-8')
+      const json = JSON.parse(raw)
+      return {
+        version: json.version ?? INDEX_VERSION,
+        items: Array.isArray(json.items) ? json.items : [],
+        deleted: Array.isArray(json.deleted) ? json.deleted : [],
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') return { version: INDEX_VERSION, items: [], deleted: [] }
+      if ((error as Error)?.message === 'Sessions dataRoot not initialized') {
+        return { version: INDEX_VERSION, items: [], deleted: [] }
+      }
+      const delay = LOAD_INDEX_RETRY_MS[attempt]
+      if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && delay !== undefined) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay)
+        continue
+      }
+      throw error
     }
-  } catch {
-    return { version: INDEX_VERSION, items: [], deleted: [] }
   }
 }
 
@@ -1301,7 +1318,7 @@ export function resolveSessionSandboxRoots(sessionId: string, dataRoot: string):
 export interface DeleteSessionResult {
   removed: boolean
   /** #249 — why a delete was refused (`main-chat` = a bot's permanent context). */
-  reason?: 'main-chat'
+  reason?: 'main-chat' | 'protected-dir'
   relativeDir?: string
   dirLeftBehind?: boolean
   /** fs error code from the failed remove (EPERM / EBUSY / ENOTEMPTY …) */
@@ -1374,6 +1391,42 @@ export function scheduleSessionDirCleanup(sessionId: string, relativeDir: string
 }
 
 /**
+ * True when a caller-supplied `relativeDir` fallback (index has no entry for
+ * the session being deleted) names something that must never be deleted via
+ * that fallback: the sessions root itself, `main`/any main-chat folder,
+ * `.staging`, `index.json`, any traversal/absolute escape, or the folder of
+ * ANY other indexed session. Exported for the sessionIpc pre-check.
+ */
+export function isProtectedSessionRelativeDir(relativeDir: string): boolean {
+  let abs: string
+  try {
+    abs = resolveSessionDirAbs(relativeDir)
+  } catch {
+    return true
+  }
+  const norm = relativeDir.replace(/\\/g, '/')
+  const parts = norm.split('/').filter((part) => part.length > 0)
+  const first = parts[0] ?? ''
+  if (first === STAGING_DIRNAME || first === 'index.json' || isMainChatId(first)) return true
+  if (first === MAIN_CHAT_FOLDER_NAME) return true
+  // Any other indexed session's folder (legacy absolute dirs included).
+  try {
+    for (const item of loadIndex().items) {
+      let itemAbs: string
+      try {
+        itemAbs = resolveEntryDirAbs(item)
+      } catch {
+        continue
+      }
+      if (itemAbs === abs) return true
+    }
+  } catch {
+    return true // index unreadable — fail closed on the fallback path
+  }
+  return false
+}
+
+/**
  * Delete a session (recursive) and remove its index entry, plus its
  * attach-before-send staging dir (if any) so nothing is left behind.
  * Project-bound sessions only drop the index entry + tombstone: the user's
@@ -1406,15 +1459,18 @@ export function deleteSessionDir(
   // Nothing to remove for the project folder (it is the user's); the session
   // folder under dataRoot/sessions is removed by the normal path below.
 
-  // Prefer the indexed dir; otherwise accept a jail-validated caller-supplied one.
+  // Prefer the indexed dir; otherwise accept a jail-validated caller-supplied
+  // one — but NEVER a protected dir (main chat, .staging, index.json, or any
+  // other indexed session's folder). Without an index entry that fallback was
+  // an arbitrary-directory-deletion bypass inside sessions/.
   let target: string | undefined = existing?.relativeDir
+  let protectedFallback = false
   if (!target && typeof relativeDir === 'string' && relativeDir) {
-    try {
-      resolveSessionDirAbs(relativeDir)
-      target = relativeDir
-    } catch {
-      target = undefined
-    }
+    if (isProtectedSessionRelativeDir(relativeDir)) protectedFallback = true
+    else target = relativeDir
+  }
+  if (protectedFallback) {
+    return { removed: false, reason: 'protected-dir' }
   }
 
   if (target) {

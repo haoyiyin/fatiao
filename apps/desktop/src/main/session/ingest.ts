@@ -1,6 +1,6 @@
 // Node-pure file ingest — no electron import so it can be unit-selfchecked (S5).
 // Lifted from sessionIpc's session:uploadFiles loop, minus the open-dialog part.
-import { basename, join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 
 import { importSessionCwdFile } from '../artifact/tools'
@@ -258,12 +258,27 @@ export async function ingestExistingSessionFiles(
   const out: UploadValue[] = []
   const allWarnings: string[] = []
   for (const f of files) {
-    const rel = String(f.relPath || '')
-      .replace(/\\/g, '/')
-      .replace(/^[\\/]+/, '')
-    if (!rel || rel.split('/').includes('..')) continue
-    const absPath = join(abs, rel)
+    const relRaw = String(f.relPath || '')
+    if (!relRaw || relRaw.includes('\0') || /^[A-Za-z]:/.test(relRaw.replace(/\\/g, '/')) || relRaw.startsWith('/') || relRaw.startsWith('\\')) continue
+    const rel = relRaw.replace(/\\/g, '/')
+    const segments = rel.split('/').filter((seg) => seg.length > 0 && seg !== '.')
+    if (segments.length === 0 || segments.some((seg) => seg === '..')) continue
+    const absPath = join(abs, ...segments)
+    // Symlink escape: a path that exists must realpath inside the session dir
+    // and be a regular file; a traversal relPath must never import outside bytes.
     if (!existsSync(absPath)) continue
+    try {
+      const { realpathSync, statSync } = await import('node:fs')
+      const realAbs = realpathSync(abs)
+      const realPath = realpathSync(absPath)
+      // `realpathSync` returns NATIVE separators (`\` on win32), so the jail prefix must be
+      // built with `sep` — a hardcoded '/' rejected every legitimate Windows path.
+      const realAbsPrefix = realAbs.endsWith(sep) ? realAbs : realAbs + sep
+      if (realPath === realAbs || !realPath.startsWith(realAbsPrefix)) continue
+      if (!statSync(realPath).isFile()) continue
+    } catch {
+      continue
+    }
     let artifactId: string | undefined
     const fileWarnings: string[] = []
     const fileEmit = (w: string[]) => {
@@ -369,9 +384,33 @@ export async function ingestSessionFiles(
         try {
           const prev = readFileSync(samePath)
           if (prev.length === f.bytes.length && prev.equals(Buffer.from(f.bytes))) {
+            // Identical bytes already staged in this session: dedupe within the
+            // batch (contract pinned by uploadWarnings/ingest selfchecks).
             warnings.push(duplicateFileWarning(name))
             continue
           }
+          // Same name, different bytes (user re-attached after editing the file):
+          // refresh the staged copy in place instead of minting `name_1` — the
+          // composer chip points at uploads/<name> for the new turn.
+          const dest = join(uploadsDir, name)
+          try {
+            writeFileSync(dest, f.bytes)
+          } catch (err) {
+            await rollback()
+            const nameProblem = isUploadPathError(err)
+            return {
+              ok: false,
+              ...uploadFailure(
+                nameProblem ? UPLOAD_ERR_NAME_UNUSABLE : UPLOAD_ERR_FAILED,
+                nameProblem
+                  ? { name: clipUploadName(name), reason: UPLOAD_NAME_REASON_WRITE_FAILED }
+                  : { reason: pathFreeUploadReason(err) },
+              ),
+            }
+          }
+          writtenThisBatch.push(dest)
+          out.push({ name, relPath: `uploads/${name}`, size })
+          continue
         } catch {
           /* unreadable previous copy — fall through to the suffix path */
         }

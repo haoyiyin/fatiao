@@ -19,6 +19,7 @@ import {
 } from './pluginHost/registry'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 import { isTrustedSender } from './agentIpc'
+import { isTrustedSenderForEvent, setMainWindowGetter } from './ipcSender'
 import {
   readPluginAsset,
   writePluginCache,
@@ -183,11 +184,56 @@ export function notifyPluginsChanged(): void {
   }
 }
 
+/** True for loopback / private / link-local hosts (incl. 0.0.0.0/8, 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16, ::1, fe80::/10, fc00::/7). */
+export function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0') return true
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h)
+  if (v4) {
+    const a = Number(v4[1]); const b = Number(v4[2])
+    if (a === 127 || a === 0 || a === 10) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 169 && b === 254) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    return false
+  }
+  if (/^[0-9a-f:]+$/.test(h)) {
+    if (h === '::1' || h.startsWith('::ffff:127.') || h.startsWith('::ffff:10.') || h.startsWith('::ffff:192.168.')) return true
+    if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return true
+  }
+  return false
+}
+
+/** A redirect target is acceptable only under the same grant as the initial
+ *  URL AND never to a private/loopback/link-local host on a non-HTTPS scheme
+ *  hop from an HTTPS origin (downgrade), nor to a non-HTTPS scheme at all. */
+export function isNetFetchRedirectAllowed(raw: string, netHttpsGranted: boolean, fromRaw?: string): boolean {
+  let u: URL
+  try { u = new URL(raw) } catch { return false }
+  if (!isPrivateOrLoopbackHost(u.hostname) && u.protocol !== 'https:') return false
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false
+  if (fromRaw) {
+    try {
+      const from = new URL(fromRaw)
+      if (from.protocol === 'https:' && u.protocol !== 'https:') return false
+    } catch { /* ignore */ }
+  }
+  // Loopback hops stay allowed only on http/https to loopback hosts; public
+  // targets require https + grant (same rule as the initial URL).
+  if (isPrivateOrLoopbackHost(u.hostname)) {
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1' || u.hostname === '[::1]' || u.hostname.endsWith('.localhost')
+  }
+  return isNetFetchUrlAllowedExtended(raw, netHttpsGranted)
+}
+
 export function registerPluginsIpc(
   dataRoot: string,
   getMainWindow: () => BrowserWindow | null,
 ): void {
-  ipcMain.handle('plugins:list', async (_e, params?: unknown): Promise<Result<PluginRow[]>> => {
+  setMainWindowGetter(getMainWindow)
+  ipcMain.handle('plugins:list', async (e, params?: unknown): Promise<Result<PluginRow[]>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       return success(listAllPlugins(dataRoot, botScopeOf(params)))
     } catch (err) {
@@ -195,7 +241,8 @@ export function registerPluginsIpc(
     }
   })
 
-  ipcMain.handle('plugins:listUi', async (): Promise<Result<EnabledPluginUi[]>> => {
+  ipcMain.handle('plugins:listUi', async (e): Promise<Result<EnabledPluginUi[]>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       return success(listEnabledPluginUi(dataRoot))
     } catch (err) {
@@ -205,7 +252,8 @@ export function registerPluginsIpc(
 
   ipcMain.handle(
     'plugins:get',
-    async (_e, params: unknown): Promise<Result<PluginDetail>> => {
+    async (e, params: unknown): Promise<Result<PluginDetail>> => {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       try {
         const parsed = PluginIdSchema.safeParse(params)
         if (!parsed.success) {
@@ -224,7 +272,8 @@ export function registerPluginsIpc(
 
   ipcMain.handle(
     'plugins:setEnabled',
-    async (_e, params: unknown): Promise<Result<PluginRow>> => {
+    async (e, params: unknown): Promise<Result<PluginRow>> => {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       try {
         const parsed = SetEnabledSchema.safeParse(params)
         if (!parsed.success) {
@@ -249,7 +298,8 @@ export function registerPluginsIpc(
 
   ipcMain.handle(
     'plugins:remove',
-    async (_e, params: unknown): Promise<Result<{ removed: true }>> => {
+    async (e, params: unknown): Promise<Result<{ removed: true }>> => {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       try {
         const parsed = PluginIdSchema.safeParse(params)
         if (!parsed.success) {
@@ -277,7 +327,8 @@ export function registerPluginsIpc(
 
   ipcMain.handle(
     'plugins:getChrome',
-    async (): Promise<Result<{ defaults: Record<string, Record<string, boolean>>; pins: Record<string, Record<string, boolean>> }>> => {
+    async (e): Promise<Result<{ defaults: Record<string, Record<string, boolean>>; pins: Record<string, Record<string, boolean>> }>> => {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       try {
         const slugs = listEnabledPluginMetas(dataRoot).map((r) => r.slug)
         const defaults = defaultPinsFromManifests(dataRoot, slugs)
@@ -290,7 +341,8 @@ export function registerPluginsIpc(
 
   ipcMain.handle(
     'plugins:setPin',
-    async (_e, params: unknown): Promise<Result<{ storageKey: string; seat: string; pinned: boolean }>> => {
+    async (e, params: unknown): Promise<Result<{ storageKey: string; seat: string; pinned: boolean }>> => {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       try {
         const parsed = SetPinSchema.safeParse(params)
         if (!parsed.success) {
@@ -316,7 +368,8 @@ export function registerPluginsIpc(
 
   ipcMain.handle(
     'plugins:setConfig',
-    async (_e, params: unknown): Promise<Result<PluginDetail>> => {
+    async (e, params: unknown): Promise<Result<PluginDetail>> => {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       try {
         const parsed = SetConfigSchema.safeParse(params)
         if (!parsed.success) {
@@ -338,7 +391,8 @@ export function registerPluginsIpc(
     },
   )
 
-  ipcMain.handle('plugins:listLocales', async (): Promise<Result<unknown>> => {
+  ipcMain.handle('plugins:listLocales', async (e): Promise<Result<unknown>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       return success(collectEnabledPluginLocales(dataRoot))
     } catch (err) {
@@ -435,17 +489,22 @@ export function registerPluginsIpc(
         if (!isNetFetchUrlAllowedExtended(parsed.data.url, netHttpsGranted)) {
           return failure('仅允许访问本机回环地址或声明 net.https 插件的 https 地址', 'E_NET_FETCH_DENIED')
         }
+        {
+          let u0: URL | null = null
+          try { u0 = new URL(parsed.data.url) } catch { u0 = null }
+          if (u0 && isPrivateOrLoopbackHost(u0.hostname) && !(u0.hostname === '127.0.0.1' || u0.hostname === 'localhost' || u0.hostname === '::1' || u0.hostname === '[::1]')) {
+            return failure('仅允许访问本机回环地址或声明 net.https 插件的 https 地址', 'E_NET_FETCH_DENIED')
+          }
+        }
         const maxRedirects = 5
         const maxBytes = 16 * 1024 * 1024
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), 15_000)
         try {
           let current = parsed.data.url
-          let res = await fetch(current, {
-            ...parsed.data.init,
-            redirect: 'manual',
-            signal: controller.signal,
-          })
+          let initHeaders: Record<string, string> | undefined = parsed.data.init?.headers ? { ...parsed.data.init.headers } : undefined
+          const fetchInit = (): RequestInit => ({ ...parsed.data.init, headers: initHeaders, redirect: 'manual', signal: controller.signal })
+          let res = await fetch(current, fetchInit())
           for (
             let hop = 0;
             hop < maxRedirects && res.status >= 300 && res.status < 400;
@@ -459,18 +518,23 @@ export function registerPluginsIpc(
             } catch {
               return failure('重定向地址无效', 'E_NET_FETCH_DENIED')
             }
-            if (!isNetFetchUrlAllowedExtended(resolved.href, netHttpsGranted)) {
+            if (!isNetFetchUrlAllowedExtended(resolved.href, netHttpsGranted) || !isNetFetchRedirectAllowed(resolved.href, netHttpsGranted, current)) {
               return failure(
                 '重定向目标被拒绝：仅允许回环地址或已授权的 https 地址',
                 'E_NET_FETCH_DENIED',
               )
             }
+            {
+              let fromHost = ''
+              try { fromHost = new URL(current).host } catch { fromHost = '' }
+              if (resolved.host !== fromHost && initHeaders) {
+                for (const k of Object.keys(initHeaders)) {
+                  if (/^(authorization|cookie)$/i.test(k)) delete initHeaders[k]
+                }
+              }
+            }
             current = resolved.href
-            res = await fetch(current, {
-              ...parsed.data.init,
-              redirect: 'manual',
-              signal: controller.signal,
-            })
+            res = await fetch(current, fetchInit())
           }
           if (res.status >= 300 && res.status < 400) {
             return failure('重定向次数超过限制', 'E_NET_FETCH_DENIED')
@@ -479,9 +543,30 @@ export function registerPluginsIpc(
           if (lenHeader && Number(lenHeader) > maxBytes) {
             return failure('响应过大：超过 16MiB 限制')
           }
-          const buf = await res.arrayBuffer()
-          if (buf.byteLength > maxBytes) {
-            return failure('响应过大：超过 16MiB 限制')
+          let buf: ArrayBuffer
+          if (res.body) {
+            const reader = res.body.getReader()
+            const chunks: Uint8Array[] = []
+            let total = 0
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              total += value.byteLength
+              if (total > maxBytes) {
+                try { await reader.cancel() } catch { /* best effort */ }
+                return failure('响应过大：超过 16MiB 限制')
+              }
+              chunks.push(value)
+            }
+            const merged = new Uint8Array(total)
+            let off = 0
+            for (const c of chunks) { merged.set(c, off); off += c.byteLength }
+            buf = merged.buffer
+          } else {
+            buf = await res.arrayBuffer()
+            if (buf.byteLength > maxBytes) {
+              return failure('响应过大：超过 16MiB 限制')
+            }
           }
           const headers: Record<string, string> = {}
           res.headers.forEach((value, key) => {

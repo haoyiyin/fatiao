@@ -27,6 +27,7 @@ import { basename, extname, isAbsolute, join } from 'path'
 import { writeFileAtomicSync, copyFileAtomicSync } from './writeAtomic'
 import { readTextPreview } from './textPreview'
 import { isTrustedSender } from '../agentIpc'
+import { isTrustedSenderForEvent, setMainWindowGetter } from '../ipcSender'
 import { readMediaFile } from './pptxMedia'
 import { CURRENT_PIPELINE_VERSION } from './officeModel'
 import { findProjectRoot } from '../workspace/protocol'
@@ -472,6 +473,7 @@ export function getArtifactChangeNotifier(): ((change: { artifactId: string; ses
 // ── IPC registration ──
 
 export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
+  setMainWindowGetter(getWin)
   getMainWindow = getWin
 
   // C2 slice-2: async job done → reuse existing artifact push channel.
@@ -544,7 +546,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     sessionId: z.string().min(1),
   })
 
-  ipcMain.handle('artifact:list', async (_e, params: unknown): Promise<Result<unknown>> => {
+  ipcMain.handle('artifact:list', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       const parsed = ListParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -563,7 +566,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     id: z.string().min(1),
   })
 
-  ipcMain.handle('artifact:get', async (_e, params: unknown): Promise<Result<unknown>> => {
+  ipcMain.handle('artifact:get', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       const parsed = GetParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -740,7 +744,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     status: z.enum(['draft', 'final']).optional(),
   })
 
-  ipcMain.handle('artifact:update', async (_e, params: unknown): Promise<Result<unknown>> => {
+  ipcMain.handle('artifact:update', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       const parsed = UpdateParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -836,7 +841,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     status: z.enum(['draft', 'final']).optional(),
   })
 
-  ipcMain.handle('artifact:create', async (_e, params: unknown): Promise<Result<unknown>> => {
+  ipcMain.handle('artifact:create', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       const parsed = CreateParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -879,7 +885,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     id: z.string().min(1),
   })
 
-  ipcMain.handle('artifact:delete', async (_e, params: unknown): Promise<Result<unknown>> => {
+  ipcMain.handle('artifact:delete', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       const parsed = DeleteParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -939,7 +946,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   })
 
   // Renderer previews image artifacts via a data URL (renderer cannot read fs).
-  ipcMain.handle('artifact:getImage', async (_e, params: unknown): Promise<Result<unknown>> => {
+  ipcMain.handle('artifact:getImage', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       const parsed = GetImageParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -978,7 +986,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   })
 
   // Renderer previews PDF artifacts via a data URL (renderer cannot read fs).
-  ipcMain.handle('artifact:getPdf', async (_e, params: unknown): Promise<Result<unknown>> => {
+  ipcMain.handle('artifact:getPdf', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       const parsed = GetPdfParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -1054,6 +1063,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   })
 
   ipcMain.handle('artifact:export', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     // issue #154 (c): every export call registers a canceller keyed by ITS renderer id, before the
     // save dialog, and disposes it in the `finally`. A cancel request rejects the raced render promise
     // and settles a still-open save-dialog record, so this call returns `{canceled:true}` BEFORE any
@@ -1175,6 +1185,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   // issue #154 (c): cancel the CALLING renderer's in-flight export. Idempotent by contract —
   // `canceled:false` means "nothing was running", which the renderer treats the same as success.
   ipcMain.handle('artifact:export:cancel', (e): Result<{ canceled: boolean }> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     return success({ canceled: requestExportCancel(e.sender.id) })
   })
 
@@ -1280,9 +1291,10 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle(
     'artifact:openFile',
     async (
-      _e,
+      e,
       params: unknown,
     ): Promise<Result<{ opened: true } | { opened: 'workspace'; tabId?: string }>> => {
+      if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
       try {
         const parsed = FileIdParams.safeParse(params)
         if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -1292,6 +1304,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         let abs: string
         if (doc.content.format === 'office') {
           abs = resolveArtifactPath(doc.content.path)
+          if (!existsSync(abs) || !statSync(abs).isFile()) throw new Error('File not found')
         } else if (doc.content.format === 'file') {
           // L4: a `file` artifact may point at a DIRECTORY (or at a file INSIDE a slides project).
           // Jail it without the isFile() rejection, then route a project hit to the workbench
@@ -1302,6 +1315,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           if (!existsSync(abs) || !statSync(abs).isFile()) throw new Error('File not found')
         } else if (typeof doc.sourcePath === 'string' && doc.sourcePath) {
           abs = resolveOriginalBytesAbs(doc)
+          if (!existsSync(abs) || !statSync(abs).isFile()) throw new Error('File not found')
         } else {
           throw new Error('Not a file artifact')
         }
@@ -1314,7 +1328,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     },
   )
 
-  ipcMain.handle('artifact:saveFile', async (_e, params: unknown): Promise<Result<{ canceled: true } | { saved: true } | { path: string; ext: string }>> => {
+  ipcMain.handle('artifact:saveFile', async (e, params: unknown): Promise<Result<{ canceled: true } | { saved: true } | { path: string; ext: string }>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       const parsed = FileIdParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -1383,9 +1398,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   // ── artifact:reingest ──
   const ReingestParams = z.object({ id: z.string().min(1) })
   ipcMain.handle('artifact:reingest', async (e, params: unknown): Promise<Result<unknown>> => {
-    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow?.()?.webContents)) {
-      return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
-    }
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       const parsed = ReingestParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -1452,7 +1465,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  ipcMain.handle('artifact:getFilePreview', async (_e, params: unknown): Promise<Result<{ html: string }>> => {
+  ipcMain.handle('artifact:getFilePreview', async (e, params: unknown): Promise<Result<{ html: string }>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender', 'E_UNTRUSTED_SENDER')
     try {
       const parsed = FileIdParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))

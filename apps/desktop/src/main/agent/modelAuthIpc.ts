@@ -1,4 +1,5 @@
 import { ipcMain, type BrowserWindow } from 'electron'
+import { isTrustedSenderForEvent, setMainWindowGetter } from '../ipcSender'
 import { z } from 'zod'
 import {
   getModelAuthRuntime,
@@ -130,6 +131,7 @@ const SetThinkingLevelSchema = z.object({
 // ── Register ──
 
 export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null): void {
+  setMainWindowGetter(getMainWindow)
   notifyWindow = getMainWindow
   // The OAuth host services (agent/modelAuthInteraction.ts) reuse the same
   // window channels the deleted builtin-provider page used, and they own the
@@ -139,7 +141,8 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   registerOAuthIpc(getMainWindow)
 
   // ── status ──
-  ipcMain.handle('modelAuth:status', async (): Promise<Result<ModelAuthStatus>> => {
+  ipcMain.handle('modelAuth:status', async (e): Promise<Result<ModelAuthStatus>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
     try {
       return success(await buildModelAuthStatus())
     } catch (err) {
@@ -148,7 +151,9 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   })
 
   // ── listProviders ──
-  ipcMain.handle('modelAuth:listProviders', async (_e, params: unknown): Promise<Result<{ providers: ProviderAuthRow[] }>> => {
+  ipcMain.handle('modelAuth:listProviders', async (e, params: unknown): Promise<Result<{
+    providers: ProviderAuthRow[] }>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
     try {
       const parsed = ListProvidersSchema.safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
@@ -222,7 +227,9 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   })
 
   // ── listModels ──
-  ipcMain.handle('modelAuth:listModels', async (_e, params: unknown): Promise<Result<{ models: ModelRow[] }>> => {
+  ipcMain.handle('modelAuth:listModels', async (e, params: unknown): Promise<Result<{
+    models: ModelRow[] }>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
     try {
       const parsed = ListModelsSchema.safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
@@ -307,7 +314,9 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   })
 
   // ── setDefaultModel ──
-  ipcMain.handle('modelAuth:setDefaultModel', async (_e, params: unknown): Promise<Result<{ providerId: string; modelId: string }>> => {
+  ipcMain.handle('modelAuth:setDefaultModel', async (e, params: unknown): Promise<Result<{
+    providerId: string; modelId: string }>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
     try {
       const parsed = SetDefaultModelSchema.safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
@@ -334,7 +343,8 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   // `DEFAULT_THINKING_LEVEL` = `medium` on the way out (`getThinkingLevel`). So the
   // failure path answers `{}` rather than an error the picker would have to render —
   // a settings.json hiccup must never break the composer.
-  ipcMain.handle('modelAuth:getThinkingLevels', async (): Promise<Record<string, ThinkingLevel>> => {
+  ipcMain.handle('modelAuth:getThinkingLevels', async (e): Promise<Record<string, ThinkingLevel>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return {}
     try {
       return { ...(getMainSettings().thinkingLevels ?? {}) }
     } catch {
@@ -349,7 +359,9 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   // never has to re-derive the persistence key format itself.
   ipcMain.handle(
     'modelAuth:setThinkingLevel',
-    async (_e, params: unknown): Promise<Result<{ key: string; level: ThinkingLevel }>> => {
+    async (e, params: unknown): Promise<Result<{
+    key: string; level: ThinkingLevel }>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
       try {
         const parsed = SetThinkingLevelSchema.safeParse(params)
         if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
@@ -362,7 +374,9 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   )
 
   // ── listCustomModels ──
-  ipcMain.handle('modelAuth:listCustomModels', async (): Promise<Result<{ models: ReturnType<typeof listRows> }>> => {
+  ipcMain.handle('modelAuth:listCustomModels', async (e): Promise<Result<{
+    models: ReturnType<typeof listRows> }>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
     try {
       // No capability gate any more: the host owns custom models (2026-10-27).
       return success({ models: listRows() })
@@ -377,23 +391,29 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   // A successful write also invalidates the cached model-auth runtime and pushes
   // `custom_models_changed` (store.ts#refreshModelStore) — that is what makes a
   // just-added model show up in the composer without a restart.
-  ipcMain.handle('modelAuth:upsertCustomModel', async (_e, params: unknown) =>
-    upsertCustomModel(params),
-  )
-  ipcMain.handle('modelAuth:removeCustomModel', async (_e, params: unknown) =>
-    removeCustomModel(params),
-  )
-  ipcMain.handle('modelAuth:setCustomModelEnabled', async (_e, params: unknown) =>
-    setCustomModelEnabled(params),
-  )
-  ipcMain.handle('modelAuth:setCustomModelKey', async (_e, params: unknown) =>
-    setCustomModelKey(params),
-  )
-  ipcMain.handle('modelAuth:detectModelLimits', async (_e, params: unknown) =>
-    detectModelLimits(params),
-  )
-  ipcMain.handle('modelAuth:defaultLimits', async (): Promise<Result<{ contextWindow: number; maxTokens: number }>> =>
-    success({ contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: DEFAULT_MAX_TOKENS }),
-  )
+  ipcMain.handle('modelAuth:upsertCustomModel', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+    return upsertCustomModel(params)
+  })
+  ipcMain.handle('modelAuth:removeCustomModel', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+    return removeCustomModel(params)
+  })
+  ipcMain.handle('modelAuth:setCustomModelEnabled', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+    return setCustomModelEnabled(params)
+  })
+  ipcMain.handle('modelAuth:setCustomModelKey', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+    return setCustomModelKey(params)
+  })
+  ipcMain.handle('modelAuth:detectModelLimits', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+    return detectModelLimits(params)
+  })
+  ipcMain.handle('modelAuth:defaultLimits', async (e): Promise<Result<{ contextWindow: number; maxTokens: number }>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+    return success({ contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: DEFAULT_MAX_TOKENS })
+  })
 
 }
