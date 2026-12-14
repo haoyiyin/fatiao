@@ -244,10 +244,9 @@ export default function AppShell(): JSX.Element {
   }, [])
 
   const handleCollapseOutput = useCallback(() => {
-    // On NewTaskPage (activeSessionId === null) global artifact tabs can
-    // still be open: collapsing/unmaximizing must work there too.
-    // Two-Step Maximize Collapse:
-    // If rightExpanded is true: ONLY un-maximize and return early (sidebar stays open at normal width)
+    // On NewTaskPage (activeSessionId === null) global artifact tabs can still
+    // be open: collapse/unmaximize must work there too.
+    // If rightExpanded: only un-maximize and return early (keep sidebar open).
     if (rightExpanded) {
       setRightExpanded(false)
       setLayout((prev) => {
@@ -257,9 +256,7 @@ export default function AppShell(): JSX.Element {
       })
       return
     }
-    // rightExpanded is false: keep existing close behavior
-    // Collapse drops the selected artifact so the panel stays closed until the user re-opens.
-    // The browser tab stays alive: the view is only hidden (detached) in main, not blanked.
+    // rightExpanded is false: drop the selected artifact, keep browser tab alive.
     if (activeArtifactTabId) {
       dispatch({ type: 'ui/closeArtifact', sessionId: store.activeSessionId ?? '' })
     }

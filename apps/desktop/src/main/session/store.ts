@@ -187,10 +187,18 @@ export function setSessionsDataRoot(root: string): string[] {
   dataRoot = root
   const dropped = reconcileIndex().droppedIds
   // Empty-session hygiene: never-sent sessions (attach-only placeholders, legacy
-  // rows) must not survive a restart as history entries.
-  const pruned = pruneEmptySessions().pruned
-  pruneStagingDirs()
-  pruneOrphanSessionDirs()
+  // rows) must not survive a restart as history entries. These sweeps load the
+  // index strictly (a corrupt/locked index must never look like "no entries");
+  // a failure here must not abort startup — reconcileIndex() above already
+  // stayed fail-safe and left the corrupt index bytes untouched.
+  let pruned: string[] = []
+  try {
+    pruned = pruneEmptySessions().pruned
+    pruneStagingDirs()
+    pruneOrphanSessionDirs()
+  } catch {
+    // corrupt/unreadable index → skip destructive boot sweeps, keep startup alive
+  }
   return [...dropped, ...pruned]
 }
 
@@ -243,6 +251,20 @@ function loadIndex(): SessionIndex {
       }
       throw error
     }
+  }
+}
+
+/**
+ * Fail-safe read for pure read-only queries and startup reconciliation: a
+ * corrupt or unreadable index reads as empty instead of throwing. NEVER use on
+ * a read-modify-write path — saveIndex() would wipe the real index with empty
+ * data. Strict `loadIndex()` stays the rule for every write path.
+ */
+function loadIndexOrEmpty(): SessionIndex {
+  try {
+    return loadIndex()
+  } catch {
+    return { version: INDEX_VERSION, items: [], deleted: [] }
   }
 }
 
@@ -867,7 +889,7 @@ export function resolveSessionAbsolutePath(sessionId: string): string | null {
 
 export function getSessionEntry(sessionId: string): SessionIndexEntry | null {
   const safe = assertSafeSessionId(sessionId)
-  const idx = loadIndex()
+  const idx = loadIndexOrEmpty()
   return idx.items.find((it) => it.sessionId === safe) ?? null
 }
 
@@ -910,7 +932,7 @@ export function listExistingSessionIds(): Set<string> {
 }
 
 export function listIndexEntries(botId?: string): SessionIndexEntry[] {
-  const idx = loadIndex()
+  const idx = loadIndexOrEmpty()
   let changed = false
   const items = idx.items.map((it) => {
     if (it.title && !it.draft) return it
@@ -962,13 +984,13 @@ export function sessionBotId(sessionId: string): string {
 }
 
 export function listDeletedIds(): Set<string> {
-  return new Set(loadIndex().deleted ?? [])
+  return new Set(loadIndexOrEmpty().deleted ?? [])
 }
 
 /** True when the sessionId has been tombstoned by a previous delete. */
 export function isSessionDeleted(sessionId: string): boolean {
   const safe = assertSafeSessionId(sessionId)
-  const idx = loadIndex()
+  const idx = loadIndexOrEmpty()
   return (idx.deleted ?? []).includes(safe)
 }
 
@@ -1520,7 +1542,7 @@ export interface ReconcileResult {
  * Idempotent and fail-safe: an unreadable/missing sessions dir never drops data.
  */
 export function reconcileIndex(): ReconcileResult {
-  const idx = loadIndex()
+  const idx = loadIndexOrEmpty()
   if (idx.items.length === 0) return { dropped: 0, kept: 0, droppedIds: [] }
 
   const dir = sessionsDir()

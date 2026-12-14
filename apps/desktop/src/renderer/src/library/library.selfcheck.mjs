@@ -494,7 +494,7 @@ check('⑫ AppShell / preload / 主进程接线在位（一处断链就红）', 
   assert.match(views, /export type MainView =(?:\s*\|[^;]*?){1,}'library'/, "MainView 必须含 'library'")
   assert.match(shell, /import type \{ MainView \} from '\.\/mainView'/, 'AppShell 必须用共享的 MainView')
   assert.match(shell, /<LibraryPage/, 'LibraryPage 必须真的被渲染')
-  assert.match(shell, /session\/select', sessionId: MAIN_CHAT_ID/, '+ 要选中主 chat')
+  assert.match(shell, /session\/select', sessionId: (?:MAIN_CHAT_ID|mainChatId\()/, '+ 要选中主 chat')
   assert.match(shell, /t\(settings\.locale, 'library\.createTemplate'\)/, '+ 填的是 library.createTemplate')
   // `+` 必须复用同一条三段 timeout（0/50/150）：handler 只负责选键与转交，
   // 阶梯在那个共享 helper 里（#210 合并成一份；名字不钉，钉的是「不直调 requestComposerFill」）。
@@ -514,7 +514,7 @@ check('⑫ AppShell / preload / 主进程接线在位（一处断链就红）', 
   assert.ok(!/onOpenArtifact=\{handleOpenLibraryArtifact\}/.test(shell))
   assert.match(
     shell,
-    /const handleOpenActivityArtifact = useCallback\([\s\S]{0,400}?ui\/selectArtifact/,
+    /const handleOpenActivityArtifact = useCallback\([\s\S]{0,900}?ui\/selectArtifact/,
     '活动页那份 handler 仍然要 dispatch ui/selectArtifact',
   )
   const preload = readFileSync(join(here, '../../../preload/index.ts'), 'utf8')

@@ -52,21 +52,19 @@ check('CustomModelsSection Escape preventDefault+stopPropagation', () => {
   assert.match(slice, /preventDefault\(\)/)
   assert.match(slice, /stopPropagation\(\)/)
 })
-check('CustomModelsSection closes the form on a document-level Escape while formOpen', () => {
-  // The add button lives outside the form, so Escape pressed right after clicking
-  // it never reaches the form's own onKeyDown. A capture-phase document listener
-  // closes the form once, before SettingsPanel's bubble listener can be blocked by
-  // `[data-ft-model-form="open"]`.
-  const at = custom.indexOf("document.addEventListener('keydown'")
-  assert.ok(at >= 0, 'no document keydown listener')
-  const before = custom.slice(Math.max(0, at - 900), at)
-  assert.match(before, /if \(!formOpen\) return/, 'listener must be gated on formOpen')
-  assert.match(before, /e\.key !== 'Escape' \|\| e\.defaultPrevented/, 'must ignore defaultPrevented Escape')
-  assert.match(before, /ant-select-dropdown:not\(\.ant-select-dropdown-hidden\)/, 'must skip open antd dropdown')
-  assert.match(before, /ant-modal-wrap/, 'must skip an open antd modal')
-  assert.match(before, /closeForm\(\)/, 'must close the inline form')
-  assert.match(custom.slice(Math.max(0, at - 120), at + 200), /document\.addEventListener\('keydown', onKeyDown, true\)/, 'must listen in capture phase')
-  assert.match(custom.slice(at, at + 300), /document\.removeEventListener\('keydown', onKeyDown, true\)/, 'must remove the listener on cleanup')
+check('CustomModelsSection adds NO document keydown listener (single owner: SettingsPanel)', () => {
+  assert.doesNotMatch(custom, /document\.addEventListener\('keydown'/)
+})
+check('CustomModelsSection marks its inline cancel button for the owner', () => {
+  const at = custom.indexOf('data-ft-model-form-cancel="1"')
+  assert.ok(at >= 0, 'cancel button missing data-ft-model-form-cancel="1"')
+  assert.match(custom.slice(Math.max(0, at - 400), at + 400), /onClick=\{closeForm\}/)
+})
+check('SettingsPanel closes [data-ft-model-form="open"] via its cancel button on Escape', () => {
+  assert.match(panel, /\[data-ft-model-form="open"\] \[data-ft-model-form-cancel="1"\]/)
+  assert.match(panel, /cancel\.click\(\)/)
+  assert.match(panel, /e\.preventDefault\(\)/)
+  assert.equal((panel.match(/document\.addEventListener\('keydown'/g) ?? []).length, 1)
 })
 
 check('OAuthModelsModal focuses dialog on open', () => assert.match(modal, /dialogRef\.current\?\.focus\(\)/))

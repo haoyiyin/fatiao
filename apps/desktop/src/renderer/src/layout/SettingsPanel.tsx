@@ -33,6 +33,14 @@ interface SettingsPanelProps {
   onConsumeOAuthTopupIntent?: () => void
 }
 
+interface EscapeEvent {
+  key: string
+  target: EventTarget | null
+  stopPropagation: () => void
+  preventDefault: () => void
+  defaultPrevented?: boolean
+}
+
 export default function SettingsPanel({
   tab,
   onTabChange,
@@ -71,12 +79,30 @@ export default function SettingsPanel({
   }, [])
   /** One Escape handler for both routes into the panel (root + document, see below). */
   const handleEscape = useCallback(
-    (e: { key: string; target: EventTarget | null; stopPropagation: () => void; defaultPrevented?: boolean }) => {
+    (e: EscapeEvent) => {
       if (e.key !== 'Escape') return
       if (e.defaultPrevented) return
-      if (!shouldCloseSettingsOnEscape(e.target, document)) return
-      e.stopPropagation()
-      onClose()
+      if (shouldCloseSettingsOnEscape(e.target, document)) {
+        e.stopPropagation()
+        onClose()
+        return
+      }
+      // Inline custom-model form owns the first Escape: clicking its cancel button
+      // runs the exact same closeForm() path. Open antd popups keep their own key.
+      if (
+        document.querySelector(
+          '.ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-modal-wrap',
+        ) != null
+      ) {
+        return
+      }
+      const cancel = document.querySelector<HTMLButtonElement>(
+        '[data-ft-model-form="open"] [data-ft-model-form-cancel="1"]',
+      )
+      if (cancel) {
+        e.preventDefault()
+        cancel.click()
+      }
     },
     [onClose],
   )

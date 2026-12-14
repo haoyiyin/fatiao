@@ -201,30 +201,6 @@ export function CustomModelsSection(): JSX.Element {
     setNameError(null)
   }
 
-  // QA: clicking 「+ Add model」 leaves focus on the header button, outside the form,
-  // so the form's own onKeyDown never sees Escape while `settingsEscape.ts` still
-  // blocks Settings from closing on `[data-ft-model-form="open"]`. Listen on the
-  // document (capture phase, ahead of SettingsPanel's bubble listener) so ONE
-  // Escape always closes the form and a SECOND one closes Settings.
-  useEffect(() => {
-    if (!formOpen) return
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
-      if (
-        document.querySelector(
-          '.ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-modal-wrap',
-        ) != null
-      ) {
-        return
-      }
-      e.preventDefault()
-      e.stopPropagation()
-      closeForm()
-    }
-    document.addEventListener('keydown', onKeyDown, true)
-    return () => document.removeEventListener('keydown', onKeyDown, true)
-  }, [formOpen, saving])
-
   /** 只问、不写：探测结果的取值口径（blur 提示与保存前兜底共用）。 */
   async function probeLimits(timeoutMs: number): Promise<Limits | null> {
     const baseUrl = form.baseUrl.trim()
@@ -688,6 +664,7 @@ export function CustomModelsSection(): JSX.Element {
               role="button"
               tabIndex={0}
               aria-label={t(locale, 'common.cancel')}
+              data-ft-model-form-cancel="1"
               style={linkStyle}
               onClick={closeForm}
               onKeyDown={activate(closeForm)}

@@ -128,6 +128,78 @@ const read = (p) => readFileSync(p, 'utf8')
   }
 }
 
+// ── 1b. sessions index: strict write reads vs fail-safe startup/read queries ──
+{
+  const {
+    setSessionsDataRoot,
+    reconcileIndex,
+    listIndexEntries,
+    getSessionEntry,
+    isSessionDeleted,
+    listDeletedIds,
+    deleteSessionDir,
+  } = await import('./session/store.ts')
+  const root = mkdtempSync(joinPath(tmpdir(), 'fatiao-session-index-durable-'))
+  try {
+    const sessionsDir = joinPath(root, 'sessions')
+    mkdirSync(sessionsDir, { recursive: true })
+    const indexPath = joinPath(sessionsDir, 'index.json')
+    const corrupt = '{"version":1,"items":['
+    writeFileSync(indexPath, corrupt, 'utf8')
+
+    let threw = null
+    let dropped = null
+    try {
+      dropped = setSessionsDataRoot(root)
+    } catch (err) {
+      threw = err
+    }
+    check(
+      'corrupt index: setSessionsDataRoot stays fail-safe',
+      threw === null && Array.isArray(dropped),
+      threw ? String(threw) : JSON.stringify(dropped),
+    )
+    check('corrupt index: reconcileIndex returns empty result without throwing', () => {
+      try {
+        const res = reconcileIndex()
+        return res.dropped === 0 && res.kept === 0 && res.droppedIds.length === 0
+      } catch {
+        return false
+      }
+    })
+    check('corrupt index: read-only queries return empty instead of throwing', () => {
+      try {
+        return (
+          listIndexEntries().length === 0 &&
+          getSessionEntry('main') === null &&
+          isSessionDeleted('main') === false &&
+          listDeletedIds().size === 0
+        )
+      } catch {
+        return false
+      }
+    })
+    check(
+      'corrupt index: startup/read queries did not overwrite index bytes',
+      readFileSync(indexPath, 'utf8') === corrupt,
+    )
+
+    let writeThrew = false
+    try {
+      deleteSessionDir('hostlifecycle-strict-write')
+    } catch {
+      writeThrew = true
+    }
+    check('corrupt index: strict write path throws instead of empty-wiping', writeThrew)
+    check(
+      'corrupt index: bytes still untouched after failed write',
+      readFileSync(indexPath, 'utf8') === corrupt,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
 // ── 2. writeAtomic: destination preserved on persistent rename failure ──
 {
   const { writeFileAtomicSync } = await import('./artifact/writeAtomic.ts')
