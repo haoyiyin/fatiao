@@ -129,7 +129,7 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
     id: 'nous-portal',
     displayName: 'Nous',
     authKinds: ['device_code'],
-    quotaSupport: 'unavailable',
+    quotaSupport: 'hybrid',
     usageUrl: 'https://portal.nousresearch.com',
     endpoints: ['portal.nousresearch.com']
   },
@@ -152,7 +152,7 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
     id: 'deepseek-oauth',
     displayName: 'DeepSeek',
     authKinds: ['pkce'],
-    quotaSupport: 'unavailable',
+    quotaSupport: 'active',
     usageUrl: 'https://platform.deepseek.com/usage',
     endpoints: ['platform.deepseek.com', 'api.deepseek.com']
   },
@@ -521,6 +521,20 @@ export function buildLoginOptions(providerId: string, region?: string, enterpris
 
 export function supportsActiveQuotaRefresh(qs?: string): boolean {
   return qs === 'active' || qs === 'hybrid' || qs === 'available'
+}
+
+/**
+ * A window that has no numeric used fraction to draw as a ring but carries a
+ * live `display` string (wallet balance, credits). Render it as a balance chip
+ * instead of letting `computeRingMetrics` fall back to a broken `—` ring.
+ */
+export function isBalanceOnlyWindow(w: QuotaWindowView): boolean {
+  return (
+    typeof w.display === 'string' &&
+    w.display.trim().length > 0 &&
+    (w.used == null || !Number.isFinite(w.used)) &&
+    w.status !== 'unlimited'
+  )
 }
 
 export function computeRingMetrics(w: QuotaWindowView, mode: QuotaDisplayMode): RingMetrics {

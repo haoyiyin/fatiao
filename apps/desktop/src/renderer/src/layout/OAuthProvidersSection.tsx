@@ -15,6 +15,7 @@ import {
   getProviderRegionConfig,
   buildLoginOptions,
   supportsActiveQuotaRefresh,
+  isBalanceOnlyWindow,
   type OAuthProviderStatusItem,
   parseAntigravityCliMissingVersion,
   FATIAOAI_OAUTH_PROVIDER_ID,
@@ -448,7 +449,7 @@ export function OAuthProvidersSection(
 
   const handleRefreshAll = useCallback(async () => {
     try {
-      const res = await window.api.modelAuthOAuthRefreshQuota(undefined, false)
+      const res = await window.api.modelAuthOAuthRefreshQuota(undefined, true)
       const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
       if (data) {
         setQuotas(data)
@@ -1045,12 +1046,46 @@ export function OAuthProvidersSection(
                       )
                     })()
                   ) : snapshot?.windows?.length ? (
-                    <div className="ft-quota-rings">
-                      {snapshot.windows.map((w: QuotaWindowView) => (
-                        <QuotaRing key={w.id ?? w.name ?? -1} window={w} mode={mode} locale={locale} />
-                      ))}
+                    (() => {
+                      const ringWindows = snapshot.windows.filter((w: QuotaWindowView) => !isBalanceOnlyWindow(w))
+                      const balanceWindows = snapshot.windows.filter((w: QuotaWindowView) => isBalanceOnlyWindow(w))
+                      return (
+                        <>
+                          {ringWindows.length > 0 && (
+                            <div className="ft-quota-rings">
+                              {ringWindows.map((w: QuotaWindowView) => (
+                                <QuotaRing key={w.id ?? w.name ?? -1} window={w} mode={mode} locale={locale} />
+                              ))}
+                            </div>
+                          )}
+                          {balanceWindows.length > 0 && (
+                            <div className="ft-quota-balances">
+                              {balanceWindows.map((w: QuotaWindowView) => (
+                                <div
+                                  key={w.id ?? w.name ?? -1}
+                                  className="ft-quota-balance-chip"
+                                  data-ft-quota-balance={w.id ?? w.name}
+                                  title={w.note ? `${w.name} · ${w.note}` : w.name}
+                                >
+                                  <span className="ft-quota-balance-val">{w.display}</span>
+                                  <span className="ft-quota-balance-label">{w.name}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )
+                    })()
+                  ) : snapshot?.status === 'expired' ? (
+                    <div className="ft-quota-unavailable" data-ft-quota-state="expired">
+                      {t(locale, 'oauth.status.expired')}
                     </div>
-                  ) : quotaSupport === 'unavailable' ? (
+                  ) : snapshot?.status === 'error' ? (
+                    <div className="ft-quota-unavailable" data-ft-quota-state="error">
+                      {snapshot.error || t(locale, 'oauth.quota.unavailable')}
+                      {usageUrl && <button type="button" className="ft-oauth-btn" onClick={() => openExternal(usageUrl)}>{t(locale, 'oauth.quota.external')}</button>}
+                    </div>
+                  ) : quotaSupport === 'unavailable' || (snapshot?.status === 'unavailable' && snapshot?.source === 'unavailable') ? (
                     <div className="ft-quota-unavailable">
                       {t(locale, 'oauth.quota.unavailable')}
                       {usageUrl && <button type="button" className="ft-oauth-btn" onClick={() => openExternal(usageUrl)}>{t(locale, 'oauth.quota.external')}</button>}
@@ -1082,7 +1117,7 @@ export function OAuthProvidersSection(
                     <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={() => {
                       const cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS
                       setCooldowns(prev => ({ ...prev, [row.id!]: cooldownUntil }))
-                      window.api.modelAuthOAuthRefreshQuota(row.id!, false).then(res => {
+                      window.api.modelAuthOAuthRefreshQuota(row.id!, true).then(res => {
                         const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
                         if (data) setQuotas(data)
                       }).catch(() => {})

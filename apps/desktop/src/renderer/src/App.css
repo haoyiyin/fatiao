@@ -6356,6 +6356,38 @@ html[data-platform="darwin"] .ft-bot-rail {
   color: var(--ft-text-secondary);
   text-align: center;
 }
+.ft-quota-balances {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-start;
+}
+.ft-quota-balance-chip {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 12px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+}
+.ft-quota-balance-val {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-text-title);
+}
+.ft-quota-balance-label {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--ft-text-secondary);
+}
 .ft-oauth-error { font-size: 11px; color: var(--ft-danger); }
 .ft-quota-ring-track {
   stroke: var(--ft-divider);
