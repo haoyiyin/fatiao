@@ -151,6 +151,7 @@ export function OAuthModelsModal({
   const [draftId, setDraftId] = useState('')
   const [draftName, setDraftName] = useState('')
   const searchRef = useRef<HTMLInputElement | null>(null)
+  const dialogRef = useRef<HTMLDivElement | null>(null)
 
   const applyResult = useCallback((res: unknown, fallback: string): OAuthManagedModelsView | null => {
     const { value, error: message } = readResult(res)
@@ -190,6 +191,10 @@ export function OAuthModelsModal({
     void load(false)
   }, [load])
 
+  useEffect(() => {
+    dialogRef.current?.focus()
+  }, [])
+
   const handleAdd = async (): Promise<void> => {
     const id = draftId.trim()
     if (!isManageableModelId(id)) {
@@ -219,8 +224,8 @@ export function OAuthModelsModal({
   // panel underneath open.
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (e.key !== 'Escape') return
-    e.stopPropagation()
     e.preventDefault()
+    e.stopPropagation()
     onClose()
   }
 
@@ -245,6 +250,7 @@ export function OAuthModelsModal({
       onClick={handleBackdropClick}
     >
       <div
+        ref={dialogRef}
         className="ft-oauth-models-dialog"
         role="dialog"
         aria-modal="true"

@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { Button, Result, Typography } from 'antd'
-import { getCurrentLocale, t } from '../i18n/i18n'
+import { getCurrentLocale, normalizeLocale, t } from '../i18n/i18n'
 
 interface Props {
   children: ReactNode
@@ -8,6 +8,15 @@ interface Props {
 
 interface State {
   error: Error | null
+}
+
+function resetCorruptedSettingsAndReload(): void {
+  try {
+    localStorage.removeItem('fatiao.settings.v1')
+  } catch {
+    // A storage failure must not block the reload escape hatch.
+  }
+  location.reload()
 }
 
 export default class GlobalErrorBoundary extends Component<Props, State> {
@@ -24,9 +33,10 @@ export default class GlobalErrorBoundary extends Component<Props, State> {
   override render(): ReactNode {
     const { error } = this.state
     if (error) {
-      const locale = getCurrentLocale()
+      const locale = normalizeLocale(getCurrentLocale())
       const title = t(locale, 'global.errorTitle')
       const reloadText = t(locale, 'global.errorReload')
+      const resetText = t(locale, 'global.errorResetSettings')
       return (
         <Result
           status="error"
@@ -36,11 +46,14 @@ export default class GlobalErrorBoundary extends Component<Props, State> {
               {error.message || String(error)}
             </Typography.Text>
           }
-          extra={
-            <Button type="primary" onClick={() => location.reload()}>
+          extra={[
+            <Button key="reload" type="primary" onClick={() => location.reload()}>
               {reloadText}
-            </Button>
-          }
+            </Button>,
+            <Button key="reset" onClick={resetCorruptedSettingsAndReload} data-ft-global-reset-settings="1">
+              {resetText}
+            </Button>,
+          ]}
         />
       )
     }

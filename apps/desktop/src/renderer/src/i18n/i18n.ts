@@ -1,13 +1,38 @@
 export type AppLocale = string
 
+const SUPPORTED_BASE_LOCALES = new Set(['zh', 'en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es'])
+
+/**
+ * Normalize any BCP-47-ish caller tag (`zh-CN`, `zh_TW`, `en-US`, `ja-JP`) to a
+ * shipped UI locale id. Simplified Chinese → `zh`, Traditional → `zh-hant`,
+ * English → `en`; other exact overlay/base matches win, else the primary
+ * subtag when supported, else `en`.
+ */
+export function normalizeLocale(raw: string | undefined | null): AppLocale {
+  const tag = String(raw ?? '').trim().toLowerCase().replace(/_/g, '-')
+  if (!tag) return DEFAULT_LOCALE
+  if (tag === 'zh-hant' || tag.startsWith('zh-hant-') || tag === 'zh-tw' || tag === 'zh-hk' || tag === 'zh-mo' || tag.startsWith('zh-tw-') || tag.startsWith('zh-hk-') || tag.startsWith('zh-mo-')) return 'zh-hant'
+  if (tag === 'zh' || tag === 'zh-cn' || tag === 'zh-sg' || tag === 'zh-hans' || tag.startsWith('zh-hans-') || tag.startsWith('zh-cn-') || tag.startsWith('zh-sg-')) return 'zh'
+  if (tag === 'en' || tag.startsWith('en-')) return 'en'
+  if (tag === 'zh-hant') return 'zh-hant'
+  const base = tag.split('-')[0]
+  // Exact overlay match first (e.g. a plugin locale `fr` or `pt-br` registered
+  // at runtime), then the shipped base language.
+  if (overlay.has(tag)) return tag
+  if (base === 'zh') return /hant|tw|hk|mo/.test(tag) ? 'zh-hant' : 'zh'
+  if (SUPPORTED_BASE_LOCALES.has(base) || LOCALE_DISPLAY_NAMES[base] || overlay.has(base)) return base
+  if (LOCALE_DISPLAY_NAMES[tag]) return tag
+  return 'en'
+}
+
 export function detectLocale(): string {
   if (typeof navigator === 'undefined' || !navigator.language) return 'en'
-  return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+  return normalizeLocale(navigator.language)
 }
 
 let currentLocale = 'zh'
 export function setCurrentLocale(l: string): void {
-  currentLocale = l
+  currentLocale = normalizeLocale(l)
 }
 export function getCurrentLocale(): string {
   return currentLocale
@@ -23,12 +48,15 @@ const LANG_TAG: Record<string, string> = {
   'pt-br': 'pt-BR',
 }
 export function localeToLangTag(code: string): string {
-  const c = String(code || '').trim().toLowerCase()
-  return LANG_TAG[c] ?? c
+  const raw = String(code || '').trim().toLowerCase().replace(/_/g, '-')
+  const c = normalizeLocale(code)
+  const base = raw.split('-')[0]
+  if (SUPPORTED_BASE_LOCALES.has(base) || LANG_TAG[raw] || LANG_TAG[c] || overlay.has(raw)) return LANG_TAG[c] ?? c
+  return raw
 }
 
 export function isRtlLocale(code: string): boolean {
-  const sub = String(code || '').split('-')[0].toLowerCase()
+  const sub = String(code || '').trim().toLowerCase().replace(/_/g, '-').split('-')[0]
   return RTL_PREFIX.has(sub)
 }
 
@@ -808,6 +836,7 @@ export type MessageKey =
   | 'artifact.err.notFound'
   | 'global.errorTitle'
   | 'global.errorReload'
+  | 'global.errorResetSettings'
   | 'toolRow.command'
   | 'toolRow.preview'
   | 'toolRow.promptType'
@@ -1410,7 +1439,7 @@ const zh: Record<MessageKey, string> = {
   // zh 文案与 uploadWarning() 里的 message 逐字节一致，作为兜底必须保持同步。
   'chat.warn.E_UPLOAD_WARN_DUPLICATE': '“{name}” 已添加，已跳过重复文件',
   'chat.warn.E_UPLOAD_WARN_EMPTY': '“{name}” 是空文件（0 字节），无法生成预览卡片',
-  'chat.warn.E_UPLOAD_WARN_RENAMED': '“{from}” 的文件名清洗后为空，已改名为“{to}”上传',
+  'chat.warn.E_UPLOAD_WARN_RENAMED': '“{from}” 的文件名已规范化为“{to}”上传',
   'chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES': '{count} 个文件名不可用，已跳过',
   'chat.warn.E_UPLOAD_WARN_CSV_ROWS': '“{name}” 有 {rows} 行（含表头），超过上限 {limit} 行，已按原文件保留',
   'toolRow.command': '命令',
@@ -1676,6 +1705,7 @@ const zh: Record<MessageKey, string> = {
   'artifact.err.notFound': '产物不存在',
   'global.errorTitle': '出错了',
   'global.errorReload': '重新加载',
+  'global.errorResetSettings': '清除设置并重新加载',
   'browser.history': '历史',
   'output.workspace.missingToolchain': '需要 Node.js',
   'output.workspace.missingToolchainBody': '幻灯片工作台需要 Node.js（20.19 以上或 22.12 以上）。直接对 fatiao 说一声，它会自己装好 —— 技能里有完整的安装指引。装好后点「重试」。',
@@ -1729,7 +1759,7 @@ const zh: Record<MessageKey, string> = {
   'library.view.list': "列表",
   'library.actionFailed': "操作失败：{message}",
   'search.open': "搜索",
-  'search.placeholder': "搜索会话、消息和产物",
+  'search.placeholder': "搜索会话...",
   'search.clear': "清除搜索",
   'search.close': "关闭搜索",
   'search.loading': "搜索中…",
@@ -2257,8 +2287,7 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_UPLOAD_NAME_UNUSABLE': 'File "{name}" cannot be stored: {reason}. Rename it and try again.',
   'chat.warn.E_UPLOAD_WARN_DUPLICATE': 'File "{name}" was already added — duplicate skipped',
   'chat.warn.E_UPLOAD_WARN_EMPTY': 'File "{name}" is empty (0 bytes) so it has no preview card',
-  'chat.warn.E_UPLOAD_WARN_RENAMED':
-    'File "{from}" had no usable characters after cleaning, uploaded as "{to}"',
+  'chat.warn.E_UPLOAD_WARN_RENAMED': 'Filename “{from}” was normalized to “{to}” on upload',
   'chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES': '{count} file name(s) were unusable and were skipped',
   'chat.warn.E_UPLOAD_WARN_CSV_ROWS': '"{name}" has {rows} rows including the header, over the {limit}-row limit — kept as the original file',
   'toolRow.command': 'Command',
@@ -2295,9 +2324,9 @@ const en: Record<MessageKey, string> = {
   'chat.name.user': 'You',
   'chat.pending': 'Responding…',
   // #293: turn process rail
-  'chat.rail.summary': 'Thought and ran {count} steps · {duration}',
-  'chat.rail.summaryNoDuration': 'Thought and ran {count} steps',
-  'chat.rail.summaryWithFailure': 'Thought and ran {count} steps · {failed} failed{duration}',
+  'chat.rail.summary': 'Thought and ran {count} {count, plural, one {step} other {steps}} · {duration}',
+  'chat.rail.summaryNoDuration': 'Thought and ran {count} {count, plural, one {step} other {steps}}',
+  'chat.rail.summaryWithFailure': 'Thought and ran {count} {count, plural, one {step} other {steps}} · {failed} failed{duration}',
   'chat.rail.failedBadge': '{count} failed',
   'chat.rail.thinkingStep': 'Thinking',
   'chat.phase.preparing': 'Preparing response…',
@@ -2528,6 +2557,7 @@ const en: Record<MessageKey, string> = {
   'artifact.err.notFound': 'Artifact not found',
   'global.errorTitle': 'Something went wrong',
   'global.errorReload': 'Reload',
+  'global.errorResetSettings': 'Reset settings and reload',
   'browser.history': 'History',
   'output.workspace.missingToolchain': 'Node.js needed',
   'output.workspace.missingToolchainBody': 'The slides workspace needs Node.js (20.19+ or 22.12+). Just ask fatiao to install it — the skill has full guidance. Click Retry when it\'s done.',
@@ -2581,7 +2611,7 @@ const en: Record<MessageKey, string> = {
   'library.view.list': "List",
   'library.actionFailed': "Action failed: {message}",
   'search.open': "Search",
-  'search.placeholder': "Search chats, messages and artifacts",
+  'search.placeholder': "Search chats...",
   'search.clear': "Clear search",
   'search.close': "Close search",
   'search.loading': "Searching…",
@@ -2751,25 +2781,29 @@ const LOCALE_DISPLAY_NAMES: Record<string, Record<string, string>> = {
  * a bare `startsWith('zh')` test would show a Traditional UI the Simplified names.
  */
 function displayNamesFor(current: string): Record<string, string> | undefined {
-  const c = String(current || '').trim().toLowerCase()
-  if (LOCALE_DISPLAY_NAMES[c]) return LOCALE_DISPLAY_NAMES[c]
-  if (c === 'zh' || c.startsWith('zh-')) {
-    return /(^|-)hant(-|$)|^zh-(tw|hk|mo)(-|$)/.test(c)
-      ? LOCALE_DISPLAY_NAMES['zh-hant']
-      : LOCALE_DISPLAY_NAMES.zh
-  }
-  return LOCALE_DISPLAY_NAMES[c.split('-')[0]]
+  const c = normalizeLocale(current)
+  return LOCALE_DISPLAY_NAMES[c] ?? LOCALE_DISPLAY_NAMES[c.split('-')[0]]
 }
 
 export function localeDisplayName(code: string): string {
-  // Pre-existing contract (i18n.selfcheck): known codes get their own name in
-  // the current UI language; unknown codes fall back to the raw code.
-  const names = LOCALE_DISPLAY_NAMES[code]
-  if (!names) {
-    const o = overlay.get(code)?.get('settings.langZh')
-    return typeof o === 'string' && o ? o : code
+  const raw = String(code || '')
+  const lower = raw.trim().toLowerCase().replace(/_/g, '-')
+  const base = lower.split('-')[0]
+  const knownBase = SUPPORTED_BASE_LOCALES.has(base)
+  if (!knownBase && !LOCALE_DISPLAY_NAMES[lower] && !overlay.has(lower)) {
+    const o = overlay.get(raw)?.get('settings.langZh') ?? overlay.get(lower)?.get('settings.langZh')
+    return typeof o === 'string' && o ? o : raw
   }
-  return displayNamesFor(getCurrentLocale())?.[code] ?? names.en ?? code
+  const normalized = normalizeLocale(raw)
+  const names = LOCALE_DISPLAY_NAMES[lower] ?? LOCALE_DISPLAY_NAMES[normalized] ?? LOCALE_DISPLAY_NAMES[base]
+  if (!names) {
+    const o = overlay.get(raw)?.get('settings.langZh') ?? overlay.get(lower)?.get('settings.langZh')
+    return typeof o === 'string' && o ? o : raw
+  }
+  // Column key must be a key present in the display-name table; use the exact
+  // table key when we matched one, else the normalized shipped id.
+  const columnKey = LOCALE_DISPLAY_NAMES[lower] ? lower : normalized
+  return displayNamesFor(getCurrentLocale())?.[columnKey] ?? names.en ?? raw
 }
 
 export function resetLocaleOverlays(locales?: string[]): void {
@@ -2829,10 +2863,12 @@ export function t(
   key: string,
   vars?: Record<string, string | number>,
 ): string {
+  const normalizedLocale = normalizeLocale(locale)
   // Overlay ids are registered lowercase (a pack ships `zh-hant`), but callers
   // legitimately pass BCP-47 casing (`zh-Hant`). An exact-only lookup silently
   // fell through to the en base dict, so a Traditional UI rendered English.
   let str: string | undefined =
+    overlay.get(normalizedLocale)?.get(key) ??
     overlay.get(locale)?.get(key) ??
     (typeof locale === 'string' ? overlay.get(locale.toLowerCase())?.get(key) : undefined)
   // Locale-matched base-dict lookup: consult the requested locale's BASE dict
@@ -2842,23 +2878,37 @@ export function t(
   // the zh overlay. There is deliberately NO overlay('zh') fallback step: such a
   // zh bridge makes ja/ko/ru/vi/ar/es show Chinese plugin labels when a pack only
   // ships zh+en (automation / knowledge nav labels).
-  const base = (locale === 'zh' ? zh : en) as Record<string, string>
+  const base = (normalizedLocale === 'zh' ? zh : en) as Record<string, string>
   if (str === undefined && key in base) str = base[key]
   if (str === undefined) str = overlay.get('en')?.get(key)
   // The en base dict is the fallback for every non-zh locale, so resolve the
   // Tavern label from its per-locale map unless a pack overlay supplied it.
   const tavernOverlayHasKey =
+    overlay.get(normalizedLocale)?.has(key) ??
     overlay.get(locale)?.has(key) ??
     (typeof locale === 'string' ? overlay.get(locale.toLowerCase())?.has(key) : undefined)
   if (key === 'nav.tavern' && !tavernOverlayHasKey) {
-    const code = String(locale || '').toLowerCase()
+    const code = normalizedLocale
     const localized = TAVERN_NAV_LABELS[code] ?? TAVERN_NAV_LABELS[code.split('-')[0]]
     if (localized) str = localized
   }
   if (str === undefined) return key
   if (vars) {
+    // Singular/plural without a new key: `{count, plural, one {X} other {Y}}`
+    // picks X for 1 and Y otherwise, then normal `{name}` fills run.
+    str = str.replace(
+      /\{([A-Za-z0-9_]+),\s*plural,\s*one\s*\{([^{}]*)\}\s*other\s*\{([^{}]*)\}\}/g,
+      (_m, name: string, one: string, other: string) => (Number(vars[name]) === 1 ? one : other),
+    )
+    // Bare step-count copy (older overlays without the plural segment).
+    if (
+      (key === 'chat.rail.summary' || key === 'chat.rail.summaryNoDuration' || key === 'chat.rail.summaryWithFailure') &&
+      Number(vars.count) === 1
+    ) {
+      str = str.replace(/\bstep\b/g, 'step').replace(/\bsteps\b/g, 'step')
+    }
     for (const [k, v] of Object.entries(vars)) {
-      str = str.replace(`{${k}}`, String(v))
+      str = str.replaceAll(`{${k}}`, String(v))
     }
   }
   return str

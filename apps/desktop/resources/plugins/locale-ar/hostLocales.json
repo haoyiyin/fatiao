@@ -371,6 +371,7 @@
     "artifact.err.notFound": "المصنف غير موجود",
     "global.errorTitle": "حدث خطأ",
     "global.errorReload": "إعادة التحميل",
+    "global.errorResetSettings": "إعادة تعيين الإعدادات وإعادة التحميل",
     "browser.history": "السجل",
     "chat.project": "Project folder",
     "chat.projectNone": "لا شيء",

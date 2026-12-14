@@ -3,6 +3,7 @@ import type { PermissionConfig } from '@fatiao/shared'
 import type { AppSettings } from '../types/settings'
 import { defaultSettings } from '../types/settings'
 import { capSessions } from './sessionCap'
+import { normalizeLocale } from '../i18n/i18n'
 const STORAGE_KEY_SESSIONS = 'fatiao.sessions.v1'
 const STORAGE_KEY_LAYOUT = 'fatiao.layout.v1'
 const STORAGE_KEY_SETTINGS = 'fatiao.settings.v1'
@@ -118,6 +119,7 @@ function toPersistedSession(s: Session): PersistedSession {
   const artifacts = s.artifacts.length > MAX_ARTIFACTS ? s.artifacts.slice(-MAX_ARTIFACTS) : s.artifacts
   return {
     id: s.id,
+    ...(typeof s.botId === 'string' && s.botId.trim() ? { botId: s.botId } : {}),
     title: s.title,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
@@ -474,6 +476,7 @@ export function loadSessions(): SessionsStore | null {
             const cappedArts = arts.length > MAX_ARTIFACTS ? arts.slice(-MAX_ARTIFACTS) : arts
             return {
               id: s.id,
+              ...(typeof (s as Session).botId === 'string' && (s as Session).botId!.trim() ? { botId: (s as Session).botId } : {}),
               title: s.title,
               createdAt: s.createdAt,
               updatedAt: s.updatedAt,
@@ -664,12 +667,26 @@ export function loadSettings(): AppSettings {
         modelId: parsed.lastChatModel.modelId,
       }
     }
+    const rawLastPermission = parsed.lastPermissionMode
+    const lastPermissionMode: AppSettings['lastPermissionMode'] =
+      rawLastPermission != null && typeof rawLastPermission === 'object' && !Array.isArray(rawLastPermission) &&
+      ((rawLastPermission as { approvals?: unknown }).approvals === 'auto' || (rawLastPermission as { approvals?: unknown }).approvals === 'skip')
+        ? { approvals: (rawLastPermission as { approvals: 'auto' | 'skip' }).approvals }
+        : rawLastPermission != null && typeof rawLastPermission === 'object' && !Array.isArray(rawLastPermission) &&
+            ((rawLastPermission as { approval?: unknown }).approval === 'ask' || (rawLastPermission as { approval?: unknown }).approval === 'never')
+          ? migratePermissionMode(rawLastPermission as never)
+          : rawLastPermission === 'default' || rawLastPermission === 'full'
+            ? migratePermissionMode(rawLastPermission)
+            : defaultSettings.lastPermissionMode ?? null
     return {
       version: 1,
       theme: parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system' ? parsed.theme : defaultSettings.theme,
-      locale: isSavedLocale(parsed.locale) ? parsed.locale : defaultSettings.locale,
+      locale: isSavedLocale(parsed.locale) ? normalizeLocale(parsed.locale) : normalizeLocale(defaultSettings.locale),
       agentSandbox: typeof parsed.agentSandbox === 'boolean' ? parsed.agentSandbox : true,
+      agentMemory: typeof parsed.agentMemory === 'boolean' ? parsed.agentMemory : defaultSettings.agentMemory,
+      agentSelfImprove: typeof parsed.agentSelfImprove === 'boolean' ? parsed.agentSelfImprove : defaultSettings.agentSelfImprove,
       lastChatModel,
+      lastPermissionMode,
     }
   } catch {
     return { ...defaultSettings }

@@ -371,6 +371,7 @@
     "artifact.err.notFound": "Artefacto no encontrado",
     "global.errorTitle": "Algo salió mal",
     "global.errorReload": "Recargar",
+    "global.errorResetSettings": "Restablecer ajustes y recargar",
     "browser.history": "Historial",
     "chat.project": "Project folder",
     "chat.projectNone": "Ninguno",

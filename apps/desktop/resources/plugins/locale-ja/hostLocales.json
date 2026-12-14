@@ -371,6 +371,7 @@
     "artifact.err.notFound": "アーティファクトが見つかりません",
     "global.errorTitle": "エラーが発生しました",
     "global.errorReload": "再読み込み",
+    "global.errorResetSettings": "設定をリセットして再読み込み",
     "browser.history": "履歴",
     "chat.project": "Project folder",
     "chat.projectNone": "なし",

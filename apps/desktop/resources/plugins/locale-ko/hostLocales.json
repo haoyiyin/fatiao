@@ -371,6 +371,7 @@
     "artifact.err.notFound": "아티팩트가 없습니다",
     "global.errorTitle": "문제가 발생했습니다",
     "global.errorReload": "다시 불러오기",
+    "global.errorResetSettings": "설정 초기화 후 다시 불러오기",
     "browser.history": "방문 기록",
     "chat.project": "Project folder",
     "chat.projectNone": "없음",

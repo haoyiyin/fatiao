@@ -71,8 +71,9 @@ export default function SettingsPanel({
   }, [])
   /** One Escape handler for both routes into the panel (root + document, see below). */
   const handleEscape = useCallback(
-    (e: { key: string; target: EventTarget | null; stopPropagation: () => void }) => {
+    (e: { key: string; target: EventTarget | null; stopPropagation: () => void; defaultPrevented?: boolean }) => {
       if (e.key !== 'Escape') return
+      if (e.defaultPrevented) return
       if (!shouldCloseSettingsOnEscape(e.target, document)) return
       e.stopPropagation()
       onClose()
@@ -201,7 +202,7 @@ export default function SettingsPanel({
                 disabled={!sandboxAvailable}
               />
               {!sandboxAvailable && (
-                <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--ft-text-muted)' }}>
+                <span style={{ marginInlineStart: 8, fontSize: 12, color: 'var(--ft-text-muted)' }}>
                   {t(locale, 'settings.sandboxUnavailable')}
                 </span>
               )}
@@ -221,7 +222,7 @@ export default function SettingsPanel({
                     const api = window.api as unknown as {
                       settingsOpenMicrophoneSettings?: () => Promise<unknown>
                     }
-                    void api.settingsOpenMicrophoneSettings?.()
+                    void api.settingsOpenMicrophoneSettings?.().catch(() => {})
                   }}
                 >
                   {t(locale, 'nav.settings')}

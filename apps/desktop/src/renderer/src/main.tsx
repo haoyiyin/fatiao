@@ -4,7 +4,7 @@ import { App as AntdApp, ConfigProvider, theme as antdTheme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import enUS from 'antd/locale/en_US'
 import arEG from 'antd/locale/ar_EG'
-import { isRtlLocale } from './i18n/i18n'
+import { isRtlLocale, normalizeLocale } from './i18n/i18n'
 import App from './App'
 import GlobalErrorBoundary from './layout/GlobalErrorBoundary'
 import { SettingsProvider, useSettings } from './state/SettingsContext'
@@ -238,21 +238,17 @@ const lightThemeConfig = {
 
 function ThemedApp() {
   const { settings, theme } = useSettings()
+  const normalizedLocale = normalizeLocale(settings.locale)
 
   const antdLocale =
-    settings.locale === 'zh' ? zhCN
-    : settings.locale.split('-')[0].toLowerCase() === 'ar' ? arEG
+    normalizedLocale === 'zh' || normalizedLocale === 'zh-hant' ? zhCN
+    : normalizedLocale.split('-')[0].toLowerCase() === 'ar' ? arEG
     : enUS
 
-  // GlobalErrorBoundary 放在 ConfigProvider 之内、App 之外：
-  // - 需要 antd token/主题渲染 Result/Button（放在 ConfigProvider 之外会用默认主题也能渲染，但有主题更好）
-  // - 同时仍兜住 App 内所有 provider（SessionProvider/SlotHost/AppShell）的渲染崩溃
   return (
-    <ConfigProvider direction={isRtlLocale(settings.locale) ? 'rtl' : 'ltr'} locale={antdLocale} theme={theme === 'dark' ? darkThemeConfig : lightThemeConfig}>
+    <ConfigProvider direction={isRtlLocale(normalizedLocale) ? 'rtl' : 'ltr'} locale={antdLocale} theme={theme === 'dark' ? darkThemeConfig : lightThemeConfig}>
       <AntdApp>
-        <GlobalErrorBoundary>
-          <App />
-        </GlobalErrorBoundary>
+        <App />
       </AntdApp>
     </ConfigProvider>
   )
@@ -262,10 +258,20 @@ function ThemedApp() {
 // 挂载/切会话的程序化 focus() 不该画出环（那时默认模态是 pointer）。
 installInputModalityTracking()
 
+// Unhandled promise rejections must not silently corrupt state: log them and
+// keep the UI alive (the error boundary only catches render/lifecycle errors).
+if (typeof window !== 'undefined') {
+  window.addEventListener('unhandledrejection', (event) => {
+    console.error('[unhandledrejection]', event.reason)
+  })
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <SettingsProvider>
-      <ThemedApp />
-    </SettingsProvider>
+    <GlobalErrorBoundary>
+      <SettingsProvider>
+        <ThemedApp />
+      </SettingsProvider>
+    </GlobalErrorBoundary>
   </StrictMode>
 )
