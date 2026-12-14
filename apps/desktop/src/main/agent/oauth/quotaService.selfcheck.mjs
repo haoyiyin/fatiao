@@ -125,15 +125,15 @@ async function main() {
     await svc.refreshProvider('qa-test', { force: true })
     const beforePassive = svc.snapshots.get('qa-test')
     assert.ok(beforePassive.windows.length > 0, 'active snapshot has windows before passive')
-    svc.recordPassiveSnapshot({ providerId: 'qa-test', status: 'ok', windows: [], source: 'passive' })
+    await svc.recordPassiveSnapshot({ providerId: 'qa-test', status: 'ok', windows: [], source: 'passive' })
     const afterPassive = svc.snapshots.get('qa-test')
     assert.deepStrictEqual(afterPassive.windows, beforePassive.windows, 'empty passive snapshot must not clobber active windows')
     assert.strictEqual(afterPassive.source, beforePassive.source, 'active snapshot source preserved')
     pass()
 
     // Test: empty passive snapshot DOES record when there is nothing to protect
-    svc.recordPassiveSnapshot({ providerId: 'qa-empty', status: 'ok', windows: [], source: 'passive', readAt: 'first' })
-    svc.recordPassiveSnapshot({ providerId: 'qa-empty', status: 'ok', windows: [], source: 'passive', readAt: 'new' })
+    await svc.recordPassiveSnapshot({ providerId: 'qa-empty', status: 'ok', windows: [], source: 'passive', readAt: 'first' })
+    await svc.recordPassiveSnapshot({ providerId: 'qa-empty', status: 'ok', windows: [], source: 'passive', readAt: 'new' })
     assert.strictEqual(svc.snapshots.get('qa-empty').readAt, 'new', 'empty passive snapshot still records when nothing to protect')
     pass()
 

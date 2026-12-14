@@ -13,6 +13,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { getOAuthAdapter } from './registry'
+import { singleFlightRefresh } from './providers/claude'
 import type { Credential } from '@earendil-works/pi-ai'
 import type { FatiaoCredentialStore } from '../credentials/credentialStore'
 import type { OAuthForwardRequest, OAuthGatewayOptions, OAuthGateway, OAuthStoredCredential, QuotaSnapshot } from './types'
@@ -61,32 +62,6 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
   const bearerToken = opts.bearer ?? randomBytes(24).toString('base64url')
   const dataRoot = opts.dataRoot
   const credentialStore = opts.credentialStore
-
-  /**
-   * Per-provider single-flight refresh map. Two concurrent requests whose token
-   * is expiring must share ONE refresh call; without this the second request
-   * could refresh again with an already-rotated refresh token.
-   *
-   * CRITICAL: never wrap `adapter.refresh()` in `credentialStore.modify(...)` —
-   * the store's modify is a non-reentrant per-provider promise chain and every
-   * adapter persists through `modify()` itself, so wrapping deadlocks.
-   */
-  const refreshInFlight = new Map<string, Promise<OAuthStoredCredential | undefined>>()
-
-  function singleFlightRefresh(
-    providerId: string,
-    run: () => Promise<OAuthStoredCredential | undefined>,
-  ): Promise<OAuthStoredCredential | undefined> {
-    const existing = refreshInFlight.get(providerId)
-    if (existing) return existing
-    const p = Promise.resolve()
-      .then(run)
-      .finally(() => {
-        refreshInFlight.delete(providerId)
-      })
-    refreshInFlight.set(providerId, p)
-    return p
-  }
 
   /**
    * Persist a refreshed credential when the adapter did not already do so.
@@ -203,7 +178,7 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
         if (!cur || cur.type !== 'oauth') return undefined
         const current = cur as unknown as OAuthStoredCredential
         if (!needsRefreshNow(cur) || !activeAdapter.refresh) return current
-        return await singleFlightRefresh(providerId, async () => {
+        return await singleFlightRefresh(providerId, async (sharedSignal) => {
           // Re-read inside the single-flight slot: another request may have
           // refreshed already while we were queued.
           const latest = (await credentialStore.read(providerId)) as Credential | undefined
@@ -211,13 +186,13 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
           const latestOauth = latest as unknown as OAuthStoredCredential
           if (!needsRefreshNow(latest) || !activeAdapter.refresh) return latestOauth
           const refreshed = await activeAdapter.refresh(
-            { dataRoot, signal: controller.signal },
+            { dataRoot, signal: sharedSignal },
             latestOauth,
           )
           const merged = { ...latestOauth, ...refreshed, type: 'oauth' } as OAuthStoredCredential
           await persistRefreshed(providerId, latestOauth.access, merged)
           return merged
-        })
+        }, controller.signal)
       }
 
       /**
@@ -233,20 +208,20 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
         const current = cur as unknown as OAuthStoredCredential
         if (current.access !== usedAccess) return current
         if (!activeAdapter.refresh) return current
-        return await singleFlightRefresh(providerId, async () => {
+        return await singleFlightRefresh(providerId, async (sharedSignal) => {
           const latest = (await credentialStore.read(providerId)) as Credential | undefined
           if (!latest || latest.type !== 'oauth') return undefined
           const latestOauth = latest as unknown as OAuthStoredCredential
           if (latestOauth.access !== usedAccess) return latestOauth
           if (!activeAdapter.refresh) return latestOauth
           const refreshed = await activeAdapter.refresh(
-            { dataRoot, signal: controller.signal },
+            { dataRoot, signal: sharedSignal },
             latestOauth,
           )
           const merged = { ...latestOauth, ...refreshed, type: 'oauth' } as OAuthStoredCredential
           await persistRefreshed(providerId, latestOauth.access, merged)
           return merged
-        })
+        }, controller.signal)
       }
 
       let body: Uint8Array = new Uint8Array(0)

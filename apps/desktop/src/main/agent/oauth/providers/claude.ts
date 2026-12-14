@@ -16,7 +16,85 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { getOAuthCredentialStore } from '../storeRef'
+
+/**
+ * Process-wide OAuth refresh single-flight coordinator.
+ *
+ * Concurrent gateway, quota and model-discovery refreshes for the same provider
+ * MUST share one refresh request: rotating refresh tokens invalidate each
+ * other, so a duplicate refresh with the same token can log the account out.
+ * Caller cancellation only rejects that caller's await; the shared refresh runs
+ * with its own internal AbortSignal so one cancelled request cannot abort the
+ * refresh other waiters depend on.
+ *
+ * Kept in this existing provider module so every adapter/gateway/index caller
+ * shares one map without introducing a circular import through the registry.
+ */
+const inFlight = new Map<string, Promise<unknown>>()
+/**
+ * Tracks the provider id currently being refreshed in this async chain so a
+ * nested wrapper (index/gateway wrapping `adapter.refresh`, while the adapter
+ * itself also calls singleFlightRefresh) reuses the same slot instead of
+ * waiting on its own promise and deadlocking.
+ */
+const activeRefreshes = new AsyncLocalStorage<Map<string, AbortSignal>>()
+
+export function singleFlightRefresh<T>(
+  providerId: string,
+  run: (signal: AbortSignal) => Promise<T>,
+  callerSignal?: AbortSignal,
+): Promise<T> {
+  const active = activeRefreshes.getStore()
+  const activeSignal = active?.get(providerId)
+  if (activeSignal) {
+    // Re-entrant call from inside this provider's active refresh slot: run the
+    // inner operation directly with the shared signal (no second slot).
+    return Promise.resolve().then(() => run(activeSignal))
+  }
+  if (callerSignal?.aborted) {
+    return Promise.reject(callerSignal.reason ?? new Error('Aborted'))
+  }
+
+  let shared = inFlight.get(providerId) as Promise<T> | undefined
+  if (!shared) {
+    const controller = new AbortController()
+    const nextActive = new Map(active ?? [])
+    nextActive.set(providerId, controller.signal)
+    let created: Promise<T>
+    created = activeRefreshes
+      .run(nextActive, () => Promise.resolve().then(() => run(controller.signal)))
+      .finally(() => {
+        if (inFlight.get(providerId) === created) inFlight.delete(providerId)
+      })
+    shared = created
+    inFlight.set(providerId, created)
+  }
+
+  if (!callerSignal) return shared
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(callerSignal.reason ?? new Error('Aborted'))
+    }
+    callerSignal.addEventListener('abort', onAbort, { once: true })
+    shared.then(
+      (value) => {
+        callerSignal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (err) => {
+        callerSignal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
+}
+
+/** Drop all in-flight entries (host dispose / tests). Running fetches still settle. */
+export function clearRefreshSingleFlight(): void {
+  inFlight.clear()
+}
 
 const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e'
 const AUTH_BASE_URL = 'https://claude.ai/oauth/authorize'
@@ -303,45 +381,49 @@ export function createClaudeOAuthAdapter(opts?: {
 
     async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
       if (!cred.refresh) throw new Error('No refresh token for Claude')
-      try {
-        const body = JSON.stringify({
-          grant_type: 'refresh_token',
-          client_id: CLIENT_ID,
-          refresh_token: cred.refresh,
-        })
-        const res = await resolveFetchFn()(tokenUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body,
-        })
-        if (!res.ok) {
-          const text = await res.text().catch(() => '')
-          const msg = sanitizeOAuthError(text)
-          if (res.status === 401 || /invalid_grant|invalid_token|401/.test(msg)) throw new OAuthCredentialExpiredError(msg)
-          throw new Error(`Claude token refresh failed (${res.status}): ${msg}`)
-        }
-        const data = await res.json()
-        const credStore = credentialStore ?? getOAuthCredentialStore()
-        if (!credStore) throw new Error('Credential store not configured')
-        const saved = await credStore.modify('claude-oauth', async (current: import('@earendil-works/pi-ai').Credential | undefined) => {
-          const c = current as OAuthStoredCredential | undefined
-          const updated = {
-            ...c,
-            access: data.access_token,
-            refresh: data.refresh_token ?? cred.refresh,
-            expires: Date.now() + (data.expires_in ?? 3600) * 1000,
+      return singleFlightRefresh('claude-oauth', async (sharedSignal) => {
+        try {
+          const body = JSON.stringify({
+            grant_type: 'refresh_token',
+            client_id: CLIENT_ID,
+            refresh_token: cred.refresh,
+          })
+          const signal = AbortSignal.any([sharedSignal, AbortSignal.timeout(20_000)])
+          const res = await resolveFetchFn()(tokenUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
+            body,
+            signal,
+          })
+          if (!res.ok) {
+            const text = await res.text().catch(() => '')
+            const msg = sanitizeOAuthError(text)
+            if (res.status === 401 || /invalid_grant|invalid_token|401/.test(msg)) throw new OAuthCredentialExpiredError(msg)
+            throw new Error(`Claude token refresh failed (${res.status}): ${msg}`)
           }
-          return updated as unknown as import('@earendil-works/pi-ai').Credential
-        })
-        if (!saved) throw new OAuthCredentialExpiredError('Refresh failed')
-        return saved as unknown as OAuthStoredCredential
-      } catch (err) {
-        if (err instanceof OAuthCredentialExpiredError) throw err
-        throw err
-      }
+          const data = await res.json()
+          const credStore = credentialStore ?? getOAuthCredentialStore()
+          if (!credStore) throw new Error('Credential store not configured')
+          const saved = await credStore.modify('claude-oauth', async (current: import('@earendil-works/pi-ai').Credential | undefined) => {
+            const c = current as OAuthStoredCredential | undefined
+            const updated = {
+              ...c,
+              access: data.access_token,
+              refresh: data.refresh_token ?? cred.refresh,
+              expires: Date.now() + (data.expires_in ?? 3600) * 1000,
+            }
+            return updated as unknown as import('@earendil-works/pi-ai').Credential
+          })
+          if (!saved) throw new OAuthCredentialExpiredError('Refresh failed')
+          return saved as unknown as OAuthStoredCredential
+        } catch (err) {
+          if (err instanceof OAuthCredentialExpiredError) throw err
+          throw err
+        }
+      }, ctx.signal)
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
@@ -514,7 +596,13 @@ export function createClaudeOAuthAdapter(opts?: {
         }
       }
       try {
-        const result = await execCli('claude', ['-p', '/usage'], { cwd: join(ctx.dataRoot, CLI_CONFIG_DIR), env: cleanEnv(), timeout: CLI_TIMEOUT_MS })
+        const cliConfigDir = join(ctx.dataRoot, CLI_CONFIG_DIR)
+        let cliCwd = cliConfigDir
+        if (!existsSync(cliCwd)) {
+          cliCwd = existsSync(ctx.dataRoot) ? ctx.dataRoot : cliConfigDir
+          if (!existsSync(cliCwd)) mkdirSync(cliCwd, { recursive: true })
+        }
+        const result = await execCli('claude', ['-p', '/usage'], { cwd: cliCwd, env: cleanEnv(), timeout: CLI_TIMEOUT_MS })
         const parsed = parseClaudeCliUsageOutput(result.stdout)
         return {
           providerId: 'claude-oauth',
@@ -569,7 +657,7 @@ export function createClaudeOAuthAdapter(opts?: {
 function cleanEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   for (const k of Object.keys(process.env)) {
-    if (!/^CLAUDECODE$/i.test(k) && !/^HTTPS?_PROXY$/i.test(k)) env[k] = process.env[k]!
+    if (!/^CLAUDECODE$/i.test(k)) env[k] = process.env[k]!
   }
   return env
 }
@@ -584,7 +672,7 @@ function defaultExecCli(
     execFile(
       cmd,
       args,
-      { cwd: opts?.cwd, env: opts?.env, timeout: opts?.timeout, maxBuffer: 10 * 1024 * 1024 },
+      { cwd: opts?.cwd, env: opts?.env, timeout: opts?.timeout, maxBuffer: 10 * 1024 * 1024, windowsHide: true },
       (err, stdout, stderr) => {
         if (err) {
           // Preserve ENOENT so readQuota's "CLI missing" branch still degrades.

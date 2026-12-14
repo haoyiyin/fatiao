@@ -222,8 +222,12 @@ export class AcpStdioClient {
     this.proc.stderr?.on('data', () => {
       // Drain glog noise so the pipe never blocks the child.
     });
-    this.proc.on('exit', () => this.settleAllPending(new Error('ACP process exited')));
-    this.proc.on('error', () => this.settleAllPending(new Error('ACP process exited')));
+    const markDead = (): void => {
+      this.closed = true;
+      this.settleAllPending(new Error('ACP process exited'));
+    };
+    this.proc.on('exit', markDead);
+    this.proc.on('error', markDead);
     this.proc.stdin?.on('error', () => {
       // stdin broke; pending requests settle via exit/timeout.
     });
@@ -373,11 +377,11 @@ export class AcpStdioClient {
   }
 
   private writeLine(value: unknown): void {
-    try {
-      this.proc.stdin?.write(`${JSON.stringify(value)}\n`);
-    } catch {
-      // stdin already destroyed; pending requests settle via exit/timeout.
+    const stdin = this.proc.stdin;
+    if (this.closed || !stdin || stdin.destroyed || stdin.writableEnded) {
+      throw new Error('ACP client is closed');
     }
+    stdin.write(`${JSON.stringify(value)}\n`);
   }
 
   request(
@@ -417,19 +421,28 @@ export class AcpStdioClient {
           if (method === 'session/prompt') {
             // Aborting a prompt must stop the agent turn server-side too.
             const sessionId = params && typeof params === 'object' ? params.sessionId : undefined;
-            this.writeLine({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
+            try {
+              this.writeLine({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
+            } catch {
+              // Process already gone; the abort rejection still settles this caller.
+            }
           }
           reject(signal.reason ?? new Error('Aborted'));
         };
         signal.addEventListener('abort', pending.onAbort, { once: true });
       }
       this.pending.set(id, pending);
-      this.writeLine({ jsonrpc: '2.0', id, method, params });
+      try {
+        this.writeLine({ jsonrpc: '2.0', id, method, params });
+      } catch (err) {
+        this.pending.delete(id);
+        this.clearPendingTimers(pending);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
   notify(method: string, params: any): void {
-    if (this.closed) return;
     this.writeLine({ jsonrpc: '2.0', method, params });
   }
 

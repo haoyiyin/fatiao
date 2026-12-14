@@ -275,6 +275,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const sweepIdle = (): void => {
     const now = Date.now();
     for (const [key, entry] of [...sessions]) {
+      if (entry.client.isClosed) {
+        void disposeEntry(key, entry).catch(() => {});
+        continue;
+      }
       if (!entry.busy && now - entry.lastUsed > idleTtlMs) {
         void disposeEntry(key, entry).catch(() => {});
       }
@@ -338,8 +342,12 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const getOrCreateSession = async (key: string): Promise<PoolEntry> => {
     const existing = sessions.get(key);
     if (existing) {
-      existing.lastUsed = Date.now();
-      return existing;
+      if (existing.client.isClosed) {
+        await disposeEntry(key, existing);
+      } else {
+        existing.lastUsed = Date.now();
+        return existing;
+      }
     }
     const inflight = creating.get(key);
     if (inflight) return inflight;
@@ -392,6 +400,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     toolCalls: CapturedToolCall[];
     usage: Record<string, number> | null;
     cancelled: boolean;
+    error?: Error;
   };
 
   const runTurn = async (
@@ -424,14 +433,24 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       }
     };
 
+    const normalizeToolCall = (tc: CapturedToolCall): CapturedToolCall => {
+      const prefix = `${ACP_MCP_SERVER_NAME}__`;
+      return tc.name.startsWith(prefix) ? { ...tc, name: tc.name.slice(prefix.length) } : tc;
+    };
     entry.bridge.beginTurn((tc) => {
-      outcome.toolCalls.push(tc);
+      const normalized = normalizeToolCall(tc);
+      outcome.toolCalls.push(normalized);
       if (!sawToolCall) {
         sawToolCall = true;
-        args.onToolCall?.(tc);
+        args.onToolCall?.(normalized);
         // Stop the isolated agent immediately; the client tool result arrives
         // as OpenAI messages on the next turn.
-        entry.client.notify('session/cancel', {});
+        try {
+          entry.client.notify('session/cancel', {});
+        } catch {
+          // Process died while capturing the tool call; the turn outcome below
+          // carries the failure if the prompt also rejects.
+        }
         finish();
       }
     });
@@ -472,8 +491,11 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         outcome.usage = usageFromPromptResult(result);
         finish();
       },
-      () => {
+      (error: unknown) => {
         if (args.signal.aborted) outcome.cancelled = true;
+        else if (!sawToolCall) {
+          outcome.error = error instanceof Error ? error : new Error(String(error));
+        }
         finish();
       }
     );
@@ -502,7 +524,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       // Drain any just-captured calls that raced the await above.
       for (const tc of entry.bridge.takeCapturedToolCalls()) {
         if (!outcome.toolCalls.some((existing) => existing.id === tc.id)) {
-          outcome.toolCalls.push(tc);
+          outcome.toolCalls.push(normalizeToolCall(tc));
         }
       }
     }
@@ -514,6 +536,28 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       status,
       headers: { 'content-type': 'application/json' }
     });
+
+  const promptErrorResponse = (error: Error): Response => {
+    const message = (error.message || String(error)).slice(0, 400);
+    const lower = message.toLowerCase();
+    const rpcCode = (error as { code?: unknown }).code;
+    let status = 502;
+    let code = 'E_ACP_UPSTREAM_ERROR';
+    if (
+      rpcCode === 'E_OAUTH_EXPIRED' ||
+      /\b401\b|unauthor|authentication|auth required|not logged in|please sign in|login required|credential expired/.test(lower)
+    ) {
+      status = 401;
+      code = 'E_ACP_AUTH_REQUIRED';
+    } else if (/\b429\b|rate.?limit|too many requests|quota exceeded|resource_exhausted/.test(lower)) {
+      status = 429;
+      code = 'E_ACP_RATE_LIMITED';
+    } else if (/process exited|client is closed|acp client closed|broken pipe|epipe|enoent|not running/.test(lower)) {
+      status = 503;
+      code = 'E_ACP_UNAVAILABLE';
+    }
+    return jsonError(status, code, message);
+  };
 
   const handleChatCompletions: AcpSessionPool['handleChatCompletions'] = async (ctx, req) => {
     const rawBody = new TextDecoder().decode(req.body);
@@ -560,9 +604,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         const digests = messages.map(digestMessage);
         const toolsDigest = digestTools(tools);
         const toolsChanged = entry.currentToolsDigest !== toolsDigest;
+        const modelChanged = entry.currentModel !== model;
         const prefixMatches = isPrefix(entry.sentMessageDigests, digests);
 
-        if (!prefixMatches || toolsChanged) {
+        if (!prefixMatches || toolsChanged || modelChanged) {
           await openAcpSession(entry, { model, tools, signal: turnAbort.signal });
           if (tools) entry.bridge.setTools(tools);
           entry.currentToolsDigest = toolsDigest;
@@ -570,8 +615,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           const promptText = tools && tools.length > 0
             ? `${TOOL_USAGE_INSTRUCTION}\n\n${historyText}`
             : historyText;
-          entry.sentMessageDigests = digests;
           const outcome = await runTurn(entry, { promptText, signal: turnAbort.signal });
+          if (outcome.error) return promptErrorResponse(outcome.error);
+          if (!outcome.cancelled) entry.sentMessageDigests = digests;
           return respond(outcome, model, wantsStream, includeUsage);
         }
 
@@ -579,7 +625,6 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         const newMessages = messages.slice(entry.sentMessageDigests.length);
         const promptText =
           newMessages.length > 0 ? buildPromptText(newMessages) : '';
-        entry.sentMessageDigests = digests;
         if (newMessages.length === 0 || promptText.trim().length === 0) {
           return respond(
             { reasoning: '', content: '', toolCalls: [], usage: null, cancelled: false },
@@ -589,6 +634,8 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           );
         }
         const outcome = await runTurn(entry, { promptText, signal: turnAbort.signal });
+        if (outcome.error) return promptErrorResponse(outcome.error);
+        if (!outcome.cancelled) entry.sentMessageDigests = digests;
         return respond(outcome, model, wantsStream, includeUsage);
       } finally {
         ctx.signal.removeEventListener('abort', onCtxAbort);

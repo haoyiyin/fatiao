@@ -35,6 +35,7 @@ import type {
 import { getOAuthCredentialStore } from '../storeRef.js'
 import { parseMiniMaxQuotaResponse } from './minimaxUsage.js'
 import { OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared.js'
+import { singleFlightRefresh } from './claude'
 
 export type MiniMaxRegion = 'cn' | 'global'
 
@@ -553,7 +554,11 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
     },
 
     refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
-      return refreshCredential(ctx, cred)
+      return singleFlightRefresh(
+        'minimax-oauth',
+        (sharedSignal) => refreshCredential({ ...ctx, signal: sharedSignal }, cred),
+        ctx.signal,
+      )
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
@@ -572,7 +577,7 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
         })
         let res = await fetchModels(cred.access)
         if (res.status === 401 && typeof cred.refresh === 'string' && cred.refresh !== '') {
-          const refreshed = await refreshCredential(ctx, cred)
+          const refreshed = await adapter.refresh!(ctx, cred)
           res = await fetchModels(refreshed.access)
         }
         if (!res.ok) return [...MINIMAX_FALLBACK_MODELS]
@@ -655,7 +660,7 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
         current.refresh
       ) {
         try {
-          current = await refreshCredential(ctx, current)
+          current = await adapter.refresh!(ctx, current)
         } catch (err) {
           if (err instanceof OAuthCredentialExpiredError) throw err
           /* transient refresh failure: fall through with the existing token */

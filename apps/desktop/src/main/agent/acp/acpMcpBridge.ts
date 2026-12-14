@@ -240,7 +240,9 @@ class AcpMcpBridge implements AcpMcpBridgeHandle {
         return isNotification ? undefined : ok(id, { tools: this.currentTools });
       case 'tools/call': {
         const params = msg.params && typeof msg.params === 'object' ? msg.params : {};
-        const name = typeof params.name === 'string' ? params.name : '';
+        const rawName = typeof params.name === 'string' ? params.name : '';
+        const clientPrefix = `${ACP_MCP_SERVER_NAME}__`;
+        const name = rawName.startsWith(clientPrefix) ? rawName.slice(clientPrefix.length) : rawName;
         const args = params.arguments;
         const call: CapturedToolCall = {
           id: `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`,

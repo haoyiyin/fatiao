@@ -3,6 +3,7 @@ import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardConte
 import { getOAuthCredentialStore } from '../storeRef'
 import { parseCopilotUsage } from './githubCopilotUsage.js'
 import { sanitizeOAuthError, fetchWithTimeout } from './shared.js'
+import { singleFlightRefresh } from './claude'
 
 const GITHUB_CLIENT_ID = 'Iv1.b507a08c87ecfe98' as const
 
@@ -190,43 +191,45 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
         },
 
         async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
-            const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore();
-            const cs = getStore();
-            if (!cs) throw new Error('OAuth credential store not available');
-            const credData = await cs.read('github-copilot');
-            const effectiveDomainFromCred = (credData as OAuthStoredCredential | undefined)?.enterpriseDomain ?? cred.enterpriseDomain ?? opts?.enterpriseDomain;
-            const hosts = resolveCopilotHosts(effectiveDomainFromCred);
+            return singleFlightRefresh('github-copilot', async (sharedSignal) => {
+                const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore();
+                const cs = getStore();
+                if (!cs) throw new Error('OAuth credential store not available');
+                const credData = await cs.read('github-copilot');
+                const effectiveDomainFromCred = (credData as OAuthStoredCredential | undefined)?.enterpriseDomain ?? cred.enterpriseDomain ?? opts?.enterpriseDomain;
+                const hosts = resolveCopilotHosts(effectiveDomainFromCred);
 
-            let ghToken: string
-            if (cred.refresh) {
-                ghToken = cred.refresh
-            } else if (credData?.access && credData.access.includes('|')) {
-                const parts = credData.access.split('|')
-                ghToken = parts[0]
-            } else {
-                throw new OAuthCredentialExpiredError('No GitHub OAuth token available for refresh')
-            }
+                let ghToken: string
+                if (cred.refresh) {
+                    ghToken = cred.refresh
+                } else if (credData?.access && credData.access.includes('|')) {
+                    const parts = credData.access.split('|')
+                    ghToken = parts[0]
+                } else {
+                    throw new OAuthCredentialExpiredError('No GitHub OAuth token available for refresh')
+                }
 
-            const tokenRes = await fetchWithTimeout(`${hosts.apiHost}/copilot_internal/v2/token`, {
-                headers: { Authorization: `Bearer ${ghToken}`, 'Accept': 'application/json', 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
+                const tokenRes = await fetchWithTimeout(`${hosts.apiHost}/copilot_internal/v2/token`, {
+                    headers: { Authorization: `Bearer ${ghToken}`, 'Accept': 'application/json', 'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0', 'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }
+                }, sharedSignal);
+                if (!tokenRes.ok) {
+                    if (tokenRes.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot token refresh failed')
+                    throw new Error(`Refresh failed: ${tokenRes.status}`)
+                }
+                const tokenData = await tokenRes.json()
+                const proxyEp = deriveProxyEp(tokenData)
+                const expires = typeof tokenData.expires_at === 'number' ? tokenData.expires_at * 1000 - 5 * 60_000 : Date.now() + 25 * 60_000
+
+                const updated = await cs.modify('github-copilot', async (state: any) => ({
+                    ...state,
+                    access: tokenData.token,
+                    refresh: ghToken,
+                    expires,
+                    extra: { ...state?.extra, proxyEp }
+                }))
+                if (!updated) throw new OAuthCredentialExpiredError('Copilot token update failed')
+                return updated;
             }, ctx.signal);
-            if (!tokenRes.ok) {
-                if (tokenRes.status === 401) throw new OAuthCredentialExpiredError('GitHub Copilot token refresh failed')
-                throw new Error(`Refresh failed: ${tokenRes.status}`)
-            }
-            const tokenData = await tokenRes.json()
-            const proxyEp = deriveProxyEp(tokenData)
-            const expires = typeof tokenData.expires_at === 'number' ? tokenData.expires_at * 1000 - 5 * 60_000 : Date.now() + 25 * 60_000
-
-            const updated = await cs.modify('github-copilot', async (state: any) => ({
-                ...state,
-                access: tokenData.token,
-                refresh: ghToken,
-                expires,
-                extra: { ...state?.extra, proxyEp }
-            }))
-            if (!updated) throw new OAuthCredentialExpiredError('Copilot token update failed')
-            return updated;
         },
 
         async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {

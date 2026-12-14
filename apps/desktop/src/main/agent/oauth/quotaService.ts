@@ -27,7 +27,7 @@ export type OAuthQuotaServiceOptions = {
 
 export type OAuthQuotaService = {
   refreshProvider: (providerId: string, opts?: { force?: boolean }) => Promise<void>
-  recordPassiveSnapshot: (snapshot: QuotaSnapshot) => void
+  recordPassiveSnapshot: (snapshot: QuotaSnapshot) => Promise<void>
   clearProvider: (providerId: string) => void
   setPollingActive: (active: boolean) => void
   dispose: () => void
@@ -36,7 +36,7 @@ export type OAuthQuotaService = {
 
 export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQuotaService {
   const snapshots = new Map<string, QuotaSnapshot>()
-  const inFlight = new Map<string, Promise<QuotaSnapshot>>()
+  const inFlight = new Map<string, Promise<QuotaSnapshot | undefined>>()
   const cooldown = new Map<string, number>()
   /**
    * Per-provider epoch. Bumped by clearProvider() (logout) and dispose() so an
@@ -61,6 +61,21 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
     generation.set(providerId, generationOf(providerId) + 1)
   }
 
+  async function isCurrentAndConnected(
+    providerId: string,
+    startedAt: number,
+    startedDispose: number,
+  ): Promise<boolean> {
+    if (disposeEpoch !== startedDispose || generationOf(providerId) !== startedAt) return false
+    try {
+      const cred = await opts.getCredential(providerId)
+      if (disposeEpoch !== startedDispose || generationOf(providerId) !== startedAt) return false
+      return Boolean(cred && cred.type === 'oauth')
+    } catch {
+      return false
+    }
+  }
+
   async function doReadQuota(providerId: string): Promise<QuotaSnapshot> {
     const adapter = getOAuthAdapter(providerId)
     if (!adapter || !adapter.readQuota) {
@@ -77,11 +92,11 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
     if (!cred || cred.type !== 'oauth') {
       return {
         providerId,
-        status: 'expired',
+        status: 'unavailable',
         windows: [],
         source: 'unavailable',
         readAt: new Date().toISOString(),
-        error: 'Credential expired',
+        usageUrl: adapter.usageUrl,
       }
     }
     let oauthCred = cred as unknown as OAuthStoredCredential
@@ -169,17 +184,8 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
   }
 
   async function refreshProviderInternal(providerId: string, runOpts?: { force?: boolean }): Promise<void> {
-    const now = Date.now()
-    const prevCooldown = cooldown.get(providerId) ?? 0
-    if (!runOpts?.force && now - prevCooldown < 30_000) return
-    cooldown.set(providerId, now)
-
-    const cred = await opts.getCredential(providerId)
-    if (!cred || cred.type !== 'oauth') {
-      snapshots.delete(providerId)
-      return
-    }
-
+    // Guard the in-flight slot before any await so concurrent callers coalesce
+    // even while getCredential() is pending.
     const existing = inFlight.get(providerId)
     if (existing) {
       try {
@@ -189,18 +195,42 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
       }
       return
     }
+    const now = Date.now()
+    const prevCooldown = cooldown.get(providerId) ?? 0
+    if (!runOpts?.force && now - prevCooldown < 30_000) return
+    cooldown.set(providerId, now)
+
     const startedAt = generationOf(providerId)
     const startedDispose = disposeEpoch
-    const p = (async () => {
+    const p = (async (): Promise<QuotaSnapshot | undefined> => {
+      const cred = await opts.getCredential(providerId)
+      if (disposeEpoch !== startedDispose || generationOf(providerId) !== startedAt) return undefined
+      if (!cred || cred.type !== 'oauth') {
+        snapshots.delete(providerId)
+        return undefined
+      }
       try {
         const snap = await doReadQuota(providerId)
-        if (disposeEpoch !== startedDispose || generationOf(providerId) !== startedAt) return snap
+        if (!(await isCurrentAndConnected(providerId, startedAt, startedDispose))) return snap
         snapshots.set(providerId, snap)
         opts.onSnapshotUpdated(snap)
         return snap
       } catch (err) {
-        if (disposeEpoch !== startedDispose || generationOf(providerId) !== startedAt) throw err
         const code = (err as { code?: unknown } | null)?.code
+        if (!(await isCurrentAndConnected(providerId, startedAt, startedDispose))) {
+          if (code === 'E_OAUTH_EXPIRED') {
+            return {
+              providerId,
+              status: 'expired',
+              windows: [],
+              source: 'unavailable',
+              readAt: new Date().toISOString(),
+              usageUrl: getOAuthAdapter(providerId)?.usageUrl,
+              error: 'Credential expired',
+            }
+          }
+          throw err
+        }
         const prev = snapshots.get(providerId)
         if (code === 'E_OAUTH_EXPIRED') {
           const expiredSnap: QuotaSnapshot = {
@@ -209,6 +239,7 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
             windows: prev?.windows ?? [],
             source: prev?.source ?? 'unavailable',
             readAt: new Date().toISOString(),
+            usageUrl: getOAuthAdapter(providerId)?.usageUrl,
             error: 'Credential expired',
           }
           snapshots.set(providerId, expiredSnap)
@@ -244,19 +275,31 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
         throw err
       }
     })()
-    inFlight.set(providerId, p)
+    const currentPromise = p
+    inFlight.set(providerId, currentPromise)
     try {
       await p
     } finally {
-      inFlight.delete(providerId)
+      if (inFlight.get(providerId) === currentPromise) inFlight.delete(providerId)
     }
   }
 
   return {
     refreshProvider: refreshProviderInternal,
 
-    recordPassiveSnapshot: (snapshot: QuotaSnapshot) => {
-      const prev = snapshots.get(snapshot.providerId)
+    recordPassiveSnapshot: async (snapshot: QuotaSnapshot) => {
+      const providerId = snapshot.providerId
+      const startedAt = generationOf(providerId)
+      const startedDispose = disposeEpoch
+      let cred: Credential | undefined
+      try {
+        cred = await opts.getCredential(providerId)
+      } catch {
+        return
+      }
+      if (!cred || cred.type !== 'oauth') return
+      if (disposeEpoch !== startedDispose || generationOf(providerId) !== startedAt) return
+      const prev = snapshots.get(providerId)
       // A passive 2xx often carries no quota data. Never let an empty passive
       // snapshot clobber an active read that already produced real windows.
       if (
@@ -267,7 +310,7 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
       ) {
         return
       }
-      snapshots.set(snapshot.providerId, snapshot)
+      snapshots.set(providerId, snapshot)
       opts.onSnapshotUpdated(snapshot)
     },
 
