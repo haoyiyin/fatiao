@@ -21,6 +21,7 @@ import {
   createDeepSeekOAuthAdapter,
   deepseekOAuthAdapter,
   DEEPSEEK_FALLBACK_MODELS,
+  parseDeepSeekBalanceQuota,
 } from './deepseek.ts'
 
 let passed = 0
@@ -373,11 +374,11 @@ async function testMetadata() {
   assert.equal(adapter.id, 'deepseek-oauth')
   assert.equal(adapter.displayName, 'DeepSeek')
   assert.deepEqual([...adapter.authKinds], ['pkce'])
-  assert.equal(adapter.quotaSupport, 'unavailable')
+  assert.equal(adapter.quotaSupport, 'active')
   assert.equal(adapter.usageUrl, 'https://platform.deepseek.com/usage')
   assert.equal(adapter.defaultApi, 'anthropic-messages')
   assert.equal(adapter.refresh, undefined, 'DeepSeek account grants have no refresh path')
-  for (const name of ['login', 'logout', 'status', 'listModels', 'forwardRequest']) {
+  for (const name of ['login', 'logout', 'status', 'listModels', 'forwardRequest', 'readQuota']) {
     assert.equal(typeof adapter[name], 'function', `${name} must be implemented`)
   }
   assert.equal(deepseekOAuthAdapter.id, 'deepseek-oauth')
@@ -1038,6 +1039,45 @@ async function testForwardRequest() {
   }
 }
 
+async function testReadQuota() {
+  // Pure parser: aggregates normal+bonus per currency, prefers positive currencies.
+  const now = Date.parse('2026-01-01T00:00:00.000Z')
+  const snap = parseDeepSeekBalanceQuota({ normal_wallets: [{ currency: 'CNY', balance: 0 }, { currency: 'USD', balance: 10 }], bonus_wallets: [{ currency: 'USD', balance: '2.5' }] }, { nowMs: now })
+  assert.equal(snap.providerId, 'deepseek-oauth')
+  assert.equal(snap.status, 'ok')
+  assert.equal(snap.windows.length, 1)
+  assert.equal(snap.windows[0].id, 'deepseek-balance-usd')
+  assert.equal(snap.windows[0].amount, 12.5)
+  assert.equal(snap.windows[0].display, '$12.50')
+  assert.equal(snap.windows[0].note, 'Bonus $2.50')
+  assert.equal(snap.readAt, new Date(now).toISOString())
+  const zero = parseDeepSeekBalanceQuota({ normal_wallets: [{ currency: 'CNY', balance: 0 }, { currency: 'USD', balance: 0 }] }, { nowMs: now })
+  assert.equal(zero.windows.length, 1)
+  assert.equal(zero.windows[0].unit, 'CNY')
+  assert.equal(zero.windows[0].status, 'warn')
+  assert.equal(parseDeepSeekBalanceQuota(undefined, { nowMs: now }).status, 'unavailable')
+
+  // Live readQuota via injected fetch.
+  const cred = { type: 'oauth', access: 'tok-quota' }
+  {
+    const calls = []
+    const adapter = createDeepSeekOAuthAdapter({ fetchFn: async (url, init) => { calls.push({ url: String(url), init }); return new Response(JSON.stringify({ code: 0, data: { biz_data: { normal_wallets: [{ currency: 'CNY', balance: 12.34 }] } } }), { status: 200 }) } })
+    const q = await adapter.readQuota({ dataRoot: tempDir() }, cred)
+    assert.equal(calls[0].url, 'https://platform.deepseek.com/api/v0/users/get_user_summary')
+    assert.equal(calls[0].init.redirect, 'error')
+    assert.equal(q.windows[0].amount, 12.34)
+    assert.equal(q.windows[0].display, '¥12.34')
+  }
+  {
+    const adapter = createDeepSeekOAuthAdapter({ fetchFn: async () => new Response('no', { status: 401 }) })
+    await assert.rejects(() => adapter.readQuota({ dataRoot: tempDir() }, cred), (e) => e instanceof OAuthCredentialExpiredError)
+  }
+  {
+    const adapter = createDeepSeekOAuthAdapter({ fetchFn: async () => new Response(JSON.stringify({ code: 40003, data: {} }), { status: 200 }) })
+    await assert.rejects(() => adapter.readQuota({ dataRoot: tempDir() }, cred), (e) => e instanceof OAuthCredentialExpiredError)
+  }
+}
+
 async function testLogout() {
   const platform = await startMockPlatform()
   const store = makeStore({
@@ -1080,6 +1120,7 @@ async function main() {
     await test('wallet label prefers a funded wallet', testWalletLabelPositiveBalancePreference)
     await test('forwardRequest token injection, header stripping and paths', testForwardRequest)
     await test('logout is best-effort', testLogout)
+    await test('readQuota live balance, bonus note, 401/code 40003 expired', testReadQuota)
   } finally {
     for (const server of [...openServers]) await closeServer(server)
     for (const dir of tempDirs) {

@@ -7,7 +7,7 @@
  *  - Transient errors keep previous windows (stale:true), never log out.
  *  - Visibility-scoped background polling via setPollingActive().
  */
-import type { QuotaSnapshot, OAuthSubscriptionAdapter } from './types'
+import type { QuotaSnapshot, OAuthStoredCredential, OAuthSubscriptionAdapter } from './types'
 import { getOAuthAdapter, listOAuthAdapters } from './registry'
 import { sanitizeOAuthError } from './providers/shared'
 import type { Credential } from '@earendil-works/pi-ai'
@@ -15,6 +15,12 @@ import type { Credential } from '@earendil-works/pi-ai'
 export type OAuthQuotaServiceOptions = {
   dataRoot: string
   getCredential: (providerId: string) => Promise<Credential | undefined>
+  /**
+   * Refresh an expired OAuth credential before/after a quota read.
+   * Wired by oauth/index.ts to the single-flight `refreshInFlight` helper so
+   * adapter.refresh() is never wrapped in CredentialStore.modify().
+   */
+  refreshCredential?: (providerId: string, cred: OAuthStoredCredential) => Promise<OAuthStoredCredential>
   onSnapshotUpdated: (snapshot: QuotaSnapshot) => void
   onPassiveQuota?: (snapshot: QuotaSnapshot) => void
 }
@@ -78,31 +84,88 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
         error: 'Credential expired',
       }
     }
-    try {
-      return await adapter.readQuota({ dataRoot: opts.dataRoot }, cred)
-    } catch (err) {
-      if ((err as { code?: unknown })?.code === 'E_OAUTH_EXPIRED') {
-        return {
-          providerId,
-          status: 'expired',
-          windows: [],
-          source: 'unavailable',
-          readAt: new Date().toISOString(),
-          error: 'Credential expired',
-        }
-      }
-      const prev = snapshots.get(providerId)
-      if (prev?.windows.length) {
-        return {
-          ...prev,
-          status: 'error',
-          stale: true,
-          error: sanitizeOAuthError(String(err)),
-          readAt: new Date().toISOString(),
-        }
-      }
-      throw err
+    let oauthCred = cred as unknown as OAuthStoredCredential
+    const expiredSnapshot = (): QuotaSnapshot => ({
+      providerId,
+      status: 'expired',
+      windows: [],
+      source: 'unavailable',
+      readAt: new Date().toISOString(),
+      usageUrl: adapter.usageUrl,
+      error: 'Credential expired',
+    })
+    /** True once a refresh succeeded in this read (so we never refresh twice). */
+    let didRefresh = false
+    const refreshNow = async (): Promise<void> => {
+      oauthCred = await opts.refreshCredential!(providerId, oauthCred)
+      didRefresh = true
     }
+    const readWith = (c: OAuthStoredCredential): Promise<QuotaSnapshot> =>
+      adapter.readQuota!({ dataRoot: opts.dataRoot }, c)
+
+    // Proactive refresh: an expired token makes readQuota answer 401 and the
+    // provider would render as `expired` instead of showing fresh quota.
+    const needsRefresh =
+      adapter.needsRefresh?.(oauthCred, Date.now()) ??
+      (oauthCred.expires ? oauthCred.expires - Date.now() <= 60_000 : false)
+    if (needsRefresh && adapter.refresh && opts.refreshCredential) {
+      try {
+        await refreshNow()
+      } catch (err) {
+        if ((err as { code?: unknown })?.code === 'E_OAUTH_EXPIRED') {
+          return expiredSnapshot()
+        }
+        // transient refresh failure: keep the current credential so readQuota
+        // can still try (and a 401 below may force one more refresh).
+      }
+    }
+
+    let result: QuotaSnapshot | undefined
+    let failure: unknown
+    try {
+      result = await readWith(oauthCred)
+    } catch (err) {
+      if ((err as { code?: unknown })?.code !== 'E_OAUTH_EXPIRED') {
+        failure = err
+      } else {
+        // 401 from readQuota: force-refresh once and retry, unless we already
+        // refreshed earlier in this read.
+        let retried = false
+        if (!didRefresh && adapter.refresh && opts.refreshCredential) {
+          try {
+            await refreshNow()
+            retried = true
+          } catch (refreshErr) {
+            if ((refreshErr as { code?: unknown })?.code === 'E_OAUTH_EXPIRED') {
+              return expiredSnapshot()
+            }
+            // transient refresh failure: the credential is still expired
+          }
+        }
+        if (!retried) return expiredSnapshot()
+        try {
+          result = await readWith(oauthCred)
+        } catch (retryErr) {
+          if ((retryErr as { code?: unknown })?.code === 'E_OAUTH_EXPIRED') {
+            return expiredSnapshot()
+          }
+          failure = retryErr
+        }
+      }
+    }
+    if (result !== undefined) return result
+
+    const prev = snapshots.get(providerId)
+    if (prev?.windows.length) {
+      return {
+        ...prev,
+        status: 'error',
+        stale: true,
+        error: sanitizeOAuthError(String(failure)),
+        readAt: new Date().toISOString(),
+      }
+    }
+    throw failure
   }
 
   async function refreshProviderInternal(providerId: string, runOpts?: { force?: boolean }): Promise<void> {
@@ -164,6 +227,20 @@ export function createOAuthQuotaService(opts: OAuthQuotaServiceOptions): OAuthQu
           opts.onSnapshotUpdated(staleSnap)
           return staleSnap
         }
+        // Initial read failure (no previous windows to preserve): record and
+        // emit a sanitized error snapshot before rethrowing, so background
+        // polling (which swallows rejections) still reaches the renderer.
+        const errorSnap: QuotaSnapshot = {
+          providerId,
+          status: 'error',
+          windows: [],
+          source: 'unavailable',
+          readAt: new Date().toISOString(),
+          usageUrl: getOAuthAdapter(providerId)?.usageUrl,
+          error: sanitizeOAuthError(err instanceof Error ? err.message : String(err)),
+        }
+        snapshots.set(providerId, errorSnap)
+        opts.onSnapshotUpdated(errorSnap)
         throw err
       }
     })()

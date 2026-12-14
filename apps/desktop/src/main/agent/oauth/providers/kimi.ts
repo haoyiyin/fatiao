@@ -96,7 +96,7 @@ export function createKimiOAuthAdapter(opts?: {
     }
   }
 
-  return {
+  const adapter: OAuthSubscriptionAdapter = {
     id: 'kimi-oauth',
     displayName: 'Kimi',
     authKinds: ['device_code'] as const,
@@ -280,28 +280,42 @@ export function createKimiOAuthAdapter(opts?: {
       const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
       const baseUrl = BASE_URLS[region]
 
+      const requestModels = (c: OAuthStoredCredential) => fetchWithTimeout(`${baseUrl}/models`, {
+        headers: { ...kimiCommonHeaders(ctx.dataRoot), Authorization: `Bearer ${c.access}` },
+      }, ctx.signal)
+
       try {
-        const resp = await fetchWithTimeout(`${baseUrl}/models`, {
-          headers: { ...kimiCommonHeaders(ctx.dataRoot), Authorization: `Bearer ${cred.access}` },
-        }, ctx.signal)
+        let resp = await requestModels(cred)
+        // A 401 on model discovery means the access token went stale: refresh
+        // once with the refresh token and retry a single time before falling
+        // back to the static model list.
+        if (resp.status === 401 && typeof cred.refresh === 'string' && cred.refresh !== '' && adapter.refresh) {
+          const renewed = await adapter.refresh(ctx, cred)
+          resp = await requestModels(renewed ?? cred)
+        }
 
         if (!resp.ok) throw new Error(`listModels failed: ${resp.status}`)
 
         const data = await resp.json().catch(() => ({}))
         const models = Array.isArray(data.data) ? data.data : []
 
-        const mapped = models
-          .filter((m: any) => {
-            const id = typeof m?.id === 'string' ? m.id.trim() : typeof m?.model === 'string' ? m.model.trim() : '';
-            return id.length > 0;
-          })
-          .map((m: any) => ({
-            id: m.id || m.model || 'unknown',
-            name: m.name || m.display_name || m.id || 'Unknown Model',
+        const mapped: any[] = []
+        const seenKimi = new Set<string>()
+        for (const m of models) {
+          const rawId = typeof m?.id === 'string' ? m.id.trim() : typeof m?.model === 'string' ? m.model.trim() : '';
+          if (!rawId || seenKimi.has(rawId)) continue;
+          seenKimi.add(rawId);
+          const input = Array.isArray(m.input_modalities) ? m.input_modalities : (m.supports_vision === true || /k2\.5|vision|vl/i.test(rawId) ? ['text', 'image'] : ['text']);
+          mapped.push({
+            id: rawId,
+            name: m.name || m.display_name || rawId || 'Unknown Model',
             api: 'openai-completions',
-            contextWindow: m.context_window || m.max_input_tokens || 200000,
+            reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : (m.supports_reasoning === true || m.thinking === true || /k2\.5|thinking|reason|coding/i.test(rawId)),
+            input,
+            contextWindow: m.context_window || m.context_length || m.max_input_tokens || 256000,
             maxTokens: m.max_output_tokens || 8192,
-          }))
+          })
+        }
 
         return mapped.length > 0 ? mapped : [
           { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', contextWindow: 256000 },
@@ -350,11 +364,14 @@ export function createKimiOAuthAdapter(opts?: {
       const baseUrl = BASE_URLS[region]
 
       try {
-        const resp = await fetch(`${baseUrl}/usages`, {
+        const resp = await fetchWithTimeout(`${baseUrl}/usages`, {
           headers: { ...kimiCommonHeaders(ctx.dataRoot), Authorization: `Bearer ${cred.access}` },
-        })
+        }, ctx.signal, 15_000)
 
-        if (resp.status === 401 || resp.status === 400) {
+        if (resp.status === 401) {
+          throw new OAuthCredentialExpiredError('Quota check failed: credential invalid')
+        }
+        if (resp.status === 400) {
           const text = await resp.text().catch(() => '')
           if (/invalid_grant|unauthorized_client/i.test(text)) {
             throw new OAuthCredentialExpiredError('Quota check failed: credential invalid')
@@ -386,6 +403,8 @@ export function createKimiOAuthAdapter(opts?: {
 
     dispose(): void {},
   }
+
+  return adapter
 }
 
 async function fetchJsonSafe(url: string, init: RequestInit): Promise<unknown> {

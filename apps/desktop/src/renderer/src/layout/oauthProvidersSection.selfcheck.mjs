@@ -203,6 +203,7 @@ const {
   FATIAOAI_OAUTH_PROVIDER_ID,
   buildFatiaoWebUrl,
   supportsActiveQuotaRefresh,
+  isBalanceOnlyWindow,
 } = await import('./quotaRingModel.ts')
 const { isBuiltinOAuthProviderId } = await import('./OAuthProvidersSection.tsx')
 
@@ -1564,6 +1565,140 @@ check('WHAM primary window renders a progressbar ring cleanly (aria-valuenow=42)
 const whamSecondaryRingTree = walk(QuotaRing({ window: whamSecondary, mode: 'used', locale: 'en' }))
 check('WHAM secondary window renders a progressbar ring cleanly (aria-valuenow=85)', elements(whamSecondaryRingTree).some(e => e.type === 'svg' && e.props?.role === 'progressbar' && e.props?.['aria-valuenow'] === 85), JSON.stringify(elements(whamSecondaryRingTree).filter(e => e.type === 'svg').map(e => e.props?.['aria-valuenow'])))
 check('WHAM secondary ring label is "7d"', elements(whamSecondaryRingTree).some(e => e.props?.className?.includes('ft-quota-ring-label') && texts(walk(e)).some(txt => txt.includes('7d'))), JSON.stringify(texts(whamSecondaryRingTree)))
+
+console.log('\n=== OAuth catalog lockstep, balance windows, error states, force refresh ===\n')
+
+// 1. Catalog lockstep with adapter quotaSupport.
+console.log('[G1] catalog quotaSupport lockstep')
+const deepseekCatalogEntry = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === 'deepseek-oauth')
+const nousCatalogEntry = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === 'nous-portal')
+check('deepseek-oauth catalog quotaSupport is "active"', deepseekCatalogEntry?.quotaSupport === 'active', JSON.stringify(deepseekCatalogEntry?.quotaSupport))
+check('nous-portal catalog quotaSupport is "hybrid"', nousCatalogEntry?.quotaSupport === 'hybrid', JSON.stringify(nousCatalogEntry?.quotaSupport))
+check('all 10 catalog providers support active quota refresh', DEFAULT_OAUTH_PROVIDER_CATALOG.every(p => supportsActiveQuotaRefresh(p.quotaSupport) === true), JSON.stringify(DEFAULT_OAUTH_PROVIDER_CATALOG.map(p => [p.id, p.quotaSupport])))
+
+// 2. isBalanceOnlyWindow predicate.
+console.log('[G2] isBalanceOnlyWindow')
+check('balance-only window ({ display, amount, no used }) is true', isBalanceOnlyWindow({ name: 'Balance', display: '¥12.50', amount: 12.5 }) === true)
+check('used ring window is false', isBalanceOnlyWindow({ name: '5h', used: 40 }) === false)
+check('unlimited window is false even with display', isBalanceOnlyWindow({ name: 'Chat', status: 'unlimited', display: '∞' }) === false)
+
+// 3. DeepSeek balance-only window renders a balance chip, not a broken ring.
+console.log('[G3] DeepSeek balance-only chip')
+providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' }]
+quotasMap = {
+  'deepseek-oauth': {
+    providerId: 'deepseek-oauth',
+    status: 'ok',
+    source: 'active',
+    quotaSupport: 'active',
+    windows: [{ id: 'deepseek_balance', name: 'Balance', display: '¥12.50', amount: 12.5, unit: 'CNY', note: 'Live wallet balance' }],
+  },
+}
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+tree = await mount()
+const deepseekRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'deepseek-oauth')
+const deepseekRowTree = deepseekRow ? walk(deepseekRow) : []
+const deepseekChips = elements(deepseekRowTree).filter(n => n.props?.['data-ft-quota-balance'] != null)
+check('DeepSeek balance-only window renders [data-ft-quota-balance]', deepseekChips.length === 1, `count=${deepseekChips.length}`)
+const deepseekChipText = deepseekChips.length > 0 ? texts(walk(deepseekChips[0])).join(' ') : ''
+check('balance chip shows ¥12.50', deepseekChipText.includes('¥12.50'), JSON.stringify(deepseekChipText))
+check('balance chip shows the window name', deepseekChipText.includes('Balance'), JSON.stringify(deepseekChipText))
+check('DeepSeek balance window renders NO QuotaRing', byType(deepseekRowTree, QuotaRing).length === 0, `count=${byType(deepseekRowTree, QuotaRing).length}`)
+check('DeepSeek row does NOT render the unavailable em dash ring', !texts(deepseekRowTree).join(' ').includes('—'), JSON.stringify(texts(deepseekRowTree).join(' ')))
+check('DeepSeek row does NOT render afterFirstRequest copy', !texts(deepseekRowTree).join(' ').includes(t('en', 'oauth.quota.afterFirstRequest')), JSON.stringify(texts(deepseekRowTree).join(' ')))
+
+// 4. Nous gauge windows still render QuotaRing elements.
+console.log('[G4] Nous gauge rings')
+providersList = [{ providerId: 'nous-portal', displayName: 'Nous', signedIn: true, status: 'connected' }]
+quotasMap = {
+  'nous-portal': {
+    providerId: 'nous-portal',
+    status: 'ok',
+    source: 'active',
+    quotaSupport: 'hybrid',
+    windows: [
+      { id: 'g1', name: '5h', used: 40, status: 'ok' },
+      { id: 'g2', name: '7d', used: 10, status: 'ok' },
+    ],
+  },
+}
+calls.length = 0
+Runtime.reset()
+tree = await mount()
+const nousGaugeRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'nous-portal')
+const nousGaugeRowTree = nousGaugeRow ? walk(nousGaugeRow) : []
+check('Nous gauge windows render QuotaRing elements', byType(nousGaugeRowTree, QuotaRing).length === 2, `count=${byType(nousGaugeRowTree, QuotaRing).length}`)
+check('Nous gauge windows render no balance chip', elements(nousGaugeRowTree).every(n => n.props?.['data-ft-quota-balance'] == null))
+
+// 5. Error snapshot renders the error message, not afterFirstRequest.
+console.log('[G5] error snapshot state')
+providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' }]
+quotasMap = {
+  'claude-oauth': { providerId: 'claude-oauth', status: 'error', windows: [], error: 'Upstream 503' },
+}
+calls.length = 0
+Runtime.reset()
+tree = await mount()
+const errorRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'claude-oauth')
+const errorRowTree = errorRow ? walk(errorRow) : []
+const errorStateEl = elements(errorRowTree).find(n => n.props?.['data-ft-quota-state'] === 'error')
+check('error snapshot renders [data-ft-quota-state="error"]', !!errorStateEl, 'missing error state element')
+check('error state shows the upstream error message', errorStateEl && texts(walk(errorStateEl)).join(' ').includes('Upstream 503'), JSON.stringify(errorStateEl ? texts(walk(errorStateEl)).join(' ') : null))
+check('error state does NOT show afterFirstRequest', !texts(errorRowTree).join(' ').includes(t('en', 'oauth.quota.afterFirstRequest')), JSON.stringify(texts(errorRowTree).join(' ')))
+
+// 6. Expired snapshot renders the expired state, not afterFirstRequest.
+console.log('[G6] expired snapshot state')
+providersList = [{ providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' }]
+quotasMap = {
+  'kimi-oauth': { providerId: 'kimi-oauth', status: 'expired', windows: [] },
+}
+calls.length = 0
+Runtime.reset()
+tree = await mount()
+const expiredRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'kimi-oauth')
+const expiredRowTree = expiredRow ? walk(expiredRow) : []
+const expiredStateEl = elements(expiredRowTree).find(n => n.props?.['data-ft-quota-state'] === 'expired')
+check('expired snapshot renders [data-ft-quota-state="expired"]', !!expiredStateEl, 'missing expired state element')
+check('expired state shows localized expired copy', expiredStateEl && texts(walk(expiredStateEl)).join(' ') === t('en', 'oauth.status.expired'), JSON.stringify(expiredStateEl ? texts(walk(expiredStateEl)).join(' ') : null))
+check('expired state does NOT show afterFirstRequest', !texts(expiredRowTree).join(' ').includes(t('en', 'oauth.quota.afterFirstRequest')), JSON.stringify(texts(expiredRowTree).join(' ')))
+
+// 7. Manual refresh buttons force=true (both per-provider and header).
+console.log('[G7] manual refresh forces quota refresh')
+providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' }]
+quotasMap = {}
+calls.length = 0
+Runtime.reset()
+tree = await mount()
+const refreshRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'deepseek-oauth')
+const refreshRowTree = refreshRow ? walk(refreshRow) : []
+const providerRefreshBtn = elements(refreshRowTree).find(n => n.type === 'button' && texts(walk(n)).join('').trim() === t('en', 'oauth.actions.refresh'))
+check('per-provider Refresh button renders for deepseek-oauth', !!providerRefreshBtn, 'button missing')
+if (providerRefreshBtn) {
+  const realSetTimeout = globalThis.setTimeout
+  const capturedTimers = []
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const handle = realSetTimeout(fn, ms, ...args)
+    capturedTimers.push(handle)
+    return handle
+  }
+  try {
+    providerRefreshBtn.props.onClick()
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    for (const handle of capturedTimers) clearTimeout(handle)
+  }
+  check('per-provider Refresh calls modelAuthOAuthRefreshQuota(id, true)', calls.some(c => c.method === 'refresh' && c.id === 'deepseek-oauth' && c.all === true), JSON.stringify(calls))
+}
+calls.length = 0
+const headerRefreshBtn = byProp(tree, 'data-ft-oauth-refresh-all', '1')[0]
+check('header Refresh all button renders', !!headerRefreshBtn, 'header button missing')
+if (headerRefreshBtn) {
+  headerRefreshBtn.props.onClick()
+  await new Promise(r => setTimeout(r, 5))
+  check('header Refresh all calls modelAuthOAuthRefreshQuota(undefined, true)', calls.some(c => c.method === 'refresh' && c.id === undefined && c.all === true), JSON.stringify(calls))
+}
 
 providersList = []
 calls.length = 0

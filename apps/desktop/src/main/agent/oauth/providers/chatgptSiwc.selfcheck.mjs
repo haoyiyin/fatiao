@@ -25,7 +25,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createChatgptSiwcAdapter, parseRetryAfterSeconds } from './chatgptSiwc.ts'
-import { extractCodexJwtClaims, extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot } from './chatgptCodex.ts'
+import { extractCodexJwtClaims, extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot, formatCodexWindowName } from './chatgptCodex.ts'
 import { OAuthCredentialExpiredError } from '../types.ts'
 
 let passCount = 0
@@ -534,7 +534,7 @@ async function runAllTests() {
         const url = new URL(req.url, 'http://127.0.0.1')
         if (url.pathname === '/codex/models') {
           modelsHeaders = req.headers
-          assert.equal(url.searchParams.get('client_version'), '0.101.0')
+          assert.equal(url.searchParams.get('client_version'), '0.130.0')
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({
             models: [
@@ -655,6 +655,115 @@ async function runAllTests() {
     }
   })
 
+
+  // ── formatCodexWindowName + nested additional_rate_limits + filtering/signal/refresh ──
+  await check('formatCodexWindowName: 5h/7d/no-168h/no-0d conversions', async () => {
+    assert.equal(formatCodexWindowName(18000, '5h'), '5h')
+    assert.equal(formatCodexWindowName(604800, '7d'), '7d')
+    assert.equal(formatCodexWindowName(86400, 'x'), '1d')
+    assert.equal(formatCodexWindowName(3600, 'x'), '1h')
+    assert.equal(formatCodexWindowName(300, 'x'), '5m')
+    assert.equal(formatCodexWindowName(30, 'x'), '30s')
+    assert.equal(formatCodexWindowName(undefined, '5h'), '5h')
+    assert.equal(formatCodexWindowName(0, '7d'), '7d')
+    assert.equal(formatCodexWindowName(172800, 'x'), '2d')
+  })
+
+  await check('parseWhamUsageSnapshot: all three additional_rate_limits shapes + limit/readAt', async () => {
+    const cred = { type: 'oauth', access: 'a', email: 'u@e.c', plan: 'plus' }
+    const snap = parseWhamUsageSnapshot({
+      plan_type: 'plus',
+      rate_limit: { primary_window: { limit_window_seconds: 18000, used_percent: 10, reset_after_seconds: 3600 }, secondary_window: { limit_window_seconds: 604800, used_percent: 20, reset_after_seconds: 7200 } },
+      additional_rate_limits: [
+        { limit_name: 'Code Review', metered_feature: 'code_review', rate_limit: { primary_window: { limit_window_seconds: 18000, used_percent: 33, reset_after_seconds: 60 }, secondary_window: { limit_window_seconds: 604800, used_percent: 44, reset_after_seconds: 70 } } },
+        { id: 'spark', title: 'Spark', primary_window: { limit_window_seconds: 3600, used_percent: 55 }, secondary_window: { limit_window_seconds: 86400, used_percent: 66 } },
+        { id: 'legacy-1', name: 'Legacy', limit_window_seconds: 3600, used_percent: 100, reset_after_seconds: 60 },
+      ],
+    }, cred)
+    assert.equal(snap.windows.length, 7, `expected 7 windows got ${snap.windows.map(w=>w.id).join(',')}`)
+    assert.equal(snap.windows[0].name, '5h'); assert.equal(snap.windows[0].limit, 100)
+    assert.equal(snap.windows[1].name, '7d')
+    assert.ok(snap.readAt)
+    assert.equal(snap.windows[2].used, 33); assert.equal(snap.windows[3].used, 44)
+    assert.equal(snap.windows[4].used, 55); assert.equal(snap.windows[5].used, 66)
+    assert.equal(snap.windows[6].id, 'legacy-1'); assert.equal(snap.windows[6].status, 'rejected')
+    assert.ok(snap.windows.every(w => w.limit === 100))
+  })
+
+  await check('listModels: filters supported_in_api/visibility, dedupes, priority sort, reasoning mapping, ctx.signal', async () => {
+    let seenSignal = null
+    let seenAuth = []
+    const cred = { type: 'oauth', access: ACCESS_JWT, extra: { accountId: 'acct-123' } }
+    const ctrl = new AbortController()
+    const fetchFn = async (_url, init) => {
+      seenSignal = init?.signal; seenAuth.push(init?.headers?.Authorization)
+      return new Response(JSON.stringify({ models: [
+        { slug: 'low', display_name: 'Low', priority: 1, supported_reasoning_levels: [] },
+        { slug: 'high', display_name: 'High', priority: 10, reasoning: false },
+        { slug: 'hidden-api', supported_in_api: false },
+        { slug: 'hidden-vis', visibility: 'hide' },
+        { slug: 'none-vis', visibility: 'none' },
+        { slug: 'high', display_name: 'dup' },
+        { display_name: 'no-id' },
+        { slug: 'mid', priority: 5, supported_reasoning_levels: [{ effort: 'low' }] },
+      ] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    const adapter = createChatgptSiwcAdapter({ callbackPort: 0, credentialStore: makeStore(), fetchFn })
+    const models = await adapter.listModels({ dataRoot: TEST_DATA_ROOT, signal: ctrl.signal }, cred)
+    assert.deepEqual(models.map(m => m.id), ['high', 'mid', 'low'])
+    assert.equal(models[0].reasoning, false, 'boolean reasoning passthrough')
+    assert.equal(models[1].reasoning, true, 'supported_reasoning_levels non-empty')
+    assert.equal(models[2].reasoning, false, 'empty levels => false')
+    assert.ok(seenSignal, 'fetchFn must receive a signal combining ctx.signal + timeout')
+    assert.ok(seenSignal !== ctrl.signal || seenSignal.aborted === false)
+    // lazy fetchFn: adapter created without fetchFn must see later globalThis.fetch swaps
+    const lazy = createChatgptSiwcAdapter({ callbackPort: 0, credentialStore: makeStore(), codexBaseUrl: 'http://127.0.0.1:1' })
+    const orig = globalThis.fetch
+    let lazyHit = false
+    globalThis.fetch = async () => { lazyHit = true; return new Response(JSON.stringify({ models: [{ slug: 'lazy-model', display_name: 'Lazy' }] }), { status: 200 }) }
+    try {
+      const lm = await lazy.listModels({ dataRoot: TEST_DATA_ROOT }, cred)
+      assert.ok(lazyHit, 'lazy fetchFn must resolve globalThis.fetch per call')
+      assert.equal(lm[0].id, 'lazy-model')
+    } finally { globalThis.fetch = orig }
+  })
+
+  await check('listModels: 401 refresh-once retry before fallback', async () => {
+    let calls = 0
+    const store = makeStore()
+    store.map.set('chatgpt-api', { type: 'oauth', access: 'old-access', refresh: 'refresh-1', expires: Date.now() + 3600000, extra: { accountId: 'acct-123' } })
+    const fetchFn = async (url, init) => {
+      const u = String(url)
+      if (u.includes('/oauth/token')) {
+        return new Response(JSON.stringify({ access_token: 'new-access', refresh_token: 'refresh-2', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      calls++
+      if (calls === 1) return new Response('unauth', { status: 401 })
+      return new Response(JSON.stringify({ models: [{ slug: 'after-refresh', display_name: 'After' }] }), { status: 200 })
+    }
+    const adapter = createChatgptSiwcAdapter({ callbackPort: 0, credentialStore: store, fetchFn, authBaseUrl: 'http://auth.test' })
+    const cred = { type: 'oauth', access: 'old-access', refresh: 'refresh-1', extra: { accountId: 'acct-123' } }
+    const models = await adapter.listModels({ dataRoot: TEST_DATA_ROOT }, cred)
+    assert.equal(models[0]?.id, 'after-refresh')
+    assert.equal(calls, 2)
+  })
+
+  await check('readQuota: passes combined signal (ctx.signal) to WHAM fetch', async () => {
+    let seenSignal = null
+    const ctrl = new AbortController()
+    const fetchFn = async (_u, init) => { seenSignal = init?.signal; return new Response(JSON.stringify({ plan_type: 'plus', rate_limit: { primary_window: { limit_window_seconds: 18000, used_percent: 1 } } }), { status: 200 }) }
+    const adapter = createChatgptSiwcAdapter({ callbackPort: 0, credentialStore: makeStore(), fetchFn })
+    const snap = await adapter.readQuota({ dataRoot: TEST_DATA_ROOT, signal: ctrl.signal }, { type: 'oauth', access: 'a' })
+    assert.equal(snap.windows[0].name, '5h')
+    assert.ok(seenSignal, 'signal passed')
+    const ctrl2 = new AbortController(); ctrl2.abort()
+    // aborted ctx should abort the combined signal path (fetchFn receives aborted-combined signal)
+    let seen2 = null
+    const adapter2 = createChatgptSiwcAdapter({ callbackPort: 0, credentialStore: makeStore(), fetchFn: async (_u, init) => { seen2 = init?.signal; if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError'); return new Response('{}', { status: 200 }) } })
+    await assert.rejects(() => adapter2.readQuota({ dataRoot: TEST_DATA_ROOT, signal: ctrl2.signal }, { type: 'oauth', access: 'a' }))
+    assert.ok(seen2?.aborted, 'combined signal must be aborted when ctx.signal aborted')
+  })
+
   // ── onPassiveResponse: x-codex-* on 200/429, Retry-After fallback, nulls ──
   await check('onPassiveResponse: x-codex-* headers (200 + 429), Retry-After fallback, null cases', async () => {
     const adapter = createChatgptSiwcAdapter({ callbackPort: 0, credentialStore: makeStore() })
@@ -678,12 +787,13 @@ async function runAllTests() {
     assert.equal(snap200.windows.length, 2)
     assert.equal(snap200.windows[0].id, 'primary')
     assert.equal(snap200.windows[0].used, 10)
-    assert.equal(snap200.windows[0].name, '300m')
+    assert.equal(snap200.windows[0].name, '5h')
     assert.equal(snap200.windows[0].spanSeconds, 18000)
     assert.equal(snap200.windows[0].status, 'ok')
     assert.ok(Math.abs(Date.parse(snap200.windows[0].resetsAt) - (Date.now() + 120_000)) < 5000)
     assert.equal(snap200.windows[1].id, 'secondary')
     assert.equal(snap200.windows[1].status, 'warn')
+    assert.equal(snap200.windows[1].name, '7d')
 
     const limitRes = new Response('{}', {
       status: 429,

@@ -30,6 +30,8 @@ import {
   type OAuthModelDef,
   type OAuthStoredCredential,
   type OAuthSubscriptionAdapter,
+  type QuotaSnapshot,
+  type QuotaWindow,
 } from '../types'
 import { OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared'
 import { getOAuthCredentialStore } from '../storeRef'
@@ -302,6 +304,60 @@ function formatWalletLabel(data: unknown): string | undefined {
   }
   if (!first) return undefined
   return `${ACCOUNT_LABEL_FALLBACK} · ${formatCurrencyAmount(first.balance, first.currency)}`
+}
+
+function walletAmount(value: unknown): number | undefined {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim().length > 0 ? Number(value) : Number.NaN
+  return Number.isFinite(n) && n >= 0 ? n : undefined
+}
+
+export function parseDeepSeekBalanceQuota(bizData: unknown, opts?: { nowMs?: number; usageUrl?: string }): QuotaSnapshot {
+  const nowMs = opts?.nowMs ?? Date.now()
+  const usageUrl = opts?.usageUrl ?? 'https://platform.deepseek.com/usage'
+  const windows: QuotaWindow[] = []
+  if (bizData && typeof bizData === 'object') {
+    const record = bizData as Record<string, unknown>
+    const byCurrency = new Map<string, { total: number; bonus: number; order: number }>()
+    let order = 0
+    const add = (group: unknown, isBonus: boolean) => {
+      if (!Array.isArray(group)) return
+      for (const wallet of group) {
+        if (!wallet || typeof wallet !== 'object') continue
+        const entry = wallet as Record<string, unknown>
+        const currency = typeof entry.currency === 'string' ? entry.currency.trim().toUpperCase() : ''
+        const balance = walletAmount(entry.balance)
+        if (!currency || balance === undefined) continue
+        const existing = byCurrency.get(currency) ?? { total: 0, bonus: 0, order: order++ }
+        existing.total += balance
+        if (isBonus) existing.bonus += balance
+        byCurrency.set(currency, existing)
+      }
+    }
+    add(record.normal_wallets, false)
+    add(record.bonus_wallets, true)
+    const entries = [...byCurrency.entries()]
+    const positive = entries.filter(([, v]) => v.total > 0)
+    const chosen = positive.length > 0 ? positive : entries.slice(0, 1)
+    for (const [currency, v] of chosen) {
+      windows.push({
+        id: `deepseek-balance-${currency.toLowerCase()}`,
+        name: 'Balance',
+        display: formatCurrencyAmount(v.total, currency),
+        amount: v.total,
+        unit: currency,
+        status: v.total > 0 ? 'ok' : 'warn',
+        ...(v.bonus > 0 ? { note: `Bonus ${formatCurrencyAmount(v.bonus, currency)}` } : {}),
+      })
+    }
+  }
+  return {
+    providerId: 'deepseek-oauth',
+    status: windows.length > 0 ? 'ok' : 'unavailable',
+    windows,
+    source: windows.length > 0 ? 'active' : 'unavailable',
+    readAt: new Date(nowMs).toISOString(),
+    usageUrl,
+  }
 }
 
 function positiveSafeInteger(value: unknown): number | undefined {
@@ -727,7 +783,7 @@ function waitForCode(
 }
 
 export function createDeepSeekOAuthAdapter(opts?: DeepSeekOAuthOptions): OAuthSubscriptionAdapter {
-  const fetchFn = opts?.fetchFn ?? globalThis.fetch
+  const fetchFn: typeof globalThis.fetch = opts?.fetchFn ?? ((url, init) => globalThis.fetch(url, init))
   const platformOrigin = opts?.platformOrigin ?? DEFAULT_PLATFORM_ORIGIN
   const apiBaseUrl = (opts?.apiBaseUrl ?? DEFAULT_API_BASE_URL).trim().replace(/\/+$/, '')
   const modelsUrl = opts?.modelsUrl ?? DEFAULT_MODELS_URL
@@ -750,7 +806,7 @@ export function createDeepSeekOAuthAdapter(opts?: DeepSeekOAuthOptions): OAuthSu
     id: 'deepseek-oauth',
     displayName: 'DeepSeek',
     authKinds: ['pkce'] as const,
-    quotaSupport: 'unavailable' as const,
+    quotaSupport: 'active' as const,
     usageUrl: 'https://platform.deepseek.com/usage',
     defaultApi: 'anthropic-messages',
 
@@ -978,6 +1034,24 @@ export function createDeepSeekOAuthAdapter(opts?: DeepSeekOAuthOptions): OAuthSu
       } catch {
         return [...DEEPSEEK_FALLBACK_MODELS]
       }
+    },
+
+    async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
+      const origin = resolvePlatformOrigin(platformOrigin, allowLoopbackHttp)
+      let res: Response
+      try {
+        res = await fetchWithDeadline(fetchFn, `${origin}/api/v0/users/get_user_summary`, { method: 'GET', headers: { ...platformHeaders(), 'x-dsh-auth-token': cred.access }, redirect: 'error' }, 10_000, ctx.signal)
+      } catch (err) {
+        if (err instanceof OAuthCredentialExpiredError) throw err
+        throw new Error(redactSecrets(`DeepSeek balance request failed: ${errorText(err)}`, [cred.access]))
+      }
+      if (res.status === 401) throw new OAuthCredentialExpiredError('DeepSeek sign-in expired (HTTP 401)')
+      if (!res.ok) throw new Error(`DeepSeek balance request failed (HTTP ${res.status})`)
+      const payload: unknown = await res.json().catch(() => undefined)
+      if (payload && typeof payload === 'object' && Number((payload as PlatformEnvelope<unknown>).code) === 40003) {
+        throw new OAuthCredentialExpiredError('DeepSeek sign-in expired')
+      }
+      return parseDeepSeekBalanceQuota(envelopeBizData(payload))
     },
 
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {

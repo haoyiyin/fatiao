@@ -1,5 +1,5 @@
 import { OAuthCredentialExpiredError } from '../types.js'
-import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, OAuthAdapterContext, QuotaSnapshot, OAuthModelDef } from '../types.js'
+import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, OAuthAdapterContext, QuotaSnapshot, QuotaWindow, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { sanitizeOAuthError, fetchWithTimeout } from './shared.js'
 
@@ -9,6 +9,110 @@ const SCOPE = 'inference:invoke';
 const GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code';
 
 import type { FatiaoCredentialStore } from '../types.js'
+
+function nousAsRecord(v: unknown): Record<string, unknown> {
+    return typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {};
+}
+function nousFinite(v: unknown): number | undefined {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string' && v.trim().length > 0) { const n = Number(v); return Number.isFinite(n) ? n : undefined; }
+    return undefined;
+}
+function nousRound1(v: number): number { return Math.round(v * 10) / 10; }
+function nousStatus(used: number): QuotaWindow['status'] { return used >= 100 ? 'rejected' : used >= 80 ? 'warn' : 'ok'; }
+function nousPositiveInt(...candidates: unknown[]): number | undefined {
+    for (const c of candidates) if (typeof c === 'number' && Number.isFinite(c) && Number.isInteger(c) && c > 0) return c;
+    return undefined;
+}
+
+export function parseNousWindowGauges(raw: unknown, opts?: { nowMs?: number }): QuotaWindow[] {
+    const nowMs = opts?.nowMs ?? Date.now();
+    let rows: unknown = raw;
+    if (typeof raw === 'string') { try { rows = JSON.parse(raw); } catch { return []; } }
+    if (!Array.isArray(rows)) return [];
+    const seen = new Set<string>();
+    const windows: QuotaWindow[] = [];
+    for (const entry of rows) {
+        if (!entry || typeof entry !== 'object') continue;
+        const e = entry as Record<string, unknown>;
+        const id = typeof e.id === 'string' ? e.id.trim() : '';
+        if (!id || seen.has(id)) continue;
+        const scope = e.scope;
+        if (scope !== 'all' && scope !== 'top_tier') continue;
+        const usedBp = e.used_bp;
+        if (typeof usedBp !== 'number' || !Number.isFinite(usedBp) || !Number.isInteger(usedBp) || usedBp < 0 || usedBp > 10000) continue;
+        seen.add(id);
+        const used = Math.round((usedBp / 100) * 10) / 10;
+        let name: string;
+        if (id === 'day') name = 'Daily';
+        else if (id === 'week') name = '7d';
+        else if (id === 'month') name = 'Monthly';
+        else if (id === 'top_tier') name = 'Large';
+        else if (typeof e.label === 'string' && e.label.trim().length > 0) name = e.label.trim();
+        else name = id;
+        // scope top_tier with non-standard id also likely Large? Spec mapping by id; keep id-based, but if scope top_tier and id not mapped and no label, keep id.
+        let resetsAt: string | undefined;
+        const resetsMs = e.resets_at_ms;
+        if (typeof resetsMs === 'number' && Number.isInteger(resetsMs) && resetsMs > 0 && resetsMs <= nowMs + 366 * 86_400_000) {
+            resetsAt = new Date(resetsMs).toISOString();
+        }
+        windows.push({
+            id,
+            name,
+            used,
+            limit: 100,
+            status: nousStatus(used),
+            ...(resetsAt ? { resetsAt } : {}),
+            ...(scope === 'top_tier' ? { aside: true } : {}),
+        });
+    }
+    return windows;
+}
+
+export function parseNousAccountQuota(payload: unknown, opts?: { nowMs?: number; usageUrl?: string }): QuotaSnapshot {
+    const nowMs = opts?.nowMs ?? Date.now();
+    const usageUrl = opts?.usageUrl ?? 'https://portal.nousresearch.com';
+    const root = nousAsRecord(payload);
+    let windows = parseNousWindowGauges(nousAsRecord(root.usage_window).gauges, { nowMs });
+    const subscription = nousAsRecord(root.subscription);
+    const paid = nousAsRecord(root.paid_service_access);
+    const user = nousAsRecord(root.user);
+    const organisation = nousAsRecord(root.organisation ?? root.organization);
+    if (windows.length === 0) {
+        const monthly = nousFinite(subscription.monthly_credits);
+        const remaining = nousFinite(subscription.credits_remaining);
+        if (monthly !== undefined && monthly > 0 && remaining !== undefined && remaining >= 0) {
+            const used = nousRound1(Math.min(100, Math.max(0, ((monthly - remaining) / monthly) * 100)));
+            windows = [{
+                id: 'monthly-credits',
+                name: 'Monthly',
+                used,
+                limit: 100,
+                ...(typeof subscription.current_period_end === 'string' && subscription.current_period_end.trim() ? { resetsAt: subscription.current_period_end } : {}),
+                status: nousStatus(used),
+                note: `$${remaining.toFixed(2)} / $${monthly.toFixed(2)} left`,
+            }];
+        }
+    }
+    if (windows.length === 0) {
+        const amount = nousFinite(paid.total_usable_credits) ?? nousFinite(paid.purchased_credits_remaining) ?? nousFinite(root.purchased_credits_remaining);
+        if (amount !== undefined) {
+            windows = [{ id: 'nous-credits', name: 'Credits', display: `$${amount.toFixed(2)}`, amount, unit: 'USD', status: amount > 0 ? 'ok' : 'warn' }];
+        }
+    }
+    const plan = typeof subscription.plan === 'string' && subscription.plan.trim() ? subscription.plan : undefined;
+    const accountLabel = (typeof user.email === 'string' && user.email.trim() ? user.email : undefined) ?? (typeof organisation.name === 'string' && organisation.name.trim() ? organisation.name : undefined);
+    return {
+        providerId: 'nous-portal',
+        status: windows.length > 0 ? 'ok' : 'unavailable',
+        ...(plan ? { plan } : {}),
+        ...(accountLabel ? { accountLabel } : {}),
+        windows,
+        source: windows.length > 0 ? 'active' : 'unavailable',
+        readAt: new Date(nowMs).toISOString(),
+        usageUrl,
+    };
+}
 
 interface NousPortalOptions {
     portalOrigin?: string;
@@ -90,7 +194,7 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
         id: 'nous-portal',
         displayName: 'Nous',
         authKinds: ['device_code'],
-        quotaSupport: 'unavailable',
+        quotaSupport: 'hybrid' as const,
         usageUrl: 'https://portal.nousresearch.com',
         defaultApi: 'openai-completions',
 
@@ -195,10 +299,25 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
                 const res = await fetchWithTimeout(`${narrowed}/models`, { headers: { Authorization: `Bearer ${cred.access}` } }, ctx.signal);
                 if (!res.ok) throw new Error(`Model list failed: ${res.status}`);
                 const data = await res.json();
-                if (Array.isArray(data?.data)) {
-                  const mapped = data.data
-                    .filter((m: any) => typeof m?.id === 'string' && m.id.trim().length > 0)
-                    .map((m: any) => ({ id: m.id, name: m.name || m.id, api: 'openai-completions', contextWindow: m.context_window || 131072, maxTokens: m.max_tokens || 8192 })) as OAuthModelDef[];
+                const rows = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : []);
+                if (rows.length > 0) {
+                  const seen = new Set<string>();
+                  const mapped: OAuthModelDef[] = [];
+                  for (const m of rows) {
+                    if (!m || typeof m !== 'object') continue;
+                    const id = typeof m.id === 'string' ? m.id.trim() : '';
+                    if (!id || seen.has(id)) continue;
+                    seen.add(id);
+                    mapped.push({
+                      id,
+                      name: (typeof m.display_name === 'string' && m.display_name.trim() ? m.display_name.trim() : (typeof m.name === 'string' && m.name.trim() ? m.name.trim() : id)),
+                      api: 'openai-completions',
+                      reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : /thinking|reason|hermes-4/i.test(id),
+                      input: Array.isArray(m.input_modalities) && m.input_modalities.includes('image') ? ['text', 'image'] : ['text'],
+                      contextWindow: nousPositiveInt(m.context_window, m.context_length, m.max_input_tokens) ?? 131072,
+                      maxTokens: nousPositiveInt(m.max_output_tokens, m.max_tokens) ?? 8192,
+                    });
+                  }
                   if (mapped.length > 0) return mapped;
                 }
                 return [{ id: 'Hermes-3-Llama-3.1-70B', name: 'Hermes 3 Llama 3.1 70B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }, { id: 'Hermes-3-Llama-3.1-405B', name: 'Hermes 3 Llama 3.1 405B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }] as OAuthModelDef[];
@@ -208,10 +327,26 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
         },
 
         async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
-            return { providerId: 'nous-portal', status: 'unavailable', windows: [], source: 'unavailable', usageUrl: 'https://portal.nousresearch.com' };
+            const base = portalOrigin.replace(/\/+$/, '');
+            let res: Response;
+            try {
+                res = await fetchWithTimeout(`${base}/api/oauth/account`, { headers: { Authorization: `Bearer ${cred.access}`, Accept: 'application/json' }, redirect: 'error' }, ctx.signal, 15_000);
+            } catch (e) {
+                throw new Error(sanitizeOAuthError(e instanceof Error ? e.message : String(e)));
+            }
+            if (res.status === 401) throw new OAuthCredentialExpiredError('Nous Portal credentials expired');
+            if (res.status === 403 || res.status === 404) return { providerId: 'nous-portal', status: 'unavailable', windows: [], source: 'unavailable', readAt: new Date().toISOString(), usageUrl: 'https://portal.nousresearch.com' };
+            if (!res.ok) throw new Error(sanitizeOAuthError(`Nous Portal account fetch failed: ${res.status}`));
+            const payload = await res.json().catch(() => ({}));
+            return parseNousAccountQuota(payload);
         },
 
         async onPassiveResponse(ctx: OAuthAdapterContext, res: Response): Promise<QuotaSnapshot | null> {
+            const header = res.headers.get('x-nous-credits-window-gauges');
+            if (header) {
+                const windows = parseNousWindowGauges(header);
+                if (windows.length > 0) return { providerId: 'nous-portal', status: 'ok', windows, source: 'passive', readAt: new Date().toISOString(), usageUrl: 'https://portal.nousresearch.com' };
+            }
             if (res.status === 429) return { providerId: 'nous-portal', status: 'error', windows: [], source: 'passive', error: 'Rate limit exceeded' };
             return null;
         },

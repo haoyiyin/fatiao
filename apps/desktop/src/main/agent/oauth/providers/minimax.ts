@@ -34,6 +34,7 @@ import type {
 } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef.js'
 import { parseMiniMaxQuotaResponse } from './minimaxUsage.js'
+import { OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared.js'
 
 export type MiniMaxRegion = 'cn' | 'global'
 
@@ -249,8 +250,26 @@ async function readJsonRecord(res: Response): Promise<Record<string, unknown>> {
   return asRecord(parsed)
 }
 
+export const MINIMAX_FALLBACK_MODELS: readonly OAuthModelDef[] = [
+  { id: 'MiniMax-M4', name: 'MiniMax M4', api: 'anthropic-messages', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 128_000 },
+  { id: 'MiniMax-M3.1-Flash', name: 'MiniMax M3.1 Flash', api: 'anthropic-messages', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 128_000 },
+  { id: 'MiniMax-M3', name: 'MiniMax M3', api: 'anthropic-messages', reasoning: true, input: ['text', 'image'], contextWindow: 1_000_000, maxTokens: 128_000 },
+  { id: 'MiniMax-M2.7', name: 'MiniMax M2.7', api: 'anthropic-messages', reasoning: true, input: ['text'], contextWindow: 204_800, maxTokens: 128_000 },
+  { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed', api: 'anthropic-messages', reasoning: true, input: ['text'], contextWindow: 204_800, maxTokens: 128_000 },
+]
+
+function positiveInt(...vals: unknown[]): number | undefined {
+  for (const v of vals) {
+    if (typeof v === 'number' && Number.isSafeInteger(v) && v > 0) return v
+    if (typeof v === 'string' && v.trim() !== '') { const n = Number(v); if (Number.isSafeInteger(n) && n > 0) return n }
+  }
+  return undefined
+}
+
 export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubscriptionAdapter {
-  const fetchFn = opts?.fetchFn ?? globalThis.fetch
+  const resolveFetchFn = (): typeof globalThis.fetch => opts?.fetchFn ?? ((url, init) => globalThis.fetch(url, init))
+  // Back-compat local binding refreshed below via resolveFetchFn() at each call site.
+  const fetchFn: typeof globalThis.fetch = ((url: any, init: any) => resolveFetchFn()(url, init)) as typeof globalThis.fetch
   const clientId = opts?.clientId ?? MINIMAX_CLIENT_ID
   const sleepFn = opts?.sleepFn ?? abortAwareSleep
 
@@ -537,45 +556,52 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
       return refreshCredential(ctx, cred)
     },
 
-    async listModels(_ctx: OAuthAdapterContext, _cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
-      return [
-        {
-          id: 'MiniMax-M3',
-          name: 'MiniMax M3',
-          api: 'anthropic-messages',
-          reasoning: true,
-          input: ['text', 'image'],
-          contextWindow: 1_000_000,
-          maxTokens: 128_000,
-        },
-        {
-          id: 'MiniMax-M3.1-Flash',
-          name: 'MiniMax M3.1 Flash',
-          api: 'anthropic-messages',
-          reasoning: true,
-          input: ['text', 'image'],
-          contextWindow: 1_000_000,
-          maxTokens: 128_000,
-        },
-        {
-          id: 'MiniMax-M2.7',
-          name: 'MiniMax M2.7',
-          api: 'anthropic-messages',
-          reasoning: true,
-          input: ['text'],
-          contextWindow: 204_800,
-          maxTokens: 128_000,
-        },
-        {
-          id: 'MiniMax-M2.7-highspeed',
-          name: 'MiniMax M2.7 Highspeed',
-          api: 'anthropic-messages',
-          reasoning: true,
-          input: ['text'],
-          contextWindow: 204_800,
-          maxTokens: 128_000,
-        },
-      ]
+    async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+      try {
+        const region = resolveCredentialRegion(cred)
+        const base = resolveApiBase(cred, region)
+        let apiOrigin: string
+        try { apiOrigin = new URL(base).origin } catch { apiOrigin = base.replace(/\/+$/, '') }
+        const signals: AbortSignal[] = [AbortSignal.timeout(OAUTH_LIST_MODELS_TIMEOUT_MS)]
+        if (ctx.signal) signals.push(ctx.signal)
+        const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals)
+        const fetchModels = (access: string) => resolveFetchFn()(`${apiOrigin}/v1/models`, {
+          headers: { Authorization: `Bearer ${access}`, Accept: 'application/json', 'User-Agent': USER_AGENT },
+          signal,
+          redirect: 'error',
+        })
+        let res = await fetchModels(cred.access)
+        if (res.status === 401 && typeof cred.refresh === 'string' && cred.refresh !== '') {
+          const refreshed = await refreshCredential(ctx, cred)
+          res = await fetchModels(refreshed.access)
+        }
+        if (!res.ok) return [...MINIMAX_FALLBACK_MODELS]
+        const data: any = await res.json().catch(() => undefined)
+        const rows = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : []
+        const seen = new Set<string>()
+        const mapped: OAuthModelDef[] = []
+        for (const m of rows) {
+          if (!m || typeof m !== 'object') continue
+          const id = typeof m.id === 'string' ? m.id.trim() : ''
+          if (!id || seen.has(id)) continue
+          if (/^(speech|music|video|image|hailuo|embo|t2a|t2v|i2v|s2v)/i.test(id)) continue
+          seen.add(id)
+          const name = typeof m.name === 'string' && m.name.trim() !== '' ? m.name.trim() : typeof m.display_name === 'string' && m.display_name.trim() !== '' ? m.display_name.trim() : id
+          mapped.push({
+            id,
+            name,
+            api: 'anthropic-messages',
+            reasoning: true,
+            input: /m4|m3|vl|vision/i.test(id) ? ['text', 'image'] : ['text'],
+            contextWindow: positiveInt(m.context_window, m.context_length) ?? (/m2/i.test(id) ? 204_800 : 1_000_000),
+            maxTokens: positiveInt(m.max_output_tokens, m.max_tokens) ?? 128_000,
+          })
+        }
+        if (mapped.length === 0) return [...MINIMAX_FALLBACK_MODELS]
+        return mapped
+      } catch {
+        return [...MINIMAX_FALLBACK_MODELS]
+      }
     },
 
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
@@ -640,26 +666,58 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
       if (ctx.signal) signals.push(ctx.signal)
       const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals)
 
-      const res = await fetchFn(`${apiOrigin}/v1/token_plan/remains`, {
-        headers: {
-          Authorization: `Bearer ${current.access}`,
-          Accept: 'application/json',
-          'User-Agent': USER_AGENT,
-        },
+      const fetchRemains = async (path: string) => resolveFetchFn()(`${apiOrigin}${path}`, {
+        headers: { Authorization: `Bearer ${current.access}`, Accept: 'application/json', 'User-Agent': USER_AGENT },
         signal,
         redirect: 'error',
       })
-
-      if (res.status === 401) throw new OAuthCredentialExpiredError('MiniMax quota unauthorized')
+      const tryFallback = async (): Promise<QuotaSnapshot | null> => {
+        const fb = await fetchRemains('/backend/account/token_plan/remains_percent')
+        if (fb.status === 401) throw new OAuthCredentialExpiredError('MiniMax quota unauthorized')
+        if (!fb.ok) return null
+        const fbJson = await fb.json().catch(() => undefined)
+        const fbCode = asFiniteNumber(asRecord(asRecord(fbJson).base_resp).status_code)
+        if (fbCode === 1004 || fbCode === 2049) throw new OAuthCredentialExpiredError('MiniMax token invalid or expired')
+        const snap = parseMiniMaxQuotaResponse(fbJson, { usageUrl })
+        return snap.windows.length > 0 ? snap : null
+      }
+      const res = await fetchRemains('/v1/token_plan/remains')
+      if (res.status === 401 || res.status === 404 || res.status === 400 || (res.status >= 500 && res.status < 600)) {
+        try {
+          const fallback = await tryFallback()
+          if (fallback) return fallback
+        } catch (e) {
+          if (e instanceof OAuthCredentialExpiredError) throw e
+          if (res.status === 401) throw new OAuthCredentialExpiredError('MiniMax quota unauthorized')
+          throw e
+        }
+        if (res.status === 401) throw new OAuthCredentialExpiredError('MiniMax quota unauthorized')
+        if (!res.ok) throw new Error(sanitizeOAuthError(`MiniMax quota request failed: ${res.status}`))
+      }
       if (!res.ok) throw new Error(sanitizeOAuthError(`MiniMax quota request failed: ${res.status}`))
-
       const json = await res.json().catch(() => undefined)
       const baseStatusCode = asFiniteNumber(asRecord(asRecord(json).base_resp).status_code)
       if (baseStatusCode === 1004 || baseStatusCode === 2049) {
+        try {
+          const fallback = await tryFallback()
+          if (fallback) return fallback
+        } catch (e) {
+          if (e instanceof OAuthCredentialExpiredError) throw e
+          throw e
+        }
         throw new OAuthCredentialExpiredError('MiniMax token invalid or expired')
       }
-
-      return parseMiniMaxQuotaResponse(json, { usageUrl })
+      const snap = parseMiniMaxQuotaResponse(json, { usageUrl })
+      if (snap.windows.length === 0) {
+        try {
+          const fallback = await tryFallback()
+          if (fallback) return fallback
+        } catch (e) {
+          if (e instanceof OAuthCredentialExpiredError) throw e
+          // fallback transport error: surface original empty snapshot
+        }
+      }
+      return snap
     },
 
     async onPassiveResponse(_ctx: OAuthAdapterContext, res: Response): Promise<QuotaSnapshot | null> {

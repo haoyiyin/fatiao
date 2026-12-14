@@ -6,7 +6,8 @@
  */
 
 import { sanitizeOAuthError, type FatiaoCredentialStore, type OAuthAdapterContext, type OAuthForwardContext, type OAuthForwardRequest, type OAuthLoginContext, type OAuthLoginNotifyEvent, type OAuthModelDef, type OAuthStoredCredential } from '../types'
-import { parseClaudeRateLimitHeaders, parseClaudeCliUsageOutput } from './claudeLimits'
+import { parseClaudeRateLimitHeaders, parseClaudeCliUsageOutput, parseClaudeOAuthUsageResponse } from './claudeLimits'
+import { OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared'
 import { OAuthCredentialExpiredError } from '../types'
 import type { Server } from 'node:http'
 import type { Credential } from '@earendil-works/pi-ai'
@@ -27,6 +28,21 @@ const SCOPES = 'org:create_api_key user:profile user:inference user:sessions:cla
 const CLI_CONFIG_DIR = 'claude-cli-config'
 const CLI_TIMEOUT_MS = 45_000
 
+export const CLAUDE_FALLBACK_MODELS: readonly OAuthModelDef[] = [
+  { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', api: 'anthropic-messages', reasoning: true, input: ['text', 'image'], contextWindow: 200_000, maxTokens: 64_000 },
+  { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', api: 'anthropic-messages', reasoning: true, input: ['text', 'image'], contextWindow: 200_000, maxTokens: 64_000 },
+  { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', api: 'anthropic-messages', reasoning: true, input: ['text', 'image'], contextWindow: 200_000, maxTokens: 64_000 },
+]
+
+function positivityInt(...vals: unknown[]): number | undefined {
+  for (const v of vals) {
+    if (typeof v === 'number' && Number.isSafeInteger(v) && v > 0) return v
+    if (typeof v === 'string' && v.trim() !== '') { const n = Number(v); if (Number.isSafeInteger(n) && n > 0) return n }
+  }
+  return undefined
+}
+function stripTrailingV1(base: string): string { return base.replace(/\/+$/, '').replace(/\/v1$/, '') }
+
 export function createClaudeOAuthAdapter(opts?: {
   fetchFn?: typeof globalThis.fetch
   apiBaseUrl?: string
@@ -35,7 +51,7 @@ export function createClaudeOAuthAdapter(opts?: {
   credentialStore?: FatiaoCredentialStore
   tokenUrl?: string
 }): import('../types').OAuthSubscriptionAdapter {
-  const fetchFn = opts?.fetchFn ?? globalThis.fetch
+  const resolveFetchFn = (): typeof globalThis.fetch => opts?.fetchFn ?? ((url, init) => globalThis.fetch(url, init))
   const apiBaseUrl = opts?.apiBaseUrl ?? API_BASE_URL
   // Distinguish "no execCli option supplied" (→ real CLI bridge) from an
   // explicit `execCli: undefined` (tests that exercise the degrade path).
@@ -139,7 +155,7 @@ export function createClaudeOAuthAdapter(opts?: {
       redirect_uri: `http://${REDIRECT_HOST}:${boundPort}/callback`,
       code_verifier: verifier,
     })
-    const res = await fetchFn(tokenUrl, {
+    const res = await resolveFetchFn()(tokenUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -293,7 +309,7 @@ export function createClaudeOAuthAdapter(opts?: {
           client_id: CLIENT_ID,
           refresh_token: cred.refresh,
         })
-        const res = await fetchFn(tokenUrl, {
+        const res = await resolveFetchFn()(tokenUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -329,11 +345,81 @@ export function createClaudeOAuthAdapter(opts?: {
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
-      return [
-        { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', api: 'anthropic-messages', reasoning: true },
-        { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', api: 'anthropic-messages', reasoning: true },
-        { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', api: 'anthropic-messages' },
-      ]
+      const origin = stripTrailingV1(apiBaseUrl)
+      const fetchPage = async (access: string, afterId?: string): Promise<Response> => {
+        const fetchFn = resolveFetchFn()
+        const url = new URL(`${origin}/v1/models`)
+        url.searchParams.set('limit', '100')
+        if (afterId) url.searchParams.set('after_id', afterId)
+        const signals: AbortSignal[] = [AbortSignal.timeout(OAUTH_LIST_MODELS_TIMEOUT_MS)]
+        if (ctx.signal) signals.push(ctx.signal)
+        const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals)
+        return fetchFn(url.toString(), {
+          headers: {
+            Authorization: `Bearer ${access}`,
+            'anthropic-version': '2023-06-01',
+            'anthropic-beta': 'oauth-2025-04-20,claude-code-20250219',
+            Accept: 'application/json',
+          },
+          signal,
+          redirect: 'error',
+        })
+      }
+      try {
+        let access = cred.access
+        let res = await fetchPage(access)
+        if (res.status === 401 && typeof cred.refresh === 'string' && cred.refresh !== '') {
+          try {
+            const refreshed = await adapter.refresh!(ctx, cred)
+            access = refreshed.access
+            res = await fetchPage(access)
+          } catch {
+            return [...CLAUDE_FALLBACK_MODELS]
+          }
+        }
+        if (!res.ok) return [...CLAUDE_FALLBACK_MODELS]
+        const seen = new Set<string>()
+        const models: OAuthModelDef[] = []
+        let afterId: string | undefined
+        for (let page = 0; page < 5; page++) {
+          let data: any
+          if (page === 0) {
+            data = await res.json().catch(() => undefined)
+          } else {
+            const nextRes = await fetchPage(access, afterId)
+            if (!nextRes.ok) break
+            data = await nextRes.json().catch(() => undefined)
+          }
+          if (!data || !Array.isArray(data.data)) break
+          for (const m of data.data) {
+            if (!m || typeof m !== 'object') continue
+            const id = typeof m.id === 'string' ? m.id.trim() : ''
+            if (!id || seen.has(id)) continue
+            if (m.lifecycle === 'retired') continue
+            seen.add(id)
+            const displayName = typeof m.display_name === 'string' && m.display_name.trim() !== '' ? m.display_name.trim() : undefined
+            const nameField = typeof m.name === 'string' && m.name.trim() !== '' ? m.name.trim() : undefined
+            const thinkingSupported = typeof m.capabilities?.thinking?.supported === 'boolean' ? m.capabilities.thinking.supported : undefined
+            models.push({
+              id,
+              name: displayName ?? nameField ?? id,
+              api: 'anthropic-messages',
+              reasoning: thinkingSupported !== undefined ? thinkingSupported : !/claude-3-haiku|haiku-3/i.test(id),
+              input: m.capabilities?.image_input?.supported === false ? ['text'] : ['text', 'image'],
+              contextWindow: positivityInt(m.max_input_tokens, m.context_window) ?? 200_000,
+              maxTokens: positivityInt(m.max_tokens, m.max_output_tokens) ?? 64_000,
+            })
+          }
+          if (data.has_more === true && typeof data.last_id === 'string' && data.last_id !== '') afterId = data.last_id
+          else if (data.has_more === true && models.length > 0) afterId = models[models.length - 1]!.id
+          else break
+          if (!afterId) break
+        }
+        if (models.length === 0) return [...CLAUDE_FALLBACK_MODELS]
+        return models
+      } catch {
+        return [...CLAUDE_FALLBACK_MODELS]
+      }
     },
 
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
@@ -360,7 +446,7 @@ export function createClaudeOAuthAdapter(opts?: {
         path = `/v1${path}`
       }
       const url = `${apiBaseUrl}${path}${req.search}`
-      const res = await fetchFn(url, {
+      const res = await resolveFetchFn()(url, {
         method: req.method,
         headers: Object.fromEntries(headers.entries()),
         body: req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined,
@@ -371,6 +457,53 @@ export function createClaudeOAuthAdapter(opts?: {
     },
 
     async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<import('../types').QuotaSnapshot> {
+      // Live OAuth usage API first (non-CLI accounts with a bearer token).
+      if (cred.authMode !== 'cli' && typeof cred.access === 'string' && cred.access !== '') {
+        const apiOrigin = stripTrailingV1(apiBaseUrl)
+        const fetchUsage = async (access: string) => {
+          const signals: AbortSignal[] = [AbortSignal.timeout(10_000)]
+          if (ctx.signal) signals.push(ctx.signal)
+          const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals)
+          return resolveFetchFn()(`${apiOrigin}/api/oauth/usage`, {
+            headers: {
+              Authorization: `Bearer ${access}`,
+              'anthropic-beta': 'oauth-2025-04-20',
+              Accept: 'application/json',
+              'User-Agent': 'claude-code/2.1.0',
+            },
+            signal,
+            redirect: 'error',
+          })
+        }
+        try {
+          let res = await fetchUsage(cred.access)
+          if (res.status === 401 && typeof cred.refresh === 'string' && cred.refresh !== '') {
+            let refreshedCred: OAuthStoredCredential | undefined
+            try {
+              refreshedCred = await adapter.refresh!(ctx, cred)
+            } catch (err) {
+              // A rejected refresh token means the account must re-authenticate:
+              // surface it instead of degrading to a CLI/passive snapshot.
+              if (err instanceof OAuthCredentialExpiredError) throw err
+              refreshedCred = undefined
+            }
+            if (refreshedCred) {
+              res = await fetchUsage(refreshedCred.access)
+              if (res.status === 401) throw new OAuthCredentialExpiredError('Claude quota unauthorized')
+            }
+            // Refresh failed/unavailable: fall through to CLI degrade below.
+          }
+          if (res.status === 200) {
+            const payload = await res.json().catch(() => undefined)
+            const snap = parseClaudeOAuthUsageResponse(payload)
+            if (snap.windows.length > 0) return snap
+          } // 401 without a refresh token is a non-200: fall through to CLI degrade.
+        } catch (err) {
+          if (err instanceof OAuthCredentialExpiredError) throw err
+          // Network/abort/non-200: fall through to CLI degrade below.
+          if (ctx.signal?.aborted) throw err
+        }
+      }
       if (!execCli) {
         return {
           providerId: 'claude-oauth',

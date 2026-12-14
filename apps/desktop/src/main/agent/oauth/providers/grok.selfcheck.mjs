@@ -721,19 +721,68 @@ await test('grok selfcheck: forwardRequest normalizes /v1/responses -> https://a
   }
 })
 
-// === Test readQuota returns unavailable without proxyUrl ===
-await test('grok selfcheck: readQuota returns unavailable when no proxyUrl', async () => {
-  const adapter = createGrokOAuthAdapter()
-  const ctx = {
-    getCredential: async () => ({ access: 'test-token', refresh: '', expires: Date.now() + 300_000 }),
-    forceRefresh: async () => ({ access: 'test-token', refresh: '', expires: Date.now() + 300_000 })
+// === Test readQuota defaults to cli-chat-proxy billing (live quota) ===
+await test('grok selfcheck: readQuota fetches cli-chat-proxy billing by default', async () => {
+  const realFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init })
+    return new Response(JSON.stringify({ config: { creditUsagePercent: 25, currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', start: '2026-01-01T00:00:00.000Z', end: '2026-01-08T00:00:00.000Z' }, onDemandUsed: { val: 5 }, onDemandCap: { val: 20 } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }
-  const cred = { access: 'test-token', refresh: '', expires: Date.now() + 300_000 }
+  try {
+    const adapter = createGrokOAuthAdapter()
+    const cred = { access: 'test-token', refresh: '', expires: Date.now() + 300_000 }
+    const result = await adapter.readQuota({ dataRoot: '/tmp' }, cred)
+    assert.strictEqual(calls.length, 1)
+    assert.strictEqual(calls[0].url, 'https://cli-chat-proxy.grok.com/v1/billing?format=credits')
+    assert.strictEqual(calls[0].init.redirect, 'error')
+    assert.strictEqual(result.status, 'ok')
+    assert.strictEqual(result.windows[0].name, '7d')
+    assert.strictEqual(result.windows[0].used, 25)
+    assert.ok(result.readAt)
+  } finally { globalThis.fetch = realFetch }
+})
 
-  const result = await adapter.readQuota(ctx, cred)
-  assert.strictEqual(result.status, 'unavailable')
-  assert.strictEqual(result.source, 'unavailable')
-  assert.strictEqual(result.windows.length, 0)
+await test('grok selfcheck: readQuota 412 returns unavailable gracefully', async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('no billing', { status: 412 })
+  try {
+    const adapter = createGrokOAuthAdapter({ apiBaseUrl: 'http://127.0.0.1:9/v1' })
+    const result = await adapter.readQuota({ dataRoot: '/tmp' }, { access: 't', refresh: '' })
+    assert.strictEqual(result.status, 'unavailable')
+    assert.strictEqual(result.source, 'unavailable')
+    assert.deepStrictEqual(result.windows, [])
+    assert.ok(result.readAt)
+  } finally { globalThis.fetch = realFetch }
+})
+
+await test('grok selfcheck: readQuota 401 expired throws OAuthCredentialExpiredError', async () => {
+  const { OAuthCredentialExpiredError } = await import('../types.ts')
+  const realFetch = globalThis.fetch
+  try {
+    const adapter = createGrokOAuthAdapter({ apiBaseUrl: 'http://127.0.0.1:9/v1' })
+    globalThis.fetch = async () => new Response('invalid or expired credentials', { status: 401 })
+    await assert.rejects(() => adapter.readQuota({ dataRoot: '/tmp' }, { access: 't', refresh: '' }), (e) => e instanceof OAuthCredentialExpiredError)
+    globalThis.fetch = async () => new Response('', { status: 401 })
+    await assert.rejects(() => adapter.readQuota({ dataRoot: '/tmp' }, { access: 't', refresh: '' }), (e) => e instanceof OAuthCredentialExpiredError)
+  } finally { globalThis.fetch = realFetch }
+})
+
+await test('grok selfcheck: parseGrokBillingUsage reads nested config.* fields and productUsage fallback', async () => {
+  const { parseGrokBillingUsage } = await import('./grokUsage.ts')
+  const snap = parseGrokBillingUsage({ config: { creditUsagePercent: 85, currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', start: '2026-01-01T00:00:00.000Z', end: '2026-01-08T00:00:00.000Z' }, billingPeriodEnd: '2026-02-01T00:00:00.000Z', onDemandUsed: { val: 10 }, onDemandCap: { val: 10 } } })
+  assert.strictEqual(snap.windows[0].name, '7d')
+  assert.strictEqual(snap.windows[0].spanSeconds, 604800)
+  assert.strictEqual(snap.windows[0].resetsAt, '2026-01-08T00:00:00.000Z')
+  assert.strictEqual(snap.windows[0].status, 'warn')
+  assert.strictEqual(snap.windows[1].used, 100)
+  assert.strictEqual(snap.windows[1].status, 'rejected')
+  assert.ok(snap.readAt)
+  const snap2 = parseGrokBillingUsage({ config: { productUsage: [{ usagePercent: 10 }, { usagePercent: 42 }], billingPeriodStart: '2026-01-01T00:00:00.000Z', billingPeriodEnd: '2026-01-31T00:00:00.000Z' }, currentPeriod: { end: '2026-01-31T00:00:00.000Z' } })
+  assert.strictEqual(snap2.windows[0].used, 42)
+  assert.strictEqual(snap2.windows[0].name, '30d')
+  const snap3 = parseGrokBillingUsage({ onDemandUsed: { val: 1 }, onDemandCap: { val: 4 }, config: { creditUsagePercent: 10 } })
+  assert.strictEqual(snap3.windows.find(w => w.id === 'ondemand').used, 25)
 })
 
 // === Test status returns correct plan ===

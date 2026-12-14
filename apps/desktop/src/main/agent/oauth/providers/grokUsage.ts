@@ -27,40 +27,99 @@ export function classifyGrok401(bodyText: string): 'expired' | 'transient' {
     return 'transient';
 }
 
+function asRecordGrok(v: unknown): Record<string, unknown> {
+    return typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {};
+}
+function finiteNumGrok(v: unknown): number | undefined {
+    return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+function strGrok(v: unknown): string | undefined {
+    return typeof v === 'string' && v.trim().length > 0 ? v : undefined;
+}
+function moneyValGrok(v: unknown): number | undefined {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    const rec = asRecordGrok(v);
+    return finiteNumGrok(rec.val);
+}
+function windowStatusGrok(used: number): QuotaWindow['status'] {
+    return used >= 100 ? 'rejected' : used >= 80 ? 'warn' : 'ok';
+}
+function spanLabelGrok(spanSeconds: number | undefined): string {
+    if (spanSeconds === undefined) return 'Credits';
+    const h = spanSeconds / 3600;
+    const d = spanSeconds / 86400;
+    if (d >= 6 && d <= 8) return '7d';
+    if (d >= 27 && d <= 32) return '30d';
+    if (h >= 20 && h <= 28) return '24h';
+    if (h >= 4 && h <= 6) return '5h';
+    if (d >= 20) return '30d';
+    if (d >= 6) return '7d';
+    return 'Credits';
+}
+
 export function parseGrokBillingUsage(payload: unknown): QuotaSnapshot {
-    if (typeof payload !== 'object' || payload === null) return { providerId: 'grok-oauth', status: 'unavailable', windows: [], source: 'unavailable' };
+    const readAt = new Date().toISOString();
+    if (typeof payload !== 'object' || payload === null) return { providerId: 'grok-oauth', status: 'unavailable', windows: [], source: 'unavailable', readAt };
     const p = payload as Record<string, unknown>;
     const rings: QuotaWindow[] = [];
-    const config = (p.config as Record<string, unknown>) ?? {};
-    if ((config.creditUsagePercent as number | undefined) !== undefined) {
-        rings.push({
-            id: 'primary',
-            name: 'Credits',
-            used: Math.round(config.creditUsagePercent as number),
-            limit: 100,
-            status: (config.creditUsagePercent as number) >= 100 ? 'rejected' : 'ok',
-            resetsAt: typeof (p.currentPeriod as Record<string, unknown>)?.end === 'string' ? ((p.currentPeriod as Record<string, unknown>).end as string) : (typeof p.billingPeriodEnd === 'string' ? p.billingPeriodEnd : undefined)
-        });
-    }
-    const onDemandCap = (config.onDemandCap as Record<string, unknown>) ?? {};
-    const onDemandUsed = (p.onDemandUsed as Record<string, unknown>) ?? {};
-    if ((onDemandCap.val as number | undefined) && (onDemandUsed.val as number | undefined)) {
-        const cap = onDemandCap.val as number;
-        const used = onDemandUsed.val as number;
-        if (cap > 0) {
-            const pct = Math.round((100 * used / cap) * 100) / 100;
-            rings.push({
-                id: 'ondemand',
-                name: 'On-demand',
-                used: pct,
-                limit: 100,
-                status: pct >= 100 ? 'rejected' : 'ok',
-                aside: true,
-                resetsAt: typeof (p.currentPeriod as Record<string, unknown>)?.end === 'string' ? ((p.currentPeriod as Record<string, unknown>).end as string) : undefined
-            });
+    const config = asRecordGrok(p.config);
+    const currentPeriod = asRecordGrok(config.currentPeriod ?? p.currentPeriod);
+    const hasCurrentPeriod = typeof (config.currentPeriod ?? p.currentPeriod) === 'object' && (config.currentPeriod ?? p.currentPeriod) !== null;
+    const resetsAt = strGrok(currentPeriod.end) ?? strGrok(config.billingPeriodEnd) ?? strGrok(p.billingPeriodEnd);
+    const periodStart = strGrok(currentPeriod.start) ?? strGrok(config.billingPeriodStart) ?? strGrok(p.billingPeriodStart);
+    let spanSeconds: number | undefined;
+    let name = 'Credits';
+    const periodType = typeof currentPeriod.type === 'string' ? currentPeriod.type : undefined;
+    if (periodType === 'USAGE_PERIOD_TYPE_WEEKLY') {
+        name = '7d';
+        spanSeconds = 604800;
+    } else if (periodStart && resetsAt) {
+        const startMs = Date.parse(periodStart);
+        const endMs = Date.parse(resetsAt);
+        if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+            spanSeconds = Math.round((endMs - startMs) / 1000);
+            name = spanLabelGrok(spanSeconds);
         }
     }
-    return { providerId: 'grok-oauth', status: rings.some(r => r.status === 'rejected') ? 'error' : rings.length > 0 ? 'ok' : 'unavailable', windows: rings, source: 'active' };
+    if (!hasCurrentPeriod && spanSeconds === undefined) name = 'Credits';
+    let primaryUsed = finiteNumGrok(config.creditUsagePercent);
+    if (primaryUsed === undefined && Array.isArray(config.productUsage)) {
+        let max: number | undefined;
+        for (const entry of config.productUsage) {
+            const v = finiteNumGrok(asRecordGrok(entry).usagePercent);
+            if (v !== undefined && (max === undefined || v > max)) max = v;
+        }
+        primaryUsed = max;
+    }
+    if (primaryUsed !== undefined) {
+        const used = Math.round(primaryUsed);
+        rings.push({
+            id: 'primary',
+            name,
+            used,
+            limit: 100,
+            status: windowStatusGrok(used),
+            ...(resetsAt ? { resetsAt } : {}),
+            ...(spanSeconds !== undefined ? { spanSeconds } : {}),
+        });
+    }
+    const onDemandCapRaw = config.onDemandCap ?? p.onDemandCap;
+    const onDemandUsedRaw = config.onDemandUsed ?? p.onDemandUsed;
+    const cap = moneyValGrok(onDemandCapRaw);
+    const usedVal = moneyValGrok(onDemandUsedRaw);
+    if (cap !== undefined && usedVal !== undefined && cap > 0) {
+        const pct = Math.round((100 * usedVal / cap) * 100) / 100;
+        rings.push({
+            id: 'ondemand',
+            name: 'On-demand',
+            used: pct,
+            limit: 100,
+            status: windowStatusGrok(pct),
+            aside: true,
+            ...(resetsAt ? { resetsAt } : {}),
+        });
+    }
+    return { providerId: 'grok-oauth', status: rings.some(r => r.status === 'rejected') ? 'error' : rings.length > 0 ? 'ok' : 'unavailable', windows: rings, source: 'active', readAt };
 }
 
 export function parseGrok429Reset(headers: Headers | Record<string, string>, nowMs?: number): string {

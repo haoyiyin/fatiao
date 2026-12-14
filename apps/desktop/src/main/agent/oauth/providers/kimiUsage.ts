@@ -6,7 +6,7 @@
 
 import type { QuotaSnapshot } from '../types.js'
 
-export function parseKimiUsageResponse(payload: unknown, opts?: { nowMs?: number }): QuotaSnapshot {
+export function parseKimiUsageResponse(payload: unknown, opts?: { nowMs?: number; usageUrl?: string }): QuotaSnapshot {
   const nowMs = opts?.nowMs ?? Date.now()
   const windows: any[] = []
 
@@ -36,10 +36,7 @@ export function parseKimiUsageResponse(payload: unknown, opts?: { nowMs?: number
       const spanSeconds = mapTimeUnitToSeconds(timeUnitRaw, duration)
       const display = formatWindowLabel(timeUnitRaw, duration)
 
-      const limit = parseFloat(toNumberString((detail.limit as string | number) ?? 0))
-      const remaining = parseFloat(toNumberString((detail.remaining as string | number) ?? 0))
-      const usedRaw = (detail.used as string | number | undefined)
-      const used = usedRaw !== undefined ? parseFloat(toNumberString(usedRaw)) : Math.max(0, limit - remaining)
+      const { used, limit } = computeUsed(detail)
       const resetTimeRaw = detail.resetTime ?? detail.reset_time
       const resetsAt = normalizeResetTime(resetTimeRaw, nowMs)
 
@@ -73,10 +70,7 @@ export function parseKimiUsageResponse(payload: unknown, opts?: { nowMs?: number
   // Fallback to top-level usage
   if (windows.length === 0 && data.usage) {
     const usage = data.usage as Record<string, unknown>
-    const limit = parseFloat(toNumberString((usage.limit as string | number) ?? 0))
-    const remaining = parseFloat(toNumberString((usage.remaining as string | number) ?? 0))
-    const usedRaw = (usage.used as string | number | undefined)
-    const used = usedRaw !== undefined ? parseFloat(toNumberString(usedRaw)) : Math.max(0, limit - remaining)
+    const { used, limit } = computeUsed(usage)
     const resetTimeRaw = usage.resetTime ?? usage.reset_time
     const resetsAt = normalizeResetTime(resetTimeRaw, nowMs)
 
@@ -120,9 +114,31 @@ export function parseKimiUsageResponse(payload: unknown, opts?: { nowMs?: number
     windows,
     source: 'active',
     readAt: new Date().toISOString(),
+    ...(opts?.usageUrl ? { usageUrl: opts.usageUrl } : {}),
   }
 }
 
+function toFiniteNumber(v: unknown): number | undefined {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v === 'string' && v.trim() !== '') { const n = Number(v.trim()); return Number.isFinite(n) ? n : undefined; }
+  return undefined;
+}
+function computeUsed(detail: Record<string, unknown>): { used: number; limit: number } {
+  const limit = toFiniteNumber(detail.limit) ?? 0;
+  const remaining = toFiniteNumber(detail.remaining);
+  const usedRaw = toFiniteNumber(detail.used);
+  const usedPercent = toFiniteNumber(detail.used_percent);
+  const remainingPercent = toFiniteNumber(detail.remaining_percent);
+  let used: number;
+  if (usedRaw !== undefined) used = usedRaw;
+  else if (limit > 0 && remaining !== undefined) used = Math.max(0, limit - remaining);
+  else if (usedPercent !== undefined && limit > 0) used = (usedPercent / 100) * limit;
+  else if (remainingPercent !== undefined && limit > 0) used = ((100 - remainingPercent) / 100) * limit;
+  else if (usedPercent !== undefined) used = usedPercent;
+  else if (remainingPercent !== undefined) used = Math.max(0, 100 - remainingPercent);
+  else used = 0;
+  return { used: Number.isFinite(used) ? used : 0, limit: Number.isFinite(limit) ? limit : 0 };
+}
 function toNumberString(v: unknown): string {
   if (typeof v === 'number') return String(v)
   if (typeof v === 'string') return v.trim()

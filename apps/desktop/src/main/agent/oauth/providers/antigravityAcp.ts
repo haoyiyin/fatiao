@@ -7,7 +7,7 @@
 
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { MIN_AGY_VERSION, classifyAgyError, parseAntigravityUsageReport } from './antigravityUsage.js'
+import { MIN_AGY_VERSION, ANTIGRAVITY_FALLBACK_MODELS, classifyAgyError, parseAntigravityModelsOutput, parseAntigravityUsageReport } from './antigravityUsage.js'
 import { ensureAgyInstalled, resolveAgyBinary } from '../../acp/agyInstaller.js'
 import type { AgyBinaryResolution, AgyInstallStage } from '../../acp/agyInstaller.js'
 import { createAcpSessionPool } from '../../acp/acpSessionPool.js'
@@ -259,18 +259,30 @@ export function createAntigravityAcpAdapter(opts?: {
       if (!effectiveCred) return { providerId: 'google-antigravity-acp', status: 'unavailable', windows: [], source: 'unavailable' }
       const binaryPath = await ensureAgyBinary(ctx.signal)
 
-      const stdout = await runAgyCommand(binaryPath, ['usage'], ctx.signal, customSpawn, 45_000, 1_048_576)
-      const text = stdout.join('\n')
+      const fallbackArgs = ['-p', '/usage', '--output-format', 'json']
+      let stdout: string[]
+      try {
+        stdout = await runAgyCommand(binaryPath, ['usage', '--json'], ctx.signal, customSpawn, 45_000, 1_048_576)
+      } catch (err) {
+        if (ctx.signal?.aborted) throw err
+        stdout = await runAgyCommand(binaryPath, fallbackArgs, ctx.signal, customSpawn, 45_000, 1_048_576)
+      }
+      let text = stdout.join('\n')
+      if (isUnknownUsageCommandError(text)) {
+        const fallbackStdout = await runAgyCommand(binaryPath, fallbackArgs, ctx.signal, customSpawn, 45_000, 1_048_576)
+        text = fallbackStdout.join('\n')
+      }
 
       const errClass = classifyAgyError(text)
       if (errClass.kind !== 'UNKNOWN') {
         return {
           providerId: 'google-antigravity-acp',
-          status: 'error',
+          status: errClass.kind === 'AUTH_REQUIRED' ? 'expired' : 'error',
           windows: [],
           source: 'unavailable',
           error: errClass.message,
           actionUrl: errClass.actionUrl,
+          readAt: new Date().toISOString(),
         }
       }
 
@@ -292,14 +304,16 @@ export function createAntigravityAcpAdapter(opts?: {
       }
     },
 
-    async listModels(): Promise<OAuthModelDef[]> {
-      return [
-        { id: 'gemini-3-pro-preview', name: 'Gemini 3 Pro (Preview)', api: 'openai-completions', reasoning: true, contextWindow: 1_000_000, maxTokens: 65_536 },
-        { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', api: 'openai-completions', reasoning: true, contextWindow: 1_000_000, maxTokens: 65_536 },
-        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', api: 'openai-completions', reasoning: true, contextWindow: 1_000_000, maxTokens: 65_536 },
-        { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', api: 'openai-completions', reasoning: true, contextWindow: 200_000, maxTokens: 64_000 },
-        { id: 'gpt-oss-120b', name: 'GPT-OSS 120B', api: 'openai-completions', reasoning: true, contextWindow: 131_072, maxTokens: 32_768 },
-      ]
+    async listModels(ctx?: OAuthAdapterContext, _cred?: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+      try {
+        const binaryPath = await ensureAgyBinary(ctx?.signal)
+        const stdout = await runAgyCommand(binaryPath, ['models'], ctx?.signal, customSpawn, 15_000, 524_288)
+        const parsed = parseAntigravityModelsOutput(stdout.join('\n'))
+        if (parsed.length > 0) return parsed
+      } catch {
+        // agy missing or model listing failed: fall back to the bundled catalog.
+      }
+      return [...ANTIGRAVITY_FALLBACK_MODELS]
     },
 
     async disposeSession(sessionId: string): Promise<void> {
@@ -315,6 +329,12 @@ export function createAntigravityAcpAdapter(opts?: {
       await dying?.disposeAll().catch(() => {})
     },
   }
+}
+
+function isUnknownUsageCommandError(text: string): boolean {
+  return /unknown\s+(?:sub)?command|unknown\s+(?:shorthand\s+)?flag|flag provided but not defined|unrecognized\s+(?:flag|command|subcommand|option)|invalid\s+flag|no such\s+(?:command|subcommand)|unknown option/i.test(
+    text,
+  )
 }
 
 function jsonError(status: number, code: string, message: string): Response {

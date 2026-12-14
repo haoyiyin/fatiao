@@ -246,6 +246,132 @@ async function main() {
     pass()
     throwErr = null
 
+    // ── Auto-refresh before readQuota ──
+    // Why: an expired token used to make readQuota answer 401 and the provider
+    // rendered as `expired` instead of showing live quota. The service must
+    // proactively refresh, and force one refresh on a 401 without looping.
+    {
+      let refreshCalls = 0
+      let readQuotaTokens = []
+      let refreshImpl = null
+      const refreshAdapter = {
+        id: 'qa-refresh',
+        displayName: 'QA Refresh',
+        authKinds: ['pkce'],
+        quotaSupport: 'active',
+        defaultApi: 'https://api.qa',
+        needsRefresh: (cred) => cred.expires ? cred.expires - Date.now() <= 60_000 : false,
+        async login() {},
+        async logout() {},
+        async forwardRequest() { return new Response('{}') },
+        async refresh(_ctx, cred) {
+          return await refreshImpl(cred)
+        },
+        async readQuota(_ctx, cred) {
+          readQuotaTokens.push(cred.access)
+          if (refreshImpl && cred.access === 'EXPIRED_TOK') {
+            throw new OAuthCredentialExpiredError('401 from quota')
+          }
+          return { providerId: 'qa-refresh', status: 'ok', windows: [{ id: 'w', name: 'ok', used: 1 }], source: 'active' }
+        },
+      }
+      registerOAuthAdapter(refreshAdapter)
+
+      let currentCred = { type: 'oauth', access: 'EXPIRED_TOK', refresh: 'r', expires: Date.now() - 10_000 }
+      let refreshedEmitted = []
+      const svcRefresh = createOAuthQuotaService({
+        dataRoot: tmpDir,
+        getCredential: async () => currentCred,
+        refreshCredential: async (providerId, cred) => {
+          refreshCalls++
+          assert.strictEqual(providerId, 'qa-refresh', 'refreshCredential receives the providerId')
+          currentCred = await refreshAdapter.refresh({}, cred)
+          return currentCred
+        },
+        onSnapshotUpdated: (snap) => refreshedEmitted.push(snap),
+      })
+
+      // 1) Expired credential refreshes BEFORE readQuota and passes the fresh token
+      refreshImpl = async () => ({ ...currentCred, access: 'FRESH_TOK', expires: Date.now() + 3600_000 })
+      refreshCalls = 0
+      readQuotaTokens = []
+      await svcRefresh.refreshProvider('qa-refresh', { force: true })
+      assert.strictEqual(refreshCalls, 1, 'expired credential triggers proactive refresh')
+      assert.deepStrictEqual(readQuotaTokens, ['FRESH_TOK'], 'readQuota receives the refreshed token')
+      assert.strictEqual(svcRefresh.snapshots.get('qa-refresh')?.status, 'ok', 'proactive refresh yields an ok snapshot')
+      pass()
+
+      // 2) A 401 from readQuota force-refreshes once and retries without marking expired
+      currentCred = { type: 'oauth', access: 'EXPIRED_TOK', refresh: 'r', expires: Date.now() + 3600_000 } // looks fresh locally
+      refreshImpl = async () => ({ ...currentCred, access: 'FRESH_TOK', expires: Date.now() + 3600_000 })
+      refreshCalls = 0
+      readQuotaTokens = []
+      refreshedEmitted = []
+      await svcRefresh.refreshProvider('qa-refresh', { force: true })
+      assert.strictEqual(refreshCalls, 1, 'a 401 triggers exactly one force-refresh')
+      assert.deepStrictEqual(readQuotaTokens, ['EXPIRED_TOK', 'FRESH_TOK'], 'readQuota is retried once with the refreshed token')
+      const after401 = svcRefresh.snapshots.get('qa-refresh')
+      assert.strictEqual(after401?.status, 'ok', '401 + successful refresh is not marked expired')
+      pass()
+
+      // 3) When the retry ALSO fails with E_OAUTH_EXPIRED the snapshot becomes expired
+      currentCred = { type: 'oauth', access: 'EXPIRED_TOK', refresh: 'r', expires: Date.now() + 3600_000 }
+      refreshImpl = async () => ({ ...currentCred, access: 'EXPIRED_TOK', expires: Date.now() + 3600_000 }) // refresh returns a still-rejected token
+      refreshCalls = 0
+      readQuotaTokens = []
+      refreshedEmitted = []
+      await svcRefresh.refreshProvider('qa-refresh', { force: true })
+      assert.strictEqual(refreshCalls, 1, 'refresh runs once even when the retry also fails')
+      assert.strictEqual(readQuotaTokens.length, 2, 'readQuota is attempted twice at most')
+      assert.strictEqual(svcRefresh.snapshots.get('qa-refresh')?.status, 'expired', 'double 401 marks the snapshot expired')
+      pass()
+
+      // 4) Initial readQuota failure (no prior windows) emits + caches a sanitized error snapshot
+      {
+        const failAdapter = {
+          id: 'qa-initial-fail',
+          displayName: 'QA Initial Fail',
+          authKinds: ['pkce'],
+          quotaSupport: 'active',
+          usageUrl: 'https://example.test/usage',
+          defaultApi: 'https://api.qa',
+          async login() {},
+          async logout() {},
+          async forwardRequest() { return new Response('{}') },
+          async readQuota() {
+            throw new Error('Authorization: Bearer SUPERSECRET_INITIAL failed')
+          },
+        }
+        registerOAuthAdapter(failAdapter)
+        const initialEmitted = []
+        const svcInitial = createOAuthQuotaService({
+          dataRoot: tmpDir,
+          getCredential: async () => ({ type: 'oauth', access: 'tok' }),
+          onSnapshotUpdated: (snap) => initialEmitted.push(snap),
+        })
+        await assert.rejects(
+          () => svcInitial.refreshProvider('qa-initial-fail', { force: true }),
+          /SUPERSECRET_INITIAL/,
+          'caller still sees the rejection',
+        )
+        const cachedError = svcInitial.snapshots.get('qa-initial-fail')
+        assert.ok(cachedError, 'initial failure must cache an error snapshot instead of staying undefined')
+        assert.strictEqual(cachedError.status, 'error', 'cached snapshot status is error')
+        assert.strictEqual(cachedError.source, 'unavailable', 'cached snapshot source is unavailable')
+        assert.deepStrictEqual(cachedError.windows, [], 'cached error snapshot has no windows')
+        assert.strictEqual(cachedError.usageUrl, 'https://example.test/usage', 'cached error snapshot carries usageUrl')
+        assert.ok(cachedError.error && !cachedError.error.includes('SUPERSECRET_INITIAL'), 'cached error is sanitized')
+        assert.strictEqual(initialEmitted.length, 1, 'initial error snapshot is emitted to the renderer')
+        assert.deepStrictEqual(initialEmitted[0], cachedError, 'emitted snapshot matches the cached one')
+        svcInitial.dispose()
+        unregisterOAuthAdapter('qa-initial-fail')
+      }
+      pass()
+
+      svcRefresh.dispose()
+      unregisterOAuthAdapter('qa-refresh')
+    }
+
     svc.dispose()
     clearOAuthAdapters()
 

@@ -125,7 +125,7 @@ function abortAwareSleep(signal: AbortSignal | undefined, ms: number): Promise<v
 
 export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSubscriptionAdapter {
 
-    return {
+    const adapter: OAuthSubscriptionAdapter = {
         id: 'github-copilot',
         displayName: 'GitHub Copilot',
         authKinds: ['device_code'],
@@ -326,41 +326,58 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
         async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
             const effectiveDomain = cred.enterpriseDomain ?? opts?.enterpriseDomain
             const hosts = resolveCopilotHosts(effectiveDomain)
-            const proxyEp = (typeof cred.extra?.proxyEp === 'string' && cred.extra.proxyEp) || deriveProxyEp({ token: cred.access }) || 'https://api.individual.githubcopilot.com'
+            const resolveProxyEp = (c: OAuthStoredCredential) => (typeof c.extra?.proxyEp === 'string' && c.extra.proxyEp) || deriveProxyEp({ token: c.access }) || 'https://api.individual.githubcopilot.com'
+
+            const requestModels = (c: OAuthStoredCredential) => fetchWithTimeout(`${resolveProxyEp(c)}/models`, {
+                headers: {
+                    Authorization: `Bearer ${c.access}`,
+                    'User-Agent': 'GitHubCopilotChat/0.35.0',
+                    'Editor-Version': 'vscode/1.107.0',
+                    'Editor-Plugin-Version': 'copilot-chat/0.35.0',
+                    'Copilot-Integration-Id': 'vscode-chat',
+                    'X-GitHub-Api-Version': '2026-06-01'
+                }
+            }, ctx.signal)
 
             try {
-                const res = await fetchWithTimeout(`${proxyEp}/models`, {
-                    headers: {
-                        Authorization: `Bearer ${cred.access}`,
-                        'User-Agent': 'GitHubCopilotChat/0.35.0',
-                        'Editor-Version': 'vscode/1.107.0',
-                        'Editor-Plugin-Version': 'copilot-chat/0.35.0',
-                        'Copilot-Integration-Id': 'vscode-chat',
-                        'X-GitHub-Api-Version': '2026-06-01'
-                    }
-                }, ctx.signal)
+                let res = await requestModels(cred)
+                // A 401 on model discovery means the short-lived Copilot token
+                // went stale: refresh once with the long-lived GitHub token and
+                // retry a single time before giving up on the fallback list.
+                if (res.status === 401 && typeof cred.refresh === 'string' && cred.refresh !== '' && adapter.refresh) {
+                    const renewed = await adapter.refresh(ctx, cred)
+                    res = await requestModels(renewed ?? cred)
+                }
                 if (!res.ok) throw new Error(`listModels failed: ${res.status}`)
                 const data = await res.json()
                 const models = Array.isArray(data.data) ? data.data : []
-                const mapped = models
-                  .filter((m: any) => {
-                    const id = typeof m?.id === 'string' ? m.id.trim() : typeof m?.model === 'string' ? m.model.trim() : '';
-                    return id.length > 0;
-                  })
-                  .map((m: any) => ({
-                    id: m.id || m.model || 'unknown',
-                    name: m.name || m.display_name || m.id || 'Unknown Model',
-                    api: 'openai-completions',
-                    reasoning: isReasoningModelId(String(m.id || m.model || '')),
-                    contextWindow: m.context_window || m.max_input_tokens || 200000,
-                    maxTokens: m.max_output_tokens || 8192
-                  }))
-                return mapped.length > 0 ? mapped : [
+                const fallbackModels = [
                     { id: 'gpt-4o', name: 'GPT-4o', api: 'openai-completions', contextWindow: 128000 },
                     { id: 'gpt-5.2', name: 'GPT-5.2', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
                     { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
                     { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 }
                 ]
+                const mapped: any[] = []
+                const seen = new Set<string>()
+                for (const m of models) {
+                  const rawId = typeof m?.id === 'string' ? m.id.trim() : typeof m?.model === 'string' ? m.model.trim() : '';
+                  if (!rawId) continue;
+                  if (m.capabilities?.type && m.capabilities.type !== 'chat') continue;
+                  if (m.policy?.state === 'unconfigured') continue;
+                  if (seen.has(rawId)) continue;
+                  seen.add(rawId);
+                  const supports = m.capabilities?.supports;
+                  mapped.push({
+                    id: rawId,
+                    name: m.name || m.display_name || rawId || 'Unknown Model',
+                    api: 'openai-completions',
+                    reasoning: Boolean(supports?.adaptive_thinking || (Array.isArray(supports?.reasoning_effort) && supports.reasoning_effort.length > 0) || isReasoningModelId(rawId)),
+                    input: (supports?.vision === true || m.capabilities?.limits?.vision) ? ['text', 'image'] : ['text'],
+                    contextWindow: m.capabilities?.limits?.max_context_window_tokens ?? m.capabilities?.limits?.max_prompt_tokens ?? m.context_window ?? m.max_input_tokens ?? 200000,
+                    maxTokens: m.capabilities?.limits?.max_output_tokens ?? m.max_output_tokens ?? 16384
+                  })
+                }
+                return mapped.length > 0 ? mapped : fallbackModels
             } catch {
                 return [
                     { id: 'gpt-4o', name: 'GPT-4o', api: 'openai-completions', contextWindow: 128000 },
@@ -371,6 +388,8 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
             }
         }
     };
+
+    return adapter;
 }
 
 export const githubCopilotAdapter = createGitHubCopilotAdapter();

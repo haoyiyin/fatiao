@@ -921,6 +921,156 @@ try {
     }
   }
 
+  // Test A5: initOAuthHost wires quotaService.refreshCredential through
+  // refreshInFlight with the real CredentialStore.
+  //
+  // Why: an expired credential must refresh before readQuota, and the refresh
+  // must NOT be wrapped in CredentialStore.modify() (the adapters call modify()
+  // themselves; the per-provider chain is non-reentrant and would deadlock).
+  {
+    const indexMod = await import('./index.ts')
+    const registryMod = await import('./registry.ts')
+    const providerId = 'mock-quota-refresh-provider'
+    let refreshCalls = 0
+    const quotaRefreshAdapter = {
+      id: providerId,
+      displayName: 'Mock Quota Refresh Provider',
+      authKinds: ['pkce'],
+      quotaSupport: 'active',
+      usageUrl: 'https://example.test/usage',
+      defaultApi: 'openai-completions',
+      needsRefresh: () => true,
+      async login() {},
+      async status() {
+        return { signedIn: true, status: 'connected' }
+      },
+      async listModels() {
+        return []
+      },
+      async refresh(_ctx, cred) {
+        refreshCalls++
+        return await store.modify(providerId, async (cur) => ({
+          ...cur,
+          access: 'QUOTA_REFRESHED_TOK',
+          expires: Date.now() + 3600_000,
+        }))
+      },
+      async readQuota(_ctx, cred) {
+        return {
+          providerId,
+          status: 'ok',
+          windows: [{ id: 'w', name: 'ok', used: 1, note: cred.access === 'QUOTA_REFRESHED_TOK' ? 'refreshed' : 'stale' }],
+          source: 'active',
+        }
+      },
+      async forwardRequest() {
+        return new Response('{}')
+      },
+    }
+    registryMod.registerOAuthAdapter(quotaRefreshAdapter)
+    await store.modify(providerId, async () => ({
+      type: 'oauth',
+      access: 'QUOTA_STALE_TOK',
+      refresh: 'QUOTA_STALE_REFRESH',
+      expires: Date.now() - 10_000,
+    }))
+    configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+    await initOAuthHost()
+    try {
+      await Promise.race([
+        indexMod.refreshOAuthQuota({ providerId, force: true }),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('refreshOAuthQuota hung — CredentialStore.modify deadlock?')), 5000),
+        ),
+      ])
+      assert.equal(refreshCalls, 1, `expired credential must refresh once before readQuota, got ${refreshCalls}`)
+      const snap = indexMod.getOAuthQuotas()[providerId]
+      assert.ok(snap, 'quota snapshot must exist after the refresh')
+      assert.equal(snap.status, 'ok', `snapshot status should be ok, got ${snap.status}`)
+      assert.equal(snap.windows[0].note, 'refreshed', 'readQuota must receive the refreshed token')
+      assert.ok(!JSON.stringify(snap).includes('QUOTA_REFRESHED_TOK'), 'refreshed token must not leak into the snapshot')
+      pass('initOAuthHost wires refreshCredential through refreshInFlight with real createCredentialStore (no deadlock)')
+    } finally {
+      await store.delete(providerId)
+      registryMod.unregisterOAuthAdapter(providerId)
+    }
+  }
+
+  // Test A6: discoverProviderModels retries listModels once after a 401.
+  //
+  // Why: a token that looks fresh locally (expires in the future) can still be
+  // rejected upstream; dropping the provider's model list instead of refreshing
+  // and retrying made it vanish from the composer.
+  {
+    const indexMod = await import('./index.ts')
+    const registryMod = await import('./registry.ts')
+    const { OAuthCredentialExpiredError } = await import('./types.ts')
+    const providerId = 'mock-models-401-provider'
+    let refreshCalls = 0
+    let listModelsCalls = 0
+    let failAlways = false
+    const adapter401 = {
+      id: providerId,
+      displayName: 'Mock 401 Provider',
+      authKinds: ['pkce'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'openai-completions',
+      async login() {},
+      async status() {
+        return { signedIn: true, status: 'connected' }
+      },
+      async listModels(_ctx, cred) {
+        listModelsCalls++
+        if (failAlways || cred.access !== 'FRESH_401_TOK') {
+          throw new OAuthCredentialExpiredError('401 from /models')
+        }
+        return [{ id: 'm-after-refresh', name: 'After Refresh', api: 'openai-completions' }]
+      },
+      async refresh(_ctx, cred) {
+        refreshCalls++
+        return await store.modify(providerId, async (cur) => ({
+          ...cur,
+          access: 'FRESH_401_TOK',
+          expires: Date.now() + 3600_000,
+        }))
+      },
+      async forwardRequest() {
+        return new Response('{}')
+      },
+    }
+    registryMod.registerOAuthAdapter(adapter401)
+    indexMod.invalidateOAuthModelsCache(providerId)
+    try {
+      const cred401 = {
+        type: 'oauth',
+        access: 'STALE_401_TOK',
+        refresh: 'STALE_401_REFRESH',
+        expires: Date.now() + 3600_000,
+      }
+      await store.modify(providerId, async () => cred401)
+      const discovered = await indexMod.discoverProviderModels(adapter401, cred401)
+      assert.equal(listModelsCalls, 2, `listModels must be retried once, got ${listModelsCalls} calls`)
+      assert.equal(refreshCalls, 1, `adapter.refresh must be called once, got ${refreshCalls}`)
+      assert.deepEqual(discovered.models.map((m) => m.id), ['m-after-refresh'], 'the retry result must be returned')
+      assert.ok(!JSON.stringify(discovered).includes('FRESH_401_TOK'), 'refreshed token must not leak into the model list')
+
+      // Negative control: when the retry also 401s, refresh still runs only once.
+      indexMod.invalidateOAuthModelsCache(providerId)
+      failAlways = true
+      refreshCalls = 0
+      listModelsCalls = 0
+      const failed = await indexMod.discoverProviderModels(adapter401, cred401, { forceRefresh: true })
+      assert.equal(refreshCalls, 1, `a failing retry must not refresh a second time, got ${refreshCalls}`)
+      assert.equal(listModelsCalls, 2, `a failing retry must stop after two listModels calls, got ${listModelsCalls}`)
+      assert.deepEqual(failed.models, [], 'a double 401 yields an empty model list')
+      pass('discoverProviderModels retries once after OAuthCredentialExpiredError by calling adapter.refresh')
+    } finally {
+      await store.delete(providerId)
+      registryMod.unregisterOAuthAdapter(providerId)
+      indexMod.invalidateOAuthModelsCache(providerId)
+    }
+  }
+
   // Test B1–B9 (Wave 2): discovered-model cache + the model-management API.
   //
   // Why: the picker used to pay a `/models` round-trip on EVERY turn, and the

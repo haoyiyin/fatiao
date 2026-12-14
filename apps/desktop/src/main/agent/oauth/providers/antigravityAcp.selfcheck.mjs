@@ -12,7 +12,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { stripGlogLines, classifyAgyError, parseAntigravityUsageReport, compareSemver, MIN_AGY_VERSION } from './antigravityUsage.js'
+import { stripGlogLines, classifyAgyError, parseAntigravityUsageReport, parseAntigravityModelsOutput, ANTIGRAVITY_FALLBACK_MODELS, compareSemver, MIN_AGY_VERSION } from './antigravityUsage.js'
 import { createAntigravityAcpAdapter } from './antigravityAcp.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
 import { EventEmitter } from 'node:events'
@@ -112,6 +112,14 @@ test('classifyAgyError: AUTH_REQUIRED', () => {
   assert.strictEqual(result.kind, 'AUTH_REQUIRED')
 })
 
+test('classifyAgyError: AUTH_REQUIRED for agy 1.5.30 sign-in prompt', () => {
+  const result = classifyAgyError('Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.')
+  assert.strictEqual(result.kind, 'AUTH_REQUIRED')
+  for (const variant of ['not signed in', 'sign-in required', 'sign in required', 'please sign in', 'sign in to continue']) {
+    assert.strictEqual(classifyAgyError(variant).kind, 'AUTH_REQUIRED', `expected AUTH_REQUIRED for: ${variant}`)
+  }
+})
+
 test('classifyAgyError: UNKNOWN fallback', () => {
   const result = classifyAgyError('some random error')
   assert.strictEqual(result.kind, 'UNKNOWN')
@@ -171,6 +179,124 @@ test('parseAntigravityUsageReport: status warn at 80%', () => {
   })
   const snap = parseAntigravityUsageReport(json)
   assert.strictEqual(snap.windows[0].status, 'warn')
+})
+
+test('parseAntigravityUsageReport: agy usage --json envelope with 5h/weekly windows', () => {
+  const json = JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              { id: 'gemini-5h', remaining_fraction: 0.75, reset_time: '2026-12-07T05:00:00Z' },
+              { id: 'gemini-weekly', remaining_fraction: 0.25, reset_time: '2026-12-14T00:00:00Z' },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              { window: '5h', remaining_fraction: 0.4, reset_time: '2026-12-07T05:00:00Z' },
+              { window: 'weekly', remaining_fraction: 0.1, reset_time: '2026-12-14T00:00:00Z' },
+              { window: '5h', disabled: true, remaining_fraction: 0, reset_time: '2026-12-07T05:00:00Z' },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  const snap = parseAntigravityUsageReport(json)
+  assert.strictEqual(snap.status, 'ok')
+  assert.strictEqual(snap.windows.length, 4, `expected 4 windows (disabled skipped), got ${JSON.stringify(snap.windows)}`)
+  const names = snap.windows.map((w) => w.name)
+  for (const expected of ['Gemini · 5h', 'Gemini · 7d', 'Claude/GPT · 5h', 'Claude/GPT · 7d']) {
+    assert.ok(names.includes(expected), `expected ${expected} in ${JSON.stringify(names)}`)
+  }
+  const g5 = snap.windows.find((w) => w.name === 'Gemini · 5h')
+  assert.strictEqual(g5.id, 'gemini-5h')
+  assert.strictEqual(g5.used, 25)
+  assert.strictEqual(g5.limit, 100)
+  assert.strictEqual(g5.spanSeconds, 18000)
+  assert.strictEqual(g5.status, 'ok')
+  const g7 = snap.windows.find((w) => w.name === 'Gemini · 7d')
+  assert.strictEqual(g7.used, 75)
+  assert.strictEqual(g7.spanSeconds, 604800)
+  const c5 = snap.windows.find((w) => w.name === 'Claude/GPT · 5h')
+  assert.strictEqual(c5.id, 'pool-claude-and-gpt-models-5h')
+  assert.strictEqual(c5.used, 60)
+  const c7 = snap.windows.find((w) => w.name === 'Claude/GPT · 7d')
+  assert.strictEqual(c7.used, 90)
+  assert.strictEqual(c7.status, 'warn')
+})
+
+test('parseAntigravityUsageReport: ERROR envelope is classified', () => {
+  const json = JSON.stringify({ status: 'ERROR', error: 'not logged in' })
+  const snap = parseAntigravityUsageReport(json)
+  assert.strictEqual(snap.status, 'error')
+  assert.ok(snap.error && snap.error.includes('Authentication required'), `got: ${snap.error}`)
+})
+
+// === parseAntigravityModelsOutput ===
+test('parseAntigravityModelsOutput: columnar text output', () => {
+  const raw = [
+    'I0101 12:00:00.000 main.go log.go',
+    'Fetching available models...',
+    'MODEL                     DISPLAY NAME',
+    '----------------------------------------',
+    'gemini-4-neon-xhigh  Gemini 4 Neon (XHigh)',
+    'claude-sonnet-5-5-medium  Claude Sonnet 5.5 (Medium)',
+    'gemini-4-neon-xhigh  Gemini 4 Neon (XHigh)',
+    'Error: some warning',
+    'This is just prose with words',
+  ].join('\n')
+  const models = parseAntigravityModelsOutput(raw)
+  assert.deepStrictEqual(models.map((m) => m.id), ['gemini-4-neon-xhigh', 'claude-sonnet-5-5-medium'])
+  assert.strictEqual(models[0].name, 'Gemini 4 Neon (XHigh)')
+  assert.strictEqual(models[0].api, 'openai-completions')
+  assert.strictEqual(models[0].reasoning, true)
+  assert.deepStrictEqual(models[0].input, ['text', 'image'])
+  assert.strictEqual(models[0].contextWindow, 1_000_000)
+  assert.strictEqual(models[0].maxTokens, 65_536)
+  assert.strictEqual(models[1].contextWindow, 200_000)
+  assert.strictEqual(models[1].maxTokens, 64_000)
+})
+
+test('parseAntigravityModelsOutput: JSON shapes', () => {
+  const envelope = JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'models',
+      data: {
+        models: [
+          { slug: 'gemini-4-neon-high', display_name: 'Gemini 4 Neon (High)' },
+          { id: 'gpt-oss-120b', name: 'GPT OSS 120B' },
+        ],
+      },
+    },
+  })
+  const fromEnvelope = parseAntigravityModelsOutput(envelope)
+  assert.deepStrictEqual(fromEnvelope.map((m) => m.id), ['gemini-4-neon-high', 'gpt-oss-120b'])
+  assert.strictEqual(fromEnvelope[0].name, 'Gemini 4 Neon (High)')
+  assert.strictEqual(fromEnvelope[1].contextWindow, 131_072)
+
+  const directArray = parseAntigravityModelsOutput(JSON.stringify([{ id: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5' }]))
+  assert.strictEqual(directArray.length, 1)
+  assert.strictEqual(directArray[0].contextWindow, 200_000)
+
+  const wrappedModels = parseAntigravityModelsOutput(JSON.stringify({ models: [{ slug: 'gemini-2.5-pro' }] }))
+  assert.strictEqual(wrappedModels.length, 1)
+  assert.strictEqual(wrappedModels[0].name, 'gemini-2.5-pro')
+
+  const wrappedData = parseAntigravityModelsOutput(JSON.stringify({ data: [{ slug: 'gemini-2.5-flash' }] }))
+  assert.strictEqual(wrappedData.length, 1)
+})
+
+test('parseAntigravityModelsOutput: rejects error-only output', () => {
+  assert.deepStrictEqual(parseAntigravityModelsOutput('Error: not logged in'), [])
+  assert.deepStrictEqual(parseAntigravityModelsOutput('Fetching available models...\n'), [])
+  assert.deepStrictEqual(parseAntigravityModelsOutput(''), [])
 })
 
 // === Source guard: ZERO direct HTTP to Google Code Assist undocumented endpoints ===
@@ -328,6 +454,223 @@ await test('antigravityAcp selfcheck: listModels returns reasoning-capable Antig
   assert.ok(models.some(m => m.id === 'gemini-3-pro-preview'), 'must include a Gemini 3 model')
   assert.ok(models.every(m => m.api === 'openai-completions'), 'all models use openai-completions')
   assert.ok(models.every(m => m.reasoning === true), 'all listed models are reasoning-capable')
+})
+
+await test('antigravityAcp selfcheck: readQuota returns expired (not a JSON parse error) on agy sign-in prompt', async () => {
+  const signInMsg = 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.'
+  const makeAdapter = (stderrMsg) => {
+    const fakeSpawn = (_cmd, args) => {
+      const proc = new EventEmitter()
+      proc.stdout = new EventEmitter()
+      proc.stderr = new EventEmitter()
+      proc.kill = () => {}
+      setTimeout(() => {
+        if (args[0] === '--version') {
+          proc.stdout.emit('data', Buffer.from('agy 1.5.30\n'))
+          proc.emit('close', 0)
+        } else if (args[0] === 'usage' && args[1] === '--json') {
+          proc.stderr.emit('data', Buffer.from(`${stderrMsg}\n`))
+          proc.emit('close', 1)
+        } else {
+          proc.stderr.emit('data', Buffer.from(`${stderrMsg}\n`))
+          proc.emit('close', 1)
+        }
+      }, 5)
+      return proc
+    }
+    return createAntigravityAcpAdapter({ agyPath, spawn: fakeSpawn, killTree: async () => {} })
+  }
+  const adapter = makeAdapter(signInMsg)
+  try {
+    const snap = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap.status, 'expired', `expected expired, got ${snap.status}: ${snap.error}`)
+    assert.ok(snap.error?.includes('Authentication required'), `got: ${snap.error}`)
+    assert.ok(!snap.error?.includes('Failed to parse'), `must not surface a JSON parse error, got: ${snap.error}`)
+    assert.ok(snap.readAt, 'expired snapshot must carry readAt')
+    assert.strictEqual(snap.source, 'unavailable')
+    assert.deepStrictEqual(snap.windows, [])
+  } finally {
+    await adapter.dispose()
+  }
+  // Non-auth classes stay `error` (only AUTH_REQUIRED maps to expired).
+  const licenseAdapter = makeAdapter('403: #3501 license_refused')
+  try {
+    const snap = await licenseAdapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap.status, 'error', `LICENSE_REFUSED must stay error, got ${snap.status}`)
+    assert.ok(snap.readAt)
+  } finally {
+    await licenseAdapter.dispose()
+  }
+})
+
+await test('antigravityAcp selfcheck: readQuota invokes usage --json', async () => {
+  const calls = []
+  const report = JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          { name: 'Gemini Models', buckets: [{ id: 'gemini-5h', remaining_fraction: 0.5, reset_time: '2026-12-07T05:00:00Z' }] },
+        ],
+      },
+    },
+  })
+  const fakeSpawn = (_cmd, args) => {
+    calls.push(args)
+    const proc = new EventEmitter()
+    proc.stdout = new EventEmitter()
+    proc.stderr = new EventEmitter()
+    proc.kill = () => {}
+    setTimeout(() => {
+      if (args[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from('agy 1.5.22\n'))
+        proc.emit('close', 0)
+      } else if (args[0] === 'usage' && args[1] === '--json') {
+        proc.stdout.emit('data', Buffer.from(report))
+        proc.emit('close', 0)
+      } else {
+        proc.stderr.emit('data', Buffer.from('unexpected args\n'))
+        proc.emit('close', 1)
+      }
+    }, 5)
+    return proc
+  }
+  const adapter = createAntigravityAcpAdapter({ agyPath, spawn: fakeSpawn, killTree: async () => {} })
+  try {
+    const snap = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap.status, 'ok')
+    assert.strictEqual(snap.windows.length, 1)
+    assert.ok(calls.some((a) => a[0] === 'usage' && a[1] === '--json'), `expected usage --json, got ${JSON.stringify(calls)}`)
+  } finally {
+    await adapter.dispose()
+  }
+})
+
+await test('antigravityAcp selfcheck: readQuota falls back to -p /usage --output-format json on unknown flag', async () => {
+  const calls = []
+  const report = JSON.stringify({
+    groups: [{ name: 'Gemini', buckets: [{ window: '5h', remaining_fraction: 0.5, reset_time: '2026-12-07T05:00:00Z' }] }],
+  })
+  const fakeSpawn = (_cmd, args) => {
+    calls.push(args)
+    const proc = new EventEmitter()
+    proc.stdout = new EventEmitter()
+    proc.stderr = new EventEmitter()
+    proc.kill = () => {}
+    setTimeout(() => {
+      if (args[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from('agy 1.5.20\n'))
+        proc.emit('close', 0)
+      } else if (args[0] === 'usage') {
+        proc.stderr.emit('data', Buffer.from('Error: unknown flag: --json\n'))
+        proc.emit('close', 1)
+      } else if (args[0] === '-p' && args[1] === '/usage') {
+        proc.stdout.emit('data', Buffer.from(report))
+        proc.emit('close', 0)
+      } else {
+        proc.stderr.emit('data', Buffer.from('unexpected args\n'))
+        proc.emit('close', 1)
+      }
+    }, 5)
+    return proc
+  }
+  const adapter = createAntigravityAcpAdapter({ agyPath, spawn: fakeSpawn, killTree: async () => {} })
+  try {
+    const snap = await adapter.readQuota(
+      { dataRoot: TEST_TMPDIR, signal: new AbortController().signal },
+      { type: 'oauth', access: 'token' },
+    )
+    assert.strictEqual(snap.status, 'ok')
+    assert.strictEqual(snap.windows.length, 1)
+    assert.ok(
+      calls.some((a) => a[0] === '-p' && a[1] === '/usage' && a[2] === '--output-format' && a[3] === 'json'),
+      `expected -p /usage fallback, got ${JSON.stringify(calls)}`,
+    )
+  } finally {
+    await adapter.dispose()
+  }
+})
+
+await test('antigravityAcp selfcheck: listModels uses dynamic agy models output', async () => {
+  const calls = []
+  const fakeSpawn = (_cmd, args) => {
+    calls.push(args)
+    const proc = new EventEmitter()
+    proc.stdout = new EventEmitter()
+    proc.stderr = new EventEmitter()
+    proc.kill = () => {}
+    setTimeout(() => {
+      if (args[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from('agy 1.5.22\n'))
+        proc.emit('close', 0)
+      } else if (args[0] === 'models') {
+        proc.stdout.emit('data', Buffer.from('gemini-4-neon-xhigh  Gemini 4 Neon (XHigh)\nclaude-sonnet-5-5-medium  Claude Sonnet 5.5 (Medium)\n'))
+        proc.emit('close', 0)
+      } else {
+        proc.stderr.emit('data', Buffer.from('unexpected args\n'))
+        proc.emit('close', 1)
+      }
+    }, 5)
+    return proc
+  }
+  const adapter = createAntigravityAcpAdapter({ agyPath, spawn: fakeSpawn, killTree: async () => {} })
+  try {
+    const models = await adapter.listModels({ dataRoot: TEST_TMPDIR }, { type: 'oauth', access: 'token' })
+    assert.deepStrictEqual(models.map((m) => m.id), ['gemini-4-neon-xhigh', 'claude-sonnet-5-5-medium'])
+    assert.ok(models.every((m) => m.api === 'openai-completions' && m.reasoning === true))
+    assert.ok(calls.some((a) => a[0] === 'models'), `expected agy models call, got ${JSON.stringify(calls)}`)
+  } finally {
+    await adapter.dispose()
+  }
+})
+
+await test('antigravityAcp selfcheck: listModels falls back when agy is missing or fails', async () => {
+  const fallbackIds = ANTIGRAVITY_FALLBACK_MODELS.map((m) => m.id)
+  const missingAdapter = createAntigravityAcpAdapter({
+    agyPath: path.join(TEST_TMPDIR, 'missing-agy'),
+    spawn: () => { throw new Error('spawn should not be called for missing path') },
+    killTree: async () => {},
+  })
+  try {
+    const models = await missingAdapter.listModels({ dataRoot: TEST_TMPDIR }, { type: 'oauth', access: 'token' })
+    assert.deepStrictEqual(models.map((m) => m.id), fallbackIds)
+  } finally {
+    await missingAdapter.dispose()
+  }
+
+  const failingSpawn = (_cmd, args) => {
+    const proc = new EventEmitter()
+    proc.stdout = new EventEmitter()
+    proc.stderr = new EventEmitter()
+    proc.kill = () => {}
+    setTimeout(() => {
+      if (args[0] === '--version') {
+        proc.stdout.emit('data', Buffer.from('agy 1.5.22\n'))
+        proc.emit('close', 0)
+      } else {
+        proc.stderr.emit('data', Buffer.from('Error: not logged in\n'))
+        proc.emit('close', 1)
+      }
+    }, 5)
+    return proc
+  }
+  const failingAdapter = createAntigravityAcpAdapter({ agyPath, spawn: failingSpawn, killTree: async () => {} })
+  try {
+    const models = await failingAdapter.listModels({ dataRoot: TEST_TMPDIR }, { type: 'oauth', access: 'token' })
+    assert.deepStrictEqual(models.map((m) => m.id), fallbackIds)
+  } finally {
+    await failingAdapter.dispose()
+  }
 })
 
 await test('antigravityAcp selfcheck: forwardRequest returns explicit 502 JSON when agy is missing', async () => {

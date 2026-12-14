@@ -7,7 +7,8 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import * as os from 'node:os'
 import { getOAuthCredentialStore } from '../storeRef'
-import { extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot } from './chatgptCodex'
+import { extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot, formatCodexWindowName } from './chatgptCodex'
+import { OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared'
 
 const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 const AUTH_BASE_URL = 'https://auth.openai.com'
@@ -58,7 +59,7 @@ export function createChatgptSiwcAdapter(opts?: {
   callbackPort?: number
   credentialStore?: FatiaoCredentialStore
 }): OAuthSubscriptionAdapter {
-  const fetchFn = opts?.fetchFn ?? globalThis.fetch
+  const fetchFn: typeof globalThis.fetch = opts?.fetchFn ?? ((url, init) => globalThis.fetch(url, init))
   const authBaseUrl = opts?.authBaseUrl ?? AUTH_BASE_URL
   const codexBaseUrl = (opts?.codexBaseUrl ?? CODEX_BASE_URL).replace(/\/+$/, '')
   const originator = opts?.originator ?? 'pi'
@@ -485,35 +486,7 @@ export function createChatgptSiwcAdapter(opts?: {
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
-      try {
-        const res = await fetchFn(`${codexBaseUrl}/codex/models?client_version=0.101.0`, {
-          headers: {
-            'Authorization': `Bearer ${cred.access}`,
-            ...(typeof cred.extra?.accountId === 'string' && cred.extra.accountId ? { 'chatgpt-account-id': cred.extra.accountId } : {}),
-            'originator': originator,
-            'OpenAI-Beta': 'responses=experimental',
-            'User-Agent': `pi (${process.platform} ${os.release()}; ${process.arch})`
-          }
-        });
-        if (!res.ok) {
-          throw new Error(`Model list request failed: ${res.status}`);
-        }
-        const json = await res.json();
-        if (Array.isArray(json.models) && json.models.length > 0) {
-          return json.models.map((model: any) => ({
-            id: model.slug || model.id,
-            name: model.display_name || model.name,
-            api: 'openai-responses',
-            reasoning: model.reasoning ?? true,
-            input: model.input_modalities || ['text', 'image'],
-            contextWindow: model.context_window || 272000,
-            maxTokens: model.max_output_tokens || 128000
-          }));
-        }
-      } catch {
-        // Fallback to curated catalog
-      }
-      return [
+      const fallback = (): OAuthModelDef[] => [
         { id: 'gpt-5.4', name: 'GPT-5.4', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
@@ -521,6 +494,70 @@ export function createChatgptSiwcAdapter(opts?: {
         { id: 'gpt-5.5', name: 'GPT-5.5', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-5.2-codex', name: 'GPT-5.2 Codex', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 }
       ];
+      const doFetch = async (accessToken: string, accountId: unknown) => {
+        const timeoutCtrl = new AbortController();
+        const timer = setTimeout(() => timeoutCtrl.abort(), OAUTH_LIST_MODELS_TIMEOUT_MS);
+        const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeoutCtrl.signal]) : timeoutCtrl.signal;
+        try {
+          return await fetchFn(`${codexBaseUrl}/codex/models?client_version=0.130.0`, {
+            headers: {
+              'Authorization': `Bearer ${accessToken}`,
+              ...(typeof accountId === 'string' && accountId ? { 'chatgpt-account-id': accountId } : {}),
+              'originator': originator,
+              'OpenAI-Beta': 'responses=experimental',
+              'User-Agent': `pi (${process.platform} ${os.release()}; ${process.arch})`
+            },
+            signal
+          });
+        } finally { clearTimeout(timer); }
+      };
+      try {
+        let res = await doFetch(cred.access, cred.extra?.accountId);
+        if (res.status === 401 && cred.refresh) {
+          try {
+            if (!adapter.refresh) throw new Error('refresh unavailable');
+            const renewed = await adapter.refresh(ctx, cred);
+            res = await doFetch(renewed.access, typeof renewed.extra?.accountId === 'string' ? renewed.extra.accountId : cred.extra?.accountId);
+          } catch { return fallback(); }
+        }
+        if (!res.ok) throw new Error(`Model list request failed: ${res.status}`);
+        const json = await res.json();
+        if (Array.isArray(json.models) && json.models.length > 0) {
+          const seen = new Set<string>();
+          const items: Array<{ model: any; idx: number }> = [];
+          json.models.forEach((model: any, idx: number) => {
+            const id = typeof model?.slug === 'string' && model.slug.trim() ? model.slug.trim() : typeof model?.id === 'string' && model.id.trim() ? model.id.trim() : '';
+            if (!id) return;
+            if (model.supported_in_api === false) return;
+            if (model.visibility === 'hide' || model.visibility === 'none') return;
+            if (seen.has(id)) return;
+            seen.add(id);
+            items.push({ model, idx });
+          });
+          const hasPriority = items.some(({model}) => typeof model.priority === 'number');
+          if (hasPriority) {
+            items.sort((a, b) => {
+              const pa = typeof a.model.priority === 'number' ? a.model.priority : -Infinity;
+              const pb = typeof b.model.priority === 'number' ? b.model.priority : -Infinity;
+              if (pb !== pa) return pb - pa;
+              return a.idx - b.idx;
+            });
+          }
+          const mapped = items.map(({model}) => ({
+            id: typeof model.slug === 'string' && model.slug.trim() ? model.slug.trim() : model.id,
+            name: model.display_name || model.name,
+            api: 'openai-responses' as const,
+            reasoning: typeof model.reasoning === 'boolean' ? model.reasoning : (Array.isArray(model.supported_reasoning_levels) ? model.supported_reasoning_levels.length > 0 : true),
+            input: model.input_modalities || ['text', 'image'],
+            contextWindow: model.context_window || 272000,
+            maxTokens: model.max_output_tokens || 128000
+          }));
+          if (mapped.length > 0) return mapped;
+        }
+      } catch {
+        // Fallback to curated catalog
+      }
+      return fallback();
     },
 
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
@@ -590,14 +627,21 @@ export function createChatgptSiwcAdapter(opts?: {
 
     async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
       try {
-        const res = await fetchFn(`${codexBaseUrl}/wham/usage`, {
-          headers: {
-            'Authorization': `Bearer ${cred.access}`,
-            ...(typeof cred.extra?.accountId === 'string' && cred.extra.accountId ? { 'chatgpt-account-id': cred.extra.accountId } : {}),
-            'Accept': 'application/json',
-            'User-Agent': `pi (${process.platform} ${os.release()}; ${process.arch})`
-          }
-        });
+        const timeoutCtrl = new AbortController();
+        const timer = setTimeout(() => timeoutCtrl.abort(), 15_000);
+        const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeoutCtrl.signal]) : timeoutCtrl.signal;
+        let res: Response;
+        try {
+          res = await fetchFn(`${codexBaseUrl}/wham/usage`, {
+            headers: {
+              'Authorization': `Bearer ${cred.access}`,
+              ...(typeof cred.extra?.accountId === 'string' && cred.extra.accountId ? { 'chatgpt-account-id': cred.extra.accountId } : {}),
+              'Accept': 'application/json',
+              'User-Agent': `pi (${process.platform} ${os.release()}; ${process.arch})`
+            },
+            signal
+          });
+        } finally { clearTimeout(timer); }
 
         if (res.status === 401) {
           throw new OAuthCredentialExpiredError('ChatGPT quota unauthorized');
@@ -631,8 +675,9 @@ export function createChatgptSiwcAdapter(opts?: {
       if (primaryUsed && primaryMinutes && primaryReset) {
         windows.push({
           id: 'primary',
-          name: `${primaryMinutes}m`,
+          name: formatCodexWindowName(Number(primaryMinutes) * 60, `${primaryMinutes}m`),
           used: Number(primaryUsed),
+          limit: 100,
           resetsAt: new Date(Date.now() + Number(primaryReset) * 1000).toISOString(),
           spanSeconds: Number(primaryMinutes) * 60,
           status: getQuotaWindowStatus(Number(primaryUsed))
@@ -646,8 +691,9 @@ export function createChatgptSiwcAdapter(opts?: {
       if (secondaryUsed && secondaryMinutes && secondaryReset) {
         windows.push({
           id: 'secondary',
-          name: `${secondaryMinutes}m`,
+          name: formatCodexWindowName(Number(secondaryMinutes) * 60, `${secondaryMinutes}m`),
           used: Number(secondaryUsed),
+          limit: 100,
           resetsAt: new Date(Date.now() + Number(secondaryReset) * 1000).toISOString(),
           spanSeconds: Number(secondaryMinutes) * 60,
           status: getQuotaWindowStatus(Number(secondaryUsed))

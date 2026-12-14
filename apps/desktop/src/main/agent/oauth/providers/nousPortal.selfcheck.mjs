@@ -5,7 +5,8 @@
  */
 
 import assert from 'node:assert/strict'
-import { createNousPortalAdapter } from './nousPortal.ts'
+import { createNousPortalAdapter, parseNousWindowGauges, parseNousAccountQuota } from './nousPortal.ts'
+import { OAuthCredentialExpiredError } from '../types.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
 import http from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -759,6 +760,96 @@ await test('nousPortal selfcheck: refresh 401 throws OAuthCredentialExpiredError
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+// === quota gauges / account / passive ===
+await test('nousPortal selfcheck: quotaSupport is hybrid and parseNousWindowGauges validates', async () => {
+  assert.strictEqual(createNousPortalAdapter().quotaSupport, 'hybrid')
+  const now = Date.parse('2026-01-01T00:00:00.000Z')
+  const windows = parseNousWindowGauges(JSON.stringify([
+    { id: 'day', scope: 'all', used_bp: 5000, resets_at_ms: now + 86400000 },
+    { id: 'week', scope: 'all', used_bp: 8500 },
+    { id: 'top_tier', scope: 'top_tier', used_bp: 10000 },
+    { id: 'day', scope: 'all', used_bp: 1 },
+    { id: 'bad', scope: 'nope', used_bp: 1 },
+    { id: 'bad2', scope: 'all', used_bp: 10001 },
+    { id: 'custom', scope: 'all', used_bp: 123, label: ' Custom ' },
+  ]), { nowMs: now })
+  assert.deepStrictEqual(windows.map(w => [w.id, w.name, w.used, w.status]), [['day', 'Daily', 50, 'ok'], ['week', '7d', 85, 'warn'], ['top_tier', 'Large', 100, 'rejected'], ['custom', 'Custom', 1.2, 'ok']])
+  assert.strictEqual(windows[0].resetsAt, new Date(now + 86400000).toISOString())
+  assert.strictEqual(windows[2].aside, true)
+  assert.deepStrictEqual(parseNousWindowGauges('not json'), [])
+})
+
+await test('nousPortal selfcheck: parseNousAccountQuota gauges/monthly/balance fallbacks', async () => {
+  const now = Date.parse('2026-01-01T00:00:00.000Z')
+  const g = parseNousAccountQuota({ usage_window: { gauges: [{ id: 'month', scope: 'all', used_bp: 2500 }] }, subscription: { plan: 'Pro' }, user: { email: 'a@b.c' } }, { nowMs: now })
+  assert.strictEqual(g.windows[0].name, 'Monthly')
+  assert.strictEqual(g.plan, 'Pro')
+  assert.strictEqual(g.accountLabel, 'a@b.c')
+  assert.strictEqual(g.readAt, new Date(now).toISOString())
+  const m = parseNousAccountQuota({ subscription: { monthly_credits: 50, credits_remaining: 12.5, current_period_end: '2026-02-01', plan: 'Plus' } }, { nowMs: now })
+  assert.strictEqual(m.windows[0].id, 'monthly-credits')
+  assert.strictEqual(m.windows[0].used, 75)
+  assert.strictEqual(m.windows[0].note, '$12.50 / $50.00 left')
+  assert.strictEqual(m.windows[0].resetsAt, '2026-02-01')
+  const b = parseNousAccountQuota({ paid_service_access: { purchased_credits_remaining: '3.50' } }, { nowMs: now })
+  assert.strictEqual(b.windows[0].amount, 3.5)
+  assert.strictEqual(b.windows[0].display, '$3.50')
+  const b2 = parseNousAccountQuota({ purchased_credits_remaining: 0 }, { nowMs: now })
+  assert.strictEqual(b2.windows[0].status, 'warn')
+  const empty = parseNousAccountQuota({}, { nowMs: now })
+  assert.strictEqual(empty.status, 'unavailable')
+})
+
+await test('nousPortal selfcheck: readQuota active account, 401 expired, 403 unavailable', async () => {
+  const cred = { type: 'oauth', access: 'tok', refresh: '' }
+  const realFetch = globalThis.fetch
+  const calls = []
+  try {
+    const adapter = createNousPortalAdapter({ portalOrigin: 'https://portal.nousresearch.com' })
+    globalThis.fetch = async (url, init) => { calls.push(String(url)); return new Response(JSON.stringify({ subscription: { monthly_credits: 10, credits_remaining: 10 } }), { status: 200 }) }
+    const snap = await adapter.readQuota({ dataRoot: '/tmp' }, cred)
+    assert.deepStrictEqual(calls, ['https://portal.nousresearch.com/api/oauth/account'])
+    assert.strictEqual(snap.windows[0].used, 0)
+    globalThis.fetch = async () => new Response('x', { status: 401 })
+    await assert.rejects(() => adapter.readQuota({ dataRoot: '/tmp' }, cred), (e) => e instanceof OAuthCredentialExpiredError)
+    globalThis.fetch = async () => new Response('x', { status: 403 })
+    const unavailable = await adapter.readQuota({ dataRoot: '/tmp' }, cred)
+    assert.strictEqual(unavailable.status, 'unavailable')
+  } finally { globalThis.fetch = realFetch }
+})
+
+await test('nousPortal selfcheck: onPassiveResponse reads x-nous-credits-window-gauges header', async () => {
+  const adapter = createNousPortalAdapter()
+  const header = JSON.stringify([{ id: 'day', scope: 'all', used_bp: 9000 }])
+  const snap = await adapter.onPassiveResponse({ dataRoot: '/tmp' }, new Response('{}', { status: 200, headers: { 'x-nous-credits-window-gauges': header } }))
+  assert.strictEqual(snap.source, 'passive')
+  assert.strictEqual(snap.windows[0].used, 90)
+  const limited = await adapter.onPassiveResponse({ dataRoot: '/tmp' }, new Response('{}', { status: 429 }))
+  assert.strictEqual(limited.error, 'Rate limit exceeded')
+})
+
+await test('nousPortal selfcheck: listModels dynamic metadata and models[] shape', async () => {
+  const cred = { type: 'oauth', access: 'tok', extra: { inferenceBaseUrl: 'http://127.0.0.1:9/v1' } }
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({ models: [
+    { id: 'hermes-4-thinking', display_name: 'Hermes 4 Thinking', context_length: 200000, max_output_tokens: 16384, input_modalities: ['text', 'image'] },
+    { id: 'plain-model', name: 'Plain', context_window: 32768, max_tokens: 4096, reasoning: false },
+    { id: 'hermes-4-thinking' },
+  ] }), { status: 200 })
+  try {
+    const adapter = createNousPortalAdapter()
+    const models = await adapter.listModels({ dataRoot: '/tmp' }, cred)
+    assert.strictEqual(models.length, 2)
+    assert.strictEqual(models[0].name, 'Hermes 4 Thinking')
+    assert.strictEqual(models[0].reasoning, true)
+    assert.deepStrictEqual(models[0].input, ['text', 'image'])
+    assert.strictEqual(models[0].contextWindow, 200000)
+    assert.strictEqual(models[0].maxTokens, 16384)
+    assert.strictEqual(models[1].reasoning, false)
+    assert.strictEqual(models[1].contextWindow, 32768)
+  } finally { globalThis.fetch = realFetch }
 })
 
 // === forwardRequest propagates ctx.signal ===

@@ -18,24 +18,24 @@ await test('githubCopilotUsage selfcheck: modern quota_snapshots with token_base
     assert.equal(result.windows[0].used, 49.5);
 });
 
-await test('githubCopilotUsage selfcheck: unlimited: true + credits_used', async () => {
+await test('githubCopilotUsage selfcheck: unlimited: true + credits_used (managed)', async () => {
     const data = {
         quota_snapshots: {
             premium_interactions: { unlimited: true, credits_used: 100, has_quota: false }
         }
     };
     const result = parseCopilotUsage(data);
-    assert.equal(result.windows[0].status, 'rejected');
+    assert.equal(result.windows[0].status, 'unavailable', 'managed (has_quota:false) must be unavailable, not rejected');
 });
 
-await test('githubCopilotUsage selfcheck: managed has_quota: false -> 100% rejected', async () => {
+await test('githubCopilotUsage selfcheck: managed has_quota: false -> unavailable', async () => {
     const data = {
         quota_snapshots: {
             premium_interactions: { unlimited: true, has_quota: false }
         }
     };
     const result = parseCopilotUsage(data);
-    assert.equal(result.windows[0].status, 'rejected');
+    assert.equal(result.windows[0].status, 'unavailable');
 });
 
 await test('githubCopilotUsage selfcheck: aside: true for completions/overage_permitted', async () => {
@@ -79,10 +79,10 @@ await test('githubCopilotUsage selfcheck: reset date fallback chain', async () =
 });
 
 
-await test('githubCopilotUsage selfcheck: unlimited without has_quota:false is healthy (ok, used 0, limit 0)', async () => {
+await test('githubCopilotUsage selfcheck: unlimited without has_quota:false is unlimited (used 0, limit 0)', async () => {
     const data = { quota_snapshots: { premium_interactions: { unlimited: true, credits_used: 42 } } };
     const result = parseCopilotUsage(data);
-    assert.equal(result.windows[0].status, 'ok');
+    assert.equal(result.windows[0].status, 'unlimited');
     assert.equal(result.windows[0].used, 0);
     assert.equal(result.windows[0].limit, 0);
     assert.equal(result.status, 'ok');
@@ -92,7 +92,7 @@ await test('githubCopilotUsage selfcheck: percent_remaining derives used when qu
     const data = { quota_snapshots: { premium_interactions: { percent_remaining: 40, total_quota: 200 } } };
     const result = parseCopilotUsage(data);
     assert.equal(result.windows[0].used, 60);
-    assert.equal(result.windows[0].limit, 200);
+    assert.equal(result.windows[0].limit, 100);
     assert.equal(result.windows[0].status, 'ok');
     const full = parseCopilotUsage({ quota_snapshots: { premium_interactions: { percent_remaining: 0 } } });
     assert.equal(full.windows[0].used, 100, 'percent_remaining 0 → used 100');
@@ -492,5 +492,119 @@ await test('githubCopilot selfcheck: gateway forwarding without exposing GitHub 
     } catch (e) {
         // Network failure is expected for fake domain
         assert.ok(e.message.includes('ENOTFOUND') || e.message.includes('fetch failed'));
+    }
+});
+
+// === New pins: paid percent_remaining bug, Free numeric quotas, timestamp reset, /models capabilities ===
+await test('githubCopilotUsage: paid premium_interactions percent_remaining+quota_remaining => used 25 not 0', async () => {
+    const data = { quota_snapshots: { premium_interactions: { entitlement: 300, remaining: 225, quota_remaining: 225, percent_remaining: 75, unlimited: false } }, copilot_plan: 'individual', login: 'paiduser', quota_reset_date_utc: '2026-01-01T00:00:00Z' };
+    const r = parseCopilotUsage(data);
+    assert.equal(r.windows.length, 1);
+    assert.equal(r.windows[0].used, 25);
+    assert.equal(r.windows[0].limit, 100);
+    assert.equal(r.windows[0].note, '75/300');
+    assert.equal(r.windows[0].status, 'ok');
+    assert.equal(r.plan, 'individual');
+    assert.equal(r.accountLabel, 'paiduser');
+    assert.ok(r.readAt);
+    assert.equal(r.usageUrl, 'https://github.com/settings/copilot');
+});
+
+await test('githubCopilotUsage: Free numeric monthly_quotas/limited_user_quotas (remaining)', async () => {
+    const r = parseCopilotUsage({ monthly_quotas: { chat: 50, completions: 2000 }, limited_user_quotas: { chat: 42, completions: 1950 }, limited_user_reset_date: 1735689600 });
+    assert.equal(r.windows.length, 2);
+    const chat = r.windows.find(w => w.id === 'chat');
+    assert.equal(chat.used, 16);
+    assert.equal(chat.limit, 100);
+    assert.equal(chat.note, '8/50');
+    assert.equal(chat.name, 'Chat');
+    const comp = r.windows.find(w => w.id === 'completions');
+    assert.equal(comp.used, 2.5);
+    assert.equal(comp.note, '50/2000');
+    assert.equal(comp.aside, true);
+    assert.ok(chat.resetsAt && chat.resetsAt.startsWith('2025'));
+    // ms timestamp also normalizes
+    const r2 = parseCopilotUsage({ monthly_quotas: { chat: 50 }, limited_user_quotas: { chat: 0 }, limited_user_reset_date: 1735689600000 });
+    assert.equal(r2.windows[0].status, 'rejected');
+    assert.ok(r2.windows[0].resetsAt);
+});
+
+await test('githubCopilotUsage: credits_used/total and remaining/total fallbacks, warn band', async () => {
+    const a = parseCopilotUsage({ quota_snapshots: { premium_interactions: { credits_used: 90, total_quota: 100 } } });
+    assert.equal(a.windows[0].used, 90); assert.equal(a.windows[0].status, 'warn'); assert.equal(a.windows[0].note, '90/100');
+    const b = parseCopilotUsage({ quota_snapshots: { chat: { quota_remaining: 10, total_quota: 100 } } });
+    assert.equal(b.windows[0].used, 90); assert.equal(b.windows[0].status, 'warn');
+    const c = parseCopilotUsage({ quota_snapshots: { premium_interactions: { credits_used: 42 } } });
+    assert.equal(c.windows[0].used, 42); assert.equal(c.windows[0].limit, 100);
+});
+
+await test('githubCopilot selfcheck: listModels capability extraction, embedding/unconfigured filtering, dedupe', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const cred = { access: 'tid=x', extra: { proxyEp: 'https://api.test' } };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({ data: [
+        { id: 'gpt-5.2', name: 'GPT-5.2', capabilities: { type: 'chat', limits: { max_context_window_tokens: 400000, max_output_tokens: 128000, vision: true }, supports: { vision: true, reasoning_effort: ['high'] } } },
+        { id: 'embed-model', capabilities: { type: 'embeddings' } },
+        { id: 'unconfigured-model', capabilities: { type: 'chat' }, policy: { state: 'unconfigured' } },
+        { id: 'gpt-5.2', name: 'dup' },
+        { id: 'claude-sonnet-4.6', capabilities: { type: 'chat', limits: { max_prompt_tokens: 180000, max_output_tokens: 64000 }, supports: { adaptive_thinking: true } } },
+        { id: 'plain-model' },
+    ]}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    try {
+        const models = await adapter.listModels({ dataRoot: '/tmp' }, cred);
+        assert.ok(!models.some(m => m.id === 'embed-model'), 'embeddings filtered');
+        assert.ok(!models.some(m => m.id === 'unconfigured-model'), 'unconfigured filtered');
+        assert.equal(models.filter(m => m.id === 'gpt-5.2').length, 1, 'deduped');
+        const g5 = models.find(m => m.id === 'gpt-5.2');
+        assert.equal(g5.contextWindow, 400000); assert.equal(g5.maxTokens, 128000);
+        assert.deepEqual(g5.input, ['text', 'image']); assert.equal(g5.reasoning, true);
+        const cl = models.find(m => m.id === 'claude-sonnet-4.6');
+        assert.equal(cl.contextWindow, 180000); assert.equal(cl.reasoning, true);
+        const plain = models.find(m => m.id === 'plain-model');
+        assert.equal(plain.contextWindow, 200000); assert.equal(plain.maxTokens, 16384); assert.deepEqual(plain.input, ['text']);
+    } finally { globalThis.fetch = realFetch; }
+});
+
+// === listModels 401 => single refresh + single retry with the renewed proxy endpoint ===
+// Regression: a stale short-lived Copilot token returned 401 and model discovery
+// silently degraded to the static fallback list instead of refreshing once.
+await test('githubCopilot selfcheck: listModels refreshes once on HTTP 401 and returns discovered models from the retry', async () => {
+    const realFetch = globalThis.fetch;
+    let modelCalls = 0;
+    let refreshCalls = 0;
+    const seenUrls = [];
+    const store = {
+        read: async () => ({ type: 'oauth', access: 'stale-token', refresh: 'gho_test', expires: Date.now() + 3600_000, extra: { proxyEp: 'https://api.stale.test' } }),
+        modify: async (_k, fn) => fn({}),
+        delete: async () => {},
+    };
+    const adapter = createGitHubCopilotAdapter({ credentialStore: store });
+    globalThis.fetch = async (input) => {
+        const url = String(input);
+        seenUrls.push(url);
+        if (url.endsWith('/copilot_internal/v2/token')) {
+            refreshCalls++;
+            return new Response(JSON.stringify({ token: 'fresh-token;proxy-ep=proxy.fresh.githubcopilot.com', expires_at: Math.floor(Date.now() / 1000) + 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (url.endsWith('/models')) {
+            modelCalls++;
+            if (modelCalls === 1) {
+                assert.ok(url.startsWith('https://api.stale.test'), `first /models call uses the stored proxy endpoint, got ${url}`);
+                return new Response('unauthorized', { status: 401 });
+            }
+            assert.equal(url, 'https://api.fresh.githubcopilot.com/models', 'retry must recompute proxyEp from the renewed credential');
+            return new Response(JSON.stringify({ data: [{ id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', capabilities: { type: 'chat' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+    };
+    try {
+        const cred = { type: 'oauth', access: 'stale-token', refresh: 'gho_test', expires: Date.now() + 3600_000, extra: { proxyEp: 'https://api.stale.test' } };
+        const models = await adapter.listModels({ dataRoot: '/tmp' }, cred);
+        assert.equal(refreshCalls, 1, 'refresh must run exactly once on 401');
+        assert.equal(modelCalls, 2, 'listModels must retry /models exactly once');
+        assert.ok(models.some(m => m.id === 'gpt-5.3-codex'), `discovered models must come from the retry, got ${models.map(m => m.id).join(',')}`);
+    } finally {
+        globalThis.fetch = realFetch;
+        setOAuthCredentialStore(undefined);
     }
 });

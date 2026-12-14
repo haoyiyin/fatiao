@@ -666,6 +666,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
             id,
             name,
             api: 'openai-completions',
+            reasoning: typeof item.reasoning === 'boolean' ? item.reasoning : (item.supportsReasoning === true || (Array.isArray(item.capabilities) && item.capabilities.includes('reasoning')) || /opus|sonnet|o1|o3|o4|r1|reason|think|gpt-5|gemini-2\.5|gemini-3|gemini-4|grok-4|minimax-m/i.test(id)),
             input: modalities.includes('image') ? ['text', 'image'] : ['text'],
             contextWindow:
               typeof item.contextWindow === 'number' && item.contextWindow > 0
