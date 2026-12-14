@@ -30,16 +30,17 @@ export const APPROVAL_DENIED_PREFIX = 'auto-approval denied'
  * prefix (assembled in main/agent/toolApproval.ts, must stay verbatim) to a
  * localized headline + the original reason text. Pure function (no hooks).
  */
-export function approvalSummaryOf(content: string, label: (key: string) => string): string | null {
+export function approvalSummaryOf(content: string, label: (key: string) => string, locale?: string): string | null {
+  const sep = (locale ?? '').toLowerCase().startsWith('zh') ? '：' : ': '
   const strip = (prefix: string): string =>
     firstLine(content).slice(prefix.length).replace(/^:\s*/, '').slice(0, 60)
   if (content.startsWith(APPROVAL_NEEDED_PREFIX)) {
     const reason = strip(APPROVAL_NEEDED_PREFIX)
-    return reason ? `${label('toolRow.approvalNeeded')}：${reason}` : label('toolRow.approvalNeeded')
+    return reason ? `${label('toolRow.approvalNeeded')}${sep}${reason}` : label('toolRow.approvalNeeded')
   }
   if (content.startsWith(APPROVAL_DENIED_PREFIX)) {
     const reason = strip(APPROVAL_DENIED_PREFIX)
-    return reason ? `${label('toolRow.approvalDenied')}：${reason}` : label('toolRow.approvalDenied')
+    return reason ? `${label('toolRow.approvalDenied')}${sep}${reason}` : label('toolRow.approvalDenied')
   }
   return null
 }
@@ -70,7 +71,7 @@ const CATEGORY_ICON: Record<TraceCategory, string> = {
 }
 
 function pick(locale: string, pair: { zh: string; en: string }): string {
-  return locale === 'zh' ? pair.zh : pair.en
+  return locale.toLowerCase().startsWith('zh') ? pair.zh : pair.en
 }
 
 // ── Plugin badge (QA-1028 #5) ─────────────────────────────────────────────
@@ -423,7 +424,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
           )
         ) : ok === false && message.content ? (
           <span className="ft-tool-row-summary ft-tool-row-summary--error" title={message.content}>
-            {approvalSummaryOf(message.content, (key) => t(locale, key)) ?? extractToolErrorSnippet(message.content, message.toolValue) ?? (message.content.split('\n')[0] ?? message.content).slice(0, 60)}
+            {approvalSummaryOf(message.content, (key) => t(locale, key), locale) ?? extractToolErrorSnippet(message.content, message.toolValue) ?? (message.content.split('\n')[0] ?? message.content).slice(0, 60)}
           </span>
         ) : cat === 'terminal' && commandText ? (
           <span className="ft-tool-row-summary" title={commandText}>

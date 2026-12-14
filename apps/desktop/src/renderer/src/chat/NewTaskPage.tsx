@@ -147,8 +147,17 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
   const heroDraftPendingRef = useRef<string | null>(null)
   const heroDraftTimerRef = useRef<number | null>(null)
   const heroDraftLastSaveAtRef = useRef<number>(Date.now())
+  const mountedRef = useRef(true)
+  const heroDraftClearedRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const flushHeroDraft = useCallback(() => {
+    if (heroDraftClearedRef.current) return
     if (heroDraftTimerRef.current != null) {
       window.clearTimeout(heroDraftTimerRef.current)
       heroDraftTimerRef.current = null
@@ -178,8 +187,10 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
     [flushHeroDraft],
   )
 
+
   /** Send path: the draft is consumed, so the key must be gone (removeItem, never ''). */
   const clearHeroDraft = useCallback(() => {
+    heroDraftClearedRef.current = true
     if (heroDraftTimerRef.current != null) {
       window.clearTimeout(heroDraftTimerRef.current)
       heroDraftTimerRef.current = null
@@ -477,7 +488,8 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
       // First attach of this unsent draft → create the session NOW that the
       // upload resolved, and hand the draft over atomically (text + files) so the
       // composer never renders an empty hand-off state.
-      dispatch({ type: 'session/create', sessionId: sid, modelOverride: null })
+      if (!mountedRef.current) return
+      dispatch({ type: 'session/create', sessionId: sid, modelOverride: null, botId: store.activeBotId ?? undefined })
       dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath })
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files, draftText: textRef.current, draftMentions: mentionsRef.current })
       pendingDraftSid = null
@@ -532,6 +544,10 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
             ? options[0].value
             : undefined
       const mo = resolved ? parseModelValue(resolved) : null
+      // Clear + mark BEFORE awaiting: onSubmit creates the session and this
+      // page unmounts at once; flushHeroDraft() on unmount must not write the
+      // sent text back, and a late finish must not wipe a newer draft.
+      clearHeroDraft()
       const ok = await onSubmit(currentTrimmed, {
         modelOverride: mo,
         permissionMode,
@@ -546,8 +562,8 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
         setPendingAttachments([])
         setPendingMentions([])
         mentionsRef.current = []
-        clearHeroDraft()
       } else {
+        heroDraftClearedRef.current = false
         // Rollback on failure: restore text/attachments/mentions + error feedback
         chipInputRef.current?.setText(currentTrimmed)
         setPendingAttachments(atts)
@@ -561,6 +577,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
         msg.error(t(locale, 'composer.sendRejected'))
       }
     } catch (err) {
+      heroDraftClearedRef.current = false
       // Rollback on error: restore text/attachments/mentions + error feedback
       chipInputRef.current?.setText(currentTrimmed)
       setPendingAttachments(atts)

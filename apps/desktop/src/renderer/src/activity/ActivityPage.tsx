@@ -38,8 +38,8 @@
  *   - 事件行只有 `copyReady === true` 才画；模板句（`copyReady: false`）留在内存里等
  *     `activity:events-updated` 推送按 id 覆盖成 `true` 后出现 —— 不闪模板。
  *   - 这条时间线**没有** `<Spin>`：初始 IPC 只读盘，等待时就是空白。
- *   - Empty 的条件是 `events.length + approvals.length + artifacts.length === 0`（加载完成后），
- *     不是 `visible.length` —— pending 事件算「有数据」，空态不许闪。
+ *   - Empty 的条件是过滤后的 `visible.length === 0 && pendingCount === 0`（加载完成后），
+ *     —— pending 事件算「有数据」，空态不许闪；空的审批/产物档位也要显示空态。
  *
  * 样式只用现有 CSS 变量 + 行内 style（不新建 css 文件 —— App.css 不归本 lane）。
  */
@@ -626,13 +626,13 @@ const SUBTITLE_STYLE: CSSProperties = {
   overflowWrap: 'anywhere',
 }
 
-/** 第 3 行：时间（13px、更暗、**左对齐在文字列里**，不右浮）。 */
+/** 第 3 行：时间（13px、更暗、**起始对齐在文字列里**，不右浮）。 */
 const TS_STYLE: CSSProperties = {
   fontSize: 13,
   lineHeight: 1.4,
   color: 'var(--ft-text-muted)',
   marginTop: 4,
-  textAlign: 'left',
+  textAlign: 'start',
   fontVariantNumeric: 'tabular-nums',
 }
 
@@ -663,13 +663,13 @@ const DECISION_ROW_STYLE: CSSProperties = {
   color: 'var(--ft-text-secondary)',
 }
 
-/** 日期分节标题：粗体 14px、左对齐、距本组第一行 ~24px（round 2：20 → 14）。 */
+/** 日期分节标题：粗体 14px、起始对齐、距本组第一行 ~24px（round 2：20 → 14）。 */
 const DAY_HEADER_STYLE: CSSProperties = {
   fontSize: 13,
   fontWeight: 700,
   lineHeight: 1.3,
   color: 'var(--ft-text-title)',
-  textAlign: 'left',
+  textAlign: 'start',
   margin: '24px 0 12px',
 }
 
@@ -1017,9 +1017,9 @@ export default function ActivityPage({ onOpenArtifact }: ActivityPageProps): JSX
               · 有数据但一行都画不出来（例如事件全是 copyReady:false 的 pending 行）
                 ⇒ 一行过渡文案 `activity.eventsPending`（QA-1027 L6），**不是**空态
                   （pending 事件算「有数据」，空态不许闪）。
-              空态的条件有意**不是** visible.length：visible 只含已就绪的行。
+              空态的条件是 visible.length === 0 && pendingCount === 0（按当前档位过滤后）。
           */}
-          {loading ? null : events.length + approvals.length + artifacts.length === 0 ? (
+          {loading ? null : visible.length === 0 && pendingCount === 0 ? (
             // round 2：空态是一行字，不是 antd Empty（那一大块插画被用户点名删掉）。
             <div className="ft-empty-line">{t(locale, 'activity.empty')}</div>
           ) : visible.length === 0 && pendingCount > 0 ? (

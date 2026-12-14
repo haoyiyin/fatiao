@@ -507,7 +507,15 @@ export function ModelPicker({
                   {query.length === 0 ? <SearchOutlined /> : <CloseOutlined />}
                 </button>
               </div>
-              <div className="ft-model-picker-options">
+              <div
+                className="ft-model-picker-options"
+                onScroll={() => {
+                  // A level menu anchored to a row must not float detached
+                  // once its row scrolls away: mousedown outside closes it.
+                  const ev = new MouseEvent('mousedown', { bubbles: true })
+                  document.dispatchEvent(ev)
+                }}
+              >
                 {hasQuery && matchCount === 0 ? (
                   <div className="ft-model-picker-empty" data-ft-model-picker-empty="1">
                     {noMatchText}

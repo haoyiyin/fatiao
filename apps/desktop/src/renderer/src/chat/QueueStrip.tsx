@@ -39,7 +39,8 @@ export default function QueueStrip({ items, locale, onUpdate, onCancel, onSendNo
     if (committingRef.current) return
     const trimmed = editDraft.trim()
     if (!trimmed) {
-      skipBlurRef.current = true
+      // Do NOT arm skipBlurRef here: staying in edit mode with the flag armed
+      // swallows the NEXT real blur and traps the stale edit state.
       msg.warning(t(locale, 'queue.emptyReject'))
       return
     }
@@ -65,6 +66,7 @@ export default function QueueStrip({ items, locale, onUpdate, onCancel, onSendNo
 
   const onInputKeyDown = useCallback(
     (e: KeyboardEvent<HTMLInputElement>) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
       if (e.key === 'Enter') {
         e.preventDefault()
         commitEdit()

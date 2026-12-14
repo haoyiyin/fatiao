@@ -110,7 +110,7 @@ function pad(n: number): string {
 /** Localised full date for the tooltip (`2026年10月17日` in zh). */
 function dateLabel(ts: number, locale: string): string {
   const d = new Date(ts)
-  if (locale === 'zh') return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
+  if (locale.toLowerCase().startsWith('zh')) return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
   try {
     return d.toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' })
   } catch {
@@ -119,7 +119,7 @@ function dateLabel(ts: number, locale: string): string {
 }
 
 function monthLabel(month: number, locale: string): string {
-  if (locale === 'zh') return `${month}月`
+  if (locale.toLowerCase().startsWith('zh')) return `${month}月`
   try {
     return new Date(2000, month - 1, 1).toLocaleDateString(locale, { month: 'short' })
   } catch {
@@ -156,23 +156,43 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
   const rootRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    if (cachedEntries !== null) return
     let alive = true
-    void (async () => {
-      let next: HeatmapEntry[] = []
+    let inflight = false
+    const load = async (force: boolean): Promise<void> => {
+      if (!force && cachedEntries !== null) return
+      if (inflight) return
+      inflight = true
       try {
         const api = (window as any).api
         const r = await api?.sessionListIndex?.()
-        const raw = r?.ok === true && Array.isArray(r.value?.entries) ? r.value.entries : []
-        next = raw.filter((e: any) => e && typeof e.sessionId === 'string')
+        const ok = r?.ok === true && Array.isArray(r.value?.entries)
+        if (!ok) {
+          // Never cache [] permanently on a failed fetch: the next
+          // sessions-changed / remount retries.
+          if (alive) setEntries(cachedEntries ?? [])
+          return
+        }
+        const next = (r.value.entries as any[]).filter((e: any) => e && typeof e.sessionId === 'string')
+        cachedEntries = next
+        if (alive) setEntries(next)
       } catch {
-        next = []
+        if (alive) setEntries(cachedEntries ?? [])
+      } finally {
+        inflight = false
       }
-      cachedEntries = next
-      if (alive) setEntries(next)
-    })()
+    }
+    void load(false)
+    const api: any = (window as any).api
+    const off =
+      typeof api?.onSessionsChanged === 'function'
+        ? api.onSessionsChanged(() => {
+            cachedEntries = null
+            void load(true)
+          })
+        : undefined
     return () => {
       alive = false
+      if (typeof off === 'function') off()
     }
   }, [])
 

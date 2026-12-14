@@ -1442,6 +1442,11 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
    * does not own for longer than one snapshot.
    */
   const optimisticQueueRef = useRef(createOptimisticQueue())
+  /** Optimistic rows cancelled before their mirror snapshot arrived: an
+   *  arriving snapshot must not resurrect them (or let main execute them
+   *  without a follow-up remove by text). Keyed `sid\u0000id` → text. */
+  const cancelledOptimisticRef = useRef(new Map<string, string>())
+  const cancelledOptKey = (sid: string, id: string): string => `${sid}\u0000${id}`
   /**
    * Rows Stop left parked in main's pi-native queue (F2). Stop aborts the run but
    * keeps the queue (`agentIpc` cancelAgentRun → abortKeepingQueue), and the next
@@ -1475,12 +1480,36 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
   const localBusy = (s: string): boolean => kickoffRef.current.has(s)
   const [queueVersion, setQueueVersion] = useState(0)
   const bumpQueue = () => setQueueVersion((t) => t + 1)
+  const refreshHeldQueueIfCancelled = (sid: string): void => {
+    for (const [key, text] of Array.from(cancelledOptimisticRef.current.entries())) {
+      if (!key.startsWith(sid + '\u0000')) continue
+      const mirror = queueMirrorRef.current.get(sid)
+      const idx = mirror ? mirror.followUp.indexOf(text) : -1
+      if (idx >= 0) {
+        void window.api.agentQueueRemove({ sessionId: sid, layer: 'followUp', index: idx, expectedText: text }).catch(() => {})
+      }
+      cancelledOptimisticRef.current.delete(key)
+    }
+  }
   const applyQueueUpdate = (sid: string, steering: string[], followUp: string[]): void => {
     // Retire optimistic rows first: the arriving snapshot is the authoritative
     // statement of what main holds, and reconciliation is count-aware by text so
     // two identical sends give up one row per queued occurrence rather than both
     // at the first snapshot.
     reconcileOptimistic(optimisticQueueRef.current, sid, steering, followUp)
+    // Forward cancellations recorded before this snapshot existed: remove
+    // the mirrored occurrence(s) by text so main never executes them.
+    for (const [key, text] of Array.from(cancelledOptimisticRef.current.entries())) {
+      if (!key.startsWith(sid + '\u0000')) continue
+      const layer: 'steering' | 'followUp' = steering.includes(text) ? 'steering' : 'followUp'
+      const arr = layer === 'steering' ? steering : followUp
+      const idx = arr.indexOf(text)
+      if (idx >= 0) {
+        void window.api.agentQueueRemove({ sessionId: sid, layer, index: idx, expectedText: text }).catch(() => {})
+        arr.splice(idx, 1)
+      }
+      cancelledOptimisticRef.current.delete(key)
+    }
     queueMirrorRef.current.set(sid, { steering, followUp })
     // Main reports nothing left: whatever Stop pinned has really gone (drained or
     // cancelled elsewhere), so the held view must not outlive the queue.
@@ -1636,6 +1665,13 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     if (askChanged) setAskUserTick((t) => t + 1)
   }, [store.sessions])
 
+  useEffect(() => {
+    return () => {
+      for (const timerId of stopTimerRef.current.values()) window.clearTimeout(timerId)
+      stopTimerRef.current.clear()
+    }
+  }, [])
+
   // Sole onAgentLog subscriber (AGENTS.md)
   useEffect(() => {
     if (unsubRef.current) return
@@ -1665,6 +1701,37 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     unsubRef.current = window.api.onAgentLog((payload) => {
       const event = payload as AgentEvent
       if (!event.sessionId) return
+      // Frozen contract with the main-process lane: `retry_reset` fires when
+      // `auto_retry_start` begins a fresh attempt. The aborted attempt's
+      // partial text is already repainted in the live bubble, so the retry
+      // must stream onto an EMPTY bubble — otherwise the same text lands 2x/3x
+      // (once per attempt) on top of the first aborted partial. AgentEventKind
+      // does not carry it yet in this worktree, hence the string cast.
+      if ((event.kind as string) === 'retry_reset') {
+        flushPendingDeltas()
+        const sid = event.sessionId
+        const runId = (event as AgentEvent & { runId?: string }).runId
+        for (const [key, entry] of Array.from(streamMsgRef.current.entries())) {
+          if (!key.startsWith(sid + ':')) continue
+          if (runId && entry.runId && entry.runId !== runId) continue
+          entry.deltaBase = 0
+          entry.deltaSeqs = undefined
+          entry.segMax = 0
+          entry.segmentBoundary = false
+          entry.text = ''
+          entry.thinking = ''
+          dispatch({
+            type: 'message/update',
+            sessionId: sid,
+            messageId: entry.messageId,
+            content: '',
+            thinking: '',
+            deltaSeq: 0,
+            silent: true,
+          } as SessionAction)
+        }
+        return
+      }
       if (event.kind !== 'assistant_text') flushPendingDeltas()
       // Three kinds are SESSION-scoped rather than run-scoped, so they may arrive
       // with runId '':
@@ -2557,10 +2624,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             if ((ev as AgentEvent & { hidden?: boolean }).hidden === true) {
               closePriorTurnStreams(streamMsgRef.current, dispatch, sid, ev.runId, streamKeyFor(ev), ev.ts || Date.now(), liveKeys)
               const hiddenKey = streamKeyFor(ev)
-              if (!streamMsgRef.current.has(hiddenKey)) streamMsgRef.current.delete(hiddenKey)
+              if (!liveKeys.has(hiddenKey)) streamMsgRef.current.delete(hiddenKey)
               if (ev.runId) {
                 const hiddenRunKey = `${sid}:${ev.runId}`
-                if (!streamMsgRef.current.has(hiddenRunKey)) streamMsgRef.current.delete(hiddenRunKey)
+                if (!liveKeys.has(hiddenRunKey)) streamMsgRef.current.delete(hiddenRunKey)
               }
               continue
             }
@@ -2617,10 +2684,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             // stream that opened after the reattach snapshot must not be closed
             // or deleted by replay. Only drop entries replay still owns.
             const delKey = streamKeyFor(ev)
-            if (!streamMsgRef.current.has(delKey)) streamMsgRef.current.delete(delKey)
+            if (!liveKeys.has(delKey)) streamMsgRef.current.delete(delKey)
             if (ev.runId) {
               const runKey2 = `${sid}:${ev.runId}`
-              if (!streamMsgRef.current.has(runKey2)) streamMsgRef.current.delete(runKey2)
+              if (!liveKeys.has(runKey2)) streamMsgRef.current.delete(runKey2)
             }
             dispatch({ type: 'message/append', sessionId: sid, message: decision.message })
             replayMsgs.push(decision.message)
@@ -2878,6 +2945,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     const busy = (sess0?.running ?? false) || kickoffRef.current.has(sid)
     /** The row this call added, so a rejection can remove exactly it. */
     let optimisticEntry: ReturnType<typeof addOptimistic> = undefined
+    let cancelledOptId: string | undefined
+    let cancelledOptText: string | undefined
     /** Drop this call's optimistic row, if any. Safe to call more than once. */
     const retireOptimistic = (): void => {
       if (!optimisticEntry) return
@@ -2928,7 +2997,14 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       // push site (ChatComposer stays untouched); a rejected send removes exactly
       // this row again below, so no ghost survives a failure.
       optimisticEntry = addOptimistic(optimisticQueueRef.current, sid, text)
-      if (optimisticEntry) bumpQueue()
+      if (optimisticEntry) {
+        bumpQueue()
+        const cancelledText = cancelledOptimisticRef.current.get(cancelledOptKey(sid, optimisticEntry.id))
+        if (cancelledText !== undefined) {
+          cancelledOptId = optimisticEntry.id
+          cancelledOptText = cancelledText
+        }
+      }
     }
 
     // Clear followUps on all assistant messages in this session (new turn started)
@@ -2945,20 +3021,31 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       }
     }
 
-    // New user send supersedes cancel intent — must show running immediately.
-    cancelIntentRef.current.delete(sid)
-    cancelledGenRef.current.delete(sid)
-    const prevStopTimer = stopTimerRef.current.get(sid)
-    if (prevStopTimer !== undefined) {
-      window.clearTimeout(prevStopTimer)
-      stopTimerRef.current.delete(sid)
+    // Follow-up race: while Run #1 is still live on main, this send will be
+    // queued (`{ ok: true, queued: true }`) instead of starting a new run.
+    // It must NOT bump runGen / clear liveRun / clear stop timers — that would
+    // misclassify Run #1's terminal events as stale. Only a truly idle send
+    // supersedes the previous generation.
+    const wasBusy = busy
+    if (!wasBusy) {
+      cancelIntentRef.current.delete(sid)
+      cancelledGenRef.current.delete(sid)
+      const prevStopTimer = stopTimerRef.current.get(sid)
+      if (prevStopTimer !== undefined) {
+        window.clearTimeout(prevStopTimer)
+        stopTimerRef.current.delete(sid)
+      }
     }
-    const runGen = (runGenRef.current.get(sid) ?? 0) + 1
-    runGenRef.current.set(sid, runGen)
+    const runGen = wasBusy
+      ? (runGenRef.current.get(sid) ?? 0)
+      : (runGenRef.current.get(sid) ?? 0) + 1
+    if (!wasBusy) runGenRef.current.set(sid, runGen)
     dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
-    terminalSyncRef.current.delete(sid)
-    terminalLiveRef.current.delete(sid)
-    liveRunRef.current.delete(sid)
+    if (!wasBusy) {
+      terminalSyncRef.current.delete(sid)
+      terminalLiveRef.current.delete(sid)
+      liveRunRef.current.delete(sid)
+    }
     kickoffRef.current.add(sid)
 
     // Serialize the agent:run FIRE order per session: a fast second send must not
@@ -3091,12 +3178,27 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         attachments: attachments?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
       }) as Promise<{
         ok?: boolean
+        queued?: boolean
         message?: string
         fatiaoCode?: string
       }>
       // Next send may fire now — send order preserved by the chain.
       releaseFire()
       const res = await runPromise
+      // A queued follow-up accepted by main while Run #1 streams: never let
+      // this call's finally clear liveRun / kickoff owned by Run #1.
+      if (res && res.ok === true && (res as { queued?: boolean }).queued && wasBusy) {
+        if (cancelledOptId && cancelledOptText !== undefined) {
+          void window.api.agentQueueRemove({
+            sessionId: sid,
+            layer: 'followUp',
+            index: 0,
+            expectedText: cancelledOptText,
+          }).catch(() => {})
+        }
+        refreshHeldQueueIfCancelled(sid)
+        return true
+      }
       const stale = runGenRef.current.get(sid) !== runGen
       if (res && res.ok === false) runFailed = true
       if (res && res.ok === false) {
@@ -3145,6 +3247,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       // IPC threw: main never acknowledged the goal, so no snapshot will arrive
       // to retire the optimistic row this call placed.
       retireOptimistic()
+      if (wasBusy) return false
       if (runGenRef.current.get(sid) !== runGen) return cancelledGenRef.current.get(sid) === runGen || !runFailed
       if (cancelIntentRef.current.has(sid)) {
         if (!terminalLiveRef.current.has(sid)) {
@@ -3175,7 +3278,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         })
       }
     } finally {
-      if (runGenRef.current.get(sid) === runGen) {
+      if (!wasBusy && runGenRef.current.get(sid) === runGen) {
         kickoffRef.current.delete(sid)
         liveRunRef.current.delete(sid)
         void syncSessionBusy(sid, dispatch, localBusy(sid))
@@ -3509,7 +3612,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             /* fall through — runOne retries the same call */
           }
         }
-        dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo ?? null })
+        dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo ?? null, botId: cur.activeBotId ?? undefined })
         // Do NOT copy send-time KB ids onto the session. That field is the
         // composer draft; writing it here remounts chips in ChatComposer after
         // NewTaskPage unmounts. The run reads ids from opts / knowledgeBases.
@@ -3634,7 +3737,25 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const sid = storeRef.current.activeSessionId
       if (!sid) return false
       const entry = mirrorEntryById(sid, id)
-      if (!entry) return false
+      if (!entry) {
+        // Optimistic row with no mirror yet: update the pending row itself
+        // (and the recorded cancellation text) instead of trapping the edit
+        // box open with a silent `false`.
+        if (isOptimisticId(id)) {
+          const trimmedOpt = text.trim()
+          if (!trimmedOpt) return false
+          const list = optimisticQueueRef.current.bySession.get(sid) ?? []
+          const hit = list.find((e) => e.id === id)
+          if (hit) {
+            hit.text = trimmedOpt
+            bumpQueue()
+            return true
+          }
+          cancelledOptimisticRef.current.set(cancelledOptKey(sid, id), trimmedOpt)
+          return true
+        }
+        return false
+      }
       const trimmed = text.trim()
       if (!trimmed) return false
       if (trimmed === entry.text) return true
@@ -3667,6 +3788,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     // dropping exactly this client id is the whole cancel. Without it the delete
     // button on a just-added row did nothing until the snapshot arrived.
     if (isOptimisticId(id)) {
+      const list = optimisticQueueRef.current.bySession.get(sid) ?? []
+      const hit = list.find((e) => e.id === id)
+      if (hit) cancelledOptimisticRef.current.set(cancelledOptKey(sid, id), hit.text)
       if (dropOptimistic(optimisticQueueRef.current, sid, id)) bumpQueue()
       return
     }

@@ -1022,7 +1022,15 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       e.preventDefault()
 
       const sel = window.getSelection()
+      // Live selection wins over the saved range: savedRange goes stale when
+      // the user drags out and releases (Cmd+A on macOS then Cmd+V must
+      // replace the CURRENT selection, not the last saved one).
       let range = savedRangeRef.current
+      const liveRange =
+        sel && sel.rangeCount > 0 && !sel.isCollapsed ? sel.getRangeAt(0) : null
+      if (liveRange && root.contains(liveRange.commonAncestorContainer)) {
+        range = liveRange
+      }
       if (!range || !root.contains(range.commonAncestorContainer)) {
         range = document.createRange()
         range.selectNodeContents(root)

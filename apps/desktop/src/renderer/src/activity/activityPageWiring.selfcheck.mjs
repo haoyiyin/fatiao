@@ -887,7 +887,7 @@ check(
   const tsAt = page.indexOf('const TS_STYLE')
   const tsStyle = tsAt >= 0 ? page.slice(tsAt, page.indexOf('}', tsAt) + 1) : ''
   check('⑰ 时间戳 13px 更暗（--ft-text-muted）', /fontSize: 13/.test(tsStyle) && /--ft-text-muted/.test(tsStyle), tsStyle.replace(/\s+/g, ' '))
-  check('⑰ 时间戳左对齐在文字列里（textAlign: left）', /textAlign: 'left'/.test(tsStyle), tsStyle.replace(/\s+/g, ' '))
+  check('⑰ 时间戳左对齐在文字列里（textAlign: start / left）', /textAlign: '(?:start|left)'/.test(tsStyle), tsStyle.replace(/\s+/g, ' '))
   check('⑰ 时间戳不再右浮（无 marginLeft auto / float right）', !/marginLeft: 'auto'|float: 'right'|marginInlineStart: 'auto'/.test(page), page.match(/.{0,60}marginLeft: 'auto'.{0,60}/)?.[0])
   check('⑰ 时间戳渲染在文字列内（不在行尾 sibling）', /<div style=\{TS_STYLE\}>/.test(page), 'timestamp left the text column')
   check('⑰ 行与行 ~24px 垂直间隔（FEED_ROW_STYLE margin bottom 24）', /const FEED_ROW_STYLE[\s\S]{0,500}margin: '0 0 24px 0'/.test(page), 'row gap drifted')
@@ -901,7 +901,7 @@ check(
   const dhAt = page.indexOf('const DAY_HEADER_STYLE')
   const dhStyle = dhAt >= 0 ? page.slice(dhAt, page.indexOf('}', dhAt) + 1) : ''
   check('⑰ 分节标题粗体 13px（round 2 二次下调：20 → 13）', /fontSize: 13/.test(dhStyle) && /fontWeight: 700/.test(dhStyle), dhStyle.replace(/\s+/g, ' '))
-  check('⑰ 分节标题左对齐', /textAlign: 'left'/.test(dhStyle), dhStyle.replace(/\s+/g, ' '))
+  check('⑰ 分节标题左对齐（textAlign: start / left）', /textAlign: '(?:start|left)'/.test(dhStyle), dhStyle.replace(/\s+/g, ' '))
   check('⑰ 分节标题上方留白 ~24px', /margin: '24px 0 12px'/.test(dhStyle), dhStyle.replace(/\s+/g, ' '))
   check('⑰ 分节标题真的渲染出来（{section.label}）', /\{section\.label\}/.test(page), 'section label not rendered')
   check('⑰ 整条流是一个滚动组（ft-auto-body 单容器，没有每行自己的滚动）', /ft-auto-body/.test(page) && !/overflow: 'auto'/.test(page), 'feed scroll drifted')
@@ -1193,15 +1193,15 @@ check(
     /copyReady: true/.test(page) && /setEvents\(\(prev\) => mergeEventCopy\(prev, items\)\)/.test(page),
     page.match(/.{0,60}copyReady: true.{0,60}/)?.[0],
   )
-  // QA-1027 L6 起「visible.length === 0」合法出现了 —— 但它只属于 **pending 过渡行**
-  // 那一支；空态仍必须由三路长度和判定，而且空态那一支要排在最前面（否则 pending
-  // 会把真空态吞掉）。所以改成「三路长度和存在，且它在 visible.length 之前」。
-  const emptyCondIdx = page.indexOf('events.length + approvals.length + artifacts.length === 0')
-  const visibleZeroIdx = page.indexOf('visible.length === 0')
+  // QA-1027 L6 起「visible.length === 0」合法出现了 —— 空态与 pending 过渡两支
+  // 都按当前档位过滤后的 visible 判定；空态要求 pendingCount === 0（pending 事件
+  // 算「有数据」，不许闪空态），并且空态那一支排在最前面（pending 不吞真空态）。
+  const emptyCondIdx = page.indexOf('visible.length === 0 && pendingCount === 0')
+  const pendingCondIdx = page.indexOf('visible.length === 0 && pendingCount > 0')
   check(
-    '㉑ 空态用三路长度和（events + approvals + artifacts），不是 visible.length',
-    emptyCondIdx >= 0 && (visibleZeroIdx < 0 || visibleZeroIdx > emptyCondIdx),
-    `trio@${emptyCondIdx} visible.length@${visibleZeroIdx}`,
+    '㉑ 空态用过滤后的 visible.length 且 pendingCount === 0（pending 时不闪空态）',
+    emptyCondIdx >= 0 && (pendingCondIdx < 0 || pendingCondIdx > emptyCondIdx),
+    `empty@${emptyCondIdx} pending@${pendingCondIdx}`,
   )
   check(
     '㉑ 页面里没有 <Spin（等候时是空白，不是 spinner）',
@@ -1253,8 +1253,8 @@ check(
 // ⇒ 不走空态；visible = 0 ⇒ 分节为空 ⇒ Events 页 body 整块空白（无行 / 无空态 / 无 spinner）。
 // 修法：可见行 0 且有 pending 行 ⇒ 一行 `activity.eventsPending`；空态文案不复用。
 {
-  const trioIdx = page.indexOf('events.length + approvals.length + artifacts.length === 0')
-  const visZeroIdx = page.indexOf('visible.length === 0')
+  const emptyCondIdx = page.indexOf('visible.length === 0 && pendingCount === 0')
+  const pendingCondIdx = page.indexOf('visible.length === 0 && pendingCount > 0')
   const pendingCond = page.match(/visible\.length === 0 && pendingCount > 0/)?.[0]
   check('㉓ 页面有 pending 过渡分支（visible 0 且 pendingCount > 0）', pendingCond !== undefined, pendingCond)
 
@@ -1294,16 +1294,16 @@ check(
     `${isPending({ copyReady: true, emoji: '' })} / ${isPending({ copyReady: true, emoji: '📄' })}`,
   )
 
-  // (b) 三个分支的次序：空态（三路长度和）→ pending 过渡 → 行流。
+  // (b) 三个分支的次序：空态（visible 0 且 pendingCount 0）→ pending 过渡 → 行流。
   const emptyCopyIdx = page.indexOf("t(locale, 'activity.empty')")
   const pendingCopyIdx = page.indexOf("t(locale, 'activity.eventsPending')")
   check(
     '㉓ 过渡行排在空态之后（真空态优先，pending 不吞空态）',
-    trioIdx >= 0 &&
-      visZeroIdx > trioIdx &&
+    emptyCondIdx >= 0 &&
+      pendingCondIdx > emptyCondIdx &&
       emptyCopyIdx >= 0 &&
       pendingCopyIdx > emptyCopyIdx,
-    `trio@${trioIdx} visible@${visZeroIdx} empty@${emptyCopyIdx} pending@${pendingCopyIdx}`,
+    `emptyCond@${emptyCondIdx} pendingCond@${pendingCondIdx} empty@${emptyCopyIdx} pending@${pendingCopyIdx}`,
   )
   check(
     '㉓ 过渡行自己一根 div（ft-pending-line），文案是 activity.eventsPending',

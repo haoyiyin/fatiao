@@ -1099,15 +1099,19 @@ export default function ChatComposer({
       msg.warning(t(locale, 'composer.needTask'))
       return
     }
-    if (isAttachInFlight(sid)) return
-    // Prune staged uploads consistently before attaching (matching paperclip handler)
-    await window.api
-      .pruneStagedUploads({
-        sessionId: sid,
-        keep: chipInputRef.current?.getAttachments()?.map((a) => a.relPath) ?? [],
-      })
-      .catch(() => {})
+    if (isAttachInFlight(sid)) {
+      msg.warning(t(locale, 'composer.attachLimit'))
+      return
+    }
     await withAttachLock(sid, async () => {
+      // Prune INSIDE the lock: outside it, a second drop/paste could sweep the
+      // first batch's just-ingested staged files before its chips landed.
+      await window.api
+        .pruneStagedUploads({
+          sessionId: sid,
+          keep: chipInputRef.current?.getAttachments()?.map((a) => a.relPath) ?? [],
+        })
+        .catch(() => {})
       const currentCount = chipInputRef.current?.getAttachments()?.length ?? attachmentsRef.current.length
       const remaining = Math.max(0, ATTACHMENT_MAX - currentCount)
       const dropped = collectDroppedFiles({ files: incoming }, remaining)
@@ -1144,8 +1148,18 @@ export default function ChatComposer({
           )
         const atts = (result.value ?? []).map((file) => ({ id: crypto.randomUUID(), ...file }) as Attachment)
         if (atts.length) {
-          setPendingAttachments((prev) => [...prev, ...atts])
-          for (const attachment of atts) { try { chipInputRef.current?.insertAttachment(attachment) } catch {} }
+          // Switched sessions mid-upload: this composer is keyed by session,
+          // so chipInputRef now belongs to ANOTHER session. Stash into the
+          // ORIGINAL session's draft instead of dropping or mis-filing.
+          if (activeSessionIdRef.current !== sid) {
+            const prev = composerStash.get(sid)
+            const nextAtts = [...(prev?.attachments ?? []), ...atts]
+            composerStash.set(sid, { text: prev?.text ?? '', attachments: nextAtts, mentions: prev?.mentions })
+            persistDraft(prev?.text ?? '', nextAtts, sid, prev?.mentions ?? [])
+          } else {
+            setPendingAttachments((prev) => [...prev, ...atts])
+            for (const attachment of atts) { try { chipInputRef.current?.insertAttachment(attachment) } catch {} }
+          }
         }
       } catch (error) {
         msg.error(error instanceof Error ? error.message : t(locale, 'chat.failed'), UPLOAD_TOAST_DURATION_S)

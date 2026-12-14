@@ -244,7 +244,8 @@ export default function AppShell(): JSX.Element {
   }, [])
 
   const handleCollapseOutput = useCallback(() => {
-    if (!store.activeSessionId) return
+    // On NewTaskPage (activeSessionId === null) global artifact tabs can
+    // still be open: collapsing/unmaximizing must work there too.
     // Two-Step Maximize Collapse:
     // If rightExpanded is true: ONLY un-maximize and return early (sidebar stays open at normal width)
     if (rightExpanded) {
@@ -260,12 +261,15 @@ export default function AppShell(): JSX.Element {
     // Collapse drops the selected artifact so the panel stays closed until the user re-opens.
     // The browser tab stays alive: the view is only hidden (detached) in main, not blanked.
     if (activeArtifactTabId) {
-      dispatch({ type: 'ui/closeArtifact', sessionId: store.activeSessionId })
+      dispatch({ type: 'ui/closeArtifact', sessionId: store.activeSessionId ?? '' })
     }
-    setOpenedMap((m) => {
-      const { [store.activeSessionId!]: _, ...rest } = m
-      return rest
-    })
+    const sid = store.activeSessionId
+    if (sid) {
+      setOpenedMap((m) => {
+        const { [sid]: _, ...rest } = m
+        return rest
+      })
+    }
   }, [store.activeSessionId, rightExpanded, activeArtifactTabId, dispatch])
 
   const handleShowOutput = useCallback(() => {
@@ -419,7 +423,7 @@ export default function AppShell(): JSX.Element {
           dispatch({ type: 'session/select', sessionId: mainChatId(targetBotId) })
         }
       } else {
-        dispatch({ type: 'session/select', sessionId: MAIN_CHAT_ID })
+        dispatch({ type: 'session/select', sessionId: mainChatId(store.activeBotId ?? DEFAULT_BOT_ID) })
       }
       setMainView('chat')
       const fill = () => requestComposerFill(text)
@@ -469,11 +473,19 @@ export default function AppShell(): JSX.Element {
   const handleOpenActivityArtifact = useCallback(
     (artifactId: string, sessionId: string) => {
       if (!artifactId || !sessionId) return
+      if (!store.sessions.some((s) => s.id === sessionId)) return
+      const target = store.sessions.find((s) => s.id === sessionId)
+      const targetBotId =
+        target?.botId ??
+        (sessionId === MAIN_CHAT_ID ? DEFAULT_BOT_ID : sessionId.startsWith('main_') ? sessionId.slice(5) : undefined)
+      if (targetBotId && targetBotId !== (store.activeBotId ?? DEFAULT_BOT_ID)) {
+        dispatch({ type: 'session/setActiveBot', botId: targetBotId })
+      }
       dispatch({ type: 'session/select', sessionId })
       dispatch({ type: 'ui/selectArtifact', sessionId, artifactId })
       setMainView('chat')
     },
-    [dispatch],
+    [dispatch, store.sessions, store.activeBotId],
   )
 
   /**
