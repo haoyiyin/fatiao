@@ -19,6 +19,7 @@ import {
   shouldClearRunning,
 } from './runningReconcile'
 import { useSession } from '../state/SessionContext'
+import { DEFAULT_BOT_ID } from '../state/mainChat'
 import { shouldBindProjectPath } from '../state/sessionAdopt'
 import { dropCachedPage } from '../state/storage'
 import { useSettings } from '../state/SettingsContext'
@@ -2927,6 +2928,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       mounts?: Record<string, unknown>
       projectPath?: string | null
       mentions?: BotMentionToken[]
+      /** Resolved at send time; covers a brand-new session whose row has not yet
+       * been flushed into storeRef.current.sessions (React dispatch is async). */
+      botId?: string
     },
     attachments?: Attachment[],
     knowledgeBases?: { id: string; name: string }[],
@@ -3066,6 +3070,17 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       // See shouldBindProjectPath: never gate on messages — the optimistic user
       // bubble already exists here (React re-render during `await prevFire`).
       const projectPath = shouldBindProjectPath(existingSession, opts?.projectPath)
+      // Brand-new session created by onSend: session/create is dispatched but
+      // React has not flushed the row into storeRef.current.sessions yet, so
+      // existingSession is undefined. Without the send-time botId fallback the
+      // disk row lands with no botId (missing = default), and sessionListIndex
+      // / bot delete stop seeing it (R08).
+      const effectiveBotId =
+        existingSession?.botId ??
+        opts?.botId ??
+        (!existingSession && storeRef.current.activeBotId && storeRef.current.activeBotId !== DEFAULT_BOT_ID
+          ? storeRef.current.activeBotId
+          : undefined)
       const dirRes = (await window.api.sessionEnsureDir({
         sessionId: sid,
         // File-only first turn → wall-clock title; an empty string would stay
@@ -3074,7 +3089,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         ...(projectPath ? { projectPath } : {}),
         // #249 — a row that belongs to a non-default bot creates its folder as
         // that bot's session. `default` rows pass nothing (missing = default).
-        ...(existingSession?.botId ? { botId: existingSession.botId } : {}),
+        ...(effectiveBotId && effectiveBotId !== DEFAULT_BOT_ID ? { botId: effectiveBotId } : {}),
       })) as {
         ok?: boolean
         message?: string
@@ -3588,6 +3603,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       let sid = cur.activeSessionId
 
       const justCreated = !sid
+      // Resolve the target bot synchronously: session/create below is dispatched
+      // asynchronously, so runOne cannot rely on the row being in the store yet.
+      const createdBotId =
+        justCreated && cur.activeBotId && cur.activeBotId !== DEFAULT_BOT_ID ? cur.activeBotId : undefined
       const mo = opts?.modelOverride
       if (!sid) {
         sid = uuid()
@@ -3600,7 +3619,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         let preDir: { relativeDir: string; createdDate: string; folderName: string } | undefined
         if (opts?.projectPath) {
           try {
-            const newBotId = cur.sessions.find((s) => s.id === sid)?.botId ?? (cur.activeBotId && cur.activeBotId !== 'default' ? cur.activeBotId : undefined)
+            const newBotId = cur.sessions.find((s) => s.id === sid)?.botId ?? createdBotId
             const pre = (await window.api.sessionEnsureDir({
               sessionId: sid,
               firstMessage: trimmed,
@@ -3659,7 +3678,14 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       // Propagate runOne's verdict: false = the goal was rejected (queue full,
       // ensureDir failure, IPC throw) and the composer must roll back its
       // optimistic clear, otherwise attachments vanish with no trace.
-      const ok = await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases, opts?.kbSegments)
+      const ok = await runOne(
+        sid,
+        trimmed,
+        createdBotId ? { ...opts, botId: createdBotId } : opts,
+        atts,
+        opts?.knowledgeBases,
+        opts?.kbSegments,
+      )
       // A fresh send is what drains a held queue, so the held view retires here
       // (only on success: a rejected send leaves the armed rows untouched).
       if (ok) releaseHeldQueue(sid)

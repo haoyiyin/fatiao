@@ -55,4 +55,18 @@ ok(selArt.includes('activeComputerTab: false'), 'selectArtifact clears activeCom
 // session/create dispatch sites pass activeBotId
 ok(bridge.includes('botId: cur.activeBotId'), 'useAgentBridge onSend passes activeBotId')
 
+// R08: brand-new custom-bot session — session/create is dispatched but React has
+// not flushed the row yet, so runOne sees existingSession === undefined. It must
+// still stamp sessionEnsureDir with the send-time botId, and default rows must
+// keep omitting botId (missing = default, #249).
+ok(bridge.includes('existingSession?.botId ??'), 'runOne prefers the row botId when present')
+ok(bridge.includes('opts?.botId ??'), 'runOne falls back to the send-time botId before the store flushes')
+ok(bridge.includes('!existingSession && storeRef.current.activeBotId'), 'runOne activeBotId fallback only when row not yet flushed')
+ok(
+  bridge.includes('...(effectiveBotId && effectiveBotId !== DEFAULT_BOT_ID ? { botId: effectiveBotId } : {})'),
+  'runOne omits botId for default rows and passes it for non-default bots',
+)
+ok(bridge.includes('const createdBotId ='), 'onSend resolves target botId synchronously before dispatch')
+ok(bridge.includes('createdBotId ? { ...opts, botId: createdBotId } : opts'), 'onSend forwards createdBotId into runOne')
+
 console.log(`streamRetryAndMultiBot.selfcheck: ${n} assertions passed`)
