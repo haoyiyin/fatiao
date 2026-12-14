@@ -593,14 +593,16 @@ export function OAuthProvidersSection(
           </div>
         </div>
         <div className="ft-oauth-header-controls">
-          <div className="ft-quota-mode-pill" aria-disabled={!hasConnectedAccounts}>
-            <button type="button" disabled={!hasConnectedAccounts} onClick={() => { setMode('used'); saveQuotaDisplayMode('used'); }} className={mode === 'used' ? 'active' : ''} data-ft-quota-mode="used">
-              {t(locale, 'oauth.mode.used')}
-            </button>
-            <button type="button" disabled={!hasConnectedAccounts} onClick={() => { setMode('left'); saveQuotaDisplayMode('left'); }} className={mode === 'left' ? 'active' : ''} data-ft-quota-mode="left">
-              {t(locale, 'oauth.mode.left')}
-            </button>
-          </div>
+          {hasConnectedAccounts && (
+            <div className="ft-quota-mode-pill" aria-disabled={!hasConnectedAccounts}>
+              <button type="button" disabled={!hasConnectedAccounts} onClick={() => { setMode('used'); saveQuotaDisplayMode('used'); }} className={mode === 'used' ? 'active' : ''} data-ft-quota-mode="used">
+                {t(locale, 'oauth.mode.used')}
+              </button>
+              <button type="button" disabled={!hasConnectedAccounts} onClick={() => { setMode('left'); saveQuotaDisplayMode('left'); }} className={mode === 'left' ? 'active' : ''} data-ft-quota-mode="left">
+                {t(locale, 'oauth.mode.left')}
+              </button>
+            </div>
+          )}
           <button type="button" className="ft-oauth-btn" data-ft-oauth-refresh-all="1" onClick={handleRefreshAll} disabled={!hasConnectedAccounts || refreshingAll}>
             {t(locale, 'oauth.refresh')}
           </button>

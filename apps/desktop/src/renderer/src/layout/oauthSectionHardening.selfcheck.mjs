@@ -52,6 +52,22 @@ check('CustomModelsSection Escape preventDefault+stopPropagation', () => {
   assert.match(slice, /preventDefault\(\)/)
   assert.match(slice, /stopPropagation\(\)/)
 })
+check('CustomModelsSection closes the form on a document-level Escape while formOpen', () => {
+  // The add button lives outside the form, so Escape pressed right after clicking
+  // it never reaches the form's own onKeyDown. A capture-phase document listener
+  // closes the form once, before SettingsPanel's bubble listener can be blocked by
+  // `[data-ft-model-form="open"]`.
+  const at = custom.indexOf("document.addEventListener('keydown'")
+  assert.ok(at >= 0, 'no document keydown listener')
+  const before = custom.slice(Math.max(0, at - 900), at)
+  assert.match(before, /if \(!formOpen\) return/, 'listener must be gated on formOpen')
+  assert.match(before, /e\.key !== 'Escape' \|\| e\.defaultPrevented/, 'must ignore defaultPrevented Escape')
+  assert.match(before, /ant-select-dropdown:not\(\.ant-select-dropdown-hidden\)/, 'must skip open antd dropdown')
+  assert.match(before, /ant-modal-wrap/, 'must skip an open antd modal')
+  assert.match(before, /closeForm\(\)/, 'must close the inline form')
+  assert.match(custom.slice(Math.max(0, at - 120), at + 200), /document\.addEventListener\('keydown', onKeyDown, true\)/, 'must listen in capture phase')
+  assert.match(custom.slice(at, at + 300), /document\.removeEventListener\('keydown', onKeyDown, true\)/, 'must remove the listener on cleanup')
+})
 
 check('OAuthModelsModal focuses dialog on open', () => assert.match(modal, /dialogRef\.current\?\.focus\(\)/))
 check('OAuthModelsModal Escape preventDefault before stopPropagation', () => {
@@ -96,6 +112,18 @@ check('OAuthProvidersSection empty state disables mode toggle, hides legend', ()
   assert.match(oauth, /disabled=\{!hasConnectedAccounts\}/)
   assert.match(oauth, /\{hasConnectedAccounts && \(/)
   assert.match(oauth, /ft-oauth-legend/)
+})
+check('OAuthProvidersSection omits the Used %/Left % toggle when 0 accounts are connected', () => {
+  // With no connected subscription accounts the toggle is a dead control; rendering
+  // it active next to the primary Sign in CTA competes for visual hierarchy. It must
+  // sit behind the same `hasConnectedAccounts` gate as the quota legend.
+  const at = oauth.indexOf('ft-quota-mode-pill')
+  assert.ok(at >= 0, 'quota mode toggle markup not found')
+  assert.match(oauth.slice(Math.max(0, at - 200), at), /\{hasConnectedAccounts && \(/, 'toggle must be gated on hasConnectedAccounts')
+  const after = oauth.slice(at, at + 700)
+  assert.match(after, /data-ft-quota-mode="used"/)
+  assert.match(after, /data-ft-quota-mode="left"/)
+  assert.match(after, /disabled=\{!hasConnectedAccounts\}/)
 })
 check('OAuthProvidersSection stale error/expired indicator with windows', () => {
   assert.match(oauth, /data-ft-oauth-quota-error/)
