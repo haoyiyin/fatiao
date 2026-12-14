@@ -1135,23 +1135,24 @@ export function ensureSessionDir(
   // 入口，只把文件夹名固定成 main（`allocated` 三元处）。
 
   if (existing) {
-    // Project binding is fixed at the first MESSAGE, not at first materialization:
-    // background readers (the todo pack's state read, warmup, ingest) may create
-    // the index entry BEFORE the send's ensureDir carries the user's project —
-    // promote that never-used entry instead of silently dropping the pick. Once
-    // the session has a first message / transcript the binding is final.
-    if (
-      projectPath !== undefined &&
-      !existing.projectPath &&
-      !existing.firstMessageAt &&
-      !existing.title &&
-      !sessionHasTranscript(existing)
-    ) {
-      const projectAbs = normalizeProjectPath(projectPath)
-      // Binding = the field only. The session folder already exists under
+    // Project and bot ownership are fixed at the first MESSAGE, not at first
+    // materialization: background readers (the todo pack's state read, warmup,
+    // ingest) may create the index entry BEFORE the send's ensureDir carries the
+    // user's project / bot — promote that never-used entry instead of silently
+    // dropping them. Once the session has a first message / transcript (or
+    // already has a botId) the bindings are final.
+    const isNeverUsed = !existing.firstMessageAt && !existing.title && !sessionHasTranscript(existing)
+    const promoteProject = projectPath !== undefined && !existing.projectPath
+    const promoteBot = Boolean(botFields.botId) && !existing.botId
+    if (isNeverUsed && (promoteProject || promoteBot)) {
+      // Binding = the fields only. The session folder already exists under
       // dataRoot/sessions (a background reader created it); the project folder
       // is the agent's cwd, never the storage dir.
-      const promoted: SessionIndexEntry = { ...existing, projectPath: projectAbs }
+      const promoted: SessionIndexEntry = {
+        ...existing,
+        ...(promoteProject ? { projectPath: normalizeProjectPath(projectPath!) } : {}),
+        ...(promoteBot ? botFields : {}),
+      }
       try {
         const idx = loadIndex()
         const at = idx.items.findIndex((it) => it.sessionId === safe)
@@ -1167,14 +1168,14 @@ export function ensureSessionDir(
       try { moveStagedUploads(safe, promotedAbs) } catch { /* staging is best-effort */ }
       return {
         sessionId: safe,
-        relativeDir: existing.relativeDir,
-        createdDate: existing.createdDate,
-        folderName: existing.folderName,
+        relativeDir: promoted.relativeDir,
+        createdDate: promoted.createdDate,
+        folderName: promoted.folderName,
         absolutePath: promotedAbs,
         recreated: false,
       }
     }
-    // Already bound (or already used) → later projectPath args are ignored.
+    // Already bound (or already used) → later projectPath/botId args are ignored.
     const absPath = resolveEntryDirAbs(existing)
     if (!existsSync(absPath)) mkdirSync(absPath, { recursive: true })
     backfillIndexTitle(safe, firstMessage)

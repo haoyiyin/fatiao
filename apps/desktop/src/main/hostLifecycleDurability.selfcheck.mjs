@@ -200,6 +200,68 @@ const read = (p) => readFileSync(p, 'utf8')
   }
 }
 
+// ── 1c. draft session materialization promotes botId once (immutable after send) ──
+{
+  const {
+    setSessionsDataRoot,
+    ensureSessionDir,
+    getSessionEntry,
+    listIndexEntries,
+  } = await import('./session/store.ts')
+  const root = mkdtempSync(joinPath(tmpdir(), 'fatiao-session-draft-botid-'))
+  try {
+    setSessionsDataRoot(root)
+
+    // Background reader creates a draft before the send carries the bot.
+    ensureSessionDir('sid-draft-bot')
+    check(
+      'draft botId: background reader draft has no botId yet',
+      getSessionEntry('sid-draft-bot')?.botId === undefined,
+    )
+    ensureSessionDir('sid-draft-bot', 'Hello custom bot', undefined, 'bot-custom-1')
+    check(
+      'draft botId: first send promotes botId to the custom bot',
+      getSessionEntry('sid-draft-bot')?.botId === 'bot-custom-1',
+      JSON.stringify(getSessionEntry('sid-draft-bot')),
+    )
+    check(
+      'draft botId: custom bot list includes the materialized session',
+      listIndexEntries('bot-custom-1').some((it) => it.sessionId === 'sid-draft-bot'),
+      JSON.stringify(listIndexEntries('bot-custom-1').map((it) => it.sessionId)),
+    )
+
+    // NEG: ownership is immutable once the session has a first message.
+    ensureSessionDir('sid-draft-bot', 'Hijack', undefined, 'bot-other')
+    check(
+      'draft botId NEG: later send with another bot cannot overwrite ownership',
+      getSessionEntry('sid-draft-bot')?.botId === 'bot-custom-1',
+      JSON.stringify(getSessionEntry('sid-draft-bot')),
+    )
+    check(
+      'draft botId NEG: other bot list does not claim the session',
+      !listIndexEntries('bot-other').some((it) => it.sessionId === 'sid-draft-bot'),
+    )
+
+    // Default bot materialization keeps omitting botId on disk (#249 parity).
+    ensureSessionDir('sid-draft-default')
+    ensureSessionDir('sid-draft-default', 'Hello default', undefined, 'default')
+    check(
+      'default bot draft: explicit default writes no botId field',
+      getSessionEntry('sid-draft-default')?.botId === undefined,
+      JSON.stringify(getSessionEntry('sid-draft-default')),
+    )
+    ensureSessionDir('sid-draft-omitted')
+    ensureSessionDir('sid-draft-omitted', 'Hello omitted')
+    check(
+      'default bot draft: omitted bot writes no botId field',
+      getSessionEntry('sid-draft-omitted')?.botId === undefined,
+      JSON.stringify(getSessionEntry('sid-draft-omitted')),
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
 // ── 2. writeAtomic: destination preserved on persistent rename failure ──
 {
   const { writeFileAtomicSync } = await import('./artifact/writeAtomic.ts')
