@@ -4,6 +4,7 @@ import { t } from '../../i18n/i18n'
 import type { ArtifactContent, DocContent } from './useArtifactDraft'
 import { htmlToMarkdown, markdownToHtml, SINGLE_IMAGE_MAX, CARD_IMAGE_TOTAL_MAX } from './mdModel'
 import { escapeHtmlAttr, escapeHtmlText, inlineCodeHtml, normalizeMarkdownHtml } from './mdSanitize'
+import { renderDoc } from '@fatiao/shared'
 
 interface MarkdownEditorProps {
   draft: ArtifactContent | null
@@ -11,10 +12,46 @@ interface MarkdownEditorProps {
   locale: string
   showCode: boolean
   plainText?: boolean
+  /** Shell draft-store undo/redo (single history rule) — toolbar must not use execCommand undo. */
+  onUndo?: () => void
+  onRedo?: () => void
+}
+
+/**
+ * Broadened document extraction: the shell routes document/word/doc (DocModel)
+ * and .docx file/html previews into this editor. Accept markdown/text/html/
+ * previewHtml/previewText bodies and DocModel (rendered to HTML then markdown)
+ * so those artifacts open instead of "Cannot load document content".
+ */
+export function extractMarkdown(c: ArtifactContent | null): string | null {
+  if (c == null) return null
+  const r = c as unknown as Record<string, unknown>
+  if (typeof r['markdown'] === 'string') return r['markdown'] as string
+  if (r['type'] === 'doc' && r['doc'] != null && typeof r['doc'] === 'object') {
+    try {
+      const html = renderDoc(r['doc'] as Parameters<typeof renderDoc>[0])
+      if (html && html.trim() !== '') return htmlToMarkdown(html)
+    } catch {
+      return null
+    }
+    return null
+  }
+  if (typeof r['html'] === 'string' && (r['html'] as string).trim() !== '') return htmlToMarkdown(r['html'] as string)
+  if (typeof r['previewHtml'] === 'string' && (r['previewHtml'] as string).trim() !== '')
+    return htmlToMarkdown(r['previewHtml'] as string)
+  if (typeof r['text'] === 'string') return r['text'] as string
+  if (typeof r['previewText'] === 'string') return r['previewText'] as string
+  return null
+}
+
+function draftForMarkdown(original: ArtifactContent | null, markdown: string): ArtifactContent {
+  if (original?.type === 'word') return { type: 'word', markdown } as ArtifactContent
+  if (original?.type === 'pdf') return { ...(original as unknown as Record<string, unknown>), markdown } as unknown as ArtifactContent
+  return { type: 'document', markdown } as DocContent
 }
 
 function isDocContent(c: ArtifactContent | null): c is DocContent {
-  return c != null && c.type === 'document' && typeof (c as DocContent).markdown === 'string'
+  return extractMarkdown(c) !== null
 }
 
 const BLOCK_TAGS = /^(P|H[1-6]|LI|BLOCKQUOTE|DIV|PRE|TABLE)$/
@@ -72,6 +109,8 @@ export default function MarkdownEditor({
   locale,
   showCode: _showCode,
   plainText = false,
+  onUndo,
+  onRedo,
 }: MarkdownEditorProps): JSX.Element {
   const ref = useRef<HTMLDivElement | null>(null)
   const seededRef = useRef<string | null>(null)
@@ -80,7 +119,7 @@ export default function MarkdownEditor({
   const [linkUrl, setLinkUrl] = useState('https://')
   const { message } = App.useApp()
 
-  const markdown = isDocContent(draft) ? draft.markdown : null
+  const markdown = extractMarkdown(draft)
 
   // showCode is kept for ArtifactEditorShell compatibility but has no effect:
   // this editor is pure WYSIWYG. plainText alone selects the textarea branch.
@@ -117,8 +156,8 @@ export default function MarkdownEditor({
     const next = htmlToMarkdown(html)
     if (next === seededRef.current) return
     seededRef.current = next
-    setDraft({ type: 'document', markdown: next } as DocContent)
-  }, [markdown, setDraft])
+    setDraft(draftForMarkdown(draft, next))
+  }, [markdown, setDraft, draft])
 
   const handleInput = useCallback(() => {
     commit()
@@ -221,50 +260,18 @@ export default function MarkdownEditor({
   const handlePlainChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
       if (!isDocContent(draft)) return
-      setDraft({ ...draft, markdown: e.target.value })
+      setDraft(draftForMarkdown(draft, e.target.value))
     },
     [draft, setDraft],
   )
 
-  if (!isDocContent(draft)) {
-    return (
-      <div className="ft-editor-md-empty">
-        <span className="ft-editor-md-empty-text">
-          {locale === 'zh' ? '无法加载文档内容' : 'Cannot load document content'}
-        </span>
-      </div>
-    )
-  }
+  const handleUndo = useCallback(() => {
+    onUndo?.()
+  }, [onUndo])
 
-  if (plainText) {
-    return (
-      <div className="ft-editor-md-preview" style={{ padding: 0 }}>
-        <textarea
-          className="ft-editor-md-textarea"
-          value={draft.markdown}
-          onChange={handlePlainChange}
-          placeholder={locale === 'zh' ? '输入文本…' : 'Type text…'}
-          spellCheck={false}
-        />
-      </div>
-    )
-  }
-
-  // Toolbar helpers
-  const btn = (label: string, title: string, onClick: () => void, active?: boolean): JSX.Element => (
-    <button
-      type="button"
-      className="ft-word-toolbar-btn"
-      title={title}
-      aria-label={title}
-      aria-pressed={active}
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={onClick}
-      style={active ? { background: '#111827', color: '#fff' } : undefined}
-    >
-      {label}
-    </button>
-  )
+  const handleRedo = useCallback(() => {
+    onRedo?.()
+  }, [onRedo])
 
   const handleImageInsert = useCallback(() => {
     const input = document.createElement('input')
@@ -366,11 +373,52 @@ export default function MarkdownEditor({
     commit()
   }, [commit, linkUrl, normaliseCanvas])
 
+
+  if (!isDocContent(draft)) {
+    return (
+      <div className="ft-editor-md-empty">
+        <span className="ft-editor-md-empty-text">
+          {locale === 'zh' ? '无法加载文档内容' : 'Cannot load document content'}
+        </span>
+      </div>
+    )
+  }
+
+  if (plainText) {
+    return (
+      <div className="ft-editor-md-preview" style={{ padding: 0 }}>
+        <textarea
+          className="ft-editor-md-textarea"
+          value={markdown ?? ''}
+          onChange={handlePlainChange}
+          placeholder={locale === 'zh' ? '输入文本…' : 'Type text…'}
+          spellCheck={false}
+        />
+      </div>
+    )
+  }
+
+  // Toolbar helpers
+  const btn = (label: string, title: string, onClick: () => void, active?: boolean): JSX.Element => (
+    <button
+      type="button"
+      className="ft-word-toolbar-btn"
+      title={title}
+      aria-label={title}
+      aria-pressed={active}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onClick}
+      style={active ? { background: 'var(--ft-accent-soft, var(--ft-bg-hover))', color: 'var(--ft-text)', borderColor: 'var(--ft-accent, var(--ft-border-strong))', boxShadow: 'inset 0 0 0 1px var(--ft-accent, transparent)' } : undefined}
+    >
+      {label}
+    </button>
+  )
+
   return (
     <div className="ft-word-editor">
       <div className="ft-word-toolbar" role="toolbar" aria-label={locale === 'zh' ? '格式工具栏' : 'Formatting toolbar'}>
-        {btn('↩', locale === 'zh' ? '撤销' : 'Undo', () => exec('undo'))}
-        {btn('↪', locale === 'zh' ? '重做' : 'Redo', () => exec('redo'))}
+        {btn('↩', locale === 'zh' ? '撤销' : 'Undo', handleUndo)}
+        {btn('↪', locale === 'zh' ? '重做' : 'Redo', handleRedo)}
         <span className="ft-word-toolbar-sep" />
         {btn('H1', 'H1', () => exec('formatBlock', '<h1>'))}
         {btn('H2', 'H2', () => exec('formatBlock', '<h2>'))}

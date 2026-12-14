@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, lazy, Suspense } from 'react'
+import { useCallback, useEffect, useRef, useState, lazy, Suspense } from 'react'
 import { App, Button, Empty, Popconfirm, Spin, Typography } from 'antd'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -69,7 +69,11 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
     [msg, locale],
   )
 
+  // Monotonic request id: rapid artifact:changed events must never let an
+  // older artifactGet response overwrite a newer one (or resurrect stale data).
+  const loadSeqRef = useRef(0)
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current
     try {
       setLoading(true)
       setError(null)
@@ -78,6 +82,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
         value?: ArtifactData
         error?: { code?: string }
       }
+      if (seq !== loadSeqRef.current) return
       if (res?.ok && res.value) {
         setData(res.value)
       } else if (res?.error?.code === 'E_ARTIFACT_NOT_FOUND') {
@@ -86,9 +91,10 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
         setError('notFound')
       }
     } catch {
+      if (seq !== loadSeqRef.current) return
       setError('notFound')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
   }, [artifactId])
 

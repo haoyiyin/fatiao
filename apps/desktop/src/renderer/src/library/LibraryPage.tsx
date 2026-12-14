@@ -135,6 +135,10 @@ export default function LibraryPage({ onCreate, seedQuery, onSeedConsumed }: Lib
   const [busy, setBusy] = useState(false)
   /** 正在编辑的那一份（null ⇒ 两栏列表）。 */
   const [openArtifactId, setOpenArtifactId] = useState<string | null>(null)
+  const rowsRef = useRef<LibraryRow[]>([])
+  rowsRef.current = rows
+  const openArtifactIdRef = useRef<string | null>(null)
+  openArtifactIdRef.current = openArtifactId
 
   // issue #233：全局搜索的产物结果带查询进来；同一个查询只预填一次（prop 变化才动）。
   useEffect(() => {
@@ -217,11 +221,17 @@ export default function LibraryPage({ onCreate, seedQuery, onSeedConsumed }: Lib
   // 实时：**一个** artifact 桥（绝不逐行订阅）+ 一个会话桥（§4.1）。
   useEffect(() => {
     const offArtifacts = subscribeArtifactChanged((payload) => {
-      setRows((cur) => {
-        const next = applyArtifactEvent(cur, payload)
-        if (next.refetch) load()
-        return next.rows
-      })
+      // No side effects inside the setRows updater (load() here would double-fire
+      // under StrictMode/updaters): compute refetch + open-clearing outside it.
+      const p = (payload ?? {}) as { artifactId?: string; id?: string; deleted?: boolean }
+      const changedId = p.artifactId ?? p.id
+      setRows((cur) => applyArtifactEvent(cur, payload).rows)
+      const next = applyArtifactEvent(rowsRef.current, payload)
+      if (next.refetch) load()
+      if (p.deleted === true && changedId && changedId === openArtifactIdRef.current) {
+        setOpenArtifactId(null)
+        setOpenOwner(null)
+      }
     })
     const offSessions = window.api.onSessionsChanged((payload: unknown) => {
       setRows((cur) => applySessionEvent(cur, (payload ?? {}) as { sessionId?: string; deleted?: boolean; title?: string }))
@@ -277,6 +287,10 @@ export default function LibraryPage({ onCreate, seedQuery, onSeedConsumed }: Lib
           const gone = ids.filter((id) => !r.value.failed.some((f) => f.id === id))
           setRows((cur) => cur.filter((row) => !gone.includes(row.id)))
           setSelected((cur) => cur.filter((id) => !gone.includes(id)))
+          if (openArtifactIdRef.current && gone.includes(openArtifactIdRef.current)) {
+            setOpenArtifactId(null)
+            setOpenOwner(null)
+          }
           if (fileKeptNotice(r.value)) message.info(t(locale, 'library.fileKept'))
         })
         .catch((err: unknown) => {
@@ -452,7 +466,14 @@ export default function LibraryPage({ onCreate, seedQuery, onSeedConsumed }: Lib
         allowClear
         size="small"
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => {
+          setQuery(e.target.value)
+          // Typing a search while an artifact is open must reveal filtered results.
+          if (openArtifactId !== null) {
+            setOpenArtifactId(null)
+            setOpenOwner(null)
+          }
+        }}
         placeholder={t(locale, 'library.search')}
         aria-label={t(locale, 'library.search')}
         className="ft-library-search"

@@ -95,12 +95,19 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
     setFallbackKnown(false)
     if (artifact.format === 'image') {
       void (async () => {
-        const res = (await window.api.artifactGetImage({ id: artifact.id })) as {
-          ok?: boolean
-          value?: { dataUrl?: string }
-        }
-        if (!cancelled && res?.ok && res.value?.dataUrl) {
-          setImageSrc(res.value.dataUrl)
+        try {
+          const res = (await window.api.artifactGetImage({ id: artifact.id })) as {
+            ok?: boolean
+            value?: { dataUrl?: string }
+          }
+          if (!cancelled && res?.ok && res.value?.dataUrl) {
+            setImageSrc(res.value.dataUrl)
+          } else if (!cancelled) {
+            // Failed/empty image payload: fall back to the static icon, never shimmer forever.
+            setFallbackKnown(true)
+          }
+        } catch {
+          if (!cancelled) setFallbackKnown(true)
         }
       })()
       return () => {
@@ -109,12 +116,18 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
     }
     if (artifact.format === 'pdf') {
       void (async () => {
-        const res = (await window.api.artifactGetPdf({ id: artifact.id })) as {
-          ok?: boolean
-          value?: { dataUrl?: string }
-        }
-        if (!cancelled && res?.ok && res.value?.dataUrl) {
-          setPdfSrc(res.value.dataUrl)
+        try {
+          const res = (await window.api.artifactGetPdf({ id: artifact.id })) as {
+            ok?: boolean
+            value?: { dataUrl?: string }
+          }
+          if (!cancelled && res?.ok && res.value?.dataUrl) {
+            setPdfSrc(res.value.dataUrl)
+          } else if (!cancelled) {
+            setFallbackKnown(true)
+          }
+        } catch {
+          if (!cancelled) setFallbackKnown(true)
         }
       })()
     }
@@ -291,7 +304,7 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
         </span>
       ) : imageSrc ? (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">
-          <img src={imageSrc} alt={displayTitle} />
+          <img src={imageSrc} alt={displayTitle} onError={() => setFallbackKnown(true)} />
         </span>
       ) : thumbImgSrc ? (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">

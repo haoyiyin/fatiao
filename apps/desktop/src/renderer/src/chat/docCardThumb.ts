@@ -218,13 +218,13 @@ export function resolveDocCardFace(content: unknown): DocCardFace {
 
 const DOC_THUMB_CSS = [
   '*{box-sizing:border-box}',
-  'html,body{margin:0;padding:0;width:640px;height:360px;overflow:hidden}',
+  'html,body{margin:0;padding:0;width:640px;height:360px;overflow:hidden;color-scheme:light dark}',
   // Top clearance keeps the floating filename pill (absolute, top:8px) off the first
   // line: without it the pill covers the document's h1 / the table's first header cell.
+  // Light default = paper; dark system = dark surface so short/empty docs never paint
+  // a stark blank white rectangle inside a dark chat bubble (legible contrast via
+  // prefers-color-scheme, since the sandboxed srcDoc cannot read --ft-* tokens).
   'body{padding:44px 20px 18px;background:#fff;color:#1f2328;',
-  // Type scale is chosen so the FIRST SCREEN stays legible once the 640x360 surface
-  // is scaled down to a chat card (440px => x0.6875): 20px body reads as ~13.8px and
-  // 17px table cells as ~11.7px on screen. A 14px body would land at ~9.6px — too small.
   `font:${DOC_THUMB_FONT_PX}px/${DOC_THUMB_LINE_RATIO} -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}`,
   'img{max-width:100%}',
   'h1,h2,h3,h4{line-height:1.25;margin:0 0 6px}',
@@ -234,6 +234,12 @@ const DOC_THUMB_CSS = [
   'th,td{border:1px solid #d0d7de;padding:2px 6px;text-align:left;max-width:220px;',
   'white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
   'th{background:#f6f8fa;font-weight:600}',
+  '@media (prefers-color-scheme: dark){',
+  'body{background:#1a1a1a;color:rgba(255,255,255,0.92)}',
+  'th,td{border-color:rgba(255,255,255,0.14)}',
+  'th{background:rgba(255,255,255,0.06)}',
+  'a{color:#60a5fa}',
+  '}',
 ].join('')
 
 /** Self-contained srcdoc for the 640x360 document/table surface. '' in → '' out. */

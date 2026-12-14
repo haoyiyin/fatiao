@@ -282,6 +282,7 @@ export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, o
   }, [grid, sel, editing, pushGrid])
 
   const onKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (editing) {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitEdit(); focusCell(Math.min(sel.r+1, rows-1), sel.c) }
       else if (e.key === 'Escape') { e.preventDefault(); cancelEdit() }
@@ -392,6 +393,7 @@ export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, o
                     <td key={ci} className={'ft-editor-sheet-cell'+(inSel?' ft-editor-sheet-cell-sel':'')} onClick={()=> focusCell(ri,ci)} onDoubleClick={()=> startEdit(ri,ci)} style={{ padding:0 }}>
                       {isEditing ? (
                         <input ref={inputRef} className="ft-editor-sheet-input" value={editVal} onChange={e=> setEditVal(e.target.value)} onBlur={commitEdit} onKeyDown={e=> {
+                          if(e.nativeEvent.isComposing || e.keyCode === 229) return
                           if(e.key==='Enter'){ e.preventDefault(); e.stopPropagation(); refocusOnEditEndRef.current = true; commitEdit(); const n = nextCell(ri,ci,{rows,cols},'Enter' as never); focusCell(n.row,n.col) }
                           else if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); refocusOnEditEndRef.current = true; cancelEdit() }
                           else if(e.key==='Tab'){ e.preventDefault(); e.stopPropagation(); refocusOnEditEndRef.current = true; commitEdit(); const n = nextCell(ri,ci,{rows,cols},'Tab' as never, e.shiftKey); focusCell(n.row,n.col) }
