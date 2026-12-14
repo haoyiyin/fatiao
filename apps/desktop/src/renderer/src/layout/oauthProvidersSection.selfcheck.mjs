@@ -202,6 +202,7 @@ const {
   formatUsdAmount,
   FATIAOAI_OAUTH_PROVIDER_ID,
   buildFatiaoWebUrl,
+  supportsActiveQuotaRefresh,
 } = await import('./quotaRingModel.ts')
 const { isBuiltinOAuthProviderId } = await import('./OAuthProvidersSection.tsx')
 
@@ -269,6 +270,9 @@ for (const p of DEFAULT_OAUTH_PROVIDER_CATALOG) {
   const hasEmoji = /\p{Extended_Pictographic}/u.test(p.displayName)
   check(`no emoji in displayName for "${p.id}"`, !hasEmoji, `displayName="${p.displayName}"`)
 }
+const chatgptCatalogEntry = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === 'chatgpt-api')
+check('chatgpt-api catalog quotaSupport is "hybrid" (WHAM active + passive x-codex-*)', chatgptCatalogEntry?.quotaSupport === 'hybrid', JSON.stringify(chatgptCatalogEntry?.quotaSupport))
+check('supportsActiveQuotaRefresh(chatgpt-api catalog entry) is true', supportsActiveQuotaRefresh(chatgptCatalogEntry?.quotaSupport) === true, JSON.stringify(chatgptCatalogEntry?.quotaSupport))
 
 // 2. getProviderRegionConfig non-null ONLY for kimi-oauth and minimax-oauth
 console.log('\n[2] getProviderRegionConfig')
@@ -1520,6 +1524,46 @@ walk(OAuthProvidersSection({
 await Runtime.flush()
 tree = render()
 check('a cleared intent never re-opens a stale top-up modal', topupNodes(tree).length === 0 && staleConsumed === 0, `modal=${topupNodes(tree).length} consumed=${staleConsumed}`)
+
+console.log('\n=== ChatGPT Codex WHAM quota rings ===\n')
+// WHAM shape from parseWhamUsageSnapshot (chatgptCodex.ts): primary_window
+// 18000s -> "5h" and secondary_window 604800s -> "7d", used_percent passed
+// through as `used`. The snapshot deliberately carries no quotaSupport and
+// the provider status carries none either, so the row falls back to
+// DEFAULT_OAUTH_PROVIDER_CATALOG: reverting that entry to "unavailable"
+// removes the Refresh button and turns this section red.
+const whamPrimary = { id: 'primary', name: '5h', used: 42, resetsAt: new Date(Date.now() + 3 * 3600000).toISOString(), spanSeconds: 18000, status: 'ok' }
+const whamSecondary = { id: 'secondary', name: '7d', used: 85, resetsAt: new Date(Date.now() + 86400000).toISOString(), spanSeconds: 604800, status: 'warn' }
+providersList = [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, status: 'connected' }]
+quotasMap = {
+  'chatgpt-api': {
+    providerId: 'chatgpt-api',
+    status: 'ok',
+    source: 'active',
+    plan: 'plus',
+    windows: [whamPrimary, whamSecondary],
+  },
+}
+calls.length = 0
+setLocale('en')
+Runtime.reset()
+tree = await mount()
+const chatgptRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'chatgpt-api')
+check('connected chatgpt-api row renders', !!chatgptRow, 'row missing')
+const chatgptRowTree = chatgptRow ? walk(chatgptRow) : []
+const chatgptRings = byType(chatgptRowTree, QuotaRing)
+check('chatgpt-api WHAM windows render 2 quota rings (not the unavailable fallback)', chatgptRings.length === 2, `count=${chatgptRings.length}`)
+check('WHAM rings are primary (5h) then secondary (7d)', JSON.stringify(chatgptRings.map(r => r.props?.window?.name)) === JSON.stringify(['5h', '7d']), JSON.stringify(chatgptRings.map(r => r.props?.window?.name)))
+check('WHAM rings carry primary/secondary ids', JSON.stringify(chatgptRings.map(r => r.props?.window?.id)) === JSON.stringify(['primary', 'secondary']), JSON.stringify(chatgptRings.map(r => r.props?.window?.id)))
+check('WHAM rings carry used percents 42 / 85', JSON.stringify(chatgptRings.map(r => r.props?.window?.used)) === JSON.stringify([42, 85]), JSON.stringify(chatgptRings.map(r => r.props?.window?.used)))
+check('chatgpt-api row has NO .ft-quota-unavailable fallback', elements(chatgptRowTree).every(n => n.props?.className !== 'ft-quota-unavailable'), 'unavailable fallback rendered')
+check('chatgpt-api row text has no unavailable copy', !texts(chatgptRowTree).join('').includes(t('en', 'oauth.quota.unavailable')), JSON.stringify(texts(chatgptRowTree).join('')))
+check('hybrid catalog entry shows the Refresh button on the chatgpt-api row', elements(chatgptRowTree).some(n => texts(walk(n)).join('') === t('en', 'oauth.actions.refresh')), JSON.stringify(elements(chatgptRowTree).map(n => texts(walk(n)).join('')).filter(Boolean).slice(0, 12)))
+const whamPrimaryRingTree = walk(QuotaRing({ window: whamPrimary, mode: 'used', locale: 'en' }))
+check('WHAM primary window renders a progressbar ring cleanly (aria-valuenow=42)', elements(whamPrimaryRingTree).some(e => e.type === 'svg' && e.props?.role === 'progressbar' && e.props?.['aria-valuenow'] === 42), JSON.stringify(elements(whamPrimaryRingTree).filter(e => e.type === 'svg').map(e => e.props?.['aria-valuenow'])))
+const whamSecondaryRingTree = walk(QuotaRing({ window: whamSecondary, mode: 'used', locale: 'en' }))
+check('WHAM secondary window renders a progressbar ring cleanly (aria-valuenow=85)', elements(whamSecondaryRingTree).some(e => e.type === 'svg' && e.props?.role === 'progressbar' && e.props?.['aria-valuenow'] === 85), JSON.stringify(elements(whamSecondaryRingTree).filter(e => e.type === 'svg').map(e => e.props?.['aria-valuenow'])))
+check('WHAM secondary ring label is "7d"', elements(whamSecondaryRingTree).some(e => e.props?.className?.includes('ft-quota-ring-label') && texts(walk(e)).some(txt => txt.includes('7d'))), JSON.stringify(texts(whamSecondaryRingTree)))
 
 providersList = []
 calls.length = 0
