@@ -67,6 +67,15 @@ export async function deleteBotSessions(botId: string): Promise<string[]> {
   for (const sessionId of ids) {
     const main = isMainChatId(sessionId)
     try {
+      // Drop per-session OAuth/ACP resources (e.g. the isolated `agy acp`
+      // subprocess) alongside the folder. Best-effort + dynamic import:
+      // plain-node harnesses may not load the OAuth host graph.
+      const { disposeOAuthSession } = await import('../agent/oauth/index')
+      await disposeOAuthSession(sessionId)
+    } catch {
+      /* best-effort: session deletion never fails on OAuth teardown */
+    }
+    try {
       const result = deleteSessionDir(sessionId, main ? sessionId : undefined, {
         allowMainChat: main,
         tombstone: !main,

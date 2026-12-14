@@ -504,9 +504,10 @@ function refreshInFlight(
   return p
 }
 
-export async function registerOAuthProvidersInRuntime(runtime: { registerProvider: (id: string, cfg: any) => void; setRuntimeApiKey: (id: string, key: string) => Promise<void> }, bridge: WorkerOAuthBridge): Promise<void> {
+export async function registerOAuthProvidersInRuntime(runtime: { registerProvider: (id: string, cfg: any) => void; setRuntimeApiKey: (id: string, key: string) => Promise<void> }, bridge: WorkerOAuthBridge, opts?: { sessionId?: string }): Promise<void> {
+  const sessionId = typeof opts?.sessionId === 'string' && opts.sessionId.length > 0 ? opts.sessionId : undefined
   for (const p of bridge.providers) {
-    const cfg = {
+    const cfg: Record<string, unknown> = {
       name: p.displayName,
       authHeader: true,
       baseUrl: `${bridge.gatewayBaseUrl.replace(/\/+$/, '')}/${encodeURIComponent(p.id)}`,
@@ -521,6 +522,10 @@ export async function registerOAuthProvidersInRuntime(runtime: { registerProvide
         maxTokens: m.maxTokens ?? 16384,
       })),
     }
+    // Session identity rides as a fixed header so the gateway can route to
+    // (and isolate) the right per-session adapter resource (e.g. one `agy
+    // acp` subprocess per Fatiao session in the ACP pool).
+    if (sessionId) cfg.headers = { 'x-fatiao-session-id': sessionId }
     runtime.registerProvider(p.id, cfg)
     await runtime.setRuntimeApiKey(p.id, bridge.gatewayBearer)
   }
@@ -532,7 +537,31 @@ export function getOAuthDataRoot(): string | undefined {
 
 export { getOAuthCredentialStore } from './storeRef'
 
+/**
+ * Best-effort per-session teardown fan-out: every registered adapter drops
+ * whatever resources it keyed by this Fatiao session id (e.g. the adapter's
+ * isolated `agy acp` subprocess in the session pool). Never throws — session
+ * deletion must not fail because an adapter's teardown did.
+ */
+export async function disposeOAuthSession(sessionId: string): Promise<void> {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return
+  for (const adapter of listOAuthAdapters()) {
+    try {
+      await adapter.disposeSession?.(sessionId)
+    } catch {
+      // best-effort: one adapter's failure must not block the others
+    }
+  }
+}
+
 export function disposeOAuthHost(): void {
+  // Tear down adapter-owned subprocesses (e.g. the Antigravity ACP pool)
+  // before dropping the registry, so shutdown never strands a child `agy`.
+  for (const adapter of listOAuthAdapters()) {
+    try {
+      void Promise.resolve(adapter.dispose?.()).catch(() => {})
+    } catch {}
+  }
   if (_gateway) {
     void _gateway.close().catch(() => {})
     _gateway = null

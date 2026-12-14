@@ -203,7 +203,9 @@ export type OAuthSubscriptionAdapter = {
   forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response>
   readQuota?(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot>
   onPassiveResponse?(ctx: OAuthAdapterContext, res: Response): Promise<QuotaSnapshot | null>
-  dispose?(): void
+  dispose?(): void | Promise<void>
+  /** Tear down per-session resources (e.g. one ACP subprocess in the pool). */
+  disposeSession?(sessionId: string): Promise<void> | void
 }
 
 export class OAuthCredentialExpiredError extends Error {
