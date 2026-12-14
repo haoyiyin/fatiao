@@ -1,462 +1,734 @@
 /**
- * Selfcheck for ChatGPT SIWC OAuth adapter.
+ * Selfcheck for the ChatGPT Codex OAuth adapter (chatgptSiwc.ts + chatgptCodex.ts).
+ *
+ * Why this gate exists: the adapter was migrated from the api.openai.com
+ * SIWC/dynamic-registration flow to the Codex backend reverse proxy
+ * (auth.openai.com PKCE -> chatgpt.com/backend-api/codex/responses) with WHAM
+ * quota. Every behaviour that migration changed needs a pin here so a future
+ * edit cannot silently regress to the old flow: fixed Codex client_id,
+ * PKCE local callback on 127.0.0.1, EADDRINUSE manual-paste fallback
+ * (full callback URL / `code#state` / raw code), JWT identity extraction,
+ * refresh + 401 expiry classification, forwardRequest URL/header/body
+ * transform with SSE passthrough, listModels live + curated fallback,
+ * WHAM readQuota, passive x-codex-* headers (including on 200) and the
+ * 429 Retry-After fallback, and parseRetryAfterSeconds edge cases.
+ *
+ * All servers are loopback mocks on ephemeral ports; every mock server is
+ * closed in a `finally` (closeAllConnections + close).
  *
  * run: node --import tsx apps/desktop/src/main/agent/oauth/providers/chatgptSiwc.selfcheck.mjs
  */
 
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import crypto from 'node:crypto'
 import fs from 'node:fs'
-import path from 'node:path'
 import os from 'node:os'
-import { setOAuthCredentialStore } from '../storeRef.ts'
+import path from 'node:path'
+import { createChatgptSiwcAdapter, parseRetryAfterSeconds } from './chatgptSiwc.ts'
+import { extractCodexJwtClaims, extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot } from './chatgptCodex.ts'
+import { OAuthCredentialExpiredError } from '../types.ts'
 
 let passCount = 0
 let failCount = 0
 
-function pass() { passCount++ }
-function fail(msg) { failCount++; console.error(`FAIL: ${msg}`) }
+async function check(name, fn) {
+  try {
+    await fn()
+    passCount++
+    console.log(`✓ ${name}`)
+  } catch (err) {
+    failCount++
+    console.error(`✗ ${name}: ${err && err.stack ? err.stack : err}`)
+  }
+}
 
-const TEST_DATA_ROOT = path.join(os.tmpdir(), `fatiao-chatgpt-${crypto.randomUUID()}`)
-fs.mkdirSync(TEST_DATA_ROOT, { recursive: true })
+const TEST_DATA_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'fatiao-chatgpt-codex-'))
+const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 
-let mockAuthServer
-let mockCallbackServer
-let mockCallbackPort
-let mockAuthPort
+function b64urlJson(obj) {
+  return Buffer.from(JSON.stringify(obj)).toString('base64url').replace(/=+$/, '')
+}
 
-async function startMockServers() {
-  return new Promise((resolve, reject) => {
-    // Use unique ports based on timestamp to avoid TIME_WAIT collisions
-    const base = Date.now() % 10000 + 30000
-    const cbPort = base
-    const authPort = base + 2
+function makeJwt(claims) {
+  return `${b64urlJson({ alg: 'none', typ: 'JWT' })}.${b64urlJson(claims)}.sig`
+}
 
-    const cbServer = http.createServer((req, res) => {
-      const url = new URL(req.url, `http://127.0.0.1:${mockCallbackPort}`)
-      if (url.pathname === '/auth/callback') {
-        const code = url.searchParams.get('code')
-        const clientId = url.searchParams.get('client_id') ?? 'dynamic_agent_client'
-        res.writeHead(200)
-        res.end('Authorized')
-        cbServer.emit('callback', { code, clientId })
-      } else {
-        res.writeHead(404)
-        res.end('Not found')
-      }
-    })
+const CODEX_CLAIMS = {
+  sub: 'sub-123',
+  email: 'user@example.com',
+  'https://api.openai.com/auth': { chatgpt_account_id: 'acct-123', chatgpt_plan_type: 'plus' },
+  'https://api.openai.com/profile': { email: 'user@example.com' },
+}
+const ACCESS_JWT = makeJwt(CODEX_CLAIMS)
+const ID_JWT = makeJwt({ iss: 'https://auth.openai.com', aud: CODEX_CLIENT_ID, sub: 'sub-123', email: 'user@example.com', chatgpt_plan_type: 'plus' })
 
-    cbServer.listen(cbPort, '127.0.0.1', (err) => {
-      if (err) {
-        reject(err)
-        return
-      }
-      const addr = cbServer.address()
-      mockCallbackPort = addr.port
+function makeStore() {
+  const map = new Map()
+  return {
+    map,
+    read: async (id) => map.get(id),
+    list: async () => [...map.entries()].map(([providerId, c]) => ({ providerId, type: c.type })),
+    modify: async (id, fn) => {
+      const v = await fn(map.get(id))
+      if (v === undefined) map.delete(id)
+      else map.set(id, v)
+      return v
+    },
+    delete: async (id) => { map.delete(id) },
+  }
+}
 
-      const authServer = http.createServer(async (req, res) => {
-        const url = new URL(req.url, `http://127.0.0.1:${mockAuthPort}`)
-        if (url.pathname === '/authorize') {
-          const state = url.searchParams.get('state')
-          const hostId = url.searchParams.get('ext_agent_host_id') || url.searchParams.get('host_id')
-          const authUrl = `http://127.0.0.1:${mockCallbackPort}/auth/callback?code=mock-code&state=${state}&client_id=issued-client-123`
-          res.writeHead(302, { Location: authUrl })
-          res.end()
-        } else if (url.pathname === '/oauth/token') {
-          let body = ''
-          req.on('data', (c) => { body += c })
-          req.on('end', async () => {
-            const params = new URLSearchParams(body)
-            const clientId = params.get('client_id') ?? 'dynamic_agent_client'
-            const resource = params.get('resource')
-            const now = Date.now()
-            const nonce = params.get('nonce') || 'default-nonce'
-            const idTokenPayload = Buffer.from(JSON.stringify({ iss: 'https://auth.openai.com', aud: clientId, nonce, sub: 'sub-123', email: 'user@example.com', chatgpt_plan_type: 'plus', scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct' })).toString('base64').replace(/=/g, '')
-            const idToken = `${idTokenPayload}.sig.${idTokenPayload}`
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ access_token: 'mock-access', refresh_token: 'mock-refresh', expires_in: 3600, id_token: idToken, scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct' }))
-          })
-        } else if (url.pathname === '/oauth/revoke') {
-          res.writeHead(200)
-          res.end()
-        } else {
-          res.writeHead(404)
-          res.end('Not found')
-        }
-      })
-
-      authServer.listen(authPort, '127.0.0.1', (err) => {
-        if (err) {
-          cbServer.close(() => {})
-          reject(err)
-          return
-        }
-        const addr = authServer.address()
-        mockAuthPort = addr.port
-        mockCallbackServer = cbServer
-        mockAuthServer = authServer
-        resolve()
-      })
-    })
+function readBody(req) {
+  return new Promise((resolve) => {
+    let data = ''
+    req.on('data', (c) => { data += c })
+    req.on('end', () => resolve(data))
   })
 }
 
-function stopMockServers() {
-  if (mockCallbackServer) {
-    mockCallbackServer.closeAllConnections?.()
-    mockCallbackServer.close(() => {})
-    mockCallbackServer = undefined
-  }
-  if (mockAuthServer) {
-    mockAuthServer.closeAllConnections?.()
-    mockAuthServer.close(() => {})
-    mockAuthServer = undefined
-  }
+async function startServer(handler) {
+  const srv = http.createServer(handler)
+  await new Promise((resolve, reject) => {
+    srv.once('error', reject)
+    srv.listen(0, '127.0.0.1', resolve)
+  })
+  const port = srv.address().port
+  return { srv, port, base: `http://127.0.0.1:${port}` }
 }
 
-async function testChatgptLoginPersistenceStatus() {
-  try {
-    const inMemStore = { store: {}, read: async (id) => inMemStore.store[id], modify: async (id, fn) => { inMemStore.store[id] = await fn(inMemStore.store[id]); return inMemStore.store[id] }, delete: async (id) => { delete inMemStore.store[id] } }
-    setOAuthCredentialStore(inMemStore)
-
-    let capturedAuthUrl = null
-    let capturedCallbackClientId = null
-    const fetchFn = async (url, opts) => {
-      if (url.includes('/oauth/token')) {
-        const headers = opts?.headers || {}
-        assert.equal(headers['Content-Type'], 'application/x-www-form-urlencoded', 'Token exchange must use form-encoded')
-        assert.equal(headers['Accept'], 'application/json', 'Token exchange must accept JSON')
-        const body = new URLSearchParams(opts.body)
-        assert.equal(body.get('resource'), 'https://api.openai.com/v1', 'Token exchange must include resource param')
-        assert.equal(body.get('client_id'), 'issued-client-123', 'Token exchange must use issued client_id')
-        const now = Date.now()
-        const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url').replace(/=+$/, '')
-        const expectedNonce = capturedAuthUrl?.searchParams.get('nonce') || 'test-nonce'
-        const payload = Buffer.from(JSON.stringify({ iss: 'https://auth.openai.com/', aud: 'issued-client-123', nonce: expectedNonce, sub: 'sub-123', email: 'user@example.com', chatgpt_plan_type: 'plus', exp: Math.floor(now / 1000) + 3600 })).toString('base64url').replace(/=+$/, '')
-        return { ok: true, json: async () => ({ access_token: 'mock-access', refresh_token: 'mock-refresh', expires_in: 3600, id_token: `${header}.${payload}.signature`, scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct' }) }
-      }
-      return { ok: false }
-    }
-    const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
-    const adapter = createChatgptSiwcAdapter({ fetchFn, callbackPort: 0 })
-
-    const ctx = {
-      dataRoot: TEST_DATA_ROOT,
-      signal: AbortSignal.timeout(10_000),
-      prompt: async () => '',
-      notify: () => {},
-      openExternal: async (u) => {
-        capturedAuthUrl = new URL(u)
-        assert.ok(capturedAuthUrl.searchParams.get('ext_agent_host_id')?.startsWith('urn:uuid:'), 'ext_agent_host_id must be urn:uuid:<uuid>')
-        assert.equal(capturedAuthUrl.searchParams.has('host_id'), false, 'host_id parameter must not be present')
-        assert.ok(capturedAuthUrl.searchParams.get('redirect_uri')?.endsWith('/auth/callback'), 'redirect_uri must end with /auth/callback')
-        assert.equal(capturedAuthUrl.searchParams.get('client_id'), 'dynamic_agent_client', 'client_id must be dynamic_agent_client for new registration')
-        assert.equal(capturedAuthUrl.searchParams.get('agent_name_hint'), 'Fatiao', 'agent_name_hint must be Fatiao for new registration')
-        const state = capturedAuthUrl.searchParams.get('state')
-        const redirectUri = capturedAuthUrl.searchParams.get('redirect_uri')
-        await fetch(`${redirectUri}?code=mock-code&state=${state}&client_id=issued-client-123`).catch(() => {})
-        return true
-      },
-    }
-
-    await adapter.login(ctx)
-
-    const saved = inMemStore.store['chatgpt-api']
-    assert.ok(saved, 'Default store must persist chatgpt-api')
-    assert.equal(saved.type, 'oauth', 'Type must be oauth')
-    assert.ok(saved.access, 'Must have access token')
-    assert.equal(saved.email, 'user@example.com', 'Email must match')
-    assert.equal(saved.plan, 'plus', 'Plan must be plus')
-
-    const status = await adapter.status(ctx, saved)
-    assert.equal(status.signedIn, true, 'Must be signed in')
-    assert.equal(status.status, 'connected', 'Status must be connected')
-    assert.equal(status.accountLabel, 'user@example.com', 'Account label must match email')
-    assert.equal(status.plan, 'plus', 'Plan must be plus')
-
-    pass()
-  } catch (err) {
-    fail(`ChatGPT login/persistence/status: ${err.message}`)
-  } finally {
-    setOAuthCredentialStore(undefined)
-  }
-}
-
-async function testDynamicRegistrationAndPkce() {
-  try {
-    const credStore = {
-      store: {},
-      read: async (id) => credStore.store[id],
-      modify: async (id, fn) => { credStore.store[id] = await fn(credStore.store[id]); return credStore.store[id] },
-      delete: async () => {},
-    }
-    const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
-    const adapter = createChatgptSiwcAdapter({ authBaseUrl: 'https://auth.openai.com/api/accounts', callbackPort: 1455, credentialStore: credStore })
-
-    // Verify adapter structure without full OAuth flow
-    assert.equal(adapter.id, 'chatgpt-api', 'Adapter id must be chatgpt-api')
-    assert.equal(adapter.displayName, 'ChatGPT', 'Display name must be ChatGPT')
-    assert.deepEqual(adapter.authKinds, ['pkce'], 'Auth kinds must be pkce')
-    assert.equal(adapter.quotaSupport, 'unavailable', 'Quota support must be unavailable')
-    assert.equal(adapter.defaultApi, 'openai-responses', 'Default API must be openai-responses')
-    assert.ok(typeof adapter.login === 'function', 'Login must be a function')
-    assert.ok(typeof adapter.logout === 'function', 'Logout must be a function')
-    assert.ok(typeof adapter.needsRefresh === 'function', 'NeedsRefresh must be a function')
-    assert.ok(typeof adapter.refresh === 'function', 'Refresh must be a function')
-    assert.ok(typeof adapter.listModels === 'function', 'List models must be a function')
-    assert.ok(typeof adapter.forwardRequest === 'function', 'Forward request must be a function')
-    assert.ok(typeof adapter.readQuota === 'function', 'Read quota must be a function')
-    assert.ok(typeof adapter.onPassiveResponse === 'function', 'On passive response must be a function')
-    assert.ok(typeof adapter.dispose === 'function', 'Dispose must be a function')
-    pass()
-  } catch (err) {
-    fail(`Dynamic registration/PKCE: ${err.message}`)
-  }
-}
-
-async function testNeedsRefreshAndRefresh() {
-  try {
-    const credStore = { store: {}, read: async (id) => credStore.store[id], modify: async (id, fn) => { credStore.store[id] = await fn(credStore.store[id]); return credStore.store[id] }, delete: async () => {} }
-    const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
-    const adapter = createChatgptSiwcAdapter({ authBaseUrl: 'http://127.0.0.1:9999/auth', callbackPort: 9998, credentialStore: credStore })
-    const now = Date.now()
-    // Cred expires in 10 min (600k ms) — should NOT need refresh at time 0
-    const credFar = { type: 'oauth', access: 'a', refresh: 'r', expires: now + 600_000, clientId: 'c', hostId: 'h', subject: 's', email: 'e', idToken: 't' }
-    assert.equal(adapter.needsRefresh(credFar, now), false, '10min out should not need refresh')
-    // At T+540k (6min later), only 600k-540k=60k left < 180k → needs refresh
-    assert.equal(adapter.needsRefresh(credFar, now + 540_000), true, '60k left should need refresh')
-    // Very near expiry: 1min left (< 180k)
-    const credNear = { type: 'oauth', access: 'a', refresh: 'r', expires: now + 60_000, clientId: 'c', hostId: 'h', subject: 's', email: 'e', idToken: 't' }
-    assert.equal(adapter.needsRefresh(credNear, now), true, '1min left should need refresh')
-    // Already expired
-    const credExpired = { type: 'oauth', access: 'a', refresh: 'r', expires: now - 1000, clientId: 'c', hostId: 'h', subject: 's', email: 'e', idToken: 't' }
-    assert.equal(adapter.needsRefresh(credExpired, now), true, 'Expired should need refresh')
-    pass()
-  } catch (err) {
-    fail(`NeedsRefresh: ${err.message}`)
-  }
-}
-
-async function testLogoutRevoke() {
-  try {
-    const credStore = { store: {}, read: async (id) => credStore.store[id], modify: async (id, fn) => { credStore.store[id] = await fn(credStore.store[id]); return credStore.store[id] }, delete: async () => {} }
-    const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
-    const adapter = createChatgptSiwcAdapter({ authBaseUrl: 'http://127.0.0.1:9999/auth', callbackPort: 9997, credentialStore: credStore })
-    await credStore.modify('chatgpt-api', async () => ({ type: 'oauth', access: 'a', refresh: 'r', expires: Date.now() + 100000, clientId: 'c', hostId: 'h', subject: 's', email: 'e', idToken: 't' }))
-    await adapter.logout({ dataRoot: TEST_DATA_ROOT })
-    pass()
-  } catch (err) {
-    fail(`Logout revoke: ${err.message}`)
-  }
-}
-
-async function testReadQuotaUnavailable() {
-  try {
-    const credStore = { store: {}, read: async (id) => id === 'chatgpt-api' ? { type: 'oauth', access: 'a', email: 'e', plan: 'plus' } : undefined, modify: async (id, fn) => { this.store[id] = await fn(this.store[id]); return this.store[id] }, delete: async () => {} }
-    const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
-    const adapter = createChatgptSiwcAdapter({ authBaseUrl: 'http://127.0.0.1:9999/auth', callbackPort: 9996, credentialStore: credStore })
-    const snap = await adapter.readQuota?.({ dataRoot: TEST_DATA_ROOT }, { type: 'oauth', access: 'a', email: 'e', plan: 'plus' })
-    assert.equal(snap?.status, 'unavailable', 'Status must be unavailable')
-    assert.equal(snap?.windows.length, 0, 'No windows')
-    assert.equal(snap?.usageUrl, 'https://chatgpt.com/settings/usage', 'Must have usageUrl')
-    pass()
-  } catch (err) {
-    fail(`ReadQuota unavailable: ${err.message}`)
-  }
-}
-
-async function testOnPassiveResponse429() {
-  try {
-    const credStore = { store: {}, read: async (id) => id === 'chatgpt-api' ? { type: 'oauth', access: 'a', email: 'e', plan: 'plus' } : undefined, modify: async (id, fn) => { this.store[id] = await fn(this.store[id]); return this.store[id] }, delete: async () => {} }
-    const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
-    const adapter = createChatgptSiwcAdapter({ authBaseUrl: 'http://127.0.0.1:9999/auth', callbackPort: 9995, credentialStore: credStore })
-    const mockRes = { status: 429, headers: { get: (k) => k === 'Retry-After' ? '60' : null } }
-    const snap = await adapter.onPassiveResponse?.({ dataRoot: TEST_DATA_ROOT }, mockRes)
-    assert.ok(snap, 'Must return snapshot on 429')
-    assert.equal(snap?.source, 'passive', 'Source must be passive')
-    const resetsAtMs = Date.parse(snap.windows[0].resetsAt)
-    assert.ok(!Number.isNaN(resetsAtMs), 'resetsAt must be valid date')
-    const expectedMs = Date.now() + 60_000
-    const delta = Math.abs(resetsAtMs - expectedMs)
-    assert.ok(delta < 5000, `resetsAt ${snap.windows[0].resetsAt} should be ~${expectedMs}`)
-    assert.equal(snap?.status, 'ok', 'Snapshot status must be ok when window is rejected')
-    pass()
-  } catch (err) {
-    fail(`OnPassiveResponse 429: ${err.message}`)
-  }
-}
-
-async function testReauthFlow() {
-  try {
-    const inMemStore = { store: {}, read: async (id) => inMemStore.store[id], modify: async (id, fn) => { inMemStore.store[id] = await fn(inMemStore.store[id]); return inMemStore.store[id] }, delete: async (id) => { delete inMemStore.store[id] } }
-    setOAuthCredentialStore(inMemStore)
-
-    // Pre-seed existing credential with issued client_id
-    await inMemStore.modify('chatgpt-api', async () => ({
-      type: 'oauth',
-      access: 'old-access',
-      refresh: 'old-refresh',
-      expires: Date.now() + 100000,
-      clientId: 'issued-client-123',
-      hostId: 'urn:uuid:test-host-id',
-      subject: 'sub-123',
-      email: 'user@example.com',
-      idToken: 'old-id-token',
-    }))
-
-    let capturedAuthUrl = null
-    const fetchFn = async (url, opts) => {
-      if (url.includes('/oauth/token')) {
-        const body = new URLSearchParams(opts.body)
-        assert.equal(body.get('client_id'), 'issued-client-123', 'Reauth must use same client_id')
-        assert.equal(body.get('resource'), 'https://api.openai.com/v1', 'Token exchange must include resource param')
-        const authNonce = capturedAuthUrl.searchParams.get('nonce') || 'default-nonce'
-        const now = Date.now()
-        const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url').replace(/=+$/, '')
-        const payload = Buffer.from(JSON.stringify({ iss: 'https://auth.openai.com/', aud: 'issued-client-123', nonce: authNonce, sub: 'sub-123', email: 'user@example.com', chatgpt_plan_type: 'plus', exp: Math.floor(now / 1000) + 3600 })).toString('base64url').replace(/=+$/, '')
-        return { ok: true, json: async () => ({ access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600, id_token: `${header}.${payload}.signature`, scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct' }) }
-      }
-      return { ok: false }
-    }
-    const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
-    const adapter = createChatgptSiwcAdapter({ fetchFn, callbackPort: 0 })
-
-    const ctx = {
-      dataRoot: TEST_DATA_ROOT,
-      signal: AbortSignal.timeout(10_000),
-      prompt: async () => '',
-      notify: () => {},
-      openExternal: async (u) => {
-        capturedAuthUrl = new URL(u)
-        assert.equal(capturedAuthUrl.searchParams.get('client_id'), 'issued-client-123', 'Reauth must use issued client_id')
-        assert.equal(capturedAuthUrl.searchParams.has('agent_name_hint'), false, 'Reauth must omit agent_name_hint')
-        assert.ok(capturedAuthUrl.searchParams.get('id_token_hint'), 'Reauth must include id_token_hint')
-        assert.ok(capturedAuthUrl.searchParams.get('login_hint'), 'Reauth must include login_hint')
-        const state = capturedAuthUrl.searchParams.get('state')
-        const redirectUri = capturedAuthUrl.searchParams.get('redirect_uri')
-        // Callback omits client_id to simulate reauth flow
-        await fetch(`${redirectUri}?code=mock-code&state=${state}`).catch(() => {})
-        return true
-      },
-    }
-
-    await adapter.login(ctx)
-
-    const saved = inMemStore.store['chatgpt-api']
-    assert.ok(saved, 'Must persist after reauth')
-    assert.equal(saved.clientId, 'issued-client-123', 'Must keep same client_id')
-    assert.equal(saved.subject, 'sub-123', 'Subject must match')
-
-    pass()
-  } catch (err) {
-    fail(`Reauth flow: ${err.message}`)
-  } finally {
-    setOAuthCredentialStore(undefined)
-  }
-}
-
-async function testForwardRequestPathFix() {
-  try {
-    const credStore = { store: {}, read: async (id) => id === 'chatgpt-api' ? { type: 'oauth', access: 'test-access', email: 'e', plan: 'plus', clientId: 'c', hostId: 'h', subject: 's', idToken: 't' } : undefined, modify: async (id, fn) => { this.store[id] = await fn(this.store[id]); return this.store[id] }, delete: async () => {} }
-    const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
-    const adapter = createChatgptSiwcAdapter({ authBaseUrl: 'http://127.0.0.1:9999/auth', callbackPort: 9994, credentialStore: credStore })
-
-    let capturedUrl = null
-    const mockFetch = async (url) => {
-      capturedUrl = url
-      return { ok: true, json: async () => ({ output: [] }) }
-    }
-    const customAdapter = createChatgptSiwcAdapter({ fetchFn: mockFetch, authBaseUrl: 'http://127.0.0.1:9999/auth', callbackPort: 9994, credentialStore: credStore })
-
-    const cred = credStore.store['chatgpt-api']
-    await customAdapter.forwardRequest?.(
-      { dataRoot: TEST_DATA_ROOT, signal: AbortSignal.timeout(10_000), getCredential: async () => ({ type: 'oauth', access: 'test-access', ...cred }), onResponse: async () => {} },
-      { method: 'GET', path: '/v1/responses', search: '', headers: {}, body: new Uint8Array() },
-    )
-    assert.equal(capturedUrl, 'https://api.openai.com/v1/responses', 'Path /v1/responses must become https://api.openai.com/v1/responses (no v1v1)')
-
-    pass()
-  } catch (err) {
-    fail(`Forward request path fix: ${err.message}`)
-  }
-}
-
-
-async function testRetryAfterGuardAndSeconds() {
-  try {
-    const { parseRetryAfterSeconds, createChatgptSiwcAdapter } = await import('./chatgptSiwc')
-    assert.equal(parseRetryAfterSeconds('not-a-date'), undefined, 'garbage Retry-After must not parse')
-    assert.equal(parseRetryAfterSeconds('-5'), undefined, 'negative Retry-After must not parse')
-    assert.equal(parseRetryAfterSeconds('NaN'), undefined, 'NaN Retry-After must not parse')
-    assert.equal(parseRetryAfterSeconds('120'), 120, 'delta-seconds are preserved')
-    const date = new Date(Date.now() + 60_000).toUTCString()
-    const fromDate = parseRetryAfterSeconds(date)
-    assert.ok(fromDate >= 55 && fromDate <= 61, `HTTP-date Retry-After parsed in seconds, got ${fromDate}`)
-    pass()
-
-    const adapter = createChatgptSiwcAdapter({ fetchFn: async () => new Response('{}'), callbackPort: 0 })
-    for (const header of ['not-a-date', '-1', 'NaN', '99999999999999999999999999']) {
-      const res = new Response('{}', { status: 429, headers: { 'Retry-After': header } })
-      const snap = await adapter.onPassiveResponse({ dataRoot: TEST_DATA_ROOT }, res)
-      assert.ok(snap, `must still produce a snapshot for ${header}`)
-      const win = snap.windows[0]
-      assert.ok(typeof win.resetsAt === 'string', 'resetsAt must be a string')
-      assert.ok(!Number.isNaN(Date.parse(win.resetsAt)), `resetsAt must be a valid ISO date, got ${win.resetsAt}`)
-      assert.ok(win.spanSeconds > 0 && win.spanSeconds <= 86_400, `spanSeconds must be seconds, got ${win.spanSeconds}`)
-    }
-    pass()
-  } catch (err) {
-    fail(`Retry-After guard: ${err.message}`)
-  }
-}
-
-async function testRefresh401Expired() {
-  try {
-    const { createChatgptSiwcAdapter } = await import('./chatgptSiwc')
-    const { OAuthCredentialExpiredError } = await import('../types')
-    const entries = new Map([['chatgpt-api', { type: 'oauth', access: 'a', refresh: 'r', clientId: 'c', expires: Date.now() + 3600_000 }]])
-    const store = {
-      read: async (k) => entries.get(k),
-      modify: async (k, fn) => { const v = await fn(entries.get(k)); entries.set(k, v); return v },
-      delete: async (k) => { entries.delete(k) },
-    }
-    const fetchFn = async () => new Response('{"error":"invalid_grant"}', { status: 401 })
-    const adapter = createChatgptSiwcAdapter({ fetchFn, authBaseUrl: 'https://auth.example', credentialStore: store })
-    let threw = null
-    try {
-      await adapter.refresh({ dataRoot: TEST_DATA_ROOT }, entries.get('chatgpt-api'))
-    } catch (err) {
-      threw = err
-    }
-    assert.ok(threw instanceof OAuthCredentialExpiredError, 'HTTP 401 refresh must throw OAuthCredentialExpiredError')
-    pass()
-  } catch (err) {
-    fail(`Refresh 401 classification: ${err.message}`)
-  }
+async function closeServer(srv) {
+  if (!srv) return
+  try { srv.closeAllConnections?.() } catch { /* already closed */ }
+  await new Promise((resolve) => {
+    let done = false
+    const finish = () => { if (!done) { done = true; resolve() } }
+    srv.close(finish)
+    setTimeout(finish, 1000).unref?.()
+  })
 }
 
 async function runAllTests() {
-  try {
-    await testDynamicRegistrationAndPkce()
-    await testNeedsRefreshAndRefresh()
-    await testLogoutRevoke()
-    await testReadQuotaUnavailable()
-    await testOnPassiveResponse429()
-    await testChatgptLoginPersistenceStatus()
-    await testReauthFlow()
-    await testForwardRequestPathFix()
-    await testRetryAfterGuardAndSeconds()
-    await testRefresh401Expired()
-    console.log(`${passCount} passed, ${failCount} failed`)
-    process.exit(failCount > 0 ? 1 : 0)
-  } catch (err) {
-    console.error(`Fatal: ${err.message}`)
-    console.error(`${passCount} passed, ${failCount + 1} failed`)
-    process.exit(1)
-  } finally {
-    fs.rmSync(TEST_DATA_ROOT, { recursive: true, force: true })
+  // ── Adapter shape / hybrid quota ──────────────────────────────────────────
+  await check('adapter shape: pkce, quotaSupport hybrid, openai-responses', async () => {
+    const adapter = createChatgptSiwcAdapter({ credentialStore: makeStore(), callbackPort: 0 })
+    assert.equal(adapter.id, 'chatgpt-api')
+    assert.equal(adapter.displayName, 'ChatGPT')
+    assert.deepEqual([...adapter.authKinds], ['pkce'])
+    assert.equal(adapter.quotaSupport, 'hybrid', 'WHAM active quota + passive x-codex-* headers require hybrid')
+    assert.equal(adapter.defaultApi, 'openai-responses')
+    assert.equal(adapter.usageUrl, 'https://chatgpt.com/settings/usage')
+    for (const m of ['login', 'logout', 'needsRefresh', 'refresh', 'listModels', 'forwardRequest', 'readQuota', 'onPassiveResponse', 'dispose']) {
+      assert.equal(typeof adapter[m], 'function', `${m} must be a function`)
+    }
+  })
+
+  // ── JWT claims / identity extraction ──────────────────────────────────────
+  await check('JWT claims + Codex identity extraction (access, id_token fallback, defaults, failures)', async () => {
+    const claims = extractCodexJwtClaims(ACCESS_JWT)
+    assert.equal(claims.sub, 'sub-123')
+    assert.throws(() => extractCodexJwtClaims('not-a-jwt'), /Invalid JWT/)
+    assert.throws(() => extractCodexJwtClaims('a.b'), /Invalid JWT/)
+
+    const fromAccess = extractCodexIdentity({ type: 'oauth', access: ACCESS_JWT, idToken: '', extra: {} })
+    assert.equal(fromAccess.accountId, 'acct-123')
+    assert.equal(fromAccess.email, 'user@example.com')
+    assert.equal(fromAccess.plan, 'plus')
+    assert.equal(fromAccess.subject, 'sub-123')
+
+    const fromIdToken = extractCodexIdentity({ type: 'oauth', access: '', idToken: ACCESS_JWT })
+    assert.equal(fromIdToken.accountId, 'acct-123', 'id_token fallback must supply identity when access is empty')
+
+    const noPlan = makeJwt({ sub: 's1', email: 'a@b.c', 'https://api.openai.com/auth': { chatgpt_account_id: 'acct-9' } })
+    assert.equal(extractCodexIdentity({ type: 'oauth', access: noPlan }).plan, 'free', 'plan defaults to free')
+
+    const noAccount = makeJwt({ sub: 's1', email: 'a@b.c' })
+    assert.throws(() => extractCodexIdentity({ type: 'oauth', access: noAccount }), /chatgpt_account_id/)
+    const noEmail = makeJwt({ sub: 's1', 'https://api.openai.com/auth': { chatgpt_account_id: 'acct-9' } })
+    assert.throws(() => extractCodexIdentity({ type: 'oauth', access: noEmail }), /email/)
+  })
+
+  // ── Body transform ────────────────────────────────────────────────────────
+  await check('transformToCodexResponsesBody: store/stream, system->instructions, strips, tool strict', async () => {
+    const out = transformToCodexResponsesBody({
+      model: 'gpt-5',
+      store: true,
+      stream: false,
+      max_output_tokens: 100,
+      max_tokens: 50,
+      prompt_cache_retention: '24h',
+      previous_response_id: 'resp_1',
+      truncation: 'auto',
+      user: 'u1',
+      metadata: { a: 1 },
+      safety_identifier: 'x',
+      stream_options: { include_usage: true },
+      reasoning: { effort: 'high' },
+      tools: [
+        { type: 'function', name: 't1', strict: true },
+        { type: 'function', name: 't2', strict: false },
+        { type: 'function', name: 't3' },
+      ],
+      input: [
+        { role: 'system', content: 'Be terse.' },
+        { role: 'developer', content: [{ type: 'input_text', text: 'Use tools.' }] },
+        { role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+      ],
+    })
+    assert.equal(out.store, false)
+    assert.equal(out.stream, true)
+    assert.equal(out.instructions, 'Be terse.\n\nUse tools.')
+    assert.equal(out.input.length, 1, 'system/developer items move to instructions')
+    assert.equal(out.input[0].role, 'user')
+    for (const f of ['max_output_tokens', 'max_tokens', 'prompt_cache_retention', 'previous_response_id', 'truncation', 'user', 'metadata', 'safety_identifier', 'stream_options']) {
+      assert.equal(out[f], undefined, `${f} must be stripped`)
+    }
+    assert.ok(!('strict' in out.tools[0]) && !('strict' in out.tools[1]), 'tool strict must be stripped')
+    assert.deepEqual(out.include, ['reasoning.encrypted_content'])
+
+    const strOut = transformToCodexResponsesBody({ model: 'gpt-5', input: 'plain hi' })
+    assert.equal(strOut.instructions, 'You are a helpful assistant.', 'default instructions when no system items')
+    assert.deepEqual(strOut.input, [{ role: 'user', content: [{ type: 'input_text', text: 'plain hi' }] }])
+
+    const bare = transformToCodexResponsesBody({ model: 'gpt-5', input: [{ role: 'user', content: 'hi' }] })
+    assert.equal(bare.instructions, 'You are a helpful assistant.')
+  })
+
+  // ── needsRefresh boundaries ───────────────────────────────────────────────
+  await check('needsRefresh: 180s boundary, expired, missing expiry', async () => {
+    const adapter = createChatgptSiwcAdapter({ credentialStore: makeStore(), callbackPort: 0 })
+    const now = Date.now()
+    const base = { type: 'oauth', access: 'a', refresh: 'r' }
+    assert.equal(adapter.needsRefresh({ ...base }, now), false, 'no expiry -> false')
+    assert.equal(adapter.needsRefresh({ ...base, expires: now + 600_000 }, now), false)
+    assert.equal(adapter.needsRefresh({ ...base, expires: now + 180_001 }, now), false)
+    assert.equal(adapter.needsRefresh({ ...base, expires: now + 180_000 }, now), true, 'exactly 180s left -> refresh')
+    assert.equal(adapter.needsRefresh({ ...base, expires: now + 60_000 }, now), true)
+    assert.equal(adapter.needsRefresh({ ...base, expires: now - 1000 }, now), true, 'expired -> refresh')
+  })
+
+  // ── parseRetryAfterSeconds edges ──────────────────────────────────────────
+  await check('parseRetryAfterSeconds: delta, ceil, HTTP-date, garbage/negative/huge', async () => {
+    assert.equal(parseRetryAfterSeconds(null), undefined)
+    assert.equal(parseRetryAfterSeconds(undefined), undefined)
+    assert.equal(parseRetryAfterSeconds(''), undefined)
+    assert.equal(parseRetryAfterSeconds('   '), undefined)
+    assert.equal(parseRetryAfterSeconds('0'), undefined)
+    assert.equal(parseRetryAfterSeconds('-5'), undefined)
+    assert.equal(parseRetryAfterSeconds('NaN'), undefined)
+    assert.equal(parseRetryAfterSeconds('not-a-date'), undefined)
+    assert.equal(parseRetryAfterSeconds('12-3'), undefined, 'bare year-like numerics must not parse as dates')
+    assert.equal(parseRetryAfterSeconds('99999999999999999999'), undefined, 'absurd spans rejected')
+    assert.equal(parseRetryAfterSeconds('120'), 120)
+    assert.equal(parseRetryAfterSeconds(' 45 '), 45)
+    assert.equal(parseRetryAfterSeconds('120.2'), 121, 'fractional seconds ceil')
+    const future = parseRetryAfterSeconds(new Date(Date.now() + 60_000).toUTCString())
+    assert.ok(future >= 55 && future <= 61, `HTTP-date ~60s, got ${future}`)
+    assert.equal(parseRetryAfterSeconds(new Date(Date.now() - 60_000).toUTCString()), 1, 'past HTTP-date clamps to 1s')
+  })
+
+  // ── PKCE local callback login (mock auth server) ──────────────────────────
+  await check('login: PKCE local callback persists Codex identity', async () => {
+    let tokenParams = null
+    let authSrv
+    try {
+      const started = await startServer(async (req, res) => {
+        const url = new URL(req.url, 'http://127.0.0.1')
+        if (req.method === 'POST' && url.pathname === '/oauth/token') {
+          tokenParams = new URLSearchParams(await readBody(req))
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ access_token: ACCESS_JWT, refresh_token: 'refresh-1', expires_in: 3600, id_token: ID_JWT }))
+          return
+        }
+        res.writeHead(404); res.end('Not found')
+      })
+      authSrv = started.srv
+      const store = makeStore()
+      const adapter = createChatgptSiwcAdapter({ authBaseUrl: started.base, callbackPort: 0, credentialStore: store })
+      let capturedAuthUrl = null
+      const ctx = {
+        dataRoot: TEST_DATA_ROOT,
+        signal: AbortSignal.timeout(10_000),
+        prompt: async () => { throw new Error('prompt must not be used when the callback server binds') },
+        notify: (ev) => { if (ev.type === 'auth_url') capturedAuthUrl = new URL(ev.url) },
+        openExternal: async (u) => {
+          const authUrl = new URL(u)
+          capturedAuthUrl = authUrl
+          assert.equal(authUrl.pathname, '/oauth/authorize')
+          assert.equal(authUrl.searchParams.get('client_id'), CODEX_CLIENT_ID)
+          assert.equal(authUrl.searchParams.get('response_type'), 'code')
+          assert.equal(authUrl.searchParams.get('scope'), 'openid profile email offline_access')
+          assert.ok(authUrl.searchParams.get('code_challenge'), 'PKCE challenge present')
+          assert.ok((authUrl.searchParams.get('code_challenge') || '').length >= 43, 'S256 challenge is 43+ chars')
+          assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256')
+          assert.equal(authUrl.searchParams.get('codex_cli_simplified_flow'), 'true')
+          assert.equal(authUrl.searchParams.get('id_token_add_organizations'), 'true')
+          assert.equal(authUrl.searchParams.get('originator'), 'pi')
+          assert.ok(authUrl.searchParams.get('state'), 'state present')
+          const redirectUri = authUrl.searchParams.get('redirect_uri')
+          assert.ok(redirectUri.startsWith('http://127.0.0.1:'), 'loopback redirect_uri')
+          assert.ok(redirectUri.endsWith('/auth/callback'))
+          const state = authUrl.searchParams.get('state')
+          await fetch(`${redirectUri}?code=code-pkce&state=${state}`).then((r) => r.text()).catch(() => {})
+          return true
+        },
+      }
+      await adapter.login(ctx)
+
+      assert.ok(tokenParams, 'token endpoint must be called')
+      assert.equal(tokenParams.get('grant_type'), 'authorization_code')
+      assert.equal(tokenParams.get('code'), 'code-pkce')
+      assert.equal(tokenParams.get('client_id'), CODEX_CLIENT_ID)
+      assert.ok((tokenParams.get('code_verifier') || '').length >= 43, 'PKCE verifier sent')
+      assert.ok(tokenParams.get('redirect_uri')?.endsWith('/auth/callback'))
+
+      const saved = store.map.get('chatgpt-api')
+      assert.ok(saved, 'credential persisted')
+      assert.equal(saved.access, ACCESS_JWT)
+      assert.equal(saved.refresh, 'refresh-1')
+      assert.equal(saved.clientId, CODEX_CLIENT_ID)
+      assert.equal(saved.email, 'user@example.com')
+      assert.equal(saved.accountLabel, 'user@example.com')
+      assert.equal(saved.plan, 'plus')
+      assert.equal(saved.subject, 'sub-123')
+      assert.equal(saved.extra?.accountId, 'acct-123', 'chatgpt_account_id stored in extra')
+      assert.match(saved.hostId || '', /^urn:uuid:/)
+      assert.ok(saved.expires > Date.now() + 3_500_000, 'expiry ~1h out')
+
+      const status = await adapter.status({ dataRoot: TEST_DATA_ROOT }, saved)
+      assert.deepEqual(
+        { signedIn: status.signedIn, status: status.status, accountLabel: status.accountLabel, plan: status.plan },
+        { signedIn: true, status: 'connected', accountLabel: 'user@example.com', plan: 'plus' },
+      )
+    } finally {
+      await closeServer(authSrv)
+    }
+  })
+
+  // ── EADDRINUSE manual-paste fallback: full URL / code#state / raw code ────
+  for (const variant of ['full-url', 'code-hash-state', 'raw-code']) {
+    await check(`login fallback: EADDRINUSE manual paste (${variant})`, async () => {
+      let tokenCode = null
+      let authSrv
+      let blockerSrv
+      try {
+        const auth = await startServer(async (req, res) => {
+          const url = new URL(req.url, 'http://127.0.0.1')
+          if (req.method === 'POST' && url.pathname === '/oauth/token') {
+            const params = new URLSearchParams(await readBody(req))
+            tokenCode = params.get('code')
+            assert.equal(params.get('client_id'), CODEX_CLIENT_ID)
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ access_token: ACCESS_JWT, refresh_token: 'refresh-fb', expires_in: 3600, id_token: ID_JWT }))
+            return
+          }
+          res.writeHead(404); res.end('Not found')
+        })
+        authSrv = auth.srv
+        const blocker = await startServer((req, res) => { res.writeHead(200); res.end('occupied') })
+        blockerSrv = blocker.srv
+
+        const store = makeStore()
+        const adapter = createChatgptSiwcAdapter({ authBaseUrl: auth.base, callbackPort: blocker.port, credentialStore: store })
+        let captured = null
+        let promptSeen = null
+        const ctx = {
+          dataRoot: TEST_DATA_ROOT,
+          signal: AbortSignal.timeout(10_000),
+          notify: (ev) => { if (ev.type === 'auth_url') captured = new URL(ev.url) },
+          openExternal: async (u) => { captured = new URL(u); return true },
+          prompt: async (p) => {
+            promptSeen = p
+            const state = captured?.searchParams.get('state') || 'state-x'
+            if (variant === 'full-url') return `http://127.0.0.1:${blocker.port}/auth/callback?code=pasted-code&state=${state}`
+            if (variant === 'code-hash-state') return `pasted-code#${state}`
+            return 'pasted-code'
+          },
+        }
+        await adapter.login(ctx)
+        assert.ok(promptSeen, 'manual prompt must be shown when the callback port is taken')
+        assert.ok(captured, 'authorize URL must be surfaced before prompting')
+        assert.equal(tokenCode, 'pasted-code', `token exchange must use the pasted code (${variant})`)
+        const saved = store.map.get('chatgpt-api')
+        assert.ok(saved, 'credential persisted from fallback login')
+        assert.equal(saved.extra?.accountId, 'acct-123')
+      } finally {
+        await closeServer(blockerSrv)
+        await closeServer(authSrv)
+      }
+    })
   }
+
+  // ── refresh: success rotation + 401 expiry + missing token ────────────────
+  await check('refresh: rotates tokens, 401 -> OAuthCredentialExpiredError, no-token guard', async () => {
+    let refreshSrv
+    try {
+      const refreshedAccess = makeJwt({ ...CODEX_CLAIMS, jti: 'rotated' })
+      const started = await startServer(async (req, res) => {
+        const url = new URL(req.url, 'http://127.0.0.1')
+        if (req.method === 'POST' && url.pathname === '/oauth/token') {
+          const params = new URLSearchParams(await readBody(req))
+          assert.equal(params.get('grant_type'), 'refresh_token')
+          assert.equal(params.get('client_id'), CODEX_CLIENT_ID)
+          if (params.get('refresh_token') === 'bad-refresh') {
+            res.writeHead(401, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'invalid_grant' }))
+            return
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ access_token: refreshedAccess, refresh_token: 'refresh-2', expires_in: 3600 }))
+          return
+        }
+        res.writeHead(404); res.end('Not found')
+      })
+      refreshSrv = started.srv
+      const store = makeStore()
+      store.map.set('chatgpt-api', { type: 'oauth', access: ACCESS_JWT, refresh: 'refresh-1', expires: Date.now() - 1000, clientId: CODEX_CLIENT_ID, email: 'user@example.com', extra: { accountId: 'acct-123' } })
+      const adapter = createChatgptSiwcAdapter({ authBaseUrl: started.base, callbackPort: 0, credentialStore: store })
+
+      const saved = await adapter.refresh({ dataRoot: TEST_DATA_ROOT }, store.map.get('chatgpt-api'))
+      assert.equal(saved.access, refreshedAccess)
+      assert.equal(saved.refresh, 'refresh-2', 'rotated refresh token persisted')
+      assert.ok(saved.expires > Date.now(), 'expiry renewed')
+      assert.equal(store.map.get('chatgpt-api').access, refreshedAccess, 'store updated in place')
+
+      await assert.rejects(
+        () => adapter.refresh({ dataRoot: TEST_DATA_ROOT }, { type: 'oauth', access: 'a', refresh: 'bad-refresh', clientId: CODEX_CLIENT_ID, expires: 1 }),
+        (err) => err instanceof OAuthCredentialExpiredError,
+        'HTTP 401 refresh must throw OAuthCredentialExpiredError',
+      )
+      await assert.rejects(
+        () => adapter.refresh({ dataRoot: TEST_DATA_ROOT }, { type: 'oauth', access: 'a', expires: 1 }),
+        /No refresh token/,
+      )
+    } finally {
+      await closeServer(refreshSrv)
+    }
+  })
+
+  // ── logout revoke ─────────────────────────────────────────────────────────
+  await check('logout: best-effort revoke with stored refresh token + clientId', async () => {
+    let revokeParams = null
+    let srv
+    try {
+      const started = await startServer(async (req, res) => {
+        const url = new URL(req.url, 'http://127.0.0.1')
+        if (req.method === 'POST' && url.pathname === '/oauth/revoke') {
+          revokeParams = new URLSearchParams(await readBody(req))
+          res.writeHead(200); res.end()
+          return
+        }
+        res.writeHead(404); res.end('Not found')
+      })
+      srv = started.srv
+      const store = makeStore()
+      store.map.set('chatgpt-api', { type: 'oauth', access: 'a', refresh: 'refresh-9', clientId: CODEX_CLIENT_ID, expires: Date.now() + 1000 })
+      const adapter = createChatgptSiwcAdapter({ authBaseUrl: started.base, callbackPort: 0, credentialStore: store })
+      await adapter.logout({ dataRoot: TEST_DATA_ROOT })
+      assert.ok(revokeParams, 'revoke endpoint called')
+      assert.equal(revokeParams.get('token'), 'refresh-9')
+      assert.equal(revokeParams.get('client_id'), CODEX_CLIENT_ID)
+      assert.equal(revokeParams.get('token_type_hint'), 'refresh_token')
+    } finally {
+      await closeServer(srv)
+    }
+  })
+
+  // ── forwardRequest: /codex/responses URL, headers, body transform, SSE ────
+  await check('forwardRequest: Codex URL + headers + body transform + SSE passthrough', async () => {
+    const seen = []
+    let srv
+    try {
+      const started = await startServer(async (req, res) => {
+        const body = await readBody(req)
+        seen.push({ method: req.method, url: req.url, headers: req.headers, body })
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
+        res.end('data: {"type":"response.output_text.delta","delta":"Hel"}\n\ndata: [DONE]\n\n')
+      })
+      srv = started.srv
+      const cred = { type: 'oauth', access: ACCESS_JWT, refresh: 'r', expires: Date.now() + 3600_000, clientId: CODEX_CLIENT_ID, email: 'user@example.com', extra: { accountId: 'acct-123' } }
+      let passiveRes = null
+      const adapter = createChatgptSiwcAdapter({ codexBaseUrl: started.base, callbackPort: 0, credentialStore: makeStore() })
+      const fwdCtx = {
+        dataRoot: TEST_DATA_ROOT,
+        signal: AbortSignal.timeout(10_000),
+        getCredential: async () => cred,
+        forceRefresh: async () => cred,
+        onResponse: async (res) => { passiveRes = res },
+      }
+      const reqBody = Buffer.from(JSON.stringify({
+        model: 'gpt-5',
+        store: true,
+        stream: false,
+        max_output_tokens: 100,
+        user: 'must-strip',
+        prompt_cache_key: 'cache-key-1',
+        tools: [{ type: 'function', name: 't', strict: true }],
+        input: [
+          { role: 'system', content: 'Be terse.' },
+          { role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+        ],
+      }))
+      const res = await adapter.forwardRequest(fwdCtx, {
+        method: 'POST',
+        path: '/responses',
+        search: '?stream=true',
+        headers: {
+          authorization: 'Bearer gateway-bearer-must-not-leak',
+          cookie: 'secret-cookie',
+          'x-api-key': 'secret-key',
+          'x-session-id': 'sess-1',
+          'content-type': 'application/json',
+        },
+        body: new Uint8Array(reqBody),
+      })
+      assert.ok(passiveRes === res, 'onResponse must be invoked with the upstream response')
+
+      assert.equal(seen.length, 1)
+      const hit = seen[0]
+      assert.equal(hit.method, 'POST')
+      assert.ok(hit.url.startsWith('/codex/responses'), `upstream path must be /codex/responses, got ${hit.url}`)
+      assert.ok(hit.url.includes('stream=true'), 'search string preserved')
+      assert.equal(hit.headers.authorization, `Bearer ${ACCESS_JWT}`)
+      assert.equal(hit.headers['chatgpt-account-id'], 'acct-123')
+      assert.equal(hit.headers.originator, 'pi')
+      assert.equal(hit.headers['openai-beta'], 'responses=experimental')
+      assert.equal(hit.headers.accept, 'text/event-stream')
+      assert.equal(hit.headers['content-type'], 'application/json')
+      assert.equal(hit.headers['session-id'], 'sess-1')
+      assert.equal(hit.headers['x-client-request-id'], 'sess-1')
+      assert.equal(hit.headers.cookie, undefined, 'incoming cookie must be stripped')
+      assert.equal(hit.headers['x-api-key'], undefined, 'incoming x-api-key must be stripped')
+
+      const sent = JSON.parse(hit.body)
+      assert.equal(sent.store, false)
+      assert.equal(sent.stream, true)
+      assert.equal(sent.instructions, 'Be terse.')
+      assert.equal(sent.input.length, 1)
+      assert.equal(sent.max_output_tokens, undefined)
+      assert.equal(sent.user, undefined)
+      assert.ok(!('strict' in sent.tools[0]), 'tool strict stripped')
+
+      const sse = await res.text()
+      assert.ok(sse.includes('response.output_text.delta'), 'SSE delta passthrough')
+      assert.ok(sse.includes('Hel'))
+      assert.ok(sse.includes('[DONE]'))
+
+      // Path variants collapse to the same Codex endpoint (no double prefix).
+      for (const p of ['/v1/responses', '/responses', '/v1/responses/extra']) {
+        const r = await adapter.forwardRequest(fwdCtx, { method: 'POST', path: p, search: '', headers: {}, body: new Uint8Array() })
+        await r.text()
+      }
+      const paths = seen.slice(1).map((s) => s.url)
+      assert.deepEqual(paths, ['/codex/responses', '/codex/responses', '/codex/responses/extra'])
+    } finally {
+      await closeServer(srv)
+    }
+  })
+
+  // ── listModels: live mapping + fallback catalog ───────────────────────────
+  await check('listModels: live /codex/models mapping + curated fallback on failure', async () => {
+    let modelsHeaders = null
+    let srv
+    try {
+      const started = await startServer(async (req, res) => {
+        const url = new URL(req.url, 'http://127.0.0.1')
+        if (url.pathname === '/codex/models') {
+          modelsHeaders = req.headers
+          assert.equal(url.searchParams.get('client_version'), '0.101.0')
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({
+            models: [
+              { slug: 'gpt-live', display_name: 'GPT Live', context_window: 999000, max_output_tokens: 111000, input_modalities: ['text'], reasoning: true },
+              { id: 'gpt-idonly', name: 'By Id' },
+            ],
+          }))
+          return
+        }
+        res.writeHead(404); res.end()
+      })
+      srv = started.srv
+      const cred = { type: 'oauth', access: ACCESS_JWT, extra: { accountId: 'acct-123' } }
+      const adapter = createChatgptSiwcAdapter({ codexBaseUrl: started.base, callbackPort: 0, credentialStore: makeStore() })
+      const models = await adapter.listModels({ dataRoot: TEST_DATA_ROOT }, cred)
+      assert.equal(models.length, 2)
+      assert.equal(models[0].id, 'gpt-live')
+      assert.equal(models[0].name, 'GPT Live')
+      assert.equal(models[0].contextWindow, 999000)
+      assert.equal(models[0].maxTokens, 111000)
+      assert.equal(models[0].api, 'openai-responses')
+      assert.equal(models[1].id, 'gpt-idonly', 'id fallback when slug missing')
+      assert.equal(models[1].contextWindow, 272000, 'default context window')
+      assert.equal(modelsHeaders.authorization, `Bearer ${ACCESS_JWT}`)
+      assert.equal(modelsHeaders['chatgpt-account-id'], 'acct-123')
+      assert.equal(modelsHeaders.originator, 'pi')
+
+      const failing = createChatgptSiwcAdapter({
+        codexBaseUrl: started.base,
+        callbackPort: 0,
+        credentialStore: makeStore(),
+        fetchFn: async () => new Response('boom', { status: 500 }),
+      })
+      const fallback = await failing.listModels({ dataRoot: TEST_DATA_ROOT }, cred)
+      assert.ok(fallback.length >= 6, 'curated fallback catalog returned on HTTP failure')
+      assert.ok(fallback.some((m) => m.id === 'gpt-5.4'))
+      assert.ok(fallback.some((m) => m.id === 'gpt-5.3-codex-spark'))
+      assert.ok(fallback.every((m) => m.api === 'openai-responses'))
+    } finally {
+      await closeServer(srv)
+    }
+  })
+
+  // ── readQuota: WHAM windows + 401 expiry ──────────────────────────────────
+  await check('readQuota: WHAM primary/secondary/additional windows + 401 expiry', async () => {
+    let mode = 'ok'
+    let whamHeaders = null
+    let srv
+    try {
+      const resetAt = Math.floor(Date.now() / 1000) + 7200
+      const started = await startServer(async (req, res) => {
+        const url = new URL(req.url, 'http://127.0.0.1')
+        if (url.pathname === '/wham/usage') {
+          whamHeaders = req.headers
+          if (mode === '401') {
+            res.writeHead(401, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'unauthorized' }))
+            return
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({
+            plan_type: 'plus',
+            rate_limit: {
+              primary_window: { limit_window_seconds: 18000, used_percent: 42, reset_at: resetAt },
+              secondary_window: { limit_window_seconds: 604800, used_percent: 85, reset_after_seconds: 86400 },
+            },
+            additional_rate_limits: [
+              { id: 'add-1', name: 'Extra', limit_window_seconds: 3600, used_percent: 100, reset_after_seconds: 60 },
+            ],
+          }))
+          return
+        }
+        res.writeHead(404); res.end()
+      })
+      srv = started.srv
+      const cred = { type: 'oauth', access: ACCESS_JWT, email: 'user@example.com', plan: 'plus', extra: { accountId: 'acct-123' } }
+      const adapter = createChatgptSiwcAdapter({ codexBaseUrl: started.base, callbackPort: 0, credentialStore: makeStore() })
+
+      const snap = await adapter.readQuota({ dataRoot: TEST_DATA_ROOT }, cred)
+      assert.equal(snap.providerId, 'chatgpt-api')
+      assert.equal(snap.status, 'ok')
+      assert.equal(snap.source, 'active')
+      assert.equal(snap.plan, 'plus')
+      assert.equal(snap.accountLabel, 'user@example.com')
+      assert.equal(snap.usageUrl, 'https://chatgpt.com/settings/usage')
+      assert.equal(whamHeaders.authorization, `Bearer ${ACCESS_JWT}`)
+      assert.equal(whamHeaders['chatgpt-account-id'], 'acct-123')
+
+      assert.equal(snap.windows.length, 3)
+      const [primary, secondary, extraWin] = snap.windows
+      assert.equal(primary.id, 'primary')
+      assert.equal(primary.name, '5h')
+      assert.equal(primary.used, 42)
+      assert.equal(primary.spanSeconds, 18000)
+      assert.equal(primary.status, 'ok')
+      assert.equal(primary.resetsAt, new Date(resetAt * 1000).toISOString())
+      assert.equal(secondary.id, 'secondary')
+      assert.equal(secondary.name, '7d')
+      assert.equal(secondary.used, 85)
+      assert.equal(secondary.status, 'warn', '>=80% is warn')
+      assert.ok(Math.abs(Date.parse(secondary.resetsAt) - (Date.now() + 86400_000)) < 5000, 'reset_after_seconds honored')
+      assert.equal(extraWin.id, 'add-1')
+      assert.equal(extraWin.status, 'rejected', '>=100% is rejected')
+
+      // Direct parser pin (empty payload -> unavailable snapshot).
+      const empty = parseWhamUsageSnapshot({}, cred)
+      assert.equal(empty.status, 'unavailable')
+      assert.equal(empty.windows.length, 0)
+
+      mode = '401'
+      await assert.rejects(
+        () => adapter.readQuota({ dataRoot: TEST_DATA_ROOT }, cred),
+        (err) => err instanceof OAuthCredentialExpiredError,
+        'WHAM 401 must throw OAuthCredentialExpiredError',
+      )
+    } finally {
+      await closeServer(srv)
+    }
+  })
+
+  // ── onPassiveResponse: x-codex-* on 200/429, Retry-After fallback, nulls ──
+  await check('onPassiveResponse: x-codex-* headers (200 + 429), Retry-After fallback, null cases', async () => {
+    const adapter = createChatgptSiwcAdapter({ callbackPort: 0, credentialStore: makeStore() })
+    const ctx = { dataRoot: TEST_DATA_ROOT }
+
+    const okRes = new Response('{}', {
+      status: 200,
+      headers: {
+        'x-codex-primary-used-percent': '10',
+        'x-codex-primary-window-minutes': '300',
+        'x-codex-primary-reset-after-seconds': '120',
+        'x-codex-secondary-used-percent': '90',
+        'x-codex-secondary-window-minutes': '10080',
+        'x-codex-secondary-reset-after-seconds': '5000',
+      },
+    })
+    const snap200 = await adapter.onPassiveResponse(ctx, okRes)
+    assert.ok(snap200, '200 with x-codex-* headers must produce a passive snapshot')
+    assert.equal(snap200.source, 'passive')
+    assert.equal(snap200.providerId, 'chatgpt-api')
+    assert.equal(snap200.windows.length, 2)
+    assert.equal(snap200.windows[0].id, 'primary')
+    assert.equal(snap200.windows[0].used, 10)
+    assert.equal(snap200.windows[0].name, '300m')
+    assert.equal(snap200.windows[0].spanSeconds, 18000)
+    assert.equal(snap200.windows[0].status, 'ok')
+    assert.ok(Math.abs(Date.parse(snap200.windows[0].resetsAt) - (Date.now() + 120_000)) < 5000)
+    assert.equal(snap200.windows[1].id, 'secondary')
+    assert.equal(snap200.windows[1].status, 'warn')
+
+    const limitRes = new Response('{}', {
+      status: 429,
+      headers: {
+        'x-codex-primary-used-percent': '100',
+        'x-codex-primary-window-minutes': '300',
+        'x-codex-primary-reset-after-seconds': '600',
+      },
+    })
+    const snap429 = await adapter.onPassiveResponse(ctx, limitRes)
+    assert.ok(snap429)
+    assert.equal(snap429.windows[0].status, 'rejected')
+
+    const retryRes = new Response('{}', { status: 429, headers: { 'Retry-After': '120' } })
+    const snapRetry = await adapter.onPassiveResponse(ctx, retryRes)
+    assert.ok(snapRetry)
+    assert.equal(snapRetry.windows.length, 1)
+    assert.equal(snapRetry.windows[0].id, 'rate_limit')
+    assert.equal(snapRetry.windows[0].used, 100)
+    assert.equal(snapRetry.windows[0].spanSeconds, 120)
+    assert.equal(snapRetry.windows[0].status, 'rejected')
+    assert.ok(Math.abs(Date.parse(snapRetry.windows[0].resetsAt) - (Date.now() + 120_000)) < 5000)
+
+    for (const header of ['not-a-date', '-1', 'NaN', '99999999999999999999999999']) {
+      const res = new Response('{}', { status: 429, headers: { 'Retry-After': header } })
+      const snap = await adapter.onPassiveResponse(ctx, res)
+      assert.ok(snap, `snapshot for garbage Retry-After ${header}`)
+      const win = snap.windows[0]
+      assert.ok(!Number.isNaN(Date.parse(win.resetsAt)), `valid resetsAt for ${header}`)
+      assert.equal(win.spanSeconds, 60, 'garbage Retry-After falls back to 60s')
+    }
+
+    assert.equal(await adapter.onPassiveResponse(ctx, new Response('{}', { status: 200 })), null, '200 without headers -> null')
+    assert.equal(await adapter.onPassiveResponse(ctx, new Response('{}', { status: 500 })), null, '500 without headers -> null')
+  })
 }
 
-runAllTests()
+try {
+  await runAllTests()
+} catch (err) {
+  failCount++
+  console.error(`Fatal: ${err && err.stack ? err.stack : err}`)
+} finally {
+  fs.rmSync(TEST_DATA_ROOT, { recursive: true, force: true })
+}
+
+console.log(`${passCount} passed, ${failCount} failed`)
+process.exit(failCount > 0 ? 1 : 0)

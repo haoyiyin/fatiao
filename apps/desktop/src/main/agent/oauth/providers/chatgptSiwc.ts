@@ -1,15 +1,17 @@
-import { sanitizeOAuthError, type FatiaoCredentialStore, type OAuthAdapterContext, type OAuthForwardContext, type OAuthForwardRequest, type OAuthLoginContext, type OAuthLoginNotifyEvent, type OAuthModelDef, type OAuthStoredCredential, type OAuthSubscriptionAdapter } from '../types'
+import { sanitizeOAuthError, type FatiaoCredentialStore, type OAuthAdapterContext, type OAuthForwardContext, type OAuthForwardRequest, type OAuthLoginContext, type OAuthLoginNotifyEvent, type OAuthModelDef, type OAuthStoredCredential, type OAuthSubscriptionAdapter, type QuotaSnapshot, type QuotaWindow, type QuotaWindowStatus } from '../types'
 import { OAuthCredentialExpiredError } from '../types'
 import type { Server } from 'node:http'
-import type { Credential } from '@earendil-works/pi-ai'
 import * as http from 'node:http'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import * as os from 'node:os'
 import { getOAuthCredentialStore } from '../storeRef'
+import { extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot } from './chatgptCodex'
 
-const AUTH_BASE_URL = 'https://auth.openai.com/api/accounts'
-const API_BASE_URL = 'https://api.openai.com/v1'
+const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
+const AUTH_BASE_URL = 'https://auth.openai.com'
+const CODEX_BASE_URL = 'https://chatgpt.com/backend-api'
 const CALLBACK_HOST = '127.0.0.1'
 const CALLBACK_PORT = 1455
 const HOST_ID_FILE = 'oauth-chatgpt-host-id'
@@ -51,12 +53,15 @@ export function createChatgptSiwcAdapter(opts?: {
   fetchFn?: typeof globalThis.fetch
   authBaseUrl?: string
   apiBaseUrl?: string
+  codexBaseUrl?: string
+  originator?: string
   callbackPort?: number
   credentialStore?: FatiaoCredentialStore
 }): OAuthSubscriptionAdapter {
   const fetchFn = opts?.fetchFn ?? globalThis.fetch
   const authBaseUrl = opts?.authBaseUrl ?? AUTH_BASE_URL
-  const apiBaseUrl = opts?.apiBaseUrl ?? API_BASE_URL
+  const codexBaseUrl = (opts?.codexBaseUrl ?? CODEX_BASE_URL).replace(/\/+$/, '')
+  const originator = opts?.originator ?? 'pi'
   const callbackPort = opts?.callbackPort ?? CALLBACK_PORT
   const credentialStore = opts?.credentialStore
 
@@ -150,69 +155,90 @@ export function createChatgptSiwcAdapter(opts?: {
   let callbackResolve: ((value: { code: string; clientId?: string }) => void) | null = null
   let callbackReject: ((reason: Error) => void) | null = null
 
-  async function createCallbackServer(state: string, signal: AbortSignal): Promise<{ server: Server; boundPort: number }> {
+  async function createCallbackServer(state: string, signal: AbortSignal, originator: string): Promise<{ server: Server; boundPort: number }> {
     return new Promise((resolve, reject) => {
       const srv = http.createServer(async (req, res) => {
         try {
-          const url = new URL(req.url!, `http://${CALLBACK_HOST}:${callbackPort}`)
+          const url = new URL(req.url!, `http://${CALLBACK_HOST}:${callbackPort}`);
           if (url.pathname !== '/auth/callback') {
-            res.writeHead(404)
-            res.end('Not found')
-            return
+            res.writeHead(404);
+            res.end('Not found');
+            return;
           }
-          const code = url.searchParams.get('code')
-          const clientId = url.searchParams.get('client_id') ?? undefined
-          const error = url.searchParams.get('error')
+          const code = url.searchParams.get('code');
+          const clientId = url.searchParams.get('client_id') ?? undefined;
+          const error = url.searchParams.get('error');
           if (error) {
-            res.writeHead(400)
-            res.end('Authorization failed')
-            callbackReject?.(new Error(`OAuth error: ${error}`))
-            return
+            res.writeHead(400);
+            res.end('Authorization failed');
+            callbackReject?.(new Error(`OAuth error: ${error}`));
+            return;
           }
           if (!code) {
-            res.writeHead(400)
-            res.end('Missing code')
-            callbackReject?.(new Error('Missing authorization code'))
-            return
+            res.writeHead(400);
+            res.end('Missing code');
+            callbackReject?.(new Error('Missing authorization code'));
+            return;
           }
-          const receivedState = url.searchParams.get('state')
+          const receivedState = url.searchParams.get('state');
           if (receivedState !== state) {
-            res.writeHead(400)
-            res.end('State mismatch')
-            callbackReject?.(new Error('State mismatch'))
-            return
+            res.writeHead(400);
+            res.end('State mismatch');
+            callbackReject?.(new Error('State mismatch'));
+            return;
           }
-          res.writeHead(200)
-          res.end('Authorized')
-          callbackResolve?.({ code, clientId })
+          res.writeHead(200);
+          res.end('Authorized');
+          callbackResolve?.({ code, clientId });
         } finally {
-          req.destroy()
+          req.destroy();
         }
-      })
-      const onAbort = () => { srv.close(() => {}); callbackReject?.(new Error('Login aborted')) }
+      });
+      const onAbort = () => { srv.close(() => {}); callbackReject?.(new Error('Login aborted')) };
       srv.on('error', (err) => {
-        if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE' && callbackPort !== 0) {
-          srv.listen(0, CALLBACK_HOST, () => {
-            const bp = (srv.address() as import('net').AddressInfo).port
-            signal.addEventListener('abort', onAbort)
-            callbackServer = srv
-            resolve({ server: srv, boundPort: bp })
-          })
-          return
-        }
-        reject(err)
-        callbackReject?.(err)
-      })
+        // EADDRINUSE must propagate: login() catches it and falls back to
+        // manual paste (full callback URL / `code#state` / raw code). Silently
+        // rebinding to an ephemeral port would send the browser to a port the
+        // user never sees in the authorize redirect_uri.
+        reject(err);
+        callbackReject?.(err);
+      });
       srv.listen(callbackPort, CALLBACK_HOST, () => {
-        const boundPort = (srv.address() as import('net').AddressInfo).port
-        signal.addEventListener('abort', onAbort)
-        callbackServer = srv
-        resolve({ server: srv, boundPort })
-      })
+        const boundPort = (srv.address() as import('net').AddressInfo).port;
+        signal.addEventListener('abort', onAbort);
+        callbackServer = srv;
+        resolve({ server: srv, boundPort });
+      });
       srv.on('close', () => {
-        signal.removeEventListener('abort', onAbort)
-      })
-    })
+        signal.removeEventListener('abort', onAbort);
+      });
+    });
+  }
+
+  function parseCodexAuthorizationInput(input: string): { code?: string; state?: string } {
+    const value = input.trim();
+    if (!value) return {};
+    try {
+      const url = new URL(value);
+      return {
+        code: url.searchParams.get('code') ?? undefined,
+        state: url.searchParams.get('state') ?? undefined
+      };
+    } catch {
+      // not a URL
+    }
+    if (value.includes('#')) {
+      const [code, state] = value.split('#', 2);
+      return { code, state };
+    }
+    if (value.includes('code=')) {
+      const params = new URLSearchParams(value);
+      return {
+        code: params.get('code') ?? undefined,
+        state: params.get('state') ?? undefined
+      };
+    }
+    return { code: value };
   }
 
   async function waitForCallback(): Promise<{ code: string; clientId?: string }> {
@@ -222,149 +248,161 @@ export function createChatgptSiwcAdapter(opts?: {
     })
   }
 
-  async function exchangeCode(code: string, clientId: string, verifier: string, boundPort: number, signal: AbortSignal): Promise<{ access: string; refresh: string; expires: number; idToken: string; scope?: string }> {
+  async function exchangeCode(code: string, clientId: string, verifier: string, boundPort: number, signal: AbortSignal, authBaseUrl: string): Promise<{ access: string; refresh: string; expires: number; idToken: string }> {
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
       client_id: clientId,
       redirect_uri: `http://${CALLBACK_HOST}:${boundPort}/auth/callback`,
-      code_verifier: verifier,
-      resource: 'https://api.openai.com/v1',
-    })
+      code_verifier: verifier
+    });
     const res = await fetchFn(`${authBaseUrl}/oauth/token`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        'Accept': 'application/json',
+        'Accept': 'application/json'
       },
       body,
-      signal,
-    })
+      signal
+    });
     if (!res.ok) {
-      const text = await res.text().catch(() => '')
-      throw new Error(`ChatGPT token exchange failed (${res.status}): ${sanitizeOAuthError(text)}`)
+      const text = await res.text().catch(() => '');
+      throw new Error(`ChatGPT token exchange failed (${res.status}): ${sanitizeOAuthError(text)}`);
     }
-    const data = await res.json()
-    const scope = data.scope as string
-    if (scope && !scope.includes('chatgpt.tokens.use.direct')) {
-      throw new Error('Account not eligible for direct API usage (missing chatgpt.tokens.use.direct scope)')
-    }
+    const data = await res.json();
     return {
       access: data.access_token,
       refresh: data.refresh_token ?? '',
       expires: Date.now() + (data.expires_in ?? 3600) * 1000,
-      idToken: data.id_token ?? '',
-      scope,
-    }
+      idToken: data.id_token ?? ''
+    };
   }
 
   const adapter: OAuthSubscriptionAdapter = {
     id: 'chatgpt-api',
     displayName: 'ChatGPT',
     authKinds: ['pkce'] as const,
-    quotaSupport: 'unavailable' as const,
+    quotaSupport: 'hybrid' as const,
     usageUrl: 'https://chatgpt.com/settings/usage',
     defaultApi: 'openai-responses',
 
     async login(ctx: OAuthLoginContext): Promise<void> {
-      const hostId = await ensureHostId(ctx.dataRoot)
-      const { verifier, challenge } = await generatePkce()
-      const state = randomUUID()
-      const nonce = randomUUID()
-      const credStore = credentialStore ?? getOAuthCredentialStore()
-      if (!credStore) throw new Error('Credential store not configured')
-      const { server, boundPort } = await createCallbackServer(state, ctx.signal)
-      const cbPromise = waitForCallback()
-      // If we bail out before awaiting the callback, an abort still rejects it;
-      // swallow that so it never surfaces as an unhandled rejection.
-      cbPromise.catch(() => {})
+      const hostId = await ensureHostId(ctx.dataRoot);
+      const { verifier, challenge } = await generatePkce();
+      const state = randomUUID();
+      const credStore = credentialStore ?? getOAuthCredentialStore();
+      if (!credStore) throw new Error('Credential store not configured');
+
+      let boundPort = callbackPort;
+      let server: Server | undefined;
+      let serverError: Error | null = null;
+
       try {
-      const existingCred = await credStore.read('chatgpt-api') as OAuthStoredCredential | undefined
-      let requestedClientId: string
-      let authorizeUrl: URL
-
-      if (existingCred?.clientId && existingCred.clientId !== 'dynamic_agent_client') {
-        // Reauthorization - reuse issued client_id, omit agent_name_hint
-        requestedClientId = existingCred.clientId
-        authorizeUrl = new URL(`${authBaseUrl}/authorize`)
-        authorizeUrl.searchParams.set('response_type', 'code')
-        authorizeUrl.searchParams.set('client_id', requestedClientId)
-        authorizeUrl.searchParams.set('redirect_uri', `http://${CALLBACK_HOST}:${boundPort}/auth/callback`)
-        authorizeUrl.searchParams.set('scope', 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct')
-        authorizeUrl.searchParams.set('resource', 'https://api.openai.com/v1')
-        authorizeUrl.searchParams.set('state', state)
-        authorizeUrl.searchParams.set('nonce', nonce)
-        authorizeUrl.searchParams.set('code_challenge', challenge)
-        authorizeUrl.searchParams.set('code_challenge_method', 'S256')
-        authorizeUrl.searchParams.set('ext_agent_host_id', hostId)
-        if (existingCred.idToken) {
-          authorizeUrl.searchParams.set('id_token_hint', existingCred.idToken)
-        }
-        if (existingCred.email) {
-          authorizeUrl.searchParams.set('login_hint', existingCred.email)
-        }
-      } else {
-        // New registration
-        requestedClientId = 'dynamic_agent_client'
-        authorizeUrl = new URL(`${authBaseUrl}/authorize`)
-        authorizeUrl.searchParams.set('response_type', 'code')
-        authorizeUrl.searchParams.set('client_id', 'dynamic_agent_client')
-        authorizeUrl.searchParams.set('agent_name_hint', 'Fatiao')
-        authorizeUrl.searchParams.set('redirect_uri', `http://${CALLBACK_HOST}:${boundPort}/auth/callback`)
-        authorizeUrl.searchParams.set('scope', 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct')
-        authorizeUrl.searchParams.set('resource', 'https://api.openai.com/v1')
-        authorizeUrl.searchParams.set('state', state)
-        authorizeUrl.searchParams.set('nonce', nonce)
-        authorizeUrl.searchParams.set('code_challenge', challenge)
-        authorizeUrl.searchParams.set('code_challenge_method', 'S256')
-        authorizeUrl.searchParams.set('ext_agent_host_id', hostId)
+        ({ server, boundPort } = await createCallbackServer(state, ctx.signal, originator));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw err;
+        serverError = err as Error;
       }
 
-      if (ctx.signal.aborted) throw new Error('Login aborted')
-      ctx.notify({ type: 'auth_url', url: authorizeUrl.toString() })
-      const opened = await ctx.openExternal?.(authorizeUrl.toString())
-      if (opened === false) {
-        ctx.notify({ type: 'info', message: 'Opening browser failed. Please visit the URL manually.' })
-      }
-        const { code, clientId: returnedClientId } = await cbPromise
-        const finalClientId = returnedClientId ?? requestedClientId
+      let code: string | undefined;
+      let clientId: string | undefined;
 
-        // Validate callback client_id for new registration
-        if (requestedClientId === 'dynamic_agent_client' && (!returnedClientId || returnedClientId === 'dynamic_agent_client')) {
-          throw new Error('Callback missing issued client_id for new registration')
-        }
+      if (server) {
+        const cbPromise = waitForCallback();
+        cbPromise.catch(() => {});
+        try {
+          const existingCred = await credStore.read('chatgpt-api') as OAuthStoredCredential | undefined;
+          const authorizeUrl = new URL(`${authBaseUrl}/oauth/authorize`);
+          authorizeUrl.searchParams.set('response_type', 'code');
+          authorizeUrl.searchParams.set('client_id', CODEX_CLIENT_ID);
+          authorizeUrl.searchParams.set('redirect_uri', `http://${CALLBACK_HOST}:${boundPort}/auth/callback`);
+          authorizeUrl.searchParams.set('scope', 'openid profile email offline_access');
+          authorizeUrl.searchParams.set('code_challenge', challenge);
+          authorizeUrl.searchParams.set('code_challenge_method', 'S256');
+          authorizeUrl.searchParams.set('state', state);
+          authorizeUrl.searchParams.set('id_token_add_organizations', 'true');
+          authorizeUrl.searchParams.set('codex_cli_simplified_flow', 'true');
+          authorizeUrl.searchParams.set('originator', originator);
 
-        // For reauthorization, reject if callback returns different client_id
-        if (existingCred?.clientId && existingCred.clientId !== 'dynamic_agent_client' && returnedClientId && returnedClientId !== requestedClientId) {
-          throw new Error(`Callback client_id mismatch: expected ${requestedClientId}, got ${returnedClientId}`)
-        }
-
-        const tokens = await exchangeCode(code, finalClientId, verifier, boundPort, ctx.signal)
-        const { email, plan, subject } = await validateIdToken(tokens.idToken, finalClientId, nonce, existingCred?.subject)
-
-        const saved = await credStore.modify('chatgpt-api', async (current: import('@earendil-works/pi-ai').Credential | undefined) => {
-          const newCred: OAuthStoredCredential = {
-            type: 'oauth',
-            access: tokens.access,
-            refresh: tokens.refresh ?? '',
-            expires: tokens.expires ?? 0,
-            idToken: tokens.idToken,
-            clientId: finalClientId,
-            hostId,
-            subject,
-            email,
-            [ACCOUNT_LABEL_KEY]: email,
-            [PLAN_KEY]: plan,
+          if (existingCred?.idToken) {
+            authorizeUrl.searchParams.set('id_token_hint', existingCred.idToken);
           }
-          return newCred as unknown as import('@earendil-works/pi-ai').Credential
-        })
-        if (!saved) throw new OAuthCredentialExpiredError('Login failed')
-      } finally {
-        server?.close(() => {})
-        callbackServer = undefined
-        callbackResolve = null
-        callbackReject = null
+          if (existingCred?.email) {
+            authorizeUrl.searchParams.set('login_hint', existingCred.email);
+          }
+
+          if (ctx.signal.aborted) throw new Error('Login aborted');
+          ctx.notify({ type: 'auth_url', url: authorizeUrl.toString() });
+          const opened = await ctx.openExternal?.(authorizeUrl.toString());
+          if (opened === false) {
+            ctx.notify({ type: 'info', message: 'Opening browser failed. Please visit the URL manually.' });
+          }
+
+          ({ code, clientId } = await cbPromise);
+        } finally {
+          server.close(() => {});
+          callbackServer = undefined;
+          callbackResolve = null;
+          callbackReject = null;
+        }
       }
+
+      if (!code && serverError) {
+        // Fallback to manual input: the local callback port is taken, so show
+        // the authorize URL (with the configured callback port) and let the
+        // user paste back the callback URL, `code#state`, or the raw code.
+        const authorizeUrl = new URL(`${authBaseUrl}/oauth/authorize`);
+        authorizeUrl.searchParams.set('response_type', 'code');
+        authorizeUrl.searchParams.set('client_id', CODEX_CLIENT_ID);
+        authorizeUrl.searchParams.set('redirect_uri', `http://${CALLBACK_HOST}:${boundPort}/auth/callback`);
+        authorizeUrl.searchParams.set('scope', 'openid profile email offline_access');
+        authorizeUrl.searchParams.set('code_challenge', challenge);
+        authorizeUrl.searchParams.set('code_challenge_method', 'S256');
+        authorizeUrl.searchParams.set('state', state);
+        authorizeUrl.searchParams.set('id_token_add_organizations', 'true');
+        authorizeUrl.searchParams.set('codex_cli_simplified_flow', 'true');
+        authorizeUrl.searchParams.set('originator', originator);
+        if (ctx.signal.aborted) throw new Error('Login aborted');
+        ctx.notify({ type: 'auth_url', url: authorizeUrl.toString() });
+        const opened = await ctx.openExternal?.(authorizeUrl.toString());
+        if (opened === false) {
+          ctx.notify({ type: 'info', message: 'Opening browser failed. Please visit the URL manually.' });
+        }
+        const manualInput = await ctx.prompt({
+          type: 'text',
+          message: 'Local callback port is in use. Paste the callback URL, code#state, or authorization code:',
+          placeholder: 'http://localhost:1455/auth/callback?code=...',
+          signal: ctx.signal
+        });
+        const parsed = parseCodexAuthorizationInput(manualInput);
+        code = parsed.code;
+        if (!code) throw new Error('Missing authorization code');
+      }
+
+      if (!code) throw new Error('Missing authorization code');
+
+      const tokens = await exchangeCode(code, CODEX_CLIENT_ID, verifier, boundPort, ctx.signal, authBaseUrl);
+      const identityCred: OAuthStoredCredential = { type: 'oauth', access: tokens.access, refresh: tokens.refresh, expires: tokens.expires, idToken: tokens.idToken };
+      const { email, plan, subject, accountId } = extractCodexIdentity(identityCred);
+
+      const saved = await credStore.modify('chatgpt-api', async (current) => {
+        const newCred: OAuthStoredCredential = {
+          type: 'oauth',
+          access: tokens.access,
+          refresh: tokens.refresh ?? '',
+          expires: tokens.expires ?? 0,
+          idToken: tokens.idToken,
+          clientId: CODEX_CLIENT_ID,
+          hostId,
+          subject,
+          email,
+          accountLabel: email,
+          plan,
+          extra: { accountId }
+        };
+        return newCred as unknown as import('@earendil-works/pi-ai').Credential;
+      });
+      if (!saved) throw new OAuthCredentialExpiredError('Login failed');
     },
 
     async status(_ctx, cred) {
@@ -400,129 +438,246 @@ export function createChatgptSiwcAdapter(opts?: {
     },
 
     async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
-      if (!cred.refresh || !cred.clientId) throw new Error('No refresh token')
+      if (!cred.refresh) throw new Error('No refresh token');
       try {
         const body = new URLSearchParams({
           grant_type: 'refresh_token',
           refresh_token: cred.refresh,
-          client_id: cred.clientId,
-          resource: 'https://api.openai.com/v1',
-        })
+          client_id: CODEX_CLIENT_ID
+        });
         const res = await fetchFn(`${authBaseUrl}/oauth/token`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
-            'Accept': 'application/json',
+            'Accept': 'application/json'
           },
-          body,
-        })
+          body
+        });
         if (!res.ok) {
-          const text = await res.text().catch(() => '')
-          const msg = sanitizeOAuthError(text)
-          if (res.status === 401 || /invalid_grant|invalid_token|401/.test(msg)) throw new OAuthCredentialExpiredError(msg)
-          throw new Error(`ChatGPT token refresh failed (${res.status}): ${msg}`)
+          const text = await res.text().catch(() => '');
+          const msg = sanitizeOAuthError(text);
+          if (res.status === 401 || /invalid_grant|invalid_token|401/.test(msg)) {
+            throw new OAuthCredentialExpiredError(msg);
+          }
+          throw new Error(`ChatGPT token refresh failed (${res.status}): ${msg}`);
         }
-        const data = await res.json()
-        const credStore = credentialStore ?? getOAuthCredentialStore()
-        if (!credStore) throw new Error('Credential store not configured')
-        const saved = await credStore.modify('chatgpt-api', async (current: import('@earendil-works/pi-ai').Credential | undefined) => {
-          const c = current as OAuthStoredCredential | undefined
+        const data = await res.json();
+        const credStore = credentialStore ?? getOAuthCredentialStore();
+        if (!credStore) throw new Error('Credential store not configured');
+        const saved = await credStore.modify('chatgpt-api', async (current) => {
+          const c = current as OAuthStoredCredential | undefined;
           const updated: OAuthStoredCredential = {
             ...c,
             type: 'oauth',
             access: data.access_token,
             refresh: data.refresh_token ?? cred.refresh ?? '',
             expires: Date.now() + (data.expires_in ?? 3600) * 1000,
-            idToken: data.id_token ?? c?.idToken,
-          }
-          return updated as unknown as import('@earendil-works/pi-ai').Credential
-        })
-        if (!saved) throw new OAuthCredentialExpiredError('Refresh failed')
-        return saved as unknown as OAuthStoredCredential
+            idToken: data.id_token ?? c?.idToken
+          };
+          return updated as unknown as import('@earendil-works/pi-ai').Credential;
+        });
+        if (!saved) throw new OAuthCredentialExpiredError('Refresh failed');
+        return saved as unknown as OAuthStoredCredential;
       } catch (err) {
-        if (err instanceof OAuthCredentialExpiredError) throw err
-        throw err
+        if (err instanceof OAuthCredentialExpiredError) throw err;
+        throw err;
       }
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+      try {
+        const res = await fetchFn(`${codexBaseUrl}/codex/models?client_version=0.101.0`, {
+          headers: {
+            'Authorization': `Bearer ${cred.access}`,
+            ...(typeof cred.extra?.accountId === 'string' && cred.extra.accountId ? { 'chatgpt-account-id': cred.extra.accountId } : {}),
+            'originator': originator,
+            'OpenAI-Beta': 'responses=experimental',
+            'User-Agent': `pi (${process.platform} ${os.release()}; ${process.arch})`
+          }
+        });
+        if (!res.ok) {
+          throw new Error(`Model list request failed: ${res.status}`);
+        }
+        const json = await res.json();
+        if (Array.isArray(json.models) && json.models.length > 0) {
+          return json.models.map((model: any) => ({
+            id: model.slug || model.id,
+            name: model.display_name || model.name,
+            api: 'openai-responses',
+            reasoning: model.reasoning ?? true,
+            input: model.input_modalities || ['text', 'image'],
+            contextWindow: model.context_window || 272000,
+            maxTokens: model.max_output_tokens || 128000
+          }));
+        }
+      } catch {
+        // Fallback to curated catalog
+      }
       return [
-        { id: 'gpt-5.4', name: 'GPT-5.4', api: 'openai-responses', reasoning: true },
-        { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', api: 'openai-responses', reasoning: true },
-        { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', api: 'openai-responses', reasoning: true },
-        { id: 'o3', name: 'o3', api: 'openai-responses', reasoning: true },
-        { id: 'gpt-4.1', name: 'GPT-4.1', api: 'openai-responses' },
-      ]
+        { id: 'gpt-5.4', name: 'GPT-5.4', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
+        { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
+        { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
+        { id: 'gpt-5.3-codex-spark', name: 'GPT-5.3 Codex Spark', api: 'openai-responses', reasoning: true, input: ['text'], contextWindow: 128000, maxTokens: 128000 },
+        { id: 'gpt-5.5', name: 'GPT-5.5', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
+        { id: 'gpt-5.2-codex', name: 'GPT-5.2 Codex', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 }
+      ];
     },
 
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
-      const cred = await ctx.getCredential()
-      if (!cred || cred.type !== 'oauth') throw new Error('Not signed in')
-      const oauthCred = cred as OAuthStoredCredential
-      const headers = new Headers(req.headers)
-      for (const k of ['authorization', 'cookie']) headers.delete(k)
-      headers.set('Authorization', `Bearer ${oauthCred.access}`)
-      let path = req.path
-      if (path === '/v1' || path.startsWith('/v1/')) {
-        path = path.slice(3)
+      const cred = await ctx.getCredential();
+      if (!cred || cred.type !== 'oauth') throw new Error('Not signed in');
+      const oauthCred = cred as OAuthStoredCredential;
+
+      const headers = new Headers(req.headers);
+      for (const k of ['authorization', 'cookie', 'x-api-key', 'host', 'content-length', 'accept-encoding']) {
+        headers.delete(k);
       }
-      const url = `${apiBaseUrl}${path}${req.search}`
+
+      // Add Codex-specific headers
+      headers.set('Authorization', `Bearer ${oauthCred.access}`);
+      const accountId = typeof oauthCred.extra?.accountId === 'string' && oauthCred.extra.accountId ? oauthCred.extra.accountId : '';
+      if (accountId) headers.set('chatgpt-account-id', accountId);
+      headers.set('originator', originator);
+      headers.set('OpenAI-Beta', 'responses=experimental');
+      headers.set('Accept', 'text/event-stream');
+      headers.set('Content-Type', 'application/json');
+      headers.set('User-Agent', `pi (${process.platform} ${os.release()}; ${process.arch})`);
+
+      // Extract session id from headers or body
+      const sessionId = req.headers['session_id'] ||
+                     req.headers['session-id'] ||
+                     req.headers['x-session-id'] ||
+                     req.headers['x-client-request-id'] ||
+                     (req.body.length > 0 ? JSON.parse(Buffer.from(req.body).toString())?.prompt_cache_key : null);
+
+      if (sessionId) {
+        headers.set('session-id', sessionId);
+        headers.set('x-client-request-id', sessionId);
+      }
+
+      // Transform request body
+      let body = req.body;
+      if (req.body.length > 0) {
+        const originalBody = JSON.parse(Buffer.from(req.body).toString());
+        const transformedBody = transformToCodexResponsesBody(originalBody);
+        body = Buffer.from(JSON.stringify(transformedBody));
+      }
+
+      // Build URL — pi-ai's openai-responses client POSTs to `${baseUrl}/responses`
+      // (gateway forwards `/responses`), and the Codex backend endpoint is
+      // `${CODEX_BASE_URL}/codex/responses`. Any other inbound path is kept as a
+      // suffix under that endpoint so nothing is silently rewritten twice.
+      let path = req.path;
+      if (path === '/v1/responses' || path.startsWith('/v1/responses/')) {
+        path = path.slice('/v1/responses'.length);
+      } else if (path === '/responses' || path.startsWith('/responses/')) {
+        path = path.slice('/responses'.length);
+      } else if (path === '/v1' || path.startsWith('/v1/')) {
+        path = path.slice(3);
+      }
+      const url = `${codexBaseUrl}/codex/responses${path}${req.search}`;
+
       const res = await fetchFn(url, {
         method: req.method,
         headers: Object.fromEntries(headers.entries()),
-        body: req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined,
-        signal: ctx.signal,
-      })
-      await ctx.onResponse(res)
-      return res
+        body: body.byteLength > 0 ? body as unknown as BodyInit : undefined,
+        signal: ctx.signal
+      });
+
+      await ctx.onResponse(res);
+      return res;
     },
 
-    async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<import('../types').QuotaSnapshot> {
-      const credStore = credentialStore ?? getOAuthCredentialStore()
-      if (!credStore) throw new Error('Credential store not configured')
-      const openaiCred = await credStore.read('openai-codex')
-      if (openaiCred?.type === 'oauth') {
-        const snap = _quotaCache.get('openai-codex')
-        if (snap && snap.windows && snap.windows.length > 0) {
-          return {
-            providerId: 'chatgpt-api',
-            status: 'ok',
-            plan: cred.plan,
-            accountLabel: cred.email,
-            windows: snap.windows,
-            source: 'passive',
-            readAt: new Date().toISOString(),
-            usageUrl: 'https://chatgpt.com/settings/usage',
+    async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
+      try {
+        const res = await fetchFn(`${codexBaseUrl}/wham/usage`, {
+          headers: {
+            'Authorization': `Bearer ${cred.access}`,
+            ...(typeof cred.extra?.accountId === 'string' && cred.extra.accountId ? { 'chatgpt-account-id': cred.extra.accountId } : {}),
+            'Accept': 'application/json',
+            'User-Agent': `pi (${process.platform} ${os.release()}; ${process.arch})`
           }
+        });
+
+        if (res.status === 401) {
+          throw new OAuthCredentialExpiredError('ChatGPT quota unauthorized');
         }
-      }
-      return {
-        providerId: 'chatgpt-api',
-        status: 'unavailable',
-        plan: cred.plan,
-        accountLabel: cred.email,
-        windows: [],
-        source: 'unavailable',
-        readAt: new Date().toISOString(),
-        usageUrl: 'https://chatgpt.com/settings/usage',
+
+        if (!res.ok) {
+          throw new Error(`Quota request failed: ${res.status}`);
+        }
+
+        const json = await res.json();
+        return parseWhamUsageSnapshot(json, cred);
+      } catch (err) {
+        const msg = sanitizeOAuthError(err);
+        if (/invalid_grant|401/.test(msg)) {
+          throw new OAuthCredentialExpiredError(msg);
+        }
+        throw err;
       }
     },
 
-    async onPassiveResponse(ctx: OAuthAdapterContext, res: Response): Promise<import('../types').QuotaSnapshot | null> {
-      if (res.status !== 429) return null
-      const retryAfter = res.headers.get('Retry-After')
-      const spanSeconds = parseRetryAfterSeconds(retryAfter) ?? 60
-      const resetsAt = new Date(Date.now() + spanSeconds * 1000).toISOString()
+    async onPassiveResponse(ctx: OAuthAdapterContext, res: Response): Promise<QuotaSnapshot | null> {
+      // Codex emits x-codex-* quota headers on every response (200 included);
+      // a 429 without them falls back to Retry-After. Only a 429 with neither
+      // yields no snapshot.
+      const windows: QuotaWindow[] = [];
+
+      const primaryUsed = res.headers.get('x-codex-primary-used-percent');
+      const primaryMinutes = res.headers.get('x-codex-primary-window-minutes');
+      const primaryReset = res.headers.get('x-codex-primary-reset-after-seconds');
+
+      if (primaryUsed && primaryMinutes && primaryReset) {
+        windows.push({
+          id: 'primary',
+          name: `${primaryMinutes}m`,
+          used: Number(primaryUsed),
+          resetsAt: new Date(Date.now() + Number(primaryReset) * 1000).toISOString(),
+          spanSeconds: Number(primaryMinutes) * 60,
+          status: getQuotaWindowStatus(Number(primaryUsed))
+        });
+      }
+
+      const secondaryUsed = res.headers.get('x-codex-secondary-used-percent');
+      const secondaryMinutes = res.headers.get('x-codex-secondary-window-minutes');
+      const secondaryReset = res.headers.get('x-codex-secondary-reset-after-seconds');
+
+      if (secondaryUsed && secondaryMinutes && secondaryReset) {
+        windows.push({
+          id: 'secondary',
+          name: `${secondaryMinutes}m`,
+          used: Number(secondaryUsed),
+          resetsAt: new Date(Date.now() + Number(secondaryReset) * 1000).toISOString(),
+          spanSeconds: Number(secondaryMinutes) * 60,
+          status: getQuotaWindowStatus(Number(secondaryUsed))
+        });
+      }
+
+      if (windows.length === 0) {
+        if (res.status !== 429) return null;
+        const retryAfter = res.headers.get('Retry-After');
+        const spanSeconds = parseRetryAfterSeconds(retryAfter) ?? 60;
+        windows.push({
+          id: 'rate_limit',
+          name: 'Rate limit',
+          used: 100,
+          resetsAt: new Date(Date.now() + spanSeconds * 1000).toISOString(),
+          spanSeconds,
+          status: 'rejected'
+        });
+      }
+
       return {
         providerId: 'chatgpt-api',
         status: 'ok',
-        plan: ctx.dataRoot ? undefined : undefined,
+        plan: undefined,
         accountLabel: undefined,
-        windows: [{ id: 'rate_limit', name: 'Rate limit', used: 100, resetsAt, spanSeconds, status: 'rejected' }],
+        windows,
         source: 'passive',
         readAt: new Date().toISOString(),
-        usageUrl: 'https://chatgpt.com/settings/usage',
-      }
+        usageUrl: 'https://chatgpt.com/settings/usage'
+      };
     },
 
     dispose() {
@@ -540,3 +695,7 @@ let _singleton: import('../types').OAuthSubscriptionAdapter | undefined
 const _quotaCache = new Map<string, import('../types').QuotaSnapshot>()
 
 export const chatgptSiwcAdapter = createChatgptSiwcAdapter()
+
+function getQuotaWindowStatus(used: number): QuotaWindowStatus {
+  return used >= 100 ? 'rejected' : used >= 80 ? 'warn' : 'ok'
+}
