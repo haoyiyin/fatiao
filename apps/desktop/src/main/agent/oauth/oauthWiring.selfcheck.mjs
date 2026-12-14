@@ -15,6 +15,9 @@
  *  - Calls registerOAuthProvidersInRuntime(fakeRuntime, bridge) and verifies registerProvider received baseUrl on 127.0.0.1 + /oauth/<id> and apiKey === bridge.gatewayBearer.
  *  - Sends a real HTTP fetch to ${registered.baseUrl}/v1/chat/completions with Authorization: Bearer ${registered.apiKey} and verifies upstream received SECRET_REAL_OAUTH_TOKEN while the worker side never possessed it!
  *  - Calls logoutOAuthProvider(mockId) and asserts signedIn===false and buildWorkerOAuthBridge() returns undefined.
+ *  - (Wave 2) registerOAuthProvidersInRuntime(rt, bridge, { sessionId }) stamps
+ *    `x-fatiao-session-id` on every provider cfg (omit => no header field), and
+ *    disposeOAuthSession/disposeOAuthHost fan out to adapter disposeSession/dispose.
  *  - Calls disposeOAuthHost() and closes the fake upstream server cleanly so the script prints N passed, 0 failed and exits 0 cleanly without hanging.
  */
 
@@ -41,7 +44,7 @@ const oauthIndexPath = join(__dirname, './index.ts')
 const typesPath = join(repoRoot, 'src/main/agent/oauth/types.ts')
 
 // Dynamic imports for TypeScript support via tsx
-let configureOAuthHost, initOAuthHost, disposeOAuthHost, listOAuthProviderStatuses, loginOAuthProvider, logoutOAuthProvider, buildWorkerOAuthBridge, registerOAuthProvidersInRuntime, getOAuthGatewayInfo, registerOAuthAdapter, unregisterOAuthAdapter, setOAuthRuntimeInvalidator
+let configureOAuthHost, initOAuthHost, disposeOAuthHost, listOAuthProviderStatuses, loginOAuthProvider, logoutOAuthProvider, buildWorkerOAuthBridge, registerOAuthProvidersInRuntime, getOAuthGatewayInfo, registerOAuthAdapter, unregisterOAuthAdapter, setOAuthRuntimeInvalidator, disposeOAuthSession
 let getCredentialStore, startOAuthGateway, createCredentialStore, ensureBuiltinOAuthAdaptersRegistered, clearOAuthAdapters, getOAuthAdapter, listOAuthAdapters
 
 try {
@@ -56,6 +59,7 @@ try {
   registerOAuthProvidersInRuntime = oauthIndex.registerOAuthProvidersInRuntime
   getOAuthGatewayInfo = oauthIndex.getOAuthGatewayInfo
   setOAuthRuntimeInvalidator = oauthIndex.setOAuthRuntimeInvalidator
+  disposeOAuthSession = oauthIndex.disposeOAuthSession
 } catch (err) {
   console.error('[selfcheck] oauth index import failed:', err instanceof Error ? err.message : String(err))
   process.exit(1)
@@ -1134,6 +1138,105 @@ try {
       registryMod2.unregisterOAuthAdapter(mgmtProviderId)
       configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
       ensureBuiltinOAuthAdaptersRegistered()
+    }
+  }
+
+  // Step 9c (Wave 2): sessionId header propagation + dispose fan-out.
+  // The gateway routes ACP traffic by the `x-fatiao-session-id` header, so
+  // both worker seats must stamp it, and session deletion must reach the
+  // adapter's per-session teardown (the isolated `agy acp` subprocess).
+  {
+    const registryMod3 = await import('./registry.ts')
+    const indexMod2 = await import('./index.ts')
+    const sessionAdapter = {
+      id: 'mock-session-provider',
+      displayName: 'Mock Session Provider',
+      authKinds: ['cli_bridge'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'openai-completions',
+      disposedSessions: [],
+      disposeCalls: 0,
+      async login() {},
+      async status() {
+        return { signedIn: true, status: 'connected' }
+      },
+      async listModels() {
+        return [{ id: 'session-model', name: 'Session Model', api: 'openai-completions' }]
+      },
+      async forwardRequest() {
+        return new Response('{}')
+      },
+      async disposeSession(sessionId) {
+        this.disposedSessions.push(sessionId)
+      },
+      dispose() {
+        this.disposeCalls++
+      },
+    }
+    registryMod3.registerOAuthAdapter(sessionAdapter)
+    try {
+      await store.modify('mock-session-provider', async () => ({
+        type: 'oauth',
+        access: 'SECRET_SESSION_TOKEN',
+        expires: Date.now() + 3600_000,
+        accountLabel: 'session@example.com',
+      }))
+      const sessionBridge = await buildWorkerOAuthBridge()
+      assert.ok(sessionBridge, 'bridge must be defined for the session provider')
+      const fakeRuntime2 = {
+        registeredProviders: [],
+        registeredKeys: new Map(),
+        registerProvider(id, cfg) {
+          this.registeredProviders.push({ id, cfg })
+        },
+        async setRuntimeApiKey(id, key) {
+          this.registeredKeys.set(id, key)
+        },
+      }
+      // Negative control first: no sessionId => no `headers` field at all.
+      const noHeaderRuntime = {
+        registeredProviders: [],
+        registeredKeys: new Map(),
+        registerProvider(id, cfg) {
+          this.registeredProviders.push({ id, cfg })
+        },
+        async setRuntimeApiKey(id, key) {
+          this.registeredKeys.set(id, key)
+        },
+      }
+      await registerOAuthProvidersInRuntime(noHeaderRuntime, sessionBridge)
+      const bare = noHeaderRuntime.registeredProviders.find((r) => r.id === 'mock-session-provider')
+      assert.ok(bare, 'provider must register without a sessionId too')
+      assert.ok(!('headers' in bare.cfg), 'without sessionId the cfg must NOT carry a headers field')
+
+      await registerOAuthProvidersInRuntime(fakeRuntime2, sessionBridge, { sessionId: 'sess-xyz' })
+      const stamped = fakeRuntime2.registeredProviders.find((r) => r.id === 'mock-session-provider')
+      assert.ok(stamped, 'session provider must register with a sessionId')
+      assert.deepEqual(stamped.cfg.headers, { 'x-fatiao-session-id': 'sess-xyz' }, 'sessionId must ride as the x-fatiao-session-id header')
+      // The header is stamped on EVERY provider in the bridge, built-ins included.
+      for (const reg of fakeRuntime2.registeredProviders) {
+        assert.deepEqual(reg.cfg.headers, { 'x-fatiao-session-id': 'sess-xyz' }, `${reg.id} must carry the session header`)
+      }
+
+      assert.equal(typeof indexMod2.disposeOAuthSession, 'function', 'index must export disposeOAuthSession')
+      await disposeOAuthSession('sess-xyz')
+      assert.deepEqual(sessionAdapter.disposedSessions, ['sess-xyz'], 'disposeOAuthSession must reach the adapter')
+      await disposeOAuthSession('')
+      assert.deepEqual(sessionAdapter.disposedSessions, ['sess-xyz'], 'empty session id must be a no-op')
+
+      disposeOAuthHost()
+      // dispose is fire-and-forget (void Promise.resolve(...).catch) — give the
+      // microtask queue a tick before asserting.
+      await new Promise((r) => setTimeout(r, 0))
+      assert.equal(sessionAdapter.disposeCalls, 1, 'disposeOAuthHost must invoke adapter dispose')
+      pass('registerOAuthProvidersInRuntime stamps x-fatiao-session-id; disposeOAuthSession/disposeOAuthHost fan out')
+    } finally {
+      await store.delete('mock-session-provider')
+      registryMod3.unregisterOAuthAdapter('mock-session-provider')
+      // Step 10 below calls disposeOAuthHost() again + closes the server; the
+      // registry is already cleared, so re-configure a bare host so that call
+      // stays a clean no-op (configure re-registers built-ins only).
+      configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
     }
   }
 

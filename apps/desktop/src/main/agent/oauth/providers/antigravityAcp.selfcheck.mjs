@@ -2,6 +2,13 @@
  * Selfcheck for antigravityUsage + antigravityAcp.
  *
  * run: node --import tsx apps/desktop/src/main/agent/oauth/providers/antigravityAcp.selfcheck.mjs
+ *
+ * Wave-2 wiring gates (this file): the adapter auto-installs `agy` on login
+ * (loopback manifest + tar.gz with real SHA-512, progress via `ctx.notify`),
+ * forwards concurrent chat requests through the multi-session ACP pool with
+ * per-session isolation (distinct pids, zero cross-talk), and tears down
+ * exactly one session via `disposeSession` while the other stays usable.
+ * Requires a real `tar` on PATH (same as agyInstaller.selfcheck.mjs).
  */
 
 import assert from 'node:assert/strict'
@@ -12,6 +19,9 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
+import { execFileSync, spawn as spawnSync } from 'node:child_process'
 
 let passed = 0
 let failed = 0
@@ -344,6 +354,278 @@ await test('antigravityAcp selfcheck: forwardRequest returns explicit 502 JSON w
     process.env.PATH = originalPath
   }
 })
+
+
+// === Wave-2 wiring: auto-install on login + multi-session ACP pool ===
+// Fake `agy`: a real temp Node script speaking ACP JSON-RPC on stdio. It
+// echoes the TOKEN:A / TOKEN:B marker from the prompt promptText back with
+// its own pid, so cross-session replies (or a shared pid) fail loudly.
+const FAKE_AGY_SCRIPT = `
+import process from 'node:process';
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+function respond(id, result) { send({ jsonrpc: '2.0', id, result }); }
+function rpcError(id, code, message) { send({ jsonrpc: '2.0', id, error: { code, message } }); }
+function update(sessionUpdate, content) {
+  send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'fake-session', update: { sessionUpdate, content: { type: 'text', text: content } } } });
+}
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+let buffer = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buffer += chunk;
+  let idx = buffer.indexOf('\\n');
+  while (idx >= 0) {
+    const line = buffer.slice(0, idx).replace(/\\r$/, '');
+    buffer = buffer.slice(idx + 1);
+    if (line.trim().length > 0) { try { handleLine(JSON.parse(line)); } catch {} }
+    idx = buffer.indexOf('\\n');
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+function handleLine(msg) {
+  if (!msg.method) return;
+  const { id, method, params } = msg;
+  switch (method) {
+    case 'session/close': respond(id, {}); return;
+    case 'session/new': respond(id, { sessionId: 'fake-session' }); return;
+    case 'session/set_model': respond(id, {}); return;
+    case 'session/cancel': return;
+    case 'session/prompt': {
+      const promptText = Array.isArray(params && params.prompt)
+        ? params.prompt.map((pt) => (pt && typeof pt.text === 'string' ? pt.text : '')).join('\\n')
+        : '';
+      const m = promptText.match(/TOKEN:([AB])/);
+      const tag = m ? m[1] : 'X';
+      const pidTag = 'pid' + process.pid;
+      const seq = (handleLine.seq = (handleLine.seq || 0) + 1);
+      respondTurn(id, tag, pidTag, seq);
+      return;
+    }
+    default:
+      if (id !== undefined && id !== null) rpcError(id, -32601, 'Method not found: ' + method);
+      return;
+  }
+}
+async function respondTurn(id, tag, pidTag, seq) {
+  update('agent_thought_chunk', 'think-' + tag + '-' + pidTag);
+  for (let n = 1; n <= 3; n += 1) {
+    update('agent_message_chunk', 'reply-' + tag + '-' + n + '-' + pidTag + '-seq' + seq);
+    await sleep(120);
+  }
+  respond(id, { stopReason: 'end_turn', _meta: { usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 } } });
+}
+setInterval(() => {}, 1000);
+`;
+
+function makeForwardCtx(dataRoot) {
+  return {
+    dataRoot,
+    signal: new AbortController().signal,
+    getCredential: async () => ({ type: 'oauth', access: 't' }),
+    forceRefresh: async () => ({ type: 'oauth', access: 't' }),
+    onResponse: async () => {},
+  }
+}
+
+function makeChatReq(sessionId, token) {
+  return {
+    method: 'POST',
+    path: '/chat/completions',
+    search: '',
+    headers: { 'x-fatiao-session-id': sessionId, 'content-type': 'application/json' },
+    body: new TextEncoder().encode(JSON.stringify({
+      model: 'antigravity-test',
+      stream: true,
+      messages: [{ role: 'user', content: `please say hi TOKEN:${token}` }],
+    })),
+  }
+}
+
+async function sseAllText(res) {
+  const text = await res.text()
+  const contents = []
+  for (const block of text.split('\n\n')) {
+    const line = block.trim()
+    if (!line.startsWith('data:')) continue
+    const payload = line.slice('data:'.length).trim()
+    if (payload === '[DONE]' || payload.length === 0) continue
+    try {
+      const parsed = JSON.parse(payload)
+      const delta = parsed?.choices?.[0]?.delta
+      if (delta && typeof delta.content === 'string') contents.push(delta.content)
+    } catch {}
+  }
+  return contents.join('')
+}
+
+await test('antigravityAcp: auto-installs agy on login when PATH is empty (loopback manifest, real SHA-512)', async () => {
+  const installRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fatiao-agy-install-'))
+  const srcDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fatiao-agy-src-'))
+  // Temp bin carrying ONLY `tar` + `gzip` (and `sh` if present) symlinks
+  // (same trick agyInstaller.selfcheck uses): PATH points here so
+  // `agyInstaller` can still `spawn tar` during extraction — GNU tar
+  // invokes `gzip` by name from PATH for `-xzf` — while NO system `agy`
+  // is reachable via PATH. Paired with a temp empty HOME below,
+  // `~/.local/bin/agy` stays unfound too.
+  const tarOnlyBin = fs.mkdtempSync(path.join(os.tmpdir(), 'fatiao-tar-bin-'))
+  const originalPath = process.env.PATH
+  const originalHome = process.env.HOME
+  const mockVersion = '1.5.37'
+  let server = null
+  let adapter = null
+  try {
+    // Mock `agy`: answers --version, plus the `acp --login` / `--code` probe
+    // the login flow drives. The download must NOT find a system agy: PATH
+    // holds only the tar/gzip bin (no `agy`) and HOME is a temp empty home
+    // (no ~/.local/bin/agy).
+    fs.writeFileSync(
+      path.join(srcDir, 'antigravity'),
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "agy ${mockVersion}\\n"; elif [ "$1" = "acp" ] && [ "$2" = "--login" ]; then echo "https://accounts.google.com/o/oauth2/auth?x=1"; elif [ "$1" = "acp" ] && [ "$2" = "--code" ]; then echo "token received"; fi\n`,
+      { mode: 0o755 },
+    )
+    // `tar` must be located BEFORE PATH is masked for the login below
+    // (the installer spawns `tar` by name during extraction).
+    const tarBin = ['/usr/bin/tar', '/bin/tar', '/usr/local/bin/tar']
+      .find((c) => fs.existsSync(c)) ?? 'tar'
+    execFileSync(tarBin, ['-czf', path.join(srcDir, 'mock.tar.gz'), '-C', srcDir, 'antigravity'])
+    // Symlink `tar` (and `gzip`, which GNU tar invokes BY NAME from PATH
+    // for `-xzf`, plus `sh` if present) into the masked PATH: extraction
+    // keeps working while `agy` stays absent (installer spawns `tar`).
+    const linkIntoMaskedBin = (name, bin) => {
+      try {
+        fs.symlinkSync(bin, path.join(tarOnlyBin, name))
+      } catch {
+        fs.copyFileSync(bin, path.join(tarOnlyBin, name))
+        fs.chmodSync(path.join(tarOnlyBin, name), 0o755)
+      }
+    }
+    linkIntoMaskedBin('tar', tarBin)
+    const gzipBin = ['/usr/bin/gzip', '/bin/gzip', '/usr/local/bin/gzip']
+      .find((c) => fs.existsSync(c)) ?? 'gzip'
+    linkIntoMaskedBin('gzip', gzipBin)
+    const shBin = ['/bin/sh', '/usr/bin/sh'].find((c) => fs.existsSync(c))
+    if (shBin) linkIntoMaskedBin('sh', shBin)
+    const archive = fs.readFileSync(path.join(srcDir, 'mock.tar.gz'))
+    const sha512 = createHash('sha512').update(archive).digest('hex')
+    const platformKey = process.platform === 'darwin'
+      ? (process.arch === 'arm64' ? 'darwin_arm64' : 'darwin_amd64')
+      : `linux_${process.arch === 'x64' ? 'amd64' : 'arm64'}`
+    let baseUrl = ''
+    server = createServer((req, res) => {
+      if (typeof req.url === 'string' && req.url === `/manifests/${platformKey}.json`) {
+        res.end(JSON.stringify({ version: mockVersion, url: `${baseUrl}/mock.tar.gz`, sha512 }))
+      } else if (req.url === '/mock.tar.gz') {
+        res.end(archive)
+      } else {
+        res.statusCode = 404
+        res.end()
+      }
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    baseUrl = `http://127.0.0.1:${server.address().port}`
+
+    process.env.PATH = tarOnlyBin
+    process.env.HOME = installRoot
+    const inMemStore = { store: {}, read: async (id) => inMemStore.store[id], modify: async (id, fn) => { inMemStore.store[id] = await fn(inMemStore.store[id]); return inMemStore.store[id] }, delete: async (id) => { delete inMemStore.store[id] } }
+    adapter = createAntigravityAcpAdapter({
+      dataRoot: installRoot,
+      credentialStore: inMemStore,
+      manifestBaseUrl: baseUrl,
+      killTree: async () => {},
+    })
+    const notices = []
+    await adapter.login({
+      dataRoot: installRoot,
+      signal: new AbortController().signal,
+      prompt: async () => 'test-code',
+      notify: (ev) => { if (ev && ev.type === 'info') notices.push(ev.message) },
+    })
+    const managed = path.join(installRoot, 'bin', process.platform === 'win32' ? 'agy.exe' : 'agy')
+    assert.ok(fs.existsSync(managed), `auto-install must land the managed binary at ${managed}`)
+    assert.ok(notices.some((m) => /download/i.test(m)), `ctx.notify must receive download progress, got: ${JSON.stringify(notices)}`)
+    assert.ok(notices.some((m) => /verif/i.test(m) || /sha/i.test(m) || /extract/i.test(m) || /ready/i.test(m)), `ctx.notify must receive verify/extract/ready progress, got: ${JSON.stringify(notices)}`)
+    const saved = await inMemStore.read('google-antigravity-acp')
+    assert.ok(saved, 'login must persist connection metadata after auto-install')
+  } finally {
+    if (adapter) await adapter.dispose().catch(() => {})
+    if (originalPath === undefined) delete process.env.PATH
+    else process.env.PATH = originalPath
+    if (originalHome === undefined) delete process.env.HOME
+    else process.env.HOME = originalHome
+    if (server) await new Promise((r) => server.close(r)).catch(() => {})
+    fs.rmSync(installRoot, { recursive: true, force: true })
+    fs.rmSync(srcDir, { recursive: true, force: true })
+    fs.rmSync(tarOnlyBin, { recursive: true, force: true })
+  }
+})
+
+await test('antigravityAcp: multi-session forwardRequest isolation via argsOverride fake-agy + disposeSession/logout lifecycle', async () => {
+  const poolRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fatiao-agy-pool-'))
+  let adapter = null
+  try {
+    const fakeAgyPath = path.join(poolRoot, 'fake-agy.mjs')
+    fs.writeFileSync(fakeAgyPath, FAKE_AGY_SCRIPT, 'utf8')
+    const inMemStore = { store: {}, read: async (id) => inMemStore.store[id], modify: async (id, fn) => { inMemStore.store[id] = await fn(inMemStore.store[id]); return inMemStore.store[id] }, delete: async (id) => { delete inMemStore.store[id] } }
+    // argsOverride seam: resolveBinary yields process.execPath, the pool then
+    // spawns `node <fake-agy>` - the same fake-`agy` trick as the pool gate.
+    adapter = createAntigravityAcpAdapter({
+      dataRoot: poolRoot,
+      credentialStore: inMemStore,
+      agyPath: process.execPath,
+      argsOverride: [fakeAgyPath],
+      killTree: async () => {},
+    })
+    const ctx = makeForwardCtx(poolRoot)
+
+    const [resA, resB] = await Promise.all([
+      adapter.forwardRequest(ctx, makeChatReq('sess-1', 'A')),
+      adapter.forwardRequest(ctx, makeChatReq('sess-2', 'B')),
+    ])
+    assert.equal(resA.status, 200, 'sess-1 must answer 200')
+    assert.equal(resB.status, 200, 'sess-2 must answer 200')
+    const textA = await sseAllText(resA)
+    const textB = await sseAllText(resB)
+    assert.ok(textA.includes('reply-A-'), `sess-1 must carry its own token, got: ${textA}`)
+    assert.ok(!textA.includes('reply-B-'), `sess-1 must not cross-talk B, got: ${textA}`)
+    assert.ok(textB.includes('reply-B-'), `sess-2 must carry its own token, got: ${textB}`)
+    assert.ok(!textB.includes('reply-A-'), `sess-2 must not cross-talk A, got: ${textB}`)
+    const pidA = textA.match(/pid(\d+)/)?.[1]
+    const pidB = textB.match(/pid(\d+)/)?.[1]
+    assert.ok(pidA && pidB && pidA !== pidB, `sessions must run on distinct pids (A=${pidA}, B=${pidB})`)
+
+    // disposeSession('sess-1') tears down only sess-1; sess-2 stays usable.
+    await adapter.disposeSession('sess-1')
+    // Second sess-2 turn: SAME history + one appended message. The pool
+    // delta-syncs against the digests it already sent (sess-2's ACP session
+    // is untouched), so the fake-agy sees only the new turn.
+    const resB2 = await adapter.forwardRequest(ctx, {
+      method: 'POST',
+      path: '/chat/completions',
+      search: '',
+      headers: { 'x-fatiao-session-id': 'sess-2', 'content-type': 'application/json' },
+      body: new TextEncoder().encode(JSON.stringify({
+        model: 'antigravity-test',
+        stream: true,
+        messages: [
+          { role: 'user', content: 'please say hi TOKEN:B' },
+          { role: 'assistant', content: 'reply-B-first' },
+          { role: 'user', content: 'again TOKEN:B' },
+        ],
+      })),
+    })
+    assert.equal(resB2.status, 200, 'sess-2 must stay usable after sess-1 disposal')
+    const textB2 = await sseAllText(resB2)
+    assert.ok(textB2.includes('reply-B-'), `sess-2 must keep answering after sess-1 disposal, got: ${textB2}`)
+
+    // logout) tears down the remaining sessions cleanly (no hanging handles).
+    await adapter.logout({ dataRoot: poolRoot })
+    await adapter.dispose()
+  } finally {
+    if (adapter) await adapter.dispose().catch(() => {})
+    fs.rmSync(poolRoot, { recursive: true, force: true })
+  }
+})
+
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

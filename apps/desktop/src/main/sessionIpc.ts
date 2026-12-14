@@ -479,6 +479,12 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       } catch {
         // resident cache miss — nothing to release
       }
+      try {
+        const { disposeOAuthSession } = await import('./agent/oauth/index')
+        await disposeOAuthSession(sessionId)
+      } catch {
+        // OAuth host absent / pool miss — nothing to release
+      }
       // Folder first, then its artifact cards: dropping only the folder left ghost cards in
       // `artifact:list` (a card that can neither open nor be deleted — QA14 M23). The cards half runs
       // even when the rmdir was blocked (`dirLeftBehind`), which leaves the identical ghost state.

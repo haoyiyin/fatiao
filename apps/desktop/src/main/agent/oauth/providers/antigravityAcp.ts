@@ -6,9 +6,12 @@
  */
 
 import { spawn } from 'node:child_process'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { compareSemver, MIN_AGY_VERSION, classifyAgyError, parseAntigravityUsageReport } from './antigravityUsage.js'
+import { existsSync } from 'node:fs'
+import { MIN_AGY_VERSION, classifyAgyError, parseAntigravityUsageReport } from './antigravityUsage.js'
+import { ensureAgyInstalled, resolveAgyBinary } from '../../acp/agyInstaller.js'
+import type { AgyBinaryResolution, AgyInstallStage } from '../../acp/agyInstaller.js'
+import { createAcpSessionPool } from '../../acp/acpSessionPool.js'
+import type { AcpSessionPool } from '../../acp/acpSessionPool.js'
 import type {
   OAuthAdapterContext,
   OAuthLoginContext,
@@ -24,13 +27,8 @@ import { sanitizeOAuthError } from '../types.js'
 
 import { getOAuthCredentialStore } from '../storeRef'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
-
-type AgyBinaryInfo = { resolvedPath: string; size: number; mtimeMs: number }
 
 let pendingLoginAbort: AbortController | null = null
-let acpProcess: ReturnType<typeof spawn> | null = null
-let acpTeardownTimer: NodeJS.Timeout | null = null
 
 export function createAntigravityAcpAdapter(opts?: {
   dataRoot?: string
@@ -39,6 +37,14 @@ export function createAntigravityAcpAdapter(opts?: {
   execFile?: typeof import('node:child_process').execFile
   killTree?: (pid: number) => Promise<void>
   agyPath?: string
+  /** Auto-download `agy` into `<dataRoot>/bin` when none is found (default true). */
+  autoInstall?: boolean
+  fetchFn?: typeof fetch
+  manifestBaseUrl?: string
+  /** Forwarded to the ACP pool (fake-agy selfcheck seam). */
+  argsOverride?: string[]
+  maxProcesses?: number
+  idleTimeoutMs?: number
 }): OAuthSubscriptionAdapter {
   const dataRoot = opts?.dataRoot ?? process.env.FATIAO_DATA_ROOT ?? '.'
   const credentialStore = opts?.credentialStore
@@ -46,70 +52,98 @@ export function createAntigravityAcpAdapter(opts?: {
   const customKillTree = opts?.killTree
   const agyPath = opts?.agyPath
 
-  let cachedAgy: AgyBinaryInfo | null = null
+  // Per-adapter state (never module-level: a second adapter instance in the
+  // same process - e.g. a selfcheck fake - must not share this binary/pool).
+  let resolvedBinary: AgyBinaryResolution | null = null
+  let pool: AcpSessionPool | null = null
+  let poolBinaryPath: string | null = null
 
   const getStore = () => credentialStore ?? getOAuthCredentialStore()
 
-  async function ensureAgyBinaryInternal(): Promise<void> {
-    if (cachedAgy) return
+  function formatInstallProgress(stage: AgyInstallStage, message: string): string {
+    switch (stage) {
+      case 'checking':
+        return `Checking for Antigravity CLI (agy >= ${MIN_AGY_VERSION})...`
+      case 'downloading':
+        return `Downloading Antigravity CLI: ${message}`
+      case 'verifying':
+        return `Verifying Antigravity CLI download (SHA-512): ${message}`
+      case 'extracting':
+        return `Installing Antigravity CLI: ${message}`
+      case 'ready':
+        return `Antigravity CLI ready: ${message}`
+      default:
+        return message
+    }
+  }
 
-    const candidates: string[] = []
+  /**
+   * Resolve (and, unless disabled, auto-install) the `agy` binary:
+   *  1. per-adapter cache, revalidated on disk;
+   *  2. `resolveAgyBinary` (explicit `agyPath`, managed `<dataRoot>/bin`, PATH);
+   *  3. `ensureAgyInstalled` - manifest download with SHA-512 verification.
+   * An explicit `agyPath` that does not exist is respected verbatim (no
+   * silent download, no fallback scan): callers/tests pinning a path get a
+   * deterministic "not found at ..." error.
+   */
+  async function ensureAgyBinary(signal?: AbortSignal, onNotify?: (msg: string) => void): Promise<string> {
+    if (resolvedBinary && existsSync(resolvedBinary.path)) return resolvedBinary.path
+    resolvedBinary = null
 
-    if (agyPath) candidates.push(agyPath)
-
-    // Scan PATH entries
-    if (process.env.PATH) {
-      for (const dir of process.env.PATH.split(path.delimiter)) {
-        if (!dir) continue
-        const exeName = process.platform === 'win32' ? 'agy.exe' : 'agy'
-        candidates.push(path.join(dir, exeName))
-      }
+    if (agyPath && !existsSync(agyPath)) {
+      throw new Error(`agy binary >= ${MIN_AGY_VERSION} not found at ${agyPath}`)
     }
 
-    const platform = process.platform
-
-    if (platform === 'win32') {
-      candidates.push(path.join(process.env.LOCALAPPDATA || '', 'agy', 'agy.exe'))
-      candidates.push(path.join(process.env.LOCALAPPDATA || '', 'agy', 'agy.cmd'))
-      candidates.push(path.join(process.env.PROGRAMFILES || '', 'agy', 'agy.exe'))
-      candidates.push(path.join(process.env.PROGRAMFILES || '', 'agy', 'agy.cmd'))
-      candidates.push(path.join(process.cwd(), 'agy.exe'))
-      candidates.push(path.join(process.cwd(), 'agy.cmd'))
-    } else if (platform === 'darwin') {
-      candidates.push('/usr/local/bin/agy')
-      candidates.push('/opt/homebrew/bin/agy')
-      candidates.push(path.join(process.env.HOME || '', '.local', 'bin', 'agy'))
-      candidates.push(path.join(process.cwd(), 'agy'))
-    } else {
-      candidates.push('/usr/local/bin/agy')
-      candidates.push('/usr/bin/agy')
-      candidates.push(path.join(process.env.HOME || '', '.local', 'bin', 'agy'))
-      candidates.push(path.join(process.cwd(), 'agy'))
+    const resolved = await resolveAgyBinary({
+      dataRoot,
+      agyPath,
+      spawnFn: opts?.spawn,
+      minVersion: MIN_AGY_VERSION,
+      signal,
+    })
+    if (resolved) {
+      resolvedBinary = resolved
+      return resolved.path
     }
 
-    for (const candidate of candidates) {
-      try {
-        const fs = await import('node:fs');
-        const exists = await fs.promises.access(candidate).then(() => true).catch(() => false);
-        if (!exists) continue;
-        const stat = await fs.promises.stat(candidate)
-        if (stat.isFile()) {
-          const versionOut = await runAgyCommand(candidate, ['--version'], undefined, customSpawn, 10_000)
-          const versionLine = versionOut.find((l) => /agy\s+v?\d+\.\d+\.\d+/i.test(l))
-          const verMatch = versionLine?.match(/v?(\d+\.\d+\.\d+)/)
-          if (!verMatch) continue
-          const ver = verMatch[1]
-          if (compareSemver(ver, MIN_AGY_VERSION) >= 0) {
-            cachedAgy = { resolvedPath: candidate, size: stat.size, mtimeMs: stat.mtimeMs }
-            return
-          }
-        }
-      } catch {
-        // ignore missing files
-      }
+    if (agyPath) {
+      throw new Error(`agy binary >= ${MIN_AGY_VERSION} not found at ${agyPath}`)
+    }
+    if (opts?.autoInstall === false) {
+      throw new Error(`agy binary >= ${MIN_AGY_VERSION} not found in PATH or common locations`)
     }
 
-    throw new Error(`agy binary >= ${MIN_AGY_VERSION} not found in PATH or common locations`)
+    const installed = await ensureAgyInstalled({
+      dataRoot,
+      spawnFn: opts?.spawn,
+      fetchFn: opts?.fetchFn,
+      manifestBaseUrl: opts?.manifestBaseUrl,
+      minVersion: MIN_AGY_VERSION,
+      signal,
+      onProgress: (stage, message) => {
+        if (onNotify) onNotify(formatInstallProgress(stage, message))
+      },
+    })
+    resolvedBinary = installed
+    return installed.path
+  }
+
+  /** Lazily create the multi-session pool; recreate (disposing the old one) if the binary changed. */
+  function getOrCreatePool(binaryPath: string): AcpSessionPool {
+    if (pool && poolBinaryPath === binaryPath) return pool
+    const stale = pool
+    pool = createAcpSessionPool({
+      dataRoot,
+      resolveBinary: async () => binaryPath,
+      maxProcesses: opts?.maxProcesses,
+      idleTtlMs: opts?.idleTimeoutMs,
+      spawnFn: opts?.spawn,
+      killTreeFn: customKillTree ?? killTreeDefault,
+      argsOverride: opts?.argsOverride,
+    })
+    poolBinaryPath = binaryPath
+    if (stale) void stale.disposeAll().catch(() => {})
+    return pool
   }
 
   return {
@@ -122,8 +156,7 @@ export function createAntigravityAcpAdapter(opts?: {
     async login(ctx: OAuthLoginContext): Promise<void> {
       const store = getStore()
       if (!store) throw new Error('No credential store available')
-      await ensureAgyBinaryInternal()
-      if (!cachedAgy) throw new Error('agy binary not found or version < 1.5.19')
+      const binaryPath = await ensureAgyBinary(ctx.signal, (message) => ctx.notify({ type: 'info', message }))
 
       cancelPendingLogin()
 
@@ -143,7 +176,7 @@ export function createAntigravityAcpAdapter(opts?: {
           abortCtrl.abort(new Error(sanitizeOAuthError('Timeout waiting for agy acp login URL (30s)')))
         }, 30_000)
 
-        const [urlLine] = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--login'], abortCtrl.signal, customSpawn)
+        const [urlLine] = await runAgyCommand(binaryPath, ['acp', '--login'], abortCtrl.signal, customSpawn)
 
         if (!timeoutLink) throw new Error('Timeout cleared unexpectedly')
         clearTimeout(timeoutLink)
@@ -174,7 +207,7 @@ export function createAntigravityAcpAdapter(opts?: {
           abortCtrl.abort(new Error(sanitizeOAuthError('Timeout exchanging auth code (60s)')))
         }, 60_000)
 
-        const exchangeLines = await runAgyCommand(cachedAgy.resolvedPath, ['acp', '--code', codeOrCallback], abortCtrl.signal, customSpawn)
+        const exchangeLines = await runAgyCommand(binaryPath, ['acp', '--code', codeOrCallback], abortCtrl.signal, customSpawn)
         clearTimeout(exchangeTimeout)
 
         const successLine = exchangeLines.find((l) => /success|token received/i.test(l))
@@ -188,7 +221,6 @@ export function createAntigravityAcpAdapter(opts?: {
 
         await storeConnectionMetadata(store, dataRoot, { authMode: 'acp' })
 
-        startAcpBridge(cachedAgy.resolvedPath, dataRoot, customSpawn, customKillTree)
       } finally {
         if (timeoutLink) clearTimeout(timeoutLink)
         if (exchangeTimeout) clearTimeout(exchangeTimeout)
@@ -197,9 +229,13 @@ export function createAntigravityAcpAdapter(opts?: {
       }
     },
 
-    async logout(ctx: OAuthAdapterContext): Promise<void> {
-      cancelPendingLogin(customKillTree)
-      teardownAcpBridge(customKillTree)
+    async logout(_ctx: OAuthAdapterContext): Promise<void> {
+      cancelPendingLogin()
+      const dying = pool
+      pool = null
+      poolBinaryPath = null
+      resolvedBinary = null
+      await dying?.disposeAll().catch(() => {})
       const store = getStore()
       await store?.delete('google-antigravity-acp')
     },
@@ -221,10 +257,9 @@ export function createAntigravityAcpAdapter(opts?: {
       const store = getStore()
       const effectiveCred = cred ?? await store?.read('google-antigravity-acp')
       if (!effectiveCred) return { providerId: 'google-antigravity-acp', status: 'unavailable', windows: [], source: 'unavailable' }
-      await ensureAgyBinaryInternal()
-      if (!cachedAgy) throw new Error('agy binary required but not found')
+      const binaryPath = await ensureAgyBinary(ctx.signal)
 
-      const stdout = await runAgyCommand(cachedAgy.resolvedPath, ['usage'], ctx.signal, customSpawn, 45_000, 1_048_576)
+      const stdout = await runAgyCommand(binaryPath, ['usage'], ctx.signal, customSpawn, 45_000, 1_048_576)
       const text = stdout.join('\n')
 
       const errClass = classifyAgyError(text)
@@ -243,17 +278,18 @@ export function createAntigravityAcpAdapter(opts?: {
     },
 
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
+      let binaryPath: string
       try {
-        await ensureAgyBinaryInternal()
+        binaryPath = await ensureAgyBinary(ctx.signal)
       } catch (err) {
         return jsonError(502, 'E_OAUTH_GATEWAY_UNAVAILABLE', sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
       }
-      if (!cachedAgy) {
-        return jsonError(502, 'E_OAUTH_GATEWAY_UNAVAILABLE', 'agy binary required but not found')
+      const sessionPool = getOrCreatePool(binaryPath)
+      try {
+        return await sessionPool.handleChatCompletions({ dataRoot, signal: ctx.signal }, req)
+      } catch (err) {
+        return jsonError(502, 'E_OAUTH_GATEWAY_UNAVAILABLE', sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
       }
-      // The ACP bridge has no HTTP forward path. Answer honestly instead of a
-      // fake empty 200 — a fake success silently loses the model's response.
-      return jsonError(501, 'E_OAUTH_FORWARD_UNSUPPORTED', 'Antigravity ACP forwarding is not available')
     },
 
     async listModels(): Promise<OAuthModelDef[]> {
@@ -266,9 +302,17 @@ export function createAntigravityAcpAdapter(opts?: {
       ]
     },
 
-    dispose(): void {
-      cancelPendingLogin(customKillTree)
-      teardownAcpBridge(customKillTree)
+    async disposeSession(sessionId: string): Promise<void> {
+      await pool?.disposeSession(sessionId).catch(() => {})
+    },
+
+    async dispose(): Promise<void> {
+      cancelPendingLogin()
+      const dying = pool
+      pool = null
+      poolBinaryPath = null
+      resolvedBinary = null
+      await dying?.disposeAll().catch(() => {})
     },
   }
 }
@@ -397,51 +441,11 @@ async function storeConnectionMetadata(
   }))
 }
 
-function startAcpBridge(binaryPath: string, dataRoot: string, spawnFn = spawn, killTreeFn = killTreeDefault): void {
-  teardownAcpBridge(killTreeFn)
-
-  acpProcess = spawnFn(binaryPath, ['acp'], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, FATIAO_DATA_ROOT: dataRoot },
-    windowsHide: true,
-  })
-
-  acpProcess.stdout?.on('data', () => {})
-  acpProcess.stderr?.on('data', () => {})
-
-  acpTeardownTimer = setTimeout(() => {
-    if (acpProcess && !acpProcess.killed) {
-      try { acpProcess.kill('SIGTERM') } catch {}
-      setTimeout(() => {
-        try { acpProcess?.kill('SIGKILL') } catch {}
-        acpProcess = null
-        acpTeardownTimer = null
-      }, 5000).unref()
-    }
-  }, 300_000)
-}
-
-function teardownAcpBridge(killTreeFn = killTreeDefault): void {
-  if (acpTeardownTimer) {
-    clearTimeout(acpTeardownTimer)
-    acpTeardownTimer = null
-  }
-  if (acpProcess) {
-    if (typeof acpProcess.pid === 'number') {
-      void Promise.resolve(killTreeFn(acpProcess.pid)).catch(() => {})
-    } else {
-      try { acpProcess.kill('SIGTERM') } catch {}
-    }
-    acpProcess = null
-  }
-}
-
-function cancelPendingLogin(killTreeFn = killTreeDefault): void {
+function cancelPendingLogin(): void {
   if (pendingLoginAbort) {
     pendingLoginAbort.abort()
     pendingLoginAbort = null
   }
-  teardownAcpBridge(killTreeFn)
 }
 
 function killTreeDefault(pid: number): Promise<void> {

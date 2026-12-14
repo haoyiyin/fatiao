@@ -538,7 +538,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // as main's ensureCustomProvidersRegistered — one module, no drift.
   if (start.oauthBridge) {
     try {
-      await registerOAuthProvidersInRuntime(modelRuntime, start.oauthBridge)
+      await registerOAuthProvidersInRuntime(modelRuntime, start.oauthBridge, { sessionId: start.sessionId })
     } catch (err) {
       console.warn('[sandbox.worker] oauth provider registration skipped:', err instanceof Error ? err.message : String(err))
     }

@@ -63,6 +63,8 @@ function resolveDataRoot(): string {
  */
 export async function createChildModelRuntime(opts: {
   dataRoot?: string
+  parentSessionId?: string
+  agentId?: string
   modelOverride?: { providerId: string; modelId: string }
   model?: Model<any>
   /** Parent run's runtime — reused so OAuth providers are already registered. */
@@ -105,10 +107,16 @@ export async function createChildModelRuntime(opts: {
   // Fallback child runtime: register the same OAuth gateway bridge the sandbox
   // worker uses, otherwise this runtime only knows api-key providers. Fail-open
   // — no OAuth host configured simply means api-key providers as before.
+  // A child tags its OAuth traffic with a derived id (`parent::child::agent`)
+  // so per-session adapter resources (the ACP pool's isolated `agy acp`
+  // subprocess) stay keyed separately from the parent's turns. The caller
+  // (`runChildSession`) drops it via `disposeOAuthSession` in `finally`.
+  const childOAuthSessionId =
+    opts.parentSessionId && opts.agentId ? `${opts.parentSessionId}::child::${opts.agentId}` : opts.parentSessionId
   try {
     const { buildWorkerOAuthBridge, registerOAuthProvidersInRuntime } = await import('./oauth/index')
     const bridge = await buildWorkerOAuthBridge()
-    if (bridge) await registerOAuthProvidersInRuntime(rt, bridge)
+    if (bridge) await registerOAuthProvidersInRuntime(rt, bridge, { sessionId: childOAuthSessionId })
   } catch {
     /* fail-open: the child still works for non-OAuth providers */
   }
@@ -243,6 +251,8 @@ Parent workspace (read via relative paths if needed): ${opts.sessionCwd}`,
 
   const created = await createChildModelRuntime({
     dataRoot: opts.dataRoot,
+    parentSessionId: opts.parentSessionId,
+    agentId: opts.agentId,
     modelOverride: opts.modelOverride,
     model: opts.model,
   })
@@ -326,6 +336,14 @@ Parent workspace (read via relative paths if needed): ${opts.sessionCwd}`,
       settled = true
       opts.signal.removeEventListener('abort', onAbort)
       unsubscribe()
+      // Drop this child's isolated OAuth/ACP session resources (best-effort:
+      // the pool entry is keyed by the derived child id, never the parent's).
+      try {
+        const { disposeOAuthSession } = await import('./oauth/index')
+        await disposeOAuthSession(`${opts.parentSessionId}::child::${opts.agentId}`)
+      } catch {
+        /* best-effort cleanup — never fail a settled child run */
+      }
     }
   })()
 
