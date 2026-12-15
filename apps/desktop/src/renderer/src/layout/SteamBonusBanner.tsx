@@ -29,7 +29,7 @@ function readSteamEntitled(raw: unknown): boolean {
  * not connected, not dismissed. Clicking Claim jumps straight to
  * Settings ▸ Model ▸ Login with the FatiaoAI bind form pre-selected.
  */
-export default function SteamBonusBanner(): JSX.Element | null {
+export default function SteamBonusBanner({ onClaim }: { onClaim?: () => void } = {}): JSX.Element | null {
   const { settings } = useSettings()
   const locale = settings.locale
   const [steamEntitled, setSteamEntitled] = useState<boolean | null>(null)
@@ -82,8 +82,12 @@ export default function SteamBonusBanner(): JSX.Element | null {
   }, [probeProviders])
 
   const handleClaim = useCallback(() => {
+    if (onClaim) {
+      onClaim()
+      return
+    }
     openSettingsModelForOAuthLogin('fatiaoai-oauth')
-  }, [])
+  }, [onClaim])
 
   const handleDismiss = useCallback(() => {
     saveBannerDismissed()

@@ -15,7 +15,6 @@ import {
   type OpenSettingsModelDetail,
   type SettingsTabKey,
 } from './settingsNav'
-import SteamBonusBanner from './SteamBonusBanner'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { MAIN_CHAT_ID, DEFAULT_BOT_ID, mainChatId } from '../state/mainChat'
@@ -690,10 +689,6 @@ export default function AppShell(): JSX.Element {
             ref={overlayHostRef}
             style={{ ['--ft-overlay-w' as string]: showOverlay && !isExpanded ? `${overlayPct}%` : '0px' }}
           >
-            {/* Steam owners who have not bound FatiaoAI yet get the $5 prompt. It sits
-                ABOVE the chat column inside the same host, so the overlay width var and
-                the 420px chat floor keep applying to it. */}
-            <SteamBonusBanner />
             {chatPanel}
             {showOverlay ? (
               <div
