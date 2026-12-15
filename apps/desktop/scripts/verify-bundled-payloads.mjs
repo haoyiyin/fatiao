@@ -17,6 +17,10 @@
 // (`resources/office/<platform>/`, staged by stage-office-engine.mjs). It is an extraResources
 // entry and would otherwise ship hollow.
 //
+// Same for the host-owned Windows MSVC runtime (`resources/msvc/<platform>/`, staged by
+// `stage-kb-node.mjs --msvc-only`): it decouples VC++ provisioning from the
+// workshop-only knowledge pack, so Windows builds gate the 9 DLLs here.
+//
 // Same for the managed-Node toolchain (`resources/toolchain/<platform>/`, staged by
 // stage-node.mjs): it rides as extraResources and the host copies it into <userData>/toolchain
 // at first workspace open. A build that forgot to stage it would silently regress ARM Windows
@@ -61,6 +65,27 @@ const officeRoot = argDir >= 0 ? join(dirname(root), 'office') : join(REPO, 'app
 const TOOLCHAIN_PLATFORMS = { 'win32-x64': 1, 'win32-arm64': 1, 'darwin-arm64': 1, 'linux-x64': 1 }
 const toolchainRoot =
   argDir >= 0 ? join(dirname(root), 'toolchain') : join(REPO, 'apps', 'desktop', 'resources', 'toolchain')
+
+// Host-owned Windows MSVC runtime (stage-kb-node.mjs --msvc-only) — mirrors officeRoot/toolchainRoot.
+const msvcRoot = argDir >= 0 ? join(dirname(root), 'msvc') : join(REPO, 'apps', 'desktop', 'resources', 'msvc')
+const MSVC_DLLS = ['concrt140.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll', 'vccorlib140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll']
+const MSVC_PLATFORMS = { 'win32-x64': 1, 'win32-arm64': 1 }
+function checkMsvc(platform) {
+  const problems = []
+  const facts = []
+  const dir = join(msvcRoot, platform)
+  if (!existsSync(dir)) {
+    problems.push(`not staged — run: node apps/desktop/scripts/stage-kb-node.mjs --platform ${platform} --msvc-only`)
+    return { problems, facts }
+  }
+  for (const f of MSVC_DLLS) {
+    const fp = join(dir, f)
+    if (!existsSync(fp)) problems.push(`missing ${f}`)
+    else if (!statSync(fp).size) problems.push(`empty ${f}`)
+  }
+  if (!problems.length) facts.push(`${MSVC_DLLS.length} VC++ DLLs present`)
+  return { problems, facts }
+}
 
 /** Hand-written engine launchers live here (not a payload platform) — see officePlatforms(). */
 const ENGINE_BIN_DIR = 'bin'
@@ -455,6 +480,31 @@ const toolchainRows = []
   }
 }
 
+// Host-owned MSVC runtime rows. Windows --platform gates that platform; no
+// --platform scans staged platforms under msvcRoot; non-Windows platforms skip.
+const msvcRows = []
+{
+  let targets
+  if (argPlatform) {
+    if (MSVC_PLATFORMS[argPlatform]) targets = [argPlatform]
+    else targets = []
+  } else if (existsSync(msvcRoot)) {
+    targets = readdirSync(msvcRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+      .map((d) => d.name)
+      .sort()
+  }
+  if (targets) {
+    for (const platform of targets) {
+      if (!MSVC_PLATFORMS[platform]) {
+        msvcRows.push({ platform, problems: [`unknown staged msvc platform "${platform}"`] })
+        continue
+      }
+      msvcRows.push({ platform, ...checkMsvc(platform) })
+    }
+  }
+}
+
 /**
  * Each entry lists what a pack needs before it can work with no network at all.
  * `anyOf` = at least one of these must exist (platform variants), `allOf` = all must.
@@ -473,28 +523,10 @@ const REQUIRED = {
     why: 'the desktop driver binary (otherwise it is fetched from the internet on first use)',
     minFiles: { vendor: 1 },
   },
-  // knowledge moved BACK into the installer on 2026-10-04 (pure-Node rewrite, user decision):
-  // its local inference payload (onnxruntime-node + tokenizers + the embedding model) rides in
-  // the pack so it works offline with no Python/venv. A missing payload means a silently broken
-  // knowledge pack, so it must fail packaging here.
-  knowledge: {
-    why: 'offline local inference: onnxruntime-node + tokenizers + the embedding model + OCR/ASR payloads + the permissive wasm audio codecs, all in-pack (no Python/venv)',
-    allOf: [
-      'vendor/onnxruntime-node',
-      'vendor/onnxruntime-common',
-      'vendor/tokenizers',
-      'vendor/ocr',
-      'vendor/whisper',
-      // brief #6: permissive-only codecs (mp3/flac/ogg). A missing set silently breaks audio
-      // ingest, so it must fail packaging here rather than at runtime.
-      'vendor/node_modules/@audio/decode-wav',
-      'vendor/node_modules/libflacjs',
-      'vendor/node_modules/minimp3-wasm',
-      'vendor/node_modules/stb-vorbis',
-    ],
-    anyOf: ['vendor/embeddinggemma-300m'],
-    minFiles: { vendor: 1 },
-  },
+  // knowledge is workshop-only since #31: not bundled, so its payload is no
+  // longer a packaging prerequisite (the Workshop item carries it). The
+  // host-owned Windows VC++ runtime it used to provide is gated below as
+  // msvc/<platform>/ instead.
 }
 
 // ddgs also left the bundle on 2026-10-02 (see crawl4ai / cf-publish above): the
@@ -504,7 +536,7 @@ const REQUIRED = {
 // crawl4ai / cf-publish were REMOVED from REQUIRED on 2026-10-02 (user decision):
 // they no longer ship in the installer, so their payloads are no longer a packaging prerequisite.
 // They live in the working tree and are delivered through their workshop items instead.
-// (knowledge was removed then too, but moved BACK on 2026-10-04 — see its entry above.)
+// (knowledge was removed then too, moved back 2026-10-04, then workshop-only again in #31.)
 
 let failed = 0
 let workerMissing = false
@@ -564,7 +596,14 @@ for (const { platform, problems, facts } of toolchainRows) {
   console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${`toolchain/${platform}`.padEnd(toolchainWidth + 10)}  ${problems.join('; ') || facts.join('; ')}`)
 }
 
-console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed - toolchainFailed)}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s), ${toolchainRows.length - toolchainFailed}/${toolchainRows.length} node toolchain platform(s) (root: ${root})`)
+const msvcFailed = msvcRows.filter((r) => r.problems.length).length
+failed += msvcFailed
+const msvcWidth = Math.max(6, ...msvcRows.map((r) => r.platform.length))
+for (const { platform, problems, facts } of msvcRows) {
+  console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${`msvc/${platform}`.padEnd(msvcWidth + 5)}  ${problems.join('; ') || facts.join('; ')}`)
+}
+
+console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed - toolchainFailed - msvcFailed)}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s), ${toolchainRows.length - toolchainFailed}/${toolchainRows.length} node toolchain platform(s), ${msvcRows.length - msvcFailed}/${msvcRows.length} msvc runtime platform(s) (root: ${root})`)
 if (failed) {
   console.log('Packaging aborted: run the payload staging step (see AGENTS.md, "真随包") before building.')
 }

@@ -52,6 +52,7 @@ apps/desktop/resources/office/*
 # packaging time (extracted tree + receipt.json, ~95 MB/平台). Never committed; the
 # packaging gate (verify-bundled-payloads.mjs) re-verifies every staged byte.
 apps/desktop/resources/toolchain/
+apps/desktop/resources/msvc/
 apps/desktop/dist-electron/
 apps/desktop/dist/
 apps/desktop/.cache/

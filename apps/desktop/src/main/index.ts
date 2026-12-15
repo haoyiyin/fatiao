@@ -356,8 +356,9 @@ installAsarNativePathRewrite()
 // VC++ runtime for the host's native loads: fff_c.dll imports VCRUNTIME140.dll,
 // and a machine without the redistributable fails file.search/file.grep with an
 // opaque "os error 126" (measured on an ARM64 Windows box, 2026-10-10). The
-// kb pack stages the official 4 DLLs under its vendor/msvc/<platform>/ dir;
-// prepend that dir once, before the lazy fff load on first tool use.
+// host stages the official 9 DLLs under resources/msvc/<platform>/ (#31:
+// decoupled from the workshop-only knowledge pack; legacy vendor/msvc is a
+// fallback in vcRuntimeDirs); prepend that dir once, before the lazy fff load.
 // No-op on non-win32 and when the staged dir is absent (dev tree intact).
 installVcRuntimePath(vcRuntimeDirs({ dirname: __dirname, resourcesPath: process.resourcesPath }))
 
@@ -1008,9 +1009,11 @@ function bootstrap(): void {
           await invokePluginService('automation', 'setDataRoot', { root: dataRoot }).catch(
             (err) => console.error('[boot] automation setDataRoot failed:', err),
           )
-          await invokePluginService('knowledge', 'setDataRoot', { root: dataRoot }).catch(
-            (err) => console.error('[boot] knowledge setDataRoot failed:', err),
-          )
+          if (knowledgeWanted(dataRoot)) {
+            await invokePluginService('knowledge', 'setDataRoot', { root: dataRoot }).catch(
+              (err) => console.error('[boot] knowledge setDataRoot failed:', err),
+            )
+          }
           await emitHostLifecycle({ type: 'app-ready' })
         } catch (err) {
           console.error('[boot] pack backend load / lifecycle failed:', err)

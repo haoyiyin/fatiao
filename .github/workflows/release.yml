@@ -59,7 +59,7 @@ jobs:
         working-directory: apps/desktop
         run: |
           node ./scripts/stage-office-engine.mjs --platform win32-x64
-          node ./scripts/stage-kb-node.mjs --platform win32-x64
+          node ./scripts/stage-kb-node.mjs --platform win32-x64 --msvc-only
           node ./scripts/stage-node.mjs --platform win32-x64
           node ./scripts/stage-voice-input.mjs
 
@@ -125,7 +125,6 @@ jobs:
         working-directory: apps/desktop
         run: |
           node ./scripts/stage-office-engine.mjs --platform darwin-arm64
-          node ./scripts/stage-kb-node.mjs --platform darwin-arm64
           node ./scripts/stage-node.mjs --platform darwin-arm64
           node ./scripts/stage-voice-input.mjs
 

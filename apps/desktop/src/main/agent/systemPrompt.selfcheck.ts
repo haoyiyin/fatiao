@@ -278,7 +278,7 @@ async function main(): Promise<void> {
       }
     }
 
-    // ── 6. LANE C: the bundled knowledge pack carries NO KB state ─────────
+    // ── 6. LANE C: the knowledge pack (workshop-only since #31) carries NO KB state ──
     // The pack is stateless about which KBs a conversation uses, so its {{kbs}}
     // section is gone: the run's kb input must not change the prompt at all.
     {
@@ -287,6 +287,15 @@ async function main(): Promise<void> {
         seedBundledPlugins(kbRoot)
         const LIST_A = [{ id: 'kb-a', name: 'Alpha' }]
         const LIST_B = [{ id: 'kb-b', name: 'Beta' }]
+        const promptFresh = buildSystemPrompt(undefined, LIST_A, kbRoot)
+        assert(!promptFresh.includes('plugin.knowledge.ask'), 'kbs (#31): fresh seedBundledPlugins does NOT inject plugin.knowledge.ask (workshop-only)')
+        // Manually install knowledge (Workshop path) into the data root.
+        const realKbPack = path.join(process.cwd(), 'apps', 'desktop', 'resources', 'plugins', 'knowledge')
+        const altKbPack = path.join(process.cwd(), 'resources', 'plugins', 'knowledge')
+        const kbSrc = fs.existsSync(path.join(realKbPack, 'plugin.json')) ? realKbPack : altKbPack
+        const kbDest = path.join(kbRoot, 'agent', 'plugins', 'knowledge')
+        fs.mkdirSync(path.join(kbRoot, 'agent', 'plugins'), { recursive: true })
+        fs.cpSync(kbSrc, kbDest, { recursive: true, filter: (s: string) => !s.includes(`${path.sep}vendor${path.sep}`) && !s.endsWith(`${path.sep}vendor`) })
         const promptA = buildSystemPrompt(undefined, LIST_A, kbRoot)
         const promptB = buildSystemPrompt(undefined, LIST_B, kbRoot)
         const promptNone = buildSystemPrompt(undefined, [], kbRoot)

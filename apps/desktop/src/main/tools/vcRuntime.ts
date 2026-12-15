@@ -6,10 +6,11 @@
 // (os error 126)" — measured on win-arm64 2026-10-10 (the x64 box had the runtime
 // in System32, the ARM64 box did not; fff_c.dll itself was present with the
 // correct architecture, and prepending the staged dir produced {ok:true}).
-// The knowledge pack already stages the official 9 DLLs at
-// resources/plugins/knowledge/vendor/msvc/<platform>/ and prepends that dir
-// inside its own worker (kb-node/vendor.cjs); the host prepends the same staged
-// dir once at boot so its fff load no longer depends on System32. 9, not 4:
+// The host stages the official 9 DLLs at resources/msvc/<platform>/
+// (stage-kb-node.mjs --msvc-only; #31 decoupled this from the workshop-only
+// knowledge pack, whose vendor/msvc/ remains only a legacy fallback). The
+// host prepends the staged dir once at boot so its fff load no longer
+// depends on System32. 9, not 4:
 // the office engine's native helper needs the wider CRT-adjacent set on a
 // redist-less machine (KB-original 4 insufficient, fresh-VM evidence).
 //
@@ -33,10 +34,14 @@ export const MSVC_RUNTIME_DLLS = [
 
 /** Candidate dirs holding the staged runtime, packaged location first. */
 export function vcRuntimeDirs(i: { dirname: string; resourcesPath?: string | undefined }): string[] {
-  const rel = join('plugins', 'knowledge', 'vendor', 'msvc', `${process.platform}-${process.arch}`)
+  const plat = `${process.platform}-${process.arch}`
+  const hostRel = join('msvc', plat)
+  const legacyRel = join('plugins', 'knowledge', 'vendor', 'msvc', plat)
   const dirs: string[] = []
-  if (i.resourcesPath) dirs.push(join(i.resourcesPath, rel)) // packaged: <install>/resources/...
-  dirs.push(join(i.dirname, '..', '..', 'resources', rel)) // dev: out/main → apps/desktop/resources/...
+  if (i.resourcesPath) dirs.push(join(i.resourcesPath, hostRel)) // packaged host: <install>/resources/msvc/<platform>
+  dirs.push(join(i.dirname, '..', '..', 'resources', hostRel)) // dev host: out/main → apps/desktop/resources/msvc/<platform>
+  if (i.resourcesPath) dirs.push(join(i.resourcesPath, legacyRel)) // legacy fallback only
+  dirs.push(join(i.dirname, '..', '..', 'resources', legacyRel))
   return dirs
 }
 

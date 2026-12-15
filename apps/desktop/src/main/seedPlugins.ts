@@ -609,6 +609,11 @@ export const LEGACY_SLUG_RENAMES: Readonly<Record<string, string>> = {
  * parked (`<slug>.retired*`) and the still-in-place dir and adopts the agents,
  * skills, memory and channel credentials into the host bot store.
  */
+// Workshop-only packs never seeded from the bundle (#31: knowledge joined
+// windows/desktop-pet/tavern). NOT retired: a pre-existing or manually
+// installed copy keeps working untouched.
+const WORKSHOP_ONLY_SEED_SKIP: ReadonlySet<string> = new Set(['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web', 'knowledge'])
+
 export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set([
   'models',
   'agents',
@@ -899,11 +904,8 @@ export function seedBundledPlugins(dataRoot: string): void {
   }
   const tombstoneSet = new Set(tombstoned)
   for (const slug of slugs) {
-    // Not bundled: shipped as workshop-only packs (see AGENTS.md rule 24).
-    //   windows      — Win32 koffi family, platform-specific
-    //   desktop-pet  — cosmetic; install it from the workshop when wanted
-    //   tavern       — roleplay web page; workshop-only, first-run auto-subscribe delivers it
-    if (slug === 'windows' || slug === 'desktop-pet' || slug === 'tavern') continue
+    // Not bundled: workshop-only packs (see WORKSHOP_ONLY_SEED_SKIP).
+    if (WORKSHOP_ONLY_SEED_SKIP.has(slug)) continue
     if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)
     // Never create a dest dir for a bundled entry that has no manifest: a
@@ -1030,7 +1032,7 @@ async function copyTreeFilteredAsync(srcRoot: string, destRoot: string): Promise
 }
 
 // ── #318: atomic staging for heavy packs ────────────────────────────────────
-// A heavy pack (knowledge / computer-use) is hundreds of MB and used to
+// A heavy pack (computer-use; knowledge was workshop-only in #31) is hundreds of MB and used to
 // be copied STRAIGHT into `<pluginsRoot>/<slug>`. Three readers race that copy:
 //   • pluginsStore.listPlugins sees a dir without plugin.json and logs
 //     "skip empty pack dir without plugin.json: computer-use" on cold boot;
@@ -1039,7 +1041,7 @@ async function copyTreeFilteredAsync(srcRoot: string, destRoot: string): Promise
 // Fix: copy into a hidden sibling `.seed-tmp-<slug>-<pid>-<n>` (rejected by
 // isSafeSlug, so listPlugins never sees it) and rename it into place only once
 // plugin.json exists. A refresh preserves the user's root config.json + data/.
-const HEAVY_PACK_SLUGS: ReadonlySet<string> = new Set(['knowledge', 'computer-use'])
+const HEAVY_PACK_SLUGS: ReadonlySet<string> = new Set(['computer-use'])
 const SEED_TMP_PREFIX = '.seed-tmp-'
 const SEED_OLD_SUFFIX = '.seed-old'
 
@@ -1260,11 +1262,8 @@ export function seedBundledPluginsBoot(dataRoot: string): {
   const dirty = { value: false }
   const deferredHeavy: Array<{ slug: string; src: string; dest: string }> = []
   for (const slug of slugs) {
-    // Not bundled: shipped as workshop-only packs (see AGENTS.md rule 24).
-    //   windows      — Win32 koffi family, platform-specific
-    //   desktop-pet  — cosmetic; install it from the workshop when wanted
-    //   tavern       — roleplay web page; workshop-only, first-run auto-subscribe delivers it
-    if (slug === 'windows' || slug === 'desktop-pet' || slug === 'tavern') continue
+    // Not bundled: workshop-only packs (see WORKSHOP_ONLY_SEED_SKIP).
+    if (WORKSHOP_ONLY_SEED_SKIP.has(slug)) continue
     if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)
     // Never create a dest dir for a bundled entry that has no manifest: a

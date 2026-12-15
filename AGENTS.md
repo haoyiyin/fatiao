@@ -161,9 +161,12 @@ history is persisted as JSONL on disk; in-memory-only session managers are not a
 **Workspaces.** `workspace/` manages an embedded dev server and `WebContentsView` used by the slide
 and document workbenches, including toolchain probing and node provisioning.
 
-**Knowledge base.** Parsing, embedding and retrieval run in a separate worker under
+**Knowledge base.** The `knowledge` pack is workshop-only since #31 (not bundled or
+auto-seeded; its catalog entry is the manual-install registry). When installed, parsing,
+embedding and retrieval run in its separate worker under
 `resources/plugins/knowledge/kb-node/` (stdio JSON-RPC). The host never runs ONNX itself, and the
-worker exits by draining stdin rather than calling `process.exit()`.
+worker exits by draining stdin rather than calling `process.exit()`. The host-owned Windows
+VC++ runtime ships separately under `resources/msvc/<platform>/`.
 
 ## 5. Plugins
 

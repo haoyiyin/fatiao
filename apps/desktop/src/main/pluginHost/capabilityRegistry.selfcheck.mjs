@@ -371,6 +371,12 @@ const shellSrc = readSrc('apps/desktop/src/main/pluginHost/knowledgeShell.ts')
 check('knowledgeShell resolves its owner via firstCapabilityOwner', /firstCapabilityOwner\(dataRoot, \['knowledge', 'retrieval'\]/.test(shellSrc))
 check('knowledgeShell dispatches to the resolved slug', /activePackBackends\.get\(slug\)/.test(shellSrc))
 check('index.ts passes the dataRoot into registerKnowledgeIpc', /registerKnowledgeIpc\(dataRoot\)/.test(readSrc('apps/desktop/src/main/index.ts')))
+check(
+  'index.ts gates boot knowledge setDataRoot behind knowledgeWanted(dataRoot)',
+  /if \(knowledgeWanted\(dataRoot\)\) \{\s*await invokePluginService\('knowledge', 'setDataRoot'/.test(
+    readSrc('apps/desktop/src/main/index.ts'),
+  ),
+)
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

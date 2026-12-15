@@ -39,12 +39,15 @@ check('runtime set = the 9 VC++ 2015-2022 DLLs', MSVC_RUNTIME_DLLS.length === 9 
 // ---- candidate order: packaged first, dev fallback second ----
 {
   const dirs = vcRuntimeDirs({ dirname: join('/app', 'out', 'main'), resourcesPath: join('/app', 'resources') })
-  const rel = join('plugins', 'knowledge', 'vendor', 'msvc', `${process.platform}-${process.arch}`)
-  check('packaged candidate uses resourcesPath', dirs[0] === join('/app', 'resources', rel), dirs[0])
-  // climbing 2 levels from out/main must land at the app root, not inside out/
-  check('dev candidate climbs out/main → resources', dirs[1] === join('/app', 'resources', rel), dirs[1])
+  const hostRel = join('msvc', `${process.platform}-${process.arch}`)
+  const legacyRel = join('plugins', 'knowledge', 'vendor', 'msvc', `${process.platform}-${process.arch}`)
+  check('packaged host candidate first (resourcesPath/msvc/<platform>)', dirs[0] === join('/app', 'resources', hostRel), dirs[0])
+  check('dev host candidate second (out/main → resources/msvc/<platform>)', dirs[1] === join('/app', 'resources', hostRel), dirs[1])
+  check('legacy knowledge vendor/msvc candidate only as fallback', dirs[2] === join('/app', 'resources', legacyRel), dirs[2])
   const dirsNoRes = vcRuntimeDirs({ dirname: join('/x', 'out', 'main'), resourcesPath: undefined })
-  check('no resourcesPath → dev candidate only', dirsNoRes.length === 1)
+  check('no resourcesPath → dev host + dev legacy only', dirsNoRes.length === 2 && dirsNoRes[0].endsWith(hostRel))
+  // Works when resources/plugins/knowledge does not exist at all: host dir alone wins.
+  check('host dir wins without any knowledge pack dir present', findMsvcRuntimeDir(dirs, (fp) => fp.startsWith(dirs[0])) === dirs[0])
 }
 
 // ---- all-9 requirement: a dir with 8 DLLs must not win ----
