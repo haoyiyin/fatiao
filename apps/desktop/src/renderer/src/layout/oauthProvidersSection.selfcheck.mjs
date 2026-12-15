@@ -390,7 +390,7 @@ let tree = await mount()
 const addBtn = byProp(tree, 'data-ft-oauth-add', '1')
 check('[data-ft-oauth-add="1"] renders', addBtn.length === 1, `count=${addBtn.length}`)
 const h2s = byType(tree, 'h2')
-check('<h2> present', h2s.length === 1, `count=${h2s.length}`)
+check('<h2> present (FatiaoAI + Subscription Accounts)', h2s.length === 2, `count=${h2s.length}`)
 const addIdx = tree.findIndex(n => n === addBtn[0])
 const h2Idx = tree.findIndex(n => n === h2s[0])
 check('[data-ft-oauth-add] AFTER <h2>', addIdx > h2Idx, `addIdx=${addIdx},h2Idx=${h2Idx}`)
@@ -439,7 +439,8 @@ check('login card opens [data-ft-oauth-login-form="open"]', loginCard.length ===
 const providerSelect = byProp(tree, 'data-ft-oauth-provider-select', '1')
 check('7 provider options in select', providerSelect.length === 1, `count=${providerSelect.length}`)
 const selectOpts = elements(walk(providerSelect[0])).filter(e => e.type === 'option')
-check('select has 10 options', Array.isArray(selectOpts) && selectOpts.length === 10, `count=${selectOpts.length}`)
+check('select has 9 options (FatiaoAI excluded from third-party select)', Array.isArray(selectOpts) && selectOpts.length === 9, `count=${selectOpts.length} opts=${selectOpts.map(o=>o.props?.value)}`)
+check('fatiaoai-oauth absent from third-party select options', !selectOpts.some(o => o.props?.value === 'fatiaoai-oauth'), JSON.stringify(selectOpts.map(o=>o.props?.value)))
 
 console.log('\n[8d] Region select for kimi-oauth and github-copilot')
 // Change provider to kimi-oauth via select onChange
@@ -1488,10 +1489,10 @@ calls.length = 0
 setLocale('en')
 Runtime.reset()
 tree = await mount()
-byProp(tree, 'data-ft-oauth-add', '1')[0].props.onClick()
+check('signed-out FatiaoAI row renders inside [data-ft-fatiao-section="1"]', byProp(tree, 'data-ft-fatiao-section', '1').length === 1 && byProp(tree, 'data-ft-fatiao-signed-out', '1').length === 1, `section=${byProp(tree, 'data-ft-fatiao-section', '1').length}`)
+byProp(tree, 'data-ft-fatiao-signin', '1')[0].props.onClick()
 tree = render()
-byProp(tree, 'data-ft-oauth-provider-select', '1')[0].props.onChange({ target: { value: FATIAOAI_OAUTH_PROVIDER_ID } })
-tree = render()
+check('FatiaoAI form is NOT inside the third-party login card', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 0 && byProp(tree, 'data-ft-oauth-fatiao-form', '1').length === 1, `thirdPartyOpen=${byProp(tree, 'data-ft-oauth-login-form', 'open').length}`)
 check('[data-ft-oauth-fatiao-form="1"] renders for FatiaoAI', byProp(tree, 'data-ft-oauth-fatiao-form', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-form', '1').length}`)
 check('signed-out catalog card renders [data-ft-fatiao-pricing-link="1"]', byProp(tree, 'data-ft-fatiao-pricing-link', '1').length === 1, `count=${byProp(tree, 'data-ft-fatiao-pricing-link', '1').length}`)
 check('signed-out pricing link copy is the localized View Model Pricing', texts(walk(byProp(tree, 'data-ft-fatiao-pricing-link', '1')[0])).join('') === `${t('en', 'oauth.fatiao.links.viewPricing')} →`, JSON.stringify(texts(walk(byProp(tree, 'data-ft-fatiao-pricing-link', '1')[0])).join('')))
@@ -1576,8 +1577,7 @@ Runtime.begin()
 walk(OAuthProvidersSection({ initialLoginIntent: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, nonce: 5 }, onConsumeLoginIntent: () => { consumed++ } }))
 await Runtime.flush()
 tree = render()
-check('intent opens [data-ft-oauth-login-form="open"]', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 1, `count=${byProp(tree, 'data-ft-oauth-login-form', 'open').length}`)
-check('intent pre-selects FatiaoAI in the provider select', byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value === FATIAOAI_OAUTH_PROVIDER_ID, JSON.stringify(byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value))
+check('FatiaoAI intent opens the dedicated FatiaoAI form (not third-party login card)', byProp(tree, 'data-ft-fatiao-login-form', '1').length === 1 && byProp(tree, 'data-ft-oauth-login-form', 'open').length === 0, `fatiao=${byProp(tree, 'data-ft-fatiao-login-form', '1').length} thirdParty=${byProp(tree, 'data-ft-oauth-login-form', 'open').length}`)
 check('intent renders the FatiaoAI credential form', byProp(tree, 'data-ft-oauth-fatiao-form', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-form', '1').length}`)
 check('intent is consumed exactly once', consumed === 1, `consumed=${consumed}`)
 
@@ -1706,8 +1706,8 @@ walk(OAuthProvidersSection({
 }))
 await Runtime.flush()
 tree = render()
-check('a signed-out FatiaoAI intent opens the Login card, not the modal', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 1 && topupNodes(tree).length === 0, `open=${byProp(tree, 'data-ft-oauth-login-form', 'open').length} modal=${topupNodes(tree).length}`)
-check('the signed-out jump pre-selects FatiaoAI', byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value === FATIAOAI_OAUTH_PROVIDER_ID, JSON.stringify(byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value))
+check('a signed-out FatiaoAI intent opens the dedicated FatiaoAI form, not the modal', byProp(tree, 'data-ft-fatiao-login-form', '1').length === 1 && topupNodes(tree).length === 0, `fatiao=${byProp(tree, 'data-ft-fatiao-login-form', '1').length} modal=${topupNodes(tree).length}`)
+check('the signed-out jump opens FatiaoAI form without third-party select FatiaoAI', byProp(tree, 'data-ft-oauth-provider-select', '1').length === 0 || byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value !== FATIAOAI_OAUTH_PROVIDER_ID, JSON.stringify(byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value))
 check('the signed-out intent is still consumed exactly once', signedOutConsumed === 1, `consumed=${signedOutConsumed}`)
 
 // Once the shell clears the intent (null), remounting the tab shows nothing.
@@ -1899,6 +1899,47 @@ if (headerRefreshBtn) {
 
 providersList = []
 calls.length = 0
+// ── #29 dedicated FatiaoAI section / #30 banner placement ───────────────────
+console.log('\n[#29] dedicated FatiaoAI section strictly above Subscription Accounts')
+{
+  const srcNow = readFileSync(join(HERE, 'OAuthProvidersSection.tsx'), 'utf-8')
+  const fatiaoIdx = srcNow.indexOf('data-ft-fatiao-section="1"')
+  const oauthIdx = srcNow.indexOf('className="ft-oauth-section"')
+  check('FatiaoAI section marker exists and is strictly above .ft-oauth-section in source', fatiaoIdx >= 0 && oauthIdx > fatiaoIdx, `fatiao=${fatiaoIdx} oauth=${oauthIdx}`)
+  check('FatiaoAI mounts <SteamBonusBanner onClaim> in the FatiaoAI section', srcNow.includes('<SteamBonusBanner onClaim='))
+  check('third-party select maps THIRD_PARTY_OAUTH_PROVIDER_CATALOG (excludes fatiaoai-oauth)', srcNow.includes('THIRD_PARTY_OAUTH_PROVIDER_CATALOG.map'))
+  check('third-party list filters thirdPartyRows (excludes fatiaoai-oauth)', srcNow.includes('thirdPartyRows.filter(row => isProviderVisibleInConnectedList'))
+  check('hasConnectedThirdPartyAccounts gates third-party quota UI', srcNow.includes('hasConnectedThirdPartyAccounts'))
+  // Only FatiaoAI connected -> third-party empty state, no pill/legend, Refresh disabled
+  providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+  quotasMap = {}
+  calls.length = 0
+  setLocale('en')
+  Runtime.reset()
+  tree = await mount()
+  const fatiaoSectionEl = byProp(tree, 'data-ft-fatiao-section', '1')[0]
+  const oauthSectionEl = elements(tree).find(n => n.props?.className === 'ft-oauth-section')
+  check('rendered FatiaoAI section is strictly above Subscription Accounts section', !!fatiaoSectionEl && !!oauthSectionEl && tree.indexOf(fatiaoSectionEl) < tree.indexOf(oauthSectionEl), `fatiaoIdx=${tree.indexOf(fatiaoSectionEl)} oauthIdx=${tree.indexOf(oauthSectionEl)}`)
+  check('FatiaoAI-only connected: third-party list shows oauth.empty', byProp(tree, 'data-ft-oauth-empty', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-empty', '1').length}`)
+  check('FatiaoAI-only connected: no Used/Left quota mode pill', elements(tree).filter(n => n.props?.['data-ft-quota-mode'] != null).length === 0, `count=${elements(tree).filter(n => n.props?.['data-ft-quota-mode'] != null).length}`)
+  check('FatiaoAI-only connected: quota legend hidden', elements(tree).every(n => n.props?.className !== 'ft-oauth-legend'), 'legend rendered')
+  const refreshAllBtn = byProp(tree, 'data-ft-oauth-refresh-all', '1')[0]
+  check('FatiaoAI-only connected: Refresh Quotas disabled', !!refreshAllBtn && refreshAllBtn.props?.disabled === true, JSON.stringify(refreshAllBtn?.props?.disabled))
+  check('FatiaoAI-only connected: fatiaoai-oauth absent from .ft-oauth-list rows', elements(tree).filter(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID && n.props?.['data-ft-fatiao-row'] == null).length === 0)
+  const fatiaoRowEl = elements(tree).find(n => n.props?.['data-ft-fatiao-row'] === '1')
+  check('signed-in FatiaoAI row renders inside dedicated section', !!fatiaoRowEl && !!fatiaoSectionEl && walk(fatiaoSectionEl).includes(fatiaoRowEl))
+  // third-party initialLoginIntent still opens third-party card with provider selected
+  Runtime.reset()
+  let tpConsumed = 0
+  Runtime.begin()
+  walk(OAuthProvidersSection({ initialLoginIntent: { providerId: 'claude-oauth', nonce: 99 }, onConsumeLoginIntent: () => { tpConsumed++ } }))
+  await Runtime.flush()
+  tree = render()
+  check('third-party initialLoginIntent opens third-party login card', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 1, `count=${byProp(tree, 'data-ft-oauth-login-form', 'open').length}`)
+  check('third-party initialLoginIntent pre-selects that provider in select', byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value === 'claude-oauth', JSON.stringify(byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value))
+  check('third-party intent consumed once', tpConsumed === 1, `consumed=${tpConsumed}`)
+}
+
 console.log('\n=== SUMMARY ===')
 console.log(`${passed} passed, ${failed} failed`)
 console.log(`Total: ${passed + failed} checks (original + additional assertions + stale error guard + lane 1D)`)

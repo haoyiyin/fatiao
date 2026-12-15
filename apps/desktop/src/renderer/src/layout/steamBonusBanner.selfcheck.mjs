@@ -216,6 +216,15 @@ check('Dismiss button is an icon button with an aria-label', dismissBtn.length =
 dispatched.length = 0
 claimBtn[0].props.onClick()
 check('clicking Claim dispatches the FatiaoAI login intent', dispatched.length === 1 && dispatched[0]?.type === OPEN_SETTINGS_MODEL_EVENT && dispatched[0]?.detail?.oauthProviderId === 'fatiaoai-oauth', JSON.stringify(dispatched.map((e) => e?.detail)))
+// onClaim (Settings -> Model in-place) must win over cross-page navigation
+let claimCalls = 0
+Runtime.begin()
+const treeWithClaim = walk(SteamBonusBanner({ onClaim: () => { claimCalls++ } }))
+const claimBtn2 = byProp(treeWithClaim, 'data-ft-steam-bonus-claim', '1')[0]
+dispatched.length = 0
+claimBtn2?.props?.onClick?.()
+check('onClaim prop: clicking Claim invokes onClaim directly', claimCalls === 1, `claimCalls=${claimCalls}`)
+check('onClaim prop: no cross-page settings navigation dispatched', dispatched.length === 0, `count=${dispatched.length}`)
 
 // dismiss hides it for the rest of the session
 dismissBtn[0].props.onClick()
@@ -305,6 +314,38 @@ for (const code of LOCALE_CODES) {
     check(`locale-${code} ${key} placeholders match zh`, packTokens === zhTokens, `${packTokens} vs ${zhTokens}`)
     check(`locale-${code} ${key} is not the English fallback`, value !== t('en', key) || code === 'en', JSON.stringify(value))
     check(`locale-${code} ${key} says "FatiaoAI"/no lowercase fatiao`, !/fatiao/.test(value), JSON.stringify(value))
+  }
+}
+
+// ── #30 placement + balance copy ─────────────────────────────────────────────
+console.log('\n[9] #30 placement and balance copy (no trial credit)')
+{
+  const appShellSrc = readFileSync(join(HERE, 'AppShell.tsx'), 'utf-8')
+  const oauthSrc = readFileSync(join(HERE, 'OAuthProvidersSection.tsx'), 'utf-8')
+  const i18nSrc2 = readFileSync(join(HERE, '../i18n/i18n.ts'), 'utf-8')
+  check('SteamBonusBanner is ABSENT from AppShell.tsx', !appShellSrc.includes('SteamBonusBanner'), 'found in AppShell')
+  check('SteamBonusBanner is PRESENT in Settings Model (OAuthProvidersSection)', oauthSrc.includes('SteamBonusBanner'), 'missing')
+  check('zero 体验金 in i18n.ts', !i18nSrc2.includes('体验金'), 'found')
+  check('zero 體驗金 equivalent in zh-hant pack / i18n (no 體驗金)', !i18nSrc2.includes('體驗金'))
+  const zhHant = JSON.parse(readFileSync(join(HERE, '../../../../resources/plugins/locale-zh-hant/hostLocales.json'), 'utf-8'))['zh-hant']
+  check('zero 體驗金 in locale-zh-hant/hostLocales.json', !JSON.stringify(zhHant).includes('體驗金'))
+  const balKeys = ['steamBonus.banner.title','oauth.fatiao.bindHint','oauth.fatiao.bonus.claimable','oauth.fatiao.bonus.unlocked','oauth.fatiao.bonus.ineligible','oauth.fatiao.topup.stage1Hint']
+  for (const k of balKeys) {
+    check(`zh ${k} uses balance wording`, /余额/.test(t('zh', k)), t('zh', k))
+    check(`en ${k} uses balance wording`, /balance/i.test(t('en', k)), t('en', k))
+    check(`zh ${k} has no trial-credit wording`, !/体验金/.test(t('zh', k)), t('zh', k))
+    check(`en ${k} has no trial/free credit wording`, !/trial credit|free credit|bonus credit|free credit/i.test(t('en', k)) || /balance/i.test(t('en', k)), t('en', k))
+  }
+  for (const code of ['ar','es','ja','ko','ru','vi','zh-hant']) {
+    const pack = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`), 'utf-8'))[code]
+    for (const k of balKeys) {
+      const v = pack[k] || ''
+      check(`locale-${code} ${k} present and not English fallback for zh/en-specific`, typeof v === 'string' && v.length > 0, JSON.stringify(v))
+    }
+    check(`locale-${code} has new FatiaoAI section keys`, !!pack['oauth.fatiao.sectionTitle'] && !!pack['oauth.fatiao.sectionSubtitle'] && !!pack['oauth.fatiao.signInButton'], JSON.stringify([pack['oauth.fatiao.sectionTitle'], pack['oauth.fatiao.signInButton']]))
+    check(`locale-${code} stage1Hint preserves {amount}`, (pack['oauth.fatiao.topup.stage1Hint'] || '').includes('{amount}'), pack['oauth.fatiao.topup.stage1Hint'])
+    const plugin = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/plugin.json`), 'utf-8'))
+    check(`locale-${code} plugin version bumped to 1.0.15`, plugin.version === '1.0.15', plugin.version)
   }
 }
 

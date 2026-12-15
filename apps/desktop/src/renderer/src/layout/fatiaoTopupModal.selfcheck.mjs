@@ -309,7 +309,7 @@ check('quotaRingModel.ts zero emoji', !/\p{Extended_Pictographic}/u.test(quotaMo
 check('FatiaoTopupModal.tsx has no data-ft-account-* marker', !/data-ft-account-/.test(modalSrc), 'data-ft-account marker found')
 check(
   'OAuthProvidersSection renders the top-up door inside the FatiaoAI-gated balance popover',
-  /row\.id === FATIAOAI_OAUTH_PROVIDER_ID\s*\?[\s\S]*?data-ft-oauth-fatiao-menu="1"[\s\S]*?data-ft-oauth-fatiao-topup="1"/.test(sectionSrc),
+  /renderFatiaoBalanceTrigger[\s\S]*?data-ft-oauth-fatiao-menu="1"[\s\S]*?data-ft-oauth-fatiao-topup="1"/.test(sectionSrc),
   'FatiaoAI-gated balance popover Top Up item missing',
 )
 const actionsStart = sectionSrc.indexOf('ft-oauth-row-actions')
