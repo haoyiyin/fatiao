@@ -34,8 +34,8 @@ registerHooks({
 const { buildAppendixes } = await import('./systemPrompt.ts')
 const { authorPlugin } = await import('../pluginsStore.ts')
 
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, cpSync, existsSync, mkdirSync } from 'node:fs'
+import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 
 let failed = 0
@@ -135,6 +135,21 @@ check(
     seedBundledPlugins(kbRoot)
     const LIST_A = [{ id: 'kb-a', name: 'Alpha' }]
     const LIST_B = [{ id: 'kb-b', name: 'Beta' }]
+    const promptFresh = buildSystemPrompt(undefined, LIST_A, kbRoot)
+    check(
+      !promptFresh.includes('plugin.knowledge.ask'),
+      'fresh seedBundledPlugins does NOT inject plugin.knowledge.ask (#31 workshop-only)',
+    )
+    // Manually install knowledge (Workshop path) into the data root.
+    const realKbPack = join(process.cwd(), 'apps', 'desktop', 'resources', 'plugins', 'knowledge')
+    const altKbPack = join(process.cwd(), 'resources', 'plugins', 'knowledge')
+    const kbSrc = existsSync(join(realKbPack, 'plugin.json')) ? realKbPack : altKbPack
+    const kbDest = join(kbRoot, 'agent', 'plugins', 'knowledge')
+    mkdirSync(join(kbRoot, 'agent', 'plugins'), { recursive: true })
+    cpSync(kbSrc, kbDest, {
+      recursive: true,
+      filter: (s) => !s.includes(`${sep}vendor${sep}`) && !s.endsWith(`${sep}vendor`),
+    })
     const promptA = buildSystemPrompt(undefined, LIST_A, kbRoot)
     const promptB = buildSystemPrompt(undefined, LIST_B, kbRoot)
     const promptNone = buildSystemPrompt(undefined, [], kbRoot)

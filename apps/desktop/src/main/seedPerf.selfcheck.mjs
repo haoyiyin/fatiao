@@ -13,6 +13,8 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 
+const { installTsHooks } = await import('../../scripts/selfcheckHarness.mjs')
+installTsHooks()
 const origCwd = process.cwd()
 const tmpDir = join(tmpdir(), `fatiao-seed-perf-${process.pid}-${Date.now()}`)
 const seedRoot = join(tmpDir, 'resources', 'plugins')
@@ -36,13 +38,18 @@ try {
   )
   writeFileSync(join(smallPack, 'index.js'), 'console.log("small")')
 
-  const knowledgePack = join(seedRoot, 'knowledge')
+  const knowledgePack = join(seedRoot, 'computer-use')
   mkdirSync(knowledgePack, { recursive: true })
   writeFileSync(
     join(knowledgePack, 'plugin.json'),
-    JSON.stringify({ id: 'knowledge', name: 'Knowledge', version: '1.0.0', api: 2, bricks: ['tools'] }),
+    JSON.stringify({ id: 'computer-use', name: 'Computer Use', version: '1.0.0', api: 2, bricks: ['tools'] }),
   )
-  writeFileSync(join(knowledgePack, 'knowledge.bin'), 'A'.repeat(131072))
+  writeFileSync(join(knowledgePack, 'computer-use.bin'), 'A'.repeat(131072))
+  // #31: knowledge is workshop-only — present in the seed source but never seeded.
+  const kbOnlyPack = join(seedRoot, 'knowledge')
+  mkdirSync(kbOnlyPack, { recursive: true })
+  writeFileSync(join(kbOnlyPack, 'plugin.json'), JSON.stringify({ id: 'knowledge', name: 'Knowledge', version: '1.0.0', api: 2, bricks: ['tools'] }))
+  writeFileSync(join(kbOnlyPack, 'knowledge.bin'), 'A'.repeat(131072))
 
   process.chdir(tmpDir)
 
@@ -52,8 +59,8 @@ try {
   assert.ok(existsSync(stampsPath), 'stamps file must exist')
   const stamps = JSON.parse(readFileSync(stampsPath, 'utf-8'))
   assert.equal(stamps.version, 1)
-  assert.ok(stamps.files['knowledge/knowledge.bin'], 'large file stamp must be recorded')
-  const bigDest = join(dataRoot, 'agent', 'plugins', 'knowledge', 'knowledge.bin')
+  assert.ok(stamps.files['computer-use/computer-use.bin'], 'large file stamp must be recorded')
+  const bigDest = join(dataRoot, 'agent', 'plugins', 'computer-use', 'computer-use.bin')
   const mtimeBefore = statSync(bigDest).mtimeMs
   seedBundledPlugins(dataRoot)
   assert.equal(statSync(bigDest).mtimeMs, mtimeBefore, 'warm re-run must not re-copy unchanged large file')
@@ -72,7 +79,7 @@ try {
   seedBundledPlugins(dataRoot)
   assert.ok(existsSync(bigDest), 'missing file must be restored on refresh')
 
-  // 4. seedBundledPluginsBoot installs light packs sync & defers heavy knowledge to heavyPromise
+  // 4. seedBundledPluginsBoot installs light packs sync & defers heavy computer-use to heavyPromise; knowledge (#31) is never seeded
   const boot1 = seedBundledPluginsBoot(freshDataRoot)
   const { heavyPromise } = boot1
   assert.ok(
@@ -80,24 +87,24 @@ try {
     'light pack must be seeded synchronously',
   )
   assert.ok(
-    !existsSync(join(freshDataRoot, 'agent', 'plugins', 'knowledge', 'plugin.json')),
+    !existsSync(join(freshDataRoot, 'agent', 'plugins', 'computer-use', 'plugin.json')),
     'heavy pack plugin.json must not be seeded synchronously on cold install',
   )
   await heavyPromise
   assert.ok(
-    existsSync(join(freshDataRoot, 'agent', 'plugins', 'knowledge', 'plugin.json')),
+    existsSync(join(freshDataRoot, 'agent', 'plugins', 'computer-use', 'plugin.json')),
     'heavy pack plugin.json must exist after heavyPromise',
   )
   assert.equal(
-    statSync(join(freshDataRoot, 'agent', 'plugins', 'knowledge', 'knowledge.bin')).size,
+    statSync(join(freshDataRoot, 'agent', 'plugins', 'computer-use', 'computer-use.bin')).size,
     131072,
     'heavy pack payload must be copied completely',
   )
   const freshStamps = JSON.parse(readFileSync(join(freshDataRoot, 'agent', 'plugins', '.seed-stamps.json'), 'utf-8'))
-  assert.ok(freshStamps.files['knowledge/knowledge.bin'], 'heavyPromise must record stamps')
+  assert.ok(freshStamps.files['computer-use/computer-use.bin'], 'heavyPromise must record stamps')
   // #318: the boot path must report what it seeded (index.ts refreshes the
   // renderer plugin list + plugin providers from this) and left no staging dir.
-  assert.deepEqual(boot1.heavySeeded, ['knowledge'], `heavySeeded must report the seeded pack, got ${JSON.stringify(boot1.heavySeeded)}`)
+  assert.deepEqual(boot1.heavySeeded, ['computer-use'], `heavySeeded must report the seeded pack, got ${JSON.stringify(boot1.heavySeeded)}`)
   const freshPlugins = join(freshDataRoot, 'agent', 'plugins')
   assert.ok(
     !readdirSync(freshPlugins).some((n) => n.startsWith('.seed-tmp-') || n.includes('.seed-old')),
@@ -106,29 +113,33 @@ try {
 
   // 4b. #318 atomic refresh: the pack is re-staged and swapped whole — the user's
   // config.json + data/ survive, and the pack is never observable half-copied.
-  writeFileSync(join(freshPlugins, 'knowledge', 'config.json'), '{"user":"keep-me"}\n')
-  mkdirSync(join(freshPlugins, 'knowledge', 'data'), { recursive: true })
-  writeFileSync(join(freshPlugins, 'knowledge', 'data', 'notes.json'), '{"mine":true}\n')
+  writeFileSync(join(freshPlugins, 'computer-use', 'config.json'), '{"user":"keep-me"}\n')
+  mkdirSync(join(freshPlugins, 'computer-use', 'data'), { recursive: true })
+  writeFileSync(join(freshPlugins, 'computer-use', 'data', 'notes.json'), '{"mine":true}\n')
   writeFileSync(
     join(knowledgePack, 'plugin.json'),
-    JSON.stringify({ id: 'knowledge', name: 'Knowledge', version: '1.1.0', api: 2, bricks: ['tools'] }),
+    JSON.stringify({ id: 'computer-use', name: 'Computer Use', version: '1.1.0', api: 2, bricks: ['tools'] }),
   )
-  writeFileSync(join(knowledgePack, 'knowledge.bin'), 'B'.repeat(131072))
+  writeFileSync(join(knowledgePack, 'computer-use.bin'), 'B'.repeat(131072))
   const boot2 = seedBundledPluginsBoot(freshDataRoot)
   await boot2.heavyPromise
-  assert.deepEqual(boot2.heavySeeded, ['knowledge'], 'refresh must be reported as seeded')
+  assert.deepEqual(boot2.heavySeeded, ['computer-use'], 'refresh must be reported as seeded')
   assert.equal(
-    JSON.parse(readFileSync(join(freshPlugins, 'knowledge', 'plugin.json'), 'utf-8')).version,
+    JSON.parse(readFileSync(join(freshPlugins, 'computer-use', 'plugin.json'), 'utf-8')).version,
     '1.1.0',
     'heavy refresh must swap in the new manifest',
   )
-  assert.equal(readFileSync(join(freshPlugins, 'knowledge', 'knowledge.bin'), 'utf-8'), 'B'.repeat(131072))
-  assert.equal(readFileSync(join(freshPlugins, 'knowledge', 'config.json'), 'utf-8'), '{"user":"keep-me"}\n')
-  assert.equal(readFileSync(join(freshPlugins, 'knowledge', 'data', 'notes.json'), 'utf-8'), '{"mine":true}\n')
+  assert.equal(readFileSync(join(freshPlugins, 'computer-use', 'computer-use.bin'), 'utf-8'), 'B'.repeat(131072))
+  assert.equal(readFileSync(join(freshPlugins, 'computer-use', 'config.json'), 'utf-8'), '{"user":"keep-me"}\n')
+  assert.equal(readFileSync(join(freshPlugins, 'computer-use', 'data', 'notes.json'), 'utf-8'), '{"mine":true}\n')
   assert.ok(
     !readdirSync(freshPlugins).some((n) => n.startsWith('.seed-tmp-') || n.includes('.seed-old')),
     'refresh must leave no staging/scratch dir behind',
   )
+
+  // #31: knowledge in seed source is NOT seeded by either path.
+  assert.ok(!existsSync(join(dataRoot, 'agent', 'plugins', 'knowledge', 'plugin.json')), 'knowledge must not be seeded by seedBundledPlugins (#31)')
+  assert.ok(!existsSync(join(freshDataRoot, 'agent', 'plugins', 'knowledge', 'plugin.json')), 'knowledge must not be seeded by seedBundledPluginsBoot (#31)')
 
   // 5. seedDefaultSkills oncePerProcess dedupe vs normal re-run
   const sampleSkill = FACTORY_SKILLS[0]

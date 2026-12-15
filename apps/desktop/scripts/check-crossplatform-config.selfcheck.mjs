@@ -210,9 +210,10 @@ check(
 //     decision: bundle shrink. Their catalog itemIds stay only as the manual-install registry;
 //     the bundled `crawl4ai` / `web-search` skills — not the 1.04 GB/135 MB plugins — carry
 //     page-scraping and multi-engine search now.)
-//     (knowledge moved BACK to bundled 2026-10-04: pure-Node rewrite ships its payload
-//      (onnxruntime-node + tokenizers + embedding model) in-pack, so it must ride the installer.)
-const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web']
+//     (knowledge is workshop-only since #31: its payload ships via the Workshop
+//      item, not the installer; the directory stays in-repo for publishing.)
+const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web', 'knowledge']
+const IN_REPO_WORKSHOP_ONLY = ['knowledge']
 const NOT_BUNDLED = [...WORKSHOP_ONLY]
 const EXPECTED_BUNDLED = [
   'agent-phone',
@@ -222,7 +223,6 @@ const EXPECTED_BUNDLED = [
   'computer-use',
   'evolution',
   'file',
-  'knowledge',
   'locale-ar',
   'locale-es',
   'locale-ja',
@@ -302,7 +302,7 @@ for (const [label, text] of [
     JSON.stringify(bundled) === JSON.stringify(EXPECTED_BUNDLED),
     `installer bundle is exactly the locale packs + remaining payload/offline packs (${EXPECTED_BUNDLED.length} pack(s)) — got ${JSON.stringify(bundled)}`,
   )
-  const lingering = NOT_BUNDLED.filter((s) => onDisk.includes(s))
+  const lingering = NOT_BUNDLED.filter((s) => onDisk.includes(s) && !IN_REPO_WORKSHOP_ONLY.includes(s))
   check(lingering.length === 0, `no workshop-only plugin remains in resources/plugins (lingering: ${lingering.join(', ') || 'none'})`)
 
   // (e1b) every excluded pack is reachable for a new user: it needs its catalog itemId
@@ -324,6 +324,17 @@ for (const [label, text] of [
     sortedEq(skip, WORKSHOP_ONLY),
     `AUTO_SUBSCRIBE_SKIP_PLUGINS is exactly the workshop-only set (bundled packs must auto-subscribe) — got ${JSON.stringify(skip)}`,
   )
+  // (#31) knowledge stays on disk for Workshop publishing but must be excluded
+  // from both installer configs, win.extraResources must carry host MSVC, and
+  // seedPlugins must skip it.
+  check(IN_REPO_WORKSHOP_ONLY.includes('knowledge') && onDisk.includes('knowledge'), '#31: knowledge remains in-repo for Workshop publishing (IN_REPO_WORKSHOP_ONLY)')
+  for (const [label, text] of [['electron-builder.yml', baseText], ['electron-builder.arm64.yml', arm64Text]]) {
+    check(text.includes("'!knowledge{,/**}'") && text.includes('from: resources/plugins'), `${label} (#31): plugins filter excludes '!knowledge{,/**}'`)
+  }
+  check(/from:\s*resources\/msvc\/win32-x64[\s\S]*?to:\s*msvc\/win32-x64/.test(baseText), 'electron-builder.yml (#31): win.extraResources maps resources/msvc/win32-x64 → msvc/win32-x64')
+  check(/from:\s*resources\/msvc\/win32-arm64[\s\S]*?to:\s*msvc\/win32-arm64/.test(arm64Text), 'electron-builder.arm64.yml (#31): win.extraResources maps resources/msvc/win32-arm64 → msvc/win32-arm64')
+  const seedSrc = readText(join(here, '..', 'src', 'main', 'seedPlugins.ts'))
+  check(/WORKSHOP_ONLY_SEED_SKIP[^\n]*knowledge/.test(seedSrc) && !/RETIRED_BUNDLED_SLUGS[^\]]*'knowledge'/.test(seedSrc.split('RETIRED_BUNDLED_SLUGS')[1]?.split('])')[0] ?? ''), "seedPlugins.ts (#31): WORKSHOP_ONLY_SEED_SKIP includes 'knowledge' and RETIRED_BUNDLED_SLUGS does not")
 }
 
 // (e2) the auto-subscribe catalog only names packs that actually ship: a renamed or

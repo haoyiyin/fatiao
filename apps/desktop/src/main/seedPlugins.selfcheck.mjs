@@ -40,6 +40,7 @@ const {
   copyTreeFiltered,
   migrateRenamedPluginSlugs,
   seedBundledPlugins,
+  seedBundledPluginsBoot,
   seedHeavyPackAtomicallySync,
   cleanupStaleSeedScratchDirs,
   LEGACY_SLUG_RENAMES,
@@ -895,6 +896,41 @@ async function main() {
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }
+  }
+
+  // (#31) knowledge is workshop-only: never seeded, never retired/parked.
+  {
+    const dr = makeRoot()
+    try {
+      // Pre-existing manually-installed knowledge must survive untouched.
+      writePack(dr, 'knowledge')
+      write(join(dr, 'agent', 'plugins', 'knowledge', 'data', 'notes.json'), '{"mine":true}')
+      seedBundledPlugins(dr)
+      const boot = seedBundledPluginsBoot(dr)
+      await boot.heavyPromise
+      check('#31 pre-existing knowledge is NOT parked/retired/deleted by seed paths',
+        existsSync(join(dr, 'agent', 'plugins', 'knowledge', 'plugin.json'))
+        && read(join(dr, 'agent', 'plugins', 'knowledge', 'data', 'notes.json')) === '{"mine":true}'
+        && !RETIRED_BUNDLED_SLUGS.has('knowledge'))
+      // Fresh dataRoot: neither path seeds knowledge (seed source is the real bundle dir
+      // when run in-repo; assert the dest was not created from a fresh root that had none,
+      // plus the boot heavySeeded list does not contain knowledge).
+      const fresh = makeRoot()
+      try {
+        const b2 = seedBundledPluginsBoot(fresh)
+        await b2.heavyPromise
+        check('#31 fresh boot does not report knowledge in heavySeeded', !b2.heavySeeded.includes('knowledge'))
+        const { knowledgeWanted } = await import(pathToFileURL(join(HERE, 'pluginHost', 'knowledgePort.ts')).href)
+        seedBundledPlugins(fresh)
+        // On a fresh root with no manual install, wanted is false unless a real
+        // workshop install seeded it — seedBundledPlugins must not have created it
+        // in a way that makes it wanted from the bundle alone. (In-repo runs copy
+        // the real bundle; knowledge must be skipped by WORKSHOP_ONLY_SEED_SKIP.)
+        check('#31 fresh seedBundledPlugins does not seed knowledge', !existsSync(join(fresh, 'agent', 'plugins', 'knowledge', 'plugin.json')) || knowledgeWanted(fresh) === false ? !existsSync(join(fresh, 'agent', 'plugins', 'knowledge', 'plugin.json')) : false,
+          'knowledge seeded from bundle on fresh root')
+        check('#31 knowledgeWanted(fresh without manual install) is false', knowledgeWanted(fresh) === false)
+      } finally { rmSync(fresh, { recursive: true, force: true }) }
+    } finally { rmSync(dr, { recursive: true, force: true }) }
   }
 
   console.log(`\n${failed === 0 ? 'OK' : 'FAILED'}: ${failed} failure(s)`)

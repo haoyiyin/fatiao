@@ -40,7 +40,7 @@
 //   node apps/desktop/scripts/stage-kb-node.mjs --platform all      # union of all four, for the workshop item
 //   node apps/desktop/scripts/stage-kb-node.mjs --verify            # re-verify vendor/ vs its manifest
 //   node apps/desktop/scripts/stage-kb-node.mjs --verify --against <dir>   # tree diff
-//   node apps/desktop/scripts/stage-kb-node.mjs --platform win32-x64 --msvc-only   # VC++ runtime only, no models
+//   node apps/desktop/scripts/stage-kb-node.mjs --platform win32-x64 --msvc-only   # host VC++ runtime only → resources/msvc/<platform>/ (no models)
 //
 // `--platform` takes one target (the installer ships one), a comma list, or `all` —
 // the workshop item is a single item subscribed from every platform, so its payload has
@@ -414,7 +414,7 @@ async function extractNativeRuntime(platform, exePath, destDir) {
   }
 }
 
-async function stageMsvc(buildDir, platforms) {
+async function stageMsvc(buildDir, platforms, layout = 'msvc') {
   const targets = platforms.filter((p) => NATIVE_RUNTIME[p])
   let cached = 0
   let downloaded = 0
@@ -425,7 +425,7 @@ async function stageMsvc(buildDir, platforms) {
     const got = await fetchTo(rt.url, exePath, rt.sha256)
     if (got.cached) cached++
     else downloaded++
-    const destDir = join(buildDir, 'msvc', platform)
+    const destDir = layout === 'msvc' ? join(buildDir, 'msvc', platform) : join(buildDir, platform)
     await extractNativeRuntime(platform, exePath, destDir)
     for (const name of MSVC_FILES) {
       const meta = rt.files[name]
@@ -526,6 +526,31 @@ async function stage({ platforms, out, fresh, fromDirs, msvcOnly }) {
     if (!PLATFORMS.includes(platform)) die(`unknown --platform "${platform}" (accepted: ${PLATFORMS.join(', ')})`)
   }
   const reuseDirs = fresh ? [] : [out, ...fromDirs].filter(Boolean)
+  // Host-owned MSVC staging (#31): --msvc-only writes each Windows platform to
+  // <out>/<platform>/ (default out = resources/msvc), replacing that platform
+  // dir atomically and leaving sibling platforms untouched.
+  if (msvcOnly) {
+    const targets = platforms.filter((p) => NATIVE_RUNTIME[p])
+    if (!targets.length) die(`--msvc-only needs a Windows platform (got: ${platforms.join(', ')})`)
+    await mkdir(out, { recursive: true })
+    for (const platform of targets) {
+      await mkdir(dirname(out), { recursive: true })
+      const buildDir = await mkdtemp(join(dirname(out), '.msvc-stage-'))
+      let published = false
+      try {
+        const one = await stageMsvc(buildDir, [platform], 'host')
+        // stageMsvc(host layout) wrote <buildDir>/<platform>/; publish it atomically.
+        await publish(join(buildDir, platform), join(out, platform))
+        published = true
+        console.log(`stage-kb-node --msvc-only: ${platform} → ${join(relative(REPO, out) || out, platform)}`)
+        console.log(`  msvc runtime  ${one.targets} platform(s) from ${TARBALL_CACHE} (${one.cached} cached, ${one.downloaded} downloaded)`)
+      } finally {
+        if (!published) await rm(buildDir, { recursive: true, force: true })
+        else await rm(buildDir, { recursive: true, force: true })
+      }
+    }
+    return
+  }
   const work = await mkdtemp(join(tmpdir(), 'kb-node-stage-'))
   await mkdir(dirname(out), { recursive: true })
   const buildDir = await mkdtemp(join(dirname(out), '.kb-node-stage-'))
@@ -666,10 +691,11 @@ if (flag('--list')) {
   const platforms = rawPlatform === 'all'
     ? [...PLATFORMS]
     : rawPlatform.split(',').map((s) => s.trim()).filter(Boolean)
-  const out = resolve(arg('--out') ?? DEFAULT_OUT)
+  const msvcOnly = flag('--msvc-only')
+  const out = resolve(arg('--out') ?? (msvcOnly ? join(APP, 'resources', 'msvc') : DEFAULT_OUT))
   const fromDirs = (arg('--from') ?? '').split(',').map((s) => s.trim()).filter(Boolean).map((p) => resolve(p))
   try {
-    await stage({ platforms, out, fresh: flag('--fresh'), fromDirs, msvcOnly: flag('--msvc-only') })
+    await stage({ platforms, out, fresh: flag('--fresh'), fromDirs, msvcOnly })
   } catch (err) {
     console.error(`stage-kb-node: FAILED\n  ${err.message}`)
     process.exit(1)

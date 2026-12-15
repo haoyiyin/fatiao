@@ -41,7 +41,7 @@ const hostPlatform = process.platform === 'win32' ? `win32-${process.arch}` : `$
 // ── the original assertions (unchanged) ──
 const mapped = mapNativeLoadError('The specified module could not be found. (os error 126)')
 assert.match(mapped, /vcruntime140\.dll/)
-assert.match(mapped, /resources\/plugins\/knowledge\/vendor\/msvc/)
+assert.match(mapped, /resources\/msvc\//)
 const unrelated = 'permission denied'
 assert.equal(mapNativeLoadError(unrelated), unrelated)
 console.log('PASS: native file-search load errors are actionable; unrelated errors pass through')
@@ -60,12 +60,12 @@ check(locales.zh.nativeLoadFailed.includes('{error}') && locales.en.nativeLoadFa
 check(CJK.test(locales.zh.nativeLoadFailed) && !CJK.test(locales.en.nativeLoadFailed), 'zh is Chinese, en carries no CJK')
 check(
   locales.zh.nativeLoadFailed ===
-    '本地搜索的原生组件加载失败（缺 vcruntime140.dll / VC++ 运行库）。请确认 resources/plugins/knowledge/vendor/msvc/{platform}/ 已正确部署。原始错误：{error}',
+    '本地搜索的原生组件加载失败（缺 vcruntime140.dll / VC++ 运行库）。请确认 resources/msvc/{platform}/ 已正确部署。原始错误：{error}',
   'zh nativeLoadFailed keeps the measured sentence byte-for-byte (only the values are tokens)',
 )
 check(
   locales.en.nativeLoadFailed ===
-    'The native search component failed to load (missing vcruntime140.dll / VC++ runtime). Make sure resources/plugins/knowledge/vendor/msvc/{platform}/ is deployed correctly. Original error: {error}',
+    'The native search component failed to load (missing vcruntime140.dll / VC++ runtime). Make sure resources/msvc/{platform}/ is deployed correctly. Original error: {error}',
   'en nativeLoadFailed is the shipped English twin',
 )
 
@@ -86,7 +86,7 @@ try {
   // The literal as it stood before #153, rebuilt inline: proves the catalogue
   // template + tokens render to exactly the same bytes.
   const originalLiteral = (platform, text) =>
-    `本地搜索的原生组件加载失败（缺 vcruntime140.dll / VC++ 运行库）。请确认 resources/plugins/knowledge/vendor/msvc/${platform}/ 已正确部署。原始错误：${text}`
+    `本地搜索的原生组件加载失败（缺 vcruntime140.dll / VC++ 运行库）。请确认 resources/msvc/${platform}/ 已正确部署。原始错误：${text}`
   check(zhMapped === originalLiteral(hostPlatform, 'The specified module could not be found. (os error 126)'),
     'zh output equals the pre-#153 literal with the real platform/error substituted')
 

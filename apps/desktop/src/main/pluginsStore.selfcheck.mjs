@@ -1593,9 +1593,9 @@ rmSync(importRoot, { recursive: true, force: true })
     seedBundledPlugins(seedData)
     // Every pack on disk is bundled and seeded. Workshop-only packs
     // (windows = platform-specific koffi family, desktop-pet = cosmetic,
-    // tavern = roleplay web page) are never seeded — they arrive from the
-    // workshop (tavern via first-run auto-subscribe).
-    const SEED_SKIP = new Set(['windows', 'desktop-pet', 'tavern'])
+    // tavern = roleplay web page, knowledge = #31 workshop-only) are never
+    // seeded — they arrive from the workshop (tavern via first-run auto-subscribe).
+    const SEED_SKIP = new Set(['windows', 'desktop-pet', 'tavern', 'knowledge'])
     for (const slug of seedPacks) {
       if (SEED_SKIP.has(slug)) {
         check(!fs.existsSync(join(seedData, 'agent', 'plugins', slug, 'plugin.json')), `seed skips ${slug}/ (workshop-only)`)
