@@ -100,6 +100,10 @@ export function OAuthProvidersSection(
   const [promptInput, setPromptInput] = useState('')
   const [loginError, setLoginError] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const [refreshingAll, setRefreshingAll] = useState(false)
+  const [refreshError, setRefreshError] = useState<string | null>(null)
+  const refreshAllSeqRef = useRef(0)
+  const cooldownTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const loginSeqRef = useRef(0)
   // ── FatiaoAI email/password binding form ──────────────────────────────────
   const [fatiaoMode, setFatiaoMode] = useState<FatiaoLoginMode>('email_login')
@@ -117,9 +121,15 @@ export function OAuthProvidersSection(
   /** FatiaoAI Steam top-up modal (only the connected FatiaoAI row opens it). */
   const [topupOpen, setTopupOpen] = useState(false)
 
+  const hasActiveCooldowns = Object.keys(cooldowns).length > 0
   useEffect(() => {
+    if (!hasActiveCooldowns) return
     const id = setInterval(() => setNowMs(Date.now()), 1000)
     return () => clearInterval(id)
+  }, [hasActiveCooldowns])
+  useEffect(() => () => {
+    for (const handle of cooldownTimeoutsRef.current.values()) clearTimeout(handle)
+    cooldownTimeoutsRef.current.clear()
   }, [])
   const activeLoginProviderRef = useRef<string | null>(null)
 
@@ -175,6 +185,7 @@ export function OAuthProvidersSection(
         setLoginOpen(true)
         setSelectedProviderId(ev.providerId)
       } else if (ev.type === 'auth_url' && isBuiltinOAuthProviderId(ev.providerId)) {
+        activeLoginProviderRef.current = ev.providerId
         setPending({
           kind: 'auth_url',
           providerId: ev.providerId,
@@ -197,6 +208,7 @@ export function OAuthProvidersSection(
       const p = payload as { requestId: string; providerId?: string; type?: string; message?: string; placeholder?: string; options?: { id: string; label: string }[] }
       if (p.providerId != null && !isBuiltinOAuthProviderId(p.providerId)) return
       const pid = p.providerId ?? selectedProviderIdRef.current
+      activeLoginProviderRef.current = pid
       setPrompt({
         requestId: p.requestId,
         providerId: pid,
@@ -448,15 +460,26 @@ export function OAuthProvidersSection(
   }
 
   const handleRefreshAll = useCallback(async () => {
+    if (refreshingAll) return
+    const mySeq = ++refreshAllSeqRef.current
+    setRefreshingAll(true)
+    setRefreshError(null)
     try {
       const res = await window.api.modelAuthOAuthRefreshQuota(undefined, true)
+      if (refreshAllSeqRef.current !== mySeq) return
       const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
-      if (data) {
+      if ((res as { ok?: boolean } | undefined)?.ok === false) {
+        setRefreshError((res as { message?: string }).message || t(locale, 'oauth.quota.unavailable'))
+      } else if (data) {
         setQuotas(data)
       }
-    } catch {}
-    await fetchProviders()
-  }, [fetchProviders])
+    } catch (err) {
+      if (refreshAllSeqRef.current === mySeq) setRefreshError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (refreshAllSeqRef.current === mySeq) setRefreshingAll(false)
+    }
+    if (refreshAllSeqRef.current === mySeq) await fetchProviders()
+  }, [fetchProviders, locale, refreshingAll])
 
   // A completed top-up changes the wallet immediately: pull the fresh FatiaoAI
   // quota snapshot (force) so the row's balance does not wait for the next tick.
@@ -558,6 +581,8 @@ export function OAuthProvidersSection(
     return extractFatiaoBalanceView(fatiaoRow?.statusInfo?.snapshot)
   })()
 
+  const hasConnectedAccounts = mergedRows.some((r) => isProviderVisibleInConnectedList(r.statusInfo))
+
   return (
     <div className="ft-oauth-section">
       <div className="ft-oauth-header">
@@ -568,15 +593,17 @@ export function OAuthProvidersSection(
           </div>
         </div>
         <div className="ft-oauth-header-controls">
-          <div className="ft-quota-mode-pill">
-            <button type="button" onClick={() => { setMode('used'); saveQuotaDisplayMode('used'); }} className={mode === 'used' ? 'active' : ''} data-ft-quota-mode="used">
-              {t(locale, 'oauth.mode.used')}
-            </button>
-            <button type="button" onClick={() => { setMode('left'); saveQuotaDisplayMode('left'); }} className={mode === 'left' ? 'active' : ''} data-ft-quota-mode="left">
-              {t(locale, 'oauth.mode.left')}
-            </button>
-          </div>
-          <button type="button" className="ft-oauth-btn" data-ft-oauth-refresh-all="1" onClick={handleRefreshAll}>
+          {hasConnectedAccounts && (
+            <div className="ft-quota-mode-pill" aria-disabled={!hasConnectedAccounts}>
+              <button type="button" disabled={!hasConnectedAccounts} onClick={() => { setMode('used'); saveQuotaDisplayMode('used'); }} className={mode === 'used' ? 'active' : ''} data-ft-quota-mode="used">
+                {t(locale, 'oauth.mode.used')}
+              </button>
+              <button type="button" disabled={!hasConnectedAccounts} onClick={() => { setMode('left'); saveQuotaDisplayMode('left'); }} className={mode === 'left' ? 'active' : ''} data-ft-quota-mode="left">
+                {t(locale, 'oauth.mode.left')}
+              </button>
+            </div>
+          )}
+          <button type="button" className="ft-oauth-btn" data-ft-oauth-refresh-all="1" onClick={handleRefreshAll} disabled={!hasConnectedAccounts || refreshingAll}>
             {t(locale, 'oauth.refresh')}
           </button>
           <button type="button" className="ft-oauth-btn ft-oauth-btn-primary" data-ft-oauth-add="1" onClick={handleToggleLogin}>
@@ -613,8 +640,8 @@ export function OAuthProvidersSection(
               >
                 {DEFAULT_OAUTH_PROVIDER_CATALOG.map(p => {
                   const statusInfo = mergedRows.find(r => r.id === p.id)?.statusInfo
-                  const isConnected = statusInfo?.status === 'connected'
-                  const suffix = isConnected ? ` (${t(locale, 'oauth.status.connected')})` : ` (${t(locale, 'oauth.status.not_connected')})`
+                  const statusKey = statusInfo?.status === 'connected' ? 'oauth.status.connected' : statusInfo?.status === 'expired' ? 'oauth.status.expired' : statusInfo?.status === 'action_required' ? 'oauth.status.actionRequired' : 'oauth.status.not_connected'
+                  const suffix = ` (${t(locale, statusKey)})`
                   return <option key={p.id} value={p.id}>{p.displayName}{suffix}</option>
                 })}
               </select>
@@ -961,6 +988,11 @@ export function OAuthProvidersSection(
                       )}
                       {snapshot?.stale && <span className="ft-oauth-chip">{t(locale, 'oauth.stale')}</span>}
                       {statusInfo.error && <span className="ft-oauth-error">{typeof statusInfo.error === 'string' ? statusInfo.error : (statusInfo.error.message ?? statusInfo.error.code ?? t(locale, 'oauth.status.actionRequired'))}</span>}
+                      {(snapshot?.status === 'error' || snapshot?.status === 'expired') && (
+                        <span className="ft-oauth-error" data-ft-oauth-quota-error={snapshot.status}>
+                          {snapshot.status === 'expired' ? t(locale, 'oauth.status.expired') : (snapshot.error || t(locale, 'oauth.status.actionRequired'))}
+                        </span>
+                      )}
                       {statusInfo.actionUrl && (
                         <a href="#" onClick={(e) => { e.preventDefault(); void openExternal(statusInfo.actionUrl!) }}>{statusInfo.actionLabel}</a>
                       )}
@@ -978,17 +1010,22 @@ export function OAuthProvidersSection(
                     (() => {
                       const fatiaoBalance = extractFatiaoBalanceView(snapshot)
                       if (!fatiaoBalance) {
-                        const loading = !snapshot || snapshot.status === 'loading'
+                        const snapshotStatus = snapshot?.status === 'error' ? 'error' : snapshot?.status === 'expired' ? 'expired' : !snapshot || snapshot.status === 'loading' ? 'loading' : 'unavailable'
+                        const loading = snapshotStatus === 'loading'
+                        const stateText = snapshotStatus === 'expired' ? t(locale, 'oauth.status.expired') : snapshotStatus === 'error' ? (snapshot?.error || t(locale, 'oauth.status.actionRequired')) : loading ? t(locale, 'oauth.fatiao.balanceLoading') : t(locale, 'oauth.quota.unavailable')
                         return (
                           <div className="ft-oauth-balance-block" data-ft-oauth-fatiao-balance="1">
                             <div className="ft-oauth-balance-label">{t(locale, 'oauth.fatiao.balance')}</div>
                             <div
                               className="ft-oauth-balance-amount ft-oauth-balance-amount--muted"
                               data-ft-oauth-fatiao-balance-amount="1"
-                              data-ft-oauth-fatiao-balance-state={loading ? 'loading' : 'unavailable'}
+                              data-ft-oauth-fatiao-balance-state={snapshotStatus}
                             >
-                              {t(locale, loading ? 'oauth.fatiao.balanceLoading' : 'oauth.quota.unavailable')}
+                              {stateText}
                             </div>
+                            {(snapshotStatus === 'error' || snapshotStatus === 'expired') && (
+                              <div className="ft-oauth-error" data-ft-quota-state={snapshotStatus}>{stateText}</div>
+                            )}
                           </div>
                         )
                       }
@@ -1010,6 +1047,9 @@ export function OAuthProvidersSection(
                       return (
                         <div className="ft-oauth-balance-block" data-ft-oauth-fatiao-balance="1">
                           <div className="ft-oauth-balance-label">{t(locale, 'oauth.fatiao.balance')}</div>
+                          {(snapshot?.status === 'error' || snapshot?.status === 'expired') && (
+                            <div className="ft-oauth-error" data-ft-quota-state={snapshot.status}>{snapshot.status === 'expired' ? t(locale, 'oauth.status.expired') : (snapshot.error || t(locale, 'oauth.status.actionRequired'))}</div>
+                          )}
                           <div className="ft-oauth-balance-amount" data-ft-oauth-fatiao-balance-amount="1">
                             {formatUsdAmount(fatiaoBalance.availableUsd)}
                           </div>
@@ -1051,18 +1091,21 @@ export function OAuthProvidersSection(
                       const balanceWindows = snapshot.windows.filter((w: QuotaWindowView) => isBalanceOnlyWindow(w))
                       return (
                         <>
+                          {(snapshot.status === 'error' || snapshot.status === 'expired') && (
+                            <div className="ft-oauth-error" data-ft-quota-state={snapshot.status}>{snapshot.status === 'expired' ? t(locale, 'oauth.status.expired') : (snapshot.error || t(locale, 'oauth.status.actionRequired'))}</div>
+                          )}
                           {ringWindows.length > 0 && (
                             <div className="ft-quota-rings">
-                              {ringWindows.map((w: QuotaWindowView) => (
-                                <QuotaRing key={w.id ?? w.name ?? -1} window={w} mode={mode} locale={locale} />
+                              {ringWindows.map((w: QuotaWindowView, idx: number) => (
+                                <QuotaRing key={w.id ?? w.name ?? idx} window={w} mode={mode} locale={locale} />
                               ))}
                             </div>
                           )}
                           {balanceWindows.length > 0 && (
                             <div className="ft-quota-balances">
-                              {balanceWindows.map((w: QuotaWindowView) => (
+                              {balanceWindows.map((w: QuotaWindowView, idx: number) => (
                                 <div
-                                  key={w.id ?? w.name ?? -1}
+                                  key={w.id ?? w.name ?? idx}
                                   className="ft-quota-balance-chip"
                                   data-ft-quota-balance={w.id ?? w.name}
                                   title={w.note ? `${w.name} · ${w.note}` : w.name}
@@ -1114,17 +1157,24 @@ export function OAuthProvidersSection(
                     {t(locale, 'oauth.actions.manageModels')}
                   </button>
                   {supportsActiveQuotaRefresh(quotaSupport) && (
-                    <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={() => {
+                    <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={async () => {
                       const cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS
                       setCooldowns(prev => ({ ...prev, [row.id!]: cooldownUntil }))
-                      window.api.modelAuthOAuthRefreshQuota(row.id!, true).then(res => {
-                        const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
-                        if (data) setQuotas(data)
-                      }).catch(() => {})
-                      setTimeout(() => {
+                      const existingTimer = cooldownTimeoutsRef.current.get(row.id!)
+                      if (existingTimer) clearTimeout(existingTimer)
+                      const timer = setTimeout(() => {
+                        cooldownTimeoutsRef.current.delete(row.id!)
                         setCooldowns(prev => { const next = { ...prev }; delete next[row.id!]; return next })
                       }, PROVIDER_COOLDOWN_MS)
-                      fetchProviders()
+                      cooldownTimeoutsRef.current.set(row.id!, timer)
+                      try {
+                        const res = await window.api.modelAuthOAuthRefreshQuota(row.id!, true)
+                        const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
+                        if (data) setQuotas(data)
+                      } catch (err) {
+                        setRefreshError(err instanceof Error ? err.message : String(err))
+                      }
+                      await fetchProviders()
                     }} disabled={(cooldowns[row.id!] || 0) > Date.now()}>
                       {(cooldowns[row.id!] || 0) > Date.now() ? `${Math.max(0, Math.ceil(((cooldowns[row.id!] || 0) - Date.now()) / 1000))}s` : t(locale, 'oauth.actions.refresh')}
                     </button>
@@ -1139,12 +1189,15 @@ export function OAuthProvidersSection(
         )}
       </div>
 
+      {refreshError && <div className="ft-oauth-login-error" data-ft-oauth-refresh-error="1">{refreshError}</div>}
+      {hasConnectedAccounts && (
       <div className="ft-oauth-legend">
         <div className="ft-oauth-legend-item"><span className="ft-legend-dot ft-legend-dot--normal" />{t(locale, 'oauth.legend.normal')} ({mode === 'used' ? '<80%' : '>20%'})</div>
         <div className="ft-oauth-legend-item"><span className="ft-legend-dot ft-legend-dot--warn" />{t(locale, 'oauth.legend.warn')} ({mode === 'used' ? '80–99%' : '1–20%'})</div>
         <div className="ft-oauth-legend-item"><span className="ft-legend-dot ft-legend-dot--exhausted" />{t(locale, 'oauth.legend.exhausted')} ({mode === 'used' ? '100%' : '0%'})</div>
-        <div className="ft-oauth-legend-item"><span className="ft-legend-dot ft-legend-dot--unlimited" />{t(locale, 'oauth.legend.unlimited')} (∞)</div>
+        <div className="ft-oauth-legend-item"><span className="ft-legend-dot ft-legend-dot--unlimited" style={{ flex: '0 0 8px', alignSelf: 'center' }} />{t(locale, 'oauth.legend.unlimited')} (∞)</div>
       </div>
+      )}
 
       {managingProvider && (
         <OAuthModelsModal

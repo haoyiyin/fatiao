@@ -429,6 +429,7 @@ await test('antigravityAcp selfcheck: ensureAgyBinaryInternal checks PATH entrie
     }
 
     const ctx = {
+      dataRoot: TEST_TMPDIR,
       getCredential: async () => cred,
       onResponse: async () => {}
     }

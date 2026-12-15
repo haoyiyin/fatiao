@@ -154,9 +154,11 @@ export default function MessageList({
     let attempts = 0
     const find = (): HTMLElement | null =>
       listRef.current?.querySelector<HTMLElement>(messageDataSelector(target.messageId)) ?? null
+    let highlightedEl: HTMLElement | null = null
     const reveal = (el: HTMLElement): void => {
       el.scrollIntoView({ block: 'center' })
       el.classList.add('ft-message-jump-hit')
+      highlightedEl = el
       highlightTimer = window.setTimeout(
         () => el.classList.remove('ft-message-jump-hit'),
         MESSAGE_JUMP_HIGHLIGHT_MS,
@@ -202,6 +204,7 @@ export default function MessageList({
       cancelled = true
       window.cancelAnimationFrame(raf)
       if (highlightTimer !== null) window.clearTimeout(highlightTimer)
+      highlightedEl?.classList.remove('ft-message-jump-hit')
     }
   }, [active?.id, jumpTick, active?.messages.length])
 
@@ -556,8 +559,10 @@ export default function MessageList({
         const innerEl = listRef.current
         if (!innerEl) return
         window.requestAnimationFrame(() => {
-          if (!innerEl) return
+          if (cancelled || !stickRef.current || !innerEl) return
+          programmaticRef.current = true
           innerEl.scrollTop = innerEl.scrollHeight
+          prevScrollTopRef.current = innerEl.scrollTop
         })
       }
     }
@@ -582,7 +587,7 @@ export default function MessageList({
       mutationObserver.disconnect()
       resizeObserver.disconnect()
     }
-  }, [])
+  }, [active?.messages ? active.messages.length > 0 : false])
 
   // Newest visible row is the user's own → their send forces the view back to the bottom.
   const newestVisible = visible[visible.length - 1]
@@ -632,17 +637,23 @@ export default function MessageList({
 
   // No active session → hero.  No messages + not running → hero.
   // Preview (history): empty transcript shows plain empty, not new-task chips.
+  // The wrap div stays mounted across the empty<->non-empty switch so the
+  // Resize/Mutation observers (keyed on `hasMessages`) never detach from a
+  // replaced DOM node when the first message lands.
   if (!active || (active.messages.length === 0 && !active.running)) {
     if (isPreview) {
       return (
+        <div className="ft-chat-messages-wrap">
         <div className="ft-chat-messages" ref={listRef}>
           <div className="ft-hero">
             <p className="ft-hero-sub">{t(locale, 'automation.historyEmpty')}</p>
           </div>
         </div>
+        </div>
       )
     }
     return (
+      <div className="ft-chat-messages-wrap">
       <div className="ft-chat-messages" ref={listRef}>
         <div className="ft-hero">
           {/* #267 #18 — the hero tagline (title + "describe your goal" subtitle) is
@@ -655,6 +666,7 @@ export default function MessageList({
               所以热力图必须挂在这里，不能只挂在 NewTaskPage —— 否则加号页没有热力图。 */}
           <HeroHeatmap locale={locale} />
         </div>
+      </div>
       </div>
     )
   }

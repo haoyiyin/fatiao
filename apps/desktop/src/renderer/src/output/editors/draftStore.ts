@@ -76,8 +76,8 @@ export interface DraftStore<T> {
   getState(): DraftStoreView<T>
   /** No-op when `content` equals the current content. Kind defaults to 'text'. */
   setDraft(content: T, kind?: DraftKind): void
-  /** Cancel the debounce and persist right now if dirty. */
-  flush(): void
+  /** Cancel the debounce and persist right now if dirty. Resolves when that persist settles. */
+  flush(): Promise<void>
   /**
    * Returns true when the content actually changed (caller bumps applyEpoch).
    * A successful undo/redo debounces a save of the reverted content like any
@@ -111,6 +111,16 @@ export function createDraftStore<T>(options: DraftStoreOptions<T>): DraftStore<T
   let saveError: string | null = null
   let inflight = 0
   let timerId: unknown = null
+  // Serialized persistence: at most one executePersist runs at a time; concurrent
+  // flush()/debounce calls coalesce into ONE queued re-run that re-snapshots the
+  // latest content, so an older payload can never land after a newer one.
+  // `persistSeq`/`generation` tag each run: reset/markSaved bump generation so a
+  // superseded in-flight completion cannot overwrite newer saved state.
+  let persistSeq = 0
+  let generation = 0
+  let activePersist: Promise<void> | null = null
+  let persistQueued = false
+  let queuedDeferred: { promise: Promise<void>; resolve: () => void } | null = null
 
   const view = (): DraftStoreView<T> => ({
     content: history.current,
@@ -141,23 +151,94 @@ export function createDraftStore<T>(options: DraftStoreOptions<T>): DraftStore<T
     }, SAVE_DEBOUNCE_MS)
   }
 
-  /** Never rejects: failures land in `saveError` / `onError`. */
-  const runPersist = async (): Promise<void> => {
+  /**
+   * Never rejects: failures land in `saveError` / `onError`.
+   * A persist() that returns a non-thenable completes SYNCHRONOUSLY (saved state
+   * + inflight settle before returning) so a debounce fired later in the same
+   * tick starts a fresh persist instead of queueing behind a microtask — this
+   * preserves the store's synchronous-burst semantics. Async persists settle
+   * through the promise path with the same generation guard.
+   */
+  const executePersist = (): Promise<void> => {
     const content = history.current
-    if (isEqual(content, saved)) return
+    if (isEqual(content, saved)) return Promise.resolve()
+    const seq = ++persistSeq
+    const gen = generation
     inflight++
     saveError = null
     emit()
+    let raw: unknown
     try {
-      await persist(content)
-      saved = content
+      raw = persist(content) as unknown
     } catch (e) {
-      saveError = messageOf(e)
-      onError?.(e)
-    } finally {
+      if (gen === generation) {
+        saveError = messageOf(e)
+        onError?.(e)
+      }
       inflight--
       emit()
+      return Promise.resolve()
     }
+    const isThenable =
+      raw != null &&
+      (typeof raw === 'object' || typeof raw === 'function') &&
+      typeof (raw as { then?: unknown }).then === 'function'
+    if (!isThenable) {
+      if (seq === persistSeq && gen === generation) saved = content
+      inflight--
+      emit()
+      return Promise.resolve()
+    }
+    return (raw as Promise<void>).then(
+      () => {
+        if (seq === persistSeq && gen === generation) saved = content
+      },
+      (e: unknown) => {
+        if (gen === generation) {
+          saveError = messageOf(e)
+          onError?.(e)
+        }
+      },
+    ).then(() => {
+      inflight--
+      emit()
+    })
+  }
+
+  const launchPersist = (): Promise<void> => {
+    const p = executePersist()
+    // Synchronous completes already settled above (inflight back to 0 and no
+    // pending .then): do not park activePersist on them, or the next debounce
+    // in the same tick would queue behind a resolved promise.
+    if (inflight > 0) {
+      activePersist = p
+      void p.then(() => {
+        if (activePersist === p) activePersist = null
+        if (persistQueued) {
+          persistQueued = false
+          const deferred = queuedDeferred
+          queuedDeferred = null
+          void launchPersist().then(() => deferred?.resolve())
+        }
+      })
+    }
+    return p
+  }
+
+  /** Serialized/generation-tagged persist; concurrent calls queue one re-run. */
+  const runPersist = (): Promise<void> => {
+    if (activePersist !== null) {
+      if (!persistQueued) {
+        persistQueued = true
+        let resolve!: () => void
+        const promise = new Promise<void>((r) => {
+          resolve = r
+        })
+        queuedDeferred = { promise, resolve }
+      }
+      return queuedDeferred?.promise ?? activePersist
+    }
+    return launchPersist()
   }
 
   return {
@@ -173,9 +254,9 @@ export function createDraftStore<T>(options: DraftStoreOptions<T>): DraftStore<T
       emit()
     },
 
-    flush(): void {
+    flush(): Promise<void> {
       cancelTimer()
-      void runPersist()
+      return runPersist()
     },
 
     undo(): boolean {
@@ -197,6 +278,7 @@ export function createDraftStore<T>(options: DraftStoreOptions<T>): DraftStore<T
     },
 
     reset(content: T): void {
+      generation++
       cancelTimer()
       history = createHistory(content)
       saved = content
@@ -205,11 +287,13 @@ export function createDraftStore<T>(options: DraftStoreOptions<T>): DraftStore<T
     },
 
     markSaved(content: T): void {
+      generation++
       saved = content
       emit()
     },
 
     dispose(): void {
+      generation++
       cancelTimer()
     },
   }

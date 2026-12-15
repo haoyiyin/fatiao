@@ -65,6 +65,22 @@ function commitLevels(next: ThinkingLevelMap): void {
   emit()
 }
 
+/** Single-open-menu coordination across ALL rows: opening row B closes row A.
+ *  Module-level bus (no prop drilling through ModelPicker's trailing slot). */
+let activeMenuKey: string | null = null
+const menuSubscribers = new Set<() => void>()
+function setActiveMenuKey(next: string | null): void {
+  if (activeMenuKey === next) return
+  activeMenuKey = next
+  for (const fn of Array.from(menuSubscribers)) fn()
+}
+function subscribeActiveMenuKey(fn: () => void): () => void {
+  menuSubscribers.add(fn)
+  return () => {
+    menuSubscribers.delete(fn)
+  }
+}
+
 /**
  * Read the persisted map once. A missing bridge is not an error — the feature is
  * simply unavailable in that build, and a failed read falls back to "no stored
@@ -178,6 +194,28 @@ export function ThinkingLevelRowControl({
 
   const key = identity ? thinkingLevelKey(identity.providerId, identity.modelId) : ''
   const current = storedThinkingLevel(thinking.levels, key)
+  const rowMenuKey = key
+  const [menuOwnerKey, setMenuOwnerKey] = useState<string | null>(activeMenuKey)
+  useEffect(() => {
+    const sync = (): void => setMenuOwnerKey(activeMenuKey)
+    const unsubscribe = subscribeActiveMenuKey(sync)
+    // The owner may have changed between render and subscription.
+    sync()
+    return unsubscribe
+  }, [])
+  // Another row took ownership: drop this row's local open flag too, so a later
+  // click on this trigger opens the menu again instead of toggling a stale true
+  // back to false.
+  useEffect(() => {
+    if (menuOwnerKey !== rowMenuKey) setMenuOpen(false)
+  }, [menuOwnerKey, rowMenuKey])
+  useEffect(
+    () => () => {
+      if (activeMenuKey === rowMenuKey) setActiveMenuKey(null)
+    },
+    [rowMenuKey],
+  )
+  const effectiveMenuOpen = menuOpen && menuOwnerKey === rowMenuKey
 
   const items = useMemo(
     () =>
@@ -190,8 +228,8 @@ export function ThinkingLevelRowControl({
   )
 
   useEffect(() => {
-    if (menuOpen) setActiveIndex(Math.max(0, THINKING_UI_LEVELS.indexOf(current)))
-  }, [current, menuOpen])
+    if (effectiveMenuOpen) setActiveIndex(Math.max(0, THINKING_UI_LEVELS.indexOf(current)))
+  }, [current, effectiveMenuOpen])
 
   // Placement: the menu is PORTALED to <body> and positioned from the button's rect,
   // because the composer card clips its children (`overflow: hidden`) — a menu drawn
@@ -199,13 +237,38 @@ export function ThinkingLevelRowControl({
   // UNCLICKABLE (measured: hit-test at the item's centre returned `.ft-hero`). Flip
   // up when the space below is too small, which is the normal case at the bottom of
   // the window.
+  useEffect(() => {
+    if (!effectiveMenuOpen) return
+    const onDocMouseDown = (event: MouseEvent): void => {
+      const target = event.target as Node | null
+      const btn = btnRef.current
+      const menu = menuRef.current
+      if (target && ((btn && btn.contains(target)) || (menu && menu.contains(target)))) return
+      setMenuOpen(false)
+      if (activeMenuKey === rowMenuKey) setActiveMenuKey(null)
+    }
+    document.addEventListener('mousedown', onDocMouseDown)
+    return () => document.removeEventListener('mousedown', onDocMouseDown)
+  }, [effectiveMenuOpen, rowMenuKey])
+
   useLayoutEffect(() => {
-    if (!menuOpen) return
+    if (!effectiveMenuOpen) return
     const place = (): void => {
       const btn = btnRef.current
       const menu = menuRef.current
       if (!btn) return
       const r = btn.getBoundingClientRect()
+      // Anchor row scrolled out of the list viewport: close instead of
+      // chasing a detached menu across the screen.
+      const listEl = btn.closest('.ft-model-picker-options')
+      if (listEl) {
+        const lr = listEl.getBoundingClientRect()
+        if (r.bottom < lr.top || r.top > lr.bottom) {
+          setMenuOpen(false)
+          if (activeMenuKey === rowMenuKey) setActiveMenuKey(null)
+          return
+        }
+      }
       const h = menu?.offsetHeight || 112
       const below = window.innerHeight - r.bottom - 6
       const above = r.top - 6
@@ -244,7 +307,7 @@ export function ThinkingLevelRowControl({
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
-  }, [menuOpen])
+  }, [effectiveMenuOpen])
 
   /** Keep an event away from the model listbox. Never `preventDefault`: focus and
    *  selection semantics stay the browser's, only the bubbling stops. */
@@ -255,6 +318,7 @@ export function ThinkingLevelRowControl({
   const pick = useCallback(
     (level: ThinkingUiLevel) => {
       setMenuOpen(false)
+      if (activeMenuKey === rowMenuKey) setActiveMenuKey(null)
       if (!identity) return
       // The menu commits and unmounts, so the item that held focus disappears. Put
       // focus back on this row's control BEFORE that happens — otherwise focus falls
@@ -277,9 +341,12 @@ export function ThinkingLevelRowControl({
       event.preventDefault()
       if (result.action === 'move') setActiveIndex(result.index)
       else if (result.action === 'select') pick(THINKING_UI_LEVELS[result.index]!)
-      else setMenuOpen(false)
+      else {
+        setMenuOpen(false)
+        if (activeMenuKey === rowMenuKey) setActiveMenuKey(null)
+      }
     },
-    [activeIndex, pick],
+    [activeIndex, pick, rowMenuKey],
   )
 
   const onMenuKeyDown = useCallback(
@@ -328,7 +395,7 @@ export function ThinkingLevelRowControl({
         ref={btnRef}
         className="ft-thinking-level-btn"
         aria-haspopup="menu"
-        aria-expanded={menuOpen}
+        aria-expanded={effectiveMenuOpen}
         aria-label={`${label}: ${levelLabel}`}
         title={`${label}: ${levelLabel}`}
         // A press here must not become the row's press: mousedown is what moves
@@ -337,9 +404,14 @@ export function ThinkingLevelRowControl({
         onClick={(event) => {
           event.stopPropagation()
           setMenuOpen((open) => !open)
+          if (menuOpen) {
+            if (activeMenuKey === rowMenuKey) setActiveMenuKey(null)
+          } else {
+            setActiveMenuKey(rowMenuKey)
+          }
         }}
         onKeyDown={(event) => {
-          if (menuOpen) {
+          if (effectiveMenuOpen) {
             // The BUTTON holds focus while the menu is open, so menu keys land here:
             // without this, ArrowDown only re-opened the menu and Enter toggled it
             // shut without committing (measured over CDP).
@@ -352,19 +424,21 @@ export function ThinkingLevelRowControl({
             // the browser's own Tab target still exists) but never the model list.
             if (event.key === 'Tab') {
               setMenuOpen(false)
+              if (activeMenuKey === rowMenuKey) setActiveMenuKey(null)
               return
             }
           }
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.stopPropagation()
             event.preventDefault()
+            setActiveMenuKey(rowMenuKey)
             setMenuOpen(true)
           }
         }}
       >
         {levelLabel}
       </button>
-      {menuOpen
+      {effectiveMenuOpen
         ? createPortal(
             <div
               role="menu"

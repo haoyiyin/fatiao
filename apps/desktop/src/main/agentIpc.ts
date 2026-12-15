@@ -12,7 +12,7 @@ import { runRegistry, type RunMode, MAX_SESSION_QUEUE } from './agent/runRegistr
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
 import { hasConfiguredPiAuth, listRunnableChatOptions, providerHasPiAuth } from './agent/modelAuth'
 import { pickRunModel, settingsPair, type RunModelPair } from './agent/runModelPick'
-import { buildAttachmentContext, stripDisplayAttachmentSuffix } from './agent/attachmentContext'
+import { buildAttachmentContext, stripDisplayAttachmentSuffix, validateAttachmentRelPath } from './agent/attachmentContext'
 import { getMainSettings, setMainSettings } from './settings/store'
 import { sandboxSupported } from './agent/sandbox/darwin'
 
@@ -79,6 +79,17 @@ function resolveSessionStateDir(sessionId: string): string | null {
   } catch {
     return null
   }
+}
+
+/** Reject attachment relPaths that are absolute, traverse with `..`, carry NUL,
+ *  or resolve (via realpath when present) outside this session's own dir. */
+export function attachmentsRelPathsValid(
+  sessionId: string,
+  attachments?: Array<{ relPath: string }>,
+): boolean {
+  if (!attachments || attachments.length === 0) return true
+  const dir = resolveSessionStateDir(sessionId)
+  return attachments.every((att) => validateAttachmentRelPath(dir, att.relPath))
 }
 
 function readSessionState<T>(sessionId: string, file: string | string[]): T | null {
@@ -358,6 +369,9 @@ export function registerAgentIpc(
     // → `default`. Everything below (session materialization, beginRun, the cascade)
     // then speaks about one bot, never a guess.
     const runBotId = resolveBotId(botId, sessionBotId(sessionId), sessionId)
+    if (!attachmentsRelPathsValid(sessionId, attachments)) {
+      return { ok: false, message: 'Invalid attachment path', fatiaoCode: 'E_INVALID_ATTACHMENT_PATH' }
+    }
     // Self-heal ghost sessions: callers that hold a stale sessionId (e.g. the
     // connect-qq plugin cache after the user deleted the session) must not run
     // invisibly into the legacy workspace. If the id is tombstoned (deleted),
@@ -1308,6 +1322,9 @@ export function registerAgentIpc(
     }
     // mounts: only the unknown-mount-type gate concerns the host — the `kb` mount
     // is pack-owned (and stateless since 2026-09-29), see agent/mounts.ts.
+    if (!attachmentsRelPathsValid(sessionId, attachments)) {
+      return { ok: false, message: 'Invalid attachment path', fatiaoCode: 'E_INVALID_ATTACHMENT_PATH' }
+    }
     const norm = normalizeMounts(mounts, resolveLlmDataRoot())
     if (!norm.ok) {
       return { ok: false, message: FatiaoErrorMessageZh[FatiaoErrorCode.MOUNT_UNKNOWN], fatiaoCode: FatiaoErrorCode.MOUNT_UNKNOWN }
@@ -1357,6 +1374,9 @@ export function registerAgentIpc(
       return { ok: false, reason: 'invalid-params' }
     }
     const { sessionId, text, attachments } = parsed.data
+    if (!attachmentsRelPathsValid(sessionId, attachments)) {
+      return { ok: false, reason: 'invalid-attachment-path' }
+    }
     const run = runRegistry.getRun(sessionId)
     if (!run || run.status !== 'running') {
       return { ok: false, reason: 'no-active-run' }

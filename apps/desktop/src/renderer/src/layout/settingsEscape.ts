@@ -74,10 +74,21 @@ export function hasOpenAntdOverlay(root: { querySelector: (sel: string) => unkno
   }
 }
 
-/** Escape at the panel root closes it unless a text field or an open overlay owns the key. */
+export const SETTINGS_MODAL_SELECTOR = '[role="dialog"], .ft-oauth-models-backdrop, [data-ft-model-form="open"]'
+
+/** Escape at the panel root closes it unless a text field, an open overlay, or a modal/form owns the key. */
 export function shouldCloseSettingsOnEscape(
   target: unknown,
   root: { querySelector: (sel: string) => unknown } | null | undefined,
+  event?: { defaultPrevented?: unknown } | null,
 ): boolean {
+  if (event?.defaultPrevented === true) return false
+  const targetObj = target as { defaultPrevented?: unknown } | null | undefined
+  if (targetObj?.defaultPrevented === true) return false
+  if (root && typeof root.querySelector === 'function') {
+    try {
+      if (root.querySelector(SETTINGS_MODAL_SELECTOR) != null) return false
+    } catch {}
+  }
   return !escapeIsOwnedByField(target) && !hasOpenAntdOverlay(root)
 }

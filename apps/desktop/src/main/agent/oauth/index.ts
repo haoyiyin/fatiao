@@ -23,6 +23,7 @@ import type {
 } from './types'
 import { OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './providers/shared'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
+import { clearRefreshSingleFlight, singleFlightRefresh } from './providers/claude'
 import { getOAuthModelOverrides, setOAuthModelOverrides } from '../../settings/store'
 import {
   applyAddOAuthCustomModel,
@@ -46,8 +47,6 @@ let _sendEvent: ((payload: unknown) => void) | undefined
 let _pollingActive = false
 let _initPromise: Promise<void> | null = null
 let _onBeforeProvidersChanged: (() => void) | undefined
-/** Single-flight per-provider refresh so concurrent listModels calls refresh once. */
-const _refreshInFlight = new Map<string, Promise<OAuthStoredCredential>>()
 
 /** How long a discovered model list stays usable before `/models` is asked again. */
 export const OAUTH_MODELS_CACHE_TTL_MS = 5 * 60 * 1000
@@ -509,7 +508,7 @@ export function restoreOAuthModel(
 }
 
 /**
- * Single-flight refresh per provider id.
+ * Single-flight refresh per provider id through the shared coordinator.
  *
  * MUST NOT wrap `adapter.refresh()` in `_credStore.modify(...)`: the store's
  * modify uses a non-reentrant per-provider promise chain, and the adapters call
@@ -521,13 +520,8 @@ function refreshInFlight(
   ctx: { dataRoot: string; signal: AbortSignal },
   cred: OAuthStoredCredential,
 ): Promise<OAuthStoredCredential> {
-  const existing = _refreshInFlight.get(adapter.id)
-  if (existing) return existing
-  const p = Promise.resolve(adapter.refresh!(ctx, cred)).finally(() => {
-    _refreshInFlight.delete(adapter.id)
-  })
-  _refreshInFlight.set(adapter.id, p)
-  return p
+  if (!adapter.refresh) return Promise.resolve(cred)
+  return singleFlightRefresh(adapter.id, (signal) => adapter.refresh!({ ...ctx, signal }, cred), ctx.signal)
 }
 
 export async function registerOAuthProvidersInRuntime(runtime: { registerProvider: (id: string, cfg: any) => void; setRuntimeApiKey: (id: string, key: string) => Promise<void> }, bridge: WorkerOAuthBridge, opts?: { sessionId?: string }): Promise<void> {
@@ -597,7 +591,7 @@ export function disposeOAuthHost(): void {
   _pollingActive = false
   invalidateOAuthModelsCache()
   clearOAuthAdapters()
-  _refreshInFlight.clear()
+  clearRefreshSingleFlight()
   _dataRoot = undefined
   setOAuthCredentialStore(undefined)
   _credStore = undefined

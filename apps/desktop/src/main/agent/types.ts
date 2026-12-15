@@ -95,6 +95,8 @@ export type AgentEventKind =
   /** Live context-window gauge for the composer (run start /每 assistant usage /
    *  compaction / run end). Repeats freely — consumers keep the last one. */
   | 'context_usage'
+  /** Mid-stream auto-retry: partial assistant text of the failed attempt is discarded; renderer must drop it and reset deltaSeq counting. */
+  | 'retry_reset'
 
 export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 

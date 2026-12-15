@@ -46,7 +46,6 @@ export function createAntigravityAcpAdapter(opts?: {
   maxProcesses?: number
   idleTimeoutMs?: number
 }): OAuthSubscriptionAdapter {
-  const dataRoot = opts?.dataRoot ?? process.env.FATIAO_DATA_ROOT ?? '.'
   const credentialStore = opts?.credentialStore
   const customSpawn = opts?.spawn
   const customKillTree = opts?.killTree
@@ -55,10 +54,25 @@ export function createAntigravityAcpAdapter(opts?: {
   // Per-adapter state (never module-level: a second adapter instance in the
   // same process - e.g. a selfcheck fake - must not share this binary/pool).
   let resolvedBinary: AgyBinaryResolution | null = null
+  let resolvedBinaryDataRoot: string | null = null
   let pool: AcpSessionPool | null = null
   let poolBinaryPath: string | null = null
+  let poolDataRoot: string | null = null
 
   const getStore = () => credentialStore ?? getOAuthCredentialStore()
+
+  /**
+   * Resolve the runtime data root lazily (never freeze `'.'` at import time).
+   * `ctx.dataRoot` wins so a host/selfcheck can point an existing adapter at a
+   * freshly created root; opts.dataRoot is the test seam, env the fallback.
+   */
+  function resolveDataRoot(ctx?: { dataRoot?: string }): string {
+    const root = ctx?.dataRoot || opts?.dataRoot || process.env.FATIAO_DATA_ROOT
+    if (!root || root === '.') {
+      throw new Error('Antigravity ACP requires a resolved dataRoot')
+    }
+    return root
+  }
 
   function formatInstallProgress(stage: AgyInstallStage, message: string): string {
     switch (stage) {
@@ -86,9 +100,12 @@ export function createAntigravityAcpAdapter(opts?: {
    * silent download, no fallback scan): callers/tests pinning a path get a
    * deterministic "not found at ..." error.
    */
-  async function ensureAgyBinary(signal?: AbortSignal, onNotify?: (msg: string) => void): Promise<string> {
-    if (resolvedBinary && existsSync(resolvedBinary.path)) return resolvedBinary.path
+  async function ensureAgyBinary(dataRoot: string, signal?: AbortSignal, onNotify?: (msg: string) => void): Promise<string> {
+    if (resolvedBinary && resolvedBinaryDataRoot === dataRoot && existsSync(resolvedBinary.path)) {
+      return resolvedBinary.path
+    }
     resolvedBinary = null
+    resolvedBinaryDataRoot = null
 
     if (agyPath && !existsSync(agyPath)) {
       throw new Error(`agy binary >= ${MIN_AGY_VERSION} not found at ${agyPath}`)
@@ -103,6 +120,7 @@ export function createAntigravityAcpAdapter(opts?: {
     })
     if (resolved) {
       resolvedBinary = resolved
+      resolvedBinaryDataRoot = dataRoot
       return resolved.path
     }
 
@@ -125,12 +143,13 @@ export function createAntigravityAcpAdapter(opts?: {
       },
     })
     resolvedBinary = installed
+    resolvedBinaryDataRoot = dataRoot
     return installed.path
   }
 
-  /** Lazily create the multi-session pool; recreate (disposing the old one) if the binary changed. */
-  function getOrCreatePool(binaryPath: string): AcpSessionPool {
-    if (pool && poolBinaryPath === binaryPath) return pool
+  /** Lazily create the multi-session pool; recreate (disposing the old one) if the binary or dataRoot changed. */
+  function getOrCreatePool(binaryPath: string, dataRoot: string): AcpSessionPool {
+    if (pool && poolBinaryPath === binaryPath && poolDataRoot === dataRoot) return pool
     const stale = pool
     pool = createAcpSessionPool({
       dataRoot,
@@ -142,6 +161,7 @@ export function createAntigravityAcpAdapter(opts?: {
       argsOverride: opts?.argsOverride,
     })
     poolBinaryPath = binaryPath
+    poolDataRoot = dataRoot
     if (stale) void stale.disposeAll().catch(() => {})
     return pool
   }
@@ -154,9 +174,10 @@ export function createAntigravityAcpAdapter(opts?: {
     defaultApi: 'openai-completions',
 
     async login(ctx: OAuthLoginContext): Promise<void> {
+      const dataRoot = resolveDataRoot(ctx)
       const store = getStore()
       if (!store) throw new Error('No credential store available')
-      const binaryPath = await ensureAgyBinary(ctx.signal, (message) => ctx.notify({ type: 'info', message }))
+      const binaryPath = await ensureAgyBinary(dataRoot, ctx.signal, (message) => ctx.notify({ type: 'info', message }))
 
       cancelPendingLogin()
 
@@ -176,13 +197,15 @@ export function createAntigravityAcpAdapter(opts?: {
           abortCtrl.abort(new Error(sanitizeOAuthError('Timeout waiting for agy acp login URL (30s)')))
         }, 30_000)
 
-        const [urlLine] = await runAgyCommand(binaryPath, ['acp', '--login'], abortCtrl.signal, customSpawn)
+        const loginOutput = await runAgyCommand(binaryPath, ['acp', '--login'], abortCtrl.signal, customSpawn)
 
         if (!timeoutLink) throw new Error('Timeout cleared unexpectedly')
         clearTimeout(timeoutLink)
         timeoutLink = undefined
 
-        const urlMatch = urlLine.match(/(https:\/\/accounts\.google\.com\/[^\s"'<>]+)/)
+        const loginLines = [...loginOutput.stdout, ...loginOutput.stderr]
+        const urlLine = loginLines.find((line) => /https:\/\/accounts\.google\.com\/[^\s"'<>]+/.test(line))
+        const urlMatch = urlLine?.match(/(https:\/\/accounts\.google\.com\/[^\s"'<>]+)/)
         if (!urlMatch) throw new Error('agy acp --login did not emit Google auth URL')
 
         const authUrl = urlMatch[1]
@@ -207,10 +230,12 @@ export function createAntigravityAcpAdapter(opts?: {
           abortCtrl.abort(new Error(sanitizeOAuthError('Timeout exchanging auth code (60s)')))
         }, 60_000)
 
-        const exchangeLines = await runAgyCommand(binaryPath, ['acp', '--code', codeOrCallback], abortCtrl.signal, customSpawn)
+        const exchangeOutput = await runAgyCommand(binaryPath, ['acp', '--code', codeOrCallback], abortCtrl.signal, customSpawn)
         clearTimeout(exchangeTimeout)
 
-        const successLine = exchangeLines.find((l) => /success|token received/i.test(l))
+        const exchangeLines = [...exchangeOutput.stdout, ...exchangeOutput.stderr]
+        const successLine = exchangeOutput.stdout.find((l) => /success|token received/i.test(l)) ??
+          exchangeLines.find((l) => /success|token received/i.test(l))
         if (!successLine) {
           const errClass = classifyAgyError(exchangeLines.join('\n'))
           if (errClass.kind === 'LICENSE_REFUSED' || errClass.kind === 'ACCOUNT_DISABLED_REFUSED') {
@@ -229,12 +254,15 @@ export function createAntigravityAcpAdapter(opts?: {
       }
     },
 
-    async logout(_ctx: OAuthAdapterContext): Promise<void> {
+    async logout(ctx: OAuthAdapterContext): Promise<void> {
+      resolveDataRoot(ctx)
       cancelPendingLogin()
       const dying = pool
       pool = null
       poolBinaryPath = null
+      poolDataRoot = null
       resolvedBinary = null
+      resolvedBinaryDataRoot = null
       await dying?.disposeAll().catch(() => {})
       const store = getStore()
       await store?.delete('google-antigravity-acp')
@@ -254,26 +282,29 @@ export function createAntigravityAcpAdapter(opts?: {
     },
 
     async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
+      const dataRoot = resolveDataRoot(ctx)
       const store = getStore()
       const effectiveCred = cred ?? await store?.read('google-antigravity-acp')
       if (!effectiveCred) return { providerId: 'google-antigravity-acp', status: 'unavailable', windows: [], source: 'unavailable' }
-      const binaryPath = await ensureAgyBinary(ctx.signal)
+      const binaryPath = await ensureAgyBinary(dataRoot, ctx.signal)
 
       const fallbackArgs = ['-p', '/usage', '--output-format', 'json']
-      let stdout: string[]
+      let output: AgyCommandOutput
       try {
-        stdout = await runAgyCommand(binaryPath, ['usage', '--json'], ctx.signal, customSpawn, 45_000, 1_048_576)
+        output = await runAgyCommand(binaryPath, ['usage', '--json'], ctx.signal, customSpawn, 45_000, 1_048_576)
       } catch (err) {
         if (ctx.signal?.aborted) throw err
-        stdout = await runAgyCommand(binaryPath, fallbackArgs, ctx.signal, customSpawn, 45_000, 1_048_576)
+        output = await runAgyCommand(binaryPath, fallbackArgs, ctx.signal, customSpawn, 45_000, 1_048_576)
       }
-      let text = stdout.join('\n')
-      if (isUnknownUsageCommandError(text)) {
-        const fallbackStdout = await runAgyCommand(binaryPath, fallbackArgs, ctx.signal, customSpawn, 45_000, 1_048_576)
-        text = fallbackStdout.join('\n')
+      let text = output.stdout.join('\n')
+      let combinedText = [...output.stdout, ...output.stderr].join('\n')
+      if (isUnknownUsageCommandError(combinedText)) {
+        const fallbackOutput = await runAgyCommand(binaryPath, fallbackArgs, ctx.signal, customSpawn, 45_000, 1_048_576)
+        text = fallbackOutput.stdout.join('\n')
+        combinedText = [...fallbackOutput.stdout, ...fallbackOutput.stderr].join('\n')
       }
 
-      const errClass = classifyAgyError(text)
+      const errClass = classifyAgyError(combinedText)
       if (errClass.kind !== 'UNKNOWN') {
         return {
           providerId: 'google-antigravity-acp',
@@ -290,13 +321,14 @@ export function createAntigravityAcpAdapter(opts?: {
     },
 
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
+      const dataRoot = resolveDataRoot(ctx)
       let binaryPath: string
       try {
-        binaryPath = await ensureAgyBinary(ctx.signal)
+        binaryPath = await ensureAgyBinary(dataRoot, ctx.signal)
       } catch (err) {
         return jsonError(502, 'E_OAUTH_GATEWAY_UNAVAILABLE', sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
       }
-      const sessionPool = getOrCreatePool(binaryPath)
+      const sessionPool = getOrCreatePool(binaryPath, dataRoot)
       try {
         return await sessionPool.handleChatCompletions({ dataRoot, signal: ctx.signal }, req)
       } catch (err) {
@@ -306,9 +338,10 @@ export function createAntigravityAcpAdapter(opts?: {
 
     async listModels(ctx?: OAuthAdapterContext, _cred?: OAuthStoredCredential): Promise<OAuthModelDef[]> {
       try {
-        const binaryPath = await ensureAgyBinary(ctx?.signal)
-        const stdout = await runAgyCommand(binaryPath, ['models'], ctx?.signal, customSpawn, 15_000, 524_288)
-        const parsed = parseAntigravityModelsOutput(stdout.join('\n'))
+        const dataRoot = resolveDataRoot(ctx)
+        const binaryPath = await ensureAgyBinary(dataRoot, ctx?.signal)
+        const output = await runAgyCommand(binaryPath, ['models'], ctx?.signal, customSpawn, 15_000, 524_288)
+        const parsed = parseAntigravityModelsOutput(output.stdout.join('\n'))
         if (parsed.length > 0) return parsed
       } catch {
         // agy missing or model listing failed: fall back to the bundled catalog.
@@ -325,7 +358,9 @@ export function createAntigravityAcpAdapter(opts?: {
       const dying = pool
       pool = null
       poolBinaryPath = null
+      poolDataRoot = null
       resolvedBinary = null
+      resolvedBinaryDataRoot = null
       await dying?.disposeAll().catch(() => {})
     },
   }
@@ -344,6 +379,11 @@ function jsonError(status: number, code: string, message: string): Response {
   })
 }
 
+type AgyCommandOutput = {
+  stdout: string[]
+  stderr: string[]
+}
+
 async function runAgyCommand(
   binaryPath: string,
   args: string[],
@@ -351,7 +391,7 @@ async function runAgyCommand(
   spawnFn = spawn,
   timeoutMs = 30_000,
   maxBytes = 10_000_000,
-): Promise<string[]> {
+): Promise<AgyCommandOutput> {
   const proc = spawnFn(binaryPath, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
   let stdoutChunks: Buffer[] = []
   let stderrChunks: Buffer[] = []
@@ -421,14 +461,18 @@ async function runAgyCommand(
   const stdout = Buffer.concat(stdoutChunks).toString('utf8')
   const stderr = Buffer.concat(stderrChunks).toString('utf8')
 
-  return [...stdout.split('\n'), ...stderr.split('\n')]
+  return { stdout: stdout.split('\n'), stderr: stderr.split('\n') }
 }
 
 
 
 async function promptForCode(ctx: OAuthLoginContext, signal: AbortSignal): Promise<string | null> {
+  const controller = new AbortController()
+  const onParentAbort = (): void => controller.abort(signal.reason)
+  if (signal.aborted) controller.abort(signal.reason)
+  else signal.addEventListener('abort', onParentAbort, { once: true })
   const timeoutId = setTimeout(() => {
-    signal.dispatchEvent(new Event('abort'))
+    controller.abort(new Error('Authentication code not provided within 15m'))
   }, 15 * 60 * 1000)
 
   try {
@@ -436,11 +480,12 @@ async function promptForCode(ctx: OAuthLoginContext, signal: AbortSignal): Promi
       type: 'text',
       message: 'Enter authorization code or callback URL from Google:',
       placeholder: 'gvcp-... or https://developers.google.com/...#code=...',
-      signal,
+      signal: controller.signal,
     })
     return response.trim() || null
   } finally {
     clearTimeout(timeoutId)
+    signal.removeEventListener('abort', onParentAbort)
   }
 }
 
@@ -469,23 +514,74 @@ function cancelPendingLogin(): void {
 }
 
 function killTreeDefault(pid: number): Promise<void> {
+  if (!pid || !Number.isFinite(pid) || pid <= 0) return Promise.resolve()
   return new Promise((resolve) => {
     if (process.platform === 'win32') {
-      import('node:child_process').then(({ spawn }) => {
-        try {
-          const child = spawn('taskkill', ['/T', '/F', '/PID', String(pid)])
-          child.on('close', resolve)
-        } catch {
-          resolve()
-        }
-      })
-    } else {
-      try { process.kill(pid, 'SIGTERM') } catch {}
-      setTimeout(() => {
-        try { process.kill(pid, 'SIGKILL') } catch {}
-        resolve()
-      }, 5000).unref()
+      import('node:child_process')
+        .then(({ spawn }) => {
+          try {
+            const child = spawn('taskkill', ['/T', '/F', '/PID', String(pid)], {
+              windowsHide: true,
+              stdio: 'ignore',
+            })
+            child.on('error', () => resolve())
+            child.on('close', () => resolve())
+          } catch {
+            resolve()
+          }
+        })
+        .catch(() => resolve())
+      return
     }
+    const isAlive = (): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const signalTree = (signal: NodeJS.Signals): void => {
+      try {
+        process.kill(-pid, signal)
+        return
+      } catch {
+        // Not a process-group leader (or already gone): fall back to the pid.
+      }
+      try {
+        process.kill(pid, signal)
+      } catch {
+        // Already gone.
+      }
+    }
+    if (!isAlive()) {
+      resolve()
+      return
+    }
+    signalTree('SIGTERM')
+    const deadline = Date.now() + 5000
+    const poll = (): void => {
+      if (!isAlive()) {
+        resolve()
+        return
+      }
+      if (Date.now() >= deadline) {
+        signalTree('SIGKILL')
+        let checks = 0
+        const reap = (): void => {
+          checks += 1
+          if (!isAlive() || checks >= 10) {
+            resolve()
+            return
+          }
+          setTimeout(reap, 100)
+        }
+        setTimeout(reap, 100)
+        return
+      }
+      setTimeout(poll, 100)
+    }
+    setTimeout(poll, 100)
   })
 }
 

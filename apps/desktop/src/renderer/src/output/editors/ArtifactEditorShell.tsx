@@ -561,10 +561,33 @@ function EditableEditor({
   const sheetIndex = clampTabIndex(activeSheetIndex, sheetNames.length)
   const activeSheetName = sheetNames.length > 0 ? sheetNames[sheetIndex] : undefined
 
+  // Latest dirty/saving view in a ref so flushDraftBeforeExport can poll the
+  // settled state without closing over a stale render.
+  const draftStateRef = useRef({ dirty, saving })
+  draftStateRef.current = { dirty, saving }
+
+  /**
+   * Flush the debounced draft save BEFORE export so edits made inside the
+   * 900ms debounce window reach disk (and thus the exported file).
+   * `useArtifactDraft` flushes its serialized draftStore on window blur and
+   * `draftStore.flush()` is promise-returning/serialized; dispatching blur
+   * triggers that flush, then we poll until dirty+saving settle (bounded).
+   */
+  const flushDraftBeforeExport = async (): Promise<void> => {
+    window.dispatchEvent(new Event('blur'))
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      const st = draftStateRef.current
+      if (!st.dirty && !st.saving) return
+      await new Promise<void>((resolve) => setTimeout(resolve, 25))
+    }
+  }
+
   const handleExport = async (ext?: 'pdf' | 'pptx' | 'docx' | 'md' | 'csv' | 'xlsx') => {
     if (exportState === 'exporting') return
     try {
       setExportState('exporting')
+      await flushDraftBeforeExport()
       const binary = ext === 'md' || ext === 'csv' ? false : true
       const result: any = await window.api.artifactExport({
         id: artifactId,
@@ -822,6 +845,8 @@ function EditableEditor({
           artifactId={artifactId}
           sessionId={sessionId}
           onEngineHistory={registerEngineHistory}
+          onUndo={runUndo}
+          onRedo={runRedo}
           format={format}
           locale={locale}
           draft={draft}
@@ -852,6 +877,8 @@ function EditorBody({
   sourcePath,
   applyEpoch,
   onEngineHistory,
+  onUndo,
+  onRedo,
   toolbarHost,
   activeSheetIndex,
   onSelectSheet,
@@ -869,6 +896,9 @@ function EditorBody({
   sourcePath: string | undefined
   applyEpoch: number
   onEngineHistory: RegisterEngineHistory
+  /** Shell draft-store undo/redo (single history stack) forwarded to MarkdownEditor's toolbar. */
+  onUndo?: () => void
+  onRedo?: () => void
   toolbarHost?: HTMLElement | null
   activeSheetIndex: number
   onSelectSheet: (index: number) => void
@@ -911,6 +941,8 @@ function EditorBody({
           locale={locale}
           showCode={false}
           plainText={isPlainTextSource(sourcePath)}
+          onUndo={onUndo}
+          onRedo={onRedo}
         />
       )
     case 'spreadsheet':
@@ -941,6 +973,8 @@ function EditorBody({
             locale={locale}
             showCode={false}
             plainText={isPlainTextSource(sourcePath)}
+            onUndo={onUndo}
+            onRedo={onRedo}
           />
         )
       }

@@ -818,11 +818,23 @@ export default function LeftSidebar({
           onQueryChange={setSearchQuery}
           activeSessionId={store.activeSessionId}
           onSelectSession={(sessionId) => {
+            const target = store.sessions.find((s) => s.id === sessionId)
+            if (!target) return
+            const targetBotId = target.botId ?? undefined
+            if (targetBotId && targetBotId !== (store.activeBotId ?? DEFAULT_BOT_ID)) {
+              dispatch({ type: 'session/setActiveBot', botId: targetBotId })
+            }
             dispatch({ type: 'session/select', sessionId })
             onMainViewChange('chat')
             closeSearch()
           }}
           onSelectMessage={(sessionId, messageId) => {
+            const target = store.sessions.find((s) => s.id === sessionId)
+            if (!target) return
+            const targetBotId = target.botId ?? undefined
+            if (targetBotId && targetBotId !== (store.activeBotId ?? DEFAULT_BOT_ID)) {
+              dispatch({ type: 'session/setActiveBot', botId: targetBotId })
+            }
             dispatch({ type: 'session/select', sessionId })
             requestMessageJump(sessionId, messageId)
             onMainViewChange('chat')

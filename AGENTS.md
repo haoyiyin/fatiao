@@ -251,6 +251,15 @@ easier.
    (`tools/denyList.ts`). Pack code reaches the OS only through the allowlisted `require` set.
 8. **Everything shipped is scanned.** `scripts/privacy-scan.mjs` runs over `resources/` before
    packaging and fails closed on build-machine paths and internal identifiers.
+9. **Main IPC sender checks are main-frame-only and fail-closed.** `isTrustedSender`
+   (`ipcSender.ts`) compares the sender frame's own identity against
+   `mainWindow.webContents.mainFrame`, so child iframes inside the app window are untrusted, and
+   returns false when there is no main window to match against.
+10. **Attachment and session path containment is cross-platform.** Caller-supplied paths in
+    `attachments[].relPath`, `session:deleteDir`, `session:loadTranscript` and
+    `session/ingest.ts` are validated with `realpathSync` plus `path.sep` (never hardcoded `'/'`),
+    and protected directories (`main` / any main chat, `.staging`, indexed session folders) are
+    rejected before touching disk.
 
 ## 8. Coding conventions
 
@@ -289,9 +298,20 @@ easier.
   `minimax.ts`, …) resolve `verification_uri` against their configured OAuth origin, allowing
   loopback HTTP only for local test servers and trusted HTTPS vendor domains otherwise. A provider
   that echoes an arbitrary URI from the token response hands the user to an attacker-controlled page.
-- **Locale overlays resolve case-insensitively.** `i18n.ts#t()` lowercases the locale code before
-  looking up an overlay, so BCP-47 callers (`zh-Hant`) hit the `zh-hant` pack instead of silently
-  falling back to English.
+- **Locale overlays resolve case-insensitively.** `i18n.ts#normalizeLocale()` normalises BCP-47
+  region/script subtags (`zh-CN` / `zh-Hans` → `zh`, `zh-TW` / `zh-Hant` → `zh-hant`, `en-US` →
+  `en`) and lowercases before overlay lookup, so callers hit the matching overlay pack instead of
+  silently falling back to English; `t()`, `loadSettings()` and `antdLocale` all go through it.
+- **Stream retry reset and ACP/OAuth invariants.** On `auto_retry_start`, the main-process agent
+  lanes (`agent/sandbox/agentWorker.ts` for sandboxed runs, `agent/piSession.ts` for in-proc) reset
+  `deltaSeq` / `assistantTextChars` and emit `retry_reset`; the renderer
+  (`useAgentBridge.ts`) handles `retry_reset` to drop aborted partial assistant bubbles before the
+  retry appends. `antigravityAcp.ts` resolves `dataRoot` lazily per call (never frozen at import
+  time), and every OAuth refresh path goes through `singleFlightRefresh` with bounded fetch
+  timeouts (`agent/oauth/providers/claude.ts`).
+- **Renderer root and editor safety.** `main.tsx` wraps `SettingsProvider` and `ThemedApp` in
+  `GlobalErrorBoundary`; `MarkdownEditor` keeps all React hooks above conditional returns;
+  `PdfViewer` bounds its document cache (`PDF_DOC_CACHE_MAX`) and destroys evicted proxies.
 - **Host-registered agent tools need approval copy and scoped broadcasts.** A tool such as
   `chat.react` requires a localized entry in `src/main/activity/approvalCopy.ts`; reaction
   broadcasts filter `BrowserWindow.getAllWindows()` down to app renderer URLs, and

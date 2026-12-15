@@ -244,11 +244,12 @@ function closeArtifactTabGlobal(state: SessionsStore, artifactId: string): Sessi
       out = { ...out, workspaceTabOrder: ensureOrder(out, nextTabs) }
     }
     if (wasActive && out.id === hit.sessionId && neighbor && neighbor.kind !== 'artifact') {
-      // The neighbour is one of THIS session's browser/workspace tabs: it takes over.
+      // The neighbour is one of THIS session's browser/workspace/computer tabs: it takes over.
       out = {
         ...out,
         activeBrowserTabId: neighbor.kind === 'browser' ? neighbor.id : null,
         activeWorkspaceRoot: neighbor.kind === 'workspace' ? neighbor.id : null,
+        activeComputerTab: neighbor.kind === 'computer',
       }
     }
     return out
@@ -511,10 +512,15 @@ const defaultState: SessionsStore = {
  * 默认字段与普通会话新建时一致：权限走 `makeSession` 的 skip 默认，正文/成果为空。
  * id 固定 ⇒ 它的上下文永久累积（Muse 式），是开机唯一会落上的会话。
  */
-const makeMainChatRow = (botId: string = DEFAULT_BOT_ID): Session => ({
-  ...makeSession(mainChatId(botId), null, botId),
-  title: MAIN_CHAT_TITLE,
-})
+const makeMainChatRow = (botId: string = DEFAULT_BOT_ID): Session => {
+  const base = makeSession(mainChatId(botId), null, botId)
+  const savedPerm = loadSettings().lastPermissionMode
+  return {
+    ...base,
+    title: MAIN_CHAT_TITLE,
+    ...(savedPerm ? { permissionMode: migratePermissionMode(savedPerm) } : {}),
+  }
+}
 
 /**
  * 开机状态（spec §3 A2）。两条语义换掉了旧的「开机落 hero、只清选中」：
@@ -620,7 +626,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         if (action.activate === false) return state
         return { ...state, activeSessionId: existing.id }
       }
-      const s = makeSession(action.sessionId, action.modelOverride, action.botId)
+      const s = makeSession(action.sessionId, action.modelOverride, action.botId ?? state.activeBotId)
       // A background create (session:changed broadcast / artifact self-heal)
       // must not steal focus: keep the current active session untouched
       // （开机后选中永远是主 chat，绝不能被后台广播抢走）。
@@ -668,13 +674,14 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
               ...(action.firstMessageAt !== undefined ? { firstMessageAt: action.firstMessageAt } : {}),
               ...(action.messages !== undefined ? { messages: action.messages } : {}),
               ...(action.artifacts !== undefined ? { artifacts: action.artifacts } : {}),
+              ...(action.botId !== undefined ? { botId: action.botId } : {}),
             }
             out = drainPendingToExistingAssistants(out)
             return out
           }),
         }
       }
-      const created = makeSession(action.sessionId, null, action.botId)
+      const created = makeSession(action.sessionId, null, action.botId ?? botIdFromMainChatId(action.sessionId) ?? undefined)
       if (action.title !== undefined) created.title = action.title
       if (action.projectPath !== undefined) created.projectPath = action.projectPath
       if (action.firstMessageAt !== undefined) created.firstMessageAt = action.firstMessageAt
@@ -700,10 +707,20 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       const filtered = state.sessions.filter((s) => s.id !== action.sessionId)
       let nextActive = state.activeSessionId
       if (state.activeSessionId === action.sessionId) {
-        // Prefer normal tasks; never auto-activate automation/plugin background
-        // sessions on delete (they are history, not the user's working set).
+        // Prefer normal tasks belonging to the SAME bot; never auto-activate
+        // automation/plugin background sessions on delete, and never jump
+        // into another bot's session (its sidebar context would flip).
+        const botOf = (s: Session): string =>
+          s.botId ?? botIdFromMainChatId(s.id) ?? state.activeBotId ?? DEFAULT_BOT_ID
+        const deletedBotId =
+          botIdFromMainChatId(action.sessionId) ??
+          state.sessions.find((s) => s.id === action.sessionId)?.botId ??
+          state.activeBotId ??
+          DEFAULT_BOT_ID
+        const sameBotMainId = mainChatId(deletedBotId)
         nextActive =
-          filtered.find((s) => !isBackgroundSessionId(s.id))?.id ?? null
+          filtered.find((s) => !isBackgroundSessionId(s.id) && botOf(s) === deletedBotId)?.id ??
+          (filtered.some((s) => s.id === sameBotMainId) ? sameBotMainId : null)
       }
       // #192 (lane L3): deleting a session closes ONLY the tabs that session owns. The
       // artifacts themselves survive (issue #192 §0.4 — the Library still lists them), so a
@@ -1195,7 +1212,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
           (!!order &&
             (s.workspaceTabOrder ?? []).length === order.length &&
             (s.workspaceTabOrder ?? []).every((e, i) => e.kind === order[i].kind && e.id === order[i].id))
-        if (same && !s.activeBrowserTabId && !s.activeWorkspaceRoot) return s
+        if (same && !s.activeBrowserTabId && !s.activeWorkspaceRoot && !s.activeComputerTab) return s
         return {
           ...s,
           ...(same || !order ? {} : { workspaceTabOrder: order }),
@@ -1448,6 +1465,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
           workspaces: next,
           activeWorkspaceRoot: action.root,
           activeBrowserTabId: null,
+          activeComputerTab: false,
           workspaceTabOrder: appendTab(ensureOrder(s, tabs), { kind: 'workspace', id: action.root }),
         }
       })
@@ -1474,14 +1492,22 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         const order = removeTab(before, 'workspace', action.root)
         let activeWorkspaceRoot = s.activeWorkspaceRoot
         let activeBrowserTabId = s.activeBrowserTabId
+        let activeComputerTab = s.activeComputerTab
         if (s.activeWorkspaceRoot === action.root) {
           if (neighbor && neighbor.kind === 'workspace') {
             activeWorkspaceRoot = neighbor.id
+            activeComputerTab = false
           } else if (neighbor && neighbor.kind === 'browser') {
             activeWorkspaceRoot = null
             activeBrowserTabId = neighbor.id
+            activeComputerTab = false
+          } else if (neighbor && neighbor.kind === 'computer') {
+            activeWorkspaceRoot = null
+            activeBrowserTabId = null
+            activeComputerTab = true
           } else {
             activeWorkspaceRoot = null
+            activeComputerTab = false
             if (!neighbor || neighbor.kind !== 'artifact') activeBrowserTabId = null
           }
         }
@@ -1490,6 +1516,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
           workspaces: Object.keys(remaining).length ? remaining : undefined,
           activeWorkspaceRoot,
           activeBrowserTabId,
+          activeComputerTab,
           workspaceTabOrder: order,
         }
       })
@@ -2103,6 +2130,13 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     const unsub = window.api.onRunNoticeOpen((payload: unknown) => {
       const sid = (payload as { sessionId?: unknown } | null)?.sessionId
       if (typeof sid !== 'string' || !sid) return
+      const target = storeRef.current.sessions.find((s) => s.id === sid)
+      if (!target) return
+      const targetBotId =
+        target.botId ?? botIdFromMainChatId(sid) ?? storeRef.current.activeBotId ?? DEFAULT_BOT_ID
+      if (targetBotId !== (storeRef.current.activeBotId ?? DEFAULT_BOT_ID)) {
+        rawDispatch({ type: 'session/setActiveBot', botId: targetBotId })
+      }
       rawDispatch({ type: 'session/select', sessionId: sid })
     })
     return unsub
@@ -2223,7 +2257,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       const { computeAdoptEntries, adoptEntryToOpen } = await import('./sessionAdopt')
       const localIds = new Set(storeRef.current.sessions.map((s) => s.id))
       const deleted = new Set(Array.isArray(deletedArr) ? deletedArr.filter((x): x is string => typeof x === 'string') : [])
-      for (const entry of entries as { sessionId?: string; title?: string; projectPath?: string; firstMessageAt?: number }[]) {
+      for (const entry of entries as { sessionId?: string; title?: string; projectPath?: string; firstMessageAt?: number; botId?: string }[]) {
         if (typeof entry?.sessionId !== 'string' || !localIds.has(entry.sessionId)) continue
         rawDispatch({
           type: 'session/open',
@@ -2236,6 +2270,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           // boot spec §3 A2). Same reasoning as the adopt loop below.
           activate: false,
           ...(typeof entry.projectPath === 'string' ? { projectPath: entry.projectPath } : {}),
+          ...(typeof entry.botId === 'string' && entry.botId ? { botId: entry.botId } : {}),
           ...(typeof entry.firstMessageAt === 'number' ? { firstMessageAt: entry.firstMessageAt } : {}),
         } as import('../types/session').SessionAction)
       }
@@ -2252,6 +2287,9 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           // Boot adopt must not steal focus (the app lands on the main chat).
           activate: false,
           ...(opened.createdAt !== undefined ? { createdAt: opened.createdAt } : {}),
+          ...((e as unknown as { botId?: unknown }).botId && typeof (e as unknown as { botId?: unknown }).botId === 'string'
+            ? { botId: (e as unknown as { botId: string }).botId }
+            : {}),
           ...(typeof e.firstMessageAt === 'number' ? { firstMessageAt: e.firstMessageAt } : {}),
           ...(typeof e.projectPath === 'string' ? { projectPath: e.projectPath } : {}),
         } as unknown as import('../types/session').SessionAction)
@@ -2285,6 +2323,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     if (!sid) return
     if (healInFlightRef.current.has(sid)) return
     healInFlightRef.current.add(sid)
+    const existedAtStart = storeRef.current.sessions.some((s) => s.id === sid)
     void (async () => {
       try {
         const res = (await window.api.artifactList({ sessionId: sid })) as unknown as
@@ -2294,6 +2333,9 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         const items: { id: string; sessionId: string; format: Artifact['format']; title: string }[] =
           Array.isArray(res) ? (res as unknown as typeof items) : ((res as { ok: boolean; value?: typeof items }).ok ? (((res as { ok: true; value: typeof items }).value ?? []) as typeof items) : [])
         if (!items.length) return
+        // Re-check AFTER the await: a session deleted while artifactList was
+        // in flight must never be resurrected by this self-heal.
+        if (existedAtStart && !storeRef.current.sessions.some((s) => s.id === sid)) return
         if (!storeRef.current.sessions.some((s) => s.id === sid)) {
           rawDispatch({ type: 'session/create', sessionId: sid })
         }
@@ -2367,7 +2409,10 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     void (async () => {
       try {
         // #275: guard against stale responses during session switch — only hydrate if this session is still active
-        if (storeRef.current.activeSessionId !== sid) return
+        if (storeRef.current.activeSessionId !== sid) {
+          _rehydrateIds.current.delete(sid)
+          return
+        }
         const cur = storeRef.current.sessions.find((x) => x.id === sid)
         // lastPage already in cur.messages (storage cache), keep it as首屏
         // parallel fetch transcript tail + ui-events, then project
@@ -2375,6 +2420,15 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           (window.api as unknown as { sessionLoadTranscript?: (a: unknown) => Promise<unknown> }).sessionLoadTranscript?.({ sessionId: sid, limit: 50 }) as Promise<unknown>,
           (window.api as unknown as { sessionReadUiEvents?: (a: unknown) => Promise<unknown> }).sessionReadUiEvents?.({ sessionId: sid }) as Promise<unknown>,
         ])
+        // A failed transcript load must not lock the session blank forever:
+        // clear the rehydrate mark so switching back retries.
+        if (
+          (tRes && typeof tRes === 'object' && 'ok' in (tRes as Record<string, unknown>) && (tRes as { ok?: unknown }).ok === false) ||
+          (uRes && typeof uRes === 'object' && 'ok' in (uRes as Record<string, unknown>) && (uRes as { ok?: unknown }).ok === false)
+        ) {
+          _rehydrateIds.current.delete(sid)
+          return
+        }
         const transcript: unknown[] = Array.isArray(tRes) ? (tRes as unknown[]) : ((tRes as { ok?: boolean; value?: { messages?: unknown[] } })?.value?.messages ?? (tRes as { messages?: unknown[] })?.messages ?? (tRes as { value?: unknown[] })?.value ?? [])
         const uiEvents: unknown[] = Array.isArray(uRes) ? (uRes as unknown[]) : ((uRes as { ok?: boolean; value?: { events?: unknown[] } })?.value?.events ?? (uRes as { events?: unknown[] })?.events ?? [])
         // #318 — deleted while the two reads were in flight ⇒ drop the response.
@@ -2430,7 +2484,9 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         })
         if (action === 'replace')
           rawDispatch({ type: 'session/open', sessionId: sid, messages: msgs as Message[], activate: false })
-      } catch {}
+      } catch {
+        _rehydrateIds.current.delete(sid)
+      }
     })()
   }, [store.activeSessionId, rehydrateTick])
   // attach loadOlder to window for MessageList

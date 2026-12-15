@@ -1234,6 +1234,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     }
     if (e.type === 'auto_retry_start') {
       workerAppendDiag(modelRetryDiagRow(e, { sessionId, runId }))
+      deltaSeq = 0
+      assistantTextChars = 0
+      emit({ sessionId, runId, kind: 'retry_reset', ts: Date.now() })
     }
     if (e.type === 'auto_retry_end') {
       if (!e.success) {

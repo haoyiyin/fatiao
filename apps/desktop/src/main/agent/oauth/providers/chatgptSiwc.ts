@@ -9,6 +9,7 @@ import * as os from 'node:os'
 import { getOAuthCredentialStore } from '../storeRef'
 import { extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot, formatCodexWindowName } from './chatgptCodex'
 import { OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared'
+import { singleFlightRefresh } from './claude'
 
 const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 const AUTH_BASE_URL = 'https://auth.openai.com'
@@ -440,49 +441,54 @@ export function createChatgptSiwcAdapter(opts?: {
 
     async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
       if (!cred.refresh) throw new Error('No refresh token');
-      try {
-        const body = new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: cred.refresh,
-          client_id: CODEX_CLIENT_ID
-        });
-        const res = await fetchFn(`${authBaseUrl}/oauth/token`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'Accept': 'application/json'
-          },
-          body
-        });
-        if (!res.ok) {
-          const text = await res.text().catch(() => '');
-          const msg = sanitizeOAuthError(text);
-          if (res.status === 401 || /invalid_grant|invalid_token|401/.test(msg)) {
-            throw new OAuthCredentialExpiredError(msg);
+      const refreshToken = cred.refresh;
+      return singleFlightRefresh('chatgpt-api', async (sharedSignal) => {
+        try {
+          const body = new URLSearchParams({
+            grant_type: 'refresh_token',
+            refresh_token: refreshToken,
+            client_id: CODEX_CLIENT_ID
+          });
+          const signal = AbortSignal.any([sharedSignal, AbortSignal.timeout(20_000)]);
+          const res = await fetchFn(`${authBaseUrl}/oauth/token`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              'Accept': 'application/json'
+            },
+            body,
+            signal
+          });
+          if (!res.ok) {
+            const text = await res.text().catch(() => '');
+            const msg = sanitizeOAuthError(text);
+            if (res.status === 401 || /invalid_grant|invalid_token|401/.test(msg)) {
+              throw new OAuthCredentialExpiredError(msg);
+            }
+            throw new Error(`ChatGPT token refresh failed (${res.status}): ${msg}`);
           }
-          throw new Error(`ChatGPT token refresh failed (${res.status}): ${msg}`);
+          const data = await res.json();
+          const credStore = credentialStore ?? getOAuthCredentialStore();
+          if (!credStore) throw new Error('Credential store not configured');
+          const saved = await credStore.modify('chatgpt-api', async (current) => {
+            const c = current as OAuthStoredCredential | undefined;
+            const updated: OAuthStoredCredential = {
+              ...c,
+              type: 'oauth',
+              access: data.access_token,
+              refresh: data.refresh_token ?? refreshToken ?? '',
+              expires: Date.now() + (data.expires_in ?? 3600) * 1000,
+              idToken: data.id_token ?? c?.idToken
+            };
+            return updated as unknown as import('@earendil-works/pi-ai').Credential;
+          });
+          if (!saved) throw new OAuthCredentialExpiredError('Refresh failed');
+          return saved as unknown as OAuthStoredCredential;
+        } catch (err) {
+          if (err instanceof OAuthCredentialExpiredError) throw err;
+          throw err;
         }
-        const data = await res.json();
-        const credStore = credentialStore ?? getOAuthCredentialStore();
-        if (!credStore) throw new Error('Credential store not configured');
-        const saved = await credStore.modify('chatgpt-api', async (current) => {
-          const c = current as OAuthStoredCredential | undefined;
-          const updated: OAuthStoredCredential = {
-            ...c,
-            type: 'oauth',
-            access: data.access_token,
-            refresh: data.refresh_token ?? cred.refresh ?? '',
-            expires: Date.now() + (data.expires_in ?? 3600) * 1000,
-            idToken: data.id_token ?? c?.idToken
-          };
-          return updated as unknown as import('@earendil-works/pi-ai').Credential;
-        });
-        if (!saved) throw new OAuthCredentialExpiredError('Refresh failed');
-        return saved as unknown as OAuthStoredCredential;
-      } catch (err) {
-        if (err instanceof OAuthCredentialExpiredError) throw err;
-        throw err;
-      }
+      }, ctx.signal);
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {

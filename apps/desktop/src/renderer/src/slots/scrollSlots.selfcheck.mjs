@@ -447,7 +447,7 @@ check('the composer card holds ONE toolbar row (no rail, no second control row)'
   need(left !== null && /display:\s*flex/.test(left) && /align-items:\s*center/.test(left), '.ft-composer-toolbar-left must be a centred flex row')
   const right = bodyOf('.ft-composer-toolbar-right')
   need(right !== null && /display:\s*flex/.test(right) && /align-items:\s*center/.test(right), '.ft-composer-toolbar-right must be a centred flex row')
-  need(/margin-left:\s*auto/.test(right), 'the right group must push itself to the end of the toolbar row')
+  need(/margin-(?:left|inline-start):\s*auto/.test(right), 'the right group must push itself to the end of the toolbar row')
   need(/min-width:\s*0/.test(right), 'the right group must be allowed to shrink the model picker')
 
   // NEG: a stacked toolbar must be rejected by this same predicate.
@@ -541,7 +541,7 @@ check('the outside line sits UNDER the card and holds project + gauge', () => {
   need(left !== null && /gap:\s*4px/.test(left) && /font-size:\s*11px/.test(left), '.ft-composer-outside-left needs gap 4px + 11px meta type')
   need(/color:\s*var\(--ft-text-muted\)/.test(left), 'the outside line must read as muted meta text')
   const right = bodyOf('.ft-composer-outside-right')
-  need(right !== null && /margin-left:\s*auto/.test(right), '.ft-composer-outside-right must be pushed to the end')
+  need(right !== null && /margin-(?:left|inline-start):\s*auto/.test(right), '.ft-composer-outside-right must be pushed to the end')
   need(/font-size:\s*11px/.test(right), '.ft-composer-outside-right needs the 11px meta type')
   need(/color:\s*var\(--ft-text-muted\)/.test(right), 'the outside line must read as muted meta text')
   // The frame is the positioning context both rows share.

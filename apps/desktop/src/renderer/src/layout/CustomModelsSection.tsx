@@ -313,8 +313,15 @@ export function CustomModelsSection(): JSX.Element {
     if (form.apiKey.trim()) input.apiKey = form.apiKey.trim()
 
     setSaving(true)
-    const res = asResult<{ model?: CustomModelRow }>(await api().modelAuthUpsertCustomModel(input))
-    setSaving(false)
+    let res: Result<{ model?: CustomModelRow }>
+    try {
+      res = asResult<{ model?: CustomModelRow }>(await api().modelAuthUpsertCustomModel(input))
+    } catch (err) {
+      msg.error(err instanceof Error ? err.message : String(err))
+      return
+    } finally {
+      setSaving(false)
+    }
     if (res.ok) {
       msg.success(t(locale, 'settings.model.saveOk'))
       setFormOpen(false)
@@ -515,9 +522,14 @@ export function CustomModelsSection(): JSX.Element {
           }}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
+              e.preventDefault()
               e.stopPropagation()
               closeForm()
             } else if (e.key === 'Enter') {
+              const target = e.target as HTMLElement | null
+              const tag = target?.tagName?.toUpperCase()
+              const role = target?.getAttribute?.('role')
+              if (tag === 'BUTTON' || tag === 'TEXTAREA' || role === 'combobox') return
               e.preventDefault()
               void handleSave()
             }
@@ -652,6 +664,7 @@ export function CustomModelsSection(): JSX.Element {
               role="button"
               tabIndex={0}
               aria-label={t(locale, 'common.cancel')}
+              data-ft-model-form-cancel="1"
               style={linkStyle}
               onClick={closeForm}
               onKeyDown={activate(closeForm)}

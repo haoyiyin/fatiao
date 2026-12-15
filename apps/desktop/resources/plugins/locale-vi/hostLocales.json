@@ -371,6 +371,7 @@
     "artifact.err.notFound": "Không tìm thấy sản phẩm",
     "global.errorTitle": "Đã xảy ra lỗi",
     "global.errorReload": "Tải lại",
+    "global.errorResetSettings": "Đặt lại cài đặt và tải lại",
     "browser.history": "Lịch sử",
     "chat.project": "Project folder",
     "chat.projectNone": "Không",

@@ -375,6 +375,7 @@
     "artifact.err.notFound": "產物不存在",
     "global.errorTitle": "頁面出錯了",
     "global.errorReload": "重新載入",
+    "global.errorResetSettings": "清除設定並重新載入",
     "browser.history": "歷史",
     "chat.project": "Project folder",
     "chat.projectNone": "無",

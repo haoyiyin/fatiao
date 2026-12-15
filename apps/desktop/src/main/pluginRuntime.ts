@@ -4,6 +4,7 @@ import { pathToFileURL } from 'url'
 import { FatiaoErrorCode } from '@fatiao/shared'
 import {
   getPlugin,
+  isPluginEnabledForAnyBot,
   listEnabledPluginMetas,
   listEnabledBackendPluginMetas,
   pluginsRoot,
@@ -385,7 +386,9 @@ export async function loadEnabledPackBackends(dataRoot: string): Promise<void> {
  */
 export async function reloadPackBackend(dataRoot: string, slug: string): Promise<boolean> {
   const row = getPlugin(dataRoot, slug)
-  if (!row || !row.enabled) return false
+  if (!row) return false
+  // Any-bot union: enabled on a non-default bot must still hot-reload.
+  if (!row.enabled && !isPluginEnabledForAnyBot(dataRoot, slug)) return false
   await disposePackBackend(slug)
   await loadPackBackend(join(pluginsRoot(dataRoot), slug), slug, dataRoot)
   // Same fail-closed native-tool check loadEnabledPackBackends performs.

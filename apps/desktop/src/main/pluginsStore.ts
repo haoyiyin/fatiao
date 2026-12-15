@@ -1801,7 +1801,7 @@ export function setPluginEnabled(
   // like the existing syncPluginProviders pattern. Failure is non-fatal.
   const pluginDir = resolvePluginDir(dataRoot, row.slug)
   const manifest = pluginDir ? readPluginManifestFile(pluginDir) : null
-  if (isDefaultBot && manifest?.capabilities?.subagent && !enabled) {
+  if (manifest?.capabilities?.subagent && !enabled && !isPluginEnabledForAnyBot(dataRoot, row.slug)) {
     void drainRunningSubagents(dataRoot, 'plugin_disable')
   }
 
@@ -1892,7 +1892,7 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
   // otherwise other bots would carry a dead slug.
   const disabled = botUnionDisabled(dataRoot)
   disabled.delete(slug)
-  writeDisabled(dataRoot, readDisabled(dataRoot), DEFAULT_BOT_ID)
+  writeDisabled(dataRoot, disabled, DEFAULT_BOT_ID)
   const botMap = readDisabledBots(dataRoot)
   const hadBotEntry = botMap.delete(slug)
   if (hadBotEntry) writeDisabledBots(dataRoot, botMap)

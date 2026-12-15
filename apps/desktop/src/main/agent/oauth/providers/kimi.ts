@@ -18,6 +18,7 @@ import type {
 import { sanitizeOAuthError, OAuthCredentialExpiredError } from '../types.js'
 import { fetchWithTimeout } from './shared.js'
 import { getOAuthCredentialStore } from '../storeRef'
+import { singleFlightRefresh } from './claude'
 import os from 'node:os'
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -234,46 +235,48 @@ export function createKimiOAuthAdapter(opts?: {
 
     async refresh(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthStoredCredential> {
       if (!cred.refresh) throw new Error('No refresh token available')
+      const refreshTokenIn = cred.refresh
+      return singleFlightRefresh('kimi-oauth', async (sharedSignal) => {
+        const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore()
+        const store = getStore()
+        if (!store) throw new Error('OAuth credential store not available')
 
-      const getStore = () => opts?.credentialStore ?? getOAuthCredentialStore()
-      const store = getStore()
-      if (!store) throw new Error('OAuth credential store not available')
+        const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
+        const authHost = opts?.host ?? AUTH_HOSTS[region]
+        const resp = await fetchWithTimeout(`${authHost}${ENDPOINTS.token}`, {
+          method: 'POST',
+          headers: { ...kimiCommonHeaders(ctx.dataRoot), 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshTokenIn }).toString(),
+        }, sharedSignal)
 
-      const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
-      const authHost = opts?.host ?? AUTH_HOSTS[region]
-      const resp = await fetchWithTimeout(`${authHost}${ENDPOINTS.token}`, {
-        method: 'POST',
-        headers: { ...kimiCommonHeaders(ctx.dataRoot), 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ grant_type: 'refresh_token', client_id: clientId, refresh_token: cred.refresh }).toString(),
-      }, ctx.signal)
-
-      if (resp.status === 401 || resp.status === 400) {
-        const text = await resp.text().catch(() => '')
-        if (/invalid_grant|unauthorized_client/i.test(text)) {
-          throw new OAuthCredentialExpiredError('Refresh rejected: credential invalid')
+        if (resp.status === 401 || resp.status === 400) {
+          const text = await resp.text().catch(() => '')
+          if (/invalid_grant|unauthorized_client/i.test(text)) {
+            throw new OAuthCredentialExpiredError('Refresh rejected: credential invalid')
+          }
         }
-      }
 
-      if (!resp.ok) throw new Error(`Refresh failed: ${resp.status}`)
+        if (!resp.ok) throw new Error(`Refresh failed: ${resp.status}`)
 
-      const data = await resp.json().catch(() => ({}))
-      const accessToken = (data as any).access_token || cred.access
-      const refreshToken = (data as any).refresh_token ?? cred.refresh
-      const rawLifetime = (data as any).expires_in
-      const lifetimeMs = typeof rawLifetime === 'number' && rawLifetime > 0 ? (rawLifetime < 100_000 ? rawLifetime * 1000 : rawLifetime) : 3600_000
-      const plan = region === 'global' ? 'Kimi Code · Global' : 'Kimi Code · CN'
+        const data = await resp.json().catch(() => ({}))
+        const accessToken = (data as any).access_token || cred.access
+        const refreshToken = (data as any).refresh_token ?? refreshTokenIn
+        const rawLifetime = (data as any).expires_in
+        const lifetimeMs = typeof rawLifetime === 'number' && rawLifetime > 0 ? (rawLifetime < 100_000 ? rawLifetime * 1000 : rawLifetime) : 3600_000
+        const plan = region === 'global' ? 'Kimi Code · Global' : 'Kimi Code · CN'
 
-      await store.modify('kimi-oauth', async () => ({
-        type: 'oauth',
-        access: accessToken,
-        refresh: refreshToken,
-        expires: Date.now() + lifetimeMs,
-        region,
-        plan,
-        extra: { lifetimeMs, region },
-      }))
+        await store.modify('kimi-oauth', async () => ({
+          type: 'oauth',
+          access: accessToken,
+          refresh: refreshToken,
+          expires: Date.now() + lifetimeMs,
+          region,
+          plan,
+          extra: { lifetimeMs, region },
+        }))
 
-      return { ...cred, access: accessToken, refresh: refreshToken, expires: Date.now() + lifetimeMs, region, plan, extra: { lifetimeMs, region } }
+        return { ...cred, access: accessToken, refresh: refreshToken, expires: Date.now() + lifetimeMs, region, plan, extra: { lifetimeMs, region } }
+      }, ctx.signal)
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {

@@ -244,6 +244,12 @@ export default function DesktopViewPanel({
   const formatDisplayUrl = (raw?: string) => !raw || raw === 'about:blank' || /^file:\/\/.*\/browser\/start\.html/i.test(raw) ? '' : raw
   const [container, setContainer] = useState<DesktopViewContainerStatus | null>(null)
   const [containerBusy, setContainerBusy] = useState(false)
+  // Monotonic container request sequence + bot tag: a slow Bot A response must
+  // never overwrite Bot B's viewerUrl or prematurely clear containerBusy.
+  const containerSeqRef = useRef(0)
+  const containerBotRef = useRef(effectiveBotId)
+  containerBotRef.current = effectiveBotId
+  const containerStartInFlightRef = useRef<string | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
@@ -327,32 +333,45 @@ export default function DesktopViewPanel({
   }, [sessionId, source])
 
   const startContainer = useCallback(async () => {
+    // Consolidate duplicate concurrent starts for the same bot (mount effect +
+    // bot-switch effect both firing) so Docker is never started twice at once.
+    if (containerStartInFlightRef.current === effectiveBotId) return
+    containerStartInFlightRef.current = effectiveBotId
+    const seq = ++containerSeqRef.current
+    const botAtStart = effectiveBotId
     setContainerBusy(true)
     try {
-      const res = await api.containerStart({ sessionId: sessionId ?? undefined, botId: effectiveBotId })
+      const res = await api.containerStart({ sessionId: sessionId ?? undefined, botId: botAtStart })
+      if (seq !== containerSeqRef.current || containerBotRef.current !== botAtStart) return
       if (res.ok && res.value) {
         setContainer(res.value)
       } else if (res.message) message.error(res.message)
     } finally {
-      setContainerBusy(false)
+      if (containerStartInFlightRef.current === botAtStart) containerStartInFlightRef.current = null
+      if (seq === containerSeqRef.current && containerBotRef.current === botAtStart) setContainerBusy(false)
     }
   }, [sessionId, effectiveBotId])
 
-  // #273: Linux desktop mode - probe Docker availability on mount and when bot changes
+  // #273: Linux desktop mode - probe Docker availability on mount and when bot changes.
+  // Tagged with sequence + effectiveBotId so a slow Bot A probe cannot overwrite Bot B.
   useEffect(() => {
     if (mode !== 'linux') return
     let active = true
-    void api.containerStatus({ sessionId: sessionId ?? undefined, botId: effectiveBotId }).then((res) => {
-      if (!active) return
+    const seq = ++containerSeqRef.current
+    const botAtProbe = effectiveBotId
+    void api.containerStatus({ sessionId: sessionId ?? undefined, botId: botAtProbe }).then((res) => {
+      if (!active || seq !== containerSeqRef.current || containerBotRef.current !== botAtProbe) return
       const next = res.ok ? res.value ?? null : null
       setContainer(next)
       // Auto-start container on mount in mode === 'linux' when next && !next.running && next.dockerAvailable
+      // (startContainer itself dedupes concurrent starts for the same bot.)
       if (next && !next.running && next.dockerAvailable) {
         void startContainer()
       }
     })
     return () => {
       active = false
+      if (seq === containerSeqRef.current) containerSeqRef.current++
     }
   }, [sessionId, effectiveBotId, mode, startContainer])
 
@@ -370,7 +389,9 @@ export default function DesktopViewPanel({
   useEffect(() => {
     if (prevBotIdRef.current === effectiveBotId) return
     prevBotIdRef.current = effectiveBotId
+    containerSeqRef.current++
     setContainer(null)
+    setContainerBusy(false)
     if (mode === 'linux') {
       void startContainer()
     }
@@ -696,6 +717,7 @@ export default function DesktopViewPanel({
               addressFocused.current = false
             }}
             onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
               if (e.key !== 'Enter') return
               e.currentTarget.blur()
               e.preventDefault()
@@ -780,8 +802,13 @@ export default function DesktopViewPanel({
         ) : null}
         {mode === 'linux' && !viewerUrl ? (
           <div className="ft-desktop-view-empty ft-desktop-view-linux-card" style={cardStyle}>
-            {/* Minimal centered status while building/starting */}
-            {containerBusy ? (
+            {/* container===null: status not yet loaded — neutral loading, never flash "Docker required" */}
+            {container === null && !containerBusy ? (
+              <>
+                <LoadingOutlined />
+                <span>{t(locale, 'desktopView.virtual.starting')}</span>
+              </>
+            ) : containerBusy ? (
               <>
                 <LoadingOutlined />
                 <span>{t(locale, 'desktopView.virtual.starting')}</span>
@@ -796,9 +823,7 @@ export default function DesktopViewPanel({
                     ? t(locale, 'desktopView.virtual.needDocker')
                     : reasonText}
                 </span>
-                {reasonText && container?.dockerAvailable ? (
-                  <span style={emptyDetailStyle}>{reasonText}</span>
-                ) : null}
+                {/* reasonText is rendered ONCE above (the span) — never duplicated here. */}
                 <div style={{ display: 'flex', gap: 8 }}>
                   {container?.dockerAvailable ? (
                     <Button size="small" type="text" onClick={() => void startContainer()}>

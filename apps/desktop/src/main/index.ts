@@ -95,7 +95,7 @@ import {
   writeWindowState,
   type WindowBounds,
 } from './windowState'
-import { setupTray, setTrayLocale, destroyTray, getTrayLocale } from './tray'
+import { setupTray, setTrayLocale, destroyTray, getTrayLocale, hasTray } from './tray'
 import { browserViewHost } from './browser/browserViewHost'
 import { setRunActivityObserver } from './agent/runRegistry'
 import { applyDarwinPathAugmentation } from './agent/pathAugment'
@@ -539,6 +539,19 @@ function persistWindowState(win: BrowserWindow | null, dataRoot: string): void {
   }
 }
 
+/** Work area of the display the saved bounds live on (multi-monitor), else primary. */
+function workAreaForSaved(saved: unknown): Electron.Rectangle {
+  const bounds = (saved as { bounds?: WindowBounds } | null | undefined)?.bounds
+  if (bounds) {
+    try {
+      return screen.getDisplayMatching(bounds).workArea
+    } catch {
+      /* fall through to primary */
+    }
+  }
+  return screen.getPrimaryDisplay().workArea
+}
+
 function createWindow({ bounds, maximized, dataRoot }: CreateWindowOptions): void {
   mainWindow = new BrowserWindow({
     x: bounds.x,
@@ -615,14 +628,36 @@ function createWindow({ bounds, maximized, dataRoot }: CreateWindowOptions): voi
   })
 
   // Close-to-tray: hide instead of destroying the window unless quitting.
+  // No tray on win32/linux ⇒ never swallow close (user would lose all UI).
+  const canHideToTray = (): boolean =>
+    process.platform === 'darwin' || hasTray()
   mainWindow.on('close', (e) => {
+    if (isQuitting) {
+      persistWindowState(mainWindow, dataRoot)
+      return
+    }
+    if (!canHideToTray()) {
+      // No tray affordance exists: allow normal close/quit.
+      persistWindowState(mainWindow, dataRoot)
+      isQuitting = true
+      return
+    }
+    // macOS fullscreen: hiding while fullscreen leaves a black screen on
+    // return. Exit fullscreen first, hide on leave-full-screen, and do not
+    // persist fullscreen bounds (persistWindowState already skips fullscreen).
+    if (process.platform === 'darwin' && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()) {
+      e.preventDefault()
+      mainWindow.once('leave-full-screen', () => {
+        if (!isQuitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.hide()
+      })
+      mainWindow.setFullScreen(false)
+      return
+    }
     // Persist on every close, including the close-to-tray hide, so the size the
     // user left behind survives even when the app keeps running in the tray.
     persistWindowState(mainWindow, dataRoot)
-    if (!isQuitting) {
-      e.preventDefault()
-      mainWindow?.hide()
-    }
+    e.preventDefault()
+    mainWindow?.hide()
   })
 
   // Windows: OS session end (logoff/shutdown) must not be blocked by the close
@@ -638,11 +673,20 @@ function createWindow({ bounds, maximized, dataRoot }: CreateWindowOptions): voi
   })
 
   // GPU death blanks window; one soft reload (dev HMR / transient compositor crash).
+  // Reset once a load finishes stably so a SECOND crash days later can recover
+  // too; rapid crash loops still stop because the flag only clears on load.
   let reloadAfterCrash = false
+  let crashReloadCount = 0
+  mainWindow.webContents.on('did-finish-load', () => {
+    // Stable load ⇒ re-arm crash recovery (bounded: count caps total reloads).
+    if (crashReloadCount < 5) reloadAfterCrash = false
+  })
   mainWindow.webContents.on('render-process-gone', (_e, details) => {
     console.error('[main] render-process-gone', details.reason, details.exitCode)
     if (!mainWindow || mainWindow.isDestroyed() || reloadAfterCrash) return
+    if (crashReloadCount >= 5) return
     reloadAfterCrash = true
+    crashReloadCount++
     setTimeout(() => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload()
     }, 300)
@@ -1063,9 +1107,10 @@ function bootstrap(): void {
 
     // Resolve the geometry HERE (app is ready ⇒ screen.* is usable) and hand it
     // to createWindow() together with the data root resolved above.
+    const savedState = readWindowState(dataRoot)
     const initialWindow = computeInitialBounds({
-      saved: readWindowState(dataRoot),
-      workArea: screen.getPrimaryDisplay().workArea,
+      saved: savedState,
+      workArea: workAreaForSaved(savedState),
       min: { width: 800, height: 560 },
     })
     createWindow({ ...initialWindow, dataRoot })
@@ -1142,16 +1187,20 @@ function bootstrap(): void {
     })
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
+      if (!mainWindow || mainWindow.isDestroyed()) {
         // Same geometry decision as the first launch — the data root is the one
         // whenReady() resolved (no second module-level resolver to drift).
+        const savedState = readWindowState(dataRoot)
         const reactivated = computeInitialBounds({
-          saved: readWindowState(dataRoot),
-          workArea: screen.getPrimaryDisplay().workArea,
+          saved: savedState,
+          workArea: workAreaForSaved(savedState),
           min: { width: 800, height: 560 },
         })
         createWindow({ ...reactivated, dataRoot })
-      } else mainWindow?.show()
+      } else {
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+      }
     })
   })
 }
@@ -1168,25 +1217,46 @@ if (process.env.FATIAO_CI_SMOKE && !app.isPackaged) {
   })
 }
 
-app.on('before-quit', () => {
+let quitCleanupDone = false
+
+app.on('before-quit', (e) => {
   isQuitting = true
-  // Never leave a suspension blocker (or a dangling observer) behind on quit.
+  // Graceful async cleanup: disposeOAuthHost/shutdownMcpRuntime may spawn
+  // detached children (e.g. `agy`) whose teardown is async. First pass defers
+  // quit, awaits both (bounded), then re-quits with the done flag set.
+  if (!quitCleanupDone) {
+    e.preventDefault()
+    quitCleanupDone = true
+    const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+    void (async () => {
+      try {
+        disposeOAuthHost()
+      } catch (err) {
+        console.error('[before-quit] OAuth dispose failed:', err)
+      }
+      try {
+        await Promise.race([shutdownMcpRuntime(), delay(2500)])
+      } catch (err) {
+        console.error('[before-quit] MCP shutdown failed:', err)
+      }
+      // Remaining sync/fire-and-forget cleanups (unchanged semantics).
+      setRunActivityObserver(null)
+      releasePowerBlocker()
+      void emitHostLifecycle({ type: 'before-quit' }).catch((err) =>
+        console.error('[before-quit] lifecycle emit failed:', err),
+      )
+      void shutdownChannelManager().catch((err) => console.error('[before-quit] channel shutdown failed:', err))
+      stopPluginHost()
+      destroyTray()
+      app.quit()
+    })()
+    return
+  }
+  // Second pass (after app.quit() above): flag already set, fall through.
   setRunActivityObserver(null)
   releasePowerBlocker()
-  void emitHostLifecycle({ type: 'before-quit' }).catch((err) =>
-    console.error('[before-quit] lifecycle emit failed:', err),
-  )
-  // Stop the external channel pollers (Telegram/WeChat/QQ/Feishu/Signal) so a
-  // quit leaves no long-poll in flight. Fire-and-forget, like every cleanup here.
-  void shutdownChannelManager().catch((err) => console.error('[before-quit] channel shutdown failed:', err))
   stopPluginHost()
   destroyTray()
-  // Quit closes exactly the MCP clients this host spawned (no discovery sweep,
-  // no signals to anything it did not start) and forgets the singleton. Bounded
-  // inside the runtime, and fire-and-forget here like the other quit cleanups.
-  void shutdownMcpRuntime().catch((err) => console.error('[before-quit] MCP shutdown failed:', err))
-  // OAuth gateway cleanup: close the gateway listener and dispose quota service.
-  disposeOAuthHost()
 })
 
 // Removed the old headless-keep-alive branch: close-to-tray hides the window

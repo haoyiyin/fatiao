@@ -1,4 +1,5 @@
-import { ipcMain } from 'electron'
+import { ipcMain, type BrowserWindow } from 'electron'
+import { isTrustedSenderForEvent } from './ipcSender'
 import { z } from 'zod'
 import { listTools, invokeTool } from './tools/registry'
 import { isPluginInstanceTool } from './agent/bridgePolicy'
@@ -9,8 +10,9 @@ const InvokeSchema = z.object({
   args: z.unknown().optional()
 })
 
-export function registerToolsIpc(): void {
-  ipcMain.handle('tools:list', async () => {
+export function registerToolsIpc(getMainWindow?: () => BrowserWindow | null): void {
+  ipcMain.handle('tools:list', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return { ok: false, message: 'Untrusted sender' }
     try {
       const tools = listTools()
       return { ok: true, value: tools }
@@ -19,7 +21,8 @@ export function registerToolsIpc(): void {
     }
   })
 
-  ipcMain.handle('tools:invoke', async (_e, params: unknown) => {
+  ipcMain.handle('tools:invoke', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return { ok: false, message: 'Untrusted sender' }
     try {
       const parsed = InvokeSchema.safeParse(params)
       if (!parsed.success) {

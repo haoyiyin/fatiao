@@ -72,7 +72,9 @@ function resolveTrayIcon(): Electron.NativeImage | null {
     // Skip paths that exist but fail to decode (e.g. .ico on darwin) so a later
     // candidate can still win. An all-empty result is still a soft failure.
     if (img.isEmpty()) continue
-    if (isMac) img.setTemplateImage(true)
+    // Only template assets may be marked template: a colored build/icon.png
+    // fallback marked template would render as a muddy silhouette on macOS.
+    if (isMac && /Template[^/\\]*\.png$/.test(path)) img.setTemplateImage(true)
     return img
   }
   return null
@@ -89,6 +91,19 @@ function showMainWindow(): void {
   if (win.isMinimized()) win.restore()
   win.show()
   win.focus()
+  if (process.platform === 'darwin') {
+    try {
+      app.show()
+      app.focus({ steal: true })
+    } catch {
+      /* guarded for non-Electron runtimes / older Electron typings */
+    }
+  }
+}
+
+/** Whether a system tray icon was actually created (close-to-tray depends on it). */
+export function hasTray(): boolean {
+  return tray !== null
 }
 
 function rebuildMenu(): void {
@@ -103,16 +118,18 @@ function rebuildMenu(): void {
   )
 }
 
-export function setupTray(opts: TrayOptions): void {
+export function setupTray(opts: TrayOptions): boolean {
   getMainWindowRef = opts.getMainWindow
   requestQuitRef = opts.requestQuit
   const icon = resolveTrayIcon()
-  if (!icon) return // no icon asset → no tray; app still runs headless-to-tray
+  if (!icon) return false // no icon asset → no tray; callers must not hide-to-tray
   tray = new Tray(icon)
   tray.setToolTip('Fatiao')
   rebuildMenu()
-  // win32 convention: single-click restores/focuses the window.
-  tray.on('click', showMainWindow)
+  // win32 convention: single-click restores/focuses the window. macOS/Linux
+  // keep the menu-only behaviour (click toggles differ per DE).
+  if (process.platform === 'win32') tray.on('click', showMainWindow)
+  return true
 }
 
 /** UI locale last pushed by TitleBar (`tray:setLocale`). Default zh. */

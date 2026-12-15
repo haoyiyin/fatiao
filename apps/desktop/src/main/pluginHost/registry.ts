@@ -13,6 +13,7 @@ import { isHostIntegratedPlugin } from '../bots/types'
 import {
   getPlugin,
   getPluginDetailAny,
+  isPluginEnabledForAnyBot,
   listPlugins,
   parsePluginId,
   removePlugin,
@@ -88,8 +89,8 @@ export function setAnyPluginEnabled(
   botId?: string,
 ): PluginRow {
   const row = setPluginEnabled(dataRoot, pluginIdOrSlug, enabled, botId)
-  const catalogOff = getPlugin(dataRoot, row.slug)?.enabled === false
-  if (catalogOff) runDispose(row.slug)
+  // Dispose only when off on EVERY bot — another bot may still use this backend.
+  if (!isPluginEnabledForAnyBot(dataRoot, row.slug)) runDispose(row.slug)
   emitPluginLifecycle(enabled ? 'plugin:enabled' : 'plugin:disabled', {
     slug: row.slug,
   })

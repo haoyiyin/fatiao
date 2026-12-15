@@ -23,6 +23,7 @@
  * flow, so the primitives must be sync and the async store is a thin wrapper.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { randomBytes } from 'crypto'
 import { dirname } from 'path'
 import { agentDir, credentialsPath } from '../agentPaths'
 import { decryptString, encryptString, isPlaintextFallbackBlob } from './secretBox'
@@ -79,8 +80,54 @@ function normalizeItems(raw: unknown): Record<string, StoredEntry> {
   return items
 }
 
-/** Whole file, tolerant: missing / bad JSON / bad shape → empty items. */
-export function readCredentialsFile(root: string): CredentialsFile {
+const TRANSIENT_LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES'])
+
+function sleepSyncMs(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+function isTransientLockError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code
+  return typeof code === 'string' && TRANSIENT_LOCK_CODES.has(code)
+}
+
+/** Read with bounded retry on transient Windows lock errors. ENOENT → null. */
+function readFileWithLockRetry(path: string): string | null {
+  let lastErr: unknown
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      return readFileSync(path, 'utf8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+      lastErr = err
+      if (!isTransientLockError(err)) throw err
+      if (attempt < 4) sleepSyncMs(Math.min(15 * 2 ** attempt, 120))
+    }
+  }
+  throw lastErr
+}
+
+function renameWithLockRetry(tmp: string, path: string): void {
+  let lastErr: unknown
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      renameSync(tmp, path)
+      return
+    } catch (err) {
+      lastErr = err
+      if (!isTransientLockError(err)) throw err
+      if (attempt < 4) sleepSyncMs(Math.min(15 * 2 ** attempt, 120))
+    }
+  }
+  throw lastErr
+}
+
+/**
+ * Whole file, tolerant: missing / bad JSON / bad shape → empty items.
+ * Persistent non-ENOENT read/lock errors when `strictRead` is set throw instead
+ * (write path must not treat a locked store as empty and wipe other keys).
+ */
+export function readCredentialsFile(root: string, opts?: { strictRead?: boolean }): CredentialsFile {
   const path = credentialsPath(root)
   const stamp = stampOf(path)
   const hit = fileCache.get(path)
@@ -90,9 +137,25 @@ export function readCredentialsFile(root: string): CredentialsFile {
     fileCache.set(path, { stamp, file })
     return file
   }
+  let raw: string | null
+  try {
+    raw = readFileWithLockRetry(path)
+  } catch (err) {
+    if (opts?.strictRead) throw err
+    // Read path (boot) stays tolerant: a locked/corrupt file reads as empty
+    // rather than crashing startup. The WRITE path passes strictRead.
+    const file = emptyFile()
+    fileCache.set(path, { stamp, file })
+    return file
+  }
+  if (raw === null) {
+    const file = emptyFile()
+    fileCache.set(path, { stamp, file })
+    return file
+  }
   let file = emptyFile()
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
+    const parsed = JSON.parse(raw) as unknown
     const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
     file = { v: CREDENTIALS_FILE_VERSION, items: normalizeItems(obj['items']) }
   } catch {
@@ -108,11 +171,11 @@ function writeCredentialsFile(root: string, file: CredentialsFile): void {
   const path = credentialsPath(root)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const body = JSON.stringify({ v: CREDENTIALS_FILE_VERSION, items: file.items }, null, 2)
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${randomBytes(6).toString('hex')}`
   try {
     writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600 })
     if (writeHook) writeHook()
-    renameSync(tmp, path)
+    renameWithLockRetry(tmp, path)
     try {
       chmodSync(path, 0o600)
     } catch {
@@ -198,7 +261,7 @@ export function writeCredentialSync(root: string, providerId: string, credential
   const json = JSON.stringify(credential)
   const sealed = encryptString(json)
   if (!sealed.blob) throw new Error('writeCredentialSync: empty plaintext')
-  const file = readCredentialsFile(root)
+  const file = readCredentialsFile(root, { strictRead: true })
   const next: CredentialsFile = {
     v: CREDENTIALS_FILE_VERSION,
     items: { ...file.items, [providerId]: { type: credential.type, blob: sealed.blob } },
@@ -210,7 +273,7 @@ export function writeCredentialSync(root: string, providerId: string, credential
 /** Remove one provider's entry. No-op (and no write) when absent. */
 export function deleteCredentialSync(root: string, providerId: string): void {
   if (!providerId) return
-  const file = readCredentialsFile(root)
+  const file = readCredentialsFile(root, { strictRead: true })
   if (!(providerId in file.items)) return
   const items = { ...file.items }
   delete items[providerId]

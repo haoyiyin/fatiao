@@ -7,7 +7,7 @@
  * All return `{ ok: true, value }` or `{ ok: false, message }`.
  */
 import { ipcMain, type BrowserWindow } from 'electron'
-import { isTrustedSender } from '../../ipcSender'
+import { isTrustedSenderForEvent } from '../../ipcSender'
 import { z } from 'zod'
 import type { QuotaSnapshot, OAuthProviderStatus } from './types'
 import {
@@ -45,13 +45,8 @@ function failure(message: string): Err {
 const loginControllers = new Map<string, AbortController>()
 
 export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): void {
-  const checkSender = (e: Electron.IpcMainInvokeEvent | undefined): boolean => {
-    const mainWc = getMainWindow()?.webContents
-    if (!e || !mainWc) return true
-    const wcId = (mainWc as { id?: unknown }).id
-    if (typeof wcId !== 'number') return true
-    return isTrustedSender(e.senderFrame ?? e.sender, mainWc)
-  }
+  const checkSender = (e: Electron.IpcMainInvokeEvent | undefined): boolean =>
+    isTrustedSenderForEvent(e, getMainWindow)
   // ── modelAuth:listOAuthProviders ──
   ipcMain.handle('modelAuth:listOAuthProviders', async (e): Promise<Result<{ providers: OAuthProviderStatus[] }>> => {
     if (!checkSender(e)) return failure('Untrusted sender')

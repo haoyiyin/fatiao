@@ -193,6 +193,25 @@ check('1 empty storage ⇒ exactly one `main` row and activeSessionId === MAIN_C
   assert.equal(typeof row.updatedAt, 'number')
 })
 
+// ── 1b. 真机回归（R03）：未落盘的 main 行开机必须继承 lastPermissionMode ─────────────
+// main chat 在首次发送前没有磁盘会话目录 ⇒ `saveSessions()` 不会把它写进
+// `fatiao.sessions.v1`。用户切到 auto 后重启，settings 里的 lastPermissionMode
+// 还在，但 makeMainChatRow 若写死 skip 就会把用户悄悄拉回不安全的 skip。
+check('1b saved lastPermissionMode=auto with no persisted main row seeds main chat as auto', () => {
+  globalThis.localStorage.clear()
+  globalThis.localStorage.setItem(
+    'fatiao.settings.v1',
+    JSON.stringify({ version: 1, lastPermissionMode: { approvals: 'auto' } }),
+  )
+  const sessionsRaw = globalThis.localStorage.getItem(KEY)
+  assert.equal(sessionsRaw, null, 'precondition: no sessions payload / no main row persisted yet')
+  const s = boot()
+  assert.equal(s.sessions.length, 1)
+  assert.equal(s.sessions[0].id, MAIN_CHAT_ID)
+  assert.deepEqual(s.sessions[0].permissionMode, { approvals: 'auto' })
+  assert.equal(s.activeSessionId, MAIN_CHAT_ID)
+})
+
 // ── 2. 有历史会话 ⇒ 仍落主 chat，main 插到最前，历史不丢 ─────────────────────────────
 check('2 loaded history ⇒ main row inserted at FRONT and activeSessionId === MAIN_CHAT_ID', () => {
   globalThis.localStorage.clear()

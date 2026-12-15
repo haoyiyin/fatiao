@@ -134,7 +134,11 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
             type="text"
             icon={<GlobalOutlined />}
             className="ft-output-browser-btn"
+            disabled={store.activeSessionId === null}
             onClick={() => {
+              // NewTaskPage (no active session): creating a browser tab would leak an
+              // orphan main-process WebContentsView with no session to own/dispatch it.
+              if (store.activeSessionId === null) return
               if (browserTabs.length >= 8) {
                 message.warning(t(locale, 'output.browserTabCap'))
                 return

@@ -1,4 +1,5 @@
-import { ipcMain, dialog, BrowserWindow } from 'electron'
+import { ipcMain, dialog, BrowserWindow, type BrowserWindow as ElectronBrowserWindow } from 'electron'
+import { isTrustedSenderForEvent } from './ipcSender'
 import { z } from 'zod'
 import {
   listSkills,
@@ -80,7 +81,7 @@ function wantsCatalog(params: unknown): boolean {
   return parsed.success ? parsed.data.catalog === true : true
 }
 
-export function registerSkillsIpc(dataRoot: string): void {
+export function registerSkillsIpc(dataRoot: string, getMainWindow?: () => ElectronBrowserWindow | null): void {
   try {
     seedDefaultSkills(dataRoot, { oncePerProcess: true })
   } catch (err) {
@@ -88,7 +89,8 @@ export function registerSkillsIpc(dataRoot: string): void {
   }
 
   // Keep for agent/debug tools:importDir; product UI has no import entry.
-  ipcMain.handle('skills:importDir', async (_e, params: unknown): Promise<Result<SkillRow>> => {
+  ipcMain.handle('skills:importDir', async (e, params: unknown): Promise<Result<SkillRow>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
     try {
       const win =
         BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? undefined
@@ -109,7 +111,8 @@ export function registerSkillsIpc(dataRoot: string): void {
     }
   })
 
-  ipcMain.handle('skills:list', async (_e, params: unknown): Promise<Result<SkillRow[]>> => {
+  ipcMain.handle('skills:list', async (e, params: unknown): Promise<Result<SkillRow[]>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
     try {
       const catalog = wantsCatalog(params)
       const botId = catalog ? undefined : scopeOf(params)
@@ -122,9 +125,11 @@ export function registerSkillsIpc(dataRoot: string): void {
   ipcMain.handle(
     'skills:remove',
     async (
-      _e,
+      e,
       params: unknown,
-    ): Promise<Result<{ removed: boolean; message?: string }>> => {
+    ): Promise<Result<{
+    removed: boolean; message?: string }>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
       try {
         const parsed = RemoveSkillSchema.safeParse(params)
         if (!parsed.success) {
@@ -141,7 +146,8 @@ export function registerSkillsIpc(dataRoot: string): void {
 
   ipcMain.handle(
     'skills:read',
-    async (_e, params: unknown): Promise<Result<SkillMarkdown>> => {
+    async (e, params: unknown): Promise<Result<SkillMarkdown>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
       try {
         const parsed = ReadSkillSchema.safeParse(params)
         if (!parsed.success) {
@@ -161,9 +167,11 @@ export function registerSkillsIpc(dataRoot: string): void {
   ipcMain.handle(
     'skills:setEnabled',
     async (
-      _e,
+      e,
       params: unknown,
-    ): Promise<Result<{ ok: boolean; message?: string; row?: SkillRow }>> => {
+    ): Promise<Result<{
+    ok: boolean; message?: string; row?: SkillRow }>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
       try {
         const parsed = SetEnabledSchema.safeParse(params)
         if (!parsed.success) {

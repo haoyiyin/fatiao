@@ -1,4 +1,5 @@
-import { ipcMain } from 'electron'
+import { ipcMain, type BrowserWindow } from 'electron'
+import { isTrustedSenderForEvent } from './ipcSender'
 import { z } from 'zod'
 // S5b: read the active windows pack backend so renderer-facing
 // automation calls can resolve through its tool handlers (hostBridge is a
@@ -135,13 +136,17 @@ async function resolveWindowsService(
 }
 
 // ── Register handlers ──
-export function registerAutomationIpc(): void {
+export function registerAutomationIpc(getMainWindow?: () => BrowserWindow | null): void {
   // Dashboard connectivity probe (preload automationPing / App.tsx)
-  ipcMain.handle('automation:ping', async () => success({ pong: true as const }))
+  ipcMain.handle('automation:ping', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
+    return success({ pong: true as const })
+  })
 
   // ── Mouse ──
 
-  ipcMain.handle('automation:moveTo', async (_e, params: unknown) => {
+  ipcMain.handle('automation:moveTo', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const { x, y } = MoveToSchema.parse(params)
       return await resolveWindowsTool('mouse.moveTo', { x, y })
@@ -150,7 +155,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:moveR', async (_e, params: unknown) => {
+  ipcMain.handle('automation:moveR', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const { rx, ry } = MoveRSchema.parse(params)
       return await resolveWindowsTool('mouse.moveR', { rx, ry })
@@ -159,7 +165,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:leftClick', async () => {
+  ipcMain.handle('automation:leftClick', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       return await resolveWindowsTool('mouse.leftClick', {})
     } catch (err) {
@@ -167,7 +174,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:leftDown', async () => {
+  ipcMain.handle('automation:leftDown', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       return await resolveWindowsTool('mouse.leftDown', {})
     } catch (err) {
@@ -175,7 +183,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:leftUp', async () => {
+  ipcMain.handle('automation:leftUp', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       return await resolveWindowsTool('mouse.leftUp', {})
     } catch (err) {
@@ -183,7 +192,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:rightClick', async () => {
+  ipcMain.handle('automation:rightClick', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       return await resolveWindowsTool('mouse.rightClick', {})
     } catch (err) {
@@ -191,7 +201,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:rightDown', async () => {
+  ipcMain.handle('automation:rightDown', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       return await resolveWindowsTool('mouse.rightDown', {})
     } catch (err) {
@@ -199,7 +210,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:rightUp', async () => {
+  ipcMain.handle('automation:rightUp', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       return await resolveWindowsTool('mouse.rightUp', {})
     } catch (err) {
@@ -207,7 +219,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:middleClick', async () => {
+  ipcMain.handle('automation:middleClick', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       return await resolveWindowsTool('mouse.middleClick', {})
     } catch (err) {
@@ -215,7 +228,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:wheelUp', async () => {
+  ipcMain.handle('automation:wheelUp', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       return await resolveWindowsTool('mouse.wheelUp', {})
     } catch (err) {
@@ -223,7 +237,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:wheelDown', async () => {
+  ipcMain.handle('automation:wheelDown', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       return await resolveWindowsTool('mouse.wheelDown', {})
     } catch (err) {
@@ -233,7 +248,8 @@ export function registerAutomationIpc(): void {
 
   // ── Keyboard ──
 
-  ipcMain.handle('automation:keyPress', async (_e, params: unknown) => {
+  ipcMain.handle('automation:keyPress', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const { vk } = KeySchema.parse(params)
       return await resolveWindowsTool('key.press', { vk })
@@ -242,7 +258,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:keyDown', async (_e, params: unknown) => {
+  ipcMain.handle('automation:keyDown', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const { vk } = KeySchema.parse(params)
       return await resolveWindowsTool('key.down', { vk })
@@ -251,7 +268,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:keyUp', async (_e, params: unknown) => {
+  ipcMain.handle('automation:keyUp', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const { vk } = KeySchema.parse(params)
       return await resolveWindowsTool('key.up', { vk })
@@ -262,7 +280,8 @@ export function registerAutomationIpc(): void {
 
   // ── Bind ──
 
-  ipcMain.handle('automation:bindWindow', async (_e, params: unknown) => {
+  ipcMain.handle('automation:bindWindow', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const p = BindWindowSchema.parse(params)
       if (isDxBind(p)) {
@@ -277,7 +296,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:unBindWindow', async () => {
+  ipcMain.handle('automation:unBindWindow', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       return await resolveWindowsTool('window.unbind', {})
     } catch (err) {
@@ -285,7 +305,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:isBind', async (_e, params: unknown) => {
+  ipcMain.handle('automation:isBind', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const { hwnd } = IsBindSchema.parse(params)
       return await resolveWindowsService('isBind', { hwnd })
@@ -296,7 +317,8 @@ export function registerAutomationIpc(): void {
 
   // ── Window queries ──
 
-  ipcMain.handle('automation:findWindow', async (_e, params: unknown) => {
+  ipcMain.handle('automation:findWindow', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const { class_name, title } = FindWindowSchema.parse(params)
       return await resolveWindowsTool('window.find', { className: class_name, title })
@@ -305,7 +327,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:getWindowTitle', async (_e, params: unknown) => {
+  ipcMain.handle('automation:getWindowTitle', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const { hwnd } = HwndSchema.parse(params)
       return await resolveWindowsTool('window.getTitle', { hwnd })
@@ -314,7 +337,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:getClientRect', async (_e, params: unknown) => {
+  ipcMain.handle('automation:getClientRect', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const { hwnd } = HwndSchema.parse(params)
       return await resolveWindowsService('getClientRect', { hwnd })
@@ -323,7 +347,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:getMousePointWindow', async () => {
+  ipcMain.handle('automation:getMousePointWindow', async (e) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       return await resolveWindowsTool('window.getMousePointWindow', {})
     } catch (err) {
@@ -333,7 +358,8 @@ export function registerAutomationIpc(): void {
 
   // ── Capture / Image ──
 
-  ipcMain.handle('automation:capture', async (_e, params: unknown) => {
+  ipcMain.handle('automation:capture', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const p = CaptureSchema.parse(params)
       return await resolveWindowsTool('vision.capture', { x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, file: p.file })
@@ -342,7 +368,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:getColor', async (_e, params: unknown) => {
+  ipcMain.handle('automation:getColor', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const p = GetColorSchema.parse(params)
       return await resolveWindowsTool('vision.getColor', { x: p.x, y: p.y })
@@ -351,7 +378,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:findPic', async (_e, params: unknown) => {
+  ipcMain.handle('automation:findPic', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const p = FindPicSchema.parse(params)
       return await resolveWindowsService(
@@ -363,7 +391,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:findColor', async (_e, params: unknown) => {
+  ipcMain.handle('automation:findColor', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const p = FindColorSchema.parse(params)
       return await resolveWindowsService(
@@ -375,7 +404,8 @@ export function registerAutomationIpc(): void {
     }
   })
 
-  ipcMain.handle('automation:cmpColor', async (_e, params: unknown) => {
+  ipcMain.handle('automation:cmpColor', async (e, params: unknown) => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure({ message: 'Untrusted sender' })
     try {
       const p = CmpColorSchema.parse(params)
       return await resolveWindowsService(

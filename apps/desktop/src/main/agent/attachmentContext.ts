@@ -1,5 +1,5 @@
-import { readFileSync } from 'fs'
-import { extname, join } from 'path'
+import { existsSync, readFileSync, realpathSync, statSync } from 'fs'
+import { extname, isAbsolute, join, resolve, sep } from 'path'
 import { getImportRoute } from '../artifact/importRouting'
 
 /** Small inline cap: larger/binary attachments get a path note instead. */
@@ -54,6 +54,55 @@ function sourceConsumedByImport(name: string): boolean {
 export type AttachmentPayload = { name: string; relPath: string; size?: number }
 
 /**
+ * Resolve an attachment relPath strictly inside `sessionDir`.
+ * Returns null for absolute paths, NUL bytes, `..` traversal, paths that
+ * resolve (or realpath through a symlink) outside the session dir, or paths
+ * that are not a regular file. A missing target degrades to the lexical
+ * inside-check so the existing missing-file note still renders.
+ */
+export function resolveInsideSessionDir(sessionDir: string, relPath: string): string | null {
+  if (!sessionDir || !relPath || relPath.includes('\0')) return null
+  if (isAbsolute(relPath) || /^[A-Za-z]:/.test(relPath.replace(/\\/g, '/'))) return null
+  const segments = relPath.replace(/\\/g, '/').split('/').filter((seg) => seg.length > 0 && seg !== '.')
+  if (segments.length === 0 || segments.some((seg) => seg === '..')) return null
+  const base = resolve(sessionDir)
+  const target = resolve(base, ...segments)
+  if (target === base || !target.startsWith(base + sep)) return null
+  if (existsSync(target)) {
+    let realBase: string
+    let realTarget: string
+    try {
+      realBase = realpathSync(base)
+      realTarget = realpathSync(target)
+    } catch {
+      return null
+    }
+    if (realTarget === realBase || !realTarget.startsWith(realBase + sep)) return null
+    // A directory (or other non-file) inside the jail is NOT inlined/read as a
+    // file, but it is still "present" for the note logic: return the lexical
+    // target so readFileSync surfaces EISDIR and the note reports it honestly.
+    // (Symlink escapes are already rejected above via realpath.)
+    try {
+      if (!statSync(realTarget).isFile()) return target
+    } catch {
+      return target
+    }
+    return realTarget
+  }
+  return target
+}
+
+/** Exported for the agentIpc relPath gate (run/steer) — same rules as the context builder. */
+export function validateAttachmentRelPath(sessionDir: string | null, relPath: string): boolean {
+  if (!relPath || relPath.includes('\0')) return false
+  if (isAbsolute(relPath) || /^[A-Za-z]:/.test(relPath.replace(/\\/g, '/'))) return false
+  const segments = relPath.replace(/\\/g, '/').split('/').filter((seg) => seg.length > 0 && seg !== '.')
+  if (segments.length === 0 || segments.some((seg) => seg === '..')) return false
+  if (!sessionDir) return true // lexical checks passed; no dir to escape yet
+  return resolveInsideSessionDir(sessionDir, relPath) !== null
+}
+
+/**
  * Build the goal suffix for user attachments. Small UTF-8-clean files are
  * inlined in a fenced block; everything else gets a note telling the agent to
  * read it via the read tool (cwd = sessionCwd, relPath = uploads/<name>).
@@ -66,7 +115,7 @@ export function buildAttachmentContext(
   if (!attachments || attachments.length === 0) return ''
   const blocks: string[] = []
   for (const a of attachments) {
-    const p = sessionDir ? join(sessionDir, a.relPath) : ''
+    const p = sessionDir ? resolveInsideSessionDir(sessionDir, a.relPath) ?? '' : ''
     let inlined = false
     let present = false
     let readErr: string | null = null
@@ -75,7 +124,7 @@ export function buildAttachmentContext(
         const buf = readFileSync(p)
         present = true
         const text = buf.toString('utf8')
-        if (buf.length <= INLINE_MAX_BYTES && !text.includes('\uFFFD') && isInlineableText(a.name)) {
+        if (buf.length <= INLINE_MAX_BYTES && !text.includes('\uFFFD') && isInlineableText(a.name) && isInlineableText(p)) {
           blocks.push(`## 附件: ${a.name}\n\n\`\`\`txt\n${text}\n\`\`\``)
           inlined = true
         }

@@ -49,7 +49,7 @@ export default function HtmlPageEditor({ draft, setDraft, locale, toolbarHost }:
         spellCheck={false}
         aria-label={locale === 'zh' ? '网页源码' : 'Page source'}
         placeholder={locale === 'zh' ? '在此输入 HTML…' : 'Type HTML here…'}
-        style={{ flex: '1 1 50%', minWidth: 0, height: '100%', resize: 'none', border: 0, borderRight: '1px solid #eee', padding: 12, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 12, lineHeight: 1.5, outline: 'none' }}
+        style={{ flex: '1 1 50%', minWidth: 0, height: '100%', resize: 'none', border: 0, borderInlineEnd: '1px solid var(--ft-border, rgba(128,128,128,0.22))', padding: 12, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 12, lineHeight: 1.5, outline: 'none' }}
       />
       <iframe
         className="ft-htmlpage-preview"

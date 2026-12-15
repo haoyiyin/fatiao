@@ -187,10 +187,18 @@ export function setSessionsDataRoot(root: string): string[] {
   dataRoot = root
   const dropped = reconcileIndex().droppedIds
   // Empty-session hygiene: never-sent sessions (attach-only placeholders, legacy
-  // rows) must not survive a restart as history entries.
-  const pruned = pruneEmptySessions().pruned
-  pruneStagingDirs()
-  pruneOrphanSessionDirs()
+  // rows) must not survive a restart as history entries. These sweeps load the
+  // index strictly (a corrupt/locked index must never look like "no entries");
+  // a failure here must not abort startup — reconcileIndex() above already
+  // stayed fail-safe and left the corrupt index bytes untouched.
+  let pruned: string[] = []
+  try {
+    pruned = pruneEmptySessions().pruned
+    pruneStagingDirs()
+    pruneOrphanSessionDirs()
+  } catch {
+    // corrupt/unreadable index → skip destructive boot sweeps, keep startup alive
+  }
   return [...dropped, ...pruned]
 }
 
@@ -213,17 +221,48 @@ function indexPath(): string {
 
 // ── Index helpers ──
 
+const LOAD_INDEX_RETRY_MS = [5, 15, 30]
+
 function loadIndex(): SessionIndex {
-  const fp = indexPath()
-  try {
-    if (!existsSync(fp)) return { version: INDEX_VERSION, items: [], deleted: [] }
-    const raw = readFileSync(fp, 'utf-8')
-    const json = JSON.parse(raw)
-    return {
-      version: json.version ?? INDEX_VERSION,
-      items: Array.isArray(json.items) ? json.items : [],
-      deleted: Array.isArray(json.deleted) ? json.deleted : [],
+  // Transient Windows locks (Defender / AV scanning index.json) get a brief
+  // bounded retry. Only ENOENT means "fresh empty index": any other persistent
+  // read/parse failure THROWS so a later saveIndex() can never wipe a readable
+  // sessions index down to {items:[],deleted:[]} (silent session loss).
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const fp = indexPath()
+      const raw = readFileSync(fp, 'utf-8')
+      const json = JSON.parse(raw)
+      return {
+        version: json.version ?? INDEX_VERSION,
+        items: Array.isArray(json.items) ? json.items : [],
+        deleted: Array.isArray(json.deleted) ? json.deleted : [],
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') return { version: INDEX_VERSION, items: [], deleted: [] }
+      if ((error as Error)?.message === 'Sessions dataRoot not initialized') {
+        return { version: INDEX_VERSION, items: [], deleted: [] }
+      }
+      const delay = LOAD_INDEX_RETRY_MS[attempt]
+      if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && delay !== undefined) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay)
+        continue
+      }
+      throw error
     }
+  }
+}
+
+/**
+ * Fail-safe read for pure read-only queries and startup reconciliation: a
+ * corrupt or unreadable index reads as empty instead of throwing. NEVER use on
+ * a read-modify-write path — saveIndex() would wipe the real index with empty
+ * data. Strict `loadIndex()` stays the rule for every write path.
+ */
+function loadIndexOrEmpty(): SessionIndex {
+  try {
+    return loadIndex()
   } catch {
     return { version: INDEX_VERSION, items: [], deleted: [] }
   }
@@ -850,7 +889,7 @@ export function resolveSessionAbsolutePath(sessionId: string): string | null {
 
 export function getSessionEntry(sessionId: string): SessionIndexEntry | null {
   const safe = assertSafeSessionId(sessionId)
-  const idx = loadIndex()
+  const idx = loadIndexOrEmpty()
   return idx.items.find((it) => it.sessionId === safe) ?? null
 }
 
@@ -893,7 +932,7 @@ export function listExistingSessionIds(): Set<string> {
 }
 
 export function listIndexEntries(botId?: string): SessionIndexEntry[] {
-  const idx = loadIndex()
+  const idx = loadIndexOrEmpty()
   let changed = false
   const items = idx.items.map((it) => {
     if (it.title && !it.draft) return it
@@ -945,13 +984,13 @@ export function sessionBotId(sessionId: string): string {
 }
 
 export function listDeletedIds(): Set<string> {
-  return new Set(loadIndex().deleted ?? [])
+  return new Set(loadIndexOrEmpty().deleted ?? [])
 }
 
 /** True when the sessionId has been tombstoned by a previous delete. */
 export function isSessionDeleted(sessionId: string): boolean {
   const safe = assertSafeSessionId(sessionId)
-  const idx = loadIndex()
+  const idx = loadIndexOrEmpty()
   return (idx.deleted ?? []).includes(safe)
 }
 
@@ -1096,23 +1135,24 @@ export function ensureSessionDir(
   // 入口，只把文件夹名固定成 main（`allocated` 三元处）。
 
   if (existing) {
-    // Project binding is fixed at the first MESSAGE, not at first materialization:
-    // background readers (the todo pack's state read, warmup, ingest) may create
-    // the index entry BEFORE the send's ensureDir carries the user's project —
-    // promote that never-used entry instead of silently dropping the pick. Once
-    // the session has a first message / transcript the binding is final.
-    if (
-      projectPath !== undefined &&
-      !existing.projectPath &&
-      !existing.firstMessageAt &&
-      !existing.title &&
-      !sessionHasTranscript(existing)
-    ) {
-      const projectAbs = normalizeProjectPath(projectPath)
-      // Binding = the field only. The session folder already exists under
+    // Project and bot ownership are fixed at the first MESSAGE, not at first
+    // materialization: background readers (the todo pack's state read, warmup,
+    // ingest) may create the index entry BEFORE the send's ensureDir carries the
+    // user's project / bot — promote that never-used entry instead of silently
+    // dropping them. Once the session has a first message / transcript (or
+    // already has a botId) the bindings are final.
+    const isNeverUsed = !existing.firstMessageAt && !existing.title && !sessionHasTranscript(existing)
+    const promoteProject = projectPath !== undefined && !existing.projectPath
+    const promoteBot = Boolean(botFields.botId) && !existing.botId
+    if (isNeverUsed && (promoteProject || promoteBot)) {
+      // Binding = the fields only. The session folder already exists under
       // dataRoot/sessions (a background reader created it); the project folder
       // is the agent's cwd, never the storage dir.
-      const promoted: SessionIndexEntry = { ...existing, projectPath: projectAbs }
+      const promoted: SessionIndexEntry = {
+        ...existing,
+        ...(promoteProject ? { projectPath: normalizeProjectPath(projectPath!) } : {}),
+        ...(promoteBot ? botFields : {}),
+      }
       try {
         const idx = loadIndex()
         const at = idx.items.findIndex((it) => it.sessionId === safe)
@@ -1128,14 +1168,14 @@ export function ensureSessionDir(
       try { moveStagedUploads(safe, promotedAbs) } catch { /* staging is best-effort */ }
       return {
         sessionId: safe,
-        relativeDir: existing.relativeDir,
-        createdDate: existing.createdDate,
-        folderName: existing.folderName,
+        relativeDir: promoted.relativeDir,
+        createdDate: promoted.createdDate,
+        folderName: promoted.folderName,
         absolutePath: promotedAbs,
         recreated: false,
       }
     }
-    // Already bound (or already used) → later projectPath args are ignored.
+    // Already bound (or already used) → later projectPath/botId args are ignored.
     const absPath = resolveEntryDirAbs(existing)
     if (!existsSync(absPath)) mkdirSync(absPath, { recursive: true })
     backfillIndexTitle(safe, firstMessage)
@@ -1301,7 +1341,7 @@ export function resolveSessionSandboxRoots(sessionId: string, dataRoot: string):
 export interface DeleteSessionResult {
   removed: boolean
   /** #249 — why a delete was refused (`main-chat` = a bot's permanent context). */
-  reason?: 'main-chat'
+  reason?: 'main-chat' | 'protected-dir'
   relativeDir?: string
   dirLeftBehind?: boolean
   /** fs error code from the failed remove (EPERM / EBUSY / ENOTEMPTY …) */
@@ -1374,6 +1414,42 @@ export function scheduleSessionDirCleanup(sessionId: string, relativeDir: string
 }
 
 /**
+ * True when a caller-supplied `relativeDir` fallback (index has no entry for
+ * the session being deleted) names something that must never be deleted via
+ * that fallback: the sessions root itself, `main`/any main-chat folder,
+ * `.staging`, `index.json`, any traversal/absolute escape, or the folder of
+ * ANY other indexed session. Exported for the sessionIpc pre-check.
+ */
+export function isProtectedSessionRelativeDir(relativeDir: string): boolean {
+  let abs: string
+  try {
+    abs = resolveSessionDirAbs(relativeDir)
+  } catch {
+    return true
+  }
+  const norm = relativeDir.replace(/\\/g, '/')
+  const parts = norm.split('/').filter((part) => part.length > 0)
+  const first = parts[0] ?? ''
+  if (first === STAGING_DIRNAME || first === 'index.json' || isMainChatId(first)) return true
+  if (first === MAIN_CHAT_FOLDER_NAME) return true
+  // Any other indexed session's folder (legacy absolute dirs included).
+  try {
+    for (const item of loadIndex().items) {
+      let itemAbs: string
+      try {
+        itemAbs = resolveEntryDirAbs(item)
+      } catch {
+        continue
+      }
+      if (itemAbs === abs) return true
+    }
+  } catch {
+    return true // index unreadable — fail closed on the fallback path
+  }
+  return false
+}
+
+/**
  * Delete a session (recursive) and remove its index entry, plus its
  * attach-before-send staging dir (if any) so nothing is left behind.
  * Project-bound sessions only drop the index entry + tombstone: the user's
@@ -1406,15 +1482,18 @@ export function deleteSessionDir(
   // Nothing to remove for the project folder (it is the user's); the session
   // folder under dataRoot/sessions is removed by the normal path below.
 
-  // Prefer the indexed dir; otherwise accept a jail-validated caller-supplied one.
+  // Prefer the indexed dir; otherwise accept a jail-validated caller-supplied
+  // one — but NEVER a protected dir (main chat, .staging, index.json, or any
+  // other indexed session's folder). Without an index entry that fallback was
+  // an arbitrary-directory-deletion bypass inside sessions/.
   let target: string | undefined = existing?.relativeDir
+  let protectedFallback = false
   if (!target && typeof relativeDir === 'string' && relativeDir) {
-    try {
-      resolveSessionDirAbs(relativeDir)
-      target = relativeDir
-    } catch {
-      target = undefined
-    }
+    if (isProtectedSessionRelativeDir(relativeDir)) protectedFallback = true
+    else target = relativeDir
+  }
+  if (protectedFallback) {
+    return { removed: false, reason: 'protected-dir' }
   }
 
   if (target) {
@@ -1464,7 +1543,7 @@ export interface ReconcileResult {
  * Idempotent and fail-safe: an unreadable/missing sessions dir never drops data.
  */
 export function reconcileIndex(): ReconcileResult {
-  const idx = loadIndex()
+  const idx = loadIndexOrEmpty()
   if (idx.items.length === 0) return { dropped: 0, kept: 0, droppedIds: [] }
 
   const dir = sessionsDir()

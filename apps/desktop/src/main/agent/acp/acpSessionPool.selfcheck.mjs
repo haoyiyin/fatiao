@@ -572,10 +572,16 @@ async function testToolCalling() {
     const flat = JSON.stringify(chunks);
     check('SSE emits tool_calls delta', flat.includes('"tool_calls"'), text.slice(0, 1500));
     check('SSE delta carries get_weather', flat.includes('get_weather'), text.slice(0, 1500));
-    check('SSE delta function name extracted from MCP prefix', (() => {
+    check('SSE delta function name stripped of MCP prefix (exactly get_weather)', (() => {
       const tc = chunks.find((c) => c.choices && c.choices[0] && c.choices[0].delta && c.choices[0].delta.tool_calls);
       const first = tc?.choices?.[0]?.delta?.tool_calls?.[0];
-      return first && first.type === 'function' && typeof first.function?.name === 'string';
+      const name = first?.function?.name;
+      return (
+        first &&
+        first.type === 'function' &&
+        name === 'get_weather' &&
+        !String(name).includes('fatiao_client_tools__')
+      );
     })(), text.slice(0, 1500));
     const finishTool = chunks.filter((c) => c.choices && c.choices[0] && c.choices[0].finish_reason === 'tool_calls');
     check('finish_reason=tool_calls', finishTool.length === 1, text.slice(0, 1500));

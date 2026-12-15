@@ -4,8 +4,9 @@
  *
  * Contract: `handleCreatePlugin` / `handleCreateSkill` / `handleCreateArtifact` all route
  * through ONE shared helper in `layout/AppShell.tsx` that selects the main chat
- * (`session/select` + `sessionId: MAIN_CHAT_ID`) and fills the composer. The old shape was
- * `session/clearActive`, which dropped the user on the empty hero instead of the main chat,
+ * (`session/select` + `sessionId: mainChatId(...)`, multi-bot aware) and fills the
+ * composer. The old shape was `session/clearActive`, which dropped the user on the
+ * empty hero instead of the main chat,
  * and nothing but NewTaskPage listened for the fill.
  *
  * The plan says "exactly 3 handlers dispatching session/select, sessionId: MAIN_CHAT_ID"
@@ -79,7 +80,10 @@ check('AppShell declares the shared main-chat fill helper', () => {
   assert.ok(helper.length > 0, 'fillMainChatComposer is missing')
 })
 check('the shared helper selects the MAIN chat (never an empty/cleared one)', () => {
-  assert.match(helper, /dispatch\(\{ type: 'session\/select', sessionId: MAIN_CHAT_ID \}\)/)
+  assert.match(
+    helper,
+    /dispatch\(\{ type: 'session\/select', sessionId: mainChatId\(store\.activeBotId \?\? DEFAULT_BOT_ID\) \}\)/,
+  )
 })
 check('the shared helper switches to the chat view', () => {
   assert.match(helper, /setMainView\('chat'\)/)
@@ -110,11 +114,14 @@ for (const [handler, template] of Object.entries(templateByHandler)) {
 }
 check('NEG mutation: a copy still using session/clearActive is rejected', () => {
   const broken = shell.replace(
-    /dispatch\(\{ type: 'session\/select', sessionId: MAIN_CHAT_ID \}\)/,
+    "dispatch({ type: 'session/select', sessionId: mainChatId(store.activeBotId ?? DEFAULT_BOT_ID) })",
     "dispatch({ type: 'session/clearActive' })",
   )
   const brokenHelper = callbackBody(broken, 'fillMainChatComposer')
-  assert.doesNotMatch(brokenHelper, /session\/select', sessionId: MAIN_CHAT_ID/)
+  assert.doesNotMatch(
+    brokenHelper,
+    /dispatch\(\{ type: 'session\/select', sessionId: mainChatId\(store\.activeBotId \?\? DEFAULT_BOT_ID\) \}\)/,
+  )
   assert.match(brokenHelper, /session\/clearActive/)
 })
 check('AppShell.tsx contains ZERO session/clearActive', () => {

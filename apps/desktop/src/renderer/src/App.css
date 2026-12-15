@@ -376,7 +376,7 @@ body,
 }
 .ft-sider.ant-layout-sider {
   background: var(--ft-bg-elevated) !important;
-  border-right: var(--ft-border) !important;
+  border-inline-end: var(--ft-border) !important;
 }
 .ft-main {
   position: relative;
@@ -1498,7 +1498,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   flex-direction: row;
   align-items: center;
   gap: 4px;
-  margin-left: auto;
+  margin-inline-start: auto;
   min-width: 0;
   flex: 0 1 auto;
 }
@@ -1591,7 +1591,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   flex-direction: row;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
+  margin-inline-start: auto;
   min-width: 0;
   flex: 0 1 auto;
   font-size: 11px;
@@ -1832,8 +1832,8 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 }
 .ft-composer-seatmenu-row-status {
   flex: 0 0 auto;
-  margin-left: auto;
-  padding-left: 10px;
+  margin-inline-start: auto;
+  padding-inline-start: 10px;
   font-size: 11px;
   line-height: 1;
   color: var(--ft-text-muted);
@@ -2860,12 +2860,13 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   gap: 2px;
   flex-shrink: 0;
   margin-left: auto;
+  margin-inline-start: auto;
 }
 .ft-artifact-editor-export {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-left: 4px;
+  margin-inline-start: 4px;
 }
 
 /* ── Artifact Read-only View ── */
@@ -2918,7 +2919,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   flex-direction: column;
   gap: 8px;
   margin-bottom: 12px;
-  margin-left: 38px;
+  margin-inline-start: 38px;
   max-width: 440px;
 }
 /* Whole card IS one 16:9 thumbnail: no title / snippet / arrow (T2 removed that JSX).
@@ -4570,6 +4571,24 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 [dir='rtl'] .ft-sider {
   direction: rtl;
 }
+[dir='rtl'] .ft-sider.ant-layout-sider {
+  border-inline-end: var(--ft-border) !important;
+  border-right: none !important;
+}
+[dir='rtl'] .ft-bot-rail {
+  border-inline-end: 1px solid var(--ft-divider);
+  border-right: none;
+}
+[dir='rtl'] .ft-artifact-card-group {
+  margin-inline-start: 38px;
+}
+[dir='rtl'] .ft-composer-seatmenu-row-status {
+  margin-inline-start: auto;
+  padding-inline-start: 10px;
+}
+[dir='rtl'] .ft-artifact-editor-actions {
+  margin-inline-start: auto;
+}
 /* The heatmap's inner layout is a physical timeline: week columns advance by `--wk * pitch` in
    `left` coordinates, while `margin-left` on the label strip and the flex column order flip under
    rtl. Measured before this rule: under [dir=rtl] the column grid started at x=810 while the month
@@ -4609,9 +4628,12 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   margin-inline-start: auto;
 }
 
-[dir='rtl'] .ft-composer-bottom-right {
-  margin-left: 0;
+[dir='rtl'] .ft-composer-toolbar-right,
+[dir='rtl'] .ft-composer-outside-right {
+  /* Logical start auto keeps the right group pinned to the inline-end in RTL
+     (model picker / send stay opposite the +/-buttons) without physical left. */
   margin-inline-start: auto;
+  margin-left: 0;
 }
 
 /* QA8 R5: bound the error-toast hover target to the visible pill.
@@ -5338,7 +5360,7 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   min-height: 0;
   padding: 8px 0 6px;
   background: var(--ft-bg-elevated);
-  border-right: 1px solid var(--ft-divider);
+  border-inline-end: 1px solid var(--ft-divider);
   box-sizing: border-box;
   overflow: hidden;
 }

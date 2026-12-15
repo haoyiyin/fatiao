@@ -22,8 +22,42 @@ import './PdfViewer.css'
 import { containSize } from './pdfThumbFit'
 
 // ── Module-level caches ──
-const pdfDocCache = new Map<string, Promise<pdfjsLib.PDFDocumentProxy>>()
+// Bounded LRU (max 6 docs) keyed by a lightweight digest+length — NEVER the full
+// 10-50MB Base64 string as a Map key (that retained every PDF ever opened forever).
+export const PDF_DOC_CACHE_MAX = 6
+
+export function pdfDocCacheKey(dataUrl: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  // Sample head/middle/tail (bounded work) + total length so distinct PDFs differ.
+  const len = dataUrl.length
+  const sample = (dataUrl.slice(0, 256) + dataUrl.slice(Math.floor(len / 2), Math.floor(len / 2) + 256) + dataUrl.slice(-256))
+  for (let i = 0; i < sample.length; i++) {
+    const c = sample.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0
+    h2 = Math.imul(h2 ^ (c + i), 0x811c9dc5) >>> 0
+  }
+  return `pdf:${len}:${h1.toString(16)}:${h2.toString(16)}`
+}
+
+type PdfDocEntry = { promise: Promise<pdfjsLib.PDFDocumentProxy>; doc: pdfjsLib.PDFDocumentProxy | null }
+const pdfDocCache = new Map<string, PdfDocEntry>()
 const textWrittenSet = new Set<string>()
+
+function evictPdfDocCacheOverflow(): void {
+  while (pdfDocCache.size > PDF_DOC_CACHE_MAX) {
+    const oldestKey = pdfDocCache.keys().next().value as string | undefined
+    if (oldestKey === undefined) break
+    const evicted = pdfDocCache.get(oldestKey)
+    pdfDocCache.delete(oldestKey)
+    if (evicted?.doc) {
+      void evicted.doc.destroy().catch(() => {})
+    } else if (evicted) {
+      // Still loading: destroy it when it lands so it can't leak either.
+      void evicted.promise.then((d) => d.destroy().catch(() => {})).catch(() => {})
+    }
+  }
+}
 
 // ── Helpers ──
 
@@ -38,14 +72,35 @@ function dataUrlToArrayBuffer(dataUrl: string): ArrayBuffer {
 }
 
 function getPdfDoc(dataUrl: string): Promise<pdfjsLib.PDFDocumentProxy> {
-  let cached = pdfDocCache.get(dataUrl)
-  if (cached) return cached
+  const key = pdfDocCacheKey(dataUrl)
+  const hit = pdfDocCache.get(key)
+  if (hit) {
+    // LRU touch: re-insert as most-recently-used.
+    pdfDocCache.delete(key)
+    pdfDocCache.set(key, hit)
+    return hit.promise
+  }
+  const entry: PdfDocEntry = { promise: null as unknown as Promise<pdfjsLib.PDFDocumentProxy>, doc: null }
   const promise = (async () => {
     const arrayBuffer = dataUrlToArrayBuffer(dataUrl)
-    return pdfjsLib.getDocument({ data: arrayBuffer }).promise
+    const doc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise
+    entry.doc = doc
+    return doc
   })()
-  pdfDocCache.set(dataUrl, promise)
-  return promise
+  // A rejected load must not stay poisoned in the cache: evict immediately so
+  // reopening/retrying the same PDF can recover.
+  const guarded = promise.catch((err: unknown) => {
+    if (pdfDocCache.get(key) === entry) pdfDocCache.delete(key)
+    throw err
+  })
+  entry.promise = guarded
+  pdfDocCache.set(key, entry)
+  evictPdfDocCacheOverflow()
+  return guarded
+}
+
+function isRenderingCancelled(err: unknown): boolean {
+  return err instanceof Error && (err.name === 'RenderingCancelledException' || /RenderingCancelledException/i.test(err.message))
 }
 
 async function extractText(doc: pdfjsLib.PDFDocumentProxy): Promise<string> {
@@ -255,6 +310,17 @@ export function PdfViewer({ artifactId }: PdfViewerProps): JSX.Element {
         // Set scale factor CSS variable for textLayer positioning
         textLayerDiv.style.setProperty('--scale-factor', String(scale))
 
+        // Cancel + await any in-flight render on this canvas BEFORE starting a
+        // new one, so fast page-turn/zoom never hits "Cannot use the same
+        // canvas during multiple render() operations".
+        const prevTask = renderTaskRef.current
+        if (prevTask) {
+          try { prevTask.cancel() } catch { /* already settled */ }
+          await prevTask.promise.catch(() => {})
+          if (cancelled || abortRef.current) return
+          renderTaskRef.current = null
+        }
+
         const renderTask = page.render({
           canvasContext: ctx,
           viewport,
@@ -277,7 +343,8 @@ export function PdfViewer({ artifactId }: PdfViewerProps): JSX.Element {
             })
             await textLayer.render()
           })
-          .catch(() => {
+          .catch((err: unknown) => {
+            if (isRenderingCancelled(err)) return
             // Text layer rendering is best-effort
           })
       } catch {
@@ -404,6 +471,7 @@ interface PdfThumbProps {
 export function PdfThumb({ dataUrl, title }: PdfThumbProps): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const thumbRef = useRef<HTMLSpanElement>(null)
+  const thumbRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [pageSize, setPageSize] = useState<{ w: number; h: number } | null>(null)
   const [boxSize, setBoxSize] = useState<{ w: number; h: number } | null>(null)
@@ -428,16 +496,32 @@ export function PdfThumb({ dataUrl, title }: PdfThumbProps): JSX.Element {
         canvas.height = viewport.height
         const ctx = canvas.getContext('2d')
         if (!ctx) return
-        await page.render({ canvasContext: ctx, viewport }).promise
+        // Track + cancel/await any prior render on this canvas before re-rendering.
+        const prevTask = thumbRenderTaskRef.current
+        if (prevTask) {
+          try { prevTask.cancel() } catch { /* already settled */ }
+          await prevTask.promise.catch(() => {})
+          if (cancelled) return
+          thumbRenderTaskRef.current = null
+        }
+        const task = page.render({ canvasContext: ctx, viewport })
+        thumbRenderTaskRef.current = task
+        await task.promise
         if (cancelled) return
         setPageSize({ w: viewport.width, h: viewport.height })
         setLoaded(true)
-      } catch {
+      } catch (err) {
+        if (isRenderingCancelled(err)) return
         // Silently fail
       }
     })()
     return () => {
       cancelled = true
+      const task = thumbRenderTaskRef.current
+      if (task) {
+        try { task.cancel() } catch { /* already settled */ }
+        thumbRenderTaskRef.current = null
+      }
     }
   }, [dataUrl])
 
