@@ -202,20 +202,46 @@ const FATIAO_WEB_LANG_BY_LOCALE: Record<string, string> = {
   de: 'de',
 }
 
+export interface FatiaoWebUrlOptions {
+  hash?: string
+  query?: Record<string, string | undefined>
+}
+
 /**
  * Build the public FatiaoAI web URL for an in-app decision point. Pure so the
- * three link sites in the OAuth UI share one locale mapping and one origin: a
+ * link sites in the OAuth UI share one locale mapping and one origin: a
  * hand-written URL per component is how a stale `?lang=` ships.
+ *
+ * Backward compatible: the third argument is either a legacy `hash` string or
+ * an options object carrying optional `query` pairs (emitted before `lang`, in
+ * key order) plus an optional `hash`.
  */
-export function buildFatiaoWebUrl(path: '/models' | '/docs', locale: string, hash?: string): string {
+export function buildFatiaoWebUrl(
+  path: '/models' | '/docs' | '/console',
+  locale: string,
+  hashOrOptions?: string | FatiaoWebUrlOptions,
+): string {
   const code = String(locale ?? '')
     .trim()
     .toLowerCase()
     .replace(/_/g, '-')
   const base = code.split('-')[0]
   const lang = FATIAO_WEB_LANG_BY_LOCALE[code] ?? FATIAO_WEB_LANG_BY_LOCALE[base] ?? 'en'
-  const cleanHash = String(hash ?? '').trim().replace(/^#/, '')
-  return `https://fatiaoai.com${path}?lang=${lang}${cleanHash ? `#${cleanHash}` : ''}`
+  const options: FatiaoWebUrlOptions =
+    typeof hashOrOptions === 'string' ? { hash: hashOrOptions } : (hashOrOptions ?? {})
+  const params = new URLSearchParams()
+  if (options.query) {
+    for (const [key, value] of Object.entries(options.query)) {
+      if (value === undefined || value === null) continue
+      const stringValue = String(value)
+      if (!key || !stringValue) continue
+      if (key.toLowerCase() === 'lang') continue
+      params.append(key, stringValue)
+    }
+  }
+  params.append('lang', lang)
+  const cleanHash = String(options.hash ?? '').trim().replace(/^#/, '')
+  return `https://fatiaoai.com${path}?${params.toString()}${cleanHash ? `#${cleanHash}` : ''}`
 }
 
 /** Local process names for the two FatiaoAI quota windows (see `readQuota`). */

@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react'
+import { Popover } from 'antd'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { QuotaRing } from './QuotaRing'
@@ -120,6 +121,8 @@ export function OAuthProvidersSection(
   const [managingProvider, setManagingProvider] = useState<{ id: string; displayName: string } | null>(null)
   /** FatiaoAI Steam top-up modal (only the connected FatiaoAI row opens it). */
   const [topupOpen, setTopupOpen] = useState(false)
+  /** Unified FatiaoAI balance popover (Top Up / Pricing / Usage Details / Docs). */
+  const [fatiaoMenuOpen, setFatiaoMenuOpen] = useState(false)
 
   const hasActiveCooldowns = Object.keys(cooldowns).length > 0
   useEffect(() => {
@@ -143,6 +146,12 @@ export function OAuthProvidersSection(
           status: p.status ?? (p.signedIn === true ? 'connected' : 'signed_out'),
         }))
         setProviders(normalized)
+        // A fresh provider list is the source of truth for a stale popover:
+        // once FatiaoAI is no longer connected the open balance menu closes.
+        const fatiaoConnected = normalized.some(
+          p => (p.providerId ?? p.id) === FATIAOAI_OAUTH_PROVIDER_ID && isProviderVisibleInConnectedList(p),
+        )
+        if (!fatiaoConnected) setFatiaoMenuOpen(false)
         return normalized
       }
     } catch {}
@@ -304,8 +313,10 @@ export function OAuthProvidersSection(
       if (cancelled) return
       const fatiao = list?.find((p) => p.providerId === FATIAOAI_OAUTH_PROVIDER_ID)
       const connected = fatiao?.signedIn === true || fatiao?.status === 'connected'
-      if (connected) setTopupOpen(true)
-      else openLoginCard(FATIAOAI_OAUTH_PROVIDER_ID)
+      if (connected) {
+        setFatiaoMenuOpen(false)
+        setTopupOpen(true)
+      } else openLoginCard(FATIAOAI_OAUTH_PROVIDER_ID)
       onConsumeTopupIntent?.()
     })()
     return () => {
@@ -453,6 +464,7 @@ export function OAuthProvidersSection(
   }
 
   const handleSignOut = async (id: string) => {
+    if (id === FATIAOAI_OAUTH_PROVIDER_ID) setFatiaoMenuOpen(false)
     try {
       await window.api.modelAuthOAuthLogout(id)
     } catch {}
@@ -582,6 +594,12 @@ export function OAuthProvidersSection(
   })()
 
   const hasConnectedAccounts = mergedRows.some((r) => isProviderVisibleInConnectedList(r.statusInfo))
+  const fatiaoConnected = mergedRows.some((row) =>
+    row.id === FATIAOAI_OAUTH_PROVIDER_ID && isProviderVisibleInConnectedList(row.statusInfo),
+  )
+  useEffect(() => {
+    if (!fatiaoConnected) setFatiaoMenuOpen(false)
+  }, [fatiaoConnected])
 
   return (
     <div className="ft-oauth-section">
@@ -1009,32 +1027,15 @@ export function OAuthProvidersSection(
                     */
                     (() => {
                       const fatiaoBalance = extractFatiaoBalanceView(snapshot)
-                      if (!fatiaoBalance) {
-                        const snapshotStatus = snapshot?.status === 'error' ? 'error' : snapshot?.status === 'expired' ? 'expired' : !snapshot || snapshot.status === 'loading' ? 'loading' : 'unavailable'
-                        const loading = snapshotStatus === 'loading'
-                        const stateText = snapshotStatus === 'expired' ? t(locale, 'oauth.status.expired') : snapshotStatus === 'error' ? (snapshot?.error || t(locale, 'oauth.status.actionRequired')) : loading ? t(locale, 'oauth.fatiao.balanceLoading') : t(locale, 'oauth.quota.unavailable')
-                        return (
-                          <div className="ft-oauth-balance-block" data-ft-oauth-fatiao-balance="1">
-                            <div className="ft-oauth-balance-label">{t(locale, 'oauth.fatiao.balance')}</div>
-                            <div
-                              className="ft-oauth-balance-amount ft-oauth-balance-amount--muted"
-                              data-ft-oauth-fatiao-balance-amount="1"
-                              data-ft-oauth-fatiao-balance-state={snapshotStatus}
-                            >
-                              {stateText}
-                            </div>
-                            {(snapshotStatus === 'error' || snapshotStatus === 'expired') && (
-                              <div className="ft-oauth-error" data-ft-quota-state={snapshotStatus}>{stateText}</div>
-                            )}
-                          </div>
-                        )
-                      }
+                      const snapshotStatus = snapshot?.status === 'error' ? 'error' : snapshot?.status === 'expired' ? 'expired' : !snapshot || snapshot.status === 'loading' ? 'loading' : 'unavailable'
+                      const loading = snapshotStatus === 'loading'
+                      const stateText = snapshotStatus === 'expired' ? t(locale, 'oauth.status.expired') : snapshotStatus === 'error' ? (snapshot?.error || t(locale, 'oauth.status.actionRequired')) : loading ? t(locale, 'oauth.fatiao.balanceLoading') : t(locale, 'oauth.quota.unavailable')
                       // The staged-unlock line is the only place the user can
                       // see HOW MUCH is still pending and how long is left, so
                       // the copy carries the real `$` amount and day count
                       // instead of a static "stage 1 granted" label.
-                      const bonusStatusText =
-                        fatiaoBalance.bonusStatus === 'stage1_granted'
+                      const bonusStatusText = fatiaoBalance
+                        ? fatiaoBalance.bonusStatus === 'stage1_granted'
                           ? t(locale, 'oauth.fatiao.bonus.stage1_granted', {
                               pending: formatUsdAmount(fatiaoBalance.pendingUsd),
                               days: String(fatiaoBalance.ownershipDaysRemaining),
@@ -1044,45 +1045,143 @@ export function OAuthProvidersSection(
                                 amount: formatUsdAmount(fatiaoBalance.frozenUsd),
                               })
                             : t(locale, `oauth.fatiao.bonus.${fatiaoBalance.bonusStatus}`)
-                      return (
-                        <div className="ft-oauth-balance-block" data-ft-oauth-fatiao-balance="1">
-                          <div className="ft-oauth-balance-label">{t(locale, 'oauth.fatiao.balance')}</div>
-                          {(snapshot?.status === 'error' || snapshot?.status === 'expired') && (
-                            <div className="ft-oauth-error" data-ft-quota-state={snapshot.status}>{snapshot.status === 'expired' ? t(locale, 'oauth.status.expired') : (snapshot.error || t(locale, 'oauth.status.actionRequired'))}</div>
-                          )}
-                          <div className="ft-oauth-balance-amount" data-ft-oauth-fatiao-balance-amount="1">
-                            {formatUsdAmount(fatiaoBalance.availableUsd)}
+                        : ''
+                      const closeMenuAndRun = (action: () => void) => {
+                        setFatiaoMenuOpen(false)
+                        action()
+                      }
+                      const balanceMenu = (
+                        <div
+                          className="ft-fatiao-balance-menu"
+                          data-ft-oauth-fatiao-menu="1"
+                          role="menu"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              setFatiaoMenuOpen(false)
+                            }
+                          }}
+                        >
+                          <div className="ft-fatiao-balance-menu-header" data-ft-oauth-fatiao-menu-header="1">
+                            <div className="ft-fatiao-balance-menu-label">{t(locale, 'oauth.fatiao.balance')}</div>
+                            {fatiaoBalance ? (
+                              <div className="ft-fatiao-balance-menu-amount">{formatUsdAmount(fatiaoBalance.availableUsd)}</div>
+                            ) : (
+                              <div className="ft-fatiao-balance-menu-amount ft-fatiao-balance-menu-amount--muted">{stateText}</div>
+                            )}
+                            {fatiaoBalance && fatiaoBalance.heldUsd > 0 && (
+                              <div className="ft-fatiao-balance-menu-held" data-ft-oauth-fatiao-held="1">
+                                {t(locale, 'oauth.fatiao.balance.held', { amount: formatUsdAmount(fatiaoBalance.heldUsd) })}
+                              </div>
+                            )}
+                            {fatiaoBalance && bonusStatusText && (
+                              <div
+                                className={`ft-fatiao-balance-menu-bonus ft-oauth-bonus-status ft-oauth-bonus-status--${fatiaoBalance.bonusStatus}`}
+                                data-ft-oauth-fatiao-bonus-status={fatiaoBalance.bonusStatus}
+                              >
+                                {bonusStatusText}
+                              </div>
+                            )}
                           </div>
-                          <div
-                            className={`ft-oauth-bonus-status ft-oauth-bonus-status--${fatiaoBalance.bonusStatus}`}
-                            data-ft-oauth-fatiao-bonus-status={fatiaoBalance.bonusStatus}
-                          >
-                            {bonusStatusText}
-                          </div>
-                          {/*
-                            Pricing/docs sit under the wallet because that is
-                            where a user asks "what does this buy?" — the same
-                            two pages the top-up modal links to.
-                          */}
-                          <div className="ft-fatiao-web-links" data-ft-fatiao-web-links="1">
+                          <div className="ft-fatiao-balance-menu-divider" />
+                          <div className="ft-fatiao-balance-menu-actions">
                             <button
                               type="button"
-                              className="ft-fatiao-web-link"
-                              data-ft-fatiao-pricing-link="1"
-                              onClick={() => { void openExternal(buildFatiaoWebUrl('/models', locale)) }}
+                              role="menuitem"
+                              className="ft-fatiao-balance-menu-item ft-fatiao-balance-menu-item--primary"
+                              data-ft-oauth-fatiao-topup="1"
+                              onClick={() => closeMenuAndRun(() => setTopupOpen(true))}
                             >
-                              {t(locale, 'oauth.fatiao.links.pricing')} →
+                              {t(locale, 'oauth.fatiao.topup.button')}
                             </button>
                             <button
                               type="button"
-                              className="ft-fatiao-web-link"
-                              data-ft-fatiao-docs-link="1"
-                              onClick={() => { void openExternal(buildFatiaoWebUrl('/docs', locale)) }}
+                              role="menuitem"
+                              className="ft-fatiao-balance-menu-item"
+                              data-ft-fatiao-pricing-link="1"
+                              onClick={() => closeMenuAndRun(() => { void openExternal(buildFatiaoWebUrl('/models', locale)) })}
                             >
-                              {t(locale, 'oauth.fatiao.links.docs')} →
+                              {t(locale, 'oauth.fatiao.menu.pricing')}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="ft-fatiao-balance-menu-item"
+                              data-ft-fatiao-usage-link="1"
+                              onClick={() => closeMenuAndRun(() => { void openExternal(buildFatiaoWebUrl('/console', locale, { query: { tab: 'usage' } })) })}
+                            >
+                              {t(locale, 'oauth.fatiao.menu.usageDetails')}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="ft-fatiao-balance-menu-item ft-fatiao-balance-menu-item--secondary"
+                              data-ft-fatiao-docs-link="1"
+                              onClick={() => closeMenuAndRun(() => { void openExternal(buildFatiaoWebUrl('/docs', locale)) })}
+                            >
+                              {t(locale, 'oauth.fatiao.links.docs')}
                             </button>
                           </div>
                         </div>
+                      )
+                      return (
+                        <Popover
+                          open={fatiaoMenuOpen}
+                          onOpenChange={setFatiaoMenuOpen}
+                          trigger="click"
+                          placement="bottomRight"
+                          content={balanceMenu}
+                        >
+                          <button
+                            type="button"
+                            className="ft-oauth-balance-block ft-oauth-balance-trigger"
+                            data-ft-oauth-fatiao-balance="1"
+                            data-ft-oauth-fatiao-balance-trigger="1"
+                            aria-haspopup="menu"
+                            aria-expanded={fatiaoMenuOpen}
+                            aria-label={t(locale, 'oauth.fatiao.balance.menuAria')}
+                          >
+                            <span className="ft-oauth-balance-label">{t(locale, 'oauth.fatiao.balance')}</span>
+                            {fatiaoBalance ? (
+                              <>
+                                {(snapshot?.status === 'error' || snapshot?.status === 'expired') && (
+                                  <span className="ft-oauth-error" data-ft-quota-state={snapshot.status}>
+                                    {snapshot.status === 'expired' ? t(locale, 'oauth.status.expired') : (snapshot.error || t(locale, 'oauth.status.actionRequired'))}
+                                  </span>
+                                )}
+                                <span className="ft-oauth-balance-amount-row">
+                                  <span className="ft-oauth-balance-amount" data-ft-oauth-fatiao-balance-amount="1">
+                                    {formatUsdAmount(fatiaoBalance.availableUsd)}
+                                  </span>
+                                  <span className="ft-oauth-balance-caret" aria-hidden="true">▾</span>
+                                </span>
+                                <span
+                                  className={`ft-oauth-bonus-status ft-oauth-bonus-status--${fatiaoBalance.bonusStatus}`}
+                                  data-ft-oauth-fatiao-bonus-status={fatiaoBalance.bonusStatus}
+                                >
+                                  {bonusStatusText}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="ft-oauth-balance-amount-row">
+                                  <span
+                                    className="ft-oauth-balance-amount ft-oauth-balance-amount--muted"
+                                    data-ft-oauth-fatiao-balance-amount="1"
+                                    data-ft-oauth-fatiao-balance-state={snapshotStatus}
+                                  >
+                                    {stateText}
+                                  </span>
+                                  <span className="ft-oauth-balance-caret" aria-hidden="true">▾</span>
+                                </span>
+                                {(snapshotStatus === 'error' || snapshotStatus === 'expired') && (
+                                  <span className="ft-oauth-error" data-ft-quota-state={snapshotStatus}>{stateText}</span>
+                                )}
+                              </>
+                            )}
+                          </button>
+                        </Popover>
                       )
                     })()
                   ) : snapshot?.windows?.length ? (
@@ -1138,16 +1237,6 @@ export function OAuthProvidersSection(
                   )}
                 </div>
                 <div className="ft-oauth-row-actions">
-                  {row.id === FATIAOAI_OAUTH_PROVIDER_ID && (
-                    <button
-                      type="button"
-                      className="ft-oauth-btn ft-oauth-btn-primary"
-                      data-ft-oauth-fatiao-topup="1"
-                      onClick={() => setTopupOpen(true)}
-                    >
-                      {t(locale, 'oauth.fatiao.topup.button')}
-                    </button>
-                  )}
                   <button
                     type="button"
                     className="ft-oauth-btn ft-oauth-btn-ghost"

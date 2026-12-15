@@ -6748,6 +6748,30 @@ html[data-platform="darwin"] .ft-bot-rail {
   font-weight: 400;
   color: var(--ft-text-secondary);
 }
+.ft-oauth-balance-trigger {
+  font: inherit;
+  color: inherit;
+  text-align: end;
+  cursor: pointer;
+  transition: background var(--ft-ease), border-color var(--ft-ease);
+}
+.ft-oauth-balance-trigger:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-oauth-balance-trigger:focus-visible {
+  outline: none;
+  border-color: var(--ft-focus);
+}
+.ft-oauth-balance-amount-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.ft-oauth-balance-caret {
+  font-size: 10px;
+  line-height: 1;
+  color: var(--ft-text-secondary);
+}
 .ft-oauth-bonus-status {
   font-size: 10px;
   color: var(--ft-text-secondary);
@@ -6760,6 +6784,96 @@ html[data-platform="darwin"] .ft-bot-rail {
 }
 .ft-oauth-bonus-status--frozen {
   color: var(--ft-danger);
+}
+/* Unified FatiaoAI balance popover: header summary, divider and menu items.
+   Flat surface tokens only; the OAuth/quota CSS gate audits this region. */
+.ft-fatiao-balance-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 208px;
+  max-width: 280px;
+  color: var(--ft-text);
+}
+.ft-fatiao-balance-menu-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ft-fatiao-balance-menu-label {
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+}
+.ft-fatiao-balance-menu-amount {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--ft-text-title);
+}
+.ft-fatiao-balance-menu-amount--muted {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ft-text-secondary);
+}
+.ft-fatiao-balance-menu-held {
+  font-size: 11px;
+  color: var(--ft-text-secondary);
+}
+.ft-fatiao-balance-menu-bonus {
+  font-size: 11px;
+}
+.ft-fatiao-balance-menu-divider {
+  height: 1px;
+  background: var(--ft-divider);
+}
+.ft-fatiao-balance-menu-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ft-fatiao-balance-menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--ft-radius-sm);
+  background: none;
+  color: var(--ft-text);
+  font-size: 12px;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--ft-ease), color var(--ft-ease);
+}
+.ft-fatiao-balance-menu-item:hover {
+  background: var(--ft-bg-hover);
+}
+.ft-fatiao-balance-menu-item:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
+}
+.ft-fatiao-balance-menu-item--primary {
+  background: var(--ft-accent);
+  color: var(--ft-accent-text);
+  font-weight: 600;
+}
+.ft-fatiao-balance-menu-item--primary:hover {
+  background: var(--ft-accent-hover);
+}
+.ft-fatiao-balance-menu-item--primary:focus-visible,
+.ft-fatiao-balance-menu-item--primary:focus-visible:hover {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 2px;
+  background: var(--ft-accent-hover);
+  color: var(--ft-accent-text);
+}
+.ft-fatiao-balance-menu-item--secondary {
+  color: var(--ft-text-secondary);
+  font-size: 11px;
 }
 /* Public FatiaoAI web doors (pricing / docs). Text-only links: no pill, no
    shadow, no literal colour — the OAuth/quota CSS gate audits this region. */

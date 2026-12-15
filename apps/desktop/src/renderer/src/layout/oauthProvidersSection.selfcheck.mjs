@@ -15,7 +15,7 @@ const REACT_SRC = `let state={slots:[],effects:[],cleanups:[],effectsRan:false,r
 
 
 
-const ANTD_SRC = `const tag=n=>({__tag:n});const messages=[];const Input=tag('input');Input.Password=tag('input-password');export const App={useApp:()=>({message:{success:m=>messages.push(['success',m]),error:m=>messages.push(['error',m])}})};export{Input};export const InputNumber=tag('input-number');export const Segmented=tag('segmented');export const Popconfirm=tag('popconfirm');export const Button=tag('button');export const Switch=tag('switch');export const Modal=tag('modal');globalThis.__ftAntdMessages=messages`
+const ANTD_SRC = `const tag=n=>({__tag:n});const messages=[];const Input=tag('input');Input.Password=tag('input-password');export const App={useApp:()=>({message:{success:m=>messages.push(['success',m]),error:m=>messages.push(['error',m])}})};export{Input};export const InputNumber=tag('input-number');export const Segmented=tag('segmented');export const Popconfirm=tag('popconfirm');export const Popover=tag('popover');export const Button=tag('button');export const Switch=tag('switch');export const Modal=tag('modal');globalThis.__ftAntdMessages=messages`
 
 const ICONS_SRC = `const tag=n=>({__tag:n});export const EditOutlined=tag('icon-edit');export const DeleteOutlined=tag('icon-delete');export const PlusOutlined=tag('icon-plus')`
 
@@ -231,6 +231,7 @@ function walk(node, out = []) {
   }
   if (typeof node !== 'object') return out
   out.push(node)
+  if (node.type === 'popover' && node.props?.open && node.props?.content) walk(node.props.content, out)
   for (const child of node.children || []) walk(child, out)
   return out
 }
@@ -1128,6 +1129,7 @@ quotasMap = {
       FATIAO_BONUS_WINDOW({
         bonusStatus: 'stage1_granted',
         availableUsd: 1,
+        heldUsd: 0.5,
         grantedUsd: 1,
         pendingUsd: 4,
         totalUsd: 5,
@@ -1182,26 +1184,86 @@ check('the other connected provider still renders its QuotaRing', !!claudeRow &&
 check('no balance block leaks into a non-FatiaoAI row', !!claudeRow && elements(walk(claudeRow)).every(n => n.props?.['data-ft-oauth-fatiao-balance'] === undefined))
 check('FatiaoAI readout has zero raw i18n keys', !/oauth\./.test(texts(walk(balanceBlock[0] ?? [])).join('')), JSON.stringify(texts(walk(balanceBlock[0] ?? [])).join('')))
 
-console.log('[F4a] FatiaoAI web links on the signed-in wallet + nowhere else')
-const walletLinks = elements(fatiaoRowTree).filter(n => n.props?.['data-ft-fatiao-web-links'] === '1')
-check('the signed-in wallet renders [data-ft-fatiao-web-links="1"]', walletLinks.length === 1, `count=${walletLinks.length}`)
-check('the wallet link row lives inside .ft-oauth-balance-block', walletLinks.length === 1 && walk(balanceBlock[0]).includes(walletLinks[0]), 'link row outside the balance block')
-const pricingLink = elements(fatiaoRowTree).find(n => n.props?.['data-ft-fatiao-pricing-link'] === '1')
-const docsLink = elements(fatiaoRowTree).find(n => n.props?.['data-ft-fatiao-docs-link'] === '1')
-check('the wallet renders a pricing link', !!pricingLink, 'pricing link missing')
-check('the wallet renders a docs link', !!docsLink, 'docs link missing')
-check('the pricing link is localized', pricingLink && texts(walk(pricingLink)).join('') === `${t('en', 'oauth.fatiao.links.pricing')} →`, JSON.stringify(pricingLink ? texts(walk(pricingLink)).join('') : null))
-check('the docs link is localized', docsLink && texts(walk(docsLink)).join('') === `${t('en', 'oauth.fatiao.links.docs')} →`, JSON.stringify(docsLink ? texts(walk(docsLink)).join('') : null))
-check('a non-FatiaoAI row renders NO wallet links', !!claudeRow && elements(walk(claudeRow)).every(n => n.props?.['data-ft-fatiao-web-links'] === undefined && n.props?.['data-ft-fatiao-pricing-link'] === undefined))
+console.log('[F4a] Unified FatiaoAI balance popover: trigger + menu actions')
+const triggerEl = elements(fatiaoRowTree).find(n => n.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1')
+check('the balance trigger is a button with menu aria attributes',
+  triggerEl && triggerEl.type === 'button' && triggerEl.props?.['aria-haspopup'] === 'menu' && triggerEl.props?.['aria-expanded'] === false && triggerEl.props?.['aria-label'] === t('en', 'oauth.fatiao.balance.menuAria'),
+  JSON.stringify(triggerEl ? { type: triggerEl.type, props: triggerEl.props } : null))
+check('the trigger carries .ft-oauth-balance-block.ft-oauth-balance-trigger classes',
+  triggerEl && typeof triggerEl.props?.className === 'string' && triggerEl.props.className.includes('ft-oauth-balance-block') && triggerEl.props.className.includes('ft-oauth-balance-trigger'),
+  triggerEl?.props?.className)
+check('the trigger renders the subtle caret', triggerEl && texts(walk(triggerEl)).join('').includes('▾'), JSON.stringify(triggerEl ? texts(walk(triggerEl)) : null))
+const fatiaoRowPopovers = byType(fatiaoRowTree, 'popover')
+check('the balance trigger is rendered inside <Popover>', fatiaoRowPopovers.length === 1 && walk(fatiaoRowPopovers[0]).includes(triggerEl), `count=${fatiaoRowPopovers.length}`)
+const popoverClosed = fatiaoRowPopovers[0]
+check('Popover preserves open/onOpenChange/content/trigger/placement',
+  popoverClosed && popoverClosed.props?.open === false && typeof popoverClosed.props?.onOpenChange === 'function' && popoverClosed.props?.content != null && popoverClosed.props?.trigger === 'click' && popoverClosed.props?.placement === 'bottomRight',
+  JSON.stringify(popoverClosed ? Object.keys(popoverClosed.props || {}) : null))
+check('the connected row no longer renders the inline fatiao web links', fatiaoRowTree.every(n => n.props?.['data-ft-fatiao-web-links'] === undefined))
+check('the popover menu is not exposed while closed', elements(fatiaoRowTree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
+const fatiaoActionsClosed = elements(fatiaoRowTree).find(n => n.props?.className === 'ft-oauth-row-actions' && walk(n).some(k => k.props?.['data-ft-oauth-manage-models'] === FATIAOAI_OAUTH_PROVIDER_ID))
+check('standalone Top Up button is absent from .ft-oauth-row-actions', !!fatiaoActionsClosed && byProp(walk(fatiaoActionsClosed), 'data-ft-oauth-fatiao-topup', '1').length === 0)
+check('a non-FatiaoAI row renders no balance popover and no topup/pricing/usage/docs links',
+  !!claudeRow && elements(walk(claudeRow)).every(n => n.props?.['data-ft-oauth-fatiao-balance-trigger'] === undefined && n.props?.['data-ft-oauth-fatiao-topup'] === undefined && n.props?.['data-ft-fatiao-pricing-link'] === undefined && n.props?.['data-ft-fatiao-usage-link'] === undefined && n.props?.['data-ft-fatiao-docs-link'] === undefined)
+  && byType(walk(claudeRow), 'popover').length === 0)
+popoverClosed.props.onOpenChange(true)
+tree = render()
+const openFatiaoRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
+const openFatiaoTree = openFatiaoRow ? walk(openFatiaoRow) : []
+const openMenu = elements(openFatiaoTree).find(n => n.props?.['data-ft-oauth-fatiao-menu'] === '1')
+check('opening the popover renders [data-ft-oauth-fatiao-menu="1"] role=menu', openMenu && openMenu.props?.role === 'menu' && openMenu.props?.className === 'ft-fatiao-balance-menu', JSON.stringify(openMenu ? openMenu.props : null))
+const menuHeader = elements(openFatiaoTree).find(n => n.props?.['data-ft-oauth-fatiao-menu-header'] === '1')
+const headerText = menuHeader ? texts(walk(menuHeader)).join(' ') : ''
+check('menu header shows the balance label and formatted USD amount', menuHeader && headerText.includes(t('en', 'oauth.fatiao.balance')) && headerText.includes('$1.00'), JSON.stringify(headerText))
+const heldEl = elements(openFatiaoTree).find(n => n.props?.['data-ft-oauth-fatiao-held'] === '1')
+check('menu header shows the reserved hold line when heldUsd > 0', heldEl && texts(walk(heldEl)).join('') === t('en', 'oauth.fatiao.balance.held', { amount: '$0.50' }), JSON.stringify(heldEl ? texts(walk(heldEl)).join('') : null))
+const headerBonusEl = menuHeader ? elements(walk(menuHeader)).find(n => n.props?.['data-ft-oauth-fatiao-bonus-status'] === 'stage1_granted') : null
+check('menu header shows the Steam bonus stage hint', headerBonusEl && texts(walk(headerBonusEl)).join('') === t('en', 'oauth.fatiao.bonus.stage1_granted', { pending: '$4.00', days: '12' }), JSON.stringify(headerBonusEl ? texts(walk(headerBonusEl)).join('') : null))
+const menuTopup = elements(openFatiaoTree).find(n => n.props?.['data-ft-oauth-fatiao-topup'] === '1')
+const menuPricing = elements(openFatiaoTree).find(n => n.props?.['data-ft-fatiao-pricing-link'] === '1')
+const menuUsage = elements(openFatiaoTree).find(n => n.props?.['data-ft-fatiao-usage-link'] === '1')
+const menuDocs = elements(openFatiaoTree).find(n => n.props?.['data-ft-fatiao-docs-link'] === '1')
+check('menu exposes all 4 actions as role=menuitem buttons',
+  [menuTopup, menuPricing, menuUsage, menuDocs].every(b => b && b.type === 'button' && b.props?.role === 'menuitem'),
+  JSON.stringify([menuTopup, menuPricing, menuUsage, menuDocs].map(b => (b ? { type: b.type, role: b.props?.role } : null))))
+check('Top Up item is localized and primary', menuTopup && texts(walk(menuTopup)).join('') === t('en', 'oauth.fatiao.topup.button') && menuTopup.props?.className?.includes('ft-fatiao-balance-menu-item--primary'), JSON.stringify(menuTopup ? texts(walk(menuTopup)).join('') : null))
+check('Pricing item is localized', menuPricing && texts(walk(menuPricing)).join('') === t('en', 'oauth.fatiao.menu.pricing'), JSON.stringify(menuPricing ? texts(walk(menuPricing)).join('') : null))
+check('Usage Details item is localized', menuUsage && texts(walk(menuUsage)).join('') === t('en', 'oauth.fatiao.menu.usageDetails'), JSON.stringify(menuUsage ? texts(walk(menuUsage)).join('') : null))
+check('Docs item is localized and secondary', menuDocs && texts(walk(menuDocs)).join('') === t('en', 'oauth.fatiao.links.docs') && menuDocs.props?.className?.includes('ft-fatiao-balance-menu-item--secondary'), JSON.stringify(menuDocs ? texts(walk(menuDocs)).join('') : null))
+const reopenFatiaoPopover = () => {
+  const p = byType(tree, 'popover').find(n => walk(n).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1'))
+  p.props.onOpenChange(true)
+  tree = render()
+}
 calls.length = 0
-pricingLink.props.onClick()
-check('clicking the wallet pricing link opens /models', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=en'), JSON.stringify(calls))
+menuPricing.props.onClick()
+tree = render()
+check('clicking Pricing opens /models?lang=en', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=en'), JSON.stringify(calls))
+check('clicking Pricing closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1') && byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]?.props['aria-expanded'] === false)
+reopenFatiaoPopover()
 calls.length = 0
-docsLink.props.onClick()
-check('clicking the wallet docs link opens /docs', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/docs?lang=en'), JSON.stringify(calls))
+elements(tree).find(n => n.props?.['data-ft-fatiao-usage-link'] === '1').props.onClick()
+tree = render()
+check('clicking Usage Details opens /console?tab=usage&lang=en', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/console?tab=usage&lang=en'), JSON.stringify(calls))
+check('clicking Usage Details closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
+reopenFatiaoPopover()
+calls.length = 0
+elements(tree).find(n => n.props?.['data-ft-fatiao-docs-link'] === '1').props.onClick()
+tree = render()
+check('clicking Docs opens /docs?lang=en', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/docs?lang=en'), JSON.stringify(calls))
+check('clicking Docs closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
+const { FatiaoTopupModal: FatiaoTopupModalNode } = await import('./FatiaoTopupModal.tsx')
+reopenFatiaoPopover()
+elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-topup'] === '1').props.onClick()
+tree = render()
+check('clicking Top Up closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1') && byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]?.props['aria-expanded'] === false)
+check('clicking Top Up mounts <FatiaoTopupModal>', elements(tree).filter(n => n.type === FatiaoTopupModalNode).length === 1)
+elements(tree).find(n => n.type === FatiaoTopupModalNode)?.props.onClose()
+tree = render()
 check('buildFatiaoWebUrl is the shared builder (zh-Hant -> zh-TW)', buildFatiaoWebUrl('/docs', 'zh-Hant') === 'https://fatiaoai.com/docs?lang=zh-TW', buildFatiaoWebUrl('/docs', 'zh-Hant'))
+check('buildFatiaoWebUrl builds the console usage URL', buildFatiaoWebUrl('/console', 'zh', { query: { tab: 'usage' } }) === 'https://fatiaoai.com/console?tab=usage&lang=zh', buildFatiaoWebUrl('/console', 'zh', { query: { tab: 'usage' } }))
 
-console.log('[F4a2] zh wallet links are localized')
+console.log('[F4a2] zh popover menu is localized and opens zh URLs')
 quotasMap = {
   [FATIAOAI_OAUTH_PROVIDER_ID]: {
     providerId: FATIAOAI_OAUTH_PROVIDER_ID,
@@ -1218,14 +1280,137 @@ providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoA
 setLocale('zh')
 Runtime.reset()
 tree = await mount()
-const zhFatiaoRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
-const zhFatiaoTree = zhFatiaoRow ? walk(zhFatiaoRow) : []
-const zhPricingLink = elements(zhFatiaoTree).find(n => n.props?.['data-ft-fatiao-pricing-link'] === '1')
-check('zh wallet pricing link uses 模型价格', zhPricingLink && texts(walk(zhPricingLink)).join('') === `${t('zh', 'oauth.fatiao.links.pricing')} →`, JSON.stringify(zhPricingLink ? texts(walk(zhPricingLink)).join('') : null))
+byType(tree, 'popover').find(n => walk(n).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1')).props.onOpenChange(true)
+tree = render()
+const zhMenuPricing = elements(tree).find(n => n.props?.['data-ft-fatiao-pricing-link'] === '1')
+const zhMenuUsage = elements(tree).find(n => n.props?.['data-ft-fatiao-usage-link'] === '1')
+const zhMenuDocs = elements(tree).find(n => n.props?.['data-ft-fatiao-docs-link'] === '1')
+check('zh menu pricing link uses 价格', zhMenuPricing && texts(walk(zhMenuPricing)).join('') === t('zh', 'oauth.fatiao.menu.pricing'), JSON.stringify(zhMenuPricing ? texts(walk(zhMenuPricing)).join('') : null))
+check('zh menu usage link uses 明细', zhMenuUsage && texts(walk(zhMenuUsage)).join('') === t('zh', 'oauth.fatiao.menu.usageDetails'), JSON.stringify(zhMenuUsage ? texts(walk(zhMenuUsage)).join('') : null))
+check('zh menu docs link uses 文档', zhMenuDocs && texts(walk(zhMenuDocs)).join('') === t('zh', 'oauth.fatiao.links.docs'), JSON.stringify(zhMenuDocs ? texts(walk(zhMenuDocs)).join('') : null))
 calls.length = 0
-zhPricingLink.props.onClick()
-check('zh wallet pricing link opens ?lang=zh', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=zh'), JSON.stringify(calls))
+zhMenuPricing.props.onClick()
+tree = render()
+check('zh Pricing opens /models?lang=zh', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=zh'), JSON.stringify(calls))
+check('zh Pricing closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
+reopenFatiaoPopover()
+calls.length = 0
+elements(tree).find(n => n.props?.['data-ft-fatiao-usage-link'] === '1').props.onClick()
+tree = render()
+check('zh Usage Details opens /console?tab=usage&lang=zh', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/console?tab=usage&lang=zh'), JSON.stringify(calls))
+check('zh Usage Details closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
+reopenFatiaoPopover()
+calls.length = 0
+elements(tree).find(n => n.props?.['data-ft-fatiao-docs-link'] === '1').props.onClick()
+tree = render()
+check('zh Docs opens /docs?lang=zh', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/docs?lang=zh'), JSON.stringify(calls))
+check('zh Docs closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
 setLocale('en')
+
+console.log('[F4a3] Balance popover Escape, sign-out, disconnect, error/expired states')
+providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+quotasMap = {
+  [FATIAOAI_OAUTH_PROVIDER_ID]: {
+    providerId: FATIAOAI_OAUTH_PROVIDER_ID,
+    status: 'ok',
+    source: 'active',
+    quotaSupport: 'active',
+    windows: [FATIAO_BALANCE_WINDOW(2, '$2.00')],
+  },
+}
+Runtime.reset()
+tree = await mount()
+byType(tree, 'popover')[0].props.onOpenChange(true)
+tree = render()
+const escapeMenu = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-menu'] === '1')
+check('open balance menu exposes a React onKeyDown handler', !!escapeMenu && typeof escapeMenu.props?.onKeyDown === 'function', JSON.stringify(escapeMenu ? Object.keys(escapeMenu.props || {}) : null))
+let escapePrevented = 0
+let escapeStopped = 0
+if (escapeMenu?.props?.onKeyDown) {
+  escapeMenu.props.onKeyDown({
+    key: 'Escape',
+    preventDefault: () => { escapePrevented++ },
+    stopPropagation: () => { escapeStopped++ },
+  })
+}
+tree = render()
+check('Escape on the menu calls preventDefault()', escapePrevented === 1, `prevented=${escapePrevented}`)
+check('Escape on the menu calls stopPropagation()', escapeStopped === 1, `stopped=${escapeStopped}`)
+check('Escape on the menu closes the balance popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1') && byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]?.props['aria-expanded'] === false, JSON.stringify(byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]?.props?.['aria-expanded']))
+
+// handleSignOut on fatiaoai-oauth closes an open popover.
+byType(tree, 'popover')[0].props.onOpenChange(true)
+tree = render()
+check('popover re-opened before sign out', elements(tree).some(n => n.props?.['data-ft-oauth-fatiao-menu'] === '1'))
+const signOutFatiaoRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
+const signOutBtn = signOutFatiaoRow ? elements(walk(signOutFatiaoRow)).find(n => n.type === 'button' && texts(walk(n)).join('').trim() === t('en', 'oauth.actions.signout')) : null
+check('FatiaoAI row exposes the Sign out button', !!signOutBtn)
+await signOutBtn?.props.onClick()
+tree = render()
+check('handleSignOut on fatiaoai-oauth closes an open balance popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1') && byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]?.props['aria-expanded'] === false, JSON.stringify(byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]?.props?.['aria-expanded']))
+
+// External oauth_providers_changed disconnect closes the popover, and re-login in
+// the same Settings session must not resurrect a stale open state.
+byType(tree, 'popover')[0].props.onOpenChange(true)
+tree = render()
+check('popover open before external disconnect', elements(tree).some(n => n.props?.['data-ft-oauth-fatiao-menu'] === '1'))
+const providerEventListener = eventListeners[eventListeners.length - 1]
+check('provider change listener is registered', typeof providerEventListener === 'function')
+providersList = []
+providerEventListener({ type: 'oauth_providers_changed' })
+await new Promise(r => setTimeout(r, 15))
+providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+providerEventListener({ type: 'oauth_providers_changed' })
+await new Promise(r => setTimeout(r, 15))
+tree = render()
+check('external disconnect closes the popover and re-login does not auto-reopen it', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1') && byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]?.props['aria-expanded'] === false, JSON.stringify(byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]?.props?.['aria-expanded']))
+
+for (const status of ['error', 'expired']) {
+  providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+  quotasMap = {
+    [FATIAOAI_OAUTH_PROVIDER_ID]: status === 'error'
+      ? { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'error', windows: [], error: 'Upstream 503' }
+      : { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'expired', windows: [] },
+  }
+  Runtime.reset()
+  tree = await mount()
+  const statePopover = byType(tree, 'popover')[0]
+  check(`${status} snapshot state still renders a balance popover trigger`, !!statePopover && byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1').length === 1)
+  statePopover?.props.onOpenChange(true)
+  tree = render()
+  const stateMenu = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-menu'] === '1')
+  check(`opening the popover in ${status} snapshot state mounts [data-ft-oauth-fatiao-menu="1"]`, !!stateMenu, JSON.stringify(stateMenu ? stateMenu.props : null))
+  check(`${status} state menu exposes all 4 actions`,
+    !!stateMenu && ['data-ft-oauth-fatiao-topup', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link', 'data-ft-fatiao-docs-link'].every(attr => elements(walk(stateMenu)).some(n => n.props?.[attr] === '1')),
+    JSON.stringify(elements(walk(stateMenu ?? [])).map(n => Object.keys(n.props || {}).filter(k => k.startsWith('data-ft-'))).flat()))
+}
+setLocale('en')
+
+console.log('[F4a4] buildFatiaoWebUrl canonical lang + focus-visible CSS guard')
+check('buildFatiaoWebUrl drops a caller-supplied lang and emits one canonical lang',
+  buildFatiaoWebUrl('/console', 'zh', { query: { tab: 'usage', lang: 'xx' } }) === 'https://fatiaoai.com/console?tab=usage&lang=zh',
+  buildFatiaoWebUrl('/console', 'zh', { query: { tab: 'usage', lang: 'xx' } }))
+const cssRuleBodyFor = (css, selector) => {
+  const start = css.indexOf(selector)
+  if (start < 0) return null
+  const open = css.indexOf('{', start)
+  if (open < 0) return null
+  const between = css.slice(start, open)
+  if (between.includes('}') || between.includes(';')) return null
+  const close = css.indexOf('}', open)
+  return close > open ? css.slice(open + 1, close) : null
+}
+const baseFocusCss = cssRuleBodyFor(appCssSrc, '.ft-fatiao-balance-menu-item:focus-visible')
+check('CSS .ft-fatiao-balance-menu-item:focus-visible rule exists', baseFocusCss !== null)
+check('CSS .ft-fatiao-balance-menu-item:focus-visible does NOT set color: var(--ft-focus)', !!baseFocusCss && !/color\s*:\s*var\(--ft-focus\)/.test(baseFocusCss), baseFocusCss)
+check('CSS .ft-fatiao-balance-menu-item:focus-visible uses an outline ring + title text color',
+  !!baseFocusCss && /outline\s*:\s*2px\s+solid\s+var\(--ft-focus\)/.test(baseFocusCss) && /color\s*:\s*var\(--ft-text-title\)/.test(baseFocusCss), baseFocusCss)
+const primaryFocusCss = cssRuleBodyFor(appCssSrc, '.ft-fatiao-balance-menu-item--primary:focus-visible')
+check('CSS .ft-fatiao-balance-menu-item--primary:focus-visible rule exists', primaryFocusCss !== null)
+check('CSS .ft-fatiao-balance-menu-item--primary:focus-visible preserves var(--ft-accent-text)',
+  !!primaryFocusCss && /color\s*:\s*var\(--ft-accent-text\)/.test(primaryFocusCss) && /background\s*:\s*var\(--ft-accent-hover\)/.test(primaryFocusCss), primaryFocusCss)
+check('CSS .ft-fatiao-balance-menu-item--primary:focus-visible:hover keeps var(--ft-accent-text)',
+  appCssSrc.includes('.ft-fatiao-balance-menu-item--primary:focus-visible:hover') && !!primaryFocusCss && /color\s*:\s*var\(--ft-accent-text\)/.test(primaryFocusCss))
 
 console.log('[F4b] a distinct planBadge (Steam) IS still rendered as a pill')
 providersList = [
@@ -1281,11 +1466,20 @@ Runtime.reset()
 tree = await mount()
 const loadingAmount = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-balance-state'] === 'loading')
 check('no snapshot yet → localized loading copy', loadingAmount && texts(walk(loadingAmount)).join('') === t('en', 'oauth.fatiao.balanceLoading'), JSON.stringify(loadingAmount ? texts(walk(loadingAmount)).join('') : null))
+const loadingTrigger = byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]
+check('loading state still renders the popover trigger inside <Popover>', !!loadingTrigger && byType(tree, 'popover').length === 1 && walk(byType(tree, 'popover')[0]).includes(loadingTrigger))
+byType(tree, 'popover')[0].props.onOpenChange(true)
+tree = render()
+const loadingMenu = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-menu'] === '1')
+check('loading state popover still exposes Top Up/Pricing/Usage/Docs',
+  !!loadingMenu && ['data-ft-oauth-fatiao-topup', 'data-ft-fatiao-pricing-link', 'data-ft-fatiao-usage-link', 'data-ft-fatiao-docs-link'].every(attr => elements(walk(loadingMenu)).some(n => n.props?.[attr] === '1')))
 quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'unavailable', quotaSupport: 'active', windows: [] } }
 Runtime.reset()
 tree = await mount()
 const unavailableAmount = elements(tree).find(n => n.props?.['data-ft-oauth-fatiao-balance-state'] === 'unavailable')
 check('unavailable snapshot → oauth.quota.unavailable copy', unavailableAmount && texts(walk(unavailableAmount)).join('') === t('en', 'oauth.quota.unavailable'), JSON.stringify(unavailableAmount ? texts(walk(unavailableAmount)).join('') : null))
+const unavailableTrigger = byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]
+check('unavailable state still renders the popover trigger inside <Popover>', !!unavailableTrigger && byType(tree, 'popover').length === 1 && walk(byType(tree, 'popover')[0]).includes(unavailableTrigger))
 
 console.log('[F6] FatiaoAI email/password form in the login card')
 providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
@@ -1426,6 +1620,9 @@ calls.length = 0
 setLocale('en')
 Runtime.reset()
 tree = await mount()
+check('closed balance popover exposes no Top Up button', byProp(tree, 'data-ft-oauth-fatiao-topup', '1').length === 0)
+byType(tree, 'popover').find(n => walk(n).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1')).props.onOpenChange(true)
+tree = render()
 const topupButtons = byProp(tree, 'data-ft-oauth-fatiao-topup', '1')
 check('connected fatiaoai-oauth row renders [data-ft-oauth-fatiao-topup="1"]', topupButtons.length === 1, `count=${topupButtons.length}`)
 check('the Top Up button is localized', topupButtons.length === 1 && texts(walk(topupButtons[0])).join('') === t('en', 'oauth.fatiao.topup.button'), JSON.stringify(topupButtons.length === 1 ? texts(walk(topupButtons[0])).join('') : null))
