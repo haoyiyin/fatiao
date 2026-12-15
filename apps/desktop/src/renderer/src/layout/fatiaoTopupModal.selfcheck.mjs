@@ -284,6 +284,11 @@ check('buildFatiaoWebUrl maps zh variants to zh', ['zh', 'zh-CN', 'zh-Hans', 'zh
 check('buildFatiaoWebUrl maps zh-TW / zh-HK / zh-Hant to zh-TW', ['zh-TW', 'zh-HK', 'zh-Hant', 'zh_hant'].every((l) => buildFatiaoWebUrl('/models', l) === 'https://fatiaoai.com/models?lang=zh-TW'), ['zh-TW', 'zh-HK', 'zh-Hant', 'zh_hant'].map((l) => `${l}=${buildFatiaoWebUrl('/models', l)}`).join(','))
 check('buildFatiaoWebUrl maps ja/ko/es/fr/de and drops region suffixes', buildFatiaoWebUrl('/models', 'ja-JP') === 'https://fatiaoai.com/models?lang=ja' && buildFatiaoWebUrl('/models', 'ko-KR') === 'https://fatiaoai.com/models?lang=ko' && buildFatiaoWebUrl('/models', 'es-MX') === 'https://fatiaoai.com/models?lang=es' && buildFatiaoWebUrl('/models', 'fr-FR') === 'https://fatiaoai.com/models?lang=fr' && buildFatiaoWebUrl('/models', 'de-DE') === 'https://fatiaoai.com/models?lang=de', ['ja-JP', 'ko-KR', 'es-MX', 'fr-FR', 'de-DE'].map((l) => `${l}=${buildFatiaoWebUrl('/models', l)}`).join(','))
 check('buildFatiaoWebUrl falls back to en for unsupported/empty locales', ['ru', 'vi', 'ar', '', undefined, 'xx'].every((l) => buildFatiaoWebUrl('/models', l) === 'https://fatiaoai.com/models?lang=en'), ['ru', 'vi', 'ar', '', 'xx'].map((l) => `${l}=${buildFatiaoWebUrl('/models', l)}`).join(','))
+check('buildFatiaoWebUrl builds the console usage URL with query before lang (zh)', buildFatiaoWebUrl('/console', 'zh', { query: { tab: 'usage' } }) === 'https://fatiaoai.com/console?tab=usage&lang=zh', buildFatiaoWebUrl('/console', 'zh', { query: { tab: 'usage' } }))
+check('buildFatiaoWebUrl builds the console usage URL with query before lang (en-US)', buildFatiaoWebUrl('/console', 'en-US', { query: { tab: 'usage' } }) === 'https://fatiaoai.com/console?tab=usage&lang=en', buildFatiaoWebUrl('/console', 'en-US', { query: { tab: 'usage' } }))
+check('buildFatiaoWebUrl keeps query key order and appends the hash', buildFatiaoWebUrl('/console', 'en', { query: { tab: 'usage', plan: 'pro' }, hash: 'top' }) === 'https://fatiaoai.com/console?tab=usage&plan=pro&lang=en#top', buildFatiaoWebUrl('/console', 'en', { query: { tab: 'usage', plan: 'pro' }, hash: 'top' }))
+check('buildFatiaoWebUrl skips empty/undefined query values', buildFatiaoWebUrl('/console', 'en', { query: { tab: 'usage', empty: '', missing: undefined } }) === 'https://fatiaoai.com/console?tab=usage&lang=en', buildFatiaoWebUrl('/console', 'en', { query: { tab: 'usage', empty: '', missing: undefined } }))
+check('buildFatiaoWebUrl string hash stays backward compatible (zh-Hant)', buildFatiaoWebUrl('/docs', 'zh-Hant', 'billing') === 'https://fatiaoai.com/docs?lang=zh-TW#billing', buildFatiaoWebUrl('/docs', 'zh-Hant', 'billing'))
 
 // ── 2. source guards ────────────────────────────────────────────────────────
 console.log('\n[2] source guards')
@@ -302,7 +307,19 @@ check('fatiaoTopupModalModel.ts never uses workshopOpenExternal', !modelSrc.incl
 const quotaModelSrc = readFileSync(join(HERE, 'quotaRingModel.ts'), 'utf-8')
 check('quotaRingModel.ts zero emoji', !/\p{Extended_Pictographic}/u.test(quotaModelSrc), 'emoji found')
 check('FatiaoTopupModal.tsx has no data-ft-account-* marker', !/data-ft-account-/.test(modalSrc), 'data-ft-account marker found')
-check('OAuthProvidersSection only renders the top-up door for FatiaoAI', /row\.id === FATIAOAI_OAUTH_PROVIDER_ID && \([\s\S]*?data-ft-oauth-fatiao-topup="1"/.test(sectionSrc), 'FatiaoAI-gated Top Up button missing')
+check(
+  'OAuthProvidersSection renders the top-up door inside the FatiaoAI-gated balance popover',
+  /row\.id === FATIAOAI_OAUTH_PROVIDER_ID\s*\?[\s\S]*?data-ft-oauth-fatiao-menu="1"[\s\S]*?data-ft-oauth-fatiao-topup="1"/.test(sectionSrc),
+  'FatiaoAI-gated balance popover Top Up item missing',
+)
+const actionsStart = sectionSrc.indexOf('ft-oauth-row-actions')
+const actionsEnd = actionsStart >= 0 ? sectionSrc.indexOf('</div>', actionsStart) : -1
+const actionsChunk = actionsStart >= 0 && actionsEnd > actionsStart ? sectionSrc.slice(actionsStart, actionsEnd) : ''
+check(
+  'OAuthProvidersSection has NO standalone action-row top-up button',
+  actionsStart >= 0 && actionsEnd > actionsStart && !actionsChunk.includes('data-ft-oauth-fatiao-topup'),
+  actionsChunk.slice(0, 240),
+)
 
 // ── 3. i18n parity: every used key in zh/en + all 7 packs ───────────────────
 console.log('\n[3] oauth.fatiao.topup.* i18n parity')

@@ -158,6 +158,10 @@ export type MessageKey =
   | 'oauth.fatiao.loginSubmit'
   | 'oauth.fatiao.balance'
   | 'oauth.fatiao.balanceLoading'
+  | 'oauth.fatiao.balance.held'
+  | 'oauth.fatiao.balance.menuAria'
+  | 'oauth.fatiao.menu.pricing'
+  | 'oauth.fatiao.menu.usageDetails'
   | 'oauth.fatiao.bonus.claimable'
   | 'oauth.fatiao.bonus.stage1_granted'
   | 'oauth.fatiao.bonus.unlocked'
@@ -1006,6 +1010,10 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.loginSubmit': '登录',
   'oauth.fatiao.balance': '余额',
   'oauth.fatiao.balanceLoading': '正在读取余额…',
+  'oauth.fatiao.balance.held': '冻结中 {amount}',
+  'oauth.fatiao.balance.menuAria': 'FatiaoAI 余额与账单菜单',
+  'oauth.fatiao.menu.pricing': '价格',
+  'oauth.fatiao.menu.usageDetails': '明细',
   'oauth.fatiao.bonus.claimable': '体验金待领取',
   'oauth.fatiao.bonus.stage1_granted': '待解锁 {pending} · 剩余 {days} 天或首充解锁',
   'oauth.fatiao.bonus.unlocked': '体验金已全部解锁',
@@ -1864,6 +1872,10 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.loginSubmit': 'Sign in',
   'oauth.fatiao.balance': 'Balance',
   'oauth.fatiao.balanceLoading': 'Reading balance…',
+  'oauth.fatiao.balance.held': 'Reserved {amount}',
+  'oauth.fatiao.balance.menuAria': 'FatiaoAI balance and billing menu',
+  'oauth.fatiao.menu.pricing': 'Pricing',
+  'oauth.fatiao.menu.usageDetails': 'Usage Details',
   'oauth.fatiao.bonus.claimable': 'Credit available to claim',
   'oauth.fatiao.bonus.stage1_granted': '+{pending} pending · {days}d left or first top-up',
   'oauth.fatiao.bonus.unlocked': 'Credit fully unlocked',
