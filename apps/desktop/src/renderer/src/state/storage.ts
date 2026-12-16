@@ -586,7 +586,6 @@ export function saveSessions(store: SessionsStore): void {
         return
       } catch (err2) {
         console.error('[storage] saveSessions failed even after dropping _lastPages', err2)
-        try { localStorage.removeItem(STORAGE_KEY_SESSIONS) } catch {}
         notifySaveFailureOnce(err2)
         return
       }

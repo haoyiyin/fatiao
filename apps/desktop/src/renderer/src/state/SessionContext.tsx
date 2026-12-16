@@ -586,7 +586,7 @@ export function createInitialState(): SessionsStore {
     return drainPendingToExistingAssistants({
       ...s,
       permissionMode: migratePermissionMode(s.permissionMode),
-      ...(isMainChat(s.id) && bootDraft ? { draftText: bootDraft } : {}),
+      ...(s.id === bootMainId && bootDraft ? { draftText: bootDraft } : {}),
     })
   })
   // 老缓存里没有主 chat 行（升级前的存储）⇒ 补一条插到最前；已有就原样保留，
@@ -1285,13 +1285,14 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
     case 'ui/closeBrowserTab': {
       const tabs = artifactTabsOf(state)
       let neighbor: TabEntry | null = null
+      let wasActive = false
       const closed = mapSession(state, action.sessionId, (s) => {
         const list = s.openedBrowserTabs ?? []
         const idx = list.findIndex((t) => t.id === action.tabId)
         if (idx < 0) return s
         const remaining = list.filter((t) => t.id !== action.tabId)
         const before = ensureOrder(s, tabs)
-        neighbor = s.activeBrowserTabId === action.tabId ? neighborAfterRemove(before, 'browser', action.tabId) : null
+        wasActive = !!(s.activeBrowserTabId === action.tabId); neighbor = s.activeBrowserTabId === action.tabId ? neighborAfterRemove(before, 'browser', action.tabId) : null
         const order = removeTab(before, 'browser', action.tabId)
         let activeBrowserTabId = s.activeBrowserTabId
         let activeWorkspaceRoot = s.activeWorkspaceRoot
@@ -1317,6 +1318,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         return { ...s, openedBrowserTabs: remaining, activeBrowserTabId, activeWorkspaceRoot, activeComputerTab, workspaceTabOrder: order }
       })
       // `artifact` neighbour ⇒ that global tab takes over; otherwise nothing artifact-shaped shows.
+      if (!wasActive) return closed
       const artifactNeighbor = neighbor as TabEntry | null
       return setArtifactActivation(
         closed,
@@ -1402,10 +1404,11 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       // Close a computer tab: clear openedComputerBotId, activeComputerTab, remove from order
       const tabs = artifactTabsOf(state)
       let neighbor: TabEntry | null = null
+      let wasActive = false
       const closed = mapSession(state, action.sessionId, (s) => {
         if (s.openedComputerBotId !== action.botId) return s
         const before = ensureOrder(s, tabs)
-        neighbor = s.activeComputerTab ? neighborAfterRemove(before, 'computer', action.botId) : null
+        wasActive = !!(s.activeComputerTab); neighbor = s.activeComputerTab ? neighborAfterRemove(before, 'computer', action.botId) : null
         const order = removeComputerTab(before, action.botId)
         let activeComputerTab = s.activeComputerTab
         let activeBrowserTabId = s.activeBrowserTabId
@@ -1437,6 +1440,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         }
       })
       // Activate neighbor artifact if present
+      if (!wasActive) return closed
       const artifactNeighbor = neighbor as TabEntry | null
       return setArtifactActivation(
         closed,
@@ -1482,13 +1486,14 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
     case 'ui/closeWorkspaceTab': {
       const tabs = artifactTabsOf(state)
       let neighbor: TabEntry | null = null
+      let wasActive = false
       const closed = mapSession(state, action.sessionId, (s) => {
         const prev = s.workspaces ?? {}
         if (!prev[action.root]) return s
         const remaining = { ...prev }
         delete remaining[action.root]
         const before = ensureOrder(s, tabs)
-        neighbor = s.activeWorkspaceRoot === action.root ? neighborAfterRemove(before, 'workspace', action.root) : null
+        wasActive = !!(s.activeWorkspaceRoot === action.root); neighbor = s.activeWorkspaceRoot === action.root ? neighborAfterRemove(before, 'workspace', action.root) : null
         const order = removeTab(before, 'workspace', action.root)
         let activeWorkspaceRoot = s.activeWorkspaceRoot
         let activeBrowserTabId = s.activeBrowserTabId
@@ -1520,6 +1525,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
           workspaceTabOrder: order,
         }
       })
+      if (!wasActive) return closed
       const artifactNeighbor = neighbor as TabEntry | null
       return setArtifactActivation(
         closed,

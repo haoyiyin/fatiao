@@ -97,7 +97,19 @@ assert(/rAFScrollRef/.test(mlSrc), 'ML uses rAF for coalesced programmatic scrol
 assert(/programmaticRef/.test(mlSrc), 'ML uses programmaticRef guard')
 assert(/ft-chat-jump-bottom/.test(mlSrc), 'ML renders jump-to-bottom pill')
 assert(/ft-chat-messages-wrap/.test(mlSrc), 'ML wraps messages in ft-chat-messages-wrap')
-assert(/window\.requestAnimationFrame\(\(\) => \{\s*window\.requestAnimationFrame\(\(\) => \{ programmaticRef\.current = false \}\)/s.test(mlSrc.replace(/\s+/g, ' ')), 'ML clears programmaticRef via nested RAF')
+const normalizedMl = mlSrc.replace(/\s+/g, ' ')
+assert(
+  /window\.requestAnimationFrame\(\(\) => \{ window\.requestAnimationFrame\(\(\) => \{[^}]*if \(programmaticGenRef\.current === gen\) programmaticRef\.current = false/s.test(normalizedMl),
+  'ML clears programmaticRef via nested RAF only for the arming generation',
+)
+assert(
+  /const gen = \+\+programmaticGenRef\.current programmaticRef\.current = true innerEl\.scrollTop = innerEl\.scrollHeight prevScrollTopRef\.current = innerEl\.scrollTop clearProgrammaticSoon\(gen\)/.test(normalizedMl),
+  'ML scheduleReattach arms + generation-releases programmaticRef so it cannot stick at bottom',
+)
+assert(
+  /useEffect\(\(\) => \{ atTopHintRef\.current = false setAtTopReached\(false\) stickRef\.current = true setDetached\(false\) prevScrollTopRef\.current = 0 \}, \[active\?\.id\]\)/.test(normalizedMl),
+  'ML resets scroll-detached state on session switch',
+)
 
 // ---- source guards on MessageBubble.tsx (ThinkingScroll) ----
 const mbSrc = readFileSync(join(here, 'MessageBubble.tsx'), 'utf8')
