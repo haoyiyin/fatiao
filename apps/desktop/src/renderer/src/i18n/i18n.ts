@@ -189,6 +189,8 @@ export type MessageKey =
   | 'oauth.fatiao.topup.sandbox'
   | 'oauth.fatiao.topup.disabled'
   | 'oauth.fatiao.topup.feeNote'
+  | 'oauth.fatiao.topup.payAmount'
+  | 'oauth.fatiao.topup.creditAmount'
   | 'oauth.fatiao.topup.loading'
   | 'oauth.fatiao.topup.loadError'
   | 'oauth.fatiao.topup.initiating'
@@ -1098,7 +1100,9 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.topup.stage1Hint': '完成首次真实充值即可立即解锁剩余 {amount} 余额！',
   'oauth.fatiao.topup.sandbox': '沙盒环境',
   'oauth.fatiao.topup.disabled': '服务端暂未开放 Steam 应用内充值。',
-  'oauth.fatiao.topup.feeNote': '含 {percent} Steam 平台费',
+  'oauth.fatiao.topup.feeNote': '含 Steam 平台费',
+  'oauth.fatiao.topup.payAmount': '支付 {amount}',
+  'oauth.fatiao.topup.creditAmount': '到账 {amount}',
   'oauth.fatiao.topup.loading': '正在加载充值档位…',
   'oauth.fatiao.topup.loadError': '无法加载充值档位，请稍后再试。',
   'oauth.fatiao.topup.initiating': '正在创建 Steam 订单…',
@@ -2018,7 +2022,9 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.topup.stage1Hint': 'Complete your first top-up to unlock the remaining {amount} balance immediately!',
   'oauth.fatiao.topup.sandbox': 'Sandbox',
   'oauth.fatiao.topup.disabled': 'Steam in-app top-up is not enabled on the server yet.',
-  'oauth.fatiao.topup.feeNote': 'Includes {percent} Steam platform fee',
+  'oauth.fatiao.topup.feeNote': 'Includes Steam platform fee',
+  'oauth.fatiao.topup.payAmount': 'Pay {amount}',
+  'oauth.fatiao.topup.creditAmount': 'Credit {amount}',
   'oauth.fatiao.topup.loading': 'Loading top-up packs…',
   'oauth.fatiao.topup.loadError': 'Could not load top-up packs. Try again later.',
   'oauth.fatiao.topup.initiating': 'Creating Steam order...',

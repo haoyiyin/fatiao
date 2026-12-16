@@ -149,14 +149,14 @@ function defaultCatalog(overrides = {}) {
     value: {
       enabled: true,
       sandbox: false,
-      platformFeeBps: 3000,
+      platformFeeBps: 5000,
       dailyCapUsd: '$100.00',
       monthlyCapUsd: '$300.00',
       packs: [
-        pack('pack_5', 500, 715),
-        pack('pack_10', 1000, 1430),
-        pack('pack_20', 2000, 2860),
-        pack('pack_50', 5000, 7150),
+        pack('pack_5', 500, 750),
+        pack('pack_10', 1000, 1500),
+        pack('pack_20', 2000, 3000),
+        pack('pack_50', 5000, 7500),
       ],
       ...overrides,
     },
@@ -376,15 +376,34 @@ check('packs are fetched once on open', calls.filter((c) => c.method === 'steamM
 check('a controlled <Modal open={true}> is rendered', byType(tree, 'modal').length === 1 && byType(tree, 'modal')[0].props.open === true, JSON.stringify(byType(tree, 'modal').map((n) => n.props?.open)))
 check('all 4 pack cards render', byProp(tree, 'data-ft-topup-pack', 'pack_5').length === 1 && byProp(tree, 'data-ft-topup-pack', 'pack_10').length === 1 && byProp(tree, 'data-ft-topup-pack', 'pack_20').length === 1 && byProp(tree, 'data-ft-topup-pack', 'pack_50').length === 1)
 const card5 = byProp(tree, 'data-ft-topup-pack', 'pack_5')[0]
-check('pack_5 shows the calling credit $5.00', texts(walk(card5)).join('').includes('$5.00'), JSON.stringify(texts(walk(card5)).join('')))
-check('pack_5 shows the Steam Wallet charge $7.15', texts(walk(card5)).join('').includes('$7.15'), JSON.stringify(texts(walk(card5)).join('')))
-check('pack_5 shows the fee derived from platformFeeBps (30%)', texts(walk(card5)).join('').includes('30%'), JSON.stringify(texts(walk(card5)).join('')))
-check('pack_50 shows $50.00 credit / $71.50 charge', texts(walk(byProp(tree, 'data-ft-topup-pack', 'pack_50')[0])).join('').includes('$50.00') && texts(walk(byProp(tree, 'data-ft-topup-pack', 'pack_50')[0])).join('').includes('$71.50'))
-check('a grossed-up pack keeps the charge + fee markers', byProp(walk(card5), 'data-ft-topup-pack-charge', 'pack_5').length === 1 && byProp(walk(card5), 'data-ft-topup-pack-fee', 'pack_5').length === 1)
+const card5Text = texts(walk(card5)).join('')
+const card5Charge = byProp(walk(card5), 'data-ft-topup-pack-charge', 'pack_5')
+const card5Credit = byProp(walk(card5), 'data-ft-topup-pack-credit', 'pack_5')
+const card5Fee = byProp(walk(card5), 'data-ft-topup-pack-fee', 'pack_5')
+check('pack_5 shows the explicit pay price Pay $7.50', card5Charge.length === 1 && texts(walk(card5Charge[0])).join('') === 'Pay $7.50', JSON.stringify(card5Text))
+check('pack_5 shows the credited amount Credit $5.00', card5Credit.length === 1 && texts(walk(card5Credit[0])).join('') === 'Credit $5.00', JSON.stringify(card5Text))
+check('pack_5 shows the plain Steam platform fee note without a percentage', card5Fee.length === 1 && texts(walk(card5Fee[0])).join('') === 'Includes Steam platform fee' && !texts(walk(card5Fee[0])).join('').includes('%'), JSON.stringify(card5Fee.length ? texts(walk(card5Fee[0])).join('') : null))
+check('pack_5 grossed-up card carries the markup modifier', String(card5?.props?.className ?? '').includes('ft-topup-pack--markup'), JSON.stringify(card5?.props?.className))
+const card50Text = texts(walk(byProp(tree, 'data-ft-topup-pack', 'pack_50')[0])).join('')
+check('pack_50 shows Pay $75.00 and Credit $50.00', card50Text.includes('Pay $75.00') && card50Text.includes('Credit $50.00'), JSON.stringify(card50Text))
+check('a grossed-up pack keeps the charge + credit + fee markers', card5Charge.length === 1 && card5Credit.length === 1 && card5Fee.length === 1)
 const balanceAmount = byProp(tree, 'data-ft-topup-balance-amount', '1')[0]
 check('the modal shows the current calling balance ($1.00)', texts(walk(balanceAmount)).join('') === '$1.00', JSON.stringify(texts(walk(balanceAmount)).join('')))
 check('no sandbox badge on a live catalog', byProp(tree, 'data-ft-topup-sandbox', '1').length === 0)
 check('no schema/raw i18n keys leak into the modal', !/oauth\.fatiao\.topup\./.test(texts(tree).join('')), JSON.stringify(texts(tree).join('')))
+
+const zhTree = await mount(props({ locale: 'zh' }))
+const zhCard5Text = texts(walk(byProp(zhTree, 'data-ft-topup-pack', 'pack_5')[0])).join('')
+check('zh pack_5 renders 支付 $7.50 / 到账 $5.00 / 含 Steam 平台费 without a percentage', zhCard5Text.includes('支付 $7.50') && zhCard5Text.includes('到账 $5.00') && zhCard5Text.includes('含 Steam 平台费') && !zhCard5Text.includes('%'), JSON.stringify(zhCard5Text))
+
+const describedCatalog = defaultCatalog()
+describedCatalog.value.packs[0].description = 'Fatiao calling credit — $5.00'
+packsPayload = describedCatalog
+tree = await mount()
+const describedCard5 = byProp(tree, 'data-ft-topup-pack', 'pack_5')[0]
+check('a grossed-up pack does not render the raw English description duplicate', byProp(walk(describedCard5), 'className', 'ft-topup-pack-desc').length === 0 && !texts(walk(describedCard5)).join('').includes('Fatiao calling credit'), JSON.stringify(texts(walk(describedCard5)).join('')))
+packsPayload = defaultCatalog()
+tree = await mount()
 
 console.log('\n[4a] FatiaoAI web links under the pack grid')
 const webLinks = byProp(tree, 'data-ft-topup-web-links', '1')
@@ -421,7 +440,8 @@ const faceCard50 = byProp(tree, 'data-ft-topup-pack', 'pack_50')[0]
 const faceText50 = texts(walk(faceCard50)).join('')
 check('1:1 pack_5 shows the $5.00 face value exactly once', (faceText5.match(/\$5\.00/g) ?? []).length === 1, JSON.stringify(faceText5))
 check('1:1 pack_5 renders no duplicate charge label', byProp(walk(faceCard5), 'data-ft-topup-pack-charge', 'pack_5').length === 0, JSON.stringify(texts(walk(faceCard5))))
-check('1:1 pack_5 omits the platform-fee subtitle', byProp(walk(faceCard5), 'data-ft-topup-pack-fee', 'pack_5').length === 0 && !faceText5.includes(t('en', 'oauth.fatiao.topup.feeNote', { percent: formatFeePercent(0) })) && !/Steam platform fee/.test(faceText5), JSON.stringify(faceText5))
+check('1:1 pack_5 omits the platform-fee subtitle', byProp(walk(faceCard5), 'data-ft-topup-pack-fee', 'pack_5').length === 0 && !faceText5.includes(t('en', 'oauth.fatiao.topup.feeNote')) && !/Steam platform fee/.test(faceText5), JSON.stringify(faceText5))
+check('1:1 pack_5 renders no explicit pay/credit labels', !faceText5.includes(t('en', 'oauth.fatiao.topup.payAmount', { amount: '$5.00' })) && !faceText5.includes(t('en', 'oauth.fatiao.topup.creditAmount', { amount: '$5.00' })), JSON.stringify(faceText5))
 check('1:1 pack_50 also shows a single $50.00 price and no fee', (faceText50.match(/\$50\.00/g) ?? []).length === 1 && byProp(walk(faceCard50), 'data-ft-topup-pack-charge', 'pack_50').length === 0 && byProp(walk(faceCard50), 'data-ft-topup-pack-fee', 'pack_50').length === 0, JSON.stringify(faceText50))
 
 console.log('\n[5] server-disabled + sandbox + stage-1 hint')
