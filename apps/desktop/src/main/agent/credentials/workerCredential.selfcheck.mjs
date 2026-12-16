@@ -12,7 +12,8 @@
  *   (a) the frame carries exactly `{providerId, type:'api_key', key}` for a
  *       resolvable key;
  *   (b) nothing is sent when the key is missing/empty, when the store throws,
- *       when the id is blank, and for `plugin_*` providers;
+ *       when the id is blank; `plugin_*` providers DO resolve from the sealed
+ *       store and return the exact frame shape;
  *   (c) applying a frame credential calls `setRuntimeApiKey` exactly once with
  *       the frame's values, and malformed frames are ignored (no throw);
  *   (d) SOURCE GUARDS: agentWorker.ts must NOT pass `credentials` to
@@ -46,6 +47,10 @@ function check(name, cond, detail = '') {
   check('(a) a resolvable key produces a frame credential', !!out && out.providerId === 'anthropic' && out.type === 'api_key' && out.key === key, JSON.stringify(out))
   check('(a) the frame shape is exactly {providerId,type,key}', !!out && Object.keys(out).sort().join(',') === 'key,providerId,type')
   check('(a) custom_ providers are handed off too', !!workerCredentialFor('custom_abc', () => 'sk-c'))
+  check('(a) plugin_ providers resolve from the sealed store too', (() => {
+    const out = workerCredentialFor('plugin_provider-foo', (id) => (id === 'plugin_provider-foo' ? 'sk-plugin-sealed' : undefined))
+    return !!out && out.providerId === 'plugin_provider-foo' && out.type === 'api_key' && out.key === 'sk-plugin-sealed'
+  })())
   check('(a) the providerId is trimmed', workerCredentialFor('  openai  ', () => 'sk-o')?.providerId === 'openai')
 }
 
@@ -55,7 +60,10 @@ function check(name, cond, detail = '') {
   check('(b) empty key → undefined', workerCredentialFor('anthropic', () => '') === undefined)
   check('(b) blank providerId → undefined', workerCredentialFor('   ', () => 'sk-x') === undefined)
   check('(b) non-string providerId → undefined', workerCredentialFor(undefined, () => 'sk-x') === undefined)
-  check('(b) plugin_ provider is excluded (key never crosses the frame)', workerCredentialFor('plugin_foo', () => 'sk-plugin') === undefined)
+  check('(b) unresolved plugin_ provider → undefined', workerCredentialFor('plugin_foo', () => undefined) === undefined)
+  check('(b) blank resolved plugin_ key → undefined', workerCredentialFor('plugin_foo', () => '') === undefined)
+  check('(b) non-string resolved plugin_ key → undefined', workerCredentialFor('plugin_foo', () => 42) === undefined)
+  check('(b) throwing resolver for plugin_ provider → undefined', workerCredentialFor('plugin_foo', () => { throw new Error('sealed store unavailable') }) === undefined)
   check('(b) a throwing store never fails the spawn', workerCredentialFor('anthropic', () => {
     throw new Error('keyring unavailable')
   }) === undefined)

@@ -129,8 +129,10 @@ export function registerSettingsIpc(getMainWindow?: () => import('electron').Bro
 }
 
 // theme is renderer-owned (localStorage); main keeps session-only themeSource.
-export function registerThemeIpc(): void {
-  ipcMain.on('theme:set', (_e, mode: unknown) => {
+export function registerThemeIpc(getMainWindow?: () => import('electron').BrowserWindow | null): void {
+  if (getMainWindow) setMainWindowGetter(getMainWindow)
+  ipcMain.on('theme:set', (event, mode: unknown) => {
+    if (!isTrustedSenderForEvent(event, getMainWindow)) return
     if (mode === 'light' || mode === 'dark' || mode === 'system') nativeTheme.themeSource = mode
   })
 }

@@ -1,10 +1,12 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import { join } from 'path'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import { z } from 'zod'
 import {
   setPluginConfig,
   listEnabledPluginUi,
   listEnabledPluginMetas,
+  listEnabledPluginMetasForAnyBot,
   pluginsRoot,
 } from './pluginsStore'
 import type { PluginRow, PluginDetail, PluginConfig, EnabledPluginUi } from './pluginsStore'
@@ -184,47 +186,212 @@ export function notifyPluginsChanged(): void {
   }
 }
 
-/** True for loopback / private / link-local hosts (incl. 0.0.0.0/8, 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16, ::1, fe80::/10, fc00::/7). */
-export function isPrivateOrLoopbackHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0') return true
-  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h)
-  if (v4) {
-    const a = Number(v4[1]); const b = Number(v4[2])
-    if (a === 127 || a === 0 || a === 10) return true
-    if (a === 172 && b >= 16 && b <= 31) return true
-    if (a === 192 && b === 168) return true
-    if (a === 169 && b === 254) return true
-    if (a === 100 && b >= 64 && b <= 127) return true
-    return false
+function normalizeHost(hostname: string): string {
+  return hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .split('%')[0]
+    .replace(/\.$/, '')
+}
+
+function parseIPv4(host: string): [number, number, number, number] | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (!m) return null
+  const nums = m.slice(1).map(Number)
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null
+  return nums as [number, number, number, number]
+}
+
+function isPrivateIPv4(a: number, b: number): boolean {
+  if (a === 127 || a === 0 || a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 169 && b === 254) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  return false
+}
+
+function isPrivateIPv4Pair(a: number, b: number): boolean {
+  return isPrivateIPv4(a, b)
+}
+
+function parseIPv6(host: string): number[] | null {
+  if (!host.includes(':')) return null
+  let h = host
+  // Dotted-quad embedded tail → two hextets (handles ::ffff:127.0.0.1 too).
+  const lastColon = h.lastIndexOf(':')
+  const tail = h.slice(lastColon + 1)
+  if (tail.includes('.')) {
+    const v4 = parseIPv4(tail)
+    if (!v4) return null
+    const hi = ((v4[0] << 8) | v4[1]).toString(16)
+    const lo = ((v4[2] << 8) | v4[3]).toString(16)
+    h = h.slice(0, lastColon + 1) + hi + ':' + lo
   }
-  if (/^[0-9a-f:]+$/.test(h)) {
-    if (h === '::1' || h.startsWith('::ffff:127.') || h.startsWith('::ffff:10.') || h.startsWith('::ffff:192.168.')) return true
-    if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return true
+  const dbl = h.indexOf('::')
+  let parts: string[]
+  if (dbl !== -1) {
+    if (h.indexOf('::', dbl + 2) !== -1) return null
+    const left = h.slice(0, dbl) ? h.slice(0, dbl).split(':') : []
+    const right = h.slice(dbl + 2) ? h.slice(dbl + 2).split(':') : []
+    const missing = 8 - left.length - right.length
+    if (missing < 1) return null
+    parts = [...left, ...Array(missing).fill('0'), ...right]
+  } else {
+    parts = h.split(':')
+    if (parts.length !== 8) return null
+  }
+  const out: number[] = []
+  for (const part of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null
+    out.push(parseInt(part, 16))
+  }
+  return out
+}
+
+/** True for loopback / private / link-local hosts (incl. 0.0.0.0/8, 127/8, 10/8,
+ *  172.16/12, 192.168/16, 169.254/16, 100.64/10, ::1, ::, fe80::/10, fc00::/7,
+ *  and IPv4-mapped IPv6 in both dotted and hex-compressed forms). */
+export function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const h = normalizeHost(hostname)
+  if (!h) return false
+  if (h === 'localhost' || h.endsWith('.localhost')) return true
+  const v4 = parseIPv4(h)
+  if (v4) return isPrivateIPv4Pair(v4[0], v4[1])
+  const v6 = parseIPv6(h)
+  if (v6) {
+    if (v6.every((x) => x === 0)) return true
+    // IPv4-mapped ::ffff:0:0/96 (hex or dotted forms already normalized here)
+    if (v6.slice(0, 5).every((x) => x === 0) && v6[5] === 0xffff) {
+      return isPrivateIPv4Pair(v6[6] >> 8, v6[6] & 0xff)
+    }
+    // IPv4-compatible ::a.b.c.d (covers ::1 loopback and ::7f00:1)
+    if (v6.slice(0, 6).every((x) => x === 0)) {
+      const hi = v6[6]
+      const lo = v6[7]
+      if (hi === 0 && (lo === 0 || lo === 1)) return true
+      return isPrivateIPv4Pair(hi >> 8, hi & 0xff)
+    }
+    if ((v6[0] & 0xfe00) === 0xfc00) return true // ULA fc00::/7
+    if ((v6[0] & 0xffc0) === 0xfe80) return true // link-local fe80::/10
+    return false
   }
   return false
 }
 
+/** Explicit local loopback permitted by the initial URL gate. */
+export function isStrictLoopbackHost(hostname: string): boolean {
+  const h = normalizeHost(hostname)
+  return h === 'localhost' || h.endsWith('.localhost') || h === '127.0.0.1' || h === '::1'
+}
+
 /** A redirect target is acceptable only under the same grant as the initial
  *  URL AND never to a private/loopback/link-local host on a non-HTTPS scheme
- *  hop from an HTTPS origin (downgrade), nor to a non-HTTPS scheme at all. */
+ *  hop from an HTTPS origin (downgrade), nor to a non-HTTPS scheme at all.
+ *  A non-loopback HTTPS origin may not redirect into any private/loopback host. */
 export function isNetFetchRedirectAllowed(raw: string, netHttpsGranted: boolean, fromRaw?: string): boolean {
   let u: URL
   try { u = new URL(raw) } catch { return false }
-  if (!isPrivateOrLoopbackHost(u.hostname) && u.protocol !== 'https:') return false
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return false
+  const targetPrivate = isPrivateOrLoopbackHost(u.hostname)
+  const targetLoopback = isStrictLoopbackHost(u.hostname)
+  if (!targetPrivate && u.protocol !== 'https:') return false
   if (fromRaw) {
     try {
       const from = new URL(fromRaw)
       if (from.protocol === 'https:' && u.protocol !== 'https:') return false
+      if (
+        from.protocol === 'https:' &&
+        !isStrictLoopbackHost(from.hostname) &&
+        targetPrivate
+      ) {
+        return false
+      }
     } catch { /* ignore */ }
   }
-  // Loopback hops stay allowed only on http/https to loopback hosts; public
-  // targets require https + grant (same rule as the initial URL).
-  if (isPrivateOrLoopbackHost(u.hostname)) {
-    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1' || u.hostname === '[::1]' || u.hostname.endsWith('.localhost')
-  }
+  // Loopback hops stay allowed only on http/https to strict loopback hosts;
+  // public targets require https + grant (same rule as the initial URL).
+  if (targetPrivate) return targetLoopback
   return isNetFetchUrlAllowedExtended(raw, netHttpsGranted)
+}
+
+// ── DNS resolution validation for public HTTPS targets ──
+export type NetFetchLookupFn = (
+  hostname: string,
+) => Promise<ReadonlyArray<{ address: string }> | ReadonlyArray<string>>
+
+const NET_FETCH_DNS_TIMEOUT_MS = 2500
+const defaultNetFetchLookup: NetFetchLookupFn = (hostname) =>
+  dnsLookup(hostname, { all: true, verbatim: true })
+let netFetchLookup: NetFetchLookupFn = defaultNetFetchLookup
+
+/** Test seam: override the DNS lookup used by validateNetFetchTarget. */
+export function setNetFetchLookupForTest(fn: NetFetchLookupFn | null): void {
+  netFetchLookup = fn ?? defaultNetFetchLookup
+}
+
+function withDnsTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('DNS lookup timed out')), ms)
+    if (typeof t.unref === 'function') t.unref()
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      (e) => {
+        clearTimeout(t)
+        reject(e)
+      },
+    )
+  })
+}
+
+/**
+ * Resolve a public netFetch target and reject if ANY resolved address is
+ * private/loopback/link-local (fail closed on lookup error or empty result).
+ * Explicit localhost / 127.0.0.1 / ::1 stays allowed without DNS.
+ */
+export async function validateNetFetchTarget(
+  raw: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return { ok: false, message: '地址无效' }
+  }
+  const host = normalizeHost(u.hostname)
+  if (isStrictLoopbackHost(host)) return { ok: true }
+  if (isPrivateOrLoopbackHost(host)) {
+    return { ok: false, message: '仅允许访问本机回环地址或声明 net.https 插件的公网 https 地址' }
+  }
+  if (parseIPv4(host) || parseIPv6(host)) return { ok: true }
+  let resolved: ReadonlyArray<{ address: string }> | ReadonlyArray<string>
+  try {
+    resolved = await withDnsTimeout(Promise.resolve(netFetchLookup(host)), NET_FETCH_DNS_TIMEOUT_MS)
+  } catch {
+    return { ok: false, message: '域名解析失败或超时' }
+  }
+  if (!resolved || resolved.length === 0) {
+    return { ok: false, message: '域名解析无结果' }
+  }
+  for (const entry of resolved) {
+    const address = typeof entry === 'string' ? entry : entry?.address
+    if (!address || isPrivateOrLoopbackHost(address)) {
+      return { ok: false, message: '域名解析到内网或回环地址，已拒绝' }
+    }
+  }
+  return { ok: true }
+}
+
+/** Host-wide net.https permission: check packs enabled for ANY bot, not only default. */
+export function netHttpsGrantedFor(dataRoot: string): boolean {
+  return listEnabledPluginMetasForAnyBot(dataRoot).some((p) => {
+    const manifest = readPluginManifestFile(join(pluginsRoot(dataRoot), p.slug))
+    return manifest?.permissions?.includes('net.https') ?? false
+  })
 }
 
 export function registerPluginsIpc(
@@ -482,20 +649,20 @@ export function registerPluginsIpc(
         if (!parsed.success) return failure(formatZodError(parsed.error))
         // ponytail: window-scoped — any enabled net.https plugin grants
         // window-wide https fetch (no per-slug attribution on the call).
-        const netHttpsGranted = listEnabledPluginMetas(dataRoot).some((p) => {
-          const manifest = readPluginManifestFile(join(pluginsRoot(dataRoot), p.slug))
-          return manifest?.permissions?.includes('net.https') ?? false
-        })
+        // Union over ALL bots so a pack enabled only on a non-default bot still grants.
+        const netHttpsGranted = netHttpsGrantedFor(dataRoot)
         if (!isNetFetchUrlAllowedExtended(parsed.data.url, netHttpsGranted)) {
           return failure('仅允许访问本机回环地址或声明 net.https 插件的 https 地址', 'E_NET_FETCH_DENIED')
         }
         {
           let u0: URL | null = null
           try { u0 = new URL(parsed.data.url) } catch { u0 = null }
-          if (u0 && isPrivateOrLoopbackHost(u0.hostname) && !(u0.hostname === '127.0.0.1' || u0.hostname === 'localhost' || u0.hostname === '::1' || u0.hostname === '[::1]')) {
+          if (u0 && isPrivateOrLoopbackHost(u0.hostname) && !isStrictLoopbackHost(u0.hostname)) {
             return failure('仅允许访问本机回环地址或声明 net.https 插件的 https 地址', 'E_NET_FETCH_DENIED')
           }
         }
+        const dnsCheck = await validateNetFetchTarget(parsed.data.url)
+        if (!dnsCheck.ok) return failure(dnsCheck.message, 'E_NET_FETCH_DENIED')
         const maxRedirects = 5
         const maxBytes = 16 * 1024 * 1024
         const controller = new AbortController()
@@ -523,6 +690,10 @@ export function registerPluginsIpc(
                 '重定向目标被拒绝：仅允许回环地址或已授权的 https 地址',
                 'E_NET_FETCH_DENIED',
               )
+            }
+            const hopDns = await validateNetFetchTarget(resolved.href)
+            if (!hopDns.ok) {
+              return failure(hopDns.message, 'E_NET_FETCH_DENIED')
             }
             {
               let fromHost = ''

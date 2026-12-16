@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron'
 import { activePackBackends } from '../plugins/hostBridge'
 import { firstCapabilityOwner } from './capabilityRegistry'
+import { isTrustedSenderForEvent } from '../ipcSender'
 
 /**
  * S12: thin dispatch shell (relocated from the former knowledge/ dispatch file). The KB execution
@@ -38,6 +39,13 @@ export function registerKnowledgeIpc(dataRoot: string): void {
   // (payload, ctx). The pack ignores the event; the payload is what it consumes.
   const dispatch = (op: string) => {
     return async (event: unknown, payload: unknown) => {
+      if (
+        !isTrustedSenderForEvent(
+          event as { sender?: unknown; senderFrame?: unknown } | null | undefined,
+        )
+      ) {
+        return { ok: false, message: 'Untrusted sender', fatiaoCode: 'E_UNTRUSTED_SENDER' }
+      }
       // Resolved per call: enabling or disabling a pack must take effect without
       // re-registering the host's channels.
       const slug = knowledgePackSlug(dataRoot)

@@ -14,6 +14,7 @@
 
 import { z } from 'zod'
 import { listPluginCapabilities } from './capabilityRegistry'
+import { isTrustedSenderForEvent } from '../ipcSender'
 
 type IpcMain = import('electron').IpcMain
 type WebContents = import('electron').WebContents
@@ -28,7 +29,7 @@ export type PluginMessageCard = {
 
 /** Fail-closed messageStream capability gate. */
 export function messageStreamGateAllows(dataRoot: string | undefined): boolean {
-  if (!dataRoot) return true
+  if (!dataRoot) return false
   return listPluginCapabilities(dataRoot).some((c) => c.capabilities.messageStream === true)
 }
 
@@ -56,6 +57,9 @@ export function parseMessagePush(params: unknown): ParseResult {
 
 export function registerMessageIpc(dataRoot: string, ipcMain: IpcMain): void {
   ipcMain.handle('pluginMessage:push', (event, params: unknown) => {
+    if (!isTrustedSenderForEvent(event)) {
+      return { ok: false, fatiaoCode: 'E_UNTRUSTED_SENDER', message: 'Untrusted sender' }
+    }
     if (!messageStreamGateAllows(dataRoot)) {
       return {
         ok: false,

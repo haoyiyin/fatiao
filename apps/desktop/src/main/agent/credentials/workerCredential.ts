@@ -18,18 +18,15 @@
  * The decision of WHAT to send is pure and lives here so it can be gated under
  * plain node (workerHost.ts itself imports electron for the spawn path):
  *   - unknown / empty provider id → nothing;
- *   - `plugin_*` → nothing (those keys are composed from pack config by
- *     `ensureCustomProvidersRegistered` inside the worker, and a plugin key must
- *     not travel over the frame);
+ *   - `plugin_*` provider ids ARE forwarded when their key is present in the
+ *     sealed credential store (`modelAuth.persistApiKey` stores config-key pack
+ *     keys as `plugin_<slug>` there); only an unresolvable key falls through;
  *   - no resolvable key (env-only auth, `$…` reference pi resolves itself, a
  *     credential sealed on another machine) → nothing, and the worker keeps its
  *     existing "No credentials" error;
  *   - otherwise exactly `{ providerId, type: 'api_key', key }`.
  */
 export type WorkerCredential = { providerId: string; type: 'api_key'; key: string }
-
-/** Provider ids whose keys must never cross the worker frame. */
-const EXCLUDED_PREFIXES = ['plugin_'] as const
 
 /**
  * Build the `credential` field for the start frame, or `undefined` when this run
@@ -45,9 +42,6 @@ export function workerCredentialFor(
   if (typeof providerId !== 'string') return undefined
   const id = providerId.trim()
   if (!id) return undefined
-  for (const prefix of EXCLUDED_PREFIXES) {
-    if (id.startsWith(prefix)) return undefined
-  }
   let key: string | undefined
   try {
     key = resolveApiKey(id)
