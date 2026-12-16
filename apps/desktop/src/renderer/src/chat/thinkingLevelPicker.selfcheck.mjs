@@ -23,7 +23,9 @@
  *                    (never a dead button) when the bridge is absent; the
  *                    level menu never closing the model listbox; and every
  *                    painted level label coming from `t(locale, …)` rather than
- *                    the frozen Chinese table (#240 QA follow-up).
+ *                    the frozen Chinese table (#240 QA follow-up); and the scroll
+ *                    handler of `.ft-model-picker-options` dismissing a detached
+ *                    level menu WITHOUT closing the picker it lives in.
  *   3. MUTATIONS     every guard is fed a deliberately broken copy made by
  *                    mutate(), which asserts its needle exists and that the
  *                    text really changed, and the guard must report RED.
@@ -648,6 +650,26 @@ function absentBridgeGuardFailures(text) {
   return failures
 }
 
+/** Body of the JSX prop `prop={…}` on the element carrying `anchor`, brace-balanced. */
+function propBodyAfter(text, anchor, prop) {
+  const anchorAt = text.indexOf(anchor)
+  if (anchorAt < 0) return ''
+  const propAt = text.indexOf(`${prop}={`, anchorAt)
+  if (propAt < 0) return ''
+  const open = text.indexOf('{', propAt)
+  if (open < 0) return ''
+  let depth = 0
+  for (let i = open; i < text.length; i++) {
+    const c = text[i]
+    if (c === '{') depth++
+    else if (c === '}') {
+      depth--
+      if (depth === 0) return text.slice(open, i + 1)
+    }
+  }
+  return ''
+}
+
 /** 9d. the ModelPicker host: listbox, sibling slot, bail-out, list stays open. */
 function listboxGuardFailures(text) {
   const failures = []
@@ -687,6 +709,47 @@ function listboxStaysOpenGuardFailures(text, levelText) {
   return failures
 }
 
+/**
+ * 9e. The options-column scroll handler must dismiss a detached level menu WITHOUT
+ * dismissing the picker it lives in.
+ *
+ * The click-away logic of BOTH popups listens for `mousedown` on `document` and asks
+ * whether the event target is inside. Dispatching that event on `document` made
+ * `event.target === document`, which is outside `rootRef` AND outside `listRef`, so
+ * ModelPicker's own `onDocMouseDown` called `closeList(false)`: scrolling the list
+ * closed the dropdown, and opening it with a below-the-fold model selected closed it
+ * on frame 1 (the roving-row `scrollIntoView` fires a scroll). Dispatching on the
+ * options column keeps `inside(target) === true` for the ModelPicker while still
+ * sitting outside every row's level button and portaled level menu, so a detached
+ * thinking-level menu is still dismissed by the scroll.
+ */
+const OPTIONS_ANCHOR = 'className="ft-model-picker-options"'
+
+function optionsScrollGuardFailures(text) {
+  const failures = []
+  const handler = propBodyAfter(text, OPTIONS_ANCHOR, 'onScroll')
+  if (handler === '') {
+    failures.push('.ft-model-picker-options lost its onScroll handler (a detached level menu floats free)')
+    return failures
+  }
+  if (handler.includes('document.dispatchEvent(')) {
+    failures.push(
+      'the options scroll dispatches mousedown on document: event.target is outside rootRef and listRef, so the ModelPicker closes itself on scroll / scrollIntoView',
+    )
+  }
+  if (!handler.includes('event.currentTarget.dispatchEvent(')) {
+    failures.push(
+      'the options scroll no longer dispatches on event.currentTarget (inside listRef, outside the level menu)',
+    )
+  }
+  if (!/new MouseEvent\('mousedown',\s*\{\s*bubbles:\s*true,?\s*\}\)/.test(handler)) {
+    failures.push(
+      'the options scroll no longer dispatches a bubbling mousedown (a non-bubbling event never reaches the document listeners)',
+    )
+  }
+  return failures
+}
+
 /** every guard, on the untoched source it is supposed to accept. */
 const GUARD_CASES = [
   ['ChatComposer mounts one row control', chat, composerGuardFailures],
@@ -701,6 +764,7 @@ const GUARD_CASES = [
   ['the model listbox', modelPicker, listboxGuardFailures],
   ['the level slot is a sibling', modelPicker, levelSlotSiblingGuardFailures],
   ['the model listbox stays open', modelPicker, (src) => listboxStaysOpenGuardFailures(src, rowCtl)],
+  ['the options scroll keeps the picker open', modelPicker, optionsScrollGuardFailures],
 ]
 for (const [label, source, guard] of GUARD_CASES) expectGreen(label, source, guard)
 
@@ -984,6 +1048,29 @@ expectRed(
   'setMenuOpen((open) => !open)',
   'setMenuOpen((open) => !open) || closeList(true)',
   (src) => listboxStaysOpenGuardFailures(modelPicker, src),
+)
+
+/** 9e. the options scroll: closes a detached level menu, never the picker itself. */
+expectRed(
+  'the options scroll closes the ModelPicker itself (mousedown dispatched on document)',
+  modelPicker,
+  'event.currentTarget.dispatchEvent(ev)',
+  'document.dispatchEvent(ev)',
+  optionsScrollGuardFailures,
+)
+expectRed(
+  'the options scroll closes nothing (no dispatch, detached level menu floats free)',
+  modelPicker,
+  'event.currentTarget.dispatchEvent(ev)',
+  'void ev',
+  optionsScrollGuardFailures,
+)
+expectRed(
+  'the options scroll dispatches a non-bubbling mousedown (no document listener sees it)',
+  modelPicker,
+  "new MouseEvent('mousedown', { bubbles: true })",
+  "new MouseEvent('mousedown')",
+  optionsScrollGuardFailures,
 )
 
 /** 10. KEYBOARD REACH (#238, measured over CDP on a real window).

@@ -509,11 +509,19 @@ export function ModelPicker({
               </div>
               <div
                 className="ft-model-picker-options"
-                onScroll={() => {
-                  // A level menu anchored to a row must not float detached
-                  // once its row scrolls away: mousedown outside closes it.
+                onScroll={(event) => {
+                  // A level menu anchored to a row must not float detached once its row
+                  // scrolls away: a mousedown outside the level button and its portaled
+                  // menu closes it. Dispatch on the OPTIONS COLUMN, never on `document`:
+                  // this node sits inside `listRef.current`, so ModelPicker's
+                  // `onDocMouseDown` sees `inside(target) === true` and the dropdown stays
+                  // open (targeting `document` made `inside()` false and slammed the
+                  // picker shut on the very first scroll — including the `scrollIntoView`
+                  // that runs when a below-the-fold model is already selected), while it
+                  // sits outside every row's level control and portaled level menu, so a
+                  // detached level menu still closes.
                   const ev = new MouseEvent('mousedown', { bubbles: true })
-                  document.dispatchEvent(ev)
+                  event.currentTarget.dispatchEvent(ev)
                 }}
               >
                 {hasQuery && matchCount === 0 ? (
