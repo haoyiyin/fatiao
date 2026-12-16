@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { t } from '../../i18n/i18n'
 import type { SheetModel, SheetTab } from '@fatiao/shared'
 import type { ArtifactContent } from './useArtifactDraft'
 import {
@@ -106,29 +107,24 @@ function SheetFallbackNotice({
   locale: string
   notice?: CsvFileNotice
 }): JSX.Element {
-  const zh = locale === 'zh'
   if (kind === 'file' && notice) {
     const rowsLine =
       typeof notice.rows === 'number'
-        ? zh
-          ? `${notice.rows} 行（含表头），超过上限 ${notice.limit} 行`
-          : `${notice.rows} rows including the header, over the ${notice.limit}-row limit`
-        : zh
-          ? `超过上限 ${notice.limit} 行`
-          : `Over the ${notice.limit}-row limit`
+        ? t(locale, 'editor.csv.rowsOverLimit', { rows: notice.rows, limit: notice.limit })
+        : t(locale, 'editor.csv.overLimit', { limit: notice.limit })
     return (
       <div className="ft-editor-sheet-empty ft-editor-sheet-file-notice" role="status">
         <div className="ft-editor-sheet-file-notice-name" title={notice.name}>
           {notice.name}
         </div>
-        <div>{zh ? '已按原文件保留' : 'Kept as the original file'}</div>
+        <div>{t(locale, 'editor.csv.keptOriginal')}</div>
         <div className="ft-editor-sheet-file-notice-reason">{rowsLine}</div>
       </div>
     )
   }
   return (
     <div className="ft-editor-sheet-empty">
-      <span>{zh?'无法加载表格':'Cannot load sheet'}</span>
+      <span>{t(locale, 'editor.csv.cannotLoad')}</span>
     </div>
   )
 }
@@ -374,10 +370,10 @@ export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, o
         </div>
       )}
       <div className="ft-editor-sheet-toolbar">
-        <button className="ft-editor-sheet-btn" onClick={doInsertRow}>{locale==='zh'?'插入行':'Insert row'}</button>
-        <button className="ft-editor-sheet-btn" onClick={doDeleteRow} disabled={rows<=1}>{locale==='zh'?'删除行':'Delete row'}</button>
-        <button className="ft-editor-sheet-btn" onClick={doInsertCol}>{locale==='zh'?'插入列':'Insert column'}</button>
-        <button className="ft-editor-sheet-btn" onClick={doDeleteCol} disabled={cols<=1}>{locale==='zh'?'删除列':'Delete column'}</button>
+        <button className="ft-editor-sheet-btn" onClick={doInsertRow}>{t(locale, 'editor.csv.insertRow')}</button>
+        <button className="ft-editor-sheet-btn" onClick={doDeleteRow} disabled={rows<=1}>{t(locale, 'editor.csv.deleteRow')}</button>
+        <button className="ft-editor-sheet-btn" onClick={doInsertCol}>{t(locale, 'editor.csv.insertColumn')}</button>
+        <button className="ft-editor-sheet-btn" onClick={doDeleteCol} disabled={cols<=1}>{t(locale, 'editor.csv.deleteColumn')}</button>
       </div>
       <div className="ft-editor-sheet-grid" style={{ overflow:'auto' }}>
         <table className="ft-editor-sheet-table">

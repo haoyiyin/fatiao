@@ -880,6 +880,61 @@ export type MessageKey =
   | 'output.workspace.details'
   | 'editor.imageTooLarge'
   | 'editor.imageTotalTooLarge'
+  | 'shell.automationDisabled'
+  | 'shell.pluginPageDisabled'
+  | 'editor.md.cannotLoad'
+  | 'editor.md.placeholder'
+  | 'editor.md.formattingToolbar'
+  | 'editor.md.undo'
+  | 'editor.md.redo'
+  | 'editor.md.bold'
+  | 'editor.md.italic'
+  | 'editor.md.strikethrough'
+  | 'editor.md.inlineCode'
+  | 'editor.md.bulletList'
+  | 'editor.md.numberedList'
+  | 'editor.md.taskList'
+  | 'editor.md.quote'
+  | 'editor.md.codeBlock'
+  | 'editor.md.table'
+  | 'editor.md.link'
+  | 'editor.md.image'
+  | 'editor.md.horizontalRule'
+  | 'editor.md.documentPlaceholder'
+  | 'editor.md.insertLink'
+  | 'editor.md.ok'
+  | 'editor.md.cancel'
+  | 'editor.md.linkUrl'
+  | 'editor.csv.rowsOverLimit'
+  | 'editor.csv.overLimit'
+  | 'editor.csv.keptOriginal'
+  | 'editor.csv.cannotLoad'
+  | 'editor.csv.insertRow'
+  | 'editor.csv.deleteRow'
+  | 'editor.csv.insertColumn'
+  | 'editor.csv.deleteColumn'
+  | 'editor.exportSaveFailed'
+  | 'editor.imageOnlyNoText'
+  | 'editor.imageOnlyCovered'
+  | 'editor.degradation.fonts'
+  | 'editor.degradation.media'
+  | 'editor.degradation.raster'
+  | 'editor.degradation.engine'
+  | 'editor.degraded'
+  | 'editor.listSeparator'
+  | 'editor.exportMarkdown'
+  | 'editor.exportCurrentSheet'
+  | 'editor.exportCsv'
+  | 'editor.exportExcel'
+  | 'editor.exportDocs'
+  | 'editor.fidelityPreview'
+  | 'editor.originalKept'
+  | 'chat.topReached'
+  | 'stream.category.tool'
+  | 'stream.category.skill'
+  | 'stream.category.plugin'
+  | 'stream.category.terminal'
+  | 'stream.category.prompt'
   // issue #192 lane L4：资源库页（LibraryPage + libraryRows）的整套文案键。
   // 新增一个键必须同时补 zh / en 两份字典 **和** 7 个 locale 包（`hostLocaleParity` 会逐键反问）。
   | 'nav.library'
@@ -1743,6 +1798,61 @@ const zh: Record<MessageKey, string> = {
   'output.workspace.details': '失败原因',
   'editor.imageTooLarge': '单张图片不能超过 {max}MB',
   'editor.imageTotalTooLarge': '图片总量已超过 {max}MB',
+  "shell.automationDisabled": "自动化插件未启用",
+  "shell.pluginPageDisabled": "插件页面未启用",
+  "editor.md.cannotLoad": "无法加载文档内容",
+  "editor.md.placeholder": "输入文本…",
+  "editor.md.formattingToolbar": "格式工具栏",
+  "editor.md.undo": "撤销",
+  "editor.md.redo": "重做",
+  "editor.md.bold": "加粗",
+  "editor.md.italic": "斜体",
+  "editor.md.strikethrough": "删除线",
+  "editor.md.inlineCode": "行内代码",
+  "editor.md.bulletList": "无序列表",
+  "editor.md.numberedList": "有序列表",
+  "editor.md.taskList": "任务列表",
+  "editor.md.quote": "引用",
+  "editor.md.codeBlock": "代码块",
+  "editor.md.table": "表格",
+  "editor.md.link": "链接",
+  "editor.md.image": "图片",
+  "editor.md.horizontalRule": "分割线",
+  "editor.md.documentPlaceholder": "在此输入文档内容…",
+  "editor.md.insertLink": "插入链接",
+  "editor.md.ok": "确定",
+  "editor.md.cancel": "取消",
+  "editor.md.linkUrl": "链接地址",
+  "editor.csv.rowsOverLimit": "{rows} 行（含表头），超过上限 {limit} 行",
+  "editor.csv.overLimit": "超过上限 {limit} 行",
+  "editor.csv.keptOriginal": "已按原文件保留",
+  "editor.csv.cannotLoad": "无法加载表格",
+  "editor.csv.insertRow": "插入行",
+  "editor.csv.deleteRow": "删除行",
+  "editor.csv.insertColumn": "插入列",
+  "editor.csv.deleteColumn": "删除列",
+  "editor.exportSaveFailed": "保存失败，已取消导出",
+  "editor.imageOnlyNoText": "（仅图片，无文字层）",
+  "editor.imageOnlyCovered": "（每页含整页图片，可能遮挡文字）",
+  "editor.degradation.fonts": "字体未内嵌",
+  "editor.degradation.media": "图片缺失",
+  "editor.degradation.raster": "光栅回退为矢量",
+  "editor.degradation.engine": "渲染降级",
+  "editor.degraded": "（部分内容降级：{items}）",
+  "editor.listSeparator": "、",
+  "editor.exportMarkdown": "导出 Markdown",
+  "editor.exportCurrentSheet": "导出当前表（{name}）",
+  "editor.exportCsv": "导出 CSV",
+  "editor.exportExcel": "导出 Excel",
+  "editor.exportDocs": "导出 Docs",
+  "editor.fidelityPreview": "含原件保真预览（不可编辑）",
+  "editor.originalKept": "已保留原件（用于导出原件 PDF）",
+  "chat.topReached": "已到顶部",
+  "stream.category.tool": "工具",
+  "stream.category.skill": "技能",
+  "stream.category.plugin": "插件",
+  "stream.category.terminal": "终端",
+  "stream.category.prompt": "提示词",
   'nav.library': "资源库",
   'library.search': "搜索",
   'library.back': "返回",
@@ -2602,6 +2712,61 @@ const en: Record<MessageKey, string> = {
   'output.workspace.details': 'Failure details',
   'editor.imageTooLarge': 'Single image must be <= {max}MB',
   'editor.imageTotalTooLarge': 'Total images exceed {max}MB',
+  "shell.automationDisabled": "Automation plugin is not enabled",
+  "shell.pluginPageDisabled": "Plugin page is not enabled",
+  "editor.md.cannotLoad": "Cannot load document content",
+  "editor.md.placeholder": "Type text…",
+  "editor.md.formattingToolbar": "Formatting toolbar",
+  "editor.md.undo": "Undo",
+  "editor.md.redo": "Redo",
+  "editor.md.bold": "Bold",
+  "editor.md.italic": "Italic",
+  "editor.md.strikethrough": "Strikethrough",
+  "editor.md.inlineCode": "Inline code",
+  "editor.md.bulletList": "Bullet list",
+  "editor.md.numberedList": "Numbered list",
+  "editor.md.taskList": "Task list",
+  "editor.md.quote": "Quote",
+  "editor.md.codeBlock": "Code block",
+  "editor.md.table": "Table",
+  "editor.md.link": "Link",
+  "editor.md.image": "Image",
+  "editor.md.horizontalRule": "Horizontal rule",
+  "editor.md.documentPlaceholder": "Type document content here…",
+  "editor.md.insertLink": "Insert link",
+  "editor.md.ok": "OK",
+  "editor.md.cancel": "Cancel",
+  "editor.md.linkUrl": "Link URL",
+  "editor.csv.rowsOverLimit": "{rows} rows including the header, over the {limit}-row limit",
+  "editor.csv.overLimit": "Over the {limit}-row limit",
+  "editor.csv.keptOriginal": "Kept as the original file",
+  "editor.csv.cannotLoad": "Cannot load sheet",
+  "editor.csv.insertRow": "Insert row",
+  "editor.csv.deleteRow": "Delete row",
+  "editor.csv.insertColumn": "Insert column",
+  "editor.csv.deleteColumn": "Delete column",
+  "editor.exportSaveFailed": "Save failed — export cancelled",
+  "editor.imageOnlyNoText": "(image-only, no text layer)",
+  "editor.imageOnlyCovered": "(full-page image on every slide, may cover text)",
+  "editor.degradation.fonts": "fonts not embedded",
+  "editor.degradation.media": "images missing",
+  "editor.degradation.raster": "raster fell back to vector",
+  "editor.degradation.engine": "render degraded",
+  "editor.degraded": "(degraded: {items})",
+  "editor.listSeparator": ", ",
+  "editor.exportMarkdown": "Export Markdown",
+  "editor.exportCurrentSheet": "Export current sheet ({name})",
+  "editor.exportCsv": "Export CSV",
+  "editor.exportExcel": "Export Excel",
+  "editor.exportDocs": "Export Docs",
+  "editor.fidelityPreview": "Fidelity preview (read-only)",
+  "editor.originalKept": "Original kept (for fidelity PDF export)",
+  "chat.topReached": "Top reached",
+  "stream.category.tool": "Tool",
+  "stream.category.skill": "Skill",
+  "stream.category.plugin": "Plugin",
+  "stream.category.terminal": "Terminal",
+  "stream.category.prompt": "Prompt",
   'nav.library': "Library",
   'library.search': "Search",
   'library.back': "Back",

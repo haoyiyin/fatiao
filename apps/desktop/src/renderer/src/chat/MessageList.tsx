@@ -711,7 +711,7 @@ export default function MessageList({
           </button>
         </div>
       )}
-      {atTopReached && <div className="ft-load-hint" role="status" aria-live="polite">{locale.startsWith('zh') ? '已到顶部' : 'Top reached'}</div>}
+      {atTopReached && <div className="ft-load-hint" role="status" aria-live="polite">{t(locale, 'chat.topReached')}</div>}
       {pluginCards.map((c) => (
         <Alert
           key={c.id}

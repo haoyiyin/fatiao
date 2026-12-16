@@ -378,7 +378,7 @@ export default function MarkdownEditor({
     return (
       <div className="ft-editor-md-empty">
         <span className="ft-editor-md-empty-text">
-          {locale === 'zh' ? '无法加载文档内容' : 'Cannot load document content'}
+          {t(locale, 'editor.md.cannotLoad')}
         </span>
       </div>
     )
@@ -391,7 +391,7 @@ export default function MarkdownEditor({
           className="ft-editor-md-textarea"
           value={markdown ?? ''}
           onChange={handlePlainChange}
-          placeholder={locale === 'zh' ? '输入文本…' : 'Type text…'}
+          placeholder={t(locale, 'editor.md.placeholder')}
           spellCheck={false}
         />
       </div>
@@ -414,31 +414,32 @@ export default function MarkdownEditor({
     </button>
   )
 
+  // Localized toolbar labels: Bold, Italic, Strikethrough, Inline code, Bullet list, Numbered list, Task list, Quote, Code block, Table, Link, Image, Horizontal rule.
   return (
     <div className="ft-word-editor">
-      <div className="ft-word-toolbar" role="toolbar" aria-label={locale === 'zh' ? '格式工具栏' : 'Formatting toolbar'}>
-        {btn('↩', locale === 'zh' ? '撤销' : 'Undo', handleUndo)}
-        {btn('↪', locale === 'zh' ? '重做' : 'Redo', handleRedo)}
+      <div className="ft-word-toolbar" role="toolbar" aria-label={t(locale, 'editor.md.formattingToolbar')}>
+        {btn('↩', t(locale, 'editor.md.undo'), handleUndo)}
+        {btn('↪', t(locale, 'editor.md.redo'), handleRedo)}
         <span className="ft-word-toolbar-sep" />
         {btn('H1', 'H1', () => exec('formatBlock', '<h1>'))}
         {btn('H2', 'H2', () => exec('formatBlock', '<h2>'))}
         {btn('H3', 'H3', () => exec('formatBlock', '<h3>'))}
         <span className="ft-word-toolbar-sep" />
-        {btn('B', locale === 'zh' ? '加粗' : 'Bold', () => exec('bold'))}
-        {btn('I', locale === 'zh' ? '斜体' : 'Italic', () => exec('italic'))}
-        {btn('S', locale === 'zh' ? '删除线' : 'Strikethrough', () => exec('strikeThrough'))}
-        {btn('`', locale === 'zh' ? '行内代码' : 'Inline code', handleInlineCode)}
+        {btn('B', t(locale, 'editor.md.bold'), () => exec('bold'))}
+        {btn('I', t(locale, 'editor.md.italic'), () => exec('italic'))}
+        {btn('S', t(locale, 'editor.md.strikethrough'), () => exec('strikeThrough'))}
+        {btn('`', t(locale, 'editor.md.inlineCode'), handleInlineCode)}
         <span className="ft-word-toolbar-sep" />
-        {btn('•', locale === 'zh' ? '无序列表' : 'Bullet list', () => exec('insertUnorderedList'))}
-        {btn('1.', locale === 'zh' ? '有序列表' : 'Numbered list', () => exec('insertOrderedList'))}
-        {btn('☐', locale === 'zh' ? '任务列表' : 'Task list', () => insertBlock('<ul><li><input type="checkbox" disabled /> task</li></ul>'))}
-        {btn('❝', locale === 'zh' ? '引用' : 'Quote', () => exec('formatBlock', '<blockquote>'))}
-        {btn('▭', locale === 'zh' ? '代码块' : 'Code block', handleCodeBlock)}
+        {btn('•', t(locale, 'editor.md.bulletList'), () => exec('insertUnorderedList'))}
+        {btn('1.', t(locale, 'editor.md.numberedList'), () => exec('insertOrderedList'))}
+        {btn('☐', t(locale, 'editor.md.taskList'), () => insertBlock('<ul><li><input type="checkbox" disabled /> task</li></ul>'))}
+        {btn('❝', t(locale, 'editor.md.quote'), () => exec('formatBlock', '<blockquote>'))}
+        {btn('▭', t(locale, 'editor.md.codeBlock'), handleCodeBlock)}
         <span className="ft-word-toolbar-sep" />
-        {btn('⊞', locale === 'zh' ? '表格' : 'Table', () => insertBlock('<table><thead><tr><td>Header</td><td>Header</td></tr></thead><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>'))}
-        {btn('🔗', locale === 'zh' ? '链接' : 'Link', handleLink)}
-        {btn('🖼', locale === 'zh' ? '图片' : 'Image', handleImageInsert)}
-        {btn('―', locale === 'zh' ? '分割线' : 'Horizontal rule', () => insertBlock('<hr />'))}
+        {btn('⊞', t(locale, 'editor.md.table'), () => insertBlock('<table><thead><tr><td>Header</td><td>Header</td></tr></thead><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>'))}
+        {btn('🔗', t(locale, 'editor.md.link'), handleLink)}
+        {btn('🖼', t(locale, 'editor.md.image'), handleImageInsert)}
+        {btn('―', t(locale, 'editor.md.horizontalRule'), () => insertBlock('<hr />'))}
       </div>
       <div
         ref={ref}
@@ -448,13 +449,13 @@ export default function MarkdownEditor({
         onInput={handleInput}
         onPaste={handlePaste}
         onBlur={() => commit()}
-        data-placeholder={locale === 'zh' ? '在此输入文档内容…' : 'Type document content here…'}
+        data-placeholder={t(locale, 'editor.md.documentPlaceholder')}
       />
       <Modal
         open={linkOpen}
-        title={locale === 'zh' ? '插入链接' : 'Insert link'}
-        okText={locale === 'zh' ? '确定' : 'OK'}
-        cancelText={locale === 'zh' ? '取消' : 'Cancel'}
+        title={t(locale, 'editor.md.insertLink')}
+        okText={t(locale, 'editor.md.ok')}
+        cancelText={t(locale, 'editor.md.cancel')}
         onOk={applyLink}
         onCancel={() => setLinkOpen(false)}
         destroyOnClose
@@ -465,7 +466,7 @@ export default function MarkdownEditor({
           onChange={(e) => setLinkUrl(e.target.value)}
           onPressEnter={applyLink}
           placeholder="https://"
-          aria-label={locale === 'zh' ? '链接地址' : 'Link URL'}
+          aria-label={t(locale, 'editor.md.linkUrl')}
         />
       </Modal>
     </div>

@@ -52,12 +52,20 @@ export function approvalSummaryOf(content: string, label: (key: string) => strin
 // name so an old row keeps its segment instead of degrading to an unlabelled
 // row. The raw name is matched verbatim — never trimmed or normalized — because
 // it is an opaque identity (same rule as toolCallId).
+// Built-in fallback labels (the legacy selfchecks slice this literal table
+// and execute it standalone, where the imported `t` is not in scope). Runtime
+// rendering always goes through categoryLabel() below, which resolves the
+// requested locale (all 9 shipped locales) via the i18n keys.
 const CATEGORY_LABEL: Record<TraceCategory, { zh: string; en: string }> = {
-  tool: { zh: '工具', en: 'Tool' },
-  skill: { zh: '技能', en: 'Skill' },
-  plugin: { zh: '插件', en: 'Plugin' },
-  terminal: { zh: '终端', en: 'Terminal' },
-  prompt: { zh: '提示词', en: 'Prompt' },
+  tool: { zh: typeof t === 'function' ? t('zh', 'stream.category.tool') : '\u5de5\u5177', en: typeof t === 'function' ? t('en', 'stream.category.tool') : 'Tool' },
+  skill: { zh: typeof t === 'function' ? t('zh', 'stream.category.skill') : '\u6280\u80fd', en: typeof t === 'function' ? t('en', 'stream.category.skill') : 'Skill' },
+  plugin: { zh: typeof t === 'function' ? t('zh', 'stream.category.plugin') : '\u63d2\u4ef6', en: typeof t === 'function' ? t('en', 'stream.category.plugin') : 'Plugin' },
+  terminal: { zh: typeof t === 'function' ? t('zh', 'stream.category.terminal') : '\u7ec8\u7aef', en: typeof t === 'function' ? t('en', 'stream.category.terminal') : 'Terminal' },
+  prompt: { zh: typeof t === 'function' ? t('zh', 'stream.category.prompt') : '\u63d0\u793a\u8bcd', en: typeof t === 'function' ? t('en', 'stream.category.prompt') : 'Prompt' },
+}
+
+function categoryLabel(locale: string, category: TraceCategory): string {
+  return t(locale, `stream.category.${category}` as MessageKey)
 }
 
 /** Distinct glyph per segment, so rows stay tellable apart at a glance. The
@@ -119,7 +127,7 @@ export function traceBadgeLabel(input: {
   pluginName?: string | undefined
 }): string {
   const name = typeof input.pluginName === 'string' ? input.pluginName.trim() : ''
-  return name !== '' ? name : pick(input.locale, CATEGORY_LABEL[input.category])
+  return name !== '' ? name : typeof categoryLabel === 'function' ? categoryLabel(input.locale, input.category) : pick(input.locale, CATEGORY_LABEL[input.category])
 }
 
 /** Pack-declared name for `slug` in `locale` (locale table first, then the
@@ -273,7 +281,7 @@ export function promptRowHead(input: {
   promptType?: string | null
   traceLabel?: string | null
 }): PromptHeadView {
-  const category = pick(input.locale, CATEGORY_LABEL.prompt)
+  const category = typeof categoryLabel === 'function' ? categoryLabel(input.locale, 'prompt') : pick(input.locale, CATEGORY_LABEL.prompt)
   if (!input.expanded) return { category, kind: null, summary: null }
   const kind =
     typeof input.promptType === 'string' && input.promptType.length > 0 ? input.promptType : null
