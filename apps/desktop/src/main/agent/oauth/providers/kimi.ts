@@ -16,7 +16,7 @@ import type {
   FatiaoCredentialStore,
 } from '../types.js'
 import { sanitizeOAuthError, OAuthCredentialExpiredError } from '../types.js'
-import { fetchWithTimeout } from './shared.js'
+import { fetchWithTimeout, markFallbackModelList } from './shared.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { singleFlightRefresh } from './claude'
 import os from 'node:os'
@@ -265,21 +265,34 @@ export function createKimiOAuthAdapter(opts?: {
         const lifetimeMs = typeof rawLifetime === 'number' && rawLifetime > 0 ? (rawLifetime < 100_000 ? rawLifetime * 1000 : rawLifetime) : 3600_000
         const plan = region === 'global' ? 'Kimi Code · Global' : 'Kimi Code · CN'
 
-        await store.modify('kimi-oauth', async () => ({
-          type: 'oauth',
-          access: accessToken,
-          refresh: refreshToken,
-          expires: Date.now() + lifetimeMs,
-          region,
-          plan,
-          extra: { lifetimeMs, region },
-        }))
-
-        return { ...cred, access: accessToken, refresh: refreshToken, expires: Date.now() + lifetimeMs, region, plan, extra: { lifetimeMs, region } }
+        const expires = Date.now() + lifetimeMs
+        let saved: OAuthStoredCredential | undefined
+        await store.modify('kimi-oauth', async (current) => {
+          if (!current || current.type !== 'oauth') return current
+          const base = current as OAuthStoredCredential
+          const next = {
+            ...base,
+            type: 'oauth' as const,
+            access: accessToken,
+            refresh: refreshToken,
+            expires,
+            region,
+            plan,
+            extra: { ...(base.extra ?? {}), lifetimeMs, region },
+          }
+          saved = next
+          return next
+        })
+        if (!saved) throw new OAuthCredentialExpiredError('Kimi account signed out')
+        return saved
       }, ctx.signal)
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential) {
+      const fallback = () => markFallbackModelList([
+        { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', contextWindow: 256000 },
+        { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', reasoning: true, contextWindow: 256000 },
+      ])
       const region = ((cred.region ?? cred.extra?.region) as Region) ?? 'mainland-cn'
       const baseUrl = BASE_URLS[region]
 
@@ -320,15 +333,9 @@ export function createKimiOAuthAdapter(opts?: {
           })
         }
 
-        return mapped.length > 0 ? mapped : [
-          { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', contextWindow: 256000 },
-          { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', reasoning: true, contextWindow: 256000 },
-        ]
+        return mapped.length > 0 ? mapped : fallback()
       } catch {
-        return [
-          { id: 'kimi-for-coding', name: 'Kimi for Coding', api: 'openai-completions', contextWindow: 256000 },
-          { id: 'kimi-k2.5', name: 'Kimi k2.5', api: 'openai-completions', reasoning: true, contextWindow: 256000 },
-        ]
+        return fallback()
       }
     },
 

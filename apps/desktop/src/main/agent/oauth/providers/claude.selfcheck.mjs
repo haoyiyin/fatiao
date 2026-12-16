@@ -421,6 +421,31 @@ async function testRefresh401Expired() {
   }
 }
 
+async function testRefreshLogoutGuard() {
+  try {
+    const { OAuthCredentialExpiredError } = await import('../types')
+    let wrote = false
+    const localStore = {
+      read: async () => ({ type: 'oauth', access: 'a', refresh: 'r', expires: Date.now() + 3600_000 }),
+      modify: async (_id, fn) => { const next = await fn(undefined); if (next !== undefined) wrote = true; return next },
+      delete: async () => {},
+    }
+    const fetchFn = async () => new Response(JSON.stringify({ access_token: 'late', refresh_token: 'late-r', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: localStore })
+    let threw = null
+    try {
+      await adapter.refresh({ dataRoot: '/tmp' }, { type: 'oauth', access: 'a', refresh: 'r', expires: 1 })
+    } catch (err) {
+      threw = err
+    }
+    assert.ok(threw instanceof OAuthCredentialExpiredError, 'logged-out Claude refresh must throw OAuthCredentialExpiredError')
+    assert.equal(wrote, false, 'logged-out Claude account must not be written back')
+    pass()
+  } catch (err) {
+    fail(`Refresh logout guard: ${err.message}`)
+  }
+}
+
 async function testForwardRequestSignal() {
   try {
     let capturedSignal
@@ -583,6 +608,7 @@ try {
   await testCallbackServerEaddrinuse()
   await testDefaultExecCliWired()
   await testRefresh401Expired()
+  await testRefreshLogoutGuard()
   await testForwardRequestSignal()
   await testDynamicListModels()
   await testListModels401RefreshAndFallback()

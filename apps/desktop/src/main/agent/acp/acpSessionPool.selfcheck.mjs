@@ -351,7 +351,7 @@ async function streamText(pool, opts) {
   return { res, text, chunks: parseSse(text) };
 }
 
-async function makeEnv(label, maxProcesses) {
+async function makeEnv(label, maxProcesses, extra = {}) {
   const dir = await mkdtemp(join(tmpdir(), `fatiao-acp-${label}-`));
   const dataRoot = join(dir, 'data');
   const fakeAgyPath = join(dir, 'fake-agy.mjs');
@@ -363,7 +363,8 @@ async function makeEnv(label, maxProcesses) {
     dataRoot,
     resolveBinary: async () => process.execPath,
     argsOverride: [fakeAgyPath],
-    ...(maxProcesses ? { maxProcesses } : {})
+    ...(maxProcesses ? { maxProcesses } : {}),
+    ...extra
   });
   pool.__dataRoot = dataRoot;
   return {
@@ -760,6 +761,101 @@ async function testDispose() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 10. Concurrent cold-start capacity cap + disposeAll clears sweep timer
+// ---------------------------------------------------------------------------
+async function testConcurrentColdStartCap() {
+  section('10. Concurrent cold-start cap + disposeAll timer cleanup');
+  const { spawn: realSpawn } = await import('node:child_process');
+  let spawned = 0;
+  let live = 0;
+  let maxLive = 0;
+  const spawnFn = (cmd, args, opts) => {
+    spawned += 1;
+    live += 1;
+    if (live > maxLive) maxLive = live;
+    const child = realSpawn(cmd, args, opts);
+    let settled = false;
+    const onGone = () => {
+      if (settled) return;
+      settled = true;
+      live -= 1;
+    };
+    child.once('exit', onGone);
+    child.once('error', onGone);
+    return child;
+  };
+  const env = await makeEnv('coldcap', 3, {
+    resolveBinary: async () => {
+      await sleep(40);
+      return process.execPath;
+    },
+    spawnFn,
+  });
+  try {
+    const results = await Promise.all(
+      Array.from({ length: 10 }, async (_, i) => {
+        const res = await callPool(env.pool, {
+          sessionId: `cold-${i}`,
+          messages: [{ role: 'user', content: `TOKEN:A cold-${i}` }],
+        });
+        const text = await res.text();
+        return { status: res.status, text };
+      })
+    );
+    const success = results.filter((r) => r.status === 200);
+    const exhausted = results.filter((r) => r.status === 503 && r.text.includes('E_ACP_POOL_EXHAUSTED'));
+    check('exactly maxProcesses(3) cold starts succeed', success.length === 3, `200s=${success.length}`);
+    check('remaining 7 fail fast with 503 E_ACP_POOL_EXHAUSTED', exhausted.length === 7, `503s=${exhausted.length}`);
+    check(
+      'FIFO fairness: first 3 requests (0,1,2) succeed',
+      results.slice(0, 3).every((r) => r.status === 200) && success.length === 3,
+      `statuses=${results.map((r) => r.status).join(',')}`
+    );
+    check(
+      'FIFO fairness: remaining 7 requests (3..9) reject with 503',
+      results.slice(3).every((r) => r.status === 503 && r.text.includes('E_ACP_POOL_EXHAUSTED')),
+      `statuses=${results.map((r) => r.status).join(',')}`
+    );
+    check('active child processes never exceeded maxProcesses', maxLive <= 3, `maxLive=${maxLive}`);
+    check('at most 3 cold-start processes were spawned', spawned <= 3, `spawned=${spawned}`);
+    check('pool activeSessions stays <= maxProcesses', env.pool.stats().activeSessions <= 3, JSON.stringify(env.pool.stats()));
+  } finally {
+    await env.cleanup();
+  }
+
+  // disposeAll must clear the sweep interval (no timer leak across pool recreation).
+  const dir = await mkdtemp(join(tmpdir(), 'fatiao-acp-timer-'));
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  let captured = null;
+  let clearedCount = 0;
+  globalThis.setInterval = (fn, ms, ...args) => {
+    const handle = realSetInterval(fn, ms, ...args);
+    captured = handle;
+    return handle;
+  };
+  globalThis.clearInterval = (handle) => {
+    if (captured !== null && handle === captured) clearedCount += 1;
+    return realClearInterval(handle);
+  };
+  try {
+    const pool = createAcpSessionPool({
+      dataRoot: join(dir, 'data'),
+      resolveBinary: async () => process.execPath,
+      idleTtlMs: 1000,
+    });
+    check('pool created and sweep interval captured', captured !== null);
+    await pool.disposeAll();
+    check('disposeAll clears the sweep interval timer', clearedCount === 1, `clearedCount=${clearedCount}`);
+  } finally {
+    if (captured !== null && clearedCount === 0) realClearInterval(captured);
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function main() {
   await testEnvAndKey();
   await testParallelIsolation();
@@ -770,6 +866,7 @@ async function main() {
   await testPoolCapAndExhaustion();
   await testEphemeralCleanup();
   await testDispose();
+  await testConcurrentColdStartCap();
 }
 
 main()

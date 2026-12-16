@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const css = readFileSync(join(here, '..', '..', 'App.css'), 'utf8')
 const shell = readFileSync(join(here, 'ArtifactEditorShell.tsx'), 'utf8')
+const i18n = readFileSync(join(here, '..', '..', 'i18n', 'i18n.ts'), 'utf8')
 
 let n = 0
 const assert = (cond, msg) => {
@@ -51,8 +52,8 @@ const TITLE = 'ft-artifact-editor-title'
 const ACTIONS = 'ft-artifact-editor-actions'
 
 const LABELS = [
-  { en: 'Fidelity preview (read-only)', zh: '含原件保真预览（不可编辑）' },
-  { en: 'Original kept (for fidelity PDF export)', zh: '已保留原件（用于导出原件 PDF）' },
+  { key: 'editor.fidelityPreview', en: 'Fidelity preview (read-only)', zh: '含原件保真预览（不可编辑）' },
+  { key: 'editor.originalKept', en: 'Original kept (for fidelity PDF export)', zh: '已保留原件（用于导出原件 PDF）' },
 ]
 
 /**
@@ -108,25 +109,32 @@ function checkCss(c) {
   return fails
 }
 
-/** Both secondary labels keep their exact copy, gain title= and truncate inline. */
-function checkLabels(s) {
+/** Both secondary labels keep their exact copy under their i18n keys, gain title= and truncate inline. */
+function checkLabels(s, i18nSource = i18n) {
   const fails = []
-  for (const { en, zh } of LABELS) {
+  for (const { key, en, zh } of LABELS) {
+    // 1. i18n.ts still carries the exact verbatim en + zh copy under this key
+    const keyEsc = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const values = [...i18nSource.matchAll(new RegExp(`["']${keyEsc}["']\\s*:\\s*["']([^"']*)["']`, 'g'))].map((m) => m[1])
     for (const text of [en, zh]) {
-      if (!s.includes(text)) fails.push(`label copy changed or removed: "${text}"`)
+      if (!values.includes(text)) fails.push(`i18n key ${key} copy changed or removed: "${text}"`)
     }
-    // the opening <Text ...> tag around the EN label (title= carries the same string)
-    const at = s.indexOf(en)
-    if (at < 0) continue
+    // 2. the opening <Text ...> tag around the label key reference renders the key
+    const ref = `'${key}'`
+    const at = s.indexOf(ref)
+    if (at < 0) {
+      fails.push(`label key not rendered in ArtifactEditorShell.tsx: ${key}`)
+      continue
+    }
     const open = s.lastIndexOf('<Text', at)
-    const close = s.indexOf('>', at + en.length)
+    const close = s.indexOf('>', at + ref.length)
     if (open < 0 || close < 0) {
-      fails.push(`"${en}" is not inside a <Text …> opening tag`)
+      fails.push(`${key} is not inside a <Text …> opening tag`)
       continue
     }
     const tag = s.slice(open, close + 1)
     if (!/\btitle=\{/.test(tag)) {
-      fails.push(`"${en}" has no title= — a truncated label would be unreadable on hover`)
+      fails.push(`${key} has no title= — a truncated label would be unreadable on hover`)
     }
     for (const [k, re] of [
       ['overflow', /overflow:\s*'hidden'/],
@@ -134,7 +142,7 @@ function checkLabels(s) {
       ['whiteSpace', /whiteSpace:\s*'nowrap'/],
       ['minWidth', /minWidth:\s*0/],
     ]) {
-      if (!re.test(tag)) fails.push(`"${en}" is missing the inline ${k} ellipsis style (it stays ${en.length} chars wide)`)
+      if (!re.test(tag)) fails.push(`${key} is missing the inline ${k} ellipsis style (it stays ${en.length} chars wide)`)
     }
   }
   return fails

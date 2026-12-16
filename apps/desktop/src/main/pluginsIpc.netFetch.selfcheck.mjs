@@ -35,6 +35,7 @@ const STUBS = {
     'setPluginConfig',
     'listEnabledPluginUi',
     'listEnabledPluginMetas',
+    'listEnabledPluginMetasForAnyBot',
     'pluginsRoot',
     'PluginRow',
     'PluginDetail',
@@ -89,7 +90,14 @@ registerHooks({
   },
 })
 
-const { isNetFetchUrlAllowed, isNetFetchUrlAllowedExtended } = await import('./pluginsIpc.ts')
+const {
+  isNetFetchUrlAllowed,
+  isNetFetchUrlAllowedExtended,
+  isPrivateOrLoopbackHost,
+  isNetFetchRedirectAllowed,
+  validateNetFetchTarget,
+  setNetFetchLookupForTest,
+} = await import('./pluginsIpc.ts')
 
 let failed = 0
 function check(name, cond) {
@@ -139,11 +147,84 @@ function run_extended() {
 run_()
 run_extended()
 
-// ── static source assertions: redirect hardening ──
+// ── A5: private/loopback address families, incl. hex IPv4-mapped IPv6 ──
+for (const host of [
+  '::ffff:7f00:1',
+  '[::ffff:7f00:1]',
+  '::ffff:a00:1',
+  '::ffff:c0a8:101',
+  '::ffff:a9fe:101',
+  '::ffff:6440:1',
+  '::',
+  '::1',
+  'fe80::1',
+  'fd12:3456::1',
+  '100.64.0.1',
+  '169.254.1.1',
+  '10.1.2.3',
+  '172.16.0.1',
+  '192.168.1.1',
+  '127.0.0.1',
+]) {
+  check(`private/loopback: ${host}`, isPrivateOrLoopbackHost(host) === true)
+}
+for (const host of ['8.8.8.8', '1.1.1.1', '93.184.216.34', '2606:4700:4700::1111']) {
+  check(`public host not private: ${host}`, isPrivateOrLoopbackHost(host) === false)
+}
+
+// ── A5: redirect downgrade + public→private/loopback denied ──
+check('redirect public https → loopback denied',
+  isNetFetchRedirectAllowed('https://127.0.0.1/x', true, 'https://example.com/a') === false)
+check('redirect public https → mapped-loopback denied',
+  isNetFetchRedirectAllowed('https://[::ffff:7f00:1]/x', true, 'https://example.com/a') === false)
+check('redirect public https → private 10/8 denied',
+  isNetFetchRedirectAllowed('https://10.0.0.5/x', true, 'https://example.com/a') === false)
+check('redirect public https → private hostname denied',
+  isNetFetchRedirectAllowed('http://192.168.1.1/x', true, 'https://example.com/a') === false)
+check('redirect loopback https → loopback allowed',
+  isNetFetchRedirectAllowed('https://127.0.0.1/x', true, 'https://127.0.0.1/a') === true)
+check('redirect public https → public https allowed',
+  isNetFetchRedirectAllowed('https://cdn.example.com/x', true, 'https://example.com/a') === true)
+check('redirect public https → http downgrade denied',
+  isNetFetchRedirectAllowed('http://cdn.example.com/x', true, 'https://example.com/a') === false)
+
+// ── A5: DNS resolution IP validation (public targets fail closed) ──
+check('dns private IP rejected', (await (async () => {
+  setNetFetchLookupForTest(async () => [{ address: '10.0.0.5' }])
+  return validateNetFetchTarget('https://public.example/x')
+})()).ok === false)
+check('dns mapped loopback IP rejected', (await (async () => {
+  setNetFetchLookupForTest(async () => ['::ffff:7f00:1'])
+  return validateNetFetchTarget('https://public.example/x')
+})()).ok === false)
+check('dns public IP accepted', (await (async () => {
+  setNetFetchLookupForTest(async () => [{ address: '93.184.216.34' }])
+  return validateNetFetchTarget('https://public.example/x')
+})()).ok === true)
+check('dns empty result rejected', (await (async () => {
+  setNetFetchLookupForTest(async () => [])
+  return validateNetFetchTarget('https://public.example/x')
+})()).ok === false)
+check('dns failure rejected', (await (async () => {
+  setNetFetchLookupForTest(async () => { throw new Error('ENOTFOUND') })
+  return validateNetFetchTarget('https://public.example/x')
+})()).ok === false)
+check('explicit loopback skips DNS', (await (async () => {
+  let calls = 0
+  setNetFetchLookupForTest(async () => { calls++; return [{ address: '93.184.216.34' }] })
+  const r = await validateNetFetchTarget('http://127.0.0.1:18789/x')
+  return r.ok === true && calls === 0
+})()))
+setNetFetchLookupForTest(null)
+
+// ── static source assertions: redirect + DNS hardening ──
 check('source uses redirect: manual', src.includes("redirect: 'manual'"))
 check('source has redirect hop cap 5', /maxRedirects\s*=\s*5/.test(src))
 check('source re-validates each hop with isNetFetchUrlAllowedExtended',
   /isNetFetchUrlAllowedExtended\(resolved\.href, netHttpsGranted\)/.test(src))
+check('source validates initial target DNS', /validateNetFetchTarget\(parsed\.data\.url\)/.test(src))
+check('source validates redirect hop DNS', /validateNetFetchTarget\(resolved\.href\)/.test(src))
+check('source checks net.https across any bot', src.includes('netHttpsGrantedFor(dataRoot)'))
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

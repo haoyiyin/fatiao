@@ -19,6 +19,7 @@
 // runtime electron import and remains unit-testable under plain node.
 
 import { listPluginCapabilities } from './capabilityRegistry'
+import { isTrustedSenderForEvent } from '../ipcSender'
 
 type IpcMain = import('electron').IpcMain
 type WebContents = import('electron').WebContents
@@ -46,13 +47,19 @@ let cachedDraft = ''
 export function registerComposerIpc(dataRoot: string, ipcMain: IpcMain): void {
   // Ungated mirror of local composer state. Harmless: the value is only ever
   // consumed by a gated getDraft, and the reporter is host chrome (same world).
-  ipcMain.handle('pluginComposer:reportDraft', (_e, params: unknown) => {
+  ipcMain.handle('pluginComposer:reportDraft', (event, params: unknown) => {
+    if (!isTrustedSenderForEvent(event)) {
+      return { ok: false, fatiaoCode: 'E_UNTRUSTED_SENDER', message: 'Untrusted sender' }
+    }
     const text = (params as { text?: unknown })?.text
     if (typeof text === 'string') cachedDraft = text
     return { ok: true }
   })
 
-  ipcMain.handle('pluginComposer:getDraft', () => {
+  ipcMain.handle('pluginComposer:getDraft', (event) => {
+    if (!isTrustedSenderForEvent(event)) {
+      return { ok: false, fatiaoCode: 'E_UNTRUSTED_SENDER', message: 'Untrusted sender' }
+    }
     if (!composerGateAllows(dataRoot, 'getDraft')) {
       return { ok: false, fatiaoCode: 'E_COMPOSER_DISABLED', message: 'composer read capability disabled' }
     }
@@ -60,6 +67,9 @@ export function registerComposerIpc(dataRoot: string, ipcMain: IpcMain): void {
   })
 
   ipcMain.handle('pluginComposer:setDraft', (event, params: unknown) => {
+    if (!isTrustedSenderForEvent(event)) {
+      return { ok: false, fatiaoCode: 'E_UNTRUSTED_SENDER', message: 'Untrusted sender' }
+    }
     if (!composerGateAllows(dataRoot, 'setDraft')) {
       return { ok: false, fatiaoCode: 'E_COMPOSER_DISABLED', message: 'composer write capability disabled' }
     }
@@ -72,6 +82,9 @@ export function registerComposerIpc(dataRoot: string, ipcMain: IpcMain): void {
   })
 
   ipcMain.handle('pluginComposer:pushAttachment', (event, params: unknown) => {
+    if (!isTrustedSenderForEvent(event)) {
+      return { ok: false, fatiaoCode: 'E_UNTRUSTED_SENDER', message: 'Untrusted sender' }
+    }
     if (!composerGateAllows(dataRoot, 'pushAttachment')) {
       return { ok: false, fatiaoCode: 'E_COMPOSER_DISABLED', message: 'composer attachments capability disabled' }
     }

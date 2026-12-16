@@ -40,6 +40,12 @@ export function setEncryptedStoreWriteHookForTest(fn: (() => void) | null): void
   writeHook = fn
 }
 
+/** Test seam: throw here to simulate a transient read/lock failure. */
+let readHook: (() => void) | null = null
+export function setEncryptedStoreReadHookForTest(fn: (() => void) | null): void {
+  readHook = fn
+}
+
 /** Per-file read cache, invalidated by stat (mtime + size + inode). */
 type FileCacheEntry = { stamp: string; file: CredentialsFile }
 const fileCache = new Map<string, FileCacheEntry>()
@@ -96,6 +102,7 @@ function readFileWithLockRetry(path: string): string | null {
   let lastErr: unknown
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
+      if (readHook) readHook()
       return readFileSync(path, 'utf8')
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null
@@ -126,6 +133,8 @@ function renameWithLockRetry(tmp: string, path: string): void {
  * Whole file, tolerant: missing / bad JSON / bad shape → empty items.
  * Persistent non-ENOENT read/lock errors when `strictRead` is set throw instead
  * (write path must not treat a locked store as empty and wipe other keys).
+ * Corrupt JSON still reads as empty even with `strictRead` so a half-written
+ * file can be recovered by a subsequent write.
  */
 export function readCredentialsFile(root: string, opts?: { strictRead?: boolean }): CredentialsFile {
   const path = credentialsPath(root)
@@ -141,27 +150,33 @@ export function readCredentialsFile(root: string, opts?: { strictRead?: boolean 
   try {
     raw = readFileWithLockRetry(path)
   } catch (err) {
+    // Never poison fileCache with an empty file stamped as the real file: a
+    // later strict write would then overwrite credentials.enc and wipe every
+    // other provider. Drop any stale cache entry and let callers tolerate or
+    // propagate the error.
+    fileCache.delete(path)
     if (opts?.strictRead) throw err
     // Read path (boot) stays tolerant: a locked/corrupt file reads as empty
     // rather than crashing startup. The WRITE path passes strictRead.
-    const file = emptyFile()
-    fileCache.set(path, { stamp, file })
-    return file
+    return emptyFile()
   }
   if (raw === null) {
-    const file = emptyFile()
-    fileCache.set(path, { stamp, file })
-    return file
+    // Genuine ENOENT (file vanished between stat and read): do not cache under
+    // the stale non-missing stamp.
+    fileCache.delete(path)
+    return emptyFile()
   }
-  let file = emptyFile()
+  let file: CredentialsFile
   try {
     const parsed = JSON.parse(raw) as unknown
     const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
     file = { v: CREDENTIALS_FILE_VERSION, items: normalizeItems(obj['items']) }
   } catch {
-    // Corrupt file: treat as empty. Never delete it — a partial write is more
-    // likely to be recoverable by a later login than by us destroying bytes.
-    file = emptyFile()
+    fileCache.delete(path)
+    // Corrupt file: treat as empty (even on strictRead) so recovery writes can
+    // replace a half-written file. Never cache the failed parse under the
+    // file's stamp; the next read/write re-reads the real bytes.
+    return emptyFile()
   }
   fileCache.set(path, { stamp, file })
   return file

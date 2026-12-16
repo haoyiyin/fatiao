@@ -3,7 +3,7 @@ import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined } from '@ant-de
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSession } from '../../state/SessionContext'
 import { useSettings } from '../../state/SettingsContext'
-import { t } from '../../i18n/i18n'
+import { t, type MessageKey } from '../../i18n/i18n'
 import { formatOf, displayArtifactTitle } from '../formats'
 import ArtifactView from '../ArtifactView'
 import { getFormatIcon } from '../FormatGlyph'
@@ -71,12 +71,7 @@ export function fileNoticeFor(
  * echoes the key back verbatim, so we fall back to a local constant instead of showing a raw key.
  */
 function unsupportedArtifactText(locale: string): string {
-  const key = 'output.workspace.unsupportedArtifact'
-  const translated = t(locale, key)
-  if (translated && translated !== key) return translated
-  return locale === 'zh'
-    ? '旧的幻灯片产物（单文件 HTML/deck）在新编辑器下不再支持，请用工作台重新生成。'
-    : 'Legacy single-file slide artifacts (HTML/deck) are no longer supported in the new editor — please regenerate through the workspace.'
+  return t(locale, 'output.workspace.unsupportedArtifact')
 }
 
 function UnsupportedArtifactPanel({ locale }: { locale: string }): JSX.Element {
@@ -353,10 +348,8 @@ function ProjectWorkspacePanel({
 type ImageOnlyKind = 'no-text' | 'covered'
 
 function imageOnlyNote(kind: ImageOnlyKind, locale: string): string {
-  if (kind === 'no-text') {
-    return locale === 'zh' ? '（仅图片，无文字层）' : '(image-only, no text layer)'
-  }
-  return locale === 'zh' ? '（每页含整页图片，可能遮挡文字）' : '(full-page image on every slide, may cover text)'
+  if (kind === 'no-text') return t(locale, 'editor.imageOnlyNoText')
+  return t(locale, 'editor.imageOnlyCovered')
 }
 
 /**
@@ -370,22 +363,23 @@ interface Degradation {
   count: number
 }
 
-const DEGRADATION_NAMES: Record<DegradationKind, { zh: string; en: string }> = {
-  fonts: { zh: '字体未内嵌', en: 'fonts not embedded' },
-  media: { zh: '图片缺失', en: 'images missing' },
-  raster: { zh: '光栅回退为矢量', en: 'raster fell back to vector' },
-  engine: { zh: '渲染降级', en: 'render degraded' },
+const DEGRADATION_NAME_KEYS: Record<DegradationKind, MessageKey> = {
+  fonts: 'editor.degradation.fonts',
+  media: 'editor.degradation.media',
+  raster: 'editor.degradation.raster',
+  engine: 'editor.degradation.engine',
 }
 
 function degradationNote(list: Degradation[], locale: string): string {
   const parts = list
-    .filter((d) => d && typeof d.count === 'number' && d.count > 0 && DEGRADATION_NAMES[d.kind])
+    .filter((d) => d && typeof d.count === 'number' && d.count > 0 && DEGRADATION_NAME_KEYS[d.kind])
     .map((d) => {
-      const name = DEGRADATION_NAMES[d.kind][locale === 'zh' ? 'zh' : 'en']
+      const name = t(locale, DEGRADATION_NAME_KEYS[d.kind])
       return d.count > 1 ? `${name}×${d.count}` : name
     })
   if (parts.length === 0) return ''
-  return locale === 'zh' ? `（部分内容降级：${parts.join('、')}）` : `(degraded: ${parts.join(', ')})`
+  const items = parts.join(t(locale, 'editor.listSeparator'))
+  return t(locale, 'editor.degraded', { items })
 }
 
 interface ArtifactEditorShellProps {
@@ -465,7 +459,7 @@ function EditableEditor({
   locale: string
   onEnsureOpen?: () => void
 }): JSX.Element {
-  const { draft, lastSaved, title, format, sourcePath, fidelityPdfRef, originalRef, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
+  const { draft, lastSaved, title, format, sourcePath, fidelityPdfRef, originalRef, dirty, saving, saveError, setDraft, flush, canUndo, canRedo, undo, redo, applyEpoch } =
     useArtifactDraft(artifactId)
 
   // Engine history of the *active* editor, registered via `onEngineHistory`.
@@ -568,26 +562,46 @@ function EditableEditor({
 
   /**
    * Flush the debounced draft save BEFORE export so edits made inside the
-   * 900ms debounce window reach disk (and thus the exported file).
-   * `useArtifactDraft` flushes its serialized draftStore on window blur and
-   * `draftStore.flush()` is promise-returning/serialized; dispatching blur
-   * triggers that flush, then we poll until dirty+saving settle (bounded).
+   * 900ms debounce window reach disk (and thus the exported file). Blur ONLY the
+   * active element inside this editor (so e.g. an open grid cell commits), give
+   * that commit one frame to enter the draft store, then await the store's own
+   * serialized flush(). If the save failed (still dirty, no longer saving), abort
+   * instead of exporting stale disk content after a pointless 5s spin.
    */
-  const flushDraftBeforeExport = async (): Promise<void> => {
-    window.dispatchEvent(new Event('blur'))
+  const flushDraftBeforeExport = async (): Promise<boolean> => {
+    const active = document.activeElement
+    if (active instanceof HTMLElement && editorAreaRef.current?.contains(active)) {
+      active.blur()
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    try {
+      await flush?.()
+    } catch {
+      /* the draft store surfaces saveError; the settled-state check decides */
+    }
+    // Let React commit the final store snapshot before reading draftStateRef.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
     const deadline = Date.now() + 5000
-    while (Date.now() < deadline) {
-      const st = draftStateRef.current
-      if (!st.dirty && !st.saving) return
+    while (Date.now() < deadline && draftStateRef.current.saving) {
       await new Promise<void>((resolve) => setTimeout(resolve, 25))
     }
+    const st = draftStateRef.current
+    if (st.dirty && !st.saving) return false
+    return true
   }
 
   const handleExport = async (ext?: 'pdf' | 'pptx' | 'docx' | 'md' | 'csv' | 'xlsx') => {
     if (exportState === 'exporting') return
     try {
       setExportState('exporting')
-      await flushDraftBeforeExport()
+      const flushed = await flushDraftBeforeExport()
+      if (!flushed) {
+        setExportState({
+          error:
+            saveError || t(locale, 'editor.exportSaveFailed'),
+        })
+        return
+      }
       const binary = ext === 'md' || ext === 'csv' ? false : true
       const result: any = await window.api.artifactExport({
         id: artifactId,
@@ -639,25 +653,21 @@ function EditableEditor({
   const exportLabel = (kind: ExportItemKind): string => {
     switch (kind) {
       case 'md':
-        return locale === 'zh' ? '导出 Markdown' : 'Export Markdown'
+        return t(locale, 'editor.exportMarkdown')
       case 'csv':
         // Annotate so a multi-sheet workbook's user knows WHICH worksheet this
         // CSV will contain (main exports one sheet per CSV, by name).
         return activeSheetName
-          ? locale === 'zh'
-            ? `导出当前表（${activeSheetName}）`
-            : `Export current sheet (${activeSheetName})`
-          : locale === 'zh'
-            ? '导出 CSV'
-            : 'Export CSV'
+          ? t(locale, 'editor.exportCurrentSheet', { name: activeSheetName })
+          : t(locale, 'editor.exportCsv')
       case 'xlsx':
-        return locale === 'zh' ? '导出 Excel' : 'Export Excel'
+        return t(locale, 'editor.exportExcel')
       case 'pdf':
         return t(locale, 'output.exportPdf')
       case 'pptx':
         return t(locale, 'output.exportPptx')
       case 'docx':
-        return locale === 'zh' ? '导出 Docs' : 'Export Docs'
+        return t(locale, 'editor.exportDocs')
     }
   }
 
@@ -678,7 +688,7 @@ function EditableEditor({
           {fidelityPdfRef && (
             <Text
               type="secondary"
-              title={locale === 'zh' ? '含原件保真预览（不可编辑）' : 'Fidelity preview (read-only)'}
+              title={t(locale, 'editor.fidelityPreview')}
               style={{
                 fontSize: 11,
                 marginRight: 8,
@@ -688,7 +698,7 @@ function EditableEditor({
                 minWidth: 0,
               }}
             >
-              {locale === 'zh' ? '含原件保真预览（不可编辑）' : 'Fidelity preview (read-only)'}
+              {t(locale, 'editor.fidelityPreview')}
             </Text>
           )}
           {/* P1-D1②: the import kept a copy of somebody else's Office file so a PDF export can re-render
@@ -697,7 +707,7 @@ function EditableEditor({
           {originalRef && (
             <Text
               type="secondary"
-              title={locale === 'zh' ? '已保留原件（用于导出原件 PDF）' : 'Original kept (for fidelity PDF export)'}
+              title={t(locale, 'editor.originalKept')}
               style={{
                 fontSize: 11,
                 marginRight: 8,
@@ -707,7 +717,7 @@ function EditableEditor({
                 minWidth: 0,
               }}
             >
-              {locale === 'zh' ? '已保留原件（用于导出原件 PDF）' : 'Original kept (for fidelity PDF export)'}
+              {t(locale, 'editor.originalKept')}
             </Text>
           )}
           {saving && (

@@ -489,9 +489,15 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
       // upload resolved, and hand the draft over atomically (text + files) so the
       // composer never renders an empty hand-off state.
       if (!mountedRef.current) return
-      dispatch({ type: 'session/create', sessionId: sid, modelOverride: null, botId: store.activeBotId ?? undefined })
+      const mo = resolved ? parseModelValue(resolved) : null
+      dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo, botId: store.activeBotId ?? undefined })
       dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath })
+      dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode })
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files, draftText: textRef.current, draftMentions: mentionsRef.current })
+      // The draft has moved into the new session row: clear the hero carrier AND
+      // the live text ref so the page's unmount flushHeroDraft() cannot resurrect it.
+      clearHeroDraft()
+      textRef.current = ''
       pendingDraftSid = null
       // Explicit user gesture (📎 → upload resolved → session/create switches the
       // view to ChatComposer). The request is stamped + dispatched here and consumed
@@ -501,7 +507,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
       setPendingAttachments((prev) => [...prev, ...files])
       for (const a of files) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
     }
-  }, [store.activeSessionId, dispatch, locale, msg, pendingAttachments, projectPath])
+  }, [store.activeSessionId, store.activeBotId, dispatch, locale, msg, pendingAttachments, projectPath, resolved, permissionMode, clearHeroDraft])
 
   // #21: one picker at a time on this page — the draft's session id is created
   // inside the inner body, so the page is the lock key. Main survives the race

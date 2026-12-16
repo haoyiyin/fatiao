@@ -39,22 +39,20 @@ export default function QueueStrip({ items, locale, onUpdate, onCancel, onSendNo
     if (committingRef.current) return
     const trimmed = editDraft.trim()
     if (!trimmed) {
-      // Do NOT arm skipBlurRef here: staying in edit mode with the flag armed
-      // swallows the NEXT real blur and traps the stale edit state.
+      // Do NOT arm skipBlurRef here: an empty submit is rejected, but the edit
+      // session must still close so a failed/empty blur cannot trap the input.
       msg.warning(t(locale, 'queue.emptyReject'))
+      setEditingId(null)
       return
     }
     committingRef.current = true
     try {
-      const ok = await onUpdate(editingId, trimmed)
-      if (ok) {
-        setEditingId(null)
-        // leave committingRef true so unmount onBlur cannot re-enter
-      } else {
-        committingRef.current = false
-      }
+      await onUpdate(editingId, trimmed)
     } catch {
-      committingRef.current = false
+      // A failed update must still exit edit mode — never leave the user trapped.
+    } finally {
+      // Unconditionally close edit mode on blur/Enter completion (mirror or held row).
+      setEditingId(null)
     }
   }, [editingId, editDraft, onUpdate, locale])
 

@@ -38,6 +38,8 @@ export interface DraftState {
   canRedo: boolean
   /** `kind` defaults to 'text'; pass 'structural' for one-undo-step-per-action edits. */
   setDraft: (next: EditorContent, kind?: DraftKind) => void
+  /** Persist the pending debounced save now (export flush). */
+  flush?: () => Promise<void>
   undo: () => void
   redo: () => void
   applyEpoch: number
@@ -66,6 +68,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
   const [status, setStatus] = useState<'draft' | 'final' | undefined>(undefined)
   const [applyEpoch, setApplyEpoch] = useState(0)
   const mountedRef = useRef(true)
+  const loadSeqRef = useRef(0)
   // Bumped whenever undo/redo actually moved the content, so controlled editors
   // (Lexical / iframe HTML) can re-sync their DOM from the new draft.
   const storeRef = useRef<DraftStore<DraftContent> | null>(null)
@@ -101,6 +104,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
 
   // ── Load ──
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current
     try {
       const res = (await window.api.artifactGet({ id: artifactId })) as {
         ok?: boolean
@@ -114,7 +118,8 @@ export function useArtifactDraft(artifactId: string): DraftState {
           content?: unknown
         }
       }
-      if (!mountedRef.current) return
+      // Stale/superseded response or unmounted hook: drop it before touching state/undo.
+      if (!mountedRef.current || seq !== loadSeqRef.current || storeKeyRef.current !== artifactId) return
       if (res?.ok && res.value) {
         const v = res.value
         if (v.title != null) setTitle(String(v.title))
@@ -127,12 +132,16 @@ export function useArtifactDraft(artifactId: string): DraftState {
         if (v.status) setStatus(v.status)
         if (v.content) {
           const c = toEditorContent(v.content) as DraftContent
-          const current = storeRef.current?.getState().content ?? null
+          const state = storeRef.current?.getState()
+          const current = state?.content ?? null
           // Own autosave echo: keep the undo stack + iframe, just re-mark as saved.
           // Otherwise it is a real load: replace content and drop history.
           if (JSON.stringify(c) === JSON.stringify(current)) {
             storeRef.current?.markSaved(c)
           } else {
+            // Local edits ALWAYS win: an async artifactGet that resolves after the user
+            // started typing must never wipe their input or undo history.
+            if (state?.dirty) return
             storeRef.current?.reset(c)
           }
         }
@@ -142,6 +151,8 @@ export function useArtifactDraft(artifactId: string): DraftState {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [artifactId])
+
+  const flush = useCallback(async () => { await storeRef.current?.flush() }, [])
 
   const setDraft = useCallback(
     (next: EditorContent, kind: DraftKind = 'text') => {
@@ -216,6 +227,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
     canUndo: view.canUndo,
     canRedo: view.canRedo,
     setDraft,
+    flush,
     undo,
     redo,
     applyEpoch,

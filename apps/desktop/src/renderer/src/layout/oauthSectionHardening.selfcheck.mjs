@@ -41,7 +41,11 @@ check('inline custom-model form blocks settings close', () => {
 check('NEG: plain body still closes settings', () => assert.equal(shouldCloseSettingsOnEscape({ tagName: 'BODY' }, none), true))
 
 check('CustomModelsSection handleSave uses try/finally setSaving(false)', () => {
-  assert.match(custom, /modelAuthUpsertCustomModel[\s\S]{0,400}finally\s*\{[\s\S]{0,80}setSaving\(false\)/)
+  const at = custom.indexOf('async function handleSave')
+  const slice = custom.slice(at, at + 6000)
+  assert.match(slice, /savingRef\.current = true/)
+  assert.match(slice, /probeLimits\(6000\)/)
+  assert.match(slice, /modelAuthUpsertCustomModel[\s\S]{0,1200}finally\s*\{[\s\S]{0,120}savingRef\.current = false[\s\S]{0,80}setSaving\(false\)/)
 })
 check('CustomModelsSection Enter ignores <button>', () => assert.match(custom, /tag === 'BUTTON'/))
 check('CustomModelsSection Enter ignores <textarea>', () => assert.match(custom, /tag === 'TEXTAREA'/))
@@ -90,10 +94,13 @@ check('OAuthProvidersSection gates 1s interval on active cooldowns', () => {
 })
 check('OAuthProvidersSection awaits single-row refresh BEFORE fetchProviders', () => {
   const at = oauth.indexOf('modelAuthOAuthRefreshQuota(row.id!')
-  const slice = oauth.slice(Math.max(0, at - 200), at + 1200)
+  const slice = oauth.slice(Math.max(0, at - 200), at + 2200)
   const awaitIdx = slice.indexOf('await window.api.modelAuthOAuthRefreshQuota')
   const fetchIdx = slice.indexOf('await fetchProviders()')
   assert.ok(awaitIdx >= 0 && fetchIdx > awaitIdx, `await=${awaitIdx} fetch=${fetchIdx}`)
+  assert.match(slice, /resObj\?\.ok === false/, 'single-row refresh must surface an error result')
+  assert.ok(slice.indexOf('resObj?.ok === false') < slice.indexOf('setCooldowns(prev'), 'cooldown must be set only after a successful refresh')
+  assert.match(slice, /resObj\?\.ok !== false|\} else \{/, 'cooldown branch must be the success branch')
 })
 check('OAuthProvidersSection tracks+clears cooldown timeouts', () => {
   assert.match(oauth, /cooldownTimeoutsRef/)

@@ -1242,13 +1242,24 @@ app.on('before-quit', (e) => {
       } catch (err) {
         console.error('[before-quit] MCP shutdown failed:', err)
       }
-      // Remaining sync/fire-and-forget cleanups (unchanged semantics).
+      // Remaining sync cleanups; lifecycle emit + channel shutdown are bounded-await.
       setRunActivityObserver(null)
       releasePowerBlocker()
-      void emitHostLifecycle({ type: 'before-quit' }).catch((err) =>
-        console.error('[before-quit] lifecycle emit failed:', err),
-      )
-      void shutdownChannelManager().catch((err) => console.error('[before-quit] channel shutdown failed:', err))
+      try {
+        await Promise.race([
+          Promise.allSettled([
+            emitHostLifecycle({ type: 'before-quit' }).catch((err) =>
+              console.error('[before-quit] lifecycle emit failed:', err),
+            ),
+            shutdownChannelManager().catch((err) =>
+              console.error('[before-quit] channel shutdown failed:', err),
+            ),
+          ]),
+          delay(2500),
+        ])
+      } catch (err) {
+        console.error('[before-quit] shutdown race failed:', err)
+      }
       stopPluginHost()
       destroyTray()
       app.quit()

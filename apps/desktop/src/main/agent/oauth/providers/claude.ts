@@ -408,9 +408,11 @@ export function createClaudeOAuthAdapter(opts?: {
           const credStore = credentialStore ?? getOAuthCredentialStore()
           if (!credStore) throw new Error('Credential store not configured')
           const saved = await credStore.modify('claude-oauth', async (current: import('@earendil-works/pi-ai').Credential | undefined) => {
-            const c = current as OAuthStoredCredential | undefined
+            if (!current || current.type !== 'oauth') return current
+            const c = current as OAuthStoredCredential
             const updated = {
               ...c,
+              type: 'oauth' as const,
               access: data.access_token,
               refresh: data.refresh_token ?? cred.refresh,
               expires: Date.now() + (data.expires_in ?? 3600) * 1000,

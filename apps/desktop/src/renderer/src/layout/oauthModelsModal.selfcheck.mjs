@@ -12,9 +12,10 @@
  *   (a) the dialog contract — `data-ft-oauth-models-modal`, role=dialog, aria-modal,
  *       header summary, and BOTH close doors (backdrop + ×);
  *   (b) Escape is owned by the dialog: it stops propagation (so the Settings panel
- *       underneath stays open) and closes only this modal — and the component
- *       registers NO document-level keydown listener (`overlayEscape.selfcheck.mjs`
- *       counts renderer-wide Escape owners);
+ *       underneath stays open) and closes only this modal — the component registers
+ *       NO document-level keydown listener (`overlayEscape.selfcheck.mjs` counts
+ *       renderer-wide Escape owners) and exactly ONE window-level listener, cleaned
+ *       up on unmount, so Escape still closes when focus escapes the dialog;
  *   (c) search filtering: case-insensitive, multi-token, over name AND id, with the
  *       icon turning into a clear button that restores the full list;
  *   (d) the filter pills (all / active / hidden);
@@ -406,7 +407,10 @@ check('OAuthModelsModal.tsx never uses workshopOpenExternal', !modalSrc.includes
 const quotaModelSrc = readFileSync(join(HERE, 'quotaRingModel.ts'), 'utf8')
 check('quotaRingModel.ts zero emoji', !/\p{Extended_Pictographic}/u.test(quotaModelSrc), 'emoji found')
 check('the modal registers NO document keydown listener', !/document\.addEventListener\('keydown'/.test(modalSrc), 'a document listener would double-close Settings')
-check('the modal registers NO window keydown listener', !/window\.addEventListener\('keydown'/.test(modalSrc), 'a window listener would stack a second Escape owner')
+check('the modal registers exactly ONE window keydown listener', (modalSrc.match(/window\.addEventListener\('keydown'/g) ?? []).length === 1, 'expected one window Escape fallback listener')
+check('the window keydown listener is torn down on unmount', /window\.removeEventListener\('keydown', onKeyDown\)/.test(modalSrc), 'window listener cleanup missing')
+check('the window fallback ignores already-consumed events', /if \(e\.defaultPrevented\) return/.test(modalSrc), 'defaultPrevented guard missing')
+check('the dialog traps Tab/Shift+Tab focus', /if \(e\.key === 'Tab'\) trapFocus\(e\)/.test(modalSrc) && /e\.shiftKey/.test(modalSrc), 'focus trap missing')
 check('Escape is handled on the dialog element', /onKeyDown=\{handleKeyDown\}/.test(modalSrc), 'missing onKeyDown wiring')
 check('...through a stopPropagation + onClose branch', /e\.stopPropagation\(\)[\s\S]{0,120}onClose\(\)/.test(modalSrc), 'stopPropagation/onClose branch missing')
 

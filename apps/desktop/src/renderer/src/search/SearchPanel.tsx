@@ -238,12 +238,23 @@ export default function SearchPanel({
     }).then((res) => {
       if (seq !== seqRef.current) return
       const r = unwrapSearchResult(res)
-      if (r.ok) {
-        setItems(r.value.items)
-        setTruncated(r.value.truncated)
-        setHasMore(r.value.hasMore === true)
+      if (!r.ok) {
+        setHasMore(false)
+        setState('error')
+        setMessage(r.message)
+        return
       }
-    }).finally(() => setExpanding(false))
+      setItems(r.value.items)
+      setTruncated(r.value.truncated)
+      setHasMore(r.value.hasMore === true)
+    }).catch((err: unknown) => {
+      if (seq !== seqRef.current) return
+      setHasMore(false)
+      setState('error')
+      setMessage(err instanceof Error ? err.message : String(err))
+    }).finally(() => {
+      if (seq === seqRef.current) setExpanding(false)
+    })
   }, [expanding, hasMore, query])
 
   const onResultsScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {

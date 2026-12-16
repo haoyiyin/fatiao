@@ -5,6 +5,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { OAuthCredentialExpiredError } from '../types.ts'
 import { createGrokOAuthAdapter, isTrustedGrokVerificationUri, GROK_CLI_PROXY_BASE_URL, GROK_CLI_VERSION, GROK_FALLBACK_MODELS, grokCliHeaders } from './grok.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
 import http from 'node:http'
@@ -451,6 +452,7 @@ await test('grok selfcheck: refresh succeeds and preserves refresh token', async
     read: async (key) => entries.get(key) || null,
     modify: async (key, fn) => {
       const existing = entries.get(key) || {
+        type: 'oauth',
         refresh: 'old-refresh-token',
         access: 'old-access-token',
         expires: Date.now() + 300_000,
@@ -519,7 +521,7 @@ await test('grok selfcheck: refresh invalid_grant throws OAuthCredentialExpiredE
     const store = {
       read: async (key) => entries.get(key) || null,
       modify: async (key, fn) => {
-        const existing = entries.get(key) || { refresh: 'old-refresh-token' }
+        const existing = entries.get(key) || { type: 'oauth', refresh: 'old-refresh-token' }
         const updated = await fn(existing)
         entries.set(key, updated)
         return updated
@@ -1080,6 +1082,59 @@ await test('grok selfcheck: readQuota with proxyUrl sends CLI headers and reject
       assert.strictEqual(h[k.toLowerCase()], v, `readQuota must send ${k}`)
     }
     assert.strictEqual(h['authorization'], 'Bearer quota-token')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await test('grok selfcheck: refresh logout during write-back never resurrects credential', async () => {
+  const realFetch = globalThis.fetch
+  let wrote = false
+  const cred = { type: 'oauth', access: 'old-access', refresh: 'old-refresh', expires: Date.now() - 1000 }
+  const store = {
+    read: async () => cred,
+    modify: async (_id, fn) => { const next = await fn(undefined); if (next !== undefined) wrote = true; return next },
+    delete: async () => {},
+  }
+  globalThis.fetch = async () => new Response(JSON.stringify({ access_token: 'late', refresh_token: 'late-r', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  try {
+    const adapter = createGrokOAuthAdapter({ credentialStore: store, authOrigin: 'http://127.0.0.1:1' })
+    await assert.rejects(
+      () => adapter.refresh({ dataRoot: '/tmp' }, cred),
+      (err) => err instanceof OAuthCredentialExpiredError,
+    )
+    assert.equal(wrote, false, 'grok logout must not be resurrected')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await test('grok selfcheck: concurrent refresh shares one single-flight network call', async () => {
+  const realFetch = globalThis.fetch
+  let calls = 0
+  const cred = { type: 'oauth', access: 'old-access', refresh: 'old-refresh', expires: Date.now() - 1000 }
+  let stored = { ...cred }
+  const store = {
+    read: async () => stored,
+    modify: async (_id, fn) => { stored = await fn(stored); return stored },
+    delete: async () => {},
+  }
+  globalThis.fetch = async () => {
+    calls++
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    return new Response(JSON.stringify({ access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    const adapter = createGrokOAuthAdapter({ credentialStore: store, authOrigin: 'http://127.0.0.1:1' })
+    const [a, b, c] = await Promise.all([
+      adapter.refresh({ dataRoot: '/tmp' }, cred),
+      adapter.refresh({ dataRoot: '/tmp' }, cred),
+      adapter.refresh({ dataRoot: '/tmp' }, cred),
+    ])
+    assert.strictEqual(calls, 1, 'concurrent grok refreshes must share one network call')
+    assert.strictEqual(a.access, 'new-access')
+    assert.strictEqual(b.access, 'new-access')
+    assert.strictEqual(c.access, 'new-access')
   } finally {
     globalThis.fetch = realFetch
   }

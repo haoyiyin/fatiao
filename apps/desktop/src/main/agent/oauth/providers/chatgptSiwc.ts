@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import * as os from 'node:os'
 import { getOAuthCredentialStore } from '../storeRef'
 import { extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot, formatCodexWindowName } from './chatgptCodex'
-import { OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared'
+import { markFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared'
 import { singleFlightRefresh } from './claude'
 
 const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
@@ -471,7 +471,8 @@ export function createChatgptSiwcAdapter(opts?: {
           const credStore = credentialStore ?? getOAuthCredentialStore();
           if (!credStore) throw new Error('Credential store not configured');
           const saved = await credStore.modify('chatgpt-api', async (current) => {
-            const c = current as OAuthStoredCredential | undefined;
+            if (!current || current.type !== 'oauth') return current;
+            const c = current as OAuthStoredCredential;
             const updated: OAuthStoredCredential = {
               ...c,
               type: 'oauth',
@@ -492,14 +493,14 @@ export function createChatgptSiwcAdapter(opts?: {
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
-      const fallback = (): OAuthModelDef[] => [
+      const fallback = (): OAuthModelDef[] => markFallbackModelList([
         { id: 'gpt-5.4', name: 'GPT-5.4', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-5.3-codex-spark', name: 'GPT-5.3 Codex Spark', api: 'openai-responses', reasoning: true, input: ['text'], contextWindow: 128000, maxTokens: 128000 },
         { id: 'gpt-5.5', name: 'GPT-5.5', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 },
         { id: 'gpt-5.2-codex', name: 'GPT-5.2 Codex', api: 'openai-responses', reasoning: true, input: ['text', 'image'], contextWindow: 272000, maxTokens: 128000 }
-      ];
+      ]);
       const doFetch = async (accessToken: string, accountId: unknown) => {
         const timeoutCtrl = new AbortController();
         const timer = setTimeout(() => timeoutCtrl.abort(), OAUTH_LIST_MODELS_TIMEOUT_MS);

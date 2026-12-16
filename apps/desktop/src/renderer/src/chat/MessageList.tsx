@@ -134,8 +134,10 @@ export default function MessageList({
   // programmatic scroll re-arms the flag, and a stale clear must not disarm it.
   const clearProgrammaticSoon = (gen: number): void => {
     window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => { programmaticRef.current = false })
-      if (programmaticGenRef.current !== gen) programmaticRef.current = true
+      window.requestAnimationFrame(() => {
+        // Generation-matched: an earlier frame must never disarm a newer programmatic scroll.
+        if (programmaticGenRef.current === gen) programmaticRef.current = false
+      })
     })
   }
   const [detached, setDetached] = useState(false)
@@ -541,8 +543,14 @@ export default function MessageList({
       }
     }
   }, [active?.id, isPreview, active?.messages.length, triggerLoadOlder])
-  // reset hint on session switch
-  useEffect(() => { atTopHintRef.current = false; setAtTopReached(false) }, [active?.id])
+  // reset hint + scroll-detached state on session switch (local scroll state is per-session)
+  useEffect(() => {
+    atTopHintRef.current = false
+    setAtTopReached(false)
+    stickRef.current = true
+    setDetached(false)
+    prevScrollTopRef.current = 0
+  }, [active?.id])
 
   // ResizeObserver to preserve pin-to-bottom when content size changes.
   // #318 — observing the scroll CONTAINER alone misses the common streaming case:
@@ -560,9 +568,11 @@ export default function MessageList({
         if (!innerEl) return
         window.requestAnimationFrame(() => {
           if (cancelled || !stickRef.current || !innerEl) return
+          const gen = ++programmaticGenRef.current
           programmaticRef.current = true
           innerEl.scrollTop = innerEl.scrollHeight
           prevScrollTopRef.current = innerEl.scrollTop
+          clearProgrammaticSoon(gen)
         })
       }
     }
@@ -701,7 +711,7 @@ export default function MessageList({
           </button>
         </div>
       )}
-      {atTopReached && <div className="ft-load-hint" role="status" aria-live="polite">{locale.startsWith('zh') ? '已到顶部' : 'Top reached'}</div>}
+      {atTopReached && <div className="ft-load-hint" role="status" aria-live="polite">{t(locale, 'chat.topReached')}</div>}
       {pluginCards.map((c) => (
         <Alert
           key={c.id}

@@ -97,6 +97,108 @@ function writeSubpaths(profile) {
   check(!p.includes('(allow default)'), 'builder never emits (allow default)')
 }
 
+// (e) protected host paths are explicitly write-denied after the root allows
+//     (Seatbelt is last-match-wins); only agent/plugins/<slug>/data stays open.
+{
+  const dataRoot = '/data'
+  const profile = buildDarwinProfile({
+    writableRoots: ['/data/sessions', '/data/agent', '/private/tmp/run'],
+  })
+  check(!profile.includes('(subpath "/data")'), 'whole dataRoot is NOT a writable subpath')
+
+  const unescapeSbpl = (s) => s.replace(/\\(.)/g, '$1')
+  const writeDecision = (target) => {
+    let allowed = false
+    for (const line of profile.split('\n')) {
+      const m = /^\((allow|deny) file-write\* (.*)\)$/.exec(line)
+      if (!m) continue
+      const kind = m[1]
+      const clause = m[2]
+      let matched = false
+      for (const sm of clause.matchAll(/\(subpath "((?:[^"\\]|\\.)*)"\)/g)) {
+        const root = unescapeSbpl(sm[1])
+        if (target === root || target.startsWith(root.endsWith('/') ? root : root + '/')) matched = true
+      }
+      for (const rm of clause.matchAll(/\(regex #"((?:[^"\\]|\\.)*)"\)/g)) {
+        // `#"..."` is a raw SBPL regex literal: backslashes reach the POSIX ERE
+        // engine intact, so do not unescape the pattern here.
+        const pattern = rm[1].replace(/\\"/g, '"')
+        if (new RegExp(pattern).test(target)) matched = true
+      }
+      if (matched) allowed = kind === 'allow'
+    }
+    return allowed
+  }
+
+  const denied = [
+    '/data/settings.json',
+    '/data/settings.json.bak',
+    '/data/settings.json.tmp-123-1',
+    '/data/bots.json',
+    '/data/bots/bots.json',
+    '/data/agent/credentials.enc',
+    '/data/agent/auth.json',
+    '/data/agent/models.json',
+    '/data/agent/mcp.json',
+    '/data/agent/custom-models.json',
+    '/data/agent/plugins/foo/backend.js',
+    '/data/agent/plugins/foo/plugin.json',
+    '/data/agent/plugins/disabled.json',
+  ]
+  for (const target of denied) {
+    check(writeDecision(target) === false, `Seatbelt DENIES write: ${target}`)
+  }
+  const allowed = [
+    '/data/sessions/s1/out.txt',
+    '/data/agent/skills/custom/x.md',
+    '/data/agent/plugins/foo/data/state.json',
+    '/private/tmp/run/tmp.txt',
+  ]
+  for (const target of allowed) {
+    check(writeDecision(target) === true, `Seatbelt ALLOWS write: ${target}`)
+  }
+}
+
+// (f) SBPL `#"..."` is a raw regex literal — regex escapes must reach Seatbelt
+//     with a single backslash, otherwise `credentials\.enc` / `mcp\.json` match
+//     a literal backslash + any char and the deny rules are bypassed on macOS.
+{
+  const profile = buildDarwinProfile({ writableRoots: ['/data/agent'] })
+  check(
+    profile.includes('#"^/data/agent/credentials\\.enc([.].*)?$"'),
+    'credentials.enc deny regex uses single-backslash \\.',
+  )
+  check(
+    profile.includes('#"^/data/agent/mcp\\.json([.].*)?$"'),
+    'mcp.json deny regex uses single-backslash \\.',
+  )
+  check(
+    !profile.includes('credentials\\\\.enc'),
+    'profile does NOT emit double-backslash credentials\\\\\\.enc',
+  )
+  check(
+    !profile.includes('mcp\\\\.json'),
+    'profile does NOT emit double-backslash mcp\\\\\\.json',
+  )
+
+  // dataRoot with spaces, dots and parens must still escape regex metacharacters
+  // exactly once (e.g. `\.`, `\(`, `\)`), not twice.
+  const tricky = '/Users/a/my.app (v1)'
+  const trickyProfile = buildDarwinProfile({
+    writableRoots: [`${tricky}/sessions`, `${tricky}/agent`],
+    dataRoot: tricky,
+  })
+  const escapedRoot = '/Users/a/my\\.app \\(v1\\)'
+  check(
+    trickyProfile.includes(`#"^${escapedRoot}/agent/mcp\\.json([.].*)?$"`),
+    'tricky dataRoot escapes dot/parens with single backslashes',
+  )
+  check(
+    !trickyProfile.includes(`#"^${escapedRoot.replace(/\\/g, '\\\\')}`),
+    'tricky dataRoot does not contain doubled regex escapes',
+  )
+}
+
 // ── 2. fsJail case sensitivity (task 5) ───────────────────────────────────────
 
 // The predicate must treat darwin's default (case-insensitive) APFS as

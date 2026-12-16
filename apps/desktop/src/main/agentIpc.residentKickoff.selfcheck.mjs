@@ -10,7 +10,7 @@ const src = readFileSync(new URL('./agentIpc.ts', import.meta.url), 'utf8')
 
 // The resident must be re-read INSIDE the hold loop: a follow-up can arrive
 // before runPiGoal has created it at all.
-assert(src.includes('if (getResident(sessionId) || inprocLive) {'), 'hold covers "no resident yet" during a live inproc run')
+assert(src.includes('if (!hasMentions && (getResident(sessionId) || inprocLive)) {'), 'hold covers "no resident yet" during a live inproc run')
 assert(src.includes('const resident = getResident(sessionId)\n        if (resident?.session.isStreaming)'), 'resident re-read on every attempt')
 assert(src.includes("runRegistry.modeOf(sessionId) === 'agent'"), 'inproc run detected from the registry, not from isStreaming alone')
 assert(src.includes('kickoffBackoffMs(residentAttempt)'), 'resident hold uses the shared wall-clock backoff')

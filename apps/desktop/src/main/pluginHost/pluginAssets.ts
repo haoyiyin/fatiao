@@ -16,7 +16,13 @@ import {
   readdirSync,
   type Stats,
 } from 'fs'
-import { resolveUnder, isSafeSlug, listPlugins, pluginsRoot } from '../pluginsStore'
+import {
+  resolveUnder,
+  isSafeSlug,
+  listPlugins,
+  pluginsRoot,
+  isPluginEnabledForAnyBot,
+} from '../pluginsStore'
 
 export const PLUGIN_ASSET_MAX_READ_BYTES = 64 * 1024 * 1024
 // cap 只限缓存体积（在线下载的模型权重），插件包本体不占此限。
@@ -41,10 +47,8 @@ export function pluginsCacheRoot(dataRoot: string): string {
 }
 
 function assertEnabledPlugin(dataRoot: string, slug: string): void {
-  if (
-    !isSafeSlug(slug) ||
-    !listPlugins(dataRoot).some((p) => p.slug === slug && p.enabled)
-  ) {
+  const exists = isSafeSlug(slug) && listPlugins(dataRoot).some((p) => p.slug === slug)
+  if (!exists || !isPluginEnabledForAnyBot(dataRoot, slug)) {
     throw fail('E_PLUGIN_ASSET_DENIED', `plugin not enabled: ${slug}`)
   }
 }

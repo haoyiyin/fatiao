@@ -111,8 +111,8 @@ check("3. OutputPanel has separate Browser & Computer buttons with computer avai
   // Separate browser button (GlobalOutlined) and computer button (DesktopOutlined)
   assert.ok(src.includes("GlobalOutlined"), "Browser button should use GlobalOutlined")
   assert.ok(src.includes("DesktopOutlined"), "Computer button should use DesktopOutlined")
-  // Computer button disabled when !computerAvailable
-  assert.ok(src.includes("disabled={!computerAvailable}"), "Computer button should be disabled when not available")
+  // Computer button disabled when unavailable OR no active session (orphan guard)
+  assert.ok(src.includes("disabled={!computerAvailable || store.activeSessionId === null}"), "Computer button should be disabled when not available or no active session")
   // Browser button checks cap 8
   assert.ok(src.includes("browserTabs.length >= 8"), "Browser button should check tab cap")
   // Computer button dispatches openComputerTab

@@ -1100,19 +1100,35 @@ export function registerAgentIpc(
     // Per-session submit gate: FCFS ordering for concurrent idle submissions.
     // First submit to arrive owns the beginRun decision; later submits wait
     // until it has registered the run (onRunBegun), then see isRunning→enqueue.
-    const prev = submitChains.get(sessionId)
-    if (prev) await prev
+    let prev = submitChains.get(sessionId)
+    while (prev) {
+      await prev
+      prev = submitChains.get(sessionId)
+    }
     let releaseChain!: () => void
     let released = false
+    let chain!: Promise<void>
     const release = () => {
       if (released) return
       released = true
       releaseChain()
+      if (submitChains.get(sessionId) === chain) submitChains.delete(sessionId)
     }
-    const chain: Promise<void> = new Promise<void>((resolve) => {
+    chain = new Promise<void>((resolve) => {
       releaseChain = resolve
     })
     submitChains.set(sessionId, chain)
+    // A FIFO enqueue returns a pending promise that only resolves when the
+    // drain loop runs the item. It must be awaited AFTER the submit-chain lock
+    // is released (outside try/finally), otherwise the holder stays in
+    // submitChains and tryDrainQueue refuses to drain the very item it waits on.
+    let deferredPending: Promise<{
+      ok: boolean
+      message?: string
+      value?: unknown
+      fatiaoCode?: string
+      runId?: string
+    }> | null = null
     try {
     // Phase 2 / Slice 2.2: inproc resident session → native follow-up.
     // Kickoff window: `beginRun` registers the run BEFORE runPiGoal creates the
@@ -1258,7 +1274,7 @@ export function registerAgentIpc(
     // Race: two idle agent:run both pass isRunning → second beginRun null
     // (E_SESSION_RUNNING) → enqueue, not surface as internal error.
     if (runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0) {
-      const pending = enqueueAwait()
+      deferredPending = enqueueAwait()
       appendDiag(resolveLlmDataRoot(), {
         phase: 'submit.route',
         sessionId,
@@ -1268,22 +1284,27 @@ export function registerAgentIpc(
         textLen: text.length,
         ts: Date.now(),
       })
-      if (!runRegistry.isRunning(sessionId)) {
-        void tryDrainQueue(sessionId)
+    } else {
+      const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions)
+      if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
+        deferredPending = enqueueAwait()
+      } else {
+        return result
       }
-      return pending
     }
-
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions)
-    if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
-      return enqueueAwait()
-    }
-    return result
     } finally {
       release()
       if (submitChains.get(sessionId) === chain) submitChains.delete(sessionId)
-      await tryDrainQueue(sessionId)
+      if (deferredPending === null) {
+        await tryDrainQueue(sessionId)
+      } else {
+        // Release first, then kick the drain without awaiting the pending FIFO
+        // item here; the return below awaits it once the lock is gone.
+        void tryDrainQueue(sessionId)
+      }
     }
+    if (deferredPending !== null) return deferredPending
+    return { ok: false, message: 'submit did not produce a result' }
   }
 
   setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug, hiddenUserTurn, botId }) => {

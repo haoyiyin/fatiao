@@ -2,6 +2,7 @@ import { OAuthCredentialExpiredError } from '../types.js'
 import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext, OAuthLoginContext, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { sanitizeOAuthError, fetchWithTimeout } from './shared.js'
+import { singleFlightRefresh } from './claude.js'
 import type { FatiaoCredentialStore } from '../types.js'
 import { parseGrokBillingUsage, parseGrok429Reset, classifyGrok401 } from './grokUsage.js'
 
@@ -314,43 +315,63 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             const credentialStore = getStore();
             if (!credentialStore) throw new Error('No credential store available');
 
-            const resp = await fetchWithTimeout(`${opts?.authOrigin ?? 'https://auth.x.ai'}/oauth2/token`, {
-                method: 'POST',
-                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({
-                    grant_type: 'refresh_token',
-                    client_id: XAI_CLIENT_ID,
-                    refresh_token: cred.refresh,
-                }).toString(),
-            }, ctx.signal);
-
-            if (resp.status === 401 || resp.status === 400) {
-                const text = await resp.text().catch(() => '');
-                let err: any;
-                try { err = JSON.parse(text); } catch { err = { error: text }; }
-                if (err.error === 'invalid_grant' || err.error === 'invalid_token') {
-                    throw new OAuthCredentialExpiredError(sanitizeOAuthError(`Refresh rejected: credential invalid (${resp.status})`));
+            return await singleFlightRefresh('grok-oauth', async (sharedSignal) => {
+                const storedRaw = await credentialStore.read('grok-oauth');
+                if (storedRaw && storedRaw.type === 'oauth') {
+                    const stored = storedRaw as OAuthStoredCredential;
+                    if (stored.access !== cred.access || (stored.refresh ?? '') !== (cred.refresh ?? '')) {
+                        return stored;
+                    }
                 }
-                throw new Error(sanitizeOAuthError(`${resp.status}: ${JSON.stringify(err)}`));
-            }
+                const snapshot: OAuthStoredCredential =
+                    storedRaw && storedRaw.type === 'oauth' ? (storedRaw as OAuthStoredCredential) : cred;
+                const resp = await fetchWithTimeout(`${opts?.authOrigin ?? 'https://auth.x.ai'}/oauth2/token`, {
+                    method: 'POST',
+                    headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: new URLSearchParams({
+                        grant_type: 'refresh_token',
+                        client_id: XAI_CLIENT_ID,
+                        refresh_token: snapshot.refresh ?? '',
+                    }).toString(),
+                }, sharedSignal);
 
-            if (!resp.ok) throw new Error(sanitizeOAuthError(`Refresh failed: ${resp.status}`));
+                if (resp.status === 401 || resp.status === 400) {
+                    const text = await resp.text().catch(() => '');
+                    let err: any;
+                    try { err = JSON.parse(text); } catch { err = { error: text }; }
+                    if (err.error === 'invalid_grant' || err.error === 'invalid_token') {
+                        throw new OAuthCredentialExpiredError(sanitizeOAuthError(`Refresh rejected: credential invalid (${resp.status})`));
+                    }
+                    throw new Error(sanitizeOAuthError(`${resp.status}: ${JSON.stringify(err)}`));
+                }
 
-            const data = await resp.json().catch(() => ({}));
-            const accessToken = data.access_token || cred.access;
-            const refreshToken = data.refresh_token ?? cred.refresh;
-            const lifetimeMs = (typeof data.expires_in === 'number' ? data.expires_in : 3600) * 1000;
+                if (!resp.ok) throw new Error(sanitizeOAuthError(`Refresh failed: ${resp.status}`));
 
-            await credentialStore.modify('grok-oauth', async () => ({
-                type: 'oauth',
-                access: accessToken,
-                refresh: refreshToken,
-                expires: Date.now() + lifetimeMs,
-                authMode: 'device_code',
-                plan: cred.plan ?? 'xAI (Grok)',
-            }));
+                const data = await resp.json().catch(() => ({}));
+                const accessToken = data.access_token || snapshot.access;
+                const refreshToken = data.refresh_token ?? snapshot.refresh;
+                const lifetimeMs = (typeof data.expires_in === 'number' ? data.expires_in : 3600) * 1000;
+                const expires = Date.now() + lifetimeMs;
+                let saved: OAuthStoredCredential | undefined;
+                await credentialStore.modify('grok-oauth', async (current) => {
+                    if (!current || current.type !== 'oauth') return current;
+                    const base = current as OAuthStoredCredential;
+                    const next = {
+                        ...base,
+                        type: 'oauth' as const,
+                        access: accessToken,
+                        refresh: refreshToken,
+                        expires,
+                        authMode: 'device_code',
+                        plan: base.plan ?? snapshot.plan ?? 'xAI (Grok)',
+                    };
+                    saved = next;
+                    return next;
+                });
 
-            return { ...cred, access: accessToken, refresh: refreshToken, expires: Date.now() + lifetimeMs };
+                if (!saved) throw new OAuthCredentialExpiredError('Grok account signed out');
+                return saved;
+            }, ctx.signal);
         },
 
         async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {

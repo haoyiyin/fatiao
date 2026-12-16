@@ -34,7 +34,7 @@ import {
   SettingOutlined,
   ShopOutlined,
 } from '@ant-design/icons'
-import { t } from '../i18n/i18n'
+import { isRtlLocale, t } from '../i18n/i18n'
 import { HostSlotOutlet } from '../slots/SlotHost'
 import { BotAvatar } from '../bots/BotAvatar'
 import { preventSidebarFocus, sidebarAriaCurrent, sidebarRowKeyDown, upgradeSidebarPackNavRow } from './LeftSidebar'
@@ -135,8 +135,12 @@ export default function BotRail({
    * a second, slower tooltip on top of this one. `aria-label` keeps the accessible
    * name either way, and antd adds `aria-describedby` for the tooltip itself.
    */
+  const isRtl =
+    isRtlLocale(locale) ||
+    (typeof document !== 'undefined' && document.documentElement?.dir === 'rtl')
+  const tooltipPlacement = isRtl ? 'left' : 'right'
   const railTip = (label: string, node: JSX.Element, key?: string): JSX.Element => (
-    <Tooltip key={key} title={label} placement="right" mouseEnterDelay={0}>
+    <Tooltip key={key} title={label} placement={tooltipPlacement} mouseEnterDelay={0}>
       {node}
     </Tooltip>
   )

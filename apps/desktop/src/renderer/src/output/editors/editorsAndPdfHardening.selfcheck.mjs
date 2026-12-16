@@ -78,7 +78,10 @@ const thumb = read(R('../../chat/docCardThumb.ts'))
   const exp = shell.indexOf('await flushDraftBeforeExport()')
   const api = shell.indexOf('window.api.artifactExport(')
   ok(exp > 0 && exp < api, 'handleExport awaits flushDraftBeforeExport() BEFORE artifactExport')
-  ok(shell.includes("window.dispatchEvent(new Event('blur'))"), 'flush triggers draftStore blur-flush')
+  ok(!shell.includes("window.dispatchEvent(new Event('blur'))"), 'flush no longer dispatches a global blur event')
+  ok(/\.blur\(\)/.test(shell) && /editorAreaRef\.current\?\.contains\(active\)/.test(shell), 'flush blurs only the active element inside the editor container')
+  ok(shell.includes('await flush?.()'), 'flush awaits the draft store flush directly')
+  ok(/st\.dirty && !st\.saving\) return false/.test(shell), 'a failed save aborts export instead of spinning 5s on stale disk content')
   ok(/onUndo=\{runUndo\}/.test(shell) && /onRedo=\{runRedo\}/.test(shell), 'shell forwards runUndo/runRedo to MarkdownEditor')
 }
 

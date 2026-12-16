@@ -24,8 +24,14 @@
 
 /** Input to the profile builder. `resolvePath` is injected so the builder stays pure. */
 export interface DarwinProfileInput {
-  /** Roots the sandboxed worker may write to (session cwd, private tmp, dataRoot). */
+  /** Roots the sandboxed worker may write to (session cwd, private tmp, dataRoot subdirs). */
   readonly writableRoots: readonly string[]
+  /**
+   * Data root whose host-owned files must be write-denied even under a writable
+   * subpath root. Optional: when omitted it is derived from a writable root
+   * ending in `/agent` (the spawned worker always receives `<dataRoot>/agent`).
+   */
+  readonly dataRoot?: string
   /** Extra read roots. Reserved: v1 emits `(allow file-read*)` anyway. */
   readonly readRoots?: readonly string[]
   /** Emit read-all (`(allow file-read*)`). Default true (v1 posture). */
@@ -51,6 +57,27 @@ function subpathClause(root: string): string {
   return `(subpath ${sbplString(root)})`
 }
 
+function regexPathEscape(value: string): string {
+  return value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')
+}
+
+function sbplRegex(patternSource: string): string {
+  // Apple SBPL `#"..."` is a raw regex literal: backslashes pass directly to
+  // the POSIX ERE engine instead of being unescaped by the SBPL string reader
+  // (verified against real macOS `/usr/bin/sandbox-exec`). Only double quotes
+  // need escaping; doubling `\\` breaks `\.` / `\(` and silently bypasses
+  // the protected-file deny rules.
+  const escaped = patternSource.replace(/"/g, '\\"')
+  return `#"${escaped}"`
+}
+
+function deriveDataRoot(writableRoots: readonly string[], explicit?: string): string | null {
+  const candidate = explicit?.trim() || writableRoots.find((r) => /\/agent\/?$/.test(r))?.replace(/\/agent\/?$/, '') || ''
+  if (!candidate) return null
+  const trimmed = candidate.length > 1 ? candidate.replace(/\/+$/, '') : candidate
+  return trimmed === '/' ? null : trimmed
+}
+
 /**
  * Build the SBPL text for the sandboxed agent worker.
  *
@@ -61,6 +88,8 @@ export function buildDarwinProfile(input: DarwinProfileInput): string {
   const resolvePath = input.resolvePath ?? ((p: string) => p)
   const writableRoots = uniqueSorted(input.writableRoots.map((r) => resolvePath(r)))
   const readRoots = uniqueSorted((input.readRoots ?? []).map((r) => resolvePath(r)))
+  const explicitDataRoot = input.dataRoot ? resolvePath(input.dataRoot) : undefined
+  const dataRoot = deriveDataRoot(writableRoots, explicitDataRoot)
   const readAll = input.readAll !== false
   if (writableRoots.includes('/')) {
     throw new Error(
@@ -99,6 +128,32 @@ export function buildDarwinProfile(input: DarwinProfileInput): string {
     lines.push(`(allow file-write* ${writableRoots.map(subpathClause).join(' ')})`)
   } else {
     lines.push(';; (no writable roots supplied — all writes denied)')
+  }
+  if (dataRoot) {
+    lines.push('')
+    lines.push(';; ── protected host files: explicit DENY after the root allows (last-match-wins) ─')
+    const protectedFiles = [
+      'settings.json',
+      'bots.json',
+      'bots/bots.json',
+      'agent/credentials.enc',
+      'agent/auth.json',
+      'agent/models.json',
+      'agent/mcp.json',
+      'agent/custom-models.json',
+    ]
+    for (const rel of protectedFiles) {
+      const abs = `${dataRoot}/${rel}`
+      const source = `^${regexPathEscape(abs)}([.].*)?$`
+      lines.push(`(deny file-write* (regex ${sbplRegex(source)}))`)
+    }
+    const pluginsRoot = `${dataRoot}/agent/plugins`
+    lines.push(
+      `(deny file-write* (regex ${sbplRegex(`^${regexPathEscape(pluginsRoot)}(/.*)?$`)}))`,
+    )
+    lines.push(
+      `(allow file-write* (regex ${sbplRegex(`^${regexPathEscape(pluginsRoot)}/[^/]+/data(/.*)?$`)}))`,
+    )
   }
   lines.push('')
   lines.push(';; ── device nodes the worker runtime needs ────────────────────────────────')

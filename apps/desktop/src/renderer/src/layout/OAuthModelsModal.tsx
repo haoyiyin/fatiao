@@ -7,11 +7,12 @@
  * `oauth/modelOverrides.ts`); this component is a thin view over four IPC
  * channels and never keeps an authoritative copy.
  *
- * Escape ownership: the modal handles `onKeyDown` on its own dialog element and
- * stops propagation there. It deliberately registers NO `document` keydown
- * listener — `layout/overlayEscape.selfcheck.mjs` counts renderer-wide Escape
- * owners, and a second global listener would close the Settings panel underneath
- * this dialog at the same time.
+ * Escape ownership: the modal handles `onKeyDown` on its dialog element (stopping
+ * propagation so Settings underneath stays open) AND registers one window-level
+ * keydown listener while open so Escape still closes when focus escapes the dialog.
+ * The listener is torn down on unmount; it never registers a document-level owner
+ * (`layout/overlayEscape.selfcheck.mjs` counts those). Tab/Shift+Tab are trapped
+ * inside the dialog.
  *
  * Mirrors `quotaRingModel.ts`: the view types are declared locally because main's
  * types are not importable from the renderer build.
@@ -152,6 +153,8 @@ export function OAuthModelsModal({
   const [draftName, setDraftName] = useState('')
   const searchRef = useRef<HTMLInputElement | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
+  const opSeqRef = useRef(0)
+  const addingRef = useRef(false)
 
   const applyResult = useCallback((res: unknown, fallback: string): OAuthManagedModelsView | null => {
     const { value, error: message } = readResult(res)
@@ -166,16 +169,23 @@ export function OAuthModelsModal({
 
   const run = useCallback(
     async (op: () => Promise<unknown>, opts?: { refresh?: boolean }): Promise<OAuthManagedModelsView | null> => {
+      const mySeq = ++opSeqRef.current
       if (opts?.refresh) setRefreshing(true)
       else setLoading(true)
       try {
-        return applyResult(await op(), t(locale, 'oauth.models.empty'))
+        const res = await op()
+        if (opSeqRef.current !== mySeq) return null
+        return applyResult(res, t(locale, 'oauth.models.empty'))
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
+        if (opSeqRef.current === mySeq) {
+          setError(err instanceof Error ? err.message : String(err))
+        }
         return null
       } finally {
-        setLoading(false)
-        setRefreshing(false)
+        if (opSeqRef.current === mySeq) {
+          setLoading(false)
+          setRefreshing(false)
+        }
       }
     },
     [applyResult, locale],
@@ -196,12 +206,14 @@ export function OAuthModelsModal({
   }, [])
 
   const handleAdd = async (): Promise<void> => {
+    if (addingRef.current) return
     const id = draftId.trim()
     if (!isManageableModelId(id)) {
       setError(t(locale, 'oauth.models.invalidId'))
       return
     }
     const name = draftName.trim()
+    addingRef.current = true
     setAdding(true)
     try {
       const value = await run(() =>
@@ -212,6 +224,7 @@ export function OAuthModelsModal({
         setDraftName('')
       }
     } finally {
+      addingRef.current = false
       setAdding(false)
     }
   }
@@ -220,20 +233,67 @@ export function OAuthModelsModal({
   const handleRestore = (modelId: string) => run(() => window.api.modelAuthOAuthRestoreModel(providerId, modelId))
   const handleRestoreAll = () => run(() => window.api.modelAuthOAuthRestoreModel(providerId))
 
+  const trapFocus = useCallback((e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'preventDefault'>): void => {
+    if (e.key !== 'Tab') return
+    const dialog = dialogRef.current
+    if (!dialog) return
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]'),
+    ).filter((el) => !el.hasAttribute('disabled') && el.getAttribute('tabindex') !== '-1')
+    if (focusables.length === 0) {
+      e.preventDefault()
+      dialog.focus()
+      return
+    }
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    const inside = Boolean(active && typeof dialog.contains === 'function' && dialog.contains(active))
+    if (e.shiftKey) {
+      if (!inside || active === first) {
+        e.preventDefault()
+        last.focus()
+      }
+    } else if (!inside || active === last) {
+      e.preventDefault()
+      first.focus()
+    }
+  }, [])
+
   // Escape belongs to THIS dialog only: stopping propagation keeps the Settings
-  // panel underneath open.
+  // panel underneath open. Tab/Shift+Tab stay inside the dialog while it is open.
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (e.key !== 'Escape') return
-    e.preventDefault()
-    e.stopPropagation()
-    onClose()
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      onClose()
+      return
+    }
+    if (e.key === 'Tab') trapFocus(e)
   }
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        onClose()
+        return
+      }
+      if (e.key === 'Tab') trapFocus(e)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose, trapFocus])
 
   const handleBackdropClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
     // A click that started inside the dialog and ended on the backdrop must not close.
     if (e.target === e.currentTarget) onClose()
   }
 
+  const rowBusy = loading || refreshing || adding
   const models = snapshot?.models ?? []
   // Only FatiaoAI has a public live pricing table; every other provider's model
   // list is a subscription-local view and must not grow a pricing door.
@@ -381,6 +441,7 @@ export function OAuthModelsModal({
                 className="ft-oauth-btn ft-oauth-btn-ghost"
                 data-ft-oauth-models-restore-all="1"
                 onClick={() => void handleRestoreAll()}
+                disabled={rowBusy}
               >
                 {t(locale, 'oauth.models.restoreAll')}
               </button>
@@ -414,6 +475,7 @@ export function OAuthModelsModal({
                     className="ft-oauth-btn ft-oauth-btn-ghost"
                     data-ft-oauth-model-remove={model.id}
                     onClick={() => void handleRemove(model)}
+                    disabled={rowBusy}
                   >
                     {t(locale, 'oauth.models.delete')}
                   </button>
@@ -423,6 +485,7 @@ export function OAuthModelsModal({
                     className="ft-oauth-btn ft-oauth-btn-ghost"
                     data-ft-oauth-model-restore={model.id}
                     onClick={() => void handleRestore(model.id)}
+                    disabled={rowBusy}
                   >
                     {t(locale, 'oauth.models.restore')}
                   </button>
@@ -432,6 +495,7 @@ export function OAuthModelsModal({
                     className="ft-oauth-btn ft-oauth-btn-ghost"
                     data-ft-oauth-model-remove={model.id}
                     onClick={() => void handleRemove(model)}
+                    disabled={rowBusy}
                   >
                     {t(locale, 'oauth.models.hide')}
                   </button>
