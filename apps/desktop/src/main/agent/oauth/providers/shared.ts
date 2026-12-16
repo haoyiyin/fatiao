@@ -1,4 +1,18 @@
+import type { OAuthModelDef } from '../types.js'
+
 export const OAUTH_LIST_MODELS_TIMEOUT_MS = 8_000;
+
+const fallbackModelLists = new WeakSet<readonly OAuthModelDef[]>()
+
+/** Mark a model list as an offline fallback so discovery never caches it. */
+export function markFallbackModelList<T extends readonly OAuthModelDef[]>(models: T): T {
+  fallbackModelLists.add(models)
+  return models
+}
+
+export function isFallbackModelList(models: readonly OAuthModelDef[] | undefined): boolean {
+  return models !== undefined && fallbackModelLists.has(models)
+}
 
 export async function fetchWithTimeout(
   url: string,

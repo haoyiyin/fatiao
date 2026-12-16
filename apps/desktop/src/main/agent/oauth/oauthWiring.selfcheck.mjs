@@ -1071,6 +1071,54 @@ try {
     }
   }
 
+  // Test A7: fallback lists are never cached by discoverProviderModels.
+  //
+  // Why: pinning an offline fallback in the 5-minute cache delayed recovery;
+  // the next call (without forceRefresh) must fetch the live catalog again.
+  {
+    const indexMod = await import('./index.ts')
+    const registryMod = await import('./registry.ts')
+    const { markFallbackModelList } = await import('./providers/shared.ts')
+    const providerId = 'mock-fallback-cache-provider'
+    let listModelsCalls = 0
+    const adapterFb = {
+      id: providerId,
+      displayName: 'Mock Fallback Provider',
+      authKinds: ['pkce'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'openai-completions',
+      async login() {},
+      async status() { return { signedIn: true, status: 'connected' } },
+      async listModels() {
+        listModelsCalls++
+        if (listModelsCalls === 1) {
+          return markFallbackModelList([{ id: 'fallback-model', name: 'Fallback', api: 'openai-completions' }])
+        }
+        return [{ id: 'live-model', name: 'Live', api: 'openai-completions' }]
+      },
+      async forwardRequest() { return new Response('{}') },
+    }
+    registryMod.registerOAuthAdapter(adapterFb)
+    indexMod.invalidateOAuthModelsCache(providerId)
+    try {
+      const credFb = { type: 'oauth', access: 'FB_TOK', refresh: 'FB_REFRESH', expires: Date.now() + 3600_000 }
+      const first = await indexMod.discoverProviderModels(adapterFb, credFb)
+      assert.equal(listModelsCalls, 1)
+      assert.deepEqual(first.models.map((m) => m.id), ['fallback-model'], 'fallback returned immediately')
+      const second = await indexMod.discoverProviderModels(adapterFb, credFb)
+      assert.equal(listModelsCalls, 2, 'fallback must not be cached; call 2 must invoke listModels again')
+      assert.deepEqual(second.models.map((m) => m.id), ['live-model'], 'recovered live catalog returned and cached')
+      const third = await indexMod.discoverProviderModels(adapterFb, credFb)
+      assert.equal(listModelsCalls, 2, 'live result is cached after recovery')
+      assert.deepEqual(third.models.map((m) => m.id), ['live-model'])
+      pass('discoverProviderModels does not cache fallback lists; next call recovers live catalog')
+    } finally {
+      await store.delete(providerId)
+      registryMod.unregisterOAuthAdapter(providerId)
+      indexMod.invalidateOAuthModelsCache(providerId)
+    }
+  }
+
   // Test B1–B9 (Wave 2): discovered-model cache + the model-management API.
   //
   // Why: the picker used to pay a `/models` round-trip on EVERY turn, and the

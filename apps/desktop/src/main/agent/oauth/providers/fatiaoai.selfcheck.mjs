@@ -33,6 +33,7 @@ import {
   FATIAOAI_ORIGIN_ENV,
 } from './fatiaoai.ts'
 import { OAuthCredentialExpiredError } from '../types.ts'
+import { isFallbackModelList } from './shared.ts'
 
 let passed = 0
 let failed = 0
@@ -553,6 +554,7 @@ try {
     assert.equal(models[1].contextWindow, 128000)
     assert.equal(models[1].maxTokens, 8192)
     assert.deepEqual(models[1].input, ['text'])
+    assert.equal(isFallbackModelList(models), false, 'live catalog results must not be marked as fallback')
   })
 
   await test('listModels: reasoning from explicit fields and heuristic inference', async () => {
@@ -597,8 +599,9 @@ try {
     )
     assert.deepEqual(
       emptyModels.map((m) => m.id),
-      ['gpt-4o-mini', 'claude-sonnet-4-5', 'deepseek-chat'],
+      ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash'],
     )
+    assert.equal(isFallbackModelList(emptyModels), true, 'empty-catalog fallback must be marked')
     assert.ok(emptyModels.every((m) => m.api === 'openai-completions'))
 
     const offlineAdapter = createFatiaoAiOAuthAdapter({
@@ -613,6 +616,47 @@ try {
       oauthCred(),
     )
     assert.equal(offlineModels.length >= 3, true)
+    assert.equal(isFallbackModelList(offlineModels), true, 'offline fallback must be marked')
+  })
+
+  await test('listModels: explicit reasoning overrides ID heuristic; expanded heuristic and case-insensitive modalities', async () => {
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/catalog/models') {
+        sendJson(res, 200, {
+          data: [
+            { id: 'gpt-6-sol', name: 'GPT6 Sol explicit false', reasoning: false, modalities: ['TEXT', 'IMAGE'], contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'plain-explicit', name: 'Plain Explicit True', reasoning: true, contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'gpt-6-sol', name: 'dup', contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'claude-fable-5-2', name: 'Fable', contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'claude-haiku-4-5', name: 'Haiku', contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'kimi-k3.1-pro', name: 'Kimi K3', contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'plain-chat', name: 'Plain', contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'gpt-4o-mini', name: 'GPT4o mini', contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'gpt-6-heuristic', name: 'GPT6 heuristic', contextWindow: 1000, maxOutputTokens: 100 },
+          ],
+        })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
+    const models = await adapter.listModels(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ extra: { origin: mock.origin, consumerApiKey: 'sk-fa-exp' } }),
+    )
+    const byId = Object.fromEntries(models.map((m) => [m.id, m]))
+    assert.equal(byId['gpt-6-sol'].reasoning, false, 'explicit reasoning:false overrides gpt-6 id heuristic')
+    assert.deepEqual(byId['gpt-6-sol'].input, ['text', 'image'], 'case-insensitive IMAGE modality')
+    assert.equal(byId['plain-explicit'].reasoning, true, 'explicit reasoning:true overrides plain id')
+    assert.equal(byId['gpt-6-heuristic'].reasoning, true, 'gpt-6 heuristic')
+    assert.equal(byId['claude-fable-5-2'].reasoning, true, 'fable heuristic')
+    assert.equal(byId['claude-haiku-4-5'].reasoning, true, 'haiku-4-5 heuristic')
+    assert.equal(byId['deepseek-v4-pro'].reasoning, true, 'deepseek-v4 heuristic')
+    assert.equal(byId['kimi-k3.1-pro'].reasoning, true, 'kimi-k3 heuristic')
+    assert.equal(byId['plain-chat'].reasoning, false, 'plain-chat is not reasoning')
+    assert.equal(byId['gpt-4o-mini'].reasoning, false, 'gpt-4o-mini is not reasoning')
+    assert.equal(isFallbackModelList(models), false, 'live expanded-heuristic results must not be marked fallback')
   })
 
   // ───────────────────────────────────────────────────────────────────────────
