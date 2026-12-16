@@ -263,6 +263,20 @@ easier.
     `session/ingest.ts` are validated with `realpathSync` plus `path.sep` (never hardcoded `'/'`),
     and protected directories (`main` / any main chat, `.staging`, indexed session folders) are
     rejected before touching disk.
+11. **macOS Seatbelt SBPL regexes use raw single-backslash escapes and protect host config files.**
+    `sbplRegex()` in `agent/sandbox/darwinProfile.ts` emits raw Apple SBPL `#"..."` regex literals
+    (`\.`, `\(`, `\)` — never double-escaped `\\.`), restricts `writableRoots` to explicit
+    subdirectories, and denies writes to `agent/mcp.json`, `agent/credentials.enc`, `settings.json`,
+    `bots/bots.json`, and `agent/plugins/**` (allowing only `agent/plugins/<slug>/data/**`). Verify
+    changes against real `/usr/bin/sandbox-exec` on macOS, not only string selfchecks.
+12. **Credential and artifact indexes fail closed on I/O errors without wiping user data.** Under
+    `strictRead: true`, `agent/credentials/encryptedStore.ts` invalidates `fileCache` and throws on
+    transient lock/I/O errors (`EBUSY`/`EACCES`/`EPERM`), while corrupt JSON bytes read from disk
+    return empty uncached so a subsequent write can recover (`encryptedStore.selfcheck.mjs`,
+    `credentialStore.selfcheck.mjs`). `artifact/store.ts#loadIndexState()` distinguishes `missing`
+    from `unreadable` so a corrupt `library/index.json` is never overwritten with an empty index on
+    startup or cleanup, and enforces case-insensitive Windows path containment plus sensitive-root
+    guards (`artifact/storeIndexAndPathJail.selfcheck.mjs`).
 
 ## 8. Coding conventions
 
@@ -320,6 +334,11 @@ easier.
   broadcasts filter `BrowserWindow.getAllWindows()` down to app renderer URLs, and
   renderer-originated `agent:reactToMessage` calls pass `alreadyPersisted: true` so the event is
   not written to `ui-events.jsonl` twice.
+- **ACP pool FIFO admission and offline Steam retry cooldown.** Cold-start concurrency in
+  `agent/acp/acpSessionPool.ts` admits waiters strictly FIFO (`admittedCreating`) up to the pool cap
+  before returning `E_ACP_POOL_EXHAUSTED` (`acpSessionPool.selfcheck.mjs`); offline
+  `workshop/steamClient.ts` enforces a 3-second cooldown between failed `SteamAPI_Init` retries to
+  prevent IPC stalls and log storms (`steamClientRetryCooldown.selfcheck.mjs`).
 
 ## 9. Writing a selfcheck
 
