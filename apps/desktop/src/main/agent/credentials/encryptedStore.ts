@@ -133,6 +133,8 @@ function renameWithLockRetry(tmp: string, path: string): void {
  * Whole file, tolerant: missing / bad JSON / bad shape → empty items.
  * Persistent non-ENOENT read/lock errors when `strictRead` is set throw instead
  * (write path must not treat a locked store as empty and wipe other keys).
+ * Corrupt JSON still reads as empty even with `strictRead` so a half-written
+ * file can be recovered by a subsequent write.
  */
 export function readCredentialsFile(root: string, opts?: { strictRead?: boolean }): CredentialsFile {
   const path = credentialsPath(root)
@@ -169,12 +171,11 @@ export function readCredentialsFile(root: string, opts?: { strictRead?: boolean 
     const parsed = JSON.parse(raw) as unknown
     const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
     file = { v: CREDENTIALS_FILE_VERSION, items: normalizeItems(obj['items']) }
-  } catch (err) {
+  } catch {
     fileCache.delete(path)
-    // Corrupt file: treat as empty on tolerant reads. Never cache the failed
-    // parse under the file's stamp; a strict write must not silently replace a
-    // non-empty unreadable file with an empty store and wipe other providers.
-    if (opts?.strictRead && raw.trim().length > 0) throw err
+    // Corrupt file: treat as empty (even on strictRead) so recovery writes can
+    // replace a half-written file. Never cache the failed parse under the
+    // file's stamp; the next read/write re-reads the real bytes.
     return emptyFile()
   }
   fileCache.set(path, { stamp, file })

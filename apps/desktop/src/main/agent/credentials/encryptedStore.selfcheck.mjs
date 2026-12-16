@@ -216,9 +216,13 @@ try {
       invalidateEncryptedStoreCache()
       const first = readCredentialsFile(corruptRoot)
       check('(j) corrupt tolerant read yields empty', Object.keys(first.items).length === 0)
-      // Strict read of a non-empty unparseable file must throw, not overwrite.
-      assert.throws(() => readCredentialsFile(corruptRoot, { strictRead: true }))
-      check('(j) strict corrupt read throws instead of returning empty', true)
+      const strict = readCredentialsFile(corruptRoot, { strictRead: true })
+      check('(j) corrupt strict read also yields empty for recovery', Object.keys(strict.items).length === 0)
+      // Recovering via write must persist fresh data without stale-cache loss.
+      writeCredentialSync(corruptRoot, 'fresh', { type: 'api_key', key: 'sk-fresh' })
+      const rawAfter = JSON.parse(readFileSync(file, 'utf8'))
+      check('(j) recovery write replaces corrupt file with valid envelope', rawAfter.v === 1 && typeof rawAfter.items === 'object')
+      check('(j) fresh credential persists after corrupt recovery', readCredentialSync(corruptRoot, 'fresh')?.key === 'sk-fresh')
     } finally {
       rmSync(corruptRoot, { recursive: true, force: true })
     }
