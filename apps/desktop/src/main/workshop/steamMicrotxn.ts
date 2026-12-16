@@ -368,6 +368,8 @@ async function defaultGetAccessToken(
     const credential = await store.read('fatiaoai-oauth')
     if (credential && credential.type === 'oauth' && typeof credential.refresh === 'string') {
       const adapter = createFatiaoAiOAuthAdapter({ origin, credentialStore: store })
+      // adapter.refresh uses the shared per-provider single-flight and checks
+      // the current stored snapshot for an already-rotated credential first.
       const refreshed = await adapter.refresh?.({ dataRoot: '', signal: opts.signal }, credential)
       if (refreshed && typeof refreshed.access === 'string' && refreshed.access.length > 0) {
         return { accessToken: refreshed.access, origin }
@@ -869,6 +871,11 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
           attempt.orderId = order.orderId
           attempt.sandbox = order.sandbox
           attempt.creditUsd = order.creditUsd
+
+          if (attempt.cancelRequested || attempt.settled) {
+            settleCancelled(attempt)
+            return await attempt.deferred.promise
+          }
 
           // Validate before handing the URL to the browser: only Valve's https
           // checkout origins may be opened.

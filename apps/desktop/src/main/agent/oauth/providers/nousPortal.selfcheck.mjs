@@ -12,6 +12,7 @@ import http from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { isFallbackModelList } from './shared.ts'
 
 let passed = 0
 let failed = 0
@@ -273,7 +274,7 @@ await test('nousPortal selfcheck: refresh uses /api/oauth/token with JSON body',
   const store = {
     read: async (key) => entries.get(key) || null,
     modify: async (key, fn) => {
-      const existing = entries.get(key) || { refresh: 'old-refresh' }
+      const existing = entries.get(key) || { type: 'oauth', access: 'old-token', refresh: 'old-refresh' }
       const updated = await fn(existing)
       entries.set(key, updated)
       return updated
@@ -335,7 +336,7 @@ await test('nousPortal selfcheck: refresh invalid_grant 400->OAuthCredentialExpi
     const store = {
       read: async (key) => entries.get(key) || null,
       modify: async (key, fn) => {
-        const existing = entries.get(key) || { refresh: 'old-refresh' }
+        const existing = entries.get(key) || { type: 'oauth', access: 'old-token', refresh: 'old-refresh' }
         const updated = await fn(existing)
         entries.set(key, updated)
         return updated
@@ -722,6 +723,7 @@ await test('nousPortal selfcheck: listModels falls back on empty data, malformed
     globalThis.fetch = stub({ data: [] })
     let models = await withDeadline(adapter.listModels({}, cred), 2000, 'listModels empty data')
     for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `empty data must fall back to ${id}, got ${models.map(m => m.id).join(',')}`)
+    assert.equal(isFallbackModelList(models), true, 'nous offline fallback must be marked')
 
     globalThis.fetch = stub({ data: [{}] })
     models = await withDeadline(adapter.listModels({}, cred), 2000, 'listModels malformed data')
@@ -731,6 +733,7 @@ await test('nousPortal selfcheck: listModels falls back on empty data, malformed
     ctrl.abort()
     models = await withDeadline(adapter.listModels({ signal: ctrl.signal }, cred), 2000, 'listModels aborted signal')
     for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `aborted signal must fall back to ${id}, got ${models.map(m => m.id).join(',')}`)
+    assert.equal(isFallbackModelList(models), true, 'nous aborted fallback must be marked')
   } finally {
     globalThis.fetch = realFetch
     setOAuthCredentialStore(undefined)
@@ -866,6 +869,58 @@ await test('nousPortal selfcheck: forwardRequest passes ctx.signal to upstream f
       { method: 'POST', path: '/v1/chat/completions', search: '', headers: {}, body: new Uint8Array() },
     )
     assert.strictEqual(capturedSignal, ctrl.signal, 'ctx.signal must be forwarded to upstream fetch')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await test('nousPortal selfcheck: refresh network fetch runs outside credential store modify', async () => {
+  const realFetch = globalThis.fetch
+  let networkDone = false
+  const entries = new Map()
+  const store = {
+    read: async (key) => entries.get(key) || null,
+    modify: async (key, fn) => {
+      assert.equal(networkDone, true, 'modify callback must run after the network fetch resolves')
+      const updated = await fn(entries.get(key))
+      entries.set(key, updated)
+      return updated
+    },
+  }
+  globalThis.fetch = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    networkDone = true
+    return new Response(JSON.stringify({ access_token: 'fresh-access', refresh_token: 'fresh-refresh', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    const cred = { type: 'oauth', access: 'old-token', refresh: 'old-refresh', expires: Date.now() - 1 }
+    entries.set('nous-portal', cred)
+    const adapter = createNousPortalAdapter({ portalOrigin: 'https://portal.nousresearch.com', credentialStore: store })
+    const updated = await adapter.refresh({ dataRoot: '/tmp' }, cred)
+    assert.equal(updated.access, 'fresh-access')
+    assert.equal(entries.get('nous-portal').refresh, 'fresh-refresh')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await test('nousPortal selfcheck: refresh logout during write-back never resurrects credential', async () => {
+  const realFetch = globalThis.fetch
+  let wrote = false
+  const cred = { type: 'oauth', access: 'old-token', refresh: 'old-refresh', expires: Date.now() - 1 }
+  const store = {
+    read: async () => cred,
+    modify: async (_key, fn) => { const next = await fn(undefined); if (next !== undefined) wrote = true; return next },
+    delete: async () => {},
+  }
+  globalThis.fetch = async () => new Response(JSON.stringify({ access_token: 'late', refresh_token: 'late-r', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  try {
+    const adapter = createNousPortalAdapter({ portalOrigin: 'https://portal.nousresearch.com', credentialStore: store })
+    await assert.rejects(
+      () => adapter.refresh({ dataRoot: '/tmp' }, cred),
+      (err) => err instanceof OAuthCredentialExpiredError,
+    )
+    assert.equal(wrote, false, 'nous logout must not be resurrected')
   } finally {
     globalThis.fetch = realFetch
   }

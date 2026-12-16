@@ -40,6 +40,7 @@ import type {
 } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef.js'
 import { markFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './shared.js'
+import { singleFlightRefresh } from './claude.js'
 
 export const DEFAULT_FATIAOAI_ORIGIN = 'https://fatiaoai.com'
 export const FATIAOAI_ORIGIN_ENV = 'FATIAO_AI_BASE_URL'
@@ -344,53 +345,77 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
   ): Promise<OAuthStoredCredential> {
     const store = resolveStore()
     try {
-      await store.modify('fatiaoai-oauth', async (current) => {
-        const base =
-          current && current.type === 'oauth' ? (current as OAuthStoredCredential) : cred
-        const currentRefresh = typeof base.refresh === 'string' ? base.refresh : undefined
-        const refreshToken = currentRefresh ?? cred.refresh
-        if (typeof refreshToken !== 'string' || refreshToken.length === 0) {
-          throw new OAuthCredentialExpiredError('No refresh token available')
-        }
-        const res = await postJson('/api/auth/refresh', { refreshToken }, undefined, ctx.signal)
-        if (res.status === 401) {
-          throw new OAuthCredentialExpiredError('FatiaoAI session expired')
-        }
-        if (!res.ok) {
-          throw new Error(sanitizeOAuthError(`FatiaoAI refresh failed: ${res.status}`))
-        }
-        const data = asRecord(await res.json().catch(() => undefined))
-        const accessToken = asString(data.accessToken)
-        const nextRefresh = asString(data.refreshToken)
-        if (!accessToken || !nextRefresh) {
-          throw new OAuthCredentialExpiredError('Invalid refresh response')
-        }
-        const expiresIn =
-          typeof data.expiresIn === 'number' && data.expiresIn > 0
-            ? data.expiresIn
-            : DEFAULT_EXPIRES_IN_SECONDS
-        const user = asRecord(data.user)
-        const email = asString(user.email) ?? base.email
-        const extra: Record<string, unknown> = { ...(base.extra ?? {}) }
-        if (typeof extra.origin !== 'string' || extra.origin.length === 0) extra.origin = origin
-        return {
-          ...base,
-          type: 'oauth',
-          access: accessToken,
-          refresh: nextRefresh,
-          expires: Date.now() + expiresIn * 1000,
-          email,
-          accountLabel: email ?? base.accountLabel,
-          extra,
-        } as unknown as Credential
-      })
+      return await singleFlightRefresh(
+        'fatiaoai-oauth',
+        async (sharedSignal) => {
+          // Read the current stored snapshot BEFORE the network call. A logout
+          // during any step below leaves the store empty; never resurrect it
+          // from the caller's stale snapshot.
+          const currentRaw = await store.read('fatiaoai-oauth')
+          if (!currentRaw || currentRaw.type !== 'oauth') {
+            throw new OAuthCredentialExpiredError('FatiaoAI account signed out')
+          }
+          const current = currentRaw as OAuthStoredCredential
+          // Freshness check: if another refresh already rotated the stored
+          // credential while we queued, reuse it instead of rotating again.
+          if (
+            current.access !== cred.access ||
+            (current.refresh ?? '') !== (cred.refresh ?? '')
+          ) {
+            return current
+          }
+          const refreshToken = typeof current.refresh === 'string' ? current.refresh : undefined
+          if (typeof refreshToken !== 'string' || refreshToken.length === 0) {
+            throw new OAuthCredentialExpiredError('No refresh token available')
+          }
+          const res = await postJson('/api/auth/refresh', { refreshToken }, undefined, sharedSignal)
+          if (res.status === 401) {
+            throw new OAuthCredentialExpiredError('FatiaoAI session expired')
+          }
+          if (!res.ok) {
+            throw new Error(sanitizeOAuthError(`FatiaoAI refresh failed: ${res.status}`))
+          }
+          const data = asRecord(await res.json().catch(() => undefined))
+          const accessToken = asString(data.accessToken)
+          const nextRefresh = asString(data.refreshToken)
+          if (!accessToken || !nextRefresh) {
+            throw new OAuthCredentialExpiredError('Invalid refresh response')
+          }
+          const expiresIn =
+            typeof data.expiresIn === 'number' && data.expiresIn > 0
+              ? data.expiresIn
+              : DEFAULT_EXPIRES_IN_SECONDS
+          const user = asRecord(data.user)
+          let saved: OAuthStoredCredential | undefined
+          await store.modify('fatiaoai-oauth', async (currentRaw2) => {
+            if (!currentRaw2 || currentRaw2.type !== 'oauth') return currentRaw2
+            const base = currentRaw2 as OAuthStoredCredential
+            const email = asString(user.email) ?? base.email
+            const extra: Record<string, unknown> = { ...(base.extra ?? {}) }
+            if (typeof extra.origin !== 'string' || extra.origin.length === 0) extra.origin = origin
+            const next = {
+              ...base,
+              type: 'oauth',
+              access: accessToken,
+              refresh: nextRefresh,
+              expires: Date.now() + expiresIn * 1000,
+              email,
+              accountLabel: email ?? base.accountLabel,
+              extra,
+            } as unknown as OAuthStoredCredential
+            saved = next
+            return next as unknown as Credential
+          })
+          if (!saved) throw new OAuthCredentialExpiredError('FatiaoAI account signed out')
+          return saved
+        },
+        ctx.signal,
+      )
     } catch (err) {
       if (err instanceof OAuthCredentialExpiredError) throw err
       if (err instanceof Error) throw err
       throw new Error(sanitizeOAuthError(errorText(err)))
     }
-    const updated = await store.read('fatiaoai-oauth')
-    return (updated && updated.type === 'oauth' ? updated : cred) as OAuthStoredCredential
   }
 
   async function readBalanceWithTimeout(
@@ -701,17 +726,21 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         if (!minted.secret) throw new Error('FatiaoAI consumer API key unavailable')
         consumerApiKey = minted.secret
         const store = resolveStore()
+        let persisted: OAuthStoredCredential | undefined
         await store.modify('fatiaoai-oauth', async (current) => {
-          const base =
-            current && current.type === 'oauth' ? (current as OAuthStoredCredential) : cred
+          if (!current || current.type !== 'oauth') return current
+          const base = current as OAuthStoredCredential
           const extra: Record<string, unknown> = {
             ...(base.extra ?? {}),
             consumerApiKey,
             origin,
           }
           if (minted.keyId) extra.consumerKeyId = minted.keyId
-          return { ...base, type: 'oauth', extra } as unknown as Credential
+          const next = { ...base, type: 'oauth', extra } as unknown as OAuthStoredCredential
+          persisted = next
+          return next as unknown as Credential
         })
+        if (!persisted) throw new OAuthCredentialExpiredError('FatiaoAI account signed out')
       }
 
       const rawPath = typeof req.path === 'string' && req.path.length > 0 ? req.path : '/'
@@ -870,11 +899,6 @@ type FreshAccessTokenResult = {
   steamId64?: string
 }
 
-const freshTokenFlights = new WeakMap<
-  FatiaoCredentialStore,
-  Map<string, Promise<FreshAccessTokenResult>>
->()
-
 /**
  * Reusable console-access-token reader for future Steam MicroTxn work (#12).
  *
@@ -912,32 +936,20 @@ export async function getFreshFatiaoAiAccessToken(
     return resultFor(stored)
   }
 
-  let flights = freshTokenFlights.get(credStore)
-  if (!flights) {
-    flights = new Map()
-    freshTokenFlights.set(credStore, flights)
-  }
-  const existing = flights.get(resolvedOrigin)
-  if (existing) return existing
-
-  const flight = (async (): Promise<FreshAccessTokenResult> => {
-    const adapter = createFatiaoAiOAuthAdapter({
-      origin: resolvedOrigin,
-      fetchFn: opts?.fetchFn,
-      credentialStore: credStore,
-    })
-    const refreshed = await adapter.refresh?.(
-      { dataRoot: opts?.dataRoot ?? '', signal: opts?.signal },
-      stored,
-    )
-    const latest = refreshed ?? ((await credStore.read('fatiaoai-oauth')) as OAuthStoredCredential | undefined) ?? stored
-    return resultFor(latest)
-  })()
-
-  flights.set(resolvedOrigin, flight)
-  try {
-    return await flight
-  } finally {
-    flights.delete(resolvedOrigin)
-  }
+  const adapter = createFatiaoAiOAuthAdapter({
+    origin: resolvedOrigin,
+    fetchFn: opts?.fetchFn,
+    credentialStore: credStore,
+  })
+  // adapter.refresh is the shared per-provider single-flight path (and checks
+  // the current stored credential for a fresher rotation before networking).
+  const refreshed = await adapter.refresh?.(
+    { dataRoot: opts?.dataRoot ?? '', signal: opts?.signal },
+    stored,
+  )
+  const latest =
+    refreshed ??
+    ((await credStore.read('fatiaoai-oauth')) as OAuthStoredCredential | undefined) ??
+    stored
+  return resultFor(latest)
 }

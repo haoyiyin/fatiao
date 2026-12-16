@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { parseCopilotUsage } from './githubCopilotUsage.js';
 import { createGitHubCopilotAdapter } from './githubCopilot.js';
 import { setOAuthCredentialStore } from '../storeRef.ts';
+import { OAuthCredentialExpiredError } from '../types.ts';
+import { isFallbackModelList } from './shared.ts';
 
 await test('githubCopilotUsage selfcheck: modern quota_snapshots with token_based_billing fractional precision', async () => {
     const data = {
@@ -462,15 +464,18 @@ await test('githubCopilot selfcheck: listModels falls back on empty data, malfor
         globalThis.fetch = stub({ data: [] });
         let models = await withDeadline(adapter.listModels({ getCredential: async () => cred }, cred), 2000, 'listModels empty data');
         for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `empty data must fall back to ${id}, got ${models.map(m => m.id).join(',')}`);
+        assert.equal(isFallbackModelList(models), true, 'empty data fallback must be marked');
 
         globalThis.fetch = stub({ data: [{}] });
         models = await withDeadline(adapter.listModels({ getCredential: async () => cred }, cred), 2000, 'listModels malformed data');
         for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `malformed data must fall back to ${id}, got ${models.map(m => m.id).join(',')}`);
+        assert.equal(isFallbackModelList(models), true, 'malformed data fallback must be marked');
 
         const ctrl = new AbortController();
         ctrl.abort();
         models = await withDeadline(adapter.listModels({ getCredential: async () => cred, signal: ctrl.signal }, cred), 2000, 'listModels aborted signal');
         for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `aborted signal must fall back to ${id}, got ${models.map(m => m.id).join(',')}`);
+        assert.equal(isFallbackModelList(models), true, 'aborted fallback must be marked');
     } finally {
         globalThis.fetch = realFetch;
         setOAuthCredentialStore(undefined);
@@ -575,7 +580,7 @@ await test('githubCopilot selfcheck: listModels refreshes once on HTTP 401 and r
     const seenUrls = [];
     const store = {
         read: async () => ({ type: 'oauth', access: 'stale-token', refresh: 'gho_test', expires: Date.now() + 3600_000, extra: { proxyEp: 'https://api.stale.test' } }),
-        modify: async (_k, fn) => fn({}),
+        modify: async (_k, fn) => fn(await store.read()),
         delete: async () => {},
     };
     const adapter = createGitHubCopilotAdapter({ credentialStore: store });
@@ -603,6 +608,29 @@ await test('githubCopilot selfcheck: listModels refreshes once on HTTP 401 and r
         assert.equal(refreshCalls, 1, 'refresh must run exactly once on 401');
         assert.equal(modelCalls, 2, 'listModels must retry /models exactly once');
         assert.ok(models.some(m => m.id === 'gpt-5.3-codex'), `discovered models must come from the retry, got ${models.map(m => m.id).join(',')}`);
+    } finally {
+        globalThis.fetch = realFetch;
+        setOAuthCredentialStore(undefined);
+    }
+});
+
+test('githubCopilot selfcheck: refresh logout during write-back never resurrects credential', async () => {
+    const realFetch = globalThis.fetch;
+    let wrote = false;
+    const cred = { type: 'oauth', access: 'stale-token', refresh: 'gho_test', expires: Date.now() + 3600_000, extra: { proxyEp: 'https://api.individual.githubcopilot.com' } };
+    const store = {
+        read: async () => cred,
+        modify: async (_k, fn) => { const next = await fn(undefined); if (next !== undefined) wrote = true; return next; },
+        delete: async () => {},
+    };
+    globalThis.fetch = async () => new Response(JSON.stringify({ token: 'fresh-token;proxy-ep=proxy.fresh.githubcopilot.com', expires_at: Math.floor(Date.now() / 1000) + 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    try {
+        const adapter = createGitHubCopilotAdapter({ credentialStore: store });
+        await assert.rejects(
+            () => adapter.refresh({ dataRoot: '/tmp' }, cred),
+            (err) => err instanceof OAuthCredentialExpiredError,
+        );
+        assert.equal(wrote, false, 'logged-out Copilot account must not be written back');
     } finally {
         globalThis.fetch = realFetch;
         setOAuthCredentialStore(undefined);

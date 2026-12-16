@@ -27,6 +27,7 @@ import path from 'node:path'
 import { createChatgptSiwcAdapter, parseRetryAfterSeconds } from './chatgptSiwc.ts'
 import { extractCodexJwtClaims, extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot, formatCodexWindowName } from './chatgptCodex.ts'
 import { OAuthCredentialExpiredError } from '../types.ts'
+import { isFallbackModelList } from './shared.ts'
 
 let passCount = 0
 let failCount = 0
@@ -573,6 +574,7 @@ async function runAllTests() {
       assert.ok(fallback.some((m) => m.id === 'gpt-5.4'))
       assert.ok(fallback.some((m) => m.id === 'gpt-5.3-codex-spark'))
       assert.ok(fallback.every((m) => m.api === 'openai-responses'))
+      assert.equal(isFallbackModelList(fallback), true, 'curated fallback catalog must be marked as fallback')
     } finally {
       await closeServer(srv)
     }
@@ -833,6 +835,23 @@ async function runAllTests() {
 
 try {
   await runAllTests()
+  await check('refresh: logout during write-back never resurrects chatgpt credential', async () => {
+    let wrote = false
+    const store = {
+      read: async () => undefined,
+      modify: async (_id, fn) => { const next = await fn(undefined); if (next !== undefined) wrote = true; return next },
+      delete: async () => {},
+    }
+    const adapter = createChatgptSiwcAdapter({
+      credentialStore: store,
+      fetchFn: async () => new Response(JSON.stringify({ access_token: 'late', refresh_token: 'late-r', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    })
+    await assert.rejects(
+      () => adapter.refresh({ dataRoot: TEST_DATA_ROOT }, { type: 'oauth', access: 'old', refresh: 'old-r', expires: 1 }),
+      (err) => err instanceof OAuthCredentialExpiredError,
+    )
+    assert.equal(wrote, false, 'logged-out account must not be written back')
+  })
 } catch (err) {
   failCount++
   console.error(`Fatal: ${err && err.stack ? err.stack : err}`)

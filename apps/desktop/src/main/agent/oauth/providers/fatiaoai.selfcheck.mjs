@@ -440,18 +440,20 @@ try {
     })
     const store = makeStore()
     const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    const beforeCred = oauthCred({
+      expires: Date.now() - 1_000,
+      extra: {
+        origin: mock.origin,
+        consumerApiKey: 'sk-fa-keep-me',
+        consumerKeyId: 'key_keep',
+        steamId64: '76561198000000000',
+      },
+    })
+    await store.modify('fatiaoai-oauth', async () => beforeCred)
     const before = Date.now()
     const updated = await adapter.refresh(
       { dataRoot: tempRoot, signal: new AbortController().signal },
-      oauthCred({
-        expires: Date.now() - 1_000,
-        extra: {
-          origin: mock.origin,
-          consumerApiKey: 'sk-fa-keep-me',
-          consumerKeyId: 'key_keep',
-          steamId64: '76561198000000000',
-        },
-      }),
+      beforeCred,
     )
     const after = Date.now()
 
@@ -482,18 +484,23 @@ try {
       })
       const store = makeStore()
       const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+      const cred = oauthCred()
+      await store.modify('fatiaoai-oauth', async () => cred)
       await assert.rejects(
-        () => adapter.refresh({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred()),
+        () => adapter.refresh({ dataRoot: tempRoot, signal: new AbortController().signal }, cred),
         isExpiredError,
       )
     }
 
-    const noRefresh = createFatiaoAiOAuthAdapter({ origin: 'http://127.0.0.1:1', credentialStore: makeStore() })
+    const noRefreshStore = makeStore()
+    const noRefreshCred = oauthCred({ refresh: undefined })
+    await noRefreshStore.modify('fatiaoai-oauth', async () => noRefreshCred)
+    const noRefresh = createFatiaoAiOAuthAdapter({ origin: 'http://127.0.0.1:1', credentialStore: noRefreshStore })
     await assert.rejects(
       () =>
         noRefresh.refresh(
           { dataRoot: tempRoot, signal: new AbortController().signal },
-          oauthCred({ refresh: undefined }),
+          noRefreshCred,
         ),
       isExpiredError,
     )
@@ -909,10 +916,12 @@ try {
       sendJson(res, 404, {})
     })
     const store = makeStore()
+    const staleCred = oauthCred({ access: 'stale-balance-token', extra: { origin: mock.origin } })
+    await store.modify('fatiaoai-oauth', async () => staleCred)
     const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
     const snap = await adapter.readQuota(
       { dataRoot: tempRoot, signal: new AbortController().signal },
-      oauthCred({ access: 'stale-balance-token', extra: { origin: mock.origin } }),
+      staleCred,
     )
 
     assert.deepEqual(state.balanceAuth, ['Bearer stale-balance-token', 'Bearer fresh-balance-token'])
@@ -947,6 +956,112 @@ try {
     )
     assert.equal(failing.status, 'error')
     assert.match(failing.error, /500/)
+  })
+
+  await test('refresh: logout during in-flight network request is never resurrected', async () => {
+    let releaseResponse = null
+    let startedResolve
+    const started = new Promise((resolve) => {
+      startedResolve = resolve
+    })
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/auth/refresh') {
+        startedResolve()
+        await new Promise((resolve) => {
+          releaseResponse = resolve
+        })
+        sendJson(res, 200, {
+          accessToken: 'late-access',
+          refreshToken: 'late-refresh',
+          expiresIn: 3600,
+        })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    const cred = oauthCred({ expires: Date.now() - 1_000, extra: { origin: mock.origin } })
+    await store.modify('fatiaoai-oauth', async () => cred)
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    const pending = adapter.refresh({ dataRoot: tempRoot, signal: new AbortController().signal }, cred)
+    await started
+    await store.delete('fatiaoai-oauth')
+    releaseResponse()
+    await assert.rejects(() => pending, isExpiredError)
+    assert.equal(store.data.has('fatiaoai-oauth'), false, 'logged-out account must stay logged out')
+  })
+
+  await test('refresh: concurrent callers share one network refresh', async () => {
+    let refreshCalls = 0
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/auth/refresh') {
+        refreshCalls++
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        sendJson(res, 200, {
+          accessToken: 'shared-access',
+          refreshToken: 'shared-refresh',
+          expiresIn: 3600,
+        })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    const cred = oauthCred({ expires: Date.now() - 1_000, extra: { origin: mock.origin } })
+    await store.modify('fatiaoai-oauth', async () => cred)
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    const ctx = { dataRoot: tempRoot, signal: new AbortController().signal }
+    const [a, b, c] = await Promise.all([
+      adapter.refresh(ctx, cred),
+      adapter.refresh(ctx, cred),
+      adapter.refresh(ctx, cred),
+    ])
+    assert.equal(refreshCalls, 1)
+    assert.equal(a.access, 'shared-access')
+    assert.equal(b.access, 'shared-access')
+    assert.equal(c.access, 'shared-access')
+  })
+
+  await test('forwardRequest lazy mint: logout during in-flight mint never resurrects the credential', async () => {
+    let releaseMint = null
+    let startedResolve
+    const started = new Promise((resolve) => {
+      startedResolve = resolve
+    })
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/v2/account/keys') {
+        startedResolve()
+        await new Promise((resolve) => {
+          releaseMint = resolve
+        })
+        sendJson(res, 201, { key: { id: 'key_late' }, secret: 'sk-fa-late' })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    const cred = oauthCred({ access: 'jwt-no-key', extra: { origin: mock.origin } })
+    await store.modify('fatiaoai-oauth', async () => cred)
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    const ctx = {
+      dataRoot: tempRoot,
+      signal: new AbortController().signal,
+      getCredential: async () => cred,
+      forceRefresh: async () => cred,
+      onResponse: async () => {},
+    }
+    const pending = adapter.forwardRequest(ctx, {
+      method: 'POST',
+      path: '/chat/completions',
+      search: '',
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from('{}'),
+    })
+    await started
+    await store.delete('fatiaoai-oauth')
+    releaseMint()
+    await assert.rejects(() => pending, isExpiredError)
+    assert.equal(store.data.has('fatiaoai-oauth'), false, 'logged-out account must stay logged out')
   })
 
   // ───────────────────────────────────────────────────────────────────────────
