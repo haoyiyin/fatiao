@@ -250,6 +250,7 @@ const watchdog = setTimeout(() => {
   const ipcSrc = readFileSync(join(here, 'ipc.ts'), 'utf8')
   const exportSrc = readFileSync(join(here, 'export.ts'), 'utf8')
   const shellSrc = readFileSync(join(here, '../../renderer/src/output/editors/ArtifactEditorShell.tsx'), 'utf8')
+  const i18nSrc = readFileSync(join(here, '../../renderer/src/i18n/i18n.ts'), 'utf8')
 
   assert(!/await exportArtifactFile\(/.test(ipcSrc), 'ipc.ts: no unbounded exportArtifactFile await remains')
   assert(!/await ensurePdfGenerated\(/.test(ipcSrc), 'ipc.ts: no unbounded ensurePdfGenerated await remains')
@@ -281,9 +282,9 @@ const watchdog = setTimeout(() => {
   assert(/inspectPptxBuffer\(buffer\)[\s\S]{0,120}console\.warn\('\[export\] pptx inspection failed:'/.test(exportSrc), 'inspection failure is logged, not swallowed silently')
 
   assert(/const value: any = result\.value/.test(shellSrc) && /value\?\.imageOnly === true/.test(shellSrc), 'renderer reads imageOnly from the export payload')
-  assert(/imageOnlyNote/.test(shellSrc) && /仅图片/.test(shellSrc) && /image-only/.test(shellSrc), 'renderer labels the no-text-layer result (zh + en)')
+  assert(/imageOnlyNote/.test(shellSrc) && /t\(locale, 'editor\.imageOnlyNoText'\)/.test(shellSrc) && /"editor\.imageOnlyNoText":[^\n]*仅图片/.test(i18nSrc) && /"editor\.imageOnlyNoText":[^\n]*image-only/.test(i18nSrc), 'renderer labels the no-text-layer result via i18n key (zh + en in i18n.ts)')
   assert(/pptxCounts\?\.textObjects === 0/.test(shellSrc), 'the "no text layer" wording requires textObjects === 0 (pic>=pages alone does not prove it)')
-  assert(/每页含整页图片/.test(shellSrc) && /may cover text/.test(shellSrc), 'renderer has a separate honest wording for the pictures-cover-text shape')
+  assert(/t\(locale, 'editor\.imageOnlyCovered'\)/.test(shellSrc) && /"editor\.imageOnlyCovered":[^\n]*每页含整页图片/.test(i18nSrc) && /"editor\.imageOnlyCovered":[^\n]*may cover text/.test(i18nSrc), 'renderer has a separate honest wording for the pictures-cover-text shape via i18n key (zh + en in i18n.ts)')
 }
 
 clearTimeout(watchdog)
