@@ -12,6 +12,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import http from 'node:http'
+import { isFallbackModelList } from './shared.ts'
+import { OAuthCredentialExpiredError } from '../types.ts'
 
 let passed = 0
 let failed = 0
@@ -337,6 +339,7 @@ try {
       assert.ok(models.length > 0, 'listModels falls back to default models')
       assert.ok(models.some(m => m.id === 'kimi-for-coding'), 'fallback includes kimi-for-coding')
       assert.ok(models.some(m => m.id === 'kimi-k2.5'), 'fallback includes kimi-k2.5')
+      assert.equal(isFallbackModelList(models), true, 'kimi offline fallback must be marked')
     } finally {
       server.close()
       setOAuthCredentialStore(undefined)
@@ -423,6 +426,7 @@ await test('kimi selfcheck: listModels falls back on empty data, malformed data,
     globalThis.fetch = stub({ data: [] })
     let models = await withDeadline(adapter.listModels({ dataRoot: tempDir }, cred), 2000, 'listModels empty data')
     for (const id of fallbacks) assert.ok(models.some(m => m.id === id), `empty data must fall back to ${id}, got ${models.map(m => m.id).join(',')}`)
+    assert.equal(isFallbackModelList(models), true, 'empty-data fallback must be marked')
 
     globalThis.fetch = stub({ data: [{}] })
     models = await withDeadline(adapter.listModels({ dataRoot: tempDir }, cred), 2000, 'listModels malformed data')
@@ -561,6 +565,32 @@ await test('kimi selfcheck: listModels refreshes once on HTTP 401 and returns di
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('kimi selfcheck: refresh logout during write-back never resurrects credential', async () => {
+  const realFetch = globalThis.fetch
+  let wrote = false
+  const store = {
+    read: async () => undefined,
+    modify: async (_id, fn) => { const next = await fn(undefined); if (next !== undefined) wrote = true; return next },
+    delete: async () => {},
+  }
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/api/oauth/token')) {
+      return new Response(JSON.stringify({ access_token: 'late', refresh_token: 'late-r', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    throw new Error(`unexpected fetch: ${url}`)
+  }
+  try {
+    const adapter = createKimiOAuthAdapter({ credentialStore: store })
+    await assert.rejects(
+      () => adapter.refresh({ dataRoot: undefined }, { type: 'oauth', access: 'old', refresh: 'old-r', expires: Date.now() - 1, region: 'global' }),
+      (err) => err instanceof OAuthCredentialExpiredError,
+    )
+    assert.equal(wrote, false, 'kimi logout must not be resurrected')
+  } finally {
+    globalThis.fetch = realFetch
   }
 })
 

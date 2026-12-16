@@ -34,7 +34,7 @@ import type {
 } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef.js'
 import { parseMiniMaxQuotaResponse } from './minimaxUsage.js'
-import { OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared.js'
+import { markFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared.js'
 import { singleFlightRefresh } from './claude'
 
 export type MiniMaxRegion = 'cn' | 'global'
@@ -394,8 +394,20 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
       plan: cred.plan ?? planForRegion(region),
       extra,
     }
-    await store.modify('minimax-oauth', async () => updated as unknown as Credential)
-    return updated
+    let saved: OAuthStoredCredential | undefined
+    await store.modify('minimax-oauth', async (current) => {
+      if (!current || current.type !== 'oauth') return current
+      const base = current as OAuthStoredCredential
+      const next = {
+        ...base,
+        ...updated,
+        extra: { ...(base.extra ?? {}), ...extra },
+      }
+      saved = next
+      return next as unknown as Credential
+    })
+    if (!saved) throw new OAuthCredentialExpiredError('MiniMax account signed out')
+    return saved
   }
 
   const adapter: OAuthSubscriptionAdapter = {
@@ -562,6 +574,7 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+      const fallback = () => markFallbackModelList([...MINIMAX_FALLBACK_MODELS])
       try {
         const region = resolveCredentialRegion(cred)
         const base = resolveApiBase(cred, region)
@@ -580,7 +593,7 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
           const refreshed = await adapter.refresh!(ctx, cred)
           res = await fetchModels(refreshed.access)
         }
-        if (!res.ok) return [...MINIMAX_FALLBACK_MODELS]
+        if (!res.ok) return fallback()
         const data: any = await res.json().catch(() => undefined)
         const rows = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : []
         const seen = new Set<string>()
@@ -602,10 +615,10 @@ export function createMiniMaxOAuthAdapter(opts?: MiniMaxOAuthOptions): OAuthSubs
             maxTokens: positiveInt(m.max_output_tokens, m.max_tokens) ?? 128_000,
           })
         }
-        if (mapped.length === 0) return [...MINIMAX_FALLBACK_MODELS]
+        if (mapped.length === 0) return fallback()
         return mapped
       } catch {
-        return [...MINIMAX_FALLBACK_MODELS]
+        return fallback()
       }
     },
 

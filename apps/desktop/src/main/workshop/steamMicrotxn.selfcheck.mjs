@@ -750,6 +750,50 @@ async function main() {
       }
     })
 
+    // ── 15b. `web` mode: cancel while /init is still in flight ──
+    await test('web mode: cancel during in-flight init settles cancelled and never opens checkout', async () => {
+      api.initRequests.length = 0
+      api.finalizeRequests.length = 0
+      api.steamUrl = 'https://checkout.steampowered.com/checkout/approvetxn/111/'
+      let releaseInit = null
+      const initGate = new Promise((resolve) => {
+        releaseInit = resolve
+      })
+      api.initOverride = async (req, res, body) => {
+        await initGate
+        sendJson(res, 201, initPayload(body.pack_id, '1234567890', false, api.steamUrl))
+        return true
+      }
+      const opened = []
+      try {
+        const { controller, calls } = makeController(api, {
+          openCheckoutUrl: (url) => {
+            opened.push(url)
+          },
+          webPollIntervalMs: 20,
+        })
+        const promise = controller.start({ packId: 'pack_5' })
+        await waitFor(() => api.initRequests.length === 1, 'in-flight init request')
+
+        assert.deepEqual(await controller.cancel(), { cancelled: true })
+        releaseInit()
+        const result = await promise
+
+        assert.equal(result.status, 'cancelled')
+        assert.equal(result.orderId, '1234567890')
+        assert.deepEqual(opened, [], 'cancelled in-flight init must never open checkout')
+        assert.equal(api.finalizeRequests.length, 0)
+        assert.equal(calls.balances, 0)
+        assert.equal(calls.subscribeCalls, 0)
+        assert.ok(phases(calls).includes('cancelled'))
+        assert.equal(phases(calls).includes('awaiting_overlay'), false)
+        assert.equal(controller.isActive(), false)
+      } finally {
+        api.initOverride = null
+        api.steamUrl = null
+      }
+    })
+
     // ── 16. `web` mode: manual "Already paid? Verify and credit" ──
     await test('web mode: manual finalize settles the pending start() and stops polling', async () => {
       api.initRequests.length = 0

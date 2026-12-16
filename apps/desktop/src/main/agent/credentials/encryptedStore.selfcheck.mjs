@@ -13,6 +13,8 @@ import {
   readCredentialSync,
   writeCredentialSync,
   deleteCredentialSync,
+  readCredentialsFile,
+  setEncryptedStoreReadHookForTest,
 } from './encryptedStore.ts'
 
 let checks = 0
@@ -165,6 +167,61 @@ try {
     invalidateEncryptedStoreCache()
     const c2 = readCredentialSync(root, 'inv-test')
     check('(h) after invalidate, next read decrypts again', decrypts === 2 && c2?.key === 'sk-inv')
+  }
+
+  // ── (i) transient read error must not poison fileCache ──────────────────
+  {
+    const poisonRoot = mkdtempSync(join(tmpdir(), 'fatiao-enc-poison-'))
+    try {
+      mkdirSync(join(poisonRoot, 'agent'), { recursive: true })
+      invalidateEncryptedStoreCache()
+      writeCredentialSync(poisonRoot, 'provider-a', { type: 'api_key', key: 'sk-a' })
+      writeCredentialSync(poisonRoot, 'provider-b', { type: 'api_key', key: 'sk-b' })
+
+      const ebusy = Object.assign(new Error('locked'), { code: 'EBUSY' })
+      setEncryptedStoreReadHookForTest(() => {
+        throw ebusy
+      })
+      let tolerant
+      try {
+        tolerant = readCredentialsFile(poisonRoot)
+      } finally {
+        setEncryptedStoreReadHookForTest(null)
+      }
+      check('(i) non-strict read returns empty while locked', Object.keys(tolerant.items).length === 0)
+
+      // A subsequent strict write must re-read the real file, not a cached empty.
+      writeCredentialSync(poisonRoot, 'provider-c', { type: 'api_key', key: 'sk-c' })
+      const a = readCredentialSync(poisonRoot, 'provider-a')
+      const b = readCredentialSync(poisonRoot, 'provider-b')
+      const c = readCredentialSync(poisonRoot, 'provider-c')
+      check(
+        '(i) write after transient read error preserves all existing providers',
+        a?.key === 'sk-a' && b?.key === 'sk-b' && c?.key === 'sk-c',
+        JSON.stringify({ a, b, c }),
+      )
+    } finally {
+      setEncryptedStoreReadHookForTest(null)
+      rmSync(poisonRoot, { recursive: true, force: true })
+    }
+  }
+
+  // ── (j) corrupt parse is never cached under the real stamp ──────────────
+  {
+    const corruptRoot = mkdtempSync(join(tmpdir(), 'fatiao-enc-corrupt-cache-'))
+    try {
+      mkdirSync(join(corruptRoot, 'agent'), { recursive: true })
+      const file = join(corruptRoot, 'agent', 'credentials.enc')
+      writeFileSync(file, '{ broken json', 'utf8')
+      invalidateEncryptedStoreCache()
+      const first = readCredentialsFile(corruptRoot)
+      check('(j) corrupt tolerant read yields empty', Object.keys(first.items).length === 0)
+      // Strict read of a non-empty unparseable file must throw, not overwrite.
+      assert.throws(() => readCredentialsFile(corruptRoot, { strictRead: true }))
+      check('(j) strict corrupt read throws instead of returning empty', true)
+    } finally {
+      rmSync(corruptRoot, { recursive: true, force: true })
+    }
   }
 } finally {
   rmSync(root, { recursive: true, force: true })

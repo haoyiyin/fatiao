@@ -2,7 +2,7 @@ import { OAuthCredentialExpiredError } from '../types.js'
 import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { parseCopilotUsage } from './githubCopilotUsage.js'
-import { sanitizeOAuthError, fetchWithTimeout } from './shared.js'
+import { markFallbackModelList, sanitizeOAuthError, fetchWithTimeout } from './shared.js'
 import { singleFlightRefresh } from './claude'
 
 const GITHUB_CLIENT_ID = 'Iv1.b507a08c87ecfe98' as const
@@ -220,13 +220,17 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 const proxyEp = deriveProxyEp(tokenData)
                 const expires = typeof tokenData.expires_at === 'number' ? tokenData.expires_at * 1000 - 5 * 60_000 : Date.now() + 25 * 60_000
 
-                const updated = await cs.modify('github-copilot', async (state: any) => ({
-                    ...state,
-                    access: tokenData.token,
-                    refresh: ghToken,
-                    expires,
-                    extra: { ...state?.extra, proxyEp }
-                }))
+                const updated = await cs.modify('github-copilot', async (state: any) => {
+                    if (!state || state.type !== 'oauth') return state
+                    return {
+                        ...state,
+                        type: 'oauth',
+                        access: tokenData.token,
+                        refresh: ghToken,
+                        expires,
+                        extra: { ...state?.extra, proxyEp }
+                    }
+                })
                 if (!updated) throw new OAuthCredentialExpiredError('Copilot token update failed')
                 return updated;
             }, ctx.signal);
@@ -327,6 +331,12 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
         },
 
         async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+            const fallbackList = () => markFallbackModelList([
+                { id: 'gpt-4o', name: 'GPT-4o', api: 'openai-completions', contextWindow: 128000 },
+                { id: 'gpt-5.2', name: 'GPT-5.2', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
+                { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
+                { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 }
+            ])
             const effectiveDomain = cred.enterpriseDomain ?? opts?.enterpriseDomain
             const hosts = resolveCopilotHosts(effectiveDomain)
             const resolveProxyEp = (c: OAuthStoredCredential) => (typeof c.extra?.proxyEp === 'string' && c.extra.proxyEp) || deriveProxyEp({ token: c.access }) || 'https://api.individual.githubcopilot.com'
@@ -354,12 +364,7 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 if (!res.ok) throw new Error(`listModels failed: ${res.status}`)
                 const data = await res.json()
                 const models = Array.isArray(data.data) ? data.data : []
-                const fallbackModels = [
-                    { id: 'gpt-4o', name: 'GPT-4o', api: 'openai-completions', contextWindow: 128000 },
-                    { id: 'gpt-5.2', name: 'GPT-5.2', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
-                    { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
-                    { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 }
-                ]
+                const fallbackModels = fallbackList()
                 const mapped: any[] = []
                 const seen = new Set<string>()
                 for (const m of models) {
@@ -382,12 +387,7 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 }
                 return mapped.length > 0 ? mapped : fallbackModels
             } catch {
-                return [
-                    { id: 'gpt-4o', name: 'GPT-4o', api: 'openai-completions', contextWindow: 128000 },
-                    { id: 'gpt-5.2', name: 'GPT-5.2', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
-                    { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
-                    { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 }
-                ]
+                return fallbackList()
             }
         }
     };

@@ -134,7 +134,11 @@ let cached: SteamClient | null = null
 let lastInitError: string | null = null
 let attempted = false
 let lastAttemptAppId: number | null = null
+let lastFailedInitAt = 0
 let logged = false
+
+/** Minimum delay between failed SteamAPI_Init attempts triggered by user actions. */
+export const STEAM_RETRY_COOLDOWN_MS = 3000
 
 function logOnce(msg: string): void {
   if (logged) return
@@ -219,16 +223,19 @@ export function getSteamClient(appId: number = STEAM_APP_ID): SteamClient | null
     if (!client) {
       cached = null
       lastInitError = 'steamworks.init returned no client (Steam not running?)'
+      lastFailedInitAt = Date.now()
       logOnce(lastInitError)
       logSteamDiagnostic(`init appId=${appId} → no client`)
       return cached
     }
     cached = client
     lastInitError = null
+    lastFailedInitAt = 0
     logSteamDiagnostic(`init ok appId=${appId}`)
   } catch (err) {
     cached = null
     lastInitError = err instanceof Error ? err.message : String(err)
+    lastFailedInitAt = Date.now()
     if (isSteamArchUnsupported()) {
       logOnce(`steam init failed (ARM64): ${lastInitError} — run via x64 Electron (pnpm dev:desktop)`)
     } else {
@@ -251,8 +258,18 @@ export function getSteamInitError(): string | null {
  * starting, and the cache would otherwise keep Steam dead for the session.
  * A successful client is never discarded.
  */
-export function retrySteamInitIfFailed(): void {
-  if (cached === null) attempted = false
+export function retrySteamInitIfFailed(opts?: { force?: boolean; now?: number }): boolean {
+  if (cached !== null) return false
+  const now = opts?.now ?? Date.now()
+  if (
+    !opts?.force &&
+    attempted &&
+    lastFailedInitAt > 0 &&
+    now - lastFailedInitAt < STEAM_RETRY_COOLDOWN_MS
+  ) {
+    return false
+  }
+  attempted = false
   // ARM64 Windows routes through the x64 helper; let a user action respawn it
   // after a spawn/ready failure too (the host otherwise spends one respawn).
   if (isHelperMode()) {
@@ -260,6 +277,23 @@ export function retrySteamInitIfFailed(): void {
       .then((m) => m.steamHelperHost.allowRespawn())
       .catch(() => {})
   }
+  return true
+}
+
+/** Test-only state reset/seed so the retry cooldown can be verified without Steam. */
+export function resetSteamClientForTest(seed?: {
+  cached?: SteamClient | null
+  attempted?: boolean
+  lastAttemptAppId?: number | null
+  lastFailedInitAt?: number
+  lastInitError?: string | null
+}): void {
+  cached = seed?.cached ?? null
+  lastInitError = seed?.lastInitError ?? null
+  attempted = seed?.attempted ?? false
+  lastAttemptAppId = seed?.lastAttemptAppId ?? null
+  lastFailedInitAt = seed?.lastFailedInitAt ?? 0
+  logged = false
 }
 
 export function isSteamArchUnsupported(): boolean {

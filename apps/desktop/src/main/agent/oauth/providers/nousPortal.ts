@@ -1,7 +1,8 @@
 import { OAuthCredentialExpiredError } from '../types.js'
 import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, OAuthAdapterContext, QuotaSnapshot, QuotaWindow, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
-import { sanitizeOAuthError, fetchWithTimeout } from './shared.js'
+import { markFallbackModelList, sanitizeOAuthError, fetchWithTimeout } from './shared.js'
+import { singleFlightRefresh } from './claude.js'
 
 const DEFAULT_ORIGIN = 'https://portal.nousresearch.com';
 const CLIENT_ID = 'hermes-cli';
@@ -236,13 +237,22 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
             const cs = opts?.credentialStore ?? getOAuthCredentialStore();
             if (!cs) throw new Error('No credential store available');
             try {
-                await cs.modify('nous-portal', async (state: any) => {
-                    if (!state?.refresh) throw new OAuthCredentialExpiredError('No refresh token available');
+                return await singleFlightRefresh('nous-portal', async (sharedSignal) => {
+                    const storedRaw = await cs.read('nous-portal');
+                    if (storedRaw && storedRaw.type === 'oauth') {
+                        const stored = storedRaw as OAuthStoredCredential;
+                        if (stored.access !== cred.access || (stored.refresh ?? '') !== (cred.refresh ?? '')) {
+                            return stored;
+                        }
+                    }
+                    const snapshot: OAuthStoredCredential =
+                        storedRaw && storedRaw.type === 'oauth' ? (storedRaw as OAuthStoredCredential) : cred;
+                    if (!snapshot.refresh) throw new OAuthCredentialExpiredError('No refresh token available');
                     const res = await fetchWithTimeout(`${portalOrigin}/api/oauth/token`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                        body: JSON.stringify({ client_id: CLIENT_ID, grant_type: 'refresh_token', refresh_token: state.refresh }),
-                    }, ctx.signal);
+                        body: JSON.stringify({ client_id: CLIENT_ID, grant_type: 'refresh_token', refresh_token: snapshot.refresh }),
+                    }, sharedSignal);
                     if (res.status === 400 || res.status === 401) {
                         const text = await res.text().catch(() => '');
                         let err: any;
@@ -271,28 +281,43 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
                         // Invalid URL, fall back to default
                       }
                     }
-                    if (!inferenceBaseUrl) inferenceBaseUrl = state.extra?.inferenceBaseUrl ?? 'https://inference-api.nousresearch.com/v1';
-                    return {
-                        ...state,
-                        access: data.access_token,
-                        refresh: data.refresh_token,
-                        expires: Date.now() + data.expires_in * 1000,
-                        extra: { inferenceBaseUrl }
-                    };
-                });
+                    if (!inferenceBaseUrl) {
+                      const fallbackBase = snapshot.extra?.inferenceBaseUrl;
+                      inferenceBaseUrl = typeof fallbackBase === 'string' && fallbackBase
+                        ? fallbackBase
+                        : 'https://inference-api.nousresearch.com/v1';
+                    }
+                    let saved: OAuthStoredCredential | undefined;
+                    await cs.modify('nous-portal', async (state: any) => {
+                        if (!state || state.type !== 'oauth') return state;
+                        const next = {
+                            ...state,
+                            type: 'oauth' as const,
+                            access: data.access_token,
+                            refresh: data.refresh_token,
+                            expires: Date.now() + data.expires_in * 1000,
+                            extra: { ...(state.extra ?? {}), inferenceBaseUrl },
+                        };
+                        saved = next;
+                        return next;
+                    });
+                    if (!saved) throw new OAuthCredentialExpiredError('Nous Portal account signed out');
+                    return saved;
+                }, ctx.signal);
             } catch (e) {
                 if (e instanceof OAuthCredentialExpiredError) throw e;
                 throw new Error(`Refresh error: ${sanitizeOAuthError(e instanceof Error ? e.message : String(e))}`);
             }
-            const updated = await cs.read('nous-portal') as OAuthStoredCredential | undefined;
-            return updated ?? cred;
         },
-
         async status(_ctx, cred) {
             return { signedIn: true, status: 'connected', accountLabel: cred.accountLabel, plan: cred.plan ?? 'Nous Portal' };
         },
 
         async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
+            const fallback = (): OAuthModelDef[] => markFallbackModelList([
+                { id: 'Hermes-3-Llama-3.1-70B', name: 'Hermes 3 Llama 3.1 70B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 },
+                { id: 'Hermes-3-Llama-3.1-405B', name: 'Hermes 3 Llama 3.1 405B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 },
+            ])
             const base = cred.extra?.inferenceBaseUrl ?? 'https://inference-api.nousresearch.com/v1';
             const narrowed = typeof base === 'string' && base ? base.replace(/\/+$/, '') : 'https://inference-api.nousresearch.com/v1';
             try {
@@ -320,9 +345,9 @@ export function createNousPortalAdapter(opts?: NousPortalOptions): OAuthSubscrip
                   }
                   if (mapped.length > 0) return mapped;
                 }
-                return [{ id: 'Hermes-3-Llama-3.1-70B', name: 'Hermes 3 Llama 3.1 70B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }, { id: 'Hermes-3-Llama-3.1-405B', name: 'Hermes 3 Llama 3.1 405B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }] as OAuthModelDef[];
+                return fallback();
             } catch {
-                return [{ id: 'Hermes-3-Llama-3.1-70B', name: 'Hermes 3 Llama 3.1 70B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }, { id: 'Hermes-3-Llama-3.1-405B', name: 'Hermes 3 Llama 3.1 405B', api: 'openai-completions', contextWindow: 131072, maxTokens: 8192 }] as OAuthModelDef[];
+                return fallback();
             }
         },
 

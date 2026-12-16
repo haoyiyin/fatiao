@@ -23,6 +23,7 @@ import { join } from 'node:path'
 import { createMiniMaxOAuthAdapter, minimaxOAuthAdapter, MINIMAX_FALLBACK_MODELS } from './minimax.ts'
 import { parseMiniMaxQuotaResponse, resolveMiniMaxQuotaCounts, parsePercentValue } from './minimaxUsage.ts'
 import { OAuthCredentialExpiredError } from '../types.ts'
+import { isFallbackModelList } from './shared.ts'
 
 const CLIENT_ID = '659cf4c1-615c-45f6-a5f6-4bf15eb476e5'
 const CN_USAGE_URL = 'https://platform.minimaxi.com/user-center/payment/token-plan'
@@ -943,9 +944,11 @@ try {
       allowedResourceOrigins: [mock.origin],
     })
     const before = Date.now()
+    const existing = oauthCred({ extra: { region: 'cn', resourceUrl: mock.origin } })
+    await store.modify('minimax-oauth', async () => existing)
     const updated = await adapter.refresh(
       { dataRoot: tempRoot, signal: new AbortController().signal },
-      oauthCred({ extra: { region: 'cn', resourceUrl: mock.origin } }),
+      existing,
     )
     const after = Date.now()
 
@@ -971,9 +974,11 @@ try {
       token: () => ({ body: { access_token: 'newer-access', expired_in: 3600 } }),
     })
     const adapter = createMiniMaxOAuthAdapter({ credentialStore: store, oauthHosts: { cn: mock.origin } })
+    const existing = oauthCred({ refresh: 'keep-me' })
+    await store.modify('minimax-oauth', async () => existing)
     const updated = await adapter.refresh(
       { dataRoot: tempRoot, signal: new AbortController().signal },
-      oauthCred({ refresh: 'keep-me' }),
+      existing,
     )
     assert.strictEqual(updated.access, 'newer-access')
     assert.strictEqual(updated.refresh, 'keep-me')
@@ -995,12 +1000,14 @@ try {
         oauthHosts: { cn: mock.origin },
         allowedResourceOrigins: [mock.origin],
       })
+      const existing = oauthCred()
+      await store.modify('minimax-oauth', async () => existing)
       await assert.rejects(
-        () => adapter.refresh({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred()),
+        () => adapter.refresh({ dataRoot: tempRoot, signal: new AbortController().signal }, existing),
         isExpiredError,
         `case ${entry.name} must be treated as expired`,
       )
-      assert.strictEqual(store.data.has('minimax-oauth'), false, `case ${entry.name} must not persist`)
+      assert.strictEqual(store.data.get('minimax-oauth')?.access, 'old-access', `case ${entry.name} must not overwrite`)
     }
 
     const noRefreshAdapter = createMiniMaxOAuthAdapter({ credentialStore: makeStore() })
@@ -1242,9 +1249,11 @@ try {
       apiHosts: { cn: mock.origin },
       oauthHosts: { cn: mock.origin },
     })
+    const staleCred = oauthCred({ access: 'stale-access', refresh: 'stale-refresh', expires: Date.now() - 1000 })
+    await store.modify('minimax-oauth', async () => staleCred)
     const snap = await adapter.readQuota(
       { dataRoot: tempRoot, signal: new AbortController().signal },
-      oauthCred({ access: 'stale-access', refresh: 'stale-refresh', expires: Date.now() - 1000 }),
+      staleCred,
     )
     assert.strictEqual(capturedQuota[0].headers['authorization'], 'Bearer fresh-access')
     assert.strictEqual(store.data.get('minimax-oauth').access, 'fresh-access')
@@ -1439,10 +1448,13 @@ try {
     const offline = createMiniMaxOAuthAdapter({ credentialStore: makeStore(), fetchFn: async () => { throw new Error('offline') } })
     const fb = await offline.listModels({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred())
     assert.deepEqual(fb.map((m) => m.id), MINIMAX_FALLBACK_MODELS.map((m) => m.id))
+    assert.equal(isFallbackModelList(fb), true, 'minimax no-refresh fallback must be marked')
+    assert.equal(isFallbackModelList(fb), true, 'minimax offline fallback must be marked')
     // fallback on aborted signal
     const ctrl = new AbortController(); ctrl.abort()
     const fb2 = await offline.listModels({ dataRoot: tempRoot, signal: ctrl.signal }, oauthCred())
     assert.deepEqual(fb2.map((m) => m.id), MINIMAX_FALLBACK_MODELS.map((m) => m.id))
+    assert.equal(isFallbackModelList(fb2), true, 'minimax aborted fallback must be marked')
     assert.ok(MINIMAX_FALLBACK_MODELS.some((m) => m.id === 'MiniMax-M4'))
   })
 
@@ -1465,8 +1477,10 @@ try {
       return new Response('{}', { status: 404 })
     }
     const store = makeStore()
+    const modelCred = oauthCred()
+    await store.modify('minimax-oauth', async () => modelCred)
     const adapter = createMiniMaxOAuthAdapter({ credentialStore: store, fetchFn, apiHosts: { cn: 'https://api.minimaxi.com' } })
-    const models = await adapter.listModels({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred())
+    const models = await adapter.listModels({ dataRoot: tempRoot, signal: new AbortController().signal }, modelCred)
     assert.strictEqual(refreshCalls, 1, '401 must trigger exactly one refresh')
     assert.strictEqual(modelsCalls, 2, '401 must trigger exactly one retry')
     assert.deepEqual(seenAuth, ['Bearer old-access', 'Bearer fresh-access'])
@@ -1500,6 +1514,21 @@ try {
       assert.strictEqual(snap.status, 'ok')
       assert.strictEqual(snap.windows[0].used, 25)
     }
+  })
+  await test('refresh: logout during write-back never resurrects minimax credential', async () => {
+    let wrote = false
+    const store = {
+      read: async () => undefined,
+      modify: async (_id, fn) => { const next = await fn(undefined); if (next !== undefined) wrote = true; return next },
+      delete: async () => {},
+    }
+    const fetchFn = async () => new Response(JSON.stringify({ access_token: 'late', refresh_token: 'late-r', expired_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const adapter = createMiniMaxOAuthAdapter({ credentialStore: store, fetchFn, oauthHosts: { cn: 'https://oauth.minimaxi.com' } })
+    await assert.rejects(
+      () => adapter.refresh({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred()),
+      isExpiredError,
+    )
+    assert.equal(wrote, false, 'logged-out MiniMax account must not be written back')
   })
 } finally {
   for (const server of openServers) {
