@@ -23,6 +23,7 @@ import { randomUUID } from 'crypto'
 import { z } from 'zod'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import { capabilityEnabled } from './capabilityRegistry'
+import { isTrustedSenderForEvent } from '../ipcSender'
 
 type WebContents = import('electron').WebContents
 
@@ -69,8 +70,40 @@ function formatZodError(err: z.ZodError): string {
 // ── State ──
 // One real pair of maps for the running app; the selfcheck imports the module
 // state directly (module-level maps, reset between scenarios).
+export const DEFAULT_ASK_TIMEOUT_MS = 5 * 60 * 1000
+export const ANSWERS_TTL_MS = 10 * 60 * 1000
+export const ANSWERS_MAX = 200
+
 const pending = new Map<string, PendingAsk>()
-const answers = new Map<string, PluginAskAnswer>()
+type CachedAnswer = { answer: PluginAskAnswer; at: number }
+const answers = new Map<string, CachedAnswer>()
+
+let defaultAskTimeoutMs = DEFAULT_ASK_TIMEOUT_MS
+let answersTtlMs = ANSWERS_TTL_MS
+let answersMax = ANSWERS_MAX
+
+function pruneAnswers(now = Date.now()): void {
+  for (const [id, entry] of answers) {
+    if (now - entry.at >= answersTtlMs) answers.delete(id)
+  }
+  while (answers.size > answersMax) {
+    const oldest = answers.keys().next().value
+    if (oldest === undefined) break
+    answers.delete(oldest)
+  }
+}
+
+function cacheAnswer(askId: string, answer: PluginAskAnswer): void {
+  pruneAnswers()
+  if (answers.has(askId)) answers.delete(askId)
+  answers.set(askId, { answer, at: Date.now() })
+  pruneAnswers()
+}
+
+function getCachedAnswer(askId: string): PluginAskAnswer | undefined {
+  pruneAnswers()
+  return answers.get(askId)?.answer
+}
 
 function clearPending(askId: string): void {
   const p = pending.get(askId)
@@ -119,6 +152,9 @@ export function registerPluginAskIpc(dataRoot: string, ipcMain: IpcMain): void {
   ipcMain.handle(
     'pluginAsk:raise',
     (event: IpcMainInvokeEvent, params: unknown): Result<{ askId: string }> => {
+      if (!isTrustedSenderForEvent(event)) {
+        return deny('E_UNTRUSTED_SENDER', 'Untrusted sender')
+      }
       if (!pluginAskGateAllows(dataRoot)) {
         return deny('E_ASK_DISABLED', 'askUser capability disabled')
       }
@@ -131,16 +167,14 @@ export function registerPluginAskIpc(dataRoot: string, ipcMain: IpcMain): void {
       const promise = new Promise<PluginAskAnswer>((res) => {
         resolveFn = res
       })
-      const timer = timeoutMs
-        ? setTimeout(() => {
-            if (pending.has(askId)) {
-              const cancelled: PluginAskAnswer = { indices: [], values: [], multiSelect }
-              answers.set(askId, cancelled)
-              clearPending(askId)
-              resolveFn(cancelled)
-            }
-          }, timeoutMs)
-        : undefined
+      const timer = setTimeout(() => {
+        if (pending.has(askId)) {
+          const cancelled: PluginAskAnswer = { indices: [], values: [], multiSelect }
+          cacheAnswer(askId, cancelled)
+          clearPending(askId)
+          resolveFn(cancelled)
+        }
+      }, timeoutMs ?? defaultAskTimeoutMs)
       pending.set(askId, { promise, resolve: resolveFn, options, multiSelect, timer })
 
       ;(event.sender as WebContents).send('pluginAsk:show', {
@@ -158,21 +192,24 @@ export function registerPluginAskIpc(dataRoot: string, ipcMain: IpcMain): void {
   // Renderer (modal) submits the chosen indices.
   ipcMain.handle(
     'pluginAsk:answer',
-    (_e: IpcMainInvokeEvent, params: unknown): Result<{ askId: string }> => {
+    (event: IpcMainInvokeEvent, params: unknown): Result<{ askId: string }> => {
+      if (!isTrustedSenderForEvent(event)) {
+        return deny('E_UNTRUSTED_SENDER', 'Untrusted sender')
+      }
       const parsed = AskAnswerSchema.safeParse(params ?? {})
       if (!parsed.success) return deny('E_INVALID', formatZodError(parsed.error))
       const { askId, indices } = parsed.data
       const p = pending.get(askId)
       if (!p) {
         // Already answered or expired: idempotent no-op if cached, else unknown.
-        if (answers.has(askId)) return success({ askId })
+        if (getCachedAnswer(askId)) return success({ askId })
         return deny('E_ASK_UNKNOWN', 'unknown or expired ask')
       }
       const bad = validateIndices(p.options, p.multiSelect, indices)
       if (bad) return bad
       const values = indices.map((i) => p.options[i])
       const answer: PluginAskAnswer = { indices, values, multiSelect: p.multiSelect }
-      answers.set(askId, answer)
+      cacheAnswer(askId, answer)
       clearPending(askId)
       p.resolve(answer)
       return success({ askId })
@@ -182,11 +219,14 @@ export function registerPluginAskIpc(dataRoot: string, ipcMain: IpcMain): void {
   // Renderer (plugin caller) awaits the answer by askId.
   ipcMain.handle(
     'pluginAsk:result',
-    async (_e: IpcMainInvokeEvent, params: unknown): Promise<Result<PluginAskAnswer>> => {
+    async (event: IpcMainInvokeEvent, params: unknown): Promise<Result<PluginAskAnswer>> => {
+      if (!isTrustedSenderForEvent(event)) {
+        return deny('E_UNTRUSTED_SENDER', 'Untrusted sender')
+      }
       const parsed = AskResultSchema.safeParse(params ?? {})
       if (!parsed.success) return deny('E_INVALID', formatZodError(parsed.error))
       const { askId } = parsed.data
-      const cached = answers.get(askId)
+      const cached = getCachedAnswer(askId)
       if (cached) return success(cached)
       const p = pending.get(askId)
       if (!p) return deny('E_ASK_UNKNOWN', 'unknown or expired ask')
@@ -200,4 +240,22 @@ export function registerPluginAskIpc(dataRoot: string, ipcMain: IpcMain): void {
 export function resetPluginAskState(): void {
   for (const id of [...pending.keys()]) clearPending(id)
   answers.clear()
+}
+
+/** Test helper: reset state + override bounds for deterministic selfchecks. */
+export function configurePluginAskForTest(opts: {
+  defaultTimeoutMs?: number
+  answersTtlMs?: number
+  answersMax?: number
+} = {}): void {
+  resetPluginAskState()
+  defaultAskTimeoutMs = opts.defaultTimeoutMs ?? DEFAULT_ASK_TIMEOUT_MS
+  answersTtlMs = opts.answersTtlMs ?? ANSWERS_TTL_MS
+  answersMax = opts.answersMax ?? ANSWERS_MAX
+}
+
+/** Test helper: inspect current map sizes (after pruning expired answers). */
+export function pluginAskStateForTest(): { pending: number; answers: number } {
+  pruneAnswers()
+  return { pending: pending.size, answers: answers.size }
 }

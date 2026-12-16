@@ -42,6 +42,7 @@ import {
 import { listEnabledPluginProviders } from '../pluginsStore'
 import { pluginProviderId } from '../pluginProviders'
 import { pluginIdRefusal } from './credentials/providerKeyHost'
+import { isTrustedSenderForEvent } from '../ipcSender'
 
 // ── Result envelope (same shape the other host services answer with) ──
 type Ok<T> = { ok: true; value: T }
@@ -168,7 +169,8 @@ export function resolveAuthPrompt(requestId: string, value: string): boolean {
  * (which no longer owns any login state). Registered by `registerModelAuthIpc`.
  */
 export function registerAuthPromptAnswerIpc(): void {
-  ipcMain.handle('modelAuth:answer', async (_e, params: unknown): Promise<Result<{ ok: true }>> => {
+  ipcMain.handle('modelAuth:answer', async (event, params: unknown): Promise<Result<{ ok: true }>> => {
+    if (!isTrustedSenderForEvent(event, getMainWindow)) return failure('Untrusted sender')
     try {
       const a = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>
       const requestId = typeof a.requestId === 'string' ? a.requestId : ''

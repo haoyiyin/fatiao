@@ -346,14 +346,21 @@ export function spawnSandboxedWorker(opts: {
     }
     child = adaptRestrictedChild(spawned.child)
   } else if (process.platform === 'darwin' && seatbeltAvailable()) {
-    // macOS: wrap the worker in a kernel-enforced Seatbelt profile. The roots
-    // mirror what the worker actually writes: the session cwd, the per-run
-    // private tmp (TMP/TEMP/TMPDIR are rewritten to it) and the data root (the
-    // agent dir / memory / harness / skills all live under it).
+    // macOS: wrap the worker in a kernel-enforced Seatbelt profile. Narrow the
+    // writable roots to what the worker actually writes — never the whole data
+    // root (settings.json, credentials, plugin code live there too). Protected
+    // host paths are additionally deny-listed by the profile itself.
+    const dataRoot = childEnv['FATIAO_DATA_ROOT']
     const writableRoots = [
       cwd,
       privateTmp,
-      ...(childEnv['FATIAO_DATA_ROOT'] ? [childEnv['FATIAO_DATA_ROOT'] as string] : []),
+      ...(dataRoot
+        ? [
+            join(dataRoot, 'sessions'),
+            join(dataRoot, 'agent'),
+            join(dataRoot, 'bots'),
+          ]
+        : []),
     ]
     const sb = spawnSeatbeltWorker({
       execPath: process.execPath,
@@ -364,22 +371,18 @@ export function spawnSandboxedWorker(opts: {
       writableRoots,
     })
     if (!sb.ok) {
-      // FAIL OPEN: this is an opt-in feature and a missing/changed
-      // /usr/bin/sandbox-exec must not brick every run. Fall back to the plain
-      // spawn (the in-process fsJail still applies underneath).
-      console.warn('[sandbox] seatbelt spawn failed, falling back to plain spawn:', sb.message)
-      const cp = spawn(process.execPath, [workerPath, ...args], {
-        env: childEnv,
-        cwd,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-        // POSIX: own process group so cleanup can kill the whole tree.
-        detached: posixDetached,
-      })
-      child = adaptChildProcess(cp)
-    } else {
-      child = adaptChildProcess(sb.child)
+      // FAIL CLOSED (#security-lane1): if Seatbelt was probed available but the
+      // sandboxed spawn/profile failed, never fall back to a plain unsandboxed
+      // spawn. The in-process fsJail is defence-in-depth, not a replacement for
+      // OS-level isolation.
+      return {
+        ok: false,
+        phase: 'sandbox.spawn',
+        failRank: 2,
+        message: sb.message,
+      }
     }
+    child = adaptChildProcess(sb.child)
   } else {
     const cp = spawn(process.execPath, [workerPath, ...args], {
       env: childEnv,

@@ -1944,6 +1944,14 @@ export function listEnabledPluginMetas(dataRoot: string): PluginRow[] {
  * mean "enabled in this bot's view".
  */
 export function listEnabledBackendPluginMetas(dataRoot: string): PluginRow[] {
+  return listEnabledPluginMetasForAnyBot(dataRoot)
+}
+
+/**
+ * Union of packs enabled for at least one bot (host-wide grants/permissions).
+ * `listEnabledPluginMetas` stays the default-bot view for compatibility.
+ */
+export function listEnabledPluginMetasForAnyBot(dataRoot: string): PluginRow[] {
   return listPlugins(dataRoot).filter((r) => isPluginEnabledForAnyBot(dataRoot, r.slug))
 }
 

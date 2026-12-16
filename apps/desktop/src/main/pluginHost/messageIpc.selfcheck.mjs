@@ -6,7 +6,7 @@
  * Verifies the fail-closed messageStream capability gate (messageStreamGateAllows)
  * and the zod card validation (parseMessagePush).
  *   - gate: some enabled plugin declares messageStream:true → allow; else deny.
- *   - no dataRoot → open (dev/test, no user data dir).
+ *   - no dataRoot → closed (fail-closed).
  *   - zod: title ≤200, body ≤4000, level enum info/warn/error default info.
  * Each scenario gets an isolated dataRoot so the global union (ANY enabled
  * plugin grants) stays unambiguous.
@@ -60,8 +60,8 @@ function scenario(name, packs, fn) {
   }
 }
 
-// ── no dataRoot → open (dev/test, no user data dir) ──
-check('no dataRoot: gate open', messageStreamGateAllows(undefined) === true)
+// ── no dataRoot → closed (fail-closed; A4) ──
+check('no dataRoot: gate closed', messageStreamGateAllows(undefined) === false)
 
 // ── enabled messageStream plugin → allow ──
 scenario('on', [{ slug: 'p', capabilities: { messageStream: true } }], (dr) => {

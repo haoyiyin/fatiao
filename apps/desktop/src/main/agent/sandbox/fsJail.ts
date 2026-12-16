@@ -161,17 +161,93 @@ function isInsideAny(canonicalTarget: string, roots: string[]): boolean {
   return false
 }
 
-/** Write-allow decision for a canonicalized target: plain whitelist containment. */
-function isWriteAllowed(canonical: string, roots: string[]): boolean {
+// ── Protected host paths (deny even when inside a writable root) ──────────────
+
+const PROTECTED_RELATIVE_FILES = [
+  'settings.json',
+  'bots.json',
+  // Bot registry's real on-disk location (#248).
+  path.join('bots', 'bots.json'),
+  path.join('agent', 'credentials.enc'),
+  path.join('agent', 'auth.json'),
+  path.join('agent', 'models.json'),
+  path.join('agent', 'mcp.json'),
+  path.join('agent', 'custom-models.json'),
+] as const
+
+function isSameOrSiblingFile(canonical: string, protectedFile: string): boolean {
+  const c = foldForCompare(canonical)
+  const b = foldForCompare(protectedFile)
+  // The file itself plus atomic-write / backup siblings: foo.tmp-*, foo.bak,
+  // foo.corrupt.<ts>, foo.<pid>.tmp, etc.
+  return c === b || c.startsWith(b + '.')
+}
+
+function isSameOrDescendant(canonical: string, root: string): boolean {
+  const c = foldForCompare(canonical)
+  const r = foldForCompare(root)
+  if (c === r) return true
+  return c.startsWith(r + path.sep)
+}
+
+/**
+ * Build the protected-host-path predicate for a canonicalized dataRoot.
+ * Checked BEFORE the writable-root whitelist (deny wins). `agent/` itself stays
+ * writable (PI_CODING_AGENT_DIR / skills/custom / plugins data), but host-owned
+ * config, credentials, and pack code must never be writable by the worker.
+ */
+function buildProtectedWritePolicy(dataRootCanonical: string): (canonical: string) => boolean {
+  const protectedFiles = PROTECTED_RELATIVE_FILES.map((rel) => path.join(dataRootCanonical, rel))
+  const pluginsRoot = path.join(dataRootCanonical, 'agent', 'plugins')
+  return (canonical: string): boolean => {
+    for (const f of protectedFiles) {
+      if (isSameOrSiblingFile(canonical, f)) return true
+    }
+    if (isSameOrDescendant(canonical, pluginsRoot)) {
+      if (foldForCompare(canonical) === foldForCompare(pluginsRoot)) return true
+      const prefix = foldForCompare(pluginsRoot) + path.sep
+      const folded = foldForCompare(canonical)
+      if (!folded.startsWith(prefix)) return true
+      const rest = folded.slice(prefix.length)
+      const parts = rest.split(path.sep)
+      // Only <slug>/data (and descendants) stays writable; disabled.json,
+      // foo/plugin.json, foo/config.json, foo/backend.js, etc. are denied.
+      if (parts.length >= 2 && parts[1] === 'data') return false
+      return true
+    }
+    return false
+  }
+}
+
+/** Exported predicate for selfchecks: is this write denied despite lying under a root? */
+export function isProtectedWritePath(canonicalTarget: string, dataRoot: string): boolean {
+  if (!dataRoot) return false
+  const canonicalRoot = canonicalizePath(dataRoot)
+  const canonical = canonicalizePath(canonicalTarget)
+  return buildProtectedWritePolicy(canonicalRoot)(canonical)
+}
+
+/** Write-allow decision for a canonicalized target: protected-host deny wins over roots. */
+function isWriteAllowed(
+  canonical: string,
+  roots: string[],
+  isProtected?: (canonical: string) => boolean,
+): boolean {
+  if (isProtected && isProtected(canonical)) return false
   return isInsideAny(canonical, roots)
 }
 
-function checkWriteAllowed(args: unknown[], pathIndices: number[], roots: string[]): void {
+function checkWriteAllowed(
+  args: unknown[],
+  pathIndices: number[],
+  roots: string[],
+  isProtected?: (canonical: string) => boolean,
+): void {
   for (const idx of pathIndices) {
     const normalized = normalizePathArg(args[idx])
     if (normalized === null) continue // fd or unknown — pass through
     const canonical = canonicalizePath(normalized)
-    if (!isWriteAllowed(canonical, roots)) {
+    if (!isWriteAllowed(canonical, roots, isProtected)) {
       throw new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`)
     }
   }
@@ -272,10 +348,17 @@ const FS_PROMISES_WRITE_FUNCTIONS: Array<[string, number[]]> = [
  *
  * Idempotent — returns `true` on first install, `false` if already installed.
  */
-export function installFsJail(whitelistRoots: string[]): boolean {
+export function installFsJail(
+  whitelistRoots: string[],
+  opts: { dataRoot?: string } = {},
+): boolean {
   if (installed) return false
 
   const roots = whitelistRoots.map((r) => canonicalizePath(r))
+  const dataRoot = opts.dataRoot ?? process.env['FATIAO_DATA_ROOT']
+  const isProtected = dataRoot
+    ? buildProtectedWritePolicy(canonicalizePath(dataRoot))
+    : undefined
 
   // ── Patch fs sync + callback functions ──────────────────────────────
   for (const [name, pathIndices] of FS_WRITE_FUNCTIONS) {
@@ -286,7 +369,7 @@ export function installFsJail(whitelistRoots: string[]): boolean {
     }
     const original = originals.get(key) as (...args: any[]) => any
     ;(fs as any)[name] = function (this: any, ...args: any[]): any {
-      checkWriteAllowed(args, pathIndices, roots)
+      checkWriteAllowed(args, pathIndices, roots, isProtected)
       return original.apply(this, args)
     }
   }
@@ -301,7 +384,7 @@ export function installFsJail(whitelistRoots: string[]): boolean {
     }
     const original = originals.get(key) as (...args: any[]) => Promise<any>
     fsp[name] = function (this: any, ...args: any[]): Promise<any> {
-      checkWriteAllowed(args, pathIndices, roots)
+      checkWriteAllowed(args, pathIndices, roots, isProtected)
       return original.apply(this, args)
     }
   }
@@ -316,7 +399,7 @@ export function installFsJail(whitelistRoots: string[]): boolean {
     const p = normalizePathArg(args[0])
     if (p !== null && isWriteFlag(args[1])) {
       const canonical = canonicalizePath(p)
-      if (!isWriteAllowed(canonical, roots)) {
+      if (!isWriteAllowed(canonical, roots, isProtected)) {
         const cb = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null
         const err = new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`)
         if (cb) {
@@ -337,7 +420,7 @@ export function installFsJail(whitelistRoots: string[]): boolean {
     const p = normalizePathArg(args[0])
     if (p !== null && isWriteFlag(args[1])) {
       const canonical = canonicalizePath(p)
-      if (!isWriteAllowed(canonical, roots)) {
+      if (!isWriteAllowed(canonical, roots, isProtected)) {
         throw new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`)
       }
     }
@@ -354,7 +437,7 @@ export function installFsJail(whitelistRoots: string[]): boolean {
       const p = normalizePathArg(args[0])
       if (p !== null && isWriteFlag(args[1])) {
         const canonical = canonicalizePath(p)
-        if (!isWriteAllowed(canonical, roots)) {
+        if (!isWriteAllowed(canonical, roots, isProtected)) {
           return Promise.reject(new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`))
         }
       }
@@ -371,7 +454,7 @@ export function installFsJail(whitelistRoots: string[]): boolean {
     const p = normalizePathArg(args[0])
     if (p !== null) {
       const canonical = canonicalizePath(p)
-      if (!isWriteAllowed(canonical, roots)) {
+      if (!isWriteAllowed(canonical, roots, isProtected)) {
         throw new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`)
       }
     }
