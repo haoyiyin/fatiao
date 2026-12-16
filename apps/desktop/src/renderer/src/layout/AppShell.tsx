@@ -658,7 +658,7 @@ export default function AppShell(): JSX.Element {
           automationTaken ? (
             <HostSlotOutlet name="shell.main.automation" />
           ) : (
-            <Empty description="自动化插件未启用" style={{ marginTop: 64 }} />
+            <Empty description={t(settings.locale, 'shell.automationDisabled')} style={{ marginTop: 64 }} />
           )
         ) : mainView === 'plugin' ? (
           pluginPageTaken ? (
@@ -667,7 +667,7 @@ export default function AppShell(): JSX.Element {
             // channel keeps an independent detail page.
             <HostSlotOutlet name="shell.main.plugin" opts={{ filterId: activePluginPageId }} />
           ) : (
-            <Empty description="插件页面未启用" style={{ marginTop: 64 }} />
+            <Empty description={t(settings.locale, 'shell.pluginPageDisabled')} style={{ marginTop: 64 }} />
           )
         ) : mainView === 'knowledge' && knowledgeTaken ? (
           <HostSlotOutlet name="shell.main.knowledge" />

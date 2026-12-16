@@ -3,7 +3,7 @@ import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined } from '@ant-de
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSession } from '../../state/SessionContext'
 import { useSettings } from '../../state/SettingsContext'
-import { t } from '../../i18n/i18n'
+import { t, type MessageKey } from '../../i18n/i18n'
 import { formatOf, displayArtifactTitle } from '../formats'
 import ArtifactView from '../ArtifactView'
 import { getFormatIcon } from '../FormatGlyph'
@@ -71,12 +71,7 @@ export function fileNoticeFor(
  * echoes the key back verbatim, so we fall back to a local constant instead of showing a raw key.
  */
 function unsupportedArtifactText(locale: string): string {
-  const key = 'output.workspace.unsupportedArtifact'
-  const translated = t(locale, key)
-  if (translated && translated !== key) return translated
-  return locale === 'zh'
-    ? '旧的幻灯片产物（单文件 HTML/deck）在新编辑器下不再支持，请用工作台重新生成。'
-    : 'Legacy single-file slide artifacts (HTML/deck) are no longer supported in the new editor — please regenerate through the workspace.'
+  return t(locale, 'output.workspace.unsupportedArtifact')
 }
 
 function UnsupportedArtifactPanel({ locale }: { locale: string }): JSX.Element {
@@ -353,10 +348,8 @@ function ProjectWorkspacePanel({
 type ImageOnlyKind = 'no-text' | 'covered'
 
 function imageOnlyNote(kind: ImageOnlyKind, locale: string): string {
-  if (kind === 'no-text') {
-    return locale === 'zh' ? '（仅图片，无文字层）' : '(image-only, no text layer)'
-  }
-  return locale === 'zh' ? '（每页含整页图片，可能遮挡文字）' : '(full-page image on every slide, may cover text)'
+  if (kind === 'no-text') return t(locale, 'editor.imageOnlyNoText')
+  return t(locale, 'editor.imageOnlyCovered')
 }
 
 /**
@@ -370,22 +363,23 @@ interface Degradation {
   count: number
 }
 
-const DEGRADATION_NAMES: Record<DegradationKind, { zh: string; en: string }> = {
-  fonts: { zh: '字体未内嵌', en: 'fonts not embedded' },
-  media: { zh: '图片缺失', en: 'images missing' },
-  raster: { zh: '光栅回退为矢量', en: 'raster fell back to vector' },
-  engine: { zh: '渲染降级', en: 'render degraded' },
+const DEGRADATION_NAME_KEYS: Record<DegradationKind, MessageKey> = {
+  fonts: 'editor.degradation.fonts',
+  media: 'editor.degradation.media',
+  raster: 'editor.degradation.raster',
+  engine: 'editor.degradation.engine',
 }
 
 function degradationNote(list: Degradation[], locale: string): string {
   const parts = list
-    .filter((d) => d && typeof d.count === 'number' && d.count > 0 && DEGRADATION_NAMES[d.kind])
+    .filter((d) => d && typeof d.count === 'number' && d.count > 0 && DEGRADATION_NAME_KEYS[d.kind])
     .map((d) => {
-      const name = DEGRADATION_NAMES[d.kind][locale === 'zh' ? 'zh' : 'en']
+      const name = t(locale, DEGRADATION_NAME_KEYS[d.kind])
       return d.count > 1 ? `${name}×${d.count}` : name
     })
   if (parts.length === 0) return ''
-  return locale === 'zh' ? `（部分内容降级：${parts.join('、')}）` : `(degraded: ${parts.join(', ')})`
+  const items = parts.join(t(locale, 'editor.listSeparator'))
+  return t(locale, 'editor.degraded', { items })
 }
 
 interface ArtifactEditorShellProps {
@@ -604,10 +598,7 @@ function EditableEditor({
       if (!flushed) {
         setExportState({
           error:
-            saveError ||
-            (locale === 'zh'
-              ? '保存失败，已取消导出'
-              : 'Save failed — export cancelled'),
+            saveError || t(locale, 'editor.exportSaveFailed'),
         })
         return
       }
@@ -662,25 +653,21 @@ function EditableEditor({
   const exportLabel = (kind: ExportItemKind): string => {
     switch (kind) {
       case 'md':
-        return locale === 'zh' ? '导出 Markdown' : 'Export Markdown'
+        return t(locale, 'editor.exportMarkdown')
       case 'csv':
         // Annotate so a multi-sheet workbook's user knows WHICH worksheet this
         // CSV will contain (main exports one sheet per CSV, by name).
         return activeSheetName
-          ? locale === 'zh'
-            ? `导出当前表（${activeSheetName}）`
-            : `Export current sheet (${activeSheetName})`
-          : locale === 'zh'
-            ? '导出 CSV'
-            : 'Export CSV'
+          ? t(locale, 'editor.exportCurrentSheet', { name: activeSheetName })
+          : t(locale, 'editor.exportCsv')
       case 'xlsx':
-        return locale === 'zh' ? '导出 Excel' : 'Export Excel'
+        return t(locale, 'editor.exportExcel')
       case 'pdf':
         return t(locale, 'output.exportPdf')
       case 'pptx':
         return t(locale, 'output.exportPptx')
       case 'docx':
-        return locale === 'zh' ? '导出 Docs' : 'Export Docs'
+        return t(locale, 'editor.exportDocs')
     }
   }
 
@@ -701,7 +688,7 @@ function EditableEditor({
           {fidelityPdfRef && (
             <Text
               type="secondary"
-              title={locale === 'zh' ? '含原件保真预览（不可编辑）' : 'Fidelity preview (read-only)'}
+              title={t(locale, 'editor.fidelityPreview')}
               style={{
                 fontSize: 11,
                 marginRight: 8,
@@ -711,7 +698,7 @@ function EditableEditor({
                 minWidth: 0,
               }}
             >
-              {locale === 'zh' ? '含原件保真预览（不可编辑）' : 'Fidelity preview (read-only)'}
+              {t(locale, 'editor.fidelityPreview')}
             </Text>
           )}
           {/* P1-D1②: the import kept a copy of somebody else's Office file so a PDF export can re-render
@@ -720,7 +707,7 @@ function EditableEditor({
           {originalRef && (
             <Text
               type="secondary"
-              title={locale === 'zh' ? '已保留原件（用于导出原件 PDF）' : 'Original kept (for fidelity PDF export)'}
+              title={t(locale, 'editor.originalKept')}
               style={{
                 fontSize: 11,
                 marginRight: 8,
@@ -730,7 +717,7 @@ function EditableEditor({
                 minWidth: 0,
               }}
             >
-              {locale === 'zh' ? '已保留原件（用于导出原件 PDF）' : 'Original kept (for fidelity PDF export)'}
+              {t(locale, 'editor.originalKept')}
             </Text>
           )}
           {saving && (
