@@ -1539,6 +1539,20 @@ export function useAgentBridge(opts?: { onUploadWarnings?: (warnings: string[]) 
     return undefined
   }
   const mirrorTextById = (sid: string, id: string): string | undefined => mirrorEntryById(sid, id)?.text
+  /** Recover a Stop-pinned held row's native locator even after the mirror was
+   * cleared: its stable id is queueHash(sid, text, layer, index), so layer/index
+   * can be recovered from the id + text without relying on the missing mirror. */
+  const heldEntryById = (
+    sid: string,
+    row: QueuedMessage,
+  ): { layer: 'steering' | 'followUp'; index: number; text: string } | undefined => {
+    for (const layer of ['steering', 'followUp'] as const) {
+      for (let index = 0; index <= 8; index++) {
+        if (queueHash(sid, row.text, layer, index) === row.id) return { layer, index, text: row.text }
+      }
+    }
+    return undefined
+  }
   /** Display rows for one session (`activeId` when rendering, the stopping
    * session in onStop): mirror occurrences first (stable ids), then sends whose
    * snapshot has not landed yet. Shared by the render AND by onStop's pin, so the
@@ -3762,28 +3776,60 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     async (id: string, text: string): Promise<boolean> => {
       const sid = storeRef.current.activeSessionId
       if (!sid) return false
+      const trimmed = text.trim()
+      if (!trimmed) return false
       const entry = mirrorEntryById(sid, id)
       if (!entry) {
         // Optimistic row with no mirror yet: update the pending row itself
         // (and the recorded cancellation text) instead of trapping the edit
         // box open with a silent `false`.
         if (isOptimisticId(id)) {
-          const trimmedOpt = text.trim()
-          if (!trimmedOpt) return false
           const list = optimisticQueueRef.current.bySession.get(sid) ?? []
           const hit = list.find((e) => e.id === id)
           if (hit) {
-            hit.text = trimmedOpt
+            hit.text = trimmed
+            const heldOpt = heldQueueRef.current.get(sid)
+            if (heldOpt?.some((r) => r.id === id)) {
+              heldQueueRef.current.set(
+                sid,
+                heldOpt.map((r) => (r.id === id ? { ...r, text: trimmed } : r)),
+              )
+            }
             bumpQueue()
             return true
           }
-          cancelledOptimisticRef.current.set(cancelledOptKey(sid, id), trimmedOpt)
+          cancelledOptimisticRef.current.set(cancelledOptKey(sid, id), trimmed)
+          return true
+        }
+        // Held row (Stop pinned it) after the mirror snapshot was cleared: keep
+        // the pinned view editable and notify main through the recovered locator.
+        const held = heldQueueRef.current.get(sid)
+        const heldRow = held?.find((r) => r.id === id)
+        if (heldRow) {
+          if (heldRow.text === trimmed) return true
+          const loc = heldEntryById(sid, heldRow)
+          if (loc) {
+            const res = (await window.api.agentQueueEdit({
+              sessionId: sid,
+              layer: loc.layer,
+              index: loc.index,
+              expectedText: loc.text,
+              newText: trimmed,
+            })) as { ok?: boolean } | undefined
+            if (res?.ok !== true) return false
+          }
+          const nextRow = loc
+            ? { ...heldRow, id: queueHash(sid, trimmed, loc.layer, loc.index), text: trimmed }
+            : { ...heldRow, text: trimmed }
+          heldQueueRef.current.set(
+            sid,
+            held!.map((r) => (r.id === id ? nextRow : r)),
+          )
+          bumpQueue()
           return true
         }
         return false
       }
-      const trimmed = text.trim()
-      if (!trimmed) return false
       if (trimmed === entry.text) return true
       const res = (await window.api.agentQueueEdit({
         sessionId: sid,
@@ -3792,7 +3838,19 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         expectedText: entry.text,
         newText: trimmed,
       })) as { ok?: boolean } | undefined
-      return res?.ok === true
+      const ok = res?.ok === true
+      if (ok) {
+        const held = heldQueueRef.current.get(sid)
+        if (held?.some((r) => r.id === id)) {
+          const nextId = queueHash(sid, trimmed, entry.layer, entry.index)
+          heldQueueRef.current.set(
+            sid,
+            held.map((r) => (r.id === id ? { ...r, id: nextId, text: trimmed } : r)),
+          )
+          bumpQueue()
+        }
+      }
+      return ok
     },
     [],
   )
@@ -3800,19 +3858,20 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
   const cancelQueuedMessage = useCallback((id: string): void => {
     const sid = storeRef.current.activeSessionId
     if (!sid) return
-    // A held row (Stop pinned it) may have no mirror entry left to locate, so it
-    // is dropped from the pinned view first — otherwise Cancel on the strip would
-    // look dead exactly when the row is armed.
+    // A held row (Stop pinned it) may have no mirror entry left to locate: capture
+    // it BEFORE dropping it from the pinned view, then still forward the native
+    // remove using the mirror entry OR the locator recovered from the held row.
     const held = heldQueueRef.current.get(sid)
-    if (held?.some((r) => r.id === id)) {
+    const heldRow = held?.find((r) => r.id === id)
+    if (held && heldRow) {
       const rest = held.filter((r) => r.id !== id)
       if (rest.length > 0) heldQueueRef.current.set(sid, rest)
       else heldQueueRef.current.delete(sid)
       bumpQueue()
     }
     // An optimistic row has no mirror entry and therefore no native call to make;
-    // dropping exactly this client id is the whole cancel. Without it the delete
-    // button on a just-added row did nothing until the snapshot arrived.
+    // dropping exactly this client id (and recording its pending cancel) is the
+    // whole cancel until the snapshot arrives.
     if (isOptimisticId(id)) {
       const list = optimisticQueueRef.current.bySession.get(sid) ?? []
       const hit = list.find((e) => e.id === id)
@@ -3820,7 +3879,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       if (dropOptimistic(optimisticQueueRef.current, sid, id)) bumpQueue()
       return
     }
-    const entry = mirrorEntryById(sid, id)
+    const entry = mirrorEntryById(sid, id) ?? (heldRow ? heldEntryById(sid, heldRow) : undefined)
     if (!entry) return
     void window.api.agentQueueRemove({
       sessionId: sid,

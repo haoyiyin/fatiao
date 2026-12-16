@@ -21,6 +21,7 @@ interface OutputPanelProps {
 
 export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEnsureOpen }: OutputPanelProps): JSX.Element {
   const creatingRef = useRef(false)
+  const creatingBrowserTabRef = useRef(false)
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -139,10 +140,12 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
               // NewTaskPage (no active session): creating a browser tab would leak an
               // orphan main-process WebContentsView with no session to own/dispatch it.
               if (store.activeSessionId === null) return
+              if (creatingBrowserTabRef.current) return
               if (browserTabs.length >= 8) {
                 message.warning(t(locale, 'output.browserTabCap'))
                 return
               }
+              creatingBrowserTabRef.current = true
               onEnsureOpen()
               void window.api.browser.create({ botId: activeBotId }).then((res) => {
                 if (!res.ok) {
@@ -156,6 +159,8 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
                   sessionId: store.activeSessionId as string,
                   tab: { id: tabId, title: res.value?.state?.title ?? '', url: res.value?.state?.url ?? '' },
                 })
+              }).finally(() => {
+                creatingBrowserTabRef.current = false
               })
             }}
             title={t(locale, 'output.browserNewTab')}
@@ -167,8 +172,9 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
             type="text"
             icon={<DesktopOutlined />}
             className="ft-output-computer-btn"
-            disabled={!computerAvailable}
+            disabled={!computerAvailable || store.activeSessionId === null}
             onClick={() => {
+              if (store.activeSessionId === null) return
               if (creatingRef.current) return
               creatingRef.current = true
               onEnsureOpen()

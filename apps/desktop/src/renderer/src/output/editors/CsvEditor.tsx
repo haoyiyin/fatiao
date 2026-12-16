@@ -304,9 +304,20 @@ export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, o
     }
     if (isNavKey(e.key)) {
       e.preventDefault()
-      const n = nextCell(sel.r, sel.c, { rows, cols }, e.key as never, (e as unknown as { shiftKey:boolean }).shiftKey)
-      // shift+arrow or shift+tab extends selection
-      if (e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Tab')) {
+      const shift = (e as unknown as { shiftKey:boolean }).shiftKey
+      // Tab / Shift+Tab always move the caret (focusCell), never extend the selection.
+      if (e.key === 'Tab') {
+        const n = nextCell(sel.r1, sel.c1, { rows, cols }, e.key as never, shift)
+        focusCell(n.row, n.col)
+        return
+      }
+      // Shift+Arrow extends from the SELECTION END (r1,c1), not the anchor (r,c):
+      // computing from the anchor made repeated Shift+Arrow presses re-extend the
+      // same one cell instead of growing the range.
+      const baseR = shift ? sel.r1 : sel.r
+      const baseC = shift ? sel.c1 : sel.c
+      const n = nextCell(baseR, baseC, { rows, cols }, e.key as never, shift)
+      if (shift && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         setSel(s=>({ ...s, r1: n.row, c1: n.col }))
       } else {
         focusCell(n.row, n.col)

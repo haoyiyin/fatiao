@@ -465,7 +465,7 @@ function EditableEditor({
   locale: string
   onEnsureOpen?: () => void
 }): JSX.Element {
-  const { draft, lastSaved, title, format, sourcePath, fidelityPdfRef, originalRef, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
+  const { draft, lastSaved, title, format, sourcePath, fidelityPdfRef, originalRef, dirty, saving, saveError, setDraft, flush, canUndo, canRedo, undo, redo, applyEpoch } =
     useArtifactDraft(artifactId)
 
   // Engine history of the *active* editor, registered via `onEngineHistory`.
@@ -568,26 +568,49 @@ function EditableEditor({
 
   /**
    * Flush the debounced draft save BEFORE export so edits made inside the
-   * 900ms debounce window reach disk (and thus the exported file).
-   * `useArtifactDraft` flushes its serialized draftStore on window blur and
-   * `draftStore.flush()` is promise-returning/serialized; dispatching blur
-   * triggers that flush, then we poll until dirty+saving settle (bounded).
+   * 900ms debounce window reach disk (and thus the exported file). Blur ONLY the
+   * active element inside this editor (so e.g. an open grid cell commits), give
+   * that commit one frame to enter the draft store, then await the store's own
+   * serialized flush(). If the save failed (still dirty, no longer saving), abort
+   * instead of exporting stale disk content after a pointless 5s spin.
    */
-  const flushDraftBeforeExport = async (): Promise<void> => {
-    window.dispatchEvent(new Event('blur'))
+  const flushDraftBeforeExport = async (): Promise<boolean> => {
+    const active = document.activeElement
+    if (active instanceof HTMLElement && editorAreaRef.current?.contains(active)) {
+      active.blur()
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    try {
+      await flush?.()
+    } catch {
+      /* the draft store surfaces saveError; the settled-state check decides */
+    }
+    // Let React commit the final store snapshot before reading draftStateRef.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
     const deadline = Date.now() + 5000
-    while (Date.now() < deadline) {
-      const st = draftStateRef.current
-      if (!st.dirty && !st.saving) return
+    while (Date.now() < deadline && draftStateRef.current.saving) {
       await new Promise<void>((resolve) => setTimeout(resolve, 25))
     }
+    const st = draftStateRef.current
+    if (st.dirty && !st.saving) return false
+    return true
   }
 
   const handleExport = async (ext?: 'pdf' | 'pptx' | 'docx' | 'md' | 'csv' | 'xlsx') => {
     if (exportState === 'exporting') return
     try {
       setExportState('exporting')
-      await flushDraftBeforeExport()
+      const flushed = await flushDraftBeforeExport()
+      if (!flushed) {
+        setExportState({
+          error:
+            saveError ||
+            (locale === 'zh'
+              ? '保存失败，已取消导出'
+              : 'Save failed — export cancelled'),
+        })
+        return
+      }
       const binary = ext === 'md' || ext === 'csv' ? false : true
       const result: any = await window.api.artifactExport({
         id: artifactId,

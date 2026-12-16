@@ -471,10 +471,8 @@ export default function AppShell(): JSX.Element {
       if (!artifactId || !sessionId) return
       if (!store.sessions.some((s) => s.id === sessionId)) return
       const target = store.sessions.find((s) => s.id === sessionId)
-      const targetBotId =
-        target?.botId ??
-        (sessionId === MAIN_CHAT_ID ? DEFAULT_BOT_ID : sessionId.startsWith('main_') ? sessionId.slice(5) : undefined)
-      if (targetBotId && targetBotId !== (store.activeBotId ?? DEFAULT_BOT_ID)) {
+      const targetBotId = target?.botId ?? DEFAULT_BOT_ID
+      if (targetBotId !== (store.activeBotId ?? DEFAULT_BOT_ID)) {
         dispatch({ type: 'session/setActiveBot', botId: targetBotId })
       }
       dispatch({ type: 'session/select', sessionId })
