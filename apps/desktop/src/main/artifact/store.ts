@@ -1,4 +1,4 @@
-import { join, resolve, basename, normalize, isAbsolute, sep, relative, dirname, extname } from 'path'
+import { join, resolve, basename, normalize, isAbsolute, sep, relative, dirname, extname, win32 as pathWin32 } from 'path'
 import { createHash } from 'crypto'
 import {
   readFileSync,
@@ -10,6 +10,8 @@ import {
   statSync,
   readdirSync,
   rmSync,
+  realpathSync,
+  lstatSync,
 } from 'fs'
 import {
   ArtifactDocument,
@@ -246,13 +248,105 @@ export function artifactByteRef(id: string, fileName: string, sessionId?: string
   return rel.replace(/\\/g, '/')
 }
 
+/**
+ * Case-aware path containment. Windows paths are case-insensitive (drive letter and
+ * folder casing both vary), while POSIX paths are case-sensitive. The platform is
+ * injectable so the Windows behaviour is testable on a Linux worker.
+ */
+export function isPathContained(
+  candidate: string,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform === 'win32') {
+    const c = pathWin32.normalize(candidate).toLowerCase()
+    const r = pathWin32.normalize(root).toLowerCase()
+    if (c === r) return true
+    const prefix = r.endsWith('\\') ? r : r + '\\'
+    return c.startsWith(prefix)
+  }
+  const c = normalize(candidate)
+  const r = normalize(root)
+  if (c === r) return true
+  const prefix = r.endsWith(sep) ? r : r + sep
+  return c.startsWith(prefix)
+}
+
+/** Sensitive host-owned paths under dataRoot that artifact resolution must never reach. */
+const SENSITIVE_DATA_ROOT_DIRS = ['agent']
+const SENSITIVE_DATA_ROOT_FILES = ['settings.json', 'llm.json', 'mcp.json']
+
+function isSensitiveDataRootPath(
+  abs: string,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  for (const rel of SENSITIVE_DATA_ROOT_DIRS) {
+    if (isPathContained(abs, join(root, rel), platform)) return true
+  }
+  for (const rel of SENSITIVE_DATA_ROOT_FILES) {
+    if (isPathContained(abs, join(root, rel), platform)) return true
+  }
+  return false
+}
+
+function lstatExists(fp: string): boolean {
+  try {
+    lstatSync(fp)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Resolve a path's real location for containment checks. Missing leaf paths project
+ * through their nearest existing ancestor so a symlinked parent still cannot escape.
+ * A broken/unreadable symlink returns `ok: false` so callers fail closed.
+ */
+function resolveRealPathState(
+  fp: string,
+): { ok: boolean; real: string } {
+  const norm = normalize(fp)
+  try {
+    return { ok: true, real: normalize(realpathSync(norm)) }
+  } catch {
+    // lstat succeeds on a broken symlink (realpath fails) — fail closed.
+    if (lstatExists(norm)) return { ok: false, real: norm }
+    let cur = dirname(norm)
+    const suffix: string[] = [basename(norm)]
+    while (cur && cur !== dirname(cur)) {
+      try {
+        const realAncestor = normalize(realpathSync(cur))
+        return { ok: true, real: join(realAncestor, ...suffix.reverse()) }
+      } catch {
+        if (lstatExists(cur)) return { ok: false, real: norm }
+        suffix.push(basename(cur))
+        cur = dirname(cur)
+      }
+    }
+    return { ok: true, real: norm }
+  }
+}
+
 /** Resolve a user/agent-supplied path under dataRoot; reject escapes (image artifact paths). */
 export function resolveArtifactPath(userPath: string): string {
   const root = ensureDataRoot()
   const abs = isAbsolute(userPath) ? userPath : join(root, userPath)
   const norm = normalize(abs)
-  const rootNorm = normalize(root) + sep
-  if (!norm.toLowerCase().startsWith(rootNorm.toLowerCase())) {
+  if (!isPathContained(norm, root)) {
+    throw new Error('Path escapes data root')
+  }
+  if (isSensitiveDataRootPath(norm, root)) {
+    throw new Error('Path escapes data root')
+  }
+  const rootReal = resolveRealPathState(root).real
+  const realState = resolveRealPathState(norm)
+  if (
+    !realState.ok ||
+    !isPathContained(realState.real, rootReal) ||
+    isSensitiveDataRootPath(realState.real, rootReal)
+  ) {
     throw new Error('Path escapes data root')
   }
   return norm
@@ -336,11 +430,12 @@ export function resolveArtifactPathForSession(userPath: string, sessionId: strin
   if (storageDir) roots.push(storageDir)
   const sessionCwd = resolveSessionCwd(sessionId, dataRoot)
   if (sessionCwd && !roots.includes(sessionCwd)) roots.push(sessionCwd)
-  const inRoots = (abs: string): boolean => roots.some((r) => abs === r || abs.startsWith(r + sep))
-  const inDataRoot = (abs: string): boolean => {
-    const root = normalize(dataRoot)
-    return abs === root || abs.startsWith(root + sep)
-  }
+  const rootReal = normalize(resolveRealPathState(dataRoot).real)
+  const rootsReal = roots.map((r) => normalize(resolveRealPathState(r).real))
+  const inRoots = (abs: string): boolean => roots.some((r) => isPathContained(abs, r))
+  const inDataRoot = (abs: string): boolean => isPathContained(abs, dataRoot)
+  const realInRoots = (abs: string): boolean => rootsReal.some((r) => isPathContained(abs, r))
+  const realInDataRoot = (abs: string): boolean => isPathContained(abs, rootReal)
 
   // Candidates in priority order: host-written uploads store dataRoot-relative
   // paths (`sessions/<...>/uploads/x.png`); agent deliverables are cwd-relative
@@ -359,11 +454,31 @@ export function resolveArtifactPathForSession(userPath: string, sessionId: strin
     candidates.push(normalize(join(dataRoot, userPath)))
     for (const r of roots) candidates.push(normalize(join(r, userPath)))
   }
+
+  const legalCandidates: string[] = []
+  let blockedExisting = false
   for (const abs of candidates) {
-    if (!inRoots(abs) && !inDataRoot(abs)) continue
-    if (existsSync(abs)) return abs
+    const entryExists = lstatExists(abs)
+    const lexicallyAllowed =
+      (inRoots(abs) || inDataRoot(abs)) && !isSensitiveDataRootPath(abs, dataRoot)
+    if (!lexicallyAllowed) {
+      if (entryExists) blockedExisting = true
+      continue
+    }
+    const realState = resolveRealPathState(abs)
+    const realAllowed =
+      realState.ok &&
+      (realInRoots(realState.real) || realInDataRoot(realState.real)) &&
+      !isSensitiveDataRootPath(realState.real, rootReal)
+    if (!realAllowed) {
+      if (entryExists) blockedExisting = true
+      continue
+    }
+    if (entryExists) return abs
+    legalCandidates.push(abs)
   }
-  const fallback = candidates.find((abs) => inRoots(abs) || inDataRoot(abs))
+  if (blockedExisting) throw new Error('Path escapes session directory')
+  const fallback = legalCandidates[0]
   if (fallback) return fallback
   throw new Error('Path escapes session directory')
 }
@@ -610,16 +725,68 @@ function indexPath(): string {
 
 // ── Index helpers ──
 
-function loadIndex(): ArtifactIndex {
+const EMPTY_INDEX: ArtifactIndex = { version: INDEX_VERSION, items: [] }
+
+interface IndexLoadState {
+  status: 'ok' | 'missing' | 'unreadable'
+  index: ArtifactIndex
+  error?: unknown
+}
+
+/**
+ * Distinguish a genuinely absent index (fresh dataRoot) from a corrupt or
+ * transiently locked one. Treating an unreadable index as "empty" wipes blobs in
+ * sweeps and clobbers the whole index on the next write.
+ */
+function loadIndexState(): IndexLoadState {
   const fp = indexPath()
+  let raw: string
   try {
-    if (!existsSync(fp)) return { version: INDEX_VERSION, items: [] }
-    const raw = readFileSync(fp, 'utf-8')
-    const json = JSON.parse(raw)
-    return { version: json.version ?? INDEX_VERSION, items: Array.isArray(json.items) ? json.items : [] }
-  } catch {
-    return { version: INDEX_VERSION, items: [] }
+    raw = readFileSync(fp, 'utf-8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { status: 'missing', index: { version: INDEX_VERSION, items: [] } }
+    }
+    return { status: 'unreadable', index: { version: INDEX_VERSION, items: [] }, error: err }
   }
+  try {
+    const json = JSON.parse(raw) as unknown
+    if (
+      json === null ||
+      typeof json !== 'object' ||
+      Array.isArray(json) ||
+      !Array.isArray((json as { items?: unknown }).items)
+    ) {
+      return {
+        status: 'unreadable',
+        index: { version: INDEX_VERSION, items: [] },
+        error: new Error('Invalid artifact index: items must be an array'),
+      }
+    }
+    const record = json as { version?: unknown; items: ArtifactMetaType[] }
+    const version =
+      typeof record.version === 'number' ? record.version : INDEX_VERSION
+    return { status: 'ok', index: { version, items: record.items } }
+  } catch (err) {
+    return { status: 'unreadable', index: { version: INDEX_VERSION, items: [] }, error: err }
+  }
+}
+
+/** Safe read-only view: unreadable/missing indexes degrade to an empty list, never throw. */
+function loadIndex(): ArtifactIndex {
+  const state = loadIndexState()
+  return state.status === 'ok' ? state.index : { ...EMPTY_INDEX, items: [] }
+}
+
+function assertIndexWritable(state: IndexLoadState): ArtifactIndex {
+  if (state.status === 'unreadable') {
+    const detail =
+      state.error instanceof Error ? state.error.message : String(state.error ?? 'unknown error')
+    throw new Error(
+      `Artifact index is unreadable; refusing to overwrite ${indexPath()} (${detail})`,
+    )
+  }
+  return state.index
 }
 
 function saveIndex(idx: ArtifactIndex): void {
@@ -630,7 +797,7 @@ function saveIndex(idx: ArtifactIndex): void {
 }
 
 function upsertIndexEntry(meta: ArtifactMetaType): void {
-  const idx = loadIndex()
+  const idx = assertIndexWritable(loadIndexState())
   const pos = idx.items.findIndex((it) => it.id === meta.id)
   if (pos >= 0) {
     idx.items[pos] = meta
@@ -641,7 +808,7 @@ function upsertIndexEntry(meta: ArtifactMetaType): void {
 }
 
 function removeIndexEntry(id: string): void {
-  const idx = loadIndex()
+  const idx = assertIndexWritable(loadIndexState())
   idx.items = idx.items.filter((it) => it.id !== id)
   saveIndex(idx)
 }
@@ -904,9 +1071,22 @@ export async function renameArtifact(id: string, newTitleRaw: string): Promise<R
  *
  * The store root holds ONLY docs now (`index.json` + `<id>.json`), so a leftover here is either a
  * doc or the debris of the pre-#214 layout. DATA-SAFETY GUARD #1: only an id-named blob may be
- * removed — the id is the name before the first dot, and a dot-less name is never touched (a
- * legacy `files/` / `slides/` DIRECTORY would otherwise be recursively wiped at boot).
+ * removed — a dot-less name is never touched (a legacy `files/` / `slides/` DIRECTORY would
+ * otherwise be recursively wiped at boot).
  */
+/**
+ * A blob name belongs to a live artifact when the live id is the whole name or a
+ * dot-delimited prefix. This preserves ids that themselves contain dots (e.g.
+ * `art.v1.2` + `.pdf`) instead of truncating at the first dot.
+ */
+function blobNameMatchesLive(name: string, live: Set<string>): boolean {
+  if (live.has(name)) return true
+  for (let dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) {
+    if (live.has(name.slice(0, dot))) return true
+  }
+  return false
+}
+
 export function sweepOrphanArtifactBlobs(minAgeMs = 0, now: number = Date.now()): number {
   let dir: string
   try {
@@ -915,7 +1095,9 @@ export function sweepOrphanArtifactBlobs(minAgeMs = 0, now: number = Date.now())
     return 0
   }
   if (!existsSync(dir)) return 0
-  const live = new Set(loadIndex().items.map((it) => it.id))
+  const indexState = loadIndexState()
+  if (indexState.status === 'unreadable') return 0
+  const live = new Set(indexState.index.items.map((it) => it.id))
   let removed = 0
   for (const ent of readdirSync(dir, { withFileTypes: true })) {
     const name = ent.name
@@ -924,8 +1106,7 @@ export function sweepOrphanArtifactBlobs(minAgeMs = 0, now: number = Date.now())
     const dot = name.indexOf('.')
     // No dot ⇒ not an id-named blob (a legacy directory) ⇒ never removed by a sweep.
     if (dot < 0) continue
-    const id = name.slice(0, dot)
-    if (live.has(id)) continue
+    if (blobNameMatchesLive(name, live)) continue
     try {
       const fp = join(dir, name)
       if (minAgeMs > 0 && now - statSync(fp).mtimeMs < minAgeMs) continue
@@ -953,24 +1134,20 @@ export function sweepSessionArtifactBlobs(
 ): number {
   const dir = bytesDirForSession(sessionId)
   if (!existsSync(dir)) return 0
-  let live: Set<string>
-  try {
-    live = new Set(
-      loadIndex()
-        .items.filter((it) => it.sessionId === sessionId)
-        .map((it) => it.id),
-    )
-  } catch {
-    return 0
-  }
+  const indexState = loadIndexState()
+  if (indexState.status === 'unreadable') return 0
+  const live = new Set(
+    indexState.index.items
+      .filter((it) => it.sessionId === sessionId)
+      .map((it) => it.id),
+  )
   let removed = 0
   for (const ent of readdirSync(dir, { withFileTypes: true })) {
     const name = ent.name
     if (name.startsWith('.')) continue
     const dot = name.indexOf('.')
     if (dot < 0) continue
-    const id = name.slice(0, dot)
-    if (live.has(id)) continue
+    if (blobNameMatchesLive(name, live)) continue
     try {
       const fp = join(dir, name)
       if (minAgeMs > 0 && now - statSync(fp).mtimeMs < minAgeMs) continue
