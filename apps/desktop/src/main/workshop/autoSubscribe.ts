@@ -172,6 +172,9 @@ export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>([
   // #31: knowledge is workshop-only again — not bundled, not auto-subscribed;
   // its catalog entry stays as the manual-install/publication registry.
   'knowledge',
+  // proactive is workshop-only (like knowledge): not bundled, not
+  // auto-subscribed; its catalog entry stays as the manual-install registry.
+  'proactive',
   'crawl4ai',
   'cf-publish',
   'ddgs',

@@ -131,6 +131,7 @@ try {
   // it joins the other bundled packs: bundled AND auto-subscribed — hence asserted absent below.
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has crawl4ai (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('crawl4ai'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS includes knowledge (#31 workshop-only)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('knowledge'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has proactive (workshop-only, not bundled)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('proactive'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits automation (bundled, auto-subscribes)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('automation'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has cf-publish (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('cf-publish'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has ddgs (workshop-only: search payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('ddgs'))
@@ -164,6 +165,8 @@ try {
       check('plan from real catalog must NOT include desktop-pet', realPlan.every((p) => p.slug !== 'desktop-pet'))
       check('plan from real catalog must NOT include crawl4ai plugin (workshop-only now)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'crawl4ai')))
       check('plan from real catalog must omit knowledge plugin (#31 workshop-only)', !realPlan.some((p) => p.kind === 'plugin' && p.slug === 'knowledge'))
+      check('plan from real catalog must omit proactive plugin (workshop-only)', !realPlan.some((p) => p.kind === 'plugin' && p.slug === 'proactive'))
+      check('catalog keeps plugins.proactive 3829383254 (publication registry only)', realCat !== null && realCat.plugins.proactive === '3829383254')
       check('plan from real catalog must NOT include cf-publish plugin (workshop-only now)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'cf-publish')))
       check('plan from real catalog must NOT include ddgs plugin (workshop-only now)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'ddgs')))
       check('catalog keeps plugins.ddgs 3805005620 (publication registry only)', realCat !== null && realCat.plugins.ddgs === '3805005620')

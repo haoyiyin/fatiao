@@ -610,9 +610,10 @@ export const LEGACY_SLUG_RENAMES: Readonly<Record<string, string>> = {
  * skills, memory and channel credentials into the host bot store.
  */
 // Workshop-only packs never seeded from the bundle (#31: knowledge joined
-// windows/desktop-pet/tavern). NOT retired: a pre-existing or manually
-// installed copy keeps working untouched.
-const WORKSHOP_ONLY_SEED_SKIP: ReadonlySet<string> = new Set(['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web', 'knowledge'])
+// windows/desktop-pet/tavern; proactive likewise workshop-only — not
+// bundled, not auto-subscribed, installable from the Workshop panel). NOT
+// retired: a pre-existing or manually installed copy keeps working untouched.
+const WORKSHOP_ONLY_SEED_SKIP: ReadonlySet<string> = new Set(['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web', 'knowledge', 'proactive'])
 
 export const RETIRED_BUNDLED_SLUGS: ReadonlySet<string> = new Set([
   'models',

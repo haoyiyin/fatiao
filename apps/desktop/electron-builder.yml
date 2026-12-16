@@ -74,7 +74,7 @@ extraResources:
     # 随包白名单 + 排除（2026-10-04）：随包「7 个 locale-* + 需要离线载荷/开箱即用的
     # 能力包」（voice-input / computer-use）
     # 之外的都显式排除。排除项分两类：
-    #   workshop-only   windows / desktop-pet / tavern / crawl4ai / cf-publish / ddgs / web / knowledge
+    #   workshop-only   windows / desktop-pet / tavern / crawl4ai / cf-publish / ddgs / web / knowledge / proactive
     #                   —— 不随包、不自动订阅（用户从工坊面板手动装）。其中 crawl4ai / ddgs / web 的
     #                   能力改由随包技能承担（skills/crawl4ai、skills/web-search）；
     #                   cf-publish 的工坊条目仅保留可装。
@@ -83,7 +83,7 @@ extraResources:
     # AGPL-3.0 公开发布（2026-10）：工坊托管的反代线路包不再随包、也不再存在于本仓库；
     # 随包只剩 provider-* 与内置能力包。
     # 将来新增包若忘了分类会被 check-crossplatform-config.selfcheck 挡下（磁盘包集合必须闭合）。
-    filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!web{,/**}', '!knowledge{,/**}']
+    filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!web{,/**}', '!knowledge{,/**}', '!proactive{,/**}']
   # Sound alerts (system.beep / system.playSound, owned by the notify pack).
   # Never packaged before this change, so process.resourcesPath/sounds/done.wav
   # could not resolve and playSound always fell back to the plain alert tone.
