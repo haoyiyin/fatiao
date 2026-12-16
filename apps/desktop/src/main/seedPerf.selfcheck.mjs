@@ -50,6 +50,11 @@ try {
   mkdirSync(kbOnlyPack, { recursive: true })
   writeFileSync(join(kbOnlyPack, 'plugin.json'), JSON.stringify({ id: 'knowledge', name: 'Knowledge', version: '1.0.0', api: 2, bricks: ['tools'] }))
   writeFileSync(join(kbOnlyPack, 'knowledge.bin'), 'A'.repeat(131072))
+  // proactive is workshop-only too — present in the seed source but never seeded.
+  const proactivePack = join(seedRoot, 'proactive')
+  mkdirSync(proactivePack, { recursive: true })
+  writeFileSync(join(proactivePack, 'plugin.json'), JSON.stringify({ id: 'proactive', name: 'Proactive', version: '1.0.0', api: 2, bricks: ['tools'] }))
+  writeFileSync(join(proactivePack, 'proactive.bin'), 'A'.repeat(131072))
 
   process.chdir(tmpDir)
 
@@ -140,6 +145,9 @@ try {
   // #31: knowledge in seed source is NOT seeded by either path.
   assert.ok(!existsSync(join(dataRoot, 'agent', 'plugins', 'knowledge', 'plugin.json')), 'knowledge must not be seeded by seedBundledPlugins (#31)')
   assert.ok(!existsSync(join(freshDataRoot, 'agent', 'plugins', 'knowledge', 'plugin.json')), 'knowledge must not be seeded by seedBundledPluginsBoot (#31)')
+  // proactive (workshop-only): in seed source but NOT seeded by either path.
+  assert.ok(!existsSync(join(dataRoot, 'agent', 'plugins', 'proactive', 'plugin.json')), 'proactive must not be seeded by seedBundledPlugins')
+  assert.ok(!existsSync(join(freshDataRoot, 'agent', 'plugins', 'proactive', 'plugin.json')), 'proactive must not be seeded by seedBundledPluginsBoot')
 
   // 5. seedDefaultSkills oncePerProcess dedupe vs normal re-run
   const sampleSkill = FACTORY_SKILLS[0]

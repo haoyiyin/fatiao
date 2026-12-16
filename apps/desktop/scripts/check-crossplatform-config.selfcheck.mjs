@@ -212,8 +212,11 @@ check(
 //     page-scraping and multi-engine search now.)
 //     (knowledge is workshop-only since #31: its payload ships via the Workshop
 //      item, not the installer; the directory stays in-repo for publishing.)
-const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web', 'knowledge']
-const IN_REPO_WORKSHOP_ONLY = ['knowledge']
+//     (proactive is likewise workshop-only: not bundled, not auto-subscribed;
+//      the directory stays in-repo and its catalog entry is the manual-install
+//      registry, mirroring knowledge.)
+const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web', 'knowledge', 'proactive']
+const IN_REPO_WORKSHOP_ONLY = ['knowledge', 'proactive']
 const NOT_BUNDLED = [...WORKSHOP_ONLY]
 const EXPECTED_BUNDLED = [
   'agent-phone',
@@ -231,7 +234,6 @@ const EXPECTED_BUNDLED = [
   'locale-vi',
   'locale-zh-hant',
   'memory',
-  'proactive',
   'provider-anthropic',
   'provider-azure',
   'provider-deepseek',
@@ -335,6 +337,15 @@ for (const [label, text] of [
   check(/from:\s*resources\/msvc\/win32-arm64[\s\S]*?to:\s*msvc\/win32-arm64/.test(arm64Text), 'electron-builder.arm64.yml (#31): win.extraResources maps resources/msvc/win32-arm64 → msvc/win32-arm64')
   const seedSrc = readText(join(here, '..', 'src', 'main', 'seedPlugins.ts'))
   check(/WORKSHOP_ONLY_SEED_SKIP[^\n]*knowledge/.test(seedSrc) && !/RETIRED_BUNDLED_SLUGS[^\]]*'knowledge'/.test(seedSrc.split('RETIRED_BUNDLED_SLUGS')[1]?.split('])')[0] ?? ''), "seedPlugins.ts (#31): WORKSHOP_ONLY_SEED_SKIP includes 'knowledge' and RETIRED_BUNDLED_SLUGS does not")
+  // proactive: workshop-only like knowledge — stays in-repo for Workshop
+  // publishing, excluded from both installer configs, skipped by the seeder,
+  // and NOT retired (pre-existing/manually installed copies keep working).
+  check(IN_REPO_WORKSHOP_ONLY.includes('proactive') && onDisk.includes('proactive'), 'proactive remains in-repo for Workshop publishing (IN_REPO_WORKSHOP_ONLY)')
+  for (const [label, text] of [['electron-builder.yml', baseText], ['electron-builder.arm64.yml', arm64Text]]) {
+    check(text.includes("'!proactive{,/**}'") && text.includes('from: resources/plugins'), `${label}: plugins filter excludes '!proactive{,/**}'`)
+  }
+  check(/WORKSHOP_ONLY_SEED_SKIP[^\n]*proactive/.test(seedSrc), "seedPlugins.ts: WORKSHOP_ONLY_SEED_SKIP includes 'proactive'")
+  check(!/RETIRED_BUNDLED_SLUGS[^\]]*'proactive'/.test(seedSrc.split('RETIRED_BUNDLED_SLUGS')[1]?.split('])')[0] ?? ''), "seedPlugins.ts: RETIRED_BUNDLED_SLUGS does not include 'proactive'")
 }
 
 // (e2) the auto-subscribe catalog only names packs that actually ship: a renamed or

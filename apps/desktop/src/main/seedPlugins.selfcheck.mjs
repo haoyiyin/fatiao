@@ -933,6 +933,35 @@ async function main() {
     } finally { rmSync(dr, { recursive: true, force: true }) }
   }
 
+  // proactive is workshop-only (like knowledge #31): never seeded, never retired/parked.
+  {
+    const dr = makeRoot()
+    try {
+      // Pre-existing manually-installed proactive must survive untouched.
+      writePack(dr, 'proactive')
+      write(join(dr, 'agent', 'plugins', 'proactive', 'data', 'notes.json'), '{"mine":true}')
+      write(join(dr, 'agent', 'plugins', 'proactive', 'config.json'), '{"user":"keep-me"}')
+      seedBundledPlugins(dr)
+      const boot = seedBundledPluginsBoot(dr)
+      await boot.heavyPromise
+      check('proactive pre-existing copy is NOT parked/retired/deleted by seed paths',
+        existsSync(join(dr, 'agent', 'plugins', 'proactive', 'plugin.json'))
+        && read(join(dr, 'agent', 'plugins', 'proactive', 'data', 'notes.json')) === '{"mine":true}'
+        && read(join(dr, 'agent', 'plugins', 'proactive', 'config.json')) === '{"user":"keep-me"}'
+        && !RETIRED_BUNDLED_SLUGS.has('proactive'))
+      // Fresh dataRoot: neither path seeds proactive (WORKSHOP_ONLY_SEED_SKIP).
+      const fresh = makeRoot()
+      try {
+        const b2 = seedBundledPluginsBoot(fresh)
+        await b2.heavyPromise
+        check('proactive fresh boot does not report proactive in heavySeeded', !b2.heavySeeded.includes('proactive'))
+        seedBundledPlugins(fresh)
+        check('proactive fresh seedBundledPlugins does not seed proactive', !existsSync(join(fresh, 'agent', 'plugins', 'proactive', 'plugin.json')))
+        check('proactive fresh boot does not seed proactive', !existsSync(join(fresh, 'agent', 'plugins', 'proactive', 'plugin.json')))
+      } finally { rmSync(fresh, { recursive: true, force: true }) }
+    } finally { rmSync(dr, { recursive: true, force: true }) }
+  }
+
   console.log(`\n${failed === 0 ? 'OK' : 'FAILED'}: ${failed} failure(s)`)
   process.exit(failed === 0 ? 0 : 1)
 }
