@@ -16,7 +16,7 @@ import AboutSection from './AboutSection'
 import { CustomModelsSection } from './CustomModelsSection'
 import { OAuthProvidersSection } from './OAuthProvidersSection'
 import type { SettingsTabKey } from './settingsNav'
-import { shouldCloseSettingsOnEscape } from './settingsEscape'
+import { hasOpenAntdOverlay, shouldCloseSettingsOnEscape } from './settingsEscape'
 import { HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
 
 interface SettingsPanelProps {
@@ -89,11 +89,7 @@ export default function SettingsPanel({
       }
       // Inline custom-model form owns the first Escape: clicking its cancel button
       // runs the exact same closeForm() path. Open antd popups keep their own key.
-      if (
-        document.querySelector(
-          '.ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-modal-wrap',
-        ) != null
-      ) {
+      if (hasOpenAntdOverlay(document)) {
         return
       }
       const cancel = document.querySelector<HTMLButtonElement>(

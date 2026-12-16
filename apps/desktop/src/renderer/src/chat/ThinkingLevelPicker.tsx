@@ -163,6 +163,8 @@ export type ThinkingLevelRowControlProps = {
   locale: AppLocale
   /** The model label, used as the accessible name prefix of this row's control. */
   modelLabel?: string
+  /** Roving tab stop supplied by the owning ModelPicker row (default 0). */
+  triggerTabIndex?: number
 }
 
 /**
@@ -180,6 +182,7 @@ export function ThinkingLevelRowControl({
   modelValue,
   locale,
   modelLabel,
+  triggerTabIndex = 0,
 }: ThinkingLevelRowControlProps): JSX.Element | null {
   const thinking = useThinkingLevels()
   const identity = useMemo(() => parseThinkingLevelKey(modelValue) ?? undefined, [modelValue])
@@ -393,6 +396,7 @@ export function ThinkingLevelRowControl({
       <button
         type="button"
         ref={btnRef}
+        tabIndex={triggerTabIndex}
         className="ft-thinking-level-btn"
         aria-haspopup="menu"
         aria-expanded={effectiveMenuOpen}

@@ -1017,8 +1017,8 @@ expectRed(
 expectRed(
   'an antd import crept back in',
   modelPicker,
-  'import { useCallback',
-  "import { Select } from 'antd'\nimport { useCallback",
+  "import { createPortal } from 'react-dom'",
+  "import { Select } from 'antd'\nimport { createPortal } from 'react-dom'",
   listboxGuardFailures,
 )
 expectRed(

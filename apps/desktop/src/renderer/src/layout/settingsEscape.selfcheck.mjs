@@ -322,10 +322,14 @@ check('#271 the header block is left-aligned, not spaced apart', () => {
   const darwin = sidebarCss.match(/html\[data-platform="darwin"\] \.ft-sidebar-brand\s*\{([^}]*)\}/)
   assert.ok(darwin, 'missing the darwin `.ft-sidebar-brand` override')
   assert.match(darwin[1], /padding-top:\s*40px;/)
-  assert.match(darwin[1], /padding-left:\s*16px;/, 'flush-left with the search box below')
+  assert.match(
+    darwin[1],
+    /padding-(?:left|inline-start):\s*16px;/,
+    'flush-left with the search box below (logical padding-inline-start accepted)',
+  )
   // Comments stripped: the rule's own comment quotes the old value it explains.
   const live = sidebarCss.replace(/\/\*[\s\S]*?\*\//g, '')
-  assert.equal(/padding-left:\s*78px/.test(live), false, 'the 78px dead band is back')
+  assert.equal(/padding-(?:left|inline-start):\s*78px/.test(live), false, 'the 78px dead band is back')
 })
 
 // ── (e) i18n key ──────────────────────────────────────────────────────────

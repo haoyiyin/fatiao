@@ -102,9 +102,11 @@ export function OAuthProvidersSection(
   useEffect(() => { selectedProviderIdRef.current = selectedProviderId }, [selectedProviderId])
   const [selectedRegion, setSelectedRegion] = useState<string>(() => getProviderRegionConfig(THIRD_PARTY_OAUTH_PROVIDER_CATALOG[0].id)?.defaultRegion ?? '')
   const [loginInFlight, setLoginInFlight] = useState(false)
+  const [fatiaoLoginInFlight, setFatiaoLoginInFlight] = useState(false)
   const [copiedCode, setCopiedCode] = useState(false)
   const [promptInput, setPromptInput] = useState('')
   const [loginError, setLoginError] = useState<string | null>(null)
+  const [fatiaoLoginError, setFatiaoLoginError] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [refreshingAll, setRefreshingAll] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
@@ -142,6 +144,13 @@ export function OAuthProvidersSection(
     cooldownTimeoutsRef.current.clear()
   }, [])
   const activeLoginProviderRef = useRef<string | null>(null)
+  const cancelActiveProviderLogin = useCallback((fallbackProviderId?: string): void => {
+    const prevProviderId = activeLoginProviderRef.current ?? fallbackProviderId ?? null
+    if (prevProviderId) {
+      void window.api.modelAuthOAuthCancel(prevProviderId).catch(() => {})
+    }
+    activeLoginProviderRef.current = null
+  }, [])
 
   const fetchProviders = useCallback(async (): Promise<OAuthProviderStatusItem[] | null> => {
     try {
@@ -154,11 +163,15 @@ export function OAuthProvidersSection(
         }))
         setProviders(normalized)
         // A fresh provider list is the source of truth for a stale popover:
-        // once FatiaoAI is no longer connected the open balance menu closes.
-        const fatiaoConnected = normalized.some(
-          p => (p.providerId ?? p.id) === FATIAOAI_OAUTH_PROVIDER_ID && isProviderVisibleInConnectedList(p),
-        )
-        if (!fatiaoConnected) setFatiaoMenuOpen(false)
+        // once FatiaoAI is no longer actively connected the open balance menu closes.
+        const fatiaoActive = normalized.some((p) => {
+          if ((p.providerId ?? p.id) !== FATIAOAI_OAUTH_PROVIDER_ID) return false
+          return (
+            p.status === 'connected' ||
+            (p.signedIn === true && p.status !== 'expired' && p.status !== 'action_required')
+          )
+        })
+        if (!fatiaoActive) setFatiaoMenuOpen(false)
         return normalized
       }
     } catch {}
@@ -276,33 +289,43 @@ export function OAuthProvidersSection(
    * Shared by the two navigation intents below so they cannot drift apart.
    */
   const openFatiaoLogin = useCallback((options?: { steamBind?: boolean }): void => {
+    cancelActiveProviderLogin(
+      activeLoginProviderRef.current ??
+        (loginInFlight || pending || prompt
+          ? selectedProviderIdRef.current
+          : fatiaoLoginInFlight
+            ? FATIAOAI_OAUTH_PROVIDER_ID
+            : undefined),
+    )
     loginSeqRef.current++
-    activeLoginProviderRef.current = null
     setLoginOpen(false)
     setFatiaoLoginOpen(true)
     setLoginInFlight(false)
+    setLoginError(null)
+    setFatiaoLoginInFlight(false)
+    setFatiaoLoginError(null)
     setPending(null)
     setPrompt(null)
     setPromptInput('')
-    setLoginError(null)
     clearFatiaoSecrets()
     if (options?.steamBind) {
       fatiaoModeTouchedRef.current = true
       setFatiaoMode('steam_bind')
     }
-  }, [clearFatiaoSecrets])
+  }, [cancelActiveProviderLogin, clearFatiaoSecrets, fatiaoLoginInFlight, loginInFlight, pending, prompt])
 
   const closeFatiaoLogin = useCallback((): void => {
-    if (activeLoginProviderRef.current === FATIAOAI_OAUTH_PROVIDER_ID) {
-      void window.api.modelAuthOAuthCancel(FATIAOAI_OAUTH_PROVIDER_ID).catch(() => {})
-    }
+    cancelActiveProviderLogin(
+      fatiaoLoginInFlight || activeLoginProviderRef.current === FATIAOAI_OAUTH_PROVIDER_ID
+        ? FATIAOAI_OAUTH_PROVIDER_ID
+        : undefined,
+    )
     loginSeqRef.current++
-    activeLoginProviderRef.current = null
     setFatiaoLoginOpen(false)
-    setLoginInFlight(false)
-    setLoginError(null)
+    setFatiaoLoginInFlight(false)
+    setFatiaoLoginError(null)
     clearFatiaoSecrets()
-  }, [clearFatiaoSecrets])
+  }, [cancelActiveProviderLogin, clearFatiaoSecrets, fatiaoLoginInFlight])
 
   const openLoginCard = useCallback((providerId: string): void => {
     // FatiaoAI intents land on the dedicated FatiaoAI section form, never the
@@ -311,9 +334,18 @@ export function OAuthProvidersSection(
       openFatiaoLogin()
       return
     }
+    cancelActiveProviderLogin(
+      activeLoginProviderRef.current ??
+        (fatiaoLoginInFlight
+          ? FATIAOAI_OAUTH_PROVIDER_ID
+          : loginInFlight || pending || prompt
+            ? selectedProviderIdRef.current
+            : undefined),
+    )
     loginSeqRef.current++
-    activeLoginProviderRef.current = null
     setFatiaoLoginOpen(false)
+    setFatiaoLoginInFlight(false)
+    setFatiaoLoginError(null)
     setLoginOpen(true)
     setSelectedProviderId(providerId)
     setSelectedRegion(getProviderRegionConfig(providerId)?.defaultRegion ?? '')
@@ -322,7 +354,7 @@ export function OAuthProvidersSection(
     setPrompt(null)
     setPromptInput('')
     setLoginError(null)
-  }, [openFatiaoLogin])
+  }, [cancelActiveProviderLogin, fatiaoLoginInFlight, loginInFlight, openFatiaoLogin, pending, prompt])
 
   // Banner / sidebar jump: open the Login card on the requested provider.
   useEffect(() => {
@@ -356,7 +388,9 @@ export function OAuthProvidersSection(
       const list = await fetchProviders()
       if (cancelled) return
       const fatiao = list?.find((p) => p.providerId === FATIAOAI_OAUTH_PROVIDER_ID)
-      const connected = fatiao?.signedIn === true || fatiao?.status === 'connected'
+      const connected =
+        fatiao?.status === 'connected' ||
+        (fatiao?.signedIn === true && fatiao?.status !== 'expired' && fatiao?.status !== 'action_required')
       if (connected) {
         setFatiaoMenuOpen(false)
         setTopupOpen(true)
@@ -380,7 +414,7 @@ export function OAuthProvidersSection(
     (next: FatiaoLoginMode) => {
       fatiaoModeTouchedRef.current = true
       setFatiaoMode(next)
-      setLoginError(null)
+      setFatiaoLoginError(null)
       clearFatiaoSecrets()
     },
     [clearFatiaoSecrets],
@@ -395,15 +429,15 @@ export function OAuthProvidersSection(
       confirmPassword: fatiaoConfirmPassword,
     })
     if (validationError) {
-      setLoginError(t(locale, `oauth.fatiao.error.${validationError}`))
+      setFatiaoLoginError(t(locale, `oauth.fatiao.error.${validationError}`))
       return
     }
 
     const mySeq = ++loginSeqRef.current
     const myProviderId = FATIAOAI_OAUTH_PROVIDER_ID
     activeLoginProviderRef.current = myProviderId
-    setLoginInFlight(true)
-    setLoginError(null)
+    setFatiaoLoginInFlight(true)
+    setFatiaoLoginError(null)
     let succeeded = false
     try {
       const res = (await window.api.modelAuthOAuthLogin(myProviderId, {
@@ -416,12 +450,12 @@ export function OAuthProvidersSection(
         return
       }
       if (res?.ok === false) {
-        setLoginError(fatiaoErrorText(res.message || ''))
+        setFatiaoLoginError(fatiaoErrorText(res.message || ''))
       } else {
         succeeded = true
         setLoginOpen(false)
         setFatiaoLoginOpen(false)
-        setLoginError(null)
+        setFatiaoLoginError(null)
         clearFatiaoSecrets()
         setFatiaoEmail('')
         setFatiaoConfirmEmail('')
@@ -431,13 +465,13 @@ export function OAuthProvidersSection(
         void fetchProviders()
         return
       }
-      setLoginError(fatiaoErrorText(err instanceof Error ? err.message : String(err)))
+      setFatiaoLoginError(fatiaoErrorText(err instanceof Error ? err.message : String(err)))
     } finally {
       if (loginSeqRef.current !== mySeq) {
         void fetchProviders()
         return
       }
-      setLoginInFlight(false)
+      setFatiaoLoginInFlight(false)
       activeLoginProviderRef.current = null
       if (succeeded) {
         await fetchProviders()
@@ -561,6 +595,8 @@ export function OAuthProvidersSection(
     setPromptInput('')
     setLoginInFlight(false)
     setLoginError(null)
+    setFatiaoLoginInFlight(false)
+    setFatiaoLoginError(null)
     setFatiaoLoginOpen(false)
     clearFatiaoSecrets()
     await fetchProviders()
@@ -568,17 +604,31 @@ export function OAuthProvidersSection(
 
   const handleToggleLogin = () => {
     if (!loginOpen) {
+      cancelActiveProviderLogin(
+        activeLoginProviderRef.current ??
+          (fatiaoLoginInFlight
+            ? FATIAOAI_OAUTH_PROVIDER_ID
+            : loginInFlight || pending || prompt
+              ? selectedProviderIdRef.current
+              : undefined),
+      )
+      loginSeqRef.current++
+      setFatiaoLoginOpen(false)
+      setFatiaoLoginInFlight(false)
+      setFatiaoLoginError(null)
+      clearFatiaoSecrets()
       setLoginOpen(true)
       return
     }
     // Closing the card must also cancel an in-flight login, otherwise the next
     // click lands on a stale "Login already in progress" error.
-    const providerIdToCancel = activeLoginProviderRef.current ?? pending?.providerId ?? prompt?.providerId ?? selectedProviderId
-    if (loginInFlight || pending || prompt || activeLoginProviderRef.current) {
-      void window.api.modelAuthOAuthCancel(providerIdToCancel).catch(() => {})
-    }
+    const providerIdToCancel =
+      activeLoginProviderRef.current ??
+      pending?.providerId ??
+      prompt?.providerId ??
+      (loginInFlight ? selectedProviderIdRef.current : null)
+    if (providerIdToCancel) cancelActiveProviderLogin(providerIdToCancel)
     loginSeqRef.current++
-    activeLoginProviderRef.current = null
     setLoginInFlight(false)
     setPending(null)
     setPrompt(null)
@@ -589,7 +639,9 @@ export function OAuthProvidersSection(
   }
 
   useEffect(() => () => {
-    if (activeLoginProviderRef.current) void window.api.modelAuthOAuthCancel(activeLoginProviderRef.current).catch(() => {})
+    const prevProviderId = activeLoginProviderRef.current
+    if (prevProviderId) void window.api.modelAuthOAuthCancel(prevProviderId).catch(() => {})
+    activeLoginProviderRef.current = null
   }, [])
 
   const handleAnswer = async (value: string) => {
@@ -641,14 +693,24 @@ export function OAuthProvidersSection(
   const fatiaoMergedRow = mergedRows.find((row) => row.id === FATIAOAI_OAUTH_PROVIDER_ID)
   const hasConnectedThirdPartyAccounts = thirdPartyRows.some((r) => isProviderVisibleInConnectedList(r.statusInfo))
   const hasConnectedAccounts = hasConnectedThirdPartyAccounts
-  const fatiaoConnected = mergedRows.some((row) =>
+  const fatiaoRowVisible = mergedRows.some((row) =>
     row.id === FATIAOAI_OAUTH_PROVIDER_ID && isProviderVisibleInConnectedList(row.statusInfo),
   )
-  useEffect(() => {
-    if (!fatiaoConnected) setFatiaoMenuOpen(false)
-  }, [fatiaoConnected])
-
   const fatiaoStatusInfo = fatiaoMergedRow?.statusInfo
+  const fatiaoActiveConnected = Boolean(
+    fatiaoStatusInfo &&
+      (fatiaoStatusInfo.status === 'connected' ||
+        (fatiaoStatusInfo.signedIn === true &&
+          fatiaoStatusInfo.status !== 'expired' &&
+          fatiaoStatusInfo.status !== 'action_required')),
+  )
+  const fatiaoNeedsRelogin = Boolean(
+    fatiaoStatusInfo &&
+      (fatiaoStatusInfo.status === 'expired' || fatiaoStatusInfo.status === 'action_required'),
+  )
+  useEffect(() => {
+    if (!fatiaoActiveConnected) setFatiaoMenuOpen(false)
+  }, [fatiaoActiveConnected])
   const renderFatiaoBalanceTrigger = () => {
     const snapshot = fatiaoStatusInfo?.snapshot
     const fatiaoBalance = extractFatiaoBalanceView(snapshot)
@@ -812,14 +874,14 @@ export function OAuthProvidersSection(
       <div
         className="ft-fatiao-header"
         data-ft-fatiao-header="1"
-        {...(fatiaoConnected && fatiaoStatusInfo ? {} : { 'data-ft-fatiao-signed-out': '1' })}
+        {...(fatiaoRowVisible && fatiaoStatusInfo ? {} : { 'data-ft-fatiao-signed-out': '1' })}
       >
         <div className="ft-fatiao-title-wrap">
           <h2>{t(locale, 'oauth.fatiao.sectionTitle')}</h2>
           <p className="ft-fatiao-subtitle">{t(locale, 'oauth.fatiao.sectionSubtitle')}</p>
         </div>
         <div className="ft-fatiao-header-controls">
-          {!(fatiaoConnected && fatiaoStatusInfo) && !fatiaoLoginOpen && (
+          {!(fatiaoActiveConnected && fatiaoStatusInfo) && !fatiaoLoginOpen && (
             <button
               type="button"
               className="ft-oauth-btn ft-oauth-btn-primary"
@@ -832,7 +894,7 @@ export function OAuthProvidersSection(
         </div>
       </div>
       <SteamBonusBanner onClaim={() => openFatiaoLogin({ steamBind: true })} />
-      {fatiaoConnected && fatiaoStatusInfo && (
+      {fatiaoRowVisible && fatiaoStatusInfo && (
         <div className="ft-oauth-row ft-fatiao-row" data-ft-oauth-row={FATIAOAI_OAUTH_PROVIDER_ID} data-ft-fatiao-row="1">
           <div
             className="ft-oauth-row-left ft-oauth-row-left--clickable"
@@ -880,6 +942,16 @@ export function OAuthProvidersSection(
             {renderFatiaoBalanceTrigger()}
           </div>
           <div className="ft-oauth-row-actions">
+            {fatiaoNeedsRelogin && (
+              <button
+                type="button"
+                className="ft-oauth-btn ft-oauth-btn-primary"
+                data-ft-fatiao-reauth="1"
+                onClick={() => openFatiaoLogin()}
+              >
+                {t(locale, 'oauth.actions.reauth')}
+              </button>
+            )}
             <button
               type="button"
               className="ft-oauth-btn ft-oauth-btn-ghost"
@@ -890,19 +962,25 @@ export function OAuthProvidersSection(
             </button>
             {supportsActiveQuotaRefresh(fatiaoStatusInfo.snapshot?.quotaSupport ?? fatiaoStatusInfo.quotaSupport ?? fatiaoMergedRow?.quotaSupport) && (
               <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={async () => {
-                const cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS
-                setCooldowns(prev => ({ ...prev, [FATIAOAI_OAUTH_PROVIDER_ID]: cooldownUntil }))
-                const existingTimer = cooldownTimeoutsRef.current.get(FATIAOAI_OAUTH_PROVIDER_ID)
-                if (existingTimer) clearTimeout(existingTimer)
-                const timer = setTimeout(() => {
-                  cooldownTimeoutsRef.current.delete(FATIAOAI_OAUTH_PROVIDER_ID)
-                  setCooldowns(prev => { const next = { ...prev }; delete next[FATIAOAI_OAUTH_PROVIDER_ID]; return next })
-                }, PROVIDER_COOLDOWN_MS)
-                cooldownTimeoutsRef.current.set(FATIAOAI_OAUTH_PROVIDER_ID, timer)
+                setRefreshError(null)
                 try {
                   const res = await window.api.modelAuthOAuthRefreshQuota(FATIAOAI_OAUTH_PROVIDER_ID, true)
-                  const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
-                  if (data) setQuotas(data)
+                  const resObj = res as { ok?: boolean; message?: string; value?: { quotas: Record<string, QuotaSnapshotView> }; quotas?: Record<string, QuotaSnapshotView> } | undefined
+                  if (resObj?.ok === false) {
+                    setRefreshError(resObj.message || t(locale, 'oauth.quota.unavailable'))
+                  } else {
+                    const data = resObj?.value?.quotas ?? resObj?.quotas
+                    if (data) setQuotas(data)
+                    const cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS
+                    setCooldowns(prev => ({ ...prev, [FATIAOAI_OAUTH_PROVIDER_ID]: cooldownUntil }))
+                    const existingTimer = cooldownTimeoutsRef.current.get(FATIAOAI_OAUTH_PROVIDER_ID)
+                    if (existingTimer) clearTimeout(existingTimer)
+                    const timer = setTimeout(() => {
+                      cooldownTimeoutsRef.current.delete(FATIAOAI_OAUTH_PROVIDER_ID)
+                      setCooldowns(prev => { const next = { ...prev }; delete next[FATIAOAI_OAUTH_PROVIDER_ID]; return next })
+                    }, PROVIDER_COOLDOWN_MS)
+                    cooldownTimeoutsRef.current.set(FATIAOAI_OAUTH_PROVIDER_ID, timer)
+                  }
                 } catch (err) {
                   setRefreshError(err instanceof Error ? err.message : String(err))
                 }
@@ -917,7 +995,7 @@ export function OAuthProvidersSection(
           </div>
         </div>
       )}
-      {fatiaoLoginOpen && !fatiaoConnected && (
+      {fatiaoLoginOpen && !fatiaoActiveConnected && (
         <div className="ft-oauth-login-card ft-fatiao-login-card" data-ft-fatiao-login-form="1" data-ft-oauth-fatiao-form="1">
           <div className="ft-oauth-fatiao-form">
             <div className="ft-oauth-fatiao-modes">
@@ -1009,7 +1087,7 @@ export function OAuthProvidersSection(
               data-ft-oauth-start-login="1"
               data-ft-oauth-fatiao-submit="1"
               onClick={() => void handleFatiaoLogin()}
-              disabled={loginInFlight}
+              disabled={fatiaoLoginInFlight}
             >
               {t(locale, fatiaoMode === 'steam_bind' ? 'oauth.fatiao.bindSubmit' : 'oauth.fatiao.loginSubmit')}
             </button>
@@ -1017,7 +1095,7 @@ export function OAuthProvidersSection(
               {t(locale, 'oauth.actions.collapse')}
             </button>
           </div>
-          {loginError && <div className="ft-oauth-login-error" data-ft-oauth-login-error="1">{loginError}</div>}
+          {fatiaoLoginError && <div className="ft-oauth-login-error" data-ft-oauth-login-error="1">{fatiaoLoginError}</div>}
         </div>
       )}
     </div>
@@ -1060,11 +1138,12 @@ export function OAuthProvidersSection(
                 value={selectedProviderId}
                 onChange={(e) => {
                   const nextId = e.target.value
-                  if (loginInFlight || pending || prompt) {
-                    void window.api.modelAuthOAuthCancel(selectedProviderIdRef.current).catch(() => {})
+                  if (loginInFlight || pending || prompt || activeLoginProviderRef.current) {
+                    cancelActiveProviderLogin(selectedProviderIdRef.current)
+                  } else {
+                    activeLoginProviderRef.current = null
                   }
                   loginSeqRef.current++
-                  activeLoginProviderRef.current = null
                   setSelectedProviderId(nextId)
                   setSelectedRegion(getProviderRegionConfig(nextId)?.defaultRegion ?? '')
                   setLoginInFlight(false)
@@ -1399,19 +1478,25 @@ export function OAuthProvidersSection(
                   </button>
                   {supportsActiveQuotaRefresh(quotaSupport) && (
                     <button type="button" className="ft-oauth-btn ft-oauth-btn-ghost" onClick={async () => {
-                      const cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS
-                      setCooldowns(prev => ({ ...prev, [row.id!]: cooldownUntil }))
-                      const existingTimer = cooldownTimeoutsRef.current.get(row.id!)
-                      if (existingTimer) clearTimeout(existingTimer)
-                      const timer = setTimeout(() => {
-                        cooldownTimeoutsRef.current.delete(row.id!)
-                        setCooldowns(prev => { const next = { ...prev }; delete next[row.id!]; return next })
-                      }, PROVIDER_COOLDOWN_MS)
-                      cooldownTimeoutsRef.current.set(row.id!, timer)
+                      setRefreshError(null)
                       try {
                         const res = await window.api.modelAuthOAuthRefreshQuota(row.id!, true)
-                        const data = (res as { ok?: boolean; value?: { quotas: Record<string, QuotaSnapshotView> } }).value?.quotas ?? (res as { quotas?: Record<string, QuotaSnapshotView> }).quotas
-                        if (data) setQuotas(data)
+                        const resObj = res as { ok?: boolean; message?: string; value?: { quotas: Record<string, QuotaSnapshotView> }; quotas?: Record<string, QuotaSnapshotView> } | undefined
+                        if (resObj?.ok === false) {
+                          setRefreshError(resObj.message || t(locale, 'oauth.quota.unavailable'))
+                        } else {
+                          const data = resObj?.value?.quotas ?? resObj?.quotas
+                          if (data) setQuotas(data)
+                          const cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS
+                          setCooldowns(prev => ({ ...prev, [row.id!]: cooldownUntil }))
+                          const existingTimer = cooldownTimeoutsRef.current.get(row.id!)
+                          if (existingTimer) clearTimeout(existingTimer)
+                          const timer = setTimeout(() => {
+                            cooldownTimeoutsRef.current.delete(row.id!)
+                            setCooldowns(prev => { const next = { ...prev }; delete next[row.id!]; return next })
+                          }, PROVIDER_COOLDOWN_MS)
+                          cooldownTimeoutsRef.current.set(row.id!, timer)
+                        }
                       } catch (err) {
                         setRefreshError(err instanceof Error ? err.message : String(err))
                       }

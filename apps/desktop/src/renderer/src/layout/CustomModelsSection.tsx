@@ -130,6 +130,7 @@ export function CustomModelsSection(): JSX.Element {
   // 「请填写模型名称」走表单内的字段错误，不走 toast：宿主原话是 `name: Required`（QA-1027 L4）。
   const [nameError, setNameError] = useState<string | null>(null)
   const detectSeq = useRef(0)
+  const savingRef = useRef(false)
 
   const load = useCallback(async () => {
     const res = asResult<{ models?: CustomModelRow[] }>(await api().modelAuthListCustomModels())
@@ -193,7 +194,7 @@ export function CustomModelsSection(): JSX.Element {
   }
 
   function closeForm(): void {
-    if (saving) return
+    if (saving || savingRef.current) return
     detectSeq.current++
     setFormOpen(false)
     setEditId(null)
@@ -273,7 +274,7 @@ export function CustomModelsSection(): JSX.Element {
   }
 
   async function handleSave(): Promise<void> {
-    if (saving) return
+    if (saving || savingRef.current) return
     const name = form.name.trim()
     const baseUrl = form.baseUrl.trim()
     const modelId = form.modelId.trim()
@@ -289,58 +290,64 @@ export function CustomModelsSection(): JSX.Element {
       msg.error(t(locale, 'settings.model.invalidUrl'))
       return
     }
-    let contextWindow = ctxMode === 'custom' ? form.contextWindow : undefined
-    let maxTokens = maxMode === 'custom' ? form.maxTokens : undefined
-    // 未显式设置的额度在这里补：先探一次（6000ms 预算），拿不到就用宿主默认值。
-    // 行落地永远带具体数值 —— 这是宿主删掉两个启动 heal pass 的前提（规格 §1.2）。
-    if (contextWindow == null || maxTokens == null) {
-      setSaving(true)
-      const v = await probeLimits(6000)
-      setSaving(false)
-      if (v) {
-        if (contextWindow == null && v.contextWindow != null) contextWindow = v.contextWindow
-        if (maxTokens == null && v.maxTokens != null) maxTokens = v.maxTokens
-      }
-    }
-    const input: Record<string, unknown> = {
-      ...(editId ? { id: editId } : {}),
-      name,
-      baseUrl,
-      modelId,
-      contextWindow: contextWindow ?? defaults.contextWindow,
-      maxTokens: maxTokens ?? defaults.maxTokens,
-    }
-    if (form.apiKey.trim()) input.apiKey = form.apiKey.trim()
-
+    savingRef.current = true
     setSaving(true)
-    let res: Result<{ model?: CustomModelRow }>
     try {
-      res = asResult<{ model?: CustomModelRow }>(await api().modelAuthUpsertCustomModel(input))
-    } catch (err) {
-      msg.error(err instanceof Error ? err.message : String(err))
-      return
+      let contextWindow = ctxMode === 'custom' ? form.contextWindow : undefined
+      let maxTokens = maxMode === 'custom' ? form.maxTokens : undefined
+      // 未显式设置的额度在这里补：先探一次（6000ms 预算），拿不到就用宿主默认值。
+      // 行落地永远带具体数值 —— 这是宿主删掉两个启动 heal pass 的前提（规格 §1.2）。
+      if (contextWindow == null || maxTokens == null) {
+        try {
+          const v = await probeLimits(6000)
+          if (v) {
+            if (contextWindow == null && v.contextWindow != null) contextWindow = v.contextWindow
+            if (maxTokens == null && v.maxTokens != null) maxTokens = v.maxTokens
+          }
+        } catch {
+          /* probing is best-effort; save falls back to host defaults */
+        }
+      }
+      const input: Record<string, unknown> = {
+        ...(editId ? { id: editId } : {}),
+        name,
+        baseUrl,
+        modelId,
+        contextWindow: contextWindow ?? defaults.contextWindow,
+        maxTokens: maxTokens ?? defaults.maxTokens,
+      }
+      if (form.apiKey.trim()) input.apiKey = form.apiKey.trim()
+
+      let res: Result<{ model?: CustomModelRow }>
+      try {
+        res = asResult<{ model?: CustomModelRow }>(await api().modelAuthUpsertCustomModel(input))
+      } catch (err) {
+        msg.error(err instanceof Error ? err.message : String(err))
+        return
+      }
+      if (res.ok) {
+        msg.success(t(locale, 'settings.model.saveOk'))
+        setFormOpen(false)
+        setEditId(null)
+        setDetect(null)
+        await load()
+        return
+      }
+      // 空名是字段错误，不是 toast：宿主的原始 message（`name: Required`）不许上屏。
+      if (res.code === E_NAME_REQUIRED) {
+        setNameError(t(locale, 'settings.model.nameRequired'))
+        return
+      }
+      const serverMessage = res.message || ''
+      msg.error(
+        /already exists|duplicate|已存在/i.test(serverMessage)
+          ? t(locale, 'settings.model.duplicateName')
+          : serverMessage,
+      )
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
-    if (res.ok) {
-      msg.success(t(locale, 'settings.model.saveOk'))
-      setFormOpen(false)
-      setEditId(null)
-      setDetect(null)
-      await load()
-      return
-    }
-    // 空名是字段错误，不是 toast：宿主的原始 message（`name: Required`）不许上屏。
-    if (res.code === E_NAME_REQUIRED) {
-      setNameError(t(locale, 'settings.model.nameRequired'))
-      return
-    }
-    const serverMessage = res.message || ''
-    msg.error(
-      /already exists|duplicate|已存在/i.test(serverMessage)
-        ? t(locale, 'settings.model.duplicateName')
-        : serverMessage,
-    )
   }
 
   async function handleRemove(id: string): Promise<void> {
