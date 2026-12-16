@@ -39,7 +39,7 @@ import type {
   QuotaWindow,
 } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef.js'
-import { OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './shared.js'
+import { markFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './shared.js'
 
 export const DEFAULT_FATIAOAI_ORIGIN = 'https://fatiaoai.com'
 export const FATIAOAI_ORIGIN_ENV = 'FATIAO_AI_BASE_URL'
@@ -60,28 +60,31 @@ export type FatiaoSteamTicketResult = {
 
 export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
   {
-    id: 'gpt-4o-mini',
-    name: 'GPT-4o mini',
+    id: 'claude-sonnet-5-5',
+    name: 'Claude Sonnet 5.5',
     api: 'openai-completions',
+    reasoning: true,
     input: ['text', 'image'],
-    contextWindow: 128_000,
-    maxTokens: 16_384,
+    contextWindow: 1_000_000,
+    maxTokens: 128_000,
   },
   {
-    id: 'claude-sonnet-4-5',
-    name: 'Claude Sonnet 4.5',
+    id: 'gpt-6.2-sol',
+    name: 'GPT-6.2 Sol',
     api: 'openai-completions',
+    reasoning: true,
     input: ['text', 'image'],
-    contextWindow: 200_000,
-    maxTokens: 8_192,
+    contextWindow: 1_050_000,
+    maxTokens: 128_000,
   },
   {
-    id: 'deepseek-chat',
-    name: 'DeepSeek Chat',
+    id: 'deepseek-v4.1-flash',
+    name: 'DeepSeek-V4.1-Flash',
     api: 'openai-completions',
-    input: ['text'],
-    contextWindow: 128_000,
-    maxTokens: 8_192,
+    reasoning: true,
+    input: ['text', 'image'],
+    contextWindow: 1_000_000,
+    maxTokens: 393_216,
   },
 ]
 
@@ -627,7 +630,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
     },
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
-      const fallback = [...FATIAOAI_FALLBACK_MODELS]
+      const fallback = () => markFallbackModelList([...FATIAOAI_FALLBACK_MODELS])
       const token =
         asString(cred.extra?.consumerApiKey) ?? asString(cred.access)
       try {
@@ -645,10 +648,10 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           OAUTH_LIST_MODELS_TIMEOUT_MS,
           ctx.signal,
         )
-        if (!res.ok) return fallback
+        if (!res.ok) return fallback()
         const payload = asRecord(await res.json().catch(() => undefined))
         const rows = payload.data
-        if (!Array.isArray(rows)) return fallback
+        if (!Array.isArray(rows)) return fallback()
 
         const models: OAuthModelDef[] = []
         const seen = new Set<string>()
@@ -666,8 +669,8 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
             id,
             name,
             api: 'openai-completions',
-            reasoning: typeof item.reasoning === 'boolean' ? item.reasoning : (item.supportsReasoning === true || (Array.isArray(item.capabilities) && item.capabilities.includes('reasoning')) || /opus|sonnet|o1|o3|o4|r1|reason|think|gpt-5|gemini-2\.5|gemini-3|gemini-4|grok-4|minimax-m/i.test(id)),
-            input: modalities.includes('image') ? ['text', 'image'] : ['text'],
+            reasoning: typeof item.reasoning === 'boolean' ? item.reasoning : (item.supportsReasoning === true || (Array.isArray(item.capabilities) && item.capabilities.includes('reasoning')) || /opus|sonnet|fable|haiku-(?:4-5|5)|o1|o3|o4|r1|reason|think|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|grok-4|minimax-m|deepseek-v4|kimi-k3/i.test(id)),
+            input: modalities.some((m) => typeof m === 'string' && m.toLowerCase() === 'image') ? ['text', 'image'] : ['text'],
             contextWindow:
               typeof item.contextWindow === 'number' && item.contextWindow > 0
                 ? item.contextWindow
@@ -678,9 +681,9 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
                 : 8192,
           })
         }
-        return models.length > 0 ? models : fallback
+        return models.length > 0 ? models : fallback()
       } catch {
-        return fallback
+        return fallback()
       }
     },
 

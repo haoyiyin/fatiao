@@ -21,7 +21,7 @@ import type {
   WorkerOAuthBridge,
   WorkerOAuthProviderConfig,
 } from './types'
-import { OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './providers/shared'
+import { isFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './providers/shared'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
 import { clearRefreshSingleFlight, singleFlightRefresh } from './providers/claude'
 import { getOAuthModelOverrides, setOAuthModelOverrides } from '../../settings/store'
@@ -335,6 +335,8 @@ export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | unde
  *
  * A failed/empty discovery is NEVER cached (returned with `models: []`), so the
  * next turn retries instead of pinning an empty catalog for five minutes.
+ * Offline fallback lists are also never cached, so recovery is picked up on
+ * the next discovery attempt instead of pinning stale fallback models.
  */
 export async function discoverProviderModels(
   adapter: OAuthSubscriptionAdapter,
@@ -390,6 +392,10 @@ export async function discoverProviderModels(
     if (models.length === 0) {
       _discoveredModelsCache.delete(adapter.id)
       return { models: [], fetchedAt: Date.now() }
+    }
+    if (isFallbackModelList(models)) {
+      _discoveredModelsCache.delete(adapter.id)
+      return { models, fetchedAt: Date.now() }
     }
     const fetchedAt = Date.now()
     _discoveredModelsCache.set(adapter.id, { models, fetchedAt })
