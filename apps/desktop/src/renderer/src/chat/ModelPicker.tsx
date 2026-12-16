@@ -50,7 +50,8 @@
 //   · the add-model row always survives filtering (`filterModelPickerOptions`), so
 //     "no matching models" never also hides the way to Settings → Model.
 
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { CloseOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
 import { BrainIcon } from './BrainIcon'
@@ -531,7 +532,17 @@ export function ModelPicker({
                 ) : null}
                 {visibleOptions.map((option, index) => {
                   const addRow = isAddModelValue(option.value)
-                  const trailing = addRow ? null : (renderRowTrailing?.(option.value) ?? null)
+                  const trailingRaw = addRow ? null : (renderRowTrailing?.(option.value) ?? null)
+                  // Roving tab stop: only the active row's thinking trigger belongs to
+                  // the Tab order, matching the row's own `tabIndex` below. Clone here so
+                  // callers keep their existing renderRowTrailing signature.
+                  const trailing =
+                    trailingRaw && isValidElement(trailingRaw)
+                      ? cloneElement(
+                          trailingRaw as ReactElement<{ triggerTabIndex?: number }>,
+                          { triggerTabIndex: index === active ? 0 : -1 },
+                        )
+                      : trailingRaw
                   return (
                     <div
                       key={option.value}
