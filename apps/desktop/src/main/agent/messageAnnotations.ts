@@ -83,12 +83,31 @@ export function setMessageAnnotationDelivery(fn: Delivery | null): void {
   delivery = fn
 }
 
+/** Renderer URLs that belong to THIS app (never an external browser probe). */
+const APP_WINDOW_URL_SCHEMES = ['file:', 'app:']
+const APP_WINDOW_URL_HTTP_PREFIXES = ['http://localhost', 'http://127.0.0.1']
+
+/** Mirror messageReactions' app-window filter so external probe windows are skipped. */
+export function isAppRendererUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string' || raw === '') return false
+  if (APP_WINDOW_URL_SCHEMES.some((scheme) => raw.startsWith(scheme))) return true
+  if (!APP_WINDOW_URL_HTTP_PREFIXES.some((prefix) => raw.startsWith(prefix))) return false
+  try {
+    const { hostname } = new URL(raw)
+    return hostname === 'localhost' || hostname === '127.0.0.1'
+  } catch {
+    return false
+  }
+}
+
 function defaultDelivery(payload: MessageAnnotationPayload): number {
   try {
     const { BrowserWindow } = _require('electron') as typeof import('electron')
     let n = 0
     for (const w of BrowserWindow.getAllWindows()) {
       try {
+        if (w.isDestroyed()) continue
+        if (!isAppRendererUrl(w.webContents.getURL())) continue
         w.webContents.send(MESSAGE_ANNOTATION_CHANNEL, payload)
         n++
       } catch {

@@ -13,13 +13,14 @@ function assert(cond, msg) {
 assert(src.includes('const submitChains = new Map<string, Promise<void>>()'), 'submitChains map exists')
 
 // submitGoal awaits prev and registers chain
-assert(/const prev = submitChains\.get\(sessionId\)/.test(src), 'submitGoal gets prev chain')
-assert(/if \(prev\) await prev/.test(src) || /if \(prev\)\s*\n?\s*await prev/.test(src), 'submitGoal awaits prev')
+assert(/let prev = submitChains\.get\(sessionId\)/.test(src), 'submitGoal gets prev chain')
+assert(/while \(prev\) \{[\s\S]{0,160}?await prev[\s\S]{0,160}?prev = submitChains\.get\(sessionId\)/.test(src), 'submitGoal re-reads and awaits prev chain (strict FIFO)')
 assert(src.includes('submitChains.set(sessionId, chain)'), 'submitGoal registers chain')
+assert(src.includes('if (submitChains.get(sessionId) === chain) submitChains.delete(sessionId)'), 'release clears the session submit chain')
 
 // onRunBegun passed to executeGoal
 assert(src.includes('onRunBegun?: () => void'), 'executeGoal has onRunBegun param')
-assert(src.includes('executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId)'), 'submitGoal passes skillPaths, permissionMode, release as onRunBegun, callerSlug, attended and hiddenUserTurn')
+assert(src.includes('executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId, mentions)'), 'submitGoal passes skillPaths, permissionMode, release as onRunBegun, callerSlug, attended, hiddenUserTurn, botId and mentions')
 assert(/executeGoal\(sessionId, item\.goal,[\s\S]*?item\.callerSlug[\s\S]*?\)/.test(src), 'the queued drain forwards callerSlug too')
 
 // executeGoal invokes only after successful beginRun and not on E_SESSION_RUNNING
@@ -67,11 +68,21 @@ const submitGoalBody = src.slice(submitGoalIdx, src.indexOf('\n  setAgentGoalRun
 const drainsInSubmit = (submitGoalBody.match(/await tryDrainQueue/g) || []).length
 assert(drainsInSubmit === 1, `submitGoal has exactly 1 await tryDrainQueue in finally (found ${drainsInSubmit})`)
 
+// B1: FIFO pending promises are deferred until AFTER try/finally releases the
+// submit-chain lock, so tryDrainQueue can drain the queued item instead of
+// deadlocking on the holder that is awaiting it.
+assert(submitGoalBody.includes('let deferredPending: Promise<'), 'submitGoal declares deferredPending')
+assert((submitGoalBody.match(/deferredPending = enqueueAwait\(\)/g) || []).length === 2, 'both FIFO enqueue branches assign deferredPending')
+assert(!/return enqueueAwait\(\)/.test(submitGoalBody), 'submitGoal never returns enqueueAwait() inside try/finally')
+assert(!/return pending\b/.test(submitGoalBody), 'submitGoal never returns the FIFO pending promise inside try/finally')
+assert(submitGoalBody.includes('if (deferredPending !== null) return deferredPending'), 'submitGoal returns deferredPending only after finally')
+assert(submitGoalBody.includes('void tryDrainQueue(sessionId)'), 'deferred FIFO path kicks drain non-blocking after releasing lock')
+
 // ── queueEdit/queueRemove fall-through + promote submitGate ──
 const editStart = src.indexOf("ipcMain.handle('agent:queueEdit'")
-const warmupStart = src.indexOf("ipcMain.handle('agent:warmup'")
-assert(editStart >= 0 && warmupStart > editStart, 'queueEdit handler exists')
-const editBlock = src.slice(editStart, warmupStart)
+const editEnd = src.indexOf("ipcMain.handle('", editStart + 20)
+assert(editStart >= 0 && editEnd > editStart, 'queueEdit handler exists')
+const editBlock = src.slice(editStart, editEnd)
 assert(!editBlock.includes('submitGoal'), 'queueEdit must never submitGoal')
 assert(editBlock.includes('sandboxEditQueued'), 'queueEdit fall-through sandboxEditQueued')
 assert(editBlock.includes("r.message === 'no-resident'"), 'queueEdit sandbox only on no-resident')
@@ -97,12 +108,21 @@ async function behavioralTest() {
 
   async function fakeSubmit(id, preflightMs, shouldFailBeforeBeginRun = false) {
     // gate preamble
-    const prev = chains.get('s1')
-    if (prev) await prev
+    let prev = chains.get('s1')
+    while (prev) {
+      await prev
+      prev = chains.get('s1')
+    }
     let releaseChain
     let released = false
-    const release = () => { if (released) return; released = true; releaseChain() }
-    const chain = new Promise((res) => { releaseChain = res })
+    let chain
+    const release = () => {
+      if (released) return
+      released = true
+      releaseChain()
+      if (chains.get('s1') === chain) chains.delete('s1')
+    }
+    chain = new Promise((res) => { releaseChain = res })
     chains.set('s1', chain)
     try {
       // simulate preflight awaits before beginRun
@@ -155,5 +175,158 @@ async function behavioralTest() {
   console.log('PASS: behavioral replica')
 }
 
+// ── B1 Path A / Path B replica: real lock + FIFO drain ordering ──
+async function fifoDeadlockTest() {
+  const sleep = (ms = 0) => new Promise((r) => setTimeout(r, ms))
+  const withTimeout = (p, ms = 800, label = 'operation') =>
+    Promise.race([
+      p,
+      new Promise((_, rej) => setTimeout(() => rej(new Error(label + ' timed out')), ms)),
+    ])
+
+  function makeEngine() {
+    const state = {
+      running: false,
+      queue: [],
+      skipDrain: new Set(),
+      chains: new Map(),
+      draining: new Set(),
+      executed: [],
+      finishCurrent: null,
+    }
+    const registry = {
+      isRunning: () => state.running,
+      queueLength: () => state.queue.length,
+      enqueue: (goal, resolve) => {
+        state.queue.push({ goal, resolve })
+        return { ok: true }
+      },
+      peekQueue: () => state.queue[0],
+      dequeue: () => state.queue.shift(),
+    }
+    async function executeGoal(goal, release) {
+      if (state.running) return { ok: false, fatiaoCode: 'E_SESSION_RUNNING' }
+      state.running = true
+      release?.()
+      if (goal === 'R0' || goal === 'R1') {
+        await new Promise((r) => { state.finishCurrent = r })
+      } else {
+        await sleep(0)
+      }
+      state.running = false
+      state.executed.push(goal)
+      return { ok: true, value: goal }
+    }
+    async function tryDrainQueue() {
+      if (state.skipDrain.has('s')) return
+      if (state.draining.has('s')) return
+      if (state.chains.has('s')) return
+      state.draining.add('s')
+      try {
+        while (!state.running) {
+          if (state.skipDrain.has('s')) return
+          const item = registry.peekQueue()
+          if (!item) return
+          const result = await executeGoal(item.goal, undefined)
+          if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') return
+          registry.dequeue()
+          item.resolve(result)
+        }
+      } finally {
+        state.draining.delete('s')
+      }
+    }
+    const enqueueAwait = (goal) =>
+      new Promise((resolve) => registry.enqueue(goal, resolve))
+    async function submit(goal) {
+      state.skipDrain.delete('s')
+      let prev = state.chains.get('s')
+      while (prev) {
+        await prev
+        prev = state.chains.get('s')
+      }
+      let releaseChain
+      let released = false
+      let chain
+      const release = () => {
+        if (released) return
+        released = true
+        releaseChain()
+        if (state.chains.get('s') === chain) state.chains.delete('s')
+      }
+      chain = new Promise((r) => { releaseChain = r })
+      state.chains.set('s', chain)
+      let deferredPending = null
+      try {
+        if (registry.isRunning() || registry.queueLength() > 0) {
+          deferredPending = enqueueAwait(goal)
+        } else {
+          const result = await executeGoal(goal, release)
+          if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
+            deferredPending = enqueueAwait(goal)
+          } else {
+            return result
+          }
+        }
+      } finally {
+        release()
+        if (state.chains.get('s') === chain) state.chains.delete('s')
+        if (deferredPending === null) await tryDrainQueue()
+        else void tryDrainQueue()
+      }
+      if (deferredPending !== null) return deferredPending
+      return { ok: false }
+    }
+    return { state, submit }
+  }
+
+  // Path B: active run R1 + FIFO enqueue Q1 → R1 finishes → Q1 drains and resolves.
+  {
+    const e = makeEngine()
+    const p1 = e.submit('R1')
+    await sleep(5)
+    const p2 = e.submit('Q1')
+    await sleep(5)
+    assert(!e.state.chains.has('s'), 'Path B: submit chain released while R1 is still running')
+    assert(e.state.queue.length === 1, 'Path B: Q1 is queued')
+    e.state.finishCurrent()
+    e.state.finishCurrent = null
+    const [r1, r2] = await withTimeout(Promise.all([p1, p2]), 800, 'Path B')
+    assert(r1.ok && r1.value === 'R1', 'Path B: R1 resolved')
+    assert(r2.ok && r2.value === 'Q1', 'Path B: queued Q1 resolved after R1')
+    assert(e.state.executed.join(',') === 'R1,Q1', 'Path B: execution order R1 then Q1 (got ' + e.state.executed.join(',') + ')')
+    assert(e.state.chains.size === 0 && e.state.draining.size === 0, 'Path B: lock/drain state cleaned up')
+  }
+
+  // Path A: Stop holds an orphan queue → next send clears skipDrain and resumes drain.
+  {
+    const e = makeEngine()
+    const p0 = e.submit('R0')
+    await sleep(5)
+    const pOld = e.submit('Q_old')
+    await sleep(5)
+    assert(e.state.queue.length === 1, 'Path A: Q_old orphaned in queue')
+    e.state.skipDrain.add('s') // Stop holds the queue
+    e.state.finishCurrent()
+    e.state.finishCurrent = null
+    await withTimeout(p0, 800, 'Path A R0')
+    await sleep(5)
+    let oldResolved = false
+    pOld.then(() => { oldResolved = true })
+    await sleep(5)
+    assert(oldResolved === false && e.state.queue.length === 1, 'Path A: Stop keeps Q_old held')
+
+    const pNew = e.submit('Q_new')
+    const [rOld, rNew] = await withTimeout(Promise.all([pOld, pNew]), 800, 'Path A next send')
+    assert(rOld.ok && rOld.value === 'Q_old', 'Path A: held Q_old drains first')
+    assert(rNew.ok && rNew.value === 'Q_new', 'Path A: new send resolves without hanging')
+    assert(e.state.executed.join(',') === 'R0,Q_old,Q_new', 'Path A: FIFO order R0,Q_old,Q_new (got ' + e.state.executed.join(',') + ')')
+    assert(e.state.chains.size === 0 && e.state.draining.size === 0, 'Path A: lock/drain state cleaned up')
+  }
+
+  console.log('PASS: B1 Path A/B behavioral replica')
+}
+
 await behavioralTest()
+await fifoDeadlockTest()
 console.log('\nAll checks passed')

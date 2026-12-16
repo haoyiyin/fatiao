@@ -289,14 +289,20 @@ async function withResidentLock<T>(sessionId: string, fn: () => Promise<T>): Pro
   const prev = residentLocks.get(sessionId) ?? Promise.resolve()
   let release!: () => void
   const curr = new Promise<void>((r) => { release = r })
-  residentLocks.set(sessionId, prev.then(() => curr))
+  const next = prev.then(() => curr)
+  residentLocks.set(sessionId, next)
   try {
     await prev
     return await fn()
   } finally {
     release()
-    if (residentLocks.get(sessionId) === curr) residentLocks.delete(sessionId)
+    if (residentLocks.get(sessionId) === next) residentLocks.delete(sessionId)
   }
+}
+
+/** Number of per-session resident lock entries still tracked (test/diagnostics). */
+export function getResidentLockCount(): number {
+  return residentLocks.size
 }
 
 // Queue a follow-up into a live inproc run. Idle → E_SESSION_IDLE (caller falls

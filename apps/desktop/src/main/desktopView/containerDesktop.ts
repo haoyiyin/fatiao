@@ -118,6 +118,8 @@ export const VIRTUAL_DESKTOP_PUBLISH = `127.0.0.1::${VIRTUAL_DESKTOP_PORT}`
 export const VIRTUAL_DESKTOP_VIEWER_PATH = '/fatiao.html?autoconnect=1&resize=scale&reconnect=1'
 export const VIRTUAL_DESKTOP_LABEL_ROLE = 'fatiao.role=virtual-desktop'
 export const DEFAULT_CONTAINER_TIMEOUT_MS = 20_000
+/** Cleanup must fail fast when the Docker daemon is stopped/unresponsive (bot deletion). */
+export const REMOVE_BOT_DATA_TIMEOUT_MS = 3_000
 /** A cold `docker build` of the image is 1–2 min, so it gets its own, much larger cap. */
 export const DEFAULT_BUILD_TIMEOUT_MS = 600_000
 /** `status().reason` while the image is being built: the panel shows this verbatim. */
@@ -557,14 +559,22 @@ export function createContainerDesktop(options: ContainerDesktopOptions = {}): C
       throw new Error('cannot remove default bot data')
     }
     const name = containerNameFor(botId, image)
+    let removed: ContainerRunnerResult
     try {
-      await run(['rm', '-f', name])
+      removed = await run(['rm', '-f', name], REMOVE_BOT_DATA_TIMEOUT_MS)
     } catch {
       // best-effort: deletion must never throw
+      return
+    }
+    // Absent container is fine (the volume may still exist and must be
+    // removed). Any other failure means Docker is missing/unreachable/timed
+    // out — skip the second command so bot deletion does not hang for 2x20s.
+    if (removed.code !== 0 && !NO_SUCH_CONTAINER.test(`${removed.stderr} ${removed.stdout}`)) {
+      return
     }
     const volName = volumeNameFor(botId)
     try {
-      await run(['volume', 'rm', '-f', volName])
+      await run(['volume', 'rm', '-f', volName], REMOVE_BOT_DATA_TIMEOUT_MS)
     } catch {
       // best-effort: volume removal must never throw
     }

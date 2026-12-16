@@ -8,6 +8,7 @@
  * No Electron, no renderer, no network.
  */
 import { join as joinPath } from 'node:path'
+import Module from 'node:module'
 import { installTsHooks } from '../../../scripts/selfcheckHarness.mjs'
 
 installTsHooks()
@@ -142,6 +143,86 @@ const ANNOTATION = { kind: 'kb', items: [{ id: 'kb1', label: 'Notes', prefix: '@
   eq(mod.resolveMessageAnnotationAck(undefined, { applied: true }), false, 'malformed ack id ignored')
 
   mod.setMessageAnnotationDelivery(null)
+}
+
+// ── defaultDelivery filters destroyed / non-app windows ────────────────────
+{
+  check('isAppRendererUrl accepts file: renderers', mod.isAppRendererUrl('file:///app/renderer/index.html'))
+  check('isAppRendererUrl accepts app: renderers', mod.isAppRendererUrl('app://fatiao/index.html'))
+  check('isAppRendererUrl accepts localhost dev server', mod.isAppRendererUrl('http://localhost:5173/'))
+  check('isAppRendererUrl accepts 127.0.0.1 dev server', mod.isAppRendererUrl('http://127.0.0.1:5173/'))
+  check('isAppRendererUrl rejects external https probe', !mod.isAppRendererUrl('https://example.com/probe'))
+  check('isAppRendererUrl rejects lookalike host', !mod.isAppRendererUrl('http://localhost.evil.example/'))
+  check('isAppRendererUrl rejects blank/non-string', !mod.isAppRendererUrl('') && !mod.isAppRendererUrl(undefined))
+
+  const makeWindow = (url, destroyed = false) => {
+    const win = {
+      destroyed,
+      sent: [],
+      isDestroyed: () => win.destroyed,
+      webContents: {
+        getURL: () => url,
+        send: (channel, payload) => {
+          win.sent.push({ channel, payload })
+        },
+      },
+    }
+    return win
+  }
+
+  const windows = [
+    makeWindow('file:///app/index.html', true),
+    makeWindow('https://example.com/probe'),
+    makeWindow('http://localhost.evil.example/'),
+    makeWindow('file:///app/index.html'),
+  ]
+  const appWin = windows[3]
+  const origSend = appWin.webContents.send
+  appWin.webContents.send = (channel, payload) => {
+    origSend(channel, payload)
+    mod.resolveMessageAnnotationAck(payload.ackId, { applied: true })
+  }
+
+  const originalLoad = Module._load
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: { getAllWindows: () => windows } }
+    }
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  try {
+    mod.setMessageAnnotationAckTimeout(150)
+    mod.setMessageAnnotationDelivery(null)
+    const r = await mod.annotateMessage({ sessionId: 's-default', annotation: ANNOTATION }, 'knowledge')
+    eq(r, { ok: true, applied: true }, 'defaultDelivery delivers only to the live app renderer')
+    check(windows[0].sent.length === 0, 'destroyed window skipped')
+    check(windows[1].sent.length === 0, 'external https window skipped')
+    check(windows[2].sent.length === 0, 'lookalike http window skipped')
+    check(appWin.sent.length === 1 && appWin.sent[0].channel === 'message:annotation', 'app window received exactly one delivery')
+  } finally {
+    Module._load = originalLoad
+  }
+
+  // Only destroyed/non-app windows ⇒ delivered count is 0 ⇒ honest no-window.
+  const filtered = [
+    makeWindow('file:///app/index.html', true),
+    makeWindow('https://example.com/probe'),
+  ]
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return { BrowserWindow: { getAllWindows: () => filtered } }
+    }
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  try {
+    mod.setMessageAnnotationDelivery(null)
+    const r = await mod.annotateMessage({ sessionId: 's-filtered', annotation: ANNOTATION }, 'knowledge')
+    eq(r, { ok: true, applied: false, reason: 'no-window' }, 'filtered-only windows report no-window')
+    check(filtered.every((w) => w.sent.length === 0), 'no filtered window was sent to')
+  } finally {
+    Module._load = originalLoad
+    mod.setMessageAnnotationDelivery(null)
+  }
 }
 
 console.log(`\n${failed === 0 ? 'PASSED' : 'FAILED'} (${passed} passed, ${failed} failed)`)

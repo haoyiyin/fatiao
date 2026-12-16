@@ -241,6 +241,9 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
    *  brand-new key, which otherwise could double-spawn processes/bridges
    *  (the entry only enters `sessions` after the async spawn completes). */
   const creating = new Map<string, Promise<PoolEntry>>();
+  /** Creations that have passed the serialized capacity gate (capacityTurn)
+   *  and are not yet present in `sessions`. */
+  const admittedCreating = new Set<string>();
 
   const scratchDirFor = (key: string): string =>
     join(dataRoot, 'acp-workspaces', sha256Hex(key).slice(0, 24));
@@ -287,8 +290,28 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
   const sweepTimer = setInterval(sweepIdle, Math.max(1000, Math.floor(idleTtlMs / 2)));
   sweepTimer.unref();
 
-  const evictForCapacity = async (): Promise<void> => {
-    if (sessions.size < maxProcesses) return;
+  /** Serializes admission decisions so concurrent cold starts reserve slots. */
+  let capacityTail: Promise<void> = Promise.resolve();
+  const capacityTurn = (): Promise<() => void> => {
+    const prev = capacityTail;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    capacityTail = prev.then(() => gate);
+    return prev.then(() => release);
+  };
+
+  /** Total pooled sessions plus admitted-but-not-yet-pooled creations. */
+  const activeOrCreating = (): number => {
+    let n = sessions.size;
+    for (const key of admittedCreating) {
+      if (!sessions.has(key)) n += 1;
+    }
+    return n;
+  };
+
+  const evictOneIdle = async (): Promise<void> => {
     let lruKey: string | undefined;
     let lruUsedAt = Number.POSITIVE_INFINITY;
     for (const [key, entry] of sessions) {
@@ -351,11 +374,39 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
     }
     const inflight = creating.get(key);
     if (inflight) return inflight;
-    const pending = (async (): Promise<PoolEntry> => {
-      await evictForCapacity();
-      return createSession(key);
-    })();
+    const turn = capacityTurn();
+    let resolvePending!: (entry: PoolEntry) => void;
+    let rejectPending!: (reason?: unknown) => void;
+    const pending = new Promise<PoolEntry>((resolve, reject) => {
+      resolvePending = resolve;
+      rejectPending = reject;
+    });
+    // Reserve before awaiting the capacity turn so later cold starts count it.
     creating.set(key, pending);
+    void (async () => {
+      const release = await turn;
+      try {
+        while (activeOrCreating() >= maxProcesses) {
+          await evictOneIdle();
+        }
+        admittedCreating.add(key);
+      } catch (err) {
+        if (creating.get(key) === pending) creating.delete(key);
+        release();
+        rejectPending(err);
+        return;
+      }
+      release();
+      try {
+        const entry = await createSession(key);
+        resolvePending(entry);
+      } catch (err) {
+        if (creating.get(key) === pending) creating.delete(key);
+        rejectPending(err);
+      } finally {
+        admittedCreating.delete(key);
+      }
+    })();
     try {
       return await pending;
     } finally {
@@ -777,6 +828,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       await Promise.all(sessionIds.map((id) => disposeSession(id)));
     },
     disposeAll: async () => {
+      clearInterval(sweepTimer);
       await Promise.all([...sessions.keys()].map((id) => disposeSession(id)));
     },
     stats: () => ({
