@@ -19,3 +19,41 @@ export function withAddModelRow<T extends { label: string; value: string }>(
 export function isAddModelValue(v: string | undefined): boolean {
   return v === ADD_MODEL_OPTION_VALUE
 }
+
+export type ModelPickerBadge = { text: string; tone: 'discount' | 'free' }
+
+/**
+ * Sentinel prefix for FatiaoAI catalogue rows shown while signed out. Clicking one
+ * jumps to Settings → Model → FatiaoAI Login; the value never enters the runnable
+ * options array (so send/display/context-gauge cannot pick it by accident).
+ */
+export const OAUTH_LOGIN_MODEL_PREFIX = '__fatiao_oauth_login__::'
+
+export function makeOAuthLoginModelValue(providerId: string, modelId: string): string {
+  return `${OAUTH_LOGIN_MODEL_PREFIX}${providerId}::${modelId}`
+}
+
+export function parseOAuthLoginModelProvider(v: string | undefined): string | null {
+  if (typeof v !== 'string' || !v.startsWith(OAUTH_LOGIN_MODEL_PREFIX)) return null
+  const rest = v.slice(OAUTH_LOGIN_MODEL_PREFIX.length)
+  const sep = rest.indexOf('::')
+  if (sep <= 0) return null
+  return rest.slice(0, sep)
+}
+
+export function isOAuthLoginModelValue(v: string | undefined): boolean {
+  return parseOAuthLoginModelProvider(v) !== null
+}
+
+export function formatFatiaoAiDiscountBadge(
+  meta?: { savingsPct?: number; isFree?: boolean } | null,
+): ModelPickerBadge | undefined {
+  if (!meta) return undefined
+  if (meta.isFree === true) return { text: '-100%', tone: 'free' }
+  if (typeof meta.savingsPct === 'number' && Number.isFinite(meta.savingsPct)) {
+    const pct = Math.round(meta.savingsPct)
+    if (pct >= 100) return { text: '-100%', tone: 'free' }
+    if (pct >= 1) return { text: `-${pct}%`, tone: 'discount' }
+  }
+  return undefined
+}

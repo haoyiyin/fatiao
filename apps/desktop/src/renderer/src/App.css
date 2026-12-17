@@ -2115,7 +2115,28 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   flex: 1 1 auto;
   flex-direction: row;
   align-items: center;
+  gap: 6px;
   min-width: 0;
+}
+.ft-model-picker-row .ft-composer-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ft-model-picker-badge {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ft-model-picker-badge-discount {
+  color: var(--ft-danger);
+}
+.ft-model-picker-badge-free {
+  color: var(--ft-ok);
 }
 /* The level slot is pushed to the row's RIGHT edge and never shrinks: the level
    word is 1–2 glyphs, the model label takes every remaining pixel and ellipsizes. */
