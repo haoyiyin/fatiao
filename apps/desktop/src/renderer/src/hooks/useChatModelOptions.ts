@@ -1,6 +1,10 @@
 import { useState, useEffect, useCallback } from 'react'
 import type { ModelOverride } from '../types/session'
-import { loadSettings } from '../state/storage'
+import {
+  formatFatiaoAiDiscountBadge,
+  makeOAuthLoginModelValue,
+  type ModelPickerBadge,
+} from '../chat/composerModelOptions.ts'
 
 export interface ChatModelOption {
   label: string
@@ -10,6 +14,8 @@ export interface ChatModelOption {
   /** Model context window in tokens (composer gauge denominator). Aggregated
    *  models carry the lower bound of their pool. */
   contextWindow?: number
+  /** Discount / free badge shown to the right of the row label. */
+  badge?: ModelPickerBadge
 }
 
 function asResult<T>(raw: unknown): { ok: true; value: T } | { ok: false; message: string } {
@@ -55,6 +61,9 @@ export function modelValueFromOverride(o: ModelOverride | null | undefined): str
 
 // Module cache: NewTaskPage remount must NOT flip Select loading=true (antd spinner steals caret).
 let cachedOptions: ChatModelOption[] = []
+// Signed-out FatiaoAI preview rows: selectable only to redirect to Settings → Login,
+// never runnable (kept out of `cachedOptions` so send/display/context-gauge ignore them).
+let cachedLoginPromptOptions: ChatModelOption[] = []
 
 /**
  * Load-coalescing for the module cache above.
@@ -104,8 +113,11 @@ const loadShared = createSharedLoader(fetchOptions)
  * survive the retired-id filter on BOTH sides — dropping it makes the picker fall
  * back to options[0] and silently switches the user's model.
  */
-function persistedChatSelection(): ModelOverride | null {
+async function persistedChatSelection(): Promise<ModelOverride | null> {
   try {
+    // Dynamic import keeps this module importable by plain Node selfchecks (the
+    // storage module's own runtime imports are bundler-resolved).
+    const { loadSettings } = await import('../state/storage.ts')
     const m = loadSettings().lastChatModel
     if (m && typeof m.providerId === 'string' && typeof m.modelId === 'string' && m.providerId && m.modelId) {
       return { providerId: m.providerId, modelId: m.modelId }
@@ -116,9 +128,29 @@ function persistedChatSelection(): ModelOverride | null {
   return null
 }
 
+type FatiaoCatalogModel = {
+  id: string
+  name?: string
+  contextWindow?: number
+  maxTokens?: number
+  reasoning?: boolean
+  input?: ('text' | 'image')[]
+  savingsPct?: number
+  isFree?: boolean
+}
+
+type FatiaoCatalogValue = {
+  providerId?: string
+  providerName?: string
+  signedIn?: boolean
+  models?: FatiaoCatalogModel[]
+}
+
 async function fetchOptions(): Promise<ChatModelOption[]> {
-  const persisted = persistedChatSelection()
-  const [listRes, customRes, statusRes, providersRes] = await Promise.all([
+  const persisted = await persistedChatSelection()
+  const catalogPromise: Promise<unknown> =
+    window.api.modelAuthFatiaoAiPublicCatalog?.().catch(() => null) ?? Promise.resolve(null)
+  const [listRes, customRes, statusRes, providersRes, catalogRes] = await Promise.all([
     asResult<{ models: Array<{ providerId: string; id: string; name?: string; contextWindow?: number }> }>(
       await window.api.modelAuthListModels(undefined, persisted ?? undefined)
     ),
@@ -143,6 +175,7 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
     asResult<{ providers: Array<{ providerId: string; name?: string }> }>(
       await window.api.modelAuthListProviders()
     ),
+    asResult<FatiaoCatalogValue>(await catalogPromise),
   ])
 
   // Provider display-name map — plugin_* labels use model name first, fallback to provider name.
@@ -159,6 +192,18 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
     for (const c of statusRes.value.credentials) {
       if (c.configured) configuredProviders.add(c.providerId)
     }
+  }
+
+  // FatiaoAI public catalogue: discounts for runnable rows, and the signed-out
+  // preview list whose rows redirect to Settings → Model → FatiaoAI Login.
+  const fatiaoCatalog = catalogRes.ok ? catalogRes.value : null
+  const fatiaoCatalogById = new Map<string, FatiaoCatalogModel>()
+  let catalogModels: FatiaoCatalogModel[] = []
+  if (fatiaoCatalog && Array.isArray(fatiaoCatalog.models)) {
+    catalogModels = fatiaoCatalog.models.filter(
+      (m): m is FatiaoCatalogModel => !!m && typeof m.id === 'string' && m.id.length > 0,
+    )
+    for (const m of catalogModels) fatiaoCatalogById.set(m.id, m)
   }
 
   const seen = new Set<string>()
@@ -204,6 +249,10 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
       const value = `${m.providerId}::${m.id}`
       if (seen.has(value)) continue
       seen.add(value)
+      const badge =
+        m.providerId === 'fatiaoai-oauth'
+          ? formatFatiaoAiDiscountBadge(fatiaoCatalogById.get(m.id))
+          : undefined
       opts.push({
         label: m.providerId.startsWith('plugin_')
           ? (m.name ?? m.id ?? providerNames.get(m.providerId))
@@ -212,9 +261,33 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
         providerId: m.providerId,
         modelId: m.id,
         ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+        ...(badge ? { badge } : {}),
       })
     }
   }
+
+  const fatiaoSignedIn =
+    (configuredProviders ? configuredProviders.has('fatiaoai-oauth') : false) ||
+    opts.some((o) => o.providerId === 'fatiaoai-oauth')
+
+  const loginPromptOptions: ChatModelOption[] = []
+  if (!fatiaoSignedIn && catalogModels.length > 0) {
+    const providerLabel =
+      providerNames.get('fatiaoai-oauth') || fatiaoCatalog?.providerName || 'FatiaoAI'
+    const providerNamesWithFatiao = new Map(providerNames)
+    providerNamesWithFatiao.set('fatiaoai-oauth', providerLabel)
+    for (const m of catalogModels) {
+      loginPromptOptions.push({
+        label: formatProviderModelLabel('fatiaoai-oauth', m.id, m.name, providerNamesWithFatiao),
+        value: makeOAuthLoginModelValue('fatiaoai-oauth', m.id),
+        providerId: 'fatiaoai-oauth',
+        modelId: m.id,
+        badge: formatFatiaoAiDiscountBadge(m),
+        ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+      })
+    }
+  }
+  cachedLoginPromptOptions = loginPromptOptions
 
   return opts
 }
@@ -222,6 +295,9 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
 export function useChatModelOptions() {
   // Seed from cache so remount never starts with empty + loading spinner.
   const [options, setOptions] = useState<ChatModelOption[]>(() => cachedOptions)
+  const [loginPromptOptions, setLoginPromptOptions] = useState<ChatModelOption[]>(
+    () => cachedLoginPromptOptions,
+  )
   // Only show loading when we truly have nothing yet (first app paint).
   const [loading, setLoading] = useState(() => cachedOptions.length === 0)
 
@@ -231,6 +307,7 @@ export function useChatModelOptions() {
     try {
       const opts = await loadShared(force)
       setOptions(opts)
+      setLoginPromptOptions(cachedLoginPromptOptions)
     } catch {
       /* ignore — main not ready */
     }
@@ -252,5 +329,5 @@ export function useChatModelOptions() {
   }, [load])
 
   const reload = useCallback(() => load(true), [load])
-  return { options, loading, reload }
+  return { options, loginPromptOptions, loading, reload }
 }

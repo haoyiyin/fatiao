@@ -35,11 +35,16 @@ import { HeroHeatmap } from './HeroHeatmap'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
-import { withAddModelRow, isAddModelValue } from './composerModelOptions'
+import {
+  withAddModelRow,
+  isAddModelValue,
+  parseOAuthLoginModelProvider,
+  isOAuthLoginModelValue,
+} from './composerModelOptions'
 import { ModelPicker } from './ModelPicker'
 import { ThinkingLevelRowControl } from './ThinkingLevelPicker'
 import { uploadErrorText, localizeUploadWarnings, uploadWarningSeparator, UPLOAD_TOAST_DURATION_S } from './toast'
-import { openSettingsModelPage } from '../layout/settingsNav'
+import { openSettingsModelPage, openSettingsModelForOAuthLogin } from '../layout/settingsNav'
 import { loadHeroDraft, saveHeroDraft } from '../state/storage'
 
 /**
@@ -132,7 +137,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
   // one visible draft then became two session folders (issue #6: the second 📎
   // after a page switch created a second, identically-titled session).
   // (draft sid state lives in `pendingDraftSid` at module scope)
-  const { options } = useChatModelOptions()
+  const { options, loginPromptOptions } = useChatModelOptions()
   const { store, dispatch } = useSession()
   const { setLastPermissionMode } = useSettings()
   const { message: msg } = App.useApp()
@@ -672,22 +677,33 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
                   openSettingsModelPage()
                   return
                 }
+                const loginProviderId = parseOAuthLoginModelProvider(val)
+                if (loginProviderId) {
+                  openSettingsModelForOAuthLogin(loginProviderId)
+                  return
+                }
                 setModelVal(val)
               }}
               options={withAddModelRow(
-                options.map((o) => ({ label: o.label, value: o.value })),
+                [
+                  ...options.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),
+                  ...loginPromptOptions.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),
+                ],
                 t(locale, 'composer.model.addCustom'),
               )}
               // Same rows and the same per-row thinking-level control as ChatComposer
               // (#238): brain for a model, plus for the add-model row, and the level
               // column on the right of every model row.
-              renderRowTrailing={(modelValue) => (
-                <ThinkingLevelRowControl
-                  modelValue={modelValue}
-                  locale={locale}
-                  modelLabel={options.find((o) => o.value === modelValue)?.label}
-                />
-              )}
+              renderRowTrailing={(modelValue) => {
+                if (isOAuthLoginModelValue(modelValue)) return null
+                return (
+                  <ThinkingLevelRowControl
+                    modelValue={modelValue}
+                    locale={locale}
+                    modelLabel={options.find((o) => o.value === modelValue)?.label}
+                  />
+                )
+              }}
               placeholder={
                 options.length === 0
                   ? t(locale, 'composer.model.noneConfigured')

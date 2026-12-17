@@ -64,6 +64,7 @@ export type ModelPickerOption = {
   /** The model's `providerId::modelId`, or the add-model sentinel. */
   value: string
   label: string
+  badge?: { text: string; tone: 'discount' | 'free' }
 }
 
 export type ModelPickerProps = {
@@ -453,6 +454,14 @@ export function ModelPicker({
           <BrainIcon />
         </span>
         <span className="ft-model-picker-value">{selected ? selected.label : placeholder}</span>
+        {selected?.badge ? (
+          <span
+            className={`ft-model-picker-badge ft-model-picker-badge-${selected.badge.tone}`}
+            data-ft-model-badge={selected.badge.tone}
+          >
+            {selected.badge.text}
+          </span>
+        ) : null}
       </button>
       {open && options.length > 0
         ? createPortal(
@@ -573,6 +582,14 @@ export function ModelPicker({
                       </span>
                       <span className="ft-composer-option-text">
                         <span className="ft-composer-option-label">{option.label}</span>
+                        {option.badge ? (
+                          <span
+                            className={`ft-model-picker-badge ft-model-picker-badge-${option.badge.tone}`}
+                            data-ft-model-badge={option.badge.tone}
+                          >
+                            {option.badge.text}
+                          </span>
+                        ) : null}
                       </span>
                       {/* Sibling of the row's activation target, never a child: a level
                           click cannot bubble into model selection. */}
