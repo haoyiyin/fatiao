@@ -20,9 +20,10 @@
 
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import {
   createFatiaoAiOAuthAdapter,
@@ -31,6 +32,10 @@ import {
   resolveFatiaoAiOrigin,
   DEFAULT_FATIAOAI_ORIGIN,
   FATIAOAI_ORIGIN_ENV,
+  FATIAOAI_FALLBACK_CATALOG_ITEMS,
+  clearFatiaoAiPublicCatalogCache,
+  extractFatiaoAiCatalogDiscount,
+  fetchFatiaoAiPublicCatalog,
 } from './fatiaoai.ts'
 import { OAuthCredentialExpiredError } from '../types.ts'
 import { isFallbackModelList } from './shared.ts'
@@ -606,7 +611,7 @@ try {
     )
     assert.deepEqual(
       emptyModels.map((m) => m.id),
-      ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash'],
+      ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash', 'muse-ember-1.1-free'],
     )
     assert.equal(isFallbackModelList(emptyModels), true, 'empty-catalog fallback must be marked')
     assert.ok(emptyModels.every((m) => m.api === 'openai-completions'))
@@ -664,6 +669,283 @@ try {
     assert.equal(byId['plain-chat'].reasoning, false, 'plain-chat is not reasoning')
     assert.equal(byId['gpt-4o-mini'].reasoning, false, 'gpt-4o-mini is not reasoning')
     assert.equal(isFallbackModelList(models), false, 'live expanded-heuristic results must not be marked fallback')
+  })
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // public catalog discount + fetch
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('extractFatiaoAiCatalogDiscount: free $0 token pricing (with or without reference)', () => {
+    assert.deepEqual(
+      extractFatiaoAiCatalogDiscount([
+        { sku: 'input_tokens', priceUsd: '0', referencePriceUsd: '1.00' },
+        { sku: 'output_tokens', priceUsd: 0, referencePriceUsd: '2.00' },
+      ]),
+      { savingsPct: 100, isFree: true },
+    )
+    assert.deepEqual(
+      extractFatiaoAiCatalogDiscount([
+        { sku: 'input_tokens', priceUsd: '0' },
+        { sku: 'output_tokens', priceUsd: '0' },
+      ]),
+      { savingsPct: 100, isFree: true },
+    )
+    assert.deepEqual(extractFatiaoAiCatalogDiscount([]), {})
+    assert.deepEqual(extractFatiaoAiCatalogDiscount(undefined), {})
+  })
+
+  await test('extractFatiaoAiCatalogDiscount: reference price gives integer paid discount', () => {
+    assert.deepEqual(
+      extractFatiaoAiCatalogDiscount([
+        { sku: 'input_tokens', priceUsd: '0.40', referencePriceUsd: '1.00' },
+        { sku: 'output_tokens', priceUsd: '1.60', referencePriceUsd: '4.00' },
+      ]),
+      { savingsPct: 60, isFree: false },
+    )
+    // No discount when price equals reference.
+    assert.deepEqual(
+      extractFatiaoAiCatalogDiscount([
+        { sku: 'input_tokens', priceUsd: '1.00', referencePriceUsd: '1.00' },
+        { sku: 'output_tokens', priceUsd: '2.00', referencePriceUsd: '2.00' },
+      ]),
+      {},
+    )
+    assert.deepEqual(extractFatiaoAiCatalogDiscount([{ sku: 'input_tokens', priceUsd: '1.00' }]), {})
+  })
+
+  await test('extractFatiaoAiCatalogDiscount: embedded savingsPct string/number fallback', () => {
+    assert.deepEqual(
+      extractFatiaoAiCatalogDiscount([{ sku: 'input_tokens', savingsPct: '85' }]),
+      { savingsPct: 85, isFree: false },
+    )
+    assert.deepEqual(
+      extractFatiaoAiCatalogDiscount([{ sku: 'output_tokens', savingsPct: '-60%' }]),
+      { savingsPct: 60, isFree: false },
+    )
+    assert.deepEqual(
+      extractFatiaoAiCatalogDiscount([{ sku: 'input_tokens', savingsPct: 100 }]),
+      { savingsPct: 100, isFree: true },
+    )
+  })
+
+  await test('extractFatiaoAiCatalogDiscount: mixed peak/off-peak uses active priceUsd/referencePriceUsd', () => {
+    assert.deepEqual(
+      extractFatiaoAiCatalogDiscount([
+        {
+          sku: 'input_tokens',
+          priceUsd: '0.40',
+          referencePriceUsd: '1.00',
+          peakPriceUsd: '1.00',
+          peakReferencePriceUsd: '1.00',
+          offPeakPriceUsd: '0.20',
+          offPeakReferencePriceUsd: '1.00',
+        },
+      ]),
+      { savingsPct: 60, isFree: false },
+    )
+  })
+
+  await test('fetchFatiaoAiPublicCatalog: parses live discounted/free rows and skips inactive', async () => {
+    clearFatiaoAiPublicCatalogCache()
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/catalog/models') {
+        sendJson(res, 200, {
+          data: [
+            {
+              id: 'paid-60',
+              name: 'Paid 60',
+              contextWindow: 200000,
+              maxOutputTokens: 32000,
+              modalities: ['text', 'image'],
+              active: true,
+              pricing: [
+                { sku: 'input_tokens', priceUsd: '0.40', referencePriceUsd: '1.00', price: 0.4 },
+                { sku: 'output_tokens', priceUsd: '1.60', referencePriceUsd: '4.00', price: 1.6 },
+              ],
+            },
+            {
+              id: 'muse-ember-1.1-free',
+              name: 'Muse Ember 1.1 Free',
+              contextWindow: 1000000,
+              maxOutputTokens: 524288,
+              modalities: ['text', 'image'],
+              active: true,
+              pricing: [
+                { sku: 'input_tokens', priceUsd: '0', referencePriceUsd: '1.00', price: 0 },
+                { sku: 'output_tokens', priceUsd: '0', referencePriceUsd: '2.00', price: 0 },
+              ],
+            },
+            {
+              id: 'retired-model',
+              name: 'Retired',
+              active: false,
+              pricing: [{ sku: 'input_tokens', priceUsd: '0' }],
+            },
+          ],
+        })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+
+    const result = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
+    assert.equal(result.fromFallback, false)
+    assert.deepEqual(result.models.map((m) => m.id), ['paid-60', 'muse-ember-1.1-free'])
+    const byId = Object.fromEntries(result.models.map((m) => [m.id, m]))
+    assert.equal(byId['paid-60'].savingsPct, 60)
+    assert.equal(byId['paid-60'].isFree, false)
+    assert.equal(byId['paid-60'].contextWindow, 200000)
+    assert.equal(byId['paid-60'].maxTokens, 32000)
+    assert.deepEqual(byId['paid-60'].input, ['text', 'image'])
+    assert.equal(byId['muse-ember-1.1-free'].savingsPct, 100)
+    assert.equal(byId['muse-ember-1.1-free'].isFree, true)
+  })
+
+  await test('fetchFatiaoAiPublicCatalog: public GET uses redirect:error and no Authorization header', async () => {
+    clearFatiaoAiPublicCatalogCache()
+    let captured
+    const fetchFn = async (input, init) => {
+      captured = { input: String(input), init }
+      return new Response(
+        JSON.stringify({ data: [{ id: 'live-model', name: 'Live', active: true }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    const result = await fetchFatiaoAiPublicCatalog({
+      origin: 'https://catalog.example.test',
+      fetchFn,
+    })
+    assert.equal(result.fromFallback, false)
+    assert.equal(captured.input, 'https://catalog.example.test/api/catalog/models')
+    assert.equal(captured.init.method, 'GET')
+    assert.equal(captured.init.redirect, 'error')
+    const headers = new Map(
+      Object.entries(captured.init.headers ?? {}).map(([k, v]) => [k.toLowerCase(), String(v)]),
+    )
+    assert.equal(headers.get('accept'), 'application/json')
+    assert.equal(headers.has('authorization'), false, 'public catalog must not send Authorization')
+  })
+
+  await test('fetchFatiaoAiPublicCatalog: fallback includes free muse model and is never cached', async () => {
+    clearFatiaoAiPublicCatalogCache()
+    let healthy = false
+    let calls = 0
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/catalog/models') {
+        calls++
+        if (!healthy) {
+          sendJson(res, 500, { error: { code: 'E_INTERNAL', message: 'boom' } })
+          return
+        }
+        sendJson(res, 200, { data: [{ id: 'recovered-live', name: 'Recovered', active: true }] })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+
+    const failed = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
+    assert.equal(failed.fromFallback, true)
+    const fallbackIds = failed.models.map((m) => m.id)
+    assert.ok(fallbackIds.includes('muse-ember-1.1-free'))
+    const free = failed.models.find((m) => m.id === 'muse-ember-1.1-free')
+    assert.equal(free.isFree, true)
+    assert.equal(free.savingsPct, 100)
+    for (const paid of failed.models.filter((m) => m.id !== 'muse-ember-1.1-free')) {
+      assert.equal(paid.savingsPct, undefined, 'fallback paid models must not carry stale discounts')
+      assert.equal(paid.isFree, undefined)
+    }
+    assert.ok(FATIAOAI_FALLBACK_CATALOG_ITEMS.length >= 4)
+
+    healthy = true
+    const recovered = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
+    assert.equal(calls, 2, 'fallback must not be cached')
+    assert.equal(recovered.fromFallback, false)
+    assert.deepEqual(recovered.models.map((m) => m.id), ['recovered-live'])
+  })
+
+  await test('fetchFatiaoAiPublicCatalog: network error falls back without throwing and recovers', async () => {
+    clearFatiaoAiPublicCatalogCache()
+    let calls = 0
+    const fetchFn = async () => {
+      calls++
+      if (calls === 1) throw new Error('offline')
+      return new Response(JSON.stringify({ data: [{ id: 'back-online', name: 'Back', active: true }] }), {
+        status: 200,
+      })
+    }
+    const first = await fetchFatiaoAiPublicCatalog({ origin: 'https://offline.example.test', fetchFn })
+    assert.equal(first.fromFallback, true)
+    assert.ok(first.models.some((m) => m.id === 'muse-ember-1.1-free' && m.isFree === true))
+    const second = await fetchFatiaoAiPublicCatalog({ origin: 'https://offline.example.test', fetchFn })
+    assert.equal(calls, 2)
+    assert.equal(second.fromFallback, false)
+    assert.deepEqual(second.models.map((m) => m.id), ['back-online'])
+  })
+
+  await test('fetchFatiaoAiPublicCatalog: caches healthy response within TTL and respects clear', async () => {
+    clearFatiaoAiPublicCatalogCache()
+    let calls = 0
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/catalog/models') {
+        calls++
+        sendJson(res, 200, { data: [{ id: `live-${calls}`, name: 'Live', active: true }] })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const a = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
+    const b = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
+    assert.equal(calls, 1)
+    assert.equal(a.fromFallback, false)
+    assert.deepEqual(a.models.map((m) => m.id), ['live-1'])
+    assert.deepEqual(b.models.map((m) => m.id), ['live-1'])
+
+    clearFatiaoAiPublicCatalogCache()
+    const c = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
+    assert.equal(calls, 2)
+    assert.deepEqual(c.models.map((m) => m.id), ['live-2'])
+  })
+
+  await test('fetchFatiaoAiPublicCatalog: coalesces concurrent in-flight requests', async () => {
+    clearFatiaoAiPublicCatalogCache()
+    let calls = 0
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const fetchFn = async () => {
+      calls++
+      await gate
+      return new Response(
+        JSON.stringify({ data: [{ id: 'coalesced', name: 'Coalesced', active: true }] }),
+        { status: 200 },
+      )
+    }
+    const pending = Promise.all([
+      fetchFatiaoAiPublicCatalog({ origin: 'https://coalesce.example.test', fetchFn }),
+      fetchFatiaoAiPublicCatalog({ origin: 'https://coalesce.example.test', fetchFn }),
+      fetchFatiaoAiPublicCatalog({ origin: 'https://coalesce.example.test', fetchFn }),
+    ])
+    release()
+    const results = await pending
+    assert.equal(calls, 1)
+    for (const result of results) {
+      assert.equal(result.fromFallback, false)
+      assert.deepEqual(result.models.map((m) => m.id), ['coalesced'])
+    }
+  })
+
+  await test('public catalog IPC + preload wiring is registered with sender check', () => {
+    const ipcSource = readFileSync(fileURLToPath(new URL('../ipc.ts', import.meta.url)), 'utf8')
+    const preloadSource = readFileSync(
+      fileURLToPath(new URL('../../../../preload/index.ts', import.meta.url)),
+      'utf8',
+    )
+    assert.ok(ipcSource.includes("ipcMain.handle('modelAuth:fatiaoaiPublicCatalog'"))
+    assert.ok(ipcSource.includes('isTrustedSenderForEvent'))
+    assert.ok(ipcSource.includes('fetchFatiaoAiPublicCatalog'))
+    assert.ok(preloadSource.includes('modelAuthFatiaoAiPublicCatalog'))
+    assert.ok(preloadSource.includes("ipcRenderer.invoke('modelAuth:fatiaoaiPublicCatalog')"))
   })
 
   // ───────────────────────────────────────────────────────────────────────────

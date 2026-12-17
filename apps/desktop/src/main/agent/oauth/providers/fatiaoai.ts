@@ -87,7 +87,54 @@ export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
     contextWindow: 1_000_000,
     maxTokens: 393_216,
   },
+  {
+    id: 'muse-ember-1.1-free',
+    name: 'Muse Ember 1.1 Free',
+    api: 'openai-completions',
+    reasoning: true,
+    input: ['text', 'image'],
+    contextWindow: 1_000_000,
+    maxTokens: 524_288,
+  },
 ]
+
+export type FatiaoAiPublicCatalogItem = {
+  id: string
+  name: string
+  contextWindow?: number
+  maxTokens?: number
+  reasoning?: boolean
+  input?: ('text' | 'image')[]
+  /** Integer discount percentage 1..100 (e.g. 60 for -60%, 100 for free -100%). Omitted if no discount. */
+  savingsPct?: number
+  /** True when the model is free ($0 active token pricing or savingsPct >= 100). */
+  isFree?: boolean
+}
+
+export type FatiaoAiPublicCatalogSnapshot = {
+  providerId: 'fatiaoai-oauth'
+  providerName: string
+  signedIn: boolean
+  models: FatiaoAiPublicCatalogItem[]
+}
+
+/**
+ * Offline fallback catalog. Only the free model carries a discount flag so we
+ * never fabricate stale paid discount percentages when the live catalog is
+ * unreachable.
+ */
+export const FATIAOAI_FALLBACK_CATALOG_ITEMS: readonly FatiaoAiPublicCatalogItem[] =
+  FATIAOAI_FALLBACK_MODELS.map((model) => ({
+    id: model.id,
+    name: model.name,
+    ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+    ...(model.maxTokens !== undefined ? { maxTokens: model.maxTokens } : {}),
+    ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
+    ...(model.input !== undefined ? { input: [...model.input] } : {}),
+    ...(model.id === 'muse-ember-1.1-free'
+      ? { savingsPct: 100, isFree: true }
+      : {}),
+  }))
 
 export interface CreateFatiaoAiAdapterOptions {
   /** Explicit origin override (throws when invalid). Falls back to env/default. */
@@ -267,6 +314,327 @@ async function fetchWithDeadline(
 
 function needsRefreshForCred(cred: OAuthStoredCredential, nowMs: number): boolean {
   return typeof cred.expires === 'number' && cred.expires - nowMs <= REFRESH_BUFFER_MS
+}
+
+function parsePriceUsd(raw: unknown): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (trimmed === '') return NaN
+    const value = Number(trimmed)
+    return Number.isFinite(value) ? value : NaN
+  }
+  return NaN
+}
+
+function parseEmbeddedSavingsPct(raw: unknown): number | undefined {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? Math.round(raw) : undefined
+  if (typeof raw !== 'string') return undefined
+  const cleaned = raw.trim().replace(/^-+/, '').replace(/%+$/, '').trim()
+  if (cleaned === '') return undefined
+  const value = Number(cleaned)
+  return Number.isFinite(value) ? Math.round(value) : undefined
+}
+
+function pricingTokenMeter(entry: Record<string, unknown>): 'input_tokens' | 'output_tokens' | undefined {
+  for (const key of ['sku', 'meter', 'key', 'id', 'name', 'type', 'kind', 'category', 'unit', 'pricingUnit', 'billingUnit']) {
+    const raw = entry[key]
+    if (typeof raw !== 'string') continue
+    const normalized = raw.trim().toLowerCase()
+    if (
+      normalized === 'input_tokens' ||
+      normalized.startsWith('input_tokens_') ||
+      normalized.startsWith('input_tokens-') ||
+      normalized.startsWith('input_tokens.')
+    ) {
+      return 'input_tokens'
+    }
+    if (
+      normalized === 'output_tokens' ||
+      normalized.startsWith('output_tokens_') ||
+      normalized.startsWith('output_tokens-') ||
+      normalized.startsWith('output_tokens.')
+    ) {
+      return 'output_tokens'
+    }
+  }
+  return undefined
+}
+
+function entryIsZeroPriced(entry: Record<string, unknown>): boolean {
+  const values: number[] = []
+  if (entry.price !== undefined && entry.price !== null) {
+    const price = parsePriceUsd(entry.price)
+    if (Number.isFinite(price)) values.push(price)
+  }
+  const priceUsd = parsePriceUsd(entry.priceUsd)
+  if (Number.isFinite(priceUsd)) values.push(priceUsd)
+  if (values.length === 0) return false
+  return values.every((value) => value === 0)
+}
+
+function discountPctForEntry(entry: Record<string, unknown>): number | undefined {
+  const reference = parsePriceUsd(entry.referencePriceUsd)
+  const price = parsePriceUsd(entry.priceUsd)
+  if (Number.isFinite(reference) && reference > 0 && Number.isFinite(price) && price >= 0 && price < reference) {
+    return Math.round(((reference - price) / reference) * 100)
+  }
+  if (entry.savingsPct !== undefined && entry.savingsPct !== null) {
+    return parseEmbeddedSavingsPct(entry.savingsPct)
+  }
+  return undefined
+}
+
+/**
+ * Compute the public discount metadata for a model pricing array, matching
+ * fatiaoai's site `savingsPctOf` rule. Token meters (`input_tokens` /
+ * `output_tokens`) take priority for both free detection and discount lookup.
+ */
+export function extractFatiaoAiCatalogDiscount(pricing: unknown): {
+  savingsPct?: number
+  isFree?: boolean
+} {
+  if (!Array.isArray(pricing) || pricing.length === 0) return {}
+  const entries = pricing.filter(
+    (entry): entry is Record<string, unknown> =>
+      typeof entry === 'object' && entry !== null && !Array.isArray(entry),
+  )
+  if (entries.length === 0) return {}
+
+  const withMeter = entries
+    .map((entry) => ({ entry, meter: pricingTokenMeter(entry) }))
+    .filter((item) => item.meter !== undefined)
+  const tokenSet = withMeter.length > 0 ? withMeter.map((item) => item.entry) : entries
+
+  const hasFinitePrice = tokenSet.some((entry) => Number.isFinite(parsePriceUsd(entry.priceUsd)))
+  if (hasFinitePrice && tokenSet.every((entry) => entryIsZeroPriced(entry))) {
+    return { savingsPct: 100, isFree: true }
+  }
+
+  const ordered: Record<string, unknown>[] = [
+    ...withMeter.filter((item) => item.meter === 'input_tokens').map((item) => item.entry),
+    ...withMeter.filter((item) => item.meter === 'output_tokens').map((item) => item.entry),
+    ...entries.filter((entry) => pricingTokenMeter(entry) === undefined),
+  ]
+
+  for (const entry of ordered) {
+    const pct = discountPctForEntry(entry)
+    if (pct === undefined) continue
+    if (pct >= 100) return { savingsPct: 100, isFree: true }
+    if (pct >= 1 && pct <= 99) return { savingsPct: pct, isFree: false }
+  }
+  return {}
+}
+
+type ParsedFatiaoAiCatalogRow = OAuthModelDef & {
+  savingsPct?: number
+  isFree?: boolean
+}
+
+const REASONING_MODEL_ID_PATTERN =
+  /opus|sonnet|fable|haiku-(?:4-5|5)|o1|o3|o4|r1|reason|think|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|grok-4|minimax-m|deepseek-v4|kimi-k3/i
+
+/** Shared `/api/catalog/models` row parser used by listModels and public catalog. */
+function parseCatalogModelRows(rows: unknown[]): ParsedFatiaoAiCatalogRow[] {
+  const models: ParsedFatiaoAiCatalogRow[] = []
+  const seen = new Set<string>()
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue
+    const item = row as Record<string, unknown>
+    const id = asString(item.id)?.trim() ?? ''
+    if (id.length === 0 || seen.has(id)) continue
+    if (item.active === false) continue
+    seen.add(id)
+    const rawName = typeof item.name === 'string' ? item.name.trim() : ''
+    const name = rawName.length > 0 ? rawName : id
+    const modalities = Array.isArray(item.modalities) ? item.modalities : []
+    const discount = extractFatiaoAiCatalogDiscount(item.pricing)
+    models.push({
+      id,
+      name,
+      api: 'openai-completions',
+      reasoning:
+        typeof item.reasoning === 'boolean'
+          ? item.reasoning
+          : item.supportsReasoning === true ||
+            (Array.isArray(item.capabilities) && item.capabilities.includes('reasoning')) ||
+            REASONING_MODEL_ID_PATTERN.test(id),
+      input: modalities.some((m) => typeof m === 'string' && m.toLowerCase() === 'image')
+        ? ['text', 'image']
+        : ['text'],
+      contextWindow:
+        typeof item.contextWindow === 'number' && item.contextWindow > 0
+          ? item.contextWindow
+          : 128000,
+      maxTokens:
+        typeof item.maxOutputTokens === 'number' && item.maxOutputTokens > 0
+          ? item.maxOutputTokens
+          : 8192,
+      ...(discount.savingsPct !== undefined ? { savingsPct: discount.savingsPct } : {}),
+      ...(discount.isFree !== undefined ? { isFree: discount.isFree } : {}),
+    })
+  }
+  return models
+}
+
+function catalogItemFromParsedRow(row: ParsedFatiaoAiCatalogRow): FatiaoAiPublicCatalogItem {
+  return {
+    id: row.id,
+    name: row.name,
+    ...(row.contextWindow !== undefined ? { contextWindow: row.contextWindow } : {}),
+    ...(row.maxTokens !== undefined ? { maxTokens: row.maxTokens } : {}),
+    ...(row.reasoning !== undefined ? { reasoning: row.reasoning } : {}),
+    ...(row.input !== undefined ? { input: [...row.input] } : {}),
+    ...(row.savingsPct !== undefined ? { savingsPct: row.savingsPct } : {}),
+    ...(row.isFree !== undefined ? { isFree: row.isFree } : {}),
+  }
+}
+
+function fallbackPublicCatalogModels(): FatiaoAiPublicCatalogItem[] {
+  return FATIAOAI_FALLBACK_CATALOG_ITEMS.map((item) => ({
+    ...item,
+    ...(item.input !== undefined ? { input: [...item.input] } : {}),
+  }))
+}
+
+const PUBLIC_CATALOG_CACHE_TTL_MS = 5 * 60 * 1000
+
+type PublicCatalogCacheEntry = {
+  expiresAt: number
+  models: FatiaoAiPublicCatalogItem[]
+}
+
+const publicCatalogCache = new Map<string, PublicCatalogCacheEntry>()
+const customFetchCatalogCaches = new WeakMap<
+  object,
+  Map<string, PublicCatalogCacheEntry>
+>()
+const publicCatalogInFlight = new Map<
+  string,
+  Promise<{ models: FatiaoAiPublicCatalogItem[]; fromFallback: boolean }>
+>()
+const customFetchCatalogInFlight = new WeakMap<
+  object,
+  Map<string, Promise<{ models: FatiaoAiPublicCatalogItem[]; fromFallback: boolean }>>
+>()
+
+export function clearFatiaoAiPublicCatalogCache(): void {
+  publicCatalogCache.clear()
+  publicCatalogInFlight.clear()
+}
+
+function catalogCacheFor(
+  fetchFn: typeof globalThis.fetch,
+): { cache: Map<string, PublicCatalogCacheEntry>; inFlight: Map<string, Promise<{ models: FatiaoAiPublicCatalogItem[]; fromFallback: boolean }>> } {
+  if (fetchFn === globalThis.fetch) {
+    return { cache: publicCatalogCache, inFlight: publicCatalogInFlight }
+  }
+  let cache = customFetchCatalogCaches.get(fetchFn)
+  if (!cache) {
+    cache = new Map()
+    customFetchCatalogCaches.set(fetchFn, cache)
+  }
+  let inFlight = customFetchCatalogInFlight.get(fetchFn)
+  if (!inFlight) {
+    inFlight = new Map()
+    customFetchCatalogInFlight.set(fetchFn, inFlight)
+  }
+  return { cache, inFlight }
+}
+
+export async function fetchFatiaoAiPublicCatalog(opts?: {
+  origin?: string
+  env?: NodeJS.ProcessEnv
+  fetchFn?: typeof globalThis.fetch
+  signal?: AbortSignal
+  forceRefresh?: boolean
+}): Promise<{ models: FatiaoAiPublicCatalogItem[]; fromFallback: boolean }> {
+  let origin: string
+  try {
+    origin = resolveFatiaoAiOrigin(opts?.origin, opts?.env)
+  } catch {
+    return { models: fallbackPublicCatalogModels(), fromFallback: true }
+  }
+
+  const fetchFn: typeof globalThis.fetch = opts?.fetchFn ?? globalThis.fetch
+  const { cache, inFlight } = catalogCacheFor(fetchFn)
+  const now = Date.now()
+
+  if (opts?.forceRefresh !== true) {
+    const cached = cache.get(origin)
+    if (cached && cached.expiresAt > now) {
+      return {
+        models: cached.models.map((item) => ({
+          ...item,
+          ...(item.input !== undefined ? { input: [...item.input] } : {}),
+        })),
+        fromFallback: false,
+      }
+    }
+    if (cached) cache.delete(origin)
+  }
+
+  const pending = inFlight.get(origin)
+  if (pending) {
+    const result = await pending
+    return {
+      models: result.models.map((item) => ({
+        ...item,
+        ...(item.input !== undefined ? { input: [...item.input] } : {}),
+      })),
+      fromFallback: result.fromFallback,
+    }
+  }
+
+  const request = (async (): Promise<{ models: FatiaoAiPublicCatalogItem[]; fromFallback: boolean }> => {
+    try {
+      const res = await fetchWithDeadline(
+        fetchFn,
+        `${origin}/api/catalog/models`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          redirect: 'error',
+        },
+        OAUTH_LIST_MODELS_TIMEOUT_MS,
+        opts?.signal,
+      )
+      if (!res.ok) return { models: fallbackPublicCatalogModels(), fromFallback: true }
+      let payload: unknown
+      try {
+        payload = await res.json()
+      } catch {
+        return { models: fallbackPublicCatalogModels(), fromFallback: true }
+      }
+      const rows = asRecord(payload).data
+      if (!Array.isArray(rows) || rows.length === 0) {
+        return { models: fallbackPublicCatalogModels(), fromFallback: true }
+      }
+      const parsed = parseCatalogModelRows(rows)
+      if (parsed.length === 0) {
+        return { models: fallbackPublicCatalogModels(), fromFallback: true }
+      }
+      const models = parsed.map(catalogItemFromParsedRow)
+      cache.set(origin, { expiresAt: Date.now() + PUBLIC_CATALOG_CACHE_TTL_MS, models })
+      return { models, fromFallback: false }
+    } catch {
+      return { models: fallbackPublicCatalogModels(), fromFallback: true }
+    }
+  })()
+
+  inFlight.set(origin, request)
+  try {
+    const result = await request
+    return {
+      models: result.models.map((item) => ({
+        ...item,
+        ...(item.input !== undefined ? { input: [...item.input] } : {}),
+      })),
+      fromFallback: result.fromFallback,
+    }
+  } finally {
+    if (inFlight.get(origin) === request) inFlight.delete(origin)
+  }
 }
 
 export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions): OAuthSubscriptionAdapter {
@@ -678,34 +1046,15 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         const rows = payload.data
         if (!Array.isArray(rows)) return fallback()
 
-        const models: OAuthModelDef[] = []
-        const seen = new Set<string>()
-        for (const row of rows) {
-          if (!row || typeof row !== 'object') continue
-          const item = row as Record<string, unknown>
-          const id = asString(item.id)?.trim() ?? ''
-          if (id.length === 0 || seen.has(id)) continue
-          if (item.active === false) continue
-          seen.add(id)
-          const rawName = typeof item.name === 'string' ? item.name.trim() : ''
-          const name = rawName.length > 0 ? rawName : id
-          const modalities = Array.isArray(item.modalities) ? item.modalities : []
-          models.push({
-            id,
-            name,
-            api: 'openai-completions',
-            reasoning: typeof item.reasoning === 'boolean' ? item.reasoning : (item.supportsReasoning === true || (Array.isArray(item.capabilities) && item.capabilities.includes('reasoning')) || /opus|sonnet|fable|haiku-(?:4-5|5)|o1|o3|o4|r1|reason|think|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|grok-4|minimax-m|deepseek-v4|kimi-k3/i.test(id)),
-            input: modalities.some((m) => typeof m === 'string' && m.toLowerCase() === 'image') ? ['text', 'image'] : ['text'],
-            contextWindow:
-              typeof item.contextWindow === 'number' && item.contextWindow > 0
-                ? item.contextWindow
-                : 128000,
-            maxTokens:
-              typeof item.maxOutputTokens === 'number' && item.maxOutputTokens > 0
-                ? item.maxOutputTokens
-                : 8192,
-          })
-        }
+        const models: OAuthModelDef[] = parseCatalogModelRows(rows).map((row) => ({
+          id: row.id,
+          name: row.name,
+          api: row.api,
+          reasoning: row.reasoning,
+          input: row.input,
+          contextWindow: row.contextWindow,
+          maxTokens: row.maxTokens,
+        }))
         return models.length > 0 ? models : fallback()
       } catch {
         return fallback()
