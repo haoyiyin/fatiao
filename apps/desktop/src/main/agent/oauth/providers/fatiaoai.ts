@@ -87,15 +87,6 @@ export const FATIAOAI_FALLBACK_MODELS: readonly OAuthModelDef[] = [
     contextWindow: 1_000_000,
     maxTokens: 393_216,
   },
-  {
-    id: 'muse-ember-1.1-free',
-    name: 'Muse Ember 1.1 Free',
-    api: 'openai-completions',
-    reasoning: true,
-    input: ['text', 'image'],
-    contextWindow: 1_000_000,
-    maxTokens: 524_288,
-  },
 ]
 
 export type FatiaoAiPublicCatalogItem = {
@@ -122,8 +113,8 @@ export type FatiaoAiPublicCatalogSnapshot = {
 }
 
 /**
- * Offline fallback catalog. Only the free model carries a discount flag so we
- * never fabricate stale paid discount percentages when the live catalog is
+ * Offline fallback catalog. Offline fallback items omit discount/free flags
+ * so stale promotional badges are never fabricated when the live catalog is
  * unreachable.
  */
 export const FATIAOAI_FALLBACK_CATALOG_ITEMS: readonly FatiaoAiPublicCatalogItem[] =
@@ -134,9 +125,6 @@ export const FATIAOAI_FALLBACK_CATALOG_ITEMS: readonly FatiaoAiPublicCatalogItem
     ...(model.maxTokens !== undefined ? { maxTokens: model.maxTokens } : {}),
     ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
     ...(model.input !== undefined ? { input: [...model.input] } : {}),
-    ...(model.id === 'muse-ember-1.1-free'
-      ? { savingsPct: 100, isFree: true }
-      : {}),
   }))
 
 export interface CreateFatiaoAiAdapterOptions {
