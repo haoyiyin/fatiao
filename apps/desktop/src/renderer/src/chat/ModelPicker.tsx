@@ -256,6 +256,18 @@ export function ModelPicker({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query])
 
+  // The live catalogue / logout can shrink `visibleOptions` while the popup is
+  // open; keep the roving highlight inside the new bounds so Enter/Tab still act
+  // on a real row instead of silently doing nothing.
+  useEffect(() => {
+    if (!open) return
+    setActive((current) => {
+      if (visibleOptions.length === 0) return NONE
+      if (current >= visibleOptions.length) return visibleOptions.length - 1
+      return current
+    })
+  }, [open, visibleOptions.length])
+
   // The active row is the only Tab stop in the list, so it must also be the element
   // that actually holds DOM focus while the list is open — but only when the row mode
   // owns the keyboard. The active row is ALWAYS scrolled into view, so ↑/↓ in the

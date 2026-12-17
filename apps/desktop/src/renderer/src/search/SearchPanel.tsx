@@ -29,6 +29,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Input, Spin, type InputRef } from 'antd'
 import { CloseOutlined, SearchOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
+import { subscribeArtifactChanged } from '../state/artifactEvents'
 import { t } from '../i18n/i18n'
 import {
   clampSnippet,
@@ -81,9 +82,11 @@ export default function SearchPanel({
   const [expanding, setExpanding] = useState(false)
   const [message, setMessage] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+  const [refreshTick, setRefreshTick] = useState(0)
   const resultsRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<InputRef | null>(null)
   const seqRef = useRef(0)
+  const searching = isSearchableQuery(query)
 
   const grouped = useMemo(() => groupHits(items), [items])
   const flat = useMemo(
@@ -92,7 +95,7 @@ export default function SearchPanel({
   )
 
   useEffect(() => {
-    if (!isSearchableQuery(query)) {
+    if (!searching) {
       seqRef.current += 1 // invalidate any in-flight response
       setState('idle')
       setItems([])
@@ -128,7 +131,31 @@ export default function SearchPanel({
         })
     }, SEARCH_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [query])
+  }, [query, refreshTick, searching])
+
+  // Live invalidation: a deleted session or artifact must not stay as a stale
+  // hit. Only subscribe while a query is active, and debounce the re-query.
+  useEffect(() => {
+    if (!searching) return
+    let timer: number | null = null
+    const scheduleRefresh = (): void => {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        timer = null
+        setRefreshTick((n) => n + 1)
+      }, SEARCH_DEBOUNCE_MS)
+    }
+    const offSessions =
+      typeof window.api?.onSessionsChanged === 'function'
+        ? window.api.onSessionsChanged(scheduleRefresh)
+        : undefined
+    const offArtifacts = subscribeArtifactChanged(scheduleRefresh)
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+      if (typeof offSessions === 'function') offSessions()
+      offArtifacts()
+    }
+  }, [searching])
 
   // A new result list resets keyboard focus to the top row.
   useEffect(() => {
@@ -157,6 +184,7 @@ export default function SearchPanel({
   }, [clearQuery, hasText])
   const onInputKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
       if (e.key === 'Escape') {
         e.preventDefault()
         onClose()

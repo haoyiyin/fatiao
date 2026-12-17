@@ -122,52 +122,76 @@ export function FatiaoTopupModal({
   const phaseRef = useRef<SteamTopupPhase>(phase)
   const attemptSeqRef = useRef(0)
   const notifiedOrderRef = useRef<string | null>(null)
+  const activeOrderIdRef = useRef<string | null>(null)
+  const selectInFlightRef = useRef(false)
   const setPhaseTracked = useCallback((next: SteamTopupPhase) => {
     phaseRef.current = next
     setPhase(next)
   }, [])
+  const setActiveOrderIdTracked = useCallback((next: string | null) => {
+    activeOrderIdRef.current = next
+    setActiveOrderId(next)
+  }, [])
+
+  const loadPacks = useCallback(async () => {
+    const attempt = ++attemptSeqRef.current
+    setCatalog(null)
+    setPhaseTracked('loading')
+    setActivePackId(null)
+    setActiveOrderIdTracked(null)
+    setCreditedUsd(null)
+    setErrorText(null)
+    notifiedOrderRef.current = null
+
+    const fetchPacks = window.api?.steamMicrotxnPacks
+    if (typeof fetchPacks !== 'function') {
+      if (!openRef.current || attempt !== attemptSeqRef.current) return
+      setPhaseTracked('error')
+      setErrorText(t(locale, 'oauth.fatiao.topup.error.generic'))
+      return
+    }
+    try {
+      const raw = await fetchPacks()
+      if (!openRef.current || attempt !== attemptSeqRef.current) return
+      const next = normalizePacksCatalog(raw)
+      if (!next) {
+        setPhaseTracked('error')
+        setErrorText(t(locale, 'oauth.fatiao.topup.loadError'))
+        return
+      }
+      setCatalog(next)
+      setPhaseTracked('idle')
+    } catch {
+      if (!openRef.current || attempt !== attemptSeqRef.current) return
+      setPhaseTracked('error')
+      setErrorText(t(locale, 'oauth.fatiao.topup.loadError'))
+    }
+  }, [locale, setActiveOrderIdTracked, setPhaseTracked])
 
   useEffect(() => {
     openRef.current = open
     attemptSeqRef.current += 1
     if (!open) return
-    let cancelled = false
-    setCatalog(null)
-    setPhaseTracked('loading')
-    setActivePackId(null)
-    setActiveOrderId(null)
-    setCreditedUsd(null)
-    setErrorText(null)
-    notifiedOrderRef.current = null
-
-    const loadPacks = window.api?.steamMicrotxnPacks
-    if (typeof loadPacks !== 'function') {
-      setPhaseTracked('error')
-      setErrorText(t(locale, 'oauth.fatiao.topup.error.generic'))
-      return
-    }
-    void Promise.resolve(loadPacks())
-      .then((raw) => {
-        if (cancelled) return
-        const next = normalizePacksCatalog(raw)
-        if (!next) {
-          setPhaseTracked('error')
-          setErrorText(t(locale, 'oauth.fatiao.topup.loadError'))
-          return
-        }
-        setCatalog(next)
-        setPhaseTracked('idle')
-      })
-      .catch(() => {
-        if (cancelled) return
-        setPhaseTracked('error')
-        setErrorText(t(locale, 'oauth.fatiao.topup.loadError'))
-      })
+    void loadPacks()
     return () => {
-      cancelled = true
       openRef.current = false
     }
-  }, [open, locale, setPhaseTracked])
+  }, [open, loadPacks])
+
+  // Closing / unmounting while an order is still live must release the host's
+  // 5-minute lockout. `succeeded` and `cancelled` are the only terminal states.
+  useEffect(() => () => {
+    const orderId = activeOrderIdRef.current
+    const currentPhase = phaseRef.current
+    if (!orderId || currentPhase === 'succeeded' || currentPhase === 'cancelled') return
+    const cancel = window.api?.steamMicrotxnCancel
+    if (typeof cancel !== 'function') return
+    try {
+      void cancel(orderId)
+    } catch {
+      /* best-effort: the host expires the order anyway */
+    }
+  }, [])
 
   const errorTextFor = useCallback(
     (raw: string): string => {
@@ -183,7 +207,7 @@ export function FatiaoTopupModal({
     (orderId: string | null, amount: string | null, fallbackAmount: string | null) => {
       setPhaseTracked('succeeded')
       setCreditedUsd(amount ?? fallbackAmount)
-      setActiveOrderId(orderId)
+      setActiveOrderIdTracked(orderId)
       const key = orderId ?? 'unknown'
       if (notifiedOrderRef.current !== key) {
         notifiedOrderRef.current = key
@@ -202,14 +226,14 @@ export function FatiaoTopupModal({
         }
         return
       }
-      if (event.orderId) setActiveOrderId(event.orderId)
+      if (event.orderId) setActiveOrderIdTracked(event.orderId)
       switch (event.status) {
         case 'succeeded':
           markSucceeded(event.orderId ?? activeOrderId, event.creditedUsd, fallbackAmount)
           break
         case 'cancelled':
           setPhaseTracked('cancelled')
-          setActiveOrderId(null)
+          setActiveOrderIdTracked(null)
           break
         case 'awaiting_overlay':
           setPhaseTracked('awaiting_overlay')
@@ -232,7 +256,7 @@ export function FatiaoTopupModal({
           break
       }
     },
-    [activeOrderId, errorTextFor, markSucceeded],
+    [activeOrderId, errorTextFor, markSucceeded, setActiveOrderIdTracked],
   )
 
   useEffect(() => {
@@ -254,48 +278,56 @@ export function FatiaoTopupModal({
 
   const handleSelectPack = useCallback(
     async (pack: SteamTopupPackView) => {
-      const attempt = ++attemptSeqRef.current
-      setActivePackId(pack.packId)
-      setActiveOrderId(null)
-      setCreditedUsd(null)
-      setErrorText(null)
-      setPhaseTracked('initiating')
-      const start = window.api?.steamMicrotxnStart
-      if (typeof start !== 'function') {
-        setPhaseTracked('error')
-        setErrorText(t(locale, 'oauth.fatiao.topup.error.generic'))
-        return
-      }
+      // Synchronous guard: a rapid double-click can fire twice before React
+      // commits `disabled={busy}`, which would start two host orders.
+      if (selectInFlightRef.current) return
+      selectInFlightRef.current = true
       try {
-        const raw = await start({
-          packId: pack.packId,
-          language: steamLanguageFromLocale(locale),
-        })
-        if (!openRef.current || attempt !== attemptSeqRef.current) return
-        const result = projectStartResult(raw)
-        if (!result.ok) {
+        const attempt = ++attemptSeqRef.current
+        setActivePackId(pack.packId)
+        setActiveOrderIdTracked(null)
+        setCreditedUsd(null)
+        setErrorText(null)
+        setPhaseTracked('initiating')
+        const start = window.api?.steamMicrotxnStart
+        if (typeof start !== 'function') {
           setPhaseTracked('error')
-          setErrorText(errorTextFor(result.message))
+          setErrorText(t(locale, 'oauth.fatiao.topup.error.generic'))
           return
         }
-        applyStatus(
-          {
-            status: result.status,
-            orderId: result.orderId,
-            creditedUsd: result.creditedUsd,
-            code: null,
-            message: result.message || null,
-          },
-          pack.creditUsd,
-        )
-        if (!result.status && result.orderId) setPhaseTracked('awaiting_overlay')
-      } catch (error) {
-        if (!openRef.current || attempt !== attemptSeqRef.current) return
-        setPhaseTracked('error')
-        setErrorText(errorTextFor(error instanceof Error ? error.message : String(error)))
+        try {
+          const raw = await start({
+            packId: pack.packId,
+            language: steamLanguageFromLocale(locale),
+          })
+          if (!openRef.current || attempt !== attemptSeqRef.current) return
+          const result = projectStartResult(raw)
+          if (!result.ok) {
+            setPhaseTracked('error')
+            setErrorText(errorTextFor(result.message))
+            return
+          }
+          applyStatus(
+            {
+              status: result.status,
+              orderId: result.orderId,
+              creditedUsd: result.creditedUsd,
+              code: null,
+              message: result.message || null,
+            },
+            pack.creditUsd,
+          )
+          if (!result.status && result.orderId) setPhaseTracked('awaiting_overlay')
+        } catch (error) {
+          if (!openRef.current || attempt !== attemptSeqRef.current) return
+          setPhaseTracked('error')
+          setErrorText(errorTextFor(error instanceof Error ? error.message : String(error)))
+        }
+      } finally {
+        selectInFlightRef.current = false
       }
     },
-    [applyStatus, errorTextFor, locale, setPhaseTracked],
+    [applyStatus, errorTextFor, locale, setActiveOrderIdTracked, setPhaseTracked],
   )
 
   const cancelOrder = useCallback(
@@ -312,9 +344,9 @@ export function FatiaoTopupModal({
       if (!openRef.current || attempt !== attemptSeqRef.current) return
       if (phaseRef.current === 'succeeded') return
       setPhaseTracked('cancelled')
-      setActiveOrderId(null)
+      setActiveOrderIdTracked(null)
     },
-    [setPhaseTracked],
+    [setActiveOrderIdTracked, setPhaseTracked],
   )
 
   const handleCancel = useCallback(() => {
@@ -326,10 +358,20 @@ export function FatiaoTopupModal({
     const attempt = attemptSeqRef.current
     setPhaseTracked('finalizing')
     setErrorText(null)
+    const failNonTerminal = (rawMessage: string): void => {
+      // The host order is still live (and holds the 5-minute lockout), so keep
+      // Cancel + Verify on screen and show the failure as a banner instead of
+      // dropping into the terminal `error` phase that removes both buttons.
+      setErrorText(errorTextFor(rawMessage))
+      if (activeOrderIdRef.current) {
+        setPhaseTracked('awaiting_overlay')
+      } else {
+        setPhaseTracked('error')
+      }
+    }
     const finalize = window.api?.steamMicrotxnFinalize
     if (typeof finalize !== 'function') {
-      setPhaseTracked('error')
-      setErrorText(t(locale, 'oauth.fatiao.topup.error.generic'))
+      failNonTerminal(t(locale, 'oauth.fatiao.topup.error.generic'))
       return
     }
     try {
@@ -337,8 +379,7 @@ export function FatiaoTopupModal({
       if (!openRef.current || attempt !== attemptSeqRef.current) return
       const result = projectStartResult(raw)
       if (!result.ok) {
-        setPhaseTracked('error')
-        setErrorText(errorTextFor(result.message))
+        failNonTerminal(result.message)
         return
       }
       if (result.status === 'succeeded' || result.creditedUsd) {
@@ -347,36 +388,37 @@ export function FatiaoTopupModal({
       }
       if (result.status === 'cancelled') {
         setPhaseTracked('cancelled')
-        setActiveOrderId(null)
+        setActiveOrderIdTracked(null)
         return
       }
       if (result.status === 'error') {
-        setPhaseTracked('error')
-        setErrorText(errorTextFor(result.message))
+        failNonTerminal(result.message)
         return
       }
       // Still not settled: keep the manual check available.
       setPhaseTracked('awaiting_overlay')
     } catch (error) {
       if (!openRef.current || attempt !== attemptSeqRef.current) return
-      setPhaseTracked('error')
-      setErrorText(errorTextFor(error instanceof Error ? error.message : String(error)))
+      failNonTerminal(error instanceof Error ? error.message : String(error))
     }
-  }, [activeOrderId, activePack?.creditUsd, errorTextFor, locale, markSucceeded, setPhaseTracked])
+  }, [activeOrderId, activePack?.creditUsd, errorTextFor, locale, markSucceeded, setActiveOrderIdTracked, setPhaseTracked])
 
   const handleClose = useCallback(() => {
-    if (phase === 'awaiting_overlay' || phase === 'initiating') {
+    const orderId = activeOrderIdRef.current
+    const currentPhase = phaseRef.current
+    if (orderId && currentPhase !== 'succeeded' && currentPhase !== 'cancelled') {
       const cancel = window.api?.steamMicrotxnCancel
       if (typeof cancel === 'function') {
         try {
-          void cancel(activeOrderId ?? undefined)
+          void cancel(orderId)
         } catch {
           /* best-effort */
         }
       }
+      activeOrderIdRef.current = null
     }
     onClose()
-  }, [activeOrderId, onClose, phase])
+  }, [onClose])
 
   const balanceDisplay = balanceView
     ? formatUsdAmount(balanceView.availableUsd)
@@ -465,7 +507,7 @@ export function FatiaoTopupModal({
               data-ft-topup-pricing-link="1"
               onClick={() => { void window.api?.modelAuthOAuthOpenExternal?.(buildFatiaoWebUrl('/price', locale)) }}
             >
-              {t(locale, 'oauth.fatiao.links.viewPricing')} →
+              {t(locale, 'oauth.fatiao.links.viewPricing')} <span className="ft-dir-arrow" aria-hidden="true">→</span>
             </button>
             <button
               type="button"
@@ -473,7 +515,7 @@ export function FatiaoTopupModal({
               data-ft-topup-billing-link="1"
               onClick={() => { void window.api?.modelAuthOAuthOpenExternal?.(buildFatiaoWebUrl('/docs', locale, 'billing')) }}
             >
-              {t(locale, 'oauth.fatiao.links.billingGuide')} →
+              {t(locale, 'oauth.fatiao.links.billingGuide')} <span className="ft-dir-arrow" aria-hidden="true">→</span>
             </button>
           </div>
         )}
@@ -523,9 +565,25 @@ export function FatiaoTopupModal({
           </div>
         )}
 
-        {phase === 'error' && errorText && (
-          <div className="ft-topup-status ft-topup-status--error" data-ft-topup-status="error" aria-live="polite">
+        {errorText && (phase === 'error' || phase === 'awaiting_overlay') && (
+          <div
+            className="ft-topup-status ft-topup-status--error"
+            data-ft-topup-status={phase === 'error' ? 'error' : undefined}
+            aria-live="polite"
+          >
             <span className="ft-topup-status-text" data-ft-topup-error="1">{errorText}</span>
+            {phase === 'error' && !catalog && (
+              <div className="ft-topup-status-actions">
+                <button
+                  type="button"
+                  className="ft-oauth-btn"
+                  data-ft-topup-retry="1"
+                  onClick={() => { void loadPacks() }}
+                >
+                  {t(locale, 'output.workspace.retry')}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -58,6 +58,7 @@ import { acceptRenameTitle, buildTitleUiEventPayload } from './sessionRename'
 import SearchPanel from '../search/SearchPanel'
 import { sessionTitleMatches, isSearchableQuery } from '../search/searchModel'
 import { requestMessageJump } from '../chat/messageJump'
+import { adoptEntryToOpen, type AdoptIndexEntry } from '../state/sessionAdopt'
 import WorkshopUploadButton, { type WorkshopUploadButtonProps } from '../skills/WorkshopUploadButton'
 
 type DeleteConfirmEvent =
@@ -359,6 +360,84 @@ export default function LeftSidebar({
     : allSessions
   const closeSearch = (): void => {
     setSearchQuery('')
+  }
+
+  /**
+   * A search hit can name a session that is no longer in `store.sessions`
+   * (deleted in main, evicted by the storage cap, or never adopted in this
+   * renderer). Reconcile from the host index and open it when it still exists;
+   * otherwise give concise feedback instead of a silent dead click.
+   */
+  const handleSearchSessionSelect = async (sessionId: string, messageId?: string): Promise<void> => {
+    const target = store.sessions.find((s) => s.id === sessionId)
+    let targetBotId = target?.botId ?? DEFAULT_BOT_ID
+    if (!target) {
+      let entry: AdoptIndexEntry | undefined
+      try {
+        const raw = (await window.api.sessionListIndex()) as unknown
+        const envelope = raw as { ok?: boolean; value?: { entries?: unknown[] } } | null
+        const rawEntries =
+          envelope && envelope.ok !== false && Array.isArray(envelope.value?.entries)
+            ? envelope.value.entries
+            : Array.isArray(raw)
+              ? raw
+              : []
+        entry = rawEntries.find(
+          (candidate): candidate is AdoptIndexEntry =>
+            !!candidate &&
+            typeof candidate === 'object' &&
+            (candidate as AdoptIndexEntry).sessionId === sessionId &&
+            (candidate as AdoptIndexEntry).draft !== true,
+        )
+      } catch {
+        entry = undefined
+      }
+      if (!entry) {
+        message.warning(t(locale, 'search.empty'))
+        closeSearch()
+        return
+      }
+      const opened = adoptEntryToOpen(entry)
+      const entryBotId =
+        typeof (entry as AdoptIndexEntry & { botId?: unknown }).botId === 'string'
+          ? (entry as AdoptIndexEntry & { botId: string }).botId
+          : undefined
+      if (entryBotId) targetBotId = entryBotId
+      dispatch({
+        type: 'session/open',
+        sessionId,
+        title: opened.title,
+        messages: [],
+        artifacts: [],
+        activate: false,
+        ...(entryBotId ? { botId: entryBotId } : {}),
+        ...(opened.createdAt !== undefined ? { createdAt: opened.createdAt } : {}),
+        ...(opened.projectPath !== undefined ? { projectPath: opened.projectPath } : {}),
+        ...(typeof entry.firstMessageAt === 'number' ? { firstMessageAt: entry.firstMessageAt } : {}),
+      })
+      if (typeof entry.relativeDir === 'string' && entry.relativeDir) {
+        const parts = entry.relativeDir.split('/')
+        const folderName = parts[parts.length - 1] ?? entry.folderName ?? ''
+        const createdDate =
+          typeof entry.createdDate === 'string' ? entry.createdDate : (parts[0] ?? '')
+        if (folderName) {
+          dispatch({
+            type: 'session/setDir',
+            sessionId,
+            sessionDir: entry.relativeDir,
+            createdDate,
+            folderName,
+          })
+        }
+      }
+    }
+    if (targetBotId !== (store.activeBotId ?? DEFAULT_BOT_ID)) {
+      dispatch({ type: 'session/setActiveBot', botId: targetBotId })
+    }
+    dispatch({ type: 'session/select', sessionId })
+    if (messageId !== undefined) requestMessageJump(sessionId, messageId)
+    onMainViewChange('chat')
+    closeSearch()
   }
 
   // One Tab stop per list, Arrow keys inside (see sidebarRowTabIndex above).
@@ -818,27 +897,10 @@ export default function LeftSidebar({
           onQueryChange={setSearchQuery}
           activeSessionId={store.activeSessionId}
           onSelectSession={(sessionId) => {
-            const target = store.sessions.find((s) => s.id === sessionId)
-            if (!target) return
-            const targetBotId = target.botId ?? DEFAULT_BOT_ID
-            if (targetBotId !== (store.activeBotId ?? DEFAULT_BOT_ID)) {
-              dispatch({ type: 'session/setActiveBot', botId: targetBotId })
-            }
-            dispatch({ type: 'session/select', sessionId })
-            onMainViewChange('chat')
-            closeSearch()
+            void handleSearchSessionSelect(sessionId)
           }}
           onSelectMessage={(sessionId, messageId) => {
-            const target = store.sessions.find((s) => s.id === sessionId)
-            if (!target) return
-            const targetBotId = target.botId ?? DEFAULT_BOT_ID
-            if (targetBotId !== (store.activeBotId ?? DEFAULT_BOT_ID)) {
-              dispatch({ type: 'session/setActiveBot', botId: targetBotId })
-            }
-            dispatch({ type: 'session/select', sessionId })
-            requestMessageJump(sessionId, messageId)
-            onMainViewChange('chat')
-            closeSearch()
+            void handleSearchSessionSelect(sessionId, messageId)
           }}
           onSelectArtifact={(q) => {
             onOpenSearchArtifact?.(q)
