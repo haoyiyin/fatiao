@@ -345,7 +345,10 @@ console.log('\n[9] #30 placement and balance copy (no trial credit)')
     check(`locale-${code} has new FatiaoAI section keys`, !!pack['oauth.fatiao.sectionTitle'] && !!pack['oauth.fatiao.sectionSubtitle'] && !!pack['oauth.fatiao.signInButton'], JSON.stringify([pack['oauth.fatiao.sectionTitle'], pack['oauth.fatiao.signInButton']]))
     check(`locale-${code} stage1Hint preserves {amount}`, (pack['oauth.fatiao.topup.stage1Hint'] || '').includes('{amount}'), pack['oauth.fatiao.topup.stage1Hint'])
     const plugin = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/plugin.json`), 'utf-8'))
-    check(`locale-${code} plugin version bumped to 1.0.15`, plugin.version === '1.0.15', plugin.version)
+    const versionMatch = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(plugin.version ?? ''))
+    const [major, minor, patch] = versionMatch ? versionMatch.slice(1).map(Number) : [0, 0, 0]
+    const versionOk = !!versionMatch && (major > 1 || (major === 1 && (minor > 0 || patch >= 16)))
+    check(`locale-${code} plugin version >= 1.0.16`, versionOk, plugin.version)
   }
 }
 
