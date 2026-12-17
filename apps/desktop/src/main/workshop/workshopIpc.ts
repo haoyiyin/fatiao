@@ -100,7 +100,11 @@ export function isAllowedWorkshopExternalUrl(rawUrl: string): boolean {
 export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:status',
-    async (): Promise<Result<{ available: boolean; helperMode: boolean }>> => {
+    async (e): Promise<Result<{ available: boolean; helperMode: boolean }>> => {
+      const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+      if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
       try {
         const helperPaths = resolveSteamHelperPaths()
         if (helperPaths.reason) {
@@ -157,9 +161,13 @@ export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:list',
     async (
-      _e,
+      e,
       params: unknown,
     ): Promise<Result<{ available: boolean; items: WorkshopItem[] }>> => {
+      const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+      if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
       try {
         retrySteamInitIfFailed()
         const parsed = ListSchema.safeParse(params)

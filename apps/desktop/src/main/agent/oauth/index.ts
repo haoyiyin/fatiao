@@ -285,6 +285,13 @@ export async function listOAuthProviderStatuses(): Promise<readonly OAuthProvide
 export async function loginOAuthProvider(providerId: string, loginCtx: OAuthLoginContext, opts?: { beforeNotify?: () => void }): Promise<void> {
   const adapter = getOAuthAdapter(providerId)
   if (!adapter) throw new Error(`Unknown provider: ${providerId}`)
+  // A manual FatiaoAI login supersedes any in-flight background auto-connect:
+  // abort it so its late credential write cannot clobber the manual sign-in.
+  // The background path itself passes `autoConnect: true` on the context.
+  const isAutoConnect = (loginCtx as OAuthLoginContext & { autoConnect?: boolean }).autoConnect === true
+  if (providerId === 'fatiaoai-oauth' && !isAutoConnect) {
+    try { _fatiaoAiAutoConnectController?.abort() } catch {}
+  }
   await adapter.login(loginCtx)
   invalidateOAuthModelsCache(providerId)
   void _quotaService?.refreshProvider(providerId, { force: true }).catch(() => {})
@@ -292,6 +299,11 @@ export async function loginOAuthProvider(providerId: string, loginCtx: OAuthLogi
 }
 
 export async function logoutOAuthProvider(providerId: string, opts?: { beforeNotify?: () => void }): Promise<void> {
+  // Logout must cancel a racing background auto-connect before it can
+  // resurrect the just-deleted credential.
+  if (providerId === 'fatiaoai-oauth') {
+    try { _fatiaoAiAutoConnectController?.abort() } catch {}
+  }
   const adapter = getOAuthAdapter(providerId)
   if (adapter?.logout) {
     try {
@@ -632,20 +644,26 @@ export async function disposeOAuthSession(sessionId: string): Promise<void> {
   }
 }
 
-export function disposeOAuthHost(): void {
+export async function disposeOAuthHost(): Promise<void> {
   try { _fatiaoAiAutoConnectController?.abort() } catch {}
   _fatiaoAiAutoConnectController = null
-  // Tear down adapter-owned subprocesses (e.g. the Antigravity ACP pool)
-  // before dropping the registry, so shutdown never strands a child `agy`.
+  // Tear down adapter-owned subprocesses (e.g. the Antigravity ACP pool) and
+  // the local OAuth gateway, AWAITING both: before-quit must not complete
+  // while detached `agy` children or callback servers are still shutting
+  // down. Callers that fire-and-forget wrap with Promise.resolve(...).
+  const pending: Promise<unknown>[] = []
   for (const adapter of listOAuthAdapters()) {
     try {
-      void Promise.resolve(adapter.dispose?.()).catch(() => {})
+      const result = adapter.dispose?.()
+      if (result) pending.push(Promise.resolve(result))
     } catch {}
   }
   if (_gateway) {
-    void _gateway.close().catch(() => {})
+    const gateway = _gateway
     _gateway = null
+    try { pending.push(Promise.resolve(gateway.close())) } catch {}
   }
+  await Promise.allSettled(pending)
   _quotaService?.dispose()
   _quotaService = null
   _pollingActive = false

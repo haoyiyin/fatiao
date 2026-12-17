@@ -371,11 +371,13 @@ export async function readSteamAuthTicket(client: SteamProfileClient): Promise<S
  * Cached per-process profile. Helper mode (ARM64 Windows) routes the same build
  * through the x64 helper, which owns the only steamworks.js instance there.
  */
-export async function getSteamProfileAsync(): Promise<SteamProfile> {
+export async function getSteamProfileAsync(opts?: { force?: boolean }): Promise<SteamProfile> {
   if (cachedProfile) return cachedProfile
   // The probe can run before the Steam client is ready; retry the init instead
-  // of pinning a failed attempt for the lifetime of the process.
-  retrySteamInitIfFailed()
+  // of pinning a failed attempt for the lifetime of the process. `force`
+  // bypasses STEAM_RETRY_COOLDOWN_MS for deliberate retries (e.g. FatiaoAI
+  // auto-connect retrying once after Steam finishes signing in).
+  retrySteamInitIfFailed(opts?.force ? { force: true } : undefined)
   let profile: SteamProfile
   try {
     if (isHelperMode()) {
@@ -398,8 +400,14 @@ export async function getSteamProfileAsync(): Promise<SteamProfile> {
  * Entitlement handshake entry point for the future quota backend (see AGENTS.md
  * "付费额度接入契约"): the renderer hands the ticket to the backend, which
  * resolves the steamID via Valve and checks ownership there.
+ *
+ * A failed init is retried first, exactly like getSteamProfileAsync(): without
+ * this the negative init cache kept every later `steam_ticket` / `steam:authTicket`
+ * call stuck on `no-steam` for the lifetime of the process. `force` bypasses
+ * STEAM_RETRY_COOLDOWN_MS for callers that already waited past it (or are about
+ * to hand Steam a deliberate, user-initiated retry).
  */
-export async function getSteamAuthTicketAsync(): Promise<SteamTicketResult> {
+export async function getSteamAuthTicketAsync(opts?: { force?: boolean }): Promise<SteamTicketResult> {
   try {
     if (isHelperMode()) {
       const { steamHelperHost } = await import('./steamHelper/helperHost')
@@ -412,6 +420,7 @@ export async function getSteamAuthTicketAsync(): Promise<SteamTicketResult> {
       )
     }
     if (!hasSteamLaunchContext()) return { ok: false, reason: 'no-steam' }
+    retrySteamInitIfFailed(opts?.force ? { force: true } : undefined)
     const client = getSteamClient()
     if (!client) return { ok: false, reason: 'no-steam' }
     return await readSteamAuthTicket(client as unknown as SteamProfileClient)
