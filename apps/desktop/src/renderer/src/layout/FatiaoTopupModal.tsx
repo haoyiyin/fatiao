@@ -16,7 +16,6 @@ import { Modal } from 'antd'
 import { t } from '../i18n/i18n'
 import { formatUsdAmount, buildFatiaoWebUrl, type FatiaoBalanceView } from './quotaRingModel'
 import {
-  formatFeePercent,
   hasPackFeeMarkup,
   normalizePacksCatalog,
   parseSteamTopupErrorCode,
@@ -382,7 +381,6 @@ export function FatiaoTopupModal({
   const balanceDisplay = balanceView
     ? formatUsdAmount(balanceView.availableUsd)
     : t(locale, 'oauth.quota.unavailable')
-  const feePercent = formatFeePercent(catalog?.platformFeeBps ?? 0)
 
   return (
     <Modal
@@ -423,27 +421,36 @@ export function FatiaoTopupModal({
           <div className="ft-topup-grid" data-ft-topup-grid="1">
             {catalog.packs.map((pack) => {
               // 1:1 face-value packs (`chargeCents === creditCents`) show one price;
-              // only a grossed-up pack shows the charge and the fee subtitle.
+              // only a grossed-up pack shows the pay price, credited amount and fee note.
               const feeMarkup = hasPackFeeMarkup(pack)
               return (
                 <button
                   key={pack.packId}
                   type="button"
-                  className={`ft-topup-pack${activePackId === pack.packId ? ' ft-topup-pack--active' : ''}`}
+                  className={`ft-topup-pack${feeMarkup ? ' ft-topup-pack--markup' : ''}${activePackId === pack.packId ? ' ft-topup-pack--active' : ''}`}
                   data-ft-topup-pack={pack.packId}
                   disabled={!packsEnabled || busy}
                   onClick={() => { void handleSelectPack(pack) }}
                 >
-                  <span className="ft-topup-pack-credit" data-ft-topup-pack-credit={pack.packId}>{pack.creditUsd}</span>
                   {feeMarkup && (
-                    <span className="ft-topup-pack-charge" data-ft-topup-pack-charge={pack.packId}>{pack.chargeUsd}</span>
+                    <span className="ft-topup-pack-charge" data-ft-topup-pack-charge={pack.packId}>
+                      {t(locale, 'oauth.fatiao.topup.payAmount', { amount: pack.chargeUsd })}
+                    </span>
+                  )}
+                  {feeMarkup && (
+                    <span className="ft-topup-pack-credit" data-ft-topup-pack-credit={pack.packId}>
+                      {t(locale, 'oauth.fatiao.topup.creditAmount', { amount: pack.creditUsd })}
+                    </span>
                   )}
                   {feeMarkup && (
                     <span className="ft-topup-pack-fee" data-ft-topup-pack-fee={pack.packId}>
-                      {t(locale, 'oauth.fatiao.topup.feeNote', { percent: feePercent })}
+                      {t(locale, 'oauth.fatiao.topup.feeNote')}
                     </span>
                   )}
-                  {pack.description && <span className="ft-topup-pack-desc">{pack.description}</span>}
+                  {!feeMarkup && (
+                    <span className="ft-topup-pack-credit" data-ft-topup-pack-credit={pack.packId}>{pack.creditUsd}</span>
+                  )}
+                  {!feeMarkup && pack.description && <span className="ft-topup-pack-desc">{pack.description}</span>}
                 </button>
               )
             })}
