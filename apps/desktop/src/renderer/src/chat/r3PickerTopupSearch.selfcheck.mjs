@@ -50,7 +50,7 @@ const sidebarSrc = read('..', 'layout', 'LeftSidebar.tsx')
 
 // ── 1. parallel IPC + non-blocking local catalogue reload ────────────────────
 const fetchStart = hookSrc.indexOf('async function fetchOptions')
-const fetchEnd = hookSrc.indexOf('// When the catalogue refresh reports', fetchStart)
+const fetchEnd = hookSrc.indexOf('let lastLiveRefreshAt', fetchStart)
 const fetchBody = fetchStart >= 0 && fetchEnd > fetchStart ? hookSrc.slice(fetchStart, fetchEnd) : ''
 check('fetchOptions exists', () => assert.ok(fetchBody.length > 0))
 check('Promise.all batch has no inline await (calls dispatch in parallel)', () => {
@@ -68,6 +68,16 @@ check('fetchOptions reads the fast cached catalogue snapshot (refresh: false)', 
 })
 check('forced fetchOptions kicks off the live remote refresh in the background', () => {
   assert.match(fetchBody, /if \(force && !liveRefreshDrivenReload\)\s*\{\s*void refreshFatiaoAiLive\(\{\s*force:\s*true\s*\}\)/)
+})
+check('fetchOptions defers the live remote refresh until after the cached snapshot resolves and notifies', () => {
+  const notifyAt = fetchBody.indexOf('notifySnapshotListeners()')
+  const cachedCatalogCallAt = fetchBody.search(/modelAuthFatiaoAiPublicCatalog\?\.\(\{\s*refresh:\s*false\s*\}\)/)
+  const liveRefreshAt = fetchBody.search(/void refreshFatiaoAiLive\(\{\s*force:\s*true\s*\}\)/)
+  assert.ok(notifyAt >= 0, 'notifySnapshotListeners() missing from fetchOptions')
+  assert.ok(cachedCatalogCallAt >= 0, 'cached catalogue IPC call missing from fetchOptions')
+  assert.ok(liveRefreshAt >= 0, 'live refresh call missing from fetchOptions')
+  assert.ok(notifyAt < liveRefreshAt, 'notifySnapshotListeners must run before the live refresh starts')
+  assert.ok(cachedCatalogCallAt < liveRefreshAt, 'local refresh:false catalogue call must precede the live refresh')
 })
 
 // ── 2. ModelPicker clamps active when visibleOptions shrinks ─────────────────

@@ -65,16 +65,23 @@ class FakeWc {
   constructor() {
     this._url = ''
     this._reject = null
+    this._destroyed = false
+    this._destroyOnReject = false
   }
   loadURL(u) {
     if (this._reject) {
+      if (this._destroyOnReject) this._destroyed = true
       const e = this._reject
       return Promise.reject(e)
     }
     this._url = u
     return Promise.resolve()
   }
+  isDestroyed() {
+    return this._destroyed
+  }
   getURL() {
+    if (this._destroyed) throw new TypeError('Object has been destroyed')
     return this._url
   }
   on() {}
@@ -133,6 +140,19 @@ wc._reject = Object.assign(new Error('ERR_NAME_NOT_RESOLVED'), { code: -105 })
 wc._url = 'http://localhost:5173/s/a'
 const real = await pool.navigateTab(created.tabId, 'http://nope.invalid/')
 assert(real.ok === false, 'navigateTab fails on a real navigation error')
+
+// destroyed mid-navigation: loadURL rejects while the webContents becomes destroyed;
+// getURL() throws TypeError('Object has been destroyed'). navigateTab must resolve
+// cleanly to a failure (no uncaught rejection from reading getURL on a dead wc).
+wc._url = 'http://localhost:5173/s/d'
+wc._reject = Object.assign(new Error("ERR_ABORTED (-3) loading 'http://localhost:5173/s/d'"), { code: -3 })
+wc._destroyOnReject = true
+const destroyedMidNav = await pool.navigateTab(created.tabId, 'http://localhost:5173/s/d')
+assert(destroyedMidNav.ok === false, 'navigateTab resolves failure when wc is destroyed mid-navigation')
+assert(destroyedMidNav.message === 'Browser tab closed', 'destroyed wc returns Browser tab closed')
+wc._destroyOnReject = false
+wc._destroyed = false
+wc._reject = null
 
 pool.destroyAll()
 console.log('\nbrowserTabPool.selfcheck: all passed')

@@ -953,6 +953,9 @@ export async function navigateTab(
   if (!s.ok) return { ok: false, message: s.message }
   // Apply clean Chrome User-Agent on entry view
   const wc = entry.view.webContents
+  if (typeof wc.isDestroyed === 'function' && wc.isDestroyed()) {
+    return { ok: false, message: 'Browser tab closed' }
+  }
   if (typeof wc.getUserAgent === 'function' && typeof wc.setUserAgent === 'function') {
     try {
       const currentUa = wc.getUserAgent()
@@ -971,10 +974,19 @@ export async function navigateTab(
     await wc.loadURL(s.url)
     return { ok: true }
   } catch (err) {
-    const failure = classifyNavigationOutcome(err, wc.getURL())
+    if (typeof wc.isDestroyed === 'function' && wc.isDestroyed()) {
+      return { ok: false, message: 'Browser tab closed' }
+    }
+    let landedUrl = ''
+    try {
+      landedUrl = typeof wc.getURL === 'function' ? wc.getURL() : ''
+    } catch {
+      landedUrl = ''
+    }
+    const failure = classifyNavigationOutcome(err, landedUrl)
     if (!failure) {
       // ERR_ABORTED after the page actually loaded/replaced — not a failure.
-      console.info('[browser] loadURL superseded (ERR_ABORTED); landed on', wc.getURL())
+      console.info('[browser] loadURL superseded (ERR_ABORTED); landed on', landedUrl)
       return { ok: true }
     }
     console.warn('[browser] loadURL failed:', err)

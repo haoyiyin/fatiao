@@ -1083,7 +1083,7 @@ function bootstrap(): void {
     registerPluginAskIpc(dataRoot, ipcMain)
     // PORT A: generic renderer → pack service RPC.
     registerPluginCallIpc(() => dataRoot, () => mainWindow)
-    registerWorkshopIpc(dataRoot)
+    registerWorkshopIpc(dataRoot, () => mainWindow)
     registerSteamProfileIpc(() => mainWindow)
     registerSteamMicrotxnIpc(() => mainWindow)
     registerBrowserIpc(() => mainWindow)

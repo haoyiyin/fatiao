@@ -371,9 +371,6 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
   // A forced reload (custom model CRUD / login / explicit refresh) must update the
   // picker from the cached snapshot immediately; the live HTTPS catalogue refresh
   // runs in the background and patches the snapshot when it returns.
-  if (force && !liveRefreshDrivenReload) {
-    void refreshFatiaoAiLive({ force: true })
-  }
   const resolvedLocale = locale ?? getCurrentLocale()
   const persisted = await persistedChatSelection()
   const catalogPromise: Promise<unknown> | undefined =
@@ -561,6 +558,13 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
     cachedHasLiveFatiaoCatalog || (!isFallback && catalogModels.length > 0)
   cachedOptions = orderedOpts
   notifySnapshotListeners()
+  // Kick off the live remote refresh only AFTER the fast cached snapshot has
+  // resolved and notified listeners: starting it before the `{ refresh: false }`
+  // call lets it win the in-flight coalescing slot and stall the local reload
+  // behind a cold/expired HTTPS catalogue fetch.
+  if (force && !liveRefreshDrivenReload) {
+    void refreshFatiaoAiLive({ force: true })
+  }
 
   return orderedOpts
 }

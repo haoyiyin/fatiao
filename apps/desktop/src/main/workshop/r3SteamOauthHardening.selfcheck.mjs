@@ -255,16 +255,75 @@ try {
   })
 
   // ── (6) workshop IPC sender checks ───────────────────────────────────
-  await test('(6) workshop:status and workshop:list reject untrusted senders (source pin)', async () => {
+  await test('(6) workshop handlers resolve the main window via getMainWindow and reject untrusted senders', async () => {
     const src = read('./workshopIpc.ts')
+    assert.match(
+      src,
+      /export function registerWorkshopIpc\(\s*dataRoot: string,\s*getMainWindow\?: \(\) => BrowserWindow \| null,?\s*\): void/,
+      'registerWorkshopIpc must accept optional getMainWindow getter',
+    )
+    assert.match(
+      src,
+      /const resolveMainContents = \(\) => \{\s*const win = getMainWindow \? getMainWindow\(\) : BrowserWindow\.getAllWindows\(\)\[0\][\s\S]{0,200}return win\.webContents \?\? null/,
+      'resolveMainContents must prefer getMainWindow with getAllWindows fallback',
+    )
     const statusBlock = src.slice(src.indexOf("'workshop:status'"), src.indexOf("'workshop:list'"))
     const listBlock = src.slice(src.indexOf("'workshop:list'"), src.indexOf("'workshop:install'"))
     for (const [name, block] of [['workshop:status', statusBlock], ['workshop:list', listBlock]]) {
       assert.match(block, /isTrustedSender\(e\.senderFrame \?\? e\.sender, mainContents\)/, `${name} must guard with isTrustedSender`)
       assert.match(block, /E_IPC_SENDER/, `${name} must return E_IPC_SENDER`)
     }
-    // Negative control: all seven handlers are guarded now.
+    // Negative control: all seven handlers are guarded, use resolveMainContents,
+    // and no handler reads BrowserWindow.getAllWindows()[0] directly.
     assert.equal((src.match(/isTrustedSender\(e\.senderFrame \?\? e\.sender, mainContents\)/g) || []).length, 7)
+    assert.equal((src.match(/ipcMain\.handle\(/g) || []).length, 7)
+    assert.equal((src.match(/E_IPC_SENDER/g) || []).length, 7)
+    assert.equal((src.match(/const mainContents = resolveMainContents\(\)/g) || []).length, 7)
+    assert.equal(
+      (src.match(/BrowserWindow\.getAllWindows\(\)\[0\]/g) || []).length,
+      1,
+      'only the resolveMainContents fallback may use BrowserWindow.getAllWindows()[0]',
+    )
+    const indexSrc = read('../index.ts')
+    assert.match(indexSrc, /registerWorkshopIpc\(dataRoot, \(\) => mainWindow\)/, 'index.ts must pass the mainWindow getter')
+
+    // Runtime check: hidden probeHost window at index 0, main window at index 1.
+    const { isTrustedSender } = await import('../ipcSender.ts')
+    const probeHost = {
+      isDestroyed: () => false,
+      webContents: { id: 22, mainFrame: { frameTreeNodeId: 22 } },
+    }
+    const mainWindow = {
+      isDestroyed: () => false,
+      webContents: { id: 11, mainFrame: { frameTreeNodeId: 11 } },
+    }
+    const windows = [probeHost, mainWindow]
+    const resolveMainContents = (getMainWindow) => {
+      const win = getMainWindow ? getMainWindow() : windows[0]
+      if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return null
+      return win.webContents ?? null
+    }
+    const resolved = resolveMainContents(() => mainWindow)
+    assert.equal(
+      isTrustedSender(mainWindow.webContents, resolved),
+      true,
+      'getMainWindow resolution must accept the real main renderer when probeHost is index 0',
+    )
+    assert.equal(
+      isTrustedSender(probeHost.webContents, resolved),
+      false,
+      'getMainWindow resolution must reject the hidden probeHost webContents',
+    )
+    assert.equal(
+      isTrustedSender(mainWindow.webContents, windows[0].webContents),
+      false,
+      'negative control: index-0 lookup would reject the main renderer',
+    )
+    assert.equal(
+      resolveMainContents(() => ({ isDestroyed: () => true, webContents: mainWindow.webContents })),
+      null,
+      'destroyed main window resolves to null (fail closed)',
+    )
   })
 
   // ── (3) async disposeOAuthHost ───────────────────────────────────────
