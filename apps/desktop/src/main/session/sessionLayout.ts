@@ -1,9 +1,12 @@
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   rmdirSync,
@@ -11,7 +14,24 @@ import {
   writeFileSync,
 } from 'fs'
 import { createHash } from 'crypto'
-import { basename, join } from 'path'
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  win32 as pathWin32,
+} from 'path'
+
+interface PathApi {
+  resolve(...paths: string[]): string
+  relative(from: string, to: string): string
+  dirname(p: string): string
+  basename(p: string): string
+  join(...paths: string[]): string
+  isAbsolute(p: string): boolean
+}
 
 /**
  * Single source of truth for the on-disk artifacts a session folder holds.
@@ -71,15 +91,102 @@ export function getSessionArtifactBase(): string | undefined {
   return artifactBase
 }
 
+const pathPosix = { resolve, relative, dirname, basename, join, isAbsolute }
+
+function isWindowsAbsolutePath(p: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(p) || /^\\\\/.test(p)
+}
+
+/**
+ * Resolve symlinks for a path, falling back to the nearest existing ancestor
+ * plus the remaining segments when the leaf does not exist yet. Mirrors what
+ * the OS would resolve if the path were created at that location.
+ */
+function resolveRealPath(absPath: string, api: PathApi): string {
+  try {
+    return realpathSync.native(absPath)
+  } catch {
+    // Walk up until an existing ancestor resolves, then re-append the tail.
+  }
+  const tail: string[] = []
+  let current = absPath
+  while (true) {
+    const parent = api.dirname(current)
+    if (parent === current) break
+    tail.unshift(api.basename(current))
+    current = parent
+    try {
+      return api.join(realpathSync.native(current), ...tail)
+    } catch {
+      // keep walking up
+    }
+  }
+  return absPath
+}
+
+interface ResolvedPathPair {
+  rel: string
+  api: PathApi
+  absParent: string
+  absCandidate: string
+  useFs: boolean
+}
+
+/** Resolve both sides + symlinks, then compute the platform-relative path. */
+function resolvePathPair(parent: string, candidate: string): ResolvedPathPair {
+  const winStyle = isWindowsAbsolutePath(parent) && isWindowsAbsolutePath(candidate)
+  const api: PathApi = winStyle ? pathWin32 : pathPosix
+  const caseFold = winStyle || process.platform === 'win32' || process.platform === 'darwin'
+  const absParent = api.resolve(parent)
+  const absCandidate = api.resolve(candidate)
+  const useFs = !winStyle || process.platform === 'win32'
+  const realParent = useFs ? resolveRealPath(absParent, api) : absParent
+  const realCandidate = useFs ? resolveRealPath(absCandidate, api) : absCandidate
+  const fold = (value: string): string => (caseFold ? value.toLowerCase() : value)
+  const rel = api.relative(fold(realParent), fold(realCandidate))
+  return { rel, api, absParent, absCandidate, useFs }
+}
+
+function isChildRelative(rel: string, api: PathApi): boolean {
+  return rel !== '' && !rel.startsWith('..') && !api.isAbsolute(rel)
+}
+
 /** Keep a marker from pointing the app at anywhere but the configured base. */
 export function pathIsInside(parent: string, candidate: string): boolean {
-  const p = parent.toLowerCase().replace(/[\\/]+$/, '')
-  const c = candidate.toLowerCase().replace(/[\\/]+$/, '')
-  return c === p || c.startsWith(`${p}\\`) || c.startsWith(`${p}/`)
+  if (!parent.trim() || !candidate.trim()) return false
+  const { rel, api } = resolvePathPair(parent, candidate)
+  return rel === '' || isChildRelative(rel, api)
+}
+
+/** A dangling final symlink needs an explicit readlink check (realpath fails ENOENT). */
+function symlinkTargetEscapesBase(
+  baseAbs: string,
+  candidateAbs: string,
+  api: PathApi,
+  caseFold: boolean,
+): boolean {
+  try {
+    if (!lstatSync(candidateAbs).isSymbolicLink()) return false
+    const link = readlinkSync(candidateAbs)
+    const target = api.resolve(api.dirname(candidateAbs), link)
+    const realBase = resolveRealPath(baseAbs, api)
+    const realTarget = resolveRealPath(target, api)
+    const fold = (value: string): string => (caseFold ? value.toLowerCase() : value)
+    const rel = api.relative(fold(realBase), fold(realTarget))
+    return !isChildRelative(rel, api)
+  } catch {
+    return false
+  }
 }
 
 function isInsideBase(base: string, candidate: string): boolean {
-  return pathIsInside(base, candidate)
+  if (!base.trim() || !candidate.trim()) return false
+  const winStyle = isWindowsAbsolutePath(base) && isWindowsAbsolutePath(candidate)
+  const caseFold = winStyle || process.platform === 'win32' || process.platform === 'darwin'
+  const { rel, api, absParent, absCandidate, useFs } = resolvePathPair(base, candidate)
+  if (!isChildRelative(rel, api)) return false
+  if (useFs && symlinkTargetEscapesBase(absParent, absCandidate, api, caseFold)) return false
+  return true
 }
 
 /**
@@ -162,7 +269,15 @@ export function relocateSessionArtifacts(sessionDir: string): string | undefined
 
 /** The most recently recorded root for a session, when there is one. */
 export function removeRelocatedArtifacts(sessionDir: string, recorded?: string): void {
-  const root = recorded ?? readSessionArtifactRoot(sessionDir)
+  let root: string | undefined
+  if (recorded !== undefined) {
+    // Never trust a caller-supplied path: it must still live strictly inside
+    // the configured relocation base (the marker is untrusted disk input).
+    if (!artifactBase || !isInsideBase(artifactBase, recorded)) return
+    root = recorded
+  } else {
+    root = readSessionArtifactRoot(sessionDir)
+  }
   if (!root) return
   try {
     rmSync(root, { recursive: true, force: true })

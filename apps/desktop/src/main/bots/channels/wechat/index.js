@@ -49,7 +49,7 @@ import { createCommands } from './commands.js'
 import { createDrainer } from './drain.js'
 import { createHooks, CHANNEL_APPENDIX } from './hooks.js'
 import { createInboundPipeline } from './inbound.js'
-import { createLoginFlow, isAbortLike, pairingPatch } from './login.js'
+import { assertSafeLoginUrl, createLoginFlow, isAbortLike, pairingPatch } from './login.js'
 import { createSendFileTool } from './sendfile.js'
 import { clearAllSessions } from './sessionmap.js'
 import {
@@ -954,10 +954,11 @@ export function createRuntime(deps) {
         }
       }
       if (!snap?.url) throw new Error('没有可打开的登录链接')
+      const safeUrl = assertSafeLoginUrl(snap.url)
       const electron = await deps.hostRequire('electron')
       const shell = electron?.shell
       if (!shell || typeof shell.openExternal !== 'function') throw new Error('无法打开浏览器')
-      await shell.openExternal(snap.url)
+      await shell.openExternal(safeUrl)
       return { ok: true }
     },
   }

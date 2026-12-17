@@ -6,7 +6,7 @@
  * `desktopView.selfcheck.mjs` drive the real handlers on plain node with a fake ipc
  * face (same split as `session/ingest.ts` vs `sessionIpc.ts`).
  */
-import { BrowserWindow, app, clipboard, ipcMain } from 'electron'
+import { BrowserWindow, clipboard, ipcMain } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { activePackBackends } from '../plugins/hostBridge'
@@ -143,7 +143,7 @@ function containerHost(): DesktopViewContainerHost {
 }
 
 /** App quit: stop the containers WE started (a dev-owned desktop is left alone). */
-async function disposeContainerDesktop(): Promise<void> {
+export async function disposeContainerDesktop(): Promise<void> {
   const manager = containerDesktop
   containerDesktop = null
   if (!manager) return
@@ -208,10 +208,12 @@ function hostDeps(): DesktopViewHostDeps {
 /**
  * Register `desktopView:*` + lifecycle cleanup.
  *
- * Cleanup is bound to (a) `before-quit`, (b) the main window's `close`/`closed`, and
- * (c) `session:…` deletion indirectly: the session store calls `closeDesktopViewForSessions`.
- * Every path funnels into `disposeDesktopView`, so a parked agent mutex is always
- * released and the frame timer is always cleared — no orphaned 2 fps capture loop.
+ * Cleanup is bound to (a) index.ts's central before-quit barrier (which awaits
+ * `disposeDesktopView` + `disposeContainerDesktop`), (b) the main window's
+ * `close`/`closed`, and (c) `session:…` deletion indirectly: the session store
+ * calls `closeDesktopViewForSessions`. Every path funnels into
+ * `disposeDesktopView`, so a parked agent mutex is always released and the
+ * frame timer is always cleared — no orphaned 2 fps capture loop.
  */
 export function registerDesktopViewIpc(getWin: () => BrowserWindow | null): void {
   const bridge: DesktopViewBridge = {
@@ -266,11 +268,8 @@ export function registerDesktopViewIpc(getWin: () => BrowserWindow | null): void
     },
   })
 
-  // (a) app quit
-  app.on('before-quit', () => {
-    void disposeDesktopView()
-    void disposeContainerDesktop()
-  })
+  // (a) app quit is awaited centrally by index.ts's bounded barrier (no
+  // standalone fire-and-forget before-quit listener here).
   // (b) window close — the panel's frames and its parked agent mutex die with it.
   const win = getWin()
   if (win && !win.isDestroyed()) {
@@ -280,6 +279,8 @@ export function registerDesktopViewIpc(getWin: () => BrowserWindow | null): void
   }
 }
 
+
+export { disposeDesktopView }
 
 /** Export for renderer IPC - purge bot desktop data */
 export async function purgeBotDesktopData(botId: string): Promise<void> {

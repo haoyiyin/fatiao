@@ -25,6 +25,35 @@ export const LOGIN_REFRESH_MAX = 3
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/**
+ * Validate a login URL with `new URL` and require the https: scheme before it
+ * is stored or handed to shell.openExternal. Non-https schemes (file:, smb:,
+ * javascript:, http:, custom schemes) throw a structured error instead.
+ */
+export function assertSafeLoginUrl(raw, label = '登录链接') {
+  const value = typeof raw === 'string' ? raw.trim() : ''
+  if (!value) {
+    const err = new Error(`${label}为空`)
+    err.code = 'E_WECHAT_LOGIN_URL_MISSING'
+    throw err
+  }
+  let parsed
+  try {
+    parsed = new URL(value)
+  } catch {
+    const err = new Error(`${label}不是有效的 URL`)
+    err.code = 'E_WECHAT_LOGIN_URL_INVALID'
+    throw err
+  }
+  if (parsed.protocol !== 'https:') {
+    const err = new Error(`${label}必须使用 https: 协议（拒绝 ${parsed.protocol || '未知协议'}）`)
+    err.code = 'E_WECHAT_LOGIN_URL_SCHEME'
+    err.scheme = parsed.protocol
+    throw err
+  }
+  return value
+}
+
 /** Normalizes a redirect host into a base URL. */
 export function normalizeBase(host) {
   const s = String(host || '').trim()
@@ -141,10 +170,11 @@ export function createLoginFlow(deps) {
     const content = String(qr.qrcode_img_content || qr.qrcode || '')
     if (!content) throw new Error('登录接口没有返回二维码内容')
     if (myGen !== gen) return snapshot() // superseded while awaiting
+    const safeUrl = assertSafeLoginUrl(content)
     const qrcode = String(qr.qrcode || '')
     loginState = {
       qrcode,
-      url: content,
+      url: safeUrl,
       status: 'wait',
       startedAt: now(),
       expiresAt: now() + LOGIN_TTL_MS,
@@ -206,10 +236,11 @@ export function createLoginFlow(deps) {
           if (myGen !== gen) return // logged out / restarted while we awaited
           currentQr = String(fresh.qrcode || '')
           const content = String(fresh.qrcode_img_content || currentQr)
+          const safeUrl = assertSafeLoginUrl(content)
           setLoginState({
             status: 'wait',
             qrcode: currentQr,
-            url: content,
+            url: safeUrl,
             qr: qrMatrixText(content),
             expiresAt: now() + LOGIN_TTL_MS,
           })

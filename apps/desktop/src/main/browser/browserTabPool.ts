@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from 'crypto'
 import { pathToFileURL } from 'url'
-import { isAbsolute } from 'path'
+import { isAbsolute, join } from 'path'
+import { existsSync } from 'fs'
 import { WebContentsView, session, type WebContents, type BrowserWindow } from 'electron'
 // Namespace import ON PURPOSE (#273): the probe host needs `BrowserWindow` at RUNTIME,
 // but a static named import would break every plain-node selfcheck whose electron stub
@@ -589,11 +590,53 @@ export function getActiveTabIdForBot(botId?: string | null): string | null {
   return botTabs[botTabs.length - 1]
 }
 
+export const PURGE_PARTITION_TIMEOUT_MS = 3000
+
+function partitionFolderName(partition: string): string {
+  return partition.startsWith('persist:') ? partition.slice('persist:'.length) : partition
+}
+
+/**
+ * Whether Electron already materialized this partition under
+ * <userData>/Partitions/<name>. Returns null when app.getPath is unavailable
+ * (plain-node selfchecks) so callers fall back to the legacy clear path.
+ */
+function partitionDirExists(partition: string): boolean | null {
+  try {
+    const appObj = (electronRuntime as { app?: { getPath?: (name: string) => unknown } }).app
+    if (!appObj || typeof appObj.getPath !== 'function') return null
+    const userData = appObj.getPath('userData')
+    if (typeof userData !== 'string' || !userData) return null
+    const folder = partitionFolderName(partition)
+    const names = folder === partition ? [folder] : [folder, partition]
+    return names.some((name) => existsSync(join(userData, 'Partitions', name)))
+  } catch {
+    return null
+  }
+}
+
+function withTimeout(promise: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise.then(
+      () => undefined,
+      () => undefined,
+    ),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms)
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
+
 /**
  * Purge browser data for a specific bot.
  * - Refuses to purge 'default' bot
  * - Destroys all open tabs belonging to the bot
  * - Clears Electron partition storage/cache via session.clearStorageData()
+ *   (bounded by a short timeout; skipped entirely when no tab ever created the
+ *   partition, so deleting a never-used bot does not create an empty profile)
  * - Removes that bot's history file via clearHistory(botId)
  */
 export async function purgeBotBrowserData(botId: string): Promise<void> {
@@ -606,17 +649,39 @@ export async function purgeBotBrowserData(botId: string): Promise<void> {
   
   // Destroy all tabs belonging to this bot
   const botTabIds = getTabIdsForBot(normalized)
+  const hadOpenTabs = botTabIds.length > 0
   for (const tabId of botTabIds) {
     destroyTab(tabId)
   }
   
-  // Clear partition storage & cache (wrapped in try/catch for non-Electron selfchecks)
-  try {
-    const s = session.fromPartition(partition)
-    await s.clearStorageData()
-    await s.clearCache()
-  } catch {
-    // ignore - may fail in selfcheck environments without full Electron
+  // A never-opened bot must not cause session.fromPartition() to create an
+  // empty Partitions/<name> directory on disk just to clear nothing.
+  const partitionOnDisk = hadOpenTabs ? true : partitionDirExists(partition)
+  if (partitionOnDisk !== false) {
+    // Clear partition storage & cache (wrapped in try/catch for non-Electron selfchecks)
+    try {
+      const s = session.fromPartition(partition)
+      const clears: Promise<void>[] = []
+      if (typeof s.clearStorageData === 'function') {
+        clears.push(
+          withTimeout(
+            Promise.resolve().then(() => s.clearStorageData()),
+            PURGE_PARTITION_TIMEOUT_MS,
+          ),
+        )
+      }
+      if (typeof s.clearCache === 'function') {
+        clears.push(
+          withTimeout(
+            Promise.resolve().then(() => s.clearCache()),
+            PURGE_PARTITION_TIMEOUT_MS,
+          ),
+        )
+      }
+      if (clears.length > 0) await Promise.all(clears)
+    } catch {
+      // ignore - may fail in selfcheck environments without full Electron
+    }
   }
   
   // Clear history for this bot

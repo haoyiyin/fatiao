@@ -28,6 +28,7 @@ import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc, isTrustedSender } from './agentIpc'
+import { isTrustedAppUrl } from './ipcSender'
 import { setSettingsDataRoot } from './settings/store'
 import { setArtifactDataRoot, setArtifactIndexHook, sweepOrphanArtifactBlobs } from './artifact/store'
 import { registerLibraryIpc } from './library/ipc'
@@ -86,8 +87,13 @@ import { registerA2aIpc } from './bots/a2aIpc'
 // #251 — the retired `agents` pack's channels are host code under `bots/channels/`.
 import { registerChannelsIpc } from './bots/channels/ipc'
 import { shutdownChannelManager } from './bots/channels/manager'
-import { registerDesktopViewIpc } from './desktopView/ipc'
+import {
+  registerDesktopViewIpc,
+  disposeDesktopView,
+  disposeContainerDesktop,
+} from './desktopView/ipc'
 import { registerWorkspaceIpc } from './workspace/ipc'
+import { stopAllWorkspaces } from './workspace/registry'
 import { registerWindowIpc } from './windowIpc'
 import {
   computeInitialBounds,
@@ -705,6 +711,17 @@ function createWindow({ bounds, maximized, dataRoot }: CreateWindowOptions): voi
     return { action: 'deny' }
   })
 
+  // Navigation guard: the app window may only stay on the packaged renderer or
+  // the configured dev renderer origin. External links go through the
+  // setWindowOpenHandler above; webview attachment is never allowed.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const allowedDevOrigin = is.dev ? process.env['ELECTRON_RENDERER_URL'] : ''
+    if (!isTrustedAppUrl(url, allowedDevOrigin)) event.preventDefault()
+  })
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault()
+  })
+
   // HMR in dev, file:// in prod
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
     mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
@@ -1233,21 +1250,39 @@ app.on('before-quit', (e) => {
     const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
     void (async () => {
       try {
-        disposeOAuthHost()
-      } catch (err) {
-        console.error('[before-quit] OAuth dispose failed:', err)
-      }
-      try {
         await Promise.race([shutdownMcpRuntime(), delay(2500)])
       } catch (err) {
         console.error('[before-quit] MCP shutdown failed:', err)
       }
-      // Remaining sync cleanups; lifecycle emit + channel shutdown are bounded-await.
+      // Remaining sync cleanups; all async teardown is bounded-await in one
+      // barrier so no module can register a standalone fire-and-forget quit
+      // listener that races the final re-quit.
       setRunActivityObserver(null)
       releasePowerBlocker()
+      const disposeOAuthBounded = (): Promise<void> => {
+        try {
+          // Sibling lanes made disposeOAuthHost async; Promise.resolve keeps
+          // this source compatible with both sync and Promise<void> signatures.
+          return Promise.resolve(disposeOAuthHost())
+        } catch (err) {
+          return Promise.reject(err)
+        }
+      }
       try {
         await Promise.race([
           Promise.allSettled([
+            disposeOAuthBounded().catch((err) =>
+              console.error('[before-quit] OAuth dispose failed:', err),
+            ),
+            stopAllWorkspaces().catch((err) =>
+              console.error('[before-quit] workspace stop failed:', err),
+            ),
+            disposeDesktopView().catch((err) =>
+              console.error('[before-quit] desktop view dispose failed:', err),
+            ),
+            disposeContainerDesktop().catch((err) =>
+              console.error('[before-quit] container desktop dispose failed:', err),
+            ),
             emitHostLifecycle({ type: 'before-quit' }).catch((err) =>
               console.error('[before-quit] lifecycle emit failed:', err),
             ),
