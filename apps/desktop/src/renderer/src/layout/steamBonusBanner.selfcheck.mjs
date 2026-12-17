@@ -156,6 +156,11 @@ async function mount() {
 console.log('\n[1] shouldShowSteamBonusBanner')
 check('Steam owner + FatiaoAI not connected → visible', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: false, dismissed: false }) === true)
 check('Steam owner + FatiaoAI connected → hidden', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: false }) === false)
+check('Steam owner + FatiaoAI connected + claimable → visible', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: false, fatiaoAiBonusStatus: 'claimable' }) === true)
+for (const _st of ['stage1_granted', 'unlocked', 'frozen', 'ineligible', null]) {
+  check(`Steam owner + FatiaoAI connected + ${_st} → hidden`, shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: false, fatiaoAiBonusStatus: _st }) === false)
+}
+check('Steam owner + FatiaoAI connected + claimable + dismissed → hidden', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: true, dismissed: true, fatiaoAiBonusStatus: 'claimable' }) === false)
 check('no Steam entitlement → hidden (strict)', shouldShowSteamBonusBanner({ steamEntitled: false, fatiaoAiSignedIn: false, dismissed: false }) === false)
 check('not probed yet (steam null) → hidden, no first-paint flash', shouldShowSteamBonusBanner({ steamEntitled: null, fatiaoAiSignedIn: false, dismissed: false }) === false)
 check('not probed yet (fatiao null) → hidden', shouldShowSteamBonusBanner({ steamEntitled: true, fatiaoAiSignedIn: null, dismissed: false }) === false)

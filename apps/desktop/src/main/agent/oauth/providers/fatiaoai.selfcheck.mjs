@@ -20,7 +20,7 @@
 
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -38,6 +38,10 @@ import {
   fetchFatiaoAiPublicCatalog,
   PUBLIC_CATALOG_CACHE_TTL_MS,
   toFatiaoAiOAuthModels,
+  FATIAOAI_AUTOCONNECT_OPTOUT_FILENAME,
+  isFatiaoAiAutoConnectOptedOut,
+  setFatiaoAiAutoConnectOptOut,
+  tryAutoConnectFatiaoAiWithSteam,
 } from './fatiaoai.ts'
 import { OAuthCredentialExpiredError } from '../types.ts'
 import { isFallbackModelList } from './shared.ts'
@@ -1505,6 +1509,345 @@ try {
       isExpiredError,
     )
   })
+  // ───────────────────────────────────────────────────────────────────────────
+  // steam_ticket login + steam_bind while signed in + auto-connect
+  // ───────────────────────────────────────────────────────────────────────────
+
+  await test('login steam_ticket: no email/password, persona label, FatiaoAI plan, forwards with minted key', async () => {
+    const state = { forwardAuth: null, ticketBody: null }
+    const mock = await startServer(async (req, res) => {
+      const body = req.method === 'POST' ? await readBody(req) : ''
+      if (req.url === '/api/auth/steam/ticket') {
+        state.ticketBody = JSON.parse(body)
+        state.ticketAuth = req.headers.authorization
+        sendJson(res, 200, {
+          accessToken: 'steam-console-access',
+          refreshToken: 'steam-console-refresh',
+          expiresIn: 3600,
+          steam: { steamid64: '76561198000000001', permanent: false },
+        })
+        return
+      }
+      if (req.url === '/v2/account/keys') {
+        sendJson(res, 201, { key: { id: 'key_steam' }, secret: 'sk-fa-steam-key' })
+        return
+      }
+      if (req.url === '/v1/chat/completions') {
+        state.forwardAuth = req.headers.authorization
+        sendJson(res, 200, { ok: true })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({
+      origin: mock.origin,
+      credentialStore: store,
+      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'tickethex123' }),
+      getSteamPersonaName: async () => 'Steam Player One',
+    })
+    await adapter.login(loginContext({ method: 'steam_ticket' }))
+    assert.deepEqual(state.ticketBody, { ticket: 'tickethex123' })
+    const cred = store.data.get('fatiaoai-oauth')
+    assert.equal(cred.access, 'steam-console-access')
+    assert.equal(cred.refresh, 'steam-console-refresh')
+    assert.equal(cred.email, undefined)
+    assert.equal(cred.accountLabel, 'Steam Player One')
+    assert.equal(cred.plan, 'FatiaoAI')
+    assert.equal(cred.extra.consumerApiKey, 'sk-fa-steam-key')
+    assert.equal(cred.extra.authMethod, 'steam_ticket')
+    assert.equal(cred.extra.steamId64, '76561198000000001')
+
+    const res = await adapter.forwardRequest(
+      {
+        dataRoot: tempRoot,
+        signal: new AbortController().signal,
+        getCredential: async () => cred,
+        forceRefresh: async () => cred,
+        onResponse: async () => {},
+      },
+      { method: 'POST', path: '/v1/chat/completions', search: '', headers: { 'content-type': 'application/json' }, body: Buffer.from('{}') },
+    )
+    assert.equal(res.status, 200)
+    assert.equal(state.forwardAuth, 'Bearer sk-fa-steam-key')
+  })
+
+  await test('login steam_ticket: permanentOwner gives Steam plan and Steam label fallback; missing ticket throws E_NO_STEAM', async () => {
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/auth/steam/ticket') {
+        sendJson(res, 200, {
+          token: 'steam-token-alt',
+          refreshToken: 'steam-refresh-alt',
+          expiresIn: 3600,
+          steam: { steamid64: '76561198000000002', permanentOwner: true },
+        })
+        return
+      }
+      if (req.url === '/v2/account/keys') {
+        sendJson(res, 201, { key: { id: 'key_steam2' }, secret: 'sk-fa-steam-key2' })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({
+      origin: mock.origin,
+      credentialStore: store,
+      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'tickethex456' }),
+      getSteamPersonaName: async () => undefined,
+    })
+    await adapter.login(loginContext({ method: 'steam_ticket' }))
+    const cred = store.data.get('fatiaoai-oauth')
+    assert.equal(cred.access, 'steam-token-alt')
+    assert.equal(cred.plan, 'Steam')
+    assert.equal(cred.accountLabel, 'Steam')
+
+    const noTicket = createFatiaoAiOAuthAdapter({
+      origin: mock.origin,
+      credentialStore: makeStore(),
+      getSteamAuthTicket: async () => ({ ok: false, reason: 'no-steam' }),
+    })
+    await assert.rejects(() => noTicket.login(loginContext({ method: 'steam_ticket' })), /E_NO_STEAM: Steam auth ticket unavailable/)
+  })
+
+  await test('login steam_bind while signed in via steam_ticket: sends existing Bearer, reuses consumer key, upgrades to Steam+email', async () => {
+    const state = { bindAuth: null, bindBody: null, keyCalls: 0 }
+    const mock = await startServer(async (req, res) => {
+      const body = req.method === 'POST' ? await readBody(req) : ''
+      if (req.url === '/api/auth/steam/bind-email') {
+        state.bindAuth = req.headers.authorization
+        state.bindBody = JSON.parse(body)
+        sendJson(res, 200, {
+          accessToken: 'bound-access',
+          refreshToken: 'bound-refresh',
+          expiresIn: 3600,
+          user: { email: 'bound@example.com' },
+          steam: { steamid64: '76561198000000001', permanent: true },
+        })
+        return
+      }
+      if (req.url === '/v2/account/keys') {
+        state.keyCalls++
+        sendJson(res, 201, { key: { id: 'key_new' }, secret: 'sk-fa-new-key' })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    await store.modify('fatiaoai-oauth', async () => ({
+      type: 'oauth',
+      access: 'existing-steam-access',
+      refresh: 'existing-steam-refresh',
+      expires: Date.now() + 3600_000,
+      accountLabel: 'Steam Player One',
+      plan: 'FatiaoAI',
+      extra: { origin: mock.origin, consumerApiKey: 'sk-fa-existing-key', consumerKeyId: 'key_existing', steamId64: '76561198000000001', authMethod: 'steam_ticket' },
+    }))
+    const adapter = createFatiaoAiOAuthAdapter({
+      origin: mock.origin,
+      credentialStore: store,
+      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'tickethex789' }),
+    })
+    await adapter.login(loginContext({ method: 'steam_bind', email: 'bound@example.com', password: 'supersecret' }))
+    assert.equal(state.bindAuth, 'Bearer existing-steam-access')
+    assert.deepEqual(state.bindBody, { email: 'bound@example.com', password: 'supersecret', ticket: 'tickethex789' })
+    assert.equal(state.keyCalls, 0, 'existing consumer key must be reused for same steamId64')
+    const cred = store.data.get('fatiaoai-oauth')
+    assert.equal(cred.access, 'bound-access')
+    assert.equal(cred.email, 'bound@example.com')
+    assert.equal(cred.accountLabel, 'bound@example.com')
+    assert.equal(cred.plan, 'Steam')
+    assert.equal(cred.extra.consumerApiKey, 'sk-fa-existing-key')
+    assert.equal(cred.extra.consumerKeyId, 'key_existing')
+    assert.equal(cred.extra.authMethod, 'steam_bind')
+  })
+
+  await test('readQuota: permanentOwner fallback drives Steam plan and bonus note has steamPermanent + hasEmail', async () => {
+    const mock = await startServer(async (_req, res) => {
+      sendJson(res, 200, {
+        ...balancePayload,
+        user: { email: 'owner@example.com' },
+        steam: { linked: true, permanentOwner: true },
+      })
+    })
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
+    const snap = await adapter.readQuota(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ extra: { origin: mock.origin } }),
+    )
+    assert.equal(snap.plan, 'Steam')
+    assert.equal(snap.accountLabel, 'owner@example.com')
+    const note = JSON.parse(snap.windows[1].note)
+    assert.equal(note.steamPermanent, true)
+    assert.equal(note.hasEmail, true)
+  })
+
+  await test('logout sets opt-out; manual login clears it; auto-connect skips opted-out / signed-in / no-steam', async () => {
+    const dir = join(tempRoot, 'ac-main')
+    mkdirSync(dir, { recursive: true })
+    const mock = await startServer(async (req, res) => {
+      const body = req.method === 'POST' ? await readBody(req) : ''
+      if (req.url === '/v2/account/keys/key%2Flogout/revoke' || req.url.startsWith('/v2/account/keys/')) { sendJson(res, 200, {}); return }
+      if (req.url === '/api/auth/logout') { sendJson(res, 200, {}); return }
+      if (req.url === '/api/auth/email/login') {
+        sendJson(res, 200, { accessToken: 'manual-access', refreshToken: 'manual-refresh', expiresIn: 3600, user: { email: 'manual@example.com' } })
+        return
+      }
+      if (req.url === '/v2/account/keys') { sendJson(res, 201, { key: { id: 'key_manual' }, secret: 'sk-fa-manual' }); return }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    await store.modify('fatiaoai-oauth', async () => oauthCred({ extra: { origin: mock.origin, consumerKeyId: 'key/logout' } }))
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    await adapter.logout({ dataRoot: dir, signal: new AbortController().signal })
+    assert.equal(isFatiaoAiAutoConnectOptedOut(dir), true)
+    assert.equal(existsSync(join(dir, FATIAOAI_AUTOCONNECT_OPTOUT_FILENAME)), true)
+
+    // opted_out skip: no ticket / login calls
+    let ticketCalls = 0
+    let loginCalls = 0
+    const emptyStore = makeStore()
+    const skipped = await tryAutoConnectFatiaoAiWithSteam({
+      dataRoot: dir,
+      credStore: emptyStore,
+      hasSteamLaunchContext: () => true,
+      getSteamAuthTicket: async () => { ticketCalls++; return { ok: true, ticketHex: 't' } },
+      loginProvider: async () => { loginCalls++ },
+      retryDelayMs: 1,
+    })
+    assert.deepEqual(skipped, { connected: false, reason: 'opted_out' })
+    assert.equal(ticketCalls, 0)
+    assert.equal(loginCalls, 0)
+
+    // manual login clears opt-out
+    await adapter.login({ ...loginContext({ method: 'email_login', email: 'manual@example.com', password: 'supersecret' }), dataRoot: dir })
+    assert.equal(isFatiaoAiAutoConnectOptedOut(dir), false)
+    assert.equal(existsSync(join(dir, FATIAOAI_AUTOCONNECT_OPTOUT_FILENAME)), false)
+
+    // already signed in skip
+    const signedInStore = makeStore()
+    await signedInStore.modify('fatiaoai-oauth', async () => oauthCred())
+    const already = await tryAutoConnectFatiaoAiWithSteam({
+      dataRoot: dir, credStore: signedInStore, hasSteamLaunchContext: () => true,
+      getSteamAuthTicket: async () => { ticketCalls++; return { ok: true, ticketHex: 't' } },
+      loginProvider: async () => { loginCalls++ }, retryDelayMs: 1,
+    })
+    assert.equal(already.reason, 'already_signed_in')
+    assert.equal(loginCalls, 0)
+
+    // no steam skip with zero network/ticket calls
+    const noSteam = await tryAutoConnectFatiaoAiWithSteam({
+      dataRoot: dir, credStore: makeStore(), hasSteamLaunchContext: () => false,
+      getSteamAuthTicket: async () => { ticketCalls++; return { ok: true, ticketHex: 't' } },
+      loginProvider: async () => { loginCalls++ }, retryDelayMs: 1,
+    })
+    assert.equal(noSteam.reason, 'no_steam')
+    assert.equal(ticketCalls, 0)
+    assert.equal(loginCalls, 0)
+  })
+
+  await test('tryAutoConnectFatiaoAiWithSteam: retries once on transient no-steam, does not opt out on error, single-flight', async () => {
+    const dir = join(tempRoot, 'ac-retry')
+    mkdirSync(dir, { recursive: true })
+    let ticketCalls = 0
+    let loginCalls = 0
+    let seenMethod = null
+    const retryResult = await tryAutoConnectFatiaoAiWithSteam({
+      dataRoot: dir,
+      credStore: makeStore(),
+      hasSteamLaunchContext: () => true,
+      retryDelayMs: 1,
+      getSteamAuthTicket: async () => {
+        ticketCalls++
+        return ticketCalls === 1 ? { ok: false, reason: 'no-steam' } : { ok: true, ticketHex: 'ticket-retry' }
+      },
+      loginProvider: async (_id, ctx) => { loginCalls++; seenMethod = ctx.method },
+    })
+    assert.deepEqual(retryResult, { connected: true, reason: 'connected' })
+    assert.equal(ticketCalls, 2)
+    assert.equal(loginCalls, 1)
+    assert.equal(seenMethod, 'steam_ticket')
+
+    // network/login error: reason error, opt-out NOT set
+    const errResult = await tryAutoConnectFatiaoAiWithSteam({
+      dataRoot: dir,
+      credStore: makeStore(),
+      hasSteamLaunchContext: () => true,
+      retryDelayMs: 1,
+      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'ticket-err' }),
+      loginProvider: async () => { throw new Error('E_NETWORK_DOWN') },
+    })
+    assert.deepEqual(errResult, { connected: false, reason: 'error' })
+    assert.equal(isFatiaoAiAutoConnectOptedOut(dir), false)
+
+    // single-flight: concurrent calls share one login
+    let sfLogin = 0
+    const params = {
+      dataRoot: dir,
+      credStore: makeStore(),
+      hasSteamLaunchContext: () => true,
+      retryDelayMs: 1,
+      getSteamAuthTicket: async () => ({ ok: true, ticketHex: 'ticket-sf' }),
+      loginProvider: async () => { sfLogin++; await new Promise((r) => setTimeout(r, 10)) },
+    }
+    const [a, b] = await Promise.all([tryAutoConnectFatiaoAiWithSteam(params), tryAutoConnectFatiaoAiWithSteam(params)])
+    assert.equal(a.connected, true)
+    assert.equal(b.connected, true)
+    assert.equal(sfLogin, 1)
+  })
+
+  await test('tryAutoConnectFatiaoAiWithSteam: reuses the prefetched ticket in adapter.login (one Steam ticket fetch)', async () => {
+    const dir = join(tempRoot, 'ac-prefetch')
+    mkdirSync(dir, { recursive: true })
+    let ticketBody = null
+    const mock = await startServer(async (req, res) => {
+      const body = req.method === 'POST' ? await readBody(req) : ''
+      if (req.url === '/api/auth/steam/ticket') {
+        ticketBody = JSON.parse(body)
+        sendJson(res, 200, {
+          accessToken: 'prefetch-access',
+          refreshToken: 'prefetch-refresh',
+          expiresIn: 3600,
+          user: { email: 'steam@example.com' },
+        })
+        return
+      }
+      if (req.url === '/v2/account/keys') {
+        sendJson(res, 201, { key: { id: 'key_prefetch' }, secret: 'sk-fa-prefetch' })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+
+    let ticketCalls = 0
+    const getSteamAuthTicket = async () => {
+      ticketCalls++
+      return { ok: true, ticketHex: `ticket-prefetch-${ticketCalls}` }
+    }
+    const store = makeStore()
+    const adapter = createFatiaoAiOAuthAdapter({
+      origin: mock.origin,
+      credentialStore: store,
+      getSteamAuthTicket,
+    })
+    const result = await tryAutoConnectFatiaoAiWithSteam({
+      dataRoot: dir,
+      credStore: store,
+      hasSteamLaunchContext: () => true,
+      getSteamAuthTicket,
+      retryDelayMs: 1,
+      loginProvider: (id, ctx) => adapter.login(ctx),
+    })
+
+    assert.deepEqual(result, { connected: true, reason: 'connected' })
+    assert.equal(ticketCalls, 1, 'Steam ticket must be fetched exactly once across auto-connect + login')
+    assert.deepEqual(ticketBody, { ticket: 'ticket-prefetch-1' })
+    const cred = store.data.get('fatiaoai-oauth')
+    assert.ok(cred)
+    assert.equal(cred.extra.authMethod, 'steam_ticket')
+  })
+
+
 } finally {
   for (const server of openServers) {
     await new Promise((resolve) => server.close(resolve))

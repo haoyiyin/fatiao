@@ -42,6 +42,8 @@
     "composer.model.searchPlaceholder": "搜尋模型…",
     "composer.model.noMatch": "沒有相符的模型",
     "composer.model.deleted": "已刪除",
+    "composer.model.badge.free": "免費",
+    "composer.model.badge.discount": "省{pct}%",
     "composer.thinking.label": "思考檔位",
     "composer.thinking.low": "低",
     "composer.thinking.medium": "中",
@@ -873,6 +875,10 @@
     "oauth.fatiao.topup.loadError": "無法載入儲值方案，請稍後再試。",
     "oauth.fatiao.sectionTitle": "FatiaoAI",
     "oauth.fatiao.sectionSubtitle": "FatiaoAI 帳號與餘額",
-    "oauth.fatiao.signInButton": "登入 FatiaoAI"
+    "oauth.fatiao.signInButton": "登入 FatiaoAI",
+    "oauth.fatiao.steamDirectButton": "使用 Steam 直接登入",
+    "oauth.fatiao.steamDirectHint": "無需綁定郵箱，直接使用 Steam 帳號按量付費呼叫模型（含免費模型）。",
+    "oauth.fatiao.bindEmailBonusButton": "綁定郵箱領 $5",
+    "oauth.fatiao.bindEmailSubmit": "綁定郵箱並領取 $5"
   }
 }

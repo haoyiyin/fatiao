@@ -24,6 +24,8 @@
  *    so offline selfchecks can stub it.
  */
 
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { Credential } from '@earendil-works/pi-ai'
 import { OAuthCredentialExpiredError } from '../types.js'
 import type {
@@ -136,6 +138,32 @@ export interface CreateFatiaoAiAdapterOptions {
   credentialStore?: FatiaoCredentialStore
   /** Injectable Steam ticket reader; defaults to the lazily loaded workshop helper. */
   getSteamAuthTicket?: () => Promise<FatiaoSteamTicketResult>
+  /** Injectable Steam persona-name reader for the steam_ticket account label. */
+  getSteamPersonaName?: () => Promise<string | undefined>
+}
+
+export const FATIAOAI_AUTOCONNECT_OPTOUT_FILENAME = 'fatiaoai-autoconnect-optout.json'
+
+export function isFatiaoAiAutoConnectOptedOut(dataRoot: string | undefined): boolean {
+  if (!dataRoot) return false
+  try {
+    const raw = readFileSync(join(dataRoot, FATIAOAI_AUTOCONNECT_OPTOUT_FILENAME), 'utf8')
+    const parsed = JSON.parse(raw) as { optedOut?: unknown }
+    return parsed?.optedOut === true
+  } catch {
+    return false
+  }
+}
+
+export function setFatiaoAiAutoConnectOptOut(dataRoot: string | undefined, optedOut: boolean): void {
+  if (!dataRoot) return
+  try {
+    const file = join(dataRoot, FATIAOAI_AUTOCONNECT_OPTOUT_FILENAME)
+    if (optedOut) writeFileSync(file, JSON.stringify({ optedOut: true, updatedAt: new Date().toISOString() }), 'utf8')
+    else rmSync(file, { force: true })
+  } catch {
+    // best-effort persistence, never throws
+  }
 }
 
 type MintConsumerKeyResult = {
@@ -170,21 +198,23 @@ type FatiaoBonus = {
   frozenUsd?: number | string
   unlockReason?: string | null
   unlockProgress?: FatiaoBonusProgress
+  steamPermanent?: boolean
 }
 
 type FatiaoBalanceResponse = {
   user?: { email?: string }
-  steam?: { linked?: boolean; permanent?: boolean; steamid64?: string | number }
+  steam?: { linked?: boolean; permanent?: boolean; permanentOwner?: boolean; steamid64?: string | number }
   balances?: FatiaoBalances
   bonus?: FatiaoBonus
 }
 
 type FatiaoSessionResponse = {
   accessToken?: string
+  token?: string
   refreshToken?: string
   expiresIn?: number
   user?: { email?: string }
-  steam?: { steamid64?: string | number; steamId64?: string | number; permanent?: boolean; linked?: boolean }
+  steam?: { steamid64?: string | number; steamId64?: string | number; permanent?: boolean; permanentOwner?: boolean; linked?: boolean }
   steamid?: string | number
   balances?: FatiaoBalances
   bonus?: FatiaoBonus
@@ -837,29 +867,84 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
     defaultApi: 'openai-completions',
 
     async login(ctx: OAuthLoginContext): Promise<void> {
-      const method = ctx.method === 'email_login' ? 'email_login' : 'steam_bind'
+      const method: string =
+        ctx.method === 'steam_ticket' ? 'steam_ticket' : ctx.method === 'email_login' ? 'email_login' : 'steam_bind'
       const email = typeof ctx.email === 'string' ? ctx.email.trim() : ''
-      if (email.length === 0 || !email.includes('@')) {
-        throw new Error('E_INVALID_BODY: Valid email is required')
-      }
       const password = typeof ctx.password === 'string' ? ctx.password : ''
-      if (password.length === 0 || (method === 'steam_bind' && password.length < 8)) {
-        throw new Error('E_INVALID_BODY: Password must be at least 8 characters')
+      if (method !== 'steam_ticket') {
+        if (email.length === 0 || !email.includes('@')) {
+          throw new Error('E_INVALID_BODY: Valid email is required')
+        }
+        if (password.length === 0 || (method === 'steam_bind' && password.length < 8)) {
+          throw new Error('E_INVALID_BODY: Password must be at least 8 characters')
+        }
       }
 
       const store = resolveStore()
-      const secrets: (string | undefined)[] = [password]
+      const secrets: (string | undefined)[] = [password || undefined]
+
+      // For steam_bind while already signed in (e.g. via steam_ticket), read the
+      // existing credential BEFORE posting so we can attach its access token and
+      // potentially reuse its consumer key.
+      let existingAccess: string | undefined
+      let existingConsumerApiKey: string | undefined
+      let existingConsumerKeyId: string | undefined
+      let existingSteamId: string | undefined
+      if (method === 'steam_bind') {
+        try {
+          const existing = await store.read('fatiaoai-oauth')
+          if (existing && existing.type === 'oauth') {
+            const ex = existing as unknown as OAuthStoredCredential
+            existingAccess = asString(ex.access)
+            existingConsumerApiKey = asString(ex.extra?.consumerApiKey)
+            existingConsumerKeyId = asString(ex.extra?.consumerKeyId)
+            existingSteamId = asString(ex.extra?.steamId64)
+          }
+        } catch {
+          existingAccess = undefined
+        }
+        if (existingAccess) secrets.push(existingAccess)
+      }
+
+      const obtainTicket = async (): Promise<FatiaoSteamTicketResult> => {
+        if (opts?.getSteamAuthTicket) return await opts.getSteamAuthTicket()
+        const { getSteamAuthTicketAsync } = await import('../../../workshop/steamProfile')
+        return await getSteamAuthTicketAsync()
+      }
 
       let payload: Record<string, unknown>
-      if (method === 'steam_bind') {
+      if (method === 'steam_ticket') {
+        let ticketResult: FatiaoSteamTicketResult
+        const prefetchedTicket = consumePrefetchedSteamTicket(ctx.dataRoot)
+        if (prefetchedTicket) {
+          ticketResult = { ok: true, ticketHex: prefetchedTicket }
+        } else {
+          try {
+            ticketResult = await obtainTicket()
+          } catch {
+            throw new Error('E_NO_STEAM: Steam auth ticket unavailable')
+          }
+        }
+        if (!ticketResult?.ok || !ticketResult.ticketHex) {
+          throw new Error('E_NO_STEAM: Steam auth ticket unavailable')
+        }
+        secrets.push(ticketResult.ticketHex)
+        const res = await postJson(
+          '/api/auth/steam/ticket',
+          { ticket: ticketResult.ticketHex },
+          undefined,
+          ctx.signal,
+          API_TIMEOUT_MS,
+        )
+        if (!res.ok) {
+          const mapped = await readApiError(res, secrets)
+          throw new Error(`${mapped.code}: ${mapped.message}`)
+        }
+        payload = asRecord(await res.json().catch(() => undefined))
+      } else if (method === 'steam_bind') {
         let ticketResult: FatiaoSteamTicketResult
         try {
-          if (opts?.getSteamAuthTicket) {
-            ticketResult = await opts.getSteamAuthTicket()
-          } else {
-            const { getSteamAuthTicketAsync } = await import('../../../workshop/steamProfile')
-            ticketResult = await getSteamAuthTicketAsync()
-          }
+          ticketResult = await obtainTicket()
         } catch (err) {
           const reason = sanitizeOAuthError(errorText(err)) || 'no-steam'
           throw new Error(
@@ -877,8 +962,8 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         secrets.push(ticketResult.ticketHex)
         const res = await postJson(
           '/api/auth/steam/bind-email',
-          { ticket: ticketResult.ticketHex, email, password },
-          undefined,
+          { email, password, ticket: ticketResult.ticketHex },
+          existingAccess,
           ctx.signal,
           API_TIMEOUT_MS,
         )
@@ -903,7 +988,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
       }
 
       const session = payload as FatiaoSessionResponse
-      const access = asString(session.accessToken)
+      const access = asString(session.accessToken) ?? asString(session.token)
       const refresh = typeof session.refreshToken === 'string' ? session.refreshToken : ''
       if (!access) {
         throw new Error(
@@ -918,43 +1003,79 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         typeof session.expiresIn === 'number' && session.expiresIn > 0
           ? session.expiresIn
           : DEFAULT_EXPIRES_IN_SECONDS
-      const accountEmail = asString(user.email) ?? email
+      const accountEmail =
+        method === 'steam_ticket' ? asString(user.email) : (asString(user.email) ?? email)
       const rawSteamId = steam.steamid64 ?? steam.steamId64 ?? session.steamid
       const steamId64 = asString(rawSteamId !== undefined && rawSteamId !== null ? String(rawSteamId) : undefined)
+      const steamPermanent = steam.permanent === true || steam.permanentOwner === true
+
+      const canReuse =
+        method === 'steam_bind' &&
+        Boolean(existingConsumerApiKey) &&
+        (!existingSteamId || !steamId64 || existingSteamId === steamId64)
 
       let minted: MintConsumerKeyResult | undefined
-      try {
-        minted = await mintConsumerApiKey(access, ctx.signal)
-      } catch (err) {
-        // Transient key-minting failure must not discard a valid console session:
-        // forwardRequest lazily mints a key on the first model call instead.
-        if (err instanceof OAuthCredentialExpiredError) throw err
-        minted = undefined
+      if (canReuse) {
+        minted = { status: 201, unauthorized: false, secret: existingConsumerApiKey, keyId: existingConsumerKeyId }
+      } else {
+        try {
+          minted = await mintConsumerApiKey(access, ctx.signal)
+        } catch (err) {
+          if (err instanceof OAuthCredentialExpiredError) throw err
+          minted = undefined
+        }
+        if (minted?.unauthorized) {
+          throw new OAuthCredentialExpiredError('FatiaoAI session rejected while minting a consumer key')
+        }
       }
-      if (minted?.unauthorized) {
-        throw new OAuthCredentialExpiredError('FatiaoAI session rejected while minting a consumer key')
+
+      let accountLabel: string
+      if (method === 'steam_ticket') {
+        if (accountEmail) {
+          accountLabel = accountEmail
+        } else {
+          let persona: string | undefined
+          try {
+            if (opts?.getSteamPersonaName) {
+              persona = await opts.getSteamPersonaName()
+            } else {
+              const mod = await import('../../../workshop/steamProfile')
+              const profile = await mod.getSteamProfileAsync()
+              persona = asString((profile as unknown as Record<string, unknown>).personaName) ?? asString(profile.name)
+            }
+          } catch {
+            persona = undefined
+          }
+          accountLabel = persona ?? 'Steam'
+        }
+      } else {
+        accountLabel = accountEmail ?? email
       }
 
       const plan =
-        method === 'steam_bind' || steam.permanent === true ? 'Steam' : 'FatiaoAI'
+        method === 'steam_bind' ? 'Steam' : steamPermanent ? 'Steam' : 'FatiaoAI'
       const extra: Record<string, unknown> = { origin }
       if (minted?.secret) extra.consumerApiKey = minted.secret
       if (minted?.keyId) extra.consumerKeyId = minted.keyId
       if (steamId64) extra.steamId64 = steamId64
+      extra.authMethod = method
 
       await store.modify('fatiaoai-oauth', async () => ({
         type: 'oauth',
         access,
         refresh,
         expires: Date.now() + expiresIn * 1000,
-        email: accountEmail,
-        accountLabel: accountEmail,
+        ...(accountEmail ? { email: accountEmail } : {}),
+        accountLabel,
         plan,
         extra,
       } as unknown as Credential))
+
+      if (ctx.dataRoot) setFatiaoAiAutoConnectOptOut(ctx.dataRoot, false)
     },
 
     async logout(ctx: OAuthAdapterContext): Promise<void> {
+      setFatiaoAiAutoConnectOptOut(ctx.dataRoot, true)
       const store = opts?.credentialStore ?? getOAuthCredentialStore()
       if (!store) return
       let cred: Credential | undefined
@@ -1191,6 +1312,8 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         unit: 'USD',
         status: safeAvail > 0 ? 'ok' : 'warn',
       }
+      const steamPermanent = Boolean(data.steam?.permanent ?? data.steam?.permanentOwner ?? data.bonus?.steamPermanent)
+      const boundEmail = asString(data.user?.email)
       const windows: QuotaWindow[] = [balanceWindow]
       if (data.bonus && typeof data.bonus === 'object') {
         const b = data.bonus
@@ -1226,7 +1349,8 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
             ownershipDaysRemaining: Number(progress.ownershipDaysRemaining ?? 14) || 14,
             hasPaidTopup: Boolean(progress.hasPaidTopup),
             steamLinked: Boolean(data.steam?.linked),
-            steamPermanent: Boolean(data.steam?.permanent),
+            steamPermanent,
+            hasEmail: Boolean(boundEmail),
           }),
         })
       }
@@ -1234,8 +1358,8 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
       return {
         providerId: 'fatiaoai-oauth',
         status: 'ok',
-        accountLabel: data.user?.email ?? cred.email ?? cred.accountLabel,
-        plan: data.steam?.permanent ? 'Steam' : 'FatiaoAI',
+        accountLabel: boundEmail ?? cred.email ?? cred.accountLabel,
+        plan: steamPermanent ? 'Steam' : 'FatiaoAI',
         windows,
         source: 'active',
         readAt: new Date().toISOString(),
@@ -1308,4 +1432,157 @@ export async function getFreshFatiaoAiAccessToken(
     ((await credStore.read('fatiaoai-oauth')) as OAuthStoredCredential | undefined) ??
     stored
   return resultFor(latest)
+}
+
+export type FatiaoAiAutoConnectResult = {
+  connected: boolean
+  reason: 'connected' | 'unavailable' | 'opted_out' | 'already_signed_in' | 'no_steam' | 'error'
+}
+
+export type TryAutoConnectFatiaoAiWithSteamParams = {
+  dataRoot?: string
+  credStore?: FatiaoCredentialStore
+  loginProvider?: (id: string, ctx: OAuthLoginContext) => Promise<void>
+  hasSteamLaunchContext?: () => boolean | Promise<boolean>
+  getSteamAuthTicket?: () => Promise<FatiaoSteamTicketResult>
+  retryDelayMs?: number
+  signal?: AbortSignal
+}
+
+let autoConnectInFlight: Promise<FatiaoAiAutoConnectResult> | null = null
+
+const PREFETCHED_STEAM_TICKET_TTL_MS = 15_000
+const prefetchedSteamTickets = new Map<string, { ticketHex: string; expiresAt: number }>()
+
+function storePrefetchedSteamTicket(dataRoot: string | undefined, ticketHex: string): void {
+  if (!dataRoot || !ticketHex) return
+  prefetchedSteamTickets.set(dataRoot, {
+    ticketHex,
+    expiresAt: Date.now() + PREFETCHED_STEAM_TICKET_TTL_MS,
+  })
+}
+
+function consumePrefetchedSteamTicket(dataRoot: string | undefined): string | undefined {
+  if (!dataRoot) return undefined
+  const entry = prefetchedSteamTickets.get(dataRoot)
+  if (!entry) return undefined
+  prefetchedSteamTickets.delete(dataRoot)
+  if (entry.expiresAt <= Date.now()) return undefined
+  return entry.ticketHex
+}
+
+function clearPrefetchedSteamTicket(dataRoot: string | undefined): void {
+  if (!dataRoot) return
+  prefetchedSteamTickets.delete(dataRoot)
+}
+
+async function defaultHasSteamLaunchContext(): Promise<boolean> {
+  try {
+    const clientMod = await import('../../../workshop/steamClient')
+    if (typeof clientMod.isHelperMode === 'function' && clientMod.isHelperMode()) return true
+  } catch {
+    // fall through to env/file checks
+  }
+  if (process.env.SteamAppId || process.env.SteamGameId || process.env.SteamOverlayGameId) return true
+  try {
+    return (
+      existsSync(join(process.cwd(), 'steam_appid.txt')) ||
+      existsSync(join(dirname(process.execPath), 'steam_appid.txt'))
+    )
+  } catch {
+    return false
+  }
+}
+
+async function runAutoConnect(params: TryAutoConnectFatiaoAiWithSteamParams): Promise<FatiaoAiAutoConnectResult> {
+  const { dataRoot, credStore, loginProvider } = params
+  if (!dataRoot || !credStore || !loginProvider) return { connected: false, reason: 'unavailable' }
+  if (isFatiaoAiAutoConnectOptedOut(dataRoot)) return { connected: false, reason: 'opted_out' }
+  try {
+    const existing = await credStore.read('fatiaoai-oauth')
+    if (existing && existing.type === 'oauth') return { connected: false, reason: 'already_signed_in' }
+  } catch {
+    return { connected: false, reason: 'error' }
+  }
+
+  const usingDefaultTicketLoader = !params.getSteamAuthTicket
+  const obtainTicket = async (): Promise<FatiaoSteamTicketResult> => {
+    if (params.getSteamAuthTicket) return await params.getSteamAuthTicket()
+    const mod = await import('../../../workshop/steamProfile')
+    return await mod.getSteamAuthTicketAsync()
+  }
+
+  try {
+    const hasSteam =
+      (await (params.hasSteamLaunchContext ? params.hasSteamLaunchContext() : defaultHasSteamLaunchContext()))
+    if (!hasSteam) return { connected: false, reason: 'no_steam' }
+    if (params.signal?.aborted) return { connected: false, reason: 'error' }
+
+    let ticket = await obtainTicket()
+    if (!ticket?.ok && ticket?.reason === 'no-steam') {
+      const delay = params.retryDelayMs ?? 1500
+      if (delay > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delay)
+          params.signal?.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+        })
+      }
+      if (params.signal?.aborted) return { connected: false, reason: 'error' }
+      if (isFatiaoAiAutoConnectOptedOut(dataRoot)) return { connected: false, reason: 'opted_out' }
+      try {
+        const existing2 = await credStore.read('fatiaoai-oauth')
+        if (existing2 && existing2.type === 'oauth') return { connected: false, reason: 'already_signed_in' }
+      } catch {
+        return { connected: false, reason: 'error' }
+      }
+      if (usingDefaultTicketLoader) {
+        try {
+          const mod = await import('../../../workshop/steamProfile')
+          await mod.getSteamProfileAsync()
+        } catch {}
+      }
+      ticket = await obtainTicket()
+    }
+    if (params.signal?.aborted) return { connected: false, reason: 'error' }
+    if (!ticket?.ok || !ticket.ticketHex) {
+      return { connected: false, reason: ticket?.reason === 'no-steam' ? 'no_steam' : 'error' }
+    }
+
+    if (isFatiaoAiAutoConnectOptedOut(dataRoot)) return { connected: false, reason: 'opted_out' }
+    try {
+      const existing3 = await credStore.read('fatiaoai-oauth')
+      if (existing3 && existing3.type === 'oauth') return { connected: false, reason: 'already_signed_in' }
+    } catch {
+      return { connected: false, reason: 'error' }
+    }
+
+    storePrefetchedSteamTicket(dataRoot, ticket.ticketHex)
+    await loginProvider('fatiaoai-oauth', {
+      dataRoot,
+      method: 'steam_ticket',
+      signal: params.signal ?? new AbortController().signal,
+      prompt: async () => '',
+      notify: () => {},
+    })
+    return { connected: true, reason: 'connected' }
+  } catch (err) {
+    try {
+      console.warn(`[fatiaoai] Steam auto-connect failed: ${sanitizeOAuthError(errorText(err))}`)
+    } catch {}
+    return { connected: false, reason: 'error' }
+  } finally {
+    clearPrefetchedSteamTicket(dataRoot)
+  }
+}
+
+export function tryAutoConnectFatiaoAiWithSteam(
+  params: TryAutoConnectFatiaoAiWithSteamParams,
+): Promise<FatiaoAiAutoConnectResult> {
+  if (autoConnectInFlight) return autoConnectInFlight
+  const promise = runAutoConnect(params)
+  autoConnectInFlight = promise
+  void promise.finally(() => {
+    if (autoConnectInFlight === promise) autoConnectInFlight = null
+  })
+  return promise
 }

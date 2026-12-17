@@ -1,4 +1,4 @@
-import { FATIAOAI_OAUTH_PROVIDER_ID } from './quotaRingModel'
+import { FATIAOAI_OAUTH_PROVIDER_ID, type FatiaoBonusStatus } from './quotaRingModel'
 
 /** sessionStorage key: dismissing hides the banner for the rest of the session. */
 export const STEAM_BONUS_BANNER_DISMISSED_KEY = 'fatiao.steamBonusBanner.dismissed'
@@ -14,8 +14,12 @@ export function shouldShowSteamBonusBanner(input: {
   steamEntitled: boolean | null
   fatiaoAiSignedIn: boolean | null
   dismissed: boolean
+  fatiaoAiBonusStatus?: FatiaoBonusStatus | null
 }): boolean {
-  return input.steamEntitled === true && input.fatiaoAiSignedIn === false && !input.dismissed
+  if (input.steamEntitled !== true || input.dismissed) return false
+  if (input.fatiaoAiSignedIn === false) return true
+  if (input.fatiaoAiSignedIn === true) return input.fatiaoAiBonusStatus === 'claimable'
+  return false
 }
 
 interface ProviderLike {

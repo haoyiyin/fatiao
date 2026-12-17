@@ -42,6 +42,8 @@
     "composer.model.searchPlaceholder": "Tìm kiếm mô hình…",
     "composer.model.noMatch": "Không có mô hình phù hợp",
     "composer.model.deleted": "đã xóa",
+    "composer.model.badge.free": "Miễn phí",
+    "composer.model.badge.discount": "Giảm {pct}%",
     "composer.thinking.label": "Mức suy luận",
     "composer.thinking.low": "Thấp",
     "composer.thinking.medium": "Trung bình",
@@ -873,6 +875,10 @@
     "oauth.fatiao.topup.loadError": "Không thể tải các gói nạp tiền. Hãy thử lại sau.",
     "oauth.fatiao.sectionTitle": "FatiaoAI",
     "oauth.fatiao.sectionSubtitle": "Tài khoản và số dư FatiaoAI",
-    "oauth.fatiao.signInButton": "Đăng nhập FatiaoAI"
+    "oauth.fatiao.signInButton": "Đăng nhập FatiaoAI",
+    "oauth.fatiao.steamDirectButton": "Đăng nhập trực tiếp bằng Steam",
+    "oauth.fatiao.steamDirectHint": "Dùng các mô hình FatiaoAI trực tiếp bằng tài khoản Steam — không cần email.",
+    "oauth.fatiao.bindEmailBonusButton": "Liên kết email nhận $5",
+    "oauth.fatiao.bindEmailSubmit": "Liên kết email và nhận $5"
   }
 }

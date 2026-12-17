@@ -42,6 +42,8 @@
     "composer.model.searchPlaceholder": "Поиск моделей…",
     "composer.model.noMatch": "Подходящие модели не найдены",
     "composer.model.deleted": "удалено",
+    "composer.model.badge.free": "Бесплатно",
+    "composer.model.badge.discount": "Скидка {pct}%",
     "composer.thinking.label": "Уровень обдумывания",
     "composer.thinking.low": "Низкий",
     "composer.thinking.medium": "Средний",
@@ -873,6 +875,10 @@
     "oauth.fatiao.topup.loadError": "Не удалось загрузить пакеты пополнения. Повторите позже.",
     "oauth.fatiao.sectionTitle": "FatiaoAI",
     "oauth.fatiao.sectionSubtitle": "Аккаунт и баланс FatiaoAI",
-    "oauth.fatiao.signInButton": "Войти в FatiaoAI"
+    "oauth.fatiao.signInButton": "Войти в FatiaoAI",
+    "oauth.fatiao.steamDirectButton": "Войти напрямую через Steam",
+    "oauth.fatiao.steamDirectHint": "Используйте модели FatiaoAI напрямую через аккаунт Steam — почта не требуется.",
+    "oauth.fatiao.bindEmailBonusButton": "Привяжите почту и получите $5",
+    "oauth.fatiao.bindEmailSubmit": "Привяжите почту и заберите $5"
   }
 }

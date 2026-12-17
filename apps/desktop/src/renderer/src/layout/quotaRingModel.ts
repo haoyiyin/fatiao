@@ -266,6 +266,7 @@ export interface FatiaoBalanceView {
   hasPaidTopup: boolean
   steamLinked: boolean
   steamPermanent: boolean
+  hasEmail?: boolean | null
 }
 
 const FATIAO_BONUS_STATUSES: readonly FatiaoBonusStatus[] = [
@@ -404,7 +405,8 @@ export function extractFatiaoBalanceView(snapshot?: QuotaSnapshotView): FatiaoBa
   const steamLinked =
     firstBoolean(note, ['steamLinked', 'steam_linked', 'linked']) ?? false
   const steamPermanent =
-    firstBoolean(note, ['steamPermanent', 'steam_permanent', 'permanent']) ?? false
+    firstBoolean(note, ['steamPermanent', 'steam_permanent', 'permanentOwner', 'permanent_owner', 'permanent']) ?? false
+  const hasEmail = firstBoolean(note, ['hasEmail', 'has_email', 'emailBound', 'email_bound'])
 
   const rawStatus = firstString(note, ['bonusStatus', 'bonus_status', 'status', 'stage'])
   let bonusStatus: FatiaoBonusStatus = 'claimable'
@@ -444,6 +446,7 @@ export function extractFatiaoBalanceView(snapshot?: QuotaSnapshotView): FatiaoBa
     hasPaidTopup,
     steamLinked,
     steamPermanent,
+    hasEmail,
   }
 }
 

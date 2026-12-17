@@ -32,7 +32,12 @@ export function detectLocale(): string {
 
 let currentLocale = 'zh'
 export function setCurrentLocale(l: string): void {
-  currentLocale = normalizeLocale(l)
+  const next = normalizeLocale(l)
+  if (next === currentLocale) return
+  currentLocale = next
+  // localeListeners is declared further down; by the time callers invoke this
+  // (after module init) it exists. Guard via try for any early-init call.
+  try { bumpLocales() } catch { /* listeners not initialized yet */ }
 }
 export function getCurrentLocale(): string {
   return currentLocale
@@ -89,6 +94,10 @@ export type MessageKey =
   | 'oauth.fatiao.sectionTitle'
   | 'oauth.fatiao.sectionSubtitle'
   | 'oauth.fatiao.signInButton'
+  | 'oauth.fatiao.steamDirectButton'
+  | 'oauth.fatiao.steamDirectHint'
+  | 'oauth.fatiao.bindEmailBonusButton'
+  | 'oauth.fatiao.bindEmailSubmit'
   | 'oauth.addLogin'
   | 'oauth.mode.used'
   | 'oauth.mode.left'
@@ -354,6 +363,8 @@ export type MessageKey =
   | 'composer.model.searchPlaceholder'
   | 'composer.model.noMatch'
   | 'composer.model.deleted'
+  | 'composer.model.badge.free'
+  | 'composer.model.badge.discount'
   // 每模型思考档位（#238）：控件名 + 四档标签（低/中/高/极致）。
   // 故意不用 `chat.thinking.*` —— 那一组是助手“思考过程”折叠面板的文案。
   | 'composer.thinking.label'
@@ -1003,6 +1014,10 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.sectionTitle': 'FatiaoAI',
   'oauth.fatiao.sectionSubtitle': 'FatiaoAI 账号与余额',
   'oauth.fatiao.signInButton': '登录 FatiaoAI',
+  'oauth.fatiao.steamDirectButton': '使用 Steam 直接登录',
+  'oauth.fatiao.steamDirectHint': '无需绑定邮箱，直接使用 Steam 账号按量付费调用模型（含免费模型）。',
+  'oauth.fatiao.bindEmailBonusButton': '绑定邮箱领 $5',
+  'oauth.fatiao.bindEmailSubmit': '绑定邮箱并领取 $5',
   'oauth.addLogin': '登录',
   'oauth.mode.used': '已用 %',
   'oauth.mode.left': '剩余 %',
@@ -1262,6 +1277,8 @@ const zh: Record<MessageKey, string> = {
   'composer.model.noMatch': '没有匹配的模型',
   'composer.model.addCustom': '添加自定义模型',
   'composer.model.deleted': '已删除',
+  'composer.model.badge.free': '免费',
+  'composer.model.badge.discount': '省{pct}%',
   'composer.thinking.label': '思考档位',
   'composer.thinking.low': '低',
   'composer.thinking.medium': '中',
@@ -1925,6 +1942,10 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.sectionTitle': 'FatiaoAI',
   'oauth.fatiao.sectionSubtitle': 'FatiaoAI account and balance',
   'oauth.fatiao.signInButton': 'Sign in to FatiaoAI',
+  'oauth.fatiao.steamDirectButton': 'Continue with Steam',
+  'oauth.fatiao.steamDirectHint': 'Use FatiaoAI models directly with your Steam account — no email required.',
+  'oauth.fatiao.bindEmailBonusButton': 'Bind email for $5',
+  'oauth.fatiao.bindEmailSubmit': 'Bind email & claim $5',
   'oauth.addLogin': 'Sign in',
   'oauth.mode.used': 'Used %',
   'oauth.mode.left': 'Left %',
@@ -2183,6 +2204,8 @@ const en: Record<MessageKey, string> = {
   'composer.model.noMatch': 'No matching models',
   'composer.model.addCustom': 'Add custom model',
   'composer.model.deleted': 'deleted',
+  'composer.model.badge.free': 'Free',
+  'composer.model.badge.discount': '{pct}% OFF',
   'composer.thinking.label': 'Thinking level',
   'composer.thinking.low': 'Low',
   'composer.thinking.medium': 'Medium',
