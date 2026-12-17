@@ -360,7 +360,7 @@ export default function ChatComposer({
   const handleChipComposingChange = useCallback((v: boolean) => {
     chipComposingRef.current = v
   }, [])
-  const { options, loginPromptOptions, loading: modelsLoading } = useChatModelOptions()
+  const { options, loginPromptOptions, loading: modelsLoading, refreshFatiaoAi } = useChatModelOptions()
 
   // A11 (QA11 F1): composerStash above is an in-memory Map — it survives a session
   // switch but dies with the renderer process, so an unsent draft vanished on
@@ -1278,6 +1278,7 @@ export default function ChatComposer({
               className="ft-composer-model"
               value={displayModelValue}
               onChange={handleModelChange}
+              onOpen={refreshFatiaoAi}
               options={withAddModelRow(
                 [
                   ...options.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),

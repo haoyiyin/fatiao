@@ -55,6 +55,12 @@ registerHooks({
 
 const here = dirname(fileURLToPath(import.meta.url))
 const { filterModelPickerOptions } = await import(pathToFileURL(join(here, 'modelPickerSearch.ts')).href)
+const hookMod = await import(pathToFileURL(join(here, '..', 'hooks', 'useChatModelOptions.ts')).href)
+const {
+  applyFatiaoAiCatalogSnapshot,
+  FATIAOAI_LIVE_POLL_MS,
+  FATIAOAI_LIVE_FOCUS_THROTTLE_MS,
+} = hookMod
 
 const read = (name) => readFileSync(join(here, name), 'utf8')
 const hookSrc = readFileSync(join(here, '..', 'hooks', 'useChatModelOptions.ts'), 'utf8')
@@ -158,6 +164,221 @@ check(
   ].every((meta) => formatFatiaoAiDiscountBadge(meta) === undefined),
 )
 
+/* ── 1b. live catalogue snapshot patching ─────────────────────────────────── */
+
+check(
+  'live refresh constants are exported',
+  FATIAOAI_LIVE_POLL_MS === 60_000 && FATIAOAI_LIVE_FOCUS_THROTTLE_MS === 5_000,
+)
+
+const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
+
+// Signed-out: a newly added model + updated discount + free model rebuild preview rows.
+{
+  const state = {
+    options: [],
+    loginPromptOptions: [
+      {
+        label: 'FatiaoAI / GLM-5',
+        value: makeOAuthLoginModelValue('fatiaoai-oauth', 'glm-5'),
+        providerId: 'fatiaoai-oauth',
+        modelId: 'glm-5',
+        badge: { text: '-60%', tone: 'discount' },
+      },
+    ],
+    providerNames: fatiaoProviderNames,
+    signedIn: false,
+    hasLiveCatalog: true,
+  }
+  const result = applyFatiaoAiCatalogSnapshot(state, {
+    providerName: 'FatiaoAI',
+    signedIn: false,
+    fromFallback: false,
+    runtimeChanged: false,
+    models: [
+      { id: 'glm-5', name: 'GLM-5', savingsPct: 70 },
+      { id: 'new-model', name: 'New Model', savingsPct: 30 },
+      { id: 'free-model', name: 'Free Model', isFree: true },
+    ],
+  })
+  const byId = new Map(result.loginPromptOptions.map((r) => [r.modelId, r]))
+  check(
+    'signed-out snapshot rebuilds loginPromptOptions with added/free/updated rows',
+    result.changed === true &&
+      result.needsFullReload === false &&
+      result.hasLiveCatalog === true &&
+      result.loginPromptOptions.length === 3 &&
+      byId.get('glm-5')?.badge?.text === '-70%' &&
+      byId.get('glm-5')?.badge?.tone === 'discount' &&
+      byId.get('new-model')?.value === makeOAuthLoginModelValue('fatiaoai-oauth', 'new-model') &&
+      byId.get('free-model')?.badge?.text === '-100%' &&
+      byId.get('free-model')?.badge?.tone === 'free',
+  )
+}
+
+// Signed-in: discounts, free flag, name and contextWindow patch runnable rows in place.
+{
+  const state = {
+    options: [
+      {
+        label: 'FatiaoAI / GLM-5',
+        value: 'fatiaoai-oauth::glm-5',
+        providerId: 'fatiaoai-oauth',
+        modelId: 'glm-5',
+        contextWindow: 1000,
+        badge: { text: '-60%', tone: 'discount' },
+      },
+      {
+        label: 'FatiaoAI / Free Old',
+        value: 'fatiaoai-oauth::free-model',
+        providerId: 'fatiaoai-oauth',
+        modelId: 'free-model',
+        contextWindow: 2000,
+        badge: { text: '-20%', tone: 'discount' },
+      },
+      {
+        label: 'Other / Model',
+        value: 'other::m',
+        providerId: 'other',
+        modelId: 'm',
+      },
+    ],
+    loginPromptOptions: [],
+    providerNames: fatiaoProviderNames,
+    signedIn: true,
+    hasLiveCatalog: true,
+  }
+  const result = applyFatiaoAiCatalogSnapshot(state, {
+    providerName: 'FatiaoAI',
+    signedIn: true,
+    fromFallback: false,
+    runtimeChanged: false,
+    models: [
+      { id: 'glm-5', name: 'GLM-5 Turbo', contextWindow: 200000, savingsPct: 85 },
+      { id: 'free-model', name: 'Free Model', contextWindow: 128000, isFree: true },
+    ],
+  })
+  const glm = result.options.find((o) => o.modelId === 'glm-5')
+  const free = result.options.find((o) => o.modelId === 'free-model')
+  const other = result.options.find((o) => o.providerId === 'other')
+  check(
+    'signed-in snapshot patches discount/name/context/free in place',
+    result.changed === true &&
+      result.needsFullReload === false &&
+      result.loginPromptOptions.length === 0 &&
+      glm?.label === 'FatiaoAI / GLM-5 Turbo' &&
+      glm?.contextWindow === 200000 &&
+      glm?.badge?.text === '-85%' &&
+      glm?.badge?.tone === 'discount' &&
+      free?.label === 'FatiaoAI / Free Model' &&
+      free?.contextWindow === 128000 &&
+      free?.badge?.text === '-100%' &&
+      free?.badge?.tone === 'free' &&
+      other === state.options[2],
+  )
+}
+
+// runtimeChanged forces a full reload so newly added/removed runnable models appear.
+{
+  const state = {
+    options: [
+      {
+        label: 'FatiaoAI / GLM-5',
+        value: 'fatiaoai-oauth::glm-5',
+        providerId: 'fatiaoai-oauth',
+        modelId: 'glm-5',
+        badge: { text: '-60%', tone: 'discount' },
+      },
+    ],
+    loginPromptOptions: [],
+    providerNames: fatiaoProviderNames,
+    signedIn: true,
+    hasLiveCatalog: true,
+  }
+  const result = applyFatiaoAiCatalogSnapshot(state, {
+    providerName: 'FatiaoAI',
+    signedIn: true,
+    fromFallback: false,
+    runtimeChanged: true,
+    models: [{ id: 'glm-5', name: 'GLM-5', savingsPct: 80 }],
+  })
+  check(
+    'runtimeChanged requests a full reload instead of an in-place patch',
+    result.needsFullReload === true &&
+      result.changed === false &&
+      result.options === state.options &&
+      result.loginPromptOptions === state.loginPromptOptions &&
+      result.hasLiveCatalog === true,
+  )
+}
+
+// Sign-in status flip forces a full reload.
+{
+  const state = {
+    options: [],
+    loginPromptOptions: [
+      {
+        label: 'FatiaoAI / GLM-5',
+        value: makeOAuthLoginModelValue('fatiaoai-oauth', 'glm-5'),
+        providerId: 'fatiaoai-oauth',
+        modelId: 'glm-5',
+        badge: { text: '-60%', tone: 'discount' },
+      },
+    ],
+    providerNames: fatiaoProviderNames,
+    signedIn: false,
+    hasLiveCatalog: true,
+  }
+  const result = applyFatiaoAiCatalogSnapshot(state, {
+    providerName: 'FatiaoAI',
+    signedIn: true,
+    fromFallback: false,
+    runtimeChanged: false,
+    models: [{ id: 'glm-5', name: 'GLM-5', savingsPct: 60 }],
+  })
+  check(
+    'sign-in status flip requests a full reload',
+    result.needsFullReload === true &&
+      result.changed === false &&
+      result.options === state.options &&
+      result.loginPromptOptions === state.loginPromptOptions,
+  )
+}
+
+// Offline fallback must never overwrite previously loaded live data.
+{
+  const state = {
+    options: [
+      {
+        label: 'FatiaoAI / GLM-5',
+        value: 'fatiaoai-oauth::glm-5',
+        providerId: 'fatiaoai-oauth',
+        modelId: 'glm-5',
+        badge: { text: '-70%', tone: 'discount' },
+      },
+    ],
+    loginPromptOptions: [],
+    providerNames: fatiaoProviderNames,
+    signedIn: true,
+    hasLiveCatalog: true,
+  }
+  const result = applyFatiaoAiCatalogSnapshot(state, {
+    providerName: 'FatiaoAI',
+    signedIn: true,
+    fromFallback: true,
+    runtimeChanged: false,
+    models: [{ id: 'glm-5', name: 'GLM-5', savingsPct: 20 }],
+  })
+  check(
+    'offline fallback preserves previously loaded live discounts/models',
+    result.changed === false &&
+      result.needsFullReload === false &&
+      result.hasLiveCatalog === true &&
+      result.options === state.options &&
+      result.options[0].badge?.text === '-70%',
+  )
+}
+
 /* ── 2. search filtering keeps login rows searchable and add-model last ───── */
 
 const loginRows = [
@@ -232,15 +453,17 @@ function hookGuardFailures(src) {
   if (!src.includes("makeOAuthLoginModelValue('fatiaoai-oauth', m.id)")) {
     failures.push('login prompt rows do not use the OAuth login sentinel')
   }
-  if (!src.includes('return { options, loginPromptOptions, loading, reload }')) {
-    failures.push('hook no longer exposes loginPromptOptions')
+  if (!src.includes('return { options, loginPromptOptions, loading, reload, refreshFatiaoAi }')) {
+    failures.push('hook no longer exposes loginPromptOptions + refreshFatiaoAi')
   }
   if (src.includes(OAUTH_LOGIN_MODEL_PREFIX)) {
     failures.push('hook embeds the login sentinel literal (runnable options must never use it)')
   }
   const gateAt = src.indexOf('if (!fatiaoSignedIn && catalogModels.length > 0) {')
-  const makeAt = src.indexOf("makeOAuthLoginModelValue('fatiaoai-oauth', m.id)")
-  const cacheAt = src.indexOf('cachedLoginPromptOptions = loginPromptOptions')
+  const makeAt =
+    gateAt === -1 ? -1 : src.indexOf("makeOAuthLoginModelValue('fatiaoai-oauth', m.id)", gateAt)
+  const cacheAt =
+    makeAt === -1 ? -1 : src.indexOf('cachedLoginPromptOptions = loginPromptOptions', makeAt)
   if (!(gateAt !== -1 && makeAt > gateAt && cacheAt > makeAt)) {
     failures.push('login sentinel rows are not confined to the signed-out loginPromptOptions block')
   }
@@ -252,8 +475,8 @@ function hookGuardFailures(src) {
 
 function composerGuardFailures(src, mount) {
   const failures = []
-  if (!/const \{ options, loginPromptOptions(?:, loading: modelsLoading)? \} = useChatModelOptions\(\)/.test(src)) {
-    failures.push('composer does not read loginPromptOptions from useChatModelOptions')
+  if (!/const \{ options, loginPromptOptions(?:, loading: modelsLoading)?(?:, refreshFatiaoAi)? \} = useChatModelOptions\(\)/.test(src)) {
+    failures.push('composer does not read loginPromptOptions + refreshFatiaoAi from useChatModelOptions')
   }
   if (!src.includes('...options.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),')) {
     failures.push('composer drops the badge from runnable model rows')
@@ -381,6 +604,51 @@ function cssGuardFailures(cssText) {
   return failures
 }
 
+function hookLiveGuardFailures(src) {
+  const failures = []
+  if (!src.includes('FATIAOAI_LIVE_POLL_MS')) {
+    failures.push('hook does not define/use the live poll interval')
+  }
+  if (!/window\.addEventListener\('focus'/.test(src)) {
+    failures.push('hook never refreshes on window focus')
+  }
+  if (!/document\.addEventListener\('visibilitychange'/.test(src)) {
+    failures.push('hook never refreshes on visibilitychange')
+  }
+  if (!src.includes('{ refresh: true }')) {
+    failures.push('live refresh does not request a fresh server catalogue')
+  }
+  if (!/const snapshotListeners = new Set</.test(src)) {
+    failures.push('hook has no shared snapshotListeners subscriber set')
+  }
+  if (!/snapshotListeners\.add\(/.test(src) || !/notifySnapshotListeners\(\)/.test(src)) {
+    failures.push('hook does not publish/subscribe snapshot updates across composers')
+  }
+  return failures
+}
+
+function pickerOpenGuardFailures(src) {
+  const failures = []
+  if (!src.includes('onOpen?: () => void')) {
+    failures.push('ModelPicker lost its optional onOpen prop')
+  }
+  if (!src.includes('onOpen?.()')) {
+    failures.push('ModelPicker does not call onOpen?.() when opening')
+  }
+  return failures
+}
+
+function composerOpenGuardFailures(src) {
+  const failures = []
+  if (!src.includes('refreshFatiaoAi')) {
+    failures.push('composer does not destructure refreshFatiaoAi from useChatModelOptions')
+  }
+  if (!/<ModelPicker[\s\S]*?onOpen=\{refreshFatiaoAi\}/.test(src)) {
+    failures.push('composer does not pass onOpen={refreshFatiaoAi} to ModelPicker')
+  }
+  return failures
+}
+
 check('useChatModelOptions hook guards green', hookGuardFailures(hookSrc).length === 0)
 for (const why of hookGuardFailures(hookSrc)) console.log(`     ${why}`)
 check('ChatComposer wiring guards green', composerGuardFailures(composerSrc, 'ChatComposer').length === 0)
@@ -389,6 +657,14 @@ check('NewTaskPage wiring guards green', composerGuardFailures(newTaskSrc, 'NewT
 for (const why of composerGuardFailures(newTaskSrc, 'NewTaskPage')) console.log(`     ${why}`)
 check('ModelPicker badge guards green', pickerGuardFailures(pickerSrc).length === 0)
 for (const why of pickerGuardFailures(pickerSrc)) console.log(`     ${why}`)
+check('useChatModelOptions live refresh guards green', hookLiveGuardFailures(hookSrc).length === 0)
+for (const why of hookLiveGuardFailures(hookSrc)) console.log(`     ${why}`)
+check('ModelPicker onOpen guard green', pickerOpenGuardFailures(pickerSrc).length === 0)
+for (const why of pickerOpenGuardFailures(pickerSrc)) console.log(`     ${why}`)
+check('ChatComposer onOpen wiring guard green', composerOpenGuardFailures(composerSrc).length === 0)
+for (const why of composerOpenGuardFailures(composerSrc)) console.log(`     ${why}`)
+check('NewTaskPage onOpen wiring guard green', composerOpenGuardFailures(newTaskSrc).length === 0)
+for (const why of composerOpenGuardFailures(newTaskSrc)) console.log(`     ${why}`)
 check('App.css badge guards green', cssGuardFailures(cssSrc).length === 0)
 for (const why of cssGuardFailures(cssSrc)) console.log(`     ${why}`)
 
@@ -396,7 +672,7 @@ for (const why of cssGuardFailures(cssSrc)) console.log(`     ${why}`)
 
 check(
   'red: hook dropping the catalogue call',
-  hookGuardFailures(mutate(hookSrc, 'window.api.modelAuthFatiaoAiPublicCatalog?.()', 'Promise.resolve(null)'))
+  hookGuardFailures(mutate(hookSrc, 'modelAuthFatiaoAiPublicCatalog', 'noCatalog'))
     .length > 0,
 )
 check(
@@ -457,6 +733,23 @@ check(
       '.ft-model-picker-badge-discount {\n  color: var(--ft-danger);\n}',
       '.ft-model-picker-badge-discount {\n  color: var(--ft-ok);\n}',
     ),
+  ).length > 0,
+)
+
+check(
+  'red: ModelPicker stops invoking onOpen',
+  pickerOpenGuardFailures(mutate(pickerSrc, 'onOpen?.()', '')).length > 0,
+)
+check(
+  'red: composer stops wiring onOpen',
+  composerOpenGuardFailures(
+    mutate(composerSrc, 'onOpen={refreshFatiaoAi}', ''),
+  ).length > 0,
+)
+check(
+  'red: hook stops listening for focus/visibility',
+  hookLiveGuardFailures(
+    mutate(mutate(hookSrc, "window.addEventListener('focus'", "window.addEventListener('blur'"), "document.addEventListener('visibilitychange'", "document.addEventListener('scroll'"),
   ).length > 0,
 )
 
