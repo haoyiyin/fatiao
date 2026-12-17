@@ -796,7 +796,7 @@ try {
 
     const result = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
     assert.equal(result.fromFallback, false)
-    assert.deepEqual(result.models.map((m) => m.id), ['paid-60', 'solar-mini-4-5'])
+    assert.deepEqual(result.models.map((m) => m.id), ['solar-mini-4-5', 'paid-60'])
     const byId = Object.fromEntries(result.models.map((m) => [m.id, m]))
     assert.equal(byId['paid-60'].savingsPct, 60)
     assert.equal(byId['paid-60'].isFree, false)
@@ -805,6 +805,38 @@ try {
     assert.deepEqual(byId['paid-60'].input, ['text', 'image'])
     assert.equal(byId['solar-mini-4-5'].savingsPct, 100)
     assert.equal(byId['solar-mini-4-5'].isFree, true)
+  })
+
+  await test('free models first: stable partition in public catalog and adapter.listModels', async () => {
+    const freePricing = [
+      { sku: 'input_tokens', priceUsd: '0', referencePriceUsd: '1.00' },
+      { sku: 'output_tokens', priceUsd: '0', referencePriceUsd: '2.00' },
+    ]
+    const paidPricing = [
+      { sku: 'input_tokens', priceUsd: '0.40', referencePriceUsd: '1.00' },
+      { sku: 'output_tokens', priceUsd: '1.60', referencePriceUsd: '4.00' },
+    ]
+    const rows = [
+      { id: 'paid-a', name: 'Paid A', active: true, pricing: paidPricing },
+      { id: 'free-a', name: 'Free A', active: true, pricing: freePricing },
+      { id: 'paid-b', name: 'Paid B', active: true },
+      { id: 'free-b', name: 'Free B', active: true, pricing: [{ sku: 'input_tokens', savingsPct: 100 }] },
+      { id: 'paid-c', name: 'Paid C', active: true, pricing: paidPricing },
+    ]
+    const expected = ['free-a', 'free-b', 'paid-a', 'paid-b', 'paid-c']
+    clearFatiaoAiPublicCatalogCache()
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/catalog/models') { sendJson(res, 200, { data: rows }); return }
+      sendJson(res, 404, {})
+    })
+    const result = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
+    assert.deepEqual(result.models.map((m) => m.id), expected, 'public catalog: free first, stable within groups')
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
+    const listed = await adapter.listModels(
+      { dataRoot: tempRoot, signal: new AbortController().signal },
+      oauthCred({ extra: { origin: mock.origin, consumerApiKey: 'sk-fa-free-first' } }),
+    )
+    assert.deepEqual(listed.map((m) => m.id), expected, 'listModels: free first when server responds paid before free')
   })
 
   await test('fetchFatiaoAiPublicCatalog: public GET uses redirect:error and no Authorization header', async () => {
