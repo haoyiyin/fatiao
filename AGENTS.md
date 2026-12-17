@@ -277,6 +277,22 @@ easier.
     from `unreadable` so a corrupt `library/index.json` is never overwritten with an empty index on
     startup or cleanup, and enforces case-insensitive Windows path containment plus sensitive-root
     guards (`artifact/storeIndexAndPathJail.selfcheck.mjs`).
+13. **Relocated artifact roots fold case, never trust a raw prefix.** `session/sessionLayout.ts`
+    and `artifact/store.ts` resolve paths via `path.resolve()` + `realpathSync.native()`, prove
+    strict-child containment via `path.relative()` (never raw prefix `startsWith`), fold case +
+    NFC on both `win32` and `darwin`, and deny `channels`, `bots`, `logs`, and `bots.json` under
+    `dataRoot`. macOS Seatbelt SBPL regexes (`agent/sandbox/darwinProfile.ts`) use case-insensitive
+    `[aA]` classes (`toCaseInsensitiveSbplRegex`) so APFS case variants cannot bypass protected denies.
+14. **Window navigation and external links stay trusted-scheme only.** `mainWindow.webContents`
+    blocks untrusted `will-navigate` via `isTrustedAppUrl()` and denies `will-attach-webview`;
+    `isTrustedSender()` also checks `sender.url` when present, and `workshop:status`/`workshop:list`
+    require it. WeChat channel login URLs (`bots/channels/wechat/`) require `https:` before
+    `shell.openExternal`. `MarkdownEditor`/`mdModel.ts` escape every interpolated HTML attribute
+    with `escAttr()` (`"` and `'`) and enforce URL allowlists (`isSafeLinkUrl`/`isSafeImageSrc`, rejecting `javascript:`, `file:`, `data:image/svg+xml`).
+15. **Archive reads are bounded and export names are Windows-safe.** All OOXML/ZIP reads
+    (`artifact/pptxMedia.ts`, `officeIngest.ts`, `convertSpreadsheet.ts`) stream through
+    `readZipEntryBounded()` with per-entry/total/entry-count caps. `exportFileName()` normalises
+    leading dots on `ext`, strips Windows-illegal/control chars and trailing dots/spaces, and prefixes reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`).
 
 ## 8. Coding conventions
 
@@ -339,6 +355,28 @@ easier.
   before returning `E_ACP_POOL_EXHAUSTED` (`acpSessionPool.selfcheck.mjs`); offline
   `workshop/steamClient.ts` enforces a 3-second cooldown between failed `SteamAPI_Init` retries to
   prevent IPC stalls and log storms (`steamClientRetryCooldown.selfcheck.mjs`).
+- **Persistent stores fail closed, never wipe on a transient lock.** `settings/store.ts` retries
+  transient Windows locks (`EBUSY`/`EPERM`/`EACCES`), never pins `cacheMtimeMs` to a failed read,
+  writes timestamped `.corrupt.<ts>.bak` backups, and fails closed in `setMainSettings()`.
+  `session/uiEvents.ts` caches `lastSeqByFile` via trailing-chunk reads instead of O(N^2) full-file scans; `sweepDraftSessions()` uses `loadIndexOrEmpty()` without clobbering corrupt indexes.
+- **Quit has one awaited barrier; Steam/OAuth retries are abortable.** Never register standalone
+  fire-and-forget `app.on('before-quit')` handlers in submodules (`workspace/registry.ts`,
+  `desktopView/ipc.ts`); await async teardown (`disposeOAuthHost`, `stopAllWorkspaces`,
+  `disposeDesktopView`, `disposeContainerDesktop`) inside `src/main/index.ts`'s bounded barrier.
+  `purgeBotBrowserData` skips materialising non-existent Chromium partitions and bounds
+  `clearStorageData`/`clearCache` timeouts. Steam auto-connect (`fatiaoai.ts`) retries `no-steam`
+  past `STEAM_RETRY_COOLDOWN_MS` (with `{ force: true }`), aborts on manual FatiaoAI login/logout,
+  and guards `store.modify` against overwriting manual sign-in; `SteamHelperHost` kills timed-out
+  children and ignores stale-child events.
+- **Renderer lanes stay parallel; tabs and RTL stay accessible.** Never place inline `await`
+  inside `Promise.all([...])` (`useChatModelOptions.ts`), and never block local custom-model
+  refresh on remote HTTPS catalog fetches (read the cached snapshot immediately, refresh live in
+  background). Keep `OutputPanel` tabs non-nested (`<div role="tab">` with sibling
+  `<button class="ft-output-tab-select">` and `<button class="ft-output-tab-close">`), clamp
+  `ModelPicker`'s roving `active` index on shrink, keep `[dir='rtl'] .ft-shell-expanded
+  .ft-output-overlay { max-width: none; }` above the collapsed RTL floor, wrap directional `→`
+  arrows in `.ft-dir-arrow`, and guard `SearchPanel` keydowns against CJK IME composition
+  (`isComposing || keyCode === 229`).
 
 ## 9. Writing a selfcheck
 
