@@ -64,6 +64,7 @@ export type ModelPickerOption = {
   /** The model's `providerId::modelId`, or the add-model sentinel. */
   value: string
   label: string
+  badge?: { text: string; tone: 'discount' | 'free' }
 }
 
 export type ModelPickerProps = {
@@ -93,6 +94,8 @@ export type ModelPickerProps = {
   clearSearchLabel?: string
   /** Extra class on the control box — the composer sticks `.ft-composer-model` on it. */
   className?: string
+  /** Called when the dropdown opens (used to refresh the live FatiaoAI catalogue). */
+  onOpen?: () => void
 }
 
 /** Row index sentinel for "nothing active yet". */
@@ -113,6 +116,7 @@ export function ModelPicker({
   noMatchText = 'No matching models',
   clearSearchLabel = 'Clear search',
   className,
+  onOpen,
 }: ModelPickerProps): JSX.Element {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(NONE)
@@ -151,7 +155,8 @@ export function ModelPicker({
     focusModeRef.current = 'search'
     setOpen(true)
     setActive(selectedIndex >= 0 ? selectedIndex : options.length > 0 ? 0 : NONE)
-  }, [options.length, selectedIndex])
+    onOpen?.()
+  }, [onOpen, options.length, selectedIndex])
 
   const closeList = useCallback((returnFocus: boolean) => {
     setQuery('')
@@ -453,6 +458,14 @@ export function ModelPicker({
           <BrainIcon />
         </span>
         <span className="ft-model-picker-value">{selected ? selected.label : placeholder}</span>
+        {selected?.badge ? (
+          <span
+            className={`ft-model-picker-badge ft-model-picker-badge-${selected.badge.tone}`}
+            data-ft-model-badge={selected.badge.tone}
+          >
+            {selected.badge.text}
+          </span>
+        ) : null}
       </button>
       {open && options.length > 0
         ? createPortal(
@@ -573,6 +586,14 @@ export function ModelPicker({
                       </span>
                       <span className="ft-composer-option-text">
                         <span className="ft-composer-option-label">{option.label}</span>
+                        {option.badge ? (
+                          <span
+                            className={`ft-model-picker-badge ft-model-picker-badge-${option.badge.tone}`}
+                            data-ft-model-badge={option.badge.tone}
+                          >
+                            {option.badge.text}
+                          </span>
+                        ) : null}
                       </span>
                       {/* Sibling of the row's activation target, never a child: a level
                           click cannot bubble into model selection. */}

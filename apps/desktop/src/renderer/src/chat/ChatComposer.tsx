@@ -55,7 +55,12 @@ import { ContextUsageBar } from './ContextUsageBar'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
-import { withAddModelRow, isAddModelValue } from './composerModelOptions'
+import {
+  withAddModelRow,
+  isAddModelValue,
+  parseOAuthLoginModelProvider,
+  isOAuthLoginModelValue,
+} from './composerModelOptions'
 import { ModelPicker } from './ModelPicker'
 import { ThinkingLevelRowControl } from './ThinkingLevelPicker'
 import {
@@ -64,7 +69,7 @@ import {
   uploadWarningSeparator,
   UPLOAD_TOAST_DURATION_S,
 } from './toast'
-import { openSettingsModelPage } from '../layout/settingsNav'
+import { openSettingsModelPage, openSettingsModelForOAuthLogin } from '../layout/settingsNav'
 import { collectDroppedFiles, type DroppedFile } from './composerDrop'
 import { pastedFileList } from './composerPasteFiles'
 import { dropCarriedDraft, clearAdoptedDraft } from '../state/storage'
@@ -355,7 +360,7 @@ export default function ChatComposer({
   const handleChipComposingChange = useCallback((v: boolean) => {
     chipComposingRef.current = v
   }, [])
-  const { options, loading: modelsLoading } = useChatModelOptions()
+  const { options, loginPromptOptions, loading: modelsLoading, refreshFatiaoAi } = useChatModelOptions()
 
   // A11 (QA11 F1): composerStash above is an in-memory Map — it survives a session
   // switch but dies with the renderer process, so an unsent draft vanished on
@@ -632,6 +637,11 @@ export default function ChatComposer({
     (val: string | undefined) => {
       if (isAddModelValue(val)) {
         openSettingsModelPage()
+        return
+      }
+      const loginProviderId = parseOAuthLoginModelProvider(val)
+      if (loginProviderId) {
+        openSettingsModelForOAuthLogin(loginProviderId)
         return
       }
       if (!store.activeSessionId) return
@@ -1268,8 +1278,12 @@ export default function ChatComposer({
               className="ft-composer-model"
               value={displayModelValue}
               onChange={handleModelChange}
+              onOpen={refreshFatiaoAi}
               options={withAddModelRow(
-                options.map((o) => ({ label: o.label, value: o.value })),
+                [
+                  ...options.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),
+                  ...loginPromptOptions.map((o) => ({ label: o.label, value: o.value, badge: o.badge })),
+                ],
                 t(locale, 'composer.model.addCustom'),
               )}
               // Every row is one line: a leading 16px glyph (brain for a model, plus
@@ -1277,13 +1291,16 @@ export default function ChatComposer({
               // control rides the row's trailing slot (#238) — it shows the current
               // 低/中/高/极致 and opens only that model's level menu, never selecting
               // the model and never closing this dropdown.
-              renderRowTrailing={(modelValue) => (
-                <ThinkingLevelRowControl
-                  modelValue={modelValue}
-                  locale={locale}
-                  modelLabel={options.find((o) => o.value === modelValue)?.label}
-                />
-              )}
+              renderRowTrailing={(modelValue) => {
+                if (isOAuthLoginModelValue(modelValue)) return null
+                return (
+                  <ThinkingLevelRowControl
+                    modelValue={modelValue}
+                    locale={locale}
+                    modelLabel={options.find((o) => o.value === modelValue)?.label}
+                  />
+                )
+              }}
               placeholder={
                 options.length === 0
                   ? t(locale, 'composer.model.noneConfigured')

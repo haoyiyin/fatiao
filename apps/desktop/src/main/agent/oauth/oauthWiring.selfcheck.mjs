@@ -1339,6 +1339,87 @@ try {
     }
   }
 
+  // Step 9b: syncDiscoveredOAuthModels live FatiaoAI catalog sync.
+  //
+  // Why: a background public-catalog refresh must update the composer/worker
+  // model list instantly when signed in — same list is a no-op, a changed
+  // list invalidates ModelRuntime once and is served from cache next bridge.
+  {
+    const indexMod = await import('./index.ts')
+    const registryModSync = await import('./registry.ts')
+    assert.equal(typeof indexMod.syncDiscoveredOAuthModels, 'function', 'index must export syncDiscoveredOAuthModels')
+    assert.equal(indexMod.OAUTH_MODELS_CACHE_TTL_MS, 5 * 60 * 1000, 'discovery cache TTL stays 5 minutes')
+    const initialModels = [
+      { id: 'fatiao-live-a', name: 'Fatiao Live A', api: 'openai-completions', reasoning: true, input: ['text'], contextWindow: 128000, maxTokens: 8192 },
+    ]
+    const updatedModels = [
+      ...initialModels.map((m) => ({ ...m, input: [...m.input] })),
+      { id: 'fatiao-live-b', name: 'Fatiao Live B Renamed', api: 'openai-completions', reasoning: false, input: ['text', 'image'], contextWindow: 200000, maxTokens: 16384 },
+    ]
+    let syncListCalls = 0
+    const syncAdapter = {
+      id: 'fatiaoai-oauth',
+      displayName: 'FatiaoAI',
+      authKinds: ['email_password'],
+      quotaSupport: 'active',
+      defaultApi: 'openai-completions',
+      async login() {},
+      async status() { return { signedIn: true, status: 'connected' } },
+      async listModels() {
+        syncListCalls++
+        return initialModels.map((m) => ({ ...m, input: [...m.input] }))
+      },
+      async forwardRequest() { return new Response('{}') },
+    }
+    configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+    await initOAuthHost()
+    indexMod.invalidateOAuthModelsCache('fatiaoai-oauth')
+    registryModSync.registerOAuthAdapter(syncAdapter)
+    await store.modify('fatiaoai-oauth', async () => ({
+      type: 'oauth', access: 'SYNC_TOK', refresh: 'SYNC_REFRESH', expires: Date.now() + 3600_000, accountLabel: 'sync@example.com',
+    }))
+    let invalidatorCalls = 0
+    setOAuthRuntimeInvalidator(() => { invalidatorCalls++ })
+    try {
+      const bridgeBefore = await buildWorkerOAuthBridge()
+      assert.ok(bridgeBefore, 'bridge defined before sync')
+      const beforeProvider = bridgeBefore.providers.find((p) => p.id === 'fatiaoai-oauth')
+      assert.ok(beforeProvider, 'fatiaoai-oauth in bridge before sync')
+      assert.deepEqual(beforeProvider.models.map((m) => m.id), ['fatiao-live-a'])
+      assert.equal(syncListCalls, 1, 'initial bridge must discover once')
+
+      const same = indexMod.syncDiscoveredOAuthModels('fatiaoai-oauth', initialModels.map((m) => ({ ...m, input: [...m.input] })))
+      assert.deepEqual(same, { changed: false }, 'same model list after bridge must be unchanged')
+      assert.equal(invalidatorCalls, 0, 'same list must NOT call runtime invalidator')
+
+      assert.deepEqual(indexMod.syncDiscoveredOAuthModels('', updatedModels), { changed: false })
+      assert.deepEqual(indexMod.syncDiscoveredOAuthModels('fatiaoai-oauth', []), { changed: false })
+      assert.equal(invalidatorCalls, 0, 'empty sync must NOT call runtime invalidator')
+
+      const changed = indexMod.syncDiscoveredOAuthModels('fatiaoai-oauth', updatedModels)
+      assert.deepEqual(changed, { changed: true }, 'added/renamed model must report changed')
+      assert.equal(invalidatorCalls, 1, 'changed list must call runtime invalidator exactly once')
+
+      const again = indexMod.syncDiscoveredOAuthModels('fatiaoai-oauth', updatedModels.map((m) => ({ ...m, input: [...m.input] })))
+      assert.deepEqual(again, { changed: false }, 're-syncing the now-applied list is unchanged')
+      assert.equal(invalidatorCalls, 1)
+
+      const bridgeAfter = await buildWorkerOAuthBridge()
+      assert.ok(bridgeAfter, 'bridge defined after sync')
+      const afterProvider = bridgeAfter.providers.find((p) => p.id === 'fatiaoai-oauth')
+      assert.ok(afterProvider, 'fatiaoai-oauth in bridge after sync')
+      assert.deepEqual(afterProvider.models.map((m) => m.id), ['fatiao-live-a', 'fatiao-live-b'], 'bridge must expose newly synced model')
+      assert.equal(syncListCalls, 1, 'bridge after sync must reuse synced cache without hitting network again')
+      pass('syncDiscoveredOAuthModels: same list no-op, changed list invalidates runtime and updates cache/bridge without network')
+    } finally {
+      setOAuthRuntimeInvalidator(undefined)
+      await store.delete('fatiaoai-oauth')
+      registryModSync.unregisterOAuthAdapter('fatiaoai-oauth')
+      ensureBuiltinOAuthAdaptersRegistered()
+      indexMod.invalidateOAuthModelsCache('fatiaoai-oauth')
+    }
+  }
+
   // Step 9c (Wave 2): sessionId header propagation + dispose fan-out.
   // The gateway routes ACP traffic by the `x-fatiao-session-id` header, so
   // both worker seats must stamp it, and session deletion must reach the

@@ -62,6 +62,46 @@ export const OAUTH_MODELS_CACHE_TTL_MS = 5 * 60 * 1000
  */
 const _discoveredModelsCache = new Map<string, { models: OAuthModelDef[]; fetchedAt: number }>()
 
+/** Signature of the model list last applied to ModelRuntime, per provider. */
+const _lastAppliedModelsSig = new Map<string, string>()
+
+function modelsSignature(models: readonly OAuthModelDef[]): string {
+  return JSON.stringify(
+    models.map((m) => [
+      m.id,
+      m.name,
+      m.api ?? null,
+      m.reasoning ?? null,
+      m.input ? [...m.input] : null,
+      m.contextWindow ?? null,
+      m.maxTokens ?? null,
+    ]),
+  )
+}
+
+/**
+ * Sync externally discovered models (e.g. FatiaoAI public catalog) into the
+ * discovered-model cache. If the list differs from what was last registered
+ * in ModelRuntime, invalidate the runtime immediately.
+ */
+export function syncDiscoveredOAuthModels(providerId: string, models: readonly OAuthModelDef[]): { changed: boolean } {
+  const id = typeof providerId === 'string' ? providerId.trim() : ''
+  if (id.length === 0 || models.length === 0) return { changed: false }
+  const nextSig = modelsSignature(models)
+  const cached = _discoveredModelsCache.get(id)
+  const prevSig = _lastAppliedModelsSig.get(id) ?? (cached ? modelsSignature(cached.models) : undefined)
+  _discoveredModelsCache.set(id, {
+    models: models.map((m) => ({ ...m, ...(m.input ? { input: [...m.input] } : {}) })),
+    fetchedAt: Date.now(),
+  })
+  _lastAppliedModelsSig.set(id, nextSig)
+  if (prevSig !== undefined && prevSig !== nextSig) {
+    _onBeforeProvidersChanged?.()
+    return { changed: true }
+  }
+  return { changed: false }
+}
+
 /**
  * Drop one provider's discovered-model cache entry, or the whole cache.
  *
@@ -71,9 +111,11 @@ const _discoveredModelsCache = new Map<string, { models: OAuthModelDef[]; fetche
 export function invalidateOAuthModelsCache(providerId?: string): void {
   if (typeof providerId === 'string' && providerId.trim().length > 0) {
     _discoveredModelsCache.delete(providerId.trim())
+    _lastAppliedModelsSig.delete(providerId.trim())
     return
   }
   _discoveredModelsCache.clear()
+  _lastAppliedModelsSig.clear()
 }
 
 /**
@@ -296,6 +338,7 @@ export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | unde
       // Discovery is cached (5 min) so a chat turn does NOT pay `/models` again;
       // the cache is cleared on login/logout/refresh/dispose.
       const discovered = await discoverProviderModels(adapter, oauthCred)
+      _lastAppliedModelsSig.set(adapter.id, modelsSignature(discovered.models))
 
       // User overrides (hidden discovered models, custom additions) are applied
       // here, not only in the management UI: the picker and the worker must see
@@ -595,6 +638,7 @@ export function disposeOAuthHost(): void {
   _quotaService?.dispose()
   _quotaService = null
   _pollingActive = false
+  _lastAppliedModelsSig.clear()
   invalidateOAuthModelsCache()
   clearOAuthAdapters()
   clearRefreshSingleFlight()

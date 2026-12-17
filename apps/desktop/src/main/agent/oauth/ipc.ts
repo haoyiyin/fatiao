@@ -22,6 +22,7 @@ import {
   notifyOAuthProvidersChanged,
   invalidateOAuthModelsCache,
   listOAuthManagedModels,
+  syncDiscoveredOAuthModels,
   addOAuthCustomModel,
   removeOAuthModel,
   restoreOAuthModel,
@@ -29,6 +30,11 @@ import {
 import { invalidateModelAuthRuntime } from '../modelAuth'
 import { createAuthInteraction } from '../modelAuthInteraction'
 import { sanitizeOAuthError } from './providers/shared'
+import {
+  fetchFatiaoAiPublicCatalog,
+  toFatiaoAiOAuthModels,
+  type FatiaoAiPublicCatalogSnapshot,
+} from './providers/fatiaoai'
 
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string }
@@ -266,6 +272,35 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
         notifyOAuthProvidersChanged()
       }
       return success(snapshot)
+    } catch (err) {
+      return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+    }
+  })
+
+  // ── modelAuth:fatiaoaiPublicCatalog ──
+  // Public catalog + discount metadata, available whether or not the user is
+  // signed in. Never includes credentials or account secrets.
+  ipcMain.handle('modelAuth:fatiaoaiPublicCatalog', async (e, params?: unknown): Promise<Result<FatiaoAiPublicCatalogSnapshot>> => {
+    if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
+    try {
+      const refresh = Boolean(params && typeof params === 'object' && (params as { refresh?: unknown }).refresh === true)
+      const store = getOAuthCredentialStore()
+      const cred = store ? await store.read('fatiaoai-oauth').catch(() => undefined) : undefined
+      const signedIn = Boolean(cred && cred.type === 'oauth')
+      const { models, fromFallback } = await fetchFatiaoAiPublicCatalog({ forceRefresh: refresh })
+      let runtimeChanged = false
+      if (signedIn && !fromFallback && models.length > 0) {
+        runtimeChanged = syncDiscoveredOAuthModels('fatiaoai-oauth', toFatiaoAiOAuthModels(models)).changed
+      }
+      return success({
+        providerId: 'fatiaoai-oauth',
+        providerName: 'FatiaoAI',
+        signedIn,
+        models,
+        fromFallback,
+        runtimeChanged,
+        fetchedAt: Date.now(),
+      })
     } catch (err) {
       return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }

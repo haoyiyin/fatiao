@@ -217,6 +217,8 @@ const api = {
   // OAuth model management (per-provider discovery + user overrides).
   modelAuthOAuthListModels: (providerId: string, refresh?: boolean): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:oauthListModels', { providerId, refresh }),
+  modelAuthFatiaoAiPublicCatalog: (opts?: { refresh?: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:fatiaoaiPublicCatalog', opts ?? {}),
   modelAuthOAuthAddModel: (
     providerId: string,
     model: { id: string; name?: string; api?: string; reasoning?: boolean; contextWindow?: number; maxTokens?: number },
