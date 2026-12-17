@@ -1239,7 +1239,7 @@ const reopenFatiaoPopover = () => {
 calls.length = 0
 menuPricing.props.onClick()
 tree = render()
-check('clicking Pricing opens /models?lang=en', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=en'), JSON.stringify(calls))
+check('clicking Pricing opens /price?lang=en', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/price?lang=en'), JSON.stringify(calls))
 check('clicking Pricing closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1') && byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', '1')[0]?.props['aria-expanded'] === false)
 reopenFatiaoPopover()
 calls.length = 0
@@ -1292,7 +1292,7 @@ check('zh menu docs link uses 文档', zhMenuDocs && texts(walk(zhMenuDocs)).joi
 calls.length = 0
 zhMenuPricing.props.onClick()
 tree = render()
-check('zh Pricing opens /models?lang=zh', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=zh'), JSON.stringify(calls))
+check('zh Pricing opens /price?lang=zh', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/price?lang=zh'), JSON.stringify(calls))
 check('zh Pricing closes the popover', elements(tree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
 reopenFatiaoPopover()
 calls.length = 0
@@ -1498,7 +1498,7 @@ check('signed-out catalog card renders [data-ft-fatiao-pricing-link="1"]', byPro
 check('signed-out pricing link copy is the localized View Model Pricing', texts(walk(byProp(tree, 'data-ft-fatiao-pricing-link', '1')[0])).join('') === `${t('en', 'oauth.fatiao.links.viewPricing')} →`, JSON.stringify(texts(walk(byProp(tree, 'data-ft-fatiao-pricing-link', '1')[0])).join('')))
 calls.length = 0
 byProp(tree, 'data-ft-fatiao-pricing-link', '1')[0].props.onClick()
-check('signed-out pricing link opens /models', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=en'), JSON.stringify(calls))
+check('signed-out pricing link opens /price', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/price?lang=en'), JSON.stringify(calls))
 check('the signed-out card has no docs link (only the one pricing door)', byProp(tree, 'data-ft-fatiao-docs-link', '1').length === 0)
 check('email + password inputs render', byProp(tree, 'data-ft-oauth-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-password', '1').length === 1)
 check('no Steam entitlement probe → email_login mode is preselected', (byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login')[0]?.props.className ?? '').includes('active'), JSON.stringify(byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').map(n => n.props.className)))

@@ -330,7 +330,7 @@ export function OAuthModelsModal({
                 type="button"
                 className="ft-oauth-models-pricing-link"
                 data-ft-oauth-models-pricing-link="1"
-                onClick={() => { void window.api?.modelAuthOAuthOpenExternal?.(buildFatiaoWebUrl('/models', locale)) }}
+                onClick={() => { void window.api?.modelAuthOAuthOpenExternal?.(buildFatiaoWebUrl('/price', locale)) }}
               >
                 {t(locale, 'oauth.fatiao.links.livePricing')} →
               </button>
