@@ -22,6 +22,7 @@ import {
   notifyOAuthProvidersChanged,
   invalidateOAuthModelsCache,
   listOAuthManagedModels,
+  syncDiscoveredOAuthModels,
   addOAuthCustomModel,
   removeOAuthModel,
   restoreOAuthModel,
@@ -31,6 +32,7 @@ import { createAuthInteraction } from '../modelAuthInteraction'
 import { sanitizeOAuthError } from './providers/shared'
 import {
   fetchFatiaoAiPublicCatalog,
+  toFatiaoAiOAuthModels,
   type FatiaoAiPublicCatalogSnapshot,
 } from './providers/fatiaoai'
 
@@ -278,18 +280,26 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   // ── modelAuth:fatiaoaiPublicCatalog ──
   // Public catalog + discount metadata, available whether or not the user is
   // signed in. Never includes credentials or account secrets.
-  ipcMain.handle('modelAuth:fatiaoaiPublicCatalog', async (e): Promise<Result<FatiaoAiPublicCatalogSnapshot>> => {
+  ipcMain.handle('modelAuth:fatiaoaiPublicCatalog', async (e, params?: unknown): Promise<Result<FatiaoAiPublicCatalogSnapshot>> => {
     if (!isTrustedSenderForEvent(e, getMainWindow)) return failure('Untrusted sender')
     try {
+      const refresh = Boolean(params && typeof params === 'object' && (params as { refresh?: unknown }).refresh === true)
       const store = getOAuthCredentialStore()
       const cred = store ? await store.read('fatiaoai-oauth').catch(() => undefined) : undefined
       const signedIn = Boolean(cred && cred.type === 'oauth')
-      const { models } = await fetchFatiaoAiPublicCatalog()
+      const { models, fromFallback } = await fetchFatiaoAiPublicCatalog({ forceRefresh: refresh })
+      let runtimeChanged = false
+      if (signedIn && !fromFallback && models.length > 0) {
+        runtimeChanged = syncDiscoveredOAuthModels('fatiaoai-oauth', toFatiaoAiOAuthModels(models)).changed
+      }
       return success({
         providerId: 'fatiaoai-oauth',
         providerName: 'FatiaoAI',
         signedIn,
         models,
+        fromFallback,
+        runtimeChanged,
+        fetchedAt: Date.now(),
       })
     } catch (err) {
       return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err)))

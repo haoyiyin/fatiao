@@ -36,6 +36,8 @@ import {
   clearFatiaoAiPublicCatalogCache,
   extractFatiaoAiCatalogDiscount,
   fetchFatiaoAiPublicCatalog,
+  PUBLIC_CATALOG_CACHE_TTL_MS,
+  toFatiaoAiOAuthModels,
 } from './fatiaoai.ts'
 import { OAuthCredentialExpiredError } from '../types.ts'
 import { isFallbackModelList } from './shared.ts'
@@ -935,6 +937,54 @@ try {
     }
   })
 
+  await test('PUBLIC_CATALOG_CACHE_TTL_MS is 15 seconds and forceRefresh bypasses it with no-store/no-cache and no Authorization', async () => {
+    assert.equal(PUBLIC_CATALOG_CACHE_TTL_MS, 15_000)
+    clearFatiaoAiPublicCatalogCache()
+    let calls = 0
+    const capturedInits = []
+    const fetchFn = async (_input, init) => {
+      calls++
+      capturedInits.push(init)
+      return new Response(JSON.stringify({ data: [{ id: `live-${calls}`, name: 'Live', active: true }] }), { status: 200 })
+    }
+    const origin = 'https://refresh.example.test'
+    const first = await fetchFatiaoAiPublicCatalog({ origin, fetchFn })
+    const cached = await fetchFatiaoAiPublicCatalog({ origin, fetchFn })
+    assert.equal(calls, 1, 'second call within 15s cache uses cache')
+    assert.deepEqual(cached.models.map((m) => m.id), first.models.map((m) => m.id))
+    const refreshed = await fetchFatiaoAiPublicCatalog({ origin, fetchFn, forceRefresh: true })
+    assert.equal(calls, 2, 'forceRefresh:true must bypass the 15s cache')
+    assert.deepEqual(refreshed.models.map((m) => m.id), ['live-2'])
+    for (const init of capturedInits) {
+      assert.equal(init.cache, 'no-store')
+      assert.equal(init.headers['Cache-Control'], 'no-cache')
+      const headerKeys = Object.keys(init.headers ?? {}).map((k) => k.toLowerCase())
+      assert.ok(!headerKeys.includes('authorization'), 'public catalog fetch must send NO Authorization header')
+      assert.equal(init.redirect, 'error')
+    }
+  })
+
+  await test('adapter.listModels also sends cache no-store + Cache-Control no-cache', async () => {
+    let capturedInit
+    const fetchFn = async (_input, init) => {
+      capturedInit = init
+      return new Response(JSON.stringify({ data: [{ id: 'live-model', name: 'Live', active: true }] }), { status: 200 })
+    }
+    const adapter = createFatiaoAiOAuthAdapter({ origin: 'https://catalog.example.test', fetchFn, credentialStore: makeStore() })
+    await adapter.listModels({ dataRoot: tempRoot, signal: new AbortController().signal }, oauthCred())
+    assert.equal(capturedInit.cache, 'no-store')
+    assert.equal(capturedInit.headers['Cache-Control'], 'no-cache')
+    assert.equal(capturedInit.redirect, 'error')
+  })
+
+  await test('toFatiaoAiOAuthModels preserves id/name/reasoning/input/contextWindow/maxTokens and defaults', () => {
+    const input = [{ id: 'a', name: 'A', reasoning: true, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32000 }, { id: 'b', name: 'B' }]
+    const models = toFatiaoAiOAuthModels(input)
+    assert.deepEqual(models[0], { id: 'a', name: 'A', api: 'openai-completions', reasoning: true, input: ['text', 'image'], contextWindow: 200000, maxTokens: 32000 })
+    assert.deepEqual(models[1], { id: 'b', name: 'B', api: 'openai-completions', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 8192 })
+    assert.notEqual(models[0].input, input[0].input, 'input must be copied')
+  })
+
   await test('public catalog IPC + preload wiring is registered with sender check', () => {
     const ipcSource = readFileSync(fileURLToPath(new URL('../ipc.ts', import.meta.url)), 'utf8')
     const preloadSource = readFileSync(
@@ -944,8 +994,15 @@ try {
     assert.ok(ipcSource.includes("ipcMain.handle('modelAuth:fatiaoaiPublicCatalog'"))
     assert.ok(ipcSource.includes('isTrustedSenderForEvent'))
     assert.ok(ipcSource.includes('fetchFatiaoAiPublicCatalog'))
+    assert.ok(ipcSource.includes('forceRefresh: refresh'))
+    assert.ok(ipcSource.includes("syncDiscoveredOAuthModels('fatiaoai-oauth', toFatiaoAiOAuthModels(models))"))
+    assert.ok(ipcSource.includes('fromFallback'))
+    assert.ok(ipcSource.includes('runtimeChanged'))
+    assert.ok(ipcSource.includes('fetchedAt: Date.now()'))
+    assert.ok(ipcSource.includes('(params as { refresh?: unknown }).refresh === true'))
     assert.ok(preloadSource.includes('modelAuthFatiaoAiPublicCatalog'))
-    assert.ok(preloadSource.includes("ipcRenderer.invoke('modelAuth:fatiaoaiPublicCatalog')"))
+    assert.ok(preloadSource.includes('modelAuthFatiaoAiPublicCatalog: (opts?: { refresh?: boolean }): Promise<unknown>'))
+    assert.ok(preloadSource.includes("ipcRenderer.invoke('modelAuth:fatiaoaiPublicCatalog', opts ?? {})"))
   })
 
   // ───────────────────────────────────────────────────────────────────────────

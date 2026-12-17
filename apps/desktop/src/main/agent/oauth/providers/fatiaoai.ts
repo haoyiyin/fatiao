@@ -116,6 +116,9 @@ export type FatiaoAiPublicCatalogSnapshot = {
   providerName: string
   signedIn: boolean
   models: FatiaoAiPublicCatalogItem[]
+  fromFallback: boolean
+  runtimeChanged: boolean
+  fetchedAt: number
 }
 
 /**
@@ -497,7 +500,20 @@ function fallbackPublicCatalogModels(): FatiaoAiPublicCatalogItem[] {
   }))
 }
 
-const PUBLIC_CATALOG_CACHE_TTL_MS = 5 * 60 * 1000
+export const PUBLIC_CATALOG_CACHE_TTL_MS = 15_000
+
+/** Map public catalog items to runtime OAuth model definitions. */
+export function toFatiaoAiOAuthModels(items: readonly FatiaoAiPublicCatalogItem[]): OAuthModelDef[] {
+  return items.map((item) => ({
+    id: item.id,
+    name: item.name,
+    api: 'openai-completions',
+    reasoning: item.reasoning ?? false,
+    input: item.input ? [...item.input] : ['text'],
+    contextWindow: item.contextWindow ?? 128000,
+    maxTokens: item.maxTokens ?? 8192,
+  }))
+}
 
 type PublicCatalogCacheEntry = {
   expiresAt: number
@@ -593,7 +609,8 @@ export async function fetchFatiaoAiPublicCatalog(opts?: {
         `${origin}/api/catalog/models`,
         {
           method: 'GET',
-          headers: { Accept: 'application/json' },
+          headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+          cache: 'no-store',
           redirect: 'error',
         },
         OAUTH_LIST_MODELS_TIMEOUT_MS,
@@ -1034,8 +1051,10 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
             method: 'GET',
             headers: {
               Accept: 'application/json',
+              'Cache-Control': 'no-cache',
               ...(token ? { Authorization: `Bearer ${token}` } : {}),
             },
+            cache: 'no-store',
             redirect: 'error',
           },
           OAUTH_LIST_MODELS_TIMEOUT_MS,
