@@ -495,7 +495,8 @@ function parseCatalogModelRows(rows: unknown[]): ParsedFatiaoAiCatalogRow[] {
       ...(discount.isFree !== undefined ? { isFree: discount.isFree } : {}),
     })
   }
-  return models
+  // Free models first (stable partition: relative order preserved within groups).
+  return [...models.filter((m) => m.isFree === true), ...models.filter((m) => m.isFree !== true)]
 }
 
 function catalogItemFromParsedRow(row: ParsedFatiaoAiCatalogRow): FatiaoAiPublicCatalogItem {

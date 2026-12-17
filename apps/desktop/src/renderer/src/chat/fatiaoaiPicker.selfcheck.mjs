@@ -58,6 +58,7 @@ const { filterModelPickerOptions } = await import(pathToFileURL(join(here, 'mode
 const hookMod = await import(pathToFileURL(join(here, '..', 'hooks', 'useChatModelOptions.ts')).href)
 const {
   applyFatiaoAiCatalogSnapshot,
+  orderFreeModelsFirst,
   FATIAOAI_LIVE_POLL_MS,
   FATIAOAI_LIVE_FOCUS_THROTTLE_MS,
 } = hookMod
@@ -226,6 +227,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
       result.needsFullReload === false &&
       result.hasLiveCatalog === true &&
       result.loginPromptOptions.length === 3 &&
+      result.loginPromptOptions[0].modelId === 'free-model' &&
       byId.get('glm-5')?.badge?.text === '省70%' &&
       byId.get('glm-5')?.badge?.tone === 'discount' &&
       byId.get('new-model')?.value === makeOAuthLoginModelValue('fatiaoai-oauth', 'new-model') &&
@@ -292,7 +294,63 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
       free?.contextWindow === 128000 &&
       free?.badge?.text === '免费' &&
       free?.badge?.tone === 'free' &&
+      result.options[0].modelId === 'free-model' &&
+      result.options[1].modelId === 'glm-5' &&
       other === state.options[2],
+  )
+}
+
+// orderFreeModelsFirst: stable hoist, object identity, no-op when already first.
+{
+  const custom = { value: 'custom::m', discountMeta: undefined }
+  const paidA = { value: 'paid-a::m', badge: { text: '省60%', tone: 'discount' }, discountMeta: { savingsPct: 60 } }
+  const freeA = { value: 'free-a::m', badge: { text: '免费', tone: 'free' } }
+  const other = { value: 'other::m' }
+  const freeB = { value: 'free-b::m', discountMeta: { isFree: true } }
+  const paidB = { value: 'paid-b::m', discountMeta: { savingsPct: 30, isFree: false } }
+  const input = [custom, paidA, freeA, other, freeB, paidB]
+  const ordered = orderFreeModelsFirst(input)
+  check(
+    'orderFreeModelsFirst hoists free (badge/discountMeta) ahead stably preserving refs',
+    ordered.length === 6 &&
+      ordered[0] === freeA && ordered[1] === freeB &&
+      ordered[2] === custom && ordered[3] === paidA && ordered[4] === other && ordered[5] === paidB,
+  )
+  const already = [freeA, freeB, paidA]
+  const noop = orderFreeModelsFirst(already)
+  check(
+    'orderFreeModelsFirst is a no-op (order + refs) when free models are already first',
+    noop.length === 3 && noop[0] === freeA && noop[1] === freeB && noop[2] === paidA,
+  )
+}
+
+// Signed-in: a previously paid row flipping to isFree moves to index 0 with changed.
+{
+  const state = {
+    options: [
+      { label: 'FatiaoAI / Paid A', value: 'fatiaoai-oauth::paid-a', providerId: 'fatiaoai-oauth', modelId: 'paid-a', badge: { text: '省60%', tone: 'discount' }, discountMeta: { savingsPct: 60 } },
+      { label: 'FatiaoAI / Newly Free', value: 'fatiaoai-oauth::newly-free', providerId: 'fatiaoai-oauth', modelId: 'newly-free', badge: { text: '省60%', tone: 'discount' }, discountMeta: { savingsPct: 60 } },
+      { label: 'Other / Model', value: 'other::m', providerId: 'other', modelId: 'm' },
+    ],
+    loginPromptOptions: [],
+    providerNames: fatiaoProviderNames,
+    signedIn: true,
+    hasLiveCatalog: true,
+  }
+  const result = applyFatiaoAiCatalogSnapshot(state, {
+    providerName: 'FatiaoAI', signedIn: true, fromFallback: false, runtimeChanged: false,
+    models: [
+      { id: 'paid-a', name: 'Paid A', savingsPct: 60 },
+      { id: 'newly-free', name: 'Newly Free', isFree: true },
+    ],
+  })
+  check(
+    'signed-in snapshot: paid row flipping to isFree moves to index 0 with changed===true',
+    result.changed === true &&
+      result.options[0].modelId === 'newly-free' &&
+      result.options[0].discountMeta?.isFree === true &&
+      result.options[1].modelId === 'paid-a' &&
+      result.options[2] === state.options[2],
   )
 }
 

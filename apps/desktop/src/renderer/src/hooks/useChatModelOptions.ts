@@ -56,6 +56,13 @@ export function parseModelValue(v: string): ModelOverride | null {
   return { providerId: v.slice(0, idx), modelId: v.slice(idx + 2) }
 }
 
+export function orderFreeModelsFirst<
+  T extends { discountMeta?: { isFree?: boolean }; badge?: ModelPickerBadge },
+>(options: readonly T[]): T[] {
+  const isFree = (item: T): boolean => item.discountMeta?.isFree === true || item.badge?.tone === 'free'
+  return [...options.filter(isFree), ...options.filter((item) => !isFree(item))]
+}
+
 export function modelValueFromOverride(o: ModelOverride | null | undefined): string | undefined {
   if (!o) return undefined
   return `${o.providerId}::${o.modelId}`
@@ -232,8 +239,10 @@ export function applyFatiaoAiCatalogSnapshot(
       else delete next.discountMeta
       return next
     })
+    const orderedOptions = orderFreeModelsFirst(nextOptions)
+    if (orderedOptions.some((o, idx) => o.value !== state.options[idx]?.value)) changed = true
     return {
-      options: nextOptions,
+      options: orderedOptions,
       loginPromptOptions: [],
       changed,
       needsFullReload: false,
@@ -241,7 +250,7 @@ export function applyFatiaoAiCatalogSnapshot(
     }
   }
 
-  const nextLoginPromptOptions: ChatModelOption[] = validModels.map((m) => ({
+  const nextLoginPromptOptions: ChatModelOption[] = orderFreeModelsFirst(validModels.map((m) => ({
     label: formatProviderModelLabel('fatiaoai-oauth', m.id, m.name, providerNamesWithFatiao),
     value: makeOAuthLoginModelValue('fatiaoai-oauth', m.id),
     providerId: 'fatiaoai-oauth',
@@ -249,7 +258,7 @@ export function applyFatiaoAiCatalogSnapshot(
     badge: formatFatiaoAiDiscountBadge(m, resolvedLocale),
     discountMeta: discountMetaOf(m),
     ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
-  }))
+  })))
 
   const prev = state.loginPromptOptions
   let changed = prev.length !== nextLoginPromptOptions.length
@@ -523,16 +532,18 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
       loginPromptOptions.push(...cachedLoginPromptOptions)
     }
   }
+  const orderedOpts = orderFreeModelsFirst(opts)
+  loginPromptOptions.splice(0, loginPromptOptions.length, ...orderFreeModelsFirst(loginPromptOptions))
   cachedLoginPromptOptions = loginPromptOptions
   cachedProviderNames.clear()
   for (const [k, v] of providerNames) cachedProviderNames.set(k, v)
   cachedFatiaoSignedIn = fatiaoSignedIn
   cachedHasLiveFatiaoCatalog =
     cachedHasLiveFatiaoCatalog || (!isFallback && catalogModels.length > 0)
-  cachedOptions = opts
+  cachedOptions = orderedOpts
   notifySnapshotListeners()
 
-  return opts
+  return orderedOpts
 }
 
 let lastLiveRefreshAt = 0
