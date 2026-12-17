@@ -217,7 +217,7 @@ export interface FatiaoWebUrlOptions {
  * key order) plus an optional `hash`.
  */
 export function buildFatiaoWebUrl(
-  path: '/models' | '/docs' | '/console',
+  path: '/price' | '/docs' | '/console',
   locale: string,
   hashOrOptions?: string | FatiaoWebUrlOptions,
 ): string {

@@ -463,7 +463,7 @@ export function FatiaoTopupModal({
               type="button"
               className="ft-fatiao-web-link"
               data-ft-topup-pricing-link="1"
-              onClick={() => { void window.api?.modelAuthOAuthOpenExternal?.(buildFatiaoWebUrl('/models', locale)) }}
+              onClick={() => { void window.api?.modelAuthOAuthOpenExternal?.(buildFatiaoWebUrl('/price', locale)) }}
             >
               {t(locale, 'oauth.fatiao.links.viewPricing')} →
             </button>

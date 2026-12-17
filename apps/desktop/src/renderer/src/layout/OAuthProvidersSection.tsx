@@ -820,7 +820,7 @@ export function OAuthProvidersSection(
             role="menuitem"
             className="ft-fatiao-balance-menu-item"
             data-ft-fatiao-pricing-link="1"
-            onClick={() => closeMenuAndRun(() => { void openExternal(buildFatiaoWebUrl('/models', locale)) })}
+            onClick={() => closeMenuAndRun(() => { void openExternal(buildFatiaoWebUrl('/price', locale)) })}
           >
             {t(locale, 'oauth.fatiao.menu.pricing')}
           </button>
@@ -1138,7 +1138,7 @@ export function OAuthProvidersSection(
               type="button"
               className="ft-fatiao-web-link"
               data-ft-fatiao-pricing-link="1"
-              onClick={() => { void openExternal(buildFatiaoWebUrl('/models', locale)) }}
+              onClick={() => { void openExternal(buildFatiaoWebUrl('/price', locale)) }}
             >
               {t(locale, 'oauth.fatiao.links.viewPricing')} →
             </button>

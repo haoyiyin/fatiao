@@ -356,8 +356,8 @@ check('the pricing link is the localized Live Pricing copy', pricingLinks.length
 check('the pricing link sits in the header/subtitle area', pricingLinks.length === 1 && !!elements(tree).find((n) => n.props?.className === 'ft-oauth-models-heading' && walk(n).includes(pricingLinks[0])), 'link is outside the heading block')
 calls.length = 0
 pricingLinks[0].props.onClick()
-check('clicking it calls modelAuthOAuthOpenExternal with the localized /models URL', calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=en'), JSON.stringify(calls))
-check('buildFatiaoWebUrl is the shared builder (ja -> ja)', buildFatiaoWebUrl('/models', 'ja-JP') === 'https://fatiaoai.com/models?lang=ja', buildFatiaoWebUrl('/models', 'ja-JP'))
+check('clicking it calls modelAuthOAuthOpenExternal with the localized /price URL', calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/price?lang=en'), JSON.stringify(calls))
+check('buildFatiaoWebUrl is the shared builder (ja -> ja)', buildFatiaoWebUrl('/price', 'ja-JP') === 'https://fatiaoai.com/price?lang=ja', buildFatiaoWebUrl('/price', 'ja-JP'))
 
 tree = await mount({ providerId: 'grok-oauth', displayName: 'Grok' })
 check('a non-FatiaoAI provider renders NO pricing link', byProp(tree, 'data-ft-oauth-models-pricing-link', '1').length === 0, 'link leaked to Grok')

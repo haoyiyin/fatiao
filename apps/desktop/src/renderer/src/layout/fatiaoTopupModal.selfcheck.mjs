@@ -278,12 +278,12 @@ check('steamLanguageFromLocale never emits a Steam overlay token', ['zh', 'zh-Ha
 
 // FatiaoAI web links: the pricing/docs URL builder is shared by all three link
 // sites, so a locale mapping regression would silently send ja users to English.
-check('buildFatiaoWebUrl builds the pricing URL', buildFatiaoWebUrl('/models', 'en') === 'https://fatiaoai.com/models?lang=en', buildFatiaoWebUrl('/models', 'en'))
+check('buildFatiaoWebUrl builds the pricing URL', buildFatiaoWebUrl('/price', 'en') === 'https://fatiaoai.com/price?lang=en', buildFatiaoWebUrl('/price', 'en'))
 check('buildFatiaoWebUrl builds the docs URL with a hash', buildFatiaoWebUrl('/docs', 'en', 'billing') === 'https://fatiaoai.com/docs?lang=en#billing', buildFatiaoWebUrl('/docs', 'en', 'billing'))
-check('buildFatiaoWebUrl maps zh variants to zh', ['zh', 'zh-CN', 'zh-Hans', 'zh_cn'].every((l) => buildFatiaoWebUrl('/models', l) === 'https://fatiaoai.com/models?lang=zh'), ['zh', 'zh-CN', 'zh-Hans', 'zh_cn'].map((l) => `${l}=${buildFatiaoWebUrl('/models', l)}`).join(','))
-check('buildFatiaoWebUrl maps zh-TW / zh-HK / zh-Hant to zh-TW', ['zh-TW', 'zh-HK', 'zh-Hant', 'zh_hant'].every((l) => buildFatiaoWebUrl('/models', l) === 'https://fatiaoai.com/models?lang=zh-TW'), ['zh-TW', 'zh-HK', 'zh-Hant', 'zh_hant'].map((l) => `${l}=${buildFatiaoWebUrl('/models', l)}`).join(','))
-check('buildFatiaoWebUrl maps ja/ko/es/fr/de and drops region suffixes', buildFatiaoWebUrl('/models', 'ja-JP') === 'https://fatiaoai.com/models?lang=ja' && buildFatiaoWebUrl('/models', 'ko-KR') === 'https://fatiaoai.com/models?lang=ko' && buildFatiaoWebUrl('/models', 'es-MX') === 'https://fatiaoai.com/models?lang=es' && buildFatiaoWebUrl('/models', 'fr-FR') === 'https://fatiaoai.com/models?lang=fr' && buildFatiaoWebUrl('/models', 'de-DE') === 'https://fatiaoai.com/models?lang=de', ['ja-JP', 'ko-KR', 'es-MX', 'fr-FR', 'de-DE'].map((l) => `${l}=${buildFatiaoWebUrl('/models', l)}`).join(','))
-check('buildFatiaoWebUrl falls back to en for unsupported/empty locales', ['ru', 'vi', 'ar', '', undefined, 'xx'].every((l) => buildFatiaoWebUrl('/models', l) === 'https://fatiaoai.com/models?lang=en'), ['ru', 'vi', 'ar', '', 'xx'].map((l) => `${l}=${buildFatiaoWebUrl('/models', l)}`).join(','))
+check('buildFatiaoWebUrl maps zh variants to zh', ['zh', 'zh-CN', 'zh-Hans', 'zh_cn'].every((l) => buildFatiaoWebUrl('/price', l) === 'https://fatiaoai.com/price?lang=zh'), ['zh', 'zh-CN', 'zh-Hans', 'zh_cn'].map((l) => `${l}=${buildFatiaoWebUrl('/price', l)}`).join(','))
+check('buildFatiaoWebUrl maps zh-TW / zh-HK / zh-Hant to zh-TW', ['zh-TW', 'zh-HK', 'zh-Hant', 'zh_hant'].every((l) => buildFatiaoWebUrl('/price', l) === 'https://fatiaoai.com/price?lang=zh-TW'), ['zh-TW', 'zh-HK', 'zh-Hant', 'zh_hant'].map((l) => `${l}=${buildFatiaoWebUrl('/price', l)}`).join(','))
+check('buildFatiaoWebUrl maps ja/ko/es/fr/de and drops region suffixes', buildFatiaoWebUrl('/price', 'ja-JP') === 'https://fatiaoai.com/price?lang=ja' && buildFatiaoWebUrl('/price', 'ko-KR') === 'https://fatiaoai.com/price?lang=ko' && buildFatiaoWebUrl('/price', 'es-MX') === 'https://fatiaoai.com/price?lang=es' && buildFatiaoWebUrl('/price', 'fr-FR') === 'https://fatiaoai.com/price?lang=fr' && buildFatiaoWebUrl('/price', 'de-DE') === 'https://fatiaoai.com/price?lang=de', ['ja-JP', 'ko-KR', 'es-MX', 'fr-FR', 'de-DE'].map((l) => `${l}=${buildFatiaoWebUrl('/price', l)}`).join(','))
+check('buildFatiaoWebUrl falls back to en for unsupported/empty locales', ['ru', 'vi', 'ar', '', undefined, 'xx'].every((l) => buildFatiaoWebUrl('/price', l) === 'https://fatiaoai.com/price?lang=en'), ['ru', 'vi', 'ar', '', 'xx'].map((l) => `${l}=${buildFatiaoWebUrl('/price', l)}`).join(','))
 check('buildFatiaoWebUrl builds the console usage URL with query before lang (zh)', buildFatiaoWebUrl('/console', 'zh', { query: { tab: 'usage' } }) === 'https://fatiaoai.com/console?tab=usage&lang=zh', buildFatiaoWebUrl('/console', 'zh', { query: { tab: 'usage' } }))
 check('buildFatiaoWebUrl builds the console usage URL with query before lang (en-US)', buildFatiaoWebUrl('/console', 'en-US', { query: { tab: 'usage' } }) === 'https://fatiaoai.com/console?tab=usage&lang=en', buildFatiaoWebUrl('/console', 'en-US', { query: { tab: 'usage' } }))
 check('buildFatiaoWebUrl keeps query key order and appends the hash', buildFatiaoWebUrl('/console', 'en', { query: { tab: 'usage', plan: 'pro' }, hash: 'top' }) === 'https://fatiaoai.com/console?tab=usage&plan=pro&lang=en#top', buildFatiaoWebUrl('/console', 'en', { query: { tab: 'usage', plan: 'pro' }, hash: 'top' }))
@@ -408,18 +408,18 @@ tree = await mount()
 console.log('\n[4a] FatiaoAI web links under the pack grid')
 const webLinks = byProp(tree, 'data-ft-topup-web-links', '1')
 check('the idle pack grid shows [data-ft-topup-web-links="1"]', webLinks.length === 1, `count=${webLinks.length}`)
-check('the pricing link is localized and points at /models', texts(walk(byProp(tree, 'data-ft-topup-pricing-link', '1')[0] ?? {children: []})).join('') === `${t('en', 'oauth.fatiao.links.viewPricing')} →`, JSON.stringify(texts(walk(byProp(tree, 'data-ft-topup-pricing-link', '1')[0] ?? {children: []})).join('')))
+check('the pricing link is localized and points at /price', texts(walk(byProp(tree, 'data-ft-topup-pricing-link', '1')[0] ?? {children: []})).join('') === `${t('en', 'oauth.fatiao.links.viewPricing')} →`, JSON.stringify(texts(walk(byProp(tree, 'data-ft-topup-pricing-link', '1')[0] ?? {children: []})).join('')))
 check('the billing link is localized', texts(walk(byProp(tree, 'data-ft-topup-billing-link', '1')[0] ?? {children: []})).join('') === `${t('en', 'oauth.fatiao.links.billingGuide')} →`, JSON.stringify(texts(walk(byProp(tree, 'data-ft-topup-billing-link', '1')[0] ?? {children: []})).join('')))
 calls.length = 0
 byProp(tree, 'data-ft-topup-pricing-link', '1')[0].props.onClick()
-check('clicking the pricing link opens the localized models URL', calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=en'), JSON.stringify(calls))
+check('clicking the pricing link opens the localized price URL', calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/price?lang=en'), JSON.stringify(calls))
 calls.length = 0
 byProp(tree, 'data-ft-topup-billing-link', '1')[0].props.onClick()
 check('clicking the billing link opens the docs#billing URL', calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/docs?lang=en#billing'), JSON.stringify(calls))
 calls.length = 0
 tree = await mount(props({ locale: 'zh' }))
 byProp(tree, 'data-ft-topup-pricing-link', '1')[0].props.onClick()
-check('a zh modal opens the zh pricing URL', calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/models?lang=zh'), JSON.stringify(calls))
+check('a zh modal opens the zh pricing URL', calls.some((c) => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/price?lang=zh'), JSON.stringify(calls))
 calls.length = 0
 tree = await mount()
 
