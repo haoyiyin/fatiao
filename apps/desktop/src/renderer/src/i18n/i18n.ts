@@ -643,6 +643,8 @@ export type MessageKey =
   | 'chat.projectNoneHint'
   | 'chat.projectPickHint'
   | 'chat.projectLocked'
+  | 'storage.saveQuotaExceeded'
+  | 'storage.saveFailed'
   | 'chat.followUps.label'
   | 'chat.copy'
   | 'chat.edit'
@@ -1578,6 +1580,8 @@ const zh: Record<MessageKey, string> = {
   'chat.projectNoneHint': '不绑定项目',
   'chat.projectPickHint': '选择一个项目作为当前会话的根目录',
   'chat.projectLocked': '当前不可更改项目文件夹',
+  'storage.saveQuotaExceeded': '本地存储已满，最新会话已保存到磁盘但列表未持久化。重启后可从磁盘恢复。',
+  'storage.saveFailed': '会话列表保存失败，详情见控制台。',
   'chat.followUps.label': '追问建议',
   'chat.copy': '复制',
   'chat.edit': '编辑',
@@ -2495,6 +2499,8 @@ const en: Record<MessageKey, string> = {
   'chat.projectNoneHint': 'Not bound to a project',
   'chat.projectPickHint': 'Choose a project as this chat\'s root folder',
   'chat.projectLocked': 'Project folder cannot be changed now',
+  'storage.saveQuotaExceeded': 'Local storage is full. The latest sessions were saved to disk, but the list could not be persisted. Restart to recover from disk.',
+  'storage.saveFailed': 'Failed to save the session list. See the console for details.',
   'chat.followUps.label': 'Follow-ups',
   'chat.copy': 'Copy',
   'chat.edit': 'Edit',
