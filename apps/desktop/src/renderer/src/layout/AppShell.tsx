@@ -186,11 +186,33 @@ export default function AppShell(): JSX.Element {
 
   const handleOverlayPointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     if (rightExpanded) return
+    if (e.button !== 0) return
     e.preventDefault()
     const host = overlayHostRef.current
     if (!host) return
     const handleEl = e.currentTarget
-    handleEl.setPointerCapture(e.pointerId)
+    const pointerId = e.pointerId
+    try {
+      handleEl.setPointerCapture?.(pointerId)
+    } catch {
+      // Capture is best-effort; dragging still works while the pointer is over the handle.
+    }
+    let cleaned = false
+    const cleanup = () => {
+      if (cleaned) return
+      cleaned = true
+      handleEl.removeEventListener('pointermove', onMove)
+      handleEl.removeEventListener('pointerup', onUp)
+      handleEl.removeEventListener('pointercancel', onUp)
+      handleEl.removeEventListener('lostpointercapture', onLostCapture)
+    }
+    const releaseCapture = (ev: PointerEvent) => {
+      try {
+        if (handleEl.hasPointerCapture?.(ev.pointerId)) handleEl.releasePointerCapture(ev.pointerId)
+      } catch {
+        // The element may already have lost capture or been detached.
+      }
+    }
     const onMove = (ev: PointerEvent) => {
       const rect = host.getBoundingClientRect()
       if (rect.width <= 0) return
@@ -204,14 +226,16 @@ export default function AppShell(): JSX.Element {
       handleResize([100 - pct, pct])
     }
     const onUp = (ev: PointerEvent) => {
-      handleEl.releasePointerCapture(ev.pointerId)
-      handleEl.removeEventListener('pointermove', onMove)
-      handleEl.removeEventListener('pointerup', onUp)
-      handleEl.removeEventListener('pointercancel', onUp)
+      cleanup()
+      releaseCapture(ev)
+    }
+    const onLostCapture = () => {
+      cleanup()
     }
     handleEl.addEventListener('pointermove', onMove)
     handleEl.addEventListener('pointerup', onUp)
     handleEl.addEventListener('pointercancel', onUp)
+    handleEl.addEventListener('lostpointercapture', onLostCapture)
   }, [rightExpanded, handleResize])
 
   const handleCollapse = useCallback((collapsed: boolean) => {
@@ -617,6 +641,7 @@ export default function AppShell(): JSX.Element {
         ) : mainView === 'botconfig' ? (
           activeBot ? (
             <BotConfigView
+              key={activeBot.id}
               botId={activeBot.id}
               bots={railBots}
               locale={settings.locale}

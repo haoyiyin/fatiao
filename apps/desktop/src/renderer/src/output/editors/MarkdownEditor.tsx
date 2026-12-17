@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { App, Input, Modal } from 'antd'
 import { t } from '../../i18n/i18n'
 import type { ArtifactContent, DocContent } from './useArtifactDraft'
-import { htmlToMarkdown, markdownToHtml, SINGLE_IMAGE_MAX, CARD_IMAGE_TOTAL_MAX } from './mdModel'
+import { htmlToMarkdown, markdownToHtml, SINGLE_IMAGE_MAX, CARD_IMAGE_TOTAL_MAX, isSafeLinkUrl, isSafeImageSrc, escAttr } from './mdModel'
 import { escapeHtmlAttr, escapeHtmlText, inlineCodeHtml, normalizeMarkdownHtml } from './mdSanitize'
 import { renderDoc } from '@fatiao/shared'
 
@@ -297,7 +297,8 @@ export default function MarkdownEditor({
       const reader = new FileReader()
       reader.onload = () => {
         const dataUrl = String(reader.result)
-        insertHtml(`<img src="${dataUrl}" alt="${file.name.replace(/"/g, '&quot;')}" style="max-width:100%" />`)
+        if (!isSafeImageSrc(dataUrl)) return
+        insertHtml(`<img src="${escAttr(dataUrl)}" alt="${escAttr(file.name)}" style="max-width:100%" />`)
       }
       reader.readAsDataURL(file)
     }
@@ -329,7 +330,8 @@ export default function MarkdownEditor({
         const reader = new FileReader()
         reader.onload = () => {
           const dataUrl = String(reader.result)
-          insertHtml(`<img src="${dataUrl}" alt="" style="max-width:100%" />`)
+          if (!isSafeImageSrc(dataUrl)) return
+          insertHtml(`<img src="${escAttr(dataUrl)}" alt="" style="max-width:100%" />`)
         }
         reader.readAsDataURL(file)
         return
@@ -353,6 +355,10 @@ export default function MarkdownEditor({
   const applyLink = useCallback(() => {
     setLinkOpen(false)
     const url = linkUrl.trim()
+    if (url !== '' && !isSafeLinkUrl(url)) {
+      message.warning(t(locale, 'settings.model.invalidUrl'))
+      return
+    }
     const root = ref.current
     if (url === '' || !root) return
     root.focus()
@@ -371,7 +377,7 @@ export default function MarkdownEditor({
     }
     normaliseCanvas()
     commit()
-  }, [commit, linkUrl, normaliseCanvas])
+  }, [commit, linkUrl, locale, message, normaliseCanvas])
 
 
   if (!isDocContent(draft)) {

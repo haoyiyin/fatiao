@@ -218,21 +218,29 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
             // which one is showing and close it.
             if (!a && ownerRow) return null
             const label = a ? displayArtifactTitle(a.title, a.path) : entry.id
+            const isActiveArtifact = showingArtifact && activeArtifactTabId === entry.id
             return (
-              <button
+              <div
                 key={entry.id}
-                className={`ft-output-tab${showingArtifact && activeArtifactTabId === entry.id ? ' ft-output-tab-active' : ''}`}
-                onClick={() => setActiveArtifactId(entry.id)}
+                className={`ft-output-tab${isActiveArtifact ? ' ft-output-tab-active' : ''}`}
+                role="tab"
+                aria-selected={isActiveArtifact}
                 // #192 (lane L3): one global strip, so a tab can belong to a session that is not
                 // the one on screen. The owner is a TOOLTIP, never a separate group — the strip
                 // stays a single row of peers.
                 title={ownerRow ? `${label} — ${ownerRow.title}` : undefined}
               >
-                <span className="ft-output-tab-icon">{getFormatIcon(a?.format)}</span>
-                <span className="ft-output-tab-label">{label}</span>
-                <span
+                <button
+                  type="button"
+                  className="ft-output-tab-select"
+                  onClick={() => setActiveArtifactId(entry.id)}
+                >
+                  <span className="ft-output-tab-icon">{getFormatIcon(a?.format)}</span>
+                  <span className="ft-output-tab-label">{label}</span>
+                </button>
+                <button
+                  type="button"
                   className="ft-output-tab-close"
-                  role="button"
                   title={t(locale, 'output.tabArtifactClose')}
                   aria-label={t(locale, 'output.tabArtifactClose')}
                   onClick={(e) => {
@@ -245,26 +253,36 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
                   }}
                 >
                   ×
-                </span>
-              </button>
+                </button>
+              </div>
             )
           }
           if (entry.kind === 'workspace') {
             const ws = workspaces[entry.id]
             if (!ws) return null
+            const isActiveWorkspace = activeWorkspaceRoot === entry.id
             return (
-              <button
+              <div
                 key={entry.id}
-                className={`ft-output-tab${activeWorkspaceRoot === entry.id ? ' ft-output-tab-active' : ''}`}
-                onClick={() => {
-                  onEnsureOpen()
-                  dispatch({ type: 'ui/selectWorkspaceTab', sessionId: store.activeSessionId as string, root: entry.id })
-                  void window.api.workspace.open({ sessionId: store.activeSessionId as string, path: entry.id, focus: true })
-                }}
+                className={`ft-output-tab${isActiveWorkspace ? ' ft-output-tab-active' : ''}`}
+                role="tab"
+                aria-selected={isActiveWorkspace}
               >
-                <span className="ft-output-tab-icon"><FolderOpenOutlined /></span>
-                <span className="ft-output-tab-label">{workspaceRootBasename(entry.id) || t(locale, 'output.workspace.title')}</span>
-                <span className="ft-output-tab-close" role="button"
+                <button
+                  type="button"
+                  className="ft-output-tab-select"
+                  onClick={() => {
+                    onEnsureOpen()
+                    dispatch({ type: 'ui/selectWorkspaceTab', sessionId: store.activeSessionId as string, root: entry.id })
+                    void window.api.workspace.open({ sessionId: store.activeSessionId as string, path: entry.id, focus: true })
+                  }}
+                >
+                  <span className="ft-output-tab-icon"><FolderOpenOutlined /></span>
+                  <span className="ft-output-tab-label">{workspaceRootBasename(entry.id) || t(locale, 'output.workspace.title')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ft-output-tab-close"
                   title={t(locale, 'output.browserClose')}
                   aria-label={t(locale, 'output.browserClose')}
                   onClick={(e) => {
@@ -272,48 +290,68 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
                     void window.api.workspace.close({ sessionId: store.activeSessionId as string, path: entry.id })
                     dispatch({ type: 'ui/closeWorkspaceTab', sessionId: store.activeSessionId as string, root: entry.id })
                   }}
-                >×</span>
-              </button>
+                >×</button>
+              </div>
             )
           }
           if (entry.kind === 'computer') {
+            const isActiveComputer = activeComputerTab && openedComputerBotId === entry.id
             return (
-              <button
+              <div
                 key={entry.id}
-                className={`ft-output-tab${activeComputerTab && openedComputerBotId === entry.id ? ' ft-output-tab-active' : ''}`}
-                onClick={() => {
-                  onEnsureOpen()
-                  dispatch({ type: 'ui/selectComputerTab', sessionId: store.activeSessionId as string, botId: entry.id })
-                }}
+                className={`ft-output-tab${isActiveComputer ? ' ft-output-tab-active' : ''}`}
+                role="tab"
+                aria-selected={isActiveComputer}
               >
-                <span className="ft-output-tab-icon"><DesktopOutlined /></span>
-                <span className="ft-output-tab-label">{t(locale, 'output.computerTab')}</span>
-                <span className="ft-output-tab-close" role="button"
+                <button
+                  type="button"
+                  className="ft-output-tab-select"
+                  onClick={() => {
+                    onEnsureOpen()
+                    dispatch({ type: 'ui/selectComputerTab', sessionId: store.activeSessionId as string, botId: entry.id })
+                  }}
+                >
+                  <span className="ft-output-tab-icon"><DesktopOutlined /></span>
+                  <span className="ft-output-tab-label">{t(locale, 'output.computerTab')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ft-output-tab-close"
                   title={t(locale, 'output.browserClose')}
                   aria-label={t(locale, 'output.browserClose')}
                   onClick={(e) => {
                     e.stopPropagation()
                     dispatch({ type: 'ui/closeComputerTab', sessionId: store.activeSessionId as string, botId: entry.id })
                   }}
-                >×</span>
-              </button>
+                >×</button>
+              </div>
             )
           }
           const tab = browserById.get(entry.id)
           if (!tab) return null
+          const isActiveBrowser = activeBrowserTabId === tab.id
           return (
-            <button
+            <div
               key={tab.id}
-              className={`ft-output-tab${activeBrowserTabId === tab.id ? ' ft-output-tab-active' : ''}`}
-              onClick={() => {
-                onEnsureOpen()
-                dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId as string, tabId: tab.id })
-                void window.api.browser.focus({ tabId: tab.id })
-              }}
+              className={`ft-output-tab${isActiveBrowser ? ' ft-output-tab-active' : ''}`}
+              role="tab"
+              aria-selected={isActiveBrowser}
             >
-              <span className="ft-output-tab-icon"><GlobalOutlined /></span>
-              <span className="ft-output-tab-label">{tab.title && tab.title !== 'New Tab' && tab.title !== '新标签页' ? tab.title : t(locale, 'output.browserTab')}</span>
-              <span className="ft-output-tab-close" role="button"
+              <button
+                type="button"
+                className="ft-output-tab-select"
+                onClick={() => {
+                  onEnsureOpen()
+                  dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId as string, tabId: tab.id })
+                  void window.api.browser.focus({ tabId: tab.id })
+                }}
+              >
+                <span className="ft-output-tab-icon"><GlobalOutlined /></span>
+                <span className="ft-output-tab-label">{tab.title && tab.title !== 'New Tab' && tab.title !== '新标签页' ? tab.title : t(locale, 'output.browserTab')}</span>
+              </button>
+              <button
+                type="button"
+                className="ft-output-tab-close"
                 title={t(locale, 'output.browserClose')}
                 aria-label={t(locale, 'output.browserClose')}
                 onClick={(e) => {
@@ -321,8 +359,8 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
                   void window.api.browser.close({ tabId: tab.id })
                   dispatch({ type: 'ui/closeBrowserTab', sessionId: store.activeSessionId as string, tabId: tab.id })
                 }}
-              >×</span>
-            </button>
+              >×</button>
+            </div>
           )
         })}
       </div>
