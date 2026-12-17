@@ -613,7 +613,7 @@ try {
     )
     assert.deepEqual(
       emptyModels.map((m) => m.id),
-      ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash', 'muse-ember-1.1-free'],
+      ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash'],
     )
     assert.equal(isFallbackModelList(emptyModels), true, 'empty-catalog fallback must be marked')
     assert.ok(emptyModels.every((m) => m.api === 'openai-completions'))
@@ -766,8 +766,8 @@ try {
               ],
             },
             {
-              id: 'muse-ember-1.1-free',
-              name: 'Muse Ember 1.1 Free',
+              id: 'solar-mini-4-5',
+              name: 'Solar Mini 4.5',
               contextWindow: 1000000,
               maxOutputTokens: 524288,
               modalities: ['text', 'image'],
@@ -792,15 +792,15 @@ try {
 
     const result = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
     assert.equal(result.fromFallback, false)
-    assert.deepEqual(result.models.map((m) => m.id), ['paid-60', 'muse-ember-1.1-free'])
+    assert.deepEqual(result.models.map((m) => m.id), ['paid-60', 'solar-mini-4-5'])
     const byId = Object.fromEntries(result.models.map((m) => [m.id, m]))
     assert.equal(byId['paid-60'].savingsPct, 60)
     assert.equal(byId['paid-60'].isFree, false)
     assert.equal(byId['paid-60'].contextWindow, 200000)
     assert.equal(byId['paid-60'].maxTokens, 32000)
     assert.deepEqual(byId['paid-60'].input, ['text', 'image'])
-    assert.equal(byId['muse-ember-1.1-free'].savingsPct, 100)
-    assert.equal(byId['muse-ember-1.1-free'].isFree, true)
+    assert.equal(byId['solar-mini-4-5'].savingsPct, 100)
+    assert.equal(byId['solar-mini-4-5'].isFree, true)
   })
 
   await test('fetchFatiaoAiPublicCatalog: public GET uses redirect:error and no Authorization header', async () => {
@@ -828,7 +828,7 @@ try {
     assert.equal(headers.has('authorization'), false, 'public catalog must not send Authorization')
   })
 
-  await test('fetchFatiaoAiPublicCatalog: fallback includes free muse model and is never cached', async () => {
+  await test('fetchFatiaoAiPublicCatalog: fallback omits removed model, fabricates no discounts, and is never cached', async () => {
     clearFatiaoAiPublicCatalogCache()
     let healthy = false
     let calls = 0
@@ -848,15 +848,19 @@ try {
     const failed = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
     assert.equal(failed.fromFallback, true)
     const fallbackIds = failed.models.map((m) => m.id)
-    assert.ok(fallbackIds.includes('muse-ember-1.1-free'))
-    const free = failed.models.find((m) => m.id === 'muse-ember-1.1-free')
-    assert.equal(free.isFree, true)
-    assert.equal(free.savingsPct, 100)
-    for (const paid of failed.models.filter((m) => m.id !== 'muse-ember-1.1-free')) {
-      assert.equal(paid.savingsPct, undefined, 'fallback paid models must not carry stale discounts')
-      assert.equal(paid.isFree, undefined)
+    assert.deepEqual(fallbackIds, ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash'])
+    const removedId = ['muse', 'ember', '1.1', 'free'].join('-')
+    assert.equal(fallbackIds.includes(removedId), false, 'fallback must not contain the removed model')
+    for (const item of failed.models) {
+      assert.equal(item.savingsPct, undefined, 'fallback items must not carry fabricated savingsPct')
+      assert.equal(item.isFree, undefined, 'fallback items must not carry fabricated isFree')
     }
-    assert.ok(FATIAOAI_FALLBACK_CATALOG_ITEMS.length >= 4)
+    assert.equal(FATIAOAI_FALLBACK_CATALOG_ITEMS.length, 3)
+    assert.equal(FATIAOAI_FALLBACK_CATALOG_ITEMS.some((m) => m.id === removedId), false)
+    for (const item of FATIAOAI_FALLBACK_CATALOG_ITEMS) {
+      assert.equal(item.savingsPct, undefined, 'fallback catalog items must not carry fabricated savingsPct')
+      assert.equal(item.isFree, undefined, 'fallback catalog items must not carry fabricated isFree')
+    }
 
     healthy = true
     const recovered = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
@@ -877,7 +881,14 @@ try {
     }
     const first = await fetchFatiaoAiPublicCatalog({ origin: 'https://offline.example.test', fetchFn })
     assert.equal(first.fromFallback, true)
-    assert.ok(first.models.some((m) => m.id === 'muse-ember-1.1-free' && m.isFree === true))
+    assert.deepEqual(first.models.map((m) => m.id), ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash'])
+    const removedId = ['muse', 'ember', '1.1', 'free'].join('-')
+    assert.equal(first.models.some((m) => m.id === removedId), false, 'fallback must not contain the removed model')
+    for (const item of first.models) {
+      assert.equal(item.savingsPct, undefined, 'fallback items must not carry fabricated savingsPct')
+      assert.equal(item.isFree, undefined, 'fallback items must not carry fabricated isFree')
+    }
+    assert.equal(FATIAOAI_FALLBACK_CATALOG_ITEMS.length, 3)
     const second = await fetchFatiaoAiPublicCatalog({ origin: 'https://offline.example.test', fetchFn })
     assert.equal(calls, 2)
     assert.equal(second.fromFallback, false)
