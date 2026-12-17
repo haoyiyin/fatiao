@@ -451,7 +451,7 @@ interface Window {
     // Model Auth
     modelAuthStatus: () => Promise<unknown>
     modelAuthListProviders: (query?: string) => Promise<unknown>
-    modelAuthFatiaoAiPublicCatalog?: () => Promise<unknown>
+    modelAuthFatiaoAiPublicCatalog?: (opts?: { refresh?: boolean }) => Promise<unknown>
     modelAuthListOAuthProviders: () => Promise<unknown>
     modelAuthOAuthLogin: (
       providerId: string,

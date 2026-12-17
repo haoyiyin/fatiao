@@ -94,6 +94,8 @@ export type ModelPickerProps = {
   clearSearchLabel?: string
   /** Extra class on the control box — the composer sticks `.ft-composer-model` on it. */
   className?: string
+  /** Called when the dropdown opens (used to refresh the live FatiaoAI catalogue). */
+  onOpen?: () => void
 }
 
 /** Row index sentinel for "nothing active yet". */
@@ -114,6 +116,7 @@ export function ModelPicker({
   noMatchText = 'No matching models',
   clearSearchLabel = 'Clear search',
   className,
+  onOpen,
 }: ModelPickerProps): JSX.Element {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(NONE)
@@ -152,7 +155,8 @@ export function ModelPicker({
     focusModeRef.current = 'search'
     setOpen(true)
     setActive(selectedIndex >= 0 ? selectedIndex : options.length > 0 ? 0 : NONE)
-  }, [options.length, selectedIndex])
+    onOpen?.()
+  }, [onOpen, options.length, selectedIndex])
 
   const closeList = useCallback((returnFocus: boolean) => {
     setQuery('')

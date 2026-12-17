@@ -64,6 +64,190 @@ let cachedOptions: ChatModelOption[] = []
 // Signed-out FatiaoAI preview rows: selectable only to redirect to Settings → Login,
 // never runnable (kept out of `cachedOptions` so send/display/context-gauge ignore them).
 let cachedLoginPromptOptions: ChatModelOption[] = []
+const cachedProviderNames = new Map<string, string>()
+let cachedFatiaoSignedIn = false
+let cachedHasLiveFatiaoCatalog = false
+
+export const FATIAOAI_LIVE_POLL_MS = 60_000
+export const FATIAOAI_LIVE_FOCUS_THROTTLE_MS = 5_000
+
+const snapshotListeners = new Set<
+  (snap: { options: ChatModelOption[]; loginPromptOptions: ChatModelOption[] }) => void
+>()
+
+function notifySnapshotListeners(): void {
+  const snap = { options: cachedOptions, loginPromptOptions: cachedLoginPromptOptions }
+  for (const listener of snapshotListeners) {
+    try {
+      listener(snap)
+    } catch {
+      /* listener errors must not break the refresh path */
+    }
+  }
+}
+
+type FatiaoCatalogModel = {
+  id: string
+  name?: string
+  contextWindow?: number
+  maxTokens?: number
+  reasoning?: boolean
+  input?: ('text' | 'image')[]
+  savingsPct?: number
+  isFree?: boolean
+}
+
+type FatiaoCatalogValue = {
+  providerId?: string
+  providerName?: string
+  signedIn?: boolean
+  models?: FatiaoCatalogModel[]
+  fromFallback?: boolean
+  runtimeChanged?: boolean
+  fetchedAt?: number
+}
+
+export interface FatiaoAiCatalogSnapshotInput {
+  providerName?: string
+  signedIn?: boolean
+  fromFallback?: boolean
+  runtimeChanged?: boolean
+  models?: FatiaoCatalogModel[]
+}
+
+export interface FatiaoAiLivePatchResult {
+  options: ChatModelOption[]
+  loginPromptOptions: ChatModelOption[]
+  changed: boolean
+  needsFullReload: boolean
+  hasLiveCatalog: boolean
+}
+
+function normalizeFatiaoCatalogModels(models: FatiaoCatalogModel[] | undefined): FatiaoCatalogModel[] {
+  if (!Array.isArray(models)) return []
+  return models.filter(
+    (m): m is FatiaoCatalogModel => !!m && typeof m.id === 'string' && m.id.length > 0,
+  )
+}
+
+function badgeEquals(a?: ModelPickerBadge, b?: ModelPickerBadge): boolean {
+  return a?.text === b?.text && a?.tone === b?.tone
+}
+
+export function applyFatiaoAiCatalogSnapshot(
+  state: {
+    options: ChatModelOption[]
+    loginPromptOptions: ChatModelOption[]
+    providerNames: ReadonlyMap<string, string>
+    signedIn: boolean
+    hasLiveCatalog: boolean
+  },
+  catalog: FatiaoAiCatalogSnapshotInput,
+): FatiaoAiLivePatchResult {
+  const validModels = normalizeFatiaoCatalogModels(catalog.models)
+
+  // Never overwrite previously loaded live data with an offline fallback.
+  if (catalog.fromFallback === true && state.hasLiveCatalog) {
+    return {
+      options: state.options,
+      loginPromptOptions: state.loginPromptOptions,
+      changed: false,
+      needsFullReload: false,
+      hasLiveCatalog: true,
+    }
+  }
+
+  const nextHasLive =
+    state.hasLiveCatalog || (catalog.fromFallback !== true && validModels.length > 0)
+
+  if (
+    catalog.runtimeChanged === true ||
+    (typeof catalog.signedIn === 'boolean' && catalog.signedIn !== state.signedIn)
+  ) {
+    return {
+      options: state.options,
+      loginPromptOptions: state.loginPromptOptions,
+      changed: false,
+      needsFullReload: true,
+      hasLiveCatalog: nextHasLive,
+    }
+  }
+
+  const providerLabel = state.providerNames.get('fatiaoai-oauth')?.trim() || catalog.providerName || 'FatiaoAI'
+  const providerNamesWithFatiao = new Map(state.providerNames)
+  providerNamesWithFatiao.set('fatiaoai-oauth', providerLabel)
+
+  if (state.signedIn) {
+    const byId = new Map(validModels.map((m) => [m.id, m]))
+    let changed = false
+    const nextOptions = state.options.map((o) => {
+      if (o.providerId !== 'fatiaoai-oauth') return o
+      const item = byId.get(o.modelId)
+      if (!item) return o
+      const nextLabel = formatProviderModelLabel('fatiaoai-oauth', o.modelId, item.name, providerNamesWithFatiao)
+      const nextBadge = formatFatiaoAiDiscountBadge(item)
+      const nextCtx =
+        typeof item.contextWindow === 'number' && item.contextWindow > 0
+          ? item.contextWindow
+          : o.contextWindow
+      if (
+        o.label !== nextLabel ||
+        o.contextWindow !== nextCtx ||
+        !badgeEquals(o.badge, nextBadge)
+      ) {
+        changed = true
+      }
+      const next: ChatModelOption = { ...o, label: nextLabel }
+      if (nextCtx !== undefined) next.contextWindow = nextCtx
+      else delete next.contextWindow
+      if (nextBadge) next.badge = nextBadge
+      else delete next.badge
+      return next
+    })
+    return {
+      options: nextOptions,
+      loginPromptOptions: [],
+      changed,
+      needsFullReload: false,
+      hasLiveCatalog: nextHasLive,
+    }
+  }
+
+  const nextLoginPromptOptions: ChatModelOption[] = validModels.map((m) => ({
+    label: formatProviderModelLabel('fatiaoai-oauth', m.id, m.name, providerNamesWithFatiao),
+    value: makeOAuthLoginModelValue('fatiaoai-oauth', m.id),
+    providerId: 'fatiaoai-oauth',
+    modelId: m.id,
+    badge: formatFatiaoAiDiscountBadge(m),
+    ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+  }))
+
+  const prev = state.loginPromptOptions
+  let changed = prev.length !== nextLoginPromptOptions.length
+  if (!changed) {
+    for (let i = 0; i < prev.length; i++) {
+      const a = prev[i]
+      const b = nextLoginPromptOptions[i]
+      if (
+        a.value !== b.value ||
+        a.label !== b.label ||
+        a.contextWindow !== b.contextWindow ||
+        !badgeEquals(a.badge, b.badge)
+      ) {
+        changed = true
+        break
+      }
+    }
+  }
+
+  return {
+    options: state.options,
+    loginPromptOptions: nextLoginPromptOptions,
+    changed,
+    needsFullReload: false,
+    hasLiveCatalog: nextHasLive,
+  }
+}
 
 /**
  * Load-coalescing for the module cache above.
@@ -75,13 +259,13 @@ let cachedLoginPromptOptions: ChatModelOption[] = []
  * the event with it would silently drop the new model list. The forced caller's
  * promise resolves with the trailing (post-mutation) list.
  */
-export function createSharedLoader(fetch: () => Promise<ChatModelOption[]>) {
+export function createSharedLoader(fetch: (force?: boolean) => Promise<ChatModelOption[]>) {
   let inflight: Promise<ChatModelOption[]> | null = null
   let pendingRefresh = false
 
-  function start(): Promise<ChatModelOption[]> {
+  function start(force = false): Promise<ChatModelOption[]> {
     pendingRefresh = false
-    const p = fetch()
+    const p = fetch(force)
       .then((opts) => {
         cachedOptions = opts
         return opts
@@ -100,9 +284,9 @@ export function createSharedLoader(fetch: () => Promise<ChatModelOption[]>) {
       pendingRefresh = true
       // `start()` clears the flag, so a second waiter falls into loadShared(false)
       // and joins the trailing fetch instead of starting a third one.
-      return inflight.then(() => (pendingRefresh ? start() : loadShared(false)))
+      return inflight.then(() => (pendingRefresh ? start(true) : loadShared(false)))
     }
-    return start()
+    return start(force)
   }
 }
 
@@ -128,29 +312,11 @@ async function persistedChatSelection(): Promise<ModelOverride | null> {
   return null
 }
 
-type FatiaoCatalogModel = {
-  id: string
-  name?: string
-  contextWindow?: number
-  maxTokens?: number
-  reasoning?: boolean
-  input?: ('text' | 'image')[]
-  savingsPct?: number
-  isFree?: boolean
-}
-
-type FatiaoCatalogValue = {
-  providerId?: string
-  providerName?: string
-  signedIn?: boolean
-  models?: FatiaoCatalogModel[]
-}
-
-async function fetchOptions(): Promise<ChatModelOption[]> {
+async function fetchOptions(force = false): Promise<ChatModelOption[]> {
   const persisted = await persistedChatSelection()
   const catalogPromise: Promise<unknown> =
-    window.api.modelAuthFatiaoAiPublicCatalog?.().catch(() => null) ?? Promise.resolve(null)
-  const [listRes, customRes, statusRes, providersRes, catalogRes] = await Promise.all([
+    window.api.modelAuthFatiaoAiPublicCatalog?.({ refresh: force })?.catch(() => null) ?? Promise.resolve(null)
+  let [listRes, customRes, statusRes, providersRes, catalogRes] = await Promise.all([
     asResult<{ models: Array<{ providerId: string; id: string; name?: string; contextWindow?: number }> }>(
       await window.api.modelAuthListModels(undefined, persisted ?? undefined)
     ),
@@ -177,6 +343,13 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
     ),
     asResult<FatiaoCatalogValue>(await catalogPromise),
   ])
+  // When the catalogue refresh reports that the host invalidated the runtime model
+  // list, re-read it ONCE so newly added/removed models are immediately selectable.
+  if (catalogRes.ok && catalogRes.value?.runtimeChanged === true) {
+    listRes = asResult<{ models: Array<{ providerId: string; id: string; name?: string; contextWindow?: number }> }>(
+      await window.api.modelAuthListModels(undefined, persisted ?? undefined)
+    )
+  }
 
   // Provider display-name map — plugin_* labels use model name first, fallback to provider name.
   const providerNames = new Map<string, string>()
@@ -287,9 +460,151 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
       })
     }
   }
+
+  const isFallback = fatiaoCatalog?.fromFallback === true
+  if (isFallback && cachedHasLiveFatiaoCatalog) {
+    // Preserve previously loaded live badges/labels/windows instead of downgrading
+    // them to an offline fallback snapshot.
+    const cachedFatiaoById = new Map<string, ChatModelOption>()
+    for (const o of cachedOptions) {
+      if (o.providerId === 'fatiaoai-oauth') cachedFatiaoById.set(o.modelId, o)
+    }
+    for (let i = 0; i < opts.length; i++) {
+      const o = opts[i]
+      if (o.providerId !== 'fatiaoai-oauth') continue
+      const prev = cachedFatiaoById.get(o.modelId)
+      if (!prev) continue
+      const next: ChatModelOption = { ...o, label: prev.label }
+      if (prev.contextWindow !== undefined) next.contextWindow = prev.contextWindow
+      else delete next.contextWindow
+      if (prev.badge) next.badge = prev.badge
+      else delete next.badge
+      opts[i] = next
+    }
+    if (!fatiaoSignedIn && cachedLoginPromptOptions.length > 0) {
+      loginPromptOptions.length = 0
+      loginPromptOptions.push(...cachedLoginPromptOptions)
+    }
+  }
   cachedLoginPromptOptions = loginPromptOptions
+  cachedProviderNames.clear()
+  for (const [k, v] of providerNames) cachedProviderNames.set(k, v)
+  cachedFatiaoSignedIn = fatiaoSignedIn
+  cachedHasLiveFatiaoCatalog =
+    cachedHasLiveFatiaoCatalog || (!isFallback && catalogModels.length > 0)
+  cachedOptions = opts
+  notifySnapshotListeners()
 
   return opts
+}
+
+let lastLiveRefreshAt = 0
+let inflightFatiaoRefresh: Promise<void> | null = null
+
+export function refreshFatiaoAiLive(opts?: { force?: boolean }): Promise<void> {
+  if (typeof window === 'undefined' || !window.api?.modelAuthFatiaoAiPublicCatalog) {
+    return Promise.resolve()
+  }
+  if (
+    !opts?.force &&
+    Date.now() - lastLiveRefreshAt < FATIAOAI_LIVE_FOCUS_THROTTLE_MS
+  ) {
+    return Promise.resolve()
+  }
+  if (inflightFatiaoRefresh) return inflightFatiaoRefresh
+
+  lastLiveRefreshAt = Date.now()
+  const p = (async () => {
+    let catalogRes: { ok: true; value: FatiaoCatalogValue } | { ok: false; message: string }
+    try {
+      catalogRes = asResult<FatiaoCatalogValue>(
+        await window.api.modelAuthFatiaoAiPublicCatalog?.({ refresh: true }),
+      )
+    } catch {
+      return
+    }
+    if (!catalogRes.ok) return
+    const catalog = catalogRes.value ?? {}
+    const result = applyFatiaoAiCatalogSnapshot(
+      {
+        options: cachedOptions,
+        loginPromptOptions: cachedLoginPromptOptions,
+        providerNames: cachedProviderNames,
+        signedIn: cachedFatiaoSignedIn,
+        hasLiveCatalog: cachedHasLiveFatiaoCatalog,
+      },
+      {
+        providerName: catalog.providerName,
+        signedIn: catalog.signedIn,
+        fromFallback: catalog.fromFallback === true,
+        runtimeChanged: catalog.runtimeChanged === true,
+        models: catalog.models,
+      },
+    )
+    if (result.needsFullReload) {
+      void loadShared(true)
+    } else if (result.changed) {
+      cachedOptions = result.options
+      cachedLoginPromptOptions = result.loginPromptOptions
+      cachedHasLiveFatiaoCatalog = result.hasLiveCatalog
+      notifySnapshotListeners()
+    } else {
+      cachedHasLiveFatiaoCatalog = result.hasLiveCatalog
+    }
+  })().finally(() => {
+    if (inflightFatiaoRefresh === p) inflightFatiaoRefresh = null
+  })
+  inflightFatiaoRefresh = p
+  return p
+}
+
+let liveRefreshListenersAttached = false
+let livePollTimer: ReturnType<typeof setInterval> | null = null
+
+function onFatiaoFocusOrVisible(): void {
+  void refreshFatiaoAiLive({ force: false })
+}
+
+function onFatiaoVisibilityChange(): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    void refreshFatiaoAiLive({ force: false })
+  }
+}
+
+function attachLiveRefreshListeners(): void {
+  if (liveRefreshListenersAttached) return
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  liveRefreshListenersAttached = true
+  window.addEventListener('focus', onFatiaoFocusOrVisible)
+  document.addEventListener('visibilitychange', onFatiaoVisibilityChange)
+  livePollTimer = setInterval(() => {
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      void refreshFatiaoAiLive({ force: true })
+    }
+  }, FATIAOAI_LIVE_POLL_MS)
+}
+
+function detachLiveRefreshListeners(): void {
+  if (!liveRefreshListenersAttached) return
+  liveRefreshListenersAttached = false
+  if (typeof window !== 'undefined') window.removeEventListener('focus', onFatiaoFocusOrVisible)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onFatiaoVisibilityChange)
+  }
+  if (livePollTimer !== null) {
+    clearInterval(livePollTimer)
+    livePollTimer = null
+  }
+}
+
+function acquireLiveRefreshListeners(): () => void {
+  if (snapshotListeners.size > 0) attachLiveRefreshListeners()
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    if (snapshotListeners.size === 0) detachLiveRefreshListeners()
+  }
 }
 
 export function useChatModelOptions() {
@@ -314,6 +629,23 @@ export function useChatModelOptions() {
     setLoading(false)
   }, [])
 
+  // Shared lockstep channel: every mounted composer sees live patches immediately.
+  useEffect(() => {
+    const onSnapshot = (snap: {
+      options: ChatModelOption[]
+      loginPromptOptions: ChatModelOption[]
+    }): void => {
+      setOptions(snap.options)
+      setLoginPromptOptions(snap.loginPromptOptions)
+    }
+    snapshotListeners.add(onSnapshot)
+    const releaseLive = acquireLiveRefreshListeners()
+    return () => {
+      snapshotListeners.delete(onSnapshot)
+      releaseLive()
+    }
+  }, [])
+
   useEffect(() => {
     void load()
     const unsub = window.api.onModelAuthEvent((payload: unknown) => {
@@ -329,5 +661,8 @@ export function useChatModelOptions() {
   }, [load])
 
   const reload = useCallback(() => load(true), [load])
-  return { options, loginPromptOptions, loading, reload }
+  const refreshFatiaoAi = useCallback(() => {
+    void refreshFatiaoAiLive({ force: true })
+  }, [])
+  return { options, loginPromptOptions, loading, reload, refreshFatiaoAi }
 }

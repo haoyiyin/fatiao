@@ -137,7 +137,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
   // one visible draft then became two session folders (issue #6: the second 📎
   // after a page switch created a second, identically-titled session).
   // (draft sid state lives in `pendingDraftSid` at module scope)
-  const { options, loginPromptOptions } = useChatModelOptions()
+  const { options, loginPromptOptions, refreshFatiaoAi } = useChatModelOptions()
   const { store, dispatch } = useSession()
   const { setLastPermissionMode } = useSettings()
   const { message: msg } = App.useApp()
@@ -672,6 +672,7 @@ export default function NewTaskPage({ onSubmit, peerBots }: NewTaskPageProps): J
             <ModelPicker
               className="ft-composer-model"
               value={resolved}
+              onOpen={refreshFatiaoAi}
               onChange={(val) => {
                 if (isAddModelValue(val)) {
                   openSettingsModelPage()
