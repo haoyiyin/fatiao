@@ -42,6 +42,8 @@
     "composer.model.searchPlaceholder": "모델 검색…",
     "composer.model.noMatch": "일치하는 모델이 없습니다",
     "composer.model.deleted": "삭제됨",
+    "composer.model.badge.free": "무료",
+    "composer.model.badge.discount": "{pct}% 할인",
     "composer.thinking.label": "사고 수준",
     "composer.thinking.low": "낮음",
     "composer.thinking.medium": "중간",
@@ -873,6 +875,10 @@
     "oauth.fatiao.topup.loadError": "충전 패키지를 불러오지 못했습니다. 나중에 다시 시도하세요.",
     "oauth.fatiao.sectionTitle": "FatiaoAI",
     "oauth.fatiao.sectionSubtitle": "FatiaoAI 계정 및 잔액",
-    "oauth.fatiao.signInButton": "FatiaoAI에 로그인"
+    "oauth.fatiao.signInButton": "FatiaoAI에 로그인",
+    "oauth.fatiao.steamDirectButton": "Steam으로 직접 로그인",
+    "oauth.fatiao.steamDirectHint": "이메일을 연결할 필요 없이 Steam 계정으로 FatiaoAI 모델을 바로 사용할 수 있습니다(무료 모델 포함).",
+    "oauth.fatiao.bindEmailBonusButton": "이메일 연동하고 $5 받기",
+    "oauth.fatiao.bindEmailSubmit": "이메일 연동하고 $5 클레임"
   }
 }

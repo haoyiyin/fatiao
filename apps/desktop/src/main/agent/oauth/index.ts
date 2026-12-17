@@ -22,6 +22,7 @@ import type {
   WorkerOAuthProviderConfig,
 } from './types'
 import { isFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './providers/shared'
+import { tryAutoConnectFatiaoAiWithSteam } from './providers/fatiaoai'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
 import { clearRefreshSingleFlight, singleFlightRefresh } from './providers/claude'
 import { getOAuthModelOverrides, setOAuthModelOverrides } from '../../settings/store'
@@ -47,6 +48,7 @@ let _sendEvent: ((payload: unknown) => void) | undefined
 let _pollingActive = false
 let _initPromise: Promise<void> | null = null
 let _onBeforeProvidersChanged: (() => void) | undefined
+let _fatiaoAiAutoConnectController: AbortController | null = null
 
 /** How long a discovered model list stays usable before `/models` is asked again. */
 export const OAUTH_MODELS_CACHE_TTL_MS = 5 * 60 * 1000
@@ -193,6 +195,13 @@ export async function initOAuthHost(): Promise<void> {
         // duplicate removed
       },
     })
+    _fatiaoAiAutoConnectController = new AbortController()
+    void tryAutoConnectFatiaoAiWithSteam({
+      dataRoot: _dataRoot!,
+      credStore: _credStore!,
+      loginProvider: (id, loginCtx) => loginOAuthProvider(id, loginCtx),
+      signal: _fatiaoAiAutoConnectController.signal,
+    }).catch(() => {})
   })()
   try {
     await _initPromise
@@ -624,6 +633,8 @@ export async function disposeOAuthSession(sessionId: string): Promise<void> {
 }
 
 export function disposeOAuthHost(): void {
+  try { _fatiaoAiAutoConnectController?.abort() } catch {}
+  _fatiaoAiAutoConnectController = null
   // Tear down adapter-owned subprocesses (e.g. the Antigravity ACP pool)
   // before dropping the registry, so shutdown never strands a child `agy`.
   for (const adapter of listOAuthAdapters()) {

@@ -1940,6 +1940,48 @@ console.log('\n[#29] dedicated FatiaoAI section strictly above Subscription Acco
   check('third-party intent consumed once', tpConsumed === 1, `consumed=${tpConsumed}`)
 }
 
+
+console.log('[F8] Steam-connected $5 bind-email + one-click Steam direct login')
+window.api.steamProfile = async () => ({ ok: true, value: { entitled: true, reason: 'ok', steamId64: '76561198000000000' } })
+// 1. Connected + claimable -> bind-email button opens steam_bind form while connected
+providersList = [{ providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' }]
+quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(0, '$0.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'claimable', availableUsd: 0, totalUsd: 5, steamLinked: true, hasEmail: false })] } }
+setLocale('en'); Runtime.reset(); tree = await mount()
+check('connected claimable renders [data-ft-fatiao-bind-email="1"]', byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 1, `count=${byProp(tree, 'data-ft-fatiao-bind-email', '1').length}`)
+if (byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 1) {
+  check('bind-email button label is localized Bind email for $5', texts(walk(byProp(tree, 'data-ft-fatiao-bind-email', '1')[0])).join('') === t('en', 'oauth.fatiao.bindEmailBonusButton'))
+  byProp(tree, 'data-ft-fatiao-bind-email', '1')[0].props.onClick(); tree = render()
+  check('clicking bind-email opens [data-ft-fatiao-login-form="1"] while fatiaoActiveConnected', byProp(tree, 'data-ft-fatiao-login-form', '1').length === 1, `count=${byProp(tree, 'data-ft-fatiao-login-form', '1').length}`)
+  check('connected bind form hides mode tabs', byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind').length === 0 && byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').length === 0)
+  check('connected bind form shows confirm fields (steam_bind)', byProp(tree, 'data-ft-oauth-confirm-email', '1').length === 1 && byProp(tree, 'data-ft-oauth-confirm-password', '1').length === 1)
+  check('connected bind submit label is bindEmailSubmit', texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('') === t('en', 'oauth.fatiao.bindEmailSubmit'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0])).join('')))
+  // submit calls steam_bind
+  calls.length = 0
+  byProp(tree, 'data-ft-oauth-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } }); tree = render()
+  byProp(tree, 'data-ft-oauth-confirm-email', '1')[0].props.onChange({ target: { value: 'user@example.com' } }); tree = render()
+  byProp(tree, 'data-ft-oauth-password', '1')[0].props.onChange({ target: { value: 'secret123' } }); tree = render()
+  byProp(tree, 'data-ft-oauth-confirm-password', '1')[0].props.onChange({ target: { value: 'secret123' } }); tree = render()
+  await byProp(tree, 'data-ft-oauth-fatiao-submit', '1')[0].props.onClick(); await new Promise(r => setTimeout(r, 5)); tree = render()
+  check('connected bind submit calls steam_bind with email+password', calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID && c.options?.method === 'steam_bind' && c.options?.email === 'user@example.com'), JSON.stringify(calls.filter(c => c.method === 'modelAuthOAuthLogin')))
+}
+// 2. Connected + ineligible -> no bind button
+quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(2, '$2.00'), FATIAO_BONUS_WINDOW({ bonusStatus: 'ineligible', availableUsd: 2, totalUsd: 0, steamLinked: true })] } }
+Runtime.reset(); tree = await mount()
+check('connected ineligible does NOT render [data-ft-fatiao-bind-email="1"]', byProp(tree, 'data-ft-fatiao-bind-email', '1').length === 0, `count=${byProp(tree, 'data-ft-fatiao-bind-email', '1').length}`)
+// 3. Signed out + Steam available -> direct button calls steam_ticket
+providersList = []
+quotasMap = {}
+Runtime.reset(); tree = await mount()
+byProp(tree, 'data-ft-fatiao-signin', '1')[0].props.onClick(); tree = render()
+check('signed-out with Steam renders [data-ft-oauth-fatiao-steam-direct="1"]', byProp(tree, 'data-ft-oauth-fatiao-steam-direct', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-steam-direct', '1').length}`)
+check('signed-out card keeps email tabs', byProp(tree, 'data-ft-oauth-fatiao-mode', 'steam_bind').length === 1 && byProp(tree, 'data-ft-oauth-fatiao-mode', 'email_login').length === 1)
+calls.length = 0
+await byProp(tree, 'data-ft-oauth-fatiao-steam-direct', '1')[0].props.onClick(); await new Promise(r => setTimeout(r, 5)); tree = render()
+check('steam direct click calls modelAuthOAuthLogin steam_ticket without email/password',
+  calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID && c.options?.method === 'steam_ticket' && !('email' in c.options) && !('password' in c.options)),
+  JSON.stringify(calls.filter(c => c.method === 'modelAuthOAuthLogin')))
+delete window.api.steamProfile
+
 console.log('\n=== SUMMARY ===')
 console.log(`${passed} passed, ${failed} failed`)
 console.log(`Total: ${passed + failed} checks (original + additional assertions + stale error guard + lane 1D)`)

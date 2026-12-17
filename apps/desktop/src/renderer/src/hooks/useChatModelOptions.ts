@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
+import { getCurrentLocale, subscribeLocales } from '../i18n/i18n.ts'
 import type { ModelOverride } from '../types/session'
 import {
   formatFatiaoAiDiscountBadge,
@@ -16,6 +17,7 @@ export interface ChatModelOption {
   contextWindow?: number
   /** Discount / free badge shown to the right of the row label. */
   badge?: ModelPickerBadge
+  discountMeta?: { savingsPct?: number; isFree?: boolean }
 }
 
 function asResult<T>(raw: unknown): { ok: true; value: T } | { ok: false; message: string } {
@@ -134,6 +136,25 @@ function badgeEquals(a?: ModelPickerBadge, b?: ModelPickerBadge): boolean {
   return a?.text === b?.text && a?.tone === b?.tone
 }
 
+function discountMetaOf(m: FatiaoCatalogModel | undefined): { savingsPct?: number; isFree?: boolean } | undefined {
+  if (!m) return undefined
+  const meta: { savingsPct?: number; isFree?: boolean } = {}
+  if (typeof m.savingsPct === 'number') meta.savingsPct = m.savingsPct
+  if (m.isFree === true) meta.isFree = true
+  return Object.keys(meta).length ? meta : undefined
+}
+
+function withLocalizedBadge(o: ChatModelOption, locale?: string): ChatModelOption {
+  if (!o.discountMeta) return o
+  const badge = formatFatiaoAiDiscountBadge(o.discountMeta, locale ?? getCurrentLocale())
+  if (!badge) {
+    if (!o.badge) return o
+    const next = { ...o }; delete next.badge; return next
+  }
+  if (badgeEquals(o.badge, badge)) return o
+  return { ...o, badge }
+}
+
 export function applyFatiaoAiCatalogSnapshot(
   state: {
     options: ChatModelOption[]
@@ -143,7 +164,9 @@ export function applyFatiaoAiCatalogSnapshot(
     hasLiveCatalog: boolean
   },
   catalog: FatiaoAiCatalogSnapshotInput,
+  locale?: string,
 ): FatiaoAiLivePatchResult {
+  const resolvedLocale = locale ?? getCurrentLocale()
   const validModels = normalizeFatiaoCatalogModels(catalog.models)
 
   // Never overwrite previously loaded live data with an offline fallback.
@@ -185,7 +208,8 @@ export function applyFatiaoAiCatalogSnapshot(
       const item = byId.get(o.modelId)
       if (!item) return o
       const nextLabel = formatProviderModelLabel('fatiaoai-oauth', o.modelId, item.name, providerNamesWithFatiao)
-      const nextBadge = formatFatiaoAiDiscountBadge(item)
+      const nextBadge = formatFatiaoAiDiscountBadge(item, resolvedLocale)
+      const nextMeta = discountMetaOf(item)
       const nextCtx =
         typeof item.contextWindow === 'number' && item.contextWindow > 0
           ? item.contextWindow
@@ -193,6 +217,8 @@ export function applyFatiaoAiCatalogSnapshot(
       if (
         o.label !== nextLabel ||
         o.contextWindow !== nextCtx ||
+        o.discountMeta?.savingsPct !== nextMeta?.savingsPct ||
+        o.discountMeta?.isFree !== nextMeta?.isFree ||
         !badgeEquals(o.badge, nextBadge)
       ) {
         changed = true
@@ -202,6 +228,8 @@ export function applyFatiaoAiCatalogSnapshot(
       else delete next.contextWindow
       if (nextBadge) next.badge = nextBadge
       else delete next.badge
+      if (nextMeta) next.discountMeta = nextMeta
+      else delete next.discountMeta
       return next
     })
     return {
@@ -218,7 +246,8 @@ export function applyFatiaoAiCatalogSnapshot(
     value: makeOAuthLoginModelValue('fatiaoai-oauth', m.id),
     providerId: 'fatiaoai-oauth',
     modelId: m.id,
-    badge: formatFatiaoAiDiscountBadge(m),
+    badge: formatFatiaoAiDiscountBadge(m, resolvedLocale),
+    discountMeta: discountMetaOf(m),
     ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
   }))
 
@@ -259,13 +288,13 @@ export function applyFatiaoAiCatalogSnapshot(
  * the event with it would silently drop the new model list. The forced caller's
  * promise resolves with the trailing (post-mutation) list.
  */
-export function createSharedLoader(fetch: (force?: boolean) => Promise<ChatModelOption[]>) {
+export function createSharedLoader(fetch: (force?: boolean, locale?: string) => Promise<ChatModelOption[]>) {
   let inflight: Promise<ChatModelOption[]> | null = null
   let pendingRefresh = false
 
-  function start(force = false): Promise<ChatModelOption[]> {
+  function start(force = false, locale?: string): Promise<ChatModelOption[]> {
     pendingRefresh = false
-    const p = fetch(force)
+    const p = fetch(force, locale)
       .then((opts) => {
         cachedOptions = opts
         return opts
@@ -278,19 +307,21 @@ export function createSharedLoader(fetch: (force?: boolean) => Promise<ChatModel
     })
   }
 
-  return function loadShared(force = false): Promise<ChatModelOption[]> {
+  return function loadShared(force = false, locale?: string): Promise<ChatModelOption[]> {
     if (inflight) {
       if (!force) return inflight
       pendingRefresh = true
-      // `start()` clears the flag, so a second waiter falls into loadShared(false)
-      // and joins the trailing fetch instead of starting a third one.
-      return inflight.then(() => (pendingRefresh ? start(true) : loadShared(false)))
+      return inflight.then(() => (pendingRefresh ? start(true, locale) : loadShared(false, locale)))
     }
-    return start(force)
+    return start(force, locale)
   }
 }
 
 const loadShared = createSharedLoader(fetchOptions)
+
+export function loadChatModelOptions(force = false, locale?: string): Promise<ChatModelOption[]> {
+  return loadShared(force, locale)
+}
 
 /**
  * The composer's persisted choice. It is what the Select renders, so it has to
@@ -312,7 +343,8 @@ async function persistedChatSelection(): Promise<ModelOverride | null> {
   return null
 }
 
-async function fetchOptions(force = false): Promise<ChatModelOption[]> {
+async function fetchOptions(force = false, locale?: string): Promise<ChatModelOption[]> {
+  const resolvedLocale = locale ?? getCurrentLocale()
   const persisted = await persistedChatSelection()
   const catalogPromise: Promise<unknown> =
     window.api.modelAuthFatiaoAiPublicCatalog?.({ refresh: force })?.catch(() => null) ?? Promise.resolve(null)
@@ -424,8 +456,9 @@ async function fetchOptions(force = false): Promise<ChatModelOption[]> {
       seen.add(value)
       const badge =
         m.providerId === 'fatiaoai-oauth'
-          ? formatFatiaoAiDiscountBadge(fatiaoCatalogById.get(m.id))
+          ? formatFatiaoAiDiscountBadge(fatiaoCatalogById.get(m.id), resolvedLocale)
           : undefined
+      const discountMeta = m.providerId === 'fatiaoai-oauth' ? discountMetaOf(fatiaoCatalogById.get(m.id)) : undefined
       opts.push({
         label: m.providerId.startsWith('plugin_')
           ? (m.name ?? m.id ?? providerNames.get(m.providerId))
@@ -435,6 +468,7 @@ async function fetchOptions(force = false): Promise<ChatModelOption[]> {
         modelId: m.id,
         ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
         ...(badge ? { badge } : {}),
+        ...(discountMeta ? { discountMeta } : {}),
       })
     }
   }
@@ -455,7 +489,8 @@ async function fetchOptions(force = false): Promise<ChatModelOption[]> {
         value: makeOAuthLoginModelValue('fatiaoai-oauth', m.id),
         providerId: 'fatiaoai-oauth',
         modelId: m.id,
-        badge: formatFatiaoAiDiscountBadge(m),
+        badge: formatFatiaoAiDiscountBadge(m, resolvedLocale),
+        discountMeta: discountMetaOf(m),
         ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
       })
     }
@@ -479,6 +514,8 @@ async function fetchOptions(force = false): Promise<ChatModelOption[]> {
       else delete next.contextWindow
       if (prev.badge) next.badge = prev.badge
       else delete next.badge
+      if (prev.discountMeta) next.discountMeta = prev.discountMeta
+      else delete next.discountMeta
       opts[i] = next
     }
     if (!fatiaoSignedIn && cachedLoginPromptOptions.length > 0) {
@@ -608,6 +645,8 @@ function acquireLiveRefreshListeners(): () => void {
 }
 
 export function useChatModelOptions() {
+  const [localeTick, setLocaleTick] = useState(0)
+  useEffect(() => subscribeLocales(() => setLocaleTick((n) => n + 1)), [])
   // Seed from cache so remount never starts with empty + loading spinner.
   const [options, setOptions] = useState<ChatModelOption[]>(() => cachedOptions)
   const [loginPromptOptions, setLoginPromptOptions] = useState<ChatModelOption[]>(
@@ -664,5 +703,8 @@ export function useChatModelOptions() {
   const refreshFatiaoAi = useCallback(() => {
     void refreshFatiaoAiLive({ force: true })
   }, [])
-  return { options, loginPromptOptions, loading, reload, refreshFatiaoAi }
+  const currentLocale = getCurrentLocale()
+  const localizedOptions = useMemo(() => options.map((o) => withLocalizedBadge(o)), [options, currentLocale, localeTick])
+  const localizedLoginPromptOptions = useMemo(() => loginPromptOptions.map((o) => withLocalizedBadge(o)), [loginPromptOptions, currentLocale, localeTick])
+  return { options: localizedOptions, loginPromptOptions: localizedLoginPromptOptions, loading, reload, refreshFatiaoAi }
 }

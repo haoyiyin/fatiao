@@ -42,6 +42,8 @@
     "composer.model.searchPlaceholder": "Buscar modelos…",
     "composer.model.noMatch": "No hay modelos coincidentes",
     "composer.model.deleted": "eliminado",
+    "composer.model.badge.free": "Gratis",
+    "composer.model.badge.discount": "{pct}% dto.",
     "composer.thinking.label": "Nivel de pensamiento",
     "composer.thinking.low": "Bajo",
     "composer.thinking.medium": "Medio",
@@ -873,6 +875,10 @@
     "oauth.fatiao.topup.loadError": "No se pudieron cargar los paquetes de recarga. Inténtalo más tarde.",
     "oauth.fatiao.sectionTitle": "FatiaoAI",
     "oauth.fatiao.sectionSubtitle": "Cuenta y saldo de FatiaoAI",
-    "oauth.fatiao.signInButton": "Iniciar sesión en FatiaoAI"
+    "oauth.fatiao.signInButton": "Iniciar sesión en FatiaoAI",
+    "oauth.fatiao.steamDirectButton": "Iniciar sesión directamente con Steam",
+    "oauth.fatiao.steamDirectHint": "Usa los modelos de FatiaoAI directamente con tu cuenta de Steam — no se requiere correo electrónico.",
+    "oauth.fatiao.bindEmailBonusButton": "Vincula tu correo y recibe $5",
+    "oauth.fatiao.bindEmailSubmit": "Vincula tu correo y reclama $5"
   }
 }

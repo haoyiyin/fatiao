@@ -62,6 +62,13 @@ const {
   FATIAOAI_LIVE_FOCUS_THROTTLE_MS,
 } = hookMod
 
+const { registerLocaleStrings } = await import(pathToFileURL(join(here, '..', 'i18n', 'i18n.ts')).href)
+try {
+  const jaPath = join(here, '..', '..', '..', '..', 'resources', 'plugins', 'locale-ja', 'hostLocales.json')
+  const jaData = JSON.parse(readFileSync(jaPath, 'utf8'))
+  registerLocaleStrings('ja', jaData.ja ?? {})
+} catch { /* ja overlay optional; en/zh checks still run */ }
+
 const read = (name) => readFileSync(join(here, name), 'utf8')
 const hookSrc = readFileSync(join(here, '..', 'hooks', 'useChatModelOptions.ts'), 'utf8')
 const composerSrc = read('ChatComposer.tsx')
@@ -122,33 +129,44 @@ check(
 
 check(
   'formatFatiaoAiDiscountBadge: 60% is a red discount badge',
-  JSON.stringify(formatFatiaoAiDiscountBadge({ savingsPct: 60 })) ===
-    JSON.stringify({ text: '-60%', tone: 'discount' }),
+  JSON.stringify(formatFatiaoAiDiscountBadge({ savingsPct: 60 }, 'zh')) ===
+    JSON.stringify({ text: '省60%', tone: 'discount' }),
 )
 check(
   'formatFatiaoAiDiscountBadge: 85% is a red discount badge',
-  JSON.stringify(formatFatiaoAiDiscountBadge({ savingsPct: 85 })) ===
-    JSON.stringify({ text: '-85%', tone: 'discount' }),
+  JSON.stringify(formatFatiaoAiDiscountBadge({ savingsPct: 85 }, 'zh')) ===
+    JSON.stringify({ text: '省85%', tone: 'discount' }),
 )
 check(
   'formatFatiaoAiDiscountBadge: isFree is a green -100% badge',
-  JSON.stringify(formatFatiaoAiDiscountBadge({ isFree: true })) ===
-    JSON.stringify({ text: '-100%', tone: 'free' }),
+  JSON.stringify(formatFatiaoAiDiscountBadge({ isFree: true }, 'zh')) ===
+    JSON.stringify({ text: '免费', tone: 'free' }),
 )
 check(
   'formatFatiaoAiDiscountBadge: 100% savings is a green -100% badge',
-  JSON.stringify(formatFatiaoAiDiscountBadge({ savingsPct: 100 })) ===
-    JSON.stringify({ text: '-100%', tone: 'free' }),
+  JSON.stringify(formatFatiaoAiDiscountBadge({ savingsPct: 100 }, 'zh')) ===
+    JSON.stringify({ text: '免费', tone: 'free' }),
 )
 check(
   'formatFatiaoAiDiscountBadge: isFree wins over a partial savingsPct',
-  JSON.stringify(formatFatiaoAiDiscountBadge({ isFree: true, savingsPct: 40 })) ===
-    JSON.stringify({ text: '-100%', tone: 'free' }),
+  JSON.stringify(formatFatiaoAiDiscountBadge({ isFree: true, savingsPct: 40 }, 'zh')) ===
+    JSON.stringify({ text: '免费', tone: 'free' }),
 )
 check(
   'formatFatiaoAiDiscountBadge: 99.6% rounds to -100% free',
-  JSON.stringify(formatFatiaoAiDiscountBadge({ savingsPct: 99.6 })) ===
-    JSON.stringify({ text: '-100%', tone: 'free' }),
+  JSON.stringify(formatFatiaoAiDiscountBadge({ savingsPct: 99.6 }, 'zh')) ===
+    JSON.stringify({ text: '免费', tone: 'free' }),
+)
+check(
+  'formatFatiaoAiDiscountBadge en: 60% OFF / 85% OFF / Free',
+  JSON.stringify(formatFatiaoAiDiscountBadge({ savingsPct: 60 }, 'en')) === JSON.stringify({ text: '60% OFF', tone: 'discount' }) &&
+    JSON.stringify(formatFatiaoAiDiscountBadge({ savingsPct: 85 }, 'en')) === JSON.stringify({ text: '85% OFF', tone: 'discount' }) &&
+    JSON.stringify(formatFatiaoAiDiscountBadge({ isFree: true }, 'en')) === JSON.stringify({ text: 'Free', tone: 'free' }),
+)
+check(
+  'formatFatiaoAiDiscountBadge ja overlay: 85%OFF / 無料',
+  JSON.stringify(formatFatiaoAiDiscountBadge({ savingsPct: 85 }, 'ja')) === JSON.stringify({ text: '85%OFF', tone: 'discount' }) &&
+    JSON.stringify(formatFatiaoAiDiscountBadge({ isFree: true }, 'ja')) === JSON.stringify({ text: '無料', tone: 'free' }),
 )
 check(
   'formatFatiaoAiDiscountBadge: 0 / missing / non-finite yield undefined',
@@ -208,10 +226,10 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
       result.needsFullReload === false &&
       result.hasLiveCatalog === true &&
       result.loginPromptOptions.length === 3 &&
-      byId.get('glm-5')?.badge?.text === '-70%' &&
+      byId.get('glm-5')?.badge?.text === '省70%' &&
       byId.get('glm-5')?.badge?.tone === 'discount' &&
       byId.get('new-model')?.value === makeOAuthLoginModelValue('fatiaoai-oauth', 'new-model') &&
-      byId.get('free-model')?.badge?.text === '-100%' &&
+      byId.get('free-model')?.badge?.text === '免费' &&
       byId.get('free-model')?.badge?.tone === 'free',
   )
 }
@@ -268,11 +286,11 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
       result.loginPromptOptions.length === 0 &&
       glm?.label === 'FatiaoAI / GLM-5 Turbo' &&
       glm?.contextWindow === 200000 &&
-      glm?.badge?.text === '-85%' &&
+      glm?.badge?.text === '省85%' &&
       glm?.badge?.tone === 'discount' &&
       free?.label === 'FatiaoAI / Free Model' &&
       free?.contextWindow === 128000 &&
-      free?.badge?.text === '-100%' &&
+      free?.badge?.text === '免费' &&
       free?.badge?.tone === 'free' &&
       other === state.options[2],
   )
@@ -354,7 +372,8 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
         value: 'fatiaoai-oauth::glm-5',
         providerId: 'fatiaoai-oauth',
         modelId: 'glm-5',
-        badge: { text: '-70%', tone: 'discount' },
+        badge: { text: '省70%', tone: 'discount' },
+        discountMeta: { savingsPct: 70 },
       },
     ],
     loginPromptOptions: [],
@@ -375,7 +394,7 @@ const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])
       result.needsFullReload === false &&
       result.hasLiveCatalog === true &&
       result.options === state.options &&
-      result.options[0].badge?.text === '-70%',
+      result.options[0].badge?.text === '省70%',
   )
 }
 
@@ -385,12 +404,12 @@ const loginRows = [
   {
     label: 'FatiaoAI / GLM-5',
     value: makeOAuthLoginModelValue('fatiaoai-oauth', 'glm-5'),
-    badge: { text: '-60%', tone: 'discount' },
+    badge: { text: '省60%', tone: 'discount' },
   },
   {
     label: 'FatiaoAI / DeepSeek V4',
     value: makeOAuthLoginModelValue('fatiaoai-oauth', 'deepseek-v4'),
-    badge: { text: '-100%', tone: 'free' },
+    badge: { text: '免费', tone: 'free' },
   },
 ]
 const dropdownRows = withAddModelRow(loginRows, 'Add custom model')
@@ -400,7 +419,7 @@ check(
   'unauthenticated row is searchable by model name and keeps its badge',
   byName.matchCount === 1 &&
     byName.options[0].value === loginRows[0].value &&
-    byName.options[0].badge?.text === '-60%' &&
+    byName.options[0].badge?.text === '省60%' &&
     byName.options[byName.options.length - 1].value === ADD_MODEL_OPTION_VALUE,
 )
 const byId = filterModelPickerOptions(dropdownRows, 'deepseek-v4')
@@ -440,7 +459,7 @@ function hookGuardFailures(src) {
   if (!src.includes('modelAuthFatiaoAiPublicCatalog?.')) {
     failures.push('hook does not call modelAuthFatiaoAiPublicCatalog defensively with optional chaining')
   }
-  if (!src.includes('formatFatiaoAiDiscountBadge(fatiaoCatalogById.get(m.id))')) {
+  if (!src.includes('formatFatiaoAiDiscountBadge(fatiaoCatalogById.get(m.id), resolvedLocale)')) {
     failures.push('runnable FatiaoAI rows do not read the badge from the catalogue map')
   }
   if (!src.includes("configuredProviders.has('fatiaoai-oauth')") ||
@@ -453,7 +472,7 @@ function hookGuardFailures(src) {
   if (!src.includes("makeOAuthLoginModelValue('fatiaoai-oauth', m.id)")) {
     failures.push('login prompt rows do not use the OAuth login sentinel')
   }
-  if (!src.includes('return { options, loginPromptOptions, loading, reload, refreshFatiaoAi }')) {
+  if (!src.includes('options: localizedOptions') || !src.includes('loginPromptOptions: localizedLoginPromptOptions')) {
     failures.push('hook no longer exposes loginPromptOptions + refreshFatiaoAi')
   }
   if (src.includes(OAUTH_LOGIN_MODEL_PREFIX)) {

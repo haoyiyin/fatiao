@@ -42,6 +42,8 @@
     "composer.model.searchPlaceholder": "البحث عن نموذج…",
     "composer.model.noMatch": "لا توجد نماذج مطابقة",
     "composer.model.deleted": "محذوف",
+    "composer.model.badge.free": "مجاني",
+    "composer.model.badge.discount": "خصم {pct}%",
     "composer.thinking.label": "مستوى التفكير",
     "composer.thinking.low": "منخفض",
     "composer.thinking.medium": "متوسط",
@@ -873,6 +875,10 @@
     "oauth.fatiao.topup.loadError": "تعذّر تحميل باقات الشحن. حاول لاحقًا.",
     "oauth.fatiao.sectionTitle": "FatiaoAI",
     "oauth.fatiao.sectionSubtitle": "حساب FatiaoAI ورصيده",
-    "oauth.fatiao.signInButton": "تسجيل الدخول إلى FatiaoAI"
+    "oauth.fatiao.signInButton": "تسجيل الدخول إلى FatiaoAI",
+    "oauth.fatiao.steamDirectButton": "تسجيل الدخول مباشرة عبر Steam",
+    "oauth.fatiao.steamDirectHint": "استخدم نماذج FatiaoAI مباشرة بحساب Steam الخاص بك — دون الحاجة إلى البريد الإلكتروني.",
+    "oauth.fatiao.bindEmailBonusButton": "اربط البريد الإلكتروني واحصل على $5",
+    "oauth.fatiao.bindEmailSubmit": "اربط البريد الإلكتروني واطلب $5"
   }
 }

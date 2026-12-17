@@ -42,6 +42,8 @@
     "composer.model.searchPlaceholder": "モデルを検索…",
     "composer.model.noMatch": "一致するモデルがありません",
     "composer.model.deleted": "削除済み",
+    "composer.model.badge.free": "無料",
+    "composer.model.badge.discount": "{pct}%OFF",
     "composer.thinking.label": "思考レベル",
     "composer.thinking.low": "低",
     "composer.thinking.medium": "中",
@@ -873,6 +875,10 @@
     "oauth.fatiao.topup.loadError": "チャージパックを読み込めませんでした。後でもう一度お試しください。",
     "oauth.fatiao.sectionTitle": "FatiaoAI",
     "oauth.fatiao.sectionSubtitle": "FatiaoAI アカウントと残高",
-    "oauth.fatiao.signInButton": "FatiaoAI にサインイン"
+    "oauth.fatiao.signInButton": "FatiaoAI にサインイン",
+    "oauth.fatiao.steamDirectButton": "Steamで直接ログイン",
+    "oauth.fatiao.steamDirectHint": "メールアドレスの連携は不要です。SteamアカウントでFatiaoAIモデルを直接利用できます（無料モデルを含みます）。",
+    "oauth.fatiao.bindEmailBonusButton": "メールを連携して $5 を受け取る",
+    "oauth.fatiao.bindEmailSubmit": "メールを連携して $5 を請求"
   }
 }

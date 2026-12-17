@@ -5,6 +5,8 @@
  * The sentinel value must NEVER enter the real options array: displayModelValue,
  * sendDisabled (`options.length >= 1`) and the context ring all read that array.
  */
+import { getCurrentLocale, t } from '../i18n/i18n.ts'
+
 export const ADD_MODEL_OPTION_VALUE = '__fatiao_add_model__'
 
 /** Returns a NEW array — input untouched. The add row is appended last, always
@@ -47,13 +49,15 @@ export function isOAuthLoginModelValue(v: string | undefined): boolean {
 
 export function formatFatiaoAiDiscountBadge(
   meta?: { savingsPct?: number; isFree?: boolean } | null,
+  locale?: string,
 ): ModelPickerBadge | undefined {
   if (!meta) return undefined
-  if (meta.isFree === true) return { text: '-100%', tone: 'free' }
+  const resolvedLocale = locale ?? getCurrentLocale()
+  if (meta.isFree === true) return { text: t(resolvedLocale, 'composer.model.badge.free'), tone: 'free' }
   if (typeof meta.savingsPct === 'number' && Number.isFinite(meta.savingsPct)) {
     const pct = Math.round(meta.savingsPct)
-    if (pct >= 100) return { text: '-100%', tone: 'free' }
-    if (pct >= 1) return { text: `-${pct}%`, tone: 'discount' }
+    if (pct >= 100) return { text: t(resolvedLocale, 'composer.model.badge.free'), tone: 'free' }
+    if (pct >= 1) return { text: t(resolvedLocale, 'composer.model.badge.discount', { pct: String(pct) }), tone: 'discount' }
   }
   return undefined
 }
