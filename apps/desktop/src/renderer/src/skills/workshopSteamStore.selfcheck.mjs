@@ -248,11 +248,8 @@ check(
     listSrc.includes('busyIds.has(item.itemId)'),
 )
 check('no per-item setBusyId was reintroduced', !/\bsetBusyId\b/.test(listSrc))
-check(
-  `freeNotice still renders in every return branch (${(listSrc.match(/\{freeNotice\}/g) ?? []).length}/4)`,
-  (listSrc.match(/\{freeNotice\}/g) ?? []).length >= 4,
-)
-check('entitled === false gate is untouched', listSrc.includes('entitled === false'))
+check('freeNotice is not rendered', !listSrc.includes('freeNotice'))
+check('workshop.freeNotice is not referenced', !listSrc.includes('workshop.freeNotice'))
 
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]/u
 for (const [file, src] of [

@@ -3,16 +3,14 @@
  * workshopFreeTier selfcheck — run:
  *   node apps/desktop/src/renderer/src/skills/workshopFreeTier.selfcheck.mjs
  *
- * Product rule (user decision): the plugin/skill market is a full-version
- * feature. A free (not-owned) build keeps UPLOAD, loses SUBSCRIBE — and the
- * market has to SAY so instead of failing silently on click.
+ * The retired full-version/free-tier Market banner must stay gone while the
+ * offline state and upload path remain intact.
  *
  * Guards:
- *   (a) WorkshopList asks the host for the entitlement verdict (steam:profile)
- *   (b) the banner renders in every list state (offline / empty / loaded)
- *   (c) 'workshop.freeNotice' exists in zh + en and in all seven locale packs
- *   (d) subscribe is NOT disabled for free users (they may still upload)
- *   (e) freeNotice rendered ONLY when entitled === false; null when loading/true
+ *   (a) WorkshopList does NOT reference freeNotice / workshop.freeNotice
+ *   (b) WorkshopList keeps the workshop.steamOffline message
+ *   (c) 'workshop.freeNotice' is absent from i18n.ts and all seven locale packs
+ *   (d) subscribe is NOT disabled for free users (upload is still allowed)
  */
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
@@ -24,33 +22,31 @@ const APPDESK = join(HERE, '..', '..', '..', '..')
 const listSrc = readFileSync(join(HERE, 'WorkshopList.tsx'), 'utf8')
 const i18nSrc = readFileSync(join(HERE, '..', 'i18n', 'i18n.ts'), 'utf8')
 
-assert.ok(listSrc.includes('{freeNotice}'), 'the market renders the free-tier banner')
-const renders = listSrc.match(/\{freeNotice\}/g) ?? []
-assert.ok(renders.length >= 4, `banner must render in every list branch (got ${renders.length})`)
-assert.ok(listSrc.includes("t(locale, 'workshop.freeNotice')"), 'banner copy is translated')
+assert.equal(listSrc.includes('freeNotice'), false, 'WorkshopList must not reference freeNotice')
+assert.equal(
+  listSrc.includes('workshop.freeNotice'),
+  false,
+  'WorkshopList must not reference workshop.freeNotice',
+)
+assert.ok(listSrc.includes("'workshop.steamOffline'"), 'offline Market copy stays rendered')
 assert.equal(
   /disabled=\{[^}]*freeTier/.test(listSrc),
   false,
   'subscribe must stay clickable for free users (upload is still allowed)',
 )
 
-// #266 — steamProfile probe with entitled cache, freeNotice gated on entitled === false
-assert.ok(listSrc.includes('api().steamProfile'), 'WorkshopList probes steamProfile')
-assert.ok(listSrc.includes('entitledCache'), 'WorkshopList caches entitled at module scope')
-assert.ok(listSrc.includes('entitled === false'), 'freeNotice renders only when entitled === false')
-
-assert.ok(i18nSrc.includes("'workshop.freeNotice'"), 'zh/en dicts carry the key')
-const zh = /'workshop\.freeNotice': '([^']+)'/.exec(i18nSrc)
-assert.ok(zh && zh[1].includes('正式版'), 'zh copy names the full-version requirement')
+assert.equal(i18nSrc.includes('workshop.freeNotice'), false, 'i18n.ts must not carry workshop.freeNotice')
 
 const packsDir = join(APPDESK, 'resources', 'plugins')
 const packs = readdirSync(packsDir).filter((d) => d.startsWith('locale-') && existsSync(join(packsDir, d, 'hostLocales.json')))
 assert.ok(packs.length === 7, `expected 7 locale packs, got ${packs.length}`)
 for (const slug of packs) {
-  const json = JSON.parse(readFileSync(join(packsDir, slug, 'hostLocales.json'), 'utf8'))
+  const raw = readFileSync(join(packsDir, slug, 'hostLocales.json'), 'utf8')
+  assert.equal(raw.includes('workshop.freeNotice'), false, `${slug}/hostLocales.json must not carry workshop.freeNotice`)
+  const json = JSON.parse(raw)
   for (const [code, dict] of Object.entries(json)) {
-    assert.ok(dict['workshop.freeNotice'], `${slug}/${code} is missing workshop.freeNotice`)
+    assert.equal('workshop.freeNotice' in dict, false, `${slug}/${code} still carries workshop.freeNotice`)
   }
 }
 
-console.log(`PASS: free-tier market banner in ${packs.length} locale packs, upload-path untouched`)
+console.log(`PASS: free-tier banner removed from WorkshopList, i18n and ${packs.length} locale packs; upload path untouched`)
