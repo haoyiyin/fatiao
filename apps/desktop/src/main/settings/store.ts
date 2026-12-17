@@ -243,6 +243,14 @@ let dataRoot: string | null = null
 let cache: MainSettings | null = null
 /** mtime of the settings.json the in-memory cache was built from (-1 = absent). */
 let cacheMtimeMs = -1
+/** True when the most recent disk load failed (transient lock or corrupt JSON). */
+let lastLoadFailed = false
+let lastLoadErrorCode: string | null = null
+let lastLoadWasTransient = false
+/** Whether the corrupt file was safely backed up before any overwrite may happen. */
+let lastBackupOk = true
+/** Signature of the corrupt file already backed up (avoids one backup per read retry). */
+let lastCorruptSignature: string | null = null
 
 // ── Lifecycle ──
 
@@ -250,6 +258,11 @@ export function setSettingsDataRoot(root: string): void {
   dataRoot = root
   cache = null // invalidate on re-init
   cacheMtimeMs = -1
+  lastLoadFailed = false
+  lastLoadErrorCode = null
+  lastLoadWasTransient = false
+  lastBackupOk = true
+  lastCorruptSignature = null
 }
 
 export function getDataRoot(): string | null {
@@ -267,27 +280,80 @@ function filePath(): string {
   return join(ensureDataRoot(), 'settings.json')
 }
 
+const LOAD_RETRY_BACKOFF_MS = [5, 15, 30, 60]
+
+function isTransientReadCode(code: string | undefined): boolean {
+  return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES'
+}
+
+/** Timestamped backup so repeated corrupt loads never overwrite the only copy. */
+function backupCorruptFile(fp: string): boolean {
+  try {
+    if (!existsSync(fp)) return true
+    let ts = Date.now()
+    let dst = `${fp}.corrupt.${ts}.bak`
+    while (existsSync(dst)) {
+      ts += 1
+      dst = `${fp}.corrupt.${ts}.bak`
+    }
+    copyFileSync(fp, dst)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function loadFromDisk(): MainSettings {
   const fp = filePath()
+  lastLoadFailed = false
+  lastLoadErrorCode = null
+  lastLoadWasTransient = false
+  lastBackupOk = true
+  let raw: string | null = null
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      raw = readFileSync(fp, 'utf-8')
+      break
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') return DEFAULT_SETTINGS
+      const delay = LOAD_RETRY_BACKOFF_MS[attempt]
+      if (isTransientReadCode(code) && delay !== undefined) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay)
+        continue
+      }
+      lastLoadFailed = true
+      lastLoadErrorCode = code ?? 'UNKNOWN'
+      lastLoadWasTransient = isTransientReadCode(code)
+      return DEFAULT_SETTINGS
+    }
+  }
   try {
-    if (!existsSync(fp)) return DEFAULT_SETTINGS
-    const raw = readFileSync(fp, 'utf-8')
-    const json = JSON.parse(raw)
+    const json = JSON.parse(raw as string)
     // v1 → v2 additive migration: pre-v2/versionless files get version 2. Unknown future keys are dropped by zod (N-1 safe).
     // This is also the back-compat path for the removed `proactiveDailyMax` (QA-1026 §5):
     // an old settings.json carrying it must LOAD (parse succeeds, key stripped) and the
     // value must stay ignored — never resurrect the field, never fail the whole file.
     const legacy = json == null || json.version == null || json.version < 2
     const migrated = legacy ? { ...(json ?? {}), version: 2 } : json
-
-    return MainSettingsSchema.parse(migrated) as MainSettings
+    const parsed = MainSettingsSchema.parse(migrated) as MainSettings
+    lastCorruptSignature = null
+    return parsed
   } catch {
-    // Preserve the corrupt/unsupported file so a later setMainSettings save
-    // never silently overwrites user data with the default fallback.
+    // Preserve the corrupt/unsupported file under a unique timestamped name so a
+    // later setMainSettings save can never silently overwrite the only user copy.
+    lastLoadFailed = true
+    lastLoadErrorCode = 'CORRUPT'
+    lastLoadWasTransient = false
+    let signature = String(raw)
     try {
-      const fp = filePath()
-      if (existsSync(fp)) copyFileSync(fp, `${fp}.bak`)
-    } catch { /* best-effort backup */ }
+      const st = statSync(fp)
+      signature = `${st.mtimeMs}:${st.size}`
+    } catch { /* keep raw signature */ }
+    if (signature !== lastCorruptSignature) {
+      lastBackupOk = backupCorruptFile(fp)
+      if (lastBackupOk) lastCorruptSignature = signature
+    }
     return DEFAULT_SETTINGS
   }
 }
@@ -340,7 +406,8 @@ export function getMainSettings(): MainSettings {
   const mtime = settingsFileMtimeMs()
   if (!cache || mtime !== cacheMtimeMs) {
     cache = loadFromDisk()
-    cacheMtimeMs = mtime
+    // Never pin the fallback cache to an unreadable file's mtime: the next read must retry.
+    cacheMtimeMs = lastLoadFailed ? -2 : mtime
   }
   return cache
 }
@@ -378,10 +445,31 @@ export function setMainSettings(partial: {
   oauthModelOverrides?: OAuthModelOverridesMap
 }): MainSettings {
   const current = getMainSettings()
+  if (lastLoadFailed) {
+    if (lastLoadWasTransient) {
+      throw new Error(
+        `settings.json is temporarily unreadable (${lastLoadErrorCode ?? 'locked'}); refusing to overwrite user settings`,
+      )
+    }
+    if (lastLoadErrorCode === 'CORRUPT') {
+      if (!lastBackupOk) {
+        throw new Error('settings.json is corrupt and could not be backed up; refusing to overwrite user settings')
+      }
+    } else if (existsSync(filePath())) {
+      throw new Error(
+        `settings.json could not be read (${lastLoadErrorCode ?? 'unknown'}); refusing to overwrite user settings`,
+      )
+    }
+  }
   // Zod strips unknown keys on load; spreading a partial update is enough.
   const merged: MainSettings = { ...current, ...partial }
   saveToDisk(merged)
   cache = merged
+  lastLoadFailed = false
+  lastLoadErrorCode = null
+  lastLoadWasTransient = false
+  lastBackupOk = true
+  lastCorruptSignature = null
   cacheMtimeMs = settingsFileMtimeMs()
   return merged
 }

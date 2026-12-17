@@ -455,17 +455,29 @@ function sanitizeFilename(title: string): string {
 const TRAILING_EXT_RE = /(?:\.[^.\s]*)?[.\s]*$/
 
 export function exportFileName(title: string | undefined, ext: string, fallback = 'artifact'): string {
+  // The extension may arrive with its leading dot (`extname()` returns `.pdf`), empty, or with
+  // stray separators. Normalise it to a bare suffix so the name never becomes `Final Report..pdf`
+  // or `My Notes.`.
+  const cleanExt = String(ext ?? '').replace(/^\.+/, '').replace(/[\x00-\x1f\\/:*?"<>|]+/g, '').replace(/[. ]+$/, '')
   // `title` can carry path structure — an imported file's name may be "a/b.md", "../../x" or
   // "C:\Users\y\x.docx" — and it flows straight into dialog defaultPath, which would point the
   // save dialog outside the intended directory. Keep only the last real path segment
   // (dropping empty / "." / ".." traversal segments) so the result is always a plain file name.
   const leaf = (title ?? '').split(/[\\/]/).filter((s) => s !== '' && s !== '.' && s !== '..').pop() ?? ''
+  // Windows-illegal characters are replaced, control characters stripped, and trailing dots /
+  // spaces trimmed (Windows refuses to create names ending with either).
+  const cleaned = leaf.replace(/[\x00-\x1f]/g, '').replace(/[\\/:*?"<>|]/g, '_')
   // Drop only the last extension (and any trailing dot/space: "notes." → "notes"), then append.
   // Leading dots are a NAME, not an extension, so they are held back first: that keeps dotfiles
   // ("..hidden" → ".hidden.pdf") while a dots-only/empty base (".", "..", "...") still falls back.
-  const body = leaf.replace(/^\.+/, '').replace(TRAILING_EXT_RE, '')
-  const base = (leaf.startsWith('.') ? '.' : '') + body
-  return `${body ? base : fallback}.${ext}`
+  const body = cleaned.replace(/^\.+/, '').replace(TRAILING_EXT_RE, '')
+  let base = ((cleaned.startsWith('.') ? '.' : '') + body).replace(/[. ]+$/g, '')
+  if (!body) base = ''
+  if (!base || /^\.+$/.test(base)) base = fallback
+  // Windows reserved device basenames (CON, PRN, AUX, NUL, COM1-9, LPT1-9) cannot be created;
+  // prefixing keeps the readable name while avoiding the device collision.
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base)) base = `_${base}`
+  return cleanExt ? `${base}.${cleanExt}` : base
 }
 
 // ── Resolve export format ──

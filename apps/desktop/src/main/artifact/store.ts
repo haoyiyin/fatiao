@@ -258,11 +258,18 @@ export function isPathContained(
   root: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  if (platform === 'win32') {
-    const c = pathWin32.normalize(candidate).toLowerCase()
-    const r = pathWin32.normalize(root).toLowerCase()
+  if (platform === 'win32' || platform === 'darwin') {
+    // Windows NTFS and macOS APFS (default) are case-insensitive; fold case + Unicode (NFC)
+    // so `<dataRoot>/Agent/credentials.enc` cannot slip past `agent` on either host.
+    const fold = (p: string): string => {
+      const n = platform === 'win32' ? pathWin32.normalize(p) : normalize(p)
+      return n.normalize('NFC').toLowerCase()
+    }
+    const c = fold(candidate)
+    const r = fold(root)
     if (c === r) return true
-    const prefix = r.endsWith('\\') ? r : r + '\\'
+    const s = platform === 'win32' ? '\\' : sep
+    const prefix = r.endsWith(s) ? r : r + s
     return c.startsWith(prefix)
   }
   const c = normalize(candidate)
@@ -273,8 +280,8 @@ export function isPathContained(
 }
 
 /** Sensitive host-owned paths under dataRoot that artifact resolution must never reach. */
-const SENSITIVE_DATA_ROOT_DIRS = ['agent']
-const SENSITIVE_DATA_ROOT_FILES = ['settings.json', 'llm.json', 'mcp.json']
+const SENSITIVE_DATA_ROOT_DIRS = ['agent', 'channels', 'bots', 'logs']
+const SENSITIVE_DATA_ROOT_FILES = ['settings.json', 'llm.json', 'mcp.json', 'bots.json']
 
 function isSensitiveDataRootPath(
   abs: string,
@@ -309,7 +316,7 @@ function resolveRealPathState(
 ): { ok: boolean; real: string } {
   const norm = normalize(fp)
   try {
-    return { ok: true, real: normalize(realpathSync(norm)) }
+    return { ok: true, real: normalize(realpathSync.native(norm)) }
   } catch {
     // lstat succeeds on a broken symlink (realpath fails) — fail closed.
     if (lstatExists(norm)) return { ok: false, real: norm }
@@ -317,7 +324,7 @@ function resolveRealPathState(
     const suffix: string[] = [basename(norm)]
     while (cur && cur !== dirname(cur)) {
       try {
-        const realAncestor = normalize(realpathSync(cur))
+        const realAncestor = normalize(realpathSync.native(cur))
         return { ok: true, real: join(realAncestor, ...suffix.reverse()) }
       } catch {
         if (lstatExists(cur)) return { ok: false, real: norm }
@@ -544,7 +551,7 @@ function sessionTreeOf(sessionId: string | undefined): string | null {
 function isInsideSessionTree(abs: string, sessionId: string | undefined): boolean {
   const root = sessionTreeOf(sessionId)
   if (!root) return false
-  return normalize(abs).startsWith(root)
+  return isPathContained(abs, root)
 }
 
 /**

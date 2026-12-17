@@ -35,18 +35,38 @@ import { exportDialogTitle } from './exportDialogTitle'
 import { exportDialogMessage } from './exportDialogMessage'
 
 // ponytail: hydrate cache avoids re-parsing same bytes on re-hydrate/fail-open retries
-// ceiling: unbounded Map; upgrade to LRU+disk when process churn or large files dominate
+// ceiling: LRU capped at 64 entries; upgrade to disk if process churn or large files dominate
+const HYDRATE_CACHE_MAX = 64
 const hydrateCache = new Map<string, { mtimeMs: number; size: number; result: { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] } }>()
 export function __testClearHydrateCache(): void { hydrateCache.clear() }
+export function __testHydrateCacheSize(): number { return hydrateCache.size }
+function hydrateCacheGet(key: string): { mtimeMs: number; size: number; result: { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] } } | undefined {
+  const hit = hydrateCache.get(key)
+  if (!hit) return undefined
+  // LRU touch: delete + re-insert so the eviction order sees this key as newest.
+  hydrateCache.delete(key)
+  hydrateCache.set(key, hit)
+  return hit
+}
+function hydrateCacheSet(key: string, value: { mtimeMs: number; size: number; result: { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] } }): void {
+  hydrateCache.delete(key)
+  hydrateCache.set(key, value)
+  while (hydrateCache.size > HYDRATE_CACHE_MAX) {
+    const oldest = hydrateCache.keys().next().value
+    if (oldest === undefined) break
+    hydrateCache.delete(oldest)
+  }
+}
 async function cachedIngestOffice(opts: { abs: string; ext: OfficeExt; relPath: string; name?: string; size?: number; mime?: string }): Promise<{ content: ArtifactContent; format: ArtifactFormatType; failure?: { code: string; message: string } }> {
   try {
     const st = statSync(opts.abs)
     const key = opts.abs
-    const hit = hydrateCache.get(key)
+    const hit = hydrateCacheGet(key)
     if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.result as unknown as { content: ArtifactContent; format: ArtifactFormatType; failure?: { code: string; message: string } }
+    if (hit) hydrateCache.delete(key)
     const r = await ingestOffice(opts)
     if (r.content.format === 'doc' || r.content.format === 'deck' || r.content.format === 'sheet' || r.content.format === 'spreadsheet' || r.content.format === 'html') {
-      hydrateCache.set(key, { mtimeMs: st.mtimeMs, size: st.size, result: r as unknown as { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] } })
+      hydrateCacheSet(key, { mtimeMs: st.mtimeMs, size: st.size, result: r as unknown as { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] } })
     }
     return r
   } catch { return ingestOffice(opts) }
