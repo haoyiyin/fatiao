@@ -92,6 +92,45 @@ function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
+/** Escape text for interpolation inside a double- or single-quoted HTML attribute. */
+export function escAttr(s: string): string {
+  return esc(s)
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+// URL validation is deliberately conservative: browsers ignore ASCII control
+// characters and whitespace inside URL schemes (`java\nscript:`), so inspect a
+// compact form without them before deciding whether a scheme is allowed.
+const URL_CONTROL_AND_SPACE = /[\u0000-\u0020\u007f-\u009f]/g
+
+/** `<a href>` / applyLink allowlist: http(s), mailto, or a scheme-less relative/anchor URL. */
+export function isSafeLinkUrl(raw: string): boolean {
+  const url = typeof raw === 'string' ? raw.trim() : ''
+  if (url === '') return false
+  const compact = url.replace(URL_CONTROL_AND_SPACE, '')
+  if (compact === '') return false
+  if (/^(?:#|\/|\.\.?\/|\?)/.test(compact)) return true
+  const scheme = compact.match(/^([a-z][a-z0-9+.-]*):/i)
+  if (scheme) {
+    const s = scheme[1].toLowerCase()
+    return s === 'http' || s === 'https' || s === 'mailto'
+  }
+  return true
+}
+
+/** `<img src>` allowlist: http(s) or non-SVG data:image/ URLs. */
+export function isSafeImageSrc(raw: string): boolean {
+  const url = typeof raw === 'string' ? raw.trim() : ''
+  if (url === '') return false
+  const compact = url.replace(URL_CONTROL_AND_SPACE, '')
+  if (compact === '') return false
+  const lower = compact.toLowerCase()
+  if (lower.startsWith('http:') || lower.startsWith('https:')) return true
+  if (lower.startsWith('data:image/')) return !lower.startsWith('data:image/svg')
+  return false
+}
+
 // Exactly the characters turndown escapes on the write path: its
 // `markdownEscapes` (`\\ \` \* \_ \[ \]` and a leading `#`), its
 // `escapeLinkDestination` (`( )`), plus the pipe the table rule adds. A
@@ -141,12 +180,18 @@ function inlineMd(s: string): string {
   // One level of *unescaped* parens is also accepted, because hand-written
   // markdown (`[t](https://x/a_(b)_c)`, an agent import) would otherwise have the
   // href truncated at the first `)`.
-  t = t.replace(/!\[((?:\\.|[^\]\\])*)\]\(((?:\\.|[^)\\()]|\((?:[^()\\]|\\.)*\))+)\)/g, (_m, alt: string, src: string) =>
-    hold(`<img src="${esc(unescapeMd(src.trim()))}" alt="${esc(unescapeMd(alt))}" style="max-width:100%" />`),
-  )
-  t = t.replace(/\[((?:\\.|[^\]\\])+)\]\(((?:\\.|[^)\\()]|\((?:[^()\\]|\\.)*\))+)\)/g, (_m, text: string, url: string) =>
-    hold(`<a href="${esc(unescapeMd(url.trim()))}">${esc(unescapeMd(text))}</a>`),
-  )
+  t = t.replace(/!\[((?:\\.|[^\]\\])*)\]\(((?:\\.|[^)\\()]|\((?:[^()\\]|\\.)*\))+)\)/g, (_m, alt: string, src: string) => {
+    const rawAlt = unescapeMd(alt)
+    const rawSrc = unescapeMd(src.trim())
+    if (!isSafeImageSrc(rawSrc)) return hold(esc(rawAlt))
+    return hold(`<img src="${escAttr(rawSrc)}" alt="${escAttr(rawAlt)}" style="max-width:100%" />`)
+  })
+  t = t.replace(/\[((?:\\.|[^\]\\])+)\]\(((?:\\.|[^)\\()]|\((?:[^()\\]|\\.)*\))+)\)/g, (_m, text: string, url: string) => {
+    const rawText = unescapeMd(text)
+    const rawUrl = unescapeMd(url.trim())
+    if (!isSafeLinkUrl(rawUrl)) return hold(esc(rawText))
+    return hold(`<a href="${escAttr(rawUrl)}">${esc(rawText)}</a>`)
+  })
   // Steps 2 then 3: the escaped character becomes literal text (held, so the
   // emphasis pass below cannot re-read it as a delimiter) and the rest is
   // HTML-escaped. Without the unescape the backslashes turndown wrote are shown
@@ -198,7 +243,7 @@ export function markdownToHtml(md: string): string {
       // (which DOES read `start`) wrote the 1. back on save.
       const startAttr =
         listStack.type === 'ol' && listStack.start !== undefined && listStack.start > 1
-          ? ` start="${listStack.start}"`
+          ? ` start="${escAttr(String(listStack.start))}"`
           : ''
       out.push(
         `<${tag}${startAttr}>${listStack.items.join('')}</${tag}>`,
@@ -268,7 +313,7 @@ export function markdownToHtml(md: string): string {
         codeLines = []
       } else {
         out.push(
-          `<pre><code${codeLang ? ` data-lang="${esc(codeLang)}"` : ''}>${esc(codeLines.join('\n'))}</code></pre>`,
+          `<pre><code${codeLang ? ` data-lang="${escAttr(codeLang)}"` : ''}>${esc(codeLines.join('\n'))}</code></pre>`,
         )
         inCodeBlock = false
         codeLang = ''

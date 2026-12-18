@@ -3,7 +3,7 @@ import type { PermissionConfig } from '@fatiao/shared'
 import type { AppSettings } from '../types/settings'
 import { defaultSettings } from '../types/settings'
 import { capSessions } from './sessionCap'
-import { normalizeLocale } from '../i18n/i18n'
+import { getCurrentLocale, normalizeLocale, t } from '../i18n/i18n'
 const STORAGE_KEY_SESSIONS = 'fatiao.sessions.v1'
 const STORAGE_KEY_LAYOUT = 'fatiao.layout.v1'
 const STORAGE_KEY_SETTINGS = 'fatiao.settings.v1'
@@ -49,9 +49,7 @@ function notifySaveFailureOnce(err: unknown): void {
       msg.includes('quota') ||
       msg.toLowerCase().includes('exceeded') ||
       (err as { name?: string })?.name === 'QuotaExceededError'
-    const text = isQuota
-      ? '本地存储已满，最新会话已保存到磁盘但列表未持久化。重启后可从磁盘恢复。'
-      : '会话列表保存失败，详情见控制台。'
+    const text = t(getCurrentLocale(), isQuota ? 'storage.saveQuotaExceeded' : 'storage.saveFailed')
     // Use antd message if available, else plain banner.
     const antdMsg = (globalThis as unknown as { __antd_message?: { error: (t: string) => void } }).__antd_message
     if (antdMsg) antdMsg.error(text)

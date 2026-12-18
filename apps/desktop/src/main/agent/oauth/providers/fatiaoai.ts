@@ -137,7 +137,7 @@ export interface CreateFatiaoAiAdapterOptions {
   fetchFn?: typeof globalThis.fetch
   credentialStore?: FatiaoCredentialStore
   /** Injectable Steam ticket reader; defaults to the lazily loaded workshop helper. */
-  getSteamAuthTicket?: () => Promise<FatiaoSteamTicketResult>
+  getSteamAuthTicket?: (opts?: { force?: boolean }) => Promise<FatiaoSteamTicketResult>
   /** Injectable Steam persona-name reader for the steam_ticket account label. */
   getSteamPersonaName?: () => Promise<string | undefined>
 }
@@ -907,10 +907,17 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         if (existingAccess) secrets.push(existingAccess)
       }
 
+      // Background auto-connect must never clobber a manual sign-in/logout that
+      // raced it: `autoConnect` is an internal marker threaded from
+      // tryAutoConnectFatiaoAiWithSteam through loginOAuthProvider (types.ts is
+      // not widened for it, so it rides as an extra property on the context).
+      const autoConnect = (ctx as OAuthLoginContext & { autoConnect?: boolean }).autoConnect === true
       const obtainTicket = async (): Promise<FatiaoSteamTicketResult> => {
-        if (opts?.getSteamAuthTicket) return await opts.getSteamAuthTicket()
+        if (opts?.getSteamAuthTicket) {
+          return await opts.getSteamAuthTicket(autoConnect ? { force: true } : undefined)
+        }
         const { getSteamAuthTicketAsync } = await import('../../../workshop/steamProfile')
-        return await getSteamAuthTicketAsync()
+        return await getSteamAuthTicketAsync(autoConnect ? { force: true } : undefined)
       }
 
       let payload: Record<string, unknown>
@@ -1061,18 +1068,40 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
       if (steamId64) extra.steamId64 = steamId64
       extra.authMethod = method
 
-      await store.modify('fatiaoai-oauth', async () => ({
-        type: 'oauth',
-        access,
-        refresh,
-        expires: Date.now() + expiresIn * 1000,
-        ...(accountEmail ? { email: accountEmail } : {}),
-        accountLabel,
-        plan,
-        extra,
-      } as unknown as Credential))
+      // Race guard (auto-connect only): if the user signed in/out manually
+      // while this background login was in flight, the manual action wins —
+      // do not overwrite its credential and do not clear the opt-out file.
+      if (
+        autoConnect &&
+        (ctx.signal?.aborted || isFatiaoAiAutoConnectOptedOut(ctx.dataRoot))
+      ) {
+        return
+      }
+      let writeSkipped = false
+      await store.modify('fatiaoai-oauth', async (current) => {
+        if (autoConnect) {
+          if (
+            ctx.signal?.aborted ||
+            isFatiaoAiAutoConnectOptedOut(ctx.dataRoot) ||
+            current?.type === 'oauth'
+          ) {
+            writeSkipped = true
+            return current
+          }
+        }
+        return {
+          type: 'oauth',
+          access,
+          refresh,
+          expires: Date.now() + expiresIn * 1000,
+          ...(accountEmail ? { email: accountEmail } : {}),
+          accountLabel,
+          plan,
+          extra,
+        } as unknown as Credential
+      })
 
-      if (ctx.dataRoot) setFatiaoAiAutoConnectOptOut(ctx.dataRoot, false)
+      if (!writeSkipped && ctx.dataRoot) setFatiaoAiAutoConnectOptOut(ctx.dataRoot, false)
     },
 
     async logout(ctx: OAuthAdapterContext): Promise<void> {
@@ -1445,7 +1474,7 @@ export type TryAutoConnectFatiaoAiWithSteamParams = {
   credStore?: FatiaoCredentialStore
   loginProvider?: (id: string, ctx: OAuthLoginContext) => Promise<void>
   hasSteamLaunchContext?: () => boolean | Promise<boolean>
-  getSteamAuthTicket?: () => Promise<FatiaoSteamTicketResult>
+  getSteamAuthTicket?: (opts?: { force?: boolean }) => Promise<FatiaoSteamTicketResult>
   retryDelayMs?: number
   signal?: AbortSignal
 }
@@ -1507,10 +1536,10 @@ async function runAutoConnect(params: TryAutoConnectFatiaoAiWithSteamParams): Pr
   }
 
   const usingDefaultTicketLoader = !params.getSteamAuthTicket
-  const obtainTicket = async (): Promise<FatiaoSteamTicketResult> => {
-    if (params.getSteamAuthTicket) return await params.getSteamAuthTicket()
+  const obtainTicket = async (force = false): Promise<FatiaoSteamTicketResult> => {
+    if (params.getSteamAuthTicket) return await params.getSteamAuthTicket(force ? { force: true } : undefined)
     const mod = await import('../../../workshop/steamProfile')
-    return await mod.getSteamAuthTicketAsync()
+    return await mod.getSteamAuthTicketAsync(force ? { force: true } : undefined)
   }
 
   try {
@@ -1521,7 +1550,11 @@ async function runAutoConnect(params: TryAutoConnectFatiaoAiWithSteamParams): Pr
 
     let ticket = await obtainTicket()
     if (!ticket?.ok && ticket?.reason === 'no-steam') {
-      const delay = params.retryDelayMs ?? 1500
+      // Default wait must outlast STEAM_RETRY_COOLDOWN_MS (3000ms): Steam often
+      // finishes sign-in 1-3s after boot, and the retry below also passes
+      // { force: true } so the cooldown can never swallow it. Tests inject a
+      // small retryDelayMs to stay fast.
+      const delay = params.retryDelayMs ?? 3200
       if (delay > 0) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, delay)
@@ -1539,10 +1572,10 @@ async function runAutoConnect(params: TryAutoConnectFatiaoAiWithSteamParams): Pr
       if (usingDefaultTicketLoader) {
         try {
           const mod = await import('../../../workshop/steamProfile')
-          await mod.getSteamProfileAsync()
+          await mod.getSteamProfileAsync({ force: true })
         } catch {}
       }
-      ticket = await obtainTicket()
+      ticket = await obtainTicket(true)
     }
     if (params.signal?.aborted) return { connected: false, reason: 'error' }
     if (!ticket?.ok || !ticket.ticketHex) {
@@ -1564,7 +1597,11 @@ async function runAutoConnect(params: TryAutoConnectFatiaoAiWithSteamParams): Pr
       signal: params.signal ?? new AbortController().signal,
       prompt: async () => '',
       notify: () => {},
-    })
+      // Internal marker (not part of OAuthLoginContext): tells oauth/index.ts
+      // this is background auto-connect, and fatiaoai adapter.login to apply
+      // the race guard at credential-write time.
+      autoConnect: true,
+    } as OAuthLoginContext & { autoConnect?: boolean })
     return { connected: true, reason: 'connected' }
   } catch (err) {
     try {

@@ -760,7 +760,13 @@ export function pruneEmptySessions(now: number = Date.now()): { pruned: string[]
  * upload, a transcript, non-empty ui-events — is kept exactly like the boot path.
  */
 export function sweepDraftSessions(now: number = Date.now()): { pruned: string[] } {
-  const idx = loadIndex()
+  // Cleanup must never abort just because the index is unreadable/corrupt: route
+  // the initial read through the non-throwing variant and bail out without any
+  // write. Write paths elsewhere stay on strict loadIndex() where throwing is
+  // the correct durable behaviour.
+  const idx = loadIndexOrEmpty()
+  // loadIndexOrEmpty() returned an empty index — either genuinely empty or it
+  // could not load cleanly; both mean "no successful read, no write".
   if (idx.items.length === 0) return { pruned: [] }
   const pruned: string[] = []
   const keep: SessionIndexEntry[] = []

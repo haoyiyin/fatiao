@@ -1140,7 +1140,7 @@ export function OAuthProvidersSection(
               data-ft-fatiao-pricing-link="1"
               onClick={() => { void openExternal(buildFatiaoWebUrl('/price', locale)) }}
             >
-              {t(locale, 'oauth.fatiao.links.viewPricing')} →
+              {t(locale, 'oauth.fatiao.links.viewPricing')} <span className="ft-dir-arrow" aria-hidden="true">→</span>
             </button>
           </div>
           <div className="ft-oauth-form-actions">

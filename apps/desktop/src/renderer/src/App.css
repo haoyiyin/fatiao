@@ -2860,13 +2860,35 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Lane 4 splits each tab into a non-nested select <button> + sibling close
+   <button>; reset the native button chrome so the tab keeps its pill look. */
+.ft-output-tab-select {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
 .ft-output-tab-close {
   display: flex;
   align-items: center;
   justify-content: center;
   width: 16px;
   height: 16px;
+  padding: 0;
+  border: none;
   border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
   margin-left: 2px;
   flex-shrink: 0;
   opacity: 0.6;
@@ -2875,6 +2897,18 @@ html[data-platform="darwin"] .ft-sidebar-brand {
 .ft-output-tab-close:hover {
   opacity: 1;
   background: var(--ft-bg-hover, rgba(0, 0, 0, 0.08));
+}
+.ft-output-tab-select:focus-visible,
+.ft-output-tab-close:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: -2px;
+}
+/* Directional arrows (e.g. FatiaoAI link `→`) mirror in RTL. */
+.ft-dir-arrow {
+  display: inline-block;
+}
+[dir='rtl'] .ft-dir-arrow {
+  transform: scaleX(-1);
 }
 
 .ft-artifact-editor-actions {
@@ -4641,6 +4675,12 @@ html[data-platform="darwin"] .ft-sidebar-brand {
   border-left: none;
   border-right: var(--ft-border);
   box-shadow: none;
+}
+/* Expanded mode replaces the chat with the artifact surface, so the mirrored
+   floor above must not clamp it in RTL either. Higher specificity (0,3,0) beats
+   the `[dir='rtl'] .ft-output-overlay` rule regardless of source order. */
+[dir='rtl'] .ft-shell-expanded .ft-output-overlay {
+  max-width: none;
 }
 [dir='rtl'] .ft-output-overlay-handle {
   left: auto;

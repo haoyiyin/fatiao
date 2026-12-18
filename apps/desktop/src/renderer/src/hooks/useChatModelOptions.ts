@@ -29,6 +29,18 @@ function asResult<T>(raw: unknown): { ok: true; value: T } | { ok: false; messag
   return { ok: false, message: 'invalid response' }
 }
 
+/** Convert one IPC promise into the result envelope without letting a rejection
+ *  fail the whole parallel batch (or serialise it behind an inline `await`). */
+function settleResult<T>(input: Promise<unknown> | undefined): Promise<{ ok: true; value: T } | { ok: false; message: string }> {
+  if (!input || typeof input.then !== 'function') {
+    return Promise.resolve(asResult<T>(input))
+  }
+  return input.then(
+    (raw) => asResult<T>(raw),
+    (err: unknown) => ({ ok: false as const, message: err instanceof Error ? err.message : String(err) }),
+  )
+}
+
 /**
  * 宿主把自定义模型的显示名连前缀一起存（`Custom Models / QA Keyed`，见
  * src/main/agent/customModels/store.ts 的 CUSTOM_NAME_PREFIX），设置页剥掉它、
@@ -76,6 +88,9 @@ let cachedLoginPromptOptions: ChatModelOption[] = []
 const cachedProviderNames = new Map<string, string>()
 let cachedFatiaoSignedIn = false
 let cachedHasLiveFatiaoCatalog = false
+// Set only while `refreshFatiaoAiLive` triggers its own full reload: the reload's
+// forced fetch must not kick off a second remote catalogue refresh in a loop.
+let liveRefreshDrivenReload = false
 
 export const FATIAOAI_LIVE_POLL_MS = 60_000
 export const FATIAOAI_LIVE_FOCUS_THROTTLE_MS = 5_000
@@ -353,15 +368,18 @@ async function persistedChatSelection(): Promise<ModelOverride | null> {
 }
 
 async function fetchOptions(force = false, locale?: string): Promise<ChatModelOption[]> {
+  // A forced reload (custom model CRUD / login / explicit refresh) must update the
+  // picker from the cached snapshot immediately; the live HTTPS catalogue refresh
+  // runs in the background and patches the snapshot when it returns.
   const resolvedLocale = locale ?? getCurrentLocale()
   const persisted = await persistedChatSelection()
-  const catalogPromise: Promise<unknown> =
-    window.api.modelAuthFatiaoAiPublicCatalog?.({ refresh: force })?.catch(() => null) ?? Promise.resolve(null)
+  const catalogPromise: Promise<unknown> | undefined =
+    window.api.modelAuthFatiaoAiPublicCatalog?.({ refresh: false })
   let [listRes, customRes, statusRes, providersRes, catalogRes] = await Promise.all([
-    asResult<{ models: Array<{ providerId: string; id: string; name?: string; contextWindow?: number }> }>(
-      await window.api.modelAuthListModels(undefined, persisted ?? undefined)
+    settleResult<{ models: Array<{ providerId: string; id: string; name?: string; contextWindow?: number }> }>(
+      window.api.modelAuthListModels(undefined, persisted ?? undefined),
     ),
-    asResult<{
+    settleResult<{
       models: Array<{
         id: string
         name: string
@@ -371,18 +389,16 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
         enabled?: boolean
         contextWindow?: number
       }>
-    }>(await window.api.modelAuthListCustomModels()),
-    asResult<{
+    }>(window.api.modelAuthListCustomModels()),
+    settleResult<{
       credentials: Array<{ providerId: string; configured: boolean }>
       modelCatalogOverlay?: boolean
       modelCatalogRetired?: Record<string, string[]>
-    }>(
-      await window.api.modelAuthStatus()
+    }>(window.api.modelAuthStatus()),
+    settleResult<{ providers: Array<{ providerId: string; name?: string }> }>(
+      window.api.modelAuthListProviders(),
     ),
-    asResult<{ providers: Array<{ providerId: string; name?: string }> }>(
-      await window.api.modelAuthListProviders()
-    ),
-    asResult<FatiaoCatalogValue>(await catalogPromise),
+    settleResult<FatiaoCatalogValue>(catalogPromise),
   ])
   // When the catalogue refresh reports that the host invalidated the runtime model
   // list, re-read it ONCE so newly added/removed models are immediately selectable.
@@ -542,6 +558,13 @@ async function fetchOptions(force = false, locale?: string): Promise<ChatModelOp
     cachedHasLiveFatiaoCatalog || (!isFallback && catalogModels.length > 0)
   cachedOptions = orderedOpts
   notifySnapshotListeners()
+  // Kick off the live remote refresh only AFTER the fast cached snapshot has
+  // resolved and notified listeners: starting it before the `{ refresh: false }`
+  // call lets it win the in-flight coalescing slot and stall the local reload
+  // behind a cold/expired HTTPS catalogue fetch.
+  if (force && !liveRefreshDrivenReload) {
+    void refreshFatiaoAiLive({ force: true })
+  }
 
   return orderedOpts
 }
@@ -590,7 +613,12 @@ export function refreshFatiaoAiLive(opts?: { force?: boolean }): Promise<void> {
       },
     )
     if (result.needsFullReload) {
-      void loadShared(true)
+      liveRefreshDrivenReload = true
+      try {
+        void loadShared(true)
+      } finally {
+        liveRefreshDrivenReload = false
+      }
     } else if (result.changed) {
       cachedOptions = result.options
       cachedLoginPromptOptions = result.loginPromptOptions

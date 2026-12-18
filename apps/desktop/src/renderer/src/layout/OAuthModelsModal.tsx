@@ -332,7 +332,7 @@ export function OAuthModelsModal({
                 data-ft-oauth-models-pricing-link="1"
                 onClick={() => { void window.api?.modelAuthOAuthOpenExternal?.(buildFatiaoWebUrl('/price', locale)) }}
               >
-                {t(locale, 'oauth.fatiao.links.livePricing')} →
+                {t(locale, 'oauth.fatiao.links.livePricing')} <span className="ft-dir-arrow" aria-hidden="true">→</span>
               </button>
             )}
           </div>

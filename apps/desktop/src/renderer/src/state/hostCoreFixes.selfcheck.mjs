@@ -78,9 +78,15 @@ function testC5(src) {
 
 function testC6(src) {
   const ls = norm(src.leftSidebar)
-  ok(ls.includes('const targetBotId = target.botId ?? DEFAULT_BOT_ID'), 'C6: LeftSidebar normalizes omitted botId to DEFAULT_BOT_ID')
-  ok((ls.match(/const targetBotId = target\.botId \?\? DEFAULT_BOT_ID/g) || []).length === 2, 'C6: both session and message jump normalize target bot')
-  ok((ls.match(/if \(targetBotId !== \(store\.activeBotId \?\? DEFAULT_BOT_ID\)\)/g) || []).length === 2, 'C6: LeftSidebar compares normalized bot and dispatches setActiveBot')
+  const helperAt = ls.indexOf('const handleSearchSessionSelect = async (sessionId: string, messageId?: string)')
+  const helperEnd = ls.indexOf('const [rovingRowId, setRovingRowId]', helperAt)
+  const helper = helperAt >= 0 && helperEnd > helperAt ? ls.slice(helperAt, helperEnd) : ''
+  ok(helperAt >= 0 && helperEnd > helperAt, 'C6: LeftSidebar unified handleSearchSessionSelect helper exists')
+  ok(helper.includes('let targetBotId = target?.botId ?? DEFAULT_BOT_ID'), 'C6: handleSearchSessionSelect normalizes omitted botId to DEFAULT_BOT_ID')
+  ok(helper.includes('if (targetBotId !== (store.activeBotId ?? DEFAULT_BOT_ID))'), 'C6: handleSearchSessionSelect compares normalized bot against active bot')
+  ok(/if \(targetBotId !== \(store\.activeBotId \?\? DEFAULT_BOT_ID\)\) \{\s*dispatch\(\{ type: 'session\/setActiveBot', botId: targetBotId \}\)/.test(helper), 'C6: handleSearchSessionSelect dispatches setActiveBot with normalized targetBotId')
+  ok(ls.includes('onSelectSession={(sessionId) => { void handleSearchSessionSelect(sessionId) }}'), 'C6: onSelectSession routes through handleSearchSessionSelect')
+  ok(ls.includes('onSelectMessage={(sessionId, messageId) => { void handleSearchSessionSelect(sessionId, messageId) }}'), 'C6: onSelectMessage routes through handleSearchSessionSelect so both jumps normalize target bot')
   ok(!ls.includes('if (targetBotId && targetBotId !=='), 'C6: omitted default-bot id no longer skips setActiveBot')
   const app = norm(src.appShell)
   ok(app.includes('const targetBotId = target?.botId ?? DEFAULT_BOT_ID'), 'C6: AppShell activity artifact jump normalizes default bot')
@@ -173,7 +179,7 @@ const SUITE = [
   ['C3', testC3, (s) => { s.useArtifactDraft = s.useArtifactDraft.replace('if (state?.dirty) return', '') }],
   ['C4', testC4, (s) => { s.sessionContext = s.sessionContext.replace(/if \(!wasActive\) return closed/, '') }],
   ['C5', testC5, (s) => { s.messageList = s.messageList.replace('if (programmaticGenRef.current === gen) programmaticRef.current = false', 'programmaticRef.current = false') }],
-  ['C6', testC6, (s) => { s.leftSidebar = s.leftSidebar.replace('const targetBotId = target.botId ?? DEFAULT_BOT_ID', 'const targetBotId = target.botId ?? undefined') }],
+  ['C6', testC6, (s) => { s.leftSidebar = s.leftSidebar.replace('target?.botId ?? DEFAULT_BOT_ID', 'target?.botId ?? undefined') }],
   ['C7', testC7, (s) => { s.newTaskPage = s.newTaskPage.replace('sessionId: sid, modelOverride: mo', 'sessionId: sid, modelOverride: null') }],
   ['C10', testC10, (s) => { s.csvEditor = s.csvEditor.replace('const baseR = shift ? sel.r1 : sel.r', 'const baseR = sel.r') }],
   ['C11', testC11, (s) => { s.queueStrip = s.queueStrip.replace(/finally \{\s*\/\/ Unconditionally close edit mode[\s\S]*?setEditingId\(null\)\s*\}/, "finally { committingRef.current = false }") }],

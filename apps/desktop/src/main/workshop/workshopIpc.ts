@@ -97,10 +97,22 @@ export function isAllowedWorkshopExternalUrl(rawUrl: string): boolean {
   return u.hostname === 'steamcommunity.com' || u.hostname === 'store.steampowered.com'
 }
 
-export function registerWorkshopIpc(dataRoot: string): void {
+export function registerWorkshopIpc(
+  dataRoot: string,
+  getMainWindow?: () => BrowserWindow | null,
+): void {
+  const resolveMainContents = () => {
+    const win = getMainWindow ? getMainWindow() : BrowserWindow.getAllWindows()[0]
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return null
+    return win.webContents ?? null
+  }
   ipcMain.handle(
     'workshop:status',
-    async (): Promise<Result<{ available: boolean; helperMode: boolean }>> => {
+    async (e): Promise<Result<{ available: boolean; helperMode: boolean }>> => {
+      const mainContents = resolveMainContents()
+      if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
       try {
         const helperPaths = resolveSteamHelperPaths()
         if (helperPaths.reason) {
@@ -157,9 +169,13 @@ export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:list',
     async (
-      _e,
+      e,
       params: unknown,
     ): Promise<Result<{ available: boolean; items: WorkshopItem[] }>> => {
+      const mainContents = resolveMainContents()
+      if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
       try {
         retrySteamInitIfFailed()
         const parsed = ListSchema.safeParse(params)
@@ -181,7 +197,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:install',
     async (e, params: unknown): Promise<Result<InstallResult>> => {
-      const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+      const mainContents = resolveMainContents()
       if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
         return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
       }
@@ -221,7 +237,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:unsubscribe',
     async (e, params: unknown): Promise<Result<UnsubscribeResult>> => {
-      const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+      const mainContents = resolveMainContents()
       if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
         return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
       }
@@ -253,7 +269,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:sync',
     async (e): Promise<Result<{ synced: number; botsSynced?: string[]; pluginsChanged?: boolean }>> => {
-      const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+      const mainContents = resolveMainContents()
       if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
         return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
       }
@@ -279,7 +295,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:upload',
     async (e, params: unknown): Promise<Result<PublishResult>> => {
-      const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+      const mainContents = resolveMainContents()
       if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
         return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
       }
@@ -302,7 +318,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
   )
 
   ipcMain.handle('workshop:openExternal', async (e, params: unknown) => {
-    const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+    const mainContents = resolveMainContents()
     if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
       return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
     }

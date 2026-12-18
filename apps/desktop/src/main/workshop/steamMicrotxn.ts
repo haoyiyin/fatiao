@@ -464,6 +464,10 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
   const doFetch: typeof fetch = deps.fetchFn ?? ((input, init) => globalThis.fetch(input, init))
   const getAccessToken = deps.getAccessToken ?? ((opts) => defaultGetAccessToken(origin, opts))
   const subscribeAuthResponse = deps.subscribeAuthResponse ?? defaultSubscribeAuthResponse
+  // Default to the real quota refresh when the host injected nothing, so the
+  // process-wide controller (createSteamMicrotxnController()) refreshes the
+  // balance after a settled order instead of silently doing nothing.
+  const onBalanceUpdated = deps.onBalanceUpdated ?? defaultOnBalanceUpdated
   const overlayTimeoutMs = deps.overlayTimeoutMs ?? DEFAULT_OVERLAY_TIMEOUT_MS
   const webPollIntervalMs = Math.max(10, deps.webPollIntervalMs ?? DEFAULT_WEB_POLL_INTERVAL_MS)
   /**
@@ -795,7 +799,7 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
     })
     // Best-effort: a briefly failing quota refresh must never fail the purchase.
     try {
-      await deps.onBalanceUpdated?.()
+      await onBalanceUpdated()
     } catch {
       /* balance refresh is advisory */
     }
@@ -1026,7 +1030,7 @@ export function createSteamMicrotxnController(deps: SteamMicrotxnDeps = {}): Ste
         return result
       }
       try {
-        await deps.onBalanceUpdated?.()
+        await onBalanceUpdated()
       } catch {
         /* balance refresh is advisory */
       }

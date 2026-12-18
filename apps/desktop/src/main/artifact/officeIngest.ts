@@ -55,8 +55,8 @@ export async function persistDeckMedia(
     const { default: JSZip } = await import('jszip')
     const zip = await (JSZip as unknown as { loadAsync(b: Buffer): Promise<import('jszip')> }).loadAsync(buf)
     signal?.throwIfAborted?.()
-    const { extractPptxMedia } = await import('./pptxMedia')
-    const entries = await extractPptxMedia(zip)
+    const { extractPptxMedia, createZipReadBudget } = await import('./pptxMedia')
+    const entries = await extractPptxMedia(zip, createZipReadBudget())
     signal?.throwIfAborted?.()
     if (entries.length === 0) return 0
     const { writeMediaFiles } = await import('./pptxMedia')
@@ -77,8 +77,8 @@ async function buildPreviewDataUriMap(abs: string, signal?: AbortSignal): Promis
     const { default: JSZip } = await import('jszip')
     const zip = await (JSZip as unknown as { loadAsync(b: Buffer): Promise<import('jszip')> }).loadAsync(buf)
     signal?.throwIfAborted?.()
-    const { extractPptxMedia } = await import('./pptxMedia')
-    const entries = await extractPptxMedia(zip)
+    const { extractPptxMedia, createZipReadBudget } = await import('./pptxMedia')
+    const entries = await extractPptxMedia(zip, createZipReadBudget())
     signal?.throwIfAborted?.()
     if (entries.length === 0) return null
     const map = new Map<string, string>()

@@ -12,7 +12,7 @@
  * (`default` immutable, custom bot needs confirmation, land on `default`'s main
  * chat afterwards) are the same module, so the view cannot drift from its gate.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App, Button, Input, Select, Spin, Typography } from 'antd'
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
@@ -257,7 +257,7 @@ export function BotConfigView({
         </div>
       ) : null}
 
-      {tab === 'memory' ? <BotMemoryPanel botId={botId} locale={locale} /> : null}
+      {tab === 'memory' ? <BotMemoryPanel key={botId} botId={botId} locale={locale} /> : null}
 
       {tab === 'skills' ? (
         <div className="ft-botconfig-panel" role="tabpanel" id="ft-bot-panel-skills" aria-labelledby="ft-bot-tab-skills">
@@ -289,17 +289,37 @@ function BotMemoryPanel({ botId, locale }: { botId: string; locale: string }): J
   const [loading, setLoading] = useState(true)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
+  const seqRef = useRef(0)
+  const aliveRef = useRef(true)
+
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      // Invalidate any in-flight memoryList from this bot/unmount.
+      seqRef.current++
+    }
+  }, [botId])
 
   const load = useCallback(() => {
+    if (!aliveRef.current) return
+    const seq = ++seqRef.current
     setLoading(true)
     void window.api.bots
       .memoryList(botId)
       .then((res) => {
+        if (!aliveRef.current || seq !== seqRef.current) return
         const value = valueOf<{ entries?: MemoryRow[] }>(res)
         setRows(Array.isArray(value?.entries) ? value.entries : [])
       })
-      .catch(() => setRows([]))
-      .finally(() => setLoading(false))
+      .catch(() => {
+        if (!aliveRef.current || seq !== seqRef.current) return
+        setRows([])
+      })
+      .finally(() => {
+        if (!aliveRef.current || seq !== seqRef.current) return
+        setLoading(false)
+      })
   }, [botId])
   useEffect(load, [load])
 
@@ -347,8 +367,8 @@ function BotMemoryPanel({ botId, locale }: { botId: string; locale: string }): J
         <div className="ft-empty-line">{t(locale, 'bot.memory.empty')}</div>
       ) : (
         <ul className="ft-bot-memory-list">
-          {rows.map((row) => (
-            <li key={`${row.target}:${row.content.slice(0, 24)}`} className="ft-bot-memory-row">
+          {rows.map((row, idx) => (
+            <li key={`${row.target}:${idx}:${row.content.slice(0, 32)}`} className="ft-bot-memory-row">
               <Text className="ft-bot-memory-text">{row.preview || row.content}</Text>
               <Button
                 type="text"

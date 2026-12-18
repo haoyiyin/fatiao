@@ -14,7 +14,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync, accessSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { buildDarwinProfile } from './darwinProfile.ts'
+import { buildDarwinProfile, toCaseInsensitiveSbplRegex } from './darwinProfile.ts'
 import { isCaseInsensitiveFS, isPathUnderSafe, canonicalizePath } from './fsJail.ts'
 
 let failed = 0
@@ -144,6 +144,12 @@ function writeSubpaths(profile) {
     '/data/agent/plugins/foo/backend.js',
     '/data/agent/plugins/foo/plugin.json',
     '/data/agent/plugins/disabled.json',
+    // macOS APFS is case-insensitive; SBPL regexes must match case variants.
+    '/data/Settings.JSON',
+    '/data/AGENT/Credentials.ENC',
+    '/data/agent/MCP.JSON',
+    '/data/agent/Plugins/foo/backend.js',
+    '/data/agent/Plugins/foo/plugin.json',
   ]
   for (const target of denied) {
     check(writeDecision(target) === false, `Seatbelt DENIES write: ${target}`)
@@ -152,6 +158,7 @@ function writeSubpaths(profile) {
     '/data/sessions/s1/out.txt',
     '/data/agent/skills/custom/x.md',
     '/data/agent/plugins/foo/data/state.json',
+    '/data/agent/Plugins/foo/Data/state.json',
     '/private/tmp/run/tmp.txt',
   ]
   for (const target of allowed) {
@@ -163,13 +170,41 @@ function writeSubpaths(profile) {
 //     with a single backslash, otherwise `credentials\.enc` / `mcp\.json` match
 //     a literal backslash + any char and the deny rules are bypassed on macOS.
 {
+  const sbplRegexSources = (profile) => {
+    const out = []
+    for (const line of profile.split('\n')) {
+      for (const m of line.matchAll(/\(regex #"((?:[^"\\]|\\.)*)"\)/g)) {
+        out.push(m[1].replace(/\\"/g, '"'))
+      }
+    }
+    return out
+  }
+  const matchesRegex = (profile, target) =>
+    sbplRegexSources(profile).some((src) => {
+      try {
+        return new RegExp(src).test(target)
+      } catch {
+        return false
+      }
+    })
+
   const profile = buildDarwinProfile({ writableRoots: ['/data/agent'] })
+  const patterns = sbplRegexSources(profile)
+  const matchesPath = (src, target) => {
+    try {
+      return new RegExp(src).test(target)
+    } catch {
+      return false
+    }
+  }
+  const credPattern = patterns.find((p) => matchesPath(p, '/data/agent/credentials.enc'))
+  const mcpPattern = patterns.find((p) => matchesPath(p, '/data/agent/mcp.json'))
   check(
-    profile.includes('#"^/data/agent/credentials\\.enc([.].*)?$"'),
+    !!credPattern && credPattern.includes('\\.') && !credPattern.includes('\\\\'),
     'credentials.enc deny regex uses single-backslash \\.',
   )
   check(
-    profile.includes('#"^/data/agent/mcp\\.json([.].*)?$"'),
+    !!mcpPattern && mcpPattern.includes('\\.') && !mcpPattern.includes('\\\\'),
     'mcp.json deny regex uses single-backslash \\.',
   )
   check(
@@ -180,6 +215,16 @@ function writeSubpaths(profile) {
     !profile.includes('mcp\\\\.json'),
     'profile does NOT emit double-backslash mcp\\\\\\.json',
   )
+  check(
+    matchesRegex(profile, '/data/agent/credentials.enc') &&
+      matchesRegex(profile, '/data/agent/Credentials.ENC'),
+    'credentials deny regex matches lowercase and case-variant paths',
+  )
+  check(
+    matchesRegex(profile, '/data/agent/mcp.json') &&
+      matchesRegex(profile, '/data/agent/MCP.JSON'),
+    'mcp.json deny regex matches lowercase and uppercase paths',
+  )
 
   // dataRoot with spaces, dots and parens must still escape regex metacharacters
   // exactly once (e.g. `\.`, `\(`, `\)`), not twice.
@@ -188,14 +233,29 @@ function writeSubpaths(profile) {
     writableRoots: [`${tricky}/sessions`, `${tricky}/agent`],
     dataRoot: tricky,
   })
-  const escapedRoot = '/Users/a/my\\.app \\(v1\\)'
+  const trickyPatterns = sbplRegexSources(trickyProfile)
   check(
-    trickyProfile.includes(`#"^${escapedRoot}/agent/mcp\\.json([.].*)?$"`),
+    trickyPatterns.some(
+      (p) => p.includes('\\.') && p.includes('\\(') && p.includes('\\)'),
+    ),
     'tricky dataRoot escapes dot/parens with single backslashes',
   )
   check(
-    !trickyProfile.includes(`#"^${escapedRoot.replace(/\\/g, '\\\\')}`),
+    !trickyPatterns.some((p) => p.includes('\\\\')),
     'tricky dataRoot does not contain doubled regex escapes',
+  )
+  check(
+    matchesRegex(trickyProfile, `${tricky}/agent/mcp.json`) &&
+      matchesRegex(trickyProfile, `${tricky}/agent/MCP.JSON`),
+    'tricky dataRoot regex matches exact path and uppercase case variant',
+  )
+
+  // direct helper assertions: ASCII letters become [aA] classes, metachars /
+  // quotes are escaped once for the raw SBPL regex literal.
+  const ci = toCaseInsensitiveSbplRegex('MCP.JSON"x')
+  check(
+    ci === '[mM][cC][pP]\\.[jJ][sS][oO][nN]\\"[xX]',
+    `toCaseInsensitiveSbplRegex converts letters/metachars/quotes (got ${ci})`,
   )
 }
 

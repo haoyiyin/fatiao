@@ -2,6 +2,7 @@ import { readFileSync } from 'fs'
 import { formatCellForDisplay } from '@fatiao/shared'
 import type { CellValue, SheetCellStyle, SheetModel, SheetTab } from './officeModel'
 import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
+import { createZipReadBudget, readZipEntryString } from './pptxMedia'
 
 export type ConvertSpreadsheetResult = {
   ok: boolean
@@ -144,10 +145,11 @@ async function collectTruncationWarnings(abs: string, signal?: AbortSignal): Pro
     const buf = readFileSync(abs)
     const { default: JSZipCtor } = await import('jszip')
     const zip = await (JSZipCtor as unknown as { loadAsync(b: Buffer): Promise<import('jszip')> }).loadAsync(buf)
+    const budget = createZipReadBudget()
 
     const wbFile = zip.file('xl/workbook.xml')
     if (!wbFile) return []
-    const wbXml = await wbFile.async('string')
+    const wbXml = await readZipEntryString(wbFile, budget)
     // <sheet name="..." r:id="..."/> in workbook order (same order as model.sheets).
     const sheets: { name: string; rid: string }[] = []
     const sheetTagRe = /<sheet\b[^>]*>/g
@@ -162,7 +164,7 @@ async function collectTruncationWarnings(abs: string, signal?: AbortSignal): Pro
     const relMap = new Map<string, string>()
     const relsFile = zip.file('xl/_rels/workbook.xml.rels')
     if (relsFile) {
-      const relsXml = await relsFile.async('string')
+      const relsXml = await readZipEntryString(relsFile, budget)
       const relRe = /<Relationship\b[^>]*>/g
       while ((m = relRe.exec(relsXml))) {
         const id = /Id="([^"]*)"/.exec(m[0])?.[1]
@@ -178,7 +180,7 @@ async function collectTruncationWarnings(abs: string, signal?: AbortSignal): Pro
       const path = rel ? normalizeWorksheetTarget(rel) : `xl/worksheets/sheet${i + 1}.xml`
       const f = zip.file(path) ?? zip.file(path.startsWith('xl/') ? path.slice(3) : 'xl/' + path)
       if (!f) continue
-      const xml = await f.async('string')
+      const xml = await readZipEntryString(f, budget)
       const { rows, cols } = detectWorksheetOverflow(xml)
       if (rows > SHEET_MAX_ROWS) {
         out.push(`“${sheets[i].name}” 实际 ${rows} 行，超过上限 ${SHEET_MAX_ROWS} 行，已截断保留前 ${SHEET_MAX_ROWS} 行`)

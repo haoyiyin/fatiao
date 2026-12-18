@@ -118,26 +118,33 @@ class SteamHelperHost {
     })
 
     child.on('error', (err: Error) => {
-      this.handleCrash(`spawn error: ${err.message}`)
+      if (this.child !== child) return
+      this.handleCrash(`spawn error: ${err.message}`, child)
     })
 
     if (child.stdout) {
       child.stdout.on('error', () => {
         /* pipe already closed */
       })
-      readLoop(child.stdout, (frame: SteamHelperFrame) => this.onFrame(frame))
+      readLoop(child.stdout, (frame: SteamHelperFrame) => {
+        if (this.child !== child) return
+        this.onFrame(frame)
+      })
     }
 
     child.on('exit', (code: number | null, signal: string | null) => {
+      if (this.child !== child) return
       const tail = this.stderrTail ? ` — ${this.stderrTail.trim()}` : ''
       this.handleCrash(
-        `child exited${code !== null ? ` code ${code}` : ''}${signal ? ` signal ${signal}` : ''}${tail}`
+        `child exited${code !== null ? ` code ${code}` : ''}${signal ? ` signal ${signal}` : ''}${tail}`,
+        child,
       )
     })
 
     // If the child never signals ready, fail the spawn rather than hang.
     const readyTimer = setTimeout(() => {
-      if (!this.ready) this.handleCrash(`timed out waiting for ready (${READY_TIMEOUT_MS}ms)`)
+      if (this.child !== child) return
+      if (!this.ready) this.handleCrash(`timed out waiting for ready (${READY_TIMEOUT_MS}ms)`, child)
     }, READY_TIMEOUT_MS)
     this.spawning.finally(() => clearTimeout(readyTimer)).catch(() => {})
 
@@ -147,7 +154,7 @@ class SteamHelperHost {
   private onFrame(frame: SteamHelperFrame): void {
     if (isFatal(frame)) {
       console.error(`[steam-helper] fatal ${frame.code}: ${frame.message}`)
-      this.handleCrash(`${frame.code}: ${frame.message}`)
+      this.handleCrash(`${frame.code}: ${frame.message}`, this.child ?? undefined)
       return
     }
     if (isEvent(frame)) {
@@ -197,7 +204,11 @@ class SteamHelperHost {
     this.missingError = null
   }
 
-  private handleCrash(reason: string): void {
+  private handleCrash(reason: string, targetChild?: ChildProcess): void {
+    // Stale event from a previous child generation: a respawned helper is
+    // already live; a late exit/error/ready-timeout from the old one must
+    // never tear down (or reject the pending calls of) the new child.
+    if (targetChild && this.child !== targetChild) return
     logSteamDiagnostic(`helper ${reason}`)
     const err = makeErr(E_STEAM_HELPER_CRASHED, reason)
     // Reject an in-flight spawn (child died before ready).
@@ -207,6 +218,14 @@ class SteamHelperHost {
     this.spawning = null
     this.ready = false
     this.crashed = true
+    // Terminate the crashing/timed-out child before dropping the reference:
+    // a ready-timeout in particular leaves a live-but-unready helper behind,
+    // and a respawn would otherwise run a second helper concurrently.
+    const crashingChild = targetChild ?? this.child
+    if (crashingChild) {
+      try { crashingChild.stdin?.end() } catch {}
+      try { crashingChild.kill() } catch {}
+    }
     this.child = null
     // Reject every outstanding call.
     for (const [id, p] of this.pending) {

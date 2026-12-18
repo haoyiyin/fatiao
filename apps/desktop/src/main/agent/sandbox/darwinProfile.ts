@@ -57,18 +57,32 @@ function subpathClause(root: string): string {
   return `(subpath ${sbplString(root)})`
 }
 
-function regexPathEscape(value: string): string {
-  return value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')
-}
-
-function sbplRegex(patternSource: string): string {
-  // Apple SBPL `#"..."` is a raw regex literal: backslashes pass directly to
-  // the POSIX ERE engine instead of being unescaped by the SBPL string reader
-  // (verified against real macOS `/usr/bin/sandbox-exec`). Only double quotes
-  // need escaping; doubling `\\` breaks `\.` / `\(` and silently bypasses
-  // the protected-file deny rules.
-  const escaped = patternSource.replace(/"/g, '\\"')
-  return `#"${escaped}"`
+/**
+ * Convert a literal path fragment into a case-insensitive POSIX ERE source
+ * suitable for an SBPL raw regex literal (`#"..."`).
+ *
+ * macOS's default APFS is case-insensitive while SBPL regexes are case-sensitive,
+ * so `MCP.JSON` / `Credentials.ENC` / `Plugins/...` would bypass lowercase deny
+ * patterns. Every ASCII letter becomes an explicit `[aA]` class; regex
+ * metacharacters are backslash-escaped and `"` is escaped so it cannot terminate
+ * the SBPL string literal. Backslashes stay single in `#"..."` (raw regex
+ * literal) — never double-escape regex escapes.
+ */
+export function toCaseInsensitiveSbplRegex(literal: string): string {
+  let out = ''
+  for (const ch of literal) {
+    const code = ch.charCodeAt(0)
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+      out += `[${ch.toLowerCase()}${ch.toUpperCase()}]`
+    } else if ('\\^$.*+?()[]{}|'.includes(ch)) {
+      out += `\\${ch}`
+    } else if (ch === '"') {
+      out += '\\"'
+    } else {
+      out += ch
+    }
+  }
+  return out
 }
 
 function deriveDataRoot(writableRoots: readonly string[], explicit?: string): string | null {
@@ -144,15 +158,15 @@ export function buildDarwinProfile(input: DarwinProfileInput): string {
     ]
     for (const rel of protectedFiles) {
       const abs = `${dataRoot}/${rel}`
-      const source = `^${regexPathEscape(abs)}([.].*)?$`
-      lines.push(`(deny file-write* (regex ${sbplRegex(source)}))`)
+      const source = `^${toCaseInsensitiveSbplRegex(abs)}([.].*)?$`
+      lines.push(`(deny file-write* (regex #"${source}"))`)
     }
     const pluginsRoot = `${dataRoot}/agent/plugins`
     lines.push(
-      `(deny file-write* (regex ${sbplRegex(`^${regexPathEscape(pluginsRoot)}(/.*)?$`)}))`,
+      `(deny file-write* (regex #"^${toCaseInsensitiveSbplRegex(pluginsRoot)}(/.*)?$"))`,
     )
     lines.push(
-      `(allow file-write* (regex ${sbplRegex(`^${regexPathEscape(pluginsRoot)}/[^/]+/data(/.*)?$`)}))`,
+      `(allow file-write* (regex #"^${toCaseInsensitiveSbplRegex(pluginsRoot)}/[^/]+/${toCaseInsensitiveSbplRegex('data')}(/.*)?$"))`,
     )
   }
   lines.push('')
