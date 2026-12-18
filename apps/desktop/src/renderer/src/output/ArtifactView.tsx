@@ -254,7 +254,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
         // 正是「跳过 N 张」的老毛病（导入 warnings 里也会明说）。
         // 截断规则在 sheetModelView.previewTabs 里（可测），clipped 必须显示出来，不许静默截断。
         const tabs = previewTabs(c.sheet)
-        if (tabs.length === 0) return <div className="ft-artifact-empty">{locale === 'zh' ? '空工作簿' : 'Empty workbook'}</div>
+        if (tabs.length === 0) return <div className="ft-artifact-empty">{t(locale, 'artifact.sheet.emptyWorkbook')}</div>
         return (
           <div className="ft-artifact-sheet">
             {tabs.map((tab, ti) => (
@@ -273,9 +273,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
                 </table>
                 {tab.clipped ? (
                   <div className="ft-artifact-note">
-                    {locale === 'zh'
-                      ? `仅预览前 ${SHEET_PREVIEW_ROWS} 行 / ${SHEET_PREVIEW_COLS} 列（完整数据在文件里，导出不截断）`
-                      : `Preview limited to ${SHEET_PREVIEW_ROWS} rows / ${SHEET_PREVIEW_COLS} cols (full data is intact; export is not truncated)`}
+                    {t(locale, 'artifact.sheet.previewLimited', { rows: SHEET_PREVIEW_ROWS, cols: SHEET_PREVIEW_COLS })}
                   </div>
                 ) : null}
               </div>
@@ -317,7 +315,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
         }
         const openBtn = (
           <Button type="primary" onClick={isDangerous ? undefined : handleOpen}>
-            {locale === 'zh' ? '打开' : 'Open'}
+            {t(locale, 'artifact.action.open')}
           </Button>
         )
         return (
@@ -327,7 +325,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
               {isDangerous ? (
                 <Popconfirm
                   title={t(locale, 'chat.openDangerousFile')}
-                  okText={locale === 'zh' ? '打开' : 'Open'}
+                  okText={t(locale, 'artifact.action.open')}
                   cancelText={t(locale, 'common.cancel')}
                   onConfirm={handleOpen}
                 >
@@ -341,7 +339,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
                   void runFileAction(() => window.api.artifactSaveFile({ id: artifactId }))
                 }}
               >
-                {locale === 'zh' ? '另存为' : 'Save as'}
+                {t(locale, 'artifact.action.saveAs')}
               </Button>
             </div>
           </div>
@@ -361,7 +359,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
         }
         const fileOpenBtn = (
           <Button size="small" type="primary" onClick={isDangerous ? undefined : handleOpen}>
-            {locale === 'zh' ? '打开' : 'Open'}
+            {t(locale, 'artifact.action.open')}
           </Button>
         )
         const toolbar = (
@@ -370,7 +368,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
             {isDangerous ? (
               <Popconfirm
                 title={t(locale, 'chat.openDangerousFile')}
-                okText={locale === 'zh' ? '打开' : 'Open'}
+                okText={t(locale, 'artifact.action.open')}
                 cancelText={t(locale, 'common.cancel')}
                 onConfirm={handleOpen}
               >
@@ -380,7 +378,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
               fileOpenBtn
             )}
             <Button size="small" onClick={() => { void runFileAction(() => window.api.artifactSaveFile({ id: artifactId })) }}>
-              {locale === 'zh' ? '另存为' : 'Save as'}
+              {t(locale, 'artifact.action.saveAs')}
             </Button>
           </div>
         )
@@ -405,14 +403,14 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
         return (
           <div className="ft-artifact-file">
             {toolbar}
-            <Text type="secondary" style={{ display: 'block', marginTop: 12 }}>{locale === 'zh' ? '此文件不支持预览，请用“打开/另存为”查看。' : 'No preview available. Use Open / Save as.'}</Text>
+            <Text type="secondary" style={{ display: 'block', marginTop: 12 }}>{t(locale, 'artifact.file.noPreview')}</Text>
           </div>
         )
       }
       case 'app': {
         return (
           <Text type="secondary">
-            {locale === 'zh' ? '此产物格式暂不支持预览' : 'This artifact format is not supported for preview'}
+            {t(locale, 'artifact.format.unsupportedPreview')}
           </Text>
         )
       }
@@ -437,30 +435,18 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
           Office file. Reuses the existing note style so this is a label, not a new UI shape. */}
       {data.fidelityPdfRef ? (
         <div className="ft-artifact-note" role="note" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span>
-            {locale === 'zh'
-              ? '含原件保真预览（引擎渲染，不可编辑、仅用于比对排版）'
-              : 'Includes a fidelity preview of the original (engine-rendered, read-only)'}
-          </span>
+          <span>{t(locale, 'artifact.fidelity.note')}</span>
           <Button size="small" type="link" onClick={() => setShowFidelity((v) => !v)}>
-            {showFidelity
-              ? locale === 'zh'
-                ? '返回当前内容'
-                : 'Back to current content'
-              : locale === 'zh'
-                ? '查看原件保真预览'
-                : 'View fidelity preview'}
+            {t(locale, showFidelity ? 'artifact.fidelity.back' : 'artifact.fidelity.view')}
           </Button>
         </div>
       ) : null}
       {/* P1-D1②: the import also KEPT the original bytes (under dataRoot/artifacts) so "export PDF"
           re-renders the file's OWN layout through the engine instead of re-setting our md/sheet model.
-          Plain fact label beside the fidelity note; same inline zh/en style as the rest of this view. */}
+          Plain fact label beside the fidelity note; same i18n keys as the rest of this view. */}
       {data.originalRef ? (
         <div className="ft-artifact-note" role="note">
-          {locale === 'zh'
-            ? '已保留原件（用于导出原件 PDF，导出时按原件排版渲染）'
-            : 'Original kept for fidelity PDF export (export re-renders the original layout)'}
+          {t(locale, 'artifact.fidelity.originalKept')}
         </div>
       ) : null}
       {showFidelity ? <Suspense fallback={<Spin />}><PdfViewer artifactId={artifactId} /></Suspense> : renderContent()}

@@ -332,10 +332,20 @@ check('4c the row does not hard-code tabIndex={0} any more (the regression itsel
   !!rowTag && !/tabIndex=\{0\}/.test(rowTag) && rowTag.includes('sidebarRowTabIndex('),
   rowTag === null ? 'session row tag not found' : 'still a literal tabIndex={0}')
 
+// Current wiring (cross-group): ArrowUp/Down walk EVERY visible session row inside the
+// `.ft-sidebar-list` container — not only the siblings of the focused row — so the caret
+// crosses group boundaries (expanded project groups + the default group) in one stop.
+// The previous per-row `querySelector(`[data-session-id="${next.id}"]`)?.focus()` only
+// reached same-parent siblings and stranded focus at a group edge.
 check('4c the arrow keys actually move focus to the next row element', () =>
   /data-session-id=\{s\.id\}/.test(sidebarSrc) &&
-  /querySelector<HTMLElement>\(`\[data-session-id="\$\{next\.id\}"\]`\)\?\.focus\(\)/.test(sidebarSrc),
-  'focus move wiring missing')
+  /e\.currentTarget\.closest\('\.ft-sidebar-list'\)/.test(sidebarSrc) &&
+  /listContainer\.querySelectorAll<HTMLElement>\('\[data-session-id\]'\)/.test(sidebarSrc) &&
+  /allRows\.findIndex\(row => row\.getAttribute\('data-session-id'\) === id\)/.test(sidebarSrc) &&
+  /const nextRow = allRows\[nextIndex\]/.test(sidebarSrc) &&
+  /setRovingRowId\(nextRow\.getAttribute\('data-session-id'\) \?\? null\)/.test(sidebarSrc) &&
+  /nextRow\.focus\(\)/.test(sidebarSrc),
+  'cross-group focus move wiring missing')
 
 check('5 the session row tracks focus so its Delete can join the tab order', () =>
   !!rowTag &&

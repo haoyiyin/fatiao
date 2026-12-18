@@ -371,20 +371,30 @@ export async function removeCustomModel(raw: unknown): Promise<Result<{ id: stri
   if (!metas.some((m) => m.id === id)) return failure(`Custom model ${id} not found`)
 
   let clearPointer = false
+  let clearLastModel = false
   try {
-    clearPointer = getMainSettings().llmProvider === id
+    const current = getMainSettings()
+    clearPointer = current.llmProvider === id
+    clearLastModel = current.lastModel?.providerId === id
   } catch {
     /* settings root not initialised — nothing to point at */
   }
 
   try {
-    // One write: the row disappears and the dangling pointer is cleared together.
+    // One write: the row disappears and any dangling pointers are cleared together.
     setMainSettings({
       customModels: metas.filter((m) => m.id !== id),
       ...(clearPointer ? { llmProvider: undefined, llmModel: undefined } : {}),
+      ...(clearLastModel ? { lastModel: null } : {}),
     })
   } catch (err) {
     return failure(`Failed to remove custom model: ${errMessage(err)}`)
+  }
+  try {
+    const root = tryModelAuthDataRoot()
+    if (root) await getCredentialStore(root).delete(id)
+  } catch {
+    /* best-effort: an unreadable credential store must not fail the model delete */
   }
   await refreshModelStore()
   return success({ id })

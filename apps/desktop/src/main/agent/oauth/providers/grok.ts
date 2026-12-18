@@ -433,8 +433,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
             let targetUrl: string;
             if (req.path.startsWith('http://') || req.path.startsWith('https://')) {
                 const u = new URL(req.path);
-                const isTestOrigin = u.origin.includes('localhost:99') || u.hostname === '127.0.0.1';
-                if (!isTestOrigin && !allowedOrigins.includes(u.origin)) throw new Error(`Disallowed origin: ${u.origin}`);
+                if (!allowedOrigins.includes(u.origin)) throw new Error(`Disallowed origin: ${u.origin}`);
                 let pathname = u.pathname;
                 if (pathname.startsWith('/v1/v1')) pathname = pathname.slice(3);
                 targetUrl = `${u.origin}${pathname}${u.search || req.search || ''}`;
@@ -444,8 +443,7 @@ export function createGrokOAuthAdapter(opts?: GrokOptions): OAuthSubscriptionAda
                 if (base.endsWith('/v1') && (rel === '/v1' || rel.startsWith('/v1/'))) rel = rel.slice(3);
                 const fullUrl = `${base}${rel}${req.search ?? ''}`;
                 const parsed = new URL(fullUrl);
-                const isTestOrigin = parsed.origin.includes('localhost:99') || parsed.hostname === '127.0.0.1';
-                if (!isTestOrigin && !allowedOrigins.includes(parsed.origin)) throw new Error(`Disallowed origin: ${parsed.origin}`);
+                if (!allowedOrigins.includes(parsed.origin)) throw new Error(`Disallowed origin: ${parsed.origin}`);
                 targetUrl = fullUrl;
             }
 

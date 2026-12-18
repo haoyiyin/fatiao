@@ -299,10 +299,11 @@ export function removeSessionsFromIndex(sessionIds: readonly string[]): number {
   try {
     const tx = db.transaction(() => {
       for (const id of ids) {
-        const files = db!.prepare('SELECT path FROM messages WHERE session_id = ?').all(id) as Array<{ path: string }>
-        const paths = new Set(files.map((f) => f.path))
-        for (const path of paths) {
-          removeFile(path)
+        const files = db!.prepare('SELECT DISTINCT file_path FROM messages WHERE session_id = ?').all(id) as Array<{
+          file_path: string
+        }>
+        for (const f of files) {
+          removeFile(f.file_path)
           dropped++
         }
         // Defensive: rows without a file row (or a crashed write) still go.

@@ -3,14 +3,19 @@
  * r3LocaleRtlHardening selfcheck — run:
  *   node --import tsx apps/desktop/src/renderer/src/i18n/r3LocaleRtlHardening.selfcheck.mjs
  *
- * Pins the four Lane-6 RTL/CSS + i18n hardenings:
+ * Pins the Lane-6 RTL/CSS + i18n hardenings plus the R4 Lane-4 copy gate:
  *   1. expanded Output Panel opts out of the mirrored 420px floor in RTL;
  *   2. `.ft-dir-arrow` mirrors in RTL and the non-nested output-tab buttons reset
  *      native chrome while keeping their size/hover/focus ring;
  *   3. localStorage save failures use the active locale's `storage.*` keys
  *      (zh/en base dicts + all 7 shipped locale packs), with real runtime proof;
  *   4. `chat.project` / `chat.projectLocked` are translated (not English
- *      verbatim) in every shipped locale pack and key parity stays intact.
+ *      verbatim) in every shipped locale pack and key parity stays intact;
+ *   5. (R4 Lane 4) `output/ArtifactView.tsx` and `output/editors/HtmlPageEditor.tsx`
+ *      carry no hardcoded `locale === 'zh'` UI ternary nor bare CJK string literal —
+ *      every visible string resolves through `t(locale, …)`, so the 7 shipped locale
+ *      packs (not just zh/en) render them — and the `artifact.*` keys they use are
+ *      translated in all 7 packs with `{rows}` / `{cols}` intact.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -22,12 +27,16 @@ const here = new URL('.', import.meta.url)
 const cssPath = new URL('../App.css', import.meta.url)
 const i18nPath = new URL('./i18n.ts', import.meta.url)
 const storagePath = new URL('../state/storage.ts', import.meta.url)
+const artifactViewPath = new URL('../output/ArtifactView.tsx', import.meta.url)
+const htmlPageEditorPath = new URL('../output/editors/HtmlPageEditor.tsx', import.meta.url)
 const PLUGINS_DIR = new URL('../../../../resources/plugins/', import.meta.url)
 const PACK_CODES = ['ar', 'es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
 
 const css = readFileSync(cssPath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
 const i18nSrc = readFileSync(i18nPath, 'utf8')
 const storageSrc = readFileSync(storagePath, 'utf8')
+const artifactViewSrc = readFileSync(artifactViewPath, 'utf8')
+const htmlPageEditorSrc = readFileSync(htmlPageEditorPath, 'utf8')
 
 let passed = 0
 let failed = 0
@@ -266,6 +275,120 @@ check('all 7 packs keep 100% key parity with MESSAGE_KEYS and non-empty values',
 check('NEG: leaving chat.project verbatim English reddens the project-copy gate', () => {
   const broken = { ...packs.ja, 'chat.project': 'Project folder' }
   assert.equal(broken['chat.project'] !== 'Project folder', false)
+})
+
+// ── 5. (R4 Lane 4) ArtifactView / HtmlPageEditor carry no hardcoded zh ternary ──
+/** `locale === 'zh'` / `locale !== 'zh'`, with either quote style. */
+const ZH_TERNARY_RE = /locale\s*[!=]==\s*['"]zh['"]/g
+/** CJK string literals — a bare `'打开'` without a ternary is just as untranslated. */
+const CJK_LITERAL_RE = /['"`][^'"`\n]*[\u4e00-\u9fff][^'"`\n]*['"`]/g
+/** Strip block + line comments so a Chinese code comment is not mistaken for copy. */
+const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+
+const LOCALISED_FILES = [
+  ['output/ArtifactView.tsx', artifactViewSrc],
+  ['output/editors/HtmlPageEditor.tsx', htmlPageEditorSrc],
+]
+for (const [name, src] of LOCALISED_FILES) {
+  check(`${name} has zero hardcoded locale === 'zh' UI ternaries`, () => {
+    const hits = src.match(ZH_TERNARY_RE) ?? []
+    assert.deepEqual(hits, [], `found ${hits.length}: ${JSON.stringify(hits)}`)
+  })
+  check(`${name} has zero hardcoded CJK string literals (copy must go through t())`, () => {
+    const hits = stripComments(src).match(CJK_LITERAL_RE) ?? []
+    assert.deepEqual(hits, [], `found ${hits.length}: ${JSON.stringify(hits)}`)
+  })
+  check(`${name} resolves its strings through t(locale, …)`, () => {
+    assert.ok(
+      /import \{ t \} from '(\.\.\/\.\.\/i18n\/i18n|\.\.\/i18n\/i18n)'/.test(src),
+      't is not imported from i18n',
+    )
+    assert.ok((src.match(/\bt\(locale, /g) ?? []).length > 0, 'no t(locale, …) call sites')
+  })
+}
+// Every `t(locale, '<key>')` literal in the two files must be a real MessageKey
+// present in all 7 packs — a typo'd key renders as the raw key on screen.
+const usedKeys = new Set()
+for (const [, src] of LOCALISED_FILES) {
+  for (const m of stripComments(src).matchAll(/\bt\(locale,\s*'([^']+)'/g)) usedKeys.add(m[1])
+}
+check('every t(locale, key) used by ArtifactView / HtmlPageEditor is a real MessageKey', () => {
+  assert.ok(usedKeys.size >= 14, `expected the 14 new artifact.* keys to be in use, saw ${usedKeys.size}`)
+  const unknown = [...usedKeys].filter((k) => !MESSAGE_KEYS.has(k))
+  assert.deepEqual(unknown, [], `unknown keys: ${JSON.stringify(unknown)}`)
+})
+const ARTIFACT_KEYS = [
+  'artifact.action.open',
+  'artifact.action.saveAs',
+  'artifact.sheet.emptyWorkbook',
+  'artifact.sheet.previewLimited',
+  'artifact.file.noPreview',
+  'artifact.format.unsupportedPreview',
+  'artifact.fidelity.note',
+  'artifact.fidelity.view',
+  'artifact.fidelity.back',
+  'artifact.fidelity.originalKept',
+  'artifact.html.loadFailed',
+  'artifact.html.sourceLabel',
+  'artifact.html.sourcePlaceholder',
+  'artifact.html.previewTitle',
+]
+const placeholders = (s) => JSON.stringify([...s.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).sort())
+check('all 14 artifact.* keys are in MESSAGE_KEYS + zh/en base dicts', () => {
+  for (const key of ARTIFACT_KEYS) {
+    assert.ok(MESSAGE_KEYS.has(key), `${key} missing from MESSAGE_KEYS`)
+    assert.equal(
+      (i18nSrc.match(new RegExp(`'${key.replace(/\./g, '\\.')}'\s*:`, 'g')) || []).length,
+      2,
+      `${key} must appear in both zh and en dicts`,
+    )
+    const zh = t('zh', key)
+    const en = t('en', key)
+    assert.ok(zh && zh !== key, `${key} zh copy missing`)
+    assert.ok(en && en !== key, `${key} en copy missing`)
+    assert.notEqual(zh, en, `${key} zh copy is identical to en`)
+  }
+})
+check('all 7 locale packs translate the 14 artifact.* keys (not English fallback) with placeholders intact', () => {
+  for (const code of PACK_CODES) {
+    for (const key of ARTIFACT_KEYS) {
+      const value = packs[code][key]
+      assert.equal(typeof value, 'string', `${code} missing ${key}`)
+      assert.ok(value.length > 0, `${code} empty ${key}`)
+      assert.notEqual(value, t('en', key), `${code} ${key} is still English`)
+      assert.equal(placeholders(value), placeholders(t('zh', key)), `${code} ${key} placeholder drift`)
+    }
+    // The brief's byte-for-byte requirement, spelled out for the two templated tokens.
+    assert.ok(packs[code]['artifact.sheet.previewLimited'].includes('{rows}'), `${code} lost {rows}`)
+    assert.ok(packs[code]['artifact.sheet.previewLimited'].includes('{cols}'), `${code} lost {cols}`)
+  }
+})
+// runtime proof: the sheet-preview banner renders the pack's own copy with the
+// real preview limits substituted, in a locale that is neither zh nor en.
+check('runtime: artifact.sheet.previewLimited renders in ja with {rows}/{cols} filled', () => {
+  resetLocaleOverlays()
+  for (const code of PACK_CODES) registerLocaleStrings(code, packs[code])
+  const out = t('ja', 'artifact.sheet.previewLimited', { rows: 200, cols: 50 })
+  assert.equal(out, packs.ja['artifact.sheet.previewLimited'].replace('{rows}', '200').replace('{cols}', '50'))
+  assert.ok(!/[{}]/.test(out), `unfilled placeholder left: ${out}`)
+  assert.ok(!/仅预览前|Preview limited/.test(out), `fell back to zh/en copy: ${out}`)
+  resetLocaleOverlays()
+})
+check('NEG: an old zh/en ternary reddens the zero-ternary gate', () => {
+  const single = "{locale === 'zh' ? '打开' : 'Open'}"
+  assert.equal((single.match(ZH_TERNARY_RE) ?? []).length, 1)
+  const double = 'locale === "zh" ? \'打开\' : \'Open\''
+  assert.equal((double.match(ZH_TERNARY_RE) ?? []).length, 1)
+  const negated = "{locale !== 'zh' ? 'Open' : '打开'}"
+  assert.equal((negated.match(ZH_TERNARY_RE) ?? []).length, 1)
+  const clean = "{t(locale, 'artifact.action.open')}"
+  assert.equal((clean.match(ZH_TERNARY_RE) ?? []).length, 0)
+})
+check('NEG: a bare Chinese literal (no ternary) reddens the CJK-literal gate', () => {
+  const dirty = stripComments("// 打开 in a comment is fine\nconst s = '打开'")
+  assert.equal((dirty.match(CJK_LITERAL_RE) ?? []).length, 1)
+  const clean = stripComments("// 空工作簿\nconst s = t(locale, 'artifact.sheet.emptyWorkbook')")
+  assert.equal((clean.match(CJK_LITERAL_RE) ?? []).length, 0)
 })
 
 process.on('beforeExit', () => {})

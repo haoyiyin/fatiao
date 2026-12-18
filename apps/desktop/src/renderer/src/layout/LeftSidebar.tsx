@@ -283,7 +283,7 @@ export default function LeftSidebar({
         const value = (raw as { value?: { bound?: boolean; channel?: string; label?: { zh?: string; en?: string } } })?.value
         if (!ok || !value?.bound) return
         const name =
-          (locale === 'zh' ? value.label?.zh : value.label?.en) ?? value.label?.en ?? value.channel ?? ''
+          ((locale === 'zh' || locale === 'zh-hant') ? value.label?.zh : value.label?.en) ?? value.label?.en ?? value.channel ?? ''
         setChannelLabel(name)
       })
       .catch(() => undefined)
@@ -1044,6 +1044,7 @@ export default function LeftSidebar({
                               dispatch({ type: 'session/select', sessionId: s.id })
                               onMainViewChange('chat')
                               setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'select', sessionId: s.id }))
+                              if (renamingId === s.id) return
                               if (projectRenamePath === groupPath) return
                               if (!isComposerFocusSuppressed()) requestComposerFocus()
                             }}
@@ -1056,7 +1057,11 @@ export default function LeftSidebar({
                                 value={renameDraft}
                                 onChange={(e) => setRenameDraft(e.target.value)}
                                 aria-label={t(locale, 'nav.session.rename')}
-                                onPressEnter={() => commitRename(s.id, renameDraft)}
+                                onPressEnter={(e) => {
+                                  // IME: the Enter that confirms a CJK candidate reports keyCode 229 — never commit on it.
+                                  if (e.nativeEvent?.isComposing || (e as { keyCode?: number }).keyCode === 229) return
+                                  commitRename(s.id, renameDraft)
+                                }}
                                 onBlur={() => commitRename(s.id, renameDraft)}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Escape') {
@@ -1143,6 +1148,7 @@ export default function LeftSidebar({
                           dispatch({ type: 'session/select', sessionId: s.id })
                           onMainViewChange('chat')
                           setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'select', sessionId: s.id }))
+                          if (renamingId === s.id) return
                           if (!isComposerFocusSuppressed()) requestComposerFocus()
                         }}
                         onDoubleClick={() => startRename(s.id, resolveSessionTitle(s.title, locale))}
@@ -1154,7 +1160,11 @@ export default function LeftSidebar({
                             value={renameDraft}
                             onChange={(e) => setRenameDraft(e.target.value)}
                             aria-label={t(locale, 'nav.session.rename')}
-                            onPressEnter={() => commitRename(s.id, renameDraft)}
+                            onPressEnter={(e) => {
+                              // IME: the Enter that confirms a CJK candidate reports keyCode 229 — never commit on it.
+                              if (e.nativeEvent?.isComposing || (e as { keyCode?: number }).keyCode === 229) return
+                              commitRename(s.id, renameDraft)
+                            }}
                             onBlur={() => commitRename(s.id, renameDraft)}
                             onKeyDown={(e) => {
                               if (e.key === 'Escape') {

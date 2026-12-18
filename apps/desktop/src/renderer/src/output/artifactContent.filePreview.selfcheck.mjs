@@ -77,8 +77,12 @@ function ok(cond, label) {
   ok(view.includes('filePreview.html') && view.includes('srcDoc={filePreview.html}') && view.includes('sandbox=""'), 'file preview renders iframe sandbox srcDoc')
   // loading Spin
   ok(view.includes('filePreview.loading') && view.includes('<Spin'), 'loading state shows Spin')
-  // no preview fallback text
-  ok(view.includes('不支持预览') || view.includes('No preview available'), 'no-preview fallback text present')
+  // no preview fallback text: copy moved to i18n (artifact.file.noPreview)
+  ok(view.includes("t(locale, 'artifact.file.noPreview')"), "no-preview fallback uses t(locale, 'artifact.file.noPreview')")
+  {
+    const i18n = readFileSync(join(here, '..', 'i18n', 'i18n.ts'), 'utf8')
+    ok(i18n.includes("'artifact.file.noPreview':") && i18n.includes('不支持预览') && i18n.includes('No preview available'), 'i18n.ts defines artifact.file.noPreview with verbatim zh/en fallback copy')
+  }
   // toolbar open/save
   ok(view.includes('artifactOpenFile') && view.includes('artifactSaveFile'), 'toolbar wires artifactOpenFile/artifactSaveFile')
   // file branch distinct from office branch

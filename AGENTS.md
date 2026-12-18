@@ -293,6 +293,17 @@ easier.
     (`artifact/pptxMedia.ts`, `officeIngest.ts`, `convertSpreadsheet.ts`) stream through
     `readZipEntryBounded()` with per-entry/total/entry-count caps. `exportFileName()` normalises
     leading dots on `ext`, strips Windows-illegal/control chars and trailing dots/spaces, and prefixes reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`).
+16. **Node fs jail blocks link escapes, dangling symlinks, and protected-ancestor tampering; OAuth
+    forwarding stays strictly origin-pinned.** `agent/sandbox/agentWorker.ts` must pass `{ dataRoot }`
+    explicitly to `installFsJail(sandboxRoots, { dataRoot })` rather than relying solely on the
+    `FATIAO_DATA_ROOT` env var. `agent/sandbox/fsJail.ts` validates both `[0, 1]` on
+    `link`/`linkSync`/`promises.link`, resolves dangling symlinks iteratively in `canonicalizePath()`
+    with a 40-hop fail-closed loop guard, patches `rmdirSync`/`utimes*`/`lutimes*`, and denies
+    destructive/metadata operations on strict ancestor directories of protected host paths
+    (`<dataRoot>`, `agent`, `bots`, `agent/plugins`, `agent/plugins/<slug>`)
+    (`agent/sandbox/fsJail.protected.selfcheck.mjs`). Upstream OAuth forwarding
+    (`agent/oauth/providers/grok.ts`) enforces `allowedOrigins` strictly with no hardcoded loopback
+    or `localhost` bypasses in production (`agent/oauth/providers/grok.selfcheck.mjs`).
 
 ## 8. Coding conventions
 
@@ -377,6 +388,18 @@ easier.
   .ft-output-overlay { max-width: none; }` above the collapsed RTL floor, wrap directional `→`
   arrows in `.ft-dir-arrow`, and guard `SearchPanel` keydowns against CJK IME composition
   (`isComposing || keyCode === 229`).
+- **Deletion purges derived state; rename and host i18n stay 9-locale and IME-safe.**
+  `search/index.ts#removeSessionsFromIndex()` queries `messages.file_path` (never `path`) and
+  `session:deleteDir` (`sessionIpc.ts`) calls it on removal so deleted sessions leave no ghost hits
+  (`search/searchIndex.selfcheck.mjs`). `customModels/store.ts#removeCustomModel()` clears dangling
+  `lastModel` pointers and removes the deleted model's sealed credential
+  (`customModels/store.selfcheck.mjs`). Every sidebar session-row handler (`layout/LeftSidebar.tsx`)
+  guards `if (renamingId === s.id) return` before `requestComposerFocus()` and guards rename
+  `onPressEnter` against IME composition (`isComposing || keyCode === 229`)
+  (`layout/rename.selfcheck.mjs`). Host renderer views (`output/ArtifactView.tsx`,
+  `output/editors/HtmlPageEditor.tsx`) route all visible copy through `t(locale, ...)` with parity
+  across all 7 shipped `locale-*/hostLocales.json` packs and format dates via `localeToLangTag()`
+  (`i18n/r3LocaleRtlHardening.selfcheck.mjs`, `pluginHost/hostLocaleParity.selfcheck.mjs`).
 
 ## 9. Writing a selfcheck
 

@@ -11,7 +11,7 @@
  * full of FTS/sql punctuation is data, never syntax. Transcript discovery is
  * injected (no real session files needed); the DB and query layers are not.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -225,6 +225,82 @@ async function main() {
   const short = search.querySearchIndex({ query: 'fairword', kinds: ['message', 'artifact'], limit: 1 })
   check('[12] short limit reports truncation', short.truncated === true, JSON.stringify(short))
   check('[12] short limit still yields a hit', short.items.length === 1)
+
+  // ── delete-by-session purge (transcript rows + artifacts) ──
+  const dropFiles = {
+    '/tmp/drop.jsonl': [{ id: 'drop-msg', role: 'assistant', text: 'zebradropmessage unique body', createdAt: 10 }],
+    '/tmp/keep.jsonl': [{ id: 'keep-msg', role: 'assistant', text: 'zebrakeepmessage unique body', createdAt: 11 }],
+  }
+  const dropSources = [
+    { filePath: '/tmp/drop.jsonl', sessionDir: '/tmp/drop', sessionId: 'sess-drop', mtimeMs: 1000, size: 10 },
+    { filePath: '/tmp/keep.jsonl', sessionDir: '/tmp/keep', sessionId: 'sess-keep', mtimeMs: 1000, size: 10 },
+  ]
+  const dropMetas = [
+    { id: 'drop-art', sessionId: 'sess-drop', format: 'document', title: 'zebradropartifact', updatedAt: 10 },
+    { id: 'keep-art', sessionId: 'sess-keep', format: 'document', title: 'zebrakeepartifact', updatedAt: 10 },
+  ]
+  const dropDocs = {
+    'drop-art': {
+      id: 'drop-art',
+      sessionId: 'sess-drop',
+      format: 'document',
+      title: 'zebradropartifact',
+      updatedAt: 10,
+      content: { markdown: 'drop artifact body' },
+    },
+    'keep-art': {
+      id: 'keep-art',
+      sessionId: 'sess-keep',
+      format: 'document',
+      title: 'zebrakeepartifact',
+      updatedAt: 10,
+      content: { markdown: 'keep artifact body' },
+    },
+  }
+  await search.refreshSearchIndex({
+    sources: dropSources,
+    readMessages: async (f) => dropFiles[f.filePath] ?? [],
+    artifactMetas: dropMetas,
+    loadArtifactDoc: async (id) => dropDocs[id] ?? null,
+  })
+  check(
+    '[13] both sessions are searchable before purge (messages)',
+    messageIds(search.querySearchIndex({ query: 'zebradropmessage', kinds: ['message'] })).includes('drop-msg') &&
+      messageIds(search.querySearchIndex({ query: 'zebrakeepmessage', kinds: ['message'] })).includes('keep-msg'),
+  )
+  check(
+    '[13] both sessions are searchable before purge (artifacts)',
+    artifactIds(search.querySearchIndex({ query: 'zebradropartifact', kinds: ['artifact'] })).includes('drop-art') &&
+      artifactIds(search.querySearchIndex({ query: 'zebrakeepartifact', kinds: ['artifact'] })).includes('keep-art'),
+  )
+  const purgeBefore = search.searchStatus()
+  const droppedFiles = search.removeSessionsFromIndex(['sess-drop'])
+  check('[13] removeSessionsFromIndex reports dropped transcript file(s)', droppedFiles >= 1, String(droppedFiles))
+  const dropMsgAfter = search.querySearchIndex({ query: 'zebradropmessage', kinds: ['message'] })
+  const dropArtAfter = search.querySearchIndex({ query: 'zebradropartifact', kinds: ['artifact'] })
+  check('[13] dropped session messages are gone from FTS', dropMsgAfter.items.length === 0, JSON.stringify(dropMsgAfter.items))
+  check('[13] dropped session artifacts are gone from FTS', dropArtAfter.items.length === 0, JSON.stringify(dropArtAfter.items))
+  const purgeAfter = search.searchStatus()
+  check(
+    '[13] searchStatus counts decreased for the dropped session',
+    purgeAfter.files === purgeBefore.files - 1 &&
+      purgeAfter.messages < purgeBefore.messages &&
+      purgeAfter.artifacts === purgeBefore.artifacts - 1,
+    JSON.stringify({ before: purgeBefore, after: purgeAfter }),
+  )
+  check(
+    '[13] kept session messages and artifacts remain searchable',
+    messageIds(search.querySearchIndex({ query: 'zebrakeepmessage', kinds: ['message'] })).includes('keep-msg') &&
+      artifactIds(search.querySearchIndex({ query: 'zebrakeepartifact', kinds: ['artifact'] })).includes('keep-art'),
+  )
+  const sessionIpcSrc = readFileSync(new URL('../sessionIpc.ts', import.meta.url), 'utf8')
+  const deleteDirStart = sessionIpcSrc.indexOf("ipcMain.handle('session:deleteDir'")
+  const deleteDirEnd = sessionIpcSrc.indexOf('ipcMain.handle(', deleteDirStart + 1)
+  const deleteDirBlock = sessionIpcSrc.slice(deleteDirStart, deleteDirEnd === -1 ? undefined : deleteDirEnd)
+  check(
+    '[13] session:deleteDir purges the search index for the deleted session',
+    deleteDirStart !== -1 && deleteDirBlock.includes('removeSessionsFromIndex'),
+  )
 }
 
 try {

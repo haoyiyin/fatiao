@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { t } from '../i18n/i18n'
+import { localeToLangTag, t } from '../i18n/i18n'
 import { buildHeatmap, monthLabelColumns } from './heatmapModel'
 import { heatmapWeekdayTicks } from './heatmapWeekdays'
 import { isAtNewest, maxScrollWidth, newestScrollLeft, scrollFades } from './heatmapPin'
@@ -107,12 +107,17 @@ function pad(n: number): string {
   return n < 10 ? `0${n}` : String(n)
 }
 
-/** Localised full date for the tooltip (`2026年10月17日` in zh). */
+/** Localised full date for the tooltip (`2026年10月17日` in zh).
+ *
+ *  The `Intl` path goes through `localeToLangTag`, never the raw settings code, so
+ *  every shipped locale (`zh-hant`, `ja`, `ko`, `ru`, `vi`, `ar`, `es`) and any
+ *  region-tagged caller (`zh-TW`, `ar-EG`) resolves to one BCP-47 tag instead of
+ *  leaning on ICU's case-folding or inheriting a region's digit system. */
 function dateLabel(ts: number, locale: string): string {
   const d = new Date(ts)
   if (locale.toLowerCase().startsWith('zh')) return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
   try {
-    return d.toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' })
+    return d.toLocaleDateString(localeToLangTag(locale), { year: 'numeric', month: 'short', day: 'numeric' })
   } catch {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
   }
@@ -121,7 +126,7 @@ function dateLabel(ts: number, locale: string): string {
 function monthLabel(month: number, locale: string): string {
   if (locale.toLowerCase().startsWith('zh')) return `${month}月`
   try {
-    return new Date(2000, month - 1, 1).toLocaleDateString(locale, { month: 'short' })
+    return new Date(2000, month - 1, 1).toLocaleDateString(localeToLangTag(locale), { month: 'short' })
   } catch {
     return String(month)
   }

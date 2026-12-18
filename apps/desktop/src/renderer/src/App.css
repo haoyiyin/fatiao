@@ -6101,7 +6101,7 @@ html[data-platform="darwin"] .ft-bot-rail {
   border: var(--ft-border-strong);
 }
 .ft-oauth-btn:disabled {
-  opacity: 0.4;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 .ft-oauth-btn-primary {
@@ -6766,8 +6766,8 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-oauth-fatiao-modes {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
-  padding: 2px;
+  gap: 4px;
+  padding: 3px;
   border: var(--ft-border);
   border-radius: var(--ft-radius-pill);
   background: var(--ft-bg-surface);
@@ -6783,6 +6783,9 @@ html[data-platform="darwin"] .ft-bot-rail {
   cursor: pointer;
   border-radius: var(--ft-radius-pill);
   transition: background-color var(--ft-ease), color var(--ft-ease);
+}
+.ft-oauth-fatiao-mode:not(.active):hover {
+  background: var(--ft-bg-hover);
 }
 .ft-oauth-fatiao-mode.active {
   background: var(--ft-accent);

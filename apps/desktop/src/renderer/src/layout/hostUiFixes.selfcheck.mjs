@@ -86,8 +86,16 @@ function c1Failures(src = oauthSection) {
   if (!/data-ft-fatiao-reauth="1"[\s\S]{0,180}onClick=\{\(\) => openFatiaoLogin\(\)\}/.test(src)) {
     failures.push('visible re-login action for expired/action_required is missing or unwired')
   }
-  if (!/\{fatiaoLoginOpen && !fatiaoActiveConnected && \(/.test(src)) {
-    failures.push('Fatiao login card no longer renders for an expired/action_required account')
+  // The login card must render when the account needs re-login AND while a connected
+  // account is binding Steam (`fatiaoMode === 'steam_bind'`). Dropping the Steam-bind leg
+  // hides the bind form for signed-in accounts, which was the regression this pins.
+  if (!/\{fatiaoLoginOpen && \(!fatiaoActiveConnected \|\| fatiaoMode === 'steam_bind'\) && \(/.test(src)) {
+    failures.push('Fatiao login card no longer renders for an expired/action_required account (or a signed-in Steam bind)')
+  }
+  // Expired/action_required accounts must count as NOT connected, otherwise the
+  // `!fatiaoActiveConnected` leg above can never open the login card for them.
+  if (!/const fatiaoActiveConnected = Boolean\([\s\S]{0,240}status !== 'expired'[\s\S]{0,120}status !== 'action_required'/.test(src)) {
+    failures.push('expired/action_required still counts as connected, so the login card can never reopen')
   }
   const at = src.indexOf('const topupIntentNonceRef')
   const slice = src.slice(at, at + 2600)
@@ -101,6 +109,24 @@ function c1Failures(src = oauthSection) {
 }
 expectGreen('C1 FatiaoAI re-login action + login card/top-up intent fallback', c1Failures)
 expectRed('C1 removed re-login action', mutate(oauthSection, 'data-ft-fatiao-reauth="1"', 'data-ft-fatiao-reauth="0"'), c1Failures)
+expectRed(
+  'C1 login card drops the Steam-bind branch (hides bind form while signed in)',
+  mutate(
+    oauthSection,
+    "{fatiaoLoginOpen && (!fatiaoActiveConnected || fatiaoMode === 'steam_bind') && (",
+    '{fatiaoLoginOpen && !fatiaoActiveConnected && (',
+  ),
+  c1Failures,
+)
+expectRed(
+  'C1 login card no longer gates on fatiaoLoginOpen',
+  mutate(
+    oauthSection,
+    "{fatiaoLoginOpen && (!fatiaoActiveConnected || fatiaoMode === 'steam_bind') && (",
+    "{(!fatiaoActiveConnected || fatiaoMode === 'steam_bind') && (",
+  ),
+  c1Failures,
+)
 check('C1 re-login label is localised in zh + en', () => {
   assert.match(i18nSrc, /'oauth\.actions\.reauth': '重新授权'/)
   assert.match(i18nSrc, /'oauth\.actions\.reauth': 'Re-authorize'/)
@@ -109,8 +135,24 @@ check('C1 re-login label is localised in zh + en', () => {
 // ── C8 — FatiaoTopupModal stale async / unmount / succeeded guard ──────────
 function c8Failures(src = topupModal) {
   const failures = []
-  if (!/return \(\) => \{\s*cancelled = true\s*openRef\.current = false\s*\}/.test(src)) {
-    failures.push('modal cleanup no longer marks openRef false on unmount')
+  // #44 split the old single cleanup into two effects: the open/deps effect resets
+  // openRef in its cleanup, and a mount-only effect cancels any live order on unmount.
+  // Both halves must stay — the reset prevents a stale reply from rendering after
+  // close, the cancel releases the host's 5-minute lockout when the modal unmounts
+  // mid-order.
+  if (
+    !/useEffect\(\(\) => \{\s*openRef\.current = open\s*attemptSeqRef\.current \+= 1[\s\S]{0,200}return \(\) => \{\s*openRef\.current = false\s*\}\s*\}, \[/.test(
+      src,
+    )
+  ) {
+    failures.push('modal cleanup no longer marks openRef false on close/unmount')
+  }
+  if (
+    !/useEffect\(\(\) => \(\) => \{[\s\S]{0,240}const currentPhase = phaseRef\.current[\s\S]{0,140}currentPhase === 'succeeded' \|\| currentPhase === 'cancelled'[\s\S]{0,360}cancel\(orderId\)/.test(
+      src,
+    )
+  ) {
+    failures.push('unmount no longer cancels a live order (only succeeded/cancelled may skip cancel)')
   }
   if (!/const attemptSeqRef = useRef\(0\)/.test(src) || !/attemptSeqRef\.current \+= 1/.test(src)) {
     failures.push('attempt sequence is not declared/reset')
@@ -133,6 +175,11 @@ function c8Failures(src = topupModal) {
 }
 expectGreen('C8 top-up modal unmount/attempt/terminal-phase guards', c8Failures)
 expectRed('C8 unmount cleanup leaves openRef true', mutate(topupModal, 'openRef.current = false', 'openRef.current = true'), c8Failures)
+expectRed(
+  'C8 unmount stops cancelling a live order',
+  mutate(topupModal, 'void cancel(orderId)', 'void orderId'),
+  c8Failures,
+)
 expectRed(
   'C8 cancel overwrites succeeded',
   mutate(topupModal, "if (phaseRef.current === 'succeeded') return", 'if (false) return'),

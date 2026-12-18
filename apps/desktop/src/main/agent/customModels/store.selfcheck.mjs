@@ -273,6 +273,51 @@ try {
     check('remove: second call is rejected (unknown id)', again.ok === false, again)
   }
 
+  // ── 8a. lastModel pointer + stored credential cleanup ──
+  {
+    const active = await store.upsertCustomModel({
+      name: 'Active LastModel',
+      baseUrl: 'https://active.test/v1',
+      modelId: 'active-x',
+      apiKey: 'sk-active-lastmodel-key',
+    })
+    const activeId = active.ok ? active.value.model.id : ''
+    check('lastModel cleanup: key stored before delete', modelAuth.hasStoredApiKey(activeId) === true)
+    setMainSettings({ lastModel: { providerId: activeId, modelId: 'active-x' } })
+    const removedActive = await store.removeCustomModel({ id: activeId })
+    check('lastModel cleanup: active row removed', removedActive.ok === true, removedActive)
+    check(
+      'lastModel cleanup: deleting active provider resets settings.lastModel to null',
+      getMainSettings().lastModel === null,
+      getMainSettings().lastModel,
+    )
+    check(
+      'lastModel cleanup: stored API key removed from credential store',
+      modelAuth.hasStoredApiKey(activeId) === false,
+    )
+
+    const other = await store.upsertCustomModel({
+      name: 'Other LastModel',
+      baseUrl: 'https://other.test/v1',
+      modelId: 'other-x',
+      apiKey: 'sk-other-lastmodel-key',
+    })
+    const otherId = other.ok ? other.value.model.id : ''
+    setMainSettings({ lastModel: { providerId: 'provider-elsewhere', modelId: 'some-model' } })
+    const removedOther = await store.removeCustomModel({ id: otherId })
+    check('lastModel cleanup: unrelated row removed', removedOther.ok === true, removedOther)
+    check(
+      'lastModel cleanup: a pointer to another provider is left untouched',
+      getMainSettings().lastModel?.providerId === 'provider-elsewhere' &&
+        getMainSettings().lastModel?.modelId === 'some-model',
+      getMainSettings().lastModel,
+    )
+    check(
+      'lastModel cleanup: unrelated row credential removed too',
+      modelAuth.hasStoredApiKey(otherId) === false,
+    )
+  }
+
   // ── 8b. enable / disable: a flag, never a delete ─────────────────────────
   {
     const created = await store.upsertCustomModel({

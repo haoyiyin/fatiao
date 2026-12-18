@@ -56,13 +56,45 @@ function normalizePathArg(p: unknown): string | null {
 export function canonicalizePath(target: string): string {
   const resolved = path.resolve(target)
   let probe = resolved
-  const missing: string[] = []
+  let missing: string[] = []
+  let hops = 0
   for (;;) {
     try {
       const real = fs.realpathSync.native(probe)
       if (missing.length === 0) return real
       return path.join(real, ...missing.reverse())
     } catch {
+      // Dangling symlink: realpath fails (ENOENT/ELOOP) but lstat sees a link.
+      // Follow it manually so a dangling link to a protected/outside target
+      // canonicalizes to that target and is denied, instead of stopping at
+      // the link location inside the jail.
+      let isLink = false
+      try {
+        isLink = fs.lstatSync(probe).isSymbolicLink()
+      } catch {
+        isLink = false
+      }
+      if (isLink) {
+        hops++
+        if (hops > 40) {
+          throw new Error('E_SANDBOX_DENIED: symlink loop detected: ' + target)
+        }
+        let linkTarget = ''
+        try {
+          linkTarget = fs.readlinkSync(probe)
+        } catch {
+          linkTarget = ''
+        }
+        if (linkTarget) {
+          const resolvedLink = path.resolve(path.dirname(probe), linkTarget)
+          probe =
+            missing.length === 0
+              ? resolvedLink
+              : path.join(resolvedLink, ...[...missing].reverse())
+          missing = []
+          continue
+        }
+      }
       const parent = path.dirname(probe)
       if (parent === probe) return resolved
       missing.push(path.basename(probe))
@@ -219,6 +251,37 @@ function buildProtectedWritePolicy(dataRootCanonical: string): (canonical: strin
   }
 }
 
+/** Strict ancestors of protected host files — destructive ops on these must be denied. */
+function buildProtectedAncestorPolicy(dataRootCanonical: string): (canonical: string) => boolean {
+  const ancestors = [
+    dataRootCanonical,
+    path.join(dataRootCanonical, 'agent'),
+    path.join(dataRootCanonical, 'bots'),
+    path.join(dataRootCanonical, 'agent', 'plugins'),
+  ]
+  const pluginsRoot = path.join(dataRootCanonical, 'agent', 'plugins')
+  return (canonical: string): boolean => {
+    const c = foldForCompare(canonical)
+    for (const a of ancestors) {
+      if (c === foldForCompare(a)) return true
+    }
+    const prefix = foldForCompare(pluginsRoot) + path.sep
+    if (c.startsWith(prefix)) {
+      const rest = c.slice(prefix.length)
+      if (rest && !rest.includes(path.sep)) return true // <slug> itself
+    }
+    return false
+  }
+}
+
+/** Exported predicate: is this a strict ancestor of protected host paths? */
+export function isProtectedAncestorPath(canonicalTarget: string, dataRoot: string): boolean {
+  if (!dataRoot) return false
+  const canonicalRoot = canonicalizePath(dataRoot)
+  const canonical = canonicalizePath(canonicalTarget)
+  return buildProtectedAncestorPolicy(canonicalRoot)(canonical)
+}
+
 /** Exported predicate for selfchecks: is this write denied despite lying under a root? */
 export function isProtectedWritePath(canonicalTarget: string, dataRoot: string): boolean {
   if (!dataRoot) return false
@@ -237,16 +300,27 @@ function isWriteAllowed(
   return isInsideAny(canonical, roots)
 }
 
+const DESTRUCTIVE_METHODS = new Set([
+  'rm', 'rmSync', 'rmdir', 'rmdirSync', 'unlink', 'unlinkSync', 'rename', 'renameSync',
+  'chmod', 'chmodSync', 'chown', 'chownSync', 'lchown', 'lchownSync',
+  'utimes', 'utimesSync', 'lutimes', 'lutimesSync',
+])
+
 function checkWriteAllowed(
   args: unknown[],
   pathIndices: number[],
   roots: string[],
   isProtected?: (canonical: string) => boolean,
+  isProtectedAncestor?: (canonical: string) => boolean,
+  isDestructive = false,
 ): void {
   for (const idx of pathIndices) {
     const normalized = normalizePathArg(args[idx])
     if (normalized === null) continue // fd or unknown — pass through
     const canonical = canonicalizePath(normalized)
+    if (isDestructive && isProtectedAncestor && isProtectedAncestor(canonical)) {
+      throw new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`)
+    }
     if (!isWriteAllowed(canonical, roots, isProtected)) {
       throw new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`)
     }
@@ -310,8 +384,13 @@ const FS_WRITE_FUNCTIONS: Array<[string, number[]]> = [
   ['chownSync', [0]],
   ['lchown', [0]],
   ['lchownSync', [0]],
-  ['link', [1]],
-  ['linkSync', [1]],
+  ['rmdirSync', [0]],
+  ['utimes', [0]],
+  ['utimesSync', [0]],
+  ['lutimes', [0]],
+  ['lutimesSync', [0]],
+  ['link', [0, 1]],
+  ['linkSync', [0, 1]],
   ['symlink', [1]],
   ['symlinkSync', [1]],
 ]
@@ -332,7 +411,9 @@ const FS_PROMISES_WRITE_FUNCTIONS: Array<[string, number[]]> = [
   ['chmod', [0]],
   ['chown', [0]],
   ['lchown', [0]],
-  ['link', [1]],
+  ['utimes', [0]],
+  ['lutimes', [0]],
+  ['link', [0, 1]],
   ['symlink', [1]],
 ]
 
@@ -356,8 +437,12 @@ export function installFsJail(
 
   const roots = whitelistRoots.map((r) => canonicalizePath(r))
   const dataRoot = opts.dataRoot ?? process.env['FATIAO_DATA_ROOT']
-  const isProtected = dataRoot
-    ? buildProtectedWritePolicy(canonicalizePath(dataRoot))
+  const dataCanonical = dataRoot ? canonicalizePath(dataRoot) : undefined
+  const isProtected = dataCanonical
+    ? buildProtectedWritePolicy(dataCanonical)
+    : undefined
+  const isProtectedAncestor = dataCanonical
+    ? buildProtectedAncestorPolicy(dataCanonical)
     : undefined
 
   // ── Patch fs sync + callback functions ──────────────────────────────
@@ -369,7 +454,7 @@ export function installFsJail(
     }
     const original = originals.get(key) as (...args: any[]) => any
     ;(fs as any)[name] = function (this: any, ...args: any[]): any {
-      checkWriteAllowed(args, pathIndices, roots, isProtected)
+      checkWriteAllowed(args, pathIndices, roots, isProtected, isProtectedAncestor, DESTRUCTIVE_METHODS.has(name))
       return original.apply(this, args)
     }
   }
@@ -384,7 +469,7 @@ export function installFsJail(
     }
     const original = originals.get(key) as (...args: any[]) => Promise<any>
     fsp[name] = function (this: any, ...args: any[]): Promise<any> {
-      checkWriteAllowed(args, pathIndices, roots, isProtected)
+      checkWriteAllowed(args, pathIndices, roots, isProtected, isProtectedAncestor, DESTRUCTIVE_METHODS.has(name))
       return original.apply(this, args)
     }
   }

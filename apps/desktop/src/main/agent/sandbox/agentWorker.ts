@@ -487,7 +487,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // hasConfiguredAuth, resolveModel) but those files are OUTSIDE the sandbox
     // write roots. Allow reads via readExtra; writes stay denied (credentials
     // must never be writable by the agent).
-    installFsJail(sandboxRoots)
+    installFsJail(sandboxRoots, { dataRoot })
     sandboxDebug('runGoal:fsJail:after')
     log('[fsJail] installed for roots:', ...sandboxRoots)
   }
