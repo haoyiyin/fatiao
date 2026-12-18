@@ -2,15 +2,19 @@
  * Selfcheck for the built-in FatiaoAI OAuth adapter (`fatiaoai.ts`).
  *
  * Why this gate exists: FatiaoAI accounts are email + password accounts that
- * may be Steam-linked, and the adapter holds the console JWT, a minted v2
- * consumer API key and a Steam ticket in the same flow. The gate pins:
+ * may be Steam-linked, and the adapter holds the OAuth access/refresh tokens
+ * and a Steam ticket in the same flow. The gate pins:
  *  - origin pinning / SSRF guard (https only, loopback http for tests);
  *  - password/ticket/key never appear in a thrown error;
- *  - a consumer key is minted at login, and lazily on the first model call;
- *  - gateway traffic carries the consumer key (never the console JWT) and a
- *    3xx can never replay it (`redirect: 'error'`);
+ *  - login never calls `POST /v2/account/keys`; inference forwards
+ *    `/oauth/v1/*` directly with `Authorization: Bearer <access>`;
+ *  - legacy v3.6.4 consumer keys are stripped and revoked best-effort without
+ *    pinning mock-server sockets open;
+ *  - gateway 401 triggers single-flight `/api/auth/refresh` and one retry;
+ *  - 3xx can never replay the bearer token (`redirect: 'error'`);
  *  - `/api/me/balance` maps to the exact `fatiaoai_balance` + `fatiaoai_bonus`
  *    QuotaSnapshot windows, with expired-token refresh retry;
+ *  - public catalog uses ETag / `If-None-Match` / `304 Not Modified` caching;
  *  - logout is best-effort and `getFreshFatiaoAiAccessToken` rotates once.
  *
  * Everything runs offline against 127.0.0.1 loopback mock servers.
@@ -43,6 +47,8 @@ import {
   setFatiaoAiAutoConnectOptOut,
   tryAutoConnectFatiaoAiWithSteam,
 } from './fatiaoai.ts'
+import { startOAuthGateway } from '../gateway.ts'
+import { registerOAuthAdapter, unregisterOAuthAdapter } from '../registry.ts'
 import { OAuthCredentialExpiredError } from '../types.ts'
 import { isFallbackModelList } from './shared.ts'
 
@@ -79,6 +85,36 @@ async function startServer(handler) {
   openServers.push(server)
   const port = server.address().port
   return { server, port, origin: `http://127.0.0.1:${port}` }
+}
+
+async function stopServer(server, timeoutMs = 2000) {
+  const idx = openServers.indexOf(server)
+  if (idx >= 0) openServers.splice(idx, 1)
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try {
+        server.closeAllConnections?.()
+      } catch {
+        /* ignore */
+      }
+      reject(new Error(`server.close() hung for ${timeoutMs}ms`))
+    }, timeoutMs)
+    timer.unref?.()
+    server.close((err) => {
+      clearTimeout(timer)
+      if (err) reject(err)
+      else resolve()
+    })
+  })
+}
+
+async function waitFor(predicate, { timeoutMs = 2000, intervalMs = 5 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (await predicate()) return
+    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs}ms waiting for condition`)
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+  }
 }
 
 function readBody(req) {
@@ -212,11 +248,11 @@ try {
   })
 
   // ───────────────────────────────────────────────────────────────────────────
-  // login — steam_bind + consumer key mint
+  // login — steam_bind + direct OAuth session (no consumer keys)
   // ───────────────────────────────────────────────────────────────────────────
 
-  await test('login steam_bind: sends ticket/email/password, mints consumer key, persists credential', async () => {
-    const state = {}
+  await test('login steam_bind: sends ticket/email/password, persists credential, never mints a consumer key', async () => {
+    const state = { keyCalls: 0 }
     const mock = await startServer(async (req, res) => {
       const body = req.method === 'POST' ? await readBody(req) : ''
       if (req.url === '/api/auth/steam/bind-email') {
@@ -234,8 +270,7 @@ try {
         return
       }
       if (req.url === '/v2/account/keys') {
-        state.keyBody = JSON.parse(body)
-        state.keyAuth = req.headers.authorization
+        state.keyCalls++
         sendJson(res, 201, { key: { id: 'key_abc', prefix: 'sk-fa' }, secret: 'sk-fa-consumer-secret-1' })
         return
       }
@@ -260,8 +295,7 @@ try {
       password: 'supersecret',
     })
     assert.match(state.bindHeaders['content-type'], /application\/json/)
-    assert.deepEqual(state.keyBody, { name: 'Fatiao Desktop' })
-    assert.equal(state.keyAuth, 'Bearer console-access-1')
+    assert.equal(state.keyCalls, 0, 'steam_bind must not call /v2/account/keys')
 
     const cred = store.data.get('fatiaoai-oauth')
     assert.ok(cred)
@@ -273,8 +307,8 @@ try {
     assert.equal(cred.accountLabel, 'player@example.com')
     assert.equal(cred.plan, 'Steam')
     assert.equal(cred.extra.origin, mock.origin)
-    assert.equal(cred.extra.consumerApiKey, 'sk-fa-consumer-secret-1')
-    assert.equal(cred.extra.consumerKeyId, 'key_abc')
+    assert.equal('consumerApiKey' in cred.extra, false, 'steam_bind must not persist consumerApiKey')
+    assert.equal('consumerKeyId' in cred.extra, false, 'steam_bind must not persist consumerKeyId')
     assert.equal(cred.extra.steamId64, '76561198000000000')
   })
 
@@ -367,11 +401,11 @@ try {
   // login — email_login
   // ───────────────────────────────────────────────────────────────────────────
 
-  await test('login email_login: authenticates via /api/auth/email/login and mints a key', async () => {
-    const state = {}
+  await test('login email_login: authenticates via /api/auth/desktop/email/login without minting a consumer key', async () => {
+    const state = { keyCalls: 0 }
     const mock = await startServer(async (req, res) => {
       const body = req.method === 'POST' ? await readBody(req) : ''
-      if (req.url === '/api/auth/email/login') {
+      if (req.url === '/api/auth/desktop/email/login') {
         state.loginBody = JSON.parse(body)
         sendJson(res, 200, {
           accessToken: 'email-access',
@@ -381,8 +415,13 @@ try {
         })
         return
       }
+      if (req.url === '/api/auth/email/login') {
+        state.legacyLoginHit = true
+        sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: 'wrong endpoint' } })
+        return
+      }
       if (req.url === '/v2/account/keys') {
-        state.keyAuth = req.headers.authorization
+        state.keyCalls++
         sendJson(res, 200, { key: { id: 'key_email' }, secret: 'sk-fa-email-key' })
         return
       }
@@ -394,14 +433,15 @@ try {
     await adapter.login(loginContext({ method: 'email_login', email: 'existing@example.com', password: 'supersecret' }))
 
     assert.deepEqual(state.loginBody, { email: 'existing@example.com', password: 'supersecret' })
-    assert.equal(state.keyAuth, 'Bearer email-access')
+    assert.equal(state.legacyLoginHit, undefined, 'must use /api/auth/desktop/email/login, not the old endpoint')
+    assert.equal(state.keyCalls, 0, 'email_login must not call /v2/account/keys')
     const cred = store.data.get('fatiaoai-oauth')
     assert.equal(cred.access, 'email-access')
     assert.equal(cred.refresh, 'email-refresh')
     assert.equal(cred.email, 'existing@example.com')
     assert.equal(cred.plan, 'FatiaoAI')
-    assert.equal(cred.extra.consumerApiKey, 'sk-fa-email-key')
-    assert.equal(cred.extra.consumerKeyId, 'key_email')
+    assert.equal('consumerApiKey' in cred.extra, false, 'email_login must not persist consumerApiKey')
+    assert.equal('consumerKeyId' in cred.extra, false, 'email_login must not persist consumerKeyId')
   })
 
   await test('login email_login: invalid credentials map cleanly without echoing the password', async () => {
@@ -434,7 +474,7 @@ try {
     assert.equal(adapter.needsRefresh({ type: 'oauth', access: 'a', expires: now + 120_001 }, now), false)
   })
 
-  await test('refresh: rotates access + refresh while preserving the consumer key', async () => {
+  await test('refresh: rotates access + refresh, strips legacy consumer key fields, keeps Steam/origin metadata', async () => {
     const state = {}
     const mock = await startServer(async (req, res) => {
       if (req.url === '/api/auth/refresh') {
@@ -445,6 +485,11 @@ try {
           expiresIn: 7200,
           user: { email: 'rotated@example.com' },
         })
+        return
+      }
+      if (req.url.startsWith('/v2/account/keys/')) {
+        state.revokePath = req.url
+        sendJson(res, 200, {})
         return
       }
       sendJson(res, 404, {})
@@ -473,15 +518,17 @@ try {
     assert.equal(updated.refresh, 'rotated-refresh')
     assert.ok(updated.expires >= before + 7_200_000 && updated.expires <= after + 7_200_000)
     assert.equal(updated.email, 'rotated@example.com')
-    assert.equal(updated.extra.consumerApiKey, 'sk-fa-keep-me')
-    assert.equal(updated.extra.consumerKeyId, 'key_keep')
+    assert.equal('consumerApiKey' in updated.extra, false, 'refresh must strip legacy consumerApiKey')
+    assert.equal('consumerKeyId' in updated.extra, false, 'refresh must strip legacy consumerKeyId')
     assert.equal(updated.extra.steamId64, '76561198000000000')
     assert.equal(updated.extra.origin, mock.origin)
 
     const stored = store.data.get('fatiaoai-oauth')
     assert.equal(stored.access, 'rotated-access')
     assert.equal(stored.refresh, 'rotated-refresh')
-    assert.equal(stored.extra.consumerApiKey, 'sk-fa-keep-me')
+    assert.equal('consumerApiKey' in stored.extra, false)
+    assert.equal('consumerKeyId' in stored.extra, false)
+    await waitFor(() => state.revokePath === '/v2/account/keys/key_keep/revoke')
   })
 
   await test('refresh: 401 and invalid responses raise OAuthCredentialExpiredError', async () => {
@@ -553,10 +600,10 @@ try {
     const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
     const models = await adapter.listModels(
       { dataRoot: tempRoot, signal: new AbortController().signal },
-      oauthCred({ extra: { origin: mock.origin, consumerApiKey: 'sk-fa-models' } }),
+      oauthCred({ access: 'models-access-token', extra: { origin: mock.origin } }),
     )
 
-    assert.equal(state.auth, 'Bearer sk-fa-models')
+    assert.equal(state.auth, 'Bearer models-access-token', 'listModels must authenticate with the OAuth access token')
     assert.deepEqual(models.map((m) => m.id), ['gpt-4o-mini', 'claude-sonnet-4-5'])
     assert.deepEqual(models[0], {
       id: 'gpt-4o-mini',
@@ -595,7 +642,7 @@ try {
     const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
     const models = await adapter.listModels(
       { dataRoot: tempRoot, signal: new AbortController().signal },
-      oauthCred({ extra: { origin: mock.origin, consumerApiKey: 'sk-fa-reason' } }),
+      oauthCred({ extra: { origin: mock.origin } }),
     )
     const byId = Object.fromEntries(models.map((m) => [m.id, m]))
     assert.equal(byId['explicit-true'].reasoning, true)
@@ -661,7 +708,7 @@ try {
     const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
     const models = await adapter.listModels(
       { dataRoot: tempRoot, signal: new AbortController().signal },
-      oauthCred({ extra: { origin: mock.origin, consumerApiKey: 'sk-fa-exp' } }),
+      oauthCred({ extra: { origin: mock.origin } }),
     )
     const byId = Object.fromEntries(models.map((m) => [m.id, m]))
     assert.equal(byId['gpt-6-sol'].reasoning, false, 'explicit reasoning:false overrides gpt-6 id heuristic')
@@ -834,7 +881,7 @@ try {
     const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
     const listed = await adapter.listModels(
       { dataRoot: tempRoot, signal: new AbortController().signal },
-      oauthCred({ extra: { origin: mock.origin, consumerApiKey: 'sk-fa-free-first' } }),
+      oauthCred({ extra: { origin: mock.origin } }),
     )
     assert.deepEqual(listed.map((m) => m.id), expected, 'listModels: free first when server responds paid before free')
   })
@@ -1011,6 +1058,117 @@ try {
     }
   })
 
+  await test('fetchFatiaoAiPublicCatalog: ETag / If-None-Match / 304 revalidates and updates the cache', async () => {
+    clearFatiaoAiPublicCatalogCache()
+    const state = { calls: [], ifNoneMatch: [] }
+    const mock = await startServer(async (req, res) => {
+      if (req.url !== '/api/catalog/models') {
+        sendJson(res, 404, {})
+        return
+      }
+      const call = state.calls.length + 1
+      state.calls.push(call)
+      const inm = req.headers['if-none-match']
+      state.ifNoneMatch.push(inm === undefined ? undefined : String(inm))
+      if (call === 1) {
+        res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"v1"' })
+        res.end(JSON.stringify({ data: [{ id: 'model-v1', name: 'Model V1', active: true }] }))
+        return
+      }
+      if (call === 2) {
+        res.writeHead(304, { ETag: '"v1"' })
+        res.end()
+        return
+      }
+      if (call === 3) {
+        res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"v2"' })
+        res.end(JSON.stringify({ data: [{ id: 'model-v2', name: 'Model V2', active: true }] }))
+        return
+      }
+      if (call === 4) {
+        res.writeHead(304, { ETag: '"v3"' })
+        res.end()
+        return
+      }
+      if (call === 5 || call === 6) {
+        res.writeHead(304, {})
+        res.end()
+        return
+      }
+      sendJson(res, 500, {})
+    })
+    const origin = mock.origin
+
+    const first = await fetchFatiaoAiPublicCatalog({ origin })
+    assert.equal(first.fromFallback, false)
+    assert.deepEqual(first.models.map((m) => m.id), ['model-v1'])
+    assert.equal(state.ifNoneMatch[0], undefined, 'first request has no If-None-Match')
+
+    // Expired TTL must NOT delete models/etag before conditional revalidation.
+    const realNow = Date.now
+    let expiredResult
+    try {
+      const offset = PUBLIC_CATALOG_CACHE_TTL_MS + 100
+      Date.now = () => realNow() + offset
+      expiredResult = await fetchFatiaoAiPublicCatalog({ origin })
+    } finally {
+      Date.now = realNow
+    }
+    assert.equal(state.calls.length, 2, 'expired TTL revalidates once')
+    assert.equal(state.ifNoneMatch[1], '"v1"', 'expired TTL sends If-None-Match with cached ETag')
+    assert.equal(expiredResult.fromFallback, false)
+    assert.deepEqual(expiredResult.models.map((m) => m.id), ['model-v1'], '304 returns cached models')
+
+    // 304 refreshed the TTL: a normal call within 15s stays off the network.
+    const cached = await fetchFatiaoAiPublicCatalog({ origin })
+    assert.equal(state.calls.length, 2, '304 must refresh the cache TTL')
+    assert.deepEqual(cached.models.map((m) => m.id), ['model-v1'])
+
+    // forceRefresh sends the stored ETag; a 200 replaces models + ETag.
+    const replaced = await fetchFatiaoAiPublicCatalog({ origin, forceRefresh: true })
+    assert.equal(state.calls.length, 3)
+    assert.equal(state.ifNoneMatch[2], '"v1"')
+    assert.equal(replaced.fromFallback, false)
+    assert.deepEqual(replaced.models.map((m) => m.id), ['model-v2'])
+
+    // 304 with a non-empty ETag updates it; 304 without ETag keeps the previous one.
+    const revalidatedV2 = await fetchFatiaoAiPublicCatalog({ origin, forceRefresh: true })
+    assert.equal(state.calls.length, 4)
+    assert.equal(state.ifNoneMatch[3], '"v2"')
+    assert.equal(revalidatedV2.fromFallback, false)
+    assert.deepEqual(revalidatedV2.models.map((m) => m.id), ['model-v2'])
+
+    const noEtag = await fetchFatiaoAiPublicCatalog({ origin, forceRefresh: true })
+    assert.equal(state.calls.length, 5)
+    assert.equal(state.ifNoneMatch[4], '"v3"', '304 ETag header replaces the stored ETag')
+    assert.equal(noEtag.fromFallback, false)
+    assert.deepEqual(noEtag.models.map((m) => m.id), ['model-v2'])
+
+    const keepEtag = await fetchFatiaoAiPublicCatalog({ origin, forceRefresh: true })
+    assert.equal(state.calls.length, 6)
+    assert.equal(state.ifNoneMatch[5], '"v3"', '304 without ETag keeps the previous ETag')
+    assert.equal(keepEtag.fromFallback, false)
+    assert.deepEqual(keepEtag.models.map((m) => m.id), ['model-v2'])
+  })
+
+  await test('fetchFatiaoAiPublicCatalog: 304 without cached models falls back cleanly', async () => {
+    clearFatiaoAiPublicCatalogCache()
+    const mock = await startServer(async (req, res) => {
+      if (req.url !== '/api/catalog/models') {
+        sendJson(res, 404, {})
+        return
+      }
+      res.writeHead(304, { ETag: '"orphan"' })
+      res.end()
+    })
+    const result = await fetchFatiaoAiPublicCatalog({ origin: mock.origin })
+    assert.equal(result.fromFallback, true)
+    assert.deepEqual(
+      result.models.map((m) => m.id),
+      ['claude-sonnet-5-5', 'gpt-6.2-sol', 'deepseek-v4.1-flash'],
+    )
+  })
+
   await test('adapter.listModels also sends cache no-store + Cache-Control no-cache', async () => {
     let capturedInit
     const fetchFn = async (_input, init) => {
@@ -1056,16 +1214,16 @@ try {
   // forwardRequest
   // ───────────────────────────────────────────────────────────────────────────
 
-  await test('forwardRequest: forwards /v1/chat/completions with the consumer key, not the console JWT', async () => {
+  await test('forwardRequest: forwards to /oauth/v1/chat/completions with the OAuth access token', async () => {
     const state = { captured: [], stealHits: 0 }
     const mock = await startServer(async (req, res) => {
       const body = await readBody(req)
-      if (req.url === '/v1/chat/completions?stream=1') {
+      if (req.url === '/oauth/v1/chat/completions?stream=1') {
         state.captured.push({ url: req.url, headers: req.headers, body })
         sendJson(res, 200, { id: 'chatcmpl-1', choices: [{ message: { content: 'OK' } }] })
         return
       }
-      if (req.url === '/v1/redirect') {
+      if (req.url === '/oauth/v1/redirect') {
         res.writeHead(302, { Location: `${mock.origin}/steal` })
         res.end()
         return
@@ -1079,8 +1237,8 @@ try {
     })
 
     const cred = oauthCred({
-      access: 'console-jwt-must-not-leak',
-      extra: { origin: mock.origin, consumerApiKey: 'sk-fa-forward-secret', consumerKeyId: 'key_1' },
+      access: 'oauth-access-token',
+      extra: { origin: mock.origin },
     })
     let onResponseCalls = 0
     const ctx = {
@@ -1111,11 +1269,12 @@ try {
     })
 
     assert.equal(res.status, 200)
+    await res.text()
     assert.equal(onResponseCalls, 1)
     assert.equal(state.captured.length, 1)
     const captured = state.captured[0]
-    assert.equal(captured.url, '/v1/chat/completions?stream=1')
-    assert.equal(captured.headers.authorization, 'Bearer sk-fa-forward-secret')
+    assert.equal(captured.url, '/oauth/v1/chat/completions?stream=1')
+    assert.equal(captured.headers.authorization, 'Bearer oauth-access-token')
     assert.equal(captured.headers['content-type'], 'application/json')
     assert.equal(captured.headers.accept, 'text/event-stream')
     assert.equal(captured.headers['idempotency-key'], 'idem-1')
@@ -1133,63 +1292,198 @@ try {
         body: new Uint8Array(),
       }),
     )
-    assert.equal(state.stealHits, 0, 'redirect target must never receive the derived bearer key')
+    assert.equal(state.stealHits, 0, 'redirect target must never receive the bearer token')
   })
 
-  await test('forwardRequest: lazily mints a consumer key and retries once after a 401', async () => {
-    const state = { keyCalls: 0, keyAuths: [], forwardedAuth: null }
+  await test('forwardRequest: targets /oauth/v1/messages and /oauth/v1/responses with Bearer access', async () => {
+    const captured = []
     const mock = await startServer(async (req, res) => {
-      if (req.url === '/v2/account/keys') {
-        state.keyCalls++
-        state.keyAuths.push(req.headers.authorization)
-        if (state.keyCalls === 1) {
+      const body = await readBody(req)
+      if (req.url === '/oauth/v1/messages' || req.url === '/oauth/v1/responses') {
+        captured.push({ url: req.url, auth: req.headers.authorization, body })
+        sendJson(res, 200, { ok: true })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const cred = oauthCred({ access: 'messages-access-token', extra: { origin: mock.origin } })
+    const ctx = {
+      dataRoot: tempRoot,
+      signal: new AbortController().signal,
+      getCredential: async () => cred,
+      forceRefresh: async () => cred,
+      onResponse: async () => {},
+    }
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: makeStore() })
+
+    for (const path of ['/v1/messages', '/v1/responses']) {
+      const res = await adapter.forwardRequest(ctx, {
+        method: 'POST',
+        path,
+        search: '',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from('{}'),
+      })
+      assert.equal(res.status, 200)
+      await res.text()
+    }
+    assert.deepEqual(captured.map((c) => c.url), ['/oauth/v1/messages', '/oauth/v1/responses'])
+    assert.ok(captured.every((c) => c.auth === 'Bearer messages-access-token'))
+  })
+
+  await test('gateway 401: refreshes single-flight via /api/auth/refresh and retries /oauth/v1/chat/completions', async () => {
+    const state = { refreshCalls: 0, upstreamAuths: [] }
+    let releaseStale = null
+    let staleArrivals = 0
+    const staleGate = new Promise((resolve) => {
+      releaseStale = resolve
+    })
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/api/auth/refresh') {
+        state.refreshCalls++
+        await readBody(req)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        sendJson(res, 200, {
+          accessToken: 'refreshed-access-token',
+          refreshToken: 'refreshed-refresh-token',
+          expiresIn: 3600,
+        })
+        return
+      }
+      if (req.url === '/oauth/v1/chat/completions') {
+        await readBody(req)
+        state.upstreamAuths.push(req.headers.authorization)
+        if (req.headers.authorization === 'Bearer stale-access-token') {
+          staleArrivals++
+          if (staleArrivals >= 2) releaseStale()
+          await Promise.race([
+            staleGate,
+            new Promise((resolve) => {
+              const t = setTimeout(resolve, 1000)
+              t.unref?.()
+            }),
+          ])
           sendJson(res, 401, { error: { code: 'E_UNAUTHENTICATED', message: 'expired' } })
           return
         }
-        sendJson(res, 201, { key: { id: 'key_lazy' }, secret: 'sk-fa-lazy-secret' })
-        return
-      }
-      if (req.url === '/v1/chat/completions') {
-        state.forwardedAuth = req.headers.authorization
-        sendJson(res, 200, { ok: true })
+        if (req.headers.authorization === 'Bearer refreshed-access-token') {
+          sendJson(res, 200, { ok: true })
+          return
+        }
+        sendJson(res, 401, { error: { code: 'E_UNAUTHENTICATED', message: 'unexpected token' } })
         return
       }
       sendJson(res, 404, {})
     })
 
     const store = makeStore()
-    const stale = oauthCred({ access: 'stale-console-jwt', extra: { origin: mock.origin } })
-    await store.modify('fatiaoai-oauth', async () => stale)
-    const refreshed = oauthCred({ access: 'fresh-console-jwt', extra: { origin: mock.origin } })
-    let forceRefreshCalls = 0
-    const ctx = {
-      dataRoot: tempRoot,
-      signal: new AbortController().signal,
-      getCredential: async () => stale,
-      forceRefresh: async () => {
-        forceRefreshCalls++
-        return refreshed
-      },
-      onResponse: async () => {},
-    }
-    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
-
-    const res = await adapter.forwardRequest(ctx, {
-      method: 'POST',
-      path: '/chat/completions',
-      search: '',
-      headers: { 'content-type': 'application/json' },
-      body: Buffer.from('{}'),
+    const initial = oauthCred({
+      access: 'stale-access-token',
+      refresh: 'stale-refresh-token',
+      expires: Date.now() + 3_600_000,
+      extra: { origin: mock.origin },
     })
+    await store.modify('fatiaoai-oauth', async () => initial)
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    registerOAuthAdapter(adapter)
+    const gateway = await startOAuthGateway({ dataRoot: tempRoot, credentialStore: store })
+    try {
+      const call = () =>
+        fetch(`${gateway.baseUrl}/fatiaoai-oauth/chat/completions`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${gateway.bearer}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ messages: [] }),
+        })
+      const [r1, r2] = await Promise.all([call(), call()])
+      const [j1, j2] = await Promise.all([r1.json(), r2.json()])
+      assert.equal(r1.status, 200)
+      assert.equal(r2.status, 200)
+      assert.equal(j1.ok, true)
+      assert.equal(j2.ok, true)
+      assert.equal(state.refreshCalls, 1, 'concurrent 401s must share one /api/auth/refresh')
+      assert.equal(
+        state.upstreamAuths.filter((a) => a === 'Bearer stale-access-token').length,
+        2,
+        'both initial requests carry the stale OAuth access token',
+      )
+      assert.equal(
+        state.upstreamAuths.filter((a) => a === 'Bearer refreshed-access-token').length,
+        2,
+        'both retries carry the refreshed OAuth access token',
+      )
+      assert.equal(store.data.get('fatiaoai-oauth').access, 'refreshed-access-token')
+    } finally {
+      unregisterOAuthAdapter('fatiaoai-oauth')
+      await gateway.close()
+    }
+  })
 
+  await test('legacy credential: forwards with access to /oauth/v1, strips legacy keys, revokes keyId, closes cleanly', async () => {
+    const state = { forwardAuthorizations: [], revoke: null, keyCalls: 0 }
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/oauth/v1/chat/completions') {
+        await readBody(req)
+        state.forwardAuthorizations.push(req.headers.authorization)
+        sendJson(res, 200, { ok: true })
+        return
+      }
+      if (req.url === '/v2/account/keys/key_legacy/revoke') {
+        state.revoke = { auth: req.headers.authorization }
+        sendJson(res, 200, { ok: true })
+        return
+      }
+      if (req.url === '/v2/account/keys') {
+        state.keyCalls++
+        sendJson(res, 201, { key: { id: 'should_not_mint' }, secret: 'should-not-mint' })
+        return
+      }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore()
+    await store.modify('fatiaoai-oauth', async () =>
+      oauthCred({
+        access: 'legacy-access-token',
+        extra: {
+          origin: mock.origin,
+          consumerApiKey: 'sk-fa-legacy-key',
+          consumerKeyId: 'key_legacy',
+          steamId64: '76561198000000000',
+        },
+      }),
+    )
+    const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
+    const cred = store.data.get('fatiaoai-oauth')
+    const res = await adapter.forwardRequest(
+      {
+        dataRoot: tempRoot,
+        signal: new AbortController().signal,
+        getCredential: async () => cred,
+        forceRefresh: async () => cred,
+        onResponse: async () => {},
+      },
+      {
+        method: 'POST',
+        path: '/v1/chat/completions',
+        search: '',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from('{"messages":[]}'),
+      },
+    )
     assert.equal(res.status, 200)
-    assert.equal(forceRefreshCalls, 1)
-    assert.equal(state.keyCalls, 2)
-    assert.deepEqual(state.keyAuths, ['Bearer stale-console-jwt', 'Bearer fresh-console-jwt'])
-    assert.equal(state.forwardedAuth, 'Bearer sk-fa-lazy-secret')
+    await res.text()
+    assert.deepEqual(state.forwardAuthorizations, ['Bearer legacy-access-token'])
+    assert.equal(state.keyCalls, 0, 'legacy migration must not mint/re-mint consumer keys')
+    await waitFor(() => state.revoke !== null)
+    assert.equal(state.revoke.auth, 'Bearer legacy-access-token')
     const stored = store.data.get('fatiaoai-oauth')
-    assert.equal(stored.extra.consumerApiKey, 'sk-fa-lazy-secret')
-    assert.equal(stored.extra.consumerKeyId, 'key_lazy')
+    assert.ok(stored, 'legacy migration must keep the OAuth credential')
+    assert.equal('consumerApiKey' in stored.extra, false, 'legacy consumerApiKey must be stripped')
+    assert.equal('consumerKeyId' in stored.extra, false, 'legacy consumerKeyId must be stripped')
+    assert.equal(stored.extra.steamId64, '76561198000000000')
+    await stopServer(mock.server)
   })
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1408,25 +1702,35 @@ try {
     assert.equal(c.access, 'shared-access')
   })
 
-  await test('forwardRequest lazy mint: logout during in-flight mint never resurrects the credential', async () => {
-    let releaseMint = null
+  await test('legacy cleanup: logout during in-flight revoke never resurrects the credential', async () => {
+    let releaseRevoke = null
     let startedResolve
     const started = new Promise((resolve) => {
       startedResolve = resolve
     })
+    const state = { responded: false }
     const mock = await startServer(async (req, res) => {
-      if (req.url === '/v2/account/keys') {
+      if (req.url === '/oauth/v1/chat/completions') {
+        await readBody(req)
+        sendJson(res, 200, { ok: true })
+        return
+      }
+      if (req.url === '/v2/account/keys/key_late/revoke') {
         startedResolve()
         await new Promise((resolve) => {
-          releaseMint = resolve
+          releaseRevoke = resolve
         })
-        sendJson(res, 201, { key: { id: 'key_late' }, secret: 'sk-fa-late' })
+        sendJson(res, 200, { ok: true })
+        state.responded = true
         return
       }
       sendJson(res, 404, {})
     })
     const store = makeStore()
-    const cred = oauthCred({ access: 'jwt-no-key', extra: { origin: mock.origin } })
+    const cred = oauthCred({
+      access: 'legacy-late-access',
+      extra: { origin: mock.origin, consumerApiKey: 'sk-fa-late', consumerKeyId: 'key_late' },
+    })
     await store.modify('fatiaoai-oauth', async () => cred)
     const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
     const ctx = {
@@ -1436,17 +1740,20 @@ try {
       forceRefresh: async () => cred,
       onResponse: async () => {},
     }
-    const pending = adapter.forwardRequest(ctx, {
+    const res = await adapter.forwardRequest(ctx, {
       method: 'POST',
       path: '/chat/completions',
       search: '',
       headers: { 'content-type': 'application/json' },
       body: Buffer.from('{}'),
     })
+    assert.equal(res.status, 200)
+    await res.text()
     await started
     await store.delete('fatiaoai-oauth')
-    releaseMint()
-    await assert.rejects(() => pending, isExpiredError)
+    releaseRevoke()
+    await waitFor(() => state.responded)
+    await new Promise((resolve) => setTimeout(resolve, 10))
     assert.equal(store.data.has('fatiaoai-oauth'), false, 'logged-out account must stay logged out')
   })
 
@@ -1454,17 +1761,19 @@ try {
   // logout
   // ───────────────────────────────────────────────────────────────────────────
 
-  await test('logout: revokes the consumer key and the session best-effort (500 tolerated)', async () => {
-    const state = { revokePath: null, revokeAuth: null, logoutBody: null, logoutAuth: null }
+  await test('logout: revokes legacy consumerKeyId before /api/auth/logout best-effort (500 tolerated)', async () => {
+    const state = { revokePath: null, revokeAuth: null, logoutBody: null, logoutAuth: null, order: [] }
     const mock = await startServer(async (req, res) => {
       const body = await readBody(req)
       if (req.url.startsWith('/v2/account/keys/')) {
+        state.order.push('revoke')
         state.revokePath = req.url
         state.revokeAuth = req.headers.authorization
         sendJson(res, 500, { error: { code: 'E_INTERNAL', message: 'boom' } })
         return
       }
       if (req.url === '/api/auth/logout') {
+        state.order.push('logout')
         state.logoutBody = JSON.parse(body)
         state.logoutAuth = req.headers.authorization
         sendJson(res, 500, { error: { code: 'E_INTERNAL', message: 'boom' } })
@@ -1481,6 +1790,7 @@ try {
     const adapter = createFatiaoAiOAuthAdapter({ origin: mock.origin, credentialStore: store })
     await adapter.logout({ dataRoot: tempRoot, signal: new AbortController().signal })
 
+    assert.deepEqual(state.order, ['revoke', 'logout'], 'legacy key revoke must happen before session logout')
     assert.equal(state.revokePath, '/v2/account/keys/key%2Flogout/revoke')
     assert.equal(state.revokeAuth, 'Bearer console-jwt')
     assert.deepEqual(state.logoutBody, { refreshToken: 'console-refresh' })
@@ -1545,8 +1855,8 @@ try {
   // steam_ticket login + steam_bind while signed in + auto-connect
   // ───────────────────────────────────────────────────────────────────────────
 
-  await test('login steam_ticket: no email/password, persona label, FatiaoAI plan, forwards with minted key', async () => {
-    const state = { forwardAuth: null, ticketBody: null }
+  await test('login steam_ticket: no email/password, persona label, FatiaoAI plan, forwards with OAuth access', async () => {
+    const state = { forwardAuth: null, ticketBody: null, keyCalls: 0 }
     const mock = await startServer(async (req, res) => {
       const body = req.method === 'POST' ? await readBody(req) : ''
       if (req.url === '/api/auth/steam/ticket') {
@@ -1561,10 +1871,11 @@ try {
         return
       }
       if (req.url === '/v2/account/keys') {
+        state.keyCalls++
         sendJson(res, 201, { key: { id: 'key_steam' }, secret: 'sk-fa-steam-key' })
         return
       }
-      if (req.url === '/v1/chat/completions') {
+      if (req.url === '/oauth/v1/chat/completions') {
         state.forwardAuth = req.headers.authorization
         sendJson(res, 200, { ok: true })
         return
@@ -1586,7 +1897,9 @@ try {
     assert.equal(cred.email, undefined)
     assert.equal(cred.accountLabel, 'Steam Player One')
     assert.equal(cred.plan, 'FatiaoAI')
-    assert.equal(cred.extra.consumerApiKey, 'sk-fa-steam-key')
+    assert.equal(state.keyCalls, 0, 'steam_ticket must not call /v2/account/keys')
+    assert.equal('consumerApiKey' in cred.extra, false, 'steam_ticket must not persist consumerApiKey')
+    assert.equal('consumerKeyId' in cred.extra, false, 'steam_ticket must not persist consumerKeyId')
     assert.equal(cred.extra.authMethod, 'steam_ticket')
     assert.equal(cred.extra.steamId64, '76561198000000001')
 
@@ -1601,10 +1914,12 @@ try {
       { method: 'POST', path: '/v1/chat/completions', search: '', headers: { 'content-type': 'application/json' }, body: Buffer.from('{}') },
     )
     assert.equal(res.status, 200)
-    assert.equal(state.forwardAuth, 'Bearer sk-fa-steam-key')
+    await res.text()
+    assert.equal(state.forwardAuth, 'Bearer steam-console-access')
   })
 
   await test('login steam_ticket: permanentOwner gives Steam plan and Steam label fallback; missing ticket throws E_NO_STEAM', async () => {
+    let keyCalls = 0
     const mock = await startServer(async (req, res) => {
       if (req.url === '/api/auth/steam/ticket') {
         sendJson(res, 200, {
@@ -1616,6 +1931,7 @@ try {
         return
       }
       if (req.url === '/v2/account/keys') {
+        keyCalls++
         sendJson(res, 201, { key: { id: 'key_steam2' }, secret: 'sk-fa-steam-key2' })
         return
       }
@@ -1633,6 +1949,9 @@ try {
     assert.equal(cred.access, 'steam-token-alt')
     assert.equal(cred.plan, 'Steam')
     assert.equal(cred.accountLabel, 'Steam')
+    assert.equal(keyCalls, 0, 'steam_ticket must not call /v2/account/keys')
+    assert.equal('consumerApiKey' in cred.extra, false)
+    assert.equal('consumerKeyId' in cred.extra, false)
 
     const noTicket = createFatiaoAiOAuthAdapter({
       origin: mock.origin,
@@ -1642,8 +1961,8 @@ try {
     await assert.rejects(() => noTicket.login(loginContext({ method: 'steam_ticket' })), /E_NO_STEAM: Steam auth ticket unavailable/)
   })
 
-  await test('login steam_bind while signed in via steam_ticket: sends existing Bearer, reuses consumer key, upgrades to Steam+email', async () => {
-    const state = { bindAuth: null, bindBody: null, keyCalls: 0 }
+  await test('login steam_bind while signed in via steam_ticket: sends existing Bearer, revokes legacy key, upgrades to Steam+email', async () => {
+    const state = { bindAuth: null, bindBody: null, keyCalls: 0, revokePath: null, revokeAuth: null }
     const mock = await startServer(async (req, res) => {
       const body = req.method === 'POST' ? await readBody(req) : ''
       if (req.url === '/api/auth/steam/bind-email') {
@@ -1656,6 +1975,12 @@ try {
           user: { email: 'bound@example.com' },
           steam: { steamid64: '76561198000000001', permanent: true },
         })
+        return
+      }
+      if (req.url.startsWith('/v2/account/keys/')) {
+        state.revokePath = req.url
+        state.revokeAuth = req.headers.authorization
+        sendJson(res, 200, {})
         return
       }
       if (req.url === '/v2/account/keys') {
@@ -1683,15 +2008,17 @@ try {
     await adapter.login(loginContext({ method: 'steam_bind', email: 'bound@example.com', password: 'supersecret' }))
     assert.equal(state.bindAuth, 'Bearer existing-steam-access')
     assert.deepEqual(state.bindBody, { email: 'bound@example.com', password: 'supersecret', ticket: 'tickethex789' })
-    assert.equal(state.keyCalls, 0, 'existing consumer key must be reused for same steamId64')
+    assert.equal(state.keyCalls, 0, 'steam_bind must not mint a consumer key')
     const cred = store.data.get('fatiaoai-oauth')
     assert.equal(cred.access, 'bound-access')
     assert.equal(cred.email, 'bound@example.com')
     assert.equal(cred.accountLabel, 'bound@example.com')
     assert.equal(cred.plan, 'Steam')
-    assert.equal(cred.extra.consumerApiKey, 'sk-fa-existing-key')
-    assert.equal(cred.extra.consumerKeyId, 'key_existing')
+    assert.equal('consumerApiKey' in cred.extra, false, 'steam_bind must not persist consumerApiKey')
+    assert.equal('consumerKeyId' in cred.extra, false, 'steam_bind must not persist consumerKeyId')
     assert.equal(cred.extra.authMethod, 'steam_bind')
+    await waitFor(() => state.revokePath === '/v2/account/keys/key_existing/revoke')
+    assert.equal(state.revokeAuth, 'Bearer bound-access')
   })
 
   await test('readQuota: permanentOwner fallback drives Steam plan and bonus note has steamPermanent + hasEmail', async () => {
@@ -1717,15 +2044,21 @@ try {
   await test('logout sets opt-out; manual login clears it; auto-connect skips opted-out / signed-in / no-steam', async () => {
     const dir = join(tempRoot, 'ac-main')
     mkdirSync(dir, { recursive: true })
+    const state = { keyCalls: 0, legacyLoginHit: false }
     const mock = await startServer(async (req, res) => {
       const body = req.method === 'POST' ? await readBody(req) : ''
       if (req.url === '/v2/account/keys/key%2Flogout/revoke' || req.url.startsWith('/v2/account/keys/')) { sendJson(res, 200, {}); return }
       if (req.url === '/api/auth/logout') { sendJson(res, 200, {}); return }
-      if (req.url === '/api/auth/email/login') {
+      if (req.url === '/api/auth/desktop/email/login') {
         sendJson(res, 200, { accessToken: 'manual-access', refreshToken: 'manual-refresh', expiresIn: 3600, user: { email: 'manual@example.com' } })
         return
       }
-      if (req.url === '/v2/account/keys') { sendJson(res, 201, { key: { id: 'key_manual' }, secret: 'sk-fa-manual' }); return }
+      if (req.url === '/api/auth/email/login') {
+        state.legacyLoginHit = true
+        sendJson(res, 404, {})
+        return
+      }
+      if (req.url === '/v2/account/keys') { state.keyCalls++; sendJson(res, 201, { key: { id: 'key_manual' }, secret: 'sk-fa-manual' }); return }
       sendJson(res, 404, {})
     })
     const store = makeStore()
@@ -1755,6 +2088,12 @@ try {
     await adapter.login({ ...loginContext({ method: 'email_login', email: 'manual@example.com', password: 'supersecret' }), dataRoot: dir })
     assert.equal(isFatiaoAiAutoConnectOptedOut(dir), false)
     assert.equal(existsSync(join(dir, FATIAOAI_AUTOCONNECT_OPTOUT_FILENAME)), false)
+    assert.equal(state.legacyLoginHit, false, 'manual login uses /api/auth/desktop/email/login')
+    assert.equal(state.keyCalls, 0, 'manual login must not mint a consumer key')
+    const manualCred = store.data.get('fatiaoai-oauth')
+    assert.equal(manualCred.access, 'manual-access')
+    assert.equal('consumerApiKey' in manualCred.extra, false)
+    assert.equal('consumerKeyId' in manualCred.extra, false)
 
     // already signed in skip
     const signedInStore = makeStore()
@@ -1828,14 +2167,14 @@ try {
     assert.equal(sfLogin, 1)
   })
 
-  await test('tryAutoConnectFatiaoAiWithSteam: reuses the prefetched ticket in adapter.login (one Steam ticket fetch)', async () => {
+  await test('tryAutoConnectFatiaoAiWithSteam: reuses prefetched ticket, zero consumer-key calls, forwards to /oauth/v1', async () => {
     const dir = join(tempRoot, 'ac-prefetch')
     mkdirSync(dir, { recursive: true })
-    let ticketBody = null
+    const state = { ticketBody: null, keyCalls: 0, forwardAuth: null }
     const mock = await startServer(async (req, res) => {
       const body = req.method === 'POST' ? await readBody(req) : ''
       if (req.url === '/api/auth/steam/ticket') {
-        ticketBody = JSON.parse(body)
+        state.ticketBody = JSON.parse(body)
         sendJson(res, 200, {
           accessToken: 'prefetch-access',
           refreshToken: 'prefetch-refresh',
@@ -1845,7 +2184,13 @@ try {
         return
       }
       if (req.url === '/v2/account/keys') {
+        state.keyCalls++
         sendJson(res, 201, { key: { id: 'key_prefetch' }, secret: 'sk-fa-prefetch' })
+        return
+      }
+      if (req.url === '/oauth/v1/chat/completions') {
+        state.forwardAuth = req.headers.authorization
+        sendJson(res, 200, { ok: true })
         return
       }
       sendJson(res, 404, {})
@@ -1873,10 +2218,27 @@ try {
 
     assert.deepEqual(result, { connected: true, reason: 'connected' })
     assert.equal(ticketCalls, 1, 'Steam ticket must be fetched exactly once across auto-connect + login')
-    assert.deepEqual(ticketBody, { ticket: 'ticket-prefetch-1' })
+    assert.deepEqual(state.ticketBody, { ticket: 'ticket-prefetch-1' })
     const cred = store.data.get('fatiaoai-oauth')
     assert.ok(cred)
     assert.equal(cred.extra.authMethod, 'steam_ticket')
+    assert.equal(state.keyCalls, 0, 'auto-connect must make zero /v2/account/keys calls')
+    assert.equal('consumerApiKey' in cred.extra, false)
+    assert.equal('consumerKeyId' in cred.extra, false)
+
+    const fwd = await adapter.forwardRequest(
+      {
+        dataRoot: tempRoot,
+        signal: new AbortController().signal,
+        getCredential: async () => cred,
+        forceRefresh: async () => cred,
+        onResponse: async () => {},
+      },
+      { method: 'POST', path: '/v1/chat/completions', search: '', headers: { 'content-type': 'application/json' }, body: Buffer.from('{}') },
+    )
+    assert.equal(fwd.status, 200)
+    await fwd.text()
+    assert.equal(state.forwardAuth, 'Bearer prefetch-access')
   })
 
 

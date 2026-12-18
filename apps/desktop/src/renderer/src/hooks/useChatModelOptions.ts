@@ -92,8 +92,8 @@ let cachedHasLiveFatiaoCatalog = false
 // forced fetch must not kick off a second remote catalogue refresh in a loop.
 let liveRefreshDrivenReload = false
 
-export const FATIAOAI_LIVE_POLL_MS = 60_000
-export const FATIAOAI_LIVE_FOCUS_THROTTLE_MS = 5_000
+export const FATIAOAI_LIVE_POLL_MS = 30 * 60 * 1000
+export const FATIAOAI_LIVE_FOCUS_THROTTLE_MS = 5 * 60 * 1000
 
 const snapshotListeners = new Set<
   (snap: { options: ChatModelOption[]; loginPromptOptions: ChatModelOption[] }) => void

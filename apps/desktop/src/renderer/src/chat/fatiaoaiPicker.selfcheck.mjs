@@ -186,8 +186,8 @@ check(
 /* ── 1b. live catalogue snapshot patching ─────────────────────────────────── */
 
 check(
-  'live refresh constants are exported',
-  FATIAOAI_LIVE_POLL_MS === 60_000 && FATIAOAI_LIVE_FOCUS_THROTTLE_MS === 5_000,
+  'live refresh constants are exported and relaxed to 30m poll / 5m focus throttle',
+  FATIAOAI_LIVE_POLL_MS === 1_800_000 && FATIAOAI_LIVE_FOCUS_THROTTLE_MS === 300_000,
 )
 
 const fatiaoProviderNames = new Map([['fatiaoai-oauth', 'FatiaoAI']])

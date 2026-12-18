@@ -214,40 +214,12 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
           const latestOauth = latest as unknown as OAuthStoredCredential
           if (latestOauth.access !== usedAccess) return latestOauth
           if (!activeAdapter.refresh) return latestOauth
-          const staleConsumerKey =
-            providerId === 'fatiaoai-oauth' &&
-            typeof latestOauth.extra?.consumerApiKey === 'string'
-              ? latestOauth.extra.consumerApiKey
-              : undefined
           const refreshed = await activeAdapter.refresh(
             { dataRoot, signal: sharedSignal },
             latestOauth,
           )
-          let merged = { ...latestOauth, ...refreshed, type: 'oauth' } as OAuthStoredCredential
+          const merged = { ...latestOauth, ...refreshed, type: 'oauth' } as OAuthStoredCredential
           await persistRefreshed(providerId, latestOauth.access, merged)
-          if (providerId === 'fatiaoai-oauth' && staleConsumerKey !== undefined) {
-            // A 401 on `/v1/*` can mean the minted consumer key was revoked
-            // while the console JWT is still valid. Drop that stale key so the
-            // retry lazily mints a fresh one instead of looping 401 forever.
-            const clearStale = (cred: OAuthStoredCredential): OAuthStoredCredential => {
-              if (cred.extra?.consumerApiKey !== staleConsumerKey) return cred
-              const extra = { ...(cred.extra ?? {}) }
-              delete extra.consumerApiKey
-              delete extra.consumerKeyId
-              return { ...cred, extra }
-            }
-            merged = clearStale(merged)
-            try {
-              await credentialStore.modify(providerId, async (cur: Credential | undefined) => {
-                if (!cur || cur.type !== 'oauth') return cur
-                const oauth = cur as unknown as OAuthStoredCredential
-                const cleared = clearStale(oauth)
-                return cleared === oauth ? cur : (cleared as unknown as Credential)
-              })
-            } catch {
-              // Best effort; the returned merged credential is already cleared and will re-mint.
-            }
-          }
           return merged
         }, controller.signal)
       }
