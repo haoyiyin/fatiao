@@ -2,14 +2,17 @@
  * FatiaoAI OAuth adapter — id: 'fatiaoai-oauth'.
  *
  * FatiaoAI accounts are email + password accounts that may be linked to Steam.
- * Two sign-in methods share the same console session contract:
- *   - `steam_bind`:    POST /api/auth/steam/bind-email   (Steam ticket + email + password)
- *   - `email_login`:   POST /api/auth/email/login        (email + password)
+ * Three sign-in methods share the same console session contract:
+ *   - `steam_ticket`:  POST /api/auth/steam/ticket         (Steam ticket, auto-connect)
+ *   - `steam_bind`:    POST /api/auth/steam/bind-email     (Steam ticket + email + password)
+ *   - `email_login`:   POST /api/auth/desktop/email/login  (email + password; desktop OAuth session)
  *
- * After login the adapter mints a durable v2 consumer API key
- * (`POST /v2/account/keys`) so the local OAuth gateway can forward `/v1/*`
- * model calls with `Authorization: Bearer <consumerApiKey>` while the console
- * JWT (`accessToken`) never leaves the main process.
+ * Inference uses the OAuth `access` token directly: the local OAuth gateway
+ * forwards `/oauth/v1/*` model calls with `Authorization: Bearer <accessToken>`
+ * while the token never leaves the main process. Legacy v3.6.4 credentials
+ * carrying a minted consumer API key (`extra.consumerApiKey`) are migrated
+ * on first use: forwarded with `access` to `/oauth/v1/*`, the legacy fields
+ * are stripped from the store, and the old key is revoked best-effort.
  *
  * Invariants (see AGENTS.md §7):
  *  - Tokens/keys stay in the credential store; errors are sanitized and never
@@ -52,7 +55,6 @@ const QUOTA_TIMEOUT_MS = 10_000
 const LOGOUT_TIMEOUT_MS = 5_000
 const REFRESH_BUFFER_MS = 120_000
 const DEFAULT_EXPIRES_IN_SECONDS = 1800
-const CONSUMER_KEY_NAME = 'Fatiao Desktop'
 
 /** Structural view of `workshop/steamProfile.ts#SteamTicketResult`. */
 export type FatiaoSteamTicketResult = {
@@ -164,13 +166,6 @@ export function setFatiaoAiAutoConnectOptOut(dataRoot: string | undefined, opted
   } catch {
     // best-effort persistence, never throws
   }
-}
-
-type MintConsumerKeyResult = {
-  status: number
-  unauthorized: boolean
-  secret?: string
-  keyId?: string
 }
 
 type FatiaoBalances = {
@@ -325,11 +320,26 @@ async function fetchWithDeadline(
   const onAbort = (): void => controller.abort()
   parentSignal?.addEventListener('abort', onAbort, { once: true })
   const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs))
+  timer.unref?.()
   try {
     return await fetchFn(url, { ...init, signal: controller.signal })
   } finally {
     clearTimeout(timer)
     parentSignal?.removeEventListener('abort', onAbort)
+  }
+}
+
+/**
+ * Release an unused response body so undici keep-alive sockets are never left
+ * pinned open by fire-and-forget/best-effort requests (which otherwise block
+ * mock server shutdown and process exit in tests).
+ */
+async function discardResponseBody(res: Response | undefined): Promise<void> {
+  if (!res) return
+  try {
+    await res.body?.cancel()
+  } catch {
+    // Body already consumed/errored — nothing left to release.
   }
 }
 
@@ -537,6 +547,7 @@ export function toFatiaoAiOAuthModels(items: readonly FatiaoAiPublicCatalogItem[
 type PublicCatalogCacheEntry = {
   expiresAt: number
   models: FatiaoAiPublicCatalogItem[]
+  etag?: string
 }
 
 const publicCatalogCache = new Map<string, PublicCatalogCacheEntry>()
@@ -594,19 +605,16 @@ export async function fetchFatiaoAiPublicCatalog(opts?: {
   const fetchFn: typeof globalThis.fetch = opts?.fetchFn ?? globalThis.fetch
   const { cache, inFlight } = catalogCacheFor(fetchFn)
   const now = Date.now()
+  const cached = cache.get(origin)
 
-  if (opts?.forceRefresh !== true) {
-    const cached = cache.get(origin)
-    if (cached && cached.expiresAt > now) {
-      return {
-        models: cached.models.map((item) => ({
-          ...item,
-          ...(item.input !== undefined ? { input: [...item.input] } : {}),
-        })),
-        fromFallback: false,
-      }
+  if (opts?.forceRefresh !== true && cached && cached.expiresAt > now) {
+    return {
+      models: cached.models.map((item) => ({
+        ...item,
+        ...(item.input !== undefined ? { input: [...item.input] } : {}),
+      })),
+      fromFallback: false,
     }
-    if (cached) cache.delete(origin)
   }
 
   const pending = inFlight.get(origin)
@@ -623,19 +631,43 @@ export async function fetchFatiaoAiPublicCatalog(opts?: {
 
   const request = (async (): Promise<{ models: FatiaoAiPublicCatalogItem[]; fromFallback: boolean }> => {
     try {
+      const conditionalEtag =
+        cached && cached.models.length > 0 && cached.etag ? cached.etag : undefined
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        'Cache-Control': 'no-cache',
+      }
+      if (conditionalEtag) headers['If-None-Match'] = conditionalEtag
       const res = await fetchWithDeadline(
         fetchFn,
         `${origin}/api/catalog/models`,
         {
           method: 'GET',
-          headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+          headers,
           cache: 'no-store',
           redirect: 'error',
         },
         OAUTH_LIST_MODELS_TIMEOUT_MS,
         opts?.signal,
       )
-      if (!res.ok) return { models: fallbackPublicCatalogModels(), fromFallback: true }
+      if (res.status === 304) {
+        await discardResponseBody(res)
+        if (!cached || cached.models.length === 0) {
+          return { models: fallbackPublicCatalogModels(), fromFallback: true }
+        }
+        const nextEtag = res.headers.get('etag')?.trim() || cached.etag
+        cache.set(origin, {
+          expiresAt: Date.now() + PUBLIC_CATALOG_CACHE_TTL_MS,
+          models: cached.models,
+          etag: nextEtag,
+        })
+        return { models: cached.models, fromFallback: false }
+      }
+      if (!res.ok) {
+        await discardResponseBody(res)
+        return { models: fallbackPublicCatalogModels(), fromFallback: true }
+      }
+      const etag = res.headers.get('etag')?.trim() || undefined
       let payload: unknown
       try {
         payload = await res.json()
@@ -651,7 +683,11 @@ export async function fetchFatiaoAiPublicCatalog(opts?: {
         return { models: fallbackPublicCatalogModels(), fromFallback: true }
       }
       const models = parsed.map(catalogItemFromParsedRow)
-      cache.set(origin, { expiresAt: Date.now() + PUBLIC_CATALOG_CACHE_TTL_MS, models })
+      cache.set(origin, {
+        expiresAt: Date.now() + PUBLIC_CATALOG_CACHE_TTL_MS,
+        models,
+        etag,
+      })
       return { models, fromFallback: false }
     } catch {
       return { models: fallbackPublicCatalogModels(), fromFallback: true }
@@ -710,37 +746,62 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
     )
   }
 
-  async function mintConsumerApiKey(
+  // Legacy v3.6.4 consumer keys are revoked at most once per keyId per
+  // adapter instance (bounded), stripped from the store, and never block or
+  // break inference: every failure is swallowed.
+  const legacyCleanupAttempted = new Set<string>()
+  const LEGACY_CLEANUP_MAX = 128
+  async function cleanupLegacyConsumerKey(
     accessToken: string,
-    signal: AbortSignal | undefined,
-  ): Promise<MintConsumerKeyResult> {
-    const res = await fetchWithDeadline(
-      doFetch,
-      `${origin}/v2/account/keys`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Authorization: `Bearer ${accessToken}`,
+    keyId: string | undefined,
+    store?: FatiaoCredentialStore,
+  ): Promise<void> {
+    if (keyId) {
+      if (legacyCleanupAttempted.has(keyId)) return
+      legacyCleanupAttempted.add(keyId)
+      if (legacyCleanupAttempted.size > LEGACY_CLEANUP_MAX) {
+        const oldest = legacyCleanupAttempted.values().next().value
+        if (oldest) legacyCleanupAttempted.delete(oldest)
+      }
+    }
+    try {
+      const s = store ?? resolveStore()
+      await s.modify('fatiaoai-oauth', async (current) => {
+        if (!current || current.type !== 'oauth') return current
+        const base = current as unknown as OAuthStoredCredential
+        if (!base.extra || (!('consumerApiKey' in base.extra) && !('consumerKeyId' in base.extra))) {
+          return current
+        }
+        const extra: Record<string, unknown> = { ...base.extra }
+        delete extra.consumerApiKey
+        delete extra.consumerKeyId
+        return { ...base, type: 'oauth', extra } as unknown as Credential
+      })
+    } catch {
+      // Best-effort only.
+    }
+    if (!accessToken || !keyId) return
+    let res: Response | undefined
+    try {
+      res = await fetchWithDeadline(
+        doFetch,
+        `${origin}/v2/account/keys/${encodeURIComponent(keyId)}/revoke`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+          redirect: 'error',
         },
-        body: JSON.stringify({ name: CONSUMER_KEY_NAME }),
-        redirect: 'error',
-      },
-      API_TIMEOUT_MS,
-      signal,
-    )
-    if (!res.ok) {
-      return { status: res.status, unauthorized: res.status === 401 }
+        LOGOUT_TIMEOUT_MS,
+        undefined,
+      )
+    } catch {
+      // Swallow network/HTTP errors so inference is never delayed or broken.
+    } finally {
+      await discardResponseBody(res)
     }
-    const payload = asRecord(await res.json().catch(() => undefined))
-    const key = asRecord(payload.key)
-    return {
-      status: res.status,
-      unauthorized: false,
-      secret: asString(payload.secret),
-      keyId: asString(key.id),
-    }
+  }
+  function fireAndForgetLegacyCleanup(accessToken: string, keyId: string | undefined): void {
+    void cleanupLegacyConsumerKey(accessToken, keyId).catch(() => undefined)
   }
 
   async function refreshCredential(
@@ -774,9 +835,11 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           }
           const res = await postJson('/api/auth/refresh', { refreshToken }, undefined, sharedSignal)
           if (res.status === 401) {
+            await discardResponseBody(res)
             throw new OAuthCredentialExpiredError('FatiaoAI session expired')
           }
           if (!res.ok) {
+            await discardResponseBody(res)
             throw new Error(sanitizeOAuthError(`FatiaoAI refresh failed: ${res.status}`))
           }
           const data = asRecord(await res.json().catch(() => undefined))
@@ -791,11 +854,15 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
               : DEFAULT_EXPIRES_IN_SECONDS
           const user = asRecord(data.user)
           let saved: OAuthStoredCredential | undefined
+          let legacyKeyId: string | undefined
           await store.modify('fatiaoai-oauth', async (currentRaw2) => {
             if (!currentRaw2 || currentRaw2.type !== 'oauth') return currentRaw2
             const base = currentRaw2 as OAuthStoredCredential
+            legacyKeyId = asString(base.extra?.consumerKeyId)
             const email = asString(user.email) ?? base.email
             const extra: Record<string, unknown> = { ...(base.extra ?? {}) }
+            delete extra.consumerApiKey
+            delete extra.consumerKeyId
             if (typeof extra.origin !== 'string' || extra.origin.length === 0) extra.origin = origin
             const next = {
               ...base,
@@ -811,6 +878,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
             return next as unknown as Credential
           })
           if (!saved) throw new OAuthCredentialExpiredError('FatiaoAI account signed out')
+          if (legacyKeyId) fireAndForgetLegacyCleanup(accessToken, legacyKeyId)
           return saved
         },
         ctx.signal,
@@ -888,18 +956,14 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
       // existing credential BEFORE posting so we can attach its access token and
       // potentially reuse its consumer key.
       let existingAccess: string | undefined
-      let existingConsumerApiKey: string | undefined
       let existingConsumerKeyId: string | undefined
-      let existingSteamId: string | undefined
       if (method === 'steam_bind') {
         try {
           const existing = await store.read('fatiaoai-oauth')
           if (existing && existing.type === 'oauth') {
             const ex = existing as unknown as OAuthStoredCredential
             existingAccess = asString(ex.access)
-            existingConsumerApiKey = asString(ex.extra?.consumerApiKey)
             existingConsumerKeyId = asString(ex.extra?.consumerKeyId)
-            existingSteamId = asString(ex.extra?.steamId64)
           }
         } catch {
           existingAccess = undefined
@@ -982,7 +1046,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         payload = asRecord(await res.json().catch(() => undefined))
       } else {
         const res = await postJson(
-          '/api/auth/email/login',
+          '/api/auth/desktop/email/login',
           { email, password },
           undefined,
           ctx.signal,
@@ -1017,25 +1081,6 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
       const steamId64 = asString(rawSteamId !== undefined && rawSteamId !== null ? String(rawSteamId) : undefined)
       const steamPermanent = steam.permanent === true || steam.permanentOwner === true
 
-      const canReuse =
-        method === 'steam_bind' &&
-        Boolean(existingConsumerApiKey) &&
-        (!existingSteamId || !steamId64 || existingSteamId === steamId64)
-
-      let minted: MintConsumerKeyResult | undefined
-      if (canReuse) {
-        minted = { status: 201, unauthorized: false, secret: existingConsumerApiKey, keyId: existingConsumerKeyId }
-      } else {
-        try {
-          minted = await mintConsumerApiKey(access, ctx.signal)
-        } catch (err) {
-          if (err instanceof OAuthCredentialExpiredError) throw err
-          minted = undefined
-        }
-        if (minted?.unauthorized) {
-          throw new OAuthCredentialExpiredError('FatiaoAI session rejected while minting a consumer key')
-        }
-      }
 
       let accountLabel: string
       if (method === 'steam_ticket') {
@@ -1063,8 +1108,6 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
       const plan =
         method === 'steam_bind' ? 'Steam' : steamPermanent ? 'Steam' : 'FatiaoAI'
       const extra: Record<string, unknown> = { origin }
-      if (minted?.secret) extra.consumerApiKey = minted.secret
-      if (minted?.keyId) extra.consumerKeyId = minted.keyId
       if (steamId64) extra.steamId64 = steamId64
       extra.authMethod = method
 
@@ -1101,6 +1144,9 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         } as unknown as Credential
       })
 
+      if (!writeSkipped && method === 'steam_bind' && existingConsumerKeyId) {
+        fireAndForgetLegacyCleanup(access, existingConsumerKeyId)
+      }
       if (!writeSkipped && ctx.dataRoot) setFatiaoAiAutoConnectOptOut(ctx.dataRoot, false)
     },
 
@@ -1120,8 +1166,9 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
       const keyId = asString(stored.extra?.consumerKeyId)
 
       if (access.length > 0 && keyId) {
+        let res: Response | undefined
         try {
-          await fetchWithDeadline(
+          res = await fetchWithDeadline(
             doFetch,
             `${origin}/v2/account/keys/${encodeURIComponent(keyId)}/revoke`,
             {
@@ -1134,12 +1181,15 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           )
         } catch {
           // Remote revocation is best-effort; local logout always proceeds.
+        } finally {
+          await discardResponseBody(res)
         }
       }
 
       if (typeof stored.refresh === 'string' && stored.refresh.length > 0) {
+        let res: Response | undefined
         try {
-          await fetchWithDeadline(
+          res = await fetchWithDeadline(
             doFetch,
             `${origin}/api/auth/logout`,
             {
@@ -1157,6 +1207,8 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           )
         } catch {
           // Best-effort only.
+        } finally {
+          await discardResponseBody(res)
         }
       }
     },
@@ -1180,8 +1232,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
 
     async listModels(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<OAuthModelDef[]> {
       const fallback = () => markFallbackModelList([...FATIAOAI_FALLBACK_MODELS])
-      const token =
-        asString(cred.extra?.consumerApiKey) ?? asString(cred.access)
+      const token = asString(cred.access)
       try {
         const res = await fetchWithDeadline(
           doFetch,
@@ -1199,7 +1250,10 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
           OAUTH_LIST_MODELS_TIMEOUT_MS,
           ctx.signal,
         )
-        if (!res.ok) return fallback()
+        if (!res.ok) {
+          await discardResponseBody(res)
+          return fallback()
+        }
         const payload = asRecord(await res.json().catch(() => undefined))
         const rows = payload.data
         if (!Array.isArray(rows)) return fallback()
@@ -1222,39 +1276,23 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
     async forwardRequest(ctx: OAuthForwardContext, req: OAuthForwardRequest): Promise<Response> {
       const cred = await ctx.getCredential()
       if (!cred || cred.type !== 'oauth') throw new Error('FatiaoAI sign-in required')
-
-      let consumerApiKey = asString(cred.extra?.consumerApiKey) ?? ''
-      if (consumerApiKey.length === 0) {
-        let minted = await mintConsumerApiKey(cred.access, ctx.signal)
-        if (minted.unauthorized) {
-          const refreshed = await ctx.forceRefresh(cred.access)
-          minted = await mintConsumerApiKey(refreshed.access, ctx.signal)
-        }
-        if (!minted.secret) throw new Error('FatiaoAI consumer API key unavailable')
-        consumerApiKey = minted.secret
-        const store = resolveStore()
-        let persisted: OAuthStoredCredential | undefined
-        await store.modify('fatiaoai-oauth', async (current) => {
-          if (!current || current.type !== 'oauth') return current
-          const base = current as OAuthStoredCredential
-          const extra: Record<string, unknown> = {
-            ...(base.extra ?? {}),
-            consumerApiKey,
-            origin,
-          }
-          if (minted.keyId) extra.consumerKeyId = minted.keyId
-          const next = { ...base, type: 'oauth', extra } as unknown as OAuthStoredCredential
-          persisted = next
-          return next as unknown as Credential
-        })
-        if (!persisted) throw new OAuthCredentialExpiredError('FatiaoAI account signed out')
+      const stored = cred as unknown as OAuthStoredCredential
+      const accessToken = asString(stored.access) ?? ''
+      if (accessToken.length === 0) {
+        throw new OAuthCredentialExpiredError('FatiaoAI sign-in required')
+      }
+      const legacyKeyId = asString(stored.extra?.consumerKeyId)
+      if (stored.extra?.consumerApiKey !== undefined || stored.extra?.consumerKeyId !== undefined) {
+        fireAndForgetLegacyCleanup(accessToken, legacyKeyId)
       }
 
       const rawPath = typeof req.path === 'string' && req.path.length > 0 ? req.path : '/'
       const normalizedPath =
-        rawPath.startsWith('/v1/') || rawPath === '/v1'
+        rawPath === '/oauth/v1' || rawPath.startsWith('/oauth/v1/')
           ? rawPath
-          : '/v1/' + rawPath.replace(/^\/+/, '')
+          : rawPath === '/v1' || rawPath.startsWith('/v1/')
+            ? '/oauth' + rawPath
+            : '/oauth/v1/' + rawPath.replace(/^\/+/, '')
       const targetUrl = `${origin}${normalizedPath}${req.search || ''}`
 
       const dropHeaders = new Set([
@@ -1271,7 +1309,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         if (dropHeaders.has(lower)) continue
         headers[lower] = value
       }
-      headers.authorization = `Bearer ${consumerApiKey}`
+      headers.authorization = 'Bearer ' + accessToken
 
       const body =
         req.method === 'GET' || req.method === 'HEAD'
@@ -1302,8 +1340,7 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
         }
       }
 
-      const consumerApiKey = asString(current.extra?.consumerApiKey) ?? ''
-      let token = asString(current.access) ?? consumerApiKey
+      let token = asString(current.access) ?? ''
       if (!token) return emptySnapshot('expired', 'FatiaoAI credential expired')
 
       let res: Response
@@ -1314,16 +1351,21 @@ export function createFatiaoAiOAuthAdapter(opts?: CreateFatiaoAiAdapterOptions):
       }
 
       if (res.status === 401 && typeof current.refresh === 'string' && current.refresh.length > 0) {
+        await discardResponseBody(res)
         try {
           current = await refreshCredential(ctx, current)
-          token = asString(current.access) ?? consumerApiKey
+          token = asString(current.access) ?? ''
           res = await readBalanceWithTimeout(token, ctx.signal)
         } catch {
           return emptySnapshot('expired', 'FatiaoAI session expired')
         }
       }
-      if (res.status === 401) return emptySnapshot('expired', 'FatiaoAI session expired')
+      if (res.status === 401) {
+        await discardResponseBody(res)
+        return emptySnapshot('expired', 'FatiaoAI session expired')
+      }
       if (!res.ok) {
+        await discardResponseBody(res)
         return emptySnapshot('error', sanitizeOAuthError(`FatiaoAI balance request failed: ${res.status}`))
       }
 
