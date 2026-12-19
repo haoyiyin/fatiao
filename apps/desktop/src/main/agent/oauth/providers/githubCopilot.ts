@@ -6,6 +6,7 @@ import { markFallbackModelList, sanitizeOAuthError, fetchWithTimeout } from './s
 import { singleFlightRefresh } from './claude'
 
 const GITHUB_CLIENT_ID = 'Iv1.b507a08c87ecfe98' as const
+const COPILOT_LIST_MODELS_TIMEOUT_MS = 12_000
 
 interface GitHubCopilotOptions {
     enterpriseDomain?: string;
@@ -37,15 +38,30 @@ function resolveCopilotHosts(domain?: string) {
 async function pollForToken(oauthHost: string, apiHost: string, deviceCode: string, nowMs: number, signal?: AbortSignal, initialInterval?: number, expiresIn?: number): Promise<{ githubToken: string; access: string; tokenData: any; proxyEp: string; expires?: number }> {
     let attempts = 0;
     let interval = Math.max(1, Number(initialInterval) || 5);
+    let consecutiveNetworkFailures = 0;
     const deadline = expiresIn ? Math.min(15 * 60_000, expiresIn * 1000) + nowMs : nowMs + 15 * 60_000;
     while (attempts < 60) {
         if (signal?.aborted || Date.now() > deadline) throw new Error('Device code expired');
-        const res = await fetch(`${oauthHost}/login/oauth/access_token`, {
-            method: 'POST',
-            headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'GitHubCopilotChat/0.35.0' },
-            body: new URLSearchParams({ client_id: GITHUB_CLIENT_ID, grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: deviceCode }),
-            signal,
-        });
+        let res: Response;
+        try {
+            res = await fetch(`${oauthHost}/login/oauth/access_token`, {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'GitHubCopilotChat/0.35.0' },
+                body: new URLSearchParams({ client_id: GITHUB_CLIENT_ID, grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: deviceCode }),
+                signal,
+            });
+        } catch (err) {
+            if (signal?.aborted) throw err;
+            consecutiveNetworkFailures++;
+            if (consecutiveNetworkFailures >= 5) throw new Error(`Device code poll failed: ${sanitizeOAuthError(err instanceof Error ? err.message : String(err))}`);
+            if (Date.now() > deadline) throw new Error('Device code expired');
+            await abortAwareSleep(signal, interval * 1000);
+            attempts++;
+            if (signal?.aborted) throw new Error('Login cancelled');
+            continue;
+        }
+        // A valid HTTP response resets the transient-network-error streak.
+        consecutiveNetworkFailures = 0;
         const text = await res.text().catch(() => '');
         let data: any;
         try {
@@ -292,16 +308,19 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 if (!isTestOrigin && !allowedOrigins.some(o => o instanceof RegExp ? o.test(origin) : o === origin)) throw new Error(`Disallowed origin: ${origin}`)
             } else {
                 let normalizedPath = path
-                if (normalizedPath.startsWith('/v1')) {
-                    if (proxyEp.endsWith('/v1')) {
-                        normalizedPath = normalizedPath.slice(3)
-                    }
+                // Copilot's proxy serves chat/models/responses at the root (no /v1);
+                // Anthropic messages still lives under /v1/messages.
+                if (
+                    normalizedPath.startsWith('/v1') &&
+                    (proxyEp.endsWith('/v1') || /^\/v1\/(?:chat\/completions|models|responses)(?:\/|$)/.test(normalizedPath))
+                ) {
+                    normalizedPath = normalizedPath.slice(3)
                 }
                 path = `${proxyEp}${normalizedPath}${req.search ?? ''}`
             }
 
             const access = cred.access
-            const stripHeaders = ['authorization', 'cookie', 'host', 'connection', 'transfer-encoding'];
+            const stripHeaders = ['authorization', 'cookie', 'host', 'connection', 'transfer-encoding', 'user-agent', 'editor-version', 'editor-plugin-version', 'copilot-integration-id'];
             const filteredHeaders: Record<string, string> = {};
             for (const [k, v] of Object.entries(req.headers)) {
                 if (!stripHeaders.includes(k.toLowerCase())) filteredHeaders[k] = v;
@@ -337,20 +356,19 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
                 { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 }
             ])
-            const effectiveDomain = cred.enterpriseDomain ?? opts?.enterpriseDomain
-            const hosts = resolveCopilotHosts(effectiveDomain)
             const resolveProxyEp = (c: OAuthStoredCredential) => (typeof c.extra?.proxyEp === 'string' && c.extra.proxyEp) || deriveProxyEp({ token: c.access }) || 'https://api.individual.githubcopilot.com'
 
             const requestModels = (c: OAuthStoredCredential) => fetchWithTimeout(`${resolveProxyEp(c)}/models`, {
                 headers: {
                     Authorization: `Bearer ${c.access}`,
+                    'Accept': 'application/json',
                     'User-Agent': 'GitHubCopilotChat/0.35.0',
                     'Editor-Version': 'vscode/1.107.0',
                     'Editor-Plugin-Version': 'copilot-chat/0.35.0',
                     'Copilot-Integration-Id': 'vscode-chat',
                     'X-GitHub-Api-Version': '2026-06-01'
                 }
-            }, ctx.signal)
+            }, ctx.signal, COPILOT_LIST_MODELS_TIMEOUT_MS)
 
             try {
                 let res = await requestModels(cred)
@@ -361,32 +379,64 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                     const renewed = await adapter.refresh(ctx, cred)
                     res = await requestModels(renewed ?? cred)
                 }
-                if (!res.ok) throw new Error(`listModels failed: ${res.status}`)
+                if (!res.ok) {
+                    console.warn('[github-copilot] listModels fallback:', { reason: 'http', status: res.status })
+                    return fallbackList()
+                }
                 const data = await res.json()
                 const models = Array.isArray(data.data) ? data.data : []
                 const fallbackModels = fallbackList()
-                const mapped: any[] = []
+                const allChat: any[] = []
+                const pickerEnabled: any[] = []
                 const seen = new Set<string>()
+                const skipped = { invalidId: 0, nonChat: 0, pickerDisabled: 0, policyDisabled: 0, duplicate: 0 }
                 for (const m of models) {
                   const rawId = typeof m?.id === 'string' ? m.id.trim() : typeof m?.model === 'string' ? m.model.trim() : '';
-                  if (!rawId) continue;
-                  if (m.capabilities?.type && m.capabilities.type !== 'chat') continue;
-                  if (m.policy?.state === 'unconfigured') continue;
-                  if (seen.has(rawId)) continue;
+                  if (!rawId) { skipped.invalidId++; continue; }
+                  if (m.capabilities?.type && m.capabilities.type !== 'chat') { skipped.nonChat++; continue; }
+                  // Copilot Free reports model_picker_enabled:false on every chat model;
+                  // keep them in allChat and only prefer the picker subset when non-empty.
+                  const pickerOff = m.model_picker_enabled === false;
+                  if (pickerOff) skipped.pickerDisabled++;
+                  if (m.policy?.state === 'unconfigured' || m.policy?.state === 'disabled') { skipped.policyDisabled++; continue; }
+                  if (seen.has(rawId)) { skipped.duplicate++; continue; }
                   seen.add(rawId);
                   const supports = m.capabilities?.supports;
-                  mapped.push({
+                  let api: string = 'openai-completions';
+                  if (Array.isArray(m.supported_endpoints) && m.supported_endpoints.length > 0) {
+                    if (m.supported_endpoints.includes('/chat/completions')) api = 'openai-completions';
+                    else if (m.supported_endpoints.includes('/v1/messages')) api = 'anthropic-messages';
+                    else if (m.supported_endpoints.includes('/responses')) api = 'openai-responses';
+                  }
+                  const entry = {
                     id: rawId,
                     name: m.name || m.display_name || rawId || 'Unknown Model',
-                    api: 'openai-completions',
+                    api,
                     reasoning: Boolean(supports?.adaptive_thinking || (Array.isArray(supports?.reasoning_effort) && supports.reasoning_effort.length > 0) || isReasoningModelId(rawId)),
                     input: (supports?.vision === true || m.capabilities?.limits?.vision) ? ['text', 'image'] : ['text'],
                     contextWindow: m.capabilities?.limits?.max_context_window_tokens ?? m.capabilities?.limits?.max_prompt_tokens ?? m.context_window ?? m.max_input_tokens ?? 200000,
                     maxTokens: m.capabilities?.limits?.max_output_tokens ?? m.max_output_tokens ?? 16384
-                  })
+                  }
+                  allChat.push(entry)
+                  if (!pickerOff) pickerEnabled.push(entry)
                 }
-                return mapped.length > 0 ? mapped : fallbackModels
-            } catch {
+                if (pickerEnabled.length > 0) return pickerEnabled
+                if (allChat.length > 0) return allChat
+                if (models.length > 0) {
+                    console.warn('[github-copilot] listModels fallback:', {
+                        reason: 'filtered',
+                        status: res.status,
+                        raw: models.length,
+                        mapped: 0,
+                        skipped
+                    })
+                }
+                return fallbackModels
+            } catch (err) {
+                console.warn('[github-copilot] listModels fallback:', {
+                    reason: 'error',
+                    error: sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+                })
                 return fallbackList()
             }
         }

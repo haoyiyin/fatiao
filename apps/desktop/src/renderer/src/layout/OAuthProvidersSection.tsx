@@ -7,7 +7,10 @@ import { OAuthModelsModal } from './OAuthModelsModal'
 import { FatiaoTopupModal } from './FatiaoTopupModal'
 import {
   FatiaoSharingModal,
+  formatUsdFromUnits,
   normalizeSharingSnapshot,
+  parseUnitsString,
+  parseUsdToUnits,
   sharingMasterState,
   sharingProviderState,
 } from './FatiaoSharingModal'
@@ -825,6 +828,10 @@ export function OAuthProvidersSection(
     fatiaoStatusInfo &&
       (fatiaoStatusInfo.status === 'expired' || fatiaoStatusInfo.status === 'action_required'),
   )
+  const sharingAvailableUnits =
+    parseUnitsString(sharingStatus?.earnings?.availableUnits) ??
+    parseUsdToUnits(sharingStatus?.earnings?.availableUsd ?? '') ??
+    0n
   useEffect(() => {
     if (!fatiaoActiveConnected) setFatiaoMenuOpen(false)
   }, [fatiaoActiveConnected])
@@ -1157,7 +1164,7 @@ export function OAuthProvidersSection(
             {sharingMasterState(sharingStatus) === 'on' ? t(locale, 'oauth.sharing.statusOn') : t(locale, 'oauth.sharing.statusPaused')}
           </span>
           <span className="ft-sharing-earnings" data-ft-sharing-earnings-amount="1">
-            {t(locale, 'oauth.sharing.earningsSummary', { amount: formatUsdAmount(sharingStatus?.earnings?.availableUsd ?? 0) })}
+            {t(locale, 'oauth.sharing.earningsSummary', { amount: formatUsdFromUnits(sharingAvailableUnits) })}
           </span>
           <button
             type="button"
@@ -1438,6 +1445,12 @@ export function OAuthProvidersSection(
             </div>
           </div>
 
+          {selectedProviderId === 'claude-oauth' && (
+            <div className="ft-oauth-soft-warning" data-ft-oauth-claude-warning="1" role="note">
+              {t(locale, 'oauth.claude.riskWarning')}
+            </div>
+          )}
+
           {loginError && <div className="ft-oauth-login-error" data-ft-oauth-login-error="1">{loginError}</div>}
 
           {pending && pending.providerId === selectedProviderId && (
@@ -1603,6 +1616,11 @@ export function OAuthProvidersSection(
                         <a href="#" onClick={(e) => { e.preventDefault(); void openExternal(statusInfo.actionUrl!) }}>{statusInfo.actionLabel}</a>
                       )}
                     </div>
+                    {row.id === 'claude-oauth' && (
+                      <div className="ft-oauth-soft-warning ft-oauth-soft-warning--compact" data-ft-oauth-claude-row-warning="1" role="note">
+                        {t(locale, 'oauth.claude.riskWarningShort')}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="ft-oauth-row-right">

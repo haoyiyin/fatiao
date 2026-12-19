@@ -614,6 +614,15 @@ export class SharingManager {
       }
     } catch (err) {
       const code = err instanceof RelayDispatchError ? err.code : 'upstream_error'
+      const message = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      console.warn('[fatiao-sharing] relay dispatch failed', {
+        requestId,
+        modelId,
+        vendor,
+        adapterId: mapping.adapterId,
+        code,
+        message,
+      })
       fail(code)
     } finally {
       this.inFlight.delete(requestId)

@@ -227,6 +227,23 @@ function historyAmountText(amountUsd: string, amountUnits = ''): string {
   return units === null ? '$0.00' : formatUsdFromUnits(units)
 }
 
+/**
+ * Format an ISO-8601 timestamp for display in the history rows. Date-only
+ * strings (`2026-01-01`) and unparseable input are returned unchanged; the
+ * exact raw value stays available via the row's `title` tooltip.
+ */
+export function formatHistoryTimestamp(raw: string, locale: string): string {
+  const text = raw.trim()
+  if (!text || !/T\d{2}:\d{2}/.test(text)) return raw
+  const date = new Date(text)
+  if (Number.isNaN(date.getTime())) return raw
+  try {
+    return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+  } catch {
+    return raw
+  }
+}
+
 function makeIdempotencyKey(prefix: string): string {
   const cryptoObj = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
   const suffix = typeof cryptoObj?.randomUUID === 'function'
@@ -287,6 +304,7 @@ export function FatiaoSharingModal({
   const addressValid = isValidBscAddress(address)
 
   const withdrawAmountError = ((): string | null => {
+    if (busy) return null
     if (!withdrawAmount.trim()) return null
     if (withdrawUnits === null || withdrawUnits <= 0n) return t(locale, 'oauth.sharing.amountInvalid')
     if (withdrawUnits > availableUnits) return t(locale, 'oauth.sharing.amountExceeds', { amount: formatUsdFromUnits(availableUnits) })
@@ -295,6 +313,7 @@ export function FatiaoSharingModal({
   })()
 
   const transferAmountError = ((): string | null => {
+    if (busy) return null
     if (!transferAmount.trim()) return null
     if (transferUnits === null || transferUnits <= 0n) return t(locale, 'oauth.sharing.amountInvalid')
     if (availableUnits <= 0n) return t(locale, 'oauth.sharing.insufficient')
@@ -354,10 +373,10 @@ export function FatiaoSharingModal({
         setErrorText(resultError(raw))
         return
       }
+      if (openRef.current) setWithdrawAmount('')
       await applyResult(raw)
       if (openRef.current) {
         setSuccessText(t(locale, 'oauth.sharing.withdrawSuccess'))
-        setWithdrawAmount('')
       }
     } catch {
       if (openRef.current) setErrorText(t(locale, 'oauth.sharing.actionFailed'))
@@ -385,12 +404,14 @@ export function FatiaoSharingModal({
         setErrorText(resultError(raw))
         return
       }
+      if (openRef.current) {
+        setTransferAmount('')
+        setTransferConfirmed(false)
+      }
       await applyResult(raw)
       onBalanceChanged()
       if (openRef.current) {
         setSuccessText(t(locale, 'oauth.sharing.transferSuccess'))
-        setTransferAmount('')
-        setTransferConfirmed(false)
       }
     } catch {
       if (openRef.current) setErrorText(t(locale, 'oauth.sharing.actionFailed'))
@@ -420,7 +441,7 @@ export function FatiaoSharingModal({
             <span className="ft-sharing-summary-label">{t(locale, 'oauth.sharing.available')}</span>
             <span className="ft-sharing-summary-amount">{formatUsdFromUnits(availableUnits)}</span>
           </div>
-          {settledUnits > 0n && (
+          {settledUnits > 0n && committedUnits > 0n && (
             <div className="ft-sharing-summary-item">
               <span>{t(locale, 'oauth.sharing.pending')}</span>
               <span>{formatUsdFromUnits(settledUnits)}</span>
@@ -523,7 +544,7 @@ export function FatiaoSharingModal({
                   <span>{historyAmountText(payout.netUsd.trim() || payout.grossUsd)}</span>
                   <span>{payout.destinationAddress}</span>
                   <span>{payout.status}</span>
-                  <span>{payout.createdAt}</span>
+                  <span title={payout.createdAt}>{formatHistoryTimestamp(payout.createdAt, locale)}</span>
                   {payout.txHash && <span>{payout.txHash}</span>}
                   {payout.failureReason && <span className="ft-sharing-history-failure" data-ft-sharing-payout-failure="1">{payout.failureReason}</span>}
                 </div>
@@ -583,7 +604,7 @@ export function FatiaoSharingModal({
               ) : transfers.map((transfer, idx) => (
                 <div key={transfer.id || idx} className="ft-sharing-history-row">
                   <span>{historyAmountText(transfer.amountUsd, transfer.amountUnits)}</span>
-                  <span>{transfer.createdAt}</span>
+                  <span title={transfer.createdAt}>{formatHistoryTimestamp(transfer.createdAt, locale)}</span>
                 </div>
               ))}
             </div>
