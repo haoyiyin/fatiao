@@ -7,7 +7,8 @@
  * run: node --import tsx apps/desktop/src/main/agent/oauth/sharing/relayProtocol.selfcheck.mjs
  */
 import assert from 'node:assert/strict'
-import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES } from './relayProtocol.ts'
+import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses } from './relayProtocol.ts'
+import { cacheThinkingSignature, lookupThinkingSignature, clearThinkingSignatureCache } from '../providers/claude.ts'
 
 let n = 0
 const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++ }
@@ -207,4 +208,107 @@ await expectCode('upstream_error', () => sseRes(['data: {"id":"x","choices":[{"d
   ok(src.slice(0, usageIdx).trimEnd().endsWith('}'), 'usage dedented after else close')
 }
 eq(MAX_RELAY_RESPONSE_BYTES, 4 * 1024 * 1024)
+// reasoning_effort / thinking budget / include / prompt_cache_key forwarding
+{
+  const out = translateToResponses({ messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'high', prompt_cache_key: 'pc-1' }, 'up', 'openai')
+  eq(out.reasoning.effort, 'high')
+  ok(out.include.includes('reasoning.encrypted_content'), 'responses include encrypted reasoning')
+  eq(out.prompt_cache_key, 'pc-1')
+  const derived = translateToResponses({ messages: [{ role: 'user', content: 'hi' }], session_id: 'sess-abc' }, 'up', 'openai')
+  eq(derived.prompt_cache_key, 'sess-abc', 'session id derives stable prompt_cache_key')
+  const nestedReasoning = translateToResponses({ messages: [{ role: 'user', content: 'hi' }], reasoning: { effort: 'medium' } }, 'up', 'openai')
+  eq(nestedReasoning.reasoning.effort, 'medium')
+
+  const low = translateToResponses({ system: 's', messages: [{ role: 'user', content: 'hi' }], thinking: { type: 'enabled', budget_tokens: 1024 } }, 'up', 'anthropic')
+  eq(low.reasoning.effort, 'low')
+  const medium = translateToResponses({ system: 's', messages: [{ role: 'user', content: 'hi' }], thinking: { type: 'enabled', budget_tokens: 4096 } }, 'up', 'anthropic')
+  eq(medium.reasoning.effort, 'medium')
+  const high = translateToResponses({ system: 's', messages: [{ role: 'user', content: 'hi' }], thinking: { type: 'enabled', budget_tokens: 16000 } }, 'up', 'anthropic')
+  eq(high.reasoning.effort, 'high')
+  const cfg = translateToResponses({ system: 's', messages: [{ role: 'user', content: 'hi' }], output_config: { effort: 'high' } }, 'up', 'anthropic')
+  eq(cfg.reasoning.effort, 'high')
+}
+// preserve historical encrypted reasoning items
+{
+  const item = { type: 'reasoning', encrypted_content: 'enc-123', summary: [{ type: 'summary_text', text: 'x' }] }
+  const out = translateToResponses({
+    messages: [
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: 'ok', reasoning: [item] },
+      { role: 'user', content: 'again' },
+    ],
+  }, 'up', 'openai')
+  ok(out.input.some((i) => i.type === 'reasoning' && i.encrypted_content === 'enc-123'), 'encrypted reasoning item preserved')
+  const out2 = translateToResponses({ messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', reasoning_items: [item] }] }, 'up', 'openai')
+  ok(out2.input.some((i) => i.type === 'reasoning' && i.encrypted_content === 'enc-123'), 'reasoning_items preserved')
+}
+// OpenAI-protocol client calling Anthropic: response caches signature, next turn restores it
+{
+  clearThinkingSignatureCache()
+  const sessionKey = 'sess-relay-sig'
+  const first = await run({
+    vendor: 'openai', nativeApi: 'anthropic-messages', stream: false,
+    body: { model: 'cat-model', messages: [{ role: 'user', content: 'hi' }], max_tokens: 100, prompt_cache_key: sessionKey },
+    responder: () => jsonRes({
+      id: 'm1',
+      content: [
+        { type: 'thinking', thinking: 'relay thought', signature: 'sig-relay-1' },
+        { type: 'text', text: 'answer' },
+      ],
+      usage: { input_tokens: 5, output_tokens: 3 },
+    }),
+  })
+  eq(first.result.usage.input_tokens, 5)
+  eq(lookupThinkingSignature(sessionKey, 'relay thought'), 'sig-relay-1', 'anthropic response signature cached')
+  const second = await run({
+    vendor: 'openai', nativeApi: 'anthropic-messages', stream: false,
+    body: {
+      model: 'cat-model',
+      max_tokens: 100,
+      prompt_cache_key: sessionKey,
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: 'answer', reasoning_content: 'relay thought' },
+        { role: 'user', content: 'again' },
+      ],
+    },
+    responder: () => jsonRes({ id: 'm2', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 5, output_tokens: 2 } }),
+  })
+  const assistant = second.seenBody.messages.find((m) => m.role === 'assistant')
+  const thinkingBlock = assistant.content.find((b) => b.type === 'thinking')
+  ok(thinkingBlock, 'reasoning_content translated to thinking block')
+  eq(thinkingBlock.thinking, 'relay thought')
+  eq(thinkingBlock.signature, 'sig-relay-1', 'cached signature restored on next turn')
+}
+// onUpstreamResponse callback observes 429 and 200 responses with provider id
+{
+  const seen = []
+  let err
+  try {
+    await executeRelayDispatch({
+      vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u',
+      requestBody: oaiReq, signal: new AbortController().signal, getCredential: async () => ({}),
+      providerId: 'prov-x',
+      callAdapter: async () => jsonRes({}, 429),
+      onUpstreamResponse: (info) => { seen.push({ providerId: info.providerId, status: info.status, headers: info.headers, hasResponse: info.response instanceof Response }) },
+    })
+  } catch (e) { err = e }
+  eq(err?.code, 'busy')
+  eq(seen.length, 1)
+  eq(seen[0].providerId, 'prov-x')
+  eq(seen[0].status, 429)
+  ok(seen[0].headers instanceof Headers)
+  eq(seen[0].hasResponse, true)
+
+  const seen2 = []
+  const okRes = await executeRelayDispatch({
+    vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u',
+    requestBody: oaiReq, signal: new AbortController().signal, getCredential: async () => ({}),
+    providerId: 'prov-y',
+    callAdapter: async () => jsonRes({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }),
+    onUpstreamResponse: async (info) => { seen2.push(info.status) },
+  })
+  eq(okRes.usage.input_tokens, 1)
+  deep(seen2, [200])
+}
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)

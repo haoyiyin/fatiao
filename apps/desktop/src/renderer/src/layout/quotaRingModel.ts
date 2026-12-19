@@ -180,8 +180,29 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
     quotaSupport: 'active',
     usageUrl: 'https://fatiaoai.com/console',
     endpoints: ['fatiaoai.com']
+  },
+  // Appended after FatiaoAI so catalog[0] stays `chatgpt-api`.
+  {
+    id: 'omp-pass',
+    displayName: 'OMP Pass',
+    authKinds: ['pkce'],
+    quotaSupport: 'hybrid',
+    usageUrl: 'https://pass.omp.sh',
+    endpoints: ['auth.stencil.so', 'cloud.stencil.so']
   }
 ]
+
+export const SHARING_ELIGIBLE_PROVIDER_IDS = [
+  'claude-oauth',
+  'chatgpt-api',
+  'google-antigravity-acp',
+  'deepseek-oauth',
+  'omp-pass',
+] as const
+
+export function isSharingEligibleProvider(providerId: string): boolean {
+  return (SHARING_ELIGIBLE_PROVIDER_IDS as readonly string[]).includes(providerId)
+}
 
 export const FATIAOAI_OAUTH_PROVIDER_ID = 'fatiaoai-oauth'
 

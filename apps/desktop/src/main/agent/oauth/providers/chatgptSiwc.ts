@@ -6,10 +6,12 @@ import { join } from 'node:path'
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import * as os from 'node:os'
+import * as zlib from 'node:zlib'
 import { getOAuthCredentialStore } from '../storeRef'
 import { extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot, formatCodexWindowName } from './chatgptCodex'
 import { markFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared'
 import { singleFlightRefresh } from './claude'
+import { createCodexResponseInspectorStream, inspectCodexHeadersForDowngrade, type ChatgptObservation } from './chatgptDowngrade'
 
 const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 const AUTH_BASE_URL = 'https://auth.openai.com'
@@ -25,6 +27,19 @@ const ID_TOKEN_KEY = 'idToken'
 const LOGIN_HINT_KEY = 'login_hint'
 const PLAN_KEY = 'plan'
 const ACCOUNT_LABEL_KEY = 'accountLabel'
+
+let _codexProtocolVersion = '0.154.0'
+export function setCodexProtocolVersion(version: string): void {
+  if (typeof version === 'string' && version.trim()) _codexProtocolVersion = version.trim()
+}
+export function getCodexProtocolVersion(): string {
+  return _codexProtocolVersion
+}
+
+let _downgradeObserver: ((obs: ChatgptObservation) => void) | null = null
+export function setChatgptDowngradeObserver(fn: ((obs: ChatgptObservation) => void) | null): void {
+  _downgradeObserver = fn
+}
 
 /**
  * Parse an HTTP Retry-After header into a positive span in SECONDS.
@@ -59,13 +74,28 @@ export function createChatgptSiwcAdapter(opts?: {
   originator?: string
   callbackPort?: number
   credentialStore?: FatiaoCredentialStore
+  compressBody?: boolean
 }): OAuthSubscriptionAdapter {
   const fetchFn: typeof globalThis.fetch = opts?.fetchFn ?? ((url, init) => globalThis.fetch(url, init))
   const authBaseUrl = opts?.authBaseUrl ?? AUTH_BASE_URL
   const codexBaseUrl = (opts?.codexBaseUrl ?? CODEX_BASE_URL).replace(/\/+$/, '')
-  const originator = opts?.originator ?? 'pi'
+  const originator = opts?.originator ?? 'codex-tui'
   const callbackPort = opts?.callbackPort ?? CALLBACK_PORT
   const credentialStore = opts?.credentialStore
+  const compressBody = opts?.compressBody !== false
+  const codexUserAgent = (): string => `codex-tui/${getCodexProtocolVersion()} (${process.platform} ${os.release()}; ${os.arch})`
+  const TURN_STATE_MAX = 512
+  const turnStateByAccountSession = new Map<string, string>()
+  const rememberTurnState = (key: string, value: string): void => {
+    if (!key || !value) return
+    if (turnStateByAccountSession.has(key)) turnStateByAccountSession.delete(key)
+    else if (turnStateByAccountSession.size >= TURN_STATE_MAX) {
+      const oldest = turnStateByAccountSession.keys().next().value
+      if (oldest !== undefined) turnStateByAccountSession.delete(oldest)
+    }
+    turnStateByAccountSession.set(key, value)
+  }
+  let plainBodyFallbackUntil = 0
 
   let server: Server | undefined
 
@@ -506,13 +536,13 @@ export function createChatgptSiwcAdapter(opts?: {
         const timer = setTimeout(() => timeoutCtrl.abort(), OAUTH_LIST_MODELS_TIMEOUT_MS);
         const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeoutCtrl.signal]) : timeoutCtrl.signal;
         try {
-          return await fetchFn(`${codexBaseUrl}/codex/models?client_version=0.130.0`, {
+          return await fetchFn(`${codexBaseUrl}/codex/models?client_version=${encodeURIComponent(getCodexProtocolVersion())}`, {
             headers: {
               'Authorization': `Bearer ${accessToken}`,
               ...(typeof accountId === 'string' && accountId ? { 'chatgpt-account-id': accountId } : {}),
               'originator': originator,
               'OpenAI-Beta': 'responses=experimental',
-              'User-Agent': `pi (${process.platform} ${os.release()}; ${process.arch})`
+              'User-Agent': codexUserAgent()
             },
             signal
           });
@@ -573,9 +603,27 @@ export function createChatgptSiwcAdapter(opts?: {
       const oauthCred = cred as OAuthStoredCredential;
 
       const headers = new Headers(req.headers);
-      for (const k of ['authorization', 'cookie', 'x-api-key', 'host', 'content-length', 'accept-encoding']) {
+      const internalProbe = headers.get('x-fatiao-internal-probe') === '1';
+      const turnReset = headers.get('x-fatiao-turn-reset') === '1';
+      const sessionHeader = headers.get('x-fatiao-session-id') ||
+        headers.get('session_id') ||
+        headers.get('session-id') ||
+        headers.get('x-session-id') ||
+        headers.get('x-client-request-id');
+      for (const k of ['authorization', 'cookie', 'x-api-key', 'host', 'content-length', 'accept-encoding', 'content-encoding', 'x-codex-turn-state']) {
         headers.delete(k);
       }
+      // Strip all internal Fatiao headers before sending upstream.
+      for (const key of [...headers.keys()]) {
+        if (key.toLowerCase().startsWith('x-fatiao-')) headers.delete(key);
+      }
+
+      // Parse original body before any transformation/compression.
+      let originalBody: any = undefined;
+      if (req.body.length > 0) {
+        try { originalBody = JSON.parse(Buffer.from(req.body).toString()); } catch { originalBody = undefined; }
+      }
+      const requestedModel = typeof originalBody?.model === 'string' ? originalBody.model : '';
 
       // Add Codex-specific headers
       headers.set('Authorization', `Bearer ${oauthCred.access}`);
@@ -585,24 +633,31 @@ export function createChatgptSiwcAdapter(opts?: {
       headers.set('OpenAI-Beta', 'responses=experimental');
       headers.set('Accept', 'text/event-stream');
       headers.set('Content-Type', 'application/json');
-      headers.set('User-Agent', `pi (${process.platform} ${os.release()}; ${process.arch})`);
+      headers.set('User-Agent', codexUserAgent());
 
       // Extract session id from headers or body
-      const sessionId = req.headers['session_id'] ||
-                     req.headers['session-id'] ||
-                     req.headers['x-session-id'] ||
-                     req.headers['x-client-request-id'] ||
-                     (req.body.length > 0 ? JSON.parse(Buffer.from(req.body).toString())?.prompt_cache_key : null);
+      const sessionId = sessionHeader ||
+        (typeof originalBody?.prompt_cache_key === 'string' && originalBody.prompt_cache_key ? originalBody.prompt_cache_key : undefined);
 
       if (sessionId) {
         headers.set('session-id', sessionId);
         headers.set('x-client-request-id', sessionId);
       }
 
+      // Per-account+session turn state isolation.
+      const turnKey = accountId && sessionId ? `${accountId}:${sessionId}` : '';
+      if (turnKey) {
+        if (turnReset) {
+          turnStateByAccountSession.delete(turnKey);
+        } else {
+          const cachedTurnState = turnStateByAccountSession.get(turnKey);
+          if (cachedTurnState) headers.set('x-codex-turn-state', cachedTurnState);
+        }
+      }
+
       // Transform request body
       let body = req.body;
-      if (req.body.length > 0) {
-        const originalBody = JSON.parse(Buffer.from(req.body).toString());
+      if (originalBody !== undefined) {
         const transformedBody = transformToCodexResponsesBody(originalBody);
         body = Buffer.from(JSON.stringify(transformedBody));
       }
@@ -621,15 +676,99 @@ export function createChatgptSiwcAdapter(opts?: {
       }
       const url = `${codexBaseUrl}/codex/responses${path}${req.search}`;
 
-      const res = await fetchFn(url, {
-        method: req.method,
-        headers: Object.fromEntries(headers.entries()),
-        body: body.byteLength > 0 ? body as unknown as BodyInit : undefined,
-        signal: ctx.signal
-      });
+      const zstdCompress = (zlib as unknown as { zstdCompressSync?: (b: Uint8Array) => Buffer }).zstdCompressSync;
+      const canCompress = body.byteLength > 0 && compressBody && Date.now() >= plainBodyFallbackUntil && typeof zstdCompress === 'function';
 
-      await ctx.onResponse(res);
-      return res;
+      const send = async (useCompression: boolean): Promise<Response> => {
+        const sendHeaders = new Headers(headers);
+        let sendBody: Uint8Array | undefined = body.byteLength > 0 ? body : undefined;
+        if (useCompression && body.byteLength > 0) {
+          const zstd = (zlib as unknown as { zstdCompressSync?: (b: Uint8Array) => Buffer }).zstdCompressSync;
+          if (typeof zstd === 'function') {
+            sendBody = zstd(body);
+            sendHeaders.set('Content-Encoding', 'zstd');
+            sendHeaders.set('Accept-Encoding', 'gzip, deflate, br, zstd');
+          }
+        }
+        return fetchFn(url, {
+          method: req.method,
+          headers: Object.fromEntries(sendHeaders.entries()),
+          body: sendBody as unknown as BodyInit | undefined,
+          signal: ctx.signal,
+        });
+      };
+
+      let usedCompression = canCompress;
+      let res = await send(usedCompression);
+      if (usedCompression) {
+        let rejected = res.status === 400 || res.status === 415 || res.status === 422;
+        if (!rejected && !res.ok && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 403 && res.status !== 429) {
+          try {
+            const clone = typeof res.clone === 'function' ? res.clone() : null;
+            if (clone) {
+              const text = await clone.text();
+              rejected = /content[-_ ]?encoding|zstd|unsupported.*encod|encod.*not\s+supported/i.test(text);
+            }
+          } catch { /* ignore */ }
+        }
+        if (rejected) {
+          await res.body?.cancel().catch(() => {});
+          plainBodyFallbackUntil = Date.now() + 10 * 60 * 1000;
+          usedCompression = false;
+          res = await send(false);
+        }
+      }
+
+      // Capture upstream turn state for this account+session slot.
+      if (turnKey) {
+        const nextTurnState = res.headers?.get?.('x-codex-turn-state');
+        if (typeof nextTurnState === 'string' && nextTurnState.trim()) {
+          rememberTurnState(turnKey, nextTurnState.trim());
+        }
+      }
+
+      // Passive downgrade observation (skipped for explicit internal probes).
+      let finalRes = res;
+      if (res.ok && !internalProbe && requestedModel && _downgradeObserver) {
+        const observer = _downgradeObserver;
+        if (res.body) {
+          try {
+            const inspector = createCodexResponseInspectorStream({
+              requestedModel,
+              headers: res.headers,
+              source: 'passive',
+              onObservation: (obs) => {
+                try { observer(obs); } catch { /* observer must not break forwarding */ }
+              },
+            });
+            const inspectedBody = res.body.pipeThrough(inspector);
+            finalRes = new Response(inspectedBody, {
+              status: res.status,
+              statusText: res.statusText,
+              headers: res.headers,
+            });
+          } catch {
+            finalRes = res;
+          }
+        } else {
+          const headerHit = inspectCodexHeadersForDowngrade(requestedModel, res.headers);
+          if (headerHit?.downgraded) {
+            try {
+              observer({
+                kind: 'downgraded',
+                requestedModel,
+                actualModel: headerHit.actualModel,
+                reason: headerHit.reason,
+                source: 'passive',
+                observedAt: new Date().toISOString(),
+              });
+            } catch { /* ignore */ }
+          }
+        }
+      }
+
+      await ctx.onResponse(finalRes);
+      return finalRes;
     },
 
     async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<QuotaSnapshot> {
@@ -644,7 +783,7 @@ export function createChatgptSiwcAdapter(opts?: {
               'Authorization': `Bearer ${cred.access}`,
               ...(typeof cred.extra?.accountId === 'string' && cred.extra.accountId ? { 'chatgpt-account-id': cred.extra.accountId } : {}),
               'Accept': 'application/json',
-              'User-Agent': `pi (${process.platform} ${os.release()}; ${process.arch})`
+              'User-Agent': codexUserAgent()
             },
             signal
           });

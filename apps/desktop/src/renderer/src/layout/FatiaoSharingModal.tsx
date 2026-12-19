@@ -14,6 +14,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Modal } from 'antd'
 import { t } from '../i18n/i18n'
+import { isSharingEligibleProvider } from './quotaRingModel'
 
 export interface FatiaoSharingModalProps {
   open: boolean
@@ -64,6 +65,36 @@ function snapshotRecord(rec: Record<string, unknown> | null): Record<string, unk
   return rec && typeof rec.enabled === 'boolean' ? rec : null
 }
 
+function readLimitNumber(value: unknown, fallback: number): number {
+  const parsed =
+    typeof value === 'number' && Number.isFinite(value)
+      ? value
+      : typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))
+        ? Number(value)
+        : NaN
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+}
+
+export function normalizeChatgptDowngrade(raw: unknown): ChatgptDowngradeStatus | undefined {
+  const rec = asRecord(raw)
+  if (!rec) return undefined
+  const out: ChatgptDowngradeStatus = { downgraded: rec.downgraded === true }
+  const requestedModel = readText(rec.requestedModel)
+  if (requestedModel) out.requestedModel = requestedModel
+  const actualModel = readText(rec.actualModel)
+  if (actualModel) out.actualModel = actualModel
+  const reason = readText(rec.reason)
+  if (reason) out.reason = reason
+  const detectedAt = readText(rec.detectedAt)
+  if (detectedAt) out.detectedAt = detectedAt
+  if (rec.source === 'passive' || rec.source === 'probe') out.source = rec.source
+  const lastProbeAt = readText(rec.lastProbeAt)
+  if (lastProbeAt) out.lastProbeAt = lastProbeAt
+  const probeCooldownUntil = readText(rec.probeCooldownUntil)
+  if (probeCooldownUntil) out.probeCooldownUntil = probeCooldownUntil
+  return out
+}
+
 /**
  * The host may wrap a snapshot in `{ ok, value: { status, ... } }` (action
  * responses), `{ ok, value }` / `{ ok, status }`, or send it bare. Requiring
@@ -93,7 +124,7 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
     const matchedModels = Array.isArray(rec.matchedModels)
       ? rec.matchedModels.map((model) => readText(model)).filter((model): model is string => model !== null)
       : []
-    providers.push({
+    const provider: FatiaoSharingProviderItem = {
       providerId,
       displayName: readText(rec.displayName) ?? providerId,
       signedIn: rec.signedIn === true,
@@ -101,7 +132,14 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
       paused,
       matchedModelCount: readNumber(rec.matchedModelCount ?? matchedModels.length),
       matchedModels,
-    })
+      maxConcurrency: readLimitNumber(rec.maxConcurrency, 3),
+      maxRpm: readLimitNumber(rec.maxRpm, 20),
+    }
+    const autoPauseReason = readText(rec.autoPauseReason)
+    if (autoPauseReason) provider.autoPauseReason = autoPauseReason
+    const downgrade = normalizeChatgptDowngrade(rec.downgrade)
+    if (downgrade) provider.downgrade = downgrade
+    providers.push(provider)
   }
 
   const earningsRaw = inner.earnings == null ? null : asRecord(inner.earnings)
@@ -121,7 +159,8 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
   const payoutsRaw = Array.isArray(inner.payouts) ? inner.payouts : []
   const transfersRaw = Array.isArray(inner.transfers) ? inner.transfers : []
   const enabled = inner.enabled === true
-  return {
+  const chatgptDowngrade = normalizeChatgptDowngrade(inner.chatgptDowngrade ?? outer.chatgptDowngrade)
+  const snapshot: FatiaoSharingStatusSnapshot = {
     fatiaoSignedIn: inner.fatiaoSignedIn === true,
     desktopSharingEnabled: inner.desktopSharingEnabled === true,
     enabled,
@@ -157,6 +196,8 @@ export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnaps
     }),
     error: readText(inner.error) ?? readText(outer.error) ?? undefined,
   }
+  if (chatgptDowngrade) snapshot.chatgptDowngrade = chatgptDowngrade
+  return snapshot
 }
 
 /** Two-state derivation shared with the section's provider rows. */
@@ -169,8 +210,15 @@ export function sharingProviderState(
   status: FatiaoSharingStatusSnapshot | null,
   providerId: string,
 ): SharingDisplayStateView {
+  if (!isSharingEligibleProvider(providerId)) return 'paused'
   if (!status || !status.enabled) return 'paused'
   const item = status.providers.find((p) => p.providerId === providerId)
+  if (
+    providerId === 'chatgpt-api' &&
+    (item?.downgrade?.downgraded === true || status.chatgptDowngrade?.downgraded === true)
+  ) {
+    return 'paused'
+  }
   if (!item) return normalizeDisplayState(status.state, status.enabled)
   return normalizeDisplayState(item.state, !item.paused)
 }

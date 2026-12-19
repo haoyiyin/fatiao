@@ -271,6 +271,22 @@ export type MessageKey =
   | 'oauth.sharing.actionFailed'
   | 'oauth.sharing.close'
   | 'oauth.sharing.processing'
+  | 'oauth.sharing.limitsSummary'
+  | 'oauth.sharing.limitsTriggerAria'
+  | 'oauth.sharing.limitsTitle'
+  | 'oauth.sharing.limitsConcurrencyLabel'
+  | 'oauth.sharing.limitsRpmLabel'
+  | 'oauth.sharing.limitsRiskNote'
+  | 'oauth.sharing.limitsSave'
+  | 'oauth.sharing.limitsSaving'
+  | 'oauth.sharing.limitsErrorRange'
+  | 'oauth.sharing.limitsSaveFailed'
+  | 'oauth.chatgpt.downgradeNotice'
+  | 'oauth.chatgpt.downgradeNoticeActual'
+  | 'oauth.chatgpt.recheck'
+  | 'oauth.chatgpt.rechecking'
+  | 'oauth.chatgpt.recheckCooldown'
+  | 'oauth.chatgpt.recheckError'
   | 'oauth.empty'
   | 'oauth.pending.deviceCodeHint'
   | 'oauth.pending.authUrlHint'
@@ -1245,6 +1261,22 @@ const zh: Record<MessageKey, string> = {
   'oauth.sharing.actionFailed': '操作失败，请稍后再试。',
   'oauth.sharing.close': '关闭',
   'oauth.sharing.processing': '处理中…',
+  'oauth.sharing.limitsSummary': '并发 {concurrency} · {rpm}/分',
+  'oauth.sharing.limitsTriggerAria': '设置 {name} 的共享并发与频率限制',
+  'oauth.sharing.limitsTitle': '并发与频率限制',
+  'oauth.sharing.limitsConcurrencyLabel': '最大并发数',
+  'oauth.sharing.limitsRpmLabel': '每分钟最大发出数 (RPM)',
+  'oauth.sharing.limitsRiskNote': '并发数和每分钟发出数与风险和收益成正比：数值越高，潜在共享收益越高，但触发上游限流或账号风控降智的风险也会同步上升。默认：3 并发、20 次/分钟。',
+  'oauth.sharing.limitsSave': '保存',
+  'oauth.sharing.limitsSaving': '保存中…',
+  'oauth.sharing.limitsErrorRange': '并发数需为 1–16 的整数，每分钟发出数需为 1–120 的整数。',
+  'oauth.sharing.limitsSaveFailed': '保存失败，请稍后再试。',
+  'oauth.chatgpt.downgradeNotice': '已检测到 ChatGPT 降智（请求 {requested} → 实际 {actual}），已自动停止共享，降智期间无法开启共享。',
+  'oauth.chatgpt.downgradeNoticeActual': '已检测到 ChatGPT 降智（实际模型：{actual}），已自动停止共享，降智期间无法开启共享。',
+  'oauth.chatgpt.recheck': '重新检测',
+  'oauth.chatgpt.rechecking': '检测中…',
+  'oauth.chatgpt.recheckCooldown': '重新检测 ({time})',
+  'oauth.chatgpt.recheckError': '重新检测失败，请稍后再试。',
   'oauth.empty': '尚未登录任何订阅账号，点击右上角「登录」添加账号',
   'oauth.pending.deviceCodeHint': '请在打开的页面输入此授权码完成登录',
   'oauth.pending.authUrlHint': '请在浏览器中完成授权',
@@ -2231,6 +2263,22 @@ const en: Record<MessageKey, string> = {
   'oauth.sharing.actionFailed': 'Action failed. Please try again.',
   'oauth.sharing.close': 'Close',
   'oauth.sharing.processing': 'Processing…',
+  'oauth.sharing.limitsSummary': '{concurrency} conc · {rpm}/min',
+  'oauth.sharing.limitsTriggerAria': 'Set sharing concurrency and rate limits for {name}',
+  'oauth.sharing.limitsTitle': 'Concurrency & Rate Limits',
+  'oauth.sharing.limitsConcurrencyLabel': 'Max Concurrency',
+  'oauth.sharing.limitsRpmLabel': 'Max Requests / Min (RPM)',
+  'oauth.sharing.limitsRiskNote': 'Concurrency and requests/min scale proportionally with both reward and risk: higher values increase potential sharing earnings, but also raise the risk of upstream rate limits or account downgrade. Defaults: 3 concurrency, 20 RPM.',
+  'oauth.sharing.limitsSave': 'Save',
+  'oauth.sharing.limitsSaving': 'Saving…',
+  'oauth.sharing.limitsErrorRange': 'Concurrency must be an integer from 1 to 16; requests/min must be an integer from 1 to 120.',
+  'oauth.sharing.limitsSaveFailed': 'Could not save limits. Please try again.',
+  'oauth.chatgpt.downgradeNotice': 'ChatGPT downgrade detected ({requested} -> {actual}). Sharing was automatically paused and cannot be re-enabled until recovered.',
+  'oauth.chatgpt.downgradeNoticeActual': 'ChatGPT downgrade detected (actual model: {actual}). Sharing was automatically paused and cannot be re-enabled until recovered.',
+  'oauth.chatgpt.recheck': 'Re-check',
+  'oauth.chatgpt.rechecking': 'Checking…',
+  'oauth.chatgpt.recheckCooldown': 'Re-check ({time})',
+  'oauth.chatgpt.recheckError': 'Re-check failed. Please try again.',
   'oauth.empty': 'No connected subscription accounts yet. Click "Sign in" above to add one.',
   'oauth.pending.deviceCodeHint': 'Enter this code on the verification page to finish signing in',
   'oauth.pending.authUrlHint': 'Complete authorization in your browser',

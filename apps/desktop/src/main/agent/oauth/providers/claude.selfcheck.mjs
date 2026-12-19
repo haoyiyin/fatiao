@@ -7,7 +7,7 @@
 import http from 'node:http'
 import assert from 'node:assert/strict'
 import { parseClaudeRateLimitHeaders, parseClaudeCliUsageOutput, parseClaudeOAuthUsageResponse } from './claudeLimits'
-import { createClaudeOAuthAdapter, CLAUDE_FALLBACK_MODELS } from './claude.ts'
+import { createClaudeOAuthAdapter, CLAUDE_FALLBACK_MODELS, setClaudeClientVersion, getClaudeClientVersion, cacheThinkingSignature, lookupThinkingSignature, clearThinkingSignatureCache } from './claude.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
 
 let passCount = 0
@@ -592,6 +592,142 @@ async function testReadQuotaLiveAndCliFallback() {
   } catch (err) { fail(`readQuota live/CLI fallback: ${err.message}`) }
 }
 
+async function testClaudeProtocolHeadersAndVersion() {
+  try {
+    const orig = getClaudeClientVersion()
+    try {
+      assert.equal(orig, '2.1.75')
+      setClaudeClientVersion('9.9.9')
+      assert.equal(getClaudeClientVersion(), '9.9.9')
+      let seenHeaders = {}
+      const fetchFn = async (_url, init) => {
+        seenHeaders = init?.headers ?? {}
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      const cred = { type: 'oauth', access: 'tok' }
+      const adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: { read: async () => cred, modify: async (_id, fn) => fn(cred), delete: async () => {} } })
+      await adapter.forwardRequest(
+        { dataRoot: '/tmp', signal: new AbortController().signal, getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} },
+        { method: 'POST', path: '/v1/messages', search: '', headers: { 'x-fatiao-session-id': 'claude-sess-1', 'anthropic-beta': '  oauth-2025-04-20 , custom-flag , custom-flag ' }, body: new Uint8Array(Buffer.from('{}')) },
+      )
+      assert.equal(seenHeaders['user-agent'], 'claude-cli/9.9.9')
+      const betas = seenHeaders['anthropic-beta'].split(',')
+      assert.deepEqual(betas, ['oauth-2025-04-20', 'claude-code-20250219', 'custom-flag'])
+      assert.equal(seenHeaders['x-stainless-lang'], 'js')
+      assert.equal(seenHeaders['x-stainless-runtime'], 'node')
+      assert.ok(seenHeaders['x-stainless-os'])
+      assert.ok(seenHeaders['x-stainless-arch'])
+      assert.equal(seenHeaders['x-claude-code-session-id'], 'claude-sess-1')
+      assert.equal(seenHeaders['x-fatiao-session-id'], undefined)
+      pass()
+    } finally { setClaudeClientVersion(orig) }
+  } catch (err) { fail(`Claude protocol headers/version: ${err.message}`) }
+}
+
+async function testClaudeThinkingSignatureCacheRestoreAndObserve() {
+  try {
+    clearThinkingSignatureCache()
+    const cred = { type: 'oauth', access: 'tok' }
+    const store = { read: async () => cred, modify: async (_id, fn) => fn(cred), delete: async () => {} }
+    // Non-streaming response caches signature.
+    let fetchFn = async () => new Response(JSON.stringify({
+      content: [{ type: 'thinking', thinking: 'deep thought', signature: 'sig-json-1' }, { type: 'text', text: 'ok' }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+    let adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: store })
+    const ctx = { dataRoot: '/tmp', signal: new AbortController().signal, getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} }
+    const reqBody = { model: 'claude-sonnet-4-6', messages: [{ role: 'user', content: 'hi' }], max_tokens: 100 }
+    await adapter.forwardRequest(ctx, { method: 'POST', path: '/v1/messages', search: '', headers: { 'x-fatiao-session-id': 'sess-sig' }, body: new Uint8Array(Buffer.from(JSON.stringify(reqBody))) })
+    assert.equal(lookupThinkingSignature('sess-sig', 'deep thought'), 'sig-json-1', 'non-stream thinking signature cached')
+
+    // Next request missing signature restores it from cache.
+    let capturedBody = null
+    fetchFn = async (_url, init) => {
+      capturedBody = JSON.parse(Buffer.from(init.body).toString())
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: store })
+    const secondBody = {
+      model: 'claude-sonnet-4-6',
+      max_tokens: 100,
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: [{ type: 'thinking', thinking: 'deep thought' }, { type: 'text', text: 'ok' }] },
+        { role: 'user', content: 'again' },
+      ],
+    }
+    await adapter.forwardRequest(ctx, { method: 'POST', path: '/v1/messages', search: '', headers: { 'x-fatiao-session-id': 'sess-sig' }, body: new Uint8Array(Buffer.from(JSON.stringify(secondBody))) })
+    assert.equal(capturedBody.messages[1].content[0].signature, 'sig-json-1', 'missing thinking signature restored')
+
+    // Streaming response observes thinking_delta + signature_delta.
+    const sse = [
+      'event: message_start',
+      'data: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":1,"output_tokens":0}}}',
+      '',
+      'event: content_block_start',
+      'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}',
+      '',
+      'event: content_block_delta',
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"stream thought"}}',
+      '',
+      'event: content_block_delta',
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-stream-1"}}',
+      '',
+      'event: content_block_stop',
+      'data: {"type":"content_block_stop","index":0}',
+      '',
+      'event: message_stop',
+      'data: {"type":"message_stop"}',
+      '',
+      '',
+    ].join('\n')
+    fetchFn = async () => new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: store })
+    const streamRes = await adapter.forwardRequest(ctx, { method: 'POST', path: '/v1/messages', search: '', headers: { 'x-fatiao-session-id': 'sess-stream' }, body: new Uint8Array(Buffer.from(JSON.stringify({ ...reqBody, stream: true }))) })
+    const text = await streamRes.text()
+    assert.ok(text.includes('signature_delta'), 'stream pass-through intact')
+    assert.equal(lookupThinkingSignature('sess-stream', 'stream thought'), 'sig-stream-1', 'stream signature cached')
+    pass()
+  } catch (err) { fail(`Claude thinking signature cache: ${err.message}`) }
+}
+
+async function testClaudeThinking400StripRetry() {
+  try {
+    const cred = { type: 'oauth', access: 'tok' }
+    const store = { read: async () => cred, modify: async (_id, fn) => fn(cred), delete: async () => {} }
+    let calls = 0
+    const bodies = []
+    const fetchFn = async (_url, init) => {
+      calls++
+      bodies.push(JSON.parse(Buffer.from(init.body).toString()))
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: { message: 'invalid thinking block signature' } }), { status: 400, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    const adapter = createClaudeOAuthAdapter({ fetchFn, credentialStore: store })
+    const ctx = { dataRoot: '/tmp', signal: new AbortController().signal, getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} }
+    const body = {
+      model: 'claude-sonnet-4-6',
+      max_tokens: 100,
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: [{ type: 'thinking', thinking: 'bad', signature: 'old' }, { type: 'redacted_thinking', data: 'x' }, { type: 'text', text: 'keep' }] },
+        { role: 'user', content: 'next' },
+      ],
+    }
+    const res = await adapter.forwardRequest(ctx, { method: 'POST', path: '/v1/messages', search: '', headers: { 'x-fatiao-session-id': 'sess-400' }, body: new Uint8Array(Buffer.from(JSON.stringify(body))) })
+    assert.equal(calls, 2, '400 thinking/signature retries exactly once')
+    assert.equal(res.status, 200)
+    const retried = bodies[1]
+    const assistant = retried.messages.find((m) => m.role === 'assistant')
+    assert.ok(assistant, 'assistant message retained')
+    assert.equal(assistant.content.some((b) => b.type === 'thinking' || b.type === 'redacted_thinking'), false, 'thinking blocks stripped')
+    assert.equal(assistant.content[0].type, 'text')
+    pass()
+  } catch (err) { fail(`Claude 400 thinking signature retry: ${err.message}`) }
+}
+
 try {
   await testParseRateLimitHeadersAllKinds()
   await testParseRateLimitHeadersNoFiveHourGuard()
@@ -616,6 +752,9 @@ try {
   await testReadQuotaLiveAndCliFallback()
   await testReadQuota401RefreshRetry()
   await testReadQuota401RefreshExpiredRethrows()
+  await testClaudeProtocolHeadersAndVersion()
+  await testClaudeThinkingSignatureCacheRestoreAndObserve()
+  await testClaudeThinking400StripRetry()
   console.log(`${passCount} passed, ${failCount} failed`)
   process.exit(failCount > 0 ? 1 : 0)
 } catch (err) {

@@ -35,6 +35,7 @@ import {
   validateFatiaoCredentialForm,
   parseFatiaoAuthErrorCode,
   buildFatiaoWebUrl,
+  isSharingEligibleProvider,
 } from './quotaRingModel'
 
 interface PendingDeviceCode {
@@ -73,6 +74,38 @@ const BUILTIN_OAUTH_PROVIDER_IDS = new Set(DEFAULT_OAUTH_PROVIDER_CATALOG.map(p 
  *  third-party login select / connected list / quota gating must never
  *  include it (the catalog itself keeps all 10 built-in providers). */
 const THIRD_PARTY_OAUTH_PROVIDER_CATALOG = DEFAULT_OAUTH_PROVIDER_CATALOG.filter(p => p.id !== FATIAOAI_OAUTH_PROVIDER_ID)
+
+const SHARING_LIMIT_CONCURRENCY_MIN = 1
+const SHARING_LIMIT_CONCURRENCY_MAX = 16
+const SHARING_LIMIT_RPM_MIN = 1
+const SHARING_LIMIT_RPM_MAX = 120
+const SHARING_DEFAULT_CONCURRENCY = 3
+const SHARING_DEFAULT_RPM = 20
+
+function findSharingProvider(
+  status: FatiaoSharingStatusSnapshot | null,
+  providerId: string,
+): FatiaoSharingProviderItem | undefined {
+  return status?.providers.find((p) => p.providerId === providerId)
+}
+
+function isChatgptDowngraded(status: FatiaoSharingStatusSnapshot | null): boolean {
+  const item = findSharingProvider(status, 'chatgpt-api')
+  return item?.downgrade?.downgraded === true || status?.chatgptDowngrade?.downgraded === true
+}
+
+function parseProbeCooldownUntil(raw?: string): number | null {
+  if (!raw) return null
+  const ms = Date.parse(raw)
+  return Number.isFinite(ms) ? ms : null
+}
+
+function formatRecheckCooldown(remainingMs: number): string {
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return ''
+  const totalSeconds = Math.max(1, Math.ceil(remainingMs / 1000))
+  if (totalSeconds < 60) return `${totalSeconds}s`
+  return `${Math.ceil(totalSeconds / 60)}m`
+}
 
 /** Only the built-in subscription providers own this panel — plugin-pack OAuth flows must not hijack it. */
 export function isBuiltinOAuthProviderId(id: unknown): id is string {
@@ -148,6 +181,15 @@ export function OAuthProvidersSection(
   const [sharingBusy, setSharingBusy] = useState(false)
   const [sharingError, setSharingError] = useState<string | null>(null)
   const [busyProviderIds, setBusyProviderIds] = useState<Record<string, boolean>>({})
+  const [chatgptRecheckBusy, setChatgptRecheckBusy] = useState(false)
+  const [chatgptRecheckError, setChatgptRecheckError] = useState<string | null>(null)
+  const [limitsOpenProviderId, setLimitsOpenProviderId] = useState<string | null>(null)
+  const [limitsDraft, setLimitsDraft] = useState<{ maxConcurrency: number | ''; maxRpm: number | '' }>({
+    maxConcurrency: SHARING_DEFAULT_CONCURRENCY,
+    maxRpm: SHARING_DEFAULT_RPM,
+  })
+  const [limitsSaving, setLimitsSaving] = useState(false)
+  const [limitsError, setLimitsError] = useState<string | null>(null)
   const loadSharingStatus = useCallback(async (refresh = false) => {
     if (typeof window.api.modelAuthSharingGetStatus !== 'function') return null
     try {
@@ -159,7 +201,14 @@ export function OAuthProvidersSection(
     }
   }, [])
 
-  const hasActiveCooldowns = Object.keys(cooldowns).length > 0
+  const chatgptProbeCooldownMs = (() => {
+    const item = findSharingProvider(sharingStatus, 'chatgpt-api')
+    const downgrade = item?.downgrade ?? sharingStatus?.chatgptDowngrade
+    return parseProbeCooldownUntil(downgrade?.probeCooldownUntil)
+  })()
+  const hasActiveCooldowns =
+    Object.keys(cooldowns).length > 0 ||
+    (chatgptProbeCooldownMs !== null && chatgptProbeCooldownMs > nowMs)
   useEffect(() => {
     if (!hasActiveCooldowns) return
     const id = setInterval(() => setNowMs(Date.now()), 1000)
@@ -679,6 +728,8 @@ export function OAuthProvidersSection(
 
   const handleSharingProviderToggle = useCallback(async (providerId: string) => {
     if (busyProviderIds[providerId]) return
+    if (!isSharingEligibleProvider(providerId)) return
+    if (providerId === 'chatgpt-api' && isChatgptDowngraded(sharingStatus)) return
     if (typeof window.api.modelAuthSharingSetProviderPaused !== 'function') return
     const currentlyOn = sharingProviderState(sharingStatus, providerId) === 'on'
     setBusyProviderIds(prev => ({ ...prev, [providerId]: true }))
@@ -702,6 +753,95 @@ export function OAuthProvidersSection(
       setBusyProviderIds(prev => ({ ...prev, [providerId]: false }))
     }
   }, [busyProviderIds, loadSharingStatus, locale, sharingStatus])
+
+  const handleChatgptRecheck = useCallback(async () => {
+    if (chatgptRecheckBusy) return
+    if (typeof window.api.modelAuthSharingRecheckChatgptDowngrade !== 'function') {
+      setChatgptRecheckError(t(locale, 'oauth.chatgpt.recheckError'))
+      return
+    }
+    setChatgptRecheckBusy(true)
+    setChatgptRecheckError(null)
+    try {
+      const raw = await window.api.modelAuthSharingRecheckChatgptDowngrade()
+      const outer = raw as { ok?: boolean; message?: string; error?: string } | null
+      if (outer?.ok === false) {
+        setChatgptRecheckError(outer.message || outer.error || t(locale, 'oauth.chatgpt.recheckError'))
+        return
+      }
+      const snapshot = normalizeSharingSnapshot(raw)
+      if (snapshot) {
+        setSharingStatus(snapshot)
+      } else {
+        await loadSharingStatus(true)
+      }
+    } catch (err) {
+      setChatgptRecheckError(err instanceof Error && err.message ? err.message : t(locale, 'oauth.chatgpt.recheckError'))
+    } finally {
+      setChatgptRecheckBusy(false)
+    }
+  }, [chatgptRecheckBusy, loadSharingStatus, locale])
+
+  const openLimitsPopover = useCallback((providerId: string) => {
+    const item = findSharingProvider(sharingStatus, providerId)
+    setLimitsDraft({
+      maxConcurrency:
+        typeof item?.maxConcurrency === 'number' && Number.isFinite(item.maxConcurrency)
+          ? item.maxConcurrency
+          : SHARING_DEFAULT_CONCURRENCY,
+      maxRpm:
+        typeof item?.maxRpm === 'number' && Number.isFinite(item.maxRpm)
+          ? item.maxRpm
+          : SHARING_DEFAULT_RPM,
+    })
+    setLimitsError(null)
+    setLimitsOpenProviderId(providerId)
+  }, [sharingStatus])
+
+  const handleSaveSharingLimits = useCallback(async (providerId: string) => {
+    if (limitsSaving) return
+    const maxConcurrency = limitsDraft.maxConcurrency
+    const maxRpm = limitsDraft.maxRpm
+    if (
+      typeof maxConcurrency !== 'number' ||
+      !Number.isInteger(maxConcurrency) ||
+      maxConcurrency < SHARING_LIMIT_CONCURRENCY_MIN ||
+      maxConcurrency > SHARING_LIMIT_CONCURRENCY_MAX ||
+      typeof maxRpm !== 'number' ||
+      !Number.isInteger(maxRpm) ||
+      maxRpm < SHARING_LIMIT_RPM_MIN ||
+      maxRpm > SHARING_LIMIT_RPM_MAX
+    ) {
+      setLimitsError(t(locale, 'oauth.sharing.limitsErrorRange'))
+      return
+    }
+    if (typeof window.api.modelAuthSharingSetProviderLimits !== 'function') {
+      setLimitsError(t(locale, 'oauth.sharing.limitsSaveFailed'))
+      return
+    }
+    setLimitsSaving(true)
+    setLimitsError(null)
+    try {
+      const raw = await window.api.modelAuthSharingSetProviderLimits({ providerId, maxConcurrency, maxRpm })
+      const outer = raw as { ok?: boolean; message?: string; error?: string } | null
+      if (outer?.ok === false) {
+        setLimitsError(outer.message || outer.error || t(locale, 'oauth.sharing.limitsSaveFailed'))
+        return
+      }
+      const snapshot = normalizeSharingSnapshot(raw)
+      if (snapshot) {
+        setSharingStatus(snapshot)
+      } else {
+        await loadSharingStatus(true)
+      }
+      setLimitsOpenProviderId((prev) => (prev === providerId ? null : prev))
+      setLimitsError(null)
+    } catch (err) {
+      setLimitsError(err instanceof Error && err.message ? err.message : t(locale, 'oauth.sharing.limitsSaveFailed'))
+    } finally {
+      setLimitsSaving(false)
+    }
+  }, [limitsDraft, limitsSaving, loadSharingStatus, locale])
 
   const handleCancel = async () => {
     const providerId = pending?.providerId ?? prompt?.providerId ?? selectedProviderId
@@ -1549,6 +1689,24 @@ export function OAuthProvidersSection(
             const usageUrl = statusInfo.usageUrl ?? snapshot?.usageUrl ?? row.usageUrl
             const cooldownUntil = cooldowns[row.id!]
             const timeLeft = cooldownUntil ? Math.max(0, Math.ceil((cooldownUntil - nowMs) / 1000)) : 0
+            const providerSharingItem = findSharingProvider(sharingStatus, row.id!)
+            const sharingEligible = isSharingEligibleProvider(row.id!)
+            const isChatgptRow = row.id === 'chatgpt-api'
+            const chatgptDowngrade = isChatgptRow
+              ? (providerSharingItem?.downgrade ?? sharingStatus?.chatgptDowngrade)
+              : undefined
+            const chatgptLocked = isChatgptRow && chatgptDowngrade?.downgraded === true
+            const probeCooldownUntilMs = isChatgptRow
+              ? parseProbeCooldownUntil(chatgptDowngrade?.probeCooldownUntil)
+              : null
+            const probeCooldownRemainingMs =
+              probeCooldownUntilMs !== null && probeCooldownUntilMs > nowMs
+                ? probeCooldownUntilMs - nowMs
+                : 0
+            const recheckDisabled =
+              chatgptRecheckBusy ||
+              probeCooldownRemainingMs > 0 ||
+              typeof window.api.modelAuthSharingRecheckChatgptDowngrade !== 'function'
 
             return (
               <div key={row.id} className="ft-oauth-row" data-ft-oauth-row={row.id!}>
@@ -1623,6 +1781,23 @@ export function OAuthProvidersSection(
                     )}
                   </div>
                 </div>
+                {chatgptLocked && (
+                  <div className="ft-chatgpt-downgrade-notice" data-ft-chatgpt-downgrade-notice="1" role="alert">
+                    {chatgptDowngrade?.requestedModel
+                      ? t(locale, 'oauth.chatgpt.downgradeNotice', {
+                          requested: chatgptDowngrade.requestedModel,
+                          actual: chatgptDowngrade.actualModel ?? '',
+                        })
+                      : t(locale, 'oauth.chatgpt.downgradeNoticeActual', {
+                          actual: chatgptDowngrade?.actualModel ?? '',
+                        })}
+                  </div>
+                )}
+                {isChatgptRow && chatgptRecheckError && (
+                  <div className="ft-chatgpt-recheck-error" data-ft-chatgpt-recheck-error="1" role="alert">
+                    {chatgptRecheckError}
+                  </div>
+                )}
                 <div className="ft-oauth-row-right">
                   {snapshot?.windows?.length ? (
                     (() => {
@@ -1677,31 +1852,176 @@ export function OAuthProvidersSection(
                   )}
                 </div>
                 <div className="ft-oauth-row-actions">
-                  {(() => {
+                  {sharingEligible && (() => {
                     const providerState = sharingProviderState(sharingStatus, row.id!)
+                    const currentMaxConcurrency =
+                      typeof providerSharingItem?.maxConcurrency === 'number' && Number.isFinite(providerSharingItem.maxConcurrency)
+                        ? providerSharingItem.maxConcurrency
+                        : SHARING_DEFAULT_CONCURRENCY
+                    const currentMaxRpm =
+                      typeof providerSharingItem?.maxRpm === 'number' && Number.isFinite(providerSharingItem.maxRpm)
+                        ? providerSharingItem.maxRpm
+                        : SHARING_DEFAULT_RPM
+                    const limitsOpen = limitsOpenProviderId === row.id!
                     return (
-                      <span className="ft-sharing-provider-control" data-ft-sharing-provider-control={row.id!}>
-                        <span
-                          className={`ft-sharing-badge ft-sharing-badge--${providerState}`}
-                          data-ft-sharing-provider-state={providerState}
-                        >
-                          {providerState === 'on' ? t(locale, 'oauth.sharing.statusOn') : t(locale, 'oauth.sharing.statusPaused')}
+                      <>
+                        <span className="ft-sharing-provider-control" data-ft-sharing-provider-control={row.id!}>
+                          <span
+                            className={`ft-sharing-badge ft-sharing-badge--${providerState}`}
+                            data-ft-sharing-provider-state={providerState}
+                          >
+                            {providerState === 'on' ? t(locale, 'oauth.sharing.statusOn') : t(locale, 'oauth.sharing.statusPaused')}
+                          </span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={providerState === 'on'}
+                            aria-disabled={chatgptLocked ? true : undefined}
+                            aria-label={t(locale, 'oauth.sharing.providerToggleAria', { name: row.displayName })}
+                            className="ft-sharing-provider-toggle"
+                            data-ft-sharing-provider-toggle={row.id!}
+                            data-ft-sharing-locked={chatgptLocked ? 'downgrade' : undefined}
+                            disabled={chatgptLocked || Boolean(busyProviderIds[row.id!]) || typeof window.api.modelAuthSharingSetProviderPaused !== 'function'}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              if (chatgptLocked) return
+                              void handleSharingProviderToggle(row.id!)
+                            }}
+                          >
+                            <span className="ft-sharing-toggle-thumb" aria-hidden="true" />
+                          </button>
                         </span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={providerState === 'on'}
-                          aria-label={t(locale, 'oauth.sharing.providerToggleAria', { name: row.displayName })}
-                          className="ft-sharing-provider-toggle"
-                          data-ft-sharing-provider-toggle={row.id!}
-                          disabled={Boolean(busyProviderIds[row.id!]) || typeof window.api.modelAuthSharingSetProviderPaused !== 'function'}
-                          onClick={(e) => { e.stopPropagation(); void handleSharingProviderToggle(row.id!) }}
+                        <Popover
+                          open={limitsOpen}
+                          onOpenChange={(open) => {
+                            if (open) {
+                              openLimitsPopover(row.id!)
+                            } else {
+                              setLimitsOpenProviderId((prev) => (prev === row.id ? null : prev))
+                              setLimitsError(null)
+                            }
+                          }}
+                          trigger="click"
+                          placement="bottomRight"
+                          content={(
+                            <div
+                              className="ft-sharing-limits-popover"
+                              data-ft-sharing-limits-popover={row.id!}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="ft-sharing-limits-title">{t(locale, 'oauth.sharing.limitsTitle')}</div>
+                              <label className="ft-sharing-limits-field">
+                                <span>{t(locale, 'oauth.sharing.limitsConcurrencyLabel')}</span>
+                                <input
+                                  type="number"
+                                  min={SHARING_LIMIT_CONCURRENCY_MIN}
+                                  max={SHARING_LIMIT_CONCURRENCY_MAX}
+                                  step={1}
+                                  className="ft-sharing-input ft-sharing-limits-input"
+                                  data-ft-sharing-limit-concurrency={row.id!}
+                                  value={limitsDraft.maxConcurrency}
+                                  onChange={(e) => {
+                                    const raw = e.target.value
+                                    setLimitsDraft((prev) => ({
+                                      ...prev,
+                                      maxConcurrency: raw === '' ? '' : Number(raw),
+                                    }))
+                                  }}
+                                />
+                              </label>
+                              <label className="ft-sharing-limits-field">
+                                <span>{t(locale, 'oauth.sharing.limitsRpmLabel')}</span>
+                                <input
+                                  type="number"
+                                  min={SHARING_LIMIT_RPM_MIN}
+                                  max={SHARING_LIMIT_RPM_MAX}
+                                  step={1}
+                                  className="ft-sharing-input ft-sharing-limits-input"
+                                  data-ft-sharing-limit-rpm={row.id!}
+                                  value={limitsDraft.maxRpm}
+                                  onChange={(e) => {
+                                    const raw = e.target.value
+                                    setLimitsDraft((prev) => ({
+                                      ...prev,
+                                      maxRpm: raw === '' ? '' : Number(raw),
+                                    }))
+                                  }}
+                                />
+                              </label>
+                              <div className="ft-sharing-limits-note" data-ft-sharing-limits-note="1">
+                                {t(locale, 'oauth.sharing.limitsRiskNote')}
+                              </div>
+                              {limitsOpen && limitsError && (
+                                <div className="ft-sharing-limits-error" data-ft-sharing-limits-error={row.id!} role="alert">
+                                  {limitsError}
+                                </div>
+                              )}
+                              <div className="ft-sharing-limits-actions">
+                                <button
+                                  type="button"
+                                  className="ft-oauth-btn ft-oauth-btn-primary"
+                                  data-ft-sharing-limits-save={row.id!}
+                                  disabled={limitsSaving}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    void handleSaveSharingLimits(row.id!)
+                                  }}
+                                >
+                                  {limitsSaving ? t(locale, 'oauth.sharing.limitsSaving') : t(locale, 'oauth.sharing.limitsSave')}
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         >
-                          <span className="ft-sharing-toggle-thumb" aria-hidden="true" />
-                        </button>
-                      </span>
+                          <button
+                            type="button"
+                            className="ft-sharing-limits-trigger"
+                            data-ft-sharing-limits-trigger={row.id!}
+                            aria-label={t(locale, 'oauth.sharing.limitsTriggerAria', { name: row.displayName })}
+                            aria-expanded={limitsOpen}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              if (limitsOpen) {
+                                setLimitsOpenProviderId(null)
+                                setLimitsError(null)
+                              } else {
+                                openLimitsPopover(row.id!)
+                              }
+                            }}
+                          >
+                            {t(locale, 'oauth.sharing.limitsSummary', {
+                              concurrency: String(currentMaxConcurrency),
+                              rpm: String(currentMaxRpm),
+                            })}
+                          </button>
+                        </Popover>
+                      </>
                     )
                   })()}
+                  {isChatgptRow && (
+                    <button
+                      type="button"
+                      className={
+                        chatgptLocked
+                          ? 'ft-oauth-btn ft-oauth-btn-primary ft-chatgpt-recheck-btn ft-chatgpt-recheck-btn--prominent'
+                          : 'ft-oauth-btn ft-oauth-btn-ghost ft-chatgpt-recheck-btn ft-chatgpt-recheck-btn--compact'
+                      }
+                      data-ft-chatgpt-recheck-btn="1"
+                      disabled={recheckDisabled}
+                      aria-busy={chatgptRecheckBusy ? true : undefined}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (recheckDisabled) return
+                        void handleChatgptRecheck()
+                      }}
+                    >
+                      {chatgptRecheckBusy
+                        ? t(locale, 'oauth.chatgpt.rechecking')
+                        : probeCooldownRemainingMs > 0
+                          ? t(locale, 'oauth.chatgpt.recheckCooldown', { time: formatRecheckCooldown(probeCooldownRemainingMs) })
+                          : t(locale, 'oauth.chatgpt.recheck')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="ft-oauth-btn ft-oauth-btn-ghost"

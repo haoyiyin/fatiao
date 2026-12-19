@@ -100,6 +100,11 @@ export function transformToCodexResponsesBody(input: any): any {
   }
 
   body.instructions = systemItems.join('\n\n') || 'You are a helpful assistant.';
+  // GPT-6.x supports a leading developer item carrying the system prompt while
+  // still requiring a valid `instructions` string for compatibility.
+  if (typeof body.model === 'string' && /^gpt-6/i.test(body.model) && systemItems.length > 0) {
+    newInput.unshift({ role: 'developer', content: systemItems.join('\n\n') });
+  }
   body.input = newInput.length > 0 ? newInput : body.input;
 
   // Normalize string input
@@ -136,9 +141,23 @@ export function transformToCodexResponsesBody(input: any): any {
     });
   }
 
-  // Ensure include contains reasoning.encrypted_content
-  if (body.reasoning && !body.include?.includes('reasoning.encrypted_content')) {
-    body.include = [...(body.include || []), 'reasoning.encrypted_content'];
+  // Preserve reasoning (effort/summary) and always request encrypted reasoning
+  // so multi-turn Codex conversations can carry it back.
+  if (body.reasoning && typeof body.reasoning === 'object') {
+    const reasoning: Record<string, unknown> = { ...(body.reasoning as Record<string, unknown>) };
+    if (reasoning.effort !== undefined) reasoning.effort = reasoning.effort;
+    if (reasoning.summary !== undefined) reasoning.summary = reasoning.summary;
+    body.reasoning = reasoning;
+  }
+  const existingInclude = Array.isArray(body.include) ? body.include : [];
+  if (!existingInclude.includes('reasoning.encrypted_content')) {
+    body.include = [...existingInclude, 'reasoning.encrypted_content'];
+  } else {
+    body.include = existingInclude;
+  }
+  // prompt_cache_key is preserved from input (not in rejectedFields).
+  if (typeof body.prompt_cache_key === 'string' && body.prompt_cache_key.trim() === '') {
+    delete body.prompt_cache_key;
   }
 
   return body;

@@ -31,6 +31,8 @@ import {
   sharingSetProviderPaused,
   sharingRequestPayout,
   sharingTransferToBalance,
+  sharingSetProviderLimits,
+  sharingRecheckChatgptDowngrade,
 } from './index'
 import { invalidateModelAuthRuntime } from '../modelAuth'
 import { createAuthInteraction } from '../modelAuthInteraction'
@@ -395,6 +397,24 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
       const parsed = z.object({ amountUsd: z.string().min(1), idempotencyKey: z.string().min(1).max(128).optional() }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
       return success(await sharingTransferToBalance(parsed.data))
+    } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
+  ipcMain.handle('modelAuth:sharingSetProviderLimits', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({
+        providerId: z.string().min(1),
+        maxConcurrency: z.number().int().min(1).max(16),
+        maxRpm: z.number().int().min(1).max(120),
+      }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingSetProviderLimits(parsed.data))
+    } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
+  ipcMain.handle('modelAuth:sharingRecheckChatgptDowngrade', async (e): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      return success(await sharingRecheckChatgptDowngrade())
     } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
   })
 

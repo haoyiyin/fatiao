@@ -27,7 +27,10 @@ import { SharingManager, type SharingManagerDeps } from './sharing/sharingManage
 import { getSharingSettings } from '../../settings/store'
 import type { FatiaoSharingStatusSnapshot } from './sharing/types'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
-import { clearRefreshSingleFlight, singleFlightRefresh } from './providers/claude'
+import { clearRefreshSingleFlight, singleFlightRefresh, setClaudeClientVersion } from './providers/claude'
+import { setCodexProtocolVersion, setChatgptDowngradeObserver } from './providers/chatgptSiwc'
+import { runChatgptDowngradeProbe } from './providers/chatgptDowngrade'
+import { setOmpPassClientVersion } from './providers/ompPass'
 import { getOAuthModelOverrides, setOAuthModelOverrides } from '../../settings/store'
 import {
   applyAddOAuthCustomModel,
@@ -93,6 +96,50 @@ function createSharingManagerForHost(): SharingManager {
     },
     refreshFatiaoQuota: async () => { await refreshOAuthQuota({ providerId: 'fatiaoai-oauth', force: true }) },
     emitEvent: (payload) => _sendEvent?.(payload),
+    onProtocolConfig: (cfg) => {
+      if (cfg.codexClientVersion) setCodexProtocolVersion(cfg.codexClientVersion)
+      if (cfg.claudeClientVersion) setClaudeClientVersion(cfg.claudeClientVersion)
+      if (cfg.ompClientVersion) setOmpPassClientVersion(cfg.ompClientVersion)
+    },
+    onPassiveResponse: async (providerId, res) => {
+      const adapter = getOAuthAdapter(providerId)
+      const snap = (await adapter?.onPassiveResponse?.({ dataRoot: _dataRoot ?? '', signal: AbortSignal.timeout(15_000) }, res)) ?? null
+      if (snap) await _quotaService?.recordPassiveSnapshot(snap)
+      return snap
+    },
+    getQuotaSnapshot: (providerId) => _quotaService?.snapshots.get(providerId),
+    runChatgptProbe: async (opts) => {
+      const adapter = getOAuthAdapter('chatgpt-api')
+      const cred = _credStore ? await _credStore.read('chatgpt-api') : undefined
+      if (!adapter || !cred || cred.type !== 'oauth') throw new Error('ChatGPT is not signed in')
+      let current = cred as unknown as OAuthStoredCredential
+      if (adapter.needsRefresh?.(current, Date.now()) && adapter.refresh) {
+        try {
+          current = await refreshInFlight(adapter, { dataRoot: _dataRoot ?? '', signal: AbortSignal.timeout(15_000) }, current)
+        } catch {}
+      }
+      let requestedModel = typeof opts?.requestedModel === 'string' ? opts.requestedModel.trim() : ''
+      if (!requestedModel) {
+        const discovered = await discoverProviderModels(adapter, current).catch(() => ({ models: [] as OAuthModelDef[] }))
+        const ids = discovered.models.map((m) => m.id)
+        const flagshipOrder = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-5.4', 'gpt-5.3-codex']
+        requestedModel = flagshipOrder.find((id) => ids.includes(id)) ?? ids[0] ?? 'gpt-5.4'
+      }
+      return runChatgptDowngradeProbe({
+        requestedModel,
+        forwardRequest: async (req) =>
+          adapter.forwardRequest(
+            {
+              dataRoot: _dataRoot ?? '',
+              signal: AbortSignal.timeout(45_000),
+              getCredential: async () => current,
+              forceRefresh: async (used) => forceRefreshForAdapter(adapter, used),
+              onResponse: async () => {},
+            },
+            req,
+          ),
+      })
+    },
   })
   return mgr
 }
@@ -129,6 +176,14 @@ export async function sharingTransferToBalance(params: { amountUsd: string; idem
 }
 export async function pauseSharingForSuspend(): Promise<void> { await _sharingManager?.pauseForSuspend().catch(() => {}) }
 export async function resumeSharingAfterSuspend(): Promise<void> { await _sharingManager?.resumeFromSuspend().catch(() => {}) }
+export async function sharingSetProviderLimits(params: { providerId: string; maxConcurrency: number; maxRpm: number }): Promise<FatiaoSharingStatusSnapshot> {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.setProviderLimits(params.providerId, { maxConcurrency: params.maxConcurrency, maxRpm: params.maxRpm })
+}
+export async function sharingRecheckChatgptDowngrade() {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.recheckChatgptDowngrade()
+}
 
 /** How long a discovered model list stays usable before `/models` is asked again. */
 export const OAUTH_MODELS_CACHE_TTL_MS = 5 * 60 * 1000
@@ -281,6 +336,10 @@ export async function initOAuthHost(): Promise<void> {
         void _sharingManager.reconcileAndConnect().catch(() => {})
       }
     }
+    setChatgptDowngradeObserver((obs) => {
+      if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+      void _sharingManager.handleChatgptObservation(obs).catch(() => {})
+    })
     _fatiaoAiAutoConnectController = new AbortController()
     void tryAutoConnectFatiaoAiWithSteam({
       dataRoot: _dataRoot!,
@@ -797,6 +856,7 @@ export async function disposeOAuthSession(sessionId: string): Promise<void> {
 }
 
 export async function disposeOAuthHost(): Promise<void> {
+  setChatgptDowngradeObserver(null)
   if (_sharingManager) { const m = _sharingManager; _sharingManager = null; try { await m.stopAndDrain(5000).catch(() => {}) } catch {} }
   try { _fatiaoAiAutoConnectController?.abort() } catch {}
   _fatiaoAiAutoConnectController = null

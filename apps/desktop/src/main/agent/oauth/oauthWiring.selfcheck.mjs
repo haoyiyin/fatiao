@@ -379,14 +379,14 @@ try {
   registryModule.unregisterOAuthAdapter('mock-extra-provider')
 
   // Verify builtin adapters registered by ensureBuiltinOAuthAdaptersRegistered()
-  const expectedBuiltinIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth']
+  const expectedBuiltinIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth', 'omp-pass']
   const builtinStatuses = statuses.filter(s => expectedBuiltinIds.includes(s.providerId))
-  assert(builtinStatuses.length === 10, `Should have exactly 10 builtin providers, got ${builtinStatuses.length}`)
+  assert(builtinStatuses.length === 11, `Should have exactly 11 builtin providers, got ${builtinStatuses.length}`)
   for (const id of expectedBuiltinIds) {
     const found = builtinStatuses.find(s => s.providerId === id)
     assert(found !== undefined, `Expected builtin provider ${id} to be registered`)
   }
-  pass('ensureBuiltinOAuthAdaptersRegistered() registers all 10 builtin providers')
+  pass('ensureBuiltinOAuthAdaptersRegistered() registers all 11 builtin providers')
 
   // Step 6: Assert buildWorkerOAuthBridge() is defined and safe — ONLY signed-in providers appear
   const bridge = await buildWorkerOAuthBridge()
@@ -1604,6 +1604,112 @@ try {
     } finally {
       registryMod.unregisterOAuthAdapter(providerId)
       indexMod.invalidateOAuthModelsCache(providerId)
+    }
+  }
+
+  // Step 9d (Wave 2 Lane E integration): omp-pass builtin registration, the
+  // sharing host wrappers used by ipc.ts, and the ChatGPT passive downgrade
+  // observer wiring across initOAuthHost()/disposeOAuthHost().
+  {
+    const indexModWire = await import('./index.ts')
+    const registryModWire = await import('./registry.ts')
+    const settingsStoreWire = await import('../../settings/store.ts')
+    settingsStoreWire.setSettingsDataRoot(dataRoot)
+
+    assert.equal(typeof indexModWire.sharingSetProviderLimits, 'function', 'index must export sharingSetProviderLimits')
+    assert.equal(typeof indexModWire.sharingRecheckChatgptDowngrade, 'function', 'index must export sharingRecheckChatgptDowngrade')
+    assert.ok(registryModWire.getOAuthAdapter('omp-pass'), 'omp-pass must be registered as a builtin adapter')
+
+    configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+    ensureBuiltinOAuthAdaptersRegistered()
+    await initOAuthHost()
+    let chatgptAdapterRef = null
+    try {
+      const limitsSnap = await indexModWire.sharingSetProviderLimits({ providerId: 'omp-pass', maxConcurrency: 2, maxRpm: 10 })
+      const ompRow = limitsSnap.providers.find((p) => p.providerId === 'omp-pass')
+      assert.equal(ompRow?.maxConcurrency, 2, 'sharingSetProviderLimits must persist omp-pass maxConcurrency')
+      assert.equal(ompRow?.maxRpm, 10, 'sharingSetProviderLimits must persist omp-pass maxRpm')
+      await assert.rejects(
+        () => indexModWire.sharingRecheckChatgptDowngrade(),
+        /ChatGPT is not signed in/,
+        'sharingRecheckChatgptDowngrade must probe through the host and reject when ChatGPT is signed out',
+      )
+
+      settingsStoreWire.setSharingSettings({ enabled: false, providerLimits: {} })
+      await store.modify('chatgpt-api', async () => ({
+        type: 'oauth',
+        access: 'CHATGPT_PASSIVE_TOK',
+        refresh: 'CHATGPT_PASSIVE_REFRESH',
+        expires: Date.now() + 3600_000,
+        accountLabel: 'chatgpt@example.com',
+      }))
+      const chatgptAdapter = registryModWire.getOAuthAdapter('chatgpt-api')
+      assert.ok(chatgptAdapter, 'chatgpt-api adapter must be registered')
+      chatgptAdapterRef = chatgptAdapter
+      const cred = await store.read('chatgpt-api')
+      const probeReq = {
+        method: 'POST',
+        path: '/responses',
+        search: '',
+        headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: new TextEncoder().encode(JSON.stringify({ model: 'gpt-6.3-astra', input: [] })),
+      }
+      const originalFetchObs = globalThis.fetch
+      globalThis.fetch = async (url) => {
+        if (String(url).includes('/codex/responses')) {
+          return new Response(null, {
+            status: 200,
+            headers: { 'x-codex-safety-buffering-faster-model': 'gpt-5.4-mini' },
+          })
+        }
+        throw new Error('Simulated network failure in observer selfcheck')
+      }
+      try {
+        await chatgptAdapter.forwardRequest(
+          {
+            dataRoot,
+            signal: AbortSignal.timeout(5000),
+            getCredential: async () => cred,
+            forceRefresh: async () => cred,
+            onResponse: async () => {},
+          },
+          probeReq,
+        )
+        let observedDowngrade = null
+        for (let i = 0; i < 100; i++) {
+          const sharing = settingsStoreWire.getSharingSettings()
+          if (sharing.chatgptDowngrade?.downgraded === true) { observedDowngrade = sharing; break }
+          await new Promise((r) => setTimeout(r, 10))
+        }
+        assert.ok(observedDowngrade, 'initOAuthHost must route passive ChatGPT downgrade observations into the sharing manager')
+        assert.equal(observedDowngrade.chatgptDowngrade.downgraded, true, 'downgrade flag must be persisted')
+        assert.equal(observedDowngrade.pausedProviders['chatgpt-api'], true, 'downgraded chatgpt-api must be locked out')
+
+        await disposeOAuthHost()
+        settingsStoreWire.setSharingSettings({ chatgptDowngrade: undefined })
+        await chatgptAdapterRef.forwardRequest(
+          {
+            dataRoot,
+            signal: AbortSignal.timeout(5000),
+            getCredential: async () => cred,
+            forceRefresh: async () => cred,
+            onResponse: async () => {},
+          },
+          probeReq,
+        )
+        await new Promise((r) => setTimeout(r, 50))
+        const sharingAfterDispose = settingsStoreWire.getSharingSettings()
+        assert.notEqual(sharingAfterDispose.chatgptDowngrade?.downgraded, true, 'disposeOAuthHost must clear the ChatGPT downgrade observer')
+      } finally {
+        globalThis.fetch = originalFetchObs
+      }
+      pass('omp-pass builtin + sharing host wrappers + ChatGPT downgrade observer lifecycle wired')
+    } finally {
+      await store.delete('chatgpt-api')
+      if (chatgptAdapterRef) {
+        // disposeOAuthHost cleared the registry; restore builtins for Step 10.
+        configureOAuthHost(dataRoot, { sendEvent: () => {}, credentialStore: store })
+      }
     }
   }
 
