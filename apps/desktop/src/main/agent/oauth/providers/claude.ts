@@ -15,7 +15,7 @@ import * as http from 'node:http'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { getOAuthCredentialStore } from '../storeRef'
 
@@ -105,6 +105,151 @@ const REDIRECT_HOST = 'localhost'
 const SCOPES = 'org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload'
 const CLI_CONFIG_DIR = 'claude-cli-config'
 const CLI_TIMEOUT_MS = 45_000
+
+let _claudeClientVersion = '2.1.75'
+export function setClaudeClientVersion(version: string): void {
+  if (typeof version === 'string' && version.trim()) _claudeClientVersion = version.trim()
+}
+export function getClaudeClientVersion(): string {
+  return _claudeClientVersion
+}
+
+const THINKING_SIGNATURE_CACHE_MAX = 512
+const thinkingSignatureCache = new Map<string, string>()
+function thinkingSignatureKey(sessionKey: string, thinkingText: string): string {
+  const hash = createHash('sha256').update(thinkingText ?? '').digest('hex')
+  return `${sessionKey ?? ''}::${hash}`
+}
+export function cacheThinkingSignature(sessionKey: string, thinkingText: string, signature: string): void {
+  if (typeof signature !== 'string' || !signature.trim()) return
+  if (typeof thinkingText !== 'string') return
+  const key = thinkingSignatureKey(sessionKey ?? '', thinkingText)
+  if (thinkingSignatureCache.has(key)) thinkingSignatureCache.delete(key)
+  else if (thinkingSignatureCache.size >= THINKING_SIGNATURE_CACHE_MAX) {
+    const oldest = thinkingSignatureCache.keys().next().value
+    if (oldest !== undefined) thinkingSignatureCache.delete(oldest)
+  }
+  thinkingSignatureCache.set(key, signature)
+}
+export function lookupThinkingSignature(sessionKey: string, thinkingText: string): string | undefined {
+  if (typeof thinkingText !== 'string') return undefined
+  const key = thinkingSignatureKey(sessionKey ?? '', thinkingText)
+  const found = thinkingSignatureCache.get(key)
+  if (found === undefined) return undefined
+  thinkingSignatureCache.delete(key)
+  thinkingSignatureCache.set(key, found)
+  return found
+}
+export function clearThinkingSignatureCache(): void {
+  thinkingSignatureCache.clear()
+}
+
+function restoreThinkingSignatures(body: Record<string, unknown>, sessionKey: string): void {
+  const messages = Array.isArray(body.messages) ? body.messages : []
+  for (const rawMsg of messages) {
+    if (!rawMsg || typeof rawMsg !== 'object') continue
+    const msg = rawMsg as Record<string, unknown>
+    if (msg.role !== 'assistant' || !Array.isArray(msg.content)) continue
+    for (const rawBlock of msg.content) {
+      if (!rawBlock || typeof rawBlock !== 'object') continue
+      const block = rawBlock as Record<string, unknown>
+      if (block.type !== 'thinking') continue
+      if (typeof block.signature === 'string' && block.signature.trim()) continue
+      const thinking = typeof block.thinking === 'string' ? block.thinking : ''
+      const signature = lookupThinkingSignature(sessionKey, thinking)
+      if (signature) block.signature = signature
+    }
+  }
+}
+
+function stripThinkingBlocks(body: Record<string, unknown>): void {
+  if (!Array.isArray(body.messages)) return
+  const keptMessages: unknown[] = []
+  for (const rawMsg of body.messages) {
+    if (!rawMsg || typeof rawMsg !== 'object') { keptMessages.push(rawMsg); continue }
+    const msg = rawMsg as Record<string, unknown>
+    if (msg.role !== 'assistant' || !Array.isArray(msg.content)) { keptMessages.push(rawMsg); continue }
+    const filtered = msg.content.filter((rawBlock) => {
+      if (!rawBlock || typeof rawBlock !== 'object') return true
+      const type = (rawBlock as Record<string, unknown>).type
+      return type !== 'thinking' && type !== 'redacted_thinking'
+    })
+    if (filtered.length === 0) continue
+    msg.content = filtered
+    keptMessages.push(msg)
+  }
+  body.messages = keptMessages
+}
+
+function observeAnthropicJsonSignatures(json: unknown, sessionKey: string): void {
+  if (!json || typeof json !== 'object') return
+  const content = (json as Record<string, unknown>).content
+  if (!Array.isArray(content)) return
+  for (const rawBlock of content) {
+    if (!rawBlock || typeof rawBlock !== 'object') continue
+    const block = rawBlock as Record<string, unknown>
+    if (block.type === 'thinking' && typeof block.thinking === 'string' && typeof block.signature === 'string') {
+      cacheThinkingSignature(sessionKey, block.thinking, block.signature)
+    }
+  }
+}
+
+function createThinkingSignatureObserverStream(sessionKey: string): TransformStream<Uint8Array, Uint8Array> {
+  const decoder = new TextDecoder()
+  let lineBuf = ''
+  const thinkingByIndex = new Map<number, string>()
+
+  const processLine = (line: string): void => {
+    try {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('data:')) return
+      const payload = trimmed.slice(5).trim()
+      if (!payload || !payload.startsWith('{')) return
+      const obj = JSON.parse(payload) as Record<string, unknown>
+      const type = typeof obj.type === 'string' ? obj.type : ''
+      const index = typeof obj.index === 'number' ? obj.index : 0
+      if (type === 'content_block_start') {
+        const block = obj.content_block as Record<string, unknown> | undefined
+        if (block && block.type === 'thinking') {
+          const text = typeof block.thinking === 'string' ? block.thinking : ''
+          thinkingByIndex.set(index, text)
+          if (typeof block.signature === 'string' && block.signature.trim()) {
+            cacheThinkingSignature(sessionKey, text, block.signature)
+          }
+        }
+      } else if (type === 'content_block_delta') {
+        const delta = obj.delta as Record<string, unknown> | undefined
+        if (!delta) return
+        if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+          thinkingByIndex.set(index, (thinkingByIndex.get(index) ?? '') + delta.thinking)
+        } else if (delta.type === 'signature_delta' && typeof delta.signature === 'string') {
+          const text = thinkingByIndex.get(index)
+          if (text !== undefined) cacheThinkingSignature(sessionKey, text, delta.signature)
+        }
+      }
+    } catch { /* ignore parse errors */ }
+  }
+
+  return new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      try {
+        const text = decoder.decode(chunk, { stream: true })
+        lineBuf += text
+        const lines = lineBuf.split(/\r?\n/)
+        lineBuf = lines.pop() ?? ''
+        for (const line of lines) processLine(line)
+      } catch { /* ignore */ }
+      controller.enqueue(chunk)
+    },
+    flush() {
+      try {
+        const tail = decoder.decode()
+        lineBuf += tail
+        if (lineBuf) processLine(lineBuf)
+      } catch { /* ignore */ }
+    },
+  })
+}
 
 export const CLAUDE_FALLBACK_MODELS: readonly OAuthModelDef[] = [
   { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', api: 'anthropic-messages', reasoning: true, input: ['text', 'image'], contextWindow: 200_000, maxTokens: 64_000 },
@@ -513,31 +658,118 @@ export function createClaudeOAuthAdapter(opts?: {
       if (!cred || cred.type !== 'oauth') throw new Error('Not signed in')
       const oauthCred = cred as OAuthStoredCredential
       const headers = new Headers(req.headers)
+      const sessionHeader = headers.get('x-fatiao-session-id') ||
+        headers.get('x-claude-code-session-id') ||
+        headers.get('session_id') ||
+        headers.get('session-id') ||
+        headers.get('x-session-id') ||
+        undefined
       for (const k of ['authorization', 'x-api-key', 'cookie']) headers.delete(k)
+      for (const key of [...headers.keys()]) {
+        if (key.toLowerCase().startsWith('x-fatiao-')) headers.delete(key)
+      }
       headers.set('Authorization', `Bearer ${oauthCred.access}`)
       headers.set('anthropic-version', '2023-06-01')
-      headers.set('user-agent', 'claude-cli/2.1.75')
+      headers.set('user-agent', `claude-cli/${getClaudeClientVersion()}`)
       headers.set('x-app', 'cli')
+      if (!headers.has('x-stainless-lang')) headers.set('x-stainless-lang', 'js')
+      if (!headers.has('x-stainless-runtime')) headers.set('x-stainless-runtime', 'node')
+      if (!headers.has('x-stainless-os')) headers.set('x-stainless-os', process.platform)
+      if (!headers.has('x-stainless-arch')) headers.set('x-stainless-arch', process.arch)
+      if (sessionHeader) headers.set('x-claude-code-session-id', sessionHeader)
+
       const existingBeta = headers.get('anthropic-beta')
-      const betaFlags = [
-        'oauth-2025-04-20',
-        'claude-code-20250219',
-        ...(existingBeta ? existingBeta.split(',') : []),
-      ].filter((v, i, a) => a.indexOf(v) === i)
+      const betaFlags: string[] = []
+      const addBeta = (flag: string): void => {
+        const trimmed = flag.trim()
+        if (trimmed && !betaFlags.includes(trimmed)) betaFlags.push(trimmed)
+      }
+      addBeta('oauth-2025-04-20')
+      addBeta('claude-code-20250219')
+      if (existingBeta) {
+        for (const flag of existingBeta.split(',')) addBeta(flag)
+      }
       headers.set('anthropic-beta', betaFlags.join(','))
+
       let path = req.path
       if (!apiBaseUrl.endsWith('/v1') && !path.startsWith('/v1')) {
         path = `/v1${path}`
       }
       const url = `${apiBaseUrl}${path}${req.search}`
-      const res = await resolveFetchFn()(url, {
+      const isMessagesPath = /\/messages\/?$/.test(path) || /\/messages\//.test(path)
+
+      let parsedBody: Record<string, unknown> | undefined
+      if (req.body.byteLength > 0) {
+        try {
+          const parsed = JSON.parse(Buffer.from(req.body).toString())
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) parsedBody = parsed as Record<string, unknown>
+        } catch { parsedBody = undefined }
+      }
+      const sessionKey = sessionHeader ||
+        (parsedBody && typeof parsedBody.prompt_cache_key === 'string' ? parsedBody.prompt_cache_key : '') ||
+        (parsedBody && typeof (parsedBody.metadata as Record<string, unknown> | undefined)?.user_id === 'string'
+          ? String((parsedBody.metadata as Record<string, unknown>).user_id)
+          : '') ||
+        ''
+
+      let bodyBytes = req.body
+      if (isMessagesPath && parsedBody) {
+        restoreThinkingSignatures(parsedBody, sessionKey)
+        bodyBytes = new TextEncoder().encode(JSON.stringify(parsedBody))
+      }
+
+      const doFetch = async (): Promise<Response> => resolveFetchFn()(url, {
         method: req.method,
         headers: Object.fromEntries(headers.entries()),
-        body: req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined,
+        body: bodyBytes.byteLength > 0 ? (Buffer.from(bodyBytes) as unknown as BodyInit) : undefined,
         signal: ctx.signal,
       })
-      await ctx.onResponse(res)
-      return res
+
+      let res = await doFetch()
+      if (isMessagesPath && res.status === 400) {
+        let errText = ''
+        try {
+          if (typeof (res as Response).clone === 'function') {
+            errText = await res.clone().text()
+          } else if (typeof (res as Response).text === 'function') {
+            errText = await res.text()
+            res = new Response(errText, { status: res.status, statusText: res.statusText, headers: res.headers })
+          }
+        } catch { /* ignore body read */ }
+        if (parsedBody && /thinking/i.test(errText) && /signature/i.test(errText)) {
+          await res.body?.cancel().catch(() => {})
+          stripThinkingBlocks(parsedBody)
+          bodyBytes = new TextEncoder().encode(JSON.stringify(parsedBody))
+          res = await doFetch()
+        }
+      }
+
+      let finalRes = res
+      if (isMessagesPath && res.ok) {
+        const contentType = res.headers?.get?.('content-type') || ''
+        const isStreaming = !!res.body && (contentType.includes('text/event-stream') || parsedBody?.stream === true)
+        if (isStreaming && res.body) {
+          try {
+            const observer = createThinkingSignatureObserverStream(sessionKey)
+            const observedBody = res.body.pipeThrough(observer)
+            finalRes = new Response(observedBody, {
+              status: res.status,
+              statusText: res.statusText,
+              headers: res.headers,
+            })
+          } catch {
+            finalRes = res
+          }
+        } else if (typeof (res as Response).clone === 'function') {
+          try {
+            const json = await res.clone().json()
+            observeAnthropicJsonSignatures(json, sessionKey)
+          } catch { /* non-JSON or unreadable body: ignore */ }
+        }
+      }
+
+      await ctx.onResponse(finalRes)
+      return finalRes
     },
 
     async readQuota(ctx: OAuthAdapterContext, cred: OAuthStoredCredential): Promise<import('../types').QuotaSnapshot> {

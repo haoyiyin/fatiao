@@ -24,7 +24,8 @@ import http from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createChatgptSiwcAdapter, parseRetryAfterSeconds } from './chatgptSiwc.ts'
+import zlib from 'node:zlib'
+import { createChatgptSiwcAdapter, parseRetryAfterSeconds, setCodexProtocolVersion, getCodexProtocolVersion, setChatgptDowngradeObserver } from './chatgptSiwc.ts'
 import { extractCodexJwtClaims, extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot, formatCodexWindowName } from './chatgptCodex.ts'
 import { OAuthCredentialExpiredError } from '../types.ts'
 import { isFallbackModelList } from './shared.ts'
@@ -85,6 +86,19 @@ function readBody(req) {
     req.on('data', (c) => { data += c })
     req.on('end', () => resolve(data))
   })
+}
+
+function readBodyBuffer(req) {
+  return new Promise((resolve) => {
+    const chunks = []
+    req.on('data', (c) => { chunks.push(Buffer.from(c)) })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+  })
+}
+
+function decodeRequestBody(buf, encoding) {
+  if (encoding === 'zstd') return zlib.zstdDecompressSync(buf).toString('utf8')
+  return buf.toString('utf8')
 }
 
 async function startServer(handler) {
@@ -263,7 +277,7 @@ async function runAllTests() {
           assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256')
           assert.equal(authUrl.searchParams.get('codex_cli_simplified_flow'), 'true')
           assert.equal(authUrl.searchParams.get('id_token_add_organizations'), 'true')
-          assert.equal(authUrl.searchParams.get('originator'), 'pi')
+          assert.equal(authUrl.searchParams.get('originator'), 'codex-tui')
           assert.ok(authUrl.searchParams.get('state'), 'state present')
           const redirectUri = authUrl.searchParams.get('redirect_uri')
           assert.ok(redirectUri.startsWith('http://127.0.0.1:'), 'loopback redirect_uri')
@@ -440,7 +454,8 @@ async function runAllTests() {
     let srv
     try {
       const started = await startServer(async (req, res) => {
-        const body = await readBody(req)
+        const rawBody = await readBodyBuffer(req)
+        const body = decodeRequestBody(rawBody, req.headers['content-encoding'])
         seen.push({ method: req.method, url: req.url, headers: req.headers, body })
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
         res.end('data: {"type":"response.output_text.delta","delta":"Hel"}\n\ndata: [DONE]\n\n')
@@ -491,10 +506,13 @@ async function runAllTests() {
       assert.ok(hit.url.includes('stream=true'), 'search string preserved')
       assert.equal(hit.headers.authorization, `Bearer ${ACCESS_JWT}`)
       assert.equal(hit.headers['chatgpt-account-id'], 'acct-123')
-      assert.equal(hit.headers.originator, 'pi')
+      assert.equal(hit.headers.originator, 'codex-tui')
+      assert.match(hit.headers['user-agent'], /^codex-tui\/0\.154\.0 \(/)
       assert.equal(hit.headers['openai-beta'], 'responses=experimental')
       assert.equal(hit.headers.accept, 'text/event-stream')
       assert.equal(hit.headers['content-type'], 'application/json')
+      assert.equal(hit.headers['content-encoding'], 'zstd', 'request body compressed with zstd by default')
+      assert.ok(String(hit.headers['accept-encoding'] || '').includes('zstd'))
       assert.equal(hit.headers['session-id'], 'sess-1')
       assert.equal(hit.headers['x-client-request-id'], 'sess-1')
       assert.equal(hit.headers.cookie, undefined, 'incoming cookie must be stripped')
@@ -535,7 +553,7 @@ async function runAllTests() {
         const url = new URL(req.url, 'http://127.0.0.1')
         if (url.pathname === '/codex/models') {
           modelsHeaders = req.headers
-          assert.equal(url.searchParams.get('client_version'), '0.130.0')
+          assert.equal(url.searchParams.get('client_version'), '0.154.0')
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({
             models: [
@@ -561,7 +579,7 @@ async function runAllTests() {
       assert.equal(models[1].contextWindow, 272000, 'default context window')
       assert.equal(modelsHeaders.authorization, `Bearer ${ACCESS_JWT}`)
       assert.equal(modelsHeaders['chatgpt-account-id'], 'acct-123')
-      assert.equal(modelsHeaders.originator, 'pi')
+      assert.equal(modelsHeaders.originator, 'codex-tui')
 
       const failing = createChatgptSiwcAdapter({
         codexBaseUrl: started.base,
@@ -830,6 +848,172 @@ async function runAllTests() {
 
     assert.equal(await adapter.onPassiveResponse(ctx, new Response('{}', { status: 200 })), null, '200 without headers -> null')
     assert.equal(await adapter.onPassiveResponse(ctx, new Response('{}', { status: 500 })), null, '500 without headers -> null')
+  })
+
+  // ── protocol version + user-agent ──────────────────────────────────────────
+  await check('protocol version default/setter and codex-tui user-agent', async () => {
+    const orig = getCodexProtocolVersion()
+    try {
+      assert.equal(orig, '0.154.0')
+      setCodexProtocolVersion('0.199.0')
+      assert.equal(getCodexProtocolVersion(), '0.199.0')
+      let seenHeaders = null
+      const fetchFn = async (_url, init) => { seenHeaders = init.headers; return new Response('{}', { status: 200 }) }
+      const adapter = createChatgptSiwcAdapter({ callbackPort: 0, credentialStore: makeStore(), fetchFn })
+      const cred = { type: 'oauth', access: 'a', extra: { accountId: 'acct' } }
+      await adapter.forwardRequest(
+        { dataRoot: TEST_DATA_ROOT, signal: AbortSignal.timeout(5000), getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} },
+        { method: 'POST', path: '/responses', search: '', headers: { 'content-type': 'application/json' }, body: new Uint8Array() },
+      )
+      assert.match(seenHeaders['user-agent'], /^codex-tui\/0\.199\.0 \(/)
+    } finally { setCodexProtocolVersion(orig) }
+  })
+
+  // ── zstd compression + 415 plain fallback memory ───────────────────────────
+  await check('zstd compression + 415 plain fallback remembered for adapter', async () => {
+    const requests = []
+    const srv = await startServer(async (req, res) => {
+      const buf = await readBodyBuffer(req)
+      requests.push({ headers: req.headers, buf })
+      if (req.headers['content-encoding'] === 'zstd') {
+        res.writeHead(415, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'unsupported content-encoding zstd' }))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end('data: {"type":"response.completed","response":{"id":"r","usage":{"input_tokens":1,"output_tokens":1}}}\n\n')
+    })
+    try {
+      const adapter = createChatgptSiwcAdapter({ codexBaseUrl: srv.base, callbackPort: 0, credentialStore: makeStore() })
+      const cred = { type: 'oauth', access: ACCESS_JWT, extra: { accountId: 'acct-123' } }
+      const ctx = { dataRoot: TEST_DATA_ROOT, signal: AbortSignal.timeout(5000), getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} }
+      const reqBody = new Uint8Array(Buffer.from(JSON.stringify({ model: 'gpt-5', input: 'hi' })))
+      const r1 = await adapter.forwardRequest(ctx, { method: 'POST', path: '/responses', search: '', headers: {}, body: reqBody })
+      await r1.text()
+      assert.equal(requests.length, 2, 'compressed attempt then plain retry')
+      assert.equal(requests[0].headers['content-encoding'], 'zstd')
+      assert.equal(requests[1].headers['content-encoding'], undefined)
+      assert.equal(JSON.parse(requests[1].buf.toString()).input[0].role, 'user')
+      const r2 = await adapter.forwardRequest(ctx, { method: 'POST', path: '/responses', search: '', headers: {}, body: reqBody })
+      await r2.text()
+      assert.equal(requests.length, 3, 'remembered fallback avoids a second double round-trip')
+      assert.equal(requests[2].headers['content-encoding'], undefined)
+    } finally { await closeServer(srv.srv) }
+  })
+
+  // ── turn-state isolation ───────────────────────────────────────────────────
+  await check('x-codex-turn-state isolated per account+session and internal headers stripped', async () => {
+    const seen = []
+    const srv = await startServer(async (req, res) => {
+      await readBodyBuffer(req)
+      seen.push(req.headers)
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'x-codex-turn-state': 'ts-from-upstream' })
+      res.end('data: {"type":"response.completed","response":{"id":"r","usage":{"input_tokens":1,"output_tokens":1}}}\n\n')
+    })
+    try {
+      const adapter = createChatgptSiwcAdapter({ codexBaseUrl: srv.base, callbackPort: 0, credentialStore: makeStore(), compressBody: false })
+      let account = 'acct-A'
+      const ctx = { dataRoot: TEST_DATA_ROOT, signal: AbortSignal.timeout(5000), getCredential: async () => ({ type: 'oauth', access: ACCESS_JWT, extra: { accountId: account } }), forceRefresh: async () => ({}), onResponse: async () => {} }
+      const body = new Uint8Array(Buffer.from(JSON.stringify({ model: 'gpt-5', input: 'hi' })))
+      const call = async (headers) => { const r = await adapter.forwardRequest(ctx, { method: 'POST', path: '/responses', search: '', headers, body }); await r.text() }
+      // caller-supplied turn state must be stripped on first request
+      await call({ 'x-codex-turn-state': 'caller-evil', 'x-fatiao-session-id': 'sess-1', 'x-fatiao-turn-reset': '0', 'x-fatiao-extra': 'drop' })
+      assert.equal(seen[0]['x-codex-turn-state'], undefined, 'caller turn state stripped')
+      assert.equal(seen[0]['x-fatiao-session-id'], undefined, 'x-fatiao-* stripped')
+      assert.equal(seen[0]['x-fatiao-extra'], undefined)
+      assert.equal(seen[0]['session-id'], 'sess-1')
+      // same account + session gets cached state
+      await call({ 'x-fatiao-session-id': 'sess-1' })
+      assert.equal(seen[1]['x-codex-turn-state'], 'ts-from-upstream')
+      // different session does not
+      await call({ 'x-fatiao-session-id': 'sess-2' })
+      assert.equal(seen[2]['x-codex-turn-state'], undefined)
+      // different account with same session does not
+      account = 'acct-B'
+      await call({ 'x-fatiao-session-id': 'sess-1' })
+      assert.equal(seen[3]['x-codex-turn-state'], undefined, 'no cross-account turn-state leak')
+      // reset suppresses cached state
+      account = 'acct-A'
+      await call({ 'x-fatiao-session-id': 'sess-1', 'x-fatiao-turn-reset': '1' })
+      assert.equal(seen[4]['x-codex-turn-state'], undefined)
+    } finally { await closeServer(srv.srv) }
+  })
+
+  // ── passive downgrade detection through forwardRequest ─────────────────────
+  await check('passive downgrade observer: header, timing_metrics.engine_ids, response.model mismatch, healthy', async () => {
+    const observations = []
+    setChatgptDowngradeObserver((obs) => observations.push(obs))
+    let mode = 'header'
+    const srv = await startServer(async (req, res) => {
+      await readBodyBuffer(req)
+      if (mode === 'header') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'x-codex-safety-buffering-faster-model': 'gpt-5.6-luna' })
+        res.end('data: {"type":"response.completed","response":{"model":"gpt-5.6-luna","usage":{"input_tokens":1,"output_tokens":1}}}\n\n')
+      } else if (mode === 'engine') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.end('data: {"type":"response.completed","timing_metrics":{"engine_ids":"gpt56lun"},"response":{"model":"gpt-5.6-luna","usage":{"input_tokens":1,"output_tokens":1}}}\n\n')
+      } else if (mode === 'model') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.end('data: {"type":"response.completed","response":{"model":"gpt-5.4-mini","usage":{"input_tokens":1,"output_tokens":1}}}\n\n')
+      } else {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.end('data: {"type":"response.completed","timing_metrics":{"engine_ids":["gpt63ast"]},"response":{"model":"gpt-6.3-astra","usage":{"input_tokens":1,"output_tokens":1}}}\n\n')
+      }
+    })
+    try {
+      const adapter = createChatgptSiwcAdapter({ codexBaseUrl: srv.base, callbackPort: 0, credentialStore: makeStore(), compressBody: false })
+      const cred = { type: 'oauth', access: ACCESS_JWT, extra: { accountId: 'acct-123' } }
+      const ctx = { dataRoot: TEST_DATA_ROOT, signal: AbortSignal.timeout(5000), getCredential: async () => cred, forceRefresh: async () => cred, onResponse: async () => {} }
+      const body = new Uint8Array(Buffer.from(JSON.stringify({ model: 'gpt-6.3-astra', input: 'hi' })))
+      const call = async () => { const r = await adapter.forwardRequest(ctx, { method: 'POST', path: '/responses', search: '', headers: {}, body }); await r.text() }
+      await call()
+      assert.equal(observations.length, 1)
+      assert.equal(observations[0].kind, 'downgraded')
+      assert.equal(observations[0].actualModel, 'gpt-5.6-luna')
+      assert.equal(observations[0].reason, 'safety_buffering_faster_model')
+      mode = 'engine'; await call()
+      assert.equal(observations[1].kind, 'downgraded')
+      assert.equal(observations[1].actualModel, 'gpt-5.6-luna')
+      mode = 'model'; await call()
+      assert.equal(observations[2].kind, 'downgraded')
+      assert.equal(observations[2].actualModel, 'gpt-5.4-mini')
+      mode = 'healthy'; await call()
+      assert.equal(observations[3].kind, 'healthy')
+      assert.equal(observations[3].actualModel, 'gpt-6.3-astra')
+      // internal probe requests must not trigger passive observation
+      mode = 'header'
+      const r = await adapter.forwardRequest(ctx, { method: 'POST', path: '/responses', search: '', headers: { 'x-fatiao-internal-probe': '1' }, body })
+      await r.text()
+      assert.equal(observations.length, 4, 'internal probe excluded from passive observer')
+    } finally {
+      setChatgptDowngradeObserver(null)
+      await closeServer(srv.srv)
+    }
+  })
+
+  // ── Codex body transform: reasoning/include/prompt_cache_key/GPT-6 developer ──
+  await check('transformToCodexResponsesBody preserves reasoning, prompt_cache_key, GPT-6 developer item', async () => {
+    const out = transformToCodexResponsesBody({
+      model: 'gpt-6.3-astra',
+      prompt_cache_key: 'cache-9',
+      reasoning: { effort: 'high', summary: 'auto' },
+      input: [
+        { role: 'system', content: 'Be terse.' },
+        { role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+      ],
+    })
+    assert.deepEqual(out.reasoning, { effort: 'high', summary: 'auto' })
+    assert.deepEqual(out.include, ['reasoning.encrypted_content'])
+    assert.equal(out.prompt_cache_key, 'cache-9')
+    assert.equal(out.instructions, 'Be terse.')
+    assert.equal(out.input.length, 2)
+    assert.equal(out.input[0].role, 'developer')
+    assert.equal(out.input[0].content, 'Be terse.')
+    assert.equal(out.input[1].role, 'user')
+    // GPT-5 keeps existing instructions-only behavior
+    const out5 = transformToCodexResponsesBody({ model: 'gpt-5', input: [{ role: 'system', content: 'S' }, { role: 'user', content: 'u' }] })
+    assert.equal(out5.input.length, 1)
+    assert.equal(out5.input[0].role, 'user')
   })
 }
 

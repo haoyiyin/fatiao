@@ -17,6 +17,7 @@
 import { randomUUID } from 'node:crypto'
 import { sanitizeOAuthError } from '../types'
 import type { NativeApi, RelayErrorCode, RelayUsage, RelayVendor } from './types'
+import { cacheThinkingSignature, lookupThinkingSignature } from '../providers/claude'
 
 export const MAX_RELAY_RESPONSE_BYTES = 4 * 1024 * 1024
 export type { RelayUsage }
@@ -39,6 +40,72 @@ function rec(v: unknown): Record<string, unknown> {
 }
 function arr(v: unknown): unknown[] { return Array.isArray(v) ? v : [] }
 function str(v: unknown): string { return typeof v === 'string' ? v : '' }
+function firstNonEmptyString(...vals: unknown[]): string {
+  for (const v of vals) {
+    if (typeof v === 'string' && v.trim()) return v.trim()
+  }
+  return ''
+}
+function deriveRelaySessionKey(body: Record<string, unknown>): string {
+  const meta = rec(body.metadata)
+  return firstNonEmptyString(
+    body.prompt_cache_key,
+    body.session_id,
+    body.sessionId,
+    body.conversation_id,
+    body.conversationId,
+    body.affinity,
+    body.user,
+    meta.prompt_cache_key,
+    meta.session_id,
+    meta.conversation_id,
+    meta.user_id,
+    meta.affinity,
+  )
+}
+function normalizeReasoningEffort(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const v = value.trim().toLowerCase()
+  if (!v) return undefined
+  if (v === 'minimal') return 'low'
+  if (v === 'xhigh' || v === 'max') return 'high'
+  if (v === 'low' || v === 'medium' || v === 'high') return v
+  return v
+}
+function reasoningEffortFromRequest(body: Record<string, unknown>, vendor: RelayVendor): string | undefined {
+  if (vendor === 'openai') {
+    const direct = normalizeReasoningEffort(body.reasoning_effort)
+    if (direct) return direct
+    const reasoning = rec(body.reasoning)
+    const fromReasoning = normalizeReasoningEffort(reasoning.effort)
+    if (fromReasoning) return fromReasoning
+  }
+  const outputConfig = rec(body.output_config)
+  const fromOutputConfig = normalizeReasoningEffort(outputConfig.effort)
+  if (fromOutputConfig) return fromOutputConfig
+  const reasoning = rec(body.reasoning)
+  const fromReasoning = normalizeReasoningEffort(reasoning.effort)
+  if (fromReasoning) return fromReasoning
+  const thinking = rec(body.thinking)
+  if (thinking.type === 'enabled' || thinking.type === 'adaptive') {
+    const budget = num(thinking.budget_tokens)
+    if (budget > 0) {
+      if (budget <= 2048) return 'low'
+      if (budget <= 8192) return 'medium'
+      return 'high'
+    }
+  }
+  return undefined
+}
+function isEncryptedReasoningItem(v: unknown): v is Record<string, unknown> {
+  const r = rec(v)
+  return r.type === 'reasoning' && typeof r.encrypted_content === 'string' && r.encrypted_content.length > 0
+}
+function pushPreservedReasoning(input: Record<string, unknown>[], raw: unknown): boolean {
+  if (!isEncryptedReasoningItem(raw)) return false
+  input.push({ ...raw })
+  return true
+}
 
 export function emptyUsage(): RelayUsage {
   return { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 }
@@ -136,6 +203,7 @@ function contentToText(content: unknown): string {
 export function translateOpenAIToAnthropic(body: Record<string, unknown>, upstreamModelId: string): Record<string, unknown> {
   const systemParts: string[] = []
   const messages: Record<string, unknown>[] = []
+  const sessionKey = deriveRelaySessionKey(body)
   for (const raw of arr(body.messages)) {
     const m = rec(raw)
     const role = str(m.role) || 'user'
@@ -145,13 +213,31 @@ export function translateOpenAIToAnthropic(body: Record<string, unknown>, upstre
       continue
     }
     const blocks: Record<string, unknown>[] = []
+    const reasoningText = role === 'assistant'
+      ? (typeof m.reasoning_content === 'string' ? m.reasoning_content : typeof m.reasoning === 'string' ? m.reasoning : '')
+      : ''
+    if (reasoningText) {
+      const thinkingBlock: Record<string, unknown> = { type: 'thinking', thinking: reasoningText }
+      const sig = lookupThinkingSignature(sessionKey, reasoningText)
+      if (sig) thinkingBlock.signature = sig
+      blocks.push(thinkingBlock)
+    }
     if (typeof m.content === 'string' || Array.isArray(m.content)) {
       if (typeof m.content === 'string') {
         if (m.content) blocks.push({ type: 'text', text: m.content })
       } else {
         for (const p of arr(m.content)) {
           const part = rec(p)
-          if (part.type === 'text' || typeof part.text === 'string') blocks.push({ type: 'text', text: str(part.text) })
+          if (part.type === 'thinking') {
+            const text = str(part.thinking)
+            if (text) {
+              const thinkingBlock: Record<string, unknown> = { type: 'thinking', thinking: text }
+              const sig = str(part.signature) || lookupThinkingSignature(sessionKey, text)
+              if (sig) thinkingBlock.signature = sig
+              blocks.push(thinkingBlock)
+            }
+          }
+          else if (part.type === 'text' || typeof part.text === 'string') blocks.push({ type: 'text', text: str(part.text) })
           else if (part.type === 'image_url') {
             const url = str(rec(part.image_url).url)
             if (url.startsWith('data:')) {
@@ -247,18 +333,32 @@ export function translateToResponses(
 ): Record<string, unknown> {
   let instructions = ''
   const input: ResponsesInputItem[] = []
+  for (const container of [body.input, body.reasoning_items, body.reasoning]) {
+    if (Array.isArray(container)) {
+      for (const raw of container) pushPreservedReasoning(input, raw)
+    }
+  }
   if (vendor === 'openai') {
     for (const raw of arr(body.messages)) {
       const m = rec(raw); const role = str(m.role) || 'user'
+      if (m.type === 'reasoning') { if (pushPreservedReasoning(input, m)) continue }
       if (role === 'system' || role === 'developer') { instructions += (instructions ? '\n' : '') + contentToText(m.content); continue }
       if (role === 'tool') {
         input.push({ type: 'function_call_output', call_id: str(m.tool_call_id) || 'tool', output: contentToText(m.content) })
         continue
       }
+      for (const field of ['reasoning', 'reasoning_items', 'reasoning_details', 'reasoning_item']) {
+        if (Array.isArray(m[field])) {
+          for (const item of arr(m[field])) pushPreservedReasoning(input, item)
+        } else if (m[field] && typeof m[field] === 'object') {
+          pushPreservedReasoning(input, m[field])
+        }
+      }
       const content: Record<string, unknown>[] = []
       if (typeof m.content === 'string') content.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: m.content })
       else for (const p of arr(m.content)) {
         const part = rec(p)
+        if (part.type === 'reasoning') { if (pushPreservedReasoning(input, part)) continue }
         if (part.type === 'text' || typeof part.text === 'string') content.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: str(part.text) })
         else if (part.type === 'image_url') content.push({ type: 'input_image', image_url: str(rec(part.image_url).url) })
       }
@@ -273,10 +373,12 @@ export function translateToResponses(
     else if (Array.isArray(body.system)) instructions = arr(body.system).map((p) => str(rec(p).text)).join('')
     for (const raw of arr(body.messages)) {
       const m = rec(raw); const role = str(m.role) || 'user'
+      if (m.type === 'reasoning') { if (pushPreservedReasoning(input, m)) continue }
       if (typeof m.content === 'string') { input.push({ role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text: m.content }] }); continue }
       const content: Record<string, unknown>[] = []
       for (const p of arr(m.content)) {
         const part = rec(p)
+        if (part.type === 'reasoning') { if (pushPreservedReasoning(input, part)) continue }
         if (part.type === 'text') content.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: str(part.text) })
         else if (part.type === 'tool_use') input.push({ type: 'function_call', call_id: str(part.id) || 'call_1', name: str(part.name), arguments: JSON.stringify(part.input ?? {}) })
         else if (part.type === 'tool_result') input.push({ type: 'function_call_output', call_id: str(part.tool_use_id) || 'tool', output: typeof part.content === 'string' ? part.content : contentToText(part.content) })
@@ -294,6 +396,13 @@ export function translateToResponses(
   if (body.top_p !== undefined) out.top_p = body.top_p
   const maxOut = num(body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens)
   if (maxOut) out.max_output_tokens = maxOut
+  const effort = reasoningEffortFromRequest(body, vendor)
+  if (effort) out.reasoning = { effort }
+  const include = Array.isArray(body.include) ? body.include.filter((v): v is string => typeof v === 'string') : []
+  if (!include.includes('reasoning.encrypted_content')) include.push('reasoning.encrypted_content')
+  out.include = include
+  const promptCacheKey = firstNonEmptyString(body.prompt_cache_key) || deriveRelaySessionKey(body)
+  if (promptCacheKey) out.prompt_cache_key = promptCacheKey
   if (vendor === 'openai') {
     const tools = arr(body.tools).map((t) => { const fn = rec(rec(t).function); return { type: 'function', name: str(fn.name), ...(str(fn.description) ? { description: str(fn.description) } : {}), parameters: fn.parameters ?? { type: 'object' }, strict: false } }).filter((t) => t.name)
     if (tools.length) out.tools = tools
@@ -314,13 +423,17 @@ export function translateToResponses(
 
 // ── response translation helpers ──
 
-function anthropicToOpenAIJson(body: Record<string, unknown>, catalogModelId: string): Record<string, unknown> {
+function anthropicToOpenAIJson(body: Record<string, unknown>, catalogModelId: string, sessionKey = ''): Record<string, unknown> {
   let text = ''; let reasoning = ''
   const toolCalls: Record<string, unknown>[] = []
   for (const p of arr(body.content)) {
     const part = rec(p)
     if (part.type === 'text') text += str(part.text)
-    else if (part.type === 'thinking') reasoning += str(part.thinking)
+    else if (part.type === 'thinking') {
+      const thinking = str(part.thinking)
+      reasoning += thinking
+      if (typeof part.signature === 'string' && part.signature) cacheThinkingSignature(sessionKey, thinking, part.signature)
+    }
     else if (part.type === 'tool_use') toolCalls.push({ id: str(part.id), type: 'function', function: { name: str(part.name), arguments: JSON.stringify(part.input ?? {}) } })
   }
   const sr = str(body.stop_reason)
@@ -415,6 +528,10 @@ export type RelayDispatchOptions = {
   callAdapter: (args: { path: string; body: Uint8Array; signal: AbortSignal; credential: unknown }) => Promise<Response>
   /** Force-refresh once on 401/403; returns the fresh credential (or undefined). */
   refreshCredentialOnce?: (usedCredential: unknown) => Promise<unknown>
+  /** Provider identifier passed to onUpstreamResponse (sharing adapter id). */
+  providerId?: string
+  /** Observe every raw upstream response (including 429/403) before dispatch consumes it. */
+  onUpstreamResponse?: (info: { providerId: string; status: number; headers: Headers; response: Response }) => Promise<void> | void
   onChunk?: (frameText: string) => void
   maxBytes?: number
   timeoutMs?: number
@@ -506,12 +623,24 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     const bodyBytes = enc.encode(JSON.stringify(upstreamBody))
     let credential = await opts.getCredential()
     let res: Response
+    const notifyUpstream = async (response: Response): Promise<void> => {
+      if (!opts.onUpstreamResponse) return
+      try {
+        await opts.onUpstreamResponse({
+          providerId: opts.providerId ?? '',
+          status: response.status,
+          headers: response.headers,
+          response,
+        })
+      } catch { /* observer must not break dispatch */ }
+    }
     try {
       res = await opts.callAdapter({ path: upstreamPath(opts.nativeApi), body: bodyBytes, signal, credential })
     } catch (err) {
       if (signal.aborted) throw new RelayDispatchError(timedOut ? 'upstream_timeout' : 'cancelled', timedOut ? 'upstream_timeout' : 'cancelled')
       throw new RelayDispatchError('upstream_error', sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
     }
+    await notifyUpstream(res)
     if ((res.status === 401 || res.status === 403) && opts.refreshCredentialOnce) {
       await res.body?.cancel().catch(() => {})
       try {
@@ -519,6 +648,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
         if (fresh !== undefined && fresh !== null) {
           credential = fresh
           res = await opts.callAdapter({ path: upstreamPath(opts.nativeApi), body: bodyBytes, signal, credential })
+          await notifyUpstream(res)
         }
       } catch {
         throw new RelayDispatchError('provider_unavailable', 'provider_unavailable')
@@ -542,7 +672,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       if (opts.vendor === 'openai' && opts.nativeApi === 'anthropic-messages') {
         const usage = normalizeUsageFromAnthropic(json.usage); mergeUsage(emptyUsage(), usage)
         if (!hasUsage(normalizeUsageFromAnthropic(json.usage))) { /* anthropic always returns usage; tolerate zeros? spec: no fabricate — missing field fails */ if (!rec(json.usage).input_tokens && !rec(json.usage).output_tokens) throw new RelayDispatchError('upstream_error', 'upstream_error: missing usage') }
-        return { body: anthropicToOpenAIJson(json, opts.catalogModelId), usage: normalizeUsageFromAnthropic(json.usage), streamed: false }
+        return { body: anthropicToOpenAIJson(json, opts.catalogModelId, deriveRelaySessionKey(opts.requestBody)), usage: normalizeUsageFromAnthropic(json.usage), streamed: false }
       }
       if (opts.vendor === 'anthropic' && opts.nativeApi === 'openai-completions') {
         if (!json.usage) throw new RelayDispatchError('upstream_error', 'upstream_error: missing usage')
@@ -553,6 +683,8 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     }
 
     // Streaming upstream.
+    const relaySessionKey = deriveRelaySessionKey(opts.requestBody)
+    const relayThinkingByIndex = new Map<number, string>()
     const state: StreamState = { usage: emptyUsage(), chatId: `chatcmpl-${randomUUID()}`, started: false, openaiRoleSent: false, finishReason: null, anthBlocks: new Map(), nextBlock: 0, openBlocks: new Set(), toolIndexByKey: new Map(), nextToolIndex: 0, agg: {}, aggTools: new Map(), blockByItem: new Map() }
     const emit = (frame: string) => { if (opts.onChunk) opts.onChunk(frame) }
     const emitChat = (delta: Record<string, unknown>, finish: string | null, usage?: RelayUsage) => {
@@ -632,6 +764,11 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       }
       if (type === 'content_block_start') {
         const idx = num(json.index); const block = rec(json.content_block)
+        if (block.type === 'thinking') {
+          const thinking = str(block.thinking)
+          relayThinkingByIndex.set(idx, thinking)
+          if (typeof block.signature === 'string' && block.signature) cacheThinkingSignature(relaySessionKey, thinking, block.signature)
+        }
         if (opts.vendor === 'anthropic') { emit(`event: content_block_start\ndata: ${JSON.stringify(json)}`); state.started = true; state.openBlocks.add(idx); state.nextBlock = Math.max(state.nextBlock, idx + 1); return }
         if (block.type === 'tool_use') {
           const tcKey = `anth:${idx}`; state.toolIndexByKey.set(tcKey, state.nextToolIndex)
@@ -642,6 +779,12 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       }
       if (type === 'content_block_delta') {
         const idx = num(json.index); const d = rec(json.delta)
+        if (d.type === 'thinking_delta') {
+          relayThinkingByIndex.set(idx, (relayThinkingByIndex.get(idx) ?? '') + str(d.thinking))
+        } else if (d.type === 'signature_delta' && typeof d.signature === 'string' && d.signature) {
+          const thinking = relayThinkingByIndex.get(idx)
+          if (thinking !== undefined) cacheThinkingSignature(relaySessionKey, thinking, d.signature)
+        }
         if (opts.vendor === 'anthropic') { emit(`event: content_block_delta\ndata: ${JSON.stringify(json)}`); return }
         if (d.type === 'text_delta') { ensureOpenaiRole(); emitChat({ content: str(d.text) }, null) }
         else if (d.type === 'thinking_delta') { ensureOpenaiRole(); emitChat({ reasoning_content: str(d.thinking) }, null) }
