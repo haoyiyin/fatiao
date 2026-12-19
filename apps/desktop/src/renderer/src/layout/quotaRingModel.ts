@@ -1,4 +1,4 @@
-import { t } from '../i18n/i18n'
+import { localeToLangTag, t } from '../i18n/i18n'
 
 export type QuotaDisplayMode = 'used' | 'left'
 
@@ -609,7 +609,10 @@ export function formatResetCountdown(resetsAtIso?: string, nowMs?: number, local
   const hours = Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60))
   const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60))
   if (days > 7) {
-    const dateLocale = locale === 'zh' ? 'zh-CN' : locale
+    // `zh-CN` vs raw `zh` is not the only gap this closes: the shipped packs are
+    // `zh-hant` / `ja` / `ko` / …, and `toLocaleDateString('zh-hant')` is a valid
+    // lookup only because ICU happens to case-fold. Go through the one mapping.
+    const dateLocale = localeToLangTag(locale)
     return t(locale, 'oauth.quota.resetOnDate', { date: new Date(resetTime).toLocaleDateString(dateLocale, { month: 'short', day: 'numeric' }) })
   }
   if (days >= 1) {

@@ -97,9 +97,12 @@ check(
   sidebar.includes('acceptRenameTitle(raw)'),
 )
 check(
-  'LeftSidebar wiring: dblclick starts rename, Enter commits, Escape cancels, blur commits',
+  'LeftSidebar wiring: dblclick starts rename with the LOCALIZED title, Enter commits, Escape cancels, blur commits',
   sidebar.includes('onDoubleClick') &&
-    sidebar.includes('startRename(s.id, s.title)') &&
+    // The dblclick seeds the draft from the localized resolver (NOT raw `s.title`):
+    // otherwise an untitled session showed its placeholder/i18n default as editable text.
+    sidebar.includes('onDoubleClick={() => startRename(s.id, resolveSessionTitle(s.title, locale))}') &&
+    !sidebar.includes('startRename(s.id, s.title)') &&
     sidebar.includes('onPressEnter') &&
     sidebar.includes("if (e.key === 'Escape')") &&
     sidebar.includes('onBlur={() => commitRename(s.id, renameDraft)}'),

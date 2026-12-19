@@ -7,6 +7,7 @@
  * never executes; there is also nothing to inject.
  */
 import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
+import { t } from '../../i18n/i18n'
 
 interface HtmlPageEditorProps {
   draft: ArtifactContent | null
@@ -35,7 +36,7 @@ export default function HtmlPageEditor({ draft, setDraft, locale, toolbarHost }:
   if (draft == null || draft.type !== 'html') {
     return (
       <div className="ft-htmlpage-empty">
-        <span>{locale === 'zh' ? '无法加载网页内容' : 'Cannot load page content'}</span>
+        <span>{t(locale, 'artifact.html.loadFailed')}</span>
       </div>
     )
   }
@@ -47,13 +48,13 @@ export default function HtmlPageEditor({ draft, setDraft, locale, toolbarHost }:
         value={html}
         onChange={onChange}
         spellCheck={false}
-        aria-label={locale === 'zh' ? '网页源码' : 'Page source'}
-        placeholder={locale === 'zh' ? '在此输入 HTML…' : 'Type HTML here…'}
+        aria-label={t(locale, 'artifact.html.sourceLabel')}
+        placeholder={t(locale, 'artifact.html.sourcePlaceholder')}
         style={{ flex: '1 1 50%', minWidth: 0, height: '100%', resize: 'none', border: 0, borderInlineEnd: '1px solid var(--ft-border, rgba(128,128,128,0.22))', padding: 12, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 12, lineHeight: 1.5, outline: 'none' }}
       />
       <iframe
         className="ft-htmlpage-preview"
-        title={locale === 'zh' ? '预览' : 'Preview'}
+        title={t(locale, 'artifact.html.previewTitle')}
         sandbox=""
         srcDoc={html}
         style={{ flex: '1 1 50%', minWidth: 0, height: '100%', border: 0, background: '#fff' }}

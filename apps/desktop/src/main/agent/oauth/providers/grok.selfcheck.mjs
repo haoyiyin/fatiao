@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict'
 import { OAuthCredentialExpiredError } from '../types.ts'
-import { createGrokOAuthAdapter, isTrustedGrokVerificationUri, GROK_CLI_PROXY_BASE_URL, GROK_CLI_VERSION, GROK_FALLBACK_MODELS, grokCliHeaders } from './grok.ts'
+import { createGrokOAuthAdapter, grokOAuthAdapter, isTrustedGrokVerificationUri, GROK_CLI_PROXY_BASE_URL, GROK_CLI_VERSION, GROK_FALLBACK_MODELS, grokCliHeaders } from './grok.ts'
 import { setOAuthCredentialStore } from '../storeRef.ts'
 import http from 'node:http'
 
@@ -1058,6 +1058,73 @@ await test('grok selfcheck: forwardRequest targets the CLI proxy with CLI header
       assert.ok(!(stripped in h), `forwardRequest must strip inbound ${stripped}`)
     }
     assert.strictEqual(h['user-agent'], 'grok-cli/1.0.44', 'Grok CLI identity overrides an inbound UA')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// === forwardRequest: strict origin allowlist (no localhost test bypass) ===
+await test('grok selfcheck: default forwardRequest rejects untrusted loopback and evil-localhost origins without fetching', async () => {
+  const realFetch = globalThis.fetch
+  let fetchCalls = 0
+  globalThis.fetch = async () => {
+    fetchCalls++
+    return new Response('{}', { status: 200 })
+  }
+  const cred = { type: 'oauth', access: 'oauth-access-token', refresh: '', expires: Date.now() + 3600_000 }
+  const ctx = {
+    dataRoot: '/tmp',
+    signal: new AbortController().signal,
+    getCredential: async () => cred,
+    forceRefresh: async () => cred,
+    onResponse: async () => {},
+  }
+  try {
+    for (const target of ['http://127.0.0.1:9999/v1/responses', 'https://evil-localhost:9999/v1/responses']) {
+      await assert.rejects(
+        () => grokOAuthAdapter.forwardRequest(ctx, {
+          method: 'POST',
+          path: target,
+          search: '',
+          headers: {},
+          body: Buffer.from('{}'),
+        }),
+        /Disallowed origin/,
+        `default adapter must reject ${target}`,
+      )
+    }
+    assert.strictEqual(fetchCalls, 0, 'rejected origins must not invoke fetch')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+await test('grok selfcheck: mock-server forwardRequest allows configured apiBaseUrl origin', async () => {
+  const realFetch = globalThis.fetch
+  let captured
+  globalThis.fetch = async (url, init) => {
+    captured = { url: String(url), init }
+    return new Response(JSON.stringify({ output: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  const cred = { type: 'oauth', access: 'mock-token', refresh: '', expires: Date.now() + 3600_000 }
+  const ctx = {
+    dataRoot: '/tmp',
+    signal: new AbortController().signal,
+    getCredential: async () => cred,
+    forceRefresh: async () => cred,
+    onResponse: async () => {},
+  }
+  try {
+    const adapter = createGrokOAuthAdapter({ apiBaseUrl: 'http://127.0.0.1:9999/v1' })
+    const res = await adapter.forwardRequest(ctx, {
+      method: 'POST',
+      path: 'http://127.0.0.1:9999/v1/responses',
+      search: '',
+      headers: {},
+      body: Buffer.from('{}'),
+    })
+    assert.strictEqual(res.status, 200)
+    assert.strictEqual(captured.url, 'http://127.0.0.1:9999/v1/responses', 'configured apiBaseUrl origin must be allowed')
   } finally {
     globalThis.fetch = realFetch
   }

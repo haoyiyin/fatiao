@@ -60,6 +60,7 @@ import {
 } from './session/uploadErrorText'
 import { stripDisplayAttachmentSuffix } from './agent/attachmentContext'
 import { estimateContextTokens } from './agent/contextUsage'
+import { removeSessionsFromIndex } from './search/index'
 
 // ── Result types ──
 // `warnings` is the upload composer's non-fatal channel: coded envelopes so the
@@ -503,6 +504,11 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const result = await deleteSessionAssets(sessionId, deleteSessionDir(sessionId, relativeDir))
       if (result.removed) {
         uploadedSources.delete(sessionId)
+        try {
+          removeSessionsFromIndex([sessionId])
+        } catch {
+          // best-effort: an unopened/broken search index must never fail the delete
+        }
         broadcastSessionChanged(sessionId, true)
         if (result.dirLeftBehind) {
           console.warn('[session:deleteDir] folder survived remove (external handle?):', result.relativeDir)

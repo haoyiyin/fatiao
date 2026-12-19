@@ -600,8 +600,10 @@ function BotChannelsPanel({ botId, locale }: { botId: string; locale: string }):
     }
   }
 
+  // Channel rows ship zh/en labels only (`ChannelRow.label`); Traditional Chinese is
+  // the one other locale that reads the Chinese label rather than the English one.
   const label = (row: ChannelRow): string =>
-    (locale === 'zh' ? row.label?.zh : row.label?.en) || row.label?.en || row.channel
+    ((locale === 'zh' || locale === 'zh-hant') ? row.label?.zh : row.label?.en) || row.label?.en || row.channel
 
   return (
     <div className="ft-botconfig-panel" role="tabpanel" id="ft-bot-panel-channels" aria-labelledby="ft-bot-tab-channels">

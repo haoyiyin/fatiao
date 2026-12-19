@@ -855,6 +855,20 @@ export type MessageKey =
   | 'artifact.format.app'
   | 'artifact.draft'
   | 'artifact.err.notFound'
+  | 'artifact.action.open'
+  | 'artifact.action.saveAs'
+  | 'artifact.sheet.emptyWorkbook'
+  | 'artifact.sheet.previewLimited'
+  | 'artifact.file.noPreview'
+  | 'artifact.format.unsupportedPreview'
+  | 'artifact.fidelity.note'
+  | 'artifact.fidelity.view'
+  | 'artifact.fidelity.back'
+  | 'artifact.fidelity.originalKept'
+  | 'artifact.html.loadFailed'
+  | 'artifact.html.sourceLabel'
+  | 'artifact.html.sourcePlaceholder'
+  | 'artifact.html.previewTitle'
   | 'global.errorTitle'
   | 'global.errorReload'
   | 'global.errorResetSettings'
@@ -1795,6 +1809,20 @@ const zh: Record<MessageKey, string> = {
   'artifact.format.app': '应用',
   'artifact.draft': '草稿',
   'artifact.err.notFound': '产物不存在',
+  'artifact.action.open': '打开',
+  'artifact.action.saveAs': '另存为',
+  'artifact.sheet.emptyWorkbook': '空工作簿',
+  'artifact.sheet.previewLimited': '仅预览前 {rows} 行 / {cols} 列（完整数据在文件里，导出不截断）',
+  'artifact.file.noPreview': '此文件不支持预览，请用“打开/另存为”查看。',
+  'artifact.format.unsupportedPreview': '此产物格式暂不支持预览',
+  'artifact.fidelity.note': '含原件保真预览（引擎渲染，不可编辑、仅用于比对排版）',
+  'artifact.fidelity.view': '查看原件保真预览',
+  'artifact.fidelity.back': '返回当前内容',
+  'artifact.fidelity.originalKept': '已保留原件（用于导出原件 PDF，导出时按原件排版渲染）',
+  'artifact.html.loadFailed': '无法加载网页内容',
+  'artifact.html.sourceLabel': '网页源码',
+  'artifact.html.sourcePlaceholder': '在此输入 HTML…',
+  'artifact.html.previewTitle': '预览',
   'global.errorTitle': '出错了',
   'global.errorReload': '重新加载',
   'global.errorResetSettings': '清除设置并重新加载',
@@ -2718,6 +2746,20 @@ const en: Record<MessageKey, string> = {
   'artifact.format.app': 'App',
   'artifact.draft': 'Draft',
   'artifact.err.notFound': 'Artifact not found',
+  'artifact.action.open': 'Open',
+  'artifact.action.saveAs': 'Save as',
+  'artifact.sheet.emptyWorkbook': 'Empty workbook',
+  'artifact.sheet.previewLimited': 'Preview limited to {rows} rows / {cols} cols (full data is intact; export is not truncated)',
+  'artifact.file.noPreview': 'No preview available. Use Open / Save as.',
+  'artifact.format.unsupportedPreview': 'This artifact format is not supported for preview',
+  'artifact.fidelity.note': 'Includes a fidelity preview of the original (engine-rendered, read-only)',
+  'artifact.fidelity.view': 'View fidelity preview',
+  'artifact.fidelity.back': 'Back to current content',
+  'artifact.fidelity.originalKept': 'Original kept for fidelity PDF export (export re-renders the original layout)',
+  'artifact.html.loadFailed': 'Cannot load page content',
+  'artifact.html.sourceLabel': 'Page source',
+  'artifact.html.sourcePlaceholder': 'Type HTML here…',
+  'artifact.html.previewTitle': 'Preview',
   'global.errorTitle': 'Something went wrong',
   'global.errorReload': 'Reload',
   'global.errorResetSettings': 'Reset settings and reload',
