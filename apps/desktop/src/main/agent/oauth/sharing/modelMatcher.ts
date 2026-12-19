@@ -73,6 +73,36 @@ function isZeroPriced(entry: SharableCatalogEntry): boolean {
   return vals.length > 0 && vals.every((v) => Number.isFinite(v) && v === 0)
 }
 
+const VARIANT_SUFFIX_RE = /(?:^|[-_./])(?:free|auto|preview)(?:[-_./]|$)/i
+const DATE_PINNED_RE = /\d{4}-\d{2}-\d{2}|(?:^|[-_./])\d{8}(?:[-_./]|$)/
+
+/**
+ * An upstream id with an explicit variant suffix (`-free`, `-auto`,
+ * `-preview`, date-pinned) denotes a distinct offering from the base model;
+ * display-name fallback must never collapse it onto the base catalog entry.
+ */
+function allowsNameFallback(upstreamId: string): boolean {
+  const lower = upstreamId.trim().toLowerCase()
+  if (VARIANT_SUFFIX_RE.test(lower)) return false
+  if (DATE_PINNED_RE.test(lower)) return false
+  return true
+}
+
+/**
+ * Guard against cross-matching tiers/versions through the display name: every
+ * token that makes up the upstream id must still be present in the name. A
+ * short alias like `deepseek-flash` is a subset of `DeepSeek-V4.1-Flash`, while
+ * `claude-sonnet-4.6` is not a subset of `Claude Opus 4.6` and `deepseek-v4-pro`
+ * is not a subset of `DeepSeek-V4.1-Flash`.
+ */
+function nameFallbackIsSafe(upstreamId: string, name: string): boolean {
+  const upTokens = canonicalModelKey(upstreamId).split('-').filter(Boolean)
+  if (upTokens.length === 0) return false
+  const nameTokens = new Set(canonicalModelKey(name).split('-').filter(Boolean))
+  if (nameTokens.size === 0) return false
+  return upTokens.every((t) => nameTokens.has(t))
+}
+
 function normalizeNativeApi(api: unknown, fallback: string): NativeApi {
   if (api === 'anthropic-messages' || api === 'openai-responses' || api === 'openai-completions') return api
   if (fallback === 'anthropic-messages' || fallback === 'openai-responses') return fallback
@@ -108,7 +138,18 @@ export function matchSharableModels(
     if (cost && Number(cost.input ?? 0) === 0 && Number(cost.output ?? 0) === 0 && (cost.input !== undefined || cost.output !== undefined)) {
       // Many adapters report 0 cost placeholders; only skip when explicitly free via entry. Keep: catalog is authority.
     }
-    const hit = catalog.get(canonicalModelKey(upstreamId))
+    let hit = catalog.get(canonicalModelKey(upstreamId))
+    if (!hit && typeof m === 'object' && m !== null) {
+      const name = (m as { name?: unknown }).name
+      if (
+        typeof name === 'string' &&
+        name.trim() !== '' &&
+        allowsNameFallback(upstreamId) &&
+        nameFallbackIsSafe(upstreamId, name)
+      ) {
+        hit = catalog.get(canonicalModelKey(name))
+      }
+    }
     if (!hit || seen.has(hit.id)) continue
     seen.add(hit.id)
     const vendor = hit.vendor === 'anthropic' || hit.vendor === 'openai' ? hit.vendor : undefined

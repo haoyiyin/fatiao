@@ -81,6 +81,27 @@ const oaiReq = { model: 'cat-model', messages: [{ role: 'system', content: 's' }
   ok(chunks.some((c) => c.includes('"content":"h"')), 'anthropic text -> chat chunk')
   eq(result.usage.input_tokens, 5)
 }
+// 3c openai vendor + anthropic-messages streaming emits an initial assistant role delta
+{
+  const { chunks, result } = await run({ vendor: 'openai', nativeApi: 'anthropic-messages', stream: true, body: { ...oaiReq, stream: true },
+    responder: () => sseRes([
+      'event: message_start\ndata: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":5}}}',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}',
+      'event: message_stop\ndata: {"type":"message_stop"}',
+    ]) })
+  const parsed = chunks.filter((c) => c.startsWith('data: ')).map((c) => JSON.parse(c.slice(6)))
+  const roleChunks = parsed.filter((ch) => ch.choices?.[0]?.delta?.role === 'assistant')
+  eq(roleChunks.length, 1)
+  eq(roleChunks[0].choices[0].delta.content, '')
+  const roleIdx = parsed.findIndex((ch) => ch.choices?.[0]?.delta?.role === 'assistant')
+  const contentIdx = parsed.findIndex((ch) => ch.choices?.[0]?.delta?.content === 'hello')
+  ok(roleIdx >= 0 && contentIdx > roleIdx, 'assistant role delta precedes content delta')
+  ok(parsed.some((ch) => ch.choices?.[0]?.finish_reason === 'stop'), 'finish chunk preserved')
+  ok(parsed.some((ch) => ch.usage && ch.usage.completion_tokens === 2), 'usage chunk preserved')
+  eq(result.usage.input_tokens, 5)
+}
 // 4 anthropic -> openai-completions non-stream (tool_use out)
 {
   const { result, seenBody } = await run({ vendor: 'anthropic', nativeApi: 'openai-completions', stream: false, body: anthReq,
@@ -136,6 +157,11 @@ async function expectCode(code, responder, vendor = 'openai', nativeApi = 'opena
 await expectCode('busy', () => jsonRes({}, 429))
 await expectCode('invalid_request', () => jsonRes({}, 400))
 await expectCode('provider_unavailable', () => jsonRes({}, 401))
+await expectCode('provider_unavailable', () => jsonRes({}, 404))
+await expectCode('provider_unavailable', () => jsonRes({ error: { message: 'model_not_supported' } }, 400))
+await expectCode('upstream_timeout', () => jsonRes({}, 408))
+await expectCode('invalid_request', () => jsonRes({}, 422))
+await expectCode('upstream_error', () => jsonRes({}, 418))
 await expectCode('upstream_error', () => jsonRes({}, 503))
 // 401 refresh-once then success
 {
