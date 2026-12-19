@@ -42,6 +42,18 @@ ok(!modelsCanonicallyEqual('claude-sonnet-4.6', 'claude-sonnet-5.5'))
 ok(!modelsCanonicallyEqual('gpt-4o', 'gpt-4o-mini'))
 // free catalog entries excluded even when listed
 deep(matchSharableModels('chatgpt-api', [{ id: 'gpt-5.5' }], [{ id: 'gpt-5.5', priceUsd: 0 }], 'openai-responses'), [])
+// display-name fallback for short upstream aliases (DeepSeek)
+{
+  const m = matchSharableModels('deepseek-oauth', [{ id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', api: 'anthropic-messages' }], ['deepseek-v4.1-flash'])
+  eq(m.length, 1)
+  eq(m[0].upstreamModelId, 'deepseek-flash')
+  eq(m[0].catalogModelId, 'deepseek-v4.1-flash')
+  eq(m[0].nativeApi, 'anthropic-messages')
+}
+// name fallback must not cross tiers/versions or collapse distinct variants
+deep(matchSharableModels('deepseek-oauth', [{ id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', api: 'anthropic-messages' }], ['deepseek-v4.1-flash']), [])
+deep(matchSharableModels('chatgpt-api', [{ id: 'gpt-5.6-luna-free-auto', name: 'GPT-5.6 Luna' }], ['gpt-5.6-luna']), [])
+deep(matchSharableModels('claude-oauth', [{ id: 'claude-sonnet-4.6', name: 'Claude Opus 4.6', api: 'anthropic-messages' }], ['claude-opus-4.6']), [])
 // all 9 eligible
 {
   const ids = ['claude-oauth', 'chatgpt-api', 'deepseek-oauth', 'minimax-oauth', 'kimi-oauth', 'github-copilot', 'grok-oauth', 'nous-portal', 'google-antigravity-acp']

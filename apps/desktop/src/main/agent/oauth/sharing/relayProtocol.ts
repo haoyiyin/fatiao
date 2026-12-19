@@ -76,11 +76,50 @@ const normalizeUsageFromResponses = normalizeUsageFromOpenAI
 
 export function mapHttpStatusToCode(status: number): RelayErrorCode {
   if (status === 429) return 'busy'
-  if (status === 400) return 'invalid_request'
-  if (status === 401 || status === 403) return 'provider_unavailable'
+  if (status === 401 || status === 403 || status === 404) return 'provider_unavailable'
+  if (status === 408) return 'upstream_timeout'
+  if (status === 400 || status === 422) return 'invalid_request'
   if (status >= 500) return 'upstream_error'
-  if (status >= 400) return 'invalid_request'
+  if (status >= 400) return 'upstream_error'
   return 'upstream_error'
+}
+
+const PROVIDER_SIDE_400_RE = /model_not_supported|unsupported_model|model_not_found|unknown\s+copilot-integration-id|insufficient_quota|quota\s+exceeded|not\s+enabled\s+for\s+your/i
+
+/** Read at most `maxBytes` of a response body without ever throwing. */
+async function readPrefixBounded(res: Response, maxBytes: number): Promise<string> {
+  try {
+    if (!res.body) return ''
+    const reader = res.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value || value.byteLength === 0) continue
+        const remaining = maxBytes - total
+        if (remaining <= 0) break
+        if (value.byteLength > remaining) {
+          chunks.push(value.subarray(0, remaining))
+          total = maxBytes
+          break
+        }
+        chunks.push(value)
+        total += value.byteLength
+        if (total >= maxBytes) break
+      }
+    } finally {
+      await reader.cancel().catch(() => {})
+    }
+    if (chunks.length === 0) return ''
+    const merged = new Uint8Array(total)
+    let off = 0
+    for (const c of chunks) { merged.set(c, off); off += c.byteLength }
+    return new TextDecoder().decode(merged)
+  } catch {
+    return ''
+  }
 }
 
 // ── request translation ──
@@ -437,6 +476,7 @@ type StreamState = {
   // ctx for translators
   chatId: string
   started: boolean
+  openaiRoleSent: boolean
   finishReason: string | null
   anthBlocks: Map<string, number>
   nextBlock: number
@@ -485,7 +525,11 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       }
     }
     if (res.status === 429) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError('busy', 'busy') }
-    if (res.status === 400) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError('invalid_request', 'invalid_request') }
+    if (res.status === 400) {
+      const errText = await readPrefixBounded(res, 2048)
+      if (PROVIDER_SIDE_400_RE.test(errText)) throw new RelayDispatchError('provider_unavailable', 'provider_unavailable')
+      throw new RelayDispatchError('invalid_request', 'invalid_request')
+    }
     if (res.status === 401 || res.status === 403) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError('provider_unavailable', 'provider_unavailable') }
     if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError(mapHttpStatusToCode(res.status), `upstream_error:${res.status}`) }
 
@@ -509,7 +553,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     }
 
     // Streaming upstream.
-    const state: StreamState = { usage: emptyUsage(), chatId: `chatcmpl-${randomUUID()}`, started: false, finishReason: null, anthBlocks: new Map(), nextBlock: 0, openBlocks: new Set(), toolIndexByKey: new Map(), nextToolIndex: 0, agg: {}, aggTools: new Map(), blockByItem: new Map() }
+    const state: StreamState = { usage: emptyUsage(), chatId: `chatcmpl-${randomUUID()}`, started: false, openaiRoleSent: false, finishReason: null, anthBlocks: new Map(), nextBlock: 0, openBlocks: new Set(), toolIndexByKey: new Map(), nextToolIndex: 0, agg: {}, aggTools: new Map(), blockByItem: new Map() }
     const emit = (frame: string) => { if (opts.onChunk) opts.onChunk(frame) }
     const emitChat = (delta: Record<string, unknown>, finish: string | null, usage?: RelayUsage) => {
       const chunk: Record<string, unknown> = usage
@@ -518,6 +562,11 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       emit(`data: ${JSON.stringify(chunk)}`)
     }
     const anthEvent = (event: string, data: Record<string, unknown>) => emit(`event: ${event}\ndata: ${JSON.stringify(data)}`)
+    const ensureOpenaiRole = () => {
+      if (opts.vendor !== 'openai' || state.openaiRoleSent) return
+      state.openaiRoleSent = true
+      emitChat({ role: 'assistant', content: '' }, null)
+    }
     const ensureAnthMessageStart = () => {
       if (state.started) return; state.started = true
       anthEvent('message_start', { type: 'message_start', message: { id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', model: opts.catalogModelId, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: state.usage.input_tokens, output_tokens: 0, cache_read_input_tokens: state.usage.cache_read_tokens, cache_creation_input_tokens: state.usage.cache_write_tokens } } })
@@ -586,6 +635,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
         if (opts.vendor === 'anthropic') { emit(`event: content_block_start\ndata: ${JSON.stringify(json)}`); state.started = true; state.openBlocks.add(idx); state.nextBlock = Math.max(state.nextBlock, idx + 1); return }
         if (block.type === 'tool_use') {
           const tcKey = `anth:${idx}`; state.toolIndexByKey.set(tcKey, state.nextToolIndex)
+          ensureOpenaiRole()
           emitChat({ tool_calls: [{ index: state.nextToolIndex++, id: str(block.id), type: 'function', function: { name: str(block.name), arguments: '' } }] }, null)
         }
         return
@@ -593,10 +643,11 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       if (type === 'content_block_delta') {
         const idx = num(json.index); const d = rec(json.delta)
         if (opts.vendor === 'anthropic') { emit(`event: content_block_delta\ndata: ${JSON.stringify(json)}`); return }
-        if (d.type === 'text_delta') emitChat({ content: str(d.text) }, null)
-        else if (d.type === 'thinking_delta') emitChat({ reasoning_content: str(d.thinking) }, null)
+        if (d.type === 'text_delta') { ensureOpenaiRole(); emitChat({ content: str(d.text) }, null) }
+        else if (d.type === 'thinking_delta') { ensureOpenaiRole(); emitChat({ reasoning_content: str(d.thinking) }, null) }
         else if (d.type === 'input_json_delta') {
           const ti = state.toolIndexByKey.get(`anth:${idx}`) ?? 0
+          ensureOpenaiRole()
           emitChat({ tool_calls: [{ index: ti, function: { arguments: str(d.partial_json) } }] }, null)
         }
         return

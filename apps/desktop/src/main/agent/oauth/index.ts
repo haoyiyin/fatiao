@@ -481,6 +481,74 @@ export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | unde
   }
 }
 
+/** Per-phase ceiling for `/models` network calls (refresh + discovery are sequential cross-region HTTPS). */
+const OAUTH_LIST_MODELS_PHASE_TIMEOUT_MS = 12_000
+
+/**
+ * Run one network phase under its own abort budget linked to the caller's signal.
+ *
+ * Why: discovery performs sequential HTTPS phases (pre-refresh, listModels,
+ * optional 401 refresh, optional listModels retry). Sharing one timer across
+ * all of them cancelled `/models` mid-flight when refresh + discovery each
+ * took 4–5s, silently degrading Copilot to its static fallback list. Each
+ * phase now gets a fresh timer while still honoring parent cancellation.
+ */
+async function withOperationTimeout<T>(
+  parentSignal: AbortSignal | undefined,
+  timeoutMs: number,
+  fn: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const ctrl = new AbortController()
+  const onParentAbort = (): void => ctrl.abort()
+  if (parentSignal) {
+    if (parentSignal.aborted) ctrl.abort()
+    else parentSignal.addEventListener('abort', onParentAbort, { once: true })
+  }
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      let settled = false
+      const cleanup = (): void => {
+        ctrl.signal.removeEventListener('abort', onPhaseAbort)
+      }
+      const onPhaseAbort = (): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(ctrl.signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'))
+      }
+      ctrl.signal.addEventListener('abort', onPhaseAbort, { once: true })
+      let result: Promise<T>
+      try {
+        result = Promise.resolve(fn(ctrl.signal))
+      } catch (err) {
+        settled = true
+        cleanup()
+        reject(err)
+        return
+      }
+      result.then(
+        (value) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resolve(value)
+        },
+        (err) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(err)
+        },
+      )
+      if (ctrl.signal.aborted) onPhaseAbort()
+    })
+  } finally {
+    clearTimeout(timer)
+    parentSignal?.removeEventListener('abort', onParentAbort)
+  }
+}
+
 /**
  * Discover one provider's models, reusing the 5-minute cache unless forced.
  *
@@ -504,62 +572,54 @@ export async function discoverProviderModels(
     return { models: cached.models, fetchedAt: cached.fetchedAt }
   }
 
-  const ctrl = new AbortController()
-  const parent = opts?.signal
-  const onAbort = (): void => ctrl.abort()
-  if (parent) {
-    if (parent.aborted) ctrl.abort()
-    else parent.addEventListener('abort', onAbort, { once: true })
-  }
-  const timer = setTimeout(() => ctrl.abort(), OAUTH_LIST_MODELS_TIMEOUT_MS)
-  const ctx = { dataRoot: _dataRoot ?? '', signal: ctrl.signal }
-  try {
-    let cred = oauthCred
-    let didRefresh = false
-    const needsRefresh =
-      adapter.needsRefresh?.(cred, Date.now()) ??
-      (cred.expires ? cred.expires - Date.now() <= 60_000 : false)
-    if (needsRefresh && adapter.refresh) {
-      try {
-        cred = await refreshInFlight(adapter, ctx, cred)
-        didRefresh = true
-      } catch {
-        // keep the stale credential — listModels still has a static fallback
-      }
-    }
-    let models: OAuthModelDef[] = []
+  const parentSignal = opts?.signal
+  const dataRoot = _dataRoot ?? ''
+  let cred = oauthCred
+  let didRefresh = false
+  const needsRefresh =
+    adapter.needsRefresh?.(cred, Date.now()) ??
+    (cred.expires ? cred.expires - Date.now() <= 60_000 : false)
+  if (needsRefresh && adapter.refresh) {
     try {
-      models = (await adapter.listModels?.(ctx, cred)) ?? []
-    } catch (err) {
-      // A token that looked fresh locally can still be rejected upstream (401).
-      // Refresh once and retry `/models`; only give up on the second failure.
-      if ((err as { code?: unknown })?.code === 'E_OAUTH_EXPIRED' && !didRefresh && adapter.refresh) {
-        try {
-          cred = await refreshInFlight(adapter, ctx, cred)
-          didRefresh = true
-          models = (await adapter.listModels?.(ctx, cred)) ?? []
-        } catch {
-          models = []
-        }
-      } else {
+      cred = await withOperationTimeout(parentSignal, OAUTH_LIST_MODELS_TIMEOUT_MS, (signal) =>
+        refreshInFlight(adapter, { dataRoot, signal }, cred))
+      didRefresh = true
+    } catch {
+      // keep the stale credential — listModels still has a static fallback
+    }
+  }
+  let models: OAuthModelDef[] = []
+  try {
+    models = (await withOperationTimeout(parentSignal, OAUTH_LIST_MODELS_PHASE_TIMEOUT_MS, (signal) =>
+      adapter.listModels?.({ dataRoot, signal }, cred) ?? Promise.resolve([]))) ?? []
+  } catch (err) {
+    // A token that looked fresh locally can still be rejected upstream (401).
+    // Refresh once and retry `/models`; only give up on the second failure.
+    if ((err as { code?: unknown })?.code === 'E_OAUTH_EXPIRED' && !didRefresh && adapter.refresh) {
+      try {
+        cred = await withOperationTimeout(parentSignal, OAUTH_LIST_MODELS_TIMEOUT_MS, (signal) =>
+          refreshInFlight(adapter, { dataRoot, signal }, cred))
+        didRefresh = true
+        models = (await withOperationTimeout(parentSignal, OAUTH_LIST_MODELS_PHASE_TIMEOUT_MS, (signal) =>
+          adapter.listModels?.({ dataRoot, signal }, cred) ?? Promise.resolve([]))) ?? []
+      } catch {
         models = []
       }
+    } else {
+      models = []
     }
-    if (models.length === 0) {
-      _discoveredModelsCache.delete(adapter.id)
-      return { models: [], fetchedAt: Date.now() }
-    }
-    if (isFallbackModelList(models)) {
-      _discoveredModelsCache.delete(adapter.id)
-      return { models, fetchedAt: Date.now() }
-    }
-    const fetchedAt = Date.now()
-    _discoveredModelsCache.set(adapter.id, { models, fetchedAt })
-    return { models, fetchedAt }
-  } finally {
-    clearTimeout(timer)
-    parent?.removeEventListener('abort', onAbort)
   }
+  if (models.length === 0) {
+    _discoveredModelsCache.delete(adapter.id)
+    return { models: [], fetchedAt: Date.now() }
+  }
+  if (isFallbackModelList(models)) {
+    _discoveredModelsCache.delete(adapter.id)
+    return { models, fetchedAt: Date.now() }
+  }
+  const fetchedAt = Date.now()
+  _discoveredModelsCache.set(adapter.id, { models, fetchedAt })
+  return { models, fetchedAt }
 }
 
 /** What the model-management modal renders for one provider. */

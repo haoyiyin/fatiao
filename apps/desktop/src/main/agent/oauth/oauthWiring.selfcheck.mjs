@@ -1519,6 +1519,94 @@ try {
     }
   }
 
+  // Test A8: discoverProviderModels gives refresh and listModels independent
+  // phase signals and still honors opts.signal cancellation.
+  //
+  // Why: refresh + /models are sequential cross-region HTTPS calls; sharing one
+  // 8s budget aborted /models mid-flight and silently fell back to static
+  // models. Each phase must get its own signal, linked to opts.signal.
+  {
+    const indexMod = await import('./index.ts')
+    const registryMod = await import('./registry.ts')
+    const providerId = 'mock-phase-timeout-provider'
+    const seen = { refresh: [], listModels: [] }
+    let refreshCalls = 0
+    let listModelsCalls = 0
+    const adapter = {
+      id: providerId,
+      displayName: 'Mock Phase Provider',
+      authKinds: ['pkce'],
+      quotaSupport: 'unavailable',
+      defaultApi: 'openai-completions',
+      async login() {},
+      async status() { return { signedIn: true, status: 'connected' } },
+      needsRefresh: () => true,
+      async refresh(ctx, cred) {
+        refreshCalls++
+        seen.refresh.push(ctx.signal)
+        await new Promise((r) => setTimeout(r, 20))
+        return { ...cred, access: 'PHASE_REFRESHED_TOK', expires: Date.now() + 3600_000 }
+      },
+      async listModels(ctx) {
+        listModelsCalls++
+        seen.listModels.push(ctx.signal)
+        return [{ id: `phase-model-${listModelsCalls}`, name: 'Phase Model', api: 'openai-completions' }]
+      },
+      async forwardRequest() { return new Response('{}') },
+    }
+    registryMod.registerOAuthAdapter(adapter)
+    indexMod.invalidateOAuthModelsCache(providerId)
+    try {
+      const cred = { type: 'oauth', access: 'PHASE_STALE_TOK', refresh: 'PHASE_REFRESH', expires: Date.now() - 10_000 }
+      const discovered = await indexMod.discoverProviderModels(adapter, cred, { forceRefresh: true })
+      assert.equal(refreshCalls, 1, `refresh should run once, got ${refreshCalls}`)
+      assert.equal(listModelsCalls, 1, `listModels should run once, got ${listModelsCalls}`)
+      assert.ok(seen.refresh[0] instanceof AbortSignal, 'refresh must receive an AbortSignal')
+      assert.ok(seen.listModels[0] instanceof AbortSignal, 'listModels must receive an AbortSignal')
+      assert.notStrictEqual(seen.refresh[0], seen.listModels[0], 'refresh and listModels must not share one phase signal')
+      assert.equal(seen.refresh[0].aborted, false, 'refresh phase signal must not stay aborted after success')
+      assert.equal(seen.listModels[0].aborted, false, 'listModels phase signal must not stay aborted after success')
+      assert.deepEqual(discovered.models.map((m) => m.id), ['phase-model-1'])
+
+      // Parent cancellation must abort an in-flight listModels phase promptly.
+      indexMod.invalidateOAuthModelsCache(providerId)
+      let waitingSignal
+      let listModelsAborted = false
+      const hangingAdapter = {
+        ...adapter,
+        needsRefresh: () => false,
+        async listModels(ctx) {
+          waitingSignal = ctx.signal
+          return await new Promise((_resolve, reject) => {
+            ctx.signal.addEventListener('abort', () => {
+              listModelsAborted = true
+              reject(ctx.signal.reason ?? new Error('aborted'))
+            }, { once: true })
+          })
+        },
+      }
+      const ctrl = new AbortController()
+      const pending = indexMod.discoverProviderModels(
+        hangingAdapter,
+        { type: 'oauth', access: 'PHASE_TOK', expires: Date.now() + 3600_000 },
+        { forceRefresh: true, signal: ctrl.signal },
+      )
+      await new Promise((r) => setTimeout(r, 10))
+      ctrl.abort()
+      const abortedResult = await Promise.race([
+        pending,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('discoverProviderModels did not honor opts.signal abort')), 1000)),
+      ])
+      assert.equal(listModelsAborted, true, 'listModels must observe the parent abort through its phase signal')
+      assert.ok(waitingSignal?.aborted, 'phase signal must be aborted when opts.signal aborts')
+      assert.deepEqual(abortedResult.models, [], 'aborted discovery returns an empty model list')
+      pass('discoverProviderModels gives each network phase its own signal and honors opts.signal abort')
+    } finally {
+      registryMod.unregisterOAuthAdapter(providerId)
+      indexMod.invalidateOAuthModelsCache(providerId)
+    }
+  }
+
   // Step 10: Dispose and close server
   disposeOAuthHost()
   passed++

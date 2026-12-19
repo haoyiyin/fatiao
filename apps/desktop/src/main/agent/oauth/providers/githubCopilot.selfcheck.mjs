@@ -614,6 +614,247 @@ await test('githubCopilot selfcheck: listModels refreshes once on HTTP 401 and r
     }
 });
 
+await test('githubCopilot selfcheck: forwardRequest strips lowercase/duplicate Copilot headers', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const realFetch = globalThis.fetch;
+    let capturedHeaders = null;
+    globalThis.fetch = async (_url, init) => { capturedHeaders = init?.headers; return new Response('{}', { status: 200 }); };
+    try {
+        const cred = { type: 'oauth', access: 'tid=x', expires: Date.now() + 3600_000, extra: { proxyEp: 'https://api.individual.githubcopilot.com' } };
+        await adapter.forwardRequest(
+            { dataRoot: '/tmp', signal: new AbortController().signal, getCredential: async () => cred, onResponse: async () => {} },
+            {
+                method: 'POST', path: '/v1/chat/completions', search: '', body: new Uint8Array(),
+                headers: {
+                    'copilot-integration-id': 'vscode-chat',
+                    'user-agent': 'node',
+                    'editor-version': 'old',
+                    'editor-plugin-version': 'old',
+                    'x-custom': 'keep',
+                },
+            },
+        );
+        assert.ok(capturedHeaders, 'headers captured');
+        assert.equal(capturedHeaders['Copilot-Integration-Id'], 'vscode-chat');
+        assert.equal(capturedHeaders['User-Agent'], 'GitHubCopilotChat/0.35.0');
+        assert.equal(capturedHeaders['Editor-Version'], 'vscode/1.107.0');
+        assert.equal(capturedHeaders['Editor-Plugin-Version'], 'copilot-chat/0.35.0');
+        assert.equal(capturedHeaders['copilot-integration-id'], undefined, 'lowercase duplicate stripped');
+        assert.equal(capturedHeaders['user-agent'], undefined, 'lowercase user-agent stripped');
+        assert.equal(capturedHeaders['x-custom'], 'keep', 'unrelated header preserved');
+        const integrationKeys = Object.keys(capturedHeaders).filter((k) => k.toLowerCase() === 'copilot-integration-id');
+        assert.equal(integrationKeys.length, 1, 'only one Copilot-Integration-Id header');
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
+await test('githubCopilot selfcheck: forwardRequest normalizes /v1 paths per endpoint', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const realFetch = globalThis.fetch;
+    const urls = [];
+    globalThis.fetch = async (input) => { urls.push(String(input)); return new Response('{}', { status: 200 }); };
+    const call = async (proxyEp, path) => {
+        const cred = { type: 'oauth', access: 'tid=x', expires: Date.now() + 3600_000, extra: { proxyEp } };
+        await adapter.forwardRequest(
+            { dataRoot: '/tmp', signal: new AbortController().signal, getCredential: async () => cred, onResponse: async () => {} },
+            { method: 'POST', path, search: '', headers: {}, body: new Uint8Array() },
+        );
+    };
+    try {
+        await call('https://api.individual.githubcopilot.com', '/v1/chat/completions');
+        await call('https://api.individual.githubcopilot.com', '/v1/models');
+        await call('https://api.individual.githubcopilot.com', '/v1/responses');
+        await call('https://api.individual.githubcopilot.com', '/v1/messages');
+        await call('https://api.individual.githubcopilot.com/v1', '/v1/messages');
+        assert.deepEqual(urls, [
+            'https://api.individual.githubcopilot.com/chat/completions',
+            'https://api.individual.githubcopilot.com/models',
+            'https://api.individual.githubcopilot.com/responses',
+            'https://api.individual.githubcopilot.com/v1/messages',
+            'https://api.individual.githubcopilot.com/v1/messages',
+        ]);
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
+await test('githubCopilot selfcheck: listModels filters disabled/unpicker models and detects endpoint API', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const cred = { access: 'tid=x', extra: { proxyEp: 'https://api.test' } };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({ data: [
+        { id: 'hidden-picker', name: 'Hidden', model_picker_enabled: false },
+        { id: 'disabled-policy', name: 'Disabled', policy: { state: 'disabled' } },
+        { id: 'unconfigured-policy', name: 'Unconfigured', policy: { state: 'unconfigured' } },
+        { id: 'sparse-model', name: 'Sparse' },
+        { id: 'chat-endpoint', name: 'Chat', supported_endpoints: ['/chat/completions', '/v1/messages'] },
+        { id: 'anthropic-endpoint', name: 'Anthropic', supported_endpoints: ['/v1/messages'] },
+        { id: 'responses-endpoint', name: 'Responses', supported_endpoints: ['/responses'] },
+        { id: 'unknown-endpoint', name: 'Unknown', supported_endpoints: ['/embeddings'] },
+    ] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    try {
+        const models = await adapter.listModels({ dataRoot: '/tmp' }, cred);
+        assert.ok(!models.some((m) => m.id === 'hidden-picker'), 'model_picker_enabled:false filtered');
+        assert.ok(!models.some((m) => m.id === 'disabled-policy'), 'policy disabled filtered');
+        assert.ok(!models.some((m) => m.id === 'unconfigured-policy'), 'policy unconfigured filtered');
+        assert.equal(models.find((m) => m.id === 'sparse-model')?.api, 'openai-completions');
+        assert.equal(models.find((m) => m.id === 'chat-endpoint')?.api, 'openai-completions');
+        assert.equal(models.find((m) => m.id === 'anthropic-endpoint')?.api, 'anthropic-messages');
+        assert.equal(models.find((m) => m.id === 'responses-endpoint')?.api, 'openai-responses');
+        assert.equal(models.find((m) => m.id === 'unknown-endpoint')?.api, 'openai-completions');
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
+// Regression: a real Copilot Free (plan: individual) account returned 41 live chat
+// models, every one with model_picker_enabled:false. The old unconditional filter
+// dropped them all and degraded to the 4-model static fallback.
+await test('githubCopilot selfcheck: listModels keeps all chat models when every model_picker_enabled is false (Copilot Free)', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const cred = { access: 'tid=x', extra: { proxyEp: 'https://api.test' } };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({ data: [
+        { id: 'gpt-4.1', name: 'GPT-4.1', model_picker_enabled: false, capabilities: { type: 'chat' } },
+        { id: 'claude-haiku-4.5', name: 'Claude Haiku 4.5', model_picker_enabled: false, capabilities: { type: 'chat' }, supported_endpoints: ['/v1/messages'] },
+        { id: 'gpt-5-mini', name: 'GPT-5 mini', model_picker_enabled: false },
+        { id: 'free-disabled', name: 'Disabled', model_picker_enabled: false, policy: { state: 'disabled' } },
+        { id: 'embed-free', name: 'Embed', model_picker_enabled: false, capabilities: { type: 'embeddings' } },
+        { id: 'gpt-4.1', name: 'dup', model_picker_enabled: false, capabilities: { type: 'chat' } },
+    ] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    try {
+        const models = await adapter.listModels({ dataRoot: '/tmp' }, cred);
+        assert.deepEqual(models.map((m) => m.id), ['gpt-4.1', 'claude-haiku-4.5', 'gpt-5-mini'], 'all surviving chat models returned, not the static fallback');
+        assert.equal(isFallbackModelList(models), false, 'Copilot Free discovery must not be marked as fallback');
+        assert.equal(models.find((m) => m.id === 'claude-haiku-4.5')?.api, 'anthropic-messages');
+        assert.ok(!models.some((m) => m.id === 'gpt-4o' || m.id === 'claude-opus-4.6'), 'static fallback models must not appear');
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
+await test('githubCopilot selfcheck: listModels sends Accept: application/json and maps Copilot chat models', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const cred = { type: 'oauth', access: 'tid=secret-token;exp=9999999999', refresh: 'gho_test', extra: { proxyEp: 'https://api.individual.githubcopilot.com' } };
+    const realFetch = globalThis.fetch;
+    let capturedHeaders = null;
+    globalThis.fetch = async (_input, init) => {
+        capturedHeaders = init?.headers;
+        return new Response(JSON.stringify({ data: [
+            { id: 'gpt-5.2', name: 'GPT-5.2', capabilities: { type: 'chat', limits: { max_context_window_tokens: 400000, max_output_tokens: 128000 }, supports: { vision: true, reasoning_effort: ['high'] } } },
+            { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', capabilities: { type: 'chat' }, supported_endpoints: ['/v1/messages'] },
+            { id: 'gpt-4o', name: 'GPT-4o', capabilities: { type: 'chat' } },
+            { id: 'embed-only', capabilities: { type: 'embeddings' } },
+        ] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    try {
+        const models = await adapter.listModels({ dataRoot: '/tmp' }, cred);
+        assert.equal(capturedHeaders?.Accept, 'application/json', 'listModels /models request must send Accept: application/json');
+        assert.equal(capturedHeaders?.Authorization, `Bearer ${cred.access}`, 'listModels must authenticate with the Copilot token');
+        assert.deepEqual(models.map((m) => m.id), ['gpt-5.2', 'claude-sonnet-4.6', 'gpt-4o'], 'Copilot chat models are mapped and non-chat filtered');
+        assert.equal(isFallbackModelList(models), false, 'discovered chat models must not be marked as fallback');
+        assert.equal(models.find((m) => m.id === 'claude-sonnet-4.6')?.api, 'anthropic-messages');
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
+await test('githubCopilot selfcheck: listModels fallback logs one sanitized diagnostic line without credentials', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const cred = { type: 'oauth', access: 'tid=secret-token;exp=9999999999', refresh: 'gho_secret_refresh', extra: { proxyEp: 'https://api.individual.githubcopilot.com' } };
+    const realFetch = globalThis.fetch;
+    const realWarn = console.warn;
+    const warnings = [];
+    console.warn = (...args) => { warnings.push(args); };
+    globalThis.fetch = async () => new Response('upstream error', { status: 500 });
+    try {
+        const models = await adapter.listModels({ dataRoot: '/tmp' }, cred);
+        assert.equal(isFallbackModelList(models), true, 'HTTP 500 still returns the marked fallback list');
+        assert.equal(warnings.length, 1, 'fallback must log exactly one diagnostic line');
+        assert.equal(warnings[0][0], '[github-copilot] listModels fallback:');
+        const logged = JSON.stringify(warnings[0]);
+        assert.ok(logged.includes('500'), 'diagnostic should include the HTTP status');
+        assert.ok(!logged.includes('secret-token'), 'diagnostic must not leak access token');
+        assert.ok(!logged.includes('gho_secret_refresh'), 'diagnostic must not leak refresh token');
+    } finally {
+        globalThis.fetch = realFetch;
+        console.warn = realWarn;
+    }
+});
+
+await test('githubCopilot selfcheck: pollForToken retries transient network errors', async () => {
+    const realFetch = globalThis.fetch;
+    const entries = new Map();
+    const store = {
+        read: async (key) => entries.get(key) || null,
+        modify: async (key, fn) => { const existing = entries.get(key) || {}; const updated = await fn(existing); entries.set(key, updated); return updated; },
+    };
+    setOAuthCredentialStore(store);
+    let accessCalls = 0;
+    globalThis.fetch = async (input) => {
+        const url = typeof input === 'string' ? input : input.url;
+        if (url.includes('/login/device/code')) {
+            return new Response(JSON.stringify({ device_code: 'dev', user_code: 'CODE', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 0.1 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (url.includes('/login/oauth/access_token')) {
+            accessCalls++;
+            if (accessCalls <= 2) throw new TypeError('fetch failed');
+            return new Response('access_token=ghu_net&token_type=bearer', { status: 200 });
+        }
+        if (url.includes('/copilot_internal/v2/token')) {
+            return new Response(JSON.stringify({ token: 'tid=abc;exp=1', expires_at: Math.floor(Date.now() / 1000) + 1800 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+    };
+    try {
+        const adapter = createGitHubCopilotAdapter();
+        await adapter.login({
+            dataRoot: '/tmp',
+            signal: new AbortController().signal,
+            prompt: async () => { throw new Error('no prompt'); },
+            notify: () => {},
+        });
+        assert.equal(accessCalls, 3, 'two transient failures retried then succeeded');
+        assert.equal(entries.get('github-copilot')?.refresh, 'ghu_net');
+    } finally {
+        globalThis.fetch = realFetch;
+        setOAuthCredentialStore(undefined);
+    }
+});
+
+await test('githubCopilot selfcheck: pollForToken does not retry after abort', async () => {
+    const realFetch = globalThis.fetch;
+    setOAuthCredentialStore(new Map());
+    const ctrl = new AbortController();
+    let accessCalls = 0;
+    globalThis.fetch = async (input) => {
+        const url = typeof input === 'string' ? input : input.url;
+        if (url.includes('/login/device/code')) {
+            return new Response(JSON.stringify({ device_code: 'dev', user_code: 'CODE', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (url.includes('/login/oauth/access_token')) {
+            accessCalls++;
+            ctrl.abort();
+            throw new DOMException('The operation was aborted.', 'AbortError');
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+    };
+    try {
+        const adapter = createGitHubCopilotAdapter();
+        await assert.rejects(() => adapter.login({
+            dataRoot: '/tmp',
+            signal: ctrl.signal,
+            prompt: async () => { throw new Error('no prompt'); },
+            notify: () => {},
+        }));
+        assert.equal(accessCalls, 1, 'aborted poll throws immediately without retry/sleep');
+    } finally {
+        globalThis.fetch = realFetch;
+        setOAuthCredentialStore(undefined);
+    }
+});
+
 test('githubCopilot selfcheck: refresh logout during write-back never resurrects credential', async () => {
     const realFetch = globalThis.fetch;
     let wrote = false;
