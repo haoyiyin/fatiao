@@ -6,6 +6,7 @@ import { markFallbackModelList, sanitizeOAuthError, fetchWithTimeout } from './s
 import { singleFlightRefresh } from './claude'
 
 const GITHUB_CLIENT_ID = 'Iv1.b507a08c87ecfe98' as const
+const COPILOT_LIST_MODELS_TIMEOUT_MS = 12_000
 
 interface GitHubCopilotOptions {
     enterpriseDomain?: string;
@@ -355,20 +356,19 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 },
                 { id: 'claude-opus-4.6', name: 'Claude Opus 4.6', api: 'openai-completions', reasoning: true, contextWindow: 200000 }
             ])
-            const effectiveDomain = cred.enterpriseDomain ?? opts?.enterpriseDomain
-            const hosts = resolveCopilotHosts(effectiveDomain)
             const resolveProxyEp = (c: OAuthStoredCredential) => (typeof c.extra?.proxyEp === 'string' && c.extra.proxyEp) || deriveProxyEp({ token: c.access }) || 'https://api.individual.githubcopilot.com'
 
             const requestModels = (c: OAuthStoredCredential) => fetchWithTimeout(`${resolveProxyEp(c)}/models`, {
                 headers: {
                     Authorization: `Bearer ${c.access}`,
+                    'Accept': 'application/json',
                     'User-Agent': 'GitHubCopilotChat/0.35.0',
                     'Editor-Version': 'vscode/1.107.0',
                     'Editor-Plugin-Version': 'copilot-chat/0.35.0',
                     'Copilot-Integration-Id': 'vscode-chat',
                     'X-GitHub-Api-Version': '2026-06-01'
                 }
-            }, ctx.signal)
+            }, ctx.signal, COPILOT_LIST_MODELS_TIMEOUT_MS)
 
             try {
                 let res = await requestModels(cred)
@@ -379,19 +379,23 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                     const renewed = await adapter.refresh(ctx, cred)
                     res = await requestModels(renewed ?? cred)
                 }
-                if (!res.ok) throw new Error(`listModels failed: ${res.status}`)
+                if (!res.ok) {
+                    console.warn('[github-copilot] listModels fallback:', { reason: 'http', status: res.status })
+                    return fallbackList()
+                }
                 const data = await res.json()
                 const models = Array.isArray(data.data) ? data.data : []
                 const fallbackModels = fallbackList()
                 const mapped: any[] = []
                 const seen = new Set<string>()
+                const skipped = { invalidId: 0, nonChat: 0, pickerDisabled: 0, policyDisabled: 0, duplicate: 0 }
                 for (const m of models) {
                   const rawId = typeof m?.id === 'string' ? m.id.trim() : typeof m?.model === 'string' ? m.model.trim() : '';
-                  if (!rawId) continue;
-                  if (m.capabilities?.type && m.capabilities.type !== 'chat') continue;
-                  if (m.model_picker_enabled === false) continue;
-                  if (m.policy?.state === 'unconfigured' || m.policy?.state === 'disabled') continue;
-                  if (seen.has(rawId)) continue;
+                  if (!rawId) { skipped.invalidId++; continue; }
+                  if (m.capabilities?.type && m.capabilities.type !== 'chat') { skipped.nonChat++; continue; }
+                  if (m.model_picker_enabled === false) { skipped.pickerDisabled++; continue; }
+                  if (m.policy?.state === 'unconfigured' || m.policy?.state === 'disabled') { skipped.policyDisabled++; continue; }
+                  if (seen.has(rawId)) { skipped.duplicate++; continue; }
                   seen.add(rawId);
                   const supports = m.capabilities?.supports;
                   let api: string = 'openai-completions';
@@ -410,8 +414,22 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                     maxTokens: m.capabilities?.limits?.max_output_tokens ?? m.max_output_tokens ?? 16384
                   })
                 }
-                return mapped.length > 0 ? mapped : fallbackModels
-            } catch {
+                if (mapped.length > 0) return mapped
+                if (models.length > 0) {
+                    console.warn('[github-copilot] listModels fallback:', {
+                        reason: 'filtered',
+                        status: res.status,
+                        raw: models.length,
+                        mapped: 0,
+                        skipped
+                    })
+                }
+                return fallbackModels
+            } catch (err) {
+                console.warn('[github-copilot] listModels fallback:', {
+                    reason: 'error',
+                    error: sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+                })
                 return fallbackList()
             }
         }

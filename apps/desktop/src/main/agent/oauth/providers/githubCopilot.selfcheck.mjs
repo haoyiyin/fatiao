@@ -708,6 +708,55 @@ await test('githubCopilot selfcheck: listModels filters disabled/unpicker models
     }
 });
 
+await test('githubCopilot selfcheck: listModels sends Accept: application/json and maps Copilot chat models', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const cred = { type: 'oauth', access: 'tid=secret-token;exp=9999999999', refresh: 'gho_test', extra: { proxyEp: 'https://api.individual.githubcopilot.com' } };
+    const realFetch = globalThis.fetch;
+    let capturedHeaders = null;
+    globalThis.fetch = async (_input, init) => {
+        capturedHeaders = init?.headers;
+        return new Response(JSON.stringify({ data: [
+            { id: 'gpt-5.2', name: 'GPT-5.2', capabilities: { type: 'chat', limits: { max_context_window_tokens: 400000, max_output_tokens: 128000 }, supports: { vision: true, reasoning_effort: ['high'] } } },
+            { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', capabilities: { type: 'chat' }, supported_endpoints: ['/v1/messages'] },
+            { id: 'gpt-4o', name: 'GPT-4o', capabilities: { type: 'chat' } },
+            { id: 'embed-only', capabilities: { type: 'embeddings' } },
+        ] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    try {
+        const models = await adapter.listModels({ dataRoot: '/tmp' }, cred);
+        assert.equal(capturedHeaders?.Accept, 'application/json', 'listModels /models request must send Accept: application/json');
+        assert.equal(capturedHeaders?.Authorization, `Bearer ${cred.access}`, 'listModels must authenticate with the Copilot token');
+        assert.deepEqual(models.map((m) => m.id), ['gpt-5.2', 'claude-sonnet-4.6', 'gpt-4o'], 'Copilot chat models are mapped and non-chat filtered');
+        assert.equal(isFallbackModelList(models), false, 'discovered chat models must not be marked as fallback');
+        assert.equal(models.find((m) => m.id === 'claude-sonnet-4.6')?.api, 'anthropic-messages');
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
+await test('githubCopilot selfcheck: listModels fallback logs one sanitized diagnostic line without credentials', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const cred = { type: 'oauth', access: 'tid=secret-token;exp=9999999999', refresh: 'gho_secret_refresh', extra: { proxyEp: 'https://api.individual.githubcopilot.com' } };
+    const realFetch = globalThis.fetch;
+    const realWarn = console.warn;
+    const warnings = [];
+    console.warn = (...args) => { warnings.push(args); };
+    globalThis.fetch = async () => new Response('upstream error', { status: 500 });
+    try {
+        const models = await adapter.listModels({ dataRoot: '/tmp' }, cred);
+        assert.equal(isFallbackModelList(models), true, 'HTTP 500 still returns the marked fallback list');
+        assert.equal(warnings.length, 1, 'fallback must log exactly one diagnostic line');
+        assert.equal(warnings[0][0], '[github-copilot] listModels fallback:');
+        const logged = JSON.stringify(warnings[0]);
+        assert.ok(logged.includes('500'), 'diagnostic should include the HTTP status');
+        assert.ok(!logged.includes('secret-token'), 'diagnostic must not leak access token');
+        assert.ok(!logged.includes('gho_secret_refresh'), 'diagnostic must not leak refresh token');
+    } finally {
+        globalThis.fetch = realFetch;
+        console.warn = realWarn;
+    }
+});
+
 await test('githubCopilot selfcheck: pollForToken retries transient network errors', async () => {
     const realFetch = globalThis.fetch;
     const entries = new Map();
