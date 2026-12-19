@@ -708,6 +708,32 @@ await test('githubCopilot selfcheck: listModels filters disabled/unpicker models
     }
 });
 
+// Regression: a real Copilot Free (plan: individual) account returned 41 live chat
+// models, every one with model_picker_enabled:false. The old unconditional filter
+// dropped them all and degraded to the 4-model static fallback.
+await test('githubCopilot selfcheck: listModels keeps all chat models when every model_picker_enabled is false (Copilot Free)', async () => {
+    const adapter = createGitHubCopilotAdapter();
+    const cred = { access: 'tid=x', extra: { proxyEp: 'https://api.test' } };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({ data: [
+        { id: 'gpt-4.1', name: 'GPT-4.1', model_picker_enabled: false, capabilities: { type: 'chat' } },
+        { id: 'claude-haiku-4.5', name: 'Claude Haiku 4.5', model_picker_enabled: false, capabilities: { type: 'chat' }, supported_endpoints: ['/v1/messages'] },
+        { id: 'gpt-5-mini', name: 'GPT-5 mini', model_picker_enabled: false },
+        { id: 'free-disabled', name: 'Disabled', model_picker_enabled: false, policy: { state: 'disabled' } },
+        { id: 'embed-free', name: 'Embed', model_picker_enabled: false, capabilities: { type: 'embeddings' } },
+        { id: 'gpt-4.1', name: 'dup', model_picker_enabled: false, capabilities: { type: 'chat' } },
+    ] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    try {
+        const models = await adapter.listModels({ dataRoot: '/tmp' }, cred);
+        assert.deepEqual(models.map((m) => m.id), ['gpt-4.1', 'claude-haiku-4.5', 'gpt-5-mini'], 'all surviving chat models returned, not the static fallback');
+        assert.equal(isFallbackModelList(models), false, 'Copilot Free discovery must not be marked as fallback');
+        assert.equal(models.find((m) => m.id === 'claude-haiku-4.5')?.api, 'anthropic-messages');
+        assert.ok(!models.some((m) => m.id === 'gpt-4o' || m.id === 'claude-opus-4.6'), 'static fallback models must not appear');
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
 await test('githubCopilot selfcheck: listModels sends Accept: application/json and maps Copilot chat models', async () => {
     const adapter = createGitHubCopilotAdapter();
     const cred = { type: 'oauth', access: 'tid=secret-token;exp=9999999999', refresh: 'gho_test', extra: { proxyEp: 'https://api.individual.githubcopilot.com' } };

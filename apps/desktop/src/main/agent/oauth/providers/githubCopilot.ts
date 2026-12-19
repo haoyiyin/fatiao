@@ -386,14 +386,18 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                 const data = await res.json()
                 const models = Array.isArray(data.data) ? data.data : []
                 const fallbackModels = fallbackList()
-                const mapped: any[] = []
+                const allChat: any[] = []
+                const pickerEnabled: any[] = []
                 const seen = new Set<string>()
                 const skipped = { invalidId: 0, nonChat: 0, pickerDisabled: 0, policyDisabled: 0, duplicate: 0 }
                 for (const m of models) {
                   const rawId = typeof m?.id === 'string' ? m.id.trim() : typeof m?.model === 'string' ? m.model.trim() : '';
                   if (!rawId) { skipped.invalidId++; continue; }
                   if (m.capabilities?.type && m.capabilities.type !== 'chat') { skipped.nonChat++; continue; }
-                  if (m.model_picker_enabled === false) { skipped.pickerDisabled++; continue; }
+                  // Copilot Free reports model_picker_enabled:false on every chat model;
+                  // keep them in allChat and only prefer the picker subset when non-empty.
+                  const pickerOff = m.model_picker_enabled === false;
+                  if (pickerOff) skipped.pickerDisabled++;
                   if (m.policy?.state === 'unconfigured' || m.policy?.state === 'disabled') { skipped.policyDisabled++; continue; }
                   if (seen.has(rawId)) { skipped.duplicate++; continue; }
                   seen.add(rawId);
@@ -404,7 +408,7 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                     else if (m.supported_endpoints.includes('/v1/messages')) api = 'anthropic-messages';
                     else if (m.supported_endpoints.includes('/responses')) api = 'openai-responses';
                   }
-                  mapped.push({
+                  const entry = {
                     id: rawId,
                     name: m.name || m.display_name || rawId || 'Unknown Model',
                     api,
@@ -412,9 +416,12 @@ export function createGitHubCopilotAdapter(opts?: GitHubCopilotOptions): OAuthSu
                     input: (supports?.vision === true || m.capabilities?.limits?.vision) ? ['text', 'image'] : ['text'],
                     contextWindow: m.capabilities?.limits?.max_context_window_tokens ?? m.capabilities?.limits?.max_prompt_tokens ?? m.context_window ?? m.max_input_tokens ?? 200000,
                     maxTokens: m.capabilities?.limits?.max_output_tokens ?? m.max_output_tokens ?? 16384
-                  })
+                  }
+                  allChat.push(entry)
+                  if (!pickerOff) pickerEnabled.push(entry)
                 }
-                if (mapped.length > 0) return mapped
+                if (pickerEnabled.length > 0) return pickerEnabled
+                if (allChat.length > 0) return allChat
                 if (models.length > 0) {
                     console.warn('[github-copilot] listModels fallback:', {
                         reason: 'filtered',
