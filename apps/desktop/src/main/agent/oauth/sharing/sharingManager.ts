@@ -15,16 +15,28 @@
 import { randomUUID } from 'node:crypto'
 import { getSharingSettings, setSharingSettings, type SharingSettings } from '../../../settings/store'
 import { sanitizeOAuthError } from '../types'
-import type { OAuthModelDef } from '../types'
+import type { OAuthModelDef, QuotaSnapshot } from '../types'
 import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchAllSharableModels, modelsCanonicallyEqual } from './modelMatcher'
 import { executeRelayDispatch, RelayDispatchError } from './relayProtocol'
 import {
+  CHATGPT_PROBE_COOLDOWN_MS,
+  DEFAULT_PROVIDER_MAX_CONCURRENCY,
+  DEFAULT_PROVIDER_MAX_RPM,
+  MAX_PROVIDER_MAX_CONCURRENCY,
+  MAX_PROVIDER_MAX_RPM,
+  MIN_PROVIDER_MAX_CONCURRENCY,
+  MIN_PROVIDER_MAX_RPM,
   SHARING_NODE_CREDENTIAL_KEY,
+  type ChatgptDowngradeStatus,
+  type ChatgptObservation,
+  type ChatgptProbeResult,
   type FatiaoSharingEarningsSummary,
   type FatiaoSharingPayoutItem,
   type FatiaoSharingStatusSnapshot,
   type FatiaoSharingTransferItem,
   type NativeApi,
+  type ProtocolConfigUpdate,
+  type ProviderSharingLimits,
   type RelayVendor,
   type SharableModelMapping,
 } from './types'
@@ -74,6 +86,12 @@ export type SharingManagerDeps = {
   setSettings?: (partial: Partial<SharingSettings>) => SharingSettings
   backoffMs?: number[]
   requestTimeoutMs?: number
+  runChatgptProbe?: (opts?: { requestedModel?: string }) => Promise<ChatgptProbeResult>
+  onProtocolConfig?: (cfg: ProtocolConfigUpdate) => void
+  onPassiveResponse?: (providerId: string, res: Response) => Promise<QuotaSnapshot | null>
+  getQuotaSnapshot?: (providerId: string) => QuotaSnapshot | undefined
+  nowFn?: () => number
+  probeCooldownMs?: number
 }
 
 const WS_PATH = '/v2/provider/connect'
@@ -227,6 +245,10 @@ export class SharingManager {
   private lastError: string | undefined
   private lastOrigin: string | undefined
   private suspended = false
+  private rpmTimestampsByProvider = new Map<string, number[]>()
+  private providerCooldowns = new Map<string, { until: number; reason: string }>()
+  private autoPauseReasons = new Map<string, string>()
+  private consecutive403ByProvider = new Map<string, number>()
 
   constructor(deps: SharingManagerDeps) {
     this.deps = deps
@@ -246,6 +268,70 @@ export class SharingManager {
   }
   isConnected(): boolean { return this.wsOpened }
   getInFlightCount(): number { return this.inFlight.size }
+  private now(): number { return this.deps.nowFn ? this.deps.nowFn() : Date.now() }
+  private probeCooldownMs(): number { return this.deps.probeCooldownMs ?? CHATGPT_PROBE_COOLDOWN_MS }
+
+  private limitsFromSettings(settings: SharingSettings, providerId: string): ProviderSharingLimits {
+    const entry = settings.providerLimits?.[providerId]
+    const mc = entry?.maxConcurrency
+    const rpm = entry?.maxRpm
+    return {
+      maxConcurrency:
+        typeof mc === 'number' && Number.isInteger(mc) && mc >= MIN_PROVIDER_MAX_CONCURRENCY && mc <= MAX_PROVIDER_MAX_CONCURRENCY
+          ? mc
+          : DEFAULT_PROVIDER_MAX_CONCURRENCY,
+      maxRpm:
+        typeof rpm === 'number' && Number.isInteger(rpm) && rpm >= MIN_PROVIDER_MAX_RPM && rpm <= MAX_PROVIDER_MAX_RPM
+          ? rpm
+          : DEFAULT_PROVIDER_MAX_RPM,
+    }
+  }
+
+  getProviderLimits(providerId: string): ProviderSharingLimits {
+    return this.limitsFromSettings(this.getSettings(), providerId)
+  }
+
+  private activeCooldown(providerId: string, now: number): { until: number; reason: string } | undefined {
+    const cooldown = this.providerCooldowns.get(providerId)
+    if (!cooldown) return undefined
+    if (cooldown.until <= now) {
+      this.providerCooldowns.delete(providerId)
+      return undefined
+    }
+    return cooldown
+  }
+
+  private autoPauseReasonFor(providerId: string, now: number): string | undefined {
+    const breaker = this.autoPauseReasons.get(providerId)
+    if (breaker) return breaker
+    return this.activeCooldown(providerId, now)?.reason
+  }
+
+  /**
+   * Passive quota high-water protection: a non-aside window at >=95% (or
+   * rejected) with a future reset backs the provider off until that reset,
+   * bounded to at most 24h so a bogus far-future timestamp cannot strand it.
+   */
+  evaluateQuotaBackoff(providerId: string, snapshot: QuotaSnapshot | null | undefined): boolean {
+    if (!snapshot || !Array.isArray(snapshot.windows)) return false
+    const now = this.now()
+    let until = 0
+    for (const w of snapshot.windows) {
+      if (!w || w.aside === true) continue
+      const usedRaw = typeof w.used === 'number' ? w.used : Number(w.used)
+      const high = (Number.isFinite(usedRaw) && usedRaw >= 95) || w.status === 'rejected'
+      if (!high || !w.resetsAt) continue
+      const resetMs = Date.parse(w.resetsAt)
+      if (!Number.isFinite(resetMs) || resetMs <= now) continue
+      if (resetMs > until) until = resetMs
+    }
+    if (until <= now) return false
+    const boundedUntil = Math.min(until, now + 24 * 60 * 60 * 1000)
+    const existing = this.providerCooldowns.get(providerId)
+    const nextUntil = existing && existing.until > boundedUntil ? existing.until : boundedUntil
+    this.providerCooldowns.set(providerId, { until: nextUntil, reason: 'quota_threshold' })
+    return true
+  }
 
   private async resolveOriginAndToken(): Promise<{ token: string; origin: string }> {
     const r = await this.deps.getAccessToken()
@@ -377,21 +463,28 @@ export class SharingManager {
 
   private buildSyncModels(settings: SharingSettings): Array<{ modelId: string; vendors: string[]; supportsStreaming: boolean; supportsTools: boolean; maxConcurrency: number }> {
     const paused = settings.pausedProviders ?? {}
-    const perProvider = settings.maxConcurrencyPerProvider || 2
+    const chatgptDowngraded = settings.chatgptDowngrade?.downgraded === true
     const grouped = new Map<string, Set<string>>()
     for (const mapping of this.mappings) {
       if (paused[mapping.adapterId] === true) continue
+      if (mapping.adapterId === 'chatgpt-api' && chatgptDowngraded) continue
       let adapters = grouped.get(mapping.catalogModelId)
       if (!adapters) { adapters = new Set<string>(); grouped.set(mapping.catalogModelId, adapters) }
       adapters.add(mapping.adapterId)
     }
-    return [...grouped.entries()].map(([modelId, adapters]) => ({
-      modelId,
-      vendors: ['openai', 'anthropic'],
-      supportsStreaming: true,
-      supportsTools: true,
-      maxConcurrency: Math.min(32, Math.max(1, adapters.size * perProvider)),
-    }))
+    return [...grouped.entries()].map(([modelId, adapters]) => {
+      const totalConcurrency = [...adapters].reduce(
+        (sum, adapterId) => sum + this.limitsFromSettings(settings, adapterId).maxConcurrency,
+        0,
+      )
+      return {
+        modelId,
+        vendors: ['openai', 'anthropic'],
+        supportsStreaming: true,
+        supportsTools: true,
+        maxConcurrency: Math.min(32, Math.max(1, totalConcurrency)),
+      }
+    })
   }
 
   async sync(opts?: { rotateCredential?: boolean; enabled?: boolean }): Promise<{ secret?: string; nodePublicId?: string }> {
@@ -536,6 +629,15 @@ export class SharingManager {
     try { msg = JSON.parse(typeof raw === 'string' ? raw : raw instanceof Uint8Array ? new TextDecoder().decode(raw) : String(raw ?? '')) } catch { return }
     const type = str(msg.type)
     if (type === 'platform.welcome') {
+      const protocolConfig = msg.protocol_config ?? rec(msg.data).protocol_config
+      if (protocolConfig && typeof protocolConfig === 'object' && !Array.isArray(protocolConfig)) {
+        const cfg = protocolConfig as Record<string, unknown>
+        this.deps.onProtocolConfig?.({
+          codexClientVersion: str(cfg.codex_client_version),
+          claudeClientVersion: str(cfg.claude_client_version),
+          ompClientVersion: str(cfg.omp_client_version),
+        })
+      }
       const interval = num(msg.heartbeat_interval_ms ?? rec(msg.data).heartbeat_interval_ms) || 15000
       this.stopHeartbeat()
       this.heartbeatSeq = 0
@@ -554,18 +656,97 @@ export class SharingManager {
     }
   }
 
-  private pickMapping(vendor: RelayVendor, modelId: string, settings: SharingSettings): { mapping?: SharableModelMapping; busy: boolean } {
+  private pickMapping(vendor: RelayVendor, modelId: string, settings: SharingSettings, now: number): { mapping?: SharableModelMapping; busy: boolean; message?: string } {
     const paused = settings.pausedProviders ?? {}
-    const caps = settings.maxConcurrencyPerProvider ?? 2
-    const candidates = this.mappings.filter((m) => modelsCanonicallyEqual(m.catalogModelId, modelId) && paused[m.adapterId] !== true)
+    const chatgptDowngraded = settings.chatgptDowngrade?.downgraded === true
+    const candidates = this.mappings.filter((m) =>
+      modelsCanonicallyEqual(m.catalogModelId, modelId) &&
+      paused[m.adapterId] !== true &&
+      !(m.adapterId === 'chatgpt-api' && chatgptDowngraded),
+    )
     if (!candidates.length) return { busy: false }
     const rank = (m: SharableModelMapping): number => {
       if (vendor === 'openai') return m.nativeApi === 'openai-completions' ? 0 : m.nativeApi === 'openai-responses' ? 1 : 2
       return m.nativeApi === 'anthropic-messages' ? 0 : m.nativeApi === 'openai-completions' ? 1 : 2
     }
     const sorted = [...candidates].sort((a, b) => rank(a) - rank(b))
-    const available = sorted.find((m) => (this.inFlightByProvider.get(m.adapterId) ?? 0) < caps)
-    return available ? { mapping: available, busy: false } : { busy: true }
+    let busyMessage: string | undefined
+    for (const candidate of sorted) {
+      const adapterId = candidate.adapterId
+      const quotaSnap = this.deps.getQuotaSnapshot?.(adapterId)
+      if (quotaSnap) this.evaluateQuotaBackoff(adapterId, quotaSnap)
+      if (this.activeCooldown(adapterId, now)) {
+        busyMessage = busyMessage ?? 'provider temporarily cooling down'
+        continue
+      }
+      const limits = this.limitsFromSettings(settings, adapterId)
+      if ((this.inFlightByProvider.get(adapterId) ?? 0) >= limits.maxConcurrency) {
+        busyMessage = 'provider concurrency limit reached'
+        continue
+      }
+      const recent = (this.rpmTimestampsByProvider.get(adapterId) ?? []).filter((t) => t > now - 60_000)
+      this.rpmTimestampsByProvider.set(adapterId, recent)
+      if (recent.length >= limits.maxRpm) {
+        busyMessage = 'provider rpm limit reached'
+        continue
+      }
+      return { mapping: candidate, busy: false }
+    }
+    return { busy: true, message: busyMessage ?? 'provider busy' }
+  }
+
+  private parseRetryAfterSeconds(raw: string | null, now: number): number | undefined {
+    if (!raw) return undefined
+    const s = raw.trim()
+    if (!s) return undefined
+    const n = Number(s)
+    if (Number.isFinite(n)) return n
+    const dateMs = Date.parse(s)
+    if (Number.isFinite(dateMs)) return Math.max(0, (dateMs - now) / 1000)
+    return undefined
+  }
+
+  private async autoPauseProvider(providerId: string, reason: string): Promise<void> {
+    const current = this.getSettings()
+    this.autoPauseReasons.set(providerId, reason)
+    const pausedProviders = { ...(current.pausedProviders ?? {}), [providerId]: true }
+    this.setSettings({ pausedProviders })
+    try { await this.sync({ enabled: current.enabled }) } catch (err) {
+      this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+    }
+    const status = await this.getStatus().catch(() => undefined)
+    if (status) this.emit(status)
+  }
+
+  private async inspectProviderResponse(providerId: string, res: Response): Promise<void> {
+    const now = this.now()
+    let snapshot: QuotaSnapshot | null | undefined = null
+    if (this.deps.onPassiveResponse) {
+      try { snapshot = await this.deps.onPassiveResponse(providerId, res) } catch { snapshot = null }
+    }
+    if (!snapshot && this.deps.getQuotaSnapshot) {
+      try { snapshot = this.deps.getQuotaSnapshot(providerId) ?? null } catch { snapshot = null }
+    }
+    if (snapshot) this.evaluateQuotaBackoff(providerId, snapshot)
+
+    if (res.status === 429) {
+      const retryAfter = this.parseRetryAfterSeconds(res.headers.get('retry-after'), now)
+      const cooldownSec = Math.min(300, Math.max(1, retryAfter ?? 30))
+      this.providerCooldowns.set(providerId, { until: now + cooldownSec * 1000, reason: 'rate_limited' })
+      return
+    }
+    if (res.status === 403) {
+      const count = (this.consecutive403ByProvider.get(providerId) ?? 0) + 1
+      this.consecutive403ByProvider.set(providerId, count)
+      if (count >= 3) {
+        this.consecutive403ByProvider.delete(providerId)
+        await this.autoPauseProvider(providerId, 'upstream_403_breaker')
+      }
+      return
+    }
+    if (res.status >= 200 && res.status < 300) {
+      this.consecutive403ByProvider.delete(providerId)
+    }
   }
 
   async handlePlatformRequest(msg: Record<string, unknown>): Promise<void> {
@@ -579,14 +760,18 @@ export class SharingManager {
     const isStream = msg.stream === true || requestBody.stream === true
     requestBody.stream = isStream
     const settings = this.getSettings()
-    const fail = (code: string) => {
-      this.sendJson({ type: 'provider.error', request_id: requestId, code })
+    const fail = (code: string, message?: string) => {
+      this.sendJson({ type: 'provider.error', request_id: requestId, code, ...(message ? { message } : {}) })
     }
     if (this.draining || !settings.enabled) { fail('provider_unavailable'); return }
-    const picked = this.pickMapping(vendor, modelId, settings)
-    if (picked.busy) { fail('busy'); return }
+    const now = this.now()
+    const picked = this.pickMapping(vendor, modelId, settings, now)
+    if (picked.busy) { fail('busy', picked.message); return }
     if (!picked.mapping) { fail('provider_unavailable'); return }
     const mapping = picked.mapping
+    const rpmWindow = (this.rpmTimestampsByProvider.get(mapping.adapterId) ?? []).filter((t) => t > now - 60_000)
+    rpmWindow.push(now)
+    this.rpmTimestampsByProvider.set(mapping.adapterId, rpmWindow)
     const controller = new AbortController()
     this.inFlight.set(requestId, controller)
     this.inFlightByProvider.set(mapping.adapterId, (this.inFlightByProvider.get(mapping.adapterId) ?? 0) + 1)
@@ -600,7 +785,11 @@ export class SharingManager {
         signal: controller.signal,
         timeoutMs: this.deps.requestTimeoutMs ?? 120_000,
         getCredential: () => this.deps.getCredential(mapping.adapterId),
-        callAdapter: (args) => this.deps.callAdapter(mapping.adapterId, args),
+        callAdapter: async (args) => {
+          const res = await this.deps.callAdapter(mapping.adapterId, args)
+          await this.inspectProviderResponse(mapping.adapterId, res)
+          return res
+        },
         refreshCredentialOnce: this.deps.refreshCredentialOnce ? (used) => this.deps.refreshCredentialOnce!(mapping.adapterId, used) : undefined,
         onChunk: (frame) => {
           this.sendJson({ type: 'provider.chunk', request_id: requestId, data: frame })
@@ -691,14 +880,20 @@ export class SharingManager {
     const pausedMap = settings.pausedProviders ?? {}
     const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
     const eligible = providers.filter((p) => isEligibleProviderId(p.providerId))
-    // Ensure all 9 appear even if source omits signed-out rows.
+    // Ensure all 5 eligible providers appear even if the source omits signed-out rows.
     const byId = new Map(eligible.map((p) => [p.providerId, p]))
+    const now = this.now()
+    const downgradeStatus = settings.chatgptDowngrade
+    const chatgptDowngraded = downgradeStatus?.downgraded === true
     const items = ELIGIBLE_PROVIDER_IDS.map((providerId) => {
       const src = byId.get(providerId)
       const signedIn = src?.signedIn === true
-      const paused = pausedMap[providerId] === true
+      const locked = providerId === 'chatgpt-api' && chatgptDowngraded
+      const paused = pausedMap[providerId] === true || locked
       const matched = this.mappings.filter((m) => m.adapterId === providerId).map((m) => m.catalogModelId)
       const uniq = [...new Set(matched)]
+      const limits = this.limitsFromSettings(settings, providerId)
+      const autoPauseReason = this.autoPauseReasonFor(providerId, now)
       return {
         providerId,
         displayName: src?.displayName ?? providerId,
@@ -707,6 +902,10 @@ export class SharingManager {
         paused,
         matchedModelCount: uniq.length,
         matchedModels: uniq,
+        maxConcurrency: limits.maxConcurrency,
+        maxRpm: limits.maxRpm,
+        ...(autoPauseReason ? { autoPauseReason } : {}),
+        ...(providerId === 'chatgpt-api' && downgradeStatus ? { downgrade: { ...downgradeStatus } } : {}),
       }
     })
     const snapshot: FatiaoSharingStatusSnapshot = {
@@ -718,9 +917,134 @@ export class SharingManager {
       earnings: this.cached?.earnings ?? null,
       payouts: this.cached?.payouts ?? [],
       transfers: this.cached?.transfers ?? [],
+      ...(downgradeStatus ? { chatgptDowngrade: { ...downgradeStatus } } : {}),
       ...(this.lastError ? { error: this.lastError } : {}),
     }
     return snapshot
+  }
+
+  async setProviderLimits(providerId: string, limits: ProviderSharingLimits): Promise<FatiaoSharingStatusSnapshot> {
+    if (!isEligibleProviderId(providerId)) {
+      throw new Error(`Unknown or ineligible sharing provider: ${providerId}`)
+    }
+    const maxConcurrency = limits?.maxConcurrency
+    const maxRpm = limits?.maxRpm
+    if (
+      typeof maxConcurrency !== 'number' ||
+      !Number.isInteger(maxConcurrency) ||
+      maxConcurrency < MIN_PROVIDER_MAX_CONCURRENCY ||
+      maxConcurrency > MAX_PROVIDER_MAX_CONCURRENCY
+    ) {
+      throw new Error(`maxConcurrency must be an integer between ${MIN_PROVIDER_MAX_CONCURRENCY} and ${MAX_PROVIDER_MAX_CONCURRENCY}`)
+    }
+    if (
+      typeof maxRpm !== 'number' ||
+      !Number.isInteger(maxRpm) ||
+      maxRpm < MIN_PROVIDER_MAX_RPM ||
+      maxRpm > MAX_PROVIDER_MAX_RPM
+    ) {
+      throw new Error(`maxRpm must be an integer between ${MIN_PROVIDER_MAX_RPM} and ${MAX_PROVIDER_MAX_RPM}`)
+    }
+    const current = this.getSettings()
+    const providerLimits = {
+      ...(current.providerLimits ?? {}),
+      [providerId]: { maxConcurrency, maxRpm },
+    }
+    this.setSettings({ providerLimits })
+    if (current.enabled === true) {
+      try { await this.sync() } catch (err) {
+        this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      }
+    }
+    const status = await this.getStatus()
+    this.emit(status)
+    return status
+  }
+
+  async handleChatgptObservation(obs: ChatgptObservation): Promise<void> {
+    const current = this.getSettings()
+    const existing = current.chatgptDowngrade
+    if (obs.kind === 'downgraded') {
+      const next: ChatgptDowngradeStatus = {
+        downgraded: true,
+        ...(obs.requestedModel ? { requestedModel: obs.requestedModel } : {}),
+        ...(obs.actualModel ? { actualModel: obs.actualModel } : {}),
+        ...(obs.reason ? { reason: obs.reason } : {}),
+        detectedAt: obs.observedAt,
+        source: obs.source,
+        ...(existing?.lastProbeAt ? { lastProbeAt: existing.lastProbeAt } : {}),
+        ...(existing?.probeCooldownUntil ? { probeCooldownUntil: existing.probeCooldownUntil } : {}),
+      }
+      const pausedProviders = { ...(current.pausedProviders ?? {}), 'chatgpt-api': true }
+      this.setSettings({ chatgptDowngrade: next, pausedProviders })
+      try { await this.sync({ enabled: current.enabled }) } catch (err) {
+        this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      }
+      const status = await this.getStatus()
+      this.emit(status)
+      return
+    }
+    if (current.chatgptDowngrade?.downgraded === true) {
+      const next: ChatgptDowngradeStatus = { ...current.chatgptDowngrade, downgraded: false }
+      // Passive recovery only clears the lockout; the user explicitly re-enables
+      // sharing for chatgpt-api (never auto-unpaused here).
+      this.setSettings({ chatgptDowngrade: next })
+      const status = await this.getStatus()
+      this.emit(status)
+    }
+  }
+
+  async recheckChatgptDowngrade(): Promise<{
+    status: FatiaoSharingStatusSnapshot
+    downgraded: boolean
+    requestedModel?: string
+    actualModel?: string
+    reason?: string
+  }> {
+    const now = this.now()
+    const current = this.getSettings()
+    const existing = current.chatgptDowngrade
+    const cooldownMs = this.probeCooldownMs()
+    const lastProbeMs = existing?.lastProbeAt ? Date.parse(existing.lastProbeAt) : NaN
+    const storedUntilMs = existing?.probeCooldownUntil ? Date.parse(existing.probeCooldownUntil) : NaN
+    let cooldownUntil = Number.isFinite(storedUntilMs) ? storedUntilMs : 0
+    if (Number.isFinite(lastProbeMs)) cooldownUntil = Math.max(cooldownUntil, lastProbeMs + cooldownMs)
+    if (now < cooldownUntil) {
+      const remainingMs = cooldownUntil - now
+      const seconds = Math.max(1, Math.ceil(remainingMs / 1000))
+      const minutes = Math.max(1, Math.ceil(remainingMs / 60_000))
+      throw new Error(`ChatGPT downgrade re-check on cooldown; retry in ${seconds}s (${minutes}m)`)
+    }
+    const probe = this.deps.runChatgptProbe
+    if (!probe) throw new Error('ChatGPT probe unavailable')
+    const result = await probe()
+
+    const lastProbeAt = new Date(now).toISOString()
+    const probeCooldownUntil = new Date(now + cooldownMs).toISOString()
+    const latest = this.getSettings()
+    const stamped: ChatgptDowngradeStatus = {
+      ...(latest.chatgptDowngrade ?? { downgraded: false }),
+      lastProbeAt,
+      probeCooldownUntil,
+    }
+    this.setSettings({ chatgptDowngrade: stamped })
+    await this.handleChatgptObservation({
+      kind: result.downgraded ? 'downgraded' : 'healthy',
+      requestedModel: result.requestedModel,
+      actualModel: result.actualModel,
+      reason: result.reason,
+      source: 'probe',
+      observedAt: lastProbeAt,
+    })
+    const status = await this.getStatus()
+    this.emit(status)
+    return {
+      status,
+      downgraded: result.downgraded,
+      requestedModel: result.requestedModel,
+      actualModel: result.actualModel,
+      reason: result.reason,
+    }
   }
 
   async setEnabled(enabled: boolean): Promise<FatiaoSharingStatusSnapshot> {
@@ -732,13 +1056,25 @@ export class SharingManager {
       this.emit(s)
       return s
     }
-    // Unpause-all rule: if every signed-in provider is paused, unpause them.
-    let next = this.getSettings()
+    // Unpause-all rule: if every signed-in provider is paused, unpause them
+    // (except chatgpt-api while its downgrade lockout is active).
+    const next = this.getSettings()
     const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
     const signedIn = providers.filter((p) => p.signedIn && isEligibleProviderId(p.providerId))
     const pausedMap = { ...(next.pausedProviders ?? {}) }
+    const chatgptDowngraded = next.chatgptDowngrade?.downgraded === true
     if (signedIn.length > 0 && signedIn.every((p) => pausedMap[p.providerId] === true)) {
-      for (const p of signedIn) pausedMap[p.providerId] = false
+      for (const p of signedIn) {
+        if (p.providerId === 'chatgpt-api' && chatgptDowngraded) {
+          pausedMap[p.providerId] = true
+          continue
+        }
+        pausedMap[p.providerId] = false
+        this.autoPauseReasons.delete(p.providerId)
+      }
+      this.setSettings({ enabled: true, pausedProviders: pausedMap })
+    } else if (chatgptDowngraded && pausedMap['chatgpt-api'] !== true) {
+      pausedMap['chatgpt-api'] = true
       this.setSettings({ enabled: true, pausedProviders: pausedMap })
     } else {
       this.setSettings({ enabled: true })
@@ -758,8 +1094,15 @@ export class SharingManager {
       throw new Error(`Unknown or ineligible sharing provider: ${providerId}`)
     }
     const current = this.getSettings()
+    if (providerId === 'chatgpt-api' && paused === false && current.chatgptDowngrade?.downgraded === true) {
+      throw new Error('ChatGPT downgrade detected; re-check before enabling sharing')
+    }
     const pausedProviders: Record<string, boolean> = { ...(current.pausedProviders ?? {}) }
     pausedProviders[providerId] = paused
+    if (!paused) {
+      this.autoPauseReasons.delete(providerId)
+      this.providerCooldowns.delete(providerId)
+    }
     let enabled = current.enabled === true
     if (!paused && !enabled) {
       enabled = true

@@ -19,13 +19,9 @@ import type { OAuthModelDef } from '../types'
 export const ELIGIBLE_PROVIDER_IDS: readonly string[] = [
   'claude-oauth',
   'chatgpt-api',
-  'deepseek-oauth',
-  'minimax-oauth',
-  'kimi-oauth',
-  'github-copilot',
-  'grok-oauth',
-  'nous-portal',
   'google-antigravity-acp',
+  'deepseek-oauth',
+  'omp-pass',
 ]
 
 export const EXCLUDED_PROVIDER_ID = 'fatiaoai-oauth'
