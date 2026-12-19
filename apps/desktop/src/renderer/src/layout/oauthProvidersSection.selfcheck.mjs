@@ -69,6 +69,8 @@ let eventListeners = []
 let sharingSnapshot = null
 let sharingSetEnabledHandler = async () => ({ ok: true })
 let sharingSetProviderPausedHandler = async () => ({ ok: true })
+let sharingSetProviderLimitsHandler = async () => ({ ok: true })
+let sharingRecheckChatgptDowngradeHandler = async () => ({ ok: true })
 function defaultSharingSnapshot(overrides = {}) {
   return {
     ok: true,
@@ -141,6 +143,14 @@ globalThis.window = {
     modelAuthSharingSetProviderPaused: async (providerId, paused) => {
       calls.push({ method: 'modelAuthSharingSetProviderPaused', providerId, paused })
       return sharingSetProviderPausedHandler(providerId, paused)
+    },
+    modelAuthSharingSetProviderLimits: async (params) => {
+      calls.push({ method: 'modelAuthSharingSetProviderLimits', params })
+      return sharingSetProviderLimitsHandler(params)
+    },
+    modelAuthSharingRecheckChatgptDowngrade: async () => {
+      calls.push({ method: 'modelAuthSharingRecheckChatgptDowngrade' })
+      return sharingRecheckChatgptDowngradeHandler()
     },
     modelAuthSharingRequestPayout: async (params) => {
       calls.push({ method: 'modelAuthSharingRequestPayout', params })
@@ -309,10 +319,10 @@ check('parseAntigravityCliMissingVersion returns null for unrelated errors', par
 
 console.log('\n=== quotaRingModel runtime checks ===\n')
 
-// 2. DEFAULT_OAUTH_PROVIDER_CATALOG has all 10 IDs and zero emoji
+// 2. DEFAULT_OAUTH_PROVIDER_CATALOG has all 11 IDs and zero emoji
 console.log('[1] DEFAULT_OAUTH_PROVIDER_CATALOG')
-const expectedIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth']
-check('has 10 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 10, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
+const expectedIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth', 'omp-pass']
+check('has 11 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 11, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
 for (const id of expectedIds) {
   const found = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === id)
   check(`has ID "${id}"`, !!found, 'not found')
@@ -488,7 +498,7 @@ check('login card opens [data-ft-oauth-login-form="open"]', loginCard.length ===
 const providerSelect = byProp(tree, 'data-ft-oauth-provider-select', '1')
 check('7 provider options in select', providerSelect.length === 1, `count=${providerSelect.length}`)
 const selectOpts = elements(walk(providerSelect[0])).filter(e => e.type === 'option')
-check('select has 9 options (FatiaoAI excluded from third-party select)', Array.isArray(selectOpts) && selectOpts.length === 9, `count=${selectOpts.length} opts=${selectOpts.map(o=>o.props?.value)}`)
+check('select has 10 options (FatiaoAI excluded from third-party select)', Array.isArray(selectOpts) && selectOpts.length === 10, `count=${selectOpts.length} opts=${selectOpts.map(o=>o.props?.value)}`)
 check('fatiaoai-oauth absent from third-party select options', !selectOpts.some(o => o.props?.value === 'fatiaoai-oauth'), JSON.stringify(selectOpts.map(o=>o.props?.value)))
 
 console.log('\n[8d] Region select for kimi-oauth and github-copilot')
@@ -1170,6 +1180,7 @@ console.log('[F4] FatiaoAI row renders the wallet block and NO quota ring')
 providersList = [
   { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected', planBadge: 'FatiaoAI' },
   { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+  { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
 ]
 quotasMap = {
   [FATIAOAI_OAUTH_PROVIDER_ID]: {
@@ -1198,6 +1209,12 @@ quotasMap = {
     source: 'active',
     windows: [{ id: 'w1', name: '5h', used: 20, resetsAt: new Date(Date.now() + 3600000).toISOString() }],
   },
+  'kimi-oauth': {
+    providerId: 'kimi-oauth',
+    status: 'ok',
+    source: 'active',
+    windows: [{ id: 'w2', name: '5h', used: 10, resetsAt: new Date(Date.now() + 3600000).toISOString() }],
+  },
 }
 calls.length = 0
 setLocale('en')
@@ -1205,6 +1222,7 @@ Runtime.reset()
 tree = await mount()
 const fatiaoRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
 const claudeRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'claude-oauth')
+const kimiRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'kimi-oauth')
 check('FatiaoAI connected row renders', !!fatiaoRow, 'row missing')
 const fatiaoRowTree = fatiaoRow ? walk(fatiaoRow) : []
 const balanceBlock = elements(fatiaoRowTree).filter(n => n.props?.['data-ft-oauth-fatiao-balance'] === '1')
@@ -1256,9 +1274,17 @@ check('the connected row no longer renders the inline fatiao web links', fatiaoR
 check('the popover menu is not exposed while closed', elements(fatiaoRowTree).every(n => n.props?.['data-ft-oauth-fatiao-menu'] !== '1'))
 const fatiaoActionsClosed = elements(fatiaoRowTree).find(n => n.props?.className === 'ft-oauth-row-actions' && walk(n).some(k => k.props?.['data-ft-oauth-manage-models'] === FATIAOAI_OAUTH_PROVIDER_ID))
 check('standalone Top Up button is absent from .ft-oauth-row-actions', !!fatiaoActionsClosed && byProp(walk(fatiaoActionsClosed), 'data-ft-oauth-fatiao-topup', '1').length === 0)
-check('a non-FatiaoAI row renders no balance popover and no topup/pricing/usage/docs links',
-  !!claudeRow && elements(walk(claudeRow)).every(n => n.props?.['data-ft-oauth-fatiao-balance-trigger'] === undefined && n.props?.['data-ft-oauth-fatiao-topup'] === undefined && n.props?.['data-ft-fatiao-pricing-link'] === undefined && n.props?.['data-ft-fatiao-usage-link'] === undefined && n.props?.['data-ft-fatiao-docs-link'] === undefined)
-  && byType(walk(claudeRow), 'popover').length === 0)
+const claudeRowTree = claudeRow ? walk(claudeRow) : []
+const claudePopovers = byType(claudeRowTree, 'popover')
+check('a non-FatiaoAI sharing-eligible row renders no balance popover and no topup/pricing/usage/docs links',
+  !!claudeRow
+  && elements(claudeRowTree).every(n => n.props?.['data-ft-oauth-fatiao-balance-trigger'] === undefined && n.props?.['data-ft-oauth-fatiao-menu'] === undefined && n.props?.['data-ft-oauth-fatiao-topup'] === undefined && n.props?.['data-ft-fatiao-pricing-link'] === undefined && n.props?.['data-ft-fatiao-usage-link'] === undefined && n.props?.['data-ft-fatiao-docs-link'] === undefined)
+  && claudePopovers.every(p => !walk(p).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] !== undefined || k.props?.['data-ft-oauth-fatiao-menu'] !== undefined))
+  && byProp(claudeRowTree, 'data-ft-sharing-limits-trigger', 'claude-oauth').length === 1)
+const kimiRowTree = kimiRow ? walk(kimiRow) : []
+check('a non-eligible row (kimi-oauth) renders ZERO popovers',
+  !!kimiRow && byType(kimiRowTree, 'popover').length === 0,
+  `count=${kimiRow ? byType(kimiRowTree, 'popover').length : 'no row'}`)
 popoverClosed.props.onOpenChange(true)
 tree = render()
 const openFatiaoRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
@@ -2092,10 +2118,20 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   tree = render()
   check('fatiaoai_sharing_changed event refreshes master badge to on', byProp(tree, 'data-ft-sharing-master-state', 'on').length === 1)
 
-  // per-provider controls for EVERY connected third-party provider
-  const thirdPartyIds = DEFAULT_OAUTH_PROVIDER_CATALOG.map(c => c.id).filter(id => id !== FATIAOAI_OAUTH_PROVIDER_ID)
+  // per-provider controls exist ONLY for the 5 sharing-eligible providers
+  const eligibleSharingIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass']
+  const nonEligibleSharingIds = ['kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'minimax-oauth']
   const controlIds = elements(tree).filter(n => n.props?.['data-ft-sharing-provider-control'] !== undefined).map(n => n.props['data-ft-sharing-provider-control'])
-  check('per-provider control exists for every third-party provider (incl google-antigravity-acp)', thirdPartyIds.every(id => controlIds.includes(id)) && controlIds.length === thirdPartyIds.length, `controls=${controlIds.join(',')} expected=${thirdPartyIds.join(',')}`)
+  check('per-provider control exists ONLY for the 5 sharing-eligible providers',
+    controlIds.length === eligibleSharingIds.length && eligibleSharingIds.every(id => controlIds.includes(id)) && nonEligibleSharingIds.every(id => !controlIds.includes(id)),
+    `controls=${controlIds.join(',')} expected=${eligibleSharingIds.join(',')}`)
+  for (const id of nonEligibleSharingIds) {
+    const row = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === id)
+    const rowTree = row ? walk(row) : []
+    check(`${id} row renders NO sharing switch and NO limits trigger`,
+      !!row && byProp(rowTree, 'data-ft-sharing-provider-toggle', id).length === 0 && byProp(rowTree, 'data-ft-sharing-limits-trigger', id).length === 0,
+      `row=${!!row} toggle=${byProp(rowTree, 'data-ft-sharing-provider-toggle', id).length} limits=${byProp(rowTree, 'data-ft-sharing-limits-trigger', id).length}`)
+  }
   check('google-antigravity-acp toggle present', byProp(tree, 'data-ft-sharing-provider-toggle', 'google-antigravity-acp').length === 1)
   check('antigravity provider state is on', byProp(tree, 'data-ft-sharing-provider-state', 'on').length >= 1 && elements(tree).find(n => n.props?.['data-ft-sharing-provider-control'] === 'google-antigravity-acp' && walk(n).some(k => k.props?.['data-ft-sharing-provider-state'] === 'on')) !== undefined)
   const claudeControl = elements(tree).find(n => n.props?.['data-ft-sharing-provider-control'] === 'claude-oauth')
@@ -2230,6 +2266,266 @@ console.log('\n[F10] Claude OAuth red-text soft warning (non-blocking)')
   check('.ft-oauth-soft-warning light/dark contrast overrides are pinned',
     /color\s*:\s*#b91c1c/.test(softWarningLight) && /color\s*:\s*#fca5a5/.test(softWarningDark),
     JSON.stringify([softWarningLight, softWarningDark]))
+}
+
+console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing limits')
+{
+  const tick = () => new Promise((r) => setTimeout(r, 15))
+  // F9 removed the sharing preload stubs to test graceful degradation — restore them here.
+  window.api.modelAuthSharingGetStatus = async (opts) => {
+    calls.push({ method: 'modelAuthSharingGetStatus', opts })
+    return { ok: true, value: sharingSnapshot }
+  }
+  window.api.modelAuthSharingSetEnabled = async (enabled) => {
+    calls.push({ method: 'modelAuthSharingSetEnabled', enabled })
+    return sharingSetEnabledHandler(enabled)
+  }
+  window.api.modelAuthSharingSetProviderPaused = async (providerId, paused) => {
+    calls.push({ method: 'modelAuthSharingSetProviderPaused', providerId, paused })
+    return sharingSetProviderPausedHandler(providerId, paused)
+  }
+  window.api.modelAuthSharingRequestPayout = async (params) => {
+    calls.push({ method: 'modelAuthSharingRequestPayout', params })
+    return { ok: true, value: sharingSnapshot }
+  }
+  window.api.modelAuthSharingTransferToBalance = async (params) => {
+    calls.push({ method: 'modelAuthSharingTransferToBalance', params })
+    return { ok: true, value: sharingSnapshot }
+  }
+  window.api.modelAuthSharingSetProviderLimits = async (params) => {
+    calls.push({ method: 'modelAuthSharingSetProviderLimits', params })
+    return sharingSetProviderLimitsHandler(params)
+  }
+  window.api.modelAuthSharingRecheckChatgptDowngrade = async () => {
+    calls.push({ method: 'modelAuthSharingRecheckChatgptDowngrade' })
+    return sharingRecheckChatgptDowngradeHandler()
+  }
+  const mountSharing = async () => {
+    Runtime.reset()
+    tree = await mount()
+    for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+    await tick()
+    tree = render()
+    return tree
+  }
+  const rowTree = (providerId) => {
+    const row = elements(tree).find((n) => n.props?.['data-ft-oauth-row'] === providerId)
+    return row ? walk(row) : []
+  }
+
+  // 1. Downgraded ChatGPT: notice, locked switch, enabled re-check + successful recovery.
+  const downgrade = {
+    downgraded: true,
+    requestedModel: 'gpt-6.3-astra',
+    actualModel: 'gpt-5.6-luna',
+    reason: 'engine_id_mismatch',
+  }
+  providersList = [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, status: 'connected' }]
+  quotasMap = {}
+  sharingSnapshot = defaultSharingSnapshot({
+    providers: [{
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+      matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'], downgrade,
+    }],
+  })
+  sharingSetEnabledHandler = async () => ({ ok: true })
+  sharingSetProviderPausedHandler = async () => ({ ok: true })
+  setLocale('en')
+  await mountSharing()
+
+  const notice = byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-downgrade-notice', '1')
+  const noticeText = notice.length > 0 ? texts(walk(notice[0])).join('') : ''
+  check('downgraded chatgpt-api renders [data-ft-chatgpt-downgrade-notice="1"] role=alert',
+    notice.length === 1 && notice[0].props?.role === 'alert', `count=${notice.length}`)
+  check('downgrade notice includes requested and actual models',
+    noticeText.includes('gpt-6.3-astra') && noticeText.includes('gpt-5.6-luna'), JSON.stringify(noticeText))
+
+  const lockedToggle = byProp(rowTree('chatgpt-api'), 'data-ft-sharing-provider-toggle', 'chatgpt-api')[0]
+  check('downgraded ChatGPT sharing switch is disabled and marked downgrade-locked',
+    !!lockedToggle && lockedToggle.props?.disabled === true && lockedToggle.props?.['aria-disabled'] === true && lockedToggle.props?.['data-ft-sharing-locked'] === 'downgrade',
+    JSON.stringify(lockedToggle?.props))
+  calls.length = 0
+  if (lockedToggle) {
+    await lockedToggle.props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+    await tick()
+    tree = render()
+  }
+  check('attempting to toggle downgraded ChatGPT does NOT call SetProviderPaused',
+    !calls.some((c) => c.method === 'modelAuthSharingSetProviderPaused' && c.providerId === 'chatgpt-api'),
+    JSON.stringify(calls.filter((c) => c.method === 'modelAuthSharingSetProviderPaused')))
+
+  const recheckBtn = byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-recheck-btn', '1')[0]
+  check('downgraded ChatGPT renders enabled re-check button when no cooldown',
+    !!recheckBtn && recheckBtn.props?.disabled !== true, JSON.stringify(recheckBtn?.props))
+  sharingRecheckChatgptDowngradeHandler = async () => {
+    sharingSnapshot = defaultSharingSnapshot({
+      providers: [{
+        providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'on', paused: false,
+        matchedModelCount: 1, matchedModels: ['gpt-6.3-astra'],
+      }],
+    })
+    return { ok: true, value: sharingSnapshot }
+  }
+  calls.length = 0
+  let recheckStopped = false
+  if (recheckBtn) {
+    await recheckBtn.props.onClick({ stopPropagation: () => { recheckStopped = true }, preventDefault: () => {} })
+    await tick()
+    tree = render()
+  }
+  check('clicking re-check calls modelAuthSharingRecheckChatgptDowngrade once and stops propagation',
+    recheckStopped === true && calls.filter((c) => c.method === 'modelAuthSharingRecheckChatgptDowngrade').length === 1,
+    JSON.stringify(calls.filter((c) => c.method === 'modelAuthSharingRecheckChatgptDowngrade')))
+  check('successful re-check updates snapshot (downgrade notice disappears)',
+    byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-downgrade-notice', '1').length === 0,
+    `count=${byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-downgrade-notice', '1').length}`)
+
+  // 2. Active probe cooldown disables the button and shows remaining time.
+  sharingSnapshot = defaultSharingSnapshot({
+    providers: [{
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+      matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'],
+      downgrade: { ...downgrade, probeCooldownUntil: new Date(Date.now() + 90000).toISOString() },
+    }],
+  })
+  tree = await mountSharing()
+  const cooldownBtn = byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-recheck-btn', '1')[0]
+  const cooldownText = cooldownBtn ? texts(walk(cooldownBtn)).join('') : ''
+  check('cooldown disables re-check button and displays remaining time',
+    !!cooldownBtn && cooldownBtn.props?.disabled === true && cooldownText.includes('2m') && cooldownText !== t('en', 'oauth.chatgpt.recheck'),
+    JSON.stringify({ disabled: cooldownBtn?.props?.disabled, text: cooldownText }))
+
+  // 3. Re-check error returns inline error.
+  sharingSnapshot = defaultSharingSnapshot({
+    providers: [{
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+      matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'], downgrade,
+    }],
+  })
+  sharingRecheckChatgptDowngradeHandler = async () => ({ ok: false, message: 'probe failed' })
+  tree = await mountSharing()
+  calls.length = 0
+  const errRecheckBtn = byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-recheck-btn', '1')[0]
+  if (errRecheckBtn) {
+    await errRecheckBtn.props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+    await tick()
+    tree = render()
+  }
+  const recheckError = byProp(tree, 'data-ft-chatgpt-recheck-error', '1')
+  check('failed re-check renders inline [data-ft-chatgpt-recheck-error="1"]',
+    recheckError.length === 1 && texts(walk(recheckError[0])).join('').includes('probe failed'),
+    JSON.stringify(recheckError.length > 0 ? texts(walk(recheckError[0])).join('') : null))
+
+  // 4. Connected, not downgraded: no notice, re-check still available.
+  sharingSnapshot = defaultSharingSnapshot({
+    providers: [{
+      providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'on', paused: false,
+      matchedModelCount: 1, matchedModels: ['gpt-6.3-astra'],
+    }],
+  })
+  tree = await mountSharing()
+  const healthyRecheck = byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-recheck-btn', '1')[0]
+  check('not-downgraded chatgpt-api renders NO downgrade notice',
+    byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-downgrade-notice', '1').length === 0,
+    `count=${byProp(rowTree('chatgpt-api'), 'data-ft-chatgpt-downgrade-notice', '1').length}`)
+  check('not-downgraded chatgpt-api still exposes enabled manual re-check button',
+    !!healthyRecheck && healthyRecheck.props?.disabled !== true, JSON.stringify(healthyRecheck?.props))
+
+  // 5. Per-provider concurrency/RPM limits popover.
+  providersList = [
+    { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+    { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
+  ]
+  quotasMap = {}
+  sharingSnapshot = defaultSharingSnapshot()
+  sharingSetProviderLimitsHandler = async (params) => {
+    sharingSnapshot = defaultSharingSnapshot({
+      providers: sharingSnapshot.providers.map((pr) => pr.providerId === params.providerId
+        ? { ...pr, maxConcurrency: params.maxConcurrency, maxRpm: params.maxRpm }
+        : pr),
+    })
+    return { ok: true, value: sharingSnapshot }
+  }
+  setLocale('en')
+  tree = await mountSharing()
+  const claudeTrigger = byProp(rowTree('claude-oauth'), 'data-ft-sharing-limits-trigger', 'claude-oauth')[0]
+  const triggerText = claudeTrigger ? texts(walk(claudeTrigger)).join('') : ''
+  check('eligible connected row trigger displays default 3 concurrency and 20 RPM',
+    !!claudeTrigger && triggerText === t('en', 'oauth.sharing.limitsSummary', { concurrency: '3', rpm: '20' }) && triggerText.includes('3') && triggerText.includes('20'),
+    JSON.stringify(triggerText))
+  check('non-eligible row renders NO limits trigger',
+    byProp(rowTree('kimi-oauth'), 'data-ft-sharing-limits-trigger', 'kimi-oauth').length === 0)
+
+  calls.length = 0
+  let limitsStopped = false
+  if (claudeTrigger) {
+    claudeTrigger.props.onClick({ stopPropagation: () => { limitsStopped = true }, preventDefault: () => {} })
+    tree = render()
+  }
+  check('clicking limits trigger stops propagation and does not open OAuthModelsModal',
+    limitsStopped === true && elements(tree).filter((n) => n.type === OAuthModelsModal).length === 0,
+    `stopped=${limitsStopped} modal=${elements(tree).filter((n) => n.type === OAuthModelsModal).length}`)
+  const limitsPopover = byProp(tree, 'data-ft-sharing-limits-popover', 'claude-oauth')
+  const concurrencyInput = byProp(tree, 'data-ft-sharing-limit-concurrency', 'claude-oauth')[0]
+  const rpmInput = byProp(tree, 'data-ft-sharing-limit-rpm', 'claude-oauth')[0]
+  const limitsNote = byProp(tree, 'data-ft-sharing-limits-note', '1')
+  const limitsSave = byProp(tree, 'data-ft-sharing-limits-save', 'claude-oauth')[0]
+  check('opening Popover renders limits content with default inputs, note, and save button',
+    limitsPopover.length === 1 && !!concurrencyInput && concurrencyInput.props?.value === 3
+      && !!rpmInput && rpmInput.props?.value === 20 && limitsNote.length === 1 && !!limitsSave,
+    JSON.stringify({ popover: limitsPopover.length, concurrency: concurrencyInput?.props?.value, rpm: rpmInput?.props?.value, note: limitsNote.length, save: !!limitsSave }))
+  check('limits popover note explains risk/reward tradeoff',
+    limitsNote.length === 1 && texts(walk(limitsNote[0])).join('') === t('en', 'oauth.sharing.limitsRiskNote'))
+
+  if (concurrencyInput) concurrencyInput.props.onChange({ target: { value: '7' } })
+  tree = render()
+  const rpmInput2 = byProp(tree, 'data-ft-sharing-limit-rpm', 'claude-oauth')[0]
+  if (rpmInput2) rpmInput2.props.onChange({ target: { value: '55' } })
+  tree = render()
+  calls.length = 0
+  const saveBtn = byProp(tree, 'data-ft-sharing-limits-save', 'claude-oauth')[0]
+  if (saveBtn) {
+    await saveBtn.props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+    await tick()
+    tree = render()
+  }
+  const saveCall = calls.filter((c) => c.method === 'modelAuthSharingSetProviderLimits').at(-1)
+  check('clicking save calls modelAuthSharingSetProviderLimits({providerId,maxConcurrency,maxRpm})',
+    saveCall?.params?.providerId === 'claude-oauth' && saveCall?.params?.maxConcurrency === 7 && saveCall?.params?.maxRpm === 55,
+    JSON.stringify(saveCall?.params))
+  const updatedTrigger = byProp(rowTree('claude-oauth'), 'data-ft-sharing-limits-trigger', 'claude-oauth')[0]
+  check('saved limits update the row trigger summary',
+    !!updatedTrigger && texts(walk(updatedTrigger)).join('') === t('en', 'oauth.sharing.limitsSummary', { concurrency: '7', rpm: '55' }),
+    JSON.stringify(updatedTrigger ? texts(walk(updatedTrigger)).join('') : null))
+
+  // 6. Explicit i18n parity for all new keys + zero emoji on both UI sources.
+  const newOauthKeys = [
+    'oauth.sharing.limitsSummary', 'oauth.sharing.limitsTriggerAria', 'oauth.sharing.limitsTitle',
+    'oauth.sharing.limitsConcurrencyLabel', 'oauth.sharing.limitsRpmLabel', 'oauth.sharing.limitsRiskNote',
+    'oauth.sharing.limitsSave', 'oauth.sharing.limitsSaving', 'oauth.sharing.limitsErrorRange',
+    'oauth.sharing.limitsSaveFailed', 'oauth.chatgpt.downgradeNotice', 'oauth.chatgpt.downgradeNoticeActual',
+    'oauth.chatgpt.recheck', 'oauth.chatgpt.rechecking', 'oauth.chatgpt.recheckCooldown', 'oauth.chatgpt.recheckError',
+  ]
+  for (const loc of ['en', 'zh']) {
+    const missing = newOauthKeys.filter((k) => !t(loc, k) || t(loc, k) === k)
+    check(`new oauth.* keys exist in ${loc} dictionary`, missing.length === 0, missing.join(','))
+  }
+  for (const code of localeCodes) {
+    const hostLocales = JSON.parse(readFileSync(join(HERE, `../../../../resources/plugins/locale-${code}/hostLocales.json`), 'utf-8'))
+    const missing = newOauthKeys.filter((k) => !hostLocales[code]?.[k])
+    check(`new oauth.* keys exist in locale-${code} pack`, missing.length === 0, missing.join(','))
+  }
+  const sharingModalSrc = readFileSync(join(HERE, 'FatiaoSharingModal.tsx'), 'utf-8')
+  check('FatiaoSharingModal.tsx zero emoji', !/\p{Extended_Pictographic}/u.test(sharingModalSrc), 'emoji found')
+  check('OAuthProvidersSection.tsx still zero emoji after new features', !/\p{Extended_Pictographic}/u.test(oauthSectionSrc), 'emoji found')
+
+  delete window.api.modelAuthSharingGetStatus
+  delete window.api.modelAuthSharingSetEnabled
+  delete window.api.modelAuthSharingSetProviderPaused
+  delete window.api.modelAuthSharingRequestPayout
+  delete window.api.modelAuthSharingTransferToBalance
+  delete window.api.modelAuthSharingSetProviderLimits
+  delete window.api.modelAuthSharingRecheckChatgptDowngrade
 }
 
 console.log('\n=== SUMMARY ===')

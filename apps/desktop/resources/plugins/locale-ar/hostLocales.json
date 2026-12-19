@@ -937,6 +937,22 @@
     "oauth.fatiao.steamDirectButton": "تسجيل الدخول مباشرة عبر Steam",
     "oauth.fatiao.steamDirectHint": "استخدم نماذج FatiaoAI مباشرة بحساب Steam الخاص بك — دون الحاجة إلى البريد الإلكتروني.",
     "oauth.fatiao.bindEmailBonusButton": "اربط البريد الإلكتروني واحصل على $5",
-    "oauth.fatiao.bindEmailSubmit": "اربط البريد الإلكتروني واطلب $5"
+    "oauth.fatiao.bindEmailSubmit": "اربط البريد الإلكتروني واطلب $5",
+    "oauth.sharing.limitsSummary": "تزامن {concurrency} · {rpm}/دقيقة",
+    "oauth.sharing.limitsTriggerAria": "تعيين حدود التزامن ومعدل الطلبات لمشاركة {name}",
+    "oauth.sharing.limitsTitle": "التزامن وحدود المعدل",
+    "oauth.sharing.limitsConcurrencyLabel": "أقصى تزامن",
+    "oauth.sharing.limitsRpmLabel": "أقصى عدد طلبات في الدقيقة (RPM)",
+    "oauth.sharing.limitsRiskNote": "يتناسب التزامن وعدد الطلبات في الدقيقة طرديًا مع المخاطرة والعائد: القيم الأعلى تزيد احتمال أرباح المشاركة، لكنها ترفع أيضًا خطر حدود المعدل من المزوّد أو تخفيض الحساب. القيم الافتراضية: تزامن 3، و20 طلبًا في الدقيقة.",
+    "oauth.sharing.limitsSave": "حفظ",
+    "oauth.sharing.limitsSaving": "جارٍ الحفظ…",
+    "oauth.sharing.limitsErrorRange": "يجب أن يكون التزامن عددًا صحيحًا بين 1 و16، وعدد الطلبات في الدقيقة عددًا صحيحًا بين 1 و120.",
+    "oauth.sharing.limitsSaveFailed": "تعذر حفظ الحدود. حاول مرة أخرى لاحقًا.",
+    "oauth.chatgpt.downgradeNotice": "تم اكتشاف تخفيض ChatGPT (المطلوب {requested} ← الفعلي {actual}). تم إيقاف المشاركة تلقائيًا ولا يمكن إعادة تفعيلها حتى التعافي.",
+    "oauth.chatgpt.downgradeNoticeActual": "تم اكتشاف تخفيض ChatGPT (النموذج الفعلي: {actual}). تم إيقاف المشاركة تلقائيًا ولا يمكن إعادة تفعيلها حتى التعافي.",
+    "oauth.chatgpt.recheck": "إعادة الفحص",
+    "oauth.chatgpt.rechecking": "جارٍ الفحص…",
+    "oauth.chatgpt.recheckCooldown": "إعادة الفحص ({time})",
+    "oauth.chatgpt.recheckError": "فشلت إعادة الفحص. حاول مرة أخرى لاحقًا."
   }
 }

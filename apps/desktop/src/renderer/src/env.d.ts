@@ -333,6 +333,17 @@ interface DesktopViewContainerStatus {
 
 type SharingDisplayState = 'on' | 'paused'
 
+interface ChatgptDowngradeStatus {
+  downgraded: boolean
+  requestedModel?: string
+  actualModel?: string
+  reason?: string
+  detectedAt?: string
+  source?: 'passive' | 'probe'
+  lastProbeAt?: string
+  probeCooldownUntil?: string
+}
+
 interface FatiaoSharingProviderItem {
   providerId: string
   displayName: string
@@ -341,6 +352,10 @@ interface FatiaoSharingProviderItem {
   paused: boolean
   matchedModelCount: number
   matchedModels: string[]
+  maxConcurrency: number
+  maxRpm: number
+  autoPauseReason?: string
+  downgrade?: ChatgptDowngradeStatus
 }
 
 interface FatiaoSharingEarningsSummary {
@@ -384,6 +399,7 @@ interface FatiaoSharingStatusSnapshot {
   earnings: FatiaoSharingEarningsSummary | null
   payouts: FatiaoSharingPayoutItem[]
   transfers: FatiaoSharingTransferItem[]
+  chatgptDowngrade?: ChatgptDowngradeStatus
   error?: string
 }
 
@@ -530,6 +546,8 @@ interface Window {
     modelAuthSharingSetProviderPaused: (providerId: string, paused: boolean) => Promise<unknown>
     modelAuthSharingRequestPayout: (params: { amountUsd: string; destinationAddress: string; idempotencyKey?: string }) => Promise<unknown>
     modelAuthSharingTransferToBalance: (params: { amountUsd: string; idempotencyKey?: string }) => Promise<unknown>
+    modelAuthSharingSetProviderLimits: (params: { providerId: string; maxConcurrency: number; maxRpm: number }) => Promise<unknown>
+    modelAuthSharingRecheckChatgptDowngrade: () => Promise<unknown>
     modelAuthListModels: (
       providerId?: string,
       keep?: { providerId: string; modelId: string },

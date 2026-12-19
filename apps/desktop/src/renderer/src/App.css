@@ -7748,6 +7748,104 @@ html[data-platform="darwin"] .ft-bot-rail {
 .ft-sharing-error-inline {
   width: 100%;
 }
+.ft-sharing-limits-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-pill);
+  background: var(--ft-bg-surface);
+  color: var(--ft-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background var(--ft-ease), color var(--ft-ease);
+}
+.ft-sharing-limits-trigger:hover,
+.ft-sharing-limits-trigger:focus-visible {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text-title);
+  outline: none;
+}
+.ft-sharing-limits-trigger:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 1px;
+}
+.ft-sharing-limits-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 248px;
+  padding: 4px;
+  color: var(--ft-text);
+}
+.ft-sharing-limits-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ft-text-title);
+}
+.ft-sharing-limits-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
+.ft-sharing-limits-input {
+  width: 76px;
+  flex: 0 0 auto;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.ft-sharing-limits-note {
+  padding: 8px 10px;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-muted);
+  color: var(--ft-text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.ft-sharing-limits-error {
+  color: var(--ft-danger);
+  font-size: 12px;
+}
+.ft-sharing-limits-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ft-chatgpt-downgrade-notice {
+  flex: 1 0 100%;
+  padding: 8px 10px;
+  border: var(--ft-border);
+  border-inline-start-width: 3px;
+  border-inline-start-style: solid;
+  border-inline-start-color: var(--ft-warn);
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-warn-bg);
+  color: var(--ft-text);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.ft-chatgpt-recheck-error {
+  flex: 1 0 100%;
+  color: var(--ft-danger);
+  font-size: 12px;
+}
+.ft-chatgpt-recheck-btn--compact {
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+.ft-chatgpt-recheck-btn--prominent {
+  font-weight: 600;
+}
 .ft-sharing-modal .ant-modal-content {
   background: var(--ft-bg-elevated);
   color: var(--ft-text);

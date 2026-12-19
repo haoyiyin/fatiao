@@ -937,6 +937,22 @@
     "oauth.fatiao.steamDirectButton": "Войти напрямую через Steam",
     "oauth.fatiao.steamDirectHint": "Используйте модели FatiaoAI напрямую через аккаунт Steam — почта не требуется.",
     "oauth.fatiao.bindEmailBonusButton": "Привяжите почту и получите $5",
-    "oauth.fatiao.bindEmailSubmit": "Привяжите почту и заберите $5"
+    "oauth.fatiao.bindEmailSubmit": "Привяжите почту и заберите $5",
+    "oauth.sharing.limitsSummary": "Паралл. {concurrency} · {rpm}/мин",
+    "oauth.sharing.limitsTriggerAria": "Настроить ограничения параллельности и частоты для общего доступа {name}",
+    "oauth.sharing.limitsTitle": "Параллельность и ограничения частоты",
+    "oauth.sharing.limitsConcurrencyLabel": "Макс. параллельность",
+    "oauth.sharing.limitsRpmLabel": "Макс. запросов в минуту (RPM)",
+    "oauth.sharing.limitsRiskNote": "Параллельность и число запросов в минуту пропорциональны как награде, так и риску: большие значения повышают потенциальный доход от общего доступа, но и риск ограничений со стороны провайдера или деградации аккаунта. По умолчанию: параллельность 3, 20 запросов/мин.",
+    "oauth.sharing.limitsSave": "Сохранить",
+    "oauth.sharing.limitsSaving": "Сохранение…",
+    "oauth.sharing.limitsErrorRange": "Параллельность должна быть целым числом от 1 до 16, а число запросов в минуту — целым числом от 1 до 120.",
+    "oauth.sharing.limitsSaveFailed": "Не удалось сохранить ограничения. Попробуйте позже.",
+    "oauth.chatgpt.downgradeNotice": "Обнаружена деградация ChatGPT (запрошено {requested} → фактически {actual}). Общий доступ автоматически приостановлен и не может быть снова включён до восстановления.",
+    "oauth.chatgpt.downgradeNoticeActual": "Обнаружена деградация ChatGPT (фактическая модель: {actual}). Общий доступ автоматически приостановлен и не может быть снова включён до восстановления.",
+    "oauth.chatgpt.recheck": "Проверить снова",
+    "oauth.chatgpt.rechecking": "Проверка…",
+    "oauth.chatgpt.recheckCooldown": "Проверить снова ({time})",
+    "oauth.chatgpt.recheckError": "Не удалось проверить снова. Попробуйте позже."
   }
 }
