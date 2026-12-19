@@ -781,7 +781,10 @@ const cssEnd = appCssSrc.indexOf('/* B1: Jump-to-latest')
 const oauthQuotaCss = cssStart >= 0 && cssEnd > cssStart ? appCssSrc.substring(cssStart, cssEnd) : ''
 check('OAuth/Quota CSS zero box-shadow', !/box-shadow\s*:\s*[^;]+;/.test(oauthQuotaCss), 'box-shadow found')
 check('OAuth/Quota CSS zero "1px solid var(--ft-border)"', !/1px\s+solid\s+var\(--ft-border\)/.test(oauthQuotaCss), 'literal found')
-check('OAuth/Quota CSS zero #hex colors', !/#[0-9a-fA-F]{3,6}\b/.test(oauthQuotaCss), 'hex found')
+// The Claude soft warning carries explicit WCAG AA light/dark contrast hex
+// values (pinned below); every other OAuth/Quota rule stays tokenized.
+const oauthQuotaCssTokenized = oauthQuotaCss.replace(/\[data-theme="(?:light|dark)"\]\s+\.ft-oauth-soft-warning\s*\{[^}]*\}/g, '')
+check('OAuth/Quota CSS zero #hex colors (except pinned soft-warning contrast)', !/#[0-9a-fA-F]{3,6}\b/.test(oauthQuotaCssTokenized), 'hex found')
 check('OAuth/Quota CSS zero raw px radii', !/border-radius\s*:\s*[^;]*\d+px/.test(oauthQuotaCss), 'raw px found')
 check('.ft-oauth-btn-primary uses var(--ft-accent)', oauthQuotaCss.includes('var(--ft-accent)'), 'var(--ft-accent) not found')
 check('.ft-quota-ring-svg-wrap is position:relative', /\.ft-quota-ring-svg-wrap\s*\{[^}]*position:\s*relative/.test(oauthQuotaCss), 'position:relative not found')
@@ -2053,7 +2056,7 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   setLocale('en'); Runtime.reset(); calls.length = 0; tree = await mount()
   await new Promise(r => setTimeout(r, 5)); tree = render()
   check('initial mount calls modelAuthSharingGetStatus(false)', calls.some(c => c.method === 'modelAuthSharingGetStatus' && c.opts?.refresh === false), JSON.stringify(calls.filter(c => c.method === 'modelAuthSharingGetStatus')))
-  check('initial mount populates sharing master bar and earnings without waiting for an event', byProp(tree, 'data-ft-sharing-master-bar', '1').length === 1 && byProp(tree, 'data-ft-sharing-earnings-amount', '1').length === 1 && texts(tree).join(' ').includes('$12.35'))
+  check('initial mount populates sharing master bar and earnings without waiting for an event', byProp(tree, 'data-ft-sharing-master-bar', '1').length === 1 && byProp(tree, 'data-ft-sharing-earnings-amount', '1').length === 1 && texts(tree).join(' ').includes('$12.3456'))
   // The fake-React harness runs mount effects once (before providers load), so
   // drive the same refresh path production gets from the host event.
   for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
@@ -2066,7 +2069,7 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   check('master state badge is strictly "on" with On label', !!masterStateEl && texts(walk(masterStateEl)).join('') === t('en', 'oauth.sharing.statusOn') && t('en', 'oauth.sharing.statusOn') === 'On', JSON.stringify(masterStateEl ? texts(walk(masterStateEl)) : null))
   const masterToggle = byProp(tree, 'data-ft-sharing-master-toggle', '1')[0]
   check('master toggle is a switch with aria-checked=true', !!masterToggle && masterToggle.props.role === 'switch' && masterToggle.props['aria-checked'] === true, JSON.stringify(masterToggle?.props))
-  check('earnings summary shows canonical availableUsd (12.34560000 → $12.35)', byProp(tree, 'data-ft-sharing-earnings-amount', '1').length === 1 && texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0])).join('').includes('$12.35'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0] ?? {children:[]}))))
+  check('earnings summary shows canonical availableUsd (12.34560000 → $12.3456)', byProp(tree, 'data-ft-sharing-earnings-amount', '1').length === 1 && texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0])).join('').includes('$12.3456'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0] ?? {children:[]}))))
   check('no intermediate sharing state labels anywhere', !texts(tree).some((x) => /starting|loading|enabling|disabling|pending.*sharing/i.test(x) && x === x))
 
   // master toggle off -> paused, strictly two-state
@@ -2143,6 +2146,18 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   // source guard: no intermediate state strings in section render path
   const sectionSrcF9 = readFileSync(join(HERE, 'OAuthProvidersSection.tsx'), 'utf8')
   check('section source contains two-state badge derivation only', /data-ft-sharing-master-state=\{sharingMasterState\(sharingStatus\)\}/.test(sectionSrcF9) && /data-ft-sharing-provider-state=\{providerState\}/.test(sectionSrcF9))
+  // micro-earnings must not round down to $0.00 in the master bar
+  sharingSnapshot = defaultSharingSnapshot({
+    earnings: { ...defaultSharingSnapshot().earnings, availableUsd: '0.00007086', availableUnits: '7086' },
+  })
+  for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+  tree = render()
+  const microEarningsEl = byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0]
+  const microEarningsText = texts(walk(microEarningsEl ?? { children: [] })).join('')
+  check('micro-earnings render exact units (7086 → $0.00007086, not $0.00)',
+    microEarningsText === t('en', 'oauth.sharing.earningsSummary', { amount: '$0.00007086' }),
+    JSON.stringify(microEarningsText))
+
   // earnings: null must render safely (optional chaining) and not throw
   sharingSnapshot = defaultSharingSnapshot({ earnings: null })
   for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
@@ -2156,6 +2171,65 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   delete window.api.modelAuthSharingSetProviderPaused
   delete window.api.modelAuthSharingRequestPayout
   delete window.api.modelAuthSharingTransferToBalance
+}
+
+console.log('\n[F10] Claude OAuth red-text soft warning (non-blocking)')
+{
+  // Sign-in form: warning appears only for claude-oauth and never blocks Sign in.
+  providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+  quotasMap = {}
+  setLocale('en')
+  Runtime.reset()
+  tree = await mount()
+  byProp(tree, 'data-ft-oauth-add', '1')[0].props.onClick()
+  tree = render()
+  const providerSelectWarning = byProp(tree, 'data-ft-oauth-provider-select', '1')[0]
+  check('provider select present for Claude warning check', !!providerSelectWarning, 'missing select')
+  providerSelectWarning.props.onChange({ target: { value: 'claude-oauth' } })
+  tree = render()
+  const claudeWarning = byProp(tree, 'data-ft-oauth-claude-warning', '1')
+  check('claude-oauth selected in login form renders [data-ft-oauth-claude-warning="1"]', claudeWarning.length === 1, `count=${claudeWarning.length}`)
+  const claudeWarningText = claudeWarning.length > 0 ? texts(walk(claudeWarning[0])).join('') : ''
+  check('claude-oauth warning uses localized oauth.claude.riskWarning', claudeWarningText === t('en', 'oauth.claude.riskWarning'), JSON.stringify(claudeWarningText))
+  const claudeStartBtn = byProp(tree, 'data-ft-oauth-start-login', '1')
+  check('Sign in button remains present and enabled for claude-oauth', claudeStartBtn.length === 1 && claudeStartBtn[0].props.disabled !== true, JSON.stringify(claudeStartBtn.map(b => b.props.disabled)))
+
+  providerSelectWarning.props.onChange({ target: { value: 'deepseek-oauth' } })
+  tree = render()
+  check('non-Claude provider (deepseek-oauth) renders NO [data-ft-oauth-claude-warning="1"]', byProp(tree, 'data-ft-oauth-claude-warning', '1').length === 0, `count=${byProp(tree, 'data-ft-oauth-claude-warning', '1').length}`)
+
+  // Connected rows: compact warning only on the claude-oauth row.
+  providersList = [
+    { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+    { providerId: 'github-copilot', displayName: 'GitHub Copilot', signedIn: true, status: 'connected' },
+  ]
+  quotasMap = {}
+  setLocale('en')
+  Runtime.reset()
+  tree = await mount()
+  const claudeRowWarning = byProp(tree, 'data-ft-oauth-claude-row-warning', '1')
+  check('connected claude-oauth row renders [data-ft-oauth-claude-row-warning="1"]', claudeRowWarning.length === 1, `count=${claudeRowWarning.length}`)
+  const claudeRowWarningText = claudeRowWarning.length > 0 ? texts(walk(claudeRowWarning[0])).join('') : ''
+  check('connected claude-oauth row warning uses localized riskWarningShort', claudeRowWarningText === t('en', 'oauth.claude.riskWarningShort'), JSON.stringify(claudeRowWarningText))
+  check('connected claude-oauth row warning has compact class', claudeRowWarning.length > 0 && String(claudeRowWarning[0].props?.className || '').includes('ft-oauth-soft-warning--compact'), JSON.stringify(claudeRowWarning[0]?.props?.className))
+  const claudeRowEl = byProp(tree, 'data-ft-oauth-row', 'claude-oauth')[0]
+  check('claude-oauth connected row contains its row warning', !!claudeRowEl && walk(claudeRowEl).some(n => n && typeof n === 'object' && n.props?.['data-ft-oauth-claude-row-warning'] === '1'), 'warning not nested in claude row')
+  const githubRowEl = byProp(tree, 'data-ft-oauth-row', 'github-copilot')[0]
+  check('connected non-Claude row does NOT contain row warning', !!githubRowEl && !walk(githubRowEl).some(n => n && typeof n === 'object' && n.props?.['data-ft-oauth-claude-row-warning'] === '1'), 'non-Claude row has warning')
+  check('connected view does not render login-form Claude warning', byProp(tree, 'data-ft-oauth-claude-warning', '1').length === 0, `count=${byProp(tree, 'data-ft-oauth-claude-warning', '1').length}`)
+
+  // CSS guard for the soft warning classes.
+  check('.ft-oauth-soft-warning exists in App.css', appCssSrc.includes('.ft-oauth-soft-warning'), 'missing .ft-oauth-soft-warning')
+  check('.ft-oauth-soft-warning--compact exists in App.css', appCssSrc.includes('.ft-oauth-soft-warning--compact'), 'missing .ft-oauth-soft-warning--compact')
+  const softWarningCss = cssRuleBodyFor(appCssSrc, '.ft-oauth-soft-warning') ?? ''
+  check('.ft-oauth-soft-warning has RTL-safe accent border + weight',
+    /border-inline-start\s*:\s*3px\s+solid\s+var\(--ft-danger\)/.test(softWarningCss) && /font-weight\s*:\s*500/.test(softWarningCss),
+    softWarningCss)
+  const softWarningLight = cssRuleBodyFor(appCssSrc, '[data-theme="light"] .ft-oauth-soft-warning') ?? ''
+  const softWarningDark = cssRuleBodyFor(appCssSrc, '[data-theme="dark"] .ft-oauth-soft-warning') ?? ''
+  check('.ft-oauth-soft-warning light/dark contrast overrides are pinned',
+    /color\s*:\s*#b91c1c/.test(softWarningLight) && /color\s*:\s*#fca5a5/.test(softWarningDark),
+    JSON.stringify([softWarningLight, softWarningDark]))
 }
 
 console.log('\n=== SUMMARY ===')
