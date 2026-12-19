@@ -1,0 +1,184 @@
+/**
+ * Selfcheck: bidirectional relay protocol adapter — all 6
+ * (openai|anthropic) x (openai-completions|anthropic-messages|openai-responses)
+ * pairs, streaming & non-streaming, tool calls, usage, abort, size cap,
+ * error mapping, and ACP tool_calls usage chunk.
+ *
+ * run: node --import tsx apps/desktop/src/main/agent/oauth/sharing/relayProtocol.selfcheck.mjs
+ */
+import assert from 'node:assert/strict'
+import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES } from './relayProtocol.ts'
+
+let n = 0
+const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++ }
+const ok = (v, m) => { assert.ok(v, m); n++ }
+const deep = (a, b, m) => { assert.deepStrictEqual(a, b, m); n++ }
+
+function sseRes(frames, status = 200) {
+  const body = frames.map((f) => (f.endsWith('\n\n') ? f : f + '\n\n')).join('')
+  return new Response(body, { status, headers: { 'content-type': 'text/event-stream' } })
+}
+function jsonRes(obj, status = 200) { return new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } }) }
+
+async function run({ vendor, nativeApi, stream, body, responder }) {
+  const chunks = []
+  let seenPath = '', seenBody = null
+  const result = await executeRelayDispatch({
+    vendor, nativeApi, catalogModelId: 'cat-model', upstreamModelId: 'up-1',
+    requestBody: body, signal: new AbortController().signal,
+    getCredential: async () => ({ access: 'tok' }),
+    callAdapter: async ({ path, body: b }) => { seenPath = path; seenBody = JSON.parse(new TextDecoder().decode(b)); return responder(path, seenBody) },
+    onChunk: (f) => chunks.push(f),
+  })
+  return { result, chunks, seenPath, seenBody }
+}
+
+const anthReq = { model: 'cat-model', system: 'sys', messages: [{ role: 'user', content: 'hi' }], max_tokens: 100, stream: false }
+const oaiReq = { model: 'cat-model', messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'hi' }], stream: false }
+
+// 1 openai -> openai-completions passthrough non-stream
+{
+  const { result, seenBody, seenPath } = await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: false, body: oaiReq,
+    responder: () => jsonRes({ id: 'x', choices: [{ message: { role: 'assistant', content: 'yo' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 2 } } }) })
+  eq(seenPath, '/v1/chat/completions'); eq(seenBody.model, 'up-1')
+  deep(result.usage, { input_tokens: 10, output_tokens: 5, cache_read_tokens: 2, cache_write_tokens: 0 })
+  eq(result.body.choices[0].message.content, 'yo')
+}
+// 1b streaming passthrough + [DONE] stripped, usage chunk passed
+{
+  const { chunks, result, seenBody } = await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: true, body: { ...oaiReq, stream: true },
+    responder: () => sseRes(['data: {"id":"x","choices":[{"delta":{"content":"h"}}]}', 'data: {"id":"x","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}', 'data: [DONE]']) })
+  eq(seenBody.stream_options.include_usage, true)
+  ok(chunks.length === 2 && !chunks.some((c) => c.includes('[DONE]')), 'DONE stripped')
+  eq(result.usage.input_tokens, 3)
+}
+// 2 anthropic -> anthropic-messages passthrough non-stream + stream
+{
+  const { result } = await run({ vendor: 'anthropic', nativeApi: 'anthropic-messages', stream: false, body: anthReq,
+    responder: () => jsonRes({ id: 'm', content: [{ type: 'text', text: 'hi' }], usage: { input_tokens: 7, output_tokens: 4, cache_read_input_tokens: 1, cache_creation_input_tokens: 2 } }) })
+  deep(result.usage, { input_tokens: 7, output_tokens: 4, cache_read_tokens: 1, cache_write_tokens: 2 })
+  const s = await run({ vendor: 'anthropic', nativeApi: 'anthropic-messages', stream: true, body: { ...anthReq, stream: true },
+    responder: () => sseRes(['event: message_start\ndata: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":7,"output_tokens":0}}}', 'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"h"}}', 'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}', 'event: message_stop\ndata: {"type":"message_stop"}']) })
+  ok(s.chunks.some((c) => c.includes('message_stop')), 'anthropic passthrough keeps message_stop')
+  eq(s.result.usage.output_tokens, 4)
+}
+// 3 openai -> anthropic-messages (request translation + response translation, tool call)
+{
+  const { result, seenBody, seenPath } = await run({ vendor: 'openai', nativeApi: 'anthropic-messages', stream: false,
+    body: { model: 'cat-model', messages: [{ role: 'system', content: 'S' }, { role: 'user', content: 'hi' }, { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'f', arguments: '{"a":1}' } }] }, { role: 'tool', tool_call_id: 'c1', content: 'res' }], tools: [{ type: 'function', function: { name: 'f', parameters: { type: 'object' } } }], stream: false },
+    responder: () => jsonRes({ id: 'm', content: [{ type: 'tool_use', id: 't1', name: 'f', input: { a: 2 } }], stop_reason: 'tool_use', usage: { input_tokens: 9, output_tokens: 3 } }) })
+  eq(seenPath, '/v1/messages'); eq(seenBody.system, 'S'); eq(seenBody.model, 'up-1')
+  ok(seenBody.messages.some((m) => m.content.some((b) => b.type === 'tool_result')), 'tool_result translated')
+  ok(seenBody.messages.some((m) => m.content.some((b) => b.type === 'tool_use')), 'tool_use translated')
+  eq(result.body.choices[0].message.tool_calls[0].function.name, 'f')
+  eq(result.usage.input_tokens, 9)
+}
+// 3b openai -> anthropic streaming
+{
+  const { chunks, result } = await run({ vendor: 'openai', nativeApi: 'anthropic-messages', stream: true, body: { ...oaiReq, stream: true },
+    responder: () => sseRes(['data: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":5}}}', 'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}', 'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"h"}}', 'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}', 'data: {"type":"message_stop"}']) })
+  // Anthropic frames use event: name; our fake frames omitted it — parser handles data-only too.
+  ok(chunks.some((c) => c.includes('"content":"h"')), 'anthropic text -> chat chunk')
+  eq(result.usage.input_tokens, 5)
+}
+// 4 anthropic -> openai-completions non-stream (tool_use out)
+{
+  const { result, seenBody } = await run({ vendor: 'anthropic', nativeApi: 'openai-completions', stream: false, body: anthReq,
+    responder: () => jsonRes({ id: 'x', choices: [{ message: { content: 'yo', tool_calls: [{ id: 'c', type: 'function', function: { name: 'g', arguments: '{"x":1}' } }] }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 6, completion_tokens: 2 } }) })
+  eq(seenBody.system, undefined); eq(seenBody.messages[0].role, 'system')
+  eq(result.body.content.find((b) => b.type === 'tool_use').name, 'g')
+  eq(result.body.stop_reason, 'tool_use')
+}
+// 4b anthropic -> openai streaming: openai SSE upstream -> anthropic chunks
+{
+  const { chunks, result } = await run({ vendor: 'anthropic', nativeApi: 'openai-completions', stream: true, body: { ...anthReq, stream: true },
+    responder: () => sseRes(['data: {"id":"x","choices":[{"delta":{"content":"A"}}]}', 'data: {"id":"x","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":1}}']) })
+  ok(chunks.some((c) => c.includes('message_start')), 'chat->anthropic message_start')
+  ok(chunks.some((c) => c.includes('message_stop')), 'chat->anthropic message_stop synthesized')
+  eq(result.usage.input_tokens, 4)
+}
+// 5 openai -> openai-responses non-stream aggregated
+const responsesFrames = [
+  'event: response.output_item.added\ndata: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call1","name":"f","arguments":""}}',
+  'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"call1","delta":"{\\"a\\":1}"}',
+  'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hi"}',
+  'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":11,"output_tokens":6,"input_tokens_details":{"cached_tokens":3}}}}',
+]
+{
+  const { result, seenPath } = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: false, body: oaiReq, responder: () => sseRes(responsesFrames) })
+  eq(seenPath, '/responses')
+  eq(result.body.choices[0].message.tool_calls[0].function.name, 'f')
+  deep(result.usage, { input_tokens: 11, output_tokens: 6, cache_read_tokens: 3, cache_write_tokens: 0 })
+}
+{
+  const { chunks, result } = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: true, body: { ...oaiReq, stream: true }, responder: () => sseRes(responsesFrames) })
+  ok(chunks.some((c) => c.includes('"content":"hi"')), 'responses text -> chat chunk')
+  ok(chunks.some((c) => c.includes('tool_calls')), 'responses fn -> tool_calls chunk')
+  ok(!chunks.some((c) => c.includes('[DONE]')), 'no DONE chunk')
+  eq(result.usage.output_tokens, 6)
+}
+// 6 anthropic -> openai-responses
+{
+  const { result, seenBody } = await run({ vendor: 'anthropic', nativeApi: 'openai-responses', stream: false, body: anthReq, responder: () => sseRes(responsesFrames) })
+  eq(seenBody.instructions, 'sys')
+  eq(result.body.content.find((b) => b.type === 'tool_use').name, 'f')
+  const s = await run({ vendor: 'anthropic', nativeApi: 'openai-responses', stream: true, body: { ...anthReq, stream: true }, responder: () => sseRes(responsesFrames) })
+  ok(s.chunks.some((c) => c.includes('message_stop')), 'responses -> anthropic message_stop')
+  ok(s.chunks.some((c) => c.includes('text_delta') && c.includes('hi')), 'responses -> anthropic text_delta')
+}
+// error mapping
+async function expectCode(code, responder, vendor = 'openai', nativeApi = 'openai-completions', body = oaiReq) {
+  let err
+  try { await run({ vendor, nativeApi, stream: false, body, responder }) } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, `RelayDispatchError for ${code}`)
+  eq(err.code, code)
+}
+await expectCode('busy', () => jsonRes({}, 429))
+await expectCode('invalid_request', () => jsonRes({}, 400))
+await expectCode('provider_unavailable', () => jsonRes({}, 401))
+await expectCode('upstream_error', () => jsonRes({}, 503))
+// 401 refresh-once then success
+{
+  let calls = 0
+  const chunks = []
+  const res = await executeRelayDispatch({
+    vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u', requestBody: oaiReq,
+    signal: new AbortController().signal, getCredential: async () => ({ access: 'old' }),
+    refreshCredentialOnce: async () => ({ access: 'new' }),
+    callAdapter: async () => { calls++; return calls === 1 ? jsonRes({}, 401) : jsonRes({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }) },
+    onChunk: (f) => chunks.push(f),
+  })
+  eq(calls, 2); eq(res.usage.input_tokens, 1)
+}
+// abort propagation
+{
+  const ctrl = new AbortController(); ctrl.abort()
+  let err
+  try { await executeRelayDispatch({ vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u', requestBody: oaiReq, signal: ctrl.signal, getCredential: async () => ({}), callAdapter: async ({ signal }) => { assert.ok(signal.aborted); return jsonRes({}) } }) } catch (e) { err = e }
+  ok(err && (err.code === 'cancelled' || err.code === 'upstream_timeout'), 'abort maps to cancelled/timeout')
+}
+// max size
+{
+  let err
+  try {
+    await executeRelayDispatch({ vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u', requestBody: oaiReq, signal: new AbortController().signal, getCredential: async () => ({}), callAdapter: async () => new Response('x'.repeat(1024), { status: 200 }), maxBytes: 10 })
+  } catch (e) { err = e }
+  eq(err.code, 'response_too_large')
+}
+// missing usage on stream -> upstream_error (never fabricate)
+await expectCode('upstream_error', () => sseRes(['data: {"id":"x","choices":[{"delta":{"content":"hi"}}]}']), 'openai', 'openai-completions', { ...oaiReq, stream: true })
+// ACP tool_calls usage chunk: read pool source and assert usage send is outside else-branch; behavioral shape mirrors pool output.
+{
+  const fs = await import('node:fs')
+  const src = fs.readFileSync(new URL('../../acp/acpSessionPool.ts', import.meta.url), 'utf8')
+  // usage chunk must appear AFTER the tool_calls branch closes (not nested in else)
+  const toolIdx = src.indexOf("'tool_calls'")
+  const usageIdx = src.indexOf('if (withUsage && outcome.usage)', toolIdx)
+  ok(usageIdx > toolIdx, 'ACP usage chunk exists after tool_calls branch')
+  const slice = src.slice(toolIdx, usageIdx)
+  ok(slice.includes('} else {', ), 'else branch present before dedented usage')
+  // the dedented usage block is NOT inside else: it follows the else close
+  ok(src.slice(0, usageIdx).trimEnd().endsWith('}'), 'usage dedented after else close')
+}
+eq(MAX_RELAY_RESPONSE_BYTES, 4 * 1024 * 1024)
+console.log(`relayProtocol.selfcheck: ${n} assertions passed`)

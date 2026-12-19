@@ -22,7 +22,10 @@ import type {
   WorkerOAuthProviderConfig,
 } from './types'
 import { isFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './providers/shared'
-import { tryAutoConnectFatiaoAiWithSteam } from './providers/fatiaoai'
+import { tryAutoConnectFatiaoAiWithSteam, getFreshFatiaoAiAccessToken, resolveFatiaoAiOrigin } from './providers/fatiaoai'
+import { SharingManager, type SharingManagerDeps } from './sharing/sharingManager'
+import { getSharingSettings } from '../../settings/store'
+import type { FatiaoSharingStatusSnapshot } from './sharing/types'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
 import { clearRefreshSingleFlight, singleFlightRefresh } from './providers/claude'
 import { getOAuthModelOverrides, setOAuthModelOverrides } from '../../settings/store'
@@ -49,6 +52,83 @@ let _pollingActive = false
 let _initPromise: Promise<void> | null = null
 let _onBeforeProvidersChanged: (() => void) | undefined
 let _fatiaoAiAutoConnectController: AbortController | null = null
+let _sharingManager: SharingManager | null = null
+
+function createSharingManagerForHost(): SharingManager {
+  const mgr = new SharingManager({
+    dataRoot: _dataRoot ?? '',
+    credentialStore: _credStore as never,
+    getAccessToken: async () => getFreshFatiaoAiAccessToken(_credStore as never, { dataRoot: _dataRoot }),
+    listProviders: async () => listOAuthProviderStatuses().then((rows) => rows.map((r) => ({ providerId: r.providerId, displayName: r.displayName, signedIn: r.signedIn, defaultApi: getOAuthAdapter(r.providerId)?.defaultApi }))),
+    listAdapterModels: async (providerId) => {
+      const adapter = getOAuthAdapter(providerId)
+      const cred = _credStore ? await _credStore.read(providerId).catch(() => undefined) : undefined
+      if (!adapter || !cred || cred.type !== 'oauth') return []
+      const discovered = await discoverProviderModels(adapter, cred as unknown as OAuthStoredCredential).catch(() => ({ models: [] as OAuthModelDef[] }))
+      const merged = mergeOAuthProviderModels(discovered.models, getOAuthModelOverrides(adapter.id), toApiType(adapter.defaultApi))
+      return merged.effectiveModels
+    },
+    getCredential: async (providerId) => _credStore?.read(providerId),
+    callAdapter: async (providerId, args) => {
+      const adapter = getOAuthAdapter(providerId)
+      if (!adapter) throw new Error(`Unknown provider: ${providerId}`)
+      let cred = (await _credStore?.read(providerId)) as OAuthStoredCredential | undefined
+      if (!cred || cred.type !== 'oauth') throw new Error('Not signed in')
+      const needs = adapter.needsRefresh?.(cred, Date.now())
+      if (needs && adapter.refresh) {
+        try { cred = await refreshInFlight(adapter, { dataRoot: _dataRoot ?? '', signal: args.signal }, cred) } catch {}
+      }
+      let current: OAuthStoredCredential = cred
+      const doForward = (c: OAuthStoredCredential) => adapter.forwardRequest({ dataRoot: _dataRoot ?? '', signal: args.signal, getCredential: async () => c, forceRefresh: async (used: string) => forceRefreshForAdapter(adapter, used), onResponse: async () => {} }, { method: 'POST', path: args.path, search: '', headers: { 'content-type': 'application/json' }, body: args.body })
+      return doForward(current)
+    },
+    refreshCredentialOnce: async (providerId, used) => {
+      const adapter = getOAuthAdapter(providerId)
+      if (!adapter?.refresh || !_credStore) return undefined
+      const cur = (await _credStore.read(providerId)) as OAuthStoredCredential | undefined
+      if (!cur || cur.type !== 'oauth') return undefined
+      const usedAccess = (used as OAuthStoredCredential | undefined)?.access
+      if (usedAccess && cur.access !== usedAccess) return cur
+      return refreshInFlight(adapter, { dataRoot: _dataRoot ?? '', signal: AbortSignal.timeout(15000) }, cur)
+    },
+    refreshFatiaoQuota: async () => { await refreshOAuthQuota({ providerId: 'fatiaoai-oauth', force: true }) },
+    emitEvent: (payload) => _sendEvent?.(payload),
+  })
+  return mgr
+}
+
+async function forceRefreshForAdapter(adapter: OAuthSubscriptionAdapter, usedAccess: string): Promise<OAuthStoredCredential> {
+  const cur = _credStore ? await _credStore.read(adapter.id) : undefined
+  if (!cur || cur.type !== 'oauth') throw new Error('Not signed in')
+  const oauth = cur as unknown as OAuthStoredCredential
+  if (oauth.access !== usedAccess) return oauth
+  if (!adapter.refresh) return oauth
+  return refreshInFlight(adapter, { dataRoot: _dataRoot ?? '', signal: AbortSignal.timeout(15000) }, oauth)
+}
+
+export function getSharingManager(): SharingManager | null { return _sharingManager }
+export async function sharingGetStatus(opts?: { refresh?: boolean }): Promise<FatiaoSharingStatusSnapshot> {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.getStatus(opts)
+}
+export async function sharingSetEnabled(enabled: boolean): Promise<FatiaoSharingStatusSnapshot> {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.setEnabled(enabled)
+}
+export async function sharingSetProviderPaused(providerId: string, paused: boolean): Promise<FatiaoSharingStatusSnapshot> {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.setProviderPaused(providerId, paused)
+}
+export async function sharingRequestPayout(params: { amountUsd: string; destinationAddress: string; idempotencyKey?: string }) {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.requestPayout(params)
+}
+export async function sharingTransferToBalance(params: { amountUsd: string; idempotencyKey?: string }) {
+  if (!_sharingManager) _sharingManager = createSharingManagerForHost()
+  return _sharingManager.transferToBalance(params)
+}
+export async function pauseSharingForSuspend(): Promise<void> { await _sharingManager?.pauseForSuspend().catch(() => {}) }
+export async function resumeSharingAfterSuspend(): Promise<void> { await _sharingManager?.resumeFromSuspend().catch(() => {}) }
 
 /** How long a discovered model list stays usable before `/models` is asked again. */
 export const OAUTH_MODELS_CACHE_TTL_MS = 5 * 60 * 1000
@@ -195,6 +275,12 @@ export async function initOAuthHost(): Promise<void> {
         // duplicate removed
       },
     })
+    if (!_sharingManager) {
+      _sharingManager = createSharingManagerForHost()
+      if (getSharingSettings().enabled) {
+        void _sharingManager.reconcileAndConnect().catch(() => {})
+      }
+    }
     _fatiaoAiAutoConnectController = new AbortController()
     void tryAutoConnectFatiaoAiWithSteam({
       dataRoot: _dataRoot!,
@@ -294,6 +380,7 @@ export async function loginOAuthProvider(providerId: string, loginCtx: OAuthLogi
   }
   await adapter.login(loginCtx)
   invalidateOAuthModelsCache(providerId)
+  if (_sharingManager) void _sharingManager.resyncProviders().catch(() => {})
   void _quotaService?.refreshProvider(providerId, { force: true }).catch(() => {})
   notifyOAuthProvidersChanged(opts?.beforeNotify)
 }
@@ -317,6 +404,11 @@ export async function logoutOAuthProvider(providerId: string, opts?: { beforeNot
   }
   invalidateOAuthModelsCache(providerId)
   _quotaService?.clearProvider(providerId)
+  if (providerId === 'fatiaoai-oauth') {
+    if (_sharingManager) await _sharingManager.deleteNodeSecretForLogout().catch(() => {})
+  } else if (_sharingManager) {
+    void _sharingManager.resyncProviders().catch(() => {})
+  }
   notifyOAuthProvidersChanged(opts?.beforeNotify)
 }
 
@@ -645,6 +737,7 @@ export async function disposeOAuthSession(sessionId: string): Promise<void> {
 }
 
 export async function disposeOAuthHost(): Promise<void> {
+  if (_sharingManager) { const m = _sharingManager; _sharingManager = null; try { await m.stopAndDrain(5000).catch(() => {}) } catch {} }
   try { _fatiaoAiAutoConnectController?.abort() } catch {}
   _fatiaoAiAutoConnectController = null
   // Tear down adapter-owned subprocesses (e.g. the Antigravity ACP pool) and

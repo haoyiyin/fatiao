@@ -1,0 +1,832 @@
+/**
+ * FatiaoAI desktop model-sharing manager (issue #73).
+ *
+ * Lifecycle: sync enrollment with FatiaoAI (`POST /v2/provider/desktop/sync`,
+ * node secret stored ONLY in CredentialStore under `fatiaoai-sharing-node`),
+ * then hold a WebSocket relay to `<origin>/v2/provider/connect` authorized
+ * with that secret. `provider.hello` on open, periodic `provider.heartbeat`
+ * after `platform.welcome`, `platform.request` dispatched through
+ * `relayProtocol.ts` with per-provider concurrency caps, bounded exponential
+ * reconnect, and graceful drain on toggle-off / suspend / quit.
+ *
+ * All network seams (`fetchFn`, `WebSocketCtor`, provider listing/model
+ * discovery/adapter forwarding/quota refresh) are injectable for tests.
+ */
+import { randomUUID } from 'node:crypto'
+import { getSharingSettings, setSharingSettings, type SharingSettings } from '../../../settings/store'
+import { sanitizeOAuthError } from '../types'
+import type { OAuthModelDef } from '../types'
+import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchAllSharableModels, modelsCanonicallyEqual } from './modelMatcher'
+import { executeRelayDispatch, RelayDispatchError } from './relayProtocol'
+import {
+  SHARING_NODE_CREDENTIAL_KEY,
+  type FatiaoSharingEarningsSummary,
+  type FatiaoSharingPayoutItem,
+  type FatiaoSharingStatusSnapshot,
+  type FatiaoSharingTransferItem,
+  type NativeApi,
+  type RelayVendor,
+  type SharableModelMapping,
+} from './types'
+
+export type SharingProviderSource = {
+  providerId: string
+  displayName: string
+  signedIn: boolean
+  defaultApi?: string
+}
+
+export type WebSocketLike = {
+  readyState?: number
+  send?: (data: string) => void
+  close?: (code?: number, reason?: string) => void
+  onopen?: (() => void) | null
+  onmessage?: ((ev: { data: unknown }) => void) | null
+  onclose?: ((ev: { code?: number; reason?: string }) => void) | null
+  onerror?: ((ev: unknown) => void) | null
+  addEventListener?: (type: string, fn: (ev: never) => void) => void
+}
+
+export type WebSocketCtorLike = new (
+  url: string,
+  opts?: { headers?: Record<string, string> },
+) => WebSocketLike
+
+export type SharingManagerDeps = {
+  dataRoot: string
+  credentialStore: {
+    read: (providerId: string) => Promise<unknown>
+    modify: (providerId: string, fn: (current: never) => Promise<unknown>) => Promise<unknown>
+    delete: (providerId: string) => Promise<void>
+  }
+  fetchFn?: typeof fetch
+  WebSocketCtor?: WebSocketCtorLike
+  origin?: string
+  getAccessToken: () => Promise<{ accessToken: string; origin?: string }>
+  listProviders: () => Promise<SharingProviderSource[]>
+  listAdapterModels: (providerId: string) => Promise<OAuthModelDef[]>
+  getCredential: (providerId: string) => Promise<unknown>
+  callAdapter: (providerId: string, args: { path: string; body: Uint8Array; signal: AbortSignal; credential: unknown }) => Promise<Response>
+  refreshCredentialOnce?: (providerId: string, used: unknown) => Promise<unknown>
+  refreshFatiaoQuota?: () => Promise<void>
+  emitEvent?: (payload: unknown) => void
+  getSettings?: () => SharingSettings
+  setSettings?: (partial: Partial<SharingSettings>) => SharingSettings
+  backoffMs?: number[]
+  requestTimeoutMs?: number
+}
+
+const WS_PATH = '/v2/provider/connect'
+const BACKOFF_MS = [1000, 2000, 5000, 15000, 30000]
+
+export function usdDecimalToUnits(raw: string): string | null {
+  if (typeof raw !== 'string') return null
+  const s = raw.trim()
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(s)) return null
+  const [intPartRaw, fracRaw = ''] = s.split('.')
+  const intPart = intPartRaw === '' ? '0' : intPartRaw
+  const frac8 = (fracRaw + '00000000').slice(0, 8)
+  let units = BigInt(intPart) * 100000000n + BigInt(frac8 || '0')
+  const rest = fracRaw.slice(8)
+  if (rest.length > 0 && rest[0] >= '5') units += 1n
+  return units.toString()
+}
+
+function rec(v: unknown): Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
+}
+function arr(v: unknown): unknown[] { return Array.isArray(v) ? v : [] }
+function str(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() !== '' ? v : undefined
+}
+function num(v: unknown): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN
+  return Number.isFinite(n) ? n : 0
+}
+function usdStr(v: unknown): string {
+  if (typeof v === 'string' && v.trim() !== '') return v.trim()
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v)
+  return '0'
+}
+
+export function fatiaoWsUrlFromOrigin(origin: string): string {
+  const u = new URL(origin)
+  const proto = u.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${u.host}${WS_PATH}`
+}
+
+type CachedStatus = {
+  sharableModels: unknown[]
+  earnings: FatiaoSharingEarningsSummary | null
+  payouts: FatiaoSharingPayoutItem[]
+  transfers: FatiaoSharingTransferItem[]
+  desktopSharingEnabled?: boolean
+}
+
+function parsePayout(v: unknown): FatiaoSharingPayoutItem | null {
+  const o = rec(v)
+  const id = str(o.id) ?? str(o.payoutId)
+  if (!id) return null
+  return {
+    id,
+    status: str(o.status) ?? '',
+    asset: str(o.asset) ?? 'USDT',
+    chain: str(o.chain) ?? 'BSC',
+    destinationAddress: str(o.destinationAddress ?? o.destination_address ?? o.address) ?? '',
+    grossUsd: usdStr(o.grossUsd ?? o.gross_usd ?? o.amountUsd),
+    netUsd: usdStr(o.netUsd ?? o.net_usd),
+    txHash: str(o.txHash ?? o.tx_hash) ?? null,
+    failureReason: str(o.failureReason ?? o.failure_reason ?? o.error) ?? null,
+    createdAt: str(o.createdAt ?? o.created_at) ?? '',
+    completedAt: str(o.completedAt ?? o.completed_at) ?? null,
+  }
+}
+function parseTransfer(v: unknown): FatiaoSharingTransferItem | null {
+  const o = rec(v)
+  const id = str(o.id) ?? str(o.transferId)
+  if (!id) return null
+  const amountUsd = usdStr(o.amountUsd ?? o.amount_usd ?? o.usd)
+  const amountUnits = str(o.amountUnits ?? o.amount_units) ?? usdDecimalToUnits(amountUsd) ?? '0'
+  return { id, amountUnits, amountUsd, createdAt: str(o.createdAt ?? o.created_at) ?? '' }
+}
+function parseEarnings(v: unknown): FatiaoSharingEarningsSummary | null {
+  if (!v || typeof v !== 'object') return null
+  const o = rec(v)
+  const availableUsd = usdStr(o.availableUsd ?? o.available_usd)
+  return {
+    settledUsd: usdStr(o.settledUsd ?? o.settled_usd),
+    committedUsd: usdStr(o.committedUsd ?? o.committed_usd),
+    availableUsd,
+    availableUnits: str(o.availableUnits ?? o.available_units) ?? usdDecimalToUnits(availableUsd) ?? '0',
+    minPayoutUnits: str(o.minPayoutUnits ?? o.min_payout_units) ?? usdDecimalToUnits(usdStr(o.minPayoutUsd ?? o.min_payout_usd)) ?? '0',
+    minPayoutUsd: usdStr(o.minPayoutUsd ?? o.min_payout_usd),
+    bscPayoutsEnabled: o.bscPayoutsEnabled === true || o.bsc_payouts_enabled === true,
+    shareBps: Math.round(num(o.shareBps ?? o.share_bps)),
+  }
+}
+function parsePayoutList(payload: unknown): FatiaoSharingPayoutItem[] {
+  if (Array.isArray(payload)) return payload.map(parsePayout).filter((x): x is FatiaoSharingPayoutItem => !!x)
+  const root = rec(payload)
+  const data = rec(root.data)
+  const list = arr(root.payouts ?? root.items ?? data.payouts ?? data.items)
+  return list.map(parsePayout).filter((x): x is FatiaoSharingPayoutItem => !!x)
+}
+function parseStatusPayload(payload: unknown): CachedStatus {
+  const root = rec(payload)
+  const data = rec(root.data)
+  const src = Object.keys(data).length ? { ...root, ...data } : root
+  const sharable = (src.sharableModels ?? src.sharable_models ?? src.sharableModelIds ?? []) as unknown[]
+  let earnings: FatiaoSharingEarningsSummary | null
+  if (src.earnings) {
+    const parsed = parseEarnings(src.earnings)
+    if (parsed) {
+      const topShare = src.shareBps ?? src.share_bps
+      earnings = topShare !== undefined && topShare !== null ? { ...parsed, shareBps: Math.round(num(topShare)) } : parsed
+    } else {
+      earnings = null
+    }
+  } else {
+    earnings = parseEarnings(src)
+  }
+  return {
+    sharableModels: Array.isArray(sharable) ? sharable : [],
+    earnings,
+    payouts: parsePayoutList(src),
+    transfers: arr(src.transfers).map(parseTransfer).filter((x): x is FatiaoSharingTransferItem => !!x),
+    desktopSharingEnabled: typeof src.desktopSharingEnabled === 'boolean' ? src.desktopSharingEnabled : typeof src.enabled === 'boolean' ? src.enabled : undefined,
+  }
+}
+function extractApiError(payload: unknown, fallback: string): string {
+  const root = rec(payload)
+  const data = rec(root.data)
+  const err = rec(root.error ?? data.error)
+  const code = str(err.code) ?? str(root.code) ?? str(data.code)
+  const message = str(err.message) ?? (typeof root.error === 'string' ? str(root.error) : undefined) ?? str(root.message) ?? str(data.message)
+  const parts = [code, message].filter((v): v is string => !!v && v.trim() !== '')
+  const detail = parts.filter((v, i) => parts.indexOf(v) === i).join(': ')
+  return sanitizeOAuthError(detail || fallback)
+}
+
+export class SharingManager {
+  private deps: SharingManagerDeps
+  private ws: WebSocketLike | null = null
+  private wsOpened = false
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private heartbeatSeq = 0
+  private backoffIndex = 0
+  private draining = false
+  private disposed = false
+  private backendDisabled = false
+  private rotatedOnceThisConnect = false
+  private connecting: Promise<void> | null = null
+  private inFlight = new Map<string, AbortController>()
+  private inFlightByProvider = new Map<string, number>()
+  private cached: CachedStatus | null = null
+  private mappings: SharableModelMapping[] = []
+  private lastError: string | undefined
+  private lastOrigin: string | undefined
+  private suspended = false
+
+  constructor(deps: SharingManagerDeps) {
+    this.deps = deps
+  }
+
+  private getSettings(): SharingSettings {
+    return this.deps.getSettings ? this.deps.getSettings() : getSharingSettings()
+  }
+  private setSettings(partial: Partial<SharingSettings>): SharingSettings {
+    return this.deps.setSettings ? this.deps.setSettings(partial) : setSharingSettings(partial)
+  }
+  private fetchFn(): typeof fetch {
+    return this.deps.fetchFn ?? globalThis.fetch
+  }
+  private emit(status?: FatiaoSharingStatusSnapshot): void {
+    try { this.deps.emitEvent?.({ type: 'fatiaoai_sharing_changed', status: status ?? { enabled: this.getSettings().enabled } }) } catch {}
+  }
+  isConnected(): boolean { return this.wsOpened }
+  getInFlightCount(): number { return this.inFlight.size }
+
+  private async resolveOriginAndToken(): Promise<{ token: string; origin: string }> {
+    const r = await this.deps.getAccessToken()
+    const origin = this.deps.origin ?? r.origin ?? this.lastOrigin ?? 'https://fatiaoai.com'
+    this.lastOrigin = origin
+    return { token: r.accessToken, origin }
+  }
+
+  private async readNodeSecret(): Promise<{ secret: string; nodeId?: string; nodePublicId?: string } | undefined> {
+    try {
+      const cred = rec(await this.deps.credentialStore.read(SHARING_NODE_CREDENTIAL_KEY).catch(() => undefined))
+      if (cred.type === 'api_key' && typeof cred.key === 'string' && cred.key) return { secret: cred.key }
+      if (cred.type === 'oauth' && typeof cred.access === 'string' && cred.access) {
+        const extra = rec(cred.extra)
+        return { secret: cred.access, nodeId: str(extra.nodeId), nodePublicId: str(extra.nodePublicId) }
+      }
+      // tolerate plain shapes from tests
+      const secret = str(cred.key) ?? str(cred.access) ?? str(cred.secret)
+      if (secret) return { secret, nodeId: str(cred.nodeId), nodePublicId: str(cred.nodePublicId) }
+    } catch {}
+    return undefined
+  }
+
+  async storeNodeSecret(secret: string, nodeId?: string, nodePublicId?: string): Promise<void> {
+    await this.deps.credentialStore.modify(SHARING_NODE_CREDENTIAL_KEY, (async (current: unknown) => {
+      const cur = rec(current)
+      const extra = rec(cur.extra)
+      const mergedNodeId = nodeId ?? str(extra.nodeId)
+      const mergedPublicId = nodePublicId ?? str(extra.nodePublicId) ?? str(cur.nodePublicId)
+      return {
+        type: 'oauth',
+        access: secret,
+        ...(mergedNodeId || mergedPublicId ? { extra: { ...(mergedNodeId ? { nodeId: mergedNodeId } : {}), ...(mergedPublicId ? { nodePublicId: mergedPublicId } : {}) } } : {}),
+      }
+    }) as never)
+  }
+
+  private canonicalNodePublicId(nodePublicId?: string): string {
+    const explicit = nodePublicId?.trim()
+    if (explicit) return explicit
+    const deviceId = this.getSettings().deviceId
+    return deviceId ? `fpn_desktop_${deviceId}` : ''
+  }
+
+  async deleteNodeSecret(): Promise<void> {
+    try { await this.deps.credentialStore.delete(SHARING_NODE_CREDENTIAL_KEY) } catch {}
+  }
+
+  private extractNodeCred(payload: unknown): { secret?: string; nodeId?: string; nodePublicId?: string } {
+    const root = rec(payload); const data = rec(root.data)
+    const src = { ...root, ...data }
+    const node = rec(src.node ?? src.nodeInfo)
+    const secret = str(src.secret ?? src.enrollmentSecret ?? src.nodeSecret ?? src.enrollment_secret ?? src.token ?? src.credential ?? node.secret ?? node.enrollmentSecret ?? node.token)
+      ?? str(rec(src.credentials).secret ?? rec(src.credentials).token)
+    const nodePublicId = str(src.nodePublicId ?? src.node_public_id ?? src.publicId ?? node.publicId ?? node.nodePublicId ?? node.node_public_id ?? node.id)
+    const nodeId = str(src.nodeId ?? src.node_id ?? node.nodeId ?? node.node_id ?? node.id)
+    return { secret, nodeId, nodePublicId }
+  }
+
+  private async apiFetch(path: string, init?: RequestInit): Promise<Response> {
+    const { token, origin } = await this.resolveOriginAndToken()
+    const headers: Record<string, string> = { Accept: 'application/json', Authorization: `Bearer ${token}` }
+    if (init?.body !== undefined) headers['Content-Type'] = 'application/json'
+    const custom = init?.headers
+    if (custom && typeof custom === 'object') {
+      for (const [k, v] of Object.entries(custom as Record<string, unknown>)) {
+        if (typeof v === 'string') headers[k] = v
+      }
+    }
+    return await this.fetchFn()(`${origin}${path}`, {
+      ...init,
+      headers,
+      redirect: 'error',
+    })
+  }
+
+  async fetchServerStatus(force = false): Promise<CachedStatus | null> {
+    if (!force && this.cached) return this.cached
+    try {
+      const deviceId = this.getSettings().deviceId
+      const statusPath = `/v2/provider/desktop/status${deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : ''}`
+      const res = await this.apiFetch(statusPath, { method: 'GET' })
+      if (!res.ok) { await res.body?.cancel().catch(() => {}); return this.cached }
+      const payload = await res.json().catch(() => null)
+      if (!payload) return this.cached
+      const previousPayouts = this.cached?.payouts ?? []
+      const next = parseStatusPayload(payload)
+      if (previousPayouts.length && !next.payouts.length) next.payouts = previousPayouts
+      this.cached = next
+      this.lastError = undefined
+      const node = this.extractNodeCred(payload)
+      if (node.secret) await this.storeNodeSecret(node.secret, node.nodeId, node.nodePublicId ?? this.canonicalNodePublicId()).catch(() => {})
+      try {
+        const payoutRes = await this.apiFetch('/api/bsc/payouts?limit=50', { method: 'GET' })
+        if (payoutRes.ok) {
+          const payoutPayload = await payoutRes.json().catch(() => null)
+          if (payoutPayload) this.cached = { ...(this.cached ?? next), payouts: parsePayoutList(payoutPayload) }
+        } else {
+          await payoutRes.body?.cancel().catch(() => {})
+        }
+      } catch {}
+      await this.rebuildMappings().catch(() => {})
+      return this.cached
+    } catch (err) {
+      this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      return this.cached
+    }
+  }
+
+  private async rebuildMappings(): Promise<SharableModelMapping[]> {
+    const providers = await this.deps.listProviders()
+    const adapters: { id: string; defaultApi?: string; models: OAuthModelDef[] }[] = []
+    for (const p of providers) {
+      if (!isEligibleProviderId(p.providerId) || !p.signedIn) continue
+      const models = await this.deps.listAdapterModels(p.providerId).catch(() => [])
+      adapters.push({ id: p.providerId, defaultApi: p.defaultApi, models: models ?? [] })
+    }
+    const sharable = this.cached?.sharableModels ?? []
+    this.mappings = matchAllSharableModels(adapters, sharable as never[])
+    return this.mappings
+  }
+
+  private vendorsPayload(): { vendor: string; modelFamilies: string[]; streaming: true; tools: true; region: string; authorized: true }[] {
+    const families = [...new Set(this.mappings.map((m) => m.catalogModelId))]
+    return (['openai', 'anthropic'] as const).map((vendor) => ({
+      vendor, modelFamilies: families, streaming: true as const, tools: true as const, region: 'global', authorized: true as const,
+    }))
+  }
+
+  private buildSyncModels(settings: SharingSettings): Array<{ modelId: string; vendors: string[]; supportsStreaming: boolean; supportsTools: boolean; maxConcurrency: number }> {
+    const paused = settings.pausedProviders ?? {}
+    const perProvider = settings.maxConcurrencyPerProvider || 2
+    const grouped = new Map<string, Set<string>>()
+    for (const mapping of this.mappings) {
+      if (paused[mapping.adapterId] === true) continue
+      let adapters = grouped.get(mapping.catalogModelId)
+      if (!adapters) { adapters = new Set<string>(); grouped.set(mapping.catalogModelId, adapters) }
+      adapters.add(mapping.adapterId)
+    }
+    return [...grouped.entries()].map(([modelId, adapters]) => ({
+      modelId,
+      vendors: ['openai', 'anthropic'],
+      supportsStreaming: true,
+      supportsTools: true,
+      maxConcurrency: Math.min(32, Math.max(1, adapters.size * perProvider)),
+    }))
+  }
+
+  async sync(opts?: { rotateCredential?: boolean; enabled?: boolean }): Promise<{ secret?: string; nodePublicId?: string }> {
+    const settings = this.getSettings()
+    if (!settings.deviceId) {
+      try { this.setSettings({ deviceId: randomUUID() }) } catch {}
+    }
+    const current = this.getSettings()
+    const enabled = opts?.enabled ?? current.enabled
+    const models = enabled ? this.buildSyncModels(current) : []
+    const body = {
+      deviceId: current.deviceId,
+      enabled,
+      rotateCredential: opts?.rotateCredential === true,
+      models,
+    }
+    const res = await this.apiFetch('/v2/provider/desktop/sync', { method: 'POST', body: JSON.stringify(body) })
+    const payload = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(extractApiError(payload, `desktop sync failed: ${res.status}`))
+    this.lastError = undefined
+    if (payload) {
+      const parsed = parseStatusPayload(payload)
+      if (parsed.sharableModels.length) {
+        const priorPayouts = this.cached?.payouts ?? []
+        this.cached = { ...parsed, payouts: parsed.payouts.length ? parsed.payouts : priorPayouts }
+      }
+      const node = this.extractNodeCred(payload)
+      const nodePublicId = node.nodePublicId ?? this.canonicalNodePublicId()
+      if (node.secret) await this.storeNodeSecret(node.secret, node.nodeId, nodePublicId)
+      return { secret: node.secret, nodePublicId }
+    }
+    return {}
+  }
+
+  /** Reconcile + connect if locally enabled (background startup path). */
+  async reconcileAndConnect(): Promise<void> {
+    if (!this.getSettings().enabled || this.disposed || this.suspended) return
+    try { await this.fetchServerStatus(true) } catch {}
+    try { await this.sync() } catch (err) { this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err)) }
+    void this.connect().catch(() => {})
+  }
+
+  async connect(): Promise<void> {
+    if (this.connecting) return this.connecting
+    if (this.wsOpened || this.ws) return
+    if (!this.getSettings().enabled || this.draining || this.disposed || this.suspended) return
+    this.connecting = (async () => {
+      try {
+        if (this.backendDisabled) {
+          await this.sync({ enabled: true }).catch(() => {})
+          this.backendDisabled = false
+        }
+        let node = await this.readNodeSecret()
+        if (!node?.secret) {
+          await this.sync()
+          node = await this.readNodeSecret()
+        }
+        if (!node?.secret) return
+        const { origin } = await this.resolveOriginAndToken()
+        const url = fatiaoWsUrlFromOrigin(origin)
+        const Ctor = this.deps.WebSocketCtor ?? (globalThis as unknown as { WebSocket: WebSocketCtorLike }).WebSocket
+        if (!Ctor) return
+        this.rotatedOnceThisConnect = false
+        const ws = new Ctor(url, { headers: { Authorization: `Bearer ${node.secret}` } })
+        this.ws = ws
+        const secret = node.secret
+        const nodePublicId = this.canonicalNodePublicId(node.nodePublicId)
+        const on = (type: string, fn: (ev: never) => void) => {
+          if (typeof ws.addEventListener === 'function') ws.addEventListener(type, fn as never)
+          else if (type === 'open') ws.onopen = fn as never
+          else if (type === 'message') ws.onmessage = fn as never
+          else if (type === 'close') ws.onclose = fn as never
+          else if (type === 'error') ws.onerror = fn as never
+        }
+        on('open', (() => {
+          this.wsOpened = true
+          this.backoffIndex = 0
+          this.rotatedOnceThisConnect = false
+          this.sendJson({ type: 'provider.hello', protocol_version: '1', node_public_id: nodePublicId, vendors: this.vendorsPayload() })
+          void secret
+        }) as never)
+        on('message', ((ev: { data: unknown }) => {
+          void this.handlePlatformMessage(ev?.data)
+        }) as never)
+        on('close', (() => {
+          const wasOpen = this.wsOpened
+          this.wsOpened = false
+          this.ws = null
+          this.stopHeartbeat()
+          if (!wasOpen) void this.maybeRotateOnce().then(() => this.scheduleReconnect())
+          else this.scheduleReconnect()
+        }) as never)
+        on('error', (() => {
+          // Node WS surfaces handshake HTTP status only in some runtimes;
+          // the close handler owns reconnect. No-op here to avoid double schedule.
+        }) as never)
+      } catch (err) {
+        this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+        this.ws = null
+        this.scheduleReconnect()
+      } finally {
+        this.connecting = null
+      }
+    })()
+    return this.connecting
+  }
+
+  private async maybeRotateOnce(): Promise<void> {
+    if (this.rotatedOnceThisConnect) return
+    this.rotatedOnceThisConnect = true
+    if (!this.getSettings().enabled || this.draining || this.disposed) return
+    try { await this.sync({ rotateCredential: true }) } catch {}
+  }
+
+  private scheduleReconnect(): void {
+    if (!this.getSettings().enabled || this.draining || this.disposed || this.suspended) return
+    if (this.reconnectTimer) return
+    const delays = this.deps.backoffMs ?? BACKOFF_MS
+    const delay = delays[Math.min(this.backoffIndex, delays.length - 1)] ?? 1000
+    this.backoffIndex += 1
+    this.reconnectTimer = setTimeout(() => { this.reconnectTimer = null; void this.connect().catch(() => {}) }, delay)
+    this.reconnectTimer.unref?.()
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null }
+  }
+
+  private sendJson(obj: unknown): boolean {
+    if (!this.ws) return false
+    if (this.ws.readyState !== undefined && this.ws.readyState !== 1 && !this.wsOpened) return false
+    try { this.ws.send?.(JSON.stringify(obj)); return true } catch { return false }
+  }
+
+  private sendHeartbeat(accepting: boolean): void {
+    this.heartbeatSeq += 1
+    this.sendJson({ type: 'provider.heartbeat', sequence: this.heartbeatSeq, healthy: true, in_flight: this.inFlight.size, accepting_sessions: accepting, risk_state: 'ok' })
+  }
+
+  async handlePlatformMessage(raw: unknown): Promise<void> {
+    let msg: Record<string, unknown>
+    try { msg = JSON.parse(typeof raw === 'string' ? raw : raw instanceof Uint8Array ? new TextDecoder().decode(raw) : String(raw ?? '')) } catch { return }
+    const type = str(msg.type)
+    if (type === 'platform.welcome') {
+      const interval = num(msg.heartbeat_interval_ms ?? rec(msg.data).heartbeat_interval_ms) || 15000
+      this.stopHeartbeat()
+      this.heartbeatSeq = 0
+      this.sendHeartbeat(!this.draining)
+      this.heartbeatTimer = setInterval(() => this.sendHeartbeat(!this.draining), interval)
+      this.heartbeatTimer.unref?.()
+      return
+    }
+    if (type === 'platform.cancel') {
+      const id = str(msg.request_id ?? msg.id ?? rec(msg.request).id ?? rec(msg.request).request_id)
+      if (id) this.inFlight.get(id)?.abort()
+      return
+    }
+    if (type === 'platform.request') {
+      void this.handlePlatformRequest(msg)
+    }
+  }
+
+  private pickMapping(vendor: RelayVendor, modelId: string, settings: SharingSettings): { mapping?: SharableModelMapping; busy: boolean } {
+    const paused = settings.pausedProviders ?? {}
+    const caps = settings.maxConcurrencyPerProvider ?? 2
+    const candidates = this.mappings.filter((m) => modelsCanonicallyEqual(m.catalogModelId, modelId) && paused[m.adapterId] !== true)
+    if (!candidates.length) return { busy: false }
+    const rank = (m: SharableModelMapping): number => {
+      if (vendor === 'openai') return m.nativeApi === 'openai-completions' ? 0 : m.nativeApi === 'openai-responses' ? 1 : 2
+      return m.nativeApi === 'anthropic-messages' ? 0 : m.nativeApi === 'openai-completions' ? 1 : 2
+    }
+    const sorted = [...candidates].sort((a, b) => rank(a) - rank(b))
+    const available = sorted.find((m) => (this.inFlightByProvider.get(m.adapterId) ?? 0) < caps)
+    return available ? { mapping: available, busy: false } : { busy: true }
+  }
+
+  async handlePlatformRequest(msg: Record<string, unknown>): Promise<void> {
+    const container = rec(msg.request).type !== undefined || Object.keys(rec(msg.request)).length ? rec(msg.request) : msg
+    const requestId = str(msg.request_id ?? msg.id ?? container.request_id ?? container.id ?? container.requestId) ?? randomUUID()
+    const vendorRaw = str(container.vendor ?? msg.vendor) ?? 'openai'
+    const vendor: RelayVendor = vendorRaw === 'anthropic' ? 'anthropic' : 'openai'
+    const modelId = str(container.model_id ?? container.modelId ?? container.model ?? msg.model_id ?? msg.model) ?? ''
+    const bodyObj = rec(container.body ?? container.requestBody ?? msg.body)
+    const requestBody: Record<string, unknown> = { ...(Object.keys(bodyObj).length ? bodyObj : container), model: modelId || str(bodyObj.model) || modelId }
+    const isStream = msg.stream === true || requestBody.stream === true
+    requestBody.stream = isStream
+    const settings = this.getSettings()
+    const fail = (code: string) => {
+      this.sendJson({ type: 'provider.error', request_id: requestId, code })
+    }
+    if (this.draining || !settings.enabled) { fail('provider_unavailable'); return }
+    const picked = this.pickMapping(vendor, modelId, settings)
+    if (picked.busy) { fail('busy'); return }
+    if (!picked.mapping) { fail('provider_unavailable'); return }
+    const mapping = picked.mapping
+    const controller = new AbortController()
+    this.inFlight.set(requestId, controller)
+    this.inFlightByProvider.set(mapping.adapterId, (this.inFlightByProvider.get(mapping.adapterId) ?? 0) + 1)
+    try {
+      const result = await executeRelayDispatch({
+        vendor,
+        nativeApi: mapping.nativeApi,
+        catalogModelId: mapping.catalogModelId,
+        upstreamModelId: mapping.upstreamModelId,
+        requestBody,
+        signal: controller.signal,
+        timeoutMs: this.deps.requestTimeoutMs ?? 120_000,
+        getCredential: () => this.deps.getCredential(mapping.adapterId),
+        callAdapter: (args) => this.deps.callAdapter(mapping.adapterId, args),
+        refreshCredentialOnce: this.deps.refreshCredentialOnce ? (used) => this.deps.refreshCredentialOnce!(mapping.adapterId, used) : undefined,
+        onChunk: (frame) => {
+          this.sendJson({ type: 'provider.chunk', request_id: requestId, data: frame })
+        },
+      })
+      if (controller.signal.aborted) { fail('cancelled'); return }
+      if (isStream) {
+        this.sendJson({ type: 'provider.done', request_id: requestId, usage: result.usage })
+      } else {
+        this.sendJson({ type: 'provider.response', request_id: requestId, body: result.body, usage: result.usage })
+      }
+    } catch (err) {
+      const code = err instanceof RelayDispatchError ? err.code : 'upstream_error'
+      fail(code)
+    } finally {
+      this.inFlight.delete(requestId)
+      const n = (this.inFlightByProvider.get(mapping.adapterId) ?? 1) - 1
+      if (n <= 0) this.inFlightByProvider.delete(mapping.adapterId); else this.inFlightByProvider.set(mapping.adapterId, n)
+    }
+  }
+
+  async stopAndDrain(timeoutMs = 8000, opts?: { syncDisabled?: boolean }): Promise<void> {
+    this.draining = true
+    if (this.wsOpened) this.sendHeartbeat(false)
+    const deadline = Date.now() + Math.max(0, timeoutMs)
+    while (this.inFlight.size > 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    for (const c of this.inFlight.values()) { try { c.abort() } catch {} }
+    this.stopHeartbeat()
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null }
+    try { this.ws?.close?.(1000) } catch {}
+    this.ws = null; this.wsOpened = false
+    if (opts?.syncDisabled !== false) {
+      try { await this.sync({ enabled: false }); this.backendDisabled = true } catch {}
+    }
+    this.draining = false
+  }
+
+  async pauseForSuspend(): Promise<void> {
+    this.suspended = true
+    await this.stopAndDrain(8000, { syncDisabled: false }).catch(() => {})
+  }
+  async resumeFromSuspend(): Promise<void> {
+    this.suspended = false
+    if (this.getSettings().enabled) void this.connect().catch(() => {})
+  }
+  async resyncProviders(): Promise<void> {
+    if (!this.getSettings().enabled) return
+    await this.fetchServerStatus(true).catch(() => {})
+    await this.rebuildMappings().catch(() => {})
+    try { await this.sync() } catch {}
+    if (this.wsOpened) {
+      this.sendHeartbeat(!this.draining)
+    } else if (!this.ws) {
+      void this.connect().catch(() => {})
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    await this.stopAndDrain(2000).catch(() => {})
+  }
+
+  async getStatus(opts?: { refresh?: boolean }): Promise<FatiaoSharingStatusSnapshot> {
+    let fatiaoSignedIn = false
+    try { const t = await this.deps.getAccessToken(); fatiaoSignedIn = !!t.accessToken } catch { fatiaoSignedIn = false }
+    if (!fatiaoSignedIn) {
+      this.cached = null
+      this.lastError = undefined
+    } else if (opts?.refresh) {
+      await this.fetchServerStatus(true).catch(() => {})
+      await this.rebuildMappings().catch(() => {})
+    } else if (!this.cached) {
+      await this.fetchServerStatus().catch(() => {})
+    }
+    const settings = this.getSettings()
+    const enabled = settings.enabled === true
+    const pausedMap = settings.pausedProviders ?? {}
+    const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+    const eligible = providers.filter((p) => isEligibleProviderId(p.providerId))
+    // Ensure all 9 appear even if source omits signed-out rows.
+    const byId = new Map(eligible.map((p) => [p.providerId, p]))
+    const items = ELIGIBLE_PROVIDER_IDS.map((providerId) => {
+      const src = byId.get(providerId)
+      const signedIn = src?.signedIn === true
+      const paused = pausedMap[providerId] === true
+      const matched = this.mappings.filter((m) => m.adapterId === providerId).map((m) => m.catalogModelId)
+      const uniq = [...new Set(matched)]
+      return {
+        providerId,
+        displayName: src?.displayName ?? providerId,
+        signedIn,
+        state: (enabled && fatiaoSignedIn && signedIn && !paused ? 'on' : 'paused') as 'on' | 'paused',
+        paused,
+        matchedModelCount: uniq.length,
+        matchedModels: uniq,
+      }
+    })
+    const snapshot: FatiaoSharingStatusSnapshot = {
+      fatiaoSignedIn,
+      desktopSharingEnabled: this.cached?.desktopSharingEnabled ?? enabled,
+      enabled,
+      state: enabled && fatiaoSignedIn ? 'on' : 'paused',
+      providers: items,
+      earnings: this.cached?.earnings ?? null,
+      payouts: this.cached?.payouts ?? [],
+      transfers: this.cached?.transfers ?? [],
+      ...(this.lastError ? { error: this.lastError } : {}),
+    }
+    return snapshot
+  }
+
+  async setEnabled(enabled: boolean): Promise<FatiaoSharingStatusSnapshot> {
+    if (!enabled) {
+      this.setSettings({ enabled: false })
+      await this.stopAndDrain(8000).catch(() => {})
+      // stopAndDrain syncs enabled:false; if fatiao signed out sync throws — status still reflects local off.
+      const s = await this.getStatus()
+      this.emit(s)
+      return s
+    }
+    // Unpause-all rule: if every signed-in provider is paused, unpause them.
+    let next = this.getSettings()
+    const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+    const signedIn = providers.filter((p) => p.signedIn && isEligibleProviderId(p.providerId))
+    const pausedMap = { ...(next.pausedProviders ?? {}) }
+    if (signedIn.length > 0 && signedIn.every((p) => pausedMap[p.providerId] === true)) {
+      for (const p of signedIn) pausedMap[p.providerId] = false
+      this.setSettings({ enabled: true, pausedProviders: pausedMap })
+    } else {
+      this.setSettings({ enabled: true })
+    }
+    this.draining = false; this.disposed = false; this.suspended = false; this.backendDisabled = false
+    await this.fetchServerStatus(true).catch(() => {})
+    await this.rebuildMappings().catch(() => {})
+    try { await this.sync({ enabled: true }) } catch (err) { this.lastError = sanitizeOAuthError(err instanceof Error ? err.message : String(err)) }
+    void this.connect().catch(() => {})
+    const s = await this.getStatus()
+    this.emit(s)
+    return s
+  }
+
+  async setProviderPaused(providerId: string, paused: boolean): Promise<FatiaoSharingStatusSnapshot> {
+    if (providerId === 'fatiaoai-oauth' || !isEligibleProviderId(providerId)) {
+      throw new Error(`Unknown or ineligible sharing provider: ${providerId}`)
+    }
+    const current = this.getSettings()
+    const pausedProviders: Record<string, boolean> = { ...(current.pausedProviders ?? {}) }
+    pausedProviders[providerId] = paused
+    let enabled = current.enabled === true
+    if (!paused && !enabled) {
+      enabled = true
+      const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
+      for (const p of providers) {
+        if (!p.signedIn || !isEligibleProviderId(p.providerId) || p.providerId === providerId) continue
+        if (pausedProviders[p.providerId] !== false) pausedProviders[p.providerId] = true
+      }
+    }
+    this.setSettings({ enabled, pausedProviders })
+    // Re-sync immediately (models list reflects routing via paused map on server
+    // side too); local routing reads settings live, so new dispatches stop now.
+    await this.fetchServerStatus(true).catch(() => {})
+    await this.rebuildMappings().catch(() => {})
+    try { await this.sync({ enabled }) } catch {}
+    if (enabled && !this.wsOpened && !this.ws) void this.connect().catch(() => {})
+    const s = await this.getStatus()
+    this.emit(s)
+    return s
+  }
+
+  async requestPayout(params: { amountUsd: string; destinationAddress: string; idempotencyKey?: string }): Promise<{ payout: FatiaoSharingPayoutItem; replayed: boolean; status: FatiaoSharingStatusSnapshot }> {
+    const units = usdDecimalToUnits(params.amountUsd)
+    if (!units || units === '0') throw new Error('Invalid payout amount')
+    const destinationAddress = (params.destinationAddress ?? '').trim()
+    if (!destinationAddress) throw new Error('destinationAddress is required')
+    const idempotencyKey = params.idempotencyKey?.trim() || randomUUID()
+    const res = await this.apiFetch('/api/bsc/payouts', {
+      method: 'POST',
+      body: JSON.stringify({ gross_units: units, destination_address: destinationAddress, idempotency_key: idempotencyKey }),
+    })
+    const payload = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(extractApiError(payload, `payout failed: ${res.status}`))
+    const root = rec(payload); const data = rec(root.data)
+    const payoutRaw = root.payout ?? data.payout ?? payload
+    const payout = parsePayout(payoutRaw) ?? { id: str(rec(payoutRaw).id) ?? idempotencyKey, status: 'pending', asset: 'USDT', chain: 'BSC', destinationAddress, grossUsd: params.amountUsd, netUsd: params.amountUsd, txHash: null, failureReason: null, createdAt: '', completedAt: null }
+    const replayed = root.replayed === true || data.replayed === true
+    const status = await this.getStatus({ refresh: true })
+    this.emit(status)
+    return { payout, replayed, status }
+  }
+
+  async transferToBalance(params: { amountUsd: string; idempotencyKey?: string }): Promise<{ transfer: FatiaoSharingTransferItem; replayed: boolean; buyerAvailableUsd: string; status: FatiaoSharingStatusSnapshot }> {
+    const units = usdDecimalToUnits(params.amountUsd)
+    if (!units || units === '0') throw new Error('Invalid transfer amount')
+    const idempotencyKey = params.idempotencyKey?.trim() || randomUUID()
+    const res = await this.apiFetch('/v2/provider/earnings/transfer-to-balance', {
+      method: 'POST',
+      body: JSON.stringify({ amountUnits: units, idempotencyKey }),
+    })
+    const payload = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(extractApiError(payload, `transfer failed: ${res.status}`))
+    const root = rec(payload); const data = rec(root.data)
+    const src = { ...root, ...data }
+    const transferRaw = src.transfer ?? payload
+    const transfer = parseTransfer(transferRaw) ?? { id: str(rec(transferRaw).id) ?? idempotencyKey, amountUnits: units, amountUsd: params.amountUsd, createdAt: '' }
+    const replayed = src.replayed === true
+    const buyerAvailableUsd = usdStr(src.buyerAvailableUsd ?? src.buyer_available_usd ?? src.availableUsd ?? rec(src.balance).availableUsd ?? '0')
+    try { await this.deps.refreshFatiaoQuota?.() } catch {}
+    const status = await this.getStatus({ refresh: true })
+    this.emit(status)
+    return { transfer, replayed, buyerAvailableUsd, status }
+  }
+
+  /** Test/inspection seams. */
+  getMappings(): readonly SharableModelMapping[] { return this.mappings }
+  async deleteNodeSecretForLogout(): Promise<void> {
+    await this.stopAndDrain(2000).catch(() => {})
+    this.setSettings({ enabled: false })
+    await this.deleteNodeSecret()
+    const s = await this.getStatus().catch(() => undefined)
+    if (s) this.emit(s)
+  }
+}
+
+export function createSharingManager(deps: SharingManagerDeps): SharingManager {
+  return new SharingManager(deps)
+}
+export type { NativeApi, RelayVendor }

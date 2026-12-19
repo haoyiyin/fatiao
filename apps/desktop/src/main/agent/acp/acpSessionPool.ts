@@ -752,18 +752,18 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               );
             } else {
               sseChunk({}, 'stop');
-              if (withUsage && outcome.usage) {
-                send(
-                  `data: ${JSON.stringify({
-                    id: completionId,
-                    object: 'chat.completion.chunk',
-                    created,
-                    model: respModel,
-                    choices: [],
-                    usage: outcome.usage
-                  })}\n\n`
-                );
-              }
+            }
+            if (withUsage && outcome.usage) {
+              send(
+                `data: ${JSON.stringify({
+                  id: completionId,
+                  object: 'chat.completion.chunk',
+                  created,
+                  model: respModel,
+                  choices: [],
+                  usage: outcome.usage
+                })}\n\n`
+              );
             }
             send('data: [DONE]\n\n');
             try {

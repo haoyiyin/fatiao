@@ -106,7 +106,7 @@ import { browserViewHost } from './browser/browserViewHost'
 import { setRunActivityObserver } from './agent/runRegistry'
 import { applyDarwinPathAugmentation } from './agent/pathAugment'
 import { applyOfficeCliEnv } from './artifact/officeCli'
-import { configureOAuthHost, initOAuthHost, disposeOAuthHost } from './agent/oauth/index'
+import { configureOAuthHost, initOAuthHost, disposeOAuthHost, pauseSharingForSuspend, resumeSharingAfterSuspend } from './agent/oauth/index'
 import { getCredentialStore } from './agent/modelAuth'
 
 // BEGIN dataroot-helper
@@ -838,11 +838,13 @@ function bootstrap(): void {
     // after app-ready. Re-assert the blocker after a resume (the OS drops power
     // requests across sleep); log suspend so App-Nap regressions are visible.
     powerMonitor.on('resume', () => {
+      void resumeSharingAfterSuspend().catch(() => {})
       if (powerBlockerId !== null && !powerSaveBlocker.isStarted(powerBlockerId)) {
         powerBlockerId = powerSaveBlocker.start('prevent-app-suspension')
       }
     })
     powerMonitor.on('suspend', () => {
+      void pauseSharingForSuspend().catch(() => {})
       console.log('[power] system suspend; blocker held:', powerBlockerId !== null)
     })
 

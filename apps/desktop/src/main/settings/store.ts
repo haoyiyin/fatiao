@@ -169,6 +169,20 @@ const OAuthModelOverridesField = z.unknown().transform(
   (v): OAuthModelOverridesMap => sanitizeOAuthModelOverrides(v),
 )
 
+/**
+ * FatiaoAI desktop model-sharing preferences (issue #73). Secret-free by
+ * construction: the node enrollment secret and OAuth tokens live ONLY in
+ * the sealed CredentialStore (`fatiaoai-sharing-node`), never here.
+ */
+export const SharingSettingsSchema = z.object({
+  enabled: z.boolean().default(false),
+  pausedProviders: z.record(z.string(), z.boolean()).default({}),
+  maxConcurrencyPerProvider: z.number().int().min(1).max(16).default(2),
+  deviceId: z.string().min(1).max(96).optional(),
+})
+export type SharingSettings = z.infer<typeof SharingSettingsSchema>
+export const DEFAULT_SHARING_SETTINGS: SharingSettings = { enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: 2 }
+
 const MainSettingsSchema = z.object({
   version: z.number().default(2),
   agentSandbox: z.boolean().default(true),
@@ -226,6 +240,7 @@ const MainSettingsSchema = z.object({
    * empty provider entry is equivalent to "no overrides".
    */
   oauthModelOverrides: OAuthModelOverridesField.default({}),
+  sharing: SharingSettingsSchema.optional(),
 })
 
 export type MainSettings = z.infer<typeof MainSettingsSchema>
@@ -443,6 +458,7 @@ export function setMainSettings(partial: {
    * the whole map back, so a stale snapshot can only clobber the provider it names.
    */
   oauthModelOverrides?: OAuthModelOverridesMap
+  sharing?: SharingSettings
 }): MainSettings {
   const current = getMainSettings()
   if (lastLoadFailed) {
@@ -562,4 +578,28 @@ export function setOAuthModelOverrides(
     current[providerId] = normalized
   }
   setMainSettings({ oauthModelOverrides: current })
+}
+
+/** Normalized sharing settings; never throws when root uninitialized. */
+export function getSharingSettings(): SharingSettings {
+  try {
+    const raw = getMainSettings().sharing
+    if (!raw) return { ...DEFAULT_SHARING_SETTINGS, pausedProviders: {} }
+    const parsed = SharingSettingsSchema.safeParse(raw)
+    return parsed.success ? parsed.data : { ...DEFAULT_SHARING_SETTINGS, pausedProviders: {} }
+  } catch {
+    return { ...DEFAULT_SHARING_SETTINGS, pausedProviders: {} }
+  }
+}
+
+export function setSharingSettings(partial: Partial<SharingSettings>): SharingSettings {
+  const current = getSharingSettings()
+  const merged = SharingSettingsSchema.parse({ ...current, ...partial, pausedProviders: { ...current.pausedProviders, ...(partial.pausedProviders ?? {}) } })
+  // Secrets must never land in settings.json (hard invariant).
+  const { ...safe } = merged as SharingSettings & Record<string, unknown>
+  delete (safe as Record<string, unknown>).secret
+  delete (safe as Record<string, unknown>).enrollmentSecret
+  delete (safe as Record<string, unknown>).token
+  setMainSettings({ sharing: safe as SharingSettings })
+  return getSharingSettings()
 }
