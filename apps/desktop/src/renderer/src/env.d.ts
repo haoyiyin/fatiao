@@ -331,6 +331,62 @@ interface DesktopViewContainerStatus {
 }
 
 
+type SharingDisplayState = 'on' | 'paused'
+
+interface FatiaoSharingProviderItem {
+  providerId: string
+  displayName: string
+  signedIn: boolean
+  state: SharingDisplayState
+  paused: boolean
+  matchedModelCount: number
+  matchedModels: string[]
+}
+
+interface FatiaoSharingEarningsSummary {
+  settledUsd: string
+  committedUsd: string
+  availableUsd: string
+  availableUnits: string
+  minPayoutUnits: string
+  minPayoutUsd: string
+  bscPayoutsEnabled: boolean
+  shareBps: number
+}
+
+interface FatiaoSharingPayoutItem {
+  id: string
+  status: string
+  asset: string
+  chain: string
+  destinationAddress: string
+  grossUsd: string
+  netUsd: string
+  txHash: string | null
+  failureReason: string | null
+  createdAt: string
+  completedAt: string | null
+}
+
+interface FatiaoSharingTransferItem {
+  id: string
+  amountUnits: string
+  amountUsd: string
+  createdAt: string
+}
+
+interface FatiaoSharingStatusSnapshot {
+  fatiaoSignedIn: boolean
+  desktopSharingEnabled: boolean
+  enabled: boolean
+  state: SharingDisplayState
+  providers: FatiaoSharingProviderItem[]
+  earnings: FatiaoSharingEarningsSummary | null
+  payouts: FatiaoSharingPayoutItem[]
+  transfers: FatiaoSharingTransferItem[]
+  error?: string
+}
+
 interface Window {
   fatiao: {
     desktopView: {
@@ -469,6 +525,11 @@ interface Window {
     ) => Promise<unknown>
     modelAuthOAuthRemoveModel: (providerId: string, modelId: string) => Promise<unknown>
     modelAuthOAuthRestoreModel: (providerId: string, modelId?: string) => Promise<unknown>
+    modelAuthSharingGetStatus: (opts?: { refresh?: boolean }) => Promise<unknown>
+    modelAuthSharingSetEnabled: (enabled: boolean) => Promise<unknown>
+    modelAuthSharingSetProviderPaused: (providerId: string, paused: boolean) => Promise<unknown>
+    modelAuthSharingRequestPayout: (params: { amountUsd: string; destinationAddress: string; idempotencyKey?: string }) => Promise<unknown>
+    modelAuthSharingTransferToBalance: (params: { amountUsd: string; idempotencyKey?: string }) => Promise<unknown>
     modelAuthListModels: (
       providerId?: string,
       keep?: { providerId: string; modelId: string },
