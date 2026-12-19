@@ -228,6 +228,47 @@ export type MessageKey =
   | 'oauth.fatiao.links.viewPricing'
   | 'oauth.fatiao.links.billingGuide'
   | 'oauth.fatiao.links.livePricing'
+  | 'oauth.sharing.masterLabel'
+  | 'oauth.sharing.openEarnings'
+  | 'oauth.sharing.statusOn'
+  | 'oauth.sharing.statusPaused'
+  | 'oauth.sharing.earningsSummary'
+  | 'oauth.sharing.providerToggleAria'
+  | 'oauth.sharing.errorGeneric'
+  | 'oauth.sharing.modalTitle'
+  | 'oauth.sharing.available'
+  | 'oauth.sharing.pending'
+  | 'oauth.sharing.committed'
+  | 'oauth.sharing.netEarnings'
+  | 'oauth.sharing.shareSplit'
+  | 'oauth.sharing.tabWithdraw'
+  | 'oauth.sharing.tabTransfer'
+  | 'oauth.sharing.minPayout'
+  | 'oauth.sharing.bscEnabledHint'
+  | 'oauth.sharing.bscDisabledHint'
+  | 'oauth.sharing.addressLabel'
+  | 'oauth.sharing.addressPlaceholder'
+  | 'oauth.sharing.addressInvalid'
+  | 'oauth.sharing.amountLabel'
+  | 'oauth.sharing.amountPlaceholder'
+  | 'oauth.sharing.maxAmount'
+  | 'oauth.sharing.withdrawSubmit'
+  | 'oauth.sharing.withdrawSuccess'
+  | 'oauth.sharing.payoutHistory'
+  | 'oauth.sharing.payoutHistoryEmpty'
+  | 'oauth.sharing.transferWarning'
+  | 'oauth.sharing.transferConfirm'
+  | 'oauth.sharing.transferSubmit'
+  | 'oauth.sharing.transferSuccess'
+  | 'oauth.sharing.transferHistory'
+  | 'oauth.sharing.transferHistoryEmpty'
+  | 'oauth.sharing.amountInvalid'
+  | 'oauth.sharing.amountExceeds'
+  | 'oauth.sharing.amountBelowMin'
+  | 'oauth.sharing.insufficient'
+  | 'oauth.sharing.actionFailed'
+  | 'oauth.sharing.close'
+  | 'oauth.sharing.processing'
   | 'oauth.empty'
   | 'oauth.pending.deviceCodeHint'
   | 'oauth.pending.authUrlHint'
@@ -1159,6 +1200,47 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.links.viewPricing': '查看模型价格',
   'oauth.fatiao.links.billingGuide': '计费与充值说明',
   'oauth.fatiao.links.livePricing': '实时价格表',
+  'oauth.sharing.masterLabel': '模型共享',
+  'oauth.sharing.openEarnings': '提现 / 转入余额',
+  'oauth.sharing.statusOn': '开启',
+  'oauth.sharing.statusPaused': '暂停',
+  'oauth.sharing.earningsSummary': '共享收益 {amount}',
+  'oauth.sharing.providerToggleAria': '切换 {name} 的模型共享',
+  'oauth.sharing.errorGeneric': '共享状态更新失败，请稍后再试。',
+  'oauth.sharing.modalTitle': '模型共享收益',
+  'oauth.sharing.available': '可用收益',
+  'oauth.sharing.pending': '待结算',
+  'oauth.sharing.committed': '处理中',
+  'oauth.sharing.netEarnings': '净收益',
+  'oauth.sharing.shareSplit': '分成比例 {pct}',
+  'oauth.sharing.tabWithdraw': '提现',
+  'oauth.sharing.tabTransfer': '转入余额',
+  'oauth.sharing.minPayout': '最低提现 {amount}',
+  'oauth.sharing.bscEnabledHint': '提现将通过 BSC 链转账，地址为 0x 开头的 42 位钱包地址。',
+  'oauth.sharing.bscDisabledHint': '当前未开放 BSC 提现，请改用转入余额。',
+  'oauth.sharing.addressLabel': 'BSC 钱包地址',
+  'oauth.sharing.addressPlaceholder': '0x…',
+  'oauth.sharing.addressInvalid': '请输入有效的 BSC 地址（0x 开头共 42 位）。',
+  'oauth.sharing.amountLabel': '金额 (USD)',
+  'oauth.sharing.amountPlaceholder': '0.00',
+  'oauth.sharing.maxAmount': '最大值',
+  'oauth.sharing.withdrawSubmit': '申请提现',
+  'oauth.sharing.withdrawSuccess': '提现申请已提交。',
+  'oauth.sharing.payoutHistory': '提现记录',
+  'oauth.sharing.payoutHistoryEmpty': '暂无提现记录。',
+  'oauth.sharing.transferWarning': '转入余额不可撤销：金额将立即转入 FatiaoAI 调用余额，无法退回共享收益。',
+  'oauth.sharing.transferConfirm': '我确认此次转入不可撤销',
+  'oauth.sharing.transferSubmit': '转入余额',
+  'oauth.sharing.transferSuccess': '已成功转入余额。',
+  'oauth.sharing.transferHistory': '转入记录',
+  'oauth.sharing.transferHistoryEmpty': '暂无转入记录。',
+  'oauth.sharing.amountInvalid': '请输入大于 0 的金额。',
+  'oauth.sharing.amountExceeds': '金额不能超过可用收益 {amount}。',
+  'oauth.sharing.amountBelowMin': '金额低于最低提现 {amount}。',
+  'oauth.sharing.insufficient': '可用收益不足。',
+  'oauth.sharing.actionFailed': '操作失败，请稍后再试。',
+  'oauth.sharing.close': '关闭',
+  'oauth.sharing.processing': '处理中…',
   'oauth.empty': '尚未登录任何订阅账号，点击右上角「登录」添加账号',
   'oauth.pending.deviceCodeHint': '请在打开的页面输入此授权码完成登录',
   'oauth.pending.authUrlHint': '请在浏览器中完成授权',
@@ -2102,6 +2184,47 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.links.viewPricing': 'View Model Pricing',
   'oauth.fatiao.links.billingGuide': 'Billing & Top-Up Guide',
   'oauth.fatiao.links.livePricing': 'Live Pricing',
+  'oauth.sharing.masterLabel': 'Model Sharing',
+  'oauth.sharing.openEarnings': 'Withdraw / Transfer to Balance',
+  'oauth.sharing.statusOn': 'On',
+  'oauth.sharing.statusPaused': 'Paused',
+  'oauth.sharing.earningsSummary': 'Sharing earnings {amount}',
+  'oauth.sharing.providerToggleAria': 'Toggle model sharing for {name}',
+  'oauth.sharing.errorGeneric': 'Could not update sharing status. Please try again.',
+  'oauth.sharing.modalTitle': 'Model Sharing Earnings',
+  'oauth.sharing.available': 'Available earnings',
+  'oauth.sharing.pending': 'Pending',
+  'oauth.sharing.committed': 'In progress',
+  'oauth.sharing.netEarnings': 'Net earnings',
+  'oauth.sharing.shareSplit': 'Share split {pct}',
+  'oauth.sharing.tabWithdraw': 'Withdraw',
+  'oauth.sharing.tabTransfer': 'Transfer to Balance',
+  'oauth.sharing.minPayout': 'Minimum payout {amount}',
+  'oauth.sharing.bscEnabledHint': 'Payouts are sent over the BSC chain to a 0x wallet address (42 characters).',
+  'oauth.sharing.bscDisabledHint': 'BSC payouts are not available right now. Use Transfer to Balance instead.',
+  'oauth.sharing.addressLabel': 'BSC wallet address',
+  'oauth.sharing.addressPlaceholder': '0x…',
+  'oauth.sharing.addressInvalid': 'Enter a valid BSC address (0x followed by 40 hex characters).',
+  'oauth.sharing.amountLabel': 'Amount (USD)',
+  'oauth.sharing.amountPlaceholder': '0.00',
+  'oauth.sharing.maxAmount': 'Max',
+  'oauth.sharing.withdrawSubmit': 'Request Payout',
+  'oauth.sharing.withdrawSuccess': 'Payout request submitted.',
+  'oauth.sharing.payoutHistory': 'Payout History',
+  'oauth.sharing.payoutHistoryEmpty': 'No payouts yet.',
+  'oauth.sharing.transferWarning': 'Transfer to balance is irreversible: the amount is immediately credited to your FatiaoAI balance and cannot be returned to sharing earnings.',
+  'oauth.sharing.transferConfirm': 'I confirm this transfer is irreversible',
+  'oauth.sharing.transferSubmit': 'Transfer to Balance',
+  'oauth.sharing.transferSuccess': 'Successfully transferred to your balance.',
+  'oauth.sharing.transferHistory': 'Transfer History',
+  'oauth.sharing.transferHistoryEmpty': 'No transfers yet.',
+  'oauth.sharing.amountInvalid': 'Enter an amount greater than 0.',
+  'oauth.sharing.amountExceeds': 'Amount cannot exceed available earnings {amount}.',
+  'oauth.sharing.amountBelowMin': 'Amount is below the minimum payout {amount}.',
+  'oauth.sharing.insufficient': 'Insufficient available earnings.',
+  'oauth.sharing.actionFailed': 'Action failed. Please try again.',
+  'oauth.sharing.close': 'Close',
+  'oauth.sharing.processing': 'Processing…',
   'oauth.empty': 'No connected subscription accounts yet. Click "Sign in" above to add one.',
   'oauth.pending.deviceCodeHint': 'Enter this code on the verification page to finish signing in',
   'oauth.pending.authUrlHint': 'Complete authorization in your browser',

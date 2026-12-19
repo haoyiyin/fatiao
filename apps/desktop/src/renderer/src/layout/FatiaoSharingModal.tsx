@@ -1,0 +1,595 @@
+/**
+ * FatiaoAI model-sharing earnings modal (withdraw to BSC / transfer to balance).
+ *
+ * Controlled antd `<Modal>` modelled on `FatiaoTopupModal`: antd owns Escape
+ * and backdrop dismissal, so this file registers NO `document` keydown
+ * listener. All host calls are defensively guarded — the `modelAuthSharing*`
+ * preload family ships in a parallel lane, so an older preload simply makes
+ * every action a no-op error instead of a crash.
+ *
+ * The transfer leg is irreversible by design: the submit stays disabled until
+ * the user checks the explicit confirmation box AND enters an amount that is
+ * > 0 and ≤ the available sharing earnings.
+ */
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { Modal } from 'antd'
+import { t } from '../i18n/i18n'
+
+export interface FatiaoSharingModalProps {
+  open: boolean
+  locale: string
+  status: FatiaoSharingStatusSnapshot | null
+  onClose: () => void
+  onStatusUpdated: (status: FatiaoSharingStatusSnapshot) => void
+  onBalanceChanged: () => void
+}
+
+export type SharingDisplayStateView = 'on' | 'paused'
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function readText(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  return text ? text : null
+}
+
+function usdText(value: unknown): string {
+  const text = readText(value)
+  if (!text) return '0.00'
+  return text.replace(/^\$/, '')
+}
+
+function readNumber(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return 0
+}
+
+function normalizeDisplayState(value: unknown, fallbackEnabled: boolean): SharingDisplayStateView {
+  if (value === 'on') return 'on'
+  if (value === 'paused') return 'paused'
+  return fallbackEnabled ? 'on' : 'paused'
+}
+
+function snapshotRecord(rec: Record<string, unknown> | null): Record<string, unknown> | null {
+  return rec && typeof rec.enabled === 'boolean' ? rec : null
+}
+
+/**
+ * The host may wrap a snapshot in `{ ok, value: { status, ... } }` (action
+ * responses), `{ ok, value }` / `{ ok, status }`, or send it bare. Requiring
+ * `enabled` to be a boolean keeps action results that only carry `transfer` or
+ * `payout` from being mistaken for a full status snapshot.
+ */
+export function normalizeSharingSnapshot(raw: unknown): FatiaoSharingStatusSnapshot | null {
+  const outer = asRecord(raw)
+  if (!outer) return null
+  const valueRec = asRecord(outer.value)
+  const inner =
+    snapshotRecord(asRecord(valueRec?.status)) ??
+    snapshotRecord(valueRec) ??
+    snapshotRecord(asRecord(outer.status)) ??
+    snapshotRecord(asRecord(outer.sharing)) ??
+    snapshotRecord(outer)
+  if (!inner) return null
+
+  const providersRaw = Array.isArray(inner.providers) ? inner.providers : []
+  const providers: FatiaoSharingProviderItem[] = []
+  for (const entry of providersRaw) {
+    const rec = asRecord(entry)
+    if (!rec) continue
+    const providerId = readText(rec.providerId ?? rec.id)
+    if (!providerId) continue
+    const paused = rec.paused === true
+    const matchedModels = Array.isArray(rec.matchedModels)
+      ? rec.matchedModels.map((model) => readText(model)).filter((model): model is string => model !== null)
+      : []
+    providers.push({
+      providerId,
+      displayName: readText(rec.displayName) ?? providerId,
+      signedIn: rec.signedIn === true,
+      state: normalizeDisplayState(rec.state, !paused),
+      paused,
+      matchedModelCount: readNumber(rec.matchedModelCount ?? matchedModels.length),
+      matchedModels,
+    })
+  }
+
+  const earningsRaw = inner.earnings == null ? null : asRecord(inner.earnings)
+  const earnings: FatiaoSharingEarningsSummary | null = earningsRaw
+    ? {
+        settledUsd: usdText(earningsRaw.settledUsd),
+        committedUsd: usdText(earningsRaw.committedUsd),
+        availableUsd: usdText(earningsRaw.availableUsd),
+        availableUnits: readText(earningsRaw.availableUnits) ?? '',
+        minPayoutUnits: readText(earningsRaw.minPayoutUnits) ?? '',
+        minPayoutUsd: usdText(earningsRaw.minPayoutUsd),
+        bscPayoutsEnabled: earningsRaw.bscPayoutsEnabled === true,
+        shareBps: readNumber(earningsRaw.shareBps),
+      }
+    : null
+
+  const payoutsRaw = Array.isArray(inner.payouts) ? inner.payouts : []
+  const transfersRaw = Array.isArray(inner.transfers) ? inner.transfers : []
+  const enabled = inner.enabled === true
+  return {
+    fatiaoSignedIn: inner.fatiaoSignedIn === true,
+    desktopSharingEnabled: inner.desktopSharingEnabled === true,
+    enabled,
+    state: normalizeDisplayState(inner.state, enabled),
+    providers,
+    earnings,
+    payouts: payoutsRaw.flatMap((entry) => {
+      const rec = asRecord(entry)
+      if (!rec) return []
+      return [{
+        id: readText(rec.id) ?? '',
+        status: readText(rec.status) ?? '',
+        asset: readText(rec.asset) ?? '',
+        chain: readText(rec.chain) ?? '',
+        destinationAddress: readText(rec.destinationAddress) ?? '',
+        grossUsd: usdText(rec.grossUsd),
+        netUsd: readText(rec.netUsd) ?? '',
+        txHash: readText(rec.txHash),
+        failureReason: readText(rec.failureReason),
+        createdAt: readText(rec.createdAt) ?? '',
+        completedAt: readText(rec.completedAt),
+      }]
+    }),
+    transfers: transfersRaw.flatMap((entry) => {
+      const rec = asRecord(entry)
+      if (!rec) return []
+      return [{
+        id: readText(rec.id) ?? '',
+        amountUnits: readText(rec.amountUnits) ?? '',
+        amountUsd: readText(rec.amountUsd) ?? '',
+        createdAt: readText(rec.createdAt) ?? '',
+      }]
+    }),
+    error: readText(inner.error) ?? readText(outer.error) ?? undefined,
+  }
+}
+
+/** Two-state derivation shared with the section's provider rows. */
+export function sharingMasterState(status: FatiaoSharingStatusSnapshot | null): SharingDisplayStateView {
+  if (!status) return 'paused'
+  return normalizeDisplayState(status.state, status.enabled)
+}
+
+export function sharingProviderState(
+  status: FatiaoSharingStatusSnapshot | null,
+  providerId: string,
+): SharingDisplayStateView {
+  if (!status || !status.enabled) return 'paused'
+  const item = status.providers.find((p) => p.providerId === providerId)
+  if (!item) return normalizeDisplayState(status.state, status.enabled)
+  return normalizeDisplayState(item.state, !item.paused)
+}
+
+export function isValidBscAddress(address: string): boolean {
+  return /^0x[0-9a-fA-F]{40}$/.test(address.trim())
+}
+
+const USD_UNITS = 100_000_000n
+
+/** Parse a USD string (up to 8 decimals) into exact 1e-8 integer units. */
+export function parseUsdToUnits(value: string): bigint | null {
+  const text = value.trim().replace(/^\$/, '')
+  if (!/^\d+(?:\.\d{1,8})?$/.test(text)) return null
+  const [whole, fraction = ''] = text.split('.')
+  return BigInt(whole) * USD_UNITS + BigInt(fraction.padEnd(8, '0') || '0')
+}
+
+export function parseUnitsString(value: string | null | undefined): bigint | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  if (!/^\d+$/.test(text)) return null
+  try {
+    return BigInt(text)
+  } catch {
+    return null
+  }
+}
+
+/** Exact decimal input string with at least 2dp and no trailing zeros beyond 2dp. */
+export function unitsToInputUsd(units: bigint): string {
+  const negative = units < 0n
+  const abs = negative ? -units : units
+  const whole = abs / USD_UNITS
+  const fraction = abs % USD_UNITS
+  let fractionText = fraction.toString().padStart(8, '0').replace(/0+$/, '')
+  if (fractionText.length < 2) fractionText = fractionText.padEnd(2, '0')
+  return `${negative ? '-' : ''}${whole.toString()}.${fractionText}`
+}
+
+export function formatUsdFromUnits(units: bigint): string {
+  return `$${unitsToInputUsd(units)}`
+}
+
+function formatUsdText(value: string): string {
+  const units = parseUsdToUnits(value)
+  return units === null ? '$0.00' : formatUsdFromUnits(units)
+}
+
+function historyAmountText(amountUsd: string, amountUnits = ''): string {
+  const parsed = parseUsdToUnits(amountUsd)
+  if (parsed !== null) return formatUsdFromUnits(parsed)
+  const units = parseUnitsString(amountUnits)
+  return units === null ? '$0.00' : formatUsdFromUnits(units)
+}
+
+function makeIdempotencyKey(prefix: string): string {
+  const cryptoObj = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+  const suffix = typeof cryptoObj?.randomUUID === 'function'
+    ? cryptoObj.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  return `${prefix}-${suffix}`
+}
+
+type SharingTab = 'withdraw' | 'transfer'
+
+export function FatiaoSharingModal({
+  open,
+  locale,
+  status,
+  onClose,
+  onStatusUpdated,
+  onBalanceChanged,
+}: FatiaoSharingModalProps): JSX.Element | null {
+  const [tab, setTab] = useState<SharingTab>('withdraw')
+  const [address, setAddress] = useState('')
+  const [withdrawAmount, setWithdrawAmount] = useState('')
+  const [transferAmount, setTransferAmount] = useState('')
+  const [transferConfirmed, setTransferConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [errorText, setErrorText] = useState<string | null>(null)
+  const [successText, setSuccessText] = useState<string | null>(null)
+  const openRef = useRef(open)
+  openRef.current = open
+
+  useEffect(() => {
+    if (!open) return
+    setTab('withdraw')
+    setAddress('')
+    setWithdrawAmount('')
+    setTransferAmount('')
+    setTransferConfirmed(false)
+    setBusy(false)
+    setErrorText(null)
+    setSuccessText(null)
+  }, [open])
+
+  const earnings = status?.earnings ?? null
+  const availableUnits =
+    parseUnitsString(earnings?.availableUnits) ??
+    parseUsdToUnits(earnings?.availableUsd ?? '') ??
+    0n
+  const settledUnits = parseUsdToUnits(earnings?.settledUsd ?? '') ?? 0n
+  const committedUnits = parseUsdToUnits(earnings?.committedUsd ?? '') ?? 0n
+  const minPayoutUnits =
+    parseUnitsString(earnings?.minPayoutUnits) ??
+    parseUsdToUnits(earnings?.minPayoutUsd ?? '') ??
+    0n
+  const bscEnabled = earnings?.bscPayoutsEnabled === true
+  const sharePct = `${((earnings?.shareBps ?? 0) / 100).toString().replace(/\.0+$/, '')}%`
+
+  const withdrawUnits = parseUsdToUnits(withdrawAmount)
+  const transferUnits = parseUsdToUnits(transferAmount)
+  const addressValid = isValidBscAddress(address)
+
+  const withdrawAmountError = ((): string | null => {
+    if (!withdrawAmount.trim()) return null
+    if (withdrawUnits === null || withdrawUnits <= 0n) return t(locale, 'oauth.sharing.amountInvalid')
+    if (withdrawUnits > availableUnits) return t(locale, 'oauth.sharing.amountExceeds', { amount: formatUsdFromUnits(availableUnits) })
+    if (minPayoutUnits > 0n && withdrawUnits < minPayoutUnits) return t(locale, 'oauth.sharing.amountBelowMin', { amount: formatUsdFromUnits(minPayoutUnits) })
+    return null
+  })()
+
+  const transferAmountError = ((): string | null => {
+    if (!transferAmount.trim()) return null
+    if (transferUnits === null || transferUnits <= 0n) return t(locale, 'oauth.sharing.amountInvalid')
+    if (availableUnits <= 0n) return t(locale, 'oauth.sharing.insufficient')
+    if (transferUnits > availableUnits) return t(locale, 'oauth.sharing.amountExceeds', { amount: formatUsdFromUnits(availableUnits) })
+    return null
+  })()
+
+  const withdrawReady = bscEnabled && addressValid && withdrawUnits !== null && withdrawUnits > 0n && !withdrawAmountError
+  const transferReady = transferConfirmed && transferUnits !== null && transferUnits > 0n && !transferAmountError
+
+  const refreshStatus = useCallback(async (): Promise<FatiaoSharingStatusSnapshot | null> => {
+    if (typeof window.api.modelAuthSharingGetStatus !== 'function') return null
+    try {
+      return normalizeSharingSnapshot(await window.api.modelAuthSharingGetStatus({ refresh: true }))
+    } catch {
+      return null
+    }
+  }, [])
+
+  const applyResult = useCallback(async (raw: unknown): Promise<boolean> => {
+    const snapshot = normalizeSharingSnapshot(raw)
+    if (snapshot) {
+      onStatusUpdated(snapshot)
+      return true
+    }
+    const refreshed = await refreshStatus()
+    if (refreshed) {
+      onStatusUpdated(refreshed)
+      return true
+    }
+    return false
+  }, [onStatusUpdated, refreshStatus])
+
+  const resultError = (raw: unknown): string => {
+    const outer = asRecord(raw)
+    const inner = asRecord(outer?.value) ?? outer
+    return readText(inner?.message) ?? readText(outer?.message) ?? readText(inner?.error) ?? t(locale, 'oauth.sharing.actionFailed')
+  }
+
+  const handleWithdraw = async () => {
+    if (!withdrawReady || busy) return
+    if (typeof window.api.modelAuthSharingRequestPayout !== 'function') {
+      setErrorText(t(locale, 'oauth.sharing.actionFailed'))
+      return
+    }
+    setBusy(true)
+    setErrorText(null)
+    setSuccessText(null)
+    try {
+      const raw = await window.api.modelAuthSharingRequestPayout({
+        amountUsd: withdrawAmount.trim().replace(/^\$/, ''),
+        destinationAddress: address.trim(),
+        idempotencyKey: makeIdempotencyKey('fatiao-sharing-payout'),
+      })
+      const outer = asRecord(raw)
+      if (outer?.ok === false) {
+        setErrorText(resultError(raw))
+        return
+      }
+      await applyResult(raw)
+      if (openRef.current) {
+        setSuccessText(t(locale, 'oauth.sharing.withdrawSuccess'))
+        setWithdrawAmount('')
+      }
+    } catch {
+      if (openRef.current) setErrorText(t(locale, 'oauth.sharing.actionFailed'))
+    } finally {
+      if (openRef.current) setBusy(false)
+    }
+  }
+
+  const handleTransfer = async () => {
+    if (!transferReady || busy) return
+    if (typeof window.api.modelAuthSharingTransferToBalance !== 'function') {
+      setErrorText(t(locale, 'oauth.sharing.actionFailed'))
+      return
+    }
+    setBusy(true)
+    setErrorText(null)
+    setSuccessText(null)
+    try {
+      const raw = await window.api.modelAuthSharingTransferToBalance({
+        amountUsd: transferAmount.trim().replace(/^\$/, ''),
+        idempotencyKey: makeIdempotencyKey('fatiao-sharing-transfer'),
+      })
+      const outer = asRecord(raw)
+      if (outer?.ok === false) {
+        setErrorText(resultError(raw))
+        return
+      }
+      await applyResult(raw)
+      onBalanceChanged()
+      if (openRef.current) {
+        setSuccessText(t(locale, 'oauth.sharing.transferSuccess'))
+        setTransferAmount('')
+        setTransferConfirmed(false)
+      }
+    } catch {
+      if (openRef.current) setErrorText(t(locale, 'oauth.sharing.actionFailed'))
+    } finally {
+      if (openRef.current) setBusy(false)
+    }
+  }
+
+  if (!open) return null
+
+  const payouts = status?.payouts ?? []
+  const transfers = status?.transfers ?? []
+
+  return (
+    <Modal
+      open={open}
+      onCancel={onClose}
+      footer={null}
+      title={t(locale, 'oauth.sharing.modalTitle')}
+      className="ft-sharing-modal"
+      data-ft-sharing-modal="1"
+      destroyOnHidden
+    >
+      <div className="ft-sharing-modal-body">
+        <div className="ft-sharing-summary">
+          <div className="ft-sharing-summary-available">
+            <span className="ft-sharing-summary-label">{t(locale, 'oauth.sharing.available')}</span>
+            <span className="ft-sharing-summary-amount">{formatUsdFromUnits(availableUnits)}</span>
+          </div>
+          {settledUnits > 0n && (
+            <div className="ft-sharing-summary-item">
+              <span>{t(locale, 'oauth.sharing.pending')}</span>
+              <span>{formatUsdFromUnits(settledUnits)}</span>
+            </div>
+          )}
+          {committedUnits > 0n && (
+            <div className="ft-sharing-summary-item">
+              <span>{t(locale, 'oauth.sharing.committed')}</span>
+              <span>{formatUsdFromUnits(committedUnits)}</span>
+            </div>
+          )}
+          <div className="ft-sharing-summary-item">
+            <span>{t(locale, 'oauth.sharing.shareSplit', { pct: sharePct })}</span>
+          </div>
+        </div>
+
+        <div className="ft-sharing-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'withdraw'}
+            className={`ft-sharing-tab${tab === 'withdraw' ? ' ft-sharing-tab--active' : ''}`}
+            data-ft-sharing-tab="withdraw"
+            onClick={() => { setTab('withdraw'); setErrorText(null); setSuccessText(null) }}
+          >
+            {t(locale, 'oauth.sharing.tabWithdraw')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'transfer'}
+            className={`ft-sharing-tab${tab === 'transfer' ? ' ft-sharing-tab--active' : ''}`}
+            data-ft-sharing-tab="transfer"
+            onClick={() => { setTab('transfer'); setErrorText(null); setSuccessText(null) }}
+          >
+            {t(locale, 'oauth.sharing.tabTransfer')}
+          </button>
+        </div>
+
+        {errorText && <div className="ft-sharing-error" role="alert" data-ft-sharing-error="1">{errorText}</div>}
+        {successText && <div className="ft-sharing-success" role="status" data-ft-sharing-success="1">{successText}</div>}
+
+        {tab === 'withdraw' ? (
+          <div className="ft-sharing-pane" data-ft-sharing-pane="withdraw">
+            <div className="ft-sharing-hint">{t(locale, 'oauth.sharing.minPayout', { amount: formatUsdFromUnits(minPayoutUnits) })}</div>
+            <div className="ft-sharing-hint">{bscEnabled ? t(locale, 'oauth.sharing.bscEnabledHint') : t(locale, 'oauth.sharing.bscDisabledHint')}</div>
+            <label className="ft-sharing-field">
+              <span>{t(locale, 'oauth.sharing.addressLabel')}</span>
+              <input
+                type="text"
+                className="ft-sharing-input"
+                data-ft-sharing-payout-address="1"
+                value={address}
+                placeholder={t(locale, 'oauth.sharing.addressPlaceholder')}
+                onChange={(e) => setAddress(e.target.value)}
+                aria-invalid={address.trim() !== '' && !addressValid}
+              />
+            </label>
+            {address.trim() !== '' && !addressValid && (
+              <div className="ft-sharing-field-error" data-ft-sharing-address-error="1">{t(locale, 'oauth.sharing.addressInvalid')}</div>
+            )}
+            <label className="ft-sharing-field">
+              <span>{t(locale, 'oauth.sharing.amountLabel')}</span>
+              <span className="ft-sharing-amount-row">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  className="ft-sharing-input"
+                  data-ft-sharing-payout-amount="1"
+                  value={withdrawAmount}
+                  placeholder={t(locale, 'oauth.sharing.amountPlaceholder')}
+                  onChange={(e) => setWithdrawAmount(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="ft-oauth-btn ft-oauth-btn-ghost"
+                  data-ft-sharing-payout-max="1"
+                  onClick={() => setWithdrawAmount(unitsToInputUsd(availableUnits))}
+                >
+                  {t(locale, 'oauth.sharing.maxAmount')}
+                </button>
+              </span>
+            </label>
+            {withdrawAmountError && <div className="ft-sharing-field-error" data-ft-sharing-payout-amount-error="1">{withdrawAmountError}</div>}
+            <button
+              type="button"
+              className="ft-oauth-btn ft-oauth-btn-primary ft-sharing-submit"
+              data-ft-sharing-payout-submit="1"
+              disabled={!withdrawReady || busy}
+              onClick={() => { void handleWithdraw() }}
+            >
+              {busy ? t(locale, 'oauth.sharing.processing') : t(locale, 'oauth.sharing.withdrawSubmit')}
+            </button>
+            <div className="ft-sharing-history" data-ft-sharing-payout-history="1">
+              <div className="ft-sharing-history-title">{t(locale, 'oauth.sharing.payoutHistory')}</div>
+              {payouts.length === 0 ? (
+                <div className="ft-sharing-history-empty">{t(locale, 'oauth.sharing.payoutHistoryEmpty')}</div>
+              ) : payouts.map((payout, idx) => (
+                <div key={payout.id || idx} className="ft-sharing-history-row">
+                  <span>{historyAmountText(payout.netUsd.trim() || payout.grossUsd)}</span>
+                  <span>{payout.destinationAddress}</span>
+                  <span>{payout.status}</span>
+                  <span>{payout.createdAt}</span>
+                  {payout.txHash && <span>{payout.txHash}</span>}
+                  {payout.failureReason && <span className="ft-sharing-history-failure" data-ft-sharing-payout-failure="1">{payout.failureReason}</span>}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="ft-sharing-pane" data-ft-sharing-pane="transfer">
+            <div className="ft-sharing-warning" role="alert" data-ft-sharing-transfer-warning="1">
+              {t(locale, 'oauth.sharing.transferWarning')}
+            </div>
+            <label className="ft-sharing-field">
+              <span>{t(locale, 'oauth.sharing.amountLabel')}</span>
+              <span className="ft-sharing-amount-row">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  className="ft-sharing-input"
+                  data-ft-sharing-transfer-amount="1"
+                  value={transferAmount}
+                  placeholder={t(locale, 'oauth.sharing.amountPlaceholder')}
+                  onChange={(e) => setTransferAmount(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="ft-oauth-btn ft-oauth-btn-ghost"
+                  data-ft-sharing-transfer-max="1"
+                  onClick={() => setTransferAmount(unitsToInputUsd(availableUnits))}
+                >
+                  {t(locale, 'oauth.sharing.maxAmount')}
+                </button>
+              </span>
+            </label>
+            {transferAmountError && <div className="ft-sharing-field-error" data-ft-sharing-transfer-amount-error="1">{transferAmountError}</div>}
+            <label className="ft-sharing-confirm">
+              <input
+                type="checkbox"
+                data-ft-sharing-transfer-confirm="1"
+                checked={transferConfirmed}
+                onChange={(e) => setTransferConfirmed(e.target.checked)}
+              />
+              <span>{t(locale, 'oauth.sharing.transferConfirm')}</span>
+            </label>
+            <button
+              type="button"
+              className="ft-oauth-btn ft-oauth-btn-primary ft-sharing-submit"
+              data-ft-sharing-transfer-submit="1"
+              disabled={!transferReady || busy}
+              onClick={() => { void handleTransfer() }}
+            >
+              {busy ? t(locale, 'oauth.sharing.processing') : t(locale, 'oauth.sharing.transferSubmit')}
+            </button>
+            <div className="ft-sharing-history" data-ft-sharing-transfer-history="1">
+              <div className="ft-sharing-history-title">{t(locale, 'oauth.sharing.transferHistory')}</div>
+              {transfers.length === 0 ? (
+                <div className="ft-sharing-history-empty">{t(locale, 'oauth.sharing.transferHistoryEmpty')}</div>
+              ) : transfers.map((transfer, idx) => (
+                <div key={transfer.id || idx} className="ft-sharing-history-row">
+                  <span>{historyAmountText(transfer.amountUsd, transfer.amountUnits)}</span>
+                  <span>{transfer.createdAt}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  )
+}

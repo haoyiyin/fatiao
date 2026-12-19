@@ -228,6 +228,16 @@ const api = {
     ipcRenderer.invoke('modelAuth:oauthRemoveModel', { providerId, modelId }),
   modelAuthOAuthRestoreModel: (providerId: string, modelId?: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:oauthRestoreModel', { providerId, modelId }),
+  modelAuthSharingGetStatus: (opts?: { refresh?: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingGetStatus', opts ?? {}),
+  modelAuthSharingSetEnabled: (enabled: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingSetEnabled', { enabled }),
+  modelAuthSharingSetProviderPaused: (providerId: string, paused: boolean): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingSetProviderPaused', { providerId, paused }),
+  modelAuthSharingRequestPayout: (params: { amountUsd: string; destinationAddress: string; idempotencyKey?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingRequestPayout', params),
+  modelAuthSharingTransferToBalance: (params: { amountUsd: string; idempotencyKey?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:sharingTransferToBalance', params),
   modelAuthListModels: (
     providerId?: string,
     keep?: { providerId: string; modelId: string },

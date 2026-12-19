@@ -66,6 +66,35 @@ const calls = []
 let providersList = []
 let quotasMap = {}
 let eventListeners = []
+let sharingSnapshot = null
+let sharingSetEnabledHandler = async () => ({ ok: true })
+let sharingSetProviderPausedHandler = async () => ({ ok: true })
+function defaultSharingSnapshot(overrides = {}) {
+  return {
+    ok: true,
+    fatiaoSignedIn: true,
+    desktopSharingEnabled: true,
+    enabled: true,
+    state: 'on',
+    providers: [
+      { providerId: 'google-antigravity-acp', displayName: 'Google Antigravity', signedIn: true, state: 'on', paused: false, matchedModelCount: 2, matchedModels: ['m1', 'm2'] },
+      { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, state: 'paused', paused: true, matchedModelCount: 1, matchedModels: ['c1'] },
+    ],
+    earnings: {
+      settledUsd: '1.00000000',
+      committedUsd: '0.00500000',
+      availableUsd: '12.34560000',
+      availableUnits: '1234560000',
+      minPayoutUnits: '500000000',
+      minPayoutUsd: '5.00000000',
+      bscPayoutsEnabled: true,
+      shareBps: 7000,
+    },
+    payouts: [],
+    transfers: [],
+    ...overrides,
+  }
+}
 let promptListeners = []
 globalThis.window = {
   api: {
@@ -100,6 +129,26 @@ globalThis.window = {
     modelAuthAnswer: async (requestId, value) => {
       calls.push({ method: 'modelAuthAnswer', requestId, value })
       return { ok: true }
+    },
+    modelAuthSharingGetStatus: async (opts) => {
+      calls.push({ method: 'modelAuthSharingGetStatus', opts })
+      return { ok: true, value: sharingSnapshot }
+    },
+    modelAuthSharingSetEnabled: async (enabled) => {
+      calls.push({ method: 'modelAuthSharingSetEnabled', enabled })
+      return sharingSetEnabledHandler(enabled)
+    },
+    modelAuthSharingSetProviderPaused: async (providerId, paused) => {
+      calls.push({ method: 'modelAuthSharingSetProviderPaused', providerId, paused })
+      return sharingSetProviderPausedHandler(providerId, paused)
+    },
+    modelAuthSharingRequestPayout: async (params) => {
+      calls.push({ method: 'modelAuthSharingRequestPayout', params })
+      return { ok: true, value: sharingSnapshot }
+    },
+    modelAuthSharingTransferToBalance: async (params) => {
+      calls.push({ method: 'modelAuthSharingTransferToBalance', params })
+      return { ok: true, value: sharingSnapshot }
     },
     modelAuthOAuthOpenExternal: (url) => {
       calls.push({ method: 'modelAuthOAuthOpenExternal', url })
@@ -1981,6 +2030,133 @@ check('steam direct click calls modelAuthOAuthLogin steam_ticket without email/p
   calls.some(c => c.method === 'modelAuthOAuthLogin' && c.providerId === FATIAOAI_OAUTH_PROVIDER_ID && c.options?.method === 'steam_ticket' && !('email' in c.options) && !('password' in c.options)),
   JSON.stringify(calls.filter(c => c.method === 'modelAuthOAuthLogin')))
 delete window.api.steamProfile
+
+
+console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-provider toggles')
+{
+  const { FatiaoSharingModal } = await import('./FatiaoSharingModal.tsx')
+  const sharingNodes = (tr) => elements(tr).filter((n) => n.type === FatiaoSharingModal)
+  const connectedProviders = [
+    { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
+    ...DEFAULT_OAUTH_PROVIDER_CATALOG.filter((c) => c.id !== FATIAOAI_OAUTH_PROVIDER_ID).map((c) => ({ providerId: c.id, displayName: c.displayName, signedIn: true, status: 'connected' })),
+  ]
+  providersList = connectedProviders
+  quotasMap = { [FATIAOAI_OAUTH_PROVIDER_ID]: { providerId: FATIAOAI_OAUTH_PROVIDER_ID, status: 'ok', source: 'active', quotaSupport: 'active', windows: [FATIAO_BALANCE_WINDOW(20, '$20.00')] } }
+  sharingSnapshot = defaultSharingSnapshot()
+  sharingSetEnabledHandler = async (enabled) => { sharingSnapshot = defaultSharingSnapshot({ enabled, state: enabled ? 'on' : 'paused' }); return { ok: true, value: sharingSnapshot } }
+  sharingSetProviderPausedHandler = async (providerId, paused) => {
+    sharingSnapshot = defaultSharingSnapshot({
+      providers: sharingSnapshot.providers.map((pr) => pr.providerId === providerId ? { ...pr, paused, state: paused ? 'paused' : 'on' } : pr),
+    })
+    return { ok: true, value: sharingSnapshot }
+  }
+  setLocale('en'); Runtime.reset(); calls.length = 0; tree = await mount()
+  await new Promise(r => setTimeout(r, 5)); tree = render()
+  check('initial mount calls modelAuthSharingGetStatus(false)', calls.some(c => c.method === 'modelAuthSharingGetStatus' && c.opts?.refresh === false), JSON.stringify(calls.filter(c => c.method === 'modelAuthSharingGetStatus')))
+  check('initial mount populates sharing master bar and earnings without waiting for an event', byProp(tree, 'data-ft-sharing-master-bar', '1').length === 1 && byProp(tree, 'data-ft-sharing-earnings-amount', '1').length === 1 && texts(tree).join(' ').includes('$12.35'))
+  // The fake-React harness runs mount effects once (before providers load), so
+  // drive the same refresh path production gets from the host event.
+  for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+  await new Promise(r => setTimeout(r, 5)); tree = render()
+
+  // master bar
+  check('master bar renders inside FatiaoAI connected card', byProp(tree, 'data-ft-sharing-master-bar', '1').length === 1, `count=${byProp(tree, 'data-ft-sharing-master-bar', '1').length}`)
+  check('master bar label is localized 模型共享/Model Sharing', texts(tree).join(' ').includes(t('en', 'oauth.sharing.masterLabel')))
+  const masterStateEl = byProp(tree, 'data-ft-sharing-master-state', 'on')[0]
+  check('master state badge is strictly "on" with On label', !!masterStateEl && texts(walk(masterStateEl)).join('') === t('en', 'oauth.sharing.statusOn') && t('en', 'oauth.sharing.statusOn') === 'On', JSON.stringify(masterStateEl ? texts(walk(masterStateEl)) : null))
+  const masterToggle = byProp(tree, 'data-ft-sharing-master-toggle', '1')[0]
+  check('master toggle is a switch with aria-checked=true', !!masterToggle && masterToggle.props.role === 'switch' && masterToggle.props['aria-checked'] === true, JSON.stringify(masterToggle?.props))
+  check('earnings summary shows canonical availableUsd (12.34560000 → $12.35)', byProp(tree, 'data-ft-sharing-earnings-amount', '1').length === 1 && texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0])).join('').includes('$12.35'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0] ?? {children:[]}))))
+  check('no intermediate sharing state labels anywhere', !texts(tree).some((x) => /starting|loading|enabling|disabling|pending.*sharing/i.test(x) && x === x))
+
+  // master toggle off -> paused, strictly two-state
+  calls.length = 0
+  await masterToggle.props.onClick(); await new Promise(r => setTimeout(r, 5)); tree = render()
+  check('master toggle calls SetEnabled(false) when on', calls.some(c => c.method === 'modelAuthSharingSetEnabled' && c.enabled === false), JSON.stringify(calls.filter(c=>c.method.includes('Sharing'))))
+  check('after toggle off, master badge is paused/Paused only', byProp(tree, 'data-ft-sharing-master-state', 'paused').length === 1 && texts(walk(byProp(tree, 'data-ft-sharing-master-state', 'paused')[0])).join('') === 'Paused')
+
+  // master toggle error -> inline error, state unchanged (paused)
+  sharingSetEnabledHandler = async () => ({ ok: false, message: 'sharing boom' })
+  calls.length = 0
+  await byProp(tree, 'data-ft-sharing-master-toggle', '1')[0].props.onClick(); await new Promise(r => setTimeout(r, 5)); tree = render()
+  check('failed master toggle shows inline error message', texts(tree).join(' ').includes('sharing boom'))
+  check('failed master toggle keeps previous state', byProp(tree, 'data-ft-sharing-master-state', 'paused').length === 1)
+
+  // restore on
+  sharingSnapshot = defaultSharingSnapshot()
+  sharingSetEnabledHandler = async (enabled) => { sharingSnapshot = defaultSharingSnapshot({ enabled, state: enabled ? 'on' : 'paused' }); return { ok: true, value: { status: sharingSnapshot } } }
+  for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+  tree = render()
+  check('fatiaoai_sharing_changed event refreshes master badge to on', byProp(tree, 'data-ft-sharing-master-state', 'on').length === 1)
+
+  // per-provider controls for EVERY connected third-party provider
+  const thirdPartyIds = DEFAULT_OAUTH_PROVIDER_CATALOG.map(c => c.id).filter(id => id !== FATIAOAI_OAUTH_PROVIDER_ID)
+  const controlIds = elements(tree).filter(n => n.props?.['data-ft-sharing-provider-control'] !== undefined).map(n => n.props['data-ft-sharing-provider-control'])
+  check('per-provider control exists for every third-party provider (incl google-antigravity-acp)', thirdPartyIds.every(id => controlIds.includes(id)) && controlIds.length === thirdPartyIds.length, `controls=${controlIds.join(',')} expected=${thirdPartyIds.join(',')}`)
+  check('google-antigravity-acp toggle present', byProp(tree, 'data-ft-sharing-provider-toggle', 'google-antigravity-acp').length === 1)
+  check('antigravity provider state is on', byProp(tree, 'data-ft-sharing-provider-state', 'on').length >= 1 && elements(tree).find(n => n.props?.['data-ft-sharing-provider-control'] === 'google-antigravity-acp' && walk(n).some(k => k.props?.['data-ft-sharing-provider-state'] === 'on')) !== undefined)
+  const claudeControl = elements(tree).find(n => n.props?.['data-ft-sharing-provider-control'] === 'claude-oauth')
+  check('paused provider shows paused badge + unchecked switch', !!claudeControl && walk(claudeControl).some(k => k.props?.['data-ft-sharing-provider-state'] === 'paused') && walk(claudeControl).find(k => k.props?.['data-ft-sharing-provider-toggle'] === 'claude-oauth')?.props?.['aria-checked'] === false, JSON.stringify(claudeControl ? walk(claudeControl).map(k=>k.props) : null))
+  const antiToggle = byProp(tree, 'data-ft-sharing-provider-toggle', 'google-antigravity-acp')[0]
+  check('provider toggle is role=switch aria-checked=true when on', antiToggle?.props.role === 'switch' && antiToggle?.props['aria-checked'] === true)
+
+  // toggle click: stopPropagation + SetProviderPaused(id, true) when on, must NOT open models modal
+  let stopped = false
+  calls.length = 0
+  await antiToggle.props.onClick({ stopPropagation: () => { stopped = true }, preventDefault: () => {} })
+  await new Promise(r => setTimeout(r, 5)); tree = render()
+  check('provider toggle click stops propagation', stopped === true)
+  check('provider toggle calls SetProviderPaused(google-antigravity-acp, true)', calls.some(c => c.method === 'modelAuthSharingSetProviderPaused' && c.providerId === 'google-antigravity-acp' && c.paused === true), JSON.stringify(calls.filter(c=>c.method.includes('Sharing'))))
+  check('provider toggle does NOT open OAuthModelsModal', elements(tree).filter(n => n.type && typeof n === 'object' && n.type?.name === 'OAuthModelsModal').length === 0 && byProp(tree, 'data-ft-oauth-models-modal', '1').length === 0, `modalNodes=${elements(tree).filter(n=>n.props?.['data-ft-oauth-models-modal']!==undefined).length}`)
+
+  // open modal from master bar button
+  check('sharing modal closed initially', sharingNodes(tree).length === 0)
+  byProp(tree, 'data-ft-sharing-open-modal', '1')[0].props.onClick(); tree = render()
+  check('master bar button opens FatiaoSharingModal', sharingNodes(tree).length === 1, `count=${sharingNodes(tree).length}`)
+  sharingNodes(tree)[0]?.props.onClose(); tree = render()
+  check('sharing modal onClose closes it', sharingNodes(tree).length === 0)
+
+  // open modal from FatiaoAI balance popover menu item
+  byType(tree, 'popover').find(n => walk(n).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] === '1'))?.props.onOpenChange(true); tree = render()
+  check('balance popover menu item [data-ft-oauth-fatiao-sharing-earnings] present', byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1').length === 1, `count=${byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1').length}`)
+  check('balance popover menu item is role=menuitem with localized label', byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1')[0]?.props.role === 'menuitem' && texts(walk(byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1')[0])).join('') === t('en', 'oauth.sharing.openEarnings'))
+  byProp(tree, 'data-ft-oauth-fatiao-sharing-earnings', '1')[0].props.onClick(); tree = render()
+  check('popover menu item opens FatiaoSharingModal', sharingNodes(tree).length === 1)
+  sharingNodes(tree)[0]?.props.onClose(); tree = render()
+
+  // provider toggle error path
+  sharingSetProviderPausedHandler = async () => ({ ok: false, message: 'provider boom' })
+  calls.length = 0
+  const anyToggle = byProp(tree, 'data-ft-sharing-provider-toggle', 'claude-oauth')[0]
+  await anyToggle.props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
+  await new Promise(r => setTimeout(r, 5)); tree = render()
+  check('failed provider toggle shows inline error', texts(tree).join(' ').includes('provider boom'))
+  check('failed provider toggle called SetProviderPaused(claude-oauth, false)', calls.some(c => c.method === 'modelAuthSharingSetProviderPaused' && c.providerId === 'claude-oauth' && c.paused === false), JSON.stringify(calls.filter(c=>c.method.includes('Sharing'))))
+
+  // zh two-state labels
+  sharingSnapshot = defaultSharingSnapshot({ enabled: false, state: 'paused' })
+  setLocale('zh'); Runtime.reset(); tree = await mount()
+  await new Promise(r => setTimeout(r, 5)); tree = render()
+  const zhBadge = elements(tree).find(n => n.props?.['data-ft-sharing-master-state'] === 'paused')
+  check('zh master badge renders exactly 暂停', !!zhBadge && texts(walk(zhBadge)).join('') === '暂停', JSON.stringify(zhBadge ? texts(walk(zhBadge)) : null))
+  setLocale('en')
+  // source guard: no intermediate state strings in section render path
+  const sectionSrcF9 = readFileSync(join(HERE, 'OAuthProvidersSection.tsx'), 'utf8')
+  check('section source contains two-state badge derivation only', /data-ft-sharing-master-state=\{sharingMasterState\(sharingStatus\)\}/.test(sectionSrcF9) && /data-ft-sharing-provider-state=\{providerState\}/.test(sectionSrcF9))
+  // earnings: null must render safely (optional chaining) and not throw
+  sharingSnapshot = defaultSharingSnapshot({ earnings: null })
+  for (const l of eventListeners.slice()) l({ type: 'fatiaoai_sharing_changed', status: sharingSnapshot })
+  tree = render()
+  check('earnings: null renders master bar safely with $0.00 summary',
+    byProp(tree, 'data-ft-sharing-master-bar', '1').length === 1 &&
+    texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0] ?? { children: [] })).join('').includes('$0.00'),
+    JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0] ?? { children: [] }))))
+  delete window.api.modelAuthSharingGetStatus
+  delete window.api.modelAuthSharingSetEnabled
+  delete window.api.modelAuthSharingSetProviderPaused
+  delete window.api.modelAuthSharingRequestPayout
+  delete window.api.modelAuthSharingTransferToBalance
+}
 
 console.log('\n=== SUMMARY ===')
 console.log(`${passed} passed, ${failed} failed`)

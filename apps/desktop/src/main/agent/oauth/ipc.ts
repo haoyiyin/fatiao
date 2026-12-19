@@ -26,6 +26,11 @@ import {
   addOAuthCustomModel,
   removeOAuthModel,
   restoreOAuthModel,
+  sharingGetStatus,
+  sharingSetEnabled,
+  sharingSetProviderPaused,
+  sharingRequestPayout,
+  sharingTransferToBalance,
 } from './index'
 import { invalidateModelAuthRuntime } from '../modelAuth'
 import { createAuthInteraction } from '../modelAuthInteraction'
@@ -352,6 +357,47 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
   })
 
   // ── modelAuth:oauthRestoreModel ──
+  ipcMain.handle('modelAuth:sharingGetStatus', async (e, params?: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({ refresh: z.boolean().optional() }).safeParse(params ?? {})
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingGetStatus({ refresh: parsed.data.refresh }))
+    } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
+  ipcMain.handle('modelAuth:sharingSetEnabled', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({ enabled: z.boolean() }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingSetEnabled(parsed.data.enabled))
+    } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
+  ipcMain.handle('modelAuth:sharingSetProviderPaused', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({ providerId: z.string().min(1), paused: z.boolean() }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingSetProviderPaused(parsed.data.providerId, parsed.data.paused))
+    } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
+  ipcMain.handle('modelAuth:sharingRequestPayout', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({ amountUsd: z.string().min(1), destinationAddress: z.string().min(1), idempotencyKey: z.string().min(1).max(128).optional() }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingRequestPayout(parsed.data))
+    } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
+  ipcMain.handle('modelAuth:sharingTransferToBalance', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!checkSender(e)) return failure('Untrusted sender')
+    try {
+      const parsed = z.object({ amountUsd: z.string().min(1), idempotencyKey: z.string().min(1).max(128).optional() }).safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+      return success(await sharingTransferToBalance(parsed.data))
+    } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
+  })
+
   ipcMain.handle('modelAuth:oauthRestoreModel', async (e, params: unknown): Promise<Result<unknown>> => {
     if (!checkSender(e)) return failure('Untrusted sender')
     try {

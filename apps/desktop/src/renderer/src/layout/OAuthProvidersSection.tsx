@@ -5,6 +5,12 @@ import { t } from '../i18n/i18n'
 import { QuotaRing } from './QuotaRing'
 import { OAuthModelsModal } from './OAuthModelsModal'
 import { FatiaoTopupModal } from './FatiaoTopupModal'
+import {
+  FatiaoSharingModal,
+  normalizeSharingSnapshot,
+  sharingMasterState,
+  sharingProviderState,
+} from './FatiaoSharingModal'
 import SteamBonusBanner from './SteamBonusBanner'
 import {
   DEFAULT_OAUTH_PROVIDER_CATALOG,
@@ -133,6 +139,22 @@ export function OAuthProvidersSection(
   const [topupOpen, setTopupOpen] = useState(false)
   /** Unified FatiaoAI balance popover (Top Up / Pricing / Usage Details / Docs). */
   const [fatiaoMenuOpen, setFatiaoMenuOpen] = useState(false)
+  /** FatiaoAI model-sharing snapshot + earnings modal (Lane B2 renderer). */
+  const [sharingStatus, setSharingStatus] = useState<FatiaoSharingStatusSnapshot | null>(null)
+  const [sharingOpen, setSharingOpen] = useState(false)
+  const [sharingBusy, setSharingBusy] = useState(false)
+  const [sharingError, setSharingError] = useState<string | null>(null)
+  const [busyProviderIds, setBusyProviderIds] = useState<Record<string, boolean>>({})
+  const loadSharingStatus = useCallback(async (refresh = false) => {
+    if (typeof window.api.modelAuthSharingGetStatus !== 'function') return null
+    try {
+      const snapshot = normalizeSharingSnapshot(await window.api.modelAuthSharingGetStatus({ refresh }))
+      if (snapshot) setSharingStatus(snapshot)
+      return snapshot
+    } catch {
+      return null
+    }
+  }, [])
 
   const hasActiveCooldowns = Object.keys(cooldowns).length > 0
   useEffect(() => {
@@ -192,12 +214,18 @@ export function OAuthProvidersSection(
   useEffect(() => {
     fetchProviders()
     subscribeQuotas(true)
+    void loadSharingStatus(false)
 
     const unsubAll = window.api.onModelAuthEvent((payload) => {
-      const ev = payload as { type?: string; providerId?: string; snapshot?: QuotaSnapshotView; message?: string; userCode?: string; code?: string; verificationUri?: string; verificationUrl?: string; url?: string }
-      if (ev.type === 'oauth_providers_changed') {
+      const ev = payload as { type?: string; providerId?: string; status?: unknown; sharing?: unknown; snapshot?: QuotaSnapshotView; message?: string; userCode?: string; code?: string; verificationUri?: string; verificationUrl?: string; url?: string }
+      if (ev.type === 'fatiaoai_sharing_changed') {
+        const snapshot = normalizeSharingSnapshot(ev.status ?? ev.sharing ?? payload)
+        if (snapshot) setSharingStatus(snapshot)
+        else void loadSharingStatus(true)
+      } else if (ev.type === 'oauth_providers_changed') {
         fetchProviders()
         subscribeQuotas(true)
+        void loadSharingStatus(true)
       } else if (ev.type === 'oauth_quota_updated') {
         const pid = ev.providerId ?? ev.snapshot?.providerId
         const snap = ev.snapshot
@@ -258,7 +286,7 @@ export function OAuthProvidersSection(
       unsubPrompt()
       subscribeQuotas(false)
     }
-  }, [fetchProviders, subscribeQuotas])
+  }, [fetchProviders, subscribeQuotas, loadSharingStatus])
 
   // Steam ownership decides the default FatiaoAI mode. A user who already
   // picked a mode keeps it (the probe is async and may resolve after a click).
@@ -580,7 +608,7 @@ export function OAuthProvidersSection(
   }
 
   const handleSignOut = async (id: string) => {
-    if (id === FATIAOAI_OAUTH_PROVIDER_ID) setFatiaoMenuOpen(false)
+    if (id === FATIAOAI_OAUTH_PROVIDER_ID) { setFatiaoMenuOpen(false); setSharingOpen(false) }
     try {
       await window.api.modelAuthOAuthLogout(id)
     } catch {}
@@ -619,6 +647,58 @@ export function OAuthProvidersSection(
     } catch {}
     await fetchProviders()
   }, [fetchProviders])
+
+  const handleSharingMasterToggle = useCallback(async () => {
+    if (sharingBusy) return
+    if (typeof window.api.modelAuthSharingSetEnabled !== 'function') return
+    const nextEnabled = sharingMasterState(sharingStatus) !== 'on'
+    setSharingBusy(true)
+    setSharingError(null)
+    try {
+      const raw = await window.api.modelAuthSharingSetEnabled(nextEnabled)
+      const snapshot = normalizeSharingSnapshot(raw)
+      const outer = raw as { ok?: boolean; message?: string } | null
+      if (outer?.ok === false) {
+        setSharingError(outer.message || t(locale, 'oauth.sharing.errorGeneric'))
+        return
+      }
+      if (snapshot) {
+        setSharingStatus(snapshot)
+      } else {
+        await loadSharingStatus(true)
+      }
+    } catch {
+      setSharingError(t(locale, 'oauth.sharing.errorGeneric'))
+    } finally {
+      setSharingBusy(false)
+    }
+  }, [loadSharingStatus, locale, sharingBusy, sharingStatus])
+
+  const handleSharingProviderToggle = useCallback(async (providerId: string) => {
+    if (busyProviderIds[providerId]) return
+    if (typeof window.api.modelAuthSharingSetProviderPaused !== 'function') return
+    const currentlyOn = sharingProviderState(sharingStatus, providerId) === 'on'
+    setBusyProviderIds(prev => ({ ...prev, [providerId]: true }))
+    setSharingError(null)
+    try {
+      const raw = await window.api.modelAuthSharingSetProviderPaused(providerId, currentlyOn)
+      const outer = raw as { ok?: boolean; message?: string } | null
+      if (outer?.ok === false) {
+        setSharingError(outer.message || t(locale, 'oauth.sharing.errorGeneric'))
+        return
+      }
+      const snapshot = normalizeSharingSnapshot(raw)
+      if (snapshot) {
+        setSharingStatus(snapshot)
+      } else {
+        await loadSharingStatus(true)
+      }
+    } catch {
+      setSharingError(t(locale, 'oauth.sharing.errorGeneric'))
+    } finally {
+      setBusyProviderIds(prev => ({ ...prev, [providerId]: false }))
+    }
+  }, [busyProviderIds, loadSharingStatus, locale, sharingStatus])
 
   const handleCancel = async () => {
     const providerId = pending?.providerId ?? prompt?.providerId ?? selectedProviderId
@@ -748,6 +828,10 @@ export function OAuthProvidersSection(
   useEffect(() => {
     if (!fatiaoActiveConnected) setFatiaoMenuOpen(false)
   }, [fatiaoActiveConnected])
+  useEffect(() => {
+    if (!fatiaoActiveConnected) return
+    void loadSharingStatus(false)
+  }, [fatiaoActiveConnected, loadSharingStatus])
   const renderFatiaoBalanceTrigger = () => {
     const snapshot = fatiaoStatusInfo?.snapshot
     const fatiaoBalance = extractFatiaoBalanceView(snapshot)
@@ -841,6 +925,15 @@ export function OAuthProvidersSection(
             onClick={() => closeMenuAndRun(() => { void openExternal(buildFatiaoWebUrl('/docs', locale)) })}
           >
             {t(locale, 'oauth.fatiao.links.docs')}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="ft-fatiao-balance-menu-item"
+            data-ft-oauth-fatiao-sharing-earnings="1"
+            onClick={() => closeMenuAndRun(() => { setSharingOpen(true); void loadSharingStatus(true) })}
+          >
+            {t(locale, 'oauth.sharing.openEarnings')}
           </button>
         </div>
       </div>
@@ -1040,6 +1133,41 @@ export function OAuthProvidersSection(
               {t(locale, 'oauth.actions.signout')}
             </button>
           </div>
+        </div>
+      )}
+      {fatiaoRowVisible && fatiaoStatusInfo && (
+        <div className="ft-sharing-bar" data-ft-sharing-master-bar="1">
+          <span className="ft-sharing-bar-label">{t(locale, 'oauth.sharing.masterLabel')}</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={sharingMasterState(sharingStatus) === 'on'}
+            aria-label={t(locale, 'oauth.sharing.masterLabel')}
+            className="ft-sharing-master-toggle"
+            data-ft-sharing-master-toggle="1"
+            disabled={sharingBusy || typeof window.api.modelAuthSharingSetEnabled !== 'function'}
+            onClick={() => { void handleSharingMasterToggle() }}
+          >
+            <span className="ft-sharing-toggle-thumb" aria-hidden="true" />
+          </button>
+          <span
+            className={`ft-sharing-badge ft-sharing-badge--${sharingMasterState(sharingStatus)}`}
+            data-ft-sharing-master-state={sharingMasterState(sharingStatus)}
+          >
+            {sharingMasterState(sharingStatus) === 'on' ? t(locale, 'oauth.sharing.statusOn') : t(locale, 'oauth.sharing.statusPaused')}
+          </span>
+          <span className="ft-sharing-earnings" data-ft-sharing-earnings-amount="1">
+            {t(locale, 'oauth.sharing.earningsSummary', { amount: formatUsdAmount(sharingStatus?.earnings?.availableUsd ?? 0) })}
+          </span>
+          <button
+            type="button"
+            className="ft-oauth-btn ft-oauth-btn-ghost"
+            data-ft-sharing-open-modal="1"
+            onClick={() => { setSharingOpen(true); void loadSharingStatus(true) }}
+          >
+            {t(locale, 'oauth.sharing.openEarnings')}
+          </button>
+          {sharingError && <span className="ft-oauth-error ft-sharing-error-inline" data-ft-sharing-error="1" role="alert">{sharingError}</span>}
         </div>
       )}
       {fatiaoLoginOpen && (!fatiaoActiveConnected || fatiaoMode === 'steam_bind') && (
@@ -1531,6 +1659,31 @@ export function OAuthProvidersSection(
                   )}
                 </div>
                 <div className="ft-oauth-row-actions">
+                  {(() => {
+                    const providerState = sharingProviderState(sharingStatus, row.id!)
+                    return (
+                      <span className="ft-sharing-provider-control" data-ft-sharing-provider-control={row.id!}>
+                        <span
+                          className={`ft-sharing-badge ft-sharing-badge--${providerState}`}
+                          data-ft-sharing-provider-state={providerState}
+                        >
+                          {providerState === 'on' ? t(locale, 'oauth.sharing.statusOn') : t(locale, 'oauth.sharing.statusPaused')}
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={providerState === 'on'}
+                          aria-label={t(locale, 'oauth.sharing.providerToggleAria', { name: row.displayName })}
+                          className="ft-sharing-provider-toggle"
+                          data-ft-sharing-provider-toggle={row.id!}
+                          disabled={Boolean(busyProviderIds[row.id!]) || typeof window.api.modelAuthSharingSetProviderPaused !== 'function'}
+                          onClick={(e) => { e.stopPropagation(); void handleSharingProviderToggle(row.id!) }}
+                        >
+                          <span className="ft-sharing-toggle-thumb" aria-hidden="true" />
+                        </button>
+                      </span>
+                    )
+                  })()}
                   <button
                     type="button"
                     className="ft-oauth-btn ft-oauth-btn-ghost"
@@ -1604,6 +1757,16 @@ export function OAuthProvidersSection(
           balanceView={fatiaoBalanceView}
           onClose={() => setTopupOpen(false)}
           onCompleted={handleTopupCompleted}
+        />
+      )}
+      {sharingOpen && (
+        <FatiaoSharingModal
+          open={sharingOpen}
+          locale={locale}
+          status={sharingStatus}
+          onClose={() => setSharingOpen(false)}
+          onStatusUpdated={(snapshot) => setSharingStatus(snapshot)}
+          onBalanceChanged={() => { void handleTopupCompleted() }}
         />
       )}
     </div>
