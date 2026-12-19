@@ -8,6 +8,54 @@
 
 export type SharingDisplayState = 'on' | 'paused'
 
+export const DEFAULT_PROVIDER_MAX_CONCURRENCY = 3
+export const DEFAULT_PROVIDER_MAX_RPM = 20
+export const MIN_PROVIDER_MAX_CONCURRENCY = 1
+export const MAX_PROVIDER_MAX_CONCURRENCY = 16
+export const MIN_PROVIDER_MAX_RPM = 1
+export const MAX_PROVIDER_MAX_RPM = 120
+export const CHATGPT_PROBE_COOLDOWN_MS = 10 * 60 * 1000
+
+export type ProviderSharingLimits = {
+  maxConcurrency: number
+  maxRpm: number
+}
+
+export type ChatgptDowngradeStatus = {
+  downgraded: boolean
+  requestedModel?: string
+  actualModel?: string
+  reason?: string
+  detectedAt?: string
+  source?: 'passive' | 'probe'
+  lastProbeAt?: string
+  probeCooldownUntil?: string
+}
+
+export type ChatgptObservation = {
+  kind: 'downgraded' | 'healthy'
+  requestedModel: string
+  actualModel?: string
+  reason?: string
+  source: 'passive' | 'probe'
+  observedAt: string
+}
+
+export type ChatgptProbeResult = {
+  downgraded: boolean
+  requestedModel: string
+  actualModel?: string
+  reason?: string
+  ttftMs?: number
+  reasoningTokens?: number
+}
+
+export type ProtocolConfigUpdate = {
+  codexClientVersion?: string
+  claudeClientVersion?: string
+  ompClientVersion?: string
+}
+
 export type FatiaoSharingProviderItem = {
   providerId: string
   displayName: string
@@ -16,6 +64,10 @@ export type FatiaoSharingProviderItem = {
   paused: boolean
   matchedModelCount: number
   matchedModels: string[]
+  maxConcurrency: number
+  maxRpm: number
+  autoPauseReason?: string
+  downgrade?: ChatgptDowngradeStatus
 }
 
 export type FatiaoSharingEarningsSummary = {
@@ -59,6 +111,7 @@ export type FatiaoSharingStatusSnapshot = {
   earnings: FatiaoSharingEarningsSummary | null
   payouts: FatiaoSharingPayoutItem[]
   transfers: FatiaoSharingTransferItem[]
+  chatgptDowngrade?: ChatgptDowngradeStatus
   error?: string
 }
 

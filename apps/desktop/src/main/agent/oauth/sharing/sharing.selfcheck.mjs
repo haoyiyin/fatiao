@@ -10,12 +10,13 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { ELIGIBLE_PROVIDER_IDS, matchSharableModels, modelsCanonicallyEqual } from './modelMatcher.ts'
 import { SharingManager, usdDecimalToUnits, fatiaoWsUrlFromOrigin } from './sharingManager.ts'
+import { CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM } from './types.ts'
 
 let n = 0
 const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++ }
@@ -28,8 +29,11 @@ async function waitFor(fn, timeout = 4000) {
 }
 
 // ── model matching ──
-eq(ELIGIBLE_PROVIDER_IDS.length, 9)
-ok(ELIGIBLE_PROVIDER_IDS.includes('google-antigravity-acp'))
+eq(ELIGIBLE_PROVIDER_IDS.length, 5)
+deep(
+  [...ELIGIBLE_PROVIDER_IDS].sort(),
+  ['chatgpt-api', 'claude-oauth', 'deepseek-oauth', 'google-antigravity-acp', 'omp-pass'],
+)
 ok(!ELIGIBLE_PROVIDER_IDS.includes('fatiaoai-oauth'))
 deep(matchSharableModels('fatiaoai-oauth', [{ id: 'claude-sonnet-4-6' }], ['claude-sonnet-4.6']), [])
 {
@@ -54,10 +58,31 @@ deep(matchSharableModels('chatgpt-api', [{ id: 'gpt-5.5' }], [{ id: 'gpt-5.5', p
 deep(matchSharableModels('deepseek-oauth', [{ id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', api: 'anthropic-messages' }], ['deepseek-v4.1-flash']), [])
 deep(matchSharableModels('chatgpt-api', [{ id: 'gpt-5.6-luna-free-auto', name: 'GPT-5.6 Luna' }], ['gpt-5.6-luna']), [])
 deep(matchSharableModels('claude-oauth', [{ id: 'claude-sonnet-4.6', name: 'Claude Opus 4.6', api: 'anthropic-messages' }], ['claude-opus-4.6']), [])
-// all 9 eligible
+// omp-pass `<vendor>/<model>` ids strip vendor prefixes through canonical matching
 {
-  const ids = ['claude-oauth', 'chatgpt-api', 'deepseek-oauth', 'minimax-oauth', 'kimi-oauth', 'github-copilot', 'grok-oauth', 'nous-portal', 'google-antigravity-acp']
+  const m = matchSharableModels(
+    'omp-pass',
+    [
+      { id: 'anthropic/claude-opus-5-5', api: 'anthropic-messages' },
+      { id: 'openai/gpt-6.3-astra', api: 'openai-completions' },
+      { id: 'deepseek/deepseek-v4.1-flash', api: 'anthropic-messages' },
+    ],
+    ['claude-opus-5-5', 'gpt-6.3-astra', 'deepseek-v4.1-flash'],
+  )
+  eq(m.length, 3)
+  eq(m.find((x) => x.upstreamModelId === 'anthropic/claude-opus-5-5')?.catalogModelId, 'claude-opus-5-5')
+  eq(m.find((x) => x.upstreamModelId === 'openai/gpt-6.3-astra')?.catalogModelId, 'gpt-6.3-astra')
+  eq(m.find((x) => x.upstreamModelId === 'deepseek/deepseek-v4.1-flash')?.catalogModelId, 'deepseek-v4.1-flash')
+}
+// exactly the 5 eligible providers may map; former providers are excluded
+{
+  const ids = ['claude-oauth', 'chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass']
   for (const id of ids) ok(matchSharableModels(id, [{ id: 'm-1' }], ['m-1']).length === 1, id)
+  const excluded = ['github-copilot', 'minimax-oauth', 'kimi-oauth', 'grok-oauth', 'nous-portal', 'fatiaoai-oauth']
+  for (const id of excluded) {
+    ok(!ELIGIBLE_PROVIDER_IDS.includes(id), `not eligible: ${id}`)
+    deep(matchSharableModels(id, [{ id: 'm-1' }], ['m-1']), [], `excluded mapping: ${id}`)
+  }
 }
 
 // ── decimal math ──
@@ -107,8 +132,15 @@ function decodeFrames(state, chunk) {
 
 const tmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-'))
 const store = new Map()
-let settings = { enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: 2 }
+let settings = { enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY, providerLimits: {} }
 let accessToken = 'fatiao-access'
+let nowMs = Date.now()
+let claudeGate = null
+let passiveResponder = null
+let probeCalls = 0
+let probeResult = { downgraded: false, requestedModel: 'gpt-5.5' }
+let protocolConfig = null
+const force403 = new Set()
 const SHARABLE = ['claude-sonnet-4.6', 'gpt-5.5', 'model-m1']
 const PROVIDERS = [
   { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, defaultApi: 'anthropic-messages' },
@@ -183,7 +215,7 @@ server.on('upgrade', (req, socket) => {
       const msg = JSON.parse(text)
       if (msg.type === 'provider.hello') {
         // Long interval: any heartbeat observed quickly proves platform.welcome sends one immediately.
-        sendRaw(socket, JSON.stringify({ type: 'platform.welcome', heartbeat_interval_ms: 60000 }))
+        sendRaw(socket, JSON.stringify({ type: 'platform.welcome', heartbeat_interval_ms: 60000, protocol_config: { codex_client_version: '1.2.3', claude_client_version: '2.3.4', omp_client_version: '3.4.5' } }))
         // request a non-streaming claude turn (openai vendor -> anthropic adapter translation)
         setTimeout(() => sendRaw(socket, JSON.stringify({ type: 'platform.request', request_id: 'req1', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [{ role: 'user', content: 'hi' }], stream: false } })), 30)
         // top-level stream:true with body omitting stream must still stream
@@ -213,9 +245,21 @@ const mgr = new SharingManager({
   refreshFatiaoQuota: async () => { quotaRefreshed++ },
   getSettings: () => settings,
   setSettings: (p) => { settings = { ...settings, ...p, pausedProviders: { ...settings.pausedProviders, ...(p.pausedProviders ?? {}) } }; return settings },
+  nowFn: () => nowMs,
+  runChatgptProbe: async () => { probeCalls += 1; return probeResult },
+  onProtocolConfig: (cfg) => { protocolConfig = cfg },
+  onPassiveResponse: async (providerId, res) => {
+    if (typeof passiveResponder === 'function') return await passiveResponder(providerId, res)
+    return null
+  },
   callAdapter: async (providerId, { path, body }) => {
     const b = JSON.parse(new TextDecoder().decode(body))
     eq(b.model, providerId === 'claude-oauth' ? 'claude-sonnet-4-6' : b.model)
+    if (force403.has(providerId)) return new Response('{}', { status: 403, headers: { 'content-type': 'application/json' } })
+    if (claudeGate && providerId === 'claude-oauth') {
+      const gate = claudeGate
+      if (!gate.started) { gate.started = true; await gate.promise }
+    }
     if (path === '/v1/messages') {
       if (b.stream === true) {
         streamCallCount += 1
@@ -238,8 +282,9 @@ const mgr = new SharingManager({
 
 try {
   const st0 = await mgr.getStatus()
-  eq(st0.state, 'paused'); eq(st0.providers.length, 9)
+  eq(st0.state, 'paused'); eq(st0.providers.length, 5)
   ok(st0.providers.every((p) => p.state === 'on' || p.state === 'paused'))
+  ok(st0.providers.every((p) => p.maxConcurrency === DEFAULT_PROVIDER_MAX_CONCURRENCY && p.maxRpm === DEFAULT_PROVIDER_MAX_RPM))
   eq(st0.providers.find((p) => p.providerId === 'fatiaoai-oauth'), undefined)
 
   const st1 = await mgr.setEnabled(true)
@@ -256,10 +301,30 @@ try {
   deep(Object.keys(sonnetModel).sort(), ['maxConcurrency', 'modelId', 'supportsStreaming', 'supportsTools', 'vendors'])
   deep(sonnetModel.vendors, ['openai', 'anthropic'])
   eq(sonnetModel.supportsStreaming, true); eq(sonnetModel.supportsTools, true)
-  eq(sonnetModel.maxConcurrency, 2)
+  eq(sonnetModel.maxConcurrency, 3) // default per-provider maxConcurrency
   const m1Model = syncBody.models.find((m) => m.modelId === 'model-m1')
   ok(m1Model, 'deduped model-m1 included')
-  eq(m1Model.maxConcurrency, 4) // two distinct unpaused adapters * 2
+  eq(m1Model.maxConcurrency, 6) // two distinct unpaused adapters * default 3
+  eq(mgr.getProviderLimits('claude-oauth').maxConcurrency, 3)
+  eq(mgr.getProviderLimits('claude-oauth').maxRpm, 20)
+  const stLimits = await mgr.setProviderLimits('claude-oauth', { maxConcurrency: 4, maxRpm: 10 })
+  eq(stLimits.providers.find((p) => p.providerId === 'claude-oauth').maxConcurrency, 4)
+  eq(stLimits.providers.find((p) => p.providerId === 'claude-oauth').maxRpm, 10)
+  eq(settings.providerLimits['claude-oauth'].maxConcurrency, 4)
+  eq(settings.providerLimits['claude-oauth'].maxRpm, 10)
+  const limitsSync = syncBodies[syncBodies.length - 1]
+  eq(limitsSync.models.find((m) => m.modelId === 'claude-sonnet-4.6').maxConcurrency, 4)
+  for (const [mc, rpm] of [[0, 20], [17, 20], [3, 0], [3, 121]]) {
+    let rejected = false
+    try { await mgr.setProviderLimits('claude-oauth', { maxConcurrency: mc, maxRpm: rpm }) } catch { rejected = true }
+    ok(rejected, `limits rejected ${mc}/${rpm}`)
+  }
+  {
+    let rejected = false
+    try { await mgr.setProviderLimits('fatiaoai-oauth', { maxConcurrency: 3, maxRpm: 20 }) } catch { rejected = true }
+    ok(rejected, 'ineligible provider limits rejected')
+  }
+  await mgr.setProviderLimits('claude-oauth', { maxConcurrency: 3, maxRpm: 20 })
   // status top-level shareBps + payout history fetch
   eq(st1.earnings.shareBps, 8000)
   eq(st1.payouts.length, 1); eq(st1.payouts[0].id, 'po-hist-1')
@@ -280,6 +345,8 @@ try {
   await waitFor(() => received.some((m) => m.type === 'provider.heartbeat'))
   const hb = received.find((m) => m.type === 'provider.heartbeat')
   eq(hb.sequence, 1); eq(hb.accepting_sessions, true)
+  await waitFor(() => protocolConfig !== null)
+  deep(protocolConfig, { codexClientVersion: '1.2.3', claudeClientVersion: '2.3.4', ompClientVersion: '3.4.5' })
   await waitFor(() => received.some((m) => m.type === 'provider.response'))
   const resp = received.find((m) => m.type === 'provider.response')
   eq(resp.usage.input_tokens, 3); eq(resp.body.choices[0].message.content, 'hello')
@@ -349,6 +416,145 @@ try {
   try { await mgr.transferToBalance({ amountUsd: '1', idempotencyKey: 'idem-bad' }) } catch (e) { transferErr = String(e?.message ?? e) }
   ok(transferErr.includes('E_INSUFFICIENT_EARNINGS') && transferErr.includes('not enough available earnings'), 'transfer backend error surfaced: ' + transferErr)
 
+  // ── per-provider concurrency + sliding RPM caps ──
+  await mgr.setProviderPaused('claude-oauth', false)
+  await mgr.setProviderLimits('claude-oauth', { maxConcurrency: 1, maxRpm: 120 })
+  nowMs += 61_000
+  let releaseGate = null
+  const gatePromise = new Promise((resolve) => { releaseGate = resolve })
+  claudeGate = { started: false, promise: gatePromise }
+  await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: 'req-conc-1', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [], stream: false } }))
+  await waitFor(() => claudeGate?.started === true)
+  await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: 'req-conc-2', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [], stream: false } }))
+  await waitFor(() => received.some((m) => m.type === 'provider.error' && m.request_id === 'req-conc-2'))
+  const concErr = received.find((m) => m.type === 'provider.error' && m.request_id === 'req-conc-2')
+  eq(concErr.code, 'busy')
+  eq(concErr.message, 'provider concurrency limit reached')
+  releaseGate()
+  claudeGate = null
+  await waitFor(() => received.some((m) => m.type === 'provider.response' && m.request_id === 'req-conc-1'))
+
+  await mgr.setProviderLimits('claude-oauth', { maxConcurrency: 16, maxRpm: 1 })
+  nowMs += 61_000
+  await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: 'req-rpm-1', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [], stream: false } }))
+  await waitFor(() => received.some((m) => m.type === 'provider.response' && m.request_id === 'req-rpm-1'))
+  await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: 'req-rpm-2', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [], stream: false } }))
+  await waitFor(() => received.some((m) => m.type === 'provider.error' && m.request_id === 'req-rpm-2'))
+  const rpmErr = received.find((m) => m.type === 'provider.error' && m.request_id === 'req-rpm-2')
+  eq(rpmErr.code, 'busy')
+  eq(rpmErr.message, 'provider rpm limit reached')
+
+  // ── passive quota >= 95% backs off provider until reset ──
+  await mgr.setProviderLimits('claude-oauth', { maxConcurrency: 3, maxRpm: 20 })
+  nowMs += 61_000
+  const quotaResetAt = new Date(nowMs + 60 * 60 * 1000).toISOString()
+  passiveResponder = (providerId) => providerId === 'claude-oauth'
+    ? { providerId: 'claude-oauth', status: 'ok', windows: [{ id: 'primary', name: '5h', used: 96, status: 'rejected', resetsAt: quotaResetAt }], source: 'passive', readAt: new Date(nowMs).toISOString() }
+    : null
+  await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: 'req-quota-1', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [], stream: false } }))
+  await waitFor(() => received.some((m) => m.type === 'provider.response' && m.request_id === 'req-quota-1'))
+  const stQuota = await mgr.getStatus()
+  const claudeQuota = stQuota.providers.find((p) => p.providerId === 'claude-oauth')
+  eq(claudeQuota.autoPauseReason, 'quota_threshold')
+  await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: 'req-quota-2', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [], stream: false } }))
+  await waitFor(() => received.some((m) => m.type === 'provider.error' && m.request_id === 'req-quota-2'))
+  const quotaErr = received.find((m) => m.type === 'provider.error' && m.request_id === 'req-quota-2')
+  eq(quotaErr.code, 'busy')
+  passiveResponder = null
+
+  // ── ChatGPT downgrade: auto-pause, lockout, passive recovery, manual probe ──
+  await mgr.handleChatgptObservation({
+    kind: 'downgraded',
+    requestedModel: 'gpt-5.5',
+    actualModel: 'gpt-4o-mini',
+    reason: 'model_downgraded',
+    source: 'passive',
+    observedAt: new Date(nowMs).toISOString(),
+  })
+  eq(settings.pausedProviders['chatgpt-api'], true)
+  eq(settings.chatgptDowngrade?.downgraded, true)
+  eq(settings.chatgptDowngrade?.requestedModel, 'gpt-5.5')
+  eq(settings.chatgptDowngrade?.actualModel, 'gpt-4o-mini')
+  eq(settings.chatgptDowngrade?.source, 'passive')
+  ok(!syncBodies[syncBodies.length - 1].models.some((m) => m.modelId === 'gpt-5.5'), 'downgraded chatgpt model not synced')
+  const stDowngrade = await mgr.getStatus()
+  const chatgptDowngraded = stDowngrade.providers.find((p) => p.providerId === 'chatgpt-api')
+  eq(chatgptDowngraded.paused, true)
+  eq(chatgptDowngraded.state, 'paused')
+  eq(chatgptDowngraded.downgrade?.downgraded, true)
+  eq(stDowngrade.chatgptDowngrade?.downgraded, true)
+  let lockErr = ''
+  try { await mgr.setProviderPaused('chatgpt-api', false) } catch (e) { lockErr = String(e?.message ?? e) }
+  ok(lockErr.includes('ChatGPT downgrade detected; re-check before enabling sharing'), 'lockout message: ' + lockErr)
+  eq(settings.pausedProviders['chatgpt-api'], true)
+  {
+    const allPaused = { ...(settings.pausedProviders ?? {}) }
+    for (const p of PROVIDERS) if (p.signedIn && ELIGIBLE_PROVIDER_IDS.includes(p.providerId)) allPaused[p.providerId] = true
+    settings = { ...settings, pausedProviders: allPaused }
+  }
+  const stEnableWhileDowngraded = await mgr.setEnabled(true)
+  eq(stEnableWhileDowngraded.providers.find((p) => p.providerId === 'chatgpt-api').paused, true)
+  eq(stEnableWhileDowngraded.providers.find((p) => p.providerId === 'chatgpt-api').state, 'paused')
+  eq(settings.pausedProviders['chatgpt-api'], true)
+  eq(settings.pausedProviders['claude-oauth'], false)
+
+  await mgr.handleChatgptObservation({
+    kind: 'healthy',
+    requestedModel: 'gpt-5.5',
+    actualModel: 'gpt-5.5',
+    source: 'passive',
+    observedAt: new Date(nowMs).toISOString(),
+  })
+  eq(settings.chatgptDowngrade?.downgraded, false)
+  eq(settings.pausedProviders['chatgpt-api'], true, 'passive recovery does not auto-enable chatgpt')
+  const stHealthy = await mgr.getStatus()
+  eq(stHealthy.providers.find((p) => p.providerId === 'chatgpt-api').paused, true)
+  eq(stHealthy.providers.find((p) => p.providerId === 'chatgpt-api').downgrade?.downgraded, false)
+
+  probeResult = { downgraded: true, requestedModel: 'gpt-5.5', actualModel: 'gpt-4.1', reason: 'probe_downgraded' }
+  probeCalls = 0
+  const recheck1 = await mgr.recheckChatgptDowngrade()
+  eq(probeCalls, 1)
+  eq(recheck1.downgraded, true)
+  eq(recheck1.requestedModel, 'gpt-5.5')
+  eq(recheck1.actualModel, 'gpt-4.1')
+  eq(recheck1.reason, 'probe_downgraded')
+  eq(settings.chatgptDowngrade?.downgraded, true)
+  eq(settings.chatgptDowngrade?.source, 'probe')
+  eq(settings.pausedProviders['chatgpt-api'], true)
+  ok(typeof settings.chatgptDowngrade?.lastProbeAt === 'string')
+  ok(typeof settings.chatgptDowngrade?.probeCooldownUntil === 'string')
+  eq(recheck1.status.providers.find((p) => p.providerId === 'chatgpt-api').downgrade?.downgraded, true)
+  let cooldownErr = ''
+  try { await mgr.recheckChatgptDowngrade() } catch (e) { cooldownErr = String(e?.message ?? e) }
+  ok(/cooldown/i.test(cooldownErr) && /\d+\s*s/.test(cooldownErr), 'probe cooldown error: ' + cooldownErr)
+  eq(probeCalls, 1)
+  nowMs += CHATGPT_PROBE_COOLDOWN_MS + 1000
+  probeResult = { downgraded: false, requestedModel: 'gpt-5.5', actualModel: 'gpt-5.5' }
+  const recheck2 = await mgr.recheckChatgptDowngrade()
+  eq(probeCalls, 2)
+  eq(recheck2.downgraded, false)
+  eq(settings.chatgptDowngrade?.downgraded, false)
+  eq(settings.pausedProviders['chatgpt-api'], true, 'probe recovery does not auto-enable chatgpt')
+
+  // ── 3 consecutive 403s auto-pause provider ──
+  await mgr.setProviderPaused('google-antigravity-acp', false)
+  force403.add('google-antigravity-acp')
+  const syncBefore403 = syncBodies.length
+  for (let i = 1; i <= 3; i++) {
+    await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: `req-403-${i}`, vendor: 'openai', model_id: 'model-m1', body: { model: 'model-m1', messages: [], stream: false } }))
+    await waitFor(() => received.some((m) => m.type === 'provider.error' && m.request_id === `req-403-${i}`))
+    if (i < 3) eq(settings.pausedProviders['google-antigravity-acp'] !== true, true, 'not paused before 3rd 403')
+  }
+  await waitFor(() => settings.pausedProviders['google-antigravity-acp'] === true)
+  const st403 = await mgr.getStatus()
+  const anti403 = st403.providers.find((p) => p.providerId === 'google-antigravity-acp')
+  eq(anti403.paused, true)
+  eq(anti403.autoPauseReason, 'upstream_403_breaker')
+  ok(syncBodies.length > syncBefore403, '403 breaker triggers re-sync')
+  ok(!syncBodies[syncBodies.length - 1].models.some((m) => m.modelId === 'model-m1'), '403 breaker sync removes provider model')
+  force403.delete('google-antigravity-acp')
+
   // graceful drain closes WS
   await mgr.stopAndDrain(500)
   eq(mgr.isConnected(), false)
@@ -371,19 +577,67 @@ try {
   accessToken = 'fatiao-access'
 
   // settings roundtrip via real store module (secret never persisted)
-  const { setSettingsDataRoot, getSharingSettings, setSharingSettings } = await import('../../../settings/store.ts')
+  const { setSettingsDataRoot, getSharingSettings, setSharingSettings, getMainSettings } = await import('../../../settings/store.ts')
   setSettingsDataRoot(tmp)
-  setSharingSettings({ enabled: true, pausedProviders: { 'claude-oauth': true } })
+  setSharingSettings({
+    enabled: true,
+    pausedProviders: { 'claude-oauth': true },
+    providerLimits: { 'claude-oauth': { maxConcurrency: 5, maxRpm: 42 } },
+    chatgptDowngrade: {
+      downgraded: true,
+      requestedModel: 'gpt-5.5',
+      source: 'probe',
+      lastProbeAt: '2026-01-01T00:00:00.000Z',
+      probeCooldownUntil: '2026-01-01T00:10:00.000Z',
+    },
+  })
   const raw = readFileSync(join(tmp, 'settings.json'), 'utf8')
   ok(!raw.includes('fatiao_node_'))
-  eq(getSharingSettings().pausedProviders['claude-oauth'], true)
+  const storedSharing = getSharingSettings()
+  eq(storedSharing.pausedProviders['claude-oauth'], true)
+  eq(storedSharing.providerLimits['claude-oauth'].maxConcurrency, 5)
+  eq(storedSharing.providerLimits['claude-oauth'].maxRpm, 42)
+  eq(storedSharing.chatgptDowngrade?.downgraded, true)
+  eq(storedSharing.chatgptDowngrade?.source, 'probe')
   ok(existsSync(join(tmp, 'settings.json')))
+  // malformed sharing block must sanitize field-by-field and never reset the profile
+  {
+    const tmpBad = mkdtempSync(join(tmpdir(), 'fatiao-sharing-bad-'))
+    try {
+      writeFileSync(join(tmpBad, 'settings.json'), JSON.stringify({
+        version: 2,
+        agentSandbox: false,
+        customModels: [{ id: 'cm1', name: 'CM1', baseUrl: 'https://example.test', modelId: 'm1' }],
+        sharing: {
+          enabled: 'not-a-bool',
+          pausedProviders: 'bad',
+          maxConcurrencyPerProvider: 999,
+          providerLimits: { 'claude-oauth': { maxConcurrency: 999, maxRpm: -5 }, broken: 7 },
+          chatgptDowngrade: { downgraded: 'nope' },
+        },
+      }))
+      setSettingsDataRoot(tmpBad)
+      const main = getMainSettings()
+      eq(main.agentSandbox, false)
+      eq(main.customModels.length, 1)
+      const sanitized = getSharingSettings()
+      eq(sanitized.enabled, false)
+      deep(sanitized.pausedProviders, {})
+      eq(sanitized.maxConcurrencyPerProvider, 16)
+      eq(sanitized.providerLimits['claude-oauth'].maxConcurrency, 16)
+      eq(sanitized.providerLimits['claude-oauth'].maxRpm, 1)
+      eq(sanitized.providerLimits.broken, undefined)
+      eq(sanitized.chatgptDowngrade, undefined)
+    } finally {
+      rmSync(tmpBad, { recursive: true, force: true })
+    }
+  }
 
   // IPC + preload wiring (source pins)
   const ipcSrc = readFileSync(new URL('../ipc.ts', import.meta.url), 'utf8')
-  for (const ch of ['modelAuth:sharingGetStatus', 'modelAuth:sharingSetEnabled', 'modelAuth:sharingSetProviderPaused', 'modelAuth:sharingRequestPayout', 'modelAuth:sharingTransferToBalance']) ok(ipcSrc.includes(`'${ch}'`), ch)
+  for (const ch of ['modelAuth:sharingGetStatus', 'modelAuth:sharingSetEnabled', 'modelAuth:sharingSetProviderPaused', 'modelAuth:sharingRequestPayout', 'modelAuth:sharingTransferToBalance', 'modelAuth:sharingSetProviderLimits', 'modelAuth:sharingRecheckChatgptDowngrade']) ok(ipcSrc.includes(`'${ch}'`), ch)
   const preloadSrc = readFileSync(new URL('../../../../preload/index.ts', import.meta.url), 'utf8')
-  for (const m of ['modelAuthSharingGetStatus', 'modelAuthSharingSetEnabled', 'modelAuthSharingSetProviderPaused', 'modelAuthSharingRequestPayout', 'modelAuthSharingTransferToBalance']) ok(preloadSrc.includes(m), m)
+  for (const m of ['modelAuthSharingGetStatus', 'modelAuthSharingSetEnabled', 'modelAuthSharingSetProviderPaused', 'modelAuthSharingRequestPayout', 'modelAuthSharingTransferToBalance', 'modelAuthSharingSetProviderLimits', 'modelAuthSharingRecheckChatgptDowngrade']) ok(preloadSrc.includes(m), m)
   ok(preloadSrc.includes("'modelAuth:sharingGetStatus'"))
 } finally {
   await mgr.stopAndDrain(200).catch(() => {})

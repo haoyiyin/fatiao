@@ -6,6 +6,7 @@ import {
   type OAuthModelOverridesMap,
   type OAuthProviderModelOverrides,
 } from '../agent/oauth/modelOverrides'
+import type { ChatgptDowngradeStatus } from '../agent/oauth/sharing/types'
 
 // ── Schema ──
 
@@ -169,19 +170,105 @@ const OAuthModelOverridesField = z.unknown().transform(
   (v): OAuthModelOverridesMap => sanitizeOAuthModelOverrides(v),
 )
 
+export type SharingProviderLimitsEntry = {
+  maxConcurrency?: number
+  maxRpm?: number
+}
+
+export type SharingProviderLimitsMap = Record<string, SharingProviderLimitsEntry>
+
+function clampSharingInt(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, Math.trunc(n)))
+}
+
+function optionalClampedSharingInt(raw: unknown, min: number, max: number): number | undefined {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN
+  if (!Number.isFinite(n)) return undefined
+  return Math.min(max, Math.max(min, Math.trunc(n)))
+}
+
+function sanitizeSharingProviderLimits(raw: unknown): SharingProviderLimitsMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: SharingProviderLimitsMap = {}
+  for (const [providerId, rawEntry] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof providerId !== 'string' || providerId.length === 0 || providerId.length > 128) continue
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
+    const entry = rawEntry as Record<string, unknown>
+    const maxConcurrency = optionalClampedSharingInt(entry.maxConcurrency, 1, 16)
+    const maxRpm = optionalClampedSharingInt(entry.maxRpm, 1, 120)
+    if (maxConcurrency === undefined && maxRpm === undefined) continue
+    out[providerId] = {
+      ...(maxConcurrency !== undefined ? { maxConcurrency } : {}),
+      ...(maxRpm !== undefined ? { maxRpm } : {}),
+    }
+  }
+  return out
+}
+
+function sanitizeSharingString(raw: unknown, maxLen: number): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const s = raw.trim()
+  if (s.length === 0) return undefined
+  return s.slice(0, maxLen)
+}
+
+function sanitizeSharingChatgptDowngrade(raw: unknown): ChatgptDowngradeStatus | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const o = raw as Record<string, unknown>
+  if (typeof o.downgraded !== 'boolean') return undefined
+  const out: ChatgptDowngradeStatus = { downgraded: o.downgraded }
+  const requestedModel = sanitizeSharingString(o.requestedModel, 200)
+  const actualModel = sanitizeSharingString(o.actualModel, 200)
+  const reason = sanitizeSharingString(o.reason, 500)
+  const detectedAt = sanitizeSharingString(o.detectedAt, 64)
+  const lastProbeAt = sanitizeSharingString(o.lastProbeAt, 64)
+  const probeCooldownUntil = sanitizeSharingString(o.probeCooldownUntil, 64)
+  if (requestedModel) out.requestedModel = requestedModel
+  if (actualModel) out.actualModel = actualModel
+  if (reason) out.reason = reason
+  if (detectedAt) out.detectedAt = detectedAt
+  if (o.source === 'passive' || o.source === 'probe') out.source = o.source
+  if (lastProbeAt) out.lastProbeAt = lastProbeAt
+  if (probeCooldownUntil) out.probeCooldownUntil = probeCooldownUntil
+  return out
+}
+
 /**
  * FatiaoAI desktop model-sharing preferences (issue #73). Secret-free by
  * construction: the node enrollment secret and OAuth tokens live ONLY in
  * the sealed CredentialStore (`fatiaoai-sharing-node`), never here.
+ *
+ * Every field is sanitized on its own so a malformed/legacy sharing block can
+ * never fail `MainSettingsSchema.parse()` and reset the rest of the profile.
  */
-export const SharingSettingsSchema = z.object({
-  enabled: z.boolean().default(false),
-  pausedProviders: z.record(z.string(), z.boolean()).default({}),
-  maxConcurrencyPerProvider: z.number().int().min(1).max(16).default(2),
-  deviceId: z.string().min(1).max(96).optional(),
+const SharingSettingsInnerSchema = z.object({
+  enabled: z.unknown().transform((v): boolean => (typeof v === 'boolean' ? v : false)),
+  pausedProviders: z.unknown().transform((v): Record<string, boolean> => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
+    const out: Record<string, boolean> = {}
+    for (const [k, raw] of Object.entries(v as Record<string, unknown>)) {
+      if (typeof k === 'string' && k.length > 0 && k.length <= 128 && typeof raw === 'boolean') out[k] = raw
+    }
+    return out
+  }),
+  maxConcurrencyPerProvider: z.unknown().transform((v): number => clampSharingInt(v, 1, 16, 3)),
+  providerLimits: z.unknown().transform((v): SharingProviderLimitsMap => sanitizeSharingProviderLimits(v)),
+  chatgptDowngrade: z.unknown().transform((v): ChatgptDowngradeStatus | undefined => sanitizeSharingChatgptDowngrade(v)).optional(),
+  deviceId: z.unknown().transform((v): string | undefined => {
+    if (typeof v !== 'string') return undefined
+    const s = v.trim()
+    return s.length >= 1 && s.length <= 96 ? s : undefined
+  }).optional(),
 })
+
+export const SharingSettingsSchema = z.preprocess(
+  (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {}),
+  SharingSettingsInnerSchema,
+)
 export type SharingSettings = z.infer<typeof SharingSettingsSchema>
-export const DEFAULT_SHARING_SETTINGS: SharingSettings = { enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: 2 }
+export const DEFAULT_SHARING_SETTINGS: SharingSettings = { enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: 3, providerLimits: {} }
 
 const MainSettingsSchema = z.object({
   version: z.number().default(2),
@@ -584,11 +671,12 @@ export function setOAuthModelOverrides(
 export function getSharingSettings(): SharingSettings {
   try {
     const raw = getMainSettings().sharing
-    if (!raw) return { ...DEFAULT_SHARING_SETTINGS, pausedProviders: {} }
+    const fallback = (): SharingSettings => ({ ...DEFAULT_SHARING_SETTINGS, pausedProviders: {}, providerLimits: {} })
+    if (!raw) return fallback()
     const parsed = SharingSettingsSchema.safeParse(raw)
-    return parsed.success ? parsed.data : { ...DEFAULT_SHARING_SETTINGS, pausedProviders: {} }
+    return parsed.success ? parsed.data : fallback()
   } catch {
-    return { ...DEFAULT_SHARING_SETTINGS, pausedProviders: {} }
+    return { ...DEFAULT_SHARING_SETTINGS, pausedProviders: {}, providerLimits: {} }
   }
 }
 
