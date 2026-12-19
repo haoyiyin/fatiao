@@ -744,6 +744,8 @@
     "oauth.actions.cancel": "취소",
     "oauth.section.subtitle": "구독 계정의 실시간 할당량",
     "oauth.addLogin": "로그인",
+    "oauth.claude.riskWarning": "알림: Claude는 OAuth CLI 방식으로 로그인하며 계정 제한 또는 정지 위험이 있습니다(모델 공유가 활성화되면 위험이 더 커집니다). 주의해서 사용하세요.",
+    "oauth.claude.riskWarningShort": "알림: Claude OAuth CLI 방식은 계정 정지 가능성이 있습니다. 주의해서 사용하세요.",
     "oauth.status.expired": "만료됨",
     "oauth.status.actionRequired": "조치 필요",
     "oauth.actions.reauth": "재인증",

@@ -744,6 +744,8 @@
     "oauth.actions.cancel": "Отмена",
     "oauth.section.subtitle": "Квота аккаунтов подписок в реальном времени",
     "oauth.addLogin": "Войти",
+    "oauth.claude.riskWarning": "Примечание: Claude входит через OAuth CLI, что может нести риск ограничения или блокировки аккаунта (выше при включённом общем доступе к моделям). Используйте с осторожностью.",
+    "oauth.claude.riskWarningShort": "Примечание: Claude OAuth CLI несёт потенциальный риск блокировки аккаунта. Используйте с осторожностью.",
     "oauth.status.expired": "Истёк срок",
     "oauth.status.actionRequired": "Требуется действие",
     "oauth.actions.reauth": "Переоформить авторизацию",

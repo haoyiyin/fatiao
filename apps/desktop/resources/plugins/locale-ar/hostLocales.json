@@ -744,6 +744,8 @@
     "oauth.actions.cancel": "إلغاء",
     "oauth.section.subtitle": "الحصة المباشرة لحسابات الاشتراك",
     "oauth.addLogin": "تسجيل الدخول",
+    "oauth.claude.riskWarning": "تنبيه: يسجّل Claude الدخول عبر OAuth CLI وقد ينطوي ذلك على خطر تقييد الحساب أو إيقافه (وترتفع المخاطر عند تفعيل مشاركة النماذج). يُرجى استخدامه بحذر.",
+    "oauth.claude.riskWarningShort": "تنبيه: يحمل تسجيل الدخول عبر Claude OAuth CLI خطرًا محتملًا لإيقاف الحساب. يُرجى استخدامه بحذر.",
     "oauth.status.expired": "منتهي الصلاحية",
     "oauth.status.actionRequired": "يتطلب إجراءً",
     "oauth.actions.reauth": "إعادة التفويض",

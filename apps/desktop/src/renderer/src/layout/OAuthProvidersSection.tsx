@@ -1438,6 +1438,12 @@ export function OAuthProvidersSection(
             </div>
           </div>
 
+          {selectedProviderId === 'claude-oauth' && (
+            <div className="ft-oauth-soft-warning" data-ft-oauth-claude-warning="1" role="note">
+              {t(locale, 'oauth.claude.riskWarning')}
+            </div>
+          )}
+
           {loginError && <div className="ft-oauth-login-error" data-ft-oauth-login-error="1">{loginError}</div>}
 
           {pending && pending.providerId === selectedProviderId && (
@@ -1603,6 +1609,11 @@ export function OAuthProvidersSection(
                         <a href="#" onClick={(e) => { e.preventDefault(); void openExternal(statusInfo.actionUrl!) }}>{statusInfo.actionLabel}</a>
                       )}
                     </div>
+                    {row.id === 'claude-oauth' && (
+                      <div className="ft-oauth-soft-warning ft-oauth-soft-warning--compact" data-ft-oauth-claude-row-warning="1" role="note">
+                        {t(locale, 'oauth.claude.riskWarningShort')}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="ft-oauth-row-right">

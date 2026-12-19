@@ -99,6 +99,8 @@ export type MessageKey =
   | 'oauth.fatiao.bindEmailBonusButton'
   | 'oauth.fatiao.bindEmailSubmit'
   | 'oauth.addLogin'
+  | 'oauth.claude.riskWarning'
+  | 'oauth.claude.riskWarningShort'
   | 'oauth.mode.used'
   | 'oauth.mode.left'
   | 'oauth.refresh'
@@ -1075,6 +1077,8 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.bindEmailBonusButton': '绑定邮箱领 $5',
   'oauth.fatiao.bindEmailSubmit': '绑定邮箱并领取 $5',
   'oauth.addLogin': '登录',
+  'oauth.claude.riskWarning': '提示：Claude 使用 OAuth CLI 方式登录，存在一定封号或账号受限风险（开启模型共享时风险更高），请谨慎使用。',
+  'oauth.claude.riskWarningShort': '提示：Claude OAuth CLI 方式存在一定封号风险，请谨慎使用。',
   'oauth.mode.used': '已用 %',
   'oauth.mode.left': '剩余 %',
   'oauth.refresh': '刷新额度',
@@ -2059,6 +2063,8 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.bindEmailBonusButton': 'Bind email for $5',
   'oauth.fatiao.bindEmailSubmit': 'Bind email & claim $5',
   'oauth.addLogin': 'Sign in',
+  'oauth.claude.riskWarning': 'Notice: Claude signs in via OAuth CLI and may carry account restriction or suspension risk (higher when Model Sharing is enabled). Use with caution.',
+  'oauth.claude.riskWarningShort': 'Notice: Claude OAuth CLI carries potential account suspension risk. Use with caution.',
   'oauth.mode.used': 'Used %',
   'oauth.mode.left': 'Left %',
   'oauth.refresh': 'Refresh quota',

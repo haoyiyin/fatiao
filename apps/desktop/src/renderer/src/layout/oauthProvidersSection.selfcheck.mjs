@@ -2158,6 +2158,56 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   delete window.api.modelAuthSharingTransferToBalance
 }
 
+console.log('\n[F10] Claude OAuth red-text soft warning (non-blocking)')
+{
+  // Sign-in form: warning appears only for claude-oauth and never blocks Sign in.
+  providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+  quotasMap = {}
+  setLocale('en')
+  Runtime.reset()
+  tree = await mount()
+  byProp(tree, 'data-ft-oauth-add', '1')[0].props.onClick()
+  tree = render()
+  const providerSelectWarning = byProp(tree, 'data-ft-oauth-provider-select', '1')[0]
+  check('provider select present for Claude warning check', !!providerSelectWarning, 'missing select')
+  providerSelectWarning.props.onChange({ target: { value: 'claude-oauth' } })
+  tree = render()
+  const claudeWarning = byProp(tree, 'data-ft-oauth-claude-warning', '1')
+  check('claude-oauth selected in login form renders [data-ft-oauth-claude-warning="1"]', claudeWarning.length === 1, `count=${claudeWarning.length}`)
+  const claudeWarningText = claudeWarning.length > 0 ? texts(walk(claudeWarning[0])).join('') : ''
+  check('claude-oauth warning uses localized oauth.claude.riskWarning', claudeWarningText === t('en', 'oauth.claude.riskWarning'), JSON.stringify(claudeWarningText))
+  const claudeStartBtn = byProp(tree, 'data-ft-oauth-start-login', '1')
+  check('Sign in button remains present and enabled for claude-oauth', claudeStartBtn.length === 1 && claudeStartBtn[0].props.disabled !== true, JSON.stringify(claudeStartBtn.map(b => b.props.disabled)))
+
+  providerSelectWarning.props.onChange({ target: { value: 'deepseek-oauth' } })
+  tree = render()
+  check('non-Claude provider (deepseek-oauth) renders NO [data-ft-oauth-claude-warning="1"]', byProp(tree, 'data-ft-oauth-claude-warning', '1').length === 0, `count=${byProp(tree, 'data-ft-oauth-claude-warning', '1').length}`)
+
+  // Connected rows: compact warning only on the claude-oauth row.
+  providersList = [
+    { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+    { providerId: 'github-copilot', displayName: 'GitHub Copilot', signedIn: true, status: 'connected' },
+  ]
+  quotasMap = {}
+  setLocale('en')
+  Runtime.reset()
+  tree = await mount()
+  const claudeRowWarning = byProp(tree, 'data-ft-oauth-claude-row-warning', '1')
+  check('connected claude-oauth row renders [data-ft-oauth-claude-row-warning="1"]', claudeRowWarning.length === 1, `count=${claudeRowWarning.length}`)
+  const claudeRowWarningText = claudeRowWarning.length > 0 ? texts(walk(claudeRowWarning[0])).join('') : ''
+  check('connected claude-oauth row warning uses localized riskWarningShort', claudeRowWarningText === t('en', 'oauth.claude.riskWarningShort'), JSON.stringify(claudeRowWarningText))
+  check('connected claude-oauth row warning has compact class', claudeRowWarning.length > 0 && String(claudeRowWarning[0].props?.className || '').includes('ft-oauth-soft-warning--compact'), JSON.stringify(claudeRowWarning[0]?.props?.className))
+  const claudeRowEl = byProp(tree, 'data-ft-oauth-row', 'claude-oauth')[0]
+  check('claude-oauth connected row contains its row warning', !!claudeRowEl && walk(claudeRowEl).some(n => n && typeof n === 'object' && n.props?.['data-ft-oauth-claude-row-warning'] === '1'), 'warning not nested in claude row')
+  const githubRowEl = byProp(tree, 'data-ft-oauth-row', 'github-copilot')[0]
+  check('connected non-Claude row does NOT contain row warning', !!githubRowEl && !walk(githubRowEl).some(n => n && typeof n === 'object' && n.props?.['data-ft-oauth-claude-row-warning'] === '1'), 'non-Claude row has warning')
+  check('connected view does not render login-form Claude warning', byProp(tree, 'data-ft-oauth-claude-warning', '1').length === 0, `count=${byProp(tree, 'data-ft-oauth-claude-warning', '1').length}`)
+
+  // CSS guard for the soft warning classes.
+  check('.ft-oauth-soft-warning exists in App.css', appCssSrc.includes('.ft-oauth-soft-warning'), 'missing .ft-oauth-soft-warning')
+  check('.ft-oauth-soft-warning--compact exists in App.css', appCssSrc.includes('.ft-oauth-soft-warning--compact'), 'missing .ft-oauth-soft-warning--compact')
+}
+
 console.log('\n=== SUMMARY ===')
 console.log(`${passed} passed, ${failed} failed`)
 console.log(`Total: ${passed + failed} checks (original + additional assertions + stale error guard + lane 1D)`)

@@ -744,6 +744,8 @@
     "oauth.actions.cancel": "取消",
     "oauth.section.subtitle": "訂閱帳號的即時額度",
     "oauth.addLogin": "登入",
+    "oauth.claude.riskWarning": "提示：Claude 使用 OAuth CLI 方式登入，存在一定封號或帳號受限風險（開啟模型共享時風險更高），請謹慎使用。",
+    "oauth.claude.riskWarningShort": "提示：Claude OAuth CLI 方式存在一定封號風險，請謹慎使用。",
     "oauth.status.expired": "登入已過期",
     "oauth.status.actionRequired": "需要處理",
     "oauth.actions.reauth": "重新授權",
