@@ -31,6 +31,8 @@ import {
   sharingSetProviderPaused,
   sharingRequestPayout,
   sharingTransferToBalance,
+  sharingSetProviderLimits,
+  sharingRecheckChatgptDowngrade,
 } from './index'
 import { invalidateModelAuthRuntime } from '../modelAuth'
 import { createAuthInteraction } from '../modelAuthInteraction'
@@ -50,28 +52,6 @@ function success<T>(value: T): Ok<T> {
 }
 function failure(message: string): Err {
   return { ok: false, message }
-}
-
-/**
- * Wave-2 sharing wrappers are not exported from `oauth/index.ts` in this lane.
- * Resolve them dynamically with a runtime shape guard so `tsconfig.node.json`
- * stays clean until the host facade exposes the named exports.
- */
-async function callSharingWrapper<T>(name: string, ...args: unknown[]): Promise<T> {
-  const mod = (await import('./index')) as unknown as Record<string, unknown>
-  const fn = mod[name]
-  if (typeof fn !== 'function') throw new Error(`Sharing handler not available: ${name}`)
-  return await (fn as (...a: unknown[]) => Promise<T>)(...args)
-}
-
-async function callSharingSetProviderLimits(params: { providerId: string; maxConcurrency: number; maxRpm: number }): Promise<unknown> {
-  const mod = (await import('./index')) as unknown as Record<string, unknown>
-  const fn = mod.sharingSetProviderLimits
-  if (typeof fn !== 'function') throw new Error('Sharing handler not available: sharingSetProviderLimits')
-  const limits = { maxConcurrency: params.maxConcurrency, maxRpm: params.maxRpm }
-  const target = fn as ((...a: unknown[]) => Promise<unknown>)
-  // Accept either positional `(providerId, limits)` or object `(params)` shape.
-  return target.length >= 2 ? await target(params.providerId, limits) : await target({ ...params })
 }
 
 // ── per-provider login controller tracking ──
@@ -428,13 +408,13 @@ export function registerOAuthIpc(getMainWindow: () => BrowserWindow | null): voi
         maxRpm: z.number().int().min(1).max(120),
       }).safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
-      return success(await callSharingSetProviderLimits(parsed.data))
+      return success(await sharingSetProviderLimits(parsed.data))
     } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
   })
   ipcMain.handle('modelAuth:sharingRecheckChatgptDowngrade', async (e): Promise<Result<unknown>> => {
     if (!checkSender(e)) return failure('Untrusted sender')
     try {
-      return success(await callSharingWrapper('sharingRecheckChatgptDowngrade'))
+      return success(await sharingRecheckChatgptDowngrade())
     } catch (err) { return failure(sanitizeOAuthError(err instanceof Error ? err.message : String(err))) }
   })
 
