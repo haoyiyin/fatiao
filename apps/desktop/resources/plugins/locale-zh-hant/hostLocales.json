@@ -898,7 +898,7 @@
     "oauth.sharing.errorGeneric": "共享狀態更新失敗，請稍後再試。",
     "oauth.sharing.modalTitle": "模型共享收益",
     "oauth.sharing.available": "可用收益",
-    "oauth.sharing.pending": "待結算",
+    "oauth.sharing.pending": "已結算總額",
     "oauth.sharing.committed": "處理中",
     "oauth.sharing.netEarnings": "淨收益",
     "oauth.sharing.shareSplit": "分成比例 {pct}",

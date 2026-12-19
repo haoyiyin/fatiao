@@ -140,6 +140,7 @@ globalThis.window = {
 const { t, MESSAGE_KEYS } = await import('../i18n/i18n.ts')
 const {
   FatiaoSharingModal,
+  formatHistoryTimestamp,
   formatUsdFromUnits,
   isValidBscAddress,
   normalizeSharingSnapshot,
@@ -426,6 +427,28 @@ try {
   byProp(tree, 'data-ft-sharing-payout-amount', '1')[0].props.onChange({ target: { value: '1.00' } })
   tree = render()
   check('earnings: null keeps withdraw submit disabled', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true)
+
+  // ── polish regressions (QA) ───────────────────────────────────────────────
+  console.log('\n[10] sharing modal polish regressions')
+  const formattedIso = formatHistoryTimestamp('2026-12-19T08:17:54.310726Z', 'en')
+  check('formatHistoryTimestamp formats ISO timestamps without raw time component',
+    formattedIso.length > 0 && formattedIso !== '2026-12-19T08:17:54.310726Z' && !formattedIso.includes('T08:17:54.310726Z') && !formattedIso.includes('310726Z'),
+    formattedIso)
+  check('formatHistoryTimestamp leaves date-only strings intact', formatHistoryTimestamp('2026-01-01', 'en') === '2026-01-01', formatHistoryTimestamp('2026-01-01', 'en'))
+  const appCssSrc = readFileSync(join(HERE, '..', 'App.css'), 'utf8')
+  const activeTabBlock = appCssSrc.match(/\.ft-sharing-tab--active\s*\{([^}]+)\}/)?.[1] ?? ''
+  check('.ft-sharing-tab--active uses solid var(--ft-accent) background (not muted)',
+    /background\s*:\s*var\(--ft-accent\)\s*;/.test(activeTabBlock) && !/--ft-accent-muted/.test(activeTabBlock),
+    activeTabBlock)
+
+  currentSnapshot = baseSnapshot({
+    earnings: { ...baseSnapshot().earnings, settledUsd: '12.34560000', committedUsd: '0.00000000', availableUsd: '12.34560000', availableUnits: '1234560000' },
+  })
+  tree = await mount()
+  const settledLabel = t('en', 'oauth.sharing.pending')
+  check('duplicate settled row hidden when committedUsd is 0 and settled equals available',
+    !texts(tree).join(' ').includes(settledLabel) && !texts(tree).join(' ').includes(t('en', 'oauth.sharing.committed')),
+    texts(tree).join(' '))
 
   // closed modal renders nothing
   check('closed modal renders nothing', render(props({ open: false })).length === 0)

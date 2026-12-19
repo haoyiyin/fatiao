@@ -898,7 +898,7 @@
     "oauth.sharing.errorGeneric": "Не удалось обновить статус совместного использования. Попробуйте ещё раз.",
     "oauth.sharing.modalTitle": "Доход от совместного использования моделей",
     "oauth.sharing.available": "Доступный доход",
-    "oauth.sharing.pending": "Ожидает",
+    "oauth.sharing.pending": "Итого рассчитано",
     "oauth.sharing.committed": "В обработке",
     "oauth.sharing.netEarnings": "Чистый доход",
     "oauth.sharing.shareSplit": "Доля {pct}",

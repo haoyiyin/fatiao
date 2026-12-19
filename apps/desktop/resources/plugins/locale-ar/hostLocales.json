@@ -898,7 +898,7 @@
     "oauth.sharing.errorGeneric": "تعذّر تحديث حالة المشاركة. حاول مرة أخرى.",
     "oauth.sharing.modalTitle": "أرباح مشاركة النماذج",
     "oauth.sharing.available": "الأرباح المتاحة",
-    "oauth.sharing.pending": "قيد الانتظار",
+    "oauth.sharing.pending": "إجمالي المُسوّى",
     "oauth.sharing.committed": "قيد المعالجة",
     "oauth.sharing.netEarnings": "صافي الأرباح",
     "oauth.sharing.shareSplit": "نسبة التقاسم {pct}",

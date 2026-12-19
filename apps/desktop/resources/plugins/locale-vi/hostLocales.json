@@ -898,7 +898,7 @@
     "oauth.sharing.errorGeneric": "Không cập nhật được trạng thái chia sẻ. Vui lòng thử lại.",
     "oauth.sharing.modalTitle": "Thu nhập chia sẻ mô hình",
     "oauth.sharing.available": "Thu nhập khả dụng",
-    "oauth.sharing.pending": "Đang chờ",
+    "oauth.sharing.pending": "Tổng đã quyết toán",
     "oauth.sharing.committed": "Đang xử lý",
     "oauth.sharing.netEarnings": "Thu nhập ròng",
     "oauth.sharing.shareSplit": "Tỷ lệ chia {pct}",

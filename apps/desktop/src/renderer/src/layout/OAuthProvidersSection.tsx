@@ -7,7 +7,10 @@ import { OAuthModelsModal } from './OAuthModelsModal'
 import { FatiaoTopupModal } from './FatiaoTopupModal'
 import {
   FatiaoSharingModal,
+  formatUsdFromUnits,
   normalizeSharingSnapshot,
+  parseUnitsString,
+  parseUsdToUnits,
   sharingMasterState,
   sharingProviderState,
 } from './FatiaoSharingModal'
@@ -825,6 +828,10 @@ export function OAuthProvidersSection(
     fatiaoStatusInfo &&
       (fatiaoStatusInfo.status === 'expired' || fatiaoStatusInfo.status === 'action_required'),
   )
+  const sharingAvailableUnits =
+    parseUnitsString(sharingStatus?.earnings?.availableUnits) ??
+    parseUsdToUnits(sharingStatus?.earnings?.availableUsd ?? '') ??
+    0n
   useEffect(() => {
     if (!fatiaoActiveConnected) setFatiaoMenuOpen(false)
   }, [fatiaoActiveConnected])
@@ -1157,7 +1164,7 @@ export function OAuthProvidersSection(
             {sharingMasterState(sharingStatus) === 'on' ? t(locale, 'oauth.sharing.statusOn') : t(locale, 'oauth.sharing.statusPaused')}
           </span>
           <span className="ft-sharing-earnings" data-ft-sharing-earnings-amount="1">
-            {t(locale, 'oauth.sharing.earningsSummary', { amount: formatUsdAmount(sharingStatus?.earnings?.availableUsd ?? 0) })}
+            {t(locale, 'oauth.sharing.earningsSummary', { amount: formatUsdFromUnits(sharingAvailableUnits) })}
           </span>
           <button
             type="button"

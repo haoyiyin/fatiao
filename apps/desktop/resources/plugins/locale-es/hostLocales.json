@@ -898,7 +898,7 @@
     "oauth.sharing.errorGeneric": "No se pudo actualizar el estado de uso compartido. Inténtalo de nuevo.",
     "oauth.sharing.modalTitle": "Ganancias por compartir modelos",
     "oauth.sharing.available": "Ganancias disponibles",
-    "oauth.sharing.pending": "Pendiente",
+    "oauth.sharing.pending": "Total liquidado",
     "oauth.sharing.committed": "En curso",
     "oauth.sharing.netEarnings": "Ganancias netas",
     "oauth.sharing.shareSplit": "Reparto {pct}",

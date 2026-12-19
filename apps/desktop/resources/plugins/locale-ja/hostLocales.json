@@ -898,7 +898,7 @@
     "oauth.sharing.errorGeneric": "共有状態を更新できませんでした。もう一度お試しください。",
     "oauth.sharing.modalTitle": "モデル共有収益",
     "oauth.sharing.available": "利用可能な収益",
-    "oauth.sharing.pending": "保留中",
+    "oauth.sharing.pending": "確定済み合計",
     "oauth.sharing.committed": "処理中",
     "oauth.sharing.netEarnings": "純収益",
     "oauth.sharing.shareSplit": "分配率 {pct}",
