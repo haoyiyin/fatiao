@@ -937,6 +937,22 @@
     "oauth.fatiao.steamDirectButton": "Đăng nhập trực tiếp bằng Steam",
     "oauth.fatiao.steamDirectHint": "Dùng các mô hình FatiaoAI trực tiếp bằng tài khoản Steam — không cần email.",
     "oauth.fatiao.bindEmailBonusButton": "Liên kết email nhận $5",
-    "oauth.fatiao.bindEmailSubmit": "Liên kết email và nhận $5"
+    "oauth.fatiao.bindEmailSubmit": "Liên kết email và nhận $5",
+    "oauth.sharing.limitsSummary": "Đồng thời {concurrency} · {rpm}/phút",
+    "oauth.sharing.limitsTriggerAria": "Đặt giới hạn đồng thời và tốc độ yêu cầu cho chia sẻ của {name}",
+    "oauth.sharing.limitsTitle": "Đồng thời và giới hạn tốc độ",
+    "oauth.sharing.limitsConcurrencyLabel": "Đồng thời tối đa",
+    "oauth.sharing.limitsRpmLabel": "Số yêu cầu tối đa mỗi phút (RPM)",
+    "oauth.sharing.limitsRiskNote": "Đồng thời và số yêu cầu mỗi phút tỷ lệ thuận với cả rủi ro lẫn phần thưởng: giá trị càng cao thì tiềm năng thu nhập chia sẻ càng lớn, nhưng rủi ro bị nhà cung cấp giới hạn tốc độ hoặc tài khoản bị hạ cấp cũng tăng tương ứng. Mặc định: đồng thời 3, 20 RPM.",
+    "oauth.sharing.limitsSave": "Lưu",
+    "oauth.sharing.limitsSaving": "Đang lưu…",
+    "oauth.sharing.limitsErrorRange": "Đồng thời phải là số nguyên từ 1 đến 16 và số yêu cầu mỗi phút phải là số nguyên từ 1 đến 120.",
+    "oauth.sharing.limitsSaveFailed": "Không thể lưu giới hạn. Hãy thử lại sau.",
+    "oauth.chatgpt.downgradeNotice": "Đã phát hiện ChatGPT bị hạ cấp (yêu cầu {requested} → thực tế {actual}). Chia sẻ đã tự động tạm dừng và không thể bật lại cho đến khi phục hồi.",
+    "oauth.chatgpt.downgradeNoticeActual": "Đã phát hiện ChatGPT bị hạ cấp (mô hình thực tế: {actual}). Chia sẻ đã tự động tạm dừng và không thể bật lại cho đến khi phục hồi.",
+    "oauth.chatgpt.recheck": "Kiểm tra lại",
+    "oauth.chatgpt.rechecking": "Đang kiểm tra…",
+    "oauth.chatgpt.recheckCooldown": "Kiểm tra lại ({time})",
+    "oauth.chatgpt.recheckError": "Không thể kiểm tra lại. Hãy thử lại sau."
   }
 }

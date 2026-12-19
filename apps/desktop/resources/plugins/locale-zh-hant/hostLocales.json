@@ -937,6 +937,22 @@
     "oauth.fatiao.steamDirectButton": "使用 Steam 直接登入",
     "oauth.fatiao.steamDirectHint": "無需綁定郵箱，直接使用 Steam 帳號按量付費呼叫模型（含免費模型）。",
     "oauth.fatiao.bindEmailBonusButton": "綁定郵箱領 $5",
-    "oauth.fatiao.bindEmailSubmit": "綁定郵箱並領取 $5"
+    "oauth.fatiao.bindEmailSubmit": "綁定郵箱並領取 $5",
+    "oauth.sharing.limitsSummary": "並發 {concurrency} · {rpm}/分",
+    "oauth.sharing.limitsTriggerAria": "設定 {name} 的共享並發與頻率限制",
+    "oauth.sharing.limitsTitle": "並發與頻率限制",
+    "oauth.sharing.limitsConcurrencyLabel": "最大並發數",
+    "oauth.sharing.limitsRpmLabel": "每分鐘最大發出數 (RPM)",
+    "oauth.sharing.limitsRiskNote": "並發數和每分鐘發出數與風險和收益成正比：數值越高，潛在共享收益越高，但觸發上游限流或帳號風控降智的風險也會同步上升。預設：3 並發、20 次/分鐘。",
+    "oauth.sharing.limitsSave": "儲存",
+    "oauth.sharing.limitsSaving": "儲存中…",
+    "oauth.sharing.limitsErrorRange": "並發數需為 1–16 的整數，每分鐘發出數需為 1–120 的整數。",
+    "oauth.sharing.limitsSaveFailed": "儲存失敗，請稍後再試。",
+    "oauth.chatgpt.downgradeNotice": "已偵測到 ChatGPT 降智（請求 {requested} → 實際 {actual}），已自動停止共享，降智期間無法開啟共享。",
+    "oauth.chatgpt.downgradeNoticeActual": "已偵測到 ChatGPT 降智（實際模型：{actual}），已自動停止共享，降智期間無法開啟共享。",
+    "oauth.chatgpt.recheck": "重新檢測",
+    "oauth.chatgpt.rechecking": "檢測中…",
+    "oauth.chatgpt.recheckCooldown": "重新檢測 ({time})",
+    "oauth.chatgpt.recheckError": "重新檢測失敗，請稍後再試。"
   }
 }

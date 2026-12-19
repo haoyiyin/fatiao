@@ -450,6 +450,96 @@ try {
     !texts(tree).join(' ').includes(settledLabel) && !texts(tree).join(' ').includes(t('en', 'oauth.sharing.committed')),
     texts(tree).join(' '))
 
+  // ── Lane D: normalized limits / downgrade fields + modal scope ─────────────
+  console.log('\n[11] Lane D — normalized limits/downgrade and no limits UI in modal')
+  check('normalizeSharingSnapshot defaults maxConcurrency=3 and maxRpm=20 when absent',
+    norm?.providers[0]?.maxConcurrency === 3 && norm?.providers[0]?.maxRpm === 20,
+    JSON.stringify({ maxConcurrency: norm?.providers[0]?.maxConcurrency, maxRpm: norm?.providers[0]?.maxRpm }))
+
+  const providerDowngrade = {
+    downgraded: true,
+    requestedModel: 'gpt-6.3-astra',
+    actualModel: 'gpt-5.6-luna',
+    reason: 'engine_id_mismatch',
+    source: 'probe',
+    probeCooldownUntil: '2026-02-01T00:05:00.000Z',
+  }
+  const limitsNorm = normalizeSharingSnapshot(baseSnapshot({
+    chatgptDowngrade: providerDowngrade,
+    providers: [
+      {
+        providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, state: 'paused', paused: true,
+        matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'],
+        maxConcurrency: 5, maxRpm: 42, autoPauseReason: 'downgrade',
+        downgrade: providerDowngrade,
+      },
+      {
+        providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, state: 'on', paused: false,
+        matchedModelCount: 1, matchedModels: ['c1'],
+      },
+    ],
+  }))
+  const chatgptNorm = limitsNorm?.providers.find((p) => p.providerId === 'chatgpt-api')
+  check('normalizeSharingSnapshot preserves custom maxConcurrency/maxRpm',
+    chatgptNorm?.maxConcurrency === 5 && chatgptNorm?.maxRpm === 42,
+    JSON.stringify({ maxConcurrency: chatgptNorm?.maxConcurrency, maxRpm: chatgptNorm?.maxRpm }))
+  check('normalizeSharingSnapshot preserves per-provider autoPauseReason',
+    chatgptNorm?.autoPauseReason === 'downgrade', JSON.stringify(chatgptNorm?.autoPauseReason))
+  check('normalizeSharingSnapshot preserves per-provider downgrade details',
+    chatgptNorm?.downgrade?.downgraded === true
+      && chatgptNorm?.downgrade?.requestedModel === 'gpt-6.3-astra'
+      && chatgptNorm?.downgrade?.actualModel === 'gpt-5.6-luna'
+      && chatgptNorm?.downgrade?.reason === 'engine_id_mismatch'
+      && chatgptNorm?.downgrade?.probeCooldownUntil === '2026-02-01T00:05:00.000Z',
+    JSON.stringify(chatgptNorm?.downgrade))
+  check('normalizeSharingSnapshot preserves top-level chatgptDowngrade',
+    limitsNorm?.chatgptDowngrade?.downgraded === true
+      && limitsNorm?.chatgptDowngrade?.requestedModel === 'gpt-6.3-astra'
+      && limitsNorm?.chatgptDowngrade?.actualModel === 'gpt-5.6-luna'
+      && limitsNorm?.chatgptDowngrade?.reason === 'engine_id_mismatch',
+    JSON.stringify(limitsNorm?.chatgptDowngrade))
+
+  const downgradedActiveMaster = normalizeSharingSnapshot(baseSnapshot({
+    enabled: true,
+    state: 'on',
+    providers: [
+      {
+        providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, paused: false, state: 'on',
+        matchedModelCount: 1, matchedModels: ['gpt-5.6-luna'], downgrade: { downgraded: true },
+      },
+    ],
+  }))
+  check('sharingProviderState forces paused for downgraded chatgpt-api even when master is on',
+    sharingProviderState(downgradedActiveMaster, 'chatgpt-api') === 'paused',
+    sharingProviderState(downgradedActiveMaster, 'chatgpt-api'))
+  const downgradedTopLevel = normalizeSharingSnapshot(baseSnapshot({
+    enabled: true,
+    state: 'on',
+    chatgptDowngrade: { downgraded: true, actualModel: 'gpt-5.6-luna' },
+    providers: [
+      { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, paused: false, state: 'on' },
+    ],
+  }))
+  check('sharingProviderState forces paused for top-level chatgptDowngrade too',
+    sharingProviderState(downgradedTopLevel, 'chatgpt-api') === 'paused',
+    sharingProviderState(downgradedTopLevel, 'chatgpt-api'))
+  const allOnMaster = normalizeSharingSnapshot(baseSnapshot({ enabled: true, state: 'on' }))
+  check('sharingProviderState forces paused for non-eligible kimi-oauth and github-copilot',
+    sharingProviderState(allOnMaster, 'kimi-oauth') === 'paused'
+      && sharingProviderState(allOnMaster, 'github-copilot') === 'paused',
+    JSON.stringify({
+      kimi: sharingProviderState(allOnMaster, 'kimi-oauth'),
+      github: sharingProviderState(allOnMaster, 'github-copilot'),
+    }))
+
+  currentSnapshot = baseSnapshot()
+  tree = await mount()
+  const modalProps = elements(tree).flatMap((n) => Object.keys(n.props || {}))
+  check('FatiaoSharingModal renders NO concurrency/RPM limits UI (data-ft-sharing-limits-* absent)',
+    modalProps.every((k) => !k.startsWith('data-ft-sharing-limits'))
+      && !texts(tree).join(' ').includes(t('en', 'oauth.sharing.limitsTitle')),
+    JSON.stringify(modalProps.filter((k) => k.startsWith('data-ft-sharing-limits'))))
+
   // closed modal renders nothing
   check('closed modal renders nothing', render(props({ open: false })).length === 0)
 } finally {
