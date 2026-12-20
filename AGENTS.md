@@ -429,6 +429,11 @@ easier.
   round-trips. Requests go through one in-flight promise per client and pass an explicit
   `STEAM_AUTH_TICKET_TIMEOUT_SECONDS = 60` (`workshop/steamProfile.ts`,
   `workshop/steamProfile.selfcheck.mjs`).
+- **Pass an identity `map` to `exceljs` CSV reads (`wb.csv.readFile(abs, { map: (value: string) => value })`).**
+  `exceljs@4.4.0`'s default CSV mapper runs 4 `dayjs` format parses on every non-numeric cell
+  (locking the main process at 99% CPU for >3 minutes on an 80×2500 CSV) and silently coerces
+  leading-zero IDs (`"00123"` → `123`) and ISO date strings into JS `Date` objects
+  (`artifact/officeHtmlSanitize.ts`, `artifact/officeIngest.selfcheck.mjs`).
 
 ### Anti-patterns
 
@@ -453,6 +458,12 @@ if (this.running) return this
 //        headless test sleeps 120ms and hopes React/antd has settled
 // CORRECT: mirror the token in [data-theme="light"], use var(--ft-danger-text),
 //          and poll a bounded settlement predicate in the selfcheck
+
+// WRONG: exceljs default CSV mapper; 4 dayjs parses per non-numeric cell, and
+//        leading-zero IDs / ISO dates coerced to numbers / Date objects
+await wb.csv.readFile(abs)
+// CORRECT: identity map keeps every cell a string and skips the dayjs parses
+await wb.csv.readFile(abs, { map: (value: string) => value })
 ```
 
 ## 9. Writing a selfcheck
