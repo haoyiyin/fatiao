@@ -204,10 +204,10 @@ check('(b/src) an unavoidable rebuild restores the live selection around it', ()
   const restoreGuard = body.match(/if \(([^)]*)\)\s*restoreCharRange\(root, keepRange\)/)
   ok(restoreGuard !== null, 'restoreCharRange(root, keepRange) is called after the rebuild')
   eq(restoreGuard[1].trim(), 'keepRange', 'the restore runs unconditionally when a range was captured (guard is the range itself)')
-  ok(
-    body.indexOf('selectionCharRange(root)') < body.lastIndexOf('rebuildDom(root, effKbIds, text, domAttachments)'),
-    'the snapshot happens BEFORE the DOM is rebuilt',
-  )
+  const snapAt = body.indexOf('selectionCharRange(root)')
+  const rebuildAt = body.lastIndexOf('rebuildDom(root, effKbIds, text, domAttachments, curMentions)')
+  ok(snapAt > -1 && rebuildAt > -1, 'both the selection snapshot and rebuildDom call are present')
+  ok(snapAt < rebuildAt, 'the snapshot happens BEFORE the DOM is rebuilt')
 })
 
 // ════════════════════════════════════════════════════════════════════════════════

@@ -451,8 +451,8 @@ check('F8 ChatComposer wires the send-clear guard (send sets it, stashNow honour
   )
   assert.match(
     sendBody,
-    /persistDraft\('', \[\]\)[\s\S]{0,600}?clearedDraftRef\.current = \{ sessionId: store\.activeSessionId, revision: submittedRevision \}/,
-    "send(): the clear is recorded AFTER persistDraft('', []) for the revision that was sent",
+    /persistDraft\('', \[\], undefined, \[\]\)[\s\S]{0,600}?clearedDraftRef\.current = \{ sessionId: store\.activeSessionId, revision: submittedRevision \}/,
+    "send(): the clear is recorded AFTER persistDraft('', [], undefined, []) for the revision that was sent",
   )
   assert.equal(
     (sendBody.match(/clearedDraftRef\.current = null/g) || []).length,

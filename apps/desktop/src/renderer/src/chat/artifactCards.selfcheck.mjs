@@ -28,11 +28,15 @@ assert.match(types, /attachments\?: Attachment\[\]/,
 assert.match(state, /action\.attachments !== undefined && action\.attachments\.length > 0\) patch\.attachments/,
   'message/update reducer applies attachments without shrinking')
 
-assert.match(state, /if \(!targetMsgId && a\.title\)[\s\S]*?m\.role === 'user'[\s\S]*?attachment\.name === a\.title/,
-  'ingested file artifact must locate matching composing user message')
-assert.match(state, /attachment\.name === a\.title \? \{ \.\.\.attachment, artifactId: a\.id \}/,
+assert.match(state, /const matchesAttachment = \(att: \{ name: string \}, title: string\) =>\s*\n\s*att\.name === title \|\| att\.name\.replace\(\/\\\.\[\^\.\]\+\$\/, ''\) === title/,
+  'matchesAttachment compares the attachment name directly and by bare stem')
+assert.match(state, /if \(!alreadyAttached && !targetMsgId && a\.title\) \{\s*\n\s*const userMessage = \[\.\.\.s\.messages\]\.reverse\(\)\.find\(\(m\) =>\s*\n\s*m\.role === 'user' && m\.attachments\?\.some\(\(attachment\) => matchesAttachment\(attachment, a\.title\)\),/,
+  'ingested file artifact must locate matching composing user message via matchesAttachment')
+assert.match(state, /if \(!alreadyAttached && !targetMsgId && a\.title\)[\s\S]*?m\.role === 'user'[\s\S]*?matchesAttachment\(attachment, a\.title\)/,
+  'ingested file artifact guard locates a user message whose attachment matches the title')
+assert.match(state, /matchesAttachment\(attachment, a\.title\) \? \{ \.\.\.attachment, artifactId: a\.id \} : attachment/,
   'matching upload attachment must receive artifact id')
-assert.match(state, /if \(!targetMsgId\) targetMsgId = \[\.\.\.s\.messages\]\.reverse\(\)\.find\(\(m\) => m\.role === 'assistant'\)/,
+assert.match(state, /if \(!alreadyAttached && !targetMsgId\) targetMsgId = \[\.\.\.s\.messages\]\.reverse\(\)\.find\(\(m\) => m\.role === 'assistant'\)/,
   'host-created artifact without matching upload must bind newest assistant message')
 assert.match(bubble, /buildAttachmentPlan\(atts, sess\?\.artifacts\)/,
   'user bubble must continue consuming ordered attachment plan')

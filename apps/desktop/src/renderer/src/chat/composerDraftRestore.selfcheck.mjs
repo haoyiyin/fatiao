@@ -163,7 +163,7 @@ assert.match(
   sendBody,
   // QA-1027 L2a widened the span: send also retires the carried draft copies
   // between these two statements.
-  /composerStash\.delete\(store\.activeSessionId\)[\s\S]{0,900}persistDraft\('', \[\]\)/,
+  /composerStash\.delete\(store\.activeSessionId\)[\s\S]{0,900}persistDraft\('', \[\], undefined, \[\]\)/,
   'send clears the persisted draftText alongside composerStash.delete',
 )
 
@@ -309,7 +309,7 @@ assert.match(ntpSrc, /import \{ loadHeroDraft, saveHeroDraft \} from '\.\.\/stat
 assert.match(ntpSrc, /const saved = loadHeroDraft\(\)[\s\S]{0,900}chipInput\.setText\(saved\)/, 'F1c(§2): mount restores the saved hero draft into the composer')
 
 // 5. the send path consumes the draft at ADMISSION, never post-turn.
-assert.match(ntpSrc, /clearHeroDraft\(\)[\s\S]{0,400}submittingRef\.current = true[\s\S]{0,600}await onSubmit/, 'F1c(§2): send clears at admission (pre-await)')
+assert.match(ntpSrc, /submittingRef\.current = true[\s\S]{0,800}clearHeroDraft\(\)[\s\S]{0,300}await onSubmit/, 'F1c(§2): send clears at admission (pre-await)')
 assert.equal(
   /await onSubmit[\s\S]{0,300}clearHeroDraft\(\)/.test(ntpSrc),
   false,
