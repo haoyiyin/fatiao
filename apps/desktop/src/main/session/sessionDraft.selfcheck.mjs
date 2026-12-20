@@ -326,7 +326,7 @@ try {
     assert.ok(from > -1, 'session:listIndex handler must exist')
     const body = ipcSrc.slice(from, ipcSrc.indexOf('ipcMain.handle(', from + 10))
     const sweepAt = body.indexOf('sweepDraftSessions()')
-    const returnAt = body.indexOf('listIndexEntries()')
+    const returnAt = body.indexOf('listIndexEntries(')
     assert.ok(sweepAt > -1, 'the handler must call sweepDraftSessions()')
     assert.ok(returnAt > sweepAt, `sweep must run BEFORE listIndexEntries (sweep@${sweepAt} list@${returnAt})`)
     assert.ok(body.includes('catch'), 'hygiene must be wrapped so it can never fail the list call')
