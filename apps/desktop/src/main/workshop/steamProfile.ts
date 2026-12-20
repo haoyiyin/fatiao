@@ -42,6 +42,22 @@ export const STEAM_ENTITLED_APP_IDS: readonly number[] = [STEAM_APP_ID]
  */
 export const STEAM_WEB_API_IDENTITY = 'fatiao'
 
+/**
+ * Native timeout passed to `steamworks.js`'s `getAuthTicketForWebApi`.
+ * The binding defaults to 10s and aborts the Rust process on a late response
+ * (`tx.send(...).unwrap()` at `src/api/auth.rs:144`), so cold-boot/CM latency
+ * needs a generous timeout rather than the default.
+ */
+export const STEAM_AUTH_TICKET_TIMEOUT_SECONDS = 60
+
+/**
+ * Per-client tail queue for `getAuthTicketForWebApi`.
+ * steamworks.js stores one native callback slot per callback type, so two
+ * concurrent calls overwrite each other and the first caller fails with
+ * `channel closed` (or drops its receiver into the aborting panic above).
+ */
+const authTicketQueues = new WeakMap<object, Promise<unknown>>()
+
 export type SteamEntitlementReason =
   | 'ok'
   | 'no-steam'
@@ -355,9 +371,24 @@ function hasSteamLaunchContext(): boolean {
  */
 export async function readSteamAuthTicket(client: SteamProfileClient): Promise<SteamTicketResult> {
   try {
-    const fn = client.auth?.getAuthTicketForWebApi
+    const auth = client.auth
+    const fn = auth?.getAuthTicketForWebApi
     if (typeof fn !== 'function') return { ok: false, reason: 'no-ticket' }
-    const ticket = await fn.call(client.auth, STEAM_WEB_API_IDENTITY)
+    const previous = authTicketQueues.get(client) ?? Promise.resolve()
+    const gate = previous.then(
+      () => {},
+      () => {},
+    )
+    const run = gate.then(() =>
+      fn.call(auth, STEAM_WEB_API_IDENTITY, STEAM_AUTH_TICKET_TIMEOUT_SECONDS),
+    )
+    let tail: Promise<unknown>
+    const clearTail = () => {
+      if (authTicketQueues.get(client) === tail) authTicketQueues.delete(client)
+    }
+    tail = run.then(clearTail, clearTail)
+    authTicketQueues.set(client, tail)
+    const ticket = await run
     const bytes = ticket?.getBytes?.()
     if (!bytes || bytes.length === 0) return { ok: false, reason: 'no-ticket' }
     return { ok: true, ticketHex: ticketBytesToHex(bytes) }
