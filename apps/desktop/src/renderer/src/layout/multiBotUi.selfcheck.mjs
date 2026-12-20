@@ -19,7 +19,7 @@
 //   FATIAO_MBOT_MUT=preset-svg        one preset avatar glyph goes missing
 //   FATIAO_MBOT_MUT=head-preview      the config header avatar falls back to the SAVED bot
 //   FATIAO_MBOT_MUT=rail-inset        the rail loses its darwin (traffic-light) inset
-//   FATIAO_MBOT_MUT=rail-tooltip      the rail tooltips lose their `placement="right"`
+//   FATIAO_MBOT_MUT=rail-tooltip      the rail tooltips lose their RTL-aware `tooltipPlacement`
 //   FATIAO_MBOT_MUT=rail-toggle       the collapse toggle shrinks back to 28px
 //   FATIAO_MBOT_MUT=rail-divider      the host/plugin group boundary is dropped
 //   FATIAO_MBOT_MUT=brand-draggable   the sidebar brand entry goes back inside the drag region
@@ -374,8 +374,9 @@ check('7 the A2A trace row is still a rendered, self-contained component', () =>
 check('7 the composer owns the mention keys and inserts through the chip input', () => {
   const composer = read('chat', 'ChatComposer.tsx')
   assert.match(composer, /onKeyDownCapture=\{handleMentionKeys\}/)
-  assert.match(composer, /withMention\(textRef\.current, bot\.name\)/)
-  assert.match(composer, /chipInputRef\.current\?\.setText\(next\)/)
+  assert.match(composer, /stripMentionTrigger\(textRef\.current\)/)
+  assert.match(composer, /insertMention\(\{ botId: bot\.id, name: bot\.name \}\)/)
+  assert.match(composer, /stripMentionTrigger\(textRef\.current\)[\s\S]*?insertMention\(\{ botId: bot\.id, name: bot\.name \}\)/)
 })
 
 // ── 8. skills are per bot ───────────────────────────────────────────────────
@@ -589,13 +590,22 @@ const { renderToStaticMarkup } = await import('react-dom/server')
 globalThis.React ??= (await import('react')).default
 
 check('12 OutputPanel uses the Virtual Desktop icon, not the browser globe', () => {
-  // The mutation puts the globe back, exactly the regression this pins.
+  // e161331f split the header: Browser button (GlobalOutlined, .ft-output-browser-btn)
+  // + Virtual Desktop/Computer button (DesktopOutlined, .ft-output-computer-btn), and
+  // the tab strip mirrors them. The mutation puts the globe on the computer surfaces.
   const src = MUT === 'desktop-icon'
     ? read('output', 'OutputPanel.tsx').replace(/DesktopOutlined/g, 'GlobalOutlined')
     : read('output', 'OutputPanel.tsx')
-  assert.doesNotMatch(src, /GlobalOutlined/, 'the browser globe is gone from the output panel')
   assert.match(src, /import \{[^}]*DesktopOutlined[^}]*\} from '@ant-design\/icons'/)
-  assert.equal((src.match(/<DesktopOutlined \/>/g) || []).length, 2, 'new-tab button + browser/desktop tab strip icon')
+  assert.equal((src.match(/<DesktopOutlined \/>/g) || []).length, 2, 'computer header button + computer tab strip icon')
+  const computerBtn = src.slice(src.indexOf('className="ft-output-computer-btn"') - 400, src.indexOf('className="ft-output-computer-btn"'))
+  assert.match(computerBtn, /icon=\{<DesktopOutlined \/>\}/, 'the .ft-output-computer-btn must use DesktopOutlined')
+  assert.doesNotMatch(computerBtn, /GlobalOutlined/, 'the .ft-output-computer-btn must not use the browser globe')
+  const computerTabBtn = src.slice(src.indexOf('{t(locale, \'output.computerTab\')}') - 300, src.indexOf('{t(locale, \'output.computerTab\')}'))
+  assert.match(computerTabBtn, /<DesktopOutlined \/>/, 'the output.computerTab tab must use DesktopOutlined')
+  assert.doesNotMatch(computerTabBtn, /GlobalOutlined/, 'the output.computerTab tab must not use the browser globe')
+  const browserBtn = src.slice(src.indexOf('className="ft-output-browser-btn"') - 400, src.indexOf('className="ft-output-browser-btn"'))
+  assert.match(browserBtn, /icon=\{<GlobalOutlined \/>\}/, 'the .ft-output-browser-btn keeps the browser globe (split is intentional)')
 })
 
 check('12 the rail `+` is a 36px box, centred like `.ft-rail-bot` / `.ft-rail-hub`', () => {
@@ -694,8 +704,9 @@ const around = (marker, { after: isAfter = true, len = 900 } = {}) => {
 }
 
 check('13 every host rail control answers hover with an immediate right-side tooltip', () => {
-  const src = MUT === 'rail-tooltip' ? railSrc.replaceAll('placement="right"', '') : railSrc
-  assert.match(src, /placement="right"/, 'tooltips must open away from the rail, to the right')
+  const src = MUT === 'rail-tooltip' ? railSrc.replace("const tooltipPlacement = isRtl ? 'left' : 'right'", "const tooltipPlacement = 'left'") : railSrc
+  assert.match(src, /const tooltipPlacement = isRtl \? 'left' : 'right'/, 'tooltips must open away from the rail (right in LTR, left in RTL)')
+  assert.match(src, /placement=\{tooltipPlacement\}/, 'the Tooltip must consume the RTL-aware tooltipPlacement')
   assert.match(src, /mouseEnterDelay=\{0\}/, 'the tooltip may not wait on the native title delay')
   assert.ok(around('bots.map((bot) => {').includes('railTip('), 'bot tiles render bare')
   assert.ok(around('className="ft-rail-add"', { after: false }).includes('railTip('), 'the `+` renders bare')

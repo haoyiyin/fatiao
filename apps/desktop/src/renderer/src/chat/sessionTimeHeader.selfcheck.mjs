@@ -84,9 +84,9 @@ const en = extractObj('const en: Record<MessageKey, string> = {')
   // 侧栏行里不许再出现「时间」语义的行内元素（ft-session-meta 之外的第二条路）。
   check(
     '① 侧栏行里没有 meta 类名的时间元素（只剩 title / spinner / delete）',
-    (sidebar.match(/className="ft-session-[a-z-]+"/g) ?? []).sort().join(',') ===
+    [...new Set(sidebar.match(/className="ft-session-[a-z-]+"/g) ?? [])].sort().join(',') ===
       'className="ft-session-delete",className="ft-session-spinner",className="ft-session-title"',
-    JSON.stringify((sidebar.match(/className="ft-session-[a-z-]+"/g) ?? []).sort()),
+    JSON.stringify([...new Set(sidebar.match(/className="ft-session-[a-z-]+"/g) ?? [])].sort()),
   )
 }
 

@@ -1070,11 +1070,11 @@ check(
   check('⑳ approvalGroups.ts 导出 groupApprovalRows', /export function groupApprovalRows/.test(groupSrc))
   check(
     '⑳ activityIpc.ts 真的调 groupApprovalRows（不是渲染端重算，也不只是 import 挂着）',
-    /return success\(\{ items: groupApprovalRows\(rows, \{ locale \}\) as ApprovalItem\[\] \}\)/.test(ipcSrc),
+    /return success\(\{ items: groupApprovalRows\(scoped, \{ locale \}\) as ApprovalItem\[\] \}\)/.test(ipcSrc),
     ipcSrc.match(/.{0,80}return success.{0,100}/g)?.join(' | '),
   )
   check('⑳ activity:approvals 的 zod 参数收了 grouped?: boolean', /grouped: z\.boolean\(\)\.optional\(\)/.test(ipcSrc), ipcSrc.match(/.{0,60}grouped:.{0,60}/)?.[0])
-  check('⑳ grouped 默认 true（只有显式 false 才退回逐条）', /if \(parsed\.data\.grouped === false\) return success\(\{ items: rows/.test(ipcSrc), ipcSrc.match(/.{0,80}grouped === false.{0,80}/)?.[0])
+  check('⑳ grouped 默认 true（只有显式 false 才退回逐条）', /if \(parsed\.data\.grouped === false\) return success\(\{ items: scoped as ApprovalItem\[\] \}\)/.test(ipcSrc), ipcSrc.match(/.{0,80}grouped === false.{0,80}/)?.[0])
   check('⑳ 信封没变（仍是 success({ items })）', /return success\(\{ items: .*groupApprovalRows/.test(ipcSrc), ipcSrc.match(/.{0,60}return success.{0,80}/)?.[0])
   check('⑳ 闸门没变（handler 里仍有 if (!guard(e)) return guardFailure()）', /if \(!guard\(e\)\) return guardFailure\(\)/.test(ipcSrc))
   check('⑳ approvals.ts 没被放宽（白名单那三个函数还在）', /function pick\(input: unknown\)/.test(readFileSync(joinPath(HERE, '..', '..', '..', 'main', 'activity', 'approvals.ts'), 'utf8')))
