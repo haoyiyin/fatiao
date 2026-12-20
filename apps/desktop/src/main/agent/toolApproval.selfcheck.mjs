@@ -272,7 +272,7 @@ check('跳过 writes one audit row per run', skipLogged)
   check('the goal runner forwards callerSlug into submitGoal',
     /setAgentGoalRunner\(async \(\{[\s\S]*?callerSlug[\s\S]*?\}\)/.test(ic) && /submitGoal\([\s\S]{0,900}?skillPaths,\n\s*callerSlug,/.test(ic))
   check('submitGoal carries callerSlug into the queue and executeGoal',
-    /callerSlug,[\s\S]{0,200}?enqueuedAt: Date\.now\(\)/.test(ic))
+    /callerSlug,[\s\S]{0,400}?enqueuedAt: Date\.now\(\)/.test(ic))
   check('executeGoal writes callerSlug onto the run context',
     /rememberRunContext\(sessionId, handle\.runId, \{[\s\S]{0,600}?callerSlug \? \{ callerSlug \} : \{\}/.test(ic))
   check('the host bridge hands the caller slug to agentRun',
@@ -281,9 +281,9 @@ check('跳过 writes one audit row per run', skipLogged)
   // attended: ONLY the composer's `agent:run` handler passes `true`; the goal
   // runner (automation / plugin / scheduler) deliberately leaves it unset.
   check('the composer agent:run handler marks the run attended',
-    /ipcMain\.handle\('agent:run'[\s\S]*?return submitGoal\([\s\S]*?\n\s*true,\n\s*undefined,\n\s*(?:\/\/[^\n]*\n\s*)?botId,\n\s*\)/.test(ic))
+    /ipcMain\.handle\('agent:run'[\s\S]*?return submitGoal\([\s\S]*?\n\s*true,\n\s*undefined,\n\s*(?:\/\/[^\n]*\n\s*)?botId,\n\s*(?:mentions,\n\s*)?\)/.test(ic))
   check('submitGoal carries attended into the queue',
-    /\.\.\.\(attended \? \{ attended \} : \{\}\),\n\s*(\.\.\.\(hiddenUserTurn[\s\S]{0,80}?)?enqueuedAt: Date\.now\(\)/.test(ic))
+    /\.\.\.\(attended \? \{ attended \} : \{\}\),\n\s*(\.\.\.\(hiddenUserTurn[\s\S]{0,260}?)?enqueuedAt: Date\.now\(\)/.test(ic))
   check('submitGoal carries hiddenUserTurn into the queue (#183)',
     /\.\.\.\(hiddenUserTurn === true \? \{ hiddenUserTurn \} : \{\}\)/.test(ic))
   check('executeGoal writes attended onto the run context',
@@ -301,18 +301,18 @@ check('跳过 writes one audit row per run', skipLogged)
   const ic = read('../agentIpc.ts')
 
   check('B2: executeGoal SUCCESS returns the live handle runId (both the agent and the mock path)',
-    (ic.match(/\? \{ ok: true, value: result, runId: handle\.runId \}/g) || []).length === 2,
-    `success returns carrying runId: ${(ic.match(/\? \{ ok: true, value: result, runId: handle\.runId \}/g) || []).length} (expected 2)`)
+    (ic.match(/\? \{ ok: true, value: result, runId: handle\.runId(?:, \.\.\.\(mentionWarnings\.length \? \{ warnings: mentionWarnings \} : \{\}\))? \}/g) || []).length === 2,
+    `success returns carrying runId: ${(ic.match(/\? \{ ok: true, value: result, runId: handle\.runId(?:, \.\.\.\(mentionWarnings\.length \? \{ warnings: mentionWarnings \} : \{\}\))? \}/g) || []).length} (expected 2)`)
   check('B2: every success return in executeGoal now carries the id (none left as `value: result` alone)',
     !/\? \{ ok: true, value: result \}/.test(ic),
     'a success return still drops the run id')
   check('B2: executeGoal failure stays WITHOUT a runId (nothing to join)',
-    /: \{ ok: false, message: result\.message, \.\.\.\(result\.fatiaoCode \? \{ fatiaoCode: result\.fatiaoCode \} : \{\}\) \}/.test(ic) &&
+    /: \{ ok: false, message: result\.message, \.\.\.\(result\.fatiaoCode \? \{ fatiaoCode: result\.fatiaoCode \} : \{\}\)(?:, \.\.\.\(mentionWarnings\.length \? \{ warnings: mentionWarnings \} : \{\}\))? \}/.test(ic) &&
       !/ok: false[^\n]*runId: handle\.runId/.test(ic),
     'a failed run must not claim a run id')
   // submitGoal returns executeGoal's result verbatim, so the id reaches agentRun.
   check('B2: submitGoal returns executeGoal\'s result verbatim (runId rides through)',
-    /const result = await executeGoal\(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId\)/.test(ic) &&
+    /const result = await executeGoal\(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug, attended, hiddenUserTurn, runBotId(?:, mentions)?\)/.test(ic) &&
       /\n\s*return result\n/.test(ic))
   // The queued path: `{ok:true, queued:true}` must carry NO runId key at all. The
   // queue-drain resolves the pending promise with executeGoal's own result, so a
@@ -324,8 +324,8 @@ check('跳过 writes one audit row per run', skipLogged)
     /const result = await executeGoal\(sessionId, item\.goal,[\s\S]{0,600}?item\.resolve\(result\)/.test(ic),
     'the drain loop no longer resolves with executeGoal\'s result')
   check('B2: submitGoal + enqueueAwait declare runId as optional (the wider inferred value is assignable)',
-    /\{ ok: boolean; message\?: string; value\?: unknown; fatiaoCode\?: string; runId\?: string \}/.test(ic) &&
-      /\{ ok: boolean; message\?: string; value\?: unknown; fatiaoCode\?: string; runId\?: string; queued\?: boolean \}/.test(ic),
+    /\{\s*ok: boolean\s*;?\s*message\?: string\s*;?\s*value\?: unknown\s*;?\s*fatiaoCode\?: string\s*;?\s*runId\?: string\s*;?\s*\}/.test(ic) &&
+      /\{\s*ok: boolean\s*;?\s*message\?: string\s*;?\s*value\?: unknown\s*;?\s*fatiaoCode\?: string\s*;?\s*runId\?: string\s*;?\s*queued\?: boolean\s*;?\s*\}/.test(ic),
     'declared result shape lost the optional runId')
   // runAgentGoal.ts is NOT this lane's file: its declared result stays narrower on
   // purpose (a wider value is assignable to it), so it must NOT have gained a runId.
