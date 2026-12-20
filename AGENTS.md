@@ -421,10 +421,23 @@ easier.
   literals (`chat/messageReactions.selfcheck.mjs`, `layout/multiBotUi.selfcheck.mjs`). Headless
   React/antd selfchecks (such as `plugins/quietHoursControl.selfcheck.mjs`) must poll bounded
   settlement predicates rather than hardcoding fragile `sleep(120)` delays.
+- **Steam WebAPI auth tickets are serialized per client with an explicit timeout.**
+  `steamworks.js@0.4.0` holds a single `TicketForWebApiResponse` callback slot: a concurrent
+  `getAuthTicketForWebApi` call drops the earlier sender (`Error: channel closed`), and its default
+  10s Rust `tokio::time::timeout` drops `rx` before `drop(callback)`, which can trigger an
+  uncatchable `src/api/auth.rs:144` `tx.send(...).unwrap()` abort under startup load or slow Steam CM
+  round-trips. Requests go through one in-flight promise per client and pass an explicit
+  `STEAM_AUTH_TICKET_TIMEOUT_SECONDS = 60` (`workshop/steamProfile.ts`,
+  `workshop/steamProfile.selfcheck.mjs`).
 
 ### Anti-patterns
 
 ```ts
+// WRONG: two concurrent WebAPI ticket requests; the default 10s native timeout
+await Promise.all([client.auth.getAuthTicketForWebApi(id), client.auth.getAuthTicketForWebApi(id)])
+// CORRECT: one in-flight request per client, explicit generous timeout
+await serializeTicketRequest(client, () => client.auth.getAuthTicketForWebApi(id, STEAM_AUTH_TICKET_TIMEOUT_SECONDS))
+
 // WRONG: gating the optional pack's IPC shell behind the pack being installed
 if (knowledgeWanted(dataRoot)) registerKnowledgeIpc(dataRoot) // Electron: No handler registered
 // CORRECT: register every channel at boot (idempotent), return a structured result per call
