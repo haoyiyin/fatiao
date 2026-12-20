@@ -9,8 +9,11 @@ import { isTrustedSenderForEvent } from '../ipcSender'
  * (resources/plugins/knowledge/backend.js). Each knowledge:* channel is
  * forwarded to the pack's registered IPC channel `knowledge:<op>`, which
  * returns the same Result envelope the host produced before S11 (byte-identical).
- * The host-side knowledgeWanted gate in index.ts decides whether these handlers
- * are registered at all; the pack also guards each op internally.
+ * The host registers these dispatch channels unconditionally at boot so callers
+ * always receive a structured PACK_MISSING (E_PLUGIN_DISABLED) when no knowledge
+ * pack is active, instead of Electron rejecting with "No handler registered".
+ * knowledgeWanted(dataRoot) still gates knowledge tool registration and pack
+ * backend startup. The pack also guards each op internally.
  * knowledge:progress is pushed by the pack directly to every renderer
  * (BrowserWindow.getAllWindows), so no host forwarding here.
  */
@@ -33,7 +36,20 @@ const PACK_MISSING = {
   fatiaoCode: 'E_PLUGIN_DISABLED',
 }
 
-export function registerKnowledgeIpc(dataRoot: string): void {
+export type KnowledgeIpcRegistrar = {
+  handle(channel: string, listener: (...args: any[]) => unknown): void
+}
+
+const registeredRegistrars = new WeakSet<object>()
+
+export function registerKnowledgeIpc(
+  dataRoot: string,
+  ipc: KnowledgeIpcRegistrar = ipcMain,
+): void {
+  // Idempotent per registrar: ipcMain.handle throws on a duplicate channel, so
+  // callers (and tests) may invoke this more than once safely.
+  if (registeredRegistrars.has(ipc)) return
+  registeredRegistrars.add(ipc)
   // The pack registers its channels with the ipcMain.handle shape (event, payload),
   // reading the payload from the SECOND arg — so forward (event, payload), not
   // (payload, ctx). The pack ignores the event; the payload is what it consumes.
@@ -60,13 +76,13 @@ export function registerKnowledgeIpc(dataRoot: string): void {
     }
   }
 
-  ipcMain.handle('knowledge:list', dispatch('list'))
-  ipcMain.handle('knowledge:create', dispatch('create'))
-  ipcMain.handle('knowledge:rename', dispatch('rename'))
-  ipcMain.handle('knowledge:remove', dispatch('remove'))
+  ipc.handle('knowledge:list', dispatch('list'))
+  ipc.handle('knowledge:create', dispatch('create'))
+  ipc.handle('knowledge:rename', dispatch('rename'))
+  ipc.handle('knowledge:remove', dispatch('remove'))
 
-  ipcMain.handle('knowledge:pickFiles', dispatch('pickFiles'))
-  ipcMain.handle('knowledge:commitFiles', dispatch('commitFiles'))
-  ipcMain.handle('knowledge:dropPicks', dispatch('dropPicks'))
-  ipcMain.handle('knowledge:status', dispatch('status'))
+  ipc.handle('knowledge:pickFiles', dispatch('pickFiles'))
+  ipc.handle('knowledge:commitFiles', dispatch('commitFiles'))
+  ipc.handle('knowledge:dropPicks', dispatch('dropPicks'))
+  ipc.handle('knowledge:status', dispatch('status'))
 }
