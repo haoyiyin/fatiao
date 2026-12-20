@@ -97,6 +97,8 @@ window.localStorage = globalThis.localStorage
 // ── fake IPC: the quietHours option, and a recorded setConfig ───────────────
 const saved = []
 let storedQuietHours = '22:00-08:00'
+let pluginsGetRequested = 0
+let pluginsGetResolved = 0
 const detail = () => ({
   pluginId: 'proactive',
   slug: 'proactive',
@@ -110,7 +112,12 @@ const detail = () => ({
   config: storedQuietHours === '' ? {} : { quietHours: storedQuietHours },
 })
 window.api = {
-  pluginsGet: async () => ({ ok: true, value: detail() }),
+  pluginsGet: async () => {
+    pluginsGetRequested++
+    const value = detail()
+    pluginsGetResolved++
+    return { ok: true, value }
+  },
   pluginsList: async () => ({ ok: true, value: [] }),
   pluginsGetChrome: async () => ({ ok: true, value: { defaults: {}, pins: {} } }),
   pluginsListLocales: async () => ({ ok: true, value: [] }),
@@ -134,6 +141,25 @@ const { parseQuietWindow, formatQuietWindow, QUIET_HOURS_PRESET } = pageModule
 
 const container = document.getElementById('root')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const SETTLE_TIMEOUT_MS = 2000
+const SETTLE_STEP_MS = 20
+async function waitFor(predicate, timeout = SETTLE_TIMEOUT_MS) {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    let settled = false
+    try {
+      settled = !!predicate()
+    } catch {
+      settled = false
+    }
+    if (settled) {
+      await sleep(0)
+      return true
+    }
+    if (Date.now() >= deadline) return false
+    await sleep(SETTLE_STEP_MS)
+  }
+}
 let passed = 0
 let failed = 0
 function check(name, ok, extra) {
@@ -150,6 +176,7 @@ async function mount(value) {
   storedQuietHours = value
   container.innerHTML = ''
   const root = createRoot(container)
+  const requestsBefore = pluginsGetRequested
   root.render(
     React.createElement(
       AntApp,
@@ -157,7 +184,11 @@ async function mount(value) {
       React.createElement(PluginConfigPage, { pluginId: 'proactive', onBack: () => {} }),
     ),
   )
-  await sleep(120)
+  await waitFor(
+    () =>
+      pluginsGetResolved > requestsBefore &&
+      (!!container.querySelector('input') || !!saveButton()),
+  )
   return {
     times: () => [...container.querySelectorAll('input[type="time"]')],
     textInputs: () => [...container.querySelectorAll('input')].filter((i) => i.getAttribute('type') !== 'time'),
@@ -246,11 +277,15 @@ const saveButton = () => [...container.querySelectorAll('button')].find((b) => /
   const before = page.times().length
   const sw = container.querySelector('button.ant-switch, [role="switch"]')
   if (sw) click(sw)
-  await sleep(60)
+  await waitFor(() => {
+    const vals = page.times().map((i) => i.value)
+    return vals.length === 2 && vals[0] === '22:00' && vals[1] === '08:00'
+  })
   const afterSwitch = page.times().map((i) => i.value)
   const save = saveButton()
+  const savedBefore = saved.length
   if (save) click(save)
-  await sleep(150)
+  await waitFor(() => saved.length > savedBefore)
   const payload = saved.length > 0 ? saved[saved.length - 1] : null
   page.stop()
   check('(4) an empty stored value still paints both fields (off state, default window)', before === 2, `fields=${before}`)
