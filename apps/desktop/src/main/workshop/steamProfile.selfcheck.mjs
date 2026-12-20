@@ -13,10 +13,16 @@
  *    borrowed licences rejected; owner==self → ok; missing ids fail closed
  *  - rgbaToBmp: 54-byte header, BGRA swap, top-down rows, exact byte count
  *  - resolveSteamSdkLibPath: platform mapping + asar→asar.unpacked fallback
+ *  - readSteamAuthTicket: passes the raised native timeout, serializes per
+ *    client without queue poisoning, and keeps distinct clients independent
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
+
+const zodStubSource =
+  'const zf = function(){}; export const z = new Proxy(zf, { get: () => z, apply: () => z })'
+const zodStubUrl = 'data:text/javascript,' + encodeURIComponent(zodStubSource)
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -27,10 +33,7 @@ registerHooks({
       )
     }
     if (specifier === 'zod') {
-      return {
-        url: 'data:text/javascript,' + encodeURIComponent("const zf = function(){}; export const z = new Proxy(zf, { get: () => z, apply: () => z })"),
-        shortCircuit: true,
-      }
+      return { url: zodStubUrl, shortCircuit: true }
     }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
@@ -39,6 +42,14 @@ registerHooks({
       return nextResolve(specifier + '.ts', context)
     }
     return nextResolve(specifier, context)
+  },
+  load(url, context, nextLoad) {
+    // tsx's loader hook intercepts data: URLs before Node's built-in loader;
+    // answer the stub here so both `node` and `node --import tsx` work.
+    if (url === zodStubUrl) {
+      return { format: 'module', source: zodStubSource, shortCircuit: true }
+    }
+    return nextLoad(url, context)
   },
 })
 
@@ -52,6 +63,7 @@ const {
   ticketBytesToHex,
   STEAM_ENTITLED_APP_IDS,
   STEAM_WEB_API_IDENTITY,
+  STEAM_AUTH_TICKET_TIMEOUT_SECONDS,
 } = await import('./steamProfile.ts')
 
 let failed = 0
@@ -153,6 +165,103 @@ const threw = await readSteamAuthTicket(ticketClient({ getAuthTicketForWebApi: a
 check('sdk throw → error (fail closed)', !threw.ok && threw.reason === 'error')
 const good = await readSteamAuthTicket(ticketClient({ getAuthTicketForWebApi: async (identity) => ({ getBytes: () => Buffer.from(identity, 'utf8') }) }))
 check('ticket hex round-trips the raw bytes', good.ok && Buffer.from(good.ticketHex, 'hex').toString('utf8') === STEAM_WEB_API_IDENTITY)
+
+// ── ticket timeout + per-client serialization ──
+check('native ticket timeout is exported and >= 30s', STEAM_AUTH_TICKET_TIMEOUT_SECONDS === 60 && STEAM_AUTH_TICKET_TIMEOUT_SECONDS >= 30)
+let seenTicketArgs
+const timed = await readSteamAuthTicket(ticketClient({
+  getAuthTicketForWebApi: async (...args) => {
+    seenTicketArgs = args
+    return { getBytes: () => Buffer.from([0x01]) }
+  },
+}))
+check(
+  'getAuthTicketForWebApi receives identity + raised timeout',
+  timed.ok &&
+    seenTicketArgs.length === 2 &&
+    seenTicketArgs[0] === STEAM_WEB_API_IDENTITY &&
+    seenTicketArgs[1] === STEAM_AUTH_TICKET_TIMEOUT_SECONDS,
+)
+
+let inFlight = 0
+let maxInFlight = 0
+let issuedCount = 0
+const serialClient = ticketClient({
+  getAuthTicketForWebApi: async () => {
+    inFlight++
+    maxInFlight = Math.max(maxInFlight, inFlight)
+    const seq = ++issuedCount
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    inFlight--
+    return { getBytes: () => Buffer.from([seq]) }
+  },
+})
+const [firstTicket, secondTicket] = await Promise.all([
+  readSteamAuthTicket(serialClient),
+  readSteamAuthTicket(serialClient),
+])
+check('concurrent same-client calls are serialized (maxInFlight === 1)', maxInFlight === 1 && issuedCount === 2)
+check(
+  'concurrent same-client calls each get a fresh distinct ticket',
+  firstTicket.ok && secondTicket.ok && firstTicket.ticketHex !== secondTicket.ticketHex,
+)
+
+let failedCalls = 0
+const poisonClient = ticketClient({
+  getAuthTicketForWebApi: async () => {
+    failedCalls++
+    if (failedCalls === 1) throw new Error('first ticket failed')
+    return { getBytes: () => Buffer.from([0xbb]) }
+  },
+})
+const [poisonFirst, poisonSecond] = await Promise.all([
+  readSteamAuthTicket(poisonClient),
+  readSteamAuthTicket(poisonClient),
+])
+check(
+  'a failed queued call does not poison the next caller',
+  !poisonFirst.ok &&
+    poisonFirst.reason === 'error' &&
+    poisonSecond.ok &&
+    poisonSecond.ticketHex === 'bb' &&
+    failedCalls === 2,
+)
+
+const withTimeout = (promise, ms = 250) =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timed out waiting for result')), ms)
+    Promise.resolve(promise).then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (err) => {
+        clearTimeout(timer)
+        reject(err)
+      },
+    )
+  })
+
+let releaseA
+let aStarted = false
+const aGate = new Promise((resolve) => { releaseA = resolve })
+const clientA = ticketClient({
+  getAuthTicketForWebApi: async () => {
+    aStarted = true
+    await aGate
+    return { getBytes: () => Buffer.from([0xaa]) }
+  },
+})
+const clientB = ticketClient({
+  getAuthTicketForWebApi: async () => ({ getBytes: () => Buffer.from([0xbb]) }),
+})
+const aPromise = readSteamAuthTicket(clientA)
+for (let i = 0; i < 100 && !aStarted; i++) await Promise.resolve()
+const bResult = await withTimeout(readSteamAuthTicket(clientB))
+check('distinct clients do not block each other', bResult.ok && bResult.ticketHex === 'bb')
+releaseA()
+const aResult = await withTimeout(aPromise)
+check('the pending first client still completes with its own ticket', aResult.ok && aResult.ticketHex === 'aa')
 
 console.log(failed === 0 ? 'OK' : `${failed} FAILED`)
 process.exit(failed === 0 ? 0 : 1)
