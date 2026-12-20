@@ -338,9 +338,12 @@ const TOOLBAR_ORDER = [
  * #267 #17 / #272 — the `@` trigger: a flat, sibling-sized icon button carrying the `@`
  * glyph (no antd icon asset), immediately RIGHT of `ft-composer-upload-corner` in
  * `.ft-composer-toolbar-left`, gated on there being a peer bot. #272 — it TOGGLES a
- * picker state (`toggleMentionPicker`) instead of seeding the draft with `@` the way
+ * picker state instead of seeding the draft with `@` the way
  * #267 did: that wrote a character the user never typed, so cancelling the picker left a
- * stray `@` behind. PermissionControls is no longer a toolbar sibling (it moved to the
+ * stray `@` behind. #284 wraps the `@` <Button> in <BotMentionPopover> (antd Popover
+ * trigger="click"): the popover owns the click and drives the picker through
+ * onOpenChange={handleMentionOpenChange}; the button itself carries no onClick/setText.
+ * PermissionControls is no longer a toolbar sibling (it moved to the
  * outside line), so its absence here is part of the contract too.
  */
 function mentionTriggerShape(rawSrc) {
@@ -359,8 +362,17 @@ function mentionTriggerShape(rawSrc) {
   need(!/\bicon=\{/.test(tag), 'the `@` trigger must not use an antd icon asset (it renders the `@` glyph)')
   need(/aria-label=\{\s*t\(locale, 'mention\.title'\)\s*\}/.test(tag), 'the `@` trigger must carry a translatable aria-label')
   need(/title=\{\s*t\(locale, 'mention\.title'\)\s*\}/.test(tag), 'the `@` trigger must carry a translatable title')
-  // #272 — it toggles a controlled picker, so it has to advertise that state.
-  need(/onClick=\{toggleMentionPicker\}/.test(tag), 'the `@` trigger must call the TOGGLE handler (toggleMentionPicker), not a seed-the-draft opener')
+  // #284 — the button is wrapped in <BotMentionPopover>: the popover (trigger="click")
+  // owns the click and toggles via handleMentionOpenChange; the button itself must not
+  // carry an onClick (and never setText). It still advertises the picker state.
+  const popoverStart = src.lastIndexOf('<BotMentionPopover', start)
+  need(popoverStart >= 0 && popoverStart < start, 'the `@` button must be wrapped in <BotMentionPopover> (#284 inline mention chips)')
+  const popoverTag = src.slice(popoverStart, tagEnd(src, popoverStart) + 1)
+  need(/open=\{mentionOpen\}/.test(popoverTag), 'the BotMentionPopover wrapping the `@` button must receive open={mentionOpen}')
+  need(/onOpenChange=\{handleMentionOpenChange\}/.test(popoverTag), 'the BotMentionPopover wrapping the `@` button must toggle through onOpenChange={handleMentionOpenChange}')
+  need(!/setText/.test(popoverTag), 'the BotMentionPopover wrapper must never write into the draft (setText)')
+  need(/^\s*<\/Button>\s*<\/BotMentionPopover>/.test(src.slice(bodyEnd)), 'the `@` button must close immediately inside </BotMentionPopover>')
+  need(!/\bonClick=/.test(tag), 'the `@` button must carry no onClick: the wrapping BotMentionPopover owns the click (handleMentionOpenChange), not a seed-the-draft opener')
   need(/aria-expanded=\{mentionOpen\}/.test(tag), 'the `@` trigger must mirror the picker state (aria-expanded={mentionOpen})')
   need(/aria-haspopup="listbox"/.test(tag), 'the `@` trigger must advertise the listbox it opens')
   need(!/setText/.test(tag), 'the `@` trigger must never write into the draft (setText): opening the picker leaves the text untouched')
@@ -512,13 +524,19 @@ for (const [label, src] of COMPOSERS) {
         /<Button\n(\s*)type="text"\n(\s*)className="ft-composer-toolbar-btn ft-composer-mention"/,
         '<Button\n$1className="ft-composer-toolbar-btn ft-composer-mention"',
       ))
-    // NEG (#272): the trigger seeds the draft again — the exact pre-#272 defect where
-    // clicking `@` wrote a character the user never typed.
+    // NEG (#284): the button seeds the draft again via its own onClick — the exact
+    // pre-#272 defect where clicking `@` wrote a character the user never typed.
     neg(`${label}: an \`@\` trigger that seeds the draft again`, mentionTriggerShape,
       src.replace(
-        'onClick={toggleMentionPicker}',
-        'onClick={() => { chipInputRef.current?.setText(nextMentionSeed()); toggleMentionPicker() }}',
+        'aria-haspopup="listbox"',
+        'aria-haspopup="listbox" onClick={() => { chipInputRef.current?.setText(\'@\') }}',
       ))
+    // NEG (#284): the button unwrapped from its BotMentionPopover (the popover owns the click).
+    neg(`${label}: an \`@\` button unwrapped from BotMentionPopover`, mentionTriggerShape,
+      src.replace('<BotMentionPopover', '<span data-unwrapped'))
+    // NEG (#284): the wrapper no longer toggles through handleMentionOpenChange.
+    neg(`${label}: an \`@\` wrapper that does not use handleMentionOpenChange`, mentionTriggerShape,
+      src.replace('onOpenChange={handleMentionOpenChange}', 'onOpenChange={() => {}}'))
     // NEG (#272): the trigger stops advertising the picker state.
     neg(`${label}: an \`@\` trigger with no aria-expanded mirror`, mentionTriggerShape,
       src.replace('aria-expanded={mentionOpen}', ''))
@@ -1263,10 +1281,13 @@ function callbackBody(rawSrc, name) {
  *   (a) AUTO-SHOW: the popover may paint ONLY from an explicit picker state. It used to
  *       be rendered straight from the candidate list, and an empty query matches EVERY
  *       peer bot — so the whole bot list floated above an idle composer.
- *   (b) BUTTON: the `@` trigger toggles that state and must not write into the draft
- *       (the #267 opener seeded `@`, leaving a stray character behind when cancelled).
- *   (c) PICK + KEYS: picking a row inserts `@<name> ` through `withMention`; the typed
- *       `@query` path and ↑/↓/Enter/Esc keep driving the same state.
+ *   (b) BUTTON (#284): the `@` Button is wrapped in <BotMentionPopover>; the popover's
+ *       click drives handleMentionOpenChange, which toggles that state and must not write
+ *       into the draft (the #267 opener seeded `@`, leaving a stray character behind).
+ *   (c) PICK + KEYS (#284): picking a row strips the trailing trigger with
+ *       `stripMentionTrigger(textRef.current)` and inserts a structured chip via
+ *       `insertMention({ botId: bot.id, name: bot.name })`; the typed `@query` path and
+ *       ↑/↓/Enter/Esc keep driving the same state.
  */
 function mentionPickerShape(rawSrc) {
   const src = stripTsComments(rawSrc)
@@ -1284,22 +1305,26 @@ function mentionPickerShape(rawSrc) {
   )
   const popover = openTagOf(src, '<BotMentionPopover')
   need(/open=\{mentionOpen\}/.test(popover), 'the popover must receive the open state (open={mentionOpen})')
+  need(/onOpenChange=\{handleMentionOpenChange\}/.test(popover), 'the popover must toggle through onOpenChange={handleMentionOpenChange} (#284)')
   need(/candidates=\{mentionList\}/.test(popover), 'the popover must receive the candidate list')
+  need(/onPick=\{pickMention\}/.test(popover), 'the popover must pick through onPick={pickMention} (#284)')
 
-  // (b) the `@` button only toggles; no draft mutation of any kind.
-  const toggle = callbackBody(src, 'toggleMentionPicker')
+  // (b) #284: the wrapper's open-change handler only toggles; no draft mutation of any kind.
+  const toggle = callbackBody(src, 'handleMentionOpenChange')
   need(
-    /setMentionPicker\(\(cur\) => \(cur === null \? '' : null\)\)/.test(toggle),
-    "the `@` trigger must TOGGLE the picker open with an empty query ('' = every peer bot) and close it on a second press",
+    /setMentionPicker\(nextOpen \? '' : null\)/.test(toggle),
+    "handleMentionOpenChange must setMentionPicker(nextOpen ? '' : null) — open with an empty query (every peer bot), close otherwise",
   )
-  need(!/setText/.test(toggle), 'the `@` trigger must not write into the draft (setText) — opening and cancelling leaves the text alone')
-  need(!/['"`]@['"`]/.test(toggle), 'the `@` trigger must not insert a literal `@` character')
-  need(/chipInputRef\.current\?\.focus\(\)/.test(toggle), 'the `@` trigger must keep the caret in the composer')
+  need(/setMentionIndex\(0\)/.test(toggle), 'handleMentionOpenChange must reset the cursor with setMentionIndex(0)')
+  need(!/setText/.test(toggle), 'handleMentionOpenChange must not write into the draft (setText) — opening and cancelling leaves the text alone')
+  need(!/['"`]@['"`]/.test(toggle), 'handleMentionOpenChange must not insert a literal `@` character')
+  need(/if \(nextOpen\) chipInputRef\.current\?\.focus\(\)/.test(toggle), 'handleMentionOpenChange must focus chipInputRef.current when opening, to keep the caret in the composer')
 
-  // (c) pick inserts `@<name> `; the typed token and the arrow/Enter/Esc keys stay.
+  // (c) #284: pick strips the trailing trigger and inserts a structured chip.
   const pick = callbackBody(src, 'pickMention')
-  need(/withMention\(textRef\.current, bot\.name\)/.test(pick), 'picking a row must insert the mention through withMention(textRef.current, bot.name)')
-  need(/withMention\(textRef\.current, bot\.name\)[\s\S]*?chipInputRef\.current\?\.setText\(next\)/.test(pick), 'picking a row must write the new draft through the chip input')
+  need(/stripMentionTrigger\(textRef\.current\)/.test(pick), 'picking a row must strip the trailing trigger with stripMentionTrigger(textRef.current)')
+  need(/insertMention\(\{ botId: bot\.id, name: bot\.name \}\)/.test(pick), 'picking a row must insert a structured chip via insertMention({ botId: bot.id, name: bot.name })')
+  need(/stripMentionTrigger\(textRef\.current\)[\s\S]*?insertMention\(\{ botId: bot\.id, name: bot\.name \}\)/.test(pick), 'picking a row must strip the trailing trigger BEFORE inserting the mention chip')
   need(/setMentionPicker\(null\)/.test(pick), 'picking a row must close the picker')
 
   const change = callbackBody(src, 'handleTextChange')
@@ -1319,7 +1344,7 @@ function mentionPickerShape(rawSrc) {
 }
 
 for (const [label, src] of COMPOSERS) {
-  check(`${label}: the \`@\` picker only paints from an explicit open state and inserts @name`, () =>
+  check(`${label}: the \`@\` picker only paints from an explicit open state and inserts a mention chip`, () =>
     mentionPickerShape(src),
   )
 }
@@ -1343,12 +1368,20 @@ check('the mention popover refuses to paint unless the caller says it is open', 
 neg('a popover that paints whenever it has candidates (the untriggered floating list)', mentionPickerShape, chatSrc
   .replace('open={mentionOpen}', 'open'))
 neg('an `@` trigger that seeds the draft with `@`', mentionPickerShape, chatSrc.replace(
-  "setMentionPicker((cur) => (cur === null ? '' : null))",
-  "chipInputRef.current?.setText('@')\n    setMentionPicker((cur) => (cur === null ? '' : null))",
+  "setMentionPicker(nextOpen ? '' : null)",
+  "chipInputRef.current?.setText('@')\n    setMentionPicker(nextOpen ? '' : null)",
 ))
 neg('a pick that never inserts the mention', mentionPickerShape, chatSrc.replace(
-  'const next = withMention(textRef.current, bot.name)',
-  'const next = textRef.current',
+  'input?.insertMention({ botId: bot.id, name: bot.name })',
+  'input?.focus()',
+))
+neg('a pick that never strips the trailing trigger', mentionPickerShape, chatSrc.replace(
+  'const stripped = stripMentionTrigger(textRef.current)',
+  'const stripped = textRef.current',
+))
+neg('an open handler that never focuses the chip input', mentionPickerShape, chatSrc.replace(
+  'if (nextOpen) chipInputRef.current?.focus()',
+  'void nextOpen',
 ))
 neg('a typed `@` that never opens the picker', mentionPickerShape, chatSrc.replace(
   'setMentionPicker(token ? token.query : null)',

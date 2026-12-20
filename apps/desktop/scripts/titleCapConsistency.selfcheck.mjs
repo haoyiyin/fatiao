@@ -33,9 +33,11 @@
  *      normalization fails.
  *   5. Every `session/rename` dispatch in useAgentBridge.ts derives its title from
  *      that one helper — no inline literal `.slice(...)` reintroduced at a call site.
- *   6. The sidebar row still renders the raw `{s.title}` under a CSS ellipsis: the
- *      truncation is a style concern, so a JS slice in the row is check 2's regression
- *      and a lost `ellipsis` prop is the reason the row would now wrap.
+ *   6. The sidebar row still renders `{resolveSessionTitle(s.title, locale)}` under a
+ *      CSS ellipsis: `resolveSessionTitle` returns any non-empty title verbatim (only
+ *      an empty title falls back to `nav.newSession`), so the truncation is a style
+ *      concern, a JS slice in the row or resolver is check 2's regression, and a lost
+ *      `ellipsis` prop is the reason the row would now wrap.
  *
  * WHAT IT DELIBERATELY DOES NOT DO
  *   It does not touch main/session/store.ts (the host keeps its 60-char cap; that value
@@ -252,7 +254,14 @@ ok(`${dispatches.length} session/rename dispatch(es) all derive from sessionRowT
 // ─────────────────────────────────────────────────────────────────────────────
 const sidebarSrc = read(F.sidebar);
 if (!/className="ft-session-title"/.test(sidebarSrc)) fail('LeftSidebar no longer renders the row title in .ft-session-title — check 6 lost its anchor.');
-if (!/\{\s*s\.title\s*\}/.test(sidebarSrc)) fail('LeftSidebar row title is no longer the raw {s.title} — something transforms it in the row.');
+if (!/className="ft-session-title"[^>]*>\s*\{resolveSessionTitle\(s\.title, locale\)\}/.test(sidebarSrc)) fail('LeftSidebar row title no longer renders {resolveSessionTitle(s.title, locale)} inside .ft-session-title — something else transforms it in the row.');
+const resolverMatch = sidebarSrc.match(/export function resolveSessionTitle\(title: string \| null \| undefined, locale: string\): string \{([\s\S]*?)\n\}/);
+if (!resolverMatch) fail('LeftSidebar no longer exports resolveSessionTitle(title, locale) — check 6 lost its resolver.');
+else {
+  const resolverBody = resolverMatch[1];
+  if (!/return raw\.length > 0 \? raw : t\(locale, 'nav\.newSession'\)/.test(resolverBody)) fail('resolveSessionTitle no longer returns a non-empty raw title verbatim (raw.length > 0 ? raw : t(locale, \'nav.newSession\')) — the row would re-truncate or transform persisted titles.');
+  if (/\.slice\(|\.substring\(|\.substr\(|\.\.\./.test(resolverBody)) fail('resolveSessionTitle truncates/transforms the raw title (slice/substring/ellipsis) — the row must return it verbatim and truncate via CSS only.');
+}
 const rowBlock = sidebarSrc.slice(
   Math.max(0, sidebarSrc.indexOf('className="ft-session-title"') - 400),
   sidebarSrc.indexOf('className="ft-session-title"') + 200,
