@@ -132,7 +132,9 @@ check('never throws on hostile input', (() => {
 // ════════════════════════════════════════════════════════════════════════════
 console.log('\n── ④ wiring (agentIpc) ──')
 
-check('agentIpc calls the shared selector', ipcSrc.includes('pickRunModel([s.lastModel, settingsPair(s)], runnable, { invented: inventedHead ?? null })'))
+check('agentIpc calls the shared selector',
+  ipcSrc.includes('const effectiveLastModel = botDefaultModel || s.lastModel') &&
+  ipcSrc.includes('pickRunModel([effectiveLastModel, settingsPair(s)], runnable, { invented: inventedHead ?? null })'))
 check('…and still falls back to the catalog head for the RUN itself', ipcSrc.includes('inventedHead = runnable.length > 0 ? runnable[0] : undefined'))
 check('the head is flagged as invented, not as a choice', ipcSrc.includes('inventedByUs = !!effectiveOverride && effectiveOverride === inventedHead'))
 check('explicit composer model persists even when it equals catalog head', ipcSrc.includes('if (effectiveOverride && (explicitOverride || !inventedByUs)) {'))

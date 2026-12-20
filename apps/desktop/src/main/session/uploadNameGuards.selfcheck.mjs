@@ -157,8 +157,9 @@ try {
   }
 
   // ══ (c) DEFECT 2c regression: reserved device names still refused ══
-  // Product code was and stays win32-only here (ingest.selfcheck.mjs documents the
-  // same caveat); the gate takes the platform so this is checkable anywhere.
+  // Product decision (#314): reserved names are refused on ALL platforms, not just
+  // win32 — the name travels across machines via data-root sync, so accepting it
+  // on macOS/Linux would create files unreadable on Windows.
   for (const reserved of ['CON', 'aux.txt', 'nul.txt', 'LPT1.log']) {
     const v = resolveUploadName(reserved, 'win32')
     check(
@@ -169,7 +170,14 @@ try {
   }
   check('(c) stem rule: `nul.txt` refused', isReservedUploadName('nul.txt'))
   check('(c) stem rule: `.aux` is NOT reserved (dotfile)', isReservedUploadName('.aux') === false)
-  check('(c) non-win32 keeps the old permissive behaviour', resolveUploadName('CON.txt', 'linux').kind === 'ok')
+  for (const platform of ['linux', 'darwin']) {
+    const v = resolveUploadName('CON.txt', platform)
+    check(
+      `(c) non-win32 (${platform}) also refuses CON.txt with E_UPLOAD_RESERVED_NAME`,
+      v.kind === 'refuse' && v.envelope.fatiaoCode === UPLOAD_ERR_RESERVED_NAME,
+      v.kind === 'refuse' ? v.envelope.fatiaoCode : v.kind,
+    )
+  }
 
   // ══ (d) DEFECT 1: a 500-char name is refused BEFORE the write, path-free ══
   const longName = `${'i5-nnn'.repeat(70)}.txt` // 420 + 4 = 424 chars, well over the budget

@@ -196,12 +196,14 @@ function makeHarness(clock, extraBody = '') {
     const heroDraftPendingRef = { current: null }
     const heroDraftTimerRef = { current: null }
     const heroDraftLastSaveAtRef = { current: 0 }
+    const heroDraftClearedRef = { current: false }
     const saves = []
     const saveHeroDraft = (t) => { saves.push({ at: Date.now(), text: t }) }
     ${extraBody}
     ${cadenceSrc}
     module.exports = { scheduleHeroDraft, flushHeroDraft, clearHeroDraft, saves,
-      pending: heroDraftPendingRef, timer: heroDraftTimerRef, lastSave: heroDraftLastSaveAtRef }
+      pending: heroDraftPendingRef, timer: heroDraftTimerRef, lastSave: heroDraftLastSaveAtRef,
+      cleared: heroDraftClearedRef }
   `
   const js = transformSync(harness, { loader: 'ts', format: 'cjs', target: 'node20' }).code
   const moduleObj = { exports: {} }
@@ -308,6 +310,30 @@ check('clearing the draft removes the key and drops any armed write', () => {
     assert.equal(h.saves[0].text, '', "clear writes the empty value (saveHeroDraft('') → removeItem)")
     clock.advance(consts.maxWait * 2)
     assert.equal(h.saves.length, 1, 'no stale write resurrects the consumed draft')
+  })
+})
+
+check('clearHeroDraft latches the cleared ref so a stale flush cannot resurrect the draft until new typing', () => {
+  withFakeClock((clock) => {
+    const h = makeHarness(clock)
+    h.lastSave.current = clock.now()
+    h.scheduleHeroDraft('DRAFT_to_be_sent')
+    h.clearHeroDraft()
+    assert.equal(h.cleared.current, true, 'clearHeroDraft latches heroDraftClearedRef true')
+    const before = h.saves.length
+    // A stale pending value + direct flush (e.g. a late cleanup/effect) must not
+    // write the consumed draft back while the latch is held.
+    h.pending.current = 'STALE_sent_draft'
+    h.flushHeroDraft()
+    assert.equal(h.saves.length, before, 'flushHeroDraft is a no-op while the cleared latch is set')
+    assert.equal(h.pending.current, 'STALE_sent_draft', 'the stale pending value is left untouched while latched')
+    // Once the rollback path releases the latch, new typing schedules normally.
+    h.cleared.current = false
+    h.pending.current = null
+    h.lastSave.current = clock.now()
+    h.scheduleHeroDraft('typed after failure')
+    clock.advance(consts.debounce)
+    assert.equal(h.saves[h.saves.length - 1].text, 'typed after failure', 'new typing persists once the latch is released')
   })
 })
 

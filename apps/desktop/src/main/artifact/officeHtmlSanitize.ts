@@ -284,7 +284,10 @@ export async function parseCsvSheet(abs: string): Promise<CsvSheetParseResult> {
   const { default: ExcelJS } = await import('exceljs')
   const wb = new ExcelJS.Workbook()
   try {
-    await wb.csv.readFile(abs)
+    // Mandatory identity map: exceljs's default CSV mapper runs 4x dayjs parse attempts
+    // per non-numeric cell (locking the process for minutes on large CSVs) and coerces
+    // leading-zero IDs / ISO date strings. Keep raw cell text verbatim.
+    await wb.csv.readFile(abs, { map: (value: string) => value })
   } catch {
     return { ok: false, reason: 'unreadable', rows: 0, cols: 0 }
   }

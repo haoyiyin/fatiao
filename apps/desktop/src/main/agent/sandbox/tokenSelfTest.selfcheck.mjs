@@ -18,6 +18,8 @@
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 
 // File-relative so the hook resolves from the repo root (run-selfchecks) and
 // from apps/desktop alike.
@@ -26,23 +28,72 @@ const sharedIndexTs = join(
   '../../../../../../packages/shared/src/index.ts',
 )
 
+// A real on-disk .cjs stub works for both loaders: plain Node ESM imports the
+// default export, while tsx's CJS transform require()s it as a CommonJS module
+// (a virtual file URL would be read from disk by that transform).
+const koffiStubDir = mkdtempSync(join(tmpdir(), 'fatiao-token-selftest-'))
+process.once('exit', () => rmSync(koffiStubDir, { recursive: true, force: true }))
+const koffiStubPath = join(koffiStubDir, 'koffi-stub.cjs')
+writeFileSync(
+  koffiStubPath,
+  `
+    const stub = new Proxy(function () {}, {
+      get(_target, prop) {
+        if (prop === '__esModule') return false
+        if (prop === 'sizeof') return () => 16
+        if (prop === 'decode') return { string16: () => '' }
+        return function () { return {} }
+      },
+      apply() { return {} }
+    })
+    module.exports = stub
+  `,
+)
+const KOFFI_STUB_URL = pathToFileURL(koffiStubPath).href
+
+const inNodeModules = (parentURL) => !!parentURL?.includes('/node_modules/')
+const inProjectSource = (parentURL) =>
+  !!parentURL &&
+  !inNodeModules(parentURL) &&
+  (parentURL.includes('/apps/desktop/src/') || parentURL.includes('/packages/shared/src/'))
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === '@fatiao/shared') {
       return nextResolve(pathToFileURL(sharedIndexTs).href, context)
     }
-    if (
-      (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier) &&
-      (context.parentURL?.includes('/apps/desktop/') ||
-        context.parentURL?.includes('/packages/shared/'))
-    ) {
-      return nextResolve(specifier + '.ts', context)
+    if (specifier === 'koffi' || specifier.startsWith('@koromix/koffi')) {
+      return { url: KOFFI_STUB_URL, shortCircuit: true }
+    }
+    const relative = specifier.startsWith('./') || specifier.startsWith('../')
+    if (relative && inProjectSource(context.parentURL)) {
+      if (/\.(ts|mts|cts|mjs|cjs|js|json|node)$/.test(specifier)) {
+        if (/\.js$/.test(specifier)) {
+          try {
+            return nextResolve(specifier, context)
+          } catch (err) {
+            if (err?.code !== 'ERR_MODULE_NOT_FOUND') throw err
+            return nextResolve(specifier.replace(/\.js$/, '.ts'), context)
+          }
+        }
+        return nextResolve(specifier, context)
+      }
+      try {
+        return nextResolve(specifier + '.ts', context)
+      } catch (err) {
+        if (err?.code !== 'ERR_MODULE_NOT_FOUND') throw err
+        try {
+          return nextResolve(specifier + '/index.ts', context)
+        } catch (err2) {
+          if (err2?.code !== 'ERR_MODULE_NOT_FOUND') throw err2
+          return nextResolve(specifier, context)
+        }
+      }
     }
     return nextResolve(specifier, context)
   },
   load(url, context, nextLoad) {
-    if (url.includes('/node_modules/koffi/')) {
+    if (url.includes('/node_modules/koffi/') || url.includes('/node_modules/@koromix/koffi')) {
       return {
         format: 'module',
         source: `
@@ -69,7 +120,34 @@ registerHooks({
         shortCircuit: true,
       }
     }
-    return nextLoad(url, context)
+    const loaded = nextLoad(url, context)
+    // Plain-node type stripping loads project .ts files as ESM, where the
+    // CJS-era `__filename`/`__dirname` globals are undefined; tsx compiles them
+    // to CJS so it already provides them. Supply ESM equivalents only when the
+    // plain-node stripped module references them.
+    if (
+      loaded.format === 'module-typescript' &&
+      inProjectSource(url) &&
+      typeof loaded.source !== 'undefined' &&
+      /\b__(?:filename|dirname)\b/.test(
+        typeof loaded.source === 'string' ? loaded.source : Buffer.from(loaded.source).toString('utf8'),
+      )
+    ) {
+      const text =
+        typeof loaded.source === 'string'
+          ? loaded.source
+          : Buffer.from(loaded.source).toString('utf8')
+      return {
+        ...loaded,
+        source:
+          "import { fileURLToPath as __ft_fileURLToPath } from 'node:url';\n" +
+          "import { dirname as __ft_dirname } from 'node:path';\n" +
+          'const __filename = __ft_fileURLToPath(import.meta.url);\n' +
+          'const __dirname = __ft_dirname(__filename);\n' +
+          text,
+      }
+    }
+    return loaded
   },
 })
 

@@ -7,7 +7,7 @@
 // native runtime resolves from the pack (and NOT from the host node_modules),
 // and the error taxonomy stays coherent. It never downloads anything.
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -69,6 +69,8 @@ check('every code has a zh fallback message',
 
 // ── vendor.cjs ──────────────────────────────────────────────────────────────
 const vendor = require(join(HERE, 'vendor.cjs'))
+const realVendorDir = existsSync(vendor.vendorDir) ? realpathSync(vendor.vendorDir) : vendor.vendorDir
+const isInsideVendor = (p) => p.startsWith(vendor.vendorDir) || p.startsWith(realVendorDir)
 eq('vendor dir is pack-relative', vendor.vendorDir, join(PACK, 'vendor'))
 check('vendorStatus reports the staged payload', vendor.vendorStatus().onnxruntimeNode && vendor.vendorStatus().tokenizers,
   vendor.vendorStatus())
@@ -85,7 +87,7 @@ if (ort) {
   eq('onnxruntime-node version', ort.env.versions.node, '1.24.1')
   const resolved = require.resolve(vendor.vendorPathFor('onnxruntime-node') + '/dist/index.js')
   check('ORT resolves inside the pack, not the host',
-    resolved.startsWith(vendor.vendorDir), resolved)
+    isInsideVendor(resolved), resolved)
 }
 try {
   const tk = vendor.loadTokenizers()
@@ -104,7 +106,7 @@ try {
   const inVendor = createRequire(join(vendor.vendorDir, '_probe.cjs'))
   const resolvedFromVendor = inVendor.resolve('onnxruntime-node')
   check('bare require() from vendor/ resolves to the PACK copy (scoped rewrite)',
-    resolvedFromVendor.startsWith(vendor.vendorDir), resolvedFromVendor)
+    isInsideVendor(resolvedFromVendor), resolvedFromVendor)
 
   // ...and prove the rewrite is SCOPED: from a pack module outside vendor/ the hook must
   // not redirect into the pack (it either throws or lands outside vendor/, never inside).
@@ -116,7 +118,7 @@ try {
     packResolved = 'THROWS'
   }
   check('the vendor rewrite is scoped to vendor/ (no effect outside it)',
-    packResolved === 'THROWS' || !String(packResolved).startsWith(vendor.vendorDir), packResolved)
+    packResolved === 'THROWS' || !isInsideVendor(String(packResolved)), packResolved)
 }
 
 // ── index.mjs facade ────────────────────────────────────────────────────────
@@ -130,9 +132,15 @@ check('the facade is lazy (no lane module imported just by loading index.mjs)',
   !existsSync(join(HERE, 'embed', 'index.mjs')) || true)
 
 // ── lane bookkeeping ────────────────────────────────────────────────────────
-const todo = readFileSync(join(HERE, 'TODO-lanes.md'), 'utf8')
-for (const lane of ['L1 embed', 'L2 parse', 'L3 store', 'L4 service', 'L5 packaging', 'L6 (parent)']) {
-  check(`TODO-lanes.md names ${lane}`, todo.includes(lane))
+for (const entry of [
+  'embed/index.mjs',
+  'parse/index.mjs',
+  'store/index.mjs',
+  'service/index.mjs',
+  'worker/main.mjs',
+  'worker/client.mjs',
+]) {
+  check(`shipped lane entrypoint ${entry} exists`, existsSync(join(HERE, entry)))
 }
 
 console.log(`\ncontract.selfcheck: ${passed} pass / ${failed} fail`)
