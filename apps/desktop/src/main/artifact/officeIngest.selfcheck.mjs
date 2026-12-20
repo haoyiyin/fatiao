@@ -116,8 +116,14 @@ try {
       Array.from({ length: 80 }, (_, c) => `H${c}`).join(','),
       ...Array.from({ length: 2499 }, (_, r) => Array.from({ length: 80 }, (_, c) => `r${r + 1}c${c}`).join(',')),
     ].join('\n'))
+    const bigCsvStarted = Date.now()
     const bigVerdict = await parseCsvSheet(bigCsv)
+    const bigCsvElapsedMs = Date.now() - bigCsvStarted
     assert(bigVerdict.ok === false, `P4-S8 oversized CSV fail-opens, no silent truncation (got ${JSON.stringify({ ok: bigVerdict.ok })})`)
+    assert(
+      bigCsvElapsedMs < 15_000,
+      `P4-S8 80x2500 CSV parses without the exceljs dayjs CPU hang (<15000ms, got ${bigCsvElapsedMs}ms)`,
+    )
     assert(bigVerdict.reason === 'cols', `P4-S8 oversized CSV says WHY it failed: reason 'cols' (got ${bigVerdict.reason})`)
     assert(bigVerdict.rows === 2500 && bigVerdict.cols === 80, `P4-S8 fail verdict carries raw dims rows=2500 cols=80 (got ${bigVerdict.rows}x${bigVerdict.cols})`)
     const smallCsv = join(dir, 'small.csv')
@@ -126,6 +132,15 @@ try {
     assert(
       small.ok === true && small.sheet.columns[0] === 'Name' && small.sheet.rows[0][1] === '3',
       `P4-S8 small CSV still parses (got ${JSON.stringify(small)})`,
+    )
+
+    // Identity map preserves raw cell text instead of numeric/Date coercion.
+    const literalCsv = join(dir, 'literals.csv')
+    writeFileSync(literalCsv, 'id,date\n00123,2026-01-01\n')
+    const literals = await parseCsvSheet(literalCsv)
+    assert(
+      literals.ok === true && literals.sheet.rows[0][0] === '00123' && literals.sheet.rows[0][1] === '2026-01-01',
+      `P4-S8 CSV preserves leading-zero IDs and ISO date strings verbatim (got ${JSON.stringify(literals)})`,
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -261,7 +276,9 @@ try {
     const propsBlock = csvEditorSrc.match(/interface Props \{[\s\S]*?\n\}/)?.[0] ?? ''
     assert((propsBlock.match(/fileNotice\?:/g) ?? []).length === 1, '#158 Props declares fileNotice exactly once')
     assert(!/^\s*(fileName|rowCount|csvRows|limit)\??:/m.test(propsBlock), '#158 no per-fact sibling props on CsvEditor')
-    assert(csvEditorSrc.includes('已按原文件保留') && csvEditorSrc.includes('Kept as the original file'), '#158 informational face says the original file is kept')
+    const i18nSrc = readFileSync(new URL('../../renderer/src/i18n/i18n.ts', import.meta.url), 'utf8')
+    assert(csvEditorSrc.includes("t(locale, 'editor.csv.keptOriginal')"), '#158 informational face says the original file is kept')
+    assert(/"editor\.csv\.keptOriginal":\s*"已按原文件保留"/.test(i18nSrc) && /"editor\.csv\.keptOriginal":\s*"Kept as the original file"/.test(i18nSrc), '#158 i18n maps editor.csv.keptOriginal to zh/en kept-original copy')
     assert(/sheetFallbackKind\(draft, fileNotice\)/.test(csvEditorSrc), '#158 the component branches on sheetFallbackKind')
   } finally {
     rmSync(dir, { recursive: true, force: true })
