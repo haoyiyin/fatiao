@@ -323,7 +323,7 @@ const MainSettingsSchema = z.object({
   thinkingLevels: ThinkingLevelsField.default({}),
   /**
    * OAuth subscription providers' user overrides. Keyed by provider id
-   * (`grok-oauth`, `claude-oauth`, …) and never contains secrets. An absent or
+   * (`grok-oauth`, `deepseek-oauth`, …) and never contains secrets. An absent or
    * empty provider entry is equivalent to "no overrides".
    */
   oauthModelOverrides: OAuthModelOverridesField.default({}),

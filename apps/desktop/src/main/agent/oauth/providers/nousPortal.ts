@@ -2,7 +2,7 @@ import { OAuthCredentialExpiredError } from '../types.js'
 import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, OAuthAdapterContext, QuotaSnapshot, QuotaWindow, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { markFallbackModelList, sanitizeOAuthError, fetchWithTimeout } from './shared.js'
-import { singleFlightRefresh } from './claude.js'
+import { singleFlightRefresh } from './shared.js'
 
 const DEFAULT_ORIGIN = 'https://portal.nousresearch.com';
 const CLIENT_ID = 'hermes-cli';

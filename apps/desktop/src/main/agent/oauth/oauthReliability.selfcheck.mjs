@@ -20,8 +20,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { startAcpMcpBridge } from '../acp/acpMcpBridge.ts'
 import { AcpStdioClient } from '../acp/acpClient.ts'
 import { createAcpSessionPool } from '../acp/acpSessionPool.ts'
-import { singleFlightRefresh } from './providers/claude.ts'
-import { createClaudeOAuthAdapter } from './providers/claude.ts'
+import { singleFlightRefresh } from './providers/shared.ts'
 import { createChatgptSiwcAdapter } from './providers/chatgptSiwc.ts'
 import { createOAuthQuotaService } from './quotaService.ts'
 import { registerOAuthAdapter, clearOAuthAdapters, unregisterOAuthAdapter } from './registry.ts'
@@ -390,20 +389,20 @@ const main = async () => {
       assert.equal(failRuns, 2)
     })
 
-    await test('claude adapter refreshes once under concurrent callers and ignores first-caller abort', async () => {
-      const dir = makeTemp('fatiao-claude-sf-')
+    await test('chatgpt adapter refreshes once under concurrent callers and ignores first-caller abort', async () => {
+      const dir = makeTemp('fatiao-chatgpt-sf-')
       roots.push(dir)
       const cred = { type: 'oauth', access: 'old', refresh: 'r1', expires: Date.now() + 3600_000 }
-      const store = makeStore({ 'claude-oauth': cred })
+      const store = makeStore({ 'chatgpt-api': cred })
       let fetchCount = 0
       let release
       const gate = new Promise((r) => { release = r })
       let fetchStartedResolve
       const fetchStarted = new Promise((r) => { fetchStartedResolve = r })
       let seenSignal
-      const adapter = createClaudeOAuthAdapter({
+      const adapter = createChatgptSiwcAdapter({
         credentialStore: store,
-        tokenUrl: 'https://claude.example/oauth/token',
+        authBaseUrl: 'https://auth.example',
         fetchFn: async (_url, init) => {
           fetchCount += 1
           seenSignal = init?.signal
@@ -420,8 +419,8 @@ const main = async () => {
       const p2 = adapter.refresh({ dataRoot: dir }, cred)
       const p3 = adapter.refresh({ dataRoot: dir }, cred)
       await fetchStarted
-      c1.abort(new Error('claude caller1 abort'))
-      await assert.rejects(p1, /claude caller1 abort/)
+      c1.abort(new Error('chatgpt caller1 abort'))
+      await assert.rejects(p1, /chatgpt caller1 abort/)
       assert.ok(seenSignal, 'refresh fetch must carry a signal')
       assert.equal(seenSignal.aborted, false, 'first caller abort must not abort the shared refresh fetch')
       release()
@@ -431,7 +430,7 @@ const main = async () => {
       assert.equal(v3.access, 'new-access')
     })
 
-    await test('claude + chatgpt refresh fetches time out cleanly and do not deadlock single-flight', async () => {
+    await test('chatgpt refresh fetch times out cleanly and does not deadlock single-flight', async () => {
       const dir = makeTemp('fatiao-refresh-timeout-')
       roots.push(dir)
       const origTimeout = AbortSignal.timeout
@@ -447,36 +446,6 @@ const main = async () => {
           signal.addEventListener('abort', () => reject(signal.reason ?? new Error('aborted')), { once: true })
         })
       try {
-        // Claude
-        {
-          const cred = { type: 'oauth', access: 'old', refresh: 'r1', expires: Date.now() + 3600_000 }
-          const store = makeStore({ 'claude-oauth': cred })
-          let hang = true
-          const adapter = createClaudeOAuthAdapter({
-            credentialStore: store,
-            tokenUrl: 'https://claude.example/oauth/token',
-            fetchFn: async (_url, init) => {
-              if (hang) return rejectOnAbort(init?.signal)
-              return new Response(
-                JSON.stringify({ access_token: 'after-timeout', refresh_token: 'r2', expires_in: 3600 }),
-                { status: 200, headers: { 'content-type': 'application/json' } },
-              )
-            },
-          })
-          seenTimeouts.length = 0
-          await assert.rejects(
-            () => adapter.refresh({ dataRoot: dir }, cred),
-            /abort|timeout/i,
-          )
-          assert.ok(
-            seenTimeouts.some((ms) => ms > 0 && ms <= 20_000),
-            `claude refresh must use a bounded timeout, saw ${seenTimeouts.join(',')}`,
-          )
-          hang = false
-          const recovered = await adapter.refresh({ dataRoot: dir }, cred)
-          assert.equal(recovered.access, 'after-timeout', 'subsequent refresh must work after timeout')
-        }
-        // ChatGPT
         {
           const cred = { type: 'oauth', access: 'old', refresh: 'r1', expires: Date.now() + 3600_000 }
           const store = makeStore({ 'chatgpt-api': cred })

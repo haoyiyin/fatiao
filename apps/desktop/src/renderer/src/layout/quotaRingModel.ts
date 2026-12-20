@@ -98,14 +98,6 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
     endpoints: ['chatgpt.com']
   },
   {
-    id: 'claude-oauth',
-    displayName: 'Claude',
-    authKinds: ['pkce', 'cli_bridge'],
-    quotaSupport: 'hybrid',
-    usageUrl: 'https://claude.ai/settings/usage',
-    endpoints: ['claude.ai', 'api.anthropic.com']
-  },
-  {
     id: 'google-antigravity-acp',
     displayName: 'Google AI (Antigravity ACP)',
     authKinds: ['cli_bridge'],
@@ -193,7 +185,6 @@ export const DEFAULT_OAUTH_PROVIDER_CATALOG: OAuthProviderCatalogEntry[] = [
 ]
 
 export const SHARING_ELIGIBLE_PROVIDER_IDS = [
-  'claude-oauth',
   'chatgpt-api',
   'google-antigravity-acp',
   'deepseek-oauth',

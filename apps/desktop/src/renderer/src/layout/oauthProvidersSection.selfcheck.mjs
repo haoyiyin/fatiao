@@ -80,7 +80,7 @@ function defaultSharingSnapshot(overrides = {}) {
     state: 'on',
     providers: [
       { providerId: 'google-antigravity-acp', displayName: 'Google Antigravity', signedIn: true, state: 'on', paused: false, matchedModelCount: 2, matchedModels: ['m1', 'm2'] },
-      { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, state: 'paused', paused: true, matchedModelCount: 1, matchedModels: ['c1'] },
+      { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, state: 'paused', paused: true, matchedModelCount: 1, matchedModels: ['c1'] },
     ],
     earnings: {
       settledUsd: '1.00000000',
@@ -175,7 +175,7 @@ globalThis.window = {
         ok: true,
         value: {
           providerId,
-          displayName: 'Claude',
+          displayName: 'DeepSeek',
           defaultApi: 'openai-completions',
           models: [
             { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', api: 'openai-completions', source: 'discovered', hidden: false },
@@ -194,7 +194,7 @@ globalThis.window = {
         ok: true,
         value: {
           providerId,
-          displayName: 'Claude',
+          displayName: 'DeepSeek',
           defaultApi: 'openai-completions',
           models: [
             { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', source: 'discovered', hidden: false },
@@ -214,7 +214,7 @@ globalThis.window = {
         ok: true,
         value: {
           providerId,
-          displayName: 'Claude',
+          displayName: 'DeepSeek',
           defaultApi: 'openai-completions',
           models: [{ id: modelId, name: modelId, source: 'discovered', hidden: true }],
           discoveredCount: 2,
@@ -230,7 +230,7 @@ globalThis.window = {
         ok: true,
         value: {
           providerId,
-          displayName: 'Claude',
+          displayName: 'DeepSeek',
           defaultApi: 'openai-completions',
           models: [{ id: modelId || 'claude-opus-4-6', name: 'Claude Opus 4.6', source: 'discovered', hidden: false }],
           discoveredCount: 2,
@@ -263,6 +263,8 @@ const {
   buildFatiaoWebUrl,
   supportsActiveQuotaRefresh,
   isBalanceOnlyWindow,
+  isSharingEligibleProvider,
+  SHARING_ELIGIBLE_PROVIDER_IDS,
 } = await import('./quotaRingModel.ts')
 const { isBuiltinOAuthProviderId } = await import('./OAuthProvidersSection.tsx')
 
@@ -319,10 +321,13 @@ check('parseAntigravityCliMissingVersion returns null for unrelated errors', par
 
 console.log('\n=== quotaRingModel runtime checks ===\n')
 
-// 2. DEFAULT_OAUTH_PROVIDER_CATALOG has all 11 IDs and zero emoji
+// 2. DEFAULT_OAUTH_PROVIDER_CATALOG has all 10 remaining IDs and zero emoji
 console.log('[1] DEFAULT_OAUTH_PROVIDER_CATALOG')
-const expectedIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth', 'omp-pass']
-check('has 11 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 11, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
+const expectedIds = ['chatgpt-api', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth', 'omp-pass']
+check('has 10 providers', DEFAULT_OAUTH_PROVIDER_CATALOG.length === 10, `got ${DEFAULT_OAUTH_PROVIDER_CATALOG.length}`)
+check('claude-oauth is absent from DEFAULT_OAUTH_PROVIDER_CATALOG', !DEFAULT_OAUTH_PROVIDER_CATALOG.some(p => p.id === 'claude-oauth'), JSON.stringify(DEFAULT_OAUTH_PROVIDER_CATALOG.map(p => p.id)))
+check('SHARING_ELIGIBLE_PROVIDER_IDS has 4 entries', SHARING_ELIGIBLE_PROVIDER_IDS.length === 4, JSON.stringify(SHARING_ELIGIBLE_PROVIDER_IDS))
+check('isSharingEligibleProvider("claude-oauth") === false', isSharingEligibleProvider('claude-oauth') === false, 'claude-oauth still sharing-eligible')
 for (const id of expectedIds) {
   const found = DEFAULT_OAUTH_PROVIDER_CATALOG.find(p => p.id === id)
   check(`has ID "${id}"`, !!found, 'not found')
@@ -337,7 +342,7 @@ check('supportsActiveQuotaRefresh(chatgpt-api catalog entry) is true', supportsA
 
 // 2. getProviderRegionConfig non-null ONLY for kimi-oauth and minimax-oauth
 console.log('\n[2] getProviderRegionConfig')
-for (const id of ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'nous-portal', 'grok-oauth', 'deepseek-oauth']) {
+for (const id of ['chatgpt-api', 'google-antigravity-acp', 'nous-portal', 'grok-oauth', 'deepseek-oauth']) {
   const cfg = getProviderRegionConfig(id)
   check(`${id} region config is null`, cfg === null, `got ${JSON.stringify(cfg)}`)
 }
@@ -372,7 +377,7 @@ const deepseekOpts = buildLoginOptions('deepseek-oauth', 'any')
 check('deepseek-oauth returns undefined (no region list)', deepseekOpts === undefined, JSON.stringify(deepseekOpts))
 const githubOpts = buildLoginOptions('github-copilot', 'ghe', 'github.acme.com')
 check('github-copilot returns undefined (github.com only)', githubOpts === undefined, JSON.stringify(githubOpts))
-const otherOpts = buildLoginOptions('claude-oauth', 'any')
+const otherOpts = buildLoginOptions('deepseek-oauth', 'any')
 check('other providers return undefined', otherOpts === undefined, JSON.stringify(otherOpts))
 
 // 4. isProviderVisibleInConnectedList
@@ -461,7 +466,7 @@ check('t("en", "oauth.section.subtitle") === "Live quota for subscription accoun
 
 console.log('\n[8b] Connected-only list')
 providersList = [
-  { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+  { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
   { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
   { providerId: 'nous-portal', displayName: 'Nous', signedIn: false, status: 'signed_out' },
   { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: false, status: 'signed_out' },
@@ -485,7 +490,7 @@ const emptyRows = byProp(tree, 'data-ft-oauth-empty', '1')
 check('0 connected → [data-ft-oauth-empty="1"]', emptyRows.length === 1, `count=${emptyRows.length}`)
 
 console.log('\n[8c] Inline login card')
-providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out' }]
 calls.length = 0
 tree = await mount()
 const addBtnCheck = byProp(tree, 'data-ft-oauth-add', '1')
@@ -498,7 +503,7 @@ check('login card opens [data-ft-oauth-login-form="open"]', loginCard.length ===
 const providerSelect = byProp(tree, 'data-ft-oauth-provider-select', '1')
 check('7 provider options in select', providerSelect.length === 1, `count=${providerSelect.length}`)
 const selectOpts = elements(walk(providerSelect[0])).filter(e => e.type === 'option')
-check('select has 10 options (FatiaoAI excluded from third-party select)', Array.isArray(selectOpts) && selectOpts.length === 10, `count=${selectOpts.length} opts=${selectOpts.map(o=>o.props?.value)}`)
+check('select has 9 options (FatiaoAI and claude-oauth excluded from third-party select)', Array.isArray(selectOpts) && selectOpts.length === 9, `count=${selectOpts.length} opts=${selectOpts.map(o=>o.props?.value)}`)
 check('fatiaoai-oauth absent from third-party select options', !selectOpts.some(o => o.props?.value === 'fatiaoai-oauth'), JSON.stringify(selectOpts.map(o=>o.props?.value)))
 
 console.log('\n[8d] Region select for kimi-oauth and github-copilot')
@@ -533,15 +538,15 @@ if (loginCard2.length > 0) {
     check('github-copilot has NO [data-ft-oauth-enterprise-domain="1"]', ghEnterpriseInput2.length === 0, `count=${ghEnterpriseInput2.length}`)
   }
 }
-// Change to claude-oauth - no region select
+// Change to a provider without regions - no region select
 tree = render()
 const providerSelect3 = byProp(tree, 'data-ft-oauth-provider-select', '1')
 if (providerSelect3.length > 0) {
-  providerSelect3[0].props.onChange({ target: { value: 'claude-oauth' } })
+  providerSelect3[0].props.onChange({ target: { value: 'deepseek-oauth' } })
 }
 tree = render()
 const claudeRegionSelect2 = byProp(tree, 'data-ft-oauth-region-select', '1')
-check('claude-oauth NO [data-ft-oauth-region-select="1"]', claudeRegionSelect2.length === 0, `count=${claudeRegionSelect2.length}`)
+check('deepseek-oauth NO [data-ft-oauth-region-select="1"]', claudeRegionSelect2.length === 0, `count=${claudeRegionSelect2.length}`)
 // Change to nous-portal
 tree = render()
 const providerSelect4 = byProp(tree, 'data-ft-oauth-provider-select', '1')
@@ -571,7 +576,7 @@ const googleRegionSelect2 = byProp(tree, 'data-ft-oauth-region-select', '1')
 check('google-antigravity-acp NO [data-ft-oauth-region-select="1"]', googleRegionSelect2.length === 0, `count=${googleRegionSelect2.length}`)
 
 console.log('\n[8d2] Region select for minimax-oauth and deepseek-oauth')
-providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out' }]
 calls.length = 0
 setLocale('en')
 Runtime.reset()
@@ -611,10 +616,10 @@ const deepseekRegionSelect = byProp(tree, 'data-ft-oauth-region-select', '1')
 check('deepseek-oauth NO [data-ft-oauth-region-select="1"]', deepseekRegionSelect.length === 0, `count=${deepseekRegionSelect.length}`)
 
 console.log('\n[8f] device_code push event')
-providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out' }]
 calls.length = 0
 tree = await mount()
-eventListeners[0]({ type: 'device_code', providerId: 'claude-oauth', userCode: 'ABC123', verificationUrl: 'https://example.com' })
+eventListeners[0]({ type: 'device_code', providerId: 'deepseek-oauth', userCode: 'ABC123', verificationUrl: 'https://example.com' })
 await new Promise(r => setTimeout(r, 10))
 tree = render()
 const deviceCodeEl = byProp(tree, 'data-ft-oauth-device-code', '1')
@@ -624,12 +629,12 @@ const startBtnDuringDevice = byProp(tree, 'data-ft-oauth-start-login', '1')
 check('[data-ft-oauth-start-login="1"] hidden during device_code', startBtnDuringDevice.length === 0, `count=${startBtnDuringDevice.length}`)
 
 console.log('\n[8g] Cancel during device_code')
-providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out' }]
 calls.length = 0
 setLocale('en')
 Runtime.reset()
 tree = await mount()
-eventListeners[0]({ type: 'device_code', providerId: 'claude-oauth', userCode: 'XYZ789', verificationUrl: 'https://example.com' })
+eventListeners[0]({ type: 'device_code', providerId: 'deepseek-oauth', userCode: 'XYZ789', verificationUrl: 'https://example.com' })
 await new Promise(r => setTimeout(r, 10))
 tree = render()
 const cancelBtns = elements(tree).filter(e => {
@@ -791,10 +796,7 @@ const cssEnd = appCssSrc.indexOf('/* B1: Jump-to-latest')
 const oauthQuotaCss = cssStart >= 0 && cssEnd > cssStart ? appCssSrc.substring(cssStart, cssEnd) : ''
 check('OAuth/Quota CSS zero box-shadow', !/box-shadow\s*:\s*[^;]+;/.test(oauthQuotaCss), 'box-shadow found')
 check('OAuth/Quota CSS zero "1px solid var(--ft-border)"', !/1px\s+solid\s+var\(--ft-border\)/.test(oauthQuotaCss), 'literal found')
-// The Claude soft warning carries explicit WCAG AA light/dark contrast hex
-// values (pinned below); every other OAuth/Quota rule stays tokenized.
-const oauthQuotaCssTokenized = oauthQuotaCss.replace(/\[data-theme="(?:light|dark)"\]\s+\.ft-oauth-soft-warning\s*\{[^}]*\}/g, '')
-check('OAuth/Quota CSS zero #hex colors (except pinned soft-warning contrast)', !/#[0-9a-fA-F]{3,6}\b/.test(oauthQuotaCssTokenized), 'hex found')
+check('OAuth/Quota CSS zero #hex colors', !/#[0-9a-fA-F]{3,6}\b/.test(oauthQuotaCss), 'hex found')
 check('OAuth/Quota CSS zero raw px radii', !/border-radius\s*:\s*[^;]*\d+px/.test(oauthQuotaCss), 'raw px found')
 check('.ft-oauth-btn-primary uses var(--ft-accent)', oauthQuotaCss.includes('var(--ft-accent)'), 'var(--ft-accent) not found')
 check('.ft-quota-ring-svg-wrap is position:relative', /\.ft-quota-ring-svg-wrap\s*\{[^}]*position:\s*relative/.test(oauthQuotaCss), 'position:relative not found')
@@ -848,7 +850,7 @@ if (handleCancelStart >= 0 && handleAnswerStart > handleCancelStart) {
 
 // 4b. Behavioral check: mid-flight provider switch clears loginInFlight
 console.log('[4b] Mid-flight provider switch clears loginInFlight')
-providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out' }]
 calls.length = 0
 setLocale('en')
 Runtime.reset()
@@ -897,7 +899,7 @@ if (addBtnSwitch.length > 0) {
     // Switch provider before promise settles
     const providerSelectSwitch = byProp(tree, 'data-ft-oauth-provider-select', '1')
     if (providerSelectSwitch.length > 0) {
-      providerSelectSwitch[0].props.onChange({ target: { value: 'claude-oauth' } })
+      providerSelectSwitch[0].props.onChange({ target: { value: 'deepseek-oauth' } })
       await new Promise(r => setTimeout(r, 150)) // Wait for promise to settle
       tree = render()
       const loginErrorAfterSwitch = byProp(tree, 'data-ft-oauth-login-error', '1')
@@ -920,7 +922,8 @@ const tooltipLimitLeft = buildRingTooltip({ name: 'Test', used: 500, limit: 1000
 check('buildRingTooltip left mode is still normalized', tooltipLimitLeft.includes('Used 50%') && tooltipLimitLeft.includes('Left 50%'), tooltipLimitLeft)
 
 // B. Catalog filter helper.
-check('isBuiltinOAuthProviderId accepts a catalog id', isBuiltinOAuthProviderId('claude-oauth') === true)
+check('isBuiltinOAuthProviderId accepts a catalog id', isBuiltinOAuthProviderId('deepseek-oauth') === true)
+check('isBuiltinOAuthProviderId rejects removed claude-oauth', isBuiltinOAuthProviderId('claude-oauth') === false)
 check('isBuiltinOAuthProviderId rejects a plugin-pack id', isBuiltinOAuthProviderId('plugin-acme') === false)
 check('isBuiltinOAuthProviderId rejects non-strings', isBuiltinOAuthProviderId(undefined) === false && isBuiltinOAuthProviderId(42) === false)
 
@@ -937,7 +940,7 @@ lastEventListener({ type: 'device_code', providerId: 'plugin-acme', userCode: 'E
 await new Promise(r => setTimeout(r, 10))
 tree = render()
 check('non-builtin device_code does not render a device code', byProp(tree, 'data-ft-oauth-device-code', '1').length === 0)
-lastEventListener({ type: 'device_code', providerId: 'claude-oauth', userCode: 'OK123', verificationUrl: 'https://example.com' })
+lastEventListener({ type: 'device_code', providerId: 'deepseek-oauth', userCode: 'OK123', verificationUrl: 'https://example.com' })
 await new Promise(r => setTimeout(r, 10))
 tree = render()
 check('builtin device_code still renders', byProp(tree, 'data-ft-oauth-device-code', '1').length === 1)
@@ -951,16 +954,16 @@ lastPromptListener({ requestId: 'req-plugin', providerId: 'plugin-acme', type: '
 await new Promise(r => setTimeout(r, 10))
 tree = render()
 check('non-builtin prompt does not render prompt options', elements(tree).filter(n => n.props?.['data-ft-oauth-prompt-option'] != null).length === 0)
-lastPromptListener({ requestId: 'req-builtin', providerId: 'claude-oauth', type: 'select', message: 'Pick', options: [{ id: 'x', label: 'X' }] })
+lastPromptListener({ requestId: 'req-builtin', providerId: 'deepseek-oauth', type: 'select', message: 'Pick', options: [{ id: 'x', label: 'X' }] })
 await new Promise(r => setTimeout(r, 10))
 tree = render()
 check('builtin prompt still renders prompt options', elements(tree).filter(n => n.props?.['data-ft-oauth-prompt-option'] != null).length > 0)
 
 // D. actionUrl/actionLabel from the quota snapshot are merged into the row status.
 console.log('[D] quota snapshot action link merge')
-providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' }]
+providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' }]
 quotasMap = {
-  'claude-oauth': { providerId: 'claude-oauth', source: 'passive', actionUrl: 'https://example.com/fix', actionLabel: 'Fix quota now' },
+  'deepseek-oauth': { providerId: 'deepseek-oauth', source: 'passive', actionUrl: 'https://example.com/fix', actionLabel: 'Fix quota now' },
 }
 calls.length = 0
 Runtime.reset()
@@ -1009,7 +1012,7 @@ const { OAuthModelsModal } = await import('./OAuthModelsModal.tsx')
 const modalNodes = (tree) => elements(tree).filter((n) => n.type === OAuthModelsModal)
 
 providersList = [
-  { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+  { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, status: 'connected' },
   { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
 ]
 quotasMap = {}
@@ -1045,8 +1048,8 @@ tree = render()
 check('clicking [data-ft-oauth-manage-models] opens <OAuthModelsModal>', modalNodes(tree).length === 1, `count=${modalNodes(tree).length}`)
 check(
   'the opened modal targets the clicked provider',
-  modalNodes(tree).length === 1 && modalNodes(tree)[0].props.providerId === 'claude-oauth'
-    && modalNodes(tree)[0].props.displayName === 'Claude',
+  modalNodes(tree).length === 1 && modalNodes(tree)[0].props.providerId === 'chatgpt-api'
+    && modalNodes(tree)[0].props.displayName === 'ChatGPT',
   JSON.stringify(modalNodes(tree).map((n) => n.props)),
 )
 check('the modal is handed the active locale', modalNodes(tree).length === 1 && modalNodes(tree)[0].props.locale === 'en', JSON.stringify(modalNodes(tree).map((n) => n.props?.locale)))
@@ -1066,7 +1069,7 @@ tree = render()
 check('clicking the provider info block opens <OAuthModelsModal>', modalNodes(tree).length === 1, 'modal did not open')
 check(
   'the info-block door targets its own provider',
-  modalNodes(tree).length === 1 && modalNodes(tree)[0].props.providerId === 'claude-oauth',
+  modalNodes(tree).length === 1 && modalNodes(tree)[0].props.providerId === 'chatgpt-api',
   JSON.stringify(modalNodes(tree).map((n) => n.props?.providerId)),
 )
 modalNodes(tree)[0].props.onClose()
@@ -1179,7 +1182,7 @@ check('returns null for an unknown message', parseFatiaoAuthErrorCode('boom') ==
 console.log('[F4] FatiaoAI row renders the wallet block and NO quota ring')
 providersList = [
   { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected', planBadge: 'FatiaoAI' },
-  { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+  { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
   { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
 ]
 quotasMap = {
@@ -1203,8 +1206,8 @@ quotasMap = {
       }),
     ],
   },
-  'claude-oauth': {
-    providerId: 'claude-oauth',
+  'deepseek-oauth': {
+    providerId: 'deepseek-oauth',
     status: 'ok',
     source: 'active',
     windows: [{ id: 'w1', name: '5h', used: 20, resetsAt: new Date(Date.now() + 3600000).toISOString() }],
@@ -1221,7 +1224,7 @@ setLocale('en')
 Runtime.reset()
 tree = await mount()
 const fatiaoRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === FATIAOAI_OAUTH_PROVIDER_ID)
-const claudeRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'claude-oauth')
+const claudeRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'deepseek-oauth')
 const kimiRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'kimi-oauth')
 check('FatiaoAI connected row renders', !!fatiaoRow, 'row missing')
 const fatiaoRowTree = fatiaoRow ? walk(fatiaoRow) : []
@@ -1280,7 +1283,7 @@ check('a non-FatiaoAI sharing-eligible row renders no balance popover and no top
   !!claudeRow
   && elements(claudeRowTree).every(n => n.props?.['data-ft-oauth-fatiao-balance-trigger'] === undefined && n.props?.['data-ft-oauth-fatiao-menu'] === undefined && n.props?.['data-ft-oauth-fatiao-topup'] === undefined && n.props?.['data-ft-fatiao-pricing-link'] === undefined && n.props?.['data-ft-fatiao-usage-link'] === undefined && n.props?.['data-ft-fatiao-docs-link'] === undefined)
   && claudePopovers.every(p => !walk(p).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] !== undefined || k.props?.['data-ft-oauth-fatiao-menu'] !== undefined))
-  && byProp(claudeRowTree, 'data-ft-sharing-limits-trigger', 'claude-oauth').length === 1)
+  && byProp(claudeRowTree, 'data-ft-sharing-limits-trigger', 'deepseek-oauth').length === 1)
 const kimiRowTree = kimiRow ? walk(kimiRow) : []
 check('a non-eligible row (kimi-oauth) renders ZERO popovers',
   !!kimiRow && byType(kimiRowTree, 'popover').length === 0,
@@ -1561,7 +1564,7 @@ const unavailableTrigger = byProp(tree, 'data-ft-oauth-fatiao-balance-trigger', 
 check('unavailable state still renders the popover trigger inside <Popover>', !!unavailableTrigger && byType(tree, 'popover').length === 1 && walk(byType(tree, 'popover')[0]).includes(unavailableTrigger))
 
 console.log('[F6] FatiaoAI email/password form in the login card')
-providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out' }]
 quotasMap = {}
 calls.length = 0
 setLocale('en')
@@ -1645,7 +1648,7 @@ check(
 check('a successful FatiaoAI sign-in leaves no login error behind', byProp(tree, 'data-ft-oauth-login-error', '1').length === 0, `count=${byProp(tree, 'data-ft-oauth-login-error', '1').length}`)
 
 console.log('[F7] initialLoginIntent auto-opens the Login card on the requested provider')
-providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
+providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: false, status: 'signed_out' }]
 quotasMap = {}
 calls.length = 0
 setLocale('en')
@@ -1680,7 +1683,7 @@ const topupNodes = (tree) => elements(tree).filter((n) => n.type === FatiaoTopup
 providersList = [
   { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
   { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
-  { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+  { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
 ]
 quotasMap = {
   [FATIAOAI_OAUTH_PROVIDER_ID]: {
@@ -1729,7 +1732,7 @@ console.log('\n=== FatiaoAI top-up intent (chat balance reminder jump) ===\n')
 // invisible — the modal spends real money, so "never re-open" is the contract.
 providersList = [
   { providerId: FATIAOAI_OAUTH_PROVIDER_ID, displayName: 'FatiaoAI', signedIn: true, status: 'connected' },
-  { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+  { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
 ]
 quotasMap = {
   [FATIAOAI_OAUTH_PROVIDER_ID]: {
@@ -1762,7 +1765,7 @@ Runtime.reset()
 let foreignConsumed = 0
 Runtime.begin()
 walk(OAuthProvidersSection({
-  initialTopupIntent: { providerId: 'claude-oauth', nonce: 12 },
+  initialTopupIntent: { providerId: 'deepseek-oauth', nonce: 12 },
   onConsumeTopupIntent: () => { foreignConsumed++ },
 }))
 await Runtime.flush()
@@ -1909,14 +1912,14 @@ check('Nous gauge windows render no balance chip', elements(nousGaugeRowTree).ev
 
 // 5. Error snapshot renders the error message, not afterFirstRequest.
 console.log('[G5] error snapshot state')
-providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' }]
+providersList = [{ providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' }]
 quotasMap = {
-  'claude-oauth': { providerId: 'claude-oauth', status: 'error', windows: [], error: 'Upstream 503' },
+  'deepseek-oauth': { providerId: 'deepseek-oauth', status: 'error', windows: [], error: 'Upstream 503' },
 }
 calls.length = 0
 Runtime.reset()
 tree = await mount()
-const errorRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'claude-oauth')
+const errorRow = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === 'deepseek-oauth')
 const errorRowTree = errorRow ? walk(errorRow) : []
 const errorStateEl = elements(errorRowTree).find(n => n.props?.['data-ft-quota-state'] === 'error')
 check('error snapshot renders [data-ft-quota-state="error"]', !!errorStateEl, 'missing error state element')
@@ -2010,11 +2013,11 @@ console.log('\n[#29] dedicated FatiaoAI section strictly above Subscription Acco
   Runtime.reset()
   let tpConsumed = 0
   Runtime.begin()
-  walk(OAuthProvidersSection({ initialLoginIntent: { providerId: 'claude-oauth', nonce: 99 }, onConsumeLoginIntent: () => { tpConsumed++ } }))
+  walk(OAuthProvidersSection({ initialLoginIntent: { providerId: 'deepseek-oauth', nonce: 99 }, onConsumeLoginIntent: () => { tpConsumed++ } }))
   await Runtime.flush()
   tree = render()
   check('third-party initialLoginIntent opens third-party login card', byProp(tree, 'data-ft-oauth-login-form', 'open').length === 1, `count=${byProp(tree, 'data-ft-oauth-login-form', 'open').length}`)
-  check('third-party initialLoginIntent pre-selects that provider in select', byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value === 'claude-oauth', JSON.stringify(byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value))
+  check('third-party initialLoginIntent pre-selects that provider in select', byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value === 'deepseek-oauth', JSON.stringify(byProp(tree, 'data-ft-oauth-provider-select', '1')[0]?.props.value))
   check('third-party intent consumed once', tpConsumed === 1, `consumed=${tpConsumed}`)
 }
 
@@ -2119,10 +2122,10 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   check('fatiaoai_sharing_changed event refreshes master badge to on', byProp(tree, 'data-ft-sharing-master-state', 'on').length === 1)
 
   // per-provider controls exist ONLY for the 5 sharing-eligible providers
-  const eligibleSharingIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass']
+  const eligibleSharingIds = ['chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass']
   const nonEligibleSharingIds = ['kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'minimax-oauth']
   const controlIds = elements(tree).filter(n => n.props?.['data-ft-sharing-provider-control'] !== undefined).map(n => n.props['data-ft-sharing-provider-control'])
-  check('per-provider control exists ONLY for the 5 sharing-eligible providers',
+  check('per-provider control exists ONLY for the 4 sharing-eligible providers',
     controlIds.length === eligibleSharingIds.length && eligibleSharingIds.every(id => controlIds.includes(id)) && nonEligibleSharingIds.every(id => !controlIds.includes(id)),
     `controls=${controlIds.join(',')} expected=${eligibleSharingIds.join(',')}`)
   for (const id of nonEligibleSharingIds) {
@@ -2134,8 +2137,8 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   }
   check('google-antigravity-acp toggle present', byProp(tree, 'data-ft-sharing-provider-toggle', 'google-antigravity-acp').length === 1)
   check('antigravity provider state is on', byProp(tree, 'data-ft-sharing-provider-state', 'on').length >= 1 && elements(tree).find(n => n.props?.['data-ft-sharing-provider-control'] === 'google-antigravity-acp' && walk(n).some(k => k.props?.['data-ft-sharing-provider-state'] === 'on')) !== undefined)
-  const claudeControl = elements(tree).find(n => n.props?.['data-ft-sharing-provider-control'] === 'claude-oauth')
-  check('paused provider shows paused badge + unchecked switch', !!claudeControl && walk(claudeControl).some(k => k.props?.['data-ft-sharing-provider-state'] === 'paused') && walk(claudeControl).find(k => k.props?.['data-ft-sharing-provider-toggle'] === 'claude-oauth')?.props?.['aria-checked'] === false, JSON.stringify(claudeControl ? walk(claudeControl).map(k=>k.props) : null))
+  const pausedControl = elements(tree).find(n => n.props?.['data-ft-sharing-provider-control'] === 'deepseek-oauth')
+  check('paused provider shows paused badge + unchecked switch', !!pausedControl && walk(pausedControl).some(k => k.props?.['data-ft-sharing-provider-state'] === 'paused') && walk(pausedControl).find(k => k.props?.['data-ft-sharing-provider-toggle'] === 'deepseek-oauth')?.props?.['aria-checked'] === false, JSON.stringify(pausedControl ? walk(pausedControl).map(k=>k.props) : null))
   const antiToggle = byProp(tree, 'data-ft-sharing-provider-toggle', 'google-antigravity-acp')[0]
   check('provider toggle is role=switch aria-checked=true when on', antiToggle?.props.role === 'switch' && antiToggle?.props['aria-checked'] === true)
 
@@ -2166,11 +2169,11 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   // provider toggle error path
   sharingSetProviderPausedHandler = async () => ({ ok: false, message: 'provider boom' })
   calls.length = 0
-  const anyToggle = byProp(tree, 'data-ft-sharing-provider-toggle', 'claude-oauth')[0]
+  const anyToggle = byProp(tree, 'data-ft-sharing-provider-toggle', 'deepseek-oauth')[0]
   await anyToggle.props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
   await new Promise(r => setTimeout(r, 5)); tree = render()
   check('failed provider toggle shows inline error', texts(tree).join(' ').includes('provider boom'))
-  check('failed provider toggle called SetProviderPaused(claude-oauth, false)', calls.some(c => c.method === 'modelAuthSharingSetProviderPaused' && c.providerId === 'claude-oauth' && c.paused === false), JSON.stringify(calls.filter(c=>c.method.includes('Sharing'))))
+  check('failed provider toggle called SetProviderPaused(deepseek-oauth, false)', calls.some(c => c.method === 'modelAuthSharingSetProviderPaused' && c.providerId === 'deepseek-oauth' && c.paused === false), JSON.stringify(calls.filter(c=>c.method.includes('Sharing'))))
 
   // zh two-state labels
   sharingSnapshot = defaultSharingSnapshot({ enabled: false, state: 'paused' })
@@ -2207,65 +2210,6 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   delete window.api.modelAuthSharingSetProviderPaused
   delete window.api.modelAuthSharingRequestPayout
   delete window.api.modelAuthSharingTransferToBalance
-}
-
-console.log('\n[F10] Claude OAuth red-text soft warning (non-blocking)')
-{
-  // Sign-in form: warning appears only for claude-oauth and never blocks Sign in.
-  providersList = [{ providerId: 'claude-oauth', displayName: 'Claude', signedIn: false, status: 'signed_out' }]
-  quotasMap = {}
-  setLocale('en')
-  Runtime.reset()
-  tree = await mount()
-  byProp(tree, 'data-ft-oauth-add', '1')[0].props.onClick()
-  tree = render()
-  const providerSelectWarning = byProp(tree, 'data-ft-oauth-provider-select', '1')[0]
-  check('provider select present for Claude warning check', !!providerSelectWarning, 'missing select')
-  providerSelectWarning.props.onChange({ target: { value: 'claude-oauth' } })
-  tree = render()
-  const claudeWarning = byProp(tree, 'data-ft-oauth-claude-warning', '1')
-  check('claude-oauth selected in login form renders [data-ft-oauth-claude-warning="1"]', claudeWarning.length === 1, `count=${claudeWarning.length}`)
-  const claudeWarningText = claudeWarning.length > 0 ? texts(walk(claudeWarning[0])).join('') : ''
-  check('claude-oauth warning uses localized oauth.claude.riskWarning', claudeWarningText === t('en', 'oauth.claude.riskWarning'), JSON.stringify(claudeWarningText))
-  const claudeStartBtn = byProp(tree, 'data-ft-oauth-start-login', '1')
-  check('Sign in button remains present and enabled for claude-oauth', claudeStartBtn.length === 1 && claudeStartBtn[0].props.disabled !== true, JSON.stringify(claudeStartBtn.map(b => b.props.disabled)))
-
-  providerSelectWarning.props.onChange({ target: { value: 'deepseek-oauth' } })
-  tree = render()
-  check('non-Claude provider (deepseek-oauth) renders NO [data-ft-oauth-claude-warning="1"]', byProp(tree, 'data-ft-oauth-claude-warning', '1').length === 0, `count=${byProp(tree, 'data-ft-oauth-claude-warning', '1').length}`)
-
-  // Connected rows: compact warning only on the claude-oauth row.
-  providersList = [
-    { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
-    { providerId: 'github-copilot', displayName: 'GitHub Copilot', signedIn: true, status: 'connected' },
-  ]
-  quotasMap = {}
-  setLocale('en')
-  Runtime.reset()
-  tree = await mount()
-  const claudeRowWarning = byProp(tree, 'data-ft-oauth-claude-row-warning', '1')
-  check('connected claude-oauth row renders [data-ft-oauth-claude-row-warning="1"]', claudeRowWarning.length === 1, `count=${claudeRowWarning.length}`)
-  const claudeRowWarningText = claudeRowWarning.length > 0 ? texts(walk(claudeRowWarning[0])).join('') : ''
-  check('connected claude-oauth row warning uses localized riskWarningShort', claudeRowWarningText === t('en', 'oauth.claude.riskWarningShort'), JSON.stringify(claudeRowWarningText))
-  check('connected claude-oauth row warning has compact class', claudeRowWarning.length > 0 && String(claudeRowWarning[0].props?.className || '').includes('ft-oauth-soft-warning--compact'), JSON.stringify(claudeRowWarning[0]?.props?.className))
-  const claudeRowEl = byProp(tree, 'data-ft-oauth-row', 'claude-oauth')[0]
-  check('claude-oauth connected row contains its row warning', !!claudeRowEl && walk(claudeRowEl).some(n => n && typeof n === 'object' && n.props?.['data-ft-oauth-claude-row-warning'] === '1'), 'warning not nested in claude row')
-  const githubRowEl = byProp(tree, 'data-ft-oauth-row', 'github-copilot')[0]
-  check('connected non-Claude row does NOT contain row warning', !!githubRowEl && !walk(githubRowEl).some(n => n && typeof n === 'object' && n.props?.['data-ft-oauth-claude-row-warning'] === '1'), 'non-Claude row has warning')
-  check('connected view does not render login-form Claude warning', byProp(tree, 'data-ft-oauth-claude-warning', '1').length === 0, `count=${byProp(tree, 'data-ft-oauth-claude-warning', '1').length}`)
-
-  // CSS guard for the soft warning classes.
-  check('.ft-oauth-soft-warning exists in App.css', appCssSrc.includes('.ft-oauth-soft-warning'), 'missing .ft-oauth-soft-warning')
-  check('.ft-oauth-soft-warning--compact exists in App.css', appCssSrc.includes('.ft-oauth-soft-warning--compact'), 'missing .ft-oauth-soft-warning--compact')
-  const softWarningCss = cssRuleBodyFor(appCssSrc, '.ft-oauth-soft-warning') ?? ''
-  check('.ft-oauth-soft-warning has RTL-safe accent border + weight',
-    /border-inline-start\s*:\s*3px\s+solid\s+var\(--ft-danger\)/.test(softWarningCss) && /font-weight\s*:\s*500/.test(softWarningCss),
-    softWarningCss)
-  const softWarningLight = cssRuleBodyFor(appCssSrc, '[data-theme="light"] .ft-oauth-soft-warning') ?? ''
-  const softWarningDark = cssRuleBodyFor(appCssSrc, '[data-theme="dark"] .ft-oauth-soft-warning') ?? ''
-  check('.ft-oauth-soft-warning light/dark contrast overrides are pinned',
-    /color\s*:\s*#b91c1c/.test(softWarningLight) && /color\s*:\s*#fca5a5/.test(softWarningDark),
-    JSON.stringify([softWarningLight, softWarningDark]))
 }
 
 console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing limits')
@@ -2433,7 +2377,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
 
   // 5. Per-provider concurrency/RPM limits popover.
   providersList = [
-    { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, status: 'connected' },
+    { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, status: 'connected' },
     { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, status: 'connected' },
   ]
   quotasMap = {}
@@ -2448,7 +2392,7 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   }
   setLocale('en')
   tree = await mountSharing()
-  const claudeTrigger = byProp(rowTree('claude-oauth'), 'data-ft-sharing-limits-trigger', 'claude-oauth')[0]
+  const claudeTrigger = byProp(rowTree('deepseek-oauth'), 'data-ft-sharing-limits-trigger', 'deepseek-oauth')[0]
   const triggerText = claudeTrigger ? texts(walk(claudeTrigger)).join('') : ''
   check('eligible connected row trigger displays default 3 concurrency and 20 RPM',
     !!claudeTrigger && triggerText === t('en', 'oauth.sharing.limitsSummary', { concurrency: '3', rpm: '20' }) && triggerText.includes('3') && triggerText.includes('20'),
@@ -2465,11 +2409,11 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   check('clicking limits trigger stops propagation and does not open OAuthModelsModal',
     limitsStopped === true && elements(tree).filter((n) => n.type === OAuthModelsModal).length === 0,
     `stopped=${limitsStopped} modal=${elements(tree).filter((n) => n.type === OAuthModelsModal).length}`)
-  const limitsPopover = byProp(tree, 'data-ft-sharing-limits-popover', 'claude-oauth')
-  const concurrencyInput = byProp(tree, 'data-ft-sharing-limit-concurrency', 'claude-oauth')[0]
-  const rpmInput = byProp(tree, 'data-ft-sharing-limit-rpm', 'claude-oauth')[0]
+  const limitsPopover = byProp(tree, 'data-ft-sharing-limits-popover', 'deepseek-oauth')
+  const concurrencyInput = byProp(tree, 'data-ft-sharing-limit-concurrency', 'deepseek-oauth')[0]
+  const rpmInput = byProp(tree, 'data-ft-sharing-limit-rpm', 'deepseek-oauth')[0]
   const limitsNote = byProp(tree, 'data-ft-sharing-limits-note', '1')
-  const limitsSave = byProp(tree, 'data-ft-sharing-limits-save', 'claude-oauth')[0]
+  const limitsSave = byProp(tree, 'data-ft-sharing-limits-save', 'deepseek-oauth')[0]
   check('opening Popover renders limits content with default inputs, note, and save button',
     limitsPopover.length === 1 && !!concurrencyInput && concurrencyInput.props?.value === 3
       && !!rpmInput && rpmInput.props?.value === 20 && limitsNote.length === 1 && !!limitsSave,
@@ -2479,11 +2423,11 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
 
   if (concurrencyInput) concurrencyInput.props.onChange({ target: { value: '7' } })
   tree = render()
-  const rpmInput2 = byProp(tree, 'data-ft-sharing-limit-rpm', 'claude-oauth')[0]
+  const rpmInput2 = byProp(tree, 'data-ft-sharing-limit-rpm', 'deepseek-oauth')[0]
   if (rpmInput2) rpmInput2.props.onChange({ target: { value: '55' } })
   tree = render()
   calls.length = 0
-  const saveBtn = byProp(tree, 'data-ft-sharing-limits-save', 'claude-oauth')[0]
+  const saveBtn = byProp(tree, 'data-ft-sharing-limits-save', 'deepseek-oauth')[0]
   if (saveBtn) {
     await saveBtn.props.onClick({ stopPropagation: () => {}, preventDefault: () => {} })
     await tick()
@@ -2491,9 +2435,9 @@ console.log('\n[F11] ChatGPT downgrade lockout/recheck & per-provider sharing li
   }
   const saveCall = calls.filter((c) => c.method === 'modelAuthSharingSetProviderLimits').at(-1)
   check('clicking save calls modelAuthSharingSetProviderLimits({providerId,maxConcurrency,maxRpm})',
-    saveCall?.params?.providerId === 'claude-oauth' && saveCall?.params?.maxConcurrency === 7 && saveCall?.params?.maxRpm === 55,
+    saveCall?.params?.providerId === 'deepseek-oauth' && saveCall?.params?.maxConcurrency === 7 && saveCall?.params?.maxRpm === 55,
     JSON.stringify(saveCall?.params))
-  const updatedTrigger = byProp(rowTree('claude-oauth'), 'data-ft-sharing-limits-trigger', 'claude-oauth')[0]
+  const updatedTrigger = byProp(rowTree('deepseek-oauth'), 'data-ft-sharing-limits-trigger', 'deepseek-oauth')[0]
   check('saved limits update the row trigger summary',
     !!updatedTrigger && texts(walk(updatedTrigger)).join('') === t('en', 'oauth.sharing.limitsSummary', { concurrency: '7', rpm: '55' }),
     JSON.stringify(updatedTrigger ? texts(walk(updatedTrigger)).join('') : null))

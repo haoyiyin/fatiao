@@ -94,7 +94,7 @@ function baseSnapshot(overrides = {}) {
     state: 'on',
     providers: [
       { providerId: 'google-antigravity-acp', displayName: 'Google Antigravity', signedIn: true, state: 'on', paused: false, matchedModelCount: 2, matchedModels: ['m1', 'm2'] },
-      { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, state: 'paused', paused: true, matchedModelCount: 1, matchedModels: ['c1'] },
+      { providerId: 'omp-pass', displayName: 'OMP Pass', signedIn: true, state: 'paused', paused: true, matchedModelCount: 1, matchedModels: ['c1'] },
     ],
     earnings: {
       settledUsd: '1.00000000',
@@ -246,7 +246,7 @@ try {
   check('bare paused snapshot normalizes to paused', bareNorm?.state === 'paused' && bareNorm?.enabled === false && sharingMasterState(bareNorm) === 'paused')
   check('sharingMasterState reads state then falls back to enabled', sharingMasterState(norm) === 'on' && sharingMasterState(normalizeSharingSnapshot({ ...baseSnapshot(), state: undefined, enabled: false })) === 'paused')
   check('provider state: google-antigravity-acp on', sharingProviderState(norm, 'google-antigravity-acp') === 'on')
-  check('provider state: paused provider paused', sharingProviderState(norm, 'claude-oauth') === 'paused')
+  check('provider state: paused provider paused', sharingProviderState(norm, 'omp-pass') === 'paused')
   check('provider state: unknown provider follows master on', sharingProviderState(norm, 'deepseek-oauth') === 'on')
   check('provider state: master off forces paused', sharingProviderState(bareNorm, 'google-antigravity-acp') === 'paused')
 
@@ -474,7 +474,7 @@ try {
         downgrade: providerDowngrade,
       },
       {
-        providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, state: 'on', paused: false,
+        providerId: 'omp-pass', displayName: 'OMP Pass', signedIn: true, state: 'on', paused: false,
         matchedModelCount: 1, matchedModels: ['c1'],
       },
     ],

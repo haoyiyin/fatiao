@@ -14,12 +14,42 @@
  *    cache_read_tokens, cache_write_tokens}` shape, parsed from real upstream
  *    usage (never fabricated: a usage-less malformed stream fails).
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { sanitizeOAuthError } from '../types'
 import type { NativeApi, RelayErrorCode, RelayUsage, RelayVendor } from './types'
-import { cacheThinkingSignature, lookupThinkingSignature } from '../providers/claude'
 
 export const MAX_RELAY_RESPONSE_BYTES = 4 * 1024 * 1024
+
+const THINKING_SIGNATURE_CACHE_MAX = 512
+const thinkingSignatureCache = new Map<string, string>()
+function thinkingSignatureKey(sessionKey: string, thinkingText: string): string {
+  const hash = createHash('sha256').update(thinkingText ?? '').digest('hex')
+  return `${sessionKey ?? ''}::${hash}`
+}
+export function cacheThinkingSignature(sessionKey: string, thinkingText: string, signature: string): void {
+  if (typeof signature !== 'string' || !signature.trim()) return
+  if (typeof thinkingText !== 'string') return
+  const key = thinkingSignatureKey(sessionKey ?? '', thinkingText)
+  if (thinkingSignatureCache.has(key)) thinkingSignatureCache.delete(key)
+  else if (thinkingSignatureCache.size >= THINKING_SIGNATURE_CACHE_MAX) {
+    const oldest = thinkingSignatureCache.keys().next().value
+    if (oldest !== undefined) thinkingSignatureCache.delete(oldest)
+  }
+  thinkingSignatureCache.set(key, signature)
+}
+export function lookupThinkingSignature(sessionKey: string, thinkingText: string): string | undefined {
+  if (typeof thinkingText !== 'string') return undefined
+  const key = thinkingSignatureKey(sessionKey ?? '', thinkingText)
+  const found = thinkingSignatureCache.get(key)
+  if (found === undefined) return undefined
+  thinkingSignatureCache.delete(key)
+  thinkingSignatureCache.set(key, found)
+  return found
+}
+export function clearThinkingSignatureCache(): void {
+  thinkingSignatureCache.clear()
+}
+
 export type { RelayUsage }
 
 export class RelayDispatchError extends Error {

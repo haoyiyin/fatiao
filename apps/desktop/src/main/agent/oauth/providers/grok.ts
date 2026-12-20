@@ -2,7 +2,7 @@ import { OAuthCredentialExpiredError } from '../types.js'
 import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardContext, OAuthForwardRequest, QuotaSnapshot, OAuthAdapterContext, OAuthLoginContext, OAuthModelDef } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef'
 import { sanitizeOAuthError, fetchWithTimeout } from './shared.js'
-import { singleFlightRefresh } from './claude.js'
+import { singleFlightRefresh } from './shared.js'
 import type { FatiaoCredentialStore } from '../types.js'
 import { parseGrokBillingUsage, parseGrok429Reset, classifyGrok401 } from './grokUsage.js'
 

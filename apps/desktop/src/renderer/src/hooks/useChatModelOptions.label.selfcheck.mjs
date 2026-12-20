@@ -263,7 +263,7 @@ check('7 formatProviderModelLabel is imported and used', () => {
   // Test the helper logic with real function
   const providerNames = new Map([
     ['chatgpt-api', 'ChatGPT'],
-    ['claude-oauth', 'Claude'],
+    ['omp-pass', 'OMP Pass'],
     ['kimi-oauth', 'Kimi'],
     ['nous-portal', 'Nous'],
     ['grok-oauth', 'Grok'],

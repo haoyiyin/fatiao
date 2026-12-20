@@ -18,7 +18,7 @@ import type {
 import { sanitizeOAuthError, OAuthCredentialExpiredError } from '../types.js'
 import { fetchWithTimeout, markFallbackModelList } from './shared.js'
 import { getOAuthCredentialStore } from '../storeRef'
-import { singleFlightRefresh } from './claude'
+import { singleFlightRefresh } from './shared'
 import os from 'node:os'
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'

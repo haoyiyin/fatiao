@@ -5,7 +5,6 @@
  */
 import type { OAuthSubscriptionAdapter } from './types'
 import { chatgptSiwcAdapter } from './providers/chatgptSiwc'
-import { claudeOAuthAdapter } from './providers/claude'
 import { antigravityAcpAdapter } from './providers/antigravityAcp'
 import { kimiOAuthAdapter } from './providers/kimi'
 import { nousPortalAdapter } from './providers/nousPortal'
@@ -38,11 +37,10 @@ export function clearOAuthAdapters(): void {
   ADAPTERS.clear()
 }
 
-/** Register all 11 builtin OAuth adapters if not already present. Idempotent. */
+/** Register all 10 builtin OAuth adapters if not already present. Idempotent. */
 export function ensureBuiltinOAuthAdaptersRegistered(): void {
   const adapters = [
     chatgptSiwcAdapter,
-    claudeOAuthAdapter,
     antigravityAcpAdapter,
     kimiOAuthAdapter,
     nousPortalAdapter,
