@@ -126,9 +126,29 @@ try {
   check('(b) getModelAuthRuntime passes credentials: getCredentialStore(root)', !!factorySingleton && factorySingleton.includes('credentials: getCredentialStore(root)'))
   check('(b) getModelAuthRuntime keeps authPath as the legacy fallback', !!factorySingleton && factorySingleton.includes('authPath: authPath(root)'))
   check('(b) getModelAuthRuntime migrates BEFORE importing pi', (() => {
-    const mig = modelAuthSrc.indexOf('migrateAuthJsonToEncryptedSafe(root)', modelAuthSrc.indexOf('runtimePromise = (async () => {'))
-    const imp = modelAuthSrc.indexOf("await import('@earendil-works/pi-coding-agent')", modelAuthSrc.indexOf('runtimePromise = (async () => {'))
-    return mig > 0 && imp > mig
+    const getStart = modelAuthSrc.indexOf('export function getModelAuthRuntime')
+    if (getStart < 0) return false
+    const bodyStart = modelAuthSrc.indexOf('runtimePromise = (async () => {', getStart)
+    const bodyEnd = modelAuthSrc.indexOf('\n  })()', bodyStart)
+    if (bodyStart < 0 || bodyEnd < 0) return false
+    const body = modelAuthSrc.slice(bodyStart, bodyEnd)
+    const mig = body.indexOf('migrateAuthJsonToEncryptedSafe(root)')
+    if (mig < 0) return false
+    // The dynamic import may be inlined in getModelAuthRuntime or extracted into
+    // loadModelRuntimeCtor(); either way migration must run strictly before both
+    // the pi import and ModelRuntime.create, and before the loader call.
+    const inlineImp = body.indexOf("await import('@earendil-works/pi-coding-agent')")
+    if (inlineImp >= 0) {
+      const create = body.indexOf('ModelRuntime.create')
+      return mig < inlineImp && (create < 0 || mig < create)
+    }
+    const loadCall = body.indexOf('loadModelRuntimeCtor()')
+    const create = body.indexOf('ModelRuntime.create')
+    if (loadCall < 0 || create < 0 || !(mig < loadCall) || !(mig < create)) return false
+    const helperStart = modelAuthSrc.indexOf('function loadModelRuntimeCtor')
+    if (helperStart < 0) return false
+    const helper = modelAuthSrc.slice(helperStart, getStart)
+    return helper.includes("await import('@earendil-works/pi-coding-agent')")
   })())
 
   const factoryRun = slice(modelAuthSrc, 'export async function createRunModelRuntime', 900)
