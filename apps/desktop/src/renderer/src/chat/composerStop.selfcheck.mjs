@@ -13,7 +13,7 @@ assert.match(stop, /submittedRef\.current/, 'Stop snapshots only the submitted r
 assert.match(stop, /editRevisionRef\.current === submitted\.revision/, 'Stop does not erase text typed after submission')
 assert.match(stop, /setText\(''\)/, 'Stop clears submitted live text')
 assert.match(stop, /removeAttachment\(a\.id\)/, 'Stop removes submitted attachments from live composer')
-assert.match(stop, /persistDraft\(text, remaining\)/, 'Stop persists only unsent draft')
+assert.match(stop, /persistDraft\(text, remaining, sid, curMentions\)/, 'Stop persists only unsent draft')
 assert.match(stop, /onStop\?\.\(\)/, 'Stop still cancels host run')
 assert.match(src, /onClick=\{handleStop\}/, 'Stop button uses the clearing handler')
 assert.match(src, /if \(!running\) submittedRef\.current = null/, 'normal completion clears snapshot without changing composer')
