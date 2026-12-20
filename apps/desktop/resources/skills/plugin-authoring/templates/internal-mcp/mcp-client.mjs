@@ -92,6 +92,7 @@ export class McpClient {
    * @param {Record<string,string>} [options.env] full child env (use childEnv())
    * @param {string} [options.name]               human label for error messages
    * @param {number} [options.requestTimeoutMs]   default per-request timeout
+   * @param {number} [options.initTimeoutMs]      initialize handshake timeout (never shorter than requestTimeoutMs)
    * @param {number} [options.closeGraceMs]       stdin-close → SIGTERM grace
    */
   constructor(options) {
@@ -100,6 +101,7 @@ export class McpClient {
     }
     this.name = options.name ?? 'pack-private-mcp'
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000
+    this.initTimeoutMs = options.initTimeoutMs ?? Math.max(this.requestTimeoutMs, 10_000)
     this.closeGraceMs = options.closeGraceMs ?? 1_500
     this._command = options.command
     this._args = Array.isArray(options.args) ? options.args.slice() : []
@@ -111,6 +113,8 @@ export class McpClient {
     this._nextId = 1
     this._stderrTail = []
     this._closed = false
+    this._initialized = false
+    this._startPromise = null
     this._serverInfo = null
     this._protocolVersion = null
     this._tools = null
@@ -136,10 +140,21 @@ export class McpClient {
     return this._serverInfo
   }
 
-  /** Start the child (idempotent while it is alive) and complete the MCP handshake. */
+  /** Start the child (idempotent while it is alive and initialized) and complete the MCP handshake. */
   async start() {
     if (this._closed) throw new Error(`${this.name}: client is closed`)
-    if (this.running) return this
+    if (this.running && this._initialized) return this
+    if (this._startPromise) return this._startPromise
+    const promise = this._start()
+    this._startPromise = promise
+    try {
+      return await promise
+    } finally {
+      if (this._startPromise === promise) this._startPromise = null
+    }
+  }
+
+  async _start() {
     const proc = spawn(this._command, this._args, {
       cwd: this._cwd,
       env: this._env,
@@ -147,6 +162,7 @@ export class McpClient {
       windowsHide: true,
     })
     this._proc = proc
+    this._initialized = false
     this._buffer = ''
     this._pending = new Map()
     this._stderrTail = []
@@ -156,22 +172,41 @@ export class McpClient {
     proc.stderr.setEncoding('utf8')
     proc.stdout.on('data', (chunk) => this._onStdout(chunk))
     proc.stderr.on('data', (chunk) => this._onStderr(chunk))
-    proc.on('error', (err) => this._failAll(new Error(`${this.name}: spawn failed: ${err.message}`)))
+    proc.on('error', (err) => {
+      this._initialized = false
+      this._failAll(new Error(`${this.name}: spawn failed: ${err.message}`))
+    })
     proc.on('exit', (code, signal) => {
       const reason = new Error(`${this.name}: server exited (code=${code ?? 'null'}, signal=${signal ?? 'none'})`)
+      this._initialized = false
       this._failAll(reason)
-      if (!this._closed) this._proc = null
+      if (!this._closed && this._proc === proc) this._proc = null
     })
 
-    // MCP handshake: initialize, then the initialized notification.
-    const init = await this.request('initialize', {
-      protocolVersion: '2025-06-18',
-      capabilities: {},
-      clientInfo: { name: 'fatiao-pack-adapter', version: '1.0.0' },
-    })
-    this._protocolVersion = String(init?.protocolVersion ?? '')
-    this._serverInfo = init?.serverInfo ?? null
-    this.notify('notifications/initialized', {})
+    // MCP handshake: initialize, then the initialized notification. The handshake
+    // gets its own (longer) timeout so a short per-tool requestTimeoutMs cannot
+    // starve startup.
+    try {
+      const init = await this.request(
+        'initialize',
+        {
+          protocolVersion: '2025-06-18',
+          capabilities: {},
+          clientInfo: { name: 'fatiao-pack-adapter', version: '1.0.0' },
+        },
+        { timeoutMs: this.initTimeoutMs },
+      )
+      this._protocolVersion = String(init?.protocolVersion ?? '')
+      this._serverInfo = init?.serverInfo ?? null
+      this.notify('notifications/initialized', {})
+      this._initialized = true
+    } catch (err) {
+      this._initialized = false
+      if (this._proc === proc) this._proc = null
+      this._failAll(err instanceof Error ? err : new Error(String(err)))
+      await this._shutdownProc(proc)
+      throw err
+    }
     return this
   }
 
@@ -216,6 +251,11 @@ export class McpClient {
   /** JSON-RPC request. Throws McpProtocolError on a JSON-RPC error object. */
   request(method, params, { timeoutMs = this.requestTimeoutMs, signal } = {}) {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        const err = new Error(`${this.name}: ${method} cancelled`)
+        err.name = 'AbortError'
+        return reject(err)
+      }
       if (this._closed) return reject(new Error(`${this.name}: client is closed`))
       const proc = this._proc
       if (!proc || proc.exitCode !== null || !proc.stdin.writable) {
@@ -236,6 +276,10 @@ export class McpClient {
         settle(reject, err)
       }, Math.max(1, timeoutMs))
       let onAbort = null
+      this._pending.set(id, {
+        resolve: (value) => settle(resolve, value),
+        reject: (err) => settle(reject, err),
+      })
       if (signal) {
         onAbort = () => {
           this.notify('notifications/cancelled', { requestId: id, reason: 'caller aborted' })
@@ -243,13 +287,12 @@ export class McpClient {
           err.name = 'AbortError'
           settle(reject, err)
         }
-        if (signal.aborted) return onAbort()
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
         signal.addEventListener('abort', onAbort, { once: true })
       }
-      this._pending.set(id, {
-        resolve: (value) => settle(resolve, value),
-        reject: (err) => settle(reject, err),
-      })
       this._write({ jsonrpc: '2.0', id, method, params })
     })
   }
@@ -264,10 +307,20 @@ export class McpClient {
   async close() {
     if (this._closed) return
     this._closed = true
+    this._initialized = false
     const proc = this._proc
     if (!proc) return
+    await this._shutdownProc(proc)
+    this._failAll(new Error(`${this.name}: client closed`))
+    this._proc = null
+  }
+
+  // ── internals ──
+
+  async _shutdownProc(proc) {
+    if (!proc) return
+    if (proc.exitCode !== null || proc.signalCode !== null || proc.pid === undefined) return
     const exited = new Promise((resolve) => {
-      if (proc.exitCode !== null || proc.signalCode !== null) return resolve()
       proc.once('exit', () => resolve())
     })
     try {
@@ -279,29 +332,24 @@ export class McpClient {
       exited.then(() => false),
       new Promise((resolve) => setTimeout(() => resolve(true), this.closeGraceMs)),
     ])
-    if (timedOut) {
+    if (!timedOut) return
+    try {
+      proc.kill('SIGTERM')
+    } catch {
+      /* already gone */
+    }
+    const stillAlive = await Promise.race([
+      exited.then(() => false),
+      new Promise((resolve) => setTimeout(() => resolve(true), this.closeGraceMs)),
+    ])
+    if (stillAlive) {
       try {
-        proc.kill('SIGTERM')
+        proc.kill('SIGKILL')
       } catch {
         /* already gone */
       }
-      const stillAlive = await Promise.race([
-        exited.then(() => false),
-        new Promise((resolve) => setTimeout(() => resolve(true), this.closeGraceMs)),
-      ])
-      if (stillAlive) {
-        try {
-          proc.kill('SIGKILL')
-        } catch {
-          /* already gone */
-        }
-      }
     }
-    this._failAll(new Error(`${this.name}: client closed`))
-    this._proc = null
   }
-
-  // ── internals ──
 
   _write(message) {
     try {
