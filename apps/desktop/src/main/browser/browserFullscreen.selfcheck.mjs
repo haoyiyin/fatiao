@@ -468,7 +468,9 @@ assert(pool.browserPermissionAllows('notifications') === false, 'permission: not
   const addsBefore = w.adds.length
   const removesBefore = w.removes.length
   const frame = await transport.captureFrame({ width: 900, height: 600 })
-  assert(frame?.dataUrl === 'data:image/png;base64,AAAA', '#273 desktop view connect still gets a live frame')
+  assert(frame?.dataUrl === 'data:image/jpeg;base64,AAAA', '#273 desktop view connect still gets a live frame')
+  const screenshotG = wcG.sends.filter((s) => s.method === 'Page.captureScreenshot').pop()
+  assert(screenshotG?.params?.format === 'jpeg', '#273 the live frame is captured as JPEG')
   assert(w.adds.length === addsBefore, '#273 Desktop View connect NEVER calls contentView.addChildView on the visible window')
   assert(w.removes.length === removesBefore, '#273 Desktop View connect never removes a child view either')
   assert(lastProbeHost.children.has(viewG) === true, '#273 its paint surface lives in the off-screen probe host')
