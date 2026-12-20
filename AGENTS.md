@@ -400,6 +400,60 @@ easier.
   `output/editors/HtmlPageEditor.tsx`) route all visible copy through `t(locale, ...)` with parity
   across all 7 shipped `locale-*/hostLocales.json` packs and format dates via `localeToLangTag()`
   (`i18n/r3LocaleRtlHardening.selfcheck.mjs`, `pluginHost/hostLocaleParity.selfcheck.mjs`).
+- **Optional-pack IPC shells register unconditionally and fail structurally.**
+  `registerKnowledgeIpc(dataRoot)` (`src/main/pluginHost/knowledgeShell.ts`, called once at boot in
+  `src/main/index.ts`) registers all `knowledge:*` channels unconditionally and is idempotent per
+  registrar (`WeakSet`), returning structured `PACK_MISSING` (`E_PLUGIN_DISABLED`) when no
+  knowledge pack is active instead of letting Electron reject with `No handler registered`. Only
+  `registerKnowledgeTools()` and pack backend `setDataRoot` remain gated behind
+  `knowledgeWanted(dataRoot)` (`pluginHost/knowledgeIpcAlwaysRegistered.selfcheck.mjs`).
+- **Pack-private MCP clients separate handshake timeout, track `_initialized`, and handle
+  pre-aborted signals.** `resources/skills/plugin-authoring/templates/internal-mcp/mcp-client.mjs`
+  decouples `initTimeoutMs` (`Math.max(requestTimeoutMs, 10_000)`) from per-call
+  `requestTimeoutMs`, requires both `running && _initialized` before treating `start()` as ready
+  (sharing `_startPromise` across concurrent callers and tearing down the child on init failure),
+  and rejects pre-aborted `AbortSignal`s before writing to stdin or arming timers
+  (`resources/skills/plugin-authoring/internalMcp.selfcheck.mjs`).
+- **CSS theme tokens keep `:root` / `[data-theme="light"]` parity; DOM selfchecks wait on
+  settlement, not fixed sleeps.** Every `--ft-*` custom property defined in `:root` (e.g.
+  `--ft-ease`, `--ft-danger-text`) must have a matching entry in `[data-theme="light"]` in
+  `src/renderer/src/App.css`, and feature styles must use semantic tokens rather than bare hex
+  literals (`chat/messageReactions.selfcheck.mjs`, `layout/multiBotUi.selfcheck.mjs`). Headless
+  React/antd selfchecks (such as `plugins/quietHoursControl.selfcheck.mjs`) must poll bounded
+  settlement predicates rather than hardcoding fragile `sleep(120)` delays.
+- **Steam WebAPI auth tickets are serialized per client with an explicit timeout.**
+  `steamworks.js@0.4.0` holds a single `TicketForWebApiResponse` callback slot: a concurrent
+  `getAuthTicketForWebApi` call drops the earlier sender (`Error: channel closed`), and its default
+  10s Rust `tokio::time::timeout` drops `rx` before `drop(callback)`, which can trigger an
+  uncatchable `src/api/auth.rs:144` `tx.send(...).unwrap()` abort under startup load or slow Steam CM
+  round-trips. Requests go through one in-flight promise per client and pass an explicit
+  `STEAM_AUTH_TICKET_TIMEOUT_SECONDS = 60` (`workshop/steamProfile.ts`,
+  `workshop/steamProfile.selfcheck.mjs`).
+
+### Anti-patterns
+
+```ts
+// WRONG: two concurrent WebAPI ticket requests; the default 10s native timeout
+await Promise.all([client.auth.getAuthTicketForWebApi(id), client.auth.getAuthTicketForWebApi(id)])
+// CORRECT: one in-flight request per client, explicit generous timeout
+await serializeTicketRequest(client, () => client.auth.getAuthTicketForWebApi(id, STEAM_AUTH_TICKET_TIMEOUT_SECONDS))
+
+// WRONG: gating the optional pack's IPC shell behind the pack being installed
+if (knowledgeWanted(dataRoot)) registerKnowledgeIpc(dataRoot) // Electron: No handler registered
+// CORRECT: register every channel at boot (idempotent), return a structured result per call
+registerKnowledgeIpc(dataRoot) // no active pack → PACK_MISSING / E_PLUGIN_DISABLED
+
+// WRONG: one timeout for handshake + calls, no readiness latch, pre-aborted signal ignored
+await this.request('initialize', params, { timeoutMs: requestTimeoutMs })
+if (this.running) return this
+// CORRECT: separate initTimeoutMs, share _startPromise, require running && _initialized,
+// and reject signal.aborted before writing to stdin or arming timers
+
+// WRONG: --ft-danger-text defined only in :root; feature CSS hardcodes #d93025;
+//        headless test sleeps 120ms and hopes React/antd has settled
+// CORRECT: mirror the token in [data-theme="light"], use var(--ft-danger-text),
+//          and poll a bounded settlement predicate in the selfcheck
+```
 
 ## 9. Writing a selfcheck
 

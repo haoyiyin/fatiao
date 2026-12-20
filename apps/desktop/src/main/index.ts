@@ -952,11 +952,20 @@ function bootstrap(): void {
     } catch (err) {
       console.error('[skills] seedDefaultSkills failed', err)
     }
+    // QA-F1: the knowledge:* IPC dispatch shell is registered unconditionally
+    // once at boot. Its handlers resolve the active pack per call and return a
+    // structured PACK_MISSING (E_PLUGIN_DISABLED) when no knowledge pack is
+    // active, instead of Electron throwing "No handler registered". Tool
+    // registration and pack backend startup remain gated by knowledgeWanted.
+    let knowledgeIpcRegistered = false
+    if (!knowledgeIpcRegistered) {
+      knowledgeIpcRegistered = true
+      registerKnowledgeIpc(dataRoot)
+    }
     let knowledgeRegistered = false
     if (knowledgeWanted(dataRoot)) {
       knowledgeRegistered = true
       registerKnowledgeTools()
-      registerKnowledgeIpc(dataRoot)
     }
     // Register IPC handlers
     registerAutomationIpc()
@@ -1018,7 +1027,6 @@ function bootstrap(): void {
         if (!knowledgeRegistered && knowledgeWanted(dataRoot)) {
           knowledgeRegistered = true
           registerKnowledgeTools()
-          registerKnowledgeIpc(dataRoot)
         }
         await syncFamilyRegistrations(dataRoot)
         assertBridgedRegistryComplete(dataRoot)

@@ -408,6 +408,68 @@ try {
   check(client.running === true, 'the client stays usable after an abort')
   check(client.stderrTail.some((line) => /cancelled/i.test(line)), 'the child received notifications/cancelled', client.stderrTail.slice(-3).join(' | '))
 
+  // Regression: an already-aborted signal must reject immediately instead of
+  // registering a pending entry after onAbort has already run (which hung).
+  const preAbortStarted = Date.now()
+  const preAbortedResult = await client.callTool('sleep', { ms: 30_000 }, { signal: AbortSignal.abort() })
+  const preAbortElapsed = Date.now() - preAbortStarted
+  check(
+    preAbortedResult.ok === false && /^cancelled:/.test(String(preAbortedResult.message)),
+    'an already-aborted signal cancels the call immediately',
+    JSON.stringify(preAbortedResult),
+  )
+  check(preAbortElapsed < 1_000, 'an already-aborted signal does not hang waiting for a timeout', `${preAbortElapsed}ms`)
+  check(client.running === true, 'the client stays usable after a pre-aborted call')
+
+  // Regression: a short per-call timeout must not starve the initialize handshake,
+  // and a failed initialize must tear the child down so a later start() recovers.
+  const flakyServer = join(pack, 'fixture-flaky-init.mjs')
+  const flakyMarker = join(pack, '.flaky-init-marker')
+  writeFileSync(
+    flakyServer,
+    [
+      "import { existsSync, writeFileSync } from 'node:fs'",
+      `const marker = ${JSON.stringify(flakyMarker)}`,
+      'if (!existsSync(marker)) {',
+      "  writeFileSync(marker, '1')",
+      '  process.exit(1)',
+      '}',
+      "await import('./mcp-server.mjs')",
+      '',
+    ].join('\n'),
+  )
+  const shortClient = new McpClient({
+    command: process.execPath,
+    args: [flakyServer],
+    cwd: pack,
+    env: childEnv(),
+    name: 'selfcheck-short-init',
+    requestTimeoutMs: 120,
+    closeGraceMs: 500,
+  })
+  let startupFailed = false
+  try {
+    await shortClient.start()
+  } catch {
+    startupFailed = true
+  }
+  check(startupFailed && shortClient.running === false, 'a failed initialize tears down the child and leaves the client not running', `running=${shortClient.running}`)
+  let recoveryError = null
+  try {
+    await shortClient.start()
+  } catch (err) {
+    recoveryError = err
+  }
+  check(
+    !recoveryError &&
+      shortClient.running === true &&
+      shortClient.protocolVersion === '2025-06-18' &&
+      shortClient.serverInfo?.name === 'pack-private-mcp',
+    'a short requestTimeoutMs completes initialize and recovers after a failed startup',
+    recoveryError instanceof Error ? recoveryError.message : JSON.stringify(shortClient.serverInfo),
+  )
+  await shortClient.close()
+
   // ── 6. least privilege: no credential inheritance, and the probe is real ───
   const CANARY = 'FATIAO_SELFCHECK_CANARY'
   const canaryValue = 'sk-must-not-reach-the-child'
