@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses } from './relayProtocol.ts'
-import { cacheThinkingSignature, lookupThinkingSignature, clearThinkingSignatureCache } from '../providers/claude.ts'
+import { cacheThinkingSignature, lookupThinkingSignature, clearThinkingSignatureCache } from './relayProtocol.ts'
 
 let n = 0
 const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++ }

@@ -744,8 +744,6 @@
     "oauth.actions.cancel": "キャンセル",
     "oauth.section.subtitle": "サブスクリプションアカウントのリアルタイムクォータ",
     "oauth.addLogin": "サインイン",
-    "oauth.claude.riskWarning": "注意：Claude は OAuth CLI 方式でサインインし、アカウント制限や凍結のリスクがあります（モデル共有を有効にするとリスクが高まります）。慎重に使用してください。",
-    "oauth.claude.riskWarningShort": "注意：Claude OAuth CLI 方式にはアカウント凍結のリスクがあります。慎重に使用してください。",
     "oauth.status.expired": "期限切れ",
     "oauth.status.actionRequired": "アクションが必要",
     "oauth.actions.reauth": "再認証",

@@ -52,7 +52,6 @@ export type ChatgptProbeResult = {
 
 export type ProtocolConfigUpdate = {
   codexClientVersion?: string
-  claudeClientVersion?: string
   ompClientVersion?: string
 }
 

@@ -27,7 +27,7 @@ import { SharingManager, type SharingManagerDeps } from './sharing/sharingManage
 import { getSharingSettings } from '../../settings/store'
 import type { FatiaoSharingStatusSnapshot } from './sharing/types'
 import { setOAuthCredentialStore, getOAuthCredentialStore as getRefOAuthCredentialStore } from './storeRef'
-import { clearRefreshSingleFlight, singleFlightRefresh, setClaudeClientVersion } from './providers/claude'
+import { clearRefreshSingleFlight, singleFlightRefresh } from './providers/shared'
 import { setCodexProtocolVersion, setChatgptDowngradeObserver } from './providers/chatgptSiwc'
 import { runChatgptDowngradeProbe } from './providers/chatgptDowngrade'
 import { setOmpPassClientVersion } from './providers/ompPass'
@@ -98,7 +98,6 @@ function createSharingManagerForHost(): SharingManager {
     emitEvent: (payload) => _sendEvent?.(payload),
     onProtocolConfig: (cfg) => {
       if (cfg.codexClientVersion) setCodexProtocolVersion(cfg.codexClientVersion)
-      if (cfg.claudeClientVersion) setClaudeClientVersion(cfg.claudeClientVersion)
       if (cfg.ompClientVersion) setOmpPassClientVersion(cfg.ompClientVersion)
     },
     onPassiveResponse: async (providerId, res) => {

@@ -188,7 +188,6 @@ const EN_NETWORK_COPY = t('en', 'chat.err.E_MODEL_NETWORK')
     'openai',
     'anthropic',
     'chatgpt-api',
-    'claude-oauth',
     'google-antigravity-acp',
     'deepseek-oauth',
     'custom_deepseek',

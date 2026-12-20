@@ -744,8 +744,6 @@
     "oauth.actions.cancel": "Hủy",
     "oauth.section.subtitle": "Hạn ngạch thời gian thực của tài khoản đăng ký",
     "oauth.addLogin": "Đăng nhập",
-    "oauth.claude.riskWarning": "Lưu ý: Claude đăng nhập qua OAuth CLI và có thể có nguy cơ bị hạn chế hoặc khóa tài khoản (cao hơn khi bật Chia sẻ mô hình). Hãy thận trọng khi sử dụng.",
-    "oauth.claude.riskWarningShort": "Lưu ý: Claude OAuth CLI có nguy cơ khóa tài khoản. Hãy thận trọng khi sử dụng.",
     "oauth.status.expired": "Hết hạn",
     "oauth.status.actionRequired": "Cần xử lý",
     "oauth.actions.reauth": "Ủy quyền lại",

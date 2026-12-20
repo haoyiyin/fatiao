@@ -17,7 +17,6 @@ import type { NativeApi, SharableModelMapping } from './types'
 import type { OAuthModelDef } from '../types'
 
 export const ELIGIBLE_PROVIDER_IDS: readonly string[] = [
-  'claude-oauth',
   'chatgpt-api',
   'google-antigravity-acp',
   'deepseek-oauth',

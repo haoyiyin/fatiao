@@ -30,7 +30,7 @@ import {
 } from '../types'
 import { getOAuthCredentialStore } from '../storeRef'
 import { markFallbackModelList, sanitizeOAuthError as sanitizeSharedError } from './shared'
-import { singleFlightRefresh } from './claude'
+import { singleFlightRefresh } from './shared'
 
 export const OMP_PASS_PROVIDER_ID = 'omp-pass'
 export const OMP_PASS_DEFAULT_CLIENT_VERSION = '19.8.2'

@@ -379,14 +379,41 @@ try {
   registryModule.unregisterOAuthAdapter('mock-extra-provider')
 
   // Verify builtin adapters registered by ensureBuiltinOAuthAdaptersRegistered()
-  const expectedBuiltinIds = ['chatgpt-api', 'claude-oauth', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth', 'omp-pass']
+  const expectedBuiltinIds = ['chatgpt-api', 'google-antigravity-acp', 'kimi-oauth', 'nous-portal', 'grok-oauth', 'github-copilot', 'deepseek-oauth', 'minimax-oauth', 'fatiaoai-oauth', 'omp-pass']
   const builtinStatuses = statuses.filter(s => expectedBuiltinIds.includes(s.providerId))
-  assert(builtinStatuses.length === 11, `Should have exactly 11 builtin providers, got ${builtinStatuses.length}`)
+  assert(builtinStatuses.length === 10, `Should have exactly 10 builtin providers, got ${builtinStatuses.length}`)
   for (const id of expectedBuiltinIds) {
     const found = builtinStatuses.find(s => s.providerId === id)
     assert(found !== undefined, `Expected builtin provider ${id} to be registered`)
   }
-  pass('ensureBuiltinOAuthAdaptersRegistered() registers all 11 builtin providers')
+  assert(getOAuthAdapter('claude-oauth') === undefined, 'claude-oauth must not be registered')
+  pass('ensureBuiltinOAuthAdaptersRegistered() registers all 10 builtin providers')
+
+  // claude-oauth removal: a legacy credential must not resurrect the provider
+  // in status listing or the worker bridge.
+  await store.modify('claude-oauth', async () => ({
+    type: 'oauth',
+    access: 'LEGACY_CLAUDE_ACCESS_TOKEN',
+    refresh: 'LEGACY_CLAUDE_REFRESH_TOKEN',
+    expires: Date.now() + 3600_000,
+    accountLabel: 'legacy-claude@example.com',
+  }))
+  const legacyClaudeStatuses = await listOAuthProviderStatuses()
+  assert(
+    !legacyClaudeStatuses.some((s) => s.providerId === 'claude-oauth'),
+    'listOAuthProviderStatuses() must not include claude-oauth even with a legacy credential',
+  )
+  const legacyClaudeBridge = await buildWorkerOAuthBridge()
+  assert(legacyClaudeBridge !== undefined, 'bridge should still be defined with legacy claude credential present')
+  assert(
+    !legacyClaudeBridge.providers.some((p) => p.id === 'claude-oauth'),
+    'buildWorkerOAuthBridge() must not include claude-oauth even with a legacy credential',
+  )
+  const legacyClaudeJson = JSON.stringify([legacyClaudeStatuses, legacyClaudeBridge])
+  assert(!legacyClaudeJson.includes('LEGACY_CLAUDE_ACCESS_TOKEN'), 'legacy claude token must not leak')
+  assert(!legacyClaudeJson.includes('LEGACY_CLAUDE_REFRESH_TOKEN'), 'legacy claude refresh token must not leak')
+  await store.delete('claude-oauth')
+  pass('claude-oauth is absent from registry, statuses, and worker bridge even with a legacy credential')
 
   // Step 6: Assert buildWorkerOAuthBridge() is defined and safe — ONLY signed-in providers appear
   const bridge = await buildWorkerOAuthBridge()

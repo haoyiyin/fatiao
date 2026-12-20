@@ -35,7 +35,7 @@ import type {
 import { getOAuthCredentialStore } from '../storeRef.js'
 import { parseMiniMaxQuotaResponse } from './minimaxUsage.js'
 import { markFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared.js'
-import { singleFlightRefresh } from './claude'
+import { singleFlightRefresh } from './shared'
 
 export type MiniMaxRegion = 'cn' | 'global'
 

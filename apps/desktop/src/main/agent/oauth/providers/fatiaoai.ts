@@ -45,7 +45,7 @@ import type {
 } from '../types.js'
 import { getOAuthCredentialStore } from '../storeRef.js'
 import { markFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS, sanitizeOAuthError } from './shared.js'
-import { singleFlightRefresh } from './claude.js'
+import { singleFlightRefresh } from './shared.js'
 
 export const DEFAULT_FATIAOAI_ORIGIN = 'https://fatiaoai.com'
 export const FATIAOAI_ORIGIN_ENV = 'FATIAO_AI_BASE_URL'

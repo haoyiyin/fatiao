@@ -14,7 +14,7 @@ import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync } from 'no
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { ELIGIBLE_PROVIDER_IDS, matchSharableModels, modelsCanonicallyEqual } from './modelMatcher.ts'
+import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchSharableModels, modelsCanonicallyEqual } from './modelMatcher.ts'
 import { SharingManager, usdDecimalToUnits, fatiaoWsUrlFromOrigin } from './sharingManager.ts'
 import { CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM } from './types.ts'
 
@@ -29,15 +29,17 @@ async function waitFor(fn, timeout = 4000) {
 }
 
 // ── model matching ──
-eq(ELIGIBLE_PROVIDER_IDS.length, 5)
+eq(ELIGIBLE_PROVIDER_IDS.length, 4)
 deep(
   [...ELIGIBLE_PROVIDER_IDS].sort(),
-  ['chatgpt-api', 'claude-oauth', 'deepseek-oauth', 'google-antigravity-acp', 'omp-pass'],
+  ['chatgpt-api', 'deepseek-oauth', 'google-antigravity-acp', 'omp-pass'],
 )
 ok(!ELIGIBLE_PROVIDER_IDS.includes('fatiaoai-oauth'))
+ok(!isEligibleProviderId('claude-oauth'), 'claude-oauth is no longer eligible')
+deep(matchSharableModels('claude-oauth', [{ id: 'claude-sonnet-4-6', api: 'anthropic-messages' }], ['claude-sonnet-4.6']), [])
 deep(matchSharableModels('fatiaoai-oauth', [{ id: 'claude-sonnet-4-6' }], ['claude-sonnet-4.6']), [])
 {
-  const m = matchSharableModels('claude-oauth', [{ id: 'claude-sonnet-4-6', api: 'anthropic-messages' }, { id: 'claude-opus-4-6', api: 'anthropic-messages' }], ['claude-sonnet-4.6', { id: 'gpt-5.5', isFree: true }])
+  const m = matchSharableModels('deepseek-oauth', [{ id: 'claude-sonnet-4-6', api: 'anthropic-messages' }, { id: 'claude-opus-4-6', api: 'anthropic-messages' }], ['claude-sonnet-4.6', { id: 'gpt-5.5', isFree: true }])
   eq(m.length, 1); eq(m[0].catalogModelId, 'claude-sonnet-4.6'); eq(m[0].upstreamModelId, 'claude-sonnet-4-6')
 }
 ok(modelsCanonicallyEqual('anthropic/claude-sonnet-4.6', 'Claude-Sonnet-4-6'))
@@ -57,7 +59,7 @@ deep(matchSharableModels('chatgpt-api', [{ id: 'gpt-5.5' }], [{ id: 'gpt-5.5', p
 // name fallback must not cross tiers/versions or collapse distinct variants
 deep(matchSharableModels('deepseek-oauth', [{ id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', api: 'anthropic-messages' }], ['deepseek-v4.1-flash']), [])
 deep(matchSharableModels('chatgpt-api', [{ id: 'gpt-5.6-luna-free-auto', name: 'GPT-5.6 Luna' }], ['gpt-5.6-luna']), [])
-deep(matchSharableModels('claude-oauth', [{ id: 'claude-sonnet-4.6', name: 'Claude Opus 4.6', api: 'anthropic-messages' }], ['claude-opus-4.6']), [])
+deep(matchSharableModels('deepseek-oauth', [{ id: 'claude-sonnet-4.6', name: 'Claude Opus 4.6', api: 'anthropic-messages' }], ['claude-opus-4.6']), [])
 // omp-pass `<vendor>/<model>` ids strip vendor prefixes through canonical matching
 {
   const m = matchSharableModels(
@@ -74,11 +76,14 @@ deep(matchSharableModels('claude-oauth', [{ id: 'claude-sonnet-4.6', name: 'Clau
   eq(m.find((x) => x.upstreamModelId === 'openai/gpt-6.3-astra')?.catalogModelId, 'gpt-6.3-astra')
   eq(m.find((x) => x.upstreamModelId === 'deepseek/deepseek-v4.1-flash')?.catalogModelId, 'deepseek-v4.1-flash')
 }
-// exactly the 5 eligible providers may map; former providers are excluded
+// exactly the 4 eligible providers may map; former providers are excluded
 {
-  const ids = ['claude-oauth', 'chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass']
-  for (const id of ids) ok(matchSharableModels(id, [{ id: 'm-1' }], ['m-1']).length === 1, id)
-  const excluded = ['github-copilot', 'minimax-oauth', 'kimi-oauth', 'grok-oauth', 'nous-portal', 'fatiaoai-oauth']
+  const ids = ['chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass']
+  for (const id of ids) {
+    ok(isEligibleProviderId(id), id)
+    ok(matchSharableModels(id, [{ id: 'm-1' }], ['m-1']).length === 1, id)
+  }
+  const excluded = ['claude-oauth', 'github-copilot', 'minimax-oauth', 'kimi-oauth', 'grok-oauth', 'nous-portal', 'fatiaoai-oauth']
   for (const id of excluded) {
     ok(!ELIGIBLE_PROVIDER_IDS.includes(id), `not eligible: ${id}`)
     deep(matchSharableModels(id, [{ id: 'm-1' }], ['m-1']), [], `excluded mapping: ${id}`)
@@ -143,13 +148,13 @@ let protocolConfig = null
 const force403 = new Set()
 const SHARABLE = ['claude-sonnet-4.6', 'gpt-5.5', 'model-m1']
 const PROVIDERS = [
-  { providerId: 'claude-oauth', displayName: 'Claude', signedIn: true, defaultApi: 'anthropic-messages' },
+  { providerId: 'deepseek-oauth', displayName: 'DeepSeek', signedIn: true, defaultApi: 'anthropic-messages' },
   { providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, defaultApi: 'openai-responses' },
   { providerId: 'google-antigravity-acp', displayName: 'Antigravity', signedIn: true, defaultApi: 'openai-completions' },
   { providerId: 'fatiaoai-oauth', displayName: 'FatiaoAI', signedIn: true, defaultApi: 'openai-completions' },
 ]
 const MODELS = {
-  'claude-oauth': [{ id: 'claude-sonnet-4-6', api: 'anthropic-messages' }],
+  'deepseek-oauth': [{ id: 'claude-sonnet-4-6', api: 'anthropic-messages' }],
   'chatgpt-api': [{ id: 'gpt-5.5', api: 'openai-responses' }, { id: 'MODEL-M1' }],
   'google-antigravity-acp': [{ id: 'MODEL-M1' }],
 }
@@ -254,9 +259,9 @@ const mgr = new SharingManager({
   },
   callAdapter: async (providerId, { path, body }) => {
     const b = JSON.parse(new TextDecoder().decode(body))
-    eq(b.model, providerId === 'claude-oauth' ? 'claude-sonnet-4-6' : b.model)
+    eq(b.model, providerId === 'deepseek-oauth' ? 'claude-sonnet-4-6' : b.model)
     if (force403.has(providerId)) return new Response('{}', { status: 403, headers: { 'content-type': 'application/json' } })
-    if (claudeGate && providerId === 'claude-oauth') {
+    if (claudeGate && providerId === 'deepseek-oauth') {
       const gate = claudeGate
       if (!gate.started) { gate.started = true; await gate.promise }
     }
@@ -282,7 +287,7 @@ const mgr = new SharingManager({
 
 try {
   const st0 = await mgr.getStatus()
-  eq(st0.state, 'paused'); eq(st0.providers.length, 5)
+  eq(st0.state, 'paused'); eq(st0.providers.length, 4)
   ok(st0.providers.every((p) => p.state === 'on' || p.state === 'paused'))
   ok(st0.providers.every((p) => p.maxConcurrency === DEFAULT_PROVIDER_MAX_CONCURRENCY && p.maxRpm === DEFAULT_PROVIDER_MAX_RPM))
   eq(st0.providers.find((p) => p.providerId === 'fatiaoai-oauth'), undefined)
@@ -305,18 +310,18 @@ try {
   const m1Model = syncBody.models.find((m) => m.modelId === 'model-m1')
   ok(m1Model, 'deduped model-m1 included')
   eq(m1Model.maxConcurrency, 6) // two distinct unpaused adapters * default 3
-  eq(mgr.getProviderLimits('claude-oauth').maxConcurrency, 3)
-  eq(mgr.getProviderLimits('claude-oauth').maxRpm, 20)
-  const stLimits = await mgr.setProviderLimits('claude-oauth', { maxConcurrency: 4, maxRpm: 10 })
-  eq(stLimits.providers.find((p) => p.providerId === 'claude-oauth').maxConcurrency, 4)
-  eq(stLimits.providers.find((p) => p.providerId === 'claude-oauth').maxRpm, 10)
-  eq(settings.providerLimits['claude-oauth'].maxConcurrency, 4)
-  eq(settings.providerLimits['claude-oauth'].maxRpm, 10)
+  eq(mgr.getProviderLimits('deepseek-oauth').maxConcurrency, 3)
+  eq(mgr.getProviderLimits('deepseek-oauth').maxRpm, 20)
+  const stLimits = await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: 4, maxRpm: 10 })
+  eq(stLimits.providers.find((p) => p.providerId === 'deepseek-oauth').maxConcurrency, 4)
+  eq(stLimits.providers.find((p) => p.providerId === 'deepseek-oauth').maxRpm, 10)
+  eq(settings.providerLimits['deepseek-oauth'].maxConcurrency, 4)
+  eq(settings.providerLimits['deepseek-oauth'].maxRpm, 10)
   const limitsSync = syncBodies[syncBodies.length - 1]
   eq(limitsSync.models.find((m) => m.modelId === 'claude-sonnet-4.6').maxConcurrency, 4)
   for (const [mc, rpm] of [[0, 20], [17, 20], [3, 0], [3, 121]]) {
     let rejected = false
-    try { await mgr.setProviderLimits('claude-oauth', { maxConcurrency: mc, maxRpm: rpm }) } catch { rejected = true }
+    try { await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: mc, maxRpm: rpm }) } catch { rejected = true }
     ok(rejected, `limits rejected ${mc}/${rpm}`)
   }
   {
@@ -324,7 +329,7 @@ try {
     try { await mgr.setProviderLimits('fatiaoai-oauth', { maxConcurrency: 3, maxRpm: 20 }) } catch { rejected = true }
     ok(rejected, 'ineligible provider limits rejected')
   }
-  await mgr.setProviderLimits('claude-oauth', { maxConcurrency: 3, maxRpm: 20 })
+  await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: 3, maxRpm: 20 })
   // status top-level shareBps + payout history fetch
   eq(st1.earnings.shareBps, 8000)
   eq(st1.payouts.length, 1); eq(st1.payouts[0].id, 'po-hist-1')
@@ -346,7 +351,7 @@ try {
   const hb = received.find((m) => m.type === 'provider.heartbeat')
   eq(hb.sequence, 1); eq(hb.accepting_sessions, true)
   await waitFor(() => protocolConfig !== null)
-  deep(protocolConfig, { codexClientVersion: '1.2.3', claudeClientVersion: '2.3.4', ompClientVersion: '3.4.5' })
+  deep(protocolConfig, { codexClientVersion: '1.2.3', ompClientVersion: '3.4.5' })
   await waitFor(() => received.some((m) => m.type === 'provider.response'))
   const resp = received.find((m) => m.type === 'provider.response')
   eq(resp.usage.input_tokens, 3); eq(resp.body.choices[0].message.content, 'hello')
@@ -375,9 +380,9 @@ try {
   eq(stFailSoft.payouts.length, 1); eq(stFailSoft.payouts[0].id, 'po-hist-1')
   failPayouts = false
 
-  // pause claude -> new dispatch refused immediately, state strictly paused
-  const st2 = await mgr.setProviderPaused('claude-oauth', true)
-  eq(st2.providers.find((p) => p.providerId === 'claude-oauth').state, 'paused')
+  // pause deepseek -> new dispatch refused immediately, state strictly paused
+  const st2 = await mgr.setProviderPaused('deepseek-oauth', true)
+  eq(st2.providers.find((p) => p.providerId === 'deepseek-oauth').state, 'paused')
   eq(statusUrls[statusUrls.length - 1], `/v2/provider/desktop/status?deviceId=${encodeURIComponent(settings.deviceId)}`)
   const pausedSync = syncBodies[syncBodies.length - 1]
   ok(!pausedSync.models.some((m) => m.modelId === 'claude-sonnet-4.6'), 'paused provider model excluded from sync')
@@ -391,7 +396,7 @@ try {
   const st3 = await mgr.setProviderPaused('chatgpt-api', false)
   eq(st3.enabled, true)
   eq(st3.providers.find((p) => p.providerId === 'chatgpt-api').state, 'on')
-  eq(st3.providers.find((p) => p.providerId === 'claude-oauth').state, 'paused')
+  eq(st3.providers.find((p) => p.providerId === 'deepseek-oauth').state, 'paused')
 
   // fatiaoai-oauth pause rejected
   let threw = false
@@ -417,8 +422,8 @@ try {
   ok(transferErr.includes('E_INSUFFICIENT_EARNINGS') && transferErr.includes('not enough available earnings'), 'transfer backend error surfaced: ' + transferErr)
 
   // ── per-provider concurrency + sliding RPM caps ──
-  await mgr.setProviderPaused('claude-oauth', false)
-  await mgr.setProviderLimits('claude-oauth', { maxConcurrency: 1, maxRpm: 120 })
+  await mgr.setProviderPaused('deepseek-oauth', false)
+  await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: 1, maxRpm: 120 })
   nowMs += 61_000
   let releaseGate = null
   const gatePromise = new Promise((resolve) => { releaseGate = resolve })
@@ -434,7 +439,7 @@ try {
   claudeGate = null
   await waitFor(() => received.some((m) => m.type === 'provider.response' && m.request_id === 'req-conc-1'))
 
-  await mgr.setProviderLimits('claude-oauth', { maxConcurrency: 16, maxRpm: 1 })
+  await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: 16, maxRpm: 1 })
   nowMs += 61_000
   await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: 'req-rpm-1', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [], stream: false } }))
   await waitFor(() => received.some((m) => m.type === 'provider.response' && m.request_id === 'req-rpm-1'))
@@ -445,16 +450,16 @@ try {
   eq(rpmErr.message, 'provider rpm limit reached')
 
   // ── passive quota >= 95% backs off provider until reset ──
-  await mgr.setProviderLimits('claude-oauth', { maxConcurrency: 3, maxRpm: 20 })
+  await mgr.setProviderLimits('deepseek-oauth', { maxConcurrency: 3, maxRpm: 20 })
   nowMs += 61_000
   const quotaResetAt = new Date(nowMs + 60 * 60 * 1000).toISOString()
-  passiveResponder = (providerId) => providerId === 'claude-oauth'
-    ? { providerId: 'claude-oauth', status: 'ok', windows: [{ id: 'primary', name: '5h', used: 96, status: 'rejected', resetsAt: quotaResetAt }], source: 'passive', readAt: new Date(nowMs).toISOString() }
+  passiveResponder = (providerId) => providerId === 'deepseek-oauth'
+    ? { providerId: 'deepseek-oauth', status: 'ok', windows: [{ id: 'primary', name: '5h', used: 96, status: 'rejected', resetsAt: quotaResetAt }], source: 'passive', readAt: new Date(nowMs).toISOString() }
     : null
   await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: 'req-quota-1', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [], stream: false } }))
   await waitFor(() => received.some((m) => m.type === 'provider.response' && m.request_id === 'req-quota-1'))
   const stQuota = await mgr.getStatus()
-  const claudeQuota = stQuota.providers.find((p) => p.providerId === 'claude-oauth')
+  const claudeQuota = stQuota.providers.find((p) => p.providerId === 'deepseek-oauth')
   eq(claudeQuota.autoPauseReason, 'quota_threshold')
   await mgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: 'req-quota-2', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [], stream: false } }))
   await waitFor(() => received.some((m) => m.type === 'provider.error' && m.request_id === 'req-quota-2'))
@@ -496,7 +501,7 @@ try {
   eq(stEnableWhileDowngraded.providers.find((p) => p.providerId === 'chatgpt-api').paused, true)
   eq(stEnableWhileDowngraded.providers.find((p) => p.providerId === 'chatgpt-api').state, 'paused')
   eq(settings.pausedProviders['chatgpt-api'], true)
-  eq(settings.pausedProviders['claude-oauth'], false)
+  eq(settings.pausedProviders['deepseek-oauth'], false)
 
   await mgr.handleChatgptObservation({
     kind: 'healthy',
@@ -581,8 +586,8 @@ try {
   setSettingsDataRoot(tmp)
   setSharingSettings({
     enabled: true,
-    pausedProviders: { 'claude-oauth': true },
-    providerLimits: { 'claude-oauth': { maxConcurrency: 5, maxRpm: 42 } },
+    pausedProviders: { 'deepseek-oauth': true },
+    providerLimits: { 'deepseek-oauth': { maxConcurrency: 5, maxRpm: 42 } },
     chatgptDowngrade: {
       downgraded: true,
       requestedModel: 'gpt-5.5',
@@ -594,9 +599,9 @@ try {
   const raw = readFileSync(join(tmp, 'settings.json'), 'utf8')
   ok(!raw.includes('fatiao_node_'))
   const storedSharing = getSharingSettings()
-  eq(storedSharing.pausedProviders['claude-oauth'], true)
-  eq(storedSharing.providerLimits['claude-oauth'].maxConcurrency, 5)
-  eq(storedSharing.providerLimits['claude-oauth'].maxRpm, 42)
+  eq(storedSharing.pausedProviders['deepseek-oauth'], true)
+  eq(storedSharing.providerLimits['deepseek-oauth'].maxConcurrency, 5)
+  eq(storedSharing.providerLimits['deepseek-oauth'].maxRpm, 42)
   eq(storedSharing.chatgptDowngrade?.downgraded, true)
   eq(storedSharing.chatgptDowngrade?.source, 'probe')
   ok(existsSync(join(tmp, 'settings.json')))
@@ -612,7 +617,7 @@ try {
           enabled: 'not-a-bool',
           pausedProviders: 'bad',
           maxConcurrencyPerProvider: 999,
-          providerLimits: { 'claude-oauth': { maxConcurrency: 999, maxRpm: -5 }, broken: 7 },
+          providerLimits: { 'deepseek-oauth': { maxConcurrency: 999, maxRpm: -5 }, broken: 7 },
           chatgptDowngrade: { downgraded: 'nope' },
         },
       }))
@@ -624,8 +629,8 @@ try {
       eq(sanitized.enabled, false)
       deep(sanitized.pausedProviders, {})
       eq(sanitized.maxConcurrencyPerProvider, 16)
-      eq(sanitized.providerLimits['claude-oauth'].maxConcurrency, 16)
-      eq(sanitized.providerLimits['claude-oauth'].maxRpm, 1)
+      eq(sanitized.providerLimits['deepseek-oauth'].maxConcurrency, 16)
+      eq(sanitized.providerLimits['deepseek-oauth'].maxRpm, 1)
       eq(sanitized.providerLimits.broken, undefined)
       eq(sanitized.chatgptDowngrade, undefined)
     } finally {

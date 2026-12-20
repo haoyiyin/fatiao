@@ -10,7 +10,7 @@ import * as zlib from 'node:zlib'
 import { getOAuthCredentialStore } from '../storeRef'
 import { extractCodexIdentity, transformToCodexResponsesBody, parseWhamUsageSnapshot, formatCodexWindowName } from './chatgptCodex'
 import { markFallbackModelList, OAUTH_LIST_MODELS_TIMEOUT_MS } from './shared'
-import { singleFlightRefresh } from './claude'
+import { singleFlightRefresh } from './shared'
 import { createCodexResponseInspectorStream, inspectCodexHeadersForDowngrade, type ChatgptObservation } from './chatgptDowngrade'
 
 const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'

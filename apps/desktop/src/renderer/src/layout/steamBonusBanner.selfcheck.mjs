@@ -173,7 +173,7 @@ check('array envelope with status:connected but no signedIn flag', isFatiaoAiSig
 check('{providers} envelope', isFatiaoAiSignedInFromProviders({ providers: [{ providerId: 'fatiaoai-oauth', signedIn: true }] }) === true)
 check('{ok,value:{providers}} IPC envelope', isFatiaoAiSignedInFromProviders({ ok: true, value: { providers: [{ providerId: 'fatiaoai-oauth', signedIn: true }] } }) === true)
 check('id (not providerId) also matches', isFatiaoAiSignedInFromProviders([{ id: 'fatiaoai-oauth', signedIn: true }]) === true)
-check('another provider signed in is not FatiaoAI', isFatiaoAiSignedInFromProviders([{ providerId: 'claude-oauth', signedIn: true, status: 'connected' }]) === false)
+check('another provider signed in is not FatiaoAI', isFatiaoAiSignedInFromProviders([{ providerId: 'chatgpt-api', signedIn: true, status: 'connected' }]) === false)
 check('FatiaoAI present but signed out', isFatiaoAiSignedInFromProviders([{ providerId: 'fatiaoai-oauth', signedIn: false, status: 'signed_out' }]) === false)
 check('garbage payloads are false, never a throw', isFatiaoAiSignedInFromProviders(null) === false && isFatiaoAiSignedInFromProviders(undefined) === false && isFatiaoAiSignedInFromProviders('nope') === false && isFatiaoAiSignedInFromProviders(42) === false)
 
@@ -195,14 +195,14 @@ check('event type is the settings-model channel', dispatched[0]?.type === OPEN_S
 check('event is a CustomEvent carrying detail', dispatched[0] instanceof CustomEvent, String(dispatched[0]?.constructor?.name))
 check('detail.oauthProviderId defaults to FatiaoAI', dispatched[0]?.detail?.oauthProviderId === 'fatiaoai-oauth', JSON.stringify(dispatched[0]?.detail))
 dispatched.length = 0
-openSettingsModelForOAuthLogin('claude-oauth')
-check('an explicit provider id is passed through verbatim', dispatched[0]?.detail?.oauthProviderId === 'claude-oauth', JSON.stringify(dispatched[0]?.detail))
+openSettingsModelForOAuthLogin('chatgpt-api')
+check('an explicit provider id is passed through verbatim', dispatched[0]?.detail?.oauthProviderId === 'chatgpt-api', JSON.stringify(dispatched[0]?.detail))
 
 // ── 5. rendered markup ──────────────────────────────────────────────────────
 console.log('\n[5] rendered banner')
 steamEntitled = true
 steamProbeThrows = false
-providersPayload = { ok: true, value: { providers: [{ providerId: 'claude-oauth', signedIn: true, status: 'connected' }] } }
+providersPayload = { ok: true, value: { providers: [{ providerId: 'chatgpt-api', signedIn: true, status: 'connected' }] } }
 setLocale('en')
 let tree = await mount()
 const banners = byProp(tree, 'data-ft-steam-bonus-banner', '1')

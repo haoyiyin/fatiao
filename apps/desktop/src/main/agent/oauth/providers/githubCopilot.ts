@@ -3,7 +3,7 @@ import type { OAuthSubscriptionAdapter, OAuthStoredCredential, OAuthForwardConte
 import { getOAuthCredentialStore } from '../storeRef'
 import { parseCopilotUsage } from './githubCopilotUsage.js'
 import { markFallbackModelList, sanitizeOAuthError, fetchWithTimeout } from './shared.js'
-import { singleFlightRefresh } from './claude'
+import { singleFlightRefresh } from './shared'
 
 const GITHUB_CLIENT_ID = 'Iv1.b507a08c87ecfe98' as const
 const COPILOT_LIST_MODELS_TIMEOUT_MS = 12_000
