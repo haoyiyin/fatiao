@@ -270,6 +270,73 @@ export const SharingSettingsSchema = z.preprocess(
 export type SharingSettings = z.infer<typeof SharingSettingsSchema>
 export const DEFAULT_SHARING_SETTINGS: SharingSettings = { enabled: false, pausedProviders: {}, maxConcurrencyPerProvider: 3, providerLimits: {} }
 
+// ── Approval policy settings ──
+
+/**
+ * User-owned approval policy: permanent allow/deny patterns, a free-text smart
+ * policy and the confirmation timeout. Every field is sanitized independently so a
+ * hand-edited or partially-written `approval` block can never make
+ * `MainSettingsSchema.parse()` fail and reset the rest of the user's profile.
+ */
+export interface ApprovalSettings {
+  allowPatterns: string[]
+  denyPatterns: string[]
+  smartPolicy: string
+  timeoutSec: number
+}
+
+export const DEFAULT_APPROVAL_SETTINGS: ApprovalSettings = Object.freeze({
+  allowPatterns: [],
+  denyPatterns: [],
+  smartPolicy: '',
+  timeoutSec: 300,
+})
+
+export const APPROVAL_PATTERN_MAX_COUNT = 200
+export const APPROVAL_PATTERN_MAX_CHARS = 300
+export const APPROVAL_SMART_POLICY_MAX_CHARS = 1000
+export const APPROVAL_TIMEOUT_MIN_SEC = 30
+export const APPROVAL_TIMEOUT_MAX_SEC = 3600
+
+function sanitizeApprovalPatternList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (trimmed.length === 0) continue
+    const capped = trimmed.slice(0, APPROVAL_PATTERN_MAX_CHARS)
+    if (seen.has(capped)) continue
+    seen.add(capped)
+    out.push(capped)
+    if (out.length >= APPROVAL_PATTERN_MAX_COUNT) break
+  }
+  return out
+}
+
+export function sanitizeApprovalSettings(raw: unknown): ApprovalSettings {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? raw as Record<string, unknown>
+    : {}
+  const smartPolicyRaw = obj.smartPolicy
+  const smartPolicy = typeof smartPolicyRaw === 'string'
+    ? smartPolicyRaw.trim().slice(0, APPROVAL_SMART_POLICY_MAX_CHARS)
+    : ''
+  const timeoutRaw = obj.timeoutSec
+  const timeoutSec = typeof timeoutRaw === 'number' && Number.isFinite(timeoutRaw)
+    ? Math.min(APPROVAL_TIMEOUT_MAX_SEC, Math.max(APPROVAL_TIMEOUT_MIN_SEC, Math.round(timeoutRaw)))
+    : DEFAULT_APPROVAL_SETTINGS.timeoutSec
+  return {
+    allowPatterns: sanitizeApprovalPatternList(obj.allowPatterns),
+    denyPatterns: sanitizeApprovalPatternList(obj.denyPatterns),
+    smartPolicy,
+    timeoutSec,
+  }
+}
+
+const ApprovalSettingsSchema = z.unknown().transform((v): ApprovalSettings => sanitizeApprovalSettings(v))
+
 const MainSettingsSchema = z.object({
   version: z.number().default(2),
   agentSandbox: z.boolean().default(true),
@@ -328,6 +395,7 @@ const MainSettingsSchema = z.object({
    */
   oauthModelOverrides: OAuthModelOverridesField.default({}),
   sharing: SharingSettingsSchema.optional(),
+  approval: ApprovalSettingsSchema.optional(),
 })
 
 export type MainSettings = z.infer<typeof MainSettingsSchema>
@@ -546,6 +614,7 @@ export function setMainSettings(partial: {
    */
   oauthModelOverrides?: OAuthModelOverridesMap
   sharing?: SharingSettings
+  approval?: ApprovalSettings
 }): MainSettings {
   const current = getMainSettings()
   if (lastLoadFailed) {
@@ -678,6 +747,29 @@ export function getSharingSettings(): SharingSettings {
   } catch {
     return { ...DEFAULT_SHARING_SETTINGS, pausedProviders: {}, providerLimits: {} }
   }
+}
+
+/** Normalized approval settings; never throws when root uninitialized. */
+export function getApprovalSettings(): ApprovalSettings {
+  try {
+    const raw = getMainSettings().approval
+    const fallback = (): ApprovalSettings => sanitizeApprovalSettings(DEFAULT_APPROVAL_SETTINGS)
+    if (!raw) return fallback()
+    return sanitizeApprovalSettings(raw)
+  } catch {
+    return sanitizeApprovalSettings(DEFAULT_APPROVAL_SETTINGS)
+  }
+}
+
+export function setApprovalSettings(patch: Partial<ApprovalSettings>): ApprovalSettings {
+  const current = getApprovalSettings()
+  const definedPatch: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(patch ?? {})) {
+    if (value !== undefined) definedPatch[key] = value
+  }
+  const next = sanitizeApprovalSettings({ ...current, ...definedPatch })
+  setMainSettings({ approval: next })
+  return next
 }
 
 export function setSharingSettings(partial: Partial<SharingSettings>): SharingSettings {
