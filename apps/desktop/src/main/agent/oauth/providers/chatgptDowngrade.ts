@@ -130,16 +130,15 @@ export function inspectCodexHeadersForDowngrade(
   requestedModel: string,
   headers: Headers,
 ): { downgraded: boolean; actualModel?: string; reason?: string } | null {
-  try {
-    const faster = headers.get('x-codex-safety-buffering-faster-model')?.trim()
-    if (faster && isModelDowngraded(requestedModel, faster)) {
-      return { downgraded: true, actualModel: faster, reason: 'safety_buffering_faster_model' }
-    }
-    // x-codex-safety-buffering-enabled alone means buffering is on, but without
-    // a different faster-model value there is no confirmed downgrade.
-  } catch {
-    // ignore malformed headers
-  }
+  // Live verification against /backend-api/codex/responses showed that healthy
+  // gpt-6-astra responses carry `x-codex-safety-buffering-enabled: true` and
+  // `x-codex-safety-buffering-faster-model: gpt-6-luna` while both
+  // response.created and response.completed report the requested model with
+  // normal reasoning tokens. Headers are therefore not a confirmed downgrade
+  // signal on their own; only response body evidence (engine_ids / response.model)
+  // and active-probe behaviour count.
+  void requestedModel
+  void headers
   return null
 }
 
