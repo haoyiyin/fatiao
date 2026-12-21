@@ -64,7 +64,7 @@ import {
   modelKey,
   type CompactorModel,
 } from '../compactionSummary'
-import { createToolApprovalExtension } from '../toolApproval'
+import { createToolApprovalExtension, type ApprovalSource } from '../toolApproval'
 // Sandbox seat mirror of piSession.ts (§2.4): shared model-request timeout budget
 // (idle budget install + SettingsManager retry.provider merge + end diag fields).
 import {
@@ -634,7 +634,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // answer, or the unanswered-card decision — could run. 150_000 leaves headroom
   // for the host to decide (and answer the bridge) after the card period elapses;
   // the worker still fails closed if the host never replies at all.
-  const WORKER_APPROVAL_HOST_TIMEOUT_MS = 150_000
+  const WORKER_APPROVAL_HOST_TIMEOUT_MS = 3_660_000
   const workerToolApprovalFactory = createToolApprovalExtension(async ({ toolName, args }) => {
     const sid = activeSessionId ?? residentSessionId
     const rid = activeRunId
@@ -643,16 +643,21 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       ...(rid ? { runId: rid } : {}),
       toolName,
       args,
-    }, WORKER_APPROVAL_HOST_TIMEOUT_MS)) as { allow?: unknown; reason?: unknown } | null
+    }, WORKER_APPROVAL_HOST_TIMEOUT_MS)) as {
+      allow?: unknown
+      reason?: unknown
+      source?: unknown
+      terminate?: unknown
+    } | null
     if (!res || typeof res.allow !== 'boolean') {
       throw new Error('host returned no approval verdict')
     }
+    const source = typeof res.source === 'string' && res.source.trim() ? res.source : 'rules'
     return {
       allow: res.allow,
       reason: typeof res.reason === 'string' ? res.reason : '',
-      // Passthrough: the host made the decision; this is only the worker seat's
-      // re-tagged copy (the host-side source is not carried over the bridge).
-      source: 'rules' as const,
+      source: source as ApprovalSource,
+      ...(res.terminate === true ? { terminate: true } : {}),
     }
   })
   // Children of this worker are gated too (all tools).

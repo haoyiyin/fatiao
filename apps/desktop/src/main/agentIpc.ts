@@ -37,6 +37,7 @@ import { rememberRunContext, forgetRun } from './agent/toolApproval'
 import { pluginEvents } from './agent/pluginEvents'
 import { isAllowedPluginEvent } from './agent/bridgePolicy'
 import { answerAskUser, beginAskUserRunContext, endAskUserRunContext, setAskUserWindowGetter } from './agent/askUserUi'
+import { beginApprovalRunContext, endApprovalRunContext, respondToApproval, setApprovalWindowGetter } from './agent/approvalUi'
 import {
   KICKOFF_DEADLINE_MS,
   shouldKeepWaitingKickoff,
@@ -194,6 +195,7 @@ export function cancelAgentRun(
 ): { ok: true; value?: { alreadyIdle: true } } {
   skipDrain.add(sessionId)
   const aborted = runRegistry.abortRun(sessionId)
+  endApprovalRunContext(sessionId)
   // Child draining is pack-owned: the run's abort settles the parent pi session,
   // which fires the subagent pack's `agent_settled` hook (cancelAndDrain).
   return aborted ? { ok: true } : { ok: true, value: { alreadyIdle: true } }
@@ -318,6 +320,7 @@ export function registerAgentIpc(
     .then((m) => m.setSandboxEventSink((e) => getMainWindow()?.webContents.send('agent:log', withHiddenTurn(e))))
     .catch(() => {})
   setAskUserWindowGetter(getMainWindow)
+  setApprovalWindowGetter(getMainWindow)
 
   ipcMain.handle('agent:answer', async (e, params: unknown) => {
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
@@ -340,6 +343,22 @@ export function registerAgentIpc(
     // removed — both events share the same agent:log transport, so the complete
     // event cannot fail where the raw send would succeed.
     return answerAskUser(requestId, value === undefined ? null : value)
+  })
+
+  ipcMain.handle('agent:approve', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const Schema = z.object({
+      requestId: z.string().min(1),
+      choice: z.enum(['once', 'session', 'always', 'deny']),
+      reason: z.string().max(500).optional(),
+    })
+    const parsed = Schema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+    return respondToApproval(parsed.data)
   })
 
   // ── Core execution: run a single goal (beginRun → execute → finishRun) ──
@@ -821,6 +840,7 @@ export function registerAgentIpc(
           const botSkillPaths = skillPaths ?? resolveEnabledSkillPaths(resolveLlmDataRoot(), runBotId)
 
           beginAskUserRunContext(sessionId, handle.runId, emit)
+          beginApprovalRunContext(sessionId, handle.runId, emit)
           try {
             // Configured MCP tools are registered asynchronously (boot / save /
             // refresh). Both seats snapshot the registry inside the dispatch
@@ -899,6 +919,7 @@ export function registerAgentIpc(
             // drains its children in its `agent_settled` hook (normal, error
             // and abort all settle), and the sandboxed worker drains inside
             endAskUserRunContext(sessionId)
+            endApprovalRunContext(sessionId)
           }
         }
 

@@ -94,6 +94,11 @@ export function hasApprovalRunContext(sessionId: string | undefined): boolean {
   return contexts.has(sessionId)
 }
 
+/** True when a blocking approval card can reach a human in this process. */
+export function hasApprovalChannel(sessionId: string | undefined): boolean {
+  return Boolean(promptHandler || (sessionId && contexts.has(sessionId)) || getMainWindow?.())
+}
+
 export function pendingApprovalCount(sessionId?: string): number {
   if (sessionId === undefined) return pending.size
   let n = 0

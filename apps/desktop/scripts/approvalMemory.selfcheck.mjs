@@ -184,13 +184,13 @@ ta.rememberRunContext('s-wire', 'r-irreversible', { cwd: ws, approvals: 'auto' }
 const irreversible = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-irreversible', toolName: 'bash', args: { command: 'rm -rf /' } })
 check('wiring: an irreversible ask still escalates (source=rules)', irreversible.allow === false && irreversible.source === 'rules', `source=${irreversible.source}`)
 
-// (b) an empty memory raises the human card; with no ask context nobody answers it.
-// The shape is recoverable + in-workspace, so the Layer-2 policy PROCEEDS as
-// ask-unanswered (issue #19) — memory neither widened nor narrowed the gate.
+// (b) an empty memory raises the human card; with no attendance and no card
+// channel the Smart Gate FAILS CLOSED (source=unattended) — memory neither
+// widened nor narrowed the gate.
 ta.rememberRunContext('s-wire', 'r-empty', { cwd: ws, approvals: 'auto' })
 const empty = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-empty', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
-check('wiring: empty memory + no card → proceed as ask-unanswered (not a memory hit)',
-  empty.allow === true && empty.source === 'ask-unanswered', `source=${empty.source}`)
+check('wiring: empty memory + no card → fail closed as unattended (not a memory hit)',
+  empty.allow === false && empty.source === 'unattended', `source=${empty.source}`)
 
 // (c) a remembered session approval is honoured with NO model call.
 mem.rememberApproval(
@@ -255,8 +255,8 @@ check('wiring(g): rememberApproval refuses an irreversible block shape', mem.rem
 check('wiring(g): shouldAutoAllow never hits for a block shape', mem.shouldAutoAllow(docReq) === null)
 ta.rememberRunContext('s-doc', 'r-doc', { cwd: ws, approvals: 'auto' })
 const docAsk = await ta.decideToolCall({ sessionId: 's-doc', runId: 'r-doc', toolName: 'write', args: docWrite.args })
-check('wiring(g): the block branch escalates (never source=memory)',
-  docAsk.allow === false && docAsk.source === 'rules', `source=${docAsk.source}`)
+check('wiring(g): the block branch fails closed as unattended (never source=memory)',
+  docAsk.allow === false && docAsk.source === 'unattended', `source=${docAsk.source}`)
 
 // ── teardown ─────────────────────────────────────────────────────────────────
 delete process.env['FATIAO_APPROVAL_RULES']

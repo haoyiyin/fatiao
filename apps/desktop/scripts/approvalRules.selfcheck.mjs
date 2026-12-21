@@ -729,20 +729,27 @@ const onWrite = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', tool
 check('switch default: an in-workspace write is allowed by code', onWrite.allow === true && onWrite.source === 'rules')
 const onOutside = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'write', args: { path: '/etc/hosts', content: 'x' } })
 check('switch default: a write outside the workspace is escalated (ask)', onOutside.allow === false && onOutside.source === 'rules')
-// An `uncovered` verdict now goes to the NEW terminal, decided by code (rules +
-// agent-ask only — no reviewer, no approval card): an unattended safe call
-// PROCEEDS as ask-unanswered (nobody could answer); an attended one is blocked as
-// ask-pending so the agent can ask the user.
+// An `uncovered` verdict now goes to the Smart Gate terminal: an unattended
+// call fails CLOSED (source=unattended); an attended one blocks on the real
+// blocking approval card (no soft-boundary ask-pending permit any more).
 const onUnknown = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
-check('switch default: an unattended unclassified call PROCEEDS (ask-unanswered)',
-  onUnknown.allow === true && onUnknown.source === 'ask-unanswered',
+check('switch default: an unattended unclassified call fails closed (source=unattended)',
+  onUnknown.allow === false && onUnknown.source === 'unattended',
   `source=${onUnknown.source} reason=${onUnknown.reason}`)
-// attended twin on a fresh run: the same call is BLOCKED (ask-pending).
+// attended twin on a fresh run: the same call blocks on the approval card, and a
+// simulated user approval releases that one call via source=user-allow.
+const rulesApprovalUi = await import('../src/main/agent/approvalUi.ts')
 __resetApprovalState()
 rememberRunContext('s-rules-attended', 'r-on-attended', { cwd: ws, approvals: 'auto', attended: true })
+let rulesCardSeen = null
+rulesApprovalUi.setApprovalPromptHandlerForTest((input) => {
+  rulesCardSeen = input
+  return { approved: true, outcome: 'approved_once', requestId: 'rules-card', choice: 'once' }
+})
 const onUnknownAttended = await decideToolCall({ sessionId: 's-rules-attended', runId: 'r-on-attended', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
-check('switch default: an ATTENDED unclassified call is blocked (ask-pending)',
-  onUnknownAttended.allow === false && onUnknownAttended.source === 'ask-pending',
+rulesApprovalUi.setApprovalPromptHandlerForTest(null)
+check('switch default: an ATTENDED unclassified call blocks on the approval card (user-allow)',
+  onUnknownAttended.allow === true && onUnknownAttended.source === 'user-allow' && rulesCardSeen?.toolName === 'bash',
   `source=${onUnknownAttended.source} reason=${onUnknownAttended.reason}`)
 delete process.env['FATIAO_APPROVAL_RULES']
 
@@ -1046,8 +1053,8 @@ for (const [label, command, wantAllow] of [
   {
     const pub = await runDel('bash', { command: 'npm publish --access public' })
     check(
-      'workspaceDelete scope: an unrelated irreversible shape is denied by code (source=rules)',
-      pub.d.allow === false && pub.d.source === 'rules' && !pub.cardSeen,
+      'workspaceDelete scope: an unrelated irreversible shape fails closed (source=unattended)',
+      pub.d.allow === false && pub.d.source === 'unattended' && !pub.cardSeen,
       JSON.stringify({ allow: pub.d.allow, source: pub.d.source }),
     )
     writeFileSync(join(wsDel, 'plain.txt'), 'x')
@@ -1056,12 +1063,12 @@ for (const [label, command, wantAllow] of [
   // The carve-out is scoped to `destructive-delete` ONLY. A plain in-workspace
   // `rm -f <file>` classifies `null` (the safe `workspace-temp-cleanup` rule needs a
   // build/temp dir), and a named file can be the user's actual DOCUMENT, so it must
-  // NOT be rule-allowed; it goes to the terminal (unattended → ask-unanswered).
+  // NOT be rule-allowed; it goes to the Smart Gate terminal (unattended → fail closed).
   {
     const plain = await runDel('bash', { command: 'rm -f plain.txt' })
     check(
-      'workspaceDelete scope: a plain in-workspace `rm -f file` is NOT rule-allowed (terminal, ask-unanswered)',
-      plain.d.source === 'ask-unanswered' && !plain.cardSeen,
+      'workspaceDelete scope: a plain in-workspace `rm -f file` is NOT rule-allowed (terminal, unattended fail-closed)',
+      plain.d.source === 'unattended' && !plain.cardSeen,
       JSON.stringify({ allow: plain.d.allow, source: plain.d.source }),
     )
   }
