@@ -1314,6 +1314,14 @@ export function OAuthProvidersSection(
           >
             {t(locale, 'oauth.sharing.openEarnings')}
           </button>
+          <button
+            type="button"
+            className="ft-oauth-btn ft-oauth-btn-ghost"
+            data-ft-sharing-details-link="1"
+            onClick={() => { void openExternal(buildFatiaoWebUrl('/console', locale, { query: { tab: 'sharer-usage' } })) }}
+          >
+            {t(locale, 'oauth.sharing.viewDetails')}
+          </button>
           {sharingError && <span className="ft-oauth-error ft-sharing-error-inline" data-ft-sharing-error="1" role="alert">{sharingError}</span>}
         </div>
       )}

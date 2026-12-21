@@ -463,7 +463,7 @@ type ParsedFatiaoAiCatalogRow = OAuthModelDef & {
 }
 
 const REASONING_MODEL_ID_PATTERN =
-  /opus|sonnet|fable|haiku-(?:4-5|5)|o1|o3|o4|r1|reason|think|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|grok-4|minimax-m|deepseek-v4|kimi-k3/i
+  /opus|sonnet|fable|haiku-(?:4-5|5)|o1|o3|o4|r1|reason|think|gpt-5|gpt-6|gemini-2\.5|gemini-3|gemini-4|gemini-helium|grok-4|minimax-m|deepseek-v4|kimi-k3/i
 
 /** Shared `/api/catalog/models` row parser used by listModels and public catalog. */
 function parseCatalogModelRows(rows: unknown[]): ParsedFatiaoAiCatalogRow[] {

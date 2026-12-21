@@ -889,6 +889,7 @@
     "oauth.fatiao.links.livePricing": "リアルタイム価格表",
     "oauth.sharing.masterLabel": "モデル共有",
     "oauth.sharing.openEarnings": "出金 / 残高へ移動",
+    "oauth.sharing.viewDetails": "共有明細",
     "oauth.sharing.statusOn": "オン",
     "oauth.sharing.statusPaused": "一時停止",
     "oauth.sharing.earningsSummary": "共有収益 {amount}",

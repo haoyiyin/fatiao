@@ -889,6 +889,7 @@
     "oauth.fatiao.links.livePricing": "الأسعار المباشرة",
     "oauth.sharing.masterLabel": "مشاركة النماذج",
     "oauth.sharing.openEarnings": "السحب / التحويل إلى الرصيد",
+    "oauth.sharing.viewDetails": "تفاصيل المشاركة",
     "oauth.sharing.statusOn": "مفعّل",
     "oauth.sharing.statusPaused": "موقوف مؤقتًا",
     "oauth.sharing.earningsSummary": "أرباح المشاركة {amount}",

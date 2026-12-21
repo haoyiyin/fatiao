@@ -97,6 +97,21 @@ deep(matchSharableModels('deepseek-oauth', [{ id: 'claude-sonnet-4.6', name: 'Cl
   // priority: medium > high > low > xhigh
   eq(matchSharableModels('google-antigravity-acp', [{ id: 'gemini-4-neon-low' }, { id: 'gemini-4-neon-high' }], catalog)[0].upstreamModelId, 'gemini-4-neon-high')
   eq(matchSharableModels('google-antigravity-acp', [{ id: 'gemini-4-neon-xhigh' }, { id: 'gemini-4-neon-low' }], catalog)[0].upstreamModelId, 'gemini-4-neon-low')
+  // gemini-helium: minimal suffix matches base and ranks below all other efforts
+  {
+    const heliumCatalog = ['gemini-helium']
+    const minimal = matchSharableModels('google-antigravity-acp', [{ id: 'gemini-helium-minimal' }], heliumCatalog)
+    eq(minimal.length, 1, 'gemini-helium-minimal matches gemini-helium')
+    eq(minimal[0].catalogModelId, 'gemini-helium')
+    eq(minimal[0].upstreamModelId, 'gemini-helium-minimal')
+    for (const effort of ['xhigh', 'low', 'high', 'medium']) {
+      eq(
+        matchSharableModels('google-antigravity-acp', [{ id: 'gemini-helium-minimal' }, { id: `gemini-helium-${effort}` }], heliumCatalog)[0].upstreamModelId,
+        `gemini-helium-${effort}`,
+        `gemini-helium-${effort} ranks above minimal`,
+      )
+    }
+  }
   // Claude variants keep exact tier/version and chosen upstream id
   const claude = matchSharableModels('google-antigravity-acp', [{ id: 'claude-sonnet-5-5-high' }, { id: 'claude-opus-5-5-medium' }], catalog)
   eq(claude.find((x) => x.catalogModelId === 'claude-sonnet-5-5')?.upstreamModelId, 'claude-sonnet-5-5-high')

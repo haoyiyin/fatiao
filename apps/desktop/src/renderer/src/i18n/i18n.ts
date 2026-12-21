@@ -230,6 +230,7 @@ export type MessageKey =
   | 'oauth.fatiao.links.livePricing'
   | 'oauth.sharing.masterLabel'
   | 'oauth.sharing.openEarnings'
+  | 'oauth.sharing.viewDetails'
   | 'oauth.sharing.statusOn'
   | 'oauth.sharing.statusPaused'
   | 'oauth.sharing.earningsSummary'
@@ -1163,7 +1164,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.balance.held': '冻结中 {amount}',
   'oauth.fatiao.balance.menuAria': 'FatiaoAI 余额与账单菜单',
   'oauth.fatiao.menu.pricing': '价格',
-  'oauth.fatiao.menu.usageDetails': '明细',
+  'oauth.fatiao.menu.usageDetails': '调用明细',
   'oauth.fatiao.bonus.claimable': '余额待领取',
   'oauth.fatiao.bonus.stage1_granted': '待解锁 {pending} · 剩余 {days} 天或首充解锁',
   'oauth.fatiao.bonus.unlocked': '余额已全部解锁',
@@ -1218,6 +1219,7 @@ const zh: Record<MessageKey, string> = {
   'oauth.fatiao.links.livePricing': '实时价格表',
   'oauth.sharing.masterLabel': '模型共享',
   'oauth.sharing.openEarnings': '提现 / 转入余额',
+  'oauth.sharing.viewDetails': '共享明细',
   'oauth.sharing.statusOn': '开启',
   'oauth.sharing.statusPaused': '暂停',
   'oauth.sharing.earningsSummary': '共享收益 {amount}',
@@ -2218,6 +2220,7 @@ const en: Record<MessageKey, string> = {
   'oauth.fatiao.links.livePricing': 'Live Pricing',
   'oauth.sharing.masterLabel': 'Model Sharing',
   'oauth.sharing.openEarnings': 'Withdraw / Transfer to Balance',
+  'oauth.sharing.viewDetails': 'Sharing Details',
   'oauth.sharing.statusOn': 'On',
   'oauth.sharing.statusPaused': 'Paused',
   'oauth.sharing.earningsSummary': 'Sharing earnings {amount}',

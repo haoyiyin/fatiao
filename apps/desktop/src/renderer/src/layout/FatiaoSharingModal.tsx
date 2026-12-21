@@ -14,7 +14,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Modal } from 'antd'
 import { t } from '../i18n/i18n'
-import { isSharingEligibleProvider } from './quotaRingModel'
+import { buildFatiaoWebUrl, isSharingEligibleProvider } from './quotaRingModel'
 
 export interface FatiaoSharingModalProps {
   open: boolean
@@ -503,6 +503,16 @@ export function FatiaoSharingModal({
           )}
           <div className="ft-sharing-summary-item">
             <span>{t(locale, 'oauth.sharing.shareSplit', { pct: sharePct })}</span>
+          </div>
+          <div className="ft-sharing-summary-item">
+            <button
+              type="button"
+              className="ft-oauth-btn ft-oauth-btn-ghost"
+              data-ft-sharing-modal-details-link="1"
+              onClick={() => { void window.api?.modelAuthOAuthOpenExternal?.(buildFatiaoWebUrl('/console', locale, { query: { tab: 'sharer-usage' } })) }}
+            >
+              {t(locale, 'oauth.sharing.viewDetails')}
+            </button>
           </div>
         </div>
 

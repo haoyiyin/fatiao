@@ -889,6 +889,7 @@
     "oauth.fatiao.links.livePricing": "Bảng giá trực tiếp",
     "oauth.sharing.masterLabel": "Chia sẻ mô hình",
     "oauth.sharing.openEarnings": "Rút / Chuyển vào số dư",
+    "oauth.sharing.viewDetails": "Chi tiết chia sẻ",
     "oauth.sharing.statusOn": "Bật",
     "oauth.sharing.statusPaused": "Tạm dừng",
     "oauth.sharing.earningsSummary": "Thu nhập chia sẻ {amount}",

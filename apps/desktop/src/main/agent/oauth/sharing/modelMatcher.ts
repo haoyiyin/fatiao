@@ -109,11 +109,12 @@ const EFFORT_PREFERENCE: Record<string, number> = {
   high: 2,
   low: 3,
   xhigh: 4,
+  minimal: 5,
 }
 
 /** Split a canonical model key into base + trailing reasoning-effort suffix. */
 export function splitEffortSuffix(canonicalKey: string): { base: string; effort: string } | null {
-  const match = /^(.*)-(low|medium|high|xhigh)$/i.exec(canonicalKey)
+  const match = /^(.*)-(minimal|low|medium|high|xhigh)$/i.exec(canonicalKey)
   if (!match || !match[1]) return null
   return { base: match[1], effort: match[2].toLowerCase() }
 }
