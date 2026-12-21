@@ -190,6 +190,8 @@ export const SHARING_ELIGIBLE_PROVIDER_IDS = [
   'deepseek-oauth',
   'omp-pass',
   'grok-oauth',
+  'kimi-oauth',
+  'minimax-oauth',
 ] as const
 
 export function isSharingEligibleProvider(providerId: string): boolean {

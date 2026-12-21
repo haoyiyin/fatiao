@@ -358,6 +358,7 @@ export function translateAnthropicToOpenAI(body: Record<string, unknown>, upstre
     const textParts: Record<string, unknown>[] = []
     const toolCalls: Record<string, unknown>[] = []
     const toolResults: Record<string, unknown>[] = []
+    let reasoningText = ''
     for (const p of arr(content)) {
       const part = rec(p)
       if (part.type === 'text') textParts.push({ type: 'text', text: str(part.text) })
@@ -367,11 +368,16 @@ export function translateAnthropicToOpenAI(body: Record<string, unknown>, upstre
         const src = rec(part.source)
         if (src.type === 'base64') textParts.push({ type: 'image_url', image_url: { url: `data:${str(src.media_type) || 'image/png'};base64,${str(src.data)}` } })
         else if (src.type === 'url') textParts.push({ type: 'image_url', image_url: { url: str(src.url) } })
-      } else if (part.type === 'thinking') textParts.push({ type: 'text', text: str(part.thinking) })
+      } else if (part.type === 'thinking') {
+        if (role === 'assistant') reasoningText += str(part.thinking)
+        else textParts.push({ type: 'text', text: str(part.thinking) })
+      }
     }
     messages.push(...toolResults)
+    if (toolResults.length > 0 && textParts.length === 0 && toolCalls.length === 0 && !reasoningText) continue
     const msg: Record<string, unknown> = { role }
     msg.content = textParts.length === 1 && textParts[0].type === 'text' ? str(textParts[0].text) : textParts
+    if (reasoningText) msg.reasoning_content = reasoningText
     if (toolCalls.length) msg.tool_calls = toolCalls
     messages.push(msg)
   }
@@ -686,6 +692,7 @@ type StreamState = {
   started: boolean
   openaiRoleSent: boolean
   finishReason: string | null
+  anthFinished: boolean
   anthBlocks: Map<string, number>
   nextBlock: number
   openBlocks: Set<number>
@@ -778,7 +785,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     // Streaming upstream.
     const relaySessionKey = deriveRelaySessionKey(opts.requestBody)
     const relayThinkingByIndex = new Map<number, string>()
-    const state: StreamState = { usage: emptyUsage(), chatId: `chatcmpl-${randomUUID()}`, started: false, openaiRoleSent: false, finishReason: null, anthBlocks: new Map(), nextBlock: 0, openBlocks: new Set(), toolIndexByKey: new Map(), nextToolIndex: 0, agg: {}, aggTools: new Map(), blockByItem: new Map(), respItemToCallId: new Map() }
+    const state: StreamState = { usage: emptyUsage(), chatId: `chatcmpl-${randomUUID()}`, started: false, openaiRoleSent: false, finishReason: null, anthFinished: false, anthBlocks: new Map(), nextBlock: 0, openBlocks: new Set(), toolIndexByKey: new Map(), nextToolIndex: 0, agg: {}, aggTools: new Map(), blockByItem: new Map(), respItemToCallId: new Map() }
     const emit = (frame: string) => { if (opts.onChunk) opts.onChunk(frame) }
     const emitChat = (delta: Record<string, unknown>, finish: string | null, usage?: RelayUsage) => {
       const chunk: Record<string, unknown> = usage
@@ -807,6 +814,8 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     }
     const closeAnthBlocks = () => { for (const idx of [...state.openBlocks].sort((a, b) => a - b)) { anthEvent('content_block_stop', { type: 'content_block_stop', index: idx }); state.openBlocks.delete(idx) } }
     const anthFinish = (stopReason: string) => {
+      if (state.anthFinished) return
+      state.anthFinished = true
       ensureAnthMessageStart(); closeAnthBlocks()
       anthEvent('message_delta', { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: state.usage.output_tokens, input_tokens: state.usage.input_tokens, cache_read_input_tokens: state.usage.cache_read_tokens, cache_creation_input_tokens: state.usage.cache_write_tokens } })
       anthEvent('message_stop', { type: 'message_stop' })
@@ -822,8 +831,11 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       const choice = rec(arr(json.choices)[0]); const delta = rec(choice.delta ?? choice.message)
       const fr = choice.finish_reason
       if (opts.vendor === 'openai') {
-        // passthrough
-        emit(`data: ${JSON.stringify(json)}`)
+        // passthrough: expose the catalog model id, not the upstream alias
+        const outJson = typeof json.model === 'string' && json.model !== opts.catalogModelId
+          ? { ...json, model: opts.catalogModelId }
+          : json
+        emit(`data: ${JSON.stringify(outJson)}`)
         return
       }
       // -> anthropic
@@ -837,14 +849,15 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
         anthEvent('content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'text_delta', text: delta.content } })
       }
       for (const tcRaw of arr(delta.tool_calls)) {
-        const tc = rec(tcRaw); const fn = rec(tc.function); const key = `tool:${str(tc.id) || fn.name || 'call'}`
+        const tc = rec(tcRaw); const fn = rec(tc.function)
+        const tcIdx = tc.index !== undefined ? num(tc.index) : 0
+        const key = `tool:${tcIdx}`
         const idx = anthBlockStart(key, { type: 'tool_use', id: str(tc.id) || `toolu_${randomUUID()}`, name: str(fn.name), input: {} })
         if (str(fn.arguments)) anthEvent('content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'input_json_delta', partial_json: str(fn.arguments) } })
         if (str(fn.name)) state.finishReason = 'tool_calls'
       }
       if (typeof fr === 'string' && fr) {
         state.finishReason = fr
-        anthFinish(fr === 'tool_calls' ? 'tool_use' : fr === 'length' ? 'max_tokens' : 'end_turn')
       }
     }
 
@@ -901,7 +914,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       }
       if (type === 'message_stop') {
         if (opts.vendor === 'anthropic') { emit(`event: message_stop\ndata: ${JSON.stringify(json)}`); state.started = true; return }
-        const fr = state.finishReason && ['tool_calls', 'length', 'stop'].includes(state.finishReason) ? state.finishReason : state.anthBlocks.size && [...state.toolIndexByKey.keys()].length ? 'tool_calls' : 'stop'
+        const fr = state.finishReason && ['tool_calls', 'length', 'stop'].includes(state.finishReason) ? state.finishReason : state.toolIndexByKey.size > 0 ? 'tool_calls' : 'stop'
         emitChat({}, fr)
         emitChat({}, null, state.usage)
         state.started = true
@@ -1087,8 +1100,8 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     if (wantStream && opts.vendor === 'openai' && opts.nativeApi === 'anthropic-messages' && !state.started) {
       emitChat({}, 'stop'); emitChat({}, null, state.usage)
     }
-    if (wantStream && opts.vendor === 'anthropic' && opts.nativeApi === 'openai-completions' && !state.started) {
-      anthFinish(state.finishReason === 'tool_calls' ? 'tool_use' : 'end_turn')
+    if (wantStream && opts.vendor === 'anthropic' && opts.nativeApi === 'openai-completions') {
+      anthFinish(state.finishReason === 'tool_calls' ? 'tool_use' : state.finishReason === 'length' ? 'max_tokens' : 'end_turn')
     }
     return { usage: state.usage, streamed: true }
   } catch (err) {

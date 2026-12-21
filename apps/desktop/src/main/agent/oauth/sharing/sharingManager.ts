@@ -399,7 +399,11 @@ export class SharingManager {
       for (const w of snapshot.windows) {
         if (!w || w.aside === true) continue
         const usedRaw = typeof w.used === 'number' ? w.used : Number(w.used)
-        const high = (Number.isFinite(usedRaw) && usedRaw >= 95) || w.status === 'rejected'
+        const limitRaw = typeof w.limit === 'number' ? w.limit : Number(w.limit)
+        const usedPct = Number.isFinite(usedRaw)
+          ? (Number.isFinite(limitRaw) && limitRaw > 0 && limitRaw !== 100 ? (usedRaw / limitRaw) * 100 : usedRaw)
+          : NaN
+        const high = (Number.isFinite(usedPct) && usedPct >= 95) || w.status === 'rejected'
         const pool = typeof w.pool === 'string' && w.pool.trim() !== '' ? w.pool.trim() : undefined
         const models = Array.isArray(w.models)
           ? w.models.filter((m): m is string => typeof m === 'string' && m.trim() !== '').map((m) => m.trim())

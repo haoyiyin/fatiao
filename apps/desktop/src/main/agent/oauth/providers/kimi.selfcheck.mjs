@@ -594,5 +594,242 @@ await test('kimi selfcheck: refresh logout during write-back never resurrects cr
   }
 })
 
+
+// === Hardened forwardRequest + device flow + passive quota ===
+await test('kimi selfcheck: forwardRequest strips hop/auth/CLI headers and pins redirect:error', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-kimi-fwd-'))
+  const realFetch = globalThis.fetch
+  let captured
+  globalThis.fetch = async (url, init) => {
+    captured = { url: String(url), init }
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    const adapter = createKimiOAuthAdapter({ dataRoot: dir })
+    const cred = { type: 'oauth', access: 'kimi-forward-token', region: 'global' }
+    const ctx = {
+      dataRoot: dir,
+      signal: new AbortController().signal,
+      getCredential: async () => cred,
+      forceRefresh: async () => cred,
+      onResponse: async () => {},
+    }
+    await adapter.forwardRequest(ctx, {
+      method: 'POST',
+      path: '/v1/chat/completions',
+      search: '',
+      headers: {
+        Host: 'evil.example',
+        Connection: 'keep-alive',
+        'Transfer-Encoding': 'chunked',
+        'x-api-key': 'leak',
+        Authorization: 'Bearer caller-token',
+        Cookie: 'session=leak',
+        'User-Agent': 'evil-agent',
+        'USER-AGENT': 'evil-agent-2',
+        'X-MSH-Platform': 'evil-platform',
+        'x-msh-device-id': 'evil-device',
+        'content-type': 'application/json',
+        'x-custom': 'kept',
+      },
+      body: new Uint8Array(),
+    })
+
+    const lower = Object.fromEntries(
+      Object.entries(captured.init.headers).map(([k, v]) => [k.toLowerCase(), v]),
+    )
+    assert.strictEqual(captured.init.redirect, 'error')
+    assert.strictEqual(lower.host, undefined)
+    assert.strictEqual(lower.connection, undefined)
+    assert.strictEqual(lower['transfer-encoding'], undefined)
+    assert.strictEqual(lower['x-api-key'], undefined)
+    assert.strictEqual(lower.cookie, undefined)
+    assert.strictEqual(lower.authorization, 'Bearer kimi-forward-token')
+    assert.strictEqual(lower['user-agent'], 'kimi-cli/1.0.0')
+    assert.strictEqual(lower['x-msh-platform'], 'kimi_cli')
+    assert.notStrictEqual(lower['x-msh-device-id'], 'evil-device')
+    assert.ok(typeof lower['x-msh-device-id'] === 'string' && lower['x-msh-device-id'].length > 0)
+    assert.strictEqual(lower['content-type'], 'application/json')
+    assert.strictEqual(lower['x-custom'], 'kept')
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('kimi selfcheck: forwardRequest rejects a real 302 without calling onResponse', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-kimi-302-'))
+  const realFetch = globalThis.fetch
+  let targetHits = 0
+  let onResponseCalls = 0
+  const target = http.createServer((_req, res) => {
+    targetHits++
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end('{"stolen":true}')
+  })
+  const redirector = http.createServer((_req, res) => {
+    res.writeHead(302, { Location: `http://127.0.0.1:${target.address().port}/steal` })
+    res.end()
+  })
+  await new Promise(resolve => target.listen(0, '127.0.0.1', resolve))
+  await new Promise(resolve => redirector.listen(0, '127.0.0.1', resolve))
+  try {
+    const adapter = createKimiOAuthAdapter({ dataRoot: dir })
+    const cred = { type: 'oauth', access: 'kimi-token', region: 'global' }
+    globalThis.fetch = (url, init) => realFetch(`http://127.0.0.1:${redirector.address().port}/coding/v1/chat/completions`, init)
+    const ctx = {
+      dataRoot: dir,
+      signal: new AbortController().signal,
+      getCredential: async () => cred,
+      onResponse: async () => { onResponseCalls++ },
+    }
+    await assert.rejects(() => adapter.forwardRequest(ctx, {
+      method: 'POST',
+      path: '/v1/chat/completions',
+      search: '',
+      headers: {},
+      body: new Uint8Array(),
+    }))
+    assert.strictEqual(targetHits, 0, 'redirect target must never receive the request')
+    assert.strictEqual(onResponseCalls, 0, 'rejected redirect must not call onResponse')
+  } finally {
+    globalThis.fetch = realFetch
+    await new Promise(resolve => redirector.close(resolve))
+    await new Promise(resolve => target.close(resolve))
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('kimi selfcheck: device login retries transient failures and sends redirect:error + wrapped signal', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-kimi-retry-'))
+  const realFetch = globalThis.fetch
+  const store = {
+    data: new Map(),
+    async read(id) { return this.data.get(id) },
+    async modify(id, fn) { const next = await fn(this.data.get(id)); this.data.set(id, next); return next },
+    async delete(id) { this.data.delete(id) },
+  }
+  const calls = []
+  let tokenAttempt = 0
+  globalThis.fetch = async (input, init) => {
+    const url = String(input)
+    calls.push({ url, init })
+    if (url.endsWith('/api/oauth/device_authorization')) {
+      return new Response(JSON.stringify({
+        user_code: 'KIMI-R',
+        device_code: 'dev-retry',
+        verification_uri: 'https://auth.kimi.com/v',
+        expires_in: 600,
+        interval: 1,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.endsWith('/api/oauth/token')) {
+      tokenAttempt++
+      if (tokenAttempt === 1) throw new Error('ECONNRESET')
+      if (tokenAttempt === 2) return new Response('slow down', { status: 429 })
+      if (tokenAttempt === 3) return new Response('bad gateway', { status: 502 })
+      if (tokenAttempt === 4) return new Response('unavailable', { status: 503 })
+      return new Response(JSON.stringify({ access_token: 'retry-tok', refresh_token: 'retry-ref', expires_in: 3600 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    throw new Error(`unexpected fetch ${url}`)
+  }
+  try {
+    const sleeps = []
+    const adapter = createKimiOAuthAdapter({
+      host: 'https://auth.kimi.com',
+      dataRoot: dir,
+      credentialStore: store,
+      sleepFn: async (_signal, ms) => { sleeps.push(ms) },
+    })
+    const ctrl = new AbortController()
+    await adapter.login({
+      dataRoot: dir,
+      signal: ctrl.signal,
+      region: 'global',
+      notify: () => {},
+      prompt: async () => { throw new Error('prompt should not run') },
+    })
+    assert.strictEqual(tokenAttempt, 5, 'must retry 4 transient failures then succeed')
+    assert.deepEqual(sleeps, [1000, 1000, 1000, 1000])
+    assert.strictEqual(store.data.get('kimi-oauth').access, 'retry-tok')
+    assert.strictEqual(calls[0].init.redirect, 'error', 'device authorization must pass redirect:error')
+    assert.ok(calls[0].init.signal instanceof AbortSignal, 'device authorization must pass an AbortSignal')
+    assert.notStrictEqual(calls[0].init.signal, ctrl.signal, 'device authorization timeout signal must wrap caller signal')
+    for (const call of calls.slice(1)) {
+      assert.strictEqual(call.init.redirect, 'error', 'token poll must pass redirect:error')
+      assert.ok(call.init.signal instanceof AbortSignal, 'token poll must pass an AbortSignal')
+      assert.notStrictEqual(call.init.signal, ctrl.signal, 'token poll timeout signal must wrap caller signal')
+    }
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('kimi selfcheck: device login fails boundedly after 5 consecutive transient failures', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-kimi-bound-'))
+  const realFetch = globalThis.fetch
+  const store = {
+    data: new Map(),
+    async read(id) { return this.data.get(id) },
+    async modify(id, fn) { const next = await fn(this.data.get(id)); this.data.set(id, next); return next },
+    async delete(id) { this.data.delete(id) },
+  }
+  let polls = 0
+  let sleeps = 0
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    if (url.endsWith('/api/oauth/device_authorization')) {
+      return new Response(JSON.stringify({
+        user_code: 'KIMI-B',
+        device_code: 'dev-bound',
+        verification_uri: 'https://auth.kimi.com/v',
+        expires_in: 600,
+        interval: 1,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    polls++
+    return new Response('unavailable', { status: 503 })
+  }
+  try {
+    const adapter = createKimiOAuthAdapter({
+      host: 'https://auth.kimi.com',
+      dataRoot: dir,
+      credentialStore: store,
+      sleepFn: async () => { sleeps++ },
+    })
+    await assert.rejects(
+      () => adapter.login({
+        dataRoot: dir,
+        signal: new AbortController().signal,
+        region: 'global',
+        notify: () => {},
+        prompt: async () => { throw new Error('prompt should not run') },
+      }),
+      /Token poll failed: 503/,
+    )
+    assert.strictEqual(polls, 5, 'transient failures must be bounded at 5 attempts')
+    assert.strictEqual(sleeps, 4, 'only 4 sleeps happen before the 5th failure throws')
+    assert.strictEqual(store.data.has('kimi-oauth'), false)
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('kimi selfcheck: onPassiveResponse returns rejected snapshot on 429 and null otherwise', async () => {
+  const adapter = createKimiOAuthAdapter({ dataRoot: tempDir })
+  const ok = await adapter.onPassiveResponse({ dataRoot: tempDir }, new Response('{}', { status: 200 }))
+  assert.strictEqual(ok, null)
+  const limited = await adapter.onPassiveResponse({ dataRoot: tempDir }, new Response(null, { status: 429 }))
+  assert.ok(limited)
+  assert.strictEqual(limited.providerId, 'kimi-oauth')
+  assert.strictEqual(limited.status, 'ok')
+  assert.strictEqual(limited.source, 'passive')
+  assert.deepEqual(limited.windows, [
+    { id: 'rate_limit', name: 'Rate limit', used: 100, limit: 100, status: 'rejected' },
+  ])
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

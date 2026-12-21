@@ -58,10 +58,12 @@ export function createKimiOAuthAdapter(opts?: {
   credentialStore?: FatiaoCredentialStore
   host?: string
   clientId?: string
+  sleepFn?: (signal: AbortSignal, ms: number) => Promise<void>
 }): OAuthSubscriptionAdapter {
   const dataRoot = opts?.dataRoot ?? process.env.FATIAO_DATA_ROOT
   const host = opts?.host ?? DEFAULT_HOST
   const clientId = opts?.clientId ?? DEFAULT_CLIENT_ID
+  const sleepFn = opts?.sleepFn ?? abortAwareSleep
 
   function getDeviceId(dir?: string): string {
     const actualDir = dir ?? ''
@@ -133,7 +135,8 @@ export function createKimiOAuthAdapter(opts?: {
         headers: { ...kimiCommonHeaders(ctx.dataRoot), 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ client_id: clientId }).toString(),
         signal: ctx.signal,
-      })
+        redirect: 'error',
+      }, ctx.signal, 15_000)
 
       if (!authRespRaw || typeof authRespRaw !== 'object') throw new Error('Invalid device authorization response')
 
@@ -161,26 +164,54 @@ export function createKimiOAuthAdapter(opts?: {
       const expiresInRaw = authResp.expires_in
       const expiresAtMs = typeof expiresInRaw === 'number' && expiresInRaw > 0 ? Date.now() + (expiresInRaw < 100_000 ? expiresInRaw * 1000 : expiresInRaw) : Date.now() + 900_000
 
+      const MAX_CONSECUTIVE_TRANSIENT_FAILURES = 5
+      let consecutiveTransientFailures = 0
       while (!tokenResp) {
         if (ctx.signal.aborted) throw new Error('Device flow cancelled by user')
         if (Date.now() >= expiresAtMs) throw new Error('Device code expired')
 
+        let pollResp: Response
         try {
-          const pollResp = await fetch(`${authHost}${ENDPOINTS.token}`, {
+          pollResp = await fetchWithTimeout(`${authHost}${ENDPOINTS.token}`, {
             method: 'POST',
             headers: { ...kimiCommonHeaders(ctx.dataRoot), 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
             body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: clientId, device_code: deviceCode }).toString(),
             signal: ctx.signal,
-          })
-
-          const text = await pollResp.text().catch(() => '')
-          let json: Record<string, unknown>
-          try {
-            json = JSON.parse(text.slice(0, 10_000))
-          } catch {
-            throw new Error(`Invalid token response: ${sanitizeOAuthError(text.slice(0, 200))}`)
+            redirect: 'error',
+          }, ctx.signal, 15_000)
+        } catch (err) {
+          if (ctx.signal.aborted) throw new Error('Device flow cancelled by user')
+          consecutiveTransientFailures++
+          if (consecutiveTransientFailures >= MAX_CONSECUTIVE_TRANSIENT_FAILURES) {
+            const detail = err instanceof Error ? err.message : String(err)
+            throw new Error(sanitizeOAuthError(`Token poll failed: ${detail}`))
           }
+          if (Date.now() >= expiresAtMs) throw new Error('Device code expired')
+          await sleepFn(ctx.signal, interval * 1000)
+          continue
+        }
 
+        if (pollResp.status === 429 || (pollResp.status >= 500 && pollResp.status <= 599)) {
+          if (ctx.signal.aborted) throw new Error('Device flow cancelled by user')
+          consecutiveTransientFailures++
+          if (consecutiveTransientFailures >= MAX_CONSECUTIVE_TRANSIENT_FAILURES) {
+            throw new Error(sanitizeOAuthError(`Token poll failed: ${pollResp.status}`))
+          }
+          if (Date.now() >= expiresAtMs) throw new Error('Device code expired')
+          await sleepFn(ctx.signal, interval * 1000)
+          continue
+        }
+
+        consecutiveTransientFailures = 0
+        const text = await pollResp.text().catch(() => '')
+        let json: Record<string, unknown>
+        try {
+          json = JSON.parse(text.slice(0, 10_000))
+        } catch {
+          throw new Error(`Invalid token response: ${sanitizeOAuthError(text.slice(0, 200))}`)
+        }
+
+        try {
           if (pollResp.ok && json.access_token) {
             tokenResp = json
             break
@@ -204,7 +235,7 @@ export function createKimiOAuthAdapter(opts?: {
           throw err
         }
 
-        await abortAwareSleep(ctx.signal, interval * 1000)
+        await sleepFn(ctx.signal, interval * 1000)
       }
 
       const accessToken = (tokenResp as any).access_token
@@ -247,6 +278,7 @@ export function createKimiOAuthAdapter(opts?: {
           method: 'POST',
           headers: { ...kimiCommonHeaders(ctx.dataRoot), 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshTokenIn }).toString(),
+          redirect: 'error',
         }, sharedSignal)
 
         if (resp.status === 401 || resp.status === 400) {
@@ -298,6 +330,7 @@ export function createKimiOAuthAdapter(opts?: {
 
       const requestModels = (c: OAuthStoredCredential) => fetchWithTimeout(`${baseUrl}/models`, {
         headers: { ...kimiCommonHeaders(ctx.dataRoot), Authorization: `Bearer ${c.access}` },
+        redirect: 'error',
       }, ctx.signal)
 
       try {
@@ -350,19 +383,28 @@ export function createKimiOAuthAdapter(opts?: {
       }
       const url = `${baseUrl}${path}${req.search}`
 
-      const headers: Record<string, string> = {}
+      const cliHeaders = kimiCommonHeaders(ctx.dataRoot)
+      const cliHeaderNames = new Set(Object.keys(cliHeaders).map(k => k.toLowerCase()))
+      const stripHeaders = new Set([
+        'authorization', 'cookie', 'host', 'connection', 'transfer-encoding', 'x-api-key',
+        ...cliHeaderNames,
+      ])
+      const filteredHeaders: Record<string, string> = {}
       for (const [k, v] of Object.entries(req.headers)) {
-        const lk = k.toLowerCase()
-        if (lk === 'authorization' || lk === 'cookie') continue
-        headers[k] = v
+        if (!stripHeaders.has(k.toLowerCase())) filteredHeaders[k] = v
       }
-      headers['Authorization'] = `Bearer ${cred.access}`
+      const headers: Record<string, string> = {
+        ...filteredHeaders,
+        ...cliHeaders,
+        Authorization: `Bearer ${cred.access}`,
+      }
 
       const resp = await fetch(url, {
         method: req.method,
-        headers: { ...kimiCommonHeaders(ctx.dataRoot), ...headers },
+        headers,
         body: req.body && req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined,
         signal: ctx.signal,
+        redirect: 'error',
       })
 
       await ctx.onResponse(resp)
@@ -376,6 +418,7 @@ export function createKimiOAuthAdapter(opts?: {
       try {
         const resp = await fetchWithTimeout(`${baseUrl}/usages`, {
           headers: { ...kimiCommonHeaders(ctx.dataRoot), Authorization: `Bearer ${cred.access}` },
+          redirect: 'error',
         }, ctx.signal, 15_000)
 
         if (resp.status === 401) {
@@ -411,14 +454,24 @@ export function createKimiOAuthAdapter(opts?: {
       }
     },
 
+    async onPassiveResponse(_ctx: OAuthAdapterContext, res: Response): Promise<QuotaSnapshot | null> {
+      if (res.status !== 429) return null
+      return {
+        providerId: 'kimi-oauth',
+        status: 'ok',
+        windows: [{ id: 'rate_limit', name: 'Rate limit', used: 100, limit: 100, status: 'rejected' }],
+        source: 'passive',
+      }
+    },
+
     dispose(): void {},
   }
 
   return adapter
 }
 
-async function fetchJsonSafe(url: string, init: RequestInit): Promise<unknown> {
-  const resp = await fetch(url, init)
+async function fetchJsonSafe(url: string, init: RequestInit, parentSignal?: AbortSignal, timeoutMs?: number): Promise<unknown> {
+  const resp = await fetchWithTimeout(url, init, parentSignal, timeoutMs)
   if (!resp.ok) {
     const text = await resp.text().catch(() => '')
     throw new Error(`${resp.status}: ${text.slice(0, 200)}`)

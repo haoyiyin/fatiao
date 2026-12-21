@@ -22,11 +22,13 @@ export const ELIGIBLE_PROVIDER_IDS: readonly string[] = [
   'deepseek-oauth',
   'omp-pass',
   'grok-oauth',
+  'kimi-oauth',
+  'minimax-oauth',
 ]
 
 export const EXCLUDED_PROVIDER_ID = 'fatiaoai-oauth'
 
-const VENDOR_PREFIXES = ['anthropic', 'openai', 'google', 'deepseek', 'moonshot', 'minimax', 'xai', 'x-ai']
+const VENDOR_PREFIXES = ['anthropic', 'openai', 'google', 'deepseek', 'moonshot', 'moonshotai', 'minimax', 'xai', 'x-ai']
 
 export function isEligibleProviderId(providerId: unknown): boolean {
   return typeof providerId === 'string' && ELIGIBLE_PROVIDER_IDS.includes(providerId)
@@ -151,6 +153,11 @@ export function matchSharableModels(
     }
     const upstreamKey = canonicalModelKey(upstreamId)
     let hit = catalog.get(upstreamKey)
+    if (!hit && adapterId === 'kimi-oauth' && upstreamKey && !upstreamKey.startsWith('kimi-')) {
+      // Kimi Code reports native ids without the `kimi-` prefix while the
+      // sharable catalog advertises `kimi-*`; only add the prefix on a miss.
+      hit = catalog.get(`kimi-${upstreamKey}`)
+    }
     let priority = 0
     if (!hit && isAntigravity) {
       // `agy models` emits effort-suffixed ids (gemini-4-neon-medium, …)

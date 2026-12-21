@@ -30,10 +30,10 @@ async function waitFor(fn, timeout = 4000) {
 }
 
 // ── model matching ──
-eq(ELIGIBLE_PROVIDER_IDS.length, 5)
+eq(ELIGIBLE_PROVIDER_IDS.length, 7)
 deep(
   [...ELIGIBLE_PROVIDER_IDS].sort(),
-  ['chatgpt-api', 'deepseek-oauth', 'google-antigravity-acp', 'grok-oauth', 'omp-pass'],
+  ['chatgpt-api', 'deepseek-oauth', 'google-antigravity-acp', 'grok-oauth', 'kimi-oauth', 'minimax-oauth', 'omp-pass'],
 )
 ok(!ELIGIBLE_PROVIDER_IDS.includes('fatiaoai-oauth'))
 ok(!isEligibleProviderId('claude-oauth'), 'claude-oauth is no longer eligible')
@@ -87,6 +87,32 @@ deep(matchSharableModels('deepseek-oauth', [{ id: 'claude-sonnet-4.6', name: 'Cl
   }
   deep(matchSharableModels('grok-oauth', [{ id: 'grok-4.7-build-fast', api: 'openai-responses' }], ['grok-4.7']), [], 'grok-4.7-build-fast must not collapse onto grok-4.7')
   deep(matchSharableModels('grok-oauth', [{ id: 'grok-4.7-build-fast', name: 'Grok 4.7', api: 'openai-responses' }], ['grok-4.7']), [], 'grok-4.7-build-fast name fallback must not collapse onto grok-4.7')
+}
+
+// #69: Kimi & MiniMax canonical matching with vendor prefixes and distinct variants
+{
+  const kimCatalog = ['kimi-k3.1-pro']
+  for (const id of ['k3.1-pro', 'kimi-k3.1-pro', 'moonshot/k3.1-pro', 'moonshot/kimi-k3.1-pro', 'moonshotai/kimi-k3.1-pro']) {
+    const m = matchSharableModels('kimi-oauth', [{ id, api: 'openai-completions' }], kimCatalog)
+    eq(m.length, 1, `kimi-oauth maps ${id}`)
+    eq(m[0].catalogModelId, 'kimi-k3.1-pro', `${id} normalizes to kimi-k3.1-pro`)
+    eq(m[0].upstreamModelId, id, `${id} keeps upstream id`)
+    eq(m[0].nativeApi, 'openai-completions', `${id} keeps openai-completions`)
+  }
+  for (const id of ['k3.1-pro-highspeed', 'kimi-for-coding', 'k3', 'k3-256k']) {
+    deep(matchSharableModels('kimi-oauth', [{ id, api: 'openai-completions' }], kimCatalog), [], `${id} must not collapse onto kimi-k3.1-pro`)
+  }
+  const mmCatalog = ['minimax-m4']
+  for (const id of ['MiniMax-M4', 'minimax-m4', 'minimax/MiniMax-M4', 'minimax/minimax-m4']) {
+    const m = matchSharableModels('minimax-oauth', [{ id, api: 'anthropic-messages' }], mmCatalog)
+    eq(m.length, 1, `minimax-oauth maps ${id}`)
+    eq(m[0].catalogModelId, 'minimax-m4', `${id} normalizes to minimax-m4`)
+    eq(m[0].upstreamModelId, id, `${id} keeps upstream id`)
+    eq(m[0].nativeApi, 'anthropic-messages', `${id} keeps anthropic-messages`)
+  }
+  for (const id of ['MiniMax-M4-Highspeed', 'MiniMax-M3.1-Flash', 'MiniMax-M3']) {
+    deep(matchSharableModels('minimax-oauth', [{ id, api: 'anthropic-messages' }], mmCatalog), [], `${id} must not collapse onto minimax-m4`)
+  }
 }
 
 // #53: Antigravity effort-suffixed upstream ids map to canonical base catalog entries
@@ -155,14 +181,14 @@ deep(matchSharableModels('deepseek-oauth', [{ id: 'claude-sonnet-4.6', name: 'Cl
   eq(full.find((x) => x.catalogModelId === 'gemini-4-hydrogen')?.upstreamModelId, 'gemini-4-hydrogen-medium')
 }
 
-// exactly the 5 eligible providers may map; former providers are excluded
+// exactly the 7 eligible providers may map; former providers are excluded
 {
-  const ids = ['chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass', 'grok-oauth']
+  const ids = ['chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass', 'grok-oauth', 'kimi-oauth', 'minimax-oauth']
   for (const id of ids) {
     ok(isEligibleProviderId(id), id)
     ok(matchSharableModels(id, [{ id: 'm-1' }], ['m-1']).length === 1, id)
   }
-  const excluded = ['claude-oauth', 'github-copilot', 'minimax-oauth', 'kimi-oauth', 'nous-portal', 'fatiaoai-oauth']
+  const excluded = ['claude-oauth', 'github-copilot', 'nous-portal', 'fatiaoai-oauth']
   for (const id of excluded) {
     ok(!ELIGIBLE_PROVIDER_IDS.includes(id), `not eligible: ${id}`)
     deep(matchSharableModels(id, [{ id: 'm-1' }], ['m-1']), [], `excluded mapping: ${id}`)
@@ -366,7 +392,7 @@ const mgr = new SharingManager({
 
 try {
   const st0 = await mgr.getStatus()
-  eq(st0.state, 'paused'); eq(st0.providers.length, 5)
+  eq(st0.state, 'paused'); eq(st0.providers.length, 7)
   ok(st0.providers.every((p) => p.state === 'on' || p.state === 'paused'))
   ok(st0.providers.every((p) => p.maxConcurrency === DEFAULT_PROVIDER_MAX_CONCURRENCY && p.maxRpm === DEFAULT_PROVIDER_MAX_RPM))
   eq(st0.providers.find((p) => p.providerId === 'fatiaoai-oauth'), undefined)
@@ -1168,6 +1194,361 @@ try {
     globalThis.fetch = realFetch
     await grokMgr.stopAndDrain(100, { syncDisabled: false }).catch(() => {})
     rmSync(grokTmp, { recursive: true, force: true })
+  }
+}
+
+// ── #69 Kimi & MiniMax quota backoff normalization ──
+{
+  const quotaTmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-quota69-'))
+  const quotaNow = Date.now()
+  const resetAt = new Date(quotaNow + 60 * 60 * 1000).toISOString()
+  const quotaFrames = []
+  const quotaSyncBodies = []
+  const quotaCatalog = ['kimi-k3.1-pro', 'minimax-m4']
+  const quotaSettings = {
+    enabled: true,
+    pausedProviders: {},
+    maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY,
+    providerLimits: {},
+  }
+  let quotaSnapshots = {}
+  let lastQuotaDispatch = null
+  const quotaMgr = new SharingManager({
+    dataRoot: quotaTmp,
+    credentialStore: {
+      read: async () => undefined,
+      modify: async (_id, fn) => fn(undefined),
+      delete: async () => {},
+    },
+    origin: 'https://fatiaoai.example',
+    getAccessToken: async () => ({ accessToken: 'tok', origin: 'https://fatiaoai.example' }),
+    listProviders: async () => [
+      { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, defaultApi: 'openai-completions' },
+      { providerId: 'minimax-oauth', displayName: 'MiniMax', signedIn: true, defaultApi: 'anthropic-messages' },
+    ],
+    listAdapterModels: async (id) => id === 'kimi-oauth'
+      ? [{ id: 'k3.1-pro', api: 'openai-completions' }]
+      : id === 'minimax-oauth'
+        ? [{ id: 'MiniMax-M4', api: 'anthropic-messages' }]
+        : [],
+    getCredential: async () => ({ access: 'tok' }),
+    callAdapter: async (providerId, { body }) => {
+      const parsed = JSON.parse(new TextDecoder().decode(body))
+      lastQuotaDispatch = { providerId, body: parsed }
+      return new Response(JSON.stringify({
+        id: 'chatcmpl-quota',
+        object: 'chat.completion',
+        created: 1,
+        model: parsed.model,
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+    fetchFn: async (url, init) => {
+      const u = String(url)
+      if (u.includes('/v2/provider/desktop/status')) {
+        return new Response(JSON.stringify({ sharableModels: quotaCatalog }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (u.includes('/v2/provider/desktop/sync')) {
+        quotaSyncBodies.push(JSON.parse(String(init?.body ?? '{}')))
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+    },
+    getQuotaSnapshot: (providerId) => quotaSnapshots[providerId],
+    getSettings: () => quotaSettings,
+    setSettings: (partial) => Object.assign(quotaSettings, partial),
+    nowFn: () => quotaNow,
+  })
+  quotaMgr.ws = { readyState: 1, send: (raw) => quotaFrames.push(JSON.parse(raw)) }
+  try {
+    await quotaMgr.fetchServerStatus(true)
+    const kimiMapping = quotaMgr.getMappings().find((m) => m.adapterId === 'kimi-oauth')
+    const mmMapping = quotaMgr.getMappings().find((m) => m.adapterId === 'minimax-oauth')
+    ok(kimiMapping && kimiMapping.catalogModelId === 'kimi-k3.1-pro' && kimiMapping.upstreamModelId === 'k3.1-pro', 'Kimi mapping uses prefixed catalog id')
+    ok(mmMapping && mmMapping.catalogModelId === 'minimax-m4' && mmMapping.upstreamModelId === 'MiniMax-M4', 'MiniMax mapping canonicalizes upstream id')
+
+    const healthyKimi = {
+      providerId: 'kimi-oauth',
+      status: 'ok',
+      source: 'active',
+      windows: [{ id: 'kimi-HOUR-5', name: '5h', used: 100, limit: 500, status: 'ok', resetsAt: resetAt }],
+    }
+    const healthyMiniMax = {
+      providerId: 'minimax-oauth',
+      status: 'ok',
+      source: 'active',
+      windows: [{ id: 'minimax-interval', name: 'Interval', used: 40, limit: 100, status: 'ok', models: ['MiniMax-M4'], resetsAt: resetAt }],
+    }
+    eq(quotaMgr.evaluateQuotaBackoff('kimi-oauth', healthyKimi), false, 'Kimi 100/500 is 20% used, not >=95%')
+    ok(!quotaMgr.isMappingInQuotaCooldown(kimiMapping, quotaNow), 'healthy Kimi mapping stays routable')
+    eq(quotaMgr.evaluateQuotaBackoff('minimax-oauth', healthyMiniMax), false, 'MiniMax 40/100 stays routable')
+    quotaSnapshots = { 'kimi-oauth': healthyKimi, 'minimax-oauth': healthyMiniMax }
+    await quotaMgr.sync()
+    ok(quotaSyncBodies.at(-1).models.some((m) => m.modelId === 'kimi-k3.1-pro'), 'healthy Kimi model synced')
+    ok(quotaSyncBodies.at(-1).models.some((m) => m.modelId === 'minimax-m4'), 'healthy MiniMax model synced')
+    await quotaMgr.handlePlatformRequest({
+      request_id: 'quota-kimi-healthy',
+      vendor: 'openai',
+      model_id: 'kimi-k3.1-pro',
+      body: { model: 'kimi-k3.1-pro', messages: [], stream: false },
+    })
+    ok(quotaFrames.some((f) => f.type === 'provider.response' && f.request_id === 'quota-kimi-healthy'), 'healthy Kimi 100/500 remains dispatchable')
+    eq(lastQuotaDispatch?.body?.model, 'k3.1-pro', 'healthy Kimi dispatch forwards upstream k3.1-pro')
+
+    const exhaustedMiniMax = {
+      providerId: 'minimax-oauth',
+      status: 'ok',
+      source: 'active',
+      windows: [{ id: 'minimax-interval', name: 'Interval', used: 96, limit: 100, status: 'warn', models: ['MiniMax-M4'], resetsAt: resetAt }],
+    }
+    eq(quotaMgr.evaluateQuotaBackoff('minimax-oauth', exhaustedMiniMax), true, 'MiniMax minimax-interval >=95% cools down')
+    ok(quotaMgr.isMappingInQuotaCooldown(mmMapping, quotaNow), 'exhausted MiniMax mapping is in quota cooldown')
+    quotaSnapshots = { 'kimi-oauth': healthyKimi, 'minimax-oauth': exhaustedMiniMax }
+    await quotaMgr.sync()
+    ok(!quotaSyncBodies.at(-1).models.some((m) => m.modelId === 'minimax-m4'), 'exhausted MiniMax model excluded from sync')
+    ok(quotaSyncBodies.at(-1).models.some((m) => m.modelId === 'kimi-k3.1-pro'), 'healthy Kimi remains synced while MiniMax cooled')
+
+    const exhaustedKimi = {
+      providerId: 'kimi-oauth',
+      status: 'ok',
+      source: 'active',
+      windows: [{ id: 'kimi-HOUR-5', name: '5h', used: 480, limit: 500, status: 'ok', resetsAt: resetAt }],
+    }
+    eq(quotaMgr.evaluateQuotaBackoff('kimi-oauth', exhaustedKimi), true, 'Kimi 480/500 (96%) cools down')
+    ok(quotaMgr.isMappingInQuotaCooldown(kimiMapping, quotaNow), 'exhausted Kimi mapping is in quota cooldown')
+    quotaSnapshots = { 'kimi-oauth': exhaustedKimi, 'minimax-oauth': exhaustedMiniMax }
+    await quotaMgr.sync()
+    ok(!quotaSyncBodies.at(-1).models.some((m) => m.modelId === 'kimi-k3.1-pro'), 'exhausted Kimi model excluded from sync')
+    await quotaMgr.handlePlatformRequest({
+      request_id: 'quota-kimi-exhausted',
+      vendor: 'openai',
+      model_id: 'kimi-k3.1-pro',
+      body: { model: 'kimi-k3.1-pro', messages: [], stream: false },
+    })
+    const kimiBusy = quotaFrames.find((f) => f.type === 'provider.error' && f.request_id === 'quota-kimi-exhausted')
+    eq(kimiBusy?.code, 'busy', 'exhausted Kimi refuses dispatch as busy')
+    eq(kimiBusy?.message, 'provider temporarily cooling down', 'exhausted Kimi busy reason is quota cooldown')
+  } finally {
+    rmSync(quotaTmp, { recursive: true, force: true })
+  }
+}
+
+// ── #69 Kimi & MiniMax end-to-end sync + WS dispatch (OpenAI & Anthropic, stream & non-stream) ──
+{
+  const e2eTmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-kimi-minimax-'))
+  const e2eFrames = []
+  const e2eDispatched = []
+  const e2eSyncBodies = []
+  const e2eSettings = {
+    enabled: true,
+    pausedProviders: {},
+    maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY,
+    providerLimits: {},
+  }
+  const e2eJson = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { 'content-type': 'application/json' } })
+  const e2eSse = (frames) => new Response(frames.join('\n\n') + '\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  const kimiStreamFrames = [
+    'data: ' + JSON.stringify({ id: 'chatcmpl-k', object: 'chat.completion.chunk', model: 'k3.1-pro', choices: [{ index: 0, delta: { role: 'assistant', content: 'kimi stream' } }] }),
+    'data: ' + JSON.stringify({ id: 'chatcmpl-k', object: 'chat.completion.chunk', model: 'k3.1-pro', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
+    'data: ' + JSON.stringify({ id: 'chatcmpl-k', object: 'chat.completion.chunk', model: 'k3.1-pro', choices: [], usage: { prompt_tokens: 100, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 40 } } }),
+  ]
+  const miniMaxStreamFrames = [
+    'event: message_start\ndata: ' + JSON.stringify({ type: 'message_start', message: { id: 'msg_m', type: 'message', role: 'assistant', model: 'MiniMax-M4', content: [], usage: { input_tokens: 30, output_tokens: 0, cache_read_input_tokens: 5, cache_creation_input_tokens: 2 } } }),
+    'event: content_block_start\ndata: ' + JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }),
+    'event: content_block_delta\ndata: ' + JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'mm thought' } }),
+    'event: content_block_stop\ndata: ' + JSON.stringify({ type: 'content_block_stop', index: 0 }),
+    'event: content_block_start\ndata: ' + JSON.stringify({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } }),
+    'event: content_block_delta\ndata: ' + JSON.stringify({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'minimax stream' } }),
+    'event: content_block_stop\ndata: ' + JSON.stringify({ type: 'content_block_stop', index: 1 }),
+    'event: message_delta\ndata: ' + JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 7 } }),
+    'event: message_stop\ndata: ' + JSON.stringify({ type: 'message_stop' }),
+  ]
+  const e2eMgr = new SharingManager({
+    dataRoot: e2eTmp,
+    credentialStore: {
+      read: async () => undefined,
+      modify: async (_id, fn) => fn(undefined),
+      delete: async () => {},
+    },
+    origin: 'https://fatiaoai.example',
+    getAccessToken: async () => ({ accessToken: 'tok', origin: 'https://fatiaoai.example' }),
+    listProviders: async () => [
+      { providerId: 'kimi-oauth', displayName: 'Kimi', signedIn: true, defaultApi: 'openai-completions' },
+      { providerId: 'minimax-oauth', displayName: 'MiniMax', signedIn: true, defaultApi: 'anthropic-messages' },
+    ],
+    listAdapterModels: async (id) => id === 'kimi-oauth'
+      ? [{ id: 'k3.1-pro', api: 'openai-completions' }]
+      : id === 'minimax-oauth'
+        ? [{ id: 'MiniMax-M4', api: 'anthropic-messages' }]
+        : [],
+    getCredential: async () => ({ access: 'tok' }),
+    callAdapter: async (providerId, { path, body }) => {
+      const parsed = JSON.parse(new TextDecoder().decode(body))
+      e2eDispatched.push({ providerId, path, body: parsed })
+      if (providerId === 'kimi-oauth') {
+        if (path !== '/v1/chat/completions') throw new Error(`unexpected Kimi path ${path}`)
+        if (parsed.stream) return e2eSse(kimiStreamFrames)
+        return e2eJson({
+          id: 'chatcmpl-k',
+          object: 'chat.completion',
+          created: 1,
+          model: 'k3.1-pro',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'kimi ok' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 100, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 40 } },
+        })
+      }
+      if (providerId === 'minimax-oauth') {
+        if (path !== '/v1/messages') throw new Error(`unexpected MiniMax path ${path}`)
+        if (parsed.stream) return e2eSse(miniMaxStreamFrames)
+        return e2eJson({
+          id: 'msg_m',
+          type: 'message',
+          role: 'assistant',
+          model: 'MiniMax-M4',
+          content: [
+            { type: 'thinking', thinking: 'mm thought', signature: 'sig-mm' },
+            { type: 'text', text: 'minimax ok' },
+          ],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 30, output_tokens: 7, cache_read_input_tokens: 5, cache_creation_input_tokens: 2 },
+        })
+      }
+      throw new Error(`unexpected provider ${providerId}`)
+    },
+    fetchFn: async (url, init) => {
+      const u = String(url)
+      if (u.includes('/v2/provider/desktop/status')) {
+        return e2eJson({ sharableModels: ['kimi-k3.1-pro', 'minimax-m4'] })
+      }
+      if (u.includes('/v2/provider/desktop/sync')) {
+        e2eSyncBodies.push(JSON.parse(String(init?.body ?? '{}')))
+        return e2eJson({})
+      }
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+    },
+    getSettings: () => e2eSettings,
+    setSettings: (partial) => Object.assign(e2eSettings, partial),
+  })
+  e2eMgr.ws = { readyState: 1, send: (raw) => e2eFrames.push(JSON.parse(raw)) }
+  try {
+    await e2eMgr.fetchServerStatus(true)
+    const e2eMappings = e2eMgr.getMappings()
+    eq(e2eMappings.find((m) => m.catalogModelId === 'kimi-k3.1-pro')?.upstreamModelId, 'k3.1-pro', 'Kimi sync mapping routes kimi-k3.1-pro -> k3.1-pro')
+    eq(e2eMappings.find((m) => m.catalogModelId === 'minimax-m4')?.upstreamModelId, 'MiniMax-M4', 'MiniMax sync mapping routes minimax-m4 -> MiniMax-M4')
+    await e2eMgr.sync()
+    const e2eSync = e2eSyncBodies.at(-1)
+    ok(e2eSync.models.some((m) => m.modelId === 'kimi-k3.1-pro'), 'sync advertises kimi-k3.1-pro')
+    ok(e2eSync.models.some((m) => m.modelId === 'minimax-m4'), 'sync advertises minimax-m4')
+
+    const dispatch = async (id, vendor, modelId, stream) => {
+      const body = vendor === 'openai'
+        ? { model: modelId, messages: [{ role: 'user', content: 'hi' }], stream }
+        : { model: modelId, system: 's', messages: [{ role: 'user', content: 'hi' }], max_tokens: 64, stream }
+      await e2eMgr.handlePlatformRequest({ request_id: id, vendor, model_id: modelId, body })
+      const terminal = e2eFrames.find((f) => f.request_id === id && (f.type === 'provider.done' || f.type === 'provider.response' || f.type === 'provider.error'))
+      const chunks = e2eFrames.filter((f) => f.request_id === id && f.type === 'provider.chunk')
+      return {
+        terminal,
+        chunks,
+        chunksText: chunks.map((c) => String(c.data)).join('\n'),
+        dispatched: e2eDispatched.at(-1),
+      }
+    }
+
+    // Kimi: OpenAI client, non-stream
+    {
+      const r = await dispatch('kimi-oai-json', 'openai', 'kimi-k3.1-pro', false)
+      eq(r.dispatched.providerId, 'kimi-oauth')
+      eq(r.dispatched.path, '/v1/chat/completions')
+      eq(r.dispatched.body.model, 'k3.1-pro', 'Kimi OpenAI non-stream forwards upstream model')
+      eq(r.terminal?.type, 'provider.response')
+      eq(r.terminal.body.choices[0].message.content, 'kimi ok')
+      eq(r.terminal.body.model, 'kimi-k3.1-pro', 'Kimi OpenAI non-stream exposes catalog model')
+      deep(r.terminal.usage, { input_tokens: 60, output_tokens: 5, cache_read_tokens: 40, cache_write_tokens: 0 }, 'Kimi OpenAI non-stream usage carved')
+    }
+    // Kimi: OpenAI client, stream
+    {
+      const r = await dispatch('kimi-oai-stream', 'openai', 'kimi-k3.1-pro', true)
+      eq(r.dispatched.body.model, 'k3.1-pro', 'Kimi OpenAI stream forwards upstream model')
+      eq(r.terminal?.type, 'provider.done')
+      deep(r.terminal.usage, { input_tokens: 60, output_tokens: 5, cache_read_tokens: 40, cache_write_tokens: 0 }, 'Kimi OpenAI stream usage carved')
+      ok(r.chunksText.includes('kimi stream'), 'Kimi OpenAI stream emits content')
+      ok(r.chunksText.includes('"model":"kimi-k3.1-pro"') && !r.chunksText.includes('"model":"k3.1-pro"'), 'Kimi OpenAI stream rewrites chunk model to catalog')
+    }
+    // Kimi: Anthropic client, non-stream
+    {
+      const r = await dispatch('kimi-anth-json', 'anthropic', 'kimi-k3.1-pro', false)
+      eq(r.dispatched.path, '/v1/chat/completions')
+      eq(r.dispatched.body.model, 'k3.1-pro', 'Kimi Anthropic non-stream forwards upstream model')
+      eq(r.terminal?.type, 'provider.response')
+      eq(r.terminal.body.model, 'kimi-k3.1-pro')
+      eq(r.terminal.body.content.find((b) => b.type === 'text')?.text, 'kimi ok')
+      deep(r.terminal.usage, { input_tokens: 60, output_tokens: 5, cache_read_tokens: 40, cache_write_tokens: 0 }, 'Kimi Anthropic non-stream usage carved')
+    }
+    // Kimi: Anthropic client, stream
+    {
+      const r = await dispatch('kimi-anth-stream', 'anthropic', 'kimi-k3.1-pro', true)
+      eq(r.dispatched.body.model, 'k3.1-pro', 'Kimi Anthropic stream forwards upstream model')
+      eq(r.terminal?.type, 'provider.done')
+      deep(r.terminal.usage, { input_tokens: 60, output_tokens: 5, cache_read_tokens: 40, cache_write_tokens: 0 }, 'Kimi Anthropic stream usage carved')
+      ok(r.chunksText.includes('event: message_stop'), 'Kimi Anthropic stream emits message_stop')
+      ok(r.chunksText.includes('text_delta') && r.chunksText.includes('kimi stream'), 'Kimi Anthropic stream emits text_delta')
+      ok(r.chunksText.includes('"input_tokens":60') && r.chunksText.includes('"cache_read_input_tokens":40'), 'Kimi Anthropic message_delta carries carved cache usage')
+    }
+
+    // MiniMax: OpenAI client, non-stream
+    {
+      const r = await dispatch('mm-oai-json', 'openai', 'minimax-m4', false)
+      eq(r.dispatched.providerId, 'minimax-oauth')
+      eq(r.dispatched.path, '/v1/messages')
+      eq(r.dispatched.body.model, 'MiniMax-M4', 'MiniMax OpenAI non-stream forwards upstream model')
+      eq(r.terminal?.type, 'provider.response')
+      eq(r.terminal.body.model, 'minimax-m4', 'MiniMax OpenAI non-stream exposes catalog model')
+      eq(r.terminal.body.choices[0].message.content, 'minimax ok')
+      eq(r.terminal.body.choices[0].message.reasoning_content, 'mm thought')
+      eq(r.terminal.body.usage.prompt_tokens, 37, 'MiniMax OpenAI usage includes cache tokens')
+      eq(r.terminal.body.usage.prompt_tokens_details.cached_tokens, 5)
+      deep(r.terminal.usage, { input_tokens: 30, output_tokens: 7, cache_read_tokens: 5, cache_write_tokens: 2 }, 'MiniMax OpenAI non-stream usage extracted')
+    }
+    // MiniMax: OpenAI client, stream
+    {
+      const r = await dispatch('mm-oai-stream', 'openai', 'minimax-m4', true)
+      eq(r.dispatched.path, '/v1/messages')
+      eq(r.dispatched.body.model, 'MiniMax-M4', 'MiniMax OpenAI stream forwards upstream model')
+      eq(r.terminal?.type, 'provider.done')
+      deep(r.terminal.usage, { input_tokens: 30, output_tokens: 7, cache_read_tokens: 5, cache_write_tokens: 2 }, 'MiniMax OpenAI stream usage extracted')
+      ok(r.chunksText.includes('"reasoning_content":"mm thought"'), 'MiniMax OpenAI stream emits reasoning_content')
+      ok(r.chunksText.includes('"content":"minimax stream"'), 'MiniMax OpenAI stream emits text')
+      ok(r.chunksText.includes('"finish_reason":"stop"') && r.chunksText.includes('"completion_tokens":7'), 'MiniMax OpenAI stream emits finish and usage chunks')
+    }
+    // MiniMax: Anthropic client, non-stream
+    {
+      const r = await dispatch('mm-anth-json', 'anthropic', 'minimax-m4', false)
+      eq(r.dispatched.path, '/v1/messages')
+      eq(r.dispatched.body.model, 'MiniMax-M4', 'MiniMax Anthropic non-stream forwards upstream model')
+      eq(r.terminal?.type, 'provider.response')
+      eq(r.terminal.body.model, 'minimax-m4')
+      eq(r.terminal.body.content.find((b) => b.type === 'thinking')?.thinking, 'mm thought')
+      eq(r.terminal.body.content.find((b) => b.type === 'text')?.text, 'minimax ok')
+      deep(r.terminal.usage, { input_tokens: 30, output_tokens: 7, cache_read_tokens: 5, cache_write_tokens: 2 }, 'MiniMax Anthropic non-stream usage extracted')
+    }
+    // MiniMax: Anthropic client, stream
+    {
+      const r = await dispatch('mm-anth-stream', 'anthropic', 'minimax-m4', true)
+      eq(r.dispatched.path, '/v1/messages')
+      eq(r.dispatched.body.model, 'MiniMax-M4', 'MiniMax Anthropic stream forwards upstream model')
+      eq(r.terminal?.type, 'provider.done')
+      deep(r.terminal.usage, { input_tokens: 30, output_tokens: 7, cache_read_tokens: 5, cache_write_tokens: 2 }, 'MiniMax Anthropic stream usage extracted')
+      ok(r.chunksText.includes('event: message_stop'), 'MiniMax Anthropic stream passthrough keeps message_stop')
+      ok(r.chunksText.includes('thinking_delta') && r.chunksText.includes('mm thought'), 'MiniMax Anthropic stream passthrough keeps thinking_delta')
+      ok(r.chunksText.includes('text_delta') && r.chunksText.includes('minimax stream'), 'MiniMax Anthropic stream passthrough keeps text_delta')
+    }
+
+    eq(e2eDispatched.length, 8, 'all eight relay combinations hit upstream')
+    ok(e2eDispatched.every((d) => d.providerId === 'kimi-oauth' ? d.body.model === 'k3.1-pro' : d.body.model === 'MiniMax-M4'), 'every upstream request forwards the provider-native model id')
+  } finally {
+    rmSync(e2eTmp, { recursive: true, force: true })
   }
 }
 
