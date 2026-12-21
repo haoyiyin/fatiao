@@ -406,4 +406,83 @@ for (const model of ['deepseek-flash', 'deepseek-v4-pro']) {
   ok(err.message.includes('messages.2.content'), 'message carries sanitized upstream detail')
   ok(!/\n/.test(err.message), 'upstream detail whitespace collapsed')
 }
+
+// Codex Responses duplicate ghost tool calls: output_item.added/done keyed by id (fc_*) while
+// function_call_arguments.* carries item_id (fc_*), not call_id (call_*).
+const codexToolFrames = [
+  'event: response.output_item.added\ndata: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":""}}',
+  'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\\"msg\\":\\"hi\\"}"}',
+  'event: response.output_item.done\ndata: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":"{\\"msg\\":\\"hi\\"}"}}',
+  'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":"{\\"msg\\":\\"hi\\"}"}],"usage":{"input_tokens":11,"output_tokens":6}}}',
+]
+{
+  const { result } = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: false, body: oaiReq, responder: () => sseRes(codexToolFrames) })
+  const tcs = result.body.choices[0].message.tool_calls
+  eq(tcs.length, 1, 'codex non-stream OpenAI has exactly one tool call (no ghost duplicate)')
+  eq(tcs[0].id, 'call_1')
+  eq(tcs[0].function.name, 'ping')
+  eq(tcs[0].function.arguments, '{"msg":"hi"}')
+}
+{
+  const { result } = await run({ vendor: 'anthropic', nativeApi: 'openai-responses', stream: false, body: anthReq, responder: () => sseRes(codexToolFrames) })
+  const toolBlocks = result.body.content.filter((b) => b.type === 'tool_use')
+  eq(toolBlocks.length, 1, 'codex non-stream Anthropic has exactly one tool_use block (no ghost duplicate)')
+  eq(toolBlocks[0].id, 'call_1')
+  eq(toolBlocks[0].name, 'ping')
+}
+// Parallel Codex Responses streaming: two items with distinct item ids vs call ids.
+const codexParallelFrames = [
+  'event: response.output_item.added\ndata: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":""}}',
+  'event: response.output_item.added\ndata: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc_2","call_id":"call_2","name":"pong","arguments":""}}',
+  'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\\"a\\":1}"}',
+  'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_2","delta":"{\\"b\\":2}"}',
+  'event: response.function_call_arguments.done\ndata: {"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{\\"a\\":1}"}',
+  'event: response.function_call_arguments.done\ndata: {"type":"response.function_call_arguments.done","item_id":"fc_2","arguments":"{\\"b\\":2}"}',
+  'event: response.output_item.done\ndata: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":"{\\"a\\":1}"}}',
+  'event: response.output_item.done\ndata: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_2","call_id":"call_2","name":"pong","arguments":"{\\"b\\":2}"}}',
+  'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r2","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":"{\\"a\\":1}"},{"type":"function_call","id":"fc_2","call_id":"call_2","name":"pong","arguments":"{\\"b\\":2}"}],"usage":{"input_tokens":11,"output_tokens":6}}}',
+]
+{
+  const { chunks } = await run({ vendor: 'openai', nativeApi: 'openai-responses', stream: true, body: { ...oaiReq, stream: true }, responder: () => sseRes(codexParallelFrames) })
+  const parsed = chunks.filter((c) => c.startsWith('data: ')).map((c) => JSON.parse(c.slice(6)))
+  const deltaChunks = parsed.filter((ch) => Array.isArray(ch.choices?.[0]?.delta?.tool_calls))
+  const first = deltaChunks.flatMap((ch) => ch.choices[0].delta.tool_calls).filter((tc) => tc.function?.arguments === '{"a":1}')
+  const second = deltaChunks.flatMap((ch) => ch.choices[0].delta.tool_calls).filter((tc) => tc.function?.arguments === '{"b":2}')
+  eq(first.length, 1)
+  eq(first[0].index, 0, 'first parallel item uses tool index 0')
+  eq(second.length, 1)
+  eq(second[0].index, 1, 'second parallel item delta uses tool index 1 (not 0)')
+}
+{
+  const { chunks } = await run({ vendor: 'anthropic', nativeApi: 'openai-responses', stream: true, body: { ...anthReq, stream: true }, responder: () => sseRes(codexParallelFrames) })
+  const starts = chunks
+    .filter((c) => c.startsWith('event: content_block_start'))
+    .map((c) => JSON.parse(c.split('\n').find((l) => l.startsWith('data: ')).slice(6)).content_block)
+    .filter((b) => b.type === 'tool_use')
+  eq(starts.length, 2, 'parallel codex stream emits exactly 2 tool_use blocks')
+  deep(starts.map((b) => b.id), ['call_1', 'call_2'])
+  deep(starts.map((b) => b.name), ['ping', 'pong'])
+  ok(starts.every((b) => b.name !== ''), 'no empty-name duplicate tool_use block')
+}
+// Anthropic client stream translated to openai-completions requests usage and propagates it in message_delta.
+{
+  const { chunks, result, seenBody } = await run({
+    vendor: 'anthropic', nativeApi: 'openai-completions', stream: true, body: { ...anthReq, stream: true },
+    responder: () => sseRes([
+      'data: {"id":"x","choices":[{"delta":{"content":"A"}}]}',
+      'data: {"id":"x","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":1}}',
+    ]),
+  })
+  deep(seenBody.stream_options, { include_usage: true }, 'anthropic->openai-completions streaming requests include_usage')
+  eq(result.usage.input_tokens, 4)
+  eq(result.usage.output_tokens, 1)
+  const messageDelta = chunks
+    .filter((c) => c.startsWith('event: message_delta'))
+    .map((c) => JSON.parse(c.split('\n').find((l) => l.startsWith('data: ')).slice(6)))
+    .pop()
+  ok(messageDelta, 'message_delta emitted')
+  eq(messageDelta.usage.input_tokens, 4)
+  eq(messageDelta.usage.output_tokens, 1)
+}
+
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)
