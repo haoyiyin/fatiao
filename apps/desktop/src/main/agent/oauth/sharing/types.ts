@@ -53,6 +53,7 @@ export type ChatgptProbeResult = {
 export type ProtocolConfigUpdate = {
   codexClientVersion?: string
   ompClientVersion?: string
+  grokClientVersion?: string
 }
 
 export type FatiaoSharingProviderItem = {

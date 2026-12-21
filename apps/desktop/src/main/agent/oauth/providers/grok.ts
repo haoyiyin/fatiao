@@ -24,6 +24,20 @@ export const GROK_CLI_PROXY_BASE_URL = 'https://cli-chat-proxy.grok.com/v1' as c
 /** Grok Build CLI release whose identity headers the proxy expects. */
 export const GROK_CLI_VERSION = '1.0.44' as const
 
+let currentGrokClientVersion: string = GROK_CLI_VERSION
+
+export function setGrokClientVersion(version: string): void {
+    if (typeof version !== 'string') throw new Error('Grok client version must be a string')
+    const trimmed = version.trim()
+    if (!trimmed) throw new Error('Grok client version must not be empty')
+    if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) throw new Error('Grok client version must not contain whitespace or control characters')
+    currentGrokClientVersion = trimmed
+}
+
+export function getGrokClientVersion(): string {
+    return currentGrokClientVersion
+}
+
 /**
  * Offline-safe model list. Used when discovery fails (network, non-2xx, empty or
  * malformed payload) and by the UI before the first successful discovery. Order is
@@ -39,10 +53,11 @@ export const GROK_FALLBACK_MODELS: OAuthModelDef[] = [
 
 /** Identity headers the Grok CLI proxy requires on inference and listing calls. */
 export function grokCliHeaders(): Record<string, string> {
+    const version = getGrokClientVersion()
     return {
-        'User-Agent': `grok-cli/${GROK_CLI_VERSION}`,
+        'User-Agent': `grok-cli/${version}`,
         'X-XAI-Token-Auth': 'xai-grok-cli',
-        'x-grok-client-version': GROK_CLI_VERSION,
+        'x-grok-client-version': version,
         'x-grok-client-identifier': 'grok-shell',
         'x-grok-client-surface': 'cli',
     }

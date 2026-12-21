@@ -759,6 +759,7 @@ export class SharingManager {
         this.deps.onProtocolConfig?.({
           codexClientVersion: str(cfg.codex_client_version),
           ompClientVersion: str(cfg.omp_client_version),
+          grokClientVersion: str(cfg.grok_client_version),
         })
       }
       const interval = num(msg.heartbeat_interval_ms ?? rec(msg.data).heartbeat_interval_ms) || 15000
@@ -1005,7 +1006,7 @@ export class SharingManager {
     const pausedMap = settings.pausedProviders ?? {}
     const providers = await this.deps.listProviders().catch(() => [] as SharingProviderSource[])
     const eligible = providers.filter((p) => isEligibleProviderId(p.providerId))
-    // Ensure all 4 eligible providers appear even if the source omits signed-out rows.
+    // Ensure all eligible providers appear even if the source omits signed-out rows.
     const byId = new Map(eligible.map((p) => [p.providerId, p]))
     const now = this.now()
     const downgradeStatus = settings.chatgptDowngrade

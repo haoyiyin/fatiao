@@ -21,11 +21,12 @@ export const ELIGIBLE_PROVIDER_IDS: readonly string[] = [
   'google-antigravity-acp',
   'deepseek-oauth',
   'omp-pass',
+  'grok-oauth',
 ]
 
 export const EXCLUDED_PROVIDER_ID = 'fatiaoai-oauth'
 
-const VENDOR_PREFIXES = ['anthropic', 'openai', 'google', 'deepseek', 'moonshot', 'minimax', 'xai']
+const VENDOR_PREFIXES = ['anthropic', 'openai', 'google', 'deepseek', 'moonshot', 'minimax', 'xai', 'x-ai']
 
 export function isEligibleProviderId(providerId: unknown): boolean {
   return typeof providerId === 'string' && ELIGIBLE_PROVIDER_IDS.includes(providerId)

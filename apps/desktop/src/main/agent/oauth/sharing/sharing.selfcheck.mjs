@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 
 import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchSharableModels, modelsCanonicallyEqual } from './modelMatcher.ts'
 import { SharingManager, usdDecimalToUnits, fatiaoWsUrlFromOrigin } from './sharingManager.ts'
+import { createGrokOAuthAdapter, getGrokClientVersion, setGrokClientVersion, GROK_CLI_VERSION } from '../providers/grok.ts'
 import { CHATGPT_PROBE_COOLDOWN_MS, DEFAULT_PROVIDER_MAX_CONCURRENCY, DEFAULT_PROVIDER_MAX_RPM } from './types.ts'
 
 let n = 0
@@ -29,10 +30,10 @@ async function waitFor(fn, timeout = 4000) {
 }
 
 // ── model matching ──
-eq(ELIGIBLE_PROVIDER_IDS.length, 4)
+eq(ELIGIBLE_PROVIDER_IDS.length, 5)
 deep(
   [...ELIGIBLE_PROVIDER_IDS].sort(),
-  ['chatgpt-api', 'deepseek-oauth', 'google-antigravity-acp', 'omp-pass'],
+  ['chatgpt-api', 'deepseek-oauth', 'google-antigravity-acp', 'grok-oauth', 'omp-pass'],
 )
 ok(!ELIGIBLE_PROVIDER_IDS.includes('fatiaoai-oauth'))
 ok(!isEligibleProviderId('claude-oauth'), 'claude-oauth is no longer eligible')
@@ -76,6 +77,18 @@ deep(matchSharableModels('deepseek-oauth', [{ id: 'claude-sonnet-4.6', name: 'Cl
   eq(m.find((x) => x.upstreamModelId === 'openai/gpt-6.3-astra')?.catalogModelId, 'gpt-6.3-astra')
   eq(m.find((x) => x.upstreamModelId === 'deepseek/deepseek-v4.1-flash')?.catalogModelId, 'deepseek-v4.1-flash')
 }
+// grok-oauth: vendor prefixes normalize cleanly while distinct variants stay distinct (#65)
+{
+  for (const id of ['grok-4.7', 'grok-4-7', 'xai/grok-4.7', 'x-ai/grok-4.7']) {
+    const m = matchSharableModels('grok-oauth', [{ id, api: 'openai-responses' }], ['grok-4.7'])
+    eq(m.length, 1, `grok-oauth maps ${id}`)
+    eq(m[0].catalogModelId, 'grok-4.7', `${id} normalizes to grok-4.7`)
+    eq(m[0].nativeApi, 'openai-responses', `${id} keeps openai-responses`)
+  }
+  deep(matchSharableModels('grok-oauth', [{ id: 'grok-4.7-build-fast', api: 'openai-responses' }], ['grok-4.7']), [], 'grok-4.7-build-fast must not collapse onto grok-4.7')
+  deep(matchSharableModels('grok-oauth', [{ id: 'grok-4.7-build-fast', name: 'Grok 4.7', api: 'openai-responses' }], ['grok-4.7']), [], 'grok-4.7-build-fast name fallback must not collapse onto grok-4.7')
+}
+
 // #53: Antigravity effort-suffixed upstream ids map to canonical base catalog entries
 {
   const catalog = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'claude-opus-5-5', 'claude-sonnet-5-5']
@@ -142,14 +155,14 @@ deep(matchSharableModels('deepseek-oauth', [{ id: 'claude-sonnet-4.6', name: 'Cl
   eq(full.find((x) => x.catalogModelId === 'gemini-4-hydrogen')?.upstreamModelId, 'gemini-4-hydrogen-medium')
 }
 
-// exactly the 4 eligible providers may map; former providers are excluded
+// exactly the 5 eligible providers may map; former providers are excluded
 {
-  const ids = ['chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass']
+  const ids = ['chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass', 'grok-oauth']
   for (const id of ids) {
     ok(isEligibleProviderId(id), id)
     ok(matchSharableModels(id, [{ id: 'm-1' }], ['m-1']).length === 1, id)
   }
-  const excluded = ['claude-oauth', 'github-copilot', 'minimax-oauth', 'kimi-oauth', 'grok-oauth', 'nous-portal', 'fatiaoai-oauth']
+  const excluded = ['claude-oauth', 'github-copilot', 'minimax-oauth', 'kimi-oauth', 'nous-portal', 'fatiaoai-oauth']
   for (const id of excluded) {
     ok(!ELIGIBLE_PROVIDER_IDS.includes(id), `not eligible: ${id}`)
     deep(matchSharableModels(id, [{ id: 'm-1' }], ['m-1']), [], `excluded mapping: ${id}`)
@@ -286,7 +299,7 @@ server.on('upgrade', (req, socket) => {
       const msg = JSON.parse(text)
       if (msg.type === 'provider.hello') {
         // Long interval: any heartbeat observed quickly proves platform.welcome sends one immediately.
-        sendRaw(socket, JSON.stringify({ type: 'platform.welcome', heartbeat_interval_ms: 60000, protocol_config: { codex_client_version: '1.2.3', claude_client_version: '2.3.4', omp_client_version: '3.4.5' } }))
+        sendRaw(socket, JSON.stringify({ type: 'platform.welcome', heartbeat_interval_ms: 60000, protocol_config: { codex_client_version: '1.2.3', claude_client_version: '2.3.4', omp_client_version: '3.4.5', grok_client_version: '4.5.6' } }))
         // request a non-streaming claude turn (openai vendor -> anthropic adapter translation)
         setTimeout(() => sendRaw(socket, JSON.stringify({ type: 'platform.request', request_id: 'req1', vendor: 'openai', model_id: 'claude-sonnet-4.6', body: { model: 'claude-sonnet-4.6', messages: [{ role: 'user', content: 'hi' }], stream: false } })), 30)
         // top-level stream:true with body omitting stream must still stream
@@ -353,7 +366,7 @@ const mgr = new SharingManager({
 
 try {
   const st0 = await mgr.getStatus()
-  eq(st0.state, 'paused'); eq(st0.providers.length, 4)
+  eq(st0.state, 'paused'); eq(st0.providers.length, 5)
   ok(st0.providers.every((p) => p.state === 'on' || p.state === 'paused'))
   ok(st0.providers.every((p) => p.maxConcurrency === DEFAULT_PROVIDER_MAX_CONCURRENCY && p.maxRpm === DEFAULT_PROVIDER_MAX_RPM))
   eq(st0.providers.find((p) => p.providerId === 'fatiaoai-oauth'), undefined)
@@ -417,7 +430,7 @@ try {
   const hb = received.find((m) => m.type === 'provider.heartbeat')
   eq(hb.sequence, 1); eq(hb.accepting_sessions, true)
   await waitFor(() => protocolConfig !== null)
-  deep(protocolConfig, { codexClientVersion: '1.2.3', ompClientVersion: '3.4.5' })
+  deep(protocolConfig, { codexClientVersion: '1.2.3', ompClientVersion: '3.4.5', grokClientVersion: '4.5.6' })
   await waitFor(() => received.some((m) => m.type === 'provider.response'))
   const resp = received.find((m) => m.type === 'provider.response')
   eq(resp.usage.input_tokens, 3); eq(resp.body.choices[0].message.content, 'hello')
@@ -959,4 +972,203 @@ try {
   await new Promise((r) => server.close(r))
   rmSync(tmp, { recursive: true, force: true })
 }
+
+// ── #65 grok-oauth sharing flow: sync + WS dispatch through real adapter ──
+{
+  const grokTmp = mkdtempSync(join(tmpdir(), 'fatiao-sharing-grok-'))
+  const grokStore = new Map()
+  const grokFrames = []
+  const capturedResponses = []
+  const syncBodiesGrok = []
+  const passiveSnapshots = []
+  let grokResponsesCalls = 0
+  let nextGrokStatus = 200
+  let grokNow = Date.now()
+  let grokProtocolConfig = null
+  let grokSettings = {
+    enabled: true,
+    pausedProviders: {},
+    maxConcurrencyPerProvider: DEFAULT_PROVIDER_MAX_CONCURRENCY,
+    providerLimits: {},
+  }
+  const grokCredential = {
+    type: 'oauth',
+    access: 'grok-access-token',
+    refresh: 'grok-refresh-token',
+    expires: Date.now() + 3600_000,
+    plan: 'xAI (Grok)',
+  }
+  const grokAdapter = createGrokOAuthAdapter()
+  const originalGrokVersion = getGrokClientVersion()
+  const realFetch = globalThis.fetch
+  const grokSse = [
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hello grok"}',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r-grok","status":"completed","usage":{"input_tokens":20,"output_tokens":5}}}',
+  ].join('\n\n') + '\n\n'
+  const jsonResponse = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { 'content-type': 'application/json' } })
+  globalThis.fetch = async (input, init) => {
+    const url = String(input)
+    if (url.includes('/v2/provider/desktop/status')) {
+      return jsonResponse({ sharableModels: ['grok-4.7'], shareBps: 8000, earnings: null, transfers: [] })
+    }
+    if (url.includes('/v2/provider/desktop/sync')) {
+      syncBodiesGrok.push(JSON.parse(String(init?.body ?? '{}')))
+      return jsonResponse({ nodePublicId: 'fpn_desktop_grok', secret: 'fatiao_node_GROK', nodeId: 'grok-node' })
+    }
+    if (url.includes('/api/bsc/payouts')) return jsonResponse({ payouts: [] })
+    if (url === 'https://cli-chat-proxy.grok.com/v1/responses') {
+      grokResponsesCalls += 1
+      const raw = init?.body ? Buffer.from(init.body).toString('utf8') : '{}'
+      capturedResponses.push({ url, init, body: JSON.parse(raw) })
+      if (nextGrokStatus === 429) {
+        nextGrokStatus = 200
+        return new Response('{}', { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '30' } })
+      }
+      return new Response(grokSse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    throw new Error(`unexpected grok fetch: ${url}`)
+  }
+  const grokMgr = new SharingManager({
+    dataRoot: grokTmp,
+    credentialStore: {
+      read: async (id) => grokStore.get(id),
+      modify: async (id, fn) => { const next = await fn(grokStore.get(id)); if (next) grokStore.set(id, next); return next },
+      delete: async (id) => { grokStore.delete(id) },
+    },
+    origin: 'https://fatiaoai.example',
+    getAccessToken: async () => ({ accessToken: 'fatiao-access', origin: 'https://fatiaoai.example' }),
+    listProviders: async () => [{ providerId: 'grok-oauth', displayName: 'Grok', signedIn: true, defaultApi: 'openai-responses' }],
+    listAdapterModels: async (id) => id === 'grok-oauth' ? [{ id: 'grok-4.7', api: 'openai-responses' }] : [],
+    getCredential: async () => grokCredential,
+    callAdapter: async (_providerId, args) => grokAdapter.forwardRequest(
+      {
+        dataRoot: grokTmp,
+        signal: args.signal,
+        getCredential: async () => args.credential,
+        forceRefresh: async () => args.credential,
+        onResponse: async () => {},
+      },
+      { method: 'POST', path: args.path, search: '', headers: { 'content-type': 'application/json' }, body: args.body },
+    ),
+    onPassiveResponse: async (providerId, res) => {
+      const snap = await grokAdapter.onPassiveResponse({ dataRoot: grokTmp, signal: AbortSignal.timeout(5000) }, res)
+      if (snap) passiveSnapshots.push(snap)
+      return snap
+    },
+    onProtocolConfig: (cfg) => {
+      grokProtocolConfig = cfg
+      if (cfg.grokClientVersion) setGrokClientVersion(cfg.grokClientVersion)
+    },
+    getSettings: () => grokSettings,
+    setSettings: (partial) => {
+      grokSettings = {
+        ...grokSettings,
+        ...partial,
+        pausedProviders: { ...grokSettings.pausedProviders, ...(partial.pausedProviders ?? {}) },
+      }
+      return grokSettings
+    },
+    nowFn: () => grokNow,
+  })
+  grokMgr.ws = { readyState: 1, send: (raw) => grokFrames.push(JSON.parse(raw)) }
+  try {
+    await grokMgr.fetchServerStatus(true)
+    await grokMgr.sync()
+    const syncBody = syncBodiesGrok[syncBodiesGrok.length - 1]
+    ok(syncBody.models.some((m) => m.modelId === 'grok-4.7'), 'grok-oauth sync advertises grok-4.7')
+
+    await grokMgr.handlePlatformMessage(JSON.stringify({
+      type: 'platform.welcome',
+      heartbeat_interval_ms: 60000,
+      protocol_config: { grok_client_version: '1.9.8' },
+    }))
+    eq(grokProtocolConfig?.grokClientVersion, '1.9.8', 'platform.welcome propagates protocol_config.grok_client_version')
+    eq(getGrokClientVersion(), '1.9.8', 'grok runtime version updated from protocol_config')
+
+    const request = async (id, vendor, stream) => {
+      const body = vendor === 'openai'
+        ? { model: 'grok-4.7', messages: [{ role: 'user', content: 'hi' }], stream }
+        : { model: 'grok-4.7', system: 's', messages: [{ role: 'user', content: 'hi' }], max_tokens: 64, stream }
+      await grokMgr.handlePlatformMessage(JSON.stringify({ type: 'platform.request', request_id: id, vendor, model_id: 'grok-4.7', body }))
+      await waitFor(() => grokFrames.some((f) => f.request_id === id && (f.type === 'provider.done' || f.type === 'provider.response' || f.type === 'provider.error')))
+      return grokFrames.find((f) => f.request_id === id && (f.type === 'provider.done' || f.type === 'provider.response' || f.type === 'provider.error'))
+    }
+
+    // OpenAI client, non-streaming
+    await request('grok-oai-json', 'openai', false)
+    const oaiJson = grokFrames.find((f) => f.type === 'provider.response' && f.request_id === 'grok-oai-json')
+    ok(oaiJson, 'grok openai non-stream response emitted')
+    eq(oaiJson.body.choices[0].message.content, 'hello grok')
+    eq(oaiJson.body.choices[0].finish_reason, 'stop')
+    deep(oaiJson.usage, { input_tokens: 20, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 }, 'grok openai non-stream real usage')
+
+    // OpenAI client, streaming
+    await request('grok-oai-stream', 'openai', true)
+    ok(grokFrames.some((f) => f.type === 'provider.chunk' && f.request_id === 'grok-oai-stream' && String(f.data).includes('hello grok')), 'grok openai stream emits text chunk')
+    const oaiDone = grokFrames.find((f) => f.type === 'provider.done' && f.request_id === 'grok-oai-stream')
+    deep(oaiDone.usage, { input_tokens: 20, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 }, 'grok openai stream real usage')
+
+    // Anthropic client, non-streaming
+    await request('grok-anth-json', 'anthropic', false)
+    const anthJson = grokFrames.find((f) => f.type === 'provider.response' && f.request_id === 'grok-anth-json')
+    ok(anthJson, 'grok anthropic non-stream response emitted')
+    eq(anthJson.body.stop_reason, 'end_turn')
+    eq(anthJson.body.content.find((b) => b.type === 'text')?.text, 'hello grok')
+    deep(anthJson.usage, { input_tokens: 20, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 }, 'grok anthropic non-stream real usage')
+
+    // Anthropic client, streaming
+    await request('grok-anth-stream', 'anthropic', true)
+    ok(grokFrames.some((f) => f.type === 'provider.chunk' && f.request_id === 'grok-anth-stream' && String(f.data).includes('text_delta')), 'grok anthropic stream emits text_delta')
+    ok(grokFrames.some((f) => f.type === 'provider.chunk' && f.request_id === 'grok-anth-stream' && String(f.data).includes('message_stop')), 'grok anthropic stream emits message_stop')
+    const anthDone = grokFrames.find((f) => f.type === 'provider.done' && f.request_id === 'grok-anth-stream')
+    deep(anthDone.usage, { input_tokens: 20, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 }, 'grok anthropic stream real usage')
+
+    eq(capturedResponses.length, 4, 'all four relays called the Grok CLI proxy')
+    for (const captured of capturedResponses) {
+      eq(captured.url, 'https://cli-chat-proxy.grok.com/v1/responses', 'grok relay targets CLI proxy /v1/responses')
+      eq(captured.body.store, false, 'grok relay request sets store:false')
+      eq(captured.body.model, 'grok-4.7', 'grok relay sends upstream model id')
+      const headers = new Headers(captured.init.headers)
+      eq(headers.get('authorization'), 'Bearer grok-access-token', 'grok relay uses OAuth bearer')
+      eq(headers.get('user-agent'), 'grok-cli/1.9.8', 'grok relay sends runtime CLI User-Agent')
+      eq(headers.get('x-grok-client-version'), '1.9.8', 'grok relay sends runtime client version')
+      eq(headers.get('x-xai-token-auth'), 'xai-grok-cli', 'grok relay sends CLI token auth identity')
+      eq(headers.get('x-grok-client-identifier'), 'grok-shell', 'grok relay sends CLI identifier')
+      eq(headers.get('x-grok-client-surface'), 'cli', 'grok relay sends CLI surface')
+    }
+
+    // 429 passive quota snapshot + cooldown
+    nextGrokStatus = 429
+    const rateErr = await request('grok-429', 'openai', false)
+    eq(rateErr?.type, 'provider.error')
+    eq(rateErr.code, 'busy')
+    ok(passiveSnapshots.some((snap) => snap.providerId === 'grok-oauth' && snap.source === 'passive' && snap.windows.some((w) => w.status === 'rejected')), 'grok 429 triggers onPassiveResponse rate-limit snapshot')
+    const callsBeforeCooldown = grokResponsesCalls
+    const cooldownErr = await request('grok-cooldown', 'openai', false)
+    eq(cooldownErr?.code, 'busy', 'grok cooldown blocks next request')
+    eq(grokResponsesCalls, callsBeforeCooldown, 'cooldown refuses without upstream fetch')
+    const cooldownStatus = await grokMgr.getStatus()
+    eq(cooldownStatus.providers.find((p) => p.providerId === 'grok-oauth')?.autoPauseReason, 'rate_limited', 'grok cooldown reason visible in status')
+
+    // per-provider limits + pause/resume
+    const limited = await grokMgr.setProviderLimits('grok-oauth', { maxConcurrency: 2, maxRpm: 10 })
+    eq(limited.providers.find((p) => p.providerId === 'grok-oauth')?.maxConcurrency, 2, 'grok setProviderLimits maxConcurrency persisted')
+    eq(limited.providers.find((p) => p.providerId === 'grok-oauth')?.maxRpm, 10, 'grok setProviderLimits maxRpm persisted')
+    const pausedStatus = await grokMgr.setProviderPaused('grok-oauth', true)
+    eq(pausedStatus.providers.find((p) => p.providerId === 'grok-oauth')?.state, 'paused', 'grok provider pause reflected')
+    const pausedErr = await request('grok-paused', 'openai', false)
+    eq(pausedErr?.code, 'provider_unavailable', 'paused grok provider refuses dispatch')
+    const resumedStatus = await grokMgr.setProviderPaused('grok-oauth', false)
+    eq(resumedStatus.providers.find((p) => p.providerId === 'grok-oauth')?.state, 'on', 'grok provider resume reflected')
+    const resumed = await request('grok-resumed', 'openai', false)
+    eq(resumed?.type, 'provider.response', 'resumed grok provider dispatches again')
+    eq(grokResponsesCalls, callsBeforeCooldown + 1, 'resume clears cooldown and hits upstream once')
+  } finally {
+    setGrokClientVersion(originalGrokVersion)
+    globalThis.fetch = realFetch
+    await grokMgr.stopAndDrain(100, { syncDisabled: false }).catch(() => {})
+    rmSync(grokTmp, { recursive: true, force: true })
+  }
+}
+
 console.log(`sharing.selfcheck: ${n} assertions passed`)
