@@ -461,6 +461,113 @@ async function main() {
     }
     pass()
 
+    // Test 7g (Wave 2): local in-flight count tracks the whole upstream stream
+    // lifetime and inbound x-fatiao-sharing headers are stripped before forwarding.
+    {
+      let releaseGate
+      let gatePromise = new Promise((resolve) => { releaseGate = resolve })
+      const resetGate = () => { gatePromise = new Promise((resolve) => { releaseGate = resolve }) }
+      class InFlightAdapter {
+        id = 'inflight-provider'
+        displayName = 'InFlight Mock'
+        authKinds = ['pkce']
+        quotaSupport = 'active'
+        defaultApi = 'https://api.inflight'
+        seenHeaders = null
+        async login() {
+          await credStore.modify(this.id, async () => ({ type: 'oauth', access: 'tok-inflight', refresh: 'ref-inflight', expires: Date.now() + 300_000 }))
+        }
+        async logout() { await credStore.delete(this.id) }
+        async refresh(ctx, cred) { return cred }
+        async forwardRequest(ctx, req) {
+          this.seenHeaders = req.headers
+          const enc = new TextEncoder()
+          let sentSecond = false
+          const gate = gatePromise
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(enc.encode('data: first\n\n'))
+            },
+            async pull(controller) {
+              if (sentSecond) return
+              sentSecond = true
+              await gate
+              try {
+                controller.enqueue(enc.encode('data: second\n\n'))
+                controller.close()
+              } catch {}
+            },
+          })
+          return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        }
+      }
+      const inflightAdapter = new InFlightAdapter()
+      registerOAuthAdapter(inflightAdapter)
+      await inflightAdapter.login()
+      const gwInflight = await startOAuthGateway({ dataRoot, credentialStore: credStore })
+      const providerId = 'inflight-provider'
+      try {
+        assert.strictEqual(gwInflight.getInFlightCount(providerId), 0, 'in-flight count starts at 0')
+        const url = `${gwInflight.baseUrl}/${providerId}/v1/chat/completions`
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${gwInflight.bearer}`,
+            'content-type': 'application/json',
+            'x-fatiao-sharing': '1',
+          },
+          body: JSON.stringify({ stream: true }),
+        })
+        assert.strictEqual(res.status, 200, 'streaming response starts')
+        assert.strictEqual(gwInflight.getInFlightCount(providerId), 1, 'in-flight count is 1 during an active forwarded request')
+        assert.ok(inflightAdapter.seenHeaders, 'adapter observed forwarded request headers')
+        assert.ok(
+          !Object.keys(inflightAdapter.seenHeaders).some((k) => k.toLowerCase() === 'x-fatiao-sharing'),
+          'inbound x-fatiao-sharing header must be stripped before adapter.forwardRequest',
+        )
+        const reader = res.body.getReader()
+        const first = await reader.read()
+        assert.strictEqual(first.done, false, 'first upstream chunk arrives')
+        assert.strictEqual(gwInflight.getInFlightCount(providerId), 1, 'in-flight count stays 1 while body is paused mid-stream')
+        releaseGate()
+        let done = false
+        while (!done) {
+          const next = await reader.read()
+          if (next.done) done = true
+        }
+        for (let i = 0; i < 100 && gwInflight.getInFlightCount(providerId) !== 0; i++) {
+          await new Promise((r) => setTimeout(r, 10))
+        }
+        assert.strictEqual(gwInflight.getInFlightCount(providerId), 0, 'in-flight count returns to 0 after stream completes')
+        pass()
+
+        // Abort mid-stream: count must still return to 0 after abort cleanup.
+        resetGate()
+        const ac = new AbortController()
+        const res2 = await fetch(url, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${gwInflight.bearer}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ stream: true }),
+          signal: ac.signal,
+        })
+        const reader2 = res2.body.getReader()
+        await reader2.read()
+        assert.strictEqual(gwInflight.getInFlightCount(providerId), 1, 'in-flight count is 1 before client abort')
+        ac.abort()
+        try { await reader2.read() } catch {}
+        for (let i = 0; i < 100 && gwInflight.getInFlightCount(providerId) !== 0; i++) {
+          await new Promise((r) => setTimeout(r, 10))
+        }
+        assert.strictEqual(gwInflight.getInFlightCount(providerId), 0, 'in-flight count returns to 0 after client abort')
+        releaseGate()
+        pass()
+      } finally {
+        releaseGate?.()
+        await gwInflight.close()
+        unregisterOAuthAdapter('inflight-provider')
+      }
+    }
+
     // Test 8: list/build have zero secrets
     const statuses = [{ providerId: 'mock-test', displayName: 'Mock test', authKinds: ['pkce'], quotaSupport: 'active', signedIn: false, status: 'signed_out' }]
     const bridge = { gatewayBaseUrl: 'http://127.0.0.1:12345/oauth', gatewayBearer: 'fake-bearer', providers: [] }

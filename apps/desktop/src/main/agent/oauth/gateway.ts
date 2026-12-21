@@ -62,6 +62,7 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
   const bearerToken = opts.bearer ?? randomBytes(24).toString('base64url')
   const dataRoot = opts.dataRoot
   const credentialStore = opts.credentialStore
+  const inFlightByProvider = new Map<string, number>()
 
   /**
    * Persist a refreshed credential when the adapter did not already do so.
@@ -241,6 +242,7 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
         if (lower === 'authorization' || lower === 'host' || lower === 'content-length') continue
         if (lower === 'accept-encoding') continue
         if (lower === 'x-api-key' || lower === 'cookie') continue
+        if (lower === 'x-fatiao-sharing') continue
         if (HOP_BY_HOP.has(lower) || value === undefined) continue
         forwardHeaders[name] = Array.isArray(value) ? value.join(', ') : value
       }
@@ -254,6 +256,7 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
         body,
       }
 
+      inFlightByProvider.set(providerId, (inFlightByProvider.get(providerId) ?? 0) + 1)
       try {
         const activeCred = await getFreshCredential()
         if (!activeCred || activeCred.type !== 'oauth') {
@@ -373,6 +376,9 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
         } else res.destroy(err as Error)
       } finally {
         res.off('close', onClose)
+        const remaining = (inFlightByProvider.get(providerId) ?? 1) - 1
+        if (remaining <= 0) inFlightByProvider.delete(providerId)
+        else inFlightByProvider.set(providerId, remaining)
       }
     })()
   })
@@ -397,5 +403,6 @@ export async function startOAuthGateway(opts: OAuthGatewayOptions): Promise<OAut
           resolve()
         }
       }),
+    getInFlightCount: (providerId: string) => inFlightByProvider.get(providerId) ?? 0,
   }
 }
