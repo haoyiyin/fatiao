@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto'
 import { getSharingSettings, setSharingSettings, type SharingSettings } from '../../../settings/store'
 import { sanitizeOAuthError } from '../types'
 import type { OAuthModelDef, QuotaSnapshot } from '../types'
-import { ELIGIBLE_PROVIDER_IDS, isEligibleProviderId, matchAllSharableModels, modelsCanonicallyEqual } from './modelMatcher'
+import { ELIGIBLE_PROVIDER_IDS, canonicalModelKey, isEligibleProviderId, matchAllSharableModels, modelsCanonicallyEqual, splitEffortSuffix } from './modelMatcher'
 import { executeRelayDispatch, RelayDispatchError } from './relayProtocol'
 import {
   CHATGPT_PROBE_COOLDOWN_MS,
@@ -90,8 +90,39 @@ export type SharingManagerDeps = {
   onProtocolConfig?: (cfg: ProtocolConfigUpdate) => void
   onPassiveResponse?: (providerId: string, res: Response) => Promise<QuotaSnapshot | null>
   getQuotaSnapshot?: (providerId: string) => QuotaSnapshot | undefined
+  /** Local in-process in-flight requests per provider, used for local-first concurrency accounting (issue #60). */
+  getLocalInFlightCount?: (providerId: string) => number
   nowFn?: () => number
   probeCooldownMs?: number
+}
+
+const QUOTA_MODEL_FAMILIES = ['gemini', 'claude', 'gpt', 'deepseek', 'grok', 'minimax', 'kimi', 'qwen'] as const
+
+type PoolCooldown = { until: number; reason: string; pool?: string; models?: string[] }
+
+function quotaBaseModelKey(modelId: string): string {
+  const key = canonicalModelKey(modelId)
+  const split = splitEffortSuffix(key)
+  return split ? split.base : key
+}
+
+function quotaModelMatches(model: string, mapping: SharableModelMapping): boolean {
+  const wanted = quotaBaseModelKey(model)
+  if (!wanted) return false
+  return (
+    wanted === quotaBaseModelKey(mapping.catalogModelId) ||
+    wanted === quotaBaseModelKey(mapping.upstreamModelId)
+  )
+}
+
+function quotaPoolFamilies(pool: string): string[] {
+  const lower = pool.toLowerCase()
+  return QUOTA_MODEL_FAMILIES.filter((family) => lower.includes(family))
+}
+
+function mappingMatchesFamily(mapping: SharableModelMapping, family: string): boolean {
+  const keys = [canonicalModelKey(mapping.catalogModelId), canonicalModelKey(mapping.upstreamModelId)]
+  return keys.some((key) => key === family || key.startsWith(`${family}-`))
 }
 
 const WS_PATH = '/v2/provider/connect'
@@ -247,6 +278,7 @@ export class SharingManager {
   private suspended = false
   private rpmTimestampsByProvider = new Map<string, number[]>()
   private providerCooldowns = new Map<string, { until: number; reason: string }>()
+  private providerPoolCooldowns = new Map<string, PoolCooldown[]>()
   private autoPauseReasons = new Map<string, string>()
   private consecutive403ByProvider = new Map<string, number>()
 
@@ -301,6 +333,49 @@ export class SharingManager {
     return cooldown
   }
 
+  private activePoolCooldowns(providerId: string, now: number): PoolCooldown[] {
+    const list = this.providerPoolCooldowns.get(providerId)
+    if (!list) return []
+    const active = list.filter((entry) => entry && Number.isFinite(entry.until) && entry.until > now)
+    if (active.length > 0) this.providerPoolCooldowns.set(providerId, active)
+    else this.providerPoolCooldowns.delete(providerId)
+    return active
+  }
+
+  private recordPoolCooldowns(providerId: string, entries: PoolCooldown[], now: number): void {
+    const active = this.activePoolCooldowns(providerId, now)
+    const byKey = new Map<string, PoolCooldown>()
+    const keyOf = (entry: PoolCooldown): string =>
+      `${entry.pool ?? ''}|${(entry.models ?? []).map((m) => canonicalModelKey(m)).sort().join(',')}`
+    for (const entry of active) byKey.set(keyOf(entry), entry)
+    for (const entry of entries) {
+      const key = keyOf(entry)
+      const previous = byKey.get(key)
+      if (!previous || entry.until > previous.until) byKey.set(key, { ...entry })
+    }
+    this.providerPoolCooldowns.set(providerId, [...byKey.values()])
+  }
+
+  /**
+   * True when a mapping is blocked either by a provider-wide cooldown or by a
+   * pool/model-scoped quota cooldown. Healthy pools of the same provider stay
+   * routable (issue #55).
+   */
+  isMappingInQuotaCooldown(mapping: SharableModelMapping, now: number): boolean {
+    if (this.activeCooldown(mapping.adapterId, now)) return true
+    for (const entry of this.activePoolCooldowns(mapping.adapterId, now)) {
+      if (entry.models && entry.models.length > 0) {
+        if (entry.models.some((m) => quotaModelMatches(m, mapping))) return true
+        continue
+      }
+      if (entry.pool) {
+        const families = quotaPoolFamilies(entry.pool)
+        if (families.some((family) => mappingMatchesFamily(mapping, family))) return true
+      }
+    }
+    return false
+  }
+
   private autoPauseReasonFor(providerId: string, now: number): string | undefined {
     const breaker = this.autoPauseReasons.get(providerId)
     if (breaker) return breaker
@@ -309,28 +384,72 @@ export class SharingManager {
 
   /**
    * Passive quota high-water protection: a non-aside window at >=95% (or
-   * rejected) with a future reset backs the provider off until that reset,
-   * bounded to at most 24h so a bogus far-future timestamp cannot strand it.
+   * rejected) with a future reset backs off until that reset, bounded to at
+   * most 24h so a bogus far-future timestamp cannot strand it. Provider-wide
+   * windows cool the whole provider; pool/model-scoped windows only cool their
+   * own pool unless every pool is exhausted (issue #55).
    */
   evaluateQuotaBackoff(providerId: string, snapshot: QuotaSnapshot | null | undefined): boolean {
-    if (!snapshot || !Array.isArray(snapshot.windows)) return false
     const now = this.now()
-    let until = 0
-    for (const w of snapshot.windows) {
-      if (!w || w.aside === true) continue
-      const usedRaw = typeof w.used === 'number' ? w.used : Number(w.used)
-      const high = (Number.isFinite(usedRaw) && usedRaw >= 95) || w.status === 'rejected'
-      if (!high || !w.resetsAt) continue
-      const resetMs = Date.parse(w.resetsAt)
-      if (!Number.isFinite(resetMs) || resetMs <= now) continue
-      if (resetMs > until) until = resetMs
+    if (snapshot && Array.isArray(snapshot.windows)) {
+      let providerWideUntil = 0
+      let hasPoolScoped = false
+      const scopeExhausted = new Map<string, boolean>()
+      const exhaustedPools: PoolCooldown[] = []
+      for (const w of snapshot.windows) {
+        if (!w || w.aside === true) continue
+        const usedRaw = typeof w.used === 'number' ? w.used : Number(w.used)
+        const high = (Number.isFinite(usedRaw) && usedRaw >= 95) || w.status === 'rejected'
+        const pool = typeof w.pool === 'string' && w.pool.trim() !== '' ? w.pool.trim() : undefined
+        const models = Array.isArray(w.models)
+          ? w.models.filter((m): m is string => typeof m === 'string' && m.trim() !== '').map((m) => m.trim())
+          : []
+        const poolScoped = pool !== undefined || models.length > 0
+        let until = 0
+        if (high && w.resetsAt) {
+          const resetMs = Date.parse(w.resetsAt)
+          if (Number.isFinite(resetMs) && resetMs > now) {
+            until = Math.min(resetMs, now + 24 * 60 * 60 * 1000)
+          }
+        }
+        if (!poolScoped) {
+          if (until > providerWideUntil) providerWideUntil = until
+          continue
+        }
+        hasPoolScoped = true
+        const scopeKey = pool !== undefined
+          ? `pool:${pool.toLowerCase()}`
+          : `models:${models.map((m) => canonicalModelKey(m)).sort().join(',')}`
+        const exhausted = until > now
+        scopeExhausted.set(scopeKey, (scopeExhausted.get(scopeKey) ?? false) || exhausted)
+        if (exhausted) {
+          exhaustedPools.push({
+            until,
+            reason: 'quota_threshold',
+            ...(pool !== undefined ? { pool } : {}),
+            ...(models.length > 0 ? { models } : {}),
+          })
+        }
+      }
+      const allPoolsExhausted =
+        hasPoolScoped &&
+        scopeExhausted.size > 0 &&
+        [...scopeExhausted.values()].every((value) => value)
+      let providerUntil = providerWideUntil
+      if (allPoolsExhausted) {
+        for (const entry of exhaustedPools) if (entry.until > providerUntil) providerUntil = entry.until
+      }
+      if (providerUntil > now) {
+        const existing = this.providerCooldowns.get(providerId)
+        const nextUntil = existing && existing.until > providerUntil ? existing.until : providerUntil
+        this.providerCooldowns.set(providerId, { until: nextUntil, reason: 'quota_threshold' })
+      } else if (exhaustedPools.length > 0) {
+        this.recordPoolCooldowns(providerId, exhaustedPools, now)
+      }
     }
-    if (until <= now) return false
-    const boundedUntil = Math.min(until, now + 24 * 60 * 60 * 1000)
-    const existing = this.providerCooldowns.get(providerId)
-    const nextUntil = existing && existing.until > boundedUntil ? existing.until : boundedUntil
-    this.providerCooldowns.set(providerId, { until: nextUntil, reason: 'quota_threshold' })
-    return true
+    this.activeCooldown(providerId, now)
+    const pools = this.activePoolCooldowns(providerId, now)
+    return this.providerCooldowns.has(providerId) || pools.length > 0
   }
 
   private async resolveOriginAndToken(): Promise<{ token: string; origin: string }> {
@@ -464,10 +583,14 @@ export class SharingManager {
   private buildSyncModels(settings: SharingSettings): Array<{ modelId: string; vendors: string[]; supportsStreaming: boolean; supportsTools: boolean; maxConcurrency: number }> {
     const paused = settings.pausedProviders ?? {}
     const chatgptDowngraded = settings.chatgptDowngrade?.downgraded === true
+    const now = this.now()
     const grouped = new Map<string, Set<string>>()
     for (const mapping of this.mappings) {
       if (paused[mapping.adapterId] === true) continue
       if (mapping.adapterId === 'chatgpt-api' && chatgptDowngraded) continue
+      const quotaSnap = this.deps.getQuotaSnapshot?.(mapping.adapterId)
+      if (quotaSnap) this.evaluateQuotaBackoff(mapping.adapterId, quotaSnap)
+      if (this.isMappingInQuotaCooldown(mapping, now)) continue
       let adapters = grouped.get(mapping.catalogModelId)
       if (!adapters) { adapters = new Set<string>(); grouped.set(mapping.catalogModelId, adapters) }
       adapters.add(mapping.adapterId)
@@ -674,12 +797,14 @@ export class SharingManager {
       const adapterId = candidate.adapterId
       const quotaSnap = this.deps.getQuotaSnapshot?.(adapterId)
       if (quotaSnap) this.evaluateQuotaBackoff(adapterId, quotaSnap)
-      if (this.activeCooldown(adapterId, now)) {
+      if (this.isMappingInQuotaCooldown(candidate, now)) {
         busyMessage = busyMessage ?? 'provider temporarily cooling down'
         continue
       }
       const limits = this.limitsFromSettings(settings, adapterId)
-      if ((this.inFlightByProvider.get(adapterId) ?? 0) >= limits.maxConcurrency) {
+      const localInFlight = Math.max(0, this.deps.getLocalInFlightCount?.(adapterId) ?? 0)
+      const sharingInFlight = this.inFlightByProvider.get(adapterId) ?? 0
+      if (localInFlight + sharingInFlight >= limits.maxConcurrency) {
         busyMessage = 'provider concurrency limit reached'
         continue
       }
@@ -889,7 +1014,11 @@ export class SharingManager {
       const signedIn = src?.signedIn === true
       const locked = providerId === 'chatgpt-api' && chatgptDowngraded
       const paused = pausedMap[providerId] === true || locked
-      const matched = this.mappings.filter((m) => m.adapterId === providerId).map((m) => m.catalogModelId)
+      const quotaSnap = this.deps.getQuotaSnapshot?.(providerId)
+      if (quotaSnap) this.evaluateQuotaBackoff(providerId, quotaSnap)
+      const matched = this.mappings
+        .filter((m) => m.adapterId === providerId && !this.isMappingInQuotaCooldown(m, now))
+        .map((m) => m.catalogModelId)
       const uniq = [...new Set(matched)]
       const limits = this.limitsFromSettings(settings, providerId)
       const autoPauseReason = this.autoPauseReasonFor(providerId, now)
@@ -1101,6 +1230,7 @@ export class SharingManager {
     if (!paused) {
       this.autoPauseReasons.delete(providerId)
       this.providerCooldowns.delete(providerId)
+      this.providerPoolCooldowns.delete(providerId)
     }
     let enabled = current.enabled === true
     if (!paused && !enabled) {

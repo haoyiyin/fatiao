@@ -76,6 +76,57 @@ deep(matchSharableModels('deepseek-oauth', [{ id: 'claude-sonnet-4.6', name: 'Cl
   eq(m.find((x) => x.upstreamModelId === 'openai/gpt-6.3-astra')?.catalogModelId, 'gpt-6.3-astra')
   eq(m.find((x) => x.upstreamModelId === 'deepseek/deepseek-v4.1-flash')?.catalogModelId, 'deepseek-v4.1-flash')
 }
+// #53: Antigravity effort-suffixed upstream ids map to canonical base catalog entries
+{
+  const catalog = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'claude-opus-5-5', 'claude-sonnet-5-5']
+  const variants = [
+    { id: 'gemini-4-neon-xhigh' },
+    { id: 'gemini-4-neon-low' },
+    { id: 'gemini-4-neon-high' },
+    { id: 'gemini-4-neon-medium' },
+  ]
+  const m = matchSharableModels('google-antigravity-acp', variants, catalog)
+  eq(m.length, 1)
+  eq(m[0].catalogModelId, 'gemini-4-neon')
+  eq(m[0].upstreamModelId, 'gemini-4-neon-medium')
+  const reversed = matchSharableModels('google-antigravity-acp', [...variants].reverse(), catalog)
+  eq(reversed[0].upstreamModelId, 'gemini-4-neon-medium', 'effort selection is input-order independent')
+  // exact un-suffixed wins over all effort variants
+  const exact = matchSharableModels('google-antigravity-acp', [{ id: 'gemini-4-neon-medium' }, { id: 'gemini-4-neon' }], catalog)
+  eq(exact[0].upstreamModelId, 'gemini-4-neon')
+  // priority: medium > high > low > xhigh
+  eq(matchSharableModels('google-antigravity-acp', [{ id: 'gemini-4-neon-low' }, { id: 'gemini-4-neon-high' }], catalog)[0].upstreamModelId, 'gemini-4-neon-high')
+  eq(matchSharableModels('google-antigravity-acp', [{ id: 'gemini-4-neon-xhigh' }, { id: 'gemini-4-neon-low' }], catalog)[0].upstreamModelId, 'gemini-4-neon-low')
+  // Claude variants keep exact tier/version and chosen upstream id
+  const claude = matchSharableModels('google-antigravity-acp', [{ id: 'claude-sonnet-5-5-high' }, { id: 'claude-opus-5-5-medium' }], catalog)
+  eq(claude.find((x) => x.catalogModelId === 'claude-sonnet-5-5')?.upstreamModelId, 'claude-sonnet-5-5-high')
+  eq(claude.find((x) => x.catalogModelId === 'claude-opus-5-5')?.upstreamModelId, 'claude-opus-5-5-medium')
+  // never cross-map tiers/versions
+  deep(matchSharableModels('google-antigravity-acp', [{ id: 'claude-sonnet-5-5-high' }], ['claude-opus-5-5']), [])
+  deep(matchSharableModels('google-antigravity-acp', [{ id: 'gemini-4-neon-high' }], ['gemini-4-carbon']), [])
+  // distinct variants / date-pinned ids never collapse onto the base model
+  deep(matchSharableModels('google-antigravity-acp', [{ id: 'gemini-4-neon-preview' }], ['gemini-4-neon']), [])
+  deep(matchSharableModels('google-antigravity-acp', [{ id: 'gemini-4-neon-free' }], ['gemini-4-neon']), [])
+  deep(matchSharableModels('google-antigravity-acp', [{ id: 'gemini-4-neon-20260101' }], ['gemini-4-neon']), [])
+  // effort stripping is Antigravity-only
+  deep(matchSharableModels('chatgpt-api', [{ id: 'gpt-5.5-medium' }], ['gpt-5.5']), [])
+  // live `agy models` style full list picks one deterministic variant per base model
+  const full = matchSharableModels(
+    'google-antigravity-acp',
+    [
+      ...['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh'],
+      ...['gemini-4-carbon-low', 'gemini-4-carbon-medium', 'gemini-4-carbon-high'],
+      ...['gemini-4-hydrogen-low', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh'],
+      ...['claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high'],
+      ...['claude-sonnet-5-5-low', 'claude-sonnet-5-5-medium', 'claude-sonnet-5-5-high'],
+    ].map((id) => ({ id })),
+    catalog,
+  )
+  eq(full.length, 5)
+  eq(full.find((x) => x.catalogModelId === 'gemini-4-carbon')?.upstreamModelId, 'gemini-4-carbon-medium')
+  eq(full.find((x) => x.catalogModelId === 'gemini-4-hydrogen')?.upstreamModelId, 'gemini-4-hydrogen-medium')
+}
+
 // exactly the 4 eligible providers may map; former providers are excluded
 {
   const ids = ['chatgpt-api', 'google-antigravity-acp', 'deepseek-oauth', 'omp-pass']
@@ -636,6 +687,249 @@ try {
     } finally {
       rmSync(tmpBad, { recursive: true, force: true })
     }
+  }
+
+  // ── #55 pool/model-scoped quota backoff keeps healthy pools routable ──
+  {
+    const poolFrames = []
+    const syncPayloads = []
+    const dispatchBodies = []
+    const poolSettings = {
+      enabled: true,
+      pausedProviders: {},
+      maxConcurrencyPerProvider: 3,
+      providerLimits: { 'google-antigravity-acp': { maxConcurrency: 3, maxRpm: 100 } },
+    }
+    const poolNow = Date.now()
+    const resetAt = new Date(poolNow + 60 * 60 * 1000).toISOString()
+    let poolSnapshot = {
+      providerId: 'google-antigravity-acp',
+      status: 'ok',
+      source: 'active',
+      windows: [
+        { id: 'claude-pool', name: 'Claude and GPT models', used: 100, status: 'rejected', resetsAt: resetAt, pool: 'Claude and GPT models' },
+        { id: 'gemini-pool', name: 'Gemini Models', used: 0, status: 'ok', pool: 'Gemini Models' },
+      ],
+    }
+    const poolCatalog = ['gemini-4-neon', 'claude-opus-5-5', 'claude-sonnet-5-5']
+    const poolAdapterModels = [
+      { id: 'gemini-4-neon-low', api: 'openai-completions' },
+      { id: 'gemini-4-neon-medium', api: 'openai-completions' },
+      { id: 'gemini-4-neon-high', api: 'openai-completions' },
+      { id: 'gemini-4-neon-xhigh', api: 'openai-completions' },
+      { id: 'claude-opus-5-5-low', api: 'openai-completions' },
+      { id: 'claude-opus-5-5-medium', api: 'openai-completions' },
+      { id: 'claude-opus-5-5-high', api: 'openai-completions' },
+      { id: 'claude-sonnet-5-5-medium', api: 'openai-completions' },
+    ]
+    const poolMgr = new SharingManager({
+      dataRoot: tmp,
+      credentialStore: {
+        read: async () => undefined,
+        modify: async (_id, fn) => fn(undefined),
+        delete: async () => {},
+      },
+      origin,
+      getAccessToken: async () => ({ accessToken: 'tok', origin }),
+      listProviders: async () => [{ providerId: 'google-antigravity-acp', displayName: 'Antigravity', signedIn: true, defaultApi: 'openai-completions' }],
+      listAdapterModels: async () => poolAdapterModels,
+      getCredential: async () => ({ access: 'tok' }),
+      callAdapter: async (_providerId, { body }) => {
+        const parsed = JSON.parse(new TextDecoder().decode(body))
+        dispatchBodies.push(parsed)
+        return new Response(JSON.stringify({
+          id: 'chatcmpl-pool',
+          object: 'chat.completion',
+          created: 1,
+          model: parsed.model,
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      },
+      fetchFn: async (url, init) => {
+        const u = String(url)
+        if (u.includes('/v2/provider/desktop/status')) {
+          return new Response(JSON.stringify({ sharableModels: poolCatalog }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (u.includes('/v2/provider/desktop/sync')) {
+          syncPayloads.push(JSON.parse(String(init?.body ?? '{}')))
+          return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+      },
+      getQuotaSnapshot: (providerId) => providerId === 'google-antigravity-acp' ? poolSnapshot : undefined,
+      getSettings: () => poolSettings,
+      setSettings: (partial) => {
+        Object.assign(poolSettings, partial)
+        if (partial.pausedProviders) poolSettings.pausedProviders = { ...poolSettings.pausedProviders, ...partial.pausedProviders }
+        return poolSettings
+      },
+      nowFn: () => poolNow,
+    })
+    poolMgr.ws = { readyState: 1, send: (s) => poolFrames.push(JSON.parse(s)) }
+    await poolMgr.fetchServerStatus(true)
+    const mappings = poolMgr.getMappings()
+    eq(mappings.find((m) => m.catalogModelId === 'gemini-4-neon')?.upstreamModelId, 'gemini-4-neon-medium')
+    eq(mappings.find((m) => m.catalogModelId === 'claude-opus-5-5')?.upstreamModelId, 'claude-opus-5-5-medium')
+    // sync excludes exhausted Claude/GPT pool but still advertises healthy Gemini pool
+    await poolMgr.sync()
+    const poolSync = syncPayloads[syncPayloads.length - 1]
+    ok(poolSync.models.some((m) => m.modelId === 'gemini-4-neon'), 'healthy Gemini pool still synced')
+    ok(!poolSync.models.some((m) => m.modelId === 'claude-opus-5-5' || m.modelId === 'claude-sonnet-5-5'), 'exhausted Claude/GPT pool models excluded from sync')
+    // healthy pool dispatch succeeds and forwards the chosen effort variant
+    await poolMgr.handlePlatformRequest({ request_id: 'pool-gemini', vendor: 'openai', model_id: 'gemini-4-neon', body: { model: 'gemini-4-neon', messages: [], stream: false } })
+    ok(poolFrames.some((f) => f.type === 'provider.response' && f.request_id === 'pool-gemini'), 'Gemini pool dispatch succeeded')
+    ok(dispatchBodies.some((b) => b.model === 'gemini-4-neon-medium'), 'upstream effort variant forwarded')
+    // exhausted pool dispatch is busy while provider itself is not globally cooled
+    await poolMgr.handlePlatformRequest({ request_id: 'pool-claude', vendor: 'openai', model_id: 'claude-opus-5-5', body: { model: 'claude-opus-5-5', messages: [], stream: false } })
+    const claudeErr = poolFrames.find((f) => f.type === 'provider.error' && f.request_id === 'pool-claude')
+    eq(claudeErr?.code, 'busy')
+    eq(claudeErr?.message, 'provider temporarily cooling down')
+    const poolStatus = await poolMgr.getStatus()
+    const anti = poolStatus.providers.find((p) => p.providerId === 'google-antigravity-acp')
+    eq(anti.state, 'on')
+    eq(anti.autoPauseReason, undefined)
+    ok(anti.matchedModels.includes('gemini-4-neon'), 'healthy pool model remains listed')
+    ok(!anti.matchedModels.includes('claude-opus-5-5'), 'cooled pool model omitted from status')
+    // when every pool is exhausted the whole provider cools down
+    poolSnapshot = {
+      ...poolSnapshot,
+      windows: [
+        poolSnapshot.windows[0],
+        { id: 'gemini-pool', name: 'Gemini Models', used: 97, status: 'rejected', resetsAt: resetAt, pool: 'Gemini Models' },
+      ],
+    }
+    const allPoolsStatus = await poolMgr.getStatus()
+    const antiAll = allPoolsStatus.providers.find((p) => p.providerId === 'google-antigravity-acp')
+    eq(antiAll.autoPauseReason, 'quota_threshold')
+    deep(antiAll.matchedModels, [])
+    await poolMgr.handlePlatformRequest({ request_id: 'pool-all-busy', vendor: 'openai', model_id: 'gemini-4-neon', body: { model: 'gemini-4-neon', messages: [], stream: false } })
+    const allBusy = poolFrames.find((f) => f.type === 'provider.error' && f.request_id === 'pool-all-busy')
+    eq(allBusy?.code, 'busy')
+    eq(allBusy?.message, 'provider temporarily cooling down')
+  }
+
+  // #55: provider-wide window (no pool/models) still cools the entire provider
+  {
+    const wideFrames = []
+    let wideDispatchCount = 0
+    const wideNow = Date.now()
+    const wideSettings = {
+      enabled: true,
+      pausedProviders: {},
+      maxConcurrencyPerProvider: 3,
+      providerLimits: { 'chatgpt-api': { maxConcurrency: 3, maxRpm: 100 } },
+    }
+    const wideSnapshot = {
+      providerId: 'chatgpt-api',
+      status: 'ok',
+      source: 'passive',
+      windows: [{ id: '5h', name: '5h', used: 96, status: 'rejected', resetsAt: new Date(wideNow + 60 * 60 * 1000).toISOString() }],
+    }
+    const wideMgr = new SharingManager({
+      dataRoot: tmp,
+      credentialStore: {
+        read: async () => undefined,
+        modify: async (_id, fn) => fn(undefined),
+        delete: async () => {},
+      },
+      origin,
+      getAccessToken: async () => ({ accessToken: 'tok', origin }),
+      listProviders: async () => [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, defaultApi: 'openai-responses' }],
+      listAdapterModels: async () => [{ id: 'gpt-5.5', api: 'openai-responses' }],
+      getCredential: async () => ({ access: 'tok' }),
+      callAdapter: async () => { wideDispatchCount += 1; return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }) },
+      fetchFn: async (url) => {
+        const u = String(url)
+        if (u.includes('/v2/provider/desktop/status')) {
+          return new Response(JSON.stringify({ sharableModels: ['gpt-5.5'] }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+      },
+      getQuotaSnapshot: (providerId) => providerId === 'chatgpt-api' ? wideSnapshot : undefined,
+      getSettings: () => wideSettings,
+      setSettings: (partial) => Object.assign(wideSettings, partial),
+      nowFn: () => wideNow,
+    })
+    wideMgr.ws = { readyState: 1, send: (s) => wideFrames.push(JSON.parse(s)) }
+    await wideMgr.fetchServerStatus(true)
+    await wideMgr.handlePlatformRequest({ request_id: 'wide-1', vendor: 'openai', model_id: 'gpt-5.5', body: { model: 'gpt-5.5', messages: [], stream: false } })
+    const wideErr = wideFrames.find((f) => f.type === 'provider.error' && f.request_id === 'wide-1')
+    eq(wideErr?.code, 'busy')
+    eq(wideErr?.message, 'provider temporarily cooling down')
+    eq(wideDispatchCount, 0)
+    const wideStatus = await wideMgr.getStatus()
+    eq(wideStatus.providers.find((p) => p.providerId === 'chatgpt-api').autoPauseReason, 'quota_threshold')
+  }
+
+  // ── #60 local-first combined concurrency limit ──
+  {
+    const concFrames = []
+    let localInFlight = 1
+    let activeCalls = 0
+    const gateResolvers = []
+    const concSettings = {
+      enabled: true,
+      pausedProviders: {},
+      maxConcurrencyPerProvider: 3,
+      providerLimits: { 'chatgpt-api': { maxConcurrency: 3, maxRpm: 100 } },
+    }
+    const concMgr = new SharingManager({
+      dataRoot: tmp,
+      credentialStore: {
+        read: async () => undefined,
+        modify: async (_id, fn) => fn(undefined),
+        delete: async () => {},
+      },
+      origin,
+      getAccessToken: async () => ({ accessToken: 'tok', origin }),
+      listProviders: async () => [{ providerId: 'chatgpt-api', displayName: 'ChatGPT', signedIn: true, defaultApi: 'openai-completions' }],
+      listAdapterModels: async () => [{ id: 'gpt-5.5', api: 'openai-completions' }],
+      getCredential: async () => ({ access: 'tok' }),
+      getLocalInFlightCount: () => localInFlight,
+      callAdapter: async () => {
+        activeCalls += 1
+        await new Promise((resolve) => gateResolvers.push(resolve))
+        return new Response(JSON.stringify({
+          id: 'chatcmpl-conc',
+          object: 'chat.completion',
+          created: 1,
+          model: 'gpt-5.5',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      },
+      fetchFn: async (url) => {
+        const u = String(url)
+        if (u.includes('/v2/provider/desktop/status')) {
+          return new Response(JSON.stringify({ sharableModels: ['gpt-5.5'] }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } })
+      },
+      getSettings: () => concSettings,
+      setSettings: (partial) => Object.assign(concSettings, partial),
+    })
+    concMgr.ws = { readyState: 1, send: (s) => concFrames.push(JSON.parse(s)) }
+    await concMgr.fetchServerStatus(true)
+    const req = (request_id) => ({ request_id, vendor: 'openai', model_id: 'gpt-5.5', body: { model: 'gpt-5.5', messages: [], stream: false } })
+    const p1 = concMgr.handlePlatformRequest(req('conc-1'))
+    const p2 = concMgr.handlePlatformRequest(req('conc-2'))
+    await waitFor(() => activeCalls === 2)
+    await concMgr.handlePlatformRequest(req('conc-3'))
+    const concErr = concFrames.find((f) => f.type === 'provider.error' && f.request_id === 'conc-3')
+    eq(concErr?.code, 'busy')
+    eq(concErr?.message, 'provider concurrency limit reached')
+    eq(activeCalls, 2, 'local 1 + sharing 2 reaches maxConcurrency 3')
+    localInFlight = 3
+    await concMgr.handlePlatformRequest(req('conc-4'))
+    const concErr4 = concFrames.find((f) => f.type === 'provider.error' && f.request_id === 'conc-4')
+    eq(concErr4?.code, 'busy')
+    eq(concErr4?.message, 'provider concurrency limit reached')
+    eq(activeCalls, 2, 'P2P yields immediately when local in-flight fills concurrency')
+    for (const resolve of gateResolvers.splice(0)) resolve()
+    await Promise.all([p1, p2])
+    ok(concFrames.some((f) => f.type === 'provider.response' && f.request_id === 'conc-1'), 'first P2P dispatch completes')
+    ok(concFrames.some((f) => f.type === 'provider.response' && f.request_id === 'conc-2'), 'second P2P dispatch completes')
   }
 
   // IPC + preload wiring (source pins)

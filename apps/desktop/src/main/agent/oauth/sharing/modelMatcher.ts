@@ -104,6 +104,20 @@ function normalizeNativeApi(api: unknown, fallback: string): NativeApi {
   return 'openai-completions'
 }
 
+const EFFORT_PREFERENCE: Record<string, number> = {
+  medium: 1,
+  high: 2,
+  low: 3,
+  xhigh: 4,
+}
+
+/** Split a canonical model key into base + trailing reasoning-effort suffix. */
+export function splitEffortSuffix(canonicalKey: string): { base: string; effort: string } | null {
+  const match = /^(.*)-(low|medium|high|xhigh)$/i.exec(canonicalKey)
+  if (!match || !match[1]) return null
+  return { base: match[1], effort: match[2].toLowerCase() }
+}
+
 /**
  * Match one adapter's model list against the server's sharable catalog.
  * `adapterModels` items may be OAuthModelDef (with `api`) or bare strings.
@@ -123,8 +137,8 @@ export function matchSharableModels(
     const key = canonicalModelKey(entry.id)
     if (key && !catalog.has(key)) catalog.set(key, entry)
   }
-  const out: SharableModelMapping[] = []
-  const seen = new Set<string>()
+  const chosen = new Map<string, { mapping: SharableModelMapping; priority: number }>()
+  const isAntigravity = adapterId === 'google-antigravity-acp'
   for (const m of adapterModels ?? []) {
     const upstreamId = typeof m === 'string' ? m : m.id
     if (!upstreamId) continue
@@ -133,7 +147,21 @@ export function matchSharableModels(
     if (cost && Number(cost.input ?? 0) === 0 && Number(cost.output ?? 0) === 0 && (cost.input !== undefined || cost.output !== undefined)) {
       // Many adapters report 0 cost placeholders; only skip when explicitly free via entry. Keep: catalog is authority.
     }
-    let hit = catalog.get(canonicalModelKey(upstreamId))
+    const upstreamKey = canonicalModelKey(upstreamId)
+    let hit = catalog.get(upstreamKey)
+    let priority = 0
+    if (!hit && isAntigravity) {
+      // `agy models` emits effort-suffixed ids (gemini-4-neon-medium, …)
+      // while the sharable catalog advertises the canonical base id.
+      const effort = splitEffortSuffix(upstreamKey)
+      if (effort) {
+        const baseHit = catalog.get(effort.base)
+        if (baseHit) {
+          hit = baseHit
+          priority = EFFORT_PREFERENCE[effort.effort] ?? 5
+        }
+      }
+    }
     if (!hit && typeof m === 'object' && m !== null) {
       const name = (m as { name?: unknown }).name
       if (
@@ -143,19 +171,32 @@ export function matchSharableModels(
         nameFallbackIsSafe(upstreamId, name)
       ) {
         hit = catalog.get(canonicalModelKey(name))
+        if (hit) priority = 5
       }
     }
-    if (!hit || seen.has(hit.id)) continue
-    seen.add(hit.id)
+    if (!hit) continue
+    const existing = chosen.get(hit.id)
+    if (existing) {
+      if (!isAntigravity) continue
+      // Deterministic preference: exact > medium > high > low > xhigh;
+      // ties resolve lexicographically by upstream id regardless of input order.
+      if (priority > existing.priority) continue
+      if (priority === existing.priority && upstreamId >= existing.mapping.upstreamModelId) continue
+    }
     const vendor = hit.vendor === 'anthropic' || hit.vendor === 'openai' ? hit.vendor : undefined
-    out.push({
-      catalogModelId: hit.id,
-      upstreamModelId: upstreamId,
-      adapterId,
-      nativeApi: normalizeNativeApi((m as { api?: string }).api, adapterDefaultApi ?? ''),
-      ...(vendor ? { vendor } : {}),
+    chosen.set(hit.id, {
+      priority,
+      mapping: {
+        catalogModelId: hit.id,
+        upstreamModelId: upstreamId,
+        adapterId,
+        nativeApi: normalizeNativeApi((m as { api?: string }).api, adapterDefaultApi ?? ''),
+        ...(vendor ? { vendor } : {}),
+      },
     })
   }
+  const out = [...chosen.values()].map((entry) => entry.mapping)
+  if (isAntigravity) out.sort((a, b) => a.catalogModelId.localeCompare(b.catalogModelId))
   return out
 }
 

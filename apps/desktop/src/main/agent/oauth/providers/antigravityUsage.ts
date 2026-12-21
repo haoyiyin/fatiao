@@ -262,6 +262,9 @@ export function parseAntigravityUsageReport(rawStdout: string): QuotaSnapshot {
 
     if (validBuckets.some(hasExplicitWindow)) {
       const shortGroup = shortGroupLabel(groupName)
+      const explicitModels = validBuckets
+        .map((b) => stringField(b, ['model_id', 'modelId']))
+        .filter((m): m is string => typeof m === 'string' && m.length > 0)
       for (const bucket of validBuckets) {
         const frac = remainingFractionOf(bucket) ?? 1
         const used = Math.round((1 - Math.max(0, Math.min(1, frac))) * 10000) / 100
@@ -279,6 +282,7 @@ export function parseAntigravityUsageReport(rawStdout: string): QuotaSnapshot {
           limit: 100,
           status: used >= 100 ? 'rejected' : used >= 80 ? 'warn' : 'ok',
           pool: groupName,
+          ...(explicitModels.length > 0 ? { models: explicitModels } : {}),
         })
       }
       continue
