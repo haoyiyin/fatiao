@@ -561,7 +561,7 @@ export function createAntigravityAcpAdapter(opts?: {
       try {
         const dataRoot = resolveDataRoot(ctx)
         const binaryPath = await ensureAgyBinary(dataRoot, ctx?.signal)
-        const output = await runAgyCommand(binaryPath, ['models'], ctx?.signal, customSpawn, 15_000, 524_288)
+        const output = await runAgyCommand(binaryPath, ['models'], ctx?.signal, customSpawn, 25_000, 524_288)
         const parsed = parseAntigravityModelsOutput(output.stdout.join('\n'))
         if (parsed.length > 0) return parsed
       } catch {

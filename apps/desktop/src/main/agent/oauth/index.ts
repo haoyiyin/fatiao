@@ -575,6 +575,8 @@ export async function buildWorkerOAuthBridge(): Promise<WorkerOAuthBridge | unde
 
 /** Per-phase ceiling for `/models` network calls (refresh + discovery are sequential cross-region HTTPS). */
 const OAUTH_LIST_MODELS_PHASE_TIMEOUT_MS = 12_000
+/** Antigravity ACP cold-starts `agy models` (~10-15s); allow 30s with headroom to fall back. */
+const OAUTH_ACP_LIST_MODELS_PHASE_TIMEOUT_MS = 30_000
 
 /**
  * Run one network phase under its own abort budget linked to the caller's signal.
@@ -665,6 +667,8 @@ export async function discoverProviderModels(
   }
 
   const parentSignal = opts?.signal
+  const listPhaseTimeoutMs =
+    adapter.id === 'google-antigravity-acp' ? OAUTH_ACP_LIST_MODELS_PHASE_TIMEOUT_MS : OAUTH_LIST_MODELS_PHASE_TIMEOUT_MS
   const dataRoot = _dataRoot ?? ''
   let cred = oauthCred
   let didRefresh = false
@@ -682,7 +686,7 @@ export async function discoverProviderModels(
   }
   let models: OAuthModelDef[] = []
   try {
-    models = (await withOperationTimeout(parentSignal, OAUTH_LIST_MODELS_PHASE_TIMEOUT_MS, (signal) =>
+    models = (await withOperationTimeout(parentSignal, listPhaseTimeoutMs, (signal) =>
       adapter.listModels?.({ dataRoot, signal }, cred) ?? Promise.resolve([]))) ?? []
   } catch (err) {
     // A token that looked fresh locally can still be rejected upstream (401).
@@ -692,7 +696,7 @@ export async function discoverProviderModels(
         cred = await withOperationTimeout(parentSignal, OAUTH_LIST_MODELS_TIMEOUT_MS, (signal) =>
           refreshInFlight(adapter, { dataRoot, signal }, cred))
         didRefresh = true
-        models = (await withOperationTimeout(parentSignal, OAUTH_LIST_MODELS_PHASE_TIMEOUT_MS, (signal) =>
+        models = (await withOperationTimeout(parentSignal, listPhaseTimeoutMs, (signal) =>
           adapter.listModels?.({ dataRoot, signal }, cred) ?? Promise.resolve([]))) ?? []
       } catch {
         models = []

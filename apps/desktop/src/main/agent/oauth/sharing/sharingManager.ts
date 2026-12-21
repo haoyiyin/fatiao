@@ -562,12 +562,13 @@ export class SharingManager {
 
   private async rebuildMappings(): Promise<SharableModelMapping[]> {
     const providers = await this.deps.listProviders()
-    const adapters: { id: string; defaultApi?: string; models: OAuthModelDef[] }[] = []
-    for (const p of providers) {
-      if (!isEligibleProviderId(p.providerId) || !p.signedIn) continue
-      const models = await this.deps.listAdapterModels(p.providerId).catch(() => [])
-      adapters.push({ id: p.providerId, defaultApi: p.defaultApi, models: models ?? [] })
-    }
+    const eligible = providers.filter((p) => isEligibleProviderId(p.providerId) && p.signedIn)
+    const adapters = await Promise.all(
+      eligible.map(async (p) => {
+        const models = await this.deps.listAdapterModels(p.providerId).catch(() => [])
+        return { id: p.providerId, defaultApi: p.defaultApi, models: models ?? [] }
+      }),
+    )
     const sharable = this.cached?.sharableModels ?? []
     this.mappings = matchAllSharableModels(adapters, sharable as never[])
     return this.mappings
