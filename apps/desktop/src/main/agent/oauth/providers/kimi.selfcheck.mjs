@@ -117,6 +117,91 @@ test('parseKimiUsageResponse: invalid payload -> error', () => {
   assert.strictEqual(snap.status, 'error')
 })
 
+test('parseKimiUsageResponse: live Kimi Plus limits[] 300m + usages monthly', () => {
+  const payload = {
+    limits: [
+      {
+        window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' },
+        detail: { limit: '100', used: '1', remaining: '99', resetTime: '2026-12-21T17:48:24.715335Z' },
+      },
+    ],
+    usages: {
+      limit_5h: { used_ratio: 0.0079, reset_time: '2026-12-21T17:48:24Z' },
+      limit_month_total: { used_ratio: 0.0006, reset_time: '2027-01-21T00:00:00Z' },
+      limit_month_code: { used_ratio: 0.0006, reset_time: '2027-01-21T00:00:00Z' },
+    },
+  }
+  const snap = parseKimiUsageResponse(payload)
+  assert.strictEqual(snap.status, 'ok')
+  assert.strictEqual(snap.windows.length, 2)
+  const first = snap.windows[0]
+  assert.strictEqual(first.name, '5h')
+  assert.strictEqual(first.used, 1)
+  assert.strictEqual(first.limit, 100)
+  assert.strictEqual(first.spanSeconds, 18000)
+  const monthly = snap.windows[1]
+  assert.strictEqual(monthly.id, 'kimi-monthly')
+  assert.strictEqual(monthly.name, 'Monthly')
+  assert.strictEqual(monthly.unit, 'MONTH')
+  assert.strictEqual(monthly.limit, 100)
+  assert.strictEqual(monthly.used, 0.1)
+  assert.ok(monthly.resetsAt?.includes('2027-01-21'))
+})
+
+test('parseKimiUsageResponse: monthly quota exhaustion surfaces rejected', () => {
+  const payload = {
+    limits: [
+      {
+        window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' },
+        detail: { limit: '100', used: '5', remaining: '95', resetTime: '2026-12-21T17:48:24Z' },
+      },
+    ],
+    usages: {
+      limit_month_code: { used_ratio: 1, reset_time: '2027-01-21T00:00:00Z' },
+      limit_month_total: { used_ratio: 0.2, reset_time: '2027-01-21T00:00:00Z' },
+    },
+  }
+  const snap = parseKimiUsageResponse(payload)
+  assert.strictEqual(snap.windows.length, 2)
+  const monthly = snap.windows.find((w) => w.id === 'kimi-monthly')
+  assert.ok(monthly)
+  assert.strictEqual(monthly.used, 100)
+  assert.strictEqual(monthly.status, 'rejected')
+})
+
+test('parseKimiUsageResponse: usages-only payload yields 5h and Monthly', () => {
+  const payload = {
+    usages: {
+      limit_5h: { used_ratio: 0.25, reset_time: '2026-12-21T17:48:24Z' },
+      limit_month_code: { used_ratio: 0.5, reset_time: '2027-01-21T00:00:00Z' },
+      limit_month_total: { used_ratio: 0.1, reset_time: '2027-01-21T00:00:00Z' },
+    },
+  }
+  const snap = parseKimiUsageResponse(payload)
+  assert.strictEqual(snap.windows.length, 2)
+  assert.strictEqual(snap.windows[0].name, '5h')
+  assert.strictEqual(snap.windows[0].unit, 'HOUR')
+  assert.strictEqual(snap.windows[0].spanSeconds, 18000)
+  assert.strictEqual(snap.windows[0].used, 25)
+  assert.strictEqual(snap.windows[1].name, 'Monthly')
+  assert.strictEqual(snap.windows[1].unit, 'MONTH')
+  assert.strictEqual(snap.windows[1].used, 50)
+})
+
+test('parseKimiUsageResponse: sub-hour minute window stays 30m', () => {
+  const payload = {
+    limits: [
+      {
+        window: { duration: 30, timeUnit: 'TIME_UNIT_MINUTE' },
+        detail: { limit: '100', used: '10', remaining: '90', resetTime: '2026-12-21T17:48:24Z' },
+      },
+    ],
+  }
+  const snap = parseKimiUsageResponse(payload)
+  assert.strictEqual(snap.windows[0].name, '30m')
+  assert.strictEqual(snap.windows[0].spanSeconds, 1800)
+})
+
 test('parseKimiUsageResponse: empty limits -> error', () => {
   const snap = parseKimiUsageResponse({ limits: [] })
   assert.strictEqual(snap.status, 'error')
