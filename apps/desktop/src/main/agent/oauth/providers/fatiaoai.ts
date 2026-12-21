@@ -275,6 +275,7 @@ function redactMessage(message: string, secrets: readonly (string | undefined)[]
   for (const secret of secrets) {
     if (typeof secret === 'string' && secret.length > 0) out = out.split(secret).join('***')
   }
+  out = out.replace(/FTGC-[A-Za-z0-9-]+/gi, '[REDACTED]')
   return sanitizeOAuthError(out)
 }
 
@@ -1504,6 +1505,120 @@ export async function getFreshFatiaoAiAccessToken(
     ((await credStore.read('fatiaoai-oauth')) as OAuthStoredCredential | undefined) ??
     stored
   return resultFor(latest)
+}
+
+function amountString(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return undefined
+}
+
+/**
+ * Redeem a buyer gift card against the signed-in FatiaoAI account.
+ *
+ * The submitted code is treated as a secret: it is validated before any
+ * network call, sent only in the strict `{ code }` JSON body, and redacted
+ * from every thrown error message.
+ */
+export async function redeemFatiaoAiGiftCard(
+  store: FatiaoCredentialStore | undefined,
+  params: { code: string; dataRoot?: string; signal?: AbortSignal },
+): Promise<import('../sharing/types').FatiaoGiftCardRedeemResult> {
+  const trimmedCode = typeof params?.code === 'string' ? params.code.trim() : ''
+  if (trimmedCode.length === 0 || trimmedCode.length > 64) {
+    throw new Error('E_INVALID_GIFT_CARD_CODE: Invalid gift card code')
+  }
+  if (!store) {
+    throw new OAuthCredentialExpiredError('FatiaoAI account not signed in')
+  }
+  const fresh = await getFreshFatiaoAiAccessToken(store, { dataRoot: params.dataRoot })
+  const rawEnv =
+    typeof process.env[FATIAOAI_ORIGIN_ENV] === 'string' ? process.env[FATIAOAI_ORIGIN_ENV]!.trim() : ''
+  const origin = rawEnv.length > 0 ? resolveFatiaoAiOrigin() : fresh.origin || resolveFatiaoAiOrigin()
+  const doFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init)
+  const secrets: (string | undefined)[] = [trimmedCode, fresh.accessToken]
+
+  const postRedeem = (accessToken: string): Promise<Response> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    }
+    return fetchWithDeadline(
+      doFetch,
+      `${origin}/v2/account/gift-cards/redeem`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ code: trimmedCode }),
+        redirect: 'error',
+      },
+      API_TIMEOUT_MS,
+      params.signal,
+    )
+  }
+
+  let accessToken = fresh.accessToken
+  let res = await postRedeem(accessToken)
+  if (res.status === 401) {
+    await discardResponseBody(res)
+    try {
+      const currentRaw = await store.read('fatiaoai-oauth')
+      if (!currentRaw || currentRaw.type !== 'oauth') {
+        throw new OAuthCredentialExpiredError('FatiaoAI account not signed in')
+      }
+      const current = currentRaw as OAuthStoredCredential
+      const adapter = createFatiaoAiOAuthAdapter({
+        origin,
+        fetchFn: doFetch,
+        credentialStore: store,
+      })
+      if (!adapter.refresh) throw new OAuthCredentialExpiredError('FatiaoAI session expired')
+      const refreshed =
+        current.access !== accessToken
+          ? current
+          : await adapter.refresh(
+              { dataRoot: params.dataRoot ?? '', signal: params.signal ?? new AbortController().signal },
+              current,
+            )
+      const nextToken = asString(refreshed?.access)
+      if (!nextToken) throw new OAuthCredentialExpiredError('FatiaoAI session expired')
+      accessToken = nextToken
+      secrets.push(accessToken)
+    } catch (err) {
+      if (err instanceof OAuthCredentialExpiredError) {
+        throw new Error(`${err.message}`)
+      }
+      throw new Error(sanitizeOAuthError(errorText(err)))
+    }
+    res = await postRedeem(accessToken)
+  }
+  if (!res.ok) {
+    const mapped = await readApiError(res, secrets)
+    throw new Error(`${mapped.code}: ${mapped.message}`)
+  }
+  const payload = asRecord(await res.json().catch(() => undefined))
+  const data = asRecord(payload.data)
+  const src = Object.keys(data).length > 0 ? { ...payload, ...data } : payload
+  const redemptionRaw = asRecord(src.redemption)
+  const balanceRaw = asRecord(src.balance)
+  const redemptionId = asString(redemptionRaw.id)
+  if (!redemptionId) {
+    throw new Error('E_FATIAOAI_INVALID_RESPONSE: Invalid gift card redemption response')
+  }
+  return {
+    redemption: {
+      id: redemptionId,
+      codePrefix: asString(redemptionRaw.codePrefix ?? redemptionRaw.code_prefix) ?? '',
+      amountUnits: amountString(redemptionRaw.amountUnits ?? redemptionRaw.amount_units) ?? '0',
+      amountUsd: amountString(redemptionRaw.amountUsd ?? redemptionRaw.amount_usd) ?? '0',
+      redeemedAt: asString(redemptionRaw.redeemedAt ?? redemptionRaw.redeemed_at) ?? '',
+    },
+    balance: {
+      availableUnits: amountString(balanceRaw.availableUnits ?? balanceRaw.available_units) ?? '0',
+      availableUsd: amountString(balanceRaw.availableUsd ?? balanceRaw.available_usd) ?? '0',
+    },
+  }
 }
 
 export type FatiaoAiAutoConnectResult = {

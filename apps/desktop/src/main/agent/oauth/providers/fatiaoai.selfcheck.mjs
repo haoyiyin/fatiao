@@ -33,6 +33,7 @@ import {
   createFatiaoAiOAuthAdapter,
   fatiaoAiOAuthAdapter,
   getFreshFatiaoAiAccessToken,
+  redeemFatiaoAiGiftCard,
   resolveFatiaoAiOrigin,
   DEFAULT_FATIAOAI_ORIGIN,
   FATIAOAI_ORIGIN_ENV,
@@ -2242,7 +2243,37 @@ try {
     await fwd.text()
     assert.equal(state.forwardAuth, 'Bearer prefetch-access')
   })
-
+  await test('redeem gift card: strict body, redirect error, exact result, and one 401 refresh retry', async () => {
+    const state = { calls: 0, refreshCalls: 0, bodies: [], redirects: [] }
+    const mock = await startServer(async (req, res) => {
+      if (req.url === '/v2/account/gift-cards/redeem') {
+        state.calls++
+        state.bodies.push(JSON.parse(await readBody(req)))
+        state.redirects.push(req.headers.authorization)
+        if (state.calls === 1) { sendJson(res, 401, { error: { code: 'E_TOKEN_EXPIRED', message: 'expired' } }); return }
+        sendJson(res, 200, { redemption: { id: 'red-1', codePrefix: 'FTGC-AAAA', amountUnits: '1000000', amountUsd: '0.01000000', redeemedAt: '2026-01-03T00:00:00Z' }, balance: { availableUnits: '1000000', availableUsd: '0.01000000' } })
+        return
+      }
+      if (req.url === '/api/auth/refresh') { state.refreshCalls++; await readBody(req); sendJson(res, 200, { accessToken: 'new-token', refreshToken: 'new-refresh', expiresIn: 3600 }); return }
+      sendJson(res, 404, {})
+    })
+    const store = makeStore({ 'fatiaoai-oauth': oauthCred({ access: 'old-token', refresh: 'old-refresh', extra: { origin: mock.origin } }) })
+    const result = await redeemFatiaoAiGiftCard(store, { code: '  FTGC-AAAA-BBBB-CCCC-DDDD  ', dataRoot: tempRoot })
+    assert.deepEqual(result.balance, { availableUnits: '1000000', availableUsd: '0.01000000' })
+    assert.deepEqual(state.bodies, [{ code: 'FTGC-AAAA-BBBB-CCCC-DDDD' }, { code: 'FTGC-AAAA-BBBB-CCCC-DDDD' }])
+    assert.equal(state.calls, 2)
+    assert.equal(state.refreshCalls, 1)
+  })
+  await test('redeem gift card: failure preserves server code but redacts plaintext code', async () => {
+    const mock = await startServer(async (_req, res) => {
+      sendJson(res, 400, { error: { code: 'E_GIFT_CARD_NOT_FOUND', message: 'unknown FTGC-ZZZZ-1111-AAAA-BBBB' } })
+    })
+    const store = makeStore({ 'fatiaoai-oauth': oauthCred({ extra: { origin: mock.origin } }) })
+    await assert.rejects(
+      () => redeemFatiaoAiGiftCard(store, { code: 'FTGC-ZZZZ-1111-AAAA-BBBB', dataRoot: tempRoot }),
+      (err) => err instanceof Error && err.message.startsWith('E_GIFT_CARD_NOT_FOUND:') && !err.message.includes('FTGC-ZZZZ-1111-AAAA-BBBB') && err.message.includes('***'),
+    )
+  })
 
 } finally {
   for (const server of openServers) {

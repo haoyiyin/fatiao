@@ -31,6 +31,8 @@ import {
   type ChatgptObservation,
   type ChatgptProbeResult,
   type FatiaoSharingEarningsSummary,
+  type FatiaoSharingGiftCardItem,
+  type FatiaoSharingGiftCardStatus,
   type FatiaoSharingPayoutItem,
   type FatiaoSharingStatusSnapshot,
   type FatiaoSharingTransferItem,
@@ -197,7 +199,55 @@ type CachedStatus = {
   earnings: FatiaoSharingEarningsSummary | null
   payouts: FatiaoSharingPayoutItem[]
   transfers: FatiaoSharingTransferItem[]
+  giftCards: FatiaoSharingGiftCardItem[]
   desktopSharingEnabled?: boolean
+}
+
+function optNum(v: unknown): number | undefined {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
+  return Number.isFinite(n) ? n : undefined
+}
+
+function parseGiftCardStatus(v: unknown): FatiaoSharingGiftCardStatus {
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : ''
+  if (s === 'redeemed' || s === 'voided') return s
+  return 'active'
+}
+
+function parseGiftCard(v: unknown): FatiaoSharingGiftCardItem | null {
+  const o = rec(v)
+  const id = str(o.id) ?? str(o.giftCardId ?? o.gift_card_id)
+  if (!id) return null
+  const status = parseGiftCardStatus(o.status)
+  const amountUsd = usdStr(o.amountUsd ?? o.amount_usd)
+  const amountUnits = str(o.amountUnits ?? o.amount_units) ?? usdDecimalToUnits(amountUsd) ?? '0'
+  const rawCode = str(o.code) ?? null
+  return {
+    id,
+    // Plaintext code is only ever exposed on active cards; redeemed/voided
+    // cards keep null so the secret never lingers in snapshots or logs.
+    code: status === 'active' ? rawCode : null,
+    codePrefix: str(o.codePrefix ?? o.code_prefix ?? o.prefix) ?? '',
+    amountUnits,
+    amountUsd,
+    status,
+    note: str(o.note) ?? null,
+    createdAt: str(o.createdAt ?? o.created_at) ?? '',
+    redeemedAt: str(o.redeemedAt ?? o.redeemed_at) ?? null,
+    voidedAt: str(o.voidedAt ?? o.voided_at) ?? null,
+  }
+}
+
+function parseGiftCardList(payload: unknown): FatiaoSharingGiftCardItem[] {
+  if (Array.isArray(payload)) return payload.map(parseGiftCard).filter((x): x is FatiaoSharingGiftCardItem => !!x)
+  const root = rec(payload)
+  const data = rec(root.data)
+  const list = arr(root.giftCards ?? root.gift_cards ?? root.items ?? data.giftCards ?? data.gift_cards ?? data.items)
+  return list.map(parseGiftCard).filter((x): x is FatiaoSharingGiftCardItem => !!x)
+}
+
+function redactGiftCardCodes(input: string): string {
+  return input.replace(/FTGC-[A-Za-z0-9-]+/gi, '[REDACTED]')
 }
 
 function parsePayout(v: unknown): FatiaoSharingPayoutItem | null {
@@ -230,6 +280,12 @@ function parseEarnings(v: unknown): FatiaoSharingEarningsSummary | null {
   if (!v || typeof v !== 'object') return null
   const o = rec(v)
   const availableUsd = usdStr(o.availableUsd ?? o.available_usd)
+  const minGiftCardUsd = str(o.minGiftCardUsd ?? o.min_gift_card_usd)
+  const minGiftCardUnits =
+    str(o.minGiftCardUnits ?? o.min_gift_card_units) ??
+    (minGiftCardUsd ? usdDecimalToUnits(minGiftCardUsd) ?? undefined : undefined)
+  const maxActiveGiftCards = optNum(o.maxActiveGiftCards ?? o.max_active_gift_cards)
+  const activeGiftCardCount = optNum(o.activeGiftCardCount ?? o.active_gift_card_count)
   return {
     settledUsd: usdStr(o.settledUsd ?? o.settled_usd),
     committedUsd: usdStr(o.committedUsd ?? o.committed_usd),
@@ -239,6 +295,10 @@ function parseEarnings(v: unknown): FatiaoSharingEarningsSummary | null {
     minPayoutUsd: usdStr(o.minPayoutUsd ?? o.min_payout_usd),
     bscPayoutsEnabled: o.bscPayoutsEnabled === true || o.bsc_payouts_enabled === true,
     shareBps: Math.round(num(o.shareBps ?? o.share_bps)),
+    ...(minGiftCardUnits !== undefined ? { minGiftCardUnits } : {}),
+    ...(minGiftCardUsd !== undefined ? { minGiftCardUsd } : {}),
+    ...(maxActiveGiftCards !== undefined ? { maxActiveGiftCards } : {}),
+    ...(activeGiftCardCount !== undefined ? { activeGiftCardCount } : {}),
   }
 }
 function parsePayoutList(payload: unknown): FatiaoSharingPayoutItem[] {
@@ -270,9 +330,18 @@ function parseStatusPayload(payload: unknown): CachedStatus {
     earnings,
     payouts: parsePayoutList(src),
     transfers: arr(src.transfers).map(parseTransfer).filter((x): x is FatiaoSharingTransferItem => !!x),
+    giftCards: parseGiftCardList(src.giftCards ?? src.gift_cards ?? src),
     desktopSharingEnabled: typeof src.desktopSharingEnabled === 'boolean' ? src.desktopSharingEnabled : typeof src.enabled === 'boolean' ? src.enabled : undefined,
   }
 }
+
+function statusPayloadHasGiftCards(payload: unknown): boolean {
+  const root = rec(payload)
+  const data = rec(root.data)
+  const src = Object.keys(data).length ? { ...root, ...data } : root
+  return src.giftCards !== undefined || src.gift_cards !== undefined
+}
+
 function extractApiError(payload: unknown, fallback: string): string {
   const root = rec(payload)
   const data = rec(root.data)
@@ -281,7 +350,7 @@ function extractApiError(payload: unknown, fallback: string): string {
   const message = str(err.message) ?? (typeof root.error === 'string' ? str(root.error) : undefined) ?? str(root.message) ?? str(data.message)
   const parts = [code, message].filter((v): v is string => !!v && v.trim() !== '')
   const detail = parts.filter((v, i) => parts.indexOf(v) === i).join(': ')
-  return sanitizeOAuthError(detail || fallback)
+  return sanitizeOAuthError(redactGiftCardCodes(detail || fallback))
 }
 
 export class SharingManager {
@@ -640,6 +709,17 @@ export class SharingManager {
           await payoutRes.body?.cancel().catch(() => {})
         }
       } catch {}
+      if (!statusPayloadHasGiftCards(payload)) {
+        try {
+          const giftRes = await this.apiFetch('/v2/provider/gift-cards?limit=50', { method: 'GET' })
+          if (giftRes.ok) {
+            const giftPayload = await giftRes.json().catch(() => null)
+            if (giftPayload) this.mergeGiftCardsPayload(giftPayload)
+          } else {
+            await giftRes.body?.cancel().catch(() => {})
+          }
+        } catch {}
+      }
       await this.rebuildMappings().catch(() => {})
       return this.cached
     } catch (err) {
@@ -1227,6 +1307,7 @@ export class SharingManager {
       earnings: this.cached?.earnings ?? null,
       payouts: this.cached?.payouts ?? [],
       transfers: this.cached?.transfers ?? [],
+      giftCards: this.cached?.giftCards ?? [],
       ...(downgradeStatus ? { chatgptDowngrade: { ...downgradeStatus } } : {}),
       ...(this.lastError ? { error: this.lastError } : {}),
     }
@@ -1433,6 +1514,119 @@ export class SharingManager {
     const s = await this.getStatus()
     this.emit(s)
     return s
+  }
+
+  private mergeGiftCardsPayload(payload: unknown): {
+    giftCards: FatiaoSharingGiftCardItem[]
+    activeCount: number
+    maxActive: number
+    minAmountUnits: string
+    minAmountUsd: string
+  } {
+    const root = rec(payload)
+    const data = rec(root.data)
+    const src = Object.keys(data).length ? { ...root, ...data } : root
+    const giftCards = parseGiftCardList(src.giftCards !== undefined || src.gift_cards !== undefined ? src : payload)
+    const activeCount =
+      optNum(src.activeCount ?? src.active_count) ?? giftCards.filter((g) => g.status === 'active').length
+    const maxActive = optNum(src.maxActive ?? src.max_active) ?? 50
+    const minAmountUsd =
+      str(src.minAmountUsd ?? src.min_amount_usd) ?? this.cached?.earnings?.minGiftCardUsd ?? '0.01000000'
+    const minAmountUnits =
+      str(src.minAmountUnits ?? src.min_amount_units) ??
+      this.cached?.earnings?.minGiftCardUnits ??
+      usdDecimalToUnits(minAmountUsd) ??
+      '1000000'
+    const base: CachedStatus = this.cached ?? {
+      sharableModels: [],
+      earnings: null,
+      payouts: [],
+      transfers: [],
+      giftCards: [],
+    }
+    const earnings = base.earnings
+      ? { ...base.earnings, activeGiftCardCount: activeCount }
+      : base.earnings
+    this.cached = { ...base, giftCards, earnings }
+    return { giftCards, activeCount, maxActive, minAmountUnits, minAmountUsd }
+  }
+
+  async listGiftCards(): Promise<{
+    giftCards: FatiaoSharingGiftCardItem[]
+    activeCount: number
+    maxActive: number
+    minAmountUnits: string
+    minAmountUsd: string
+    status: FatiaoSharingStatusSnapshot
+  }> {
+    const res = await this.apiFetch('/v2/provider/gift-cards?limit=50', { method: 'GET' })
+    const payload = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(extractApiError(payload, `gift cards failed: ${res.status}`))
+    const merged = this.mergeGiftCardsPayload(payload)
+    const status = await this.getStatus()
+    this.emit(status)
+    return { ...merged, status }
+  }
+
+  async createGiftCard(params: {
+    amountUsd: string
+    note?: string
+    idempotencyKey?: string
+  }): Promise<{ giftCard: FatiaoSharingGiftCardItem; replayed: boolean; status: FatiaoSharingStatusSnapshot }> {
+    const units = usdDecimalToUnits(params.amountUsd)
+    if (!units || BigInt(units) < 1000000n) throw new Error('Invalid gift card amount')
+    const trimmedNote = (params.note ?? '').trim()
+    if (trimmedNote.length > 120) throw new Error('Gift card note must be 120 characters or fewer')
+    const idempotencyKey = params.idempotencyKey?.trim() || randomUUID()
+    const body = {
+      amountUnits: units,
+      idempotencyKey,
+      ...(trimmedNote ? { note: trimmedNote } : {}),
+    }
+    const res = await this.apiFetch('/v2/provider/gift-cards', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+    const payload = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(extractApiError(payload, `gift card creation failed: ${res.status}`))
+    const root = rec(payload)
+    const data = rec(root.data)
+    const src = Object.keys(data).length ? { ...root, ...data } : root
+    const giftCard = parseGiftCard(src.giftCard ?? src.gift_card ?? payload)
+    if (!giftCard) throw new Error('Invalid gift card response')
+    const replayed = src.replayed === true
+    const status = await this.getStatus({ refresh: true })
+    this.emit(status)
+    return { giftCard, replayed, status }
+  }
+
+  async deleteGiftCard(params: {
+    id: string
+  }): Promise<{
+    giftCard: FatiaoSharingGiftCardItem
+    refundedUnits: string
+    refundedUsd: string
+    replayed: boolean
+    status: FatiaoSharingStatusSnapshot
+  }> {
+    const id = (params.id ?? '').trim()
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      throw new Error('Invalid gift card id')
+    }
+    const res = await this.apiFetch(`/v2/provider/gift-cards/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    const payload = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(extractApiError(payload, `gift card delete failed: ${res.status}`))
+    const root = rec(payload)
+    const data = rec(root.data)
+    const src = Object.keys(data).length ? { ...root, ...data } : root
+    const giftCard = parseGiftCard(src.giftCard ?? src.gift_card ?? payload)
+    if (!giftCard) throw new Error('Invalid gift card response')
+    const refundedUnits = str(src.refundedUnits ?? src.refunded_units) ?? '0'
+    const refundedUsd = usdStr(src.refundedUsd ?? src.refunded_usd ?? '0')
+    const replayed = src.replayed === true
+    const status = await this.getStatus({ refresh: true })
+    this.emit(status)
+    return { giftCard, refundedUnits, refundedUsd, replayed, status }
   }
 
   async requestPayout(params: { amountUsd: string; destinationAddress: string; idempotencyKey?: string }): Promise<{ payout: FatiaoSharingPayoutItem; replayed: boolean; status: FatiaoSharingStatusSnapshot }> {
