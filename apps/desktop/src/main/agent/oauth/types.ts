@@ -101,6 +101,7 @@ export type OAuthModelDef = {
     cacheWrite: number
   }
   thinkingLevelMap?: Record<string, string | null>
+  compat?: Record<string, unknown>
 }
 
 export type WorkerOAuthProviderConfig = {

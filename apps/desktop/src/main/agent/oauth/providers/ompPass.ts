@@ -66,6 +66,90 @@ function clientHeader(): string {
   return `omp/${getOmpPassClientVersion()} (${platformLabel()}-${process.arch})`
 }
 
+function anthropicModelMeta(id: string): Pick<OAuthModelDef, 'compat' | 'thinkingLevelMap'> | undefined {
+  if (!id.toLowerCase().startsWith('anthropic/')) return undefined
+  const bare = id.replace(/^anthropic\//i, '').toLowerCase()
+  if (/^claude-haiku-5(?:[.-]|$)/.test(bare)) {
+    return {
+      compat: { forceAdaptiveThinking: true, supportsTemperature: false },
+      thinkingLevelMap: { minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    }
+  }
+  if (/^claude-fable-5(?:[.-]|$)/.test(bare)) {
+    return {
+      compat: { forceAdaptiveThinking: true, supportsTemperature: false },
+      thinkingLevelMap: { off: null, xhigh: 'xhigh', max: 'max' },
+    }
+  }
+  if (/^claude-(?:opus|sonnet)-5(?:[.-]|$)/.test(bare)) {
+    return {
+      compat: { forceAdaptiveThinking: true, supportsTemperature: false },
+      thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    }
+  }
+  if (/^claude-opus-4-[78](?:[.-]|$)/.test(bare)) {
+    return {
+      compat: { forceAdaptiveThinking: true, supportsTemperature: false },
+      thinkingLevelMap: { xhigh: 'xhigh', max: 'max' },
+    }
+  }
+  if (/^claude-(?:opus|sonnet)-4-6(?:[.-]|$)/.test(bare)) {
+    return {
+      compat: { forceAdaptiveThinking: true },
+      thinkingLevelMap: { max: 'max' },
+    }
+  }
+  return undefined
+}
+
+function isPlainObj(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function isAdaptiveOnlyClaudeModel(modelId: unknown): boolean {
+  if (typeof modelId !== 'string') return false
+  const bare = modelId.trim().replace(/^anthropic\//i, '').toLowerCase()
+  if (/^claude-(?:opus|sonnet|haiku|fable)-5(?:[.-]|$)/.test(bare)) return true
+  if (/^claude-opus-4-[78](?:[.-]|$)/.test(bare)) return true
+  return false
+}
+
+function normalizeMessagesBody(bodyBytes: Buffer | undefined): Buffer | undefined {
+  if (!bodyBytes || bodyBytes.byteLength === 0) return bodyBytes
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(bodyBytes.toString('utf8'))
+  } catch {
+    return bodyBytes
+  }
+  if (!isPlainObj(parsed)) return bodyBytes
+  if (!isAdaptiveOnlyClaudeModel(parsed.model)) return bodyBytes
+  let mutated = false
+  if (isPlainObj(parsed.thinking) && parsed.thinking.type === 'enabled') {
+    const nextThinking: Record<string, unknown> = { type: 'adaptive' }
+    if (typeof parsed.thinking.display === 'string' && parsed.thinking.display.trim()) {
+      nextThinking.display = parsed.thinking.display
+    }
+    const budget = finiteNumber(parsed.thinking.budget_tokens)
+    parsed.thinking = nextThinking
+    const existingOutputConfig = isPlainObj(parsed.output_config) ? parsed.output_config : undefined
+    const existingEffort =
+      existingOutputConfig && typeof existingOutputConfig.effort === 'string' && existingOutputConfig.effort.trim()
+        ? existingOutputConfig.effort
+        : undefined
+    if (!existingEffort && budget !== undefined && budget > 0) {
+      const effort = budget <= 2048 ? 'low' : budget <= 8192 ? 'medium' : budget <= 16384 ? 'high' : 'max'
+      parsed.output_config = { ...(isPlainObj(parsed.output_config) ? parsed.output_config : {}), effort }
+    }
+    mutated = true
+  }
+  if (parsed.temperature !== undefined) {
+    delete parsed.temperature
+    mutated = true
+  }
+  return mutated ? Buffer.from(JSON.stringify(parsed), 'utf8') : bodyBytes
+}
+
 export const OMP_PASS_FALLBACK_MODELS: readonly OAuthModelDef[] = [
   {
     id: 'openai/gpt-6.3-astra',
@@ -93,6 +177,7 @@ export const OMP_PASS_FALLBACK_MODELS: readonly OAuthModelDef[] = [
     input: ['text', 'image'],
     contextWindow: 200_000,
     maxTokens: 64_000,
+    ...(anthropicModelMeta('anthropic/claude-opus-5-5') ?? {}),
   },
   {
     id: 'anthropic/claude-sonnet-5-5',
@@ -102,6 +187,7 @@ export const OMP_PASS_FALLBACK_MODELS: readonly OAuthModelDef[] = [
     input: ['text', 'image'],
     contextWindow: 200_000,
     maxTokens: 64_000,
+    ...(anthropicModelMeta('anthropic/claude-sonnet-5-5') ?? {}),
   },
   {
     id: 'anthropic/claude-haiku-5-5',
@@ -111,6 +197,7 @@ export const OMP_PASS_FALLBACK_MODELS: readonly OAuthModelDef[] = [
     input: ['text', 'image'],
     contextWindow: 200_000,
     maxTokens: 64_000,
+    ...(anthropicModelMeta('anthropic/claude-haiku-5-5') ?? {}),
   },
   {
     id: 'google/gemini-4-neon',
@@ -275,6 +362,7 @@ function mapLiveModel(entry: unknown): OAuthModelDef | undefined {
     input: vision ? ['text', 'image'] : ['text'],
     ...(contextWindow !== undefined && contextWindow > 0 ? { contextWindow } : {}),
     ...(maxTokens !== undefined && maxTokens > 0 ? { maxTokens } : {}),
+    ...(anthropicModelMeta(id) ?? {}),
   }
   return model
 }
@@ -958,14 +1046,18 @@ export function createOmpPassOAuthAdapter(opts?: OmpPassAdapterOptions): OAuthSu
         if (subpath === 'messages') outHeaders['X-Claude-Code-Session-Id'] = sessionId
       }
 
-      const bodyBytes =
-        req.body && req.body.byteLength > 0 ? (Buffer.from(req.body) as unknown as BodyInit) : undefined
+      const rawBody = req.body && req.body.byteLength > 0 ? Buffer.from(req.body) : undefined
+      const normalizedBody =
+        subpath === 'messages' && req.method.toUpperCase() === 'POST'
+          ? normalizeMessagesBody(rawBody)
+          : rawBody
+      const bodyBytes = normalizedBody as unknown as BodyInit | undefined
       let res = await fetchFn(targetUrl, {
         method: req.method,
         headers: outHeaders,
         body: bodyBytes,
         redirect: 'error',
-        signal: abortAwareTimeout(ctx.signal),
+        signal: ctx.signal,
       })
 
       if (res.status === 403) {

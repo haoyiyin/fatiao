@@ -573,6 +573,7 @@ const FIXED_NOW = 1_760_000_000_000
     check(!(forbidden in seen.at(-1).init.headers), `stripped ${forbidden}`)
   }
   eq(seen.at(-1).init.redirect, 'error')
+  check(seen.at(-1).init.signal === signal, 'forwardRequest passes exact caller signal')
   check(seen.at(-1).init.body instanceof Uint8Array, 'body forwarded')
   eq(onResponseCount, 1)
 
@@ -779,6 +780,151 @@ const FIXED_NOW = 1_760_000_000_000
   check(limited.error, '429 error message')
   eq(limited.windows[0].resetsAt, new Date(FIXED_NOW + 120_000).toISOString())
   adapter.dispose()
+}
+
+// ---------------------------------------------------------------------------
+// 8. Adaptive-thinking Claude metadata + /v1/messages normalization
+// ---------------------------------------------------------------------------
+{
+  const claude5Ids = [
+    'anthropic/claude-opus-5-5',
+    'anthropic/claude-sonnet-5-5',
+    'anthropic/claude-haiku-5-5',
+    'anthropic/claude-fable-5-2',
+  ]
+
+  // Fallback list carries adaptive-thinking metadata on its Claude 5.x entries
+  for (const id of ['anthropic/claude-opus-5-5', 'anthropic/claude-sonnet-5-5', 'anthropic/claude-haiku-5-5']) {
+    const m = OMP_PASS_FALLBACK_MODELS.find((x) => x.id === id)
+    check(m, `fallback has ${id}`)
+    eq(m.compat?.forceAdaptiveThinking, true, `${id} forceAdaptiveThinking`)
+    eq(m.compat?.supportsTemperature, false, `${id} supportsTemperature`)
+    check(m.thinkingLevelMap && typeof m.thinkingLevelMap === 'object', `${id} thinkingLevelMap`)
+  }
+  const fallbackAstra = OMP_PASS_FALLBACK_MODELS.find((m) => m.id === 'openai/gpt-6.3-astra')
+  check(fallbackAstra, 'fallback has astra')
+  check(!fallbackAstra.compat?.forceAdaptiveThinking, 'fallback astra not marked adaptive')
+
+  // Live discovery via listModels carries the same metadata
+  {
+    const store = makeStore({ type: 'oauth', access: 'live-access', refresh: 'live-refresh', expires: FIXED_NOW + 3_600_000 })
+    const liveIds = [...claude5Ids, 'anthropic/claude-haiku-4-5', 'openai/gpt-6.3-astra']
+    const adapter = createOmpPassOAuthAdapter({
+      authBaseUrl: 'https://auth.example',
+      cloudBaseUrl: 'https://cloud.example',
+      fetchImpl: async (url) => {
+        if (String(url) === 'https://cloud.example/v1/models') {
+          return new Response(JSON.stringify({
+            data: liveIds.map((id) => ({ id, capabilities: ['streaming'] })),
+          }), { status: 200 })
+        }
+        throw new Error(`unexpected ${url}`)
+      },
+      nowMs: () => FIXED_NOW,
+      credentialStore: store,
+    })
+    const models = await adapter.listModels({ dataRoot: '/tmp', signal: new AbortController().signal }, store.current)
+    eq(models.map((m) => m.id), liveIds)
+    for (const id of claude5Ids) {
+      const m = models.find((x) => x.id === id)
+      check(m, `live has ${id}`)
+      eq(m.compat?.forceAdaptiveThinking, true, `live ${id} forceAdaptiveThinking`)
+      eq(m.compat?.supportsTemperature, false, `live ${id} supportsTemperature`)
+      check(m.thinkingLevelMap && typeof m.thinkingLevelMap === 'object', `live ${id} thinkingLevelMap`)
+    }
+    const haiku45 = models.find((m) => m.id === 'anthropic/claude-haiku-4-5')
+    check(!haiku45.compat?.forceAdaptiveThinking, 'live haiku-4-5 not marked adaptive')
+    const liveAstra = models.find((m) => m.id === 'openai/gpt-6.3-astra')
+    check(!liveAstra.compat?.forceAdaptiveThinking, 'live astra not marked adaptive')
+    adapter.dispose()
+  }
+
+  // forwardRequest passes ctx.signal verbatim and normalizes /v1/messages bodies
+  {
+    const store = makeStore({ type: 'oauth', access: 'fw-access', refresh: 'fw-refresh', expires: FIXED_NOW + 3_600_000 })
+    const seen = []
+    const adapter = createOmpPassOAuthAdapter({
+      authBaseUrl: 'https://auth.example',
+      cloudBaseUrl: 'https://cloud.example',
+      fetchImpl: async (url, init = {}) => {
+        seen.push({ url: String(url), init })
+        return new Response('{}', { status: 200 })
+      },
+      nowMs: () => FIXED_NOW,
+      credentialStore: store,
+    })
+    const cred = store.current
+    const signal = new AbortController().signal
+    const fctx = {
+      dataRoot: '/tmp',
+      signal,
+      getCredential: async () => cred,
+      forceRefresh: async () => cred,
+      onResponse: () => {},
+    }
+    const post = (path, payload) => ({
+      method: 'POST',
+      path,
+      search: '',
+      headers: { 'content-type': 'application/json' },
+      body: new TextEncoder().encode(JSON.stringify(payload)),
+    })
+    const lastBody = () => JSON.parse(Buffer.from(seen.at(-1).init.body).toString('utf8'))
+
+    // exact caller signal (not an AbortSignal.timeout wrapper)
+    await adapter.forwardRequest(fctx, post('/v1/chat/completions', { model: 'anthropic/claude-haiku-5-5', temperature: 0.7 }))
+    check(seen.at(-1).init.signal === signal, 'forwardRequest passes exact ctx.signal')
+    eq(lastBody().temperature, 0.7, 'non-messages temperature untouched')
+
+    // haiku-5-5: thinking budget + temperature -> adaptive + effort medium
+    await adapter.forwardRequest(fctx, post('/v1/messages', {
+      model: 'anthropic/claude-haiku-5-5',
+      temperature: 0.7,
+      thinking: { type: 'enabled', budget_tokens: 4096 },
+    }))
+    check(seen.at(-1).init.signal === signal, 'messages forward passes exact ctx.signal')
+    const rewritten = lastBody()
+    eq(rewritten.thinking, { type: 'adaptive' })
+    eq(rewritten.output_config, { effort: 'medium' })
+    check(!('temperature' in rewritten), 'temperature stripped on adaptive-only model')
+
+    // existing output_config.effort preserved
+    await adapter.forwardRequest(fctx, post('/v1/messages', {
+      model: 'anthropic/claude-haiku-5-5',
+      thinking: { type: 'enabled', budget_tokens: 4096 },
+      output_config: { effort: 'high' },
+    }))
+    eq(lastBody().output_config, { effort: 'high' }, 'existing output_config.effort preserved')
+
+    // thinking.display preserved
+    await adapter.forwardRequest(fctx, post('/v1/messages', {
+      model: 'anthropic/claude-haiku-5-5',
+      thinking: { type: 'enabled', budget_tokens: 1024, display: 'summarized' },
+    }))
+    const withDisplay = lastBody()
+    eq(withDisplay.thinking, { type: 'adaptive', display: 'summarized' })
+    eq(withDisplay.output_config, { effort: 'low' })
+
+    // haiku-4-5 untouched (legacy budget + temperature preserved)
+    const legacyPayload = {
+      model: 'anthropic/claude-haiku-4-5',
+      temperature: 0.7,
+      thinking: { type: 'enabled', budget_tokens: 4096 },
+    }
+    await adapter.forwardRequest(fctx, post('/v1/messages', legacyPayload))
+    eq(lastBody(), legacyPayload, 'haiku-4-5 messages body untouched')
+
+    // non-messages path untouched even for adaptive-only model
+    const nonMessagesPayload = {
+      model: 'anthropic/claude-haiku-5-5',
+      temperature: 0.7,
+      thinking: { type: 'enabled', budget_tokens: 4096 },
+    }
+    await adapter.forwardRequest(fctx, post('/v1/chat/completions', nonMessagesPayload))
+    eq(lastBody(), nonMessagesPayload, 'non-messages body untouched')
+
+    adapter.dispose()
+  }
 }
 
 console.log(`ompPass.selfcheck: ${checks} checks passed`)
