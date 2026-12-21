@@ -823,10 +823,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
           const outcome = await runTurn(entry, { promptText, signal: turnAbort.signal });
           if (outcome.error) return promptErrorResponse(outcome.error);
           if (!outcome.cancelled) entry.sentMessageDigests = digests;
-          const usage = isSharing
-            ? normalizeSharingUsage({ promptText, tools, body, outcome })
-            : outcome.usage;
-          return respond(outcome, model, wantsStream, includeUsage, usage);
+          if (isSharing) {
+            outcome.usage = normalizeSharingUsage({ promptText, tools, body, outcome });
+          }
+          return respond(outcome, model, wantsStream, includeUsage);
         }
 
         entry.bridge.setTools(tools ?? []);
@@ -844,10 +844,10 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
         const outcome = await runTurn(entry, { promptText, signal: turnAbort.signal });
         if (outcome.error) return promptErrorResponse(outcome.error);
         if (!outcome.cancelled) entry.sentMessageDigests = digests;
-        const usage = isSharing
-          ? normalizeSharingUsage({ promptText, tools, body, outcome })
-          : outcome.usage;
-        return respond(outcome, model, wantsStream, includeUsage, usage);
+        if (isSharing) {
+          outcome.usage = normalizeSharingUsage({ promptText, tools, body, outcome });
+        }
+        return respond(outcome, model, wantsStream, includeUsage);
       } finally {
         ctx.signal.removeEventListener('abort', onCtxAbort);
         entry.busy = false;
@@ -863,8 +863,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
       outcome: TurnOutcome,
       respModel: string,
       stream: boolean,
-      withUsage: boolean,
-      usage: Record<string, number> | null = outcome.usage
+      withUsage: boolean
     ): Response => {
       const completionId = `chatcmpl-${randomUUID()}`;
       const created = Math.floor(Date.now() / 1000);
@@ -909,7 +908,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
             } else {
               sseChunk({}, 'stop');
             }
-            if (withUsage && usage) {
+            if (withUsage && outcome.usage) {
               send(
                 `data: ${JSON.stringify({
                   id: completionId,
@@ -917,7 +916,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
                   created,
                   model: respModel,
                   choices: [],
-                  usage
+                  usage: outcome.usage
                 })}\n\n`
               );
             }
@@ -963,7 +962,7 @@ export function createAcpSessionPool(opts: AcpPoolOptions): AcpSessionPool {
               finish_reason: outcome.toolCalls.length > 0 ? 'tool_calls' : 'stop'
             }
           ],
-          usage: usage ?? {
+          usage: outcome.usage ?? {
             prompt_tokens: 0,
             completion_tokens: 0,
             total_tokens: 0
