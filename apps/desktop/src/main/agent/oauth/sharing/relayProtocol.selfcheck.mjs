@@ -7,7 +7,7 @@
  * run: node --import tsx apps/desktop/src/main/agent/oauth/sharing/relayProtocol.selfcheck.mjs
  */
 import assert from 'node:assert/strict'
-import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses } from './relayProtocol.ts'
+import { executeRelayDispatch, RelayDispatchError, MAX_RELAY_RESPONSE_BYTES, translateToResponses, translateOpenAIToAnthropic } from './relayProtocol.ts'
 import { cacheThinkingSignature, lookupThinkingSignature, clearThinkingSignatureCache } from './relayProtocol.ts'
 
 let n = 0
@@ -310,5 +310,100 @@ eq(MAX_RELAY_RESPONSE_BYTES, 4 * 1024 * 1024)
   })
   eq(okRes.usage.input_tokens, 1)
   deep(seen2, [200])
+}
+// Merging consecutive tool/user messages (Issue #61)
+{
+  const translated = translateOpenAIToAnthropic({
+    messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', tool_calls: [
+        { id: 'c1', type: 'function', function: { name: 'a', arguments: '{}' } },
+        { id: 'c2', type: 'function', function: { name: 'b', arguments: '{}' } },
+        { id: 'c3', type: 'function', function: { name: 'c', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'c1', content: 'r1' },
+      { role: 'tool', tool_call_id: 'c2', content: 'r2' },
+      { role: 'tool', tool_call_id: 'c3', content: 'r3' },
+    ],
+  }, 'claude-sonnet-5-5')
+  const userTurn = translated.messages[2]
+  eq(translated.messages.length, 3, 'parallel tool results produce ONE user message')
+  eq(userTurn.role, 'user')
+  eq(userTurn.content.length, 3, 'all 3 tool_result blocks in one user message')
+  deep(userTurn.content.map((b) => b.tool_use_id), ['c1', 'c2', 'c3'], 'tool_result order preserved')
+  ok(userTurn.content.every((b) => b.type === 'tool_result'), 'all blocks are tool_result')
+}
+{
+  const translated = translateOpenAIToAnthropic({
+    messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', tool_calls: [
+        { id: 'c1', type: 'function', function: { name: 'a', arguments: '{}' } },
+        { id: 'c2', type: 'function', function: { name: 'b', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'c1', content: 'r1' },
+      { role: 'tool', tool_call_id: 'c2', content: 'r2' },
+      { role: 'user', content: 'follow up' },
+    ],
+  }, 'claude-sonnet-5-5')
+  const userTurn = translated.messages[2]
+  eq(translated.messages.length, 3, 'tool results + trailing user text merge into ONE user message')
+  eq(userTurn.role, 'user')
+  deep(userTurn.content.map((b) => b.type), ['tool_result', 'tool_result', 'text'], 'tool_result blocks precede trailing text')
+  eq(userTurn.content[2].text, 'follow up')
+}
+// DeepSeek thinking-mode assistant tool_use injection (Issue #61)
+for (const model of ['deepseek-flash', 'deepseek-v4-pro']) {
+  const translated = translateOpenAIToAnthropic({
+    messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: 'calling', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'a', arguments: '{}' } }] },
+    ],
+  }, model)
+  const assistant = translated.messages[1]
+  eq(assistant.content[0].type, 'thinking', `${model}: thinking block prepended`)
+  eq(assistant.content[0].thinking, '')
+  ok(assistant.content.some((b) => b.type === 'tool_use'), `${model}: tool_use retained after thinking`)
+}
+{
+  const translated = translateOpenAIToAnthropic({
+    messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: 'calling', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'a', arguments: '{}' } }] },
+    ],
+  }, 'claude-sonnet-5-5')
+  const assistant = translated.messages[1]
+  ok(!assistant.content.some((b) => b.type === 'thinking'), 'non-DeepSeek model does not inject empty thinking block')
+}
+// assistant reasoning_content + tool_calls keeps single thinking block + cached signature
+{
+  clearThinkingSignatureCache()
+  const sessionKey = 'sess-think-sig'
+  cacheThinkingSignature(sessionKey, 'deep thought', 'sig-think-1')
+  const translated = translateOpenAIToAnthropic({
+    prompt_cache_key: sessionKey,
+    messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: 'calling', reasoning_content: 'deep thought', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'a', arguments: '{}' } }] },
+    ],
+  }, 'deepseek-flash')
+  const assistant = translated.messages[1]
+  const thinkBlocks = assistant.content.filter((b) => b.type === 'thinking')
+  eq(thinkBlocks.length, 1, 'no duplicate thinking block when reasoning_content present')
+  eq(thinkBlocks[0].thinking, 'deep thought')
+  eq(thinkBlocks[0].signature, 'sig-think-1', 'cached signature preserved')
+}
+// HTTP 400 preserves invalid_request code while carrying sanitized upstream reason
+{
+  let err
+  try {
+    await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: false, body: oaiReq,
+      responder: () => jsonRes({ error: { message: 'messages.2.content: field\n  required' } }, 400) })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, '400 throws RelayDispatchError')
+  eq(err.code, 'invalid_request')
+  ok(err.message.startsWith('invalid_request:'), 'message carries invalid_request prefix')
+  ok(err.message.includes('messages.2.content'), 'message carries sanitized upstream detail')
+  ok(!/\n/.test(err.message), 'upstream detail whitespace collapsed')
 }
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)

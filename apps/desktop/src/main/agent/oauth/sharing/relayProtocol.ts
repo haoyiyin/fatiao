@@ -239,7 +239,13 @@ export function translateOpenAIToAnthropic(body: Record<string, unknown>, upstre
     const role = str(m.role) || 'user'
     if (role === 'system' || role === 'developer') { systemParts.push(contentToText(m.content)); continue }
     if (role === 'tool') {
-      messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: str(m.tool_call_id) || 'tool', content: contentToText(m.content) }] })
+      const toolResultBlock: Record<string, unknown> = { type: 'tool_result', tool_use_id: str(m.tool_call_id) || 'tool', content: contentToText(m.content) }
+      const last = messages[messages.length - 1]
+      if (last && last.role === 'user' && Array.isArray(last.content)) {
+        last.content.push(toolResultBlock)
+      } else {
+        messages.push({ role: 'user', content: [toolResultBlock] })
+      }
       continue
     }
     const blocks: Record<string, unknown>[] = []
@@ -285,8 +291,21 @@ export function translateOpenAIToAnthropic(body: Record<string, unknown>, upstre
       try { input = JSON.parse(str(fn.arguments) || '{}') } catch { input = {} }
       blocks.push({ type: 'tool_use', id: str(tc.id) || `toolu_${randomUUID()}`, name: str(fn.name), input })
     }
+    if (role === 'assistant' && blocks.some((b) => b.type === 'tool_use') && !blocks.some((b) => b.type === 'thinking') && /deepseek/i.test(upstreamModelId)) {
+      blocks.unshift({ type: 'thinking', thinking: '' })
+    }
     if (blocks.length === 0) blocks.push({ type: 'text', text: '' })
-    messages.push({ role: role === 'assistant' ? 'assistant' : 'user', content: blocks })
+    const nextRole = role === 'assistant' ? 'assistant' : 'user'
+    if (nextRole === 'user') {
+      const last = messages[messages.length - 1]
+      if (last && last.role === 'user' && Array.isArray(last.content)) {
+        last.content.push(...blocks)
+      } else {
+        messages.push({ role: 'user', content: blocks })
+      }
+    } else {
+      messages.push({ role: 'assistant', content: blocks })
+    }
   }
   const out: Record<string, unknown> = {
     model: upstreamModelId,
@@ -687,8 +706,9 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     if (res.status === 429) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError('busy', 'busy') }
     if (res.status === 400) {
       const errText = await readPrefixBounded(res, 2048)
-      if (PROVIDER_SIDE_400_RE.test(errText)) throw new RelayDispatchError('provider_unavailable', 'provider_unavailable')
-      throw new RelayDispatchError('invalid_request', 'invalid_request')
+      const detail = sanitizeOAuthError(errText.replace(/\s+/g, ' ').trim()).slice(0, 180)
+      if (PROVIDER_SIDE_400_RE.test(errText)) throw new RelayDispatchError('provider_unavailable', detail ? `provider_unavailable: ${detail}` : 'provider_unavailable')
+      throw new RelayDispatchError('invalid_request', detail ? `invalid_request: ${detail}` : 'invalid_request')
     }
     if (res.status === 401 || res.status === 403) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError('provider_unavailable', 'provider_unavailable') }
     if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError(mapHttpStatusToCode(res.status), `upstream_error:${res.status}`) }
