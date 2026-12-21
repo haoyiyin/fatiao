@@ -15,8 +15,14 @@
  *    usage (never fabricated: a usage-less malformed stream fails).
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { sanitizeOAuthError } from '../types'
+import { sanitizeOAuthError } from '../providers/shared'
 import type { NativeApi, RelayErrorCode, RelayUsage, RelayVendor } from './types'
+
+function sanitizeRelayError(err: unknown): string {
+  return sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+    .replace(/fatiao_node_[A-Za-z0-9_-]+/g, '[REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]+/g, '[REDACTED]')
+}
 
 export const MAX_RELAY_RESPONSE_BYTES = 4 * 1024 * 1024
 
@@ -54,10 +60,20 @@ export type { RelayUsage }
 
 export class RelayDispatchError extends Error {
   readonly code: RelayErrorCode
-  constructor(code: RelayErrorCode, message?: string) {
+  readonly upstreamStatus?: number
+  readonly errorClass?: string
+  readonly retryable?: boolean
+  constructor(
+    code: RelayErrorCode,
+    message?: string,
+    opts?: { upstreamStatus?: number; errorClass?: string; retryable?: boolean },
+  ) {
     super(message ?? code)
     this.name = 'RelayDispatchError'
     this.code = code
+    this.upstreamStatus = opts?.upstreamStatus
+    this.errorClass = opts?.errorClass
+    this.retryable = opts?.retryable
   }
 }
 
@@ -664,7 +680,7 @@ function buildUpstreamBody(opts: RelayDispatchOptions, wantStream: boolean): Rec
 
 const enc = new TextEncoder()
 
-async function readAllBounded(res: Response, maxBytes: number, signal: AbortSignal): Promise<string> {
+async function readAllBounded(res: Response, maxBytes: number, signal: AbortSignal, isTimedOut: () => boolean): Promise<string> {
   if (!res.body) return ''
   const reader = res.body.getReader()
   const dec = new TextDecoder()
@@ -674,10 +690,24 @@ async function readAllBounded(res: Response, maxBytes: number, signal: AbortSign
   try {
     for (;;) {
       const { done, value } = await reader.read()
+      if (signal.aborted) {
+        const timedOut = isTimedOut()
+        throw new RelayDispatchError(timedOut ? 'upstream_timeout' : 'cancelled', timedOut ? 'upstream_timeout' : 'cancelled', {
+          upstreamStatus: res.status,
+          errorClass: timedOut ? 'upstream_timeout' : 'cancelled',
+          retryable: timedOut,
+        })
+      }
       if (done) break
-      if (signal.aborted) throw new RelayDispatchError('cancelled', 'cancelled')
       total += value.byteLength
-      if (total > maxBytes) { await reader.cancel().catch(() => {}); throw new RelayDispatchError('response_too_large', 'response_too_large') }
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        throw new RelayDispatchError('response_too_large', 'response_too_large', {
+          upstreamStatus: res.status,
+          errorClass: 'response_too_large',
+          retryable: false,
+        })
+      }
       out += dec.decode(value, { stream: true })
     }
     out += dec.decode()
@@ -736,8 +766,17 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     try {
       res = await opts.callAdapter({ path: upstreamPath(opts.nativeApi), body: bodyBytes, signal, credential })
     } catch (err) {
-      if (signal.aborted) throw new RelayDispatchError(timedOut ? 'upstream_timeout' : 'cancelled', timedOut ? 'upstream_timeout' : 'cancelled')
-      throw new RelayDispatchError('upstream_error', sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+      const errorClass = timedOut ? 'upstream_timeout' : signal.aborted ? 'cancelled' : 'network_error'
+      if (signal.aborted) {
+        throw new RelayDispatchError(timedOut ? 'upstream_timeout' : 'cancelled', timedOut ? 'upstream_timeout' : 'cancelled', {
+          errorClass,
+          retryable: !signal.aborted,
+        })
+      }
+      throw new RelayDispatchError('upstream_error', sanitizeRelayError(err), {
+        errorClass,
+        retryable: !signal.aborted,
+      })
     }
     await notifyUpstream(res)
     if ((res.status === 401 || res.status === 403) && opts.refreshCredentialOnce) {
@@ -750,32 +789,73 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
           await notifyUpstream(res)
         }
       } catch {
-        throw new RelayDispatchError('provider_unavailable', 'provider_unavailable')
+        throw new RelayDispatchError('provider_unavailable', 'provider_unavailable: credential refresh failed', {
+          upstreamStatus: res.status,
+          errorClass: 'oauth_refresh_failed',
+          retryable: false,
+        })
       }
     }
-    if (res.status === 429) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError('busy', 'busy') }
+    if (res.status === 429) {
+      await res.body?.cancel().catch(() => {})
+      throw new RelayDispatchError('busy', 'busy: upstream 429', {
+        upstreamStatus: 429,
+        errorClass: 'upstream_rate_limited',
+        retryable: true,
+      })
+    }
     if (res.status === 400) {
       const errText = await readPrefixBounded(res, 2048)
-      const detail = sanitizeOAuthError(errText.replace(/\s+/g, ' ').trim()).slice(0, 180)
-      if (PROVIDER_SIDE_400_RE.test(errText)) throw new RelayDispatchError('provider_unavailable', detail ? `provider_unavailable: ${detail}` : 'provider_unavailable')
-      throw new RelayDispatchError('invalid_request', detail ? `invalid_request: ${detail}` : 'invalid_request')
+      const detail = sanitizeRelayError(errText.replace(/\s+/g, ' ').trim()).slice(0, 180)
+      if (PROVIDER_SIDE_400_RE.test(errText)) {
+        throw new RelayDispatchError('provider_unavailable', detail ? `provider_unavailable: ${detail}` : 'provider_unavailable', {
+          upstreamStatus: 400,
+          errorClass: 'provider_400',
+          retryable: true,
+        })
+      }
+      throw new RelayDispatchError('invalid_request', detail ? `invalid_request: ${detail}` : 'invalid_request', {
+        upstreamStatus: 400,
+        errorClass: 'client_400',
+        retryable: false,
+      })
     }
-    if (res.status === 401 || res.status === 403) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError('provider_unavailable', 'provider_unavailable') }
-    if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new RelayDispatchError(mapHttpStatusToCode(res.status), `upstream_error:${res.status}`) }
+    if (res.status === 401 || res.status === 403) {
+      await res.body?.cancel().catch(() => {})
+      throw new RelayDispatchError('provider_unavailable', `provider_unavailable: upstream ${res.status}`, {
+        upstreamStatus: res.status,
+        errorClass: res.status === 401 ? 'oauth_unauthorized' : 'oauth_forbidden',
+        retryable: false,
+      })
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {})
+      throw new RelayDispatchError(mapHttpStatusToCode(res.status), `upstream_error:${res.status}`, {
+        upstreamStatus: res.status,
+        errorClass: 'upstream_http_error',
+        retryable: res.status >= 500,
+      })
+    }
 
     const isStreamUpstream = opts.nativeApi === 'openai-responses' ? true : wantStream
     // Responses adapters always stream upstream; client-visible streaming follows wantStream.
     if (!isStreamUpstream) {
-      const text = await readAllBounded(res, maxBytes, signal)
+      const text = await readAllBounded(res, maxBytes, signal, () => timedOut)
       const json = tryParseJson(text)
-      if (!json) throw new RelayDispatchError('upstream_error', 'upstream_error: invalid JSON')
+      if (!json) {
+        throw new RelayDispatchError('upstream_error', 'upstream_error: invalid JSON', {
+          upstreamStatus: res.status,
+          errorClass: 'invalid_json',
+          retryable: true,
+        })
+      }
       if (opts.vendor === 'openai' && opts.nativeApi === 'anthropic-messages') {
         const usage = normalizeUsageFromAnthropic(json.usage); mergeUsage(emptyUsage(), usage)
-        if (!hasUsage(normalizeUsageFromAnthropic(json.usage))) { /* anthropic always returns usage; tolerate zeros? spec: no fabricate — missing field fails */ if (!rec(json.usage).input_tokens && !rec(json.usage).output_tokens) throw new RelayDispatchError('upstream_error', 'upstream_error: missing usage') }
+        if (!hasUsage(normalizeUsageFromAnthropic(json.usage))) { /* anthropic always returns usage; tolerate zeros? spec: no fabricate — missing field fails */ if (!rec(json.usage).input_tokens && !rec(json.usage).output_tokens) throw new RelayDispatchError('upstream_error', 'upstream_error: missing usage', { upstreamStatus: res.status, errorClass: 'missing_usage', retryable: true }) }
         return { body: anthropicToOpenAIJson(json, opts.catalogModelId, deriveRelaySessionKey(opts.requestBody)), usage: normalizeUsageFromAnthropic(json.usage), streamed: false }
       }
       if (opts.vendor === 'anthropic' && opts.nativeApi === 'openai-completions') {
-        if (!json.usage) throw new RelayDispatchError('upstream_error', 'upstream_error: missing usage')
+        if (!json.usage) throw new RelayDispatchError('upstream_error', 'upstream_error: missing usage', { upstreamStatus: res.status, errorClass: 'missing_usage', retryable: true })
         return { body: openAIToAnthropicJson(json, opts.catalogModelId), usage: normalizeUsageFromOpenAI(json.usage), streamed: false }
       }
       if (opts.vendor === 'openai') return { body: { ...json, model: opts.catalogModelId }, usage: normalizeUsageFromOpenAI(json.usage), streamed: false }
@@ -926,7 +1006,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
         state.started = true
         return
       }
-      if (type === 'error') throw new RelayDispatchError('upstream_error', sanitizeOAuthError(str(rec(json.error).message) || 'upstream error'))
+      if (type === 'error') throw new RelayDispatchError('upstream_error', sanitizeRelayError(str(rec(json.error).message) || 'upstream error'), { upstreamStatus: res.status, errorClass: 'sse_upstream_error', retryable: true })
       if (opts.vendor === 'anthropic') emit(`event: ${type}\ndata: ${JSON.stringify(json)}`)
     }
 
@@ -1034,12 +1114,12 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
           state.started = true
         }
       } else if (type === 'error' || type === 'response.error') {
-        throw new RelayDispatchError('upstream_error', sanitizeOAuthError(str(rec(json.error).message) || 'upstream error'))
+        throw new RelayDispatchError('upstream_error', sanitizeRelayError(str(rec(json.error).message) || 'upstream error'), { upstreamStatus: res.status, errorClass: 'sse_upstream_error', retryable: true })
       }
     }
 
     // Read stream incrementally with byte cap.
-    if (!res.body) throw new RelayDispatchError('upstream_error', 'upstream_error: empty body')
+    if (!res.body) throw new RelayDispatchError('upstream_error', 'upstream_error: empty body', { upstreamStatus: res.status, errorClass: 'empty_body', retryable: true })
     const reader = res.body.getReader()
     const dec = new TextDecoder()
     let buf = ''; let total = 0
@@ -1047,11 +1127,35 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     signal.addEventListener('abort', onAbort2, { once: true })
     try {
       for (;;) {
-        if (signal.aborted) { await reader.cancel().catch(() => {}); throw new RelayDispatchError(timedOut ? 'upstream_timeout' : 'cancelled', timedOut ? 'upstream_timeout' : 'cancelled') }
+        if (signal.aborted) {
+          await reader.cancel().catch(() => {})
+          const errorClass = timedOut ? 'upstream_timeout' : 'cancelled'
+          throw new RelayDispatchError(timedOut ? 'upstream_timeout' : 'cancelled', timedOut ? 'upstream_timeout' : 'cancelled', {
+            upstreamStatus: res.status,
+            errorClass,
+            retryable: timedOut,
+          })
+        }
         const { done, value } = await reader.read()
+        if (signal.aborted) {
+          await reader.cancel().catch(() => {})
+          const errorClass = timedOut ? 'upstream_timeout' : 'cancelled'
+          throw new RelayDispatchError(timedOut ? 'upstream_timeout' : 'cancelled', timedOut ? 'upstream_timeout' : 'cancelled', {
+            upstreamStatus: res.status,
+            errorClass,
+            retryable: timedOut,
+          })
+        }
         if (done) break
         total += value.byteLength
-        if (total > maxBytes) { await reader.cancel().catch(() => {}); throw new RelayDispatchError('response_too_large', 'response_too_large') }
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new RelayDispatchError('response_too_large', 'response_too_large', {
+            upstreamStatus: res.status,
+            errorClass: 'response_too_large',
+            retryable: false,
+          })
+        }
         buf += dec.decode(value, { stream: true })
         const frames = buf.split(/\r?\n\r?\n/)
         buf = frames.pop() ?? ''
@@ -1064,8 +1168,19 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       if (buf.trim()) processFrame(buf)
     } catch (err) {
       if (err instanceof RelayDispatchError) throw err
-      if (signal.aborted) throw new RelayDispatchError(timedOut ? 'upstream_timeout' : 'cancelled', 'cancelled')
-      throw new RelayDispatchError('upstream_error', sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+      if (signal.aborted) {
+        const errorClass = timedOut ? 'upstream_timeout' : 'cancelled'
+        throw new RelayDispatchError(timedOut ? 'upstream_timeout' : 'cancelled', timedOut ? 'upstream_timeout' : 'cancelled', {
+          upstreamStatus: res.status,
+          errorClass,
+          retryable: timedOut,
+        })
+      }
+      throw new RelayDispatchError('upstream_error', sanitizeRelayError(err), {
+        upstreamStatus: res.status,
+        errorClass: 'network_error',
+        retryable: true,
+      })
     } finally { signal.removeEventListener('abort', onAbort2) }
 
     function processFrame(frame: string): void {
@@ -1086,7 +1201,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       if (!hasUsage(state.usage)) {
         if (state.agg && (state.agg as ResponsesAggregate).usage) mergeUsage(state.usage, (state.agg as ResponsesAggregate).usage)
       }
-      if (!hasUsage(state.usage)) throw new RelayDispatchError('upstream_error', 'upstream_error: missing usage')
+      if (!hasUsage(state.usage)) throw new RelayDispatchError('upstream_error', 'upstream_error: missing usage', { upstreamStatus: res.status, errorClass: 'missing_usage', retryable: true })
       if (wantStream) {
         if (opts.vendor === 'openai' && !state.started) { emitChat({ role: 'assistant', content: '' }, null); emitChat({}, 'stop'); emitChat({}, null, state.usage) }
         if (opts.vendor === 'anthropic' && !state.started) anthFinish('end_turn')
@@ -1102,7 +1217,7 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
       }
       return { usage: state.usage, streamed: true }
     }
-    if (!hasUsage(state.usage)) throw new RelayDispatchError('upstream_error', 'upstream_error: missing usage')
+    if (!hasUsage(state.usage)) throw new RelayDispatchError('upstream_error', 'upstream_error: missing usage', { upstreamStatus: res.status, errorClass: 'missing_usage', retryable: true })
     if (wantStream && opts.vendor === 'openai' && opts.nativeApi === 'anthropic-messages' && !state.started) {
       emitChat({}, 'stop'); emitChat({}, null, state.usage)
     }
@@ -1112,8 +1227,16 @@ export async function executeRelayDispatch(opts: RelayDispatchOptions): Promise<
     return { usage: state.usage, streamed: true }
   } catch (err) {
     if (err instanceof RelayDispatchError) throw err
-    if (timedOut) throw new RelayDispatchError('upstream_timeout', 'upstream_timeout')
-    throw new RelayDispatchError('upstream_error', sanitizeOAuthError(err instanceof Error ? err.message : String(err)))
+    if (timedOut) {
+      throw new RelayDispatchError('upstream_timeout', 'upstream_timeout', {
+        errorClass: 'upstream_timeout',
+        retryable: true,
+      })
+    }
+    throw new RelayDispatchError('upstream_error', sanitizeRelayError(err), {
+      errorClass: 'network_error',
+      retryable: true,
+    })
   } finally {
     clearTimeout(timer)
     parent.removeEventListener('abort', onParentAbort)

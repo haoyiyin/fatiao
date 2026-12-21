@@ -827,4 +827,126 @@ const mmEventFrames = (opts = {}) => [
   deep(anthStream.result.usage, { input_tokens: 20, output_tokens: 4, cache_read_tokens: 10, cache_write_tokens: 3 }, 'Anthropic passthrough stream cache usage extracted')
 }
 
+// D1: structured diagnostic metadata on RelayDispatchError
+{
+  const statusCases = [
+    { status: 401, body: {}, code: 'provider_unavailable', errorClass: 'oauth_unauthorized', retryable: false, message: 'provider_unavailable: upstream 401' },
+    { status: 403, body: {}, code: 'provider_unavailable', errorClass: 'oauth_forbidden', retryable: false, message: 'provider_unavailable: upstream 403' },
+    { status: 429, body: {}, code: 'busy', errorClass: 'upstream_rate_limited', retryable: true, message: 'busy: upstream 429' },
+    { status: 400, body: { error: { message: 'model_not_supported' } }, code: 'provider_unavailable', errorClass: 'provider_400', retryable: true },
+    { status: 400, body: { error: { message: 'bad payload' } }, code: 'invalid_request', errorClass: 'client_400', retryable: false },
+    { status: 502, body: {}, code: 'upstream_error', errorClass: 'upstream_http_error', retryable: true },
+  ]
+  for (const c of statusCases) {
+    let err
+    try {
+      await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: false, body: oaiReq, responder: () => jsonRes(c.body, c.status) })
+    } catch (e) { err = e }
+    ok(err instanceof RelayDispatchError, `RelayDispatchError metadata ${c.status}/${c.errorClass}`)
+    eq(err.code, c.code, `${c.status}/${c.errorClass} code`)
+    eq(err.errorClass, c.errorClass, `${c.status}/${c.errorClass} errorClass`)
+    eq(err.upstreamStatus, c.status, `${c.status}/${c.errorClass} upstreamStatus`)
+    eq(err.retryable, c.retryable, `${c.status}/${c.errorClass} retryable`)
+    if (c.message) eq(err.message, c.message, `${c.status}/${c.errorClass} sanitized message`)
+  }
+}
+// missing usage (non-stream and stream)
+{
+  let err
+  try {
+    await run({ vendor: 'openai', nativeApi: 'anthropic-messages', stream: false, body: oaiReq,
+      responder: () => jsonRes({ id: 'm', content: [{ type: 'text', text: 'hi' }], usage: {} }) })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, 'missing usage non-stream throws')
+  eq(err.code, 'upstream_error')
+  eq(err.errorClass, 'missing_usage')
+  eq(err.upstreamStatus, 200)
+  eq(err.retryable, true)
+}
+{
+  let err
+  try {
+    await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: true, body: { ...oaiReq, stream: true },
+      responder: () => sseRes(['data: {"id":"x","choices":[{"delta":{"content":"hi"}}]}']) })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, 'missing usage stream throws')
+  eq(err.code, 'upstream_error')
+  eq(err.errorClass, 'missing_usage')
+  eq(err.upstreamStatus, 200)
+  eq(err.retryable, true)
+}
+// invalid JSON
+{
+  let err
+  try {
+    await run({ vendor: 'openai', nativeApi: 'openai-completions', stream: false, body: oaiReq,
+      responder: () => new Response('not-json', { status: 200, headers: { 'content-type': 'application/json' } }) })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, 'invalid JSON throws')
+  eq(err.code, 'upstream_error')
+  eq(err.errorClass, 'invalid_json')
+  eq(err.upstreamStatus, 200)
+  eq(err.retryable, true)
+}
+// SSE upstream error frame
+{
+  let err
+  try {
+    await run({ vendor: 'anthropic', nativeApi: 'anthropic-messages', stream: true, body: { ...anthReq, stream: true },
+      responder: () => sseRes(['event: error\ndata: {"type":"error","error":{"message":"boom"}}']) })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, 'SSE error frame throws')
+  eq(err.code, 'upstream_error')
+  eq(err.errorClass, 'sse_upstream_error')
+  eq(err.upstreamStatus, 200)
+  eq(err.retryable, true)
+}
+// timeout on fetch and on stream read
+{
+  const keepAlive = setInterval(() => {}, 1000)
+  try {
+    let err
+    try {
+      await executeRelayDispatch({
+        vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u',
+        requestBody: oaiReq, signal: new AbortController().signal, timeoutMs: 20, getCredential: async () => ({}),
+        callAdapter: async ({ signal }) => new Promise((_, reject) => {
+          if (signal.aborted) reject(new Error('aborted'))
+          else signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        }),
+      })
+    } catch (e) { err = e }
+    ok(err instanceof RelayDispatchError, 'fetch timeout throws')
+    eq(err.code, 'upstream_timeout')
+    eq(err.errorClass, 'upstream_timeout')
+    eq(err.retryable, false)
+
+    let streamErr
+    try {
+      await executeRelayDispatch({
+        vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u',
+        requestBody: { ...oaiReq, stream: true }, signal: new AbortController().signal, timeoutMs: 25, getCredential: async () => ({}),
+        callAdapter: async () => new Response(new ReadableStream({ start() {} }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      })
+    } catch (e) { streamErr = e }
+    ok(streamErr instanceof RelayDispatchError, 'stream timeout throws')
+    eq(streamErr.code, 'upstream_timeout')
+    eq(streamErr.errorClass, 'upstream_timeout')
+    eq(streamErr.upstreamStatus, 200)
+    eq(streamErr.retryable, true)
+  } finally {
+    clearInterval(keepAlive)
+  }
+}
+// response too large carries metadata
+{
+  let err
+  try {
+    await executeRelayDispatch({ vendor: 'openai', nativeApi: 'openai-completions', catalogModelId: 'c', upstreamModelId: 'u', requestBody: oaiReq, signal: new AbortController().signal, getCredential: async () => ({}), callAdapter: async () => new Response('x'.repeat(1024), { status: 200 }), maxBytes: 10 })
+  } catch (e) { err = e }
+  ok(err instanceof RelayDispatchError, 'response too large throws')
+  eq(err.errorClass, 'response_too_large')
+  eq(err.retryable, false)
+}
+
 console.log(`relayProtocol.selfcheck: ${n} assertions passed`)

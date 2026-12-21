@@ -119,6 +119,14 @@ export type RelayVendor = 'openai' | 'anthropic'
 
 export type NativeApi = 'openai-completions' | 'anthropic-messages' | 'openai-responses'
 
+export type RelayErrorDetail = {
+  adapter_id?: string
+  native_api?: NativeApi
+  upstream_status?: number
+  error_class?: string
+  retryable?: boolean
+}
+
 /** Canonical usage emitted on provider.done / provider.response. */
 export type RelayUsage = {
   input_tokens: number

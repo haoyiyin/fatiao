@@ -14,7 +14,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { getSharingSettings, setSharingSettings, type SharingSettings } from '../../../settings/store'
-import { sanitizeOAuthError } from '../types'
+import { sanitizeOAuthError } from '../providers/shared'
 import type { OAuthModelDef, QuotaSnapshot } from '../types'
 import { ELIGIBLE_PROVIDER_IDS, canonicalModelKey, isEligibleProviderId, matchAllSharableModels, modelsCanonicallyEqual, splitEffortSuffix } from './modelMatcher'
 import { executeRelayDispatch, RelayDispatchError } from './relayProtocol'
@@ -37,6 +37,7 @@ import {
   type NativeApi,
   type ProtocolConfigUpdate,
   type ProviderSharingLimits,
+  type RelayErrorDetail,
   type RelayVendor,
   type SharableModelMapping,
 } from './types'
@@ -94,11 +95,38 @@ export type SharingManagerDeps = {
   getLocalInFlightCount?: (providerId: string) => number
   nowFn?: () => number
   probeCooldownMs?: number
+  clientVersion?: string
+  clientPlatform?: string
 }
 
 const QUOTA_MODEL_FAMILIES = ['gemini', 'claude', 'gpt', 'deepseek', 'grok', 'minimax', 'kimi', 'qwen'] as const
 
 type PoolCooldown = { until: number; reason: string; pool?: string; models?: string[] }
+
+function poolCooldownKey(entry: PoolCooldown): string {
+  return `${entry.pool ?? ''}|${(entry.models ?? []).map((m) => canonicalModelKey(m)).sort().join(',')}`
+}
+
+function sanitizeForWire(input: string): string {
+  let out = sanitizeOAuthError(input)
+  out = out
+    .replace(/fatiao_node_[A-Za-z0-9_-]+/g, '[REDACTED]')
+    .replace(/fatiaoai_[A-Za-z0-9_-]+/g, '[REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]+/g, '[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+  return out.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
+}
+
+function cleanRelayErrorDetail(detail?: RelayErrorDetail): RelayErrorDetail | undefined {
+  if (!detail) return undefined
+  const out: RelayErrorDetail = {}
+  if (typeof detail.adapter_id === 'string' && detail.adapter_id.trim()) out.adapter_id = detail.adapter_id
+  if (detail.native_api !== undefined) out.native_api = detail.native_api
+  if (typeof detail.upstream_status === 'number' && Number.isFinite(detail.upstream_status)) out.upstream_status = detail.upstream_status
+  if (typeof detail.error_class === 'string' && detail.error_class.trim()) out.error_class = detail.error_class
+  if (typeof detail.retryable === 'boolean') out.retryable = detail.retryable
+  return Object.keys(out).length > 0 ? out : undefined
+}
 
 function quotaBaseModelKey(modelId: string): string {
   const key = canonicalModelKey(modelId)
@@ -298,6 +326,26 @@ export class SharingManager {
   private emit(status?: FatiaoSharingStatusSnapshot): void {
     try { this.deps.emitEvent?.({ type: 'fatiaoai_sharing_changed', status: status ?? { enabled: this.getSettings().enabled } }) } catch {}
   }
+  private emitLifecycleEvent(eventType: string, severity: string, reason: string, meta?: Record<string, unknown>): void {
+    if (!this.wsOpened || !this.ws) return
+    try {
+      this.sendJson({
+        type: 'provider.event',
+        event_type: eventType,
+        severity,
+        reason,
+        ...(meta ? { meta } : {}),
+      })
+    } catch {}
+  }
+  private clientVersionValue(): string {
+    const raw = this.deps.clientVersion ?? process.env.npm_package_version ?? ''
+    return raw.trim().slice(0, 64)
+  }
+  private clientPlatformValue(): string {
+    const raw = this.deps.clientPlatform ?? `${process.platform}-${process.arch}`
+    return raw.trim().slice(0, 64)
+  }
   isConnected(): boolean { return this.wsOpened }
   getInFlightCount(): number { return this.inFlight.size }
   /** Clear all in-memory transient backoff/breaker state for one provider. */
@@ -353,11 +401,9 @@ export class SharingManager {
   private recordPoolCooldowns(providerId: string, entries: PoolCooldown[], now: number): void {
     const active = this.activePoolCooldowns(providerId, now)
     const byKey = new Map<string, PoolCooldown>()
-    const keyOf = (entry: PoolCooldown): string =>
-      `${entry.pool ?? ''}|${(entry.models ?? []).map((m) => canonicalModelKey(m)).sort().join(',')}`
-    for (const entry of active) byKey.set(keyOf(entry), entry)
+    for (const entry of active) byKey.set(poolCooldownKey(entry), entry)
     for (const entry of entries) {
-      const key = keyOf(entry)
+      const key = poolCooldownKey(entry)
       const previous = byKey.get(key)
       if (!previous || entry.until > previous.until) byKey.set(key, { ...entry })
     }
@@ -399,6 +445,7 @@ export class SharingManager {
    */
   evaluateQuotaBackoff(providerId: string, snapshot: QuotaSnapshot | null | undefined): boolean {
     const now = this.now()
+    const previousPoolKeys = new Set(this.activePoolCooldowns(providerId, now).map(poolCooldownKey))
     if (snapshot && Array.isArray(snapshot.windows)) {
       let providerWideUntil = 0
       let hasPoolScoped = false
@@ -468,9 +515,24 @@ export class SharingManager {
       if (providerUntil > now) {
         const existing = this.providerCooldowns.get(providerId)
         const nextUntil = existing && existing.until > providerUntil ? existing.until : providerUntil
+        const wasQuotaCooldown = existing?.reason === 'quota_threshold'
         this.providerCooldowns.set(providerId, { until: nextUntil, reason: 'quota_threshold' })
+        if (!wasQuotaCooldown) {
+          const quotaPool = exhaustedPools.find((entry) => entry.pool !== undefined)?.pool
+          this.emitLifecycleEvent('quota_exhausted', 'warn', 'quota_threshold', {
+            adapter_id: providerId,
+            ...(quotaPool !== undefined ? { pool: quotaPool } : {}),
+          })
+        }
       } else if (exhaustedPools.length > 0) {
+        const newlyExhausted = exhaustedPools.filter((entry) => !previousPoolKeys.has(poolCooldownKey(entry)))
         this.recordPoolCooldowns(providerId, exhaustedPools, now)
+        for (const entry of newlyExhausted) {
+          this.emitLifecycleEvent('quota_exhausted', 'warn', 'quota_threshold', {
+            adapter_id: providerId,
+            ...(entry.pool !== undefined ? { pool: entry.pool } : {}),
+          })
+        }
       }
     }
     this.activeCooldown(providerId, now)
@@ -718,7 +780,16 @@ export class SharingManager {
           this.wsOpened = true
           this.backoffIndex = 0
           this.rotatedOnceThisConnect = false
-          this.sendJson({ type: 'provider.hello', protocol_version: '1', node_public_id: nodePublicId, vendors: this.vendorsPayload() })
+          const clientVersion = this.clientVersionValue()
+          const clientPlatform = this.clientPlatformValue()
+          this.sendJson({
+            type: 'provider.hello',
+            protocol_version: '1',
+            node_public_id: nodePublicId,
+            vendors: this.vendorsPayload(),
+            ...(clientVersion ? { client_version: clientVersion } : {}),
+            ...(clientPlatform ? { client_platform: clientPlatform } : {}),
+          })
           void secret
         }) as never)
         on('message', ((ev: { data: unknown }) => {
@@ -811,7 +882,7 @@ export class SharingManager {
     }
   }
 
-  private pickMapping(vendor: RelayVendor, modelId: string, settings: SharingSettings, now: number): { mapping?: SharableModelMapping; busy: boolean; message?: string } {
+  private pickMapping(vendor: RelayVendor, modelId: string, settings: SharingSettings, now: number): { mapping?: SharableModelMapping; busy: boolean; message?: string; reason?: string; adapterId?: string } {
     const paused = settings.pausedProviders ?? {}
     const chatgptDowngraded = settings.chatgptDowngrade?.downgraded === true
     const candidates = this.mappings.filter((m) =>
@@ -826,12 +897,19 @@ export class SharingManager {
     }
     const sorted = [...candidates].sort((a, b) => rank(a) - rank(b))
     let busyMessage: string | undefined
+    let busyReason: string | undefined
+    let busyAdapterId: string | undefined
     for (const candidate of sorted) {
       const adapterId = candidate.adapterId
       const quotaSnap = this.deps.getQuotaSnapshot?.(adapterId)
       if (quotaSnap) this.evaluateQuotaBackoff(adapterId, quotaSnap)
       if (this.isMappingInQuotaCooldown(candidate, now)) {
-        busyMessage = busyMessage ?? 'provider temporarily cooling down'
+        if (!busyMessage) {
+          busyMessage = 'provider temporarily cooling down'
+          const cooldown = this.activeCooldown(adapterId, now)
+          busyReason = cooldown && cooldown.reason === 'rate_limited' ? 'provider_cooldown' : 'quota_exhausted'
+          busyAdapterId = adapterId
+        }
         continue
       }
       const limits = this.limitsFromSettings(settings, adapterId)
@@ -839,17 +917,21 @@ export class SharingManager {
       const sharingInFlight = this.inFlightByProvider.get(adapterId) ?? 0
       if (localInFlight + sharingInFlight >= limits.maxConcurrency) {
         busyMessage = 'provider concurrency limit reached'
+        busyReason = localInFlight > 0 ? 'local_busy' : 'provider_concurrency'
+        busyAdapterId = adapterId
         continue
       }
       const recent = (this.rpmTimestampsByProvider.get(adapterId) ?? []).filter((t) => t > now - 60_000)
       this.rpmTimestampsByProvider.set(adapterId, recent)
       if (recent.length >= limits.maxRpm) {
         busyMessage = 'provider rpm limit reached'
+        busyReason = 'provider_rpm'
+        busyAdapterId = adapterId
         continue
       }
       return { mapping: candidate, busy: false }
     }
-    return { busy: true, message: busyMessage ?? 'provider busy' }
+    return { busy: true, message: busyMessage ?? 'provider busy', reason: busyReason ?? 'provider_busy', adapterId: busyAdapterId }
   }
 
   private parseRetryAfterSeconds(raw: string | null, now: number): number | undefined {
@@ -866,6 +948,7 @@ export class SharingManager {
   private async autoPauseProvider(providerId: string, reason: string): Promise<void> {
     const current = this.getSettings()
     this.autoPauseReasons.set(providerId, reason)
+    this.emitLifecycleEvent('provider_auto_paused', 'warn', reason, { adapter_id: providerId })
     const pausedProviders = { ...(current.pausedProviders ?? {}), [providerId]: true }
     this.setSettings({ pausedProviders })
     try { await this.sync({ enabled: current.enabled }) } catch (err) {
@@ -890,6 +973,7 @@ export class SharingManager {
       const retryAfter = this.parseRetryAfterSeconds(res.headers.get('retry-after'), now)
       const cooldownSec = Math.min(300, Math.max(1, retryAfter ?? 30))
       this.providerCooldowns.set(providerId, { until: now + cooldownSec * 1000, reason: 'rate_limited' })
+      this.emitLifecycleEvent('provider_cooldown', 'warn', 'rate_limited', { adapter_id: providerId, cooldown_sec: cooldownSec })
       return
     }
     if (res.status === 403) {
@@ -917,14 +1001,38 @@ export class SharingManager {
     const isStream = msg.stream === true || requestBody.stream === true
     requestBody.stream = isStream
     const settings = this.getSettings()
-    const fail = (code: string, message?: string) => {
-      this.sendJson({ type: 'provider.error', request_id: requestId, code, ...(message ? { message } : {}) })
+    const fail = (code: string, message?: string, detail?: RelayErrorDetail) => {
+      const safeMsg = typeof message === 'string' ? sanitizeForWire(message) : ''
+      const cleanDetail = cleanRelayErrorDetail(detail)
+      this.sendJson({
+        type: 'provider.error',
+        request_id: requestId,
+        code,
+        ...(safeMsg ? { message: safeMsg } : {}),
+        ...(cleanDetail ? { detail: cleanDetail } : {}),
+      })
     }
-    if (this.draining || !settings.enabled) { fail('provider_unavailable'); return }
+    if (this.draining || !settings.enabled) {
+      fail('provider_unavailable', this.draining ? 'node draining' : 'sharing disabled', {
+        error_class: this.draining ? 'draining' : 'disabled',
+        retryable: true,
+      })
+      return
+    }
     const now = this.now()
     const picked = this.pickMapping(vendor, modelId, settings, now)
-    if (picked.busy) { fail('busy', picked.message); return }
-    if (!picked.mapping) { fail('provider_unavailable'); return }
+    if (picked.busy) {
+      fail('busy', picked.message, {
+        ...(picked.adapterId ? { adapter_id: picked.adapterId } : {}),
+        error_class: picked.reason ?? 'provider_busy',
+        retryable: true,
+      })
+      return
+    }
+    if (!picked.mapping) {
+      fail('provider_unavailable', 'no matching provider mapping', { error_class: 'no_mapping', retryable: true })
+      return
+    }
     const mapping = picked.mapping
     const rpmWindow = (this.rpmTimestampsByProvider.get(mapping.adapterId) ?? []).filter((t) => t > now - 60_000)
     rpmWindow.push(now)
@@ -960,7 +1068,15 @@ export class SharingManager {
       }
     } catch (err) {
       const code = err instanceof RelayDispatchError ? err.code : 'upstream_error'
-      const message = sanitizeOAuthError(err instanceof Error ? err.message : String(err))
+      const message = sanitizeForWire(err instanceof Error ? err.message : String(err))
+      const isRelay = err instanceof RelayDispatchError
+      const detail: RelayErrorDetail = {
+        adapter_id: mapping.adapterId,
+        native_api: mapping.nativeApi,
+        ...(isRelay && err.upstreamStatus !== undefined ? { upstream_status: err.upstreamStatus } : {}),
+        error_class: isRelay && err.errorClass ? err.errorClass : 'unexpected_error',
+        retryable: isRelay ? (err.retryable ?? true) : true,
+      }
       console.warn('[fatiao-sharing] relay dispatch failed', {
         requestId,
         modelId,
@@ -969,7 +1085,7 @@ export class SharingManager {
         code,
         message,
       })
-      fail(code)
+      fail(code, message, detail)
     } finally {
       this.inFlight.delete(requestId)
       const n = (this.inFlightByProvider.get(mapping.adapterId) ?? 1) - 1
