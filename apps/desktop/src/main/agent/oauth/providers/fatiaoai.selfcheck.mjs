@@ -699,6 +699,7 @@ try {
             { id: 'plain-chat', name: 'Plain', contextWindow: 1000, maxOutputTokens: 100 },
             { id: 'gpt-4o-mini', name: 'GPT4o mini', contextWindow: 1000, maxOutputTokens: 100 },
             { id: 'gpt-6-heuristic', name: 'GPT6 heuristic', contextWindow: 1000, maxOutputTokens: 100 },
+            { id: 'gemini-helium', name: 'Gemini Helium', contextWindow: 1000, maxOutputTokens: 100 },
           ],
         })
         return
@@ -715,6 +716,7 @@ try {
     assert.deepEqual(byId['gpt-6-sol'].input, ['text', 'image'], 'case-insensitive IMAGE modality')
     assert.equal(byId['plain-explicit'].reasoning, true, 'explicit reasoning:true overrides plain id')
     assert.equal(byId['gpt-6-heuristic'].reasoning, true, 'gpt-6 heuristic')
+    assert.equal(byId['gemini-helium'].reasoning, true, 'gemini-helium heuristic')
     assert.equal(byId['claude-fable-5-2'].reasoning, true, 'fable heuristic')
     assert.equal(byId['claude-haiku-4-5'].reasoning, true, 'haiku-4-5 heuristic')
     assert.equal(byId['deepseek-v4-pro'].reasoning, true, 'deepseek-v4 heuristic')

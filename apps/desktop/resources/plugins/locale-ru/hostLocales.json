@@ -889,6 +889,7 @@
     "oauth.fatiao.links.livePricing": "Актуальные цены",
     "oauth.sharing.masterLabel": "Совместное использование моделей",
     "oauth.sharing.openEarnings": "Вывести / Перевести на баланс",
+    "oauth.sharing.viewDetails": "Детали совместного доступа",
     "oauth.sharing.statusOn": "Вкл",
     "oauth.sharing.statusPaused": "Пауза",
     "oauth.sharing.earningsSummary": "Доход от совместного использования {amount}",

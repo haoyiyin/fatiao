@@ -889,6 +889,7 @@
     "oauth.fatiao.links.livePricing": "Precios en vivo",
     "oauth.sharing.masterLabel": "Compartir modelos",
     "oauth.sharing.openEarnings": "Retirar / Transferir a saldo",
+    "oauth.sharing.viewDetails": "Detalles de compartición",
     "oauth.sharing.statusOn": "Activado",
     "oauth.sharing.statusPaused": "Pausado",
     "oauth.sharing.earningsSummary": "Ganancias por compartir {amount}",

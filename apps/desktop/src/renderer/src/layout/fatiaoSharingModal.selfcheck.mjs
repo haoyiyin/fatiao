@@ -134,6 +134,10 @@ globalThis.window = {
       calls.push({ method: 'modelAuthSharingTransferToBalance', params })
       return transferHandler(params)
     },
+    modelAuthOAuthOpenExternal: (url) => {
+      calls.push({ method: 'modelAuthOAuthOpenExternal', url })
+      return Promise.resolve({ ok: true })
+    },
   },
 }
 
@@ -278,6 +282,17 @@ try {
   check('header shows available $12.3456', texts(tree).join(' ').includes('$12.3456'), texts(tree).join(' ').slice(0, 200))
   check('header shows settled + committed when > 0', texts(tree).join(' ').includes(t('en', 'oauth.sharing.pending')) && texts(tree).join(' ').includes(t('en', 'oauth.sharing.committed')))
   check('header shows share split 70%', texts(tree).join(' ').includes('70%'))
+  check('sharing modal renders details link in en', byProp(tree, 'data-ft-sharing-modal-details-link', '1').length === 1 && texts(walk(byProp(tree, 'data-ft-sharing-modal-details-link', '1')[0])).join('') === t('en', 'oauth.sharing.viewDetails'), JSON.stringify(byProp(tree, 'data-ft-sharing-modal-details-link', '1').map(n => texts(walk(n)).join(''))))
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-modal-details-link', '1')[0].props.onClick()
+  check('clicking modal details link opens en sharer-usage console', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/console?tab=sharer-usage&lang=en'), JSON.stringify(calls))
+  {
+    const zhTree = render(props({ locale: 'zh' }))
+    check('sharing modal renders details link in zh', byProp(zhTree, 'data-ft-sharing-modal-details-link', '1').length === 1 && texts(walk(byProp(zhTree, 'data-ft-sharing-modal-details-link', '1')[0])).join('') === t('zh', 'oauth.sharing.viewDetails'), JSON.stringify(byProp(zhTree, 'data-ft-sharing-modal-details-link', '1').map(n => texts(walk(n)).join(''))))
+    calls.length = 0
+    byProp(zhTree, 'data-ft-sharing-modal-details-link', '1')[0].props.onClick()
+    check('clicking modal details link opens zh sharer-usage console', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/console?tab=sharer-usage&lang=zh'), JSON.stringify(calls))
+  }
   check('min payout hint shows $5.00', texts(tree).join(' ').includes('$5.00'))
   check('bsc enabled hint shown', texts(tree).join(' ').includes(t('en', 'oauth.sharing.bscEnabledHint')))
   check('payout submit disabled before valid input', byProp(tree, 'data-ft-sharing-payout-submit', '1')[0]?.props.disabled === true)

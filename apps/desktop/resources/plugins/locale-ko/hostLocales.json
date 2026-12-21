@@ -889,6 +889,7 @@
     "oauth.fatiao.links.livePricing": "실시간 가격표",
     "oauth.sharing.masterLabel": "모델 공유",
     "oauth.sharing.openEarnings": "출금 / 잔액으로 이체",
+    "oauth.sharing.viewDetails": "공유 내역",
     "oauth.sharing.statusOn": "켜짐",
     "oauth.sharing.statusPaused": "일시 중지",
     "oauth.sharing.earningsSummary": "공유 수익 {amount}",

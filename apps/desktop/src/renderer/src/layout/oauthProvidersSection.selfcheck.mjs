@@ -1281,7 +1281,7 @@ const claudeRowTree = claudeRow ? walk(claudeRow) : []
 const claudePopovers = byType(claudeRowTree, 'popover')
 check('a non-FatiaoAI sharing-eligible row renders no balance popover and no topup/pricing/usage/docs links',
   !!claudeRow
-  && elements(claudeRowTree).every(n => n.props?.['data-ft-oauth-fatiao-balance-trigger'] === undefined && n.props?.['data-ft-oauth-fatiao-menu'] === undefined && n.props?.['data-ft-oauth-fatiao-topup'] === undefined && n.props?.['data-ft-fatiao-pricing-link'] === undefined && n.props?.['data-ft-fatiao-usage-link'] === undefined && n.props?.['data-ft-fatiao-docs-link'] === undefined)
+  && elements(claudeRowTree).every(n => n.props?.['data-ft-oauth-fatiao-balance-trigger'] === undefined && n.props?.['data-ft-oauth-fatiao-menu'] === undefined && n.props?.['data-ft-oauth-fatiao-topup'] === undefined && n.props?.['data-ft-fatiao-pricing-link'] === undefined && n.props?.['data-ft-fatiao-usage-link'] === undefined && n.props?.['data-ft-fatiao-docs-link'] === undefined && n.props?.['data-ft-sharing-details-link'] === undefined && n.props?.['data-ft-sharing-modal-details-link'] === undefined)
   && claudePopovers.every(p => !walk(p).some(k => k.props?.['data-ft-oauth-fatiao-balance-trigger'] !== undefined || k.props?.['data-ft-oauth-fatiao-menu'] !== undefined))
   && byProp(claudeRowTree, 'data-ft-sharing-limits-trigger', 'deepseek-oauth').length === 1)
 const kimiRowTree = kimiRow ? walk(kimiRow) : []
@@ -1368,7 +1368,8 @@ const zhMenuPricing = elements(tree).find(n => n.props?.['data-ft-fatiao-pricing
 const zhMenuUsage = elements(tree).find(n => n.props?.['data-ft-fatiao-usage-link'] === '1')
 const zhMenuDocs = elements(tree).find(n => n.props?.['data-ft-fatiao-docs-link'] === '1')
 check('zh menu pricing link uses 价格', zhMenuPricing && texts(walk(zhMenuPricing)).join('') === t('zh', 'oauth.fatiao.menu.pricing'), JSON.stringify(zhMenuPricing ? texts(walk(zhMenuPricing)).join('') : null))
-check('zh menu usage link uses 明细', zhMenuUsage && texts(walk(zhMenuUsage)).join('') === t('zh', 'oauth.fatiao.menu.usageDetails'), JSON.stringify(zhMenuUsage ? texts(walk(zhMenuUsage)).join('') : null))
+check('t(zh, oauth.fatiao.menu.usageDetails) is 调用明细', t('zh', 'oauth.fatiao.menu.usageDetails') === '调用明细', JSON.stringify(t('zh', 'oauth.fatiao.menu.usageDetails')))
+check('zh menu usage link uses 调用明细', zhMenuUsage && texts(walk(zhMenuUsage)).join('') === t('zh', 'oauth.fatiao.menu.usageDetails') && texts(walk(zhMenuUsage)).join('') === '调用明细', JSON.stringify(zhMenuUsage ? texts(walk(zhMenuUsage)).join('') : null))
 check('zh menu docs link uses 文档', zhMenuDocs && texts(walk(zhMenuDocs)).join('') === t('zh', 'oauth.fatiao.links.docs'), JSON.stringify(zhMenuDocs ? texts(walk(zhMenuDocs)).join('') : null))
 calls.length = 0
 zhMenuPricing.props.onClick()
@@ -2099,6 +2100,10 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   const masterToggle = byProp(tree, 'data-ft-sharing-master-toggle', '1')[0]
   check('master toggle is a switch with aria-checked=true', !!masterToggle && masterToggle.props.role === 'switch' && masterToggle.props['aria-checked'] === true, JSON.stringify(masterToggle?.props))
   check('earnings summary shows canonical availableUsd (12.34560000 → $12.3456)', byProp(tree, 'data-ft-sharing-earnings-amount', '1').length === 1 && texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0])).join('').includes('$12.3456'), JSON.stringify(texts(walk(byProp(tree, 'data-ft-sharing-earnings-amount', '1')[0] ?? {children:[]}))))
+  check('master bar renders sharing details link in en', byProp(tree, 'data-ft-sharing-details-link', '1').length === 1 && texts(walk(byProp(tree, 'data-ft-sharing-details-link', '1')[0])).join('') === t('en', 'oauth.sharing.viewDetails'), JSON.stringify(byProp(tree, 'data-ft-sharing-details-link', '1').map(n => texts(walk(n)).join(''))))
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-details-link', '1')[0].props.onClick()
+  check('clicking sharing details link opens en sharer-usage console', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/console?tab=sharer-usage&lang=en'), JSON.stringify(calls))
   check('no intermediate sharing state labels anywhere', !texts(tree).some((x) => /starting|loading|enabling|disabling|pending.*sharing/i.test(x) && x === x))
 
   // master toggle off -> paused, strictly two-state
@@ -2132,7 +2137,7 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
     const row = elements(tree).find(n => n.props?.['data-ft-oauth-row'] === id)
     const rowTree = row ? walk(row) : []
     check(`${id} row renders NO sharing switch and NO limits trigger`,
-      !!row && byProp(rowTree, 'data-ft-sharing-provider-toggle', id).length === 0 && byProp(rowTree, 'data-ft-sharing-limits-trigger', id).length === 0,
+      !!row && byProp(rowTree, 'data-ft-sharing-provider-toggle', id).length === 0 && byProp(rowTree, 'data-ft-sharing-limits-trigger', id).length === 0 && byProp(rowTree, 'data-ft-sharing-details-link', '1').length === 0 && byProp(rowTree, 'data-ft-sharing-modal-details-link', '1').length === 0,
       `row=${!!row} toggle=${byProp(rowTree, 'data-ft-sharing-provider-toggle', id).length} limits=${byProp(rowTree, 'data-ft-sharing-limits-trigger', id).length}`)
   }
   check('google-antigravity-acp toggle present', byProp(tree, 'data-ft-sharing-provider-toggle', 'google-antigravity-acp').length === 1)
@@ -2181,6 +2186,10 @@ console.log('[F9] FatiaoAI model sharing — master bar, two-state badges, per-p
   await new Promise(r => setTimeout(r, 5)); tree = render()
   const zhBadge = elements(tree).find(n => n.props?.['data-ft-sharing-master-state'] === 'paused')
   check('zh master badge renders exactly 暂停', !!zhBadge && texts(walk(zhBadge)).join('') === '暂停', JSON.stringify(zhBadge ? texts(walk(zhBadge)) : null))
+  check('master bar renders sharing details link in zh', byProp(tree, 'data-ft-sharing-details-link', '1').length === 1 && texts(walk(byProp(tree, 'data-ft-sharing-details-link', '1')[0])).join('') === t('zh', 'oauth.sharing.viewDetails'), JSON.stringify(byProp(tree, 'data-ft-sharing-details-link', '1').map(n => texts(walk(n)).join(''))))
+  calls.length = 0
+  byProp(tree, 'data-ft-sharing-details-link', '1')[0].props.onClick()
+  check('clicking sharing details link opens zh sharer-usage console', calls.some(c => c.method === 'modelAuthOAuthOpenExternal' && c.url === 'https://fatiaoai.com/console?tab=sharer-usage&lang=zh'), JSON.stringify(calls))
   setLocale('en')
   // source guard: no intermediate state strings in section render path
   const sectionSrcF9 = readFileSync(join(HERE, 'OAuthProvidersSection.tsx'), 'utf8')
