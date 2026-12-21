@@ -92,6 +92,13 @@ const SOURCE_LABELS: Record<string, { zh: string; en: string }> = {
   user: { zh: '你手动确认', en: 'You approved it' },
   // (c) 真实审计行里最常见的 source：用户在确认框上做了决定。
   ask: { zh: '需要你确认', en: 'Needs your OK' },
+  guardian: { zh: '智能评审', en: 'Smart review' },
+  'user-allow': { zh: '你手动确认', en: 'You approved it' },
+  'user-deny': { zh: '你拒绝了', en: 'You denied it' },
+  'user-timeout': { zh: '确认超时', en: 'Approval timed out' },
+  allowlist: { zh: '永久允许列表', en: 'Permanent allowlist' },
+  denylist: { zh: '永久禁止列表', en: 'Deny rule' },
+  unattended: { zh: '无人值守拦截', en: 'Blocked unattended' },
 }
 
 /**
