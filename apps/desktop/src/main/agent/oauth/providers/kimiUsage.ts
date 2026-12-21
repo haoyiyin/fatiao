@@ -67,6 +67,52 @@ export function parseKimiUsageResponse(payload: unknown, opts?: { nowMs?: number
     }
   }
 
+  // Ratio-based windows from `usages` (Kimi Plus/Pro monthly + 5h caps)
+  const usages = data.usages
+  if (usages && typeof usages === 'object' && !Array.isArray(usages)) {
+    const usagesObj = usages as Record<string, unknown>
+
+    const hasShortRolling = windows.some(
+      (w) => typeof w.spanSeconds === 'number' && w.spanSeconds <= 86400,
+    )
+    if (!hasShortRolling) {
+      const fiveHour = parseRatioWindow(usagesObj.limit_5h, {
+        nowMs,
+        id: 'kimi-5h',
+        name: '5h',
+        spanSeconds: 18000,
+        unit: 'HOUR',
+      })
+      if (fiveHour) windows.push(fiveHour)
+    }
+
+    const hasMonthly = windows.some(
+      (w) =>
+        w.unit === 'MONTH' ||
+        (typeof w.spanSeconds === 'number' && w.spanSeconds >= 28 * 86400),
+    )
+    if (!hasMonthly) {
+      const code = parseRatioWindow(usagesObj.limit_month_code, {
+        nowMs,
+        id: 'kimi-monthly',
+        name: 'Monthly',
+        spanSeconds: 2592000,
+        unit: 'MONTH',
+      })
+      const total = parseRatioWindow(usagesObj.limit_month_total, {
+        nowMs,
+        id: 'kimi-monthly',
+        name: 'Monthly',
+        spanSeconds: 2592000,
+        unit: 'MONTH',
+      })
+      let monthly: any | undefined
+      if (code && total) monthly = code.used >= total.used ? code : total
+      else monthly = code ?? total
+      if (monthly) windows.push(monthly)
+    }
+  }
+
   // Fallback to top-level usage
   if (windows.length === 0 && data.usage) {
     const usage = data.usage as Record<string, unknown>
@@ -159,9 +205,37 @@ function mapTimeUnitToSeconds(unit: string, duration: number): number {
   return duration * 3600 // default hour
 }
 
+function parseRatioWindow(
+  entry: unknown,
+  opts: { nowMs: number; id: string; name: string; spanSeconds: number; unit: string },
+): any | undefined {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined
+  const obj = entry as Record<string, unknown>
+  const ratio = toFiniteNumber(obj.used_ratio ?? obj.usedRatio)
+  if (ratio === undefined || ratio < 0) return undefined
+  const clamped = Math.min(1, ratio)
+  const used = Math.round(clamped * 1000) / 10
+  let status: 'ok' | 'warn' | 'rejected' = 'ok'
+  if (used >= 100) status = 'rejected'
+  else if (used >= 80) status = 'warn'
+  return {
+    id: opts.id,
+    name: opts.name,
+    used,
+    limit: 100,
+    resetsAt: normalizeResetTime(obj.reset_time ?? obj.resetTime, opts.nowMs),
+    spanSeconds: opts.spanSeconds,
+    unit: opts.unit,
+    status,
+  }
+}
+
 function formatWindowLabel(unit: string, duration: number): string {
   const u = unit.toUpperCase()
-  if (u === TIME_UNIT_MINUTE) return `${duration}m`
+  if (u === TIME_UNIT_MINUTE) {
+    if (duration >= 60 && duration % 60 === 0) return `${duration / 60}h`
+    return `${duration}m`
+  }
   if (u === TIME_UNIT_HOUR) return `${duration}h`
   if (u === TIME_UNIT_DAY) return `${duration}d`
   if (u === TIME_UNIT_MONTH) return 'Monthly'
