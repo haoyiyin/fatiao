@@ -27,6 +27,9 @@ export type AcpStdioClientOptions = {
   killTreeFn?: (pid: number) => Promise<void>;
   argsOverride?: string[];
   allowedMcpServerName?: string;
+  /** When false (default), pass `--include-default-customizations=false` to agy. */
+  includeDefaultCustomizations?: boolean;
+  onPermissionDenied?: (toolCall: any) => void;
   onSessionUpdate?: AcpSessionUpdateHandler;
 };
 
@@ -184,6 +187,10 @@ export class AcpStdioClient {
   private readonly proc: ChildProcess;
   private readonly killTreeFn: (pid: number) => Promise<void>;
   private readonly allowedMcpServerName: string;
+  private readonly onPermissionDenied:
+    | ((toolCall: any) => void)
+    | undefined;
+  private allowedToolNames = new Set<string>();
 
   private pending = new Map<number, PendingRequest>();
   private nextId = 1;
@@ -198,9 +205,14 @@ export class AcpStdioClient {
     const spawnFn = opts.spawnFn ?? spawn;
     this.killTreeFn = opts.killTreeFn ?? killProcessTree;
     this.allowedMcpServerName = opts.allowedMcpServerName ?? ACP_MCP_SERVER_NAME;
+    this.onPermissionDenied = opts.onPermissionDenied;
     this.onSessionUpdate = opts.onSessionUpdate ?? ((): void => {});
 
-    this.proc = spawnFn(binaryPath, opts.argsOverride ?? ['acp', '--stdio', '--disable-telemetry'], {
+    const defaultArgs =
+      opts.includeDefaultCustomizations === true
+        ? ['acp', '--stdio', '--disable-telemetry']
+        : ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false'];
+    this.proc = spawnFn(binaryPath, opts.argsOverride ?? defaultArgs, {
       cwd,
       env: opts.env ?? buildIsolatedAcpEnv(),
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -235,6 +247,17 @@ export class AcpStdioClient {
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  /** Replace the allowlist of client tool names accepted via wrapped call_mcp_tool. */
+  setAllowedToolNames(names: Iterable<string>): void {
+    const next = new Set<string>();
+    for (const name of names) {
+      if (typeof name !== 'string') continue;
+      const trimmed = name.trim();
+      if (trimmed.length > 0) next.add(trimmed);
+    }
+    this.allowedToolNames = next;
   }
 
   private handleStdout(chunk: Buffer): void {
@@ -327,19 +350,28 @@ export class AcpStdioClient {
     };
 
     const prefix = `${this.allowedMcpServerName}__`;
+    const eagerPrefix = `mcp_${this.allowedMcpServerName}_`;
+    const isMcpCandidate = (v: string): boolean =>
+      v.startsWith(eagerPrefix) ||
+      v.startsWith(prefix) ||
+      v === this.allowedMcpServerName ||
+      v.startsWith(`${this.allowedMcpServerName}/`) ||
+      v.startsWith(`${this.allowedMcpServerName}:`);
+
     const candidates: string[] = [];
-    for (const key of ['name', 'title', 'kind'] as const) {
-      const v = toolCall?.[key];
-      if (typeof v === 'string' && v.length > 0) candidates.push(v);
+    const rawName = toolCall?.name;
+    if (typeof rawName === 'string' && rawName.length > 0) {
+      // Never fall back to a spoofable title/kind when the tool name is present.
+      candidates.push(rawName);
+    } else {
+      for (const key of ['title', 'kind'] as const) {
+        const v = toolCall?.[key];
+        if (typeof v === 'string' && v.length > 0) candidates.push(v);
+      }
     }
     const isMcpTool =
-      candidates.some(
-        (v) =>
-          v.startsWith(prefix) ||
-          v === this.allowedMcpServerName ||
-          v.startsWith(`${this.allowedMcpServerName}/`) ||
-          v.startsWith(`${this.allowedMcpServerName}:`)
-      ) || this.isWrappedMcpToolAllowed(toolCall, prefix);
+      candidates.some(isMcpCandidate) ||
+      this.isWrappedMcpToolAllowed(toolCall, prefix, eagerPrefix);
 
     if (isMcpTool) {
       const allow = options.find(isAllowedTool);
@@ -350,6 +382,11 @@ export class AcpStdioClient {
       return { outcome: { outcome: 'cancelled' } };
     }
 
+    try {
+      this.onPermissionDenied?.(toolCall);
+    } catch {
+      // Observer must never break the permission response.
+    }
     const deny = options.find(isDenyOption);
     const denyId = optionIdOf(deny);
     if (denyId !== undefined) {
@@ -364,7 +401,7 @@ export class AcpStdioClient {
    * accept an exact structured match for our MCP server, and reject if either
    * payload points elsewhere (no substring/title heuristics).
    */
-  private isWrappedMcpToolAllowed(toolCall: any, prefix: string): boolean {
+  private isWrappedMcpToolAllowed(toolCall: any, prefix: string, eagerPrefix: string): boolean {
     if (!toolCall || typeof toolCall !== 'object' || toolCall.name !== 'call_mcp_tool') {
       return false;
     }
@@ -383,7 +420,10 @@ export class AcpStdioClient {
       const allowed =
         serverName === this.allowedMcpServerName &&
         typeof toolName === 'string' &&
-        toolName.startsWith(prefix);
+        toolName.length > 0 &&
+        (toolName.startsWith(prefix) ||
+          toolName.startsWith(eagerPrefix) ||
+          this.allowedToolNames.has(toolName));
       if (specifiesTarget && !allowed) return false;
       if (allowed) anyAllowed = true;
     }
